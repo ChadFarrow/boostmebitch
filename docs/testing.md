@@ -232,3 +232,40 @@ instead.
 
 A stale `.claude/worktrees/` entry keeps its branch alive and reads the same way —
 check `git worktree list`.
+
+## Review gate screenshots
+
+A review-gate job (vibe-kit skill `review-gate`, step 3) with `UI: yes` needs a
+phone and a desktop screenshot of every changed page in `<job>/round-<N>/screens/`
+**before** the reviewers run: `reviewer-ui` and `reviewer-ux` open no browser, and a
+changed page with no screenshot is a `VERDICT: CHANGES` from both. In order, from the
+worktree root:
+
+1. **Pick a free port in 5100–5199** (the Mac; in the Linux sandbox, where `hostname`
+   is `sandbox`, 4000–4099): `lsof -nP -iTCP:5123 -sTCP:LISTEN` prints nothing for a
+   free one.
+2. **Pages that read Podcast Index need the key.** A worktree has no `.env.local`;
+   on the Mac, `ln -s ~/Vibe/boostmebitch/.env.local .env.local` (git ignores it).
+   The sandbox has no secrets: shoot a page whose `/api/*` the script can do
+   without, or answer it at the browser as `e2e:playlistrss` does. Every page is
+   shot **signed out, with no wallet** — the "testing against local data" rule
+   above holds here too.
+3. **Start the dev server** in the background: `npx --no-install next dev -p 5123 -H 127.0.0.1`
+   (no `npm run build` while it runs — the `.next` collision above).
+4. **Shoot:** `node scripts/review-screens.mjs --url http://127.0.0.1:5123 --out <job>/round-<N>/screens 'playlists|/playlists|One RSS tile after SHARE'`,
+   one `name|path|what changed` per changed page. It saves `<name>-phone.png`
+   (390 × 844, scale 3, CDP `Emulation.setDeviceMetricsOverride` with `mobile: true`)
+   and `<name>-desktop.png` (1280 × 800), and writes `notes.md` with each URL, what
+   changed, `scrollWidth` against `clientWidth`, and every visible control under
+   24 × 24. Add `--target '<css>'` to scroll to the changed control and measure it,
+   and `--light` for the light theme when the change touches colour. Chrome is the
+   muted one from `scripts/cdp.mjs`, closed and deleted on exit.
+5. **Read the images and `notes.md` yourself** before the reviewers do: a page that
+   was still loading, or an overflow you did not mean, is a fix now, not a round.
+6. **Stop what you started:** `kill $(lsof -nP -t -iTCP:5123 -sTCP:LISTEN)` — by port
+   and listener only, never `pkill next` (another session's server dies too) — then
+   `[ -L .env.local ] && rm .env.local` (only the link you made: in the main checkout
+   it is the real file, and its site key cannot be read back from Vercel) and `rm -rf .next`. The `.next` goes because `tsconfig.json`
+   includes `.next/types/**`: a `.next` left from an older commit can fail the next
+   round's typecheck on a route that no longer exists. A typecheck error that names
+   `.next/types/` is that, not your code.

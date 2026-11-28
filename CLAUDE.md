@@ -142,6 +142,30 @@ Each check **imports the real module** via `node --experimental-strip-types`: a 
 
 **Re-landing a REVERTED feature: compute what the revert touched — the conflict list will not.** A merge conflicts only where BOTH sides changed a file, so a revert's deletions land unopposed, on a green build. → [`docs/ops.md`](docs/ops.md)
 
+## Review gate
+
+**`checks.sh` gates every agent merge** (vibe-kit skill `review-gate`): node_modules against the lockfile, `typecheck`, `lint`, `npm run check`, network blocked on macOS, ~25 s. It runs no `next build` (Vercel builds both brands on every PR) and no `e2e:*` (rule 10). A UI job shoots its pages with `scripts/review-screens.mjs` on a dev server at port 5100–5199. → [`docs/testing.md`](docs/testing.md) ("Review gate screenshots")
+
+`route.mjs` reads this block from `main` only, over vibe-kit's path-word defaults; `ui`/`ux` send the PR to `ui-batch`, so keep them narrow.
+
+```review-routes
+{
+  "security": ["lib/util.ts", "lib/brand.ts", "lib/storage.ts", "lib/store.ts", "lib/pi*.ts", "lib/podcast-meta.ts", "lib/musicl-resolver.ts", "lib/playlist-db*.ts", "lib/live-status.ts", "lib/bounded-cache.ts", "lib/safe-url-attr.ts", "lib/capped-body.ts", "lib/rate-limit.ts", "lib/cross-brand-cors.ts", "lib/site-stamp*.ts", "lib/stamp-address.ts", "lib/assetlinks.ts", "lib/bug-report.ts", "lib/playback-log*.ts", "lib/giphy.ts", "lib/gifs/**", "lib/gif-first-frame.ts", "lib/downloads/**", "lib/irc/**", "lib/community/**", "lib/favorites-*.ts", "lib/live-played.ts", "lib/use-item-value.ts", "lib/native/**", "lib/use-note-meta.ts", "lib/demu.ts", "lib/playlist-collection.ts", "lib/curated-*.ts",
+    "app/admin/**", "app/amber-callback/**", "app/npub/**", "app/sw.js/**", "app/.well-known/**", "app/downloads/**",
+    "components/rail-picker.tsx", "components/streaming-settings.tsx", "components/search-bar.tsx", "components/bug-report-modal.tsx", "components/favorites-{privacy,sync-notice,opml}.tsx", "components/profile-editor.tsx", "components/live-chat.tsx", "components/message-input.tsx", "components/irc-chat.tsx", "components/live-played-tracks.tsx", "components/podroll.tsx", "components/*download*.tsx", "components/*note*", "components/npub-playlists.tsx",
+    "services/**", "android/**", "zapstore*.yaml", "public/manifest*.json",
+    "scripts/check-*.mjs", "scripts/fixtures/**", "scripts/replay-vectors.mjs", "scripts/import-free.mjs", "scripts/cdp.mjs", "scripts/no-public-relays.mjs", "scripts/local-target.mjs"],
+  "ui": ["lib/brand.ts"],
+  "ux": ["lib/scroll-lock.ts", "lib/keyboard-inset.ts"],
+  "notUi": ["public/screenshots/**"]
+}
+```
+
+**Hot spots: a fixed bug that came back.** A diff that touches one keeps its pin asserting the symptom.
+- A playlist header writes its raw feed address (`<FeedAddress>`) instead of one RSS tile after SHARE: #674 on beta, #717 on main. Pin: `e2e:playlistrss`, which `checks.sh` does not run.
+- A `?` in a payload handed to Amber kills the signing: NWC backups (cd467c5f), then every boost note (#308). Pins: `check:amber`, `check:ambersafe`.
+- A sign-in or a hydrate replaces a favorites list with a near-empty one: 920491fd, 286d8357, #601. Pins: `check:favsync`, `e2e:favorites`, `e2e:signin-favorites`.
+
 ## Server vs client boundary (don't cross it)
 
 Podcast Index credentials must never reach the browser. Enforced by file conventions, not bundler config.

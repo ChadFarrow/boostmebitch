@@ -343,7 +343,17 @@ const words = (s) => s.split(/\s+/).filter(Boolean).length
 // #646 adds a docs/ file and a check script, whose two rows this script itself
 // requires (36 words with its two nick tokens, cut to the minimum first). The
 // rows are the reason, not new rules; a trim pass can win the 40 back.
-const BUDGET = 12440
+//
+// 12,740 since the review gate (2026-11-28): main stood at 12,439, one word
+// under. The new "Review gate" section is 253 words, and ~160 of them are the
+// globs of its `review-routes` block, which vibe-kit's route.mjs reads from
+// CLAUDE.md on main and from nowhere else — so it cannot move to docs/. The
+// prose around it is a rule and a pointer; the screenshot recipe went to
+// docs/testing.md. Data the gate parses, not new rules. The slack is 48 words,
+// one check:* table row (a row and its index paths ran 34-36 words above):
+// the gate's first jobs add pins, and a row this script itself requires
+// should not need a budget argument.
+const BUDGET = 12740
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const path = join(root, 'CLAUDE.md')
