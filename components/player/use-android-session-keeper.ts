@@ -36,25 +36,35 @@ import { logPlayback } from '@/lib/playback-log';
  * so Chrome takes the position and the buttons from the PAGE, not from either
  * player; a second player does not change the seek bar or the controls.
  *
+ * - **Full-rate stereo, never a telephone rate.** Chrome on Android plays
+ *   the keeper and the track through ONE output stream, opened at the format
+ *   of whichever player starts first. The keeper was 8000 Hz mono, so when
+ *   it won that race every podcast came out of the speaker at 8 kHz — an
+ *   old telephone (chrome://media-internals: output `sample_rate 8000`,
+ *   `MONO`, while the mp3 decoded at 44100). A pause restarts the race,
+ *   which is why the sound came and went. 48 kHz stereo is the phone's own
+ *   output rate, so the keeper can never open the stream below a track.
+ *
  * Not on iOS, where this fault was not seen and where a second element is a
  * risk to background play (#555), and not on a desktop.
  */
 const KEEPER_SECONDS = 10;
-const RATE = 8000;
+const RATE = 48000;
+const CHANNELS = 2;
 
 let keeper: HTMLAudioElement | null = null;
 
-/** 8-bit mono PCM, where 128 is silence. 80 KB, built once, never fetched. */
+/** 8-bit stereo PCM, where 128 is silence. ~940 KB, built once, never fetched. */
 function silentWav(seconds: number): Blob {
-  const n = RATE * seconds;
+  const n = RATE * CHANNELS * seconds;
   const buf = new ArrayBuffer(44 + n);
   const v = new DataView(buf);
   const ascii = (at: number, s: string) => {
     for (let i = 0; i < s.length; i++) v.setUint8(at + i, s.charCodeAt(i));
   };
   ascii(0, 'RIFF'); v.setUint32(4, 36 + n, true); ascii(8, 'WAVE');
-  ascii(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
-  v.setUint32(24, RATE, true); v.setUint32(28, RATE, true); v.setUint16(32, 1, true); v.setUint16(34, 8, true);
+  ascii(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, CHANNELS, true);
+  v.setUint32(24, RATE, true); v.setUint32(28, RATE * CHANNELS, true); v.setUint16(32, CHANNELS, true); v.setUint16(34, 8, true);
   ascii(36, 'data'); v.setUint32(40, n, true);
   new Uint8Array(buf, 44).fill(128);
   return new Blob([buf], { type: 'audio/wav' });
