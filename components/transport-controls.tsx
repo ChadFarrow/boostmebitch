@@ -1,6 +1,6 @@
 'use client';
-import { listenerPassesOver, useApp } from '@/lib/store';
-import { epKey, listKey, nextPlayableIndexBy, nextPlayableIndexRepeating, playingRowIndex, shuffleIndexOf } from '@/lib/util';
+import { listenerPassesOver, openedList, useApp } from '@/lib/store';
+import { epKey, listKey, nextPlayableIndexBy, nextPlayableIndexRepeating, playingRowIndex, playingShowList, shuffleIndexOf } from '@/lib/util';
 import type { Episode, QueueItem } from '@/lib/types';
 import { SkipBackIcon, SkipForwardIcon } from './icons';
 
@@ -87,6 +87,10 @@ export function TransportControls({
   const playNext = useApp((s) => s.playNext);
   const playPrev = useApp((s) => s.playPrev);
   const episodeQueue = useApp((s) => s.episodeQueue);
+  // `stepTo` walks the PLAYING show's list (`playingShowList`), not always the
+  // list opened last, so the lit test reads the same three fields.
+  const episodeQueueOwner = useApp((s) => s.episodeQueueOwner);
+  const keptQueue = useApp((s) => s.keptQueue);
   const listenQueue = useApp((s) => s.listenQueue);
   const shuffle = useApp((s) => s.shuffle);
   // REPEAT (docs/ui.md, "The playlist shuffle and repeat"): the store's own two
@@ -103,7 +107,9 @@ export function TransportControls({
   const passItem = passEp && ((i: QueueItem) => passEp(i.episode));
 
   // `stepTo`'s own lookup, so ⏭ is lit exactly when a press can move.
-  const idx = playingRowIndex(episodeQueue, current);
+  const showList = playingShowList(current, openedList({ episodeQueue, episodeQueueOwner, episodeQueueComplete }), keptQueue);
+  const showRows = showList?.episodes ?? [];
+  const idx = playingRowIndex(showRows, current);
   // -1 whenever the listen queue is empty or does not hold what is playing,
   // which is what collapses every expression below back to the two lines it
   // replaced. The `.length` short-circuit means an empty queue does not even
@@ -168,15 +174,15 @@ export function TransportControls({
   const onPrev = queueTakesPrev ? (() => playPrev()) : (prevOv?.onClick ?? (() => playPrev()));
   const prevDisabled = queueTakesPrev || prevOv
     ? false
-    : inQueue || nextPlayableIndexBy(episodeQueue, idx, -1, asRow, passEp) < 0;
+    : inQueue || nextPlayableIndexBy(showRows, idx, -1, asRow, passEp) < 0;
   const prevLabel = queueTakesPrev
     ? (inShuffle ? 'Previous in shuffle' : 'Previous in queue')
     : (prevOv?.label ?? 'Previous track');
   const onNext = queueTakesNext ? (() => playNext()) : (next?.onClick ?? (() => playNext()));
   const nextDisabled = queueTakesNext
     ? false
-    : next ? next.disabled : inQueue || nextPlayableIndexRepeating(episodeQueue, idx, 1, asRow, passEp,
-      !!repeatList && episodeQueueComplete && listKey(current.podcast) === repeatList) < 0;
+    : next ? next.disabled : inQueue || nextPlayableIndexRepeating(showRows, idx, 1, asRow, passEp,
+      !!repeatList && !!showList?.complete && listKey(current.podcast) === repeatList) < 0;
   const nextLabel = queueTakesNext
     ? (inShuffle ? 'Next in shuffle' : 'Next in queue')
     : (next?.label ?? 'Next track');
