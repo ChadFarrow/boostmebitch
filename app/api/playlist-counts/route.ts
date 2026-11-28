@@ -40,6 +40,12 @@ import { readPlaylistChannel } from '@/lib/community/channel';
 // `safeFetch`'s guards and the byte-capped document cache.
 const COUNTS_RATE_LIMIT = 20;
 
+// Sized against the CLOCK: each feed read is `safeFetch` under an 8 s
+// `AbortSignal.timeout` (`fetchFeedXml`), so a batch of PLAYLIST_COUNT_MAX feeds
+// that all stall is ceil(24 / FEED_FANOUT) x 8 s = 24 s. Stated, not left to the
+// platform's default, because a timeout here costs a whole section its counts.
+export const maxDuration = 60;
+
 const COUNTS_CACHE = {
   'Cache-Control': 'public, max-age=60, s-maxage=300, stale-while-revalidate=600',
 };
