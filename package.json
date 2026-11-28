@@ -182,6 +182,7 @@
     "check:demu": "node --experimental-strip-types scripts/check-demu.mjs",
     "check:trackorder": "node --experimental-strip-types scripts/check-track-order.mjs",
     "check:playlistarchive": "node scripts/check-playlist-archive.mjs",
+    "check:playlistrss": "node --experimental-strip-types scripts/check-playlist-rss.mjs",
     "e2e:moved": "node scripts/e2e-moved.mjs",
     "e2e:mentionlinks": "node scripts/e2e-mention-links.mjs",
     "e2e:newmusic": "node scripts/e2e-new-music.mjs",

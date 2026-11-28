@@ -1,0 +1,175 @@
+// FIXTURE for scripts/check-playlist-rss.mjs: components/lists/episode-list.tsx as it
+// was BEFORE #717 (git show 35c13aed^:components/lists/episode-list.tsx), the lines
+// the scan reads, VERBATIM. A .txt so tsconfig's **/*.tsx does not compile it.
+// ---- lines 1-30 ----
+'use client';
+
+// The selected show's header (artwork, value block, SHARE / SUPPORT / BOOST)
+// and its episode or track list.
+
+// `shrink-0 whitespace-nowrap` on both branches: .stamp is inline-flex with
+// neither, and this sits in a flex row beside a truncating title with no slack,
+// so on a phone `● LIVE` wrapped to two lines and blew up the row height.
+import { Fragment, cloneElement, useEffect, useMemo, useRef, useState } from 'react';
+import dynamic from 'next/dynamic';
+import type { Episode, PlayGroup, Podcast, ValueBlock } from '@/lib/types';
+import type { PlaylistResponse } from '@/lib/podcast-meta';
+import { useApp } from '@/lib/store';
+import { fmtDate, fmtDuration, fmtLiveTime, scrollBehavior } from '@/lib/format';
+import { valueNotRead, authorLine, coverStartSeeks, firstPlayableTrack, hasValueRecipients, isMusicMedium, isPlayingRow, isPlaylistMedium, playingRowIndex, playlistCoverFallback, playsAsTracks, showShareUrl, showStorageKey, withAlternatesIfAbsent } from '@/lib/util';
+import { storage } from '@/lib/storage';
+import { COMMUNITY_PLAYLISTS_ON, communityIdFromFeedUrl } from '@/lib/curated-playlists';
+import { IS_BETA } from '@/lib/beta';
+import { Chip } from '@/components/chip';
+import { applyLiveStatuses } from '@/lib/live-status';
+import { loadFeed, loadItemValue, loadPlaylistPage } from '@/lib/podcast-meta';
+import { useLiveStatusPoll } from '@/lib/use-live-status-poll';
+import { FeedAddress } from './feed-address';
+// DEFERRED. It is already rendered conditionally at the site below, so its code
+// was in the bundle for a modal most readers never open — `dynamic()` makes the
+// download match that condition. `.then((m) => m.BoostModal)` because it is a
+// NAMED export and a `dynamic()` resolving the wrong shape renders nothing and
+// throws no error.
+const BoostModal = dynamic(
+  () => import('../boost-modal').then((m) => m.BoostModal),
+// ---- lines 120-175 ----
+   * Read from page 0 and not accumulated, for the same reason as `sourceShow`.
+   */
+  playGroups?: PlayGroup[];
+}
+
+function ShareButton({ podcast }: { podcast: Podcast }) {
+  return (
+    <CopyLinkButton
+      url={showShareUrl(podcast)}
+      title="Copy link to this show"
+      className="tile"
+    />
+  );
+}
+
+// Copies a COMMUNITY playlist's own RSS URL, so the feed can be pasted into
+// another podcast app to see how it handles a musicL playlist. A testing aid,
+// so it is BETA ONLY (`IS_BETA`), and it stays that way when the playlist
+// feature itself launches on the main site — `COMMUNITY_PLAYLISTS_ON` alone
+// would put it there at launch. It renders only for a feed URL that is exactly
+// one of ours — never a third-party feed.
+function CopyRssButton({ podcast }: { podcast: Podcast }) {
+  if (!IS_BETA || !COMMUNITY_PLAYLISTS_ON || !communityIdFromFeedUrl(podcast.url)) return null;
+  return (
+    <CopyLinkButton
+      url={podcast.url ?? null}
+      title="Copy this playlist's RSS feed URL"
+      word="RSS"
+      className="tile"
+    />
+  );
+}
+
+// <podcast:funding> — the host's non-Lightning support link (Patreon, etc.),
+// shown next to the V4V BOOST button. Uses the first funding entry; its message
+// is the tooltip. Renders nothing when the feed carries no funding tag.
+function SupportButton({ podcast }: { podcast: Podcast }) {
+  const funding = podcast.funding?.[0];
+  if (!funding?.url) return null;
+  return (
+    <a
+      href={funding.url}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="tile"
+      title={funding.message || 'Support this show'}
+    >
+      <CoinIcon /> SUPPORT
+    </a>
+  );
+}
+
+function ValueBlockDetails({ value }: { value: ValueBlock }) {
+  const suggestedSats =
+    value.suggested && Number.isFinite(parseFloat(value.suggested))
+      ? Math.round(parseFloat(value.suggested) * 100_000_000)
+// ---- lines 318-358 ----
+      // No setEpisodeQueue here — one effect derives it from the DISPLAY order,
+      // because the order can also change without a load (the toggle).
+      syncSelectedPodcast(podcast);
+      setPlaylist({
+        feedUrl: podcast.url ?? '',
+        nextOffset: p.nextOffset ?? null,
+        total: p.total ?? eps.length,
+        notFound: p.notFound ?? 0,
+        couldNotAsk: p.couldNotAsk ?? 0,
+        sourceShow: p.sourceShow ?? null,
+        playGroups: p.playGroups,
+      });
+    };
+
+    (async () => {
+      try {
+        if (playlistUrl) {
+          const p = await loadPlaylistPage({ feedUrl: playlistUrl });
+          if (gen !== feedGenRef.current) return;
+          if (!p?.podcast) { setLoadError(true); return; }
+          applyFirstPage(p, p.podcast);
+          return;
+        }
+        const d = await loadFeed(feedUrl ? { feedUrl } : { feedId });
+        if (gen !== feedGenRef.current) return;
+        // An `{ error }` body parses fine and would otherwise put `undefined`
+        // into the store as the episode queue.
+        const episodes = Array.isArray(d?.episodes) ? d.episodes : [];
+        if (!d?.podcast) { setLoadError(true); return; }
+        // A musicL feed answering with no rows is NOT an empty show — its
+        // tracks are channel-level `<podcast:remoteItem>` entries, which
+        // /api/feed does not resolve. `/api/feed?id=` backfills `medium` from
+        // the RSS channel parse, so this is reached even when Podcast Index
+        // (which does not reliably index the tag) gave us nothing to go on.
+        // `episodes.length` is part of the test on purpose: a hybrid feed that
+        // declares musicL and ALSO publishes real items keeps its items.
+        if (!episodes.length && isPlaylistMedium(d.podcast) && d.podcast.url) {
+          const p = await loadPlaylistPage({ feedUrl: d.podcast.url });
+          if (gen !== feedGenRef.current) return;
+          if (p?.podcast) { applyFirstPage(p, p.podcast); return; }
+        }
+// ---- lines 760-781 ----
+                  title="This feed isn't in Podcast Index — parsed directly from RSS for preview"
+                >
+                  NOT IN PI · PREVIEW
+                </span>
+              )}
+              {data.podcast.value && (
+                <button
+                  type="button"
+                  onClick={() => setValueOpen((v) => !v)}
+                  className="stamp text-bolt border-bolt/60 hover:bg-bolt/10 transition cursor-pointer"
+                  aria-expanded={valueOpen}
+                  title={valueOpen ? 'Hide split details' : 'Show split details'}
+                >
+                  ⚡ {data.podcast.value.recipients?.length ?? 0} recipients
+                  <span className="ml-1">{valueOpen ? '▾' : '▸'}</span>
+                </button>
+              )}
+            </div>
+          )}
+          {isPlaylist && <FeedAddress podcast={data.podcast} />}
+        </div>
+        {/* A `basis-full` SIBLING of the text column, not a child of it. DOM
+// ---- lines 806-823 ----
+          {showHasValue && (
+            <button
+              onClick={() => { boostPressRef.current++; setShowBoostOpen(true); }}
+              className="btn-bolt h-11 w-full"
+              title="Boost the show"
+            >
+              <BoltIcon /> BOOST
+            </button>
+          )}
+          {/* auto-fit at 56px: SUPPORT and STREAM are each conditional, so the
+              row is two to four tiles wide and every tile takes an equal share
+              of whatever that is. */}
+          <div className="grid grid-cols-[repeat(auto-fit,minmax(56px,1fr))] gap-2">
+            <FavHeart podcast={data.podcast} size="tile" />
+            <ShareButton podcast={data.podcast} />
+            <CopyRssButton podcast={data.podcast} />
+            <SupportButton podcast={data.podcast} />
+            {/* `cloneElement` to restyle rather than a prop on
