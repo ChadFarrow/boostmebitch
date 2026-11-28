@@ -34,7 +34,8 @@
 # No network: on macOS every step runs under `sandbox-exec` with outbound
 # traffic denied except to localhost, so a check that starts to reach the
 # internet FAILS here instead of passing on a good day. Elsewhere (the Linux
-# sandbox) the steps run as they are, and the summary says so.
+# sandbox), or when sandbox-exec refuses to start (a shell that is already
+# sandboxed), the steps run as they are, and the summary says so.
 #
 # Exit 0: every step passed. Exit 1: a step failed, or the folder is not ready.
 
@@ -52,9 +53,13 @@ tmp=$(mktemp -d "${TMPDIR:-/tmp}/bmb-checks.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 
 NO_NET='(version 1)(allow default)(deny network-outbound (remote ip "*:*"))(allow network-outbound (remote ip "localhost:*"))'
-if [ "$(uname -s)" = Darwin ] && [ -x /usr/bin/sandbox-exec ]; then
+if [ "$(uname -s)" = Darwin ] && [ -x /usr/bin/sandbox-exec ] && /usr/bin/sandbox-exec -p "$NO_NET" /usr/bin/true 2>/dev/null; then
   net="blocked (sandbox-exec, localhost only)"
   run() { /usr/bin/sandbox-exec -p "$NO_NET" "$@"; }
+elif [ "$(uname -s)" = Darwin ]; then
+  # A process already inside a sandbox cannot start another one.
+  net="NOT blocked: sandbox-exec is missing or refused (already sandboxed?)"
+  run() { "$@"; }
 else
   net="NOT blocked on $(uname -s): no sandbox-exec"
   run() { "$@"; }

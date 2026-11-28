@@ -27,7 +27,7 @@
 // bug-report dry-run guard, closed and deleted on exit. Signed out, no wallet:
 // a page that needs either is not shot here.
 
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { exit, launchChrome, requireApp, wait } from './cdp.mjs';
 
@@ -86,12 +86,17 @@ const MEASURE = (sel) => `(() => {
   return { scrollWidth: d.scrollWidth, clientWidth: d.clientWidth, controls: controls.length, small, targets };
 })()`;
 
-const notes = ['# Screens', '', `Base: ${base}. Shot by scripts/review-screens.mjs, signed out, ${light ? 'dark and light' : 'dark (the default theme)'}.`, ''];
+// One `## <name>` section per page. A later run into the same folder (another
+// --target, a re-shot page) replaces only the sections of the pages it shoots.
+const sections = new Map();
+let sec = [];
 const chrome = await launchChrome({ name: 'review-screens' });
 let failed = false;
 try {
   for (const p of pages) {
-    notes.push(`## ${p.name}`, '', `- URL: ${base}${p.path}`, `- What changed: ${p.why}`);
+    sec = [`## ${p.name}`, '', `- URL: ${base}${p.path}`, `- What changed: ${p.why}`,
+      `- Shot signed out, ${light ? 'dark and light' : 'dark (the default theme)'}${target ? `, target \`${target}\`` : ''}`];
+    sections.set(p.name, sec);
     for (const theme of light ? ['dark', 'light'] : ['dark']) {
       for (const w of WIDTHS) {
         const tab = await chrome.openTab();
@@ -116,35 +121,43 @@ try {
         const file = `${p.name}-${key}${theme === 'light' ? '-light' : ''}.png`;
         if (!shot.result?.data || !m) {
           failed = true;
-          notes.push(`- ${key}${theme === 'light' ? ' light' : ''}: NOT SHOT (${shot.error?.message ?? 'the page did not answer the measure'})`);
+          sec.push(`- ${key}${theme === 'light' ? ' light' : ''}: NOT SHOT (${shot.error?.message ?? 'the page did not answer the measure'})`);
         } else {
           writeFileSync(join(out, file), Buffer.from(shot.result.data, 'base64'));
           const over = m.scrollWidth > m.clientWidth;
-          notes.push(`- ${file}: scrollWidth ${m.scrollWidth} / clientWidth ${m.clientWidth}${over ? ' — OVERFLOWS' : ''}; ${m.controls} controls, ${m.small.length} under 24 x 24`);
+          sec.push(`- ${file}: scrollWidth ${m.scrollWidth} / clientWidth ${m.clientWidth}${over ? ' — OVERFLOWS' : ''}; ${m.controls} controls, ${m.small.length} under 24 x 24`);
           // One line per kind: a list row repeats the same chip on every row.
           const kinds = new Map();
           for (const s of m.small) {
             const k = `${s.tag} "${s.text}": ${s.w} x ${s.h}`;
             kinds.set(k, (kinds.get(k) ?? 0) + 1);
           }
-          for (const [k, n] of [...kinds].slice(0, 15)) notes.push(`  - small ${k}${n > 1 ? ` (x${n})` : ''}`);
-          if (kinds.size > 15) notes.push(`  - … and ${kinds.size - 15} more kinds`);
+          for (const [k, n] of [...kinds].slice(0, 15)) sec.push(`  - small ${k}${n > 1 ? ` (x${n})` : ''}`);
+          if (kinds.size > 15) sec.push(`  - … and ${kinds.size - 15} more kinds`);
           if (m.targets) {
-            if (!m.targets.length) notes.push(`  - target ${target}: no visible match`);
-            for (const t of m.targets.slice(0, 15)) notes.push(`  - target "${t.text}": ${t.w} x ${t.h}`);
+            if (!m.targets.length) sec.push(`  - target ${target}: no visible match`);
+            for (const t of m.targets.slice(0, 15)) sec.push(`  - target "${t.text}": ${t.w} x ${t.h}`);
           }
           console.log(`saved ${join(out, file)}`);
         }
         await tab.close();
       }
     }
-    notes.push('');
   }
 } catch (e) {
   failed = true;
   console.error(e);
-  notes.push('', `The run stopped: ${e.message}`);
+  sec.push(`- The run stopped: ${e.message}`);
 }
-writeFileSync(join(out, 'notes.md'), `${notes.join('\n')}\n`);
-console.log(`wrote ${join(out, 'notes.md')}`);
+const notesPath = join(out, 'notes.md');
+const kept = new Map();
+if (existsSync(notesPath)) {
+  for (const part of readFileSync(notesPath, 'utf8').split(/^(?=## )/m).slice(1)) {
+    const name = part.slice(3, part.indexOf('\n')).trim();
+    if (!sections.has(name)) kept.set(name, part.trimEnd().split('\n'));
+  }
+}
+const all = [...kept, ...sections].map(([, lines]) => lines.join('\n'));
+writeFileSync(notesPath, `# Screens\n\nBase: ${base}. Shot by scripts/review-screens.mjs.\n\n${all.join('\n\n')}\n`);
+console.log(`wrote ${notesPath}`);
 await exit(failed ? 1 : 0);

@@ -264,7 +264,8 @@ worktree root:
    was still loading, or an overflow you did not mean, is a fix now, not a round.
 6. **Stop what you started:** `kill $(lsof -nP -t -iTCP:5123 -sTCP:LISTEN)` — by port
    and listener only, never `pkill next` (another session's server dies too) — then
-   `rm -f .env.local` and `rm -rf .next`. The `.next` goes because `tsconfig.json`
+   `[ -L .env.local ] && rm .env.local` (only the link you made: in the main checkout
+   it is the real file, and its site key cannot be read back from Vercel) and `rm -rf .next`. The `.next` goes because `tsconfig.json`
    includes `.next/types/**`: a `.next` left from an older commit can fail the next
    round's typecheck on a route that no longer exists. A typecheck error that names
    `.next/types/` is that, not your code.
