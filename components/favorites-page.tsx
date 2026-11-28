@@ -40,7 +40,7 @@ import { saveFile } from '@/lib/save-file';
 import { SelectMenu, type SelectOption } from '@/components/select-menu';
 import { FavoriteFeedRows, FavoriteItemRows, sortFavorites } from '@/components/lists/favorites';
 import { FavoritesShuffleButton } from '@/components/favorites-shuffle-button';
-import { displayMedium, lacksMedium, useParentFeeds } from '@/lib/use-parent-media';
+import { displayMedium, lacksMediumOrImage, useParentFeeds } from '@/lib/use-parent-media';
 import {
   groupByMedium, feedNoun, itemNoun, splitLabels, crossSplitLabel,
   useCollapsedGroups, CollapsibleHeading,
@@ -139,8 +139,11 @@ export function FavoritesPage() {
   // Podcast Index reports it — display only, the rows stay the store's
   // objects (`useParentFeeds` says why). Every place below that buckets an
   // item asks `itemMedium`, never `row.medium`, so the tab counts, the
-  // sections and the SHUFFLE under music cannot disagree.
-  const parents = useParentFeeds(itemRows, lacksMedium);
+  // sections and the SHUFFLE under music cannot disagree. An item with no
+  // IMAGE draws its parent's cover from the same answer (`FavoriteItemRows`),
+  // as Add songs does — before, the same song had its album's cover there and
+  // a letter here (full-code review 2026-11-19).
+  const parents = useParentFeeds(itemRows, lacksMediumOrImage);
   const itemMedium = (r: FavoriteEpisode) => displayMedium(r, parents);
 
   // The tab strip is `groupByMedium`'s own output, deliberately, rather than a
@@ -738,6 +741,7 @@ export function FavoritesPage() {
                   <FavoriteItemRows
                     id={`${itemsListId}closed`}
                     rows={closedItems}
+                    parents={parents}
                     resetKey={resetKey}
                     hidden={collapsed.has('favpage:closed')}
                     noun={(n) => (n === 1 ? 'track or episode' : 'tracks and episodes')}
@@ -784,6 +788,7 @@ export function FavoritesPage() {
                   <FavoriteItemRows
                     id={`${itemsListId}${sec.mediumKey}`}
                     rows={sec.rows}
+                    parents={parents}
                     resetKey={resetKey}
                     hidden={collapsed.has(sec.fold)}
                     noun={(n) => itemNoun(sec.mediumKey, n)}

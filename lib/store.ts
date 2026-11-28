@@ -12,10 +12,10 @@ import { resolvePublishRelays } from './nostr/relays';
 import { schedulePublishMuteList, unionMutedPubkeys, type MuteListState } from './nostr/mutes';
 import { mutedWordsOf } from './nostr/reply-spam';
 import {
-  addToHistory, epKey, insertShuffled, isPlayableRow, LISTEN_QUEUE_CAP, listKey, nextPlayableIndexBy,
-  nextPlayableIndexRepeating,
-  playingRowIndex, playsAsTracks, queueShowFor, shuffleIndexOf, speedShowKey, trimForQueue,
-  withAlternatesIfAbsent,
+  addToHistory, epKey, insertShuffled, isPlayableRow, keepPlayingShowList, LISTEN_QUEUE_CAP, listKey,
+  nextPlayableIndexBy, nextPlayableIndexRepeating,
+  playingRowIndex, playingShowList, playsAsTracks, queueShowFor, shuffleIndexOf, speedShowKey, trimForQueue,
+  withAlternatesIfAbsent, type ShowList,
 } from './util';
 import { savedStartSec } from './resume-position';
 import { downloadManager } from './downloads/download-manager';
@@ -43,6 +43,15 @@ interface AppState {
    * its album's ids. Compare with `sameList`.
    */
   episodeQueueOwner: Pick<Podcast, 'id' | 'podcastGuid' | 'url'> | null;
+  /**
+   * The PLAYING show's list, kept when a page wrote another show's list over
+   * `episodeQueue` while it played (`keepPlayingShowList`). ⏮, ⏭ and the end of
+   * a track walk the list of the show that plays — `episodeQueue` when it is
+   * that list, else this one (`playingShowList`) — so opening a playlist that
+   * holds the playing song no longer sends the album on to the playlist's next
+   * row. Memory only, like `episodeQueue`.
+   */
+  keptQueue: ShowList | null;
 
   /** `startSec` omitted = resume where this episode was left (0 if never, or
    *  if it never resumes — see lib/resume-position.ts). An explicit start, 0
@@ -798,11 +807,17 @@ function shuffleRepeats(s: AppState): boolean {
   return !!s.repeatList && !!s.shuffle?.source && s.shuffle.source === s.repeatList;
 }
 
-/** Does REPEAT wrap `episodeQueue`? Only the repeating playlist's own rows
- *  (they play with it as their show), and only once the list is all loaded. */
-function episodeQueueRepeats(s: AppState): boolean {
-  return !!s.repeatList && s.episodeQueueComplete && !!s.current
+/** Does REPEAT wrap `list`, the playing show's rows? Only the repeating
+ *  playlist's own rows (they play with it as their show), and only once the
+ *  list is all loaded. */
+function episodeQueueRepeats(s: AppState, list: ShowList): boolean {
+  return !!s.repeatList && list.complete && !!s.current
     && listKey(s.current.podcast) === s.repeatList;
+}
+
+/** `episodeQueue` and its two fields as one `ShowList`. */
+export function openedList(s: Pick<AppState, 'episodeQueue' | 'episodeQueueOwner' | 'episodeQueueComplete'>): ShowList {
+  return { episodes: s.episodeQueue, owner: s.episodeQueueOwner, complete: s.episodeQueueComplete };
 }
 
 /**
@@ -819,10 +834,17 @@ function episodeQueueRepeats(s: AppState): boolean {
  * guard is the code that shipped before the queue existed, reached on exactly
  * the states it was reached on before.
  *
- * In the `episodeQueue` branch `podcast` is carried from the current item
- * rather than looked up, because that array is one feed's display order and
- * every row in it belongs to the same show. **That is the sentence the listen
- * queue breaks**, and why a queued item carries its own.
+ * In the third branch `podcast` is carried from the current item rather than
+ * looked up, because the list walked is one feed's display order and every row
+ * in it belongs to the same show. **That is the sentence the listen queue
+ * breaks**, and why a queued item carries its own.
+ *
+ * **That list is the PLAYING show's, never the list opened last**
+ * (`playingShowList`): `episodeQueue` when the page on screen is that show,
+ * else `keptQueue`, else nowhere to go. One song is a row of its album and of
+ * every playlist naming it, under the same id, so a row match alone walked a
+ * playlist opened after its album's song started, under the album's show
+ * (full-code review 2026-11-19; `e2e:albumpanel` 6–11).
  *
  * `passOver` is the listener's press (`listenerPass`): the same walk, past the
  * files this tab knows are dead, in all three lists.
@@ -849,12 +871,14 @@ function stepTo(
   const qIdx = queueIndexOf(s);
   if (qIdx >= 0) return queueStepTo(s, qIdx, step, passItem);
 
+  const list = playingShowList(s.current, openedList(s), s.keptQueue);
+  if (!list) return null;
   // By `isPlayingRow`, not `id` alone: a favorites-shuffle track reaches the
   // player under an id the album's own row does not carry.
-  const idx = playingRowIndex(s.episodeQueue, s.current);
-  const to = nextPlayableIndexRepeating(s.episodeQueue, idx, step, (e) => e, passOver, episodeQueueRepeats(s));
+  const idx = playingRowIndex(list.episodes, s.current);
+  const to = nextPlayableIndexRepeating(list.episodes, idx, step, (e) => e, passOver, episodeQueueRepeats(s, list));
   if (to < 0) return null;
-  const episode = s.episodeQueue[to];
+  const episode = list.episodes[to];
   return {
     current: { episode, podcast: s.current.podcast },
     isPlaying: true,
@@ -968,6 +992,7 @@ export const useApp = create<AppState>((set, get) => ({
   positionSec: 0,
   episodeQueue: [],
   episodeQueueOwner: null,
+  keptQueue: null,
 
   previewKey: null,
   // `play` and `cue` END a shuffle: they are how the listener picks something
@@ -1060,7 +1085,14 @@ export const useApp = create<AppState>((set, get) => ({
       if (s.current.episode.value !== undefined) return {};
       return { current: { ...s.current, episode: { ...s.current.episode, liveValueState: 'unread' } } };
     }),
-  setEpisodeQueue: (episodes, owner, complete = true) => set({ episodeQueue: episodes, episodeQueueOwner: owner, episodeQueueComplete: complete }),
+  // Owner and rows in one `set`, and the playing show's list kept when another
+  // show's list replaces it (`keepPlayingShowList`).
+  setEpisodeQueue: (episodes, owner, complete = true) => set((s) => ({
+    episodeQueue: episodes,
+    episodeQueueOwner: owner,
+    episodeQueueComplete: complete,
+    keptQueue: keepPlayingShowList(s.current, openedList(s), s.keptQueue, owner),
+  })),
   episodeQueueComplete: true,
   repeatList: null,
   setRepeatList: (key) => set({ repeatList: key }),
