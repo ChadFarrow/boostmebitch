@@ -20,7 +20,7 @@ import { logPlayback } from '@/lib/playback-log';
  * ENDS leaves the session even before that. Until the next file plays, the
  * session holds no player, and Android removes the lock-screen player.
  *
- * So a second player stays in the session across the gap. Three rules:
+ * So a second player stays in the session across the gap. Four rules:
  * - **It follows `isPlaying`, never the element.** A track change keeps
  *   `isPlaying` true (the shuffle, Up Next and an album all step with
  *   `isPlaying: true`), so the keeper plays straight through it, and a pause
@@ -31,19 +31,21 @@ import { logPlayback } from '@/lib/playback-log';
  * - **Not in the document.** A detached element's events never reach the
  *   document's capture listeners, so it writes no `m.*` lines to the playback
  *   log and does not trigger `useMediaSession`'s handler hand-over.
+ * - **Full-rate stereo, never a telephone rate.** Chrome on Android mixes
+ *   players into one output stream only when they have the same channel
+ *   layout, and that stream runs at the sample rate of the first one to
+ *   start. The first keeper was 8000 Hz MONO, so a mono podcast that started
+ *   after it played at 8 kHz, like an old telephone (chrome://media-internals:
+ *   output `sample_rate 8000`, `MONO`, while the mp3 decoded at 44100); a
+ *   stereo track got an output of its own and was not hit. A pause long
+ *   enough to close the output re-ran the race, which is why the sound came
+ *   and went. At 48 kHz stereo the keeper never shares an output with a mono
+ *   track, and a stereo track that starts after it plays at 48 kHz. Pinned
+ *   by `npm run e2e:androidkeeper`; the limit is in docs/ui.md.
  *
  * The page sets `setPositionState`, `playbackState` and every action handler,
  * so Chrome takes the position and the buttons from the PAGE, not from either
  * player; a second player does not change the seek bar or the controls.
- *
- * - **Full-rate stereo, never a telephone rate.** Chrome on Android plays
- *   the keeper and the track through ONE output stream, opened at the format
- *   of whichever player starts first. The keeper was 8000 Hz mono, so when
- *   it won that race every podcast came out of the speaker at 8 kHz — an
- *   old telephone (chrome://media-internals: output `sample_rate 8000`,
- *   `MONO`, while the mp3 decoded at 44100). A pause restarts the race,
- *   which is why the sound came and went. 48 kHz stereo is the phone's own
- *   output rate, so the keeper can never open the stream below a track.
  *
  * Not on iOS, where this fault was not seen and where a second element is a
  * risk to background play (#555), and not on a desktop.
