@@ -162,7 +162,8 @@ if (OFF) {
   const rowsAll = `[...document.querySelectorAll('section li')].filter((l) => l.innerText.includes('PLAYLIST'))`;
   const countable = await js(`${rowsAll}.length`);
   t.ok('there are more than 12 playlist rows to count', countable > 12, String(countable));
-  t.ok('every one of the 12 count slots is used', await waitFor(`${rowsAll}.filter((l) => l.innerText.includes(' tracks')).length === 12`, 90000), String(await js(`${rowsAll}.filter((l) => l.innerText.includes(' tracks')).length`)));
+  // Every row, not the 12 the old per-row pass stopped at (Chad, 2026-11-28).
+  t.ok('every playlist row prints a count', await waitFor(`${rowsAll}.filter((l) => /\\d tracks?/.test(l.innerText)).length === ${countable}`, 90000), String(await js(`${rowsAll}.filter((l) => /\\d tracks?/.test(l.innerText)).length`)));
   t.equal('no stored rows, no EDIT', await js(`document.querySelectorAll('a[data-edit-playlist]').length`), 0);
   t.equal('the page never asked the store', await js(`window.__fetched.filter((u) => u.includes('/api/community-playlists')).length`), 0);
   t.ok('off: no horizontal overflow', await overflowFree());
@@ -566,7 +567,7 @@ t.equal('published: controls at least 24 x 24', await tooSmall('main button, mai
 
 
 console.log('--- 7a. /playlists: listed first, EDIT on your own, hearts (390 x 844) ---');
-// A fresh fake address: /api/playlist allows 30 a minute, and this page counts rows as well as opening one.
+// A fresh fake address: /api/playlist allows 30 a minute, and a reader opens rows here.
 IP = `10.79.${Math.floor(Math.random() * 250)}.${Math.floor(Math.random() * 250) + 1}`;
 await send('Network.setExtraHTTPHeaders', { headers: { 'x-real-ip': IP } });
 // Recorders, installed for every later document: each EVENT frame the page sends, with the
@@ -608,7 +609,9 @@ if (piMiss) t.ok('the stored row PI answered "not found" for stamps NOT IN PI', 
 else t.ok('the stored row PI did not answer "not found" for prints no NOT IN PI', await js(`!${comRows}[0].innerText.includes('NOT IN PI')`));
 t.ok('a curated row PI has not indexed still stamps NOT IN PI (the stamp is not suppressed everywhere)', await waitFor(`${comRows}.some((l) => !l.querySelector('a[data-edit-playlist]') && !l.innerText.includes('e2e community playlist') && l.innerText.includes('NOT IN PI'))`, 30000));
 t.ok('the stored row shows its track count', await waitFor(`${comRows}[0].innerText.includes('12 tracks')`, 30000));
-t.ok('counted rows == min(12, countable rows), not fewer', await waitFor(`(() => { const r = [...document.querySelectorAll('section li')].filter((l) => l.innerText.includes('PLAYLIST')); return r.length >= 1 && r.filter((l) => l.innerText.includes(' tracks')).length === Math.min(12, r.length); })()`, 90000), await js(`[...document.querySelectorAll('section li')].filter((l) => l.innerText.includes(' tracks')).length + ' of ' + [...document.querySelectorAll('section li')].length`));
+// Every playlist row is counted: the old pass stopped at 12 (Chad, 2026-11-28),
+// and `/api/playlist-counts` has no row cap. `/ \d+ tracks?/` takes "1 track".
+t.ok('every playlist row prints a count, past the old 12', await waitFor(`(() => { const r = [...document.querySelectorAll('section li')].filter((l) => l.innerText.includes('PLAYLIST')); return r.length >= 1 && r.filter((l) => /\\d tracks?/.test(l.innerText)).length === r.length; })()`, 90000), await js(`[...document.querySelectorAll('section li')].filter((l) => l.innerText.includes(' tracks')).length + ' of ' + [...document.querySelectorAll('section li')].length`));
 t.ok('/playlists: no horizontal overflow', await overflowFree());
 t.equal('EDIT is at least 24 x 24', await tooSmall('a[data-edit-playlist]', 24, 24), []);
 t.equal('the row heart is at least 24 x 24', await tooSmall('li button[aria-label$="podcast"]', 24, 24), []);

@@ -51,6 +51,7 @@
     "e2e:playlistpings": "node scripts/e2e-playlist-pings.mjs",
     "e2e:playlistarchive": "node scripts/e2e-playlist-archive.mjs",
     "e2e:npubplaylists": "node scripts/e2e-npub-playlists.mjs",
+    "e2e:playlistcounts": "node scripts/e2e-playlist-counts.mjs",
     "check:community": "node --experimental-strip-types scripts/check-community.mjs",
     "check:guestkey": "node --experimental-strip-types scripts/check-guestkey.mjs",
     "check:assetlinks": "node --experimental-strip-types scripts/check-assetlinks.mjs",

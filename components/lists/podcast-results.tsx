@@ -240,13 +240,17 @@ export function PodcastRow({
             )}
             {stamp}
           </div>
-          <div className="text-xs text-muted truncate">
-            {podcast.author}
+          {/* The AUTHOR truncates, never the meta: every `meta` is a short
+              label (a track count), and at 390px "Kolomona Myer AKA Sir Libre"
+              pushed "615 tracks" under the ellipsis. `\u00a0` because a flex
+              item drops the leading space of its own line. */}
+          <div className="text-xs text-muted flex min-w-0">
+            <span className="truncate min-w-0">{podcast.author}</span>
             {meta ? (
-              <>
-                {podcast.author ? ' · ' : ''}
+              <span className="shrink-0 whitespace-nowrap">
+                {podcast.author ? '\u00a0· ' : ''}
                 {meta}
-              </>
+              </span>
             ) : null}
           </div>
           {detail ? <div className="text-xs text-muted whitespace-nowrap mt-0.5">{detail}</div> : null}

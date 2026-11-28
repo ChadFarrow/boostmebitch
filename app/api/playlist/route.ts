@@ -4,10 +4,9 @@ import { rateLimit } from '@/lib/rate-limit';
 import { getFeedTitle, getPlaylistChannel, getPodcastByDeclaredGuid, getPodcastByFeedUrl } from '@/lib/pi';
 import { resolvePlaylistTracks } from '@/lib/playlist-db';
 import { batchEpisodes, episodeKey, MAX_BATCH } from '@/lib/pi-batch';
-import { fnvHash, mergeRssOverPi, playsAsTracks, communityPlaylistToPodcast } from '@/lib/util';
-import { COMMUNITY_FEEDS_ON, communityIdFromFeedUrl } from '@/lib/curated-playlists';
-import { communityStoreConfigured, getPlaylist } from '@/lib/community/store';
-import { summaryOf } from '@/lib/community/http';
+import { fnvHash, mergeRssOverPi, playsAsTracks } from '@/lib/util';
+import { communityIdFromFeedUrl } from '@/lib/curated-playlists';
+import { readCommunityChannel } from '@/lib/community/channel';
 import type { Episode, PlayGroup, Podcast } from '@/lib/types';
 import type { PlaylistItemRef } from '@/lib/feed-xml';
 
@@ -51,9 +50,11 @@ const PLAYLIST_CACHE = {
  * is shared-cached 30 s, not the five minutes a remote feed gets.
  *
  * **Keep the `max-age`.** Without it the browser asks again on every visit:
- * `/playlists` counts each row with one of these, so a few visits in a minute
- * spent the per-IP allowance and the playlist the listener then opened came
- * back 429, empty (measured by e2e:communityui, section 7a).
+ * `/playlists` once counted each row with one of these, so a few visits in a
+ * minute spent the per-IP allowance and the playlist the listener then opened
+ * came back 429, empty (measured by e2e:communityui, section 7a). The counts
+ * now come from `/api/playlist-counts`, but a reader paging back and forth is
+ * the same shape.
  */
 const COMMUNITY_PLAYLIST_CACHE = {
   'Cache-Control': 'public, max-age=30, s-maxage=30, stale-while-revalidate=60',
@@ -140,14 +141,10 @@ export async function GET(req: Request) {
     // A community playlist never asks PI for its record, so it has nothing to
     // have failed at.
     let piRecordAsked = true;
+    // Through `readCommunityChannel`, the read `/api/playlist-counts` makes too,
+    // so a count on /playlists is this page's `total`.
     if (communityId) {
-      const own = COMMUNITY_FEEDS_ON && communityStoreConfigured() ? await getPlaylist(communityId) : null;
-      if (!own || own === 'gone') return NextResponse.json({ error: 'not found' }, { status: 404 });
-      channel = {
-        podcast: communityPlaylistToPodcast(summaryOf(own)),
-        refs: own.songs.map((s) => ({ feedGuid: s.feedGuid, itemGuid: s.itemGuid })),
-        sourceFeedUrl: undefined,
-      };
+      channel = await readCommunityChannel(communityId);
     } else {
       let pi: Awaited<ReturnType<typeof piRecordFor>>;
       [channel, pi] = await Promise.all([getPlaylistChannel(url), piRecordFor(url)]);
