@@ -9,7 +9,7 @@ import {
   COMMUNITY_COLLECTION_URL,
   COMMUNITY_COLLECTION_TITLE,
   loadCollection,
-  playlistTrackCount,
+  playlistTrackCounts,
   playlistsNotInPi,
 } from '@/lib/playlist-collection';
 import { COMMUNITY_PLAYLISTS_ON, communityIdFromFeedUrl } from '@/lib/curated-playlists';
@@ -31,27 +31,6 @@ const PLAYLISTS_ORIGIN = { path: '/playlists', label: 'playlists' };
  * shortfall line and the retry drifting apart between them — the fault this
  * module's own header records from when one file held two copies of the fetch.
  */
-/**
- * How many rows get a track count, and how many of those run at once.
- *
- * Sized against `/api/playlist`'s own 30-per-minute per-IP limit, which this
- * page SHARES with opening a playlist. 12 across BOTH sections leaves the
- * visitor most of the budget for the thing they came to do.
- */
-const MAX_COUNTED_ROWS = 12;
-const COUNT_CONCURRENCY = 3;
-/**
- * Of those 12, how many are held back for playlists made on BMB. The cap is
- * claimed eagerly by whichever section answers first, and ChadF's section can
- * fill all 12 before the store answers — which left the newest listener-made
- * playlist with no count. Reserved, so arrival order cannot decide it.
- *
- * Reserved ONLY while it can be used: 0 with the switch off (nothing is ever
- * stored, and ChadF's section must keep every slot), and once the Community
- * section has loaded, only as many as there are stored rows.
- */
-const COUNT_RESERVED_OWN = 4;
-
 const SECTIONS: readonly { url: string; heading: string; blurb: string }[] = [
   // Community first, ChadF's music-show playlists below it (Chad, 2026-11-15).
   {
@@ -168,7 +147,8 @@ export function PlaylistsPage() {
   useEffect(() => { SECTIONS.forEach((_, i) => void load(i)); }, [load]);
 
   /**
-   * Track counts, one request per row, AFTER the collections have painted.
+   * Track counts, AFTER the collections have painted: one `/api/playlist-counts`
+   * request per section (`playlistTrackCounts`), never one per row.
    *
    * Deliberately not folded into `/api/publisher`: that route answers for any
    * publisher feed and would then read every child's RSS to serve a number only
@@ -176,90 +156,58 @@ export function PlaylistsPage() {
    * is an annotation, and holding the covers back for it would trade the whole
    * page against a line of small text.
    *
-   * **The ceiling is NOT cosmetic, which an earlier version of this comment
-   * claimed.** `/api/playlist` allows 30 per minute per IP and it is the same
-   * bucket the visitor's next TAP on a row spends — so an uncapped pass does
-   * not merely lose annotations, it makes opening a playlist 429 and
-   * `<EpisodeList>` render its load error. Two sections make that likelier, not
-   * less: 17 rows today, and both lists grow without a deploy.
+   * **It used to be one `/api/playlist` request per row, capped at 12 for the
+   * page**, because each spent the 30-per-minute allowance the visitor's next
+   * TAP on a row needs (and a Podcast Index lookup). The page has 25 rows, so 13
+   * printed no count, the whole Community section among them (Chad, 2026-11-28:
+   * "some of the playlist on this page, don't have the number of tracks
+   * listed"). The count route has its own allowance and asks PI nothing, so
+   * there is no cap: every playlist row is asked about.
    *
-   * So the pass is CAPPED and the rest of the rows simply show no count, which
-   * is how an annotation should degrade. `COUNT_CONCURRENCY` spreads even those
-   * rather than firing them as one spike.
+   * **Per SECTION, so the request is the same for every viewer.** Sections land
+   * in any order (and the stored rows paint before the curated half), so a page-
+   * wide "everything not asked yet" would be a different set on every load and
+   * a different cache entry. Within a section the set is fixed by its data: the
+   * stored rows, then the rest of the section when it lands.
    *
-   * **The dependency is a STRING, and that is the other half.** `sections` is a
-   * new array on every `patch`, and mount produces four of them (two loading,
-   * then each collection resolving) — so depending on it cancelled every
-   * request in flight and re-issued the whole set, four times over. One RETRY
-   * past `/api/playlist`'s 60 s `max-age` then doubled it again. `urlKey`
-   * changes only when the set of countable URLs does.
-   *
-   * `askedRef` is what stops a re-run re-asking about a URL already answered,
-   * without making `counts` a dependency (which would re-arm the effect on
-   * every arriving count).
+   * **The dependency is a STRING.** `sections` is a new array on every `patch`,
+   * and mount produces four of them, so depending on it would re-run this on
+   * every arriving answer. `countKey` changes only when a section's set of
+   * countable URLs does, and `askedRef` stops a re-run re-asking about a URL that
+   * section already asked about, without making `counts` a dependency.
    *
    * Gated on `isPlaylistMedium` because a publisher feed may list albums, and
-   * "tracks" is the wrong noun for one. Deduped by URL across the sections.
+   * "tracks" is the wrong noun for one.
    */
-  const urlKey = useMemo(
-    () => [...new Set(
-      sections
-        .flatMap((s) => s.playlists ?? [])
+  const countKey = useMemo(
+    () => JSON.stringify(sections.map((s) => [...new Set(
+      (s.playlists ?? [])
         .filter((p) => p.url && isPlaylistMedium(p))
         .map((p) => p.url!),
-    )].join('\n'),
+    )])),
     [sections],
   );
-  const askedRef = useRef<Set<string>>(new Set());
+  const askedRef = useRef<Set<string>[]>(SECTIONS.map(() => new Set()));
   const aliveRef = useRef(true);
   useEffect(() => {
     aliveRef.current = true;
     return () => { aliveRef.current = false; };
   }, []);
 
-  /**
-   * How many count slots are held for stored rows RIGHT NOW. Part of the effect's
-   * key, so a freed slot goes to the other rows the moment it is known.
-   */
-  const communityState = sections[SECTIONS.findIndex((x) => x.url === COMMUNITY_COLLECTION_URL)];
-  const ownRows = (communityState.playlists ?? []).filter((p) => communityIdFromFeedUrl(p.url)).length;
-  const communityLoaded = !communityState.loading;
-  const reserved = !COMMUNITY_PLAYLISTS_ON
-    ? 0
-    : communityLoaded ? Math.min(ownRows, COUNT_RESERVED_OWN) : COUNT_RESERVED_OWN;
-
   useEffect(() => {
-    if (!urlKey) return;
-    // **The cap is a TOTAL for the page, not a per-run one**, and the claim is
-    // made EAGERLY (see above). Cancellation is the PAGE's unmount, not this
-    // effect's cleanup: a re-run for a freed slot must not abandon the URLs an
-    // earlier run claimed and had not reached yet.
-    const isOwn = (u: string) => !!communityIdFromFeedUrl(u);
-    const asked = [...askedRef.current];
-    const ownLeft = (COMMUNITY_PLAYLISTS_ON ? COUNT_RESERVED_OWN : 0) - asked.filter(isOwn).length;
-    const restLeft = MAX_COUNTED_ROWS - reserved - asked.filter((u) => !isOwn(u)).length;
-    const fresh = urlKey.split('\n').filter((u) => !askedRef.current.has(u));
-    const urls = [
-      ...fresh.filter(isOwn).slice(0, Math.max(0, ownLeft)),
-      ...fresh.filter((u) => !isOwn(u)).slice(0, Math.max(0, restLeft)),
-    ];
-    if (!urls.length) return;
-    for (const u of urls) askedRef.current.add(u);
-
-    let next = 0;
-    const worker = async () => {
-      while (aliveRef.current) {
-        const url = urls[next++];
-        if (!url) return;
-        const total = await playlistTrackCount(url);
-        if (!aliveRef.current || total === null) continue;
-        setCounts((prev) => (prev[url] === total ? prev : { ...prev, [url]: total }));
-      }
-    };
-    void Promise.allSettled(
-      Array.from({ length: Math.min(COUNT_CONCURRENCY, urls.length) }, worker),
-    );
-  }, [urlKey, reserved]);
+    // Cancellation is the PAGE's unmount, not this effect's cleanup: a re-run
+    // for the rest of a section must not drop an answer an earlier run asked for.
+    (JSON.parse(countKey) as string[][]).forEach((urls, i) => {
+      const asked = askedRef.current[i];
+      const fresh = urls.filter((u) => !asked.has(u));
+      if (!fresh.length) return;
+      for (const u of fresh) asked.add(u);
+      void playlistTrackCounts(fresh).then((got) => {
+        if (!aliveRef.current || !Object.keys(got).length) return;
+        setCounts((prev) => ({ ...prev, ...got }));
+      });
+    });
+  }, [countKey]);
 
   /**
    * The playlists made on BMB that Podcast Index ANSWERED "not found" for, by
@@ -274,6 +222,7 @@ export function PlaylistsPage() {
    * changes. Keyed by id, never by row, so the same playlist listed again under
    * ChadF's playlists (his publisher feed names some of them) gets the same stamp.
    */
+  const communityState = sections[SECTIONS.findIndex((x) => x.url === COMMUNITY_COLLECTION_URL)];
   const [notInPi, setNotInPi] = useState<ReadonlySet<string>>(() => new Set());
   const ownKey = useMemo(
     () => (communityState.playlists ?? [])
@@ -419,7 +368,8 @@ export function PlaylistsPage() {
                 }}
                 meta={(p) => {
                   const n = p.url ? counts[p.url] : undefined;
-                  return n === undefined ? null : `${n.toLocaleString()} tracks`;
+                  if (n === undefined) return null;
+                  return n === 1 ? '1 track' : `${n.toLocaleString()} tracks`;
                 }}
               />
             ) : state.failed || state.listed > 0 ? null : (

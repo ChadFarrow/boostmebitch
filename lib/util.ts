@@ -136,6 +136,85 @@ export function readPlaylistParam(
 }
 
 /**
+ * The most feed URLs one `/api/playlist-counts` request takes. The client
+ * splits a longer list (`countBatches`) and the route refuses one past it
+ * (`countRequestUrls`), so the two cannot drift.
+ *
+ * It bounds what ONE request makes the server read; `FEED_FANOUT` bounds how
+ * many of those reads are in flight. Neither is the other (docs/security.md, "A
+ * cap on the ITEM COUNT is not a cap on the FAN-OUT"). 24 holds ChadF's 18 and
+ * the Community seven in two requests, and keeps the query string near 4 KB.
+ */
+export const PLAYLIST_COUNT_MAX = 24;
+/** The longest feed URL either side sends or reads (`/api/playlist`'s own cap). */
+const COUNT_URL_MAX_LENGTH = 2048;
+
+/**
+ * The feed URLs a `/api/playlist-counts` request names, or null to refuse it.
+ *
+ * Refuses the WHOLE request — more than `PLAYLIST_COUNT_MAX` entries, an entry
+ * past 2048 characters, or one that is not http(s) — rather than trimming it to
+ * what fits: the client never sends one, so a refusal is a caller to answer
+ * 400, and silently counting the first 24 would leave the rest with no count
+ * and no reason. Blank entries are skipped, repeats are read once, and the
+ * order is kept. Null for an empty list too: there is nothing to answer.
+ */
+export function countRequestUrls(raw: readonly string[]): string[] | null {
+  if (raw.length > PLAYLIST_COUNT_MAX) return null;
+  const out: string[] = [];
+  for (const entry of raw) {
+    const u = entry.trim();
+    if (!u) continue;
+    if (u.length > COUNT_URL_MAX_LENGTH || !/^https?:\/\//i.test(u)) return null;
+    if (!out.includes(u)) out.push(u);
+  }
+  return out.length ? out : null;
+}
+
+/**
+ * The `/api/playlist-counts` requests for a list of feed URLs: each a sorted,
+ * deduplicated batch of at most `PLAYLIST_COUNT_MAX`.
+ *
+ * SORTED so a page asking about the same set asks with the same query string,
+ * whatever order its rows arrived in: the route's answer is public and shared-
+ * cached, and two spellings of one set would be two cache entries and two reads
+ * of every feed. Entries the route would refuse (blank, not http(s), too long)
+ * are dropped here, because one of them would refuse the whole batch.
+ */
+export function countBatches(urls: readonly (string | undefined)[]): string[][] {
+  const keep = [...new Set(
+    urls
+      .map((u) => u?.trim() ?? '')
+      .filter((u) => u && u.length <= COUNT_URL_MAX_LENGTH && /^https?:\/\//i.test(u)),
+  )].sort();
+  const out: string[][] = [];
+  for (let i = 0; i < keep.length; i += PLAYLIST_COUNT_MAX) out.push(keep.slice(i, i + PLAYLIST_COUNT_MAX));
+  return out;
+}
+
+/**
+ * The track counts a `/api/playlist-counts` answer carries, for the URLs that
+ * were ASKED and nothing else.
+ *
+ * A key the answer leaves out is "could not read that feed" and stays out: a
+ * row with no answer shows no count, never `0 tracks`, which would be a claim
+ * that the playlist is empty. Only a non-negative safe integer is a count, so a
+ * string, a fraction or a negative from a broken or older answer is dropped
+ * rather than printed. A true 0 (a list that holds no track yet) is kept.
+ */
+export function readTrackCounts(body: unknown, asked: readonly string[]): Record<string, number> {
+  const out: Record<string, number> = {};
+  const counts = (body as { counts?: unknown } | null)?.counts;
+  if (!counts || typeof counts !== 'object' || Array.isArray(counts)) return out;
+  for (const u of asked) {
+    if (!Object.prototype.hasOwnProperty.call(counts, u)) continue;
+    const n = (counts as Record<string, unknown>)[u];
+    if (typeof n === 'number' && Number.isSafeInteger(n) && n >= 0) out[u] = n;
+  }
+  return out;
+}
+
+/**
  * The show guid a link names: `?podcast=<guid>`, else `?album=<guid>`, else
  * `?playlist=<guid>`. `get` reads one query parameter, so the client's
  * `URLSearchParams` and the server's `searchParams` record share one rule. The
