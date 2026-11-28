@@ -215,7 +215,9 @@ await wait(8000);
   t.ok('the refused batch was asked for', refused >= 1, String(refused));
   t.ok('no row prints 0 tracks for a refused batch', !rows.some((r) => r.title.includes('Greatest Hits') && r.count === 0));
   t.equal('the refused row shows no count', rows.find((r) => r.title.includes('Greatest Hits'))?.count ?? null, null);
-  const other = sections.find((s) => s.rows.every((r) => !r.title.includes('Greatest Hits')));
+  // A section WITH rows: a signed-out "Your playlists" (#673) has none, and
+  // `every` is true of an empty list.
+  const other = sections.find((s) => s.rows.length > 0 && s.rows.every((r) => !r.title.includes('Greatest Hits')));
   t.ok('the other section keeps its counts', !!other && other.rows.some((r) => r.count !== null), JSON.stringify(other?.rows.slice(0, 3)));
 }
 
