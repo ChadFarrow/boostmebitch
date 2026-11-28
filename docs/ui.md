@@ -1956,6 +1956,7 @@ track case hands over `null` rather than leaving them.
 - **It follows `isPlaying`, never the track element.** A track change keeps `isPlaying` true — the shuffle, Up Next and an album all step with `isPlaying: true` — so the keeper plays straight through it; a pause pauses it, or the lock screen would draw ❚❚ over a paused app.
 - **Its loop is 10 s, never under 5.** Chrome counts shorter media as a ONE-SHOT player, and a session that holds one is not controllable: the lock-screen buttons go dead.
 - **It is not in the document**, so its events never reach the capture listeners: no `m.*` lines in the playback log (it writes its own `keeper on=1|0`), and no `useMediaSession` hand-over on its `playing`.
+- **Its silence is 48 kHz stereo, never a low rate.** Chrome on Android plays the keeper and the track through one output stream, opened at the format of whichever player starts first. The first keeper was 8000 Hz mono, and every podcast that lost the race played at 8 kHz, like a telephone, on every headset and the speaker (chrome://media-internals: output `sample_rate 8000`, `MONO`, while the mp3 decoded at 44100). Each pause re-ran the race, so the fault came and went.
 
 The page already sets `setPositionState`, `playbackState` and every action handler, so Chrome takes the seek bar and the buttons from the PAGE, not from either player. **Android only:** iOS did not show this gap, and a second element is a risk to its background play (#555); a desktop is left alone.
 
