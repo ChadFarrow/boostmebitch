@@ -145,7 +145,7 @@ Each check **imports the real module** via `node --experimental-strip-types`: a 
 
 ## Review gate
 
-**`checks.sh` gates every agent merge** (vibe-kit skill `review-gate`): node_modules against the lockfile, `typecheck`, `lint`, `npm run check`, network blocked on macOS, ~25 s. It runs no `next build` (Vercel builds both brands on every PR) and no `e2e:*` (rule 10). A UI job shoots its pages with `scripts/review-screens.mjs` on a dev server at port 5100–5199. → [`docs/testing.md`](docs/testing.md) ("Review gate screenshots")
+**`checks.sh` gates every agent merge** (vibe-kit skill `review-gate`): node_modules against the lockfile, `typecheck`, `lint`, `npm run check`, network and DNS blocked on macOS (its `net` step proves both), ~25 s. It runs no `next build` (Vercel builds both brands on every PR) and no `e2e:*` (rule 10). A UI job shoots its pages with `scripts/review-screens.mjs` on a dev server at port 5100–5199. → [`docs/testing.md`](docs/testing.md) ("Review gate screenshots")
 
 `route.mjs` reads this block from `main` only, over vibe-kit's path-word defaults; `ui`/`ux` send the PR to `ui-batch`, so keep them narrow.
 
