@@ -709,6 +709,60 @@ export function sameList(
   return listKey(a) === listKey(b) || (a.id > 0 && a.id === b.id);
 }
 
+/** One show's rows as a page wrote them (`setEpisodeQueue`), and the show they
+ *  are the list OF — `episodeQueue`, or the copy the store keeps of it. */
+export interface ShowList {
+  episodes: readonly Episode[];
+  owner: Pick<Podcast, 'id' | 'podcastGuid' | 'url'> | null;
+  /** False while `episodes` is a prefix of the list (a playlist with pages left). */
+  complete: boolean;
+}
+
+/**
+ * The list ⏮, ⏭ and the end of a track walk: the rows of the show that PLAYS —
+ * `opened` (`episodeQueue`, the list opened last) when it is that show's list,
+ * else `kept` when it is, else none.
+ *
+ * "The playing song is a row of the list" is not this question, for
+ * `sameList`'s reason: one song is a row of its album AND of every playlist
+ * naming it, under the same id. Walking the list opened last sent a song played
+ * from its album, after a playlist holding it was opened, on to the PLAYLIST's
+ * next row — another album's song, under this album's show — and stopped a song
+ * the playlist does not hold at its end (full-code review 2026-11-19, the step
+ * half #697 left; `e2e:albumpanel` 6–11, `check:queue`).
+ */
+export function playingShowList(
+  current: { podcast: Pick<Podcast, 'id' | 'podcastGuid' | 'url'> } | null,
+  opened: ShowList,
+  kept: ShowList | null,
+): ShowList | null {
+  if (!current) return null;
+  if (sameList(opened.owner, current.podcast)) return opened;
+  if (kept && sameList(kept.owner, current.podcast)) return kept;
+  return null;
+}
+
+/**
+ * What the store keeps when a page writes the rows of `nextOwner` over `opened`:
+ * `opened` itself when it is the list of the show that PLAYS and `nextOwner` is
+ * not that show — so opening another list does not take the playing one away —
+ * else `kept`, unchanged.
+ *
+ * Only that one case writes. An empty write (`<EpisodeList>` with no feed yet)
+ * or a third list opened later keeps what is kept, and a write of the playing
+ * show's own list (its next page, the order toggle) leaves `kept` alone, because
+ * `opened` answers first in `playingShowList`.
+ */
+export function keepPlayingShowList(
+  current: { podcast: Pick<Podcast, 'id' | 'podcastGuid' | 'url'> } | null,
+  opened: ShowList,
+  kept: ShowList | null,
+  nextOwner: Pick<Podcast, 'id' | 'podcastGuid' | 'url'> | null,
+): ShowList | null {
+  if (!current || !sameList(opened.owner, current.podcast)) return kept;
+  return sameList(nextOwner, current.podcast) ? kept : opened;
+}
+
 /**
  * Where a FORWARD step lands with REPEAT on: `nextPlayableIndexBy`, and past the
  * last playable row, the first playable one. Nothing else changes: a back step,

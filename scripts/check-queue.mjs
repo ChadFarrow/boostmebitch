@@ -85,6 +85,11 @@
 // inside the same feed: a shuffled favorite's id is not its album row's, and a
 // copy feed repeats the original's guids. Its two naives are the id-only match
 // that shipped and the guid-alone match that pays the copy.
+//
+// `playingShowList` and `keepPlayingShowList` (2026-11-28) say WHICH list of one
+// show's rows ⏮, ⏭ and the end of a track walk: the playing show's, never the
+// list opened last. Their naive is the code that shipped: walk `episodeQueue`,
+// keep nothing.
 
 import {
   addToHistory,
@@ -110,6 +115,8 @@ import {
   fnvHash,
   isPlayingRow,
   isShuffleableTrack,
+  keepPlayingShowList,
+  playingShowList,
   listKey,
   nextPlayableIndexRepeating,
   playlistShuffleTracks,
@@ -1119,6 +1126,75 @@ section('A refresh brings back the LIVE item in this tab (readLiveRefresh)');
   const invoke = (impl, x) => {
     try {
       return JSON.stringify(impl === 'real' ? real(...x.args) : naive(...x.args));
+    } catch (e) {
+      return `threw ${(e && e.message) || e}`;
+    }
+  };
+  replayVectors({ vectors: vv, invoke, fail: (msg) => { failures += 1; console.error(`  FAIL  ${msg}`); } });
+}
+
+// ---------------------------------------------------------------------------
+section('⏮/⏭ and the end of a track walk the PLAYING show\'s list (playingShowList, keepPlayingShowList)');
+// ---------------------------------------------------------------------------
+// Full-code review 2026-11-19, the step half #697 left. `episodeQueue` is the
+// list opened LAST, and one song is a row of its album and of every playlist
+// naming it, under the same id. So a song played from album A went on, after
+// playlist P (which holds it) was opened, to P's next row — another album's
+// song, under A's show — and a song of A that P does not hold stopped at its
+// end. The store now KEEPS the playing show's list when a page writes another
+// show's list over it, and walks the list of the show that plays only.
+//
+// `naive()` is the code that shipped: walk `episodeQueue` whatever its show,
+// and keep nothing. Each vector is a call; the shape is the owner's guid of the
+// answer (or null), so a wrong list is named in the failure.
+{
+  const A = { id: 5001, podcastGuid: 'album-a', url: 'https://x.example/a.xml' };
+  const P = { id: 6001, podcastGuid: 'playlist-p', url: 'https://x.example/p.xml' };
+  const B = { id: 7001, podcastGuid: 'album-b', url: 'https://x.example/b.xml' };
+  // Album A as another surface spells it: no guid, the same Podcast Index id.
+  const A_BY_ID = { id: 5001, podcastGuid: '', url: 'https://x.example/a-moved.xml' };
+  const rows = (owner, n = 3) => ({
+    episodes: Array.from({ length: n }, (_, i) => ({ id: owner.id * 10 + i, guid: `${owner.podcastGuid}-${i}`, enclosureUrl: 'https://cdn.example/x.mp3' })),
+    owner, complete: true,
+  });
+  const LA = rows(A); const LP = rows(P); const LB = rows(B);
+  const EMPTY = { episodes: [], owner: null, complete: true };
+  const on = (podcast) => ({ podcast });
+  const shape = (l) => (l ? (l.owner?.podcastGuid || `id:${l.owner?.id}`) : null);
+  const naive = {
+    walked: (current, opened) => (current ? opened : null),
+    kept: (_current, _opened, kept) => kept,
+  };
+  const real = { walked: playingShowList, kept: keepPlayingShowList };
+  const vv = [];
+  const v = (label, kind, args, expect, opts = {}) => vv.push({ label, kind, args, expect, ...opts });
+
+  // ── Which list a step walks ─────────────────────────────────────────────
+  v('A plays, A open: A', 'walked', [on(A), LA, null], 'album-a', { alsoNaive: true });
+  v('P plays, P open: P', 'walked', [on(P), LP, LA], 'playlist-p', { alsoNaive: true });
+  v('A plays, P opened after (A kept): A, never P', 'walked', [on(A), LP, LA], 'album-a');
+  v('P plays, A opened after (P kept): P, never A', 'walked', [on(P), LA, LP], 'playlist-p');
+  v('A plays, B opened after P (A still kept): A', 'walked', [on(A), LB, LA], 'album-a');
+  v('A plays, P open, nothing kept (A never listed this session): nowhere', 'walked', [on(A), LP, null], null);
+  v('B plays, P open, A kept: nowhere — neither is B', 'walked', [on(B), LP, LA], null);
+  v('A plays under a second spelling of A (one PI id): A', 'walked', [on(A_BY_ID), LA, null], 'album-a', { alsoNaive: true });
+  v('nothing plays: nowhere', 'walked', [null, LA, LP], null, { alsoNaive: true });
+  v('A plays, an empty write on screen, A kept: A', 'walked', [on(A), EMPTY, LA], 'album-a');
+
+  // ── What a page's write keeps ───────────────────────────────────────────
+  v('A plays from A, P written over it: A is kept', 'kept', [on(A), LA, null, P], 'album-a');
+  v('P plays from P, A written over it: P is kept', 'kept', [on(P), LP, LA, A], 'playlist-p');
+  v('A plays from A, an empty write (no feed yet): A is kept', 'kept', [on(A), LA, null, null], 'album-a');
+  v('A plays from A, A written again (a next page, the order toggle): kept unchanged', 'kept', [on(A), LA, null, A], null, { alsoNaive: true });
+  v('A plays, P on screen, B written over P: A stays kept', 'kept', [on(A), LP, LA, B], 'album-a', { alsoNaive: true });
+  v('A plays, an empty write on screen, P written: A stays kept', 'kept', [on(A), EMPTY, LA, P], 'album-a', { alsoNaive: true });
+  v('nothing plays, A on screen, P written: nothing kept', 'kept', [null, LA, null, P], null, { alsoNaive: true });
+  v('A plays under a second spelling, A on screen, P written: A is kept', 'kept', [on(A_BY_ID), LA, null, P], 'album-a');
+
+  for (const x of vv) compare(x.label, shape(real[x.kind](...x.args)), x.expect);
+  const invoke = (impl, x) => {
+    try {
+      return JSON.stringify(shape((impl === 'real' ? real : naive)[x.kind](...x.args)));
     } catch (e) {
       return `threw ${(e && e.message) || e}`;
     }
