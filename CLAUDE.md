@@ -97,6 +97,7 @@ npm run dev / build / start / lint
 | `check:favbackup` | `lib/favorites-export.ts` — what a backup file must prove before we republish it — and `checkRestore`/`restoreTags`, what a restore flags and repairs | a tampered file republishes a list nobody signed |
 | `check:relaysocket` | `reclaimSocket` — the socket the pinned nostr-tools drops on a failed connect | publishes reach nobody |
 | `check:playlistarchive` | `scripts/playlist-archive.mjs` — the GitHub copy of every community playlist | a copy deleted on a short list, or overwritten by an error page |
+| `check:playlistrss` | `CopyRssButton` and every read of a playlist's feed URL — a source scan, proved on the pre-#717 bytes | the raw feed address on every playlist again |
 | `check:guestkey` | `community/guest-key.ts` — the browser key a playlist with no Nostr account is signed by | the key in a string, log or request; a read error overwrites it |
 | `check:livemerge`, `check:livescan` | `mergeLiveOverPi`, `readPrefixThenScan` — when a read may DELETE a live row | an unreadable feed ends a live show |
 | `check:liveover` | `liveBroadcastIsOver` — stale `live` flags | a badge over silence, or none |
@@ -162,7 +163,7 @@ Each check **imports the real module** via `node --experimental-strip-types`: a 
 ```
 
 **Hot spots: a fixed bug that came back.** A diff that touches one keeps its pin asserting the symptom.
-- A playlist header writes its raw feed address (`<FeedAddress>`) instead of one RSS tile after SHARE: #674 on beta, #717 on main. Pin: `e2e:playlistrss`, which `checks.sh` does not run.
+- A playlist header writes its raw feed address (`<FeedAddress>`) instead of one RSS tile after SHARE: #674 on beta, #717 on main. Pins: `check:playlistrss`, `e2e:playlistrss`.
 - A `?` in a payload handed to Amber kills the signing: NWC backups (cd467c5f), then every boost note (#308). Pins: `check:amber`, `check:ambersafe`.
 - A sign-in or a hydrate replaces a favorites list with a near-empty one: 920491fd, 286d8357, #601. Pins: `check:favsync`, `e2e:favorites`, `e2e:signin-favorites`.
 
