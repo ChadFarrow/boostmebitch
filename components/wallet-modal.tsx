@@ -2,10 +2,10 @@
 
 import { useWalletChange } from '@/lib/use-wallet-change';
 import dynamic from 'next/dynamic';
-import { useState } from 'react';
+import { useState, useSyncExternalStore } from 'react';
 import { ModalShell } from './modal-shell';
 import { hasNwc } from '@/lib/v4v/nwc-state';
-import { hasSpark, sparkAvailable } from '@/lib/v4v/spark';
+import { hasSpark, sparkAvailable, sparkLastFailure, subscribeSparkFailure } from '@/lib/v4v/spark';
 import { hasWebln, isWeblnEnabled, weblnEnable } from '@/lib/v4v/webln';
 import { clearOtherWallets } from '@/lib/v4v/wallets';
 import { recordLastRail } from '@/lib/nostr';
@@ -71,9 +71,11 @@ function railConnected(rail: Rail): boolean {
   return rail === 'nwc' ? hasNwc() : rail === 'spark' ? hasSpark() : isWeblnEnabled();
 }
 
-// Mirrors pickRail() (rail pref first, then NWC > Spark > WebLN priority)
-// but gates WebLN on isWeblnEnabled — inside the wallet UI "active" means
-// the user explicitly enabled it, not merely that the extension exists.
+// Mirrors pickRail() (rail pref first, then NWC > Spark > WebLN priority),
+// which gates a `webln` pref on isWeblnEnabled too (`railWhenUnnamed`,
+// lib/util.ts): "active" means enabled in this page load, not merely that the
+// extension exists. The one difference is pickRail()'s last fallback, which
+// pays from a present-but-not-enabled extension when it is the only wallet.
 function getActiveRail(): Rail | null {
   const pref = storage.railPref.get();
   if (pref && railConnected(pref)) return pref;
@@ -89,6 +91,9 @@ interface Props {
 
 export function WalletModal({ onClose }: Props) {
   const identity = useApp((s) => s.identity);
+  // A Spark wallet the page-load restore could not open: the picker is the
+  // first thing the person sees, so its row says so and the form says why (#304).
+  const sparkDidNotOpen = useSyncExternalStore(subscribeSparkFailure, sparkLastFailure, () => null)?.op === 'connect';
   const backupWithheld = useApp((s) => s.walletBackupWithheld);
   const [view, setView] = useState<WalletView>(firstView);
   // Sync view when wallet state changes externally (e.g. auto-restore completes
@@ -106,8 +111,12 @@ export function WalletModal({ onClose }: Props) {
   });
 
 
-  async function handleConnected(rail: Rail) {
+  async function handleConnected(rail: Rail, opts?: { keepOpen?: boolean }) {
     await clearOtherWallets(rail, identity?.npub);
+    // A connect that worked but left the card something to say — Spark's pasted
+    // seed whose backup reached no relay — stays open on that card. The other
+    // rails are cleared either way: this IS the new wallet.
+    if (opts?.keepOpen) { setView({ kind: 'connected' }); return; }
     onClose();
   }
 
@@ -244,7 +253,7 @@ export function WalletModal({ onClose }: Props) {
             />
           )}
           {rail === 'spark' && (
-            <SparkWallet mode="form" onConnected={() => handleConnected('spark')} />
+            <SparkWallet mode="form" onConnected={(o) => handleConnected('spark', o)} />
           )}
           {rail === 'webln' && (
             <WeblnWallet mode="form" onConnected={() => handleConnected('webln')} />
@@ -321,6 +330,9 @@ export function WalletModal({ onClose }: Props) {
                   {icon} {title}
                   {needsNostr && (
                     <span className="ml-2 text-[11px] text-nostr">◆ Sign in with Nostr</span>
+                  )}
+                  {rail === 'spark' && !needsNostr && !connected && sparkDidNotOpen && (
+                    <span className="ml-2 text-[11px] text-nostr" data-spark-did-not-open>did not open · tap for why</span>
                   )}
                   {switching && activeRail === rail && (
                     <span className="ml-2 text-[11px] text-bolt">(active)</span>
