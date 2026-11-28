@@ -23,6 +23,7 @@ import { PodcastRow } from './podcast-results';
 import { useRevealed, useAutoReveal, ShowMore } from './grouping';
 import { MovedOffer, RowFooter, useMovedNotices } from './moved-offer';
 import { closedService, itemOnClosedHost } from '@/lib/moved-feeds';
+import { displayImage, type ParentFeed } from '@/lib/use-parent-media';
 
 export type FavSort = 'recent' | 'az';
 
@@ -113,10 +114,15 @@ export function UnresolvedFavoriteRow({
  */
 export function FavoriteItemRow({
   ep,
+  parents,
   onOpen,
   footer,
 }: {
   ep: FavoriteEpisode;
+  /** `useParentFeeds`' answer: a row with no image of its own draws its parent
+   *  feed's cover (`displayImage`), as Add songs does. Display only — the row
+   *  stays the store's object, because a heart re-adds it verbatim. */
+  parents: ReadonlyMap<string, ParentFeed>;
   onOpen: (ep: FavoriteEpisode) => void;
   /** A line inside the `<li>`, under the row — see `PodcastRow`'s `footer`. */
   footer?: React.ReactNode;
@@ -135,7 +141,7 @@ export function FavoriteItemRow({
         className="flex-1 min-w-0 flex gap-3 py-3 text-left cursor-pointer"
       >
         <PodcastCover
-          image={ep.image}
+          image={displayImage(ep, parents)}
           title={title}
           seed={ep.itemGuid}
           className="w-14 h-14 border border-bone/20 flex-shrink-0 text-xl"
@@ -362,6 +368,7 @@ export function FavoriteFeedRows({
 export function FavoriteItemRows({
   id,
   rows,
+  parents,
   resetKey,
   hidden,
   noun,
@@ -369,6 +376,9 @@ export function FavoriteItemRows({
 }: {
   id: string;
   rows: FavoriteEpisode[];
+  /** See `FavoriteItemRow`. Required, so a new list of saved items cannot
+   *  forget it and draw letters again. */
+  parents: ReadonlyMap<string, ParentFeed>;
   resetKey: string;
   hidden: boolean;
   noun: (n: number) => string;
@@ -391,6 +401,7 @@ export function FavoriteItemRows({
             <FavoriteItemRow
               key={ep.itemGuid}
               ep={ep}
+              parents={parents}
               onOpen={onOpen}
               footer={movedFooter(itemOnClosedHost(ep), ep.feedGuid, { itemGuid: ep.itemGuid }, ep.carried, notices[ep.itemGuid])}
             />
