@@ -353,13 +353,49 @@ const words = (s) => s.split(/\s+/).filter(Boolean).length
 // one check:* table row (a row and its index paths ran 34-36 words above):
 // the gate's first jobs add pins, and a row this script itself requires
 // should not need a budget argument.
-const BUDGET = 12740
+//
+// LOWERED, 12,740 -> 6,500 words, and a CHARACTER ceiling added (2026-11-29).
+// The reason is outside this repo: Claude Code warns when the instruction files
+// of a session pass 150,000 characters, and a session here loads the global
+// files (~84,800 characters on that day) before this one, which stood at 92,571.
+// Every boostmebitch session was over the limit, on every turn. The budget is
+// now set by what the platform loads, not only by what the prose is worth.
+//
+// The structural move: eight sections an agent needs in one area only — the
+// check:* table and the rules for writing a check, the boost and streaming
+// invariants, signers, publishing to relays, favorites, reads, and the
+// conventions — moved WORD FOR WORD to docs/claude-reference/. Each one leaves
+// its heading (docs and code comments cite "boost invariant 0.5" and
+// "Conventions worth keeping" by name) and one line saying when to read it, and
+// the "Read before you edit" rows name the file too. The rules other files cite
+// as CLAUDE.md's, or that apply to any file, stayed: the nostr-tools pin, the
+// `rateLimit` rule, "a guard that silently withholds must say so", `randomId()`
+// and the issue forms. Nothing was rewritten: every non-blank line of the old
+// file was checked to exist byte for byte in the new CLAUDE.md or in a
+// reference file, and the only lines that differ are seven "Read before you
+// edit" rows, each the old row plus a reference path. 92,571 -> 46,219
+// characters, 12,740 -> 6,004 words.
+//
+// Two numbers now, because they fail for different reasons. CHAR_BUDGET is the
+// platform's: 50,000 keeps a session near 135,000 with room for the global files
+// to grow, and it is counted the way `wc -m` counts it. BUDGET stays the ratchet
+// the notes above describe, matched to the ceiling at this file's ~7.7
+// characters per word, so the slack is the same either way (~500 words). It is
+// NOT a budget for the next rule: a new area rule goes in its reference file,
+// and `check:*` rows go in docs/claude-reference/check-scripts.md, which the
+// completeness test below now reads.
+const BUDGET = 6500
+const CHAR_BUDGET = 50000
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const path = join(root, 'CLAUDE.md')
 
 const text = await readFile(path, 'utf8')
 const total = words(text)
+// Code points, which is what `wc -m` prints in a UTF-8 locale and what a person
+// checking a failure will run. `text.length` counts UTF-16 units and would
+// disagree on any character outside the Basic Multilingual Plane.
+const chars = [...text].length
 
 // Split on `## ` only. `### ` subsections roll up into their parent, because the
 // parent is the unit anyone actually decides about.
@@ -389,32 +425,46 @@ const table = (rows) =>
 // drifted by two scripts and two docs before this existed, with a hand-written
 // count ("Fifty-five") that nothing kept true. A script is named when its
 // `check:<name>` appears in the file; a doc when `docs/<file>.md` does.
+//
+// Since 2026-11-29 the `check:*` table lives in docs/claude-reference/check-scripts.md,
+// so a script counts as named when it appears there or here. A file in
+// docs/claude-reference/ holds rules moved out of this file, so CLAUDE.md must
+// name each one: a reference file nothing here points to is a rule nobody reads.
+const REF_DIR = join(root, 'docs', 'claude-reference')
+const CHECK_TABLE = 'docs/claude-reference/check-scripts.md'
+const checkTable = await readFile(join(root, CHECK_TABLE), 'utf8')
 const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'))
 const unlisted = Object.keys(pkg.scripts)
   .filter((k) => k.startsWith('check:'))
-  .filter((k) => !new RegExp(`${k}(?![a-z0-9])`).test(text))
+  .filter((k) => !new RegExp(`${k}(?![a-z0-9])`).test(text + '\n' + checkTable))
 const docFiles = (await readdir(join(root, 'docs'), { withFileTypes: true }))
   .filter((d) => d.isFile() && d.name.endsWith('.md'))
   .map((d) => d.name)
 const unrouted = docFiles.filter((f) => !text.includes(`docs/${f}`))
-const incomplete = unlisted.length > 0 || unrouted.length > 0
+const refFiles = (await readdir(REF_DIR, { withFileTypes: true }))
+  .filter((d) => d.isFile() && d.name.endsWith('.md'))
+  .map((d) => d.name)
+const unpointed = refFiles.filter((f) => !text.includes(`docs/claude-reference/${f}`))
+const incomplete = unlisted.length > 0 || unrouted.length > 0 || unpointed.length > 0
 
 if (incomplete) {
   console.error('CLAUDE.md does not name everything its tables index:')
-  for (const k of unlisted) console.error(`  - no table row for \`${k}\` (add a row to the check:* table)`)
+  for (const k of unlisted) console.error(`  - no table row for \`${k}\` (add a row to the check:* table in ${CHECK_TABLE})`)
   for (const f of unrouted) console.error(`  - docs/${f} is not in "Read before you edit"`)
+  for (const f of unpointed) console.error(`  - docs/claude-reference/${f} has no line in CLAUDE.md that says when to read it`)
   console.error('')
 }
 
-if (total <= BUDGET) {
-  const left = BUDGET - total
-  console.log(`CLAUDE.md: ${total} words, budget ${BUDGET} (${left} to spare).`)
+if (total <= BUDGET && chars <= CHAR_BUDGET) {
+  console.log(`CLAUDE.md: ${total} words, budget ${BUDGET} (${BUDGET - total} to spare); ${chars} characters, ceiling ${CHAR_BUDGET} (${CHAR_BUDGET - chars} to spare).`)
   if (process.env.CHECK_CLAUDEMD_VERBOSE) console.log(`\n${table(sized)}`)
   else console.log(`Largest section: ${sized[0].name} (${sized[0].words}).`)
   process.exit(incomplete ? 1 : 0)
 }
 
-console.error(`CLAUDE.md is ${total} words; the budget is ${BUDGET}.
+console.error(`CLAUDE.md is ${total} words (budget ${BUDGET}) and ${chars} characters (ceiling ${CHAR_BUDGET}).
+Claude Code warns when a session's instruction files pass 150,000 characters, and
+the global files take ~85,000 of that before this one loads.
 
 Largest sections:
 ${table(sized.slice(0, 5))}
@@ -429,8 +479,10 @@ naming the consequence, and a -> docs/ pointer, then trim an existing entry to p
 for it. If it is not, move it to the docs/ file that already covers the area — the
 "Read before you edit" table already routes anyone to that file before they touch
 the code, so the rule still gets read, just not by every session about every task.
+A rule for an area that has a file in docs/claude-reference/ goes in that file.
 
 Raising BUDGET in scripts/check-claudemd.mjs is a real option and it is not free:
 this file is loaded before any work begins, on every task, whether or not it is
-relevant. Raise it deliberately, not to get past this message.`)
+relevant. Raise it deliberately, not to get past this message. CHAR_BUDGET is not
+this repo's to raise: it is what keeps a session under Claude Code's limit.`)
 process.exit(1)
