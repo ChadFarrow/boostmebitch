@@ -1399,18 +1399,15 @@ export async function connectBunkerFromUri(
  *
  *  Parked, not live: `hasPendingNostrConnect` ignores it, so a deliberate close
  *  does not land the next desktop sheet on the QR screen. It keeps the 10-minute
- *  TTL it was made with, and any sign-in or sign-out discards it
+ *  TTL it was made with and is DELETED once past it (`sweepExpiredNostrConnect`,
+ *  on every read and on page load), and any sign-in or sign-out discards it
  *  (`discardPendingNostrConnect`). The in-memory state still goes: the listener
  *  is the modal's to abandon, and the paste flow's memos are per attempt. */
 export function clearPendingBunkerAttempts(): void {
   pendingClientSks.clear();
   nostrconnectMemo = null;
-  const saved = storage.ncPending.get();
-  if (saved && Date.now() - saved.ts < NC_PENDING_TTL_MS) {
-    storage.ncPending.set({ uri: saved.uri, clientSk: saved.clientSk, ts: saved.ts, parked: true });
-  } else {
-    storage.ncPending.clear();
-  }
+  const saved = sweepExpiredNostrConnect();
+  if (saved) storage.ncPending.set({ uri: saved.uri, clientSk: saved.clientSk, ts: saved.ts, parked: true });
   // Nothing shadows that memo any more. There used to be a Clave handoff record
   // beside it — which URI had already been handed to the app — because the
   // header row launched Clave itself and the modal had to know not to launch it
@@ -1517,10 +1514,10 @@ export function nostrConnectUri(): string {
  *  it is asking about. */
 export function hasPendingNostrConnect(): boolean {
   if (nostrconnectMemo) return true;
-  const saved = storage.ncPending.get();
+  const saved = sweepExpiredNostrConnect();
   // A PARKED pairing is one the user closed the sheet on: kept for reuse, never
   // a reason to open the sheet on its QR screen.
-  return !!saved && !saved.parked && Date.now() - saved.ts < NC_PENDING_TTL_MS;
+  return !!saved && !saved.parked;
 }
 
 // How long a pairing stays resumable across a page load. Deliberately longer
@@ -1528,6 +1525,19 @@ export function hasPendingNostrConnect(): boolean {
 // the pairing becoming unusable, and after a navigation the user needs time to
 // come back and press "again". Same distinction AMBER_PENDING_TTL_MS draws.
 const NC_PENDING_TTL_MS = 10 * 60_000;
+
+/** The stored pairing if it is inside its TTL; an expired one is DELETED, not
+ *  just ignored. A parked key may be one the signer already approved (Clave
+ *  saves its row before the ack), so it must not outlive the reason it was kept.
+ *  Run on every read and once per page load (below). */
+function sweepExpiredNostrConnect(): ReturnType<typeof storage.ncPending.get> {
+  const saved = storage.ncPending.get();
+  if (!saved) return null;
+  if (Date.now() - saved.ts < NC_PENDING_TTL_MS) return saved;
+  storage.ncPending.clear();
+  return null;
+}
+if (typeof window !== 'undefined') sweepExpiredNostrConnect();
 
 function ensureNostrConnectMemo(): { uri: string; clientSk: Uint8Array; secret: string } {
   if (nostrconnectMemo) return nostrconnectMemo;
@@ -1537,8 +1547,8 @@ function ensureNostrConnectMemo(): { uri: string; clientSk: Uint8Array; secret: 
   // nothing about. Reusing the persisted clientSk is what lets the signer
   // recognise an already-approved client and re-ack without a second approval;
   // minting a fresh one here would make that recovery impossible.
-  const saved = storage.ncPending.get();
-  if (saved && Date.now() - saved.ts < NC_PENDING_TTL_MS) {
+  const saved = sweepExpiredNostrConnect();
+  if (saved) {
     try {
       const restored = {
         uri: saved.uri,

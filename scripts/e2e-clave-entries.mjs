@@ -624,7 +624,19 @@ if (SLOW) {
     // budget), and a slow failure ends the ladder (BUNKER_SLOW_ATTEMPT_MS). A
     // third round would be a reconnect storm at a signer that is asleep.
     t.equal('the revive stops after one slow round (no connect in the last minute)', lastMinute, 0);
+    // Must still work: Clave wakes, the user comes back to the page (Amber is
+    // still answering "no permission"), and the link returns with no press.
+    // Under the old rule the refusal had stopped this revive for good.
     clave.setMode('answer');
+    await h1.returnToTab();
+    let back = false;
+    for (let i = 0; i < 40 && !back; i += 1) {
+      await wait(500);
+      await h1.openAccountMenu();
+      // No notice at all — "Checking the link" or "Reconnecting" is not back yet.
+      back = !new RegExp(NOTICE_RE, 'i').test((await h1.menuText()) ?? '');
+    }
+    t.ok('Clave wakes, one return to the page: the link is back with no press', back);
     bad.close();
   }
   await h1.load('/listen');

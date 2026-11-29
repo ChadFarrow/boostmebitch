@@ -246,9 +246,10 @@ try minted a stranger and Clave listed a second connection for one device —
 one of the ways Chad's list reached 3–4 entries (`e2e:claveentries` 7). It now
 PARKS the pairing: the next open offers the same key, Clave updates its row,
 and an ack relay.powr.build still holds signs the user in with no second
-approval (7b). A parked pairing keeps its TTL, is discarded by any sign-in and
-by sign-out, and does not count for `hasPendingNostrConnect`, so the desktop
-sheet does not reopen on the QR screen after a deliberate close.
+approval (7b). A parked pairing keeps its TTL and is deleted once past it
+(`sweepExpiredNostrConnect`, on each read and on page load), is discarded by any
+sign-in and by sign-out, and does not count for `hasPendingNostrConnect`, so the
+desktop sheet does not reopen on the QR screen after a deliberate close.
 
 ### The launcher, reversed three times — and the variable that was missing
 
@@ -1351,10 +1352,12 @@ then threw that last answer, and `runBunkerRestore` read any bare string as a
 refusal. The menu said *"Your signer refused this connection … Sign out and pair
 it again"* — advice that adds a Clave entry beside one that still works — and a
 refusal stops every automatic revive for that pointer, so the link did not come
-back when Clave woke. A "not yet" at the end of the budget is now `unreachable`:
-the revive ladder keeps going, and a real refusal (Clave's `Pairing limit
-reached…`, `Client not paired…`, `user rejected`) still lands in the signer's
-own words.
+back when Clave woke. A "not yet" at the end of the budget is now `unreachable`,
+so the revive is no longer blocked: the ladder runs ONE more round (slow, so it
+then stops — `BUNKER_SLOW_ATTEMPT_MS`), and every foreground return or
+RECONNECT tries again; when Clave answers, the link comes back (9a asserts both
+the stop and the return). A real refusal (Clave's `Pairing limit reached…`,
+`Client not paired…`, `user rejected`) still lands in the signer's own words.
 
 **Still open: Amber's error beats a Clave answer later than 5 s.**
 `NIP46_ERROR_GRACE_MS` holds an error 5 s for a result on the same id. Clave on
