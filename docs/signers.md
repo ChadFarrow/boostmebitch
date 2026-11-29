@@ -1393,6 +1393,74 @@ embed) loses to Amber, and the approval text shows. The field reply time is not
 measured — the only numbers are ~1 s in the 2026-11-01 traffic and 1.2 s in
 Clave's own probe — so the window was not widened on a guess.
 
+### Signer lines in the bug report
+
+**Why.** Chad's Clave report (2026-11-29) carried nothing about the signer, so
+every cause was found by rebuilding Clave's side in a stub — and the one number
+the stub cannot give is how long Clave's notification extension really takes
+while Amber holds the same key. That number decides `NIP46_ERROR_GRACE_MS`.
+Since 2026-11-29 the playback log (`lib/playback-log.ts`, the ring the bug
+report prints, docs/ui.md) carries seven signer lines:
+
+| Line | Written by | Means |
+|---|---|---|
+| `signer.connect via= res= ms=` | `runBunkerRestore` (auth.ts) | a restore with no live link built one |
+| `signer.reconnect via= res= ms=` | the same | a restore found the live link deaf to its ping and rebuilt it |
+| `signer.timeout m= ping=pong\|dead` | `runBunkerCall` (bunker.ts) | a session call gave up; `pong` = the signer is there and held the request past its budget |
+| `signer.notyet m= n= res=wait\|end` | `withApprovalWait` | a "not yet": the first of a wait, and the one that ended it |
+| `signer.reply_held ms= held=` | the hold's `onReply` hook | a result beat a held error; `held` is the number the 5 s window is judged on |
+| `signer.reply_late after=grace ms=` | the same | a result came after the window let the error through |
+| `signer.reply_late after=timeout ms= m=` | `runBunkerCall` | a result came after the call had timed out |
+
+`via` is `app` (page load, RECONNECT), `wake`, `ladder` or `check` (a boost's
+link check); `res` is `ok`, `unreach`, `refused`, `nosess`; `m` is the method
+word of the call label, never the label (`sign_event kind:1` → `sign_event`:
+the kind is request content).
+
+**The line format is NOT the safety.** `formatPlaybackLogLine` FORCES any value
+into its character set and cuts it at 32, so `wss___relay.powr.build`,
+`Pairing_limit_reached` and the first 32 characters of an npub all pass
+`isPlaybackLogLine`. Every value is therefore a member of a closed word set or
+a bounded integer, chosen by the builders in `lib/nostr/signer-log.ts`
+(import-free) from typed or `unknown` input, and `logSigner` (bunker.ts) writes
+only a builder's line. `check:nip46error` feeds hostile input — `bunker://` and
+`nostrconnect://` strings, an npub, a relay URL, a 64-hex key, Clave's own
+refusal — through every slot, and replays the naive raw-text builder to prove
+the test can fail (its lines pass the format and fail membership). Codes use
+`_`: the format admits no `-` in a code and DROPS such a line without an error.
+
+**It says a remote signer is in use, and that two signer apps hold one key.**
+That is the class of fact the owner had removed from the snapshot on 2026-11-04
+(the signer type). Accepted for these lines because without them a signer
+report cannot be diagnosed; nothing in them names the signer app, the user or
+a relay. A new field must keep to that.
+
+**A small share of the ring.** It is shared with playback (150 lines). With
+Amber and Clave on one key EVERY request is a held reply — each wake pings, at
+most every 30 s, and each boost checks the link — so `reply_held` is written for
+the first held reply of a page and then only from `SIGNER_HELD_NOTE_MS` (2 s), the
+near misses. At most `SIGNER_LOG_BURST` (20) signer lines go in any 10 minutes,
+a line equal to the last one is not repeated, and a live link's pong writes
+nothing. A signer as slow as the window is re-asked every 8 to 13 s (the 5 s
+window plus a 2.5–8 s gap) for 90 s, each late answer is a line, and twenty say it.
+
+**The late watch.** With the hook, an entry whose error the window let through
+stays in the listener table for `NIP46_LATE_WATCH_MS` (45 s) to see a result
+after it. Only that result or the watch timer removes it: the library deletes
+after EVERY dispatch, so a second error or an empty reply would otherwise take
+the entry away first. Grace + watch stays under the 60 s settle of the hold
+vectors, which still run with no hook, unchanged. A signature's timeout is its
+90 s approval budget, not the 30 s slice: a slice that ends in a pong keeps
+waiting, so `signer.timeout ping=pong` means the whole budget ran out.
+
+**Proof:** `npm run e2e:twosigners` scenarios 5–8 write every code from the real
+app (one local relay, throwaway keys) and scan the WHOLE ring for the key, the
+npub, the relay and the signer's words.
+
+**Not here yet: a relay-lost line.** It belongs with the re-subscribe patch
+(`lib/nostr/nip46-resubscribe.ts`, PR #729), which is the code that knows a
+relay of the session dropped.
+
 ### A follow list past 849 accounts cannot be signed by ANY remote signer
 
 **FIXED 2026-09-13 for the misdiagnosis and the message; the limit itself is

@@ -31,6 +31,7 @@ import {
   connectBunkerFromUri,
   discardPendingNostrConnect,
   isRemoteSignerError,
+  logSigner,
   markBunkerStale,
   pingBunkerAdapter,
   restoreBunkerFromStorage,
@@ -41,6 +42,7 @@ import {
 import { restoreRefusal } from './nip46-errors';
 import { storage } from '../storage';
 import type { ProfileMetadata } from './profile-metadata';
+import { signerRestoreLine, type SignerVia } from './signer-log';
 
 declare global {
   interface Window {
@@ -291,7 +293,7 @@ let restoreInFlightUri: string | null = null;
  * already running gives that press the honest answer instead — the same one the
  * page-load restore is about to get.
  */
-export function restoreBunkerSigner(): Promise<BunkerRestoreResult> {
+export function restoreBunkerSigner(via: SignerVia = 'app'): Promise<BunkerRestoreResult> {
   // Keyed on the stored pointer, never on "a restore is running". A restore
   // still in flight for a pairing the user has since replaced is about a
   // different signer, and joining it would report the OLD pairing's answer
@@ -299,7 +301,9 @@ export function restoreBunkerSigner(): Promise<BunkerRestoreResult> {
   // same as, and that path returns `no-session` immediately anyway.
   const uri = storage.bunker.get()?.uri ?? null;
   if (restoreInFlight && uri !== null && uri === restoreInFlightUri) return restoreInFlight;
-  const p = runBunkerRestore(uri).finally(() => {
+  // A caller that JOINS a running restore adds no line: the owner's `via` is
+  // what started it.
+  const p = runBunkerRestore(uri, via).finally(() => {
     // Only the OWNER clears. A restore superseded by one for a different
     // pointer must not take down the live one's progress state on its way out.
     if (restoreInFlight !== p) return;
@@ -312,7 +316,27 @@ export function restoreBunkerSigner(): Promise<BunkerRestoreResult> {
   return p;
 }
 
-async function runBunkerRestore(storedUri: string | null): Promise<BunkerRestoreResult> {
+async function runBunkerRestore(storedUri: string | null, via: SignerVia): Promise<BunkerRestoreResult> {
+  const startedAt = Date.now();
+  // A live link at the start means this restore, if it does anything, REBUILDS
+  // one (`signer.reconnect`); none means it builds the first (`signer.connect`).
+  const hadLive = getActiveBunker() !== null;
+  const r = await runBunkerRestoreSteps(storedUri);
+  // ONE line per restore, in fixed words (`signerRestoreLine`), and none for the
+  // two that say nothing: a live link that answered its ping (every healthy wake
+  // and every boost's link check — the 150-line ring is shared with playback),
+  // and a `no-session` with nothing stored to connect to. A refusal's text
+  // stays on screen; the line says only `refused`.
+  if (!PONGS.has(r) && !(r.kind === 'no-session' && storedUri === null)) {
+    logSigner(signerRestoreLine({ rebuilt: hadLive, via, kind: r.kind, ms: Date.now() - startedAt }));
+  }
+  return r;
+}
+
+// The `ok` a live link's PONG produced, as opposed to one a rebuild produced.
+const PONGS = new WeakSet<BunkerRestoreResult>();
+
+async function runBunkerRestoreSteps(storedUri: string | null): Promise<BunkerRestoreResult> {
   // The transport this session already has, if any. Null on a page-load
   // restore, which is the path with nothing to probe and nothing to close.
   const live = getActiveBunker();
@@ -322,7 +346,9 @@ async function runBunkerRestore(storedUri: string | null): Promise<BunkerRestore
     setBunkerRestorePhase('probing');
     if (await pingBunkerAdapter(live)) {
       clearBunkerStale();
-      return { kind: 'ok' };
+      const pong: BunkerRestoreResult = { kind: 'ok' };
+      PONGS.add(pong);
+      return pong;
     }
     // Proven dead: hand its sockets back BEFORE opening their replacement.
     closeStaleBunkerTransport();
@@ -625,7 +651,7 @@ async function maybeReviveBunker({ throttled }: { throttled: boolean }): Promise
   reviveLastAt = startedAt;
   let kind: BunkerRestoreResult['kind'] | null = null;
   try {
-    kind = (await restoreBunkerSigner()).kind;
+    kind = (await restoreBunkerSigner(throttled ? 'wake' : 'ladder')).kind;
   } catch {
     // `restoreBunkerSigner` reports through `bunkerStale`; a revive nobody asked
     // for has nothing else to say. It stays `null`, which the ladder reads as a
@@ -704,7 +730,7 @@ export async function checkSignerLink(): Promise<SignerCheck> {
   if (bunkerBusy()) return { kind: 'ok' };
   let r: BunkerRestoreResult;
   try {
-    r = await restoreBunkerSigner();
+    r = await restoreBunkerSigner('check');
   } catch {
     return { kind: 'unreachable' };
   }

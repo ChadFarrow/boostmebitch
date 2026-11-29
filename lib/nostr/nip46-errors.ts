@@ -183,6 +183,37 @@ const DEFAULT_TIMERS: HoldTimers = {
   clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
 };
 
+/**
+ * How long an entry whose error the window let through stays in the table, to
+ * notice a result that comes AFTER it (`HoldHooks.onReply`, `late: true`).
+ * Only with a hook: without one the entry leaves when it settles, as before.
+ *
+ * It must end well before a minute, because the check's run settles every timer
+ * with one final 60 s tick and then asserts the table is empty: grace + this is
+ * 50 s. A result later than that is a different fault, and the request timeout's
+ * own late watch (`runBunkerCall`, ./bunker.ts) sees one past 30 s.
+ */
+export const NIP46_LATE_WATCH_MS = 45_000;
+
+/** What a result that met a held error looked like, for the bug report's log
+ *  (`signerReplyLine`, ./signer-log.ts). Times are in ms. */
+export type HeldReply = {
+  /** false: it beat the held error; true: it came after the error went through. */
+  late: boolean;
+  /** From the request being stored (`sendRequest`) to the result. */
+  sinceRequestMs: number;
+  /** From the first error on that id to the result. */
+  sinceErrorMs: number;
+};
+
+/** Optional: a report of each result that met a held error, and the clock it
+ *  reads (injected for the check). No hook, no change in behaviour. */
+export type HoldHooks = {
+  onReply?: (r: HeldReply) => void;
+  now?: () => number;
+  watchMs?: number;
+};
+
 const HELD_TABLES = new WeakSet<object>();
 
 /** Has `holdErrorsForResult` already wrapped this table? Wrapping twice would
@@ -220,13 +251,22 @@ export function holdErrorsForResult(
   table: Record<string, Nip46Listener>,
   graceMs: number = NIP46_ERROR_GRACE_MS,
   timers: HoldTimers = DEFAULT_TIMERS,
+  hooks: HoldHooks = {},
 ): Record<string, Nip46Listener> {
   if (isHeldListenerTable(table)) return table;
+  const { onReply } = hooks;
+  const now = hooks.now ?? (() => Date.now());
+  const watchMs = hooks.watchMs ?? NIP46_LATE_WATCH_MS;
   // The entries THIS proxy built, and which of them have settled. `delete` keeps
   // only an entry that is both ours and unsettled, so a raw entry written
   // straight onto the target is never pinned in place.
   const ours = new WeakSet<Nip46Listener>();
   const settled = new WeakSet<Nip46Listener>();
+  // Settled by the window's timer, and kept for `watchMs` to see a late result.
+  // ONLY that result or the watch timer removes one: the library deletes after
+  // every dispatch, so a second error or an empty reply would otherwise take
+  // the entry away before the result it is waiting for.
+  const watching = new WeakSet<Nip46Listener>();
   const held = new Proxy(table, {
     set(target, key, value) {
       if (typeof key !== 'string' || !isListener(value)) {
@@ -234,13 +274,28 @@ export function holdErrorsForResult(
         return true;
       }
       const real = value;
+      const storedAt = now();
       let timer: unknown = null;
+      let errorAt = 0;
+      let watchTimer: unknown = null;
       let chosen: unknown;
       const entry: Nip46Listener = {
         resolve: (result) => {
-          if (settled.has(entry)) return;
+          if (settled.has(entry)) {
+            if (!watching.has(entry)) return;
+            watching.delete(entry);
+            if (watchTimer !== null) timers.clear(watchTimer);
+            // The library's `delete` right after this call now removes it.
+            const at = now();
+            try { onReply?.({ late: true, sinceRequestMs: at - storedAt, sinceErrorMs: at - errorAt }); } catch { /* a report never breaks a request */ }
+            return;
+          }
           settled.add(entry);
-          if (timer !== null) timers.clear(timer);
+          if (timer !== null) {
+            timers.clear(timer);
+            const at = now();
+            try { onReply?.({ late: false, sinceRequestMs: at - storedAt, sinceErrorMs: at - errorAt }); } catch { /* ignore */ }
+          }
           if (target[key] === entry) delete target[key];
           real.resolve(result);
         },
@@ -248,10 +303,19 @@ export function holdErrorsForResult(
           if (settled.has(entry)) return;
           if (timer === null) {
             chosen = error;
+            errorAt = now();
             timer = timers.set(() => {
               if (settled.has(entry)) return;
               settled.add(entry);
-              if (target[key] === entry) delete target[key];
+              if (onReply) {
+                watching.add(entry);
+                watchTimer = timers.set(() => {
+                  watching.delete(entry);
+                  if (target[key] === entry) delete target[key];
+                }, watchMs);
+              } else if (target[key] === entry) {
+                delete target[key];
+              }
               real.reject(chosen);
             }, graceMs);
             return;
@@ -265,7 +329,7 @@ export function holdErrorsForResult(
     },
     deleteProperty(target, key) {
       const entry: unknown = Reflect.get(target, key);
-      if (isListener(entry) && ours.has(entry) && !settled.has(entry)) return true;
+      if (isListener(entry) && ours.has(entry) && (!settled.has(entry) || watching.has(entry))) return true;
       Reflect.deleteProperty(target, key);
       return true;
     },
