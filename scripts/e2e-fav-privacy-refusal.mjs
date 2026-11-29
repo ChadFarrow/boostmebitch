@@ -218,6 +218,13 @@ if (MOBILE) t.equal('no sideways overflow with the error up', await overflow(), 
 // ---------------------------------------------------------------------------
 console.log('\n--- 2. Switch again once the relay accepts: the entries move, the dialog closes ---');
 refusing = false;
+// CROSS A SECOND BOUNDARY before the retry. Pressed within the same second as
+// the refused publish, the retry was refused too ("publish reached no relay")
+// in 2 of 5 desktop runs on 2026-11-29, with this relay accepting — the same
+// on a main build with this script; 0 of 4 with this wait. Why a same-second
+// retry reaches no relay is not traced here (a user pressing Switch again that
+// fast would see it); this scenario is about the dialog, so it waits.
+await new Promise((r) => setTimeout(r, 1100));
 t.ok('Switch is pressed again', await pressAndSettle('Switch'));
 t.equal('the dialog closed', await dialogState(), null);
 const moved = latest();
