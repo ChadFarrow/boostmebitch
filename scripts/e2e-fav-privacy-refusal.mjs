@@ -30,6 +30,10 @@
 //      in plain words ("your signer did not answer in time", getErrorMessage in
 //      lib/util.ts), never `Bunker sign_event kind:10333 timed out after 30000ms`.
 //      Needs #731 (on ui-batch until the batch merges).
+//   2d. The same signer on "Not on Nostr" with "Also remove my entries": the
+//      withdraw throws into the dialog's OUTER catch, which names no state it
+//      cannot know ("Something went wrong: your signer did not answer in time.
+//      Close this and check your favorites setting…"); nothing is taken down.
 //   3. The first-favorite prompt (mode never chosen) holds its error too: it no
 //      longer closes itself over a refusal, and the answer is kept.
 // Against main, 1 and 3 fail: the dialog closes (measured, see the PR).
@@ -152,6 +156,21 @@ const pressAndSettle = async (label) => {
   return pressed;
 };
 
+// E2E_SHOTS=<dir> saves the open dialog at phone and desktop width for the
+// review gate (CDP device emulation, never a window size).
+async function shoot(name) {
+  if (!process.env.E2E_SHOTS) return;
+  mkdirSync(process.env.E2E_SHOTS, { recursive: true });
+  for (const [tag, width, height, mobile] of [['phone', 390, 844, true], ['desktop', 1280, 800, false]]) {
+    await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: mobile ? 3 : 1, mobile });
+    await wait(500);
+    const { data } = (await send('Page.captureScreenshot', { format: 'png' })).result;
+    writeFileSync(`${process.env.E2E_SHOTS}/${name}-${tag}.png`, Buffer.from(data, 'base64'));
+  }
+  if (MOBILE) await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
+  else await send('Emulation.clearDeviceMetricsOverride');
+}
+
 const seedDevice = () => js(`(() => { localStorage.clear();
   localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify([`ws://127.0.0.1:${PORT}`]))});
   localStorage.setItem('bmb:fav_private_optin', '1');
@@ -243,19 +262,28 @@ t.ok('...never the library sentence', !/timed out after|\d+ms\b|Bunker /.test(th
 t.equal('the relay still holds the private list', latest()?.id, beforeThrow?.id);
 t.equal('the setting is still Private', await storedMode(), 'private');
 if (MOBILE) t.equal('no sideways overflow with the error up', await overflow(), 0);
-// E2E_SHOTS=<dir> saves the dialog with this error at phone and desktop width
-// for the review gate (CDP device emulation, never a window size).
-if (process.env.E2E_SHOTS) {
-  mkdirSync(process.env.E2E_SHOTS, { recursive: true });
-  for (const [name, width, height, mobile] of [['phone', 390, 844, true], ['desktop', 1280, 800, false]]) {
-    await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: mobile ? 3 : 1, mobile });
-    await wait(500);
-    const { data } = (await send('Page.captureScreenshot', { format: 'png' })).result;
-    writeFileSync(`${process.env.E2E_SHOTS}/fav-privacy-signer-timeout-${name}.png`, Buffer.from(data, 'base64'));
-  }
-  if (MOBILE) await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
-  else await send('Emulation.clearDeviceMetricsOverride');
-}
+await shoot('fav-privacy-signer-timeout');
+t.ok('Cancel closes it', await pressInDialog('Cancel') && await until(`!${DIALOG}`, 5000));
+
+// ---------------------------------------------------------------------------
+console.log('\n--- 2d. the same signer on a withdraw: the outer catch, in plain words ---');
+const beforeWithdraw = latest();
+await js(`(() => { const t = document.querySelector('button[aria-haspopup="menu"][aria-label^="Favorites are"]'); if (t) t.click(); return 1; })()`);
+await until(`!![...document.querySelectorAll('[role="menuitemradio"]')].find((x) => x.textContent.trim() === 'Not on Nostr')`, 5000);
+await js(`(() => { const b = [...document.querySelectorAll('[role="menuitemradio"]')].find((x) => x.textContent.trim() === 'Not on Nostr'); if (b && !b.disabled) b.click(); return 1; })()`);
+await until(`!!${DIALOG}`, 5000);
+t.equal('the stop-syncing dialog is up', (await dialogState())?.heading, 'Stop syncing to Nostr?');
+t.ok('"Also remove my entries" is the choice', await js(`!![...document.querySelectorAll('input[name="fav-withdraw"]')][0]?.checked`));
+t.ok('Switch is pressed', await pressAndSettle('Switch'));
+const withdrawn = await dialogState();
+t.ok('the dialog is still open', withdrawn !== null);
+t.ok('...a sentence that names no state it cannot know, in plain words',
+  /^Something went wrong: your signer did not answer in time\. Close this and check your favorites setting before you try again\.$/.test(withdrawn?.alert ?? ''), withdrawn?.alert);
+t.ok('...never the library sentence', !/timed out after|\d+ms\b|Bunker /.test(withdrawn?.alert ?? ''), withdrawn?.alert);
+t.equal('nothing was taken down: the relay holds the same list', latest()?.id, beforeWithdraw?.id);
+t.equal('the setting is still Private (the withdraw threw before it was saved)', await storedMode(), 'private');
+if (MOBILE) t.equal('no sideways overflow with the error up', await overflow(), 0);
+await shoot('fav-privacy-withdraw-timeout');
 t.ok('Cancel closes it', await pressInDialog('Cancel') && await until(`!${DIALOG}`, 5000));
 signThrows = null;
 

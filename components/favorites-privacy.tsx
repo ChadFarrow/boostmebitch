@@ -426,7 +426,14 @@ export function FavoritesPrivacyModal({
       }
       onClose();
     } catch (e) {
-      setError(getErrorMessage(e, 'Something went wrong.'));
+      // TWO DIFFERENT STATES END HERE, so the copy claims neither: a withdraw
+      // that threw before the choice was saved (nothing changed), and a
+      // hydrate that threw after a move had landed (the setting DID change).
+      // It points at the setting the page shows instead. The reason is
+      // `getErrorMessage`'s, so a signer timeout reads in plain words; its
+      // trailing full stop is trimmed so the sentence does not end in two.
+      const why = getErrorMessage(e, 'no reason was given').replace(/[.\s]+$/, '');
+      setError(`Something went wrong: ${why}. Close this and check your favorites setting before you try again.`);
     } finally {
       setBusy(false);
     }
