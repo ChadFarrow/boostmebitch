@@ -94,7 +94,8 @@ export async function POST(req: Request) {
     // A ban that landed after the isBanned read above is caught inside the INSERT.
     if (row === 'banned') return BANNED();
     // The ZAP tile's hint (rules.ts, `cleanMakerLn`). Stored after the row, and a
-    // database without the column only loses the hint (store.ts, `setMakerLn`).
+    // failed write (no column, or any other error) only loses the hint: `setMakerLn`
+    // never throws, so a saved playlist never answers 500 (store.ts).
     const makerLn = cleanMakerLn(raw.makerLn, textHoldsSecret);
     if (makerLn !== undefined) await setMakerLn(row.id, makerLn);
     notifyPodcastIndexAfter(row.id, 'publish');

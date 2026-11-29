@@ -243,7 +243,12 @@ export async function listBans(): Promise<{ pubkey: string; bannedAt: string; ba
 // deploy that reaches a database without it keeps every feed, list and SAVE working,
 // and only the hint is missing until `npm run community:schema` runs.
 
-/** Store (a string) or clear (null) the maker's Lightning address. False: no column. */
+/**
+ * Store (a string) or clear (null) the maker's Lightning address. False: not stored.
+ * NEVER throws. POST and PUT call it AFTER the playlist row is saved, so a throw here
+ * answered 500 for a playlist that exists, and a maker who pressed PUBLISH again got
+ * a second copy of it. The hint only lights the tile; losing it costs nothing else.
+ */
 export async function setMakerLn(id: string, makerLn: string | null): Promise<boolean> {
   try {
     await db().query(
@@ -254,9 +259,12 @@ export async function setMakerLn(id: string, makerLn: string | null): Promise<bo
   } catch (e) {
     if (isMissingColumn(e)) {
       console.warn('[community] no maker_ln column: run `npm run community:schema`; the ZAP hint is not stored');
-      return false;
+    } else {
+      // The code only: a pg error's message can quote the statement's values.
+      const code = e && typeof e === 'object' ? String((e as { code?: unknown }).code ?? 'none') : 'none';
+      console.warn(`[community] the ZAP hint was not stored (code ${code}); the playlist is saved`);
     }
-    throw e;
+    return false;
   }
 }
 

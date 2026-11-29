@@ -208,12 +208,21 @@ export function ZapDialog({
             >
               {state === 'busy' ? 'paying…' : state === 'done' ? `✓ zapped ${amount} sats ⚡` : unanswered ? 'check your wallet' : `Send ${amount} sats`}
             </button>
-            {err && <p className="text-xs text-red-400 mt-2">{err}</p>}
-            {unanswered && (
-              <p className="text-xs text-muted mt-2">
-                Your wallet did not answer, so this zap may have been paid. Check your wallet before you zap again.
-              </p>
-            )}
+            {/* The result of Send is a status message (WCAG 4.1.3), and the button it
+                came from goes disabled, so a screen reader would hear nothing. Both
+                regions are ALWAYS rendered: a region mounted together with its text is
+                often not announced. The alert is empty (0 px) until a failure. */}
+            <div role="alert" data-zap-alert>
+              {err && <p className="text-xs text-red-400 mt-2">{err}</p>}
+              {unanswered && (
+                <p className="text-xs text-muted mt-2">
+                  Your wallet did not answer, so this zap may have been paid. Check your wallet before you zap again.
+                </p>
+              )}
+            </div>
+            <p role="status" className="sr-only" data-zap-status>
+              {state === 'busy' ? 'Paying…' : state === 'done' ? `Zapped ${amount} sats.` : ''}
+            </p>
           </>
         )}
     </ModalShell>

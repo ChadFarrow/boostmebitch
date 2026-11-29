@@ -311,10 +311,14 @@ t.ok('it says which playlist and which address', sub.includes(`For the playlist 
 t.equal('the amount opens at 100 (no saved default)', await js(`${zapDialog}.querySelector('input[type=number]').value`), '100');
 t.ok('the dialog fits at 390 px', await overflowFree());
 await shot('2-dialog');
+// The result of Send is announced (WCAG 4.1.3): both live regions are there BEFORE any
+// result, because a region mounted together with its text is often not read out.
+t.ok('the result regions are rendered before Send (an empty alert, an empty status)', await js(`(() => { const a = ${zapDialog}.querySelector('[role=alert][data-zap-alert]'); const st = ${zapDialog}.querySelector('[role=status][data-zap-status]'); return !!a && !!st && a.textContent === '' && st.textContent === ''; })()`));
 await setValue(`${zapDialog}.querySelector('input[type=text]')`, 'thanks for the brunch');
 t.ok('Send names the amount', await js(`[...${zapDialog}.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Send 100 sats')`));
 await js(`[...${zapDialog}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Send 100 sats').click()`);
 t.ok('the dialog says it zapped', await waitFor(`/zapped 100 sats/i.test(${zapDialog}?.innerText ?? '')`, 15000), await js(`${zapDialog}?.innerText`));
+t.equal('...and its status region says so to a screen reader', await js(`${zapDialog}?.querySelector('[role=status][data-zap-status]')?.textContent ?? null`), 'Zapped 100 sats.');
 t.ok('...and the lightning bolt strikes', await waitFor(`window.__bolts === 1`, 5000), String(await js(`window.__bolts`)));
 t.equal('...and moves (no reduced motion here)', await js(`window.__boltMoves`), true);
 t.ok('...and it is the logo bolt, loaded', await js(`(() => { const i = document.querySelector('[data-zap-bolt] img'); return !!i && i.getAttribute('src') === '/icons/bmb/zap-bolt.svg' && i.complete && i.naturalWidth > 0; })()`), await js(`document.querySelector('[data-zap-bolt] img')?.getAttribute('src')`));
@@ -363,6 +367,7 @@ t.ok('the tile appears (the address exists)', await waitFor(TILE, 20000));
 t.ok('the dialog opens', (await clickTile()) && await waitFor(zapDialog, 8000));
 await js(`[...${zapDialog}.querySelectorAll('button')].find((b) => /^Send /.test(b.textContent.trim())).click()`);
 t.ok('the dialog says the provider does not support zaps', await waitFor(`/does not support Nostr zaps/.test(${zapDialog}?.innerText ?? '')`, 10000), await js(`${zapDialog}?.innerText`));
+t.ok('...inside the alert region, so a screen reader hears it', await js(`/does not support Nostr zaps/.test(${zapDialog}?.querySelector('[role=alert][data-zap-alert]')?.textContent ?? '')`));
 t.equal('no invoice was requested', callbacks.length, 0);
 t.equal('the wallet was not asked', await js(`window.__paid.length`), 0);
 t.equal('no bolt on a refusal', await js(`window.__bolts`), 0);
