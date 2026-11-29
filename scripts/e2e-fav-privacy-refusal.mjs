@@ -34,6 +34,7 @@
 //      longer closes itself over a refusal, and the answer is kept.
 // Against main, 1 and 3 fail: the dialog closes (measured, see the PR).
 
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { createRelay } from './local-relay.mjs';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44, nip04 } from 'nostr-tools';
@@ -242,6 +243,19 @@ t.ok('...never the library sentence', !/timed out after|\d+ms\b|Bunker /.test(th
 t.equal('the relay still holds the private list', latest()?.id, beforeThrow?.id);
 t.equal('the setting is still Private', await storedMode(), 'private');
 if (MOBILE) t.equal('no sideways overflow with the error up', await overflow(), 0);
+// E2E_SHOTS=<dir> saves the dialog with this error at phone and desktop width
+// for the review gate (CDP device emulation, never a window size).
+if (process.env.E2E_SHOTS) {
+  mkdirSync(process.env.E2E_SHOTS, { recursive: true });
+  for (const [name, width, height, mobile] of [['phone', 390, 844, true], ['desktop', 1280, 800, false]]) {
+    await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: mobile ? 3 : 1, mobile });
+    await wait(500);
+    const { data } = (await send('Page.captureScreenshot', { format: 'png' })).result;
+    writeFileSync(`${process.env.E2E_SHOTS}/fav-privacy-signer-timeout-${name}.png`, Buffer.from(data, 'base64'));
+  }
+  if (MOBILE) await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
+  else await send('Emulation.clearDeviceMetricsOverride');
+}
 t.ok('Cancel closes it', await pressInDialog('Cancel') && await until(`!${DIALOG}`, 5000));
 signThrows = null;
 
