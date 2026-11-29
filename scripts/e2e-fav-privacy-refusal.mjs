@@ -296,6 +296,17 @@ signThrows = null;
 
 // ---------------------------------------------------------------------------
 console.log('\n--- 3. the first-favorite prompt holds its error too ---');
+// A FRESH ACCOUNT STATE as well as a fresh device. The settings backup
+// (kind:30078, lib/nostr/settings-backup.ts) carries `favPrivacy` and goes out
+// 1.5 s after a choice, behind a relay read, so a mode an earlier scenario put
+// back can land seconds later — and a fresh device restores it, which answers
+// the very question this scenario asks. Measured 2026-11-29: after 2d, 2c's
+// put-back landed during this setup, the read settled as Private with no
+// notice, and every step below failed on desktop (not under MOBILE timing).
+// Leave the page so nothing more is in flight, then drop that backup.
+await send('Page.navigate', { url: `${APP}/privacy` });
+await wait(1500);
+for (const [id, e] of relay.events) if (e.kind === 30078 && e.pubkey === pk) relay.events.delete(id);
 // An AMBIGUOUS wire (entries in both halves) leaves the mode unchosen
 // (`seedModeFromWire` answers null), which is how a device reaches the
 // first-favorite question with a list already out there.
