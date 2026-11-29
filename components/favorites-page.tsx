@@ -135,7 +135,7 @@ export function FavoritesPage() {
 
   const feedRows = useMemo(() => Object.values(favorites), [favorites]);
   const itemRows = useMemo(() => Object.values(favoriteEpisodes), [favoriteEpisodes]);
-  // Playlists favorited on THIS DEVICE ONLY (lib/device-favorites.ts): Podcast
+  // Playlists favorited on THIS DEVICE until PI lists them (lib/device-favorites.ts): Podcast
   // Index does not hold them, so they are not on the shared list and not in
   // `favorites`. Rendered in their own section, counted in the tabs and the
   // total as the feed half of their medium, and never handed to anything that
@@ -788,7 +788,7 @@ export function FavoritesPage() {
                 <Section
                   key="favpage:device"
                   listId={`${feedsListId}device`}
-                  heading="playlists on this device only"
+                  heading="playlists saved on this device"
                   shown={deviceShown.length}
                   ofTotal={deviceRows.filter((r) => inTab(r, tab)).length}
                   collapsed={collapsed.has('favpage:device')}

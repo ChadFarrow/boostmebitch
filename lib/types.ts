@@ -496,7 +496,7 @@ export interface StoredBoostLeg {
 }
 
 /**
- * A playlist favorited ON THIS DEVICE ONLY (`bmb:devfavs:<npub>`), because
+ * A playlist favorited ON THIS DEVICE until PI lists it (`bmb:devfavs:<npub>`), because
  * Podcast Index does not hold it, so no device can resolve a guid for it (Chad,
  * 2026-11-29: "Worst case scenario they stay local to Boost Me Bitch").
  *

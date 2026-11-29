@@ -6,7 +6,7 @@ import type { DeviceFavorite, Podcast } from './types';
 import { feedUrlKey, fnvHash, httpUrl, isPlaylistMedium } from './util';
 
 /**
- * Playlists favorited ON THIS DEVICE ONLY — the favorite a playlist gets when
+ * Playlists favorited ON THIS DEVICE until Podcast Index lists them — the favorite a playlist gets when
  * Podcast Index does not hold it (Chad, 2026-11-29: "We still allow users to
  * favorite them. Worst case scenario they stay local to Boost Me Bitch").
  *

@@ -366,7 +366,7 @@ export function FavoriteFeedRows({
 }
 
 /**
- * Playlists favorited on THIS DEVICE ONLY (lib/device-favorites.ts). Each row is
+ * Playlists favorited on THIS DEVICE until PI lists them (lib/device-favorites.ts). Each row is
  * the row a not-in-PI playlist has on `/playlists`, rebuilt from the stored feed
  * URL, so opening it takes the same path; its heart is the device heart, so a
  * press removes the entry. `piUnasked`: whether PI holds the feed TODAY was not

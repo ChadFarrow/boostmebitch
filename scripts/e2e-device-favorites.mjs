@@ -13,7 +13,7 @@
 //   1. On /playlists a playlist row with no guid has a heart, and a press saves
 //      it under `bmb:devfavs:<account>` by feed URL — not in `bmb:favorites`.
 //      A not-in-PI feed that is NOT a playlist still has no heart.
-//   2. /favorites lists it under "playlists on this device only", counts it in
+//   2. /favorites lists it under "playlists saved on this device", counts it in
 //      the total, filters it, and its heart removes it.
 //   3. THE MOVE. A device favorite whose feed now renders from a Podcast Index
 //      record (a feed id and a guid) moves into the real favorites, with its
@@ -194,7 +194,7 @@ for (const [width, size] of [['390', phone], ['1280', desktop]]) {
   t.equal(`${width}: a not-in-PI playlist has an empty device heart`, await heartState('E2E not in PI'), {
     pressed: 'false',
     label: 'Favorite playlist on this device',
-    title: 'Favorite on this device only (Podcast Index does not list this playlist yet)',
+    title: 'Favorite on this device (until Podcast Index lists this playlist)',
   });
   t.equal(`${width}: a playlist PI holds keeps the ordinary heart`, (await heartState('E2E in PI'))?.label, 'Favorite podcast');
   await rowsReady('E2E album not in PI');
@@ -223,8 +223,8 @@ for (const [width, size] of [['390', phone], ['1280', desktop]]) {
   await until('document.readyState === "complete"');
   await until(`!!document.querySelector('[aria-label="Filter favorites"]')`, 20000);
   await wait(800);
-  const heading = await js(`[...document.querySelectorAll('section > button[aria-expanded]')].map((b) => b.querySelector('span')?.textContent.trim().toLowerCase() ?? '').find((s) => s.startsWith('playlists on this device only')) ?? null`);
-  t.equal(`${width}: /favorites has the device section`, heading, 'playlists on this device only — 1');
+  const heading = await js(`[...document.querySelectorAll('section > button[aria-expanded]')].map((b) => b.querySelector('span')?.textContent.trim().toLowerCase() ?? '').find((s) => s.startsWith('playlists saved on this device')) ?? null`);
+  t.equal(`${width}: /favorites has the device section`, heading, 'playlists saved on this device — 1');
   t.ok(`${width}: the total counts it`, /\b1 saved\b/i.test(await js(`document.body.innerText`)));
   t.equal(`${width}: the row's heart is filled`, (await heartState('E2E not in PI'))?.pressed, 'true');
   const [fsw, fcw] = await overflow();
