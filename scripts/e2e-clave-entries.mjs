@@ -614,9 +614,16 @@ if (SLOW) {
       menus.add(line);
       await wait(5_000);
     }
-    const asked = clave.methodsSince(t0);
-    console.log(`  · 3 min after the verdict: Clave was asked ${asked.length}× (${asked.filter((x) => x === 'connect').length} connect); menu lines: ${JSON.stringify([...menus])}`);
+    const connects = (at) => clave.methodsSince(at).filter((x) => x === 'connect').length;
+    const lastMinute = connects(Date.now() - 60_000);
+    console.log(`  · connects: ${connects(t0)} since the restore began, ${connects(t1)} in the 3 min after the verdict, ${lastMinute} in its last minute`);
+    console.log(`  · menu lines: ${JSON.stringify([...menus])}`);
     t.equal('...nor later, while the revive keeps asking', refusedLater, false);
+    // ONE more round, then quiet. The health flag's transition arms the
+    // ladder's first rung; that rung's restore is SLOW (the whole 90 s
+    // budget), and a slow failure ends the ladder (BUNKER_SLOW_ATTEMPT_MS). A
+    // third round would be a reconnect storm at a signer that is asleep.
+    t.equal('the revive stops after one slow round (no connect in the last minute)', lastMinute, 0);
     clave.setMode('answer');
     bad.close();
   }
