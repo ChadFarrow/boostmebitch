@@ -2287,7 +2287,9 @@ function extractRssImageUrl(xml: string): string | undefined {
  * anything, so it cannot know the guid resolves — and a feed favorite writes
  * that guid to a shared kind:10333 list with no undo, where an unresolvable one
  * is an unopenable placeholder forever. The guid being present on the wire is
- * not the test; being resolvable is.
+ * not the test; being resolvable is. The page still offers a heart on a playlist
+ * built here: the device-only favorite (`<FavHeart>`, lib/device-favorites.ts),
+ * keyed by feed URL, which never reaches the shared list.
  *
  * **`isPreview` here therefore means "this record was built without asking PI",
  * NOT "PI does not hold this feed" — a caller that renders it as the second
