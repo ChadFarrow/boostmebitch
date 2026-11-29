@@ -63,10 +63,17 @@ export type SignerAfter = (typeof SIGNER_AFTER_WORDS)[number];
 export const SIGNER_LOG_MAX_MS = 3_600_000;
 const MAX_ATTEMPTS = 99;
 
+// Only the builders below make a `SignerLogLine`: the brand cannot be written
+// outside this file, so `logSigner` cannot be handed hand-made fields.
+declare const SIGNER_LINE: unique symbol;
 export type SignerLogLine = {
-  code: SignerLogCode;
-  fields: Record<string, string | number>;
+  readonly code: SignerLogCode;
+  readonly fields: Readonly<Record<string, string | number>>;
+  readonly [SIGNER_LINE]: true;
 };
+function line(code: SignerLogCode, fields: Record<string, string | number>): SignerLogLine {
+  return { code, fields } as SignerLogLine;
+}
 
 function member<T extends string>(set: readonly T[], v: unknown, fallback: T): T {
   return typeof v === 'string' && (set as readonly string[]).includes(v) ? (v as T) : fallback;
@@ -99,37 +106,28 @@ export function signerResultWord(kind: unknown): SignerResultWord {
  *  is every healthy wake and every boost's link check, and they would push the
  *  playback lines out of the 150-line ring. */
 export function signerRestoreLine(o: { rebuilt: boolean; via: unknown; kind: unknown; ms: unknown }): SignerLogLine {
-  return {
-    code: o.rebuilt === true ? 'signer.reconnect' : 'signer.connect',
-    fields: {
-      via: member(SIGNER_VIA_WORDS, o.via, 'app'),
-      res: signerResultWord(o.kind),
-      ms: boundedInt(o.ms, SIGNER_LOG_MAX_MS),
-    },
-  };
+  return line(o.rebuilt === true ? 'signer.reconnect' : 'signer.connect', {
+    via: member(SIGNER_VIA_WORDS, o.via, 'app'),
+    res: signerResultWord(o.kind),
+    ms: boundedInt(o.ms, SIGNER_LOG_MAX_MS),
+  });
 }
 
 /** A session request that gave up with no answer. `ping`: what the probe after
  *  the silence found — `dead` raised the red dot, `pong` means the signer is
  *  there and was still holding the request when the budget ran out. */
 export function signerTimeoutLine(label: unknown, ping: unknown): SignerLogLine {
-  return {
-    code: 'signer.timeout',
-    fields: { m: signerMethodWord(label), ping: member(SIGNER_PING_WORDS, ping, 'dead') },
-  };
+  return line('signer.timeout', { m: signerMethodWord(label), ping: member(SIGNER_PING_WORDS, ping, 'dead') });
 }
 
 /** A "not yet" answer (`isApprovalPending`). Written on the FIRST of a wait and
  *  on the one that ends it (`ended`), never on each re-issue between. */
 export function signerNotYetLine(label: unknown, attempt: unknown, ended: unknown): SignerLogLine {
-  return {
-    code: 'signer.notyet',
-    fields: {
-      m: signerMethodWord(label),
-      n: boundedInt(attempt, MAX_ATTEMPTS),
-      res: ended === true ? 'end' : 'wait',
-    },
-  };
+  return line('signer.notyet', {
+    m: signerMethodWord(label),
+    n: boundedInt(attempt, MAX_ATTEMPTS),
+    res: ended === true ? 'end' : 'wait',
+  });
 }
 
 /**
@@ -151,20 +149,17 @@ export function signerReplyLine(o: {
   label?: unknown;
 }): SignerLogLine {
   if (o.late !== true) {
-    return {
-      code: 'signer.reply_held',
-      fields: {
-        ms: boundedInt(o.sinceRequestMs, SIGNER_LOG_MAX_MS),
-        held: boundedInt(o.sinceErrorMs, SIGNER_LOG_MAX_MS),
-      },
-    };
+    return line('signer.reply_held', {
+      ms: boundedInt(o.sinceRequestMs, SIGNER_LOG_MAX_MS),
+      held: boundedInt(o.sinceErrorMs, SIGNER_LOG_MAX_MS),
+    });
   }
   const fields: Record<string, string | number> = {
     after: member(SIGNER_AFTER_WORDS, o.after, 'grace'),
     ms: boundedInt(o.sinceRequestMs, SIGNER_LOG_MAX_MS),
   };
   if (o.label !== undefined) fields.m = signerMethodWord(o.label);
-  return { code: 'signer.reply_late', fields };
+  return line('signer.reply_late', fields);
 }
 
 // ---- how many lines ---------------------------------------------------------

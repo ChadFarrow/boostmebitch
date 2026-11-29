@@ -34,7 +34,11 @@ import { isPlaybackLogLine, PLAYBACK_LOG_CAP } from './playback-log-line';
 // satisfy. A line that fails is dropped, never repaired. The same ring holds
 // the PAYMENT lines (`pay.*`, written by `sendBoost`, `checkLeg` and
 // `resendLeg`): a rail, a result and a fixed reason word (`legLogFields`),
-// never an amount, a recipient, a payment hash or an error's own text.
+// never an amount, a recipient, a payment hash or an error's own text. And the
+// SIGNER lines (`signer.*`, built only by `lib/nostr/signer-log.ts`): closed
+// words and bounded numbers, never a label, a key, an npub, a relay, a
+// connection string or the signer's own text. They do show that a remote
+// signer is in use (docs/signers.md, "Signer lines in the bug report").
 
 export interface BugReportAnswers {
   happened: string;
