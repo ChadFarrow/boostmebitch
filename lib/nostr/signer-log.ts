@@ -180,8 +180,8 @@ export function signerReplyLine(o: {
 //    hold says only "fine". A hold past 2 s is the near miss the 5 s window is
 //    judged on, and every one of those is kept.
 //  - At most `SIGNER_LOG_BURST` signer lines in any `SIGNER_LOG_WINDOW_MS`. A
-//    signer as slow as the window re-issues every few seconds for 90 s, and
-//    each re-issue's late answer is a line; twenty of them say it.
+//    signer as slow as the window is re-asked every 8 to 13 s for 90 s (the
+//    window plus a 2.5-8 s gap), and each late answer is a line; twenty say it.
 
 export const SIGNER_HELD_NOTE_MS = 2_000;
 export const SIGNER_LOG_BURST = 20;

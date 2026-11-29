@@ -852,13 +852,30 @@ section('Signer lines in the bug report: closed words only, never what the line 
   check('a label is read up to its first space only', signerMethodWord('sign_event kind:1 extra'), 'sign_event');
   check('...and only an exact member counts', signerMethodWord('sign_events'), 'other');
 
-  // THE NAIVE BUILDER: raw text in. Its lines PASS the line format — which is
-  // exactly why the format is not the test — and fail set membership.
-  const naiveLines = HOSTILE.filter((h) => typeof h === 'string' && h).map((h) => ({ code: 'signer.timeout', fields: { m: h, ping: 'dead' } }));
-  check('the naive builder\'s lines still pass isPlaybackLogLine (the format forces them in)',
+  // THE NAIVE BUILDERS: raw text in, through EVERY text slot of every code.
+  // Their lines PASS the line format — which is exactly why the format is not
+  // the test — and fail set membership. One naive builder per slot, so a slot
+  // the membership test forgot is a visible failure here.
+  const NAIVE = [
+    (h) => ({ code: 'signer.connect', fields: { via: h, res: 'ok', ms: 1 } }),
+    (h) => ({ code: 'signer.connect', fields: { via: 'app', res: h, ms: 1 } }),
+    (h) => ({ code: 'signer.reconnect', fields: { via: h, res: 'ok', ms: 1 } }),
+    (h) => ({ code: 'signer.reconnect', fields: { via: 'app', res: h, ms: 1 } }),
+    (h) => ({ code: 'signer.timeout', fields: { m: h, ping: 'dead' } }),
+    (h) => ({ code: 'signer.timeout', fields: { m: 'ping', ping: h } }),
+    (h) => ({ code: 'signer.notyet', fields: { m: h, n: 1, res: 'wait' } }),
+    (h) => ({ code: 'signer.notyet', fields: { m: 'ping', n: 1, res: h } }),
+    (h) => ({ code: 'signer.reply_late', fields: { after: h, ms: 1 } }),
+    (h) => ({ code: 'signer.reply_late', fields: { after: 'timeout', ms: 1, m: h } }),
+    (h) => ({ code: 'signer.reply_held', fields: { ms: h, held: 1 } }),
+    (h) => ({ code: 'signer.reply_held', fields: { ms: 1, held: h } }),
+  ];
+  const naiveLines = NAIVE.flatMap((build) => HOSTILE.filter((h) => typeof h === 'string' && h).map(build));
+  check(`the ${NAIVE.length} naive builders' ${naiveLines.length} lines still pass isPlaybackLogLine (the format forces them in)`,
     naiveLines.every((l) => isPlaybackLogLine(fmt(l) ?? '')), true);
-  check('...and EVERY one fails set membership',
-    naiveLines.every((l) => closedProblem(l) !== ''), true);
+  const naivePassed = naiveLines.filter((l) => closedProblem(l) === '');
+  for (const l of naivePassed) console.error(`  FAIL  a naive line passed membership: ${fmt(l)}`);
+  check('...and EVERY one fails set membership', naivePassed.length, 0);
 }
 
 // ---------------------------------------------------------------------------
