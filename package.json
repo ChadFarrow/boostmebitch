@@ -77,6 +77,7 @@
     "publish:site-profile:buddy": "node --experimental-strip-types --env-file=.env.buddy.local scripts/publish-site-profile.mjs",
     "relay": "node scripts/local-relay.mjs",
     "seed:relay": "node --experimental-strip-types scripts/seed-local-relay.mjs",
+    "e2e:devfavs": "node scripts/e2e-device-favorites.mjs",
     "e2e:favorites": "node scripts/e2e-favorites.mjs",
     "e2e:favrefusal": "node scripts/e2e-fav-privacy-refusal.mjs",
     "e2e:signin-favorites": "node --experimental-strip-types scripts/e2e-signin-favorites.mjs",

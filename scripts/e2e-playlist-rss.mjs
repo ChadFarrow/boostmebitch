@@ -70,11 +70,12 @@ const PLAYLISTS = [
   },
   {
     key: 'thirdparty',
-    // v4vmusic: no Podcast Index guid, so no heart and no SHARE link. The RSS
-    // tile is this page's only way to its feed.
+    // v4vmusic: no Podcast Index guid, so no SHARE link, and the heart is the
+    // device-only favorite (`bmb:devfavs`, lib/device-favorites.ts; Chad,
+    // 2026-11-29). The RSS tile is this page's only way to its feed.
     feedUrl: 'https://v4vmusic.com/playlist/508a029b-020f-4334-9704-e0a9a5f800fb.xml',
     podcast: { id: -78, title: 'Christmas', author: 'Sir Libre', medium: 'musicL', isPreview: true },
-    want: ['RSS'],
+    want: ['FAV', 'RSS'],
   },
   {
     key: 'valuefunding',
@@ -235,9 +236,11 @@ for (const [label, metrics] of [['390 x 844, mobile', MOBILE], ['1280 x 900', DE
       t.ok(`${p.key}: no javascript: string reached the page`, await js(`![...document.querySelectorAll('[href]')].some((a) => /^javascript:/i.test(a.getAttribute('href')))`));
       continue;
     }
-    // RSS sits right after SHARE (or first, where there is no SHARE).
+    // RSS sits right after SHARE; where there is no SHARE, right after the
+    // heart (a not-in-PI playlist's device-only FAV), or first.
     const at = words.indexOf('RSS');
-    t.ok(`${p.key}: RSS follows SHARE`, words.includes('SHARE') ? words[at - 1] === 'SHARE' : at === 0, JSON.stringify(words));
+    const before = words.includes('SHARE') ? 'SHARE' : words.includes('FAV') ? 'FAV' : null;
+    t.ok(`${p.key}: RSS follows ${before ?? 'nothing'}`, before ? words[at - 1] === before : at === 0, JSON.stringify(words));
     t.ok(`${p.key}: the RSS tile wears its own mark, not the share mark`, await js(`(() => {
       const rss = document.querySelector(${JSON.stringify(RSS_TILE)})?.querySelector('svg')?.innerHTML;
       const share = [...document.querySelectorAll('main .tile')].find((x) => /SHARE/.test(x.textContent))?.querySelector('svg')?.innerHTML;

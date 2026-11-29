@@ -5,7 +5,7 @@
 // raw key strings live in exactly one file and SSR/quota guards aren't
 // duplicated across components.
 
-import type { Episode, NewEpisodeMarks, FavoriteEpisode, FavoritePodcast, HistoryItem, Podcast, QueueItem, StoredBoost } from './types';
+import type { DeviceFavorite, Episode, NewEpisodeMarks, FavoriteEpisode, FavoritePodcast, HistoryItem, Podcast, QueueItem, StoredBoost } from './types';
 import type { DiscoveredNote, FavoritesBaseline, FavoritesPrivacy, MuteListState, ProfileMetadata } from './nostr';
 // Value import, so it must come from the import-free leaf rather than the
 // './nostr' barrel: the barrel pulls in relays.ts, which imports this module,
@@ -14,7 +14,7 @@ import { emptyMuteState, type MuteCipher } from './nostr/mute-state';
 // `lib/util.ts` imports nothing at runtime (its one import line is type-only,
 // which is what lets the check scripts load it under plain Node), so taking a
 // value import from it here cannot close a cycle.
-import { capDismissed, FAV_NEW_CAP, httpUrl, LISTEN_QUEUE_CAP, PLAY_HISTORY_CAP, PLAYBACK_RATES, readLiveRefresh, trimForQueue, withoutStoredValue, episodeWithoutValue, type LiveRefresh } from './util';
+import { capDismissed, FAV_NEW_CAP, feedUrlKey, httpUrl, LISTEN_QUEUE_CAP, PLAY_HISTORY_CAP, PLAYBACK_RATES, readLiveRefresh, trimForQueue, withoutStoredValue, episodeWithoutValue, type LiveRefresh } from './util';
 import type { PlaylistDraft, PlaylistSong } from './community/rules';
 import type { StreamLedger } from './v4v/stream-ledger';
 // An import-free leaf (`check:newmusic` scans it), so a value import here
@@ -98,6 +98,7 @@ const KEYS = {
   favView: 'bmb:fav_view',            // JSON {tab,sort,split} — the /favorites control row. A device SETTING, not a cache: deliberately absent from EVICTABLE_PREFIXES. (Replaced 'bmb:fav_panel_open', which described a home-page panel that no longer exists; stale values there are inert.)
   newMarksPrefix: 'bmb:newmarks',     // + ':<npub>' — `{ checkedAt, marks: { [podcastGuid]: datePublished }, rows, uncovered, failed }`: the "new episodes" list on /favorites AND what this device has already shown you of it. The rows are the persisted thing and the marks describe them — holding the rows in React state alone made the CHECK consume the list rather than the reader. Seconds, because that is the unit Podcast Index's `since` takes back. A user-facing READ MARKER, not a cache — nothing on any wire records what this device showed somebody — so deliberately absent from EVICTABLE_PREFIXES, same class as bmb:listen_queue and bmb:ep_order. Evicting it does not cost a refetch, it re-announces a week of episodes as new. Pruned to the current favorites on every write (lib/util.ts `pruneMarks`).
   artistFollowsPrefix: 'bmb:artists', // + ':<npub>' — `{ [feedGuid]: { feedGuid, feedUrl, title, addedAt } }`: artists followed with ♡ ARTIST on an album page, for NEW MUSIC. ON THIS DEVICE ONLY and on purpose: never on the shared kind:10333 list until cross-app artist favorites are decided (owner, 2026-11-15) — see `ArtistFollow` in lib/new-music.ts. A user DECISION, not a cache, so deliberately absent from EVICTABLE_PREFIXES.
+  deviceFavoritesPrefix: 'bmb:devfavs', // + ':<npub>' — `{ [feedUrlKey]: { feedUrl, title, author, image, medium, addedAt } }`: playlists favorited ON THIS DEVICE (until PI lists them) because Podcast Index does not hold them, so no guid can go on the shared kind:10333 list (Chad, 2026-11-29). Moved to the real favorites by `<FavHeart>` once PI answers with a record — see `DeviceFavorite` in lib/types.ts. A user DECISION, not a cache, so deliberately absent from EVICTABLE_PREFIXES.
   newMusicPrefix: 'bmb:newmusic',     // + ':<npub>' — `{ checkedAt, seen: { [publisherGuid]: albumKey[] }, checked, rows, dismissed, uncovered, makers }`: the "new music" list on /favorites (new albums from favorited PUBLISHER feeds) AND which albums this device has seen each artist list. `makers` names the publisher feeds that list only playlists — a playlist maker's, never an artist's (lib/new-music.ts `splitListing`). A user-facing READ MARKER like bmb:newmarks, not a cache, so deliberately absent from EVICTABLE_PREFIXES: evicting it makes every artist a first look again and drops the list the reader has not read. Pruned to the current publisher favorites on every pass (lib/new-music.ts `pruneNewMusic`).
   listenQueuePrefix: 'bmb:listen_queue', // + ':<npub>' — the "Up Next" cross-show listen queue. An ORDERED ARRAY, never a keyed object: the order IS the data. A user DECISION, not a network-regenerable cache — deliberately absent from EVICTABLE_PREFIXES, same class as bmb:ep_order and bmb:list_unlock. Items are trimmed at ENQUEUE (lib/util.ts `trimForQueue`) and capped at LISTEN_QUEUE_CAP. No migration from any global key: there has never been one.
   favoritesPrefix: 'bmb:favorites',
@@ -365,6 +366,41 @@ function coerceArtistFollows(raw: unknown): Record<string, ArtistFollow> {
   return out;
 }
 const artistFollowsChanged = createObservable();
+
+/** Playlists favorited on this device until PI lists them. Read and written per ENTRY, like
+ *  the artist follows: one bad entry must not drop the rest. Keyed by
+ *  `feedUrlKey` of an http(s) feed address, whatever key the value arrived
+ *  under, so two spellings of one feed cannot both be stored. */
+const MAX_DEVICE_FAVORITES = 500;
+function coerceDeviceFavorites(raw: unknown): Record<string, DeviceFavorite> {
+  const out: Record<string, DeviceFavorite> = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  const text = (v: unknown, max: number) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : undefined);
+  for (const v of Object.values(raw as Record<string, unknown>)) {
+    if (Object.keys(out).length >= MAX_DEVICE_FAVORITES) break;
+    if (!v || typeof v !== 'object') continue;
+    const o = v as Record<string, unknown>;
+    const feedUrl = httpUrl(typeof o.feedUrl === 'string' ? o.feedUrl : undefined);
+    if (!feedUrl || feedUrl.length > 2048) continue;
+    const key = feedUrlKey(feedUrl);
+    if (!key) continue;
+    const f: DeviceFavorite = {
+      feedUrl,
+      addedAt: typeof o.addedAt === 'number' && Number.isFinite(o.addedAt) ? o.addedAt : 0,
+    };
+    const title = text(o.title, 300);
+    const author = text(o.author, 300);
+    const medium = text(o.medium, 40)?.toLowerCase();
+    const image = httpUrl(typeof o.image === 'string' ? o.image : undefined);
+    if (title) f.title = title;
+    if (author) f.author = author;
+    if (medium) f.medium = medium;
+    if (image && image.length <= 2048) f.image = image;
+    out[key] = f;
+  }
+  return out;
+}
+const deviceFavoritesChanged = createObservable();
 
 function coerceStoredBoost(b: StoredBoost): StoredBoost {
   if (!b || !Array.isArray(b.legs)) return b;
@@ -2434,6 +2470,22 @@ export const storage = {
       return ok;
     },
     subscribe: (fn: () => void) => artistFollowsChanged.subscribe(fn),
+  },
+
+  /** Playlists favorited on THIS device until PI lists them — see `bmb:devfavs` in KEYS.
+   *  `set` returns whether the value reached disk and notifies `subscribe`. */
+  deviceFavorites: {
+    get: (npub: string | null | undefined): Record<string, DeviceFavorite> => {
+      const raw = safeGet(identityKey(KEYS.deviceFavoritesPrefix, npub));
+      if (!raw) return {};
+      try { return coerceDeviceFavorites(JSON.parse(raw)); } catch { return {}; }
+    },
+    set: (npub: string | null | undefined, v: Record<string, DeviceFavorite>): boolean => {
+      const ok = safeSet(identityKey(KEYS.deviceFavoritesPrefix, npub), JSON.stringify(coerceDeviceFavorites(v)));
+      deviceFavoritesChanged.notify();
+      return ok;
+    },
+    subscribe: (fn: () => void) => deviceFavoritesChanged.subscribe(fn),
   },
 
   /** Favorites are namespaced by npub; signed-out users use `:guest`. */
