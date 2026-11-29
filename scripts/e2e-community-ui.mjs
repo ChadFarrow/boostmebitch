@@ -580,8 +580,13 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
     const f = window.fetch;
     window.fetch = (...a) => {
       let mode = null; try { mode = localStorage.getItem('__e2eStore'); } catch {}
-      if (mode && String(a[0]) === '/api/community-playlists') {
-        if (mode === 'down') return Promise.resolve(new Response('{}', { status: 503 }));
+      const u = String(a[0]);
+      // 'down' is the WHOLE store down: the Community list AND the owner reads
+      // ('?owner=') of "Your playlists", as when the database cannot be reached.
+      if (mode === 'down' && (u === '/api/community-playlists' || u.startsWith('/api/community-playlists?owner='))) {
+        return Promise.resolve(new Response('{}', { status: 503 }));
+      }
+      if (mode && u === '/api/community-playlists') {
         if (mode === 'dupe') return Promise.resolve(new Response(JSON.stringify({ playlists: [{ id: '11111111-1111-4111-8111-111111111111', title: 'DUPE STORED', description: '', feedUrl: 'https://v4vmusic.com/playlist/508a029b-020f-4334-9704-e0a9a5f800fb.xml', podcastGuid: 'dupe-guid', ownerPubkey: 'a'.repeat(64), ownerNpub: 'npub1dupe', coverUrl: '', songCount: 1, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' }] }), { status: 200 }));
       }
       return f(...a);
@@ -633,6 +638,14 @@ t.ok('store down: the curated rows are still listed', await waitFor(`${community
 t.ok('store down: the line names the missing half, with a RETRY', await js(`${community}.innerText.includes("Playlists made on BMB couldn't be loaded just now.") && !![...${community}.querySelectorAll('[data-testid=store-down] button')].find((b) => b.textContent.includes('RETRY'))`));
 t.ok('store down: not folded into a count ("1 more")', await js(`!/\\d+ more couldn't be loaded/.test(${community}.innerText) && !/\\d+ of \\d+ playlists/i.test(${community}.innerText)`));
 t.ok('store down: no stored row, no EDIT', await js(`!${community}.innerText.includes('e2e community playlist') && !document.querySelector('a[data-edit-playlist]')`));
+// "Your playlists" asks the store for the owner's rows on its own: a failed read is
+// "couldn't load" with a RETRY, never "No playlists yet" (an empty claim).
+const yours = `document.querySelector('[data-your-playlists]')`;
+t.ok('store down: Your playlists says its read failed, with a RETRY, never "No playlists yet"', await waitFor(`!!${yours} && ${yours}.innerText.includes("couldn't load your published playlists") && [...${yours}.querySelectorAll('button')].some((b) => b.textContent.includes('RETRY')) && !${yours}.innerText.includes('No playlists yet')`, 20000));
+// RETRY once the store answers again: the published row comes back, with its EDIT.
+await js(`localStorage.removeItem('__e2eStore'); 1`);
+await js(`[...${yours}.querySelectorAll('button')].find((b) => b.textContent.includes('RETRY')).click(); 1`);
+t.ok('Your playlists RETRY: the published row comes back, with its EDIT', await waitFor(`${yours}.innerText.includes('e2e community playlist') && !!${yours}.querySelector('a[data-edit-playlist][href="/playlists/make?id=${id}"]')`, 30000));
 // a stored playlist and a curated one with the same feed URL: one row
 await js(`localStorage.setItem('__e2eStore', 'dupe'); 1`);
 await go('/playlists');
