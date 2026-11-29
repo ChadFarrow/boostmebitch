@@ -26,10 +26,19 @@
 //   2. Pressing Switch again once the relay accepts moves the entries and closes.
 //   2b. The reverse, on a list that now STATES its mode: a refused switch to
 //      Public keeps the private list and the Private setting.
+//   2c. A signer that THROWS the bunker's timeout sentence: the dialog shows it
+//      in plain words ("your signer did not answer in time", getErrorMessage in
+//      lib/util.ts), never `Bunker sign_event kind:10333 timed out after 30000ms`.
+//      Needs #731 (on ui-batch until the batch merges).
+//   2d. The same signer on "Not on Nostr" with "Also remove my entries": the
+//      withdraw throws into the dialog's OUTER catch, which names no state it
+//      cannot know ("Something went wrong: your signer did not answer in time.
+//      Close this and check your favorites setting…"); nothing is taken down.
 //   3. The first-favorite prompt (mode never chosen) holds its error too: it no
 //      longer closes itself over a refusal, and the answer is kept.
 // Against main, 1 and 3 fail: the dialog closes (measured, see the PR).
 
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { createRelay } from './local-relay.mjs';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44, nip04 } from 'nostr-tools';
@@ -55,6 +64,8 @@ const ALBUM = 'fce40d63-ef30-5c85-af07-d99b3c759807';
 const OTHER_ALBUM = '93007b6c-2093-5ddb-9b5f-7226c93d67e0';
 
 let refusing = false;
+// 2c: the text the signer throws instead of signing, or null to sign.
+let signThrows = null;
 const published = [];
 const relay = createRelay({
   port: 0,
@@ -94,7 +105,10 @@ page.on(async (m) => {
   let out, err = null;
   try {
     if (fn === 'getPublicKey') out = pk;
-    else if (fn === 'signEvent') out = finalizeEvent(args[0], sk);
+    else if (fn === 'signEvent') {
+      if (signThrows) throw new Error(signThrows);
+      out = finalizeEvent(args[0], sk);
+    }
     else if (fn === 'nip44.encrypt') out = nip44.v2.encrypt(args[1], convo);
     else if (fn === 'nip44.decrypt') out = nip44.v2.decrypt(args[1], convo);
     else if (fn === 'nip04.encrypt') out = await nip04.encrypt(sk, args[0], args[1]);
@@ -141,6 +155,21 @@ const pressAndSettle = async (label) => {
   await until(`(() => { const d = ${DIALOG}; return !d || (!${WORKING} && !!d.querySelector('[role="alert"]')?.textContent.trim()); })()`, 45000, 250);
   return pressed;
 };
+
+// E2E_SHOTS=<dir> saves the open dialog at phone and desktop width for the
+// review gate (CDP device emulation, never a window size).
+async function shoot(name) {
+  if (!process.env.E2E_SHOTS) return;
+  mkdirSync(process.env.E2E_SHOTS, { recursive: true });
+  for (const [tag, width, height, mobile] of [['phone', 390, 844, true], ['desktop', 1280, 800, false]]) {
+    await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: mobile ? 3 : 1, mobile });
+    await wait(500);
+    const { data } = (await send('Page.captureScreenshot', { format: 'png' })).result;
+    writeFileSync(`${process.env.E2E_SHOTS}/${name}-${tag}.png`, Buffer.from(data, 'base64'));
+  }
+  if (MOBILE) await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
+  else await send('Emulation.clearDeviceMetricsOverride');
+}
 
 const seedDevice = () => js(`(() => { localStorage.clear();
   localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify([`ws://127.0.0.1:${PORT}`]))});
@@ -189,6 +218,13 @@ if (MOBILE) t.equal('no sideways overflow with the error up', await overflow(), 
 // ---------------------------------------------------------------------------
 console.log('\n--- 2. Switch again once the relay accepts: the entries move, the dialog closes ---');
 refusing = false;
+// CROSS A SECOND BOUNDARY before the retry. Pressed within the same second as
+// the refused publish, the retry was refused too ("publish reached no relay")
+// in 2 of 5 desktop runs on 2026-11-29, with this relay accepting — the same
+// on a main build with this script; 0 of 4 with this wait. Why a same-second
+// retry reaches no relay is not traced here (a user pressing Switch again that
+// fast would see it); this scenario is about the dialog, so it waits.
+await new Promise((r) => setTimeout(r, 1100));
 t.ok('Switch is pressed again', await pressAndSettle('Switch'));
 t.equal('the dialog closed', await dialogState(), null);
 const moved = latest();
@@ -218,7 +254,59 @@ t.ok('Cancel closes it', await pressInDialog('Cancel') && await until(`!${DIALOG
 refusing = false;
 
 // ---------------------------------------------------------------------------
+console.log('\n--- 2c. a signer that throws the bunker timeout: plain words, not the library sentence ---');
+signThrows = 'Bunker sign_event kind:10333 timed out after 30000ms';
+const beforeThrow = latest();
+await js(`(() => { const t = document.querySelector('button[aria-haspopup="menu"][aria-label^="Favorites are"]'); if (t) t.click(); return 1; })()`);
+await until(`!![...document.querySelectorAll('[role="menuitemradio"]')].find((x) => x.textContent.trim() === 'Public')`, 5000);
+await js(`(() => { const b = [...document.querySelectorAll('[role="menuitemradio"]')].find((x) => x.textContent.trim() === 'Public'); if (b && !b.disabled) b.click(); return 1; })()`);
+await until(`!!${DIALOG}`, 5000);
+t.ok('Switch is pressed', await pressAndSettle('Switch'));
+const thrown = await dialogState();
+t.ok('the dialog is still open', thrown !== null);
+t.ok('...saying the signer did not answer, in plain words', /your signer did not answer in time/.test(thrown?.alert ?? ''), thrown?.alert);
+t.ok('...never the library sentence', !/timed out after|\d+ms\b|Bunker /.test(thrown?.alert ?? ''), thrown?.alert);
+t.equal('the relay still holds the private list', latest()?.id, beforeThrow?.id);
+t.equal('the setting is still Private', await storedMode(), 'private');
+if (MOBILE) t.equal('no sideways overflow with the error up', await overflow(), 0);
+await shoot('fav-privacy-signer-timeout');
+t.ok('Cancel closes it', await pressInDialog('Cancel') && await until(`!${DIALOG}`, 5000));
+
+// ---------------------------------------------------------------------------
+console.log('\n--- 2d. the same signer on a withdraw: the outer catch, in plain words ---');
+const beforeWithdraw = latest();
+await js(`(() => { const t = document.querySelector('button[aria-haspopup="menu"][aria-label^="Favorites are"]'); if (t) t.click(); return 1; })()`);
+await until(`!![...document.querySelectorAll('[role="menuitemradio"]')].find((x) => x.textContent.trim() === 'Not on Nostr')`, 5000);
+await js(`(() => { const b = [...document.querySelectorAll('[role="menuitemradio"]')].find((x) => x.textContent.trim() === 'Not on Nostr'); if (b && !b.disabled) b.click(); return 1; })()`);
+await until(`!!${DIALOG}`, 5000);
+t.equal('the stop-syncing dialog is up', (await dialogState())?.heading, 'Stop syncing to Nostr?');
+t.ok('"Also remove my entries" is the choice', await js(`!![...document.querySelectorAll('input[name="fav-withdraw"]')][0]?.checked`));
+t.ok('Switch is pressed', await pressAndSettle('Switch'));
+const withdrawn = await dialogState();
+t.ok('the dialog is still open', withdrawn !== null);
+t.ok('...a sentence that names no state it cannot know, in plain words',
+  /^Something went wrong: your signer did not answer in time\. Close this and check your favorites setting before you try again\.$/.test(withdrawn?.alert ?? ''), withdrawn?.alert);
+t.ok('...never the library sentence', !/timed out after|\d+ms\b|Bunker /.test(withdrawn?.alert ?? ''), withdrawn?.alert);
+t.equal('nothing was taken down: the relay holds the same list', latest()?.id, beforeWithdraw?.id);
+t.equal('the setting is still Private (the withdraw threw before it was saved)', await storedMode(), 'private');
+if (MOBILE) t.equal('no sideways overflow with the error up', await overflow(), 0);
+await shoot('fav-privacy-withdraw-timeout');
+t.ok('Cancel closes it', await pressInDialog('Cancel') && await until(`!${DIALOG}`, 5000));
+signThrows = null;
+
+// ---------------------------------------------------------------------------
 console.log('\n--- 3. the first-favorite prompt holds its error too ---');
+// A FRESH ACCOUNT STATE as well as a fresh device. The settings backup
+// (kind:30078, lib/nostr/settings-backup.ts) carries `favPrivacy` and goes out
+// 1.5 s after a choice, behind a relay read, so a mode an earlier scenario put
+// back can land seconds later — and a fresh device restores it, which answers
+// the very question this scenario asks. Measured 2026-11-29: after 2d, 2c's
+// put-back landed during this setup, the read settled as Private with no
+// notice, and every step below failed on desktop (not under MOBILE timing).
+// Leave the page so nothing more is in flight, then drop that backup.
+await send('Page.navigate', { url: `${APP}/privacy` });
+await wait(1500);
+for (const [id, e] of relay.events) if (e.kind === 30078 && e.pubkey === pk) relay.events.delete(id);
 // An AMBIGUOUS wire (entries in both halves) leaves the mode unchosen
 // (`seedModeFromWire` answers null), which is how a device reaches the
 // first-favorite question with a list already out there.

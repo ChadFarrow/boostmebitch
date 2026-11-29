@@ -78,8 +78,14 @@ export function BunkerApprovalNotice({ className = '' }: { className?: string })
   if (!stage.waiting) return null;
   const what = approvalRequestText(stage.label);
 
+  // A WAIT, NOT A FAULT, so it wears the quiet border every other neutral box
+  // here uses, never the magenta the faults and refusals use. Chad's Clave
+  // report (2026-11-29) named "many red messages": this, the restore notice
+  // and the note's "Publishing…" line all said "something is wrong" while the
+  // app was only waiting. The fault (the reconnect banner, the red dot) keeps
+  // the colour, so the colour keeps its meaning.
   return (
-    <div className={`border border-nostr/40 bg-nostr/10 p-2 flex flex-col gap-1 ${className}`}>
+    <div className={`border border-bone/15 bg-bone/5 p-2 flex flex-col gap-1 ${className}`}>
       <span className="text-[11px] text-bone">
         ◆ Waiting for you to approve in your signer
         {stage.attempt > 1 ? ` (asked ${stage.attempt}×)` : ''} — approve it and this

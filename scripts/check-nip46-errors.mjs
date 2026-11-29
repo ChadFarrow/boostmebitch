@@ -52,6 +52,12 @@ import {
 } from '../lib/nostr/nip46-errors.ts';
 import { readFileSync } from 'node:fs';
 import { importFreeProblems, explainImportFree } from './import-free.mjs';
+import {
+  getErrorMessage,
+  plainSignerText,
+  SIGNER_LINK_CLOSED_TEXT,
+  SIGNER_NO_ANSWER_TEXT,
+} from '../lib/util.ts';
 
 let failures = 0;
 
@@ -188,6 +194,65 @@ section('The naive text-only matcher is replayed over EVERY vector');
 }
 
 // ---------------------------------------------------------------------------
+section('Every surface that shows a signer failure reads it through getErrorMessage');
+// ---------------------------------------------------------------------------
+//
+// `getErrorMessage` (lib/util.ts) is where a signer failure's text is made fit
+// for a screen: it turns the bunker's `Bunker <label> timed out after <n>ms`
+// and nostr-tools' closed-signer sentence into plain words. A surface that
+// renders `e.message` itself shows the raw library sentence again, with no
+// error anywhere — the favorites privacy dialog, the NWC backup errors and the
+// favorites clean-up line did, after #731 had fixed the rest (2026-11-29).
+// These files each catch a failure of a signer call (a publish, a backup's
+// encrypt or decrypt) and put its text on screen. A console line is exempt:
+// the raw sentence is the useful one there.
+{
+  const SURFACES = [
+    'components/favorites-privacy.tsx',
+    'components/nwc-wallet.tsx',
+    'lib/nostr/favorites-hydrator.ts',
+    'components/favorites-page.tsx',
+    'components/nostr-auth/sign-in-modal.tsx',
+    'components/nostr-auth/account-menu.tsx',
+    'components/boost-modal/index.tsx',
+    'components/boost-all-modal.tsx',
+    'components/profile-editor.tsx',
+    'components/nostr-note-card.tsx',
+    'components/live-chat.tsx',
+    'components/episode-social-thread.tsx',
+    'components/episode-nostr-feed.tsx',
+  ];
+  const RAW = [
+    /\(\s*\w+\s+as\s+Error\s*\)\s*\?\.\s*message/,
+    /\b(\w+)\s+instanceof\s+Error\s*\?\s*\1\.message\b/,
+  ];
+  const rawLines = (text) => text.split('\n')
+    .map((line, i) => ({ n: i + 1, line }))
+    .filter(({ line }) => !/console\.(warn|error|log|info)/.test(line) && RAW.some((re) => re.test(line)));
+  for (const file of SURFACES) {
+    const found = rawLines(readFileSync(new URL(`../${file}`, import.meta.url), 'utf8'));
+    for (const { n, line } of found) console.error(`          ${file}:${n}  ${line.trim()}`);
+    check(`${file}: no error text rendered without getErrorMessage`, found.length, 0);
+  }
+  // The scan bites: the lines it was written against (main before this
+  // section) are caught, and the shapes that must stay legal are not.
+  const OLD = [
+    "      setError((e as Error)?.message ?? 'Something went wrong.');",
+    "      setErr(`Backup failed: ${e instanceof Error ? e.message : 'unknown error'}`);",
+    "        const msg = e instanceof Error ? e.message : String(e);",
+    "        return `nothing removed — ${(e as Error)?.message ?? e}`;",
+  ];
+  for (const line of OLD) check(`caught: ${line.trim()}`, rawLines(line).length, 1);
+  const LEGAL = [
+    "      setErr(`Backup failed: ${getErrorMessage(e, 'unknown error')}`);",
+    "      console.warn('[favorites] publish failed:', (e as Error)?.message ?? e);",
+    "  return e instanceof Error && /invalid plaintext size/i.test(e.message);",
+    "      setRefusal(r.kind === 'refused' ? r.message : null);",
+  ];
+  for (const line of LEGAL) check(`legal: ${line.trim()}`, rawLines(line).length, 0);
+}
+
+// ---------------------------------------------------------------------------
 section('How big a NIP-46 request may be, and what it costs to measure it wrong');
 // ---------------------------------------------------------------------------
 //
@@ -320,6 +385,59 @@ section('MUST STILL WORK: only the encrypt-side refusal counts as "too large"');
   check('null', isRequestTooLarge(null), false);
   check('an object with a message field',
     isRequestTooLarge({ message: 'invalid plaintext size' }), false);
+}
+
+// ---------------------------------------------------------------------------
+section('What a signer failure SAYS on screen: two library sentences in plain words');
+// ---------------------------------------------------------------------------
+//
+// Every surface reads a signer failure through `getErrorMessage` (lib/util.ts),
+// which runs `plainSignerText` over an Error's message. Two shapes only, both
+// anchored: our own `withTimeout` sentence and nostr-tools 2.19.4's closed-
+// signer sentence (lib/esm/nip46.js). Everything else passes through, above all
+// a signer's own refusal, which arrives as a bare STRING and is quoted.
+{
+  const TRANSLATED = [
+    ['Bunker sign_event kind:1 timed out after 30000ms', SIGNER_NO_ANSWER_TEXT],
+    ['Bunker sign_event kind:10333 timed out after 30000ms', SIGNER_NO_ANSWER_TEXT],
+    ['Bunker connect timed out after 30000ms', SIGNER_NO_ANSWER_TEXT],
+    ['Bunker get_public_key timed out after 90000ms', SIGNER_NO_ANSWER_TEXT],
+    ['Bunker nip44_decrypt timed out after 30000ms', SIGNER_NO_ANSWER_TEXT],
+    ['Bunker ping timed out after 10000ms', SIGNER_NO_ANSWER_TEXT],
+    ['this signer is not open anymore, create a new one', SIGNER_LINK_CLOSED_TEXT],
+  ];
+  // MUST STILL PASS THROUGH, word for word.
+  const UNTOUCHED = [
+    'Spark connection timed out — check your network and try again',
+    'nip44 decrypt timed out',
+    'value playback receipt timed out',
+    'Subscription closed before connection was established.',
+    'Pairing limit reached. Unpair a client in Clave first.',
+    'user rejected',
+    'no permission',
+    'publish timed out',
+    'Bunker sign_event kind:1 timed out after 30000ms — and more',
+    'Error: Bunker sign_event kind:1 timed out after 30000ms',
+    'this signer is not open anymore',
+    'Bunker sign_event timed out',
+  ];
+  for (const [raw, want] of TRANSLATED) {
+    check(`"${raw}" → "${want}"`, plainSignerText(raw), want);
+    check('...and through getErrorMessage from an Error', getErrorMessage(new Error(raw), 'x'), want);
+  }
+  for (const raw of UNTOUCHED) check(`untouched: "${raw}"`, plainSignerText(raw), raw);
+  // A signer's own words arrive as a STRING (nip46.js rejects with the error
+  // text); they are quoted, so even a string with a translated SHAPE stays.
+  check('a bare string is never translated, whatever it says',
+    getErrorMessage('Bunker connect timed out after 30000ms', 'x'), 'Bunker connect timed out after 30000ms');
+  check('the words claim no more than a timeout proves', /nothing|not signed|failed to sign/i.test(SIGNER_NO_ANSWER_TEXT), false);
+
+  // The naive matcher — an unanchored /timed out/ — would rewrite Spark's,
+  // a decrypt's and a publish's own sentences. It must disagree with the
+  // shipping one on at least those.
+  const naive = (m) => (/timed out/.test(m) ? SIGNER_NO_ANSWER_TEXT : m);
+  const naiveWrong = UNTOUCHED.filter((m) => naive(m) !== m);
+  check('the naive unanchored /timed out/ rewrites sentences that are not ours', naiveWrong.length >= 5, true);
 }
 
 // ---------------------------------------------------------------------------

@@ -998,6 +998,32 @@ button's anchor while the menu is CLOSED, on the menu's own anchor and width, an
 inside the panel when it is open: on a cold load nobody opens a menu to watch a
 handshake they have not been told about.
 
+**A wait wears the quiet border; only a fault wears magenta (2026-11-29).**
+Chad's Clave report named "many red messages". `<BunkerApprovalNotice>`,
+`<BunkerRestoreNotice>` and the boost note's "Publishing…" / "Waiting for your
+signer" line are waits, and they now use `border-bone/15 bg-bone/5` and
+`text-muted`; the reconnect banner, the red dot, a refusal and "Note not
+posted" keep `nostr`, so the colour still means "something is wrong". The
+auth-URL boxes in the sign-in sheet are a call to act and keep theirs.
+
+**The restore notice names no limit.** It said "up to 90 seconds" after
+`BUNKER_CONNECT_TIMEOUT_MS`; against a signer that never answers it ended at 30
+(measured 2026-11-29 on a cold load: notice from 6 s to 30 s, red dot at 31 s).
+The handshake's `connect` runs inside `withApprovalWait` with `handshake: true`,
+and `runBunkerCall` throws a handshake at its first 30 s slice, before the 90 s
+`withTimeout` around it fires. The timing is not changed here; the notice counts
+the seconds itself, so a number in its sentence could only drift.
+
+**Two library sentences are translated where every surface reads an error:
+`getErrorMessage` (`lib/util.ts`, `plainSignerText`).** `Bunker <label> timed
+out after <n>ms` becomes *"your signer did not answer in time"* (never "nothing
+was signed": a late signature can still come), and nostr-tools' `this signer is
+not open anymore, create a new one` becomes *"the link to your signer was reset
+while this waited — try again"*. Both are anchored; a bare string — the signer's
+own refusal — is never touched. The sign-in sheet's `connectionDropped` reads
+the translated text and knows `SIGNER_NO_ANSWER_TEXT`. Pinned by
+`check:nip46error`.
+
 **It carries no escape hatch, and that is a decision rather than an omission.**
 There is nothing useful to cancel: abandoning the connect leaves the session with
 no signer and nothing that retries, which is strictly worse than the wait.
@@ -1718,7 +1744,7 @@ One `window.focus` listener in `components/nostr-auth/index.tsx`, active only wh
   - **The flag lives exactly as long as the bunker SESSION it describes** (full-code review 2026-11-19). It is module state and `<AccountMenu>` renders off it alone, without asking which signer the session uses, so two things used to leave it up for a session it did not describe: sign-out never cleared it (an extension sign-in after a stale or refused bunker opened onto *"— signer disconnected"*, with a RECONNECT that had no pointer left), and a sign-in's own handshake set it (a pasted `bunker://` that acked and then went quiet marked a session that did not exist yet). Now `clearBunkerSigner` clears it, and the two pre-session handshakes — `connectBunkerFromUri`'s `connect`/`get_public_key` and `startNostrConnect`'s `get_public_key` — pass `handshake: true`, which never SETS it (an answered handshake still clears it, like every answered call). The restore is not a handshake: it is the session's health. Pinned by `npm run e2e:bunkerstale`, which signs in again **in the same document** — a reload resets module state, and the first draft of that test passed against the bug for exactly that reason.
 - **`subscribeBunkerApproval(fn)`** — `{ waiting, label, attempt }`, driven by `withApprovalWait`. A **third** observable rather than a second meaning for the health flag, because the two say opposite things: stale means the transport looks dead, this means it demonstrably is not. `<BunkerApprovalNotice>` renders it, carries **Stop waiting** (`cancelBunkerApprovalWait`), and returns null when idle so a surface can mount it unconditionally.
   - **It names the request** ("Request: signing your favorites list (kind 10333)"), via `approvalRequestText`. The adapter's `signEvent` label is `sign_event kind:<n>` for this, not a bare `sign_event`: reported as *"I have it set to fully approve, so why do I keep seeing this"*, and the notice could not say which of six methods — or which of a dozen publishers — the signer was refusing. Full Trust does not settle it (`no permission` on a Full Trust Clave connection turned out to be ANOTHER app holding the same key — "Two signer apps, one key", above), so the request is the only fact a user or a bug report can act on. The label is display text only; nothing compares it. Pinned by `e2e:mutes` 5h.
-  - **The anchored copy under the account button sits in a `bg-ink` wrapper.** The notice tints with `bg-nostr/10`, which is translucent, and floating over the page the search box and the episode title read straight through the sentence. Inside the menu and the boost modal it already sits on an opaque card.
+  - **The anchored copy under the account button sits in a `bg-ink` wrapper.** The notice tints with `bg-bone/5`, which is translucent, and floating over the page the search box and the episode title read straight through the sentence. Inside the menu and the boost modal it already sits on an opaque card.
 
 
 

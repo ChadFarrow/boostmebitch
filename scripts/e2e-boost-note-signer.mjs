@@ -38,12 +38,19 @@
 //   2. A signer that never answers: nothing is signed at all, the modal stays
 //      OPEN with the reason, and RETRY NOTE posts the note once the signer is
 //      back — one note, and the receipt request signed with it.
+//   2b. A link that answers its ping and never signs (Clave holding the request):
+//      the wait is QUIET (muted, not the magenta of a failure), and when the
+//      signature's budget runs out the modal says so in plain words — never
+//      `Bunker sign_event kind:… timed out after 30000ms` (lib/util.ts,
+//      `plainSignerText`). E2E_SHOTS=<dir> also saves the wait at phone and
+//      desktop width, dark and light, for the review gate.
 //   3. Boost-all, the same field bug through the other modal.
 //      At 390 and 320 px wide nothing overflows and the button is 24×24.
 //   4. Must still work: a healthy signer costs one ping, and the modal closes
 //      on its own once the note is out.
 //   5. Must still work: an extension signer (NIP-07) is never probed.
 
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { createRelay } from './local-relay.mjs';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip04, nip19, nip44 } from 'nostr-tools';
@@ -88,6 +95,8 @@ const rpcKey = nip44.v2.utils.getConversationKey(bunkerSk, clientPk);
  *                        answered, until a `connect` (the page rebuilding its
  *                        transport) arrives; from then on, 'answer'.
  * 'deaf'               — a signer nothing reaches.
+ * 'no-sign'            — answers everything but `sign_event`: a signer that is
+ *                        there and holds the signature (2b).
  */
 let mode = 'answer';
 const seen = []; // { method, kind, at }
@@ -102,6 +111,7 @@ relayWs.addEventListener('message', (m) => {
   const kind = req.method === 'sign_event' ? JSON.parse(req.params[0]).kind : undefined;
   seen.push({ method: req.method, kind, at: Date.now() });
   if (mode === 'deaf') return;
+  if (mode === 'no-sign' && req.method === 'sign_event') return;
   if (mode === 'deaf-until-connect') {
     if (req.method !== 'connect') return;
     mode = 'answer';
@@ -322,6 +332,57 @@ section('2. A signer that never answers: nothing signed, the modal stays, RETRY 
   t.equal('two signatures for it: the receipt request and the note', signsSince(t1).map((s) => s.kind).sort(), [1, 9734]);
   t.equal('RETRY NOTE paid nothing', (await paid()).length, legsPaid);
   t.equal('no RETRY NOTE once it is out', await js(`!!(${RETRY_NOTE})`), false);
+}
+
+// ---------------------------------------------------------------------------
+section('2b. A signer that holds the signature: a quiet wait, then plain words');
+{
+  t.ok('signed in over the bunker, episode open', await openEpisode(bunkerSession()));
+  t.ok('the boost modal opens', await openBoost());
+  await typeAmount('100');
+  const mark = published.length;
+  mode = 'no-sign';
+  await pressSend();
+  t.ok('the wallet pays', await until(`window.__paid.length > 0`, 10000));
+  // NOTE_SIGNER_WAIT_MS (10 s) after the signature is asked for.
+  const waiting = await until(`!!document.querySelector('[data-note-stop]')`, 30000, 250);
+  t.ok('the wait says so, with Stop waiting', waiting, (await dialogText()).slice(-300));
+  // The colour of the wait line against the two tokens it could be.
+  const colours = JSON.parse(await js(`(() => {
+    const box = document.querySelector('[data-note-stop]')?.closest('[role="status"]');
+    const probe = (cls) => { const e = document.createElement('span'); e.className = cls; document.body.appendChild(e); const c = getComputedStyle(e).color; e.remove(); return c; };
+    return JSON.stringify({ line: box ? getComputedStyle(box).color : null, muted: probe('text-muted'), nostr: probe('text-nostr') });
+  })()`));
+  t.ok('...in the quiet colour, not the magenta of a failure', !!colours.line && colours.line === colours.muted && colours.line !== colours.nostr, JSON.stringify(colours));
+  const stop = JSON.parse(await js(`(() => { const r = document.querySelector('[data-note-stop]').getBoundingClientRect(); return JSON.stringify({ w: Math.round(r.width), h: Math.round(r.height) }); })()`));
+  t.ok('Stop waiting is at least 24×24 (WCAG 2.5.8)', stop.w >= 24 && stop.h >= 24, JSON.stringify(stop));
+  if (process.env.E2E_SHOTS) {
+    const dir = process.env.E2E_SHOTS;
+    mkdirSync(dir, { recursive: true });
+    for (const theme of ['dark', 'light']) {
+      await js(`(() => { if (${JSON.stringify(theme)} === 'light') document.documentElement.setAttribute('data-theme', 'light'); else document.documentElement.removeAttribute('data-theme'); return 1; })()`);
+      for (const [name, width, height, mobile] of [['phone', 390, 844, true], ['desktop', 1280, 800, false]]) {
+        await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: mobile ? 3 : 1, mobile });
+        await wait(500);
+        await js(`document.querySelector('[data-note-stop]')?.scrollIntoView({ block: 'center' })`);
+        await wait(300);
+        const { data } = (await send('Page.captureScreenshot', { format: 'png' })).result;
+        writeFileSync(`${dir}/boost-note-wait-${name}${theme === 'light' ? '-light' : ''}.png`, Buffer.from(data, 'base64'));
+      }
+    }
+    await js(`(() => { document.documentElement.removeAttribute('data-theme'); return 1; })()`);
+    await send('Emulation.clearDeviceMetricsOverride');
+  }
+  // The signature's budget is BUNKER_APPROVAL_BUDGET_MS (90 s): each 30 s slice
+  // that ends in a pong keeps waiting. Then the failure, in plain words.
+  const failed = await until(`/note not posted/i.test(${DIALOG}?.innerText ?? '')`, 200000, 500);
+  const text = await dialogText();
+  t.ok('the note was not posted, and the modal says so', failed, text.slice(-300));
+  t.ok('...in plain words', /your signer did not answer in time/i.test(text), text.slice(-300));
+  t.ok('...and never the library sentence', !/timed out after|\d+ms\b|Bunker /.test(text), text.slice(-300));
+  t.ok('...with RETRY NOTE', await js(`!!(${RETRY_NOTE})`));
+  t.equal('no note reached the relay', notesSince(mark).length, 0);
+  mode = 'answer';
 }
 
 // ---------------------------------------------------------------------------
