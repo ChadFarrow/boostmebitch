@@ -10,6 +10,7 @@ import { MutedAccountsSection } from './muted-accounts';
 import { ExportKeySection } from './export-key';
 import { ProfileEditor } from '../profile-editor';
 import { ThemeMenuLink } from '../theme-toggle';
+import { SpamMenuRow } from '../spam-toggle';
 import { BugReportModal } from '../bug-report-modal';
 import { BunkerApprovalNotice } from '../bunker-approval-notice';
 import { BunkerRestoreNotice } from '../bunker-restore-notice';
@@ -451,6 +452,13 @@ export function AccountMenu({
           <BunkerRestoreNotice className="mb-3" />
           <BunkerHealthBanner stale={signerStale} restoring={restoring} />
           <LocalKeyEphemeralBanner />
+
+          {/* A reading preference, beside the mute list it works with. The `-mx-3`
+              wrapper puts the row's label on the same x as the name above while its
+              hover fill reaches toward the card's edge. Not in the overlay
+              form, as the theme link is not: the fullscreen player is a media
+              surface, and the header on every other route carries it. */}
+          {!overlay && <div className="-mx-3"><SpamMenuRow /></div>}
 
           <MutedAccountsSection />
 
