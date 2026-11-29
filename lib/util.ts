@@ -94,6 +94,10 @@ export function playlistBoostContext(
  * unfurls it to the site's general card, because a playlist page has no title of
  * its own, so the note carried one more card that said nothing. The playlist's
  * `podcast:guid:` `i` tag still records it, with that link as its hint.
+ *
+ * Since 2026-11-29 the playlist's page is back in the body, as the note's one
+ * link line with NO scheme (`noteSiteLine`), which no client draws a card for —
+ * not as an `https://` line in this block.
  */
 export function heardOnLines(container: Podcast, makerNpub: string | null): string[] {
   return [`🎧 Heard on ${container.title}${makerNpub ? ` by nostr:${makerNpub}` : ''}`];
@@ -5845,6 +5849,41 @@ export function landingLinksInNote(tags: string[][], body: string): string[] {
 }
 
 /**
+ * The longest encoded playlist guid the note's link line carries. A
+ * `podcast:guid` is a 36-character UUID; one past this is feed text that would
+ * print a long line of noise in the clients that show the line as text, so the
+ * line names the host instead. Left out, never cut: a cut guid is a link to a
+ * different playlist, or to none.
+ */
+export const NOTE_PLAYLIST_GUID_MAX = 64;
+
+/**
+ * A boost note's one link line, with NO scheme, so no client draws a card for
+ * it (`formatContent`, docs/nostr.md "ONE link in the body"): the site's host
+ * (`www.boostmebitch.com`), or, for a song heard on a playlist, that playlist's
+ * page on it (`www.boostmebitch.com/?playlist=<guid>`).
+ *
+ * Chad, 2026-11-29, on his boost from the Hitsgiving 2026 playlist: "could the
+ * link in the Nostr note go to the playlist page and not just the sites page?"
+ * — and he chose this form, with no `https://`, over a card. `?playlist=<guid>`
+ * is the link the playlist page writes for itself (`showLinkParam`).
+ *
+ * `origin` is the caller's (the note brand's, or the community feed origin for
+ * a playlist BMB hosts), so this file names no host. The host alone when there
+ * is no guid, when the encoded guid passes `NOTE_PLAYLIST_GUID_MAX`, and when
+ * the guid is shaped like a URL, which `readPlaylistParam` would read as a feed
+ * address. Encoded, because a guid is feed text and an `&` or `#` in it would
+ * break a link in a note nobody can edit. `withoutSiteDomainLine` takes the
+ * line back off on our own card; `check:notelink` pins both.
+ */
+export function noteSiteLine(origin: string, playlistGuid?: string | null): string {
+  const host = new URL(origin).host;
+  if (!playlistGuid || /^https?:/i.test(playlistGuid)) return host;
+  const encoded = encodeURIComponent(playlistGuid);
+  return encoded.length > NOTE_PLAYLIST_GUID_MAX ? host : `${host}/?playlist=${encoded}`;
+}
+
+/**
  * A boost note we published, without the line that names our site by its host
  * with no scheme (`www.boostmebitch.com`).
  *
@@ -5861,12 +5900,24 @@ export function landingLinksInNote(tags: string[][], body: string): string[] {
  * builder writes it after the message, so a message line that happens to be
  * the same word stays. `domains` is the caller's (`BRANDS`), so this file
  * stays import-free for `check:notelink`.
+ *
+ * Since 2026-11-29 the line names a playlist's page for a song heard on one
+ * (`noteSiteLine`): `www.boostmebitch.com/?playlist=<guid>`. That line goes
+ * too, on the same terms — the whole line, our host, then `/?playlist=` and one
+ * word. On our card it is noise: the reader is on the site, and the Heard-on
+ * line already names the playlist.
  */
 export function withoutSiteDomainLine(body: string, domains: readonly string[]): string {
   const want = new Set(domains.map((d) => d.toLowerCase()));
+  const isSiteLine = (line: string): boolean => {
+    const l = line.trim().toLowerCase();
+    if (want.has(l)) return true;
+    const at = l.indexOf('/?playlist=');
+    return at > 0 && want.has(l.slice(0, at)) && /^\S+$/.test(l.slice(at + '/?playlist='.length));
+  };
   const lines = body.split('\n');
   for (let i = lines.length - 1; i >= 0; i--) {
-    if (!want.has(lines[i].trim().toLowerCase())) continue;
+    if (!isSiteLine(lines[i])) continue;
     lines.splice(i, 1);
     return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
   }

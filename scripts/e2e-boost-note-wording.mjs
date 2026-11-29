@@ -30,7 +30,8 @@
 //
 // What it pins:
 //   1. A playlist row: "to Sing For You by The Doerfels from ITDV music
-//      playlist", and the row's own feed is the note's first show tag.
+//      playlist", and the row's own feed is the note's first show tag. Its
+//      one link line is the playlist's page, with no scheme.
 //   2. The artist lookup never answers: the note still posts, without "by".
 //   3. An album track: "by The Doerfels from Disco Swag - The Album".
 //   4. A podcast episode: "to Open Range from Two For Tunestr", no "by".
@@ -251,17 +252,24 @@ const via = (e) => ` via ${(e?.tags ?? []).find((x) => x[0] === 'client')?.[1] ?
 // the sentence — no listen link, no deep link in the body (docs/nostr.md,
 // "ONE link in the body, with no scheme"). The `client` tag names the brand
 // the note wears; its host is the one the line must name.
+//
+// Since 2026-11-29 a song heard on a playlist with a guid names that playlist's
+// page instead, still with no scheme: `<host>/?playlist=<guid>` (Chad: "could
+// the link in the Nostr note go to the playlist page and not just the sites
+// page?"). `linkLine` lists every line that starts with the host, so a note
+// carrying both forms, or the wrong one, shows the extra line by name.
 const HOSTS = { BoostMeBitch: 'www.boostmebitch.com', BoostMeBuddy: 'www.boostmebuddy.com' };
-const linkShape = (e) => {
+const linkShape = (e, playlistGuid) => {
   const lines = (e?.content ?? '').split('\n');
   const host = HOSTS[(e?.tags ?? []).find((x) => x[0] === 'client')?.[1]];
+  const want = playlistGuid ? `${host}/?playlist=${playlistGuid}` : host;
   return {
-    hostLine: lines.filter((l) => l === host).length,
+    linkLine: lines.filter((l) => l === host || l.startsWith(`${host}/`)).map((l) => (l === want ? 'the one link line' : l)),
     otherLinks: lines.filter((l) => /https?:\/\//.test(l) && !/\/api\/og\/boost\.png\?/.test(l)),
     rTags: (e?.tags ?? []).filter((x) => x[0] === 'r').length,
   };
 };
-const ONE_LINK = { hostLine: 1, otherLinks: [], rTags: 1 };
+const ONE_LINK = { linkLine: ['the one link line'], otherLinks: [], rTags: 1 };
 
 const titled = (title) => `[...document.querySelectorAll('ul.divide-y > li')].filter((r) => r.innerText.includes(${JSON.stringify(title)})).map((r) => JSON.stringify(r.innerText.slice(0, 120))).join(' | ') || ('no row holds it; rows: ' + [...document.querySelectorAll('ul.divide-y > li')].map((r) => r.innerText.split('\\n').filter((l) => l.trim() && l.trim() !== '▶')[0]).join(' / '))`;
 
@@ -279,7 +287,7 @@ if (section(1, 'A playlist row names the track, its artist, then the playlist'))
     sentenceOf(note).endsWith('boosted 100 sats to Sing For You by The Doerfels from ITDV music playlist' + via(note)), sentenceOf(note));
   t.equal('the row\'s own feed is the first show tag', iTags(note)[0], `podcast:guid:${ALBUM}`);
   t.equal('then the item, then the playlist', iTags(note), [`podcast:guid:${ALBUM}`, 'podcast:item:guid:12711f57-2d41-4794-8cb9-154ecebb7cf7', `podcast:guid:${ITDV}`]);
-  t.equal('one link: the site\'s host, no other URL but the banner, one r tag', linkShape(note), ONE_LINK);
+  t.equal('one link: the playlist page with no scheme, no other URL but the banner, one r tag', linkShape(note, ITDV), ONE_LINK);
   t.ok('the modal closes on its own', await until(`!${DIALOG}`, 8000));
 }
 
@@ -368,6 +376,7 @@ if (section(6, 'A playlist with no guid of its own still names the row\'s album 
     sentenceOf(note).endsWith('boosted 100 sats to Sing For You by The Doerfels from ITDV music playlist' + via(note)), sentenceOf(note));
   t.equal('the album, then the item — no playlist guid to add', iTags(note),
     [`podcast:guid:${ALBUM}`, 'podcast:item:guid:12711f57-2d41-4794-8cb9-154ecebb7cf7']);
+  t.equal('one link: the site\'s host — no guid, so no playlist page to name', linkShape(note), ONE_LINK);
 }
 
 // ---------------------------------------------------------------------------
