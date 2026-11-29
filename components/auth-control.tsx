@@ -8,6 +8,7 @@ import { isLikelyAndroid, isLikelyIOS } from '@/lib/nostr';
 import { hasAnyWallet } from '@/lib/v4v/wallets';
 import { WalletBalanceChip } from './wallet-balance';
 import { ThemeMenuRow, ThemeToggle } from './theme-toggle';
+import { SpamMenuRow } from './spam-toggle';
 import { BugReportModal } from './bug-report-modal';
 
 // The header auth control — one entry point for two independent logins.
@@ -279,6 +280,7 @@ export function AuthControl({ overlay = false }: { overlay?: boolean } = {}) {
               {!overlay && (
                 <div className="border-t border-bone/15 mt-1 pt-1">
                   <ThemeMenuRow />
+                  <SpamMenuRow />
                   <button
                     role="menuitem"
                     type="button"

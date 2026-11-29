@@ -32,7 +32,7 @@ import { openAppLink } from '@/lib/app-link';
 import { getLatestPendingAmber, submitManualAmberResult } from '@/lib/nostr/amber';
 import { isGoogleAuthConfigured, preloadGis, startGoogleSignIn } from '@/lib/nostr/google-auth';
 import { useApp } from '@/lib/store';
-import { getErrorMessage } from '@/lib/util';
+import { getErrorMessage, SIGNER_NO_ANSWER_TEXT } from '@/lib/util';
 import { isNativeIos } from '@/lib/native/platform';
 import { AmberCompletion } from './login-methods';
 import { GoogleAuthPanel } from './google-auth-panel';
@@ -88,8 +88,12 @@ const CLAVE_RETURN_STALL_MS = 12_000;
 // was established." with a capital S, so the four `.includes('subscription
 // closed')` tests these replace never matched and every one of these boxes
 // showed the raw library sentence instead of copy telling the user what to do.
+//
+// `getErrorMessage` turns the handshake's `Bunker connect timed out after
+// 30000ms` into SIGNER_NO_ANSWER_TEXT (lib/util.ts) before it lands in the
+// state this reads, so that sentence counts as a drop too.
 function connectionDropped(msg: string): boolean {
-  return /timed out|subscription closed/i.test(msg);
+  return msg === SIGNER_NO_ANSWER_TEXT || /timed out|subscription closed/i.test(msg);
 }
 
 
@@ -1212,8 +1216,9 @@ export function SignInModal({
     // starts clean.
     //
     // The listener has to come down WITH the memo, not just after it.
-    // `clearPendingBunkerAttempts` forgets the URI and the client key; it does
-    // not touch the transport, so closing this modal used to leave a live
+    // `clearPendingBunkerAttempts` drops the memo and PARKS the stored URI and
+    // client key for the next try (Clave may already hold a row for that key);
+    // it does not touch the transport, so closing this modal used to leave a live
     // subscription and its sockets running until the pairing timed out two
     // minutes later — against the per-host socket limit the next attempt needs.
     liveAttempt.current?.abandon();

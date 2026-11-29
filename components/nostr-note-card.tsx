@@ -140,6 +140,12 @@ function NoteCardImpl({
   );
   const spamIds = feedSpam ?? ownSpam;
   const [showSpam, setShowSpam] = useState(false);
+  // The top-right menu's "Hide likely spam" switch, ON by default (Chad,
+  // 2026-11-29: the fold box sat under every other post during the airdrop
+  // wave). On: a marked reply and its fold box are not rendered at all. Off:
+  // the fold below. Read HERE, through a selector, so every surface that
+  // renders a card follows it — the card is memoized and takes no prop for it.
+  const hideSpam = useApp((s) => s.hideSpam);
   const mutePubkey = useApp((s) => s.mutePubkey);
   const selectPodcast = useApp((s) => s.selectPodcast);
   const openEpisode = useApp((s) => s.openEpisode);
@@ -151,8 +157,8 @@ function NoteCardImpl({
   // Memoised: this card is `memo`'d, but `mutedPubkeys` changes identity on
   // every hydrate and there is one of these per note in a feed.
   // A muted author or a muted word takes a reply out altogether, as before; a
-  // reply the spam rule marks is FOLDED, never dropped (`spamReplies`), so a
-  // false hit costs a tap on SHOW and nothing more.
+  // reply the spam rule marks goes to `spamReplies`, which renders behind the
+  // fold only while the viewer has turned "Hide likely spam" off (`hideSpam`).
   const { visibleReplies, spamReplies } = useMemo(() => {
     const muted = mutedReplyKey ? new Set(mutedReplyKey.split(',')) : null;
     const kept = (note.replies ?? []).filter((r) =>
@@ -763,13 +769,15 @@ function NoteCardImpl({
         )}
       </div>
     </article>
-    {(visibleReplies.length > 0 || spamReplies.length > 0) && (
+    {/* With the switch on, a thread whose replies are ALL marked renders no
+        wrapper: an empty bordered box would be the fold box by another name. */}
+    {(visibleReplies.length > 0 || (!hideSpam && spamReplies.length > 0)) && (
       <SpamReplies.Provider value={spamIds}>
       <div className={`mt-3 border-l-2 border-nostr/30 space-y-3 ${depth < 2 ? 'ml-4 pl-2 sm:ml-6 sm:pl-3' : 'ml-2 pl-2'}`}>
         {visibleReplies.map((r) => (
           <NoteCard key={r.id} note={r} repostedIds={repostedIds} depth={depth + 1} />
         ))}
-        {spamReplies.length > 0 && (
+        {!hideSpam && spamReplies.length > 0 && (
           <div data-spam-fold={spamReplies.length} className="space-y-3">
             <button
               type="button"

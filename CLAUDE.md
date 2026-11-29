@@ -79,7 +79,7 @@ npm run dev / build / start / lint
 | `check:assetlinks` | `assetlinks.ts` — the Digital Asset Links statement | delegates the origin holding the NWC credential |
 | `check:amber` | `amber-callback-url.ts` — the `nostrsigner:` bytes and the returned fragment | Android signing breaks (failed twice) |
 | `check:ambersafe` | `amber-safe-text.ts` — getting an NWC string past Amber | every NWC backup from Android fails, silently |
-| `check:nip46error` | `isApprovalPending`, `nip46RequestFits` (the 65535-byte ceiling), `holdErrorsForResult` | Clave signs nothing; a follow list over 849 reads as a dead signer |
+| `check:nip46error` | `isApprovalPending`, `nip46RequestFits` (the 65535-byte ceiling), `holdErrorsForResult`, `restoreRefusal` | Clave signs nothing; a follow list over 849 reads as a dead signer |
 | `check:vpsummary` | `value-playback-summary.ts` — the kind:33369 arithmetic and publish predicate | two writers rewrite one address forever |
 | `check:nwcbudget` | `parseNwcBudget`, `spendableSats` — a NIP-47 `get_budget` answer, and which number is spendable | advertises sats the budget will refuse, or blanks a wallet that can pay |
 | `check:musicl` | `parsePlaylistRemoteItems`, `isPlaylistMedium`, `playsAsTracks`, `readsEpisodeDocs`, **`curatedNotListed`**, **`payableValue`**, **`feedItemValue`**, **`feedEnclosure`**, **`valueNotRead`**, **`boostGate`**, **`withoutStoredValue`**, `piConfirmedMisses`, `feedUrlsMatchBarWhitespace`, a source scan | a playlist publishes no `<item>`, so a mis-parse pays the CURATOR; a payee no feed names gets paid; PI's stale file hides plays from OP3 |
@@ -95,8 +95,9 @@ npm run dev / build / start / lint
 | `check:playlistdb` | `dbRowToEpisode` — another app's DB row as a track we render, with no payee | a mapped column type-checks and pays the wrong payee |
 | `check:community` | `validatePlaylistDraft`, `artVerdict`, `cleanText`, `buildPlaylistFeedXml`, `buildPublisherFeedXml`, `verifyNip98`… | a feed no app parses, or a write by a non-owner |
 | `check:favbackup` | `lib/favorites-export.ts` — what a backup file must prove before we republish it — and `checkRestore`/`restoreTags`, what a restore flags and repairs | a tampered file republishes a list nobody signed |
-| `check:relaysocket` | `reclaimSocket` — the socket the pinned nostr-tools drops on a failed connect | publishes reach nobody |
+| `check:relaysocket` | `reclaimSocket`, `installNip46Resubscribe` — a socket or NIP-46 subscription the pin drops | publishes or answers reach nobody |
 | `check:playlistarchive` | `scripts/playlist-archive.mjs` — the GitHub copy of every community playlist | a copy deleted on a short list, or overwritten by an error page |
+| `check:playlistrss` | `CopyRssButton` and every read of a playlist's feed URL — a source scan, proved on the pre-#717 bytes | the raw feed address on every playlist again |
 | `check:guestkey` | `community/guest-key.ts` — the browser key a playlist with no Nostr account is signed by | the key in a string, log or request; a read error overwrites it |
 | `check:livemerge`, `check:livescan` | `mergeLiveOverPi`, `readPrefixThenScan` — when a read may DELETE a live row | an unreadable feed ends a live show |
 | `check:liveover` | `liveBroadcastIsOver` — stale `live` flags | a badge over silence, or none |
@@ -106,7 +107,7 @@ npm run dev / build / start / lint
 | `check:brand` | `BRANDS`, `clientTag` — **and the buddy brand's FILES + the two Android package ids** | the other brand's word on the family-friendly deploy |
 | `check:downloads` | `downloadKey`, `roomVerdict`, `albumPlan` | a download nothing finds |
 | `check:audiowire` | `/api/audio`'s length through Next's real `sendResponse` | no progress bar; a truncated file kept |
-| `check:queue` | `epKey`, `trimForQueue`, `listenStep`, `shuffle*`, `advanceBeforeEnd`, `coverStartSeeks` | the queue removes the wrong episode; history claims unsettled sats; a cover ▶ goes on mid-song instead of starting over |
+| `check:queue` | `epKey`, `trimForQueue`, `listenStep`, `shuffle*`, `advanceBeforeEnd`, `coverStartSeeks`, `playingShowList` | the queue removes the wrong episode; history claims unsettled sats; a cover ▶ goes on mid-song instead of starting over; ⏭ walks the playlist opened last, not the album that plays |
 | `check:favnew` | `selectNewEpisodes`, `advanceMarks` | a new episode nobody sees, or a year of back catalogue |
 | `check:likes` | `tallyLikes`, `likeTags`, `unlikeTags` | a like Fountain cannot count |
 | `check:echo` | `boostEchoIds` — which bot announcement repeats a boost note the sender signed | one boost on two cards |
@@ -141,6 +142,30 @@ Each check **imports the real module** via `node --experimental-strip-types`: a 
 **A change to what a community playlist FEED contains goes to `main`, even while the maker is beta only.** Production serves every published feed (`COMMUNITY_FEEDS=on`) and beta answers a feed URL with a `301` to it, so a feed change on a beta-only branch reaches no app. → [`docs/feeds.md`](docs/feeds.md)
 
 **Re-landing a REVERTED feature: compute what the revert touched — the conflict list will not.** A merge conflicts only where BOTH sides changed a file, so a revert's deletions land unopposed, on a green build. → [`docs/ops.md`](docs/ops.md)
+
+## Review gate
+
+**`checks.sh` gates every agent merge** (vibe-kit skill `review-gate`): node_modules against the lockfile, `typecheck`, `lint`, `npm run check`, network and DNS blocked on macOS (its `net` step proves both), ~25 s. It runs no `next build` (Vercel builds both brands on every PR) and no `e2e:*` (rule 10). A UI job shoots its pages with `scripts/review-screens.mjs` on a dev server at port 5100–5199. → [`docs/testing.md`](docs/testing.md) ("Review gate screenshots")
+
+`route.mjs` reads this block from `main` only, over vibe-kit's path-word defaults; `ui`/`ux` send the PR to `ui-batch`, so keep them narrow.
+
+```review-routes
+{
+  "security": ["lib/util.ts", "lib/brand.ts", "lib/storage.ts", "lib/store.ts", "lib/pi*.ts", "lib/podcast-meta.ts", "lib/musicl-resolver.ts", "lib/playlist-db*.ts", "lib/live-status.ts", "lib/bounded-cache.ts", "lib/safe-url-attr.ts", "lib/capped-body.ts", "lib/rate-limit.ts", "lib/cross-brand-cors.ts", "lib/site-stamp*.ts", "lib/stamp-address.ts", "lib/assetlinks.ts", "lib/bug-report.ts", "lib/playback-log*.ts", "lib/giphy.ts", "lib/gifs/**", "lib/gif-first-frame.ts", "lib/downloads/**", "lib/irc/**", "lib/community/**", "lib/favorites-*.ts", "lib/live-played.ts", "lib/use-item-value.ts", "lib/native/**", "lib/use-note-meta.ts", "lib/demu.ts", "lib/playlist-collection.ts", "lib/curated-*.ts",
+    "app/admin/**", "app/amber-callback/**", "app/npub/**", "app/sw.js/**", "app/.well-known/**", "app/downloads/**",
+    "components/rail-picker.tsx", "components/streaming-settings.tsx", "components/search-bar.tsx", "components/bug-report-modal.tsx", "components/favorites-{privacy,sync-notice,opml}.tsx", "components/profile-editor.tsx", "components/live-chat.tsx", "components/message-input.tsx", "components/irc-chat.tsx", "components/live-played-tracks.tsx", "components/podroll.tsx", "components/*download*.tsx", "components/*note*", "components/npub-playlists.tsx",
+    "services/**", "android/**", "zapstore*.yaml", "public/manifest*.json",
+    "scripts/check-*.mjs", "scripts/fixtures/**", "scripts/replay-vectors.mjs", "scripts/import-free.mjs", "scripts/cdp.mjs", "scripts/no-public-relays.mjs", "scripts/local-target.mjs"],
+  "ui": ["lib/brand.ts"],
+  "ux": ["lib/scroll-lock.ts", "lib/keyboard-inset.ts"],
+  "notUi": ["public/screenshots/**"]
+}
+```
+
+**Hot spots: a fixed bug that came back.** A diff that touches one keeps its pin asserting the symptom.
+- A playlist header writes its raw feed address (`<FeedAddress>`) instead of one RSS tile after SHARE: #674 on beta, #717 on main. Pins: `check:playlistrss`, `e2e:playlistrss`.
+- A `?` in a payload handed to Amber kills the signing: NWC backups (cd467c5f), then every boost note (#308). Pins: `check:amber`, `check:ambersafe`.
+- A sign-in or a hydrate replaces a favorites list with a near-empty one: 920491fd, 286d8357, #601. Pins: `check:favsync`, `e2e:favorites`, `e2e:signin-favorites`.
 
 ## Server vs client boundary (don't cross it)
 
