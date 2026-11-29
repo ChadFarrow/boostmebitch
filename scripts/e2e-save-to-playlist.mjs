@@ -186,7 +186,8 @@ async function openSheet(tab) {
   }
   await press(tab, '[data-save-to-playlist]');
 }
-const addBtn = (title) => `button[aria-label=${JSON.stringify(`Add to ${title}`)}]`;
+// The label turns to "Added to <title>" once the row is added (a screen reader hears the change).
+const addBtn = (title) => `button[aria-label=${JSON.stringify(`Add to ${title}`)}], button[aria-label=${JSON.stringify(`Added to ${title}`)}]`;
 const rowAdded = (title) => `!!document.querySelector(${JSON.stringify(addBtn(title))})?.closest('li')?.querySelector('[data-added]')`;
 /** Press + ADD on `title` in the open sheet; true once its row says ✓ ADDED. */
 async function addInSheet(tab, title) {

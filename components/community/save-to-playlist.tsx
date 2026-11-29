@@ -274,13 +274,20 @@ export function SaveToPlaylistSheet({ target, onClose }: { target: SaveTarget; o
     }
   }
 
-  function status(r: Row) {
+  function statusText(r: Row) {
     const st = states[keyOf(r)];
     if (!st) return null;
     if (st === 'busy') return <span className="text-[11px] text-muted">…</span>;
     if (st === 'added') return <span className="text-[11px] text-bolt" data-added>✓ ADDED</span>;
     if (typeof st === 'object') return <span className="text-[11px] text-muted">{st.refused}</span>;
     return <span className="text-[11px] text-muted">{OUTCOME_TEXT[st]}</span>;
+  }
+
+  // The outcome of + ADD is a status message (WCAG 4.1.3): a live region that is
+  // ALWAYS rendered, so a screen reader announces the text when it changes. A
+  // region mounted together with its text is often not announced at all.
+  function status(r: Row) {
+    return <p role="status">{statusText(r)}</p>;
   }
 
   function rowLine(r: Row) {
@@ -309,7 +316,7 @@ export function SaveToPlaylistSheet({ target, onClose }: { target: SaveTarget; o
           // focus to <body>, outside the sheet, and Escape stops closing it.
           // `add` ignores a press while busy or once added.
           aria-disabled={st === 'busy' || st === 'added'}
-          aria-label={`Add to ${r.title}`}
+          aria-label={st === 'added' ? `Added to ${r.title}` : `Add to ${r.title}`}
         >
           {st === 'added' ? '✓' : '+ ADD'}
         </button>
@@ -355,7 +362,9 @@ export function SaveToPlaylistSheet({ target, onClose }: { target: SaveTarget; o
                 autoFocus
               />
               <button type="submit" className="btn-bolt btn-compact shrink-0">CREATE</button>
-              {newNote && <p className="w-full text-xs text-muted">{newNote}</p>}
+              {/* A live region, always rendered (WCAG 4.1.3): "Checking the song…" and each
+                  refusal are announced. Hidden while empty, so the form keeps its height. */}
+              <p role="status" className={newNote ? 'w-full text-xs text-muted' : 'sr-only'}>{newNote}</p>
             </form>
           ) : (
             <button ref={newBtnRef} type="button" className="btn-mini" onClick={() => setNaming(true)} data-new-playlist>
