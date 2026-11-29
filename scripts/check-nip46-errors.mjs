@@ -51,6 +51,12 @@ import {
 } from '../lib/nostr/nip46-errors.ts';
 import { readFileSync } from 'node:fs';
 import { importFreeProblems, explainImportFree } from './import-free.mjs';
+import {
+  getErrorMessage,
+  plainSignerText,
+  SIGNER_LINK_CLOSED_TEXT,
+  SIGNER_NO_ANSWER_TEXT,
+} from '../lib/util.ts';
 
 let failures = 0;
 
@@ -319,6 +325,59 @@ section('MUST STILL WORK: only the encrypt-side refusal counts as "too large"');
   check('null', isRequestTooLarge(null), false);
   check('an object with a message field',
     isRequestTooLarge({ message: 'invalid plaintext size' }), false);
+}
+
+// ---------------------------------------------------------------------------
+section('What a signer failure SAYS on screen: two library sentences in plain words');
+// ---------------------------------------------------------------------------
+//
+// Every surface reads a signer failure through `getErrorMessage` (lib/util.ts),
+// which runs `plainSignerText` over an Error's message. Two shapes only, both
+// anchored: our own `withTimeout` sentence and nostr-tools 2.19.4's closed-
+// signer sentence (lib/esm/nip46.js). Everything else passes through, above all
+// a signer's own refusal, which arrives as a bare STRING and is quoted.
+{
+  const TRANSLATED = [
+    ['Bunker sign_event kind:1 timed out after 30000ms', SIGNER_NO_ANSWER_TEXT],
+    ['Bunker sign_event kind:10333 timed out after 30000ms', SIGNER_NO_ANSWER_TEXT],
+    ['Bunker connect timed out after 30000ms', SIGNER_NO_ANSWER_TEXT],
+    ['Bunker get_public_key timed out after 90000ms', SIGNER_NO_ANSWER_TEXT],
+    ['Bunker nip44_decrypt timed out after 30000ms', SIGNER_NO_ANSWER_TEXT],
+    ['Bunker ping timed out after 10000ms', SIGNER_NO_ANSWER_TEXT],
+    ['this signer is not open anymore, create a new one', SIGNER_LINK_CLOSED_TEXT],
+  ];
+  // MUST STILL PASS THROUGH, word for word.
+  const UNTOUCHED = [
+    'Spark connection timed out — check your network and try again',
+    'nip44 decrypt timed out',
+    'value playback receipt timed out',
+    'Subscription closed before connection was established.',
+    'Pairing limit reached. Unpair a client in Clave first.',
+    'user rejected',
+    'no permission',
+    'publish timed out',
+    'Bunker sign_event kind:1 timed out after 30000ms — and more',
+    'Error: Bunker sign_event kind:1 timed out after 30000ms',
+    'this signer is not open anymore',
+    'Bunker sign_event timed out',
+  ];
+  for (const [raw, want] of TRANSLATED) {
+    check(`"${raw}" → "${want}"`, plainSignerText(raw), want);
+    check('...and through getErrorMessage from an Error', getErrorMessage(new Error(raw), 'x'), want);
+  }
+  for (const raw of UNTOUCHED) check(`untouched: "${raw}"`, plainSignerText(raw), raw);
+  // A signer's own words arrive as a STRING (nip46.js rejects with the error
+  // text); they are quoted, so even a string with a translated SHAPE stays.
+  check('a bare string is never translated, whatever it says',
+    getErrorMessage('Bunker connect timed out after 30000ms', 'x'), 'Bunker connect timed out after 30000ms');
+  check('the words claim no more than a timeout proves', /nothing|not signed|failed to sign/i.test(SIGNER_NO_ANSWER_TEXT), false);
+
+  // The naive matcher — an unanchored /timed out/ — would rewrite Spark's,
+  // a decrypt's and a publish's own sentences. It must disagree with the
+  // shipping one on at least those.
+  const naive = (m) => (/timed out/.test(m) ? SIGNER_NO_ANSWER_TEXT : m);
+  const naiveWrong = UNTOUCHED.filter((m) => naive(m) !== m);
+  check('the naive unanchored /timed out/ rewrites sentences that are not ours', naiveWrong.length >= 5, true);
 }
 
 // ---------------------------------------------------------------------------

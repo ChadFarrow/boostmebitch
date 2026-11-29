@@ -53,19 +53,23 @@ export function PublishStatus({ state }: { state: PublishState }) {
     // episode like's rule. A NIP-07 extension that goes away (iOS Safari kills
     // its background while the app is away) does not reject, it hangs, and the
     // note is the one part of the boost still waiting: the sats have moved.
+    //
+    // QUIET, not magenta: this is a wait, and the magenta is kept for the note
+    // that was NOT posted below, so the two never look alike (Chad's Clave
+    // report, 2026-11-29: "many red messages").
     if (state.stop) {
       return (
-        <div role="status" className="text-xs text-nostr space-y-1">
+        <div role="status" className="text-xs text-muted space-y-1">
           <div>◆ Waiting for your signer to answer. You can stop waiting and post the note later.</div>
           <BunkerApprovalNotice />
-          <button onClick={state.stop} className="btn-ghost text-nostr" data-note-stop>
+          <button onClick={state.stop} className="btn-ghost" data-note-stop>
             Stop waiting
           </button>
         </div>
       );
     }
     return (
-      <div role="status" className="text-xs text-nostr space-y-1">
+      <div role="status" className="text-xs text-muted space-y-1">
         <div>
           {state.step !== 'stamp'
             ? '◆ Publishing to nostr…'
