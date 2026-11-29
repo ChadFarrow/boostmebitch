@@ -5872,14 +5872,19 @@ export const NOTE_PLAYLIST_GUID_MAX = 64;
  * a playlist BMB hosts), so this file names no host. The host alone when there
  * is no guid, when the encoded guid passes `NOTE_PLAYLIST_GUID_MAX`, and when
  * the guid is shaped like a URL, which `readPlaylistParam` would read as a feed
- * address. Encoded, because a guid is feed text and an `&` or `#` in it would
- * break a link in a note nobody can edit. `withoutSiteDomainLine` takes the
- * line back off on our own card; `check:notelink` pins both.
+ * address. The guid is read BY `readPlaylistParam`, the function the page reads
+ * the link with, so the two cannot disagree: it trims first, so a space before
+ * a URL is still a URL (security review, PR #739), and a guid with spaces round
+ * it is written as the guid the page looks up. Encoded, because a guid is feed
+ * text and an `&` or `#` in it would break a link in a note nobody can edit.
+ * `withoutSiteDomainLine` takes the line back off on our own card;
+ * `check:notelink` pins both.
  */
 export function noteSiteLine(origin: string, playlistGuid?: string | null): string {
   const host = new URL(origin).host;
-  if (!playlistGuid || /^https?:/i.test(playlistGuid)) return host;
-  const encoded = encodeURIComponent(playlistGuid);
+  const guid = readPlaylistParam(playlistGuid)?.guid;
+  if (!guid) return host;
+  const encoded = encodeURIComponent(guid);
   return encoded.length > NOTE_PLAYLIST_GUID_MAX ? host : `${host}/?playlist=${encoded}`;
 }
 

@@ -672,6 +672,14 @@ checkNoteLine('a guid with a space is encoded, so the link stays one word', BMB,
 // `readPlaylistParam` reads an http(s) value as a FEED URL, so a guid shaped
 // like one would open the wrong thing — or nothing.
 checkNoteLine('a guid shaped like a URL: the host', BMB, 'https://example.com/feed.xml', 'www.boostmebitch.com');
+// The page TRIMS the value before that test (`readPlaylistParam`), so the
+// builder reads the guid the same way: a space before a URL is still a URL
+// (security review, PR #739), and a guid with spaces round it is written as
+// the guid the page will look up.
+checkNoteLine('a URL-shaped guid behind a space: the host', BMB, ' https://example.com/feed.xml', 'www.boostmebitch.com');
+checkNoteLine('a guid with spaces round it is written trimmed', BMB, `  ${HITSGIVING_2026}\n`,
+  `www.boostmebitch.com/?playlist=${HITSGIVING_2026}`);
+checkNoteLine('a guid of spaces only: the host', BMB, '   ', 'www.boostmebitch.com');
 // The line is the one part of the body with no shed step (`SHEDS`): a long
 // guid goes to the host, never cut short.
 checkNoteLine('a guid longer than 64 characters encoded: the host, never cut', BMB, 'x'.repeat(65), 'www.boostmebitch.com');
