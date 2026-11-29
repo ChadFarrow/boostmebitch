@@ -37,6 +37,7 @@ import {
   startNostrConnect,
   type BunkerAdapter,
 } from './bunker';
+import { restoreRefusal } from './nip46-errors';
 import { storage } from '../storage';
 import type { ProfileMetadata } from './profile-metadata';
 
@@ -342,8 +343,15 @@ async function runBunkerRestore(storedUri: string | null): Promise<BunkerRestore
     // object in `error` would render as "[object Object]". Same guard
     // `isApprovalPending` applies for the same reason. Anything else falls
     // through to `unreachable`, which asks for a retry that costs nothing.
-    if (isRemoteSignerError(e) && typeof e === 'string' && e.trim()) {
-      const message = e.trim();
+    //
+    // AND NOT A "NOT YET". `withApprovalWait` throws the last answer when its
+    // budget runs out, so a signer that kept saying "no permission" for 90 s
+    // lands here as a string — and that is a second app holding the same key
+    // (Amber) while the paired one (Clave) is asleep, not a refusal.
+    // `restoreRefusal` (./nip46-errors.ts, `check:nip46error`) says which; read
+    // as a refusal it told the user to pair again and stopped every revive.
+    const message = isRemoteSignerError(e) ? restoreRefusal(e) : null;
+    if (message) {
       markBunkerStale(message);
       return { kind: 'refused', message };
     }

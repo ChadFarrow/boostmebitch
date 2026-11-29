@@ -48,6 +48,7 @@ import {
   nip46RequestBytes,
   nip46RequestFits,
   NIP46_MAX_REQUEST_BYTES,
+  restoreRefusal,
 } from '../lib/nostr/nip46-errors.ts';
 import { readFileSync } from 'node:fs';
 import { importFreeProblems, explainImportFree } from './import-free.mjs';
@@ -487,6 +488,63 @@ section('Two signer apps, one key: a result beats an error on the same id');
   check('a non-listener value passes through untouched', raw.notAListener, 7);
   delete once.notAListener;
   check('...and deletes normally', 'notAListener' in raw, false);
+}
+
+// ---------------------------------------------------------------------------
+section('A restore that ran out of "not yet" was not refused');
+// ---------------------------------------------------------------------------
+//
+// THE FAULT THIS PINS (reproduced in `npm run e2e:claveentries` 9a, 2026-11-29).
+// Clave is asleep and a second app holding the same key — Amber, which listens
+// on relay.powr.build for this user — answers every request "no permission".
+// `withApprovalWait` re-issues that "not yet" for its 90 s budget and then
+// throws the last answer. `runBunkerRestore` read ANY bare string as the
+// signer's refusal, so the account menu said "Your signer refused this
+// connection" and "Sign out and pair it again" — advice that adds a Clave
+// entry while the old one still works — and a refusal also stops every
+// automatic revive for that pointer, so the session never healed when Clave
+// woke up.
+//
+// `restoreRefusal(e)` is the classification: the signer's own words when the
+// rejection is a REAL refusal, `null` when it is not one (a "not yet" that ran
+// out, a local Error, nothing). `naive()` below is the old rule.
+{
+  const naiveRefusal = (e) => (typeof e === 'string' && e.trim() ? e.trim() : null);
+  const rv = [];
+  const rvec = (label, input, expected, opts = {}) => {
+    rv.push({ label, input, expected, ...opts });
+    check(label, restoreRefusal(input), expected);
+  };
+  // Must still work: Clave's real refusals reach the banner in its own words.
+  // These are the strings `Shared/LightSigner.swift` sends.
+  rvec('Clave: the pairing limit', 'Pairing limit reached. Unpair an existing client in Clave settings.',
+    'Pairing limit reached. Unpair an existing client in Clave settings.', { alsoNaive: true });
+  rvec('Clave: a client it has no row for', 'Client not paired — send connect with valid bunker secret first',
+    'Client not paired — send connect with valid bunker secret first', { alsoNaive: true });
+  rvec('Clave: a bad secret', 'Invalid or missing bunker secret', 'Invalid or missing bunker secret', { alsoNaive: true });
+  rvec('a user who tapped Deny', 'user rejected', 'user rejected', { alsoNaive: true });
+  rvec('trimmed', '  Pairing limit reached\n', 'Pairing limit reached', { alsoNaive: true });
+  // The fix: every "not yet" phrasing is not a refusal, however long it lasted.
+  rvec('Amber, a client it has no row for', 'no permission', null);
+  rvec('an old Clave build', 'permission denied', null);
+  rvec('a queue receipt in a sentence', 'request 7f3a: awaiting approval', null);
+  // Not an answer at all.
+  rvec('our own timeout', new Error('Bunker reconnect timed out after 30000ms'), null, { alsoNaive: true });
+  rvec('an Error that reads like a refusal', new Error('Pairing limit reached'), null, { alsoNaive: true });
+  rvec('an empty answer', '', null, { alsoNaive: true });
+  rvec('nothing', undefined, null, { alsoNaive: true });
+
+  let caught = 0;
+  let exempt = 0;
+  for (const v of rv) {
+    const n = naiveRefusal(v.input);
+    if (v.alsoNaive) {
+      exempt += 1;
+      check(`naive agrees, as claimed: ${v.label}`, n, v.expected);
+    } else if (n !== v.expected) caught += 1;
+  }
+  check('every restore vector was replayed', rv.length, exempt + 3);
+  check('the old rule calls each "not yet" a refusal', caught, 3);
 }
 
 // ---------------------------------------------------------------------------
