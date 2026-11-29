@@ -372,15 +372,15 @@ const words = (s) => s.split(/\s+/).filter(Boolean).length
 // `rateLimit` rule, "a guard that silently withholds must say so", `randomId()`
 // and the issue forms. Nothing was rewritten: every non-blank line of the old
 // file was checked to exist byte for byte in the new CLAUDE.md or in a
-// reference file, and the only lines that differ are seven "Read before you
-// edit" rows, each the old row plus a reference path. 92,571 -> 46,219
-// characters, 12,740 -> 6,004 words.
+// reference file, and the only lines that differ are eight "Read before you
+// edit" rows, each the old row plus a reference path. 92,571 -> 46,525
+// characters, 12,740 -> 6,053 words, with three clauses a reviewer asked for.
 //
 // Two numbers now, because they fail for different reasons. CHAR_BUDGET is the
 // platform's: 50,000 keeps a session near 135,000 with room for the global files
 // to grow, and it is counted the way `wc -m` counts it. BUDGET stays the ratchet
 // the notes above describe, matched to the ceiling at this file's ~7.7
-// characters per word, so the slack is the same either way (~500 words). It is
+// characters per word, so the slack is the same either way (~450 words). It is
 // NOT a budget for the next rule: a new area rule goes in its reference file,
 // and `check:*` rows go in docs/claude-reference/check-scripts.md, which the
 // completeness test below now reads.
