@@ -3,6 +3,15 @@
   "count": 5,
   "playlists": [
     {
+      "id": "ed79e282-3d6e-4764-adb5-8702eaf77086",
+      "title": "BMB test playlist",
+      "podcastGuid": "2bb7307c-c7ed-558d-9a9b-b018e86c8d67",
+      "feedUrl": "https://www.boostmebuddy.com/feeds/playlists/ed79e282-3d6e-4764-adb5-8702eaf77086.xml",
+      "file": "ed79e282-3d6e-4764-adb5-8702eaf77086.xml",
+      "songs": 10,
+      "updated": "2026-11-29T14:28:46.000Z"
+    },
+    {
       "id": "836ced9e-6f6b-415a-80a0-8c698b68069b",
       "title": "Brunch",
       "podcastGuid": "886e4c54-bf01-5c73-8d46-a33762bfdd92",
@@ -37,15 +46,6 @@
       "file": "685b68fa-fc17-4d8d-b154-e77bd15fec8a.xml",
       "songs": 65,
       "updated": "2026-11-22T09:46:54.000Z"
-    },
-    {
-      "id": "ed79e282-3d6e-4764-adb5-8702eaf77086",
-      "title": "BMB test playlist",
-      "podcastGuid": "2bb7307c-c7ed-558d-9a9b-b018e86c8d67",
-      "feedUrl": "https://www.boostmebuddy.com/feeds/playlists/ed79e282-3d6e-4764-adb5-8702eaf77086.xml",
-      "file": "ed79e282-3d6e-4764-adb5-8702eaf77086.xml",
-      "songs": 10,
-      "updated": "2026-11-16T01:32:37.000Z"
     }
   ],
   "removed": [
