@@ -614,7 +614,12 @@ if (TEST_ORIGIN) {
   t.ok(`🎧 Heard on ${PLAYLIST_TITLE} by nostr:<maker npub>`, n1?.content.includes(`🎧 Heard on ${PLAYLIST_TITLE} by nostr:${makerNpub}`), n1?.content);
   const lines1 = n1?.content.split('\n') ?? [];
   const heard1 = lines1.indexOf(`🎧 Heard on ${PLAYLIST_TITLE} by nostr:${makerNpub}`);
-  t.ok("the body prints no playlist link: the line after Heard-on is blank", lines1[heard1 + 1] === ''
+  // Chad, 2026-11-29: the note's one link line is the playlist's page, with no
+  // scheme, on the hosted origin (`noteSiteLine`) — a block of its own after
+  // Heard-on, and never the `https://…/?podcast=` link a client draws a card for.
+  const playlistLine1 = `${new URL(HOSTED_ORIGIN).host}/?playlist=${encodeURIComponent(PL_GUID)}`;
+  t.ok(`the link line after Heard-on is the playlist page with no scheme: ${playlistLine1}`, lines1[heard1 + 1] === ''
+    && lines1[heard1 + 2] === playlistLine1
     && !n1?.content.includes(`/?podcast=${encodeURIComponent(PL_GUID)}`), n1?.content);
   t.equal(`the playlist's i tag hint is on the hosted origin (${HOSTED_ORIGIN})`,
     tagsOf(n1, 'i').find((x) => x[1] === `podcast:guid:${PL_GUID}`)?.[2], `${HOSTED_ORIGIN}/?podcast=${encodeURIComponent(PL_GUID)}`);

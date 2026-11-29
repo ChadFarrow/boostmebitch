@@ -558,6 +558,18 @@ console.log('\n--- 5b. A boost that paid a TRACK names it, in the body and the t
       remoteItem: { feedGuid: 'f'.repeat(600), itemGuid: 'g'.repeat(600) } }, results: [{ ok: true, sats: 1 }] },
   });
   check('an item guid past 512: the route still takes the note', routeTakes(longItem), true);
+  // A song heard on a playlist, signed by the site: the route takes the body
+  // with the playlist's link line (`noteSiteLine`, Chad 2026-11-29).
+  const listGuid = '88b0640a-489f-4920-be4f-00f85af5b2d4';
+  const fromList = await capture({
+    ...base,
+    podcast: { id: 7443423, title: 'ITDV music playlist', author: 'ChadF', medium: 'musicL', podcastGuid: listGuid,
+      url: 'https://example.com/ITDV-music-playlist.xml' },
+    episode: { ...episode, podcastGuid: 'b2a87a4c-86f0-5194-9eb3-dcba42ce0695' },
+  });
+  check('a site-signed playlist note carries the playlist link line',
+    fromList?.content.split('\n').includes(`${new URL(BRAND.origin).host}/?playlist=${listGuid}`), true);
+  check('...and the route takes it', routeTakes(fromList), true);
   check('...every tag item is within 512', longItem.tags.every((t) => t.every((x) => x.length <= 512)), true);
   check('...the long item\'s own `i` tag is left out, not cut',
     longItem.tags.some((t) => t[0] === 'i' && t[1].includes('hhhh')), false);
@@ -763,6 +775,32 @@ console.log('\n--- 5c. A PLAYLIST ROW names its own feed — sentence, tags and 
   await wait(400);
   check('an artist the lookup did not return is left out, nothing else',
     received.find((x) => x.id === noArtist.id)?.content.includes('rev.hodl boosted 121 sats to Sing For You from ITDV music playlist via BoostMeBitch'), true);
+
+  // Chad, 2026-11-29: "could the link in the Nostr note go to the playlist page
+  // and not just the sites page?" The one link line names the playlist's page,
+  // still with no scheme, so no client draws a card for it (`noteSiteLine`).
+  const host = new URL(BRAND.origin).host;
+  const PLAYLIST_LINE = `${host}/?playlist=${playlist.podcastGuid}`;
+  const lines = e?.content.split('\n') ?? [];
+  const at = (want) => lines.findIndex((l) => want(l));
+  check('the link line is the playlist page, with no scheme', lines.filter((l) => l === PLAYLIST_LINE).length, 1);
+  check('...in place of the host line, not beside it', lines.includes(host), false);
+  check('...after the Heard-on block, before the banner',
+    [at((l) => l.startsWith('🎧 Heard on ')) < at((l) => l === PLAYLIST_LINE),
+      at((l) => l === PLAYLIST_LINE) < at((l) => /\/api\/og\/boost\.png/.test(l))], [true, true]);
+  check('...and the banner is still the only https:// in the body',
+    lines.filter((l) => /https?:\/\//.test(l)).map((l) => /\/api\/og\/boost\.png/.test(l)), [true]);
+  check('the r tag still opens the song on its own album',
+    e?.tags.filter((t) => t[0] === 'r').map((t) => t[1]), [siteLandingUrl(row.podcastGuid, row.guid)]);
+
+  // A playlist with no guid has no short link: the line stays the host.
+  const noGuid = await publishBoostNote({
+    podcast: { ...playlist, podcastGuid: undefined }, episode: row, boostagram: rowBoostagram, results: [], relays: [RELAY],
+  });
+  await wait(400);
+  const ng = received.find((x) => x.id === noGuid.id);
+  check('a playlist with no guid reached the relay, heard on it', ng?.content.includes('🎧 Heard on ITDV music playlist'), true);
+  check('...and its link line is the host', [ng?.content.split('\n').includes(host), ng?.content.includes('?playlist=')], [true, false]);
 }
 
 // PC20-Nostr pc20-boost-notes.md (#51): the order of the `i` tags (rule 15)

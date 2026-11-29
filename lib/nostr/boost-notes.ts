@@ -1,7 +1,7 @@
 import { nip19, finalizeEvent, generateSecretKey } from 'nostr-tools';
 import type { Event, EventTemplate } from 'nostr-tools';
 import type { Boostagram, Episode, FeedNpub, Podcast, BoostResult, ValueTimeSplit } from '../types';
-import { boostNoteTrack, boostSentence, heardOnLines, httpUrl, itemFeedGuid, playlistBoostContext, showShareUrl, type BoostNoteTrack } from '../util';
+import { boostNoteTrack, boostSentence, heardOnLines, httpUrl, itemFeedGuid, noteSiteLine, playlistBoostContext, showShareUrl, type BoostNoteTrack } from '../util';
 import type { QuotedZapReceipt } from './zap-summary-receipt';
 import { BRAND, clientTag, noteBrandFor, type Brand } from '../brand';
 import { COMMUNITY_FEED_ORIGIN, COMMUNITY_FEED_PATH } from '../curated-playlists';
@@ -149,7 +149,8 @@ const SITE_SIGN_TAGS_TOTAL_LEN = 4096;
  * the limit is what bounds the free text a stranger can have the site sign —
  * not far above, then. The parts of the body and their maximums: the modal's
  * 250-character message, 120 characters a name (`noteTrackText`), eight
- * mentions, the site's host as the one link (`siteLine`), banner titles within
+ * mentions, the one link line (`siteLine`: the host, or a playlist's page within
+ * about 100), banner titles within
  * 120, BOOST ALL's list within `BOOST_ALL_LISTED_MAX` tracks. The receipt's
  * relay hints are the user's own write relays and have no maximum; three long
  * real ones (filter.nostr.wine puts the npub in the URL) add ~390 characters.
@@ -168,7 +169,7 @@ const SITE_SIGN_MAX_CONTENT = 4800;
 
 /**
  * The longest link the note carries, in its `r` tag or as an `i` tag's hint
- * (the body names only the site's host, `siteLine`, and the banner): the
+ * (the body names only its one link line, `siteLine`, and the banner): the
  * site-sign route's MAX_TAG_ITEM_LEN, which refuses the whole
  * template past it. A longer link is LEFT OUT, never cut — a cut URL is a dead
  * link in a note nobody can edit.
@@ -499,8 +500,9 @@ interface Shed { heard: boolean; banner: boolean; song: boolean; by: boolean; re
  * maximum (its cover URLs), and the song's name is worth more than a picture of
  * it. Then the song, then the "by <artist>", then the receipt's `nostr:nevent`
  * line LAST — its `q` tag stays, so Fountain still lists the note and only its
- * ⚡ figure is lost. The site's host line never gives way: it is the note's one
- * link, and about 20 characters (`siteLine`). Since 2026-11-22 there is no
+ * ⚡ figure is lost. The link line never gives way: it is the note's one link,
+ * about 20 characters, or about 100 for a playlist's page, whose guid
+ * `noteSiteLine` caps (`siteLine`). Since 2026-11-22 there is no
  * listen link or deep link in the body to give way (`formatContent`).
  */
 const SHEDS: readonly Shed[] = [
@@ -579,16 +581,25 @@ function formatContent(args: PublishArgs, nc: NoteContext, shed: Shed, heard: st
   // tag and its `i` hints. No listen link either: the banner already shows what
   // was boosted, and an app reads the show and the item from the `i` tags,
   // never from a URL in the text.
-  lines.push('', siteLine(nc.brand));
+  //
+  // Except a song heard on a PLAYLIST, whose line is that playlist's page,
+  // still with no scheme: `www.boostmebitch.com/?playlist=<guid>` (Chad,
+  // 2026-11-29: "could the link in the Nostr note go to the playlist page and
+  // not just the sites page?"). One short parameter, not the two-guid deep link.
+  lines.push('', siteLine(nc));
   return lines.join('\n');
 }
 
 /**
- * The body's one link: the note brand's host, with no scheme
- * (`www.boostmebitch.com`). See `formatContent`.
+ * The body's one link, with no scheme (`noteSiteLine`): the note brand's host
+ * (`www.boostmebitch.com`), or for a song heard on a playlist that playlist's
+ * page, on the origin its `i` tag's hint already names (`heardOrigin`: Buddy's
+ * for a playlist BMB hosts). See `formatContent`.
  */
-function siteLine(brand: Brand): string {
-  return new URL(brand.origin).host;
+function siteLine(nc: NoteContext): string {
+  return nc.container
+    ? noteSiteLine(nc.heardOrigin, nc.container.podcastGuid)
+    : noteSiteLine(nc.brand.origin);
 }
 
 // The unsigned kind:1 boost-note template — shared by the user-signed path
@@ -656,8 +667,9 @@ function buildBoostNoteTemplate(args: PublishArgs, selfSigned: boolean): EventTe
   // shared format's rule 15 (PC20-Nostr pc20-boost-notes.md) keeps each item
   // guid right after its own feed's guid, so a reader pairs them by order. No
   // second `k`: the kind is declared above. Its hint is the playlist's page:
-  // the community feed origin for a playlist BMB hosts. The body no longer
-  // prints that link (`heardOnLines`), so this tag is where it is kept.
+  // the community feed origin for a playlist BMB hosts. The body prints the
+  // same page as its link line, with no scheme (`siteLine`, since 2026-11-29),
+  // in the `?playlist=` spelling; this tag keeps the `?podcast=` one.
   if (ownFeed && podcast.podcastGuid) {
     const playlistTag = noteITag(
       `podcast:guid:${podcast.podcastGuid}`,
