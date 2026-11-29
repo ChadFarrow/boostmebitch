@@ -5489,14 +5489,43 @@ export async function toggleFullscreen(
 // Coerce an unknown thrown value into a user-readable string. Use for the
 // fallback in `catch (e) { return { error: getErrorMessage(e, '<x> failed') } }`
 // patterns in API routes and UI handlers.
+//
+// An ERROR's message goes through `plainSignerText`; a bare STRING does not,
+// because a NIP-46 signer rejects with its own words as a string (nostr-tools
+// 2.19.4) and a refusal is quoted, never paraphrased.
 export function getErrorMessage(e: unknown, fallback: string): string {
-  if (e instanceof Error && e.message) return e.message;
+  if (e instanceof Error && e.message) return plainSignerText(e.message);
   if (typeof e === 'string' && e) return e;
   if (e && typeof e === 'object' && 'message' in e) {
     const m = (e as { message?: unknown }).message;
-    if (typeof m === 'string' && m) return m;
+    if (typeof m === 'string' && m) return plainSignerText(m);
   }
   return fallback;
+}
+
+// THE TWO LIBRARY SENTENCES A REMOTE-SIGNER CALL ENDS IN, IN PLAIN WORDS.
+// Chad's Clave report (2026-11-29) named "many red messages", and two of them
+// were not words anyone should read: `Bunker sign_event kind:1 timed out after
+// 30000ms` (`withTimeout`, lib/nostr/bunker.ts) and nostr-tools' own `this
+// signer is not open anymore, create a new one` (a request on a transport the
+// reconnect had just closed). Every surface that shows a signer failure reads
+// it through `getErrorMessage`, so the translation lives here, once, and a new
+// surface inherits it. Pinned by `check:nip46error`.
+//
+// ANCHORED AND EXACT, so everything else passes through untouched: a signer's
+// own refusal, Spark's "timed out" sentence, a decrypt's `<what> timed out`.
+// A timeout proves only that no answer came in time, never that nothing was
+// signed — a late signature can still arrive (docs/signers.md) — so the words
+// claim no more. The sign-in sheet's `connectionDropped` reads the result and
+// knows SIGNER_NO_ANSWER_TEXT.
+export const SIGNER_NO_ANSWER_TEXT = 'your signer did not answer in time';
+export const SIGNER_LINK_CLOSED_TEXT = 'the link to your signer was reset while this waited — try again';
+const BUNKER_TIMEOUT_TEXT = /^Bunker [a-z0-9_]+(?: kind:\d+)? timed out after \d+ms$/;
+const NIP46_CLOSED_TEXT = /^this signer is not open anymore, create a new one$/;
+export function plainSignerText(message: string): string {
+  if (BUNKER_TIMEOUT_TEXT.test(message)) return SIGNER_NO_ANSWER_TEXT;
+  if (NIP46_CLOSED_TEXT.test(message)) return SIGNER_LINK_CLOSED_TEXT;
+  return message;
 }
 
 /**
