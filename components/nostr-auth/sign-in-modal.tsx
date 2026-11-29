@@ -32,7 +32,7 @@ import { openAppLink } from '@/lib/app-link';
 import { getLatestPendingAmber, submitManualAmberResult } from '@/lib/nostr/amber';
 import { isGoogleAuthConfigured, preloadGis, startGoogleSignIn } from '@/lib/nostr/google-auth';
 import { useApp } from '@/lib/store';
-import { getErrorMessage } from '@/lib/util';
+import { getErrorMessage, SIGNER_NO_ANSWER_TEXT } from '@/lib/util';
 import { isNativeIos } from '@/lib/native/platform';
 import { AmberCompletion } from './login-methods';
 import { GoogleAuthPanel } from './google-auth-panel';
@@ -88,8 +88,12 @@ const CLAVE_RETURN_STALL_MS = 12_000;
 // was established." with a capital S, so the four `.includes('subscription
 // closed')` tests these replace never matched and every one of these boxes
 // showed the raw library sentence instead of copy telling the user what to do.
+//
+// `getErrorMessage` turns the handshake's `Bunker connect timed out after
+// 30000ms` into SIGNER_NO_ANSWER_TEXT (lib/util.ts) before it lands in the
+// state this reads, so that sentence counts as a drop too.
 function connectionDropped(msg: string): boolean {
-  return /timed out|subscription closed/i.test(msg);
+  return msg === SIGNER_NO_ANSWER_TEXT || /timed out|subscription closed/i.test(msg);
 }
 
 
@@ -532,6 +536,16 @@ export function SignInModal({
   const [genBusy, setGenBusy] = useState(false);
   const [genErr, setGenErr] = useState<string | null>(null);
   const [genAuthUrl, setGenAuthUrl] = useState<string | null>(null);
+  // THE QR SCREEN'S HALF OF THE SAME TWO RULES the Clave, Amber and Primal refs
+  // above carry: only the newest attempt may report an error or clear the busy
+  // state (`genAttempt`), and a success from ANY attempt signs in exactly once
+  // (`genSettled`). Returning to the tab re-runs `onGenerate`, `startPairing`
+  // abandons the earlier listener, and its `ready` rejects — without the
+  // counter that rejection wrote "Connection dropped — approve in your signer
+  // then tap Try again." and a TRY AGAIN button over the live attempt, under a
+  // user coming back from approving (full-code review 2026-11-19).
+  const genAttempt = useRef(0);
+  const genSettled = useRef(false);
   const [copied, flashCopied, clearCopied] = useFlash<true>(1500);
   // THE RAW URI IS COLLAPSED, NOT DELETED, and the difference is a real
   // fallback. `copyGenUri` swallows a failed clipboard write — no permission,
@@ -880,6 +894,8 @@ export function SignInModal({
   }
 
   async function onGenerate() {
+    const attempt = ++genAttempt.current;
+    const isCurrent = () => genAttempt.current === attempt;
     setGenBusy(true);
     setGenErr(null);
     setGenAuthUrl(null);
@@ -890,12 +906,20 @@ export function SignInModal({
       const { uri, ready } = startPairing((url) => setGenAuthUrl(url));
       setGenUri(uri);
       const id = await ready;
+      // ANY attempt's success counts, as in onClaveConnect: the return to the
+      // tab that starts a new attempt is exactly when the old one can resolve
+      // with the approval. The latch keeps two from signing in twice.
+      if (genSettled.current) return;
+      genSettled.current = true;
       onSuccess(id, 'bunker');
       onClose();
     } catch (e) {
+      // An attempt that was replaced (or left by `goto`) says nothing about
+      // the live one, so only the newest may report.
+      if (!isCurrent() || genSettled.current) return;
       setGenErr(getErrorMessage(e, 'nostrconnect failed'));
     } finally {
-      setGenBusy(false);
+      if (isCurrent()) setGenBusy(false);
     }
   }
 
@@ -1170,6 +1194,7 @@ export function SignInModal({
     claveAttempt.current += 1;
     amberNcAttempt.current += 1;
     primalAttempt.current += 1;
+    genAttempt.current += 1;
     liveAttempt.current?.abandon();
     liveAttempt.current = null;
     if (next === 'menu') clavePrepared.current = false;
@@ -1191,8 +1216,9 @@ export function SignInModal({
     // starts clean.
     //
     // The listener has to come down WITH the memo, not just after it.
-    // `clearPendingBunkerAttempts` forgets the URI and the client key; it does
-    // not touch the transport, so closing this modal used to leave a live
+    // `clearPendingBunkerAttempts` drops the memo and PARKS the stored URI and
+    // client key for the next try (Clave may already hold a row for that key);
+    // it does not touch the transport, so closing this modal used to leave a live
     // subscription and its sockets running until the pairing timed out two
     // minutes later — against the per-host socket limit the next attempt needs.
     liveAttempt.current?.abandon();

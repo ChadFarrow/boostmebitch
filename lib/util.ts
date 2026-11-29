@@ -40,8 +40,8 @@ const LIST_MEDIUMS = new Set([
  * entries pointing at items in other people's feeds.
  *
  * **Deliberately NOT folded into `isMusicMedium`.** A playlist wants most of
- * what that gate turns on — row-tap-to-play, auto-advance, no chapters or
- * transcripts, TRACK vocabulary — but must not get its other two, and both
+ * what that gate turns on — row-tap-to-play, auto-advance, no chapters, its
+ * transcript called "Lyrics", TRACK vocabulary — but must not get its other two, and both
  * would fail silently:
  *
  *   - `isMusicMedium` renders the WHOLE list with no pagination, because an
@@ -136,6 +136,85 @@ export function readPlaylistParam(
 }
 
 /**
+ * The most feed URLs one `/api/playlist-counts` request takes. The client
+ * splits a longer list (`countBatches`) and the route refuses one past it
+ * (`countRequestUrls`), so the two cannot drift.
+ *
+ * It bounds what ONE request makes the server read; `FEED_FANOUT` bounds how
+ * many of those reads are in flight. Neither is the other (docs/security.md, "A
+ * cap on the ITEM COUNT is not a cap on the FAN-OUT"). 24 holds ChadF's 18 and
+ * the Community seven in two requests, and keeps the query string near 4 KB.
+ */
+export const PLAYLIST_COUNT_MAX = 24;
+/** The longest feed URL either side sends or reads (`/api/playlist`'s own cap). */
+const COUNT_URL_MAX_LENGTH = 2048;
+
+/**
+ * The feed URLs a `/api/playlist-counts` request names, or null to refuse it.
+ *
+ * Refuses the WHOLE request — more than `PLAYLIST_COUNT_MAX` entries, an entry
+ * past 2048 characters, or one that is not http(s) — rather than trimming it to
+ * what fits: the client never sends one, so a refusal is a caller to answer
+ * 400, and silently counting the first 24 would leave the rest with no count
+ * and no reason. Blank entries are skipped, repeats are read once, and the
+ * order is kept. Null for an empty list too: there is nothing to answer.
+ */
+export function countRequestUrls(raw: readonly string[]): string[] | null {
+  if (raw.length > PLAYLIST_COUNT_MAX) return null;
+  const out: string[] = [];
+  for (const entry of raw) {
+    const u = entry.trim();
+    if (!u) continue;
+    if (u.length > COUNT_URL_MAX_LENGTH || !/^https?:\/\//i.test(u)) return null;
+    if (!out.includes(u)) out.push(u);
+  }
+  return out.length ? out : null;
+}
+
+/**
+ * The `/api/playlist-counts` requests for a list of feed URLs: each a sorted,
+ * deduplicated batch of at most `PLAYLIST_COUNT_MAX`.
+ *
+ * SORTED so a page asking about the same set asks with the same query string,
+ * whatever order its rows arrived in: the route's answer is public and shared-
+ * cached, and two spellings of one set would be two cache entries and two reads
+ * of every feed. Entries the route would refuse (blank, not http(s), too long)
+ * are dropped here, because one of them would refuse the whole batch.
+ */
+export function countBatches(urls: readonly (string | undefined)[]): string[][] {
+  const keep = [...new Set(
+    urls
+      .map((u) => u?.trim() ?? '')
+      .filter((u) => u && u.length <= COUNT_URL_MAX_LENGTH && /^https?:\/\//i.test(u)),
+  )].sort();
+  const out: string[][] = [];
+  for (let i = 0; i < keep.length; i += PLAYLIST_COUNT_MAX) out.push(keep.slice(i, i + PLAYLIST_COUNT_MAX));
+  return out;
+}
+
+/**
+ * The track counts a `/api/playlist-counts` answer carries, for the URLs that
+ * were ASKED and nothing else.
+ *
+ * A key the answer leaves out is "could not read that feed" and stays out: a
+ * row with no answer shows no count, never `0 tracks`, which would be a claim
+ * that the playlist is empty. Only a non-negative safe integer is a count, so a
+ * string, a fraction or a negative from a broken or older answer is dropped
+ * rather than printed. A true 0 (a list that holds no track yet) is kept.
+ */
+export function readTrackCounts(body: unknown, asked: readonly string[]): Record<string, number> {
+  const out: Record<string, number> = {};
+  const counts = (body as { counts?: unknown } | null)?.counts;
+  if (!counts || typeof counts !== 'object' || Array.isArray(counts)) return out;
+  for (const u of asked) {
+    if (!Object.prototype.hasOwnProperty.call(counts, u)) continue;
+    const n = (counts as Record<string, unknown>)[u];
+    if (typeof n === 'number' && Number.isSafeInteger(n) && n >= 0) out[u] = n;
+  }
+  return out;
+}
+
+/**
  * The show guid a link names: `?podcast=<guid>`, else `?album=<guid>`, else
  * `?playlist=<guid>`. `get` reads one query parameter, so the client's
  * `URLSearchParams` and the server's `searchParams` record share one rule. The
@@ -193,6 +272,37 @@ export function readsEpisodeDocs(
   current: { episode: Pick<Episode, 'liveStatus'>; podcast: Pick<Podcast, 'medium'> } | null,
 ): boolean {
   return !!current && current.episode.liveStatus !== 'live' && !playsAsTracks(current.podcast);
+}
+
+/**
+ * Does the now-playing item read its OWN `<podcast:transcript>`? The gate
+ * `transcriptSourceFor` asks, pinned by `check:musicl`. No for nothing playing
+ * and a live item; yes for everything else, a track included.
+ *
+ * **Deliberately NOT `readsEpisodeDocs`.** The two shared one gate until
+ * 2026-11-26, when Chad asked for lyrics ("some tracks have transcripts like
+ * some of Heycitizens stuff"): a track's transcript IS its lyrics, and the
+ * HeyCitizen album writes an SRT on 13 of its 19 items. What keeps chapters off
+ * a track is #647 — a chapter list takes ⏮/⏭ over through `buildChapterNav`,
+ * and a one-chapter album item greyed ⏭ out over a whole playlist. A transcript
+ * drives no transport control, so that reason does not reach it, and folding
+ * the two back together would turn the lyrics off again with nothing on screen
+ * to say why. The label is `transcriptWord`'s.
+ */
+export function readsTranscript(
+  current: { episode: Pick<Episode, 'liveStatus'> } | null,
+): boolean {
+  return !!current && current.episode.liveStatus !== 'live';
+}
+
+/**
+ * What the item's transcript is called on screen: "Lyrics" when the rows are
+ * songs (`playsAsTracks` — a `music` album and a `musicL` playlist), and
+ * "Transcript" for everything else, a `podcastL` row included (its rows are
+ * podcast episodes, so its transcript is a transcript).
+ */
+export function transcriptWord(podcast: Pick<Podcast, 'medium'> | null | undefined): 'Lyrics' | 'Transcript' {
+  return podcast && playsAsTracks(podcast) ? 'Lyrics' : 'Transcript';
 }
 
 /** How long before the end (wall-clock seconds) `advanceBeforeEnd` moves on. */
@@ -407,6 +517,48 @@ export function ownShowOf(episode: Episode, podcast: Podcast): Podcast {
   };
 }
 
+/**
+ * How long after the page hid a refresh may bring back the LIVE item that was
+ * in the player: the IRC chat's hold (300 s), so the stream and the chat come
+ * back together, and a tab left for longer opens as a fresh load does.
+ */
+export const LIVE_REFRESH_WINDOW_MS = 300_000;
+
+/**
+ * What a tab keeps of its live item across a refresh (`bmb:live_refresh`,
+ * sessionStorage; docs/ui.md "A refresh picks a live stream back up"). The
+ * feed id and the item guid ONLY: the reload reads the item from its feed
+ * again, because a copy from disk names no payee and its live status is old.
+ */
+export interface LiveRefresh {
+  feedId: number;
+  guid: string;
+  /** It was playing when the page hid, so it starts again by itself. */
+  playing: boolean;
+  /** The full-screen player was open. */
+  expanded: boolean;
+  /** When the page hid (ms). */
+  at: number;
+}
+
+/**
+ * A saved live record read back, or null. Storage is input: a field of the
+ * wrong shape refuses it, `playing`/`expanded` are true only when they are
+ * `true`, and a record older than {@link LIVE_REFRESH_WINDOW_MS} (or from the
+ * future) is nothing, so a tab refreshed a day later does not reopen a
+ * broadcast long over. Pinned by `check:queue`.
+ */
+export function readLiveRefresh(raw: unknown, now: number): LiveRefresh | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const v = raw as Record<string, unknown>;
+  if (typeof v.feedId !== 'number' || !Number.isInteger(v.feedId) || v.feedId <= 0) return null;
+  if (typeof v.guid !== 'string' || !v.guid || v.guid.length > 2048) return null;
+  if (typeof v.at !== 'number' || !Number.isFinite(v.at)) return null;
+  const age = now - v.at;
+  if (age < 0 || age > LIVE_REFRESH_WINDOW_MS) return null;
+  return { feedId: v.feedId, guid: v.guid, playing: v.playing === true, expanded: v.expanded === true, at: v.at };
+}
+
 export function trimForQueue(e: Episode): Episode {
   // `description` and `contentEncoded` are the two large fields and the two
   // the queue LIST never renders. Everything else — enclosure, art, duration,
@@ -537,6 +689,78 @@ export function playlistShuffleTracks(
  */
 export function listKey(p: Pick<Podcast, 'id' | 'podcastGuid' | 'url'>): string {
   return p.podcastGuid || p.url || `id:${p.id}`;
+}
+
+/**
+ * Are `a` and `b` the same LIST — the show `episodeQueue` was written for, and
+ * the show the playing item plays under? `listKey`, plus a shared positive
+ * Podcast Index id for two records of one feed that spell the rest differently.
+ *
+ * "The playing track is a row of the queue" is not this question. One song is a
+ * row of its album AND of every playlist naming it, under the same id, so the
+ * fullscreen player's Album panel listed whichever of the two was opened last
+ * (full-code review 2026-11-19, `e2e:albumpanel`).
+ */
+export function sameList(
+  a: Pick<Podcast, 'id' | 'podcastGuid' | 'url'> | null | undefined,
+  b: Pick<Podcast, 'id' | 'podcastGuid' | 'url'> | null | undefined,
+): boolean {
+  if (!a || !b) return false;
+  return listKey(a) === listKey(b) || (a.id > 0 && a.id === b.id);
+}
+
+/** One show's rows as a page wrote them (`setEpisodeQueue`), and the show they
+ *  are the list OF — `episodeQueue`, or the copy the store keeps of it. */
+export interface ShowList {
+  episodes: readonly Episode[];
+  owner: Pick<Podcast, 'id' | 'podcastGuid' | 'url'> | null;
+  /** False while `episodes` is a prefix of the list (a playlist with pages left). */
+  complete: boolean;
+}
+
+/**
+ * The list ⏮, ⏭ and the end of a track walk: the rows of the show that PLAYS —
+ * `opened` (`episodeQueue`, the list opened last) when it is that show's list,
+ * else `kept` when it is, else none.
+ *
+ * "The playing song is a row of the list" is not this question, for
+ * `sameList`'s reason: one song is a row of its album AND of every playlist
+ * naming it, under the same id. Walking the list opened last sent a song played
+ * from its album, after a playlist holding it was opened, on to the PLAYLIST's
+ * next row — another album's song, under this album's show — and stopped a song
+ * the playlist does not hold at its end (full-code review 2026-11-19, the step
+ * half #697 left; `e2e:albumpanel` 6–11, `check:queue`).
+ */
+export function playingShowList(
+  current: { podcast: Pick<Podcast, 'id' | 'podcastGuid' | 'url'> } | null,
+  opened: ShowList,
+  kept: ShowList | null,
+): ShowList | null {
+  if (!current) return null;
+  if (sameList(opened.owner, current.podcast)) return opened;
+  if (kept && sameList(kept.owner, current.podcast)) return kept;
+  return null;
+}
+
+/**
+ * What the store keeps when a page writes the rows of `nextOwner` over `opened`:
+ * `opened` itself when it is the list of the show that PLAYS and `nextOwner` is
+ * not that show — so opening another list does not take the playing one away —
+ * else `kept`, unchanged.
+ *
+ * Only that one case writes. An empty write (`<EpisodeList>` with no feed yet)
+ * or a third list opened later keeps what is kept, and a write of the playing
+ * show's own list (its next page, the order toggle) leaves `kept` alone, because
+ * `opened` answers first in `playingShowList`.
+ */
+export function keepPlayingShowList(
+  current: { podcast: Pick<Podcast, 'id' | 'podcastGuid' | 'url'> } | null,
+  opened: ShowList,
+  kept: ShowList | null,
+  nextOwner: Pick<Podcast, 'id' | 'podcastGuid' | 'url'> | null,
+): ShowList | null {
+  if (!current || !sameList(opened.owner, current.podcast)) return kept;
+  return sameList(nextOwner, current.podcast) ? kept : opened;
 }
 
 /**
@@ -1561,6 +1785,8 @@ export function liveShowToEpisode(s: LiveShow): Episode {
     value: s.value ?? null,
     // The watcher opens the Split Kit socket from this field alone.
     liveValue: s.liveValue,
+    // <VideoToggle> offers 📺 Video from this field alone.
+    alternateEnclosures: s.alternateEnclosures,
   };
 }
 
@@ -2511,6 +2737,28 @@ export function feedUrlKey(url: string | undefined): string {
 }
 
 /**
+ * Whether Podcast Index stored a feed's URL with whitespace pasted into it.
+ *
+ * PI keeps a URL exactly as it was submitted, and its add form keeps pasted
+ * whitespace: on 2026-11-27 feed 8132371 went in as
+ * `…/chadf-musicl-playlists   /refs/heads/main/…`, a URL that a chat had broken
+ * across lines. GitHub still serves that address (the crawler sends the spaces
+ * as `%20`), so PI reads the feed, but `/podcasts/byfeedurl` with the real URL
+ * misses, and every page stamped the playlist NOT IN PI.
+ *
+ * True only when the two differ by whitespace alone — literal, or as `%20`,
+ * `%09`, `%0A`, `%0D` — plus what `feedUrlKey` already folds. Two blanks are NOT
+ * a match. It decides nothing by itself: `getPodcastByDeclaredGuid` asks it only
+ * about the record PI returns for the guid the feed declares, so a feed that
+ * claims another feed's guid never takes that feed's record.
+ */
+export function feedUrlsMatchBarWhitespace(stored: string | undefined, requested: string | undefined): boolean {
+  const squash = (u: string | undefined) => feedUrlKey(u?.replace(/\s+|%(?:20|09|0a|0d)/gi, ''));
+  const a = squash(stored);
+  return a !== '' && a === squash(requested);
+}
+
+/**
  * The curated-collection playlists a search may add: the ones no Podcast Index
  * lane already returned.
  *
@@ -2739,6 +2987,26 @@ export function valueNotRead(
  * `payableValue` reads `episode.value` first, so it would outrank the feed. The
  * copy reads as not read, and play and BOOST ask the feed.
  */
+/**
+ * The episode with the `<podcast:alternateEnclosure>` renditions an item read
+ * found (`ItemPayment.alternateEnclosures`), for an episode that carries NONE:
+ * one Podcast Index built never read its feed, and PI does not index the tag.
+ * An episode that has the field keeps it — a feed-built one holds the feed's own
+ * answer, and a copy from disk holds the one it was enqueued with. Returns the
+ * SAME object when nothing changes, so a store update can test identity.
+ *
+ * One rule for every site that turns a read into an episode: `<Player>`'s
+ * `current`, the episode page (`useItemValue`) and a list row's BOOST read,
+ * which replaces the row a later tap plays.
+ */
+export function withAlternatesIfAbsent<E extends Pick<Episode, 'alternateEnclosures'>>(
+  episode: E,
+  alternates: AlternateEnclosure[] | undefined,
+): E {
+  if (episode.alternateEnclosures !== undefined || !alternates?.length) return episode;
+  return { ...episode, alternateEnclosures: alternates };
+}
+
 export function withoutStoredValue<T extends { episode: Episode; podcast: Podcast }>(item: T): T {
   const podcast = { ...item.podcast };
   delete podcast.value;
@@ -3237,6 +3505,46 @@ export function legLogFields(r: BoostResult | undefined): { res: 'none' | 'ok' |
   return { res: 'fail', why: explainPaymentError(r.error).code };
 }
 
+/**
+ * Why a Spark SDK call failed, as a FIXED word (#304).
+ *
+ * The bug report's log carries this word, never the error's own text, for the
+ * reason `legLogFields` gives: the log is filed into a public issue. The text
+ * stays on the device (the console, and the wallet window).
+ *
+ * `network` is the one that matters. A browser that refuses a response under
+ * CORS hides the reason from the page on purpose, so a CORS block and a dead
+ * connection throw the same `TypeError` — Chromium "Failed to fetch", Firefox
+ * "NetworkError when attempting to fetch resource.", WebKit "Load failed".
+ * Firefox refuses flashnet's operator (`Access-Control-Allow-Headers: *` does not
+ * cover `Authorization`), and that surfaced as a wallet that silently did not
+ * open, or a balance of "—" with no cause anywhere.
+ */
+export type SparkErrorCode = 'network' | 'timeout' | 'auth' | 'other';
+
+export function sparkErrorCode(message: string): SparkErrorCode {
+  if (/failed to fetch|networkerror|load failed|network request failed|fetch failed|network error/i.test(message)) return 'network';
+  if (/timed? ?out|deadline/i.test(message)) return 'timeout';
+  if (/unauthenticated|authenticat|unauthori[sz]ed|permission denied/i.test(message)) return 'auth';
+  return 'other';
+}
+
+/** What to tell the person about a Spark failure: the cause first, then what to do. */
+export function sparkFailureCause(code: SparkErrorCode, isFirefox: boolean): string {
+  switch (code) {
+    case 'network':
+      return isFirefox
+        ? 'Spark could not reach one of its servers. Firefox blocks one of them, because of a setting on Spark\'s side (issue #304). Use another browser for this wallet, or connect a wallet with NWC.'
+        : 'Spark could not reach one of its servers. Check your network and try again.';
+    case 'timeout':
+      return 'Spark did not answer in time. Check your network and try again.';
+    case 'auth':
+      return 'A Spark server refused the sign-in. Try again later.';
+    default:
+      return 'Spark reported an error. Try again later.';
+  }
+}
+
 /** The error text on a leg CANCEL kept from starting. Display only — the
  *  `stopped` flag, not this text, is what `retryableLegs` reads. */
 export const LEG_STOPPED_MSG = 'Cancelled before it was sent — nothing was sent.';
@@ -3444,6 +3752,37 @@ export function railAfterWalletChange<R extends string>(
   picked: R | null,
 ): R | null {
   return current !== null && available.includes(current) ? current : picked;
+}
+
+/**
+ * Which rail pays when the caller names none: `pickRail()` (lib/v4v/boost.ts)
+ * reads the four wallet facts and asks this. That is every streaming settle and
+ * note zap, and the rail each boost modal opens on.
+ *
+ * The stored preference wins while its rail is CONNECTED, then NWC > Spark >
+ * WebLN. For WebLN "connected" is `weblnEnabled` (`isWeblnEnabled()`: enabled
+ * in THIS page load), never the extension's mere presence, because that is what
+ * the header chip and the wallet modal show. Until 2026-11-27 this took the
+ * `webln` preference on `weblnPresent`; a reload resets the enabled flag, so
+ * after one the chip said NWC while the extension paid, with the boost modal
+ * opening on WebLN under it. The cost, on purpose: beside NWC or Spark a WebLN
+ * choice lasts until the next reload, and then the rail the chip shows pays.
+ *
+ * The last line still takes the extension on presence alone, so a person with
+ * ONLY the extension can pay after a reload (the payment enables it). Pinned by
+ * `npm run check:nwcerror`; the wiring by `npm run e2e:weblnrail`.
+ */
+export function railWhenUnnamed(
+  pref: 'nwc' | 'spark' | 'webln' | null,
+  ready: { nwc: boolean; spark: boolean; weblnEnabled: boolean; weblnPresent: boolean },
+): 'nwc' | 'spark' | 'webln' | null {
+  if (pref === 'nwc' && ready.nwc) return 'nwc';
+  if (pref === 'spark' && ready.spark) return 'spark';
+  if (pref === 'webln' && ready.weblnEnabled) return 'webln';
+  if (ready.nwc) return 'nwc';
+  if (ready.spark) return 'spark';
+  if (ready.weblnPresent) return 'webln';
+  return null;
 }
 
 /**
@@ -5150,14 +5489,43 @@ export async function toggleFullscreen(
 // Coerce an unknown thrown value into a user-readable string. Use for the
 // fallback in `catch (e) { return { error: getErrorMessage(e, '<x> failed') } }`
 // patterns in API routes and UI handlers.
+//
+// An ERROR's message goes through `plainSignerText`; a bare STRING does not,
+// because a NIP-46 signer rejects with its own words as a string (nostr-tools
+// 2.19.4) and a refusal is quoted, never paraphrased.
 export function getErrorMessage(e: unknown, fallback: string): string {
-  if (e instanceof Error && e.message) return e.message;
+  if (e instanceof Error && e.message) return plainSignerText(e.message);
   if (typeof e === 'string' && e) return e;
   if (e && typeof e === 'object' && 'message' in e) {
     const m = (e as { message?: unknown }).message;
-    if (typeof m === 'string' && m) return m;
+    if (typeof m === 'string' && m) return plainSignerText(m);
   }
   return fallback;
+}
+
+// THE TWO LIBRARY SENTENCES A REMOTE-SIGNER CALL ENDS IN, IN PLAIN WORDS.
+// Chad's Clave report (2026-11-29) named "many red messages", and two of them
+// were not words anyone should read: `Bunker sign_event kind:1 timed out after
+// 30000ms` (`withTimeout`, lib/nostr/bunker.ts) and nostr-tools' own `this
+// signer is not open anymore, create a new one` (a request on a transport the
+// reconnect had just closed). Every surface that shows a signer failure reads
+// it through `getErrorMessage`, so the translation lives here, once, and a new
+// surface inherits it. Pinned by `check:nip46error`.
+//
+// ANCHORED AND EXACT, so everything else passes through untouched: a signer's
+// own refusal, Spark's "timed out" sentence, a decrypt's `<what> timed out`.
+// A timeout proves only that no answer came in time, never that nothing was
+// signed — a late signature can still arrive (docs/signers.md) — so the words
+// claim no more. The sign-in sheet's `connectionDropped` reads the result and
+// knows SIGNER_NO_ANSWER_TEXT.
+export const SIGNER_NO_ANSWER_TEXT = 'your signer did not answer in time';
+export const SIGNER_LINK_CLOSED_TEXT = 'the link to your signer was reset while this waited — try again';
+const BUNKER_TIMEOUT_TEXT = /^Bunker [a-z0-9_]+(?: kind:\d+)? timed out after \d+ms$/;
+const NIP46_CLOSED_TEXT = /^this signer is not open anymore, create a new one$/;
+export function plainSignerText(message: string): string {
+  if (BUNKER_TIMEOUT_TEXT.test(message)) return SIGNER_NO_ANSWER_TEXT;
+  if (NIP46_CLOSED_TEXT.test(message)) return SIGNER_LINK_CLOSED_TEXT;
+  return message;
 }
 
 /**
@@ -5507,18 +5875,29 @@ export function withoutSiteDomainLine(body: string, domains: readonly string[]):
 
 // Strip HTML tags and entity-decode. Used by server components (lib/format.tsx
 // is 'use client' so can't be imported on the server side). Pure string regex,
-// no DOM required — isomorphic.
+// no DOM required — isomorphic. The OUTPUT is plain text, never HTML.
+//
+// Numeric references are decoded (through `fromCodePoint`: an emoji is above
+// U+FFFF) and `&amp;` goes LAST, so `&amp;lt;` stays the text `&lt;`. Without
+// the numeric pass a description holding HTML — the feed's `<description>`
+// after its XML decode, and PI's description as served — showed `&#160;` as
+// those six characters, once `extractText` stopped decoding a second time
+// (full-code review 2026-11-19; pinned by `check:feedxml`).
 export function stripHtml(s: string): string {
+  const cp = (n: number, whole: string) =>
+    Number.isInteger(n) && n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : whole;
   return s
     .replace(/<\s*br\s*\/?\s*>/gi, '\n')
     .replace(/<\/(p|div|li)\s*>/gi, '\n')
     .replace(/<[^>]+>/g, '')
     .replace(/&nbsp;/gi, ' ')
-    .replace(/&amp;/gi, '&')
     .replace(/&lt;/gi, '<')
     .replace(/&gt;/gi, '>')
     .replace(/&quot;/gi, '"')
-    .replace(/&#39;/gi, "'")
+    .replace(/&apos;/gi, "'")
+    .replace(/&#x([0-9a-f]+);/gi, (whole, h) => cp(parseInt(h, 16), whole))
+    .replace(/&#(\d+);/g, (whole, d) => cp(Number(d), whole))
+    .replace(/&amp;/gi, '&')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 }

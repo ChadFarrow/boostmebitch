@@ -36,15 +36,16 @@ current directory, so it cannot be run from a worktree. → [`ops.md`](ops.md)
 the repo's `check:*` scripts; `check-api.mjs`, `check-live-heads.mjs`,
 `check-search.mjs` and `check-indexer.mjs` need a Postgres, and the indexer one
 drives a scripted local relay (`verify/mock-relay.mjs`). `verify:ingest`,
-`verify:yield` and `verify:rejections` run with no database. No Postgres on the
+`verify:yield`, `verify:rejections` and `verify:ua` (the `User-Agent` this service
+sends PI, `src/user-agent.ts`) run with no database. No Postgres on the
 machine and no Docker? `embedded-postgres` from npm, installed in a scratch
 directory, runs a real one without root — the whole suite ran green that way on
 2026-09-19. Homebrew's `postgresql@17` works too; give it `-c
 unix_socket_directories=''` and TCP when the data directory's path is long.
 
 **`check-indexer.mjs` prints `ok` and then does not exit** (seen on `main` at
-9f9959dd, 2026-11-17), so `npm run verify` never reaches `verify:yield` and
-`verify:rejections`. Run those two by name until that is fixed.
+9f9959dd, 2026-11-17), so `npm run verify` never reaches `verify:yield`,
+`verify:rejections` and `verify:ua`. Run those three by name until that is fixed.
 
 ## A `void` on a background loop ends the process
 
@@ -192,6 +193,52 @@ the index answers nothing for that long on the first deploy. It reads `events`
 and writes only the new table, so ingest by the previous process is not blocked.
 Its indexes are on a table the file creates, so nothing has to be built by hand.
 
+## Old kind:30311 versions are deleted, by a loop and never by a migration
+
+**Every kind:30311 version older than `LIVE_RETENTION_SECS` (the live window plus
+one day) is deleted once an hour, except a `live_heads` row's version, a version
+another event names in an `e` or `q` tag, and a tombstoned one**
+(`src/retention.ts`). Nothing else in this service deletes rows. On 2026-11-26
+the 5 GB volume was 80% full and growing 41-59 MB a day, about 85% of it from
+this kind: 624,102 versions, 514,281 of them older than eight days and read by
+nothing (`liveStreams` reads `live_heads` inside the window, the promotion looks
+back the window, the live subscription asks for nothing older). A note that
+quotes a pruned version later gets no copy from here; the client reads it from
+the relays. `INDEX_LIVE_PRUNE=off` stops it.
+
+- **Not a migration.** `migrate.ts` runs a file in one transaction before the
+  API listens: half a million deletes there is one giant write on a nearly full
+  disk, with the service down for all of it.
+- **`deleted_at is null` is in the batch query for the plan, not only for the
+  rule.** `events_kind_created_idx` is partial; without the predicate the batch
+  read the whole heap and sorted on disk (18.4 s, 45 MB of temp files, on
+  production), with it 0.38 s cold. So the 166 tombstoned old versions stay.
+- **WAL, not rows, is what fills a nearly full disk first.** `data_checksums`
+  and `full_page_writes` are on and `wal_compression` is off, so the first
+  change to a page after a checkpoint writes the whole page. Measured on a
+  quarter-scale copy (production widths, checksums on): the delete writes
+  5.1-5.6 kB of WAL per version, up to 4 MB per 500-row batch, so each batch
+  first reads `pg_control_checkpoint()` and waits while more than 64 MB was
+  written since the last checkpoint. That bounds the loop. It does not bound the
+  **autovacuum that follows**, which the guard cannot pause. Measured on
+  production on 2026-11-26, in the first pass of the backlog: `event_tags` was
+  vacuumed at about 700,000 dead rows and wrote 0.71 GB of WAL, and `events` at
+  about 180,000 dead rows and wrote 0.70-0.77 GB. That is about 4.3 kB and
+  3.7-4.1 kB per deleted version (the quarter-scale copy predicted 3.8 and 2.6).
+  **Each pass took one to two minutes and forced a WAL checkpoint**
+  (`max_wal_size` is 1 GB). `pg_wal` grew from 128 MB to 752 MB, and Postgres
+  kept those segments for reuse. It repeats each time 20% of a table is dead:
+  during the backlog, and after it about every two weeks. The volume was grown
+  from 5 GB to 10 GB for this. Keep well over 1.5 GB free on it, or that vacuum
+  can fill it, and a Postgres that cannot write WAL stops.
+- **Deleting does not lower the volume meter.** The space goes back to Postgres
+  for new rows and the files keep their size, so Railway's usage stays where it
+  was and stops growing. `VACUUM FULL` would shrink the files, but it locks the
+  tables and needs room for a full copy; do not run it here.
+- **A batch takes `pg_try_advisory_xact_lock`** (two processes overlap during a
+  deploy) and `skip locked` on its rows, so a kind:5 and the prune never wait on
+  each other. `check-retention.mjs` pins all of it against the old live query.
+
 ## Everything a caller can name has to be bounded
 
 - **`until` is CLAMPED, never refused.** node-postgres serializes a parameter
@@ -262,6 +309,31 @@ SECOND road to the #301 rebuild storm — the first was an order-sensitive
 fingerprint (`fingerprintOf`) — so **anything that changes what enters
 `tracked_pubkeys` is a relay-load decision**: after it ships, count the
 `tracked subscriptions rebuilt` lines in the log.
+
+**One note may add at most `MAX_TRACKED_P_TAGS` (16) p-tags; a note with more
+adds its author only** (full-code review 2026-11-19, finding 16). Every p-tag of
+a corpus note is stamped `seen_at = now()`, so one signed note with 5,000 p-tags
+and a podcast `i` tag — anybody can publish one — took the whole window and
+pushed every real author's profile, zap and deletion subscriptions out. None
+rather than "the first sixteen": the order of the list is the sender's choice.
+Sixteen is twice the eight the site-sign route allows on a note of ours. The
+cap shrinks what enters the table, so it can only make the rebuild rate fall.
+
+## A failed write is retried, never marked seen
+
+`Indexer.take` adds an id to `seen` BEFORE the write, so a duplicate from the
+next relay skips the round trip. Before finding 16 a write that FAILED (a
+Postgres restart, a dropped connection) left the id there: every later copy,
+live or from backfill, was a "duplicate", and the event was lost for the life of
+the process — for good, once backfill had walked past it. Now a failure forgets
+the id and schedules one retry of the event itself (`ingestRetryDelay`: 30 s,
+2 min, 10 min, then it gives up; `INDEX_INGEST_RETRY_MS` sets the base), because
+the other copies usually arrived in the same second and are already gone. At
+most 2,000 events wait at once, so an outage that fails every write cannot hold
+the stream in memory. The write is idempotent, so a copy and a retry that both
+land cost one no-op insert. `check-indexer.mjs` fails the first two connections
+of a write and needs the note to land; against the code before the fix it never
+does.
 
 ## A relay keeps 20 subscriptions live, and a refused one still answers
 

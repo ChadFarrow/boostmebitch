@@ -21,7 +21,7 @@ These docs hold the "this shipped broken once" reasoning that is not in the code
 | [`docs/nostr.md`](docs/nostr.md) | `lib/nostr/*` (non-signer), `components/*note*`, `components/*feed*`, `*like*`, `live-chat.tsx`, `message-input.tsx`, `components/profile-editor.tsx`, `components/favorites-sync-notice.tsx` and **`components/favorites-privacy.tsx`** (both listed explicitly — `*note*` does **not** match "notice", and nothing here matches "privacy" at all), and the boost explorer: `app/npub/[npub]/`, `components/boost-explorer.tsx`, `components/npub-playlists.tsx`, **`components/zap-receipt-card.tsx`**, `lib/use-note-meta.ts`, plus the npub branch of `components/search-bar.tsx` (none of them match a glob above), and the boost note's picture: **`app/api/og/boost.png/`** and **`lib/gif-first-frame.ts`** — a route whose URL every published note carries forever, so what it may not change is not derivable from reading it |
 | [`docs/wallets.md`](docs/wallets.md) | `components/wallet-modal.tsx`, `*-wallet.tsx`, `wallet-balance.tsx`, `lib/v4v/nwc.ts`, `nwc-state.ts`, `spark.ts`, `webln.ts`, `lib/use-wallet-change.ts`, `lib/native/platform.ts` |
 | [`docs/feeds.md`](docs/feeds.md) | `app/api/*`, `lib/pi.ts`, `lib/feed-xml.ts`, `lib/podcast-meta.ts`, `lib/moved-feeds.ts`, `lib/demu.ts`, `lib/live-{status,feeds}.ts`, `lib/musicl-resolver.ts`, **`lib/playlist-collection.ts`**, **`lib/curated-*.ts`**, `lib/feed-resolve.ts`, **`lib/playlist-db*.ts`**, **`lib/community/`**, **`app/feeds/`**, `lib/bounded-cache.ts`, `components/podroll.tsx` |
-| [`docs/ui.md`](docs/ui.md) | `components/player.tsx` **and `components/player/`**, `fullscreen-player.tsx`, `transport-controls.tsx`, `lib/track-art.ts`, **`lib/resume-position.ts`**, **`components/lists/`**, `chapter*`, `transcript*`, `home-page.tsx`, `episode-detail-view.tsx`, **`favorites-page.tsx` + `favorites-new-*.tsx` + `lib/{new-music,use-artist-follows}.ts` + `favorites-opml.tsx`/`favorites-shuffle*`/`album-shuffle-button.tsx`/`playlist-shuffle-button.tsx` + `app/favorites/`**, **`queue-button.tsx` + `listen-page.tsx` + `app/listen/`**, **`app/playlists/`**, **`app/admin/`**, **`app/demu/` + `demu-page.tsx` + `demu-costumes.tsx`**, **`live-page.tsx` + `app/live/`**, **`app-header.tsx`** **plus the dock — `tab-bar.tsx`, `underline-tabs.tsx`, `.tile`**, **the bug report: `bug-report-modal.tsx`, `lib/bug-report.ts`, `lib/playback-log*.ts`, `app/api/bug-report/`, `user-report-notify.yml`**, `theme-toggle.tsx`, **`podcast-cover.tsx` + `app/api/art/`**, **`search-bar.tsx` + `chip.tsx` + `select-menu.tsx`** (the content-type selector, shared with the favorites filter; its *lanes* are in feeds.md and its `nsec` refusal in security.md) — **and the theme control's two menu hosts, `auth-control.tsx` and `nostr-auth/account-menu.tsx` (ui.md, not signers.md)** — PWA/fonts |
+| [`docs/ui.md`](docs/ui.md) | `components/player.tsx` **and `components/player/`**, `fullscreen-player.tsx`, `transport-controls.tsx`, `lib/track-art.ts`, **`lib/resume-position.ts`**, **`components/lists/`**, `chapter*`, `transcript*`, `home-page.tsx`, `episode-detail-view.tsx`, **`favorites-page.tsx` + `favorites-new-*.tsx` + `lib/{new-music,use-artist-follows,use-parent-media}.ts` + `favorites-opml.tsx`/`favorites-shuffle*`/`album-shuffle-button.tsx`/`playlist-shuffle-button.tsx` + `app/favorites/`**, **`queue-button.tsx` + `listen-page.tsx` + `app/listen/`**, **`app/playlists/`**, **`app/admin/`**, **`app/demu/` + `demu-page.tsx` + `demu-costumes.tsx`**, **`live-page.tsx` + `app/live/`**, **`app-header.tsx`** **plus the dock — `tab-bar.tsx`, `underline-tabs.tsx`, `.tile`**, **the bug report: `bug-report-modal.tsx`, `lib/bug-report.ts`, `lib/playback-log*.ts`, `app/api/bug-report/`, `user-report-notify.yml`**, `theme-toggle.tsx`, **`podcast-cover.tsx` + `app/api/art/`**, **`search-bar.tsx` + `chip.tsx` + `select-menu.tsx`** (the content-type selector, shared with the favorites filter; its *lanes* are in feeds.md and its `nsec` refusal in security.md) — **and the theme control's two menu hosts, `auth-control.tsx` and `nostr-auth/account-menu.tsx` (ui.md, not signers.md)** — PWA/fonts |
 | [`docs/storage.md`](docs/storage.md) | Adding or changing any `bmb:*` key |
 | [`docs/nostr-index.md`](docs/nostr-index.md) + [`docs/nostr.md`](docs/nostr.md) (read index section) + [`docs/feeds.md`](docs/feeds.md) (batch section) | `services/nostr-index/`, `lib/nostr/index-client.ts`, `lib/nostr-index-server.ts`, `lib/pi-batch.ts`, `app/api/nostr/index/`, the two `batch/` routes, and the `warm*Cache` half of `lib/podcast-meta.ts` |
 | [`docs/security.md`](docs/security.md) | `lib/safe-fetch.ts`, `safe-url-attr.ts`, `sanitizeShowNotes`, `app/api/transcript` + `lib/feed-document-proxy.ts`, `app/api/nostr/{site-sign,site-stamp,zap-receipt-sign}`, `lib/site-stamp*.ts`, `lib/site-sign-template.ts`, `lib/stamp-address.ts`, `next.config.mjs`, and **any input that accepts a Nostr identifier** (`lib/nostr/npub-input.ts` — `looksLikeSecretKey`) |
@@ -31,12 +31,13 @@ These docs hold the "this shipped broken once" reasoning that is not in the code
 | [`docs/downloads.md`](docs/downloads.md) | `lib/downloads/`, `download-button.tsx`, `app/downloads/`, **`app/sw.js/`**, **`app/api/audio/`**, and `<Player>`'s local-source branch — the worker is network-first, which is NOT precaching |
 | [`docs/spark-sdk-swap.md`](docs/spark-sdk-swap.md) | `lib/v4v/spark.ts`, `spark-derive.ts`, **any bump of `@buildonspark/spark-sdk`** — the account the wallet derives at (1 on mainnet, what BlitzWallet and Primal use) and what each SDK update was checked for |
 | [`docs/pc20-favorites.md`](docs/pc20-favorites.md) | `lib/nostr/favorites-*.ts` — only a pointer to the kind:10333 spec in PC20-Nostr; a wire-format change is a PR there first |
+| [`docs/irc.md`](docs/irc.md) | `lib/irc/`, `components/irc-chat.tsx`, the player's IRC tabs and phone pager — ZeroNode only through Chad's gateway |
 
 ## Names
 
 **Every one of these is PER-BRAND and lives in `lib/brand.ts`. Never hard-code one — import `BRAND`.** One repo builds two deploys — `boostmebitch.com` (`NEXT_PUBLIC_BRAND` unset) and the family-friendly `boostmebuddy.com` (`NEXT_PUBLIC_BRAND=buddy`) — and **two Android apps, of which only `com.boostmebuddy` is listed on Zapstore**; a TWA wraps an ORIGIN, so a package id can never be rebranded after its first publish. A hard-coded name is the other brand's word on the family-friendly site, in a boostagram an artist's aggregator prints, or in the `client` tag of a public kind:1 that can never be edited. Pinned by `npm run check:brand`.
 
-- **`boostmebitch` / `boostmebuddy`** — repo and npm package name (the repo keeps the original), and `BRAND.userAgent`, the `APP_NAME` default for the Podcast Index `User-Agent`.
+- **`boostmebitch` / `boostmebuddy`** — repo and npm package name (the repo keeps the original). `BRAND.userAgent` (`<wireName>/<version> (+<origin>)`) is every server request's `User-Agent`; no literals.
 - **"Boost Me Bitch" / "Boost Me Buddy"** — `BRAND.displayName`: the page header and `<title>`.
 - **`BoostMeBitch` / `BoostMeBuddy`** — `BRAND.wireName`: `app_name` in the boostagram TLV JSON, the `client` tag on Nostr notes, and the `via <app>` ending every boost note's sentence, read from `app_name` (CamelCase, no spaces — matches the Helipad-aggregator convention used by Fountain, StableKraft, etc.). The two deploys identify themselves separately on purpose, so a recipient can tell which site paid them. **Except a boost NOTE for a playlist hosted on the Buddy origin**: it wears Buddy's words, tag, `via` and site key on either deploy (`noteBrandFor`); its boostagram still names the payer. **`clientTag()` builds it for every publisher**, because a second copy fails by going MISSING, which no type catches. **`sendZap`'s kind:9734 carries none on purpose**: the recipient's LNURL server reads it before any relay does, so a tag there is a money-path change.
 - **`SITE_NOSTR_SK` — a DIFFERENT KEY PER DEPLOY, its npub pinned as `BRAND.siteNpub`.** It signs a signed-out or Anonymous boost note, so one shared key puts the other brand's name and nip05 on every family-friendly note. `scripts/publish-site-profile.mjs` refuses a key that does not derive the active brand's npub. **Vercel stores both as *sensitive*, which nothing can read back** — the owner types each into `.env.local` / `.env.buddy.local`; never ask for one in chat.
@@ -61,7 +62,7 @@ npm run dev / build / start / lint
 | Command | Pins | Cost of silent breakage |
 | --- | --- | --- |
 | `check:spark` | `sparkMnemonicFromKey`, `deriveBackupKey`, `sparkAccountNumber` through the INSTALLED Spark SDK | every derived wallet moves; every backup unreadable; an SDK bump opens an empty wallet for every seed |
-| `check:sanitizer` | `safeUrlAttr` — the show-notes URL allowlist | a feed runs JS in the wallet-bearing origin |
+| `check:sanitizer` | `safeUrlAttr` — the show-notes URL allowlist | a feed runs JS beside the wallet |
 | `check:ssrf` | `assertSafeFetchUrl` | feed data aims the server at cloud metadata |
 | `check:liveblock` | `parseLiveBlock` — Split Kit live-value → value block | a live show pays the wrong node, or drops an artist |
 | `check:keysend` | `keysend-lookup.ts` — the rail each lnaddress leg leaves on | boostagram lost while sats land, or a lookalike domain diverts the payee |
@@ -74,14 +75,14 @@ npm run dev / build / start / lint
 | `check:nwcerror` | `nwc-errors.ts` — what a NIP-47 failure proves, whether a leg may be retried | an unanswered wallet shown as ✗ makes **every leg pay again** |
 | `check:feedxml` | `readAttr` — the attribute reader EVERY feed parser uses | a decoy attribute steers the payee |
 | `check:vts` | `splitAtPosition`, `splitTrackAndHost`, `splitSats`, `streamAction` | a boost and a stream credit different artists |
-| `check:readtrust` | `read-trust.ts` — is an EMPTY read "nobody has it" or "nothing answered" | an unverified read doesn't degrade, it DELETES |
+| `check:readtrust` | `read-trust.ts` — is an EMPTY read "nobody has it" or "nothing answered" | an unverified read DELETES |
 | `check:assetlinks` | `assetlinks.ts` — the Digital Asset Links statement | delegates the origin holding the NWC credential |
 | `check:amber` | `amber-callback-url.ts` — the `nostrsigner:` bytes and the returned fragment | Android signing breaks (failed twice) |
 | `check:ambersafe` | `amber-safe-text.ts` — getting an NWC string past Amber | every NWC backup from Android fails, silently |
-| `check:nip46error` | `isApprovalPending`, `nip46RequestFits` (the 65535-byte ceiling), `holdErrorsForResult` | Clave signs nothing; a follow list over 849 reads as a dead signer |
+| `check:nip46error` | `isApprovalPending`, `nip46RequestFits` (the 65535-byte ceiling), `holdErrorsForResult`, `restoreRefusal` | Clave signs nothing; a follow list over 849 reads as a dead signer |
 | `check:vpsummary` | `value-playback-summary.ts` — the kind:33369 arithmetic and publish predicate | two writers rewrite one address forever |
 | `check:nwcbudget` | `parseNwcBudget`, `spendableSats` — a NIP-47 `get_budget` answer, and which number is spendable | advertises sats the budget will refuse, or blanks a wallet that can pay |
-| `check:musicl` | `parsePlaylistRemoteItems`, `isPlaylistMedium`, `playsAsTracks`, `readsEpisodeDocs`, **`curatedNotListed`**, **`payableValue`**, **`feedItemValue`**, **`feedEnclosure`**, **`valueNotRead`**, **`boostGate`**, **`withoutStoredValue`**, `piConfirmedMisses`, and a source scan | a playlist publishes no `<item>`, so a mis-parse pays the CURATOR; a payee no feed names gets paid; PI's stale file hides plays from OP3 |
+| `check:musicl` | `parsePlaylistRemoteItems`, `isPlaylistMedium`, `playsAsTracks`, `readsEpisodeDocs`, **`curatedNotListed`**, **`payableValue`**, **`feedItemValue`**, **`feedEnclosure`**, **`valueNotRead`**, **`boostGate`**, **`withoutStoredValue`**, `piConfirmedMisses`, `feedUrlsMatchBarWhitespace`, a source scan | a playlist publishes no `<item>`, so a mis-parse pays the CURATOR; a payee no feed names gets paid; PI's stale file hides plays from OP3 |
 | `check:mutes` | `classifyMuteContent`, `parseMuteTags`, `privateHalfAlreadyOpened` — which cipher a kind:10000 private half is written in | another client's mute list re-encoded, unreadable, from a successful publish |
 | `check:chapters` | `chapters-json.ts` — the one corruption a chapters document may carry | chapter titles lose characters |
 | `check:art` | `artWidth`, `artCandidates`, `artGateOpen` | a failing proxy blanks every cover |
@@ -89,15 +90,16 @@ npm run dev / build / start / lint
 | `check:notelink` | `episodeLinkInNote` — which URL a note card unfurls to | an attacker's link under a real show's artwork |
 | `check:zapreceipt` | `zapRequestTags`, `validateSummaryRequest` — the receipt the site signs | the site attests a stranger's payment |
 | `check:sitestamp` | `site-stamp.ts` — the stamp token, sign gate, 1% price | an unpaid note signed; RETRY NOTE pays twice |
-| `check:cache` | `createBoundedCache` — the age, entry AND byte bounds | an entry cap is not a memory bound |
+| `check:cache` | `createBoundedCache` — the age, entry AND byte bounds | memory grows unbounded |
 | `check:fanout` | `probeThenBatch`, `PI_FANOUT` — the bounded PI fan-out | a rate-limited burst repeats on every load |
 | `check:playlistdb` | `dbRowToEpisode` — another app's DB row as a track we render, with no payee | a mapped column type-checks and pays the wrong payee |
 | `check:community` | `validatePlaylistDraft`, `artVerdict`, `cleanText`, `buildPlaylistFeedXml`, `buildPublisherFeedXml`, `verifyNip98`… | a feed no app parses, or a write by a non-owner |
 | `check:favbackup` | `lib/favorites-export.ts` — what a backup file must prove before we republish it — and `checkRestore`/`restoreTags`, what a restore flags and repairs | a tampered file republishes a list nobody signed |
-| `check:relaysocket` | `reclaimSocket` — the socket the pinned nostr-tools drops on a failed connect | sockets stop opening; publishes reach nobody |
+| `check:relaysocket` | `reclaimSocket`, `installNip46Resubscribe` — a socket or NIP-46 subscription the pin drops | publishes or answers reach nobody |
 | `check:playlistarchive` | `scripts/playlist-archive.mjs` — the GitHub copy of every community playlist | a copy deleted on a short list, or overwritten by an error page |
+| `check:playlistrss` | `CopyRssButton` and every read of a playlist's feed URL — a source scan, proved on the pre-#717 bytes | the raw feed address on every playlist again |
 | `check:guestkey` | `community/guest-key.ts` — the browser key a playlist with no Nostr account is signed by | the key in a string, log or request; a read error overwrites it |
-| `check:livemerge` | `mergeLiveOverPi` — when an RSS read may DELETE a live row | an unreadable feed ends a live show |
+| `check:livemerge`, `check:livescan` | `mergeLiveOverPi`, `readPrefixThenScan` — when a read may DELETE a live row | an unreadable feed ends a live show |
 | `check:liveover` | `liveBroadcastIsOver` — stale `live` flags | a badge over silence, or none |
 | `check:liveroster`, `check:livealwayson`, `check:liveupcoming` | `liveRosterFeedOrder`, `mergeUpcomingSeen`, `favoritesFirst` — which feeds the live cap keeps | a show on air trimmed |
 | `check:feedscan` | `findBlocks`/`findTags` — the linear scanner every feed parser uses | 1 MB of `<!--` pins a lambda for a minute |
@@ -105,23 +107,25 @@ npm run dev / build / start / lint
 | `check:brand` | `BRANDS`, `clientTag` — **and the buddy brand's FILES + the two Android package ids** | the other brand's word on the family-friendly deploy |
 | `check:downloads` | `downloadKey`, `roomVerdict`, `albumPlan` | a download nothing finds |
 | `check:audiowire` | `/api/audio`'s length through Next's real `sendResponse` | no progress bar; a truncated file kept |
-| `check:queue` | `epKey`, `trimForQueue`, `listenStep`, `shuffle*`, `advanceBeforeEnd`, `coverStartSeeks` | the queue removes the wrong episode; history claims unsettled sats; a cover ▶ goes on mid-song instead of starting over |
+| `check:queue` | `epKey`, `trimForQueue`, `listenStep`, `shuffle*`, `advanceBeforeEnd`, `coverStartSeeks`, `playingShowList` | the queue removes the wrong episode; history claims unsettled sats; a cover ▶ goes on mid-song instead of starting over; ⏭ walks the playlist opened last, not the album that plays |
 | `check:favnew` | `selectNewEpisodes`, `advanceMarks` | a new episode nobody sees, or a year of back catalogue |
 | `check:likes` | `tallyLikes`, `likeTags`, `unlikeTags` | a like Fountain cannot count |
 | `check:echo` | `boostEchoIds` — which bot announcement repeats a boost note the sender signed | one boost on two cards |
 | `check:deletions` | `deletedNoteIds` — feed NIP-09 | strangers hide boosts |
 | `check:testnotes` | `isTestBoostNote` — leaked test notes | a real boost hidden |
-| `check:newmusic` | `new-music.ts`, `parsePublisherRef` | old albums called new, or new ones missed |
+| `check:replyspam` | `spamReplyIds`, `mutedWordHit` | spam shown, or real replies folded |
+| `check:newmusic` | `new-music.ts`, `parsePublisherRef` | old albums called new, new ones missed |
 | `check:opml` | `parseOpml`, `planOpmlImport` (what leaves the device) | a paid feed's key sent to Podcast Index |
 | `check:moved` | `moved-feeds.ts` — which hosts are closed, the copy a dead feed follows unasked | a copycat feed collects boosts |
 | `check:demu` | `isDemuFeed` | Wavlake passes as DeMu |
+| `check:irc` | `lib/irc/protocol.ts`, `lib/irc/shows.ts` | typed text becomes a second IRC command |
 | `check:trackorder` | `listedTrackGuids`, `onlyListedEpisodes`, `rssCatchUpAfter`, `compareEpisodeOrder`, `piCeilingCutList` | a show lists a deleted episode, or hides a real one |
 
 **They are PURE-FUNCTION pins, and the wiring BETWEEN them is where this repo's bugs live.** No `check:*` sees a cycle that never decrypts, a planner answering "nothing changed" about a half it could not read, or a hydrator recording a baseline for a publish it refused: all three shipped on one branch and were found only by driving the real app against a real signer and relay — `npm run e2e:favorites`. Reach for it when a change spans modules.
 
 **`services/nostr-index` has its own checks and this repo's `check:*` do not run them** — `cd services/nostr-index && npm run typecheck && DATABASE_URL=... npm run verify`. → [`docs/nostr-index.md`](docs/nostr-index.md)
 
-**The import-free arrangement is enforced, not just documented.** Each module a check loads under plain Node (`favorites-list.ts`, `read-trust.ts`, `lease.ts`, `brand.ts`, `site-stamp.ts`, `community/rules.ts` and the other leaves) must have no imports; `nwc-errors.ts`, `favorites-export.ts`, `relay-socket.ts`, `boost-echo.ts`, `community/clean-text.ts` and `community/guest-key.ts` may import bare npm packages only. `scripts/import-free.mjs` scans for it, every check pinning one calls it, and **it rejects type-only relative imports too** (type-stripping erases them, so only the scan sees a module one `type` deletion from breaking). **`mute-state.ts` shows the rule shapes the code**: `MuteCipher` and `classifyMuteContent` live beside `MuteListState`, because a second leaf would need an `import type`.
+**The import-free arrangement is enforced, not just documented.** Each module a check loads under plain Node (`favorites-list.ts`, `read-trust.ts`, `lease.ts`, `brand.ts`, `site-stamp.ts`, `community/rules.ts` and the other leaves) must have no imports; `nwc-errors.ts`, `favorites-export.ts`, `relay-socket.ts`, `boost-echo.ts`, `community/{clean-text,guest-key}.ts` and `v4v/lnurl-bech32.ts` may import bare npm packages only. `scripts/import-free.mjs` scans for it, every check pinning one calls it, and **it rejects type-only relative imports too** (type-stripping erases them, so only the scan sees a module one `type` deletion from breaking). **`mute-state.ts` shows the rule shapes the code**: `MuteCipher` and `classifyMuteContent` live beside `MuteListState`, because a second leaf would need an `import type`.
 
 Each check **imports the real module** via `node --experimental-strip-types`: a copy passes green while shipping code drifts. Each carries a *must-still-work* half: over-blocking is a regression too. **Vectors were generated by the shipping code; if one fails, fix the code — never edit the vector to match.**
 
@@ -138,6 +142,30 @@ Each check **imports the real module** via `node --experimental-strip-types`: a 
 **A change to what a community playlist FEED contains goes to `main`, even while the maker is beta only.** Production serves every published feed (`COMMUNITY_FEEDS=on`) and beta answers a feed URL with a `301` to it, so a feed change on a beta-only branch reaches no app. → [`docs/feeds.md`](docs/feeds.md)
 
 **Re-landing a REVERTED feature: compute what the revert touched — the conflict list will not.** A merge conflicts only where BOTH sides changed a file, so a revert's deletions land unopposed, on a green build. → [`docs/ops.md`](docs/ops.md)
+
+## Review gate
+
+**`checks.sh` gates every agent merge** (vibe-kit skill `review-gate`): node_modules against the lockfile, `typecheck`, `lint`, `npm run check`, network and DNS blocked on macOS (its `net` step proves both), ~25 s. It runs no `next build` (Vercel builds both brands on every PR) and no `e2e:*` (rule 10). A UI job shoots its pages with `scripts/review-screens.mjs` on a dev server at port 5100–5199. → [`docs/testing.md`](docs/testing.md) ("Review gate screenshots")
+
+`route.mjs` reads this block from `main` only, over vibe-kit's path-word defaults; `ui`/`ux` send the PR to `ui-batch`, so keep them narrow.
+
+```review-routes
+{
+  "security": ["lib/util.ts", "lib/brand.ts", "lib/storage.ts", "lib/store.ts", "lib/pi*.ts", "lib/podcast-meta.ts", "lib/musicl-resolver.ts", "lib/playlist-db*.ts", "lib/live-status.ts", "lib/bounded-cache.ts", "lib/safe-url-attr.ts", "lib/capped-body.ts", "lib/rate-limit.ts", "lib/cross-brand-cors.ts", "lib/site-stamp*.ts", "lib/stamp-address.ts", "lib/assetlinks.ts", "lib/bug-report.ts", "lib/playback-log*.ts", "lib/giphy.ts", "lib/gifs/**", "lib/gif-first-frame.ts", "lib/downloads/**", "lib/irc/**", "lib/community/**", "lib/favorites-*.ts", "lib/live-played.ts", "lib/use-item-value.ts", "lib/native/**", "lib/use-note-meta.ts", "lib/demu.ts", "lib/playlist-collection.ts", "lib/curated-*.ts",
+    "app/admin/**", "app/amber-callback/**", "app/npub/**", "app/sw.js/**", "app/.well-known/**", "app/downloads/**",
+    "components/rail-picker.tsx", "components/streaming-settings.tsx", "components/search-bar.tsx", "components/bug-report-modal.tsx", "components/favorites-{privacy,sync-notice,opml}.tsx", "components/profile-editor.tsx", "components/live-chat.tsx", "components/message-input.tsx", "components/irc-chat.tsx", "components/live-played-tracks.tsx", "components/podroll.tsx", "components/*download*.tsx", "components/*note*", "components/npub-playlists.tsx",
+    "services/**", "android/**", "zapstore*.yaml", "public/manifest*.json",
+    "scripts/check-*.mjs", "scripts/fixtures/**", "scripts/replay-vectors.mjs", "scripts/import-free.mjs", "scripts/cdp.mjs", "scripts/no-public-relays.mjs", "scripts/local-target.mjs"],
+  "ui": ["lib/brand.ts"],
+  "ux": ["lib/scroll-lock.ts", "lib/keyboard-inset.ts"],
+  "notUi": ["public/screenshots/**"]
+}
+```
+
+**Hot spots: a fixed bug that came back.** A diff that touches one keeps its pin asserting the symptom.
+- A playlist header writes its raw feed address (`<FeedAddress>`) instead of one RSS tile after SHARE: #674 on beta, #717 on main. Pins: `check:playlistrss`, `e2e:playlistrss`.
+- A `?` in a payload handed to Amber kills the signing: NWC backups (cd467c5f), then every boost note (#308). Pins: `check:amber`, `check:ambersafe`.
+- A sign-in or a hydrate replaces a favorites list with a near-empty one: 920491fd, 286d8357, #601. Pins: `check:favsync`, `e2e:favorites`, `e2e:signin-favorites`.
 
 ## Server vs client boundary (don't cross it)
 
@@ -263,7 +291,7 @@ These seven you can break from an unrelated file:
     - **The host leg is non-fatal and never merged into the track block**; an unresolvable remote item falls back to the show's block **and says so on screen**.
     - **`fireConfetti`/`playBoostSound` fire ONCE, after BOTH blocks settle** (`primeBoostSound` stays synchronous in the click handler); **one `StoredBoost` and one note**.
 1. **Lightning first, then Nostr.** `publishBoostNote` fires only after `sendBoost` returns *and* `collected.some(r => r.ok)`; inverting publishes false "I boosted" notes when every payment fails. **A site-signed note then pays its stamp, 1% of the boost** (`payStampInvoice`), never retried; a failed stamp posts it from a one-time key. → [`docs/money-boosts.md`](docs/money-boosts.md)
-2. **`pickRail()` = rail pref first, then NWC > Spark > WebLN.** `storage.railPref` wins when that rail is still connected, and its `set/clear` notify `subscribeRailPref`.
+2. **`pickRail()` = a CONNECTED rail's pref first, then NWC > Spark > WebLN**; WebLN counts as connected once ENABLED, as the chip shows. `storage.railPref.set/clear` notify `subscribeRailPref`.
 3. **Only an RSS document names a payee.** `buildPodcast` and `buildEpisode` take no payee from PI's `value` or `timesplits`, and the playlist database maps no value column — never add one back. `/api/feed` calls `feedItemValue` (`check:musicl`). **A row with no `value` key is NOT READ, never "none"** (`valueNotRead`): `<Player>`, a row's BOOST and the episode page ask `/api/item-value`. → [`docs/feeds.md`](docs/feeds.md)
 4. **Splits use weights, not percentages** (`ValueRecipient.split`; total weight is the denominator). `splitSats()` (`lib/util.ts`) is **largest-remainder (Hamilton)** and gives every positive-weight recipient **at least 1 sat** — floor-then-dump-the-remainder sends a 98/1/1 block's whole 100 to the artist. **A 0-sat leg is `ok: true` in `payOne`**, so a caller splitting a DERIVED amount goes through `payableSplit`.
 5. **TLV record `7629169` only**, with `sender_id` inside the boostagram JSON. We do **not** also emit a `696969` sender record — that key collides with shared-node sub-account routing. Per-recipient `customKey`/`customValue` IS attached.
@@ -339,7 +367,7 @@ Everything else lives in `localStorage` and is never sent server-side.
 
 ## Styling tokens
 
-Custom palette in `tailwind.config.ts` — don't introduce new colors without adding them here: `ink` (page bg), `bone` (primary fg), `bolt` (Lightning yellow), `nostr` (magenta), `muted` (secondary), `line` (borders). Fonts: `font-display` (Bricolage Grotesque), `font-mono` (JetBrains Mono).
+Custom palette in `tailwind.config.ts` — don't introduce new colors without adding them here: `ink` (page bg), `bone` (primary fg), `bolt` (Lightning yellow), `nostr` (magenta), `muted` (secondary), `line` (borders), `nick-0`…`nick-9` (IRC names, `nickColor`). Fonts: `font-display` (Bricolage Grotesque), `font-mono` (JetBrains Mono).
 
 **Fonts are loaded by `next/font` in `app/layout.tsx` and reached through `var(--font-display)` / `var(--font-mono)` — never name the family literally, and NEVER add an `@import` to `app/globals.css`**: an `@import` serializes the critical path four hops across three origins, and a literal family name bypasses the size-adjusted fallback that stops `display: swap` shifting layout. Three places move together: the two `next/font` calls in `app/layout.tsx`, `fontFamily` in `tailwind.config.ts`, and the two raw declarations in `globals.css`.
 
@@ -376,7 +404,7 @@ Reusable element classes — `.card`, `.btn`, `.btn-bolt`, `.btn-ghost`, `.btn-m
 - **A per-track control binds to a `<podcast:valueTimeSplit>` window, never to a chapter** — the two render in ONE list, but `mergeEpisodeContents` (`lib/util.ts`) never maps a chapter to a window (they can OVERLAP: on Homegrown Hits 146 the covering window names the wrong track). `check:vts` pins that **only a chapter may be dropped** and that dedupe is **on a tolerance, not equality** (PI returns integer `startTime`s). **"This episode isn't playing" is `currentSec={undefined}`, never `0`** (the interval is half-open). → [`docs/ui.md`](docs/ui.md)
 - **A LIVE show's track hearts come from the played log, and the log is guid-scoped** (`lib/live-played.ts`, `<LivePlayedTracks>`): every row carries a working heart, so `livePlayedSnapshot(guid)` makes the caller name the item. A `null` target means the watcher detached, not that the songs never happened; `recordLivePlay` sits in `setTarget`, the one funnel; **blocks are judged on their IDENTIFIERS, never `blockType` alone** (`isNotPlayed`). → [`docs/streaming.md`](docs/streaming.md)
 - **A control must LOOK like one before it is touched: a bordered chip (`.btn-mini` and up) standing alone, `.btn-inline`'s permanent underline inside a sentence — never bare `text-muted` that signals only on `hover:`.** A phone has no hover, so that is no affordance at all; 25 controls had drifted into three spellings. → [`docs/ui.md`](docs/ui.md)
-- **A control is at least 24×24 CSS pixels, and a heading that folds something IS a control** (WCAG 2.5.8; a link inside a sentence is exempt). The violation is invisible in review — the element looks right, it just has no vertical padding: `<CollapsibleHeading>` shipped at **16.5px**. Measure under CDP device emulation, never `--window-size`; `<FavHeart>`'s `'sm'` chip is the reference (its own `min-h`/`min-w` make the mobile glyph 44×44).
+- **A control is at least 24×24 CSS pixels, and a heading that folds something IS a control** (WCAG 2.5.8; a link inside a sentence is exempt). The violation is invisible in review — the element looks right but has no vertical padding: `<CollapsibleHeading>` shipped at **16.5px**. Measure under CDP device emulation, never `--window-size`; `<FavHeart>`'s `'sm'` chip is the reference (its own `min-h`/`min-w` make the mobile glyph 44×44).
 - **Browse-mode layout is single-column** in `app/page.tsx`; `selectedPodcast` and `discussionEpisode` are state-driven swaps, not routes. Don't reintroduce a right-pane "select a podcast on the left" empty state.
 - Native HTML5 `<audio>` plays the enclosure URL directly — no proxy, no transcoding. The one exception is HLS live streams.
 - **Inline SVG `BoltIcon`** (`components/icons.tsx`) on yellow buttons — the `⚡` emoji is invisible on `bg-bolt`. Yellow-text-on-dark and V4V stamps keep the emoji. `ShareIcon` and `Sun`/`MoonIcon` inherit `currentColor`.

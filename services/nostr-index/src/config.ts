@@ -4,6 +4,8 @@
 // shape the main app uses for SITE_NOSTR_SK and ANDROID_CERT_SHA256. An unset
 // value must never become a guess.
 
+import { indexUserAgent } from './user-agent.ts';
+
 function req(name: string): string {
   const v = process.env[name]?.trim();
   if (!v) throw new Error(`${name} is required`);
@@ -35,6 +37,17 @@ function role(): 'all' | 'api' | 'indexer' {
   if (!raw) return 'all';
   if (raw === 'all' || raw === 'api' || raw === 'indexer') return raw;
   throw new Error(`INDEX_ROLE must be one of all, api, indexer — got ${JSON.stringify(raw)}`);
+}
+
+/**
+ * A switch that is ON when unset. Validated for the reason `role()` is: a value
+ * that is neither `on` nor `off` refuses to start rather than becoming a guess.
+ */
+function onUnlessOff(name: string): boolean {
+  const raw = process.env[name]?.trim();
+  if (!raw || raw === 'on') return true;
+  if (raw === 'off') return false;
+  throw new Error(`${name} must be on or off — got ${JSON.stringify(raw)}`);
 }
 
 function list(name: string, fallback: string[]): string[] {
@@ -95,7 +108,7 @@ export const config = {
   // client requests, never proactively — the service still works.
   piKey: process.env.PODCAST_INDEX_KEY?.trim() || '',
   piSecret: process.env.PODCAST_INDEX_SECRET?.trim() || '',
-  appName: process.env.APP_NAME?.trim() || 'boostmebitch-index/0.1',
+  appName: indexUserAgent(),
 
   // How stale a pi_* row may be before the warm-fill refreshes it.
   piTtlHours: num('INDEX_PI_TTL_HOURS', 24 * 7),
@@ -116,9 +129,20 @@ export const config = {
   // in verify/check-indexer.mjs cannot wait two minutes per assertion.
   connectivityCheckMs: num('INDEX_CONNECTIVITY_MS', 60_000),
 
+  // The first wait before a failed event write is tried again (then 4x, 20x;
+  // `ingestRetryDelay`). Exposed for verify/check-indexer.mjs, as above.
+  ingestRetryMs: num('INDEX_INGEST_RETRY_MS', 30_000),
+
   // How often the kind:30311 subscription is re-issued so its `since` window
   // does not go stale. Hourly; a filter is evaluated once, at REQ time.
   liveResubscribeMs: num('INDEX_LIVE_RESUBSCRIBE_MS', 3_600_000),
+
+  // The hourly delete of kind:30311 versions older than the live window plus a
+  // day (src/retention.ts). On unless `INDEX_LIVE_PRUNE=off`: it is what keeps
+  // the volume from filling, so the default is to run it, and `off` stops it
+  // without a code change.
+  livePrune: onUnlessOff('INDEX_LIVE_PRUNE'),
+  livePruneMs: num('INDEX_LIVE_PRUNE_MS', 3_600_000),
 };
 
 export type Config = typeof config;

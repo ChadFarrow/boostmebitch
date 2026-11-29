@@ -15,6 +15,7 @@ import {
   firstTag,
   findBlocks,
   firstBlock,
+  extractText,
   stripBlocks,
   stripComments,
   splitAnchors,
@@ -24,14 +25,16 @@ import {
   feedHasValueTag,
   newestItemImage,
   parseItemEnclosure,
+  liveReadDocument,
+  LIVE_ITEM_TAG,
 } from './feed-xml';
 import { resolveRemoteItemFromRss } from './musicl-resolver';
 import { safeFetch } from './safe-fetch';
-import { readCappedText, MAX_BODY_BYTES } from './capped-body';
+import { readCappedText, readPrefixThenScan, MAX_BODY_BYTES } from './capped-body';
 import { escapeHtmlAttr, safeUrlAttr } from './safe-url-attr';
-import { fnvHash, httpUrl, compareEpisodeOrder, listedTrackGuids, splitOnBareUrls, isPlaylistMedium, matchPlaylistsByQuery, liveBroadcastIsOver, liveStampSecs, piLiveStatus, PLAYLIST_MEDIUMS, mapLimit, PI_FANOUT, PI_FEED_IDS_MAX, episodeWithoutValue, FEED_FANOUT } from './util';
+import { fnvHash, httpUrl, compareEpisodeOrder, listedTrackGuids, splitOnBareUrls, isPlaylistMedium, matchPlaylistsByQuery, liveBroadcastIsOver, liveStampSecs, piLiveStatus, PLAYLIST_MEDIUMS, mapLimit, PI_FANOUT, PI_FEED_IDS_MAX, episodeWithoutValue, FEED_FANOUT, feedUrlsMatchBarWhitespace } from './util';
 import { createBoundedCache } from './bounded-cache';
-import { BRAND } from './brand';
+import { serverUserAgent } from './user-agent';
 import { closedService, movedCandidates, pickLiveTwin } from './moved-feeds';
 import { confirmValueMissing, demuCopiesToHide, demuCopyCandidates, demuRosterFromPi, demuValueGaps, hasValueBlock, keepForDemu, mspFeedGuids, withCoverFallback } from './demu';
 import { DEMU_HIDE_AUTHORS, DEMU_HIDE_LIST, HOMEGROWN_HITS_FEED_URL } from './demu-hide-list';
@@ -77,7 +80,7 @@ export function authHeaders() {
     'X-Auth-Key': key,
     'X-Auth-Date': ts,
     'Authorization': hash,
-    'User-Agent': process.env.APP_NAME ?? BRAND.userAgent,
+    'User-Agent': serverUserAgent(),
   };
 }
 
@@ -463,7 +466,7 @@ const DEMU_BATCH_SIZE = 25;
 /** Ids of every feed PI's static file lists with a value block. Throws when the file cannot be read. */
 async function fetchValueFeedIds(): Promise<Set<number>> {
   const res = await fetch(DEMU_VALUE_FILE_URL, {
-    headers: { 'User-Agent': process.env.APP_NAME ?? BRAND.userAgent },
+    headers: { 'User-Agent': serverUserAgent() },
     cache: 'no-store',
     signal: AbortSignal.timeout(PI_TIMEOUT_MS * 2),
   });
@@ -573,7 +576,7 @@ async function demuTrackLists(albums: readonly DemuAlbum[]): Promise<Map<number,
 async function fetchHomegrownHitsPlayed(): Promise<Set<string>> {
   try {
     const res = await fetch(HOMEGROWN_HITS_FEED_URL, {
-      headers: { 'User-Agent': process.env.APP_NAME ?? BRAND.userAgent },
+      headers: { 'User-Agent': serverUserAgent() },
       cache: 'no-store',
       signal: AbortSignal.timeout(PI_TIMEOUT_MS),
     });
@@ -889,6 +892,29 @@ export async function getPodcastByGuid(guid: string): Promise<Podcast | null> {
     if (isPiMiss(e)) return null;
     throw e;
   }
+}
+
+/**
+ * Podcast Index's record for a feed whose URL lookup missed only because PI
+ * stored the URL with whitespace in it (`feedUrlsMatchBarWhitespace`).
+ *
+ * Found by the `<podcast:guid>` the feed itself declares, and KEPT only when
+ * PI's URL for that guid is this URL bar whitespace. The guid alone is not
+ * enough: a feed can claim any guid (see `previewPodcastFromChannel`), and the
+ * record it took would put another feed's id and favorite heart on this one.
+ *
+ * For a caller that has just read the feed: the document comes from
+ * `fetchFeedXml`'s cache, so the cost is one PI call. Null when the feed
+ * declares no guid, PI holds nothing for it, or PI's record is another URL.
+ * Throws where `getPodcastByGuid` throws (an outage, not a miss).
+ */
+export async function getPodcastByDeclaredGuid(feedUrl: string): Promise<Podcast | null> {
+  const xml = await fetchFeedXml(feedUrl);
+  if (xml == null) return null;
+  const guid = extractText(channelSlice(xml), 'podcast:guid')?.trim();
+  if (!guid) return null;
+  const pi = await getPodcastByGuid(guid);
+  return pi && feedUrlsMatchBarWhitespace(pi.url, feedUrl) ? pi : null;
 }
 
 // Normalise a raw URI field from <podcast:socialInteract> to a `nostr:` URI.
@@ -1244,7 +1270,7 @@ async function fetchFeedXml(
   let xml: string | null = null;
   try {
     const res = await safeFetch(rssUrl, {
-      headers: { 'User-Agent': process.env.APP_NAME ?? BRAND.userAgent },
+      headers: { 'User-Agent': serverUserAgent() },
       signal: AbortSignal.timeout(8000),
     });
     // Capped: `rssUrl` is feed-supplied and the result is RETAINED below, so an
@@ -1264,6 +1290,90 @@ async function fetchFeedXml(
   // here with one in hand means it is still servable.
   if (hit) return hit.value;
   return null;
+}
+
+/**
+ * How much of a feed a LIVE read will download, in all, to prove it carries no
+ * live item past the 8 MB it keeps. Nothing past `MAX_BODY_BYTES` is kept, so
+ * this bounds bytes on the wire and time, never the heap.
+ *
+ * Measured 2026-11-25: Global Voice Radio Network's Podhome feed was 11.9 MB
+ * with 2,400 episodes, and it grows with every episode. Past this ceiling the
+ * read is unreadable again, as every feed over 8 MB was before.
+ */
+const LIVE_SCAN_MAX_BYTES = 32 * 1024 * 1024;
+
+/**
+ * The live-item-only documents of feeds too large to keep whole — see
+ * `liveReadDocument`. A SEPARATE cache from `rssXmlCache` on purpose: that one
+ * is read by `/api/feed` and every other parser as the whole feed, and a
+ * document of live items alone would read there as a feed with no episodes.
+ * Same windows as that cache: fresh per caller, servable for 10 minutes when
+ * the publisher is down. Each entry is a few kilobytes of live items.
+ */
+const liveXmlCache = createBoundedCache<string>({
+  maxAgeMs: RSS_STALE_MS,
+  maxEntries: RSS_CACHE_MAX,
+  maxBytes: 8 * 1024 * 1024,
+  sizeOf: (xml) => xml.length,
+});
+
+/**
+ * Read a feed for its live items: the whole body when it fits in
+ * `MAX_BODY_BYTES` (as every read does), otherwise only its live items, and
+ * only when the rest of the body proves there are no others (`liveReadDocument`).
+ * `null` is "nothing can be proved", never "no live items". Throws like the
+ * capped readers (past `LIVE_SCAN_MAX_BYTES`, or the request's own timeout).
+ *
+ * Fills the matching cache, so the next live read inside the window is a hit.
+ * Shared by the request path (`fetchLiveFeedXml`) and the 15-minute check
+ * (`checkLiveFeed`), so the cron and the three live routes agree on a large feed.
+ */
+async function readLiveFeedBody(res: Response, rssUrl: string, now: number): Promise<string | null> {
+  const read = await readPrefixThenScan(res, MAX_BODY_BYTES, LIVE_SCAN_MAX_BYTES, LIVE_ITEM_TAG);
+  const doc = liveReadDocument(new TextDecoder().decode(read.bytes), read);
+  if (!doc) return null;
+  if (doc.whole) rssXmlCache.set(rssUrl, doc.xml, now);
+  else liveXmlCache.set(rssUrl, doc.xml, now);
+  return doc.xml;
+}
+
+/**
+ * `fetchFeedXml` for a LIVE read: the same windows and the same stale-on-error,
+ * but a feed past `MAX_BODY_BYTES` still answers with its live items
+ * (`readLiveFeedBody`). A whole feed from `rssXmlCache` serves as before, so a
+ * feed `/api/feed` read a moment ago costs nothing here.
+ */
+async function fetchLiveFeedXml(
+  rssUrl: string,
+  opts?: { maxAgeMs?: number },
+): Promise<string | null> {
+  const now = Date.now();
+  const freshMs = opts?.maxAgeMs ?? RSS_FRESH_MS;
+  const whole = rssXmlCache.get(rssUrl, now);
+  if (whole && whole.ageMs < freshMs) return whole.value;
+  const liveOnly = liveXmlCache.get(rssUrl, now);
+  if (liveOnly && liveOnly.ageMs < freshMs) return liveOnly.value;
+
+  try {
+    const res = await safeFetch(rssUrl, {
+      headers: { 'User-Agent': serverUserAgent() },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (res.ok) {
+      const xml = await readLiveFeedBody(res, rssUrl, now);
+      if (xml != null) return xml;
+    } else {
+      await res.body?.cancel().catch(() => {});
+    }
+  } catch {
+    // fall through to the stale-on-error path
+  }
+  // The newer of the two copies, each already inside its 10-minute horizon.
+  const stale = [whole, liveOnly]
+    .filter((h): h is NonNullable<typeof h> => h != null)
+    .sort((a, b) => a.ageMs - b.ageMs)[0];
+  return stale ? stale.value : null;
 }
 
 // PI's /episodes/live only indexes currently-broadcasting items; pending
@@ -1286,7 +1396,9 @@ export async function getLiveItemsFromRssDetailed(
   podcastGuid?: string,
   opts?: { maxAgeMs?: number },
 ): Promise<{ ok: boolean; items: Episode[] }> {
-  const xml = await fetchFeedXml(rssUrl, opts);
+  // `fetchLiveFeedXml`, not `fetchFeedXml`: a feed past 8 MB is still read for
+  // its live items, so Podcast Index's word is not the only one on `/live`.
+  const xml = await fetchLiveFeedXml(rssUrl, opts);
   if (xml == null) return { ok: false, items: [] };
   const items = parseRssLiveItems(xml).map((r): Episode => ({
     id: -fnvHash(r.guid ?? r.title ?? `${rssUrl}#${r.startTime ?? ''}`),
@@ -1304,6 +1416,9 @@ export async function getLiveItemsFromRssDetailed(
     value: r.value,
     socialInteract: r.socialInteract,
     liveValue: r.liveValue,
+    // A video rendition of the broadcast (Owncast HLS beside an Icecast MP3).
+    // Without it <VideoToggle> never offers 📺 Video on a live item.
+    alternateEnclosures: r.alternateEnclosures,
     liveRemoteItem: r.remoteItem,
     liveValueTimeSplits: r.valueTimeSplits?.length ? r.valueTimeSplits : undefined,
   }));
@@ -1327,7 +1442,8 @@ export async function getLiveItemsFromRss(
  * It sends the validators the last read recorded (`If-None-Match`,
  * `If-Modified-Since`), so a feed that has not changed answers `304` and costs
  * no body — `not-modified`, and the caller keeps what it recorded. A `200` is
- * read capped, like every feed read, and answers which live items the feed
+ * read like every LIVE read (`readLiveFeedBody`: capped, and a feed past 8 MB
+ * still answers with its live items), and answers which live items the feed
  * carries now plus whether it carries a `<podcast:liveItem>` of ANY status
  * (`anyLiveItem`: an `ended` item still makes a show a live show).
  *
@@ -1351,7 +1467,7 @@ export async function checkLiveFeed(
       items: { status: 'pending' | 'live'; startTime?: number; endTime?: number }[];
     }
 > {
-  const headers: Record<string, string> = { 'User-Agent': process.env.APP_NAME ?? BRAND.userAgent };
+  const headers: Record<string, string> = { 'User-Agent': serverUserAgent() };
   const short = (v: string | null | undefined) => (v && v.length <= 256 ? v : undefined);
   const etag = short(validators.etag);
   const lastModified = short(validators.lastModified);
@@ -1367,9 +1483,11 @@ export async function checkLiveFeed(
       await res.body?.cancel().catch(() => {});
       return { kind: 'failed' };
     }
-    const xml = await readCappedText(res);
-    rssXmlCache.set(rssUrl, xml, Date.now());
-    const anyLiveItem = findBlocks(xml, 'podcast:liveItem', { max: 1 }).length > 0;
+    // The same read the request path makes, so a feed past 8 MB is not
+    // `failed` here while `/live` can read it (and the other way round).
+    const xml = await readLiveFeedBody(res, rssUrl, Date.now());
+    if (xml == null) return { kind: 'failed' };
+    const anyLiveItem = findBlocks(xml, LIVE_ITEM_TAG, { max: 1 }).length > 0;
     return {
       kind: 'read',
       etag: short(res.headers.get('etag')),
@@ -1399,6 +1517,7 @@ interface RawLiveItem {
   remoteItem?: ValueTimeSplitRemoteItem;
   valueTimeSplits?: ValueTimeSplit[];
   liveValue?: { uri: string; protocol: string };
+  alternateEnclosures?: AlternateEnclosure[];
 }
 
 /**
@@ -1470,6 +1589,9 @@ function parseRssLiveItems(xml: string): RawLiveItem[] {
       remoteItem: firstRemoteItem(stripValueTimeSplits(inner)),
       valueTimeSplits: parseValueTimeSplitsFromRss(inner),
       liveValue: parseLiveValue(inner),
+      // Read the same way as an <item>'s: a live item may carry a video
+      // rendition too (Homegrown Hits: an Owncast HLS beside the Icecast MP3).
+      alternateEnclosures: parseAlternateEnclosures(inner),
     });
   }
   return out;
@@ -1573,20 +1695,7 @@ function parseValueTimeSplitsFromRss(xml: string): ValueTimeSplit[] {
   return out;
 }
 
-function extractText(xml: string, tag: string): string | undefined {
-  const hit = firstBlock(xml, tag);
-  // A self-closing <tag/> has no text node: absent, not ''.
-  if (!hit || hit.selfClosing) return undefined;
-  const stripped = hit.inner.replace(/^\s*<!\[CDATA\[([\s\S]*?)\]\]>\s*$/i, '$1').trim();
-  return stripped
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCharCode(parseInt(h, 16)))
-    .replace(/&#(\d+);/g, (_, d) => String.fromCharCode(Number(d)));
-}
+// `extractText` lives in lib/feed-xml.ts, so `check:feedxml` can pin it.
 
 // Extract the raw HTML content of a namespaced RSS tag like content:encoded,
 // without entity-decoding or tag-stripping. Handles CDATA wrapping.
@@ -2396,6 +2505,9 @@ export async function getItemPaymentFromRss(rssUrl: string, itemGuid: string): P
       read: true,
       value: parseValueBlock(item.inner) ?? channel,
       valueTimeSplits: itemValueTimeSplits(item.inner),
+      // A video rendition, for an episode Podcast Index built: this read is the
+      // only one it gets, at play time. See `ItemPayment.alternateEnclosures`.
+      alternateEnclosures: parseAlternateEnclosures(item.inner),
     };
   }
   return { read: true, value: channel, valueTimeSplits: [] };
@@ -2522,6 +2634,9 @@ async function resolveOneSplit(split: ValueTimeSplit): Promise<ValueTimeSplit> {
     ...split,
     ...(ep ? { title: ep.title, image: ep.image, feedId: ep.feedId, feedTitle: ep.feedTitle, episodeGuid: ep.guid } : {}),
     ...(piLength ? { trackDuration: piLength } : {}),
+    // The song's lyrics, out of the same record (`ValueTimeSplit.transcriptUrl`).
+    // No extra read: PI's episode record carries its transcript already.
+    ...(ep?.transcriptUrl ? { transcriptUrl: ep.transcriptUrl, transcriptType: ep.transcriptType } : {}),
   };
   // The RSS chain covers two more cases on top of the ordinary one:
   //   1. PI knows the feed but hasn't crawled the specific item

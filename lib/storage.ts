@@ -14,7 +14,7 @@ import { emptyMuteState, type MuteCipher } from './nostr/mute-state';
 // `lib/util.ts` imports nothing at runtime (its one import line is type-only,
 // which is what lets the check scripts load it under plain Node), so taking a
 // value import from it here cannot close a cycle.
-import { capDismissed, FAV_NEW_CAP, httpUrl, LISTEN_QUEUE_CAP, PLAY_HISTORY_CAP, PLAYBACK_RATES, trimForQueue, withoutStoredValue, episodeWithoutValue } from './util';
+import { capDismissed, FAV_NEW_CAP, httpUrl, LISTEN_QUEUE_CAP, PLAY_HISTORY_CAP, PLAYBACK_RATES, readLiveRefresh, trimForQueue, withoutStoredValue, episodeWithoutValue, type LiveRefresh } from './util';
 import type { PlaylistDraft, PlaylistSong } from './community/rules';
 import type { StreamLedger } from './v4v/stream-ledger';
 // An import-free leaf (`check:newmusic` scans it), so a value import here
@@ -33,6 +33,7 @@ import {
 import { coerceProfileMetadata } from './nostr/profile-metadata';
 import { isPlaybackLogLine, PLAYBACK_LOG_CAP } from './playback-log-line';
 import { createObservable } from './pubsub';
+import { readHoldSnapshot, holdSnapshotFresh, MAX_SAVED_ROWS, type IrcHoldSnapshot } from './irc/protocol';
 
 // Rail-pref changes need to reach live UI (account-menu summary, balance
 // chip, open wallet modal) no matter who wrote them — recordLastRail after
@@ -100,6 +101,8 @@ const KEYS = {
   nwcMethods: 'bmb:nwc_methods',      // { uri, methods } — NIP-47 capability list for the CURRENT connection; uri-keyed so a switched wallet invalidates it
   relays: 'bmb:relays',
   senderNamePrefix: 'bmb:sender_name', // + ':<npub>' — the boost modal's "From". Per-npub because it's an identity-linked display name, not a device setting.
+  ircNickPrefix: 'bmb:irc_nick', // + ':<npub>' — the IRC chat's nick (docs/irc.md). Per-npub for the same reason as sender_name.
+  ircHoldPrefix: 'bmb:irc_hold', // + ':<channel, lower case>' — the IRC chat's held session on this device: the hold token, the last line number, the nick and the last 200 rows, so a refresh, a lock or a reopened app resumes it with the same nick (docs/irc.md "A refresh is a drop"). localStorage since 2026-11-24 (Chad reopened the app and met his own nick as "taken"). Cleared on HOLD GONE, QUIT and a leave; stale after 6 h. NOT evictable: dropping it brings back exactly that "taken" nick, so it displaces caches like a setting.
   shareNostr: 'bmb:share_nostr',
   shareNostrAs: 'bmb:share_nostr_as', // 'site' when a signed-in user prefers boost notes signed by the site key; absent = own key
   streamReceipts: 'bmb:stream_receipts', // '1' when the listener opted into publishing kind:3369 value-playback receipts for streaming settles. Absent = OFF, unlike shareNostr — see the accessor.
@@ -127,7 +130,7 @@ const KEYS = {
   profilePrefix: 'bmb:profile4',      // kind:0 metadata, keyed by pubkey (hex). Bumped on each PROFILE_RELAYS expansion — and here, to flush negative-cache entries poisoned by a relay-stall bug — so stale misses don't pin missing profiles for the miss TTL.
   mutedPrefix: 'bmb:muted',           // NIP-51 kind:10000 mute list cache, keyed by npub or 'guest'
   bunker: 'bmb:bunker',               // NIP-46 bunker session: { uri, clientSk } — single value (one bunker connection at a time)
-  ncPending: 'bmb:nc_pending',        // the nostrconnect:// pairing we are WAITING on: { uri, clientSk, ts }. Survives a navigation away, so an app-switch that reloads the tab can resume instead of orphaning the pairing. Ephemeral by TTL; no user key, same class of secret as bmb:bunker's clientSk.
+  ncPending: 'bmb:nc_pending',        // the nostrconnect:// pairing we are WAITING on: { uri, clientSk, ts, parked? }. Survives a navigation away, so an app-switch that reloads the tab can resume instead of orphaning the pairing. Ephemeral by TTL; no user key, same class of secret as bmb:bunker's clientSk.
   railPref: 'bmb:rail_pref',          // user's preferred boost rail; absent = follow pickRail() priority. 'nwc' | 'spark' | 'webln'.
   walletBalancePrefix: 'bmb:wallet_balance', // last-known balance + rail per npub, used to paint the header chip instantly while the SDK / NWC client reconnects on page load
   nwcBackupPrefix: 'bmb:nwc_backup',  // per-npub `<eventId>@<created_at>` (or legacy '1') when the user opted in to backing up their NWC connection string to Nostr (kind:30078, boostmebitch:wallet:nwc)
@@ -159,6 +162,7 @@ const KEYS = {
   piDead: 'bmb:pi:dead',              // '1' while the Podcast Index breaker is tripped. Survives a reload (an outage doesn't end because someone refreshed), not the tab.
   launcher: 'bmb:launcher',           // the `android-app://<package>/` package that opened this tab at `/`, per lib/launcher.ts. A package NAME and nothing else; tab-scoped because the referrer belongs to the first document.
   launcherDismissed: 'bmb:launcher_dismissed', // '1' once the unofficial-app notice was dismissed in this tab.
+  liveRefresh: 'bmb:live_refresh',    // the LIVE item in this tab's player when the page hid: feed id, item guid, playing, full screen open, time. A refresh within 5 min reads the item from its feed again and picks it back up (docs/ui.md). Ids only, never the episode. Tab-scoped: a new tab is a fresh load.
   // Streaming rate and streaming on/off are SEPARATE keys, at both scopes, so
   // switching streaming off doesn't destroy the number the user typed. Also the
   // prefixes for the per-show overrides `…:<podcastGuid|feedId>`.
@@ -175,6 +179,7 @@ const KEYS = {
   boostAllDefault: 'bmb:boost_all_default', // boost-all, PER TRACK
   zapDefault: 'bmb:zap_default',            // the note card's zap dialog
   deleteAfterPlay: 'bmb:dl_delete_played', // '1' when a podcast episode's download is deleted once it plays to the end; absent = keep (the default). A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
+  spamFold: 'bmb:spam_fold', // '1' when the "Hide likely spam" switch is OFF on this device, so a reply the spam rule marks is folded behind "N replies hidden as likely spam · SHOW"; absent = hidden, no fold (the default, Chad 2026-11-29). A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
   gifMotion: 'bmb:gif_motion', // '1' when the GIF picker plays its GIFs although Reduce Motion is on (its "Play anyway"); absent = still pictures under Reduce Motion (the default). A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
   resume: 'bmb:resume',               // Record<resumeKey, ResumeEntry> — where each unfinished podcast episode was left, capped at RESUME_CAP newest. DEVICE-wide, not per-npub. Not a cache: nothing can rebuild it, so deliberately absent from EVICTABLE_PREFIXES.
   played: 'bmb:played',               // Record<resumeKey, epoch ms> — podcast episodes this device played to the end, capped at PLAYED_CAP newest. DEVICE-wide like bmb:resume, and for the same reason not a cache.
@@ -597,6 +602,11 @@ function identityKey(prefix: string, npub: string | null | undefined) {
   return `${prefix}:${npub ?? 'guest'}`;
 }
 
+/** One saved IRC hold per channel; IRC channel names compare without case. */
+function ircHoldKey(channel: string) {
+  return `${KEYS.ircHoldPrefix}:${channel.toLowerCase()}`;
+}
+
 /**
  * Parse a stored streaming rate, or null when absent/garbage/out of range.
  *
@@ -885,11 +895,15 @@ export const storage = {
    *
    * `clientSk` is the ephemeral CLIENT identity for one NIP-46 transport, never
    * the user's key — the same value `bmb:bunker` already persists, and for the
-   * same reason. It is cleared on a successful connect and by
-   * `clearPendingBunkerAttempts`, and ignored once older than its TTL.
+   * same reason. It is cleared on a successful sign-in of any kind and on
+   * sign-out, PARKED (kept, flagged) when the sheet closes — see
+   * `clearPendingBunkerAttempts` — and ignored once older than its TTL.
    */
   ncPending: {
-    get: (): { uri: string; clientSk: string; ts: number } | null => {
+    // `parked`: the user CLOSED the sign-in sheet on this pairing. The key is
+    // kept for the next try (the signer may already hold a row for it), but a
+    // parked pairing is not one to land the sheet on — `hasPendingNostrConnect`.
+    get: (): { uri: string; clientSk: string; ts: number; parked?: true } | null => {
       const raw = safeGet(KEYS.ncPending);
       if (!raw) return null;
       try {
@@ -898,12 +912,15 @@ export const storage = {
         if (typeof parsed.uri !== 'string' || typeof parsed.clientSk !== 'string') return null;
         if (typeof parsed.ts !== 'number' || !Number.isFinite(parsed.ts)) return null;
         if (!parsed.uri.startsWith('nostrconnect://')) return null;
-        return { uri: parsed.uri, clientSk: parsed.clientSk, ts: parsed.ts };
+        const v: { uri: string; clientSk: string; ts: number; parked?: true } =
+          { uri: parsed.uri, clientSk: parsed.clientSk, ts: parsed.ts };
+        if (parsed.parked === true) v.parked = true;
+        return v;
       } catch {
         return null;
       }
     },
-    set: (v: { uri: string; clientSk: string; ts: number }) =>
+    set: (v: { uri: string; clientSk: string; ts: number; parked?: true }) =>
       safeSet(KEYS.ncPending, JSON.stringify(v)),
     clear: () => safeRemove(KEYS.ncPending),
   },
@@ -954,7 +971,8 @@ export const storage = {
    * User's preferred boost rail. Set when they pick a rail in the boost
    * modal's picker so the next boost defaults to the same wallet. Falls
    * back to `pickRail()` priority (NWC > Spark > WebLN) when unset or
-   * when the preferred rail is no longer available.
+   * when the preferred rail is not connected — for `webln`, not ENABLED in
+   * this page load, which a reload resets (`railWhenUnnamed`, lib/util.ts).
    */
   railPref: {
     get: (): RailPref | null => {
@@ -1442,6 +1460,19 @@ export const storage = {
   },
 
   /**
+   * The nick last used in the IRC chat beside a live stream (docs/irc.md),
+   * per-npub (`:guest` signed out) for the `senderName` reason above: a nick
+   * typed under one identity must not pre-fill the box under another, where it
+   * would tie the two together in a public channel. Only the nick: the chat
+   * lines are kept only while the hold service holds the session, in `ircHold`.
+   */
+  ircNick: {
+    get: (npub: string | null | undefined) => safeGet(identityKey(KEYS.ircNickPrefix, npub)),
+    set: (npub: string | null | undefined, v: string) =>
+      safeSet(identityKey(KEYS.ircNickPrefix, npub), v),
+  },
+
+  /**
    * Whether the boost modal defaults to publishing a Nostr note. Unset = true
    * (existing behavior); user can flip to false to make every boost private
    * (Lightning only) until they re-enable it.
@@ -1534,6 +1565,21 @@ export const storage = {
     set: (v: boolean): boolean => {
       if (v) return safeSet(KEYS.deleteAfterPlay, '1');
       safeRemove(KEYS.deleteAfterPlay);
+      return true;
+    },
+  },
+
+  /** The top-right menu's "Hide likely spam" switch, stored INVERTED: `true`
+   *  means the switch is OFF and a reply the spam rule marks is folded behind
+   *  "N replies hidden as likely spam · SHOW" (`<NoteCard>`). Absent = hidden,
+   *  with no fold (the default, Chad 2026-11-29); on removes the key. Read
+   *  through the store's `hideSpam`, never directly by a card. Returns whether
+   *  it reached disk. See docs/nostr.md, "Spam replies". */
+  spamFold: {
+    get: (): boolean => safeGet(KEYS.spamFold) === '1',
+    set: (v: boolean): boolean => {
+      if (v) return safeSet(KEYS.spamFold, '1');
+      safeRemove(KEYS.spamFold);
       return true;
     },
   },
@@ -2621,6 +2667,97 @@ export const storage = {
       if (on) safeSet(KEYS.favPrivateOptIn, '1');
       else safeRemove(KEYS.favPrivateOptIn);
       favPrivacyObservable.notify();
+    },
+  },
+
+  /**
+   * The LIVE item in this tab's player when the page hid (docs/ui.md, "A
+   * refresh picks a live stream back up"; Chad, 2026-11-22: "if you're
+   * listening to a live stream and you hit refresh ... you want it to pick
+   * back up"). `bmb:now_playing` never holds a live item, so without this a
+   * refresh reopened whatever was in the player before the show. Ids only: the
+   * reload reads the item from its feed again (`loadEpisodeFromFeed`), because
+   * a copy from disk names no payee. sessionStorage, so a new tab or a tab
+   * refreshed after 5 minutes (`LIVE_REFRESH_WINDOW_MS`) opens as a fresh load does.
+   */
+  liveRefresh: {
+    get: (): LiveRefresh | null => {
+      if (!isBrowser()) return null;
+      try {
+        const raw = sessionStorage.getItem(KEYS.liveRefresh);
+        return raw ? readLiveRefresh(JSON.parse(raw), Date.now()) : null;
+      } catch { return null; }
+    },
+    set: (v: LiveRefresh) => {
+      if (!isBrowser()) return;
+      try { sessionStorage.setItem(KEYS.liveRefresh, JSON.stringify(v)); } catch { /* blocked or full: a refresh then opens as a fresh load */ }
+    },
+    clear: () => {
+      if (!isBrowser()) return;
+      try { sessionStorage.removeItem(KEYS.liveRefresh); } catch { /* blocked */ }
+    },
+  },
+
+  /**
+   * The IRC chat's held session ON THIS DEVICE, one per channel (docs/irc.md,
+   * "A refresh is a drop"): the panel saves it when the chat is joined and
+   * when the page hides, and the next page on that show resumes it with
+   * `HOLD RESUME` instead of registering again (Chad, 2026-11-22: "if you
+   * refresh the page, you should come back with your nick and chat").
+   *
+   * localStorage, not sessionStorage (it was until 2026-11-24): Chad joined
+   * #MMO as BMB, closed the app, opened it again, typed BMB, and got "That
+   * nick is taken" — his own held chat had it, and the tab-scoped copy that
+   * could resume it died with the app. The cost, accepted in the hold plan:
+   * the next person to open that show's chat in the same browser, while the
+   * hold lasts, goes into this chat. A second window that resumes takes the
+   * session over (close 4001), as before, and the window that lost it never
+   * clears it (`clear` matches the token).
+   *
+   * It holds the hold token, which resumes the listener's IRC session: never
+   * put it in a URL (the gateway logs URLs). Read back through
+   * `readHoldSnapshot`, field by field, because the token goes to the gateway
+   * and the rows to the screen. Through `safeSet`, and NOT evictable: a dropped
+   * copy is exactly the "taken" nick it exists to prevent.
+   */
+  ircHold: {
+    get: (channel: string): IrcHoldSnapshot | null => {
+      const raw = safeGet(ircHoldKey(channel));
+      if (!raw) return null;
+      try {
+        const v = readHoldSnapshot(JSON.parse(raw));
+        return v && v.channel.toLowerCase() === channel.toLowerCase() ? v : null;
+      } catch { return null; }
+    },
+    /** Whether it reached disk. With no room for the rows it keeps the token alone: the nick still comes back, and the resume replays what the service kept. */
+    set: (v: IrcHoldSnapshot): boolean => {
+      const key = ircHoldKey(v.channel);
+      if (safeSet(key, JSON.stringify({ ...v, rows: v.rows.slice(-MAX_SAVED_ROWS) }))) return true;
+      return safeSet(key, JSON.stringify({ ...v, rows: [] }));
+    },
+    /**
+     * Forget the channel's saved hold. With `token`, only when it is that
+     * session's: another window that resumed the session (or started one of
+     * its own) saves under the same key, and must keep it.
+     */
+    clear: (channel: string, token?: string) => {
+      const key = ircHoldKey(channel);
+      if (token !== undefined) {
+        const raw = safeGet(key);
+        let saved: unknown = null;
+        try { saved = raw ? JSON.parse(raw) : null; } catch { /* unreadable: ours to drop */ }
+        if (saved && typeof saved === 'object' && (saved as { token?: unknown }).token !== token) return;
+      }
+      safeRemove(key);
+    },
+    /** Drop every channel's saved hold that is past `holdSnapshotFresh` (6 h) or unreadable. */
+    prune: (nowMs: number) => {
+      for (const key of safeKeys()) {
+        if (!key.startsWith(`${KEYS.ircHoldPrefix}:`)) continue;
+        let v: IrcHoldSnapshot | null = null;
+        try { v = readHoldSnapshot(JSON.parse(safeGet(key) ?? 'null')); } catch { /* unreadable */ }
+        if (!v || !holdSnapshotFresh(v, nowMs)) safeRemove(key);
+      }
     },
   },
 

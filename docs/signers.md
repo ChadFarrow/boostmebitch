@@ -237,6 +237,20 @@ Verified under an iPhone UA: the pairing persists while waiting, survives a
 full reload byte-identically, and the modal picks the handshake back up on its
 own without re-launching the app.
 
+**Closing the sheet keeps the key too (2026-11-29).** Clave saves its connection
+row BEFORE it sends the ack (`runSingleConnect`) and stops re-sending after
+~15 s, so a user who approved, came back to a page that missed the ack and
+closed the sheet already has a row for this client key. `handleClose` used to
+call a `clearPendingBunkerAttempts` that deleted `bmb:nc_pending`, so the next
+try minted a stranger and Clave listed a second connection for one device —
+one of the ways Chad's list reached 3–4 entries (`e2e:claveentries` 7). It now
+PARKS the pairing: the next open offers the same key, Clave updates its row,
+and an ack relay.powr.build still holds signs the user in with no second
+approval (7b). A parked pairing keeps its TTL and is deleted once past it
+(`sweepExpiredNostrConnect`, on each read and on page load), is discarded by any
+sign-in and by sign-out, and does not count for `hasPendingNostrConnect`, so the
+desktop sheet does not reopen on the QR screen after a deliberate close.
+
 ### The launcher, reversed three times — and the variable that was missing
 
 `clave://` → Universal Link → `clave://` → Universal Link, as an anchor. Worth
@@ -374,6 +388,15 @@ be pinned by a `check:*`:
    session — but applied to success it discards the very thing the user did.
    `claveSettled` / `amberNcSettled` latch the first success instead, which is
    all `isCurrent()` was buying on that path.
+
+   **The "Scan a QR code" screen carries both rules too (`genAttempt` /
+   `genSettled`), and went without them until the full-code review of
+   2026-11-19.** Its visibility retry re-runs `onGenerate`, `startPairing`
+   abandons the earlier listener, and that listener's `ready` rejects: with no
+   counter, the rejection wrote "Connection dropped — approve in your signer then
+   tap Try again." and a TRY AGAIN button over the live attempt. `npm run
+   e2e:qrretry` drives it offline — a page script routes the two pairing relays'
+   sockets to a local relay — and fails 4 of 13 against the unguarded version.
 
 A retry that finds the pairing replaced also stops rather than starting another
 one silently: it reads `nostrConnectUri()` — which returns the memo **without
@@ -975,6 +998,32 @@ button's anchor while the menu is CLOSED, on the menu's own anchor and width, an
 inside the panel when it is open: on a cold load nobody opens a menu to watch a
 handshake they have not been told about.
 
+**A wait wears the quiet border; only a fault wears magenta (2026-11-29).**
+Chad's Clave report named "many red messages". `<BunkerApprovalNotice>`,
+`<BunkerRestoreNotice>` and the boost note's "Publishing…" / "Waiting for your
+signer" line are waits, and they now use `border-bone/15 bg-bone/5` and
+`text-muted`; the reconnect banner, the red dot, a refusal and "Note not
+posted" keep `nostr`, so the colour still means "something is wrong". The
+auth-URL boxes in the sign-in sheet are a call to act and keep theirs.
+
+**The restore notice names no limit.** It said "up to 90 seconds" after
+`BUNKER_CONNECT_TIMEOUT_MS`; against a signer that never answers it ended at 30
+(measured 2026-11-29 on a cold load: notice from 6 s to 30 s, red dot at 31 s).
+The handshake's `connect` runs inside `withApprovalWait` with `handshake: true`,
+and `runBunkerCall` throws a handshake at its first 30 s slice, before the 90 s
+`withTimeout` around it fires. The timing is not changed here; the notice counts
+the seconds itself, so a number in its sentence could only drift.
+
+**Two library sentences are translated where every surface reads an error:
+`getErrorMessage` (`lib/util.ts`, `plainSignerText`).** `Bunker <label> timed
+out after <n>ms` becomes *"your signer did not answer in time"* (never "nothing
+was signed": a late signature can still come), and nostr-tools' `this signer is
+not open anymore, create a new one` becomes *"the link to your signer was reset
+while this waited — try again"*. Both are anchored; a bare string — the signer's
+own refusal — is never touched. The sign-in sheet's `connectionDropped` reads
+the translated text and knows `SIGNER_NO_ANSWER_TEXT`. Pinned by
+`check:nip46error`.
+
 **It carries no escape hatch, and that is a decision rather than an omission.**
 There is nothing useful to cancel: abandoning the connect leaves the session with
 no signer and nothing that retries, which is strictly worse than the wait.
@@ -1288,6 +1337,129 @@ times in nine seconds, the approval notice up, no `window.nostr`.
 **For a user, the workaround before the fix shipped** was to stop Amber on the
 other phone while signing in with Clave. Nothing about the pairing is wrong on
 either side.
+
+### One dropped relay lost every answer
+
+**FIXED 2026-11-29** (`lib/nostr/nip46-resubscribe.ts`, pinned by
+`check:relaysocket`; field shape in `e2e:claveentries` 3b and 4b). Reported as
+occasional Clave trouble on home Wi-Fi, with Clave's activity showing the
+signatures.
+
+nostr-tools 2.19.4 opens ONE subscription across a session's relays in
+`setupSubscription`, and `sendRequest` builds a new one only when
+`this.subCloser` is gone — which its `onclose` does only once EVERY relay of
+that subscription has closed. When only one socket drops (an idle close, a Wi-Fi
+blip, iOS suspending it), nothing subscribes there again. The next publish
+reconnects that relay through `ensureRelay`, so the request still reaches the
+signer; the answer comes back on a relay where the page no longer listens.
+**Clave answers on relay.powr.build** — its proxy keeps the primary
+subscription there and its notification extension answers on the relay where it
+saw the request — so one powr.build drop lost every answer: the sign timed out
+at 30 s and the dot came up over a signer that signed. With Amber holding the
+same key on the other relay, its `no permission` was the only answer that
+arrived, and the page showed **"Waiting for you to approve"** while Clave signed
+with no tap.
+
+The patch subscribes again, before each request, on exactly the relays whose
+relay object is gone or replaced since the session subscription was made
+(`SimplePool` deletes a relay from `pool.relays` on every close path), reusing
+the library's own `onevent`. What each rejected shape cost is in the module
+header: `enableReconnect` still loses the first request after a drop; closing
+and rebuilding the whole subscription opens a gap on the relay that stayed up; a
+"no open subscription" test stacks duplicates at session start, when the REQs
+are still waiting for their connects.
+
+### A "not yet" that outlasts the wait is not a refusal
+
+**FIXED 2026-11-29** (`restoreRefusal`, `lib/nostr/nip46-errors.ts`, pinned by
+`check:nip46error`; `e2e:claveentries` 9a). Clave asleep, Amber answering every
+restore request `no permission`: `withApprovalWait` re-issued for its 90 s and
+then threw that last answer, and `runBunkerRestore` read any bare string as a
+refusal. The menu said *"Your signer refused this connection … Sign out and pair
+it again"* — advice that adds a Clave entry beside one that still works — and a
+refusal stops every automatic revive for that pointer, so the link did not come
+back when Clave woke. A "not yet" at the end of the budget is now `unreachable`,
+so the revive is no longer blocked: the ladder runs ONE more round (slow, so it
+then stops — `BUNKER_SLOW_ATTEMPT_MS`), and every foreground return or
+RECONNECT tries again; when Clave answers, the link comes back (9a asserts both
+the stop and the return). A real refusal (Clave's `Pairing limit reached…`,
+`Client not paired…`, `user rejected`) still lands in the signer's own words.
+
+**Still open: Amber's error beats a Clave answer later than 5 s.**
+`NIP46_ERROR_GRACE_MS` holds an error 5 s for a result on the same id. Clave on
+Full Trust answers once, with no "not yet"; a reply that takes longer than the
+window (an APNs wake plus the extension's relay fetch for a payload too large to
+embed) loses to Amber, and the approval text shows. The field reply time is not
+measured — the only numbers are ~1 s in the 2026-11-01 traffic and 1.2 s in
+Clave's own probe — so the window was not widened on a guess.
+
+### Signer lines in the bug report
+
+**Why.** Chad's Clave report (2026-11-29) carried nothing about the signer, so
+every cause was found by rebuilding Clave's side in a stub — and the one number
+the stub cannot give is how long Clave's notification extension really takes
+while Amber holds the same key. That number decides `NIP46_ERROR_GRACE_MS`.
+Since 2026-11-29 the playback log (`lib/playback-log.ts`, the ring the bug
+report prints, docs/ui.md) carries seven signer lines:
+
+| Line | Written by | Means |
+|---|---|---|
+| `signer.connect via= res= ms=` | `runBunkerRestore` (auth.ts) | a restore with no live link built one |
+| `signer.reconnect via= res= ms=` | the same | a restore found the live link deaf to its ping and rebuilt it |
+| `signer.timeout m= ping=pong\|dead` | `runBunkerCall` (bunker.ts) | a session call gave up; `pong` = the signer is there and held the request past its budget |
+| `signer.notyet m= n= res=wait\|end` | `withApprovalWait` | a "not yet": the first of a wait, and the one that ended it |
+| `signer.reply_held ms= held=` | the hold's `onReply` hook | a result beat a held error; `held` is the number the 5 s window is judged on |
+| `signer.reply_late after=grace ms=` | the same | a result came after the window let the error through |
+| `signer.reply_late after=timeout ms= m=` | `runBunkerCall` | a result came after the call had timed out |
+
+`via` is `app` (page load, RECONNECT), `wake`, `ladder` or `check` (a boost's
+link check); `res` is `ok`, `unreach`, `refused`, `nosess`; `m` is the method
+word of the call label, never the label (`sign_event kind:1` → `sign_event`:
+the kind is request content).
+
+**The line format is NOT the safety.** `formatPlaybackLogLine` FORCES any value
+into its character set and cuts it at 32, so `wss___relay.powr.build`,
+`Pairing_limit_reached` and the first 32 characters of an npub all pass
+`isPlaybackLogLine`. Every value is therefore a member of a closed word set or
+a bounded integer, chosen by the builders in `lib/nostr/signer-log.ts`
+(import-free) from typed or `unknown` input, and `logSigner` (bunker.ts) writes
+only a builder's line. `check:nip46error` feeds hostile input — `bunker://` and
+`nostrconnect://` strings, an npub, a relay URL, a 64-hex key, Clave's own
+refusal — through every slot, and replays the naive raw-text builder to prove
+the test can fail (its lines pass the format and fail membership). Codes use
+`_`: the format admits no `-` in a code and DROPS such a line without an error.
+
+**It says a remote signer is in use, and that two signer apps hold one key.**
+That is the class of fact the owner had removed from the snapshot on 2026-11-04
+(the signer type). Accepted for these lines because without them a signer
+report cannot be diagnosed; nothing in them names the signer app, the user or
+a relay. A new field must keep to that.
+
+**A small share of the ring.** It is shared with playback (150 lines). With
+Amber and Clave on one key EVERY request is a held reply — each wake pings, at
+most every 30 s, and each boost checks the link — so `reply_held` is written for
+the first held reply of a page and then only from `SIGNER_HELD_NOTE_MS` (2 s), the
+near misses. At most `SIGNER_LOG_BURST` (20) signer lines go in any 10 minutes,
+a line equal to the last one is not repeated, and a live link's pong writes
+nothing. A signer as slow as the window is re-asked every 8 to 13 s (the 5 s
+window plus a 2.5–8 s gap) for 90 s, each late answer is a line, and twenty say it.
+
+**The late watch.** With the hook, an entry whose error the window let through
+stays in the listener table for `NIP46_LATE_WATCH_MS` (45 s) to see a result
+after it. Only that result or the watch timer removes it: the library deletes
+after EVERY dispatch, so a second error or an empty reply would otherwise take
+the entry away first. Grace + watch stays under the 60 s settle of the hold
+vectors, which still run with no hook, unchanged. A signature's timeout is its
+90 s approval budget, not the 30 s slice: a slice that ends in a pong keeps
+waiting, so `signer.timeout ping=pong` means the whole budget ran out.
+
+**Proof:** `npm run e2e:twosigners` scenarios 5–8 write every code from the real
+app (one local relay, throwaway keys) and scan the WHOLE ring for the key, the
+npub, the relay and the signer's words.
+
+**Not here yet: a relay-lost line.** It belongs with the re-subscribe patch
+(`lib/nostr/nip46-resubscribe.ts`, PR #729), which is the code that knows a
+relay of the session dropped.
 
 ### A follow list past 849 accounts cannot be signed by ANY remote signer
 
@@ -1637,9 +1809,10 @@ One `window.focus` listener in `components/nostr-auth/index.tsx`, active only wh
 
 - **`subscribeAmberStage(fn)`** — `'idle' | 'awaiting' | 'returned'`. `<AmberCompletion>` flips its hint copy in lockstep with `invokeAmber`. While in flight it always shows a "◆ Read clipboard manually" button + paste textarea, because `visibilitychange` is unreliable on standalone-PWA returns.
 - **`subscribeBunkerHealth(fn)`** — boolean (stale or not); adapter calls run through `trackBunkerCall` with a 30 s timeout. `<BunkerHealthBanner>` in `<AccountMenu>` offers "Signer disconnected — Reconnect". Targets the iOS-PWA-suspended-WebSocket case.
+  - **The flag lives exactly as long as the bunker SESSION it describes** (full-code review 2026-11-19). It is module state and `<AccountMenu>` renders off it alone, without asking which signer the session uses, so two things used to leave it up for a session it did not describe: sign-out never cleared it (an extension sign-in after a stale or refused bunker opened onto *"— signer disconnected"*, with a RECONNECT that had no pointer left), and a sign-in's own handshake set it (a pasted `bunker://` that acked and then went quiet marked a session that did not exist yet). Now `clearBunkerSigner` clears it, and the two pre-session handshakes — `connectBunkerFromUri`'s `connect`/`get_public_key` and `startNostrConnect`'s `get_public_key` — pass `handshake: true`, which never SETS it (an answered handshake still clears it, like every answered call). The restore is not a handshake: it is the session's health. Pinned by `npm run e2e:bunkerstale`, which signs in again **in the same document** — a reload resets module state, and the first draft of that test passed against the bug for exactly that reason.
 - **`subscribeBunkerApproval(fn)`** — `{ waiting, label, attempt }`, driven by `withApprovalWait`. A **third** observable rather than a second meaning for the health flag, because the two say opposite things: stale means the transport looks dead, this means it demonstrably is not. `<BunkerApprovalNotice>` renders it, carries **Stop waiting** (`cancelBunkerApprovalWait`), and returns null when idle so a surface can mount it unconditionally.
   - **It names the request** ("Request: signing your favorites list (kind 10333)"), via `approvalRequestText`. The adapter's `signEvent` label is `sign_event kind:<n>` for this, not a bare `sign_event`: reported as *"I have it set to fully approve, so why do I keep seeing this"*, and the notice could not say which of six methods — or which of a dozen publishers — the signer was refusing. Full Trust does not settle it (`no permission` on a Full Trust Clave connection turned out to be ANOTHER app holding the same key — "Two signer apps, one key", above), so the request is the only fact a user or a bug report can act on. The label is display text only; nothing compares it. Pinned by `e2e:mutes` 5h.
-  - **The anchored copy under the account button sits in a `bg-ink` wrapper.** The notice tints with `bg-nostr/10`, which is translucent, and floating over the page the search box and the episode title read straight through the sentence. Inside the menu and the boost modal it already sits on an opaque card.
+  - **The anchored copy under the account button sits in a `bg-ink` wrapper.** The notice tints with `bg-bone/5`, which is translucent, and floating over the page the search box and the episode title read straight through the sentence. Inside the menu and the boost modal it already sits on an opaque card.
 
 
 

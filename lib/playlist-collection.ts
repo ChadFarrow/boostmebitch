@@ -1,6 +1,6 @@
-import { loadPlaylistPage, piMaybeUp, tripPiBreaker } from '@/lib/podcast-meta';
+import { piMaybeUp, tripPiBreaker } from '@/lib/podcast-meta';
 import type { Podcast } from '@/lib/types';
-import { communityPlaylistToPodcast, mapLimit, PI_FANOUT, piConfirmedMisses } from '@/lib/util';
+import { communityPlaylistToPodcast, countBatches, mapLimit, PI_FANOUT, piConfirmedMisses, readTrackCounts } from '@/lib/util';
 import { COMMUNITY_COLLECTION_URL, COMMUNITY_PLAYLIST_URLS, COMMUNITY_PLAYLISTS_ON } from '@/lib/curated-playlists';
 import { fetchCommunityPlaylists } from '@/lib/community/client';
 
@@ -232,51 +232,38 @@ async function loadUrlList(urls: readonly string[]): Promise<Collection | null> 
 }
 
 /**
- * An offset past the last ref of any playlist, so `/api/playlist` answers with
- * its `total` and resolves NO rows.
+ * The deduped track counts for a list of playlists, by feed URL. A URL missing
+ * from the answer is "we could not ask" and shows no count.
  *
- * Mirrors `MAX_PLAYLIST_REFS` in `lib/feed-xml.ts`, which is the ceiling the
- * parser itself applies — a copy rather than an import because that module
- * pulls in `nostr-tools`, which is a lot of bundle to carry for one number.
- * **Drift degrades safely in the one direction it can go**: if that cap is ever
- * raised above this, a long playlist resolves a one-row page instead of none,
- * which costs one extra Podcast Index call and returns the identical `total`.
+ * **One request per `PLAYLIST_COUNT_MAX` rows** (`/api/playlist-counts`), never
+ * one per row. The page used to ask `/api/playlist` once per row and stopped at
+ * 12, because every row spent the 30-per-minute allowance that OPENING a
+ * playlist needs, plus a Podcast Index lookup for a number PI does not hold. With
+ * 25 rows on the page, 13 had no count (Chad, 2026-11-28). The count route reads
+ * the RSS only (or our store), on its own allowance, and takes the length from
+ * the same channel read `/api/playlist` takes its `total` from.
+ *
+ * The batches are sorted (`countBatches`), so the same set is the same query
+ * string for every viewer and the shared cache answers it. A batch that fails —
+ * a 429 on a household IP, a network blip — costs only its own rows their count:
+ * never a 0, which would read as an empty playlist (`readTrackCounts`).
  */
-const PAST_LAST_REF = 5000;
-
-/**
- * The deduped track count for one playlist, or null when we could not ask.
- *
- * `/api/playlist` answers `total` for the WHOLE list on every page, so the
- * cheapest way to ask "how long is this?" is to ask for a page that does not
- * exist: past the last ref the route returns `total: refs.length` from an early
- * branch that never calls `batchEpisodes`. The count is the same number either
- * way — it is `refs.length` after the parser's dedupe, which is what a reader
- * sees when they open the list.
- *
- * **The saving is the point, not a micro-optimisation.** A collection is ~10
- * rows and this runs once per row, so asking for a REAL page (`limit: 1`) spent
- * ~20 Podcast Index calls on a line of small text — one `piRecordFor` plus one
- * `batchEpisodes` per row, on top of `/api/publisher`'s own fan-out. That was
- * enough to rate-limit PI from a few page reloads, and a rate-limited PI makes
- * `/api/publisher` drop the children it cannot resolve, so the collection came
- * back SHORT and the page stated the short number as fact. The count was paying
- * for itself in wrong counts. This halves it to the one `piRecordFor` the route
- * makes unconditionally.
- *
- * **Returns null rather than 0 on every failure.** That route is rate limited
- * to 30/min per IP, so a 429 on a household IP shared by a phone and a desktop
- * is ordinary. Zero would render as an empty playlist, which is a claim about
- * the feed rather than about our request — the same distinction `couldNotAsk`
- * draws inside the route.
- */
-export async function playlistTrackCount(feedUrl: string): Promise<number | null> {
-  try {
-    const { total } = await loadPlaylistPage({ feedUrl, offset: PAST_LAST_REF, limit: 1 });
-    return typeof total === 'number' ? total : null;
-  } catch {
-    return null;
+export async function playlistTrackCounts(
+  feedUrls: readonly (string | undefined)[],
+): Promise<Record<string, number>> {
+  const out: Record<string, number> = {};
+  for (const batch of countBatches(feedUrls)) {
+    try {
+      const q = new URLSearchParams();
+      for (const u of batch) q.append('url', u);
+      const res = await fetch(`/api/playlist-counts?${q}`);
+      if (!res.ok) continue;
+      Object.assign(out, readTrackCounts(await res.json(), batch));
+    } catch {
+      /* this batch's rows keep no count */
+    }
   }
+  return out;
 }
 
 /** The most guids one `/api/by-guid/batch` request takes (`MAX_BATCH` in `lib/pi-batch.ts`). */

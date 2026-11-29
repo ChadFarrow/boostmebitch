@@ -10,6 +10,7 @@ import { MutedAccountsSection } from './muted-accounts';
 import { ExportKeySection } from './export-key';
 import { ProfileEditor } from '../profile-editor';
 import { ThemeMenuLink } from '../theme-toggle';
+import { SpamMenuRow } from '../spam-toggle';
 import { BugReportModal } from '../bug-report-modal';
 import { BunkerApprovalNotice } from '../bunker-approval-notice';
 import { BunkerRestoreNotice } from '../bunker-restore-notice';
@@ -131,7 +132,7 @@ function BunkerHealthBanner({ stale, restoring }: { stale: boolean; restoring: b
             component's own state and this component only exists while the panel
             is open — so pressing Reconnect, closing the menu and opening it
             again showed a fresh, pressable RECONNECT with a restore still on the
-            wire, for up to 90 s if a relay connected and then went quiet. The
+            wire, for about 30 s if a relay connected and then went quiet. The
             module flag outlives the panel, so the control says what is actually
             happening. `restoreBunkerSigner` coalesces, so a press there joins
             the attempt rather than opening a competing transport — but a control
@@ -369,7 +370,7 @@ export function AccountMenu({
           <BunkerApprovalNotice> renders null unless a wait is live, which
           leaves a zero-height box nothing can be clicked through.
 
-          `bg-ink` because both notices tint with `bg-nostr/10`, which is
+          `bg-ink` because both notices tint with `bg-bone/5`, which is
           translucent: floating over the page, the search box and the episode
           title read straight through the sentence. Inside the menu the card
           is already opaque. A zero-height box paints nothing, so the fill
@@ -451,6 +452,13 @@ export function AccountMenu({
           <BunkerRestoreNotice className="mb-3" />
           <BunkerHealthBanner stale={signerStale} restoring={restoring} />
           <LocalKeyEphemeralBanner />
+
+          {/* A reading preference, beside the mute list it works with. The `-mx-3`
+              wrapper puts the row's label on the same x as the name above while its
+              hover fill reaches toward the card's edge. Not in the overlay
+              form, as the theme link is not: the fullscreen player is a media
+              surface, and the header on every other route carries it. */}
+          {!overlay && <div className="-mx-3"><SpamMenuRow /></div>}
 
           <MutedAccountsSection />
 

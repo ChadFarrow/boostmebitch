@@ -12,15 +12,12 @@ import type { Episode, PlayGroup, Podcast, ValueBlock } from '@/lib/types';
 import type { PlaylistResponse } from '@/lib/podcast-meta';
 import { useApp } from '@/lib/store';
 import { fmtDate, fmtDuration, fmtLiveTime, scrollBehavior } from '@/lib/format';
-import { valueNotRead, authorLine, coverStartSeeks, firstPlayableTrack, hasValueRecipients, isMusicMedium, isPlayingRow, isPlaylistMedium, playingRowIndex, playlistCoverFallback, playsAsTracks, showShareUrl, showStorageKey } from '@/lib/util';
+import { valueNotRead, authorLine, coverStartSeeks, firstPlayableTrack, hasValueRecipients, httpUrl, isMusicMedium, isPlayingRow, isPlaylistMedium, playingRowIndex, playlistCoverFallback, playsAsTracks, showShareUrl, showStorageKey, withAlternatesIfAbsent } from '@/lib/util';
 import { storage } from '@/lib/storage';
-import { COMMUNITY_PLAYLISTS_ON, communityIdFromFeedUrl } from '@/lib/curated-playlists';
-import { IS_BETA } from '@/lib/beta';
 import { Chip } from '@/components/chip';
 import { applyLiveStatuses } from '@/lib/live-status';
 import { loadFeed, loadItemValue, loadPlaylistPage } from '@/lib/podcast-meta';
 import { useLiveStatusPoll } from '@/lib/use-live-status-poll';
-import { FeedAddress } from './feed-address';
 // DEFERRED. It is already rendered conditionally at the site below, so its code
 // was in the bundle for a modal most readers never open — `dynamic()` makes the
 // download match that condition. `.then((m) => m.BoostModal)` because it is a
@@ -30,7 +27,7 @@ const BoostModal = dynamic(
   () => import('../boost-modal').then((m) => m.BoostModal),
   { ssr: false },
 );
-import { BoltIcon, CoinIcon } from '../icons';
+import { BoltIcon, CoinIcon, RssIcon } from '../icons';
 import { CopyLinkButton } from '../copy-link-button';
 import { PodcastCover } from '../podcast-cover';
 import { LiveBadge } from '../live-badge';
@@ -79,6 +76,18 @@ const PAGE_SIZE = 50;
  * the next page is fetched for it. See the effect that reads it.
  */
 const PLAYLIST_PREFETCH_RUNUP = 3;
+/**
+ * How long the run-up prefetch waits before it asks again for a page that
+ * FAILED, one entry per automatic retry; past the end, the LAST entry repeats
+ * for as long as the playing row stays in the run-up. Full-code review
+ * 2026-11-19: the effect bailed only on `loadingMore`, so a failure (which
+ * clears it) re-armed the effect at once, and one bad page became a request per
+ * render, against our Podcast Index quota. It never STOPS, though: a listener
+ * with the phone down would end at the last loaded row, which is the silence
+ * this prefetch exists to prevent (the same answer as the streaming split
+ * retry: slow down, never give up).
+ */
+const PLAYLIST_PREFETCH_RETRY_MS = [5_000, 20_000, 60_000, 300_000] as const;
 
 /**
  * What this component tracks about a `musicL` playlist between pages.
@@ -120,20 +129,24 @@ function ShareButton({ podcast }: { podcast: Podcast }) {
   );
 }
 
-// Copies a COMMUNITY playlist's own RSS URL, so the feed can be pasted into
-// another podcast app to see how it handles a musicL playlist. A testing aid,
-// so it is BETA ONLY (`IS_BETA`), and it stays that way when the playlist
-// feature itself launches on the main site — `COMMUNITY_PLAYLISTS_ON` alone
-// would put it there at launch. It renders only for a feed URL that is exactly
-// one of ours — never a third-party feed.
+// Copies a PLAYLIST's own RSS address, as a tile beside SHARE (Chad,
+// 2026-11-18: "i need to show the rss link for the v4vmusic music playlist";
+// 2026-11-25: this tile, in place of the address written out under the title).
+// Every playlist medium, on any host, in Podcast Index or not, on every deploy:
+// a listener takes the address to another app, and a v4vmusic or kolomona
+// playlist has no SHARE link and no heart here, so this tile is the only way to
+// its feed. Through `httpUrl`, because a `?playlist=` link supplies this string.
 function CopyRssButton({ podcast }: { podcast: Podcast }) {
-  if (!IS_BETA || !COMMUNITY_PLAYLISTS_ON || !communityIdFromFeedUrl(podcast.url)) return null;
+  if (!isPlaylistMedium(podcast)) return null;
   return (
     <CopyLinkButton
-      url={podcast.url ?? null}
+      url={httpUrl(podcast.url)}
       title="Copy this playlist's RSS feed URL"
       word="RSS"
       className="tile"
+      // The RSS mark, not the share mark: with the share mark this tile and
+      // SHARE beside it read as two SHARE buttons (Chad, 2026-11-25).
+      icon={<RssIcon className="w-4 h-4" />}
     />
   );
 }
@@ -244,6 +257,9 @@ export function EpisodeList({
   const [playlist, setPlaylist] = useState<PlaylistMeta | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const [pageError, setPageError] = useState(false);
+  // Automatic retries the run-up prefetch has spent on the current failure
+  // (`PLAYLIST_PREFETCH_RETRY_MS`). Reset by a page that lands and by a new show.
+  const prefetchRetriesRef = useRef(0);
   const containerRef = useRef<HTMLDivElement | null>(null);
   // Consecutive-miss counters for the two-misses-before-ended rule in
   // applyLiveStatuses — keyed per feedId so a stale count from the previous
@@ -267,6 +283,7 @@ export function EpisodeList({
     setPlaylist(null);
     setLoadingMore(false);
     setPageError(false);
+    prefetchRetriesRef.current = 0;
     liveMissesRef.current = {};
     // setLoading(false) matters on this branch: it returns before the fetch
     // below, so a `loading` left true by a PREVIOUS run was never cleared and
@@ -457,8 +474,8 @@ export function EpisodeList({
   // a prefix (docs/ui.md, "The playlist shuffle and repeat").
   const queueComplete = !playlist || playlist.nextOffset == null;
   useEffect(() => {
-    setEpisodeQueue(orderedEpisodes, queueComplete);
-  }, [orderedEpisodes, queueComplete, setEpisodeQueue]);
+    setEpisodeQueue(orderedEpisodes, data.podcast, queueComplete);
+  }, [orderedEpisodes, data.podcast, queueComplete, setEpisodeQueue]);
 
   /**
    * Fetch the next page of a playlist while the listener is still on this one.
@@ -481,18 +498,31 @@ export function EpisodeList({
    * `loadingMore` is what stops it repeating: it is set synchronously by
    * `loadNextPage`, so the re-renders between the press and the response bail
    * here, and once the page lands the run-up is 50 rows again.
+   *
+   * **A FAILED page is not retried at once.** A failure clears `loadingMore`
+   * too, so with that gate alone the effect re-armed on the same render and
+   * asked again, and again — a tight loop against a route that was already
+   * failing. `pageError` waits instead, `PLAYLIST_PREFETCH_RETRY_MS` apart,
+   * and then every 5 minutes while the playing row is in the run-up. ↻ RETRY
+   * still asks at once.
    */
   useEffect(() => {
     if (!playlist || playlist.nextOffset == null || loadingMore) return;
     if (!current) return;
     const idx = playingRowIndex(orderedEpisodes, current);
     if (idx < 0 || orderedEpisodes.length - idx > PLAYLIST_PREFETCH_RUNUP) return;
-    loadNextPage();
+    if (!pageError) { loadNextPage(); return; }
+    const delay = PLAYLIST_PREFETCH_RETRY_MS[Math.min(prefetchRetriesRef.current, PLAYLIST_PREFETCH_RETRY_MS.length - 1)];
+    const timer = setTimeout(() => {
+      prefetchRetriesRef.current += 1;
+      loadNextPage();
+    }, delay);
+    return () => clearTimeout(timer);
     // `loadNextPage` is a function declaration and so is new on every render;
     // listing it would run this effect every render for no gain. Everything it
     // reads is in the list below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [playlist, loadingMore, current, orderedEpisodes]);
+  }, [playlist, loadingMore, current, orderedEpisodes, pageError]);
 
   function toggleOrder() {
     const next = !oldestFirst;
@@ -546,7 +576,13 @@ export function EpisodeList({
       setRowValue((prev) => ({ ...prev, [e.id]: 'unread' }));
       return;
     }
-    const read: Episode = { ...e, value: answer.value, valueTimeSplits: answer.valueTimeSplits };
+    // The read row REPLACES this one, and a later tap plays it with its value
+    // already read, so `<Player>` asks no feed: keep the video rendition the
+    // same read found, or that tap never offers 📺 Video.
+    const read: Episode = withAlternatesIfAbsent(
+      { ...e, value: answer.value, valueTimeSplits: answer.valueTimeSplits },
+      answer.alternateEnclosures,
+    );
     setData((prev) => ({
       ...prev,
       episodes: prev.episodes.map((row) => (row.id === e.id ? read : row)),
@@ -588,6 +624,7 @@ export function EpisodeList({
         if (gen !== feedGenRef.current) return;
         const page = Array.isArray(p?.episodes) ? p.episodes : [];
         if (!p?.podcast) { setPageError(true); return; }
+        prefetchRetriesRef.current = 0;
         // An updater so `merged` is computed off the freshest `prev` rather
         // than off a closure captured at click time. It no longer writes the
         // queue from in here — that is derived from `data` — which also removes
@@ -740,7 +777,6 @@ export function EpisodeList({
               )}
             </div>
           )}
-          {isPlaylist && <FeedAddress podcast={data.podcast} />}
         </div>
         {/* A `basis-full` SIBLING of the text column, not a child of it. DOM
             nesting can't be responsive, and nested under the author line this

@@ -1,6 +1,6 @@
 'use client';
 import dynamic from 'next/dynamic';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   createHtmlPortalNode,
   InPortal,
@@ -23,7 +23,7 @@ import { serverAnswers, useNextProbe } from './player/use-next-probe';
 import { useAndroidSessionKeeper } from './player/use-android-session-keeper';
 import { closePlayer, usePlayerHistory } from './player/use-player-history';
 import { fmt } from '@/lib/format';
-import { valueNotRead, artGateOpen, boostButtonTitle, boostGate, canPlayNativeHlsAudio, epKey, isHlsUrl, pickVideoAlternate, pipNeedsOwnButton, pipSupported, playableAhead, playsAsTracks, togglePip, advanceBeforeEnd } from '@/lib/util';
+import { valueNotRead, artGateOpen, boostButtonTitle, boostGate, canPlayNativeHlsAudio, epKey, isHlsUrl, pickVideoAlternate, pipNeedsOwnButton, pipSupported, playableAhead, playsAsTracks, togglePip, advanceBeforeEnd, splitAtPosition } from '@/lib/util';
 import { useChapters, chapterUrlFor, chapterState, buildChapterNav } from '@/lib/chapters';
 import { useResolvedSplits, splitArtAt, nowPlayingArt } from '@/lib/track-art';
 import { startStreamingEngine, stopStreamingEngine } from '@/lib/v4v/streaming';
@@ -32,9 +32,9 @@ import { downloadManager } from '@/lib/downloads/download-manager';
 import { isLikelyIOS } from '@/lib/nostr';
 import type { Episode, Podcast } from '@/lib/types';
 import { logPlayback, playbackItemId, startPlaybackLog, watchMediaElement } from '@/lib/playback-log';
-import { loadItemValue } from '@/lib/podcast-meta';
+import { loadEpisodeFromFeed, loadItemValue } from '@/lib/podcast-meta';
 import { useLiveBlockImage } from './live-now-playing';
-import { useTranscript, transcriptSourceFor, transcriptIndexAt } from '@/lib/transcript';
+import { useTranscript, transcriptSourceFor, transcriptIndexAt, cuesOnShowClock } from '@/lib/transcript';
 import { ChapterTicks, ChapterHoverTip, ChapterLabel } from './chapter-ui';
 // DEFERRED. It is already rendered conditionally at the site below, so its code
 // was in the bundle for a modal most readers never open — `dynamic()` makes the
@@ -53,6 +53,7 @@ import { TransportControls } from './transport-controls';
 import { SpeedButton } from './player/speed-button';
 import { VideoToggle } from './video-toggle';
 import { LiveEdge } from './player/live-edge';
+import { PlaySource, type PlaySourceKind } from './player/play-source';
 import { liveLag, behindToShow, type LiveAnchor } from '@/lib/live-lag';
 
 /** How long the now-playing art must hold still before the OS is told about it.
@@ -124,7 +125,11 @@ const HAVE_FUTURE_DATA = 3;
 function playOrPark(el: HTMLMediaElement, park: () => void): void {
   primePlaybackAudioSession();
   el.play().catch((e: unknown) => {
-    if (e instanceof DOMException && e.name === 'NotAllowedError') park();
+    if (e instanceof DOMException && e.name === 'NotAllowedError') {
+      const now = useApp.getState().current;
+      if (now) useApp.getState().noteAutoplayRefused(epKey(now.episode));
+      park();
+    }
   });
 }
 
@@ -163,6 +168,9 @@ function pauseIfStillCurrent(el: HTMLMediaElement, key: string | null): (e: unkn
     if (el.src !== src) return;
     const now = useApp.getState().current;
     if (key && now && epKey(now.episode) !== key) return;
+    // A refused start the page made by itself (a refresh picking a live item
+    // back up) says TAP TO RESUME, not only ▶ (docs/ui.md).
+    if (key && e instanceof DOMException && e.name === 'NotAllowedError') useApp.getState().noteAutoplayRefused(key);
     useApp.getState().setPlaying(false);
   };
 }
@@ -179,6 +187,9 @@ const RESTORE_JUMP_SEC = 120;
 /** See `lastGoodPos`: three attempts, then stand down rather than fight. */
 const RESTORE_MAX_TRIES = 3;
 
+/** The item a `<PlaySource>` answer belongs to — the source effect's own deps. */
+const playSourceKey = (ep: Pick<Episode, 'id' | 'enclosureUrl'>) => `${ep.id}\n${ep.enclosureUrl}`;
+
 export function Player() {
   // Per-field selectors, not a bare `useApp()`. In zustand v5 a selector-less
   // call re-renders on EVERY store write; <Player> is mounted in the root
@@ -194,6 +205,7 @@ export function Player() {
   const videoMode = useApp((s) => s.videoMode);
   const seekReq = useApp((s) => s.seekReq);
   const setPlaying = useApp((s) => s.setPlaying);
+  const liveResumeBlocked = useApp((s) => s.liveResumeBlocked);
   const setPosition = useApp((s) => s.setPosition);
   // NOT `playNext`: that is the listener's ⏭, which walks past a dead file.
   // A list moving on by itself lands on it, so `advanceOnItsOwn` can log it.
@@ -351,9 +363,12 @@ export function Player() {
   const effectiveRate = isLiveMedia || musicItem || musicHold ? 1 : playbackRate;
   // isHlsRef gates the HLS-only foreground-resume nudge; isLiveRef gates the
   // resume-from-pause reconnect; isVideoRef selects the active media element
-  // (video vs audio) in the other effects.
+  // (video vs audio) in the other effects. isHlsRef follows what PLAYS, not the
+  // enclosure: a live item's 📺 Video can be an HLS alternate over an MP3
+  // enclosure (Homegrown Hits), and that stream needs the nudge and the
+  // native-to-hls.js retry in `onMediaError` as much as an HLS enclosure does.
   const isHlsRef = useRef(isHls);
-  isHlsRef.current = isHls;
+  isHlsRef.current = isHls || isHlsUrl(videoUrl);
   const isLiveRef = useRef(isLiveMedia);
   isLiveRef.current = isLiveMedia;
   const isVideoRef = useRef(isVideo);
@@ -546,6 +561,25 @@ export function Player() {
   useEffect(() => revokeLocalSrc, [revokeLocalSrc]);
 
   /**
+   * Where the attached source came from, for `<PlaySource>` (#669): the file
+   * downloaded to this device, or the network.
+   *
+   * IT IS READ OFF WHAT THE SOURCE EFFECT ATTACHED, NEVER OFF THE DOWNLOAD
+   * RECORD. `downloadManager` only says a file exists, and that is a different
+   * question in three ordinary cases: a download that FINISHES while the item
+   * streams (nothing re-sources it, so it keeps streaming), a record whose
+   * bytes were evicted (`attach` falls back to the enclosure), and the video
+   * rendition, which is never downloaded.
+   *
+   * State, unlike the blob URL above, and safe as state for one reason: it is
+   * NOT a dependency of the source effect and must never become one — that
+   * effect writes it, so a dep would re-source the element in a loop. `key`
+   * ties the answer to the item it was given for, so the last item's answer is
+   * never shown under the next one while its local read is in flight.
+   */
+  const [playSource, setPlaySource] = useState<{ key: string; kind: PlaySourceKind } | null>(null);
+
+  /**
    * Read the download library into memory now, not on the first tap.
    *
    * `downloadManager.localKeyFor` can only answer synchronously once this has
@@ -607,6 +641,9 @@ export function Player() {
       const url = videoUrl;
       if (!el || !url) return;
       logPlayback('src', { el: 'v', kind: isHlsUrl(url) ? 'hls' : 'stream', item: current ? playbackItemId(current.episode) : undefined });
+      // The <video> never plays a download: an alternate rendition or a live
+      // stream, both from the network.
+      if (current) setPlaySource({ key: playSourceKey(current.episode), kind: 'network' });
 
       // Start position: preserved when toggling audio→video mid-play (positionSec
       // holds the live position), and set by play(ep, pod, startSec). Applied on
@@ -863,6 +900,9 @@ export function Player() {
       revokeLocalSrc();
       if (src.startsWith('blob:')) localSrcRef.current = src;
       logPlayback('src', { el: 'a', kind: src.startsWith('blob:') ? 'local' : isHlsUrl(src) ? 'hls' : 'stream', item: playbackItemId(episode) });
+      // The same `blob:` test as the log line above: a blob URL here is only
+      // ever a download's bytes (`localSrcRef`).
+      setPlaySource({ key: playSourceKey(episode), kind: src.startsWith('blob:') ? 'local' : 'network' });
       el.src = src;
       doneSeeking = armStartSeek(el, startAt, 'a');
       if (isPlayingRef.current) {
@@ -900,6 +940,8 @@ export function Player() {
       attach(episode.enclosureUrl);
     } else {
       pendingLocalSrc.current = true;
+      // Undecided until the read lands: the record may have lost its bytes.
+      setPlaySource(null);
       logPlayback('src.wait', { el: 'a', why: localKey === undefined ? 'hydrating' : 'local', item: playbackItemId(episode) });
       void (localKey === undefined
         ? downloadManager.resolveSource(episode)
@@ -1225,8 +1267,15 @@ export function Player() {
     ).then((r) => {
       if (cancelled) return;
       const app = useApp.getState();
-      if (r.read) app.refreshCurrentValue(valueGuid, r.value, r.valueTimeSplits);
-      else app.markCurrentValueUnread(valueGuid);
+      if (r.read) {
+        app.refreshCurrentValue(valueGuid, r.value, r.valueTimeSplits);
+        // The same read names a video rendition, if the item has one: an
+        // episode Podcast Index built (a note, a favorite, NEW EPISODES, a
+        // playlist track) never read its feed, so this is where 📺 Video
+        // comes from. The audio did not wait for it, and its landing does not
+        // re-source the element (the source effect keys on primitives).
+        app.refreshCurrentAlternates(valueGuid, r.alternateEnclosures);
+      } else app.markCurrentValueUnread(valueGuid);
     });
     return () => { cancelled = true; };
   }, [valueUnread, valueGuid, valueFeedGuid, valueFeedId, valueMedium]);
@@ -1243,6 +1292,30 @@ export function Player() {
   // fullscreen player's Tracks list, which is the same windows enumerated.
   const splits = useResolvedSplits(current?.episode);
   const splitArt = splitArtAt(splits, positionSec);
+
+  // THE SONG'S LYRICS, inside a show. The window playing this second (the same
+  // `splitAtPosition` rule as the art above and the boost) names its track's own
+  // transcript, out of the record `/api/value-splits` already read. One fetch per
+  // song, when its window starts — not when the episode loads — and nothing for
+  // a window whose track names none. `cuesOnShowClock` moves the cue times from
+  // the track's clock onto the show's, so the highlight and a tap both use the
+  // one position the rest of the player does.
+  const lyricSplit = splitAtPosition(splits, positionSec);
+  const lyricUrl = lyricSplit?.transcriptUrl ?? '';
+  const { cues: lyricTrackCues, loading: lyricLoading } = useTranscript(
+    lyricUrl,
+    lyricSplit?.transcriptType,
+  );
+  const lyricStart = lyricSplit?.startTime;
+  const lyricDuration = lyricSplit?.duration;
+  const lyricOffset = lyricSplit?.remoteStartTime;
+  const lyricCues = useMemo(
+    () =>
+      lyricStart == null || lyricDuration == null
+        ? null
+        : cuesOnShowClock(lyricTrackCues, { startTime: lyricStart, duration: lyricDuration, remoteStartTime: lyricOffset }),
+    [lyricTrackCues, lyricStart, lyricDuration, lyricOffset],
+  );
 
   // Both above the early return: the lock-screen effect below reads `nowArt`,
   // and `chapterState` is pure — with no chapters it answers `{-1, null, 0}`,
@@ -1377,10 +1450,35 @@ export function Player() {
   // The episode that was in the player comes FIRST: the queue's head is only
   // the fallback, because it is not what somebody was listening to when they
   // played a feed row or a later queue row. Each no-ops once `current` is set.
+  //
+  // A REFRESH OF A LIVE ITEM comes before both (docs/ui.md, "A refresh picks a
+  // live stream back up"): this tab saved the item's feed id and guid when the
+  // page hid, and the item is read from its feed again — a copy from disk names
+  // no payee, and only the feed says whether it is still live. Still live, it
+  // comes back at the live edge, playing if it played, with the full-screen
+  // player as it was. Ended, unreadable, or the listener already started
+  // something: the ordinary reveal. Nothing is revealed while the feed is
+  // asked, so no other item flashes in the mini-bar and only one stream plays.
   useNowPlaying();
   useEffect(() => {
-    useApp.getState().revealNowPlaying();
-    useApp.getState().revealQueue();
+    const reveal = () => {
+      useApp.getState().revealNowPlaying();
+      useApp.getState().revealQueue();
+    };
+    const live = storage.liveRefresh.get();
+    if (!live) { reveal(); return; }
+    let cancelled = false;
+    void loadEpisodeFromFeed(live.feedId, live.guid).then((r) => {
+      if (cancelled) return;
+      const app = useApp.getState();
+      if (app.current) return;
+      if (r?.episode && r.episode.liveStatus === 'live' && r.episode.enclosureUrl) {
+        app.restoreLive(r.episode, r.podcast, { playing: live.playing, expanded: live.expanded });
+      } else {
+        reveal();
+      }
+    });
+    return () => { cancelled = true; };
   }, []);
 
   if (!current) return null;
@@ -1392,6 +1490,10 @@ export function Player() {
   const boost = boostGate(episode, podcast);
   const hasValue = boost.hasValue;
   const isLive = episode.liveStatus === 'live';
+  // No mark on a live item: ● LIVE already says it comes over the network, and
+  // it can never be a download (`isDownloadable` refuses every liveItem).
+  const playSourceKind = isLive ? undefined
+    : playSource && playSource.key === playSourceKey(episode) ? playSource.kind : null;
 
   // BOOST, from the mini-bar and from <FullscreenPlayer>. The position is the
   // press's: it is the `ts` a held copy's boostagram names, a second of the
@@ -1438,6 +1540,7 @@ export function Player() {
   }
   const chapterNav = buildChapterNav(chapters, activeIdx, positionSec, seekMedia);
   const transcriptActiveIdx = transcriptIndexAt(transcriptCues, positionSec);
+  const lyricActiveIdx = transcriptIndexAt(lyricCues, positionSec);
 
   // Below `sm:` the text column carries ONE secondary line instead of three.
   // The mini-bar stacks the show title, a buffering readout and the chapter
@@ -1474,6 +1577,8 @@ export function Player() {
   // the buffering line does: at 390 px the row held `● LIVE 7 s behind
   // ⏭ GO LIVE` and the play/pause button covered the end of GO LIVE.
   const miniBehind = isLive && isPlaying ? liveBehindSec : 0;
+  // The browser refused the start a refresh made by itself: say TAP TO RESUME.
+  const resumeBlocked = isLive && !isPlaying && liveResumeBlocked === epKey(episode);
   const miniSecondary = miniStalled
     ? stallLine
     : miniBehind > 0
@@ -1664,8 +1769,9 @@ export function Player() {
     // through hls.js first. `hls.current` is null exactly when the native branch
     // owns the element, and the url guard makes this fire once, so a genuinely
     // dead playlist still reaches the message below on the second pass. See
-    // `nativeHlsFailedUrl`.
-    const url = episode.enclosureUrl;
+    // `nativeHlsFailedUrl`. The url the element was given: the <video>'s when
+    // it plays (an HLS alternate is not the enclosure), else the enclosure.
+    const url = videoUrl ?? episode.enclosureUrl;
     if (isHlsRef.current && !hls.current && url && nativeHlsFailedUrl.current !== url) {
       nativeHlsFailedUrl.current = url;
       setAudioErr(null);
@@ -1766,7 +1872,7 @@ export function Player() {
             onWaiting={(e) => { if (noteStarvation(e.currentTarget)) noteLiveGap(); }}
             onStalled={(e) => { if (noteStarvation(e.currentTarget)) noteLiveGap(); }}
             onProgress={(e) => sampleHeadroom(e.currentTarget)}
-            onPlaying={(e) => { setStalled(false); sampleHeadroom(e.currentTarget); anchorLiveClock(e.currentTarget); }}
+            onPlaying={(e) => { setStalled(false); sampleHeadroom(e.currentTarget); anchorLiveClock(e.currentTarget); useApp.getState().clearAutoResume(); }}
             onError={(e) => onMediaError(e.currentTarget.error?.code)}
           />
         </InPortal>
@@ -1906,7 +2012,7 @@ export function Player() {
           // means resuming with a warm buffer restores the art in the same tick
           // rather than blanking it for another 20 s of `timeupdate`s.
           onProgress={(e) => { if (!isVideoRef.current) sampleHeadroom(e.currentTarget); }}
-          onPlaying={(e) => { if (!isVideoRef.current) { setStalled(false); sampleHeadroom(e.currentTarget); anchorLiveClock(e.currentTarget); } }}
+          onPlaying={(e) => { if (!isVideoRef.current) { setStalled(false); sampleHeadroom(e.currentTarget); anchorLiveClock(e.currentTarget); useApp.getState().clearAutoResume(); } }}
           onError={(e) => { if (!isVideoRef.current) onMediaError(e.currentTarget.error?.code); }}
         />
         {/* Tighter padding and gap below sm:. At 390px the row has 358px to
@@ -1973,6 +2079,10 @@ export function Player() {
                 earlier; nothing else moves. <StreamPulse> subscribes to the
                 engine itself, so this stays off <Player>'s render path. */}
             <div className="flex items-center gap-2 text-[11px] min-w-0">
+              {/* Where the bytes come from (#669) LEADS the line, so it sits in
+                  one place whatever the title's length, and the slot is held
+                  while the answer is pending. */}
+              {playSourceKind !== undefined && <PlaySource kind={playSourceKind} variant="mini" />}
               <span className={`truncate sm:hidden ${miniChapter ? 'text-bolt/90' : 'text-muted'}`}>
                 {miniSecondary}
               </span>
@@ -2003,7 +2113,7 @@ export function Player() {
                 width (`stallLine`): a line of its own here moved the whole bar
                 on every track change. */}
             {isLive ? (
-              <LiveEdge variant="mini" className="mt-1" behindSec={miniBehind} onGoLive={goLive} />
+              <LiveEdge variant="mini" className="mt-1" behindSec={miniBehind} onGoLive={goLive} onResume={resumeBlocked ? () => setPlaying(true) : undefined} />
             ) : (
               <>
                 <div className="flex items-center gap-2 mt-1" onClick={(e) => e.stopPropagation()}>
@@ -2039,6 +2149,26 @@ export function Player() {
             )}
           </div>
           <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
+            {/* Compact enough for the mini-bar on desktop; hidden on the cramped
+                mobile mini-bar (the fullscreen player carries the toggle there).
+                BOTH LEFT OF THE TRANSPORT, so neither can move play/pause. This
+                cluster is anchored to the bar's right edge, so a control that
+                appears to the RIGHT of ⏮ ▶ ⏭ slides them left: the switch
+                arrives 1-2 s into playback for an episode Podcast Index built
+                (its feed is read then), and it slid play/pause 197px left at
+                1440, measured. PiP appears on 📺 Video the same way. Chad,
+                2026-11-26: "layout: b" — play/pause stays in a fixed place. */}
+            <VideoToggle className="hidden sm:inline-flex" />
+            {pipOk && (
+              <button
+                onClick={requestPip}
+                className="btn-ghost px-2"
+                title="Picture-in-Picture"
+                aria-label="Picture-in-Picture"
+              >
+                <PipIcon />
+              </button>
+            )}
             <TransportControls
               playOnly={isLive}
               prev={chapterNav?.prev}
@@ -2052,19 +2182,6 @@ export function Player() {
                 "Playback speed"). A live item and a music item are always 1×, so
                 no control. */}
             {!isLive && !musicItem && <SpeedButton variant="chip" className="hidden lg:inline-flex" />}
-            {/* Compact enough for the mini-bar on desktop; hidden on the cramped
-                mobile mini-bar (the fullscreen player carries the toggle there). */}
-            <VideoToggle className="hidden sm:inline-flex" />
-            {pipOk && (
-              <button
-                onClick={requestPip}
-                className="btn-ghost px-2"
-                title="Picture-in-Picture"
-                aria-label="Picture-in-Picture"
-              >
-                <PipIcon />
-              </button>
-            )}
             {/* Collapses to a 44px icon square below sm:, the same trade the
                 track rows make — the word cost 104px of a 358px row and the
                 bolt already says "boost" everywhere else in this app. The
@@ -2093,6 +2210,7 @@ export function Player() {
         videoRef={video}
         isVideo={isVideo}
         audioErr={audioErr}
+        playSource={playSourceKind ?? null}
         liveBehindSec={isPlaying ? liveBehindSec : 0}
         onGoLive={goLive}
         artOk={artUsable}
@@ -2106,6 +2224,11 @@ export function Player() {
         transcriptLoading={transcriptLoading}
         transcriptActiveIdx={transcriptActiveIdx}
         hasTranscriptUrl={!!transcriptSrc.url}
+        songLyrics={
+          lyricUrl
+            ? { cues: lyricCues, loading: lyricLoading, activeIdx: lyricActiveIdx, title: lyricSplit?.title }
+            : null
+        }
         onClose={closePlayer}
         onBoost={openBoost}
       />
