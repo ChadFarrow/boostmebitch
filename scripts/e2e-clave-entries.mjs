@@ -52,7 +52,6 @@ const section = (s) => console.log(`\n${s}`);
 // Clave stand-in listens on the powr one only, the way Clave's proxy reaches it
 // first (Clave docs/nip46-compatibility.md: the proxy keeps a primary
 // subscription on relay.powr.build), and `bmb:relays` points at the other.
-const PAIRING = ['wss://offchain.pub', 'wss://relay.powr.build'];
 const LOCAL = `ws://127.0.0.1:${await createRelay({ port: 0, log: null }).ready}`;
 const POWR = `ws://127.0.0.1:${await createRelay({ port: 0, log: null }).ready}`;
 const ROUTES = { 'wss://offchain.pub': LOCAL, 'wss://relay.powr.build': POWR };
@@ -386,6 +385,7 @@ section('3b. Only the powr.build socket drops (the relay Clave reads): the app s
   const seen = await h1.watch(async () => (await h1.signResult('powr-drop')) !== 'pending', 60_000);
   const res = await h1.signResult('powr-drop');
   console.log(`  · after ${Math.round((Date.now() - t0) / 1000)} s: ${res}; notices: ${JSON.stringify(seen)}; dot: ${await h1.dotUp()}`);
+  console.log(`  · Clave was asked: ${JSON.stringify(clave.methodsSince(t0))}`);
   t.equal('it signs after a drop of the one relay Clave reads', res, 'ok');
   t.equal('Clave still lists one connection', clave.rows.size, 1);
   // Whatever happened, the next section starts from a working session.
@@ -410,6 +410,73 @@ section('4. A late signer (sign_event answered after 35 s): no dot, no alarm, no
   t.equal('no "signer disconnected" dot while it waited', dot, false);
   t.equal('no magenta notice while it waited', seen.filter((x) => x.startsWith('MAGENTA')), []);
   t.equal('Clave still lists one connection', clave.rows.size, 1);
+}
+
+// ---------------------------------------------------------------------------
+section('4b. Clave on automatic signing (Full Trust): no "Waiting for you to approve"');
+{
+  // THE MODEL. Clave's public source (main, 2026-09-06) has no setting named
+  // "automatic"; the one that signs with no tap is Full Trust, "Auto-sign all
+  // requests" (Clave/Views/Home/ApprovalSheet.swift). Under it LightSigner
+  // answers every method ONCE, with the result, from the app or from the
+  // notification extension on an APNs wake — never a "not yet" first. That is
+  // what the stand-in above does. The only writer of the approval notice is
+  // withApprovalWait's `isApprovalPending` catch, so the text can come only from
+  // a second app with the key (Amber's "no permission"), not from Clave.
+  //
+  // Each cell is read with the ACCOUNT MENU OPEN, where <BunkerApprovalNotice>
+  // renders; a "no notice" with no surface mounted would prove nothing. The
+  // imposter + 6 s cell is the positive control: it must show the text today.
+  const APPROVE = /Waiting for you to approve/i;
+  async function cell(tag, { delay = 0, dropPowr = false, limit = 45_000 } = {}) {
+    clave.setAnswerDelay(delay);
+    const t0 = Date.now();
+    if (dropPowr) { await h1.dropSockets('wss://relay.powr.build'); await wait(500); }
+    await h1.openAccountMenu();
+    await h1.startSign(tag);
+    let approveSeen = false;
+    const seen = await h1.watch(async () => {
+      if (APPROVE.test((await h1.menuText()) ?? '')) approveSeen = true;
+      return approveSeen || (await h1.signResult(tag)) !== 'pending';
+    }, limit);
+    if ((await h1.signResult(tag)) === 'pending') {
+      // End a wait the cell has seen enough of, so the next cell starts clean.
+      await p1.js(`(() => { const b = [...document.querySelectorAll('button')].find((x) => /stop waiting/i.test(x.textContent || '')); b && b.click(); return 1; })()`);
+      await p1.until(`(window.__r || {})[${JSON.stringify(tag)}] !== 'pending'`, 15_000);
+    }
+    clave.setAnswerDelay(0);
+    const res = await h1.signResult(tag);
+    const signs = clave.methodsSince(t0).filter((m) => m === 'sign_event').length;
+    console.log(`  · ${tag}: ${Math.round((Date.now() - t0) / 1000)} s, ${res}; Clave signed ${signs}× with no tap; notices: ${JSON.stringify(seen)}`);
+    await p1.js(`(() => { document.body.click(); return 1; })()`);
+    if (dropPowr || res !== 'ok') { await h1.load('/listen'); await p1.until('!!window.nostr', 30_000); }
+    return { res, approveSeen };
+  }
+  for (const delay of [1_000, 6_000, 25_000]) {
+    const r = await cell(`auto-${delay / 1000}s`, { delay });
+    t.equal(`Clave alone, ${delay / 1000} s: it signs`, r.res, 'ok');
+    t.equal(`Clave alone, ${delay / 1000} s: no approval text`, r.approveSeen, false);
+  }
+  const bad = imposter();
+  await bad.opened;
+  {
+    const r = await cell('auto-amber-1s', { delay: 1_000 });
+    t.equal('with Amber, Clave 1 s: it signs', r.res, 'ok');
+    t.equal('with Amber, Clave 1 s: no approval text', r.approveSeen, false);
+  }
+  {
+    // OPEN, recorded rather than asserted: a reply later than the 5 s error
+    // grace loses to Amber's "no permission". Whether Clave's extension ever
+    // takes that long on a real phone is not measured; see the PR body.
+    const r = await cell('auto-amber-6s', { delay: 6_000, limit: 20_000 });
+    console.log(`  · CONTROL (open): with Amber, Clave 6 s → approval text shown: ${r.approveSeen}, result: ${r.res}`);
+  }
+  {
+    const r = await cell('auto-amber-powr-drop', { delay: 0, dropPowr: true, limit: 40_000 });
+    t.equal('with Amber and the powr socket dropped: Clave\'s no-tap signature lands', r.res, 'ok');
+    t.equal('...and the page never asks the user to approve', r.approveSeen, false);
+  }
+  bad.close();
 }
 
 // ---------------------------------------------------------------------------

@@ -36,6 +36,7 @@ import {
   type EventTemplate,
   type SimplePool,
 } from 'nostr-tools';
+import { normalizeURL } from 'nostr-tools/utils';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js';
 import { newPool } from './pool';
 import { storage } from '../storage';
@@ -50,6 +51,7 @@ import {
   NIP46_MAX_REQUEST_BYTES,
   type Nip46Listener,
 } from './nip46-errors';
+import { installNip46Resubscribe } from './nip46-resubscribe';
 import { httpUrl } from '../util';
 
 // A RESULT BEATS AN ERROR ON THE SAME REQUEST ID, patched onto the pinned
@@ -87,6 +89,14 @@ function installNip46ResultBeatsError(): void {
   };
 }
 installNip46ResultBeatsError();
+
+// ONE DROPPED RELAY MUST NOT LOSE EVERY ANSWER. The pinned library subscribes
+// again only when ALL session relays have closed, so a drop of the one Clave
+// answers on (relay.powr.build) left the page deaf while Clave kept signing.
+// Installed AFTER the hold above, so it wraps that wrapper and the hold still
+// sees every table. Reasoning and the wrong shapes it avoids:
+// ./nip46-resubscribe.ts, pinned by `check:relaysocket`.
+installNip46Resubscribe(BunkerSigner, normalizeURL);
 
 // A NIP-46 `auth_url` is the raw `error` string of a kind:24133 reply, so the
 // REMOTE SIGNER chooses it — and the sign-in modal renders it as the "Approve
