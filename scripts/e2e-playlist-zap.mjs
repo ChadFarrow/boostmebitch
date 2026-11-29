@@ -245,8 +245,13 @@ const open = async (pl) => {
 // "No tile" is only a claim once the read has had its time.
 // The pending tile goes too: a place held for a zap that cannot happen is a lie.
 const noTileAfterRead = async () => { await wait(6000); return js(`!${TILE} && !${PENDING}`); };
-// Where SHARE sits, to prove the row did not reflow when ZAP arrived.
-const shareRect = () => js(`(() => { const b = [...document.querySelectorAll('main .tile')].find((x) => /SHARE/.test(x.textContent)); if (!b) return null; const r = b.getBoundingClientRect(); return [Math.round(r.left), Math.round(r.top), Math.round(r.width)]; })()`);
+// Where SHARE sits IN THE DOCUMENT, to prove the row did not reflow when ZAP arrived.
+// Document coordinates, never the viewport's: below 1024 px the episode list
+// scrolls itself into view with a SMOOTH scroll when a show opens
+// (components/lists/episode-list.tsx), so on a slow first load SHARE could paint
+// mid-scroll and a viewport reading moved with the scroll (5 px and 40 px up,
+// once each in about ten runs) while the row itself never moved.
+const shareRect = () => js(`(() => { const b = [...document.querySelectorAll('main .tile')].find((x) => /SHARE/.test(x.textContent)); if (!b) return null; const r = b.getBoundingClientRect(); return [Math.round(r.left + window.scrollX), Math.round(r.top + window.scrollY), Math.round(r.width)]; })()`);
 const clickTile = () => js(`(() => { const b = ${TILE}; if (b) b.click(); return !!b; })()`);
 const setValue = (sel, v) => js(`(() => { const el = ${sel};
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, ${JSON.stringify(v)});
