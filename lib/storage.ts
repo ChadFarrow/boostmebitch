@@ -115,7 +115,7 @@ const KEYS = {
   profilePrefix: 'bmb:profile4',      // kind:0 metadata, keyed by pubkey (hex). Bumped on each PROFILE_RELAYS expansion — and here, to flush negative-cache entries poisoned by a relay-stall bug — so stale misses don't pin missing profiles for the miss TTL.
   mutedPrefix: 'bmb:muted',           // NIP-51 kind:10000 mute list cache, keyed by npub or 'guest'
   bunker: 'bmb:bunker',               // NIP-46 bunker session: { uri, clientSk } — single value (one bunker connection at a time)
-  ncPending: 'bmb:nc_pending',        // the nostrconnect:// pairing we are WAITING on: { uri, clientSk, ts }. Survives a navigation away, so an app-switch that reloads the tab can resume instead of orphaning the pairing. Ephemeral by TTL; no user key, same class of secret as bmb:bunker's clientSk.
+  ncPending: 'bmb:nc_pending',        // the nostrconnect:// pairing we are WAITING on: { uri, clientSk, ts, parked? }. Survives a navigation away, so an app-switch that reloads the tab can resume instead of orphaning the pairing. Ephemeral by TTL; no user key, same class of secret as bmb:bunker's clientSk.
   railPref: 'bmb:rail_pref',          // user's preferred boost rail; absent = follow pickRail() priority. 'nwc' | 'spark' | 'webln'.
   walletBalancePrefix: 'bmb:wallet_balance', // last-known balance + rail per npub, used to paint the header chip instantly while the SDK / NWC client reconnects on page load
   nwcBackupPrefix: 'bmb:nwc_backup',  // per-npub `<eventId>@<created_at>` (or legacy '1') when the user opted in to backing up their NWC connection string to Nostr (kind:30078, boostmebitch:wallet:nwc)
@@ -832,11 +832,15 @@ export const storage = {
    *
    * `clientSk` is the ephemeral CLIENT identity for one NIP-46 transport, never
    * the user's key — the same value `bmb:bunker` already persists, and for the
-   * same reason. It is cleared on a successful connect and by
-   * `clearPendingBunkerAttempts`, and ignored once older than its TTL.
+   * same reason. It is cleared on a successful sign-in of any kind and on
+   * sign-out, PARKED (kept, flagged) when the sheet closes — see
+   * `clearPendingBunkerAttempts` — and ignored once older than its TTL.
    */
   ncPending: {
-    get: (): { uri: string; clientSk: string; ts: number } | null => {
+    // `parked`: the user CLOSED the sign-in sheet on this pairing. The key is
+    // kept for the next try (the signer may already hold a row for it), but a
+    // parked pairing is not one to land the sheet on — `hasPendingNostrConnect`.
+    get: (): { uri: string; clientSk: string; ts: number; parked?: true } | null => {
       const raw = safeGet(KEYS.ncPending);
       if (!raw) return null;
       try {
@@ -845,12 +849,15 @@ export const storage = {
         if (typeof parsed.uri !== 'string' || typeof parsed.clientSk !== 'string') return null;
         if (typeof parsed.ts !== 'number' || !Number.isFinite(parsed.ts)) return null;
         if (!parsed.uri.startsWith('nostrconnect://')) return null;
-        return { uri: parsed.uri, clientSk: parsed.clientSk, ts: parsed.ts };
+        const v: { uri: string; clientSk: string; ts: number; parked?: true } =
+          { uri: parsed.uri, clientSk: parsed.clientSk, ts: parsed.ts };
+        if (parsed.parked === true) v.parked = true;
+        return v;
       } catch {
         return null;
       }
     },
-    set: (v: { uri: string; clientSk: string; ts: number }) =>
+    set: (v: { uri: string; clientSk: string; ts: number; parked?: true }) =>
       safeSet(KEYS.ncPending, JSON.stringify(v)),
     clear: () => safeRemove(KEYS.ncPending),
   },

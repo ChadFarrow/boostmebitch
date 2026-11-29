@@ -29,6 +29,7 @@ import {
   clearBunkerStale,
   subscribeBunkerHealth,
   connectBunkerFromUri,
+  discardPendingNostrConnect,
   isRemoteSignerError,
   markBunkerStale,
   pingBunkerAdapter,
@@ -85,6 +86,7 @@ export async function loginWithExtension(): Promise<NostrIdentity> {
     );
   }
   const pubkey = await ext.getPublicKey();
+  discardPendingNostrConnect();
   return { pubkey, npub: nip19.npubEncode(pubkey) };
 }
 
@@ -101,6 +103,7 @@ export async function loginWithAmber(): Promise<NostrIdentity> {
   const signer = activateAmberSigner();
   try {
     const pubkey = await signer.getPublicKey();
+    discardPendingNostrConnect();
     return { pubkey, npub: nip19.npubEncode(pubkey) };
   } catch (e) {
     // Roll back the polyfill if Amber rejected/timed out — otherwise we'd
@@ -174,6 +177,9 @@ function finalizeBunkerLogin(adapter: BunkerAdapter): NostrIdentity {
   const persistUri = bunkerUriForRestore(adapter);
   storage.bunker.set({ uri: persistUri, clientSk: adapter.clientSkHex });
   activateBunkerSigner(adapter);
+  // A paste sign-in leaves a parked nostrconnect pairing behind; the
+  // nostrconnect path has already cleared its own (`startNostrConnect`).
+  discardPendingNostrConnect();
   return {
     pubkey: adapter.pubkey,
     npub: nip19.npubEncode(adapter.pubkey),
@@ -725,7 +731,10 @@ export async function checkSignerLink(): Promise<SignerCheck> {
  * lets the round trip finish on its own — see its header.
  */
 export function clearBunkerSigner({ revoke = false }: { revoke?: boolean } = {}) {
-  if (revoke) revokeBunkerSession();
+  // `revoke` is the explicit sign-out and nothing else, so only it discards a
+  // parked pairing. The abandon path must not: it runs on a page load that may
+  // be the very reload a nostrconnect pairing has to survive.
+  if (revoke) { revokeBunkerSession(); discardPendingNostrConnect(); }
   else deactivateBunkerSigner();
   storage.bunker.clear();
   // THE HEALTH FLAG GOES WITH THE SESSION IT DESCRIBES. It is module state, and
@@ -751,6 +760,7 @@ export async function loginWithLocalKey(skHex: string): Promise<NostrIdentity> {
   try {
     await putKey(skHex);
     const pubkey = await signer.getPublicKey();
+    discardPendingNostrConnect();
     return { pubkey, npub: nip19.npubEncode(pubkey) };
   } catch (e) {
     // Roll the polyfill back rather than leaving window.nostr pointing at a

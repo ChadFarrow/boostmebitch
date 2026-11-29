@@ -594,13 +594,31 @@ if (SLOW) {
     const bad = imposter();
     await bad.opened;
     clave.setMode('deaf');
+    const t0 = Date.now();
     const v = await restoreVerdict(130_000);
-    clave.setMode('answer');
-    bad.close();
     console.log(`  · after ${v.secs} s: ${v.banner.slice(0, 240) || '(no dot)'}`);
     console.log(`  · notices on the way: ${JSON.stringify(v.seen)}`);
     t.ok('it does not call a "not yet" a refusal, nor say pair again',
       !/refused|pair it again/i.test(v.banner), v.banner.slice(0, 200));
+    // An `unreachable` keeps the revive going, which a refusal stopped. Watch
+    // what that costs for three more minutes: how often it asks, and whether
+    // each round brings the approval text back.
+    const t1 = Date.now();
+    const menus = new Set();
+    let refusedLater = false;
+    while (Date.now() - t1 < 180_000) {
+      await h1.openAccountMenu();
+      const m = ((await h1.menuText()) ?? '').replace(/\s+/g, ' ').trim();
+      if (/refused|pair it again/i.test(m)) refusedLater = true;
+      const line = (m.match(/Waiting for you to approve[^.]*|Signer disconnected[^.]*|No answer[^.]*|Reconnecting[^.]*|Checking the link[^.]*/i) ?? ['(none)'])[0].slice(0, 80);
+      menus.add(line);
+      await wait(5_000);
+    }
+    const asked = clave.methodsSince(t0);
+    console.log(`  · 3 min after the verdict: Clave was asked ${asked.length}× (${asked.filter((x) => x === 'connect').length} connect); menu lines: ${JSON.stringify([...menus])}`);
+    t.equal('...nor later, while the revive keeps asking', refusedLater, false);
+    clave.setMode('answer');
+    bad.close();
   }
   await h1.load('/listen');
   await p1.until('!!window.nostr', 30000);

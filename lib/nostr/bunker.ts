@@ -1384,18 +1384,46 @@ export async function connectBunkerFromUri(
   };
 }
 
-/** Drop any in-flight clientSk memos (paste flow + nostrconnect generate
- *  flow). Called when the user closes the OtherSignIn disclosure so a
- *  stale client identity doesn't outlive the session. */
+/** Drop the in-flight attempts (paste flow + nostrconnect generate flow) when
+ *  the sign-in sheet closes — and PARK the nostrconnect pairing rather than
+ *  forget it.
+ *
+ *  WHY PARK. Clave saves its connection row BEFORE it sends the ack
+ *  (`runSingleConnect`), and stops re-sending the ack after ~15 s. So a user
+ *  who approved, came back to a page that never heard the ack, and closed the
+ *  sheet already has a row in Clave for this client key. Forgetting the key
+ *  made the next try mint a new one, and Clave listed a second connection for
+ *  one device (reproduced in `e2e:claveentries` 7). Kept, the next open offers
+ *  the SAME key: Clave updates its row instead of adding one, and an ack that
+ *  relay.powr.build still holds signs the user in with no second approval (7b).
+ *
+ *  Parked, not live: `hasPendingNostrConnect` ignores it, so a deliberate close
+ *  does not land the next desktop sheet on the QR screen. It keeps the 10-minute
+ *  TTL it was made with, and any sign-in or sign-out discards it
+ *  (`discardPendingNostrConnect`). The in-memory state still goes: the listener
+ *  is the modal's to abandon, and the paste flow's memos are per attempt. */
 export function clearPendingBunkerAttempts(): void {
   pendingClientSks.clear();
   nostrconnectMemo = null;
-  storage.ncPending.clear();
+  const saved = storage.ncPending.get();
+  if (saved && Date.now() - saved.ts < NC_PENDING_TTL_MS) {
+    storage.ncPending.set({ uri: saved.uri, clientSk: saved.clientSk, ts: saved.ts, parked: true });
+  } else {
+    storage.ncPending.clear();
+  }
   // Nothing shadows that memo any more. There used to be a Clave handoff record
   // beside it — which URI had already been handed to the app — because the
   // header row launched Clave itself and the modal had to know not to launch it
   // again. Reaching Clave is now an `<a href>` the user taps, so there is no
   // second launcher and nothing to keep in step.
+}
+
+/** Forget the nostrconnect pairing entirely, parked or not. Called when a
+ *  sign-in of any kind succeeds and on sign-out: the pairing was for a sign-in
+ *  that is now done, or a session the user has ended. */
+export function discardPendingNostrConnect(): void {
+  nostrconnectMemo = null;
+  storage.ncPending.clear();
 }
 
 /**
@@ -1490,7 +1518,9 @@ export function nostrConnectUri(): string {
 export function hasPendingNostrConnect(): boolean {
   if (nostrconnectMemo) return true;
   const saved = storage.ncPending.get();
-  return !!saved && Date.now() - saved.ts < NC_PENDING_TTL_MS;
+  // A PARKED pairing is one the user closed the sheet on: kept for reuse, never
+  // a reason to open the sheet on its QR screen.
+  return !!saved && !saved.parked && Date.now() - saved.ts < NC_PENDING_TTL_MS;
 }
 
 // How long a pairing stays resumable across a page load. Deliberately longer
@@ -1519,6 +1549,8 @@ function ensureNostrConnectMemo(): { uri: string; clientSk: Uint8Array; secret: 
         secret: '',
       };
       nostrconnectMemo = restored;
+      // In use again, so no longer parked: a reload from here resumes it.
+      if (saved.parked) storage.ncPending.set({ uri: saved.uri, clientSk: saved.clientSk, ts: saved.ts });
       return restored;
     } catch {
       storage.ncPending.clear();
