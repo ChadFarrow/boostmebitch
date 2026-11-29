@@ -187,6 +187,65 @@ section('The naive text-only matcher is replayed over EVERY vector');
 }
 
 // ---------------------------------------------------------------------------
+section('Every surface that shows a signer failure reads it through getErrorMessage');
+// ---------------------------------------------------------------------------
+//
+// `getErrorMessage` (lib/util.ts) is where a signer failure's text is made fit
+// for a screen: it turns the bunker's `Bunker <label> timed out after <n>ms`
+// and nostr-tools' closed-signer sentence into plain words. A surface that
+// renders `e.message` itself shows the raw library sentence again, with no
+// error anywhere — the favorites privacy dialog, the NWC backup errors and the
+// favorites clean-up line did, after #731 had fixed the rest (2026-11-29).
+// These files each catch a failure of a signer call (a publish, a backup's
+// encrypt or decrypt) and put its text on screen. A console line is exempt:
+// the raw sentence is the useful one there.
+{
+  const SURFACES = [
+    'components/favorites-privacy.tsx',
+    'components/nwc-wallet.tsx',
+    'lib/nostr/favorites-hydrator.ts',
+    'components/favorites-page.tsx',
+    'components/nostr-auth/sign-in-modal.tsx',
+    'components/nostr-auth/account-menu.tsx',
+    'components/boost-modal/index.tsx',
+    'components/boost-all-modal.tsx',
+    'components/profile-editor.tsx',
+    'components/nostr-note-card.tsx',
+    'components/live-chat.tsx',
+    'components/episode-social-thread.tsx',
+    'components/episode-nostr-feed.tsx',
+  ];
+  const RAW = [
+    /\(\s*\w+\s+as\s+Error\s*\)\s*\?\.\s*message/,
+    /\b(\w+)\s+instanceof\s+Error\s*\?\s*\1\.message\b/,
+  ];
+  const rawLines = (text) => text.split('\n')
+    .map((line, i) => ({ n: i + 1, line }))
+    .filter(({ line }) => !/console\.(warn|error|log|info)/.test(line) && RAW.some((re) => re.test(line)));
+  for (const file of SURFACES) {
+    const found = rawLines(readFileSync(new URL(`../${file}`, import.meta.url), 'utf8'));
+    for (const { n, line } of found) console.error(`          ${file}:${n}  ${line.trim()}`);
+    check(`${file}: no error text rendered without getErrorMessage`, found.length, 0);
+  }
+  // The scan bites: the lines it was written against (main before this
+  // section) are caught, and the shapes that must stay legal are not.
+  const OLD = [
+    "      setError((e as Error)?.message ?? 'Something went wrong.');",
+    "      setErr(`Backup failed: ${e instanceof Error ? e.message : 'unknown error'}`);",
+    "        const msg = e instanceof Error ? e.message : String(e);",
+    "        return `nothing removed — ${(e as Error)?.message ?? e}`;",
+  ];
+  for (const line of OLD) check(`caught: ${line.trim()}`, rawLines(line).length, 1);
+  const LEGAL = [
+    "      setErr(`Backup failed: ${getErrorMessage(e, 'unknown error')}`);",
+    "      console.warn('[favorites] publish failed:', (e as Error)?.message ?? e);",
+    "  return e instanceof Error && /invalid plaintext size/i.test(e.message);",
+    "      setRefusal(r.kind === 'refused' ? r.message : null);",
+  ];
+  for (const line of LEGAL) check(`legal: ${line.trim()}`, rawLines(line).length, 0);
+}
+
+// ---------------------------------------------------------------------------
 section('How big a NIP-46 request may be, and what it costs to measure it wrong');
 // ---------------------------------------------------------------------------
 //

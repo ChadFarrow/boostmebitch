@@ -26,6 +26,10 @@
 //   2. Pressing Switch again once the relay accepts moves the entries and closes.
 //   2b. The reverse, on a list that now STATES its mode: a refused switch to
 //      Public keeps the private list and the Private setting.
+//   2c. A signer that THROWS the bunker's timeout sentence: the dialog shows it
+//      in plain words ("your signer did not answer in time", getErrorMessage in
+//      lib/util.ts), never `Bunker sign_event kind:10333 timed out after 30000ms`.
+//      Needs #731 (on ui-batch until the batch merges).
 //   3. The first-favorite prompt (mode never chosen) holds its error too: it no
 //      longer closes itself over a refusal, and the answer is kept.
 // Against main, 1 and 3 fail: the dialog closes (measured, see the PR).
@@ -55,6 +59,8 @@ const ALBUM = 'fce40d63-ef30-5c85-af07-d99b3c759807';
 const OTHER_ALBUM = '93007b6c-2093-5ddb-9b5f-7226c93d67e0';
 
 let refusing = false;
+// 2c: the text the signer throws instead of signing, or null to sign.
+let signThrows = null;
 const published = [];
 const relay = createRelay({
   port: 0,
@@ -94,7 +100,10 @@ page.on(async (m) => {
   let out, err = null;
   try {
     if (fn === 'getPublicKey') out = pk;
-    else if (fn === 'signEvent') out = finalizeEvent(args[0], sk);
+    else if (fn === 'signEvent') {
+      if (signThrows) throw new Error(signThrows);
+      out = finalizeEvent(args[0], sk);
+    }
     else if (fn === 'nip44.encrypt') out = nip44.v2.encrypt(args[1], convo);
     else if (fn === 'nip44.decrypt') out = nip44.v2.decrypt(args[1], convo);
     else if (fn === 'nip04.encrypt') out = await nip04.encrypt(sk, args[0], args[1]);
@@ -216,6 +225,25 @@ t.equal('the relay still holds the private list', latest()?.id, moved?.id);
 t.equal('the setting is still Private', await storedMode(), 'private');
 t.ok('Cancel closes it', await pressInDialog('Cancel') && await until(`!${DIALOG}`, 5000));
 refusing = false;
+
+// ---------------------------------------------------------------------------
+console.log('\n--- 2c. a signer that throws the bunker timeout: plain words, not the library sentence ---');
+signThrows = 'Bunker sign_event kind:10333 timed out after 30000ms';
+const beforeThrow = latest();
+await js(`(() => { const t = document.querySelector('button[aria-haspopup="menu"][aria-label^="Favorites are"]'); if (t) t.click(); return 1; })()`);
+await until(`!![...document.querySelectorAll('[role="menuitemradio"]')].find((x) => x.textContent.trim() === 'Public')`, 5000);
+await js(`(() => { const b = [...document.querySelectorAll('[role="menuitemradio"]')].find((x) => x.textContent.trim() === 'Public'); if (b && !b.disabled) b.click(); return 1; })()`);
+await until(`!!${DIALOG}`, 5000);
+t.ok('Switch is pressed', await pressAndSettle('Switch'));
+const thrown = await dialogState();
+t.ok('the dialog is still open', thrown !== null);
+t.ok('...saying the signer did not answer, in plain words', /your signer did not answer in time/.test(thrown?.alert ?? ''), thrown?.alert);
+t.ok('...never the library sentence', !/timed out after|\d+ms\b|Bunker /.test(thrown?.alert ?? ''), thrown?.alert);
+t.equal('the relay still holds the private list', latest()?.id, beforeThrow?.id);
+t.equal('the setting is still Private', await storedMode(), 'private');
+if (MOBILE) t.equal('no sideways overflow with the error up', await overflow(), 0);
+t.ok('Cancel closes it', await pressInDialog('Cancel') && await until(`!${DIALOG}`, 5000));
+signThrows = null;
 
 // ---------------------------------------------------------------------------
 console.log('\n--- 3. the first-favorite prompt holds its error too ---');

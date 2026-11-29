@@ -426,7 +426,7 @@ export function FavoritesPrivacyModal({
       }
       onClose();
     } catch (e) {
-      setError((e as Error)?.message ?? 'Something went wrong.');
+      setError(getErrorMessage(e, 'Something went wrong.'));
     } finally {
       setBusy(false);
     }

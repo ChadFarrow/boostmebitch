@@ -69,7 +69,7 @@ import {
   recordFavoritesBaseline,
   listDecryptOnLoadOk,
 } from './favorites-sync';
-import { mapLimit } from '@/lib/util';
+import { getErrorMessage, mapLimit } from '@/lib/util';
 import { closedService, itemOnClosedHost, mergeResolvedRow } from '@/lib/moved-feeds';
 import { resolvePublishRelays } from './relays';
 import type { DecryptPurpose } from './signer';
@@ -902,7 +902,7 @@ function installCleanupHook(identity: NostrIdentity, malformed: string[]) {
         // Reporting "removed N" for an event no relay took would be a lie the
         // user acts on — they'd stop running it. The baseline below stays
         // unwritten either way, so a retry is still a real retry.
-        return `nothing removed — ${(e as Error)?.message ?? e}`;
+        return `nothing removed — ${getErrorMessage(e, String(e))}`;
       }
       // **Rewrite the ACTIVE half only, and keep the other one's claims.**
       // `baselineForHalves(local, EMPTY_LOCAL)` writes `privateFeeds: []` /
