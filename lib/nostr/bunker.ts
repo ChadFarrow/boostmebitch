@@ -53,6 +53,40 @@ import {
 } from './nip46-errors';
 import { installNip46Resubscribe } from './nip46-resubscribe';
 import { httpUrl } from '../util';
+import { logPlayback } from '../playback-log';
+import {
+  heldReplyNeedsLine,
+  signerLineFits,
+  signerNotYetLine,
+  signerReplyLine,
+  signerTimeoutLine,
+  type SignerLogLine,
+} from './signer-log';
+
+/**
+ * Write one signer line into the bug report's log (`lib/playback-log.ts`, the
+ * same ring as the `pay.*` lines). Only a line from a `./signer-log.ts` builder
+ * reaches it: every value there is a closed word or a bounded integer, never a
+ * label, a relay, a key, a request's content or the signer's own text. A line
+ * equal to the previous signer line is not written again, and `signerLineFits`
+ * bounds the rest, so a flapping link cannot push the playback lines out of
+ * the 150-line ring.
+ */
+let lastSignerLine = '';
+const signerLineTimes: number[] = [];
+let heldRepliesThisPage = 0;
+export function logSigner(line: SignerLogLine): void {
+  if (line.code === 'signer.reply_held') {
+    const first = heldRepliesThisPage === 0;
+    heldRepliesThisPage += 1;
+    if (!heldReplyNeedsLine(Number(line.fields.held), first)) return;
+  }
+  const key = `${line.code} ${JSON.stringify(line.fields)}`;
+  if (key === lastSignerLine) return;
+  if (!signerLineFits(signerLineTimes, Date.now())) return;
+  lastSignerLine = key;
+  try { logPlayback(line.code, line.fields); } catch { /* a log line never breaks signing */ }
+}
 
 // A RESULT BEATS AN ERROR ON THE SAME REQUEST ID, patched onto the pinned
 // nostr-tools 2.19.4 — the reasoning lives beside `holdErrorsForResult` in
@@ -84,7 +118,13 @@ function installNip46ResultBeatsError(): void {
   };
   const original = proto.setupSubscription;
   proto.setupSubscription = function setupSubscription(this: ListenerHost, params: unknown) {
-    if (!isHeldListenerTable(this.listeners)) this.listeners = holdErrorsForResult(this.listeners);
+    if (!isHeldListenerTable(this.listeners)) {
+      // The hook writes `signer.reply_held` / `signer.reply_late` (after=grace):
+      // the field number the 5 s window has never had (./signer-log.ts).
+      this.listeners = holdErrorsForResult(this.listeners, undefined, undefined, {
+        onReply: (r) => logSigner(signerReplyLine({ late: r.late, after: 'grace', sinceRequestMs: r.sinceRequestMs, sinceErrorMs: r.sinceErrorMs })),
+      });
+    }
     return original.call(this, params);
   };
 }
@@ -830,7 +870,20 @@ async function runBunkerCall<T>(
   // ISSUED ONCE, outside the loop. Awaiting a settled promise again is free and
   // cannot re-send; calling `issue()` again would be the second approval.
   const inFlight = issue();
+  const issuedAt = Date.now();
   const stop = deadline ?? Date.now() + BUNKER_CALL_TIMEOUT_MS;
+  // A session call that gives up on silence writes `signer.timeout`, and a
+  // result that still comes afterwards writes `signer.reply_late after=timeout`
+  // with the signer's real reply time. Session calls only (`probe`): a restore's
+  // own failure is its `signer.connect` line, and its pool is closed with it.
+  const gaveUp = (ping: 'pong' | 'dead') => {
+    if (!probe) return;
+    logSigner(signerTimeoutLine(label, ping));
+    inFlight.then(
+      () => logSigner(signerReplyLine({ late: true, after: 'timeout', sinceRequestMs: Date.now() - issuedAt, label })),
+      () => {},
+    );
+  };
   for (;;) {
     // Never longer than the old bound in one go, so a genuinely dead link is
     // still noticed on the same schedule it always was.
@@ -888,6 +941,7 @@ async function runBunkerCall<T>(
         // like. No reason passed — there is nothing to quote, and passing none
         // is what drops a refusal an earlier failure had recorded.
         markBunkerStale();
+        gaveUp('dead');
         throw e;
       }
       if (Date.now() >= stop) {
@@ -895,6 +949,7 @@ async function runBunkerCall<T>(
         // caller must hear so; the transport is demonstrably fine, so the
         // reconnect banner stays down.
         if (bunkerStale) clearBunkerStale();
+        gaveUp('pong');
         throw e;
       }
       // Alive, in budget, no answer yet: the signer is holding this request for
@@ -1041,7 +1096,13 @@ async function withApprovalWait<T>(
         const gap = approvalGapFor(attempt);
         // No room for another attempt inside the budget — give the caller the
         // signer's own last answer rather than a message we made up.
-        if (Date.now() - started + gap > BUNKER_APPROVAL_BUDGET_MS) throw e;
+        if (Date.now() - started + gap > BUNKER_APPROVAL_BUDGET_MS) {
+          logSigner(signerNotYetLine(label, attempt, true));
+          throw e;
+        }
+        // The first "not yet" of this wait only; the re-issues between are the
+        // same fact, and the end of the wait is the line above.
+        if (attempt === 1) logSigner(signerNotYetLine(label, attempt, false));
         activeApprovalWaits.add(token);
         setApprovalStage({ waiting: true, label, attempt });
         await waitBeforeReissue(gap, generation);

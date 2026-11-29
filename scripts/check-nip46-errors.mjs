@@ -58,6 +58,27 @@ import {
   SIGNER_LINK_CLOSED_TEXT,
   SIGNER_NO_ANSWER_TEXT,
 } from '../lib/util.ts';
+import { formatPlaybackLogLine, isPlaybackLogLine } from '../lib/playback-log-line.ts';
+import {
+  SIGNER_AFTER_WORDS,
+  SIGNER_LOG_CODES,
+  SIGNER_LOG_MAX_MS,
+  SIGNER_METHOD_WORDS,
+  SIGNER_PING_WORDS,
+  SIGNER_RESULT_WORDS,
+  SIGNER_VIA_WORDS,
+  SIGNER_HELD_NOTE_MS,
+  SIGNER_LOG_BURST,
+  SIGNER_LOG_WINDOW_MS,
+  heldReplyNeedsLine,
+  signerLineFits,
+  signerMethodWord,
+  signerNotYetLine,
+  signerReplyLine,
+  signerRestoreLine,
+  signerTimeoutLine,
+} from '../lib/nostr/signer-log.ts';
+import { NIP46_LATE_WATCH_MS } from '../lib/nostr/nip46-errors.ts';
 
 let failures = 0;
 
@@ -720,6 +741,257 @@ section('The pairing URI still ASKS for permissions');
     check(`NOSTRCONNECT_PERMS asks for ${m}`,
       new RegExp(`NOSTRCONNECT_PERMS[\\s\\S]*?'${m}'[\\s\\S]*?\\];`).test(src), true);
   }
+}
+
+// ---------------------------------------------------------------------------
+section('Signer lines in the bug report: closed words only, never what the line format lets through');
+// ---------------------------------------------------------------------------
+//
+// THE LOG IS FILED INTO A PUBLIC ISSUE. `isPlaybackLogLine` is a CHARACTER
+// allowlist, and `formatPlaybackLogLine` FORCES a value into it — so a builder
+// that passed a call label, a relay URL, an npub or the signer's own refusal
+// would still produce a line that passes it (`wss___relay.powr.build`). The
+// test here is therefore SET MEMBERSHIP, per code and per field, over hostile
+// input in every slot a caller fills — and the naive builder (raw text in) is
+// replayed to prove the test can fail.
+{
+  const AT = new Date('2026-11-29T12:00:00.000Z');
+  const int = 'int';
+  const SCHEMA = {
+    'signer.connect': { via: SIGNER_VIA_WORDS, res: SIGNER_RESULT_WORDS, ms: int },
+    'signer.reconnect': { via: SIGNER_VIA_WORDS, res: SIGNER_RESULT_WORDS, ms: int },
+    'signer.timeout': { m: SIGNER_METHOD_WORDS, ping: SIGNER_PING_WORDS },
+    'signer.notyet': { m: SIGNER_METHOD_WORDS, n: int, res: ['wait', 'end'] },
+    'signer.reply_held': { ms: int, held: int },
+    'signer.reply_late': { after: SIGNER_AFTER_WORDS, ms: int, m: SIGNER_METHOD_WORDS },
+  };
+  // '' when every field of the line is a closed word or a bounded integer.
+  function closedProblem(line) {
+    const schema = SCHEMA[line.code];
+    if (!schema) return `unknown code ${line.code}`;
+    for (const [k, v] of Object.entries(line.fields)) {
+      const allowed = schema[k];
+      if (!allowed) return `unknown field ${k}`;
+      if (allowed === int) {
+        if (!Number.isInteger(v) || v < 0 || v > SIGNER_LOG_MAX_MS) return `${k}=${v} is not a bounded integer`;
+      } else if (!allowed.includes(v)) return `${k}=${JSON.stringify(v).slice(0, 40)} is not a closed word`;
+    }
+    return '';
+  }
+  const fmt = (line) => formatPlaybackLogLine(AT, line.code, line.fields);
+
+  // Each code formats at all: the line format admits no `-` in a code, and a
+  // code that does not fit is DROPPED with no error. `signer.reply-late` would be.
+  for (const code of SIGNER_LOG_CODES) {
+    check(`${code} is a code the line format keeps`, fmt({ code, fields: {} }) !== null, true);
+  }
+  check('...and a hyphen in a code would have been dropped silently', formatPlaybackLogLine(AT, 'signer.reply-late', {}), null);
+
+  // THE SHAPES, exactly, so a field rename is a visible change here.
+  const shapes = [
+    [signerRestoreLine({ rebuilt: false, via: 'app', kind: 'ok', ms: 812.4 }), '12:00:00.000 signer.connect via=app res=ok ms=812'],
+    [signerRestoreLine({ rebuilt: true, via: 'wake', kind: 'unreachable', ms: 90_012 }), '12:00:00.000 signer.reconnect via=wake res=unreach ms=90012'],
+    [signerRestoreLine({ rebuilt: true, via: 'check', kind: 'refused', ms: 300 }), '12:00:00.000 signer.reconnect via=check res=refused ms=300'],
+    [signerRestoreLine({ rebuilt: false, via: 'ladder', kind: 'no-session', ms: 5 }), '12:00:00.000 signer.connect via=ladder res=nosess ms=5'],
+    [signerTimeoutLine('sign_event kind:1', 'dead'), '12:00:00.000 signer.timeout m=sign_event ping=dead'],
+    [signerTimeoutLine('nip44_decrypt', 'pong'), '12:00:00.000 signer.timeout m=nip44_decrypt ping=pong'],
+    [signerNotYetLine('get_public_key', 1, false), '12:00:00.000 signer.notyet m=get_public_key n=1 res=wait'],
+    [signerNotYetLine('sign_event kind:9734', 7, true), '12:00:00.000 signer.notyet m=sign_event n=7 res=end'],
+    [signerReplyLine({ late: false, sinceRequestMs: 1180, sinceErrorMs: 1003 }), '12:00:00.000 signer.reply_held ms=1180 held=1003'],
+    [signerReplyLine({ late: true, after: 'grace', sinceRequestMs: 6420, sinceErrorMs: 6200 }), '12:00:00.000 signer.reply_late after=grace ms=6420'],
+    [signerReplyLine({ late: true, after: 'timeout', sinceRequestMs: 41_000, label: 'sign_event kind:1' }), '12:00:00.000 signer.reply_late after=timeout ms=41000 m=sign_event'],
+  ];
+  for (const [line, want] of shapes) {
+    check(`shape: ${want.slice(13)}`, fmt(line), want);
+    check(`...passes isPlaybackLogLine and every field is closed`, isPlaybackLogLine(want) && closedProblem(line) === '', true);
+  }
+
+  // HOSTILE INPUT in every caller-filled slot: what a label, a kind, a via or a
+  // result could carry if a caller passed the wrong thing.
+  const HOSTILE = [
+    `bunker://${'a'.repeat(64)}?relay=wss://relay.powr.build&secret=s3cr3t`,
+    `nostrconnect://${'b'.repeat(64)}?relay=wss%3A%2F%2Foffchain.pub&secret=x`,
+    `npub1${'q'.repeat(58)}`,
+    'wss://relay.powr.build',
+    'f'.repeat(64),
+    'Pairing limit reached. Unpair a client in Clave first.',
+    'no permission',
+    'sign_event {"kind":1,"content":"hello world"}',
+    'sign_event\tbunker://x',
+    'sign_eventX',
+    'ping ',
+    '',
+    null, undefined, 42, NaN, -1, 1e12, { toString: () => 'npub1evil' }, ['sign_event'],
+  ];
+  const LEAKS = ['://', 'npub1', 'relay', 'powr', 'offchain', 'secret', 'aaaaaaaa', 'bbbbbbbb', 'ffffffff',
+    'Pairing', 'Unpair', 'permission', 'no_perm', 'hello', 'kind', 'evil', 'qqqqqqqq'];
+  const builders = (h) => [
+    signerRestoreLine({ rebuilt: h, via: h, kind: h, ms: h }),
+    signerTimeoutLine(h, h),
+    signerNotYetLine(h, h, h),
+    signerReplyLine({ late: h, after: h, sinceRequestMs: h, sinceErrorMs: h, label: h }),
+    signerReplyLine({ late: true, after: h, sinceRequestMs: h, label: h }),
+  ];
+  let hostileBad = 0;
+  let hostileLines = 0;
+  for (const h of HOSTILE) {
+    for (const line of builders(h)) {
+      hostileLines += 1;
+      const text = fmt(line) ?? '';
+      const problem = closedProblem(line) || (!isPlaybackLogLine(text) ? 'fails the line format' : '')
+        || (LEAKS.find((w) => text.includes(w)) ? `leaks "${LEAKS.find((w) => text.includes(w))}"` : '');
+      if (problem) { hostileBad += 1; console.error(`  FAIL  hostile ${JSON.stringify(String(h)).slice(0, 50)} → ${line.code}: ${problem}`); }
+    }
+  }
+  check(`${hostileLines} lines from hostile input: every field closed, nothing leaks`, hostileBad, 0);
+
+  // Ranges: an ms past an hour is cut, never written as the raw number.
+  check('ms is bounded at an hour', signerRestoreLine({ rebuilt: false, via: 'app', kind: 'ok', ms: 1e12 }).fields.ms, SIGNER_LOG_MAX_MS);
+  check('a negative or NaN ms is 0', [signerReplyLine({ late: false, sinceRequestMs: -5, sinceErrorMs: NaN }).fields.ms,
+    signerReplyLine({ late: false, sinceRequestMs: -5, sinceErrorMs: NaN }).fields.held].join(','), '0,0');
+  check('a label is read up to its first space only', signerMethodWord('sign_event kind:1 extra'), 'sign_event');
+  check('...and only an exact member counts', signerMethodWord('sign_events'), 'other');
+
+  // THE NAIVE BUILDER: raw text in. Its lines PASS the line format — which is
+  // exactly why the format is not the test — and fail set membership.
+  const naiveLines = HOSTILE.filter((h) => typeof h === 'string' && h).map((h) => ({ code: 'signer.timeout', fields: { m: h, ping: 'dead' } }));
+  check('the naive builder\'s lines still pass isPlaybackLogLine (the format forces them in)',
+    naiveLines.every((l) => isPlaybackLogLine(fmt(l) ?? '')), true);
+  check('...and EVERY one fails set membership',
+    naiveLines.every((l) => closedProblem(l) !== ''), true);
+}
+
+// ---------------------------------------------------------------------------
+section('Signer lines take a small share of the ring');
+// ---------------------------------------------------------------------------
+//
+// The 150-line ring is shared with playback. With Amber and Clave on one key
+// every request is a held reply, so an unbounded `reply_held` would push a
+// skipping track's lines out of the very report filed about it.
+{
+  check('the first held reply of a page gets a line, however short', heldReplyNeedsLine(300, true), true);
+  check('...a later short one does not', heldReplyNeedsLine(SIGNER_HELD_NOTE_MS - 1, false), false);
+  check('...a near miss always does', heldReplyNeedsLine(SIGNER_HELD_NOTE_MS, false), true);
+  check('...and a NaN hold is not a near miss', heldReplyNeedsLine(NaN, false), false);
+
+  const times = [];
+  let fit = 0;
+  for (let i = 0; i < SIGNER_LOG_BURST + 5; i++) if (signerLineFits(times, 1000 + i)) fit += 1;
+  check(`${SIGNER_LOG_BURST + 5} lines at once: ${SIGNER_LOG_BURST} are written`, fit, SIGNER_LOG_BURST);
+  check('...one more fits once the first leaves the window', signerLineFits(times, 1000 + SIGNER_LOG_WINDOW_MS), true);
+  check('...and only one', signerLineFits(times, 1000 + SIGNER_LOG_WINDOW_MS), false);
+  check('the window holds no more than the burst', times.length, SIGNER_LOG_BURST);
+  check('the bound is a share, not the ring: burst under a fifth of 150', SIGNER_LOG_BURST <= 30, true);
+}
+
+// ---------------------------------------------------------------------------
+section('The hold reports a result that met a held error — and when');
+// ---------------------------------------------------------------------------
+//
+// `HoldHooks.onReply` is how `signer.reply_held` and `signer.reply_late
+// after=grace` are measured. With no hook nothing changes (the vectors in the
+// section above run without one). With one, an entry whose error the window let
+// through stays for NIP46_LATE_WATCH_MS — and ONLY a late result or that timer
+// removes it, because the library deletes after EVERY dispatch.
+{
+  const GRACE = 5000;
+  const PK = 'e'.repeat(64);
+  function clock() {
+    let now = 0; let seq = 0; const pending = new Map();
+    return {
+      timers: {
+        set: (fn, ms) => { const h = ++seq; pending.set(h, { at: now + ms, fn }); return h; },
+        clear: (h) => { pending.delete(h); },
+      },
+      now: () => now,
+      tick(ms) {
+        const until = now + ms;
+        for (;;) {
+          let next = null;
+          for (const [h, t] of pending) if (t.at <= until && (!next || t.at < next[1].at)) next = [h, t];
+          if (!next) break;
+          pending.delete(next[0]); now = next[1].at; next[1].fn();
+        }
+        now = until;
+      },
+    };
+  }
+  // nostr-tools 2.19.4's dispatcher, verbatim in shape (see the section above).
+  function dispatch(listeners, id, answer) {
+    const handler = listeners[id];
+    if (handler) {
+      if (answer.error) handler.reject(answer.error);
+      else if (answer.result) handler.resolve(answer.result);
+      delete listeners[id];
+    }
+  }
+  // The request is stored at t=100, so "since the request" and "since t=0" differ.
+  function run(steps, { hook = true, throwInHook = false } = {}) {
+    const c = clock();
+    const raw = {};
+    const replies = [];
+    const hooks = hook ? {
+      now: c.now,
+      onReply: (r) => { replies.push(r); if (throwInHook) throw new Error('boom'); },
+    } : {};
+    const table = holdErrorsForResult(raw, GRACE, c.timers, hooks);
+    c.tick(100);
+    let outcome = 'pending';
+    table.r1 = {
+      resolve: () => { if (outcome === 'pending') outcome = `resolve@${c.now()}`; },
+      reject: (e) => { if (outcome === 'pending') outcome = `reject:${e}@${c.now()}`; },
+    };
+    const inTableAt = {};
+    for (const [kind, arg] of steps) {
+      if (kind === 'tick') c.tick(arg);
+      else if (kind === 'error') dispatch(table, 'r1', { result: '', error: arg });
+      else if (kind === 'result') dispatch(table, 'r1', { result: arg });
+      else if (kind === 'empty') dispatch(table, 'r1', { result: '' });
+      else if (kind === 'peek') inTableAt[arg] = 'r1' in raw;
+    }
+    c.tick(60_000);
+    return { outcome, replies: replies.map((r) => `${r.late ? 'late' : 'held'}:${r.sinceRequestMs}/${r.sinceErrorMs}`), inTableAt, left: 'r1' in raw };
+  }
+  const eq = (label, got, want) => check(label, JSON.stringify(got), JSON.stringify(want));
+
+  check('grace + watch stays inside the 60 s settle of the vectors', GRACE + NIP46_LATE_WATCH_MS < 60_000, true);
+
+  eq('Clave 1 s after Amber: the result wins, and the hook says how long it was held',
+    run([['tick', 200], ['error', 'no permission'], ['tick', 1000], ['result', PK]]),
+    { outcome: 'resolve@1300', replies: ['held:1200/1000'], inTableAt: {}, left: false });
+  eq('Clave 6.3 s after Amber: the error went through at the window, the late result is still SEEN',
+    run([['tick', 200], ['error', 'no permission'], ['tick', 6300], ['result', PK]]),
+    { outcome: 'reject:no permission@5300', replies: ['late:6500/6300'], inTableAt: {}, left: false });
+  eq('a second error after the window does NOT take the entry away before the result',
+    run([['tick', 200], ['error', 'no permission'], ['tick', 5500], ['error', 'no permission'], ['peek', 'afterSecondError'], ['tick', 1000], ['result', PK]]),
+    { outcome: 'reject:no permission@5300', replies: ['late:6700/6500'], inTableAt: { afterSecondError: true }, left: false });
+  eq('...nor an empty reply',
+    run([['tick', 200], ['error', 'no permission'], ['tick', 5500], ['empty'], ['tick', 1000], ['result', PK]]),
+    { outcome: 'reject:no permission@5300', replies: ['late:6700/6500'], inTableAt: {}, left: false });
+  eq('no result at all: nothing reported, and the entry leaves after the watch',
+    run([['tick', 200], ['error', 'no permission'], ['tick', 5000 + NIP46_LATE_WATCH_MS - 1], ['peek', 'justBefore'], ['tick', 2], ['peek', 'justAfter']]),
+    { outcome: 'reject:no permission@5300', replies: [], inTableAt: { justBefore: true, justAfter: false }, left: false });
+  eq('a result past the watch is not reported',
+    run([['tick', 200], ['error', 'no permission'], ['tick', 5000 + NIP46_LATE_WATCH_MS + 10], ['result', PK]]),
+    { outcome: 'reject:no permission@5300', replies: [], inTableAt: {}, left: false });
+  eq('a plain result with no error held writes nothing',
+    run([['tick', 900], ['result', PK]]),
+    { outcome: 'resolve@1000', replies: [], inTableAt: {}, left: false });
+  eq('a hook that throws never breaks the request',
+    run([['tick', 200], ['error', 'no permission'], ['tick', 1000], ['result', PK]], { throwInHook: true }),
+    { outcome: 'resolve@1300', replies: ['held:1200/1000'], inTableAt: {}, left: false });
+  eq('MUST STILL WORK — no hook: the entry leaves when the window lets the error through, as before',
+    run([['tick', 200], ['error', 'no permission'], ['tick', 5001], ['peek', 'afterGrace'], ['tick', 1300], ['result', PK]], { hook: false }),
+    { outcome: 'reject:no permission@5300', replies: [], inTableAt: { afterGrace: false }, left: false });
+}
+
+// ---------------------------------------------------------------------------
+section('signer-log.ts stays loadable under plain Node');
+// ---------------------------------------------------------------------------
+{
+  const problems = importFreeProblems('lib/nostr/signer-log.ts');
+  if (problems.length) { explainImportFree('lib/nostr/signer-log.ts', problems); failures += problems.length; }
+  else console.log('  ok    lib/nostr/signer-log.ts has no imports at all');
 }
 
 if (failures) {
