@@ -9,7 +9,7 @@ import type {
 } from '@/lib/types';
 import { BRAND } from '@/lib/brand';
 import { useApp } from '@/lib/store';
-import { requestFavoritesSync } from '@/lib/nostr';
+import { favoritesMode, requestFavoritesSync } from '@/lib/nostr';
 import { targetWord } from '@/lib/util';
 import { communityIdFromFeedUrl } from '@/lib/curated-playlists';
 import { setArtistFollow, useArtistFollows } from '@/lib/use-artist-follows';
@@ -224,7 +224,11 @@ function GuidFavHeart({ podcast, size, nameTarget }: { podcast: Podcast; size: S
   // `addFavorite` + `requestFavoritesSync` a press uses, then the device entry
   // goes. Signed in it waits for a SETTLED read of the list (`ok`, or `off`,
   // where the list stays on this device anyway): a cycle started on an
-  // unhydrated store is how a list gets damaged (docs/nostr.md). A BMB-hosted
+  // unhydrated store is how a list gets damaged (docs/nostr.md). And it waits
+  // for the account's favorites MODE: with none (an account with no list that
+  // never chose), `requestFavoritesSync` opens the "where do favorites go?"
+  // question, which a page load must not do. The reader's first press asks it,
+  // and the move runs on a later render. A BMB-hosted
   // playlist (negative id) never moves: its rows always carry the guid, so no
   // device entry is ever made for one.
   const moveKey = podcast.id > 0 ? deviceFeedKey(podcast.url) : null;
@@ -232,6 +236,7 @@ function GuidFavHeart({ podcast, size, nameTarget }: { podcast: Podcast; size: S
   useEffect(() => {
     if (!held || !moveKey) return;
     if (identity && favoritesSync !== 'ok' && favoritesSync !== 'off') return;
+    if (identity && !favoritesMode(identity.npub)) return;
     if (!useApp.getState().favorites[guid]) {
       addFavorite(favoriteFrom(podcast, guid, held.addedAt || Date.now()));
       requestFavoritesSync(identity);

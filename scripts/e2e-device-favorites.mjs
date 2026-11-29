@@ -23,6 +23,11 @@
 //      favorite instead of saving a second copy on the device.
 //   5. Signed in, against a local relay and a throwaway key: a device press
 //      publishes NO kind:10333; the move publishes one, naming the PI guid.
+//      On an account that already HAS a list (mode not seeded: the hydrator
+//      reads it from the wire), the move publishes the old entries plus the PI
+//      guid. On an account with no list and no mode, the move WAITS: no
+//      "where do favorites go?" question opens on a page load, and nothing is
+//      published.
 //   6. No horizontal overflow at 390 (CDP phone emulation) and 1280, and the
 //      device heart clears 24×24.
 //
@@ -154,7 +159,7 @@ const phone = () => send('Emulation.setDeviceMetricsOverride', { width: 390, hei
 const desktop = () => send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
 
 /** Clear storage, seed it, then open `path`. `who` is 'guest' or the npub. */
-async function open(path, seed = {}, signedIn = false) {
+async function open(path, seed = {}, signedIn = false, mode = 'public') {
   await send('Page.navigate', { url: `${APP}/privacy` });
   await until('document.readyState === "complete"');
   await js(`(() => { localStorage.clear();
@@ -162,7 +167,7 @@ async function open(path, seed = {}, signedIn = false) {
     ${signedIn ? `
     localStorage.setItem('bmb:npub', ${JSON.stringify(npub)});
     localStorage.setItem('bmb:signer', 'nip07');
-    localStorage.setItem('bmb:fav_privacy:' + ${JSON.stringify(npub)}, 'public');` : ''}
+    ${mode ? `localStorage.setItem('bmb:fav_privacy:' + ${JSON.stringify(npub)}, ${JSON.stringify(mode)});` : ''}` : ''}
     for (const [k, v] of Object.entries(${JSON.stringify(seed)})) localStorage.setItem(k, JSON.stringify(v));
     return 1; })()`);
   await send('Page.navigate', { url: `${APP}${path}` });
@@ -288,6 +293,40 @@ t.ok('it names the PI guid', named.includes(`podcast:guid:${PI_GUID}`), JSON.str
 t.equal('it names nothing else (the device-only playlist stays off the list)', named.length, 1);
 const left = (await stored(`bmb:devfavs:${npub}`)) ?? {};
 t.equal('the device keeps only the not-in-PI playlist', Object.keys(left), [urlKey(NOT_IN_PI)]);
+
+// An account that already has a list, mode NOT seeded: the hydrator reads the
+// mode from the wire, and the move keeps every entry.
+relay.events.clear();
+const OLD = ['d1d1d1d1-0000-4000-8000-000000000001', 'd1d1d1d1-0000-4000-8000-000000000002'];
+const seeded = finalizeEvent({
+  kind: 10333, created_at: Math.floor(Date.now() / 1000) - 3600, content: '',
+  tags: [['alt', 'PC 2.0 Favorites'], ['visibility', 'public'], ['medium', 'podcast'], ...OLD.map((g) => ['i', `podcast:guid:${g}`])],
+}, sk);
+relay.events.set(seeded.id, seeded);
+const beforeList = lists().length;
+await open('/playlists', {
+  [`bmb:devfavs:${npub}`]: { [urlKey(IN_PI)]: { feedUrl: IN_PI, title: 'E2E in PI', medium: 'musicl', addedAt: 1700000000003 } },
+}, true, null);
+await rowsReady('E2E in PI');
+await until(`(() => { const e = JSON.parse(localStorage.getItem(${JSON.stringify(`bmb:devfavs:${npub}`)}) || '{}'); return !e[${JSON.stringify(urlKey(IN_PI))}]; })()`, 20000);
+await wait(6000);
+const withList = lists().slice(beforeList);
+const keptTags = (withList.at(-1)?.tags ?? []).filter((tag) => tag[0] === 'i').map((tag) => tag[1]).sort();
+t.equal('on an account with a list, the move keeps every old entry and adds the PI guid', keptTags, [...OLD, PI_GUID].map((g) => `podcast:guid:${g}`).sort());
+t.equal('...and keeps its visibility', (withList.at(-1)?.tags ?? []).find((tag) => tag[0] === 'visibility'), ['visibility', 'public']);
+t.equal('...and no question opened', await js(`document.querySelectorAll('[role="dialog"]').length`), 0);
+
+// An account with no list and no mode: the move waits.
+relay.events.clear();
+const beforeNone = lists().length;
+await open('/playlists', {
+  [`bmb:devfavs:${npub}`]: { [urlKey(IN_PI)]: { feedUrl: IN_PI, title: 'E2E in PI', medium: 'musicl', addedAt: 1700000000004 } },
+}, true, null);
+await rowsReady('E2E in PI');
+await wait(8000);
+t.equal('with no list and no mode, no question opens on a page load', await js(`document.querySelectorAll('[role="dialog"]').length`), 0);
+t.equal('...nothing is published', lists().length, beforeNone);
+t.ok('...and the device entry waits', !!((await stored(`bmb:devfavs:${npub}`)) ?? {})[urlKey(IN_PI)]);
 
 t.equal('no page exception', pageErrors, []);
 console.log(`\n${t.count - t.fails}/${t.count} passed`);

@@ -22,7 +22,9 @@ import { feedUrlKey, fnvHash, httpUrl, isPlaylistMedium } from './util';
  * Podcast Index record (a real feed id and a guid) whose feed URL this device
  * holds here, it adds the real favorite through the same `addFavorite` +
  * `requestFavoritesSync` a press uses, then drops this entry. Signed in, it
- * waits for a settled read of the list (`favoritesSync` `ok` or `off`).
+ * waits for a settled read of the list (`favoritesSync` `ok` or `off`) AND for
+ * the account's favorites mode: with no mode, `requestFavoritesSync` asks the
+ * reader where favorites go, and a page load must not open that question.
  */
 
 /**
@@ -75,11 +77,15 @@ export function useDeviceFavorite(npub: string | null, key: string | null): Devi
 }
 
 /** Favorite or unfavorite one playlist on this device. Returns whether the
- *  change reached disk. */
+ *  change reached disk.
+ *
+ *  **Both writers read storage FRESH, never the cache above**: the cache is
+ *  dropped only by a write in THIS tab, so a second tab writing from it would
+ *  put back its stale map and delete what the first tab saved. */
 export function setDeviceFavorite(npub: string | null, podcast: Podcast, on: boolean): boolean {
   const key = deviceFeedKey(podcast.url);
   if (!key) return false;
-  const next = { ...readDeviceFavorites(npub) };
+  const next = { ...storage.deviceFavorites.get(npub) };
   if (on) {
     next[key] = {
       feedUrl: httpUrl(podcast.url)!,
@@ -97,7 +103,7 @@ export function setDeviceFavorite(npub: string | null, podcast: Podcast, on: boo
 
 /** Drop one device favorite by key (the move to the shared list). */
 export function dropDeviceFavorite(npub: string | null, key: string): boolean {
-  const map = readDeviceFavorites(npub);
+  const map = storage.deviceFavorites.get(npub);
   if (!map[key]) return true;
   const next = { ...map };
   delete next[key];
