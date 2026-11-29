@@ -73,7 +73,8 @@ interface SectionState {
   /**
    * Podcast Index was rate limiting, so these rows were read from the feeds'
    * own RSS. The list is COMPLETE and the documents are authoritative; what is
-   * missing is PI's id and guid, so `<FavHeart>` withholds the favorite for one
+   * missing is PI's id and guid, so `<FavHeart>` offers only the device-only
+   * favorite (filled when the feed URL is already a favorite) for one
    * load and the rows must not claim `NOT IN PI` about feeds nobody asked about.
    */
   noPi: boolean;
