@@ -432,7 +432,13 @@ export function FavoritesPrivacyModal({
       // It points at the setting the page shows instead. The reason is
       // `getErrorMessage`'s, so a signer timeout reads in plain words; its
       // trailing full stop is trimmed so the sentence does not end in two.
-      const why = getErrorMessage(e, 'no reason was given').replace(/[.\s]+$/, '');
+      // A LOOP, never `.replace(/[.\s]+$/, '')`: that regex backtracks from
+      // every start position, so a long run of dots that stops short of the
+      // end is quadratic (40,000 took 0.7 s), and this text is the signer's.
+      const raw = getErrorMessage(e, 'no reason was given');
+      let end = raw.length;
+      while (end > 0 && /[.\s]/.test(raw[end - 1])) end--;
+      const why = raw.slice(0, end) || 'no reason was given';
       setError(`Something went wrong: ${why}. Close this and check your favorites setting before you try again.`);
     } finally {
       setBusy(false);
