@@ -577,6 +577,14 @@ interface AppState {
    *  reply whose text contains one is hidden like a muted author's
    *  (`mutedWordHit`). This app writes no word mutes; another client does. */
   mutedWords: string[];
+  /** The top-right menu's "Hide likely spam" switch (`storage.spamFold`,
+   *  inverted). True: a reply the spam rule marks is not rendered and no fold
+   *  box is either. False: it is folded behind "N replies hidden as likely
+   *  spam · SHOW". ON by default (Chad, 2026-11-29). `<NoteCard>` selects it. */
+  hideSpam: boolean;
+  /** Writes the switch through and then reads it BACK, so the control shows
+   *  what persisted (or what `safeSet`'s memory mirror holds this visit). */
+  setHideSpam: (hide: boolean) => void;
   isMuted: (pubkey: string | undefined) => boolean;
   mutePubkey: (pubkey: string) => void;
   unmutePubkey: (pubkey: string) => void;
@@ -1475,6 +1483,11 @@ export const useApp = create<AppState>((set, get) => ({
   // replaces this with their NIP-51 set reconciled against the relay event.
   mutedPubkeys: unionMutedPubkeys(storage.muted.get(null)),
   mutedWords: mutedWordsOf(storage.muted.get(null)),
+  hideSpam: !storage.spamFold.get(),
+  setHideSpam: (hide) => {
+    storage.spamFold.set(!hide);
+    set({ hideSpam: !storage.spamFold.get() });
+  },
   isMuted: (pubkey) => !!pubkey && get().mutedPubkeys.has(pubkey),
   mutePubkey: (pubkey) => set((s) => {
     if (!pubkey || s.mutedPubkeys.has(pubkey)) return s;

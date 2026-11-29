@@ -29,10 +29,16 @@
 //
 // Together: 67 of 67, and 0 of the 51 real replies in the same forest.
 //
-// A FALSE HIT COSTS ONE TAP, NOT A REPLY. The caller FOLDS what this returns
-// behind "N replies hidden as likely spam · SHOW" (`<NoteCard>`); it never
-// drops it. The known ways to fold a real reply, all untested on real data
-// because none occurred in it: `HOST_SPREAD_MIN` or more people linking one
+// WHAT THE CALLER DOES WITH IT IS THE VIEWER'S SWITCH. `<NoteCard>` reads the
+// top-right menu's "Hide likely spam" (`store.hideSpam`). ON, the default since
+// 2026-11-29, it renders nothing for a marked reply: no card and no box. Chad
+// asked for that when the airdrop wave put "N replies hidden as likely spam ·
+// SHOW" under 72 of 97 home-page posts, and 85 of 85 folded replies that day
+// were the wave. OFF, it FOLDS them behind that line, so a wrong hit costs one
+// tap. With the default ON, a wrong hit costs the reply until the viewer
+// turns the switch off, which is why the rules below stay narrow. The known
+// ways to mark a real reply, all untested on real data because none occurred
+// in it: `HOST_SPREAD_MIN` or more people linking one
 // page host in one feed's replies (media files are not counted, and the site's
 // own hosts are exempt); look-alike spam from `SEED_KEYS_MIN` keys that links a
 // popular host, which then folds every reply to that host; and a writer who
