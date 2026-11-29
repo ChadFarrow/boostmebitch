@@ -79,7 +79,7 @@ npm run dev / build / start / lint
 | `check:assetlinks` | `assetlinks.ts` — the Digital Asset Links statement | delegates the origin holding the NWC credential |
 | `check:amber` | `amber-callback-url.ts` — the `nostrsigner:` bytes and the returned fragment | Android signing breaks (failed twice) |
 | `check:ambersafe` | `amber-safe-text.ts` — getting an NWC string past Amber | every NWC backup from Android fails, silently |
-| `check:nip46error` | `isApprovalPending`, `nip46RequestFits` (the 65535-byte ceiling), `holdErrorsForResult` | Clave signs nothing; a follow list over 849 reads as a dead signer |
+| `check:nip46error` | `isApprovalPending`, `nip46RequestFits` (the 65535-byte ceiling), `holdErrorsForResult`, `restoreRefusal` | Clave signs nothing; a follow list over 849 reads as a dead signer |
 | `check:vpsummary` | `value-playback-summary.ts` — the kind:33369 arithmetic and publish predicate | two writers rewrite one address forever |
 | `check:nwcbudget` | `parseNwcBudget`, `spendableSats` — a NIP-47 `get_budget` answer, and which number is spendable | advertises sats the budget will refuse, or blanks a wallet that can pay |
 | `check:musicl` | `parsePlaylistRemoteItems`, `isPlaylistMedium`, `playsAsTracks`, `readsEpisodeDocs`, **`curatedNotListed`**, **`payableValue`**, **`feedItemValue`**, **`feedEnclosure`**, **`valueNotRead`**, **`boostGate`**, **`withoutStoredValue`**, `piConfirmedMisses`, `feedUrlsMatchBarWhitespace`, a source scan | a playlist publishes no `<item>`, so a mis-parse pays the CURATOR; a payee no feed names gets paid; PI's stale file hides plays from OP3 |
@@ -95,7 +95,7 @@ npm run dev / build / start / lint
 | `check:playlistdb` | `dbRowToEpisode` — another app's DB row as a track we render, with no payee | a mapped column type-checks and pays the wrong payee |
 | `check:community` | `validatePlaylistDraft`, `artVerdict`, `cleanText`, `buildPlaylistFeedXml`, `buildPublisherFeedXml`, `verifyNip98`… | a feed no app parses, or a write by a non-owner |
 | `check:favbackup` | `lib/favorites-export.ts` — what a backup file must prove before we republish it — and `checkRestore`/`restoreTags`, what a restore flags and repairs | a tampered file republishes a list nobody signed |
-| `check:relaysocket` | `reclaimSocket` — the socket the pinned nostr-tools drops on a failed connect | publishes reach nobody |
+| `check:relaysocket` | `reclaimSocket`, `installNip46Resubscribe` — a socket or NIP-46 subscription the pin drops | publishes or answers reach nobody |
 | `check:playlistarchive` | `scripts/playlist-archive.mjs` — the GitHub copy of every community playlist | a copy deleted on a short list, or overwritten by an error page |
 | `check:playlistrss` | `CopyRssButton` and every read of a playlist's feed URL — a source scan, proved on the pre-#717 bytes | the raw feed address on every playlist again |
 | `check:guestkey` | `community/guest-key.ts` — the browser key a playlist with no Nostr account is signed by | the key in a string, log or request; a read error overwrites it |

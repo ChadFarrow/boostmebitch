@@ -36,6 +36,7 @@ import {
   type EventTemplate,
   type SimplePool,
 } from 'nostr-tools';
+import { normalizeURL } from 'nostr-tools/utils';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js';
 import { newPool } from './pool';
 import { storage } from '../storage';
@@ -50,6 +51,7 @@ import {
   NIP46_MAX_REQUEST_BYTES,
   type Nip46Listener,
 } from './nip46-errors';
+import { installNip46Resubscribe } from './nip46-resubscribe';
 import { httpUrl } from '../util';
 
 // A RESULT BEATS AN ERROR ON THE SAME REQUEST ID, patched onto the pinned
@@ -87,6 +89,14 @@ function installNip46ResultBeatsError(): void {
   };
 }
 installNip46ResultBeatsError();
+
+// ONE DROPPED RELAY MUST NOT LOSE EVERY ANSWER. The pinned library subscribes
+// again only when ALL session relays have closed, so a drop of the one Clave
+// answers on (relay.powr.build) left the page deaf while Clave kept signing.
+// Installed AFTER the hold above, so it wraps that wrapper and the hold still
+// sees every table. Reasoning and the wrong shapes it avoids:
+// ./nip46-resubscribe.ts, pinned by `check:relaysocket`.
+installNip46Resubscribe(BunkerSigner, normalizeURL);
 
 // A NIP-46 `auth_url` is the raw `error` string of a kind:24133 reply, so the
 // REMOTE SIGNER chooses it — and the sign-in modal renders it as the "Approve
@@ -1374,18 +1384,43 @@ export async function connectBunkerFromUri(
   };
 }
 
-/** Drop any in-flight clientSk memos (paste flow + nostrconnect generate
- *  flow). Called when the user closes the OtherSignIn disclosure so a
- *  stale client identity doesn't outlive the session. */
+/** Drop the in-flight attempts (paste flow + nostrconnect generate flow) when
+ *  the sign-in sheet closes — and PARK the nostrconnect pairing rather than
+ *  forget it.
+ *
+ *  WHY PARK. Clave saves its connection row BEFORE it sends the ack
+ *  (`runSingleConnect`), and stops re-sending the ack after ~15 s. So a user
+ *  who approved, came back to a page that never heard the ack, and closed the
+ *  sheet already has a row in Clave for this client key. Forgetting the key
+ *  made the next try mint a new one, and Clave listed a second connection for
+ *  one device (reproduced in `e2e:claveentries` 7). Kept, the next open offers
+ *  the SAME key: Clave updates its row instead of adding one, and an ack that
+ *  relay.powr.build still holds signs the user in with no second approval (7b).
+ *
+ *  Parked, not live: `hasPendingNostrConnect` ignores it, so a deliberate close
+ *  does not land the next desktop sheet on the QR screen. It keeps the 10-minute
+ *  TTL it was made with and is DELETED once past it (`sweepExpiredNostrConnect`,
+ *  on every read and on page load), and any sign-in or sign-out discards it
+ *  (`discardPendingNostrConnect`). The in-memory state still goes: the listener
+ *  is the modal's to abandon, and the paste flow's memos are per attempt. */
 export function clearPendingBunkerAttempts(): void {
   pendingClientSks.clear();
   nostrconnectMemo = null;
-  storage.ncPending.clear();
+  const saved = sweepExpiredNostrConnect();
+  if (saved) storage.ncPending.set({ uri: saved.uri, clientSk: saved.clientSk, ts: saved.ts, parked: true });
   // Nothing shadows that memo any more. There used to be a Clave handoff record
   // beside it — which URI had already been handed to the app — because the
   // header row launched Clave itself and the modal had to know not to launch it
   // again. Reaching Clave is now an `<a href>` the user taps, so there is no
   // second launcher and nothing to keep in step.
+}
+
+/** Forget the nostrconnect pairing entirely, parked or not. Called when a
+ *  sign-in of any kind succeeds and on sign-out: the pairing was for a sign-in
+ *  that is now done, or a session the user has ended. */
+export function discardPendingNostrConnect(): void {
+  nostrconnectMemo = null;
+  storage.ncPending.clear();
 }
 
 /**
@@ -1479,8 +1514,10 @@ export function nostrConnectUri(): string {
  *  it is asking about. */
 export function hasPendingNostrConnect(): boolean {
   if (nostrconnectMemo) return true;
-  const saved = storage.ncPending.get();
-  return !!saved && Date.now() - saved.ts < NC_PENDING_TTL_MS;
+  const saved = sweepExpiredNostrConnect();
+  // A PARKED pairing is one the user closed the sheet on: kept for reuse, never
+  // a reason to open the sheet on its QR screen.
+  return !!saved && !saved.parked;
 }
 
 // How long a pairing stays resumable across a page load. Deliberately longer
@@ -1488,6 +1525,19 @@ export function hasPendingNostrConnect(): boolean {
 // the pairing becoming unusable, and after a navigation the user needs time to
 // come back and press "again". Same distinction AMBER_PENDING_TTL_MS draws.
 const NC_PENDING_TTL_MS = 10 * 60_000;
+
+/** The stored pairing if it is inside its TTL; an expired one is DELETED, not
+ *  just ignored. A parked key may be one the signer already approved (Clave
+ *  saves its row before the ack), so it must not outlive the reason it was kept.
+ *  Run on every read and once per page load (below). */
+function sweepExpiredNostrConnect(): ReturnType<typeof storage.ncPending.get> {
+  const saved = storage.ncPending.get();
+  if (!saved) return null;
+  if (Date.now() - saved.ts < NC_PENDING_TTL_MS) return saved;
+  storage.ncPending.clear();
+  return null;
+}
+if (typeof window !== 'undefined') sweepExpiredNostrConnect();
 
 function ensureNostrConnectMemo(): { uri: string; clientSk: Uint8Array; secret: string } {
   if (nostrconnectMemo) return nostrconnectMemo;
@@ -1497,8 +1547,8 @@ function ensureNostrConnectMemo(): { uri: string; clientSk: Uint8Array; secret: 
   // nothing about. Reusing the persisted clientSk is what lets the signer
   // recognise an already-approved client and re-ack without a second approval;
   // minting a fresh one here would make that recovery impossible.
-  const saved = storage.ncPending.get();
-  if (saved && Date.now() - saved.ts < NC_PENDING_TTL_MS) {
+  const saved = sweepExpiredNostrConnect();
+  if (saved) {
     try {
       const restored = {
         uri: saved.uri,
@@ -1509,6 +1559,8 @@ function ensureNostrConnectMemo(): { uri: string; clientSk: Uint8Array; secret: 
         secret: '',
       };
       nostrconnectMemo = restored;
+      // In use again, so no longer parked: a reload from here resumes it.
+      if (saved.parked) storage.ncPending.set({ uri: saved.uri, clientSk: saved.clientSk, ts: saved.ts });
       return restored;
     } catch {
       storage.ncPending.clear();

@@ -71,7 +71,15 @@
 // logic lives in `relay-socket.ts` behind a bare npm import and `newPool()` in
 // pool.ts is a two-line wrapper. Keep it that way.
 
-import { SimplePool } from 'nostr-tools';
+import { SimplePool, finalizeEvent, generateSecretKey, getPublicKey, nip44 } from 'nostr-tools';
+import { BunkerSigner } from 'nostr-tools/nip46';
+import { normalizeURL } from 'nostr-tools/utils';
+import {
+  installNip46Resubscribe,
+  resubscribeLostRelays,
+  resubscribedRelayCount,
+} from '../lib/nostr/nip46-resubscribe.ts';
+import { createRelay } from './local-relay.mjs';
 import {
   installRelaySocketFix,
   reclaimSocket,
@@ -362,6 +370,159 @@ section('The patch reaches the class SimplePool actually builds');
 }
 
 // ---------------------------------------------------------------------------
+section('A NIP-46 session still hears its signer after ONE relay drops');
+// ---------------------------------------------------------------------------
+//
+// `lib/nostr/nip46-resubscribe.ts`, against the REAL BunkerSigner and
+// SimplePool of the pinned build, on two local relays. The signer stub reads
+// and answers on relay B only — as Clave's proxy and notification extension
+// answer on relay.powr.build — so a drop of B alone is the field fault
+// (`e2e:claveentries` 3b): the request still reaches the signer through the
+// next publish's reconnect, and the answer comes back where nobody listens.
+// The UNPATCHED run comes first and must fail, so the section proves the fault
+// rather than assuming it; the patch is on a shared prototype and cannot be
+// taken back.
+{
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const A = `ws://127.0.0.1:${await createRelay({ port: 0, log: null }).ready}`;
+  const B = `ws://127.0.0.1:${await createRelay({ port: 0, log: null }).ready}`;
+  // Nothing listens on port 9: a relay that is down for the whole session.
+  const DEAD = 'ws://127.0.0.1:9';
+
+  const userSk = generateSecretKey();
+  const userPk = getPublicKey(userSk);
+  const signerSocket = new WebSocket(B);
+  await new Promise((r) => signerSocket.addEventListener('open', r));
+  signerSocket.addEventListener('message', (m) => {
+    const msg = JSON.parse(m.data);
+    if (msg[0] !== 'EVENT') return;
+    const ev = msg[2];
+    const key = nip44.v2.utils.getConversationKey(userSk, ev.pubkey);
+    let req;
+    try { req = JSON.parse(nip44.v2.decrypt(ev.content, key)); } catch { return; }
+    const result = req.method === 'ping' ? 'pong' : userPk;
+    signerSocket.send(JSON.stringify(['EVENT', finalizeEvent({
+      kind: 24133, created_at: Math.floor(Date.now() / 1000), tags: [['p', ev.pubkey]],
+      content: nip44.v2.encrypt(JSON.stringify({ id: req.id, result }), key),
+    }, userSk)]));
+  });
+  signerSocket.send(JSON.stringify(['REQ', 'signer', { kinds: [24133], '#p': [userPk] }]));
+  await wait(200);
+
+  /** Every socket the pool makes, by URL, so one relay can be dropped alone. */
+  const tracked = () => {
+    const all = [];
+    class T extends WebSocket { constructor(u, p) { super(u, p); this.url0 = String(u); all.push(this); } }
+    return {
+      T,
+      made: (u) => all.filter((s) => s.url0.startsWith(u)).length,
+      drop: (u) => { let n = 0; for (const s of all) if (s.url0.startsWith(u) && s.readyState <= 1) { s.close(); n += 1; } return n; },
+    };
+  };
+  /** Open subscriptions that carry the SESSION filter on one relay. */
+  const sessionSubs = (pool, u) => {
+    const r = pool.relays.get(normalizeURL(u));
+    if (!r) return 0;
+    return [...r.openSubs.values()].filter((x) => !x.closed && x.filters.some((f) => Array.isArray(f.authors))).length;
+  };
+  const session = (relays) => {
+    const ws = tracked();
+    const pool = new SimplePool({ websocketImplementation: ws.T });
+    const signer = BunkerSigner.fromBunker(generateSecretKey(), { pubkey: userPk, relays, secret: null }, { pool });
+    const ping = () => Promise.race([
+      signer.ping().then(() => 'ok', (e) => `rejected: ${e?.message ?? e}`),
+      wait(3000).then(() => 'no answer in 3 s'),
+    ]);
+    return { ws, pool, signer, ping };
+  };
+
+  // BEFORE: the pinned build as shipped.
+  {
+    const s = session([A, B]);
+    compare('unpatched: a request before the drop is answered', await s.ping(), 'ok');
+    s.ws.drop(B);
+    await wait(300);
+    compare('unpatched: the FIRST request after B drops loses its answer', await s.ping(), 'no answer in 3 s');
+    compare('unpatched: ...and nothing listens on B again', sessionSubs(s.pool, B), 0);
+    s.pool.destroy();
+  }
+
+  installNip46Resubscribe(BunkerSigner, normalizeURL);
+
+  // AFTER.
+  {
+    const s = session([A, B]);
+    compare('patched: a request before the drop is answered', await s.ping(), 'ok');
+    // Must still work: the start of a session adds nothing — its REQs are not
+    // registered until the connects finish, which is the trap a
+    // "no open subscription" test falls into.
+    compare('patched: at the start, no re-subscription was made', resubscribedRelayCount(s.signer), 0);
+    compare('patched: at the start, one session REQ per relay (A)', sessionSubs(s.pool, A), 1);
+    compare('patched: at the start, one session REQ per relay (B)', sessionSubs(s.pool, B), 1);
+    compare('patched: a second request re-subscribes nothing', resubscribeLostRelays(s.signer), []);
+
+    s.ws.drop(B);
+    await wait(300);
+    compare('patched: the FIRST request after B drops is answered', await s.ping(), 'ok');
+    compare('patched: ...B carries the session REQ again', sessionSubs(s.pool, B), 1);
+    compare('patched: ...and A kept its own, with no duplicate', sessionSubs(s.pool, A), 1);
+    compare('patched: the next request re-subscribes nothing', resubscribeLostRelays(s.signer), []);
+    compare('patched: and is answered', await s.ping(), 'ok');
+
+    // A second drop of B replaces our own re-subscription; it never stacks.
+    s.ws.drop(B);
+    await wait(300);
+    compare('patched: a second drop of B is answered too', await s.ping(), 'ok');
+    compare('patched: ...still one re-subscription, not two', resubscribedRelayCount(s.signer), 1);
+
+    // Every relay closes: the library rebuilds the whole subscription itself,
+    // and ours must step aside rather than stack on top of it.
+    s.ws.drop(A);
+    s.ws.drop(B);
+    await wait(300);
+    compare('patched: after EVERY relay dropped, a request is answered', await s.ping(), 'ok');
+    compare('patched: ...through the library\'s rebuild, with ours dropped', resubscribedRelayCount(s.signer), 0);
+    compare('patched: ...one session REQ on A', sessionSubs(s.pool, A), 1);
+    compare('patched: ...one session REQ on B', sessionSubs(s.pool, B), 1);
+
+    // close() ends ours too, not only the library's.
+    await s.signer.close();
+    compare('patched: close() leaves no re-subscription behind', resubscribedRelayCount(s.signer), 0);
+    s.pool.destroy();
+  }
+
+  // A relay that is down the whole time costs the connect the publish makes
+  // anyway — one socket per request — and never stops the other relay.
+  {
+    const s = session([B, DEAD]);
+    const before = s.ws.made(DEAD);
+    const answers = [];
+    for (let i = 0; i < 3; i += 1) answers.push(await s.ping());
+    compare('patched: with a dead relay in the set, every request is answered', answers, ['ok', 'ok', 'ok']);
+    // At most one per request: the re-subscription creates the relay object and
+    // the publish's ensureRelay shares it, so the patch adds no socket of its own.
+    compare('patched: ...at most one connect attempt to it per request', s.ws.made(DEAD) - before <= 3, true);
+    s.pool.destroy();
+  }
+
+  signerSocket.close();
+}
+
+// ---------------------------------------------------------------------------
+section('nip46-resubscribe.ts has no imports at all');
+// ---------------------------------------------------------------------------
+{
+  const path = 'lib/nostr/nip46-resubscribe.ts';
+  const problems = importFreeProblems(path);
+  if (problems.length) {
+    explainImportFree(path, problems);
+    failures += problems.length;
+  } else {
+    console.log(`  ok    ${path} has no imports at all`);
+  }
+}
+
+// ---------------------------------------------------------------------------
 section('relay-socket.ts stays loadable under plain Node');
 // ---------------------------------------------------------------------------
 {
@@ -385,3 +546,5 @@ if (failures) {
   process.exit(1);
 }
 console.log('check:relaysocket passed');
+// The NIP-46 section's local relays and sockets would hold the event loop open.
+process.exit(0);

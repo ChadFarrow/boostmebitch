@@ -29,6 +29,7 @@ import {
   clearBunkerStale,
   subscribeBunkerHealth,
   connectBunkerFromUri,
+  discardPendingNostrConnect,
   isRemoteSignerError,
   markBunkerStale,
   pingBunkerAdapter,
@@ -37,6 +38,7 @@ import {
   startNostrConnect,
   type BunkerAdapter,
 } from './bunker';
+import { restoreRefusal } from './nip46-errors';
 import { storage } from '../storage';
 import type { ProfileMetadata } from './profile-metadata';
 
@@ -84,6 +86,7 @@ export async function loginWithExtension(): Promise<NostrIdentity> {
     );
   }
   const pubkey = await ext.getPublicKey();
+  discardPendingNostrConnect();
   return { pubkey, npub: nip19.npubEncode(pubkey) };
 }
 
@@ -100,6 +103,7 @@ export async function loginWithAmber(): Promise<NostrIdentity> {
   const signer = activateAmberSigner();
   try {
     const pubkey = await signer.getPublicKey();
+    discardPendingNostrConnect();
     return { pubkey, npub: nip19.npubEncode(pubkey) };
   } catch (e) {
     // Roll back the polyfill if Amber rejected/timed out — otherwise we'd
@@ -173,6 +177,9 @@ function finalizeBunkerLogin(adapter: BunkerAdapter): NostrIdentity {
   const persistUri = bunkerUriForRestore(adapter);
   storage.bunker.set({ uri: persistUri, clientSk: adapter.clientSkHex });
   activateBunkerSigner(adapter);
+  // A paste sign-in leaves a parked nostrconnect pairing behind; the
+  // nostrconnect path has already cleared its own (`startNostrConnect`).
+  discardPendingNostrConnect();
   return {
     pubkey: adapter.pubkey,
     npub: nip19.npubEncode(adapter.pubkey),
@@ -342,8 +349,15 @@ async function runBunkerRestore(storedUri: string | null): Promise<BunkerRestore
     // object in `error` would render as "[object Object]". Same guard
     // `isApprovalPending` applies for the same reason. Anything else falls
     // through to `unreachable`, which asks for a retry that costs nothing.
-    if (isRemoteSignerError(e) && typeof e === 'string' && e.trim()) {
-      const message = e.trim();
+    //
+    // AND NOT A "NOT YET". `withApprovalWait` throws the last answer when its
+    // budget runs out, so a signer that kept saying "no permission" for 90 s
+    // lands here as a string — and that is a second app holding the same key
+    // (Amber) while the paired one (Clave) is asleep, not a refusal.
+    // `restoreRefusal` (./nip46-errors.ts, `check:nip46error`) says which; read
+    // as a refusal it told the user to pair again and stopped every revive.
+    const message = isRemoteSignerError(e) ? restoreRefusal(e) : null;
+    if (message) {
       markBunkerStale(message);
       return { kind: 'refused', message };
     }
@@ -717,7 +731,10 @@ export async function checkSignerLink(): Promise<SignerCheck> {
  * lets the round trip finish on its own — see its header.
  */
 export function clearBunkerSigner({ revoke = false }: { revoke?: boolean } = {}) {
-  if (revoke) revokeBunkerSession();
+  // `revoke` is the explicit sign-out and nothing else, so only it discards a
+  // parked pairing. The abandon path must not: it runs on a page load that may
+  // be the very reload a nostrconnect pairing has to survive.
+  if (revoke) { revokeBunkerSession(); discardPendingNostrConnect(); }
   else deactivateBunkerSigner();
   storage.bunker.clear();
   // THE HEALTH FLAG GOES WITH THE SESSION IT DESCRIBES. It is module state, and
@@ -743,6 +760,7 @@ export async function loginWithLocalKey(skHex: string): Promise<NostrIdentity> {
   try {
     await putKey(skHex);
     const pubkey = await signer.getPublicKey();
+    discardPendingNostrConnect();
     return { pubkey, npub: nip19.npubEncode(pubkey) };
   } catch (e) {
     // Roll the polyfill back rather than leaving window.nostr pointing at a

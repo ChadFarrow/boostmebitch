@@ -103,6 +103,7 @@
     "e2e:unconfirmed": "node scripts/e2e-unconfirmed-leg.mjs",
     "e2e:notewording": "node scripts/e2e-boost-note-wording.mjs",
     "e2e:bunkerrevive": "node scripts/e2e-bunker-revive.mjs",
+    "e2e:claveentries": "node scripts/e2e-clave-entries.mjs",
     "e2e:bunkerstale": "node scripts/e2e-bunker-stale-signout.mjs",
     "e2e:qrretry": "node scripts/e2e-qr-pairing-retry.mjs",
     "e2e:twosigners": "node scripts/e2e-two-signers.mjs",

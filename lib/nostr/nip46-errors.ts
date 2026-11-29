@@ -97,6 +97,28 @@ export function isApprovalPending(e: unknown): boolean {
   return APPROVAL_PENDING_PATTERNS.some((re) => re.test(s));
 }
 
+/**
+ * Did the signer REFUSE this restore? Its own words if so, else `null`.
+ *
+ * A refusal is a bare non-empty string (the signer answered, see
+ * `isRemoteSignerError` in bunker.ts) that is NOT a "not yet". A "not yet" that
+ * outlasted `withApprovalWait`'s budget is still a "not yet": nobody said no.
+ * The case that proved it (2026-11-29, `e2e:claveentries` 9a): Clave asleep,
+ * Amber — holding the same key and listening on relay.powr.build — answering
+ * every re-issue "no permission". Read as a refusal, the account menu told the
+ * user to sign out and pair again, which adds a Clave entry beside one that
+ * still works, and `startBunkerRevive` stops for good after a refusal, so the
+ * link never came back when Clave woke. Read as no answer, the revive ladder
+ * keeps trying, and the approval notice has already shown the user what was
+ * being waited on.
+ */
+export function restoreRefusal(e: unknown): string | null {
+  if (typeof e !== 'string') return null;
+  const s = e.trim();
+  if (!s || isApprovalPending(s)) return null;
+  return s;
+}
+
 // ── TWO SIGNER APPS, ONE KEY: a result beats an error on the same id ───────
 //
 // A NIP-46 request is addressed to the user's PUBKEY. Every signer app that

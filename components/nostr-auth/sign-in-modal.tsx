@@ -1212,8 +1212,9 @@ export function SignInModal({
     // starts clean.
     //
     // The listener has to come down WITH the memo, not just after it.
-    // `clearPendingBunkerAttempts` forgets the URI and the client key; it does
-    // not touch the transport, so closing this modal used to leave a live
+    // `clearPendingBunkerAttempts` drops the memo and PARKS the stored URI and
+    // client key for the next try (Clave may already hold a row for that key);
+    // it does not touch the transport, so closing this modal used to leave a live
     // subscription and its sockets running until the pairing timed out two
     // minutes later — against the per-host socket limit the next attempt needs.
     liveAttempt.current?.abandon();

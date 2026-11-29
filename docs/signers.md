@@ -237,6 +237,20 @@ Verified under an iPhone UA: the pairing persists while waiting, survives a
 full reload byte-identically, and the modal picks the handshake back up on its
 own without re-launching the app.
 
+**Closing the sheet keeps the key too (2026-11-29).** Clave saves its connection
+row BEFORE it sends the ack (`runSingleConnect`) and stops re-sending after
+~15 s, so a user who approved, came back to a page that missed the ack and
+closed the sheet already has a row for this client key. `handleClose` used to
+call a `clearPendingBunkerAttempts` that deleted `bmb:nc_pending`, so the next
+try minted a stranger and Clave listed a second connection for one device —
+one of the ways Chad's list reached 3–4 entries (`e2e:claveentries` 7). It now
+PARKS the pairing: the next open offers the same key, Clave updates its row,
+and an ack relay.powr.build still holds signs the user in with no second
+approval (7b). A parked pairing keeps its TTL and is deleted once past it
+(`sweepExpiredNostrConnect`, on each read and on page load), is discarded by any
+sign-in and by sign-out, and does not count for `hasPendingNostrConnect`, so the
+desktop sheet does not reopen on the QR screen after a deliberate close.
+
 ### The launcher, reversed three times — and the variable that was missing
 
 `clave://` → Universal Link → `clave://` → Universal Link, as an anchor. Worth
@@ -1297,6 +1311,61 @@ times in nine seconds, the approval notice up, no `window.nostr`.
 **For a user, the workaround before the fix shipped** was to stop Amber on the
 other phone while signing in with Clave. Nothing about the pairing is wrong on
 either side.
+
+### One dropped relay lost every answer
+
+**FIXED 2026-11-29** (`lib/nostr/nip46-resubscribe.ts`, pinned by
+`check:relaysocket`; field shape in `e2e:claveentries` 3b and 4b). Reported as
+occasional Clave trouble on home Wi-Fi, with Clave's activity showing the
+signatures.
+
+nostr-tools 2.19.4 opens ONE subscription across a session's relays in
+`setupSubscription`, and `sendRequest` builds a new one only when
+`this.subCloser` is gone — which its `onclose` does only once EVERY relay of
+that subscription has closed. When only one socket drops (an idle close, a Wi-Fi
+blip, iOS suspending it), nothing subscribes there again. The next publish
+reconnects that relay through `ensureRelay`, so the request still reaches the
+signer; the answer comes back on a relay where the page no longer listens.
+**Clave answers on relay.powr.build** — its proxy keeps the primary
+subscription there and its notification extension answers on the relay where it
+saw the request — so one powr.build drop lost every answer: the sign timed out
+at 30 s and the dot came up over a signer that signed. With Amber holding the
+same key on the other relay, its `no permission` was the only answer that
+arrived, and the page showed **"Waiting for you to approve"** while Clave signed
+with no tap.
+
+The patch subscribes again, before each request, on exactly the relays whose
+relay object is gone or replaced since the session subscription was made
+(`SimplePool` deletes a relay from `pool.relays` on every close path), reusing
+the library's own `onevent`. What each rejected shape cost is in the module
+header: `enableReconnect` still loses the first request after a drop; closing
+and rebuilding the whole subscription opens a gap on the relay that stayed up; a
+"no open subscription" test stacks duplicates at session start, when the REQs
+are still waiting for their connects.
+
+### A "not yet" that outlasts the wait is not a refusal
+
+**FIXED 2026-11-29** (`restoreRefusal`, `lib/nostr/nip46-errors.ts`, pinned by
+`check:nip46error`; `e2e:claveentries` 9a). Clave asleep, Amber answering every
+restore request `no permission`: `withApprovalWait` re-issued for its 90 s and
+then threw that last answer, and `runBunkerRestore` read any bare string as a
+refusal. The menu said *"Your signer refused this connection … Sign out and pair
+it again"* — advice that adds a Clave entry beside one that still works — and a
+refusal stops every automatic revive for that pointer, so the link did not come
+back when Clave woke. A "not yet" at the end of the budget is now `unreachable`,
+so the revive is no longer blocked: the ladder runs ONE more round (slow, so it
+then stops — `BUNKER_SLOW_ATTEMPT_MS`), and every foreground return or
+RECONNECT tries again; when Clave answers, the link comes back (9a asserts both
+the stop and the return). A real refusal (Clave's `Pairing limit reached…`,
+`Client not paired…`, `user rejected`) still lands in the signer's own words.
+
+**Still open: Amber's error beats a Clave answer later than 5 s.**
+`NIP46_ERROR_GRACE_MS` holds an error 5 s for a result on the same id. Clave on
+Full Trust answers once, with no "not yet"; a reply that takes longer than the
+window (an APNs wake plus the extension's relay fetch for a payload too large to
+embed) loses to Amber, and the approval text shows. The field reply time is not
+measured — the only numbers are ~1 s in the 2026-11-01 traffic and 1.2 s in
+Clave's own probe — so the window was not widened on a guess.
 
 ### A follow list past 849 accounts cannot be signed by ANY remote signer
 
