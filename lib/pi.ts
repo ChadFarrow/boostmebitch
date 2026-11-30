@@ -35,7 +35,7 @@ import { escapeHtmlAttr, safeUrlAttr } from './safe-url-attr';
 import { fnvHash, httpUrl, compareEpisodeOrder, listedTrackGuids, splitOnBareUrls, isPlaylistMedium, matchPlaylistsByQuery, liveBroadcastIsOver, liveStampSecs, piLiveStatus, PLAYLIST_MEDIUMS, mapLimit, PI_FANOUT, PI_FEED_IDS_MAX, episodeWithoutValue, FEED_FANOUT, feedUrlsMatchBarWhitespace } from './util';
 import { createBoundedCache } from './bounded-cache';
 import { serverUserAgent } from './user-agent';
-import { closedService, movedCandidates, pickLiveTwin } from './moved-feeds';
+import { closedService, movedCandidates, permanentMoveTarget, pickLiveTwin, pickMovedEntry, type RedirectHop } from './moved-feeds';
 import { confirmValueMissing, demuCopiesToHide, demuCopyCandidates, demuRosterFromPi, demuValueGaps, hasValueBlock, keepForDemu, mspFeedGuids, withCoverFallback } from './demu';
 import { DEMU_HIDE_AUTHORS, DEMU_HIDE_LIST, HOMEGROWN_HITS_FEED_URL } from './demu-hide-list';
 import type { DemuAlbum, PiMusicRow } from './demu';
@@ -765,6 +765,82 @@ export async function preferLiveTwin(raw: any): Promise<any> {
   }
 }
 
+/**
+ * A feed that MOVED with a 301/308, followed to the Podcast Index entry at its
+ * new address (#708).
+ *
+ * When a host submits a moved show's new address before PI's crawler meets
+ * the 301 on the old one, PI keeps two entries under one guid and
+ * `/podcasts/byguid` keeps answering the OLD one. That entry still answers —
+ * PI crawls it through the redirect — but it stopped updating: Local
+ * Bitcoiners, Fountain to Podhome on 2026-11-25, byguid 7683299 with the show
+ * cover on every episode, 8129640 at the Podhome address with the new art.
+ * `lib/moved-feeds.ts` has the rule (`permanentMoveTarget`, `pickMovedEntry`).
+ *
+ * The cost stays where the evidence already is:
+ *
+ * - The move is read off a feed read the server ALREADY makes (`/api/feed`
+ *   reads the old address for its enrichment and follows the 301 there), so no
+ *   request goes to a publisher for this, and none at all for a feed whose
+ *   read did not redirect for good: then {@link movedEntryId} returns null with
+ *   no request. A 301 that only tidies the address (http to https, a slash)
+ *   counts as a move: it costs the one ask below, and `pickMovedEntry` then
+ *   refuses the same entry or a miss.
+ * - A seen move costs ONE `/podcasts/byfeedurl`, and the answer — the entry,
+ *   or "none usable" — is kept a day per old feed id. A failed ask is not kept:
+ *   "could not ask" is never "there is none".
+ * - Only the show page follows the move: `/api/feed` reads it (and asks).
+ *   A guid resolve (`getPodcastByGuid`, `lib/pi-batch.ts`) still answers PI's
+ *   `byguid` entry, so favorites, new episodes and a boost from those surfaces
+ *   name the old feed id (Chad, 2026-11-29: the show-page fix only). The payee
+ *   is the same either way: the old address redirects to the same RSS.
+ *
+ * Keyed by the OLD feed id and holding PI's RAW record, as `twinCache` does.
+ */
+const movedEntryCache = createBoundedCache<{ entry: any | null }>({
+  maxAgeMs: 24 * 60 * 60 * 1000,
+  maxEntries: 2000,
+});
+
+/**
+ * The id of the entry to read `old`'s episodes from when its feed moved for
+ * good to an address PI holds as another entry with the same guid; else null.
+ * `old` is the entry PI answered (`id`, `podcastGuid` and `url` are read).
+ * Never throws.
+ */
+export async function movedEntryId(old: { id?: number; podcastGuid?: string; url?: string }): Promise<number | null> {
+  if (typeof old.id !== 'number' || !old.podcastGuid || !old.url) return null;
+  const now = Date.now();
+  const key = String(old.id);
+  const hit = movedEntryCache.get(key, now);
+  if (hit) return hit.value.entry ? hit.value.entry.id : null;
+  const movedTo = feedMoveCache.get(old.url, now)?.value;
+  if (!movedTo) return null;
+  try {
+    const data = await pi<any>(`/podcasts/byfeedurl?url=${encodeURIComponent(movedTo)}`);
+    const entry = pickMovedEntry(old, Array.isArray(data?.feed) ? data.feed[0] : data?.feed);
+    movedEntryCache.set(key, { entry }, now);
+    if (entry) {
+      console.info(`[moved-feed] ${old.podcastGuid}: ${old.url} moved to ${movedTo}; reading PI ${entry.id} over ${old.id}`);
+    }
+    return entry ? entry.id : null;
+  } catch (e) {
+    // PI does not hold the new address: an answer, kept. Anything else (an
+    // outage, a 429, a timeout) is not, so the next read asks again.
+    if (isPiMiss(e)) movedEntryCache.set(key, { entry: null }, now);
+    return null;
+  }
+}
+
+/** The entry this server already found for `oldId`'s moved feed, with no
+ *  request; null when it found none or never looked. */
+export function knownMovedEntry(oldId: number): { id: number; podcastGuid: string } | null {
+  const entry = movedEntryCache.get(String(oldId), Date.now())?.value.entry;
+  return entry && typeof entry.id === 'number' && entry.podcastGuid
+    ? { id: entry.id, podcastGuid: entry.podcastGuid }
+    : null;
+}
+
 /** PI's raw record for a feed guid, after {@link preferLiveTwin}. Null on a miss. */
 export async function liveFeedForGuid(feedGuid: string): Promise<any | null> {
   try {
@@ -1239,6 +1315,26 @@ const rssXmlCache = createBoundedCache<string>({
 });
 
 /**
+ * Where each feed read from the network LANDED when it moved for good
+ * (`permanentMoveTarget`), or null when it did not — how the copy in
+ * `rssXmlCache` was reached. Same horizon and cap as that cache, on purpose: a
+ * reader that is served the cached XML can still ask how it got there, and
+ * nothing needs it longer, because `movedEntryId` keeps its own decision for a
+ * day. Learned from reads the server already makes, so it costs no request.
+ */
+const feedMoveCache = createBoundedCache<string | null>({
+  maxAgeMs: RSS_STALE_MS,
+  maxEntries: RSS_CACHE_MAX,
+});
+
+/** Record how a network read of `rssUrl` got its answer. */
+function recordFeedMove(rssUrl: string, hops: readonly RedirectHop[], landedOk: boolean, now: number): string | null {
+  const movedTo = permanentMoveTarget(rssUrl, hops, landedOk);
+  feedMoveCache.set(rssUrl, movedTo, now);
+  return movedTo;
+}
+
+/**
  * How stale a feed's XML may be when a LIVE route answers from it:
  * `/api/live-status`, `/api/live-value` and `/api/live-shows` all pass this as
  * `maxAgeMs`. A live item's status and its now-playing turn over inside a
@@ -1268,11 +1364,12 @@ async function fetchFeedXml(
   if (hit && hit.ageMs < freshMs) return hit.value;
 
   let xml: string | null = null;
+  const hops: RedirectHop[] = [];
   try {
     const res = await safeFetch(rssUrl, {
       headers: { 'User-Agent': serverUserAgent() },
       signal: AbortSignal.timeout(8000),
-    });
+    }, hops);
     // Capped: `rssUrl` is feed-supplied and the result is RETAINED below, so an
     // unbounded read is not one big allocation, it's one big allocation that
     // stays.
@@ -1283,6 +1380,15 @@ async function fetchFeedXml(
 
   if (xml != null) {
     rssXmlCache.set(rssUrl, xml, now);
+    // A feed that moved with a 301 (#708): remember where, and keep the body
+    // under the new address too — it IS that address's document, fetched from
+    // it a moment ago — so the read of the entry at the new address that
+    // `/api/feed` makes next is a hit, not a second download.
+    const movedTo = recordFeedMove(rssUrl, hops, true, now);
+    if (movedTo) {
+      rssXmlCache.set(movedTo, xml, now);
+      feedMoveCache.set(movedTo, null, now);
+    }
     return xml;
   }
   // Fetch failed or returned non-2xx — serve the last good copy. `hit` is
@@ -1329,10 +1435,18 @@ const liveXmlCache = createBoundedCache<string>({
  * Shared by the request path (`fetchLiveFeedXml`) and the 15-minute check
  * (`checkLiveFeed`), so the cron and the three live routes agree on a large feed.
  */
-async function readLiveFeedBody(res: Response, rssUrl: string, now: number): Promise<string | null> {
+async function readLiveFeedBody(
+  res: Response,
+  rssUrl: string,
+  now: number,
+  hops: readonly RedirectHop[],
+): Promise<string | null> {
   const read = await readPrefixThenScan(res, MAX_BODY_BYTES, LIVE_SCAN_MAX_BYTES, LIVE_ITEM_TAG);
   const doc = liveReadDocument(new TextDecoder().decode(read.bytes), read);
   if (!doc) return null;
+  // Recorded beside the copy it describes: a whole body lands in
+  // `rssXmlCache`, which `/api/feed` may be served next.
+  recordFeedMove(rssUrl, hops, true, now);
   if (doc.whole) rssXmlCache.set(rssUrl, doc.xml, now);
   else liveXmlCache.set(rssUrl, doc.xml, now);
   return doc.xml;
@@ -1356,12 +1470,13 @@ async function fetchLiveFeedXml(
   if (liveOnly && liveOnly.ageMs < freshMs) return liveOnly.value;
 
   try {
+    const hops: RedirectHop[] = [];
     const res = await safeFetch(rssUrl, {
       headers: { 'User-Agent': serverUserAgent() },
       signal: AbortSignal.timeout(8000),
-    });
+    }, hops);
     if (res.ok) {
-      const xml = await readLiveFeedBody(res, rssUrl, now);
+      const xml = await readLiveFeedBody(res, rssUrl, now, hops);
       if (xml != null) return xml;
     } else {
       await res.body?.cancel().catch(() => {});
@@ -1474,7 +1589,8 @@ export async function checkLiveFeed(
   if (etag) headers['If-None-Match'] = etag;
   if (lastModified) headers['If-Modified-Since'] = lastModified;
   try {
-    const res = await safeFetch(rssUrl, { headers, signal: AbortSignal.timeout(8000) });
+    const hops: RedirectHop[] = [];
+    const res = await safeFetch(rssUrl, { headers, signal: AbortSignal.timeout(8000) }, hops);
     if (res.status === 304) {
       await res.body?.cancel().catch(() => {});
       return { kind: 'not-modified' };
@@ -1485,7 +1601,7 @@ export async function checkLiveFeed(
     }
     // The same read the request path makes, so a feed past 8 MB is not
     // `failed` here while `/live` can read it (and the other way round).
-    const xml = await readLiveFeedBody(res, rssUrl, Date.now());
+    const xml = await readLiveFeedBody(res, rssUrl, Date.now(), hops);
     if (xml == null) return { kind: 'failed' };
     const anyLiveItem = findBlocks(xml, LIVE_ITEM_TAG, { max: 1 }).length > 0;
     return {
