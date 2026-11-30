@@ -44,6 +44,12 @@
 //      written, and the wallet window says Spark is off on this device only.
 //  11. The same on Restore of a retired backup: it opens, nothing is written, and
 //      the Spark card says the backup still reads as turned off elsewhere.
+//  12. The signer answers for ANOTHER account while the restamp reads (the slow
+//      relay holds the read open): the signature is refused, and nothing is
+//      written under either account — one account's ciphertext never lands at
+//      another's coordinate.
+//  13. This device's mark changes while the restamp reads (a later press): the
+//      restamp stops before it asks the signer (`stale`).
 //
 // The public relays the backup read always adds (DEFAULT_RELAYS) are blocked for
 // the whole run, and the run proves the block held: a public relay that answered
@@ -535,7 +541,9 @@ t.equal('the backup is not this wallet\'s, so it is left alone', await nextOutco
 t.ok('the other wallet\'s backup is untouched', sameEvent(backupOnRelay(a8.pk), b8x));
 t.equal('the signer signed no backup', backupSignatures(a8.pk), 0);
 t.equal('no backup event was sent', backupEventsSent(a8.pk), 0);
-t.ok('the window does not say "this device only"', !(await noteShown(RETIRE_NOTE)));
+// `not-ours` cannot tell another wallet from this seed backed up again (NIP-44
+// is random), so the window says the backup was left unmarked: true either way.
+t.ok('the window says the backup was not marked (this device only)', await page.until(`(document.querySelector('[role="dialog"]')?.innerText ?? '').replace(/\\s+/g, ' ').includes(${JSON.stringify(RETIRE_NOTE)})`, 5000));
 t.equal('this device is still opted out', (await mark(a8)).out, '1');
 
 // --- 9 ------------------------------------------------------------------------
@@ -586,6 +594,47 @@ t.equal('the signer signed no backup', backupSignatures(a11.pk), 0);
 await openWallet();
 t.ok('the Spark card says the backup still reads as turned off', await noteShown(REOPEN_NOTE), (await dialogText()).slice(0, 160));
 await shootBoth('spark-card-reopen-note', REOPEN_NOTE);
+await closeWallet();
+
+// --- 12 -----------------------------------------------------------------------
+console.log('\n12. The signer answers for ANOTHER account mid-read: nothing is written');
+const a12 = account();
+const a12b = account();
+const b12 = putBackup(a12, { createdAt: T, retired: false, on: [relay, slow] });
+const b12b = putBackup(a12b, { createdAt: T, retired: false, on: [relay, slow] });
+await openedAtSignIn(a12, b12, { relays: [PORT, SLOW] });
+logAt = tagLog.length;
+t.ok('Disconnect is pressed', await pressDisconnect());
+// The restamp starts once the mark is written; the slow relay then holds its
+// read open for 4 s, and the signer switches accounts inside that window.
+t.ok('the mark is written (the restamp is reading)', await page.until(`localStorage.getItem(${JSON.stringify(`bmb:spark:opted_out:${a12.npub}`)}) === '1'`, 10000));
+who = a12b;
+t.equal('the other account\'s signature is refused', await nextOutcome(logAt), 'retired: stale');
+t.equal('nothing was written under this account', backupEventsSent(a12.pk), 0);
+t.equal('...nor under the other one', backupEventsSent(a12b.pk), 0);
+t.ok('this account\'s backup is untouched', sameEvent(backupOnRelay(a12.pk), b12) && sameEvent(backupOnRelay(a12.pk, slow), b12));
+t.ok('the other account\'s backup is untouched', sameEvent(backupOnRelay(a12b.pk), b12b) && sameEvent(backupOnRelay(a12b.pk, slow), b12b));
+who = a12;
+await closeWallet();
+
+// --- 13 -----------------------------------------------------------------------
+console.log('\n13. This device\'s mark changes mid-read: the restamp stops before it signs');
+const a13 = account();
+const b13 = putBackup(a13, { createdAt: T, retired: false, on: [relay, slow] });
+await openedAtSignIn(a13, b13, { relays: [PORT, SLOW] });
+logAt = tagLog.length;
+t.ok('Disconnect is pressed', await pressDisconnect());
+t.ok('the mark is written (the restamp is reading)', await page.until(`localStorage.getItem(${JSON.stringify(`bmb:spark:opted_out:${a13.npub}`)}) === '1'`, 10000));
+// What a Restore press writes: a newer '0'.
+await js(`(() => {
+  localStorage.setItem(${JSON.stringify(`bmb:spark:opted_out:${a13.npub}`)}, '0');
+  localStorage.setItem(${JSON.stringify(`bmb:spark:mark_at:${a13.npub}`)}, String(Date.now()));
+  return 1;
+})()`);
+t.equal('the overtaken press writes nothing', await nextOutcome(logAt), 'retired: stale');
+t.equal('the signer was not asked to sign a backup', backupSignatures(a13.pk), 0);
+t.equal('no backup event was sent', backupEventsSent(a13.pk), 0);
+t.ok('the backup is untouched', sameEvent(backupOnRelay(a13.pk), b13) && sameEvent(backupOnRelay(a13.pk, slow), b13));
 await closeWallet();
 
 // --- The guards -----------------------------------------------------------------

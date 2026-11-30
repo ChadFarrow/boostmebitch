@@ -191,8 +191,8 @@ export function WalletModal({ onClose }: Props) {
   ) : sparkTagNote === 'retire' && activeRail !== 'spark' ? (
     <div className="text-[11px] text-muted border border-bone/15 rounded p-3">
       Spark is turned off on this device <strong className="text-bone">only</strong>.
-      Its backup on Nostr could not be marked as turned off, so OnlyBoosts or
-      your other devices may still open it.
+      The Spark backup on Nostr was not marked as turned off, so OnlyBoosts or
+      your other devices may still open a wallet from it.
     </div>
   ) : null;
 

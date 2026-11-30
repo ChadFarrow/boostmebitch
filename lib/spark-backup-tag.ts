@@ -33,21 +33,31 @@ export async function markSparkBackup(
   console.info(`[spark] backup ${retired ? 'retired' : 'reopened'} tag: ${outcome}`);
 
   const { sparkTagNote, setSparkTagNote } = useApp.getState();
+  const clear = () => { if (sparkTagNote?.npub === identity.npub) setSparkTagNote(null); };
+  const say = () => setSparkTagNote({ npub: identity.npub, kind: retired ? 'retire' : 'reopen' });
   switch (outcome) {
     case 'stamped':
     case 'same':
-    // No backup, or the backup is another wallet's: there is nothing of THIS
-    // wallet's on Nostr to mark, so there is nothing to warn about either.
+    // No backup at all: nothing on Nostr can open a wallet, so nothing to say.
     case 'absent':
+      clear();
+      break;
+    // The backup changed since this wallet opened here. That is usually
+    // another wallet — but NIP-44 ciphertext is random, so THIS seed backed up
+    // again (a re-paste, another app) has a new id and a new fingerprint too,
+    // and `not-ours` cannot tell the two apart. On a retire, say that the
+    // backup was left unmarked, which is true either way. On a reopen, the
+    // backup this wallet opened from has been replaced, so there is nothing
+    // of its own to report.
     case 'not-ours':
-      if (sparkTagNote?.npub === identity.npub) setSparkTagNote(null);
+      if (retired) say(); else clear();
       break;
     // A later press overtook this one; that press speaks for itself.
     case 'stale':
       break;
     // The backup may still say the opposite of what the user just did.
     default:
-      setSparkTagNote({ npub: identity.npub, kind: retired ? 'retire' : 'reopen' });
+      say();
   }
   return outcome;
 }
