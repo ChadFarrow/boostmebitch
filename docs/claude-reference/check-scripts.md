@@ -61,7 +61,7 @@ Moved word for word from `CLAUDE.md` on 2026-11-29, so the files every session l
 | `check:replyspam` | `spamReplyIds`, `mutedWordHit` | spam shown, or real replies folded |
 | `check:newmusic` | `new-music.ts`, `parsePublisherRef` | old albums called new, new ones missed |
 | `check:opml` | `parseOpml`, `planOpmlImport` (what leaves the device) | a paid feed's key sent to Podcast Index |
-| `check:moved` | `moved-feeds.ts` — which hosts are closed, the copy a dead feed follows unasked | a copycat feed collects boosts |
+| `check:moved` | `moved-feeds.ts` — which hosts are closed, the copy a dead feed follows unasked; which redirect chain is a 301 move and which PI entry may stand in for it (#708) | a copycat feed collects boosts; a 302 or another guid's feed is read as the show |
 | `check:demu` | `isDemuFeed` | Wavlake passes as DeMu |
 | `check:irc` | `lib/irc/protocol.ts`, `lib/irc/shows.ts` | typed text becomes a second IRC command |
 | `check:trackorder` | `listedTrackGuids`, `onlyListedEpisodes`, `rssCatchUpAfter`, `compareEpisodeOrder`, `piCeilingCutList` | a show lists a deleted episode, or hides a real one |

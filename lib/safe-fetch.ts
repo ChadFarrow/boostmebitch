@@ -195,8 +195,19 @@ const MAX_REDIRECTS = 5;
  * no abort signal at all. The URLs here are attacker-chosen, so that turned the
  * 8 MB cap into "whatever the server can hold". The in-memory bounded caches
  * and the CDN `s-maxage` still cache these responses.
+ *
+ * `hops`, when given, receives each redirect this call followed — its 3xx
+ * status and the resolved target, in order — so a feed read can tell a feed
+ * that MOVED (301/308 only, `permanentMoveTarget` in lib/moved-feeds.ts) from
+ * one a host serves through a 302. It records; it changes no decision above.
+ * A local structural type rather than an import: `check:ssrf` loads this file
+ * under plain Node, which cannot resolve an extensionless relative import.
  */
-export async function safeFetch(rawUrl: string, init?: RequestInit): Promise<Response> {
+export async function safeFetch(
+  rawUrl: string,
+  init?: RequestInit,
+  hops?: { status: number; to: string }[],
+): Promise<Response> {
   const base: RequestInit & { next?: unknown } = { ...init };
   delete base.next;
   let url = rawUrl;
@@ -209,5 +220,6 @@ export async function safeFetch(rawUrl: string, init?: RequestInit): Promise<Res
     if (!loc) return res; // 3xx without a target — hand it back as-is
     if (hop >= MAX_REDIRECTS) throw new Error('unsafe fetch url (too many redirects)');
     url = new URL(loc, url).toString();
+    hops?.push({ status: res.status, to: url });
   }
 }

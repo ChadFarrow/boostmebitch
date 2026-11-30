@@ -1,6 +1,9 @@
 // Pins lib/moved-feeds.ts — the decisions behind following a favorite whose
 // feed host closed (RSS Blue, 2026-11-14). See
-// docs/superpowers/specs/2026-11-14-moved-feeds-design.md.
+// docs/superpowers/specs/2026-11-14-moved-feeds-design.md. And (#708) the show
+// page following a feed that MOVED with a 301 to another Podcast Index entry
+// with the same guid: which redirect chain is a move, and which entry may
+// stand in for the one `/podcasts/byguid` answered.
 //
 // Every function here decides something a person cannot undo by looking:
 // which host counts as closed (a lookalike must not), which copy receives
@@ -10,7 +13,7 @@
 
 import {
   closedService, itemOnClosedHost, normTitle, pickLiveTwin, movedCandidates, matchTracks, planSwap, mergeResolvedRow,
-  movedFooterKind,
+  movedFooterKind, permanentMoveTarget, pickMovedEntry,
 } from '../lib/moved-feeds.ts';
 import { importFreeProblems, explainImportFree } from './import-free.mjs';
 
@@ -157,6 +160,63 @@ check('a resolved medium wins over the painted hint',
 // republished the old guid (final review, 2026-11-14).
 check('no painted row: removed since the paint, so not re-added',
   mergeResolvedRow(undefined, { addedAt: 7, medium: 'music' }), null);
+
+console.log('permanentMoveTarget');
+const OLD_URL = 'https://feeds.fountain.fm/uv4pyDVtNAiiCCx5emOU';
+const NEW_URL = 'https://serve.podhome.fm/rss/56fbb1aa-da79-5e4b-bebc-3b934ab8914c';
+check('one 301 that landed: the new address',
+  permanentMoveTarget(OLD_URL, [{ status: 301, to: NEW_URL }], true), NEW_URL);
+check('a 308 is a move too',
+  permanentMoveTarget(OLD_URL, [{ status: 308, to: NEW_URL }], true), NEW_URL);
+check('a chain of 301s: where it ended',
+  permanentMoveTarget(OLD_URL, [{ status: 301, to: 'https://a.example/x' }, { status: 301, to: NEW_URL }], true), NEW_URL);
+// Libsyn serves feeds through a 302 to `destinations`: a host serving its
+// feed, not a new home. One temporary hop anywhere makes the chain no move.
+check('a 302 alone is not a move',
+  permanentMoveTarget(OLD_URL, [{ status: 302, to: NEW_URL }], true), null);
+check('a 307 alone is not a move',
+  permanentMoveTarget(OLD_URL, [{ status: 307, to: NEW_URL }], true), null);
+check('a 301 then a 302 is not a move',
+  permanentMoveTarget(OLD_URL, [{ status: 301, to: 'https://a.example/x' }, { status: 302, to: NEW_URL }], true), null);
+check('a 302 then a 301 is not a move',
+  permanentMoveTarget(OLD_URL, [{ status: 302, to: 'https://a.example/x' }, { status: 301, to: NEW_URL }], true), null);
+check('a 301 to a page that did not answer 2xx is not a new home',
+  permanentMoveTarget(OLD_URL, [{ status: 301, to: NEW_URL }], false), null);
+check('no redirect: nothing moved', permanentMoveTarget(OLD_URL, [], true), null);
+check('a chain back to where it started moved nowhere',
+  permanentMoveTarget(OLD_URL, [{ status: 301, to: 'https://a.example/x' }, { status: 301, to: OLD_URL }], true), null);
+check('a hop with no target is not a move',
+  permanentMoveTarget(OLD_URL, [{ status: 301, to: '' }], true), null);
+
+console.log('pickMovedEntry');
+const LB = '56fbb1aa-da79-5e4b-bebc-3b934ab8914c';
+// The REAL shapes the server passes: `old` is the normalized Podcast that
+// `getPodcast` built (`buildPodcast` copies id, podcastGuid and url as PI
+// sent them), `cand` is PI's raw `/podcasts/byfeedurl` record. Local
+// Bitcoiners, measured 2026-11-29: byguid answered 7683299, the Podhome
+// address is 8129640.
+const oldPodcast = { id: 7683299, podcastGuid: LB, url: OLD_URL, title: 'Local Bitcoiners', author: 'Local Bitcoiners', image: 'x', categories: {} };
+const newRaw = { id: 8129640, podcastGuid: LB, url: NEW_URL, title: 'Local Bitcoiners', author: 'Local Bitcoiners', dead: 0, lastHttpStatus: 200 };
+check('the entry at the new address, same guid, answering: taken',
+  pickMovedEntry(oldPodcast, newRaw)?.id, 8129640);
+check('a 3xx last crawl still answers', pickMovedEntry(oldPodcast, { ...newRaw, lastHttpStatus: 304 })?.id, 8129640);
+check('the same entry is PI having updated it in place: not a move',
+  pickMovedEntry(oldPodcast, { ...newRaw, id: 7683299 }), null);
+check('another guid at the new address: never taken',
+  pickMovedEntry(oldPodcast, { ...newRaw, podcastGuid: '00000000-0000-0000-0000-000000000000' }), null);
+check('the new entry has no guid: not taken', pickMovedEntry(oldPodcast, { ...newRaw, podcastGuid: '' }), null);
+check('the old entry has no guid: nothing to match, not taken',
+  pickMovedEntry({ ...oldPodcast, podcastGuid: '' }, { ...newRaw, podcastGuid: '' }), null);
+check('marked dead: not taken', pickMovedEntry(oldPodcast, { ...newRaw, dead: 1 }), null);
+check('on a closed host: not taken',
+  pickMovedEntry(oldPodcast, { ...newRaw, url: 'https://feeds.rssblue.com/local-bitcoiners' }), null);
+check('no last crawl status: not an answer', pickMovedEntry(oldPodcast, { ...newRaw, lastHttpStatus: undefined }), null);
+check('a 0 status: not an answer', pickMovedEntry(oldPodcast, { ...newRaw, lastHttpStatus: 0 }), null);
+check('a 404 last crawl: not taken', pickMovedEntry(oldPodcast, { ...newRaw, lastHttpStatus: 404 }), null);
+check('a 500 last crawl: not taken', pickMovedEntry(oldPodcast, { ...newRaw, lastHttpStatus: 500 }), null);
+check('a string id is not an entry', pickMovedEntry(oldPodcast, { ...newRaw, id: '8129640' }), null);
+check('no candidate', pickMovedEntry(oldPodcast, null), null);
+check('PI answered an empty list (feed: [] reads as undefined)', pickMovedEntry(oldPodcast, undefined), null);
 
 const problems = importFreeProblems('lib/moved-feeds.ts');
 if (problems.length) {
