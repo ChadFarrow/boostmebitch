@@ -35,10 +35,18 @@
 //
 // Needs the app running (`npm run dev`, or `npm run build && npm start`) and
 // network access to Spark's operators.
+//
+// `E2E_SHOTS=<folder>` saves the phase-1 Spark form with its note as
+// `spark-form-desktop.png` (1280 x 800) and `spark-form-phone.png` (390 x 844,
+// CDP emulation): the review gate's screenshots, which need a signed-in page
+// and a retired backup, so `scripts/review-screens.mjs` cannot take them.
+// `E2E_LIGHT=1` runs in the light theme and adds `-light` to the names.
 
 import { createRelay } from './local-relay.mjs';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44, nip04 } from 'nostr-tools';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { generateMnemonic } from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
 
@@ -184,6 +192,13 @@ async function pickSpark() {
   if (ok) await js(`(() => { [...document.querySelectorAll('[role="dialog"] button.card')].find((b) => /Spark/.test(b.textContent)).click(); return 1; })()`);
   return ok;
 }
+const SHOTS = process.env.E2E_SHOTS;
+const LIGHT = !!process.env.E2E_LIGHT;
+async function shoot(name) {
+  if (!SHOTS) return;
+  const shot = await send('Page.captureScreenshot', { format: 'png' });
+  await writeFile(join(SHOTS, `${name}${LIGHT ? '-light' : ''}.png`), Buffer.from(shot.result?.data ?? shot.data, 'base64'));
+}
 const RETIRED_NOTE = 'Your saved Spark wallet was turned off';
 const noteShown = () => js(`(document.querySelector('[role="dialog"]')?.innerText ?? '').includes(${JSON.stringify(RETIRED_NOTE)})`);
 // End the previous page — and the Spark wallet it may still run — before a
@@ -203,6 +218,7 @@ async function signIn(acct, extra = {}) {
     localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify([`ws://127.0.0.1:${PORT}`]))});
     localStorage.setItem('bmb:npub', ${JSON.stringify(acct.npub)});
     localStorage.setItem('bmb:signer', ${JSON.stringify(extra.signer ?? 'nip07')});
+    if (${LIGHT}) localStorage.setItem('bmb:theme', 'light');
     for (const [k, v] of ${JSON.stringify(Object.entries(extra.items ?? {}))}) localStorage.setItem(k, v);
     return 1;
   })()`);
@@ -212,7 +228,7 @@ const now = Math.floor(Date.now() / 1000);
 const T = now - 3600; // every backup was written an hour ago
 
 console.log(`\n  relay ws://127.0.0.1:${PORT}  app ${APP}\n`);
-await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
 await load();
 
 // --- 1 ------------------------------------------------------------------------
@@ -232,16 +248,23 @@ t.equal('no Spark wallet was started', sparkRequests - sparkBefore, 0);
 await openWallet();
 t.ok('the picker offers Spark', await pickSpark());
 t.ok('the Spark form says the saved wallet was turned off', await page.until(`(document.querySelector('[role="dialog"]')?.innerText ?? '').includes(${JSON.stringify(RETIRED_NOTE)})`, 5000));
+await shoot('spark-form-desktop');
 await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
 await wait(500);
 t.ok('phone: the note is on screen', await noteShown());
 t.ok('phone: the form with the note does not scroll sideways', (await overflowPx()) <= 0, `overflow ${await overflowPx()}px`);
-if (process.env.E2E_SHOT) {
-  const { writeFile } = await import('node:fs/promises');
-  const shot = await send('Page.captureScreenshot', { format: 'png' });
-  await writeFile(process.env.E2E_SHOT, Buffer.from(shot.result?.data ?? shot.data, 'base64'));
+await shoot('spark-form-phone');
+if (SHOTS) {
+  // For the review gate's notes: the note's box and every small control.
+  console.log('         phone: ' + await js(`(() => {
+    const d = document.querySelector('[role="dialog"]');
+    const n = [...d.querySelectorAll('div')].filter((x) => x.textContent.startsWith(${JSON.stringify(RETIRED_NOTE)})).pop();
+    const r = n.getBoundingClientRect();
+    const small = [...d.querySelectorAll('button, input, textarea')].map((el) => { const b = el.getBoundingClientRect(); return { name: (el.getAttribute('aria-label') || el.textContent || el.tagName).trim().slice(0, 24), w: Math.round(b.width), h: Math.round(b.height) }; }).filter((x) => x.w > 0 && (x.w < 24 || x.h < 24));
+    return JSON.stringify({ scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth, note: { w: Math.round(r.width), h: Math.round(r.height) }, small });
+  })()`));
 }
-await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
 await wait(500);
 t.ok('the backup on the relay is untouched (same id, still retired)', sameEvent(backupOnRelay(a1.pk), b1));
 
