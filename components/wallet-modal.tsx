@@ -9,6 +9,7 @@ import { hasSpark, sparkAvailable, sparkLastFailure, subscribeSparkFailure } fro
 import { hasWebln, isWeblnEnabled, weblnEnable } from '@/lib/v4v/webln';
 import { clearOtherWallets } from '@/lib/v4v/wallets';
 import { recordLastRail } from '@/lib/nostr';
+import { markSparkBackup } from '@/lib/spark-backup-tag';
 import { useApp } from '@/lib/store';
 import { storage } from '@/lib/storage';
 // `next/dynamic`: <NwcWallet> imports the SDK-bearing lib/v4v/nwc.ts, and this
@@ -95,6 +96,8 @@ export function WalletModal({ onClose }: Props) {
   // first thing the person sees, so its row says so and the form says why (#304).
   const sparkDidNotOpen = useSyncExternalStore(subscribeSparkFailure, sparkLastFailure, () => null)?.op === 'connect';
   const backupWithheld = useApp((s) => s.walletBackupWithheld);
+  // A press meant to mark the Spark backup on Nostr and it did not land (#736).
+  const sparkTagNote = useApp((s) => (identity && s.sparkTagNote?.npub === identity.npub ? s.sparkTagNote.kind : null));
   const [view, setView] = useState<WalletView>(firstView);
   // Sync view when wallet state changes externally (e.g. auto-restore completes
   // after the modal is already open, or a disconnect fires from outside).
@@ -111,8 +114,14 @@ export function WalletModal({ onClose }: Props) {
   });
 
 
+  // A new wallet that replaced a connected Spark retires Spark's backup on
+  // Nostr too (#736), without waiting: the new wallet is already the payer.
+  function retireReplacedSpark(replaced: boolean) {
+    if (replaced && identity) void markSparkBackup(identity, true);
+  }
+
   async function handleConnected(rail: Rail, opts?: { keepOpen?: boolean }) {
-    await clearOtherWallets(rail, identity?.npub);
+    retireReplacedSpark(await clearOtherWallets(rail, identity?.npub));
     // A connect that worked but left the card something to say — Spark's pasted
     // seed whose backup reached no relay — stays open on that card. The other
     // rails are cleared either way: this IS the new wallet.
@@ -138,7 +147,7 @@ export function WalletModal({ onClose }: Props) {
     // WebLN has only one action — skip the form, enable inline, close on success.
     try {
       await weblnEnable();
-      await clearOtherWallets('webln', identity?.npub);
+      retireReplacedSpark(await clearOtherWallets('webln', identity?.npub));
       onClose();
     } catch {
       // Enable failed (user denied) — fall back to the form so they see the error.
@@ -170,10 +179,28 @@ export function WalletModal({ onClose }: Props) {
     headerSub = null;
   }
 
+  // The Spark mark that did not land (#736), shown where the wallet it is
+  // about stands: over the Spark card after a reopen, and anywhere Spark is
+  // not running after a retire.
+  const tagNote = sparkTagNote === 'reopen' && activeRail === 'spark' ? (
+    <div className="text-[11px] text-muted border border-bone/15 rounded p-3">
+      Spark is open on this device, but its backup on Nostr still says it is
+      turned off, so OnlyBoosts and your other devices will{' '}
+      <strong className="text-bone">not</strong> open it by themselves.
+    </div>
+  ) : sparkTagNote === 'retire' && activeRail !== 'spark' ? (
+    <div className="text-[11px] text-muted border border-bone/15 rounded p-3">
+      Spark is turned off on this device <strong className="text-bone">only</strong>.
+      The Spark backup on Nostr was not marked as turned off, so OnlyBoosts or
+      your other devices may still open a wallet from it.
+    </div>
+  ) : null;
+
   function renderBody() {
     if (view.kind === 'connected') {
       return (
         <div className="p-5 space-y-4">
+          {tagNote}
           {activeRail === 'nwc' && (
             <NwcWallet mode="card" onDisconnected={handleDisconnected} />
           )}
@@ -225,6 +252,7 @@ export function WalletModal({ onClose }: Props) {
         : onlyRow ? null : { kind: 'picker', switching: false };
       return (
         <div className="p-5 space-y-4">
+          {tagNote}
           {back && (
             <button
               onClick={() => setView(back)}
@@ -268,6 +296,7 @@ export function WalletModal({ onClose }: Props) {
 
     return (
       <div className="p-5 space-y-3">
+        {tagNote}
         {/* A withholding the user cannot otherwise account for. On Amber the
             page-load restore of the Spark seed and the NWC backup is skipped on
             purpose — Amber renders decrypted plaintext in its approval sheet, so

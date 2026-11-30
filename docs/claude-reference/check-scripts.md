@@ -7,7 +7,7 @@ Moved word for word from `CLAUDE.md` on 2026-11-29, so the files every session l
 | Command | Pins | Cost of silent breakage |
 | --- | --- | --- |
 | `check:spark` | `sparkMnemonicFromKey`, `deriveBackupKey`, `sparkAccountNumber` through the INSTALLED Spark SDK | every derived wallet moves; every backup unreadable; an SDK bump opens an empty wallet for every seed |
-| `check:sparkretired` | `sparkSignInVerdict`, `parseSparkMark`, `remoteStateOf`, `isRetiredBackup` — whether a Spark backup tagged `["status","retired"]` (OnlyBoosts, #736) or this device's mark wins at sign-in | a wallet the user turned off comes back and pays; or every pre-#736 opt-out is overruled and those wallets come back |
+| `check:sparkretired` | `sparkSignInVerdict`, `parseSparkMark`, `remoteStateOf`, `isRetiredBackup` — whether a Spark backup tagged `["status","retired"]` (OnlyBoosts, #736) or this device's mark wins at sign-in; and the write half: `sparkRestampVerdict`, `restampTags`, `restampCreatedAt`, `newestBackup`, the `bmb:spark:backup` record | a wallet the user turned off comes back and pays; or every pre-#736 opt-out is overruled and those wallets come back; or a press retires a wallet replaced elsewhere, strips another app's tag, or restamps a stale backup over a newer one |
 | `check:sanitizer` | `safeUrlAttr` — the show-notes URL allowlist | a feed runs JS beside the wallet |
 | `check:ssrf` | `assertSafeFetchUrl` | feed data aims the server at cloud metadata |
 | `check:liveblock` | `parseLiveBlock` — Split Kit live-value → value block | a live show pays the wrong node, or drops an artist |

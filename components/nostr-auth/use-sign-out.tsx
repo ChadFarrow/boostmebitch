@@ -38,6 +38,7 @@ export function useSignOut(): [() => Promise<void>, ReactNode] {
   const setMutesSync = useApp((s) => s.setMutesSync);
   const setWalletRestoring = useApp((s) => s.setWalletRestoring);
   const setSparkRetiredFor = useApp((s) => s.setSparkRetiredFor);
+  const setSparkTagNote = useApp((s) => s.setSparkTagNote);
 
   async function signout() {
     // The local signer is the only kind where signing out destroys something:
@@ -89,6 +90,7 @@ export function useSignOut(): [() => Promise<void>, ReactNode] {
     sparkDisconnect();
     setWalletRestoring(false);
     setSparkRetiredFor(null);
+    setSparkTagNote(null);
     // Anything queued belongs to the account going away — see flushSummaries.
     cancelQueuedSummaries();
     setIdentity(null);
