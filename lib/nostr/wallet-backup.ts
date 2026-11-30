@@ -22,6 +22,7 @@ import { collectEventsDetailed, fetchLatestEventDetailed } from './event-queries
 import { backupReadRelays, resolvePublishRelays } from './relays';
 import { activeNostr, requireNip44, decryptWithTimeout, type DecryptPurpose } from './signer';
 import { encodeAmberSafe, decodeAmberSafe } from './amber-safe-text';
+import { signedEventMatchesTemplate } from './amber-callback-url';
 import {
   newestBackup,
   restampCreatedAt,
@@ -302,16 +303,17 @@ async function restampOnce(identity: NostrIdentity, retired: boolean): Promise<S
 
   const nostr = activeNostr();
   if (!nostr) return 'unsent';
+  const template = {
+    kind: WALLET_BACKUP_KIND,
+    created_at: restampCreatedAt(event.created_at, Date.now() / 1000),
+    tags: restampTags(event.tags, WALLET_BACKUP_D_TAG, retired),
+    content: event.content,
+  };
   let signed: Event;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     signed = await Promise.race([
-      nostr.signEvent({
-        kind: WALLET_BACKUP_KIND,
-        created_at: restampCreatedAt(event.created_at, Date.now() / 1000),
-        tags: restampTags(event.tags, WALLET_BACKUP_D_TAG, retired),
-        content: event.content,
-      }),
+      nostr.signEvent(template),
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('signer did not answer')), RESTAMP_SIGN_WAIT_MS); }),
     ]);
   } catch {
@@ -319,7 +321,16 @@ async function restampOnce(identity: NostrIdentity, retired: boolean): Promise<S
   } finally {
     clearTimeout(timer);
   }
-  if (signed.pubkey !== identity.pubkey || signed.content !== event.content || !stillMeant()) return 'stale';
+  // What was signed must be what was asked, for EVERY signer (Amber checks
+  // this itself; NIP-07, bunker and local do not): another kind or d tag is
+  // another coordinate, a dropped status tag is a mark that silently did not
+  // happen, and another created_at may no longer be newer than what was read.
+  if (
+    signed.pubkey !== identity.pubkey
+    || !signedEventMatchesTemplate(signed, template)
+    || signed.created_at !== template.created_at
+    || !stillMeant()
+  ) return 'stale';
   const note = await publishSignedEvent(signed, targets);
   if (note.acceptedRelays.length === 0) return 'unsent';
   recordSparkBackup(identity.npub, signed);

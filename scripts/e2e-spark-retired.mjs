@@ -50,6 +50,9 @@
 //      another's coordinate.
 //  13. This device's mark changes while the restamp reads (a later press): the
 //      restamp stops before it asks the signer (`stale`).
+//  14. The signer signs something other than what it was asked (the status tag
+//      dropped): the restamp refuses it, as Amber's own check would, so a
+//      NIP-07, bunker or local signer gets the same guard.
 //
 // The public relays the backup read always adds (DEFAULT_RELAYS) are blocked for
 // the whole run, and the run proves the block held: a public relay that answered
@@ -116,6 +119,7 @@ function account() {
   return { sk, pk, npub: nip19.npubEncode(pk), convo: nip44.v2.utils.getConversationKey(sk, pk) };
 }
 let who = account(); // the account the NIP-07 stub signs for
+let tamper = null; // when set, the stub signs tamper(template) instead of what it was asked (phase 14)
 
 const received = []; // every EVENT a local relay was sent, with the relay's port
 const relayAt = (opts) => {
@@ -220,7 +224,7 @@ page.on(async (m) => {
     if (fn === 'getPublicKey') out = who.pk;
     else if (fn === 'signEvent') {
       if (isBackupOf(who.pk)({ ...args[0], pubkey: who.pk })) signedBackups.push(who.pk);
-      out = finalizeEvent(args[0], who.sk);
+      out = finalizeEvent(tamper ? tamper(args[0]) : args[0], who.sk);
     }
     else if (fn === 'nip44.encrypt') out = nip44.v2.encrypt(args[1], who.convo);
     else if (fn === 'nip44.decrypt') { decrypted.push(args[1]); out = nip44.v2.decrypt(args[1], who.convo); }
@@ -635,6 +639,20 @@ t.equal('the overtaken press writes nothing', await nextOutcome(logAt), 'retired
 t.equal('the signer was not asked to sign a backup', backupSignatures(a13.pk), 0);
 t.equal('no backup event was sent', backupEventsSent(a13.pk), 0);
 t.ok('the backup is untouched', sameEvent(backupOnRelay(a13.pk), b13) && sameEvent(backupOnRelay(a13.pk, slow), b13));
+await closeWallet();
+
+// --- 14 -----------------------------------------------------------------------
+console.log('\n14. The signer signs another template: the restamp refuses it');
+const a14 = account();
+const b14 = putBackup(a14, { createdAt: T, retired: false });
+await openedAtSignIn(a14, b14);
+logAt = tagLog.length;
+tamper = (tpl) => ({ ...tpl, tags: tpl.tags.filter((x) => x[0] !== 'status') });
+t.ok('Disconnect is pressed', await pressDisconnect());
+t.equal('a signature over another template is refused', await nextOutcome(logAt), 'retired: stale');
+tamper = null;
+t.equal('no backup event was sent', backupEventsSent(a14.pk), 0);
+t.ok('the backup is untouched', sameEvent(backupOnRelay(a14.pk), b14));
 await closeWallet();
 
 // --- The guards -----------------------------------------------------------------
