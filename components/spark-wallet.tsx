@@ -84,6 +84,9 @@ interface Props {
 
 export function SparkWallet({ mode, onConnected, onDisconnected }: Props) {
   const identity = useApp((s) => s.identity);
+  // This page load found the account's backup retired and left it down (#736).
+  const retiredHere = useApp((s) => !!identity && s.sparkRetiredFor === identity.npub);
+  const setSparkRetiredFor = useApp((s) => s.setSparkRetiredFor);
   const [internalMode, setInternalMode] = useState<InternalMode>('idle');
   const [draftMnemonic, setDraftMnemonic] = useState<string | null>(null);
   const [confirmed, setConfirmed] = useState(false);
@@ -163,6 +166,7 @@ export function SparkWallet({ mode, onConnected, onDisconnected }: Props) {
       setDraftMnemonic(null);
       setConfirmed(false);
       setInternalMode('idle');
+      setSparkRetiredFor(null);
       onConnected?.();
     } catch (e) {
       // A failed init is already on screen as <SparkFailureNotice>; say it once.
@@ -197,6 +201,7 @@ export function SparkWallet({ mode, onConnected, onDisconnected }: Props) {
       }
       await sparkInitFromMnemonic({ mnemonic: m, ownerPubkey: identity.pubkey });
       setInternalMode('idle');
+      setSparkRetiredFor(null);
       onConnected?.();
     } catch (e) {
       setErr(sparkFailureIs(e) ? null : getErrorMessage(e, 'failed to restore wallet'));
@@ -246,6 +251,7 @@ export function SparkWallet({ mode, onConnected, onDisconnected }: Props) {
       });
       setPasteSeed('');
       setInternalMode('idle');
+      setSparkRetiredFor(null);
       if (backedUp) {
         onConnected?.();
       } else {
@@ -310,6 +316,18 @@ export function SparkWallet({ mode, onConnected, onDisconnected }: Props) {
   return (
     <div className="space-y-2">
       {confirmEl}
+      {/* A guard that silently withholds must say so (#736). The backup
+          carries ["status","retired"], written when the wallet was replaced
+          or disconnected, here or in another app that opens the same wallet
+          (OnlyBoosts), so sign-in did not open it by itself. */}
+      {retiredHere && (
+        <div className="text-[11px] text-muted border border-bone/15 rounded p-3">
+          Your saved Spark wallet was turned off, here or in another app such
+          as OnlyBoosts, so it did not open by itself. Tap{' '}
+          <strong className="text-bone">Restore from Nostr</strong> below to
+          open it again on this device.
+        </div>
+      )}
       <div className="text-xs text-bone/70 leading-relaxed">
         Self-custodial wallet. Mnemonic is NIP-44 encrypted to your pubkey and stored on your write relays.
       </div>

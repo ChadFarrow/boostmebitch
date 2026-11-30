@@ -31,6 +31,7 @@ import {
   STREAM_RATE_MAX_PER_MIN,
 } from './v4v/stream-ledger';
 import { coerceProfileMetadata } from './nostr/profile-metadata';
+import { parseSparkMark, type SparkDeviceMark } from './nostr/spark-backup-state';
 import { isPlaybackLogLine, PLAYBACK_LOG_CAP } from './playback-log-line';
 import { createObservable } from './pubsub';
 import { readHoldSnapshot, holdSnapshotFresh, MAX_SAVED_ROWS, type IrcHoldSnapshot } from './irc/protocol';
@@ -123,7 +124,8 @@ const KEYS = {
   followsPrefix: 'bmb:follows',       // per-npub last-known-good kind:3 follow set (hex[]) — a nuke-guard signal, see lib/nostr/follows.ts
   writeRelaysPrefix: 'bmb:wrelays',   // + ':<npub>' — that account's NIP-65 (kind:10002) WRITE relays, cached so the next load can read the shared lists from the same relays it publishes them to. NOT evictable: losing it re-opens the read-narrower-than-write window, see lib/nostr/relays.ts.
   listUnlockPrefix: 'bmb:list_unlock', // + ':<npub>' — '1' once THIS account has explicitly opened its private favorites/mutes on this device, which lets the two hydrators decrypt those two coordinates on load instead of asking again every cold start. LISTS ONLY: the wallet mnemonic is never covered, and reads `unattendedDecryptOk()` alone. Absent means "not asked for", which is the safe default and what a new device gets. Deliberately absent from EVICTABLE_PREFIXES — evicting it silently reinstates the notice the user dismissed, which reads as the setting not sticking.
-  sparkOptOutPrefix: 'bmb:spark:opted_out', // + ':<npub>' — set when THAT account explicitly disconnects Spark or replaces a CONNECTED Spark with another rail; suppresses auto-restore on its next login. Never set when Spark wasn't connected (connecting NWC/WebLN on a Spark-less device must not block a later restore). Cleared by every Spark connect path.
+  sparkOptOutPrefix: 'bmb:spark:opted_out', // + ':<npub>' — set when THAT account explicitly disconnects Spark or replaces a CONNECTED Spark with another rail; suppresses auto-restore on its next login. Never set when Spark wasn't connected (connecting NWC/WebLN on a Spark-less device must not block a later restore). Cleared by every Spark connect path. The account's BACKUP now carries the same word as `["status","retired"]` (#736), and the newer of the two wins — see `sparkMarkAtPrefix` and lib/nostr/spark-backup-state.ts.
+  sparkMarkAtPrefix: 'bmb:spark:mark_at', // + ':<npub>' — WHEN `bmb:spark:opted_out:<npub>` was last written (ms), so the sign-in can tell whether the backup's retired tag or this device's mark is newer (#736). A separate key so the mark itself stays '1'/'0' and a build from before this rule still reads it. Absent = a mark written before the time was kept; see `markTime` in lib/nostr/spark-backup-state.ts for what that is worth. Not a cache: deliberately absent from EVICTABLE_PREFIXES.
   // NOTE: the bare `bmb:spark:opted_out` (no npub suffix) is a DEAD key from
   // the pre-per-npub code. It is deliberately never read or written — see the
   // long note in sparkOptOut.get. It still sits in the localStorage of anyone
@@ -574,6 +576,19 @@ function draftKey(npub: string | null, editId?: string) {
 
 function identityKey(prefix: string, npub: string | null | undefined) {
   return `${prefix}:${npub ?? 'guest'}`;
+}
+
+/**
+ * Write the Spark "do not restore" mark and the time it was written (#736).
+ * The old time goes FIRST: a mark whose time write then fails reads as one
+ * written before times were kept (`markTime`), never as a new mark wearing an
+ * old mark's time, which could lose to a backup it is newer than.
+ */
+function writeSparkMark(npub: string | null | undefined, mark: SparkDeviceMark): boolean {
+  safeRemove(identityKey(KEYS.sparkMarkAtPrefix, npub));
+  const ok = safeSet(identityKey(KEYS.sparkOptOutPrefix, npub), mark.out ? '1' : '0');
+  if (ok && mark.at !== null) safeSet(identityKey(KEYS.sparkMarkAtPrefix, npub), String(Math.floor(mark.at)));
+  return ok;
 }
 
 /** One saved IRC hold per channel; IRC channel names compare without case. */
@@ -1029,11 +1044,21 @@ export const storage = {
       const scoped = safeGet(identityKey(KEYS.sparkOptOutPrefix, npub));
       return scoped === '1';
     },
-    set: (npub: string | null | undefined) =>
-      safeSet(identityKey(KEYS.sparkOptOutPrefix, npub), '1'),
+    /**
+     * The mark with the time it was written (#736): the sign-in compares it
+     * with the backup's `["status","retired"]` tag, and the newer word wins
+     * (`sparkSignInVerdict`). Null = no opinion recorded.
+     */
+    mark: (npub: string | null | undefined): SparkDeviceMark | null =>
+      parseSparkMark(
+        safeGet(identityKey(KEYS.sparkOptOutPrefix, npub)),
+        safeGet(identityKey(KEYS.sparkMarkAtPrefix, npub)),
+      ),
+    set: (npub: string | null | undefined) => writeSparkMark(npub, { out: true, at: Date.now() }),
     /** Records an explicit "this account wants Spark" — see the tri-state note. */
-    clear: (npub: string | null | undefined) =>
-      safeSet(identityKey(KEYS.sparkOptOutPrefix, npub), '0'),
+    clear: (npub: string | null | undefined) => writeSparkMark(npub, { out: false, at: Date.now() }),
+    /** Record the BACKUP's word as this device's, at the backup's own time. */
+    adopt: (npub: string | null | undefined, mark: SparkDeviceMark) => writeSparkMark(npub, mark),
   },
 
   /** Per-npub opt-in flag: '1' when the user wants their NWC connection

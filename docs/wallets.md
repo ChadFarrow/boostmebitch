@@ -175,4 +175,16 @@ The paste path deserves its own note: it warns rather than failing the connect, 
 
 **Post-restore balance race.** `<ReadyPanel>` attaches the SDK event listener BEFORE the first balance call, then re-polls at 2s/5s/12s — otherwise the initial sync can complete between init resolving and the listener attaching, leaving the panel stuck at a cached 0.
 
+### The backup's "retired" tag, and why the sign-in reads it first (#736)
 
+**OnlyBoosts opens the SAME Spark wallet** — the same derivation and the same kind:30078 backup (d `boostmebitch:wallet:spark`, the bare words NIP-44'd to self), so a wallet made here opens there and back. It writes `["status","retired"]` on that backup when the user replaces or disconnects the wallet there, republishing the same content (ReedBTC/onlyboosts `docs/onboarding.md`, "Replacing It Without It Coming Back"). This app kept its "do not restore" mark in ONE browser (`bmb:spark:opted_out:<npub>`), so a wallet the user turned off came back at sign-in on any other device, a cleared browser or the other app — and with no other wallet there, it paid.
+
+**The rule is `sparkSignInVerdict` (`lib/nostr/spark-backup-state.ts`, import-free, `check:sparkretired`): the NEWER of the backup's tag and this device's mark wins; a tie goes to the device.** The mark's time lives in `bmb:spark:mark_at:<npub>` (`docs/storage.md`). A newer retired backup is not restored and is adopted as this device's mark; a newer untagged backup overrules a timed opt-out (the wallet reopened elsewhere) **unless another wallet is connected here**, because two live wallets on one device is how an unchosen one pays. An opt-out from before the time was kept beats every backup.
+
+**`doLoadProfile` reads the head (`readSparkBackup`) and decides BEFORE any decrypt.** A retired backup's seed is never put in front of a signer, and the same event goes to `decryptSparkBackup`. Three things in that wiring are not derivable from the rule and each one, broken, loses money or a backup:
+
+- **A "no" never falls through to the login backfill.** With an event in hand `trustworthy` is true and the local fast path's `derived` is the running wallet, so every backfill guard passes and the publish would REPLACE the retired backup, which may hold a pasted, funded seed. The backfill runs only when the read returned no event or an empty tombstone.
+- **The local fast path's derived wallet comes DOWN on a "no"** — only while `sparkSeedIsActive(derived)`, so a seed pasted during the read survives. **It is live until the read lands**, a few seconds on a first sign-in; OnlyBoosts holds payments for that read and this app does not yet.
+- **The mark is read at the verdict, not at the top**: a "Restore from Nostr" or Disconnect pressed during the read wrote a newer word, and it wins.
+
+`sparkRetiredFor` in the store puts the withholding on screen: the Spark form says the saved wallet was turned off and that **Restore from Nostr** opens it. That press restores a tagged backup and writes a newer `'0'`, so it sticks on this device — **but this app does not write or clear the tag yet**: OnlyBoosts still sees the wallet retired, and a disconnect here is still this device's word only. Writing the tag is the second half of #736.

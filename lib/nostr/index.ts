@@ -174,6 +174,8 @@ export {
 export {
   fetchEncryptedMnemonic,
   fetchEncryptedMnemonicDetailed,
+  readSparkBackup,
+  decryptSparkBackup,
   publishEncryptedMnemonic,
   fetchEncryptedNwc,
   fetchEncryptedNwcDetailed,
