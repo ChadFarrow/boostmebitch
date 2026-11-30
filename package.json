@@ -47,6 +47,7 @@
     "e2e:notezap": "node scripts/e2e-note-zap.mjs",
     "e2e:iosapp": "node scripts/e2e-ios-app.mjs",
     "e2e:spark": "node scripts/e2e-spark-wallet.mjs",
+    "e2e:sparkretired": "node scripts/e2e-spark-retired.mjs",
     "e2e:sparkfailure": "node scripts/e2e-spark-failure.mjs",
     "e2e:pairing": "node scripts/e2e-pairing-relays.mjs",
     "e2e:playlistpings": "node scripts/e2e-playlist-pings.mjs",
