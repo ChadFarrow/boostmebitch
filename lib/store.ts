@@ -402,8 +402,18 @@ interface AppState {
    * so, and this flag is how.
    */
   walletBackupWithheld: boolean;
+  /**
+   * The npub whose Spark backup this page load found RETIRED and left down
+   * (#736): OnlyBoosts tags the backup `["status","retired"]` when the wallet
+   * is replaced or disconnected there, and a tagged backup is not restored by
+   * itself. The Spark form says so above "Restore from Nostr", which still
+   * opens it. Keyed by npub so it never speaks for another account; null when
+   * nothing was withheld. A guard that silently withholds must say so.
+   */
+  sparkRetiredFor: string | null;
   setWalletRestoring: (b: boolean) => void;
   setWalletBackupWithheld: (b: boolean) => void;
+  setSparkRetiredFor: (npub: string | null) => void;
 
   // The podcast currently shown in the detail view. Lifted into the store so
   // surfaces outside `app/page.tsx` (e.g. a podcast-name link in a Nostr note
@@ -1357,6 +1367,8 @@ export const useApp = create<AppState>((set, get) => ({
   setWalletRestoring: (b) => set({ walletRestoring: b }),
   walletBackupWithheld: false,
   setWalletBackupWithheld: (b) => set({ walletBackupWithheld: b }),
+  sparkRetiredFor: null,
+  setSparkRetiredFor: (npub) => set({ sparkRetiredFor: npub }),
 
   selectedPodcast: null,
   // Leaving the detail view (or switching shows) also drops any open
