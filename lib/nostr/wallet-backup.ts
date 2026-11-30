@@ -233,7 +233,10 @@ export function forgetSparkBackup(npub: string): void {
  *                answered), so the newest backup is not known. Nothing written.
  *  - `stale`   — the press this ran for was overtaken (a later press changed
  *                this device's mark, or the account changed). Nothing written.
- *  - `unsent`  — the signer refused, or no relay took the event.
+ *  - `unsent`  — the signer refused or never answered, signed something other
+ *                than what it was asked (another account, kind, tag or time),
+ *                or no relay took the event. Nothing of ours landed, so the
+ *                wallet window says so.
  *  - `stamped` — the backup now says what the press meant.
  */
 export type SparkRestampOutcome = Exclude<SparkRestampVerdict, 'stamp'> | 'unread' | 'stale' | 'unsent' | 'stamped';
@@ -321,16 +324,20 @@ async function restampOnce(identity: NostrIdentity, retired: boolean): Promise<S
   } finally {
     clearTimeout(timer);
   }
+  // A later press, or another session, overtook this one while the signer
+  // was open: that one speaks for itself.
+  if (!stillMeant()) return 'stale';
   // What was signed must be what was asked, for EVERY signer (Amber checks
   // this itself; NIP-07, bunker and local do not): another kind or d tag is
   // another coordinate, a dropped status tag is a mark that silently did not
   // happen, and another created_at may no longer be newer than what was read.
+  // Refused as `unsent`, never `stale`: the mark did not land and nothing else
+  // will say so, so the wallet window must.
   if (
     signed.pubkey !== identity.pubkey
     || !signedEventMatchesTemplate(signed, template)
     || signed.created_at !== template.created_at
-    || !stillMeant()
-  ) return 'stale';
+  ) return 'unsent';
   const note = await publishSignedEvent(signed, targets);
   if (note.acceptedRelays.length === 0) return 'unsent';
   recordSparkBackup(identity.npub, signed);
