@@ -189,10 +189,19 @@ const RELAY_RETRY_STABLE_STEPS = 10;
  */
 const RETRY_SINCE_SLACK_SECS = 600;
 
-/** A relay's own words (a CLOSED reason) for one log line: no control
- *  characters, so it cannot forge a second line, and at most 200 of them. */
-function logText(text: unknown): string {
-  return String(text).replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').slice(0, 200);
+/** A relay's own words (a CLOSED reason) for one log line: no control,
+ *  line-separator or direction characters, so it cannot forge a second line or
+ *  reorder this one, and at most 200 of them. Never throws: the reason is
+ *  whatever JSON the relay sent, and `String({"toString":1})` throws — inside
+ *  `onclose`, before the re-ask, so that relay's subscription would be lost. */
+export function logText(text: unknown): string {
+  let s: string;
+  try {
+    s = typeof text === 'string' ? text : JSON.stringify(text) ?? String(text);
+  } catch {
+    s = typeof text;
+  }
+  return s.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, ' ').slice(0, 200);
 }
 
 /**

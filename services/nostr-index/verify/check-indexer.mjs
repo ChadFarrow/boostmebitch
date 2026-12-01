@@ -574,6 +574,20 @@ await relay.close();
   await wasDown.close();
 }
 
+// --- a relay's CLOSED reason in the log --------------------------------------
+//
+// The reason is whatever JSON the relay sent. `String()` throws on
+// `{"toString":1}`, and it ran inside `onclose`, before the re-ask.
+{
+  const { logText } = await import('../src/indexer.ts');
+  let out;
+  try { out = logText(JSON.parse('{"toString":1}')); } catch { out = undefined; }
+  ok(typeof out === 'string', `logText does not throw on a reason a relay crafted (${out})`);
+  const forged = logText('rate-limited\n[indexer] forged line\u2028\u202Eevil');
+  ok(!/[\n\r\u2028\u2029\u202a-\u202e]/.test(forged), `logText keeps one line in one direction (${JSON.stringify(forged)})`);
+  ok(logText('x'.repeat(500)).length === 200, 'logText keeps at most 200 characters');
+}
+
 // --- a relay that closes EVERY subscription is left to its own re-ask --------
 //
 // The watchdog rebuilds every subscription on every relay when one relay is
