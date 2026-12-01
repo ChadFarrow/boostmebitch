@@ -770,6 +770,32 @@ console.log('\nThe app badge:');
     if (got !== want) fail(`demuAppOf(${JSON.stringify(gen)}) gave ${got}, want ${want}`);
     else ok(`demuAppOf(${JSON.stringify(gen)}) → ${want}`);
   }
+  // Epoch Radio writes no <generator>, so its badge is the one match by HOST
+  // (Chad, 2026-11-30), exact: the host or a subdomain of it, never a substring.
+  const hostVectors = [
+    ['', 'https://epochradio.com/feed/marina-osk-hafl-na', 'epoch'],
+    [undefined, 'https://www.epochradio.com/feed/x', 'epoch'],
+    ['', 'https://EpochRadio.com/feed/x', 'epoch'],
+    // The host wins over a named tool: the badge says where the album comes from.
+    ['Sovereign Feeds', 'https://epochradio.com/feed/x', 'epoch'],
+    ['', 'https://epochradio.com.evil.example/feed/x', 'self'],
+    ['', 'https://notepochradio.com/feed/x', 'self'],
+    ['', 'https://example.com/epochradio.com/feed.xml', 'self'],
+    ['', 'not a url', 'self'],
+    ['', undefined, 'self'],
+    ['MSP 2.0 - Music Side Project Studio', 'https://headstarts.uk/x.xml', 'msp'],
+  ];
+  for (const [gen, url, want] of hostVectors) {
+    const got = demuAppOf(gen, url);
+    if (got !== want) fail(`demuAppOf(${JSON.stringify(gen)}, ${JSON.stringify(url)}) gave ${got}, want ${want}`);
+    else ok(`demuAppOf(${JSON.stringify(gen)}, ${JSON.stringify(url)}) → ${want}`);
+  }
+  // A badge is not a filter: an Epoch Radio row stays on the list.
+  const epochRows = demuRosterRows([
+    { id: 3, podcastGuid: 'a3', title: 'z', generator: '', url: 'https://epochradio.com/feed/z', newestItemPubdate: 7 },
+  ], () => null).map((a) => [a.id, a.app]);
+  if (JSON.stringify(epochRows) !== JSON.stringify([[3, 'epoch']])) fail(`demuRosterRows gave ${JSON.stringify(epochRows)} for an Epoch Radio row`);
+  else ok('demuRosterRows keeps an Epoch Radio row and badges it `epoch`');
   // The roster carries it, from the same row it reads the generator of.
   const rows = demuRosterRows([
     { id: 1, podcastGuid: 'a1', title: 'x', generator: 'Fountain', url: 'https://feeds.fountain.fm/x', newestItemPubdate: 5 },
