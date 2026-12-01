@@ -118,7 +118,8 @@ export async function setDemuHide(
   }
   const upsert = () => pool.query(
     `insert into demu_hides (kind, key, label, hidden_by) values ($1, $2, $3, $4)
-     on conflict (kind, key) do update set label = excluded.label`,
+     on conflict (kind, key) do update
+       set label = excluded.label, hidden_by = excluded.hidden_by, hidden_at = now()`,
     [kind, key, label, by],
   );
   try {

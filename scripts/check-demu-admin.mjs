@@ -131,6 +131,9 @@ const NONE = { tags: new Set(), albums: new Set() };
   const e = demuAlbumKey({ id: 5, podcastGuid: 'g\ud800' });
   if (d === 'g'.repeat(DEMU_TEXT_MAX - 1) && e === 'g\ufffd') ok('album key: never half a pair, a lone half is U+FFFD (Postgres stores the same)');
   else fail('album key surrogates', d.length, JSON.stringify(e));
+  const decoy = demuAlbumKey({ id: 9, podcastGuid: 'ID:2' });
+  if (decoy === 'id:9' && decoy !== b) ok('a guid written as "id:<n>" keys by its own id, so it never shares another album\'s key');
+  else fail('the id: decoy', decoy);
 }
 
 // ── Which albums /demu serves ────────────────────────────────────────────────

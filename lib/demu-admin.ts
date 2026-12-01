@@ -121,10 +121,14 @@ export function demuTagGroup<L extends DemuLineLike>(
   return { key: keyOf(base), label: base };
 }
 
-/** The key an album X is saved under: its podcast:guid in lower case, else `id:<PI id>`. */
+/**
+ * The key an album X is saved under: its podcast:guid in lower case, else
+ * `id:<PI id>`. A guid that itself starts with `id:` is not used: a feed could
+ * write `id:<another album's id>`, and one X would then hide both.
+ */
 export function demuAlbumKey(a: { id: number; podcastGuid?: string }): string {
   const guid = typeof a.podcastGuid === 'string' ? wellFormed(a.podcastGuid).trim().toLowerCase() : '';
-  return guid ? cut(guid, DEMU_TEXT_MAX) : `id:${a.id}`;
+  return guid && !guid.startsWith('id:') ? cut(guid, DEMU_TEXT_MAX) : `id:${a.id}`;
 }
 
 /**
