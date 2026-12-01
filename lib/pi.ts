@@ -3074,3 +3074,34 @@ export async function resolveValueTimeSplits(
   return resolved;
 }
 
+
+/**
+ * The `<generator>` text of every PI music feed, by feed id, for the DeMu section
+ * of /admin (`/api/demu/admin`, `lib/demu-admin.ts`). It is the same one
+ * `bymedium` call that the roster reads, but kept in its OWN copy: the roster
+ * does not keep the text, because `/api/demu` is public, CDN-cached and carries
+ * no generator (docs/feeds.md). Six hours, as the roster; a read with no feeds
+ * throws and is not kept; calls at the same time share one read. Only an
+ * admin's press on /admin asks for it, so the public page never pays for it.
+ */
+let demuGeneratorTexts: { at: number; byId: Map<number, string> } | null = null;
+let demuGeneratorTextsInFlight: Promise<Map<number, string>> | null = null;
+
+export async function getDemuGeneratorTexts(): Promise<Map<number, string>> {
+  const kept = demuGeneratorTexts;
+  if (kept && Date.now() - kept.at < DEMU_ROSTER_FRESH_MS) return kept.byId;
+  if (!demuGeneratorTextsInFlight) {
+    demuGeneratorTextsInFlight = (async () => {
+      const data = await pi<{ feeds?: unknown } | null>('/podcasts/bymedium?medium=music', DEMU_MAX_BYTES);
+      const byId = new Map<number, string>();
+      for (const row of Array.isArray(data?.feeds) ? data.feeds : []) {
+        const r = row as { id?: unknown; generator?: unknown } | null;
+        if (r && typeof r.id === 'number') byId.set(r.id, typeof r.generator === 'string' ? r.generator : '');
+      }
+      if (byId.size === 0) throw new Error('the PI music list read no feeds');
+      demuGeneratorTexts = { at: Date.now(), byId };
+      return byId;
+    })().finally(() => { demuGeneratorTextsInFlight = null; });
+  }
+  return demuGeneratorTextsInFlight;
+}
