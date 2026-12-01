@@ -29,10 +29,11 @@ export interface DemuHidden {
   reason: string;
 }
 
-// Chad's picks, 2026-11-16. None is a feed Homegrown Hits plays (checked
-// against all 631 feeds its feed names that day).
+// Chad's picks, 2026-11-16. Homegrown Hits' own feed was a line here until
+// 2026-12-01; it never reached /demu (Podcast Index files it as medium podcast,
+// and the roster reads only music), so the line did nothing. Chad, 2026-12-01:
+// "we might as well just take that off the list altogether."
 export const DEMU_HIDE_LIST: readonly DemuHidden[] = [
-  { guid: 'ac746d09-7c3b-5bcd-b28a-f12d6456ca8f', title: 'Homegrown Hits', reason: 'the show itself, not a release' },
   { guid: 'aa9471ed-f45b-5a15-9e72-9b4ea6f6af3b', title: 'The Board Game Design Lab', reason: 'a talk show filed as music' },
   { guid: '2ad45cc1-f1ff-57f5-bb84-c2c0a9b21fbe', title: 'Radio 1 Timemachine (RSS)', reason: 'a radio station archive' },
   { guid: '72683632-91f2-54cc-b977-2c9445ff49d4', title: 'Novinky na alternativní scéně — Radio 1', reason: 'a radio show' },
@@ -68,6 +69,6 @@ export const DEMU_HIDE_LIST: readonly DemuHidden[] = [
 /**
  * Authors whose every feed is hidden — LNBeats' allowFeed() hid these two by name, so a
  * NEW feed of theirs stays off without a new line above. Matched exactly, after a trim:
- * "Gabe Barrett Jr" is somebody else. Homegrown Hits still wins over this, as over a guid.
+ * "Gabe Barrett Jr" is somebody else. No feed is exempt, as with a guid above.
  */
 export const DEMU_HIDE_AUTHORS: readonly string[] = ['Gabe Barrett', '小杉毅誉大'];
