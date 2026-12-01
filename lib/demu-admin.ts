@@ -43,14 +43,36 @@ export interface DemuLineLike {
 /** The longest generator text, key or label this list keeps; feed authors write the text. */
 export const DEMU_TEXT_MAX = 200;
 
-// Bidi overrides and isolates, and every control character: a feed author's text
-// is plain text here, so nothing in it may turn the line around or break it.
-const UNSAFE_CHARS = /[\u0000-\u001f\u007f-\u009f‎‏‪-‮⁦-⁩]/g;
+// Bidi marks, overrides and isolates (U+061C, U+200E/F, U+202A-E, U+2066-9),
+// invisible characters (U+200B, U+2060-4, U+FEFF), line and paragraph separators
+// (U+2028/9) and every control character: a feed author's text is plain text
+// here, so nothing in it may turn the line around, hide a letter or break it.
+// U+200C/U+200D stay: scripts and emoji sequences need them.
+const UNSAFE_CHARS = /[\u0000-\u001f\u007f-\u009f\u061c\u200b\u200e\u200f\u2028-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/g;
 
-/** A feed-written text made safe to show and to key on: no control or bidi characters, one space, at most `DEMU_TEXT_MAX`. */
+// A surrogate pair, or half of one. No lookbehind: this file also runs in old
+// Safari, where a lookbehind is a syntax error that breaks the whole chunk.
+const SURROGATES = /[\ud800-\udbff][\udc00-\udfff]|[\ud800-\udfff]/g;
+
+/**
+ * `s` with each lone surrogate made U+FFFD. Postgres stores U+FFFD in place of
+ * one, so a key that kept it would never match its own saved copy: that album
+ * could not be hidden with a click.
+ */
+function wellFormed(s: string): string {
+  return s.replace(SURROGATES, (m) => (m.length === 2 ? m : '\ufffd'));
+}
+
+/** `s` cut to at most `max` UTF-16 units, never between the halves of a pair (same reason). */
+function cut(s: string, max: number): string {
+  const t = s.slice(0, max);
+  return /[\ud800-\udbff]$/.test(t) ? t.slice(0, -1) : t;
+}
+
+/** A feed-written text made safe to show and to key on: no control, bidi or invisible characters, one space, at most `DEMU_TEXT_MAX`. */
 export function demuPlainText(raw: unknown): string {
   if (typeof raw !== 'string') return '';
-  return raw.replace(UNSAFE_CHARS, ' ').replace(/\s+/g, ' ').trim().slice(0, DEMU_TEXT_MAX).trim();
+  return cut(wellFormed(raw).replace(UNSAFE_CHARS, ' ').replace(/\s+/g, ' ').trim(), DEMU_TEXT_MAX).trim();
 }
 
 // A version at the END of a tag: "v1.00", "0.1.0-rc.32", "/11.9.2", "(2.1)".
@@ -71,7 +93,7 @@ export function withoutTrailingVersion(text: string): string {
   return t;
 }
 
-const keyOf = (s: string) => s.toLowerCase().replace(/\s+/g, ' ').trim().slice(0, DEMU_TEXT_MAX);
+const keyOf = (s: string) => cut(s.toLowerCase().replace(/\s+/g, ' ').trim(), DEMU_TEXT_MAX);
 
 /**
  * The group a generator text belongs to — the key a tag X is saved under, and
@@ -101,8 +123,8 @@ export function demuTagGroup<L extends DemuLineLike>(
 
 /** The key an album X is saved under: its podcast:guid in lower case, else `id:<PI id>`. */
 export function demuAlbumKey(a: { id: number; podcastGuid?: string }): string {
-  const guid = a.podcastGuid?.trim().toLowerCase();
-  return guid ? guid.slice(0, DEMU_TEXT_MAX) : `id:${a.id}`;
+  const guid = typeof a.podcastGuid === 'string' ? wellFormed(a.podcastGuid).trim().toLowerCase() : '';
+  return guid ? cut(guid, DEMU_TEXT_MAX) : `id:${a.id}`;
 }
 
 /**

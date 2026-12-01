@@ -23,14 +23,16 @@ import { DEMU_HIDE_AUTHORS, DEMU_HIDE_LIST } from '@/lib/demu-hide-list';
 // CDN-cached `/api/demu`.
 //
 // `answered: false` is "the roster is not loaded yet", never "no albums": the
-// section says so and offers TRY AGAIN.
+// section says so and offers TRY AGAIN. On a POST it carries `saved`, because an
+// X goes on only after the roster answers, while taking one off does not wait.
 
 export const runtime = 'nodejs';
 // A cold roster waits up to 8 s, then one PI music-list read (~1.7 s), then the database.
 export const maxDuration = 30;
 
 const forbidden = () => NextResponse.json({ error: 'forbidden' }, { status: 403 });
-const notLoaded = () => NextResponse.json({ answered: false, groups: [] }, { headers: NO_STORE });
+const notLoaded = (saved?: boolean) =>
+  NextResponse.json({ answered: false, groups: [], ...(saved === undefined ? {} : { saved }) }, { headers: NO_STORE });
 
 /** The locked rows: lib/demu-hide-list.ts, which only a code change can alter. */
 const CODE_HIDDEN = {
@@ -86,7 +88,7 @@ export async function POST(req: Request) {
       // An X goes only on a tag or an album the list carries now: the key and the
       // label come from the server's own data, never from the request.
       const [roster, texts] = await Promise.all([getDemuRoster(), getDemuGeneratorTexts()]);
-      if (!roster.answered) return notLoaded();
+      if (!roster.answered) return notLoaded(false);
       const live = demuAdminList(roster.albums, texts, { tags: new Set(), albums: new Set() }, demuTagGroupOf);
       const label = kind === 'tag'
         ? live.groups.find((g) => g.key && g.key === key)?.label
@@ -99,6 +101,6 @@ export async function POST(req: Request) {
       await setDemuHide(kind, key, false, '', auth.pubkey);
     }
     const answer = await adminAnswer();
-    return answer ? NextResponse.json(answer, { headers: NO_STORE }) : notLoaded();
+    return answer ? NextResponse.json(answer, { headers: NO_STORE }) : notLoaded(true);
   }, 'could not save the X');
 }

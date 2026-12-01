@@ -51,7 +51,9 @@ function XBox({ checked, label, disabled, busy, locked, onToggle }: {
       aria-checked={checked}
       aria-label={label}
       aria-busy={busy || undefined}
-      title={locked ? 'Always hidden (code)' : label}
+      // The name stays the same in both states (aria-checked carries the state);
+      // the hover text says the state and what a click does.
+      title={locked ? 'Always hidden (code)' : checked ? 'Hidden from /demu. Click to show it.' : 'Shown on /demu. Click to hide it.'}
       disabled={disabled || locked}
       onClick={onToggle}
       data-testid="demu-x"
@@ -115,12 +117,18 @@ export function AdminDemuGenerators() {
     setSaveError(null);
     try {
       const r = await signedFetch(PATH, 'POST', { kind, key, hidden });
-      const list = r.ok ? readAnswer(await r.json()) : null;
+      const j: unknown = r.ok ? await r.json() : null;
+      const list = readAnswer(j);
       if (list) setLoaded({ pubkey: pk, load: { s: 'ok', list } });
       else if (r.status === 403) setLoaded({ pubkey: pk, load: { s: 'forbidden' } });
       else if (r.status === 404) setSaveError('That is not on the DeMu list now. Press SHOW AGAIN.');
       else if (r.status === 503) setSaveError('No database is set up here, so the X was not saved.');
-      else if (r.ok) setSaveError('Saved, but the DeMu list is not loaded yet. Press SHOW AGAIN.');
+      // The server says whether it saved: an X goes on only after the roster answers.
+      else if (r.ok) {
+        setSaveError((j as { saved?: unknown } | null)?.saved === true
+          ? 'Saved, but the DeMu list is not loaded yet. Press SHOW AGAIN.'
+          : 'The DeMu list is not loaded yet, so the X was not saved. Press SHOW AGAIN.');
+      }
       else setSaveError('Could not save the X. Nothing changed.');
     } catch (e) {
       setSaveError(signError(e, 'Could not save the X. Nothing changed.'));
@@ -200,7 +208,7 @@ function DemuList({ list, saving, saveError, onToggle, onReload }: {
               {g.key ? (
                 <XBox
                   checked={g.hidden}
-                  label={`${g.hidden ? 'Show' : 'Hide'} the ${plural(n, 'album', 'albums')} with the tag ${name}`}
+                  label={`Hidden from /demu: the ${plural(n, 'album', 'albums')} with the tag ${name}`}
                   busy={busy('tag', g.key)}
                   disabled={off}
                   onToggle={() => onToggle('tag', g.key, !g.hidden)}
@@ -225,7 +233,7 @@ function DemuList({ list, saving, saveError, onToggle, onReload }: {
                     <li key={a.id} className="flex items-start gap-2">
                       <XBox
                         checked={a.hidden}
-                        label={`${a.hidden ? 'Show' : 'Hide'} the album ${a.title || `Feed ${a.id}`}`}
+                        label={`Hidden from /demu: the album ${a.title || `Feed ${a.id}`}`}
                         busy={busy('album', a.key)}
                         disabled={off}
                         onToggle={() => onToggle('album', a.key, !a.hidden)}
@@ -263,7 +271,7 @@ function DemuList({ list, saving, saveError, onToggle, onReload }: {
                   <li key={`${o.kind}:${o.key}`} className="flex items-start gap-2">
                     <XBox
                       checked
-                      label={`Take the X off the ${o.kind} ${o.label || o.key}`}
+                      label={`Hidden from /demu: the ${o.kind} ${o.label || o.key} (not on the list now)`}
                       busy={busy(o.kind, o.key)}
                       disabled={off}
                       onToggle={() => onToggle(o.kind, o.key, false)}
@@ -287,7 +295,7 @@ function DemuList({ list, saving, saveError, onToggle, onReload }: {
             <ul className="mb-2 mt-1 flex flex-col gap-1 text-sm">
               {list.code.albums.map((c, i) => (
                 <li key={`a:${i}`} className="flex items-start gap-2">
-                  <XBox checked locked label={`${c.title}: always hidden (code)`} />
+                  <XBox checked locked label={`Hidden from /demu by code: the album ${c.title}`} />
                   <span className="min-w-0 break-words py-0.5">
                     {c.title}<span className="text-muted"> · {c.reason} · always hidden (code)</span>
                   </span>
@@ -295,7 +303,7 @@ function DemuList({ list, saving, saveError, onToggle, onReload }: {
               ))}
               {list.code.authors.map((name) => (
                 <li key={`p:${name}`} className="flex items-start gap-2">
-                  <XBox checked locked label={`Every album by ${name}: always hidden (code)`} />
+                  <XBox checked locked label={`Hidden from /demu by code: every album by ${name}`} />
                   <span className="min-w-0 break-words py-0.5">
                     Every album by {name}<span className="text-muted"> · always hidden (code)</span>
                   </span>

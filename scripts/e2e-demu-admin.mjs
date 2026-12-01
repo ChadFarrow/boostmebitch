@@ -189,9 +189,12 @@ console.log(`  (tag "${tag.label}" with ${tag.albums.length} albums; album "${al
 // ---- a tag X ----------------------------------------------------------------------
 {
   const s0 = signs;
+  const name0 = await js(`${tagBox(tag.label)}?.getAttribute('aria-label')`);
   await press(tagBox(tag.label));
   await settled();
   t.equal('a tag click: one signature', signs - s0, 1);
+  t.equal('the box keeps its name; aria-checked alone carries the state',
+    await js(`${tagBox(tag.label)}?.getAttribute('aria-label')`), name0);
   t.equal('the tag box is checked', await checked(tagBox(tag.label)), 'true');
   t.ok('and draws the red X', await redX(tagBox(tag.label)));
   t.equal('the X is in the database: kind tag, the group key, the server\'s label, the admin pubkey',

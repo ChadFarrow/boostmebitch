@@ -102,6 +102,22 @@ const NONE = { tags: new Set(), albums: new Set() };
   else fail('markup is kept as text', html);
   if (withoutTrailingVersion('  v1.0  ') === 'v1.0') ok('a text that is only a version stays itself');
   else fail('only a version', withoutTrailingVersion('  v1.0  '));
+  const hidden = demuPlainText('a\u061cb\u200bc\u2028d\u2029e\u2060f\ufeffg\u200eh');
+  if (hidden === 'a b c d e f g h') ok('the Arabic letter mark, zero-width, separator and BOM characters become one space');
+  else fail('invisible characters', JSON.stringify(hidden));
+  if (demuPlainText('👨\u200d👩\u200d👧') === '👨\u200d👩\u200d👧') ok('a zero-width joiner stays (emoji sequences need it)');
+  else fail('the zero-width joiner');
+  // A cut between the halves of a pair, or a lone half, would make Postgres store
+  // U+FFFD in its place: the saved key would never match, and the X never applies.
+  const emoji = demuPlainText('x'.repeat(DEMU_TEXT_MAX - 1) + '😀');
+  if (emoji === 'x'.repeat(DEMU_TEXT_MAX - 1)) ok('the cap never splits a surrogate pair (the emoji goes whole)');
+  else fail('the cap split a pair', emoji.length, JSON.stringify(emoji.slice(-2)));
+  const lone = demuPlainText('a\ud800b\udc00c😀');
+  if (lone === 'a\ufffdb\ufffdc😀') ok('a lone surrogate becomes U+FFFD, a pair stays');
+  else fail('lone surrogates', JSON.stringify(lone));
+  const tagKey = groupOf('y'.repeat(DEMU_TEXT_MAX - 1) + '😀').key;
+  if (tagKey === 'y'.repeat(DEMU_TEXT_MAX - 1)) ok('a tag key never ends in half a pair');
+  else fail('tag key split a pair', tagKey.length);
 }
 
 // ── Album keys: the guid in lower case, else the PI id ───────────────────────
@@ -111,6 +127,10 @@ const NONE = { tags: new Set(), albums: new Set() };
   const c = demuAlbumKey({ id: 3, podcastGuid: '  ' });
   if (a === 'ac746d09-7c3b-5bcd-b28a-f12d6456ca8f' && b === 'id:2' && c === 'id:3') ok('album key: lower-case guid, else id:<n>');
   else fail('album keys', [a, b, c]);
+  const d = demuAlbumKey({ id: 4, podcastGuid: 'G'.repeat(DEMU_TEXT_MAX - 1) + '😀' });
+  const e = demuAlbumKey({ id: 5, podcastGuid: 'g\ud800' });
+  if (d === 'g'.repeat(DEMU_TEXT_MAX - 1) && e === 'g\ufffd') ok('album key: never half a pair, a lone half is U+FFFD (Postgres stores the same)');
+  else fail('album key surrogates', d.length, JSON.stringify(e));
 }
 
 // ── Which albums /demu serves ────────────────────────────────────────────────
