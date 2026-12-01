@@ -149,12 +149,13 @@ const SITE_SIGN_TAGS_TOTAL_LEN = 4096;
  * the limit is what bounds the free text a stranger can have the site sign —
  * not far above, then. The parts of the body and their maximums: the modal's
  * 250-character message, 120 characters a name (`noteTrackText`), eight
- * mentions, the one link line (`siteLine`: the host, or a playlist's page within
- * about 100), banner titles within
+ * mentions, the one link line (`siteLine`: a playlist's page within about 100, or
+ * a track's page within about 250, `notePageLine`), banner titles within
  * 120, BOOST ALL's list within `BOOST_ALL_LISTED_MAX` tracks. The receipt's
  * relay hints are the user's own write relays and have no maximum; three long
  * real ones (filter.nostr.wine puts the npub in the URL) add ~390 characters.
- * Measured with all of them at once and a song inside an episode: about 4,025;
+ * Measured with all of them at once, a song inside an episode and the longest
+ * track line: about 4,234 (about 4,025 while the line was the host);
  * BOOST ALL at its maximum, about 4,280 (`e2e:mentions` prints both, and fails
  * if the limit drifts 1,000 above the first). Past that the body gives way part
  * by part (`SHEDS`). One body still has no maximum: a message that repeats one
