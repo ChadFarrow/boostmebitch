@@ -14,7 +14,7 @@ import { mutedWordsOf } from './nostr/reply-spam';
 import {
   addToHistory, epKey, insertShuffled, isPlayableRow, keepPlayingShowList, LISTEN_QUEUE_CAP, listKey,
   nextPlayableIndexBy, nextPlayableIndexRepeating,
-  playingRowIndex, playingShowList, playsAsTracks, queueShowFor, shuffleIndexOf, speedShowKey, trimForQueue,
+  playingRowIndex, playingShowList, playsAsTracks, queueShowFor, restorePlayList, shuffleIndexOf, speedShowKey, trimForQueue,
   withAlternatesIfAbsent, type ShowList,
 } from './util';
 import { savedStartSec } from './resume-position';
@@ -1220,10 +1220,24 @@ export const useApp = create<AppState>((set, get) => ({
       if (s.current) return {};
       const last = storage.nowPlaying.get();
       if (!last || !isPlayableRow(last.episode) || last.episode.liveStatus) return {};
+      const current = { episode: last.episode, podcast: last.podcast };
+      // The LIST that owned it comes back in the same `set` (docs/ui.md, "A
+      // resume keeps the list"): the shuffle, or the album's or playlist's rows,
+      // only when it holds this item (`restorePlayList`). Never through
+      // `startShuffle` or `shuffleRow`, which PLAY — this is a reveal, paused.
+      const back = restorePlayList(storage.playList.get(), current, s.episodeQueueOwner);
       return {
-        current: { episode: last.episode, podcast: last.podcast },
+        current,
         positionSec: savedStartSec(last.episode, last.podcast),
         videoMode: false,
+        ...(back?.shuffle ? { shuffle: { id: ++shuffleSeq, ...back.shuffle } } : {}),
+        ...(back?.episodeQueue ? {
+          episodeQueue: [...back.episodeQueue.episodes],
+          episodeQueueOwner: back.episodeQueue.owner,
+          episodeQueueComplete: back.episodeQueue.complete,
+        } : {}),
+        ...(back?.keptQueue ? { keptQueue: back.keptQueue } : {}),
+        ...(back?.repeatList ? { repeatList: back.repeatList } : {}),
       };
     }),
   // Replaces, never unions. An order nobody chose is worse than either order,

@@ -14,7 +14,7 @@ import { emptyMuteState, type MuteCipher } from './nostr/mute-state';
 // `lib/util.ts` imports nothing at runtime (its one import line is type-only,
 // which is what lets the check scripts load it under plain Node), so taking a
 // value import from it here cannot close a cycle.
-import { capDismissed, FAV_NEW_CAP, feedUrlKey, httpUrl, LISTEN_QUEUE_CAP, PLAY_HISTORY_CAP, PLAYBACK_RATES, readLiveRefresh, trimForQueue, withoutStoredValue, episodeWithoutValue, type LiveRefresh } from './util';
+import { capDismissed, FAV_NEW_CAP, feedUrlKey, httpUrl, LISTEN_QUEUE_CAP, packPlayList, PLAY_HISTORY_CAP, PLAYBACK_RATES, readLiveRefresh, readPlayList, trimForQueue, withoutStoredValue, episodeWithoutValue, type LiveRefresh, type PlayList } from './util';
 import type { PlaylistDraft, PlaylistSong } from './community/rules';
 import type { StreamLedger } from './v4v/stream-ledger';
 // An import-free leaf (`check:newmusic` scans it), so a value import here
@@ -172,6 +172,7 @@ const KEYS = {
   resume: 'bmb:resume',               // Record<resumeKey, ResumeEntry> — where each unfinished podcast episode was left, capped at RESUME_CAP newest. DEVICE-wide, not per-npub. Not a cache: nothing can rebuild it, so deliberately absent from EVICTABLE_PREFIXES.
   played: 'bmb:played',               // Record<resumeKey, epoch ms> — podcast episodes this device played to the end, capped at PLAYED_CAP newest. DEVICE-wide like bmb:resume, and for the same reason not a cache.
   nowPlaying: 'bmb:now_playing',      // QueueItem — the episode last in the player, so a reload reopens IT (paused) rather than the queue's head. DEVICE-wide like bmb:resume; the place inside it is bmb:resume's job. Not a cache: nothing can rebuild what was in the player, so deliberately absent from EVICTABLE_PREFIXES.
+  playList: 'bmb:play_list',          // StoredPlayList (lib/util.ts) — the LIST that owned the episode in bmb:now_playing: the shuffle, or the playing album's or playlist's rows in order, so a load puts ⏮/⏭ back with the song (Chad, iPhone, 2026-11-30: "I can't continue my shuffle"). DEVICE-wide like bmb:now_playing. No value block on disk. Capped at PLAY_LIST_CAP rows. Not a cache: nothing can rebuild a shuffle's order, so deliberately absent from EVICTABLE_PREFIXES.
   playHistory: 'bmb:play_history',    // HistoryItem[] newest first — podcast episodes this device played for a minute, for the Listen tab's HISTORY (boost them later). A LOG capped at PLAY_HISTORY_CAP: the oldest goes. DEVICE-wide like bmb:resume, and not a cache: nothing on the network can rebuild what somebody listened to, so deliberately absent from EVICTABLE_PREFIXES.
 } as const;
 
@@ -2321,6 +2322,34 @@ export const storage = {
       }
     },
     set: (v: QueueItem): boolean => safeSet(KEYS.nowPlaying, JSON.stringify(v)),
+  },
+
+  /**
+   * The list that owned the episode in `bmb:now_playing` — the shuffle, or the
+   * playing album's or playlist's rows — so `revealNowPlaying` puts ⏮/⏭ back
+   * with the song (docs/ui.md, "A resume keeps the list"). `useNowPlaying` is
+   * the one writer, `revealNowPlaying` the one reader.
+   *
+   * The read is `readPlayList` (lib/util.ts): per entry, no value block, and
+   * capped, because this is input like every key here. The write is
+   * `packPlayList`, which drops the value blocks and keeps a window around the
+   * playing row for a list longer than `PLAY_LIST_CAP`.
+   */
+  playList: {
+    get: (): PlayList | null => {
+      const raw = safeGet(KEYS.playList);
+      if (!raw) return null;
+      try {
+        return readPlayList(JSON.parse(raw));
+      } catch {
+        return null;
+      }
+    },
+    /** Returns whether it reached DISK — `nowPlaying.set`'s contract. */
+    set: (list: PlayList, current: { episode: Episode; podcast: Podcast }): boolean =>
+      safeSet(KEYS.playList, JSON.stringify(packPlayList(list, current))),
+    /** A REMOVAL, never a write of nothing: `listenQueue.clear`'s reason. */
+    clear: () => safeRemove(KEYS.playList),
   },
 
   /**

@@ -53,7 +53,7 @@ Moved word for word from `CLAUDE.md` on 2026-11-29, so the files every session l
 | `check:brand` | `BRANDS`, `clientTag` — **and the buddy brand's FILES + the two Android package ids** | the other brand's word on the family-friendly deploy |
 | `check:downloads` | `downloadKey`, `roomVerdict`, `albumPlan` | a download nothing finds |
 | `check:audiowire` | `/api/audio`'s length through Next's real `sendResponse` | no progress bar; a truncated file kept |
-| `check:queue` | `epKey`, `trimForQueue`, `listenStep`, `shuffle*`, `advanceBeforeEnd`, `coverStartSeeks`, `playingShowList` | the queue removes the wrong episode; history claims unsettled sats; a cover ▶ goes on mid-song instead of starting over; ⏭ walks the playlist opened last, not the album that plays |
+| `check:queue` | `epKey`, `trimForQueue`, `listenStep`, `shuffle*`, `advanceBeforeEnd`, `coverStartSeeks`, `playingShowList`, `*PlayList*` | the queue removes the wrong episode; history claims unsettled sats; a cover ▶ goes on mid-song instead of starting over; ⏭ walks the playlist opened last, not the album that plays; a resume brings back the song without its shuffle, or a stored value block outranks the feed |
 | `check:favnew` | `selectNewEpisodes`, `advanceMarks` | a new episode nobody sees, or a year of back catalogue |
 | `check:likes` | `tallyLikes`, `likeTags`, `unlikeTags` | a like Fountain cannot count |
 | `check:echo` | `boostEchoIds` — which bot announcement repeats a boost note the sender signed | one boost on two cards |
