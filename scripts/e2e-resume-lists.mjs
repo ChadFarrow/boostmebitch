@@ -44,6 +44,8 @@
 //      account's own list), and a later change to that shuffle (REPEAT, a page
 //      joining late) does not write it back; the song comes back alone, as
 //      before. A shuffle dealt after the sign-out is stored.
+//  10. A favorites shuffle press whose lookup answers after a sign-out starts
+//      nothing and stores nothing (the old account's favorites).
 //
 // Signed out: no key, so nothing reaches a relay. Every request the lists make
 // is answered here.
@@ -116,6 +118,16 @@ const SINGLES = Array.from({ length: 5 }, (_, i) => ({
   addedAt: 1700000000000 + i, enclosureUrl: `${APP}/api/e2e-audio.wav?s=${i}`,
 }));
 
+// Favorites singles hearted with NO enclosure and nothing cached: the shuffle
+// press has to ask `/api/episode-by-guid/batch` first (the cold case), and the
+// script holds that answer while `batchGate` is set.
+const COLD = Array.from({ length: 3 }, (_, i) => ({
+  itemGuid: guid('rcold', i), feedGuid: guid('rcfeed', i),
+  title: `Cold single ${i}`, podcastTitle: `Cold album ${i}`, medium: 'music',
+  addedAt: 1700000100000 + i,
+}));
+let batchGate = null;
+
 // ---- the browser ----------------------------------------------------------
 const { page } = await launchChrome({ name: 'resumelists', autoplay: true, args: ['--disable-gpu'] });
 const { send, js, until } = page;
@@ -187,7 +199,23 @@ async function answer(m) {
     }
     // Nothing else of the app is under test; an empty answer keeps every
     // request off the network.
-    if (u.pathname === '/api/episode-by-guid/batch') { await fulfillJson(requestId, { episodes: {} }); return; }
+    if (u.pathname === '/api/episode-by-guid/batch') {
+      let refs = [];
+      try { refs = JSON.parse(request.postData ?? '{}').refs ?? []; } catch { /* no body */ }
+      const episodes = {};
+      for (const r of refs) {
+        const k = COLD.findIndex((c) => c.itemGuid === r.itemGuid);
+        if (k >= 0) {
+          episodes[`${r.feedGuid}:${r.itemGuid}`] = {
+            id: 8700 + k, guid: r.itemGuid, podcastGuid: r.feedGuid, title: COLD[k].title,
+            enclosureUrl: `${APP}/api/e2e-audio.wav?c=${k}`, duration: 30,
+          };
+        }
+      }
+      // Not awaited: a held answer must not hold up the others.
+      void (batchGate ?? Promise.resolve()).then(() => fulfillJson(requestId, { episodes })).catch(() => {});
+      return;
+    }
     await send('Fetch.continueRequest', { requestId });
   } catch {
     // The page navigated away or crashed under a paused request.
@@ -497,36 +525,28 @@ t.ok('8: the queued episode comes back', await waitSrc(/f2(=|%3D)1(\D|$)/), tag(
 t.equal('8: ⏭ is the queue\'s and is on', await miniNext(), { label: 'Next in queue', disabled: false });
 
 // ---------------------------------------------------------------------------
-console.log('\n9. Signing out forgets the stored list');
 // Signed in with a stub NIP-07 extension (it answers `getPublicKey` and signs
 // nothing) against a local relay only, as `e2e:bunkerstale` does: no key is
 // reused and nothing reaches a public relay. The sign-in and the sign-out run
-// in the same document, after the shuffle is dealt.
-{
-  const relayPort = await createRelay({ port: 0, log: null }).ready;
-  const RELAY = `ws://127.0.0.1:${relayPort}`;
+// in the same document: a navigation loses the stub.
+const relayPort = await createRelay({ port: 0, log: null }).ready;
+const RELAY = `ws://127.0.0.1:${relayPort}`;
+const clickButton = (re) => js(`(() => { const b = [...document.querySelectorAll('button')].find((x) => ${re}.test((x.innerText || '').trim())); if (!b || b.disabled) return false; b.click(); return true; })()`);
+async function signInWithStub(label) {
   const extPk = getPublicKey(generateSecretKey());
-  await fresh({ 'bmb:relays': JSON.stringify([RELAY]) });
-  // A PLAYLIST shuffle, so the old account's shuffle can still change after
-  // the sign-out (REPEAT here; a page joining late does the same).
-  t.ok('9: the playlist opens', await openShow(PLAYLIST_GUID, 'List track 2'));
-  await js(`document.querySelector('button[aria-label="Shuffle this playlist"]')?.click()`);
-  t.ok('9: SHUFFLE starts a track', await waitSrc(/[?&]pl(=|%3D)\d/), await src());
-  t.ok('9: the list is stored', !!(await until(`!!localStorage.getItem(${JSON.stringify(LIST_KEY)})`, 5000)));
-  await pressMini('/^Pause$/');
-  const clickButton = (re) => js(`(() => { const b = [...document.querySelectorAll('button')].find((x) => ${re}.test((x.innerText || '').trim())); if (!b || b.disabled) return false; b.click(); return true; })()`);
   await js(`(() => { window.nostr = {
     async getPublicKey() { return ${JSON.stringify(extPk)}; },
     async signEvent() { throw new Error('e2e: this stub signs nothing'); },
   }; return 1; })()`);
-  const openedSignIn = await until(`(() => { const b = [...document.querySelectorAll('button')].find((x) => /^Sign in\\s*[▾▴]?$/i.test((x.innerText || '').trim())); if (!b) return false; b.click(); return true; })()`, 15000)
+  const opened = await until(`(() => { const b = [...document.querySelectorAll('button')].find((x) => /^Sign in\\s*[▾▴]?$/i.test((x.innerText || '').trim())); if (!b) return false; b.click(); return true; })()`, 15000)
     && (await wait(400), await until(`(() => { const b = [...document.querySelectorAll('button')].find((x) => /Sign in with Nostr/i.test((x.innerText || '').trim())); if (!b) return false; b.click(); return true; })()`, 5000))
     && await until(`/Browser Extension/i.test(document.body.innerText || '')`, 10000);
-  t.ok('9: the sign-in sheet opens', openedSignIn);
+  t.ok(`${label}: the sign-in sheet opens`, opened);
   await clickButton('/^Browser Extension/i');
   const npub = nip19.npubEncode(extPk);
-  t.ok('9: signed in with the extension', await until(`localStorage.getItem('bmb:npub') === ${JSON.stringify(npub)}`, 15000));
-  t.ok('9: signing in keeps the list', !!(await stored()));
+  t.ok(`${label}: signed in with the extension`, await until(`localStorage.getItem('bmb:npub') === ${JSON.stringify(npub)}`, 15000));
+}
+async function signOutViaMenu(label) {
   let menu = false;
   for (let round = 0; round < 20 && !menu; round += 1) {
     const n = await js(`document.querySelectorAll('button[aria-haspopup="menu"]').length`);
@@ -537,9 +557,24 @@ console.log('\n9. Signing out forgets the stored list');
     }
     if (!menu) await wait(500);
   }
-  t.ok('9: the account menu opens', menu);
+  t.ok(`${label}: the account menu opens`, menu);
   await clickButton('/^sign out$/i');
-  t.ok('9: signed out', await until(`localStorage.getItem('bmb:npub') === null`, 10000));
+  t.ok(`${label}: signed out`, await until(`localStorage.getItem('bmb:npub') === null`, 10000));
+}
+
+console.log('\n9. Signing out forgets the stored list');
+{
+  await fresh({ 'bmb:relays': JSON.stringify([RELAY]) });
+  // A PLAYLIST shuffle, so the old account's shuffle can still change after
+  // the sign-out (REPEAT here; a page joining late does the same).
+  t.ok('9: the playlist opens', await openShow(PLAYLIST_GUID, 'List track 2'));
+  await js(`document.querySelector('button[aria-label="Shuffle this playlist"]')?.click()`);
+  t.ok('9: SHUFFLE starts a track', await waitSrc(/[?&]pl(=|%3D)\d/), await src());
+  t.ok('9: the list is stored', !!(await until(`!!localStorage.getItem(${JSON.stringify(LIST_KEY)})`, 5000)));
+  await pressMini('/^Pause$/');
+  await signInWithStub('9');
+  t.ok('9: signing in keeps the list', !!(await stored()));
+  await signOutViaMenu('9');
   t.equal('9: signing out removes the stored list', await stored(), null);
   t.equal('9: …and the song keeps its shuffle until the page goes', (await miniNext())?.label, 'Next in shuffle');
   // The race the review named: the old account's shuffle changes AFTER the
@@ -554,6 +589,32 @@ console.log('\n9. Signing out forgets the stored list');
   await js(`document.querySelector('button[aria-label="Shuffle this playlist"]')?.click()`);
   t.ok('9: a new shuffle after the sign-out is stored', !!(await until(`!!localStorage.getItem(${JSON.stringify(LIST_KEY)})`, 5000)));
   await pressMini('/^Pause$/');
+}
+
+// ---------------------------------------------------------------------------
+console.log('\n10. A favorites press still loading at sign-out starts nothing');
+// The cold case: nothing could start in the press, so the shuffle is dealt when
+// the lookup answers — after the sign-out here. It would be a NEW shuffle, so
+// `forgetPlayList` cannot know it; the press itself must drop it.
+{
+  await fresh({
+    'bmb:relays': JSON.stringify([RELAY]),
+    'bmb:favepisodes:guest': JSON.stringify(Object.fromEntries(COLD.map((c) => [c.itemGuid, c]))),
+  });
+  await send('Page.navigate', { url: `${APP}/favorites` });
+  await until('document.readyState === "complete"');
+  await signInWithStub('10');
+  t.ok('10: the favorites section is there, signed in', !!(await until(`!!document.querySelector('section button[data-shuffle]')`, 15000)));
+  let release;
+  batchGate = new Promise((r) => { release = r; });
+  await js(`document.querySelector('section button[data-shuffle]')?.click()`);
+  t.ok('10: the press waits on the lookup', !!(await until(`/SHUFFLING/.test(document.querySelector('section button[data-shuffle]')?.innerText ?? '')`, 5000)));
+  await signOutViaMenu('10');
+  release();
+  batchGate = null;
+  await wait(2500);
+  t.ok('10: no old favorite starts after the sign-out', !/[?&]c(=|%3D)\d/.test(await src()), await src());
+  t.equal('10: …and no list is stored', await stored(), null);
 }
 
 // ---------------------------------------------------------------------------
