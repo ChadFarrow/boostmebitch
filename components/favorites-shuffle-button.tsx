@@ -32,10 +32,22 @@ export function FavoritesShuffleButton({ rows }: { rows: FavoriteEpisode[] }) {
       return;
     }
     const before = useApp.getState().current;
+    // The account this press belongs to. Sign-out (or a switch) empties the
+    // favorites, but a cold load still in flight would deal them anyway: the
+    // old account's list, private entries included, playing for the next
+    // person and written to `bmb:play_list` as a NEW shuffle, which
+    // `forgetPlayList` cannot know about. A guest press (no account) is kept:
+    // signing IN adopts what the guest built.
+    const who = app.identity?.pubkey ?? null;
     setBusy(true);
     setNote(null);
     void loadPendingShuffleTracks(read.pending).then(({ tracks, skipped }) => {
       const s = useApp.getState();
+      if (who !== null && (s.identity?.pubkey ?? null) !== who) {
+        setBusy(false);
+        setNote(null);
+        return;
+      }
       let started = id !== null;
       let stale = false;
       if (tracks.length && id !== null) {
