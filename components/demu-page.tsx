@@ -173,8 +173,9 @@ export function DemuPage() {
   // draws no badge.
   const coverBadge = (p: Podcast) => {
     const app = (p as unknown as DemuAlbum).app;
-    if (!app) return null;
-    const label = DEMU_APPS[app].label;
+    // An answer newer than this page can name an app it has no label for.
+    const label = app && DEMU_APPS[app]?.label;
+    if (!label) return null;
     return (
       <span
         data-demu-app={app}
