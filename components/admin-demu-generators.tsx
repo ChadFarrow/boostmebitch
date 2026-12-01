@@ -61,7 +61,7 @@ export function AdminDemuGenerators() {
     <section className="mt-12" aria-labelledby="admin-demu-head" data-testid="admin-demu">
       <h2 id="admin-demu-head" className="font-display text-xl">DeMu generators</h2>
       <p className="mt-2 max-w-xl text-sm leading-relaxed text-bone/80">
-        The albums on /demu whose generator text has no line in <code className="break-all">lib/demu-generators.ts</code> yet,
+        The albums on /demu whose generator text has no line in <code className="break-words">lib/demu-generators.ts</code> yet,
         grouped by that text, most albums first. A line there marks a text as a tool or a platform.
       </p>
 
@@ -88,7 +88,7 @@ export function AdminDemuGenerators() {
               <li key={g.generator} data-testid="admin-demu-group">
                 <details>
                   <summary className="min-h-[24px] cursor-pointer py-1.5 text-sm hover:text-bone">
-                    <code className="break-all">{g.generator || '(blank generator)'}</code>
+                    <code className="break-words">{g.generator || '(blank generator)'}</code>
                     <span className="text-muted"> — {g.albums.length}</span>
                   </summary>
                   <ul className="mb-2 mt-1 flex flex-col gap-1 pl-4 text-sm">
