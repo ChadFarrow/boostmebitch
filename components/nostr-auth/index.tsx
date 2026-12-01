@@ -15,7 +15,8 @@ import {
   deactivateLocalSigner,
   fetchProfile,
   fetchRelayList,
-  fetchEncryptedMnemonicDetailed,
+  readSparkBackup,
+  decryptSparkBackup,
   publishEncryptedMnemonic,
   fetchEncryptedNwcDetailed,
   fetchSettings,
@@ -29,6 +30,8 @@ import {
 } from '@/lib/nostr';
 import { hasSpark, sparkAvailable, sparkDisconnect, sparkInitFromMnemonic, sparkSeedIsActive } from '@/lib/v4v/spark';
 import { hasNwc, saveNwcUri, clearNwcUri } from '@/lib/v4v/nwc-state';
+import { isWeblnEnabled } from '@/lib/v4v/webln';
+import { remoteStateOf, sparkSignInVerdict } from '@/lib/nostr/spark-backup-state';
 import { useApp } from '@/lib/store';
 import { storage } from '@/lib/storage';
 import { getErrorMessage } from '@/lib/util';
@@ -71,6 +74,7 @@ export function NostrAuth() {
   const setModalOpen = useApp((s) => s.setSignInOpen);
   const setWalletRestoring = useApp((s) => s.setWalletRestoring);
   const setWalletBackupWithheld = useApp((s) => s.setWalletBackupWithheld);
+  const setSparkRetiredFor = useApp((s) => s.setSparkRetiredFor);
 
   async function loadProfile(id: NostrIdentity) {
     // Dedupe across remounts (StrictMode runs effects twice in dev; Fast
@@ -121,7 +125,7 @@ export function NostrAuth() {
     // `writeRelays`. So the "fast path" was being gated on a 4s-bounded relay
     // round trip it had no dependency on, and a Google account's wallet took
     // seconds to appear on every reload while the local seed sat right there.
-    // The relay-backed half (fetchEncryptedMnemonicDetailed) still runs on `enriched`,
+    // The relay-backed half (readSparkBackup) still runs on `enriched`,
     // where the NIP-65 write relays genuinely matter.
     //
     // The condition is captured ONCE, here: after a successful derive
@@ -157,7 +161,23 @@ export function NostrAuth() {
     // Not inside the iOS app (`sparkAvailable`): the init would refuse anyway,
     // but only after the signer was asked to decrypt a seed nothing will use,
     // and after the header said "connecting…" for a wallet that never comes.
-    const shouldRestoreSpark = decryptOk && sparkAvailable() && !hasSpark() && !storage.sparkOptOut.get(id.npub);
+    //
+    // THE BACKUP CAN OVERRULE THIS DEVICE'S MARK (#736). OnlyBoosts opens the
+    // same wallet and tags its backup `["status","retired"]` when the wallet
+    // is replaced or disconnected there, and the NEWER of that tag and this
+    // device's mark wins (`sparkSignInVerdict`). So the backup is read even
+    // when this device opted out with a TIMED mark: a newer untagged backup
+    // (the wallet reopened in OnlyBoosts) brings it back unless another wallet
+    // is connected here. An opt-out from before the time was kept beats every
+    // backup (`markTime`), so its read could only answer "stay down" and is
+    // skipped. `shouldRestoreSpark` is the DEVICE's own word: it alone drives
+    // "connecting…" and the local fast path, which must never bring up a
+    // wallet this device opted out of before the read has spoken.
+    setSparkRetiredFor(null);
+    const sparkMarkAtStart = storage.sparkOptOut.mark(id.npub);
+    const sparkReadOk = decryptOk && sparkAvailable() && !hasSpark()
+      && !(sparkMarkAtStart?.out && sparkMarkAtStart.at === null);
+    const shouldRestoreSpark = sparkReadOk && !sparkMarkAtStart?.out;
 
     // Tell the header a wallet is on its way, so it shows "connecting…" rather
     // than offering "Connect wallet" for one the user already has —
@@ -261,24 +281,55 @@ export function NostrAuth() {
     // them with the bare `id` queries only DEFAULT_RELAYS, silently missing
     // backups published from a session that had custom write relays — the
     // primary reason NWC and Spark failed to auto-restore on mobile.
-    const sparkPromise = shouldRestoreSpark
+    const sparkPromise = sparkReadOk
       ? (async () => {
           // Already in flight since before the relay phase above — for a local
           // signer the wallet is typically up by now. Null for every other
-          // signer kind, leaving the behaviour below unchanged.
+          // signer kind, and when this device opted out.
           const derived = await derivedSparkPromise;
 
-          // The backup is still authoritative — a user who pasted their own
-          // seed has one that differs from the derived default, and it must
-          // win. Only re-init when it actually disagrees, so the common case
-          // (never changed wallets) costs nothing beyond the query we were
-          // already making.
-          const { mnemonic, trustworthy } = await fetchEncryptedMnemonicDetailed(enriched, 'unattended');
-          if (mnemonic && mnemonic !== derived) {
-            await sparkInitFromMnemonic({ mnemonic, ownerPubkey: id.pubkey });
+          // Read the backup's HEAD first and decide before any decrypt (#736):
+          // a retired backup is not restored by itself, so the signer is never
+          // asked to decrypt a seed nothing will open. The tag is plain, so the
+          // read asks no signer. The SAME event goes to the decrypt below.
+          const { event, trustworthy } = await readSparkBackup(enriched);
+          if (storage.npub.get() !== id.npub) return;
+          const remote = remoteStateOf(event);
+          // The mark is read NOW, not at the top: a press during the read
+          // ("Restore from Nostr", Disconnect) wrote a newer word, and it wins.
+          const verdict = sparkSignInVerdict(storage.sparkOptOut.mark(id.npub), remote, {
+            otherWallet: hasNwc() || isWeblnEnabled(),
+          });
+          if (verdict.adopt) storage.sparkOptOut.adopt(id.npub, verdict.adopt);
+          if (verdict.retiredWithheld) setSparkRetiredFor(id.npub);
+          if (!verdict.restore) {
+            // The local fast path brought the derived wallet up before the
+            // read. Take it down, but only while it is still the running
+            // wallet: a seed pasted during the read is the user's choice.
+            if (derived && sparkSeedIsActive(derived)) {
+              await sparkDisconnect();
+              storage.walletBalance.clear(id.npub);
+            }
+            // NEVER fall through to the backfill below. With an event in hand
+            // `trustworthy` is true, and `derived` is the running wallet, so
+            // every one of its guards would pass and the publish would REPLACE
+            // the retired backup — which may hold a pasted, funded seed.
             return;
           }
-          if (mnemonic) return;
+
+          if (remote) {
+            // The backup is still authoritative — a user who pasted their own
+            // seed has one that differs from the derived default, and it must
+            // win. Only re-init when it actually disagrees, so the common case
+            // (never changed wallets) costs nothing beyond the query we were
+            // already making. A backup is THERE, so nothing below may publish
+            // over it, whatever the decrypt returned.
+            const mnemonic = await decryptSparkBackup(enriched, event, 'unattended');
+            if (mnemonic && mnemonic !== derived) {
+              await sparkInitFromMnemonic({ mnemonic, ownerPubkey: id.pubkey });
+            }
+            return;
+          }
 
           // No backup on the relays, and we derived this wallet from a key we
           // hold: publish one. `provisionSparkFromKey` does this on the
@@ -711,6 +762,10 @@ export function NostrAuth() {
       // "signed-out queue is adopted" from becoming "A's queue follows the
       // user into B".
       setListenQueue([]);
+      // Same reason as sign-out: the stored play list is device-wide, and A's
+      // favorites shuffle must not come back on B's next load. Not on
+      // abandonRestoredSession: a restore that failed is not a new person.
+      useApp.getState().forgetPlayList();
       // The relay-health flag is per-account too: without this, B inherits A's
       // "couldn't reach the relays" notice over B's own freshly-hydrated list.
       resetFavoritesSync();

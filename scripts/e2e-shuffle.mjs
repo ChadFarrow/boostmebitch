@@ -47,9 +47,12 @@
 //      shuffle owns it the row is lit and the cover offers "Play album from
 //      the start", which starts the album at track 1 — and goes on doing so
 //      while the album plays (Chad, 2026-11-22: "album-over: yes"); it never
-//      draws ❚❚. After a reload drops the shuffle, the row is still lit, ⏭ is
-//      on, and the song's end continues the album (Chad, desktop, 2026-11-14:
-//      `advance via=none` had stopped it).
+//      draws ❚❚. After a reload with NO stored list (`bmb:play_list` missing:
+//      a write that failed, or a load from before it existed) the row is still
+//      lit, ⏭ is on, and the song's end continues the album (Chad, desktop,
+//      2026-11-14: `advance via=none` had stopped it). With the stored list, a
+//      reload keeps the shuffle (Chad, iPhone, 2026-11-30: "I can't continue
+//      my shuffle"; the rest of that is `e2e:resumelists`).
 //  12. ⤮ SHUFFLE on an album, opened by its `/?podcast=` URL (Chad, 2026-11-14:
 //      "BMB needs album shuffles here"). It sits ahead of DOWNLOAD ALBUM, plays
 //      the album's playable tracks in a random order through the shuffle's
@@ -810,8 +813,13 @@ t.ok('A: on track 2, ▶ on the cover starts the album over at track 1', await w
 await pressMini('/^Pause$/');
 await until(`document.querySelector('audio')?.paused === true`, 5000);
 
-// B: a reload drops the shuffle and puts the song back on its own — Chad's log.
+// B: a reload with no stored list drops the shuffle and puts the song back on
+// its own — Chad's log of 2026-11-14. Since 2026-11-30 a reload keeps the
+// shuffle (C below), so the list is removed first: this is a write that failed,
+// or a load from before `bmb:play_list` existed, and the album must still go on.
 t.ok('B: the shuffle reaches the album\'s song', await shuffleToAlbumSingle(), await src());
+await wait(300);
+await js(`(() => { localStorage.removeItem('bmb:play_list'); return true; })()`);
 await send('Page.reload');
 await until('document.readyState === "complete"');
 await until(`!!document.querySelector('[aria-label="Filter favorites"]')`);
@@ -830,6 +838,29 @@ t.ok('B: when it ends, the album goes on to the next track', await waitSrc((s) =
 t.equal('B: the playback log says the album moved it', await lastAdvance(), 'advance via=tracks');
 await js(`${COVER}?.click()`);
 t.ok('B: ▶ on the cover starts the album over at track 1', await waitSrc((s) => /album(=|%3D)0(\D|$)/.test(s), 5000), await src());
+
+// C: with the stored list, a reload KEEPS the shuffle (Chad, iPhone,
+// 2026-11-30: "I can't continue my shuffle"). The shuffle holds two tracks, in
+// a random order, so the song is its first (⏭ on) or its last (⏮ on).
+t.ok('C: the shuffle reaches the album\'s song', await shuffleToAlbumSingle(), await src());
+await pressMini('/^Pause$/');
+await until(`document.querySelector('audio')?.paused === true`, 5000);
+await send('Page.reload');
+await until('document.readyState === "complete"');
+await until(`!!document.querySelector('[aria-label="Filter favorites"]')`);
+t.ok('C: the reload puts the song back, paused',
+  await waitSrc((s) => /album(=|%3D)1(\D|$)/.test(s)) && await paused() === true, JSON.stringify({ src: await src(), paused: await paused() }));
+const cNext = await miniNext();
+const cPrev = await miniPrev();
+t.ok('C: ⏮ or ⏭ is the shuffle\'s and is on — the shuffle came back',
+  (cNext?.label === 'Next in shuffle' && cNext.disabled === false) || (cPrev?.label === 'Previous in shuffle' && cPrev.disabled === false),
+  JSON.stringify({ cNext, cPrev }));
+t.ok('C: the album opens', await openAlbum());
+t.equal('C: the song\'s row is lit', await litRows(), ['Album track 1']);
+const cNx = await miniNext();
+t.ok('C: ⏭ stays the shuffle\'s — its next, or off at its end — never the album\'s',
+  cNx?.label === 'Next in shuffle' ? cNx.disabled === false : cNx?.disabled === true, JSON.stringify(cNx));
+t.equal('C: the cover offers the album, not a pause', await cover(), ALBUM_START);
 
 // ---------------------------------------------------------------------------
 console.log('\n12. ⤮ SHUFFLE on an album');

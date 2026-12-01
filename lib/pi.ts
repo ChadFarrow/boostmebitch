@@ -21,7 +21,6 @@ import {
   splitAnchors,
   escapeDanglingLt,
   parsePublisherRef,
-  remoteItemFeedGuids,
   feedHasValueTag,
   newestItemImage,
   parseItemEnclosure,
@@ -35,9 +34,10 @@ import { escapeHtmlAttr, safeUrlAttr } from './safe-url-attr';
 import { fnvHash, httpUrl, compareEpisodeOrder, listedTrackGuids, splitOnBareUrls, isPlaylistMedium, matchPlaylistsByQuery, liveBroadcastIsOver, liveStampSecs, piLiveStatus, PLAYLIST_MEDIUMS, mapLimit, PI_FANOUT, PI_FEED_IDS_MAX, episodeWithoutValue, FEED_FANOUT, feedUrlsMatchBarWhitespace } from './util';
 import { createBoundedCache } from './bounded-cache';
 import { serverUserAgent } from './user-agent';
-import { closedService, movedCandidates, pickLiveTwin } from './moved-feeds';
-import { confirmValueMissing, demuCopiesToHide, demuCopyCandidates, demuRosterFromPi, demuValueGaps, hasValueBlock, keepForDemu, mspFeedGuids, withCoverFallback } from './demu';
-import { DEMU_HIDE_AUTHORS, DEMU_HIDE_LIST, HOMEGROWN_HITS_FEED_URL } from './demu-hide-list';
+import { closedService, movedCandidates, permanentMoveTarget, pickLiveTwin, pickMovedEntry, type RedirectHop } from './moved-feeds';
+import { demuCopiesToHide, demuCopyCandidates, demuItemValueGaps, demuRosterFromPi, demuValueGaps, hasValueBlock, keepForDemu, withCoverFallback, withGenMarks } from './demu';
+import { demuGenMark } from './demu-generators';
+import { DEMU_HIDE_AUTHORS, DEMU_HIDE_LIST } from './demu-hide-list';
 import type { DemuAlbum, PiMusicRow } from './demu';
 
 const BASE = 'https://api.podcastindex.org/api/1.0';
@@ -428,8 +428,9 @@ export async function searchPlaylistFeeds(query: string, limit: number): Promise
 //
 // ONE call: `/podcasts/bymedium?medium=music` answers all of PI's music feeds
 // at once (8,671 on 2026-11-15, ~1 s) and ignores `max`. `demuRosterRows`
-// (lib/demu.ts, pinned by `check:demu`) keeps the DeMu ones: no Wavlake
-// generator, no closed host, not dead, one row per guid.
+// (lib/demu.ts, pinned by `check:demu`) keeps the DeMu ones: not Wavlake,
+// Fountain, Podhome or Epoch Radio (`demuPlatformOf`), no closed host, not dead,
+// one row per guid.
 
 /** A music feed changes slowly; one refresh serves six hours. */
 const DEMU_ROSTER_FRESH_MS = 6 * 60 * 60_000;
@@ -440,7 +441,9 @@ const DEMU_ROSTER_STALE_MS = 24 * 60 * 60_000;
  * yet"; past this the refresh keeps running and the next load is served from
  * cache. 8 s, not the curated roster's 2.5 s: a refresh is now the music list
  * and the value file in parallel, then the batch calls — ~2–3.5 s measured on
- * 2026-11-16 — and this route serves only the /demu page, which says "loading
+ * 2026-11-16 — then the item-value calls, the copy rule and the cover reads:
+ * 5.5 s on a dev server on 2026-12-01 (inputs 1.7, batch 0.4, items 0.7,
+ * copies 0.3, covers 2.4) — and this route serves only the /demu page, which says "loading
  * DeMu…" while it waits. Under the bound, a cold instance's first visitor
  * would mostly get "Could not load". Still inside PI_TIMEOUT_MS-sized calls.
  */
@@ -566,26 +569,59 @@ async function demuTrackLists(albums: readonly DemuAlbum[]): Promise<Map<number,
 }
 
 /**
- * The feeds Homegrown Hits plays — shown on /demu with or without a value
- * block, and beyond the hide list's reach (`keepForDemu`). The show's own feed
- * (1.3 MB on 2026-11-16) is read through `remoteItemFeedGuids`. A failure is
- * NOT a failed refresh: the list then follows the other rules alone, which
- * drops only the few played feeds without a value block (1 of 477 that day),
- * and the next refresh restores them.
+ * Whether any ITEM of each feed carries a value block — the item-level half of
+ * Chad's value rule (`demuItemValueGaps`, lib/demu.ts). Both channel sources
+ * miss a block on an item (MOOKY, Fiat Is Dead), and Podcast Index's
+ * `/episodes/byfeedid` gives each item its own `value`. Many ids per call, at
+ * most `DEMU_TRACKS_PER_CALL` tracks; a bigger feed is asked alone. A feed with
+ * no track in PI is answered `false`: PI holds no item that could pay.
+ *
+ * A call that FAILS throws, so the refresh fails and is not cached: a list
+ * cached without its item-level payers would hide them for six hours. A call
+ * that comes back FULL (`max` reached, so some feed lost items) leaves its feeds
+ * to their own RSS (`feedHasValueTag`, any `<podcast:value>`); an unreadable one
+ * is not proven, so it is not kept.
  */
-async function fetchHomegrownHitsPlayed(): Promise<Set<string>> {
-  try {
-    const res = await fetch(HOMEGROWN_HITS_FEED_URL, {
-      headers: { 'User-Agent': serverUserAgent() },
-      cache: 'no-store',
-      signal: AbortSignal.timeout(PI_TIMEOUT_MS),
-    });
-    if (!res.ok) throw new Error(`${res.status}`);
-    return new Set(remoteItemFeedGuids(await readCappedText(res, 16 * 1024 * 1024)));
-  } catch (e) {
-    console.warn('[pi] Homegrown Hits feed unreadable; /demu follows the other rules alone:', e instanceof Error ? e.message : e);
-    return new Set();
+async function demuItemValue(albums: readonly DemuAlbum[]): Promise<Map<number, boolean>> {
+  const chunks: DemuAlbum[][] = [];
+  let chunk: DemuAlbum[] = [];
+  let tracks = 0;
+  for (const a of albums) {
+    const n = Math.max(0, a.episodeCount ?? 0);
+    if (n > DEMU_TRACKS_PER_CALL) {
+      chunks.push([a]);
+      continue;
+    }
+    if (chunk.length && (tracks + n > DEMU_TRACKS_PER_CALL || chunk.length >= PI_FEED_IDS_MAX)) {
+      chunks.push(chunk);
+      chunk = [];
+      tracks = 0;
+    }
+    chunk.push(a);
+    tracks += n;
   }
+  if (chunk.length) chunks.push(chunk);
+  const out = new Map<number, boolean>();
+  const unread: DemuAlbum[] = [];
+  await mapLimit(chunks, PI_FANOUT, async (ids) => {
+    const data = await pi<{ items?: unknown }>(`/episodes/byfeedid?id=${ids.map((a) => a.id).join(',')}&max=${PI_EPISODE_MAX}`);
+    const rows = Array.isArray(data?.items) ? (data.items as { feedId?: unknown; value?: unknown }[]) : [];
+    if (rows.length >= PI_EPISODE_MAX) {
+      unread.push(...ids);
+      return;
+    }
+    const asked = new Set(ids.map((a) => a.id));
+    for (const id of asked) out.set(id, false);
+    for (const r of rows) {
+      const id = Number(r?.feedId);
+      if (asked.has(id) && hasValueBlock(r?.value)) out.set(id, true);
+    }
+  });
+  await mapLimit(unread.filter((a) => a.url), FEED_FANOUT, async (a) => {
+    const xml = await fetchFeedXml(a.url!);
+    if (xml != null) out.set(a.id, feedHasValueTag(xml));
+  });
+  return out;
 }
 
 const DEMU_HIDDEN = new Set(DEMU_HIDE_LIST.map((h) => h.guid.toLowerCase()));
@@ -606,10 +642,9 @@ let demuInFlight: Promise<DemuAlbum[] | null> | null = null;
  */
 async function refreshDemuRoster(): Promise<DemuAlbum[] | null> {
   try {
-    const [data, valueIds, played] = await Promise.all([
+    const [data, valueIds] = await Promise.all([
       pi<unknown>('/podcasts/bymedium?medium=music', DEMU_MAX_BYTES),
       fetchValueFeedIds(),
-      fetchHomegrownHitsPlayed(),
     ]);
     // `null` when the answer read nothing — never cached, for the reason above.
     const candidates = demuRosterFromPi(data, closedService);
@@ -617,42 +652,37 @@ async function refreshDemuRoster(): Promise<DemuAlbum[] | null> {
       console.warn('[pi] DeMu roster refresh read no DeMu albums; not cached');
       return null;
     }
-    // Chad's rules, in his order (`keepForDemu`): played by Homegrown Hits →
-    // shown; on the hide list → not; made by MSP → shown; otherwise a value
-    // block is required — the static file's, plus the live batch answer for
-    // feeds the file does not list.
+    // Chad's rules (`keepForDemu`): a value block always, on the channel or on an
+    // item (Chad, 2026-12-01: "no valueblock and it gets removed" — no exception
+    // for Homegrown Hits or MSP any more); then every hidden feed goes. Until
+    // 2026-12-01 a feed Homegrown Hits plays was beyond the hide list's reach, and
+    // the show's own feed was read for that each refresh; Chad, 2026-12-01: "hh
+    // remove the rule".
     const rows = (data as { feeds?: unknown } | null)?.feeds;
-    const msp = mspFeedGuids(Array.isArray(rows) ? (rows as PiMusicRow[]) : []);
-    // Only a HIDDEN feed skips the batch question. A played or MSP feed is shown
-    // either way, but its NO VALUE BLOCK stamp must rest on an answer, not on the
-    // static file being days old (`valueMissing` in lib/demu.ts).
+    // Channel level: the static file, plus the live batch answer for feeds the
+    // file does not list. Item level: PI's items, for feeds neither proved. A
+    // hidden feed is out whatever it pays, so it skips both value questions.
     const batch = await batchHasValue(demuValueGaps(candidates, valueIds, DEMU_HIDDEN));
-    const shown = keepForDemu(candidates, { valueIds, batch, played, hidden: DEMU_HIDDEN, msp, hiddenAuthors: DEMU_HIDDEN_AUTHORS });
+    const items = await demuItemValue(demuItemValueGaps(candidates, valueIds, batch, DEMU_HIDDEN));
+    const shown = keepForDemu(candidates, { valueIds, batch, items, hidden: DEMU_HIDDEN, hiddenAuthors: DEMU_HIDDEN_AUTHORS });
     // Then one row per set of tracks: an older COPY of an album on the list goes
     // (`demuCopiesToHide`, Chad, 2026-11-17). After `keepForDemu`, so a copy is
     // compared only with albums that are shown. A failed read hides nothing.
-    const copies = demuCopiesToHide(shown, await demuTrackLists(demuCopyCandidates(shown)), played);
+    const copies = demuCopiesToHide(shown, await demuTrackLists(demuCopyCandidates(shown)));
     const kept = copies.size ? shown.filter((a) => !copies.has(a.id)) : shown;
-    // A NO VALUE BLOCK stamp must be true of the FEED, not of PI's channel-level
-    // data: MOOKY pays from an item-level block PI does not see. So each marked
-    // album's own RSS decides (a handful of feeds, through safeFetch and the RSS
-    // cache); an unreadable one loses the mark rather than gaining a false claim.
-    const rss = new Map<string, boolean | null>();
-    await mapLimit(kept.filter((a) => a.valueMissing && a.podcastGuid), FEED_FANOUT, async (a) => {
-      const xml = a.url ? await fetchFeedXml(a.url) : null;
-      rss.set(a.podcastGuid!.toLowerCase(), xml == null ? null : feedHasValueTag(xml));
-    });
-    const confirmed = confirmValueMissing(kept, rss);
     // An album with no cover at all borrows its newest track's, from its own RSS
-    // (`newestItemImage`) — 4 feeds on 2026-11-16, all Crem Road. Same reader and
-    // fan-out as above; a feed that cannot be read keeps its letter placeholder.
+    // (`newestItemImage`) — 4 feeds on 2026-11-16, all Crem Road. Through
+    // safeFetch and the RSS cache; a feed that cannot be read keeps its letter
+    // placeholder.
     const covers = new Map<string, string>();
-    await mapLimit(confirmed.filter((a) => !a.image && !a.artwork && a.url && a.podcastGuid), FEED_FANOUT, async (a) => {
+    await mapLimit(kept.filter((a) => !a.image && !a.artwork && a.url && a.podcastGuid), FEED_FANOUT, async (a) => {
       const xml = await fetchFeedXml(a.url!);
       const img = xml == null ? undefined : newestItemImage(xml);
       if (img) covers.set(a.podcastGuid!.toLowerCase(), img);
     });
-    const albums = withCoverFallback(confirmed, covers);
+    // Each album's generator mark (`demuGenMark`, Chad's list in
+    // lib/demu-generators.ts): a mark only, it removes nothing.
+    const albums = withGenMarks(withCoverFallback(kept, covers), Array.isArray(rows) ? (rows as PiMusicRow[]) : [], demuGenMark);
     if (!albums.length) {
       console.warn('[pi] DeMu roster refresh kept no album with a value block; not cached');
       return null;
@@ -763,6 +793,82 @@ export async function preferLiveTwin(raw: any): Promise<any> {
   } catch {
     return raw;
   }
+}
+
+/**
+ * A feed that MOVED with a 301/308, followed to the Podcast Index entry at its
+ * new address (#708).
+ *
+ * When a host submits a moved show's new address before PI's crawler meets
+ * the 301 on the old one, PI keeps two entries under one guid and
+ * `/podcasts/byguid` keeps answering the OLD one. That entry still answers —
+ * PI crawls it through the redirect — but it stopped updating: Local
+ * Bitcoiners, Fountain to Podhome on 2026-11-25, byguid 7683299 with the show
+ * cover on every episode, 8129640 at the Podhome address with the new art.
+ * `lib/moved-feeds.ts` has the rule (`permanentMoveTarget`, `pickMovedEntry`).
+ *
+ * The cost stays where the evidence already is:
+ *
+ * - The move is read off a feed read the server ALREADY makes (`/api/feed`
+ *   reads the old address for its enrichment and follows the 301 there), so no
+ *   request goes to a publisher for this, and none at all for a feed whose
+ *   read did not redirect for good: then {@link movedEntryId} returns null with
+ *   no request. A 301 that only tidies the address (http to https, a slash)
+ *   counts as a move: it costs the one ask below, and `pickMovedEntry` then
+ *   refuses the same entry or a miss.
+ * - A seen move costs ONE `/podcasts/byfeedurl`, and the answer — the entry,
+ *   or "none usable" — is kept a day per old feed id. A failed ask is not kept:
+ *   "could not ask" is never "there is none".
+ * - Only the show page follows the move: `/api/feed` reads it (and asks).
+ *   A guid resolve (`getPodcastByGuid`, `lib/pi-batch.ts`) still answers PI's
+ *   `byguid` entry, so favorites, new episodes and a boost from those surfaces
+ *   name the old feed id (Chad, 2026-11-29: the show-page fix only). The payee
+ *   is the same either way: the old address redirects to the same RSS.
+ *
+ * Keyed by the OLD feed id and holding PI's RAW record, as `twinCache` does.
+ */
+const movedEntryCache = createBoundedCache<{ entry: any | null }>({
+  maxAgeMs: 24 * 60 * 60 * 1000,
+  maxEntries: 2000,
+});
+
+/**
+ * The id of the entry to read `old`'s episodes from when its feed moved for
+ * good to an address PI holds as another entry with the same guid; else null.
+ * `old` is the entry PI answered (`id`, `podcastGuid` and `url` are read).
+ * Never throws.
+ */
+export async function movedEntryId(old: { id?: number; podcastGuid?: string; url?: string }): Promise<number | null> {
+  if (typeof old.id !== 'number' || !old.podcastGuid || !old.url) return null;
+  const now = Date.now();
+  const key = String(old.id);
+  const hit = movedEntryCache.get(key, now);
+  if (hit) return hit.value.entry ? hit.value.entry.id : null;
+  const movedTo = feedMoveCache.get(old.url, now)?.value;
+  if (!movedTo) return null;
+  try {
+    const data = await pi<any>(`/podcasts/byfeedurl?url=${encodeURIComponent(movedTo)}`);
+    const entry = pickMovedEntry(old, Array.isArray(data?.feed) ? data.feed[0] : data?.feed);
+    movedEntryCache.set(key, { entry }, now);
+    if (entry) {
+      console.info(`[moved-feed] ${old.podcastGuid}: ${old.url} moved to ${movedTo}; reading PI ${entry.id} over ${old.id}`);
+    }
+    return entry ? entry.id : null;
+  } catch (e) {
+    // PI does not hold the new address: an answer, kept. Anything else (an
+    // outage, a 429, a timeout) is not, so the next read asks again.
+    if (isPiMiss(e)) movedEntryCache.set(key, { entry: null }, now);
+    return null;
+  }
+}
+
+/** The entry this server already found for `oldId`'s moved feed, with no
+ *  request; null when it found none or never looked. */
+export function knownMovedEntry(oldId: number): { id: number; podcastGuid: string } | null {
+  const entry = movedEntryCache.get(String(oldId), Date.now())?.value.entry;
+  return entry && typeof entry.id === 'number' && entry.podcastGuid
+    ? { id: entry.id, podcastGuid: entry.podcastGuid }
+    : null;
 }
 
 /** PI's raw record for a feed guid, after {@link preferLiveTwin}. Null on a miss. */
@@ -1239,6 +1345,26 @@ const rssXmlCache = createBoundedCache<string>({
 });
 
 /**
+ * Where each feed read from the network LANDED when it moved for good
+ * (`permanentMoveTarget`), or null when it did not — how the copy in
+ * `rssXmlCache` was reached. Same horizon and cap as that cache, on purpose: a
+ * reader that is served the cached XML can still ask how it got there, and
+ * nothing needs it longer, because `movedEntryId` keeps its own decision for a
+ * day. Learned from reads the server already makes, so it costs no request.
+ */
+const feedMoveCache = createBoundedCache<string | null>({
+  maxAgeMs: RSS_STALE_MS,
+  maxEntries: RSS_CACHE_MAX,
+});
+
+/** Record how a network read of `rssUrl` got its answer. */
+function recordFeedMove(rssUrl: string, hops: readonly RedirectHop[], landedOk: boolean, now: number): string | null {
+  const movedTo = permanentMoveTarget(rssUrl, hops, landedOk);
+  feedMoveCache.set(rssUrl, movedTo, now);
+  return movedTo;
+}
+
+/**
  * How stale a feed's XML may be when a LIVE route answers from it:
  * `/api/live-status`, `/api/live-value` and `/api/live-shows` all pass this as
  * `maxAgeMs`. A live item's status and its now-playing turn over inside a
@@ -1268,11 +1394,12 @@ async function fetchFeedXml(
   if (hit && hit.ageMs < freshMs) return hit.value;
 
   let xml: string | null = null;
+  const hops: RedirectHop[] = [];
   try {
     const res = await safeFetch(rssUrl, {
       headers: { 'User-Agent': serverUserAgent() },
       signal: AbortSignal.timeout(8000),
-    });
+    }, hops);
     // Capped: `rssUrl` is feed-supplied and the result is RETAINED below, so an
     // unbounded read is not one big allocation, it's one big allocation that
     // stays.
@@ -1283,6 +1410,15 @@ async function fetchFeedXml(
 
   if (xml != null) {
     rssXmlCache.set(rssUrl, xml, now);
+    // A feed that moved with a 301 (#708): remember where, and keep the body
+    // under the new address too — it IS that address's document, fetched from
+    // it a moment ago — so the read of the entry at the new address that
+    // `/api/feed` makes next is a hit, not a second download.
+    const movedTo = recordFeedMove(rssUrl, hops, true, now);
+    if (movedTo) {
+      rssXmlCache.set(movedTo, xml, now);
+      feedMoveCache.set(movedTo, null, now);
+    }
     return xml;
   }
   // Fetch failed or returned non-2xx — serve the last good copy. `hit` is
@@ -1329,10 +1465,18 @@ const liveXmlCache = createBoundedCache<string>({
  * Shared by the request path (`fetchLiveFeedXml`) and the 15-minute check
  * (`checkLiveFeed`), so the cron and the three live routes agree on a large feed.
  */
-async function readLiveFeedBody(res: Response, rssUrl: string, now: number): Promise<string | null> {
+async function readLiveFeedBody(
+  res: Response,
+  rssUrl: string,
+  now: number,
+  hops: readonly RedirectHop[],
+): Promise<string | null> {
   const read = await readPrefixThenScan(res, MAX_BODY_BYTES, LIVE_SCAN_MAX_BYTES, LIVE_ITEM_TAG);
   const doc = liveReadDocument(new TextDecoder().decode(read.bytes), read);
   if (!doc) return null;
+  // Recorded beside the copy it describes: a whole body lands in
+  // `rssXmlCache`, which `/api/feed` may be served next.
+  recordFeedMove(rssUrl, hops, true, now);
   if (doc.whole) rssXmlCache.set(rssUrl, doc.xml, now);
   else liveXmlCache.set(rssUrl, doc.xml, now);
   return doc.xml;
@@ -1356,12 +1500,13 @@ async function fetchLiveFeedXml(
   if (liveOnly && liveOnly.ageMs < freshMs) return liveOnly.value;
 
   try {
+    const hops: RedirectHop[] = [];
     const res = await safeFetch(rssUrl, {
       headers: { 'User-Agent': serverUserAgent() },
       signal: AbortSignal.timeout(8000),
-    });
+    }, hops);
     if (res.ok) {
-      const xml = await readLiveFeedBody(res, rssUrl, now);
+      const xml = await readLiveFeedBody(res, rssUrl, now, hops);
       if (xml != null) return xml;
     } else {
       await res.body?.cancel().catch(() => {});
@@ -1474,7 +1619,8 @@ export async function checkLiveFeed(
   if (etag) headers['If-None-Match'] = etag;
   if (lastModified) headers['If-Modified-Since'] = lastModified;
   try {
-    const res = await safeFetch(rssUrl, { headers, signal: AbortSignal.timeout(8000) });
+    const hops: RedirectHop[] = [];
+    const res = await safeFetch(rssUrl, { headers, signal: AbortSignal.timeout(8000) }, hops);
     if (res.status === 304) {
       await res.body?.cancel().catch(() => {});
       return { kind: 'not-modified' };
@@ -1485,7 +1631,7 @@ export async function checkLiveFeed(
     }
     // The same read the request path makes, so a feed past 8 MB is not
     // `failed` here while `/live` can read it (and the other way round).
-    const xml = await readLiveFeedBody(res, rssUrl, Date.now());
+    const xml = await readLiveFeedBody(res, rssUrl, Date.now(), hops);
     if (xml == null) return { kind: 'failed' };
     const anyLiveItem = findBlocks(xml, LIVE_ITEM_TAG, { max: 1 }).length > 0;
     return {
@@ -2287,7 +2433,9 @@ function extractRssImageUrl(xml: string): string | undefined {
  * anything, so it cannot know the guid resolves — and a feed favorite writes
  * that guid to a shared kind:10333 list with no undo, where an unresolvable one
  * is an unopenable placeholder forever. The guid being present on the wire is
- * not the test; being resolvable is.
+ * not the test; being resolvable is. The page still offers a heart on a playlist
+ * built here: the device-only favorite (`<FavHeart>`, lib/device-favorites.ts),
+ * keyed by feed URL, which never reaches the shared list.
  *
  * **`isPreview` here therefore means "this record was built without asking PI",
  * NOT "PI does not hold this feed" — a caller that renders it as the second

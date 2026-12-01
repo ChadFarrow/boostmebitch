@@ -37,6 +37,8 @@ export function useSignOut(): [() => Promise<void>, ReactNode] {
   const setMutes = useApp((s) => s.setMutes);
   const setMutesSync = useApp((s) => s.setMutesSync);
   const setWalletRestoring = useApp((s) => s.setWalletRestoring);
+  const setSparkRetiredFor = useApp((s) => s.setSparkRetiredFor);
+  const forgetPlayList = useApp((s) => s.forgetPlayList);
 
   async function signout() {
     // The local signer is the only kind where signing out destroys something:
@@ -87,6 +89,7 @@ export function useSignOut(): [() => Promise<void>, ReactNode] {
     }
     sparkDisconnect();
     setWalletRestoring(false);
+    setSparkRetiredFor(null);
     // Anything queued belongs to the account going away — see flushSummaries.
     cancelQueuedSummaries();
     setIdentity(null);
@@ -113,6 +116,13 @@ export function useSignOut(): [() => Promise<void>, ReactNode] {
     // is about, reintroduced by the fix for it.
     setListenQueue([]);
     storage.listenQueue.clear(null);
+    // The list that owned the song in the player (`bmb:play_list`) is
+    // DEVICE-wide, and a favorites shuffle is this account's whole list,
+    // private entries included, so the next person on this device must not get
+    // it back on their next load. Removed from disk only: the song playing now
+    // and its ⏮/⏭ stay until the page goes, as they did before it was stored;
+    // `forgetPlayList` also keeps that shuffle off disk if it changes later.
+    forgetPlayList();
     // Same reason as the identity-switch path: useFollows resets this when
     // identity goes null, but not until a FollowButton's effect runs.
     resetFollows();

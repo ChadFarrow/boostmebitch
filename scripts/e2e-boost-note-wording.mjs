@@ -30,14 +30,18 @@
 //
 // What it pins:
 //   1. A playlist row: "to Sing For You by The Doerfels from ITDV music
-//      playlist", and the row's own feed is the note's first show tag.
+//      playlist", and the row's own feed is the note's first show tag. Its
+//      one link line is the playlist's page, with no scheme.
 //   2. The artist lookup never answers: the note still posts, without "by".
-//   3. An album track: "by The Doerfels from Disco Swag - The Album".
-//   4. A podcast episode: "to Open Range from Two For Tunestr", no "by".
+//   3. An album track: "by The Doerfels from Disco Swag - The Album". Its
+//      one link line is the track's page, with no scheme (2026-12-01).
+//   4. A podcast episode: "to Open Range from Two For Tunestr", no "by", and
+//      the episode's page as its link line.
 //   5. BOOST ALL, which only an episode with song splits offers: "boosted N
 //      sats to M tracks from Two For Tunestr".
 //   7. An album boost (the show's own BOOST): "to Disco Swag - The Album by
-//      The Doerfels" — Chad's answer on the shared format, 2026-11-16.
+//      The Doerfels" — Chad's answer on the shared format, 2026-11-16 — and
+//      the album's page as its link line.
 // Every sentence ends "via <app>", the name the note's `client` tag carries
 // (PC20-Nostr pc20-boost-notes.md rule 7), so this runs on either brand.
 //   6. The playlist opened by a URL the index does not hold, so it has no guid:
@@ -247,21 +251,35 @@ const iTags = (e) => (e?.tags ?? []).filter((x) => x[0] === 'i').map((x) => x[1]
 const sentenceOf = (e) => (e?.content ?? '').split('\n').find((l) => / boosted \d+ sats/.test(l)) ?? '';
 /** ` via <the app the note's client tag names>` — what every sentence ends with. */
 const via = (e) => ` via ${(e?.tags ?? []).find((x) => x[0] === 'client')?.[1] ?? '(no client tag)'}`;
-// The note's ONE link since 2026-11-22: this site's host with no scheme, under
-// the sentence — no listen link, no deep link in the body (docs/nostr.md,
-// "ONE link in the body, with no scheme"). The `client` tag names the brand
-// the note wears; its host is the one the line must name.
+// The note's ONE link line, under the sentence, with NO scheme — no listen link
+// and no `https://` link but the banner (docs/nostr.md, "ONE link in the
+// body"). The `client` tag names the brand the note wears; its host is the one
+// the line names. `path` is what follows the host:
+//
+// - since 2026-12-01, the page of the track or episode the boost paid,
+//   `/?album=<feed>&episode=<item>` (`?podcast=` for a podcast). Chad, on note
+//   163cd371… in Nostur: it "didn't have a link to the track, it just had a
+//   link to Boost Me Bitch dot com". He chose `link: plain`: no card.
+// - a song heard on a playlist: `/?playlist=<guid>` (Chad, 2026-11-29: "could
+//   the link in the Nostr note go to the playlist page and not just the sites
+//   page?").
+// - `''`: the host alone — a playlist with no guid.
+//
+// `linkLines` lists every line that is the host or starts with it, and
+// `otherLinks` every http(s) line but the banner, so a note carrying two link
+// lines, or the wrong one, shows the extra line by name.
 const HOSTS = { BoostMeBitch: 'www.boostmebitch.com', BoostMeBuddy: 'www.boostmebuddy.com' };
-const linkShape = (e) => {
+const linkShape = (e, path) => {
   const lines = (e?.content ?? '').split('\n');
   const host = HOSTS[(e?.tags ?? []).find((x) => x[0] === 'client')?.[1]];
+  const want = `${host}${path}`;
   return {
-    hostLine: lines.filter((l) => l === host).length,
+    linkLine: lines.filter((l) => l === host || l.startsWith(`${host}/`)).map((l) => (l === want ? 'the one link line' : l)),
     otherLinks: lines.filter((l) => /https?:\/\//.test(l) && !/\/api\/og\/boost\.png\?/.test(l)),
     rTags: (e?.tags ?? []).filter((x) => x[0] === 'r').length,
   };
 };
-const ONE_LINK = { hostLine: 1, otherLinks: [], rTags: 1 };
+const ONE_LINK = { linkLine: ['the one link line'], otherLinks: [], rTags: 1 };
 
 const titled = (title) => `[...document.querySelectorAll('ul.divide-y > li')].filter((r) => r.innerText.includes(${JSON.stringify(title)})).map((r) => JSON.stringify(r.innerText.slice(0, 120))).join(' | ') || ('no row holds it; rows: ' + [...document.querySelectorAll('ul.divide-y > li')].map((r) => r.innerText.split('\\n').filter((l) => l.trim() && l.trim() !== '▶')[0]).join(' / '))`;
 
@@ -279,7 +297,7 @@ if (section(1, 'A playlist row names the track, its artist, then the playlist'))
     sentenceOf(note).endsWith('boosted 100 sats to Sing For You by The Doerfels from ITDV music playlist' + via(note)), sentenceOf(note));
   t.equal('the row\'s own feed is the first show tag', iTags(note)[0], `podcast:guid:${ALBUM}`);
   t.equal('then the item, then the playlist', iTags(note), [`podcast:guid:${ALBUM}`, 'podcast:item:guid:12711f57-2d41-4794-8cb9-154ecebb7cf7', `podcast:guid:${ITDV}`]);
-  t.equal('one link: the site\'s host, no other URL but the banner, one r tag', linkShape(note), ONE_LINK);
+  t.equal('one link: the playlist page with no scheme, no other URL but the banner, one r tag', linkShape(note, `/?playlist=${ITDV}`), ONE_LINK);
   t.ok('the modal closes on its own', await until(`!${DIALOG}`, 8000));
 }
 
@@ -315,6 +333,8 @@ if (section(3, 'An album track names the album\'s artist, then the album')) {
   t.ok('...says "to Sing For You by The Doerfels from Disco Swag - The Album"',
     sentenceOf(note).endsWith('boosted 100 sats to Sing For You by The Doerfels from Disco Swag - The Album' + via(note)), sentenceOf(note));
   t.equal('the album is the only show tag', iTags(note).filter((x) => x.startsWith('podcast:guid:')), [`podcast:guid:${ALBUM}`]);
+  t.equal('one link: the track\'s page on its album, with no scheme, no other URL but the banner',
+    linkShape(note, `/?album=${ALBUM}&episode=12711f57-2d41-4794-8cb9-154ecebb7cf7`), ONE_LINK);
 }
 
 // ---------------------------------------------------------------------------
@@ -331,7 +351,8 @@ if (section(4, 'A podcast episode: the episode, then the show, never "by"')) {
   t.ok('the note reaches the relay', !!note, note ? '' : await why());
   t.ok('...says "to Open Range from Two For Tunestr", with no "by"',
     sentenceOf(note).endsWith('boosted 100 sats to Open Range from Two For Tunestr' + via(note)), sentenceOf(note));
-  t.equal('one link: the site\'s host, no episode page or listen link, one r tag', linkShape(note), ONE_LINK);
+  t.equal('one link: the episode\'s page, with no scheme, no listen link',
+    linkShape(note, `/?podcast=${SHOW}&episode=${encodeURIComponent(ITEM)}`), ONE_LINK);
 }
 
 // ---------------------------------------------------------------------------
@@ -368,6 +389,7 @@ if (section(6, 'A playlist with no guid of its own still names the row\'s album 
     sentenceOf(note).endsWith('boosted 100 sats to Sing For You by The Doerfels from ITDV music playlist' + via(note)), sentenceOf(note));
   t.equal('the album, then the item — no playlist guid to add', iTags(note),
     [`podcast:guid:${ALBUM}`, 'podcast:item:guid:12711f57-2d41-4794-8cb9-154ecebb7cf7']);
+  t.equal('one link: the site\'s host — no guid, so no playlist page to name', linkShape(note, ''), ONE_LINK);
 }
 
 // ---------------------------------------------------------------------------
@@ -385,6 +407,7 @@ if (section(7, 'An album boost names the album, then its artist')) {
   t.ok('...says "to Disco Swag - The Album by The Doerfels via <app>"',
     sentenceOf(note).endsWith('boosted 100 sats to Disco Swag - The Album by The Doerfels' + via(note)), sentenceOf(note));
   t.equal('the album is the only i tag', iTags(note), [`podcast:guid:${ALBUM}`]);
+  t.equal('one link: the album\'s page, with no scheme', linkShape(note, `/?album=${ALBUM}`), ONE_LINK);
 }
 
 // ---------------------------------------------------------------------------

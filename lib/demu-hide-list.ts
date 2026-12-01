@@ -1,5 +1,4 @@
-// Feeds that never appear on /demu, by podcast:guid — and the show whose
-// playlist always does.
+// Feeds that never appear on /demu, by podcast:guid.
 //
 // IMPORT-FREE, not even `import type`: `npm run check:demu` loads this file
 // under plain Node (`scripts/import-free.mjs`).
@@ -12,18 +11,16 @@
 // tracks are exactly a newer feed's (`demuCopiesToHide` in lib/demu.ts, Chad,
 // 2026-11-17). Add a line for a copy only when its audio URLs differ.
 //
-// **What the hide list cannot do (Chad, 2026-11-16):** remove a feed that
-// Homegrown Hits plays. Those are always shown — "items that match the remote
-// items in the Homegrown Hits feed [are] what we are looking to show here" —
-// and `keepForDemu` lets PLAYED win over HIDDEN. A line here DOES beat "any
-// feed made by MSP gets shown". Everything else must also carry
-// <podcast:value> to be shown.
+// **Nothing is beyond the hide list's reach.** Until 2026-12-01 a feed that
+// Homegrown Hits plays was ("items that match the remote items in the Homegrown
+// Hits feed [are] what we are looking to show here", Chad, 2026-11-16); Chad,
+// 2026-12-01: "hh remove the rule". Every feed must carry <podcast:value>
+// (channel or item) to be shown (Chad, 2026-12-01: "no valueblock and it gets
+// removed"), and no Fountain, Wavlake, Podhome or Epoch Radio feed is shown at
+// all (`demuPlatformOf`, lib/demu.ts): a line here is not needed for those.
 //
 // Design: docs/superpowers/specs/2026-11-15-demu-page-design.md; the rule order
 // is in docs/feeds.md, "The DeMu roster".
-
-/** Homegrown Hits plays only DeMu; every feed its `<podcast:remoteItem>`s name is shown on /demu. */
-export const HOMEGROWN_HITS_FEED_URL = 'https://feed.homegrownhits.xyz/feed.xml';
 
 export interface DemuHidden {
   /** podcast:guid, lower case. */
@@ -35,7 +32,7 @@ export interface DemuHidden {
 // Chad's picks, 2026-11-16. None is a feed Homegrown Hits plays (checked
 // against all 631 feeds its feed names that day).
 export const DEMU_HIDE_LIST: readonly DemuHidden[] = [
-  { guid: 'ac746d09-7c3b-5bcd-b28a-f12d6456ca8f', title: 'Homegrown Hits', reason: 'the show itself, not a release (its songs are shown)' },
+  { guid: 'ac746d09-7c3b-5bcd-b28a-f12d6456ca8f', title: 'Homegrown Hits', reason: 'the show itself, not a release' },
   { guid: 'aa9471ed-f45b-5a15-9e72-9b4ea6f6af3b', title: 'The Board Game Design Lab', reason: 'a talk show filed as music' },
   { guid: '2ad45cc1-f1ff-57f5-bb84-c2c0a9b21fbe', title: 'Radio 1 Timemachine (RSS)', reason: 'a radio station archive' },
   { guid: '72683632-91f2-54cc-b977-2c9445ff49d4', title: 'Novinky na alternativní scéně — Radio 1', reason: 'a radio show' },
@@ -66,6 +63,11 @@ export const DEMU_HIDE_LIST: readonly DemuHidden[] = [
   // read on Podcast Index cannot bring them back.
   { guid: 'c2eb2af5-5258-5d8a-acea-f84663a156f2', title: 'Drop BTC (PI 8084427, files.catbox.moe/82qjqm.xml)', reason: 'an older copy of Drop BTC (PI 8084510)' },
   { guid: '8a9954fe-980d-5b76-b501-c83adc9a84e9', title: 'Drop BTC (PI 8084476, files.catbox.moe/h8zz4c.xml)', reason: 'an older copy of Drop BTC (PI 8084510)' },
+  // Chad's own test feed: an MSP 2.0 album credited to ChadF with one 3-second
+  // song. Off /demu since 2026-12-01 because it has no value block; this line
+  // keeps it off if it gains one. Chad, 2026-12-01: "that's definitely a test
+  // feed that needs remove". The feed itself stays where it is.
+  { guid: '9d75edec-139e-41a8-8add-ee146993e15b', title: 'Phase 2 (PI 7929072, musicsideproject.com/api/hosted/9d75edec-….xml)', reason: 'Chad test feed, 2026-12-01' },
 ];
 
 /**

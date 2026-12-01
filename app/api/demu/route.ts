@@ -12,10 +12,15 @@ import { rateLimit } from '@/lib/rate-limit';
 // renders "Could not load the DeMu list" for it, and it goes out `no-store` so
 // no CDN serves it after the roster loads.
 //
-// A loaded answer is cacheable for well under the roster's six hours: the
-// browser keeps it five minutes, the CDN half an hour, then serves it stale
-// for an hour while it asks again.
-const DEMU_CACHE = { 'Cache-Control': 'public, max-age=300, s-maxage=1800, stale-while-revalidate=3600' };
+// A loaded answer: the browser keeps it five minutes; the CDN keeps it fresh
+// for an hour, then serves it STALE for up to seven days while it asks again in
+// the background. The list rarely changes, so no visitor waits for a refresh
+// (Chad, 2026-12-01: "since this list rarely changes can it be saved so the demu
+// page loads faster?"). Before, the CDN kept it fresh for 30 minutes and stale
+// for one hour more, so the first visit after 90 minutes with no visitor waited
+// ~5.5 s for a cold refresh. A deploy empties the CDN, so the first visit after
+// one still waits.
+const DEMU_CACHE = { 'Cache-Control': 'public, max-age=300, s-maxage=3600, stale-while-revalidate=604800' };
 
 export async function GET(req: Request) {
   const limited = rateLimit(req, 'demu', 30);

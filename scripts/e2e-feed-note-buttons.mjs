@@ -124,6 +124,30 @@ const NOTES = [
       ['r', `https://www.boostmebitch.com/?podcast=${DISCO}&episode=${SING}`],
     ],
   }),
+  // Since 2026-12-01 that one link is the page of the track, still with no
+  // scheme (`notePageLine`; Chad: the post "didn't have a link to the track").
+  // Our card takes it off through `withoutSiteDomainLine`.
+  note('E2E-TRACK-LINK', {
+    client: 'BoostMeBitch', podcastGuid: DISCO, episodeGuids: [SING],
+    body: `⚡ Boost ⚡\n\nE2E-TRACK-LINK\n\nChadF boosted 333 sats to Sing For You by The Doerfels from Disco Swag - The Album via BoostMeBitch\n\nwww.boostmebitch.com/?album=${DISCO}&episode=${SING}\n\nhttps://www.boostmebitch.com/api/og/boost.png?title=Disco+Swag&sats=333`,
+    tags: [
+      ['i', `podcast:guid:${DISCO}`], ['k', 'podcast:guid'],
+      ['i', `podcast:item:guid:${SING}`], ['k', 'podcast:item:guid'],
+      ['r', `https://www.boostmebitch.com/?podcast=${DISCO}&episode=${SING}`],
+    ],
+  }),
+  // Since 2026-11-29 a song heard on a playlist names the playlist's page as
+  // that one link, still with no scheme (`noteSiteLine`).
+  note('E2E-PL-LINK', {
+    client: 'BoostMeBitch', podcastGuid: DISCO, episodeGuids: [SING],
+    body: `⚡ Boost ⚡\n\nE2E-PL-LINK\n\nrev.hodl boosted 121 sats to Sing For You by The Doerfels from ITDV music playlist via BoostMeBitch\n\n🎧 Heard on ITDV music playlist\n\nwww.boostmebitch.com/?playlist=${ITDV}\n\nhttps://www.boostmebitch.com/api/og/boost.png?title=Disco+Swag&sats=121`,
+    tags: [
+      ['i', `podcast:guid:${DISCO}`], ['k', 'podcast:guid'],
+      ['i', `podcast:item:guid:${SING}`], ['k', 'podcast:item:guid'],
+      ['i', `podcast:guid:${ITDV}`],
+      ['r', `https://www.boostmebitch.com/?podcast=${DISCO}&episode=${SING}`],
+    ],
+  }),
   note('E2E-ART', {
     client: 'BoostMeBuddy', podcastGuid: HGH, episodeGuids: [HGH_ITEM],
     tags: [
@@ -295,12 +319,24 @@ t.ok('an old note still renders, naming the playlist',
 t.equal('...and keeps its "via BoostMeBitch" label', await js(LABEL('E2E-PL-OLD')), true);
 
 // ---------------------------------------------------------------------------
-console.log('\n9. The one-link body: our card drops the host line, and only it');
+console.log('\n9. The one-link body: our card drops the host line (or the playlist or track line), and only it');
 await js(`${ARTICLE('E2E-ONE-LINK')}?.scrollIntoView({ block: 'center' })`);
 t.ok('the note renders', await until(`(${ARTICLE('E2E-ONE-LINK')}?.innerText ?? '').includes('boosted 100 sats')`, 40000));
 const oneLink = String(await textOf('E2E-ONE-LINK'));
 t.ok('the default sender name stays whole', oneLink.includes('boostmebitch.com user boosted 100 sats to Sing For You'), oneLink.slice(0, 300));
 t.ok('the host line is gone (it names the page the reader is on)', !oneLink.split('\n').some((l) => l.trim() === 'www.boostmebitch.com'), oneLink.slice(0, 300));
+await js(`${ARTICLE('E2E-PL-LINK')}?.scrollIntoView({ block: 'center' })`);
+t.ok('a playlist note renders', await until(`(${ARTICLE('E2E-PL-LINK')}?.innerText ?? '').includes('boosted 121 sats')`, 40000));
+const plLink = String(await textOf('E2E-PL-LINK'));
+t.ok('its playlist link line is gone too (2026-11-29)', !plLink.includes('/?playlist='), plLink.slice(0, 400));
+t.ok('...and the Heard-on line stays', plLink.includes('Heard on ITDV music playlist'), plLink.slice(0, 400));
+await js(`${ARTICLE('E2E-TRACK-LINK')}?.scrollIntoView({ block: 'center' })`);
+t.ok('a note with the track link (2026-12-01) renders', await until(`(${ARTICLE('E2E-TRACK-LINK')}?.innerText ?? '').includes('boosted 333 sats')`, 40000));
+t.ok('...and unfurls its card, naming the track', await until(`(${PL_CARD('E2E-TRACK-LINK')}?.innerText ?? '').includes('Sing For You')`, 40000),
+  await js(`${PL_CARD('E2E-TRACK-LINK')}?.innerText ?? ''`));
+const trackLink = String(await textOf('E2E-TRACK-LINK'));
+t.ok('its track link line is gone: the card above it names that page', !trackLink.includes('/?album='), trackLink.slice(0, 400));
+t.ok('...and the sentence stays whole', trackLink.includes('ChadF boosted 333 sats to Sing For You by The Doerfels'), trackLink.slice(0, 400));
 
 t.equal('no page exception', pageErrors, []);
 

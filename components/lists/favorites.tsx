@@ -15,7 +15,8 @@
 // <UnresolvedFavoriteRow> placeholder. Dropping unresolved entries here would
 // make a PI outage look like the user had removed them.
 
-import type { FavoriteEpisode, FavoritePodcast, Podcast } from '@/lib/types';
+import type { DeviceFavorite, FavoriteEpisode, FavoritePodcast, Podcast } from '@/lib/types';
+import { deviceFavoritePodcast } from '@/lib/device-favorites';
 import { authorLine } from '@/lib/util';
 import { PodcastCover } from '../podcast-cover';
 import { FavEpisodeRowHeart, FavFeedRowHeart } from '../fav-heart';
@@ -360,6 +361,50 @@ export function FavoriteFeedRows({
           />
         );
       }}
+    />
+  );
+}
+
+/**
+ * Playlists favorited on THIS DEVICE until PI lists them (lib/device-favorites.ts). Each row is
+ * the row a not-in-PI playlist has on `/playlists`, rebuilt from the stored feed
+ * URL, so opening it takes the same path; its heart is the device heart, so a
+ * press removes the entry. `piUnasked`: whether PI holds the feed TODAY was not
+ * asked here, so the row makes no NOT IN PI claim — the heading already says
+ * where the favorite lives.
+ */
+export function DeviceFavoriteRows({
+  id,
+  rows,
+  resetKey,
+  hidden,
+  noun,
+  onSelect,
+}: {
+  id: string;
+  rows: DeviceFavorite[];
+  resetKey: string;
+  hidden: boolean;
+  noun: (n: number) => string;
+  onSelect: (p: Podcast) => void;
+}) {
+  return (
+    <PagedList
+      id={id}
+      rows={rows}
+      resetKey={resetKey}
+      hidden={hidden}
+      noun={noun}
+      render={(f) => (
+        <PodcastRow
+          key={f.feedUrl}
+          podcast={deviceFavoritePodcast(f)}
+          selected={false}
+          onSelect={onSelect}
+          showV4VStamp={false}
+          piUnasked
+        />
+      )}
     />
   );
 }

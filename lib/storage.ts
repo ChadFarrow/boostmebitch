@@ -5,7 +5,7 @@
 // raw key strings live in exactly one file and SSR/quota guards aren't
 // duplicated across components.
 
-import type { Episode, NewEpisodeMarks, FavoriteEpisode, FavoritePodcast, HistoryItem, Podcast, QueueItem, StoredBoost } from './types';
+import type { DeviceFavorite, Episode, NewEpisodeMarks, FavoriteEpisode, FavoritePodcast, HistoryItem, Podcast, QueueItem, StoredBoost } from './types';
 import type { DiscoveredNote, FavoritesBaseline, FavoritesPrivacy, MuteListState, ProfileMetadata } from './nostr';
 // Value import, so it must come from the import-free leaf rather than the
 // './nostr' barrel: the barrel pulls in relays.ts, which imports this module,
@@ -14,7 +14,7 @@ import { emptyMuteState, type MuteCipher } from './nostr/mute-state';
 // `lib/util.ts` imports nothing at runtime (its one import line is type-only,
 // which is what lets the check scripts load it under plain Node), so taking a
 // value import from it here cannot close a cycle.
-import { capDismissed, FAV_NEW_CAP, httpUrl, LISTEN_QUEUE_CAP, PLAY_HISTORY_CAP, PLAYBACK_RATES, readLiveRefresh, trimForQueue, withoutStoredValue, episodeWithoutValue, type LiveRefresh } from './util';
+import { capDismissed, FAV_NEW_CAP, feedUrlKey, httpUrl, LISTEN_QUEUE_CAP, packPlayList, PLAY_HISTORY_CAP, PLAYBACK_RATES, readLiveRefresh, readPlayList, trimForQueue, withoutStoredValue, episodeWithoutValue, type LiveRefresh, type PlayList } from './util';
 import type { PlaylistDraft, PlaylistSong } from './community/rules';
 import type { StreamLedger } from './v4v/stream-ledger';
 // An import-free leaf (`check:newmusic` scans it), so a value import here
@@ -31,6 +31,7 @@ import {
   STREAM_RATE_MAX_PER_MIN,
 } from './v4v/stream-ledger';
 import { coerceProfileMetadata } from './nostr/profile-metadata';
+import { parseSparkMark, type SparkDeviceMark } from './nostr/spark-backup-state';
 import { isPlaybackLogLine, PLAYBACK_LOG_CAP } from './playback-log-line';
 import { createObservable } from './pubsub';
 import { readHoldSnapshot, holdSnapshotFresh, MAX_SAVED_ROWS, type IrcHoldSnapshot } from './irc/protocol';
@@ -98,6 +99,7 @@ const KEYS = {
   favView: 'bmb:fav_view',            // JSON {tab,sort,split} — the /favorites control row. A device SETTING, not a cache: deliberately absent from EVICTABLE_PREFIXES. (Replaced 'bmb:fav_panel_open', which described a home-page panel that no longer exists; stale values there are inert.)
   newMarksPrefix: 'bmb:newmarks',     // + ':<npub>' — `{ checkedAt, marks: { [podcastGuid]: datePublished }, rows, uncovered, failed }`: the "new episodes" list on /favorites AND what this device has already shown you of it. The rows are the persisted thing and the marks describe them — holding the rows in React state alone made the CHECK consume the list rather than the reader. Seconds, because that is the unit Podcast Index's `since` takes back. A user-facing READ MARKER, not a cache — nothing on any wire records what this device showed somebody — so deliberately absent from EVICTABLE_PREFIXES, same class as bmb:listen_queue and bmb:ep_order. Evicting it does not cost a refetch, it re-announces a week of episodes as new. Pruned to the current favorites on every write (lib/util.ts `pruneMarks`).
   artistFollowsPrefix: 'bmb:artists', // + ':<npub>' — `{ [feedGuid]: { feedGuid, feedUrl, title, addedAt } }`: artists followed with ♡ ARTIST on an album page, for NEW MUSIC. ON THIS DEVICE ONLY and on purpose: never on the shared kind:10333 list until cross-app artist favorites are decided (owner, 2026-11-15) — see `ArtistFollow` in lib/new-music.ts. A user DECISION, not a cache, so deliberately absent from EVICTABLE_PREFIXES.
+  deviceFavoritesPrefix: 'bmb:devfavs', // + ':<npub>' — `{ [feedUrlKey]: { feedUrl, title, author, image, medium, addedAt } }`: playlists favorited ON THIS DEVICE (until PI lists them) because Podcast Index does not hold them, so no guid can go on the shared kind:10333 list (Chad, 2026-11-29). Moved to the real favorites by `<FavHeart>` once PI answers with a record — see `DeviceFavorite` in lib/types.ts. A user DECISION, not a cache, so deliberately absent from EVICTABLE_PREFIXES.
   newMusicPrefix: 'bmb:newmusic',     // + ':<npub>' — `{ checkedAt, seen: { [publisherGuid]: albumKey[] }, checked, rows, dismissed, uncovered, makers }`: the "new music" list on /favorites (new albums from favorited PUBLISHER feeds) AND which albums this device has seen each artist list. `makers` names the publisher feeds that list only playlists — a playlist maker's, never an artist's (lib/new-music.ts `splitListing`). A user-facing READ MARKER like bmb:newmarks, not a cache, so deliberately absent from EVICTABLE_PREFIXES: evicting it makes every artist a first look again and drops the list the reader has not read. Pruned to the current publisher favorites on every pass (lib/new-music.ts `pruneNewMusic`).
   listenQueuePrefix: 'bmb:listen_queue', // + ':<npub>' — the "Up Next" cross-show listen queue. An ORDERED ARRAY, never a keyed object: the order IS the data. A user DECISION, not a network-regenerable cache — deliberately absent from EVICTABLE_PREFIXES, same class as bmb:ep_order and bmb:list_unlock. Items are trimmed at ENQUEUE (lib/util.ts `trimForQueue`) and capped at LISTEN_QUEUE_CAP. No migration from any global key: there has never been one.
   favoritesPrefix: 'bmb:favorites',
@@ -122,7 +124,8 @@ const KEYS = {
   followsPrefix: 'bmb:follows',       // per-npub last-known-good kind:3 follow set (hex[]) — a nuke-guard signal, see lib/nostr/follows.ts
   writeRelaysPrefix: 'bmb:wrelays',   // + ':<npub>' — that account's NIP-65 (kind:10002) WRITE relays, cached so the next load can read the shared lists from the same relays it publishes them to. NOT evictable: losing it re-opens the read-narrower-than-write window, see lib/nostr/relays.ts.
   listUnlockPrefix: 'bmb:list_unlock', // + ':<npub>' — '1' once THIS account has explicitly opened its private favorites/mutes on this device, which lets the two hydrators decrypt those two coordinates on load instead of asking again every cold start. LISTS ONLY: the wallet mnemonic is never covered, and reads `unattendedDecryptOk()` alone. Absent means "not asked for", which is the safe default and what a new device gets. Deliberately absent from EVICTABLE_PREFIXES — evicting it silently reinstates the notice the user dismissed, which reads as the setting not sticking.
-  sparkOptOutPrefix: 'bmb:spark:opted_out', // + ':<npub>' — set when THAT account explicitly disconnects Spark or replaces a CONNECTED Spark with another rail; suppresses auto-restore on its next login. Never set when Spark wasn't connected (connecting NWC/WebLN on a Spark-less device must not block a later restore). Cleared by every Spark connect path.
+  sparkOptOutPrefix: 'bmb:spark:opted_out', // + ':<npub>' — set when THAT account explicitly disconnects Spark or replaces a CONNECTED Spark with another rail; suppresses auto-restore on its next login. Never set when Spark wasn't connected (connecting NWC/WebLN on a Spark-less device must not block a later restore). Cleared by every Spark connect path. The account's BACKUP now carries the same word as `["status","retired"]` (#736), and the newer of the two wins — see `sparkMarkAtPrefix` and lib/nostr/spark-backup-state.ts.
+  sparkMarkAtPrefix: 'bmb:spark:mark_at', // + ':<npub>' — WHEN `bmb:spark:opted_out:<npub>` was last written (ms), so the sign-in can tell whether the backup's retired tag or this device's mark is newer (#736). A separate key so the mark itself stays '1'/'0' and a build from before this rule still reads it. Absent = a mark written before the time was kept; see `markTime` in lib/nostr/spark-backup-state.ts for what that is worth. Not a cache: deliberately absent from EVICTABLE_PREFIXES.
   // NOTE: the bare `bmb:spark:opted_out` (no npub suffix) is a DEAD key from
   // the pre-per-npub code. It is deliberately never read or written — see the
   // long note in sparkOptOut.get. It still sits in the localStorage of anyone
@@ -169,6 +172,7 @@ const KEYS = {
   resume: 'bmb:resume',               // Record<resumeKey, ResumeEntry> — where each unfinished podcast episode was left, capped at RESUME_CAP newest. DEVICE-wide, not per-npub. Not a cache: nothing can rebuild it, so deliberately absent from EVICTABLE_PREFIXES.
   played: 'bmb:played',               // Record<resumeKey, epoch ms> — podcast episodes this device played to the end, capped at PLAYED_CAP newest. DEVICE-wide like bmb:resume, and for the same reason not a cache.
   nowPlaying: 'bmb:now_playing',      // QueueItem — the episode last in the player, so a reload reopens IT (paused) rather than the queue's head. DEVICE-wide like bmb:resume; the place inside it is bmb:resume's job. Not a cache: nothing can rebuild what was in the player, so deliberately absent from EVICTABLE_PREFIXES.
+  playList: 'bmb:play_list',          // StoredPlayList (lib/util.ts) — the LIST that owned the episode in bmb:now_playing: the shuffle, or the playing album's or playlist's rows in order, so a load puts ⏮/⏭ back with the song (Chad, iPhone, 2026-11-30: "I can't continue my shuffle"). DEVICE-wide like bmb:now_playing. No value block on disk. Capped at PLAY_LIST_CAP rows. Not a cache: nothing can rebuild a shuffle's order, so deliberately absent from EVICTABLE_PREFIXES.
   playHistory: 'bmb:play_history',    // HistoryItem[] newest first — podcast episodes this device played for a minute, for the Listen tab's HISTORY (boost them later). A LOG capped at PLAY_HISTORY_CAP: the oldest goes. DEVICE-wide like bmb:resume, and not a cache: nothing on the network can rebuild what somebody listened to, so deliberately absent from EVICTABLE_PREFIXES.
 } as const;
 
@@ -366,6 +370,41 @@ function coerceArtistFollows(raw: unknown): Record<string, ArtistFollow> {
 }
 const artistFollowsChanged = createObservable();
 
+/** Playlists favorited on this device until PI lists them. Read and written per ENTRY, like
+ *  the artist follows: one bad entry must not drop the rest. Keyed by
+ *  `feedUrlKey` of an http(s) feed address, whatever key the value arrived
+ *  under, so two spellings of one feed cannot both be stored. */
+const MAX_DEVICE_FAVORITES = 500;
+function coerceDeviceFavorites(raw: unknown): Record<string, DeviceFavorite> {
+  const out: Record<string, DeviceFavorite> = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  const text = (v: unknown, max: number) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : undefined);
+  for (const v of Object.values(raw as Record<string, unknown>)) {
+    if (Object.keys(out).length >= MAX_DEVICE_FAVORITES) break;
+    if (!v || typeof v !== 'object') continue;
+    const o = v as Record<string, unknown>;
+    const feedUrl = httpUrl(typeof o.feedUrl === 'string' ? o.feedUrl : undefined);
+    if (!feedUrl || feedUrl.length > 2048) continue;
+    const key = feedUrlKey(feedUrl);
+    if (!key) continue;
+    const f: DeviceFavorite = {
+      feedUrl,
+      addedAt: typeof o.addedAt === 'number' && Number.isFinite(o.addedAt) ? o.addedAt : 0,
+    };
+    const title = text(o.title, 300);
+    const author = text(o.author, 300);
+    const medium = text(o.medium, 40)?.toLowerCase();
+    const image = httpUrl(typeof o.image === 'string' ? o.image : undefined);
+    if (title) f.title = title;
+    if (author) f.author = author;
+    if (medium) f.medium = medium;
+    if (image && image.length <= 2048) f.image = image;
+    out[key] = f;
+  }
+  return out;
+}
+const deviceFavoritesChanged = createObservable();
+
 function coerceStoredBoost(b: StoredBoost): StoredBoost {
   if (!b || !Array.isArray(b.legs)) return b;
   if (!b.legs.some((l) => l?.boostboxUrl)) return b;
@@ -538,6 +577,19 @@ function draftKey(npub: string | null, editId?: string) {
 
 function identityKey(prefix: string, npub: string | null | undefined) {
   return `${prefix}:${npub ?? 'guest'}`;
+}
+
+/**
+ * Write the Spark "do not restore" mark and the time it was written (#736).
+ * The old time goes FIRST: a mark whose time write then fails reads as one
+ * written before times were kept (`markTime`), never as a new mark wearing an
+ * old mark's time, which could lose to a backup it is newer than.
+ */
+function writeSparkMark(npub: string | null | undefined, mark: SparkDeviceMark): boolean {
+  safeRemove(identityKey(KEYS.sparkMarkAtPrefix, npub));
+  const ok = safeSet(identityKey(KEYS.sparkOptOutPrefix, npub), mark.out ? '1' : '0');
+  if (ok && mark.at !== null) safeSet(identityKey(KEYS.sparkMarkAtPrefix, npub), String(Math.floor(mark.at)));
+  return ok;
 }
 
 /** One saved IRC hold per channel; IRC channel names compare without case. */
@@ -993,11 +1045,21 @@ export const storage = {
       const scoped = safeGet(identityKey(KEYS.sparkOptOutPrefix, npub));
       return scoped === '1';
     },
-    set: (npub: string | null | undefined) =>
-      safeSet(identityKey(KEYS.sparkOptOutPrefix, npub), '1'),
+    /**
+     * The mark with the time it was written (#736): the sign-in compares it
+     * with the backup's `["status","retired"]` tag, and the newer word wins
+     * (`sparkSignInVerdict`). Null = no opinion recorded.
+     */
+    mark: (npub: string | null | undefined): SparkDeviceMark | null =>
+      parseSparkMark(
+        safeGet(identityKey(KEYS.sparkOptOutPrefix, npub)),
+        safeGet(identityKey(KEYS.sparkMarkAtPrefix, npub)),
+      ),
+    set: (npub: string | null | undefined) => writeSparkMark(npub, { out: true, at: Date.now() }),
     /** Records an explicit "this account wants Spark" — see the tri-state note. */
-    clear: (npub: string | null | undefined) =>
-      safeSet(identityKey(KEYS.sparkOptOutPrefix, npub), '0'),
+    clear: (npub: string | null | undefined) => writeSparkMark(npub, { out: false, at: Date.now() }),
+    /** Record the BACKUP's word as this device's, at the backup's own time. */
+    adopt: (npub: string | null | undefined, mark: SparkDeviceMark) => writeSparkMark(npub, mark),
   },
 
   /** Per-npub opt-in flag: '1' when the user wants their NWC connection
@@ -2263,6 +2325,34 @@ export const storage = {
   },
 
   /**
+   * The list that owned the episode in `bmb:now_playing` — the shuffle, or the
+   * playing album's or playlist's rows — so `revealNowPlaying` puts ⏮/⏭ back
+   * with the song (docs/ui.md, "A resume keeps the list"). `useNowPlaying` is
+   * the one writer, `revealNowPlaying` the one reader.
+   *
+   * The read is `readPlayList` (lib/util.ts): per entry, no value block, and
+   * capped, because this is input like every key here. The write is
+   * `packPlayList`, which drops the value blocks and keeps a window around the
+   * playing row for a list longer than `PLAY_LIST_CAP`.
+   */
+  playList: {
+    get: (): PlayList | null => {
+      const raw = safeGet(KEYS.playList);
+      if (!raw) return null;
+      try {
+        return readPlayList(JSON.parse(raw));
+      } catch {
+        return null;
+      }
+    },
+    /** Returns whether it reached DISK — `nowPlaying.set`'s contract. */
+    set: (list: PlayList, current: { episode: Episode; podcast: Podcast }): boolean =>
+      safeSet(KEYS.playList, JSON.stringify(packPlayList(list, current))),
+    /** A REMOVAL, never a write of nothing: `listenQueue.clear`'s reason. */
+    clear: () => safeRemove(KEYS.playList),
+  },
+
+  /**
    * What this device has already shown you, per favorited show.
    *
    * The read is TOLERANT per entry and the write is not: a malformed or
@@ -2434,6 +2524,22 @@ export const storage = {
       return ok;
     },
     subscribe: (fn: () => void) => artistFollowsChanged.subscribe(fn),
+  },
+
+  /** Playlists favorited on THIS device until PI lists them — see `bmb:devfavs` in KEYS.
+   *  `set` returns whether the value reached disk and notifies `subscribe`. */
+  deviceFavorites: {
+    get: (npub: string | null | undefined): Record<string, DeviceFavorite> => {
+      const raw = safeGet(identityKey(KEYS.deviceFavoritesPrefix, npub));
+      if (!raw) return {};
+      try { return coerceDeviceFavorites(JSON.parse(raw)); } catch { return {}; }
+    },
+    set: (npub: string | null | undefined, v: Record<string, DeviceFavorite>): boolean => {
+      const ok = safeSet(identityKey(KEYS.deviceFavoritesPrefix, npub), JSON.stringify(coerceDeviceFavorites(v)));
+      deviceFavoritesChanged.notify();
+      return ok;
+    },
+    subscribe: (fn: () => void) => deviceFavoritesChanged.subscribe(fn),
   },
 
   /** Favorites are namespaced by npub; signed-out users use `:guest`. */

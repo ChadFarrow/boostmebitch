@@ -94,6 +94,10 @@ export function playlistBoostContext(
  * unfurls it to the site's general card, because a playlist page has no title of
  * its own, so the note carried one more card that said nothing. The playlist's
  * `podcast:guid:` `i` tag still records it, with that link as its hint.
+ *
+ * Since 2026-11-29 the playlist's page is back in the body, as the note's one
+ * link line with NO scheme (`noteSiteLine`), which no client draws a card for —
+ * not as an `https://` line in this block.
  */
 export function heardOnLines(container: Podcast, makerNpub: string | null): string[] {
   return [`🎧 Heard on ${container.title}${makerNpub ? ` by nostr:${makerNpub}` : ''}`];
@@ -823,6 +827,272 @@ export function listHolding(
   if (!listenQueue.length) return null;
   const key = epKey(episode);
   return listenQueue.some((i) => epKey(i.episode) === key) ? 'queue' : null;
+}
+
+// ---------------------------------------------------------------------------
+// A resume keeps the list (docs/ui.md, "A resume keeps the list"). Chad,
+// iPhone, 2026-11-30: after a break, Play on the mini player resumed only the
+// last song — "I don't have Skip or back anymore … I'm no longer on the album,
+// just the track. And I can't continue my shuffle." iOS discards a page in the
+// background, and the shuffle, `episodeQueue` and `keptQueue` lived in memory
+// only, so the next load had `bmb:now_playing` and nothing else. These are the
+// pure half of `bmb:play_list`, pinned by `check:queue`; the writer is
+// `useNowPlaying` and the reader is the store's `revealNowPlaying`.
+// ---------------------------------------------------------------------------
+
+/**
+ * The most rows `bmb:play_list` holds. A list longer than this keeps a window
+ * around the playing row (`packPlayList`), so a huge favorites shuffle cannot
+ * fill a key that caches never displace.
+ */
+export const PLAY_LIST_CAP = 400;
+
+/**
+ * The list that owns the playing track, as a resume puts it back: the shuffle
+ * (with the playlist that started it, if one did), or the PLAYING show's own
+ * rows in order — an album or a playlist. `repeat` is whether REPEAT names it.
+ */
+export type PlayList =
+  | { kind: 'shuffle'; items: readonly QueueItem[]; source: string | null; repeat: boolean }
+  | { kind: 'tracks'; list: ShowList; repeat: boolean };
+
+/** The store fields `playListOf` reads, as `lib/store.ts` names them. */
+export interface PlayListState {
+  current: { episode: Episode; podcast: Podcast } | null;
+  shuffle: { items: readonly QueueItem[]; source?: string | null } | null;
+  listenQueue: readonly QueueItem[];
+  episodeQueue: readonly Episode[];
+  episodeQueueOwner: Pick<Podcast, 'id' | 'podcastGuid' | 'url'> | null;
+  episodeQueueComplete: boolean;
+  keptQueue: ShowList | null;
+  repeatList: string | null;
+}
+
+/**
+ * Which list owns the playing track — in `stepTo`'s order, so the list a
+ * resume brings back is the one ⏭ walked before it: the shuffle, then Up Next,
+ * then the playing show's rows.
+ *
+ * **Up Next answers null**: it is on disk already (`bmb:listen_queue`), and the
+ * load finds the restored item in it by itself. **A podcast answers null**: its
+ * list is not walked by a track ending, and a feed of a thousand episodes is no
+ * thing to copy into a key no cache can displace. Only a show that plays as
+ * tracks — an album, a music playlist — keeps its rows, and only while the
+ * playing row is one of them.
+ */
+export function playListOf(s: PlayListState): PlayList | null {
+  const current = s.current;
+  if (!current) return null;
+  if (s.shuffle && shuffleIndexOf(s.shuffle.items, current.episode) >= 0) {
+    const source = s.shuffle.source ?? null;
+    return { kind: 'shuffle', items: s.shuffle.items, source, repeat: !!source && s.repeatList === source };
+  }
+  if (listHolding(null, s.listenQueue, current.episode)) return null;
+  if (!playsAsTracks(current.podcast)) return null;
+  const list = playingShowList(
+    current,
+    { episodes: s.episodeQueue, owner: s.episodeQueueOwner, complete: s.episodeQueueComplete },
+    s.keptQueue,
+  );
+  if (!list?.owner || playingRowIndex(list.episodes, current) < 0) return null;
+  return { kind: 'tracks', list, repeat: s.repeatList === listKey(list.owner) };
+}
+
+/** What `bmb:play_list` holds on disk — `packPlayList` writes it, `readPlayList` reads it. */
+export interface StoredPlayList {
+  v: 1;
+  kind: 'shuffle' | 'tracks';
+  repeat: boolean;
+  /** shuffle: the playlist that started it, or null. */
+  source?: string | null;
+  /** shuffle: each show once — an album shuffle is one show for every row. */
+  shows?: Podcast[];
+  /** shuffle: `[index into shows, episode]`, in the shuffle's order. */
+  items?: [number, Episode][];
+  /** tracks: the show the rows are the list OF. */
+  owner?: Pick<Podcast, 'id' | 'podcastGuid' | 'url'>;
+  /** tracks: false while the rows are a part of the list (a playlist page, or a window). */
+  complete?: boolean;
+  episodes?: Episode[];
+}
+
+/** `rows` cut to `cap`, around `at`: a quarter of the window before it. */
+function playListWindow<T>(rows: readonly T[], at: number, cap: number): { rows: T[]; cut: boolean } {
+  if (rows.length <= cap) return { rows: rows.slice(), cut: false };
+  const start = Math.max(0, Math.min(Math.max(0, at) - Math.floor(cap / 4), rows.length - cap));
+  return { rows: rows.slice(start, start + cap), cut: true };
+}
+
+/** A stored row: trimmed as a queue item is (`trimForQueue`), and with no value block. */
+function storedRow(e: Episode): Episode {
+  return episodeWithoutValue(trimForQueue(e));
+}
+
+/** A stored show: no value block. A copy from disk names no payee. */
+function storedShow(p: Podcast): Podcast {
+  const show = { ...p };
+  delete show.value;
+  return show;
+}
+
+/**
+ * The list as `bmb:play_list` stores it, for the track `current` playing now.
+ *
+ * **No value block goes to disk**, on any row or show: `payableValue` reads
+ * `episode.value` first, so a stored block would outrank the feed's own on the
+ * next load. With none, `<Player>` asks the track's feed when it starts, as
+ * after a tap on a shuffled favorite. The rows are `trimForQueue`d, and a list
+ * longer than `cap` keeps a window around the playing row; a cut list of
+ * tracks is never `complete`, so REPEAT cannot wrap a part of it.
+ */
+export function packPlayList(
+  list: PlayList,
+  current: { episode: Episode; podcast: Pick<Podcast, 'id' | 'podcastGuid'> },
+  cap: number = PLAY_LIST_CAP,
+): StoredPlayList {
+  if (list.kind === 'shuffle') {
+    const at = shuffleIndexOf(list.items, current.episode);
+    const { rows } = playListWindow(list.items, at, cap);
+    const shows: Podcast[] = [];
+    const index = new Map<string, number>();
+    const items: [number, Episode][] = rows.map((item) => {
+      const show = storedShow(item.podcast);
+      const key = JSON.stringify(show);
+      let i = index.get(key);
+      if (i === undefined) {
+        i = shows.push(show) - 1;
+        index.set(key, i);
+      }
+      return [i, storedRow(item.episode)];
+    });
+    return { v: 1, kind: 'shuffle', repeat: list.repeat, source: list.source, shows, items };
+  }
+  const at = playingRowIndex(list.list.episodes, current);
+  const { rows, cut } = playListWindow(list.list.episodes, at, cap);
+  const o = list.list.owner!;
+  return {
+    v: 1,
+    kind: 'tracks',
+    repeat: list.repeat,
+    owner: { id: o.id, ...(o.podcastGuid ? { podcastGuid: o.podcastGuid } : {}), ...(o.url ? { url: o.url } : {}) },
+    complete: list.list.complete && !cut,
+    episodes: rows.map(storedRow),
+  };
+}
+
+/** `funding` read back from disk: only http(s) links, the parse's own rule (`httpUrl`). */
+function storedFunding<T extends { funding?: FundingLinkLike[] }>(o: T): T {
+  if (!Array.isArray(o.funding)) return o;
+  // `httpUrl` returns the parsed `href`, so `https://x.example` comes back as
+  // `https://x.example/`: keep the parsed form, never compare against it, or a
+  // valid link with no path drops and SUPPORT vanishes from a restored row.
+  const funding: FundingLinkLike[] = [];
+  for (const f of o.funding) {
+    const url = f && typeof f.url === 'string' ? httpUrl(f.url) : null;
+    if (url) funding.push({ ...f, url });
+  }
+  return { ...o, funding };
+}
+type FundingLinkLike = { url: string; message?: string };
+
+const isObject = (o: unknown): o is Record<string, unknown> => !!o && typeof o === 'object' && !Array.isArray(o);
+
+/** One stored row, or null. An unresolved row (no file) stays: it is a row of the list. */
+function readRow(e: unknown): Episode | null {
+  if (!isObject(e)) return null;
+  if (typeof e.id !== 'number' || !Number.isFinite(e.id)) return null;
+  if (typeof e.enclosureUrl !== 'string') return null;
+  return storedFunding(episodeWithoutValue(e as unknown as Episode));
+}
+
+/**
+ * `bmb:play_list` read back, or null. Storage is input, so it is read PER
+ * ENTRY, like the listen queue: a row with no id or no enclosure field, or a
+ * shuffle item whose show is missing or has no file, is dropped and the rest
+ * survive. No value block is kept, on any row or show, and a funding link that
+ * is not http(s) is dropped. More than {@link PLAY_LIST_CAP} rows are cut.
+ * REPEAT comes back only for a shuffle a playlist started.
+ */
+export function readPlayList(raw: unknown): PlayList | null {
+  if (!isObject(raw) || raw.v !== 1) return null;
+  const repeat = raw.repeat === true;
+  if (raw.kind === 'shuffle') {
+    if (!Array.isArray(raw.shows) || !Array.isArray(raw.items)) return null;
+    const shows = raw.shows.map((p) =>
+      isObject(p) && typeof p.id === 'number' && Number.isFinite(p.id) ? storedFunding(storedShow(p as unknown as Podcast)) : null);
+    const items: QueueItem[] = [];
+    for (const it of raw.items) {
+      if (!Array.isArray(it) || it.length !== 2 || !Number.isInteger(it[0])) continue;
+      const podcast = shows[it[0] as number];
+      const episode = readRow(it[1]);
+      if (!podcast || !episode || !episode.enclosureUrl) continue;
+      items.push({ episode, podcast });
+      if (items.length >= PLAY_LIST_CAP) break;
+    }
+    if (!items.length) return null;
+    const source = typeof raw.source === 'string' && raw.source && raw.source.length <= 2048 ? raw.source : null;
+    return { kind: 'shuffle', items, source, repeat: repeat && !!source };
+  }
+  if (raw.kind === 'tracks') {
+    const o = raw.owner;
+    if (!isObject(o) || typeof o.id !== 'number' || !Number.isFinite(o.id)) return null;
+    const owner: Pick<Podcast, 'id' | 'podcastGuid' | 'url'> = {
+      id: o.id,
+      ...(typeof o.podcastGuid === 'string' && o.podcastGuid ? { podcastGuid: o.podcastGuid } : {}),
+      ...(typeof o.url === 'string' && o.url ? { url: o.url } : {}),
+    };
+    if (!Array.isArray(raw.episodes)) return null;
+    const episodes: Episode[] = [];
+    for (const e of raw.episodes) {
+      const row = readRow(e);
+      if (row) episodes.push(row);
+      if (episodes.length >= PLAY_LIST_CAP) break;
+    }
+    if (!episodes.length) return null;
+    return { kind: 'tracks', list: { episodes, owner, complete: raw.complete === true }, repeat };
+  }
+  return null;
+}
+
+/**
+ * What a resume puts back beside `current` — the item `revealNowPlaying` just
+ * restored — or null.
+ *
+ * **Only a list that holds that item.** A list left behind would wake up the
+ * day one of its tracks played again (the reason `play` ends a shuffle), so a
+ * stored shuffle comes back only when the restored song is one of its tracks,
+ * and stored rows only when they are the restored song's own show and hold it.
+ *
+ * Rows go back where the page that wrote them would have left them: into
+ * `episodeQueue` when no page has written one yet, so the now-playing screen
+ * lists the album as before; into `keptQueue` when another show's page already
+ * did (the page on screen keeps its own list); and nowhere when the page on
+ * screen IS that show — its own write is newer. `repeatList` comes back with
+ * the list it names.
+ */
+export function restorePlayList(
+  stored: PlayList | null,
+  current: { episode: Episode; podcast: Pick<Podcast, 'id' | 'podcastGuid' | 'url'> },
+  openedOwner: Pick<Podcast, 'id' | 'podcastGuid' | 'url'> | null,
+): {
+  shuffle?: { items: QueueItem[]; source: string | null };
+  episodeQueue?: ShowList;
+  keptQueue?: ShowList;
+  repeatList?: string;
+} | null {
+  if (!stored) return null;
+  if (stored.kind === 'shuffle') {
+    if (shuffleIndexOf(stored.items, current.episode) < 0) return null;
+    return {
+      shuffle: { items: stored.items.slice(), source: stored.source },
+      ...(stored.repeat && stored.source ? { repeatList: stored.source } : {}),
+    };
+  }
+  const { list } = stored;
+  if (!sameList(list.owner, current.podcast) || playingRowIndex(list.episodes, current) < 0) return null;
+  const repeat = stored.repeat && list.owner ? { repeatList: listKey(list.owner) } : {};
+  if (sameList(openedOwner, current.podcast)) return { ...repeat };
+  return { ...(openedOwner ? { keptQueue: list } : { episodeQueue: list }), ...repeat };
 }
 
 /**
@@ -5845,6 +6115,101 @@ export function landingLinksInNote(tags: string[][], body: string): string[] {
 }
 
 /**
+ * The longest encoded FEED guid the note's link line carries: a playlist's
+ * (`noteSiteLine`) or a show's (`notePageLine`). A `podcast:guid` is a
+ * 36-character UUID; one past this is feed text that would print a long line of
+ * noise in the clients that show the line as text, so the line names the host
+ * instead. Left out, never cut: a cut guid is a link to a different feed, or to
+ * none.
+ */
+export const NOTE_FEED_GUID_MAX = 64;
+
+/**
+ * The longest encoded ITEM guid a track's link line carries (`notePageLine`).
+ * Twice the feed's: an item guid is feed-chosen and is often a URL
+ * (`https%3A%2F%2F…` once encoded), and the track is the line's point. Past it
+ * the line names the show's page instead — left out, never cut, because a cut
+ * guid opens a different item, or none.
+ */
+export const NOTE_ITEM_GUID_MAX = 128;
+
+/**
+ * A boost note's one link line, with NO scheme, so no client draws a card for
+ * it (`formatContent`, docs/nostr.md "ONE link in the body"): the site's host
+ * (`www.boostmebitch.com`), or, for a song heard on a playlist, that playlist's
+ * page on it (`www.boostmebitch.com/?playlist=<guid>`).
+ *
+ * Chad, 2026-11-29, on his boost from the Hitsgiving 2026 playlist: "could the
+ * link in the Nostr note go to the playlist page and not just the sites page?"
+ * — and he chose this form, with no `https://`, over a card. `?playlist=<guid>`
+ * is the link the playlist page writes for itself (`showLinkParam`).
+ *
+ * `origin` is the caller's (the note brand's, or the community feed origin for
+ * a playlist BMB hosts), so this file names no host. The host alone when there
+ * is no guid, when the encoded guid passes `NOTE_FEED_GUID_MAX`, and when
+ * the guid is shaped like a URL, which `readPlaylistParam` would read as a feed
+ * address. The guid is read BY `readPlaylistParam`, the function the page reads
+ * the link with, so the two cannot disagree: it trims first, so a space before
+ * a URL is still a URL (security review, PR #739), and a guid with spaces round
+ * it is written as the guid the page looks up. Encoded, because a guid is feed
+ * text and an `&` or `#` in it would break a link in a note nobody can edit.
+ * `withoutSiteDomainLine` takes the line back off on our own card;
+ * `check:notelink` pins both.
+ */
+export function noteSiteLine(origin: string, playlistGuid?: string | null): string {
+  const host = new URL(origin).host;
+  const guid = readPlaylistParam(playlistGuid)?.guid;
+  if (!guid) return host;
+  const encoded = encodeURIComponent(guid);
+  return encoded.length > NOTE_FEED_GUID_MAX ? host : `${host}/?playlist=${encoded}`;
+}
+
+/**
+ * The link line of a boost note that was NOT heard on a playlist: the page of
+ * the track or episode it paid, with NO scheme —
+ * `www.boostmebitch.com/?album=<feed guid>&episode=<item guid>` — so no client
+ * draws a card for it, as for the playlist's line (`noteSiteLine`).
+ *
+ * Chad, 2026-12-01, on his boost to Sara Jade's "Under the Ice" (note
+ * `163cd371…`), read in Nostur: the post "didn't have a link to the track, it
+ * just had a link to Boost Me Bitch dot com." Since 2026-11-22 the body named
+ * the host alone and the track's page was only in the `r` tag and the `i`
+ * hints, which no client shows. Primal links only `https?://` text, so this
+ * line is text there, as in Coracle, noStrudel, YakiHonne and Damus's timeline;
+ * asked whether it should carry `https://` (a link everywhere, and a preview
+ * card beside the banner everywhere), Chad chose `link: plain`.
+ *
+ * The parameter is the one the page writes for itself (`showLinkParam`):
+ * `?album=` for music, `?playlist=` for a playlist, `?podcast=` for the rest,
+ * as `showShareUrl` writes. The `r` tag and the `i` hints keep `?podcast=`; all
+ * three open the same show (`linkedShowGuid`). `origin` is the caller's (the
+ * note brand's), so this file names no host.
+ *
+ * Narrowest first, never cut: the item's page; the show's page when there is no
+ * item guid or its encoded form passes `NOTE_ITEM_GUID_MAX`; the host when the
+ * show has no guid, its encoded guid passes `NOTE_FEED_GUID_MAX`, or a
+ * playlist's guid is shaped like a URL (`readPlaylistParam` would read it as a
+ * feed address). Both guids are encoded: they are feed text, and an `&` or `#`
+ * in one would break a link in a note nobody can edit. `withoutSiteDomainLine`
+ * takes the line back off on our own card; `check:notelink` pins both.
+ */
+export function notePageLine(
+  origin: string,
+  show: Pick<Podcast, 'podcastGuid' | 'medium'>,
+  itemGuid?: string | null,
+): string {
+  const host = new URL(origin).host;
+  const param = showLinkParam(show);
+  const feed = param === 'playlist' ? readPlaylistParam(show.podcastGuid)?.guid : show.podcastGuid;
+  if (!feed) return host;
+  const encodedFeed = encodeURIComponent(feed);
+  if (encodedFeed.length > NOTE_FEED_GUID_MAX) return host;
+  const page = `${host}/?${param}=${encodedFeed}`;
+  const encodedItem = itemGuid ? encodeURIComponent(itemGuid) : '';
+  return encodedItem && encodedItem.length <= NOTE_ITEM_GUID_MAX ? `${page}&episode=${encodedItem}` : page;
+}
+
+/**
  * A boost note we published, without the line that names our site by its host
  * with no scheme (`www.boostmebitch.com`).
  *
@@ -5861,12 +6226,29 @@ export function landingLinksInNote(tags: string[][], body: string): string[] {
  * builder writes it after the message, so a message line that happens to be
  * the same word stays. `domains` is the caller's (`BRANDS`), so this file
  * stays import-free for `check:notelink`.
+ *
+ * Since 2026-11-29 the line names a playlist's page for a song heard on one
+ * (`noteSiteLine`): `www.boostmebitch.com/?playlist=<guid>`. That line goes
+ * too, on the same terms — the whole line, our host, then `/?playlist=` and one
+ * word. On our card it is noise: the reader is on the site, and the Heard-on
+ * line already names the playlist.
+ *
+ * Since 2026-12-01 any other note names the page of its track or episode
+ * (`notePageLine`): `www.boostmebitch.com/?album=<guid>&episode=<guid>`, or
+ * `?podcast=`. It goes on the same terms — our host, `/?` and one of the three
+ * show parameters, then one word: the card above it already opens that page.
  */
 export function withoutSiteDomainLine(body: string, domains: readonly string[]): string {
   const want = new Set(domains.map((d) => d.toLowerCase()));
+  const isSiteLine = (line: string): boolean => {
+    const l = line.trim().toLowerCase();
+    if (want.has(l)) return true;
+    const page = /^([^/\s]+)\/\?(?:playlist|album|podcast)=\S+$/.exec(l);
+    return !!page && want.has(page[1]);
+  };
   const lines = body.split('\n');
   for (let i = lines.length - 1; i >= 0; i--) {
-    if (!want.has(lines[i].trim().toLowerCase())) continue;
+    if (!isSiteLine(lines[i])) continue;
     lines.splice(i, 1);
     return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
   }

@@ -24,6 +24,19 @@
 // one entry here plus its measurement.
 //
 // Design: docs/superpowers/specs/2026-11-14-moved-feeds-design.md.
+//
+// **The other half (2026-11-30, issue #708): a feed that MOVED with a 301 and
+// whose old entry still answers.** Local Bitcoiners left Fountain for Podhome
+// on 2026-11-25 with a 301 and kept its guid. Podhome had submitted the new
+// address, so Podcast Index holds two entries under one guid, and
+// `/podcasts/byguid` keeps answering the OLD one (7683299): PI crawls it
+// THROUGH the redirect (`lastHttpStatus` 200) but stopped updating it, so every
+// episode carries the show cover while the new entry (8129640) carries the
+// per-episode art. No host here closed, so `CLOSED_HOSTS` cannot see it; the
+// redirect is the evidence. `permanentMoveTarget` reads it off a feed read the
+// server already makes, and `pickMovedEntry` decides whether the entry at the
+// new address may stand in. Same rule as OnlyBoosts (ReedBTC/onlyboosts
+// 1c3f76c0, `enrich.moved_entry`).
 
 export const CLOSED_HOSTS: readonly { name: string; hosts: readonly string[]; since: string }[] = [
   { name: 'RSS Blue', hosts: ['feeds.rssblue.com', 'media.rssblue.com'], since: '2026-11-14' },
@@ -84,6 +97,66 @@ export interface RawFeed {
   author?: string;
   dead?: number;
   lastCrawlTime?: number;
+  /** The HTTP status of PI's last crawl of this entry. */
+  lastHttpStatus?: number;
+}
+
+/** The redirect statuses that MOVE a feed. A 302/303/307 is a host serving its
+ *  feed from somewhere else today (Libsyn's `destinations` URLs, a CDN), not a
+ *  new address for the show. */
+export const PERMANENT_REDIRECTS: readonly number[] = [301, 308];
+
+/** One redirect a fetch followed: the 3xx status and where it pointed. */
+export interface RedirectHop {
+  status: number;
+  to: string;
+}
+
+/**
+ * Where a feed read LANDED, when it moved there for good; else null.
+ *
+ * A move only when ALL THREE hold: at least one redirect, EVERY hop permanent
+ * (one 302 anywhere in the chain is a host serving its feed, not a move), and
+ * the last hop answered 2xx (`landedOk`) — a 301 to a 404 is not a new home.
+ * A chain that ends where it started moved nowhere.
+ */
+export function permanentMoveTarget(
+  start: string,
+  hops: readonly RedirectHop[],
+  landedOk: boolean,
+): string | null {
+  if (!landedOk || hops.length === 0) return null;
+  if (!hops.every((h) => PERMANENT_REDIRECTS.includes(h.status))) return null;
+  const to = hops[hops.length - 1].to;
+  return to && to !== start ? to : null;
+}
+
+/**
+ * The Podcast Index entry at a feed's NEW address that may stand in for the
+ * entry `/podcasts/byguid` answered, or null.
+ *
+ * Followed with no press, so every condition is a refusal:
+ *
+ * - a DIFFERENT entry (the same id is PI having updated the entry in place);
+ * - the SAME `podcastGuid`, and the old one has one. A redirect that lands on
+ *   another guid is a different show to PI, and possibly somebody else's feed:
+ *   never taken here;
+ * - it ANSWERS: PI's last crawl got a 2xx or 3xx (`lastHttpStatus`). PI keeps a
+ *   feed that has been 404 for a year with `dead: 0`, so `dead` alone is not
+ *   the test, and a missing status is not an answer;
+ * - not marked dead, and not on a closed host.
+ *
+ * Payment does not change with it: the payee is read from the RSS, and the old
+ * address already redirects to this same document.
+ */
+export function pickMovedEntry<F extends RawFeed>(old: RawFeed, cand: F | null | undefined): F | null {
+  if (!cand || typeof cand !== 'object') return null;
+  if (typeof cand.id !== 'number' || typeof old.id !== 'number' || cand.id === old.id) return null;
+  if (!old.podcastGuid || cand.podcastGuid !== old.podcastGuid) return null;
+  if (cand.dead === 1 || closedService(cand.url)) return null;
+  const status = cand.lastHttpStatus;
+  if (typeof status !== 'number' || status < 200 || status >= 400) return null;
+  return cand;
 }
 
 /**

@@ -26,10 +26,12 @@ import {
   hasValueBlock, demuValueGaps, keepWithValue, keepForDemu, mspFeedGuids, confirmValueMissing,
   demuAppOf, DEMU_APPS, withCoverFallback, saysTest, demuCopyCandidates, demuCopiesToHide,
 } from '../lib/demu.ts';
-import { DEMU_HIDE_LIST, DEMU_HIDE_AUTHORS, HOMEGROWN_HITS_FEED_URL } from '../lib/demu-hide-list.ts';
+import { DEMU_HIDE_LIST, DEMU_HIDE_AUTHORS } from '../lib/demu-hide-list.ts';
 import { DEMU_HOLIDAYS, thanksgivingDay, easterSunday, laborDay, demuHolidayOn, demuHolidayFor } from '../lib/demu-holiday.ts';
-import { remoteItemFeedGuids, feedHasValueTag, newestItemImage } from '../lib/feed-xml.ts';
+import { feedHasValueTag, newestItemImage } from '../lib/feed-xml.ts';
 import { closedService } from '../lib/moved-feeds.ts';
+import { demuPlatformOf, demuItemValueGaps, withGenMarks } from '../lib/demu.ts';
+import { DEMU_TOOL_GENERATORS, DEMU_PLATFORM_GENERATORS, demuGenMark, generatorMatches } from '../lib/demu-generators.ts';
 import { SEARCH_TYPES, parseSearchType, matchesSearchType, mergeSearchLanes } from '../lib/util.ts';
 import { replayVectors } from './replay-vectors.mjs';
 import { importFreeProblems, explainImportFree } from './import-free.mjs';
@@ -70,6 +72,14 @@ const vectors = [
   { label: 'a look-alike host is not fountain.fm', args: [{ id: 2, generator: '', url: 'https://notfountain.fm.example.com/x.xml' }], expect: true, alsoNaive: true },
   { label: 'Cartieradio, blank generator (46385)', args: [ROWS.blankGenerator], expect: true, alsoNaive: true },
   { label: 'Worried on RSS Blue, a closed host (7101864)', args: [ROWS.worriedOnRssBlue], expect: false },
+  // Podhome and Epoch Radio are not DeMu since 2026-12-01 (Chad: "Fountain, wavlake,
+  // podhome and epoch always get removed"), on /demu and in the DEMU search type alike.
+  // Wire: PI's own rows that day. MOOKY is a feed Homegrown Hits plays — still out.
+  { label: 'MOOKY on Podhome (7744401)', args: [{ id: 7744401, generator: 'Podhome (https://www.podhome.fm)', url: 'https://serve.podhome.fm/rss/d8048c29-bb4f-4d44-8b26-90551b6d6688' }], expect: false },
+  { label: "I Won't Be Late on Epoch Radio, blank generator (7329185)", args: [{ id: 7329185, generator: '', url: 'https://epochradio.com/feed/ben-ginder-group-i-won-39-t-be-late' }], expect: false },
+  // NOT FROM THE WIRE: the host half of the Podhome rule, and look-alike hosts.
+  { label: 'a feed on podhome.fm under another generator', args: [{ id: 3, generator: 'Something Else', url: 'https://serve.podhome.fm/rss/x' }], expect: false },
+  { label: 'a look-alike host is not epochradio.com', args: [{ id: 4, generator: '', url: 'https://notepochradio.com/feed/x' }], expect: true, alsoNaive: true },
   // NOT FROM THE WIRE — a contract vector. PI always sends `generator`, as ""
   // when the feed has none (Cartieradio above), and `buildPodcast` keeps it.
   // An ABSENT field therefore means the wiring broke (a refactor, a slimmer
@@ -96,6 +106,49 @@ for (const v of vectors) {
 
 console.log('\nThe replay against naive():');
 replayVectors({ vectors, invoke: call, fail });
+
+// ── The platforms that are never DeMu (Chad, 2026-12-01) ──────────────────────
+// "Fountain, wavlake, podhome and epoch always get removed". `naive()` is the
+// SUBSTRING host test — the obvious build — which a look-alike host fools both
+// ways, and which cannot see a Podhome feed on another host by its generator.
+{
+  const naivePlatform = (row) => {
+    const u = String(row.url ?? '').toLowerCase();
+    if (/wavlake/i.test(row.generator ?? '')) return 'Wavlake';
+    if (u.includes('fountain.fm')) return 'Fountain';
+    if (u.includes('podhome.fm')) return 'Podhome';
+    if (u.includes('epochradio.com')) return 'Epoch Radio';
+    return null;
+  };
+  const pv = [
+    // Wire (PI, 2026-12-01).
+    { label: 'MOOKY: Podhome generator on serve.podhome.fm', args: [{ generator: 'Podhome (https://www.podhome.fm)', url: 'https://serve.podhome.fm/rss/d8048c29-bb4f-4d44-8b26-90551b6d6688' }], expect: 'Podhome', alsoNaive: true },
+    { label: 'Epoch Radio: blank generator on epochradio.com', args: [{ generator: '', url: 'https://epochradio.com/feed/oceanfront-belief' }], expect: 'Epoch Radio', alsoNaive: true },
+    { label: 'Worried on Fountain', args: [ROWS.worriedOnFountain], expect: 'Fountain', alsoNaive: true },
+    { label: 'Wavlake QA feed on run.app', args: [ROWS.wavlakeQa], expect: 'Wavlake', alsoNaive: true },
+    { label: 'Katherines Wheel on headstarts.uk (MSP)', args: [ROWS.wheelOnMsp], expect: null, alsoNaive: true },
+    { label: 'Fiat Is Dead on catbox (Sovereign Feeds)', args: [{ generator: 'Sovereign Feeds', url: 'https://files.catbox.moe/lmpxe8.xml' }], expect: null, alsoNaive: true },
+    // NOT FROM THE WIRE: decoys.
+    { label: 'Podhome generator on another host', args: [{ generator: 'Podhome (https://www.podhome.fm)', url: 'https://example.com/a.xml' }], expect: 'Podhome' },
+    { label: 'a subdomain of epochradio.com', args: [{ generator: '', url: 'https://feeds.epochradio.com/x' }], expect: 'Epoch Radio', alsoNaive: true },
+    { label: 'notepochradio.com is not Epoch Radio', args: [{ generator: '', url: 'https://notepochradio.com/feed/x' }], expect: null },
+    { label: 'epochradio.com.example.org is not Epoch Radio', args: [{ generator: '', url: 'https://epochradio.com.example.org/feed/x' }], expect: null },
+    { label: 'podhome.fm.example.com is not Podhome', args: [{ generator: 'Sovereign Feeds', url: 'https://podhome.fm.example.com/a.xml' }], expect: null },
+    { label: 'a path that names epochradio.com is not Epoch Radio', args: [{ generator: '', url: 'https://artist.example/mirror/epochradio.com/feed.xml' }], expect: null },
+    { label: '"Podhomer" is not the Podhome generator', args: [{ generator: 'Podhomer 2', url: 'https://example.com/a.xml' }], expect: null, alsoNaive: true },
+  ];
+  const callPlatform = (impl, v) => {
+    try { return JSON.stringify(impl === 'real' ? demuPlatformOf(v.args[0]) : naivePlatform(v.args[0])); } catch (e) { return `threw ${(e && e.message) || e}`; }
+  };
+  console.log('\ndemuPlatformOf — the shipping answer:');
+  for (const v of pv) {
+    const got = callPlatform('real', v);
+    if (got !== JSON.stringify(v.expect)) fail(`"${v.label}" — expected ${v.expect}, got ${got}`);
+    else ok(v.label);
+  }
+  console.log('\ndemuPlatformOf — the replay against naive():');
+  replayVectors({ vectors: pv, invoke: callPlatform, fail });
+}
 
 // ── The selector: the menu entry, the allowlist, the music half ──────────────
 // `lib/util.ts` may not import `lib/demu.ts` (type-only imports there), so the
@@ -378,32 +431,43 @@ console.log('\nThe value filter over the roster:');
   const unasked = keepWithValue(albums, inFile, new Map()).map((a) => a.id).sort((a, b) => a - b);
   if (JSON.stringify(unasked) !== JSON.stringify([4827093, 7287540])) fail(`keepWithValue without a batch answer kept ${JSON.stringify(unasked)}`);
   else ok('a feed nobody answered for is not kept (no value proven)');
+
+  // A block on an ITEM counts (Chad, 2026-12-01: "no valueblock and it gets removed";
+  // bob: the feed itself, channel or item). Wire: Fiat Is Dead (8104323, Sovereign
+  // Feeds) is in neither channel source, and PI's /episodes/byfeedid gives its track a
+  // keysend `value` to Sovereign Frequency. `items` is keyed by PI id.
+  const fiat = album(8104323, 5, { podcastGuid: '1a49e5a6-d9c0-5c59-bbcd-a36d4e685244' });
+  const withItems = keepWithValue([...albums, fiat], inFile, batch, new Map([[8104323, true], [7982024, false]])).map((a) => a.id).sort((a, b) => a - b);
+  if (JSON.stringify(withItems) !== JSON.stringify([4827093, 7287540, 8104323, 8115349])) fail(`keepWithValue with item answers kept ${JSON.stringify(withItems)}`);
+  else ok('keepWithValue keeps an item-level payer (Fiat Is Dead); an item "no" (UXRZONE) still goes');
+
+  // Who is asked per item: no channel proof, not skipped. Guid-less too (asked by id).
+  const asked = demuItemValueGaps(
+    [...albums, fiat, album(9, 6), album(10, 7, { podcastGuid: 'ABCD0000-0000-0000-0000-00000000000A' })],
+    inFile, batch, new Set(['abcd0000-0000-0000-0000-00000000000a']),
+  ).map((a) => a.id);
+  if (JSON.stringify(asked) !== JSON.stringify([7982024, 8104323, 9])) fail(`demuItemValueGaps asked ${JSON.stringify(asked)}`);
+  else ok('demuItemValueGaps asks the feeds no channel source proved (a batch "no" too, a guid-less one too); not the file, a batch yes, or a skipped guid');
 }
 
-// ── Homegrown Hits plays it → always shown; the hide list → never shown ──────
-// Chad, 2026-11-16: "Items that match the remote items in the Homegrown Hits
-// feed [are] what we are looking to show here", "Radio shows should be removed",
-// "A hide list is a good idea", and what HGH plays is on the show list, never
-// the hide list. So PLAYED wins over HIDDEN, which wins over the value rule.
-console.log('\nHomegrown Hits and the hide list:');
+// ── The hide list → never shown; no feed is beyond its reach ─────────────────
+// Chad, 2026-11-16: "Radio shows should be removed", "A hide list is a good idea".
+// Until 2026-12-01 a feed Homegrown Hits plays ("Items that match the remote items
+// in the Homegrown Hits feed [are] what we are looking to show here", 2026-11-16)
+// beat the hide list and the older-copy step. Chad, 2026-12-01: "hh remove the
+// rule" — a played feed now follows every rule like any other feed, and the
+// roster no longer reads the show's feed. The vectors below that named the
+// exception now pin its absence: the rule changed, not the code under test.
+console.log('\nThe hide list:');
 {
-  // Wire: two real tags from feed.homegrownhits.xyz (2026-11-16) — one inside a
-  // valueTimeSplit with an itemGuid, one bare — plus an upper-case repeat and a
-  // decoy attribute `readAttr` must not read as feedGuid.
-  const xml = '<rss><channel><item><podcast:valueTimeSplit startTime="30.665" remotePercentage="99" duration="213">'
-    + '<podcast:remoteItem feedGuid="86f9ba78-7c4a-5bd2-a382-c6a88e9a96a0" itemGuid="1e5cea5b-050c-4ac2-8ce1-6867f10e169c" />'
-    + '</podcast:valueTimeSplit></item>'
-    + '<podcast:remoteItem feedGuid="7c6f7875-2b73-491e-b32c-e2c8d6e91d53" />'
-    + '<podcast:remoteItem feedGuid="86F9BA78-7C4A-5BD2-A382-C6A88E9A96A0" itemGuid="x" />'
-    + '<podcast:remoteItem x-feedGuid="00000000-0000-0000-0000-00000000dead" /></channel></rss>';
-  const got = JSON.stringify(remoteItemFeedGuids(xml));
-  const want = JSON.stringify(['86f9ba78-7c4a-5bd2-a382-c6a88e9a96a0', '7c6f7875-2b73-491e-b32c-e2c8d6e91d53']);
-  if (got !== want) fail(`remoteItemFeedGuids gave ${got}`);
-  else ok('remoteItemFeedGuids: every remoteItem, lower-cased, deduped, no decoy attribute');
-
-  // 4827093 Radio 1 Timemachine (value, HIDDEN); 7744401 MOOKY (no value, PLAYED);
-  // 7982024 UXRZONE (no value); 7287540 Longy (value, PLAYED); 1 a played feed
-  // someone also put on the hide list — played wins.
+  // 4827093 Radio 1 Timemachine (value, HIDDEN); 7744401 MOOKY (no channel value, a
+  // block on its item); 7982024 UXRZONE (no value); 7287540 Longy (value); 1 a feed
+  // with a value block that Homegrown Hits plays and that is also on the hide list;
+  // 2 a feed Homegrown Hits plays with no value block anywhere.
+  // Until 2026-12-01 a played feed was shown with or without a value block, so 2 was
+  // shown and MOOKY by being played alone. Chad, 2026-12-01: "no valueblock and it gets
+  // removed", then "hh remove the rule": 1 was kept as played until then, and goes now.
+  // `played` is still passed, as an old caller would: keepForDemu ignores it.
   const albums = [
     album(4827093, 1, { podcastGuid: '2ad45cc1-f1ff-57f5-bb84-c2c0a9b21fbe' }),
     album(7744401, 2, { podcastGuid: 'cccc0000-0000-0000-0000-000000000003' }),
@@ -411,34 +475,31 @@ console.log('\nHomegrown Hits and the hide list:');
     album(7287540, 4, { podcastGuid: 'bbbb0000-0000-0000-0000-000000000002' }),
     album(1, 5, { podcastGuid: 'dddd0000-0000-0000-0000-000000000004' }),
   ];
-  const kept = keepForDemu(albums, {
-    valueIds: new Set([4827093, 7287540]),
-    batch: new Map(),
-    played: new Set(['cccc0000-0000-0000-0000-000000000003', 'bbbb0000-0000-0000-0000-000000000002', 'dddd0000-0000-0000-0000-000000000004']),
+  const kept = keepForDemu([...albums, album(2, 6, { podcastGuid: 'dddd0000-0000-0000-0000-000000000005' })], {
+    valueIds: new Set([4827093, 7287540, 1]),
+    batch: new Map([['dddd0000-0000-0000-0000-000000000005', false]]),
+    items: new Map([[7744401, true], [2, false]]),
+    played: new Set(['cccc0000-0000-0000-0000-000000000003', 'bbbb0000-0000-0000-0000-000000000002', 'dddd0000-0000-0000-0000-000000000004', 'dddd0000-0000-0000-0000-000000000005']),
     hidden: new Set(['2ad45cc1-f1ff-57f5-bb84-c2c0a9b21fbe', 'dddd0000-0000-0000-0000-000000000004']),
   }).map((a) => a.id).sort((a, b) => a - b);
-  if (JSON.stringify(kept) !== JSON.stringify([1, 7287540, 7744401])) fail(`keepForDemu kept ${JSON.stringify(kept)}`);
-  else ok('keepForDemu: played wins over hidden and over no value; hidden beats a value block; the rest need value');
+  if (JSON.stringify(kept) !== JSON.stringify([7287540, 7744401])) fail(`keepForDemu kept ${JSON.stringify(kept)}`);
+  else ok('keepForDemu: a value block always (channel or item); hidden beats a value block, also for a feed Homegrown Hits plays (2026-12-01)');
 
   const gaps = demuValueGaps(albums, new Set([4827093, 7287540]), new Set(['cccc0000-0000-0000-0000-000000000003', 'dddd0000-0000-0000-0000-000000000004']));
   if (JSON.stringify(gaps) !== JSON.stringify(['01f38143-ea31-5285-9dc2-0878d2097b3b'])) fail(`demuValueGaps with a skip set asks for ${JSON.stringify(gaps)}`);
-  else ok('demuValueGaps skips feeds already decided (played or hidden)');
+  else ok('demuValueGaps skips the guids it is told are decided (the roster passes every hidden feed)');
 
-  // The hide list itself: lower-case unique guids, a title and a reason each,
-  // and never a feed Homegrown Hits plays (two the show plays, from its feed).
+  // The hide list itself: lower-case unique guids, a title and a reason each.
+  // Until 2026-12-01 it also had to name no feed Homegrown Hits plays, because such a
+  // line did nothing; now a line hides a played feed like any other.
   const guids = DEMU_HIDE_LIST.map((h) => h.guid);
   const wellFormed = DEMU_HIDE_LIST.every((h) => /^[0-9a-f-]{36}$/.test(h.guid) && h.title && h.reason);
   if (!wellFormed || new Set(guids).size !== guids.length) fail('the hide list has a malformed or repeated entry');
   else ok(`the hide list: ${guids.length} entries, lower-case unique guids, each with a title and a reason`);
-  const playedSample = ['86f9ba78-7c4a-5bd2-a382-c6a88e9a96a0', 'ee7351fd-9646-4843-ae49-0e2aacf524be'];
-  if (guids.some((g) => playedSample.includes(g))) fail('the hide list names a feed Homegrown Hits plays');
-  else ok('the hide list names no sampled Homegrown Hits feed');
-  if (HOMEGROWN_HITS_FEED_URL !== 'https://feed.homegrownhits.xyz/feed.xml') fail(`HOMEGROWN_HITS_FEED_URL is ${HOMEGROWN_HITS_FEED_URL}`);
-  else ok('the Homegrown Hits feed URL is the show’s own feed');
 
   // Chad, 2026-11-16: "Any feed made by MSP gets shown." Both MSP generator
   // spellings from the wire; a hide-list line still wins (DJ Criket's mixes are
-  // MSP-made and Chad hid them by name) — only Homegrown Hits beats the list.
+  // MSP-made and Chad hid them by name) — nothing beats the list (2026-12-01).
   const msp = mspFeedGuids([
     { id: 7929072, podcastGuid: '9D75EDEC-139E-41A8-8ADD-EE146993E15B', generator: 'MSP 2.0 - Music Side Project Studio' },
     { id: 7287540, podcastGuid: 'bbbb0000-0000-0000-0000-000000000002', generator: 'Music Side Project Studio' },
@@ -461,12 +522,15 @@ console.log('\nHomegrown Hits and the hide list:');
   if (JSON.stringify([...spelled].sort()) !== JSON.stringify(['a0000000-0000-0000-0000-000000000001', 'a0000000-0000-0000-0000-000000000002', 'a0000000-0000-0000-0000-000000000003'])) {
     fail(`mspFeedGuids on Chad's spellings gave ${JSON.stringify([...spelled])}`);
   } else ok('mspFeedGuids: "MSP", "MSP 2.0", "MSP Studio" are MSP; "MSPodcaster" is not');
+  // Until 2026-12-01 an MSP feed was shown without a value block (Phase 2, the one
+  // such album). Chad, 2026-12-01: "no valueblock and it gets removed" — no exception,
+  // so keepForDemu takes no MSP set now (an old caller's `msp` is ignored).
   const mspKept = keepForDemu(
     [album(7929072, 1, { podcastGuid: '9d75edec-139e-41a8-8add-ee146993e15b' }), album(8099814, 2, { podcastGuid: 'be51bf9f-4350-4f79-896a-e9328b3c332b' })],
-    { valueIds: new Set(), batch: new Map(), played: new Set(), hidden: new Set(['be51bf9f-4350-4f79-896a-e9328b3c332b']), msp },
+    { valueIds: new Set([8099814]), batch: new Map([['9d75edec-139e-41a8-8add-ee146993e15b', false]]), items: new Map([[7929072, false]]), hidden: new Set(['be51bf9f-4350-4f79-896a-e9328b3c332b']), msp },
   ).map((a) => a.id);
-  if (JSON.stringify(mspKept) !== JSON.stringify([7929072])) fail(`keepForDemu with MSP kept ${JSON.stringify(mspKept)}`);
-  else ok('an MSP feed without a value block is shown (Phase 2); a hidden MSP feed is not (DJ Criket)');
+  if (JSON.stringify(mspKept) !== JSON.stringify([])) fail(`keepForDemu with MSP kept ${JSON.stringify(mspKept)}`);
+  else ok('an MSP feed without a value block is NOT shown (Phase 2, 2026-12-01); a hidden MSP feed is not either (DJ Criket)');
 
   // LNBeats' allowFeed() (thebells1111/lnbeats, src/old_routes/+layout.svelte), Chad
   // 2026-11-16: "Can we add the lnbeats allowfeed() list here also?" Its ids map to
@@ -481,6 +545,8 @@ console.log('\nHomegrown Hits and the hide list:');
   if (JSON.stringify([...DEMU_HIDE_AUTHORS].sort()) !== JSON.stringify(['Gabe Barrett', '小杉毅誉大'])) {
     fail(`DEMU_HIDE_AUTHORS is ${JSON.stringify(DEMU_HIDE_AUTHORS)}`);
   } else ok("DEMU_HIDE_AUTHORS is LNBeats' two authors");
+  // Album 3 is played by Homegrown Hits: until 2026-12-01 that kept it ("hh remove
+  // the rule"); `played` is still passed, as an old caller would, and is ignored.
   const byAuthor = keepForDemu(
     [
       album(6801467, 1, { podcastGuid: 'eeee0000-0000-0000-0000-00000000000a', author: 'Gabe Barrett' }),
@@ -494,12 +560,13 @@ console.log('\nHomegrown Hits and the hide list:');
       hiddenAuthors: new Set(DEMU_HIDE_AUTHORS),
     },
   ).map((a) => a.id);
-  if (JSON.stringify(byAuthor) !== JSON.stringify([3, 4])) fail(`keepForDemu by author kept ${JSON.stringify(byAuthor)}`);
-  else ok('a hidden author is off even with a value block (trimmed, exact name); Homegrown Hits still wins; a longer name is not that author');
+  if (JSON.stringify(byAuthor) !== JSON.stringify([4])) fail(`keepForDemu by author kept ${JSON.stringify(byAuthor)}`);
+  else ok('a hidden author is off even with a value block (trimmed, exact name), also a feed Homegrown Hits plays (2026-12-01); a longer name is not that author');
 
-  // Chad, 2026-11-16: an album shown without a value block (MOOKY, Homegrown Hits plays
-  // it; Phase 2, MSP made it) stays, but says the block is missing. `valueMissing` only
-  // when the batch call SAID no — an unanswered guid is "not known", never "missing".
+  // Until 2026-12-01 an album shown without a value block (MOOKY, Homegrown Hits plays
+  // it; Phase 2, MSP made it) stayed, stamped `valueMissing`. Chad, 2026-12-01: "no
+  // valueblock and it gets removed" — so neither stays without an answer that proves a
+  // block, an unanswered played feed (6) goes, and nothing is stamped any more.
   const flagged = keepForDemu(
     [
       album(7744401, 1, { podcastGuid: 'cccc0000-0000-0000-0000-000000000003' }), // played, batch: no
@@ -523,15 +590,15 @@ console.log('\nHomegrown Hits and the hide list:');
     },
   );
   const marks = JSON.stringify(flagged.map((a) => [a.id, a.valueMissing === true]));
-  const wantMarks = JSON.stringify([[7744401, true], [7929072, true], [7287540, false], [5, false], [6, false], [8115349, false]]);
+  const wantMarks = JSON.stringify([[7287540, false], [5, false], [8115349, false]]);
   if (marks !== wantMarks) fail(`valueMissing marks ${marks}`);
-  else ok('valueMissing: set when the batch said no (MOOKY, Phase 2); never for a value-file feed, a batch yes, or an unanswered guid');
+  else ok('no exception: a batch "no" (MOOKY, Phase 2) and an unanswered played feed go; a value-file feed and a batch yes stay; nothing is stamped');
   const gapsKeepPlayed = demuValueGaps(
     [album(7744401, 1, { podcastGuid: 'cccc0000-0000-0000-0000-000000000003' }), album(4827093, 2, { podcastGuid: '2ad45cc1-f1ff-57f5-bb84-c2c0a9b21fbe' })],
     new Set(), new Set(['2ad45cc1-f1ff-57f5-bb84-c2c0a9b21fbe']),
   );
   if (JSON.stringify(gapsKeepPlayed) !== JSON.stringify(['cccc0000-0000-0000-0000-000000000003'])) fail(`demuValueGaps asked ${JSON.stringify(gapsKeepPlayed)}`);
-  else ok('a played feed outside the value file is still asked about, so its mark is a fact; a hidden one is not');
+  else ok('a played feed outside the value file is still asked about (it needs a block now); a hidden one is not');
 
   // PI's value data is CHANNEL-level. MOOKY (Podhome, 2026-11-16) carries its block on
   // the ITEM, so PI says "none" while the track pays two recipients. The feed's own RSS
@@ -568,7 +635,8 @@ console.log('\nHomegrown Hits and the hide list:');
 
 // ── Fountain is not on /demu (Chad, 2026-11-16, option B) ─────────────────────
 // "Can we also hide fountain hosted feeds?" — all of them, even the 74 Homegrown
-// Hits plays, so the drop happens in the roster, before keepForDemu's played rule.
+// Hits plays, so the drop happens in the roster, before keepForDemu's played rule
+// (that rule itself went on 2026-12-01: "hh remove the rule").
 // "Fountain hosted": generator Fountain OR a feed on fountain.fm (364 and 364, the
 // same albums that day). The DEMU search type drops them too ("Fountain needs
 // removed there too"), so both read one rule: isDemuFeed → isFountainFeed.
@@ -586,6 +654,107 @@ console.log('\nFountain off /demu:');
   // The search lane reads the same rule: a Fountain album is not DeMu there either.
   if (isDemuFeed({ generator: 'Fountain', url: 'https://feeds.fountain.fm/x' }, () => null)) fail('isDemuFeed (the DEMU search type) still counts Fountain');
   else ok('isDemuFeed (the DEMU search type) drops Fountain too');
+}
+
+// ── Podhome and Epoch Radio off /demu (Chad, 2026-12-01) ─────────────────────
+// "Fountain, wavlake, podhome and epoch always get removed" — like Fountain, in the
+// roster, so a feed Homegrown Hits plays goes too, and BEFORE one row per guid: an
+// album whose newest record is on a platform keeps its record elsewhere. That is why
+// the 2026-11-30 preview counted 528 where a subtraction gave 526.
+console.log('\nPodhome and Epoch Radio off /demu:');
+{
+  const rows = demuRosterRows([
+    // Wire (PI, 2026-12-01).
+    { id: 7744401, podcastGuid: 'd8048c29-bb4f-4d44-8b26-90551b6d6688', title: 'MOOKY', generator: 'Podhome (https://www.podhome.fm)', url: 'https://serve.podhome.fm/rss/d8048c29-bb4f-4d44-8b26-90551b6d6688', newestItemPubdate: 9 },
+    { id: 7329185, podcastGuid: 'd67fbf49-8e94-5a7b-8cae-e006f7512213', title: "I Won't Be Late", generator: '', url: 'https://epochradio.com/feed/ben-ginder-group-i-won-39-t-be-late', newestItemPubdate: 8 },
+    // NOT FROM THE WIRE: one guid on two hosts — the newer record on Epoch Radio.
+    { id: 2, podcastGuid: 'g2', title: 'same album, newer, on Epoch', generator: '', url: 'https://epochradio.com/feed/same', newestItemPubdate: 7 },
+    { id: 3, podcastGuid: 'G2', title: 'same album, older, self-hosted', generator: 'Sovereign Feeds', url: 'https://artist.example/feed.xml', newestItemPubdate: 6 },
+    { id: 4, podcastGuid: 'g4', title: 'look-alike', generator: '', url: 'https://notepochradio.com/feed/x', newestItemPubdate: 5 },
+  ], () => null).map((a) => a.id);
+  if (JSON.stringify(rows) !== JSON.stringify([3, 4])) fail(`demuRosterRows kept ${JSON.stringify(rows)}`);
+  else ok('the roster drops Podhome and Epoch Radio before one row per guid: the self-hosted record of a shared guid stays; a look-alike host stays');
+}
+
+// ── The generator mark: Chad's list of DeMu tools (2026-12-01) ────────────────
+// "the gen tag is also used as proof its self hosted and ill add to that list as we
+// go". `naive()` is an exact match on the four tag strings bob named — the obvious
+// build — which misses every DeMu template tag, since each names its maker first.
+// Wire: the generator strings of the live DeMu feeds, 2026-12-01.
+console.log('\nThe generator mark:');
+{
+  const naiveMark = (g) => {
+    if (['Sovereign Feeds', 'Music Side Project Studio', 'MSP 2.0 - Music Side Project Studio'].includes(g) || g.startsWith('Music Index Studio')) return 'tool';
+    if (g.startsWith('Podhome') || g.startsWith('Blubrry')) return 'platform';
+    return 'check';
+  };
+  const gv = [
+    ['Music Side Project Studio', 'tool', true],
+    ['MSP 2.0 - Music Side Project Studio', 'tool', true],
+    ['Sovereign Feeds', 'tool', true],
+    ['Music Index Studio 0.1.0-rc.32', 'tool', true],
+    ['Handcrafted by Christian Leuenberg from Demu Open Source Template v0.1.1', 'tool'],
+    ['Handcrafted from Demu Open Source Template v0.1.1 by The Ohm', 'tool'],
+    ["Modified by Robert Willey from Sir Spencer's Demu Open Source Template v0.1.1", 'tool'],
+    ['Podhome (https://www.podhome.fm)', 'platform', true],
+    ['Blubrry Account Management: https://www.blubrry.com/', 'platform', true],
+    // PI's tag for haciendoelsueco.com: Blubrry's WordPress plugin on the artist's own site.
+    ['Blubrry PowerPress/11.9.2', 'check'],
+    // On no list yet: still shown, marked "check".
+    ['Sunami', 'check', true],
+    ['sovereign-music-feed-generator', 'check', true],
+    ['Castopod - https://castopod.org/', 'check', true],
+    ['Dave Jones (by hand)', 'check', true],
+    ['', 'check', true],
+    // NOT FROM THE WIRE: Chad's MSP spellings (2026-11-16), whole words only, any case.
+    ['MSP Studio', 'tool'],
+    ['msp 2.0', 'tool'],
+    ['MSPodcaster 1.2', 'check', true],
+    ['Music Index Studios', 'check'],
+    ['  sovereign feeds  ', 'tool'],
+  ].map(([g, expect, alsoNaive]) => ({ label: `${JSON.stringify(g)} → ${expect}`, args: [g], expect, ...(alsoNaive ? { alsoNaive } : {}) }));
+  const callMark = (impl, v) => {
+    try { return impl === 'real' ? demuGenMark(v.args[0]) : naiveMark(v.args[0]); } catch (e) { return `threw ${(e && e.message) || e}`; }
+  };
+  for (const v of gv) {
+    const got = callMark('real', v);
+    if (got !== v.expect) fail(`demuGenMark ${v.label}: got ${got}`);
+    else ok(`demuGenMark ${v.label}`);
+  }
+  console.log('\nThe generator mark — the replay against naive():');
+  replayVectors({ vectors: gv, invoke: callMark, fail });
+
+  // The badge and the mark read one generator two ways; they must not disagree. An MSP
+  // or Sovereign Feeds badge is a tool on Chad's list; a Podhome badge is a platform.
+  const sample = gv.map((v) => v.args[0]).concat(['MSP', 'MSP 2.0', 'Fountain', 'Wavlake']);
+  const disagree = sample.filter((g) => {
+    const app = demuAppOf(g);
+    const mark = demuGenMark(g);
+    return ((app === 'msp' || app === 'sovereign') && mark !== 'tool') || (app === 'podhome' && mark !== 'platform');
+  });
+  if (disagree.length) fail(`the badge and the mark disagree on ${JSON.stringify(disagree)}`);
+  else ok('every MSP or Sovereign Feeds badge is a tool mark, every Podhome badge a platform mark');
+
+  // The lists stay well formed: words, a known `where`, a note; no line twice; no line
+  // on both lists. A one-line PR from Chad adds a tool, and this is what checks it.
+  const all = [...DEMU_TOOL_GENERATORS, ...DEMU_PLATFORM_GENERATORS];
+  const bad = all.filter((l) => !l.words?.trim() || !['start', 'anywhere'].includes(l.where) || !l.note?.trim());
+  const words = all.map((l) => l.words.trim().toLowerCase());
+  if (bad.length) fail(`a generator line is malformed: ${JSON.stringify(bad)}`);
+  else if (new Set(words).size !== words.length) fail(`a generator line is repeated: ${JSON.stringify(words)}`);
+  else ok(`the generator lists: ${DEMU_TOOL_GENERATORS.length} tools, ${DEMU_PLATFORM_GENERATORS.length} platforms, each with words, a place and a note, none twice`);
+  const crossed = DEMU_PLATFORM_GENERATORS.filter((p) => DEMU_TOOL_GENERATORS.some((t) => generatorMatches(p.words, t)));
+  if (crossed.length) fail(`a platform line is also a tool: ${JSON.stringify(crossed)}`);
+  else ok('no platform line reads as a tool');
+
+  // `withGenMarks` reads each album's PI row by id; an album with no row gets no mark.
+  const marked = withGenMarks(
+    [album(7287540, 1), album(46385, 2), album(99, 3)],
+    [{ id: 7287540, generator: 'Music Side Project Studio' }, { id: 46385, generator: '' }],
+    demuGenMark,
+  ).map((a) => [a.id, a.genMark ?? null]);
+  if (JSON.stringify(marked) !== JSON.stringify([[7287540, 'tool'], [46385, 'check'], [99, null]])) fail(`withGenMarks gave ${JSON.stringify(marked)}`);
+  else ok('withGenMarks: tool for MSP, check for a blank tag, no mark without a row');
 }
 
 // ── A feed with no cover borrows its newest track's (Chad, 2026-11-16) ────────
@@ -632,6 +801,18 @@ console.log('\nCover from the newest track:');
   }
   if (DEMU_HIDE_LIST.some((h) => h.guid === 'baf5c0c0-7fbb-5514-9062-94106657fcea')) fail('the hide list hides the Drop BTC row we keep');
   else ok('two Drop BTC copies hidden, the newest (PI 8084510) kept');
+
+  // Phase 2 (PI 7929072) is Chad's own test feed (2026-12-01: "that's definitely a test
+  // feed that needs remove"). It has no value block today, so the value rule already
+  // drops it; the hide line keeps it off if it gains one. A hide line beats a value block.
+  const PHASE2 = '9d75edec-139e-41a8-8add-ee146993e15b';
+  if (!DEMU_HIDE_LIST.some((h) => h.guid === PHASE2)) fail('the hide list lacks Phase 2 (PI 7929072), Chad\'s test feed');
+  else {
+    const kept = keepForDemu([album(7929072, 1, { podcastGuid: PHASE2.toUpperCase() })],
+      { valueIds: new Set([7929072]), batch: new Map(), hidden: new Set(DEMU_HIDE_LIST.map((h) => h.guid)) }).map((a) => a.id);
+    if (kept.length) fail(`keepForDemu kept Phase 2 with a value block: ${JSON.stringify(kept)}`);
+    else ok('Phase 2 (PI 7929072, Chad\'s test feed) is hidden, also with a value block');
+  }
 }
 
 // ── One row per set of tracks: an older COPY goes (Chad, 2026-11-17) ─────────
@@ -676,7 +857,10 @@ console.log('\nThe copy rule:');
     { kind: 'copies', label: 'Drop BTC: three feeds, one MP3 — the two older go, 8084510 stays', args: [drop, dropTracks, []], expect: [8084427, 8084476], alsoNaive: true },
     { kind: 'copies', label: 'Drop BTC listed newest first — the same answer', args: [[...drop].reverse(), dropTracks, []], expect: [8084427, 8084476], alsoNaive: true },
     { kind: 'copies', label: 'a single on its own album is not a copy (The Doerfels)', args: [[single, album], doerfelTracks, []], expect: [] },
-    { kind: 'copies', label: 'Drop BTC, the oldest played by Homegrown Hits — it stays', args: [drop, dropTracks, ['c2eb2af5-5258-5d8a-acea-f84663a156f2']], expect: [8084476] },
+    // Until 2026-12-01 a copy Homegrown Hits plays was never hidden, and this vector
+    // expected [8084476]. Chad, 2026-12-01: "hh remove the rule" — it goes like any copy,
+    // so naive(), which exempts nothing, now agrees.
+    { kind: 'copies', label: 'Drop BTC, the oldest played by Homegrown Hits — it goes too (2026-12-01)', args: [drop, dropTracks, ['c2eb2af5-5258-5d8a-acea-f84663a156f2']], expect: [8084427, 8084476], alsoNaive: true },
     { kind: 'copies', label: 'MSP 2.0 Test Album twice — a feed that says test stays', args: [msp, mspTracks, []], expect: [] },
     { kind: 'copies', label: 'the same two feeds retitled — the older copy goes, the track order does not matter', args: [retitled, mspTracks, []], expect: [7909769], alsoNaive: true },
     { kind: 'copies', label: 'Drop BTC with one date for all three — the higher PI id stays', args: [drop.map((a) => ({ ...a, newestItemPubdate: 1792766160 })), dropTracks, []], expect: [8084427, 8084476] },
@@ -723,6 +907,9 @@ console.log('\nThe copy rule:');
     try {
       const real = impl === 'real';
       if (v.kind === 'copies') {
+        // The third element is the Homegrown Hits played set that demuCopiesToHide took
+        // until 2026-12-01. It is still passed, as an old caller would, so the Drop BTC
+        // vector above fails if a played exception comes back.
         const [albums, tracks, played] = v.args;
         const out = real ? [...demuCopiesToHide(albums, new Map(tracks), new Set(played))] : naiveCopies(albums, tracks);
         return JSON.stringify(out.sort((a, b) => a - b));
@@ -928,7 +1115,7 @@ for (const kind of ['group', 'age', 'date', 'sort', 'query', 'roster']) {
 
 // ── The module must stay loadable under plain Node ───────────────────────────
 {
-  for (const path of ['lib/demu.ts', 'lib/demu-hide-list.ts', 'lib/demu-holiday.ts']) {
+  for (const path of ['lib/demu.ts', 'lib/demu-hide-list.ts', 'lib/demu-holiday.ts', 'lib/demu-generators.ts']) {
     const problems = importFreeProblems(path);
     if (problems.length) {
       explainImportFree(path, problems);

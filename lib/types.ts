@@ -496,6 +496,32 @@ export interface StoredBoostLeg {
 }
 
 /**
+ * A playlist favorited ON THIS DEVICE until PI lists it (`bmb:devfavs:<npub>`), because
+ * Podcast Index does not hold it, so no device can resolve a guid for it (Chad,
+ * 2026-11-29: "Worst case scenario they stay local to Boost Me Bitch").
+ *
+ * **Never on the shared kind:10333 list, and never in the `favorites` store
+ * map** — that map is what `localFavoriteEntries()` publishes. The list keys a
+ * feed by guid alone and carries no URL, so a guid PI cannot resolve is an entry
+ * no app can ever open, with no undo. Here the feed URL is the whole record.
+ *
+ * Keyed by `feedUrlKey(feedUrl)`, never by the `<podcast:guid>` the feed
+ * declares: a feed can claim any guid. It moves to the shared list on its own
+ * once Podcast Index holds the feed (`<FavHeart>`, lib/device-favorites.ts).
+ */
+export interface DeviceFavorite {
+  /** The http(s) feed address: the favorite itself, and what opens it. */
+  feedUrl: string;
+  title?: string;
+  author?: string;
+  image?: string;
+  /** `<podcast:medium>` as the feed declared it (lowercase, `musicl`). */
+  medium?: string;
+  /** unix ms. */
+  addedAt: number;
+}
+
+/**
  * A favorited show.
  *
  * **The favorite IS `podcastGuid`; everything else is display cache.** That
