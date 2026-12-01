@@ -23,7 +23,10 @@
  * - no horizontal overflow on the phone.
  *
  * The browser resolves no host but this machine, so nothing it runs reaches a
- * relay. The dev server asks Podcast Index for the one search and for /demu.
+ * relay. The dev server asks Podcast Index for the one search. `/api/demu` is
+ * answered INSIDE the browser with one self-hosted album that has no saved icon:
+ * the emu badge is only on such a row, and the newest real albums need not have
+ * one (a site with a saved icon shows that instead).
  *
  *   BMB_APP=http://localhost:3000 node scripts/e2e-search-type-icons.mjs
  *   SHOT_DIR=/some/dir   also writes screenshots there
@@ -236,6 +239,17 @@ if (stampSeen) {
   t.fail('a PLAYLIST stamp rendered for the search "music" under PLAYLISTS', 'no result came back from Podcast Index within 30 s');
 }
 
+const offRoster = page.on((m) => {
+  if (m.method !== 'Fetch.requestPaused') return;
+  send('Fetch.fulfillRequest', { requestId: m.params.requestId, responseCode: 200,
+    responseHeaders: [{ name: 'content-type', value: 'application/json' }],
+    body: Buffer.from(JSON.stringify({ answered: true, fetchedAt: Date.now(), albums: [{ id: 1,
+      podcastGuid: '00000000-0000-4000-8000-000000000001', title: 'A self-hosted album', author: 'e2e',
+      url: 'https://no-saved-icon.invalid/feed.xml', medium: 'music', app: 'self',
+      newestItemPubdate: Math.floor(Date.now() / 1000) - 3600, episodeCount: 1 }] })).toString('base64') });
+});
+await send('Fetch.enable', { patterns: [{ urlPattern: '*/api/demu*', requestStage: 'Request' }] });
+
 // `?holiday=none`: while a costume is in season the title's emu wears a costume, which is a
 // different SVG by design (e2e:demuholiday covers it). This compares the plain one.
 await go('/demu?holiday=none');
@@ -258,6 +272,8 @@ if (badgeSeen) {
 }
 t.ok('/demu: no horizontal overflow on the phone',
   await js('document.documentElement.scrollWidth <= document.documentElement.clientWidth'));
+await send('Fetch.disable');
+offRoster();
 
 // An npub typed under ALL: the box offers "look it up", with NPUB's key on the chip.
 // The search the box still runs is answered HERE, empty, so the npub never leaves

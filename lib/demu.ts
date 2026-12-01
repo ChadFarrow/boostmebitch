@@ -122,8 +122,8 @@ export interface DemuAlbum {
   app?: DemuApp;
   /**
    * A `DEMU_HOST_ICONS` entry: the page draws that site's own icon in place of the
-   * house. Set only when `app` is `self`. A separate field, not new `app` values,
-   * so a page on older code still draws the house.
+   * emu. Set only when `app` is `self`. A separate field, not new `app` values,
+   * so a page on older code still draws the emu.
    */
   hostIcon?: string;
 }
@@ -186,7 +186,7 @@ export function demuAppOf(generator: string | undefined, url?: string): DemuApp 
  * Self-hosted sites with a saved icon: `public/demu-hosts/<host>.png`, taken from
  * the site itself (sources in docs/ui.md). Chad, 2026-11-30: "could we pull some
  * kind of art from those domains? Maybe like the fave icon". A fixed list and
- * saved files, never a live fetch: a new domain shows the house until its icon is
+ * saved files, never a live fetch: a new domain shows the emu until its icon is
  * added here, and no listener's browser asks an unknown host for a picture.
  * NO shared-storage host (S3, github.io, catbox…): its icon is the storage
  * company's, and its subdomains are strangers. `check:demu` pins list = files.

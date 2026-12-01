@@ -827,7 +827,7 @@ console.log('\nThe app badge:');
     if (got !== want) fail(`demuHostIcon(${JSON.stringify(url)}) gave ${JSON.stringify(got)}, want ${JSON.stringify(want)}`);
     else ok(`demuHostIcon(${JSON.stringify(url)}) → ${want}`);
   }
-  // Only a house-badge row gets one: a tool with its own logo keeps the logo.
+  // Only an emu-badge row gets one: a tool with its own logo keeps the logo.
   const iconRows = demuRosterRows([
     { id: 11, podcastGuid: 'h1', title: 'a', generator: '', url: 'https://henrikflyman.com/a.xml', newestItemPubdate: 4 },
     { id: 12, podcastGuid: 'h2', title: 'b', generator: 'Music Side Project Studio', url: 'https://henrikflyman.com/b.xml', newestItemPubdate: 3 },
