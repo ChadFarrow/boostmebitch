@@ -24,7 +24,7 @@
 import {
   isDemuFeed, demuRosterRows, demuRosterFromPi, sortDemuAlbums, demuGroups, demuAge, demuDateLabel, matchesDemuQuery,
   hasValueBlock, demuValueGaps, keepWithValue, keepForDemu, mspFeedGuids, confirmValueMissing,
-  demuAppOf, DEMU_APPS, withCoverFallback, saysTest, demuCopyCandidates, demuCopiesToHide,
+  demuAppOf, DEMU_APPS, DEMU_HOST_ICONS, demuHostIcon, withCoverFallback, saysTest, demuCopyCandidates, demuCopiesToHide,
 } from '../lib/demu.ts';
 import { DEMU_HIDE_LIST, DEMU_HIDE_AUTHORS, HOMEGROWN_HITS_FEED_URL } from '../lib/demu-hide-list.ts';
 import { DEMU_HOLIDAYS, thanksgivingDay, easterSunday, laborDay, demuHolidayOn, demuHolidayFor } from '../lib/demu-holiday.ts';
@@ -803,6 +803,46 @@ console.log('\nThe app badge:');
   ], () => null).map((a) => [a.id, a.app]);
   if (JSON.stringify(rows) !== JSON.stringify([[2, 'self']])) fail(`demuRosterRows app gave ${JSON.stringify(rows)}`);
   else ok('demuRosterRows sets `app` on every album it keeps');
+  // A self-hosted site with a saved icon (Chad, 2026-11-30: "yes, let's do the
+  // domain icons"). The host is EXACT, after lower case and one `www.`: a
+  // suffix match would give a stranger on shared hosting, or a look-alike
+  // domain, somebody else's picture.
+  const iconVectors = [
+    ['https://henrikflyman.com/x.xml', 'henrikflyman.com'],
+    ['https://www.leuenbergmusic.com/feed.xml', 'leuenbergmusic.com'],
+    ['https://HenrikFlyman.com/x.xml', 'henrikflyman.com'],
+    ['https://feed.bowlafterbowl.com/x.xml', 'feed.bowlafterbowl.com'],
+    ['https://other.henrikflyman.com/x.xml', null],
+    ['https://henrikflyman.com.evil.example/x.xml', null],
+    ['https://nothenrikflyman.com/x.xml', null],
+    ['https://example.com/henrikflyman.com/x.xml', null],
+    ['https://henrikflyman.com@evil.example/x.xml', null],
+    ['https://someone.s3.us-west-1.amazonaws.com/x.xml', null],
+    ['https://constructor/x.xml', null],
+    ['not a url', null],
+    [undefined, null],
+  ];
+  for (const [url, want] of iconVectors) {
+    const got = demuHostIcon(url) ?? null;
+    if (got !== want) fail(`demuHostIcon(${JSON.stringify(url)}) gave ${JSON.stringify(got)}, want ${JSON.stringify(want)}`);
+    else ok(`demuHostIcon(${JSON.stringify(url)}) → ${want}`);
+  }
+  // Only an emu-badge row gets one: a tool with its own logo keeps the logo.
+  const iconRows = demuRosterRows([
+    { id: 11, podcastGuid: 'h1', title: 'a', generator: '', url: 'https://henrikflyman.com/a.xml', newestItemPubdate: 4 },
+    { id: 12, podcastGuid: 'h2', title: 'b', generator: 'Music Side Project Studio', url: 'https://henrikflyman.com/b.xml', newestItemPubdate: 3 },
+    { id: 13, podcastGuid: 'h3', title: 'c', generator: 'Sovereign Feeds', url: 'https://henrikflyman.com/c.xml', newestItemPubdate: 2 },
+    { id: 14, podcastGuid: 'h4', title: 'd', generator: '', url: 'https://example.com/d.xml', newestItemPubdate: 1 },
+  ], () => null).map((a) => [a.id, a.app, a.hostIcon ?? null]).sort((x, y) => x[0] - y[0]);
+  const wantRows = [[11, 'self', 'henrikflyman.com'], [12, 'msp', null], [13, 'sovereign', null], [14, 'self', null]];
+  if (JSON.stringify(iconRows) !== JSON.stringify(wantRows)) fail(`demuRosterRows hostIcon gave ${JSON.stringify(iconRows)}`);
+  else ok('demuRosterRows sets `hostIcon` on a self-hosted row with a saved icon only');
+  // Every listed host has its picture, and no picture lies there unlisted.
+  const { readdirSync } = await import('node:fs');
+  const files = readdirSync('public/demu-hosts').sort();
+  const listed = DEMU_HOST_ICONS.map((h) => `${h}.png`).sort();
+  if (JSON.stringify(files) !== JSON.stringify(listed)) fail(`public/demu-hosts holds ${JSON.stringify(files)}, DEMU_HOST_ICONS lists ${JSON.stringify(listed)}`);
+  else ok(`DEMU_HOST_ICONS: ${listed.length} hosts, each with its picture, and no other file`);
   // Every app but "self" has its picture in public/demu-apps/, and each label is set.
   const { existsSync } = await import('node:fs');
   const missing = Object.keys(DEMU_APPS).filter((k) => k !== 'self' && !existsSync(`public/demu-apps/${k}.png`));
