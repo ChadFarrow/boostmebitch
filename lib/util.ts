@@ -6115,13 +6115,23 @@ export function landingLinksInNote(tags: string[][], body: string): string[] {
 }
 
 /**
- * The longest encoded playlist guid the note's link line carries. A
- * `podcast:guid` is a 36-character UUID; one past this is feed text that would
- * print a long line of noise in the clients that show the line as text, so the
- * line names the host instead. Left out, never cut: a cut guid is a link to a
- * different playlist, or to none.
+ * The longest encoded FEED guid the note's link line carries: a playlist's
+ * (`noteSiteLine`) or a show's (`notePageLine`). A `podcast:guid` is a
+ * 36-character UUID; one past this is feed text that would print a long line of
+ * noise in the clients that show the line as text, so the line names the host
+ * instead. Left out, never cut: a cut guid is a link to a different feed, or to
+ * none.
  */
-export const NOTE_PLAYLIST_GUID_MAX = 64;
+export const NOTE_FEED_GUID_MAX = 64;
+
+/**
+ * The longest encoded ITEM guid a track's link line carries (`notePageLine`).
+ * Twice the feed's: an item guid is feed-chosen and is often a URL
+ * (`https%3A%2F%2F…` once encoded), and the track is the line's point. Past it
+ * the line names the show's page instead — left out, never cut, because a cut
+ * guid opens a different item, or none.
+ */
+export const NOTE_ITEM_GUID_MAX = 128;
 
 /**
  * A boost note's one link line, with NO scheme, so no client draws a card for
@@ -6136,7 +6146,7 @@ export const NOTE_PLAYLIST_GUID_MAX = 64;
  *
  * `origin` is the caller's (the note brand's, or the community feed origin for
  * a playlist BMB hosts), so this file names no host. The host alone when there
- * is no guid, when the encoded guid passes `NOTE_PLAYLIST_GUID_MAX`, and when
+ * is no guid, when the encoded guid passes `NOTE_FEED_GUID_MAX`, and when
  * the guid is shaped like a URL, which `readPlaylistParam` would read as a feed
  * address. The guid is read BY `readPlaylistParam`, the function the page reads
  * the link with, so the two cannot disagree: it trims first, so a space before
@@ -6151,7 +6161,49 @@ export function noteSiteLine(origin: string, playlistGuid?: string | null): stri
   const guid = readPlaylistParam(playlistGuid)?.guid;
   if (!guid) return host;
   const encoded = encodeURIComponent(guid);
-  return encoded.length > NOTE_PLAYLIST_GUID_MAX ? host : `${host}/?playlist=${encoded}`;
+  return encoded.length > NOTE_FEED_GUID_MAX ? host : `${host}/?playlist=${encoded}`;
+}
+
+/**
+ * The link line of a boost note that was NOT heard on a playlist: the page of
+ * the track or episode it paid, with NO scheme —
+ * `www.boostmebitch.com/?album=<feed guid>&episode=<item guid>` — so no client
+ * draws a card for it, as for the playlist's line (`noteSiteLine`).
+ *
+ * Chad, 2026-12-01, on his boost to Sara Jade's "Under the Ice" (note
+ * `163cd371…`), read in Nostur: the post "didn't have a link to the track, it
+ * just had a link to Boost Me Bitch dot com." Since 2026-11-22 the body named
+ * the host alone and the track's page was only in the `r` tag and the `i`
+ * hints, which no client shows.
+ *
+ * The parameter is the one the page writes for itself (`showLinkParam`):
+ * `?album=` for music, `?playlist=` for a playlist, `?podcast=` for the rest,
+ * as `showShareUrl` writes. The `r` tag and the `i` hints keep `?podcast=`; all
+ * three open the same show (`linkedShowGuid`). `origin` is the caller's (the
+ * note brand's), so this file names no host.
+ *
+ * Narrowest first, never cut: the item's page; the show's page when there is no
+ * item guid or its encoded form passes `NOTE_ITEM_GUID_MAX`; the host when the
+ * show has no guid, its encoded guid passes `NOTE_FEED_GUID_MAX`, or a
+ * playlist's guid is shaped like a URL (`readPlaylistParam` would read it as a
+ * feed address). Both guids are encoded: they are feed text, and an `&` or `#`
+ * in one would break a link in a note nobody can edit. `withoutSiteDomainLine`
+ * takes the line back off on our own card; `check:notelink` pins both.
+ */
+export function notePageLine(
+  origin: string,
+  show: Pick<Podcast, 'podcastGuid' | 'medium'>,
+  itemGuid?: string | null,
+): string {
+  const host = new URL(origin).host;
+  const param = showLinkParam(show);
+  const feed = param === 'playlist' ? readPlaylistParam(show.podcastGuid)?.guid : show.podcastGuid;
+  if (!feed) return host;
+  const encodedFeed = encodeURIComponent(feed);
+  if (encodedFeed.length > NOTE_FEED_GUID_MAX) return host;
+  const page = `${host}/?${param}=${encodedFeed}`;
+  const encodedItem = itemGuid ? encodeURIComponent(itemGuid) : '';
+  return encodedItem && encodedItem.length <= NOTE_ITEM_GUID_MAX ? `${page}&episode=${encodedItem}` : page;
 }
 
 /**
@@ -6177,14 +6229,19 @@ export function noteSiteLine(origin: string, playlistGuid?: string | null): stri
  * too, on the same terms — the whole line, our host, then `/?playlist=` and one
  * word. On our card it is noise: the reader is on the site, and the Heard-on
  * line already names the playlist.
+ *
+ * Since 2026-12-01 any other note names the page of its track or episode
+ * (`notePageLine`): `www.boostmebitch.com/?album=<guid>&episode=<guid>`, or
+ * `?podcast=`. It goes on the same terms — our host, `/?` and one of the three
+ * show parameters, then one word: the card above it already opens that page.
  */
 export function withoutSiteDomainLine(body: string, domains: readonly string[]): string {
   const want = new Set(domains.map((d) => d.toLowerCase()));
   const isSiteLine = (line: string): boolean => {
     const l = line.trim().toLowerCase();
     if (want.has(l)) return true;
-    const at = l.indexOf('/?playlist=');
-    return at > 0 && want.has(l.slice(0, at)) && /^\S+$/.test(l.slice(at + '/?playlist='.length));
+    const page = /^([^/\s]+)\/\?(?:playlist|album|podcast)=\S+$/.exec(l);
+    return !!page && want.has(page[1]);
   };
   const lines = body.split('\n');
   for (let i = lines.length - 1; i >= 0; i--) {

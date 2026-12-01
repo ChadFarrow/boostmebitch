@@ -1,7 +1,7 @@
 import { nip19, finalizeEvent, generateSecretKey } from 'nostr-tools';
 import type { Event, EventTemplate } from 'nostr-tools';
 import type { Boostagram, Episode, FeedNpub, Podcast, BoostResult, ValueTimeSplit } from '../types';
-import { boostNoteTrack, boostSentence, heardOnLines, httpUrl, itemFeedGuid, noteSiteLine, playlistBoostContext, showShareUrl, type BoostNoteTrack } from '../util';
+import { boostNoteTrack, boostSentence, heardOnLines, httpUrl, itemFeedGuid, notePageLine, noteSiteLine, playlistBoostContext, showShareUrl, type BoostNoteTrack } from '../util';
 import type { QuotedZapReceipt } from './zap-summary-receipt';
 import { BRAND, clientTag, noteBrandFor, type Brand } from '../brand';
 import { COMMUNITY_FEED_ORIGIN, COMMUNITY_FEED_PATH } from '../curated-playlists';
@@ -586,20 +586,22 @@ function formatContent(args: PublishArgs, nc: NoteContext, shed: Shed, heard: st
   // still with no scheme: `www.boostmebitch.com/?playlist=<guid>` (Chad,
   // 2026-11-29: "could the link in the Nostr note go to the playlist page and
   // not just the sites page?"). One short parameter, not the two-guid deep link.
-  lines.push('', siteLine(nc));
+  lines.push('', siteLine(nc, episode));
   return lines.join('\n');
 }
 
 /**
- * The body's one link, with no scheme (`noteSiteLine`): the note brand's host
- * (`www.boostmebitch.com`), or for a song heard on a playlist that playlist's
- * page, on the origin its `i` tag's hint already names (`heardOrigin`: Buddy's
- * for a playlist BMB hosts). See `formatContent`.
+ * The body's one link, with no scheme: for a song heard on a playlist, that
+ * playlist's page, on the origin its `i` tag's hint already names
+ * (`heardOrigin`: Buddy's for a playlist BMB hosts; `noteSiteLine`); for any
+ * other note, the page of the track or episode it paid, on the note brand's
+ * origin, the same page its `r` tag names (`notePageLine`, since 2026-12-01).
+ * Each falls back to the host. See `formatContent`.
  */
-function siteLine(nc: NoteContext): string {
+function siteLine(nc: NoteContext, episode: Episode | undefined): string {
   return nc.container
     ? noteSiteLine(nc.heardOrigin, nc.container.podcastGuid)
-    : noteSiteLine(nc.brand.origin);
+    : notePageLine(nc.brand.origin, nc.show, episode?.guid);
 }
 
 // The unsigned kind:1 boost-note template — shared by the user-signed path
