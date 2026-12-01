@@ -308,7 +308,7 @@ export function demuRosterRows(
   const noGuid: DemuAlbum[] = [];
   for (const row of rows) {
     // `isDemuFeed` drops Fountain, Podhome and Epoch Radio too (`demuPlatformOf`:
-    // even the feeds Homegrown Hits plays), here, before `keepForDemu`'s played rule.
+    // even the feeds Homegrown Hits plays), here, before `keepForDemu`.
     if (row.dead === 1 || !isDemuFeed(row, closedService)) continue;
     const a: DemuAlbum = {
       id: row.id,
@@ -400,7 +400,7 @@ export function hasValueBlock(raw: unknown): boolean {
 /**
  * The guids (lower-cased) of roster albums the static value file does not list
  * — the ones to ask the batch call about. `skip` holds guids already decided
- * either way (played by Homegrown Hits, or hidden), which need no question.
+ * (hidden: out whatever they pay), which need no question.
  */
 export function demuValueGaps(
   albums: readonly DemuAlbum[],
@@ -415,9 +415,8 @@ export function demuValueGaps(
 /**
  * The albums whose value must be asked PER ITEM: neither channel source proved a
  * block (not in the static file, and the batch did not answer `true`), and the
- * album is not already decided by `skip` (lower-cased guids — a hidden feed
- * Homegrown Hits does not play). A guid-less album is asked too: this question
- * goes by PI id.
+ * album is not already decided by `skip` (lower-cased guids — a hidden feed).
+ * A guid-less album is asked too: this question goes by PI id.
  */
 export function demuItemValueGaps(
   albums: readonly DemuAlbum[],
@@ -500,13 +499,12 @@ export function confirmValueMissing(
  *    a feed Homegrown Hits plays and a feed MSP made need one too. Before
  *    2026-12-01 both were shown without one; Phase 2 (MSP) was the one album that
  *    left with the change, MOOKY (played) left with Podhome.
- * 2. **Played by Homegrown Hits** (`played`, lower-cased guids) — the hide list
- *    cannot remove it (Chad, 2026-11-16). Still Chad's open call on 2026-12-01;
- *    it saved no album that day.
- * 3. **On the hide list** (`hidden`, `hiddenAuthors`) — never shown.
+ * 2. **On the hide list** (`hidden`, `hiddenAuthors`) — never shown, with no
+ *    exception. Until 2026-12-01 a feed Homegrown Hits plays was beyond the hide
+ *    list's reach (Chad, 2026-11-16); Chad, 2026-12-01: "hh remove the rule". It
+ *    saved no album that day (530 before and after).
  * Every album here already passed `demuRosterRows` (music, not Wavlake, Fountain,
- * Podhome or Epoch Radio, not a closed host, not dead), so a played feed from
- * one of those platforms stays out.
+ * Podhome or Epoch Radio, not a closed host, not dead).
  */
 export function keepForDemu(
   albums: readonly DemuAlbum[],
@@ -515,7 +513,6 @@ export function keepForDemu(
     batch: ReadonlyMap<string, boolean>;
     /** PI id → whether an ITEM of the feed has a value block (`demuItemValueGaps`). */
     items?: ReadonlyMap<number, boolean>;
-    played: ReadonlySet<string>;
     hidden: ReadonlySet<string>;
     /** Exact author names (after a trim) hidden like a guid — LNBeats' allowFeed(). */
     hiddenAuthors?: ReadonlySet<string>;
@@ -523,7 +520,6 @@ export function keepForDemu(
 ): DemuAlbum[] {
   return keepWithValue(albums, rule.valueIds, rule.batch, rule.items).filter((a) => {
     const guid = a.podcastGuid?.toLowerCase();
-    if (guid && rule.played.has(guid)) return true;
     if (guid && rule.hidden.has(guid)) return false;
     return !(a.author && rule.hiddenAuthors?.has(a.author.trim()));
   });
@@ -627,9 +623,8 @@ export function demuCopyCandidates(albums: readonly DemuAlbum[]): DemuAlbum[] {
  * - **The newest copy stays** — the later newest track, ties to the higher PI
  *   id (`isNewer`, the roster's own rule for two rows of one guid). Drop BTC:
  *   three feeds, one MP3; 8084510 stays.
- * - **Never hidden:** a copy Homegrown Hits plays (`played`, lower-cased
- *   guids — played wins over hidden, as in `keepForDemu`), and a feed that
- *   `saysTest`.
+ * - **Never hidden:** a feed that `saysTest`. Until 2026-12-01 a copy Homegrown
+ *   Hits plays was never hidden either; Chad, 2026-12-01: "hh remove the rule".
  * - **A feed whose tracks were not read is never a copy.** `tracks` maps an
  *   album id to its audio URLs; an absent id, or an empty list, has no set to
  *   compare, so a failed read hides nothing.
@@ -637,7 +632,6 @@ export function demuCopyCandidates(albums: readonly DemuAlbum[]): DemuAlbum[] {
 export function demuCopiesToHide(
   albums: readonly DemuAlbum[],
   tracks: ReadonlyMap<number, readonly string[]>,
-  played: ReadonlySet<string>,
 ): Set<number> {
   const groups = new Map<string, DemuAlbum[]>();
   for (const a of albums) {
@@ -656,7 +650,6 @@ export function demuCopiesToHide(
     const newest = g.reduce((best, a) => (isNewer(a, best) ? a : best));
     for (const a of g) {
       if (a === newest || saysTest(a)) continue;
-      if (a.podcastGuid && played.has(a.podcastGuid.toLowerCase())) continue;
       hide.add(a.id);
     }
   }
