@@ -215,6 +215,7 @@ export function DemuPage() {
       </h1>
       <p className="mt-2 max-w-xl text-sm leading-relaxed text-bone/80">
         Self-hosted music.
+        <span className="block mt-2 text-bolt">PREVIEW: Podhome and Epoch Radio are removed. This is not the live list.</span>
       </p>
 
       <label className="mt-6 block max-w-xl">

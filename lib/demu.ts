@@ -59,6 +59,18 @@ export function isFountainFeed(row: DemuRow): boolean {
   return host === 'fountain.fm' || host.endsWith('.fountain.fm');
 }
 
+/** PREVIEW BRANCH ONLY: a Podhome or Epoch Radio feed. */
+function isUnderDiscussion(row: DemuRow): boolean {
+  if (/^podhome\b/i.test((row.generator ?? '').trim())) return true;
+  let host = '';
+  try {
+    host = new URL(row.url ?? '').hostname.toLowerCase();
+  } catch {
+    return false;
+  }
+  return ['podhome.fm', 'epochradio.com'].some((d) => host === d || host.endsWith(`.${d}`));
+}
+
 /**
  * Whether one feed record is self-hosted by Chad's rule: no "wavlake" in its
  * generator, case-insensitively, not made or hosted by Fountain
@@ -75,6 +87,9 @@ export function isDemuFeed(
   if (typeof row.generator !== 'string') return false;
   if (/wavlake/i.test(row.generator)) return false;
   if (isFountainFeed(row)) return false;
+  // PREVIEW BRANCH ONLY, never merge (Chad, 2026-11-30): Podhome and Epoch
+  // Radio are under discussion; this shows DeMu without both.
+  if (isUnderDiscussion(row)) return false;
   return closedService(row.url ?? '') === null;
 }
 
