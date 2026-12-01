@@ -997,6 +997,12 @@ console.log('\nThe app badge:');
     ['https://example.com/henrikflyman.com/x.xml', null],
     ['https://henrikflyman.com@evil.example/x.xml', null],
     ['https://someone.s3.us-west-1.amazonaws.com/x.xml', null],
+    // Hosting companies have no icon since 2026-12-01 (Chad: "we don't need host logos
+    // anymore"): their albums show the emu. Robert Willey's JustCast feeds are on
+    // feed.justcast.com in PI, so they show it too.
+    ['https://feed.justcast.com/shows/x/audioposts.rss', null],
+    ['https://feeds.blubrry.com/feeds/x.xml', null],
+    ['https://feeds.podcastindex.org/Album-X.xml', null],
     ['https://constructor/x.xml', null],
     ['not a url', null],
     [undefined, null],
@@ -1012,8 +1018,11 @@ console.log('\nThe app badge:');
     { id: 12, podcastGuid: 'h2', title: 'b', generator: 'Music Side Project Studio', url: 'https://henrikflyman.com/b.xml', newestItemPubdate: 3 },
     { id: 13, podcastGuid: 'h3', title: 'c', generator: 'Sovereign Feeds', url: 'https://henrikflyman.com/c.xml', newestItemPubdate: 2 },
     { id: 14, podcastGuid: 'h4', title: 'd', generator: '', url: 'https://example.com/d.xml', newestItemPubdate: 1 },
+    { id: 15, podcastGuid: 'h5', title: 'e', generator: '', url: 'https://feed.justcast.com/shows/e/audioposts.rss', newestItemPubdate: 0.5 },
+    { id: 16, podcastGuid: 'h6', title: 'f', generator: 'Blubrry PowerPress/11.9.2', url: 'https://feeds.blubrry.com/feeds/f.xml', newestItemPubdate: 0.4 },
+    { id: 17, podcastGuid: 'h7', title: 'g', generator: 'Dave Jones (by hand)', url: 'https://feeds.podcastindex.org/Album-G.xml', newestItemPubdate: 0.3 },
   ], () => null).map((a) => [a.id, a.app, a.hostIcon ?? null]).sort((x, y) => x[0] - y[0]);
-  const wantRows = [[11, 'self', 'henrikflyman.com'], [12, 'msp', null], [13, 'sovereign', null], [14, 'self', null]];
+  const wantRows = [[11, 'self', 'henrikflyman.com'], [12, 'msp', null], [13, 'sovereign', null], [14, 'self', null], [15, 'self', null], [16, 'self', null], [17, 'self', null]];
   if (JSON.stringify(iconRows) !== JSON.stringify(wantRows)) fail(`demuRosterRows hostIcon gave ${JSON.stringify(iconRows)}`);
   else ok('demuRosterRows sets `hostIcon` on a self-hosted row with a saved icon only');
   // Every listed host has its picture, and no picture lies there unlisted.
