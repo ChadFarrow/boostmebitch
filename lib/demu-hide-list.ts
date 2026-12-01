@@ -63,6 +63,11 @@ export const DEMU_HIDE_LIST: readonly DemuHidden[] = [
   // read on Podcast Index cannot bring them back.
   { guid: 'c2eb2af5-5258-5d8a-acea-f84663a156f2', title: 'Drop BTC (PI 8084427, files.catbox.moe/82qjqm.xml)', reason: 'an older copy of Drop BTC (PI 8084510)' },
   { guid: '8a9954fe-980d-5b76-b501-c83adc9a84e9', title: 'Drop BTC (PI 8084476, files.catbox.moe/h8zz4c.xml)', reason: 'an older copy of Drop BTC (PI 8084510)' },
+  // Chad's own test feed: an MSP 2.0 album credited to ChadF with one 3-second
+  // song. Off /demu since 2026-12-01 because it has no value block; this line
+  // keeps it off if it gains one. Chad, 2026-12-01: "that's definitely a test
+  // feed that needs remove". The feed itself stays where it is.
+  { guid: '9d75edec-139e-41a8-8add-ee146993e15b', title: 'Phase 2 (PI 7929072, musicsideproject.com/api/hosted/9d75edec-….xml)', reason: 'Chad test feed, 2026-12-01' },
 ];
 
 /**

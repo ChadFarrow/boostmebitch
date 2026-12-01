@@ -801,6 +801,18 @@ console.log('\nCover from the newest track:');
   }
   if (DEMU_HIDE_LIST.some((h) => h.guid === 'baf5c0c0-7fbb-5514-9062-94106657fcea')) fail('the hide list hides the Drop BTC row we keep');
   else ok('two Drop BTC copies hidden, the newest (PI 8084510) kept');
+
+  // Phase 2 (PI 7929072) is Chad's own test feed (2026-12-01: "that's definitely a test
+  // feed that needs remove"). It has no value block today, so the value rule already
+  // drops it; the hide line keeps it off if it gains one. A hide line beats a value block.
+  const PHASE2 = '9d75edec-139e-41a8-8add-ee146993e15b';
+  if (!DEMU_HIDE_LIST.some((h) => h.guid === PHASE2)) fail('the hide list lacks Phase 2 (PI 7929072), Chad\'s test feed');
+  else {
+    const kept = keepForDemu([album(7929072, 1, { podcastGuid: PHASE2.toUpperCase() })],
+      { valueIds: new Set([7929072]), batch: new Map(), hidden: new Set(DEMU_HIDE_LIST.map((h) => h.guid)) }).map((a) => a.id);
+    if (kept.length) fail(`keepForDemu kept Phase 2 with a value block: ${JSON.stringify(kept)}`);
+    else ok('Phase 2 (PI 7929072, Chad\'s test feed) is hidden, also with a value block');
+  }
 }
 
 // ── One row per set of tracks: an older COPY goes (Chad, 2026-11-17) ─────────
