@@ -1,7 +1,16 @@
 {
   "origin": "https://www.boostmebuddy.com",
-  "count": 5,
+  "count": 6,
   "playlists": [
+    {
+      "id": "30ec5000-ad89-4b00-a60a-7698f3d11b24",
+      "title": "Western Mass Bitcoin Meetup Playlist",
+      "podcastGuid": "ad127f36-6f79-5368-b944-f24642376c6d",
+      "feedUrl": "https://www.boostmebuddy.com/feeds/playlists/30ec5000-ad89-4b00-a60a-7698f3d11b24.xml",
+      "file": "30ec5000-ad89-4b00-a60a-7698f3d11b24.xml",
+      "songs": 19,
+      "updated": "2026-12-01T22:58:53.000Z"
+    },
     {
       "id": "ed79e282-3d6e-4764-adb5-8702eaf77086",
       "title": "BMB test playlist",
