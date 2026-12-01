@@ -6174,7 +6174,10 @@ export function noteSiteLine(origin: string, playlistGuid?: string | null): stri
  * `163cd371…`), read in Nostur: the post "didn't have a link to the track, it
  * just had a link to Boost Me Bitch dot com." Since 2026-11-22 the body named
  * the host alone and the track's page was only in the `r` tag and the `i`
- * hints, which no client shows.
+ * hints, which no client shows. Primal links only `https?://` text, so this
+ * line is text there, as in Coracle, noStrudel, YakiHonne and Damus's timeline;
+ * asked whether it should carry `https://` (a link everywhere, and a preview
+ * card beside the banner everywhere), Chad chose `link: plain`.
  *
  * The parameter is the one the page writes for itself (`showLinkParam`):
  * `?album=` for music, `?playlist=` for a playlist, `?podcast=` for the rest,
