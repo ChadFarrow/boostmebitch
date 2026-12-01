@@ -186,6 +186,7 @@
     "check:moved": "node --experimental-strip-types scripts/check-moved.mjs",
     "check:newmusic": "node --experimental-strip-types scripts/check-newmusic.mjs",
     "check:demu": "node --experimental-strip-types scripts/check-demu.mjs",
+    "check:demuadmin": "node --experimental-strip-types scripts/check-demu-admin.mjs",
     "check:trackorder": "node --experimental-strip-types scripts/check-track-order.mjs",
     "check:playlistarchive": "node scripts/check-playlist-archive.mjs",
     "check:playlistrss": "node --experimental-strip-types scripts/check-playlist-rss.mjs",
