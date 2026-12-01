@@ -284,6 +284,20 @@ interface AppState {
   extendShuffle: (id: number, more: QueueItem[]) => void;
   /** Jump to a row of the shuffle. Removes nothing and does not end it. */
   playFromShuffle: (index: number) => void;
+  /**
+   * The `id` of the shuffle that was running when an account signed out or
+   * was switched (`forgetPlayList`). It goes on playing in memory, but
+   * `useNowPlaying` never writes it to `bmb:play_list` again — a playlist page
+   * joining it late, or REPEAT, would otherwise put the old account's list
+   * (private favorites included) back on disk for the next person's load.
+   */
+  playListForeignShuffle: number | null;
+  /**
+   * Sign-out and an account switch: remove `bmb:play_list` and keep the
+   * running shuffle off disk. NOT on a failed restore (`abandonRestoredSession`):
+   * that is no new person.
+   */
+  forgetPlayList: () => void;
 
   /**
    * The play history on the Listen tab: podcast episodes this device played
@@ -1300,6 +1314,11 @@ export const useApp = create<AppState>((set, get) => ({
   },
 
   shuffle: null,
+  playListForeignShuffle: null,
+  forgetPlayList: () => {
+    storage.playList.clear();
+    set((s) => ({ playListForeignShuffle: s.shuffle?.id ?? null }));
+  },
   startShuffle: (items, source = null) => {
     if (!items.length) return null;
     const id = ++shuffleSeq;

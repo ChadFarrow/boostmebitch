@@ -98,7 +98,10 @@ export function useNowPlaying(): void {
       if (timer) { clearTimeout(timer); timer = null; }
       const s = useApp.getState();
       if (!s.current || s.current.episode.liveStatus) return;
-      const list = playListOf(s);
+      // The shuffle an account left behind (`forgetPlayList`) still plays, but
+      // never reaches disk again: it reads as no list, so the key stays gone.
+      const own = playListOf(s);
+      const list = own?.kind === 'shuffle' && s.shuffle?.id === s.playListForeignShuffle ? null : own;
       if (written !== undefined && sameStoredList(written, list)) return;
       written = list;
       if (!list) { storage.playList.clear(); return; }

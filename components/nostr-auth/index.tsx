@@ -765,7 +765,7 @@ export function NostrAuth() {
       // Same reason as sign-out: the stored play list is device-wide, and A's
       // favorites shuffle must not come back on B's next load. Not on
       // abandonRestoredSession: a restore that failed is not a new person.
-      storage.playList.clear();
+      useApp.getState().forgetPlayList();
       // The relay-health flag is per-account too: without this, B inherits A's
       // "couldn't reach the relays" notice over B's own freshly-hydrated list.
       resetFavoritesSync();

@@ -41,7 +41,9 @@
 //   7. A podcast episode played after a shuffle leaves no list behind.
 //   8. Up Next (already on disk) still owns ⏭ after a load.
 //   9. Signing out forgets the stored list (a favorites shuffle is the
-//      account's own list); the song comes back alone, as before.
+//      account's own list), and a later change to that shuffle (REPEAT, a page
+//      joining late) does not write it back; the song comes back alone, as
+//      before. A shuffle dealt after the sign-out is stored.
 //
 // Signed out: no key, so nothing reaches a relay. Every request the lists make
 // is answered here.
@@ -505,8 +507,13 @@ console.log('\n9. Signing out forgets the stored list');
   const RELAY = `ws://127.0.0.1:${relayPort}`;
   const extPk = getPublicKey(generateSecretKey());
   await fresh({ 'bmb:relays': JSON.stringify([RELAY]) });
-  await shuffleAlbumAndWalk('9');
-  t.ok('9: the list is stored', !!(await stored()));
+  // A PLAYLIST shuffle, so the old account's shuffle can still change after
+  // the sign-out (REPEAT here; a page joining late does the same).
+  t.ok('9: the playlist opens', await openShow(PLAYLIST_GUID, 'List track 2'));
+  await js(`document.querySelector('button[aria-label="Shuffle this playlist"]')?.click()`);
+  t.ok('9: SHUFFLE starts a track', await waitSrc(/[?&]pl(=|%3D)\d/), await src());
+  t.ok('9: the list is stored', !!(await until(`!!localStorage.getItem(${JSON.stringify(LIST_KEY)})`, 5000)));
+  await pressMini('/^Pause$/');
   const clickButton = (re) => js(`(() => { const b = [...document.querySelectorAll('button')].find((x) => ${re}.test((x.innerText || '').trim())); if (!b || b.disabled) return false; b.click(); return true; })()`);
   await js(`(() => { window.nostr = {
     async getPublicKey() { return ${JSON.stringify(extPk)}; },
@@ -534,8 +541,19 @@ console.log('\n9. Signing out forgets the stored list');
   await clickButton('/^sign out$/i');
   t.ok('9: signed out', await until(`localStorage.getItem('bmb:npub') === null`, 10000));
   t.equal('9: signing out removes the stored list', await stored(), null);
+  t.equal('9: …and the song keeps its shuffle until the page goes', (await miniNext())?.label, 'Next in shuffle');
+  // The race the review named: the old account's shuffle changes AFTER the
+  // sign-out. It must not be written back.
+  t.ok('9: REPEAT is there to press', await js(`(() => { const b = document.querySelector('button[aria-label="Repeat this playlist"]'); b?.click(); return !!b; })()`));
+  await wait(800);
+  t.equal('9: a later change to the old account\'s shuffle writes nothing', await stored(), null);
   await discard();
   t.ok('9: after a load, ⏭ is not the old shuffle\'s', (await miniNext())?.label !== 'Next in shuffle', JSON.stringify(await miniNext()));
+  // A shuffle dealt after the sign-out is this person's own: it is stored.
+  t.ok('9: the playlist opens again', await openShow(PLAYLIST_GUID, 'List track 2'));
+  await js(`document.querySelector('button[aria-label="Shuffle this playlist"]')?.click()`);
+  t.ok('9: a new shuffle after the sign-out is stored', !!(await until(`!!localStorage.getItem(${JSON.stringify(LIST_KEY)})`, 5000)));
+  await pressMini('/^Pause$/');
 }
 
 // ---------------------------------------------------------------------------
