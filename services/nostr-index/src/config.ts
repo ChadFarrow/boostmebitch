@@ -129,6 +129,11 @@ export const config = {
   // in verify/check-indexer.mjs cannot wait two minutes per assertion.
   connectivityCheckMs: num('INDEX_CONNECTIVITY_MS', 60_000),
 
+  // The first wait before a subscription that ONE relay closed is asked of it
+  // again (then 2x, 4x; `relaySubscription` in src/indexer.ts). Exposed for
+  // verify/check-indexer.mjs, as above.
+  relayRetryMs: num('INDEX_RELAY_RETRY_MS', 30_000),
+
   // The first wait before a failed event write is tried again (then 4x, 20x;
   // `ingestRetryDelay`). Exposed for verify/check-indexer.mjs, as above.
   ingestRetryMs: num('INDEX_INGEST_RETRY_MS', 30_000),
