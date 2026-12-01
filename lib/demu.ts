@@ -13,7 +13,12 @@
 // So if it's a Wavlake generator tag, but it's hosted somewhere else, then that
 // still gets removed."
 //
-// **Why the generator and never the host.** Measured against Podcast Index's
+// **Narrowed on 2026-12-01 (Chad):** "Fountain, wavlake, podhome and epoch
+// always get removed" — no exception, also for a feed Homegrown Hits plays
+// (`demuPlatformOf`). Podhome and Epoch Radio are hosting platforms, not a
+// user's own site; Epoch Radio's feeds carry no generator, so its HOST finds them.
+//
+// **Why the generator and never the host (for Wavlake).** Measured against Podcast Index's
 // 8,671 music feeds: every feed on wavlake.com carries the Wavlake generator,
 // and 5 Wavlake QA feeds carry it on a `run.app` host. A host test keeps those
 // five. LNBeats, the site this copies, tested `!generator.includes('Wavlake')`
@@ -49,21 +54,56 @@ export interface DemuRow {
  * there too"). The host half is exact: `notfountain.fm.example.com` is not Fountain.
  */
 export function isFountainFeed(row: DemuRow): boolean {
-  if (/^fountain\b/i.test((row.generator ?? '').trim())) return true;
+  return /^fountain\b/i.test((row.generator ?? '').trim()) || onHost(row.url, 'fountain.fm');
+}
+
+/** The feed address's host is `domain` or a subdomain of it — never a substring: `notpodhome.fm` and `podhome.fm.example.com` are not podhome.fm. */
+function onHost(url: string | undefined, domain: string): boolean {
   let host = '';
   try {
-    host = new URL(row.url ?? '').hostname.toLowerCase();
+    host = new URL(url ?? '').hostname.toLowerCase();
   } catch {
     return false;
   }
-  return host === 'fountain.fm' || host.endsWith('.fountain.fm');
+  return host === domain || host.endsWith('.' + domain);
+}
+
+/** A platform whose feeds are never DeMu, whatever plays them (Chad, 2026-12-01). */
+export type DemuPlatform = 'Wavlake' | 'Fountain' | 'Podhome' | 'Epoch Radio';
+
+/**
+ * The generator mark (`DemuAlbum.genMark`). `demuGenMark` in lib/demu-generators.ts
+ * returns it; the type lives here because this file may not import (see the top).
+ */
+export type DemuGenMark = 'tool' | 'platform' | 'check';
+
+/**
+ * The platform that made or hosts a feed, when it is one Chad keeps off DeMu —
+ * "Fountain, wavlake, podhome and epoch always get removed" (2026-12-01) — or
+ * `null`. Each test is the one that finds that platform's feeds:
+ *
+ * - **Wavlake:** "wavlake" anywhere in the generator, never the host (above).
+ * - **Fountain:** `isFountainFeed`, generator or host.
+ * - **Podhome:** generator "Podhome …" (all 25 of PI's serve.podhome.fm music
+ *   feeds say `Podhome (https://www.podhome.fm)`, 2026-12-01), or a feed on
+ *   podhome.fm under any generator.
+ * - **Epoch Radio:** a feed on epochradio.com. HOST ONLY: its 131 feeds carry no
+ *   generator (PI sends `""`), so no name can find them.
+ */
+export function demuPlatformOf(row: DemuRow): DemuPlatform | null {
+  const g = (row.generator ?? '').trim();
+  if (/wavlake/i.test(g)) return 'Wavlake';
+  if (isFountainFeed(row)) return 'Fountain';
+  if (/^podhome\b/i.test(g) || onHost(row.url, 'podhome.fm')) return 'Podhome';
+  if (onHost(row.url, 'epochradio.com')) return 'Epoch Radio';
+  return null;
 }
 
 /**
- * Whether one feed record is self-hosted by Chad's rule: no "wavlake" in its
- * generator, case-insensitively, not made or hosted by Fountain
- * (`isFountainFeed`), and not on a closed host. A row with no `generator`
- * field at all FAILS CLOSED (see `DemuRow.generator`).
+ * Whether one feed record is self-hosted by Chad's rule: not made or hosted by
+ * Wavlake, Fountain, Podhome or Epoch Radio (`demuPlatformOf`), and not on a
+ * closed host. A row with no `generator` field at all FAILS CLOSED (see
+ * `DemuRow.generator`).
  *
  * This does NOT test the medium. The DEMU lane runs the music lanes, and
  * `matchesSearchType(p, 'demu')` applies the music test to byterm's rows.
@@ -73,8 +113,7 @@ export function isDemuFeed(
   closedService: (url: string) => string | null,
 ): boolean {
   if (typeof row.generator !== 'string') return false;
-  if (/wavlake/i.test(row.generator)) return false;
-  if (isFountainFeed(row)) return false;
+  if (demuPlatformOf(row)) return false;
   return closedService(row.url ?? '') === null;
 }
 
@@ -106,10 +145,19 @@ export interface DemuAlbum {
   newestItemPubdate?: number;
   episodeCount?: number;
   /**
-   * True when the album is shown WITHOUT a value block — Homegrown Hits plays it or
-   * MSP made it — and Podcast Index's batch answer said it has none. The page stamps
-   * it `NO VALUE BLOCK` (Chad, 2026-11-16). Absent means "has one" or "not known":
-   * never set from a guid the batch did not answer.
+   * What the feed's `generator` says about who made it (`demuGenMark`,
+   * lib/demu-generators.ts): `tool` — a DeMu tool on Chad's list, proof the feed is
+   * self-made; `platform` — a hosting platform; `check` — no tag, or one not on a
+   * list yet. A MARK ONLY: it hides nothing and shows nothing by itself (Chad,
+   * 2026-12-01). Optional because a cached answer from before the field has none.
+   */
+  genMark?: DemuGenMark;
+  /**
+   * NEVER SET since 2026-12-01: Chad's rule is now "no valueblock and it gets
+   * removed", with no exception for Homegrown Hits or MSP, so no album without a
+   * value block reaches the page. Before, a played or MSP feed was shown without
+   * one and the page stamped it `NO VALUE BLOCK`; the field and that stamp stay
+   * only until a UI change removes them both (`components/` is UI-batch work).
    */
   valueMissing?: true;
   /**
@@ -167,8 +215,11 @@ export function isEpochRadioFeed(url: string | undefined): boolean {
  * Sovereign Feeds writes feeds that live on the artists' own sites. The one host
  * match is Epoch Radio (Chad, 2026-11-30: "give it a epoch radio badge"): its
  * feeds carry a blank `generator`, so no name can find them, and they read as
- * "Self-hosted". The host wins over a named tool. It is a badge only — whether
- * Epoch Radio stays on the list is Chad's open question. Only the exact
+ * "Self-hosted". The host wins over a named tool. It is a badge only; since
+ * 2026-12-01 the roster drops every Epoch Radio and Podhome feed before a badge
+ * is set (Chad: "Fountain, wavlake, podhome and epoch always get removed" —
+ * `demuPlatformOf`), so neither badge reaches /demu. They stay until Chad decides
+ * whether they go. Only the exact
  * tool names count — `sovereign-music-feed-generator` is a different tool (13 feeds
  * on one artist's site, 2026-11-16) and gets the house like every other self-made feed.
  */
@@ -256,8 +307,8 @@ export function demuRosterRows(
   const byGuid = new Map<string, DemuAlbum>();
   const noGuid: DemuAlbum[] = [];
   for (const row of rows) {
-    // `isDemuFeed` drops Fountain too (`isFountainFeed`, Chad's option B: even the
-    // 74 Homegrown Hits plays), here, before `keepForDemu`'s played rule.
+    // `isDemuFeed` drops Fountain, Podhome and Epoch Radio too (`demuPlatformOf`:
+    // even the feeds Homegrown Hits plays), here, before `keepForDemu`'s played rule.
     if (row.dead === 1 || !isDemuFeed(row, closedService)) continue;
     const a: DemuAlbum = {
       id: row.id,
@@ -322,6 +373,17 @@ export function demuRosterFromPi(
 // days old), and for the feeds that file does not list — new releases mostly —
 // the live `/podcasts/batch/byguid`, whose `valueBlock` is a JSON STRING or
 // null. These functions decide; lib/pi.ts asks.
+//
+// **No exception since 2026-12-01** (Chad: "no valueblock and it gets
+// removed"). Before, a feed Homegrown Hits plays or MSP made was shown without
+// one, stamped NO VALUE BLOCK. And **a block on an ITEM counts**: both sources
+// above are CHANNEL-level, and MOOKY pays from its track while they say none.
+// So a feed they call valueless is asked a third time, per item — PI's
+// `/episodes/byfeedid` carries each item's own `value` (`demuItemValueGaps`).
+// Measured 2026-12-01 against each feed's own RSS, on the 94 candidates the
+// channel sources call valueless: the two RSS-proven payers (MOOKY, Fiat Is
+// Dead) both carry an item `value` in PI, no RSS "none" did, and 14 PI calls
+// took 0.5 s where 94 RSS reads took 13.5 s — over the 8 s cold bound.
 
 /** Whether one value block — an object (the static file) or a JSON string (the batch call) — names anyone to pay. */
 export function hasValueBlock(raw: unknown): boolean {
@@ -351,6 +413,31 @@ export function demuValueGaps(
 }
 
 /**
+ * The albums whose value must be asked PER ITEM: neither channel source proved a
+ * block (not in the static file, and the batch did not answer `true`), and the
+ * album is not already decided by `skip` (lower-cased guids — a hidden feed
+ * Homegrown Hits does not play). A guid-less album is asked too: this question
+ * goes by PI id.
+ */
+export function demuItemValueGaps(
+  albums: readonly DemuAlbum[],
+  valueIds: ReadonlySet<number>,
+  batch: ReadonlyMap<string, boolean>,
+  skip: ReadonlySet<string> = new Set(),
+): DemuAlbum[] {
+  return albums.filter((a) => {
+    const guid = a.podcastGuid?.toLowerCase();
+    if (guid && skip.has(guid)) return false;
+    return !valueIds.has(a.id) && !(guid && batch.get(guid) === true);
+  });
+}
+
+/**
+ * UNUSED since 2026-12-01: an MSP feed no longer skips the value rule, so the
+ * roster does not ask which feeds MSP made. Kept, with its vectors, only because
+ * `check:demu`'s import line sits next to a line PR #748 (the locked UI batch)
+ * changes — delete both together after #748 lands.
+ *
  * The lower-cased guids of the rows Music Side Project made — Chad, 2026-11-16:
  * "Any feed made by MSP gets shown", and "MSP or MSP 2.0 or MSP Studio would be
  * in the generator tag". On the wire that day: "Music Side Project Studio"
@@ -383,6 +470,9 @@ export function withCoverFallback(
 }
 
 /**
+ * UNUSED since 2026-12-01, for the reason on `mspFeedGuids`: no album without a
+ * value block is shown now, so no stamp is left to check. Delete after #748.
+ *
  * The NO VALUE BLOCK stamp, checked against each feed's own RSS. `rss` maps a
  * lower-cased guid to `true` (the RSS has a `<podcast:value>` somewhere — on an
  * item counts), `false` (read, and none), or `null`/absent (not read). The mark
@@ -404,57 +494,74 @@ export function confirmValueMissing(
 }
 
 /**
- * What /demu shows, in Chad's order (2026-11-16):
- * 1. **Played by Homegrown Hits** (`played`, lower-cased guids) — always shown,
- *    with or without a value block, and the hide list cannot remove it.
- * 2. **On the hide list** (`hidden`) — never shown.
- * 3. **Made by MSP** (`msp`) — shown with or without a value block. Below the
- *    hide list: a line naming one feed is more specific than "any MSP feed"
- *    (DJ Criket's mixes are MSP-made, and Chad hid them by name).
- * 4. **Everything else needs `<podcast:value>`** — `keepWithValue`.
- * Every album here already passed `demuRosterRows` (music, not Wavlake, not a
- * closed host, not dead), so a played feed that nobody can play stays out.
+ * What /demu shows, in Chad's order:
+ * 1. **A value block, always** (Chad, 2026-12-01: "no valueblock and it gets
+ *    removed") — on the channel or on an item, `keepWithValue`. No exception:
+ *    a feed Homegrown Hits plays and a feed MSP made need one too. Before
+ *    2026-12-01 both were shown without one; Phase 2 (MSP) was the one album that
+ *    left with the change, MOOKY (played) left with Podhome.
+ * 2. **Played by Homegrown Hits** (`played`, lower-cased guids) — the hide list
+ *    cannot remove it (Chad, 2026-11-16). Still Chad's open call on 2026-12-01;
+ *    it saved no album that day.
+ * 3. **On the hide list** (`hidden`, `hiddenAuthors`) — never shown.
+ * Every album here already passed `demuRosterRows` (music, not Wavlake, Fountain,
+ * Podhome or Epoch Radio, not a closed host, not dead), so a played feed from
+ * one of those platforms stays out.
  */
 export function keepForDemu(
   albums: readonly DemuAlbum[],
   rule: {
     valueIds: ReadonlySet<number>;
     batch: ReadonlyMap<string, boolean>;
+    /** PI id → whether an ITEM of the feed has a value block (`demuItemValueGaps`). */
+    items?: ReadonlyMap<number, boolean>;
     played: ReadonlySet<string>;
     hidden: ReadonlySet<string>;
-    msp?: ReadonlySet<string>;
     /** Exact author names (after a trim) hidden like a guid — LNBeats' allowFeed(). */
     hiddenAuthors?: ReadonlySet<string>;
   },
 ): DemuAlbum[] {
-  const out: DemuAlbum[] = [];
-  for (const a of albums) {
+  return keepWithValue(albums, rule.valueIds, rule.batch, rule.items).filter((a) => {
     const guid = a.podcastGuid?.toLowerCase();
-    // Shown with or without a value block: say so when the batch call said none.
-    const shownAnyway = () => {
-      const missing = !!guid && !rule.valueIds.has(a.id) && rule.batch.get(guid) === false;
-      out.push(missing ? { ...a, valueMissing: true } : a);
-    };
-    if (guid && rule.played.has(guid)) { shownAnyway(); continue; }
-    if (guid && rule.hidden.has(guid)) continue;
-    if (a.author && rule.hiddenAuthors?.has(a.author.trim())) continue;
-    if (guid && rule.msp?.has(guid)) { shownAnyway(); continue; }
-    if (keepWithValue([a], rule.valueIds, rule.batch).length === 1) out.push(a);
-  }
-  return out;
+    if (guid && rule.played.has(guid)) return true;
+    if (guid && rule.hidden.has(guid)) return false;
+    return !(a.author && rule.hiddenAuthors?.has(a.author.trim()));
+  });
 }
 
 /**
- * The albums with a value block: listed in the static file, or answered `true`
- * by the batch call (keyed by lower-cased guid). An album nobody answered for
- * is NOT kept — the rule keeps proven value blocks only.
+ * The albums with a value block: listed in the static file, answered `true` by
+ * the batch call (keyed by lower-cased guid), or — the item-level case — `true`
+ * in `items` (keyed by PI id). An album nobody answered for is NOT kept — the
+ * rule keeps proven value blocks only.
  */
 export function keepWithValue(
   albums: readonly DemuAlbum[],
   valueIds: ReadonlySet<number>,
   batch: ReadonlyMap<string, boolean>,
+  items: ReadonlyMap<number, boolean> = new Map(),
 ): DemuAlbum[] {
-  return albums.filter((a) => valueIds.has(a.id) || (!!a.podcastGuid && batch.get(a.podcastGuid.toLowerCase()) === true));
+  return albums.filter((a) =>
+    valueIds.has(a.id)
+    || (!!a.podcastGuid && batch.get(a.podcastGuid.toLowerCase()) === true)
+    || items.get(a.id) === true);
+}
+
+/**
+ * Sets each album's `genMark` from its PI row's `generator`, read through `markOf`
+ * (`demuGenMark`, passed in because this file may not import). An album whose
+ * row is not in `rows` keeps no mark.
+ */
+export function withGenMarks(
+  albums: readonly DemuAlbum[],
+  rows: readonly PiMusicRow[],
+  markOf: (generator: string) => DemuGenMark,
+): DemuAlbum[] {
+  const generatorOf = new Map(rows.map((r) => [r.id, r.generator]));
+  return albums.map((a) => {
+    const g = generatorOf.get(a.id);
+    return typeof g === 'string' ? { ...a, genMark: markOf(g) } : a;
+  });
 }
 
 function isNewer(a: DemuAlbum, b: DemuAlbum): boolean {

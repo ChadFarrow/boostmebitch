@@ -292,9 +292,13 @@ route answers **401** without one.
 static `{"ok":true}` that never touched the database, which is how this service
 came to sit stalled for hours in August 2026 while reporting itself healthy. It
 now carries `indexedThrough`, `secondsBehind`, `relaysConnected` /
-`relaysConfigured`, `relaysDown` and `relaysWithoutSubscriptions`. `ok` is false
+`relaysConfigured`, `relaysDown`, `relaysWithoutSubscriptions` and
+`subscriptionsByRelay`. `ok` is false
 when no relay is connected, or when a connected relay carries no subscriptions —
-the shape of that stall. It is **not** false merely because `secondsBehind` is
+the shape of that stall. A relay that closed only some of its subscriptions
+reads `ok`; its count in `subscriptionsByRelay` is lower than the others'. The
+log names every subscription a relay closes, with its reason, as
+`[indexer] <relay> closed it: <reason> (<group>); asking again in <n> s`. It is **not** false merely because `secondsBehind` is
 large: this corpus is quiet enough that hours can pass between notes.
 
 It answers HTTP 200 either way on purpose, so Railway's health check cannot
