@@ -829,6 +829,272 @@ export function listHolding(
   return listenQueue.some((i) => epKey(i.episode) === key) ? 'queue' : null;
 }
 
+// ---------------------------------------------------------------------------
+// A resume keeps the list (docs/ui.md, "A resume keeps the list"). Chad,
+// iPhone, 2026-11-30: after a break, Play on the mini player resumed only the
+// last song — "I don't have Skip or back anymore … I'm no longer on the album,
+// just the track. And I can't continue my shuffle." iOS discards a page in the
+// background, and the shuffle, `episodeQueue` and `keptQueue` lived in memory
+// only, so the next load had `bmb:now_playing` and nothing else. These are the
+// pure half of `bmb:play_list`, pinned by `check:queue`; the writer is
+// `useNowPlaying` and the reader is the store's `revealNowPlaying`.
+// ---------------------------------------------------------------------------
+
+/**
+ * The most rows `bmb:play_list` holds. A list longer than this keeps a window
+ * around the playing row (`packPlayList`), so a huge favorites shuffle cannot
+ * fill a key that caches never displace.
+ */
+export const PLAY_LIST_CAP = 400;
+
+/**
+ * The list that owns the playing track, as a resume puts it back: the shuffle
+ * (with the playlist that started it, if one did), or the PLAYING show's own
+ * rows in order — an album or a playlist. `repeat` is whether REPEAT names it.
+ */
+export type PlayList =
+  | { kind: 'shuffle'; items: readonly QueueItem[]; source: string | null; repeat: boolean }
+  | { kind: 'tracks'; list: ShowList; repeat: boolean };
+
+/** The store fields `playListOf` reads, as `lib/store.ts` names them. */
+export interface PlayListState {
+  current: { episode: Episode; podcast: Podcast } | null;
+  shuffle: { items: readonly QueueItem[]; source?: string | null } | null;
+  listenQueue: readonly QueueItem[];
+  episodeQueue: readonly Episode[];
+  episodeQueueOwner: Pick<Podcast, 'id' | 'podcastGuid' | 'url'> | null;
+  episodeQueueComplete: boolean;
+  keptQueue: ShowList | null;
+  repeatList: string | null;
+}
+
+/**
+ * Which list owns the playing track — in `stepTo`'s order, so the list a
+ * resume brings back is the one ⏭ walked before it: the shuffle, then Up Next,
+ * then the playing show's rows.
+ *
+ * **Up Next answers null**: it is on disk already (`bmb:listen_queue`), and the
+ * load finds the restored item in it by itself. **A podcast answers null**: its
+ * list is not walked by a track ending, and a feed of a thousand episodes is no
+ * thing to copy into a key no cache can displace. Only a show that plays as
+ * tracks — an album, a music playlist — keeps its rows, and only while the
+ * playing row is one of them.
+ */
+export function playListOf(s: PlayListState): PlayList | null {
+  const current = s.current;
+  if (!current) return null;
+  if (s.shuffle && shuffleIndexOf(s.shuffle.items, current.episode) >= 0) {
+    const source = s.shuffle.source ?? null;
+    return { kind: 'shuffle', items: s.shuffle.items, source, repeat: !!source && s.repeatList === source };
+  }
+  if (listHolding(null, s.listenQueue, current.episode)) return null;
+  if (!playsAsTracks(current.podcast)) return null;
+  const list = playingShowList(
+    current,
+    { episodes: s.episodeQueue, owner: s.episodeQueueOwner, complete: s.episodeQueueComplete },
+    s.keptQueue,
+  );
+  if (!list?.owner || playingRowIndex(list.episodes, current) < 0) return null;
+  return { kind: 'tracks', list, repeat: s.repeatList === listKey(list.owner) };
+}
+
+/** What `bmb:play_list` holds on disk — `packPlayList` writes it, `readPlayList` reads it. */
+export interface StoredPlayList {
+  v: 1;
+  kind: 'shuffle' | 'tracks';
+  repeat: boolean;
+  /** shuffle: the playlist that started it, or null. */
+  source?: string | null;
+  /** shuffle: each show once — an album shuffle is one show for every row. */
+  shows?: Podcast[];
+  /** shuffle: `[index into shows, episode]`, in the shuffle's order. */
+  items?: [number, Episode][];
+  /** tracks: the show the rows are the list OF. */
+  owner?: Pick<Podcast, 'id' | 'podcastGuid' | 'url'>;
+  /** tracks: false while the rows are a part of the list (a playlist page, or a window). */
+  complete?: boolean;
+  episodes?: Episode[];
+}
+
+/** `rows` cut to `cap`, around `at`: a quarter of the window before it. */
+function playListWindow<T>(rows: readonly T[], at: number, cap: number): { rows: T[]; cut: boolean } {
+  if (rows.length <= cap) return { rows: rows.slice(), cut: false };
+  const start = Math.max(0, Math.min(Math.max(0, at) - Math.floor(cap / 4), rows.length - cap));
+  return { rows: rows.slice(start, start + cap), cut: true };
+}
+
+/** A stored row: trimmed as a queue item is (`trimForQueue`), and with no value block. */
+function storedRow(e: Episode): Episode {
+  return episodeWithoutValue(trimForQueue(e));
+}
+
+/** A stored show: no value block. A copy from disk names no payee. */
+function storedShow(p: Podcast): Podcast {
+  const show = { ...p };
+  delete show.value;
+  return show;
+}
+
+/**
+ * The list as `bmb:play_list` stores it, for the track `current` playing now.
+ *
+ * **No value block goes to disk**, on any row or show: `payableValue` reads
+ * `episode.value` first, so a stored block would outrank the feed's own on the
+ * next load. With none, `<Player>` asks the track's feed when it starts, as
+ * after a tap on a shuffled favorite. The rows are `trimForQueue`d, and a list
+ * longer than `cap` keeps a window around the playing row; a cut list of
+ * tracks is never `complete`, so REPEAT cannot wrap a part of it.
+ */
+export function packPlayList(
+  list: PlayList,
+  current: { episode: Episode; podcast: Pick<Podcast, 'id' | 'podcastGuid'> },
+  cap: number = PLAY_LIST_CAP,
+): StoredPlayList {
+  if (list.kind === 'shuffle') {
+    const at = shuffleIndexOf(list.items, current.episode);
+    const { rows } = playListWindow(list.items, at, cap);
+    const shows: Podcast[] = [];
+    const index = new Map<string, number>();
+    const items: [number, Episode][] = rows.map((item) => {
+      const show = storedShow(item.podcast);
+      const key = JSON.stringify(show);
+      let i = index.get(key);
+      if (i === undefined) {
+        i = shows.push(show) - 1;
+        index.set(key, i);
+      }
+      return [i, storedRow(item.episode)];
+    });
+    return { v: 1, kind: 'shuffle', repeat: list.repeat, source: list.source, shows, items };
+  }
+  const at = playingRowIndex(list.list.episodes, current);
+  const { rows, cut } = playListWindow(list.list.episodes, at, cap);
+  const o = list.list.owner!;
+  return {
+    v: 1,
+    kind: 'tracks',
+    repeat: list.repeat,
+    owner: { id: o.id, ...(o.podcastGuid ? { podcastGuid: o.podcastGuid } : {}), ...(o.url ? { url: o.url } : {}) },
+    complete: list.list.complete && !cut,
+    episodes: rows.map(storedRow),
+  };
+}
+
+/** `funding` read back from disk: only http(s) links, the parse's own rule (`httpUrl`). */
+function storedFunding<T extends { funding?: FundingLinkLike[] }>(o: T): T {
+  if (!Array.isArray(o.funding)) return o;
+  // `httpUrl` returns the parsed `href`, so `https://x.example` comes back as
+  // `https://x.example/`: keep the parsed form, never compare against it, or a
+  // valid link with no path drops and SUPPORT vanishes from a restored row.
+  const funding: FundingLinkLike[] = [];
+  for (const f of o.funding) {
+    const url = f && typeof f.url === 'string' ? httpUrl(f.url) : null;
+    if (url) funding.push({ ...f, url });
+  }
+  return { ...o, funding };
+}
+type FundingLinkLike = { url: string; message?: string };
+
+const isObject = (o: unknown): o is Record<string, unknown> => !!o && typeof o === 'object' && !Array.isArray(o);
+
+/** One stored row, or null. An unresolved row (no file) stays: it is a row of the list. */
+function readRow(e: unknown): Episode | null {
+  if (!isObject(e)) return null;
+  if (typeof e.id !== 'number' || !Number.isFinite(e.id)) return null;
+  if (typeof e.enclosureUrl !== 'string') return null;
+  return storedFunding(episodeWithoutValue(e as unknown as Episode));
+}
+
+/**
+ * `bmb:play_list` read back, or null. Storage is input, so it is read PER
+ * ENTRY, like the listen queue: a row with no id or no enclosure field, or a
+ * shuffle item whose show is missing or has no file, is dropped and the rest
+ * survive. No value block is kept, on any row or show, and a funding link that
+ * is not http(s) is dropped. More than {@link PLAY_LIST_CAP} rows are cut.
+ * REPEAT comes back only for a shuffle a playlist started.
+ */
+export function readPlayList(raw: unknown): PlayList | null {
+  if (!isObject(raw) || raw.v !== 1) return null;
+  const repeat = raw.repeat === true;
+  if (raw.kind === 'shuffle') {
+    if (!Array.isArray(raw.shows) || !Array.isArray(raw.items)) return null;
+    const shows = raw.shows.map((p) =>
+      isObject(p) && typeof p.id === 'number' && Number.isFinite(p.id) ? storedFunding(storedShow(p as unknown as Podcast)) : null);
+    const items: QueueItem[] = [];
+    for (const it of raw.items) {
+      if (!Array.isArray(it) || it.length !== 2 || !Number.isInteger(it[0])) continue;
+      const podcast = shows[it[0] as number];
+      const episode = readRow(it[1]);
+      if (!podcast || !episode || !episode.enclosureUrl) continue;
+      items.push({ episode, podcast });
+      if (items.length >= PLAY_LIST_CAP) break;
+    }
+    if (!items.length) return null;
+    const source = typeof raw.source === 'string' && raw.source && raw.source.length <= 2048 ? raw.source : null;
+    return { kind: 'shuffle', items, source, repeat: repeat && !!source };
+  }
+  if (raw.kind === 'tracks') {
+    const o = raw.owner;
+    if (!isObject(o) || typeof o.id !== 'number' || !Number.isFinite(o.id)) return null;
+    const owner: Pick<Podcast, 'id' | 'podcastGuid' | 'url'> = {
+      id: o.id,
+      ...(typeof o.podcastGuid === 'string' && o.podcastGuid ? { podcastGuid: o.podcastGuid } : {}),
+      ...(typeof o.url === 'string' && o.url ? { url: o.url } : {}),
+    };
+    if (!Array.isArray(raw.episodes)) return null;
+    const episodes: Episode[] = [];
+    for (const e of raw.episodes) {
+      const row = readRow(e);
+      if (row) episodes.push(row);
+      if (episodes.length >= PLAY_LIST_CAP) break;
+    }
+    if (!episodes.length) return null;
+    return { kind: 'tracks', list: { episodes, owner, complete: raw.complete === true }, repeat };
+  }
+  return null;
+}
+
+/**
+ * What a resume puts back beside `current` — the item `revealNowPlaying` just
+ * restored — or null.
+ *
+ * **Only a list that holds that item.** A list left behind would wake up the
+ * day one of its tracks played again (the reason `play` ends a shuffle), so a
+ * stored shuffle comes back only when the restored song is one of its tracks,
+ * and stored rows only when they are the restored song's own show and hold it.
+ *
+ * Rows go back where the page that wrote them would have left them: into
+ * `episodeQueue` when no page has written one yet, so the now-playing screen
+ * lists the album as before; into `keptQueue` when another show's page already
+ * did (the page on screen keeps its own list); and nowhere when the page on
+ * screen IS that show — its own write is newer. `repeatList` comes back with
+ * the list it names.
+ */
+export function restorePlayList(
+  stored: PlayList | null,
+  current: { episode: Episode; podcast: Pick<Podcast, 'id' | 'podcastGuid' | 'url'> },
+  openedOwner: Pick<Podcast, 'id' | 'podcastGuid' | 'url'> | null,
+): {
+  shuffle?: { items: QueueItem[]; source: string | null };
+  episodeQueue?: ShowList;
+  keptQueue?: ShowList;
+  repeatList?: string;
+} | null {
+  if (!stored) return null;
+  if (stored.kind === 'shuffle') {
+    if (shuffleIndexOf(stored.items, current.episode) < 0) return null;
+    return {
+      shuffle: { items: stored.items.slice(), source: stored.source },
+      ...(stored.repeat && stored.source ? { repeatList: stored.source } : {}),
+    };
+  }
+  const { list } = stored;
+  if (!sameList(list.owner, current.podcast) || playingRowIndex(list.episodes, current) < 0) return null;
+  const repeat = stored.repeat && list.owner ? { repeatList: listKey(list.owner) } : {};
+  if (sameList(openedOwner, current.podcast)) return { ...repeat };
+  return { ...(openedOwner ? { keptQueue: list } : { episodeQueue: list }), ...repeat };
+}
+
 /**
  * Is the item playing now a track of `album`, playing AS that album? Then a
  * cover in a list of albums (`useAlbumCoverPlay`, `/demu`) pauses and resumes
