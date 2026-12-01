@@ -136,6 +136,7 @@
     "e2e:resumelists": "node scripts/e2e-resume-lists.mjs",
     "e2e:demuplay": "node scripts/e2e-demu-play.mjs",
     "e2e:demuholiday": "node scripts/e2e-demu-holiday.mjs",
+    "e2e:demuadmin": "node scripts/e2e-demu-admin.mjs",
     "e2e:rsspay": "node scripts/e2e-rss-payment.mjs",
     "e2e:valuetotal": "node scripts/e2e-value-msat-total.mjs",
     "e2e:speed-gaps": "node scripts/e2e-speed-gaps.mjs",
