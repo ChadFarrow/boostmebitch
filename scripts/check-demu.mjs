@@ -970,12 +970,16 @@ console.log('\nThe app badge:');
     if (got !== want) fail(`demuAppOf(${JSON.stringify(gen)}, ${JSON.stringify(url)}) gave ${got}, want ${want}`);
     else ok(`demuAppOf(${JSON.stringify(gen)}, ${JSON.stringify(url)}) → ${want}`);
   }
-  // A badge is not a filter: an Epoch Radio row stays on the list.
+  // The badge itself filters nothing, but since 2026-12-01 the ROSTER drops every
+  // Epoch Radio row before a badge is set (Chad: "Fountain, wavlake, podhome and
+  // epoch always get removed" — `demuPlatformOf`, #752). Until 2026-12-01 this
+  // vector expected the row kept with the `epoch` badge; the rule changed, not the
+  // code under test. The badge mapping above stays pinned: Chad decides whether it goes.
   const epochRows = demuRosterRows([
     { id: 3, podcastGuid: 'a3', title: 'z', generator: '', url: 'https://epochradio.com/feed/z', newestItemPubdate: 7 },
   ], () => null).map((a) => [a.id, a.app]);
-  if (JSON.stringify(epochRows) !== JSON.stringify([[3, 'epoch']])) fail(`demuRosterRows gave ${JSON.stringify(epochRows)} for an Epoch Radio row`);
-  else ok('demuRosterRows keeps an Epoch Radio row and badges it `epoch`');
+  if (JSON.stringify(epochRows) !== JSON.stringify([])) fail(`demuRosterRows gave ${JSON.stringify(epochRows)} for an Epoch Radio row`);
+  else ok('demuRosterRows drops an Epoch Radio row (Chad, 2026-12-01), so no `epoch` badge reaches /demu');
   // The roster carries it, from the same row it reads the generator of.
   const rows = demuRosterRows([
     { id: 1, podcastGuid: 'a1', title: 'x', generator: 'Fountain', url: 'https://feeds.fountain.fm/x', newestItemPubdate: 5 },

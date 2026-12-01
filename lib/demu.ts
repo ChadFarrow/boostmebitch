@@ -215,8 +215,11 @@ export function isEpochRadioFeed(url: string | undefined): boolean {
  * Sovereign Feeds writes feeds that live on the artists' own sites. The one host
  * match is Epoch Radio (Chad, 2026-11-30: "give it a epoch radio badge"): its
  * feeds carry a blank `generator`, so no name can find them, and they read as
- * "Self-hosted". The host wins over a named tool. It is a badge only — whether
- * Epoch Radio stays on the list is Chad's open question. Only the exact
+ * "Self-hosted". The host wins over a named tool. It is a badge only; since
+ * 2026-12-01 the roster drops every Epoch Radio and Podhome feed before a badge
+ * is set (Chad: "Fountain, wavlake, podhome and epoch always get removed" —
+ * `demuPlatformOf`), so neither badge reaches /demu. They stay until Chad decides
+ * whether they go. Only the exact
  * tool names count — `sovereign-music-feed-generator` is a different tool (13 feeds
  * on one artist's site, 2026-11-16) and gets the house like every other self-made feed.
  */
