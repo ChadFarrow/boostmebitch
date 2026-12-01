@@ -21,7 +21,6 @@ import {
   splitAnchors,
   escapeDanglingLt,
   parsePublisherRef,
-  remoteItemFeedGuids,
   feedHasValueTag,
   newestItemImage,
   parseItemEnclosure,
@@ -38,7 +37,7 @@ import { serverUserAgent } from './user-agent';
 import { closedService, movedCandidates, permanentMoveTarget, pickLiveTwin, pickMovedEntry, type RedirectHop } from './moved-feeds';
 import { demuCopiesToHide, demuCopyCandidates, demuItemValueGaps, demuRosterFromPi, demuValueGaps, hasValueBlock, keepForDemu, withCoverFallback, withGenMarks } from './demu';
 import { demuGenMark } from './demu-generators';
-import { DEMU_HIDE_AUTHORS, DEMU_HIDE_LIST, HOMEGROWN_HITS_FEED_URL } from './demu-hide-list';
+import { DEMU_HIDE_AUTHORS, DEMU_HIDE_LIST } from './demu-hide-list';
 import type { DemuAlbum, PiMusicRow } from './demu';
 
 const BASE = 'https://api.podcastindex.org/api/1.0';
@@ -625,29 +624,6 @@ async function demuItemValue(albums: readonly DemuAlbum[]): Promise<Map<number, 
   return out;
 }
 
-/**
- * The feeds Homegrown Hits plays — beyond the hide list's reach on /demu
- * (`keepForDemu`), but no longer beyond the value rule (2026-12-01). The show's own feed
- * (1.3 MB on 2026-11-16) is read through `remoteItemFeedGuids`. A failure is
- * NOT a failed refresh: the list then follows the other rules alone, which
- * drops only a played feed that is also on the hide list or an older copy (none
- * on 2026-12-01), and the next refresh restores it.
- */
-async function fetchHomegrownHitsPlayed(): Promise<Set<string>> {
-  try {
-    const res = await fetch(HOMEGROWN_HITS_FEED_URL, {
-      headers: { 'User-Agent': serverUserAgent() },
-      cache: 'no-store',
-      signal: AbortSignal.timeout(PI_TIMEOUT_MS),
-    });
-    if (!res.ok) throw new Error(`${res.status}`);
-    return new Set(remoteItemFeedGuids(await readCappedText(res, 16 * 1024 * 1024)));
-  } catch (e) {
-    console.warn('[pi] Homegrown Hits feed unreadable; /demu follows the other rules alone:', e instanceof Error ? e.message : e);
-    return new Set();
-  }
-}
-
 const DEMU_HIDDEN = new Set(DEMU_HIDE_LIST.map((h) => h.guid.toLowerCase()));
 const DEMU_HIDDEN_AUTHORS = new Set(DEMU_HIDE_AUTHORS);
 
@@ -666,10 +642,9 @@ let demuInFlight: Promise<DemuAlbum[] | null> | null = null;
  */
 async function refreshDemuRoster(): Promise<DemuAlbum[] | null> {
   try {
-    const [data, valueIds, played] = await Promise.all([
+    const [data, valueIds] = await Promise.all([
       pi<unknown>('/podcasts/bymedium?medium=music', DEMU_MAX_BYTES),
       fetchValueFeedIds(),
-      fetchHomegrownHitsPlayed(),
     ]);
     // `null` when the answer read nothing — never cached, for the reason above.
     const candidates = demuRosterFromPi(data, closedService);
@@ -679,21 +654,21 @@ async function refreshDemuRoster(): Promise<DemuAlbum[] | null> {
     }
     // Chad's rules (`keepForDemu`): a value block always, on the channel or on an
     // item (Chad, 2026-12-01: "no valueblock and it gets removed" — no exception
-    // for Homegrown Hits or MSP any more); then a feed Homegrown Hits plays is
-    // beyond the hide list's reach, and every other hidden feed goes.
+    // for Homegrown Hits or MSP any more); then every hidden feed goes. Until
+    // 2026-12-01 a feed Homegrown Hits plays was beyond the hide list's reach, and
+    // the show's own feed was read for that each refresh; Chad, 2026-12-01: "hh
+    // remove the rule".
     const rows = (data as { feeds?: unknown } | null)?.feeds;
-    // A hidden feed that Homegrown Hits does not play is out whatever it pays, so
-    // it skips both value questions. A played one may stay, so it is asked.
-    const skip = new Set([...DEMU_HIDDEN].filter((g) => !played.has(g)));
     // Channel level: the static file, plus the live batch answer for feeds the
-    // file does not list. Item level: PI's items, for feeds neither proved.
-    const batch = await batchHasValue(demuValueGaps(candidates, valueIds, skip));
-    const items = await demuItemValue(demuItemValueGaps(candidates, valueIds, batch, skip));
-    const shown = keepForDemu(candidates, { valueIds, batch, items, played, hidden: DEMU_HIDDEN, hiddenAuthors: DEMU_HIDDEN_AUTHORS });
+    // file does not list. Item level: PI's items, for feeds neither proved. A
+    // hidden feed is out whatever it pays, so it skips both value questions.
+    const batch = await batchHasValue(demuValueGaps(candidates, valueIds, DEMU_HIDDEN));
+    const items = await demuItemValue(demuItemValueGaps(candidates, valueIds, batch, DEMU_HIDDEN));
+    const shown = keepForDemu(candidates, { valueIds, batch, items, hidden: DEMU_HIDDEN, hiddenAuthors: DEMU_HIDDEN_AUTHORS });
     // Then one row per set of tracks: an older COPY of an album on the list goes
     // (`demuCopiesToHide`, Chad, 2026-11-17). After `keepForDemu`, so a copy is
     // compared only with albums that are shown. A failed read hides nothing.
-    const copies = demuCopiesToHide(shown, await demuTrackLists(demuCopyCandidates(shown)), played);
+    const copies = demuCopiesToHide(shown, await demuTrackLists(demuCopyCandidates(shown)));
     const kept = copies.size ? shown.filter((a) => !copies.has(a.id)) : shown;
     // An album with no cover at all borrows its newest track's, from its own RSS
     // (`newestItemImage`) — 4 feeds on 2026-11-16, all Crem Road. Through
