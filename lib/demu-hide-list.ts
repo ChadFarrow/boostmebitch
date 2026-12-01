@@ -13,11 +13,13 @@
 // 2026-11-17). Add a line for a copy only when its audio URLs differ.
 //
 // **What the hide list cannot do (Chad, 2026-11-16):** remove a feed that
-// Homegrown Hits plays. Those are always shown — "items that match the remote
-// items in the Homegrown Hits feed [are] what we are looking to show here" —
-// and `keepForDemu` lets PLAYED win over HIDDEN. A line here DOES beat "any
-// feed made by MSP gets shown". Everything else must also carry
-// <podcast:value> to be shown.
+// Homegrown Hits plays — "items that match the remote items in the Homegrown
+// Hits feed [are] what we are looking to show here" — and `keepForDemu` lets
+// PLAYED win over HIDDEN (Chad's open call on 2026-12-01). Every feed, played
+// or not, must carry <podcast:value> (channel or item) to be shown (Chad,
+// 2026-12-01: "no valueblock and it gets removed"), and no Fountain, Wavlake,
+// Podhome or Epoch Radio feed is shown at all (`demuPlatformOf`, lib/demu.ts):
+// a line here is not needed for those.
 //
 // Design: docs/superpowers/specs/2026-11-15-demu-page-design.md; the rule order
 // is in docs/feeds.md, "The DeMu roster".
