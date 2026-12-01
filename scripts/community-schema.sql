@@ -70,3 +70,16 @@ create table if not exists live_feeds_runs (
   last_run timestamptz not null
 );
 insert into live_feeds_runs (id, last_run) values (1, 'epoch') on conflict (id) do nothing;
+
+-- Chad's red X's on /admin: the tags and albums hidden from /demu (lib/demu-hides-store.ts,
+-- docs/ui.md "Admin page"). The first X makes this itself (DEMU_HIDES_SCHEMA, the same
+-- text, pinned by check:demuadmin); this copy is for a manual run. Until it exists, /demu
+-- hides nothing beyond the code rules.
+create table if not exists demu_hides (
+  kind text not null check (kind in ('tag', 'album')),
+  key text not null check (char_length(key) between 1 and 200),
+  label text not null default '',
+  hidden_by text not null,
+  hidden_at timestamptz not null default now(),
+  primary key (kind, key)
+);

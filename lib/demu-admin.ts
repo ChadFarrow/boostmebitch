@@ -1,59 +1,225 @@
-// The DeMu section of /admin: the albums on /demu whose PI `generator` text no
-// line in lib/demu-generators.ts names yet (mark `check`), grouped by that text,
-// so Chad can choose the lines to add (Chad, 2026-12-01: a list in /admin, and
-// the public page does not change). Data: `/api/demu/admin`, admin only. The
-// generator text never goes into `/api/demu`, which is public and CDN-cached.
+// The DeMu section of /admin: every generator tag found on the /demu albums,
+// grouped, each album under its tag, and Chad's red X's (Chad, 2026-12-01: "list
+// all the generators that you find and then I click a box, puts a red X in the
+// box to hide. ... I'll pick what to hide versus what to show", and "when
+// something new [comes up that] doesn't count, I can go into the admin dashboard
+// and remove it"). DEFAULT IS SHOW: a tag or an album nobody X'd stays on /demu,
+// so a new tool is listed until Chad X's it.
+//
+// Two kinds of X, saved in the community database (lib/demu-hides-store.ts):
+//
+//   tag    every album whose generator falls in that GROUP (below) — a new version
+//          of an X'd tool is hidden too
+//   album  one album, by its podcast:guid (lower case), else `id:<PI id>` — the
+//          click version of lib/demu-hide-list.ts
+//
+// The X's apply when `/api/demu` ANSWERS (`applyDemuHides`), never inside the
+// six-hour roster: an X'd album stays in the roster, so this list still shows it
+// and Chad can take the X off. The generator text never goes into the public,
+// CDN-cached `/api/demu`.
 //
 // Pure and IMPORT-FREE: `check:demuadmin` loads this file under plain Node
-// (scripts/import-free.mjs). So the mark function comes in as a parameter.
+// (scripts/import-free.mjs). So the code lists and their matcher come in as
+// parameters (`DEMU_TOOL_GENERATORS`, `DEMU_PLATFORM_GENERATORS`,
+// `generatorMatches` from lib/demu-generators.ts).
 
-/** One album in a group: what the admin list shows, nothing more. */
-export interface DemuCheckAlbum {
-  id: number;
-  title: string;
-  author?: string;
+/** One X: what it hides and its key. */
+export type DemuHideKind = 'tag' | 'album';
+
+/** The saved X's, as `applyDemuHides` and `demuAdminList` read them. */
+export interface DemuHides {
+  /** Tag group keys (`demuTagGroup(...).key`). */
+  tags: ReadonlySet<string>;
+  /** Album keys (`demuAlbumKey`). */
+  albums: ReadonlySet<string>;
 }
 
-/** One generator text and the albums that carry it. `generator` is trimmed; '' is a blank text. */
-export interface DemuCheckGroup {
-  generator: string;
-  albums: DemuCheckAlbum[];
+/** A line of a code list, as far as the grouping reads it. */
+export interface DemuLineLike {
+  words: string;
+  where: 'start' | 'anywhere';
+}
+
+/** The longest generator text, key or label this list keeps; feed authors write the text. */
+export const DEMU_TEXT_MAX = 200;
+
+// Bidi overrides and isolates, and every control character: a feed author's text
+// is plain text here, so nothing in it may turn the line around or break it.
+const UNSAFE_CHARS = /[\u0000-\u001f\u007f-\u009f‎‏‪-‮⁦-⁩]/g;
+
+/** A feed-written text made safe to show and to key on: no control or bidi characters, one space, at most `DEMU_TEXT_MAX`. */
+export function demuPlainText(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw.replace(UNSAFE_CHARS, ' ').replace(/\s+/g, ' ').trim().slice(0, DEMU_TEXT_MAX).trim();
+}
+
+// A version at the END of a tag: "v1.00", "0.1.0-rc.32", "/11.9.2", "(2.1)".
+// A plain number with no dot and no "v" is NOT a version ("Studio 2" stays).
+const TRAILING_VERSION = /(?:^|[\s/,:(-])\(?v?\d+(?:\.\d+)+(?:[-+][0-9a-z]+(?:\.[0-9a-z]+)*)?\)?\s*$|(?:^|[\s/,:(-])\(?v\d+\)?\s*$/i;
+
+/** The tag with its trailing version numbers removed, or the tag itself when nothing else is left. */
+export function withoutTrailingVersion(text: string): string {
+  let t = text.trim();
+  for (let i = 0; i < 3; i++) {
+    const cut = t.replace(TRAILING_VERSION, '');
+    if (cut === t) break;
+    // Only after a version went: "Castopod - https://castopod.org/" keeps its "/".
+    const next = cut.replace(/[\s/,:-]+$/, '').trim();
+    if (!next) break;
+    t = next;
+  }
+  return t;
+}
+
+const keyOf = (s: string) => s.toLowerCase().replace(/\s+/g, ' ').trim().slice(0, DEMU_TEXT_MAX);
+
+/**
+ * The group a generator text belongs to — the key a tag X is saved under, and
+ * the words the list shows. Blank text: key `''` (no box: not a generator).
+ *
+ * 1. **A code line names it** (`lines`, first match): the group is that line's
+ *    words. So the 10 spellings of "Handcrafted by <maker> from Demu Open Source
+ *    Template v0.1.1" are ONE group, and "Music Side Project Studio" with "MSP 2.0
+ *    - Music Side Project Studio" another.
+ * 2. **Otherwise the text without its trailing version**, any case, one space:
+ *    "Bobcat Feeder v1.00" and a later "Bobcat Feeder v2.0" are one group, so an
+ *    X on it hides the new version too. "sovereign-music-feed-generator" is not
+ *    "Sovereign Feeds": no line names it, and the words differ.
+ */
+export function demuTagGroup<L extends DemuLineLike>(
+  generator: string,
+  lines: readonly L[],
+  matches: (generator: string, line: L) => boolean,
+): { key: string; label: string } {
+  const text = demuPlainText(generator);
+  if (!text) return { key: '', label: '' };
+  const line = lines.find((l) => matches(text, l));
+  if (line) return { key: keyOf(line.words), label: line.words.trim() };
+  const base = withoutTrailingVersion(text);
+  return { key: keyOf(base), label: base };
+}
+
+/** The key an album X is saved under: its podcast:guid in lower case, else `id:<PI id>`. */
+export function demuAlbumKey(a: { id: number; podcastGuid?: string }): string {
+  const guid = a.podcastGuid?.trim().toLowerCase();
+  return guid ? guid.slice(0, DEMU_TEXT_MAX) : `id:${a.id}`;
 }
 
 /**
- * Groups the roster albums whose generator text `markOf` reads as `check`.
- *
- * - The mark is read again from the text in `generatorOf`, not taken from the
- *   album's stored `genMark`: the list then shows the lines of the code that
- *   answers, even when the roster copy is older than the text read.
- * - An album that `generatorOf` does not list is left out (the PI read no longer
- *   names the feed, so there is no text to show).
- * - A missing or blank text is the group `''`.
- * - Groups: most albums first, then by text. Albums: by title, then by id.
+ * What `/api/demu` serves: the roster without the albums Chad X'd — by the album,
+ * or by its tag group. `tagKeyOf` gives an album's group key (`''` or
+ * `undefined` when its text is blank or not read: no tag X can hide it).
+ * With no X at all the input comes back as it is.
  */
-export function demuCheckGroups(
-  albums: readonly { id: number; title: string; author?: string }[],
+export function applyDemuHides<A extends { id: number; podcastGuid?: string }>(
+  albums: readonly A[],
+  hides: DemuHides,
+  tagKeyOf: (id: number) => string | undefined,
+): A[] {
+  if (!hides.tags.size && !hides.albums.size) return albums as A[];
+  return albums.filter((a) => {
+    if (hides.albums.has(demuAlbumKey(a))) return false;
+    const tag = tagKeyOf(a.id);
+    return !(tag && hides.tags.has(tag));
+  });
+}
+
+/** One album row of the admin list. */
+export interface DemuAdminAlbum {
+  id: number;
+  title: string;
+  author?: string;
+  /** Its album X key (`demuAlbumKey`). */
+  key: string;
+  /** Its own generator text, made plain; '' for none. */
+  text: string;
+  /** Chad X'd this album. */
+  hidden: boolean;
+}
+
+/** One tag group of the admin list. */
+export interface DemuAdminGroup {
+  /** The tag X key; '' is the blank group, which gets no box. */
+  key: string;
+  label: string;
+  /** Each exact text in the group with its album count, most albums first. */
+  texts: { text: string; count: number }[];
+  albums: DemuAdminAlbum[];
+  /** Chad X'd this tag group. */
+  hidden: boolean;
+}
+
+/** A saved X that names no album on the list now (Chad can still take it off). */
+export interface DemuAdminOrphan {
+  kind: DemuHideKind;
+  key: string;
+  label: string;
+}
+
+export interface DemuAdminList {
+  groups: DemuAdminGroup[];
+  /** Albums /demu shows: on the roster and under no X. */
+  shown: number;
+  /** Albums on the roster that an X hides. */
+  hidden: number;
+  orphans: DemuAdminOrphan[];
+}
+
+/**
+ * The whole admin list: every roster album in its tag group (`groupOf`), with
+ * each X's state. An album the text read does not name is in the blank group.
+ *
+ * - Groups: most albums first, then by label; the blank group is ordered like
+ *   any other. Albums: by title, then by id. Texts: most albums first.
+ * - `shown` + `hidden` = the albums listed; `shown` equals what `applyDemuHides`
+ *   keeps from the same input.
+ * - `saved` (the stored rows, for their labels) gives the orphans: an X whose key
+ *   no group or album here carries.
+ */
+export function demuAdminList(
+  albums: readonly { id: number; title: string; author?: string; podcastGuid?: string }[],
   generatorOf: ReadonlyMap<number, string>,
-  markOf: (generator: string) => string,
-): DemuCheckGroup[] {
-  const groups = new Map<string, DemuCheckAlbum[]>();
+  hides: DemuHides,
+  groupOf: (generator: string) => { key: string; label: string },
+  saved: readonly DemuAdminOrphan[] = [],
+): DemuAdminList {
+  const groups = new Map<string, { label: string; texts: Map<string, number>; albums: DemuAdminAlbum[] }>();
   const seen = new Set<number>();
+  let hidden = 0;
   for (const a of albums) {
     if (seen.has(a.id)) continue;
-    const raw = generatorOf.get(a.id);
-    if (raw === undefined) continue;
-    const text = raw.trim();
-    if (markOf(text) !== 'check') continue;
     seen.add(a.id);
-    const row: DemuCheckAlbum = { id: a.id, title: a.title };
-    if (a.author) row.author = a.author;
-    const list = groups.get(text);
-    if (list) list.push(row);
-    else groups.set(text, [row]);
+    const text = demuPlainText(generatorOf.get(a.id) ?? '');
+    const { key, label } = groupOf(text);
+    const albumKey = demuAlbumKey(a);
+    const row: DemuAdminAlbum = { id: a.id, title: demuPlainText(a.title), key: albumKey, text, hidden: hides.albums.has(albumKey) };
+    const author = demuPlainText(a.author ?? '');
+    if (author) row.author = author;
+    if (row.hidden || (key && hides.tags.has(key))) hidden++;
+    let g = groups.get(key);
+    if (!g) groups.set(key, (g = { label, texts: new Map(), albums: [] }));
+    g.texts.set(text, (g.texts.get(text) ?? 0) + 1);
+    g.albums.push(row);
   }
-  const byTitle = (x: DemuCheckAlbum, y: DemuCheckAlbum) =>
+  const byTitle = (x: DemuAdminAlbum, y: DemuAdminAlbum) =>
     x.title.localeCompare(y.title, 'en', { sensitivity: 'base' }) || x.id - y.id;
-  return [...groups]
-    .map(([generator, list]) => ({ generator, albums: list.sort(byTitle) }))
-    .sort((x, y) => y.albums.length - x.albums.length || x.generator.localeCompare(y.generator, 'en'));
+  const list: DemuAdminGroup[] = [...groups].map(([key, g]) => {
+    const texts = [...g.texts]
+      .map(([text, count]) => ({ text, count }))
+      .sort((x, y) => y.count - x.count || x.text.localeCompare(y.text, 'en'));
+    // The words of the most used text, so the label does not depend on which
+    // album came first.
+    return {
+      key,
+      label: key ? groupOf(texts[0].text).label : '',
+      texts,
+      albums: g.albums.sort(byTitle),
+      hidden: key !== '' && hides.tags.has(key),
+    };
+  });
+  list.sort((x, y) => y.albums.length - x.albums.length || x.label.localeCompare(y.label, 'en'));
+  const tagKeys = new Set(list.map((g) => g.key));
+  const albumKeys = new Set(list.flatMap((g) => g.albums.map((a) => a.key)));
+  const orphans = saved.filter((s) => (s.kind === 'tag' ? !tagKeys.has(s.key) : !albumKeys.has(s.key)));
+  return { groups: list, shown: seen.size - hidden, hidden, orphans };
 }

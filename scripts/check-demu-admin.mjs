@@ -1,8 +1,19 @@
-// `npm run check:demuadmin` — the DeMu section of /admin (lib/demu-admin.ts):
-// which albums it lists and in what order. It runs the REAL module and the REAL
-// mark (lib/demu-generators.ts) under plain Node, so both must stay import-free.
-import { demuCheckGroups } from '../lib/demu-admin.ts';
-import { demuGenMark } from '../lib/demu-generators.ts';
+// `npm run check:demuadmin` — the DeMu section of /admin and Chad's red X's
+// (lib/demu-admin.ts): how generator tags group, which albums an X hides from
+// /demu, and what the admin list shows. It runs the REAL module with the REAL
+// code lists (lib/demu-generators.ts) under plain Node, so both must stay
+// import-free. It also holds the table text in lib/demu-hides-store.ts equal to
+// the copy in scripts/community-schema.sql.
+//
+// Until 2026-12-01 (#756) this pinned `demuCheckGroups`, a list of only the texts
+// no code line named. Chad then asked for every tag, each with a box that hides
+// (Chad, 2026-12-01: "list all the generators that you find and then I click a
+// box, puts a red X in the box to hide"), so those vectors went with it.
+import { readFileSync } from 'node:fs';
+import {
+  applyDemuHides, demuAdminList, demuAlbumKey, demuPlainText, demuTagGroup, withoutTrailingVersion, DEMU_TEXT_MAX,
+} from '../lib/demu-admin.ts';
+import { DEMU_PLATFORM_GENERATORS, DEMU_TOOL_GENERATORS, generatorMatches } from '../lib/demu-generators.ts';
 import { importFreeProblems, explainImportFree } from './import-free.mjs';
 
 let failures = 0;
@@ -13,73 +24,187 @@ const fail = (msg, got) => {
 };
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
-// ── Which albums: only the `check` mark, read from the text ─────────────────
+const LINES = [...DEMU_TOOL_GENERATORS, ...DEMU_PLATFORM_GENERATORS];
+const groupOf = (g) => demuTagGroup(g, LINES, generatorMatches);
+const NONE = { tags: new Set(), albums: new Set() };
+
+// ── Grouping: every tag on the 2026-12-01 DeMu read, and the versions ───────
+// The 26 texts of agent-dispatcher/handoffs/2026-12-01-demu-generators.csv.
 {
-  const albums = [
-    { id: 1, title: 'Tool Album', author: 'A' },
-    { id: 2, title: 'Platform Album' },
-    { id: 3, title: 'Check Album', author: 'C' },
-    { id: 4, title: 'Not In The Read' },
-    { id: 5, title: 'Blank Text' },
-    { id: 6, title: 'No Text' },
+  const vectors = [
+    ['Music Side Project Studio', 'music side project', 'Music Side Project'],
+    ['MSP 2.0 - Music Side Project Studio', 'music side project', 'Music Side Project'],
+    ['Sovereign Feeds', 'sovereign feeds', 'Sovereign Feeds'],
+    ['Podhome (https://www.podhome.fm)', 'podhome', 'Podhome'],
+    ['Handcrafted by Christian Leuenberg from Demu Open Source Template v0.1.1', 'demu open source template', 'Demu Open Source Template'],
+    ['Handcrafted from Demu Open Source Template v0.1.1 by The Ohm', 'demu open source template', 'Demu Open Source Template'],
+    ['Handcrafted from Demu Open Source Template v0.1.1', 'demu open source template', 'Demu Open Source Template'],
+    ['Handcrafted by Tjunta from Demu Open Source Template v0.1.1', 'demu open source template', 'Demu Open Source Template'],
+    ['Handcrafted by Brrreadfan from Demu Open Source Template v0.1.1', 'demu open source template', 'Demu Open Source Template'],
+    ['Handcrafted by Peter Horvath from Demu Open Source Template v0.1.1', 'demu open source template', 'Demu Open Source Template'],
+    ['Handcrafted by Miško Námorník from Demu Open Source Template v0.1.1', 'demu open source template', 'Demu Open Source Template'],
+    ['Handcrafted from Demu Open Source Template v0.1.1 by Briz', 'demu open source template', 'Demu Open Source Template'],
+    ['Handcrafted by Rollz McGuyver from Demu Open Source Template v0.1.1', 'demu open source template', 'Demu Open Source Template'],
+    ["Modified by Robert Willey from Sir Spencer's Demu Open Source Template v0.1.1", 'demu open source template', 'Demu Open Source Template'],
+    ['Sunami', 'sunami', 'Sunami'],
+    // Not "Sovereign Feeds": no line names it, and the words differ.
+    ['sovereign-music-feed-generator', 'sovereign-music-feed-generator', 'sovereign-music-feed-generator'],
+    ['Sats and Steel - Sir Libre', 'sats and steel - sir libre', 'Sats and Steel - Sir Libre'],
+    ['Bobcat Feeder v1.00', 'bobcat feeder', 'Bobcat Feeder'],
+    ['Them', 'them', 'Them'],
+    ['Music Index Studio 0.1.0-rc.32', 'music index studio', 'Music Index Studio'],
+    ['IndieSats', 'indiesats', 'IndieSats'],
+    ['Castopod - https://castopod.org/', 'castopod - https://castopod.org/', 'Castopod - https://castopod.org/'],
+    ['v4vmusic-com', 'v4vmusic-com', 'v4vmusic-com'],
+    ['Blubrry Account Management: https://www.blubrry.com/', 'blubrry account management', 'Blubrry Account Management'],
+    ['Dave Jones (by hand)', 'dave jones (by hand)', 'Dave Jones (by hand)'],
+    ['', '', ''],
+    // Versions of one tool are one group, so an X hides the next version too.
+    ['Bobcat Feeder v2.0', 'bobcat feeder', 'Bobcat Feeder'],
+    ['bobcat feeder V1.01', 'bobcat feeder', 'bobcat feeder'],
+    ['Blubrry PowerPress/11.9.2', 'blubrry powerpress', 'Blubrry PowerPress'],
+    ['Blubrry PowerPress/11.9.5', 'blubrry powerpress', 'Blubrry PowerPress'],
+    ['Some Tool (v1.2.3)', 'some tool', 'Some Tool'],
+    ['Some Tool 1.2.3-beta.4', 'some tool', 'Some Tool'],
+    ['Music Index Studio 0.2.0', 'music index studio', 'Music Index Studio'],
+    // A plain number is not a version; a text that is only a version stays itself.
+    ['Studio 2', 'studio 2', 'Studio 2'],
+    ['1.0', '1.0', '1.0'],
+    // "MSP" is a whole word: MSPodcaster is not MSP.
+    ['MSPodcaster 1.0', 'mspodcaster', 'MSPodcaster'],
+    // Capitals and spaces do not split a group.
+    ['  SUNAMI  ', 'sunami', 'SUNAMI'],
+    ['   ', '', ''],
   ];
-  const texts = new Map([
-    [1, 'Sovereign Feeds'],
-    [2, 'Podhome'],
-    [3, 'Blubrry PowerPress/11.9.5'],
-    [5, '   '],
-    [6, ''],
-  ]);
-  const got = demuCheckGroups(albums, texts, demuGenMark);
+  let bad = 0;
+  for (const [text, key, label] of vectors) {
+    const got = groupOf(text);
+    if (got.key !== key || got.label !== label) {
+      bad++;
+      fail(`group of ${JSON.stringify(text)}: want ${JSON.stringify({ key, label })}`, got);
+    }
+  }
+  if (!bad) ok(`${vectors.length} tags group as listed (code lines first, then the text without its trailing version)`);
+}
+
+// ── A feed author's text is plain text: no control or bidi characters, capped ─
+{
+  const evil = demuPlainText('Tool‮evil\u0000\nname⁦x');
+  if (evil === 'Tool evil name x') ok('control and bidi characters become one space');
+  else fail('control and bidi characters', evil);
+  const long = demuPlainText('x'.repeat(5000));
+  if (long.length === DEMU_TEXT_MAX) ok(`a text is cut at ${DEMU_TEXT_MAX}`);
+  else fail('the length cap', long.length);
+  if (demuPlainText(undefined) === '' && demuPlainText(42) === '') ok('a missing or non-text value is ""');
+  else fail('a non-text value');
+  const html = groupOf('<img src=x onerror=alert(1)>');
+  if (html.label === '<img src=x onerror=alert(1)>') ok('markup stays as text (React escapes it; nothing parses it)');
+  else fail('markup is kept as text', html);
+  if (withoutTrailingVersion('  v1.0  ') === 'v1.0') ok('a text that is only a version stays itself');
+  else fail('only a version', withoutTrailingVersion('  v1.0  '));
+}
+
+// ── Album keys: the guid in lower case, else the PI id ───────────────────────
+{
+  const a = demuAlbumKey({ id: 1, podcastGuid: 'AC746D09-7C3B-5BCD-B28A-F12D6456CA8F' });
+  const b = demuAlbumKey({ id: 2 });
+  const c = demuAlbumKey({ id: 3, podcastGuid: '  ' });
+  if (a === 'ac746d09-7c3b-5bcd-b28a-f12d6456ca8f' && b === 'id:2' && c === 'id:3') ok('album key: lower-case guid, else id:<n>');
+  else fail('album keys', [a, b, c]);
+}
+
+// ── Which albums /demu serves ────────────────────────────────────────────────
+const ALBUMS = [
+  { id: 1, title: 'MSP One', podcastGuid: 'G-1' },
+  { id: 2, title: 'MSP Two', podcastGuid: 'g-2' },
+  { id: 3, title: 'Bobcat Old', podcastGuid: 'g-3' },
+  { id: 4, title: 'Bobcat New', podcastGuid: 'g-4' },
+  { id: 5, title: 'No Tag', podcastGuid: 'g-5' },
+  { id: 6, title: 'No Guid' },
+  { id: 7, title: 'Not In Read', podcastGuid: 'g-7' },
+  { id: 8, title: 'Sunami', podcastGuid: 'g-8', author: 'S' },
+];
+const TEXTS = new Map([
+  [1, 'Music Side Project Studio'],
+  [2, 'MSP 2.0 - Music Side Project Studio'],
+  [3, 'Bobcat Feeder v1.00'],
+  [4, 'Bobcat Feeder v2.0'],
+  [5, ''],
+  [6, 'Sunami'],
+  [8, 'Sunami'],
+]);
+const tagKeyOf = (id) => {
+  const t = TEXTS.get(id);
+  return t === undefined ? undefined : groupOf(t).key;
+};
+const ids = (list) => list.map((a) => a.id);
+{
+  if (applyDemuHides(ALBUMS, NONE, tagKeyOf) === ALBUMS) ok('no X: the roster goes out as it is');
+  else fail('no X changes nothing');
+
+  const tag = applyDemuHides(ALBUMS, { tags: new Set(['bobcat feeder']), albums: new Set() }, tagKeyOf);
+  if (same(ids(tag), [1, 2, 5, 6, 7, 8])) ok('a tag X hides every version of the tool (v1.00 and v2.0)');
+  else fail('a tag X', ids(tag));
+
+  const album = applyDemuHides(ALBUMS, { tags: new Set(), albums: new Set(['g-1', 'id:6']) }, tagKeyOf);
+  if (same(ids(album), [2, 3, 4, 5, 7, 8])) ok('an album X hides by its lower-case guid ("G-1"), or by id:<n> with no guid');
+  else fail('an album X', ids(album));
+
+  const blank = applyDemuHides(ALBUMS, { tags: new Set(['']), albums: new Set() }, tagKeyOf);
+  if (same(ids(blank), ids(ALBUMS))) ok('no tag X can hide a blank or unread tag');
+  else fail('a blank tag key hides nothing', ids(blank));
+
+  const both = applyDemuHides(ALBUMS, { tags: new Set(['music side project', 'sunami']), albums: new Set(['g-5']) }, tagKeyOf);
+  if (same(ids(both), [3, 4, 7])) ok('tag and album X\'s together; "MSP 2.0 - …" is in the Music Side Project group');
+  else fail('tag and album X\'s', ids(both));
+}
+
+// ── The admin list ───────────────────────────────────────────────────────────
+{
+  const hides = { tags: new Set(['bobcat feeder']), albums: new Set(['g-8', 'g-3']) };
+  const saved = [
+    { kind: 'tag', key: 'bobcat feeder', label: 'Bobcat Feeder' },
+    { kind: 'album', key: 'g-8', label: 'Sunami' },
+    { kind: 'album', key: 'g-3', label: 'Bobcat Old' },
+    { kind: 'tag', key: 'gone tool', label: 'Gone Tool' },
+    { kind: 'album', key: 'g-99', label: 'Gone Album' },
+  ];
+  const list = demuAdminList([...ALBUMS, ALBUMS[0]], TEXTS, hides, groupOf, saved);
+  const shape = list.groups.map((g) => `${g.key}|${g.label}|${g.hidden}|${g.albums.map((a) => `${a.id}${a.hidden ? 'x' : ''}`).join(',')}`);
   const want = [
-    { generator: '', albums: [{ id: 5, title: 'Blank Text' }, { id: 6, title: 'No Text' }] },
-    { generator: 'Blubrry PowerPress/11.9.5', albums: [{ id: 3, title: 'Check Album', author: 'C' }] },
+    '||false|5,7',
+    'bobcat feeder|Bobcat Feeder|true|4,3x',
+    'music side project|Music Side Project|false|1,2',
+    'sunami|Sunami|false|6,8x',
   ];
-  if (same(got, want)) ok('a tool or platform text is not listed; a blank text is the group ""; a feed the read does not name is left out');
-  else fail('the check albums', got);
+  if (same(shape, want)) ok('every tag is listed (approved ones too); blank and unread texts are one group ""; most albums first, then label; albums by title; a repeated album counts once');
+  else fail('the admin groups', shape);
+
+  const served = applyDemuHides(ALBUMS, hides, tagKeyOf);
+  if (list.shown === served.length && list.shown + list.hidden === ALBUMS.length) ok(`shown (${list.shown}) equals what /api/demu serves; shown + hidden = every album`);
+  else fail('the counts', { shown: list.shown, hidden: list.hidden, served: served.length });
+
+  const msp = list.groups.find((g) => g.key === 'music side project');
+  if (same(msp.texts, [{ text: 'MSP 2.0 - Music Side Project Studio', count: 1 }, { text: 'Music Side Project Studio', count: 1 }])) ok('a group names each exact text with its count');
+  else fail('the texts of a group', msp.texts);
+
+  if (same(list.orphans.map((o) => o.key), ['gone tool', 'g-99'])) ok('a saved X that names no tag or album on the list is an orphan, so its X can still come off');
+  else fail('the orphans', list.orphans);
+
+  const author = list.groups.find((g) => g.key === 'sunami').albums.find((a) => a.id === 8);
+  if (author.author === 'S' && !('author' in list.groups[0].albums[0])) ok('an author is carried only when there is one');
+  else fail('the author field', author);
 }
 
-// ── The mark comes from the text, not from the stored genMark ───────────────
+// ── The table text is the same in the code and in community-schema.sql ──────
 {
-  const albums = [{ id: 7, title: 'Stale Mark', genMark: 'check' }];
-  const got = demuCheckGroups(albums, new Map([[7, 'Music Side Project v2']]), demuGenMark);
-  if (same(got, [])) ok('an album whose text now matches a tool line is not listed, whatever its stored mark says');
-  else fail('the mark is read from the text', got);
-}
-
-// ── Order: most albums first, then text; albums by title, then id ───────────
-{
-  const albums = [
-    { id: 30, title: 'beta' },
-    { id: 10, title: 'Alpha' },
-    { id: 20, title: 'alpha' },
-    { id: 40, title: 'Zed' },
-    { id: 50, title: 'Only' },
-    { id: 60, title: 'Other' },
-    { id: 10, title: 'Alpha' },
-  ];
-  const texts = new Map([
-    [30, 'Gen X'], [10, 'Gen X'], [20, 'Gen X'],
-    [40, 'Gen B'],
-    [50, 'Gen A'], [60, 'Gen A'],
-  ]);
-  const got = demuCheckGroups(albums, texts, demuGenMark);
-  const order = got.map((g) => `${g.generator}:${g.albums.map((a) => a.id).join(',')}`);
-  const want = ['Gen X:10,20,30', 'Gen A:50,60', 'Gen B:40'];
-  if (same(order, want)) ok('groups by count then text; albums by title (any case), then id; a repeated album counts once');
-  else fail('the order', order);
-}
-
-// ── The text is trimmed before it groups and before the mark ────────────────
-{
-  const got = demuCheckGroups(
-    [{ id: 1, title: 'A' }, { id: 2, title: 'B' }],
-    new Map([[1, 'Gen Q '], [2, ' Gen Q']]),
-    demuGenMark,
-  );
-  if (same(got, [{ generator: 'Gen Q', albums: [{ id: 1, title: 'A' }, { id: 2, title: 'B' }] }])) {
-    ok('" Gen Q" and "Gen Q " are one group');
-  } else fail('the text is trimmed', got);
+  const norm = (s) => s.replace(/--[^\n]*/g, '').replace(/\s+/g, ' ').trim();
+  const src = readFileSync(new URL('../lib/demu-hides-store.ts', import.meta.url), 'utf8');
+  const sql = readFileSync(new URL('./community-schema.sql', import.meta.url), 'utf8');
+  const m = src.match(/export const DEMU_HIDES_SCHEMA = `([\s\S]*?)`;/);
+  if (!m) fail('lib/demu-hides-store.ts has no DEMU_HIDES_SCHEMA literal');
+  else if (!norm(sql).includes(norm(m[1]))) fail('scripts/community-schema.sql does not carry DEMU_HIDES_SCHEMA word for word');
+  else ok('DEMU_HIDES_SCHEMA and scripts/community-schema.sql are the same text');
 }
 
 // ── The modules must stay loadable under plain Node ─────────────────────────
