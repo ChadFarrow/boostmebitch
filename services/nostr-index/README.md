@@ -59,6 +59,7 @@ DATABASE_URL=postgres://... INDEX_API_KEY=... npm start
 | `INDEX_BACKFILL_DAYS` | no | How far the first history sweep walks. Default 180. |
 | `INDEX_RESUBSCRIBE_MS` | no | How often tracked subscriptions are reconsidered. Default 60000. |
 | `INDEX_CONNECTIVITY_MS` | no | How often relay health is checked. Default 60000. |
+| `INDEX_RELAY_RETRY_MS` | no | First wait before a subscription one relay closed is asked of it again (then 2x, 4x). Default 30000. |
 | `PODCAST_INDEX_KEY` / `_SECRET` | no | Absent means the `pi_*` tables are only filled on demand, never warmed ahead. |
 | `INDEX_PI_TTL_HOURS` | no | How stale a `pi_*` row may be. Default 168. |
 | `INDEX_PI_MISS_TTL_HOURS` | no | How stale a `pi_*` row recording PI's "not found" may be. Default 1. |
@@ -80,9 +81,22 @@ boot, and `subscribeTracked` returns early unless the tracked-pubkey set changed
 — which needs new events, which needs the sockets. That deadlock ran on the
 deployed service for hours in August 2026 with no error anywhere.
 
+Each relay holds its own subscriptions. When a relay ends one — its `CLOSED`,
+or a connection that gave up on it — the indexer logs the relay, the group and
+the reason, and asks that relay again after `INDEX_RELAY_RETRY_MS` (doubling to
+4x). After a `CLOSED` the re-ask carries a `since` ten minutes before the closed
+REQ was sent, because the same REQ would be closed again: relay.damus.io meters
+the bytes it delivers per client IP (1,048,570 a minute) and closes a REQ it
+cannot afford, and one core REQ with no `since` replays 1.42 MB, while the whole
+set with that `since` replayed 13.6 KB (relay.primal.net, 2026-12-01). History
+that relay did not deliver still comes from the others and from backfill. A REQ
+that never reached the relay (no connection) is asked again unchanged.
+
 Behind that sits a watchdog, on `INDEX_CONNECTIVITY_MS`. It re-dials relays that
 are down, and rebuilds every subscription when a relay is **connected and
-carrying none** — which is the failure itself rather than a proxy for it. It
+carrying none** with no re-ask waiting — which is the failure itself rather than
+a proxy for it. It leaves a relay with a re-ask waiting alone: a rebuild from
+scratch would send it, at once, the full replay it just closed. It
 deliberately does not trigger on event freshness: this corpus is quiet enough
 that hours can pass between notes.
 
@@ -91,8 +105,14 @@ that hours can pass between notes.
 ```json
 { "ok": true, "indexedThrough": 1787700777, "secondsBehind": 42,
   "relaysConnected": 5, "relaysConfigured": 5,
-  "relaysDown": [], "relaysWithoutSubscriptions": [], "subscriptions": 6 }
+  "relaysDown": [], "relaysWithoutSubscriptions": [], "subscriptions": 14,
+  "subscriptionsByRelay": { "wss://relay.damus.io": 14, "wss://relay.primal.net": 14, "...": 14 } }
 ```
+
+`relaysWithoutSubscriptions` names only a relay that holds NONE. A relay that
+closed some of its subscriptions shows a lower count in `subscriptionsByRelay`
+(nostr-tools' own ping REQ is not counted). A down relay keeps its count, the
+subscriptions nostr-tools holds for its reconnect, so read it with `relaysDown`.
 
 `ok` is relay connectivity AND no unsubscribed relay — never freshness, for the
 reason above. It answers **HTTP 200 in every case on purpose**: Railway reads
@@ -120,8 +140,12 @@ DATABASE_URL=postgres://... npm run verify   # all three
 - **`verify/check-indexer.mjs`** runs the indexer against a scripted local relay
   (`verify/mock-relay.mjs`) — backfill paging and resume, live delivery, a
   deletion arriving after its note, one arriving BEFORE it (and racing it),
-  a deletion from the wrong author, and a
-  relay pushing kinds nobody subscribed to.
+  a deletion from the wrong author, a
+  relay pushing kinds nobody subscribed to, and a relay that CLOSES a replay it
+  cannot afford (relay.damus.io's per-IP byte budget) beside one that refused
+  every connection at start, that relay's reconnect, and a relay that closes
+  every REQ, which the watchdog must leave to its re-ask. It prints `ok` and then does not exit (nostr-tools
+  reconnect timers from closed mock relays), so run it with a timeout.
 
 ## The three-state Podcast Index answer
 

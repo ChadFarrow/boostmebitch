@@ -11,7 +11,7 @@ import type { EventTemplate } from 'nostr-tools/pure';
 import { httpUrl } from '@/lib/util';
 import { BRAND } from '@/lib/brand';
 
-// Just above the largest REAL boost note (about 4,025 characters, and BOOST ALL
+// Just above the largest REAL boost note (about 4,234 characters, and BOOST ALL
 // about 4,280, measured by `e2e:mentions` with every part at its maximum), so a
 // real boost never meets it — at 2000 a real note measured 2032 and was
 // refused, RETRY NOTE with it. It is still the bound on the free text a caller

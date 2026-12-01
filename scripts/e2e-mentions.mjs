@@ -632,17 +632,33 @@ console.log('\n--- 5b. A boost that paid a TRACK names it, in the body and the t
   const sentenceOf = (e) => (e?.content.split('\n') ?? []).find((l) => / boosted \d+ sats/.test(l)) ?? '';
   const neventIn = (e) => /nostr:nevent1/.test(e?.content ?? '');
   console.log(`  (the largest real note: ${largest?.content.length} characters)`);
-  // The body prints no link but the site's host since 2026-11-22; the
-  // deep link at its 512 is the `r` tag, and the tags have their own cap.
+  // The deep link at its 512 is the `r` tag, and the tags have their own cap.
+  // The body prints no https:// link but the banner. Since 2026-12-01 its one
+  // link line names the track's page with no scheme (`notePageLine`), and an
+  // item guid this long passes NOTE_ITEM_GUID_MAX, so the line is the show's.
   check('the fixture is at the maximum: the site link is 512 characters',
     largest?.tags.filter((t) => t[0] === 'r').map((t) => t[1].length), [512]);
-  check('...and the body prints no link line but the site\'s host',
+  check('...and the body prints no https:// link but the banner',
     (largest?.content.split('\n') ?? []).filter((l) => /^https?:\/\//.test(l) && !/\/api\/og\/boost\.png/.test(l)), []);
+  check('...its link line is the show\'s page: the item guid is past the cap',
+    (largest?.content.split('\n') ?? []).filter((l) => l.startsWith(new URL(BRAND.origin).host)),
+    [`${new URL(BRAND.origin).host}/?album=${podcast.podcastGuid}`]);
   check('the largest real note fits the limit', largest?.content.length <= LIMIT, true);
   check('...with nothing given way: the song and its artist', sentenceOf(largest).includes(` by ${'R'.repeat(119)}…`), true);
   check('...the banner', !!bannerOf(largest), true);
   check('...and the receipt line', neventIn(largest), true);
   check('...and the limit sits just above it, not far above', LIMIT - (largest?.content.length ?? 0) < 1000, true);
+  // The link line at ITS maximum: both guids at the most `notePageLine` prints
+  // (NOTE_FEED_GUID_MAX, NOTE_ITEM_GUID_MAX), which the 512 fixture above passes.
+  const longestLine = await capture({ ...largestArgs,
+    podcast: { ...largestArgs.podcast, podcastGuid: 'f'.repeat(64) },
+    episode: { ...largestArgs.episode, guid: 'g'.repeat(128) } });
+  console.log(`  (with the longest track line: ${longestLine?.content.length} characters)`);
+  check('the longest track line is printed whole',
+    (longestLine?.content.split('\n') ?? []).includes(`${new URL(BRAND.origin).host}/?album=${'f'.repeat(64)}&episode=${'g'.repeat(128)}`), true);
+  check('...and that note fits the limit too, with nothing given way',
+    [longestLine?.content.length <= LIMIT, sentenceOf(longestLine).includes(` by ${'R'.repeat(119)}…`), !!bannerOf(longestLine), neventIn(longestLine)],
+    [true, true, true, true]);
   // BOOST ALL builds its own body: one bullet per paid track, which a DJ mix
   // makes dozens of. Built as components/boost-all-modal.tsx builds it.
   const boostAll = await capture({ ...largestArgs, track: undefined, contentOverride: [
@@ -699,6 +715,8 @@ console.log('\n--- 5b. A boost that paid a TRACK names it, in the body and the t
   const longSite = await capture({ ...base, episode: { ...episode, guid: `https://example.com/?${'a=b&'.repeat(70)}` } });
   check('a site link over 512 characters is left out too', longSite?.tags.some((t) => t[0] === 'r' && t[1].length > 512), false);
   check('...and the body never prints the deep link', /podcast=[^\s]*&episode=/.test(longSite?.content ?? ''), false);
+  check('...its link line is the show\'s page, with no scheme',
+    (longSite?.content.split('\n') ?? []).filter((l) => l === `${new URL(BRAND.origin).host}/?album=${podcast.podcastGuid}`).length, 1);
 
   const worstAlbum = await capture({
     podcast: { ...podcast, medium: 'music', author: 'A'.repeat(300), nostrNpubs: many.slice(0, 4) }, episode: longEp,
@@ -843,17 +861,27 @@ console.log('\n--- 5c. A PLAYLIST ROW names its own feed — sentence, tags and 
 }
 
 // ===========================================================================
-console.log('\n--- 5d. ONE link, to this site, with no scheme ---');
+console.log('\n--- 5d. ONE link: the page of the track, with no scheme ---');
 // ===========================================================================
 // Chad, 2026-11-22, on a note in jumble.social: the show's art three times — a
 // card for the listen link (podcastindex.org), a card for this site's deep
 // link, and the banner. Every client read that day draws a card for an
 // `https://` URL and none for a host with no scheme (docs/nostr.md, "ONE link
-// in the body, with no scheme"). So the body names this site as `www.boostmebitch.com`,
-// between the sentence and the banner (the shared format's block order), and
-// carries no other link; the deep link stays in the one `r` tag and the hints.
+// in the body"). So the body names this site with no scheme, between the
+// sentence and the banner (the shared format's block order), and carries no
+// other link.
+//
+// Chad, 2026-12-01, on note 163cd371… in Nostur: it "didn't have a link to the
+// track, it just had a link to Boost Me Bitch dot com". Since then the line is
+// the page of the track or episode, still with no scheme (`notePageLine`):
+// `www.boostmebitch.com/?album=<feed>&episode=<item>` (this fixture is music),
+// `?podcast=` for a podcast — the spelling the page writes (`showLinkParam`).
+// He chose `link: plain` over `https://`, so no client draws a card for it.
+// The `r` tag keeps the `https://` deep link. A song heard on a playlist keeps
+// its playlist line (section 5c).
 {
-  const SITE_LINE = new URL(BRAND.origin).host;
+  const HOST = new URL(BRAND.origin).host;
+  const LINE = `${HOST}/?album=${podcast.podcastGuid}&episode=${encodeURIComponent(episode.guid)}`;
   const deep = siteLandingUrl(podcast.podcastGuid, episode.guid);
   const note = await publishBoostNote({
     podcast: { ...podcast, itunesId: 1234 }, episode: { ...episode, link: 'https://example.com/episode-page' },
@@ -864,18 +892,41 @@ console.log('\n--- 5d. ONE link, to this site, with no scheme ---');
   const lines = e?.content.split('\n') ?? [];
   const at = (want) => lines.findIndex((l) => want(l));
   check('the one-link note reached the relay', !!e, true);
-  check('the body names this site by its host, with no scheme', lines.filter((l) => l === SITE_LINE).length, 1);
-  check('...the www host, which every link to this site uses', SITE_LINE.startsWith('www.'), true);
+  check('the body\'s link line is the track\'s page, with no scheme', lines.filter((l) => l === LINE).length, 1);
+  check('...on the www host, which every link to this site uses', HOST.startsWith('www.'), true);
+  check('...in place of the host line, not beside it', lines.includes(HOST), false);
   check('...after the sentence, before the banner',
-    [at((l) => / boosted \d+ sats/.test(l)) < at((l) => l === SITE_LINE),
-      at((l) => l === SITE_LINE) < at((l) => /\/api\/og\/boost\.png/.test(l))], [true, true]);
-  check('no other link line: the banner is the only https:// in the body',
+    [at((l) => / boosted \d+ sats/.test(l)) < at((l) => l === LINE),
+      at((l) => l === LINE) < at((l) => /\/api\/og\/boost\.png/.test(l))], [true, true]);
+  check('no https:// link line: the banner is the only https:// in the body',
     lines.filter((l) => /https?:\/\//.test(l)).map((l) => /\/api\/og\/boost\.png/.test(l)), [true]);
-  check('one r tag: the deep link', e?.tags.filter((t) => t[0] === 'r').map((t) => t[1]), [deep]);
+  check('one r tag: the https:// deep link to the same page', e?.tags.filter((t) => t[0] === 'r').map((t) => t[1]), [deep]);
   check('...which the item\'s i hint names too',
     e?.tags.find((t) => t[0] === 'i' && t[1] === `podcast:item:guid:${episode.guid}`)?.[2], deep);
   check('the banner keeps its imeta', e?.tags.some((t) => t[0] === 'imeta'), true);
   check('the feed npub keeps its p tag', pTags(e ?? { tags: [] }).includes(feedA.pubkey), true);
+
+  const published = async (args) => {
+    const n = await publishBoostNote({ ...args, results: [], relays: [RELAY] });
+    await wait(400);
+    return received.find((x) => x.id === n.id);
+  };
+  const linkLines = (x) => (x?.content.split('\n') ?? []).filter((l) => l === HOST || l.startsWith(`${HOST}/`));
+  // A podcast episode says `?podcast=`, the link the page writes for it.
+  const pod = await published({ podcast: { ...podcast, medium: 'podcast' }, episode, boostagram: boostagram('podcast') });
+  check('a podcast episode: the podcast spelling, as the page writes it',
+    linkLines(pod), [`${HOST}/?podcast=${podcast.podcastGuid}&episode=${encodeURIComponent(episode.guid)}`]);
+  // A boost to the SHOW: its page, with no episode.
+  const showNote = await published({ podcast, boostagram: boostagram('show') });
+  check('a show boost: the show\'s page', linkLines(showNote), [`${HOST}/?album=${podcast.podcastGuid}`]);
+  // An item guid past NOTE_ITEM_GUID_MAX once encoded: the show's page, never a cut guid.
+  const longItem = await published({ podcast, episode: { ...episode, guid: `https://example.com/${'e'.repeat(120)}` }, boostagram: boostagram('long item') });
+  check('an item guid past 128 encoded: the show\'s page', linkLines(longItem), [`${HOST}/?album=${podcast.podcastGuid}`]);
+  // A show with no guid has no page on this site: the host.
+  const noGuid = await published({ podcast: { ...podcast, podcastGuid: undefined }, episode, boostagram: boostagram('no guid') });
+  check('a show with no guid: the host line', linkLines(noGuid), [HOST]);
+  check('...and no https:// link but the banner',
+    (noGuid?.content.split('\n') ?? []).filter((l) => /https?:\/\//.test(l)).map((l) => /\/api\/og\/boost\.png/.test(l)), [true]);
 }
 
 // ===========================================================================
