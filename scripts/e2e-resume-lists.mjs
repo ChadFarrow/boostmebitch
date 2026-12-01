@@ -31,11 +31,17 @@
 //      (`extendShuffle`), and with REPEAT on: ⏭ walks all six tracks and wraps.
 //   5. An album played IN ORDER comes back on its own list from another route:
 //      ⏮/⏭ are "Previous/Next track", the song's end goes on to the next track
-//      (`advance via=tracks`), and the now-playing screen lists the album.
+//      (`advance via=tracks`) and asks that track's feed who it pays, and the
+//      now-playing screen lists the album. Resumed on ANOTHER show's page, the
+//      album is kept beside that page's list (`keptQueue`); resumed on the
+//      album's own page, the page's list is the one walked.
+//   5b. A playlist played in order comes back on its rows.
 //   6. A shuffle the listener ENDED before the discard does not come back: a row
 //      tap played the album in order, and the album in order is what returns.
 //   7. A podcast episode played after a shuffle leaves no list behind.
 //   8. Up Next (already on disk) still owns ⏭ after a load.
+//   9. Signing out forgets the stored list (a favorites shuffle is the
+//      account's own list); the song comes back alone, as before.
 //
 // Signed out: no key, so nothing reaches a relay. Every request the lists make
 // is answered here.
@@ -45,6 +51,8 @@
 // `play()` need the phone.
 
 import { checker, exit, launchChrome, MINI_BAR, requireApp, wait } from './cdp.mjs';
+import { createRelay } from './local-relay.mjs';
+import { generateSecretKey, getPublicKey, nip19 } from 'nostr-tools';
 
 const APP = process.env.APP_URL ?? 'http://127.0.0.1:3000';
 await requireApp(APP, `Nothing is serving ${APP}. Start it with \`npm run dev\` in another terminal.`);
@@ -393,13 +401,60 @@ t.equal('5: ⏭ is the album\'s and is on', await miniNext(), { label: 'Next tra
 t.equal('5: ⏮ is the album\'s and is on', await miniPrev(), { label: 'Previous track', disabled: false });
 await pressMini('/^Play$/');
 await playing();
+const asked5 = itemValueAsked.length;
 await endTrack();
 t.ok('5: when it ends, the album goes on to track 3', await waitSrc(/f1(=|%3D)3(\D|$)/, 10000), tag(await src()));
+await wait(800);
+t.ok('5: …and asks track 3\'s feed who it pays (no stored value block)',
+  itemValueAsked.slice(asked5).includes(ALBUM.episodes[3].guid), JSON.stringify(itemValueAsked.slice(asked5)));
 t.equal('5: the playback log says the album moved it', await lastAdvance(), 'advance via=tracks');
 t.equal('5: ⏮ goes back to track 2', tag(await step(-1) ?? ''), 'f1=2');
 await openPanel();
 t.equal('5: the now-playing screen lists the album', await panelLabel(), 'tracks');
 await closePanel();
+await pressMini('/^Pause$/');
+await until(`document.querySelector('audio')?.paused === true`, 5000);
+
+// Resumed on ANOTHER show's page: that page writes its own list, and the
+// album is kept beside it (`keptQueue`), whichever of the two came first.
+await discard(`${APP}/?podcast=${TALK.podcast.podcastGuid}`);
+t.ok('5: on the talk show\'s page, the album\'s song comes back', await waitSrc(/f1(=|%3D)2(\D|$)/), tag(await src()));
+t.ok('5: …and the talk show\'s own list loads', await until(`document.body.textContent.includes('Resume talk 2')`, 15000));
+await wait(600);
+t.equal('5: ⏭ is still the album\'s and is on', await miniNext(), { label: 'Next track', disabled: false });
+await pressMini('/^Play$/');
+await playing();
+t.equal('5: ⏭ plays the album\'s track 3, never a talk episode', tag(await step(1) ?? ''), 'f1=3');
+await pressMini('/^Pause$/');
+await until(`document.querySelector('audio')?.paused === true`, 5000);
+
+// Resumed on the album's OWN page: its own write is the list walked.
+await discard(`${APP}/?podcast=${ALBUM.podcast.podcastGuid}`);
+t.ok('5: on the album\'s own page, track 3 comes back', await waitSrc(/f1(=|%3D)3(\D|$)/), tag(await src()));
+await until(`document.body.textContent.includes('Resume track 5')`, 15000);
+await wait(600);
+t.equal('5: ⏮ is the album\'s and is on', await miniPrev(), { label: 'Previous track', disabled: false });
+await pressMini('/^Play$/');
+await playing();
+t.equal('5: ⏭ plays track 4', tag(await step(1) ?? ''), 'f1=4');
+await pressMini('/^Pause$/');
+await until(`document.querySelector('audio')?.paused === true`, 5000);
+
+// ---------------------------------------------------------------------------
+console.log('\n5b. A playlist played in order comes back on its rows');
+await fresh();
+t.ok('5b: the playlist opens', await openShow(PLAYLIST_GUID, 'List track 2'));
+t.ok('5b: a row tap plays list track 0', await rowPlay('List track 0') && await waitSrc(/[?&]pl(=|%3D)0(\D|$)/), tag(await src()));
+t.equal('5b: ⏭ plays list track 1', tag(await step(1) ?? ''), 'pl=1');
+await pressMini('/^Pause$/');
+await until(`document.querySelector('audio')?.paused === true`, 5000);
+await discard();
+t.ok('5b: list track 1 comes back, paused', await waitSrc(/[?&]pl(=|%3D)1(\D|$)/) && await paused() === true, tag(await src()));
+t.equal('5b: ⏭ is the playlist\'s and is on', await miniNext(), { label: 'Next track', disabled: false });
+await pressMini('/^Play$/');
+await playing();
+t.equal('5b: ⏭ plays list track 2', tag(await step(1) ?? ''), 'pl=2');
+t.equal('5b: ⏮ goes back to list track 1', tag(await step(-1) ?? ''), 'pl=1');
 await pressMini('/^Pause$/');
 
 // ---------------------------------------------------------------------------
@@ -438,6 +493,50 @@ await send('Page.navigate', { url: `${APP}/` });
 await until('document.readyState === "complete"');
 t.ok('8: the queued episode comes back', await waitSrc(/f2(=|%3D)1(\D|$)/), tag(await src()));
 t.equal('8: ⏭ is the queue\'s and is on', await miniNext(), { label: 'Next in queue', disabled: false });
+
+// ---------------------------------------------------------------------------
+console.log('\n9. Signing out forgets the stored list');
+// Signed in with a stub NIP-07 extension (it answers `getPublicKey` and signs
+// nothing) against a local relay only, as `e2e:bunkerstale` does: no key is
+// reused and nothing reaches a public relay. The sign-in and the sign-out run
+// in the same document, after the shuffle is dealt.
+{
+  const relayPort = await createRelay({ port: 0, log: null }).ready;
+  const RELAY = `ws://127.0.0.1:${relayPort}`;
+  const extPk = getPublicKey(generateSecretKey());
+  await fresh({ 'bmb:relays': JSON.stringify([RELAY]) });
+  await shuffleAlbumAndWalk('9');
+  t.ok('9: the list is stored', !!(await stored()));
+  const clickButton = (re) => js(`(() => { const b = [...document.querySelectorAll('button')].find((x) => ${re}.test((x.innerText || '').trim())); if (!b || b.disabled) return false; b.click(); return true; })()`);
+  await js(`(() => { window.nostr = {
+    async getPublicKey() { return ${JSON.stringify(extPk)}; },
+    async signEvent() { throw new Error('e2e: this stub signs nothing'); },
+  }; return 1; })()`);
+  const openedSignIn = await until(`(() => { const b = [...document.querySelectorAll('button')].find((x) => /^Sign in\\s*[▾▴]?$/i.test((x.innerText || '').trim())); if (!b) return false; b.click(); return true; })()`, 15000)
+    && (await wait(400), await until(`(() => { const b = [...document.querySelectorAll('button')].find((x) => /Sign in with Nostr/i.test((x.innerText || '').trim())); if (!b) return false; b.click(); return true; })()`, 5000))
+    && await until(`/Browser Extension/i.test(document.body.innerText || '')`, 10000);
+  t.ok('9: the sign-in sheet opens', openedSignIn);
+  await clickButton('/^Browser Extension/i');
+  const npub = nip19.npubEncode(extPk);
+  t.ok('9: signed in with the extension', await until(`localStorage.getItem('bmb:npub') === ${JSON.stringify(npub)}`, 15000));
+  t.ok('9: signing in keeps the list', !!(await stored()));
+  let menu = false;
+  for (let round = 0; round < 20 && !menu; round += 1) {
+    const n = await js(`document.querySelectorAll('button[aria-haspopup="menu"]').length`);
+    for (let i = 0; i < n && !menu; i += 1) {
+      await js(`(() => { const b = document.querySelectorAll('button[aria-haspopup="menu"]')[${i}]; b && b.click(); return 1; })()`);
+      await wait(300);
+      menu = await js(`[...document.querySelectorAll('[role="menu"]')].some((el) => /sign out/i.test(el.innerText || ''))`);
+    }
+    if (!menu) await wait(500);
+  }
+  t.ok('9: the account menu opens', menu);
+  await clickButton('/^sign out$/i');
+  t.ok('9: signed out', await until(`localStorage.getItem('bmb:npub') === null`, 10000));
+  t.equal('9: signing out removes the stored list', await stored(), null);
+  await discard();
+  t.ok('9: after a load, ⏭ is not the old shuffle\'s', (await miniNext())?.label !== 'Next in shuffle', JSON.stringify(await miniNext()));
+}
 
 // ---------------------------------------------------------------------------
 t.equal('no page errors', pageErrors, []);

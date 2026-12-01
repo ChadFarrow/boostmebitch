@@ -983,7 +983,14 @@ export function packPlayList(
 /** `funding` read back from disk: only http(s) links, the parse's own rule (`httpUrl`). */
 function storedFunding<T extends { funding?: FundingLinkLike[] }>(o: T): T {
   if (!Array.isArray(o.funding)) return o;
-  const funding = o.funding.filter((f) => !!f && typeof f.url === 'string' && httpUrl(f.url) === f.url);
+  // `httpUrl` returns the parsed `href`, so `https://x.example` comes back as
+  // `https://x.example/`: keep the parsed form, never compare against it, or a
+  // valid link with no path drops and SUPPORT vanishes from a restored row.
+  const funding: FundingLinkLike[] = [];
+  for (const f of o.funding) {
+    const url = f && typeof f.url === 'string' ? httpUrl(f.url) : null;
+    if (url) funding.push({ ...f, url });
+  }
   return { ...o, funding };
 }
 type FundingLinkLike = { url: string; message?: string };

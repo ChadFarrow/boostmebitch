@@ -115,6 +115,12 @@ export function useSignOut(): [() => Promise<void>, ReactNode] {
     // is about, reintroduced by the fix for it.
     setListenQueue([]);
     storage.listenQueue.clear(null);
+    // The list that owned the song in the player (`bmb:play_list`) is
+    // DEVICE-wide, and a favorites shuffle is this account's whole list,
+    // private entries included, so the next person on this device must not get
+    // it back on their next load. Removed from disk only: the song playing now
+    // and its ⏮/⏭ stay until the page goes, as they did before it was stored.
+    storage.playList.clear();
     // Same reason as the identity-switch path: useFollows resets this when
     // identity goes null, but not until a FollowButton's effect runs.
     resetFollows();

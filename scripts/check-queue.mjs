@@ -1354,6 +1354,12 @@ section('A resume keeps the list (playListOf, packPlayList, readPlayList, restor
   v('an item with no file is dropped', 'read', [noFile], { list: 'shuffle:3:-:once', value: false, funding: '[null,null,null]' });
   v('a funding link that is not http(s) is dropped', 'read', [funded],
     { list: 'shuffle:4:-:once', value: false, funding: JSON.stringify(Array(4).fill([{ url: 'https://support.example/x' }])) });
+  // `httpUrl` hands back `URL.href`, so a link with no path gains a `/`: an
+  // equality test against it dropped a valid SUPPORT link from every row.
+  const bareHost = rawShuffle();
+  bareHost.shows[0].funding = [{ url: 'https://support.example', message: 'Support' }];
+  v('a funding link with no path is kept, in its parsed form', 'read', [bareHost],
+    { list: 'shuffle:4:-:once', value: false, funding: JSON.stringify(Array(4).fill([{ url: 'https://support.example/', message: 'Support' }])) });
   v('REPEAT on a shuffle no playlist started: once', 'read', [rawShuffle({ repeat: true })], { list: 'shuffle:4:-:once', value: false, funding: '[null,null,null,null]' });
   const tracks = JSON.parse(JSON.stringify(packPlayList({ kind: 'tracks', list: LP, repeat: true }, on(RA[1], PL))));
   tracks.episodes.push({ id: 99, guid: 'unresolved', enclosureUrl: '' }, { guid: 'no-id', enclosureUrl: 'https://cdn.example/n.mp3' });
