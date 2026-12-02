@@ -193,8 +193,9 @@ export function DemuAboutPage() {
       <p className="mt-2 text-sm leading-relaxed text-bone/80">
         Make a feed with a tool like Music Side Project, Sovereign Feeds, Sunami or the DeMu template, or write it by
         hand. Host it on your own site, add a value block, and add the feed to the <PodcastIndexLink />. It lists a new
-        feed within minutes, and this list reads from it about every six hours, so a new feed can take up to seven hours
-        to show up. After a quiet spell, the first visit may still show the older list: open the page again.
+        feed within minutes, and this list checks it for new feeds every few minutes, so a new feed usually shows up
+        within about 20 minutes. A change to a feed that is already on the list, such as a new track, can take up to six
+        hours. After a quiet spell, the first visit may still show the older list: open the page again.
       </p>
 
       <h2 className="mt-8 font-mono text-[11px] font-semibold uppercase tracking-[0.18em] text-bolt">Something looks wrong?</h2>
