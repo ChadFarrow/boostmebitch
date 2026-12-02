@@ -10,6 +10,8 @@ import { artCandidates, mapLimit } from '@/lib/util';
 import { whyNotPlayable, type SongKnown } from './song-check';
 import { SongPreviewButton } from '@/components/community/song-preview-button';
 import { cleanText } from '@/lib/community/clean-text';
+import { coverSpots, pickCoverLinks } from '@/lib/community/cover-pick';
+import { closedService } from '@/lib/moved-feeds';
 import {
   ART_MIN_PX, MAX_TITLE_LEN, MAX_OWNER_NAME_LEN, artUploadServers, MIN_SONGS, songsAddedElsewhere, validatePlaylistDraft,
   type ArtRefusal, type CommunityPlaylistSummary, type DraftProblem, type PlaylistDraft, type PlaylistSong,
@@ -735,7 +737,9 @@ export function PlaylistMaker() {
   }
 
   const art = draft.artUrl && /^https:\/\//i.test(draft.artUrl) ? draft.artUrl : null;
-  const grid = songs.slice(0, 4).map((s) => labels[s.itemGuid]?.image ?? null);
+  // The same four the server's cover picks, as far as the links can say (cover-pick.ts).
+  const pics = pickCoverLinks(songs.map((s) => labels[s.itemGuid]?.image), (u) => !!closedService(u));
+  const grid = coverSpots(pics.length).map((i) => pics[i]);
 
   return (
     <section aria-labelledby="maker-heading">
@@ -748,7 +752,7 @@ export function PlaylistMaker() {
         ) : (
           <div className="grid h-full w-full grid-cols-2 grid-rows-2">
             {[0, 1, 2, 3].map((k) => (grid[k]
-              ? <RowThumb key={k} src={artCandidates(grid[k], null, 160)[0]} fallback={grid[k]!} className="h-full w-full object-cover" />
+              ? <RowThumb key={k} src={artCandidates(grid[k], null, 160)[0]} fallback={grid[k]} className="h-full w-full object-cover" />
               : <div key={k} className="bg-bone/10" />))}
           </div>
         )}
@@ -785,7 +789,7 @@ export function PlaylistMaker() {
           <input id="pl-art" className="input mt-1" inputMode="url" autoCapitalize="off" autoCorrect="off" spellCheck={false}
             aria-describedby="pl-art-hint" value={artUrl} onChange={(e) => edit(setArtUrl)(e.target.value)} />
           <p id="pl-art-hint" className="mt-1 text-xs text-muted">
-            Square is preferred, 1400–3000 px. Empty: BMB makes the cover from the first four songs.
+            Square is preferred, 1400–3000 px. Empty: BMB makes the cover from your songs’ pictures.
           </p>
           <div className="mt-2 flex flex-wrap items-center gap-2">
             {/* The input is hidden and the button opens it: a bare file input has no

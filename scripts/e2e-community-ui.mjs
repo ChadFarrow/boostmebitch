@@ -340,7 +340,7 @@ t.equal('the rows are numbered 1 to 12', await numbers(), Array.from({ length: 1
 t.ok('a row shows the saved title, no fetch', (await body()).includes(real[0].title));
 const txt = await body();
 for (const w of ['TITLE', 'DESCRIPTION', 'PLAYLIST ART LINK', '+ ADD SONGS', 'PUBLISH',
-  'Square is preferred, 1400–3000 px. Empty: BMB makes the cover from the first four songs.',
+  'Square is preferred, 1400–3000 px. Empty: BMB makes the cover from your songs’ pictures.',
   'Only you can change this playlist.']) t.ok(`copy: ${w}`, txt.includes(w), 'missing');
 t.ok('footer names the signer', /Signed in as \S+/.test(txt));
 t.equal('row buttons are labelled', await js(`['Move up','Move down','Remove'].map((l) => document.querySelectorAll('[aria-label="' + l + '"]').length)`), [12, 12, 12]);
