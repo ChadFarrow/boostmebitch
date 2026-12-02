@@ -11,12 +11,13 @@
 // DEMU search type (a filter over PI's ranked rows) cannot.
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { PodcastResults } from '@/components/lists';
 import { ShowMore, useAutoReveal, useRevealed } from '@/components/lists/grouping';
 import { useAlbumCoverPlay } from '@/components/lists/use-album-cover-play';
 import { useApp } from '@/lib/store';
-import { DEMU_APPS, DEMU_HOST_ICONS, demuAge, demuDateLabel, demuGroups, matchesDemuQuery, sortDemuAlbums } from '@/lib/demu';
+import { DEMU_APPS, DEMU_HOST_ICONS, DEMU_HOUSE_APPS, demuAge, demuBreakdown, demuDateLabel, demuGroups, matchesDemuQuery, sortDemuAlbums } from '@/lib/demu';
 import type { DemuAlbum } from '@/lib/demu';
 import { demuHolidayFor } from '@/lib/demu-holiday';
 import { demuView } from '@/lib/demu-view';
@@ -102,6 +103,8 @@ export function DemuPage() {
   );
   const sentinel = useAutoReveal(remaining, more);
   const groups = useMemo(() => demuGroups(visible, new Date(now)), [visible, now]);
+  // The whole roster, never the filtered rows: the total does not move with the search.
+  const totals = useMemo(() => (albums.length ? demuBreakdown(albums) : null), [albums]);
 
   // Keep the words and the revealed count for a return visit; the scroll
   // position is saved at the moment an album opens (see `openAlbum`), because
@@ -179,7 +182,8 @@ export function DemuPage() {
     // A self-hosted site with a saved icon shows it, named by its host. The key
     // is looked up in the page's own list, so the image path is never built from
     // text the page does not know.
-    const key = app === 'self' ? (p as unknown as DemuAlbum).hostIcon : undefined;
+    const house = DEMU_HOUSE_APPS.includes(app);
+    const key = house ? (p as unknown as DemuAlbum).hostIcon : undefined;
     const host = key && DEMU_HOST_ICONS.includes(key) ? key : undefined;
     const label = host ?? appLabel;
     return (
@@ -191,7 +195,7 @@ export function DemuPage() {
         title={label}
         className={`absolute -top-1.5 -left-1.5 w-5 h-5 rounded-full overflow-hidden border border-ink flex items-center justify-center ${app === 'podhome' ? 'bg-bone' : 'bg-ink'}`}
       >
-        {app === 'self' && !host ? (
+        {house && !host ? (
           // The search menu's DEMU glyph, so the badge and the type it was
           // found under are one shape.
           <EmuIcon className="w-3.5 h-3.5 text-bolt" />
@@ -230,6 +234,24 @@ export function DemuPage() {
       <p className="mt-2 max-w-xl text-sm leading-relaxed text-bone/80">
         Self-hosted music.
       </p>
+      {/* The little explainer (Chad, 2026-12-02): what the list is, in his words
+          "without it sounding like we're just banning people", the total he asked
+          for, and a button to the breakdown. FEEDS, not albums: a feed may be one
+          single or ten tracks. The numbers appear once the list has loaded. */}
+      <p data-demu-intro className="mt-3 max-w-xl text-sm leading-relaxed text-bone/80">
+        Music from artists who host their own feed, on their own site, with their own wallet.
+        {totals ? (
+          <>
+            {' '}
+            <span data-demu-total className="text-bolt">
+              {totals.feeds.toLocaleString('en-US')} feeds from {totals.sites.toLocaleString('en-US')} sites.
+            </span>
+          </>
+        ) : null}
+      </p>
+      <Link href="/demu/about" data-demu-about className="btn-ghost btn-compact mt-3 inline-flex items-center">
+        HOW THIS LIST IS MADE →
+      </Link>
 
       <label className="mt-6 block max-w-xl">
         <span className="block text-[10px] uppercase tracking-[0.18em] text-muted mb-1.5">Search DeMu</span>

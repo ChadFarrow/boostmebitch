@@ -24,7 +24,7 @@
 import {
   isDemuFeed, demuRosterRows, demuRosterFromPi, sortDemuAlbums, demuGroups, demuAge, demuDateLabel, matchesDemuQuery,
   hasValueBlock, demuValueGaps, keepWithValue, keepForDemu, mspFeedGuids, confirmValueMissing,
-  demuAppOf, DEMU_APPS, DEMU_HOST_ICONS, demuHostIcon, withCoverFallback, saysTest, demuCopyCandidates, demuCopiesToHide,
+  demuAppOf, DEMU_APPS, DEMU_HOST_ICONS, DEMU_HOUSE_APPS, demuHostIcon, demuBreakdown, demuSiteOf, withCoverFallback, saysTest, demuCopyCandidates, demuCopiesToHide,
 } from '../lib/demu.ts';
 import { DEMU_HIDE_LIST, DEMU_HIDE_AUTHORS } from '../lib/demu-hide-list.ts';
 import { DEMU_HOLIDAYS, thanksgivingDay, easterSunday, laborDay, demuHolidayOn, demuHolidayFor } from '../lib/demu-holiday.ts';
@@ -934,8 +934,16 @@ console.log('\nThe app badge:');
     ['Podhome (https://www.podhome.fm)', 'podhome'],
     ['', 'self'],
     [undefined, 'self'],
-    ['Sunami', 'self'],
-    ['Handcrafted from Demu Open Source Template v0.1.1 ', 'self'],
+    // The tools with their own badge (Chad, 2026-12-02: "highlight what people are
+    // using, because that's PR for the tools"): the exact name, whole words.
+    ['Sunami', 'sunami'],
+    ['Sunamis', 'self'],
+    ['Music Index Studio 0.1.0-rc.32', 'musicindex'],
+    ['Music Index Studios', 'self'],
+    ['Handcrafted from Demu Open Source Template v0.1.1 ', 'demutemplate'],
+    ['Handcrafted by Tjunta from Demu Open Source Template v0.1.1', 'demutemplate'],
+    ["Modified by Robert Willey from Sir Spencer's Demu Open Source Template\n            v0.1.1", 'demutemplate'],
+    ['A Demu Open Source Templates fan', 'self'],
     ['Castopod - https://castopod.org/', 'self'],
     ['Blubrry PowerPress/11.9.2', 'self'],
     ['MSPodcaster 1.2', 'self'],
@@ -1021,8 +1029,11 @@ console.log('\nThe app badge:');
     { id: 15, podcastGuid: 'h5', title: 'e', generator: '', url: 'https://feed.justcast.com/shows/e/audioposts.rss', newestItemPubdate: 0.5 },
     { id: 16, podcastGuid: 'h6', title: 'f', generator: 'Blubrry PowerPress/11.9.2', url: 'https://feeds.blubrry.com/feeds/f.xml', newestItemPubdate: 0.4 },
     { id: 17, podcastGuid: 'h7', title: 'g', generator: 'Dave Jones (by hand)', url: 'https://feeds.podcastindex.org/Album-G.xml', newestItemPubdate: 0.3 },
+    // A tool with no logo keeps the site icon; a tool WITH a logo wears the logo.
+    { id: 18, podcastGuid: 'h8', title: 'h', generator: 'Handcrafted from Demu Open Source Template v0.1.1', url: 'https://henrikflyman.com/h.xml', newestItemPubdate: 0.2 },
+    { id: 19, podcastGuid: 'h9', title: 'i', generator: 'Sunami', url: 'https://henrikflyman.com/i.xml', newestItemPubdate: 0.1 },
   ], () => null).map((a) => [a.id, a.app, a.hostIcon ?? null]).sort((x, y) => x[0] - y[0]);
-  const wantRows = [[11, 'self', 'henrikflyman.com'], [12, 'msp', null], [13, 'sovereign', null], [14, 'self', null], [15, 'self', null], [16, 'self', null], [17, 'self', null]];
+  const wantRows = [[11, 'self', 'henrikflyman.com'], [12, 'msp', null], [13, 'sovereign', null], [14, 'self', null], [15, 'self', null], [16, 'self', null], [17, 'self', null], [18, 'demutemplate', 'henrikflyman.com'], [19, 'sunami', null]];
   if (JSON.stringify(iconRows) !== JSON.stringify(wantRows)) fail(`demuRosterRows hostIcon gave ${JSON.stringify(iconRows)}`);
   else ok('demuRosterRows sets `hostIcon` on a self-hosted row with a saved icon only');
   // Every listed host has its picture, and no picture lies there unlisted.
@@ -1033,10 +1044,68 @@ console.log('\nThe app badge:');
   else ok(`DEMU_HOST_ICONS: ${listed.length} hosts, each with its picture, and no other file`);
   // Every app but "self" has its picture in public/demu-apps/, and each label is set.
   const { existsSync } = await import('node:fs');
-  const missing = Object.keys(DEMU_APPS).filter((k) => k !== 'self' && !existsSync(`public/demu-apps/${k}.png`));
+  const missing = Object.keys(DEMU_APPS).filter((k) => !DEMU_HOUSE_APPS.includes(k) && !existsSync(`public/demu-apps/${k}.png`));
   const unlabeled = Object.entries(DEMU_APPS).filter(([, v]) => !v.label).map(([k]) => k);
   if (missing.length || unlabeled.length) fail(`DEMU_APPS: no picture for ${JSON.stringify(missing)}, no label for ${JSON.stringify(unlabeled)}`);
-  else ok(`DEMU_APPS: ${Object.keys(DEMU_APPS).length} apps, each labelled, each with a picture but "self"`);
+  else ok(`DEMU_APPS: ${Object.keys(DEMU_APPS).length} apps, each labelled, each with a picture but the house apps (${DEMU_HOUSE_APPS.join(', ')})`);
+  if (!DEMU_HOUSE_APPS.includes('self')) fail('DEMU_HOUSE_APPS lost "self"');
+  const extra = DEMU_HOUSE_APPS.filter((k) => existsSync(`public/demu-apps/${k}.png`));
+  if (extra.length) fail(`a house app has a picture, which the page would never draw: ${JSON.stringify(extra)}`);
+}
+
+// ── The breakdown on /demu/about (Chad, 2026-12-02) ───────────────────────────
+// "so many feeds from so many sites, just to show how spread out it is", and "how
+// many feeds are hosted here and there". `demuBreakdown` counts the whole roster
+// (never a filtered one) in FEEDS: a row may be one single or ten tracks.
+console.log('\nThe breakdown:');
+{
+  const A = (id, app, url, hostIcon) => ({ id, title: `t${id}`, medium: 'music', ...(app ? { app } : {}), ...(url !== undefined ? { url } : {}), ...(hostIcon ? { hostIcon } : {}) });
+  const rows = [
+    A(1, 'msp', 'https://a.example/1.xml'),
+    A(2, 'msp', 'https://www.a.example/2.xml'),            // one `www.` is not a second site
+    A(3, 'msp', 'https://A.EXAMPLE/3.xml'),                 // host case is not a second site
+    A(4, 'sovereign', 'https://b.example/4.xml'),
+    A(5, 'self', 'https://henrikflyman.com/5.xml', 'henrikflyman.com'),
+    A(6, 'demutemplate', 'https://henrikflyman.com/6.xml', 'henrikflyman.com'),
+    A(7, 'sunami', 'https://c.example/7.xml'),
+    A(8, undefined, 'https://c.example/8.xml'),             // an old cached answer: no app, counts as self
+    A(9, 'self', 'not a url'),                              // a feed on no site
+    A(10, 'self', undefined),
+    A(11, 'musicindex', 'https://d.example/11.xml'),
+    A(12, 'sunami', 'https://sub.c.example/12.xml'),        // a subdomain IS another site
+  ];
+  const got = demuBreakdown(rows);
+  const want = {
+    feeds: 12,
+    sites: 6,
+    tools: [
+      { app: 'msp', label: 'Music Side Project', feeds: 3 },
+      { app: 'sunami', label: 'Sunami', feeds: 2 },
+      { app: 'demutemplate', label: 'DeMu template', feeds: 1 },
+      { app: 'musicindex', label: 'Music Index Studio', feeds: 1 },
+      { app: 'sovereign', label: 'Sovereign Feeds', feeds: 1 },
+      { app: 'self', label: 'Their own tool, or by hand', feeds: 4 },
+    ],
+    hosts: [
+      { host: 'a.example', feeds: 3 },
+      { host: 'c.example', feeds: 2 },
+      { host: 'henrikflyman.com', feeds: 2, icon: 'henrikflyman.com' },
+      { host: 'b.example', feeds: 1 },
+      { host: 'd.example', feeds: 1 },
+      { host: 'sub.c.example', feeds: 1 },
+    ],
+  };
+  if (JSON.stringify(got) !== JSON.stringify(want)) fail(`demuBreakdown gave ${JSON.stringify(got)}\nwant ${JSON.stringify(want)}`);
+  else ok('demuBreakdown: feeds, sites, tools (own tool last) and hosts (most first, ties by name)');
+  if (got.tools.reduce((n, t) => n + t.feeds, 0) !== got.feeds) fail('the tool rows do not add up to the feeds');
+  else ok('the tool rows add up to the feeds');
+  const empty = demuBreakdown([]);
+  if (empty.feeds !== 0 || empty.sites !== 0 || empty.tools.length || empty.hosts.length) fail(`demuBreakdown([]) gave ${JSON.stringify(empty)}`);
+  else ok('demuBreakdown([]) is all zero');
+  for (const [url, host] of [['https://www.Example.com/x', 'example.com'], ['https://www.www.example.com/x', 'www.example.com'], ['nope', undefined], [undefined, undefined]]) {
+    if (demuSiteOf(url) !== host) fail(`demuSiteOf(${JSON.stringify(url)}) gave ${demuSiteOf(url)}, want ${host}`);
+    else ok(`demuSiteOf(${JSON.stringify(url)}) → ${host}`);
+  }
 }
 
 for (const kind of ['group', 'age', 'date', 'sort', 'query', 'roster']) {

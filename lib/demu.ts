@@ -170,14 +170,25 @@ export interface DemuAlbum {
   app?: DemuApp;
   /**
    * A `DEMU_HOST_ICONS` entry: the page draws that site's own icon in place of the
-   * emu. Set only when `app` is `self`. A separate field, not new `app` values,
+   * emu. Set only when `app` is in `DEMU_HOUSE_APPS`. A separate field, not new `app` values,
    * so a page on older code still draws the emu.
    */
   hostIcon?: string;
 }
 
 /** Every app with a badge; `self` is anything else (a house, drawn inline). */
-export type DemuApp = 'fountain' | 'msp' | 'sovereign' | 'podhome' | 'epoch' | 'self';
+export type DemuApp =
+  | 'fountain' | 'msp' | 'sovereign' | 'podhome' | 'epoch'
+  | 'sunami' | 'musicindex' | 'demutemplate'
+  | 'self';
+
+/**
+ * The apps drawn with NO picture of their own: the cover wears the site's saved
+ * icon (`DEMU_HOST_ICONS`) or the emu. `self` is anything we cannot name; the DeMu
+ * template (Sir Spencer's) is a tool with no logo, and its feeds sit on the artists'
+ * own sites, so they keep the site icon. `check:demu` skips the picture test for these.
+ */
+export const DEMU_HOUSE_APPS: readonly DemuApp[] = ['self', 'demutemplate'];
 
 /**
  * The badge words, for the tooltip and the screen reader. The pictures are
@@ -187,10 +198,13 @@ export type DemuApp = 'fountain' | 'msp' | 'sovereign' | 'podhome' | 'epoch' | '
  */
 export const DEMU_APPS: Record<DemuApp, { label: string }> = {
   fountain: { label: 'Fountain' },
-  msp: { label: 'MSP' },
+  msp: { label: 'Music Side Project' },
   sovereign: { label: 'Sovereign Feeds' },
   podhome: { label: 'Podhome' },
   epoch: { label: 'Epoch Radio' },
+  sunami: { label: 'Sunami' },
+  musicindex: { label: 'Music Index Studio' },
+  demutemplate: { label: 'DeMu template' },
   self: { label: 'Self-hosted' },
 };
 
@@ -230,6 +244,13 @@ export function demuAppOf(generator: string | undefined, url?: string): DemuApp 
   if (isMspGenerator(g)) return 'msp';
   if (/^sovereign feeds\b/i.test(g)) return 'sovereign';
   if (/^podhome\b/i.test(g)) return 'podhome';
+  // The tools Chad wants shown (2026-12-02: "I want to highlight what people are
+  // using, because that's PR for the tools"). Their words are the ones on
+  // `DEMU_TOOL_GENERATORS` (lib/demu-generators.ts), plus Sunami, which is not on
+  // that list: the badge is not the tool mark, and neither changes the other.
+  if (/^sunami\b/i.test(g)) return 'sunami';
+  if (/^music index studio\b/i.test(g)) return 'musicindex';
+  if (/\bdemu open source template\b/i.test(g)) return 'demutemplate';
   return 'self';
 }
 
@@ -271,6 +292,60 @@ export function demuHostIcon(url: string | undefined): string | undefined {
     return undefined;
   }
   return DEMU_HOST_ICONS.includes(host) ? host : undefined;
+}
+
+/** The site a feed lives on: its host, lower case, one `www.` removed. `undefined` for an address that is no URL. */
+export function demuSiteOf(url: string | undefined): string | undefined {
+  try {
+    return new URL(url ?? '').hostname.toLowerCase().replace(/^www\./, '') || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The row of the tool table for a feed that names no tool of ours: its own tool, or written by hand. */
+export const DEMU_OWN_TOOL_LABEL = 'Their own tool, or by hand';
+
+/**
+ * The numbers on /demu/about (Chad, 2026-12-02: "so many feeds from so many sites,
+ * just to show how spread out it is", and "a breakdown about how many feeds are
+ * hosted here and there"). A FEED, not an album: a row may be one single or ten
+ * tracks, and Chad asked for the word that is true of both.
+ *
+ * - `sites`: distinct hosts of the feed addresses. A row with no readable address
+ *   counts as a feed and on no site.
+ * - `tools`: feeds per app that made them, most first; `self` (a tool we do not
+ *   name, or no tag) comes last under `DEMU_OWN_TOOL_LABEL`.
+ * - `hosts`: feeds per site, most first (ties by name); `icon` is the site's saved
+ *   icon when its rows carry one.
+ */
+export interface DemuBreakdown {
+  feeds: number;
+  sites: number;
+  tools: { app: DemuApp; label: string; feeds: number }[];
+  hosts: { host: string; feeds: number; icon?: string }[];
+}
+
+export function demuBreakdown(albums: readonly DemuAlbum[]): DemuBreakdown {
+  const byApp = new Map<DemuApp, number>();
+  const byHost = new Map<string, { feeds: number; icon?: string }>();
+  for (const a of albums) {
+    const app: DemuApp = a.app && a.app in DEMU_APPS ? a.app : 'self';
+    byApp.set(app, (byApp.get(app) ?? 0) + 1);
+    const host = demuSiteOf(a.url);
+    if (!host) continue;
+    const held = byHost.get(host) ?? { feeds: 0 };
+    held.feeds += 1;
+    if (a.hostIcon) held.icon = a.hostIcon;
+    byHost.set(host, held);
+  }
+  const tools = [...byApp.entries()]
+    .map(([app, feeds]) => ({ app, label: app === 'self' ? DEMU_OWN_TOOL_LABEL : DEMU_APPS[app].label, feeds }))
+    .sort((x, y) => (x.app === 'self' ? 1 : 0) - (y.app === 'self' ? 1 : 0) || y.feeds - x.feeds || x.label.localeCompare(y.label));
+  const hosts = [...byHost.entries()]
+    .map(([host, v]) => ({ host, feeds: v.feeds, ...(v.icon ? { icon: v.icon } : {}) }))
+    .sort((x, y) => y.feeds - x.feeds || x.host.localeCompare(y.host));
+  return { feeds: albums.length, sites: hosts.length, tools, hosts };
 }
 
 /** The fields of one `/podcasts/bymedium?medium=music` row this file reads. */
@@ -326,7 +401,7 @@ export function demuRosterRows(
       episodeCount: typeof row.episodeCount === 'number' ? row.episodeCount : undefined,
       app: demuAppOf(row.generator, row.url),
     };
-    const hostIcon = a.app === 'self' ? demuHostIcon(row.url) : undefined;
+    const hostIcon = DEMU_HOUSE_APPS.includes(a.app as DemuApp) ? demuHostIcon(row.url) : undefined;
     if (hostIcon) a.hostIcon = hostIcon;
     if (!a.podcastGuid) {
       noGuid.push(a);
