@@ -32,7 +32,9 @@ export const COVER_ROUNDS: readonly number[] = [4, 12, 24];
  * The most songs one cover asks Podcast Index about: 40, whatever the playlist's
  * length (a playlist can have 500 songs from one album). At
  * `/api/playlist-cover`'s 60 requests a minute that is 2,400 songs a minute,
- * under the 3,000 that `/api/playlist` (30 a minute, 100 songs) already allows.
+ * on top of the 3,000 that `/api/playlist` (30 a minute, 100 songs) allows.
+ * `/feeds/playlists/<id>.jpg` (240 a minute) builds only at the exact current
+ * `?v=` of a stored playlist, and the CDN keeps that answer 5 minutes or more.
  */
 export const COVER_MAX_SONGS = COVER_ROUNDS.reduce((a, b) => a + b, 0);
 
@@ -41,7 +43,9 @@ export const COVER_MAX_IMAGES = 12;
 
 /**
  * No image fetch and no round starts later than this. With the 10 s of the last
- * fetch, the images take at most the 40 s that four slow ones always could.
+ * fetch, the images end by the 40 s that four slow ones always could take. A song
+ * lookup already running is not cut short: if Podcast Index is slow too, a last
+ * round of 24 songs started just before this can add about 46 s.
  */
 export const COVER_BUDGET_MS = 30_000;
 

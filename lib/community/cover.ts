@@ -63,7 +63,13 @@ async function fitImage(url: string, size: number, as: 'png' | 'jpeg'): Promise<
 /** One grid tile and its print. */
 async function tile(url: string): Promise<LoadedTile<Buffer>> {
   const t = await fitImage(url, COVER_SIZE / 2, 'png');
-  return typeof t === 'string' ? t : { tile: t, print: await tilePrint(t) };
+  if (typeof t === 'string') return t;
+  try {
+    return { tile: t, print: await tilePrint(t) };
+  } catch {
+    // One tile is passed over; it never takes the whole cover down.
+    return 'unusable';
+  }
 }
 
 /**
