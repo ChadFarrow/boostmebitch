@@ -105,7 +105,7 @@ export function DemuAboutPage() {
       </p>
       <h1 data-demu-about-title className="headline text-3xl sm:text-4xl mt-3">How this list is made</h1>
 
-      <p className="mt-4 text-lg leading-snug text-bone">DeMu is music made and hosted by the artists themselves.</p>
+      <p className="mt-4 text-lg leading-snug text-bone">DeMu, short for decentralized music, is made and hosted by the artists themselves.</p>
       <p className="mt-3 text-sm leading-relaxed text-bone/80">
         These feeds have no label and no big platform in between. The artist has their own website, their own feed and
         their own wallet. When you stream sats or send a boost, it is paid to the people the artist names in their own

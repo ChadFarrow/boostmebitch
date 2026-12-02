@@ -220,8 +220,10 @@ export function DemuPage() {
           title's emu, and only that one, wears the day's costume. */}
       {/* The subtitle sits to the RIGHT of the logo (Chad, 2026-12-02: "can we have
           'Self-hosted music' to the right of DeMu maybe?"), at the foot of the
-          heading. It wraps under the logo only when the row is too narrow for both
-          (a 320 px phone); at 390 px they share one line. */}
+          heading. It says what DeMu is short for (Chad, 2026-12-02: "the /demu needs
+          to mention decentralized music somewhere"), and "Self-hosted" opens the line
+          below. It wraps under the logo only when the row is too narrow for both
+          (a 320 px phone); from 360 px up they share one line. */}
       <div data-demu-head className="flex flex-wrap items-end gap-x-3 gap-y-1">
         <h1 data-demu-title className="headline text-3xl sm:text-4xl flex items-center gap-2">
           {holiday ? (
@@ -232,7 +234,7 @@ export function DemuPage() {
           DeMu
         </h1>
         <p data-demu-subtitle className="pb-1 text-sm leading-relaxed text-bone/80">
-          Self-hosted music.
+          Decentralized music.
         </p>
       </div>
       {/* The little explainer (Chad, 2026-12-02): what the list is, in his words
@@ -240,7 +242,7 @@ export function DemuPage() {
           for, and a button to the breakdown. FEEDS, not albums: a feed may be one
           single or ten tracks. The numbers appear once the list has loaded. */}
       <p data-demu-intro className="mt-3 max-w-xl text-sm leading-relaxed text-bone/80">
-        Music from artists who host their own feed, on their own site, with their own wallet.
+        Self-hosted by the artists: their own feed, on their own site, with their own wallet.
         {totals ? (
           <>
             {' '}

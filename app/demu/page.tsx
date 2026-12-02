@@ -12,7 +12,7 @@ import { BRAND } from '@/lib/brand';
 // narrower main would start the list at a different left edge.
 export const metadata: Metadata = {
   title: `DeMu — ${BRAND.displayName}`,
-  description: 'Self-hosted Podcasting 2.0 music, newest first.',
+  description: 'Decentralized, self-hosted Podcasting 2.0 music, newest first.',
 };
 
 export default function Page() {
