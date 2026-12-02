@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { getDemuGeneratorTexts, getDemuRoster } from '@/lib/pi';
+import { getDemuRoster } from '@/lib/pi';
 import { withErrorHandling, readCappedRequestJson, requireJsonBody, NO_STORE } from '@/lib/api-handler';
 import { rateLimit } from '@/lib/rate-limit';
 import { adminPageOn } from '@/lib/admin-gate';
@@ -28,8 +28,9 @@ import { DEMU_HIDE_AUTHORS, DEMU_HIDE_LIST } from '@/lib/demu-hide-list';
 // X goes on only after the roster answers, while taking one off does not wait.
 
 export const runtime = 'nodejs';
-// A cold roster waits up to 8 s, then one PI music-list read (~1.7 s), then the database.
-export const maxDuration = 30;
+// With no list anywhere the roster waits up to 8 s, then the database. The refresh that runs
+// after an answer is a rebuild (~5 s) at most.
+export const maxDuration = 60;
 
 const forbidden = () => NextResponse.json({ error: 'forbidden' }, { status: 403 });
 const notLoaded = (saved?: boolean) =>
@@ -42,10 +43,10 @@ const CODE_HIDDEN = {
 };
 
 /** The list as both methods answer it; `null` while the roster is not loaded. */
-async function adminAnswer() {
-  const [roster, texts, rows] = await Promise.all([getDemuRoster(), getDemuGeneratorTexts(), readDemuHideRows()]);
+async function adminAnswer(req: Request) {
+  const [roster, rows] = await Promise.all([getDemuRoster(req), readDemuHideRows()]);
   if (!roster.answered) return null;
-  const list = demuAdminList(roster.albums, texts, demuHidesOf(rows), demuTagGroupOf, rows);
+  const list = demuAdminList(roster.albums, roster.texts, demuHidesOf(rows), demuTagGroupOf, rows);
   return { answered: true, ...list, code: CODE_HIDDEN, store: communityStoreConfigured() };
 }
 
@@ -57,7 +58,7 @@ export async function GET(req: Request) {
     const auth = await authenticate(req, null);
     if (!auth.ok) return auth.response;
     if (!adminPubkeys().has(auth.pubkey)) return forbidden();
-    const answer = await adminAnswer();
+    const answer = await adminAnswer(req);
     return answer ? NextResponse.json(answer, { headers: NO_STORE }) : notLoaded();
   }, 'could not read the DeMu generators');
 }
@@ -88,9 +89,9 @@ export async function POST(req: Request) {
     if (b.hidden) {
       // An X goes only on a tag or an album the list carries now: the key and the
       // label come from the server's own data, never from the request.
-      const [roster, texts] = await Promise.all([getDemuRoster(), getDemuGeneratorTexts()]);
+      const roster = await getDemuRoster(req);
       if (!roster.answered) return notLoaded(false);
-      const live = demuAdminList(roster.albums, texts, { tags: new Set(), albums: new Set() }, demuTagGroupOf);
+      const live = demuAdminList(roster.albums, roster.texts, { tags: new Set(), albums: new Set() }, demuTagGroupOf);
       const label = kind === 'tag'
         ? live.groups.find((g) => g.key && g.key === key)?.label
         : live.groups.flatMap((g) => g.albums).find((a) => a.key === key)?.title;
@@ -101,7 +102,7 @@ export async function POST(req: Request) {
     } else {
       await setDemuHide(kind, key, false, '', auth.pubkey);
     }
-    const answer = await adminAnswer();
+    const answer = await adminAnswer(req);
     return answer ? NextResponse.json(answer, { headers: NO_STORE }) : notLoaded(true);
   }, 'could not save the X');
 }
