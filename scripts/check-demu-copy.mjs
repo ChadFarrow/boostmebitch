@@ -2,7 +2,7 @@
 // what a stored value must prove before a visitor sees it, and when the roster needs a
 // refresh. The REAL module, so it must stay import-free.
 import {
-  DEMU_COPY_MAX_AGE_MS, demuCopyIsBetter, demuCopyKey, demuCopyOf, demuIdsChanged, demuMemoryAfterRebuild, demuRefreshDue, parseDemuCopy,
+  DEMU_COPY_MAX_AGE_MS, demuCopyIsBetter, demuCopyKey, demuCopyOf, demuIdsChanged, demuMaySave, demuMemoryAfterRebuild, demuRefreshDue, parseDemuCopy,
 } from '../lib/demu-copy.ts';
 import { importFreeProblems, explainImportFree } from './import-free.mjs';
 
@@ -28,7 +28,6 @@ const STATE = {
   builtAt: NOW - H,
   checkedAt: NOW - 60_000,
   build: 'aaa',
-  deployedAt: NOW - 2 * H,
   done: new Map([[9, NOW - H]]),
   tries: new Map([[8, 3]]),
 };
@@ -42,7 +41,7 @@ const parse = (v) => parseDemuCopy(v, NOW);
   check('a saved roster comes back whole: albums, texts, times, build', !!got
     && JSON.stringify(got.albums) === JSON.stringify(STATE.albums)
     && got.texts.get(1) === 'Sovereign Feeds' && got.texts.get(2) === ''
-    && got.deployedAt === STATE.deployedAt && got.builtAt === STATE.builtAt && got.checkedAt === STATE.checkedAt && got.build === 'aaa', got);
+    && got.builtAt === STATE.builtAt && got.checkedAt === STATE.checkedAt && got.build === 'aaa', got);
   check('the new-feed check\'s memory comes back, so no feed is looked up twice',
     got?.done.get(9) === NOW - H && got?.tries.get(8) === 3, got);
 }
@@ -66,7 +65,6 @@ for (const [why, v] of [
   ['built in the future', stored({ builtAt: NOW + H })],
   ['checked in the future', stored({ checkedAt: NOW + H })],
   ['no build', stored({ build: undefined })],
-  ['no deploy time', stored({ deployedAt: undefined })],
   ['a guid that is not text: the hide list would throw on it', stored({ albums: [album(1), album(2, { podcastGuid: 7 })] })],
   ['an author that is not text', stored({ albums: [album(1), album(2, { author: {} })] })],
   ['a feed address that is not text', stored({ albums: [album(1), album(2, { url: 7 })] })],
@@ -117,6 +115,14 @@ check('a new date on an album: no change', !demuIdsChanged([album(1)], [album(1,
 check('an album added', demuIdsChanged([album(1)], [album(1), album(2)]));
 check('an album gone', demuIdsChanged([album(1), album(2)], [album(1)]));
 check('one swapped for another', demuIdsChanged([album(1)], [album(2)]));
+
+// ── Who may save ────────────────────────────────────────────────────────────
+check('the live site, at its own domain, saves', demuMaySave('production', 'app-abc.vercel.app', 'www.boostmebitch.com'));
+check('a replaced deploy, opened at its own address, never saves', !demuMaySave('production', 'app-abc.vercel.app', 'app-abc.vercel.app'));
+check('its address in capitals is the same address', !demuMaySave('production', 'app-abc.vercel.app', 'APP-abc.vercel.app'));
+check('production with no host does not save', !demuMaySave('production', 'app-abc.vercel.app', null));
+check('a preview has no other address, so it saves', demuMaySave('preview', 'app-abc.vercel.app', 'app-abc.vercel.app'));
+check('off Vercel there is nothing to protect', demuMaySave(undefined, undefined, 'localhost:3000'));
 
 // ── The key ──────────────────────────────────────────────────────────────────
 check('production and a preview never share a copy', demuCopyKey('production', 'main') !== demuCopyKey('preview', 'main'));

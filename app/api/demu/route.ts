@@ -51,7 +51,7 @@ export async function GET(req: Request) {
     // generator texts, which come with the roster. X's not read (the database
     // failed, with no earlier copy on this instance): the list goes out WITHOUT
     // them and `no-store`, so no CDN keeps it.
-    const [{ hides, known }, { texts, thisDeploy, ...roster }] = await Promise.all([readDemuHidesForPage(), getDemuRoster()]);
+    const [{ hides, known }, { texts, thisDeploy, ...roster }] = await Promise.all([readDemuHidesForPage(), getDemuRoster(req)]);
     if (!roster.answered) return NextResponse.json(roster, { headers: NO_STORE });
     const tagOf = new Map<string, string>();
     const albums = applyDemuHides(roster.albums, hides, (id) => {

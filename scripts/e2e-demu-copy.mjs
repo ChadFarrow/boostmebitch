@@ -83,12 +83,12 @@ if (process.env.E2E_STORE === '1') {
 writeFileSync(file('preload.cjs'), PRELOAD);
 
 let server = null;
-async function start({ store = true } = {}) {
+async function start({ store = true, env = {} } = {}) {
   for (const n of ['calls.log', 'drops.log', 'writes.log']) writeFileSync(file(n), '');
   server = spawn('node_modules/.bin/next', ['start', '-p', String(PORT), '-H', '127.0.0.1'], {
     env: {
       ...process.env, NODE_OPTIONS: `--require ${file('preload.cjs')}`, E2E_STORE: store ? '1' : '0',
-      PODCAST_INDEX_KEY: 'E2E', PODCAST_INDEX_SECRET: 'E2E', COMMUNITY_DB_URL: '', VERCEL_ENV: 'preview', VERCEL_GIT_COMMIT_REF: 'e2e',
+      PODCAST_INDEX_KEY: 'E2E', PODCAST_INDEX_SECRET: 'E2E', COMMUNITY_DB_URL: '', VERCEL_ENV: 'preview', VERCEL_GIT_COMMIT_REF: 'e2e', VERCEL_URL: '', ...env,
     },
     stdio: 'ignore',
   });
@@ -228,16 +228,24 @@ try {
   t.equal('the next visit does not have it', (await ask()).ids, [1, 2, 3]);
   await stop();
 
-  console.log('H2. an OLDER deploy, opened at its own address');
-  editCopy((x) => { x.build = 'next-deploy'; x.deployedAt = Date.now() + 1000; x.checkedAt = Date.now(); });
-  await start();
+  console.log('H2. a replaced deploy of the live site, opened at its own address');
+  editCopy((x) => { x.build = 'next-deploy'; });
+  await start({ env: { VERCEL_ENV: 'production', VERCEL_URL: `127.0.0.1:${PORT}` } });
+  const prod = Object.keys(json('store.json'));
   const h2 = await ask();
-  t.ok('answers at once', h2.ms < 1000 && h2.body.answered === true);
-  t.ok('and rebuilds for itself', await until(() => calls('/podcasts/bymedium') === 1));
+  t.ok('answers', h2.body.answered === true && h2.ids.length === 3);
   await wait(SLOW_MS + 2500);
-  t.equal('but never saves over the newer deploy\'s list', copy().build, 'next-deploy');
-  t.equal('and never drops the live site\'s CDN entry', lines('drops.log'), []);
+  t.equal('it saves nothing', [Object.keys(json('store.json')), lines('writes.log')], [prod, []]);
+  t.equal('and drops nothing from the live site\'s CDN', lines('drops.log'), []);
   await stop();
+
+  console.log('H3. the same deploy as the live site, at its domain');
+  await start({ env: { VERCEL_ENV: 'production', VERCEL_URL: 'app-abc.vercel.app' } });
+  await ask();
+  t.ok('it saves', await until(() => lines('writes.log').length === 1));
+  t.equal('under production\'s own key', lines('writes.log')[0], 'demu-roster:1:production:e2e ttl=604800');
+  await stop();
+  put('store.json', Object.fromEntries(Object.entries(json('store.json')).filter(([k]) => prod.includes(k))));
 
   console.log('I. a copy this code did not write whole');
   editCopy((x) => { x.albums[0].medium = 'podcast'; });

@@ -38,10 +38,10 @@ import { closedService, movedCandidates, permanentMoveTarget, pickLiveTwin, pick
 import { DEMU_DELTA_EVERY_MS, DEMU_DELTA_WINDOW_MS, demuCopiesToHide, demuCopyCandidates, demuDeltaMerge, demuDeltaPick, demuItemValueGaps, demuRosterFromPi, demuRowFromPiFeed, demuValueGaps, hasValueBlock, isDemuFeed, keepForDemu, withCoverFallback, withGenMarks } from './demu';
 import { demuGenMark } from './demu-generators';
 import { DEMU_HIDE_AUTHORS, DEMU_HIDE_LIST } from './demu-hide-list';
-import { DEMU_COPY_MAX_AGE_MS, demuCopyIsBetter, demuCopyKey, demuCopyOf, demuIdsChanged, demuMemoryAfterRebuild, demuRefreshDue, parseDemuCopy } from './demu-copy';
+import { DEMU_COPY_MAX_AGE_MS, demuCopyIsBetter, demuCopyKey, demuCopyOf, demuIdsChanged, demuMaySave, demuMemoryAfterRebuild, demuRefreshDue, parseDemuCopy } from './demu-copy';
 import type { DemuRosterState } from './demu-copy';
 import type { DemuAlbum, PiMusicRow, PiNewFeed } from './demu';
-import { BUILD_ID, BUILD_TIME } from './build-id';
+import { BUILD_ID } from './build-id';
 import { runAfter, vercelRuntime } from './vercel-runtime';
 import type { VercelRuntime } from './vercel-runtime';
 
@@ -719,7 +719,7 @@ async function refreshDemuRoster(): Promise<DemuRoster | null> {
     }
     const at = Date.now();
     const built: DemuRoster = {
-      albums, texts, builtAt: at, checkedAt: at, build: BUILD_ID, deployedAt: BUILD_TIME, ...demuMemoryAfterRebuild(demuNow(), seen, BUILD_ID),
+      albums, texts, builtAt: at, checkedAt: at, build: BUILD_ID, ...demuMemoryAfterRebuild(demuNow(), seen, BUILD_ID),
     };
     demuKeep(built);
     return built;
@@ -852,7 +852,6 @@ async function readDemuCopy(runtime: VercelRuntime): Promise<DemuRoster | null> 
     if (raw) console.warn('[pi] DeMu saved copy refused (another version, too old, or not whole); rebuilding');
     return null;
   }
-  demuNewerDeployed = copy.deployedAt > BUILD_TIME;
   const albums = copy.albums.filter((a) => {
     const guid = a.podcastGuid?.toLowerCase();
     if (guid && DEMU_HIDDEN.has(guid)) return false;
@@ -860,7 +859,7 @@ async function readDemuCopy(runtime: VercelRuntime): Promise<DemuRoster | null> 
     return isDemuFeed({ generator: copy.texts.get(a.id), url: a.url }, closedService);
   });
   if (!albums.length) return null;
-  console.info(`[pi] DeMu saved copy read in ${Date.now() - t0} ms: ${albums.length} albums, ${copy.build === BUILD_ID ? 'this' : 'another'} deploy`);
+  console.info(`[pi] DeMu saved copy read in ${Date.now() - t0} ms: ${albums.length} albums, ${copy.build === BUILD_ID ? 'this' : 'another'} deploy, ${DEMU_COPY_KEY}`);
   return { ...copy, albums };
 }
 
@@ -872,16 +871,7 @@ async function adoptDemuCopy(runtime: VercelRuntime): Promise<DemuRoster | null>
   return demuNow();
 }
 
-/**
- * The saved copy is from a NEWER deploy: this one was replaced, and somebody opened its own
- * address. It keeps its own list and touches neither the copy nor the live site's CDN entry.
- * A deploy that is rolled back to counts as older too: the copy then helps it start, and its
- * own saves begin when that copy is gone, at most seven days later.
- */
-let demuNewerDeployed = false;
-
 async function saveDemuCopy(runtime: VercelRuntime, r: DemuRoster): Promise<void> {
-  if (demuNewerDeployed) return;
   await runtime.write(DEMU_COPY_KEY, demuCopyOf(r), Math.floor(DEMU_COPY_MAX_AGE_MS / 1000));
 }
 
@@ -927,7 +917,7 @@ function refreshDemuBehind(runtime: VercelRuntime, served: DemuRoster): void {
       if (!end) return;
       // A refresh that failed changed nothing, and must not write over a newer copy.
       if (end !== cur) await saveDemuCopy(runtime, end);
-      if (!demuNewerDeployed && (served.build !== end.build || demuIdsChanged(served.albums, end.albums))) {
+      if (served.build !== end.build || demuIdsChanged(served.albums, end.albums)) {
         await new Promise((resolve) => setTimeout(resolve, DEMU_DROP_DELAY_MS));
         await runtime.dropCdn(DEMU_CDN_TAG);
       }
@@ -949,7 +939,7 @@ function refreshDemuBehind(runtime: VercelRuntime, served: DemuRoster): void {
  * "empty": the page must say "could not load", and the route must not let a CDN keep that
  * answer.
  */
-export async function getDemuRoster(): Promise<{
+export async function getDemuRoster(req: Request): Promise<{
   albums: DemuAlbum[];
   /** PI id -> generator text, for every album. Never sent to the page. */
   texts: ReadonlyMap<number, string>;
@@ -958,7 +948,7 @@ export async function getDemuRoster(): Promise<{
   /** This deploy built the list. `false`: a copy another deploy saved, with the rebuild running behind. */
   thisDeploy: boolean;
 }> {
-  const runtime = vercelRuntime();
+  const runtime = vercelRuntime(demuMaySave(process.env.VERCEL_ENV, process.env.VERCEL_URL, req.headers.get('host')));
   const cur = demuNow() ?? await adoptDemuCopy(runtime);
   if (cur) {
     if (demuRefreshDue(cur, Date.now(), BUILD_ID, DEMU_ROSTER_FRESH_MS, DEMU_DELTA_EVERY_MS)) refreshDemuBehind(runtime, cur);

@@ -31,8 +31,6 @@ export interface DemuRosterState<A extends { id: number }> {
   checkedAt: number;
   /** The deploy that built it. Another deploy may carry other rules. */
   build: string;
-  /** When that deploy was built. An older deploy never saves over a newer one's copy. */
-  deployedAt: number;
   /**
    * The new-feed check's memory: which feeds it settled (id -> when), and how often it
    * tried the rest. It belongs to THIS list: memory that travels without its list says
@@ -51,11 +49,21 @@ export function demuCopyKey(env: string | undefined, branch: string | undefined)
   return `demu-roster:${DEMU_COPY_VERSION}:${env || 'local'}:${branch || 'none'}`;
 }
 
+/**
+ * Whether this request may save the copy and drop the CDN's entry. Every production deploy
+ * shares one copy, and a replaced one still answers, but only at its own address
+ * (`VERCEL_URL`), where nobody visits the live site. So a request there changes nothing:
+ * its rules are old. A deploy that is rolled back to answers at the domain again, and saves.
+ */
+export function demuMaySave(env: string | undefined, ownHost: string | undefined, host: string | null): boolean {
+  if (env !== 'production') return true;
+  return !!host && host.toLowerCase() !== ownHost?.toLowerCase();
+}
+
 export function demuCopyOf<A extends { id: number }>(s: DemuRosterState<A>): Record<string, unknown> {
   return {
     v: DEMU_COPY_VERSION,
     build: s.build,
-    deployedAt: s.deployedAt,
     builtAt: s.builtAt,
     checkedAt: s.checkedAt,
     albums: s.albums,
@@ -92,7 +100,7 @@ const isCount = (v: unknown): v is number => typeof v === 'number' && Number.isF
 export function parseDemuCopy<A extends { id: number }>(raw: unknown, now: number): DemuRosterState<A> | null {
   const c = raw as Record<string, unknown> | null;
   if (!c || typeof c !== 'object' || c.v !== DEMU_COPY_VERSION) return null;
-  if (typeof c.build !== 'string' || !isCount(c.deployedAt) || !isTime(c.builtAt, now) || !isTime(c.checkedAt, now)) return null;
+  if (typeof c.build !== 'string' || !isTime(c.builtAt, now) || !isTime(c.checkedAt, now)) return null;
   if (now - c.builtAt >= DEMU_COPY_MAX_AGE_MS) return null;
   if (!Array.isArray(c.albums) || c.albums.length === 0) return null;
   const texts = pairs(c.texts, isText);
@@ -105,9 +113,7 @@ export function parseDemuCopy<A extends { id: number }>(raw: unknown, now: numbe
     // The hide list reads these three; a value that is not text would throw there.
     if (!isTextOrNone(a.podcastGuid) || !isTextOrNone(a.author) || !isTextOrNone(a.url)) return null;
   }
-  return {
-    albums: c.albums as unknown as A[], texts, builtAt: c.builtAt, checkedAt: c.checkedAt, build: c.build, deployedAt: c.deployedAt, done, tries,
-  };
+  return { albums: c.albums as unknown as A[], texts, builtAt: c.builtAt, checkedAt: c.checkedAt, build: c.build, done, tries };
 }
 
 /**

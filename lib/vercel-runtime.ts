@@ -37,9 +37,9 @@ const hash = (key: string) => createHash('sha256').update(key).digest('hex').sli
 
 /**
  * Take this INSIDE the request and keep it: the context belongs to the request, and work
- * after the answer must not go looking for it.
+ * after the answer must not go looking for it. `mayWrite: false` reads only.
  */
-export function vercelRuntime(): VercelRuntime {
+export function vercelRuntime(mayWrite: boolean): VercelRuntime {
   let ctx: RuntimeContext | undefined;
   try {
     const slot = (globalThis as Record<symbol, { get?: () => RuntimeContext | undefined } | undefined>)[
@@ -72,7 +72,7 @@ export function vercelRuntime(): VercelRuntime {
       }
     },
     async write(key, value, ttlSeconds) {
-      if (!cache) return;
+      if (!cache || !mayWrite) return;
       try {
         await cache.set(hash(key), value, { ttl: ttlSeconds, name: key });
       } catch (e) {
@@ -80,7 +80,7 @@ export function vercelRuntime(): VercelRuntime {
       }
     },
     async dropCdn(tag) {
-      if (!purge) return;
+      if (!purge || !mayWrite) return;
       try {
         await purge.dangerouslyDeleteByTag(tag);
       } catch (e) {
