@@ -240,16 +240,15 @@ export function demuAppOf(generator: string | undefined, url?: string): DemuApp 
  * saved files, never a live fetch: a new domain shows the emu until its icon is
  * added here, and no listener's browser asks an unknown host for a picture.
  * NO shared-storage host (S3, github.io, catbox…): its icon is the storage
- * company's, and its subdomains are strangers. `check:demu` pins list = files.
+ * company's, and its subdomains are strangers. NO hosting company either: JustCast,
+ * Blubrry and Podcast Index were here until 2026-12-01, and their albums show the
+ * emu (Chad: "we don't need host logos anymore"). `check:demu` pins list = files.
  */
 export const DEMU_HOST_ICONS: readonly string[] = [
   'cremroad.com',
   'cypherpunk.today',
   'feed.bowlafterbowl.com',
-  'feed.justcast.com',
-  'feeds.blubrry.com',
   'feeds.oldoakstudio.de',
-  'feeds.podcastindex.org',
   'gilligan.band',
   'haciendoelsueco.com',
   'henrikflyman.com',
