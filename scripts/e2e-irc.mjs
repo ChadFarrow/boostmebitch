@@ -483,6 +483,12 @@ async function browserHalf(APP) {
     const answer = (u) => {
       if (u.pathname === '/api/live-shows') return { items: LIVE, unverifiedFeeds: 0, truncated: false };
       if (u.pathname === '/api/feed') return feedOf(Number(u.searchParams.get('id')));
+      // The show page a PLAY opens (`/?podcast=<guid>`, docs/ui.md "▶ PLAY and
+      // the art on an RSS card"): a refresh there resolves the show by guid.
+      if (u.pathname === '/api/by-guid') {
+        const item = LIVE.find((x) => x.podcastGuid === u.searchParams.get('guid'));
+        return item ? { podcast: feedOf(item.feedId).podcast } : {};
+      }
       if (u.pathname === '/api/live-status') return { ok: true, items: [] };
       return {};
     };
@@ -538,7 +544,17 @@ async function browserHalf(APP) {
       }
       if (value) await send('Input.insertText', { text: value });
     };
-    const playCard = (title) => js(`(() => {
+    // ▶ PLAY on a /live card opens that show's page (docs/ui.md, "▶ PLAY and
+    // the art on an RSS card"), so every PLAY after the first starts there.
+    // Back to the list through the dock, as a listener goes: a client
+    // navigation, so the player and its chat stay up. A full load would end
+    // both, and the sections below test what a PLAY does to a running chat.
+    const toLiveList = async (title) => {
+      if (await js(`location.pathname === '/live'`)) return;
+      await js(`document.querySelector('nav[aria-label="Main"] a[href="/live"]')?.click()`);
+      await until(`location.pathname === '/live' && document.body.innerText.includes(${JSON.stringify(title)})`, 15000);
+    };
+    const playCard = async (title) => (await toLiveList(title), js(`(() => {
       for (const b of document.querySelectorAll('button')) {
         if (!/PLAY/.test(b.textContent)) continue;
         let el = b;
@@ -548,7 +564,7 @@ async function browserHalf(APP) {
         if (el && plays === 1) { b.click(); return true; }
       }
       return false;
-    })()`);
+    })()`));
     const openPlayer = async (title) => {
       await until(`!!document.querySelector(${JSON.stringify(MINI_BAR)}) && document.querySelector(${JSON.stringify(MINI_BAR)}).textContent.includes(${JSON.stringify(title)})`, 15000);
       await js(`document.querySelector(${JSON.stringify(MINI_BAR)}).click()`);
@@ -1231,7 +1247,8 @@ async function browserHalf(APP) {
     // The other show is live and playing, but its feed now says it ended.
     feedLive = false;
     await send('Page.reload');
-    await until(`document.body.innerText.includes('E2E Chad Show')`, 30000);
+    // The reload is on Other Show's own page now, which PLAY opened.
+    await until(`document.body.innerText.includes('E2E Other Show')`, 30000);
     await wait(2500);
     c.ok('a live item whose feed says it ended is not picked back up',
       !(await js(`(document.querySelector(${JSON.stringify(MINI_BAR)})?.innerText ?? '').includes('live now')`)) && await playingCount() === 0);

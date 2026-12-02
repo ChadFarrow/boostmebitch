@@ -1,7 +1,9 @@
 import { NextResponse } from 'next/server';
-import { getDemuRoster } from '@/lib/pi';
+import { getDemuGeneratorTexts, getDemuRoster } from '@/lib/pi';
 import { withErrorHandling, NO_STORE } from '@/lib/api-handler';
 import { rateLimit } from '@/lib/rate-limit';
+import { applyDemuHides } from '@/lib/demu-admin';
+import { demuTagGroupOf, readDemuHidesForPage } from '@/lib/demu-hides-store';
 
 // Every self-hosted (DeMu) music album, for the /demu page — the slim rows
 // `demuRosterRows` builds (lib/demu.ts), from the six-hour roster in lib/pi.ts.
@@ -26,7 +28,29 @@ export async function GET(req: Request) {
   const limited = rateLimit(req, 'demu', 30);
   if (limited) return limited;
   return withErrorHandling(async () => {
-    const roster = await getDemuRoster();
-    return NextResponse.json(roster, { headers: roster.answered ? DEMU_CACHE : NO_STORE });
+    // Chad's red X's from /admin (lib/demu-admin.ts) apply HERE, on each answer,
+    // never inside the six-hour roster: an X'd album stays in the roster, so
+    // /admin still lists it and the X can come off. A tag X needs the albums'
+    // generator texts, read only when one is saved. X's not read (the database
+    // failed, with no earlier copy on this instance) or a tag X that could not be
+    // applied: the list goes out WITHOUT them and `no-store`, so no CDN keeps it.
+    const hidesRead = readDemuHidesForPage();
+    const rosterRead = getDemuRoster();
+    const { hides, known } = await hidesRead;
+    const [roster, texts] = await Promise.all([
+      rosterRead,
+      hides.tags.size ? getDemuGeneratorTexts().catch(() => null) : null,
+    ]);
+    if (!roster.answered) return NextResponse.json(roster, { headers: NO_STORE });
+    const tagOf = new Map<string, string>();
+    const albums = applyDemuHides(roster.albums, hides, (id) => {
+      const text = texts?.get(id);
+      if (text === undefined) return undefined;
+      let key = tagOf.get(text);
+      if (key === undefined) tagOf.set(text, (key = demuTagGroupOf(text).key));
+      return key;
+    });
+    const complete = known && (!hides.tags.size || texts !== null);
+    return NextResponse.json({ ...roster, albums }, { headers: complete ? DEMU_CACHE : NO_STORE });
   }, 'demu roster failed');
 }

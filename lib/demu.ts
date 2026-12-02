@@ -161,16 +161,23 @@ export interface DemuAlbum {
    */
   valueMissing?: true;
   /**
-   * The app that made the feed, from its `generator` (`demuAppOf`): the page puts
+   * The app that made the feed, from its `generator`, or the Epoch Radio host
+   * (`demuAppOf`): the page puts
    * that app's logo in the cover's top-left corner, LNBeats' idea — "just for at a
    * glance" (Chad, 2026-11-16). Optional only because a cached answer from before
    * the field existed has none; the page then draws no badge.
    */
   app?: DemuApp;
+  /**
+   * A `DEMU_HOST_ICONS` entry: the page draws that site's own icon in place of the
+   * emu. Set only when `app` is `self`. A separate field, not new `app` values,
+   * so a page on older code still draws the emu.
+   */
+  hostIcon?: string;
 }
 
 /** Every app with a badge; `self` is anything else (a house, drawn inline). */
-export type DemuApp = 'fountain' | 'msp' | 'sovereign' | 'podhome' | 'self';
+export type DemuApp = 'fountain' | 'msp' | 'sovereign' | 'podhome' | 'epoch' | 'self';
 
 /**
  * The badge words, for the tooltip and the screen reader. The pictures are
@@ -183,6 +190,7 @@ export const DEMU_APPS: Record<DemuApp, { label: string }> = {
   msp: { label: 'MSP' },
   sovereign: { label: 'Sovereign Feeds' },
   podhome: { label: 'Podhome' },
+  epoch: { label: 'Epoch Radio' },
   self: { label: 'Self-hosted' },
 };
 
@@ -191,19 +199,78 @@ export function isMspGenerator(generator: string | undefined): boolean {
   return /\bmsp\b|music side project/i.test(generator ?? '');
 }
 
+/** A feed on epochradio.com: the host or a subdomain of it, never a substring. */
+export function isEpochRadioFeed(url: string | undefined): boolean {
+  let host = '';
+  try {
+    host = new URL(url ?? '').hostname.toLowerCase();
+  } catch {
+    return false;
+  }
+  return host === 'epochradio.com' || host.endsWith('.epochradio.com');
+}
+
 /**
- * Which app made a feed, from PI's `generator`. Matched by NAME, never by host:
- * Sovereign Feeds writes feeds that live on the artists' own sites. Only the exact
+ * Which badge a feed gets. A TOOL is matched by its `generator` NAME, never by host:
+ * Sovereign Feeds writes feeds that live on the artists' own sites. The one host
+ * match is Epoch Radio (Chad, 2026-11-30: "give it a epoch radio badge"): its
+ * feeds carry a blank `generator`, so no name can find them, and they read as
+ * "Self-hosted". The host wins over a named tool. It is a badge only; since
+ * 2026-12-01 the roster drops every Epoch Radio and Podhome feed before a badge
+ * is set (Chad: "Fountain, wavlake, podhome and epoch always get removed" —
+ * `demuPlatformOf`), so neither badge reaches /demu. They stay until Chad decides
+ * whether they go. Only the exact
  * tool names count — `sovereign-music-feed-generator` is a different tool (13 feeds
  * on one artist's site, 2026-11-16) and gets the house like every other self-made feed.
  */
-export function demuAppOf(generator: string | undefined): DemuApp {
+export function demuAppOf(generator: string | undefined, url?: string): DemuApp {
+  if (isEpochRadioFeed(url)) return 'epoch';
   const g = (generator ?? '').trim();
   if (/^fountain\b/i.test(g)) return 'fountain';
   if (isMspGenerator(g)) return 'msp';
   if (/^sovereign feeds\b/i.test(g)) return 'sovereign';
   if (/^podhome\b/i.test(g)) return 'podhome';
   return 'self';
+}
+
+/**
+ * Self-hosted sites with a saved icon: `public/demu-hosts/<host>.png`, taken from
+ * the site itself (sources in docs/ui.md). Chad, 2026-11-30: "could we pull some
+ * kind of art from those domains? Maybe like the fave icon". A fixed list and
+ * saved files, never a live fetch: a new domain shows the emu until its icon is
+ * added here, and no listener's browser asks an unknown host for a picture.
+ * NO shared-storage host (S3, github.io, catbox…): its icon is the storage
+ * company's, and its subdomains are strangers. NO hosting company either: JustCast,
+ * Blubrry and Podcast Index were here until 2026-12-01, and their albums show the
+ * emu (Chad: "we don't need host logos anymore"). `check:demu` pins list = files.
+ */
+export const DEMU_HOST_ICONS: readonly string[] = [
+  'cremroad.com',
+  'cypherpunk.today',
+  'feed.bowlafterbowl.com',
+  'feeds.oldoakstudio.de',
+  'gilligan.band',
+  'haciendoelsueco.com',
+  'henrikflyman.com',
+  'hogstory.net',
+  'indiesats.com',
+  'leuenbergmusic.com',
+  'music.thinkandactlocally.com',
+  'nogolopolis.com',
+  'pirate.mxtthxw.art',
+  'rss.rollzmcguyver.com',
+  'zine.bitpunk.fm',
+];
+
+/** The saved-icon entry for a feed address: the EXACT host (lower case, one `www.` removed), never a suffix. */
+export function demuHostIcon(url: string | undefined): string | undefined {
+  let host = '';
+  try {
+    host = new URL(url ?? '').hostname.toLowerCase().replace(/^www\./, '');
+  } catch {
+    return undefined;
+  }
+  return DEMU_HOST_ICONS.includes(host) ? host : undefined;
 }
 
 /** The fields of one `/podcasts/bymedium?medium=music` row this file reads. */
@@ -257,8 +324,10 @@ export function demuRosterRows(
       newestItemPubdate:
         typeof row.newestItemPubdate === 'number' && row.newestItemPubdate > 0 ? row.newestItemPubdate : undefined,
       episodeCount: typeof row.episodeCount === 'number' ? row.episodeCount : undefined,
-      app: demuAppOf(row.generator),
+      app: demuAppOf(row.generator, row.url),
     };
+    const hostIcon = a.app === 'self' ? demuHostIcon(row.url) : undefined;
+    if (hostIcon) a.hostIcon = hostIcon;
     if (!a.podcastGuid) {
       noGuid.push(a);
       continue;

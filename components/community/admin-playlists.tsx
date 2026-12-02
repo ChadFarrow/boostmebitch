@@ -3,14 +3,12 @@
 import { useCallback, useEffect, useState } from 'react';
 import { nip19 } from 'nostr-tools';
 import { useApp } from '@/lib/store';
-import { storage } from '@/lib/storage';
 import { ModalShell } from '@/components/modal-shell';
 import { RowThumb } from '@/components/chapter-ui';
 import { artCandidates } from '@/lib/util';
 import { timeAgo } from '@/lib/format';
 import { fetchProfilesFor } from '@/lib/nostr';
 import { shortNpub } from '@/lib/nostr/profile-metadata';
-import { COMMUNITY_PLAYLISTS_ON } from '@/lib/curated-playlists';
 import { NoSignerError, SignTimeoutError, signedFetch } from '@/lib/community/client';
 import { CopyLinkButton } from '@/components/copy-link-button';
 import { PI_ADD_FORM, type CommunityPlaylistSummary } from '@/lib/community/rules';
@@ -31,16 +29,21 @@ type Confirm =
 
 const npubOf = (pubkey: string) => { try { return nip19.npubEncode(pubkey); } catch { return pubkey; } };
 
+/** The three tabs of /admin that this one read fills (components/admin-page.tsx). */
+export type AdminPlaylistsView = 'playlists' | 'banned' | 'not-in-pi';
+
 /**
  * /admin: delete a playlist, ban a maker, unban. No text input anywhere: every
  * target is a button on a row the server listed, so there is no pasted key that
  * could be an `nsec1…` (docs/security.md).
+ *
+ * One signed GET fills three tabs (Playlists, Banned, Not in PI); `view` says
+ * which one to draw. `<AdminPage>` mounts this only for a signed-in account and
+ * only where the playlists switch is on, and keeps it mounted across those tabs,
+ * so a tab change never reads (or signs) again.
  */
-export function AdminPlaylists() {
+export function AdminPlaylists({ view }: { view: AdminPlaylistsView }) {
   const identity = useApp((s) => s.identity);
-  const setSignInOpen = useApp((s) => s.setSignInOpen);
-  const [mounted, setMounted] = useState(false);
-  const [gaveUp, setGaveUp] = useState(false);
   // The loaded list belongs to ONE account: another pubkey reads as loading, never as the last admin's list.
   const [loaded, setLoaded] = useState<{ pubkey: string; load: Load } | null>(null);
   const [names, setNames] = useState<Map<string, string>>(new Map());
@@ -48,12 +51,6 @@ export function AdminPlaylists() {
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
 
-  useEffect(() => {
-    setMounted(true);
-    const timer = setTimeout(() => setGaveUp(true), 8000);
-    return () => clearTimeout(timer);
-  }, []);
-  const restoring = mounted && !identity && !gaveUp && !!storage.npub.get();
   const pubkey = identity?.pubkey ?? null;
   const load: Load = loaded && loaded.pubkey === pubkey ? loaded.load : { s: 'loading' };
   const setLoad = useCallback((l: Load) => { if (pubkey) setLoaded({ pubkey, load: l }); }, [pubkey]);
@@ -125,32 +122,17 @@ export function AdminPlaylists() {
     }
   }
 
-  if (!COMMUNITY_PLAYLISTS_ON) return null;
-  const head = <h1 className="headline text-3xl sm:text-4xl">admin</h1>;
-
-  if (!identity && (restoring || !mounted)) {
-    return <section>{head}<p className="mt-3 text-sm text-muted" role="status">Signing in…</p></section>;
-  }
-  if (!identity) {
-    return (
-      <section>
-        {head}
-        <p className="mt-3 max-w-xl text-sm leading-relaxed text-bone/80">Sign in to moderate playlists.</p>
-        <button type="button" className="btn-bolt btn-compact mt-4" onClick={() => setSignInOpen(true)}>SIGN IN</button>
-      </section>
-    );
-  }
+  if (!identity) return null;
   if (load.s === 'loading') {
-    return <section>{head}<p className="mt-3 text-sm text-muted" role="status">Loading…</p></section>;
+    return <section><p className="text-sm text-muted" role="status">Loading…</p></section>;
   }
   if (load.s === 'forbidden') {
-    return <section>{head}<p className="mt-3 text-sm text-bone/80" role="status">This account is not an admin.</p></section>;
+    return <section><p className="text-sm text-bone/80" role="status">This account is not an admin.</p></section>;
   }
   if (load.s === 'error') {
     return (
       <section>
-        {head}
-        <p className="mt-3 text-sm text-bone/80" role="alert">Could not load the admin list.</p>
+        <p className="text-sm text-bone/80" role="alert">Could not load the admin list.</p>
         <button type="button" className="btn-ghost btn-compact mt-4"
           onClick={() => { setLoad({ s: 'loading' }); void read().then(setLoad); }}>TRY AGAIN</button>
       </section>
@@ -167,14 +149,15 @@ export function AdminPlaylists() {
 
   return (
     <section>
-      {head}
-      {note && <p className="mt-3 text-sm text-bone/80" role="status" data-testid="admin-note">{note}</p>}
+      {note && <p className="mb-3 text-sm text-bone/80" role="status" data-testid="admin-note">{note}</p>}
 
-      <h2 className="mt-6 font-display text-xl">Playlists</h2>
+      {/* The tab names the section; the heading stays for a screen reader's list of headings. */}
+      {view === 'playlists' && (<>
+      <h2 className="sr-only">Playlists</h2>
       {sorted.length === 0 ? (
-        <p className="mt-2 text-sm text-muted">There are no playlists yet.</p>
+        <p className="text-sm text-muted">There are no playlists yet.</p>
       ) : (
-        <ul className="mt-3 divide-y divide-bone/15 border-y border-bone/15" data-testid="admin-playlists">
+        <ul className="divide-y divide-bone/15 border-y border-bone/15" data-testid="admin-playlists">
           {sorted.map((p) => (
             <li key={p.id} className="flex flex-col gap-3 py-3" data-admin-playlist={p.id}>
               <div className="flex gap-3 items-start">
@@ -202,17 +185,19 @@ export function AdminPlaylists() {
           ))}
         </ul>
       )}
+      </>)}
 
-      <h2 className="mt-8 font-display text-xl">Not in Podcast Index</h2>
+      {view === 'not-in-pi' && (<>
+      <h2 className="sr-only">Not in Podcast Index</h2>
       {pi === null ? (
-        <p className="mt-2 text-sm text-muted" data-testid="admin-pi-unknown">
+        <p className="text-sm text-muted" data-testid="admin-pi-unknown">
           The Podcast Index state is not available. The database may need <code>npm run community:schema</code>.
         </p>
       ) : unlisted.length === 0 ? (
-        <p className="mt-2 text-sm text-muted" data-testid="admin-pi-none">Podcast Index lists every playlist.</p>
+        <p className="text-sm text-muted" data-testid="admin-pi-none">Podcast Index lists every playlist.</p>
       ) : (
         <>
-          <p className="mt-2 max-w-xl text-sm leading-relaxed text-bone/80">
+          <p className="max-w-xl text-sm leading-relaxed text-bone/80">
             The site tells Podcast Index about each playlist by itself, but Podcast Index does not list these yet.
             To add one by hand: COPY its feed address, open the form, paste the address and send it.
           </p>
@@ -239,12 +224,14 @@ export function AdminPlaylists() {
           </ul>
         </>
       )}
+      </>)}
 
-      <h2 className="mt-8 font-display text-xl">Banned</h2>
+      {view === 'banned' && (<>
+      <h2 className="sr-only">Banned</h2>
       {bans.length === 0 ? (
-        <p className="mt-2 text-sm text-muted">No one is banned.</p>
+        <p className="text-sm text-muted">No one is banned.</p>
       ) : (
-        <ul className="mt-3 divide-y divide-bone/15 border-y border-bone/15" data-testid="admin-bans">
+        <ul className="divide-y divide-bone/15 border-y border-bone/15" data-testid="admin-bans">
           {bans.map((b) => (
             <li key={b.pubkey} className="flex flex-wrap items-center justify-between gap-2 py-3" data-admin-ban={b.pubkey}>
               <div className="min-w-0">
@@ -257,6 +244,7 @@ export function AdminPlaylists() {
           ))}
         </ul>
       )}
+      </>)}
 
       {confirm?.kind === 'delete' && (
         <ModalShell onClose={() => setConfirm(null)} label="Delete this playlist" className="w-full max-w-sm" closeButton>

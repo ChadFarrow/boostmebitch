@@ -65,6 +65,14 @@ const EpisodeDetailView = dynamic(
   { ssr: false },
 );
 
+/** Whether a query string names a show the mount-time restore will look up —
+ *  the same three params it reads: `?podcast=`/`?album=`/`?playlist=<guid>`,
+ *  `?feed=<id>`, or `?playlist=<feed url>`. */
+function arrivalNamesShow(search: string): boolean {
+  const p = new URLSearchParams(search);
+  return !!(linkedShowGuid((k) => p.get(k)) || p.get('feed') || readPlaylistParam(p.get('playlist')));
+}
+
 export function HomePage() {
   const [feeds, setFeeds] = useState<Podcast[]>([]);
   const [loading, setLoading] = useState(false);
@@ -369,8 +377,21 @@ export function HomePage() {
   // nothing when the URL already matches — which is what a `popstate` restore
   // produces, so stepping back never pushes. The mapping, and why each param is
   // or is not written, is `viewUrl` in lib/view-history.ts.
+  //
+  // **While a link to a show is still being restored, the address it arrived
+  // on IS the description, so nothing is written.** The first commit has no
+  // selection yet, and writing it put a bare `/` in the entry. Anything that
+  // pushes in that gap copies the bare `/`: a refresh with a live stream in the
+  // full-screen player reopens the player (`restoreLive`) before the show has
+  // resolved, so its entry sat on a `/` entry, and closing the player showed
+  // the show under a bare `/` — or, the other way round, a `/` that a second
+  // refresh opened as the home page. Measured 2026-12-02 by `e2e:liveurl`,
+  // once PLAY on `/live` started putting live shows at `/?podcast=`. The write
+  // at `urlSettled` is a REPLACE either way, and it names whatever the restore
+  // ended on, a dead link's `/` included.
   useEffect(() => {
     if (typeof window === 'undefined') return;
+    if (!urlSettled && arrivalNamesShow(initialSearch.current)) return;
     syncEntry(
       { selectedPodcast: selected, selectedEpisode, discussionEpisode, showOrigin, publisher: publisherSource },
       landed.current ? 'push' : 'replace',

@@ -24,7 +24,7 @@
 import {
   isDemuFeed, demuRosterRows, demuRosterFromPi, sortDemuAlbums, demuGroups, demuAge, demuDateLabel, matchesDemuQuery,
   hasValueBlock, demuValueGaps, keepWithValue, keepForDemu, mspFeedGuids, confirmValueMissing,
-  demuAppOf, DEMU_APPS, withCoverFallback, saysTest, demuCopyCandidates, demuCopiesToHide,
+  demuAppOf, DEMU_APPS, DEMU_HOST_ICONS, demuHostIcon, withCoverFallback, saysTest, demuCopyCandidates, demuCopiesToHide,
 } from '../lib/demu.ts';
 import { DEMU_HIDE_LIST, DEMU_HIDE_AUTHORS } from '../lib/demu-hide-list.ts';
 import { DEMU_HOLIDAYS, thanksgivingDay, easterSunday, laborDay, demuHolidayOn, demuHolidayFor } from '../lib/demu-holiday.ts';
@@ -957,6 +957,36 @@ console.log('\nThe app badge:');
     if (got !== want) fail(`demuAppOf(${JSON.stringify(gen)}) gave ${got}, want ${want}`);
     else ok(`demuAppOf(${JSON.stringify(gen)}) → ${want}`);
   }
+  // Epoch Radio writes no <generator>, so its badge is the one match by HOST
+  // (Chad, 2026-11-30), exact: the host or a subdomain of it, never a substring.
+  const hostVectors = [
+    ['', 'https://epochradio.com/feed/marina-osk-hafl-na', 'epoch'],
+    [undefined, 'https://www.epochradio.com/feed/x', 'epoch'],
+    ['', 'https://EpochRadio.com/feed/x', 'epoch'],
+    // The host wins over a named tool: the badge says where the album comes from.
+    ['Sovereign Feeds', 'https://epochradio.com/feed/x', 'epoch'],
+    ['', 'https://epochradio.com.evil.example/feed/x', 'self'],
+    ['', 'https://notepochradio.com/feed/x', 'self'],
+    ['', 'https://example.com/epochradio.com/feed.xml', 'self'],
+    ['', 'not a url', 'self'],
+    ['', undefined, 'self'],
+    ['MSP 2.0 - Music Side Project Studio', 'https://headstarts.uk/x.xml', 'msp'],
+  ];
+  for (const [gen, url, want] of hostVectors) {
+    const got = demuAppOf(gen, url);
+    if (got !== want) fail(`demuAppOf(${JSON.stringify(gen)}, ${JSON.stringify(url)}) gave ${got}, want ${want}`);
+    else ok(`demuAppOf(${JSON.stringify(gen)}, ${JSON.stringify(url)}) → ${want}`);
+  }
+  // The badge itself filters nothing, but since 2026-12-01 the ROSTER drops every
+  // Epoch Radio row before a badge is set (Chad: "Fountain, wavlake, podhome and
+  // epoch always get removed" — `demuPlatformOf`, #752). Until 2026-12-01 this
+  // vector expected the row kept with the `epoch` badge; the rule changed, not the
+  // code under test. The badge mapping above stays pinned: Chad decides whether it goes.
+  const epochRows = demuRosterRows([
+    { id: 3, podcastGuid: 'a3', title: 'z', generator: '', url: 'https://epochradio.com/feed/z', newestItemPubdate: 7 },
+  ], () => null).map((a) => [a.id, a.app]);
+  if (JSON.stringify(epochRows) !== JSON.stringify([])) fail(`demuRosterRows gave ${JSON.stringify(epochRows)} for an Epoch Radio row`);
+  else ok('demuRosterRows drops an Epoch Radio row (Chad, 2026-12-01), so no `epoch` badge reaches /demu');
   // The roster carries it, from the same row it reads the generator of.
   const rows = demuRosterRows([
     { id: 1, podcastGuid: 'a1', title: 'x', generator: 'Fountain', url: 'https://feeds.fountain.fm/x', newestItemPubdate: 5 },
@@ -964,6 +994,55 @@ console.log('\nThe app badge:');
   ], () => null).map((a) => [a.id, a.app]);
   if (JSON.stringify(rows) !== JSON.stringify([[2, 'self']])) fail(`demuRosterRows app gave ${JSON.stringify(rows)}`);
   else ok('demuRosterRows sets `app` on every album it keeps');
+  // A self-hosted site with a saved icon (Chad, 2026-11-30: "yes, let's do the
+  // domain icons"). The host is EXACT, after lower case and one `www.`: a
+  // suffix match would give a stranger on shared hosting, or a look-alike
+  // domain, somebody else's picture.
+  const iconVectors = [
+    ['https://henrikflyman.com/x.xml', 'henrikflyman.com'],
+    ['https://www.leuenbergmusic.com/feed.xml', 'leuenbergmusic.com'],
+    ['https://HenrikFlyman.com/x.xml', 'henrikflyman.com'],
+    ['https://feed.bowlafterbowl.com/x.xml', 'feed.bowlafterbowl.com'],
+    ['https://other.henrikflyman.com/x.xml', null],
+    ['https://henrikflyman.com.evil.example/x.xml', null],
+    ['https://nothenrikflyman.com/x.xml', null],
+    ['https://example.com/henrikflyman.com/x.xml', null],
+    ['https://henrikflyman.com@evil.example/x.xml', null],
+    ['https://someone.s3.us-west-1.amazonaws.com/x.xml', null],
+    // Hosting companies have no icon since 2026-12-01 (Chad: "we don't need host logos
+    // anymore"): their albums show the emu. Robert Willey's JustCast feeds are on
+    // feed.justcast.com in PI, so they show it too.
+    ['https://feed.justcast.com/shows/x/audioposts.rss', null],
+    ['https://feeds.blubrry.com/feeds/x.xml', null],
+    ['https://feeds.podcastindex.org/Album-X.xml', null],
+    ['https://constructor/x.xml', null],
+    ['not a url', null],
+    [undefined, null],
+  ];
+  for (const [url, want] of iconVectors) {
+    const got = demuHostIcon(url) ?? null;
+    if (got !== want) fail(`demuHostIcon(${JSON.stringify(url)}) gave ${JSON.stringify(got)}, want ${JSON.stringify(want)}`);
+    else ok(`demuHostIcon(${JSON.stringify(url)}) → ${want}`);
+  }
+  // Only an emu-badge row gets one: a tool with its own logo keeps the logo.
+  const iconRows = demuRosterRows([
+    { id: 11, podcastGuid: 'h1', title: 'a', generator: '', url: 'https://henrikflyman.com/a.xml', newestItemPubdate: 4 },
+    { id: 12, podcastGuid: 'h2', title: 'b', generator: 'Music Side Project Studio', url: 'https://henrikflyman.com/b.xml', newestItemPubdate: 3 },
+    { id: 13, podcastGuid: 'h3', title: 'c', generator: 'Sovereign Feeds', url: 'https://henrikflyman.com/c.xml', newestItemPubdate: 2 },
+    { id: 14, podcastGuid: 'h4', title: 'd', generator: '', url: 'https://example.com/d.xml', newestItemPubdate: 1 },
+    { id: 15, podcastGuid: 'h5', title: 'e', generator: '', url: 'https://feed.justcast.com/shows/e/audioposts.rss', newestItemPubdate: 0.5 },
+    { id: 16, podcastGuid: 'h6', title: 'f', generator: 'Blubrry PowerPress/11.9.2', url: 'https://feeds.blubrry.com/feeds/f.xml', newestItemPubdate: 0.4 },
+    { id: 17, podcastGuid: 'h7', title: 'g', generator: 'Dave Jones (by hand)', url: 'https://feeds.podcastindex.org/Album-G.xml', newestItemPubdate: 0.3 },
+  ], () => null).map((a) => [a.id, a.app, a.hostIcon ?? null]).sort((x, y) => x[0] - y[0]);
+  const wantRows = [[11, 'self', 'henrikflyman.com'], [12, 'msp', null], [13, 'sovereign', null], [14, 'self', null], [15, 'self', null], [16, 'self', null], [17, 'self', null]];
+  if (JSON.stringify(iconRows) !== JSON.stringify(wantRows)) fail(`demuRosterRows hostIcon gave ${JSON.stringify(iconRows)}`);
+  else ok('demuRosterRows sets `hostIcon` on a self-hosted row with a saved icon only');
+  // Every listed host has its picture, and no picture lies there unlisted.
+  const { readdirSync } = await import('node:fs');
+  const files = readdirSync('public/demu-hosts').sort();
+  const listed = DEMU_HOST_ICONS.map((h) => `${h}.png`).sort();
+  if (JSON.stringify(files) !== JSON.stringify(listed)) fail(`public/demu-hosts holds ${JSON.stringify(files)}, DEMU_HOST_ICONS lists ${JSON.stringify(listed)}`);
+  else ok(`DEMU_HOST_ICONS: ${listed.length} hosts, each with its picture, and no other file`);
   // Every app but "self" has its picture in public/demu-apps/, and each label is set.
   const { existsSync } = await import('node:fs');
   const missing = Object.keys(DEMU_APPS).filter((k) => k !== 'self' && !existsSync(`public/demu-apps/${k}.png`));

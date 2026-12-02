@@ -3049,3 +3049,45 @@ export async function resolveValueTimeSplits(
   return resolved;
 }
 
+
+/**
+ * The `<generator>` text of every PI music feed, by feed id, for the DeMu section
+ * of /admin (`/api/demu/admin`, `lib/demu-admin.ts`). It is the same one
+ * `bymedium` call that the roster reads, but kept in its OWN copy: the roster
+ * does not keep the text, because `/api/demu` is public, CDN-cached and carries
+ * no generator (docs/feeds.md). Six hours, as the roster; a read with no feeds
+ * throws and is not kept; calls at the same time share one read. /admin asks
+ * for it, and so does the public `/api/demu`, but only while a tag X is saved
+ * (`lib/demu-admin.ts`): it needs the text to know which albums the X hides.
+ * That read is up to 32 MB, so a failed one is not tried again for a minute,
+ * and an old copy answers while the new read fails.
+ */
+let demuGeneratorTexts: { at: number; byId: Map<number, string> } | null = null;
+let demuGeneratorTextsInFlight: Promise<Map<number, string>> | null = null;
+let demuGeneratorTextsFailedAt = 0;
+const DEMU_TEXTS_RETRY_MS = 60_000;
+
+export async function getDemuGeneratorTexts(): Promise<Map<number, string>> {
+  const kept = demuGeneratorTexts;
+  if (kept && Date.now() - kept.at < DEMU_ROSTER_FRESH_MS) return kept.byId;
+  if (Date.now() - demuGeneratorTextsFailedAt < DEMU_TEXTS_RETRY_MS) {
+    if (kept) return kept.byId;
+    throw new Error('the PI music list read failed less than a minute ago');
+  }
+  if (!demuGeneratorTextsInFlight) {
+    demuGeneratorTextsInFlight = (async () => {
+      const data = await pi<{ feeds?: unknown } | null>('/podcasts/bymedium?medium=music', DEMU_MAX_BYTES);
+      const byId = new Map<number, string>();
+      for (const row of Array.isArray(data?.feeds) ? data.feeds : []) {
+        const r = row as { id?: unknown; generator?: unknown } | null;
+        if (r && typeof r.id === 'number') byId.set(r.id, typeof r.generator === 'string' ? r.generator : '');
+      }
+      if (byId.size === 0) throw new Error('the PI music list read no feeds');
+      demuGeneratorTexts = { at: Date.now(), byId };
+      return byId;
+    })()
+      .catch((e: unknown) => { demuGeneratorTextsFailedAt = Date.now(); throw e; })
+      .finally(() => { demuGeneratorTextsInFlight = null; });
+  }
+  return kept ? demuGeneratorTextsInFlight.catch(() => kept.byId) : demuGeneratorTextsInFlight;
+}

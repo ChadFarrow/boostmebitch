@@ -136,6 +136,7 @@
     "e2e:resumelists": "node scripts/e2e-resume-lists.mjs",
     "e2e:demuplay": "node scripts/e2e-demu-play.mjs",
     "e2e:demuholiday": "node scripts/e2e-demu-holiday.mjs",
+    "e2e:demuadmin": "node scripts/e2e-demu-admin.mjs",
     "e2e:rsspay": "node scripts/e2e-rss-payment.mjs",
     "e2e:valuetotal": "node scripts/e2e-value-msat-total.mjs",
     "e2e:speed-gaps": "node scripts/e2e-speed-gaps.mjs",
@@ -186,6 +187,7 @@
     "check:moved": "node --experimental-strip-types scripts/check-moved.mjs",
     "check:newmusic": "node --experimental-strip-types scripts/check-newmusic.mjs",
     "check:demu": "node --experimental-strip-types scripts/check-demu.mjs",
+    "check:demuadmin": "node --experimental-strip-types scripts/check-demu-admin.mjs",
     "check:trackorder": "node --experimental-strip-types scripts/check-track-order.mjs",
     "check:playlistarchive": "node scripts/check-playlist-archive.mjs",
     "check:playlistrss": "node --experimental-strip-types scripts/check-playlist-rss.mjs",
@@ -193,7 +195,8 @@
     "e2e:mentionlinks": "node scripts/e2e-mention-links.mjs",
     "e2e:newmusic": "node scripts/e2e-new-music.mjs",
     "check:irc": "node --experimental-strip-types scripts/check-irc.mjs",
-    "e2e:irc": "node --experimental-strip-types scripts/e2e-irc.mjs"
+    "e2e:irc": "node --experimental-strip-types scripts/e2e-irc.mjs",
+    "e2e:liveurl": "node scripts/e2e-live-show-url.mjs"
   },
   "dependencies": {
     "@buildonspark/spark-sdk": "^0.16.0",
