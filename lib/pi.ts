@@ -35,10 +35,10 @@ import { fnvHash, httpUrl, compareEpisodeOrder, listedTrackGuids, splitOnBareUrl
 import { createBoundedCache } from './bounded-cache';
 import { serverUserAgent } from './user-agent';
 import { closedService, movedCandidates, permanentMoveTarget, pickLiveTwin, pickMovedEntry, type RedirectHop } from './moved-feeds';
-import { demuCopiesToHide, demuCopyCandidates, demuItemValueGaps, demuRosterFromPi, demuValueGaps, hasValueBlock, keepForDemu, withCoverFallback, withGenMarks } from './demu';
+import { DEMU_DELTA_EVERY_MS, DEMU_DELTA_WINDOW_MS, demuCopiesToHide, demuCopyCandidates, demuDeltaMerge, demuDeltaPick, demuItemValueGaps, demuRosterFromPi, demuRowFromPiFeed, demuValueGaps, hasValueBlock, keepForDemu, withCoverFallback, withGenMarks } from './demu';
 import { demuGenMark } from './demu-generators';
 import { DEMU_HIDE_AUTHORS, DEMU_HIDE_LIST } from './demu-hide-list';
-import type { DemuAlbum, PiMusicRow } from './demu';
+import type { DemuAlbum, PiMusicRow, PiNewFeed } from './demu';
 
 const BASE = 'https://api.podcastindex.org/api/1.0';
 
@@ -634,6 +634,28 @@ const demuRoster = createBoundedCache<DemuAlbum[]>({
 const DEMU_KEY = 'music';
 let demuInFlight: Promise<DemuAlbum[] | null> | null = null;
 
+// The new-feed check between two rebuilds (`DEMU_DELTA_*`, lib/demu.ts). State is per
+// instance, like the roster: the last rebuild's value-file ids (a new feed is asked
+// about the live batch call, never this days-old file), when the last check began,
+// and the feed ids already looked up for good (`id` -> when).
+let demuValueIdsKept: Set<number> | null = null;
+let demuDeltaAt = 0;
+let demuDeltaInFlight: Promise<void> | null = null;
+const demuDeltaDone = new Map<number, number>();
+/** How many checks looked a feed up without settling it; a feed PI never answers for is dropped after this many. */
+const demuDeltaTries = new Map<number, number>();
+const DEMU_DELTA_MAX_TRIES = 12;
+/**
+ * The generator text of each feed the check added (id -> text), for the admin's TAG X's:
+ * the route reads texts from a 6-hour copy of the music list (`getDemuGeneratorTexts`), which a
+ * feed added a minute ago is not in, so without this a tag X would not hide it for hours.
+ * Bounded; the copy's own refresh takes them over.
+ */
+const demuDeltaTexts = new Map<number, string>();
+const DEMU_DELTA_TEXTS_MAX = 500;
+/** How long a request waits on a check, so the answer it carries includes what the check found. */
+const DEMU_DELTA_WAIT_MS = 2500;
+
 /**
  * One refresh. Resolves `null` when Podcast Index could not be asked, and that
  * null is NEVER cached: "nobody answered" written as an empty roster would be
@@ -688,11 +710,109 @@ async function refreshDemuRoster(): Promise<DemuAlbum[] | null> {
       return null;
     }
     demuRoster.set(DEMU_KEY, albums, Date.now());
+    demuValueIdsKept = valueIds;
     return albums;
   } catch (e) {
     console.warn('[pi] DeMu roster refresh failed:', e instanceof Error ? e.message : e);
     return null;
   }
+}
+
+/**
+ * The newest track date of each album, from PI's items (`datePublished`): one
+ * call for the few albums a check found. A call that fails or comes back FULL
+ * gives no date, and the album then carries `lastUpdateTime` (`demuRowFromPiFeed`).
+ */
+async function demuNewestDates(albums: readonly DemuAlbum[]): Promise<Map<number, number>> {
+  const out = new Map<number, number>();
+  const ids = albums.filter((a) => (a.episodeCount ?? 0) <= DEMU_TRACKS_PER_CALL).map((a) => a.id);
+  if (!ids.length) return out;
+  try {
+    const data = await pi<{ items?: unknown }>(`/episodes/byfeedid?id=${ids.join(',')}&max=${PI_EPISODE_MAX}`);
+    const rows = Array.isArray(data?.items) ? (data.items as { feedId?: unknown; datePublished?: unknown }[]) : [];
+    if (rows.length >= PI_EPISODE_MAX) return out;
+    for (const r of rows) {
+      const id = Number(r?.feedId);
+      const at = Number(r?.datePublished);
+      if (Number.isInteger(id) && Number.isFinite(at) && at > 0) out.set(id, Math.max(out.get(id) ?? 0, at));
+    }
+  } catch (e) {
+    console.warn('[pi] DeMu new-feed check could not read track dates:', e instanceof Error ? e.message : e);
+  }
+  return out;
+}
+
+/**
+ * The new-feed check (Chad, 2026-12-02: "can't we just see what's new?"): the
+ * feeds Podcast Index ADDED in the last `DEMU_DELTA_WINDOW_MS`, each looked up,
+ * the music ones that pass the SAME rules as the rebuild added to the cached
+ * roster. An accelerator, never an authority: it throws on any failure, the
+ * caller swallows that, and the list stays as it was; a feed it could not settle
+ * is looked up again by the next check (until it ages out of the window), and
+ * the rebuild settles the rest. Bounded: one `/recent/newfeeds` call and at most
+ * `DEMU_DELTA_MAX_LOOKUPS` feed lookups, then two to four calls for the few music
+ * feeds found. The roster keeps ITS build time, so the rebuild cadence is unchanged.
+ * Left to the rebuild: the older-copy rule, a cover borrowed from a track, and a
+ * feed whose medium or generator changed.
+ */
+async function refreshDemuDelta(): Promise<void> {
+  const now = Date.now();
+  const valueIds = demuValueIdsKept;
+  const hit = demuRoster.get(DEMU_KEY, now);
+  if (!hit || !valueIds) return;
+  for (const [id, at] of demuDeltaDone) if (now - at > DEMU_DELTA_WINDOW_MS * 2) { demuDeltaDone.delete(id); demuDeltaTries.delete(id); }
+  const data = await pi<{ feeds?: unknown }>(`/recent/newfeeds?since=${Math.floor((now - DEMU_DELTA_WINDOW_MS) / 1000)}&max=1000`);
+  if (!Array.isArray(data?.feeds)) throw new Error('/recent/newfeeds sent no feeds array');
+  const ids = demuDeltaPick(data.feeds as PiNewFeed[], new Set(hit.value.map((a) => a.id)), demuDeltaDone);
+  if (!ids.length) return;
+  const rows: PiMusicRow[] = [];
+  const other: number[] = [];
+  await mapLimit(ids, PI_FANOUT, async (id) => {
+    let settled = false;
+    try {
+      const d = await pi<{ feed?: unknown }>(`/podcasts/byfeedid?id=${id}`);
+      const r = demuRowFromPiFeed(d?.feed);
+      if (r === 'other') { other.push(id); settled = true; }
+      else if (r) { rows.push(r); settled = true; }
+    } catch {
+      // Unknown to PI, or a failed call: not settled, so the next check asks again.
+    }
+    if (!settled) {
+      const n = (demuDeltaTries.get(id) ?? 0) + 1;
+      demuDeltaTries.set(id, n);
+      if (n >= DEMU_DELTA_MAX_TRIES) demuDeltaDone.set(id, now);
+    }
+  });
+  for (const id of other) demuDeltaDone.set(id, now);
+  if (!rows.length) return;
+  const candidates = demuRosterFromPi({ feeds: rows }, closedService);
+  if (candidates) {
+    const batch = await batchHasValue(demuValueGaps(candidates, valueIds, DEMU_HIDDEN));
+    const items = await demuItemValue(demuItemValueGaps(candidates, valueIds, batch, DEMU_HIDDEN));
+    const shown = keepForDemu(candidates, { valueIds, batch, items, hidden: DEMU_HIDDEN, hiddenAuthors: DEMU_HIDDEN_AUTHORS });
+    const dates = await demuNewestDates(shown);
+    const found = withGenMarks(
+      shown.map((a) => (dates.has(a.id) ? { ...a, newestItemPubdate: dates.get(a.id) } : a)),
+      rows,
+      demuGenMark,
+    );
+    // The cache may have been rebuilt while the calls ran: merge into what it holds NOW.
+    const cur = demuRoster.get(DEMU_KEY, Date.now());
+    if (cur) {
+      const merged = demuDeltaMerge(cur.value, found);
+      if (merged.added) {
+        demuRoster.set(DEMU_KEY, merged.albums, Date.now() - cur.ageMs);
+        for (const a of found) {
+          if (demuDeltaTexts.size >= DEMU_DELTA_TEXTS_MAX) break;
+          const text = rows.find((r) => r.id === a.id)?.generator;
+          if (typeof text === 'string') demuDeltaTexts.set(a.id, text);
+        }
+        console.info(`[pi] DeMu new-feed check added ${merged.added} album(s): ${found.map((a) => a.id).join(',')}`);
+      }
+    }
+  }
+  // Only now are they settled: a failure above leaves them to the next check.
+  for (const r of rows) demuDeltaDone.set(r.id, now);
 }
 
 /**
@@ -720,6 +840,21 @@ export async function getDemuRoster(): Promise<{ albums: DemuAlbum[]; answered: 
         ? { albums, answered: true, fetchedAt: Date.now() }
         : { albums: [], answered: false, fetchedAt: null };
     }
+  }
+  // Between rebuilds: look for new feeds when a request arrives and the last check is
+  // older than `DEMU_DELTA_EVERY_MS`. Never while a rebuild runs, and never on a roster
+  // this instance did not build (no value-file ids). Fails soft: the list stays as it is.
+  if (hit && demuValueIdsKept && !demuInFlight && !demuDeltaInFlight && now - demuDeltaAt >= DEMU_DELTA_EVERY_MS) {
+    demuDeltaAt = now;
+    const check: Promise<void> = refreshDemuDelta()
+      .catch((e) => console.warn('[pi] DeMu new-feed check failed; the list stays as it is:', e instanceof Error ? e.message : e))
+      .finally(() => { demuDeltaInFlight = null; });
+    demuDeltaInFlight = check;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([check, new Promise<void>((resolve) => { timer = setTimeout(resolve, DEMU_DELTA_WAIT_MS); })])
+      .finally(() => { if (timer) clearTimeout(timer); });
+    const cur = demuRoster.get(DEMU_KEY, Date.now());
+    if (cur) return { albums: cur.value, answered: true, fetchedAt: Date.now() - cur.ageMs };
   }
   return { albums: hit.value, answered: true, fetchedAt: now - hit.ageMs };
 }
@@ -3069,9 +3204,9 @@ const DEMU_TEXTS_RETRY_MS = 60_000;
 
 export async function getDemuGeneratorTexts(): Promise<Map<number, string>> {
   const kept = demuGeneratorTexts;
-  if (kept && Date.now() - kept.at < DEMU_ROSTER_FRESH_MS) return kept.byId;
+  if (kept && Date.now() - kept.at < DEMU_ROSTER_FRESH_MS) return withDeltaTexts(kept.byId);
   if (Date.now() - demuGeneratorTextsFailedAt < DEMU_TEXTS_RETRY_MS) {
-    if (kept) return kept.byId;
+    if (kept) return withDeltaTexts(kept.byId);
     throw new Error('the PI music list read failed less than a minute ago');
   }
   if (!demuGeneratorTextsInFlight) {
@@ -3089,5 +3224,11 @@ export async function getDemuGeneratorTexts(): Promise<Map<number, string>> {
       .catch((e: unknown) => { demuGeneratorTextsFailedAt = Date.now(); throw e; })
       .finally(() => { demuGeneratorTextsInFlight = null; });
   }
-  return kept ? demuGeneratorTextsInFlight.catch(() => kept.byId) : demuGeneratorTextsInFlight;
+  return (kept ? demuGeneratorTextsInFlight.catch(() => kept.byId) : demuGeneratorTextsInFlight).then(withDeltaTexts);
+}
+
+/** The copy's texts plus those of the feeds the new-feed check added since (the copy wins where it has the feed). */
+function withDeltaTexts(byId: Map<number, string>): Map<number, string> {
+  for (const [id, text] of demuDeltaTexts) if (!byId.has(id)) byId.set(id, text);
+  return byId;
 }
