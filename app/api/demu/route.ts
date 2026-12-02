@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { getDemuGeneratorTexts, getDemuRoster } from '@/lib/pi';
+import { DEMU_CDN_TAG, getDemuRoster } from '@/lib/pi';
 import { withErrorHandling, NO_STORE } from '@/lib/api-handler';
 import { rateLimit } from '@/lib/rate-limit';
 import { applyDemuHides } from '@/lib/demu-admin';
@@ -9,24 +9,25 @@ import { demuTagGroupOf, readDemuHidesForPage } from '@/lib/demu-hides-store';
 // `demuRosterRows` builds (lib/demu.ts), from the six-hour roster in lib/pi.ts, plus the new feeds its five-minute check finds.
 // Design: docs/superpowers/specs/2026-11-15-demu-page-design.md.
 //
-// `answered: false` is "not loaded yet" (a cold roster past its bound, or a PI
-// failure with no earlier roster), NEVER "there is no DeMu music": the page
-// renders "Could not load the DeMu list" for it, and it goes out `no-store` so
-// no CDN serves it after the roster loads.
+// `answered: false` is "not loaded yet" (no list anywhere and no rebuild inside
+// its bound), NEVER "there is no DeMu music": the page renders "Could not load
+// the DeMu list" for it, and it goes out `no-store` so no CDN serves it after the
+// roster loads.
 //
-// A loaded answer: the browser keeps it five minutes; the CDN keeps it fresh
-// for FIVE minutes, then serves it STALE for up to seven days while it asks again
-// in the background. The list rarely changes, so no visitor waits for a refresh
-// (Chad, 2026-12-01: "since this list rarely changes can it be saved so the demu
-// page loads faster?"); the stale window is what keeps that true, so the fresh
-// time can be short. It was an hour until 2026-12-02: the roster looks for NEW
-// feeds every five minutes now (`getDemuRoster`, lib/pi.ts), and an hour of CDN
-// would have hidden them for an hour; a revalidation costs a cached roster and
-// one database read. Before 2026-12-01 the CDN kept it fresh for 30 minutes and
-// stale for one hour more, so the first visit after 90 minutes with no visitor
-// waited ~5.5 s for a cold refresh. A deploy empties the CDN, so the first visit
-// after one still waits.
-const DEMU_CACHE = { 'Cache-Control': 'public, max-age=300, s-maxage=300, stale-while-revalidate=604800' };
+// A loaded answer: the browser keeps it five minutes; the CDN keeps it fresh for
+// FIVE minutes, then serves it STALE for up to seven days while it asks again in
+// the background (Chad, 2026-12-01: "since this list rarely changes can it be
+// saved so the demu page loads faster?"). Fresh is short because the roster looks
+// for NEW feeds every five minutes (`getDemuRoster`, lib/pi.ts).
+//
+// A deploy empties the CDN and every instance. The first visit after one then
+// waited 4.4 to 5.4 s for a rebuild (2026-12-02, on all three sites); now the
+// saved copy answers it (lib/demu-copy.ts). The tag is how a refresh that adds or
+// removes an album drops the CDN's copy.
+const DEMU_CACHE = {
+  'Cache-Control': 'public, max-age=300, s-maxage=300, stale-while-revalidate=604800',
+  'Vercel-Cache-Tag': DEMU_CDN_TAG,
+};
 
 export async function GET(req: Request) {
   const limited = rateLimit(req, 'demu', 30);
@@ -34,27 +35,20 @@ export async function GET(req: Request) {
   return withErrorHandling(async () => {
     // Chad's red X's from /admin (lib/demu-admin.ts) apply HERE, on each answer,
     // never inside the six-hour roster: an X'd album stays in the roster, so
-    // /admin still lists it and the X can come off. A tag X needs the albums'
-    // generator texts, read only when one is saved. X's not read (the database
-    // failed, with no earlier copy on this instance) or a tag X that could not be
-    // applied: the list goes out WITHOUT them and `no-store`, so no CDN keeps it.
-    const hidesRead = readDemuHidesForPage();
-    const rosterRead = getDemuRoster();
-    const { hides, known } = await hidesRead;
-    const [roster, texts] = await Promise.all([
-      rosterRead,
-      hides.tags.size ? getDemuGeneratorTexts().catch(() => null) : null,
-    ]);
+    // /admin still lists it and the X can come off. A tag X reads the albums'
+    // generator texts, which come with the roster. X's not read (the database
+    // failed, with no earlier copy on this instance): the list goes out WITHOUT
+    // them and `no-store`, so no CDN keeps it.
+    const [{ hides, known }, { texts, ...roster }] = await Promise.all([readDemuHidesForPage(), getDemuRoster()]);
     if (!roster.answered) return NextResponse.json(roster, { headers: NO_STORE });
     const tagOf = new Map<string, string>();
     const albums = applyDemuHides(roster.albums, hides, (id) => {
-      const text = texts?.get(id);
+      const text = texts.get(id);
       if (text === undefined) return undefined;
       let key = tagOf.get(text);
       if (key === undefined) tagOf.set(text, (key = demuTagGroupOf(text).key));
       return key;
     });
-    const complete = known && (!hides.tags.size || texts !== null);
-    return NextResponse.json({ ...roster, albums }, { headers: complete ? DEMU_CACHE : NO_STORE });
+    return NextResponse.json({ ...roster, albums }, { headers: known ? DEMU_CACHE : NO_STORE });
   }, 'demu roster failed');
 }
