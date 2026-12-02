@@ -99,7 +99,7 @@ if (process.argv.includes('--off')) {
 
 // ── the FEEDS-ONLY half ─────────────────────────────────────────────────────
 // `--feeds`: start the server with `COMMUNITY_FEEDS=on` and WITHOUT
-// NEXT_PUBLIC_COMMUNITY_PLAYLISTS=on (production before launch), and pass the same
+// NEXT_PUBLIC_COMMUNITY_PLAYLISTS=on (production with the maker switched off), and pass the same
 // COMMUNITY_DB_URL to this script. A playlist published elsewhere (beta) must keep
 // working here — feed, cover, play by URL, find by guid — while the maker, the list,
 // search, the playlists admin and every write stay 404 (/admin itself shows its DeMu tab). Nothing can be written through the API with

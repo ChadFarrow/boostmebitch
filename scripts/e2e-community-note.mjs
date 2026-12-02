@@ -628,7 +628,7 @@ if (TEST_ORIGIN) {
   // The `https://…/?podcast=<album>` listen link left the body on 2026-11-22 (docs/nostr.md,
   // "ONE link in the body"); the song's page stays in the `r` tag, checked below.
   t.equal("the playlist line is the ONLY page link in the body: no listen link to the song's album, with or without a scheme",
-    lines1.filter((l) => /^(?:https?:\/\/)?[^/\s]+\/\?(?:playlist|album|podcast)=/i.test(l)), [playlistLine1]);
+    lines1.filter((l) => /\/\?(?:playlist|album|podcast)=/i.test(l)), [playlistLine1]);
   t.ok("the maker's npub is printed once, not again in the trailing run", (n1?.content.split(`nostr:${makerNpub}`).length ?? 0) - 1 === 1, n1?.content);
   t.ok('a p tag names the maker', tagsOf(n1, 'p').some((x) => x[1] === makerPk), JSON.stringify(tagsOf(n1, 'p')));
   t.equal('client = BoostMeBuddy', tag1(n1, 'client'), ['client', BUDDY.wireName]);
