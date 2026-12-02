@@ -29,6 +29,18 @@ const DEMU_CACHE = {
   'Vercel-Cache-Tag': DEMU_CDN_TAG,
 };
 
+// A list another deploy built (the first answers after a deploy, with the rebuild
+// running behind them): the browser keeps none of it and the CDN 15 seconds, so a
+// change that the deploy made shows on the next visit.
+const DEMU_CACHE_OLD_DEPLOY = {
+  ...DEMU_CACHE,
+  'Cache-Control': 'public, max-age=0, s-maxage=15, stale-while-revalidate=604800',
+};
+
+// The refresh runs in `after()`, inside the same limit as the request: a rebuild is
+// ~5 to 10 s, and its Podcast Index calls have their own deadlines.
+export const maxDuration = 60;
+
 export async function GET(req: Request) {
   const limited = rateLimit(req, 'demu', 30);
   if (limited) return limited;
@@ -39,7 +51,7 @@ export async function GET(req: Request) {
     // generator texts, which come with the roster. X's not read (the database
     // failed, with no earlier copy on this instance): the list goes out WITHOUT
     // them and `no-store`, so no CDN keeps it.
-    const [{ hides, known }, { texts, ...roster }] = await Promise.all([readDemuHidesForPage(), getDemuRoster()]);
+    const [{ hides, known }, { texts, thisDeploy, ...roster }] = await Promise.all([readDemuHidesForPage(), getDemuRoster()]);
     if (!roster.answered) return NextResponse.json(roster, { headers: NO_STORE });
     const tagOf = new Map<string, string>();
     const albums = applyDemuHides(roster.albums, hides, (id) => {
@@ -49,6 +61,6 @@ export async function GET(req: Request) {
       if (key === undefined) tagOf.set(text, (key = demuTagGroupOf(text).key));
       return key;
     });
-    return NextResponse.json({ ...roster, albums }, { headers: known ? DEMU_CACHE : NO_STORE });
+    return NextResponse.json({ ...roster, albums }, { headers: !known ? NO_STORE : thisDeploy ? DEMU_CACHE : DEMU_CACHE_OLD_DEPLOY });
   }, 'demu roster failed');
 }

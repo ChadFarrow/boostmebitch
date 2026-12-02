@@ -843,8 +843,13 @@ async function demuDeltaLookups(start: DemuRoster, now: number, done: Map<number
  * deploy always starts.
  */
 async function readDemuCopy(runtime: VercelRuntime): Promise<DemuRoster | null> {
-  const copy = parseDemuCopy<DemuAlbum>(await runtime.read(DEMU_COPY_KEY), Date.now());
-  if (!copy) return null;
+  const t0 = Date.now();
+  const raw = await runtime.read(DEMU_COPY_KEY);
+  const copy = parseDemuCopy<DemuAlbum>(raw, Date.now());
+  if (!copy) {
+    if (raw) console.warn('[pi] DeMu saved copy refused (another version, too old, or not whole); rebuilding');
+    return null;
+  }
   const albums = copy.albums.filter((a) => {
     const guid = a.podcastGuid?.toLowerCase();
     if (guid && DEMU_HIDDEN.has(guid)) return false;
@@ -852,6 +857,7 @@ async function readDemuCopy(runtime: VercelRuntime): Promise<DemuRoster | null> 
     return isDemuFeed({ generator: copy.texts.get(a.id), url: a.url }, closedService);
   });
   if (!albums.length) return null;
+  console.info(`[pi] DeMu saved copy read in ${Date.now() - t0} ms: ${albums.length} albums, ${copy.build === BUILD_ID ? 'this' : 'another'} deploy`);
   return { ...copy, albums };
 }
 
@@ -881,8 +887,9 @@ const DEMU_DROP_DELAY_MS = 1000;
 
 /**
  * Refresh AFTER the answer is sent, so no visitor waits for it. `served` is the list that
- * answer carries. When the refresh adds or removes an album, the CDN's copy of that answer
- * is dropped, so the next visitor gets the new list and not the old one first.
+ * answer carries. When the refresh adds or removes an album, or replaces another deploy's
+ * list (its marks and covers may differ), the CDN's copy of that answer is dropped, so the
+ * next visitor gets the new list and not the old one first.
  */
 function refreshDemuBehind(runtime: VercelRuntime, served: DemuRoster): void {
   const began = Date.now();
@@ -902,7 +909,7 @@ function refreshDemuBehind(runtime: VercelRuntime, served: DemuRoster): void {
       if (!end) return;
       // A refresh that failed changed nothing, and must not write over a newer copy.
       if (end !== cur) await saveDemuCopy(runtime, end);
-      if (demuIdsChanged(served.albums, end.albums)) {
+      if (served.build !== end.build || demuIdsChanged(served.albums, end.albums)) {
         await new Promise((resolve) => setTimeout(resolve, DEMU_DROP_DELAY_MS));
         await runtime.dropCdn(DEMU_CDN_TAG);
       }
@@ -930,12 +937,14 @@ export async function getDemuRoster(): Promise<{
   texts: ReadonlyMap<number, string>;
   answered: boolean;
   fetchedAt: number | null;
+  /** This deploy built the list. `false`: a copy another deploy saved, with the rebuild running behind. */
+  thisDeploy: boolean;
 }> {
   const runtime = vercelRuntime();
   const cur = demuNow() ?? await adoptDemuCopy(runtime);
   if (cur) {
     if (demuRefreshDue(cur, Date.now(), BUILD_ID, DEMU_ROSTER_FRESH_MS, DEMU_DELTA_EVERY_MS)) refreshDemuBehind(runtime, cur);
-    return { albums: cur.albums, texts: cur.texts, answered: true, fetchedAt: cur.builtAt };
+    return { albums: cur.albums, texts: cur.texts, answered: true, fetchedAt: cur.builtAt, thisDeploy: cur.build === BUILD_ID };
   }
   const rebuild = rebuildDemu();
   // Past the bound the rebuild goes on, and the next load has it, from the copy too.
@@ -949,8 +958,8 @@ export async function getDemuRoster(): Promise<{
     new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), DEMU_ROSTER_COLD_WAIT_MS); }),
   ]).finally(() => { if (timer) clearTimeout(timer); });
   return built
-    ? { albums: built.albums, texts: built.texts, answered: true, fetchedAt: built.builtAt }
-    : { albums: [], texts: new Map(), answered: false, fetchedAt: null };
+    ? { albums: built.albums, texts: built.texts, answered: true, fetchedAt: built.builtAt, thisDeploy: true }
+    : { albums: [], texts: new Map(), answered: false, fetchedAt: null, thisDeploy: true };
 }
 
 export async function getPodcast(feedId: number): Promise<Podcast | null> {

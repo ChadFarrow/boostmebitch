@@ -161,11 +161,15 @@ try {
   const c = await ask();
   t.ok(`answers at once (${Math.round(c.ms)} ms)`, c.ms < 1000);
   t.equal('the same ids', c.ids, LIST);
+  t.equal('an old deploy\'s list is kept 15 s by the CDN and not at all by the browser',
+    c.cache, 'public, max-age=0, s-maxage=15, stale-while-revalidate=604800');
+  t.equal('the answer has no new field', Object.keys(c.body).sort(), ['albums', 'answered', 'fetchedAt']);
   t.ok('the rebuild runs after the answer and saves its copy', await until(() => copy().build === build));
   t.equal('one rebuild', calls('/podcasts/bymedium'), 1);
-  t.equal('no id changed, so the CDN keeps its copy', lines('drops.log'), []);
+  t.ok('and the CDN drops the old deploy\'s list, whose marks and covers may differ', await until(() => lines('drops.log').length === 1));
   const c2 = await Promise.all([ask(), ask(), ask()]);
   t.ok('and the next three visits start nothing', c2.every((x) => x.ms < 500) && calls('/podcasts/bymedium') === 1);
+  t.ok('with the usual five minutes', c2.every((x) => /max-age=300, s-maxage=300,/.test(x.cache)), c2[0].cache);
   await stop();
 
   console.log('D. a new feed, five minutes after the last check');
@@ -202,6 +206,7 @@ try {
   await wait(1500);
   t.equal('the copy is untouched', copy().build, 'last-deploy');
   t.equal('and nothing is dropped', lines('drops.log'), []);
+  t.ok('kept 15 s, so the next visit asks again', /s-maxage=15,/.test(f.cache), f.cache);
   await stop();
 
   console.log('G. a deploy that hides an album: the hide list runs on the copy');

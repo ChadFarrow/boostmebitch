@@ -30,7 +30,7 @@ import { DEMU_HIDE_AUTHORS, DEMU_HIDE_LIST } from '@/lib/demu-hide-list';
 export const runtime = 'nodejs';
 // With no list anywhere the roster waits up to 8 s, then the database. The refresh that runs
 // after an answer is a rebuild (~5 s) at most.
-export const maxDuration = 30;
+export const maxDuration = 60;
 
 const forbidden = () => NextResponse.json({ error: 'forbidden' }, { status: 403 });
 const notLoaded = (saved?: boolean) =>

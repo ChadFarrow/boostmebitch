@@ -22,8 +22,8 @@ interface RuntimeContext {
   purge?: { dangerouslyDeleteByTag(tag: string | string[]): Promise<void> };
 }
 
-/** A read never holds an answer longer than this: the caller has another way. */
-const READ_MS = 800;
+/** A read never holds an answer longer than this. The caller's other way is a rebuild of ~5 s. */
+const READ_MS = 2000;
 
 export interface VercelRuntime {
   /** The stored value, or `null`: nothing stored, too slow, failed, or not on Vercel. */
@@ -59,7 +59,9 @@ export function vercelRuntime(): VercelRuntime {
         return (
           (await Promise.race([
             cache.get(hash(key)),
-            new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), READ_MS); }),
+            new Promise<null>((resolve) => {
+              timer = setTimeout(() => { warn('read', `no answer in ${READ_MS} ms`); resolve(null); }, READ_MS);
+            }),
           ])) ?? null
         );
       } catch (e) {
