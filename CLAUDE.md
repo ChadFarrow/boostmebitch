@@ -85,7 +85,7 @@ npm run dev / build / start / lint
 ```review-routes
 {
   "security": ["lib/util.ts", "lib/brand.ts", "lib/storage.ts", "lib/store.ts", "lib/pi*.ts", "lib/podcast-meta.ts", "lib/musicl-resolver.ts", "lib/playlist-db*.ts", "lib/live-status.ts", "lib/bounded-cache.ts", "lib/safe-url-attr.ts", "lib/capped-body.ts", "lib/rate-limit.ts", "lib/cross-brand-cors.ts", "lib/site-stamp*.ts", "lib/stamp-address.ts", "lib/assetlinks.ts", "lib/bug-report.ts", "lib/playback-log*.ts", "lib/giphy.ts", "lib/gifs/**", "lib/gif-first-frame.ts", "lib/downloads/**", "lib/irc/**", "lib/community/**", "lib/favorites-*.ts", "lib/live-played.ts", "lib/use-item-value.ts", "lib/native/**", "lib/use-note-meta.ts", "lib/demu.ts", "lib/playlist-collection.ts", "lib/curated-*.ts",
-    "app/admin/**", "lib/admin-gate.ts", "app/amber-callback/**", "app/npub/**", "app/sw.js/**", "app/.well-known/**", "app/downloads/**",
+    "app/admin/**", "app/amber-callback/**", "app/npub/**", "app/sw.js/**", "app/.well-known/**", "app/downloads/**",
     "components/rail-picker.tsx", "components/streaming-settings.tsx", "components/search-bar.tsx", "components/bug-report-modal.tsx", "components/favorites-{privacy,sync-notice,opml}.tsx", "components/profile-editor.tsx", "components/live-chat.tsx", "components/message-input.tsx", "components/irc-chat.tsx", "components/live-played-tracks.tsx", "components/podroll.tsx", "components/*download*.tsx", "components/*note*", "components/npub-playlists.tsx",
     "services/**", "android/**", "zapstore*.yaml", "public/manifest*.json",
     "scripts/check-*.mjs", "scripts/fixtures/**", "scripts/replay-vectors.mjs", "scripts/import-free.mjs", "scripts/cdp.mjs", "scripts/no-public-relays.mjs", "scripts/local-target.mjs"],
