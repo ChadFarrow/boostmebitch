@@ -957,8 +957,21 @@ console.log('\nThe app badge:');
     ['Handcrafted by Tjunta from Demu Open Source Template v0.1.1', 'demutemplate'],
     ["Modified by Robert Willey from Sir Spencer's Demu Open Source Template\n            v0.1.1", 'demutemplate'],
     ['A Demu Open Source Templates fan', 'self'],
-    ['Castopod - https://castopod.org/', 'self'],
-    ['Blubrry PowerPress/11.9.2', 'self'],
+    // Public tools anyone can use get a logo; a custom or private one is the emu (Chad, 2026-12-02).
+    ['Castopod - https://castopod.org/', 'castopod'],
+    ['Blubrry PowerPress/11.9.2', 'powerpress'],
+    ['Blubrry PowerPress/11.9.5', 'powerpress'],
+    ['Blubrry Account Management: https://www.blubrry.com/', 'self'],
+    ['IndieSats', 'indiesats'],
+    ['Toraifōsu', 'peertube'],
+    ['PeerTube - https://video.example', 'peertube'],
+    ['Bobcat Feeder v1.00', 'self'],
+    ['Them', 'self'],
+    ['Sats and Steel - Sir Libre', 'self'],
+    ['LehmanCreations', 'self'],
+    ['v4vmusic-com', 'self'],
+    ['Dave Jones (by hand)', 'self'],
+    ['Castopods Inc', 'self'],
     ['MSPodcaster 1.2', 'self'],
   ];
   for (const [gen, want] of vectors) {
@@ -1033,7 +1046,9 @@ console.log('\nThe app badge:');
     if (got !== want) fail(`demuHostIcon(${JSON.stringify(url)}) gave ${JSON.stringify(got)}, want ${JSON.stringify(want)}`);
     else ok(`demuHostIcon(${JSON.stringify(url)}) → ${want}`);
   }
-  // Only an emu-badge row gets one: a tool with its own logo keeps the logo.
+  // No cover wears a site icon since 2026-12-02 (Chad: "if it's a custom generator, maybe we just use the
+  // yellow emu"): a row carries its app and NO `hostIcon`, whatever its site; only the Hosted on list of
+  // /demu/about reads `DEMU_HOST_ICONS`, through `demuHostIcon`.
   const iconRows = demuRosterRows([
     { id: 11, podcastGuid: 'h1', title: 'a', generator: '', url: 'https://henrikflyman.com/a.xml', newestItemPubdate: 4 },
     { id: 12, podcastGuid: 'h2', title: 'b', generator: 'Music Side Project Studio', url: 'https://henrikflyman.com/b.xml', newestItemPubdate: 3 },
@@ -1045,10 +1060,10 @@ console.log('\nThe app badge:');
     // A tool WITH a logo wears the logo, not the site icon (the DeMu template's too, since 2026-12-02).
     { id: 18, podcastGuid: 'h8', title: 'h', generator: 'Handcrafted from Demu Open Source Template v0.1.1', url: 'https://henrikflyman.com/h.xml', newestItemPubdate: 0.2 },
     { id: 19, podcastGuid: 'h9', title: 'i', generator: 'Sunami', url: 'https://henrikflyman.com/i.xml', newestItemPubdate: 0.1 },
-  ], () => null).map((a) => [a.id, a.app, a.hostIcon ?? null]).sort((x, y) => x[0] - y[0]);
-  const wantRows = [[11, 'self', 'henrikflyman.com'], [12, 'msp', null], [13, 'sovereign', null], [14, 'self', null], [15, 'self', null], [16, 'self', null], [17, 'self', null], [18, 'demutemplate', null], [19, 'sunami', null]];
-  if (JSON.stringify(iconRows) !== JSON.stringify(wantRows)) fail(`demuRosterRows hostIcon gave ${JSON.stringify(iconRows)}`);
-  else ok('demuRosterRows sets `hostIcon` on a self-hosted row with a saved icon only');
+  ], () => null).map((a) => [a.id, a.app, 'hostIcon' in a]).sort((x, y) => x[0] - y[0]);
+  const wantRows = [[11, 'self', false], [12, 'msp', false], [13, 'sovereign', false], [14, 'self', false], [15, 'self', false], [16, 'powerpress', false], [17, 'self', false], [18, 'demutemplate', false], [19, 'sunami', false]];
+  if (JSON.stringify(iconRows) !== JSON.stringify(wantRows)) fail(`demuRosterRows rows gave ${JSON.stringify(iconRows)}`);
+  else ok('demuRosterRows: a row carries its app and no `hostIcon`, on a site with a saved icon or not');
   // Every listed host has its picture, and no picture lies there unlisted.
   const { readdirSync } = await import('node:fs');
   const files = readdirSync('public/demu-hosts').sort();
@@ -1072,14 +1087,14 @@ console.log('\nThe app badge:');
 // (never a filtered one) in FEEDS: a row may be one single or ten tracks.
 console.log('\nThe breakdown:');
 {
-  const A = (id, app, url, hostIcon) => ({ id, title: `t${id}`, medium: 'music', ...(app ? { app } : {}), ...(url !== undefined ? { url } : {}), ...(hostIcon ? { hostIcon } : {}) });
+  const A = (id, app, url) => ({ id, title: `t${id}`, medium: 'music', ...(app ? { app } : {}), ...(url !== undefined ? { url } : {}) });
   const rows = [
     A(1, 'msp', 'https://a.example/1.xml'),
     A(2, 'msp', 'https://www.a.example/2.xml'),            // one `www.` is not a second site
     A(3, 'msp', 'https://A.EXAMPLE/3.xml'),                 // host case is not a second site
     A(4, 'sovereign', 'https://b.example/4.xml'),
-    A(5, 'self', 'https://henrikflyman.com/5.xml', 'henrikflyman.com'),
-    A(6, 'demutemplate', 'https://henrikflyman.com/6.xml', 'henrikflyman.com'),
+    A(5, 'self', 'https://henrikflyman.com/5.xml'),
+    A(6, 'demutemplate', 'https://henrikflyman.com/6.xml'),
     A(7, 'sunami', 'https://c.example/7.xml'),
     A(8, undefined, 'https://c.example/8.xml'),             // an old cached answer: no app, counts as self
     A(9, 'self', 'not a url'),                              // a feed on no site

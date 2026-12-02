@@ -168,23 +168,20 @@ export interface DemuAlbum {
    * the field existed has none; the page then draws no badge.
    */
   app?: DemuApp;
-  /**
-   * A `DEMU_HOST_ICONS` entry: the page draws that site's own icon in place of the
-   * emu. Set only when `app` is in `DEMU_HOUSE_APPS`. A separate field, not new `app` values,
-   * so a page on older code still draws the emu.
-   */
-  hostIcon?: string;
 }
 
 /** Every app with a badge; `self` is anything else (a house, drawn inline). */
 export type DemuApp =
   | 'fountain' | 'msp' | 'sovereign' | 'podhome' | 'epoch'
   | 'sunami' | 'musicindex' | 'demutemplate'
+  | 'castopod' | 'powerpress' | 'indiesats' | 'peertube'
   | 'self';
 
 /**
- * The apps drawn with NO picture of their own: the cover wears the site's saved
- * icon (`DEMU_HOST_ICONS`) or the emu. Only `self`, anything we cannot name: every
+ * The apps drawn with NO picture of their own: the cover wears the yellow emu. Only
+ * `self`, a custom generator or none (Chad, 2026-12-02: "if it's a custom generator,
+ * maybe we just use the yellow emu. Some of the custom ones, the logos are kind of hard
+ * to know what they even are."): no site icon on a cover any more. Every
  * tool we name has a logo (the DeMu template's is the avatar of its GitHub org,
  * github.com/de-mu, the DeMu emu in headphones). `check:demu` skips the picture test
  * for these and fails when one has a picture, which the page would never draw.
@@ -213,6 +210,10 @@ export const DEMU_APPS: Record<DemuApp, { label: string }> = {
   sunami: { label: 'Sunami' },
   musicindex: { label: 'Music Index Studio' },
   demutemplate: { label: 'DeMu template' },
+  castopod: { label: 'Castopod' },
+  powerpress: { label: 'PowerPress' },
+  indiesats: { label: 'IndieSats' },
+  peertube: { label: 'PeerTube' },
   self: { label: 'Self-hosted' },
 };
 
@@ -259,15 +260,29 @@ export function demuAppOf(generator: string | undefined, url?: string): DemuApp 
   if (/^sunami\b/i.test(g)) return 'sunami';
   if (/^music index studio\b/i.test(g)) return 'musicindex';
   if (/\bdemu open source template\b/i.test(g)) return 'demutemplate';
+  // Public tools anyone can go and use (Chad, 2026-12-02: "if it's something like Music Side
+  // Project or Sovereign Feeds that they can actually go to, I want to showcase those"; a custom
+  // or private tool, or no tag, is the yellow emu): Castopod (open-source podcast host software),
+  // PowerPress (Blubrry's WordPress plugin; NOT "Blubrry Account Management", their hosting),
+  // IndieSats (a site that makes a feed from a Nostr key) and PeerTube, whose server writes
+  // "Toraifōsu" before v7 and "PeerTube - <url>" after. Judged private, so the emu: Bobcat Feeder
+  // has a public repo but no logo anywhere (a desktop tool of one artist), "sovereign-music-feed-generator"
+  // (one site's own script), "Sats and Steel - Sir Libre", "LehmanCreations", "Them", "v4vmusic-com".
+  if (/^castopod\b/i.test(g)) return 'castopod';
+  if (/^blubrry powerpress\b/i.test(g)) return 'powerpress';
+  if (/^indiesats\b/i.test(g)) return 'indiesats';
+  if (/^(toraif[oō]su|peertube)(\s|-|$)/i.test(g)) return 'peertube';
   return 'self';
 }
 
 /**
- * Self-hosted sites with a saved icon: `public/demu-hosts/<host>.png`, taken from
- * the site itself (sources in docs/ui.md). Chad, 2026-11-30: "could we pull some
- * kind of art from those domains? Maybe like the fave icon". A fixed list and
- * saved files, never a live fetch: a new domain shows the emu until its icon is
- * added here, and no listener's browser asks an unknown host for a picture.
+ * Sites with a saved icon: `public/demu-hosts/<host>.png`, taken from the site itself
+ * (sources in docs/ui.md). Chad, 2026-11-30: "could we pull some kind of art from those
+ * domains? Maybe like the fave icon". **Since 2026-12-02 only the "Hosted on" list of
+ * /demu/about draws them**: a cover wears a named tool's logo or the emu, never a site
+ * icon (see `DEMU_HOUSE_APPS`). A fixed list and saved files, never a live fetch: a new
+ * domain shows the emu until its icon is added here, and no listener's browser asks an
+ * unknown host for a picture.
  * NO shared-storage host (S3, github.io, catbox…): its icon is the storage
  * company's, and its subdomains are strangers. The one kind that has an entry is a
  * bucket named for ONE artist's own site, with that site's icon (jimmiebratcher.s3…).
@@ -369,8 +384,7 @@ export function demuBreakdown(albums: readonly DemuAlbum[]): DemuBreakdown {
     if (!host) continue;
     const held = byHost.get(host) ?? { feeds: 0 };
     held.feeds += 1;
-    // From the address itself, not from `a.hostIcon`: that one is set only for the house apps, so a
-    // site whose feeds are all Sunami rows would lose its saved icon here.
+    // From the address itself, whatever tool made the feed.
     const icon = demuHostIcon(a.url);
     if (icon) held.icon = icon;
     byHost.set(host, held);
@@ -437,8 +451,6 @@ export function demuRosterRows(
       episodeCount: typeof row.episodeCount === 'number' ? row.episodeCount : undefined,
       app: demuAppOf(row.generator, row.url),
     };
-    const hostIcon = DEMU_HOUSE_APPS.includes(a.app as DemuApp) ? demuHostIcon(row.url) : undefined;
-    if (hostIcon) a.hostIcon = hostIcon;
     if (!a.podcastGuid) {
       noGuid.push(a);
       continue;

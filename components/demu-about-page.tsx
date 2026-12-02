@@ -24,6 +24,10 @@ const TOOL_LINKS: Partial<Record<DemuApp, string>> = {
   sunami: 'https://sunami.app',
   musicindex: 'https://github.com/InTheMorning/musicindex-studio',
   demutemplate: 'https://github.com/de-mu/demu-feed-template',
+  castopod: 'https://castopod.org',
+  powerpress: 'https://wordpress.org/plugins/powerpress/',
+  indiesats: 'https://indiesats.com',
+  peertube: 'https://joinpeertube.org',
 };
 
 /** Where the Podcast Index lives (200 on 2026-12-02). Chad: "can the word Podcast Index be a link to it?" */
@@ -134,8 +138,8 @@ export function DemuAboutPage() {
 
       <h2 className="mt-8 font-mono text-[11px] font-semibold uppercase tracking-[0.18em] text-bolt">Made with</h2>
       <p className="mt-2 text-sm leading-relaxed text-bone/80">
-        Artists make their feeds with tools like Music Side Project, Sovereign Feeds, Sunami, Music Index Studio and the
-        DeMu template, or write them by hand. This is what the feeds on this list say they were made with.
+        Artists make their feeds with tools like Music Side Project, Sovereign Feeds, Sunami, Music Index Studio, the DeMu
+        template, Castopod, PowerPress, PeerTube and IndieSats, or write them by hand. This is what the feeds on this list say they were made with.
       </p>
       {b ? (
         <ul data-demu-about-tools className="mt-3 divide-y divide-bone/10 border-y border-bone/10">

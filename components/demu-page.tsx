@@ -17,7 +17,7 @@ import { PodcastResults } from '@/components/lists';
 import { ShowMore, useAutoReveal, useRevealed } from '@/components/lists/grouping';
 import { useAlbumCoverPlay } from '@/components/lists/use-album-cover-play';
 import { useApp } from '@/lib/store';
-import { DEMU_APPS, DEMU_HOST_ICONS, DEMU_HOUSE_APPS, DEMU_LIGHT_BADGE_APPS, demuAge, demuBreakdown, demuDateLabel, demuGroups, matchesDemuQuery, sortDemuAlbums } from '@/lib/demu';
+import { DEMU_APPS, DEMU_HOUSE_APPS, DEMU_LIGHT_BADGE_APPS, demuAge, demuBreakdown, demuDateLabel, demuGroups, matchesDemuQuery, sortDemuAlbums } from '@/lib/demu';
 import type { DemuAlbum } from '@/lib/demu';
 import { demuHolidayFor } from '@/lib/demu-holiday';
 import { demuView } from '@/lib/demu-view';
@@ -179,23 +179,18 @@ export function DemuPage() {
     // An answer newer than this page can name an app it has no label for.
     const appLabel = app && DEMU_APPS[app]?.label;
     if (!appLabel) return null;
-    // A self-hosted site with a saved icon shows it, named by its host. The key
-    // is looked up in the page's own list, so the image path is never built from
-    // text the page does not know.
+    // A named tool wears its logo; every other cover (a custom generator, or none) the
+    // yellow emu (Chad, 2026-12-02). The image path is built from an app the page knows.
     const house = DEMU_HOUSE_APPS.includes(app);
-    const key = house ? (p as unknown as DemuAlbum).hostIcon : undefined;
-    const host = key && DEMU_HOST_ICONS.includes(key) ? key : undefined;
-    const label = host ?? appLabel;
     return (
       <span
         data-demu-app={app}
-        data-demu-host={host}
         role="img"
-        aria-label={label}
-        title={label}
+        aria-label={appLabel}
+        title={appLabel}
         className={`absolute -top-1.5 -left-1.5 w-5 h-5 rounded-full overflow-hidden border border-ink flex items-center justify-center ${DEMU_LIGHT_BADGE_APPS.includes(app) ? 'bg-bone' : 'bg-ink'}`}
       >
-        {house && !host ? (
+        {house ? (
           // The search menu's DEMU glyph, so the badge and the type it was
           // found under are one shape.
           <EmuIcon className="w-3.5 h-3.5 text-bolt" />
@@ -204,7 +199,7 @@ export function DemuPage() {
           // resize round trip for an icon this small.
           // eslint-disable-next-line @next/next/no-img-element
           <img
-            src={host ? `/demu-hosts/${host}.png` : `/demu-apps/${app}.png`}
+            src={`/demu-apps/${app}.png`}
             alt=""
             width={20}
             height={20}
