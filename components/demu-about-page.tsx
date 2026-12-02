@@ -133,7 +133,6 @@ export function DemuAboutPage() {
         <li>It is a music feed in the <PodcastIndexLink />, the open directory of podcasts and music.</li>
         <li>The artist runs the feed: on their own site or server, made with a tool, or written by hand.</li>
         <li>The feed has a value block, so listeners can pay the people who made the music.</li>
-        <li>Each release shows once, as its newest copy.</li>
       </ul>
 
       <h2 className="mt-8 font-mono text-[11px] font-semibold uppercase tracking-[0.18em] text-bolt">Made with</h2>
