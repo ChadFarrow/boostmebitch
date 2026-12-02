@@ -34,7 +34,6 @@ export interface DemuHidden {
 // and the roster reads only music), so the line did nothing. Chad, 2026-12-01:
 // "we might as well just take that off the list altogether."
 export const DEMU_HIDE_LIST: readonly DemuHidden[] = [
-  { guid: 'c1fd79f4-7bdd-5dd1-8074-264c97f0f857', title: 'TEMP preview test', reason: 'removed again in the next commit' },
   { guid: 'aa9471ed-f45b-5a15-9e72-9b4ea6f6af3b', title: 'The Board Game Design Lab', reason: 'a talk show filed as music' },
   { guid: '2ad45cc1-f1ff-57f5-bb84-c2c0a9b21fbe', title: 'Radio 1 Timemachine (RSS)', reason: 'a radio station archive' },
   { guid: '72683632-91f2-54cc-b977-2c9445ff49d4', title: 'Novinky na alternativní scéně — Radio 1', reason: 'a radio show' },
