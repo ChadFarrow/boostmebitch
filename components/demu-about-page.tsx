@@ -10,6 +10,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
+import { BRAND } from '@/lib/brand';
 import { DEMU_HOST_ICONS, DEMU_HOUSE_APPS, demuBreakdown } from '@/lib/demu';
 import type { DemuAlbum, DemuApp } from '@/lib/demu';
 import { EmuIcon } from './icons';
@@ -168,7 +169,7 @@ export function DemuAboutPage() {
 
       <h2 className="mt-8 font-mono text-[11px] font-semibold uppercase tracking-[0.18em] text-bolt">Where are the other albums?</h2>
       <p className="mt-2 text-sm leading-relaxed text-bone/80">
-        Albums on big hosting platforms are on Boost Me Bitch too. Search finds them, and they play like any other. This
+        Albums on big hosting platforms are on {BRAND.displayName} too. Search finds them, and they play like any other. This
         list is only for artists who host their own music.
       </p>
 
