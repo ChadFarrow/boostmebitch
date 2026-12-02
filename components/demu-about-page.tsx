@@ -25,6 +25,17 @@ const TOOL_LINKS: Partial<Record<DemuApp, string>> = {
   musicindex: 'https://github.com/InTheMorning/musicindex-studio',
 };
 
+/** Where the Podcast Index lives (200 on 2026-12-02). Chad: "can the word Podcast Index be a link to it?" */
+const PODCAST_INDEX_URL = 'https://podcastindex.org';
+
+function PodcastIndexLink() {
+  return (
+    <a href={PODCAST_INDEX_URL} target="_blank" rel="noopener noreferrer" className="underline decoration-bone/30 underline-offset-2 hover:decoration-bolt">
+      Podcast Index
+    </a>
+  );
+}
+
 /** Sites shown before "show all": the rest are one press away. */
 const SITES_SHOWN = 12;
 
@@ -114,7 +125,7 @@ export function DemuAboutPage() {
 
       <h2 className="mt-8 font-mono text-[11px] font-semibold uppercase tracking-[0.18em] text-bolt">What puts a feed on this list</h2>
       <ul className="mt-2 list-disc pl-5 space-y-1.5 text-sm leading-relaxed text-bone/80">
-        <li>It is a music feed in the Podcast Index, the open directory of podcasts and music.</li>
+        <li>It is a music feed in the <PodcastIndexLink />, the open directory of podcasts and music.</li>
         <li>The artist runs the feed: on their own site or server, made with a tool, or written by hand.</li>
         <li>The feed has a value block, so listeners can pay the people who made the music.</li>
         <li>Each release shows once, as its newest copy.</li>
@@ -180,7 +191,7 @@ export function DemuAboutPage() {
       <h2 className="mt-8 font-mono text-[11px] font-semibold uppercase tracking-[0.18em] text-bolt">Want your music here?</h2>
       <p className="mt-2 text-sm leading-relaxed text-bone/80">
         Make a feed with a tool like Music Side Project, Sovereign Feeds, Sunami or the DeMu template, or write it by
-        hand. Host it on your own site, add a value block, and add the feed to the Podcast Index. It shows up on this
+        hand. Host it on your own site, add a value block, and add the feed to the <PodcastIndexLink />. It shows up on this
         list within about six hours.
       </p>
 
