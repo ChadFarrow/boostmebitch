@@ -17,7 +17,7 @@ import { PodcastResults } from '@/components/lists';
 import { ShowMore, useAutoReveal, useRevealed } from '@/components/lists/grouping';
 import { useAlbumCoverPlay } from '@/components/lists/use-album-cover-play';
 import { useApp } from '@/lib/store';
-import { DEMU_APPS, DEMU_HOST_ICONS, DEMU_HOUSE_APPS, demuAge, demuBreakdown, demuDateLabel, demuGroups, matchesDemuQuery, sortDemuAlbums } from '@/lib/demu';
+import { DEMU_APPS, DEMU_HOST_ICONS, DEMU_HOUSE_APPS, DEMU_LIGHT_BADGE_APPS, demuAge, demuBreakdown, demuDateLabel, demuGroups, matchesDemuQuery, sortDemuAlbums } from '@/lib/demu';
 import type { DemuAlbum } from '@/lib/demu';
 import { demuHolidayFor } from '@/lib/demu-holiday';
 import { demuView } from '@/lib/demu-view';
@@ -193,7 +193,7 @@ export function DemuPage() {
         role="img"
         aria-label={label}
         title={label}
-        className={`absolute -top-1.5 -left-1.5 w-5 h-5 rounded-full overflow-hidden border border-ink flex items-center justify-center ${app === 'podhome' ? 'bg-bone' : 'bg-ink'}`}
+        className={`absolute -top-1.5 -left-1.5 w-5 h-5 rounded-full overflow-hidden border border-ink flex items-center justify-center ${DEMU_LIGHT_BADGE_APPS.includes(app) ? 'bg-bone' : 'bg-ink'}`}
       >
         {house && !host ? (
           // The search menu's DEMU glyph, so the badge and the type it was

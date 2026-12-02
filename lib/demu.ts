@@ -184,11 +184,19 @@ export type DemuApp =
 
 /**
  * The apps drawn with NO picture of their own: the cover wears the site's saved
- * icon (`DEMU_HOST_ICONS`) or the emu. `self` is anything we cannot name; the DeMu
- * template (Sir Spencer's) is a tool with no logo, and its feeds sit on the artists'
- * own sites, so they keep the site icon. `check:demu` skips the picture test for these.
+ * icon (`DEMU_HOST_ICONS`) or the emu. Only `self`, anything we cannot name: every
+ * tool we name has a logo (the DeMu template's is the avatar of its GitHub org,
+ * github.com/de-mu, the DeMu emu in headphones). `check:demu` skips the picture test
+ * for these and fails when one has a picture, which the page would never draw.
  */
-export const DEMU_HOUSE_APPS: readonly DemuApp[] = ['self', 'demutemplate'];
+export const DEMU_HOUSE_APPS: readonly DemuApp[] = ['self'];
+
+/**
+ * The apps whose picture has dark parts and so sits on a light circle, not an ink one
+ * (Podhome's black bars, the DeMu template's dark grey emu): on a dark cover or page
+ * an ink circle would swallow it.
+ */
+export const DEMU_LIGHT_BADGE_APPS: readonly DemuApp[] = ['podhome', 'demutemplate'];
 
 /**
  * The badge words, for the tooltip and the screen reader. The pictures are

@@ -11,18 +11,19 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { BRAND } from '@/lib/brand';
-import { DEMU_HOST_ICONS, DEMU_HOUSE_APPS, demuBreakdown } from '@/lib/demu';
+import { DEMU_HOST_ICONS, DEMU_HOUSE_APPS, DEMU_LIGHT_BADGE_APPS, demuBreakdown } from '@/lib/demu';
 import type { DemuAlbum, DemuApp } from '@/lib/demu';
 import { EmuIcon } from './icons';
 
 type Load = { status: 'loading' } | { status: 'failed' } | { status: 'loaded'; albums: DemuAlbum[] };
 
-/** Where each tool lives on the web (every one answered 200 on 2026-12-02). The DeMu template has no page of its own. */
+/** Where each tool lives on the web (every one answered 200 on 2026-12-02). */
 const TOOL_LINKS: Partial<Record<DemuApp, string>> = {
   msp: 'https://musicsideproject.com',
   sovereign: 'https://sovereignfeeds.com',
   sunami: 'https://sunami.app',
   musicindex: 'https://github.com/InTheMorning/musicindex-studio',
+  demutemplate: 'https://github.com/de-mu/demu-feed-template',
 };
 
 /** Where the Podcast Index lives (200 on 2026-12-02). Chad: "can the word Podcast Index be a link to it?" */
@@ -51,9 +52,9 @@ function shortHost(host: string): string {
 const n = (v: number) => v.toLocaleString('en-US');
 const feedsLabel = (v: number) => `${n(v)} feed${v === 1 ? '' : 's'}`;
 
-function Picture({ src, house }: { src?: string; house?: boolean }) {
+function Picture({ src, house, light }: { src?: string; house?: boolean; light?: boolean }) {
   return (
-    <span aria-hidden="true" className="w-5 h-5 rounded-full overflow-hidden border border-ink flex items-center justify-center shrink-0 bg-ink">
+    <span aria-hidden="true" className={`w-5 h-5 rounded-full overflow-hidden border border-ink flex items-center justify-center shrink-0 ${light ? 'bg-bone' : 'bg-ink'}`}>
       {src ? (
         // A 96 px file from /public, drawn at 20 px, as the badge on a cover is.
         // eslint-disable-next-line @next/next/no-img-element
@@ -143,7 +144,7 @@ export function DemuAboutPage() {
             const href = TOOL_LINKS[t.app];
             return (
               <li key={t.app} data-demu-tool={t.app} className="flex items-center gap-3 py-2.5 text-sm">
-                <Picture src={house ? undefined : `/demu-apps/${t.app}.png`} house={house} />
+                <Picture src={house ? undefined : `/demu-apps/${t.app}.png`} house={house} light={DEMU_LIGHT_BADGE_APPS.includes(t.app)} />
                 <span className="min-w-0 flex-1">
                   {href ? (
                     <a href={href} target="_blank" rel="noopener noreferrer" className="underline decoration-bone/30 underline-offset-2 hover:decoration-bolt">{t.label}</a>

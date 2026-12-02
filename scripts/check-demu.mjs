@@ -1041,11 +1041,11 @@ console.log('\nThe app badge:');
     { id: 15, podcastGuid: 'h5', title: 'e', generator: '', url: 'https://feed.justcast.com/shows/e/audioposts.rss', newestItemPubdate: 0.5 },
     { id: 16, podcastGuid: 'h6', title: 'f', generator: 'Blubrry PowerPress/11.9.2', url: 'https://feeds.blubrry.com/feeds/f.xml', newestItemPubdate: 0.4 },
     { id: 17, podcastGuid: 'h7', title: 'g', generator: 'Dave Jones (by hand)', url: 'https://feeds.podcastindex.org/Album-G.xml', newestItemPubdate: 0.3 },
-    // A tool with no logo keeps the site icon; a tool WITH a logo wears the logo.
+    // A tool WITH a logo wears the logo, not the site icon (the DeMu template's too, since 2026-12-02).
     { id: 18, podcastGuid: 'h8', title: 'h', generator: 'Handcrafted from Demu Open Source Template v0.1.1', url: 'https://henrikflyman.com/h.xml', newestItemPubdate: 0.2 },
     { id: 19, podcastGuid: 'h9', title: 'i', generator: 'Sunami', url: 'https://henrikflyman.com/i.xml', newestItemPubdate: 0.1 },
   ], () => null).map((a) => [a.id, a.app, a.hostIcon ?? null]).sort((x, y) => x[0] - y[0]);
-  const wantRows = [[11, 'self', 'henrikflyman.com'], [12, 'msp', null], [13, 'sovereign', null], [14, 'self', null], [15, 'self', null], [16, 'self', null], [17, 'self', null], [18, 'demutemplate', 'henrikflyman.com'], [19, 'sunami', null]];
+  const wantRows = [[11, 'self', 'henrikflyman.com'], [12, 'msp', null], [13, 'sovereign', null], [14, 'self', null], [15, 'self', null], [16, 'self', null], [17, 'self', null], [18, 'demutemplate', null], [19, 'sunami', null]];
   if (JSON.stringify(iconRows) !== JSON.stringify(wantRows)) fail(`demuRosterRows hostIcon gave ${JSON.stringify(iconRows)}`);
   else ok('demuRosterRows sets `hostIcon` on a self-hosted row with a saved icon only');
   // Every listed host has its picture, and no picture lies there unlisted.
