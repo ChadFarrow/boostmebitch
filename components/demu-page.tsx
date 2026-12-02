@@ -223,17 +223,23 @@ export function DemuPage() {
           type it lists (Chad, 2026-11-19: "use that logo for the DeMu page as well").
           The badge on a self-hosted cover below is the same component. The
           title's emu, and only that one, wears the day's costume. */}
-      <h1 data-demu-title className="headline text-3xl sm:text-4xl flex items-center gap-2">
-        {holiday ? (
-          <HolidayEmuIcon holiday={holiday} className="w-[1em] h-[1em] text-bolt" />
-        ) : (
-          <EmuIcon className="w-[1em] h-[1em] text-bolt" />
-        )}
-        DeMu
-      </h1>
-      <p className="mt-2 max-w-xl text-sm leading-relaxed text-bone/80">
-        Self-hosted music.
-      </p>
+      {/* The subtitle sits to the RIGHT of the logo (Chad, 2026-12-02: "can we have
+          'Self-hosted music' to the right of DeMu maybe?"), at the foot of the
+          heading. It wraps under the logo only when the row is too narrow for both
+          (a 320 px phone); at 390 px they share one line. */}
+      <div data-demu-head className="flex flex-wrap items-end gap-x-3 gap-y-1">
+        <h1 data-demu-title className="headline text-3xl sm:text-4xl flex items-center gap-2">
+          {holiday ? (
+            <HolidayEmuIcon holiday={holiday} className="w-[1em] h-[1em] text-bolt" />
+          ) : (
+            <EmuIcon className="w-[1em] h-[1em] text-bolt" />
+          )}
+          DeMu
+        </h1>
+        <p data-demu-subtitle className="pb-1 text-sm leading-relaxed text-bone/80">
+          Self-hosted music.
+        </p>
+      </div>
       {/* The little explainer (Chad, 2026-12-02): what the list is, in his words
           "without it sounding like we're just banning people", the total he asked
           for, and a button to the breakdown. FEEDS, not albums: a feed may be one
