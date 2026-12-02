@@ -58,6 +58,7 @@
     "check:guestkey": "node --experimental-strip-types scripts/check-guestkey.mjs",
     "check:assetlinks": "node --experimental-strip-types scripts/check-assetlinks.mjs",
     "check:gif": "node --experimental-strip-types scripts/check-gif.mjs",
+    "check:coverpick": "node --experimental-strip-types scripts/check-cover-pick.mjs",
     "check:amber": "node --experimental-strip-types scripts/check-amber.mjs",
     "check:ambersafe": "node --experimental-strip-types scripts/check-amber-safe-text.mjs",
     "check:nip46error": "node --experimental-strip-types scripts/check-nip46-errors.mjs",
