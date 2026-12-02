@@ -362,8 +362,9 @@ export const DEMU_OWN_TOOL_LABEL = 'Their own tool, or by hand';
  *
  * - `sites`: distinct hosts of the feed addresses. A row with no readable address
  *   counts as a feed and on no site.
- * - `tools`: feeds per app that made them, most first; `self` (a tool we do not
- *   name, or no tag) comes last under `DEMU_OWN_TOOL_LABEL`.
+ * - `tools`: feeds per app that made them, most first (ties by name); `self` (a tool
+ *   we do not name, or no tag) stands by its count too, under `DEMU_OWN_TOOL_LABEL`,
+ *   though it is several tools (Chad, 2026-12-02).
  * - `hosts`: feeds per site, most first (ties by name); `icon` is the site's saved
  *   icon (`demuHostIcon`), whatever tool made the feeds.
  */
@@ -391,7 +392,7 @@ export function demuBreakdown(albums: readonly DemuAlbum[]): DemuBreakdown {
   }
   const tools = [...byApp.entries()]
     .map(([app, feeds]) => ({ app, label: app === 'self' ? DEMU_OWN_TOOL_LABEL : DEMU_APPS[app].label, feeds }))
-    .sort((x, y) => (x.app === 'self' ? 1 : 0) - (y.app === 'self' ? 1 : 0) || y.feeds - x.feeds || x.label.localeCompare(y.label));
+    .sort((x, y) => y.feeds - x.feeds || x.label.localeCompare(y.label));
   const hosts = [...byHost.entries()]
     .map(([host, v]) => ({ host, feeds: v.feeds, ...(v.icon ? { icon: v.icon } : {}) }))
     .sort((x, y) => y.feeds - x.feeds || x.host.localeCompare(y.host));

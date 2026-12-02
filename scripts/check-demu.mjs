@@ -1102,21 +1102,24 @@ console.log('\nThe breakdown:');
     A(11, 'musicindex', 'https://d.example/11.xml'),
     A(12, 'sunami', 'https://sub.c.example/12.xml'),        // a subdomain IS another site
     A(13, 'sunami', 'https://www.leuenbergmusic.com/13.xml'), // a tool with a logo on a site with a saved icon: the host keeps its icon
+    A(14, 'msp', 'https://a.example/14.xml'),               // ties msp with the own-tool row, above Sunami
   ];
   const got = demuBreakdown(rows);
   const want = {
-    feeds: 13,
+    feeds: 14,
     sites: 7,
     tools: [
-      { app: 'msp', label: 'Music Side Project', feeds: 3 },
+      // The own-tool row stands by its count like any other (Chad, 2026-12-02): here in
+      // the middle, and second in a tie by name.
+      { app: 'msp', label: 'Music Side Project', feeds: 4 },
+      { app: 'self', label: 'Their own tool, or by hand', feeds: 4 },
       { app: 'sunami', label: 'Sunami', feeds: 3 },
       { app: 'demutemplate', label: 'DeMu template', feeds: 1 },
       { app: 'musicindex', label: 'Music Index Studio', feeds: 1 },
       { app: 'sovereign', label: 'Sovereign Feeds', feeds: 1 },
-      { app: 'self', label: 'Their own tool, or by hand', feeds: 4 },
     ],
     hosts: [
-      { host: 'a.example', feeds: 3 },
+      { host: 'a.example', feeds: 4 },
       { host: 'c.example', feeds: 2 },
       { host: 'henrikflyman.com', feeds: 2, icon: 'henrikflyman.com' },
       { host: 'b.example', feeds: 1 },
@@ -1126,7 +1129,7 @@ console.log('\nThe breakdown:');
     ],
   };
   if (JSON.stringify(got) !== JSON.stringify(want)) fail(`demuBreakdown gave ${JSON.stringify(got)}\nwant ${JSON.stringify(want)}`);
-  else ok('demuBreakdown: feeds, sites, tools (own tool last) and hosts (most first, ties by name)');
+  else ok('demuBreakdown: feeds, sites, tools and hosts (each most first, ties by name, the own-tool row by its count too)');
   if (got.tools.reduce((n, t) => n + t.feeds, 0) !== got.feeds) fail('the tool rows do not add up to the feeds');
   else ok('the tool rows add up to the feeds');
   const empty = demuBreakdown([]);
