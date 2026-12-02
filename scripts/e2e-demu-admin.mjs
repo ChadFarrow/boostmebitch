@@ -17,6 +17,12 @@
 // `--db-down`: the second half, against a server whose COMMUNITY_DB_URL points at
 // a port nothing serves (`postgres://postgres:test@localhost:1/postgres`): the
 // public list still answers, `no-store`.
+//
+// `--off`: production's setup, a server WITHOUT NEXT_PUBLIC_COMMUNITY_PLAYLISTS=on
+// and with the same ADMIN_NPUBS (lib/admin-gate.ts): /admin has the DeMu tab alone,
+// it loads, and nothing reads the playlists admin route.
+// `--off-no-admin`: the Buddy deploy's setup, switch off and NO ADMIN_NPUBS: /admin
+// and /api/demu/admin are a 404. Neither mode touches the database.
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { localAppUrl, localDbUrl } from './local-target.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19 } from 'nostr-tools';
@@ -26,6 +32,7 @@ import pg from 'pg';
 const APP = localAppUrl('http://127.0.0.1:5137');
 await requireApp(APP, `Nothing is serving ${APP}. Start the dev server (see the top of this file).`);
 const t = checker();
+const OFF = process.argv.includes('--off');
 
 // TEST-ONLY admin key, the one e2e-community-api.mjs prints: public, no value.
 const ADMIN_SK = Uint8Array.from(Buffer.from('07'.repeat(32), 'hex'));
@@ -49,6 +56,13 @@ const demuIds = async () => {
   return { ids: new Set((j.albums ?? []).map((a) => a.id)), answered: j.answered, cache: r.headers.get('cache-control'), raw: j };
 };
 
+if (process.argv.includes('--off-no-admin')) {
+  t.equal('switch off, no admin named: /admin is a 404', (await fetch(`${APP}/admin`)).status, 404);
+  t.equal('and /api/demu/admin, signed by the test admin key, is a 404 too', (await call('GET', '/api/demu/admin')).status, 404);
+  console.log(`\n${t.count - t.fails}/${t.count} passed`);
+  process.exit(t.fails ? 1 : 0);
+}
+
 if (process.argv.includes('--db-down')) {
   const d = await demuIds();
   t.ok('database down: /api/demu still answers the list', d.answered === true && d.ids.size > 100, `answered ${d.answered}, ${d.ids.size} albums`);
@@ -60,19 +74,19 @@ if (process.argv.includes('--db-down')) {
 }
 
 const dbUrl = localDbUrl();
-if (!dbUrl) {
+if (!dbUrl && !OFF) {
   console.log('Set COMMUNITY_DB_URL to the local test database (see the top of this file).');
   process.exit(2);
 }
-const db = new pg.Client({ connectionString: dbUrl });
-await db.connect();
+const db = OFF ? null : new pg.Client({ connectionString: dbUrl });
+await db?.connect();
 const tableExists = async () => (await db.query("select to_regclass('public.demu_hides') as t")).rows[0].t !== null;
 const rowsInDb = async () => (await tableExists()) ? (await db.query('select kind, key, label, hidden_by from demu_hides order by kind, key')).rows : [];
 // Start with NO table, so every run proves that the first X makes it.
-await db.query('drop table if exists demu_hides');
+if (!OFF) await db.query('drop table if exists demu_hides');
 
 // ---- the API, from Node --------------------------------------------------------
-{
+if (!OFF) {
   const roster = await demuIds();
   t.ok('/api/demu answers the roster', roster.answered === true && roster.ids.size > 100, `${roster.ids.size} albums`);
   t.ok('/api/demu carries no generator text', !JSON.stringify(roster.raw).includes('"generator"'));
@@ -127,6 +141,9 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
       window.bmbSigner(JSON.stringify({ rid, fn, args }));
     });
     window.nostr = { getPublicKey: () => call('getPublicKey'), signEvent: (e) => call('signEvent', e) };
+    // Every URL the page fetches, so a test can say which reads a tab made.
+    window.__fetched = []; const f0 = window.fetch;
+    window.fetch = (u, i) => { window.__fetched.push(String(u instanceof Request ? u.url : u)); return f0(u, i); };
   })();
 ` });
 
@@ -142,6 +159,10 @@ const checked = (box) => js(`${box}?.getAttribute('aria-checked') ?? null`);
 const redX = (box) => js(`!!${box}?.querySelector('svg')`);
 const countLine = () => js(`document.querySelector('[data-testid=admin-demu-count]')?.textContent ?? ''`);
 const press = (finder) => js(`(() => { const b = ${finder}; if (b) b.click(); return !!b; })()`);
+const tabSel = (label) => `[...document.querySelectorAll('[role=tab]')].find((b) => b.textContent.trim() === ${JSON.stringify(label)})`;
+const isSelected = (label) => `${tabSel(label)}?.getAttribute('aria-selected') === 'true'`;
+const visible = (sel) => js(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); return !!e && e.getClientRects().length > 0; })()`);
+const reads = (part) => js(`(window.__fetched ?? []).filter((u) => u.includes(${JSON.stringify(part)})).length`);
 const settled = () => waitFor(`![...document.querySelectorAll('[data-testid=demu-x]')].some((b) => b.disabled && !b.title.startsWith('Always'))`);
 
 const signIn = async () => {
@@ -152,17 +173,69 @@ const signIn = async () => {
 };
 const openAdmin = async () => {
   await send('Page.navigate', { url: `${APP}/admin` });
-  t.ok('/admin draws the DeMu section for a signed-in admin', await waitFor(SECTION, 30000));
-  const before = signs;
+  t.ok('/admin opens on the Playlists tab', await waitFor(isSelected('Playlists'), 30000));
+  t.equal('four tabs: Playlists, DeMu, Banned, Not in PI', await js(`[...document.querySelectorAll('[role=tab]')].map((b) => b.textContent.trim())`), ['Playlists', 'DeMu', 'Banned', 'Not in PI']);
   await wait(1500);
-  t.ok('opening /admin does not sign for the DeMu list (it waits for SHOW)', signs - before <= 1, `${signs - before} signatures`);
-  await press(`[...${SECTION}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'SHOW')`);
-  return waitFor(`document.querySelector('[data-testid=admin-demu-count]')`, 45000);
+  t.equal('the DeMu list is neither drawn nor read before its tab opens', [await js(`!!${SECTION}`), await reads('/api/demu/admin')], [false, 0]);
+  const before = signs;
+  await press(tabSel('DeMu'));
+  const ok = await waitFor(`document.querySelector('[data-testid=admin-demu-count]')`, 45000);
+  t.equal('the DeMu tab loads its list at once, with ONE signature (no SHOW, none doubled by StrictMode)', signs - before, 1);
+  t.equal('the tab is in the URL', await js(`location.hash`), '#demu');
+  return ok;
 };
+
+if (OFF) {
+  // ---- production's setup: the switch off, an admin named ---------------------------
+  const pl = await call('GET', '/api/community-playlists/admin');
+  t.equal('switch off: the playlists admin route, signed by the admin, is a 404', pl.status, 404);
+  const dm = await call('GET', '/api/demu/admin');
+  t.ok('switch off: /api/demu/admin answers the admin', dm.status === 200 && dm.body?.answered === true, `status ${dm.status}, answered ${dm.body?.answered}`);
+  await signIn();
+  await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+  const s0 = signs;
+  // A hash that names a tab this deploy does not have opens the one it has.
+  await send('Page.navigate', { url: `${APP}/admin#playlists` });
+  t.ok('switch off: /admin#playlists opens the DeMu tab', await waitFor(isSelected('DeMu'), 30000));
+  t.equal('switch off: one tab only, DeMu', await js(`[...document.querySelectorAll('[role=tab]')].map((b) => b.textContent.trim())`), ['DeMu']);
+  t.ok('switch off: the DeMu list loads by itself', await waitFor(`document.querySelector('[data-testid=admin-demu-count]')`, 45000));
+  await wait(1000);
+  t.equal('switch off: one signature, and no read of the playlists admin route', [signs - s0, await reads('/api/community-playlists')], [1, 0]);
+  t.ok('switch off: no horizontal overflow at 390', await js(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`));
+  await send('Page.navigate', { url: `${APP}/` });
+  await wait(800);
+  await js(`localStorage.removeItem('bmb:npub'); localStorage.removeItem('bmb:signer'); 1`);
+  await send('Page.navigate', { url: `${APP}/admin` });
+  t.ok('switch off, signed out: the page offers SIGN IN (the DeMu tab is the whole page)',
+    await waitFor(`[...document.querySelectorAll('main button')].some((b) => b.textContent.trim() === 'SIGN IN')`, 20000));
+  console.log(`\n${t.count - t.fails}/${t.count} passed`);
+  await exit(t.fails ? 1 : 0);
+}
 
 await signIn();
 await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
-t.ok('SHOW loads the list', await openAdmin());
+t.ok('the DeMu tab loads the list', await openAdmin());
+
+// ---- tabs: one section at a time, and a return reads nothing ----------------------------
+{
+  const s0 = signs;
+  const r0 = await reads('/api/demu/admin');
+  await press(tabSel('Banned'));
+  await waitFor(isSelected('Banned'), 5000);
+  t.equal('on the Banned tab the DeMu list is hidden', await visible('[data-testid=admin-demu]'), false);
+  t.equal('and the hash follows', await js(`location.hash`), '#banned');
+  await press(tabSel('DeMu'));
+  await waitFor(isSelected('DeMu'), 5000);
+  t.equal('back on DeMu: the list is there, with no new read and no new signature',
+    [await visible('[data-testid=admin-demu-count]'), signs - s0, (await reads('/api/demu/admin')) - r0], [true, 0, 0]);
+  t.equal('and the playlist rows are hidden', await visible('[data-testid=admin-playlists]'), false);
+  const s1 = signs;
+  await send('Page.reload');
+  t.ok('a reload keeps the DeMu tab', await waitFor(isSelected('DeMu'), 30000));
+  t.ok('and loads the list again', await waitFor(`document.querySelector('[data-testid=admin-demu-count]')`, 45000));
+  await wait(1000);
+  t.equal('/admin#demu signs once and never reads the playlists admin route', [signs - s1, await reads('/api/community-playlists/admin')], [1, 0]);
+}
 
 const api = (await call('GET', '/api/demu/admin')).body;
 const groups = api.groups;
@@ -173,8 +246,11 @@ t.ok('tags on the code list are listed too (Sovereign Feeds, Music Side Project)
 t.equal('the page draws one group per tag, with the blank group', await js(`document.querySelectorAll('[data-testid=admin-demu-group]').length`), groups.length);
 t.equal('the blank group has no box', await js(`${groupRow('(no generator tag)')}?.querySelector(':scope > [data-testid=demu-x]') ?? null`), null);
 t.ok('no X is drawn before one is saved', await js(`![...document.querySelectorAll('[data-testid=demu-x]')].some((b) => b.getAttribute('aria-checked') === 'true' && !b.title.startsWith('Always'))`));
-t.ok('the code hide list is shown as locked X\'s', await js(`(() => { const b = [...document.querySelectorAll('[data-testid=admin-demu-code] [data-testid=demu-x]')];
-  return b.length >= 20 && b.every((x) => x.disabled && x.getAttribute('aria-checked') === 'true'); })()`));
+// One locked box per line of lib/demu-hide-list.ts (albums and authors), counted from the route's
+// answer: a fixed number broke when #761 took the Homegrown Hits line out (20 -> 19).
+const codeBoxes = api.code.albums.length + api.code.authors.length;
+t.ok('the code hide list is shown as locked X\'s, one per line of lib/demu-hide-list.ts', await js(`(() => { const b = [...document.querySelectorAll('[data-testid=admin-demu-code] [data-testid=demu-x]')];
+  return b.length === ${codeBoxes} && b.length >= 15 && b.every((x) => x.disabled && x.getAttribute('aria-checked') === 'true'); })()`), `${codeBoxes} lines`);
 const msp = groups.find((g) => g.key === 'music side project');
 t.ok('the Music Side Project group names both MSP texts', msp && msp.texts.length >= 2, JSON.stringify(msp?.texts?.map((x) => x.text)));
 t.ok('the count line names the albums on /demu', /on \/demu, 0 hidden/.test(await countLine()), await countLine());
@@ -251,9 +327,7 @@ const albumBox = `[...document.querySelectorAll('[data-testid=admin-demu-group] 
 {
   await db.query("insert into demu_hides (kind, key, label, hidden_by) values ('tag', 'a gone tool', 'A Gone Tool', 'x')");
   await send('Page.reload');
-  await waitFor(SECTION);
-  await press(`[...${SECTION}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'SHOW')`);
-  await waitFor(`document.querySelector('[data-testid=admin-demu-orphans]')`, 30000);
+  await waitFor(`document.querySelector('[data-testid=admin-demu-orphans]')`, 45000);
   t.ok('a saved X that matches nothing is listed', await js(`document.querySelector('[data-testid=admin-demu-orphans]')?.textContent.includes('A Gone Tool')`));
   await press(`document.querySelector('[data-testid=admin-demu-orphans] summary')`);
   await press(`document.querySelector('[data-testid=admin-demu-orphans] [data-testid=demu-x]')`);
@@ -279,6 +353,21 @@ for (const [name, metrics] of [
   t.equal(`${name}: nothing past the right edge`, right, 0);
   const box = await js(`(() => { const r = document.querySelector('[data-testid=admin-demu-group] [data-testid=demu-x]').getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; })()`);
   t.equal(`${name}: a box is 28x28`, box, [28, 28]);
+  const tabSizes = await js(`[...document.querySelectorAll('[role=tab]')].map((b) => { const r = b.getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; })`);
+  t.ok(`${name}: every tab is 44 px tall and at least 24 px wide`, tabSizes.every(([w, h]) => h === 44 && w >= 24), JSON.stringify(tabSizes));
+}
+
+// ---- a link to the last tab, on a phone: the tab is scrolled into view ---------------------
+{
+  await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+  await js(`window.scrollTo(0, 0); 1`);
+  await send('Page.navigate', { url: `${APP}/admin#not-in-pi` });
+  t.ok('a typed hash switches the tab (hashchange)', await waitFor(isSelected('Not in PI'), 10000));
+  await wait(500);
+  const inView = await js(`(() => { const s = document.querySelector('[role=tablist]').getBoundingClientRect(); const r = ${tabSel('Not in PI')}.getBoundingClientRect();
+    return r.left >= s.left - 1 && r.right <= s.right + 1; })()`);
+  t.ok('390 px: the Not in PI tab is inside the strip, not past its edge', inView);
+  t.ok('390 px: no horizontal overflow with the tabs', await js(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`));
 }
 
 await db.query('delete from demu_hides');

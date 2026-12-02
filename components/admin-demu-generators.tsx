@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useApp } from '@/lib/store';
 import { NoSignerError, SignTimeoutError, signedFetch } from '@/lib/community/client';
 import type { DemuAdminList, DemuHideKind } from '@/lib/demu-admin';
@@ -15,7 +15,6 @@ interface Answer extends DemuAdminList {
 }
 
 type Load =
-  | { s: 'idle' }
   | { s: 'loading' }
   | { s: 'forbidden' }
   | { s: 'error'; why: string }
@@ -79,22 +78,25 @@ function XBox({ checked, label, disabled, busy, locked, onToggle }: {
  * saves at once, and the page then draws the list the server read back, so an X
  * that did not save is never drawn. The logic is in lib/demu-admin.ts.
  *
- * The first read is a SECOND signed request, so it waits for a press (SHOW):
- * opening the page never asks the signer twice. Signed out, the section draws
- * nothing: the playlists section above already offers SIGN IN.
+ * It is the DeMu tab of /admin (components/admin-page.tsx), which mounts it at
+ * the tab's first opening, for a signed-in account only (Chad, 2026-12-01: "If
+ * we're doing tabs, then just have it auto load"). So the list loads at once:
+ * one signature per visit, and none on a return to the tab, because the tab
+ * keeps it mounted.
  */
 export function AdminDemuGenerators() {
   const identity = useApp((s) => s.identity);
   const pubkey = identity?.pubkey ?? null;
-  // The list belongs to ONE account: another pubkey starts again at SHOW.
+  // The list belongs to ONE account: another pubkey loads again.
   const [loaded, setLoaded] = useState<{ pubkey: string; load: Load } | null>(null);
   // The one X being saved (`kind:key`); every box waits while it is out.
   const [saving, setSaving] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
-  if (!pubkey) return null;
-  const load: Load = loaded && loaded.pubkey === pubkey ? loaded.load : { s: 'idle' };
+  // The account whose first read went out. A ref, so the dev build's second
+  // effect run (React StrictMode) does not sign a second time.
+  const started = useRef<string | null>(null);
 
-  async function show(pk: string) {
+  const show = useCallback(async (pk: string) => {
     setLoaded({ pubkey: pk, load: { s: 'loading' } });
     setSaveError(null);
     let next: Load;
@@ -110,7 +112,16 @@ export function AdminDemuGenerators() {
       next = { s: 'error', why: signError(e, 'Could not load the DeMu list.') };
     }
     setLoaded({ pubkey: pk, load: next });
-  }
+  }, []);
+
+  useEffect(() => {
+    if (!pubkey || started.current === pubkey) return;
+    started.current = pubkey;
+    void show(pubkey);
+  }, [pubkey, show]);
+
+  if (!pubkey) return null;
+  const load: Load = loaded && loaded.pubkey === pubkey ? loaded.load : { s: 'loading' };
 
   async function toggle(pk: string, kind: DemuHideKind, key: string, hidden: boolean) {
     setSaving(`${kind}:${key}`);
@@ -121,13 +132,13 @@ export function AdminDemuGenerators() {
       const list = readAnswer(j);
       if (list) setLoaded({ pubkey: pk, load: { s: 'ok', list } });
       else if (r.status === 403) setLoaded({ pubkey: pk, load: { s: 'forbidden' } });
-      else if (r.status === 404) setSaveError('That is not on the DeMu list now. Press SHOW AGAIN.');
+      else if (r.status === 404) setSaveError('That is not on the DeMu list now. Press LOAD AGAIN.');
       else if (r.status === 503) setSaveError('No database is set up here, so the X was not saved.');
       // The server says whether it saved: an X goes on only after the roster answers.
       else if (r.ok) {
         setSaveError((j as { saved?: unknown } | null)?.saved === true
-          ? 'Saved, but the DeMu list is not loaded yet. Press SHOW AGAIN.'
-          : 'The DeMu list is not loaded yet, so the X was not saved. Press SHOW AGAIN.');
+          ? 'Saved, but the DeMu list is not loaded yet. Press LOAD AGAIN.'
+          : 'The DeMu list is not loaded yet, so the X was not saved. Press LOAD AGAIN.');
       }
       else setSaveError('Could not save the X. Nothing changed.');
     } catch (e) {
@@ -138,9 +149,10 @@ export function AdminDemuGenerators() {
   }
 
   return (
-    <section className="mt-12" aria-labelledby="admin-demu-head" data-testid="admin-demu">
-      <h2 id="admin-demu-head" className="font-display text-xl">DeMu list</h2>
-      <p className="mt-2 max-w-xl text-sm leading-relaxed text-bone/80">
+    <section aria-labelledby="admin-demu-head" data-testid="admin-demu">
+      {/* The tab names the section; the heading stays for a screen reader's list of headings. */}
+      <h2 id="admin-demu-head" className="sr-only">DeMu list</h2>
+      <p className="max-w-xl text-sm leading-relaxed text-bone/80">
         Every generator tag on the /demu albums, most albums first. A red X hides from /demu:
         on a tag, every album with that tag, new versions too; on an album, that album. A box
         with no X shows. Each click saves at once, and your signer asks each time.
@@ -151,9 +163,6 @@ export function AdminDemuGenerators() {
         feeds, feeds with no value block, and older copies of an album.
       </p>
 
-      {load.s === 'idle' && (
-        <button type="button" className="btn-ghost btn-compact mt-4" onClick={() => void show(pubkey)}>SHOW</button>
-      )}
       {load.s === 'loading' && <p className="mt-3 text-sm text-muted" role="status">Loading…</p>}
       {load.s === 'forbidden' && <p className="mt-3 text-sm text-bone/80" role="status">This account is not an admin.</p>}
       {load.s === 'error' && (
@@ -196,7 +205,7 @@ function DemuList({ list, saving, saveError, onToggle, onReload }: {
       {saveError && (
         <div className="mt-2 flex flex-wrap items-center gap-3">
           <p className="text-sm text-bone/80" role="alert">{saveError}</p>
-          <button type="button" className="btn-ghost btn-compact" onClick={onReload}>SHOW AGAIN</button>
+          <button type="button" className="btn-ghost btn-compact" onClick={onReload}>LOAD AGAIN</button>
         </div>
       )}
       <ul className="mt-3 flex flex-col gap-1">

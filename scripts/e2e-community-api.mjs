@@ -102,7 +102,7 @@ if (process.argv.includes('--off')) {
 // NEXT_PUBLIC_COMMUNITY_PLAYLISTS=on (production before launch), and pass the same
 // COMMUNITY_DB_URL to this script. A playlist published elsewhere (beta) must keep
 // working here — feed, cover, play by URL, find by guid — while the maker, the list,
-// search, admin and every write stay 404. Nothing can be written through the API with
+// search, the playlists admin and every write stay 404 (/admin itself shows its DeMu tab). Nothing can be written through the API with
 // the feature off, so the row goes straight into the store, and is deleted at the end.
 if (process.argv.includes('--feeds')) {
   const { default: pg } = await import('pg');
@@ -151,10 +151,14 @@ if (process.argv.includes('--feeds')) {
     check('feeds only: POST a playlist -> 404 (the maker is off)', write.status === 404, show(write));
     const search = await call('GET', `/api/search?q=${encodeURIComponent(title)}`);
     check('feeds only: search does not list it', !JSON.stringify(search.body ?? {}).includes(id), show(search).slice(0, 200));
-    for (const page of ['/playlists/make', '/admin']) {
-      const r = await fetch(`${APP}${page}`);
-      check(`feeds only: ${page} -> 404`, r.status === 404, String(r.status));
-    }
+    const make = await fetch(`${APP}/playlists/make`);
+    check('feeds only: /playlists/make -> 404', make.status === 404, String(make.status));
+    // /admin itself stays, because the server names an admin (ADMIN_NPUBS, as production does):
+    // its DeMu tab alone (lib/admin-gate.ts). The playlists admin route stays 404 with the switch.
+    const adminPage = await fetch(`${APP}/admin`);
+    check('feeds only: /admin -> 200 (an admin is named; the DeMu tab only)', adminPage.status === 200, String(adminPage.status));
+    const adminApi = await call('GET', `${PLAYLISTS}/admin`, { sk: ADMIN_SK });
+    check('feeds only: the playlists admin GET, signed by the admin -> 404', adminApi.status === 404, show(adminApi));
   } finally {
     await db.query('delete from community_playlists where id = $1', [id]);
     await db.end();

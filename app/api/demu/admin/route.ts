@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { getDemuGeneratorTexts, getDemuRoster } from '@/lib/pi';
 import { withErrorHandling, readCappedRequestJson, requireJsonBody, NO_STORE } from '@/lib/api-handler';
 import { rateLimit } from '@/lib/rate-limit';
-import { COMMUNITY_PLAYLISTS_ON } from '@/lib/curated-playlists';
+import { adminPageOn } from '@/lib/admin-gate';
 import { adminPubkeys } from '@/lib/community/auth';
 import { authenticate, NOT_FOUND, NOT_CONFIGURED } from '@/lib/community/http';
 import { communityStoreConfigured } from '@/lib/community/store';
@@ -18,9 +18,10 @@ import { DEMU_HIDE_AUTHORS, DEMU_HIDE_LIST } from '@/lib/demu-hide-list';
 //      database: the page draws only what was saved.
 //
 // Admin only, with the playlists admin's pattern (NIP-98 + ADMIN_NPUBS, 403, no
-// store) and behind the same switch, because /admin exists only where the
-// playlists feature is on. The generator text stays out of the public,
-// CDN-cached `/api/demu`.
+// store). It exists where /admin does (`adminPageOn`, lib/admin-gate.ts): the
+// playlists switch is on, or an admin is named. So production, with the switch
+// off and ADMIN_NPUBS set, has it; a deploy with neither answers 404. The
+// generator text stays out of the public, CDN-cached `/api/demu`.
 //
 // `answered: false` is "the roster is not loaded yet", never "no albums": the
 // section says so and offers TRY AGAIN. On a POST it carries `saved`, because an
@@ -51,7 +52,7 @@ async function adminAnswer() {
 export async function GET(req: Request) {
   const limited = rateLimit(req, 'demu:admin', 30);
   if (limited) return limited;
-  if (!COMMUNITY_PLAYLISTS_ON) return NOT_FOUND();
+  if (!adminPageOn()) return NOT_FOUND();
   return withErrorHandling(async () => {
     const auth = await authenticate(req, null);
     if (!auth.ok) return auth.response;
@@ -65,7 +66,7 @@ export async function POST(req: Request) {
   // One request per click, so more than the read's limit.
   const limited = rateLimit(req, 'demu:admin:x', 60);
   if (limited) return limited;
-  if (!COMMUNITY_PLAYLISTS_ON) return NOT_FOUND();
+  if (!adminPageOn()) return NOT_FOUND();
   const notJson = requireJsonBody(req);
   if (notJson) return notJson;
   return withErrorHandling(async () => {
