@@ -21,7 +21,7 @@ const BUILD_ID =
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {
-  env: { NEXT_PUBLIC_BUILD_ID: BUILD_ID },
+  env: { NEXT_PUBLIC_BUILD_ID: BUILD_ID, BUILD_TIME: String(Date.now()) },
   // Pin the workspace root so Next doesn't pick up an unrelated lockfile elsewhere
   // on disk (the parent dir has a bun.lock that's nothing to do with this app).
   outputFileTracingRoot: __dirname,

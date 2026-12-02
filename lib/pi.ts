@@ -41,7 +41,7 @@ import { DEMU_HIDE_AUTHORS, DEMU_HIDE_LIST } from './demu-hide-list';
 import { DEMU_COPY_MAX_AGE_MS, demuCopyIsBetter, demuCopyKey, demuCopyOf, demuIdsChanged, demuMemoryAfterRebuild, demuRefreshDue, parseDemuCopy } from './demu-copy';
 import type { DemuRosterState } from './demu-copy';
 import type { DemuAlbum, PiMusicRow, PiNewFeed } from './demu';
-import { BUILD_ID } from './build-id';
+import { BUILD_ID, BUILD_TIME } from './build-id';
 import { runAfter, vercelRuntime } from './vercel-runtime';
 import type { VercelRuntime } from './vercel-runtime';
 
@@ -719,7 +719,7 @@ async function refreshDemuRoster(): Promise<DemuRoster | null> {
     }
     const at = Date.now();
     const built: DemuRoster = {
-      albums, texts, builtAt: at, checkedAt: at, build: BUILD_ID, ...demuMemoryAfterRebuild(demuNow(), seen, BUILD_ID),
+      albums, texts, builtAt: at, checkedAt: at, build: BUILD_ID, deployedAt: BUILD_TIME, ...demuMemoryAfterRebuild(demuNow(), seen, BUILD_ID),
     };
     demuKeep(built);
     return built;
@@ -785,6 +785,8 @@ async function demuDeltaLookups(start: DemuRoster, now: number, done: Map<number
   for (const [id, at] of done) if (now - at > DEMU_DELTA_WINDOW_MS * 2) { done.delete(id); tries.delete(id); }
   const data = await pi<{ feeds?: unknown }>(`/recent/newfeeds?since=${Math.floor((now - DEMU_DELTA_WINDOW_MS) / 1000)}&max=1000`);
   if (!Array.isArray(data?.feeds)) throw new Error('/recent/newfeeds sent no feeds array');
+  const listed = new Set((data.feeds as PiNewFeed[]).map((f) => Number(f?.id)));
+  for (const id of tries.keys()) if (!listed.has(id)) tries.delete(id); // out of the window: never asked again
   const ids = demuDeltaPick(data.feeds as PiNewFeed[], new Set(start.albums.map((a) => a.id)), done);
   if (!ids.length) return;
   const rows: PiMusicRow[] = [];
@@ -850,6 +852,7 @@ async function readDemuCopy(runtime: VercelRuntime): Promise<DemuRoster | null> 
     if (raw) console.warn('[pi] DeMu saved copy refused (another version, too old, or not whole); rebuilding');
     return null;
   }
+  demuNewerDeployed = copy.deployedAt > BUILD_TIME;
   const albums = copy.albums.filter((a) => {
     const guid = a.podcastGuid?.toLowerCase();
     if (guid && DEMU_HIDDEN.has(guid)) return false;
@@ -869,7 +872,16 @@ async function adoptDemuCopy(runtime: VercelRuntime): Promise<DemuRoster | null>
   return demuNow();
 }
 
+/**
+ * The saved copy is from a NEWER deploy: this one was replaced, and somebody opened its own
+ * address. It keeps its own list and touches neither the copy nor the live site's CDN entry.
+ * A deploy that is rolled back to counts as older too: the copy then helps it start, and its
+ * own saves begin when that copy is gone, at most seven days later.
+ */
+let demuNewerDeployed = false;
+
 async function saveDemuCopy(runtime: VercelRuntime, r: DemuRoster): Promise<void> {
+  if (demuNewerDeployed) return;
   await runtime.write(DEMU_COPY_KEY, demuCopyOf(r), Math.floor(DEMU_COPY_MAX_AGE_MS / 1000));
 }
 
@@ -882,6 +894,9 @@ function rebuildDemu(): Promise<DemuRoster | null> {
 /** When the running refresh began; 0 for none. One that never ended frees its place after a minute. */
 let demuRefreshingSince = 0;
 const DEMU_REFRESH_STUCK_MS = 60_000;
+/** A rebuild that failed while a list is in hand waits this long: one reads up to 28 MB. */
+const DEMU_REBUILD_RETRY_MS = 60_000;
+let demuRebuildFailedAt = 0;
 /** The answer must reach the CDN before its copy is dropped, or the old list is stored again. */
 const DEMU_DROP_DELAY_MS = 1000;
 
@@ -900,7 +915,10 @@ function refreshDemuBehind(runtime: VercelRuntime, served: DemuRoster): void {
       // Another instance may have done it: its copy costs one store read and no PI call.
       const cur = await adoptDemuCopy(runtime) ?? served;
       const due = demuRefreshDue(cur, Date.now(), BUILD_ID, DEMU_ROSTER_FRESH_MS, DEMU_DELTA_EVERY_MS);
-      if (due === 'rebuild') await rebuildDemu();
+      if (due === 'rebuild') {
+        if (Date.now() - demuRebuildFailedAt < DEMU_REBUILD_RETRY_MS) return;
+        demuRebuildFailedAt = (await rebuildDemu()) ? 0 : Date.now();
+      }
       else if (due === 'check') {
         await refreshDemuDelta(cur)
           .catch((e) => console.warn('[pi] DeMu new-feed check failed; the list stays as it is:', e instanceof Error ? e.message : e));
@@ -909,7 +927,7 @@ function refreshDemuBehind(runtime: VercelRuntime, served: DemuRoster): void {
       if (!end) return;
       // A refresh that failed changed nothing, and must not write over a newer copy.
       if (end !== cur) await saveDemuCopy(runtime, end);
-      if (served.build !== end.build || demuIdsChanged(served.albums, end.albums)) {
+      if (!demuNewerDeployed && (served.build !== end.build || demuIdsChanged(served.albums, end.albums))) {
         await new Promise((resolve) => setTimeout(resolve, DEMU_DROP_DELAY_MS));
         await runtime.dropCdn(DEMU_CDN_TAG);
       }
@@ -946,12 +964,16 @@ export async function getDemuRoster(): Promise<{
     if (demuRefreshDue(cur, Date.now(), BUILD_ID, DEMU_ROSTER_FRESH_MS, DEMU_DELTA_EVERY_MS)) refreshDemuBehind(runtime, cur);
     return { albums: cur.albums, texts: cur.texts, answered: true, fetchedAt: cur.builtAt, thisDeploy: cur.build === BUILD_ID };
   }
+  const first = !demuInFlight;
   const rebuild = rebuildDemu();
-  // Past the bound the rebuild goes on, and the next load has it, from the copy too.
-  runAfter(async () => {
-    const r = await rebuild;
-    if (r) await saveDemuCopy(runtime, r);
-  });
+  // Past the bound the rebuild goes on, and the next load has it, from the copy too. The
+  // request that started it saves; others that wait for it do not save it again.
+  if (first) {
+    runAfter(async () => {
+      const r = await rebuild;
+      if (r) await saveDemuCopy(runtime, r);
+    });
+  }
   let timer: ReturnType<typeof setTimeout> | undefined;
   const built = await Promise.race([
     rebuild,

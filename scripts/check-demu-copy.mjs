@@ -28,6 +28,7 @@ const STATE = {
   builtAt: NOW - H,
   checkedAt: NOW - 60_000,
   build: 'aaa',
+  deployedAt: NOW - 2 * H,
   done: new Map([[9, NOW - H]]),
   tries: new Map([[8, 3]]),
 };
@@ -41,7 +42,7 @@ const parse = (v) => parseDemuCopy(v, NOW);
   check('a saved roster comes back whole: albums, texts, times, build', !!got
     && JSON.stringify(got.albums) === JSON.stringify(STATE.albums)
     && got.texts.get(1) === 'Sovereign Feeds' && got.texts.get(2) === ''
-    && got.builtAt === STATE.builtAt && got.checkedAt === STATE.checkedAt && got.build === 'aaa', got);
+    && got.deployedAt === STATE.deployedAt && got.builtAt === STATE.builtAt && got.checkedAt === STATE.checkedAt && got.build === 'aaa', got);
   check('the new-feed check\'s memory comes back, so no feed is looked up twice',
     got?.done.get(9) === NOW - H && got?.tries.get(8) === 3, got);
 }
@@ -65,7 +66,12 @@ for (const [why, v] of [
   ['built in the future', stored({ builtAt: NOW + H })],
   ['checked in the future', stored({ checkedAt: NOW + H })],
   ['no build', stored({ build: undefined })],
+  ['no deploy time', stored({ deployedAt: undefined })],
+  ['a guid that is not text: the hide list would throw on it', stored({ albums: [album(1), album(2, { podcastGuid: 7 })] })],
+  ['an author that is not text', stored({ albums: [album(1), album(2, { author: {} })] })],
+  ['a feed address that is not text', stored({ albums: [album(1), album(2, { url: 7 })] })],
 ]) check(`refused: ${why}`, parse(v) === null, parse(v));
+check('an album with no author and no guid is still an album', parse(stored({ albums: [album(1), { id: 2, title: 'x', medium: 'music' }] })) !== null);
 check('six days old is still shown', parse(stored({ builtAt: NOW - 6 * 24 * H, checkedAt: NOW - 6 * 24 * H })) !== null);
 check('the limit is the seven days #755 allows the CDN', DEMU_COPY_MAX_AGE_MS === 604_800_000);
 

@@ -108,6 +108,8 @@ Podcast Index credentials must never reach the browser. Enforced by file convent
 
 **Browser-only:** `lib/store.ts`, `lib/v4v/nwc.ts`/`webln.ts`/`lnaddr.ts`/`spark.ts`/`boostbox.ts`, `lib/nostr/`, `lib/storage.ts`, `lib/podcast-meta.ts` — they touch `window.*`, storage, IndexedDB, or WASM. SSR guards exist but assume client context.
 
+**Also server-only:** `lib/vercel-runtime.ts` (where the saved DeMu list is kept).
+
 **Isomorphic:** `lib/types.ts` (pure types), `lib/v4v/boost.ts` (orchestration).
 
 **A THIRD place is not part of this app: `services/nostr-index/`** — a separate Railway deployable with its own `package.json`, because it holds relay WebSockets open and a serverless function cannot. It is excluded from `tsconfig.json` and `eslint.config.mjs`, so **`npm run typecheck` and `npm run lint` do not cover it**. It never imports from `lib/` and `lib/` never from it (the relay lists and NIP-73 prefixes are deliberately duplicated); the app reaches it only through `lib/nostr-index-server.ts`, server-side.

@@ -17,3 +17,10 @@
  * bound and `activate` would delete the set it had just written.
  */
 export const BUILD_ID = process.env.NEXT_PUBLIC_BUILD_ID || 'dev';
+
+/**
+ * When this deploy was built, in ms; 0 in `next dev`. It orders two deploys, which a
+ * commit SHA cannot: an older deploy must not save over a newer one's copy of the /demu
+ * list (lib/demu-copy.ts). Inlined at build time, like the id above.
+ */
+export const BUILD_TIME = Number(process.env.BUILD_TIME) || 0;

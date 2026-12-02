@@ -205,6 +205,9 @@ try {
   t.equal('the last known list', f.ids, [...LIST, 7]);
   await wait(1500);
   t.equal('the copy is untouched', copy().build, 'last-deploy');
+  const tried = calls('/podcasts/bymedium');
+  await ask(); await ask(); await wait(800);
+  t.equal('a failed rebuild is not tried again at once', calls('/podcasts/bymedium'), tried);
   t.equal('and nothing is dropped', lines('drops.log'), []);
   t.ok('kept 15 s, so the next visit asks again', /s-maxage=15,/.test(f.cache), f.cache);
   await stop();
@@ -225,12 +228,34 @@ try {
   t.equal('the next visit does not have it', (await ask()).ids, [1, 2, 3]);
   await stop();
 
+  console.log('H2. an OLDER deploy, opened at its own address');
+  editCopy((x) => { x.build = 'next-deploy'; x.deployedAt = Date.now() + 1000; x.checkedAt = Date.now(); });
+  await start();
+  const h2 = await ask();
+  t.ok('answers at once', h2.ms < 1000 && h2.body.answered === true);
+  t.ok('and rebuilds for itself', await until(() => calls('/podcasts/bymedium') === 1));
+  await wait(SLOW_MS + 2500);
+  t.equal('but never saves over the newer deploy\'s list', copy().build, 'next-deploy');
+  t.equal('and never drops the live site\'s CDN entry', lines('drops.log'), []);
+  await stop();
+
   console.log('I. a copy this code did not write whole');
   editCopy((x) => { x.albums[0].medium = 'podcast'; });
   await start();
   const i = await ask();
   t.ok(`is not shown: it rebuilds (${Math.round(i.ms)} ms)`, i.ms >= SLOW_MS);
   t.equal('the right list', i.ids, [1, 2, 3]);
+  await stop();
+
+  console.log('I2. three visits at once with no list: one rebuild, one save');
+  rmSync(file('store.json'));
+  await start();
+  const i2 = await Promise.all([ask(), ask(), ask()]);
+  t.ok('all three get the list', i2.every((x) => x.ids.length === 3));
+  await until(() => lines('writes.log').length > 0);
+  await wait(500);
+  t.equal('one rebuild', calls('/podcasts/bymedium'), 1);
+  t.equal('one save', lines('writes.log').length, 1);
   await stop();
 
   console.log('J. no store at all (off Vercel): as before');
