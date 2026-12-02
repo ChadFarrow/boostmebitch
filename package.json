@@ -193,7 +193,8 @@
     "e2e:mentionlinks": "node scripts/e2e-mention-links.mjs",
     "e2e:newmusic": "node scripts/e2e-new-music.mjs",
     "check:irc": "node --experimental-strip-types scripts/check-irc.mjs",
-    "e2e:irc": "node --experimental-strip-types scripts/e2e-irc.mjs"
+    "e2e:irc": "node --experimental-strip-types scripts/e2e-irc.mjs",
+    "e2e:liveurl": "node scripts/e2e-live-show-url.mjs"
   },
   "dependencies": {
     "@buildonspark/spark-sdk": "^0.16.0",
