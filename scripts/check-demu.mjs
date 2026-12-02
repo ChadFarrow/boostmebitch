@@ -25,6 +25,7 @@ import {
   isDemuFeed, demuRosterRows, demuRosterFromPi, sortDemuAlbums, demuGroups, demuAge, demuDateLabel, matchesDemuQuery,
   hasValueBlock, demuValueGaps, keepWithValue, keepForDemu, mspFeedGuids, confirmValueMissing,
   demuAppOf, DEMU_APPS, DEMU_HOST_ICONS, DEMU_HOUSE_APPS, demuHostIcon, demuBreakdown, demuSiteOf, withCoverFallback, saysTest, demuCopyCandidates, demuCopiesToHide,
+  demuDeltaPick, demuRowFromPiFeed, demuDeltaMerge, DEMU_DELTA_EVERY_MS, DEMU_DELTA_WINDOW_MS, DEMU_DELTA_MAX_LOOKUPS,
 } from '../lib/demu.ts';
 import { DEMU_HIDE_LIST, DEMU_HIDE_AUTHORS } from '../lib/demu-hide-list.ts';
 import { DEMU_HOLIDAYS, thanksgivingDay, easterSunday, laborDay, demuHolidayOn, demuHolidayFor } from '../lib/demu-holiday.ts';
@@ -1120,6 +1121,82 @@ console.log('\nThe breakdown:');
     if (demuSiteOf(url) !== host) fail(`demuSiteOf(${JSON.stringify(url)}) gave ${demuSiteOf(url)}, want ${host}`);
     else ok(`demuSiteOf(${JSON.stringify(url)}) → ${host}`);
   }
+}
+
+// ── What is new between two rebuilds (Chad, 2026-12-02) ───────────────────────
+// "can't we just see what's new?" lib/pi.ts asks PI for the feeds ADDED in the last
+// three hours and adds the music ones that pass the same rules. These pure parts
+// decide which feeds to look up, what a looked-up feed is, and how the result joins
+// the roster; the calls are lib/pi.ts's (typechecked, reviewed, and run against PI
+// by the builder's test).
+console.log('\nThe new-feed check:');
+{
+  if (!(DEMU_DELTA_EVERY_MS < DEMU_DELTA_WINDOW_MS) || DEMU_DELTA_MAX_LOOKUPS !== 40) fail('the new-feed check constants moved');
+  else ok(`checks every ${DEMU_DELTA_EVERY_MS / 60000} min over a ${DEMU_DELTA_WINDOW_MS / 3600000} h window, at most ${DEMU_DELTA_MAX_LOOKUPS} lookups`);
+  const nf = (id, timeAdded, extra = {}) => ({ id, url: `https://x.example/${id}.xml`, timeAdded, ...extra });
+  const roster = new Set([5]);
+  const done = new Map([[6, 1]]);
+  const got = demuDeltaPick([
+    nf(1, 100), nf(2, 300), nf(3, 200, { dead: 1 }), nf(4, 250), nf(5, 400), nf(6, 500), nf(2, 300),
+    { id: 'x', timeAdded: 1 }, { id: -3, timeAdded: 1 }, { id: 7.5, timeAdded: 1 }, null, { timeAdded: 9 },
+  ], roster, done);
+  if (JSON.stringify(got) !== JSON.stringify([2, 4, 1])) fail(`demuDeltaPick gave ${JSON.stringify(got)}, want [2,4,1]`);
+  else ok('demuDeltaPick: newest first; not dead, not on the roster, not done, no bad id, no repeat');
+  const many = Array.from({ length: 100 }, (_, i) => nf(i + 1, i));
+  const capped = demuDeltaPick(many, new Set(), new Map());
+  if (capped.length !== 40 || capped[0] !== 100) fail(`demuDeltaPick cap gave ${capped.length} starting ${capped[0]}`);
+  else ok('demuDeltaPick: at most 40, the newest');
+  if (demuDeltaPick(many, new Set(), new Map(), 3).length !== 3) fail('demuDeltaPick ignores its limit');
+  else ok('demuDeltaPick: takes a limit');
+
+  const feed = (extra = {}) => ({ id: 9, podcastGuid: 'G-9', medium: 'music', title: 'T', author: 'A', image: 'https://i/1.jpg', artwork: 'https://i/2.jpg', url: 'https://self.example/9.xml', generator: 'Music Side Project Studio', dead: 0, episodeCount: 3, lastParseTime: 1700000000, lastUpdateTime: 1700000100, ...extra });
+  const checks = [
+    ['not parsed yet (lastParseTime 0)', demuRowFromPiFeed(feed({ lastParseTime: 0 })), null],
+    ['no lastParseTime at all', demuRowFromPiFeed(feed({ lastParseTime: undefined })), null],
+    ['no feed', demuRowFromPiFeed(undefined), null],
+    ['no id', demuRowFromPiFeed(feed({ id: 0 })), null],
+    ['parsed, a podcast', demuRowFromPiFeed(feed({ medium: 'podcast' })), 'other'],
+    ['parsed, no medium', demuRowFromPiFeed(feed({ medium: '' })), 'other'],
+  ];
+  for (const [label, g, want] of checks) {
+    if (g !== want) fail(`demuRowFromPiFeed(${label}) gave ${JSON.stringify(g)}, want ${want}`);
+    else ok(`demuRowFromPiFeed: ${label} → ${want}`);
+  }
+  const row = demuRowFromPiFeed(feed());
+  const wantRow = { id: 9, podcastGuid: 'G-9', title: 'T', author: 'A', image: 'https://i/1.jpg', artwork: 'https://i/2.jpg', url: 'https://self.example/9.xml', generator: 'Music Side Project Studio', dead: 0, episodeCount: 3, newestItemPubdate: 1700000100 };
+  if (JSON.stringify(row) !== JSON.stringify(wantRow)) fail(`demuRowFromPiFeed(music) gave ${JSON.stringify(row)}`);
+  else ok('demuRowFromPiFeed: a parsed music feed → the row the roster rules read, dated by lastUpdateTime');
+  const dated = demuRowFromPiFeed(feed(), 1700000999);
+  if (dated?.newestItemPubdate !== 1700000999) fail('the caller\'s newest track date does not win');
+  else ok('demuRowFromPiFeed: the newest track date, when given, wins over lastUpdateTime');
+  // The same rules as the rebuild: a row built here goes through demuRosterRows.
+  const pass = demuRosterFromPi({ feeds: [row] }, closedService);
+  if (!pass || pass.length !== 1 || pass[0].id !== 9 || pass[0].app !== 'msp') fail(`a new MSP feed through demuRosterRows gave ${JSON.stringify(pass)}`);
+  else ok('a new self-hosted feed passes demuRosterRows with its app badge');
+  for (const [label, extra] of [['a Wavlake generator', { generator: 'Wavlake' }], ['no generator field', { generator: undefined }], ['dead', { dead: 1 }], ['a closed host (RSS Blue)', { url: 'https://feeds.rssblue.com/x' }], ['Fountain', { generator: 'Fountain' }], ['Podhome', { generator: 'Podhome (https://www.podhome.fm)' }]]) {
+    const r = demuRowFromPiFeed(feed(extra));
+    const out = r && r !== 'other' ? demuRosterFromPi({ feeds: [r] }, closedService) : null;
+    if (out) fail(`a new feed with ${label} got through: ${JSON.stringify(out)}`);
+    else ok(`a new feed with ${label} does not pass demuRosterRows`);
+  }
+  // keepForDemu on a new feed: the value rule and the hide list apply as in the rebuild.
+  const cand = demuRosterFromPi({ feeds: [row] }, closedService);
+  const base = { valueIds: new Set(), batch: new Map(), items: new Map(), hidden: new Set(), hiddenAuthors: new Set() };
+  const nothing = keepForDemu(cand, base);
+  const paid = keepForDemu(cand, { ...base, batch: new Map([['g-9', true]]) });
+  const hid = keepForDemu(cand, { ...base, batch: new Map([['g-9', true]]), hidden: new Set(['g-9']) });
+  const itemPaid = keepForDemu(cand, { ...base, batch: new Map([['g-9', false]]), items: new Map([[9, true]]) });
+  if (nothing.length !== 0 || paid.length !== 1 || hid.length !== 0 || itemPaid.length !== 1) fail(`keepForDemu on a new feed: none ${nothing.length}, paid ${paid.length}, hidden ${hid.length}, item-paid ${itemPaid.length}`);
+  else ok('a new feed: no value block → out; a value block (live batch or an item) → in; on the hide list → out');
+
+  const A = (id, guid) => ({ id, title: `t${id}`, medium: 'music', ...(guid ? { podcastGuid: guid } : {}) });
+  const r0 = [A(1, 'aa'), A(2)];
+  const m1 = demuDeltaMerge(r0, [A(3, 'bb'), A(1, 'zz'), A(4, 'AA'), A(5), A(5), A(3, 'cc')]);
+  if (m1.added !== 2 || JSON.stringify(m1.albums.map((a) => a.id)) !== JSON.stringify([1, 2, 3, 5])) fail(`demuDeltaMerge gave ${JSON.stringify(m1.albums.map((a) => a.id))} added ${m1.added}`);
+  else ok('demuDeltaMerge: adds new ids; skips a known id, a known guid (any case) and a repeat; never moves a row');
+  const m2 = demuDeltaMerge(r0, [A(1, 'aa'), A(7, 'AA')]);
+  if (m2.added !== 0 || m2.albums !== r0) fail('demuDeltaMerge with nothing new did not return the roster itself');
+  else ok('demuDeltaMerge: nothing new → the same roster, 0 added');
 }
 
 for (const kind of ['group', 'age', 'date', 'sort', 'query', 'roster']) {

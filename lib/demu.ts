@@ -469,6 +469,116 @@ export function demuRosterFromPi(
   return albums.length ? albums : null;
 }
 
+// ─── What is NEW between two rebuilds (Chad, 2026-12-02) ─────────────────────
+//
+// "if this is just building a new list every hour, can't we just see what's
+// new?" The whole music list is 9.9 MB and `bymedium` ignores `since`, so the
+// roster is rebuilt every six hours. Between rebuilds lib/pi.ts asks Podcast
+// Index for the feeds ADDED since a few hours ago (`/recent/newfeeds?since=`,
+// 18 feeds per quarter hour, 21 KB on 2026-12-02), looks each new one up, and
+// adds the music ones that pass the SAME rules (`demuRosterRows`, `keepForDemu`).
+// An accelerator, never an authority: a feed that is not added now is added by
+// the next rebuild. What it does NOT do, left to the rebuild: the older-copy rule
+// (it needs the other albums' tracks), a cover borrowed from a track, and a feed
+// whose medium or generator CHANGED (it is not new).
+
+/** How far back the new-feed list reaches: a feed PI has not parsed yet is looked up again until it ages out. */
+export const DEMU_DELTA_WINDOW_MS = 3 * 60 * 60_000;
+/** The new-feed check runs when a request arrives and the last one is older than this. */
+export const DEMU_DELTA_EVERY_MS = 5 * 60_000;
+/** At most this many feeds are looked up in one check (PI answers one feed per call). */
+export const DEMU_DELTA_MAX_LOOKUPS = 40;
+
+/** One row of `/recent/newfeeds`: the fields the pick reads. */
+export interface PiNewFeed {
+  id?: unknown;
+  url?: unknown;
+  dead?: unknown;
+  timeAdded?: unknown;
+}
+
+/**
+ * The feed ids to look up: new, not dead, not already on the roster, and not
+ * looked up for good (`done`). Newest first, at most `limit`. Anything that is
+ * not a positive integer id is skipped, and a repeated id counts once.
+ */
+export function demuDeltaPick(
+  feeds: readonly PiNewFeed[],
+  rosterIds: ReadonlySet<number>,
+  done: ReadonlyMap<number, number>,
+  limit: number = DEMU_DELTA_MAX_LOOKUPS,
+): number[] {
+  const rows = feeds
+    .map((f) => ({ id: Number(f?.id), added: Number(f?.timeAdded), dead: Number(f?.dead) === 1 }))
+    .filter((f) => Number.isInteger(f.id) && f.id > 0 && !f.dead && !rosterIds.has(f.id) && !done.has(f.id));
+  rows.sort((a, b) => (Number.isFinite(b.added) ? b.added : 0) - (Number.isFinite(a.added) ? a.added : 0));
+  const out: number[] = [];
+  for (const r of rows) {
+    if (out.includes(r.id)) continue;
+    out.push(r.id);
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+/**
+ * One `/podcasts/byfeedid` feed → the row the roster rules read, or `null`:
+ * `null` when PI has not parsed it yet (`lastParseTime` 0 or absent: its medium
+ * is not known, so look again later) and `'other'` when it is parsed and is
+ * not music. `newestItemPubdate` comes from the caller (the feed record has
+ * none; its items do), else `lastUpdateTime`.
+ */
+export function demuRowFromPiFeed(feed: unknown, newestItemPubdate?: number): PiMusicRow | 'other' | null {
+  const f = feed as Record<string, unknown> | null;
+  const id = Number(f?.id);
+  if (!f || !Number.isInteger(id) || id <= 0) return null;
+  if (!(Number(f.lastParseTime) > 0)) return null;
+  if (f.medium !== 'music') return 'other';
+  const str = (v: unknown) => (typeof v === 'string' ? v : undefined);
+  const row: PiMusicRow = {
+    id,
+    podcastGuid: str(f.podcastGuid),
+    title: str(f.title),
+    author: str(f.author),
+    image: str(f.image),
+    artwork: str(f.artwork),
+    url: str(f.url),
+    // `generator` is ALWAYS a string for a PI feed (blank when it has none); a
+    // record without the field fails closed in `isDemuFeed`, as in the rebuild.
+    generator: typeof f.generator === 'string' ? f.generator : undefined,
+    dead: Number(f.dead) === 1 ? 1 : 0,
+    episodeCount: typeof f.episodeCount === 'number' ? f.episodeCount : undefined,
+  };
+  // The feed record has no newest-track date; the caller's (from the items) wins, else the time PI
+  // last updated the feed, which for a feed that is new to PI is about when it was added.
+  const when = typeof newestItemPubdate === 'number' && newestItemPubdate > 0 ? newestItemPubdate : Number(f.lastUpdateTime);
+  if (Number.isFinite(when) && when > 0) row.newestItemPubdate = when;
+  return row;
+}
+
+/**
+ * The roster plus the albums the new-feed check found. An album whose id or
+ * guid (lower-cased) is already on the roster is NOT added: a second row for one
+ * guid is the rebuild's to settle (`demuRosterRows` keeps the newer), and a
+ * check that replaced rows could move a listener's album under them.
+ */
+export function demuDeltaMerge(
+  roster: readonly DemuAlbum[],
+  found: readonly DemuAlbum[],
+): { albums: DemuAlbum[]; added: number } {
+  const ids = new Set(roster.map((a) => a.id));
+  const guids = new Set(roster.map((a) => a.podcastGuid?.toLowerCase()).filter((g): g is string => !!g));
+  const add: DemuAlbum[] = [];
+  for (const a of found) {
+    const g = a.podcastGuid?.toLowerCase();
+    if (ids.has(a.id) || (g && guids.has(g))) continue;
+    ids.add(a.id);
+    if (g) guids.add(g);
+    add.push(a);
+  }
+  return add.length ? { albums: [...roster, ...add], added: add.length } : { albums: roster as DemuAlbum[], added: 0 };
+}
+
 // ─── Chad's V4V rule: no <podcast:value>, not on /demu ───────────────────────
 //
 // Chad, 2026-11-16, about a radio station's archive on the list: "Remove
