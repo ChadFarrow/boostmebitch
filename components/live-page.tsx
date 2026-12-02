@@ -689,13 +689,36 @@ function ShowCard({ show }: { show: LiveShow }) {
     router.push('/');
   }
 
+  /**
+   * ▶ PLAY and the art: play the broadcast AND open its show — the hand-off
+   * above, so the address becomes the show's own (`/?podcast=<guid>`, written
+   * by `<HomePage>`'s mirror through `viewUrl`, the same param `showShareUrl`
+   * writes) and Back returns here.
+   *
+   * Chad, 2026-12-02, listening to MMO live: "When you bring up a live to
+   * listen to, instead of the URL having boostmebitch.com/live, can it have
+   * the actual page like the share button on the page has?" PLAY used to
+   * leave the address on `/live`, so a copy or a reload of it lost the show.
+   * A Nostr card already works this way: it opens `/stream/<naddr>`.
+   *
+   * `play` first, in the same press: the element starts inside the click,
+   * and `router.push` is a transition that renders after it. The player is
+   * NOT expanded here — a view pushed onto `/` above the player's own history
+   * entry is the known gap in docs/ui.md, and the mini-bar opens it.
+   */
+  function playAndOpen() {
+    if (!playable) return;
+    play(episode, podcast);
+    openShow();
+  }
+
   return (
     <LiveCard
       image={show.image}
       artwork={show.feedImage}
       title={show.feedTitle ?? show.title}
       seed={show.podcastGuid ?? String(show.feedId)}
-      onArtClick={playable ? () => play(episode, podcast) : undefined}
+      onArtClick={playable ? playAndOpen : undefined}
       artLabel={playable ? `Play ${show.title}` : undefined}
       badges={
         <>
@@ -738,7 +761,7 @@ function ShowCard({ show }: { show: LiveShow }) {
         <>
           <button
             type="button"
-            onClick={() => playable && play(episode, podcast)}
+            onClick={playAndOpen}
             disabled={!playable}
             className="btn-mini disabled:opacity-60 disabled:cursor-not-allowed"
             title={pending ? 'Not started yet' : undefined}
