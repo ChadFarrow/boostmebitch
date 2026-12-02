@@ -2,14 +2,15 @@ import sharp from 'sharp';
 import { batchEpisodes, episodeKey } from '../pi-batch';
 import { closedService } from '../moved-feeds';
 import { fetchImageBytes, IMAGE_PIXEL_LIMIT } from './checks';
-import { COVER_BG, COVER_JPEG, COVER_SIZE, composeCover } from './cover-compose';
+import { COVER_BG, COVER_JPEG, COVER_SIZE, composeCover, tilePrint } from './cover-compose';
+import { COVER_TILES, coverSpots, pickCoverTiles, type LoadedTile } from './cover-pick';
 import type { PlaylistSong } from './rules';
 
 // SERVER-ONLY. The 1400 x 1400 JPEG cover of a community playlist.
 
 export interface CoverResult {
   jpg: Buffer;
-  /** `art` the listener's link; `grid` the first songs' art; `song` one song's art; `note` the plain canvas. */
+  /** `art` the listener's link; `grid` the songs' first four different pictures; `song` one song's art; `note` the plain canvas. */
   source: 'art' | 'grid' | 'song' | 'note';
   /** True when a failure (a fetch or Podcast Index) caused a fallback: do not cache it long. */
   failed: boolean;
@@ -59,46 +60,41 @@ async function fitImage(url: string, size: number, as: 'png' | 'jpeg'): Promise<
   }
 }
 
-/** One grid tile. */
-const tile = (url: string) => fitImage(url, COVER_SIZE / 2, 'png');
-
-/**
- * The art of the first four songs, from one Podcast Index batch. `failed` when
- * Podcast Index could not be asked (an absent key, or a throw).
- */
-async function firstSongArt(songs: PlaylistSong[]): Promise<{ urls: (string | null)[]; failed: boolean }> {
-  const first = songs.slice(0, 4);
-  try {
-    const eps = first.length ? await batchEpisodes(first) : {};
-    // An absent key means Podcast Index could not be asked: that is a failure, not "no art".
-    const failed = first.some((s) => !(episodeKey(s) in eps));
-    return {
-      urls: first.map((s) => {
-        const e = eps[episodeKey(s)];
-        return e?.image ?? e?.feedImage ?? null;
-      }),
-      failed,
-    };
-  } catch {
-    return { urls: first.map(() => null), failed: true };
-  }
+/** One grid tile and its print. */
+async function tile(url: string): Promise<LoadedTile<Buffer>> {
+  const t = await fitImage(url, COVER_SIZE / 2, 'png');
+  return typeof t === 'string' ? t : { tile: t, print: await tilePrint(t) };
 }
 
-/** The 2 x 2 grid of the first four songs' art. Tiles are decoded one after another (memory). */
+/**
+ * Each song's art link, from one Podcast Index batch: null when it has none,
+ * undefined when Podcast Index could not be asked (an absent key).
+ */
+async function songArt(songs: readonly PlaylistSong[]): Promise<(string | null | undefined)[]> {
+  const eps = songs.length ? await batchEpisodes([...songs]) : {};
+  return songs.map((s) => {
+    if (!(episodeKey(s) in eps)) return undefined;
+    const e = eps[episodeKey(s)];
+    return e?.image ?? e?.feedImage ?? null;
+  });
+}
+
+/**
+ * The 2 x 2 grid of the first four DIFFERENT pictures of the songs, in playlist
+ * order (the rule, its caps and their numbers: cover-pick.ts). With fewer than
+ * four, `coverSpots` repeats what there is.
+ */
 async function buildGridCover(songs: PlaylistSong[]): Promise<{ jpg: Buffer; anyTile: boolean; failed: boolean }> {
-  const art = await firstSongArt(songs);
-  let failed = art.failed;
-  const urls = art.urls;
-  const tiles: (Buffer | null)[] = [];
-  for (const u of urls) {
+  const { tiles, failed } = await pickCoverTiles(songs, {
+    artOf: songArt,
     // A host that CLOSED is not asked at all (`lib/moved-feeds.ts`): every file
     // there answers 410, and it is no failure of ours.
-    if (!u || closedService(u)) { tiles.push(null); continue; }
-    const t = await tile(u);
-    if (t === 'transient') failed = true;
-    tiles.push(t === 'unusable' || t === 'transient' ? null : t);
-  }
-  return { jpg: await composeCover(tiles), anyTile: tiles.some(Boolean), failed };
+    closed: (u) => !!closedService(u),
+    load: tile,
+    now: Date.now,
+  });
+  const jpg = await composeCover(coverSpots(tiles.length).map((i) => tiles[i]));
+  return { jpg, anyTile: tiles.length > 0, failed };
 }
 
 /** The listener's art link when it reads, else the grid, else the note. */
@@ -123,9 +119,16 @@ export async function buildCover(artUrl: string | null, songs: PlaylistSong[]): 
  * itself.
  */
 export async function buildFirstSongCover(songs: PlaylistSong[]): Promise<CoverResult> {
-  const art = await firstSongArt(songs);
-  let failed = art.failed;
-  for (const u of art.urls) {
+  let failed = false;
+  let art: (string | null | undefined)[] = [];
+  try {
+    // The first four only, whatever the caller passes: the grid's walk is not this style's.
+    art = await songArt(songs.slice(0, COVER_TILES));
+  } catch {
+    failed = true;
+  }
+  if (art.includes(undefined)) failed = true;
+  for (const u of art) {
     if (!u || closedService(u)) continue;
     const img = await fitImage(u, COVER_SIZE, 'jpeg');
     if (img === 'transient') { failed = true; continue; }
