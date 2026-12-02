@@ -675,7 +675,7 @@ upgrade rather than forcing it.
 |---|---|
 | `COMMUNITY_DB_URL` | Postgres connection string. Unset: the list route answers `{ playlists: [] }` and the other routes answer 503 `playlists are not configured` |
 | `COMMUNITY_DB_CA` | Optional root CA (PEM, or one line with `\n`) for a TLS server. Unset: the URL decides, so a local non-TLS Postgres works |
-| `ADMIN_NPUBS` | npubs (comma or space separated) that may use `/api/community-playlists/admin` |
+| `ADMIN_NPUBS` | npubs (comma or space separated) that may use `/api/community-playlists/admin` and `/api/demu/admin`. With the playlists switch OFF, a valid npub here is also what makes `/admin` exist, with its DeMu tab alone (`adminPageOn`, `lib/admin-gate.ts`); unset there, `/admin` and `/api/demu/admin` are a 404. The page reads it at BUILD time, the routes per request |
 | `NEXT_PUBLIC_COMMUNITY_PLAYLISTS` | `on` turns every community-playlist route and surface on; anything else answers 404, except the reads `COMMUNITY_FEEDS` keeps |
 | `COMMUNITY_FEEDS` | Server only. `on` keeps a published playlist working with the feature off: its feed and cover (`/feeds/playlists/*`), playing it from its feed URL, and finding it by guid. The maker, the list, search, admin and every write stay 404 |
 | `NEXT_PUBLIC_COMMUNITY_FEED_ORIGIN` | Origin of the public feed URLs. Default `https://www.boostmebuddy.com`; local tests set `http://localhost:3123` |
@@ -694,10 +694,11 @@ upgrade rather than forcing it.
 1. `COMMUNITY_DB_URL` (the same value on both, and the same database beta uses), `COMMUNITY_DB_CA` if needed, and `COMMUNITY_FEEDS=on`.
 2. Leave `NEXT_PUBLIC_COMMUNITY_PLAYLISTS` and `NEXT_PUBLIC_COMMUNITY_FEED_ORIGIN` UNSET: the feature is off, and the feed origin defaults to `https://www.boostmebuddy.com`.
 3. `buddy-sign-cors` must be deployed on `boostmebuddy`: beta's notes for these playlists are Buddy notes, signed by Buddy's site key from the bitch origin. Without it a site-signed note for a playlist song fails (the payment is unaffected).
+4. `ADMIN_NPUBS` on `boostmebitch` only: Chad's npub alone (Chad, 2026-12-01: "admin is just me"), set 2026-12-01. It gives production `/admin` with the DeMu tab alone; the playlist tabs and `/api/community-playlists/admin` stay off with the switch. `boostmebuddy` has none, so `/admin` is a 404 there.
 
 **Beta (now).** The `boostmebitch` project, Preview environment, every variable scoped to the branch `beta`, so a PR preview gets none of them and the feature is off there: `COMMUNITY_DB_URL` (the real database), `COMMUNITY_DB_CA` if needed, `NEXT_PUBLIC_COMMUNITY_PLAYLISTS=on` and `ADMIN_NPUBS`. Leave `NEXT_PUBLIC_COMMUNITY_FEED_ORIGIN` UNSET, so beta publishes every playlist at its final Buddy address. Then redeploy `beta` (`npm run beta -- rebuild` and the push it prints, or a redeploy in Vercel).
 
-**Launch (when Chad turns it on).** On BOTH production projects add `ADMIN_NPUBS` and `NEXT_PUBLIC_COMMUNITY_PLAYLISTS=on`, then deploy `boostmebuddy` before `boostmebitch`. Nothing moves: every feed already has its final address. `COMMUNITY_FEEDS` may stay; the feature switch covers it.
+**Launch (when Chad turns it on).** On BOTH production projects add `NEXT_PUBLIC_COMMUNITY_PLAYLISTS=on`, and `ADMIN_NPUBS` where it is missing (`boostmebuddy`), then deploy `boostmebuddy` before `boostmebitch`. Nothing moves: every feed already has its final address. `COMMUNITY_FEEDS` may stay; the feature switch covers it.
 
 **The feeds are part of every playlist's address.** With both `NEXT_PUBLIC_COMMUNITY_PLAYLISTS` and `COMMUNITY_FEEDS` off on `boostmebuddy`, every `/feeds/playlists/*` answers 404, so every podcast app subscribed to a playlist loses it. To stop new playlists and keep the feeds, turn the feature switch off and leave `COMMUNITY_FEEDS=on`.
 

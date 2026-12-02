@@ -167,7 +167,11 @@ if (OFF) {
   t.equal('no stored rows, no EDIT', await js(`document.querySelectorAll('a[data-edit-playlist]').length`), 0);
   t.equal('the page never asked the store', await js(`window.__fetched.filter((u) => u.includes('/api/community-playlists')).length`), 0);
   t.ok('off: no horizontal overflow', await overflowFree());
-  t.equal('off: /admin is a 404', (await fetch(`${APP}/admin`)).status, 404);
+  // The same server command carries ADMIN_NPUBS, and an admin named is what keeps /admin with the
+  // switch off: its DeMu tab alone, as on production (lib/admin-gate.ts). The playlist tabs are not there.
+  const adminRes = await fetch(`${APP}/admin`);
+  const adminHtml = await adminRes.text();
+  t.equal('off: /admin with ADMIN_NPUBS is 200 with ONE tab, DeMu', [adminRes.status, (adminHtml.match(/role="tab"/g) ?? []).length, /role="tab"[^>]*>DeMu</.test(adminHtml)], [200, 1, true]);
   console.log(`\n${t.count - t.fails}/${t.count} passed`);
   await exit(t.fails ? 1 : 0);
 }
@@ -928,6 +932,11 @@ const as = async (key, hex) => {
 const inDialog = (label) => `[...document.querySelectorAll('[role=dialog] button')].find((b) => b.textContent.trim() === ${JSON.stringify(label)})`;
 const rowBtn = (pid, label) => `[...document.querySelector('[data-admin-playlist="${pid}"]').querySelectorAll('button')].find((b) => b.textContent.trim() === ${JSON.stringify(label)})`;
 const adminIds = () => js(`[...document.querySelectorAll('[data-admin-playlist]')].map((e) => e.getAttribute('data-admin-playlist'))`);
+// /admin shows one tab at a time (components/admin-page.tsx); each section is drawn only on its tab.
+const tabTo = async (label) => {
+  const ok = await click(`[...document.querySelectorAll('[role=tab]')].find((b) => b.textContent.trim() === ${JSON.stringify(label)})`);
+  return ok && waitFor(`[...document.querySelectorAll('[role=tab]')].find((b) => b.textContent.trim() === ${JSON.stringify(label)})?.getAttribute('aria-selected') === 'true'`, 5000);
+};
 
 // signed out
 await js(`localStorage.removeItem('bmb:npub'); localStorage.removeItem('bmb:signer'); 1`);
@@ -950,6 +959,8 @@ const ids = await adminIds();
 t.ok('rows are newest first (B1, A2, A1 in that order)', ids.indexOf(pb1.id) < ids.indexOf(pa2.id) && ids.indexOf(pa2.id) < ids.indexOf(pa1.id), ids.join(','));
 // The fallback list: Podcast Index does not list a localhost feed, so A1 is in it, with
 // its feed address, COPY and PI's own form (Chad adds it by hand; the form has a captcha).
+t.ok('admin: the Not in PI tab opens', await tabTo('Not in PI'));
+t.equal('admin: one section at a time: no playlist row on the Not in PI tab', await js(`document.querySelectorAll('[data-admin-playlist]').length`), 0);
 t.ok('admin: "Not in Podcast Index" lists a playlist PI does not list', await waitFor(`!!document.querySelector('[data-admin-unlisted="${pa1.id}"]')`, 10000),
   await js(`document.querySelector('[data-testid=admin-pi-unknown]')?.innerText ?? 'no unknown note'`));
 t.equal('admin: an unlisted row: its feed address, COPY, and the PI form in a new tab',
@@ -957,14 +968,19 @@ t.equal('admin: an unlisted row: its feed address, COPY, and the PI form in a ne
     return [li.innerText.includes(${JSON.stringify(communityFeed(pa1.id))}), [...li.querySelectorAll('button')].some((b) => b.textContent.trim() === 'COPY'),
       a && [a.href, a.target, a.rel, a.textContent.trim()], li.innerText.includes('not told yet')]; })()`),
   [true, true, ['https://podcastindex.org/add', '_blank', 'noopener noreferrer', 'OPEN PI FORM →'], true]);
+t.ok('admin: back to the Playlists tab', await tabTo('Playlists'));
+t.ok('admin: the rows are there again', await waitFor(`document.querySelectorAll('[data-admin-playlist]').length >= 3`, 5000));
 const rowText = await js(`document.querySelector('[data-admin-playlist="${pa1.id}"]').innerText`);
 t.ok('a row: title, 12 songs, a short npub', rowText.includes(A1) && rowText.includes('12 songs') && rowText.includes('npub1'), rowText);
 t.ok('a row: DELETE and BAN MAKER', await js(`!!${rowBtn(pa1.id, 'DELETE')} && !!${rowBtn(pa1.id, 'BAN MAKER')}`));
 // A localhost cover is refused by the proxy in dev (safeFetch) and the thumb falls back, so the request is the proof.
 t.ok('a row: the cover is asked of /api/art first', await waitFor(`performance.getEntriesByType('resource').some((e) => e.name.includes('/api/art?url=') && e.name.includes(${JSON.stringify(encodeURIComponent(pa1.id))}))`, 15000));
-t.ok('the Banned list is there', (await body()).includes('Banned'));
-t.ok('admin: no horizontal overflow', await overflowFree());
 t.equal('admin: every control at least 24 x 24', await tooSmall('main button, main a', 24, 24), []);
+t.ok('admin: no horizontal overflow', await overflowFree());
+t.ok('the Banned tab is there', await tabTo('Banned'));
+t.ok('and says no one is banned', await waitFor(`document.querySelector('main')?.innerText.includes('No one is banned.')`, 5000));
+t.ok('admin: the tab is in the URL', await js(`location.hash === '#banned'`));
+await tabTo('Playlists');
 
 // DELETE asks first
 await click(rowBtn(pa1.id, 'DELETE'));
@@ -996,7 +1012,7 @@ const publishRefused = async (title) => {
 };
 const unbanFirst = async () => {
   await as(ADMIN_SK, adminPk);
-  await go('/admin');
+  await go('/admin#banned');
   if (!(await waitFor(`document.querySelectorAll('[data-admin-ban]').length === 1`, 30000))) return false;
   await click(byText('UNBAN'));
   return waitFor(`document.querySelectorAll('[data-admin-ban]').length === 0`, 20000);
@@ -1014,11 +1030,14 @@ t.ok('with BAN AND DELETE ALL, BAN ONLY and CANCEL', await js(`['BAN AND DELETE 
 t.ok('the dialog names the maker by short npub too', await js(`document.querySelector('[role=dialog]').innerText.includes('npub1')`));
 t.equal('the three buttons are at least 24 x 24', await tooSmall('[role=dialog] button', 24, 24), []);
 await click(inDialog('BAN ONLY'));
+await waitFor(`document.querySelector('[data-testid=admin-note]')?.textContent === 'Banned.'`, 20000);
+await tabTo('Banned');
 t.ok('BAN ONLY: the maker is in the Banned list', await waitFor(`document.querySelectorAll('[data-admin-ban]').length === 1`, 20000));
+t.equal('a banned row has UNBAN at least 24 x 24', await tooSmall('[data-admin-ban] button', 24, 24), []);
+await tabTo('Playlists');
 t.equal('BAN ONLY: both playlists stay in the admin list', [(await adminIds()).includes(pa2.id), (await adminIds()).includes(pa4.id)], [true, true]);
 t.equal('BAN ONLY: both feeds still answer 200', [(await fetch(communityFeed(pa2.id))).status, (await fetch(communityFeed(pa4.id))).status], [200, 200]);
 t.equal('BAN ONLY: both stay on /playlists', await onPlaylists([A2, A4]), [true, true]);
-t.equal('a banned row has UNBAN at least 24 x 24', await tooSmall('[data-admin-ban] button', 24, 24), []);
 t.ok('BAN ONLY: the maker PUBLISH is refused', await publishRefused(`e2e admin A3 ${tag}`));
 t.ok('UNBAN after BAN ONLY', await unbanFirst());
 
@@ -1028,7 +1047,10 @@ await waitFor(`document.querySelector('[data-admin-playlist="${pa4.id}"]')`, 300
 await click(rowBtn(pa2.id, 'BAN MAKER'));
 await waitFor(`document.querySelector('[role=dialog]')`);
 await click(inDialog('BAN AND DELETE ALL'));
+await waitFor(`document.querySelector('[data-testid=admin-note]')?.textContent.startsWith('Banned.')`, 20000);
+await tabTo('Banned');
 t.ok('BAN AND DELETE ALL: the maker is in the Banned list', await waitFor(`document.querySelectorAll('[data-admin-ban]').length === 1`, 20000));
+await tabTo('Playlists');
 t.equal('BOTH of the maker playlists are gone from the admin list', [(await adminIds()).includes(pa2.id), (await adminIds()).includes(pa4.id)], [false, false]);
 t.ok('the other maker is untouched', (await adminIds()).includes(pb1.id));
 t.equal('BOTH feeds answer 410', [(await fetch(communityFeed(pa2.id))).status, (await fetch(communityFeed(pa4.id))).status], [410, 410]);
