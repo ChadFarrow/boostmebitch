@@ -78,8 +78,12 @@ export function DemuAboutPage() {
   const b = useMemo(() => (load.status === 'loaded' ? demuBreakdown(load.albums) : null), [load]);
   const hosts = b ? (allSites ? b.hosts : b.hosts.slice(0, SITES_SHOWN)) : [];
 
+  // A readable column (768 px: about 90 characters of this mono text a line), centered in
+  // the page's content width (Chad, 2026-12-02: "can this text be wider to fit the page?",
+  // then "or more centered"). Full width ran lines to 149 characters, over the bright art
+  // on the right; a phone is narrower than the column, so it is unchanged.
   return (
-    <article className="max-w-xl pb-16">
+    <article data-demu-about-article className="max-w-3xl mx-auto pb-16">
       <p className="text-sm">
         <Link href="/demu" className="text-muted hover:text-bone">← DeMu</Link>
       </p>
