@@ -23,6 +23,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { checker, wait } from './cdp.mjs';
 import { DEMU_HIDE_LIST } from '../lib/demu-hide-list.ts';
+import { demuTagGroup } from '../lib/demu-admin.ts';
+import { DEMU_PLATFORM_GENERATORS, DEMU_TOOL_GENERATORS, generatorMatches } from '../lib/demu-generators.ts';
 
 if (!existsSync('.next/BUILD_ID')) {
   console.error('No build. Run npm run build first.');
@@ -65,6 +67,13 @@ globalThis.fetch = async (input, init) => {
   if (at === '/podcasts/byfeedid') return answer({ feed: pi.fresh.find((f) => String(f.id) === url.searchParams.get('id')) ?? null });
   return answer({});
 };
+// Chad's red X's live in Postgres. With E2E_HIDES=1 the one query the page makes answers the
+// rows of hides.json, so a tag X can be tested with no database. The route loads pg with
+// import(), which shares the CJS module cache, so patching the Pool class here reaches it.
+if (process.env.E2E_HIDES === '1') {
+  const pg = require(require.resolve('pg', { paths: [process.cwd()] }));
+  pg.Pool.prototype.query = async () => ({ rows: read('hides.json') });
+}
 if (process.env.E2E_STORE === '1') {
   globalThis[Symbol.for('@vercel/request-context')] = { get: () => ({
     cache: {
@@ -281,6 +290,33 @@ try {
   const k = await ask();
   t.ok('"not loaded", never an empty list, and no CDN keeps it', k.body.answered === false && /no-store/.test(k.cache), `${JSON.stringify(k.body)} ${k.cache}`);
   t.ok('and no copy is saved', !existsSync(file('store.json')));
+  await stop();
+  console.log('L. a tag X holds for a feed the new-feed check adds, on the FIRST answer that shows it');
+  // Chad X'd the Sunami tag. The feed the check adds is a Sunami feed, so it must never be
+  // listed, and a Sovereign Feeds feed added in the same check must be.
+  const sunami = demuTagGroup('Sunami 2.1', [...DEMU_TOOL_GENERATORS, ...DEMU_PLATFORM_GENERATORS], generatorMatches);
+  t.ok('the Sunami tag has a key', sunami.key !== '', JSON.stringify(sunami));
+  const sovereign = demuTagGroup('Sovereign Feeds', [...DEMU_TOOL_GENERATORS, ...DEMU_PLATFORM_GENERATORS], generatorMatches);
+  put('hides.json', [{ kind: 'tag', key: sovereign.key }]);
+  rmSync(file('store.json'), { force: true });
+  put('pi.json', { music: MUSIC, fresh: [] });
+  await start({ env: { E2E_HIDES: '1', COMMUNITY_DB_URL: 'postgres://fake/fake' } });
+  t.equal('control: a tag X on Sovereign Feeds hides every album the rebuild made', (await ask()).ids, []);
+  await stop();
+  put('hides.json', [{ kind: 'tag', key: sunami.key }]);
+  rmSync(file('store.json'), { force: true });
+  await start({ env: { E2E_HIDES: '1', COMMUNITY_DB_URL: 'postgres://fake/fake' } });
+  t.equal('the list before the check', (await ask()).ids, LIST);
+  t.ok('the copy is saved', await until(() => existsSync(file('store.json'))));
+  await stop();
+  put('pi.json', { music: MUSIC, fresh: [row(20, { generator: 'Sunami 2.1' }), row(21)] });
+  editCopy((x) => { x.checkedAt -= 6 * 60_000; });
+  await start({ env: { E2E_HIDES: '1', COMMUNITY_DB_URL: 'postgres://fake/fake' } });
+  t.equal('the answer that starts the check has neither', (await ask()).ids, LIST);
+  t.ok('the check adds both to the roster', await until(() => copy().albums.some((x) => x.id === 20) && copy().albums.some((x) => x.id === 21)));
+  t.equal('with their generator texts', copy().texts.filter(([id]) => id >= 20), [[20, 'Sunami 2.1'], [21, 'Sovereign Feeds']]);
+  const l = await ask();
+  t.equal('the FIRST answer with a new album: the Sovereign feed shows, the X\'d Sunami feed does not', l.ids, [...LIST, 21]);
   await stop();
 } catch (e) {
   t.fail('the run stopped', e?.stack ?? String(e));
