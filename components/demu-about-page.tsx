@@ -87,7 +87,8 @@ export function DemuAboutPage() {
       <p className="mt-4 text-lg leading-snug text-bone">DeMu is music made and hosted by the artists themselves.</p>
       <p className="mt-3 text-sm leading-relaxed text-bone/80">
         These feeds have no label and no big platform in between. The artist has their own website, their own feed and
-        their own wallet. When you stream sats or send a boost, it goes straight to the artist.
+        their own wallet. When you stream sats or send a boost, it is paid to the people the artist names in their own
+        feed.
       </p>
 
       <div data-demu-about-total className="mt-5 border border-bolt/40 px-4 py-3">
@@ -180,7 +181,7 @@ export function DemuAboutPage() {
 
       <h2 className="mt-8 font-mono text-[11px] font-semibold uppercase tracking-[0.18em] text-bolt">Something looks wrong?</h2>
       <p className="mt-2 text-sm leading-relaxed text-bone/80">
-        We look over the list by hand. Tell us with “Report a bug” in the menu.
+        We look over the list by hand. Tell us with “Report a bug” in the menu at the top right.
       </p>
     </article>
   );

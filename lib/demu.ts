@@ -317,7 +317,7 @@ export const DEMU_OWN_TOOL_LABEL = 'Their own tool, or by hand';
  * - `tools`: feeds per app that made them, most first; `self` (a tool we do not
  *   name, or no tag) comes last under `DEMU_OWN_TOOL_LABEL`.
  * - `hosts`: feeds per site, most first (ties by name); `icon` is the site's saved
- *   icon when its rows carry one.
+ *   icon (`demuHostIcon`), whatever tool made the feeds.
  */
 export interface DemuBreakdown {
   feeds: number;
@@ -330,13 +330,16 @@ export function demuBreakdown(albums: readonly DemuAlbum[]): DemuBreakdown {
   const byApp = new Map<DemuApp, number>();
   const byHost = new Map<string, { feeds: number; icon?: string }>();
   for (const a of albums) {
-    const app: DemuApp = a.app && a.app in DEMU_APPS ? a.app : 'self';
+    const app: DemuApp = a.app && Object.hasOwn(DEMU_APPS, a.app) ? a.app : 'self';
     byApp.set(app, (byApp.get(app) ?? 0) + 1);
     const host = demuSiteOf(a.url);
     if (!host) continue;
     const held = byHost.get(host) ?? { feeds: 0 };
     held.feeds += 1;
-    if (a.hostIcon) held.icon = a.hostIcon;
+    // From the address itself, not from `a.hostIcon`: that one is set only for the house apps, so a
+    // site whose feeds are all Sunami rows would lose its saved icon here.
+    const icon = demuHostIcon(a.url);
+    if (icon) held.icon = icon;
     byHost.set(host, held);
   }
   const tools = [...byApp.entries()]

@@ -1073,14 +1073,15 @@ console.log('\nThe breakdown:');
     A(10, 'self', undefined),
     A(11, 'musicindex', 'https://d.example/11.xml'),
     A(12, 'sunami', 'https://sub.c.example/12.xml'),        // a subdomain IS another site
+    A(13, 'sunami', 'https://www.leuenbergmusic.com/13.xml'), // a tool with a logo on a site with a saved icon: the host keeps its icon
   ];
   const got = demuBreakdown(rows);
   const want = {
-    feeds: 12,
-    sites: 6,
+    feeds: 13,
+    sites: 7,
     tools: [
       { app: 'msp', label: 'Music Side Project', feeds: 3 },
-      { app: 'sunami', label: 'Sunami', feeds: 2 },
+      { app: 'sunami', label: 'Sunami', feeds: 3 },
       { app: 'demutemplate', label: 'DeMu template', feeds: 1 },
       { app: 'musicindex', label: 'Music Index Studio', feeds: 1 },
       { app: 'sovereign', label: 'Sovereign Feeds', feeds: 1 },
@@ -1092,6 +1093,7 @@ console.log('\nThe breakdown:');
       { host: 'henrikflyman.com', feeds: 2, icon: 'henrikflyman.com' },
       { host: 'b.example', feeds: 1 },
       { host: 'd.example', feeds: 1 },
+      { host: 'leuenbergmusic.com', feeds: 1, icon: 'leuenbergmusic.com' },
       { host: 'sub.c.example', feeds: 1 },
     ],
   };
