@@ -623,9 +623,12 @@ if (TEST_ORIGIN) {
     && !n1?.content.includes(`/?podcast=${encodeURIComponent(PL_GUID)}`), n1?.content);
   t.equal(`the playlist's i tag hint is on the hosted origin (${HOSTED_ORIGIN})`,
     tagsOf(n1, 'i').find((x) => x[1] === `podcast:guid:${PL_GUID}`)?.[2], `${HOSTED_ORIGIN}/?podcast=${encodeURIComponent(PL_GUID)}`);
-  t.ok("the Heard-on line is a block of its own under the sentence (one blank line between), and the listen links after it name the song's OWN album",
-    heard1 > 0 && heard1 === lines1.indexOf(sentence1) + 2 && lines1[heard1 - 1] === ''
-    && lines1.findIndex((l) => l.startsWith(`${BUDDY.origin}/?podcast=${encodeURIComponent(song.podcastGuid)}`)) > heard1 + 1, n1?.content);
+  t.ok('the Heard-on line is a block of its own under the sentence (one blank line between)',
+    heard1 > 0 && heard1 === lines1.indexOf(sentence1) + 2 && lines1[heard1 - 1] === '', n1?.content);
+  // The `https://…/?podcast=<album>` listen link left the body on 2026-11-22 (docs/nostr.md,
+  // "ONE link in the body"); the song's page stays in the `r` tag, checked below.
+  t.equal("the playlist line is the ONLY page link in the body: no listen link to the song's album, with or without a scheme",
+    lines1.filter((l) => /\/\?(?:playlist|album|podcast)=/i.test(l)), [playlistLine1]);
   t.ok("the maker's npub is printed once, not again in the trailing run", (n1?.content.split(`nostr:${makerNpub}`).length ?? 0) - 1 === 1, n1?.content);
   t.ok('a p tag names the maker', tagsOf(n1, 'p').some((x) => x[1] === makerPk), JSON.stringify(tagsOf(n1, 'p')));
   t.equal('client = BoostMeBuddy', tag1(n1, 'client'), ['client', BUDDY.wireName]);

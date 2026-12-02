@@ -104,9 +104,9 @@ export const COMMUNITY_PLAYLISTS_ON: boolean = process.env.NEXT_PUBLIC_COMMUNITY
  * SERVER ONLY: the reads that keep a PUBLISHED playlist working — its feed file and
  * cover (`/feeds/playlists/*`), playing it from its feed URL (`/api/playlist`), and
  * finding it by guid (`/api/by-guid`). On wherever the feature is on, and also on a
- * deploy with `COMMUNITY_FEEDS=on` and the feature off. Production runs that way so a
- * playlist made on beta already lives at its final Buddy address and plays on the
- * main site, while the maker stays on beta (Chad, 2026-11-12). The name has no
+ * deploy with `COMMUNITY_FEEDS=on` and the feature off. Production ran that way until
+ * the maker launched there (2026-12-02), and it is how to turn the maker off without
+ * losing the published feeds. The name has no
  * `NEXT_PUBLIC_` prefix, so a browser bundle always reads it as false.
  */
 export const COMMUNITY_FEEDS_ON: boolean = COMMUNITY_PLAYLISTS_ON || process.env.COMMUNITY_FEEDS === 'on';

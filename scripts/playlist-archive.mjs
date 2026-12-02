@@ -62,8 +62,8 @@ export const USER_AGENT = 'BoostMeBitch/0.1.0 (+https://www.boostmebitch.com)';
 
 /**
  * Where the list of playlists is read, first answer wins. The list route is on
- * only where `NEXT_PUBLIC_COMMUNITY_PLAYLISTS=on`: today that is beta alone, and
- * www.boostmebuddy.com answers 404 until launch, then answers first.
+ * only where `NEXT_PUBLIC_COMMUNITY_PLAYLISTS=on`: both production sites (since
+ * 2026-12-02) and beta, so beta is the fallback.
  */
 export const LIST_URLS = [
   'https://www.boostmebuddy.com/api/community-playlists',

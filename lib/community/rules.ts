@@ -440,8 +440,8 @@ export interface PiNotifyEnv {
  *
  * - `COMMUNITY_PI_NOTIFY=on`, and
  * - the feed origin is `https://www.boostmebuddy.com`, and
- * - Vercel production, or the `beta` branch's preview (the maker is beta only
- *   today, and beta writes the same database production's feeds read). A PR
+ * - Vercel production, or the `beta` branch's preview (the maker runs on
+ *   beta too, and beta writes the same database production's feeds read). A PR
  *   preview is a preview too, so the branch is named; off Vercel (`next dev`,
  *   `next start`) there is no `VERCEL_ENV`, so a laptop with the real database
  *   and the switch in `.env.local` still sends nothing.

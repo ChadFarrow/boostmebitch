@@ -37,8 +37,8 @@ const MakerZap = dynamic(() => import('./maker-zap').then((m) => m.MakerZap), {
  * by `/api/playlist` from the store), the key that signed the NIP-98 publish.
  * Exactly ONE entry, because that is all our feed writes.
  *
- * `COMMUNITY_PLAYLISTS_ON` keeps production unchanged: it runs with
- * `COMMUNITY_FEEDS=on`, so it plays these playlists while the maker is beta only.
+ * `COMMUNITY_PLAYLISTS_ON`: a deploy with the maker off and `COMMUNITY_FEEDS=on`
+ * still plays these playlists, and must not show the tile.
  */
 export function playlistMaker(podcast: Podcast): FeedNpub | null {
   if (!COMMUNITY_PLAYLISTS_ON || !communityIdFromFeedUrl(podcast.url)) return null;
