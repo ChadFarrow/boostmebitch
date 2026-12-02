@@ -269,25 +269,50 @@ export function demuAppOf(generator: string | undefined, url?: string): DemuApp 
  * saved files, never a live fetch: a new domain shows the emu until its icon is
  * added here, and no listener's browser asks an unknown host for a picture.
  * NO shared-storage host (S3, github.io, catbox…): its icon is the storage
- * company's, and its subdomains are strangers. NO hosting company either: JustCast,
+ * company's, and its subdomains are strangers. The one kind that has an entry is a
+ * bucket named for ONE artist's own site, with that site's icon (jimmiebratcher.s3…).
+ * NO hosting company either (JustCast, Blubrry, Podcast Index) and no icon that a
+ * hosting default or another site's page lent: an icon is added only when the site
+ * itself serves it. NO hosting company either: JustCast,
  * Blubrry and Podcast Index were here until 2026-12-01, and their albums show the
  * emu (Chad: "we don't need host logos anymore"). `check:demu` pins list = files.
  */
 export const DEMU_HOST_ICONS: readonly string[] = [
+  '499reality.com',
+  'ableandthewolf.com',
+  'brashhabits.com',
+  'cdn.kolomona.com',
   'cremroad.com',
   'cypherpunk.today',
+  'doerfelverse.com',
+  'falsefinish.club',
   'feed.bowlafterbowl.com',
+  'feed.falsefinish.club',
+  'feed.homegrownhits.xyz',
   'feeds.oldoakstudio.de',
   'gilligan.band',
   'haciendoelsueco.com',
+  'headstarts.uk',
   'henrikflyman.com',
   'hogstory.net',
+  'img.artificial-ryan.us',
   'indiesats.com',
+  'jimmiebratcher.s3.us-west-1.amazonaws.com',
   'leuenbergmusic.com',
+  'mmmusic.show',
+  'music.behindthesch3m3s.com',
   'music.thinkandactlocally.com',
+  'musicsideproject.com',
+  'new.musicsideproject.com',
   'nogolopolis.com',
+  'npub1fr5hvptm7t83xvczqd2mt5jrlrwcz0cexpgarjcygyuffar2e3psy8kc69.nsite.run',
+  'pc2.basspistol.com',
+  'phafe.com',
   'pirate.mxtthxw.art',
+  'podtards.com',
   'rss.rollzmcguyver.com',
+  'sirtjthewrathful.com',
+  'thebearsnare.com',
   'zine.bitpunk.fm',
 ];
 
