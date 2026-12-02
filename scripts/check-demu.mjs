@@ -1141,6 +1141,33 @@ console.log('\nThe breakdown:');
   }
 }
 
+// ── "Decentralized Music", capital D and M (Chad, 2026-12-02) ─────────────────
+// "Decentralized Music needs to have the D and M always capitalized." Both pages
+// and both descriptions say it, in that form. Comments are skipped: they quote
+// Chad as he typed it.
+console.log('\nThe name Decentralized Music:');
+{
+  const { readFileSync } = await import('node:fs');
+  // `//` inside an address (`https://…`) is no comment.
+  const shown = (src) => src.replace(/\/\*[^]*?\*\//g, ' ').replace(/(^|\s)\/\/.*$/gm, '$1').replace(/\s+/g, ' ');
+  const names = (text) => text.match(/decentrali[sz]ed(?: music)?/gi) ?? [];
+  const wrong = (text) => names(text).filter((m) => m !== 'Decentralized Music');
+  for (const file of ['app/demu/page.tsx', 'app/demu/about/page.tsx', 'components/demu-page.tsx', 'components/demu-about-page.tsx']) {
+    const text = shown(readFileSync(file, 'utf8'));
+    if (wrong(text).length) fail(`${file} writes ${JSON.stringify(wrong(text))}, want "Decentralized Music"`);
+    else if (!names(text).length) fail(`${file} does not say "Decentralized Music"`);
+    else ok(`${file} says "Decentralized Music"`);
+  }
+  // The check itself: what it must catch, and what it must leave alone.
+  for (const [src, bad] of [
+    ['<p>Decentralized music.</p>', 1], ['<p>decentralized Music</p>', 1], ["'Decentralized, self-hosted'", 1], ['<p>Decentralized\n  music</p>', 1],
+    ['<p>Decentralized\n  Music.</p>', 0], ['{/* "decentralized music" */}', 0], ['// decentralized music', 0], ["'https://x.example decentralized music'", 1],
+  ]) {
+    if (wrong(shown(src)).length !== bad) fail(`the name check on ${JSON.stringify(src)} found ${wrong(shown(src)).length}, want ${bad}`);
+    else ok(`the name check on ${JSON.stringify(src)} finds ${bad}`);
+  }
+}
+
 // ── What is new between two rebuilds (Chad, 2026-12-02) ───────────────────────
 // "can't we just see what's new?" lib/pi.ts asks PI for the feeds ADDED in the last
 // three hours and adds the music ones that pass the same rules. These pure parts

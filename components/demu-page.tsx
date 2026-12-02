@@ -234,7 +234,7 @@ export function DemuPage() {
           DeMu
         </h1>
         <p data-demu-subtitle className="pb-1 text-sm leading-relaxed text-bone/80">
-          Decentralized music.
+          Decentralized Music.
         </p>
       </div>
       {/* The little explainer (Chad, 2026-12-02): what the list is, in his words

@@ -8,7 +8,7 @@ import { BRAND } from '@/lib/brand';
 // host their own music", not of a rule list. Same shell as /demu.
 export const metadata: Metadata = {
   title: `How the DeMu list is made — ${BRAND.displayName}`,
-  description: 'DeMu is decentralized music from artists who host their own feed, on their own site, with their own wallet.',
+  description: 'DeMu is Decentralized Music from artists who host their own feed, on their own site, with their own wallet.',
 };
 
 export default function Page() {
