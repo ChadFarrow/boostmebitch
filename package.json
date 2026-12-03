@@ -193,6 +193,7 @@
     "check:newmusic": "node --experimental-strip-types scripts/check-newmusic.mjs",
     "check:demu": "node --experimental-strip-types scripts/check-demu.mjs",
     "check:demuadmin": "node --experimental-strip-types scripts/check-demu-admin.mjs",
+    "check:demunew": "node --experimental-strip-types scripts/check-demu-new.mjs",
     "check:democopy": "node --experimental-strip-types scripts/check-demu-copy.mjs",
     "check:trackorder": "node --experimental-strip-types scripts/check-track-order.mjs",
     "check:playlistarchive": "node scripts/check-playlist-archive.mjs",

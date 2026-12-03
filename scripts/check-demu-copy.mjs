@@ -2,8 +2,9 @@
 // what a stored value must prove before a visitor sees it, and when the roster needs a
 // refresh. The REAL module, so it must stay import-free.
 import {
-  DEMU_COPY_MAX_AGE_MS, demuCopyIsBetter, demuCopyKey, demuCopyOf, demuIdsChanged, demuMaySave, demuMemoryAfterRebuild, demuRefreshDue, parseDemuCopy,
+  DEMU_COPY_MAX_AGE_MS, demuCopyIsBetter, demuCopyKey, demuCopyOf, demuListChanged, demuMaySave, demuMemoryAfterRebuild, demuRefreshDue, parseDemuCopy,
 } from '../lib/demu-copy.ts';
+import { demuKnownIn, demuKnownOut } from '../lib/demu-new.ts';
 import { importFreeProblems, explainImportFree } from './import-free.mjs';
 
 let failures = 0;
@@ -30,10 +31,11 @@ const STATE = {
   build: 'aaa',
   done: new Map([[9, NOW - H]]),
   tries: new Map([[8, 3]]),
+  known: new Map([['g-1', { listed: 0, seen: 5, tracks: new Map([['g1', 7], ['a2', 7]]) }]]),
 };
 // A store keeps JSON, so every vector goes through it.
-const stored = (patch = {}) => ({ ...JSON.parse(JSON.stringify(demuCopyOf(STATE))), ...patch });
-const parse = (v) => parseDemuCopy(v, NOW);
+const stored = (patch = {}) => ({ ...JSON.parse(JSON.stringify(demuCopyOf(STATE, demuKnownOut))), ...patch });
+const parse = (v) => parseDemuCopy(v, NOW, demuKnownIn);
 
 // ── A copy comes back as it was saved ────────────────────────────────────────
 {
@@ -44,6 +46,11 @@ const parse = (v) => parseDemuCopy(v, NOW);
     && got.builtAt === STATE.builtAt && got.checkedAt === STATE.checkedAt && got.build === 'aaa', got);
   check('the new-feed check\'s memory comes back, so no feed is looked up twice',
     got?.done.get(9) === NOW - H && got?.tries.get(8) === 3, got);
+  check('and what was seen of each album', same([...(got?.known.get('g-1')?.tracks ?? [])], [['g1', 7], ['a2', 7]]) && got.known.get('g-1').seen === 5, got);
+  const before = parse(stored({ known: undefined }));
+  check('a copy from before that memory is still shown, so the deploy that adds it makes nobody wait', before !== null && before.known.size === 0);
+  const dated = parse(stored({ albums: [album(1, { seenAt: 1796292000, newTracks: 2 }), album(2)] }));
+  check('the date of the newest thing comes back', dated?.albums[0].seenAt === 1796292000 && dated.albums[0].newTracks === 2 && !('seenAt' in dated.albums[1]), dated);
 }
 
 // ── What is refused. Each would show a wrong list as a true one ──────────────
@@ -67,6 +74,10 @@ for (const [why, v] of [
   ['no build', stored({ build: undefined })],
   ['a guid that is not text: the hide list would throw on it', stored({ albums: [album(1), album(2, { podcastGuid: 7 })] })],
   ['an author that is not text', stored({ albums: [album(1), album(2, { author: {} })] })],
+  ['a memory that is not whole', stored({ known: [['g-1', 0]] })],
+  ['a date that is not a number: the page sorts by it', stored({ albums: [album(1), album(2, { seenAt: '2026' })] })],
+  ['a date of zero', stored({ albums: [album(1), album(2, { seenAt: 0 })] })],
+  ['a track count that is not a number', stored({ albums: [album(1), album(2, { newTracks: {} })] })],
   ['a feed address that is not text', stored({ albums: [album(1), album(2, { url: 7 })] })],
 ]) check(`refused: ${why}`, parse(v) === null, parse(v));
 check('an album with no author and no guid is still an album', parse(stored({ albums: [album(1), { id: 2, title: 'x', medium: 'music' }] })) !== null);
@@ -110,11 +121,15 @@ check('the same copy: no', !better(at('new', 1, 4), at('new', 1, 4)));
 check('older: no', !better(at('new', 1, 3), at('new', 1, 4)));
 
 // ── When the CDN copy must go ────────────────────────────────────────────────
-check('the same ids in another order: no change', !demuIdsChanged([album(1), album(2)], [album(2), album(1)]));
-check('a new date on an album: no change', !demuIdsChanged([album(1)], [album(1, { newestItemPubdate: 5 })]));
-check('an album added', demuIdsChanged([album(1)], [album(1), album(2)]));
-check('an album gone', demuIdsChanged([album(1), album(2)], [album(1)]));
-check('one swapped for another', demuIdsChanged([album(1)], [album(2)]));
+check('the same ids in another order: no change', !demuListChanged([album(1), album(2)], [album(2), album(1)]));
+check('a new date on an album: no change', !demuListChanged([album(1)], [album(1, { newestItemPubdate: 5 })]));
+check('an album added', demuListChanged([album(1)], [album(1), album(2)]));
+check('an album gone', demuListChanged([album(1), album(2)], [album(1)]));
+check('one swapped for another', demuListChanged([album(1)], [album(2)]));
+check('a track came: the album goes to the top', demuListChanged([album(1, { seenAt: NOW / 1000 - 90_000 })], [album(1, { seenAt: NOW / 1000 })]));
+check('an album got its first date', demuListChanged([album(1)], [album(1, { seenAt: NOW / 1000 })]));
+check('a date that moved by minutes is the clock getting finer: no change', !demuListChanged([album(1, { seenAt: 1796292000 })], [album(1, { seenAt: 1796292000 + 1800 })]));
+check('an earlier date puts nothing at the top: no change', !demuListChanged([album(1, { seenAt: 1796292000 })], [album(1, { seenAt: 1796000000 })]));
 
 // ── Who may save ────────────────────────────────────────────────────────────
 check('the live site, at its own domain, saves', demuMaySave('production', 'app-abc.vercel.app', 'www.boostmebitch.com'));

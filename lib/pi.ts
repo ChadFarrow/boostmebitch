@@ -35,10 +35,12 @@ import { fnvHash, httpUrl, compareEpisodeOrder, listedTrackGuids, splitOnBareUrl
 import { createBoundedCache } from './bounded-cache';
 import { serverUserAgent } from './user-agent';
 import { closedService, movedCandidates, permanentMoveTarget, pickLiveTwin, pickMovedEntry, type RedirectHop } from './moved-feeds';
-import { DEMU_DELTA_EVERY_MS, DEMU_DELTA_WINDOW_MS, demuCopiesToHide, demuCopyCandidates, demuDeltaMerge, demuDeltaPick, demuItemValueGaps, demuRosterFromPi, demuRowFromPiFeed, demuValueGaps, hasValueBlock, isDemuFeed, keepForDemu, withCoverFallback, withGenMarks } from './demu';
+import { DEMU_DELTA_EVERY_MS, DEMU_DELTA_WINDOW_MS, demuCopiesToHide, demuCopyCandidates, demuDeltaMerge, demuDeltaPick, demuItemValueGaps, demuPlatformOf, demuRosterFromPi, demuRowFromPiFeed, demuValueGaps, hasValueBlock, isDemuFeed, keepForDemu, looseName, withCoverFallback, withGenMarks } from './demu';
+import { DEMU_CLOCK_FEEDS, DEMU_CLOCK_ROWS, demuClock, demuKnownIn, demuKnownKey, demuKnownOut, demuNewness } from './demu-new';
+import type { DemuClockPoint, DemuTrackRow } from './demu-new';
 import { demuGenMark } from './demu-generators';
 import { DEMU_HIDE_AUTHORS, DEMU_HIDE_LIST } from './demu-hide-list';
-import { DEMU_COPY_MAX_AGE_MS, demuCopyIsBetter, demuCopyKey, demuCopyOf, demuIdsChanged, demuMaySave, demuMemoryAfterRebuild, demuRefreshDue, parseDemuCopy } from './demu-copy';
+import { DEMU_COPY_MAX_AGE_MS, demuCopyIsBetter, demuCopyKey, demuCopyOf, demuListChanged, demuMaySave, demuMemoryAfterRebuild, demuRefreshDue, parseDemuCopy } from './demu-copy';
 import type { DemuRosterState } from './demu-copy';
 import type { DemuAlbum, PiMusicRow, PiNewFeed } from './demu';
 import { BUILD_ID } from './build-id';
@@ -520,56 +522,74 @@ async function batchHasValue(guids: readonly string[]): Promise<Map<string, bool
 
 /**
  * At most this many TRACKS (summed `episodeCount`) in one `/episodes/byfeedid`
- * call for the copy rule. PI's `max` is GLOBAL across the ids and caps at
- * `PI_EPISODE_MAX` (1000); 400 leaves room for a count that lags the feed.
- * An album over it is never read, so it is never a copy.
+ * call. PI's `max` is GLOBAL across the ids and caps at `PI_EPISODE_MAX` (1000);
+ * 400 leaves room for a count that lags the feed and for the rows PI keeps of a
+ * track that changed. An album over it is read alone and is never a copy.
  */
 const DEMU_TRACKS_PER_CALL = 400;
 
 /**
- * Each album's audio URLs from Podcast Index, for the copy rule
- * (`demuCopiesToHide`, lib/demu.ts). One `/episodes/byfeedid` call takes many
+ * The track rows of each feed from Podcast Index, for the copy rule
+ * (`demuCopiesToHide`, lib/demu.ts) and for when an album last had something new
+ * (`demuNewness`, lib/demu-new.ts). One `/episodes/byfeedid` call takes many
  * ids and no `since` (measured 2026-11-17: 8084427,8084476,8084510 answer one
- * catbox MP3 each). Two or three calls for the candidates of 2026-11-17.
+ * catbox MP3 each). 12 calls and 1.5 s for the 531 albums of 2026-12-03.
  *
  * A call that fails, or comes back FULL (`max` reached, so some feed lost
- * tracks), leaves its albums out of the map — and an album that is not in the
- * map is never a copy. So a PI failure here shows a copy, never hides an album,
- * and does not fail the refresh.
+ * tracks), leaves its feeds out of the map. A feed that is not in the map is
+ * never a copy and keeps the date it has. So a PI failure here shows a copy,
+ * never hides an album, moves nothing, and does not fail the refresh.
  */
-async function demuTrackLists(albums: readonly DemuAlbum[]): Promise<Map<number, string[]>> {
-  const chunks: DemuAlbum[][] = [];
-  let chunk: DemuAlbum[] = [];
+async function demuTrackRows(feeds: readonly { id: number; episodeCount?: number }[]): Promise<Map<number, DemuTrackRow[]>> {
+  const chunks: number[][] = [];
+  let chunk: number[] = [];
   let tracks = 0;
-  for (const a of albums) {
-    const n = a.episodeCount ?? 0;
-    if (n <= 0 || n > DEMU_TRACKS_PER_CALL) continue;
+  for (const f of feeds) {
+    const n = Math.max(0, f.episodeCount ?? 0);
     if (chunk.length && (tracks + n > DEMU_TRACKS_PER_CALL || chunk.length >= PI_FEED_IDS_MAX)) {
       chunks.push(chunk);
       chunk = [];
       tracks = 0;
     }
-    chunk.push(a);
+    chunk.push(f.id);
     tracks += n;
   }
   if (chunk.length) chunks.push(chunk);
-  const out = new Map<number, string[]>();
+  const out = new Map<number, DemuTrackRow[]>();
   await mapLimit(chunks, PI_FANOUT, async (ids) => {
     try {
-      const data = await pi<{ items?: unknown }>(`/episodes/byfeedid?id=${ids.map((a) => a.id).join(',')}&max=${PI_EPISODE_MAX}`);
-      const rows = Array.isArray(data?.items) ? (data.items as { feedId?: unknown; enclosureUrl?: unknown }[]) : [];
+      const data = await pi<{ items?: unknown }>(`/episodes/byfeedid?id=${ids.join(',')}&max=${PI_EPISODE_MAX}`);
+      if (!Array.isArray(data?.items)) throw new Error('/episodes/byfeedid sent no items array');
+      const rows = data.items as DemuTrackRow[];
       if (rows.length >= PI_EPISODE_MAX) return;
-      const lists = new Map<number, string[]>(ids.map((a) => [a.id, []]));
+      const lists = new Map<number, DemuTrackRow[]>(ids.map((id) => [id, []]));
       for (const r of rows) {
-        const list = lists.get(Number(r?.feedId));
-        if (list && typeof r?.enclosureUrl === 'string' && r.enclosureUrl.trim()) list.push(r.enclosureUrl.trim());
+        if (typeof r?.id !== 'number') continue;
+        // Only the fields that are read: the descriptions are most of the body.
+        lists.get(Number(r.feedId))?.push({
+          id: r.id, feedId: Number(r.feedId), guid: r.guid, title: r.title, enclosureUrl: r.enclosureUrl,
+          datePublished: r.datePublished, dateCrawled: r.dateCrawled,
+        });
       }
       for (const [id, list] of lists) out.set(id, list);
     } catch (e) {
-      console.warn('[pi] DeMu copy rule could not read tracks; those albums stay:', e instanceof Error ? e.message : e);
+      console.warn('[pi] DeMu could not read some tracks; those albums stay as they are:', e instanceof Error ? e.message : e);
     }
   });
   return out;
+}
+
+/** The item-id clock (`demuClock`), or `[]` when it could not be read: then no album is dated anew. */
+async function demuReadClock(): Promise<DemuClockPoint[]> {
+  try {
+    const data = await pi<{ items?: unknown }>(`/episodes/byfeedid?id=${DEMU_CLOCK_FEEDS.join(',')}&max=${DEMU_CLOCK_ROWS}`);
+    const clock = demuClock(Array.isArray(data?.items) ? (data.items as DemuTrackRow[]) : [], Math.floor(Date.now() / 1000));
+    if (!clock.length) console.warn('[pi] DeMu clock read no usable rows; the dates stay as they are');
+    return clock;
+  } catch (e) {
+    console.warn('[pi] DeMu clock could not be read; the dates stay as they are:', e instanceof Error ? e.message : e);
+    return [];
+  }
 }
 
 /**
@@ -628,6 +648,23 @@ async function demuItemValue(albums: readonly DemuAlbum[]): Promise<Map<number, 
   return out;
 }
 
+/**
+ * An album with no cover at all borrows its newest track's, from its own RSS
+ * (`newestItemImage`): 4 feeds on 2026-11-16, all Crem Road. Through safeFetch and the RSS
+ * cache; a feed that cannot be read keeps its letter placeholder.
+ */
+async function demuCovers(albums: readonly DemuAlbum[]): Promise<Map<string, string>> {
+  const covers = new Map<string, string>();
+  await mapLimit(albums.filter((a) => !a.image && !a.artwork && a.url && a.podcastGuid), FEED_FANOUT, async (a) => {
+    const xml = await fetchFeedXml(a.url!);
+    const img = xml == null ? undefined : newestItemImage(xml);
+    if (img) covers.set(a.podcastGuid!.toLowerCase(), img);
+  });
+  return covers;
+}
+
+const audioSetKey = (urls: readonly string[]) => [...new Set(urls)].sort().join('\n');
+
 const DEMU_HIDDEN = new Set(DEMU_HIDE_LIST.map((h) => h.guid.toLowerCase()));
 const DEMU_HIDDEN_AUTHORS = new Set(DEMU_HIDE_AUTHORS);
 
@@ -648,7 +685,7 @@ const demuKeep = (r: DemuRoster) => demuRoster.set(DEMU_KEY, r, r.builtAt);
 // The saved copy (lib/demu-copy.ts): the same roster in a store that outlives a deploy,
 // so the first visitor after one gets a list at once. Every refresh writes it.
 const DEMU_COPY_KEY = demuCopyKey(process.env.VERCEL_ENV, process.env.VERCEL_GIT_COMMIT_REF);
-/** The CDN tag of `/api/demu`: a refresh that adds or removes an album drops the CDN's copy. */
+/** The CDN tag of `/api/demu`: a refresh that adds, removes or re-dates an album drops the CDN's copy. */
 export const DEMU_CDN_TAG = 'demu-roster';
 
 /** The new-feed check drops a feed PI never answers for after this many tries (`DemuRoster.tries`). */
@@ -687,24 +724,59 @@ async function refreshDemuRoster(): Promise<DemuRoster | null> {
     const batch = await batchHasValue(demuValueGaps(candidates, valueIds, DEMU_HIDDEN));
     const items = await demuItemValue(demuItemValueGaps(candidates, valueIds, batch, DEMU_HIDDEN));
     const shown = keepForDemu(candidates, { valueIds, batch, items, hidden: DEMU_HIDDEN, hiddenAuthors: DEMU_HIDDEN_AUTHORS });
+    const at = Date.now();
+    const musicRows = Array.isArray(rows) ? (rows as PiMusicRow[]) : [];
+    // An older record of an album on the list, at another address: its tracks say when the
+    // album was first seen. A record on a platform is not one; the album was not DeMu there.
+    const shownId = new Map(shown.filter((a) => a.podcastGuid).map((a) => [a.podcastGuid!.toLowerCase(), a.id]));
+    const older = musicRows.filter((r) => {
+      const id = r?.podcastGuid ? shownId.get(r.podcastGuid.toLowerCase()) : undefined;
+      return typeof r?.id === 'number' && id !== undefined && id !== r.id && !demuPlatformOf(r);
+    });
+    const [trackRows, clock, covers] = await Promise.all([
+      demuTrackRows([...shown, ...older]),
+      demuReadClock(),
+      demuCovers(shown),
+    ]);
     // Then one row per set of tracks: an older COPY of an album on the list goes
     // (`demuCopiesToHide`, Chad, 2026-11-17). After `keepForDemu`, so a copy is
     // compared only with albums that are shown. A failed read hides nothing.
-    const copies = demuCopiesToHide(shown, await demuTrackLists(demuCopyCandidates(shown)));
+    const audio = new Map<number, string[]>();
+    for (const a of demuCopyCandidates(shown)) {
+      const list = (a.episodeCount ?? 0) <= DEMU_TRACKS_PER_CALL ? trackRows.get(a.id) : undefined;
+      if (list) audio.set(a.id, list.flatMap((r) => (typeof r.enclosureUrl === 'string' && r.enclosureUrl.trim() ? [r.enclosureUrl.trim()] : [])));
+    }
+    const copies = demuCopiesToHide(shown, audio);
     const kept = copies.size ? shown.filter((a) => !copies.has(a.id)) : shown;
-    // An album with no cover at all borrows its newest track's, from its own RSS
-    // (`newestItemImage`) — 4 feeds on 2026-11-16, all Crem Road. Through
-    // safeFetch and the RSS cache; a feed that cannot be read keeps its letter
-    // placeholder.
-    const covers = new Map<string, string>();
-    await mapLimit(kept.filter((a) => !a.image && !a.artwork && a.url && a.podcastGuid), FEED_FANOUT, async (a) => {
-      const xml = await fetchFeedXml(a.url!);
-      const img = xml == null ? undefined : newestItemImage(xml);
-      if (img) covers.set(a.podcastGuid!.toLowerCase(), img);
+    // When each album last had something new. A copy that went, and an older record, date
+    // the album that stays: the same music at a new address is not new.
+    const datingRows = new Map<number, DemuTrackRow[]>();
+    for (const a of kept) {
+      const own = trackRows.get(a.id);
+      if (!own) continue;
+      const guid = a.podcastGuid?.toLowerCase();
+      const set = copies.size && audio.has(a.id) ? audioSetKey(audio.get(a.id)!) : '';
+      const others = [
+        ...older.filter((r) => guid && r.podcastGuid?.toLowerCase() === guid).map((r) => r.id),
+        ...(set ? shown.filter((c) => copies.has(c.id) && audioSetKey(audio.get(c.id) ?? []) === set).map((c) => c.id) : []),
+      ];
+      // One of them not read: dating without it could call the album new, so it keeps its date.
+      if (others.some((id) => !trackRows.has(id))) continue;
+      datingRows.set(a.id, [...own, ...others.flatMap((id) => trackRows.get(id)!)]);
+    }
+    const prev = demuNow();
+    const { albums: dated, known } = demuNewness({
+      albums: kept,
+      rows: datingRows,
+      clock,
+      known: prev?.known ?? new Map(),
+      before: new Map((prev?.albums ?? []).map((a) => [demuKnownKey(a), a])),
+      nowSec: Math.floor(at / 1000),
+      titleKey: looseName,
     });
     // Each album's generator mark (`demuGenMark`, Chad's list in
     // lib/demu-generators.ts): a mark only, it removes nothing.
-    const albums = withGenMarks(withCoverFallback(kept, covers), Array.isArray(rows) ? (rows as PiMusicRow[]) : [], demuGenMark);
+    const albums = withGenMarks(withCoverFallback(dated, covers), musicRows, demuGenMark);
     if (!albums.length) {
       console.warn('[pi] DeMu roster refresh kept no album with a value block; not cached');
       return null;
@@ -712,14 +784,13 @@ async function refreshDemuRoster(): Promise<DemuRoster | null> {
     const texts = new Map<number, string>();
     const seen = new Set<number>();
     const ids = new Set(albums.map((a) => a.id));
-    for (const r of Array.isArray(rows) ? (rows as PiMusicRow[]) : []) {
+    for (const r of musicRows) {
       if (typeof r?.id !== 'number') continue;
       seen.add(r.id);
       if (ids.has(r.id)) texts.set(r.id, typeof r.generator === 'string' ? r.generator : '');
     }
-    const at = Date.now();
     const built: DemuRoster = {
-      albums, texts, builtAt: at, checkedAt: at, build: BUILD_ID, ...demuMemoryAfterRebuild(demuNow(), seen, BUILD_ID),
+      albums, texts, builtAt: at, checkedAt: at, build: BUILD_ID, known, ...demuMemoryAfterRebuild(demuNow(), seen, BUILD_ID),
     };
     demuKeep(built);
     return built;
@@ -815,8 +886,15 @@ async function demuDeltaLookups(start: DemuRoster, now: number, done: Map<number
     const items = await demuItemValue(demuItemValueGaps(candidates, DEMU_NO_VALUE_FILE, batch, DEMU_HIDDEN));
     const shown = keepForDemu(candidates, { valueIds: DEMU_NO_VALUE_FILE, batch, items, hidden: DEMU_HIDDEN, hiddenAuthors: DEMU_HIDDEN_AUTHORS });
     const dates = await demuNewestDates(shown);
+    // New to Podcast Index, so new to the list, from the second PI added the feed. An album
+    // remembered from before is back at another address: the rebuild dates it by its tracks.
+    const added = new Map((data.feeds as PiNewFeed[]).map((f) => [Number(f?.id), Number(f?.timeAdded)]));
+    const seenAt = (a: DemuAlbum): Partial<DemuAlbum> => {
+      const sec = added.get(a.id)!;
+      return sec > 0 && sec * 1000 <= now && !start.known.has(demuKnownKey(a)) ? { seenAt: sec } : {};
+    };
     const found = withGenMarks(
-      shown.map((a) => (dates.has(a.id) ? { ...a, newestItemPubdate: dates.get(a.id) } : a)),
+      shown.map((a) => ({ ...a, ...(dates.has(a.id) ? { newestItemPubdate: dates.get(a.id) } : {}), ...seenAt(a) })),
       rows,
       demuGenMark,
     );
@@ -847,7 +925,7 @@ async function demuDeltaLookups(start: DemuRoster, now: number, done: Map<number
 async function readDemuCopy(runtime: VercelRuntime): Promise<DemuRoster | null> {
   const t0 = Date.now();
   const raw = await runtime.read(DEMU_COPY_KEY);
-  const copy = parseDemuCopy<DemuAlbum>(raw, Date.now());
+  const copy = parseDemuCopy<DemuAlbum>(raw, Date.now(), demuKnownIn);
   if (!copy) {
     if (raw) console.warn('[pi] DeMu saved copy refused (another version, too old, or not whole); rebuilding');
     return null;
@@ -872,7 +950,7 @@ async function adoptDemuCopy(runtime: VercelRuntime): Promise<DemuRoster | null>
 }
 
 async function saveDemuCopy(runtime: VercelRuntime, r: DemuRoster): Promise<void> {
-  await runtime.write(DEMU_COPY_KEY, demuCopyOf(r), Math.floor(DEMU_COPY_MAX_AGE_MS / 1000));
+  await runtime.write(DEMU_COPY_KEY, demuCopyOf(r, demuKnownOut), Math.floor(DEMU_COPY_MAX_AGE_MS / 1000));
 }
 
 /** One rebuild at a time per instance, however many requests ask. */
@@ -892,7 +970,7 @@ const DEMU_DROP_DELAY_MS = 1000;
 
 /**
  * Refresh AFTER the answer is sent, so no visitor waits for it. `served` is the list that
- * answer carries. When the refresh adds or removes an album, or replaces another deploy's
+ * answer carries. When the refresh adds, removes or re-dates an album, or replaces another deploy's
  * list (its marks and covers may differ), the CDN's copy of that answer is dropped, so the
  * next visitor gets the new list and not the old one first.
  */
@@ -917,7 +995,7 @@ function refreshDemuBehind(runtime: VercelRuntime, served: DemuRoster): void {
       if (!end) return;
       // A refresh that failed changed nothing, and must not write over a newer copy.
       if (end !== cur) await saveDemuCopy(runtime, end);
-      if (served.build !== end.build || demuIdsChanged(served.albums, end.albums)) {
+      if (served.build !== end.build || demuListChanged(served.albums, end.albums)) {
         await new Promise((resolve) => setTimeout(resolve, DEMU_DROP_DELAY_MS));
         await runtime.dropCdn(DEMU_CDN_TAG);
       }
