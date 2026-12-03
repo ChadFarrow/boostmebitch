@@ -140,9 +140,14 @@ export function DemuAboutPage() {
 
       <h2 className="mt-8 font-mono text-[11px] font-semibold uppercase tracking-[0.18em] text-bolt">Made with</h2>
       <p className="mt-2 text-sm leading-relaxed text-bone/80">
-        Artists make their feeds with tools like Music Side Project, Sovereign Feeds, Sunami, Music Index Studio, the DeMu
-        template, Castopod, PowerPress, PeerTube and IndieSats, or write them by hand. This is what the feeds on this list say they were made with.
+        Artists use one of the tools listed below, or their own version. This is what the feeds on this list say they were made with.
       </p>
+      {/* "Listed below" needs something below it, also while there is no list. */}
+      {!b ? (
+        <p data-demu-about-no-tools className="mt-3 text-sm text-muted">
+          {load.status === 'failed' ? 'Could not load the list of tools.' : 'Loading the list of tools…'}
+        </p>
+      ) : null}
       {b ? (
         <ul data-demu-about-tools className="mt-3 divide-y divide-bone/10 border-y border-bone/10">
           {b.tools.map((t) => {

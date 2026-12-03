@@ -242,11 +242,11 @@ export function DemuPage() {
           for, and a button to the breakdown. FEEDS, not albums: a feed may be one
           single or ten tracks. The numbers appear once the list has loaded. */}
       <p data-demu-intro className="mt-3 max-w-xl text-sm leading-relaxed text-bone/80">
-        Self-hosted by the artists: their own feed, on their own site, with their own wallet.
+        Self-hosted by the artist. Their music, their feed, their site, their wallet.
         {totals ? (
           <>
             {' '}
-            <span data-demu-total className="text-bolt">
+            <span data-demu-total className="text-bolt whitespace-nowrap">
               {totals.feeds.toLocaleString('en-US')} feeds from {totals.sites.toLocaleString('en-US')} sites.
             </span>
           </>
