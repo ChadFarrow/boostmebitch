@@ -175,16 +175,32 @@ export interface DemuAlbum {
    * the field existed has none; the page then draws no badge.
    */
   app?: DemuApp;
-  /**
-   * A `DEMU_HOST_ICONS` entry: the page draws that site's own icon in place of the
-   * emu. Set only when `app` is `self`. A separate field, not new `app` values,
-   * so a page on older code still draws the emu.
-   */
-  hostIcon?: string;
 }
 
 /** Every app with a badge; `self` is anything else (a house, drawn inline). */
-export type DemuApp = 'fountain' | 'msp' | 'sovereign' | 'podhome' | 'epoch' | 'self';
+export type DemuApp =
+  | 'fountain' | 'msp' | 'sovereign' | 'podhome' | 'epoch'
+  | 'sunami' | 'musicindex' | 'demutemplate'
+  | 'castopod' | 'powerpress' | 'indiesats' | 'peertube'
+  | 'self';
+
+/**
+ * The apps drawn with NO picture of their own: the cover wears the yellow emu. Only
+ * `self`, a custom generator or none (Chad, 2026-12-02: "if it's a custom generator,
+ * maybe we just use the yellow emu. Some of the custom ones, the logos are kind of hard
+ * to know what they even are."): no site icon on a cover any more. Every
+ * tool we name has a logo (the DeMu template's is the avatar of its GitHub org,
+ * github.com/de-mu, the DeMu emu in headphones). `check:demu` skips the picture test
+ * for these and fails when one has a picture, which the page would never draw.
+ */
+export const DEMU_HOUSE_APPS: readonly DemuApp[] = ['self'];
+
+/**
+ * The apps whose picture has dark parts and so sits on a light circle, not an ink one
+ * (Podhome's black bars, the DeMu template's dark grey emu): on a dark cover or page
+ * an ink circle would swallow it.
+ */
+export const DEMU_LIGHT_BADGE_APPS: readonly DemuApp[] = ['podhome', 'demutemplate'];
 
 /**
  * The badge words, for the tooltip and the screen reader. The pictures are
@@ -194,10 +210,17 @@ export type DemuApp = 'fountain' | 'msp' | 'sovereign' | 'podhome' | 'epoch' | '
  */
 export const DEMU_APPS: Record<DemuApp, { label: string }> = {
   fountain: { label: 'Fountain' },
-  msp: { label: 'MSP' },
+  msp: { label: 'Music Side Project' },
   sovereign: { label: 'Sovereign Feeds' },
   podhome: { label: 'Podhome' },
   epoch: { label: 'Epoch Radio' },
+  sunami: { label: 'Sunami' },
+  musicindex: { label: 'Music Index Studio' },
+  demutemplate: { label: 'DeMu template' },
+  castopod: { label: 'Castopod' },
+  powerpress: { label: 'PowerPress' },
+  indiesats: { label: 'IndieSats' },
+  peertube: { label: 'PeerTube' },
   self: { label: 'Self-hosted' },
 };
 
@@ -237,35 +260,81 @@ export function demuAppOf(generator: string | undefined, url?: string): DemuApp 
   if (isMspGenerator(g)) return 'msp';
   if (/^sovereign feeds\b/i.test(g)) return 'sovereign';
   if (/^podhome\b/i.test(g)) return 'podhome';
+  // The tools Chad wants shown (2026-12-02: "I want to highlight what people are
+  // using, because that's PR for the tools"). Their words are the ones on
+  // `DEMU_TOOL_GENERATORS` (lib/demu-generators.ts), plus Sunami, which is not on
+  // that list: the badge is not the tool mark, and neither changes the other.
+  if (/^sunami\b/i.test(g)) return 'sunami';
+  if (/^music index studio\b/i.test(g)) return 'musicindex';
+  if (/\bdemu open source template\b/i.test(g)) return 'demutemplate';
+  // Public tools anyone can go and use (Chad, 2026-12-02: "if it's something like Music Side
+  // Project or Sovereign Feeds that they can actually go to, I want to showcase those"; a custom
+  // or private tool, or no tag, is the yellow emu): Castopod (open-source podcast host software),
+  // PowerPress (Blubrry's WordPress plugin; NOT "Blubrry Account Management", their hosting),
+  // IndieSats (a site that makes a feed from a Nostr key) and PeerTube, whose server writes
+  // "Toraifōsu" before v7 and "PeerTube - <url>" after. Judged private, so the emu: Bobcat Feeder
+  // has a public repo but no logo anywhere (a desktop tool of one artist), "sovereign-music-feed-generator"
+  // (one site's own script), "Sats and Steel - Sir Libre", "LehmanCreations", "Them", "v4vmusic-com".
+  if (/^castopod\b/i.test(g)) return 'castopod';
+  if (/^blubrry powerpress\b/i.test(g)) return 'powerpress';
+  if (/^indiesats\b/i.test(g)) return 'indiesats';
+  if (/^(toraif[oō]su|peertube)(\s|-|$)/i.test(g)) return 'peertube';
   return 'self';
 }
 
 /**
- * Self-hosted sites with a saved icon: `public/demu-hosts/<host>.png`, taken from
- * the site itself (sources in docs/ui.md). Chad, 2026-11-30: "could we pull some
- * kind of art from those domains? Maybe like the fave icon". A fixed list and
- * saved files, never a live fetch: a new domain shows the emu until its icon is
- * added here, and no listener's browser asks an unknown host for a picture.
+ * Sites with a saved icon: `public/demu-hosts/<host>.png`, taken from the site itself
+ * (sources in docs/ui.md). Chad, 2026-11-30: "could we pull some kind of art from those
+ * domains? Maybe like the fave icon". **Since 2026-12-02 only the "Hosted on" list of
+ * /demu/about draws them**: a cover wears a named tool's logo or the emu, never a site
+ * icon (see `DEMU_HOUSE_APPS`). A fixed list and saved files, never a live fetch: a new
+ * domain shows the emu until its icon is added here, and no listener's browser asks an
+ * unknown host for a picture.
  * NO shared-storage host (S3, github.io, catbox…): its icon is the storage
- * company's, and its subdomains are strangers. NO hosting company either: JustCast,
+ * company's, and its subdomains are strangers. The one kind that has an entry is a
+ * bucket named for ONE artist's own site, with that site's icon (jimmiebratcher.s3…).
+ * NO hosting company either (JustCast, Blubrry, Podcast Index) and no icon that a
+ * hosting default or another site's page lent: an icon is added only when the site
+ * itself serves it. NO hosting company either: JustCast,
  * Blubrry and Podcast Index were here until 2026-12-01, and their albums show the
  * emu (Chad: "we don't need host logos anymore"). `check:demu` pins list = files.
  */
 export const DEMU_HOST_ICONS: readonly string[] = [
+  '499reality.com',
+  'ableandthewolf.com',
+  'brashhabits.com',
+  'cdn.kolomona.com',
   'cremroad.com',
   'cypherpunk.today',
+  'doerfelverse.com',
+  'falsefinish.club',
   'feed.bowlafterbowl.com',
+  'feed.falsefinish.club',
+  'feed.homegrownhits.xyz',
   'feeds.oldoakstudio.de',
   'gilligan.band',
   'haciendoelsueco.com',
+  'headstarts.uk',
   'henrikflyman.com',
   'hogstory.net',
+  'img.artificial-ryan.us',
   'indiesats.com',
+  'jimmiebratcher.s3.us-west-1.amazonaws.com',
   'leuenbergmusic.com',
+  'mmmusic.show',
+  'music.behindthesch3m3s.com',
   'music.thinkandactlocally.com',
+  'musicsideproject.com',
+  'new.musicsideproject.com',
   'nogolopolis.com',
+  'npub1fr5hvptm7t83xvczqd2mt5jrlrwcz0cexpgarjcygyuffar2e3psy8kc69.nsite.run',
+  'pc2.basspistol.com',
+  'phafe.com',
   'pirate.mxtthxw.art',
+  'podtards.com',
   'rss.rollzmcguyver.com',
+  'sirtjthewrathful.com',
+  'thebearsnare.com',
   'zine.bitpunk.fm',
 ];
 
@@ -278,6 +347,63 @@ export function demuHostIcon(url: string | undefined): string | undefined {
     return undefined;
   }
   return DEMU_HOST_ICONS.includes(host) ? host : undefined;
+}
+
+/** The site a feed lives on: its host, lower case, one `www.` removed. `undefined` for an address that is no URL. */
+export function demuSiteOf(url: string | undefined): string | undefined {
+  try {
+    return new URL(url ?? '').hostname.toLowerCase().replace(/^www\./, '') || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The row of the tool table for a feed that names no tool of ours: its own tool, or written by hand. */
+export const DEMU_OWN_TOOL_LABEL = 'Their own tool, or by hand';
+
+/**
+ * The numbers on /demu/about (Chad, 2026-12-02: "so many feeds from so many sites,
+ * just to show how spread out it is", and "a breakdown about how many feeds are
+ * hosted here and there"). A FEED, not an album: a row may be one single or ten
+ * tracks, and Chad asked for the word that is true of both.
+ *
+ * - `sites`: distinct hosts of the feed addresses. A row with no readable address
+ *   counts as a feed and on no site.
+ * - `tools`: feeds per app that made them, most first (ties by name); `self` (a tool
+ *   we do not name, or no tag) stands by its count too, under `DEMU_OWN_TOOL_LABEL`,
+ *   though it is several tools (Chad, 2026-12-02).
+ * - `hosts`: feeds per site, most first (ties by name); `icon` is the site's saved
+ *   icon (`demuHostIcon`), whatever tool made the feeds.
+ */
+export interface DemuBreakdown {
+  feeds: number;
+  sites: number;
+  tools: { app: DemuApp; label: string; feeds: number }[];
+  hosts: { host: string; feeds: number; icon?: string }[];
+}
+
+export function demuBreakdown(albums: readonly DemuAlbum[]): DemuBreakdown {
+  const byApp = new Map<DemuApp, number>();
+  const byHost = new Map<string, { feeds: number; icon?: string }>();
+  for (const a of albums) {
+    const app: DemuApp = a.app && Object.hasOwn(DEMU_APPS, a.app) ? a.app : 'self';
+    byApp.set(app, (byApp.get(app) ?? 0) + 1);
+    const host = demuSiteOf(a.url);
+    if (!host) continue;
+    const held = byHost.get(host) ?? { feeds: 0 };
+    held.feeds += 1;
+    // From the address itself, whatever tool made the feed.
+    const icon = demuHostIcon(a.url);
+    if (icon) held.icon = icon;
+    byHost.set(host, held);
+  }
+  const tools = [...byApp.entries()]
+    .map(([app, feeds]) => ({ app, label: app === 'self' ? DEMU_OWN_TOOL_LABEL : DEMU_APPS[app].label, feeds }))
+    .sort((x, y) => y.feeds - x.feeds || x.label.localeCompare(y.label));
+  const hosts = [...byHost.entries()]
+    .map(([host, v]) => ({ host, feeds: v.feeds, ...(v.icon ? { icon: v.icon } : {}) }))
+    .sort((x, y) => y.feeds - x.feeds || x.host.localeCompare(y.host));
+  return { feeds: albums.length, sites: hosts.length, tools, hosts };
 }
 
 /** The fields of one `/podcasts/bymedium?medium=music` row this file reads. */
@@ -333,8 +459,6 @@ export function demuRosterRows(
       episodeCount: typeof row.episodeCount === 'number' ? row.episodeCount : undefined,
       app: demuAppOf(row.generator, row.url),
     };
-    const hostIcon = a.app === 'self' ? demuHostIcon(row.url) : undefined;
-    if (hostIcon) a.hostIcon = hostIcon;
     if (!a.podcastGuid) {
       noGuid.push(a);
       continue;
