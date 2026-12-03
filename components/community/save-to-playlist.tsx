@@ -263,6 +263,7 @@ const OUTCOME_TEXT: Record<Exclude<DraftAddOutcome['result'], 'added'>, string> 
   full: 'This playlist is full',
   'not-saved': 'Not saved: this browser refused to store it',
   'not-loaded': 'Could not load this playlist. Try again.',
+  gone: 'Nothing added: this playlist is no longer on this device',
 };
 
 export function SaveToPlaylistSheet({ target, onClose, onLate }: {
@@ -436,7 +437,10 @@ export function SaveToPlaylistSheet({ target, onClose, onLate }: {
     if (!st) return null;
     if (st === 'busy') return <span className="text-[11px] text-muted">{album ? checking : '…'}</span>;
     if ('refused' in st) return <span className="text-[11px] text-muted">{st.refused}</span>;
-    if (st.result === 'added') return <span className="text-[11px] text-bolt" data-added>{album ? `✓ ${albumAddText(st, verdictCount)}` : '✓ ADDED'}</span>;
+    if (st.result === 'added') return (
+      // A whole line in amber is 2:1 on the light theme's cream: the mark only.
+      <span className={`text-[11px] ${album ? 'text-bone' : 'text-bolt'}`} data-added>{album ? <><span className="text-bolt">✓</span> {albumAddText(st, verdictCount)}</> : '✓ ADDED'}</span>
+    );
     if (album && 'room' in st) return <span className="text-[11px] text-muted">{albumAddText(st, verdictCount)}</span>;
     return <span className="text-[11px] text-muted">{OUTCOME_TEXT[st.result]}</span>;
   }

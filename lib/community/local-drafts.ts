@@ -9,7 +9,7 @@ import {
   storage, NEW_DRAFT_PREFIX,
   type PlaylistDraftCache, type PlaylistDraftSlot,
 } from '@/lib/storage';
-import { addSongs, type AddSongsOutcome, type PlaylistSong } from './rules';
+import { addSongs, MAX_URL_LEN, type AddSongsOutcome, type PlaylistSong } from './rules';
 import { fetchPlaylist } from './client';
 import { randomId } from '@/lib/util';
 
@@ -33,15 +33,30 @@ function emptyCache(title: string): PlaylistDraftCache {
 /** A song to add, with what its row in the maker shows. */
 export interface DraftSong { song: PlaylistSong; label: SongLabel | null }
 
+/**
+ * A label as it is stored. Its text comes from a feed and has no limit there, and a draft is
+ * never evicted: one press on a hostile album could fill the browser's storage.
+ */
+const MAX_LABEL_TEXT = 300;
+function storedLabel(l: SongLabel): SongLabel {
+  return {
+    title: l.title.slice(0, MAX_LABEL_TEXT),
+    ...(l.artist ? { artist: l.artist.slice(0, MAX_LABEL_TEXT) } : {}),
+    ...(l.image && l.image.length <= MAX_URL_LEN ? { image: l.image } : {}),
+  };
+}
+
 /** `labels` with the label of each song in `fresh`, the ones that went in: one already there keeps its own. */
 export function withLabels(
   labels: PlaylistDraftCache['labels'], fresh: readonly PlaylistSong[], items: readonly DraftSong[],
 ): PlaylistDraftCache['labels'] {
   const key = (x: PlaylistSong) => `${x.feedGuid}\u0000${x.itemGuid}`;
   const went = new Set(fresh.map(key));
-  const out = { ...labels };
-  for (const { song, label } of items) if (label && went.has(key(song))) out[song.itemGuid] = label;
-  return out;
+  // `fromEntries`, never `out[guid] = …`: a feed may name an item `__proto__`.
+  return {
+    ...labels,
+    ...Object.fromEntries(items.flatMap(({ song, label }) => (label && went.has(key(song)) ? [[song.itemGuid, storedLabel(label)]] : []))),
+  };
 }
 
 function withSongs(cache: PlaylistDraftCache, items: readonly DraftSong[]): { cache: PlaylistDraftCache; outcome: AddSongsOutcome } {
@@ -54,10 +69,11 @@ function withSongs(cache: PlaylistDraftCache, items: readonly DraftSong[]): { ca
 /**
  * What an add did. `'not-saved'`: the browser refused the write (full or blocked
  * storage), so nothing changed. `'not-loaded'`: the playlist could not be read.
+ * `'gone'`: the draft is no longer in its slot.
  */
 export type DraftAddOutcome =
   | Omit<AddSongsOutcome, 'songs'>
-  | { result: 'not-saved' | 'not-loaded' };
+  | { result: 'not-saved' | 'not-loaded' | 'gone' };
 
 function done(o: AddSongsOutcome): DraftAddOutcome {
   return { result: o.result, added: o.added, already: o.already, room: o.room };
@@ -71,16 +87,24 @@ export function startDraftWith(
   npub: string | null, title: string, items: readonly DraftSong[],
 ): `new-${string}` | null {
   const slot = `${NEW_DRAFT_PREFIX}${randomId()}` as const;
-  const { cache } = withSongs(emptyCache(title.trim()), items);
+  const { cache, outcome } = withSongs(emptyCache(title.trim()), items);
+  if (outcome.result !== 'added') return null;
   return storage.playlistDraft.setOrKeep(npub, cache, slot) ? slot : null;
 }
 
-/** Add `items` to an UNPUBLISHED draft (the default slot or a `new-<id>` one). */
+/**
+ * Add `items` to an UNPUBLISHED draft (the default slot or a `new-<id>` one). A draft
+ * that left its slot while the songs were checked (published, deleted, or moved to an
+ * account by a sign-in) is `'gone'`: an empty one started in its place would hold the
+ * songs under "Untitled playlist", and under `:guest` the next sign-in would take it.
+ */
 export function addToLocalDraft(
   npub: string | null, slot: PlaylistDraftSlot, items: readonly DraftSong[],
 ): DraftAddOutcome {
   const editId = slot === 'default' ? undefined : slot;
-  const { cache, outcome } = withSongs(storage.playlistDraft.get(npub, editId) ?? emptyCache(''), items);
+  const cur = storage.playlistDraft.get(npub, editId);
+  if (!cur) return { result: 'gone' };
+  const { cache, outcome } = withSongs(cur, items);
   if (outcome.result !== 'added') return done(outcome);
   return storage.playlistDraft.setOrKeep(npub, cache, editId) ? done(outcome) : { result: 'not-saved' };
 }

@@ -91,7 +91,8 @@ function AlbumAddStatus({ add, className = '' }: { add?: AlbumAdd; className?: s
       )}
       {add?.state === 'done' && (
         <>
-          <p className={add.added ? 'text-bolt' : 'text-bone/80'} data-album-result>{add.added ? `✓ ${add.text}` : add.text}</p>
+          {/* The mark only in amber: a whole line of it is 2:1 on the light theme's cream. */}
+          <p className={add.added ? 'text-bone' : 'text-bone/80'} data-album-result>{add.added && <><span className="text-bolt">✓</span>{' '}</>}{add.text}</p>
           {add.cut && <p className="mt-1 text-bone/70">{ALBUM_CUT_LINE}</p>}
           <CannotAddList items={add.cannot} />
         </>

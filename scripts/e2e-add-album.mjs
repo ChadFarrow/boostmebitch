@@ -68,6 +68,9 @@ const ALBUMS = {
   110: { podcast: pod(110, 'Not In Index', { isPreview: true, podcastGuid: undefined }), episodes: many(110, 3).map((e) => ({ ...e, podcastGuid: undefined, id: -e.id })) },
   109: { podcast: pod(109, 'Forty'), episodes: many(109, 40) },
   111: { podcast: pod(111, 'Big One'), episodes: many(111, 150) },
+  // What a hostile feed can carry: text with no limit, and an item named like an object's prototype.
+  112: { podcast: pod(112, 'Hostile', { author: 'A'.repeat(5000) }), episodes: many(112, 2).map((e) => ({
+    ...e, title: `${e.title} ${'x'.repeat(5000)}`, image: `https://img.example.invalid/${'y'.repeat(5000)}`, ...(e.episode === 2 ? { guid: '__proto__' } : {}) })) },
 };
 const byGuid = (g) => Object.values(ALBUMS).find((a) => a.podcast.podcastGuid === g);
 
@@ -86,6 +89,8 @@ const writes = [];
 const held = { post: null };
 let probeDelay = 0;
 let probes = 0;
+// While true, `/api/episode-by-guid` never answers.
+let lookupHangs = false;
 function answer(url) {
   const u = new URL(url);
   const p = u.pathname;
@@ -156,6 +161,7 @@ async function setup(tab, { signedInAs = null } = {}) {
       return void tab.send('Fetch.fulfillRequest', { requestId, responseCode: 200, responseHeaders: [{ name: 'content-type', value: 'image/svg+xml' }], body: PIC }).catch(() => {});
     }
     if (request.method === 'POST' && new URL(request.url).pathname === '/api/community-playlists') { held.post = { tab, requestId }; return; }
+    if (lookupHangs && request.url.includes('/api/episode-by-guid')) return;
     const [code, body] = answer(request.url);
     if (request.url.includes('/api/audio-probe') && probeDelay) await wait(probeDelay);
     await tab.send('Fetch.fulfillRequest', {
@@ -379,6 +385,39 @@ try {
   t.equal('phone: the line does not scroll the page sideways', await overflow(A), 0);
   probeDelay = 0;
 
+  console.log('\n4c. the playlist is deleted while the album is checked');
+  await openAlbum(A, 109);
+  await seed(A, 'new-gone', 'Gone', filler(2));
+  await openSheet(A);
+  probeDelay = 150;
+  await A.until(`!!${ROW('Gone')}`, 5000);
+  await A.js(`(${ROW('Gone')}.querySelector('button').click(), 1)`);
+  await A.until(`/Checking \\d+ of 40/.test(${ROW('Gone')}.innerText)`, 10000);
+  await A.js(`(localStorage.removeItem(${JSON.stringify(key('new-gone'))}), 1)`);
+  t.ok('the row says it is gone', await A.until(`${ROW('Gone')}.querySelector('[role=status]').textContent === 'Nothing added: this playlist is no longer on this device'`, 20000), await A.js(`${ROW('Gone')}.innerText`));
+  t.equal('no empty playlist was started in its place', await read(A, 'new-gone'), null);
+  await escape(A);
+  probeDelay = 0;
+
+  console.log('\n4d. a lookup that never answers, and a hostile feed');
+  await openAlbum(A, 108);
+  await seed(A, 'new-hang', 'Hang', filler(2));
+  await openSheet(A);
+  lookupHangs = true;
+  const t0 = Date.now();
+  t.equal('the check still ends, and the songs go in', await addTo(A, 'Hang'), '✓ Added 3 songs');
+  t.ok('within 15 s', Date.now() - t0 < 15000, `${Date.now() - t0} ms`);
+  lookupHangs = false;
+  await escape(A);
+  await openAlbum(A, 112);
+  await seed(A, 'new-hostile', 'Hostile list', filler(2));
+  await openSheet(A);
+  t.equal('both songs go in', await addTo(A, 'Hostile list'), '✓ Added 2 songs');
+  const hostile = (await read(A, 'new-hostile')).labels;
+  t.ok('the stored text has a limit, and a long image address is left out', JSON.stringify(hostile).length < 2000, `${JSON.stringify(hostile).length} characters`);
+  t.ok('a song named __proto__ keeps its own label', Object.hasOwn(hostile, '__proto__') && hostile.__proto__.title.startsWith('Song 2'));
+  await escape(A);
+
   console.log('\n5. no control where it does not belong');
   await openAlbum(A, 106);
   t.equal('a podcast show: no control', await A.js(`document.querySelectorAll('${ALBUM_BTN}').length`), 0);
@@ -513,6 +552,14 @@ try {
   t.equal('a refused write: the draft on disk is as it was, not half', guids(await read(A, 'new-mref')).length, 1);
   await A.js(`(window.__refuse = false, 1)`);
 
+  await openMaker('new-two', 'Maker two', filler(1));
+  probes = 0;
+  await search('Big One');
+  t.equal('two long albums: the first goes in', await addAll('Big One'), '✓ Added 150 songs');
+  await search('Forty');
+  t.equal('two long albums: the second goes in', await addAll('Forty'), '✓ Added 40 songs');
+  t.equal('two long albums: they share one limit of 100 file checks', probes, 100);
+
   // ---- 10. a guest with a published playlist, and a signed-in maker ----------------------
   console.log('\n10. a published playlist: guest key, then a signed-in account');
   const C = await b.openTab();
@@ -552,7 +599,7 @@ try {
       body: Buffer.from(JSON.stringify({ id: STUB_ID, feedUrl: `https://www.boostmebuddy.com/feeds/playlists/${STUB_ID}.xml` })).toString('base64') });
   }
   t.ok('the published screen still says it', await A.until(`!document.querySelector('#pl-title') && (document.querySelector('[data-album-late]')?.textContent ?? '').includes('Not added')`, 10000));
-  t.equal('no draft holds any of the album', await A.js(`Object.entries(localStorage).filter(([k, v]) => k.startsWith('bmb:playlist_draft') && !k.endsWith(':new-close') && v.includes('a109-')).length`), 0);
+  t.equal('no draft holds any of the album', await A.js(`Object.entries(localStorage).filter(([k, v]) => k.startsWith('bmb:playlist_draft') && !k.endsWith(':new-close') && !k.endsWith(':new-two') && v.includes('a109-')).length`), 0);
   t.equal('the default draft was not written', await read(A), null);
 
 
