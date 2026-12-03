@@ -397,11 +397,9 @@ export function PlaylistMaker() {
       return more.length ? [...cur, ...more] : cur;
     });
     setLabels((cur) => {
-      const got = add.filter((a) => !cur[a.itemGuid] && onDisk.labels[a.itemGuid]);
-      if (!got.length) return cur;
-      const next = { ...cur };
-      for (const a of got) next[a.itemGuid] = onDisk.labels[a.itemGuid];
-      return next;
+      // Own keys and `fromEntries`: a feed may name an item `__proto__`.
+      const got = add.filter((a) => !Object.hasOwn(cur, a.itemGuid) && Object.hasOwn(onDisk.labels, a.itemGuid));
+      return got.length ? { ...cur, ...Object.fromEntries(got.map((a) => [a.itemGuid, onDisk.labels[a.itemGuid]])) } : cur;
     });
     // So the form writes the merged list back (with any change of its own).
     setDirty(true);

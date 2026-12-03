@@ -410,6 +410,12 @@ export function SaveToPlaylistSheet({ target, onClose, onLate }: {
       const c = await playable();
       const why = nothing(c);
       if (why) { setNewNote(album ? why : `This song cannot go in a playlist: ${why}`); late(why); return; }
+      // Signed in or out during the check: the draft would go to the account of the press,
+      // or to the guest drafts, which the next sign-in takes.
+      if ((useApp.getState().identity?.npub ?? null) !== npub) {
+        const moved = 'Not added: the account changed. Press CREATE again.';
+        setNewNote(moved); late(moved); return;
+      }
       const slot = startDraftWith(npub, title, items(c));
       if (!slot) { setNewNote('Not saved: this browser refused to store it.'); late('Not saved: this browser refused to store it'); return; }
       late(`Added ${c.ok.length === 1 ? '1 song' : `${c.ok.length} songs`}`);

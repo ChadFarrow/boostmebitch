@@ -417,6 +417,15 @@ try {
   t.ok('the stored text has a limit, and a long image address is left out', JSON.stringify(hostile).length < 2000, `${JSON.stringify(hostile).length} characters`);
   t.ok('a song named __proto__ keeps its own label', Object.hasOwn(hostile, '__proto__') && hostile.__proto__.title.startsWith('Song 2'));
   await escape(A);
+  // The maker reads the draft back and writes it again after an edit.
+  await A.send('Page.navigate', { url: `${APP}/playlists/make?draft=new-hostile` });
+  if (!await A.until(`!!document.querySelector('[data-songs-panel]')`, 30000)) throw new Error('the maker never opened');
+  await wait(800); await escape(A);
+  t.ok('the maker shows its name', (await panelTitles(A)).at(-1)?.startsWith('Song 2'), JSON.stringify((await panelTitles(A)).map((x) => x?.slice(0, 20))));
+  await typeIn(A, '#pl-title', '!');
+  await wait(800);
+  const again = await read(A, 'new-hostile');
+  t.ok('and keeps it over an edit', again.draft.title === 'Hostile list!' && Object.hasOwn(again.labels, '__proto__'));
 
   console.log('\n5. no control where it does not belong');
   await openAlbum(A, 106);
@@ -625,6 +634,27 @@ try {
     await wait(400);
     return guids(await read(D, 'new-fast', npub)).length === 10 && (await rowText(D, 'Fast')).includes('Added 9 songs');
   })());
+  // Signing out while CREATE checks the album: a draft under the account of the press, or
+  // under `:guest` for the next sign-in to take, is the wrong place for it.
+  await escape(D);
+  await openAlbum(D, 109);
+  await openSheet(D);
+  await D.until(`!!${ROW('My own')}`, 15000);
+  const draftsNow = () => D.js(`Object.keys(localStorage).filter((k) => k.startsWith('bmb:playlist_draft')).length`);
+  const before = await draftsNow();
+  probeDelay = 300;
+  await press(D, '[data-new-playlist]');
+  await D.until(`!!${SHEET}.querySelector('input')`, 5000);
+  await typeIn(D, '[role="dialog"] input', 'Wrong account');
+  await D.js(`([...${SHEET}.querySelectorAll('button')].find((x) => x.textContent === 'CREATE').click(), 1)`);
+  await wait(300);
+  await D.js(`(document.querySelector('header [aria-haspopup="menu"]').click(), 1)`);
+  t.ok('signed out during the check', await D.until(`[...document.querySelectorAll('button')].some((x) => x.textContent.trim() === 'sign out')`, 5000)
+    && await D.js(`([...document.querySelectorAll('button')].find((x) => x.textContent.trim() === 'sign out').click(), true)`)
+    && await D.until(`!localStorage.getItem('bmb:npub')`, 5000));
+  t.ok('CREATE is refused, in words', await D.until(`/Not added: the account changed\\. Press CREATE again\\./.test(document.body.innerText)`, 20000), await text(D));
+  t.equal('and no draft was made', await draftsNow(), before);
+  probeDelay = 0;
   await D.close();
 
   console.log('\nan add sends nothing');

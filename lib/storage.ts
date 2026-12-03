@@ -605,17 +605,17 @@ function parsePlaylistDraft(raw: string | null): PlaylistDraftCache | null {
         ? { feedGuid: s.feedGuid, itemGuid: s.itemGuid, feedUrl: s.feedUrl }
         : { feedGuid: s.feedGuid, itemGuid: s.itemGuid });
     }
-    const labels: PlaylistDraftCache['labels'] = {};
+    const labels: Array<[string, PlaylistDraftCache['labels'][string]]> = [];
     if (v.labels && typeof v.labels === 'object') {
       for (const [k, l] of Object.entries(v.labels as Record<string, unknown>)) {
         const t = (l as { title?: unknown })?.title;
         if (typeof t !== 'string') continue;
         const o = l as { artist?: unknown; image?: unknown };
-        labels[k] = {
+        labels.push([k, {
           title: t,
           ...(typeof o.artist === 'string' ? { artist: o.artist } : {}),
           ...(typeof o.image === 'string' ? { image: o.image } : {}),
-        };
+        }]);
       }
     }
     return {
@@ -629,7 +629,8 @@ function parsePlaylistDraft(raw: string | null): PlaylistDraftCache | null {
       },
       editingId: typeof v.editingId === 'string' ? v.editingId : null,
       expectedUpdatedAt: typeof v.expectedUpdatedAt === 'string' ? v.expectedUpdatedAt : null,
-      labels,
+      // Never `labels[k] = …`: a feed may name an item `__proto__`.
+      labels: Object.fromEntries(labels),
       ...(typeof v.createdAt === 'number' && Number.isFinite(v.createdAt) ? { createdAt: v.createdAt } : {}),
     };
   } catch {

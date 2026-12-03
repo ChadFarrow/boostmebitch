@@ -9,7 +9,7 @@ import {
   storage, NEW_DRAFT_PREFIX,
   type PlaylistDraftCache, type PlaylistDraftSlot,
 } from '@/lib/storage';
-import { addSongs, MAX_URL_LEN, type AddSongsOutcome, type PlaylistSong } from './rules';
+import { addSongs, type AddSongsOutcome, type PlaylistSong } from './rules';
 import { fetchPlaylist } from './client';
 import { randomId } from '@/lib/util';
 
@@ -34,15 +34,20 @@ function emptyCache(title: string): PlaylistDraftCache {
 export interface DraftSong { song: PlaylistSong; label: SongLabel | null }
 
 /**
- * A label as it is stored. Its text comes from a feed and has no limit there, and a draft is
- * never evicted: one press on a hostile album could fill the browser's storage.
+ * A label as it is stored, or null for none. Its text comes from a feed and has no limit
+ * there, and a draft is never evicted, so one press on a hostile album must not fill the
+ * browser's storage. A label is keyed by its item guid (up to 2,048 characters), so a song
+ * with a very long one is kept without a label: its row asks for its name. 500 songs stay
+ * at about a million characters.
  */
 const MAX_LABEL_TEXT = 300;
-function storedLabel(l: SongLabel): SongLabel {
+const MAX_LABEL_KEY = 512;
+function storedLabel({ song, label: l }: DraftSong): SongLabel | null {
+  if (!l || song.itemGuid.length > MAX_LABEL_KEY) return null;
   return {
     title: l.title.slice(0, MAX_LABEL_TEXT),
     ...(l.artist ? { artist: l.artist.slice(0, MAX_LABEL_TEXT) } : {}),
-    ...(l.image && l.image.length <= MAX_URL_LEN ? { image: l.image } : {}),
+    ...(l.image && l.image.length <= MAX_LABEL_KEY ? { image: l.image } : {}),
   };
 }
 
@@ -55,7 +60,10 @@ export function withLabels(
   // `fromEntries`, never `out[guid] = …`: a feed may name an item `__proto__`.
   return {
     ...labels,
-    ...Object.fromEntries(items.flatMap(({ song, label }) => (label && went.has(key(song)) ? [[song.itemGuid, storedLabel(label)]] : []))),
+    ...Object.fromEntries(items.flatMap((i) => {
+      const label = went.has(key(i.song)) ? storedLabel(i) : null;
+      return label ? [[i.song.itemGuid, label]] : [];
+    })),
   };
 }
 
