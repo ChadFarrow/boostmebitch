@@ -36,7 +36,7 @@ import { createBoundedCache } from './bounded-cache';
 import { serverUserAgent } from './user-agent';
 import { closedService, movedCandidates, permanentMoveTarget, pickLiveTwin, pickMovedEntry, type RedirectHop } from './moved-feeds';
 import { DEMU_DELTA_EVERY_MS, DEMU_DELTA_WINDOW_MS, demuCopiesToHide, demuCopyCandidates, demuDeltaMerge, demuDeltaPick, demuItemValueGaps, demuPlatformOf, demuRosterFromPi, demuRowFromPiFeed, demuValueGaps, hasValueBlock, isDemuFeed, keepForDemu, looseName, withCoverFallback, withGenMarks } from './demu';
-import { DEMU_CLOCK_FEEDS, DEMU_CLOCK_ROWS, demuClock, demuKnownIn, demuKnownKey, demuKnownOut, demuNewness } from './demu-new';
+import { DEMU_CLOCK_FEEDS, DEMU_CLOCK_ROWS, demuClock, demuDatesInHand, demuKnownIn, demuKnownKey, demuKnownOut, demuNewness, demuOlderRecords } from './demu-new';
 import type { DemuClockPoint, DemuTrackRow } from './demu-new';
 import { demuGenMark } from './demu-generators';
 import { DEMU_HIDE_AUTHORS, DEMU_HIDE_LIST } from './demu-hide-list';
@@ -527,6 +527,8 @@ async function batchHasValue(guids: readonly string[]): Promise<Map<string, bool
  * track that changed. An album over it is read alone and is never a copy.
  */
 const DEMU_TRACKS_PER_CALL = 400;
+/** Calls for the halves of full ones, in one refresh. */
+const DEMU_EXTRA_READS = 24;
 
 /**
  * The track rows of each feed from Podcast Index, for the copy rule
@@ -535,8 +537,10 @@ const DEMU_TRACKS_PER_CALL = 400;
  * ids and no `since` (measured 2026-11-17: 8084427,8084476,8084510 answer one
  * catbox MP3 each). 12 calls and 1.5 s for the 531 albums of 2026-12-03.
  *
- * A call that fails, or comes back FULL (`max` reached, so some feed lost
- * tracks), leaves its feeds out of the map. A feed that is not in the map is
+ * A call that comes back FULL (`max` reached, so some feed lost tracks) is read
+ * again as two halves, a few times: PI keeps the old rows of a track that changed,
+ * so one feed with a small count can fill a call that 199 others are in. A call
+ * that fails, or one feed that fills a call, leaves its feeds out of the map. A feed that is not in the map is
  * never a copy and keeps the date it has. So a PI failure here shows a copy,
  * never hides an album, moves nothing, and does not fail the refresh.
  */
@@ -556,12 +560,17 @@ async function demuTrackRows(feeds: readonly { id: number; episodeCount?: number
   }
   if (chunk.length) chunks.push(chunk);
   const out = new Map<number, DemuTrackRow[]>();
-  await mapLimit(chunks, PI_FANOUT, async (ids) => {
+  const halves: number[][] = [];
+  const read = (lists: number[][]) => mapLimit(lists, PI_FANOUT, async (ids) => {
     try {
       const data = await pi<{ items?: unknown }>(`/episodes/byfeedid?id=${ids.join(',')}&max=${PI_EPISODE_MAX}`);
       if (!Array.isArray(data?.items)) throw new Error('/episodes/byfeedid sent no items array');
       const rows = data.items as DemuTrackRow[];
-      if (rows.length >= PI_EPISODE_MAX) return;
+      if (rows.length >= PI_EPISODE_MAX) {
+        const mid = Math.ceil(ids.length / 2);
+        if (ids.length > 1) halves.push(ids.slice(0, mid), ids.slice(mid));
+        return;
+      }
       const lists = new Map<number, DemuTrackRow[]>(ids.map((id) => [id, []]));
       for (const r of rows) {
         if (typeof r?.id !== 'number') continue;
@@ -576,6 +585,13 @@ async function demuTrackRows(feeds: readonly { id: number; episodeCount?: number
       console.warn('[pi] DeMu could not read some tracks; those albums stay as they are:', e instanceof Error ? e.message : e);
     }
   });
+  await read(chunks);
+  // Eight halvings reach one feed of 200. Bounded, because the rows are in the hands of feed authors.
+  for (let left = DEMU_EXTRA_READS; halves.length && left > 0;) {
+    const next = halves.splice(0, left);
+    left -= next.length;
+    await read(next);
+  }
   return out;
 }
 
@@ -728,13 +744,10 @@ async function refreshDemuRoster(): Promise<DemuRoster | null> {
     const musicRows = Array.isArray(rows) ? (rows as PiMusicRow[]) : [];
     // An older record of an album on the list, at another address: its tracks say when the
     // album was first seen. A record on a platform is not one; the album was not DeMu there.
-    const shownId = new Map(shown.filter((a) => a.podcastGuid).map((a) => [a.podcastGuid!.toLowerCase(), a.id]));
-    const older = musicRows.filter((r) => {
-      const id = r?.podcastGuid ? shownId.get(r.podcastGuid.toLowerCase()) : undefined;
-      return typeof r?.id === 'number' && id !== undefined && id !== r.id && !demuPlatformOf(r);
-    });
+    const older = demuOlderRecords(shown, musicRows.filter((r) => !demuPlatformOf(r)));
+    const olderIds = new Set([...older.values()].flat());
     const [trackRows, clock, covers] = await Promise.all([
-      demuTrackRows([...shown, ...older]),
+      demuTrackRows([...shown, ...musicRows.filter((r) => olderIds.has(r.id as number))]),
       demuReadClock(),
       demuCovers(shown),
     ]);
@@ -754,10 +767,9 @@ async function refreshDemuRoster(): Promise<DemuRoster | null> {
     for (const a of kept) {
       const own = trackRows.get(a.id);
       if (!own) continue;
-      const guid = a.podcastGuid?.toLowerCase();
       const set = copies.size && audio.has(a.id) ? audioSetKey(audio.get(a.id)!) : '';
       const others = [
-        ...older.filter((r) => guid && r.podcastGuid?.toLowerCase() === guid).map((r) => r.id),
+        ...(older.get(a.id) ?? []),
         ...(set ? shown.filter((c) => copies.has(c.id) && audioSetKey(audio.get(c.id) ?? []) === set).map((c) => c.id) : []),
       ];
       // One of them not read: dating without it could call the album new, so it keeps its date.
@@ -765,15 +777,18 @@ async function refreshDemuRoster(): Promise<DemuRoster | null> {
       datingRows.set(a.id, [...own, ...others.flatMap((id) => trackRows.get(id)!)]);
     }
     const prev = demuNow();
-    const { albums: dated, known } = demuNewness({
-      albums: kept,
-      rows: datingRows,
-      clock,
-      known: prev?.known ?? new Map(),
-      before: new Map((prev?.albums ?? []).map((a) => [demuKnownKey(a), a])),
-      nowSec: Math.floor(at / 1000),
-      titleKey: looseName,
-    });
+    const before = new Map((prev?.albums ?? []).map((a) => [demuKnownKey(a), a]));
+    let dated: DemuAlbum[];
+    let known: DemuRoster['known'] = prev?.known ?? new Map();
+    try {
+      ({ albums: dated, known } = demuNewness({
+        albums: kept, rows: datingRows, clock, known, before, nowSec: Math.floor(at / 1000), titleKey: looseName,
+      }));
+    } catch (e) {
+      // The list without new dates, never no list.
+      console.warn('[pi] DeMu could not date the albums; the dates stay as they are:', e instanceof Error ? e.message : e);
+      dated = demuDatesInHand(kept, before);
+    }
     // Each album's generator mark (`demuGenMark`, Chad's list in
     // lib/demu-generators.ts): a mark only, it removes nothing.
     const albums = withGenMarks(withCoverFallback(dated, covers), musicRows, demuGenMark);

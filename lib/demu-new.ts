@@ -152,47 +152,85 @@ function trackKeys(row: DemuTrackRow, titleKey: (title: string) => string): stri
 }
 
 /**
- * The rows of one album as tracks: each a set of names and the time of its first row. A
- * track that only another record has is left out: anyone can publish a feed with this
- * album's guid, and its tracks are no news here. Such a record can date a track, not add one.
+ * An album's own rows as tracks: each a set of names and the time of its first row. The
+ * rows of other records (`others`) only make a time EARLIER: they add no track and join no
+ * two, because anyone can publish a feed with this album's guid.
  */
 function tracksOf(
-  feedId: number,
-  rows: readonly DemuTrackRow[],
+  own: readonly DemuTrackRow[],
+  others: readonly DemuTrackRow[],
   timeOf: (row: DemuTrackRow) => number,
   titleKey: (title: string) => string,
 ): { keys: string[]; at: number }[] {
-  const group: number[] = [];
-  const find = (i: number): number => (group[i] === i ? i : (group[i] = find(group[i])));
+  const group = own.map((_, i) => i);
+  // A loop, not a recursion: a feed's author chooses how long a chain of rows is.
+  const find = (i: number): number => {
+    while (group[i] !== i) i = group[i] = group[group[i]];
+    return i;
+  };
   const byKey = new Map<string, number>();
-  const keysOf = rows.map((r) => trackKeys(r, titleKey));
-  rows.forEach((_, i) => {
-    group[i] = i;
-    for (const k of keysOf[i]) {
+  const keysOf = own.map((r) => trackKeys(r, titleKey));
+  keysOf.forEach((keys, i) => {
+    for (const k of keys) {
       const j = byKey.get(k);
       if (j === undefined) byKey.set(k, i);
       else group[find(i)] = find(j);
     }
   });
-  const out = new Map<number, { keys: string[]; at: number; own: boolean }>();
-  rows.forEach((r, i) => {
-    const g = find(i);
+  const earlier = new Map<string, number>();
+  for (const r of others) {
     const at = timeOf(r);
-    const held = out.get(g);
-    const own = r.feedId === feedId;
-    if (!held) out.set(g, { keys: [...keysOf[i]], at, own });
-    else {
-      held.keys.push(...keysOf[i]);
-      held.at = Math.min(held.at, at);
-      held.own ||= own;
+    for (const k of trackKeys(r, titleKey)) earlier.set(k, Math.min(at, earlier.get(k) ?? Infinity));
+  }
+  const out = new Map<number, { keys: Set<string>; at: number }>();
+  own.forEach((r, i) => {
+    const g = find(i);
+    let held = out.get(g);
+    if (!held) out.set(g, (held = { keys: new Set(), at: Infinity }));
+    held.at = Math.min(held.at, timeOf(r));
+    for (const k of keysOf[i]) {
+      held.keys.add(k);
+      held.at = Math.min(held.at, earlier.get(k) ?? Infinity);
     }
   });
-  return [...out.values()].filter((t) => t.own);
+  return [...out.values()].map((t) => ({ keys: [...t.keys], at: t.at }));
+}
+
+/** An album's older records read at most, and all of them: their number is in the hands of feed authors. */
+const MAX_OLDER_EACH = 3;
+const MAX_OLDER = 60;
+
+/**
+ * Album id -> the ids of its OLDER records: the same guid at another address that Podcast
+ * Index had BEFORE the listed one (a lower id). So a feed somebody publishes later with a
+ * listed album's guid is never one. The oldest first, a few an album; the rest are left
+ * out, not the album. 11 in all on 2026-12-03.
+ */
+export function demuOlderRecords(
+  albums: readonly { id: number; podcastGuid?: string }[],
+  rows: readonly { id?: unknown; podcastGuid?: unknown }[],
+): Map<number, number[]> {
+  const byGuid = new Map<string, number>();
+  for (const a of albums) if (a.podcastGuid) byGuid.set(a.podcastGuid.toLowerCase(), a.id);
+  const out = new Map<number, number[]>();
+  let left = MAX_OLDER;
+  const sorted = rows
+    .filter((r): r is { id: number; podcastGuid: string } => typeof r?.id === 'number' && typeof r.podcastGuid === 'string')
+    .sort((a, b) => a.id - b.id);
+  for (const r of sorted) {
+    const album = byGuid.get(r.podcastGuid.toLowerCase());
+    if (album === undefined || r.id >= album || left <= 0) continue;
+    const list = out.get(album) ?? [];
+    if (list.length >= MAX_OLDER_EACH || list.includes(r.id)) continue;
+    out.set(album, [...list, r.id]);
+    left -= 1;
+  }
+  return out;
 }
 
 /** The name an album is remembered by: its guid, else its PI id. The same name as a red X's. */
 export function demuKnownKey(a: { id: number; podcastGuid?: string }): string {
-  return a.podcastGuid?.trim().toLowerCase() || `id:${a.id}`;
+  return a.podcastGuid?.trim().toLowerCase().slice(0, 100) || `id:${a.id}`;
 }
 
 interface Dated {
@@ -202,6 +240,30 @@ interface Dated {
   seenAt?: number;
   /** How many tracks came then; absent when the whole album is new. */
   newTracks?: number;
+}
+
+function undated<A extends Dated>(album: A): A {
+  const out = { ...album };
+  delete out.seenAt;
+  delete out.newTracks;
+  return out;
+}
+
+/** The album with the date in hand, or the day it joined the list when that is later. */
+function inHand<A extends Dated>(album: A, hand: { seenAt?: number; newTracks?: number } | undefined, listed = 0): A {
+  const out = undated(album);
+  const at = Math.max(listed, hand?.seenAt ?? 0);
+  if (at) out.seenAt = at;
+  if (hand?.newTracks && at > listed) out.newTracks = hand.newTracks;
+  return out;
+}
+
+/** Every album with the date it has, for a refresh that could not date them: the list still goes out. */
+export function demuDatesInHand<A extends Dated>(
+  albums: readonly A[],
+  before: ReadonlyMap<string, { seenAt?: number; newTracks?: number }>,
+): A[] {
+  return albums.map((a) => inHand(a, before.get(demuKnownKey(a))));
 }
 
 /**
@@ -233,7 +295,9 @@ export function demuNewness<A extends Dated>(input: {
   const work = input.albums.map((album) => {
     const key = demuKnownKey(album);
     const rows = clock.length ? input.rows.get(album.id) : undefined;
-    const tracks = rows && tracksOf(album.id, rows, timeOf, titleKey);
+    const tracks = rows && tracksOf(
+      rows.filter((r) => r.feedId === album.id), rows.filter((r) => r.feedId !== album.id), timeOf, titleKey,
+    );
     let mine = known.get(key);
     // The same audio under a name that left the list: the feed moved and took a new guid or id.
     // Also for one the new-feed check added since the last rebuild: that check reads no tracks.
@@ -242,10 +306,8 @@ export function demuNewness<A extends Dated>(input: {
       const old = audio.every((ks) => ks.length)
         ? [...known].find(([k, v]) => !listedNow.has(k) && audio.every((ks) => ks.some((a) => v.tracks.has(a))))
         : undefined;
-      if (old) {
-        mine = old[1];
-        known.delete(old[0]);
-      }
+      // Copied, not taken: somebody else's feed may use the same files.
+      if (old) mine = old[1];
     }
     for (const t of tracks ?? []) {
       for (const k of t.keys) t.at = Math.min(t.at, mine?.tracks.get(k) ?? Infinity);
@@ -278,16 +340,8 @@ export function demuNewness<A extends Dated>(input: {
     }
     known.set(key, { listed, seen: nowSec, tracks: remembered });
 
-    const rest: A = { ...album };
-    delete rest.seenAt;
-    delete rest.newTracks;
-    const hand = before.get(key);
-    if (!tracks?.length) {
-      const at = listed || hand?.seenAt;
-      if (at) rest.seenAt = at;
-      if (at && !listed && hand?.newTracks) rest.newTracks = hand.newTracks;
-      return rest;
-    }
+    if (!tracks?.length) return inHand(album, before.get(key), listed);
+    const rest = undated(album);
     const newest = newestOf(tracks);
     rest.seenAt = Math.max(newest, listed);
     const oldest = tracks.reduce((m, t) => Math.min(m, t.at), Infinity);

@@ -67,6 +67,7 @@ globalThis.fetch = async (input, init) => {
     const ids = url.searchParams.get('id').split(',').map(Number);
     if (ids.includes(743229)) return pi.noClock ? new Response('{}', { status: 503 }) : answer({ items: pi.clock ?? [] });
     if (pi.noTracks) return new Response('{}', { status: 503 });
+    if (ids.includes(pi.flood)) return answer({ items: Array.from({ length: 1000 }, (_, i) => ({ id: i + 1, feedId: pi.flood })) });
     return answer({ items: (pi.items ?? []).filter((i) => ids.includes(i.feedId)) });
   }
   if (at === '/recent/newfeeds') return answer({ feeds: pi.fresh.map((f) => ({ id: f.id, url: f.url, dead: 0, timeAdded: Math.floor(Date.now() / 1000) })) });
@@ -377,6 +378,18 @@ try {
   await start();
   await ask();
   t.ok('the moved feed keeps its date', await until(() => copy().albums.some((x) => x.id === 44)) && copy().albums.find((x) => x.id === 44).seenAt === seen(m, 4), JSON.stringify(copy().albums.find((x) => x.id === 44)));
+  await stop();
+
+  console.log('M4b. one feed fills a call that the others are in');
+  put('pi.json', { music: MUSIC, fresh: [], clock, items: edited, flood: 3 });
+  sixHours();
+  const floodBuilt = copy().builtAt;
+  await start();
+  await ask();
+  t.ok('the rebuild runs', await until(() => copy().builtAt !== floodBuilt));
+  t.ok('the call is read again in halves: the other albums are dated by their own tracks', [1, 2, 4].every((id) => about(copy().albums.find((x) => x.id === id).seenAt, oldAt(id))), JSON.stringify(copy().albums.map((x) => [x.id, x.seenAt])));
+  t.equal('the one that fills it keeps its date', copy().albums.find((x) => x.id === 3).seenAt, seen(m, 3));
+  t.ok('and the extra calls are few', calls('/episodes/byfeedid') <= 2 + 6, String(calls('/episodes/byfeedid')));
   await stop();
 
   console.log('M5. a new feed is dated by the second Podcast Index added it');

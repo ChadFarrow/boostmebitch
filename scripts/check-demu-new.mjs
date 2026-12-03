@@ -7,7 +7,7 @@
 // row id never changes and only grows, `dateCrawled` is the last READ of the feed, and an
 // old row stays when a track is uploaded again.
 import {
-  DEMU_CLOCK_FEEDS, DEMU_NEW_SPAN, demuClock, demuKnownIn, demuKnownKey, demuKnownOut, demuNewness, demuRowTime,
+  DEMU_CLOCK_FEEDS, DEMU_NEW_SPAN, demuClock, demuDatesInHand, demuKnownIn, demuKnownKey, demuKnownOut, demuNewness, demuOlderRecords, demuRowTime,
 } from '../lib/demu-new.ts';
 import { looseName } from '../lib/demu.ts';
 import { importFreeProblems, explainImportFree } from './import-free.mjs';
@@ -127,6 +127,17 @@ console.log('Not read is not "nothing new", and never "new"');
   is('also with no track yet', empty.by.get(13).seenAt, NOW - 600);
 }
 
+{
+  // It joined ten days ago, and got a track three hours ago.
+  const joined = new Map([['g-10', { listed: NOW - 10 * D, seen: NOW, tracks: new Map() }]]);
+  const hand = new Map([['g-10', { seenAt: NOW - 3 * H, newTracks: 1 }]]);
+  const want = { ...album(10), seenAt: NOW - 3 * H, newTracks: 1 };
+  is('an album that joined late keeps its newer date: tracks not read', run([album(10)], {}, { known: joined, before: hand }).by.get(10), want);
+  is('clock not read', run([album(10)], { 10: OLD }, { known: joined, before: hand, clock: [] }).by.get(10), want);
+  is('and with nothing newer in hand, the day it joined', run([album(10)], {}, { known: joined, before: new Map([['g-10', { seenAt: NOW - 90 * D, newTracks: 4 }]]) }).by.get(10), { ...album(10), seenAt: NOW - 10 * D });
+  is('a refresh that could not date anything keeps what is in hand', demuDatesInHand([album(10, { seenAt: 5 }), album(11)], hand), [want, album(11)]);
+}
+
 console.log('A second rebuild, and a lost store');
 {
   const albums = [album(10), album(11), album(12)];
@@ -162,7 +173,7 @@ console.log('A feed that changes its address, guid or id');
   const movedRows = OLD.map((t) => ({ ...t, id: idAt(NOW - H) + t.id % 1000, feedId: 77, guid: `moved-${t.guid}` }));
   const r = run([album(77, { podcastGuid: 'another-guid' }), album(20)], { 77: movedRows, 20: [track(20, NOW - 50 * D)] }, { known: a.known, before: a.hand });
   check('a new guid and a new id with the same files, the old one gone: not new', r.by.get(77).seenAt < NOW - 100 * D, r.by.get(77));
-  check('the old name is forgotten', !r.known.has('g-10') && r.known.has('another-guid'), [...r.known.keys()]);
+  check('the memory is copied to the new name, not taken from the old one', r.known.get('g-10').tracks.size === 9 && r.known.get('another-guid').tracks.size > 9, [...r.known.keys()]);
   const single = run([album(10), album(20), album(78)], { 10: OLD, 20: [track(20, NOW - 50 * D)], 78: [{ ...OLD[0], id: idAt(NOW - H), feedId: 78, dateCrawled: NOW - H }] }, { known: a.known, before: a.hand });
   check('a single of a song on an album that is still listed is a release of its own', near(single.by.get(78).seenAt, NOW - H), single.by.get(78));
   is('the name is the guid in lower case, else the id', [demuKnownKey({ id: 5, podcastGuid: ' ABC ' }), demuKnownKey({ id: 5 })], ['abc', 'id:5']);
@@ -184,6 +195,35 @@ console.log('A feed that changes its address, guid or id');
   const a = run([album(10)], { 10: OLD });
   is('a track that only another record with this guid has adds nothing', r.by.get(10), a.by.get(10));
   check('nor is it remembered', JSON.stringify(demuKnownOut(r.known)) === JSON.stringify(demuKnownOut(a.known)));
+}
+
+{
+  const a = run([album(10)], { 10: OLD });
+  const mine = track(10, NOW - H);
+  // A row of another record that has the new track's guid and an old track's title.
+  const r = run([album(10)], { 10: [...OLD, mine, { ...OLD[0], id: idAt(NOW - 2 * H), feedId: 99, guid: mine.guid, dateCrawled: NOW - 2 * H }] });
+  check('another record cannot join a new track to an old one', near(r.by.get(10).seenAt, NOW - 2 * H) && r.by.get(10).newTracks === 1, [r.by.get(10), a.by.get(10)]);
+  // A feed's author can chain rows: each shares its guid with one and its file with the next.
+  const N = 20_000;
+  const chain = [
+    ...Array.from({ length: N }, (_, i) => ({ id: idAt(NOW - 100 * D) + i, feedId: 70, guid: `c${i}`, enclosureUrl: `https://c.example/${i}` })),
+    ...Array.from({ length: N - 1 }, (_, i) => ({ id: idAt(NOW - 90 * D) + i, feedId: 70, guid: `c${i}`, enclosureUrl: `https://c.example/${i + 1}` })),
+  ];
+  const began = Date.now();
+  const long = run([album(70)], { 70: chain });
+  check('a chain of 20,000 rows is one track, quickly, with no stack overflow', long.known.get('g-70').tracks.size === 1200 && near(long.by.get(70).seenAt, NOW - 100 * D) && !('newTracks' in long.by.get(70)) && Date.now() - began < 2000, [long.by.get(70), Date.now() - began]);
+}
+
+console.log('The older records of an album');
+{
+  const rec = (id, podcastGuid = 'G-500') => ({ id, podcastGuid });
+  const of = (rows, albums = [album(500)]) => [...demuOlderRecords(albums, rows)];
+  is('the same guid in any case, at a lower id', of([rec(400, 'g-500'), rec(500), rec(410, 'other')]), [[500, [400]]]);
+  is('never one Podcast Index got later: anybody can publish that', of([rec(501), rec(900_000)]), []);
+  is('the oldest three of many', of([rec(403), rec(401), rec(404), rec(402), rec(402)]), [[500, [401, 402, 403]]]);
+  const albums = Array.from({ length: 100 }, (_, i) => album(1000 + i));
+  is('60 in all', of(albums.map((a) => rec(a.id - 900, a.podcastGuid)), albums).length, 60);
+  is('nothing for an album with no guid, or a row with none', of([{ id: 400 }, { id: 'x', podcastGuid: 'G-500' }, null], [{ id: 500 }, album(500)]), []);
 }
 
 console.log('An album PI knew, and the list did not');
