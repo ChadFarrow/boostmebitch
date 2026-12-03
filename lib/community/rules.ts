@@ -147,7 +147,7 @@ export function validatePlaylistDraft(
     const r = (s && typeof s === 'object' ? s : {}) as Record<string, unknown>;
     const feedGuid = typeof r.feedGuid === 'string' ? r.feedGuid : '';
     const itemGuid = typeof r.itemGuid === 'string' ? r.itemGuid : '';
-    if (!feedGuid || feedGuid.length > MAX_FEED_GUID_LEN || !itemGuid || itemGuid.length > MAX_ITEM_GUID_LEN) {
+    if (!songIdsFit(feedGuid, itemGuid)) {
       problems.push({ kind: 'bad-song', index });
       return;
     }
@@ -188,11 +188,70 @@ export function addSong(
   songs: readonly PlaylistSong[],
   song: PlaylistSong,
 ): { songs: PlaylistSong[]; result: AddSongResult } {
-  if (songs.some((s) => s.feedGuid === song.feedGuid && s.itemGuid === song.itemGuid)) {
-    return { songs: [...songs], result: 'already' };
+  const r = addSongs(songs, [song]);
+  return { songs: r.songs, result: r.result };
+}
+
+/** What `addSongs` did. `added` and `already` count songs; `room` is how many more the list could take. */
+export interface AddSongsOutcome {
+  songs: PlaylistSong[];
+  result: AddSongResult;
+  added: number;
+  already: number;
+  room: number;
+}
+
+/**
+ * Add several songs (a whole album, Chad, 2026-12-03) to the END of a playlist's
+ * song list, in the order given. The same pair rule as `addSong`: a song already in
+ * the list is skipped and counted in `already`; a pair twice in `toAdd` goes in once.
+ *
+ * **All of them or none.** When the new songs do not all fit under MAX_SONGS the
+ * answer is `'full'` and the list is unchanged: half an album is not what was asked
+ * for, and nobody can see afterwards which half went in. `'already'`: every song was
+ * in the list. Returns a new array and never changes the one passed in.
+ */
+export function addSongs(
+  songs: readonly PlaylistSong[],
+  toAdd: readonly PlaylistSong[],
+): AddSongsOutcome {
+  const key = (s: PlaylistSong) => `${s.feedGuid}\u0000${s.itemGuid}`;
+  const held = new Set(songs.map(key));
+  const picked = new Set<string>();
+  const fresh: PlaylistSong[] = [];
+  let already = 0;
+  for (const s of toAdd) {
+    const k = key(s);
+    if (picked.has(k)) continue;
+    picked.add(k);
+    if (held.has(k)) { already += 1; continue; }
+    fresh.push({ feedGuid: s.feedGuid, itemGuid: s.itemGuid });
   }
-  if (songs.length >= MAX_SONGS) return { songs: [...songs], result: 'full' };
-  return { songs: [...songs, { feedGuid: song.feedGuid, itemGuid: song.itemGuid }], result: 'added' };
+  const room = Math.max(0, MAX_SONGS - songs.length);
+  const same = { songs: [...songs], added: 0, already, room };
+  if (!fresh.length) return { ...same, result: 'already' };
+  if (fresh.length > room) return { ...same, result: 'full' };
+  return { songs: [...songs, ...fresh], result: 'added', added: fresh.length, already, room: room - fresh.length };
+}
+
+/** Can this pair be stored? `validatePlaylistDraft` refuses any other as `bad-song`. */
+export function songIdsFit(feedGuid: string, itemGuid: string): boolean {
+  return !!feedGuid && feedGuid.length <= MAX_FEED_GUID_LEN && !!itemGuid && itemGuid.length <= MAX_ITEM_GUID_LEN;
+}
+
+const nSongs = (n: number) => (n === 1 ? '1 song' : `${n} songs`);
+
+/** The one line a person reads after a whole album was added (or was not). */
+export function albumAddText(o: Pick<AddSongsOutcome, 'result' | 'added' | 'already' | 'room'>, wanted: number): string {
+  if (o.result === 'already') {
+    return o.already === 1 ? 'Nothing added: this song was already there' : `Nothing added: all ${o.already} songs were already there`;
+  }
+  if (o.result === 'full') {
+    const more = wanted - o.already;
+    return `Nothing added: a playlist holds up to ${MAX_SONGS} songs. This one has room for ${o.room}, and the album has ${more}${o.already ? ' more' : ''}`;
+  }
+  if (!o.already) return `Added ${nSongs(o.added)}`;
+  return `Added ${nSongs(o.added)}, ${o.already} ${o.already === 1 ? 'was' : 'were'} already there`;
 }
 
 /**

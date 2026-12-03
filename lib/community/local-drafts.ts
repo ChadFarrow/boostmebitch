@@ -9,7 +9,7 @@ import {
   storage, NEW_DRAFT_PREFIX,
   type PlaylistDraftCache, type PlaylistDraftSlot,
 } from '@/lib/storage';
-import { addSong, type AddSongResult, type PlaylistSong } from './rules';
+import { addSongs, type AddSongsOutcome, type PlaylistSong } from './rules';
 import { fetchPlaylist } from './client';
 import { randomId } from '@/lib/util';
 
@@ -30,47 +30,95 @@ function emptyCache(title: string): PlaylistDraftCache {
   };
 }
 
-function withSong(cache: PlaylistDraftCache, song: PlaylistSong, label: SongLabel | null) {
-  const r = addSong(cache.draft.songs, song);
-  if (r.result !== 'added') return { cache, result: r.result };
+/** A song to add, with what its row in the maker shows. */
+export interface DraftSong { song: PlaylistSong; label: SongLabel | null }
+
+/**
+ * A label as it is stored, or null for none. Its text comes from a feed and has no limit
+ * there, and a draft is never evicted, so one press on a hostile album must not fill the
+ * browser's storage. A label is keyed by its item guid (up to 2,048 characters), so a song
+ * with a very long one is kept without a label: its row asks for its name. 500 songs stay
+ * at about a million characters.
+ */
+const MAX_LABEL_TEXT = 300;
+const MAX_LABEL_KEY = 512;
+function storedLabel({ song, label: l }: DraftSong): SongLabel | null {
+  if (!l || song.itemGuid.length > MAX_LABEL_KEY) return null;
   return {
-    cache: {
-      ...cache,
-      draft: { ...cache.draft, songs: r.songs },
-      labels: label ? { ...cache.labels, [song.itemGuid]: label } : cache.labels,
-    },
-    result: r.result,
+    title: l.title.slice(0, MAX_LABEL_TEXT),
+    ...(l.artist ? { artist: l.artist.slice(0, MAX_LABEL_TEXT) } : {}),
+    ...(l.image && l.image.length <= MAX_LABEL_KEY ? { image: l.image } : {}),
   };
 }
 
-/** `'not-saved'`: the browser refused the write (full or blocked storage), so nothing changed. */
-export type DraftAddOutcome = AddSongResult | 'not-saved' | 'not-loaded';
+/** `labels` with the label of each song in `fresh`, the ones that went in: one already there keeps its own. */
+export function withLabels(
+  labels: PlaylistDraftCache['labels'], fresh: readonly PlaylistSong[], items: readonly DraftSong[],
+): PlaylistDraftCache['labels'] {
+  const key = (x: PlaylistSong) => `${x.feedGuid}\u0000${x.itemGuid}`;
+  const went = new Set(fresh.map(key));
+  // `fromEntries`, never `out[guid] = …`: a feed may name an item `__proto__`.
+  return {
+    ...labels,
+    ...Object.fromEntries(items.flatMap((i) => {
+      const label = went.has(key(i.song)) ? storedLabel(i) : null;
+      return label ? [[i.song.itemGuid, label]] : [];
+    })),
+  };
+}
+
+function withSongs(cache: PlaylistDraftCache, items: readonly DraftSong[]): { cache: PlaylistDraftCache; outcome: AddSongsOutcome } {
+  const outcome = addSongs(cache.draft.songs, items.map((i) => i.song));
+  if (outcome.result !== 'added') return { cache, outcome };
+  const labels = withLabels(cache.labels, outcome.songs.slice(cache.draft.songs.length), items);
+  return { cache: { ...cache, draft: { ...cache.draft, songs: outcome.songs }, labels }, outcome };
+}
 
 /**
- * Start a new unpublished draft named `title` holding `song`. Returns its slot,
- * or null when the browser refused the write.
+ * What an add did. `'not-saved'`: the browser refused the write (full or blocked
+ * storage), so nothing changed. `'not-loaded'`: the playlist could not be read.
+ * `'gone'`: the draft is no longer in its slot.
+ */
+export type DraftAddOutcome =
+  | Omit<AddSongsOutcome, 'songs'>
+  | { result: 'not-saved' | 'not-loaded' | 'gone' };
+
+function done(o: AddSongsOutcome): DraftAddOutcome {
+  return { result: o.result, added: o.added, already: o.already, room: o.room };
+}
+
+/**
+ * Start a new unpublished draft named `title` holding `items`, in order. Returns its
+ * slot, or null when the browser refused the write.
  */
 export function startDraftWith(
-  npub: string | null, title: string, song: PlaylistSong, label: SongLabel | null,
+  npub: string | null, title: string, items: readonly DraftSong[],
 ): `new-${string}` | null {
   const slot = `${NEW_DRAFT_PREFIX}${randomId()}` as const;
-  const { cache } = withSong(emptyCache(title.trim()), song, label);
-  return storage.playlistDraft.set(npub, cache, slot) ? slot : null;
-}
-
-/** Add `song` to an UNPUBLISHED draft (the default slot or a `new-<id>` one). */
-export function addToLocalDraft(
-  npub: string | null, slot: PlaylistDraftSlot, song: PlaylistSong, label: SongLabel | null,
-): DraftAddOutcome {
-  const editId = slot === 'default' ? undefined : slot;
-  const cur = storage.playlistDraft.get(npub, editId) ?? emptyCache('');
-  const { cache, result } = withSong(cur, song, label);
-  if (result !== 'added') return result;
-  return storage.playlistDraft.set(npub, cache, editId) ? 'added' : 'not-saved';
+  const { cache, outcome } = withSongs(emptyCache(title.trim()), items);
+  if (outcome.result !== 'added') return null;
+  return storage.playlistDraft.setOrKeep(npub, cache, slot) ? slot : null;
 }
 
 /**
- * Add `song` to a PUBLISHED playlist's unsaved changes on this device. With no
+ * Add `items` to an UNPUBLISHED draft (the default slot or a `new-<id>` one). A draft
+ * that left its slot while the songs were checked (published, deleted, or moved to an
+ * account by a sign-in) is `'gone'`: an empty one started in its place would hold the
+ * songs under "Untitled playlist", and under `:guest` the next sign-in would take it.
+ */
+export function addToLocalDraft(
+  npub: string | null, slot: PlaylistDraftSlot, items: readonly DraftSong[],
+): DraftAddOutcome {
+  const editId = slot === 'default' ? undefined : slot;
+  const cur = storage.playlistDraft.get(npub, editId);
+  if (!cur) return { result: 'gone' };
+  const { cache, outcome } = withSongs(cur, items);
+  if (outcome.result !== 'added') return done(outcome);
+  return storage.playlistDraft.setOrKeep(npub, cache, editId) ? done(outcome) : { result: 'not-saved' };
+}
+
+/**
+ * Add `items` to a PUBLISHED playlist's unsaved changes on this device. With no
  * changes held yet, they start from the stored playlist and the version it was
  * read at, exactly as the maker's EDIT view starts: a later SAVE against a
  * playlist changed elsewhere then gets the 409 "changed elsewhere" warning, never
@@ -78,12 +126,12 @@ export function addToLocalDraft(
  * or the guest key's for a playlist this browser made with no account.
  */
 export async function addToPublished(
-  slotNpub: string, id: string, song: PlaylistSong, label: SongLabel | null,
+  slotNpub: string, id: string, items: readonly DraftSong[],
 ): Promise<DraftAddOutcome> {
   let cur = storage.playlistDraft.get(slotNpub, id);
   if (!cur) {
     const p = await fetchPlaylist(id);
-    if (!p) return 'not-loaded';
+    if (!p) return { result: 'not-loaded' };
     // Read the slot AGAIN after the fetch: the maker, open on this playlist, may
     // have written its changes meanwhile, and a seed built from the server would
     // overwrite them.
@@ -95,9 +143,9 @@ export async function addToPublished(
       editingId: id, expectedUpdatedAt: p.updatedAt, labels: {}, createdAt: Date.now(),
     };
   }
-  const { cache, result } = withSong(cur, song, label);
-  if (result !== 'added') return result;
-  return storage.playlistDraft.set(slotNpub, cache, id) ? 'added' : 'not-saved';
+  const { cache, outcome } = withSongs(cur, items);
+  if (outcome.result !== 'added') return done(outcome);
+  return storage.playlistDraft.setOrKeep(slotNpub, cache, id) ? done(outcome) : { result: 'not-saved' };
 }
 
 /**

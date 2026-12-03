@@ -13,7 +13,7 @@ import { cleanText } from '@/lib/community/clean-text';
 import { coverSpots, pickCoverLinks } from '@/lib/community/cover-pick';
 import { closedService } from '@/lib/moved-feeds';
 import {
-  ART_MIN_PX, MAX_TITLE_LEN, MAX_OWNER_NAME_LEN, artUploadServers, MIN_SONGS, songsAddedElsewhere, validatePlaylistDraft,
+  ART_MIN_PX, MAX_TITLE_LEN, MAX_OWNER_NAME_LEN, addSongs, artUploadServers, MIN_SONGS, songsAddedElsewhere, validatePlaylistDraft,
   type ArtRefusal, type CommunityPlaylistSummary, type DraftProblem, type PlaylistDraft, type PlaylistSong,
 } from '@/lib/community/rules';
 import {
@@ -22,7 +22,7 @@ import {
 } from '@/lib/community/client';
 import { ensureGuestKey, guestSigner, loadGuestKey, type GuestKeyInfo } from '@/lib/community/guest-key';
 import { useGuestKey } from '@/lib/community/use-guest-key';
-import { isNewDraftSlot, moveGuestNewDrafts } from '@/lib/community/local-drafts';
+import { isNewDraftSlot, moveGuestNewDrafts, withLabels, type DraftSong } from '@/lib/community/local-drafts';
 import { ArtUploadError, fetchBlossomServers, uploadPlaylistArt, type ArtUploadFailure } from '@/lib/community/blossom';
 import { COMMUNITY_PLAYLISTS_ON, communityFeedUrl } from '@/lib/curated-playlists';
 import { textHoldsSecret } from '@/lib/nostr/npub-input';
@@ -193,6 +193,8 @@ export function PlaylistMaker() {
   const [busy, setBusy] = useState(false);
   const [refusals, setRefusals] = useState<Refusal[]>([]);
   const [note, setNote] = useState<string | null>(null);
+  // A whole album whose add ended after Add songs was closed: what came of it.
+  const [lateAdd, setLateAdd] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleted, setDeleted] = useState<'deleted' | 'gone' | null>(null);
@@ -395,11 +397,9 @@ export function PlaylistMaker() {
       return more.length ? [...cur, ...more] : cur;
     });
     setLabels((cur) => {
-      const got = add.filter((a) => !cur[a.itemGuid] && onDisk.labels[a.itemGuid]);
-      if (!got.length) return cur;
-      const next = { ...cur };
-      for (const a of got) next[a.itemGuid] = onDisk.labels[a.itemGuid];
-      return next;
+      // Own keys and `fromEntries`: a feed may name an item `__proto__`.
+      const got = add.filter((a) => !Object.hasOwn(cur, a.itemGuid) && Object.hasOwn(onDisk.labels, a.itemGuid));
+      return got.length ? { ...cur, ...Object.fromEntries(got.map((a) => [a.itemGuid, onDisk.labels[a.itemGuid]])) } : cur;
     });
     // So the form writes the merged list back (with any change of its own).
     setDirty(true);
@@ -462,6 +462,27 @@ export function PlaylistMaker() {
     if (j < 0 || j >= s.length) return s;
     const n = s.slice(); [n[i], n[j]] = [n[j], n[i]]; return n;
   }); };
+  // A whole album from Add songs: one change, so one write of the draft. A reason when
+  // it may not go in: the form changed hands (an account switch) while the album was
+  // checked, the caller's closure being its press's, so `gen` is that form's; or a
+  // PUBLISH, SAVE or DELETE is out, whose success clears this slot and moves the form to
+  // another one: songs put in between were in neither, or in the DEFAULT slot.
+  const gen = formGen.current;
+  const closedNow = useRef(false);
+  closedNow.current = busy || !!published || !!deleted;
+  const addAlbum = (items: DraftSong[]) => {
+    if (gen !== formGen.current) return 'Not added: the account changed. Add the album again.';
+    if (closedNow.current) return 'Not added: the playlist was being sent. Add the album again.';
+    const out = addSongs(songsNow.current, items.map((x) => x.song));
+    if (out.result !== 'added') return out;
+    const before = songsNow.current.length;
+    // Before the render: a second album landing in the same tick counts against this list.
+    songsNow.current = out.songs;
+    setDirty(true);
+    setSongs((cur) => addSongs(cur, out.songs.slice(before)).songs);
+    setLabels((l) => withLabels(l, out.songs.slice(before), items));
+    return out;
+  };
   const remove = (i: number) => { setDirty(true); setSongs((s) => s.filter((_, k) => k !== i)); };
 
   // Every guest key this page makes goes through here, so <StartChoice> knows one exists.
@@ -704,6 +725,7 @@ export function PlaylistMaker() {
   if (published) {
     return (
       <>
+      {lateAdd && <p role="status" className="mb-4 max-w-xl text-sm leading-relaxed text-bone/80" data-album-late>{lateAdd}</p>}
       {lateAdds > 0 && (
         <p role="status" className="mb-4 max-w-xl text-sm leading-relaxed text-bone/80" data-testid="late-adds">
           {lateAdds === 1 ? '1 song' : `${lateAdds} songs`} added while this was being sent {lateAdds === 1 ? 'is' : 'are'} not in it yet.
@@ -852,7 +874,8 @@ export function PlaylistMaker() {
       </ol>
       <p className="border-t border-bone/15 py-2 text-xs text-bone/70">{songs.length} {songs.length === 1 ? 'song' : 'songs'}</p>
       </div>
-      <button type="button" className="btn-ghost btn-compact mt-3" aria-expanded={addOpen} onClick={() => setAddOpen(true)}>+ ADD SONGS</button>
+      <button type="button" className="btn-ghost btn-compact mt-3" aria-expanded={addOpen} onClick={() => { setLateAdd(null); setAddOpen(true); }}>+ ADD SONGS</button>
+      <p role="status" className={lateAdd ? 'mt-2 max-w-xl text-xs text-bone/80' : 'sr-only'} data-album-late>{lateAdd}</p>
 
       {(refusals.length > 0 || note) && (
         <div role="alert" className="mt-4 max-w-xl border border-bone/30 p-3 text-sm" data-testid="refusals">
@@ -945,7 +968,7 @@ export function PlaylistMaker() {
             // After the dialog hands focus back to PUBLISH on close.
             setTimeout(() => { titleRef.current?.focus(); titleRef.current?.scrollIntoView({ block: 'center' }); }, 0);
           }}
-          onAddSongs={() => { setCheckOpen(false); setAddOpen(true); }}
+          onAddSongs={() => { setCheckOpen(false); setLateAdd(null); setAddOpen(true); }}
         />
       )}
 
@@ -953,7 +976,10 @@ export function PlaylistMaker() {
         <AddSongsSheet
           songs={songs}
           playlistTitle={title}
+          unsaved={unsaved}
           onClose={() => setAddOpen(false)}
+          onAddAlbum={addAlbum}
+          onLate={setLateAdd}
           onAdd={(song, label) => {
             setDirty(true);
             setSongs((s) => (s.some((x) => x.feedGuid === song.feedGuid && x.itemGuid === song.itemGuid) ? s : [...s, song]));

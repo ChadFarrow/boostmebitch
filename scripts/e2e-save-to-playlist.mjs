@@ -221,6 +221,17 @@ try {
   t.ok('the player is still up on the maker (in-app navigation)', await A.js(`!!document.querySelector(${JSON.stringify(MINI_BAR)})`));
   await closeDialogs(A);
   t.equal('the maker shows the seeded song', await makerSongs(A), '1 song');
+  // The browser refuses the write: "Not saved" must be true of the open maker too. A refused
+  // write stays readable in memory, and the maker took the song in and kept it.
+  await A.js(`(() => { const set = Storage.prototype.setItem; window.__unrefuse = () => { Storage.prototype.setItem = set; };
+    Storage.prototype.setItem = function (k, v) { if (String(k).startsWith('bmb:playlist_draft')) throw new DOMException('full', 'QuotaExceededError'); return set.call(this, k, v); }; return 1; })()`);
+  await openSheet(A);
+  await press(A, addBtn('Repro one'));
+  t.ok('refused: the sheet says Not saved', await A.until(`(document.querySelector(${JSON.stringify(addBtn('Repro one'))})?.closest('li')?.textContent ?? '').includes('Not saved')`, 15000));
+  await closeDialogs(A);
+  await wait(500);
+  t.equal('refused: the open maker still shows one song', await makerSongs(A), '1 song');
+  await A.js(`(window.__unrefuse(), 1)`);
   await openSheet(A);
   t.ok('the sheet says ✓ ADDED', await addInSheet(A, 'Repro one'));
   t.equal('the slot holds both songs right after the add', guids(await readSlot(A, 'new-reproone')).length, 2);

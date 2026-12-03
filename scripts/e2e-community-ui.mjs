@@ -727,7 +727,7 @@ const dlg = (sel) => `document.querySelector('[role=dialog]')${sel ? '.querySele
 const dlgBtn = (label) => `[...document.querySelectorAll('[role=dialog] button')].find((b) => b.textContent.trim() === ${JSON.stringify(label)})`;
 t.ok('+ ADD SONGS opens the sheet', await click(byText('+ ADD SONGS')) && await waitFor(dlg()));
 t.ok('the header reads 0 in sheet playlist', await waitFor(`document.querySelector('[data-testid=add-count]')?.innerText === '0 in sheet playlist'`));
-t.ok('the one-at-a-time line is shown', (await js(`document.querySelector('[role=dialog]').innerText`)).includes('Pick songs one at a time. A whole album cannot go in.'));
+t.ok('the line says both ways in', (await js(`document.querySelector('[role=dialog]').innerText`)).includes('Open an album to pick songs, or press + ADD ALL for the whole album.'));
 // a pasted secret key is refused and never fetched
 await js(`window.__searchCalls = 0; const f = window.fetch; window.fetch = (...a) => { if (String(a[0]).includes('/api/search')) window.__searchCalls++; return f(...a); }; 1`);
 await setValue('[role=dialog] input[type=search]', 'nsec1' + 'q'.repeat(58));
