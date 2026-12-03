@@ -41,6 +41,9 @@ function PodcastIndexLink() {
   );
 }
 
+/** A link on its own line: 24 px tall to tap (docs/ui.md), in the 20 px line it had. */
+const OWN_LINE_LINK = 'inline-flex items-center align-top min-h-6 -my-0.5';
+
 /** Sites shown before "show all": the rest are one press away. */
 const SITES_SHOWN = 12;
 
@@ -101,7 +104,7 @@ export function DemuAboutPage() {
   return (
     <article data-demu-about-article className="max-w-3xl mx-auto pb-16">
       <p className="text-sm">
-        <Link href="/demu" className="text-muted hover:text-bone">← DeMu</Link>
+        <Link href="/demu" className={`${OWN_LINE_LINK} text-muted hover:text-bone`}>← DeMu</Link>
       </p>
       <h1 data-demu-about-title className="headline text-3xl sm:text-4xl mt-3">How this list is made</h1>
 
@@ -150,7 +153,7 @@ export function DemuAboutPage() {
                 <Picture src={house ? undefined : `/demu-apps/${t.app}.png`} house={house} light={DEMU_LIGHT_BADGE_APPS.includes(t.app)} />
                 <span className="min-w-0 flex-1">
                   {href ? (
-                    <a href={href} target="_blank" rel="noopener noreferrer" className="underline decoration-bone/30 underline-offset-2 hover:decoration-bolt">{t.label}</a>
+                    <a href={href} target="_blank" rel="noopener noreferrer" className={`${OWN_LINE_LINK} underline decoration-bone/30 underline-offset-2 hover:decoration-bolt`}>{t.label}</a>
                   ) : (
                     t.label
                   )}
