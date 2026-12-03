@@ -3,7 +3,7 @@ import { AppHeader } from '@/components/app-header';
 import { DemuPage } from '@/components/demu-page';
 import { BRAND } from '@/lib/brand';
 
-// Every self-hosted (DeMu) music album, newest track first — the place
+// Every self-hosted (DeMu) music album, the newest thing first — the place
 // Homegrown Hits listeners used LNBeats for. A real route, like /playlists and
 // /favorites, so it can be bookmarked and left with the back button.
 // Design: docs/superpowers/specs/2026-11-15-demu-page-design.md.
