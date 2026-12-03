@@ -1,6 +1,6 @@
 'use client';
 
-// /demu — every self-hosted (DeMu) music album, newest track first, in week,
+// /demu — every self-hosted (DeMu) music album, the newest thing first, in week,
 // month and year groups, with a search box that filters the whole list.
 // Design: docs/superpowers/specs/2026-11-15-demu-page-design.md; the list
 // logic is pure and pinned in lib/demu.ts (`check:demu`).
@@ -21,6 +21,7 @@ import { DEMU_APPS, DEMU_HOUSE_APPS, DEMU_LIGHT_BADGE_APPS, demuAge, demuBreakdo
 import type { DemuAlbum } from '@/lib/demu';
 import { demuHolidayFor } from '@/lib/demu-holiday';
 import { demuView } from '@/lib/demu-view';
+import { demuNewLabel, demuOrderSec } from '@/lib/demu';
 import type { Podcast } from '@/lib/types';
 import { EmuIcon } from './icons';
 import { HolidayEmuIcon } from './demu-costumes';
@@ -146,14 +147,20 @@ export function DemuPage() {
   const detail = (p: Podcast) => {
     const a = p as unknown as DemuAlbum;
     const at = new Date(now);
-    const date = demuDateLabel(a.newestItemPubdate, at);
-    const age = demuAge(a.newestItemPubdate, at);
+    const sec = demuOrderSec(a, Math.floor(now / 1000));
+    const date = demuDateLabel(sec, at);
+    const age = demuAge(sec, at);
     if (!date && !age) return null;
+    const fresh = demuNewLabel(a, Math.floor(now / 1000));
     return (
-      <>
-        {date}
-        {age ? <span data-demu-age className="text-bolt">{date ? ' · ' : ''}{age}</span> : null}
-      </>
+      // The row never wraps this line; with the label it must, on a 320 px phone.
+      <span className="flex flex-wrap gap-x-2">
+        <span>
+          {date}
+          {age ? <span data-demu-age className="text-bolt">{date ? ' · ' : ''}{age}</span> : null}
+        </span>
+        {fresh ? <span data-demu-new className="text-bone">{fresh}</span> : null}
+      </span>
     );
   };
 

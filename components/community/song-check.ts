@@ -5,7 +5,7 @@
 // playlist died since). Browser-only: it asks our own routes.
 
 import { useApp } from '@/lib/store';
-import { isHlsUrl } from '@/lib/util';
+import { isHlsUrl, mapLimit } from '@/lib/util';
 import { closedService } from '@/lib/moved-feeds';
 import type { Episode } from '@/lib/types';
 
@@ -15,6 +15,8 @@ export type SongKnown = {
   feedUrl?: string;
   /** Podcast Index answered "not found" for it (`/api/playlist`'s `unresolved: 'not-found'`). */
   notFound?: boolean;
+  /** Ask nothing over the network after this time; 0 asks nothing, so only the host list is checked (`checkAlbum`). */
+  askUntil?: number;
 };
 
 /**
@@ -46,10 +48,12 @@ export async function whyNotPlayable(
   const closed = (u?: string) => closedService(u);
   const host = known.enclosureUrl ? closed(known.enclosureUrl) : closed(known.feedUrl);
   if (host) return `Its host (${host}) closed.`;
+  // How long the next question may take: 10 s, or what the caller's time leaves.
+  const left = () => Math.min(10_000, (known.askUntil ?? Infinity) - Date.now());
   let file = known.enclosureUrl;
-  if (!file) {
+  if (!file && left() > 0) {
     try {
-      const r = await fetch(`/api/episode-by-guid?feedGuid=${encodeURIComponent(feedGuid)}&itemGuid=${encodeURIComponent(itemGuid)}`);
+      const r = await fetch(`/api/episode-by-guid?feedGuid=${encodeURIComponent(feedGuid)}&itemGuid=${encodeURIComponent(itemGuid)}`, { signal: AbortSignal.timeout(Math.max(1, left())) });
       if (r.status === 404) return 'Podcast Index does not have this song.';
       if (r.ok) {
         const ep = ((await r.json()) as { episode?: Episode }).episode;
@@ -59,9 +63,9 @@ export async function whyNotPlayable(
       }
     } catch { /* could not ask: let it in, PUBLISH checks again */ }
   }
-  if (!file || isHlsUrl(file)) return null;
+  if (!file || isHlsUrl(file) || left() <= 0) return null;
   try {
-    const r = await fetch(`/api/audio-probe?url=${encodeURIComponent(file)}`, { signal: AbortSignal.timeout(10_000) });
+    const r = await fetch(`/api/audio-probe?url=${encodeURIComponent(file)}`, { signal: AbortSignal.timeout(Math.max(1, left())) });
     const status = r.ok ? ((await r.json()) as { status?: number }).status : undefined;
     if (status === 404 || status === 410) {
       useApp.getState().markFileGone(file);
@@ -71,3 +75,45 @@ export async function whyNotPlayable(
   return null;
 }
 
+
+/**
+ * How many songs are asked about in a minute, over every album added on this page, and
+ * how long one album's check may take. `/api/audio-probe` allows 120 a minute per address
+ * and the player needs some of them; a slow host answers each in up to 10 s. A song past
+ * either limit is judged by the host list alone and may go in, the same answer a refused
+ * probe gets.
+ */
+const MAX_ALBUM_ASKS = 100;
+const ALBUM_CHECK_MS = 20_000;
+let asks: number[] = [];
+
+function mayAsk(): boolean {
+  const now = Date.now();
+  asks = asks.filter((t) => now - t < 60_000);
+  if (asks.length >= MAX_ALBUM_ASKS) return false;
+  asks.push(now);
+  return true;
+}
+
+/** A song that cannot go in, and why, as the person reads it. */
+export interface CannotAdd { title: string; why: string }
+
+/** The `whyNotPlayable` check over a whole album, three songs at a time, in order. */
+export async function checkAlbum<T extends { feedGuid: string; itemGuid: string; label: { title: string } }>(
+  songs: T[],
+  knownOf: (song: T) => SongKnown,
+  onProgress: (done: number) => void,
+): Promise<{ ok: T[]; refused: CannotAdd[] }> {
+  const until = Date.now() + ALBUM_CHECK_MS;
+  let done = 0;
+  const whys = await mapLimit(songs, 3, async (s) => {
+    const why = await whyNotPlayable(s.feedGuid, s.itemGuid, { ...knownOf(s), askUntil: mayAsk() ? until : 0 });
+    done += 1;
+    onProgress(done);
+    return why;
+  });
+  return {
+    ok: songs.filter((_, i) => !whys[i]),
+    refused: songs.flatMap((s, i) => (whys[i] ? [{ title: s.label.title, why: whys[i]! }] : [])),
+  };
+}
