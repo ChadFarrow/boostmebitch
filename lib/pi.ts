@@ -744,7 +744,8 @@ async function refreshDemuRoster(): Promise<DemuRoster | null> {
     const musicRows = Array.isArray(rows) ? (rows as PiMusicRow[]) : [];
     // An older record of an album on the list, at another address: its tracks say when the
     // album was first seen. A record on a platform is not one; the album was not DeMu there.
-    const older = demuOlderRecords(shown, musicRows.filter((r) => !demuPlatformOf(r)));
+    // `generator` fails closed on another kind, as in `isDemuFeed`: dead rows come here too.
+    const older = demuOlderRecords(shown, musicRows.filter((r) => typeof r?.generator === 'string' && !demuPlatformOf(r)));
     const olderIds = new Set([...older.values()].flat());
     const [trackRows, clock, covers] = await Promise.all([
       demuTrackRows([...shown, ...musicRows.filter((r) => olderIds.has(r.id as number))]),
@@ -763,14 +764,18 @@ async function refreshDemuRoster(): Promise<DemuRoster | null> {
     const kept = copies.size ? shown.filter((a) => !copies.has(a.id)) : shown;
     // When each album last had something new. A copy that went, and an older record, date
     // the album that stays: the same music at a new address is not new.
+    const copiesOf = new Map<string, number[]>();
+    for (const id of copies) {
+      const set = audioSetKey(audio.get(id) ?? []);
+      if (set) copiesOf.set(set, [...(copiesOf.get(set) ?? []), id]);
+    }
     const datingRows = new Map<number, DemuTrackRow[]>();
     for (const a of kept) {
       const own = trackRows.get(a.id);
       if (!own) continue;
-      const set = copies.size && audio.has(a.id) ? audioSetKey(audio.get(a.id)!) : '';
       const others = [
         ...(older.get(a.id) ?? []),
-        ...(set ? shown.filter((c) => copies.has(c.id) && audioSetKey(audio.get(c.id) ?? []) === set).map((c) => c.id) : []),
+        ...(copiesOf.size ? copiesOf.get(audioSetKey(audio.get(a.id) ?? [])) ?? [] : []),
       ];
       // One of them not read: dating without it could call the album new, so it keeps its date.
       if (others.some((id) => !trackRows.has(id))) continue;

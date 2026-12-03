@@ -381,7 +381,9 @@ try {
   await stop();
 
   console.log('M4b. one feed fills a call that the others are in');
-  put('pi.json', { music: MUSIC, fresh: [], clock, items: edited, flood: 3 });
+  // With two rows of an odd kind, one of them dead and with a listed album's guid.
+  const odd = [{ ...row(70), podcastGuid: 'guid-1', generator: 5, dead: 1 }, { ...row(71), generator: null }];
+  put('pi.json', { music: [...MUSIC, ...odd], fresh: [], clock, items: edited, flood: 3 });
   sixHours();
   const floodBuilt = copy().builtAt;
   await start();
