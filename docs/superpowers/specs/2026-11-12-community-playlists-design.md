@@ -34,6 +34,8 @@ These are settled. Do not revisit them in the plan.
    listener already has. The session said otherwise at first; corrected after the
    builder check.
 6. **Songs only.** No albums, no podcast episodes. No "add whole album" button.
+   (The last part is superseded: Chad asked for a whole-album add on 2026-12-03. A
+   playlist still holds songs only; see docs/feeds.md, "A whole album at once".)
 7. **Songs come from two places:** a music search (album → its songs, one ADD
    per song) and the listener's own favorited songs.
 8. **Playlist art:** an optional field labelled **PLAYLIST ART LINK** — an image
@@ -141,7 +143,8 @@ A five-screen phone mockup (Chad's, private) shows this flow. In words:
    "N in [title]" count. Tabs SEARCH | FAVORITES. The search runs the MUSIC lane
    (`/search/music/byterm`), which returns albums (feeds), not single songs — so a
    result opens the album and each song has `+ ADD` (turning into `✓ ADDED`). A
-   line says "Pick songs one at a time. A whole album cannot go in."
+   line says "Pick songs one at a time. A whole album cannot go in." (Superseded
+   2026-12-03: a result also has `+ ADD ALL`, see item 6.)
 4. **Add songs — FAVORITES tab** — the listener's favorited songs only (no albums),
    each with `+ ADD` / `✓ ADDED`.
 5. **Published** — the cover, title, "by [name]", "♫ PLAYLIST · N TRACKS", PLAY /

@@ -605,17 +605,17 @@ function parsePlaylistDraft(raw: string | null): PlaylistDraftCache | null {
         ? { feedGuid: s.feedGuid, itemGuid: s.itemGuid, feedUrl: s.feedUrl }
         : { feedGuid: s.feedGuid, itemGuid: s.itemGuid });
     }
-    const labels: PlaylistDraftCache['labels'] = {};
+    const labels: Array<[string, PlaylistDraftCache['labels'][string]]> = [];
     if (v.labels && typeof v.labels === 'object') {
       for (const [k, l] of Object.entries(v.labels as Record<string, unknown>)) {
         const t = (l as { title?: unknown })?.title;
         if (typeof t !== 'string') continue;
         const o = l as { artist?: unknown; image?: unknown };
-        labels[k] = {
+        labels.push([k, {
           title: t,
           ...(typeof o.artist === 'string' ? { artist: o.artist } : {}),
           ...(typeof o.image === 'string' ? { image: o.image } : {}),
-        };
+        }]);
       }
     }
     return {
@@ -629,7 +629,8 @@ function parsePlaylistDraft(raw: string | null): PlaylistDraftCache | null {
       },
       editingId: typeof v.editingId === 'string' ? v.editingId : null,
       expectedUpdatedAt: typeof v.expectedUpdatedAt === 'string' ? v.expectedUpdatedAt : null,
-      labels,
+      // Never `labels[k] = …`: a feed may name an item `__proto__`.
+      labels: Object.fromEntries(labels),
       ...(typeof v.createdAt === 'number' && Number.isFinite(v.createdAt) ? { createdAt: v.createdAt } : {}),
     };
   } catch {
@@ -1456,6 +1457,21 @@ export const storage = {
     set: (npub: string | null, v: PlaylistDraftCache, editId?: string): boolean => {
       const ok = safeSet(draftKey(npub, editId), JSON.stringify(v));
       playlistDraftChanged.notify();
+      return ok;
+    },
+    /**
+     * `set` for an ADD from outside the maker ("+ PLAYLIST"): it reaches DISK or changes
+     * nothing. A refused `set` stays readable in memory and notifies, which is right for
+     * the maker's own form and wrong here: the maker open on this slot took the songs in
+     * while the sheet said "Not saved". Notifies `watch` only when it landed.
+     */
+    setOrKeep: (npub: string | null, v: PlaylistDraftCache, editId?: string): boolean => {
+      const key = draftKey(npub, editId);
+      const held = memoryMirror.get(key);
+      const ok = safeSet(key, JSON.stringify(v));
+      if (ok) playlistDraftChanged.notify();
+      else if (held === undefined) memoryMirror.delete(key);
+      else memoryMirror.set(key, held);
       return ok;
     },
     /** A REMOVAL, for `listenQueue.clear`'s reason. Notifies `watch`. */
