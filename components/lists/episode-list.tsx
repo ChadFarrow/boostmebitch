@@ -18,6 +18,7 @@ import { Chip } from '@/components/chip';
 import { applyLiveStatuses } from '@/lib/live-status';
 import { loadFeed, loadItemValue, loadPlaylistPage } from '@/lib/podcast-meta';
 import { useLiveStatusPoll } from '@/lib/use-live-status-poll';
+import { PlaylistZapButton } from './playlist-zap';
 // DEFERRED. It is already rendered conditionally at the site below, so its code
 // was in the bundle for a modal most readers never open — `dynamic()` makes the
 // download match that condition. `.then((m) => m.BoostModal)` because it is a
@@ -819,6 +820,12 @@ export function EpisodeList({
             <FavHeart podcast={data.podcast} size="tile" />
             <ShareButton podcast={data.podcast} />
             <CopyRssButton podcast={data.podcast} />
+            {/* ⚡ ZAP the maker of a playlist this site hosts; nothing on any
+                other show (`playlistMaker`). Its feed has no value block
+                and no funding (`buildPlaylistFeedXml`), so no BOOST above and
+                no SUPPORT or STREAM here: FAV / SHARE / RSS / ZAP, four
+                tiles on one row, measured at 390px by `npm run e2e:playlistzap`. */}
+            <PlaylistZapButton podcast={data.podcast} />
             <SupportButton podcast={data.podcast} />
             {/* `cloneElement` to restyle rather than a prop on
                 `useStreamPanel`: the hook lives in streaming-settings.tsx, a

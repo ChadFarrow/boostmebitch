@@ -64,6 +64,37 @@ export function foldName(raw: unknown): string {
   return raw.replace(/[\u0000-\u001F\u007F-\u009F]/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
+/** The longest Lightning address kept as a maker's ZAP hint (a lud06 LNURL runs long). */
+export const MAX_MAKER_LN_LEN = 1024;
+
+/**
+ * The maker's Lightning address from their OWN kind:0, sent beside the draft on
+ * PUBLISH and SAVE, stored as a HINT that lights the playlist's ZAP tile on a first
+ * visit (Chad, 2026-11-25: "saved-address: yes"). It never pays: the payee is the
+ * maker's live kind:0 (docs/money-boosts.md, "A HINT lights the tile").
+ *
+ * Three answers, and the difference is load-bearing: `undefined` = the client said
+ * nothing (an older client, a guest key, a profile not loaded) — LEAVE the stored
+ * value; `null` = clear it (the profile has no address, or the value is not one);
+ * a string = store it. A lud16 (`name@domain`) or a lud06 (`lnurl1…`), at most
+ * MAX_MAKER_LN_LEN; anything holding a secret key is dropped, never stored.
+ */
+export function cleanMakerLn(raw: unknown, holdsSecret: (text: string) => boolean): string | null | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== 'string') return null;
+  const v = raw.trim();
+  if (!v || v.length > MAX_MAKER_LN_LEN || holdsSecret(v)) return null;
+  if (/^[a-z0-9._+-]+@[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(v)) return v.toLowerCase();
+  if (/^lnurl1[02-9ac-hj-np-z]+$/i.test(v)) return v.toLowerCase();
+  return null;
+}
+
+/** What the client sends as `makerLn`: lud16 first, then lud06; no profile = say nothing. */
+export function makerLnOf(profile: { lud16?: string; lud06?: string } | null | undefined): string | null | undefined {
+  if (!profile) return undefined;
+  return profile.lud16?.trim() || profile.lud06?.trim() || null;
+}
+
 /** `u` as an absolute http(s) link with a host, no longer than MAX_URL_LEN; else null. */
 function linkOf(u: unknown, protocols: readonly string[]): string | null {
   if (typeof u !== 'string' || u.length > MAX_URL_LEN) return null;
@@ -137,6 +168,68 @@ export function validatePlaylistDraft(
 
   if (problems.length) return { ok: false, problems };
   return { ok: true, draft: { title, description, ownerName, artUrl, songs } };
+}
+
+/** What `addSong` did. `'full'` is MAX_SONGS reached; `'already'` the same pair is in it. */
+export type AddSongResult = 'added' | 'already' | 'full';
+
+/**
+ * Add one song to the END of a playlist's song list: the "+ PLAYLIST" control
+ * beside the player's hearts, which collects into a draft on this device
+ * (nothing is sent until the maker's PUBLISH or SAVE). A song is the PAIR
+ * `feedGuid` + `itemGuid`, the key `validatePlaylistDraft` refuses a duplicate
+ * on, so a song already in the list is never added twice and a draft never
+ * grows past MAX_SONGS: either would make the next SAVE fail on a problem the
+ * user did not cause in the maker. Returns a new array and never changes the one
+ * passed in. Only the two guids are copied: a stored `feedUrl` is the index's,
+ * never the client's (`withIndexFeedUrls`).
+ */
+export function addSong(
+  songs: readonly PlaylistSong[],
+  song: PlaylistSong,
+): { songs: PlaylistSong[]; result: AddSongResult } {
+  if (songs.some((s) => s.feedGuid === song.feedGuid && s.itemGuid === song.itemGuid)) {
+    return { songs: [...songs], result: 'already' };
+  }
+  if (songs.length >= MAX_SONGS) return { songs: [...songs], result: 'full' };
+  return { songs: [...songs, { feedGuid: song.feedGuid, itemGuid: song.itemGuid }], result: 'added' };
+}
+
+/**
+ * The songs ANOTHER writer added to a draft slot the maker has open: the player's
+ * "+ PLAYLIST" in this tab or in another one (`lib/community/local-drafts.ts`).
+ * The maker holds the draft in React state and writes ALL of it after every
+ * change, so a song added to the slot behind it is lost at its next write unless
+ * it is taken in first (PR #673's review).
+ *
+ * `seen` is the slot's song list as the maker last LOADED or WROTE it, replaced
+ * each time and never accumulated; `onDisk` is the slot now; `current` is what
+ * the maker shows. A song counts only when it is on disk and in NEITHER list:
+ * - not in `seen`, so a song the maker removed that is still on a stale disk
+ *   (another tab, a write that did not land) does not come back;
+ * - not in `current`, so a song is never doubled.
+ * A song removed in the maker, written, and then added again by the sheet IS new:
+ * `seen` was replaced by the write that removed it. Disk order, each pair once,
+ * the two guids and a stored `feedUrl` copied as they are. Removals made
+ * elsewhere are not followed: this only ever ADDS, so nothing on screen goes.
+ */
+export function songsAddedElsewhere(
+  seen: readonly PlaylistSong[],
+  onDisk: readonly PlaylistSong[],
+  current: readonly PlaylistSong[],
+): PlaylistSong[] {
+  const key = (s: PlaylistSong) => `${s.feedGuid}\u0000${s.itemGuid}`;
+  const known = new Set([...seen.map(key), ...current.map(key)]);
+  const out: PlaylistSong[] = [];
+  for (const s of onDisk) {
+    const k = key(s);
+    if (known.has(k)) continue;
+    known.add(k);
+    out.push(typeof s.feedUrl === 'string'
+      ? { feedGuid: s.feedGuid, itemGuid: s.itemGuid, feedUrl: s.feedUrl }
+      : { feedGuid: s.feedGuid, itemGuid: s.itemGuid });
+  }
+  return out;
 }
 
 /**
@@ -347,8 +440,8 @@ export interface PiNotifyEnv {
  *
  * - `COMMUNITY_PI_NOTIFY=on`, and
  * - the feed origin is `https://www.boostmebuddy.com`, and
- * - Vercel production, or the `beta` branch's preview (the maker is beta only
- *   today, and beta writes the same database production's feeds read). A PR
+ * - Vercel production, or the `beta` branch's preview (the maker runs on
+ *   beta too, and beta writes the same database production's feeds read). A PR
  *   preview is a preview too, so the branch is named; off Vercel (`next dev`,
  *   `next start`) there is no `VERCEL_ENV`, so a laptop with the real database
  *   and the switch in `.env.local` still sends nothing.

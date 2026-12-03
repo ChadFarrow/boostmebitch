@@ -11,10 +11,10 @@ import {
   validatePlaylistDraft, artVerdict, withIndexFeedUrls, MAX_PLAYLIST_BODY_BYTES, MAX_SONGS, MAX_URL_LEN,
   artUploadSize, uploadedArtUrl, ART_UPLOAD_SERVER,
   blossomServersFromTags, artUploadServers, MAX_USER_BLOSSOM_SERVERS, coverStyleFor,
-  foldName, MAX_OWNER_NAME_LEN, archiveDispatchBase, PRODUCTION_FEED_ORIGIN, piNotifyBase, PI_API_BASE,
+  foldName, MAX_OWNER_NAME_LEN, cleanMakerLn, makerLnOf, MAX_MAKER_LN_LEN, archiveDispatchBase, PRODUCTION_FEED_ORIGIN, piNotifyBase, PI_API_BASE,
   podpingEndpoint, podpingRequestUrl, PODPING_MEDIUM, PODPING_REASON,
   piNoticeAllowed, piSecondNotifyMs, piFeedIdFrom, PI_NOTICE_THROTTLE_MS, PI_NOTICE_OWNER_DAILY,
-  PI_NOTICE_GLOBAL_DAILY, PI_SECOND_NOTIFY_MS, PI_ADD_FORM, MIN_SONGS,
+  PI_NOTICE_GLOBAL_DAILY, PI_SECOND_NOTIFY_MS, PI_ADD_FORM, MIN_SONGS, addSong, songsAddedElsewhere,
 } from '../lib/community/rules.ts';
 import { readFileSync } from 'node:fs';
 import { textHoldsSecret, looksLikeSecretKey } from '../lib/nostr/npub-input.ts';
@@ -455,6 +455,38 @@ check('escapeXml', escapeXml(`&<>"'`) === '&amp;&lt;&gt;&quot;&apos;');
   const r = V(draft({ ownerName: nsec }));
   check('name box: the secret refusal names the field "name"', !r.ok && r.problems.some((p) => p.kind === 'secret' && p.field === 'name'));
   check('foldName of a non-string is empty', foldName(null) === '' && foldName({}) === '');
+}
+
+// ---- the maker's Lightning address, the ZAP tile's stored HINT (cleanMakerLn) ----
+// Three answers: undefined LEAVES the stored value, null CLEARS it, a string stores
+// it. The naive version (`typeof raw === 'string' ? raw : null`) stores whatever a
+// client sends, a secret key included, and turns "said nothing" into a clear.
+{
+  const nsec = nsecEncode(generateSecretKey());
+  const naive = (raw) => (typeof raw === 'string' ? raw : null);
+  const clean = (raw) => cleanMakerLn(raw, textHoldsSecret);
+  const V = [
+    { kind: 'a lud16 is kept, lower-cased', args: ['  SirTJ@GetAlby.com '], want: 'sirtj@getalby.com' },
+    { kind: 'a long real lud16 is kept', args: ['a-playlist-maker-with-a-long-lightning-name@example.com'], want: 'a-playlist-maker-with-a-long-lightning-name@example.com', alsoNaive: true },
+    { kind: 'a lud06 is kept', args: ['LNURL1DP68GURN8GHJ7UM9WFMXJCM99E3K7MF0V9CXJ0M385EKVCENXC6R2C35XVUKXEFCV5MKVV34X5EKZD3EV56NYD3HXQURZEPEXEJXXEPNXSCRVWFNV9NXZCN9XQ6XYEFHVGCXXCMYXYMNSERXFQ5FNS'], want: 'lnurl1dp68gurn8ghj7um9wfmxjcm99e3k7mf0v9cxj0m385ekvcenxc6r2c35xvukxefcv5mkvv34x5ekzd3ev56nyd3hxqurzepexejxxepnxscrvwfnv9nxzcn9xq6xyefhvgcxxcmyxymnserxfq5fns' },
+    { kind: 'absent says nothing (leave it)', args: [undefined], want: undefined },
+    { kind: 'null clears', args: [null], want: null, alsoNaive: true },
+    { kind: 'empty clears', args: ['   '], want: null },
+    { kind: 'a secret key is never stored', args: [nsec], want: null },
+    { kind: 'not an address is dropped', args: ['https://example.com/pay'], want: null },
+    { kind: 'a number is dropped', args: [42], want: null, alsoNaive: true },
+    { kind: 'too long is dropped', args: ['a'.repeat(MAX_MAKER_LN_LEN) + '@example.com'], want: null },
+  ];
+  for (const v of V) {
+    check('maker ln: ' + v.kind, clean(...v.args) === v.want);
+    const n = naive(...v.args);
+    if (v.alsoNaive) check('maker ln: ' + v.kind + ' (naive agrees)', n === v.want);
+    else check('maker ln: ' + v.kind + ' fails against naive (can fail)', n !== v.want);
+  }
+  check('makerLnOf: lud16 first', makerLnOf({ lud16: 'a@b.co', lud06: 'lnurl1x' }) === 'a@b.co');
+  check('makerLnOf: lud06 when no lud16', makerLnOf({ lud06: 'lnurl1x' }) === 'lnurl1x');
+  check('makerLnOf: a profile with no address clears', makerLnOf({ name: 'x' }) === null);
+  check('makerLnOf: no profile says nothing', makerLnOf(undefined) === undefined && makerLnOf(null) === undefined);
 }
 
 // ---- the maker's publisher feed (buildPublisherFeedXml) ----
@@ -936,6 +968,75 @@ check('escapeXml', escapeXml(`&<>"'`) === '&amp;&lt;&gt;&quot;&apos;');
     const n = naive(...v.args);
     if (v.alsoNaive) check('local target: ' + v.kind + ' (naive agrees)', n === v.want);
     else check('local target: ' + v.kind + ' fails against naive (can fail)', n !== v.want);
+  }
+}
+
+// addSong: the player's "+ PLAYLIST" collects into a local draft. A duplicate pair or a
+// 501st song would make the maker's next SAVE fail on a problem the user did not cause
+// there, so both are refused here. Replayed against naive(), which appends blindly.
+{
+  console.log('\naddSong');
+  const naive = (list, s) => ({ songs: [...list, s], result: 'added' });
+  const same = (a, b) => a.result === b.result && JSON.stringify(a.songs) === JSON.stringify(b.songs);
+  const s1 = { feedGuid: 'F1', itemGuid: 'I1' };
+  const vectors = [
+    { name: 'adds to the end', args: [[{ feedGuid: 'F0', itemGuid: 'I0' }], s1],
+      want: { result: 'added', songs: [{ feedGuid: 'F0', itemGuid: 'I0' }, s1] }, alsoNaive: true },
+    { name: 'the same pair is not added twice', args: [[s1], { ...s1 }], want: { result: 'already', songs: [s1] } },
+    { name: 'same item guid under ANOTHER feed is a different song', args: [[s1], { feedGuid: 'F2', itemGuid: 'I1' }],
+      want: { result: 'added', songs: [s1, { feedGuid: 'F2', itemGuid: 'I1' }] }, alsoNaive: true },
+    { name: 'no 501st song', args: [songs(MAX_SONGS), s1], want: { result: 'full', songs: songs(MAX_SONGS) } },
+    { name: 'a client feedUrl is not copied', args: [[], { ...s1, feedUrl: 'https://evil.example/feed' }],
+      want: { result: 'added', songs: [s1] } },
+  ];
+  for (const v of vectors) {
+    const input = JSON.parse(JSON.stringify(v.args[0]));
+    const got = addSong(...v.args);
+    check(`addSong: ${v.name}`, same(got, v.want));
+    check(`addSong: ${v.name} — input unchanged`, JSON.stringify(v.args[0]) === JSON.stringify(input));
+    const n = naive(...v.args);
+    const naiveAgrees = same(n, v.want);
+    check(`addSong: ${v.name} — ${v.alsoNaive ? 'naive() still agrees' : 'fails against naive()'}`, naiveAgrees === !!v.alsoNaive);
+  }
+}
+
+// songsAddedElsewhere: what the maker takes in from a draft slot that the player's
+// "+ PLAYLIST" wrote behind it (PR #673's review: the maker's next edit wrote its own
+// older list over the add, and the song was lost behind "✓ ADDED"). Two naive
+// versions, each the shape a fix could take and be wrong:
+// - makerWins(): what shipped. The maker's state is the truth, so nothing is taken in.
+// - noBaseline(): everything on disk the maker does not show. A song the maker
+//   removed while a stale disk still holds it comes back.
+// Each vector names the naive versions it is ALSO right for (the must-still-work half).
+{
+  console.log('\nsongsAddedElsewhere');
+  const makerWins = () => [];
+  const noBaseline = (_seen, disk, cur) => disk.filter((s) => !cur.some((c) => c.feedGuid === s.feedGuid && c.itemGuid === s.itemGuid));
+  const A = { feedGuid: 'FA', itemGuid: 'IA' };
+  const B = { feedGuid: 'FB', itemGuid: 'IB' };
+  const C = { feedGuid: 'FC', itemGuid: 'IC' };
+  const vectors = [
+    { name: 'a song added behind the maker is taken in', args: [[A, B], [A, B, C], [A, B]], want: [C], also: ['noBaseline'] },
+    { name: 'a song removed in the maker, still on a stale disk, does not come back', args: [[A, B], [A, B], [A]], want: [], also: ['makerWins'] },
+    { name: 'removed, written, then added again by the sheet: kept', args: [[A], [A, B], [A]], want: [B], also: ['noBaseline'] },
+    { name: 'a song already on screen is not doubled', args: [[A], [A, B], [A, B]], want: [], also: ['makerWins', 'noBaseline'] },
+    { name: 'a pair twice on disk comes in once', args: [[], [C, C], []], want: [C], also: [] },
+    { name: 'the same item guid under ANOTHER feed is a different song', args: [[A], [A, { feedGuid: 'FX', itemGuid: 'IA' }], [A]],
+      want: [{ feedGuid: 'FX', itemGuid: 'IA' }], also: ['noBaseline'] },
+    { name: 'disk order is kept', args: [[A], [A, C, B], [A]], want: [C, B], also: ['noBaseline'] },
+    { name: 'the maker wrote its own add: nothing new', args: [[A, B], [A, B], [A, B]], want: [], also: ['makerWins', 'noBaseline'] },
+  ];
+  const naives = { makerWins, noBaseline };
+  for (const v of vectors) {
+    const before = JSON.stringify(v.args);
+    const got = songsAddedElsewhere(...v.args);
+    check(`songsAddedElsewhere: ${v.name}`, JSON.stringify(got) === JSON.stringify(v.want));
+    check(`songsAddedElsewhere: ${v.name} — inputs unchanged`, JSON.stringify(v.args) === before);
+    for (const [n, f] of Object.entries(naives)) {
+      const agrees = JSON.stringify(f(...v.args)) === JSON.stringify(v.want);
+      const claimed = v.also.includes(n);
+      check(`songsAddedElsewhere: ${v.name} — ${claimed ? `${n}() still agrees` : `fails against ${n}()`}`, agrees === claimed);
+    }
   }
 }
 
