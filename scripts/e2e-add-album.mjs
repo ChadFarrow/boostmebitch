@@ -67,6 +67,7 @@ const ALBUMS = {
   // Not in Podcast Index at all: a preview record, which never carries a feed guid.
   110: { podcast: pod(110, 'Not In Index', { isPreview: true, podcastGuid: undefined }), episodes: many(110, 3).map((e) => ({ ...e, podcastGuid: undefined, id: -e.id })) },
   109: { podcast: pod(109, 'Forty'), episodes: many(109, 40) },
+  111: { podcast: pod(111, 'Big One'), episodes: many(111, 150) },
 };
 const byGuid = (g) => Object.values(ALBUMS).find((a) => a.podcast.podcastGuid === g);
 
@@ -81,6 +82,8 @@ const summary = () => ({
 });
 
 const writes = [];
+// The one PUBLISH of section 11: held here until the test answers it, never sent.
+const held = { post: null };
 let probeDelay = 0;
 let probes = 0;
 function answer(url) {
@@ -104,6 +107,7 @@ function answer(url) {
     store.owner ??= q.get('owner');
     return [200, { playlists: store.owner === q.get('owner') ? [summary()] : [] }];
   }
+  if (p === '/api/community-playlists') return [200, { playlists: [] }];
   if (p === `/api/community-playlists/${STUB_ID}`) return [200, { playlist: {
     id: STUB_ID, title: 'Stub published', description: '', ownerName: '', artUrl: null, songs: storedSongs,
     ownerPubkey: store.owner, createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z' } }];
@@ -151,6 +155,7 @@ async function setup(tab, { signedInAs = null } = {}) {
     if (request.url.includes('example.invalid') && !request.url.includes('/api/audio-probe') || request.url.includes('/api/art')) {
       return void tab.send('Fetch.fulfillRequest', { requestId, responseCode: 200, responseHeaders: [{ name: 'content-type', value: 'image/svg+xml' }], body: PIC }).catch(() => {});
     }
+    if (request.method === 'POST' && new URL(request.url).pathname === '/api/community-playlists') { held.post = { tab, requestId }; return; }
     const [code, body] = answer(request.url);
     if (request.url.includes('/api/audio-probe') && probeDelay) await wait(probeDelay);
     await tab.send('Fetch.fulfillRequest', {
@@ -323,13 +328,13 @@ try {
   t.ok('after the check: four named, three shown and "and 1 more"', s4.includes('4 songs cannot go in a playlist') && s4.includes('and 1 more'), s4);
   t.equal('the draft holds songs 1 and 6', guids(await read(A, 'new-mixed')), ['s', 'a102-s1', 'a102-s6']);
   t.equal('phone: a long title does not scroll the sheet sideways', await overflow(A), 0);
-  t.ok('a long title does not push the song count off the line', await A.js(`(() => { const e = [...${SHEET}.querySelectorAll('span')].find((x) => x.textContent === '· 4 songs'); return !!e && e.getBoundingClientRect().right <= 390 && e.scrollWidth <= e.clientWidth + 1; })()`));
+  t.ok('a long title does not push the song count off the line', await A.js(`(() => { const e = [...${SHEET}.querySelectorAll('span')].find((x) => x.textContent === '· 6 songs'); return !!e && e.getBoundingClientRect().right <= 390 && e.scrollWidth <= e.clientWidth + 1; })()`));
   await shot(A, 'album-sheet-cannot-phone');
   await escape(A);
   await openAlbum(A, 103);
   await openSheet(A);
   const s103 = await text(A);
-  t.ok('no feed guid: the sheet says no song can go in, and why', s103.includes('No song of this album can go in a playlist. Reason: The album has no ID (podcast:guid).') && !s103.includes('Song 1'), s103);
+  t.ok('no feed guid: the sheet says no song can go in, and why', s103.includes('No song of this album can go in a playlist. Reason: The album has no ID (podcast:guid).') && !s103.includes('Song 1') && s103.replace(/\s+/g, ' ').includes('No Guid · 4 songs'), s103);
   t.equal('no feed guid: no playlist to press', await A.js(`${SHEET}.querySelectorAll('li button, [data-new-playlist]').length`), 0);
   await shot(A, 'album-sheet-no-guid-phone');
   await escape(A);
@@ -348,6 +353,15 @@ try {
   await openSheet(A);
   t.equal('a song Podcast Index does not have yet stays out', await addTo(A, 'Index'), '✓ Added 2 songs');
   t.ok('and it is named', (await text(A)).includes('Song 2: Podcast Index does not have this song.'), await text(A));
+  await escape(A);
+
+  await openAlbum(A, 111);
+  await seed(A, 'new-big', 'Big', [{ feedGuid: 's', itemGuid: 's' }]);
+  await openSheet(A);
+  probes = 0;
+  t.equal('150 songs: all go in', await addTo(A, 'Big'), '✓ Added 150 songs');
+  t.equal('150 songs: at most 100 files are asked about', probes, 100);
+  t.equal('150 songs: in album order', guids(await read(A, 'new-big')).slice(1), ids(111, 1, 150));
   await escape(A);
 
   console.log('\n4b. the sheet closed while the album is checked');
@@ -441,7 +455,7 @@ try {
   t.equal('a second press of the added album does nothing', guids(await read(A, 'new-maker')).length, 10);
   t.equal('no guid: a reason on the row', await addAll('No Guid'), 'No song of this album can go in a playlist. Reason: The album has no ID (podcast:guid).');
   t.equal('510 songs: a reason on the row', await addAll('Too Long'), 'This album has 510 songs. A playlist holds up to 500, so the whole album cannot go in one.');
-  t.equal('not in Podcast Index: nothing goes in, and the row says why', await addAll('Not In Index'), 'No song of this album can go in a playlist. Reason: Podcast Index does not have this album.');
+  t.equal('not in Podcast Index: nothing goes in, and the row says why', await addAll('Not In Index'), 'No song of this album can go in a playlist. Reason: The app has no confirmed ID for this album.');
   t.equal('a podcast: a reason on the row', await addAll('A Podcast'), 'That feed is not a music album.');
   t.equal('a one-song album goes in', await addAll('One Song'), '✓ Added 1 song');
   t.equal('a cut-off album goes in', await addAll('Cut Off'), '✓ Added 3 songs');
@@ -516,6 +530,32 @@ try {
   t.equal('guest: held at the version it was read at (the 409 rule)', g?.expectedUpdatedAt, '2026-12-01T00:00:00.000Z');
   await C.close();
 
+  // ---- 11. PUBLISH while an album is being checked ---------------------------------------
+  console.log('\n11. the maker: PUBLISH pressed while an album is being checked');
+  await openMaker('new-race', 'Race', filler(10));
+  await search('Forty');
+  probeDelay = 200;
+  await A.js(`(${ITEM('Forty')}.querySelector('[data-add-album]').click(), 1)`);
+  await A.until(`/Checking \\d+ of 40/.test(${ITEM('Forty')}.innerText)`, 10000);
+  await A.js(`([...${SHEET}.querySelectorAll('button')].find((x) => x.textContent.trim() === 'DONE').click(), 1)`);
+  await A.until(`!document.querySelector('[role="dialog"]')`, 5000);
+  await A.js(`(document.querySelector('[data-publish]').click(), 1)`);
+  // Section 10 made this browser's guest key, so PUBLISH asks nothing first.
+  for (let i = 0; i < 40 && !held.post; i++) await wait(250);
+  t.ok('PUBLISH is out (held here, never sent)', !!held.post);
+  await wait(4500);
+  probeDelay = 0;
+  t.equal('the album is refused, in words', await A.js(`document.querySelector('[data-album-late]')?.textContent`), 'Forty: Not added: the playlist was being sent. Add the album again.');
+  if (held.post) {
+    await held.post.tab.send('Fetch.fulfillRequest', { requestId: held.post.requestId, responseCode: 201,
+      responseHeaders: [{ name: 'Content-Type', value: 'application/json' }],
+      body: Buffer.from(JSON.stringify({ id: STUB_ID, feedUrl: `https://www.boostmebuddy.com/feeds/playlists/${STUB_ID}.xml` })).toString('base64') });
+  }
+  t.ok('the published screen still says it', await A.until(`!document.querySelector('#pl-title') && (document.querySelector('[data-album-late]')?.textContent ?? '').includes('Not added')`, 10000));
+  t.equal('no draft holds any of the album', await A.js(`Object.entries(localStorage).filter(([k, v]) => k.startsWith('bmb:playlist_draft') && !k.endsWith(':new-close') && v.includes('a109-')).length`), 0);
+  t.equal('the default draft was not written', await read(A), null);
+
+
   const pk = getPublicKey(generateSecretKey());
   const npub = nip19.npubEncode(pk);
   const D = await b.openTab();
@@ -541,7 +581,8 @@ try {
   await D.close();
 
   console.log('\nan add sends nothing');
-  t.equal('no POST, PUT or DELETE left any tab', writes, []);
+  t.equal('no POST, PUT or DELETE left any tab but the one PUBLISH held here', writes.filter((w) => w !== `POST ${APP}/api/community-playlists`), []);
+  t.equal('and that one was pressed once', writes.length, 1);
   t.equal('no uncaught error on any page', errors, []);
 } catch (e) {
   t.fail('run', e?.stack || String(e));

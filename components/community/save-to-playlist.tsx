@@ -117,8 +117,9 @@ export function albumTarget(podcast: Podcast, episodes: Episode[], truncated = f
         title: e.title || 'Untitled',
         why: !e.guid ? 'The song has no ID.'
           : t ? 'The song has an ID that is too long.'
-            // A preview record never carries a feed guid, whatever its feed says (lib/pi.ts).
-            : podcast.isPreview ? 'Podcast Index does not have this album.' : 'The album has no ID (podcast:guid).',
+            // A preview record never carries a feed guid, whatever its feed says, and is no
+            // answer about Podcast Index (`previewPodcastFromChannel`, lib/pi.ts).
+            : podcast.isPreview ? 'The app has no confirmed ID for this album.' : 'The album has no ID (podcast:guid).',
       });
       continue;
     }
@@ -272,6 +273,7 @@ export function SaveToPlaylistSheet({ target, onClose, onLate }: {
 }) {
   const album = 'songs' in target ? target : null;
   const wholeRefusal = album ? albumRefusal(album) : null;
+  const albumCount = album ? album.songs.length + album.cannot.length : 0;
   const identity = useApp((s) => s.identity);
   const npub = identity?.npub ?? null;
   const pubkey = identity?.pubkey ?? null;
@@ -496,10 +498,11 @@ export function SaveToPlaylistSheet({ target, onClose, onLate }: {
       <div className="px-4 pt-4 pb-5">
         <h2 className="font-display text-xl">Save to playlist</h2>
         {'songs' in target ? (
-          // The count keeps its place: it is what + ADD is about to add.
+          // The count keeps its place. It is the ALBUM's, so the songs that go in and the
+          // ones listed below as refused add up to it.
           <p className="mt-1 flex gap-1 text-xs text-muted">
             <span className="truncate">{target.title}</span>
-            <span className="shrink-0">· {target.songs.length === 1 ? '1 song' : `${target.songs.length} songs`}</span>
+            <span className="shrink-0">· {albumCount === 1 ? '1 song' : `${albumCount} songs`}</span>
           </p>
         ) : (
           <p className="truncate text-xs text-muted mt-1">

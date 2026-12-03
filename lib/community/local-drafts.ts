@@ -52,19 +52,6 @@ function withSongs(cache: PlaylistDraftCache, items: readonly DraftSong[]): { ca
 }
 
 /**
- * Write a slot, or leave it as it was. A refused write (full or blocked storage)
- * stays readable in memory for this session (`safeSet`), so without putting `prev`
- * back the songs would show in the maker after the sheet said "Not saved", and be
- * gone at the next reload. One write for the whole list: never half of an album.
- */
-function write(npub: string | null, next: PlaylistDraftCache, editId: string | undefined, prev: PlaylistDraftCache | null): boolean {
-  if (storage.playlistDraft.set(npub, next, editId)) return true;
-  if (prev) storage.playlistDraft.set(npub, prev, editId);
-  else storage.playlistDraft.clear(npub, editId);
-  return false;
-}
-
-/**
  * What an add did. `'not-saved'`: the browser refused the write (full or blocked
  * storage), so nothing changed. `'not-loaded'`: the playlist could not be read.
  */
@@ -85,7 +72,7 @@ export function startDraftWith(
 ): `new-${string}` | null {
   const slot = `${NEW_DRAFT_PREFIX}${randomId()}` as const;
   const { cache } = withSongs(emptyCache(title.trim()), items);
-  return write(npub, cache, slot, null) ? slot : null;
+  return storage.playlistDraft.setOrKeep(npub, cache, slot) ? slot : null;
 }
 
 /** Add `items` to an UNPUBLISHED draft (the default slot or a `new-<id>` one). */
@@ -93,10 +80,9 @@ export function addToLocalDraft(
   npub: string | null, slot: PlaylistDraftSlot, items: readonly DraftSong[],
 ): DraftAddOutcome {
   const editId = slot === 'default' ? undefined : slot;
-  const prev = storage.playlistDraft.get(npub, editId);
-  const { cache, outcome } = withSongs(prev ?? emptyCache(''), items);
+  const { cache, outcome } = withSongs(storage.playlistDraft.get(npub, editId) ?? emptyCache(''), items);
   if (outcome.result !== 'added') return done(outcome);
-  return write(npub, cache, editId, prev) ? done(outcome) : { result: 'not-saved' };
+  return storage.playlistDraft.setOrKeep(npub, cache, editId) ? done(outcome) : { result: 'not-saved' };
 }
 
 /**
@@ -111,15 +97,13 @@ export async function addToPublished(
   slotNpub: string, id: string, items: readonly DraftSong[],
 ): Promise<DraftAddOutcome> {
   let cur = storage.playlistDraft.get(slotNpub, id);
-  let prev = cur;
   if (!cur) {
     const p = await fetchPlaylist(id);
     if (!p) return { result: 'not-loaded' };
     // Read the slot AGAIN after the fetch: the maker, open on this playlist, may
     // have written its changes meanwhile, and a seed built from the server would
     // overwrite them.
-    prev = storage.playlistDraft.get(slotNpub, id);
-    cur = prev ?? {
+    cur = storage.playlistDraft.get(slotNpub, id) ?? {
       draft: {
         title: p.title, description: p.description, ownerName: p.ownerName ?? '',
         artUrl: p.artUrl ?? null, songs: p.songs.map((s) => ({ feedGuid: s.feedGuid, itemGuid: s.itemGuid })),
@@ -129,7 +113,7 @@ export async function addToPublished(
   }
   const { cache, outcome } = withSongs(cur, items);
   if (outcome.result !== 'added') return done(outcome);
-  return write(slotNpub, cache, id, prev) ? done(outcome) : { result: 'not-saved' };
+  return storage.playlistDraft.setOrKeep(slotNpub, cache, id) ? done(outcome) : { result: 'not-saved' };
 }
 
 /**

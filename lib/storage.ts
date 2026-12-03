@@ -1458,6 +1458,21 @@ export const storage = {
       playlistDraftChanged.notify();
       return ok;
     },
+    /**
+     * `set` for an ADD from outside the maker ("+ PLAYLIST"): it reaches DISK or changes
+     * nothing. A refused `set` stays readable in memory and notifies, which is right for
+     * the maker's own form and wrong here: the maker open on this slot took the songs in
+     * while the sheet said "Not saved". Notifies `watch` only when it landed.
+     */
+    setOrKeep: (npub: string | null, v: PlaylistDraftCache, editId?: string): boolean => {
+      const key = draftKey(npub, editId);
+      const held = memoryMirror.get(key);
+      const ok = safeSet(key, JSON.stringify(v));
+      if (ok) playlistDraftChanged.notify();
+      else if (held === undefined) memoryMirror.delete(key);
+      else memoryMirror.set(key, held);
+      return ok;
+    },
     /** A REMOVAL, for `listenQueue.clear`'s reason. Notifies `watch`. */
     clear: (npub: string | null, editId?: string) => {
       safeRemove(draftKey(npub, editId));

@@ -464,12 +464,17 @@ export function PlaylistMaker() {
     if (j < 0 || j >= s.length) return s;
     const n = s.slice(); [n[i], n[j]] = [n[j], n[i]]; return n;
   }); };
-  // A whole album from Add songs: one change, so one write of the draft. `null` when
-  // the form changed hands (an account switch) while the album was being checked: the
-  // caller's closure is from its press, so `gen` is that form's.
+  // A whole album from Add songs: one change, so one write of the draft. A reason when
+  // it may not go in: the form changed hands (an account switch) while the album was
+  // checked, the caller's closure being its press's, so `gen` is that form's; or a
+  // PUBLISH, SAVE or DELETE is out, whose success clears this slot and moves the form to
+  // another one: songs put in between were in neither, or in the DEFAULT slot.
   const gen = formGen.current;
+  const closedNow = useRef(false);
+  closedNow.current = busy || !!published || !!deleted;
   const addAlbum = (items: DraftSong[]) => {
-    if (gen !== formGen.current) return null;
+    if (gen !== formGen.current) return 'Not added: the account changed. Add the album again.';
+    if (closedNow.current) return 'Not added: the playlist was being sent. Add the album again.';
     const out = addSongs(songsNow.current, items.map((x) => x.song));
     if (out.result !== 'added') return out;
     const before = songsNow.current.length;
@@ -722,6 +727,7 @@ export function PlaylistMaker() {
   if (published) {
     return (
       <>
+      {lateAdd && <p role="status" className="mb-4 max-w-xl text-sm leading-relaxed text-bone/80" data-album-late>{lateAdd}</p>}
       {lateAdds > 0 && (
         <p role="status" className="mb-4 max-w-xl text-sm leading-relaxed text-bone/80" data-testid="late-adds">
           {lateAdds === 1 ? '1 song' : `${lateAdds} songs`} added while this was being sent {lateAdds === 1 ? 'is' : 'are'} not in it yet.

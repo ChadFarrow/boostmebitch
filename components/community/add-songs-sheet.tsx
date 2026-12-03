@@ -123,8 +123,8 @@ function AddAlbumButton({ title, count, add, onPress }: { title: string; count?:
 export function AddSongsSheet({ songs, onAdd, onAddAlbum, onLate, onClose, playlistTitle, unsaved }: {
   songs: PlaylistSong[];
   onAdd: (s: PlaylistSong, label: SongLabel) => void;
-  /** Adds them all in one change, or none. `null`: the form is no longer the one it was pressed for. */
-  onAddAlbum: (items: DraftSong[]) => Omit<AddSongsOutcome, 'songs'> | null;
+  /** Adds them all in one change, or none. A string: the maker cannot take them now, and why. */
+  onAddAlbum: (items: DraftSong[]) => Omit<AddSongsOutcome, 'songs'> | string;
   /** What a whole album came to when its add ended after the sheet was closed. */
   onLate: (text: string) => void;
   /** The browser refused to store the draft: said here too, where the songs are added. */
@@ -238,7 +238,7 @@ export function AddSongsSheet({ songs, onAdd, onAddAlbum, onLate, onClose, playl
       const cannot = [...target.cannot, ...c.refused];
       if (!c.ok.length) { const none = allRefused(cannot); return fail(none.text, none.list); }
       const out = onAddAlbum(c.ok.map((t) => ({ song: { feedGuid: t.feedGuid, itemGuid: t.itemGuid }, label: t.label })));
-      if (!out) return fail('Not added: the account changed. Press it again.');
+      if (typeof out === 'string') return fail(out);
       end({ state: 'done', added: out.result === 'added', text: albumAddText(out, c.ok.length), cannot, cut: target.truncated });
     } finally {
       adding.current.delete(id);
