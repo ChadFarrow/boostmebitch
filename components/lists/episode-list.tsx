@@ -36,6 +36,7 @@ import { DeferredOnScroll } from '../deferred-on-scroll';
 import { ArtistFollowChip, FavHeart } from '../fav-heart';
 import { AlbumDownload } from '../album-download';
 import { AlbumShuffleButton } from '../album-shuffle-button';
+import { SaveAlbumButton } from '../community/save-to-playlist';
 import { PlaylistRepeatButton, PlaylistShuffleButton } from '../playlist-shuffle-button';
 import { ValueSplitRows } from '../value-split-rows';
 import { useStreamPanel } from '../streaming-settings';
@@ -880,6 +881,11 @@ export function EpisodeList({
           )}
           {isMusic && !isPlaylist && data.podcast && (
             <AlbumDownload episodes={orderedEpisodes} podcast={data.podcast} />
+          )}
+          {/* `data.episodes`, never the ordered list: the songs go into a playlist
+              in the album's own order, whatever the toggle shows. */}
+          {isMusic && !isPlaylist && data.podcast && (
+            <SaveAlbumButton episodes={data.episodes} podcast={data.podcast} truncated={data.truncated} />
           )}
           {/* THE NOTICE MOVES, and that is the point rather than a nicety.
               Newest-first, a truncated feed simply ends early and the sentence

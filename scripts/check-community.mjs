@@ -14,7 +14,7 @@ import {
   foldName, MAX_OWNER_NAME_LEN, cleanMakerLn, makerLnOf, MAX_MAKER_LN_LEN, archiveDispatchBase, PRODUCTION_FEED_ORIGIN, piNotifyBase, PI_API_BASE,
   podpingEndpoint, podpingRequestUrl, PODPING_MEDIUM, PODPING_REASON,
   piNoticeAllowed, piSecondNotifyMs, piFeedIdFrom, PI_NOTICE_THROTTLE_MS, PI_NOTICE_OWNER_DAILY,
-  PI_NOTICE_GLOBAL_DAILY, PI_SECOND_NOTIFY_MS, PI_ADD_FORM, MIN_SONGS, addSong, songsAddedElsewhere,
+  PI_NOTICE_GLOBAL_DAILY, PI_SECOND_NOTIFY_MS, PI_ADD_FORM, MIN_SONGS, addSong, addSongs, albumAddText, songIdsFit, songsAddedElsewhere,
 } from '../lib/community/rules.ts';
 import { readFileSync } from 'node:fs';
 import { textHoldsSecret, looksLikeSecretKey } from '../lib/nostr/npub-input.ts';
@@ -997,6 +997,102 @@ check('escapeXml', escapeXml(`&<>"'`) === '&amp;&lt;&gt;&quot;&apos;');
     const n = naive(...v.args);
     const naiveAgrees = same(n, v.want);
     check(`addSong: ${v.name} — ${v.alsoNaive ? 'naive() still agrees' : 'fails against naive()'}`, naiveAgrees === !!v.alsoNaive);
+  }
+}
+
+// addSongs: a whole album at once (Chad, 2026-12-03). Two naive versions, each the shape
+// the feature could take and be wrong:
+// - append(): every song at the end. Doubles what is there and passes 500.
+// - fill(): skips what is there, then takes songs until the list is full. Half an album.
+// Each vector names the naive versions it is ALSO right for (the must-still-work half).
+{
+  console.log('\naddSongs');
+  const key = (s) => s.feedGuid + '\0' + s.itemGuid;
+  const append = (list, add) => ({ songs: [...list, ...add], result: 'added', added: add.length, already: 0 });
+  const fill = (list, add) => {
+    const held = new Set(list.map(key));
+    const fresh = add.filter((s) => !held.has(key(s)));
+    const took = fresh.slice(0, Math.max(0, MAX_SONGS - list.length));
+    return { songs: [...list, ...took], result: took.length ? 'added' : fresh.length ? 'full' : 'already', added: took.length, already: add.length - fresh.length };
+  };
+  const same = (a, b) => JSON.stringify([a.result, a.added, a.already, a.songs]) === JSON.stringify([b.result, b.added, b.already, b.songs]);
+  const al = (n, from = 1) => Array.from({ length: n }, (_, i) => ({ feedGuid: 'AL', itemGuid: 't' + (i + from) }));
+  const vectors = [
+    { name: 'a whole album goes to the end, in order', args: [songs(2), al(9)],
+      want: { result: 'added', added: 9, already: 0, songs: [...songs(2), ...al(9)] }, room: MAX_SONGS - 11, also: ['append', 'fill'] },
+    { name: 'what is there is skipped, the rest keeps album order', args: [[...al(1, 4), ...songs(1)], al(5)],
+      want: { result: 'added', added: 4, already: 1, songs: [...al(1, 4), ...songs(1), ...al(3), ...al(1, 5)] }, room: MAX_SONGS - 6, also: ['fill'] },
+    { name: 'all there: nothing changes', args: [al(3), al(3)], want: { result: 'already', added: 0, already: 3, songs: al(3) }, room: MAX_SONGS - 3, also: ['fill'] },
+    { name: 'the same item guid under ANOTHER feed is a different song', args: [[{ feedGuid: 'X', itemGuid: 't1' }], al(1)],
+      want: { result: 'added', added: 1, already: 0, songs: [{ feedGuid: 'X', itemGuid: 't1' }, ...al(1)] }, room: MAX_SONGS - 2, also: ['append', 'fill'] },
+    { name: 'a song the album lists twice goes in once and is not "already there"', args: [[], [...al(2), ...al(1)]],
+      want: { result: 'added', added: 2, already: 0, songs: al(2) }, room: MAX_SONGS - 2, also: [] },
+    { name: 'no room: none of it goes in', args: [songs(MAX_SONGS - 5), al(9)],
+      want: { result: 'full', added: 0, already: 0, songs: songs(MAX_SONGS - 5) }, room: 5, also: [] },
+    { name: 'room for exactly all of it', args: [songs(MAX_SONGS - 9), al(9)],
+      want: { result: 'added', added: 9, already: 0, songs: [...songs(MAX_SONGS - 9), ...al(9)] }, room: 0, also: ['append', 'fill'] },
+    { name: 'songs already there need no room', args: [[...songs(MAX_SONGS - 9), ...al(8)], al(9)],
+      want: { result: 'added', added: 1, already: 8, songs: [...songs(MAX_SONGS - 9), ...al(9)] }, room: 0, also: ['fill'] },
+    { name: 'a full list that holds the album says already, not full', args: [[...songs(MAX_SONGS - 2), ...al(2)], al(2)],
+      want: { result: 'already', added: 0, already: 2, songs: [...songs(MAX_SONGS - 2), ...al(2)] }, room: 0, also: ['fill'] },
+    { name: 'an empty album changes nothing', args: [songs(1), []], want: { result: 'already', added: 0, already: 0, songs: songs(1) }, room: MAX_SONGS - 1, also: ['fill'] },
+    { name: 'a client feedUrl is not copied', args: [[], [{ ...al(1)[0], feedUrl: 'https://evil.example/feed' }]],
+      want: { result: 'added', added: 1, already: 0, songs: al(1) }, room: MAX_SONGS - 1, also: [] },
+  ];
+  const naives = { append, fill };
+  for (const v of vectors) {
+    const before = JSON.stringify(v.args);
+    const got = addSongs(...v.args);
+    check(`addSongs: ${v.name}`, same(got, v.want));
+    check(`addSongs: ${v.name} — room`, got.room === v.room);
+    check(`addSongs: ${v.name} — inputs unchanged`, JSON.stringify(v.args) === before);
+    for (const [n, f] of Object.entries(naives)) {
+      const claimed = v.also.includes(n);
+      check(`addSongs: ${v.name} — ${claimed ? `${n}() still agrees` : `fails against ${n}()`}`, same(f(...v.args), v.want) === claimed);
+    }
+  }
+}
+
+// albumAddText: the one line a person reads. naive() is the count with no grammar and no reason.
+{
+  console.log('\nalbumAddText');
+  const naive = (o) => `Added ${o.added} songs`;
+  const vectors = [
+    { o: { result: 'added', added: 9, already: 2, room: 0 }, wanted: 11, want: 'Added 9 songs, 2 were already there' },
+    { o: { result: 'added', added: 8, already: 1, room: 0 }, wanted: 9, want: 'Added 8 songs, 1 was already there' },
+    { o: { result: 'added', added: 1, already: 0, room: 0 }, wanted: 1, want: 'Added 1 song' },
+    { o: { result: 'added', added: 9, already: 0, room: 0 }, wanted: 9, want: 'Added 9 songs', alsoNaive: true },
+    { o: { result: 'already', added: 0, already: 1, room: 4 }, wanted: 1, want: 'Nothing added: this song was already there' },
+    { o: { result: 'already', added: 0, already: 12, room: 4 }, wanted: 12, want: 'Nothing added: all 12 songs were already there' },
+    { o: { result: 'full', added: 0, already: 0, room: 5 }, wanted: 9, want: `Nothing added: a playlist holds up to ${MAX_SONGS} songs. This one has room for 5, and the album has 9` },
+    { o: { result: 'full', added: 0, already: 2, room: 5 }, wanted: 9, want: `Nothing added: a playlist holds up to ${MAX_SONGS} songs. This one has room for 5, and the album has 7 more` },
+  ];
+  for (const v of vectors) {
+    check(`albumAddText: ${v.want}`, albumAddText(v.o, v.wanted) === v.want);
+    check(`albumAddText: ${v.want} — ${v.alsoNaive ? 'naive() still agrees' : 'fails against naive()'}`, (naive(v.o) === v.want) === !!v.alsoNaive);
+  }
+}
+
+// songIdsFit: the ids `validatePlaylistDraft` accepts. A song let in past it makes the next
+// SAVE fail on a problem the user did not make, so the two must agree on every pair.
+{
+  console.log('\nsongIdsFit');
+  const naive = (f, i) => !!f && !!i;
+  const vectors = [
+    { name: 'both ids', args: ['F', 'I'], want: true, alsoNaive: true },
+    { name: 'no feed id', args: ['', 'I'], want: false, alsoNaive: true },
+    { name: 'no item id', args: ['F', ''], want: false, alsoNaive: true },
+    { name: 'longest feed id', args: ['f'.repeat(120), 'I'], want: true, alsoNaive: true },
+    { name: 'feed id too long', args: ['f'.repeat(121), 'I'], want: false },
+    { name: 'longest item id', args: ['F', 'i'.repeat(2048)], want: true, alsoNaive: true },
+    { name: 'item id too long', args: ['F', 'i'.repeat(2049)], want: false },
+  ];
+  for (const v of vectors) {
+    check(`songIdsFit: ${v.name}`, songIdsFit(...v.args) === v.want);
+    check(`songIdsFit: ${v.name} — ${v.alsoNaive ? 'naive() still agrees' : 'fails against naive()'}`, (naive(...v.args) === v.want) === !!v.alsoNaive);
+    const r = validatePlaylistDraft({ title: 'T', description: '', ownerName: '', artUrl: null, songs: [...songs(MIN_SONGS), { feedGuid: v.args[0], itemGuid: v.args[1] }] }, () => false);
+    const bad = !r.ok && r.problems.some((p) => p.kind === 'bad-song');
+    check(`songIdsFit: ${v.name} — validatePlaylistDraft agrees`, bad === !v.want);
   }
 }
 

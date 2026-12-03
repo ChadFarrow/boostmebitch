@@ -9,10 +9,13 @@ import { looksLikeSecretKey } from '@/lib/nostr/npub-input';
 import { loadFeed } from '@/lib/podcast-meta';
 import { artCandidates, isMusicMedium } from '@/lib/util';
 import { displayImage, displayMedium, lacksMediumOrImage, useParentFeeds } from '@/lib/use-parent-media';
-import { whyNotPlayable, type SongKnown } from './song-check';
+import { whyNotPlayable, type CannotAdd, type SongKnown } from './song-check';
 import { SongPreviewButton } from '@/components/community/song-preview-button';
 import type { Episode, FavoriteEpisode, Podcast } from '@/lib/types';
-import type { PlaylistSong } from '@/lib/community/rules';
+import { albumAddText, type AddSongsOutcome, type PlaylistSong } from '@/lib/community/rules';
+import type { DraftSong } from '@/lib/community/local-drafts';
+import { ALBUM_CUT_LINE, albumRefusal, albumTarget, checkAlbumTarget, type AlbumTarget } from './save-to-playlist';
+import { CannotAddList, allRefused } from './cannot-add';
 
 /** What the maker keeps for a song so its row has words and a picture. */
 export type SongLabel = { title: string; artist?: string; image?: string };
@@ -65,9 +68,67 @@ function SongRow({ title, artist, image, added, onAdd, preview, check }: {
   );
 }
 
-export function AddSongsSheet({ songs, onAdd, onClose, playlistTitle }: {
+/**
+ * A whole album on its way in, or what came of it. `added` keeps its button a ✓;
+ * every other answer may be pressed again.
+ */
+type AlbumAdd =
+  | { state: 'loading' }
+  | { state: 'checking'; done: number; of: number }
+  | { state: 'done'; added: boolean; text: string; cannot: CannotAdd[]; cut?: boolean };
+
+/** What + ADD ALL says: the progress, then the result, then the songs that cannot go in. */
+function AlbumAddStatus({ add, className = '' }: { add?: AlbumAdd; className?: string }) {
+  return (
+    // Always rendered (WCAG 4.1.3). The moving count is not announced song by song.
+    <div role="status" className={add ? `text-xs ${className}` : 'sr-only'} data-album-status>
+      {add?.state === 'loading' && <p className="text-muted">Opening the album…</p>}
+      {add?.state === 'checking' && (
+        <p className="text-muted">
+          <span className="sr-only">Checking the songs…</span>
+          <span aria-hidden>Checking {add.done} of {add.of}…</span>
+        </p>
+      )}
+      {add?.state === 'done' && (
+        <>
+          <p className={add.added ? 'text-bolt' : 'text-bone/80'} data-album-result>{add.added ? `✓ ${add.text}` : add.text}</p>
+          {add.cut && <p className="mt-1 text-bone/70">{ALBUM_CUT_LINE}</p>}
+          <CannotAddList items={add.cannot} />
+        </>
+      )}
+    </div>
+  );
+}
+
+function AddAlbumButton({ title, count, add, onPress }: { title: string; count?: number; add?: AlbumAdd; onPress: () => void }) {
+  const busy = !!add && add.state !== 'done';
+  const added = add?.state === 'done' && add.added;
+  return (
+    <button
+      type="button"
+      className="btn-mini min-w-[5.5rem] min-h-8 shrink-0 border-bone/60 text-bone"
+      // aria-disabled, never `disabled`: a button that becomes disabled drops focus to
+      // <body>, outside the sheet. The press itself is ignored while busy or added.
+      aria-disabled={busy || added}
+      onClick={() => { if (!busy && !added) onPress(); }}
+      // The visible words come first in the name (WCAG 2.5.3).
+      aria-label={added ? `✓ ADDED all songs of ${title}` : `+ ADD ALL ${count ? `${count} ` : ''}songs of ${title}`}
+      data-add-album
+    >
+      {added ? '✓ ADDED' : busy ? '…' : count ? `+ ADD ALL ${count}` : '+ ADD ALL'}
+    </button>
+  );
+}
+
+export function AddSongsSheet({ songs, onAdd, onAddAlbum, onLate, onClose, playlistTitle, unsaved }: {
   songs: PlaylistSong[];
   onAdd: (s: PlaylistSong, label: SongLabel) => void;
+  /** Adds them all in one change, or none. `null`: the form is no longer the one it was pressed for. */
+  onAddAlbum: (items: DraftSong[]) => Omit<AddSongsOutcome, 'songs'> | null;
+  /** What a whole album came to when its add ended after the sheet was closed. */
+  onLate: (text: string) => void;
+  /** The browser refused to store the draft: said here too, where the songs are added. */
+  unsaved?: boolean;
   onClose: () => void;
   playlistTitle: string;
 }) {
@@ -102,7 +163,7 @@ export function AddSongsSheet({ songs, onAdd, onClose, playlistTitle }: {
   const [albums, setAlbums] = useState<Podcast[] | null>(null);
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState(false);
-  const [album, setAlbum] = useState<{ podcast: Podcast; episodes: Episode[] } | null>(null);
+  const [album, setAlbum] = useState<{ podcast: Podcast; episodes: Episode[]; truncated: boolean } | null>(null);
   const [opening, setOpening] = useState<number | null>(null);
   const [openError, setOpenError] = useState<string | null>(null);
   const secret = useMemo(() => looksLikeSecretKey(q), [q]);
@@ -142,12 +203,55 @@ export function AddSongsSheet({ songs, onAdd, onClose, playlistTitle }: {
       const res = await loadFeed(p.id > 0 ? { feedId: p.id } : { feedUrl: p.url ?? '' });
       if (!res.podcast || !res.episodes) { setOpenError('Could not open that album. Try again.'); return; }
       if (!isMusicMedium(res.podcast)) { setOpenError('That feed is not a music album.'); return; }
-      setAlbum({ podcast: res.podcast, episodes: res.episodes });
+      setAlbum({ podcast: res.podcast, episodes: res.episodes, truncated: !!res.truncated });
+      setOpenId(p.id);
       setOpenError(null);
     } catch {
       setOpenError('Could not open that album. Try again.');
     } finally {
       setOpening(null);
+    }
+  }
+
+  // ---- A WHOLE ALBUM (Chad, 2026-12-03) ------------------------------------------
+  // By the RESULT row's id, so the row and the opened album show one state. Closing the
+  // sheet does not stop an add under way: it ends in the maker's list, all or nothing.
+  const [albumAdds, setAlbumAdds] = useState<Record<number, AlbumAdd>>({});
+  const adding = useRef<Set<number>>(new Set());
+  const [openId, setOpenId] = useState<number | null>(null);
+  async function addWholeAlbum(id: number, title: string, load: () => Promise<AlbumTarget | string>) {
+    // Read synchronously: a second press before the re-render must not check twice.
+    if (adding.current.has(id)) return;
+    adding.current.add(id);
+    const set = (a: AlbumAdd) => setAlbumAdds((m) => ({ ...m, [id]: a }));
+    const end = (a: Extract<AlbumAdd, { state: 'done' }>) => { set(a); if (!live.current) onLate(`${title}: ${a.text}`); };
+    const fail = (text: string, cannot: CannotAdd[] = []) => end({ state: 'done', added: false, text, cannot });
+    try {
+      set({ state: 'loading' });
+      const target = await load();
+      if (typeof target === 'string') return fail(target);
+      const whole = albumRefusal(target);
+      if (whole) return fail(whole.text, whole.list);
+      const of = target.songs.length;
+      set({ state: 'checking', done: 0, of });
+      const c = await checkAlbumTarget(target, (done) => set({ state: 'checking', done, of }));
+      const cannot = [...target.cannot, ...c.refused];
+      if (!c.ok.length) { const none = allRefused(cannot); return fail(none.text, none.list); }
+      const out = onAddAlbum(c.ok.map((t) => ({ song: { feedGuid: t.feedGuid, itemGuid: t.itemGuid }, label: t.label })));
+      if (!out) return fail('Not added: the account changed. Press it again.');
+      end({ state: 'done', added: out.result === 'added', text: albumAddText(out, c.ok.length), cannot, cut: target.truncated });
+    } finally {
+      adding.current.delete(id);
+    }
+  }
+  /** The album of a search result, loaded by the press. A reason when it cannot be opened. */
+  async function loadAlbum(p: Podcast): Promise<AlbumTarget | string> {
+    try {
+      const res = await loadFeed(p.id > 0 ? { feedId: p.id } : { feedUrl: p.url ?? '' });
+      if (!res.podcast || !res.episodes) return 'Could not open that album. Try again.';
+      return albumTarget(res.podcast, res.episodes, !!res.truncated) ?? 'That feed is not a music album.';
+    } catch {
+      return 'Could not open that album. Try again.';
     }
   }
 
@@ -175,6 +279,7 @@ export function AddSongsSheet({ songs, onAdd, onClose, playlistTitle }: {
   // Signed out the read never starts (`favoritesSync` stays 'idle'), so "Loading" would never end.
   const signedIn = useApp((s) => !!s.identity);
   const albumGuid = album?.podcast.podcastGuid;
+  const wholeAlbum = useMemo(() => (album ? albumTarget(album.podcast, album.episodes, album.truncated) : null), [album]);
   return (
     <ModalShell onClose={onClose} label="Add songs" className="w-full max-w-2xl h-full" clearsPlayer={false}>
       <div className="sticky top-0 z-10 bg-ink border-b border-bone/15 px-4 pt-3">
@@ -182,6 +287,7 @@ export function AddSongsSheet({ songs, onAdd, onClose, playlistTitle }: {
           <div className="min-w-0">
             <h2 className="font-display text-xl">Add songs</h2>
             <p className="truncate text-xs text-muted" data-testid="add-count">{songs.length} in {playlistTitle.trim() || 'your playlist'}</p>
+            {unsaved && <p className="text-xs text-bone/80" role="status" data-testid="add-unsaved">This draft is not being saved on this device.</p>}
           </div>
           <button type="button" className="btn-bolt btn-compact shrink-0" onClick={onClose}>DONE</button>
         </div>
@@ -203,7 +309,7 @@ export function AddSongsSheet({ songs, onAdd, onClose, playlistTitle }: {
               />
               <span className="stamp shrink-0">♫ MUSIC</span>
             </div>
-            <p className="mt-2 text-xs text-muted">Pick songs one at a time. A whole album cannot go in.</p>
+            <p className="mt-2 text-xs text-muted">Open an album to pick songs, or press + ADD ALL for the whole album.</p>
             {secret && (
               <p role="alert" className="mt-3 border border-bone/30 p-3 text-sm" data-testid="search-secret">
                 That looks like a secret key. It was not sent. Never paste it into a search box.
@@ -218,10 +324,11 @@ export function AddSongsSheet({ songs, onAdd, onClose, playlistTitle }: {
             {albums && albums.length > 0 && (
               <ul className="mt-2 divide-y divide-bone/15" aria-label="Albums">
                 {albums.map((p) => (
-                  <li key={p.id}>
+                  <li key={p.id} data-album-item>
+                    <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      className="flex w-full items-center gap-3 py-2 text-left min-h-11"
+                      className="flex min-w-0 flex-1 items-center gap-3 py-2 text-left min-h-11"
                       onClick={() => openAlbum(p)}
                       disabled={opening !== null}
                       data-album-row
@@ -231,8 +338,14 @@ export function AddSongsSheet({ songs, onAdd, onClose, playlistTitle }: {
                         <span className="block truncate text-sm">{p.title}</span>
                         {p.author && <span className="block truncate text-xs text-muted">{p.author}</span>}
                       </span>
-                      <span className="text-[11px] text-muted shrink-0">{opening === p.id ? '…' : 'OPEN ›'}</span>
+                      <span className="text-[11px] text-muted shrink-0">
+                        {opening === p.id ? '…' : <><span className="hidden sm:inline">OPEN </span>›</>}
+                      </span>
                     </button>
+                    {/* A sibling of the row's own button, never inside it. */}
+                    <AddAlbumButton title={p.title} add={albumAdds[p.id]} onPress={() => void addWholeAlbum(p.id, p.title, () => loadAlbum(p))} />
+                    </div>
+                    <AlbumAddStatus add={albumAdds[p.id]} className="pb-2" />
                   </li>
                 ))}
               </ul>
@@ -244,7 +357,18 @@ export function AddSongsSheet({ songs, onAdd, onClose, playlistTitle }: {
           <>
             <button type="button" className="btn-mini" onClick={() => { setAlbum(null); setOpenError(null); }}>← RESULTS</button>
             <h3 className="mt-3 truncate font-display text-lg">{album.podcast.title}</h3>
-            <p className="mt-1 text-xs text-muted">Pick songs one at a time. A whole album cannot go in.</p>
+            {/* One song needs no "all": its own + ADD is below. */}
+            {openId !== null && (wholeAlbum?.songs.length ?? 0) + (wholeAlbum?.cannot.length ?? 0) > 1 && (
+              <div className="mt-2">
+                <AddAlbumButton
+                  title={album.podcast.title}
+                  count={wholeAlbum?.songs.length}
+                  add={albumAdds[openId]}
+                  onPress={() => void addWholeAlbum(openId, album.podcast.title, async () => albumTarget(album.podcast, album.episodes, album.truncated) ?? 'That feed is not a music album.')}
+                />
+                <AlbumAddStatus add={albumAdds[openId]} className="mt-2" />
+              </div>
+            )}
             {album.episodes.length === 0 && <p className="mt-3 text-sm text-muted">This album has no songs.</p>}
             <ul className="mt-2 divide-y divide-bone/15" aria-label="Songs in this album">
               {album.episodes.map((e) => {

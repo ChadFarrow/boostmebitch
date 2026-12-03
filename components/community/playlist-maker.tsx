@@ -13,7 +13,7 @@ import { cleanText } from '@/lib/community/clean-text';
 import { coverSpots, pickCoverLinks } from '@/lib/community/cover-pick';
 import { closedService } from '@/lib/moved-feeds';
 import {
-  ART_MIN_PX, MAX_TITLE_LEN, MAX_OWNER_NAME_LEN, artUploadServers, MIN_SONGS, songsAddedElsewhere, validatePlaylistDraft,
+  ART_MIN_PX, MAX_TITLE_LEN, MAX_OWNER_NAME_LEN, addSongs, artUploadServers, MIN_SONGS, songsAddedElsewhere, validatePlaylistDraft,
   type ArtRefusal, type CommunityPlaylistSummary, type DraftProblem, type PlaylistDraft, type PlaylistSong,
 } from '@/lib/community/rules';
 import {
@@ -22,7 +22,7 @@ import {
 } from '@/lib/community/client';
 import { ensureGuestKey, guestSigner, loadGuestKey, type GuestKeyInfo } from '@/lib/community/guest-key';
 import { useGuestKey } from '@/lib/community/use-guest-key';
-import { isNewDraftSlot, moveGuestNewDrafts } from '@/lib/community/local-drafts';
+import { isNewDraftSlot, moveGuestNewDrafts, withLabels, type DraftSong } from '@/lib/community/local-drafts';
 import { ArtUploadError, fetchBlossomServers, uploadPlaylistArt, type ArtUploadFailure } from '@/lib/community/blossom';
 import { COMMUNITY_PLAYLISTS_ON, communityFeedUrl } from '@/lib/curated-playlists';
 import { textHoldsSecret } from '@/lib/nostr/npub-input';
@@ -193,6 +193,8 @@ export function PlaylistMaker() {
   const [busy, setBusy] = useState(false);
   const [refusals, setRefusals] = useState<Refusal[]>([]);
   const [note, setNote] = useState<string | null>(null);
+  // A whole album whose add ended after Add songs was closed: what came of it.
+  const [lateAdd, setLateAdd] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleted, setDeleted] = useState<'deleted' | 'gone' | null>(null);
@@ -462,6 +464,22 @@ export function PlaylistMaker() {
     if (j < 0 || j >= s.length) return s;
     const n = s.slice(); [n[i], n[j]] = [n[j], n[i]]; return n;
   }); };
+  // A whole album from Add songs: one change, so one write of the draft. `null` when
+  // the form changed hands (an account switch) while the album was being checked: the
+  // caller's closure is from its press, so `gen` is that form's.
+  const gen = formGen.current;
+  const addAlbum = (items: DraftSong[]) => {
+    if (gen !== formGen.current) return null;
+    const out = addSongs(songsNow.current, items.map((x) => x.song));
+    if (out.result !== 'added') return out;
+    const before = songsNow.current.length;
+    // Before the render: a second album landing in the same tick counts against this list.
+    songsNow.current = out.songs;
+    setDirty(true);
+    setSongs((cur) => addSongs(cur, out.songs.slice(before)).songs);
+    setLabels((l) => withLabels(l, out.songs.slice(before), items));
+    return out;
+  };
   const remove = (i: number) => { setDirty(true); setSongs((s) => s.filter((_, k) => k !== i)); };
 
   // Every guest key this page makes goes through here, so <StartChoice> knows one exists.
@@ -852,7 +870,8 @@ export function PlaylistMaker() {
       </ol>
       <p className="border-t border-bone/15 py-2 text-xs text-bone/70">{songs.length} {songs.length === 1 ? 'song' : 'songs'}</p>
       </div>
-      <button type="button" className="btn-ghost btn-compact mt-3" aria-expanded={addOpen} onClick={() => setAddOpen(true)}>+ ADD SONGS</button>
+      <button type="button" className="btn-ghost btn-compact mt-3" aria-expanded={addOpen} onClick={() => { setLateAdd(null); setAddOpen(true); }}>+ ADD SONGS</button>
+      <p role="status" className={lateAdd ? 'mt-2 max-w-xl text-xs text-bone/80' : 'sr-only'} data-album-late>{lateAdd}</p>
 
       {(refusals.length > 0 || note) && (
         <div role="alert" className="mt-4 max-w-xl border border-bone/30 p-3 text-sm" data-testid="refusals">
@@ -945,7 +964,7 @@ export function PlaylistMaker() {
             // After the dialog hands focus back to PUBLISH on close.
             setTimeout(() => { titleRef.current?.focus(); titleRef.current?.scrollIntoView({ block: 'center' }); }, 0);
           }}
-          onAddSongs={() => { setCheckOpen(false); setAddOpen(true); }}
+          onAddSongs={() => { setCheckOpen(false); setLateAdd(null); setAddOpen(true); }}
         />
       )}
 
@@ -953,7 +972,10 @@ export function PlaylistMaker() {
         <AddSongsSheet
           songs={songs}
           playlistTitle={title}
+          unsaved={unsaved}
           onClose={() => setAddOpen(false)}
+          onAddAlbum={addAlbum}
+          onLate={setLateAdd}
           onAdd={(song, label) => {
             setDirty(true);
             setSongs((s) => (s.some((x) => x.feedGuid === song.feedGuid && x.itemGuid === song.itemGuid) ? s : [...s, song]));
