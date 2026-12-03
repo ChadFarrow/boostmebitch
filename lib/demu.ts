@@ -145,6 +145,13 @@ export interface DemuAlbum {
   newestItemPubdate?: number;
   episodeCount?: number;
   /**
+   * Unix seconds: when the album, or its newest track, was first SEEN, whatever date the
+   * artist wrote on it (`demuNewness`, lib/demu-new.ts). Absent when it is not known.
+   */
+  seenAt?: number;
+  /** How many tracks came at `seenAt`; absent when the whole album is new. */
+  newTracks?: number;
+  /**
    * What the feed's `generator` says about who made it (`demuGenMark`,
    * lib/demu-generators.ts): `tool` — a DeMu tool on Chad's list, proof the feed is
    * self-made; `platform` — a hosting platform; `check` — no tag, or one not on a
@@ -689,7 +696,7 @@ export function saysTest(album: { title?: string; author?: string }): boolean {
 // Case, Unicode compatibility forms (NFKC) and punctuation do not tell two
 // names apart; letters in any script do (`\p{L}`), so a Cyrillic title is not
 // blank — a Latin-only `[^a-z0-9]` emptied Iggy's and Skyline's titles.
-const looseName = (s: string | undefined): string =>
+export const looseName = (s: string | undefined): string =>
   (s ?? '').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 
 /**

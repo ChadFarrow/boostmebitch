@@ -63,7 +63,13 @@ globalThis.fetch = async (input, init) => {
   if (url.hostname !== 'api.podcastindex.org') throw new Error('no network in this test: ' + url.hostname);
   if (at === '/podcasts/bymedium') { await sleep(${SLOW_MS}); return answer({ feeds: pi.music }); }
   if (at === '/podcasts/batch/byguid') return answer({ feeds: [...pi.music, ...pi.fresh].map((f) => ({ podcastGuid: f.podcastGuid, valueBlock: '{"model":{"type":"lightning"},"destinations":[{"name":"a"}]}' })) });
-  if (at === '/episodes/byfeedid') return answer({ items: [] });
+  if (at === '/episodes/byfeedid') {
+    const ids = url.searchParams.get('id').split(',').map(Number);
+    if (ids.includes(743229)) return pi.noClock ? new Response('{}', { status: 503 }) : answer({ items: pi.clock ?? [] });
+    if (pi.noTracks) return new Response('{}', { status: 503 });
+    if (ids.includes(pi.flood)) return answer({ items: Array.from({ length: 1000 }, (_, i) => ({ id: i + 1, feedId: pi.flood })) });
+    return answer({ items: (pi.items ?? []).filter((i) => ids.includes(i.feedId)) });
+  }
   if (at === '/recent/newfeeds') return answer({ feeds: pi.fresh.map((f) => ({ id: f.id, url: f.url, dead: 0, timeAdded: Math.floor(Date.now() / 1000) })) });
   if (at === '/podcasts/byfeedid') return answer({ feed: pi.fresh.find((f) => String(f.id) === url.searchParams.get('id')) ?? null });
   return answer({});
@@ -292,6 +298,111 @@ try {
   t.ok('"not loaded", never an empty list, and no CDN keeps it', k.body.answered === false && /no-store/.test(k.cache), `${JSON.stringify(k.body)} ${k.cache}`);
   t.ok('and no copy is saved', !existsSync(file('store.json')));
   await stop();
+  console.log('M. what is new in an album (lib/demu-new.ts)');
+  // The row id is the clock: two million an hour. `clock` is three weeks of a daily podcast.
+  const NOW = Math.floor(Date.now() / 1000);
+  const HOUR = 3600;
+  const idAt = (sec) => 64_117_000_000 + Math.round(((sec - NOW) / HOUR) * 2_000_000);
+  const clock = Array.from({ length: 21 }, (_, i) => NOW - 4 * HOUR - i * 24 * HOUR)
+    .map((sec) => ({ id: idAt(sec), feedId: 743229, datePublished: sec - 300, dateCrawled: sec }));
+  const song = (feedId, k, stored, extra = {}) => ({
+    id: idAt(stored) + feedId, feedId, guid: `s-${feedId}-${k}`, title: `Song ${feedId}-${k}`,
+    enclosureUrl: `https://a.example/${feedId}-${k}.mp3`, datePublished: stored, dateCrawled: stored, ...extra,
+  });
+  const items = [1, 2, 3, 4].flatMap((id) => [song(id, 1, NOW - (10 + id) * 24 * HOUR), song(id, 2, NOW - (10 + id) * 24 * HOUR)]);
+  const oldAt = (id) => NOW - (10 + id) * 24 * HOUR;
+  const seen = (r, id) => r.body.albums.find((x) => x.id === id)?.seenAt ?? 0;
+  const about = (x, y) => Math.abs(x - y) < 2 * HOUR;
+  const sixHours = () => editCopy((x) => { x.builtAt -= 6 * 3600_000 + 1000; });
+  rmSync(file('store.json'), { force: true });
+  put('pi.json', { music: MUSIC, fresh: [], clock, items });
+  await start();
+  const m = await ask();
+  t.ok('with the store empty each album is dated by its tracks, none by today', LIST.every((id) => about(seen(m, id), oldAt(id))), JSON.stringify(m.body.albums.map((x) => [x.id, x.seenAt, oldAt(x.id)])));
+  t.equal('one read for the tracks and one for the clock', calls('/episodes/byfeedid'), 2);
+  t.ok('nothing is counted as a new track', m.body.albums.every((x) => !('newTracks' in x)));
+  t.ok('the memory stays on the server', !JSON.stringify(m.body).includes('"known"'));
+  t.ok('and is saved with the list', await until(() => existsSync(file('store.json')) && copy().known.length === 4));
+  await stop();
+
+  // Album 2 gets a track dated long ago; album 3 is only edited: every row read again just now.
+  const added = song(2, 3, NOW - 2 * HOUR, { datePublished: NOW - 250 * 24 * HOUR });
+  const edited = items.map((x) => (x.feedId === 3 ? { ...x, dateCrawled: NOW - 60, datePublished: NOW } : x));
+  put('pi.json', { music: MUSIC, fresh: [], clock, items: [...edited, added] });
+  sixHours();
+  await start();
+  const served = await ask();
+  t.ok(`the visit that finds the list six hours old answers at once (${Math.round(served.ms)} ms)`, served.ms < 1000);
+  t.ok('the rebuild drops the CDN\'s copy: the order changed though no album came or went', await until(() => lines('drops.log').length === 1));
+  const m2 = await ask();
+  t.ok('the album with a new track has today\'s date', about(seen(m2, 2), NOW - 2 * HOUR), `${seen(m2, 2)} ${NOW}`);
+  t.equal('and says 1 new track', m2.body.albums.find((x) => x.id === 2).newTracks, 1);
+  t.equal('the edited album did not move, nor did any other', [1, 3, 4].map((id) => seen(m2, id)), [1, 3, 4].map((id) => seen(m, id)));
+  await stop();
+
+  console.log('M2. its tracks, or the clock, cannot be read');
+  for (const [why, patch] of [['the tracks', { noTracks: true }], ['the clock', { noClock: true }]]) {
+    put('pi.json', { music: MUSIC, fresh: [], clock, items: [...edited, added], ...patch });
+    sixHours();
+    const built = copy().builtAt;
+    await start();
+    await ask();
+    t.ok(`${why}: the rebuild still runs`, await until(() => copy().builtAt !== built));
+    const x = await ask();
+    t.equal(`${why}: every album keeps its date`, LIST.map((id) => seen(x, id)), LIST.map((id) => seen(m2, id)));
+    t.equal(`${why}: and its count`, x.body.albums.find((y) => y.id === 2).newTracks, 1);
+    t.equal(`${why}: nothing is dropped`, lines('drops.log'), []);
+    await stop();
+  }
+
+  console.log('M3. the track goes, and comes back under a new row');
+  put('pi.json', { music: MUSIC, fresh: [], clock, items: edited });
+  sixHours();
+  await start();
+  await ask();
+  t.ok('gone: the album is back where it was', await until(() => about(copy().albums.find((x) => x.id === 2).seenAt, oldAt(2))));
+  await stop();
+  put('pi.json', { music: MUSIC, fresh: [], clock, items: [...edited, { ...added, id: idAt(NOW - 600), dateCrawled: NOW - 600 }] });
+  sixHours();
+  await start();
+  await ask();
+  t.ok('back: at the time it first came, not at the time it returned', await until(() => copy().albums.find((x) => x.id === 2).seenAt === seen(m2, 2)), String(copy().albums.find((x) => x.id === 2).seenAt));
+  await stop();
+
+  console.log('M4. the memory outlives a deploy; a feed at a new address is not new');
+  editCopy((x) => { x.build = 'last-deploy'; });
+  // Album 4's feed moves: a new PI id and address, the same guid, all rows stored again today.
+  const movedFeed = row(44, { podcastGuid: 'guid-4', newestItemPubdate: MUSIC[3].newestItemPubdate + 1, episodeCount: 2 });
+  const movedSongs = items.filter((x) => x.feedId === 4).map((x) => ({ ...x, feedId: 44, id: idAt(NOW - 900) + x.id % 10 }));
+  put('pi.json', { music: [...MUSIC.filter((x) => x.id !== 4), movedFeed], fresh: [], clock, items: [...edited, ...movedSongs] });
+  await start();
+  await ask();
+  t.ok('the moved feed keeps its date', await until(() => copy().albums.some((x) => x.id === 44)) && copy().albums.find((x) => x.id === 44).seenAt === seen(m, 4), JSON.stringify(copy().albums.find((x) => x.id === 44)));
+  await stop();
+
+  console.log('M4b. one feed fills a call that the others are in');
+  // With two rows of an odd kind, one of them dead and with a listed album's guid.
+  const odd = [{ ...row(70), podcastGuid: 'guid-1', generator: 5, dead: 1 }, { ...row(71), generator: null }];
+  put('pi.json', { music: [...MUSIC, ...odd], fresh: [], clock, items: edited, flood: 3 });
+  sixHours();
+  const floodBuilt = copy().builtAt;
+  await start();
+  await ask();
+  t.ok('the rebuild runs', await until(() => copy().builtAt !== floodBuilt));
+  t.ok('the call is read again in halves: the other albums are dated by their own tracks', [1, 2, 4].every((id) => about(copy().albums.find((x) => x.id === id).seenAt, oldAt(id))), JSON.stringify(copy().albums.map((x) => [x.id, x.seenAt])));
+  t.equal('the one that fills it keeps its date', copy().albums.find((x) => x.id === 3).seenAt, seen(m, 3));
+  t.ok('and the extra calls are few', calls('/episodes/byfeedid') <= 2 + 6, String(calls('/episodes/byfeedid')));
+  await stop();
+
+  console.log('M5. a new feed is dated by the second Podcast Index added it');
+  put('pi.json', { music: MUSIC, fresh: [row(9, { newestItemPubdate: 1 })], clock, items: edited });
+  editCopy((x) => { x.checkedAt -= 6 * 60_000; });
+  await start();
+  await ask();
+  t.ok('the check adds it with that date', await until(() => copy().albums.some((x) => x.id === 9)) && Math.abs(copy().albums.find((x) => x.id === 9).seenAt - NOW) < 300, JSON.stringify(copy().albums.find((x) => x.id === 9)));
+  await stop();
+  rmSync(file('store.json'), { force: true });
+
   console.log('L. a tag X holds for a feed the new-feed check adds, on the FIRST answer that shows it');
   // Chad X'd the Sunami tag. The feed the check adds is a Sunami feed, so it must never be
   // listed, and a Sovereign Feeds feed added in the same check must be.
