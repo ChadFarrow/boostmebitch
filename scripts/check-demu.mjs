@@ -22,7 +22,7 @@
 // Wavlake (6443203) and self-hosted on headstarts.uk (7287540).
 
 import {
-  isDemuFeed, demuRosterRows, demuRosterFromPi, sortDemuAlbums, demuGroups, demuAge, demuDateLabel, matchesDemuQuery,
+  isDemuFeed, demuRosterRows, demuRosterFromPi, DEMU_SEEN_FROM, demuNewLabel, demuOrderSec, sortDemuAlbums, demuGroups, demuAge, demuDateLabel, matchesDemuQuery,
   hasValueBlock, demuValueGaps, keepWithValue, keepForDemu, mspFeedGuids, confirmValueMissing,
   demuAppOf, DEMU_APPS, DEMU_HOST_ICONS, demuHostIcon, withCoverFallback, saysTest, demuCopyCandidates, demuCopiesToHide,
   demuDeltaPick, demuRowFromPiFeed, demuDeltaMerge, DEMU_DELTA_EVERY_MS, DEMU_DELTA_WINDOW_MS, DEMU_DELTA_MAX_LOOKUPS,
@@ -1126,6 +1126,48 @@ console.log('\nThe new-feed check:');
   const m2 = demuDeltaMerge(r0, [A(1, 'aa'), A(7, 'AA')]);
   if (m2.added !== 0 || m2.albums !== r0) fail('demuDeltaMerge with nothing new did not return the roster itself');
   else ok('demuDeltaMerge: nothing new → the same roster, 0 added');
+}
+
+// ── What is new stands on top (Chad, 2026-12-03) ─────────────────────────────
+// "if an album adds a track it should be at the top. anything new needs to be at the
+// top." `seenAt` comes from lib/demu-new.ts (`check:demunew`); here is what the page does
+// with it. The four albums and their dates are the real ones of that day.
+{
+  const when = new Date(2026, 11, 3, 18, 0, 0);
+  const sec = Math.floor(when.getTime() / 1000);
+  const A = (id, song, seenAt, extra = {}) => ({ id, title: `t${id}`, medium: 'music', ...(song === undefined ? {} : { newestItemPubdate: song }), ...(seenAt === undefined ? {} : { seenAt }), ...extra });
+  const order = (list) => sortDemuAlbums(list, sec).map((a) => a.id);
+  const same = (msg, got, want) => (JSON.stringify(got) === JSON.stringify(want) ? ok(msg) : fail(`${msg}: ${JSON.stringify(got)}`));
+  const strange = A(1, t(2026, 5, 21), t(2026, 12, 3), { newTracks: 1 });
+  const reflex = A(2, undefined, t(2026, 12, 2) + 3600);
+  const rsf = A(3, t(2026, 4, 10), t(2026, 12, 2));
+  const quiet = A(4, t(2026, 11, 30), t(2026, 6, 1));
+  const demolition = A(5, t(2026, 7, 29), t(2026, 11, 12), { newTracks: 1 });
+  const undated = A(6, undefined, t(2026, 3, 1));
+  const list = [quiet, undated, demolition, rsf, reflex, strange];
+  same('a new track, a new album with no song date and one with an old song date stand on top', order(list), [1, 2, 3, 4, 5, 6]);
+  same('the headings read the same date, so "This week" holds what came this week', demuGroups(sortDemuAlbums(list, sec), when).map((g) => [g.label, g.albums.map((a) => a.id)]),
+    [['This week · Nov 30–Dec 6', [1, 2, 3, 4]], ['Week of Nov 9', [5]], ['No date', [6]]]);
+  same('no heading comes twice, whatever the mix', new Set(demuGroups(sortDemuAlbums(list, sec), when).map((g) => g.key)).size, 3);
+  same('the row shows that date too', [strange, reflex, rsf, quiet, demolition, undated].map((a) => demuDateLabel(demuOrderSec(a, sec), when)), ['Dec 3', 'Dec 2', 'Dec 2', 'Nov 30', 'Nov 12', '']);
+  same('and its age', demuAge(demuOrderSec(rsf, sec), when), '1 day');
+  same('why: 1 new track, new, and nothing after two weeks or without an event', [strange, reflex, rsf, quiet, demolition, undated].map((a) => demuNewLabel(a, sec)), ['1 new track', 'new', 'new', '', '', '']);
+  same('more than one track', demuNewLabel(A(1, 1, sec, { newTracks: 3 }), sec), '3 new tracks');
+  same('the label ends after exactly 14 days', [demuNewLabel(A(1, 1, sec - 14 * 86_400 + 1), sec), demuNewLabel(A(1, 1, sec - 14 * 86_400), sec)], ['new', '']);
+  // Launch day: what was seen before 12 October stays where its song date put it.
+  same('seen before the first weekly heading of launch day: the song date, as before', demuOrderSec(A(7, t(2024, 6, 1), DEMU_SEEN_FROM - 1), sec), t(2024, 6, 1));
+  same('seen from it on: that', demuOrderSec(A(7, t(2024, 6, 1), DEMU_SEEN_FROM), sec), DEMU_SEEN_FROM);
+  same('the line is a Monday', new Date(DEMU_SEEN_FROM * 1000).getUTCDay(), 1);
+  // Song dates that lie ahead.
+  same('a new album with a song date next year stands where it came, not as "upcoming"', [demuOrderSec(A(8, t(2027, 5, 1), t(2026, 11, 20)), sec), demuAge(demuOrderSec(A(8, t(2027, 5, 1), t(2026, 11, 20)), sec), when)], [t(2026, 11, 20), '13 days']);
+  same('an old one too: a wrong date does not hold the top', demuOrderSec(A(8, t(2027, 5, 1), t(2026, 3, 1)), sec), t(2026, 3, 1));
+  same('a song date after the day it was seen, and past now, stays the song date', demuOrderSec(A(8, t(2026, 6, 18), t(2026, 4, 24)), sec), t(2026, 6, 18));
+  // Ties, the visitor's clock, and answers from before `seenAt`.
+  same('one time: the newer song first, then the higher id', order([A(1, 5, sec), A(2, 9, sec), A(3, 9, sec), A(4, undefined, sec)]), [3, 2, 1, 4]);
+  same('a visitor\'s clock that runs behind never reads "upcoming"', [demuOrderSec(A(1, 5, sec + 900), sec), demuAge(demuOrderSec(A(1, 5, sec + 900), sec), when), demuNewLabel(A(1, 5, sec + 900), sec)], [sec, 'today', 'new']);
+  const before = [A(1, t(2026, 11, 1)), A(2, t(2027, 1, 20)), A(3, undefined), A(4, t(2026, 11, 14))];
+  same('an answer from before `seenAt` sorts as it always did, with no label', [order(before), before.map((a) => demuNewLabel(a, sec)).join('')], [[2, 4, 1, 3], '']);
+  same('a field of the wrong kind is no field', [demuOrderSec(A(1, 7, String(sec)), sec), demuNewLabel(A(1, 7, String(sec)), sec), demuNewLabel(A(1, 7, sec, { newTracks: 'x' }), sec)], [7, '', 'new']);
 }
 
 for (const kind of ['group', 'age', 'date', 'sort', 'query', 'roster']) {

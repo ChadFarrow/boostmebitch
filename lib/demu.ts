@@ -145,6 +145,13 @@ export interface DemuAlbum {
   newestItemPubdate?: number;
   episodeCount?: number;
   /**
+   * Unix seconds: when the album, or its newest track, was first SEEN, whatever date the
+   * artist wrote on it (`demuNewness`, lib/demu-new.ts). Absent when it is not known.
+   */
+  seenAt?: number;
+  /** How many tracks came at `seenAt`; absent when the whole album is new. */
+  newTracks?: number;
+  /**
    * What the feed's `generator` says about who made it (`demuGenMark`,
    * lib/demu-generators.ts): `tool` — a DeMu tool on Chad's list, proof the feed is
    * self-made; `platform` — a hosting platform; `check` — no tag, or one not on a
@@ -689,7 +696,7 @@ export function saysTest(album: { title?: string; author?: string }): boolean {
 // Case, Unicode compatibility forms (NFKC) and punctuation do not tell two
 // names apart; letters in any script do (`\p{L}`), so a Cyrillic title is not
 // blank — a Latin-only `[^a-z0-9]` emptied Iggy's and Skyline's titles.
-const looseName = (s: string | undefined): string =>
+export const looseName = (s: string | undefined): string =>
   (s ?? '').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 
 /**
@@ -766,17 +773,55 @@ export function demuCopiesToHide(
 }
 
 /**
- * Newest track first. A FUTURE date sorts as `nowSec` — a scheduled or wrong
- * date must not hold the top of the list for weeks — ties go to the higher
- * `id`, and a row with no date goes last.
+ * From this Monday on, `seenAt` places an album (Chad, 2026-12-03: "anything new needs to
+ * be at the top"). Before it the song date does, as it always did: the eight weekly
+ * headings of launch day are in it, and the years below them stay as they were.
+ */
+export const DEMU_SEEN_FROM = Date.UTC(2026, 9, 12) / 1000;
+/** A row says what was new this long. */
+const DEMU_NEW_LABEL_FOR = 14 * 86_400;
+
+/** When something new last came to the album, in the time `seenAt` places albums; else `undefined`. */
+function newSince(a: DemuAlbum, nowSec: number): number | undefined {
+  const at = a.seenAt;
+  return typeof at === 'number' && at >= DEMU_SEEN_FROM ? Math.min(at, nowSec) : undefined;
+}
+
+/**
+ * The one date a row is placed by, headed by and shows: when something new came, else the
+ * newest song's date. A FUTURE song date on an album whose music was seen long ago is not
+ * a date it came, so the row stands where it was seen. An answer from before `seenAt`
+ * existed (a CDN copy lives a week) falls back to the song date, whatever it is.
+ */
+export function demuOrderSec(a: DemuAlbum, nowSec: number): number | undefined {
+  const at = newSince(a, nowSec);
+  if (at !== undefined) return at;
+  const song = a.newestItemPubdate;
+  return song !== undefined && song > nowSec && typeof a.seenAt === 'number' ? Math.min(song, a.seenAt) : song;
+}
+
+/** Why a row is near the top: `new`, `1 new track`, `3 new tracks`; '' after two weeks. */
+export function demuNewLabel(a: DemuAlbum, nowSec: number): string {
+  const at = newSince(a, nowSec);
+  if (at === undefined || nowSec - at >= DEMU_NEW_LABEL_FOR) return '';
+  if (typeof a.newTracks !== 'number') return 'new';
+  return a.newTracks === 1 ? '1 new track' : `${a.newTracks} new tracks`;
+}
+
+/**
+ * Newest first, by `demuOrderSec`. A FUTURE date sorts as `nowSec` — a scheduled or wrong
+ * date must not hold the top of the list for weeks — ties go to the newer song, then to
+ * the higher `id`, and a row with no date goes last.
  */
 export function sortDemuAlbums(albums: readonly DemuAlbum[], nowSec: number): DemuAlbum[] {
-  const key = (a: DemuAlbum) =>
-    a.newestItemPubdate === undefined ? -Infinity : Math.min(a.newestItemPubdate, nowSec);
+  const capped = (sec: number | undefined) => (sec === undefined ? -Infinity : Math.min(sec, nowSec));
   return [...albums].sort((a, b) => {
-    const ka = key(a);
-    const kb = key(b);
-    if (ka !== kb) return kb > ka ? 1 : -1;
+    for (const [ka, kb] of [
+      [capped(demuOrderSec(a, nowSec)), capped(demuOrderSec(b, nowSec))],
+      [capped(a.newestItemPubdate), capped(b.newestItemPubdate)],
+    ]) {
+      if (ka !== kb) return kb > ka ? 1 : -1;
+    }
     return b.id - a.id;
   });
 }
@@ -848,14 +893,15 @@ function groupOf(sec: number | undefined, now: Date): { key: string; label: stri
 
 /**
  * An ALREADY SORTED list (`sortDemuAlbums`) cut into headings: the 8 most
- * recent weeks, then the 12 months before them, then years, then `No date`.
- * Consecutive rows that share a heading share a group, so an empty heading is
+ * recent weeks, then the 12 months before them, then years, then `No date`. A heading
+ * reads the date that placed the row (`demuOrderSec`). Consecutive rows that share a heading share a group, so an empty heading is
  * never produced.
  */
 export function demuGroups(sorted: readonly DemuAlbum[], now: Date): DemuGroup[] {
   const out: DemuGroup[] = [];
+  const nowSec = Math.floor(now.getTime() / 1000);
   for (const a of sorted) {
-    const g = groupOf(a.newestItemPubdate, now);
+    const g = groupOf(demuOrderSec(a, nowSec), now);
     const last = out[out.length - 1];
     if (last && last.key === g.key) last.albums.push(a);
     else out.push({ ...g, albums: [a] });
@@ -863,7 +909,7 @@ export function demuGroups(sorted: readonly DemuAlbum[], now: Date): DemuGroup[]
   return out;
 }
 
-/** How old a row's newest track is: `upcoming`, `today`, `3 days`, `2 weeks`, `2 months`, `1 year`. */
+/** How old a row's date (`demuOrderSec`) is: `upcoming`, `today`, `3 days`, `2 weeks`, `2 months`, `1 year`. */
 export function demuAge(sec: number | undefined, now: Date): string {
   if (sec === undefined) return '';
   if (sec * 1000 > now.getTime()) return 'upcoming';

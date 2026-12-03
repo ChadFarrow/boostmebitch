@@ -38,7 +38,15 @@ export interface DemuRosterState<A extends { id: number }> {
    */
   done: ReadonlyMap<number, number>;
   tries: ReadonlyMap<number, number>;
+  /**
+   * What was already seen of each album (`demuNewness`, lib/demu-new.ts). Facts about the
+   * music and not about the rules, so it outlives a deploy, unlike `done` and `tries`.
+   */
+  known: DemuKnownMap;
 }
+
+/** The shape of lib/demu-new.ts's memory; written out, because this file may not import. */
+type DemuKnownMap = ReadonlyMap<string, { listed: number; seen: number; tracks: ReadonlyMap<string, number> }>;
 
 /**
  * Where the copy lives. One per environment AND branch: every preview of a branch
@@ -60,7 +68,7 @@ export function demuMaySave(env: string | undefined, ownHost: string | undefined
   return !!host && host.toLowerCase() !== ownHost?.toLowerCase();
 }
 
-export function demuCopyOf<A extends { id: number }>(s: DemuRosterState<A>): Record<string, unknown> {
+export function demuCopyOf<A extends { id: number }>(s: DemuRosterState<A>, knownOut: (known: DemuKnownMap) => unknown): Record<string, unknown> {
   return {
     v: DEMU_COPY_VERSION,
     build: s.build,
@@ -70,6 +78,7 @@ export function demuCopyOf<A extends { id: number }>(s: DemuRosterState<A>): Rec
     texts: [...s.texts],
     done: [...s.done],
     tries: [...s.tries],
+    known: knownOut(s.known),
   };
 }
 
@@ -90,6 +99,7 @@ function pairs<V>(raw: unknown, okValue: (v: unknown) => v is V): Map<number, V>
 const isText = (v: unknown): v is string => typeof v === 'string';
 const isTextOrNone = (v: unknown) => v === undefined || v === null || typeof v === 'string';
 const isCount = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+const isCountOrNone = (v: unknown) => v === undefined || (isCount(v) && v > 0);
 
 /**
  * A stored value -> a roster, or `null` for anything this code did not write whole:
@@ -97,7 +107,11 @@ const isCount = (v: unknown): v is number => typeof v === 'number' && Number.isF
  * album with a text. `null` is never "there is no DeMu music": the caller rebuilds. A
  * part of a list is refused as a whole, because a short list reads as a true one.
  */
-export function parseDemuCopy<A extends { id: number }>(raw: unknown, now: number): DemuRosterState<A> | null {
+export function parseDemuCopy<A extends { id: number }>(
+  raw: unknown,
+  now: number,
+  knownIn: (raw: unknown) => DemuKnownMap | null,
+): DemuRosterState<A> | null {
   const c = raw as Record<string, unknown> | null;
   if (!c || typeof c !== 'object' || c.v !== DEMU_COPY_VERSION) return null;
   if (typeof c.build !== 'string' || !isTime(c.builtAt, now) || !isTime(c.checkedAt, now)) return null;
@@ -106,14 +120,17 @@ export function parseDemuCopy<A extends { id: number }>(raw: unknown, now: numbe
   const texts = pairs(c.texts, isText);
   const done = pairs(c.done, isCount);
   const tries = pairs(c.tries, isCount);
-  if (!texts || !done || !tries) return null;
+  const known = knownIn(c.known);
+  if (!texts || !done || !tries || !known) return null;
   for (const a of c.albums as Record<string, unknown>[]) {
     // `medium` is checked because a ♥ publishes it, with no undo (`DemuAlbum.medium`).
     if (!a || !isId(a.id) || typeof a.title !== 'string' || a.medium !== 'music' || !texts.has(a.id)) return null;
     // The hide list reads these three; a value that is not text would throw there.
     if (!isTextOrNone(a.podcastGuid) || !isTextOrNone(a.author) || !isTextOrNone(a.url)) return null;
+    // The page sorts by the first and prints the second.
+    if (!isCountOrNone(a.seenAt) || !isCountOrNone(a.newTracks)) return null;
   }
-  return { albums: c.albums as unknown as A[], texts, builtAt: c.builtAt, checkedAt: c.checkedAt, build: c.build, done, tries };
+  return { albums: c.albums as unknown as A[], texts, builtAt: c.builtAt, checkedAt: c.checkedAt, build: c.build, done, tries, known };
 }
 
 /**
@@ -164,8 +181,12 @@ export function demuMemoryAfterRebuild(
   return { done, tries: new Map(prev.tries) };
 }
 
-/** Whether an album came or went. Order and the fields of an album do not count. */
-export function demuIdsChanged(before: readonly { id: number }[], after: readonly { id: number }[]): boolean {
-  const ids = new Set(before.map((a) => a.id));
-  return before.length !== after.length || after.some((a) => !ids.has(a.id));
+/** A date that moved less than this is the clock getting finer, not something new. */
+const DATE_MOVED_SEC = 3600;
+
+/** Whether an album came or went, or something new came to one. Order and the other fields do not count. */
+export function demuListChanged(before: readonly { id: number; seenAt?: number }[], after: readonly { id: number; seenAt?: number }[]): boolean {
+  const was = new Map(before.map((a) => [a.id, a.seenAt ?? 0]));
+  return before.length !== after.length
+    || after.some((a) => !was.has(a.id) || (a.seenAt ?? 0) - was.get(a.id)! > DATE_MOVED_SEC);
 }
