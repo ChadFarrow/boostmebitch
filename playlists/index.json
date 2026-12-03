@@ -1,6 +1,6 @@
 {
   "origin": "https://www.boostmebuddy.com",
-  "count": 6,
+  "count": 4,
   "playlists": [
     {
       "id": "30ec5000-ad89-4b00-a60a-7698f3d11b24",
@@ -10,15 +10,6 @@
       "file": "30ec5000-ad89-4b00-a60a-7698f3d11b24.xml",
       "songs": 15,
       "updated": "2026-12-02T00:07:02.000Z"
-    },
-    {
-      "id": "ed79e282-3d6e-4764-adb5-8702eaf77086",
-      "title": "BMB test playlist",
-      "podcastGuid": "2bb7307c-c7ed-558d-9a9b-b018e86c8d67",
-      "feedUrl": "https://www.boostmebuddy.com/feeds/playlists/ed79e282-3d6e-4764-adb5-8702eaf77086.xml",
-      "file": "ed79e282-3d6e-4764-adb5-8702eaf77086.xml",
-      "songs": 10,
-      "updated": "2026-11-29T18:25:37.000Z"
     },
     {
       "id": "836ced9e-6f6b-415a-80a0-8c698b68069b",
@@ -39,15 +30,6 @@
       "updated": "2026-11-23T14:36:10.000Z"
     },
     {
-      "id": "a4aa16f4-976a-4b72-a111-b9ed274a27da",
-      "title": "Test playlist from my phone.",
-      "podcastGuid": "4633a3fd-cb83-5032-b10a-38b4e629d483",
-      "feedUrl": "https://www.boostmebuddy.com/feeds/playlists/a4aa16f4-976a-4b72-a111-b9ed274a27da.xml",
-      "file": "a4aa16f4-976a-4b72-a111-b9ed274a27da.xml",
-      "songs": 10,
-      "updated": "2026-11-22T14:55:54.000Z"
-    },
-    {
       "id": "685b68fa-fc17-4d8d-b154-e77bd15fec8a",
       "title": "WrathfulTs Top Tracks",
       "podcastGuid": "8ed57dc7-24ae-5d02-9ea9-af5b639a3722",
@@ -58,6 +40,26 @@
     }
   ],
   "removed": [
+    {
+      "id": "a4aa16f4-976a-4b72-a111-b9ed274a27da",
+      "title": "Test playlist from my phone.",
+      "podcastGuid": "4633a3fd-cb83-5032-b10a-38b4e629d483",
+      "feedUrl": "https://www.boostmebuddy.com/feeds/playlists/a4aa16f4-976a-4b72-a111-b9ed274a27da.xml",
+      "file": "removed/a4aa16f4-976a-4b72-a111-b9ed274a27da.xml",
+      "songs": 10,
+      "updated": "2026-11-22T14:55:54.000Z",
+      "removed": "2026-12-03T13:16:48.390Z"
+    },
+    {
+      "id": "ed79e282-3d6e-4764-adb5-8702eaf77086",
+      "title": "BMB test playlist",
+      "podcastGuid": "2bb7307c-c7ed-558d-9a9b-b018e86c8d67",
+      "feedUrl": "https://www.boostmebuddy.com/feeds/playlists/ed79e282-3d6e-4764-adb5-8702eaf77086.xml",
+      "file": "removed/ed79e282-3d6e-4764-adb5-8702eaf77086.xml",
+      "songs": 10,
+      "updated": "2026-11-29T18:25:37.000Z",
+      "removed": "2026-12-03T13:16:48.390Z"
+    },
     {
       "id": "d59b546e-3922-46e5-b916-1b19c4bbe89f",
       "title": "test",
