@@ -8,11 +8,12 @@
  * runs after the answer. `check:democopy` pins the rules; this drives the wiring.
  *
  * It starts the REAL production build (`npm run build` first), one server per step, with a
- * preload that replaces two things only:
+ * preload that replaces three things only:
  * - Podcast Index: a small fake with a slow music list (3 s), which logs every call, so the
  *   request budget is counted and not guessed. No other host is reached;
  * - the Vercel request context: a store in a file, so it outlives a server as the Runtime
- *   Cache outlives a deploy, and a log of CDN drops.
+ *   Cache outlives a deploy, and a log of CDN drops;
+ * - Postgres, in step L only: `pg` answers Chad's X's from a file. No database is reached.
  * The PI key and secret are made up here. Nothing is published, and no browser starts.
  *
  *   npm run build && npm run e2e:democopy
