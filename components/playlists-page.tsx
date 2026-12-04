@@ -402,7 +402,9 @@ export function PlaylistsPage() {
                   Make your own on {app.name} ↗
                 </a>
               </p>
-              {(state.loading || !state.failed) && (
+              {/* No count over a group with no rows and a shortfall: "0 of 17"
+                  above "17 more couldn't be loaded" says one thing twice. */}
+              {(state.loading || (!state.failed && (appRows.length > 0 || short === 0))) && (
                 <div className="text-[11px] uppercase tracking-widest text-muted mt-3 mb-2 px-1">
                   {state.loading
                     ? 'loading playlists…'
@@ -412,11 +414,15 @@ export function PlaylistsPage() {
                 </div>
               )}
               {!state.loading && !state.failed && short > 0 && (
-                <p className="text-xs text-muted mb-3 px-1 flex flex-wrap items-center gap-3">
+                <p className={`text-xs text-muted mb-3 px-1 flex flex-wrap items-center gap-3 ${appRows.length ? '' : 'mt-3'}`}>
                   <span>
-                    {short === 1
-                      ? "1 more couldn't be loaded just now"
-                      : `${short} more couldn't be loaded just now`}
+                    {!appRows.length
+                      ? listed === 1
+                        ? "This playlist couldn't be loaded just now"
+                        : `These ${listed} playlists couldn't be loaded just now`
+                      : short === 1
+                        ? "1 more couldn't be loaded just now"
+                        : `${short} more couldn't be loaded just now`}
                   </span>
                   <button type="button" onClick={() => void load(i)} className="btn-ghost btn-compact">
                     ↻ RETRY
