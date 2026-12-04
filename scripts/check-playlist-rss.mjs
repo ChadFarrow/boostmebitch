@@ -251,8 +251,8 @@ console.log('\nWhat SHARE copies on a playlist: this site\'s page, also with no 
 // because `showShareUrl` returned null without a guid. It now writes
 // `/?playlist=<feed url>`, which `readPlaylistParam` reads back as that feed URL
 // and `<HomePage>` restores through `/api/playlist`. The REAL `showShareUrl`, on
-// a stubbed origin; every one of `COMMUNITY_PLAYLIST_URLS` (the 17 v4vmusic.com
-// playlists, four of them on ericpp.github.io and cdn.kolomona.com) is a vector
+// a stubbed origin; every one of `COMMUNITY_PLAYLIST_URLS` (17 v4vmusic.com
+// playlists on 2026-12-04, four of them on ericpp.github.io and cdn.kolomona.com) is a vector
 // with no guid, and each link must round-trip to its own URL. `naive()` is the
 // builder before this: no guid, no link.
 {
@@ -300,7 +300,9 @@ console.log('\nWhat SHARE copies on a playlist: this site\'s page, also with no 
     { label: 'no guid, no medium (the boost notes\' shape)', args: [ORIGIN, { url: V4V }], expect: null, alsoNaive: true },
     { label: 'no show', args: [ORIGIN, undefined], expect: null, alsoNaive: true },
   ];
-  if (COMMUNITY_PLAYLIST_URLS.length !== 17) fail(`COMMUNITY_PLAYLIST_URLS holds ${COMMUNITY_PLAYLIST_URLS.length}, not 17: check this section still names them all`);
+  // The vectors come FROM the list, so a playlist added or removed there is
+  // covered with no edit here. Only an empty import would prove nothing.
+  if (!COMMUNITY_PLAYLIST_URLS.length) fail('COMMUNITY_PLAYLIST_URLS is empty: the no-guid vectors above test nothing');
   for (const v of vectors) {
     const got = real(...v.args);
     if (got !== v.expect) { fail(`${v.label}: got ${JSON.stringify(got)}, expected ${JSON.stringify(v.expect)}`); continue; }
