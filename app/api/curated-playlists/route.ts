@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { withErrorHandling, NO_STORE } from '@/lib/api-handler';
 import { rateLimit } from '@/lib/rate-limit';
-import { resolveFeedUrls, type ResolvedFeeds } from '@/lib/feed-resolve';
+import { resolveFeedUrls, withFeedListMedium, type ResolvedFeeds } from '@/lib/feed-resolve';
 import { getFeedFromRss } from '@/lib/pi';
 import { mapLimit, FEED_FANOUT } from '@/lib/util';
 import { COMMUNITY_PLAYLIST_URLS } from '@/lib/curated-playlists';
@@ -49,7 +49,9 @@ export async function GET(req: Request) {
       );
       resolved = { feeds: parsed, couldNotAskPi: true };
     }
-    const feeds = resolved.feeds.filter((f): f is Podcast => f !== null);
+    // Every entry is a playlist by choice, so a PI record under a base medium
+    // takes the feed's own list medium (`withFeedListMedium`).
+    const feeds = (await withFeedListMedium(resolved.feeds)).filter((f): f is Podcast => f !== null);
     // None resolved is a failed read, never an empty list: the page prints its
     // load error and a RETRY. `upstream: 'feed'`, because Podcast Index is not
     // what failed here.
