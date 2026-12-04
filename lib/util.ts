@@ -5471,14 +5471,39 @@ export function feeNote(
  * only `{ podcastGuid }` gets `?podcast=`, which is what the boost modals do for
  * the NIP-73 hints they sign: `?podcast=` opens every kind of show, and the
  * hints keep the one spelling every note signed before this carries.
+ *
+ * **A PLAYLIST WITH NO GUID is linked by its FEED URL: `?playlist=<feed url>`**
+ * (Chad, 2026-12-04, on a v4vmusic.com playlist Podcast Index does not hold:
+ * "these v4vmusic playlist need a share link for them on bmb with a bmb link").
+ * Such a record is built from the RSS alone (`previewPodcastFromChannel`), so
+ * it has no guid to link by, and the SHARE tile rendered nothing. The feed URL
+ * is the spelling `readPlaylistParam` reads back and `<HomePage>` restores
+ * through `/api/playlist`, and the address bar already says it (`viewUrl`
+ * writes `podcastGuid ?? url`), so the link opens the same page on a fresh
+ * browser. Three gates, all needed: a playlist medium (only a playlist has a
+ * restore by URL; an album or a podcast with no guid would land on browse), an
+ * http(s) URL through `httpUrl` (a `?playlist=` link supplies this string, so a
+ * `javascript:` one must reach no clipboard), and NO `episodeGuid` — the
+ * restore finds an episode by the show's PI id, which this record does not
+ * have, so an episode link would quietly open the playlist instead. A guid
+ * always wins. A caller that passes only `{ podcastGuid }` (the boost notes,
+ * `/live`) never reaches this branch, so no feed URL goes into a signed note.
+ * Pinned by `check:playlistrss`.
  */
 export function showShareUrl(
-  show: Pick<Podcast, 'podcastGuid' | 'medium'> | undefined,
+  show: Pick<Podcast, 'podcastGuid' | 'medium' | 'url'> | undefined,
   episodeGuid?: string,
   startSec?: number,
 ): string | null {
+  if (typeof window === 'undefined') return null;
   const podcastGuid = show?.podcastGuid;
-  if (!podcastGuid || typeof window === 'undefined') return null;
+  if (!podcastGuid) {
+    const feedUrl = show && !episodeGuid && isPlaylistMedium(show) ? httpUrl(show.url) : null;
+    if (!feedUrl) return null;
+    const url = new URL('/', window.location.origin);
+    url.searchParams.set('playlist', feedUrl);
+    return url.toString();
+  }
   const url = new URL('/', window.location.origin);
   url.searchParams.set(showLinkParam(show), podcastGuid);
   if (episodeGuid) url.searchParams.set('episode', episodeGuid);
