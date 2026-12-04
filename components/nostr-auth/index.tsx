@@ -630,6 +630,18 @@ export function NostrAuth() {
 
     let cancelled = false;
     let lastCheck = 0;
+    // THE CHECK BELONGS TO THIS ACCOUNT. Both extension answers are awaited, and
+    // React re-runs this effect (the cleanup below) only when it commits a new
+    // account. A refusal that landed between the store's change and that
+    // commit signed out the account that had just become active (review gate,
+    // PR #787). So `cancelled` also turns true the moment the store holds
+    // another account. Pinned by `npm run e2e:extrecheck`.
+    const unsubscribe = useApp.subscribe((st) => {
+      if ((st.identity?.pubkey ?? null) !== identity.pubkey) cancelled = true;
+    });
+    // A change between React's commit and this effect is not an event the
+    // subscription sees: then the check is stale from the start.
+    if ((useApp.getState().identity?.pubkey ?? null) !== identity.pubkey) cancelled = true;
 
     const onFocus = async () => {
       if (cancelled) return;
@@ -664,6 +676,7 @@ export function NostrAuth() {
     window.addEventListener('focus', onFocus);
     return () => {
       cancelled = true;
+      unsubscribe();
       window.removeEventListener('focus', onFocus);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
