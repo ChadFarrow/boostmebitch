@@ -284,6 +284,7 @@ export function PodcastResults({
   coverPlay,
   piUnasked,
   action,
+  footer,
 }: {
   feeds: Podcast[];
   selected: number | null;
@@ -302,6 +303,8 @@ export function PodcastResults({
   piUnasked?: boolean | ((p: Podcast) => boolean);
   /** Per-row extra control — see `<PodcastRow>`'s `action`. */
   action?: (p: Podcast) => React.ReactNode;
+  /** Per-row line under the row — see `<PodcastRow>`'s `footer`. */
+  footer?: (p: Podcast) => React.ReactNode;
   /**
    * What to say when there are no rows.
    *
@@ -348,6 +351,7 @@ export function PodcastResults({
           coverPlay={coverPlay?.(p) ?? undefined}
           piUnasked={typeof piUnasked === 'function' ? piUnasked(p) : piUnasked}
           action={action?.(p)}
+          footer={footer?.(p) ?? undefined}
         />
       ))}
     </ul>

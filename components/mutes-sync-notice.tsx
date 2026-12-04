@@ -1,5 +1,4 @@
 'use client';
-import { useState } from 'react';
 import { useApp } from '@/lib/store';
 import { storage } from '@/lib/storage';
 import { hydrateMutes } from '@/lib/nostr';
@@ -46,7 +45,8 @@ export function MutesSyncNotice() {
   const identity = useApp((s) => s.identity);
   const degraded = useApp((s) => s.mutesSync === 'degraded');
   const reason = useApp((s) => s.mutesSyncReason);
-  const [busy, setBusy] = useState(false);
+  const busy = useApp((s) => s.mutesLoading);
+  const setBusy = useApp((s) => s.setMutesLoading);
 
   // 'idle' is the pre-hydration and signed-out state, never a failure.
   if (!identity || !degraded) return null;

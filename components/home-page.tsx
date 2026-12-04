@@ -8,7 +8,6 @@ import { Chip } from '@/components/chip';
 import { PodcastResults, EpisodeList } from '@/components/lists';
 import { SavedShowMatches } from '@/components/lists/saved-show-matches';
 import { FavoritesSyncNotice } from '@/components/favorites-sync-notice';
-import { MutesSyncNotice } from '@/components/mutes-sync-notice';
 import { AppHeader } from '@/components/app-header';
 import Link from 'next/link';
 import { demuView } from '@/lib/demu-view';
@@ -779,8 +778,8 @@ export function HomePage() {
               Outside <SearchBar>, with a gap: the rows the box grows (an npub
               to open, the secret-key refusal) hang off the input as one
               control, and this is not one of them.
-              ABOVE the notices: they arrive seconds after the page, so a
-              button below them would move down under a finger. */}
+              ABOVE the favorites notice: it arrives seconds after the page, so
+              a button below it would move down under a finger. */}
           {showDiscovery && (
             <Link
               href="/demu"
@@ -799,7 +798,6 @@ export function HomePage() {
               a panel; the component self-hides unless signed in AND degraded. */}
           <div className="mt-3">
             <FavoritesSyncNotice />
-            <MutesSyncNotice />
           </div>
         </div>
       </section>

@@ -1,5 +1,5 @@
 import { getPublisherAlbumUrls } from '@/lib/musicl-resolver';
-import { resolveFeedUrls } from '@/lib/feed-resolve';
+import { resolveFeedUrls, withFeedListMedium } from '@/lib/feed-resolve';
 import { createBoundedCache } from '@/lib/bounded-cache';
 import { feedUrlKey, matchPlaylistsByQuery, communityPlaylistToPodcast } from '@/lib/util';
 import { MUSICL_PUBLISHER_URL, COMMUNITY_PLAYLIST_URLS, COMMUNITY_PLAYLISTS_ON } from '@/lib/curated-playlists';
@@ -105,7 +105,9 @@ async function refreshCuratedRoster(): Promise<Podcast[] | null> {
     // this was for is already an error; keep whatever we had.
     return prev ?? null;
   }
-  const feeds = resolved.feeds.filter((f): f is Podcast => f !== null);
+  // Every curated entry is a playlist, so the lane's medium test must see the
+  // feed's own list medium where PI holds a base one (`withFeedListMedium`).
+  const feeds = (await withFeedListMedium(resolved.feeds)).filter((f): f is Podcast => f !== null);
   const degraded = children === null || resolved.couldNotAskPi;
   if (degraded) {
     // The last GOOD roster beats a degraded one: it has ChadF's playlists and

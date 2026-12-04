@@ -146,8 +146,9 @@ export function readPlaylistParam(
  *
  * It bounds what ONE request makes the server read; `FEED_FANOUT` bounds how
  * many of those reads are in flight. Neither is the other (docs/security.md, "A
- * cap on the ITEM COUNT is not a cap on the FAN-OUT"). 24 holds ChadF's 18 and
- * the Community seven in two requests, and keeps the query string near 4 KB.
+ * cap on the ITEM COUNT is not a cap on the FAN-OUT"). 24 held ChadF's 18 and
+ * the Community seven (2026-11-28) in two requests, and keeps the query string
+ * near 4 KB. A longer section takes one more request per 24.
  */
 export const PLAYLIST_COUNT_MAX = 24;
 /** The longest feed URL either side sends or reads (`/api/playlist`'s own cap). */
@@ -3005,6 +3006,96 @@ export function feedUrlKey(url: string | undefined): string {
   } catch {
     return raw;
   }
+}
+
+/**
+ * The credit line of a curated Community playlist: where it was made, and the
+ * link to that page. Null for a row with no recorded source.
+ *
+ * Matched by `feedUrlKey`, never by the exact string: a playlist Podcast Index
+ * holds comes back with PI's spelling of its URL (a scheme, a trailing slash),
+ * and an exact match would drop the credit from exactly the rows PI resolved.
+ *
+ * **"made on" only when the FEED is on the page's host.** Three of the playlists
+ * listed on v4vmusic.com keep their feed elsewhere (ericpp.github.io,
+ * cdn.kolomona.com), so "made on v4vmusic.com" is not established for them;
+ * they say "listed on". The page must be https, or there is no credit at all:
+ * the href is rendered as is.
+ */
+export function curatedSourceFor(
+  feedUrl: string | undefined,
+  sources: Readonly<Record<string, string>>,
+): { href: string; text: string } | null {
+  const key = feedUrlKey(feedUrl);
+  if (!key) return null;
+  const href = Object.entries(sources).find(([feed]) => feedUrlKey(feed) === key)?.[1];
+  if (!href) return null;
+  let page: URL;
+  let feed: URL;
+  try {
+    page = new URL(href);
+    feed = new URL(feedUrl!.trim());
+  } catch {
+    return null;
+  }
+  if (page.protocol !== 'https:') return null;
+  const host = page.hostname.replace(/^www\./, '');
+  const made = feed.hostname.replace(/^www\./, '') === host;
+  return { href: page.href, text: `${made ? 'made' : 'listed'} on ${host}` };
+}
+
+/**
+ * One group of the Community section on `/playlists`: an outside app's rows, and
+ * how many playlists that app's list NAMES (for "N of M playlists").
+ */
+export interface CommunityAppGroup<A> {
+  app: A;
+  rows: Podcast[];
+  listed: number;
+}
+
+/**
+ * The Community rows of `/playlists`, split by the app each playlist was made on
+ * (Chad, 2026-12-04: "sort that between the boost me bitch playlist and the V for
+ * V music playlist. Just so people know").
+ *
+ * - **`stored`**: the rows `isStored` claims, the playlists made on THIS app (the
+ *   page passes the rows the store answered). Asked FIRST, so a BMB feed that an
+ *   outside app also lists (v4vmusic.com's public list named four on 2026-12-04) stays a BMB
+ *   playlist.
+ * - **`apps`**: one group per app, in `apps` order, each row under the FIRST app
+ *   whose `urls` hold its `feedUrlKey`. Never the exact string: Podcast Index
+ *   hands back its own spelling of a URL, and an exact match would move exactly
+ *   the rows PI resolved out of their group.
+ * - **`other`**: a row no app claims. Never put under an app it was not listed
+ *   for: "Made on <app>" is a claim about where it was made.
+ *
+ * `listed` counts the app's distinct feeds, minus any a stored row holds:
+ * `loadCommunity` drops a curated row whose feed BMB hosts, so counting it would
+ * report a playlist as missing that is on screen in the BMB group. Row order is
+ * kept within each group.
+ */
+export function groupCommunityRows<A extends { readonly urls: readonly string[] }>(
+  rows: readonly Podcast[],
+  apps: readonly A[],
+  isStored: (p: Podcast) => boolean,
+): { stored: Podcast[]; apps: CommunityAppGroup<A>[]; other: Podcast[] } {
+  const stored: Podcast[] = [];
+  const other: Podcast[] = [];
+  const keysOf = apps.map((a) => new Set(a.urls.map(feedUrlKey).filter(Boolean)));
+  const groups: CommunityAppGroup<A>[] = apps.map((app) => ({ app, rows: [], listed: 0 }));
+  for (const p of rows) {
+    if (isStored(p)) { stored.push(p); continue; }
+    const k = feedUrlKey(p.url);
+    const i = k ? keysOf.findIndex((keys) => keys.has(k)) : -1;
+    if (i < 0) other.push(p);
+    else groups[i].rows.push(p);
+  }
+  const held = new Set(stored.map((p) => feedUrlKey(p.url)).filter(Boolean));
+  keysOf.forEach((keys, i) => {
+    groups[i].listed = [...keys].filter((k) => !held.has(k)).length;
+  });
+  return { stored, apps: groups, other };
 }
 
 /**

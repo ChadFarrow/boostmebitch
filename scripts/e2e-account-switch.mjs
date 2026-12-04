@@ -133,7 +133,14 @@ const signOutBtn = `() => [...(${MENU}?.querySelectorAll('button') ?? [])].find(
 const signInMenu = `() => [...document.querySelectorAll('button[aria-haspopup="menu"]')].find((b) => b.textContent.trim().startsWith('Sign in'))`;
 const nostrRow = `() => [...document.querySelectorAll('[role="menuitem"]')].find((b) => b.textContent.includes('Sign in with Nostr'))`;
 const extensionRow = `() => [...document.querySelectorAll('button')].find((b) => b.textContent.includes('Browser Extension'))`;
-const SIGN_OUT = [openMenu, signOutBtn];
+// A sign-out while a save is still on its way asks first ("Still saving",
+// components/nostr-auth/saving-dialog.tsx). These cases test the switch itself,
+// inside the wait, so they answer "Sign out anyway"; with no question (nothing
+// pending, the app already signed out, or the pasted key's erase confirm is up)
+// the step passes at once. e2e:signoutsaving tests the question.
+const anyway = `() => [...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent.trim() === 'Sign out anyway')
+  ?? (!localStorage.getItem('bmb:npub') || [...document.querySelectorAll('[role="dialog"] button')].some((b) => b.textContent.trim() === 'Sign out and erase') ? document.createElement('i') : null)`;
+const SIGN_OUT = [openMenu, signOutBtn, anyway];
 const SIGN_IN = [signInMenu, nostrRow, extensionRow];
 const until2 = async (fn, ms = 15000) => {
   const end = Date.now() + ms;
@@ -373,14 +380,14 @@ console.log('\n2. A unmutes someone and switches to B inside the 1.5 s');
   console.log('  2a. A signed in with an extension (NIP-07)');
   const [A, B] = seedPair();
   await loadAs(A, null);
-  await muteThenSwitch(A, B, [signOutBtn], bySignature);
+  await muteThenSwitch(A, B, [signOutBtn, anyway], bySignature);
 }
 {
   console.log('  2b. A signed in with a remote signer (NIP-46)');
   const [A, B] = seedPair();
   const bunker = await remoteSigner(A);
   await loadAs(A, null, bunker.storageJs);
-  await muteThenSwitch(A, B, [signOutBtn], bySignature);
+  await muteThenSwitch(A, B, [signOutBtn, anyway], bySignature);
   bunker.close();
 }
 {
@@ -408,7 +415,7 @@ console.log('\n2. A unmutes someone and switches to B inside the 1.5 s');
   const erase = `() => [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Sign out and erase')`;
   // The pasted key signs inside the page, so its signatures are counted on the relay.
   const onWire = { reset: () => { published.length = 0; signedBy = []; }, count: () => published.length + lists().length };
-  await muteThenSwitch(A, B, [signOutBtn, erase], onWire);
+  await muteThenSwitch(A, B, [signOutBtn, anyway, erase], onWire);
 }
 
 {
@@ -424,7 +431,7 @@ console.log('\n2. A unmutes someone and switches to B inside the 1.5 s');
   await wait(1500);
   while (Date.now() % 1000 > 100) await wait(20);
   seed(A, [['p', X], ['p', KEEP]], '', Math.floor(Date.now() / 1000)); // what A last published
-  const first = await press([unmute(X), signOutBtn]);
+  const first = await press([unmute(X), signOutBtn, anyway]);
   active = B;
   const listBtn = `() => { const b = [...(${MENU}?.querySelectorAll('button') ?? [])].find((x) => /Muted accounts \\(/.test(x.textContent)); return b && (b.getAttribute('aria-expanded') === 'true' ? document.createElement('i') : b); }`;
   const second = await press([...SIGN_IN, `() => !document.querySelector('[role="dialog"]') && (${TRIGGER})`, listBtn, unmute(Z)]);

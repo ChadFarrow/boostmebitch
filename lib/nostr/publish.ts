@@ -1,6 +1,7 @@
 import { nip19, type Event, type EventTemplate } from 'nostr-tools';
 import { withPool } from './pool';
 import { activeNostr } from './signer';
+import { trackPending } from './debounced-publish';
 
 export interface PublishedNote {
   id: string;
@@ -113,7 +114,8 @@ export async function signAndPublish(
   if (!nostr) {
     throw new Error('No Nostr signer available');
   }
-  const signed = await unlessStopped(nostr.signEvent(template), opts.signal);
+  // Counted while the signer has it, so a sign-out asks first (`useSignOut`).
+  const signed = await trackPending(unlessStopped(nostr.signEvent(template), opts.signal));
   if (opts.signal?.aborted) throw new SignStoppedError();
   if (opts.owner && signed.pubkey !== opts.owner) throw new WrongSignerError();
   opts.onSigned?.();
