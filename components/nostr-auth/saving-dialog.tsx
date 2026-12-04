@@ -10,7 +10,12 @@
 //                      nothing is pending any more. A signer that never answers
 //                      (an extension that hangs, an Amber or Clave request left
 //                      unanswered) would hold this forever, so after SLOW_MS the
-//                      card says so, and "Sign out anyway" stays live throughout.
+//                      card says so and counts down, and at GIVE_UP_MS it signs
+//                      out by itself, as "Sign out anyway" does (Chad,
+//                      2026-12-04: "b"). Whoever pressed Wait asked to be signed
+//                      out, and on a shared device a hung signer must not keep
+//                      the account — and its NWC credential — signed in.
+//                      "Sign out anyway" stays live throughout.
 //   Sign out anyway  — signs out now. Nothing is cancelled: a waiting mute
 //                      publish still runs, is refused for the account that left,
 //                      and stays saved on this device (#785).
@@ -18,19 +23,28 @@
 //
 // With nothing pending, `check()` answers at once and draws nothing, so the
 // ordinary sign-out stays one press.
+//
+// THE QUESTION IS FOR ONE ACCOUNT. When the store's account changes while it is
+// open (a failed restore, a sign-in), it closes as × does: the sign-out it
+// would continue belongs to an account that is gone (`useSignOut` checks again
+// after the wait).
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { ModalShell } from '../modal-shell';
 import { flushScheduledSaves, savesPending, whenSavesSettled } from '@/lib/nostr/debounced-publish';
+import { useApp } from '@/lib/store';
 
 const SLOW_MS = 10_000;
+const GIVE_UP_MS = 30_000;
 const TITLE = 'Still saving';
 
 type Phase = 'ask' | 'waiting' | 'slow';
 
 export function useSavingCheck(): [() => Promise<boolean>, ReactNode] {
   const [phase, setPhase] = useState<Phase | null>(null);
+  const [left, setLeft] = useState(0); // seconds to the sign-out by itself, in 'slow'
   const resolver = useRef<((go: boolean) => void) | null>(null);
+  const owner = useRef<string | null>(null);
 
   const finish = useCallback((go: boolean) => {
     resolver.current?.(go);
@@ -42,6 +56,7 @@ export function useSavingCheck(): [() => Promise<boolean>, ReactNode] {
   const check = useCallback((): Promise<boolean> => {
     if (!savesPending()) return Promise.resolve(true);
     resolver.current?.(false);
+    owner.current = useApp.getState().identity?.pubkey ?? null;
     return new Promise<boolean>((resolve) => {
       resolver.current = resolve;
       setPhase('ask');
@@ -61,9 +76,30 @@ export function useSavingCheck(): [() => Promise<boolean>, ReactNode] {
 
   useEffect(() => {
     if (phase !== 'waiting') return;
-    const t = setTimeout(() => setPhase('slow'), SLOW_MS);
+    const t = setTimeout(() => {
+      setLeft(Math.round((GIVE_UP_MS - SLOW_MS) / 1000));
+      setPhase('slow');
+    }, SLOW_MS);
     return () => clearTimeout(t);
   }, [phase]);
+
+  useEffect(() => {
+    if (phase !== 'slow') return;
+    const end = Date.now() + GIVE_UP_MS - SLOW_MS;
+    const i = setInterval(() => {
+      const s = Math.ceil((end - Date.now()) / 1000);
+      if (s > 0) setLeft(s);
+      else finish(true);
+    }, 1000);
+    return () => clearInterval(i);
+  }, [phase, finish]);
+
+  useEffect(() => {
+    if (!phase) return;
+    return useApp.subscribe((st) => {
+      if ((st.identity?.pubkey ?? null) !== owner.current) finish(false);
+    });
+  }, [phase, finish]);
 
   const waiting = phase === 'waiting' || phase === 'slow';
   const element = phase ? (
@@ -74,7 +110,7 @@ export function useSavingCheck(): [() => Promise<boolean>, ReactNode] {
         {waiting && (
           <p role="status">
             {phase === 'slow'
-              ? 'Your signer has not answered yet. Check it, or sign out anyway.'
+              ? `Your signer has not answered yet. Check it, or sign out anyway. Without an answer, you are signed out in ${left}\u00a0${left === 1 ? 'second' : 'seconds'}.`
               : 'Saving. You are signed out when it is done.'}
           </p>
         )}

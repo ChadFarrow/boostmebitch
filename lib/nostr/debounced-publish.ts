@@ -40,6 +40,21 @@ export function flushScheduledSaves(): void {
   for (const fire of [...fireNow.values()]) fire();
 }
 
+/**
+ * Start a new count: sign-out calls this once the account is gone. A signature
+ * the old signer never answered would otherwise stay pending for the life of
+ * the tab, and every later sign-out would ask about it. Nothing is cancelled: a
+ * waiting timer still fires by itself (only "Wait" can no longer start it
+ * early), and its run is counted from then. Anyone waiting is answered now.
+ */
+export function forgetPendingSaves(): void {
+  busy.clear();
+  fireNow.clear();
+  const waiters = [...settledWaiters];
+  settledWaiters.clear();
+  for (const done of waiters) done();
+}
+
 /** Count `p` as pending until it settles. Returns `p` itself, rejection and all. */
 export function trackPending<T>(p: Promise<T>): Promise<T> {
   const token = {};

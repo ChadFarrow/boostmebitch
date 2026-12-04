@@ -1213,19 +1213,36 @@ pending it asks nothing, and sign-out stays one press.
   sign-out cannot see it.
 - **Wait** starts every waiting save at once (`flushScheduledSaves`), then signs
   out when nothing is pending. A signer that never answers would hold it
-  forever, so after 10 s the card says so, and **"Sign out anyway" stays live
-  throughout**.
+  forever, so after 10 s the card says so and counts down, and **30 s after Wait
+  it signs out by itself**, as "Sign out anyway" does (Chad: "b"). Whoever
+  pressed Wait asked to be signed out, and on a shared device a hung signer must
+  not keep the account and its NWC credential signed in. **"Sign out anyway"
+  stays live throughout.**
 - **Sign out anyway** cancels nothing. A waiting mute publish still fires, is
   refused for the account that left, and stays saved on this device (the section
   above). A waiting favorites or settings publish goes as it did before this
   question existed: their owner checks are still "not yet".
 - **× (or Escape, or the backdrop)** keeps the account signed in; the save goes
   on by itself.
+- **Each sign-out starts a new count** (`forgetPendingSaves`, Chad: "c"). A
+  signature the old signer never answered stays pending for the life of the tab,
+  so every later sign-out — another account's too — asked about it. Nothing is
+  cancelled: a waiting timer still fires and its run counts from then.
+- **A sign-out belongs to the account that pressed it.** The question and the
+  `'local'` erase confirm are waits, and the account can change during one (a
+  failed restore, a sign-in). Run on, the old sign-out stashed B's NWC URI under
+  A's npub — handed to A at A's next sign-in in that tab — signed B out and
+  revoked B's bunker pairing, with no press from B (review gate, PR #787). So the
+  question closes when the store's account changes, and `signout()` stops after
+  each wait unless the account is still the one that pressed, read from the
+  store.
 
 Pinned by `npm run e2e:signoutsaving`: nothing pending is one press; a pending
 mute and a pending favorite each reach the relay under the account's own key
 before the sign-out; "anyway" signs out at once; × stays signed in; a signer that
-never answers; and the now-playing screen's menu, which shares `useSignOut`.
+never answers (the sign-out by itself at 30 s, then a next sign-out that asks
+nothing); the now-playing screen's menu, which shares `useSignOut`; and an
+account change under an open question.
 
 ### The private half is not NIP-04 — it is whatever the writer used
 

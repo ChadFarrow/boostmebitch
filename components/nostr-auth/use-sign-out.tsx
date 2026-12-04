@@ -20,10 +20,20 @@
 // be published, or still being signed, belongs to the account that is about to
 // leave, so the user chooses to wait for it or to go (`useSavingCheck`,
 // ./saving-dialog.tsx). Nothing pending: no question, one press, as before.
+//
+// A SIGN-OUT BELONGS TO THE ACCOUNT THAT PRESSED IT. Every `await` below (the
+// question, the erase confirm) can outlast that account: a failed restore
+// (`abandonRestoredSession`) or a sign-in can change it meanwhile. Run on, the
+// old sign-out stashed account B's NWC URI under A's npub — handed to A at
+// A's next sign-in in this tab — signed B out and revoked B's bunker pairing,
+// with no press from B (review gate, PR #787). So after each wait it stops
+// unless the store's account is still the one that pressed, and it reads that
+// account from the store, never from a render that may be older.
 
 import type { ReactNode } from 'react';
 import { useConfirm } from '../confirm-dialog';
 import { useSavingCheck } from './saving-dialog';
+import { forgetPendingSaves } from '@/lib/nostr/debounced-publish';
 import { clearAmberSigner, clearBunkerSigner, clearLocalSigner, emptyMuteState } from '@/lib/nostr';
 import { sparkDisconnect } from '@/lib/v4v/spark';
 import { clearNwcUri, loadNwcUri } from '@/lib/v4v/nwc-state';
@@ -34,7 +44,6 @@ import { resetFollows } from '@/lib/nostr/follows';
 import { isNativeIos } from '@/lib/native/platform';
 
 export function useSignOut(): [() => Promise<void>, ReactNode] {
-  const identity = useApp((s) => s.identity);
   const setIdentity = useApp((s) => s.setIdentity);
   const [confirm, confirmEl] = useConfirm();
   const [savingCheck, savingEl] = useSavingCheck();
@@ -49,7 +58,10 @@ export function useSignOut(): [() => Promise<void>, ReactNode] {
   const forgetPlayList = useApp((s) => s.forgetPlayList);
 
   async function signout() {
+    const pressedFor = useApp.getState().identity?.pubkey ?? null;
+    const sameAccount = () => (useApp.getState().identity?.pubkey ?? null) === pressedFor;
     if (!(await savingCheck())) return;
+    if (!sameAccount()) return;
     // The local signer is the only kind where signing out destroys something:
     // clearLocalSigner wipes the ciphertext AND the non-extractable wrap key,
     // and the only way back in is the same Google account plus the PIN. An
@@ -80,8 +92,9 @@ export function useSignOut(): [() => Promise<void>, ReactNode] {
         confirmLabel: 'Sign out and erase',
         danger: true,
       });
-      if (!ok) return;
+      if (!ok || !sameAccount()) return;
     }
+    const identity = useApp.getState().identity;
     if (identity) {
       storage.walletBalance.clear(identity.npub);
       // Stash the NWC URI in sessionStorage before clearing it. On same-account
@@ -148,6 +161,11 @@ export function useSignOut(): [() => Promise<void>, ReactNode] {
     // Wipes the ciphertext AND the wrap key, so nothing left behind can
     // decrypt a later blob.
     clearLocalSigner().catch(() => { /* storage already gone */ });
+    // A NEW COUNT FOR THE NEXT SESSION. A signature the old signer never
+    // answered stays pending for the life of the tab, and every later
+    // sign-out — another account's too — would ask "Still saving" about it.
+    // Nothing is cancelled: a waiting timer still fires and its run counts.
+    forgetPendingSaves();
   }
 
   return [signout, <>{savingEl}{confirmEl}</>];
