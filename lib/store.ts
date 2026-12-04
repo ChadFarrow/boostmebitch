@@ -640,6 +640,13 @@ interface AppState {
    */
   mutesSyncReason: 'withheld' | 'private-unreadable' | null;
   setMutesSync: (s: 'idle' | 'ok' | 'degraded', reason?: 'withheld' | 'private-unreadable') => void;
+  /**
+   * <MutesSyncNotice>'s button is waiting for the signer. Here and not in the
+   * component, which unmounts with the account menu: closed and opened again
+   * mid-wait, its button was pressable, and a second press asked the signer twice.
+   */
+  mutesLoading: boolean;
+  setMutesLoading: (on: boolean) => void;
 
   // Increments whenever a boost is written to localStorage so feed surfaces
   // can re-derive without polling. Source of truth stays in storage.boosts.
@@ -1577,6 +1584,8 @@ export const useApp = create<AppState>((set, get) => ({
   // notice about a problem that is over.
   setMutesSync: (s, reason) =>
     set({ mutesSync: s, mutesSyncReason: s === 'degraded' ? (reason ?? null) : null }),
+  mutesLoading: false,
+  setMutesLoading: (on) => set({ mutesLoading: on }),
 
   boostsTick: 0,
   bumpBoosts: () => set((s) => ({ boostsTick: s.boostsTick + 1 })),

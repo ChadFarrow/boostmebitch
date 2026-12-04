@@ -561,9 +561,34 @@ console.log('\n--- 5. A REAL NIP-46 bunker: no cold-start decrypt, and an error 
   // The unlock button spends the prompt on purpose. Answer it with an error and
   // the app must NOT conclude the link is down: `trackBunkerCall` distinguishes
   // a remote error (a bare string, so not an Error) from a timeout.
+  //
+  // The answer is held for a moment first: the notice unmounts with the menu, and
+  // a menu closed and opened again mid-wait must not offer a second request.
   answerWithError = 'nip04_decrypt failed: Invalid base64';
+  replyDelayMs = 6000;
+  const loadButton = () => js(`(() => {
+    const n = [...document.querySelectorAll('[role="menu"] [role="status"]')].find((e) => /mute/i.test(e.textContent));
+    const b = n?.querySelector('button');
+    return b ? { text: b.textContent, disabled: b.disabled } : null;
+  })()`);
+  const waiting = { text: 'loading…', disabled: true };
+  const decryptsSeen = () => seen.filter((m) => m.endsWith('_decrypt')).length;
   await pressLoad();
-  await wait(12000);
+  await wait(1500);
+  check('while the signer is asked, the button waits', await loadButton(), waiting);
+  check('...and the way back is in the same open menu', /ask me again instead/i.test(await accountMenuText() ?? ''), true);
+  check('...and the signer was asked once', decryptsSeen(), 1);
+  await js(`[...document.querySelectorAll('button[aria-haspopup="menu"]')].find((b) => /^Account:/.test(b.getAttribute('aria-label') || '')).click()`);
+  await wait(300);
+  check('the menu closed', await accountMenuText(), null);
+  await noticeText();
+  check('opened again, the button still waits', await loadButton(), waiting);
+  await pressLoad();
+  await wait(1000);
+  check('...and a second press asks nothing more', decryptsSeen(), 1);
+  await wait(14000);
+  replyDelayMs = 0;
+  check('the button is back once the signer answered', (await loadButton())?.disabled, false);
 
   check('the unlock did reach the bunker as a decrypt',
     seen.some((m) => m.endsWith('_decrypt')), true);

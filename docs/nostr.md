@@ -1197,7 +1197,9 @@ a better place also. It interrupts the sites home page"*, then *"A, put it in th
 account menu"*, from mock-ups of three places). A menu is closed most of the time,
 so the account button carries a dot while the list is shut, and its accessible name
 ends in "private mute list not opened": without the dot the withholding is silent
-again. It is the dot a disconnected signer has, and that one wins the name.
+again. It is the dot a disconnected signer has, and that one wins the name. The
+wait for the signer is `mutesLoading` in the store, not state in the notice: the
+notice unmounts with the menu, and a reopened menu offered the button a second time.
 `<FavoritesSyncNotice>` stays on `/`: it holds publishes that could replace the
 whole list, and the hearts it is about are on that page.
 It renders **only** when a private half exists and stayed shut — otherwise a

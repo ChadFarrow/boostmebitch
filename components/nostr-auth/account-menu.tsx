@@ -171,11 +171,14 @@ function BunkerHealthBanner({ stale, restoring }: { stale: boolean; restoring: b
  * exactly the state the user is asking to return to.
  */
 function ListUnlockSection({ npub }: { npub: string }) {
-  // Read once on mount rather than during render: this is localStorage, so a
+  // Read in an effect rather than during render: this is localStorage, so a
   // render-time read differs between the server pass and the first client one
   // and React calls that a hydration mismatch.
   const [on, setOn] = useState(false);
-  useEffect(() => { setOn(storage.listUnlock.get(npub)); }, [npub]);
+  // Again when <MutesSyncNotice> starts to load: its button is in this same menu
+  // and has just set the flag, so the way back shows at once.
+  const loading = useApp((s) => s.mutesLoading);
+  useEffect(() => { setOn(storage.listUnlock.get(npub)); }, [npub, loading]);
 
   if (!on) return null;
 
