@@ -43,7 +43,7 @@ Moved word for word from `CLAUDE.md` on 2026-11-29, so the files every session l
 | `check:favbackup` | `lib/favorites-export.ts` — what a backup file must prove before we republish it — and `checkRestore`/`restoreTags`, what a restore flags and repairs | a tampered file republishes a list nobody signed |
 | `check:relaysocket` | `reclaimSocket`, `installNip46Resubscribe` — a socket or NIP-46 subscription the pin drops | publishes or answers reach nobody |
 | `check:playlistarchive` | `scripts/playlist-archive.mjs` — the GitHub copy of every community playlist | a copy deleted on a short list, or overwritten by an error page |
-| `check:playlistrss` | `CopyRssButton` and every read of a playlist's feed URL — a source scan, proved on the pre-#717 bytes | the raw feed address on every playlist again |
+| `check:playlistrss` | `CopyRssButton` and every read of a playlist's feed URL — a source scan, proved on the pre-#717 bytes; and `showShareUrl`'s `?playlist=<feed url>` for a playlist with no guid, round-tripped through `readPlaylistParam` | the raw feed address on every playlist again; no SHARE on a v4vmusic playlist |
 | `check:coverpick` | `community/cover-pick.ts` (`pickCoverTiles`, `pickCoverLinks`, `samePicture`, `coverSpots`) — which four pictures a playlist's grid shows | a picture twice on a cover, a real one left out, or a 500-song playlist that fetches without end |
 | `check:guestkey` | `community/guest-key.ts` — the browser key a playlist with no Nostr account is signed by | the key in a string, log or request; a read error overwrites it |
 | `check:livemerge`, `check:livescan` | `mergeLiveOverPi`, `readPrefixThenScan` — when a read may DELETE a live row | an unreadable feed ends a live show |

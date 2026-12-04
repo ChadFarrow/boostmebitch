@@ -135,9 +135,11 @@ function ShareButton({ podcast }: { podcast: Podcast }) {
 // 2026-11-18: "i need to show the rss link for the v4vmusic music playlist";
 // 2026-11-25: this tile, in place of the address written out under the title).
 // Every playlist medium, on any host, in Podcast Index or not, on every deploy:
-// a listener takes the address to another app, and a v4vmusic or kolomona
-// playlist has no SHARE link and no heart here, so this tile is the only way to
-// its feed. Through `httpUrl`, because a `?playlist=` link supplies this string.
+// a listener takes the address to another app. SHARE beside it copies this
+// site's page of the playlist, never the feed: a playlist with no Podcast Index
+// guid (a v4vmusic or kolomona one) is linked as `/?playlist=<feed url>`
+// (`showShareUrl`; Chad, 2026-12-04). Through `httpUrl`, because a `?playlist=`
+// link supplies this string.
 function CopyRssButton({ podcast }: { podcast: Podcast }) {
   if (!isPlaylistMedium(podcast)) return null;
   return (

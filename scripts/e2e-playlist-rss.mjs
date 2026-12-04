@@ -18,6 +18,9 @@
 //     third-party list with no Podcast Index guid, where it is the ONLY tile;
 //   - it copies exactly the feed URL, says COPIED, and wears the RSS mark, not
 //     the share mark (two equal marks read as two SHARE buttons);
+//   - SHARE copies this site's page of the playlist, never the feed: the guid
+//     link, or `/?playlist=<feed url>` for a playlist with no guid (Chad,
+//     2026-12-04), and the copied link is the address bar of the open page;
 //   - a playlist with no feed URL, or a `javascript:` one, gets NO tile and no
 //     empty cell; an album gets none;
 //   - at 390 x 844 (CDP device emulation, mobile: true) and at 1280 x 900: no
@@ -37,6 +40,7 @@ const HEADED = process.argv.includes('--headed');
 const t = checker();
 
 const RSS_TILE = `button[title="Copy this playlist's RSS feed URL"]`;
+const SHARE_TILE = `button[title="Copy link to this show"]`;
 
 /** A minimal resolved track, so the list under the header is not empty. */
 const track = (feedId, n) => ({
@@ -70,12 +74,14 @@ const PLAYLISTS = [
   },
   {
     key: 'thirdparty',
-    // v4vmusic: no Podcast Index guid, so no SHARE link, and the heart is the
-    // device-only favorite (`bmb:devfavs`, lib/device-favorites.ts; Chad,
-    // 2026-11-29). The RSS tile is this page's only way to its feed.
+    // v4vmusic: no Podcast Index guid, so the heart is the device-only
+    // favorite (`bmb:devfavs`, lib/device-favorites.ts; Chad, 2026-11-29), and
+    // SHARE copies this site's page by FEED URL, `/?playlist=<feed url>` (Chad,
+    // 2026-12-04: "these v4vmusic playlist need a share link for them on bmb
+    // with a bmb link"). Until then this row was FAV / RSS.
     feedUrl: 'https://v4vmusic.com/playlist/508a029b-020f-4334-9704-e0a9a5f800fb.xml',
     podcast: { id: -78, title: 'Christmas', author: 'Sir Libre', medium: 'musicL', isPreview: true },
-    want: ['FAV', 'RSS'],
+    want: ['FAV', 'SHARE', 'RSS'],
   },
   {
     key: 'valuefunding',
@@ -249,6 +255,16 @@ for (const [label, metrics] of [['390 x 844, mobile', MOBILE], ['1280 x 900', DE
     await until(`window.__copied !== undefined`, 3000);
     t.equal(`${p.key}: RSS copies the feed URL`, await js(`window.__copied ?? null`), p.feedUrl);
     t.ok(`${p.key}: the tile says COPIED`, await until(`document.querySelector(${JSON.stringify(RSS_TILE)})?.innerText.includes('COPIED')`, 3000));
+    // SHARE: this site's page, by guid, else by feed URL — and the very address
+    // the open page shows, so a copy and a copied address bar are one link.
+    if (!p.want.includes('SHARE')) continue;
+    const share = new URL('/', APP);
+    share.searchParams.set('playlist', p.podcast.podcastGuid ?? p.feedUrl);
+    await js(`window.__copied = undefined; document.querySelector(${JSON.stringify(SHARE_TILE)}).click(); 1`);
+    await until(`window.__copied !== undefined`, 3000);
+    const copied = await js(`window.__copied ?? null`);
+    t.equal(`${p.key}: SHARE copies this site's page of the playlist`, copied, share.toString());
+    t.equal(`${p.key}: ...which is the open page's address`, await js(`location.href`), copied);
   }
 
   console.log('  [album]');
