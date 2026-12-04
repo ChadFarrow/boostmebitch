@@ -1189,9 +1189,17 @@ app creates from nothing prefers NIP-44, which is what NIP-51 says today.
 
 ### A withheld private half now says so
 
-`<MutesSyncNotice>` (`components/mutes-sync-notice.tsx`, mounted beside
-`<FavoritesSyncNotice>` on `/` and `/favorites`) is the mute equivalent of the
-favorites notice, and closes the gap `docs/signers.md` had listed as missing.
+`<MutesSyncNotice>` (`components/mutes-sync-notice.tsx`, mounted in the account
+menu and beside `<FavoritesSyncNotice>` on `/favorites`) is the mute equivalent of
+the favorites notice, and closes the gap `docs/signers.md` had listed as missing.
+**It left the home page on 2026-12-03** (Chad: *"I think that signer message needs
+a better place also. It interrupts the sites home page"*, then *"A, put it in the
+account menu"*, from mock-ups of three places). A menu is closed most of the time,
+so the account button carries a dot while the list is shut, and its accessible name
+ends in "private mute list not opened": without the dot the withholding is silent
+again. It is the dot a disconnected signer has, and that one wins the name.
+`<FavoritesSyncNotice>` stays on `/`: it holds publishes that could replace the
+whole list, and the hearts it is about are on that page.
 It renders **only** when a private half exists and stayed shut — otherwise a
 permanent banner for every Amber and bunker user, which is how a notice stops
 being read.

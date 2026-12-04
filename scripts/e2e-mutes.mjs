@@ -44,9 +44,10 @@
 
 import { createRelay } from './local-relay.mjs';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { localAppUrl } from './local-target.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44, nip04 } from 'nostr-tools';
 
-const APP = 'http://localhost:3000';
+const APP = localAppUrl('http://localhost:3000'); // APP_URL overrides it, on this machine only
 const KEEP = process.argv.includes('--keep');
 // NIP46_ERROR_GRACE_MS in lib/nostr/nip46-errors.ts: an ERROR answer waits this
 // long for a result on the same id before the caller hears it, because a second
@@ -222,10 +223,34 @@ const bootstrap = (signerKind) => `(() => { localStorage.clear();
 // EMITS: the DOM for the notice, the relay for the events, and the signer
 // binding for which cipher was asked for. That is a better boundary anyway:
 // each of those is something a user or another client can observe.
-const noticeText = () => js(`(() => {
-  const el = [...document.querySelectorAll('[role="status"]')]
-    .find(e => /mute/i.test(e.textContent));
-  return el ? el.textContent.replace(/\\s+/g, ' ').trim() : null;
+//
+// The notice is in the ACCOUNT MENU (2026-12-03), so it is not in the document
+// until that menu is open. `noticeText` opens it first: read with the menu
+// closed, "no notice is up" passes on nothing. A menu that will not open answers
+// a string no assertion here accepts.
+const noticeText = async () => {
+  if (!await openAccountMenu()) return 'THE ACCOUNT MENU WOULD NOT OPEN';
+  return js(`(() => {
+    const m = [...document.querySelectorAll('[role="menu"]')].find((el) => /sign out/i.test(el.innerText || ''));
+    const el = [...m.querySelectorAll('[role="status"]')].find((e) => /mute/i.test(e.textContent));
+    return el ? el.textContent.replace(/\\s+/g, ' ').trim() : null;
+  })()`);
+};
+/** Press the notice's own load/retry button, in the open menu. */
+async function pressLoad() {
+  await noticeText();
+  return js(`(() => {
+    const n = [...document.querySelectorAll('[role="menu"] [role="status"]')].find((e) => /mute/i.test(e.textContent));
+    const b = n && [...n.querySelectorAll('button')].find((x) => /load|retry/i.test(x.textContent));
+    if (b) b.click();
+    return !!b;
+  })()`);
+}
+/** What a CLOSED menu shows: the dot, and the account button's accessible name. */
+const closedSigns = () => js(`(() => {
+  const b = [...document.querySelectorAll('button[aria-haspopup="menu"]')].find((x) => /^Account:/.test(x.getAttribute('aria-label') || ''));
+  return { dot: !!b?.querySelector('[data-account-dot]'), named: /private mute list not opened/.test(b?.getAttribute('aria-label') || ''),
+    onPage: [...document.querySelectorAll('main [role="status"]')].some((e) => /mute/i.test(e.textContent)) };
 })()`);
 
 console.log(`\n  throwaway npub ${npub.slice(0, 20)}…  relay ws://127.0.0.1:${PORT}\n`);
@@ -393,8 +418,10 @@ console.log('\n--- 4. A half we cannot open is carried BYTE FOR BYTE, and says s
   check('no decrypt was attempted on an unrecognized shape',
     calls.some((c) => c.endsWith('.decrypt')), false);
 
+  check('the closed menu shows it: the dot, the name, and no box on the home page',
+    await closedSigns(), { dot: true, named: true, onPage: false });
   const notice = await noticeText();
-  check('the withholding is ON SCREEN, not just in the console', notice !== null, true);
+  check('the withholding is ON SCREEN, not just in the console', /mute/i.test(notice ?? ''), true);
   if (notice) console.log(`        notice: ${notice}`);
 
   check('it republished', published.length > before, true);
@@ -522,8 +549,10 @@ console.log('\n--- 5. A REAL NIP-46 bunker: no cold-start decrypt, and an error 
   check('...and none reached the extension stub either',
     calls.some((c) => c.endsWith('.decrypt')), false);
 
+  check('the closed menu shows it: the dot, the name, and no box on the home page',
+    await closedSigns(), { dot: true, named: true, onPage: false });
   const notice = await noticeText();
-  check('the user is told the private half was withheld', notice !== null, true);
+  check('the user is told the private half was withheld', /mute/i.test(notice ?? ''), true);
   if (notice) console.log(`        notice: ${notice}`);
   check('...and it is the "withheld" wording, not the "couldn\'t open" one',
     /wasn/i.test(notice ?? ''), true);
@@ -533,7 +562,7 @@ console.log('\n--- 5. A REAL NIP-46 bunker: no cold-start decrypt, and an error 
   // the app must NOT conclude the link is down: `trackBunkerCall` distinguishes
   // a remote error (a bare string, so not an Error) from a timeout.
   answerWithError = 'nip04_decrypt failed: Invalid base64';
-  await js(`(() => { const b=[...document.querySelectorAll('[role="status"] button')].find(x=>/load|retry/i.test(x.textContent)); if(b) b.click(); return !!b; })()`);
+  await pressLoad();
   await wait(12000);
 
   check('the unlock did reach the bunker as a decrypt',
@@ -559,10 +588,11 @@ console.log('\n--- 5. A REAL NIP-46 bunker: no cold-start decrypt, and an error 
   const mutedKey = `localStorage.getItem('bmb:muted:' + ${JSON.stringify(npub)})`;
   const readMuted = async () => { const raw = await js(mutedKey); return raw ? JSON.parse(raw) : null; };
 
-  await js(`(() => { const b=[...document.querySelectorAll('[role="status"] button')].find(x=>/load|retry/i.test(x.textContent)); if(b) b.click(); return !!b; })()`);
+  await pressLoad();
   await wait(12000);
 
   check('the half opened, so the notice is gone', await noticeText(), null);
+  check('...and the dot and the name went with it', await closedSigns(), { dot: false, named: false, onPage: false });
   const opened = await readMuted();
   check('the private mute is applied', opened?.privatePubkeys?.includes(PRIVATE_MUTE), true);
   check('the park is gone', opened?.unreadablePrivateContent ?? null, null);
@@ -572,6 +602,7 @@ console.log('\n--- 5. A REAL NIP-46 bunker: no cold-start decrypt, and an error 
   seen.length = 0;
   await send('Page.navigate', { url: APP }); await wait(20000);
 
+  check('after a reload the dot does NOT come back', await closedSigns(), { dot: false, named: false, onPage: false });
   check('after a reload the notice does NOT come back', await noticeText(), null);
   // No prompt, even though pressing load granted a standing permission to
   // decrypt on load (`listDecryptOnLoadOk`): these are the bytes this device
@@ -896,7 +927,7 @@ console.log('\n--- 5. A REAL NIP-46 bunker: no cold-start decrypt, and an error 
     // tells the difference — so unlock the private mute half, the same control
     // scenario 5b uses, and require that a decrypt actually arrived.
     seen.length = 0;
-    await js(`(() => { const b=[...document.querySelectorAll('[role="status"] button')].find(x=>/load|retry/i.test(x.textContent)); if(b) b.click(); return !!b; })()`);
+    await pressLoad();
     await wait(12000);
     check('...and the app can still USE it — the unlock reached the bunker',
       seen.some((m) => m.endsWith('_decrypt')), true);

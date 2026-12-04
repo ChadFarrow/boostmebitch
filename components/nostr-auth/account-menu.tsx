@@ -14,6 +14,7 @@ import { SpamMenuRow } from '../spam-toggle';
 import { BugReportModal } from '../bug-report-modal';
 import { BunkerApprovalNotice } from '../bunker-approval-notice';
 import { BunkerRestoreNotice } from '../bunker-restore-notice';
+import { MutesSyncNotice } from '../mutes-sync-notice';
 import { Avatar } from '../avatar';
 import { isNativeIos } from '@/lib/native/platform';
 
@@ -159,7 +160,7 @@ function BunkerHealthBanner({ stale, restoring }: { stale: boolean; restoring: b
  * The way back out of "open my private lists on load".
  *
  * It renders ONLY when the flag is set, and that is the point rather than an
- * optimisation. Granting it removes the two notices from the page, so the
+ * optimisation. Granting it removes the two notices, so the
  * control the user granted it from is gone; without this there is no surface
  * left that mentions the setting at all. Showing it unconditionally would be
  * worse in the other direction — a preference nobody has expressed, sitting in
@@ -304,6 +305,12 @@ export function AccountMenu({
     };
   }, [open]);
 
+  // The private mute list stayed shut, and <MutesSyncNotice> in the menu below
+  // says so. The notice was a box on the home page until 2026-12-03 (Chad: "It
+  // interrupts the sites home page"); with it in here, this dot is the only
+  // thing a closed menu shows about it.
+  const mutesShut = useApp((s) => s.mutesSync === 'degraded');
+
   const name = identity.profile?.display_name || identity.profile?.name;
   const pic = identity.profile?.picture;
 
@@ -324,7 +331,7 @@ export function AccountMenu({
           // accessible name of its own. It reads as part of the button's name
           // rather than as a `title`, because a hover tooltip is not reachable
           // on the phone this whole path exists for.
-          (signerStale ? ' — signer disconnected' : '')
+          (signerStale ? ' — signer disconnected' : mutesShut ? ' — private mute list not opened' : '')
         }
       >
         {/* THE MARKER IS AN OVERLAY, NEVER ITS OWN COLUMN. This row has no width
@@ -346,10 +353,13 @@ export function AccountMenu({
           ) : (
             <span className="text-nostr">◆</span>
           )}
-          {signerStale && (
+          {/* ONE dot for both, and it pulses for the signer alone: a dead link
+              stops every signature, a shut mute list only shortens the list. */}
+          {(signerStale || mutesShut) && (
             <span
               aria-hidden
-              className="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full bg-nostr animate-bolt"
+              data-account-dot
+              className={`absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full bg-nostr ${signerStale ? 'animate-bolt' : ''}`}
             />
           )}
         </span>
@@ -452,6 +462,9 @@ export function AccountMenu({
           <BunkerRestoreNotice className="mb-3" />
           <BunkerHealthBanner stale={signerStale} restoring={restoring} />
           <LocalKeyEphemeralBanner />
+          {/* Beside the mute list it is about. It renders null unless a private
+              half exists and stayed shut. */}
+          <MutesSyncNotice />
 
           {/* A reading preference, beside the mute list it works with. The `-mx-3`
               wrapper puts the row's label on the same x as the name above while its
