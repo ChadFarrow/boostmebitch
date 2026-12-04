@@ -153,8 +153,15 @@ if (OFF) {
   await go('/playlists');
   const section = (h) => `[...document.querySelectorAll('section')].find((s) => s.querySelector('h2')?.textContent === ${JSON.stringify(h)})`;
   t.ok('the Community section is there', await waitFor(`${section('Community playlists')}`, 30000));
-  t.ok('the old blurb', await js(`${section('Community playlists')}.innerText.includes('Built on other hosts, and mostly by other people in the V4V community.')`));
-  t.ok('not the new blurb', await js(`!document.body.innerText.includes('Made by listeners on BMB')`));
+  t.ok('the blurb', await js(`${section('Community playlists')}.innerText.includes('Made by listeners, sorted by the app each one was made on.')`));
+  // Off, nobody can make a playlist here: no group for this app, and no link to the maker (a 404).
+  t.equal('off: one group, v4vmusic.com, and no group for this app',
+    await waitFor(`${section('Community playlists')}.querySelectorAll('[data-playlist-app]').length === 1`, 30000)
+      && await js(`[...${section('Community playlists')}.querySelectorAll('[data-playlist-app]')].map((g) => [g.dataset.playlistApp, g.querySelector('h3')?.textContent])`),
+    [['v4vmusic', 'Made on v4vmusic.com']]);
+  t.equal('off: its make link is v4vmusic.com/playlists, in a new tab; none to /playlists/make',
+    await js(`[...document.querySelectorAll('a[data-make-playlist]')].map((a) => [a.getAttribute('href'), a.target, a.rel])`),
+    [['https://v4vmusic.com/playlists', '_blank', 'noopener noreferrer']]);
   // The line is `uppercase` in CSS, and innerText returns the transformed text
   // ("LOADING PLAYLISTS…"), so a case-sensitive test never sees it and the wait
   // ends at once: the count then raced the second section's load (7 of 21).
@@ -605,7 +612,21 @@ await js(`localStorage.setItem('bmb:fav_privacy:${npub}', 'public'); 1`);
 await go('/playlists');
 t.ok('Community lists the new playlist', await waitFor(`${community} && ${comRows}.some((l) => l.innerText.includes('e2e community playlist'))`, 30000));
 t.ok('...first', await js(`${comRows}[0].innerText.includes('e2e community playlist')`));
-t.ok('the blurb is the new one', await js(`${community}.innerText.includes('Made by listeners on BMB, and by other people in the V4V community.')`));
+t.ok('the blurb', await js(`${community}.innerText.includes('Made by listeners, sorted by the app each one was made on.')`));
+// Chad, 2026-12-04: the Community rows sorted by the app each was made on, this app first.
+const group = (k) => `${community}.querySelector('[data-playlist-app="${k}"]')`;
+const groupRows = (k) => `[...${group(k)}.querySelectorAll('li')]`;
+t.equal('the groups, in order: this app, then v4vmusic.com',
+  await js(`[...${community}.querySelectorAll('[data-playlist-app]')].map((g) => [g.dataset.playlistApp, g.querySelector('h3')?.textContent])`),
+  [['here', 'Made on Boost Me Bitch'], ['v4vmusic', 'Made on v4vmusic.com']]);
+t.ok('the new playlist is in this app\'s group, and in no other', await js(`${groupRows('here')}.some((l) => l.innerText.includes('e2e community playlist')) && !${groupRows('v4vmusic')}.some((l) => l.innerText.includes('e2e community playlist'))`));
+await waitFor(`!/loading playlists/i.test(${community}.innerText)`, 60000);
+t.ok('the v4vmusic.com group lists the curated playlists, none with EDIT', await js(`${groupRows('v4vmusic')}.length >= 10 && !${group('v4vmusic')}.querySelector('a[data-edit-playlist]')`), String(await js(`${groupRows('v4vmusic')}.length`)));
+t.equal('the make links: this app\'s maker, and v4vmusic.com/playlists in a new tab',
+  await js(`[...${community}.querySelectorAll('a[data-make-playlist]')].map((a) => [a.closest('[data-playlist-app]').dataset.playlistApp, a.getAttribute('href'), a.target || null])`),
+  [['here', '/playlists/make', null], ['v4vmusic', 'https://v4vmusic.com/playlists', '_blank']]);
+t.equal('each group\'s count line equals its rows', await js(`[...${community}.querySelectorAll('[data-playlist-app]')].map((g) => { const m = /^(\\d+)(?: of \\d+)? playlists?$/mi.exec(g.innerText); return !!m && Number(m[1]) === g.querySelectorAll('li').length; })`), [true, true]);
+t.equal('the make links are at least 24 px tall', await tooSmall('a[data-make-playlist]', 0, 24), []);
 t.equal('exactly one EDIT in the section, on that row', await js(`[${comRows}.filter((l) => l.querySelector('a[data-edit-playlist]')).length, ${comRows}[0].querySelector('a[data-edit-playlist]')?.getAttribute('href')]`), [1, `/playlists/make?id=${id}`]);
 t.equal('EDIT is named for its playlist', await js(`${comRows}[0].querySelector('a[data-edit-playlist]')?.getAttribute('aria-label')`), 'Edit e2e community playlist');
 t.ok('EDIT is a sibling of the row button, never inside it', await js(`!document.querySelector('li button a[data-edit-playlist], li button [data-edit-playlist]')`));
@@ -639,7 +660,8 @@ await js(`localStorage.setItem('bmb:npub', ${JSON.stringify(npub)}); 1`);
 await js(`localStorage.setItem('__e2eStore', 'down'); 1`);
 await go('/playlists');
 t.ok('store down: the curated rows are still listed', await waitFor(`${community} && ${comRows}.length >= 1 && !/loading playlists/i.test(${community}.innerText)`, 40000));
-t.ok('store down: the line names the missing half, with a RETRY', await js(`${community}.innerText.includes("Playlists made on BMB couldn't be loaded just now.") && !![...${community}.querySelectorAll('[data-testid=store-down] button')].find((b) => b.textContent.includes('RETRY'))`));
+t.ok('store down: the line names the missing half, with a RETRY', await js(`${community}.innerText.includes("Playlists made on Boost Me Bitch couldn't be loaded just now.") && !![...${community}.querySelectorAll('[data-testid=store-down] button')].find((b) => b.textContent.includes('RETRY'))`));
+t.ok('store down: the line is in this app\'s group, which prints no count', await js(`!!${group('here')}.querySelector('[data-testid=store-down]') && !/^\\d+ playlists?$/mi.test(${group('here')}.innerText)`));
 t.ok('store down: not folded into a count ("1 more")', await js(`!/\\d+ more couldn't be loaded/.test(${community}.innerText) && !/\\d+ of \\d+ playlists/i.test(${community}.innerText)`));
 t.ok('store down: no stored row, no EDIT', await js(`!${community}.innerText.includes('e2e community playlist') && !document.querySelector('a[data-edit-playlist]')`));
 // "Your playlists" asks the store for the owner's rows on its own: a failed read is
@@ -655,7 +677,7 @@ await js(`localStorage.setItem('__e2eStore', 'dupe'); 1`);
 await go('/playlists');
 t.ok('same feed URL: the stored row shows', await waitFor(`${community} && ${comRows}.some((l) => l.innerText.includes('DUPE STORED'))`, 40000));
 await waitFor(`!/loading playlists/i.test(${community}.innerText)`, 40000);
-t.equal('same feed URL: it appears once, and the count line equals the rows', await js(`(() => { const n = ${comRows}.length; const m = /^(\\d+)(?: of \\d+)? playlists$/mi.exec(${community}.innerText); return [${comRows}.filter((l) => l.innerText.includes('DUPE STORED')).length, m && Number(m[1]) === n && n <= 7]; })()`), [1, true]);
+t.equal('same feed URL: it appears once, in this app\'s group, and each group\'s count line equals its rows', await js(`(() => { const counts = [...${community}.querySelectorAll('[data-playlist-app]')].map((g) => { const m = /^(\\d+)(?: of \\d+)? playlists?$/mi.exec(g.innerText); return !!m && Number(m[1]) === g.querySelectorAll('li').length; }); return [${comRows}.filter((l) => l.innerText.includes('DUPE STORED')).length, ${groupRows('here')}.filter((l) => l.innerText.includes('DUPE STORED')).length, counts]; })()`), [1, 1, [true, true]]);
 t.ok('same feed URL: that row has no EDIT', await js(`!${comRows}[0].querySelector('a[data-edit-playlist]')`));
 await js(`localStorage.removeItem('__e2eStore'); 1`);
 

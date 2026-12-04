@@ -3045,6 +3045,60 @@ export function curatedSourceFor(
 }
 
 /**
+ * One group of the Community section on `/playlists`: an outside app's rows, and
+ * how many playlists that app's list NAMES (for "N of M playlists").
+ */
+export interface CommunityAppGroup<A> {
+  app: A;
+  rows: Podcast[];
+  listed: number;
+}
+
+/**
+ * The Community rows of `/playlists`, split by the app each playlist was made on
+ * (Chad, 2026-12-04: "sort that between the boost me bitch playlist and the V for
+ * V music playlist. Just so people know").
+ *
+ * - **`stored`**: the rows `isStored` claims, the playlists made on THIS app (the
+ *   page passes the rows the store answered). Asked FIRST, so a BMB feed that an
+ *   outside app also lists (v4vmusic.com's public list names four) stays a BMB
+ *   playlist.
+ * - **`apps`**: one group per app, in `apps` order, each row under the FIRST app
+ *   whose `urls` hold its `feedUrlKey`. Never the exact string: Podcast Index
+ *   hands back its own spelling of a URL, and an exact match would move exactly
+ *   the rows PI resolved out of their group.
+ * - **`other`**: a row no app claims. Never put under an app it was not listed
+ *   for: "Made on <app>" is a claim about where it was made.
+ *
+ * `listed` counts the app's distinct feeds, minus any a stored row holds:
+ * `loadCommunity` drops a curated row whose feed BMB hosts, so counting it would
+ * report a playlist as missing that is on screen in the BMB group. Row order is
+ * kept within each group.
+ */
+export function groupCommunityRows<A extends { readonly urls: readonly string[] }>(
+  rows: readonly Podcast[],
+  apps: readonly A[],
+  isStored: (p: Podcast) => boolean,
+): { stored: Podcast[]; apps: CommunityAppGroup<A>[]; other: Podcast[] } {
+  const stored: Podcast[] = [];
+  const other: Podcast[] = [];
+  const keysOf = apps.map((a) => new Set(a.urls.map(feedUrlKey).filter(Boolean)));
+  const groups: CommunityAppGroup<A>[] = apps.map((app) => ({ app, rows: [], listed: 0 }));
+  for (const p of rows) {
+    if (isStored(p)) { stored.push(p); continue; }
+    const k = feedUrlKey(p.url);
+    const i = k ? keysOf.findIndex((keys) => keys.has(k)) : -1;
+    if (i < 0) other.push(p);
+    else groups[i].rows.push(p);
+  }
+  const held = new Set(stored.map((p) => feedUrlKey(p.url)).filter(Boolean));
+  keysOf.forEach((keys, i) => {
+    groups[i].listed = [...keys].filter((k) => !held.has(k)).length;
+  });
+  return { stored, apps: groups, other };
+}
+
+/**
  * Whether Podcast Index stored a feed's URL with whitespace pasted into it.
  *
  * PI keeps a URL exactly as it was submitted, and its add form keeps pasted
