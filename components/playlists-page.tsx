@@ -386,7 +386,7 @@ export function PlaylistsPage() {
                   const src = curatedSourceFor(p.url, COMMUNITY_PLAYLIST_SOURCES);
                   if (!src) return null;
                   return (
-                    <RowFooter>
+                    <RowFooter flush>
                       <a
                         href={src.href}
                         target="_blank"
