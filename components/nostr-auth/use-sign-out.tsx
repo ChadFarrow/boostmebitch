@@ -13,10 +13,17 @@
 // The body is the one <NostrAuth> had, line for line: the `'local'`-only
 // confirm (docs/signers.md), the NWC stash into sessionStorage, the store
 // resets, the guest Up Next cleared on disk, and `revoke` — HERE AND NOWHERE
-// ELSE. The caller renders `confirmEl`, the dialog that confirm draws.
+// ELSE. The caller renders `confirmEl`, the dialogs that confirm and the
+// "Still saving" question draw.
+//
+// "STILL SAVING" COMES FIRST, before the erase confirm: a list still waiting to
+// be published, or still being signed, belongs to the account that is about to
+// leave, so the user chooses to wait for it or to go (`useSavingCheck`,
+// ./saving-dialog.tsx). Nothing pending: no question, one press, as before.
 
 import type { ReactNode } from 'react';
 import { useConfirm } from '../confirm-dialog';
+import { useSavingCheck } from './saving-dialog';
 import { clearAmberSigner, clearBunkerSigner, clearLocalSigner, emptyMuteState } from '@/lib/nostr';
 import { sparkDisconnect } from '@/lib/v4v/spark';
 import { clearNwcUri, loadNwcUri } from '@/lib/v4v/nwc-state';
@@ -30,6 +37,7 @@ export function useSignOut(): [() => Promise<void>, ReactNode] {
   const identity = useApp((s) => s.identity);
   const setIdentity = useApp((s) => s.setIdentity);
   const [confirm, confirmEl] = useConfirm();
+  const [savingCheck, savingEl] = useSavingCheck();
   const setFavorites = useApp((s) => s.setFavorites);
   const setFavoriteEpisodes = useApp((s) => s.setFavoriteEpisodes);
   const setListenQueue = useApp((s) => s.setListenQueue);
@@ -41,6 +49,7 @@ export function useSignOut(): [() => Promise<void>, ReactNode] {
   const forgetPlayList = useApp((s) => s.forgetPlayList);
 
   async function signout() {
+    if (!(await savingCheck())) return;
     // The local signer is the only kind where signing out destroys something:
     // clearLocalSigner wipes the ciphertext AND the non-extractable wrap key,
     // and the only way back in is the same Google account plus the PIN. An
@@ -141,5 +150,5 @@ export function useSignOut(): [() => Promise<void>, ReactNode] {
     clearLocalSigner().catch(() => { /* storage already gone */ });
   }
 
-  return [signout, confirmEl];
+  return [signout, <>{savingEl}{confirmEl}</>];
 }

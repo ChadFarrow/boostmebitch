@@ -1193,6 +1193,40 @@ disconnected and a pasted key erased in the same press. The result is as if the
 change had gone out at the moment of the refusal: a list that another device
 publishes after that wins, and one it published before that does not.
 
+### A sign-out while a save is on its way asks first
+
+Chad, 2026-12-04, on the gap the section above left open for favorites and the
+settings backup: "make sure nothing's being saved while someone's logging out ...
+if a process is underway and someone tries to log out, maybe give them a
+warning". So `useSignOut` asks **"Still saving"** before anything else
+(`components/nostr-auth/saving-dialog.tsx`) whenever `savesPending()`
+(`lib/nostr/debounced-publish.ts`) says a save is still on its way. With nothing
+pending it asks nothing, and sign-out stays one press.
+
+- **What counts as pending.** Every delayed publish of an account's list goes
+  through `createScheduledPublish` — mutes, favorites, the settings backup, the
+  favorites privacy choice — and counts from the moment it is scheduled until
+  its publish settles. A signature `signAndPublish` waits for counts too, but
+  **only until the signer answers**: the relays' half cannot go out under another
+  account, and a slow relay must not stand in front of every sign-out. **A new
+  delayed publish uses `createScheduledPublish`, never a bare `setTimeout`**, or
+  sign-out cannot see it.
+- **Wait** starts every waiting save at once (`flushScheduledSaves`), then signs
+  out when nothing is pending. A signer that never answers would hold it
+  forever, so after 10 s the card says so, and **"Sign out anyway" stays live
+  throughout**.
+- **Sign out anyway** cancels nothing. A waiting mute publish still fires, is
+  refused for the account that left, and stays saved on this device (the section
+  above). A waiting favorites or settings publish goes as it did before this
+  question existed: their owner checks are still "not yet".
+- **× (or Escape, or the backdrop)** keeps the account signed in; the save goes
+  on by itself.
+
+Pinned by `npm run e2e:signoutsaving`: nothing pending is one press; a pending
+mute and a pending favorite each reach the relay under the account's own key
+before the sign-out; "anyway" signs out at once; × stays signed in; a signer that
+never answers; and the now-playing screen's menu, which shares `useSignOut`.
+
 ### The private half is not NIP-04 — it is whatever the writer used
 
 NIP-51 originally specified NIP-04 for private list items and later moved them
