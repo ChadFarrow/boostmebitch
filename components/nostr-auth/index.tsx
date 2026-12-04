@@ -639,6 +639,9 @@ export function NostrAuth() {
     const unsubscribe = useApp.subscribe((st) => {
       if ((st.identity?.pubkey ?? null) !== identity.pubkey) cancelled = true;
     });
+    // A change between React's commit and this effect is not an event the
+    // subscription sees: then the check is stale from the start.
+    if ((useApp.getState().identity?.pubkey ?? null) !== identity.pubkey) cancelled = true;
 
     const onFocus = async () => {
       if (cancelled) return;
