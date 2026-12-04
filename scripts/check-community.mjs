@@ -6,7 +6,7 @@ import {
   COMMUNITY_FEED_ORIGIN, COMMUNITY_FEED_PATH, COMMUNITY_PLAYLISTS_ON,
   communityFeedUrl, communityCoverUrl, communityIdFromFeedUrl, coverVersion,
   COMMUNITY_PUBLISHER_PATH, communityPublisherFeedUrl,
-  COMMUNITY_PLAYLIST_URLS, COMMUNITY_PLAYLIST_SOURCES,
+  COMMUNITY_PLAYLIST_URLS, COMMUNITY_PLAYLIST_SOURCES, COMMUNITY_PLAYLIST_APPS,
 } from '../lib/curated-playlists.ts';
 import {
   validatePlaylistDraft, artVerdict, withIndexFeedUrls, MAX_PLAYLIST_BODY_BYTES, MAX_SONGS, MAX_URL_LEN,
@@ -29,7 +29,7 @@ import { bech32 } from '@scure/base';
 import { generateSecretKey, finalizeEvent, getPublicKey, verifyEvent } from 'nostr-tools/pure';
 import { getToken, validateEventMethodTag } from 'nostr-tools/nip98';
 import { verifyNip98, adminPubkeys, authMessage } from '../lib/community/auth.ts';
-import { communityPlaylistToPodcast, fnvHash, playlistBoostContext, heardOnLines, curatedSourceFor, feedUrlKey } from '../lib/util.ts';
+import { communityPlaylistToPodcast, fnvHash, playlistBoostContext, heardOnLines, curatedSourceFor, feedUrlKey, groupCommunityRows } from '../lib/util.ts';
 import { composeCover, noteSvg } from '../lib/community/cover-compose.ts';
 import sharp from 'sharp';
 import { BRANDS } from '../lib/brand.ts';
@@ -328,6 +328,51 @@ check('undefined -> null', communityIdFromFeedUrl(undefined) === null);
     && curatedSourceFor('https://a.example/f.xml', { 'https://a.example/f.xml': 'http://a.example/p' }) === null);
 }
 check('suffix junk -> null', communityIdFromFeedUrl(communityFeedUrl(id) + '?x=1') === null);
+// The Community section's groups: which app each curated playlist was made on
+// (COMMUNITY_PLAYLIST_APPS), and the rows split by it (groupCommunityRows).
+{
+  const keys = COMMUNITY_PLAYLIST_URLS.map(feedUrlKey);
+  const appOf = (k) => COMMUNITY_PLAYLIST_APPS.filter((a) => a.urls.some((u) => feedUrlKey(u) === k));
+  check('apps: every curated feed is in exactly one app', keys.every((k) => appOf(k).length === 1));
+  check('apps: every app feed is a curated feed (the route reads only that list)',
+    COMMUNITY_PLAYLIST_APPS.every((a) => a.urls.every((u) => keys.includes(feedUrlKey(u)))));
+  check('apps: ids are distinct', new Set(COMMUNITY_PLAYLIST_APPS.map((a) => a.id)).size === COMMUNITY_PLAYLIST_APPS.length);
+  check('apps: every make link is https', COMMUNITY_PLAYLIST_APPS.every((a) => new URL(a.makeUrl).protocol === 'https:'));
+  check('apps: v4vmusic.com first, its make link is its playlists page',
+    COMMUNITY_PLAYLIST_APPS[0]?.id === 'v4vmusic' && COMMUNITY_PLAYLIST_APPS[0].name === 'v4vmusic.com'
+    && COMMUNITY_PLAYLIST_APPS[0].makeUrl === 'https://v4vmusic.com/playlists');
+  // Feeds on another host are still v4vmusic.com playlists: grouped by app, never by host.
+  check('apps: the cdn.kolomona.com and ericpp.github.io feeds are v4vmusic.com playlists',
+    ['https://cdn.kolomona.com/podcasts/lightning-thrashes/playlists/001-to-060-lightning-thrashes-playlist.xml',
+      'https://ericpp.github.io/rss/herbivore_college_years.xml']
+      .every((u) => appOf(feedUrlKey(u)).map((a) => a.id).join() === 'v4vmusic'));
+
+  const A = { id: 'a', urls: ['https://a.example/one.xml', 'https://a.example/two.xml', 'https://b.example/kept.xml'] };
+  const B = { id: 'b', urls: ['https://b.example/x.xml'] };
+  const BMB_FEED = communityFeedUrl(id);
+  const isStored = (p) => !!communityIdFromFeedUrl(p.url);
+  const row = (url, title = url) => ({ id: -1, title, url });
+  const g = groupCommunityRows([
+    row(BMB_FEED, 'stored'),
+    row('http://a.example/two.xml/', 'two, PI spelling'),
+    row('https://b.example/x.xml', 'x'),
+    row('https://a.example/one.xml', 'one'),
+    row('https://nowhere.example/z.xml', 'z'),
+  ], [A, B], isStored);
+  const titles = (rs) => rs.map((r) => r.title).join('|');
+  check('groups: a stored row is this app\'s', titles(g.stored) === 'stored');
+  check('groups: matched by feedUrlKey, PI spelling too, order kept', titles(g.apps[0].rows) === 'two, PI spelling|one');
+  check('groups: in apps order, each row under its own app', g.apps.map((x) => x.app.id).join() === 'a,b' && titles(g.apps[1].rows) === 'x');
+  check('groups: a row no app names is OTHER, never under an app', titles(g.other) === 'z');
+  check('groups: listed is the app\'s distinct feeds', g.apps[0].listed === 3 && g.apps[1].listed === 1);
+  // An outside app that also lists a BMB feed (v4vmusic.com listed four on 2026-12-04): it stays this app's,
+  // and the app's count does not report it missing.
+  const both = groupCommunityRows([row(BMB_FEED, 'stored')], [{ id: 'c', urls: [BMB_FEED, 'https://c.example/f.xml'] }], isStored);
+  check('groups: a BMB feed an outside app lists is this app\'s', titles(both.stored) === 'stored' && both.apps[0].rows.length === 0);
+  check('groups: a feed a stored row holds is not counted for the app', both.apps[0].listed === 1);
+  check('groups: no rows, every app still listed', groupCommunityRows([], [A], isStored).apps[0].listed === 3);
+}
+
 check('coverVersion', coverVersion('2026-11-12T00:00:00.000Z') === 1794441600);
 
 // ---- The feed document ------------------------------------------------------

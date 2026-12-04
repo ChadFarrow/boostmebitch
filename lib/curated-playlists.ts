@@ -35,8 +35,9 @@ export const MUSICL_PUBLISHER_URL =
  * The feed above is ChadF's and lists what ChadF publishes. These are not his,
  * they span two hosts and four authors, and **no publisher feed lists them**:
  * v4vmusic.com publishes none — measured, `/publisher.xml`, `/feed.xml` and
- * `/playlists.xml` all 404 and `/api/playlists` answers 401 — so the zero-deploy
- * road this module prefers genuinely does not exist for them.
+ * `/playlists.xml` all 404 and `/api/playlists` answers 401 (with `?public=true`
+ * it answers a JSON listing to pick from, not a feed) — so the zero-deploy road
+ * this module prefers genuinely does not exist for them.
  *
  * **They are a separate collection rather than extras appended to ChadF's.**
  * The previous arrangement (`EXTRA_PLAYLIST_URLS`) appended them to that feed's
@@ -45,9 +46,11 @@ export const MUSICL_PUBLISHER_URL =
  * out of the publisher feed itself. Two collections cost one more heading; one
  * collection costs somebody else's credit.
  *
- * Named for what it IS, never for a host: the Lightning Thrashes entry is on
- * cdn.kolomona.com, so "v4vmusic playlists" would have been false on screen the
- * day it shipped.
+ * Named for what it IS, never for a host. Inside it the rows are grouped by the
+ * APP a playlist was made on (`COMMUNITY_PLAYLIST_APPS`, below), never by the
+ * host of its feed: three entries live on cdn.kolomona.com and one on
+ * ericpp.github.io, and every one of them is a v4vmusic.com playlist — its
+ * public list names all 17 (measured 2026-12-04).
  *
  * **The page reads the whole list in ONE request** (`/api/curated-playlists`),
  * which resolves it on the server and is shared through the CDN. It used to be
@@ -91,8 +94,9 @@ export const COMMUNITY_PLAYLIST_URLS: readonly string[] = [
   // "Massif - Damn Your Idols" — Ashna, 26 tracks.
   'https://v4vmusic.com/playlist/7585c2bd-c334-4e1b-bd9e-8c957279a5c4.xml',
   // "Lightning Thrashes Playlist episodes 1 - 60" — Kolomona Myer AKA Sir
-  // Libre, 383 tracks. The one entry not on v4vmusic, and the reason this
-  // collection is not named after a host.
+  // Libre, 383 tracks. Its feed is on cdn.kolomona.com, but it is a v4vmusic.com
+  // playlist: the public list (`/api/playlists?public=true`) names it, id
+  // cme2swos50ihwli1xhfb2uz0a (measured 2026-12-04).
   'https://cdn.kolomona.com/podcasts/lightning-thrashes/playlists/001-to-060-lightning-thrashes-playlist.xml',
   // Chad's pick from v4vmusic.com's public playlists (2026-12-04, "v4v ticked"),
   // newest first. Each owner published the feed. Track counts are the feed's
@@ -143,6 +147,62 @@ export const COMMUNITY_PLAYLIST_SOURCES: Readonly<Record<string, string>> = {
   'https://cdn.kolomona.com/podcasts/lightning-thrashes/playlists/best-of-lightning-thrashes-playlist-rss.xml': 'https://v4vmusic.com/?playlist=cme7uk1gb0056p91y8rkhctp1',
   'https://cdn.kolomona.com/podcasts/lightning-thrashes/playlists/001-to-025-boostagram-ball-playlist.xml': 'https://v4vmusic.com/?playlist=cme2su0cv0hzcli1xm4kre8lo',
 };
+
+/**
+ * An app OTHER than this one where listeners make playlists: one group of the
+ * Community section on `/playlists`, headed "Made on <name>", with a link to
+ * where a listener makes a playlist there (Chad, 2026-12-04: "the separate apps
+ * are starting to let you make playlist, sort that between the boost me bitch
+ * playlist and the V for V music playlist. Just so people know").
+ *
+ * The playlists made on THIS app are not in it: they are the store's rows, and
+ * the page puts them first under the brand's own name.
+ */
+export interface PlaylistApp {
+  /** Stable key: the React key and the group's `data-playlist-app`. */
+  readonly id: string;
+  /** The app as it is written on screen, after "Made on". */
+  readonly name: string;
+  /**
+   * Where a listener makes a playlist on that app (https): its own make page when
+   * it has one, else its home page (Chad: "if there's not, then just put a link
+   * for v4vmusic.com").
+   */
+  readonly makeUrl: string;
+  /**
+   * The curated feeds made on that app, or listed there with the feed kept on
+   * another host. Every entry of `COMMUNITY_PLAYLIST_URLS` is in exactly one app
+   * (`check:community`).
+   */
+  readonly urls: readonly string[];
+}
+
+/**
+ * The outside apps, in the order the page shows their groups.
+ *
+ * **Grouped by where the playlist was MADE, never by the host of its feed**: the
+ * three cdn.kolomona.com feeds and the ericpp.github.io one are v4vmusic.com
+ * playlists. A row is matched to its app by `feedUrlKey`, because Podcast Index
+ * hands back its own spelling of a URL (`groupCommunityRows`).
+ *
+ * **A third app:** add an entry with its own `urls`, add those URLs to
+ * `COMMUNITY_PLAYLIST_URLS` (the route and the search roster read only that
+ * list), and give v4vmusic.com its own list without them. Keep
+ * `COMMUNITY_PLAYLIST_URLS` an array of quoted strings:
+ * `scripts/e2e-device-favorites.mjs` reads it as text, by position.
+ */
+export const COMMUNITY_PLAYLIST_APPS: readonly PlaylistApp[] = [
+  {
+    id: 'v4vmusic',
+    name: 'v4vmusic.com',
+    // The page with the "Create Playlist" button, read from its page bundle on
+    // 2026-12-04 (its strings ask the listener to log in; not tried, since
+    // nothing is written to v4vmusic.com). `/playlists/new`, `/create` and
+    // `/my-playlists` all 404.
+    makeUrl: 'https://v4vmusic.com/playlists',
+    urls: COMMUNITY_PLAYLIST_URLS,
+  },
+];
 
 /**
  * Community playlists: BMB-hosted musicL feeds that listeners publish. The leaf

@@ -81,6 +81,13 @@ export interface Collection {
    * that half is MISSING — said by name, never folded into `listed`.
    */
   storeDown?: boolean;
+  /**
+   * Community only: how many of `feeds`, from the front, came from the store —
+   * the playlists made on THIS app. `/playlists` groups the rows by the app they
+   * were made on, and this is the store's own word for which rows are ours,
+   * whatever URL a row carries.
+   */
+  stored?: number;
 }
 
 /**
@@ -167,13 +174,14 @@ async function loadCommunity(onStored?: (feeds: Podcast[]) => void): Promise<Col
     // The curated half failed outright. With stored rows in hand the page can
     // still show them, with the curated ones counted as missing.
     if (!stored.length) return null;
-    return { feeds: stored, listed: stored.length + curated.length - dupes, couldNotAskPi: false, storeDown };
+    return { feeds: stored, listed: stored.length + curated.length - dupes, couldNotAskPi: false, storeDown, stored: stored.length };
   }
   return {
     feeds: [...stored, ...rest.feeds.filter((f) => !have.has(f.url))],
     listed: stored.length + rest.listed - dupes,
     couldNotAskPi: rest.couldNotAskPi,
     storeDown,
+    stored: stored.length,
   };
 }
 
