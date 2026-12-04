@@ -1611,7 +1611,14 @@ function persistMuted(identity: NostrIdentity | null, state: MuteListState) {
   }
   if (!identity) return; // guest mutes stay local — can't sign without a key
   schedulePublishMuteList(
-    identity.pubkey,
+    {
+      pubkey: identity.pubkey,
+      signedIn: () => useApp.getState().identity?.pubkey === identity.pubkey,
+      onUnsent: () => {
+        if (storage.muted.keepUnpublished(identity.npub)) return;
+        console.warn('[mutes] the unpublished change did not reach storage — it will not survive a reload');
+      },
+    },
     () => storage.muted.get(identity.npub),
     resolvePublishRelays(identity),
     // Remember the ciphertext this publish wrote. We built it, so we know its

@@ -103,6 +103,8 @@
     "e2e:gifgrid": "node --experimental-strip-types scripts/e2e-gif-grid.mjs",
     "e2e:resume": "node scripts/e2e-resume.mjs",
     "e2e:mutes": "node scripts/e2e-mutes.mjs",
+    "e2e:accountswitch": "node scripts/e2e-account-switch.mjs",
+    "e2e:signoutsaving": "node scripts/e2e-signout-saving.mjs",
     "e2e:replyspam": "node scripts/e2e-reply-spam.mjs",
     "e2e:bunkerrestore": "node scripts/e2e-bunker-restore.mjs",
     "e2e:boostnote": "node scripts/e2e-boost-note-signer.mjs",

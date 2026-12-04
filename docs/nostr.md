@@ -1152,6 +1152,113 @@ stale `ok: true` gates the kind:3 publish path.)
 
 🚫 on a `<NoteCard>` mutes that author. Interoperates with Damus/Amethyst/Coracle. `MuteListState` (`lib/nostr/mutes.ts`) carries parallel **public** p-tags (event tags) and **private** p-tags (an encrypted JSON tag-array in `event.content`). New mutes go private (Damus default); when the private half cannot be opened, the read path parks the raw ciphertext in `unreadablePrivateContent` and the publish path passes it through verbatim — **we never destroy private mutes set in another client** — while new mutes degrade to public p-tags. Non-`p` tags (`e`, `t`, `word`) are preserved verbatim too.
 
+### A mute list belongs to one account, and the account can change mid-wait (#785)
+
+The store holds ONE mute list and ONE status, the publish waits 1.5 s, and the
+signer is whatever is active when it is asked. So a read or a publish that
+account A started kept going after the user switched to B: A's mutes and A's
+"couldn't open your private mute list" line appeared on B's screen, and A's list,
+signed by B's key, REPLACED B's list on the relays. Reproduced with an extension,
+a remote signer and a pasted key. Three guards, each owning its own checks in
+`npm run e2e:accountswitch`:
+
+- **`hydrateMutes` returns when its account is no longer the store's `identity`**,
+  before it writes anything and again after the read. The store's identity and not
+  `storage.npub`, which another tab can change.
+- **`publishMuteList` takes a `MuteListOwner` and asks `signedIn()` before the
+  encrypt and again before the signature.** Signed out counts as no: a signer is
+  not asked after its account left.
+- **`signAndPublish({ owner })` compares the signature's pubkey and publishes
+  nothing on a mismatch** (`WrongSignerError`). It is the only one that sees an
+  extension or a remote signer change accounts by itself.
+
+**Mute, then switch inside the 1.5 s: the change is kept, not published under the
+wrong key, and not lost.** It is already saved under A, and the refusal calls
+`storage.muted.keepUnpublished`, which makes that copy newer than anything
+published so far. So A's next sign-in on this device takes the local-ahead branch
+and publishes it. Three details are load-bearing:
+
+- **The newer date.** Without it a change in the same second as A's previous
+  publish TIES with it, `nostrNewer` is a `>=`, and the change disappears with
+  nothing said.
+- **Only a change the USER made gets it, never a publish the load started.** A read
+  that nothing answered looks like "no event", so the load republishes a copy that
+  may be old. With a new date on it, A's next sign-in replaced a newer list from
+  A's other device.
+- **The timer is per account.** With one for all, B's first mute cancelled A's
+  waiting publish before it could be refused.
+
+Publishing during the sign-out instead was rejected: a remote signer is
+disconnected and a pasted key erased in the same press. The result is as if the
+change had gone out at the moment of the refusal: a list that another device
+publishes after that wins, and one it published before that does not.
+
+### A sign-out while a save is on its way asks first
+
+Chad, 2026-12-04, on the gap the section above left open for favorites and the
+settings backup: "make sure nothing's being saved while someone's logging out ...
+if a process is underway and someone tries to log out, maybe give them a
+warning". So `useSignOut` asks **"Still saving"** before anything else
+(`components/nostr-auth/saving-dialog.tsx`) whenever `savesPending()`
+(`lib/nostr/debounced-publish.ts`) says a save is still on its way. With nothing
+pending it asks nothing, and sign-out stays one press.
+
+- **What counts as pending.** Every delayed publish of an account's list goes
+  through `createScheduledPublish` — mutes, favorites, the settings backup, the
+  favorites privacy choice — and counts from the moment it is scheduled until
+  its publish settles. A signature `signAndPublish` waits for counts too, but
+  **only until the signer answers**: the relays' half cannot go out under another
+  account, and a slow relay must not stand in front of every sign-out. **A new
+  delayed publish uses `createScheduledPublish`, never a bare `setTimeout`**, or
+  sign-out cannot see it.
+- **Wait** starts every waiting save at once (`flushScheduledSaves`), then signs
+  out when nothing is pending. A signer that never answers would hold it
+  forever, so after 10 s the card says so and counts down, and **30 s after Wait
+  it signs out by itself**, as "Sign out anyway" does (Chad: "b"). Whoever
+  pressed Wait asked to be signed out, and on a shared device a hung signer must
+  not keep the account and its NWC credential signed in. **"Sign out anyway"
+  stays live throughout.** With a `'local'` signer the limit only ends the
+  wait: the sign-out then asks its erase confirm as always, and never erases the
+  key by itself. (A local signer signs in this tab, so in practice it never
+  reaches the limit.)
+- **Sign out anyway** cancels nothing. A waiting mute publish still fires, is
+  refused for the account that left, and stays saved on this device (the section
+  above). A waiting favorites or settings publish goes as it did before this
+  question existed: their owner checks are still "not yet".
+- **× (or Escape, or the backdrop)** keeps the account signed in; the save goes
+  on by itself.
+- **Each sign-out starts a new count** (`forgetPendingSaves`, Chad: "c"). A
+  signature the old signer never answered stays pending for the life of the tab,
+  so every later sign-out — another account's too — asked about it. Nothing is
+  cancelled: a waiting timer still fires and its run counts from then.
+- **A sign-out belongs to the account that pressed it.** The question and the
+  `'local'` erase confirm are waits, and the account can change during one (a
+  failed restore, a sign-in). Run on, the old sign-out stashed B's NWC URI under
+  A's npub — handed to A at A's next sign-in in that tab — signed B out and
+  revoked B's bunker pairing, with no press from B (review gate, PR #787). So the
+  question closes when the store's account changes, and `signout()` stops after
+  each wait unless the account is still the one that pressed, read from the
+  store.
+- **A sign-out nobody pressed asks nothing** (`signout({ ask: false })`).
+  `<NostrAuth>`'s focus check signs out when the extension reports another
+  account and then will not give it. The extension already holds the other key,
+  so "Wait" would sign the leaving account's list with it, and × would keep the
+  leaving account signed in over that key (review gate, PR #787). It goes at
+  once, as every sign-out did before the question existed.
+- **The question ends with its card.** When the menu that drew it unmounts, it
+  ends as × does. Left open, a "Wait" would sign out whenever the signer
+  answered, with no card, no countdown and no 30 s limit. A backstop: the
+  now-playing screen's × pops the card's history entry first, which closes the
+  question as × anyway (measured), and no press reaches the unmount itself.
+
+Pinned by `npm run e2e:signoutsaving`: nothing pending is one press; a pending
+mute and a pending favorite each reach the relay under the account's own key
+before the sign-out; "anyway" signs out at once; × stays signed in; a signer that
+never answers (the sign-out by itself at 30 s, then a next sign-out that asks
+nothing); the now-playing screen's menu, which shares `useSignOut`; an account
+change under an open question; the extension's account change, which signs out
+at once with no question; and the now-playing screen's × under "Wait".
+
 ### The private half is not NIP-04 — it is whatever the writer used
 
 NIP-51 originally specified NIP-04 for private list items and later moved them

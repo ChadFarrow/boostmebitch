@@ -1868,6 +1868,23 @@ export const storage = {
       if (cur.knownPrivateContent === content) return true;
       return storage.muted.set(npub, { ...cur, knownPrivateContent: content });
     },
+    /**
+     * A change the user made here was NOT published (its account left, another
+     * key answered, the signer said no): make the saved copy newer than anything
+     * published so far, so `hydrateMutes` takes its local-ahead branch at this
+     * account's next sign-in. Never for a publish a page load started — see
+     * `MuteListOwner.onUnsent`.
+     * Without it a change made in the same second as the account's previous
+     * publish ties with that publish, the relay's copy wins the tie, and the
+     * change is gone with nothing said (#785).
+     */
+    keepUnpublished: (npub: string | null | undefined): boolean => {
+      const cur = storage.muted.get(npub);
+      return storage.muted.set(npub, {
+        ...cur,
+        updatedAt: Math.max(cur.updatedAt, Math.floor(Date.now() / 1000)) + 1,
+      });
+    },
   },
 
   /**
