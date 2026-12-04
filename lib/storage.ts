@@ -1869,9 +1869,11 @@ export const storage = {
       return storage.muted.set(npub, { ...cur, knownPrivateContent: content });
     },
     /**
-     * A publish of this list was REFUSED (its account left, or another key
-     * answered): make the saved copy newer than anything published so far, so
-     * `hydrateMutes` takes its local-ahead branch at this account's next sign-in.
+     * A change the user made here was NOT published (its account left, another
+     * key answered, the signer said no): make the saved copy newer than anything
+     * published so far, so `hydrateMutes` takes its local-ahead branch at this
+     * account's next sign-in. Never for a publish a page load started — see
+     * `MuteListOwner.onUnsent`.
      * Without it a change made in the same second as the account's previous
      * publish ties with that publish, the relay's copy wins the tie, and the
      * change is gone with nothing said (#785).

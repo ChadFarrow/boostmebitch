@@ -19,6 +19,8 @@
 //
 //   1. A's list finishes loading after B signed in. B's screen keeps B's mutes,
 //      and nothing of A's is signed by B.
+//      Also: A's read fails (1b), and a load that finds no list republishes
+//      A's OLD copy and is refused. That must not make the old copy the newest (1c).
 //   2. A unmutes someone and switches to B inside the 1.5 s. Nothing of A's is
 //      signed by B, A's change stays saved on this device, and it is published
 //      under A's key the next time A signs in.
@@ -53,6 +55,7 @@ const PORT = await relay.ready;
 // ---- the extension ---------------------------------------------------------
 let active = null; // the account the extension answers for
 let holdDecrypt = false;
+let holdEncrypt = false;
 let held = []; // decrypts waiting for `release()`
 let signedBy = []; // { kind, pk } of every signature the app got
 let encryptedBy = []; // the key behind every encrypt the app asked for
@@ -93,7 +96,7 @@ async function freshBrowser() {
       } catch (e) { err = String(e?.message ?? e); }
       await js(`window.__bmbResolve?.(${JSON.stringify(rid)}, ${JSON.stringify({ out, err })})`).catch(() => {});
     };
-    if (fn === 'nip44.decrypt' && holdDecrypt) held.push(answer);
+    if ((fn === 'nip44.decrypt' && holdDecrypt) || (fn === 'nip44.encrypt' && holdEncrypt)) held.push(answer);
     else await answer();
   });
   await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
@@ -341,6 +344,29 @@ async function remoteSigner(who) {
 }
 
 // ===========================================================================
+console.log('\n1c. A page load that finds no list republishes A\'s OLD copy, and that publish is refused');
+// ===========================================================================
+{
+  const A = account();
+  const B = account();
+  seed(A, [['p', X], ['p', Y]], '', T0 + 500); // A's other device published this
+  const oldCopy = muteCache({ publicPubkeys: [X], updatedAt: T0 });
+  // A relay that does not hold A's list. To the app that is the same `null` as a read that nothing answered.
+  const other = createRelay({ port: 0, log: null, onEvent: () => {} });
+  const otherPort = await other.ready;
+  await loadAs(A, oldCopy, `localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify([`ws://127.0.0.1:${otherPort}`]))});`);
+  active = B; // so the signature of that publish is the wrong one
+  t.ok('the load started a publish of the old copy', await until2(async () => signedBy.some((s) => s.kind === 10000 && s.pk === B.pk), 30000));
+  await wait(1500);
+  await js(`localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify([`ws://127.0.0.1:${PORT}`]))})`);
+  t.ok('A signs out and in again, and the relay answers', await switchTo(A));
+  t.ok('A\'s newer list is on screen', await until2(async () => (await mutedOnScreen()).length === 2, 20000), JSON.stringify(await mutedOnScreen()));
+  await wait(4000);
+  t.equal('...and it is still the newest one on the relay', pTags(onRelay(A)), [X, Y]);
+  other.close?.();
+}
+
+// ===========================================================================
 console.log('\n2. A unmutes someone and switches to B inside the 1.5 s');
 // ===========================================================================
 {
@@ -407,6 +433,28 @@ console.log('\n2. A unmutes someone and switches to B inside the 1.5 s');
   t.ok('A signs in again', await switchTo(A));
   t.ok('A\'s unmute is published then, under A\'s key', await until2(async () => JSON.stringify(pTags(onRelay(A))) === JSON.stringify([KEEP]), 20000), JSON.stringify(pTags(onRelay(A))));
   t.equal('...and B\'s list is still B\'s own', pTags(onRelay(B)), [W]);
+}
+
+{
+  console.log('  2e. the switch happens while A\'s signer still encrypts');
+  const A = account();
+  const B = account();
+  seed(A, [['p', X], ['p', KEEP]], nip44.v2.encrypt(JSON.stringify([['p', Y]]), A.convo), T0);
+  seed(B, [['p', Z]], '', T0);
+  await loadAs(A, null);
+  t.ok('A\'s three mutes are on screen', await until2(async () => (await mutedOnScreen()).length === 3, 25000));
+  await wait(1500);
+  holdEncrypt = true;
+  await press([unmute(X)]);
+  t.ok('the publish waits for the encrypt', await until2(async () => held.length > 0, 10000));
+  t.ok('the app switched to B', await switchTo(B));
+  holdEncrypt = false;
+  for (const answer of held.splice(0)) await answer();
+  await wait(3000);
+  t.equal('no mute list was signed, with either key', lists().length, 0);
+  t.equal('B\'s list on the relay is B\'s own', pTags(onRelay(B)), [Z]);
+  t.ok('A signs in again', await switchTo(A));
+  t.ok('A\'s unmute is published then, under A\'s key', await until2(async () => JSON.stringify(pTags(onRelay(A))) === JSON.stringify([KEEP]), 20000), JSON.stringify(pTags(onRelay(A))));
 }
 
 // ===========================================================================

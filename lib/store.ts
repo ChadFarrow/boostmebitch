@@ -1605,7 +1605,10 @@ function persistMuted(identity: NostrIdentity | null, state: MuteListState) {
     {
       pubkey: identity.pubkey,
       signedIn: () => useApp.getState().identity?.pubkey === identity.pubkey,
-      onRefused: () => { storage.muted.keepUnpublished(identity.npub); },
+      onUnsent: () => {
+        if (storage.muted.keepUnpublished(identity.npub)) return;
+        console.warn('[mutes] the unpublished change did not reach storage — it will not survive a reload');
+      },
     },
     () => storage.muted.get(identity.npub),
     resolvePublishRelays(identity),

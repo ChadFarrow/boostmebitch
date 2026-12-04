@@ -1176,14 +1176,22 @@ a remote signer and a pasted key. Three guards, each owning its own checks in
 wrong key, and not lost.** It is already saved under A, and the refusal calls
 `storage.muted.keepUnpublished`, which makes that copy newer than anything
 published so far. So A's next sign-in on this device takes the local-ahead branch
-and publishes it. Two details are load-bearing. Without the newer date a change in
-the same second as A's previous publish TIES with it, `nostrNewer` is a `>=`, and
-the change disappears with nothing said. And the timer is per account, because with
-one for all, B's first mute cancelled A's waiting publish before it could be
-refused. Publishing during the sign-out instead was rejected: a remote signer is
-disconnected and a pasted key erased in the same press. The limit is the one every
-unpublished mute has: if another device publishes a newer list before A comes back,
-that list wins.
+and publishes it. Three details are load-bearing:
+
+- **The newer date.** Without it a change in the same second as A's previous
+  publish TIES with it, `nostrNewer` is a `>=`, and the change disappears with
+  nothing said.
+- **Only a change the USER made gets it, never a publish the load started.** A read
+  that nothing answered looks like "no event", so the load republishes a copy that
+  may be old. With a new date on it, A's next sign-in replaced a newer list from
+  A's other device.
+- **The timer is per account.** With one for all, B's first mute cancelled A's
+  waiting publish before it could be refused.
+
+Publishing during the sign-out instead was rejected: a remote signer is
+disconnected and a pasted key erased in the same press. The result is as if the
+change had gone out at the moment of the refusal: a list that another device
+publishes after that wins, and one it published before that does not.
 
 ### The private half is not NIP-04 — it is whatever the writer used
 

@@ -1,7 +1,7 @@
 import type { EventTemplate } from 'nostr-tools';
 import { escapeJsonForAmber } from './amber-safe-text';
 import { DEFAULT_RELAYS } from './relays';
-import { signAndPublish, WrongSignerError, type PublishedNote } from './publish';
+import { signAndPublish, type PublishedNote } from './publish';
 import {
   getNip04,
   getNip44,
@@ -244,25 +244,30 @@ export interface MuteListOwner {
   pubkey: string;
   /** Asked again after every wait. Signed out counts as no. */
   signedIn: () => boolean;
-  /** The publish was refused: keep the saved copy as the newer one
-   *  (`storage.muted.keepUnpublished`). */
-  onRefused: () => void;
+  /**
+   * The publish did not go out. ONLY for a change the user made, and it keeps the
+   * saved copy as the newest one (`storage.muted.keepUnpublished`).
+   *
+   * Never for a publish the LOAD started: `fetchMutedPubkeys` answers `null` for
+   * "nothing answered" as well as for "no event", so the copy it republishes may
+   * be old, and a new date on it would replace a newer list from another device
+   * at the next sign-in.
+   */
+  onUnsent?: () => void;
 }
-
-class OwnerLeftError extends Error {}
 
 /**
  * Refuse a list whose account is no longer the one signed in (#785). The signer
  * is whatever is active NOW, and kind:10000 is replaceable: account A's list
  * signed by account B's key replaces B's list, with no undo.
  *
- * A refusal loses nothing: the change is saved on this device under its own
- * account, `onRefused` makes that copy newer than anything published, and
- * `hydrateMutes` publishes a newer local copy at that account's next sign-in.
+ * A refusal loses no change: it is saved on this device under its own account,
+ * `onUnsent` makes that copy newer than anything published, and `hydrateMutes`
+ * publishes a newer local copy at that account's next sign-in.
  */
 function assertOwnerSignedIn(owner: MuteListOwner): void {
   if (owner.signedIn()) return;
-  throw new OwnerLeftError(
+  throw new Error(
     'its account signed out or was switched first. The change is saved on this device '
     + 'and is published the next time that account signs in here',
   );
@@ -396,12 +401,13 @@ export async function publishMuteList(
 //
 // ONE TIMER PER ACCOUNT. With one for all, account B's first mute cancelled a
 // publish account A still had waiting, and nothing refused it out loud.
-const schedules = new Map<string, ReturnType<typeof createScheduledPublish>>();
-function scheduleFor(pubkey: string) {
-  const known = schedules.get(pubkey);
+interface Slot { run: ReturnType<typeof createScheduledPublish>; onUnsent?: () => void }
+const slots = new Map<string, Slot>();
+function slotFor(pubkey: string): Slot {
+  const known = slots.get(pubkey);
   if (known) return known;
-  const made = createScheduledPublish('mutes');
-  schedules.set(pubkey, made);
+  const made: Slot = { run: createScheduledPublish('mutes') };
+  slots.set(pubkey, made);
   return made;
 }
 export function schedulePublishMuteList(
@@ -411,11 +417,17 @@ export function schedulePublishMuteList(
   onPrivateContentKnown?: (content: string) => void,
   delayMs = 1500,
 ) {
-  scheduleFor(owner.pubkey)(async () => {
+  const slot = slotFor(owner.pubkey);
+  // A load's publish may replace the waiting publish of a change the user made.
+  // That change still has to survive a refusal.
+  slot.onUnsent = owner.onUnsent ?? slot.onUnsent;
+  slot.run(async () => {
+    const onUnsent = slot.onUnsent;
+    slot.onUnsent = undefined;
     try {
       await publishMuteList(owner, getState(), relays, onPrivateContentKnown);
     } catch (e) {
-      if (e instanceof OwnerLeftError || e instanceof WrongSignerError) owner.onRefused();
+      onUnsent?.();
       throw e; // the scheduler says it in the console
     }
   }, delayMs);

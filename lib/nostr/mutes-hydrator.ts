@@ -49,11 +49,8 @@ export async function hydrateMutes(
   // `storage.npub`: another tab may sign in as someone else.
   const signedIn = () => useApp.getState().identity?.pubkey === identity.pubkey;
   if (!signedIn()) return;
-  const owner: MuteListOwner = {
-    pubkey: identity.pubkey,
-    signedIn,
-    onRefused: () => { storage.muted.keepUnpublished(identity.npub); },
-  };
+  // No `onUnsent`: what this publishes is no change the user made here.
+  const owner: MuteListOwner = { pubkey: identity.pubkey, signedIn };
   // NOT ON A USER-INITIATED RETRY. `<MutesSyncNotice>` renders on
   // `mutesSync === 'degraded'`, so clearing it here unmounted the notice the
   // instant its button was pressed: `loading…` never appeared, and a retry that
