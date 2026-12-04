@@ -110,8 +110,16 @@ export function useSavingCheck(): [() => Promise<boolean>, ReactNode] {
         {waiting && (
           <p role="status">
             {phase === 'slow'
-              ? `Your signer has not answered yet. Check it, or sign out anyway. Without an answer, you are signed out in ${left}\u00a0${left === 1 ? 'second' : 'seconds'}.`
+              ? 'Your signer has not answered yet. Check it, or sign out anyway.'
               : 'Saving. You are signed out when it is done.'}
+          </p>
+        )}
+        {/* Outside the live region: a status region is read again whole at
+            each change, so a number that changes each second would repeat the
+            sentence above twenty times to a screen reader. */}
+        {phase === 'slow' && (
+          <p data-countdown>
+            {`Without an answer, you are signed out in ${left}\u00a0${left === 1 ? 'second' : 'seconds'}.`}
           </p>
         )}
       </div>

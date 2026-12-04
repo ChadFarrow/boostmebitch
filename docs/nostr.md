@@ -1217,7 +1217,10 @@ pending it asks nothing, and sign-out stays one press.
   it signs out by itself**, as "Sign out anyway" does (Chad: "b"). Whoever
   pressed Wait asked to be signed out, and on a shared device a hung signer must
   not keep the account and its NWC credential signed in. **"Sign out anyway"
-  stays live throughout.**
+  stays live throughout.** With a `'local'` signer the limit only ends the
+  wait: the sign-out then asks its erase confirm as always, and never erases the
+  key by itself. (A local signer signs in this tab, so in practice it never
+  reaches the limit.)
 - **Sign out anyway** cancels nothing. A waiting mute publish still fires, is
   refused for the account that left, and stays saved on this device (the section
   above). A waiting favorites or settings publish goes as it did before this

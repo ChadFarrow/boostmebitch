@@ -222,7 +222,8 @@ const until2 = async (fn, ms = 15000) => {
 };
 const dialogState = () => js(`JSON.stringify((() => { const d = ${DIALOG}; if (!d) return null;
   return { text: d.innerText, buttons: [...d.querySelectorAll('button')].map((b) => b.textContent.trim()), focused: document.activeElement?.textContent?.trim() ?? null,
-    status: d.querySelector('[role="status"]')?.textContent ?? null }; })())`).then(JSON.parse);
+    status: d.querySelector('[role="status"]')?.textContent ?? null,
+    countdown: d.querySelector('[data-countdown]')?.textContent ?? null }; })())`).then(JSON.parse);
 const lists = (kind, who) => published.filter((e) => e.kind === kind && e.pubkey === who.pk);
 
 /** Open the account menu and expand "Muted accounts". */
@@ -383,7 +384,8 @@ if (want(6)) {
   t.ok('after 10 s it says the signer has not answered', await until(`(${DIALOG})?.querySelector('[role="status"]')?.textContent.includes('has not answered')`, 12000));
   d = await dialogState();
   t.ok('...and still offers Sign out anyway', d?.buttons.includes('Sign out anyway'), JSON.stringify(d));
-  t.ok('...and counts down to the sign-out by itself', /signed out in \d+\sseconds?\./.test(d?.status ?? ''), d?.status);
+  t.ok('...and counts down to the sign-out by itself', /signed out in \d+\sseconds?\./.test(d?.countdown ?? ''), d?.countdown);
+  t.ok('...outside the live region, so a screen reader does not reread it each second', !/signed out in/.test(d?.status ?? ''), d?.status);
   await shoot('still-saving-slow');
   t.ok('at 30 s it signs out by itself', await until2(async () => !(await signedIn()), 25000));
   const out = await js('window.__signedOutAt');
