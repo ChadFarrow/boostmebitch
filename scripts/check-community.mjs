@@ -365,7 +365,7 @@ check('suffix junk -> null', communityIdFromFeedUrl(communityFeedUrl(id) + '?x=1
   check('groups: in apps order, each row under its own app', g.apps.map((x) => x.app.id).join() === 'a,b' && titles(g.apps[1].rows) === 'x');
   check('groups: a row no app names is OTHER, never under an app', titles(g.other) === 'z');
   check('groups: listed is the app\'s distinct feeds', g.apps[0].listed === 3 && g.apps[1].listed === 1);
-  // An outside app that also lists a BMB feed (v4vmusic.com lists four): it stays this app's,
+  // An outside app that also lists a BMB feed (v4vmusic.com listed four on 2026-12-04): it stays this app's,
   // and the app's count does not report it missing.
   const both = groupCommunityRows([row(BMB_FEED, 'stored')], [{ id: 'c', urls: [BMB_FEED, 'https://c.example/f.xml'] }], isStored);
   check('groups: a BMB feed an outside app lists is this app\'s', titles(both.stored) === 'stored' && both.apps[0].rows.length === 0);

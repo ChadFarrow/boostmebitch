@@ -195,9 +195,10 @@ export const COMMUNITY_PLAYLIST_APPS: readonly PlaylistApp[] = [
   {
     id: 'v4vmusic',
     name: 'v4vmusic.com',
-    // The page with the "Create Playlist" button (it asks the listener to sign
-    // in); read 2026-12-04. No other make page exists: `/playlists/new`,
-    // `/create` and `/my-playlists` all 404.
+    // The page with the "Create Playlist" button, read from its page bundle on
+    // 2026-12-04 (its strings ask the listener to log in; not tried, since
+    // nothing is written to v4vmusic.com). `/playlists/new`, `/create` and
+    // `/my-playlists` all 404.
     makeUrl: 'https://v4vmusic.com/playlists',
     urls: COMMUNITY_PLAYLIST_URLS,
   },

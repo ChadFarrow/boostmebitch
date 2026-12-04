@@ -3061,7 +3061,7 @@ export interface CommunityAppGroup<A> {
  *
  * - **`stored`**: the rows `isStored` claims, the playlists made on THIS app (the
  *   page passes the rows the store answered). Asked FIRST, so a BMB feed that an
- *   outside app also lists (v4vmusic.com's public list names four) stays a BMB
+ *   outside app also lists (v4vmusic.com's public list named four on 2026-12-04) stays a BMB
  *   playlist.
  * - **`apps`**: one group per app, in `apps` order, each row under the FIRST app
  *   whose `urls` hold its `feedUrlKey`. Never the exact string: Podcast Index
