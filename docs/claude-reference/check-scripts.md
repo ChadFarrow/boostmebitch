@@ -39,7 +39,7 @@ Moved word for word from `CLAUDE.md` on 2026-11-29, so the files every session l
 | `check:cache` | `createBoundedCache` — the age, entry AND byte bounds | memory grows unbounded |
 | `check:fanout` | `probeThenBatch`, `PI_FANOUT` — the bounded PI fan-out | a rate-limited burst repeats on every load |
 | `check:playlistdb` | `dbRowToEpisode` — another app's DB row as a track we render, with no payee | a mapped column type-checks and pays the wrong payee |
-| `check:community` | `validatePlaylistDraft`, `artVerdict`, `cleanText`, `buildPlaylistFeedXml`, `buildPublisherFeedXml`, `verifyNip98`… | a feed no app parses, or a write by a non-owner |
+| `check:community` | `validatePlaylistDraft`, `artVerdict`, `cleanText`, `buildPlaylistFeedXml`, `buildPublisherFeedXml`, `verifyNip98`, `curatedSourceFor` and the curated list… | a feed no app parses, a write by a non-owner, or a credit line lost to Podcast Index's spelling of a URL |
 | `check:favbackup` | `lib/favorites-export.ts` — what a backup file must prove before we republish it — and `checkRestore`/`restoreTags`, what a restore flags and repairs | a tampered file republishes a list nobody signed |
 | `check:relaysocket` | `reclaimSocket`, `installNip46Resubscribe` — a socket or NIP-46 subscription the pin drops | publishes or answers reach nobody |
 | `check:playlistarchive` | `scripts/playlist-archive.mjs` — the GitHub copy of every community playlist | a copy deleted on a short list, or overwritten by an error page |

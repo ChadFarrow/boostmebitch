@@ -6,6 +6,7 @@ import {
   COMMUNITY_FEED_ORIGIN, COMMUNITY_FEED_PATH, COMMUNITY_PLAYLISTS_ON,
   communityFeedUrl, communityCoverUrl, communityIdFromFeedUrl, coverVersion,
   COMMUNITY_PUBLISHER_PATH, communityPublisherFeedUrl,
+  COMMUNITY_PLAYLIST_URLS, COMMUNITY_PLAYLIST_SOURCES,
 } from '../lib/curated-playlists.ts';
 import {
   validatePlaylistDraft, artVerdict, withIndexFeedUrls, MAX_PLAYLIST_BODY_BYTES, MAX_SONGS, MAX_URL_LEN,
@@ -28,7 +29,7 @@ import { bech32 } from '@scure/base';
 import { generateSecretKey, finalizeEvent, getPublicKey, verifyEvent } from 'nostr-tools/pure';
 import { getToken, validateEventMethodTag } from 'nostr-tools/nip98';
 import { verifyNip98, adminPubkeys, authMessage } from '../lib/community/auth.ts';
-import { communityPlaylistToPodcast, fnvHash, playlistBoostContext, heardOnLines } from '../lib/util.ts';
+import { communityPlaylistToPodcast, fnvHash, playlistBoostContext, heardOnLines, curatedSourceFor, feedUrlKey } from '../lib/util.ts';
 import { composeCover, noteSvg } from '../lib/community/cover-compose.ts';
 import sharp from 'sharp';
 import { BRANDS } from '../lib/brand.ts';
@@ -295,6 +296,37 @@ check('round trip', communityIdFromFeedUrl(communityFeedUrl(id)) === id);
 check('non-uuid -> null', communityIdFromFeedUrl(`${COMMUNITY_FEED_ORIGIN}/feeds/playlists/x.xml`) === null);
 check('other origin -> null', communityIdFromFeedUrl(`https://evil.example/feeds/playlists/${id}.xml`) === null);
 check('undefined -> null', communityIdFromFeedUrl(undefined) === null);
+
+// The curated Community list and the credit line of its rows (curatedSourceFor).
+{
+  const keys = COMMUNITY_PLAYLIST_URLS.map(feedUrlKey);
+  check('curated list: no feed listed twice', new Set(keys).size === keys.length);
+  check('curated list: every entry is https', COMMUNITY_PLAYLIST_URLS.every((u) => u.startsWith('https://')));
+  check('curated sources: every source names a listed feed',
+    Object.keys(COMMUNITY_PLAYLIST_SOURCES).every((f) => keys.includes(feedUrlKey(f))));
+  check('curated sources: every page is a v4vmusic.com playlist page',
+    Object.values(COMMUNITY_PLAYLIST_SOURCES).every((h) => /^https:\/\/v4vmusic\.com\/\?playlist=[a-z0-9]+$/.test(h)));
+  const V4V = 'https://v4vmusic.com/playlist/aa66cc11-ea7e-40c9-acfb-e78ef2b3ad14.xml';
+  const PAGE = 'https://v4vmusic.com/?playlist=cmq3tm4g2021eod0inlrfp476';
+  const ELSEWHERE = 'https://ericpp.github.io/rss/herbivore_college_years.xml';
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  check('credit: a feed on v4vmusic.com is "made on" it',
+    same(curatedSourceFor(V4V, COMMUNITY_PLAYLIST_SOURCES), { href: PAGE, text: 'made on v4vmusic.com' }));
+  check('credit: a feed kept on another host is "listed on" v4vmusic.com',
+    curatedSourceFor(ELSEWHERE, COMMUNITY_PLAYLIST_SOURCES)?.text === 'listed on v4vmusic.com');
+  // Podcast Index hands back its own spelling of a URL; the credit must survive it.
+  const piSpelling = V4V.replace('https://', 'http://') + '/';
+  check('credit: matched by feedUrlKey, so PI\'s spelling keeps it',
+    curatedSourceFor(piSpelling, COMMUNITY_PLAYLIST_SOURCES)?.href === PAGE);
+  const naive = (u, m) => (m[u] ? { href: m[u] } : null);
+  check('credit: an exact-string lookup loses PI\'s spelling (the naive version fails)',
+    naive(piSpelling, COMMUNITY_PLAYLIST_SOURCES) === null);
+  check('credit: an unlisted feed has none', curatedSourceFor('https://example.com/feed.xml', COMMUNITY_PLAYLIST_SOURCES) === null);
+  check('credit: no URL, none', curatedSourceFor(undefined, COMMUNITY_PLAYLIST_SOURCES) === null);
+  check('credit: a page that is not https gives none',
+    curatedSourceFor('https://a.example/f.xml', { 'https://a.example/f.xml': 'javascript:alert(1)' }) === null
+    && curatedSourceFor('https://a.example/f.xml', { 'https://a.example/f.xml': 'http://a.example/p' }) === null);
+}
 check('suffix junk -> null', communityIdFromFeedUrl(communityFeedUrl(id) + '?x=1') === null);
 check('coverVersion', coverVersion('2026-11-12T00:00:00.000Z') === 1794441600);
 

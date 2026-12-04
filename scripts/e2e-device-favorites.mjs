@@ -31,8 +31,8 @@
 //   6. No horizontal overflow at 390 (CDP phone emulation) and 1280, and the
 //      device heart clears 24×24.
 //
-// The playlist rows are STUBBED over CDP `Fetch` (`/api/search`, the community
-// store, the publisher feed), so the run does not depend on Podcast Index or on
+// The playlist rows are STUBBED over CDP `Fetch` (`/api/curated-playlists`, the
+// community store, the publisher feed), so the run does not depend on Podcast Index or on
 // the feed hosts. NOTHING REACHES A PUBLIC RELAY: `bmb:relays` names only the
 // local relay, and the key is generated per run.
 
@@ -45,8 +45,8 @@ const APP = process.env.APP_URL ?? 'http://127.0.0.1:3000';
 await requireApp(APP, `Nothing is serving ${APP}. Start it with \`npm run dev\` in another terminal.`);
 
 // ---- the fixture ------------------------------------------------------------
-// The curated URLs the Community section asks `/api/search` about, read from
-// the list itself so the stubs follow it.
+// The curated URLs the Community section reads through `/api/curated-playlists`,
+// read from the list itself so the stubs follow it.
 const curated = [...readFileSync(new URL('../lib/curated-playlists.ts', import.meta.url), 'utf8')
   .split('export const COMMUNITY_PLAYLIST_URLS')[1]
   .split('];')[0]
@@ -90,7 +90,7 @@ page.on((m) => {
 // The stubs. Only the reads that build /playlists' rows; everything else is the
 // real app.
 await send('Fetch.enable', { patterns: [
-  { urlPattern: '*/api/search?*', requestStage: 'Request' },
+  { urlPattern: '*/api/curated-playlists*', requestStage: 'Request' },
   { urlPattern: '*/api/community-playlists*', requestStage: 'Request' },
   { urlPattern: '*/api/publisher?*', requestStage: 'Request' },
   { urlPattern: '*/api/playlist-counts?*', requestStage: 'Request' },
@@ -101,9 +101,11 @@ page.on(async (m) => {
   const u = new URL(request.url);
   let status = 200;
   let body;
-  if (u.pathname === '/api/search') {
-    body = searchAnswer(u.searchParams.get('q'));
-    if (!body) { status = 404; body = { error: 'stub: not listed' }; }
+  if (u.pathname === '/api/curated-playlists') {
+    // The four stubbed entries resolve; the rest of the list is "could not be
+    // loaded", as a real route reports a feed it could not read.
+    const feeds = curated.map((q) => searchAnswer(q)?.feeds?.[0]).filter(Boolean);
+    body = { feeds, listed: new Set(curated).size, couldNotAskPi: false };
   } else if (u.pathname.startsWith('/api/community-playlists')) {
     body = { playlists: [] };
   } else if (u.pathname === '/api/publisher') {
