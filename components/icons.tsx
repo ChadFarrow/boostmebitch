@@ -360,7 +360,7 @@ export function PuzzleIcon({ className = 'w-4 h-4' }: { className?: string }) {
 
 /*
  * The search-type glyphs: one per option of the search box's type menu, and the
- * same shape wherever that type is named — the hero's BROWSE buttons, the
+ * same shape wherever that type is named — the home page's BROWSE buttons, the
  * `PLAYLIST` stamp on a result row, the /demu page's "Self-hosted" badge.
  *
  * FILLED, like the `♫` they replace, because the menu's MUSIC note was the
