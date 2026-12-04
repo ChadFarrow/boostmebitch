@@ -146,8 +146,9 @@ export function readPlaylistParam(
  *
  * It bounds what ONE request makes the server read; `FEED_FANOUT` bounds how
  * many of those reads are in flight. Neither is the other (docs/security.md, "A
- * cap on the ITEM COUNT is not a cap on the FAN-OUT"). 24 holds ChadF's 18 and
- * the Community seven in two requests, and keeps the query string near 4 KB.
+ * cap on the ITEM COUNT is not a cap on the FAN-OUT"). 24 held ChadF's 18 and
+ * the Community seven (2026-11-28) in two requests, and keeps the query string
+ * near 4 KB. A longer section takes one more request per 24.
  */
 export const PLAYLIST_COUNT_MAX = 24;
 /** The longest feed URL either side sends or reads (`/api/playlist`'s own cap). */
@@ -3005,6 +3006,42 @@ export function feedUrlKey(url: string | undefined): string {
   } catch {
     return raw;
   }
+}
+
+/**
+ * The credit line of a curated Community playlist: where it was made, and the
+ * link to that page. Null for a row with no recorded source.
+ *
+ * Matched by `feedUrlKey`, never by the exact string: a playlist Podcast Index
+ * holds comes back with PI's spelling of its URL (a scheme, a trailing slash),
+ * and an exact match would drop the credit from exactly the rows PI resolved.
+ *
+ * **"made on" only when the FEED is on the page's host.** Three of the playlists
+ * listed on v4vmusic.com keep their feed elsewhere (ericpp.github.io,
+ * cdn.kolomona.com), so "made on v4vmusic.com" is not established for them;
+ * they say "listed on". The page must be https, or there is no credit at all:
+ * the href is rendered as is.
+ */
+export function curatedSourceFor(
+  feedUrl: string | undefined,
+  sources: Readonly<Record<string, string>>,
+): { href: string; text: string } | null {
+  const key = feedUrlKey(feedUrl);
+  if (!key) return null;
+  const href = Object.entries(sources).find(([feed]) => feedUrlKey(feed) === key)?.[1];
+  if (!href) return null;
+  let page: URL;
+  let feed: URL;
+  try {
+    page = new URL(href);
+    feed = new URL(feedUrl!.trim());
+  } catch {
+    return null;
+  }
+  if (page.protocol !== 'https:') return null;
+  const host = page.hostname.replace(/^www\./, '');
+  const made = feed.hostname.replace(/^www\./, '') === host;
+  return { href: page.href, text: `${made ? 'made' : 'listed'} on ${host}` };
 }
 
 /**

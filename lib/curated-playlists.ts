@@ -49,10 +49,19 @@ export const MUSICL_PUBLISHER_URL =
  * cdn.kolomona.com, so "v4vmusic playlists" would have been false on screen the
  * day it shipped.
  *
- * Keep this list SHORT. A URL in the codebase needs a deploy to change, and
- * every entry costs one `/api/search` call on load — that route's per-IP limit
- * is 60/min, shared with the search box on a household IP. Past ~15 entries
- * this wants a batch door rather than a fan-out.
+ * **The page reads the whole list in ONE request** (`/api/curated-playlists`),
+ * which resolves it on the server and is shared through the CDN. It used to be
+ * one `/api/search` call per entry, against that route's 60/min per-IP limit,
+ * and the list was held to about twelve for that reason. A URL in the codebase
+ * still needs a deploy to change, and `lib/curated-roster.ts` resolves the same
+ * list for search, so keep it to playlists someone chose (Chad's pick of
+ * 2026-12-04 took it to 17).
+ *
+ * **Consent: add only a playlist whose owner PUBLISHED a feed** (Chad,
+ * 2026-12-04: "I want to make sure these are meant to be shared"). On v4vmusic
+ * a feed exists only after the owner presses "Publish Playlist to RSS Feed?",
+ * and the public list (`/api/playlists?public=true`) then carries its
+ * `feedUrl`. Never build a feed for a playlist that has none.
  *
  * **A v4vmusic `/s/<n>` link is a WEB PAGE, not a feed.** It answers 200 with
  * HTML and no `<podcast:medium>`, so it looks addable and resolves to nothing;
@@ -85,7 +94,55 @@ export const COMMUNITY_PLAYLIST_URLS: readonly string[] = [
   // Libre, 383 tracks. The one entry not on v4vmusic, and the reason this
   // collection is not named after a host.
   'https://cdn.kolomona.com/podcasts/lightning-thrashes/playlists/001-to-060-lightning-thrashes-playlist.xml',
+  // Chad's pick from v4vmusic.com's public playlists (2026-12-04, "v4v ticked"),
+  // newest first. Each owner published the feed. Track counts are the feed's
+  // own remote items on that day.
+  // "In The Flow" — Two For Tunestr, 17 tracks.
+  'https://v4vmusic.com/playlist/b8362522-18ef-4fb4-8221-0e3d470c76d8.xml',
+  // "Nostr Gang" — Nostr Gang, 10 tracks. The one somebody asked BMB to add.
+  'https://v4vmusic.com/playlist/aa66cc11-ea7e-40c9-acfb-e78ef2b3ad14.xml',
+  // "For Sallyforth" — boo-bury, 34 tracks.
+  'https://v4vmusic.com/playlist/ef7bcfb7-68fc-400f-b953-6c547604c357.xml',
+  // "This Is: My Friend Jimi" — TJ Doerfel, 17 tracks.
+  'https://v4vmusic.com/playlist/2b93eb4b-99b1-4ef5-bee7-4c3483e89604.xml',
+  // "two four 'n six more" — Coinlaffs, 30 tracks.
+  'https://v4vmusic.com/playlist/a1e0d00d-67fd-4d4b-b1d8-1025f303d63e.xml',
+  // "Strange Love's Fav Tracks" — Strange Love, 10 tracks.
+  'https://v4vmusic.com/playlist/20b23a40-7adc-48c8-9281-9fcbb87814c0.xml',
+  // "BTCPhoto favorites" — BTCPhoto, 36 tracks.
+  'https://v4vmusic.com/playlist/c78c7559-8f06-4964-9d01-9fd17a0bac23.xml',
+  // "The College Years Playlist" — Herbivore Fan, 10 tracks. Its owner keeps the
+  // feed on ericpp.github.io, not on v4vmusic.
+  'https://ericpp.github.io/rss/herbivore_college_years.xml',
+  // "Best of Lightning Thrashes Playlist" — Sir Libre, 49 tracks.
+  'https://cdn.kolomona.com/podcasts/lightning-thrashes/playlists/best-of-lightning-thrashes-playlist-rss.xml',
+  // "Boostagram Ball Playlist 1 to 25" — 278 tracks.
+  'https://cdn.kolomona.com/podcasts/lightning-thrashes/playlists/001-to-025-boostagram-ball-playlist.xml',
 ];
+
+/**
+ * The v4vmusic.com page of a curated playlist, by its feed URL: the row's credit
+ * line ("made on v4vmusic.com") links to it.
+ *
+ * Only the entries added from Chad's pick of 2026-12-04 carry one. The seven
+ * above them were on the site before, and Chad asked that an entry already
+ * listed stays as it is.
+ *
+ * A SEPARATE map, never a field on the array above: `scripts/e2e-device-favorites.mjs`
+ * reads that array as plain quoted strings, by position.
+ */
+export const COMMUNITY_PLAYLIST_SOURCES: Readonly<Record<string, string>> = {
+  'https://v4vmusic.com/playlist/b8362522-18ef-4fb4-8221-0e3d470c76d8.xml': 'https://v4vmusic.com/?playlist=cmwphrdls0p1iod01pl6nqa87',
+  'https://v4vmusic.com/playlist/aa66cc11-ea7e-40c9-acfb-e78ef2b3ad14.xml': 'https://v4vmusic.com/?playlist=cmq3tm4g2021eod0inlrfp476',
+  'https://v4vmusic.com/playlist/ef7bcfb7-68fc-400f-b953-6c547604c357.xml': 'https://v4vmusic.com/?playlist=cmpayn088057uod0iv8vaasbv',
+  'https://v4vmusic.com/playlist/2b93eb4b-99b1-4ef5-bee7-4c3483e89604.xml': 'https://v4vmusic.com/?playlist=cmofsioxo3kkrod0jp2m3sujn',
+  'https://v4vmusic.com/playlist/a1e0d00d-67fd-4d4b-b1d8-1025f303d63e.xml': 'https://v4vmusic.com/?playlist=cmknl4ld80045od0ivguql60f',
+  'https://v4vmusic.com/playlist/20b23a40-7adc-48c8-9281-9fcbb87814c0.xml': 'https://v4vmusic.com/?playlist=cmk2scunq06zwod0i3y3hlp6b',
+  'https://v4vmusic.com/playlist/c78c7559-8f06-4964-9d01-9fd17a0bac23.xml': 'https://v4vmusic.com/?playlist=cmja7hml407mhod0igtnv06no',
+  'https://ericpp.github.io/rss/herbivore_college_years.xml': 'https://v4vmusic.com/?playlist=cmffv869200v3od1ydva7dsf2',
+  'https://cdn.kolomona.com/podcasts/lightning-thrashes/playlists/best-of-lightning-thrashes-playlist-rss.xml': 'https://v4vmusic.com/?playlist=cme7uk1gb0056p91y8rkhctp1',
+  'https://cdn.kolomona.com/podcasts/lightning-thrashes/playlists/001-to-025-boostagram-ball-playlist.xml': 'https://v4vmusic.com/?playlist=cme2su0cv0hzcli1xm4kre8lo',
+};
 
 /**
  * Community playlists: BMB-hosted musicL feeds that listeners publish. The leaf

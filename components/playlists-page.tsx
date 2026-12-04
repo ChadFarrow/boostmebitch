@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { PodcastResults } from '@/components/lists';
+import { RowFooter } from '@/components/lists/moved-offer';
 import { useApp } from '@/lib/store';
 import {
   MUSICL_PUBLISHER_URL,
@@ -12,10 +13,10 @@ import {
   playlistTrackCounts,
   playlistsNotInPi,
 } from '@/lib/playlist-collection';
-import { COMMUNITY_PLAYLISTS_ON, communityIdFromFeedUrl } from '@/lib/curated-playlists';
+import { COMMUNITY_PLAYLISTS_ON, COMMUNITY_PLAYLIST_SOURCES, communityIdFromFeedUrl } from '@/lib/curated-playlists';
 import { useGuestKey } from '@/lib/community/use-guest-key';
 import { YourPlaylists } from '@/components/community/your-playlists';
-import { isPlaylistMedium } from '@/lib/util';
+import { curatedSourceFor, isPlaylistMedium } from '@/lib/util';
 import type { Podcast } from '@/lib/types';
 
 /** Read by `<HomePage>`'s back control — see `showOrigin` in lib/store.ts. */
@@ -37,11 +38,11 @@ const SECTIONS: readonly { url: string; heading: string; blurb: string }[] = [
   {
     url: COMMUNITY_COLLECTION_URL,
     heading: COMMUNITY_COLLECTION_TITLE,
-    // With the switch off the list is the curated seven only, and NOT "made by
+    // With the switch off the list is the curated URLs only, and NOT "made by
     // other people": entry 2 of COMMUNITY_PLAYLIST_URLS is ChadF's own, made on
     // v4vmusic rather than by the tooling that writes the publisher feed, so
     // the true claim is the host. With it on, stored playlists are made by
-    // listeners on BMB, and the curated seven are still "other people".
+    // listeners on BMB, and the curated ones are still "other people".
     blurb: COMMUNITY_PLAYLISTS_ON
       ? 'Made by listeners on BMB, and by other people in the V4V community.'
       : 'Built on other hosts, and mostly by other people in the V4V community.',
@@ -377,6 +378,28 @@ export function PlaylistsPage() {
                   if (n === undefined) return null;
                   return n === 1 ? '1 track' : `${n.toLocaleString()} tracks`;
                 }}
+                // The credit of a playlist made on another site, and the way to
+                // its page there (`COMMUNITY_PLAYLIST_SOURCES`). Under the row,
+                // never in it: the row is a <button>, and a link inside a button
+                // is invalid and unreachable by keyboard.
+                footer={section.url === COMMUNITY_COLLECTION_URL ? (p) => {
+                  const src = curatedSourceFor(p.url, COMMUNITY_PLAYLIST_SOURCES);
+                  if (!src) return null;
+                  return (
+                    <RowFooter flush>
+                      <a
+                        href={src.href}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        data-playlist-source
+                        aria-label={`${p.title}: ${src.text} (opens in a new tab)`}
+                        className="inline-flex items-center min-h-[24px] underline decoration-muted/50 underline-offset-2 hover:text-bone"
+                      >
+                        {src.text} ↗
+                      </a>
+                    </RowFooter>
+                  );
+                } : undefined}
               />
             ) : state.failed || state.listed > 0 ? null : (
               // **Gated on `listed`, never on how many rows rendered.**
