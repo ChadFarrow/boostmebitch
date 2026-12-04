@@ -29,6 +29,13 @@
 // with no press from B (review gate, PR #787). So after each wait it stops
 // unless the store's account is still the one that pressed, and it reads that
 // account from the store, never from a render that may be older.
+//
+// A TEARDOWN NOBODY PRESSED DOES NOT ASK (`ask: false`). <NostrAuth>'s focus
+// check signs out when the extension reports another account and then will not
+// give it. The extension already holds the other key, so "Wait" would sign the
+// leaving account's list with it, and × would keep the leaving account signed
+// in over that key (review gate, PR #787). That caller goes at once, as every
+// sign-out did before the question existed.
 
 import type { ReactNode } from 'react';
 import { useConfirm } from '../confirm-dialog';
@@ -43,7 +50,12 @@ import { cancelQueuedSummaries } from '@/lib/nostr/value-playback';
 import { resetFollows } from '@/lib/nostr/follows';
 import { isNativeIos } from '@/lib/native/platform';
 
-export function useSignOut(): [() => Promise<void>, ReactNode] {
+export type SignOutOptions = {
+  /** `false`: no "Still saving" question. Only for a sign-out nobody pressed. */
+  ask?: boolean;
+};
+
+export function useSignOut(): [(opts?: SignOutOptions) => Promise<void>, ReactNode] {
   const setIdentity = useApp((s) => s.setIdentity);
   const [confirm, confirmEl] = useConfirm();
   const [savingCheck, savingEl] = useSavingCheck();
@@ -57,11 +69,13 @@ export function useSignOut(): [() => Promise<void>, ReactNode] {
   const setSparkRetiredFor = useApp((s) => s.setSparkRetiredFor);
   const forgetPlayList = useApp((s) => s.forgetPlayList);
 
-  async function signout() {
+  async function signout(opts?: SignOutOptions) {
     const pressedFor = useApp.getState().identity?.pubkey ?? null;
     const sameAccount = () => (useApp.getState().identity?.pubkey ?? null) === pressedFor;
-    if (!(await savingCheck())) return;
-    if (!sameAccount()) return;
+    if (opts?.ask !== false) {
+      if (!(await savingCheck())) return;
+      if (!sameAccount()) return;
+    }
     // The local signer is the only kind where signing out destroys something:
     // clearLocalSigner wipes the ciphertext AND the non-extractable wrap key,
     // and the only way back in is the same Google account plus the PIN. An

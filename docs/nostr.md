@@ -1239,13 +1239,25 @@ pending it asks nothing, and sign-out stays one press.
   question closes when the store's account changes, and `signout()` stops after
   each wait unless the account is still the one that pressed, read from the
   store.
+- **A sign-out nobody pressed asks nothing** (`signout({ ask: false })`).
+  `<NostrAuth>`'s focus check signs out when the extension reports another
+  account and then will not give it. The extension already holds the other key,
+  so "Wait" would sign the leaving account's list with it, and × would keep the
+  leaving account signed in over that key (review gate, PR #787). It goes at
+  once, as every sign-out did before the question existed.
+- **The question ends with its card.** When the menu that drew it unmounts, it
+  ends as × does. Left open, a "Wait" would sign out whenever the signer
+  answered, with no card, no countdown and no 30 s limit. A backstop: the
+  now-playing screen's × pops the card's history entry first, which closes the
+  question as × anyway (measured), and no press reaches the unmount itself.
 
 Pinned by `npm run e2e:signoutsaving`: nothing pending is one press; a pending
 mute and a pending favorite each reach the relay under the account's own key
 before the sign-out; "anyway" signs out at once; × stays signed in; a signer that
 never answers (the sign-out by itself at 30 s, then a next sign-out that asks
-nothing); the now-playing screen's menu, which shares `useSignOut`; and an
-account change under an open question.
+nothing); the now-playing screen's menu, which shares `useSignOut`; an account
+change under an open question; the extension's account change, which signs out
+at once with no question; and the now-playing screen's × under "Wait".
 
 ### The private half is not NIP-04 — it is whatever the writer used
 

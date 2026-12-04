@@ -26,6 +26,15 @@
 //      stashed B's NWC URI under A's npub and revoked B's bunker). Staged with
 //      the now-playing menu, which signs A out behind the header's open
 //      question; B then signs in.
+//   9. The extension reports another account and then will not give it: the
+//      focus check signs out at once, with no question, also with a save
+//      pending (review gate, PR #787: "Wait" would sign A's list with the
+//      extension's new key, × would keep A signed in over it).
+//  10. The now-playing screen's × under "Wait": its history step closes the
+//      card first, so the question ends as × does, and no sign-out runs later
+//      with no card and no 30 s limit. (The unmount cleanup in
+//      saving-dialog.tsx is the backstop when a host goes without that step;
+//      no press reaches it, so nothing here stages it.)
 //
 // Throwaway keys behind `window.nostr`, a relay on this machine, the album and
 // its audio answered here, and Chrome started so that no other host resolves.
@@ -88,6 +97,7 @@ const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64');
 let active = null;
 let holdSign = false;
 let held = [];
+let extSwitch = null; // { to, n }: the extension's first getPublicKey names `to`, the next ones fail
 let send; let js; let until;
 let browser = null;
 
@@ -113,7 +123,10 @@ async function freshBrowser() {
         let out = null;
         let err = null;
         try {
-          if (fn === 'getPublicKey') out = who.pk;
+          if (fn === 'getPublicKey' && extSwitch) {
+            if (extSwitch.n++ === 0) out = extSwitch.to.pk;
+            else err = 'the extension is locked';
+          } else if (fn === 'getPublicKey') out = who.pk;
           else if (fn === 'signEvent') out = finalizeEvent(args[0], who.sk);
           else if (fn === 'nip44.encrypt') out = nip44.v2.encrypt(args[1], nip44.v2.utils.getConversationKey(who.sk, args[0]));
           else if (fn === 'nip44.decrypt') out = nip44.v2.decrypt(args[1], nip44.v2.utils.getConversationKey(who.sk, args[0]));
@@ -244,6 +257,7 @@ async function loadAs(who) {
   active = who;
   holdSign = false;
   held = [];
+  extSwitch = null;
   await freshBrowser();
   const list = finalizeEvent({ kind: 10000, created_at: T0, tags: [['p', X], ['p', W]], content: '' }, who.sk);
   relay.events.set(list.id, list);
@@ -457,6 +471,52 @@ if (want(8)) {
   for (const answer of held.splice(0)) await answer();
   await wait(4000);
   t.equal('B is still signed in: nothing of A\'s sign-out ran on B', await signedIn(), B.npub);
+}
+
+if (want(9)) {
+  console.log('\n9. The extension changes account and will not give it: signed out at once, no question');
+  const A = account();
+  const C = account();
+  await loadAs(A);
+  holdSign = true; // A's favorite is still being signed when the extension changes
+  t.ok('the heart is pressed', typeof (await press([heart])) === 'number');
+  t.ok('...and fills', await until(`!!document.querySelector('button[aria-label="Unfavorite podcast"]')`, 3000));
+  t.ok('A\'s favorite waits for its signature', await until2(async () => held.length > 0, 5000));
+  // The extension now holds C, and its second answer fails (locked, denied).
+  extSwitch = { to: C, n: 0 };
+  await js(`window.dispatchEvent(new Event('focus'))`);
+  t.ok('the focus check asked the extension', await until2(async () => extSwitch.n >= 2, 5000), `${extSwitch.n} calls`);
+  t.ok('signed out', await until2(async () => !(await signedIn()), 5000));
+  t.equal('no question was drawn', await js('window.__sawSaving'), false);
+  holdSign = false;
+  for (const answer of held.splice(0)) await answer();
+  await wait(2000);
+  t.equal('...and nothing went out under C', lists(10333, C).length + lists(10000, C).length, 0);
+}
+
+if (want(10)) {
+  console.log('\n10. The now-playing screen\'s × under "Wait": the question ends as × does');
+  const A = account();
+  await loadAs(A);
+  holdSign = true; // the favorite's signature waits, so "Wait" waits
+  t.ok('the heart is pressed', typeof (await press([heart])) === 'number');
+  t.ok('...and fills', await until(`!!document.querySelector('button[aria-label="Unfavorite podcast"]')`, 3000));
+  await openPlayer();
+  await press([npTrigger, npSignOut]);
+  t.ok('the question comes over the player', await until(`!!(${DIALOG})`, 3000));
+  await press([dialogBtn('Wait')]);
+  await wait(500);
+  t.equal('still signed in while the signer has it', await signedIn(), A.npub);
+  // A press cannot reach the player's × behind the card; a click from script
+  // can. Its history step pops the card's entry first (measured: the player
+  // stays open), which closes the question as × does.
+  await js(`document.querySelector('[aria-label="Close fullscreen player"]')?.click()`);
+  t.ok('the question closes', await until(`!(${DIALOG})`, 5000));
+  holdSign = false;
+  for (const answer of held.splice(0)) await answer();
+  await wait(3000);
+  t.equal('still signed in: no sign-out ran later', await signedIn(), A.npub);
+  t.ok('A\'s favorite still went out', lists(10333, A).some((e) => JSON.stringify(e.tags).includes(GUID)), JSON.stringify(lists(10333, A)));
 }
 
 await browser?.close();

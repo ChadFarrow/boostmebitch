@@ -649,8 +649,11 @@ export function NostrAuth() {
           if (!cancelled) completeSignIn(newId, 'extension');
         } catch {
           // If the second call fails (extension locked, denied), drop
-          // identity so the user can sign in fresh manually.
-          if (!cancelled) signout();
+          // identity so the user can sign in fresh manually. Nobody pressed
+          // this, so it asks nothing: the extension holds another key now,
+          // and "Still saving" would sign this account's list with it
+          // (use-sign-out.tsx, "A TEARDOWN NOBODY PRESSED").
+          if (!cancelled) void signout({ ask: false });
         }
       } catch {
         // Extension may be locked or have transiently disconnected;

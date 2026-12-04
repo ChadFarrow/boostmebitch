@@ -28,6 +28,11 @@
 // open (a failed restore, a sign-in), it closes as × does: the sign-out it
 // would continue belongs to an account that is gone (`useSignOut` checks again
 // after the wait).
+//
+// AND FOR ONE CARD. When the menu that drew it unmounts under it, it ends as ×
+// does. Left open, a "Wait" would sign out whenever the signer answers, with no
+// card, no countdown and no 30 s limit. A backstop: today the now-playing
+// screen's × pops the card's history entry first, which closes it as × anyway.
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { ModalShell } from '../modal-shell';
@@ -93,6 +98,11 @@ export function useSavingCheck(): [() => Promise<boolean>, ReactNode] {
     }, 1000);
     return () => clearInterval(i);
   }, [phase, finish]);
+
+  useEffect(() => () => {
+    resolver.current?.(false);
+    resolver.current = null;
+  }, []);
 
   useEffect(() => {
     if (!phase) return;
