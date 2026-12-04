@@ -1173,12 +1173,17 @@ a remote signer and a pasted key. Three guards, each owning its own checks in
   extension or a remote signer change accounts by itself.
 
 **Mute, then switch inside the 1.5 s: the change is kept, not published under the
-wrong key, and not lost.** It is already saved under A with a newer `updatedAt`
-than the relay's copy, so A's next sign-in on this device takes the local-ahead
-branch and publishes it. Publishing it during the sign-out instead was rejected: a
-remote signer is disconnected and a pasted key erased in the same press. The limit
-is the one every unpublished mute has: if another device publishes a newer list
-before A comes back, that list wins.
+wrong key, and not lost.** It is already saved under A, and the refusal calls
+`storage.muted.keepUnpublished`, which makes that copy newer than anything
+published so far. So A's next sign-in on this device takes the local-ahead branch
+and publishes it. Two details are load-bearing. Without the newer date a change in
+the same second as A's previous publish TIES with it, `nostrNewer` is a `>=`, and
+the change disappears with nothing said. And the timer is per account, because with
+one for all, B's first mute cancelled A's waiting publish before it could be
+refused. Publishing during the sign-out instead was rejected: a remote signer is
+disconnected and a pasted key erased in the same press. The limit is the one every
+unpublished mute has: if another device publishes a newer list before A comes back,
+that list wins.
 
 ### The private half is not NIP-04 — it is whatever the writer used
 

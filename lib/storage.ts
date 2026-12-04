@@ -1868,6 +1868,21 @@ export const storage = {
       if (cur.knownPrivateContent === content) return true;
       return storage.muted.set(npub, { ...cur, knownPrivateContent: content });
     },
+    /**
+     * A publish of this list was REFUSED (its account left, or another key
+     * answered): make the saved copy newer than anything published so far, so
+     * `hydrateMutes` takes its local-ahead branch at this account's next sign-in.
+     * Without it a change made in the same second as the account's previous
+     * publish ties with that publish, the relay's copy wins the tie, and the
+     * change is gone with nothing said (#785).
+     */
+    keepUnpublished: (npub: string | null | undefined): boolean => {
+      const cur = storage.muted.get(npub);
+      return storage.muted.set(npub, {
+        ...cur,
+        updatedAt: Math.max(cur.updatedAt, Math.floor(Date.now() / 1000)) + 1,
+      });
+    },
   },
 
   /**

@@ -1,7 +1,7 @@
 import type { EventTemplate } from 'nostr-tools';
 import { escapeJsonForAmber } from './amber-safe-text';
 import { DEFAULT_RELAYS } from './relays';
-import { signAndPublish, type PublishedNote } from './publish';
+import { signAndPublish, WrongSignerError, type PublishedNote } from './publish';
 import {
   getNip04,
   getNip44,
@@ -244,20 +244,25 @@ export interface MuteListOwner {
   pubkey: string;
   /** Asked again after every wait. Signed out counts as no. */
   signedIn: () => boolean;
+  /** The publish was refused: keep the saved copy as the newer one
+   *  (`storage.muted.keepUnpublished`). */
+  onRefused: () => void;
 }
+
+class OwnerLeftError extends Error {}
 
 /**
  * Refuse a list whose account is no longer the one signed in (#785). The signer
  * is whatever is active NOW, and kind:10000 is replaceable: account A's list
  * signed by account B's key replaces B's list, with no undo.
  *
- * A refusal loses nothing. The change is saved on this device under its own
- * account with a newer `updatedAt` than the relay's copy, and `hydrateMutes`
- * publishes a newer local copy at that account's next sign-in.
+ * A refusal loses nothing: the change is saved on this device under its own
+ * account, `onRefused` makes that copy newer than anything published, and
+ * `hydrateMutes` publishes a newer local copy at that account's next sign-in.
  */
 function assertOwnerSignedIn(owner: MuteListOwner): void {
   if (owner.signedIn()) return;
-  throw new Error(
+  throw new OwnerLeftError(
     'its account signed out or was switched first. The change is saved on this device '
     + 'and is published the next time that account signs in here',
   );
@@ -388,7 +393,17 @@ export async function publishMuteList(
 // Debounced wrapper — collapses rapid mute/unmute toggles into a single
 // signing prompt. The getter form lets the caller read the latest store
 // state at fire-time so chained toggles only publish the final shape.
-const _schedulePublish = createScheduledPublish('mutes');
+//
+// ONE TIMER PER ACCOUNT. With one for all, account B's first mute cancelled a
+// publish account A still had waiting, and nothing refused it out loud.
+const schedules = new Map<string, ReturnType<typeof createScheduledPublish>>();
+function scheduleFor(pubkey: string) {
+  const known = schedules.get(pubkey);
+  if (known) return known;
+  const made = createScheduledPublish('mutes');
+  schedules.set(pubkey, made);
+  return made;
+}
 export function schedulePublishMuteList(
   owner: MuteListOwner,
   getState: () => MuteListState,
@@ -396,8 +411,12 @@ export function schedulePublishMuteList(
   onPrivateContentKnown?: (content: string) => void,
   delayMs = 1500,
 ) {
-  _schedulePublish(
-    () => publishMuteList(owner, getState(), relays, onPrivateContentKnown),
-    delayMs,
-  );
+  scheduleFor(owner.pubkey)(async () => {
+    try {
+      await publishMuteList(owner, getState(), relays, onPrivateContentKnown);
+    } catch (e) {
+      if (e instanceof OwnerLeftError || e instanceof WrongSignerError) owner.onRefused();
+      throw e; // the scheduler says it in the console
+    }
+  }, delayMs);
 }

@@ -25,6 +25,8 @@
 //      The same with a NIP-46 remote signer and with a pasted key (the iOS
 //      app's sign-in) as A. Each of them also publishes an ordinary unmute, so
 //      a guard that refuses everything does not pass.
+//      And the hard shape: A's change falls in the same second as A's previous
+//      publish, and B changes its own list before A's publish is due.
 //   3. The signer answers with a different key than the account's: an extension
 //      that changed accounts by itself, then a remote signer that signs with
 //      another key. Nothing is published, and the saved list stays.
@@ -272,7 +274,6 @@ async function muteThenSwitch(A, B, signOutSteps, signature) {
   // The control: with no switch, the unmute is published under A's key.
   await press([unmute(W)]);
   t.ok('an ordinary unmute is published under A\'s key', await until2(async () => JSON.stringify(pTags(onRelay(A))) === JSON.stringify([X, KEEP]), 15000), JSON.stringify(pTags(onRelay(A))));
-  await wait(1100); // a later `created_at` second than that publish
   signature.reset();
   await mutedOnScreen();
   // One run of presses: unmute, sign out, sign in as B. The extension answers for
@@ -382,6 +383,30 @@ console.log('\n2. A unmutes someone and switches to B inside the 1.5 s');
   // The pasted key signs inside the page, so its signatures are counted on the relay.
   const onWire = { reset: () => { published.length = 0; signedBy = []; }, count: () => published.length + lists().length };
   await muteThenSwitch(A, B, [signOutBtn, erase], onWire);
+}
+
+{
+  console.log('  2d. the change falls in the same second as A\'s last publish, and B changes its own list at once');
+  const A = account();
+  const B = account();
+  seed(A, [['p', X], ['p', KEEP]], '', T0);
+  seed(B, [['p', Z], ['p', W]], '', T0);
+  holdDecrypt = false;
+  // B's copy is on this device, so B's mutes are there at once.
+  await loadAs(A, null, `localStorage.setItem('bmb:muted:${B.npub}', ${JSON.stringify(JSON.stringify(muteCache({ publicPubkeys: [Z, W], updatedAt: T0 })))});`);
+  t.ok('A\'s two mutes are on screen', await until2(async () => (await mutedOnScreen()).length === 2, 25000));
+  await wait(1500);
+  while (Date.now() % 1000 > 100) await wait(20);
+  seed(A, [['p', X], ['p', KEEP]], '', Math.floor(Date.now() / 1000)); // what A last published
+  const first = await press([unmute(X), signOutBtn]);
+  active = B;
+  const listBtn = `() => { const b = [...(${MENU}?.querySelectorAll('button') ?? [])].find((x) => /Muted accounts \\(/.test(x.textContent)); return b && (b.getAttribute('aria-expanded') === 'true' ? document.createElement('i') : b); }`;
+  const second = await press([...SIGN_IN, `() => !document.querySelector('[role="dialog"]') && (${TRIGGER})`, listBtn, unmute(Z)]);
+  t.ok('B\'s change was made before A\'s publish was due', typeof first === 'number' && typeof second === 'number' && first + second < 1400, `${first} + ${second} ms`);
+  t.ok('B\'s change is published under B\'s key', await until2(async () => JSON.stringify(pTags(onRelay(B))) === JSON.stringify([W]), 15000), JSON.stringify(pTags(onRelay(B))));
+  t.ok('A signs in again', await switchTo(A));
+  t.ok('A\'s unmute is published then, under A\'s key', await until2(async () => JSON.stringify(pTags(onRelay(A))) === JSON.stringify([KEEP]), 20000), JSON.stringify(pTags(onRelay(A))));
+  t.equal('...and B\'s list is still B\'s own', pTags(onRelay(B)), [W]);
 }
 
 // ===========================================================================

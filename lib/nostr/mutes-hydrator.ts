@@ -13,6 +13,7 @@ import {
   fetchMutedPubkeys,
   privateHalfAlreadyOpened,
   schedulePublishMuteList,
+  type MuteListOwner,
   type MuteListState,
 } from './mutes';
 import { resolvePublishRelays } from './relays';
@@ -48,6 +49,11 @@ export async function hydrateMutes(
   // `storage.npub`: another tab may sign in as someone else.
   const signedIn = () => useApp.getState().identity?.pubkey === identity.pubkey;
   if (!signedIn()) return;
+  const owner: MuteListOwner = {
+    pubkey: identity.pubkey,
+    signedIn,
+    onRefused: () => { storage.muted.keepUnpublished(identity.npub); },
+  };
   // NOT ON A USER-INITIATED RETRY. `<MutesSyncNotice>` renders on
   // `mutesSync === 'degraded'`, so clearing it here unmounted the notice the
   // instant its button was pressed: `loading…` never appeared, and a retry that
@@ -129,7 +135,7 @@ export async function hydrateMutes(
     if (hasLocal) {
       setMutes(cached);
       schedulePublishMuteList(
-        { pubkey: identity.pubkey, signedIn },
+        owner,
         () => storage.muted.get(identity.npub),
         relays,
         (content) => storage.muted.rememberPrivateContent(identity.npub, content),
@@ -221,7 +227,7 @@ export async function hydrateMutes(
     setMutes(merged);
     reportPrivateHalf(merged, decryptPrivate);
     schedulePublishMuteList(
-      { pubkey: identity.pubkey, signedIn },
+      owner,
       () => storage.muted.get(identity.npub),
       relays,
       (content) => storage.muted.rememberPrivateContent(identity.npub, content),
