@@ -11,7 +11,7 @@
 // `e2e:playlistrss` pins the rendered page, but it needs a built server and
 // Chrome, so no check ran it. This one reads the source instead.
 //
-// THREE HALVES.
+// FOUR PARTS.
 //
 // 1. A SOURCE SCAN, as an ALLOWLIST of reads. Every read of a podcast's feed
 //    URL (`<…>podcast.url`, `podcast?.url`) in the playlist header's folders is
@@ -43,10 +43,17 @@
 //    half 1 holds `CopyRssButton` to, so this is not a copy that can drift. The
 //    vectors are e2e:playlistrss's playlists. `naive()` is the tile production
 //    showed before #717: none.
+//
+// 4. SHARE beside it, as a pure function over the REAL `showShareUrl`: a
+//    playlist with no guid copies this site's `/?playlist=<feed url>`, and that
+//    link reads back to its feed through the page's own `readPlaylistParam`
+//    (Chad, 2026-12-04). Every one of `COMMUNITY_PLAYLIST_URLS` is a vector.
+//    `e2e:playlistrss` copies the link from the rendered tile.
 
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { httpUrl, isPlaylistMedium } from '../lib/util.ts';
+import { httpUrl, isPlaylistMedium, readPlaylistParam, showShareUrl } from '../lib/util.ts';
+import { COMMUNITY_PLAYLIST_URLS } from '../lib/curated-playlists.ts';
 import { replayVectors } from './replay-vectors.mjs';
 
 let failures = 0;
@@ -228,6 +235,86 @@ console.log('\nWhich playlists get an RSS tile, and what it copies');
     const got = real(...v.args);
     if (got === v.expect) ok(`${v.label}: ${got === null ? 'no tile' : 'copies the feed URL'}`);
     else fail(`${v.label}: got ${JSON.stringify(got)}, expected ${JSON.stringify(v.expect)}`);
+  }
+  const invoke = (which, v) => {
+    try { return JSON.stringify((which === 'real' ? real : naive)(...v.args)); } catch (e) { return `throw ${e.message}`; }
+  };
+  replayVectors({ vectors, invoke, fail });
+}
+
+// ---------------------------------------------------------------------------
+console.log('\nWhat SHARE copies on a playlist: this site\'s page, also with no guid');
+// ---------------------------------------------------------------------------
+// Chad, 2026-12-04, on "Nostr Gang" (a v4vmusic.com playlist Podcast Index does
+// not hold, so its record has no guid): "these v4vmusic playlist need a share
+// link for them on bmb with a bmb link". The header showed FAV and RSS only,
+// because `showShareUrl` returned null without a guid. It now writes
+// `/?playlist=<feed url>`, which `readPlaylistParam` reads back as that feed URL
+// and `<HomePage>` restores through `/api/playlist`. The REAL `showShareUrl`, on
+// a stubbed origin; every one of `COMMUNITY_PLAYLIST_URLS` (17 v4vmusic.com
+// playlists on 2026-12-04, four of them on ericpp.github.io and cdn.kolomona.com) is a vector
+// with no guid, and each link must round-trip to its own URL. `naive()` is the
+// builder before this: no guid, no link.
+{
+  const ORIGIN = 'https://www.boostmebitch.com';
+  const BUDDY = 'https://www.boostmebuddy.com';
+  const withOrigin = (origin, fn) => {
+    const had = Object.getOwnPropertyDescriptor(globalThis, 'window');
+    globalThis.window = { location: { origin } };
+    try { return fn(); } finally {
+      if (had) Object.defineProperty(globalThis, 'window', had); else delete globalThis.window;
+    }
+  };
+  const real = (origin, show, episodeGuid, startSec) => withOrigin(origin, () => showShareUrl(show, episodeGuid, startSec));
+  // Before 2026-12-04: the guid line alone.
+  const naive = (origin, show, episodeGuid) => {
+    if (!show?.podcastGuid) return null;
+    const u = new URL('/', origin);
+    u.searchParams.set(isPlaylistMedium(show) ? 'playlist' : 'podcast', show.podcastGuid);
+    if (episodeGuid) u.searchParams.set('episode', episodeGuid);
+    return u.toString();
+  };
+  const page = (origin, value) => `${origin}/?playlist=${encodeURIComponent(value).replace(/%20/g, '+')}`;
+  const V4V = 'https://v4vmusic.com/playlist/508a029b-020f-4334-9704-e0a9a5f800fb.xml';
+  const vectors = [
+    ...COMMUNITY_PLAYLIST_URLS.map((u) => ({
+      label: `no guid: ${new URL(u).host} …${new URL(u).pathname.slice(-28)}`,
+      args: [ORIGIN, { medium: 'musicL', url: u, isPreview: true }], expect: page(ORIGIN, u), roundTrip: u,
+    })),
+    { label: 'no guid, on Buddy: Buddy\'s origin', args: [BUDDY, { medium: 'musicL', url: V4V }], expect: page(BUDDY, V4V), roundTrip: V4V },
+    { label: 'no guid, medium as PI spells it (musicl)', args: [ORIGIN, { medium: 'musicl', url: V4V }], expect: page(ORIGIN, V4V), roundTrip: V4V },
+    { label: 'no guid, a podcastL list', args: [ORIGIN, { medium: 'podcastL', url: 'https://example.com/p.xml' }], expect: page(ORIGIN, 'https://example.com/p.xml'), roundTrip: 'https://example.com/p.xml' },
+    { label: 'no guid, an empty guid', args: [ORIGIN, { medium: 'musicL', url: V4V, podcastGuid: '' }], expect: page(ORIGIN, V4V), roundTrip: V4V },
+    { label: 'no guid, spaces round the URL: written trimmed', args: [ORIGIN, { medium: 'musicL', url: `  ${V4V}\n` }], expect: page(ORIGIN, V4V), roundTrip: V4V },
+    { label: 'no guid, a URL with ? & =: encoded, one parameter', args: [ORIGIN, { medium: 'musicL', url: 'https://example.com/p.xml?a=1&b=2' }], expect: page(ORIGIN, 'https://example.com/p.xml?a=1&b=2'), roundTrip: 'https://example.com/p.xml?a=1&b=2' },
+    // A guid always wins: the link every other playlist has had since 2026-11-20.
+    { label: 'a guid wins over the URL', args: [ORIGIN, { medium: 'musicL', url: V4V, podcastGuid: 'g-1' }], expect: `${ORIGIN}/?playlist=g-1`, alsoNaive: true },
+    { label: 'a guid with an episode', args: [ORIGIN, { medium: 'musicL', url: V4V, podcastGuid: 'g-1' }, 'item-1'], expect: `${ORIGIN}/?playlist=g-1&episode=item-1`, alsoNaive: true },
+    // No link where the restore would land somewhere else, or on nothing.
+    { label: 'no guid, an episode: no link (the restore finds an episode by PI id)', args: [ORIGIN, { medium: 'musicL', url: V4V }, 'item-1'], expect: null, alsoNaive: true },
+    { label: 'no guid, a moment: no link', args: [ORIGIN, { medium: 'musicL', url: V4V }, 'item-1', 90], expect: null, alsoNaive: true },
+    { label: 'no guid, javascript: URL', args: [ORIGIN, { medium: 'musicL', url: 'javascript:alert(1)' }], expect: null, alsoNaive: true },
+    { label: 'no guid, no URL', args: [ORIGIN, { medium: 'musicL' }], expect: null, alsoNaive: true },
+    { label: 'no guid, an album (no restore by URL)', args: [ORIGIN, { medium: 'music', url: 'https://example.com/a.xml' }], expect: null, alsoNaive: true },
+    { label: 'no guid, a podcast', args: [ORIGIN, { medium: 'podcast', url: 'https://example.com/s.xml' }], expect: null, alsoNaive: true },
+    { label: 'no guid, no medium (the boost notes\' shape)', args: [ORIGIN, { url: V4V }], expect: null, alsoNaive: true },
+    { label: 'no show', args: [ORIGIN, undefined], expect: null, alsoNaive: true },
+  ];
+  // The vectors come FROM the list, so a playlist added or removed there is
+  // covered with no edit here. Only an empty import would prove nothing.
+  if (!COMMUNITY_PLAYLIST_URLS.length) fail('COMMUNITY_PLAYLIST_URLS is empty: the no-guid vectors above test nothing');
+  for (const v of vectors) {
+    const got = real(...v.args);
+    if (got !== v.expect) { fail(`${v.label}: got ${JSON.stringify(got)}, expected ${JSON.stringify(v.expect)}`); continue; }
+    if (v.roundTrip) {
+      // The page's own reader, on the link's own parameter.
+      const back = readPlaylistParam(new URL(got).searchParams.get('playlist'));
+      if (back?.feedUrl !== v.roundTrip || new URL(got).origin !== v.args[0]) {
+        fail(`${v.label}: the link reads back as ${JSON.stringify(back)} on ${new URL(got).origin}, not the feed ${v.roundTrip}`);
+        continue;
+      }
+    }
+    ok(`${v.label}: ${got === null ? 'no link' : v.roundTrip ? 'the page, read back to its feed' : 'the guid link'}`);
   }
   const invoke = (which, v) => {
     try { return JSON.stringify((which === 'real' ? real : naive)(...v.args)); } catch (e) { return `throw ${e.message}`; }
