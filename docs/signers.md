@@ -1805,6 +1805,8 @@ Nothing is behind a tab any more, so a desktop extension user sees the remote-si
 
 One `window.focus` listener in `components/nostr-auth/index.tsx`, active only while signed in via NIP-07 (`bmb:signer` absent). Re-calls `getPublicKey()` (throttled 30 s); on a change, drives `loginWithExtension` + `completeSignIn`. Multi-identity Alby/nos2x users are first-class. Extension presence is otherwise read at modal-open time.
 
+**It acts only for the account it started for.** Both answers are awaited, and the effect's cleanup sets `cancelled` only when React commits a new account. A refusal that landed between the store's change and that commit signed out the account that had just become active (review gate, PR #787). So a store subscription in the effect also sets `cancelled` the moment the store holds another pubkey; a new profile on the same pubkey does not. Pinned by `npm run e2e:extrecheck`: case 3 sets the store's account in the same microtask run as the refusal (through the dev build's webpack runtime), and without the subscription it signs that account out at K = 0.
+
 ### Lifecycle observables
 
 - **`subscribeAmberStage(fn)`** — `'idle' | 'awaiting' | 'returned'`. `<AmberCompletion>` flips its hint copy in lockstep with `invokeAmber`. While in flight it always shows a "◆ Read clipboard manually" button + paste textarea, because `visibilitychange` is unreliable on standalone-PWA returns.
