@@ -13,6 +13,7 @@ import {
   fetchMutedPubkeys,
   privateHalfAlreadyOpened,
   schedulePublishMuteList,
+  type MuteListOwner,
   type MuteListState,
 } from './mutes';
 import { resolvePublishRelays } from './relays';
@@ -39,6 +40,17 @@ export async function hydrateMutes(
   purpose: DecryptPurpose = 'unattended',
 ): Promise<void> {
   const { setMutes, setMutesSync } = useApp.getState();
+  // THE ACCOUNT CAN CHANGE WHILE THIS WAITS, and everything below writes into
+  // a store that has ONE mute list and ONE status. Without this test a read
+  // that A started and B's sign-in overtook put A's mutes and A's notice on B's
+  // screen, then scheduled A's list for a publish B's signer signed (#785).
+  // Nothing of A's is lost by returning: A's copy on this device is untouched
+  // and A's next sign-in reads again. The store's identity, not
+  // `storage.npub`: another tab may sign in as someone else.
+  const signedIn = () => useApp.getState().identity?.pubkey === identity.pubkey;
+  if (!signedIn()) return;
+  // No `onUnsent`: what this publishes is no change the user made here.
+  const owner: MuteListOwner = { pubkey: identity.pubkey, signedIn };
   // NOT ON A USER-INITIATED RETRY. `<MutesSyncNotice>` renders on
   // `mutesSync === 'degraded'`, so clearing it here unmounted the notice the
   // instant its button was pressed: `loading…` never appeared, and a retry that
@@ -91,6 +103,8 @@ export async function hydrateMutes(
     alreadyOpened: (content) => storage.muted.get(identity.npub).knownPrivateContent === content,
   });
 
+  if (!signedIn()) return;
+
   // READ THE CACHE AFTER THE AWAIT, NEVER BEFORE IT. This used to be the first
   // line of the function, and the gap it left is not small: this hydration does
   // not start until the account's NIP-65 write set resolves (up to 4 s), then
@@ -118,7 +132,7 @@ export async function hydrateMutes(
     if (hasLocal) {
       setMutes(cached);
       schedulePublishMuteList(
-        identity.pubkey,
+        owner,
         () => storage.muted.get(identity.npub),
         relays,
         (content) => storage.muted.rememberPrivateContent(identity.npub, content),
@@ -210,7 +224,7 @@ export async function hydrateMutes(
     setMutes(merged);
     reportPrivateHalf(merged, decryptPrivate);
     schedulePublishMuteList(
-      identity.pubkey,
+      owner,
       () => storage.muted.get(identity.npub),
       relays,
       (content) => storage.muted.rememberPrivateContent(identity.npub, content),
