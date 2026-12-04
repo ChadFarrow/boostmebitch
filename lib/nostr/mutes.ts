@@ -239,6 +239,30 @@ export async function fetchMutedPubkeys(
   }
 }
 
+/** Whose list a publish carries, and whether that account is still signed in. */
+export interface MuteListOwner {
+  pubkey: string;
+  /** Asked again after every wait. Signed out counts as no. */
+  signedIn: () => boolean;
+}
+
+/**
+ * Refuse a list whose account is no longer the one signed in (#785). The signer
+ * is whatever is active NOW, and kind:10000 is replaceable: account A's list
+ * signed by account B's key replaces B's list, with no undo.
+ *
+ * A refusal loses nothing. The change is saved on this device under its own
+ * account with a newer `updatedAt` than the relay's copy, and `hydrateMutes`
+ * publishes a newer local copy at that account's next sign-in.
+ */
+function assertOwnerSignedIn(owner: MuteListOwner): void {
+  if (owner.signedIn()) return;
+  throw new Error(
+    'its account signed out or was switched first. The change is saved on this device '
+    + 'and is published the next time that account signs in here',
+  );
+}
+
 /**
  * Sign and publish a kind:10000 reflecting the given state.
  *
@@ -261,11 +285,13 @@ export async function fetchMutedPubkeys(
  * downgrade this function exists to prevent.
  */
 export async function publishMuteList(
-  ownerPubkey: string,
+  owner: MuteListOwner,
   state: MuteListState,
   relays: string[],
   onPrivateContentKnown?: (content: string) => void,
 ): Promise<PublishedNote> {
+  // Before the encrypt, which is the first thing here that asks a signer.
+  assertOwnerSignedIn(owner);
   const tags: string[][] = [];
   for (const t of state.publicOtherTags) tags.push(t);
   for (const pk of state.publicPubkeys) tags.push(['p', pk]);
@@ -313,7 +339,8 @@ export async function publishMuteList(
     const api = wanted === 'nip44' ? nip44 : nip04;
 
     if (api) {
-      content = await api.encrypt(ownerPubkey, plaintext);
+      content = await api.encrypt(owner.pubkey, plaintext);
+      assertOwnerSignedIn(owner);
     } else {
       // Degraded: signer can't encrypt with the cipher this list uses, so we
       // surface privates as publics rather than silently drop them.
@@ -334,7 +361,7 @@ export async function publishMuteList(
     tags,
     content,
   };
-  const note = await signAndPublish(template, relays);
+  const note = await signAndPublish(template, relays, { owner: owner.pubkey });
 
   // TELL THE CALLER WHICH CIPHERTEXT IT NOW HOLDS THE PLAINTEXT OF.
   //
@@ -363,14 +390,14 @@ export async function publishMuteList(
 // state at fire-time so chained toggles only publish the final shape.
 const _schedulePublish = createScheduledPublish('mutes');
 export function schedulePublishMuteList(
-  ownerPubkey: string,
+  owner: MuteListOwner,
   getState: () => MuteListState,
   relays: string[],
   onPrivateContentKnown?: (content: string) => void,
   delayMs = 1500,
 ) {
   _schedulePublish(
-    () => publishMuteList(ownerPubkey, getState(), relays, onPrivateContentKnown),
+    () => publishMuteList(owner, getState(), relays, onPrivateContentKnown),
     delayMs,
   );
 }

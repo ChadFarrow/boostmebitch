@@ -1602,7 +1602,7 @@ function persistMuted(identity: NostrIdentity | null, state: MuteListState) {
   }
   if (!identity) return; // guest mutes stay local — can't sign without a key
   schedulePublishMuteList(
-    identity.pubkey,
+    { pubkey: identity.pubkey, signedIn: () => useApp.getState().identity?.pubkey === identity.pubkey },
     () => storage.muted.get(identity.npub),
     resolvePublishRelays(identity),
     // Remember the ciphertext this publish wrote. We built it, so we know its

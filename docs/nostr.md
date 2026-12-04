@@ -1152,6 +1152,34 @@ stale `ok: true` gates the kind:3 publish path.)
 
 🚫 on a `<NoteCard>` mutes that author. Interoperates with Damus/Amethyst/Coracle. `MuteListState` (`lib/nostr/mutes.ts`) carries parallel **public** p-tags (event tags) and **private** p-tags (an encrypted JSON tag-array in `event.content`). New mutes go private (Damus default); when the private half cannot be opened, the read path parks the raw ciphertext in `unreadablePrivateContent` and the publish path passes it through verbatim — **we never destroy private mutes set in another client** — while new mutes degrade to public p-tags. Non-`p` tags (`e`, `t`, `word`) are preserved verbatim too.
 
+### A mute list belongs to one account, and the account can change mid-wait (#785)
+
+The store holds ONE mute list and ONE status, the publish waits 1.5 s, and the
+signer is whatever is active when it is asked. So a read or a publish that
+account A started kept going after the user switched to B: A's mutes and A's
+"couldn't open your private mute list" line appeared on B's screen, and A's list,
+signed by B's key, REPLACED B's list on the relays. Reproduced with an extension,
+a remote signer and a pasted key. Three guards, each owning its own checks in
+`npm run e2e:accountswitch`:
+
+- **`hydrateMutes` returns when its account is no longer the store's `identity`**,
+  before it writes anything and again after the read. The store's identity and not
+  `storage.npub`, which another tab can change.
+- **`publishMuteList` takes a `MuteListOwner` and asks `signedIn()` before the
+  encrypt and again before the signature.** Signed out counts as no: a signer is
+  not asked after its account left.
+- **`signAndPublish({ owner })` compares the signature's pubkey and publishes
+  nothing on a mismatch** (`WrongSignerError`). It is the only one that sees an
+  extension or a remote signer change accounts by itself.
+
+**Mute, then switch inside the 1.5 s: the change is kept, not published under the
+wrong key, and not lost.** It is already saved under A with a newer `updatedAt`
+than the relay's copy, so A's next sign-in on this device takes the local-ahead
+branch and publishes it. Publishing it during the sign-out instead was rejected: a
+remote signer is disconnected and a pasted key erased in the same press. The limit
+is the one every unpublished mute has: if another device publishes a newer list
+before A comes back, that list wins.
+
 ### The private half is not NIP-04 — it is whatever the writer used
 
 NIP-51 originally specified NIP-04 for private list items and later moved them
