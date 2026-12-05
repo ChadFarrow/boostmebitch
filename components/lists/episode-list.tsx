@@ -687,8 +687,11 @@ export function EpisodeList({
           header a header's-height down the page.
           `gap-x-4` keeps the original 16px cover-to-text gap; `gap-y-3`
           reproduces the `mt-3` that came OFF the action cluster when it was
-          hoisted out of the text column below. */}
-      <header className="relative sm:sticky sm:top-[var(--app-header-h)] z-10 bg-ink/90 backdrop-blur -mx-4 px-4 flex flex-wrap items-start gap-x-4 gap-y-3 pb-4 border-b border-bone/15">
+          hoisted out of the text column below.
+          SOLID `bg-ink` like <AppHeader>, which it pins under from sm:: the
+          tracks that scroll under a 90% bar showed through it, blurred
+          (2026-12-05). */}
+      <header className="relative sm:sticky sm:top-[var(--app-header-h)] z-10 bg-ink -mx-4 px-4 flex flex-wrap items-start gap-x-4 gap-y-3 pb-4 border-b border-bone/15">
         {asTracks && firstPlayable ? (
           <button
             type="button"
