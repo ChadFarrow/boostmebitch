@@ -20,6 +20,8 @@
 // the shipping function rather than a copy, and lib/tabs.ts must stay
 // import-free (asserted at the bottom).
 import { tabForPath, newBadgeText } from '../lib/tabs.ts';
+import { countNewEpisodeRows } from '../lib/util.ts';
+import { countNewMusicRows } from '../lib/new-music.ts';
 import { importFreeProblems } from './import-free.mjs';
 
 let failures = 0;
@@ -75,6 +77,34 @@ const BADGE = [[0, null], [-1, null], [NaN, null], [1, '1'], [99, '99'], [100, '
 for (const [n, want] of BADGE) {
   const got = newBadgeText(n);
   check(`${n} -> ${JSON.stringify(want)}`, got === want, `got ${JSON.stringify(got)}`);
+}
+
+// The badge counts what each New list would paint: the stored rows, less any
+// the reader dismissed. ✕ and CLEAR remove a row from `rows` AND add its key to
+// `dismissed`; a pass that started before the press can write the row back, and
+// the section's `keep` filter hides it — so the count must hide it too, or the
+// badge says 1 over an empty list.
+console.log('countNewEpisodeRows / countNewMusicRows — the badge counts what the list paints');
+const ep = (guid) => ({ guid, feedId: 7, id: 1 });
+const EP_COUNTS = [
+  ['empty record', { checkedAt: 0, marks: {} }, 0],
+  ['3 rows, 1 dismissed', { checkedAt: 1, marks: {}, rows: [ep('a'), ep('b'), ep('c')], dismissed: ['b'] }, 2],
+  ['rows absent, dismissed present', { checkedAt: 1, marks: {}, dismissed: ['a'] }, 0],
+  ['guid-less row keys on feedId:id', { checkedAt: 1, marks: {}, rows: [{ guid: '', feedId: 7, id: 9 }], dismissed: ['7:9'] }, 0],
+];
+for (const [label, record, want] of EP_COUNTS) {
+  const got = countNewEpisodeRows(record);
+  check(`episodes: ${label} -> ${want}`, got === want, `got ${got}`);
+}
+const album = (podcastGuid) => ({ album: { podcastGuid, url: `https://x.test/${podcastGuid}.xml`, title: podcastGuid } });
+const MUSIC_COUNTS = [
+  ['empty record', { checkedAt: 0, seen: {}, checked: {}, rows: [] }, 0],
+  ['3 rows, 1 dismissed', { checkedAt: 1, seen: {}, checked: {}, rows: [album('a'), album('b'), album('c')], dismissed: ['guid:b'] }, 2],
+  ['rows absent', { checkedAt: 1, seen: {}, checked: {} }, 0],
+];
+for (const [label, record, want] of MUSIC_COUNTS) {
+  const got = countNewMusicRows(record);
+  check(`music: ${label} -> ${want}`, got === want, `got ${got}`);
 }
 
 console.log('lib/tabs.ts stays import-free');

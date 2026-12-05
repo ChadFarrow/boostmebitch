@@ -1,7 +1,7 @@
 import type {
   Podcast, ValueBlock, ValueRecipient, Episode, AlternateEnclosure,
   BoostResult, StoredBoostLeg, ChapterEntry, ValueTimeSplit, LiveShow,
-  QueueItem, HistoryItem, StoredBoost, FavoriteEpisode,
+  QueueItem, HistoryItem, StoredBoost, FavoriteEpisode, NewEpisodeMarks,
 } from './types';
 import type { CommunityPlaylistSummary } from './community/rules';
 
@@ -1778,6 +1778,22 @@ export function pruneNewRows(
 ): Episode[] {
   const live = new Set(liveFeedIds);
   return rows.filter((e) => live.has(e.feedId));
+}
+
+/**
+ * How many NEW EPISODES rows the list paints: the stored rows, less any the
+ * reader dismissed. The New tab's badge reads it (`lib/use-new-counts.ts`).
+ *
+ * `dismissed` is checked as well as `rows` because ✕ and CLEAR write both, and
+ * a check pass that started before the press can write the row back — the
+ * section hides it with the same key, so the badge must too, or it says 1 over
+ * an empty list. Pinned by `check:tabs`.
+ */
+export function countNewEpisodeRows(record: Pick<NewEpisodeMarks, 'rows' | 'dismissed'>): number {
+  const rows = record.rows ?? [];
+  if (!record.dismissed?.length) return rows.length;
+  const gone = new Set(record.dismissed);
+  return rows.filter((e) => !gone.has(epKey(e))).length;
 }
 
 /**

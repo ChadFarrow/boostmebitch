@@ -384,6 +384,11 @@ function coerceArtistFollows(raw: unknown): Record<string, ArtistFollow> {
   return out;
 }
 const artistFollowsChanged = createObservable();
+/** The two NEW lists — the New tab's badge counts them (`lib/use-new-counts.ts`). Notified
+ *  from the setters, so every writer is covered: a check pass, ✕, CLEAR, and the
+ *  DOWNLOAD + QUEUE ALL run in `lib/new-episodes-batch.ts`. */
+const newEpisodeMarksChanged = createObservable();
+const newMusicChanged = createObservable();
 
 /** Playlists favorited on this device until PI lists them. Read and written per ENTRY, like
  *  the artist follows: one bad entry must not drop the rest. Keyed by
@@ -2522,8 +2527,8 @@ export const storage = {
      *  session and are gone on the next load, so the same episodes come back
      *  announced as new. That presents as the feature being broken, never as a
      *  storage fault — the same contract `favorites` and `listenQueue` carry. */
-    set: (npub: string | null | undefined, v: NewEpisodeMarks): boolean =>
-      safeSet(
+    set: (npub: string | null | undefined, v: NewEpisodeMarks): boolean => {
+      const ok = safeSet(
         identityKey(KEYS.newMarksPrefix, npub),
         // TRIMMED here rather than at the caller, so every writer gets it.
         // `description` on a Podcast Index record is routinely a kilobyte of
@@ -2533,7 +2538,11 @@ export const storage = {
         JSON.stringify(
           v.rows ? { ...v, rows: v.rows.slice(0, FAV_NEW_CAP).map(trimForQueue) } : v,
         ),
-      ),
+      );
+      newEpisodeMarksChanged.notify();
+      return ok;
+    },
+    subscribe: (fn: () => void) => newEpisodeMarksChanged.subscribe(fn),
   },
 
   /**
@@ -2594,15 +2603,19 @@ export const storage = {
      *  artist's whole listing then counts as a first look again. Rows are
      *  written through `coerceNewMusicRow`, so a full `Podcast` handed in
      *  (description, value block, podroll) never reaches this key. */
-    set: (npub: string | null | undefined, v: NewMusicRecord): boolean =>
-      safeSet(
+    set: (npub: string | null | undefined, v: NewMusicRecord): boolean => {
+      const ok = safeSet(
         identityKey(KEYS.newMusicPrefix, npub),
         JSON.stringify({
           ...v,
           rows: v.rows.slice(0, NEW_MUSIC_CAP).map(coerceNewMusicRow).filter(Boolean),
           dismissed: v.dismissed ? capKeys(v.dismissed, NEW_MUSIC_DISMISSED_CAP) : undefined,
         }),
-      ),
+      );
+      newMusicChanged.notify();
+      return ok;
+    },
+    subscribe: (fn: () => void) => newMusicChanged.subscribe(fn),
   },
 
   /** Artists followed on THIS device (♡ ARTIST) — see `bmb:artists` in KEYS.

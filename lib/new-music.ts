@@ -188,6 +188,18 @@ export function rowKey(row: Pick<NewMusicRow, 'album'>): string {
   return albumKeys(row.album)[0] ?? `title:${row.album.title}`;
 }
 
+/**
+ * How many NEW MUSIC rows the list paints: the stored rows, less any whose
+ * `rowKey` the reader dismissed — the rule `countNewEpisodeRows` (lib/util.ts)
+ * gives the episode list, for the New tab's badge. Pinned by `check:tabs`.
+ */
+export function countNewMusicRows(record: Pick<NewMusicRecord, 'rows' | 'dismissed'>): number {
+  const rows = record.rows ?? [];
+  if (!record.dismissed?.length) return rows.length;
+  const gone = new Set(record.dismissed);
+  return rows.filter((r) => !gone.has(rowKey(r))).length;
+}
+
 /** Keep the newest `n`, a repeat moving to its latest position. */
 export function capKeys(keys: readonly string[], n: number): string[] {
   const out: string[] = [];
