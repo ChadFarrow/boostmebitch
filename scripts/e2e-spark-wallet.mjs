@@ -190,6 +190,15 @@ async function click(text, ms = 10000) {
   await js(`(() => { (${BUTTON(text)}).click(); return 1; })()`);
   return true;
 }
+// Disconnect is on the Wallet settings screen (one row of the first screen).
+// A JS click would reach it on the first screen too, hidden, so open the
+// screen first, as a user does, and check that the button has a box.
+async function disconnect() {
+  if (!(await page.until(`!!document.querySelector('[role="dialog"] [data-wallet-row="settings"]')`, 10000))) return false;
+  await js(`(() => { document.querySelector('[role="dialog"] [data-wallet-row="settings"]').click(); return 1; })()`);
+  if (!(await page.until(`!!(${BUTTON('Disconnect')}) && (${BUTTON('Disconnect')}).getClientRects().length > 0`, 5000))) return false;
+  return click('Disconnect');
+}
 // The confirm dialog over the wallet window, when the backup check could not
 // prove the coordinate empty (the public relays are read too) or it holds a
 // different seed. Pressing it overwrites the LOCAL relay's copy only.
@@ -338,7 +347,7 @@ await click('done');
 
 // --- 3 ------------------------------------------------------------------------
 console.log('\n3. A pasted seed opens the wallet check:spark pins');
-t.ok('Disconnect is pressed', await click('Disconnect'));
+t.ok('Disconnect is pressed, on the Wallet settings screen', await disconnect());
 await page.until(`!!document.querySelector('[role="dialog"] button.card')`, 5000);
 await js(`(() => { [...document.querySelectorAll('[role="dialog"] button.card')].find((b) => /Spark/.test(b.textContent))?.click(); return 1; })()`);
 await page.until(`!!document.querySelector('[role="dialog"] textarea[aria-label="Seed phrase"]')`, 5000);
@@ -371,7 +380,7 @@ const hex = (b) => [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
 // throwaway NWC connection on the local relay: nothing ever answers it.
 const FAKE_NWC = `nostr+walletconnect://${getPublicKey(generateSecretKey())}?relay=${encodeURIComponent(`ws://127.0.0.1:${PORT}`)}&secret=${hex(generateSecretKey())}`;
 await openWallet();
-t.ok('Disconnect is pressed (the step-3 wallet)', await click('Disconnect'));
+t.ok('Disconnect is pressed (the step-3 wallet), on the Wallet settings screen', await disconnect());
 await closeWallet();
 await js(`(() => { localStorage.setItem('bmb:nwc_uri', ${JSON.stringify(FAKE_NWC)}); return 1; })()`);
 await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
