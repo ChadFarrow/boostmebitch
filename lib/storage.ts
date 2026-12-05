@@ -1653,12 +1653,6 @@ export const storage = {
     },
   },
 
-  /** The top-right menu's "Hide likely spam" switch, stored INVERTED: `true`
-   *  means the switch is OFF and a reply the spam rule marks is folded behind
-   *  "N replies hidden as likely spam · SHOW" (`<NoteCard>`). Absent = hidden,
-   *  with no fold (the default, Chad 2026-11-29); on removes the key. Read
-   *  through the store's `hideSpam`, never directly by a card. Returns whether
-   *  it reached disk. See docs/nostr.md, "Spam replies". */
   /** The top-right menu's "New count on the tab" switch, stored INVERTED:
    *  `true` means the switch is OFF — the New tab shows no number and the app
    *  does not check for new episodes and albums when it opens (`<NewCheckOnOpen>`).
@@ -1673,6 +1667,12 @@ export const storage = {
       return true;
     },
   },
+  /** The top-right menu's "Hide likely spam" switch, stored INVERTED: `true`
+   *  means the switch is OFF and a reply the spam rule marks is folded behind
+   *  "N replies hidden as likely spam · SHOW" (`<NoteCard>`). Absent = hidden,
+   *  with no fold (the default, Chad 2026-11-29); on removes the key. Read
+   *  through the store's `hideSpam`, never directly by a card. Returns whether
+   *  it reached disk. See docs/nostr.md, "Spam replies". */
   spamFold: {
     get: (): boolean => safeGet(KEYS.spamFold) === '1',
     set: (v: boolean): boolean => {
