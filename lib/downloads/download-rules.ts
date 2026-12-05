@@ -447,12 +447,19 @@ export interface BatchRow extends AlbumTrack {
    *  without one can never be queued or downloaded — the row's own QUEUE and
    *  DOWNLOAD refuse it for the same reason. */
   guid?: string | null;
+  /** It is in the listen queue already: the press takes no new place for it
+   *  (`batchStep` skips 'enqueue'). */
+  queued?: boolean;
 }
 
 export interface BatchPlan extends AlbumPlan {
   /** Indexes into the input, IN LIST ORDER, of every row a press works on:
    *  `fetch` plus the rows already on the device or downloading. */
   rows: number[];
+  /** Rows the press could work on but the listen queue has no room for: the
+   *  first one the queue cannot take, and every workable row after it. Not in
+   *  `rows`, not charged. */
+  overRoom: number;
 }
 
 /**
@@ -469,20 +476,34 @@ export interface BatchPlan extends AlbumPlan {
  * `rows` is what the press walks, in the order the list shows them (newest
  * first, Chad's choice on 2026-12-05). A row already on the device is IN it —
  * it costs nothing, but it still goes to the queue and leaves the list.
+ *
+ * **`room` is the listen queue's room left, and the plan stops where the run
+ * stops** (#800). The run stops BEFORE the first row the queue cannot take
+ * (`batchStep` 'stop-queue-full'), so a row from there on is never fetched. A
+ * plan over the whole list charged those rows anyway: the size in the question
+ * and the room check before the press counted downloads that cannot happen, so
+ * a long list could be refused for space the run would never use. Capped at 12
+ * rows the list never outgrew the queue; since every row shows, it can.
  */
-export function newEpisodesBatchPlan(rows: BatchRow[]): BatchPlan {
+export function newEpisodesBatchPlan(rows: BatchRow[], room: number = Infinity): BatchPlan {
   const tracks = rows.map((r) => (r.guid ? r : { ...r, url: null }));
-  const plan = albumPlan(tracks);
   const order: number[] = [];
   const seen = new Set<string>();
+  let places = room;
+  let overRoom = 0;
   tracks.forEach((t, i) => {
     if (!isDownloadable(t.url, t.liveStatus)) return;
     const key = downloadKey(t.url) as string;
     if (seen.has(key)) return;
     seen.add(key);
+    if (overRoom > 0 || (!t.queued && places <= 0)) { overRoom += 1; return; }
+    if (!t.queued) places -= 1;
     order.push(i);
   });
-  return { ...plan, rows: order };
+  // The cost is `albumPlan`'s, over the rows the press takes and no other.
+  const taken = new Set(order);
+  const plan = albumPlan(tracks.map((t, i) => (taken.has(i) ? t : { ...t, url: null })));
+  return { ...plan, rows: order, overRoom };
 }
 
 /** What the press knows about ONE row at a step. */

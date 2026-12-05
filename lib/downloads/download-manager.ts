@@ -538,14 +538,19 @@ export class DownloadManager {
    * `albumPlan`. The control renders it and the press asks it again, as the
    * album control does.
    */
-  planNewEpisodes(episodes: Episode[]): BatchPlan {
+  planNewEpisodes(
+    episodes: Episode[],
+    room: number = Infinity,
+    queued: (e: Episode) => boolean = () => false,
+  ): BatchPlan {
     return newEpisodesBatchPlan(episodes.map((e) => ({
       guid: e.guid,
       url: e.enclosureUrl,
       liveStatus: e.liveStatus,
       bytes: e.enclosureLength,
       state: this.albumTrackState(e),
-    })));
+      queued: queued(e),
+    })), room);
   }
 
   /**

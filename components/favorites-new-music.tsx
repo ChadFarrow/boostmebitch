@@ -81,8 +81,6 @@ const MAX_ARTISTS = 20;
  * set, so a cold hydration produces one pass over the settled library.
  */
 const SETTLE_MS = 2500;
-/** Rows revealed at a time — each mounts a `<PodcastCover>` of third-party art. */
-const PAGE = 12;
 
 type Phase = 'idle' | 'checking' | 'done';
 
@@ -128,7 +126,6 @@ export function FavoritesNewMusic({ onOpen }: { onOpen?: (p: Podcast) => void })
   const [deferred, setDeferred] = useState(0);
   const [progress, setProgress] = useState({ done: 0, total: 0 });
   const [saved, setSaved] = useState(true);
-  const [shown, setShown] = useState(PAGE);
   const [collapsed, toggleCollapsed] = useCollapsedGroups();
   /** Keyed by account, as in `<FavoritesNewEpisodes>`: a boolean left true by
    *  account A's pass refused account B's first check after a switch. */
@@ -310,7 +307,6 @@ export function FavoritesNewMusic({ onOpen }: { onOpen?: (p: Podcast) => void })
         setRecord(next);
         setRows(next.rows);
         setUncovered(next.uncovered ?? 0);
-        setShown(PAGE);
       }
     } finally {
       if (running.current === runKey) running.current = null;
@@ -329,7 +325,6 @@ export function FavoritesNewMusic({ onOpen }: { onOpen?: (p: Podcast) => void })
     setSaved(storage.newMusic.set(npub, next));
     setRecord(next);
     setRows([]);
-    setShown(PAGE);
   }, [npub]);
 
   /** ✕ on one row — CLEAR's rule for that row alone, filtered on DISK. */
@@ -477,7 +472,10 @@ export function FavoritesNewMusic({ onOpen }: { onOpen?: (p: Podcast) => void })
 
             {visible.length > 0 && (
               <ul className="space-y-2 md:space-y-0 md:grid md:grid-cols-2 md:gap-2">
-                {visible.slice(0, shown).map((row) => {
+                {/* Every row (Chad, 2026-12-05: "load the whole list since that's
+                    on one page now"); was 12 behind SHOW MORE. Covers are
+                    `loading="lazy"`, and the list is capped at `NEW_MUSIC_CAP`. */}
+                {visible.map((row) => {
                   const target = onOpen ? albumAsPodcast(row.album) : null;
                   const line = [
                     row.publisherTitle,
@@ -530,19 +528,10 @@ export function FavoritesNewMusic({ onOpen }: { onOpen?: (p: Podcast) => void })
             )}
             {visible.length > 0 && (
               <div className="flex gap-2 mt-2">
-                {visible.length > shown && (
-                  <button
-                    type="button"
-                    onClick={() => setShown((n) => n + PAGE)}
-                    className="btn-ghost flex-1 md:flex-none md:px-8 text-xs"
-                  >
-                    SHOW MORE ({visible.length - shown})
-                  </button>
-                )}
                 <button
                   type="button"
                   onClick={clearRows}
-                  className={`btn-ghost text-xs ${visible.length > shown ? '' : 'w-full md:w-auto md:px-8'}`}
+                  className="btn-ghost text-xs w-full md:w-auto md:px-8"
                 >
                   CLEAR
                 </button>

@@ -601,6 +601,22 @@ if (runs(8)) {
 }
 
 // ---------------------------------------------------------------------------
+if (runs(9)) {
+  section('9. New shows every row: no page of 12, no SHOW MORE');
+  // ---------------------------------------------------------------------------
+  // Chad, 2026-12-05, after a sign-in showed 35 new episodes: "it might as well
+  // just load the whole list since that's on one page now." Catches a page cap
+  // put back on either half.
+  const L14 = 'ABCDEFGHIJKLMN'.split('');
+  const A14 = Array.from({ length: 14 }, (_, k) => album(k + 1));
+  await seed({ 'bmb:favorites:guest': favs([...L14.map(showOf), PUB]), 'bmb:newmarks:guest': episodeRecord(L14), 'bmb:newmusic:guest': musicRecord(A14) });
+  await go('/new');
+  t.equal('Episodes: all 14 rows', await until(`document.querySelectorAll('#fav-new-list li').length === 14`, 20000), true);
+  t.equal('Music: all 14 rows', await until(`document.querySelectorAll('[data-new-music] li').length === 14`, 20000), true);
+  t.equal('no SHOW MORE on either half', await js(`[...document.querySelectorAll('button')].some((b) => /^SHOW MORE/.test(b.textContent.trim()))`), false);
+}
+
+// ---------------------------------------------------------------------------
 section('Page errors');
 // ---------------------------------------------------------------------------
 t.equal('no uncaught exception in the page', pageErrors, []);

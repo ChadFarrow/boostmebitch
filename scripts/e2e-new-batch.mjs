@@ -190,7 +190,7 @@ const until = async (expr, ms = 15000) => {
   }
 };
 /** Seed favorites, the list and the queue, then open /new (the New tab, layout E). */
-async function open(letters, { noGuid = [], queue = [], checkedAt = Date.now() } = {}) {
+async function open(letters, { noGuid = [], queue = [], checkedAt = Date.now(), expect = 'button' } = {}) {
   requests.length = 0;
   feedAsks.length = 0;
   maxInFlight = 0;
@@ -209,9 +209,9 @@ async function open(letters, { noGuid = [], queue = [], checkedAt = Date.now() }
     localStorage.setItem('bmb:listen_queue:guest', ${JSON.stringify(JSON.stringify(queue))});
     return true; })()`);
   await send('Page.navigate', { url: `${APP}/new` });
-  const shown = await until(`!!document.querySelector('[data-batch="button"]')`, 45000);
+  const shown = await until(`!!document.querySelector('[data-batch="${expect}"]')`, 45000);
   if (!shown) {
-    t.fail('the section rendered DOWNLOAD + QUEUE ALL within 45 s',
+    t.fail(`the section rendered [data-batch="${expect}"] within 45 s`,
       JSON.stringify(await js(`document.body.innerText.slice(0, 400)`)));
     console.log(`\nStopped: every later check needs that control. ${t.fails} of ${t.count} checks FAILED.`);
     await exit(1);
@@ -372,13 +372,38 @@ section('5. A full queue stops the run BEFORE the next download');
     podcast: { id: 1, title: 'Filler', podcastGuid: 'filler-show' },
   }));
   await open(['I', 'J'], { queue: filler });
-  await startRun();
+  // #800: the plan stops where the run will, so the button, the size and the
+  // room check are for I alone, and the question names the row left behind.
+  const label = await batchText('button');
+  t.ok('the button counts the 1 row the queue has room for', /QUEUE ALL\s*· 1( ·|$)/.test(label ?? ''), label);
+  await press('/DOWNLOAD \\+ QUEUE ALL/');
+  await until(`!!document.querySelector('[data-batch="ask"]')`, 5000);
+  const ask = await batchText('ask');
+  t.ok('the question asks about 1 episode', /^Download 1 episode \(/.test(ask ?? ''), ask);
+  t.ok('the question says 1 stays on the list', /The queue has room for 1 more, so 1 stays on this list\./.test(ask ?? ''), ask);
+  await press('/^(DOWNLOAD \\+ QUEUE|ADD TO QUEUE)$/');
   await waitDone();
   t.equal('I was downloaded and queued; J was never requested', requests, ['I']);
   t.equal('J stays on the list', await js(visibleRows), ['J']);
   t.equal('the queue is at its cap', await js(`JSON.parse(localStorage.getItem('bmb:listen_queue:guest')).length`), CAP);
   const summary = await batchText('done');
   t.ok('the sentence names the full queue', /The queue is full \(50\)\. 1 episode added to the queue\./.test(summary ?? ''), summary);
+}
+
+// ---------------------------------------------------------------------------
+section('5b. A queue already full: no button, a line that says why, nothing requested');
+// ---------------------------------------------------------------------------
+{
+  const filler = Array.from({ length: CAP }, (_, i) => ({
+    episode: { id: 991000 + i, guid: `filler-full-${i}`, title: `Filler ${i}`, enclosureUrl: `https://media.e2e.invalid/filler-full-${i}.wav`, feedId: 1 },
+    podcast: { id: 1, title: 'Filler', podcastGuid: 'filler-show' },
+  }));
+  await open(['X', 'Y'], { queue: filler, expect: 'full' });
+  t.equal('no DOWNLOAD + QUEUE ALL button', await js(`!!document.querySelector('[data-batch="button"]')`), false);
+  const line = await batchText('full');
+  t.ok('the line names the full queue and Up Next', /^The queue is full \(50\)\. Play or remove an episode in Up Next/.test(line ?? ''), line);
+  t.equal('both rows stay on the list', await js(visibleRows), ['X', 'Y']);
+  t.equal('nothing was requested', requests, []);
 }
 
 // ---------------------------------------------------------------------------
@@ -515,13 +540,16 @@ await open(['U', 'V']);
 }
 
 // ---------------------------------------------------------------------------
-section('11. The press works on the rows ON SCREEN, never the ones behind SHOW MORE');
+section('11. Every row is on screen, and the press works on the whole list');
 // ---------------------------------------------------------------------------
+// Chad, 2026-12-05, after a sign-in showed 35: "it might as well just load the
+// whole list since that's on one page now." No page of 12, no SHOW MORE.
 await open('ABCDEFGHIJKLMN'.split(''));
 {
-  t.equal('14 rows, 12 shown', await js(visibleRows), 'ABCDEFGHIJKL'.split(''));
+  t.equal('14 rows, all 14 shown', await js(visibleRows), 'ABCDEFGHIJKLMN'.split(''));
+  t.equal('no SHOW MORE', await js(`[...document.querySelectorAll('button')].some((b) => /^SHOW MORE/.test(b.textContent.trim()))`), false);
   const label = await js(`document.querySelector('[data-batch="button"]').getAttribute('aria-label')`);
-  t.ok('the button counts the 12 on screen', /: 12 episodes/.test(label ?? ''), label);
+  t.ok('the button counts all 14', /: 14 episodes/.test(label ?? ''), label);
 }
 
 // ---------------------------------------------------------------------------
