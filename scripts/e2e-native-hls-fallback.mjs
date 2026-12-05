@@ -30,6 +30,12 @@
 // Needs the app (`npm run dev`, `APP_URL` if not :3000), `ffmpeg`, and a Chrome
 // that plays HLS natively on <audio> (Chrome 141+); on one that does not, the
 // app never takes the native path, and the script says so and fails.
+//
+// RUNS AS ANDROID CHROME. Since 2026-12-05 desktop Chromium sends a live
+// stream straight to hls.js (`liveHlsPrefersHlsJs`, lib/live-start.ts), so the
+// native path this replays is Android's (the app on Zapstore) and Apple
+// WebKit's. The user agent is the only thing that changes; the window stays
+// desktop-sized.
 import http from 'node:http';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, existsSync } from 'node:fs';
@@ -86,6 +92,9 @@ const finish = async () => {
 await send('Page.enable');
 await send('Runtime.enable');
 await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+await send('Emulation.setUserAgentOverride', {
+  userAgent: 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Mobile Safari/537.36',
+});
 
 let nativeRefused = 0;
 let hlsJsRequests = 0;
