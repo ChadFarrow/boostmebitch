@@ -823,7 +823,10 @@ export function FavoritesNewEpisodes({ onOpen }: { onOpen?: (e: Episode) => void
                 a list longer than one screen would put a bottom control out of
                 sight. It renders its own progress and its closing sentence, and
                 nothing while the downloads library is unread. */}
-            <NewEpisodesBatch rows={rows} npub={npub} />
+            {/* The rows ON SCREEN, never the ones behind SHOW MORE: the reader
+                trims the list with ✕ before the press, and cannot trim a row
+                they have not seen. The next press offers the next page. */}
+            <NewEpisodesBatch rows={rows.slice(0, shown)} npub={npub} />
 
             {rows.length > 0 && (
               // A grid from md: — the rows are fixed-height cards, so they tile.

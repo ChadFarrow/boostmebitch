@@ -4,6 +4,7 @@ import { useState } from 'react';
 import type { Episode } from '@/lib/types';
 import { fmtBytes } from '@/lib/format';
 import { LISTEN_QUEUE_CAP } from '@/lib/util';
+import { useApp } from '@/lib/store';
 import { downloadManager } from '@/lib/downloads/download-manager';
 import { useDownloadsVersion } from '@/lib/downloads/use-downloads';
 import {
@@ -38,6 +39,7 @@ import {
 export function NewEpisodesBatch({ rows, npub }: { rows: Episode[]; npub: string | null }) {
   useDownloadsVersion();
   const batch = useNewEpisodesBatch();
+  const queueLength = useApp((s) => s.listenQueue.length);
   const [asking, setAsking] = useState(false);
   const [refused, setRefused] = useState<string | null>(null);
 
@@ -93,6 +95,9 @@ export function NewEpisodesBatch({ rows, npub }: { rows: Episode[]; npub: string
   const count = plan.rows.length;
   const need = plan.fetch.length;
   const eps = (n: number) => (n === 1 ? '1 episode' : `${n} episodes`);
+  // The run stops BEFORE the download that would not fit in the queue, so a
+  // list longer than the room left is worth a sentence before the press.
+  const room = Math.max(0, LISTEN_QUEUE_CAP - queueLength);
 
   const summary = batch.phase === 'done' && mine ? doneSentence(batch) : null;
 
@@ -108,6 +113,7 @@ export function NewEpisodesBatch({ rows, npub }: { rows: Episode[]; npub: string
       <p className="text-[11px] leading-snug text-muted">
         {need > 0 && plan.done > 0 ? `${plan.done} already on this device. ` : ''}
         {plan.unknownSize > 0 ? `${plan.unknownSize === need ? 'The feeds state no size for them' : `${plan.unknownSize} state no size`}. ` : ''}
+        {room < count ? `The queue has room for ${room} more, and this stops there. ` : ''}
         Each one leaves this list when it is in the queue. Keep the app open until it is done.
       </p>
       <div className="flex gap-2">
@@ -117,8 +123,14 @@ export function NewEpisodesBatch({ rows, npub }: { rows: Episode[]; npub: string
           onClick={async () => {
             setAsking(false);
             const r = await startNewEpisodesBatch(npub, rows);
+            // Every answer but 'started' is said: a press that does nothing and
+            // says nothing reads as a broken button.
             if (r === 'no-room') {
               setRefused(`Not enough space for these episodes${sizeText ? ` (${sizeText})` : ''} — remove a download to make room.`);
+            } else if (r === 'busy') {
+              setRefused('Another DOWNLOAD + QUEUE ALL is still running — wait for it to finish.');
+            } else if (r === 'nothing') {
+              setRefused('Nothing here can be downloaded or queued.');
             }
           }}
         >

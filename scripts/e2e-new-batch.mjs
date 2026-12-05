@@ -85,6 +85,9 @@ const held = new Map();       // letter -> release(), for a request held until t
 const holdNext = new Set();   // letters whose next request is held
 const snapshots = {};         // letter -> { rows, queue } read when its request arrived
 let snapshotOn = false;
+let holdPass = false;         // hold every /api/new-episodes ask until releasePass()
+const passHeld = [];
+const releasePass = () => { holdPass = false; for (const r of passHeld.splice(0)) r(); };
 const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64');
 const letterOf = (url) => (url.match(/ep-([A-Z])\.wav/) ?? [])[1];
 
@@ -153,6 +156,7 @@ on(async (m) => {
       return;
     }
     if (u.pathname === '/api/new-episodes') {
+      if (holdPass) await new Promise((resolve) => passHeld.push(resolve));
       const asked = (u.searchParams.get('feeds') ?? '').split(',').map(Number).filter(Boolean);
       await send('Fetch.fulfillRequest', {
         requestId, responseCode: 200,
@@ -186,7 +190,7 @@ const until = async (expr, ms = 15000) => {
   }
 };
 /** Seed favorites, the list and the queue, then open /favorites. */
-async function open(letters, { noGuid = [], queue = [] } = {}) {
+async function open(letters, { noGuid = [], queue = [], checkedAt = Date.now() } = {}) {
   requests.length = 0;
   feedAsks.length = 0;
   maxInFlight = 0;
@@ -196,7 +200,7 @@ async function open(letters, { noGuid = [], queue = [] } = {}) {
   const favs = Object.fromEntries(letters.map((L) => [showOf(L).podcastGuid, showOf(L)]));
   const marks = Object.fromEntries(letters.map((L) => [showOf(L).podcastGuid, nowSec()]));
   const rec = {
-    checkedAt: Date.now(), marks, seeded: marks,
+    checkedAt, marks, seeded: marks,
     rows: letters.map((L, i) => row(L, i, noGuid.includes(L) ? { guid: '' } : {})),
   };
   await js(`(() => { localStorage.clear();
@@ -427,7 +431,86 @@ await open(['P', 'Q', 'R']);
   t.ok('the button offers the two that are left', /· 2 ·/.test(await js(`document.querySelector('[data-batch="button"]')?.textContent ?? ''`) ?? ''));
 }
 
-section('9. No page errors');
+// ---------------------------------------------------------------------------
+section('9. Leaving the page does not stop the run, and a pass that was running does not paint its rows back');
+// ---------------------------------------------------------------------------
+// The two claims no section above reaches: the run is a module, so a client
+// navigation away from /favorites is not a stop; and a check pass copies the
+// rows when it starts, so the one that was running when the run removed them
+// must re-read `dismissed` from disk before it writes the list back. A stale
+// `checkedAt` makes the section start a pass, and its request is held until
+// the run has finished with the page away — so the write that could repaint
+// the rows comes from a pass whose component is gone.
+holdPass = true;
+await open(['S', 'T'], { checkedAt: 1 });
+{
+  const asked = await (async () => { const end = Date.now() + 15000; while (!passHeld.length && Date.now() < end) await wait(100); return passHeld.length > 0; })();
+  t.ok('a check pass is running, its request held', asked);
+  holdNext.add('S');
+  await startRun();
+  const reached = await (async () => { const end = Date.now() + 10000; while (!held.has('S') && Date.now() < end) await wait(100); return held.has('S'); })();
+  t.ok('the run reached S', reached);
+  await js(`document.querySelector('a[href="/downloads"]').click()`);
+  t.ok('the dock took the page to /downloads (a client navigation)', !!(await until(`location.pathname === '/downloads' && !document.querySelector('#fav-new-list')`, 10000)));
+  t.equal('...without a reload: the run\'s module state is the same page\'s', await js('performance.getEntriesByType("navigation").length'), 1);
+  held.get('S')?.();
+  held.delete('S');
+  const both = await until(`${queueOnDisk}.length === 2`, 15000);
+  t.ok('the run went on with the page away: S and T are queued', !!both);
+  t.equal('...in list order', await js(queueOnDisk), ['S', 'T']);
+  t.equal('both rows left the list on disk', await diskRows(), []);
+  releasePass();
+  const wrote = await until(`JSON.parse(localStorage.getItem('bmb:newmarks:guest')).checkedAt > 1000`, 15000);
+  t.ok('the held pass finished and wrote the list', !!wrote);
+  await wait(500);
+  t.equal('...and did not write S and T back', await diskRows(), []);
+  await js(`document.querySelector('a[href="/favorites"]').click()`);
+  await until(`location.pathname === '/favorites'`, 10000);
+  await wait(2000);
+  t.equal('back on /favorites, neither row is shown', await js(visibleRows), []);
+}
+
+// ---------------------------------------------------------------------------
+section('10. STOP while the run waits behind ANOTHER download stops at once');
+// ---------------------------------------------------------------------------
+// The engine runs one download at a time. U's download waits behind V's, which
+// the row's own ↓ started; a cancel used to be seen only when the slot came, so
+// STOP did nothing until somebody else's episode finished.
+await open(['U', 'V']);
+{
+  holdNext.add('V');
+  t.ok('V\'s own DOWNLOAD was pressed', await press('/^Download Episode V/'));
+  const reached = await (async () => { const end = Date.now() + 10000; while (!held.has('V') && Date.now() < end) await wait(100); return held.has('V'); })();
+  t.ok('V\'s request is in flight', reached);
+  await startRun();
+  const waiting = await until(`/Waiting for another download/.test(document.querySelector('[data-batch="running"]')?.textContent ?? '')`, 10000);
+  t.ok('the run says U is waiting for another download', !!waiting);
+  await press('/^STOP$/');
+  const stopped = await until(`!!document.querySelector('[data-batch="done"]')`, 3000);
+  t.ok('STOP ends the run within 3 s, with V still downloading', !!stopped && held.has('V'));
+  t.equal('U was never requested', requests, ['V']);
+  t.equal('U stays on the list', (await js(visibleRows)).includes('U'), true);
+  held.get('V')?.();
+  held.delete('V');
+  await until(`!document.querySelector('[aria-label^="Download Episode V"]')`, 10000);
+  await wait(500);
+  t.equal('V\'s own download still finished, and nothing was queued', { stored: (await stored()).includes('V'), queue: await js(queueOnDisk) }, { stored: true, queue: [] });
+  t.ok('U\'s own ↓ works again after the cancel', await press('/^Download Episode U/'));
+  const fetched = await (async () => { const end = Date.now() + 10000; while (!requests.includes('U') && Date.now() < end) await wait(100); return requests.includes('U'); })();
+  t.ok('...and requests U', fetched);
+}
+
+// ---------------------------------------------------------------------------
+section('11. The press works on the rows ON SCREEN, never the ones behind SHOW MORE');
+// ---------------------------------------------------------------------------
+await open('ABCDEFGHIJKLMN'.split(''));
+{
+  t.equal('14 rows, 12 shown', await js(visibleRows), 'ABCDEFGHIJKL'.split(''));
+  const label = await js(`document.querySelector('[data-batch="button"]').getAttribute('aria-label')`);
+  t.ok('the button counts the 12 on screen', /all 12 episodes/.test(label ?? ''), label);
+}
+
+section('12. No page errors');
 t.equal('no uncaught exception in the page', exceptions, []);
 
 console.log(`\n${t.fails ? `${t.fails} of ${t.count} checks FAILED` : `All ${t.count} checks passed`}.`);

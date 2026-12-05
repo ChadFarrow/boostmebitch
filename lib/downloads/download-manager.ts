@@ -381,8 +381,13 @@ export class DownloadManager {
     this.controllers.set(key, controller);
     this.setState(key, { status: 'queued', fraction: null });
 
+    // Only a download that GOT the slot gives it back. A cancel while waiting
+    // leaves the line without one (`acquire`), and a release then would hand
+    // the running download's slot to the next waiter: two at once.
+    let acquired = false;
     try {
-      await this.acquire();
+      await this.acquire(controller.signal);
+      acquired = true;
       if (controller.signal.aborted) throw abortError();
       this.setState(key, { status: 'downloading', fraction: null });
       await this.run(key, episode, podcast, controller.signal);
@@ -398,7 +403,7 @@ export class DownloadManager {
       return false;
     } finally {
       this.controllers.delete(key);
-      this.release();
+      if (acquired) this.release();
     }
   }
 
@@ -761,12 +766,32 @@ export class DownloadManager {
 
   // --- the one-at-a-time queue ----------------------------------------------
 
-  private acquire(): Promise<void> {
+  /**
+   * A waiter that is CANCELLED leaves the line at once and rejects with an
+   * abort. It used to wait for its turn and only then see the abort, so a
+   * cancel behind a long download did nothing for minutes: the row read
+   * "queued", a second ↓ was told a download was already on its way, and
+   * DOWNLOAD + QUEUE ALL's STOP (#793) waited for somebody else's episode.
+   */
+  private acquire(signal: AbortSignal): Promise<void> {
+    if (signal.aborted) return Promise.reject(abortError());
     if (!this.busy) {
       this.busy = true;
       return Promise.resolve();
     }
-    return new Promise((resolve) => this.queue.push(resolve));
+    return new Promise((resolve, reject) => {
+      const onAbort = () => {
+        const i = this.queue.indexOf(waiter);
+        if (i >= 0) this.queue.splice(i, 1);
+        reject(abortError());
+      };
+      const waiter = () => {
+        signal.removeEventListener('abort', onAbort);
+        resolve();
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      this.queue.push(waiter);
+    });
   }
 
   private release() {

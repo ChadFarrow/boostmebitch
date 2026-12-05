@@ -894,6 +894,13 @@ it after removing what they do not want with ✕, and on a list longer than a
 screen a control at the bottom is out of sight. It waits for
 `downloadManager.ready()` for the album's reason, and hides on a failed read.
 
+**It works on the rows ON SCREEN, never the ones behind SHOW MORE.** The list
+shows 12 at a time, and the reader trims it with ✕ before the press — they
+cannot trim a row they have not seen, so the press does not spend data on one.
+The next press offers the next page. When the queue has less room than the
+count, the question says so (*"The queue has room for 5 more, and this stops
+there."*), because the run stops before the download that would not fit.
+
 ### A row leaves only when its episode is on the device AND in the queue
 
 `batchStep` (`download-rules.ts`, pinned by `check:downloads`) decides each
@@ -962,6 +969,13 @@ would have moved on with its bytes still arriving. It now returns the promise of
 the download in flight (`inflight`), so it resolves when the bytes are stored or
 the download fails. It still never starts a second fetch.
 
+**A cancelled download leaves the line at once** (`acquire`). A download waiting
+for the one slot used to see its abort only when the slot came, so a cancel
+behind a long download did nothing for minutes: the row read "queued", a second
+↓ was told a download was on its way, and STOP waited for somebody else's
+episode. Only a download that got the slot gives it back (`acquired` in
+`fetchInto`) — a release from one that never had it would start two at once.
+
 ### The background
 
 A web app cannot download in the background. Chrome on Android freezes a hidden
@@ -984,7 +998,12 @@ the list while its download runs and gone, with its episode queued, when the nex
 starts; the FEED's episode in the queue; a 404 row stays with its message; STOP
 keeps what finished and requests nothing more; a full queue stops before the next
 download; a row whose own ↓ runs is fetched once; ✕ mid-run skips that row; a
-reload mid-run keeps every unfinished row; no overflow at 390px.
+reload mid-run keeps every unfinished row; a client navigation away does not stop
+the run, and a check pass that was held across it does not write the rows back;
+STOP while the run waits behind another download ends it within 3 s; the press
+counts only the 12 rows on screen; no overflow at 390px. Two of its checks were
+proved by mutation: without the end-of-pass disk re-read, section 9 fails; with
+the old `acquire`, section 10 fails.
 
 ## One at a time
 
