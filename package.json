@@ -88,6 +88,7 @@
     "e2e:favrefusal": "node scripts/e2e-fav-privacy-refusal.mjs",
     "e2e:signin-favorites": "node --experimental-strip-types scripts/e2e-signin-favorites.mjs",
     "e2e:keyboard": "node scripts/e2e-keyboard.mjs",
+    "e2e:volume": "node scripts/e2e-volume.mjs",
     "e2e:artgif": "node scripts/e2e-art-gif.mjs",
     "e2e:artgate": "node scripts/e2e-artgate.mjs",
     "e2e:artbytes": "node scripts/e2e-artbytes.mjs",
