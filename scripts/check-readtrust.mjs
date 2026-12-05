@@ -52,6 +52,7 @@ import {
   SYNTHETIC_EOSE_MARGIN_MS,
   acceptsEvent,
   readIsTrustworthy,
+  supersedes,
   syntheticEoseTimeoutFor,
 } from '../lib/nostr/read-trust.ts';
 import { importFreeProblems, explainImportFree } from './import-free.mjs';
@@ -170,6 +171,26 @@ console.log('\nintake — reject at the door, never on the winner');
   // about, and `expect` is optional at the call site.
   check('an empty expectation accepts anything', acceptsEvent({}, theirs), true);
   check('a pubkey-only expectation ignores kind', acceptsEvent({ pubkey: 'aa11' }, wrongKind), true);
+}
+
+// ---------------------------------------------------------------------------
+console.log('\nsupersedes — which copy of a replaceable event is THE event (NIP-01)');
+// ---------------------------------------------------------------------------
+{
+  const ev = (created_at, id) => ({ created_at, id });
+  check('anything beats no event', supersedes(ev(1, 'ff'), null), true);
+  check('a newer created_at wins, whatever its id', supersedes(ev(2, 'ff'), ev(1, '00')), true);
+  check('an older created_at loses, whatever its id', supersedes(ev(1, '00'), ev(2, 'ff')), false);
+  // The half that was missing: the time alone kept whichever copy of a tie
+  // arrived first, so two devices could disagree about which list is current.
+  check('a tie: the LOWER id wins', supersedes(ev(5, '0a'), ev(5, '0b')), true);
+  check('a tie: the higher id loses', supersedes(ev(5, '0b'), ev(5, '0a')), false);
+  check('the same event does not replace itself', supersedes(ev(5, '0a'), ev(5, '0a')), false);
+  // Arrival order must not matter: fold the same copies both ways.
+  const copies = [ev(5, '0c'), ev(5, '0a'), ev(4, '00'), ev(5, '0b')];
+  const fold = (list) => list.reduce((best, e) => (supersedes(e, best) ? e : best), null);
+  check('the winner does not depend on arrival order',
+    [fold(copies).id, fold([...copies].reverse()).id], ['0a', '0a']);
 }
 
 // ---------------------------------------------------------------------------

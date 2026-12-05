@@ -3,6 +3,7 @@ import { withPool, QUERY_MAX_WAIT_MS, FEED_QUERY_MAX_WAIT_MS } from './pool';
 import {
   acceptsEvent,
   readIsTrustworthy,
+  supersedes,
   syntheticEoseTimeoutFor,
   type ReadExpectation,
 } from './read-trust';
@@ -97,7 +98,8 @@ export async function fetchLatestEventDetailed(
         // created_at would otherwise take the slot and, discarded later, take
         // the genuine event with it.
         if (expect && !acceptsEvent(expect, e)) return false;
-        if (!best || e.created_at > best.created_at) best = e;
+        // NIP-01: the newest, and on a tie the LOWEST id (`supersedes`).
+        if (supersedes(e, best)) best = e;
         // A throwing hint must not break the read.
         try { onAccepted?.(e); } catch { /* ignore */ }
         return true;
