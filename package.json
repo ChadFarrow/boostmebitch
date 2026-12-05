@@ -215,6 +215,7 @@
     "e2e:mentionlinks": "node scripts/e2e-mention-links.mjs",
     "e2e:layout": "node scripts/e2e-layout.mjs",
     "e2e:newbatch": "node scripts/e2e-new-batch.mjs",
+    "e2e:slowdl": "node scripts/e2e-slow-download.mjs",
     "e2e:newmusic": "node scripts/e2e-new-music.mjs",
     "e2e:newopen": "node scripts/e2e-new-check-open.mjs",
     "check:irc": "node --experimental-strip-types scripts/check-irc.mjs",

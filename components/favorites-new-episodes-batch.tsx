@@ -85,6 +85,12 @@ export function NewEpisodesBatch({ rows, npub }: { rows: Episode[]; npub: string
               {pct !== null && <span aria-hidden> · {pct}%</span>}
             </div>
             <div className="text-muted truncate">{batch.currentTitle}</div>
+            {/* A slow row the run left downloading while it went on. Without
+                this line, that row sits on the list under a count that has
+                moved past it, and reads as forgotten. */}
+            {batch.besideTitle && (
+              <div data-batch-beside className="text-muted truncate">Slow host, still downloading: {batch.besideTitle}</div>
+            )}
           </div>
           {/* STOP, not CANCEL: the album control's two words. STOP halts a run
               and KEEPS what finished — and never cancels a download the

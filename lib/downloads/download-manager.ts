@@ -1,6 +1,6 @@
 import { artCandidates, deletesAfterPlay } from '../util';
 import type { Episode, Podcast } from '../types';
-import { albumPlan, chaptersRequestUrl, downloadKey, isDownloadable, newEpisodesBatchPlan, transcriptRequestUrl } from './download-rules';
+import { DOWNLOAD_GATE_TICK_MS, DownloadSlots, albumPlan, chaptersRequestUrl, downloadKey, isDownloadable, newEpisodesBatchPlan, transcriptRequestUrl } from './download-rules';
 import type { AlbumPlan, AlbumTrackState, BatchPlan } from './download-rules';
 import * as cache from './downloads-cache';
 import * as db from './downloads-db';
@@ -20,6 +20,24 @@ import { resolveEpisodeByGuid, warmEpisodeCache } from '../podcast-meta';
  * connection too thin to stream on, and on that connection three parallel
  * downloads starve the episode the listener is currently playing — turning the
  * fix into the symptom. A queue, not a pool.
+ *
+ * UNLESS THE ONE RUNNING IS SLOW — then ONE more starts beside it, never a third
+ * (`DownloadSlots` in download-rules.ts, where `check:downloads` drives it with
+ * a fake clock). Chad, 2026-12-05: DOWNLOAD + QUEUE ALL took 14 of 34 episodes
+ * and then sat behind one self-hosted show at 94 KB/s, its 222 MB file at 10-15%
+ * with twenty episodes waiting — *"let's apply that fix where we just start
+ * moving on to the next one also."* A download that brings in under 200 KB/s for
+ * a whole 30 s window is slow; the next waiter then starts beside it. The slow
+ * one keeps going and is never stopped or restarted. When it ends or speeds up,
+ * the queue is one at a time again: what started beside it is judged on its own
+ * window. The reasoning for each number is on its constant.
+ *
+ * What the exception costs, stated plainly: on a link that is ITSELF below
+ * 200 KB/s, every download is slow, so after 30 s two run at once — one more
+ * than the rule above allows, never three. That is the price of the fix Chad
+ * approved; nothing here tries to tell a slow host from a slow link. Two files
+ * then also sit in memory together until each is stored (`downloadBytes` holds
+ * a file in memory before its one `put`).
  */
 
 export type DownloadStatus = 'idle' | 'queued' | 'downloading' | 'downloaded' | 'error';
@@ -117,12 +135,28 @@ export class DownloadManager {
   private readFailed = false;
   private readRetries = 0;
   private readRetryTimer: ReturnType<typeof setTimeout> | null = null;
-  private queue: Array<() => void> = [];
-  private busy = false;
+  /** Who may download now: one at a time, or two while every one running is
+   *  slow. See the header, and `DownloadSlots`. */
+  private slots = new DownloadSlots();
+  /** A download waiting for its slot, by key: called when the gate starts it. */
+  private waiters = new Map<string, () => void>();
+  /** Asks the gate again while anything runs: a stalled download delivers no
+   *  chunk, so no chunk can be what notices it is slow. */
+  private gateTimer: ReturnType<typeof setInterval> | null = null;
+  /** DOWNLOAD + QUEUE ALL waiting to go on to its next row (`whenSlowBeside`). */
+  private roomWaiters = new Set<() => void>();
   private persistenceAsked = false;
 
   constructor(backend: DownloadsBackend = realBackend) {
     this.backend = backend;
+    // A page Chrome froze (Android, about a minute after it is hidden) and then
+    // resumed brought in no bytes while it slept, which says nothing about any
+    // host. NOT a long gap between ticks: a hidden tab's timers are slowed to
+    // one a minute, so every gap would look like a freeze — and switching tabs
+    // must not stop the queue or its slow-host rule.
+    if (typeof document !== 'undefined') {
+      document.addEventListener('resume', () => this.slots.restartWindows(Date.now()));
+    }
   }
 
   // --- the useSyncExternalStore surface -------------------------------------
@@ -386,7 +420,7 @@ export class DownloadManager {
     // the running download's slot to the next waiter: two at once.
     let acquired = false;
     try {
-      await this.acquire(controller.signal);
+      await this.acquire(key, controller.signal);
       acquired = true;
       if (controller.signal.aborted) throw abortError();
       this.setState(key, { status: 'downloading', fraction: null });
@@ -403,7 +437,7 @@ export class DownloadManager {
       return false;
     } finally {
       this.controllers.delete(key);
-      if (acquired) this.release();
+      if (acquired) this.release(key);
     }
   }
 
@@ -423,6 +457,8 @@ export class DownloadManager {
       expectedBytes: episode.enclosureLength ?? null,
       signal,
       onProgress: (p) => this.setState(key, { status: 'downloading', fraction: p.fraction }),
+      // The slow-host meter. Every chunk, and nothing but a number: no render.
+      onBytes: (n) => this.slots.bytes(key, n, Date.now()),
     });
 
     const { feedGuid, containerIsParent } = parentFeed(episode, podcast);
@@ -599,7 +635,8 @@ export class DownloadManager {
     if (!plan.fetch.length) return 'nothing';
     if (plan.knownBytes > 0 && (await this.backend.hasRoomFor(plan.knownBytes)) === 'no') return 'no-room';
     // Not awaited: each resolves only when its own download does, and the
-    // queue — not this loop — is what keeps them one at a time.
+    // gate — not this loop — is what keeps them one at a time (two while the
+    // one running is slow).
     for (const i of plan.fetch) void this.download(episodes[i], podcast);
     return 'queued';
   }
@@ -769,7 +806,7 @@ export class DownloadManager {
     return record ? this.objectUrlFor(record.key) : null;
   }
 
-  // --- the one-at-a-time queue ----------------------------------------------
+  // --- the queue: one at a time, two while the one running is slow ---------
 
   /**
    * A waiter that is CANCELLED leaves the line at once and rejects with an
@@ -777,32 +814,79 @@ export class DownloadManager {
    * cancel behind a long download did nothing for minutes: the row read
    * "queued", a second ↓ was told a download was already on its way, and
    * DOWNLOAD + QUEUE ALL's STOP (#793) waited for somebody else's episode.
+   *
+   * The KEY is the gate's name for this download. `download()` already lets one
+   * download per key into flight (`inflight`), so it is never in the gate twice.
    */
-  private acquire(signal: AbortSignal): Promise<void> {
+  private acquire(key: string, signal: AbortSignal): Promise<void> {
     if (signal.aborted) return Promise.reject(abortError());
-    if (!this.busy) {
-      this.busy = true;
-      return Promise.resolve();
-    }
     return new Promise((resolve, reject) => {
       const onAbort = () => {
-        const i = this.queue.indexOf(waiter);
-        if (i >= 0) this.queue.splice(i, 1);
+        // Already started: the download itself sees the abort, and its
+        // `finally` gives the slot back. Only a waiter leaves the line here.
+        if (!this.waiters.delete(key)) return;
+        this.startAll(this.slots.leave(key, Date.now()));
         reject(abortError());
       };
-      const waiter = () => {
+      this.waiters.set(key, () => {
         signal.removeEventListener('abort', onAbort);
         resolve();
-      };
+      });
       signal.addEventListener('abort', onAbort, { once: true });
-      this.queue.push(waiter);
+      this.startAll(this.slots.ask(key, Date.now()));
     });
   }
 
-  private release() {
-    const next = this.queue.shift();
-    if (next) next();
-    else this.busy = false;
+  private release(key: string) {
+    this.startAll(this.slots.leave(key, Date.now()));
+  }
+
+  /** Start what the gate let in, then keep its timer running while anything
+   *  runs — and stop it when nothing does. */
+  private startAll(keys: string[]) {
+    for (const k of keys) {
+      const start = this.waiters.get(k);
+      this.waiters.delete(k);
+      start?.();
+    }
+    if (this.slots.active > 0 && !this.gateTimer) {
+      this.gateTimer = setInterval(() => this.startAll(this.slots.tick(Date.now())), DOWNLOAD_GATE_TICK_MS);
+    } else if (this.slots.active === 0 && this.gateTimer) {
+      clearInterval(this.gateTimer);
+      this.gateTimer = null;
+    }
+    this.wakeRoomWaiters();
+  }
+
+  /**
+   * Resolves when the download filed under `key` RUNS, is SLOW, and one more
+   * would start at once beside it. DOWNLOAD + QUEUE ALL races its row's
+   * download against this, so a slow row no longer holds the rest of the list:
+   * the run goes on to the next row, and the slow one finishes on its own.
+   *
+   * `signal` drops the wait, and the promise then resolves too — the caller
+   * reads its own signal to tell the two apart.
+   */
+  whenSlowBeside(key: string, signal: AbortSignal): Promise<void> {
+    return new Promise((resolve) => {
+      const done = () => {
+        this.roomWaiters.delete(check);
+        signal.removeEventListener('abort', done);
+        resolve();
+      };
+      const check = () => {
+        const now = Date.now();
+        if (this.slots.isSlow(key, now) && this.slots.roomBeside(now)) done();
+      };
+      if (signal.aborted) { resolve(); return; }
+      this.roomWaiters.add(check);
+      signal.addEventListener('abort', done, { once: true });
+      check();
+    });
+  }
+
+  private wakeRoomWaiters() {
+    for (const check of [...this.roomWaiters]) check();
   }
 
   /**

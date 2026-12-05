@@ -698,3 +698,203 @@ export function groupDownloads<T extends GroupableDownload>(records: T[]): Downl
     .sort((a, b) => b.newest - a.newest || (a.tie < b.tie ? -1 : a.tie > b.tie ? 1 : 0))
     .map((x) => x.item);
 }
+
+// --- what a broken connection says --------------------------------------------
+
+/** "28 MB", 1000-based, one decimal below 10 — `fmtBytes` (lib/format.tsx), which
+ *  this import-free module may not import. */
+function sizeWords(bytes: number): string {
+  const units = ['B', 'KB', 'MB', 'GB'];
+  let n = bytes;
+  let u = 0;
+  while (n >= 1000 && u < units.length - 1) { n /= 1000; u += 1; }
+  return `${n < 10 && u > 0 ? n.toFixed(1) : Math.round(n)} ${units[u]}`;
+}
+
+/**
+ * What to say when the connection broke WHILE the audio arrived.
+ *
+ * The browser's own words were shown before: `TypeError: network error`, or
+ * Firefox's "NetworkError when attempting to fetch resource." — true and useless,
+ * and Chad, 2026-12-05, after a red message on a slow download: *"it just said
+ * it stopped, basically"*. How far it got is the fact a listener can use: 28 MB
+ * of 222 MB after many minutes says "slow host", 0 bytes says "no connection".
+ * A retry starts from the beginning (nothing partial is kept), so the sentence
+ * does not promise more.
+ */
+export function brokeOffMessage(receivedBytes: number, totalBytes: number | null): string {
+  if (!(receivedBytes > 0)) return 'The connection broke before any audio arrived. Retry it.';
+  const of = totalBytes && totalBytes > receivedBytes ? ` of ${sizeWords(totalBytes)}` : '';
+  return `The connection broke after ${sizeWords(receivedBytes)}${of}. Retry it.`;
+}
+
+// --- the download gate: one at a time, unless the one running is slow --------
+
+/**
+ * "200 KB/s", in BYTES per second, 1000-based. A download whose trailing
+ * {@link SLOW_DOWNLOAD_WINDOW_MS} brought in fewer bytes than this rate allows
+ * is SLOW, and a slow download lets the next queued one start beside it.
+ *
+ * Chosen against the case that asked for it (Chad, 2026-12-05): one host,
+ * Accidentally Interesting, served its 222 MB episode at about 94 KB/s and held
+ * the whole queue behind it, while every other host of that list came in at
+ * several hundred KB/s or more. 200 KB/s sits between the two, and it is 1.6
+ * Mbit/s — about twelve times a 128 kbit/s episode playing at the same time.
+ */
+export const SLOW_DOWNLOAD_BYTES_PER_SEC = 200_000;
+
+/**
+ * How long a download must stay slow before the next one starts, and how far
+ * back "slow" looks. A TRAILING window, never the average since the start: a
+ * download that ran fast for ten minutes and then stalled has a high average
+ * and is blocking the queue now. The window opens when the download gets its
+ * slot, so time spent waiting in the queue counts for nothing, and the 4.4 s
+ * that host took to its first byte counts as slow time, which it is.
+ */
+export const SLOW_DOWNLOAD_WINDOW_MS = 30_000;
+
+/** Never more than this many at once, whatever is slow. */
+export const MAX_DOWNLOADS_AT_ONCE = 2;
+
+/** How often the engine asks the gate again while a download runs. A stalled
+ *  download delivers no chunk, so a chunk can never be what asks. */
+export const DOWNLOAD_GATE_TICK_MS = 2_000;
+
+/** A byte sample is kept at most this often, so a meter stays a few dozen
+ *  entries long however many chunks arrive. */
+const SAMPLE_EVERY_MS = 1_000;
+
+interface DownloadMeter {
+  startedAt: number;
+  bytes: number;
+  /** Cumulative `bytes` at time `t`, oldest first, pruned to the window. */
+  samples: Array<{ t: number; bytes: number }>;
+}
+
+function meterIsSlow(m: DownloadMeter, now: number): boolean {
+  // Not judged before a whole window has passed: a download that has run for
+  // three seconds has said nothing yet about its host.
+  if (now - m.startedAt < SLOW_DOWNLOAD_WINDOW_MS) return false;
+  const from = now - SLOW_DOWNLOAD_WINDOW_MS;
+  // The newest sample AT OR BEFORE the window's start: the bytes the download
+  // had then, or a little fewer — which can only make it look faster, the side
+  // to be wrong on.
+  let base = m.samples[0];
+  for (const s of m.samples) {
+    if (s.t > from) break;
+    base = s;
+  }
+  return (m.bytes - base.bytes) * 1000 < SLOW_DOWNLOAD_BYTES_PER_SEC * SLOW_DOWNLOAD_WINDOW_MS;
+}
+
+/**
+ * WHO MAY DOWNLOAD NOW. The engine's queue, as a pure state machine: every
+ * method takes the time, so `check:downloads` drives this exact class with a
+ * fake clock and a fake slow host and a fake fast one.
+ *
+ * The rule (Chad, 2026-12-05, on a host at 94 KB/s that held the queue: *"let's
+ * apply that fix where we just start moving on to the next one also"*):
+ *
+ * - **One at a time**, as before — a thin connection must not starve the
+ *   episode that plays.
+ * - **Unless every download running is SLOW** ({@link SLOW_DOWNLOAD_BYTES_PER_SEC}
+ *   over a whole {@link SLOW_DOWNLOAD_WINDOW_MS}): then the next waiter starts
+ *   beside it. The slow one keeps going. Nothing is ever stopped or restarted
+ *   here; the only thing this class can do is let one more begin.
+ * - **Never more than {@link MAX_DOWNLOADS_AT_ONCE}.** Two slow ones hold the
+ *   queue until one of them ends.
+ * - A download that starts beside a slow one is judged on its OWN window, so
+ *   when the slow one ends, the queue is back to one at a time until the new
+ *   one has been slow for a whole window too. When the slow one speeds up, it
+ *   is no longer slow, and nothing new starts.
+ *
+ * A key is a download the engine already de-duplicates (`inflight`), so it is
+ * in this machine at most once.
+ */
+export class DownloadSlots {
+  private running = new Map<string, DownloadMeter>();
+  private waiting: string[] = [];
+
+  /** A download asks for a slot. Returns every key that may start NOW, this one
+   *  included when it may — in queue order. */
+  ask(key: string, now: number): string[] {
+    if (!this.running.has(key) && !this.waiting.includes(key)) this.waiting.push(key);
+    return this.fill(now);
+  }
+
+  /** A waiter that left the line, or a running download that ended for any
+   *  reason. Returns the keys that may start now. */
+  leave(key: string, now: number): string[] {
+    this.running.delete(key);
+    const i = this.waiting.indexOf(key);
+    if (i >= 0) this.waiting.splice(i, 1);
+    return this.fill(now);
+  }
+
+  /** The bytes a running download has received so far (a running total). */
+  bytes(key: string, received: number, now: number): void {
+    const m = this.running.get(key);
+    if (!m) return;
+    m.bytes = received;
+    const last = m.samples[m.samples.length - 1];
+    if (now - last.t >= SAMPLE_EVERY_MS) m.samples.push({ t: now, bytes: received });
+    // Keep ONE sample at or before the window's start; drop the older ones.
+    const from = now - SLOW_DOWNLOAD_WINDOW_MS;
+    while (m.samples.length > 1 && m.samples[1].t <= from) m.samples.shift();
+  }
+
+  /** Asked again on a timer. Returns the keys that may start now. */
+  tick(now: number): string[] {
+    return this.fill(now);
+  }
+
+  /**
+   * The page was frozen (Chrome on Android, about a minute after it is hidden)
+   * and runs again. No byte arrived while it slept, and that says nothing
+   * about any host, so every window starts again. The engine calls this on the
+   * page's `resume` event only — NOT on a long gap between ticks, because a
+   * hidden tab's timers are slowed to one a minute and every gap would look
+   * like a freeze.
+   */
+  restartWindows(now: number): void {
+    for (const m of this.running.values()) {
+      m.startedAt = now;
+      m.samples = [{ t: now, bytes: m.bytes }];
+    }
+  }
+
+  /** True when one more download would start at once BESIDE what runs: the
+   *  moment DOWNLOAD + QUEUE ALL may go on to its next row. */
+  roomBeside(now: number): boolean {
+    return this.running.size > 0 && this.admits(now);
+  }
+
+  isSlow(key: string, now: number): boolean {
+    const m = this.running.get(key);
+    return !!m && meterIsSlow(m, now);
+  }
+
+  /** How many run now. */
+  get active(): number {
+    return this.running.size;
+  }
+
+  private admits(now: number): boolean {
+    if (this.running.size === 0) return true;
+    if (this.running.size >= MAX_DOWNLOADS_AT_ONCE) return false;
+    for (const m of this.running.values()) if (!meterIsSlow(m, now)) return false;
+    return true;
+  }
+
+  private fill(now: number): string[] {
+    const started: string[] = [];
+    // At most one starts per call once something runs: the one just started
+    // has an empty window, so it is not slow, so `admits` says no.
+    while (this.waiting.length && this.admits(now)) {
+      const key = this.waiting.shift()!;
+      this.running.set(key, { startedAt: now, bytes: 0, samples: [{ t: now, bytes: 0 }] });
+      started.push(key);
+    }
+    return started;
+  }
+}

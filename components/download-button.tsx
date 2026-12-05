@@ -210,12 +210,28 @@ export function DownloadButton({
           what — "no space" and "this host does not allow downloads" need
           different things from the listener. The message wraps under the chip
           rather than inside it, so it cannot resize the control. */}
+      {/* RETRY IS A WORD, NOT ONLY THE "!". Chad, 2026-12-05: a download
+          stopped with a red message and he found no way to start it again —
+          the "!" retries on a press, but nothing on it says so. RETRY runs the
+          SAME press as the "!" (`onClick`), so a surface that downloads the
+          feed's episode (`resolve`) still does, never Podcast Index's record. */}
       {state.status === 'error' && state.error && (
         <span
-          role="alert"
-          className={`text-[11px] leading-tight text-red-400 ${icon ? 'basis-full order-last text-right' : 'max-w-[22ch]'}`}
+          // 'icon' (the NEW EPISODES row): one full line under the row, RETRY at
+          // its end. The chip sizes: the 22ch column it always had, with RETRY
+          // under the message, so the control's cluster keeps its width.
+          className={`flex gap-1.5 text-[11px] leading-tight text-red-400 ${icon ? 'basis-full order-last items-start justify-end text-right' : 'flex-col items-start max-w-[22ch]'}`}
         >
-          {state.error}
+          <span role="alert">{state.error}</span>
+          <button
+            type="button"
+            onClick={onClick}
+            data-download-retry
+            aria-label={`Retry the download of ${episode.title}`}
+            className="flex-shrink-0 min-h-[24px] min-w-[24px] px-1.5 border border-red-400/60 font-mono uppercase tracking-wider text-red-400 hover:bg-red-400/10"
+          >
+            RETRY
+          </button>
         </span>
       )}
     </span>

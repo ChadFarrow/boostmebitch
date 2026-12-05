@@ -336,7 +336,8 @@ section('3. The run: one at a time, in list order; a row leaves only once stored
   const failedRow = await js(`(() => {
     const li = document.querySelector('#fav-new-list li');
     const title = li.querySelector('.font-display.line-clamp-2').getBoundingClientRect();
-    const alert = li.querySelector('[role="alert"]').getBoundingClientRect();
+    // The LINE under the row: the message (the alert) and its RETRY.
+    const alert = li.querySelector('[role="alert"]').parentElement.getBoundingClientRect();
     return { titleW: Math.round(title.width), alertBelow: alert.top >= title.bottom - 1, alertW: Math.round(alert.width) };
   })()`);
   t.ok('the failed row keeps its title wide, with the message on its own line below',

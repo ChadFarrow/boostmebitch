@@ -1,4 +1,4 @@
-import { MAX_DOWNLOAD_BYTES, roomVerdict, downloadFailureMessage, proxiedAudioUrl, statedDownloadBytes, endedShort } from './download-rules';
+import { MAX_DOWNLOAD_BYTES, brokeOffMessage, roomVerdict, downloadFailureMessage, proxiedAudioUrl, statedDownloadBytes, endedShort } from './download-rules';
 
 /**
  * Did the host answer AT ALL — any status, including one it refuses to let us
@@ -181,12 +181,20 @@ export async function downloadBytes(
     enclosureType?: string;
     expectedBytes?: number | null;
     onProgress?: (p: DownloadProgress) => void;
+    /**
+     * The running byte count, on EVERY chunk. For the engine's slow-download
+     * meter (`DownloadSlots`), which `onProgress` cannot be: that fires on 5%
+     * buckets — about two minutes apart on a 222 MB file at 94 KB/s — and never
+     * at all when the host states no length. It must stay cheap: no render, no
+     * state, just a number.
+     */
+    onBytes?: (receivedBytes: number) => void;
     signal?: AbortSignal;
   },
 ): Promise<number> {
   if (!cachesAvailable()) throw new DownloadRefused('This browser cannot store downloads.');
 
-  const { sourceUrl, enclosureType, expectedBytes, onProgress, signal } = opts;
+  const { sourceUrl, enclosureType, expectedBytes, onProgress, onBytes, signal } = opts;
   let proxied = false;
 
   // Ask BEFORE fetching. Refusing after the bytes are on the wire has already
@@ -289,6 +297,7 @@ export async function downloadBytes(
       if (!value) continue;
       chunks.push(value);
       receivedBytes += value.byteLength;
+      onBytes?.(receivedBytes);
       // THE CAP IS ENFORCED ON WHAT ARRIVED, NOT ON WHAT WAS DECLARED. An
       // endless source sends no `Content-Length` at all, so every check above
       // this line passes it; these chunks are held in memory until the download
@@ -308,7 +317,11 @@ export async function downloadBytes(
     // Release the connection before rethrowing, or an aborted download leaves
     // the socket open until the tab is closed.
     reader.cancel().catch(() => {});
-    throw e;
+    // A cancel and our own refusals keep their meaning. Anything else is the
+    // connection breaking mid-file, and the browser's words for that
+    // ("network error") say nothing a listener can use: say how far it got.
+    if ((e instanceof DOMException && e.name === 'AbortError') || e instanceof DownloadRefused) throw e;
+    throw new Error(brokeOffMessage(receivedBytes, totalBytes));
   }
 
   // A clean end with bytes missing is a TRUNCATED file, not a whole one. While
