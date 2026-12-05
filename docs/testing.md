@@ -173,6 +173,18 @@ those, and a new script imports it rather than pasting a twelfth copy:
 - **Always muted.** `e2e-playlist` turned on autoplay without `--mute-audio` and
   played `public/boost.mp3` out loud; an earlier throwaway driver played a live
   stream through the speakers from tabs a previous run had left behind.
+- **A browser with no `--mute-audio` — Playwright's WebKit, the one way to drive
+  Safari's engine on this Mac — mutes every media element itself, before the
+  page's code runs.** On 2026-12-05 a WebKit driver for the live start depth
+  played a zap.stream broadcast on the owner's speakers. Give the context an
+  init script (`context.addInitScript`) that replaces `HTMLMediaElement`'s
+  `muted` and `volume` setters (they can only mute and set 0), mutes in `play()`
+  before the real call, and mutes again on `loadstart`/`play`/`playing`/
+  `volumechange` in the capture phase; then poll the page and close the browser
+  the moment any element plays with `muted` false or `volume` above 0. Check the
+  guard on a page of SILENT audio first: set `muted = false` and `volume = 1`,
+  play, and read both back. This app uses no Web Audio; a page that does needs
+  its `AudioContext` handled too.
 - **Port 0, never a fixed port.** `launchChrome` passes
   `--remote-debugging-port=0` and reads the port Chrome bound from
   `<profile>/DevToolsActivePort`. With fixed ports two scripts shared 9224, and a
