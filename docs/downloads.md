@@ -901,7 +901,8 @@ It is the second exception to "bulk download" below, approved by Chad on
   QUEUE ALL · 4 · 640 MB`. The cost is `albumPlan`'s (through
   `newEpisodesBatchPlan`), so the four rules in the table above hold here by the
   same code: an episode on the device costs nothing, a URL listed twice is one
-  file, a live item or HLS manifest is left out, an unknown size shows `+`.
+  file, a live item is left out, an HLS manifest is never fetched or charged,
+  an unknown size shows `+`.
 - **The first press spends nothing.** It asks — *"Download 4 episodes (640 MB)
   and add them to the queue?"* — and says the two things true of this press
   only: each row leaves the list when it is in the queue, and the app must stay
@@ -934,6 +935,33 @@ queue already full shows no button, only a line that says why
 (`data-batch="full"`); a run that ends with rows left out for room says *"The
 queue is full (50)."*, as a run that reaches a full queue does.
 
+**A stream is queued, not downloaded** (Chad, 2026-12-05, on "Jorfest 2026" from
+Pixel Palace, an `<item>` whose enclosure is a Cloudflare Stream HLS manifest:
+the button said 34 over a list of 35 — *"you can queue it, but you can't
+download"*). `enclosureKind` (`download-rules.ts`) tells a `'file'` from a
+`'stream'` (an `.m3u8`), a `'live'` item and `'none'`; `isDownloadable` is its
+`'file'`. The plan takes a stream like any row — it takes a place in the queue,
+so the 50-room rule counts it — and lists it in `plan.streams`; `albumPlan`
+neither fetches nor charges it. `batchStep` sends a stream (`streamOnly`,
+read off the FEED's episode, which is what the queue will play) straight to
+`'enqueue'`, then `'remove'`: no download step and no space check. With a
+stream in the list the button says both counts — `↓ QUEUE ALL 35 · DOWNLOAD 34
+· 1.1 GB` — and the closing sentence counts the streams apart (*"35 episodes
+added to the queue: 34 downloaded, 1 stream with nothing to download."*). A
+list of streams only says `QUEUE ALL 1`, asks *"Add 1 episode to the queue?
+There is nothing to download."* and answers ADD TO QUEUE.
+
+**Every row the press leaves on the list is named, so the count never
+disagrees with the list unexplained.** `plan.left` holds each row it does not
+take and why — `'live'`, `'unplayable'` (no guid or no URL) or `'same-file'`
+(the same file as an earlier row) — in list order; a row cut for queue room
+is `overRoom`, never `left`. The line under the button (`data-batch="notes"`)
+says what the streams do and names what stays: one row by title (*"“Live
+from the studio” stays on this list: it is live."*), more by reason (*"3 stay on this
+list: 2 are live, 1 cannot be loaded from its feed."*). It is not shown over
+the question, and it stays when no button is left. `npm run e2e:newbatch`
+section 13 pins it.
+
 ### A row leaves only when its episode is on the device AND in the queue
 
 `batchStep` (`download-rules.ts`, pinned by `check:downloads`) decides each
@@ -958,7 +986,8 @@ before it starts the next, so the progress line names one episode.
 which carry no value block, so the row's own QUEUE and ↓ each load the feed's
 episode first (`loadEpisodeFromFeed`). The run does the same, once per row, and
 hands that one episode to both the download and the queue. A row with no `guid`
-cannot be loaded that way, so it is not counted, not charged and not worked on.
+cannot be loaded that way, so it is not counted, not charged and not worked on;
+the line under the button names it (`plan.left`, `'unplayable'`).
 
 ### What stops it, and what each stop keeps
 
@@ -1042,7 +1071,11 @@ STOP while the run waits behind another download ends it within 3 s; STOP on a
 row whose own ↓ runs ends the run and lets that download finish; every row is
 on the page (no SHOW MORE) and the press counts all of them; a failed row keeps
 its title wide, with its
-message on a line below; no overflow at 390px. Four of its checks were proved by
+message on a line below; a stream is queued and never requested by the press
+(the queue gets a head first, so the PLAYER's own load of its head is not
+mistaken for a download), with both counts on the button, the line under it
+naming the stream and a row with no guid, and the closing sentence counting
+the stream apart; no overflow at 390px. Four of its checks were proved by
 mutation: without the end-of-pass disk re-read, section 9 fails; with the old
 `acquire`, section 10 fails; with STOP cancelling a joined download, section 12
 fails; with the old stacked error, the failed-row check in section 3 fails.

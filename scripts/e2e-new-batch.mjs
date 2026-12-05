@@ -84,6 +84,7 @@ const { send, js, on } = page;
 
 const exceptions = [];
 const requests = [];          // enclosure requests, by letter, in the order paused
+const requestTypes = [];      // the same, as `<letter>:<resourceType>` (section 13)
 const feedAsks = [];          // /api/feed?id= asks
 let inFlight = 0;
 let maxInFlight = 0;
@@ -121,6 +122,7 @@ on(async (m) => {
     if (u.hostname === 'media.e2e.invalid') {
       const L = letterOf(request.url);
       requests.push(L);
+      requestTypes.push(`${L}:${m.params.resourceType}`);
       inFlight += 1;
       maxInFlight = Math.max(maxInFlight, inFlight);
       if (snapshotOn) snapshots[L] = { rows: await js(visibleRows), queue: await js(queueOnDisk) };
@@ -198,6 +200,7 @@ const until = async (expr, ms = 15000) => {
 /** Seed favorites, the list and the queue, then open /new (the New tab, layout E). */
 async function open(letters, { noGuid = [], queue = [], checkedAt = Date.now(), expect = 'button' } = {}) {
   requests.length = 0;
+  requestTypes.length = 0;
   feedAsks.length = 0;
   maxInFlight = 0;
   for (const k of Object.keys(snapshots)) delete snapshots[k];
@@ -592,7 +595,14 @@ section('13. A stream is queued, not downloaded, and the button says both counts
 // download, and the button and the line under it say why the counts differ.
 // Z has no guid: the press leaves it, and the line names it.
 streamLetters.add('X');
-await open(['X', 'Y', 'Z'], { noGuid: ['Z'] });
+// One episode ahead in the queue, so the PLAYER loads that one: as the queue's
+// head, X would be loaded by the player (a Media request), which is playback,
+// not the press downloading it.
+const head = [{
+  episode: { id: 992000, guid: 'filler-head', title: 'Filler head', enclosureUrl: 'https://media.e2e.invalid/filler-head.wav', feedId: 1 },
+  podcast: { id: 1, title: 'Filler', podcastGuid: 'filler-show' },
+}];
+await open(['X', 'Y', 'Z'], { noGuid: ['Z'], queue: head });
 {
   const btn = await batchText('button');
   t.ok('the button says both counts', /QUEUE ALL 2 ?· DOWNLOAD 1 · \S+/.test(btn ?? ''), btn);
@@ -610,15 +620,15 @@ await open(['X', 'Y', 'Z'], { noGuid: ['Z'] });
   t.ok('the run ends', !!(await waitDone()));
   t.equal('the closing sentence counts the stream apart', await batchText('done'),
     '✓ 2 episodes added to the queue: 1 downloaded, 1 stream with nothing to download.');
-  t.equal('only Y\'s file was fetched: the stream was never requested', requests, ['Y']);
-  t.equal('both are in the queue, in list order', await js(queueOnDisk), ['X', 'Y']);
+  t.equal('only Y\'s file was fetched: the stream was never requested', requestTypes, ['Y:XHR']);
+  t.equal('both are in the queue after its head, in list order', await js(queueOnDisk), ['filler-head', 'X', 'Y']);
   t.equal('Y is on the device, X is not', { Y: (await stored()).includes('Y'), X: (await stored()).includes('X') }, { Y: true, X: false });
   t.equal('X and Y left the list; Z stays', { shown: await js(visibleRows), disk: await diskRows() }, { shown: ['Z'], disk: ['Z'] });
   t.equal('no button for a list the press cannot take, and the line still says why', await batchText('notes'),
     '“Episode Z” stays on this list: it cannot be loaded from its feed.');
 }
 // A list of streams only: nothing to download, nothing to charge.
-await open(['X']);
+await open(['X'], { queue: head });
 {
   t.ok('the button queues 1 and names no download or size', /QUEUE ALL 1$/.test(await batchText('button') ?? ''), await batchText('button'));
   t.ok('QUEUE ALL was pressed', await press('/QUEUE ALL 1/'));
@@ -627,8 +637,8 @@ await open(['X']);
   await press('/^ADD TO QUEUE$/');
   t.ok('the run ends', !!(await waitDone()));
   t.equal('the closing sentence calls it a stream', await batchText('done'), '✓ 1 episode added to the queue. It is a stream, with nothing to download.');
-  t.equal('no request for it', requests, []);
-  t.equal('it is in the queue', await js(queueOnDisk), ['X']);
+  t.equal('no request for it', requestTypes, []);
+  t.equal('it is in the queue', await js(queueOnDisk), ['filler-head', 'X']);
 }
 streamLetters.delete('X');
 
