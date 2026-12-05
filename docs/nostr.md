@@ -519,10 +519,12 @@ each of those.
 **`created_at` is `max(now, read + 1)`** (`nextCreatedAt`; review finding 1).
 NIP-01 keeps the newest replaceable event, so a device whose clock is behind the
 writer it read signs an event the relays discard. Measured on strfry
-(`test:favrelay`): it answers that write `OK false "replaced: have newer event"`,
-so `assertPublished` reports it rather than recording a baseline. A relay that
-answered `OK true` there would let a baseline name an entry that never landed —
-the rule removes the case on every relay. On an equal `created_at` the relay keeps
+(`test:favrelay`): it answers that write `OK false "replaced: have newer event"`.
+**That honest answer does not protect the list.** `assertPublished` needs ONE
+acceptor, and publish sets are partial: a relay holding a stale copy answers
+`OK true` to the same write, the baseline is recorded, and the next read takes
+the newer list from the relay that refused — the favorite is gone with no error.
+Only signing after the read removes the case, on every relay. On an equal `created_at` the relay keeps
 the LOWEST id, and so does `fetchLatestEventDetailed` now; it compared the time
 alone, so two devices could each take a different event for the list. Not done:
 the review's "warn and do not publish when the read is far in the future" — that

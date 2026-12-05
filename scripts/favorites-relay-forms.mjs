@@ -54,6 +54,7 @@ import {
   showId,
   tagsFromList,
 } from '../lib/nostr/favorites-list.ts';
+import { BRAND } from '../lib/brand.ts';
 
 const DEFAULT_RELAY = 'ws://192.168.0.243:4033';
 const argRelay = process.argv.indexOf('--relay');
@@ -88,7 +89,7 @@ async function relayInfo(url) {
   const http = url.replace(/^ws/, 'http');
   try {
     const res = await fetch(http, {
-      headers: { Accept: 'application/nostr+json' },
+      headers: { Accept: 'application/nostr+json', 'User-Agent': BRAND.userAgent },
       signal: AbortSignal.timeout(5_000),
     });
     return await res.json();
@@ -336,6 +337,9 @@ out('-'.repeat(64));
   const after2 = await latest();
   out(`   v2, created_at now (the app before this fix): ${a2.ok ? 'OK' : 'REJECTED'} "${a2.reason}"`);
   out(`      relay now holds: ${after2?.id === naive.id ? 'v2' : after2?.id === v1.id ? 'v1 — show F is LOST' : 'other'}`);
+  out('      (This relay says no. A second relay that holds an OLDER copy says OK to the');
+  out('      same v2, so the app records a baseline, and the next read takes v1 from this');
+  out('      relay: the loss is silent. Only the rule below prevents it.)');
   const ruled = ev(nextCreatedAt(t, v1.created_at), F);
   const a3 = await publish(ruled);
   const after3 = await latest();
