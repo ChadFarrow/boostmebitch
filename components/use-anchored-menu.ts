@@ -1,5 +1,5 @@
 'use client';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useMenuKeys } from './use-menu-keys';
 
 export type MenuAt = { top?: number; bottom?: number; right: number };
@@ -20,12 +20,19 @@ export type MenuAt = { top?: number; bottom?: number; right: number };
  * `at` IS MEASURED FROM THE TRIGGER each time, and again on scroll and resize:
  * a `fixed` element does not follow the page. Below the trigger when there is
  * `roomBelow` px under it, above it otherwise, and the right edge is clamped
- * BOTH WAYS. `menuWidth` is what the second clamp needs: the menu hangs to the
+ * BOTH WAYS. The second clamp needs the panel's width: the menu hangs to the
  * LEFT of its trigger, so a trigger that is not near the right edge — the
  * player's `⋯` sits left of the account control and ✕ — puts the panel's left
  * edge off the screen. Measured at 390px: the panel's left came out at -74.
- * The caller states the width because the panel does not exist to be measured
- * until `at` says where to put it.
+ *
+ * THAT WIDTH IS MEASURED, and `menuWidth` is only the first guess. The panel
+ * does not exist until `at` says where to put it, so the first placement uses
+ * the caller's figure; a layout effect then reads the mounted panel and places
+ * it again before the browser paints, and every later placement (scroll,
+ * resize) reads the panel too. A stated width was wrong twice over: the
+ * episode page's MORE is `w-64` (256px) and the default said 240, so it opened
+ * 8px past the left edge (Chad's iPhone, 2026-12-05); and every panel width is
+ * in rem, so larger text widens each panel past any number written here.
  *
  * OUTSIDE-CLICK TESTS BOTH ELEMENTS, and both tests are `?.` rather than a
  * `ref.current &&` guard. A trigger may be CONDITIONALLY rendered — an episode
@@ -53,13 +60,28 @@ export function useAnchoredMenu({
     const el = triggerRef.current;
     if (!el) return;
     const r = el.getBoundingClientRect();
-    const right = Math.max(8, Math.min(window.innerWidth - r.right, window.innerWidth - menuWidth - 8));
-    setAt(
-      window.innerHeight - r.bottom >= roomBelow
-        ? { top: r.bottom + 8, right }
-        : { bottom: window.innerHeight - r.top + 8, right },
-    );
+    // `|| menuWidth`, not `??`: a panel that is mounted but not laid out yet
+    // reads 0, and a 0-wide panel would clamp nothing.
+    const width = menuRef.current?.getBoundingClientRect().width || menuWidth;
+    const right = Math.max(8, Math.min(window.innerWidth - r.right, window.innerWidth - width - 8));
+    const next: MenuAt = window.innerHeight - r.bottom >= roomBelow
+      ? { top: r.bottom + 8, right }
+      : { bottom: window.innerHeight - r.top + 8, right };
+    // The SAME object when nothing moved, so the layout effect below that
+    // re-places on every new `at` settles after one pass instead of looping.
+    setAt((prev) => (
+      prev && prev.top === next.top && prev.bottom === next.bottom && prev.right === next.right
+        ? prev
+        : next
+    ));
   }, [roomBelow, menuWidth]);
+
+  // The second pass: the panel is mounted now, so measure it and place it
+  // again — in a LAYOUT effect, before paint, so the guessed position is never
+  // on screen.
+  useLayoutEffect(() => {
+    if (open && at && menuRef.current) place();
+  }, [open, at, place]);
 
   useEffect(() => {
     if (!open) return;
