@@ -33,7 +33,8 @@
 //      reload the app opens what the backup holds, not this wallet. So the
 //      window stays open on the card, which says so, with no seed words in it;
 //      the other rail is still cleared; the notice survives a close and reopen
-//      and fits a phone; and "Back up again", with the relay accepting, saves
+//      and fits a phone, the Wallet settings row and screen (Disconnect) say it
+//      too; and "Back up again", with the relay accepting, saves
 //      this seed and takes the notice away. Until the full-code review of
 //      2026-11-19 the failure was a console warning and the window closed.
 //
@@ -416,6 +417,19 @@ t.ok('no seed words are on the page', !(await js(`document.body.innerText.includ
 await closeWallet();
 await openWallet();
 t.ok('the notice is still there after a close and reopen', await noticeShown());
+// Disconnect is on the Wallet settings screen, away from the notice: the row
+// that leads there and the screen itself say it too.
+t.equal('the Wallet settings row says to check the backup',
+  await js(`document.querySelector('[role="dialog"] [data-wallet-row="settings"] [data-row-value]')?.textContent ?? null`), '⚠ check the backup');
+await js(`(() => { document.querySelector('[role="dialog"] [data-wallet-row="settings"]')?.click(); return 1; })()`);
+t.ok('the Wallet settings screen warns above Disconnect', await page.until(`(() => {
+  const p = document.querySelector('[role="dialog"] [data-card-part="settings"]');
+  const warn = p && [...p.querySelectorAll('p')].find((x) => /no backup on Nostr/.test(x.textContent));
+  const d = (${BUTTON('Disconnect')});
+  return !!warn && !!d && d.getClientRects().length > 0 && !!(warn.compareDocumentPosition(d) & Node.DOCUMENT_POSITION_FOLLOWING);
+})()`, 5000));
+await js(`(() => { document.querySelector('[role="dialog"] [data-wallet-back]')?.click(); return 1; })()`);
+await page.until(`!!document.querySelector('[role="dialog"] [data-wallet-row]')`, 5000);
 await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
 await wait(500);
 t.ok('phone: the card with the notice does not scroll sideways', (await overflowPx()) <= 0, `overflow ${await overflowPx()}px`);

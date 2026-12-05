@@ -112,8 +112,8 @@ export function WalletModal({ onClose }: Props) {
   const backupWithheld = useApp((s) => s.walletBackupWithheld);
   const [view, setView] = useState<WalletView>(firstView);
   const [opened, setOpened] = useState<ScreenState>(null);
-  // The Wallet settings row's value, sent up by the NWC card (the only card
-  // with a backup to report), for the rail that sent it.
+  // The Wallet settings row's value, sent up by the NWC card (its backup on
+  // Nostr) or the Spark card (a wallet with no backup), for the rail that sent it.
   const [settingsValue, setSettingsValue] = useState<{ rail: Rail; value: { text: string; warn: boolean } | null } | null>(null);
   const backRef = useRef<HTMLButtonElement>(null);
   const rowRefs = useRef<Partial<Record<Exclude<Screen, 'main'>, HTMLButtonElement | null>>>({});
@@ -240,7 +240,12 @@ export function WalletModal({ onClose }: Props) {
               />
             )}
             {activeRail === 'spark' && (
-              <SparkWallet mode="card" part={part} onDisconnected={handleDisconnected} />
+              <SparkWallet
+                mode="card"
+                part={part}
+                onDisconnected={handleDisconnected}
+                onSettingsValue={(value) => setSettingsValue({ rail: 'spark', value })}
+              />
             )}
             {activeRail === 'webln' && (
               <WeblnWallet mode="card" part={part} onDisconnected={handleDisconnected} />
