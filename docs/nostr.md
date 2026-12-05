@@ -1466,7 +1466,7 @@ A **"Live on Nostr"** horizontal card row renders above the global feed on the b
 
 **Stream id is `<64hex pubkey>:<dTag>`** (the NIP-33 address tail), carried as `episode.guid`. Use the helpers in `lib/nostr/live-streams.ts` — `streamIdOf`, `parseStreamId` (validates the 64-hex pubkey), `isLiveStreamId` — and `streamChatAddr(streamId)` in live-chat.ts for the `30311:`-prefixed chat/zap `a`-tag. Don't inline `indexOf(':')`/`slice`/`/^[0-9a-f]{64}:/`.
 
-**Fetch + filter.** `fetchNostrLiveStreams()` queries kind:30311 over `LIVE_STREAM_RELAYS` (`DEFAULT_RELAYS` ∪ `wss://relay.zap.stream` + `wss://nostr.wine`, sanitized) within a 7-day `since`, dedupes replaceable events by address (newest `created_at` wins), then:
+**Fetch + filter.** `fetchNostrLiveEvents()` queries kind:30311 over `LIVE_STREAM_RELAYS` (`DEFAULT_RELAYS` ∪ `wss://relay.zap.stream` + `wss://nostr.wine`, sanitized) within a 7-day `since` and returns the RAW versions, `ended` ones included. `shapeLiveStreams` then dedupes replaceable events by address (newest `created_at` wins, `keepNewestVersions` in the import-free `lib/nostr/live-versions.ts`), and only THEN reads the status:
 
 - **Drops stale `live` events** older than `LIVE_FRESH_SECS` (2 h). An active 30311 is re-published while broadcasting, but most clients never publish the `ended` status — they just stop updating — so a stale `live` event is a dead broadcast. **Planned streams are exempt** (set once, ahead of time).
 - **Sorts upcoming-first**, then live; within each group newest `startsAt` first.
@@ -2296,6 +2296,25 @@ show twice — once as it was an hour ago and once as it is now. `shapeLiveStrea
 (`lib/nostr/live-streams.ts`) keeps the newest per `pubkey:dTag`, and it is
 shared by both paths so they cannot disagree about which broadcast is current
 or which one is over.
+
+**The union is of VERSIONS, `ended` ones included — never of shaped rows.** The
+index serves the newest `live`-or-`planned` version per address (`live_heads`
+never holds an `ended` head), so the relays' `ended` version is the only thing
+that can take a finished broadcast off the row, and it can do that only if it is
+in `seenRef` when the newest version is chosen. Both sources were merged AFTER
+`shapeLiveStreams`, which drops `ended`, so the index's last `live` copy always
+won. Measured 2026-12-05 on Stream Road's "New Music Nudge Unit": the host
+restarted the stream, `b932be87` went `ended` on every relay at 14:23:43 UTC,
+the index kept serving its 14:21:43 `live` version, and `/live` showed the show
+twice, both LIVE, with the dead one playing nothing. `commit` now takes raw
+events (`fetchNostrLiveEvents()`, and the index rows' `rawEvent`), folds them in
+with `keepNewestVersions`, and shapes the whole map once. `check:liveversions`
+replays those events. **What is still open**: until the relay pass lands, the
+index's stale `live` row paints for a moment, and it stays when no relay that
+answered holds the `ended` version (a relay returns only its newest 200 in the
+window: about 90 minutes on `relay.primal.net` that day). Making `live_heads`
+drop an address whose newest version is `ended` is the server half; it needs a
+`railway up`.
 
 **The route refuses to answer when the index is behind.** Every other bundle is
 public history, where an hour-old note is still true and a behind index just
