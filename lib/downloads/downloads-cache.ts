@@ -1,4 +1,20 @@
-import { MAX_DOWNLOAD_BYTES, roomVerdict, downloadFailureMessage, proxiedAudioUrl, statedDownloadBytes, endedShort } from './download-rules';
+import {
+  MAX_DOWNLOAD_BYTES,
+  PIECE_ATTEMPTS,
+  PIECE_RETRY_MS,
+  PROXY_VALIDATOR_HEADER,
+  brokeOffMessage,
+  brokenReadMessage,
+  downloadFailureMessage,
+  endedShort,
+  endedLong,
+  pieceMatches,
+  proxiedAudioUrl,
+  resumeVerdict,
+  roomVerdict,
+  statedDownloadBytes,
+  stoppedShortMessage,
+} from './download-rules';
 
 /**
  * Did the host answer AT ALL — any status, including one it refuses to let us
@@ -166,9 +182,12 @@ export async function hasRoomFor(bytes: number | null | undefined): Promise<'yes
  * browser's own refusal is the trigger. The route's own header carries the
  * three objections and what answers each.
  *
- * One shot, whole file, no Range requests and no resume. Resuming would need
- * the partial bytes kept somewhere, which is the half-written entry the Cache
- * API arrangement above exists to avoid.
+ * A download from the host itself is one shot, whole file, no resume. One
+ * through `/api/audio` comes in PIECES when the host is too slow for one
+ * function run ("A slow proxied download, in pieces" in download-rules.ts): the
+ * route ends its answer before Vercel's limit and this asks for the rest with
+ * `from`. The pieces stay in memory until the file is whole, so the one atomic
+ * `cache.put` stays, and no half-written entry can exist.
  *
  * @returns the number of bytes stored.
  */
@@ -181,13 +200,24 @@ export async function downloadBytes(
     enclosureType?: string;
     expectedBytes?: number | null;
     onProgress?: (p: DownloadProgress) => void;
+    /**
+     * The running byte count, on EVERY chunk. For the engine's slow-download
+     * meter (`DownloadSlots`), which `onProgress` cannot be: that fires on 5%
+     * buckets — about two minutes apart on a 222 MB file at 94 KB/s — and never
+     * at all when the host states no length. It must stay cheap: no render, no
+     * state, just a number.
+     */
+    onBytes?: (receivedBytes: number) => void;
     signal?: AbortSignal;
   },
 ): Promise<number> {
   if (!cachesAvailable()) throw new DownloadRefused('This browser cannot store downloads.');
 
-  const { sourceUrl, enclosureType, expectedBytes, onProgress, signal } = opts;
+  const { sourceUrl, enclosureType, expectedBytes, onProgress, onBytes, signal } = opts;
   let proxied = false;
+  /** When the proxied request was sent: `stoppedShortMessage` tells the route's
+   *  own end of a piece from any other short end by it. */
+  let proxiedAt = 0;
 
   // Ask BEFORE fetching. Refusing after the bytes are on the wire has already
   // spent the bandwidth this feature exists to save.
@@ -218,6 +248,7 @@ export async function downloadBytes(
     // would have saved. And the gate protected nothing: an offline device cannot
     // reach our server either, so its retry fails locally, costing us nothing.
     try {
+      proxiedAt = Date.now();
       res = await fetch(proxiedAudioUrl(sourceUrl), { signal, credentials: 'omit' });
       proxied = true;
     } catch (e2) {
@@ -275,47 +306,100 @@ export async function downloadBytes(
     }
   }
 
-  const reader = res.body.getReader();
   const chunks: Uint8Array[] = [];
   let receivedBytes = 0;
   // Progress fires on ~5% buckets. Notifying per chunk re-renders the whole
   // subtree hundreds of times a second for a bar that moves one pixel.
   let lastBucket = -1;
 
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!value) continue;
-      chunks.push(value);
-      receivedBytes += value.byteLength;
-      // THE CAP IS ENFORCED ON WHAT ARRIVED, NOT ON WHAT WAS DECLARED. An
-      // endless source sends no `Content-Length` at all, so every check above
-      // this line passes it; these chunks are held in memory until the download
-      // completes, so an unbounded one takes the tab down rather than filling
-      // the disk. Same rule as lib/capped-body.ts, pointed at audio.
-      if (receivedBytes > MAX_DOWNLOAD_BYTES) {
-        throw new DownloadRefused('This file is too large to download — it may be a live stream rather than an episode.');
+  /**
+   * Reads one answer's body into `chunks`. Resolves `null` when it ended
+   * cleanly and the error when the read broke; a cancel and our own refusals
+   * throw, and keep their meaning.
+   */
+  const readBody = async (body: ReadableStream<Uint8Array>): Promise<unknown> => {
+    const reader = body.getReader();
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) return null;
+        if (!value) continue;
+        chunks.push(value);
+        receivedBytes += value.byteLength;
+        onBytes?.(receivedBytes);
+        // THE CAP IS ENFORCED ON WHAT ARRIVED, NOT ON WHAT WAS DECLARED. An
+        // endless source sends no `Content-Length` at all, so every check above
+        // this line passes it; these chunks are held in memory until the download
+        // completes, so an unbounded one takes the tab down rather than filling
+        // the disk. Same rule as lib/capped-body.ts, pointed at audio.
+        if (receivedBytes > MAX_DOWNLOAD_BYTES) {
+          throw new DownloadRefused('This file is too large to download — it may be a live stream rather than an episode.');
+        }
+        const fraction = totalBytes ? Math.min(1, receivedBytes / totalBytes) : null;
+        const bucket = fraction === null ? -1 : Math.floor(fraction * 20);
+        if (onProgress && bucket !== lastBucket) {
+          lastBucket = bucket;
+          onProgress({ receivedBytes, totalBytes, fraction });
+        }
       }
-      const fraction = totalBytes ? Math.min(1, receivedBytes / totalBytes) : null;
-      const bucket = fraction === null ? -1 : Math.floor(fraction * 20);
-      if (onProgress && bucket !== lastBucket) {
-        lastBucket = bucket;
-        onProgress({ receivedBytes, totalBytes, fraction });
-      }
+    } catch (e) {
+      // Release the connection before rethrowing, or an aborted download leaves
+      // the socket open until the tab is closed.
+      reader.cancel().catch(() => {});
+      // The signal, not the error's class: `abort(reason)` makes the read reject
+      // with the REASON, which is no AbortError, and a cancel must never read as
+      // a broken connection.
+      if (signal?.aborted || (e instanceof DOMException && e.name === 'AbortError') || e instanceof DownloadRefused) throw e;
+      return e;
     }
-  } catch (e) {
-    // Release the connection before rethrowing, or an aborted download leaves
-    // the socket open until the tab is closed.
-    reader.cancel().catch(() => {});
-    throw e;
-  }
+  };
 
-  // A clean end with bytes missing is a TRUNCATED file, not a whole one. While
-  // `Content-Length` reached the browser it refused a short body itself; the
-  // route can no longer send it, so the count is ours (`endedShort`).
-  if (endedShort(proxied, receivedBytes, totalBytes)) {
-    throw new Error('The download stopped before the end of the episode. Retry it.');
+  // The first proxied answer's validator: every later piece must carry it.
+  const validator = proxied ? res.headers.get(PROXY_VALIDATOR_HEADER) : null;
+  let body: ReadableStream<Uint8Array> = res.body;
+  let pieceAt = proxiedAt;
+  let pieces = 1;
+  let emptyRun = 0;
+  for (;;) {
+    const before = receivedBytes;
+    const broke = await readBody(body);
+    // Whole, or not ours to continue: a host's own answer, or one that stated
+    // no length. A broken read there says how far it got — the browser's words
+    // for it ("network error") say nothing a listener can use.
+    if (!endedShort(proxied, receivedBytes, totalBytes)) {
+      if (broke !== null) throw new Error(brokenReadMessage(proxied, receivedBytes, totalBytes, Date.now() - pieceAt));
+      // More than the file it said it was: not that file.
+      if (endedLong(proxied, receivedBytes, totalBytes)) {
+        throw new Error(stoppedShortMessage('changed', receivedBytes, totalBytes, Date.now() - pieceAt));
+      }
+      break;
+    }
+    // A proxied answer stopped short of the file: the route's own end of a
+    // piece, or a connection that broke. Both continue the same way.
+    // (`endedShort` is true only under a stated total.)
+    const total = totalBytes as number;
+    const pieceMs = Date.now() - pieceAt;
+    emptyRun = receivedBytes === before ? emptyRun + 1 : 0;
+    const verdict = resumeVerdict({ validator, pieces, emptyRun });
+    if (verdict === 'no-validator') {
+      throw new Error(broke !== null
+        ? brokenReadMessage(proxied, receivedBytes, total, pieceMs)
+        : stoppedShortMessage('cannot-resume', receivedBytes, total, pieceMs));
+    }
+    if (verdict !== 'resume') throw new Error(stoppedShortMessage(verdict, receivedBytes, total, pieceMs));
+
+    pieceAt = Date.now();
+    const next = await fetchPiece(sourceUrl, receivedBytes, total, signal);
+    if (next === 'cannot-resume') {
+      throw new Error(stoppedShortMessage('cannot-resume', receivedBytes, total, pieceMs));
+    }
+    const match = pieceMatches(next.headers, { from: receivedBytes, total: total, validator: validator as string });
+    if (match !== 'ok') {
+      next.body?.cancel().catch(() => {});
+      throw new Error(stoppedShortMessage(match === 'changed' ? 'changed' : 'cannot-resume', receivedBytes, total, pieceMs));
+    }
+    body = next.body as ReadableStream<Uint8Array>;
+    pieces += 1;
   }
 
   // `/api/audio` answers `application/octet-stream` ON PURPOSE, so a hostile
@@ -509,6 +593,51 @@ export async function deleteImage(key: string): Promise<void> {
   } catch {
     // See above.
   }
+}
+
+/**
+ * The next piece of a proxied download: `/api/audio?from=<from>`. A 429 (our
+ * own per-client limit, shared with every other proxied download) or a fetch
+ * that failed waits {@link PIECE_RETRY_MS} and asks again, {@link
+ * PIECE_ATTEMPTS} times in all, so what is already held is not thrown away on
+ * the first refusal. A 416 is the route saying the host cannot continue.
+ */
+async function fetchPiece(
+  sourceUrl: string,
+  from: number,
+  total: number,
+  signal?: AbortSignal,
+): Promise<Response | 'cannot-resume'> {
+  for (let attempt = 1; ; attempt += 1) {
+    let res: Response | null = null;
+    try {
+      res = await fetch(proxiedAudioUrl(sourceUrl, from), { signal, credentials: 'omit' });
+    } catch (e) {
+      if (signal?.aborted || (e instanceof DOMException && e.name === 'AbortError')) throw e;
+    }
+    if (res?.ok && res.body) return res;
+    if (res?.status === 416) return 'cannot-resume';
+    res?.body?.cancel().catch(() => {});
+    if (res?.status === 404) throw new Error(`${hostOf(sourceUrl)} no longer has this episode.`);
+    const again = res === null || res.status === 429 || res.status >= 500;
+    if (!again || attempt >= PIECE_ATTEMPTS) {
+      throw new Error(res?.status === 429
+        ? 'Too many downloads through this app in one minute — wait a minute, then retry.'
+        : brokeOffMessage(from, total));
+    }
+    await waitFor(PIECE_RETRY_MS, signal);
+  }
+}
+
+/** `ms`, or less if `signal` aborts first (it then rejects as a cancel). */
+function waitFor(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const cancelled = () => new DOMException('cancelled', 'AbortError');
+    if (signal?.aborted) { reject(cancelled()); return; }
+    const onAbort = () => { clearTimeout(timer); reject(cancelled()); };
+    const timer = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve(); }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 function hostOf(url: string): string {

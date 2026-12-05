@@ -194,7 +194,8 @@ async function freshBrowser() {
 
 // ---- the page --------------------------------------------------------------
 const TRIGGER = `[...document.querySelectorAll('button[aria-haspopup="menu"]')].find((b) => /^Account:/.test(b.getAttribute('aria-label') || '') && !b.closest('[role="dialog"]'))`;
-const MENU = `[...document.querySelectorAll('[role="menu"]')].find((m) => /sign out/i.test(m.innerText || ''))`;
+// The account menu: "Sign out" on its first screen, "← Account" on the others.
+const MENU = `[...document.querySelectorAll('[role="menu"]')].find((m) => /sign out/i.test(m.innerText || '') || !!m.querySelector('[data-menu-back]'))`;
 const signedIn = () => js(`localStorage.getItem('bmb:npub')`);
 
 const press = (steps, ms = 12000) => js(`(async () => {
@@ -208,7 +209,10 @@ const press = (steps, ms = 12000) => js(`(async () => {
   return Date.now();
 })()`);
 const openMenu = `() => ${MENU} ? document.createElement('i') : ${TRIGGER}`;
-const signOutBtn = `() => [...(${MENU}?.querySelectorAll('button') ?? [])].find((b) => /^sign out$/i.test(b.textContent.trim()))`;
+// "Sign out" is on the menu's first screen. After an unmute the menu is on its
+// "Muted accounts" screen, so this step presses "← Account" first and waits.
+const signOutBtn = `() => { const back = ${MENU}?.querySelector('[data-menu-back]'); if (back) { back.click(); return null; }
+  return [...(${MENU}?.querySelectorAll('button') ?? [])].find((b) => /^sign out$/i.test(b.textContent.trim())); }`;
 const DIALOG = `[...document.querySelectorAll('[role="dialog"]')].find((d) => d.textContent.includes('Still saving'))`;
 const dialogBtn = (label) => `() => [...(${DIALOG}?.querySelectorAll('button') ?? [])].find((b) => b.textContent.trim() === ${JSON.stringify(label)})`;
 const signInMenu = `() => [...document.querySelectorAll('button[aria-haspopup="menu"]')].find((b) => b.textContent.trim().startsWith('Sign in'))`;
@@ -226,7 +230,10 @@ async function openPlayer() {
   await until(`!!document.querySelector('[aria-label="Close fullscreen player"]')`, 10000);
   await wait(800);
 }
-const heart = `() => [...document.querySelectorAll('button[aria-label]')].find((b) => b.getAttribute('aria-label') === 'Favorite podcast')`;
+// The show's ♡ is in the header's ⋯ menu since the 2026-12-05 trial
+// (docs/ui.md, "Episode detail view"): while no heart is on screen, open it.
+const heart = `() => [...document.querySelectorAll('button[aria-label]')].find((b) => b.getAttribute('aria-label') === 'Favorite podcast')
+  ?? (document.querySelector('button[aria-label="More for this show"][aria-expanded="false"]')?.click(), null)`;
 const unmute = (pk) => `() => [...(${MENU}?.querySelectorAll('li') ?? [])].find((li) => li.querySelector('span[title="${nip19.npubEncode(pk)}"]'))?.querySelector('button')`;
 const until2 = async (fn, ms = 15000) => {
   const end = Date.now() + ms;
@@ -239,14 +246,16 @@ const dialogState = () => js(`JSON.stringify((() => { const d = ${DIALOG}; if (!
     countdown: d.querySelector('[data-countdown]')?.textContent ?? null }; })())`).then(JSON.parse);
 const lists = (kind, who) => published.filter((e) => e.kind === kind && e.pubkey === who.pk);
 
-/** Open the account menu and expand "Muted accounts". */
+/** Open the account menu on its "Muted accounts" screen (a row of the first screen). */
 async function mutedOnScreen() {
   await press([openMenu]);
   await wait(300);
   return js(`(async () => {
-    const b = [...(${MENU}?.querySelectorAll('button') ?? [])].find((x) => /Muted accounts \\(/.test(x.textContent));
-    if (!b) return [];
-    if (b.getAttribute('aria-expanded') !== 'true') b.click();
+    if (!${MENU}?.querySelector('[data-muted-list]')) {
+      const b = ${MENU}?.querySelector('[data-menu-row="muted"]');
+      if (!b) return [];
+      b.click();
+    }
     await new Promise((r) => setTimeout(r, 300));
     return [...${MENU}.querySelectorAll('li span[title^="npub"]')].map((s) => s.title).sort();
   })()`);

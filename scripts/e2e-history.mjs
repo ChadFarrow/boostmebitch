@@ -228,7 +228,7 @@ await A.click(`document.querySelector('main a[href="/playlists"]')`);
 t.ok('the playlists page listed playlists', await A.until(`location.pathname === '/playlists' && document.querySelectorAll('main li > button').length > 0`, 30000));
 await A.click(`document.querySelector('main li > button')`);
 t.ok('a playlist opened on /, offering the way back to playlists',
-  await A.until(`location.pathname === '/' && ${backIs('← back to playlists')}`, 30000));
+  await A.until(`location.pathname === '/' && ${backIs('← back to music playlists')}`, 30000));
 v = await A.view();
 t.ok('…and it is not the show left above', !!v.playlist || (!!v.podcast && v.podcast !== leftAt.podcast), JSON.stringify(v));
 await A.step(-1);
@@ -388,9 +388,9 @@ t.ok('/playlists listed playlists', await E.until(`location.pathname === '/playl
 await E.js(MARK);
 const plBase = await E.count();
 await E.click(`document.querySelector('main li > button')`);
-t.ok('a playlist opened on /, offering "← back to playlists"', await E.until(`location.pathname === '/' && ${backIs('← back to playlists')}`, 30000));
-await E.clickBack('← back to playlists');
-t.ok('"← back to playlists" → /playlists', await E.until(`location.pathname === '/playlists'`, 15000));
+t.ok('a playlist opened on /, offering "← back to music playlists"', await E.until(`location.pathname === '/' && ${backIs('← back to music playlists')}`, 30000));
+await E.clickBack('← back to music playlists');
+t.ok('"← back to music playlists" → /playlists', await E.until(`location.pathname === '/playlists'`, 15000));
 t.equal('…by stepping back: no entry added', await E.count(), plBase + 1);
 t.equal('…and the entry behind is the one before /playlists', await E.behind(), `${APP}/demu`);
 t.ok('no page load', await E.js(SAME_DOC));

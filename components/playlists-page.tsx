@@ -26,7 +26,7 @@ import { curatedSourceFor, groupCommunityRows, isPlaylistMedium } from '@/lib/ut
 import type { Podcast } from '@/lib/types';
 
 /** Read by `<HomePage>`'s back control — see `showOrigin` in lib/store.ts. */
-const PLAYLISTS_ORIGIN = { path: '/playlists', label: 'playlists' };
+const PLAYLISTS_ORIGIN = { path: '/playlists', label: 'music playlists' };
 
 /**
  * The collections this page shows, in order.
@@ -52,7 +52,7 @@ const SECTIONS: readonly { url: string; heading: string; blurb: string }[] = [
   },
   {
     url: MUSICL_PUBLISHER_URL,
-    heading: "ChadF's playlists",
+    heading: "ChadF's music playlists",
     blurb: 'Published as a Podcasting 2.0 publisher feed, so this list updates itself.',
   },
 ];
@@ -266,7 +266,7 @@ export function PlaylistsPage() {
     selectPodcast(p);
     // AFTER selectPodcast, never before: that action clears `showOrigin` so an
     // ordinary selection resets it without knowing the field exists. This is
-    // what makes the show page offer "← back to playlists" rather than a
+    // what makes the show page offer "← back to music playlists" rather than a
     // results list the visitor never saw.
     setShowOrigin(PLAYLISTS_ORIGIN);
     router.push('/');
@@ -374,7 +374,7 @@ export function PlaylistsPage() {
             {/* The store half is missing: say WHICH half, not "1 more". */}
             {!state.loading && !state.failed && state.storeDown && (
               <p className="text-xs text-muted mt-3 mb-3 px-1 flex flex-wrap items-center gap-3" data-testid="store-down">
-                <span>Playlists made on {BRAND.displayName} couldn&apos;t be loaded just now.</span>
+                <span>Music playlists made on {BRAND.displayName} couldn&apos;t be loaded just now.</span>
                 <button type="button" onClick={() => void load(i)} className="btn-ghost btn-compact">
                   ↻ RETRY
                 </button>
@@ -439,7 +439,7 @@ export function PlaylistsPage() {
             "Made on" heading, which would be a claim about where it was made. */}
         {g.other.length > 0 && (
           <div className="mt-6" data-playlist-app="other">
-            <h3 className="font-display text-base mb-2">Other playlists</h3>
+            <h3 className="font-display text-base mb-2">Other music playlists</h3>
             {rowList(g.other, state, true)}
           </div>
         )}
@@ -449,9 +449,9 @@ export function PlaylistsPage() {
 
   return (
     <>
-      <h1 className="headline text-3xl sm:text-4xl">playlists</h1>
+      <h1 className="headline text-3xl sm:text-4xl">music playlists</h1>
       <p className="mt-2 max-w-xl text-sm leading-relaxed text-bone/80">
-        Curated Podcasting 2.0 playlists. Every track lives in its own artist&apos;s feed, so a
+        Curated Podcasting 2.0 music playlists. Every track lives in its own artist&apos;s feed, so a
         boost pays the artist, not the list.
       </p>
 

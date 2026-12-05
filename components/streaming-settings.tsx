@@ -243,6 +243,26 @@ function streamRateDescription(v: StreamRateView): string {
   ).toLocaleString()} sats/hour.`;
 }
 
+export type ReceiptsWithheld = 'none' | 'signed-out' | 'no-signer' | 'anonymous' | 'not-posting';
+
+/**
+ * Why a receipt would NOT publish now, or `'none'`. Mirrors
+ * `streamingMayPublish()` + the identity and signer gates in
+ * `maybePublishReceipt`, in the order those refusals actually run. Keep the
+ * two in step: a state this misses is a switch that reads ON while nothing is
+ * published, which is the failure this repo keeps re-learning. One test for
+ * every surface that says whether receipts publish — `<StreamReceipts>`' notice
+ * and the account menu's "Posting to Nostr" row value — so a row cannot say
+ * "receipts on" over a screen that says nothing is published.
+ */
+export function receiptsWithheld(identity: unknown): ReceiptsWithheld {
+  if (!identity) return 'signed-out';
+  if (!canSignUnattended()) return 'no-signer';
+  if (!storage.shareNostr.get()) return 'not-posting';
+  if (storage.shareNostrAs.get() === 'site') return 'anonymous';
+  return 'none';
+}
+
 /**
  * Opt in to publishing a kind:3369 value-playback receipt for each streaming
  * settle.
@@ -264,35 +284,38 @@ function streamRateDescription(v: StreamRateView): string {
  * pubkey and there is no quieter version to send. A switch that reads ON while
  * nothing is ever published is the failure this repo keeps re-learning: a
  * silent correct decision is indistinguishable from a broken one.
+ *
+ * **One control, two places** (the menu cleanup, Chad's design canvas,
+ * 2026-12-05): the wallet's Streaming screen, as before, and the account
+ * menu's "Posting to Nostr", beside the boost share choice it depends on
+ * ("Don't post" and "Anonymous" there both withhold every receipt). Both read
+ * and write the same two keys, and the two are never on screen at once (the
+ * wallet is a <ModalShell> over the header). The account menu passes
+ * `recheck`, its share choice: the choice changes on the SAME screen there, so
+ * the notices re-read on each change, not only on a new identity.
  */
-function StreamReceipts() {
+export function StreamReceipts({ recheck }: { recheck?: string }) {
   const [on, setOn] = useState(() => storage.streamReceipts.get());
   const [totals, setTotals] = useState(() => storage.streamSummaries.get());
   const [landed, setLanded] = useState(true);
   // Read after mount: these depend on browser state the server render has no
   // view of, so deriving them during render is a hydration mismatch.
   //
-  // **Re-read on identity and on the modal opening, never once on mount.** This
-  // panel lives in <WalletModal>, which stays mounted across a sign-in and
-  // across a trip to the boost share picker, so a mount-only effect leaves the
-  // notices describing a state the user has already left — in both directions.
-  // Saying "receipts will publish" when they will not, and showing the Anonymous
-  // warning after the user turned it off, are the same failure: a confident
-  // wrong statement about whether a permanent public event is being written.
+  // **Re-read on identity, on the wallet opening and on each share choice,
+  // never once on mount.** In <WalletModal>, which stays mounted across a
+  // sign-in and across a trip to the boost share picker, and in the account
+  // menu, where the share choice sits on the same screen as this switch, a
+  // mount-only effect leaves the notices describing a state the user has
+  // already left — in both directions. Saying "receipts will publish" when they
+  // will not, and showing the Anonymous warning after the user turned it off,
+  // are the same failure: a confident wrong statement about whether a
+  // permanent public event is being written.
   const identity = useApp((st) => st.identity);
   const walletOpen = useApp((st) => st.walletOpen);
-  const [withheld, setWithheld] = useState<'none' | 'signed-out' | 'no-signer' | 'anonymous' | 'not-posting'>('none');
+  const [withheld, setWithheld] = useState<ReceiptsWithheld>('none');
   useEffect(() => {
-    // Mirrors `streamingMayPublish()` + the identity and signer gates in
-    // `maybePublishReceipt`, in the order those refusals actually run. Keep the
-    // two in step: a state this misses is a switch that reads ON while nothing
-    // is published, which is the failure this repo keeps re-learning.
-    if (!identity) setWithheld('signed-out');
-    else if (!canSignUnattended()) setWithheld('no-signer');
-    else if (!storage.shareNostr.get()) setWithheld('not-posting');
-    else if (storage.shareNostrAs.get() === 'site') setWithheld('anonymous');
-    else setWithheld('none');
-  }, [identity, walletOpen]);
+    setWithheld(receiptsWithheld(identity));
+  }, [identity, walletOpen, recheck]);
 
   function change(v: boolean) {
     setOn(v);
@@ -777,17 +800,39 @@ export function StreamPulse() {
 }
 
 /**
- * "What has streaming actually cost me" — the `bmb:streamed:<npub>` log.
- *
- * NWC and WebLN wallets have their own transaction history, and Spark's lives
- * inside the SDK — but none of them carry podcast context. This log is the only
- * record anywhere that says WHICH show and WHICH track a payment went to, which
- * is the question a listener actually has. It also records the failure that
- * stopped streaming for an item, so "why is nothing being sent?" is answerable.
+ * The wallet modal's Streaming row: what the GLOBAL control says, in a few
+ * words, read from the same keys `<StreamRate>` reads and re-read on the same
+ * `subscribeStreamRate`. A row value is a claim about money. "off" while shows
+ * the listener turned on one by one still stream would be the confident wrong
+ * answer docs/streaming.md forbids on the global switch, so the row counts them
+ * as the switch's description does.
  */
-export function StreamedLog({ npub }: { npub?: string | null }) {
-  const [entries, setEntries] = useState<StreamedEntry[]>([]);
-  const [expanded, setExpanded] = useState(false);
+export function useStreamingSummary(): string {
+  const read = () => {
+    if (storage.streaming.isOn()) {
+      return storage.streaming.getEffectiveMode(null) === 'track'
+        ? `on · ${storage.streaming.getEffectiveAmount(null).toLocaleString()} sats/track`
+        : `on · ${storage.streaming.getRemembered().toLocaleString()} sats/min`;
+    }
+    const shows = storage.streaming.showsExplicitlyOn();
+    return shows > 0 ? `off · ${shows} ${shows === 1 ? 'show' : 'shows'} on` : 'off';
+  };
+  const [text, setText] = useState(read);
+  useEffect(() => subscribeStreamRate(() => setText(read())), []);
+  return text;
+}
+
+/**
+ * The `bmb:streamed:<npub>` log and its total, read the way `<StreamedLog>` reads
+ * it. Shared with the wallet modal's Streamed row, so the row's count and sum
+ * are the log's own and cannot drift from the screen it opens.
+ */
+export function useStreamedLog(npub?: string | null): { entries: StreamedEntry[]; total: number } {
+  // Read at mount, not only in the effect: the wallet modal remounts its rows on
+  // every return to the first screen, and a first render of `[]` said "none yet"
+  // for a frame over a log that has entries. The modal never renders on the
+  // server (it mounts on a press), so this reads no storage during SSR.
+  const [entries, setEntries] = useState<StreamedEntry[]>(() => storage.streamed.get(npub));
   const sentRef = useRef(streamingStatus().sessionSentSats);
 
   useEffect(() => {
@@ -803,9 +848,27 @@ export function StreamedLog({ npub }: { npub?: string | null }) {
     });
   }, [npub]);
 
-  if (entries.length === 0) return null;
+  return { entries, total: entries.reduce((sum, e) => sum + (e.ok ? e.sats : 0), 0) };
+}
 
-  const total = entries.reduce((sum, e) => sum + (e.ok ? e.sats : 0), 0);
+/**
+ * "What has streaming actually cost me" — the `bmb:streamed:<npub>` log.
+ *
+ * NWC and WebLN wallets have their own transaction history, and Spark's lives
+ * inside the SDK — but none of them carry podcast context. This log is the only
+ * record anywhere that says WHICH show and WHICH track a payment went to, which
+ * is the question a listener actually has. It also records the failure that
+ * stopped streaming for an item, so "why is nothing being sent?" is answerable.
+ */
+export function StreamedLog({ npub, defaultExpanded = false }: {
+  npub?: string | null;
+  /** Open on mount: the wallet modal's Streamed screen holds nothing else. */
+  defaultExpanded?: boolean;
+}) {
+  const { entries, total } = useStreamedLog(npub);
+  const [expanded, setExpanded] = useState(defaultExpanded);
+
+  if (entries.length === 0) return null;
 
   return (
     <div>

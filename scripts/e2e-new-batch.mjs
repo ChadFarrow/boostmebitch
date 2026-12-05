@@ -54,17 +54,23 @@ const nowSec = () => Math.floor(Date.now() / 1000);
 
 // ---- the fixture ----------------------------------------------------------
 // One show per row, so `/api/feed?id=` answers one episode per show.
-const ids = 'ABCDEFGHIJKLMNOPQRSTUVW'.split('');
+const ids = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
 const showOf = (L) => ({
   id: 7900 + ids.indexOf(L), podcastGuid: `e2e-batch-show-${L}`, title: `Batch Show ${L}`,
   author: 'e2e', url: `https://feeds.e2e.invalid/show-${L}.xml`, medium: 'podcast', addedAt: 1700000000000,
 });
 const media = (L) => `https://media.e2e.invalid/ep-${L}.wav`;
+/** Letters whose enclosure is an HLS manifest (section 13): it plays, so the
+ *  press queues it; there is no file, so it never fetches it. */
+const streamLetters = new Set();
+const streamUrl = (L) => `https://media.e2e.invalid/ep-${L}/index.m3u8`;
 /** Podcast Index's record, as the list holds it. `guid: ''` for the row with none. */
 const row = (L, i, { guid = `e2e-batch-ep-${L}` } = {}) => ({
   id: 880000 + ids.indexOf(L), guid, feedId: showOf(L).id, title: `Episode ${L}`,
   datePublished: nowSec() - 3600 * (i + 1), duration: 600,
-  enclosureUrl: media(L), enclosureType: 'audio/wav', enclosureLength: 4096,
+  ...(streamLetters.has(L)
+    ? { enclosureUrl: streamUrl(L), enclosureType: 'application/x-mpegURL', enclosureLength: 0 }
+    : { enclosureUrl: media(L), enclosureType: 'audio/wav', enclosureLength: 4096 }),
 });
 /** The FEED's episode for the same item: same guid and file, a different `id`. */
 const feedEpisode = (L) => ({ ...row(L, 0), id: 1880000 + ids.indexOf(L) });
@@ -78,6 +84,7 @@ const { send, js, on } = page;
 
 const exceptions = [];
 const requests = [];          // enclosure requests, by letter, in the order paused
+const requestTypes = [];      // the same, as `<letter>:<resourceType>` (section 13)
 const feedAsks = [];          // /api/feed?id= asks
 let inFlight = 0;
 let maxInFlight = 0;
@@ -89,7 +96,7 @@ let holdPass = false;         // hold every /api/new-episodes ask until releaseP
 const passHeld = [];
 const releasePass = () => { holdPass = false; for (const r of passHeld.splice(0)) r(); };
 const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64');
-const letterOf = (url) => (url.match(/ep-([A-Z])\.wav/) ?? [])[1];
+const letterOf = (url) => (url.match(/ep-([A-Z])(?:\.wav|\/)/) ?? [])[1];
 
 const visibleRows = `[...document.querySelectorAll('#fav-new-list li')].map((li) => (li.querySelector('.font-display.line-clamp-2')?.textContent ?? '').replace('Episode ', ''))`;
 const queueOnDisk = `JSON.parse(localStorage.getItem('bmb:listen_queue:guest') || '[]').map((i) => (i.episode.guid || '').replace('e2e-batch-ep-', ''))`;
@@ -115,6 +122,7 @@ on(async (m) => {
     if (u.hostname === 'media.e2e.invalid') {
       const L = letterOf(request.url);
       requests.push(L);
+      requestTypes.push(`${L}:${m.params.resourceType}`);
       inFlight += 1;
       maxInFlight = Math.max(maxInFlight, inFlight);
       if (snapshotOn) snapshots[L] = { rows: await js(visibleRows), queue: await js(queueOnDisk) };
@@ -189,9 +197,10 @@ const until = async (expr, ms = 15000) => {
     await wait(200);
   }
 };
-/** Seed favorites, the list and the queue, then open /favorites. */
-async function open(letters, { noGuid = [], queue = [], checkedAt = Date.now() } = {}) {
+/** Seed favorites, the list and the queue, then open /new (the New tab, layout E). */
+async function open(letters, { noGuid = [], queue = [], checkedAt = Date.now(), expect = 'button' } = {}) {
   requests.length = 0;
+  requestTypes.length = 0;
   feedAsks.length = 0;
   maxInFlight = 0;
   for (const k of Object.keys(snapshots)) delete snapshots[k];
@@ -208,10 +217,10 @@ async function open(letters, { noGuid = [], queue = [], checkedAt = Date.now() }
     localStorage.setItem('bmb:newmarks:guest', ${JSON.stringify(JSON.stringify(rec))});
     localStorage.setItem('bmb:listen_queue:guest', ${JSON.stringify(JSON.stringify(queue))});
     return true; })()`);
-  await send('Page.navigate', { url: `${APP}/favorites` });
-  const shown = await until(`!!document.querySelector('[data-batch="button"]')`, 45000);
+  await send('Page.navigate', { url: `${APP}/new` });
+  const shown = await until(`!!document.querySelector('[data-batch="${expect}"]')`, 45000);
   if (!shown) {
-    t.fail('the section rendered DOWNLOAD + QUEUE ALL within 45 s',
+    t.fail(`the section rendered [data-batch="${expect}"] within 45 s`,
       JSON.stringify(await js(`document.body.innerText.slice(0, 400)`)));
     console.log(`\nStopped: every later check needs that control. ${t.fails} of ${t.count} checks FAILED.`);
     await exit(1);
@@ -327,7 +336,8 @@ section('3. The run: one at a time, in list order; a row leaves only once stored
   const failedRow = await js(`(() => {
     const li = document.querySelector('#fav-new-list li');
     const title = li.querySelector('.font-display.line-clamp-2').getBoundingClientRect();
-    const alert = li.querySelector('[role="alert"]').getBoundingClientRect();
+    // The LINE under the row: the message (the alert) and its RETRY.
+    const alert = li.querySelector('[role="alert"]').parentElement.getBoundingClientRect();
     return { titleW: Math.round(title.width), alertBelow: alert.top >= title.bottom - 1, alertW: Math.round(alert.width) };
   })()`);
   t.ok('the failed row keeps its title wide, with the message on its own line below',
@@ -372,13 +382,38 @@ section('5. A full queue stops the run BEFORE the next download');
     podcast: { id: 1, title: 'Filler', podcastGuid: 'filler-show' },
   }));
   await open(['I', 'J'], { queue: filler });
-  await startRun();
+  // #800: the plan stops where the run will, so the button, the size and the
+  // room check are for I alone, and the question names the row left behind.
+  const label = await batchText('button');
+  t.ok('the button counts the 1 row the queue has room for', /QUEUE ALL\s*· 1( ·|$)/.test(label ?? ''), label);
+  await press('/DOWNLOAD \\+ QUEUE ALL/');
+  await until(`!!document.querySelector('[data-batch="ask"]')`, 5000);
+  const ask = await batchText('ask');
+  t.ok('the question asks about 1 episode', /^Download 1 episode \(/.test(ask ?? ''), ask);
+  t.ok('the question says 1 stays on the list', /The queue has room for 1 more, so 1 stays on this list\./.test(ask ?? ''), ask);
+  await press('/^(DOWNLOAD \\+ QUEUE|ADD TO QUEUE)$/');
   await waitDone();
   t.equal('I was downloaded and queued; J was never requested', requests, ['I']);
   t.equal('J stays on the list', await js(visibleRows), ['J']);
   t.equal('the queue is at its cap', await js(`JSON.parse(localStorage.getItem('bmb:listen_queue:guest')).length`), CAP);
   const summary = await batchText('done');
   t.ok('the sentence names the full queue', /The queue is full \(50\)\. 1 episode added to the queue\./.test(summary ?? ''), summary);
+}
+
+// ---------------------------------------------------------------------------
+section('5b. A queue already full: no button, a line that says why, nothing requested');
+// ---------------------------------------------------------------------------
+{
+  const filler = Array.from({ length: CAP }, (_, i) => ({
+    episode: { id: 991000 + i, guid: `filler-full-${i}`, title: `Filler ${i}`, enclosureUrl: `https://media.e2e.invalid/filler-full-${i}.wav`, feedId: 1 },
+    podcast: { id: 1, title: 'Filler', podcastGuid: 'filler-show' },
+  }));
+  await open(['X', 'Y'], { queue: filler, expect: 'full' });
+  t.equal('no DOWNLOAD + QUEUE ALL button', await js(`!!document.querySelector('[data-batch="button"]')`), false);
+  const line = await batchText('full');
+  t.ok('the line names the full queue and Up Next', /^The queue is full \(50\)\. Play or remove an episode in Up Next/.test(line ?? ''), line);
+  t.equal('both rows stay on the list', await js(visibleRows), ['X', 'Y']);
+  t.equal('nothing was requested', requests, []);
 }
 
 // ---------------------------------------------------------------------------
@@ -448,7 +483,7 @@ await open(['P', 'Q', 'R']);
 section('9. Leaving the page does not stop the run, and a pass that was running does not paint its rows back');
 // ---------------------------------------------------------------------------
 // The two claims no section above reaches: the run is a module, so a client
-// navigation away from /favorites is not a stop; and a check pass copies the
+// navigation away from /new is not a stop; and a check pass copies the
 // rows when it starts, so the one that was running when the run removed them
 // must re-read `dismissed` from disk before it writes the list back. A stale
 // `checkedAt` makes the section start a pass, and its request is held until
@@ -463,8 +498,8 @@ await open(['S', 'T'], { checkedAt: 1 });
   await startRun();
   const reached = await (async () => { const end = Date.now() + 10000; while (!held.has('S') && Date.now() < end) await wait(100); return held.has('S'); })();
   t.ok('the run reached S', reached);
-  await js(`document.querySelector('a[href="/downloads"]').click()`);
-  t.ok('the dock took the page to /downloads (a client navigation)', !!(await until(`location.pathname === '/downloads' && !document.querySelector('#fav-new-list')`, 10000)));
+  await js(`document.querySelector('nav[aria-label="Main"] a[href="/favorites"]').click()`);
+  t.ok('the dock\'s Library tab took the page to /favorites (a client navigation)', !!(await until(`location.pathname === '/favorites' && !document.querySelector('#fav-new-list')`, 10000)));
   t.equal('...without a reload: the run\'s module state is the same page\'s', await js('performance.getEntriesByType("navigation").length'), 1);
   held.get('S')?.();
   held.delete('S');
@@ -477,10 +512,10 @@ await open(['S', 'T'], { checkedAt: 1 });
   t.ok('the held pass finished and wrote the list', !!wrote);
   await wait(500);
   t.equal('...and did not write S and T back', await diskRows(), []);
-  await js(`document.querySelector('a[href="/favorites"]').click()`);
-  await until(`location.pathname === '/favorites'`, 10000);
+  await js(`document.querySelector('nav[aria-label="Main"] a[href="/new"]').click()`);
+  await until(`location.pathname === '/new'`, 10000);
   await wait(2000);
-  t.equal('back on /favorites, neither row is shown', await js(visibleRows), []);
+  t.equal('back on /new, neither row is shown', await js(visibleRows), []);
   t.equal('...and the finished run\'s sentence was forgotten when the page was left', await js(`!!document.querySelector('[data-batch="done"]')`), false);
 }
 
@@ -515,13 +550,16 @@ await open(['U', 'V']);
 }
 
 // ---------------------------------------------------------------------------
-section('11. The press works on the rows ON SCREEN, never the ones behind SHOW MORE');
+section('11. Every row is on screen, and the press works on the whole list');
 // ---------------------------------------------------------------------------
+// Chad, 2026-12-05, after a sign-in showed 35: "it might as well just load the
+// whole list since that's on one page now." No page of 12, no SHOW MORE.
 await open('ABCDEFGHIJKLMN'.split(''));
 {
-  t.equal('14 rows, 12 shown', await js(visibleRows), 'ABCDEFGHIJKL'.split(''));
+  t.equal('14 rows, all 14 shown', await js(visibleRows), 'ABCDEFGHIJKLMN'.split(''));
+  t.equal('no SHOW MORE', await js(`[...document.querySelectorAll('button')].some((b) => /^SHOW MORE/.test(b.textContent.trim()))`), false);
   const label = await js(`document.querySelector('[data-batch="button"]').getAttribute('aria-label')`);
-  t.ok('the button counts the 12 on screen', /: 12 episodes/.test(label ?? ''), label);
+  t.ok('the button counts all 14', /: 14 episodes/.test(label ?? ''), label);
 }
 
 // ---------------------------------------------------------------------------
@@ -549,7 +587,63 @@ await open(['W', 'G']);
   t.equal('both rows stay on the list', await js(visibleRows), ['W', 'G']);
 }
 
-section('13. No page errors');
+// ---------------------------------------------------------------------------
+section('13. A stream is queued, not downloaded, and the button says both counts');
+// ---------------------------------------------------------------------------
+// Chad, 2026-12-05, on "Jorfest 2026" (Pixel Palace), an <item> whose enclosure
+// is a Cloudflare Stream HLS manifest: the button said 34 over a list of 35.
+// "You can queue it, but you can't download." So the press queues it with no
+// download, and the button and the line under it say why the counts differ.
+// Z has no guid: the press leaves it, and the line names it.
+streamLetters.add('X');
+// One episode ahead in the queue, so the PLAYER loads that one: as the queue's
+// head, X would be loaded by the player (a Media request), which is playback,
+// not the press downloading it.
+const head = [{
+  episode: { id: 992000, guid: 'filler-head', title: 'Filler head', enclosureUrl: 'https://media.e2e.invalid/filler-head.wav', feedId: 1 },
+  podcast: { id: 1, title: 'Filler', podcastGuid: 'filler-show' },
+}];
+await open(['X', 'Y', 'Z'], { noGuid: ['Z'], queue: head });
+{
+  const btn = await batchText('button');
+  t.ok('the button says both counts', /QUEUE ALL 2 ?· DOWNLOAD 1 · \S+/.test(btn ?? ''), btn);
+  const label = await js(`document.querySelector('[data-batch="button"]').getAttribute('aria-label')`);
+  t.ok('its name starts with its visible words', /^Queue all 2, download 1, /.test(label ?? ''), label);
+  t.equal('the line under it names the stream and the row it leaves', await batchText('notes'),
+    '1 stream goes in Up Next but does not download. “Episode Z” stays on this list: it cannot be loaded from its feed.');
+  t.ok('QUEUE ALL was pressed', await press('/QUEUE ALL 2/'));
+  await until(`!!document.querySelector('[data-batch="ask"]')`, 5000);
+  const ask = await batchText('ask');
+  t.ok('the question downloads 1 and queues 2', /Download 1 episode \(.+\) and add all 2 to the queue\?/.test(ask ?? ''), ask);
+  t.ok('...and says the stream has nothing to download', /1 stream goes in the queue with nothing to download\./.test(ask ?? ''), ask);
+  t.equal('the line under the button is not shown over the question', await js(`!!document.querySelector('[data-batch="notes"]')`), false);
+  await press('/^DOWNLOAD \\+ QUEUE$/');
+  t.ok('the run ends', !!(await waitDone()));
+  t.equal('the closing sentence counts the stream apart', await batchText('done'),
+    '✓ 2 episodes added to the queue: 1 downloaded, 1 stream with nothing to download.');
+  t.equal('only Y\'s file was fetched: the stream was never requested', requestTypes, ['Y:XHR']);
+  t.equal('both are in the queue after its head, in list order', await js(queueOnDisk), ['filler-head', 'X', 'Y']);
+  t.equal('Y is on the device, X is not', { Y: (await stored()).includes('Y'), X: (await stored()).includes('X') }, { Y: true, X: false });
+  t.equal('X and Y left the list; Z stays', { shown: await js(visibleRows), disk: await diskRows() }, { shown: ['Z'], disk: ['Z'] });
+  t.equal('no button for a list the press cannot take, and the line still says why', await batchText('notes'),
+    '“Episode Z” stays on this list: it cannot be loaded from its feed.');
+}
+// A list of streams only: nothing to download, nothing to charge.
+await open(['X'], { queue: head });
+{
+  t.ok('the button queues 1 and names no download or size', /QUEUE ALL 1$/.test(await batchText('button') ?? ''), await batchText('button'));
+  t.ok('QUEUE ALL was pressed', await press('/QUEUE ALL 1/'));
+  await until(`!!document.querySelector('[data-batch="ask"]')`, 5000);
+  t.ok('the question has nothing to download', /^Add 1 episode to the queue\? There is nothing to download\./.test(await batchText('ask') ?? ''), await batchText('ask'));
+  await press('/^ADD TO QUEUE$/');
+  t.ok('the run ends', !!(await waitDone()));
+  t.equal('the closing sentence calls it a stream', await batchText('done'), '✓ 1 episode added to the queue. It is a stream, with nothing to download.');
+  t.equal('no request for it', requestTypes, []);
+  t.equal('it is in the queue', await js(queueOnDisk), ['filler-head', 'X']);
+}
+streamLetters.delete('X');
+
+section('14. No page errors');
 t.equal('no uncaught exception in the page', exceptions, []);
 
 console.log(`\n${t.fails ? `${t.fails} of ${t.count} checks FAILED` : `All ${t.count} checks passed`}.`);

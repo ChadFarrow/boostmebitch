@@ -19,7 +19,7 @@
 //   3. The zap dialog on a note card: the same, with its own key.
 //   4. At 390 and 320 wide, no surface overflows sideways and the control
 //      clears 24×24 (WCAG 2.5.8).
-//   5. The wallet modal's Default amounts section sets and clears all three,
+//   5. The wallet modal's Default amounts screen sets and clears all three,
 //      refuses a number under the minimum, and an open boost modal under it
 //      hears the change. Its connected view needs a wallet: a WebLN stand-in
 //      whose every payment method rejects.
@@ -389,8 +389,8 @@ await send('Emulation.clearDeviceMetricsOverride');
 await relay.close();
 
 // ---------------------------------------------------------------------------
-section('5. Wallet modal: a Default amounts section for all three');
-// The section sits beside STREAMING SATS, in the CONNECTED view, so the test
+section('5. Wallet modal: a Default amounts screen for all three');
+// The screen opens from a row of the CONNECTED view, so the test
 // needs a connected wallet. A WebLN stand-in that can enable and report a
 // balance and CAN PAY NOTHING: every payment method rejects.
 await send('Page.addScriptToEvaluateOnNewDocument', { source: `
@@ -425,10 +425,11 @@ async function setSetting(label, text) {
 /** From an open boost modal: its wallet button. The WebLN stand-in is enabled
  *  in module memory only, so after a page load the picker shows first; picking
  *  WebLN connects it and CLOSES the wallet (wallet-modal.tsx,
- *  handleWeblnPickerClick), and the next open is the connected view. */
+ *  handleWeblnPickerClick), and the next open is the connected view. Its first
+ *  screen lists rows; the Default amounts row opens the three fields. */
 async function openWallet() {
   await press(buttonIn(/wallet/i));
-  const connected = `/streaming sats/i.test(${TOP}?.innerText ?? '')`;
+  const connected = `!!${TOP}?.querySelector('[data-wallet-row="amounts"]')`;
   await until(`[...(${TOP}?.querySelectorAll('button') ?? [])].some((b) => /webln/i.test(b.textContent)) || ${connected}`, 10000);
   if (!(await js(connected))) {
     await js(`[...${TOP}.querySelectorAll('button')].find((b) => /webln/i.test(b.textContent))?.click()`);
@@ -436,7 +437,8 @@ async function openWallet() {
     await press(buttonIn(/wallet/i));
     await until(connected, 10000);
   }
-  return until(`/default amounts/i.test(${TOP}?.innerText ?? '')`, 5000);
+  await js(`${TOP}?.querySelector('[data-wallet-row="amounts"]')?.click()`);
+  return until(`!!(${settingsField('Boost')})`, 5000);
 }
 async function closeTop() {
   await js(`${TOP}?.querySelector('button[aria-label="Close"]')?.click()`);
@@ -445,7 +447,7 @@ async function closeTop() {
 
 t.ok('the episode offers BOOST', await openEpisode());
 t.ok('the boost modal opens', await openBoost());
-t.ok('its wallet button opens the wallet, connected, with a Default amounts section', await openWallet());
+t.ok('its wallet button opens the wallet, connected, and its Default amounts row opens the three fields', await openWallet());
 t.equal('two dialogs are open: the wallet is over the boost modal', await dialogs(), 2);
 t.equal('with nothing saved, the Boost field is blank', await settingsValue('Boost'), '');
 t.equal('so is Boost all, per track', await settingsValue('Boost all, per track'), '');
@@ -476,7 +478,7 @@ await type('1800');
 await press(SET);
 t.equal('SET AS DEFAULT in the modal saves 1800', await stored('bmb:boost_default'), '1800');
 await openWallet();
-t.equal('and the wallet section shows 1800', await settingsValue('Boost'), '1800');
+t.equal('and the wallet\'s Default amounts screen shows 1800', await settingsValue('Boost'), '1800');
 await closeTop();
 await closeDialog();
 
