@@ -812,15 +812,18 @@ export function EpisodeList({
             alone, and it sits BESIDE the title instead of under it: a row
             that held only the ⋯ cost the header 56px for one button
             (measured at 390px, 2026-12-05). `playlistMaker` is the ZAP's own
-            gate, read the same way. */}
+            gate, read the same way. ZAP can still come to NOTHING after the
+            profile read (no address, or the maker is the viewer: Chad on his
+            own playlists), and then the empty column hides and the cluster
+            shrinks to the ⋯ by CSS (`:has`), the same place as with neither. */}
         {/* From lg: the cluster stops being `basis-full` and sits BESIDE the
             title, 26rem wide. The header is sticky from sm:, so its height is
             screen the tracklist cannot use. */}
         <div className={showPays
-          ? 'basis-full lg:basis-[26rem] lg:flex-none lg:self-center grid grid-cols-[minmax(0,1fr)_3rem] gap-2'
+          ? 'basis-full lg:basis-[26rem] lg:flex-none lg:self-center grid grid-cols-[minmax(0,1fr)_3rem] gap-2 has-[>div:empty]:basis-auto has-[>div:empty]:flex-none has-[>div:empty]:grid-cols-[3rem] lg:has-[>div:empty]:basis-auto'
           : 'flex-none'}
         >
-          {showPays && (<div className="min-w-0 flex flex-col gap-2">
+          {showPays && (<div className="min-w-0 flex flex-col gap-2 empty:hidden">
             {showHasValue && (
               <button
                 onClick={() => { boostPressRef.current++; setShowBoostOpen(true); }}

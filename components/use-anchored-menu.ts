@@ -6,8 +6,9 @@ export type MenuAt = { top?: number; bottom?: number; right: number };
 
 /**
  * A menu opened from a trigger button and PORTALLED to `document.body` —
- * the episode page's `⋯ MORE` tile and the episode row's `⋯` on a phone.
- * One hook, so the two cannot drift in the three places they got wrong once.
+ * the `⋯` of `<ActionsMenu>` (the episode page and the show header) and the
+ * episode row's `⋯` on a phone. One hook, so they cannot drift in the three
+ * places they got wrong once.
  *
  * IT PORTALS, and that is not a style choice. The layout wraps {children} in
  * `relative z-0` (app/layout.tsx), which is a stacking context — so no z-index
@@ -28,8 +29,9 @@ export type MenuAt = { top?: number; bottom?: number; right: number };
  * until `at` says where to put it.
  *
  * OUTSIDE-CLICK TESTS BOTH ELEMENTS, and both tests are `?.` rather than a
- * `ref.current &&` guard. A trigger may be CONDITIONALLY rendered — an episode
- * with no tracks and no `link` has no MORE tile at all — so a guard that
+ * `ref.current &&` guard. A trigger may be CONDITIONALLY rendered — the
+ * episode page drew no MORE tile for an episode with no tracks and no `link` —
+ * so a guard that
  * requires the ref to be live turns "the trigger went away" into "do nothing":
  * `open` stays true, the effect never re-runs its cleanup, and both document
  * listeners outlive the menu. Come back to an episode that does have the tile

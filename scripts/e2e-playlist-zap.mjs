@@ -253,6 +253,11 @@ const open = async (pl) => {
 // "No tile" is only a claim once the read has had its time.
 // The pending tile goes too: a place held for a zap that cannot happen is a lie.
 const noTileAfterRead = async () => { await wait(6000); return js(`!${TILE} && !${PENDING}`); };
+// With no tile, the ⋯ must not keep a row of its own under the title: the
+// empty pay column hides and the cluster shrinks to the ⋯ beside the title
+// (`:has` in the show header, 2026-12-05).
+const moreBesideTitle = () => js(`(() => { const m = ${SHOW_MORE}, h = document.querySelector('header h2'); if (!m || !h) return false;
+  const a = m.getBoundingClientRect(), b = h.getBoundingClientRect(); return a.top < b.bottom && a.left > b.left; })()`);
 // Where the ⋯ sits IN THE DOCUMENT, to prove the row did not reflow when ZAP arrived.
 // Document coordinates, never the viewport's: below 1024 px the episode list
 // scrolls itself into view with a SMOOTH scroll when a show opens
@@ -394,12 +399,14 @@ console.log('--- 3. no tile: no address, no profile, the maker is the viewer, a 
 await setup({ as: viewer });
 t.ok('a maker whose kind:0 has no address: opens', await open(NOADDR));
 t.ok('...and shows no tile', await noTileAfterRead());
+t.ok('...and the ⋯ sits beside the title, not on a row of its own', await moreBesideTitle());
 await setup({ as: viewer });
 t.ok('a maker with no kind:0 (a guest key): opens', await open(NOPROFILE));
 t.ok('...and shows no tile', await noTileAfterRead());
 await setup({ as: maker });
 t.ok('the maker opens their own playlist', await open(A));
 t.ok('...and sees no tile', await noTileAfterRead());
+t.ok('...and the ⋯ sits beside the title', await moreBesideTitle());
 await setup({ as: viewer });
 t.ok('a third-party feed naming the same npub: opens', await open(THIRD));
 t.ok('...and shows no tile (the payee guard)', await noTileAfterRead());
