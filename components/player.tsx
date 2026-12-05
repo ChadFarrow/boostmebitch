@@ -57,7 +57,7 @@ import { LiveEdge } from './player/live-edge';
 import { VolumeControl } from './player/volume-control';
 import { PlaySource, type PlaySourceKind } from './player/play-source';
 import { liveLag, behindToShow, type LiveAnchor } from '@/lib/live-lag';
-import { liveStartDepth, latchLiveDepth, liveRebufferGoal, liveHoldDone, liveBufferAhead, liveInGap, LIVE_HOLD_START_SEC, LIVE_HOLD_REARM_SEC } from '@/lib/live-start';
+import { liveStartDepth, latchLiveDepth, liveRebufferGoal, liveHoldDone, liveBufferAhead, liveInGap, LIVE_HOLD_START_SEC, LIVE_HOLD_REARM_SEC, liveHlsPrefersHlsJs } from '@/lib/live-start';
 
 /** How long the now-playing art must hold still before the OS is told about it.
  *  Long enough that a run of ⏭ presses issues no lock-screen fetch at all —
@@ -363,8 +363,18 @@ export function Player() {
   // stream starts on audio. A native refusal (`nativeHlsFailedUrl`) sends the
   // url to hls.js, which is the <video>, and the reload nonce that sets it
   // re-renders this.
+  //
+  // DESKTOP CHROMIUM TAKES HLS.JS FOR A LIVE STREAM (`liveHlsPrefersHlsJs`,
+  // lib/live-start.ts; Chad, 2026-12-05): its own HLS player has no
+  // `seekable` window, so the start depth and the rebuffer hold cannot reach
+  // it. hls.js is the <video>, as in Firefox, so the picture tile shows there
+  // as it does in Firefox. Android and Apple WebKit keep the native <audio>.
+  const hlsJsFirst = isHls
+    && typeof navigator !== 'undefined'
+    && liveHlsPrefersHlsJs(navigator.userAgent, backgroundPausesVideo(), typeof MediaSource !== 'undefined');
   const hlsOnAudio = isHls
     && !wantVideo
+    && !hlsJsFirst
     && canPlayNativeHlsAudio()
     && nativeHlsFailedUrl.current !== current?.episode.enclosureUrl;
   // The URL that should play through the <video>, if any. Live HLS wins; else
@@ -872,7 +882,11 @@ export function Player() {
       let cancelled = false;
       const nativeHls =
         el.canPlayType('application/vnd.apple.mpegurl') !== '' &&
-        nativeHlsFailedUrl.current !== url;
+        nativeHlsFailedUrl.current !== url &&
+        // Desktop Chromium's own player cannot start a live stream deeper or
+        // hold a stall (`hlsJsFirst`, above). An HLS video ALTERNATE is not
+        // `isHls` and keeps the native player.
+        !hlsJsFirst;
       if (nativeHls) {
         el.src = url;
         if (isPlayingRef.current) playOrPark(el, () => setPlaying(false));
@@ -965,6 +979,15 @@ export function Player() {
             liveSyncDurationCount: 4,
             backBufferLength: 90,
             ignorePlaylistParsingErrors: true,
+            // No rendition larger than the box the picture is drawn in. The
+            // mini-bar's tile is 46 px, and without a cap hls.js picked
+            // zap.stream's 1080p rendition for it: 8.25 Mbit/s and 35% of a
+            // CPU core in Chrome, against 1.7 Mbit/s and 13% for Chrome's own
+            // player on the same stream (60 s each, 2026-12-05). Firefox paid
+            // that too. The cap rises when the fullscreen player draws it
+            // large (hls.js measures the element every second and refetches
+            // ahead at the new size); a box of 0 x 0 keeps the cap it had.
+            capLevelToPlayerSize: true,
             // A VOD rendition (an HLS `alternateEnclosure`) loads from where the
             // audio was, not from fragment 0; -1 is hls.js's own default.
             startPosition: startAt > 0 ? startAt : -1,

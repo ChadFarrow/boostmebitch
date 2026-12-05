@@ -1,4 +1,4 @@
-// Pins `liveStartDepth`, `liveRebufferGoal` and `liveHoldDone` (lib/live-start.ts)
+// Pins `liveStartDepth`, `liveRebufferGoal`, `liveHoldDone` and `liveHlsPrefersHlsJs` (lib/live-start.ts)
 // — how far behind the live edge a live HLS stream starts, and how much a
 // stalled one buffers before it plays on.
 //
@@ -20,7 +20,7 @@
 // (firewisp 8 -> 6 s, mirabusiness 24 -> 18 s).
 import {
   liveStartDepth, latchLiveDepth, liveRebufferGoal, liveHoldDone, liveBufferAhead, liveInGap,
-  LIVE_START_SEC, LIVE_HOLD_MAX_MS,
+  liveHlsPrefersHlsJs, LIVE_START_SEC, LIVE_HOLD_MAX_MS,
 } from '../lib/live-start.ts';
 
 let fails = 0;
@@ -112,6 +112,34 @@ eq('goal in hand ends the hold', liveHoldDone(10.2, 10, 3000), true);
 eq('short of the goal keeps holding', liveHoldDone(6, 10, 3000), false);
 eq('no buffer (null) keeps holding', liveHoldDone(null, 10, 3000), false);
 eq('the ceiling ends it whatever is buffered', liveHoldDone(1, 10, LIVE_HOLD_MAX_MS), true);
+
+console.log('liveHlsPrefersHlsJs — desktop Chromium only');
+const UA = {
+  chromeMac: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36',
+  chromeWin: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36',
+  edge: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36 Edg/158.0.0.0',
+  chromeLinux: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36',
+  headless: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.8127.37 Safari/537.36',
+  androidChrome: 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Mobile Safari/537.36',
+  samsung: 'Mozilla/5.0 (Linux; Android 14; SM-S911B) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/28.0 Chrome/130.0.0.0 Mobile Safari/537.36',
+  iphoneSafari: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1',
+  iphoneChrome: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/158.0.0.0 Mobile/15E148 Safari/604.1',
+  safariMac: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15',
+  firefoxMac: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:140.0) Gecko/20100101 Firefox/140.0',
+};
+eq('desktop Chrome, Mac: hls.js', liveHlsPrefersHlsJs(UA.chromeMac, false, true), true);
+eq('desktop Chrome, Windows: hls.js', liveHlsPrefersHlsJs(UA.chromeWin, false, true), true);
+eq('Edge: hls.js (Chromium)', liveHlsPrefersHlsJs(UA.edge, false, true), true);
+eq('desktop Chrome, Linux: hls.js', liveHlsPrefersHlsJs(UA.chromeLinux, false, true), true);
+eq('HeadlessChrome: hls.js (the e2e scripts drive the desktop route)', liveHlsPrefersHlsJs(UA.headless, false, true), true);
+eq('Android Chrome (the TWA): native (a hidden <video> is suspended there)', liveHlsPrefersHlsJs(UA.androidChrome, false, true), false);
+eq('Samsung Internet on Android: native', liveHlsPrefersHlsJs(UA.samsung, false, true), false);
+eq('iPhone Safari: native', liveHlsPrefersHlsJs(UA.iphoneSafari, true, false), false);
+eq('Chrome on iPhone (WebKit): native', liveHlsPrefersHlsJs(UA.iphoneChrome, true, false), false);
+eq('iPad asking for the desktop site (a Mac user agent with touch): native', liveHlsPrefersHlsJs(UA.safariMac, true, true), false);
+eq('desktop Safari: native', liveHlsPrefersHlsJs(UA.safariMac, false, true), false);
+eq('Firefox: not this rule (it has no native HLS, so it is on hls.js anyway)', liveHlsPrefersHlsJs(UA.firefoxMac, false, true), false);
+eq('desktop Chrome with no MediaSource: native', liveHlsPrefersHlsJs(UA.chromeMac, false, false), false);
 
 console.log(`\n${count - fails}/${count} passed`);
 process.exit(fails ? 1 : 0);
