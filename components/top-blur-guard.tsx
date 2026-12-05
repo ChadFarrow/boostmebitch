@@ -24,12 +24,14 @@ import { useEffect, useRef, useState } from 'react';
  * - Zero size, no border, no padding, transparent: the UA style of
  *   `[popover]` is a bordered `Canvas` box in the middle of the screen.
  * - `pointer-events: none` on the element AND on its `::backdrop`. The
- *   backdrop covers the whole viewport above every z-index in the app. Chrome
- *   already lets taps through a popover's backdrop: `e2e:topblur` passed its
- *   tap checks with `inert` and both rules removed (2026-12-05). WebKit was
- *   not measured, so the rules stay. The e2e pins the element's
- *   `pointer-events` and `inert`; the backdrop reads `none` in Chrome with or
- *   without its own rule.
+ *   backdrop covers the whole viewport above every z-index in the app, so a
+ *   backdrop that took hits would take EVERY tap. Both engines already prevent
+ *   that: the HTML spec's UA style, which WebKit ships in
+ *   Source/WebCore/css/popover.css, is `[popover]:popover-open::backdrop {
+ *   pointer-events: none !important; background-color: transparent; }`, and
+ *   `e2e:topblur` passed its tap checks in Chrome with `inert` and our rules
+ *   removed (2026-12-05). Our rules repeat that, in case an engine drops it.
+ *   The e2e pins the element's `pointer-events` and `inert`.
  * - `inert` and `aria-hidden`, and no content: no focus, nothing for a screen
  *   reader. `manual`, so no Escape and no light dismiss closes it, and opening
  *   it moves no focus.
