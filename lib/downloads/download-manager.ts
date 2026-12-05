@@ -1,7 +1,7 @@
 import { artCandidates, deletesAfterPlay } from '../util';
 import type { Episode, Podcast } from '../types';
-import { albumPlan, chaptersRequestUrl, downloadKey, isDownloadable, transcriptRequestUrl } from './download-rules';
-import type { AlbumPlan, AlbumTrackState } from './download-rules';
+import { albumPlan, chaptersRequestUrl, downloadKey, isDownloadable, newEpisodesBatchPlan, transcriptRequestUrl } from './download-rules';
+import type { AlbumPlan, AlbumTrackState, BatchPlan } from './download-rules';
 import * as cache from './downloads-cache';
 import * as db from './downloads-db';
 import type { DownloadRecord } from './downloads-db';
@@ -100,6 +100,12 @@ export class DownloadManager {
   private byItemGuid = new Map<string, string>();
   private states = new Map<string, DownloadState>();
   private controllers = new Map<string, AbortController>();
+  /**
+   * The promise of each download queued or running, by key. A second
+   * `download()` of the same file returns THIS, so it resolves when the bytes
+   * are stored (or not) — see `download`.
+   */
+  private inflight = new Map<string, Promise<boolean>>();
   private listeners = new Set<() => void>();
   private version = 0;
   private hydrated = false;
@@ -348,9 +354,27 @@ export class DownloadManager {
     const key = this.storedKeyFor(episode);
     if (!key) return false;
     if (this.records.has(key)) return true;
-    const existing = this.states.get(key)?.status;
-    if (existing === 'queued' || existing === 'downloading') return true;
+    /**
+     * ALREADY QUEUED OR RUNNING: wait for THAT download, never start a second.
+     *
+     * This answered `true` at once, which read as "stored" to a caller that
+     * awaits it. DOWNLOAD + QUEUE ALL (#793) does: it removes a row only once
+     * the episode is on the device, so a row whose own ↓ was pressed first
+     * would have left the list with its bytes still arriving — or never
+     * arriving, if that download then failed.
+     */
+    const pending = this.inflight.get(key);
+    if (pending) return pending;
+    const run = this.fetchInto(key, episode, podcast ?? null);
+    this.inflight.set(key, run);
+    try {
+      return await run;
+    } finally {
+      if (this.inflight.get(key) === run) this.inflight.delete(key);
+    }
+  }
 
+  private async fetchInto(key: string, episode: Episode, podcast: Podcast | null): Promise<boolean> {
     // Created BEFORE the queue slot is acquired, so cancelling something that is
     // still waiting is honoured and never issues a fetch.
     const controller = new AbortController();
@@ -361,7 +385,7 @@ export class DownloadManager {
       await this.acquire();
       if (controller.signal.aborted) throw abortError();
       this.setState(key, { status: 'downloading', fraction: null });
-      await this.run(key, episode, podcast ?? null, controller.signal);
+      await this.run(key, episode, podcast, controller.signal);
       return true;
     } catch (e) {
       if (isAbort(e)) {
@@ -501,6 +525,36 @@ export class DownloadManager {
       bytes: e.enclosureLength,
       state: this.albumTrackState(e),
     })));
+  }
+
+  /**
+   * What DOWNLOAD + QUEUE ALL on NEW EPISODES would work on and download right
+   * now (#793) — `newEpisodesBatchPlan`, which takes its cost from
+   * `albumPlan`. The control renders it and the press asks it again, as the
+   * album control does.
+   */
+  planNewEpisodes(episodes: Episode[]): BatchPlan {
+    return newEpisodesBatchPlan(episodes.map((e) => ({
+      guid: e.guid,
+      url: e.enclosureUrl,
+      liveStatus: e.liveStatus,
+      bytes: e.enclosureLength,
+      state: this.albumTrackState(e),
+    })));
+  }
+
+  /**
+   * The room check `downloadAlbum` runs before anything is queued, for a
+   * caller that queues its own downloads one by one (DOWNLOAD + QUEUE ALL).
+   * `'unknown'` allows, for the reason on `roomVerdict`.
+   */
+  roomFor(bytes: number | null | undefined): Promise<'yes' | 'no' | 'unknown'> {
+    return this.backend.hasRoomFor(bytes).catch(() => 'unknown' as const);
+  }
+
+  /** True when this episode's bytes are on the device. */
+  isStored(episode: Episode | null | undefined): boolean {
+    return this.getEpisodeState(episode).status === 'downloaded';
   }
 
   private albumTrackState(episode: Episode): AlbumTrackState {

@@ -1,0 +1,285 @@
+import { useSyncExternalStore } from 'react';
+import type { Episode, NewEpisodeMarks } from './types';
+import { capDismissed, epKey, LISTEN_QUEUE_CAP } from './util';
+import { storage } from './storage';
+import { useApp } from './store';
+import { loadEpisodeFromFeed } from './podcast-meta';
+import { downloadManager } from './downloads/download-manager';
+import { batchStep } from './downloads/download-rules';
+import type { BatchRowFacts } from './downloads/download-rules';
+
+/**
+ * DOWNLOAD + QUEUE ALL on Favorites › NEW EPISODES (#793): for every row left on
+ * the list, in list order and one at a time — download the episode, add it to
+ * the queue, then remove the row. The three things the listener did by hand.
+ *
+ * Browser-only. → docs/downloads.md, "Download + queue all (NEW EPISODES)"
+ *
+ * **A MODULE, NOT COMPONENT STATE**, for the reason the download engine is one:
+ * a press here can run for many minutes, and the listener leaving `/favorites`
+ * to look at something else is not a request to stop. The section reads this
+ * state through `useNewEpisodesBatch` and shows it again when it mounts.
+ *
+ * **WHEN A ROW MAY LEAVE THE LIST is `batchStep`'s decision**, in the
+ * import-free `download-rules.ts` where `check:downloads` replays it: only once
+ * the episode is on the device AND in the queue. This file is the async shell
+ * around that decision and holds no rule of its own.
+ *
+ * **THE FEED'S OWN EPISODE, NEVER THE ROW.** The rows are Podcast Index's record,
+ * which carries no value block, so the row's QUEUE and DOWNLOAD each load the
+ * real episode first (`loadEpisodeFromFeed`) — queueing the record would stream
+ * a track to the album instead of to the artist. This does the same, once per
+ * row, and hands that one episode to both steps.
+ *
+ * **WHAT STOPS IT, and what each one keeps.** STOP cancels the running download
+ * and keeps what finished. A full queue stops it BEFORE the next download, so no
+ * data goes to an episode the queue cannot take. No room stops it once. An
+ * account switch stops it: the list and the queue belong to the account the
+ * press was made in. In every case the rows not yet done stay on the list.
+ *
+ * **THE BACKGROUND.** A web app cannot download in the background: Chrome on
+ * Android freezes the page about a minute after it is hidden (the #793 report's
+ * own playback log shows `vis state=hidden`, then `freeze` sixty seconds later).
+ * This loop is then frozen with it and goes on when the app comes back. A
+ * download the freeze breaks fails like any other: its row stays, with its
+ * error. A killed app loses only the run — every download that finished is a
+ * record on disk, and a second press queues those rows with no new download.
+ */
+
+export type BatchStop = 'stopped' | 'queue-full' | 'no-room' | 'account';
+
+export interface BatchFailure {
+  /** The ROW's `epKey`, which is what the list renders and removes by. */
+  key: string;
+  title: string;
+  message: string;
+}
+
+export interface NewEpisodesBatchState {
+  phase: 'idle' | 'running' | 'done';
+  /** The account the run was started in — `npub`, or null signed out. */
+  owner: string | null;
+  /** Rows the run works on. */
+  total: number;
+  /** 0-based position of the row being worked on. */
+  index: number;
+  /** The row being worked on, by its `epKey`. */
+  currentKey: string | null;
+  currentTitle: string | null;
+  /** The FEED's episode for the current row, once loaded: the download's
+   *  progress is read off it (`downloadManager.getEpisodeState`). */
+  currentEpisode: Episode | null;
+  step: 'load' | 'download' | 'queue' | null;
+  /** Rows that reached the queue and left the list. */
+  moved: number;
+  failed: BatchFailure[];
+  stop: BatchStop | null;
+  /** The `epKey`s this run removed, so a section that is on screen drops them
+   *  at once — and a check pass running meanwhile does not paint them back. */
+  removed: string[];
+  /** A removal did not reach disk (`storage.newEpisodeMarks.set`). */
+  saveFailed: boolean;
+}
+
+const IDLE: NewEpisodesBatchState = {
+  phase: 'idle', owner: null, total: 0, index: 0, currentKey: null, currentTitle: null,
+  currentEpisode: null, step: null, moved: 0, failed: [], stop: null, removed: [], saveFailed: false,
+};
+
+let state: NewEpisodesBatchState = IDLE;
+const listeners = new Set<() => void>();
+/** Set by the press, before its first `await`, so a second press cannot start a
+ *  second run in the gap. */
+let busy = false;
+let stopAsked = false;
+/** The download STOP cancels: the key it is filed under. */
+let downloadKey: string | null = null;
+/**
+ * Rows the listener removed — by ✕ or CLEAR — after the press. The run took its
+ * list at the press, so without this it would still download, queue and remove
+ * a row the listener had just said they do not want.
+ */
+const skipped = new Set<string>();
+
+/** ✕ and CLEAR call this: a removed row is not worked on by a running press. */
+export function skipNewEpisodesBatchRows(keys: string[]): void {
+  if (state.phase !== 'running') return;
+  for (const k of keys) skipped.add(k);
+}
+
+function set(next: Partial<NewEpisodesBatchState>) {
+  state = { ...state, ...next };
+  for (const fn of listeners) fn();
+}
+
+function subscribe(fn: () => void): () => void {
+  listeners.add(fn);
+  return () => { listeners.delete(fn); };
+}
+
+export function useNewEpisodesBatch(): NewEpisodesBatchState {
+  return useSyncExternalStore(subscribe, () => state, () => IDLE);
+}
+
+/**
+ * ONE ROW OFF THE LIST, on disk — the write ✕ makes, and the one this run makes.
+ *
+ * The row goes and the MARKS stay, so the next pass does not fetch it again;
+ * the key joins `dismissed`, so a pass that was already running does not write
+ * it back. Read from disk at the moment of the write, never from a render: a
+ * pass may have written a newer list since.
+ */
+export function removeNewEpisodeRow(
+  npub: string | null,
+  key: string,
+): { record: NewEpisodeMarks; saved: boolean } {
+  const stored = storage.newEpisodeMarks.get(npub);
+  const record: NewEpisodeMarks = {
+    ...stored,
+    rows: (stored.rows ?? []).filter((r) => epKey(r) !== key),
+    dismissed: capDismissed([...(stored.dismissed ?? []), key]),
+  };
+  return { record, saved: storage.newEpisodeMarks.set(npub, record) };
+}
+
+/**
+ * The press after the question. `rows` is the list as the section shows it.
+ *
+ * The plan is asked AGAIN here, not taken from what the question showed, so an
+ * episode that finished downloading while the question was on screen is not
+ * charged — `downloadAlbum`'s rule. The room check is for the whole spend,
+ * before anything starts, for `downloadAlbum`'s reason too: per-episode checks
+ * alone would download four of ten and then refuse.
+ */
+export async function startNewEpisodesBatch(
+  owner: string | null,
+  rows: Episode[],
+): Promise<'started' | 'busy' | 'nothing' | 'no-room'> {
+  if (busy) return 'busy';
+  busy = true;
+  try {
+    await downloadManager.hydrate();
+    const plan = downloadManager.planNewEpisodes(rows);
+    if (!plan.rows.length) { busy = false; return 'nothing'; }
+    if (plan.knownBytes > 0 && (await downloadManager.roomFor(plan.knownBytes)) === 'no') {
+      busy = false;
+      return 'no-room';
+    }
+    stopAsked = false;
+    skipped.clear();
+    set({ ...IDLE, phase: 'running', owner, total: plan.rows.length });
+    void run(owner, plan.rows.map((i) => rows[i]));
+    return 'started';
+  } catch {
+    busy = false;
+    return 'nothing';
+  }
+}
+
+/** STOP: cancel the running download, keep what finished, stop after it. */
+export function stopNewEpisodesBatch(): void {
+  if (state.phase !== 'running') return;
+  stopAsked = true;
+  if (downloadKey) void downloadManager.cancel(downloadKey);
+}
+
+const accountNow = () => useApp.getState().identity?.npub ?? null;
+const queue = () => useApp.getState().listenQueue;
+const inQueue = (e: Episode) => {
+  const k = epKey(e);
+  return queue().some((i) => epKey(i.episode) === k);
+};
+const queueFull = () => queue().length >= LISTEN_QUEUE_CAP;
+
+const MESSAGE: Record<'leave-not-loaded' | 'leave-download-failed' | 'leave-not-queued', string> = {
+  'leave-not-loaded': 'Could not load this episode from its feed.',
+  'leave-download-failed': 'The download did not finish.',
+  'leave-not-queued': 'Could not add it to the queue.',
+};
+
+async function run(owner: string | null, work: Episode[]): Promise<void> {
+  const failed: BatchFailure[] = [];
+  const removed: string[] = [];
+  let moved = 0;
+  let stop: BatchStop | null = null;
+  const halted = (): BatchStop | null =>
+    stopAsked ? 'stopped' : accountNow() !== owner ? 'account' : null;
+
+  try {
+    rows: for (let i = 0; i < work.length; i++) {
+      if ((stop = halted())) break;
+      const row = work[i];
+      const key = epKey(row);
+      if (skipped.has(key)) continue;
+      set({ index: i, currentKey: key, currentTitle: row.title, currentEpisode: null, step: 'load' });
+
+      const loaded = row.guid && row.feedId
+        ? await loadEpisodeFromFeed(row.feedId, row.guid).catch(() => null)
+        : null;
+      const real = loaded?.episode ?? null;
+      if ((stop = halted())) break;
+      set({ currentEpisode: real });
+
+      const facts: BatchRowFacts = {
+        loaded: !!real,
+        stored: !!real && downloadManager.isStored(real),
+        queued: !!real && inQueue(real),
+        queueFull: queueFull(),
+        room: 'unknown',
+        downloadTried: false,
+        enqueueTried: false,
+      };
+      // Asked per episode, once, and only when there is something to fetch: the
+      // up-front check covered the TOTAL the feed stated, and this one is what
+      // stops the run once instead of failing every row after the first refusal.
+      if (real && !facts.stored) facts.room = await downloadManager.roomFor(real.enclosureLength);
+
+      for (;;) {
+        if ((stop = halted())) break rows;
+        // Removed by the listener while it was being worked on: what has
+        // happened stays (a finished download, a queued episode), nothing more.
+        if (skipped.has(key)) break;
+        const next = batchStep(facts);
+        if (next === 'download' && real && loaded) {
+          set({ step: 'download' });
+          downloadKey = downloadManager.storedKeyFor(real);
+          await downloadManager.download(real, loaded.podcast);
+          downloadKey = null;
+          facts.downloadTried = true;
+          facts.stored = downloadManager.isStored(real);
+          continue;
+        }
+        if (next === 'enqueue' && real && loaded) {
+          set({ step: 'queue' });
+          useApp.getState().enqueueEpisode(real, loaded.podcast);
+          facts.enqueueTried = true;
+          facts.queued = inQueue(real);
+          facts.queueFull = queueFull();
+          continue;
+        }
+        if (next === 'remove') {
+          const { saved } = removeNewEpisodeRow(owner, key);
+          moved += 1;
+          removed.push(key);
+          set({ moved, removed: [...removed], saveFailed: state.saveFailed || !saved });
+          break;
+        }
+        if (next === 'stop-queue-full') { stop = 'queue-full'; break rows; }
+        if (next === 'stop-no-room') { stop = 'no-room'; break rows; }
+        // 'leave-*': this row stays on the list, and the run goes on.
+        const why = next as keyof typeof MESSAGE;
+        const own = why === 'leave-download-failed' && real
+          ? downloadManager.getEpisodeState(real).error
+          : undefined;
+        failed.push({ key, title: row.title, message: own ?? MESSAGE[why] ?? MESSAGE['leave-download-failed'] });
+        set({ failed: [...failed] });
+        break;
+      }
+    }
+  } finally {
+    downloadKey = null;
+    skipped.clear();
+    busy = false;
+    set({ phase: 'done', stop, currentKey: null, currentTitle: null, currentEpisode: null, step: null });
+  }
+}

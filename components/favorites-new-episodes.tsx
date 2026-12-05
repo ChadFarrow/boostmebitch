@@ -16,6 +16,10 @@ import { NoteQueueButton } from './note-queue-button';
 import { DownloadButton } from './download-button';
 import { PlayedMark } from './lists/played-mark';
 import { CollapsibleHeading, useCollapsedGroups } from './lists/grouping';
+import { NewEpisodesBatch } from './favorites-new-episodes-batch';
+import {
+  removeNewEpisodeRow, skipNewEpisodesBatchRows, useNewEpisodesBatch,
+} from '@/lib/new-episodes-batch';
 import type { Episode, FavoritePodcast, NewEpisodeMarks } from '@/lib/types';
 
 /**
@@ -530,6 +534,14 @@ export function FavoritesNewEpisodes({ onOpen }: { onOpen?: (e: Episode) => void
       marks = seedMarks(marks, seedEpisodes, seedCovered, guidByFeedId);
       let nextSeeded = seeded;
 
+      // RE-READ WHAT WAS REMOVED, FROM DISK, before the list is written back.
+      // `dismissed` holds only what THIS mount removed, and two other writers
+      // remove rows while a pass runs: DOWNLOAD + QUEUE ALL (#793), which keeps
+      // going when the reader leaves the page, and a pass started by a mount
+      // that has since gone. Without this the write below put their rows back.
+      // NEW MUSIC re-reads its dismissed keys at the end of a pass the same way.
+      for (const k of storage.newEpisodeMarks.get(npub).dismissed ?? []) dismissed.current.add(k);
+
       // The marks above see the UNFILTERED list, and that is deliberate: a row
       // the reader dismissed was shown to them, so its mark must move past it or
       // the next pass fetches it again. Only the rows drop it.
@@ -618,6 +630,8 @@ export function FavoritesNewEpisodes({ onOpen }: { onOpen?: (e: Episode) => void
     for (const e of rows) dismissed.current.add(epKey(e));
     const stored = storage.newEpisodeMarks.get(npub);
     const keys = rows.map((e) => epKey(e));
+    // And for a DOWNLOAD + QUEUE ALL that is running: CLEAR is "not these".
+    skipNewEpisodesBatchRows(keys);
     const prev = stored.dismissed ?? [];
     const next = { ...stored, rows: [], dismissed: capDismissed([...prev, ...keys]) };
     setMarksSaved(storage.newEpisodeMarks.set(npub, next));
@@ -637,17 +651,30 @@ export function FavoritesNewEpisodes({ onOpen }: { onOpen?: (e: Episode) => void
   const dismissRow = useCallback((e: Episode) => {
     const k = epKey(e);
     dismissed.current.add(k);
-    const stored = storage.newEpisodeMarks.get(npub);
-    const prev = stored.dismissed ?? [];
-    const next = {
-      ...stored,
-      rows: (stored.rows ?? []).filter((r) => epKey(r) !== k),
-      dismissed: capDismissed([...prev, k]),
-    };
-    setMarksSaved(storage.newEpisodeMarks.set(npub, next));
+    skipNewEpisodesBatchRows([k]);
+    // The one disk write for a row leaving the list — DOWNLOAD + QUEUE ALL
+    // makes the same one (`removeNewEpisodeRow`).
+    const { record: next, saved } = removeNewEpisodeRow(npub, k);
+    setMarksSaved(saved);
     setRecord(next);
     setRows((list) => list.filter((r) => epKey(r) !== k));
   }, [npub]);
+
+  /**
+   * DOWNLOAD + QUEUE ALL removes rows from DISK as each one reaches the queue
+   * (`lib/new-episodes-batch.ts`); this takes them off the screen and into
+   * `dismissed`, so a pass running meanwhile does not paint them back. Only for
+   * the account the run belongs to.
+   */
+  const batch = useNewEpisodesBatch();
+  useEffect(() => {
+    if (batch.owner !== npub || !batch.removed.length) return;
+    const gone = new Set(batch.removed);
+    for (const k of gone) dismissed.current.add(k);
+    setRows((list) => (list.some((r) => gone.has(epKey(r))) ? list.filter((r) => !gone.has(epKey(r))) : list));
+    setRecord(storage.newEpisodeMarks.get(npub));
+    if (batch.saveFailed) setMarksSaved(false);
+  }, [batch.removed, batch.owner, batch.saveFailed, npub]);
 
   // A SIGNED-IN library is not settled until the relay read lands. A pass
   // against the cached subset stamps `checkedAt`, and the throttle then refused
@@ -790,6 +817,13 @@ export function FavoritesNewEpisodes({ onOpen }: { onOpen?: (e: Episode) => void
                 This device could not remember what it showed you — these may come back.
               </p>
             )}
+
+            {/* DOWNLOAD + QUEUE ALL sits at the TOP of the list (Chad, 2026-12-05):
+                the reader presses it after removing what they do not want, and
+                a list longer than one screen would put a bottom control out of
+                sight. It renders its own progress and its closing sentence, and
+                nothing while the downloads library is unread. */}
+            <NewEpisodesBatch rows={rows} npub={npub} />
 
             {rows.length > 0 && (
               // A grid from md: — the rows are fixed-height cards, so they tile.
