@@ -3,7 +3,7 @@ import { useEffect } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { startKeyboardInsetSync } from '@/lib/keyboard-inset';
-import { clearShowSelection } from '@/lib/store';
+import { clearShowSelection, useApp } from '@/lib/store';
 import { libraryHref, newBadgeText, tabForPath, type TabId } from '@/lib/tabs';
 import { useOnline } from '@/lib/use-online';
 import { useNewCounts } from '@/lib/use-new-counts';
@@ -92,8 +92,10 @@ import { KbDebug } from './kb-debug';
  *
  * - NEW is a tab because "what is new" was the top of /favorites, above the
  *   whole library. It is /new now, and its badge counts the rows still waiting
- *   there (`useNewCounts`). It checks for new episodes when it is OPENED, as
- *   Favorites did (Chad: `new-check: open`), never when the app starts.
+ *   there (`useNewCounts`). The checks run when New opens AND when the app
+ *   opens or comes back (`<NewCheckOnOpen>`, Chad 2026-12-05), so the number
+ *   is current on every route. The menu's "New count on the tab" switch turns
+ *   the number, and the check on open, off.
  * - UP NEXT is the /listen page under the name of what it holds first. The URL
  *   stays, and so does `/queue`'s redirect, so old links still land.
  * - LIBRARY is ONE tab over three pages — /favorites, /downloads and
@@ -246,7 +248,10 @@ export function TabBar() {
   const pathname = usePathname() ?? '/';
   const active = tabForPath(pathname);
   const counts = useNewCounts();
-  const badge = newBadgeText(counts.episodes + counts.music);
+  // The menu's "New count on the tab" switch: off, no number and no
+  // `, N new` in the tab's name (`<NewBadgeMenuRow>`).
+  const showBadge = useApp((s) => s.newBadge);
+  const badge = showBadge ? newBadgeText(counts.episodes + counts.music) : null;
   // Offline, Library opens Downloaded (`libraryHref`): one tap to the
   // downloads, as the old Downloads tab gave.
   const online = useOnline();
