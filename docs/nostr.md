@@ -1005,8 +1005,13 @@ silent, so both report through one in-memory `favoritesSync` flag (`lib/store.ts
   because the caller in `nostr-auth` swallows it and the status would otherwise
   sit on `'loading'` forever. **So `'ok'` does not mean the library is
   resolved**: a reader that needs the resolved list (the New checks the app runs
-  when it opens) waits on `favoritesHydration(npub)`, the running cycle's
-  promise, which starts nothing.
+  when it opens) waits on `favoritesShowsResolved(npub)`, which starts nothing:
+  the running cycle's SHOW half, settled once the store holds the resolved
+  shows and on every way the cycle ends, never rejected. **Not the whole
+  cycle**: the saved tracks resolve after the shows (a batch, then one request
+  per item it did not answer), no New pass reads a track, and waiting for them
+  held the app's check until a tap on New ran it (2026-12-05;
+  `e2e:newopen` section 9 holds the tracks through the pass).
 - `syncFavorites` reports through the optional `onDegraded` on `SyncOptions`,
   injected in `syncOptionsFor` exactly like `onSynced` — the callback shape is
   what keeps `favorites.ts` free of React and browser globals. `onSynced` sets
