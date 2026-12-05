@@ -13,8 +13,9 @@
 //
 // BOTH SECTIONS STAY MOUNTED, and the inactive one is `hidden`. Unmounting it
 // would stop the NEW MUSIC check while Episodes shows, and
-// `<FavoritesNewEpisodesBatch>` calls `forgetNewEpisodesBatchResult()` on
-// unmount, so a switch would drop the result of a DOWNLOAD + QUEUE ALL run.
+// `<FavoritesNewEpisodesBatch>` forgets a finished run's sentence on
+// unmount (`viewNewEpisodesBatch`), so a switch would drop the result of a
+// DOWNLOAD + QUEUE ALL run.
 //
 // AN EMPTY PAGE OR HALF IS A CLAIM, so each one waits for the read that could
 // prove it wrong. The states, signed in or out ("read" is the relay read of

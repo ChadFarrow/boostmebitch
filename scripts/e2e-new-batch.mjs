@@ -515,13 +515,16 @@ await open(['U', 'V']);
 }
 
 // ---------------------------------------------------------------------------
-section('11. The press works on the rows ON SCREEN, never the ones behind SHOW MORE');
+section('11. Every row is on screen, and the press works on the whole list');
 // ---------------------------------------------------------------------------
+// Chad, 2026-12-05, after a sign-in showed 35: "it might as well just load the
+// whole list since that's on one page now." No page of 12, no SHOW MORE.
 await open('ABCDEFGHIJKLMN'.split(''));
 {
-  t.equal('14 rows, 12 shown', await js(visibleRows), 'ABCDEFGHIJKL'.split(''));
+  t.equal('14 rows, all 14 shown', await js(visibleRows), 'ABCDEFGHIJKLMN'.split(''));
+  t.equal('no SHOW MORE', await js(`[...document.querySelectorAll('button')].some((b) => /^SHOW MORE/.test(b.textContent.trim()))`), false);
   const label = await js(`document.querySelector('[data-batch="button"]').getAttribute('aria-label')`);
-  t.ok('the button counts the 12 on screen', /: 12 episodes/.test(label ?? ''), label);
+  t.ok('the button counts all 14', /: 14 episodes/.test(label ?? ''), label);
 }
 
 // ---------------------------------------------------------------------------

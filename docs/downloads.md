@@ -913,10 +913,13 @@ it after removing what they do not want with ✕, and on a list longer than a
 screen a control at the bottom is out of sight. It waits for
 `downloadManager.ready()` for the album's reason, and hides on a failed read.
 
-**It works on the rows ON SCREEN, never the ones behind SHOW MORE.** The list
-shows 12 at a time, and the reader trims it with ✕ before the press — they
-cannot trim a row they have not seen, so the press does not spend data on one.
-The next press offers the next page. When the queue has less room than the
+**It works on the whole list, because the whole list is on screen.** Until
+2026-12-05 the list showed 12 at a time behind SHOW MORE and the press took only
+those 12. Chad, after a sign-in showed 35: *"it might as well just load the
+whole list since that's on one page now."* Every row renders (at most
+`FAV_NEW_CAP`, 250); each cover is `loading="lazy"`, so a row below the fold
+costs markup, not artwork bytes. The reader still trims with ✕ before the
+press, and the question names the count and the size. When the queue has less room than the
 count, the question says so (*"The queue has room for 5 more, and this stops
 there."*), because the run stops before the download that would not fit.
 

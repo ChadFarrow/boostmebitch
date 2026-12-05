@@ -8,7 +8,7 @@ import { useApp } from '@/lib/store';
 import { downloadManager } from '@/lib/downloads/download-manager';
 import { useDownloadsVersion } from '@/lib/downloads/use-downloads';
 import {
-  forgetNewEpisodesBatchResult, startNewEpisodesBatch, stopNewEpisodesBatch, useNewEpisodesBatch,
+  startNewEpisodesBatch, stopNewEpisodesBatch, useNewEpisodesBatch, viewNewEpisodesBatch,
 } from '@/lib/new-episodes-batch';
 
 /**
@@ -43,8 +43,9 @@ export function NewEpisodesBatch({ rows, npub }: { rows: Episode[]; npub: string
   const [asking, setAsking] = useState(false);
   const [refused, setRefused] = useState<string | null>(null);
   // A finished run's sentence belongs to this visit: leaving the page forgets
-  // it, so it never sits over a list a later check refilled.
-  useEffect(() => () => forgetNewEpisodesBatchResult(), []);
+  // it, and a run that ends while no section is on screen keeps none, so it
+  // never sits over a list a later check refilled.
+  useEffect(() => viewNewEpisodesBatch(), []);
 
   const mine = batch.owner === npub;
   const running = batch.phase === 'running' && mine;

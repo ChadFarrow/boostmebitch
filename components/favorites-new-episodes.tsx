@@ -142,11 +142,6 @@ const MAX_SEED_BATCHES = 10;
  * shows of. It self-corrected fifteen minutes later, which is what made it worse.
  */
 const SETTLE_MS = 1200;
-/** Rows revealed at a time. A BYTES cap, not a tidiness one: each row mounts a
- *  `<PodcastCover>` against third-party artwork, which is the same reason
- *  `useRevealed` exists on the page this sits in. */
-const PAGE = 12;
-
 type Phase = 'idle' | 'checking' | 'done' | 'failed';
 
 export function FavoritesNewEpisodes({ onOpen }: { onOpen?: (e: Episode) => void }) {
@@ -180,7 +175,6 @@ export function FavoritesNewEpisodes({ onOpen }: { onOpen?: (e: Episode) => void
   const [progress, setProgress] = useState({ done: 0, total: 0 });
   const [record, setRecord] = useState<NewEpisodeMarks>({ checkedAt: 0, marks: {} });
   const [marksSaved, setMarksSaved] = useState(true);
-  const [shown, setShown] = useState(PAGE);
   const [collapsed, toggleCollapsed] = useCollapsedGroups();
   // React 19 double-invokes effects in development. Without this the check
   // fires twice on every mount and the second one is refused by the throttle,
@@ -637,7 +631,6 @@ export function FavoritesNewEpisodes({ onOpen }: { onOpen?: (e: Episode) => void
     setMarksSaved(storage.newEpisodeMarks.set(npub, next));
     setRecord(next);
     setRows([]);
-    setShown(PAGE);
   }, [npub, rows]);
 
   /**
@@ -825,20 +818,23 @@ export function FavoritesNewEpisodes({ onOpen }: { onOpen?: (e: Episode) => void
                 a list longer than one screen would put a bottom control out of
                 sight. It renders its own progress and its closing sentence, and
                 nothing while the downloads library is unread. */}
-            {/* The rows ON SCREEN, never the ones behind SHOW MORE: the reader
-                trims the list with ✕ before the press, and cannot trim a row
-                they have not seen. The next press offers the next page. */}
-            <NewEpisodesBatch rows={rows.slice(0, shown)} npub={npub} />
+            {/* EVERY row is on screen, so the press takes the whole list (Chad,
+                2026-12-05: "it might as well just load the whole list since
+                that's on one page now"). It was a page of 12 behind SHOW MORE;
+                each row's cover is `loading="lazy"` (`<PodcastCover>`), so a
+                row below the fold costs its markup and no artwork bytes, and
+                the list is capped at `FAV_NEW_CAP` rows on disk. */}
+            <NewEpisodesBatch rows={rows} npub={npub} />
 
             {rows.length > 0 && (
               // A grid from md: — the rows are fixed-height cards, so they tile.
               <ul className="space-y-2 md:space-y-0 md:grid md:grid-cols-2 md:gap-2">
-                {rows.slice(0, shown).map((e) => (
+                {rows.map((e) => (
                   // `epKey`, NOT `guid ?? id`. A feed can publish `<guid></guid>`
                   // and `extractText` returns `''` for it, which `??` keeps — so
                   // every such episode of one feed shared the key `<feedId>:`.
                   // That is a React duplicate key: wrong row reused, wrong row
-                  // dropped by SHOW MORE. `epKey` exists for this and three other
+                  // dropped. `epKey` exists for this and three other
                   // queue surfaces already import it.
                   // `flex-wrap` for the download error alone: `<DownloadButton
                   // size="icon">` puts its message on a full line of its own
@@ -983,26 +979,16 @@ export function FavoritesNewEpisodes({ onOpen }: { onOpen?: (e: Episode) => void
                 ))}
               </ul>
             )}
-            {/* CLEAR sits beside SHOW MORE and only while there is a list. It
-                is the reader's half of the bargain the persisted list makes:
-                rows now stay until somebody says otherwise, so somebody needs a
-                way to say it. Both are plain `.btn-ghost`s at one size, which
-                is the cluster rule the favorites controls already follow. */}
+            {/* CLEAR only while there is a list. It is the reader's half of the
+                bargain the persisted list makes: rows now stay until somebody
+                says otherwise, so somebody needs a way to say it. A plain
+                `.btn-ghost`, the cluster rule the favorites controls follow. */}
             {rows.length > 0 && (
               <div className="flex gap-2 mt-2">
-                {rows.length > shown && (
-                  <button
-                    type="button"
-                    onClick={() => setShown((n) => n + PAGE)}
-                    className="btn-ghost flex-1 md:flex-none md:px-8 text-xs"
-                  >
-                    SHOW MORE ({rows.length - shown})
-                  </button>
-                )}
                 <button
                   type="button"
                   onClick={clearRows}
-                  className={`btn-ghost text-xs ${rows.length > shown ? '' : 'w-full md:w-auto md:px-8'}`}
+                  className="btn-ghost text-xs w-full md:w-auto md:px-8"
                 >
                   CLEAR
                 </button>

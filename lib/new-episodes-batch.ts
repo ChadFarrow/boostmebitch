@@ -202,6 +202,26 @@ export function forgetNewEpisodesBatchResult(): void {
   if (state.phase === 'done') set(IDLE);
 }
 
+/** How many sections show this state now (`viewNewEpisodesBatch`). */
+let viewers = 0;
+
+/**
+ * The section's mount: counts it on screen, and forgets the sentence when it
+ * leaves. The count is the other half of that rule: a run that ENDS while no
+ * section is on screen (the listener pressed, then left /new) has nobody to say
+ * its sentence to, so it keeps none. The unmount alone missed that case, and
+ * only in a production build — React's development double mount ran the
+ * forget a second time after the run, which hid it from `e2e:newbatch` §9 on
+ * `next dev`.
+ */
+export function viewNewEpisodesBatch(): () => void {
+  viewers++;
+  return () => {
+    viewers--;
+    forgetNewEpisodesBatchResult();
+  };
+}
+
 const accountNow = () => useApp.getState().identity?.npub ?? null;
 const queue = () => useApp.getState().listenQueue;
 const inQueue = (e: Episode) => {
@@ -305,5 +325,6 @@ async function run(owner: string | null, work: Episode[]): Promise<void> {
     skipped.clear();
     busy = false;
     set({ phase: 'done', stop, currentKey: null, currentTitle: null, currentEpisode: null, step: null });
+    if (viewers === 0) forgetNewEpisodesBatchResult();
   }
 }
