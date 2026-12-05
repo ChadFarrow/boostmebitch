@@ -27,6 +27,11 @@
 // It takes about four minutes, because the window is 30 s and it runs with the
 // real constants: a shortcut for tests would be a production code path that
 // only tests use.
+//
+// SHOTS=<dir> also saves the states a review-gate UI reviewer reads (they open
+// no browser): the slow line on the running card, a failed row with RETRY, and
+// the episode page's DOWNLOAD tile with the same error, at 390 and 1280.
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 
@@ -241,6 +246,20 @@ async function watchCard(stopExpr, ms) {
   }
   return seen;
 }
+const PHONE = { width: 390, height: 844, deviceScaleFactor: 3, mobile: true };
+const DESKTOP = { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false };
+async function shot(name, scrollTo, metrics = PHONE) {
+  if (!process.env.SHOTS) return;
+  if (metrics !== PHONE) await send('Emulation.setDeviceMetricsOverride', metrics);
+  await js(`(() => { ${scrollTo}?.scrollIntoView({ block: 'center' }); return true; })()`);
+  await wait(700);
+  const r = await send('Page.captureScreenshot', { format: 'png' });
+  mkdirSync(process.env.SHOTS, { recursive: true });
+  writeFileSync(`${process.env.SHOTS}/${name}.png`, Buffer.from(r.result.data, 'base64'));
+  if (metrics !== PHONE) { await send('Emulation.setDeviceMetricsOverride', PHONE); await wait(400); }
+}
+const ROW_G = `[...document.querySelectorAll('#fav-new-list li')].find((x) => /Episode G/.test(x.textContent))`;
+
 async function finish() {
   server.close();
   server.closeAllConnections?.();
@@ -261,6 +280,11 @@ Object.assign(plan, {
 await open(['A', 'B', 'C', 'D']);
 {
   await startRun();
+  if (process.env.SHOTS) {
+    await until(`!!document.querySelector('[data-batch-beside]')`, 60_000);
+    await shot('new-running-slow-phone', `document.querySelector('[data-batch="running"]')`);
+    await shot('new-running-slow-desktop', `document.querySelector('[data-batch="running"]')`, DESKTOP);
+  }
   const cards = await watchCard(`!!document.querySelector('[data-batch="done"]')`, 150_000);
   const end = await done(5000);
   const A = firstOf('A'); const B = firstOf('B'); const C = firstOf('C'); const D = firstOf('D');
@@ -316,6 +340,31 @@ await open(['G', 'H']);
   t.equal('G\'s row shows the same sentence in red', rowError.text, 'The connection broke after 1.0 MB of 2.0 MB. Retry it.');
   t.ok('...with a RETRY button beside it, at least 24×24', rowError.retry && rowError.retry.w >= 24 && rowError.retry.h >= 24, JSON.stringify(rowError.retry));
   t.equal('no horizontal overflow at 390px with the message and RETRY', await js('document.documentElement.scrollWidth - document.documentElement.clientWidth'), 0);
+  await shot('new-failed-row-phone', ROW_G);
+  await shot('new-failed-row-desktop', ROW_G, DESKTOP);
+
+  // The same error on the episode page's DOWNLOAD tile: the chip sizes put
+  // RETRY under the message, inside the 22ch column the message always had.
+  await js(`(() => { ${ROW_G}?.querySelector('button')?.click(); return true; })()`);
+  // The tile is in the episode page's ⋯ menu.
+  await until(`!!document.querySelector('button[aria-label="More actions"]')`, 20000);
+  await js(`(() => { document.querySelector('button[aria-label="More actions"]')?.click(); return true; })()`);
+  const tile = await until(`(() => {
+    const r = [...document.querySelectorAll('[data-download-retry]')].find((b) => !b.closest('#fav-new-list'));
+    if (!r) return null;
+    const box = r.getBoundingClientRect(); const msg = r.parentElement.querySelector('[role="alert"]').getBoundingClientRect();
+    return { text: r.parentElement.querySelector('[role="alert"]').textContent, w: Math.round(box.width), h: Math.round(box.height),
+      under: box.top >= msg.bottom - 1, overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth };
+  })()`, 20000);
+  t.equal('the episode page\'s DOWNLOAD tile shows the same sentence', tile?.text, 'The connection broke after 1.0 MB of 2.0 MB. Retry it.');
+  t.ok('...with RETRY under it, at least 24×24, and no overflow at 390px', tile && tile.under && tile.w >= 24 && tile.h >= 24 && tile.overflow === 0, JSON.stringify(tile));
+  const RETRY_TILE = `[...document.querySelectorAll('[data-download-retry]')].find((b) => !b.closest('#fav-new-list'))`;
+  await shot('episode-tile-error-phone', RETRY_TILE);
+  await shot('episode-tile-error-desktop', RETRY_TILE, DESKTOP);
+  await js(`(() => { document.querySelector('button[aria-label="More actions"][aria-expanded="true"]')?.click(); return true; })()`);
+  await js('history.back()');
+  await until(`!!(${ROW_G})`, 20000);
+
   delete plan.G.breakAt;
   t.ok('RETRY is pressed', await press('/^Retry the download of Episode G$/'));
   const ok = await until(`(() => { const li = [...document.querySelectorAll('#fav-new-list li')].find((x) => /Episode G/.test(x.textContent));
