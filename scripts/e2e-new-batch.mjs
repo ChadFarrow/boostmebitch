@@ -54,17 +54,23 @@ const nowSec = () => Math.floor(Date.now() / 1000);
 
 // ---- the fixture ----------------------------------------------------------
 // One show per row, so `/api/feed?id=` answers one episode per show.
-const ids = 'ABCDEFGHIJKLMNOPQRSTUVW'.split('');
+const ids = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
 const showOf = (L) => ({
   id: 7900 + ids.indexOf(L), podcastGuid: `e2e-batch-show-${L}`, title: `Batch Show ${L}`,
   author: 'e2e', url: `https://feeds.e2e.invalid/show-${L}.xml`, medium: 'podcast', addedAt: 1700000000000,
 });
 const media = (L) => `https://media.e2e.invalid/ep-${L}.wav`;
+/** Letters whose enclosure is an HLS manifest (section 13): it plays, so the
+ *  press queues it; there is no file, so it never fetches it. */
+const streamLetters = new Set();
+const streamUrl = (L) => `https://media.e2e.invalid/ep-${L}/index.m3u8`;
 /** Podcast Index's record, as the list holds it. `guid: ''` for the row with none. */
 const row = (L, i, { guid = `e2e-batch-ep-${L}` } = {}) => ({
   id: 880000 + ids.indexOf(L), guid, feedId: showOf(L).id, title: `Episode ${L}`,
   datePublished: nowSec() - 3600 * (i + 1), duration: 600,
-  enclosureUrl: media(L), enclosureType: 'audio/wav', enclosureLength: 4096,
+  ...(streamLetters.has(L)
+    ? { enclosureUrl: streamUrl(L), enclosureType: 'application/x-mpegURL', enclosureLength: 0 }
+    : { enclosureUrl: media(L), enclosureType: 'audio/wav', enclosureLength: 4096 }),
 });
 /** The FEED's episode for the same item: same guid and file, a different `id`. */
 const feedEpisode = (L) => ({ ...row(L, 0), id: 1880000 + ids.indexOf(L) });
@@ -89,7 +95,7 @@ let holdPass = false;         // hold every /api/new-episodes ask until releaseP
 const passHeld = [];
 const releasePass = () => { holdPass = false; for (const r of passHeld.splice(0)) r(); };
 const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64');
-const letterOf = (url) => (url.match(/ep-([A-Z])\.wav/) ?? [])[1];
+const letterOf = (url) => (url.match(/ep-([A-Z])(?:\.wav|\/)/) ?? [])[1];
 
 const visibleRows = `[...document.querySelectorAll('#fav-new-list li')].map((li) => (li.querySelector('.font-display.line-clamp-2')?.textContent ?? '').replace('Episode ', ''))`;
 const queueOnDisk = `JSON.parse(localStorage.getItem('bmb:listen_queue:guest') || '[]').map((i) => (i.episode.guid || '').replace('e2e-batch-ep-', ''))`;
@@ -577,7 +583,56 @@ await open(['W', 'G']);
   t.equal('both rows stay on the list', await js(visibleRows), ['W', 'G']);
 }
 
-section('13. No page errors');
+// ---------------------------------------------------------------------------
+section('13. A stream is queued, not downloaded, and the button says both counts');
+// ---------------------------------------------------------------------------
+// Chad, 2026-12-05, on "Jorfest 2026" (Pixel Palace), an <item> whose enclosure
+// is a Cloudflare Stream HLS manifest: the button said 34 over a list of 35.
+// "You can queue it, but you can't download." So the press queues it with no
+// download, and the button and the line under it say why the counts differ.
+// Z has no guid: the press leaves it, and the line names it.
+streamLetters.add('X');
+await open(['X', 'Y', 'Z'], { noGuid: ['Z'] });
+{
+  const btn = await batchText('button');
+  t.ok('the button says both counts', /QUEUE ALL 2 ?· DOWNLOAD 1 · \S+/.test(btn ?? ''), btn);
+  const label = await js(`document.querySelector('[data-batch="button"]').getAttribute('aria-label')`);
+  t.ok('its name starts with its visible words', /^Queue all 2, download 1, /.test(label ?? ''), label);
+  t.equal('the line under it names the stream and the row it leaves', await batchText('notes'),
+    '1 stream goes in Up Next but does not download. “Episode Z” stays on this list: it cannot be loaded from its feed.');
+  t.ok('QUEUE ALL was pressed', await press('/QUEUE ALL 2/'));
+  await until(`!!document.querySelector('[data-batch="ask"]')`, 5000);
+  const ask = await batchText('ask');
+  t.ok('the question downloads 1 and queues 2', /Download 1 episode \(.+\) and add all 2 to the queue\?/.test(ask ?? ''), ask);
+  t.ok('...and says the stream has nothing to download', /1 stream goes in the queue with nothing to download\./.test(ask ?? ''), ask);
+  t.equal('the line under the button is not shown over the question', await js(`!!document.querySelector('[data-batch="notes"]')`), false);
+  await press('/^DOWNLOAD \\+ QUEUE$/');
+  t.ok('the run ends', !!(await waitDone()));
+  t.equal('the closing sentence counts the stream apart', await batchText('done'),
+    '✓ 2 episodes added to the queue: 1 downloaded, 1 stream with nothing to download.');
+  t.equal('only Y\'s file was fetched: the stream was never requested', requests, ['Y']);
+  t.equal('both are in the queue, in list order', await js(queueOnDisk), ['X', 'Y']);
+  t.equal('Y is on the device, X is not', { Y: (await stored()).includes('Y'), X: (await stored()).includes('X') }, { Y: true, X: false });
+  t.equal('X and Y left the list; Z stays', { shown: await js(visibleRows), disk: await diskRows() }, { shown: ['Z'], disk: ['Z'] });
+  t.equal('no button for a list the press cannot take, and the line still says why', await batchText('notes'),
+    '“Episode Z” stays on this list: it cannot be loaded from its feed.');
+}
+// A list of streams only: nothing to download, nothing to charge.
+await open(['X']);
+{
+  t.ok('the button queues 1 and names no download or size', /QUEUE ALL 1$/.test(await batchText('button') ?? ''), await batchText('button'));
+  t.ok('QUEUE ALL was pressed', await press('/QUEUE ALL 1/'));
+  await until(`!!document.querySelector('[data-batch="ask"]')`, 5000);
+  t.ok('the question has nothing to download', /^Add 1 episode to the queue\? There is nothing to download\./.test(await batchText('ask') ?? ''), await batchText('ask'));
+  await press('/^ADD TO QUEUE$/');
+  t.ok('the run ends', !!(await waitDone()));
+  t.equal('the closing sentence calls it a stream', await batchText('done'), '✓ 1 episode added to the queue. It is a stream, with nothing to download.');
+  t.equal('no request for it', requests, []);
+  t.equal('it is in the queue', await js(queueOnDisk), ['X']);
+}
+streamLetters.delete('X');
+
+section('14. No page errors');
 t.equal('no uncaught exception in the page', exceptions, []);
 
 console.log(`\n${t.fails ? `${t.fails} of ${t.count} checks FAILED` : `All ${t.count} checks passed`}.`);

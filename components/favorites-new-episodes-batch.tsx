@@ -6,6 +6,7 @@ import { fmtBytes } from '@/lib/format';
 import { LISTEN_QUEUE_CAP } from '@/lib/util';
 import { useApp } from '@/lib/store';
 import { downloadManager } from '@/lib/downloads/download-manager';
+import type { BatchLeftWhy, BatchPlan } from '@/lib/downloads/download-rules';
 import { useDownloadsVersion } from '@/lib/downloads/use-downloads';
 import {
   planNewEpisodesBatch, startNewEpisodesBatch, stopNewEpisodesBatch, useNewEpisodesBatch, viewNewEpisodesBatch,
@@ -30,6 +31,13 @@ import {
  *   two things that are true of this press and no other: each row LEAVES the
  *   list, and the app must stay open (`lib/new-episodes-batch.ts`, "THE
  *   BACKGROUND").
+ *
+ * **A stream is queued, not downloaded** (Chad, 2026-12-05, on an HLS video
+ * `<item>`: "you can queue it, but you can't download"). With one in the
+ * list the button says both counts — `QUEUE ALL 35 · DOWNLOAD 34 · 1.1 GB` —
+ * and the line under it says why they differ; a row the press leaves on the
+ * list (live, nothing to load, the same file twice) is named there too, so
+ * the count never disagrees with the list unexplained.
  *
  * The run lives in `lib/new-episodes-batch.ts`, so this control only renders
  * it — the progress, STOP, and the sentence it ends with.
@@ -104,7 +112,12 @@ export function NewEpisodesBatch({ rows, npub }: { rows: Episode[]; npub: string
   const sizeText = known ? `${known}${plan.unknownSize ? '+' : ''}` : null;
   const count = plan.rows.length;
   const need = plan.fetch.length;
+  // Streams go in the queue with no download, so what ends on the device is
+  // the rows less the streams.
+  const streams = plan.streams.length;
+  const onDevice = count - streams;
   const eps = (n: number) => (n === 1 ? '1 episode' : `${n} episodes`);
+  const streamWords = streams === 1 ? '1 stream goes' : `${streams} streams go`;
   // The run stops BEFORE the download that would not fit in the queue, so the
   // plan stops there too (`overRoom`), and the rows it leaves are worth a
   // sentence before the press.
@@ -116,13 +129,16 @@ export function NewEpisodesBatch({ rows, npub }: { rows: Episode[]; npub: string
     <div data-batch="ask" className="card mb-2 p-3 flex flex-col gap-2">
       <p className="text-sm text-bone">
         {need === 0
-          ? `Add ${eps(count)} to the queue? ${count === 1 ? 'It is' : 'They are'} already on this device.`
+          ? streams > 0
+            ? `Add ${eps(count)} to the queue? There is nothing to download.`
+            : `Add ${eps(count)} to the queue? ${count === 1 ? 'It is' : 'They are'} already on this device.`
           : need === count
             ? `Download ${eps(count)}${sizeText ? ` (${sizeText})` : ''} and add ${count === 1 ? 'it' : 'them'} to the queue?`
             : `Download ${eps(need)}${sizeText ? ` (${sizeText})` : ''} and add all ${count} to the queue?`}
       </p>
       <p className="text-[11px] leading-snug text-muted">
-        {need > 0 && plan.done > 0 ? `${plan.done} already on this device. ` : ''}
+        {streams > 0 ? `${streamWords} in the queue with nothing to download. ` : ''}
+        {(need > 0 || streams > 0) && plan.done > 0 ? `${plan.done} already on this device. ` : ''}
         {plan.unknownSize > 0 ? `${plan.unknownSize === need ? 'The feeds state no size for them' : `${plan.unknownSize} state no size`}. ` : ''}
         {plan.overRoom > 0 ? `The queue has room for ${room} more, so ${plan.overRoom} stay${plan.overRoom === 1 ? 's' : ''} on this list. ` : ''}
         Each one leaves this list when it is in the queue. Keep the app open until it is done.
@@ -161,14 +177,38 @@ export function NewEpisodesBatch({ rows, npub }: { rows: Episode[]; npub: string
       onClick={() => { setRefused(null); setAsking(true); }}
       // The visible words first (WCAG 2.5.3, label in name), so a voice-control
       // listener who says "download plus queue all" reaches it.
-      aria-label={`Download + queue all: ${eps(count)}${sizeText ? `, ${sizeText}` : ''}`}
+      aria-label={streams > 0
+        ? `Queue all ${count}${onDevice > 0 ? `, download ${onDevice}` : ''}${sizeText ? `, ${sizeText}` : ''}`
+        : `Download + queue all: ${eps(count)}${sizeText ? `, ${sizeText}` : ''}`}
       className="btn-ghost w-full mb-2 text-xs"
     >
       <span aria-hidden className="text-base leading-none">↓</span>
-      <span>DOWNLOAD + QUEUE ALL</span>
-      <span className="tabular-nums opacity-70">· {count}{sizeText ? ` · ${sizeText}` : ''}</span>
+      {streams > 0 ? (
+        <>
+          <span>QUEUE ALL {count}</span>
+          <span className="tabular-nums opacity-70">
+            {onDevice > 0 ? `· DOWNLOAD ${onDevice}` : ''}{sizeText ? ` · ${sizeText}` : ''}
+          </span>
+        </>
+      ) : (
+        <>
+          <span>DOWNLOAD + QUEUE ALL</span>
+          <span className="tabular-nums opacity-70">· {count}{sizeText ? ` · ${sizeText}` : ''}</span>
+        </>
+      )}
     </button>
   ));
+
+  // Why the button's numbers differ from the list's: the streams it queues
+  // without a download, and the rows it leaves (`plan.left`). Under the
+  // button, not in the question: it is true before any press.
+  const leftLine = leftSentence(plan.left, rows);
+  const notes = !asking && (leftLine || (control && streams > 0)) && (
+    <p data-batch="notes" className="mb-2 -mt-1 text-[11px] leading-snug text-muted">
+      {control && streams > 0 ? `${streamWords} in Up Next but ${streams === 1 ? 'does' : 'do'} not download. ` : ''}
+      {leftLine}
+    </p>
+  );
 
   // Nothing the press could take, because the queue is full: say why there is
   // no button, rather than lose it without a word.
@@ -178,7 +218,7 @@ export function NewEpisodesBatch({ rows, npub }: { rows: Episode[]; npub: string
     </p>
   );
 
-  if (!summary && !control && !refused && !full) return null;
+  if (!summary && !control && !refused && !full && !notes) return null;
   return (
     <div data-batch-wrap>
       {summary && (
@@ -191,6 +231,7 @@ export function NewEpisodesBatch({ rows, npub }: { rows: Episode[]; npub: string
       )}
       {refused && <p role="alert" className="mb-2 text-[11px] leading-tight text-stop">{refused}</p>}
       {control}
+      {notes}
       {full}
     </div>
   );
@@ -208,9 +249,37 @@ function doneSentence(b: ReturnType<typeof useNewEpisodesBatch>): { line: string
     case 'queue-full': return { line: `The queue is full (${LISTEN_QUEUE_CAP}). ${added} The rest stay on the list.`, fail };
     case 'no-room': return { line: `Not enough space for the next episode — remove a download to make room. ${added}`, fail };
     case 'account': return { line: `Stopped: the account changed. ${added}`, fail };
-    default:
-      return fail
-        ? { line: `✓ ${added}`, fail }
-        : { line: `✓ ${moved} downloaded and added to the queue.`, fail: null };
+    default: {
+      if (fail) return { line: `✓ ${added}`, fail };
+      if (!b.streamed) return { line: `✓ ${moved} downloaded and added to the queue.`, fail: null };
+      const files = b.moved - b.streamed;
+      const streams = b.streamed === 1 ? '1 stream' : `${b.streamed} streams`;
+      return files > 0
+        ? { line: `✓ ${moved} added to the queue: ${files} downloaded, ${streams} with nothing to download.`, fail: null }
+        : { line: `✓ ${moved} added to the queue. ${b.streamed === 1 ? 'It is a stream' : 'They are streams'}, with nothing to download.`, fail: null };
+    }
   }
+}
+
+/** The rows DOWNLOAD + QUEUE ALL leaves on the list, said in one sentence: by
+ *  title when there is one, by reason when there are more. */
+function leftSentence(left: BatchPlan['left'], rows: Episode[]): string | null {
+  if (!left.length) return null;
+  if (left.length === 1) {
+    const { index, why } = left[0];
+    const reason = why === 'live' ? 'it is live'
+      : why === 'same-file' ? 'it is the same file as another episode here'
+        : 'it cannot be loaded from its feed';
+    return `“${rows[index]?.title ?? 'One episode'}” stays on this list: ${reason}.`;
+  }
+  const n = (why: BatchLeftWhy) => left.filter((l) => l.why === why).length;
+  const live = n('live');
+  const same = n('same-file');
+  const none = n('unplayable');
+  const parts = [
+    live ? `${live} ${live === 1 ? 'is' : 'are'} live` : '',
+    none ? `${none} cannot be loaded from ${none === 1 ? 'its feed' : 'their feeds'}` : '',
+    same ? `${same} ${same === 1 ? 'is the same file' : 'are the same files'} as another episode here` : '',
+  ].filter(Boolean);
+  return `${left.length} stay on this list: ${parts.join(', ')}.`;
 }

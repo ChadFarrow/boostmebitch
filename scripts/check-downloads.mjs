@@ -645,7 +645,7 @@ section('DOWNLOAD + QUEUE ALL works on the rows it can finish, and charges only 
   // — the one list where "every row, and the sum of every size" is right.
   checkBatch('three fresh rows: all three, in list order, and their sum',
     [row('g-hgh', HGH, 162000000), row('g-pod', PODTRAC, 54000000), row('g-wav', WAV, 88000000)],
-    { fetch: [0, 1, 2], knownBytes: 304000000, unknownSize: 0, done: 0, active: 0, total: 3, rows: [0, 1, 2], overRoom: 0 },
+    { fetch: [0, 1, 2], knownBytes: 304000000, unknownSize: 0, done: 0, active: 0, total: 3, rows: [0, 1, 2], overRoom: 0, streams: [], left: [] },
     { alsoNaive: true });
 
   // The press loads the feed's own episode BY guid (the money rule: Podcast
@@ -653,27 +653,38 @@ section('DOWNLOAD + QUEUE ALL works on the rows it can finish, and charges only 
   // so working on it would download a file nothing will play from the queue.
   checkBatch('a row with no guid is neither worked on nor charged',
     [row('g-hgh', HGH, 162000000), row('', PODTRAC, 54000000), row(null, WAV, 88000000)],
-    { fetch: [0], knownBytes: 162000000, unknownSize: 0, done: 0, active: 0, total: 1, rows: [0], overRoom: 0 });
+    { fetch: [0], knownBytes: 162000000, unknownSize: 0, done: 0, active: 0, total: 1, rows: [0], overRoom: 0, streams: [], left: [{ index: 1, why: 'unplayable' }, { index: 2, why: 'unplayable' }] });
 
   // Already on the device: it costs nothing, but it still goes to the queue and
   // leaves the list — so it is IN `rows` and OUT of `fetch`.
   checkBatch('a downloaded row is worked on, and costs nothing',
     [row('g-hgh', HGH, 162000000, 'done'), row('g-pod', PODTRAC, 54000000)],
-    { fetch: [1], knownBytes: 54000000, unknownSize: 0, done: 1, active: 0, total: 2, rows: [0, 1], overRoom: 0 });
+    { fetch: [1], knownBytes: 54000000, unknownSize: 0, done: 1, active: 0, total: 2, rows: [0, 1], overRoom: 0, streams: [], left: [] });
 
   // Its own ↓ was pressed first: the press waits for THAT download
   // (`DownloadManager.download` returns the one in flight) and fetches nothing.
   checkBatch('a row already downloading is worked on, and costs nothing',
     [row('g-hgh', HGH, 162000000, 'active'), row('g-pod', PODTRAC, 54000000)],
-    { fetch: [1], knownBytes: 54000000, unknownSize: 0, done: 0, active: 1, total: 2, rows: [0, 1], overRoom: 0 });
+    { fetch: [1], knownBytes: 54000000, unknownSize: 0, done: 0, active: 1, total: 2, rows: [0, 1], overRoom: 0, streams: [], left: [] });
 
-  checkBatch('a live item and an HLS manifest are left on the list',
+  // Chad, 2026-12-05, on "Jorfest 2026" (Pixel Palace), an <item> whose
+  // enclosure is a Cloudflare Stream HLS manifest: "you can queue it, but you
+  // can't download." So an HLS row is WORKED ON — queued, never fetched — and
+  // charged nothing; the button said 34 over a list of 35 before. A live item
+  // is still left: an endless stream is not an episode to queue.
+  checkBatch('an HLS manifest is queued and not downloaded; a live item is left on the list',
     [row('g-live', LIVE_STREAM, 0, 'none', { liveStatus: 'live' }), row('g-hls', 'https://ex.com/live/index.m3u8', 0), row('g-pod', PODTRAC, 54000000)],
-    { fetch: [2], knownBytes: 54000000, unknownSize: 0, done: 0, active: 0, total: 1, rows: [2], overRoom: 0 });
+    { fetch: [2], knownBytes: 54000000, unknownSize: 0, done: 0, active: 0, total: 1, rows: [1, 2], overRoom: 0, streams: [1], left: [{ index: 0, why: 'live' }] });
+
+  // The same file twice is one download and one place in the queue: the second
+  // row is left, and the plan says why.
+  checkBatch('the same file on two rows: the second is left, as the same file',
+    [row('g-pod', PODTRAC, 54000000), row('g-pod2', PODTRAC, 54000000), row('g-hgh', HGH, 162000000)],
+    { fetch: [0, 2], knownBytes: 216000000, unknownSize: 0, done: 0, active: 0, total: 2, rows: [0, 2], overRoom: 0, streams: [], left: [{ index: 1, why: 'same-file' }] });
 
   checkBatch('a size no feed states is unknown, never zero',
     [row('g-hgh', HGH, 0), row('g-pod', PODTRAC, 54000000)],
-    { fetch: [0, 1], knownBytes: 54000000, unknownSize: 1, done: 0, active: 0, total: 2, rows: [0, 1], overRoom: 0 });
+    { fetch: [0, 1], knownBytes: 54000000, unknownSize: 1, done: 0, active: 0, total: 2, rows: [0, 1], overRoom: 0, streams: [], left: [] });
 
   // #800: the list is no longer 12 rows, so it can be longer than the room left
   // in the listen queue (50). The run stops BEFORE the first row the queue
@@ -682,32 +693,38 @@ section('DOWNLOAD + QUEUE ALL works on the rows it can finish, and charges only 
   // press are for the rows the press can finish, never for the whole list.
   checkBatch('the queue has room for 2: the press takes the first 2, and charges only them',
     [row('g-hgh', HGH, 162000000), row('g-pod', PODTRAC, 54000000), row('g-wav', WAV, 88000000), row('g-four', 'https://ex.com/four.mp3', 10000000)],
-    { fetch: [0, 1], knownBytes: 216000000, unknownSize: 0, done: 0, active: 0, total: 2, rows: [0, 1], overRoom: 2 },
+    { fetch: [0, 1], knownBytes: 216000000, unknownSize: 0, done: 0, active: 0, total: 2, rows: [0, 1], overRoom: 2, streams: [], left: [] },
     { room: 2 });
 
   // A row the listener already queued by hand goes through the run without a
   // new place in the queue (`batchStep` skips 'enqueue'), so it costs no room.
   checkBatch('a row already in the queue takes no place in it',
     [row('g-hgh', HGH, 162000000, 'none', { queued: true }), row('g-pod', PODTRAC, 54000000), row('g-wav', WAV, 88000000)],
-    { fetch: [0, 1], knownBytes: 216000000, unknownSize: 0, done: 0, active: 0, total: 2, rows: [0, 1], overRoom: 1 },
+    { fetch: [0, 1], knownBytes: 216000000, unknownSize: 0, done: 0, active: 0, total: 2, rows: [0, 1], overRoom: 1, streams: [], left: [] },
     { room: 1 });
 
   // The run never reaches a row after the one it stopped at, queued or not.
   checkBatch('the cut is where the run stops: a queued row after it is not taken either',
     [row('g-hgh', HGH, 162000000), row('g-pod', PODTRAC, 54000000), row('g-wav', WAV, 88000000, 'done', { queued: true })],
-    { fetch: [0], knownBytes: 162000000, unknownSize: 0, done: 0, active: 0, total: 1, rows: [0], overRoom: 2 },
+    { fetch: [0], knownBytes: 162000000, unknownSize: 0, done: 0, active: 0, total: 1, rows: [0], overRoom: 2, streams: [], left: [] },
     { room: 1 });
 
   checkBatch('a full queue: the press takes nothing, and every row is over the room',
     [row('g-hgh', HGH, 162000000), row('g-pod', PODTRAC, 54000000)],
-    { fetch: [], knownBytes: 0, unknownSize: 0, done: 0, active: 0, total: 0, rows: [], overRoom: 2 },
+    { fetch: [], knownBytes: 0, unknownSize: 0, done: 0, active: 0, total: 0, rows: [], overRoom: 2, streams: [], left: [] },
     { room: 0 });
+
+  // A stream goes in the queue, so it takes a place there like any row.
+  checkBatch('a stream takes a place in the queue too',
+    [row('g-hls', 'https://ex.com/show/index.m3u8', 0), row('g-pod', PODTRAC, 54000000)],
+    { fetch: [], knownBytes: 0, unknownSize: 0, done: 0, active: 0, total: 0, rows: [0], overRoom: 1, streams: [0], left: [] },
+    { room: 1 });
 
   // A row the press cannot work on (no guid, a live stream) is not over the
   // room either: it was never going to be taken.
   checkBatch('a row the press cannot work on is not counted over the room',
     [row('g-hgh', HGH, 162000000), row(null, PODTRAC, 54000000), row('g-wav', WAV, 88000000)],
-    { fetch: [0], knownBytes: 162000000, unknownSize: 0, done: 0, active: 0, total: 1, rows: [0], overRoom: 1 },
+    { fetch: [0], knownBytes: 162000000, unknownSize: 0, done: 0, active: 0, total: 1, rows: [0], overRoom: 1, streams: [], left: [{ index: 1, why: 'unplayable' }] },
     { room: 1 });
 }
 
@@ -745,6 +762,14 @@ section('DOWNLOAD + QUEUE ALL removes a row only when its episode is on the devi
   checkStep('a full queue stops a stored row too, without removing it', f({ stored: true, queueFull: true }), 'stop-queue-full');
   checkStep('an add refused because the queue filled is a stop, not a fault', f({ stored: true, queueFull: true, enqueueTried: true }), 'stop-queue-full');
   checkStep('no room stops the press once', f({ room: 'no' }), 'stop-no-room');
+
+  // A stream (an HLS manifest): queued, never downloaded, and it leaves the
+  // list once it is in the queue. Device space does not matter to it.
+  checkStep('a stream goes straight to the queue', f({ streamOnly: true }), 'enqueue');
+  checkStep('a stream in the queue leaves the list', f({ streamOnly: true, queued: true }), 'remove');
+  checkStep('a stream with no room on the device is still queued', f({ streamOnly: true, room: 'no' }), 'enqueue');
+  checkStep('a full queue stops at a stream too', f({ streamOnly: true, queueFull: true }), 'stop-queue-full');
+  checkStep('a stream the queue refused keeps its row', f({ streamOnly: true, enqueueTried: true }), 'leave-not-queued');
 }
 
 // ---------------------------------------------------------------------------
@@ -804,7 +829,7 @@ section('Every vector above is replayed against the obvious wrong version');
 
   // What someone writes when "download + queue all" looks like a loop over the
   // list: every row, and the sum of every size.
-  const naiveBatch = (rows) => ({ ...naiveAlbum(rows), rows: rows.map((_, i) => i), overRoom: 0 });
+  const naiveBatch = (rows) => ({ ...naiveAlbum(rows), rows: rows.map((_, i) => i), overRoom: 0, streams: [], left: [] });
   // ...and what they write for one row: the three steps in order, the row
   // removed at the end, whatever happened on the way.
   const naiveStep = (f) => {
