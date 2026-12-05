@@ -185,6 +185,7 @@
     "check:livealwayson": "node --experimental-strip-types scripts/check-live-always-on.mjs",
     "check:liveupcoming": "node --experimental-strip-types scripts/check-live-upcoming.mjs",
     "check:downloads": "node --experimental-strip-types scripts/check-downloads.mjs",
+    "check:tabs": "node --experimental-strip-types scripts/check-tabs.mjs",
     "check:audiowire": "node --experimental-strip-types scripts/check-audio-wire.mjs",
     "check:queue": "node --experimental-strip-types scripts/check-queue.mjs",
     "check:favnew": "node --experimental-strip-types scripts/check-favnew.mjs",
