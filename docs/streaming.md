@@ -298,6 +298,15 @@ Anonymous is set, or under Amber, and publishes nothing in either case; both
 states are spelled out on screen. A silent correct decision is indistinguishable
 from a broken one.
 
+**It lives in the account menu, under "Posting to Nostr"** (2026-12-05), one
+copy, beside the boost note choice (My feed / Anonymous / Don't post) that
+decides whether it may publish. It took a `walletOpen` subscription to notice a
+choice changed in a boost modal; now the choice is on the same screen, so the
+screen passes `recheck` (the two share keys) and the withheld line follows a
+press at once. The wallet's Streaming screen keeps a "Receipts to Nostr" row
+that says On or Off and opens that screen ([`wallets.md`](wallets.md)). It is
+still off by default, and the switch writes `bmb:stream_receipts` as before.
+
 ### Running totals (kind:33369)
 
 **A second opt-in, off by default even when receipts are on**, because it is a

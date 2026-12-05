@@ -544,6 +544,16 @@ for (const s of STATES.filter((x) => !ONLY || x.name.includes(ONLY))) {
     const have = names(seenAll);
     const missing = [...EXPECTED[s.name]];
     for (const n of have) { const i = missing.indexOf(n); if (i >= 0) missing.splice(i, 1); }
+    // The receipts switch and its totals switch MOVED, to the account menu's
+    // "Posting to Nostr" (the menu cleanup; pinned there by e2e:accountmenu).
+    // The wallet keeps a row that says On or Off and opens that screen, so it
+    // stands in for both. They were the 2nd and 3rd "Streaming payments"
+    // switches of the old view (the receipts one shows only with receipts on).
+    if (have.some((n) => /^button \W*Receipts to Nostr/.test(n))) {
+      for (const moved of ['switch Streaming payments', 'switch Streaming payments']) {
+        const i = missing.indexOf(moved); if (i >= 0) missing.splice(i, 1);
+      }
+    }
     t.equal('every control of the old view is on some screen', missing, []);
   }
 

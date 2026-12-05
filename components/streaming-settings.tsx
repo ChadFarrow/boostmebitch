@@ -264,23 +264,30 @@ function streamRateDescription(v: StreamRateView): string {
  * pubkey and there is no quieter version to send. A switch that reads ON while
  * nothing is ever published is the failure this repo keeps re-learning: a
  * silent correct decision is indistinguishable from a broken one.
+ *
+ * **It lives in the account menu, "Posting to Nostr"** (since the menu cleanup,
+ * on Chad's design canvas, 2026-12-05), beside the boost share choice it
+ * depends on: "Don't post" and "Anonymous" there both withhold every receipt.
+ * The wallet's Streaming screen keeps `<StreamReceiptsLink>`, which shows On or
+ * Off and opens this. `recheck` is that screen's share choice: the choice
+ * changes on the SAME screen now, so the notices re-read on each change, not
+ * only on a new identity.
  */
-function StreamReceipts() {
+export function StreamReceipts({ recheck }: { recheck?: string }) {
   const [on, setOn] = useState(() => storage.streamReceipts.get());
   const [totals, setTotals] = useState(() => storage.streamSummaries.get());
   const [landed, setLanded] = useState(true);
   // Read after mount: these depend on browser state the server render has no
   // view of, so deriving them during render is a hydration mismatch.
   //
-  // **Re-read on identity and on the modal opening, never once on mount.** This
-  // panel lives in <WalletModal>, which stays mounted across a sign-in and
-  // across a trip to the boost share picker, so a mount-only effect leaves the
-  // notices describing a state the user has already left — in both directions.
-  // Saying "receipts will publish" when they will not, and showing the Anonymous
+  // **Re-read on identity and on each share choice, never once on mount.** The
+  // share choice sits on the same screen as this switch, and an identity can
+  // change under an open menu, so a mount-only effect leaves the notices
+  // describing a state the user has already left — in both directions. Saying
+  // "receipts will publish" when they will not, and showing the Anonymous
   // warning after the user turned it off, are the same failure: a confident
   // wrong statement about whether a permanent public event is being written.
   const identity = useApp((st) => st.identity);
-  const walletOpen = useApp((st) => st.walletOpen);
   const [withheld, setWithheld] = useState<'none' | 'signed-out' | 'no-signer' | 'anonymous' | 'not-posting'>('none');
   useEffect(() => {
     // Mirrors `streamingMayPublish()` + the identity and signer gates in
@@ -292,7 +299,7 @@ function StreamReceipts() {
     else if (!storage.shareNostr.get()) setWithheld('not-posting');
     else if (storage.shareNostrAs.get() === 'site') setWithheld('anonymous');
     else setWithheld('none');
-  }, [identity, walletOpen]);
+  }, [identity, recheck]);
 
   function change(v: boolean) {
     setOn(v);
@@ -369,6 +376,57 @@ function StreamReceipts() {
           survive a reload.
         </p>
       )}
+    </div>
+  );
+}
+
+/**
+ * The wallet Streaming screen's row for the receipts switch, which moved to the
+ * account menu's "Posting to Nostr" screen (see `<StreamReceipts>`).
+ *
+ * It says On or Off, so the wallet still shows whether streaming publishes a
+ * listening log. Signed in, it closes the wallet and opens the account menu on
+ * that screen (`accountMenuAt`); the menu is a dropdown, not a <ModalShell>, so
+ * the wallet's closing history step cannot close it. Signed out there is no
+ * account menu, and nothing can publish anyway (a receipt is a signed event),
+ * so it opens sign-in OVER the wallet: closing one <ModalShell> and opening
+ * another in one press loses the second to the first one's history step (#617).
+ * The old "Nothing is published while you are signed out" notice is its value.
+ */
+function StreamReceiptsLink() {
+  const identity = useApp((st) => st.identity);
+  const [on] = useState(() => storage.streamReceipts.get());
+  function go() {
+    const app = useApp.getState();
+    if (!identity) { app.setSignInOpen(true); return; }
+    app.setWalletOpen(false);
+    app.setAccountMenuAt('posting');
+  }
+  const value = !on
+    ? 'Off'
+    : identity ? 'On' : 'On · nothing is published while you are signed out';
+  return (
+    <div className="mt-4 pt-1 border-t border-line">
+      <button
+        type="button"
+        data-receipts-link={on ? 'on' : 'off'}
+        onClick={go}
+        className="w-full min-h-[52px] py-2 flex items-center gap-3 text-left text-sm hover:text-nostr"
+      >
+        <span aria-hidden className="w-4 shrink-0 text-center text-nostr">◆</span>
+        <span className="min-w-0 flex-1">
+          <span className="block">Receipts to Nostr</span>
+          <span data-row-value className={`block text-[11px] ${on && !identity ? 'text-nostr' : 'text-muted'}`}>
+            {value}
+          </span>
+        </span>
+        <span aria-hidden className="text-muted">›</span>
+      </button>
+      <p className="text-[11px] text-muted">
+        {identity
+          ? 'Set in your account menu, under Posting to Nostr.'
+          : 'Sign in to set it: a receipt is signed with your Nostr key.'}
+      </p>
     </div>
   );
 }
@@ -511,7 +569,7 @@ export function StreamRate({
           </>
         )}
       </p>
-      {!showKey && <StreamReceipts />}
+      {!showKey && <StreamReceiptsLink />}
       {onDone && (
         <button
           onClick={onDone}

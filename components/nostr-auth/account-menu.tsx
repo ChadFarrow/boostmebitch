@@ -4,14 +4,19 @@ import { useMenuKeys } from '../use-menu-keys';
 import { usePathname, useRouter } from 'next/navigation';
 import { subscribeBunkerHealth, subscribeBunkerRestore, bunkerRefusal, restoreBunkerSigner, isKeyEphemeral, shortNpub, type NostrIdentity } from '@/lib/nostr';
 import { storage } from '@/lib/storage';
-import { useApp } from '@/lib/store';
+import { useApp, type AccountMenuScreen } from '@/lib/store';
+import { hasNwc } from '@/lib/v4v/nwc-state';
 import { getErrorMessage } from '@/lib/util';
 import { MutedAccountsSection } from './muted-accounts';
 import { ExportKeySection } from './export-key';
 import { ProfileEditor } from '../profile-editor';
-import { ThemeMenuLink } from '../theme-toggle';
+import { ThemeMenuRow } from '../theme-toggle';
 import { SpamMenuRow } from '../spam-toggle';
 import { NewBadgeMenuRow } from '../new-badge-toggle';
+import { ShareNostrPicker } from '../boost-modal/share-nostr-picker';
+import { useSharePicker } from '../boost-modal/use-share-picker';
+import { StreamReceipts } from '../streaming-settings';
+import { LABEL as FAVORITES_MODE_LABEL, useFavoritesMode } from '../favorites-privacy';
 import { BugReportModal } from '../bug-report-modal';
 import { BunkerApprovalNotice } from '../bunker-approval-notice';
 import { BunkerRestoreNotice } from '../bunker-restore-notice';
@@ -171,16 +176,7 @@ function BunkerHealthBanner({ stale, restoring }: { stale: boolean; restoring: b
  * load simply stops asking the signer, and the notices come back, which is
  * exactly the state the user is asking to return to.
  */
-function ListUnlockSection({ npub }: { npub: string }) {
-  // Read in an effect rather than during render: this is localStorage, so a
-  // render-time read differs between the server pass and the first client one
-  // and React calls that a hydration mismatch.
-  const [on, setOn] = useState(false);
-  // Again when <MutesSyncNotice> starts to load: its button is in this same menu
-  // and has just set the flag, so the way back shows at once.
-  const loading = useApp((s) => s.mutesLoading);
-  useEffect(() => { setOn(storage.listUnlock.get(npub)); }, [npub, loading]);
-
+function ListUnlockSection({ npub, on, onOff }: { npub: string; on: boolean; onOff: () => void }) {
   if (!on) return null;
 
   return (
@@ -190,11 +186,153 @@ function ListUnlockSection({ npub }: { npub: string }) {
       </p>
       <button
         type="button"
-        onClick={() => { storage.listUnlock.set(npub, false); setOn(false); }}
+        onClick={() => { storage.listUnlock.set(npub, false); onOff(); }}
         className="btn-inline text-[11px] text-muted hover:text-nostr mt-1"
       >
         ask me again instead
       </button>
+    </div>
+  );
+}
+
+/**
+ * Whether "open my private lists on load" is set for this account — the flag
+ * <ListUnlockSection> is the way out of, and half of what puts the "Keys &
+ * private lists" row in the menu.
+ *
+ * Read in an effect rather than during render: this is localStorage, so a
+ * render-time read differs between the server pass and the first client one
+ * and React calls that a hydration mismatch. Again when <MutesSyncNotice>
+ * starts to load: its button is in this same menu and has just set the flag,
+ * so the row shows at once.
+ */
+function useListUnlock(npub: string): [boolean, (v: boolean) => void] {
+  const [on, setOn] = useState(false);
+  const loading = useApp((s) => s.mutesLoading);
+  useEffect(() => { setOn(storage.listUnlock.get(npub)); }, [npub, loading]);
+  return [on, setOn];
+}
+
+/** The sub-screens of the open menu. `main` is the list of rows. */
+type Screen = 'main' | AccountMenuScreen | 'muted' | 'keys';
+
+const SCREEN_TITLE: Record<Exclude<Screen, 'main'>, string> = {
+  posting: 'Posting to Nostr',
+  muted: 'Muted accounts',
+  keys: 'Keys & private lists',
+};
+
+/**
+ * One row of the menu's first screen: a glyph, the label, its value on a line
+ * of its own under the label, and › — a row with › opens a screen inside this
+ * menu, the same pattern as the wallet's first screen (`<WalletRow>`).
+ *
+ * At least 52px tall, so every row is a full thumb's height on a phone. The
+ * value goes UNDER the label, never beside it: beside it, a 320px menu wrapped
+ * the label and the value to three lines (measured on the wallet rows, #806).
+ */
+function MenuRow({
+  id,
+  glyph,
+  label,
+  value,
+  warn = false,
+  onClick,
+  rowRef,
+}: {
+  id: string;
+  glyph: string;
+  label: string;
+  value?: string | null;
+  warn?: boolean;
+  onClick: () => void;
+  rowRef?: (el: HTMLButtonElement | null) => void;
+}) {
+  return (
+    <button
+      ref={rowRef}
+      type="button"
+      data-menu-row={id}
+      onClick={onClick}
+      className="w-full min-h-[52px] py-2 flex items-center gap-3 border-b border-bone/15 text-left text-sm hover:text-nostr"
+    >
+      <span aria-hidden className="w-4 shrink-0 text-center text-nostr">{glyph}</span>
+      <span className="min-w-0 flex-1">
+        <span className="block">{label}</span>
+        {value && (
+          <span data-row-value className={`block text-[11px] ${warn ? 'text-nostr' : 'text-muted'}`}>
+            {value}
+          </span>
+        )}
+      </span>
+      <span aria-hidden className="text-muted">›</span>
+    </button>
+  );
+}
+
+/** "Boosts: my feed" — the posting row's value, from the keys the boost modals write. */
+function postingSummary(): string {
+  const boosts = !storage.shareNostr.get()
+    ? 'not posted'
+    : storage.shareNostrAs.get() === 'site' ? 'anonymous' : 'my feed';
+  return `Boosts: ${boosts}${storage.streamReceipts.get() ? ' · receipts on' : ''}`;
+}
+
+/**
+ * "Posting to Nostr": everything this app posts in the user's name, in one
+ * place (Chad's design canvas, 2026-12-05). Nothing here is a new setting:
+ *
+ *   - the boost share choice is the SAME pair of keys the two boost modals
+ *     write (`useSharePicker`), drawn by the same `<ShareNostrPicker>`, so a
+ *     change in either place is a change in both. The modals keep their picker
+ *     for one boost;
+ *   - the streaming receipts and running totals moved here from the wallet,
+ *     beside the share choice that withholds them (`<StreamReceipts>`);
+ *   - favorites and the wallet backup keep their own controls, where their
+ *     confirmations and warnings live. This screen shows their state and goes
+ *     there.
+ */
+function PostingScreen({
+  identity,
+  onFavorites,
+  onWallet,
+}: {
+  identity: NostrIdentity;
+  onFavorites: () => void;
+  onWallet: () => void;
+}) {
+  const { shareNostr, setShareNostr, shareAs, setShareAs } = useSharePicker(identity);
+  const { mode, mounted } = useFavoritesMode();
+  const favorites = !mounted ? null : mode ? FAVORITES_MODE_LABEL[mode] : 'Not chosen yet';
+  // NWC is the one rail whose backup is a choice (the checkbox on its Wallet
+  // settings screen). Spark backs its seed up by itself and WebLN has nothing
+  // to back up, so for those the row only goes to the wallet.
+  const backup = hasNwc()
+    ? (storage.nwcBackup.get(identity.npub) ? 'NWC: on, encrypted' : 'NWC: off')
+    : null;
+  return (
+    <div data-menu-screen="posting">
+      <p className="text-[11px] text-muted mb-3">What this app posts in your name, in one place.</p>
+      <p className="text-[11px] uppercase tracking-widest text-muted mb-1.5">Boosts and Boost all</p>
+      <ShareNostrPicker
+        signedIn
+        share={shareNostr}
+        shareAs={shareAs}
+        onShareChange={setShareNostr}
+        onShareAsChange={setShareAs}
+        noteNoun="A public note"
+      />
+      <p className="text-[11px] text-muted mt-1.5">
+        The boost window shows the same choice. A change there changes it here.
+      </p>
+      <StreamReceipts recheck={`${shareNostr}:${shareAs}`} />
+      <div className="mt-3 border-t border-bone/15">
+        <MenuRow id="favorites" glyph="♡" label="Favorites list" value={favorites} onClick={onFavorites} />
+        <MenuRow id="wallet-backup" glyph="⚡" label="Wallet backup" value={backup} onClick={onWallet} />
+      </div>
+      <p className="text-[11px] text-muted mt-2">
+        LIKE, comments and zaps are public each time you press them.
+      </p>
     </div>
   );
 }
@@ -221,6 +359,9 @@ export function AccountMenu({
   triggerClassName?: string;
 }) {
   const [open, setOpen] = useState(false);
+  // Which screen of the open menu shows. Every open starts on `main`, except an
+  // open that another surface asks for (`accountMenuAt`, below).
+  const [screen, setScreen] = useState<Screen>('main');
   const [editing, setEditing] = useState(false);
   const [reporting, setReporting] = useState(false);
   // `overlay` only: where the panel's top goes, just under the button. In the
@@ -247,6 +388,32 @@ export function AccountMenu({
     setOverlayTop(Math.round(el.getBoundingClientRect().bottom - base + 8));
   }, [overlay]);
   useEffect(() => { measureOverlayTop(); }, [measureOverlayTop, open]);
+
+  // The header form: the room between the panel's top and the dock, measured
+  // while open. The header is `sticky` and a stacking context of its own at
+  // z-20, under the dock's z-30, so the panel neither scrolls with the page
+  // nor paints over the dock: a panel taller than the room put its last rows
+  // (Report a bug, Sign out) under the tab bar at 320×568, where no scroll
+  // reaches them (e2e:accountmenu §8). So it caps itself and scrolls, as the
+  // `overlay` form does. The dock's top is the mini-bar's when something
+  // plays, else the tab bar's; both are measured, never a literal height.
+  const [headerRoom, setHeaderRoom] = useState<number | null>(null);
+  useEffect(() => {
+    if (overlay || !open) return;
+    const measure = () => {
+      const el = triggerRef.current;
+      if (!el) return;
+      const top = el.getBoundingClientRect().bottom + 8;
+      const dock = [...document.querySelectorAll<HTMLElement>('[data-mini-player], nav[aria-label="Main"]')]
+        .map((d) => d.getBoundingClientRect())
+        .filter((r) => r.height > 0)
+        .reduce((min, r) => Math.min(min, r.top), window.innerHeight);
+      setHeaderRoom(Math.max(160, Math.floor(dock - top - 8)));
+    };
+    measure();
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, [overlay, open]);
   const [signerStale, setSignerStale] = useState(false);
   // Subscribed ONCE here and passed down, like `signerStale` and for the same
   // reason: the banner's disabled Reconnect and the notice's sentence are two
@@ -272,6 +439,36 @@ export function AccountMenu({
   const menuRef = useRef<HTMLDivElement | null>(null);
   const close = useCallback(() => setOpen(false), []);
   useMenuKeys({ open, menuRef, triggerRef, close });
+
+  // Focus follows the screen, as in the wallet's screens: a sub-screen focuses
+  // its "← Account", and back focuses the row that opened it. Without it, the
+  // pressed row unmounts and focus falls to <body>, outside the menu, where the
+  // arrow keys of `useMenuKeys` do nothing and Tab does not close the menu.
+  const backRef = useRef<HTMLButtonElement | null>(null);
+  const rowRefs = useRef<Partial<Record<Screen, HTMLButtonElement | null>>>({});
+  const lastScreen = useRef<Screen>('main');
+  useEffect(() => {
+    const from = lastScreen.current;
+    lastScreen.current = screen;
+    if (!open || from === screen) return;
+    if (screen !== 'main') backRef.current?.focus();
+    else rowRefs.current[from]?.focus();
+  }, [screen, open]);
+
+  // Another surface asks for a screen: the wallet's Streaming screen opens
+  // "Posting to Nostr", where the receipts switch moved. Two of these menus can
+  // be mounted — the header's, and the fullscreen player's `overlay` copy — so
+  // only the one on screen acts: the player's while the player is expanded,
+  // else the header's. The one that acts clears the request.
+  const menuAt = useApp((s) => s.accountMenuAt);
+  const playerExpanded = useApp((s) => s.playerExpanded);
+  useEffect(() => {
+    if (!menuAt || overlay !== playerExpanded) return;
+    useApp.getState().setAccountMenuAt(null);
+    measureOverlayTop();
+    setScreen(menuAt);
+    setOpen(true);
+  }, [menuAt, overlay, playerExpanded, measureOverlayTop]);
 
   // BOTH SIGNER SIGNALS LIVE INSIDE THE CLOSED MENU, AND THAT IS WHY NEITHER
   // ARRIVED. The page-load bunker restore is the one handshake nobody is
@@ -314,15 +511,45 @@ export function AccountMenu({
   // interrupts the sites home page"); with it in here, this dot is the only
   // thing a closed menu shows about it.
   const mutesShut = useApp((s) => s.mutesSync === 'degraded');
+  const mutedCount = useApp((s) => s.mutedPubkeys.size);
+  const [listUnlock, setListUnlock] = useListUnlock(identity.npub);
 
   const name = identity.profile?.display_name || identity.profile?.name;
   const pic = identity.profile?.picture;
+
+  // Read only while open: the menu body renders on the client only, after a
+  // press, so this localStorage read cannot differ from a server pass.
+  const keysValue = open
+    ? [
+        storage.signer.get() === 'local' && 'Your private key',
+        listUnlock && 'Private lists open by themselves',
+      ].filter(Boolean).join(' · ') || null
+    : null;
+
+  // Leave the menu for a page. `overlay`: the player closes once the ADDRESS
+  // has reached the page, not before. A live page (`/live/<npub>`,
+  // `/stream/<naddr>`) sends a closing player home, and that newer push
+  // discarded the pending one — the press ended on `/` (review of #549). Once
+  // the address has changed, that page is gone and its effect cannot run.
+  function goTo(to: string) {
+    setOpen(false);
+    if (overlay) {
+      if (pathname === to) useApp.getState().setPlayerExpanded(false);
+      else collapseOnArrival.current = to;
+    }
+    router.push(to);
+  }
 
   return (
     <div ref={wrapperRef} className="relative">
       <button
         ref={triggerRef}
-        onClick={() => { measureOverlayTop(); setOpen((o) => !o); }}
+        onClick={() => {
+          measureOverlayTop();
+          lastScreen.current = 'main';
+          setScreen('main');
+          setOpen((o) => !o);
+        }}
         className={`btn-ghost group flex items-center gap-2 ${overlay ? 'px-2 py-1 text-xs' : ''} ${triggerClassName}`}
         aria-haspopup="menu"
         aria-expanded={open}
@@ -415,101 +642,165 @@ export function AccountMenu({
           // under Safari's bars) an open mute list or a banner pushed "sign out"
           // and "report a bug" below the edge, unreachable (review of #549) —
           // the ⋯ panel in the same bar caps itself the same way.
-          className={`${overlay ? 'fixed right-4 overflow-y-auto overscroll-contain' : 'absolute right-0 top-full mt-2'} w-[min(360px,calc(100vw-2rem))] card bg-ink p-4 z-30 shadow-xl`}
+          className={`${overlay ? 'fixed right-4' : 'absolute right-0 top-full mt-2'} overflow-y-auto overscroll-contain w-[min(360px,calc(100vw-2rem))] card bg-ink p-4 z-30 shadow-xl`}
           style={overlay ? {
             top: overlayTop ?? 64,
             maxHeight: `calc(100dvh - ${overlayTop ?? 64}px - max(0.5rem, env(safe-area-inset-bottom)))`,
-          } : undefined}
+          } : headerRoom ? { maxHeight: headerRoom } : undefined}
         >
-          <div className="border-b border-bone/15 pb-3 mb-3">
-            <div className="text-sm">{name || 'Anon'}</div>
-            <div className="text-[10px] text-muted truncate">{shortNpub(identity.npub, 8)}</div>
-            <div className="flex items-center gap-2 mt-2">
+          {screen === 'main' ? (
+            <>
+              <div className="border-b border-bone/15 pb-3 mb-3">
+                <div className="text-sm">{name || 'Anon'}</div>
+                <div className="text-[10px] text-muted truncate">{shortNpub(identity.npub, 8)}</div>
+                <div className="flex items-center gap-2 mt-2">
+                  <button
+                    onClick={() => { setEditing(true); setOpen(false); }}
+                    className="btn-ghost text-[10px] py-1 px-2"
+                  >
+                    edit profile
+                  </button>
+                  {/* The one place "my boosts" belongs now that the lookup lives in
+                      the podcast search box: that box takes an npub the user has to
+                      have to hand, and nobody has their own npub to hand. This is
+                      where the rest of their identity already is. */}
+                  <button
+                    onClick={() => goTo(`/npub/${identity.npub}`)}
+                    className="btn-ghost text-[10px] py-1 px-2"
+                  >
+                    my boosts
+                  </button>
+                </div>
+              </div>
+
+              {/* Beside the health banner, never instead of it: they say opposite
+                  things. Stale means the transport looks dead; this means it
+                  demonstrably is not — the signer answered, it just answered "not
+                  yet". The one that matters here is the "Stop waiting" control,
+                  which is otherwise only reachable from the boost modal. */}
+              <BunkerApprovalNotice className="mb-3" />
+              {/* Repeated inside the panel because opening the menu unmounts the
+                  anchored copy above, and a user who opens it MID-RESTORE is the one
+                  most likely to be looking for exactly this. It counts from the
+                  module's own timestamp, so it opens at the real elapsed figure
+                  rather than restarting at zero. */}
+              <BunkerRestoreNotice className="mb-3" />
+              <BunkerHealthBanner stale={signerStale} restoring={restoring} />
+              <LocalKeyEphemeralBanner />
+              {/* Beside the mute list it is about. It renders null unless a private
+                  half exists and stayed shut. */}
+              <MutesSyncNotice />
+
+              {/* THE ROWS (Chad's design canvas, 2026-12-05: "rows, not
+                  buttons"). A row with › opens a screen inside this menu; the
+                  switches change in place and do NOT close the menu, because
+                  their change lands on the page behind it and a visitor wants to
+                  see it land. Nothing that was in this menu went away: muted
+                  accounts and the keys moved one level down, and "Posting to
+                  Nostr" is new. */}
+              <div data-menu-screen="main">
+                <MenuRow
+                  id="posting"
+                  glyph="◆"
+                  label="Posting to Nostr"
+                  value={postingSummary()}
+                  onClick={() => setScreen('posting')}
+                  rowRef={(el) => { rowRefs.current.posting = el; }}
+                />
+                {/* Only with a mute in the list, as before the rows: an empty
+                    list is a screen with nothing to do. */}
+                {mutedCount > 0 && (
+                  <MenuRow
+                    id="muted"
+                    glyph="⊖"
+                    label="Muted accounts"
+                    value={`${mutedCount} ${mutedCount === 1 ? 'account' : 'accounts'}`}
+                    onClick={() => setScreen('muted')}
+                    rowRef={(el) => { rowRefs.current.muted = el; }}
+                  />
+                )}
+                {/* Reading preferences. The `-mx-3` wrapper puts each row's label
+                    on the same x as the rows above while its hover fill reaches
+                    toward the card's edge. Not in the overlay form: the
+                    fullscreen player is a media surface, and the header on every
+                    other route carries them. The theme row is the signed-out
+                    menu's <ThemeMenuRow>; it was a "light mode" chip in this
+                    menu's footer. */}
+                {!overlay && (
+                  <div className="-mx-3 border-b border-bone/15">
+                    <SpamMenuRow />
+                    <NewBadgeMenuRow />
+                    <ThemeMenuRow />
+                  </div>
+                )}
+                {/* Only when one of its two applies — a key stored on this
+                    device, or private lists that open by themselves — as each
+                    section rendered only then before the rows. */}
+                {keysValue && (
+                  <MenuRow
+                    id="keys"
+                    glyph="⚿"
+                    label="Keys & private lists"
+                    value={keysValue}
+                    onClick={() => setScreen('keys')}
+                    rowRef={(el) => { rowRefs.current.keys = el; }}
+                  />
+                )}
+                {/* Opens <BugReportModal>, which asks first and then opens a
+                    pre-filled GitHub issue; see lib/bug-report.ts. No ›: it
+                    leaves the menu. The empty glyph cell keeps the label on the
+                    rows' x and keeps the button's text exactly its label. */}
+                <button
+                  type="button"
+                  data-menu-row="bug"
+                  onClick={() => { setOpen(false); setReporting(true); }}
+                  className="w-full min-h-[44px] py-2 flex items-center gap-3 border-b border-bone/15 text-left text-sm hover:text-nostr"
+                >
+                  <span aria-hidden className="w-4 shrink-0" />
+                  Report a bug
+                </button>
+                <button
+                  type="button"
+                  data-menu-row="signout"
+                  onClick={() => { onSignOut(); setOpen(false); }}
+                  className="w-full min-h-[44px] py-2 flex items-center gap-3 text-left text-sm text-muted hover:text-nostr"
+                >
+                  <span aria-hidden className="w-4 shrink-0" />
+                  Sign out
+                </button>
+              </div>
+            </>
+          ) : (
+            <div>
               <button
-                onClick={() => { setEditing(true); setOpen(false); }}
-                className="btn-ghost text-[10px] py-1 px-2"
-              >
-                edit profile
-              </button>
-              {/* The one place "my boosts" belongs now that the lookup lives in
-                  the podcast search box: that box takes an npub the user has to
-                  have to hand, and nobody has their own npub to hand. This is
-                  where the rest of their identity already is. */}
-              <button
-                onClick={() => {
-                  setOpen(false);
-                  const to = `/npub/${identity.npub}`;
-                  if (overlay) {
-                    if (pathname === to) useApp.getState().setPlayerExpanded(false);
-                    else collapseOnArrival.current = to;
-                  }
-                  router.push(to);
-                }}
-                className="btn-ghost text-[10px] py-1 px-2"
-              >
-                my boosts
-              </button>
-            </div>
-          </div>
-
-          {/* Beside the health banner, never instead of it: they say opposite
-              things. Stale means the transport looks dead; this means it
-              demonstrably is not — the signer answered, it just answered "not
-              yet". The one that matters here is the "Stop waiting" control,
-              which is otherwise only reachable from the boost modal. */}
-          <BunkerApprovalNotice className="mb-3" />
-          {/* Repeated inside the panel because opening the menu unmounts the
-              anchored copy above, and a user who opens it MID-RESTORE is the one
-              most likely to be looking for exactly this. It counts from the
-              module's own timestamp, so it opens at the real elapsed figure
-              rather than restarting at zero. */}
-          <BunkerRestoreNotice className="mb-3" />
-          <BunkerHealthBanner stale={signerStale} restoring={restoring} />
-          <LocalKeyEphemeralBanner />
-          {/* Beside the mute list it is about. It renders null unless a private
-              half exists and stayed shut. */}
-          <MutesSyncNotice />
-
-          {/* A reading preference, beside the mute list it works with. The `-mx-3`
-              wrapper puts the row's label on the same x as the name above while its
-              hover fill reaches toward the card's edge. Not in the overlay
-              form, as the theme link is not: the fullscreen player is a media
-              surface, and the header on every other route carries it. */}
-          {!overlay && <div className="-mx-3"><SpamMenuRow /><NewBadgeMenuRow /></div>}
-
-          <MutedAccountsSection />
-
-          <ExportKeySection />
-
-          <ListUnlockSection npub={identity.npub} />
-
-
-          {/* The theme control lives here now rather than in the page header,
-              where a rarely-touched preference sat among primary actions as
-              the one bare icon in a row of bordered chips. It does NOT close
-              the menu: flipping the palette is something you want to see land,
-              and closing the thing you are looking at to show you the result
-              hides half of it. "sign out" closes because it has to. */}
-          <div className="border-t border-bone/15 mt-4 pt-3 flex flex-wrap items-center justify-between gap-3">
-            <button
-              onClick={() => { onSignOut(); setOpen(false); }}
-              className="btn-mini"
-            >
-              sign out
-            </button>
-            <div className="flex flex-wrap items-center justify-end gap-2">
-              {/* Opens <BugReportModal>, which asks first and then opens a
-                  pre-filled GitHub issue; see lib/bug-report.ts. */}
-              <button
+                ref={backRef}
                 type="button"
-                onClick={() => { setOpen(false); setReporting(true); }}
-                className="btn-mini"
+                data-menu-back
+                onClick={() => setScreen('main')}
+                className="btn-mini mb-3"
               >
-                report a bug
+                ← Account
               </button>
-              {!overlay && <ThemeMenuLink />}
+              <h4 className="font-display text-lg leading-tight mb-2">{SCREEN_TITLE[screen]}</h4>
+              {screen === 'posting' && (
+                <PostingScreen
+                  identity={identity}
+                  onFavorites={() => goTo('/favorites')}
+                  onWallet={() => { setOpen(false); useApp.getState().setWalletOpen(true); }}
+                />
+              )}
+              {screen === 'muted' && <MutedAccountsSection />}
+              {screen === 'keys' && (
+                <div data-menu-screen="keys">
+                  <ExportKeySection />
+                  <ListUnlockSection npub={identity.npub} on={listUnlock} onOff={() => setListUnlock(false)} />
+                  {!keysValue && (
+                    <p className="text-[11px] text-muted">Nothing to set here on this device now.</p>
+                  )}
+                </div>
+              )}
             </div>
-          </div>
+          )}
         </div>
       )}
 

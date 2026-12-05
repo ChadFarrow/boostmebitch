@@ -23,6 +23,9 @@ import { downloadManager } from './downloads/download-manager';
 /** Which view the sign-in modal opens on. See `signInIntent` below. */
 export type SignInIntent = 'default' | 'google';
 
+/** A screen of <AccountMenu> that another surface can open it on (`accountMenuAt`). */
+export type AccountMenuScreen = 'posting';
+
 /** See `favoritesSync` below. */
 export type FavoritesSyncStatus = 'idle' | 'loading' | 'ok' | 'degraded' | 'off';
 
@@ -396,6 +399,14 @@ interface AppState {
   // independent of Nostr: connecting a wallet never requires an identity.
   walletOpen: boolean;
   setWalletOpen: (b: boolean) => void;
+
+  // A request to open <AccountMenu> on one of its screens, from a surface that
+  // does not own the menu: the wallet's Streaming screen links to "Posting to
+  // Nostr", where the receipts switch lives. The menu that acts on it clears
+  // it. Two menus can be mounted (the header's, and the fullscreen player's
+  // `overlay` copy); the one that is on screen acts — see <AccountMenu>.
+  accountMenuAt: AccountMenuScreen | null;
+  setAccountMenuAt: (s: AccountMenuScreen | null) => void;
 
   // True while a wallet we have positive evidence for is coming back up on
   // page load. Without it the header reads `hasAnyWallet()`, which is false
@@ -1410,6 +1421,9 @@ export const useApp = create<AppState>((set, get) => ({
 
   walletOpen: false,
   setWalletOpen: (b) => set({ walletOpen: b }),
+
+  accountMenuAt: null,
+  setAccountMenuAt: (s) => set({ accountMenuAt: s }),
 
   walletRestoring: false,
   setWalletRestoring: (b) => set({ walletRestoring: b }),
