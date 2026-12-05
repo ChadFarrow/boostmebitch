@@ -20,10 +20,12 @@
 // needed, and `/api/*` is answered with a fixture show, so Podcast Index is
 // never asked.
 //
-// hls.js runs only where the browser has no HLS of its own. Chrome has its own
-// (it reports an EMPTY `seekable` on a live stream, so A cannot move it), so
-// the hls.js runs hide `application/vnd.apple.mpegurl` from `canPlayType` —
-// what Firefox gets. The native run checks that nothing changed in Chrome.
+// Chrome has an HLS player of its own, and it reports an EMPTY `seekable` on a
+// live stream, so A cannot move it. Since 2026-12-05 desktop Chromium skips it
+// for a live stream (`liveHlsPrefersHlsJs`); the runs before the last hide
+// `application/vnd.apple.mpegurl` from `canPlayType` anyway — what Firefox
+// gets. The last run checks both Chrome routes with no stub: the desktop one
+// (hls.js, A in place) and Android's (the native <audio>, unchanged).
 // iPhone Safari's native seek-back is NOT driven here: it needs WebKit.
 //
 // Needs the app (`npm run dev`, `APP_URL` if not :3000) and `ffmpeg`.
@@ -135,7 +137,7 @@ const SHOW = { id: 990501, podcastGuid: GUID, title: 'Live Start Fixture', autho
   artwork: 'https://img.example.invalid/show.png', url: 'https://feeds.example.invalid/livestart.xml', episodeCount: 1 };
 
 /** Opens the app with the fixture show live on `streamUrl`, and plays it. */
-async function open({ name, streamUrl, forceHlsJs, metrics }) {
+async function open({ name, streamUrl, forceHlsJs, metrics, userAgent }) {
   const browser = await launchChrome({ name: `livestart-${name}-${process.env.CLAUDE_CODE_SESSION_ID ?? 'run'}`, autoplay: true, args: ['--disable-gpu'] });
   const p = browser.page;
   const now = Math.floor(Date.now() / 1000);
@@ -172,6 +174,7 @@ async function open({ name, streamUrl, forceHlsJs, metrics }) {
   }
   await p.send('Page.addScriptToEvaluateOnNewDocument', { source: boot });
   await p.send('Emulation.setDeviceMetricsOverride', metrics);
+  if (userAgent) await p.send('Emulation.setUserAgentOverride', { userAgent });
   if (metrics.mobile) await p.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
   await p.send('Page.navigate', { url: `${APP}/?podcast=${GUID}&episode=${LIVE_GUID}&t=0` });
   return { browser, p };
@@ -333,13 +336,36 @@ await startDepth({ name: 'short-window-phone', segs: SHORT, window: 6, metrics: 
   await run.browser.close();
 }
 
-// 7. Chrome's own HLS (no canPlayType stub): it reports no `seekable` window
-//    on a live stream, so A has nothing to move, and nothing may change.
+// 7. No canPlayType stub: what each Chrome does with a live stream on its own.
+//    a. Desktop Chrome ("HeadlessChrome" counts) takes hls.js, so A applies.
+//    b. Android Chrome keeps its own HLS player on the <audio>: no `seekable`
+//       window, so A has nothing to move, and nothing may change there.
+const ANDROID_UA = 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Mobile Safari/537.36';
 {
-  const name = 'chrome-native';
+  const name = 'chrome-desktop';
   const b = broadcast(SHORT, 17);
-  console.log(`\n${name}: Chrome's own HLS player`);
+  const want = liveStartDepth(b.windowSec(), b.td);
+  console.log(`\n${name}: desktop Chrome, no stub; expected start ${want.toFixed(1)} s behind`);
   const run = await open({ name, streamUrl: ORIGIN + b.url, forceHlsJs: false, metrics: DESKTOP });
+  if (await playingIn(run.p)) {
+    await wait(8000);
+    const s = await run.p.js(STATE);
+    const lines = await plog(run.p);
+    t.ok(`${name}: hls.js plays it (a blob: on the <video>), not Chrome's own player`, s.tag === 'VIDEO' && s.blob && !s.paused, JSON.stringify(s));
+    t.ok(`${name}: it plays ${(want - b.td - 1).toFixed(1)}..${(want + b.td + 2).toFixed(1)} s behind`,
+      s.latency >= want - b.td - 1 && s.latency <= want + b.td + 2, `latency ${s.latency?.toFixed(1)}`);
+    t.ok(`${name}: the playback log names the depth`, lines.some((l) => new RegExp(` live\\.depth el=v depth=${Math.round(want)} `).test(l)), lines.slice(-8).join('\n         '));
+    t.ok(`${name}: the <audio> never got the playlist`, !lines.some((l) => / src el=a kind=hls/.test(l)));
+  } else {
+    t.fail(`${name}: it plays`, JSON.stringify(await run.p.js(STATE)));
+  }
+  await run.browser.close();
+}
+{
+  const name = 'chrome-android';
+  const b = broadcast(SHORT, 17);
+  console.log(`\n${name}: Chrome on Android, its own HLS player`);
+  const run = await open({ name, streamUrl: ORIGIN + b.url, forceHlsJs: false, metrics: PHONE, userAgent: ANDROID_UA });
   if (await playingIn(run.p)) {
     await wait(5000);
     const s = await run.p.js(STATE);

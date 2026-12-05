@@ -169,3 +169,33 @@ export function liveInGap(b: Ranges, pos: number): boolean {
 export function liveHoldDone(aheadSec: number | null, goalSec: number, heldMs: number): boolean {
   return (aheadSec ?? 0) >= goalSec || heldMs >= LIVE_HOLD_MAX_MS;
 }
+
+/**
+ * Whether a live HLS stream goes to hls.js even where the browser has its own
+ * HLS player: desktop Chromium only — Chrome, Edge, Brave, Opera (Chad,
+ * 2026-12-05: "yes, move Chrome to the Firefox player too").
+ *
+ * WHY. Chrome's own HLS player gives a live stream an EMPTY `seekable`, so
+ * neither the start depth nor the rebuffer hold above can reach it: on
+ * zap.stream it started about 6 s behind the edge (measured 2026-12-05).
+ * hls.js is the player Firefox already runs, on the <video>.
+ *
+ * NOT ON ANDROID. hls.js plays on the <video>, and Chromium suspends a hidden
+ * <video> with sound on Android (a locked screen, another app) unless the
+ * listener resumes it from the notification; the native <audio> keeps
+ * playing. Neither was measured in the app, and a live show that stops when
+ * the phone locks is worse than one that starts close to the edge.
+ * NOT ON APPLE WEBKIT (every iPhone and iPad browser, desktop Safari): the
+ * native player stays, with the start depth's seek back.
+ *
+ * By user agent, because the question is WHOSE native player this is, and no
+ * feature test tells Chrome's from Safari's before a stream has played.
+ * `appleMobile` is `backgroundPausesVideo()` (iPadOS says "Macintosh").
+ * "HeadlessChrome" matches on purpose: the e2e scripts drive the route a
+ * desktop Chrome takes.
+ */
+export function liveHlsPrefersHlsJs(userAgent: string, appleMobile: boolean, hasMediaSource: boolean): boolean {
+  if (appleMobile || !hasMediaSource) return false;
+  if (/\bAndroid\b/i.test(userAgent)) return false;
+  return /Chrome\/\d/.test(userAgent);
+}
