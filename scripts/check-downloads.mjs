@@ -29,6 +29,11 @@
 // `navigator.storage.estimate()` is simply unavailable, which is a DEAD BUTTON
 // on the device this app is mostly listened on rather than a refusal.
 //
+// `DownloadSlots` (2026-12-05) is the engine's queue as a pure state machine:
+// one download at a time, two while the one running is slow, never three. It
+// fails quietly both ways — a slow host holds the whole queue, or a pool starves
+// the episode that plays — so it is driven here with a fake clock.
+//
 // `albumPlan` and `groupDownloads` came later, and fail the same quiet way:
 // the first states a spend the press will not make, the second lumps every
 // download that names no show into one nameless entry. Each has its own
@@ -52,8 +57,9 @@
 // invent: the double redirect, the `.wav`, the query string that is part of the
 // signature.
 
-import { albumPlan, batchStep, groupDownloads, newEpisodesBatchPlan, chaptersRequestUrl, downloadFailureMessage, downloadKey, isDownloadable, proxiedAudioUrl, roomVerdict, transcriptRequestUrl } from '../lib/downloads/download-rules.ts';
+import { DOWNLOAD_GATE_TICK_MS, PROXY_TIME_LIMIT_MS, brokeOffMessage, endedShortMessage, DownloadSlots, MAX_DOWNLOADS_AT_ONCE, SLOW_DOWNLOAD_BYTES_PER_SEC, SLOW_DOWNLOAD_WINDOW_MS, albumPlan, batchStep, groupDownloads, newEpisodesBatchPlan, chaptersRequestUrl, downloadFailureMessage, downloadKey, isDownloadable, proxiedAudioUrl, roomVerdict, transcriptRequestUrl } from '../lib/downloads/download-rules.ts';
 import { deletesAfterPlay, downloadEpisodeId, isHlsUrl } from '../lib/util.ts';
+import { readFileSync } from 'node:fs';
 import { importFreeProblems, explainImportFree } from './import-free.mjs';
 import { replayVectors } from './replay-vectors.mjs';
 
@@ -125,6 +131,18 @@ function checkBatch(label, rows, expected, { alsoNaive = false, room } = {}) {
   const args = room === undefined ? [rows] : [rows, room];
   compare(label, newEpisodesBatchPlan(...args), expected);
   vectors.push({ label, kind: 'batch', args, alsoNaive });
+}
+
+/** A brokeOffMessage vector: bytes in, the length stated, the sentence. */
+function checkBroke(label, args, expected, { alsoNaive = false } = {}) {
+  compare(label, brokeOffMessage(...args), expected);
+  vectors.push({ label, kind: 'broke', args, alsoNaive });
+}
+
+/** An endedShortMessage vector: bytes in, the length stated, ms since the proxied request. */
+function checkShort(label, args, expected, { alsoNaive = false } = {}) {
+  compare(label, endedShortMessage(...args), expected);
+  vectors.push({ label, kind: 'short', args, alsoNaive });
 }
 
 /** A batchStep vector (#793): the facts of one row, and the step it gets. */
@@ -772,6 +790,158 @@ section('DOWNLOAD + QUEUE ALL removes a row only when its episode is on the devi
   checkStep('a stream the queue refused keeps its row', f({ streamOnly: true, enqueueTried: true }), 'leave-not-queued');
 }
 
+/** Accidentally Interesting EP 020, `Content-Range` total, measured 2026-12-05. */
+const EP020_BYTES = 222_383_247;
+// ---------------------------------------------------------------------------
+section('A connection that broke mid-file says how far it got');
+// ---------------------------------------------------------------------------
+checkBroke('a break at 28 MB of the 222 MB file', [28_000_000, EP020_BYTES], 'The connection broke after 28 MB of 222 MB. Retry it.');
+checkBroke('a small file keeps one decimal', [1_200_000, 2_400_000], 'The connection broke after 1.2 MB of 2.4 MB. Retry it.');
+checkBroke('no stated length: how far, and no total', [5_000_000, null], 'The connection broke after 5.0 MB. Retry it.');
+checkBroke('nothing arrived: it never started', [0, 222_383_247], 'The connection broke before any audio arrived. Retry it.');
+checkBroke('a total that is not larger says nothing false', [3_000_000, 3_000_000], 'The connection broke after 3.0 MB. Retry it.');
+
+// ---------------------------------------------------------------------------
+section('A proxied download that ended short says how far, and names the route\'s time limit when it was that');
+// ---------------------------------------------------------------------------
+// Chad's case, 2026-12-05: Vercel ended /api/audio at 300 s, 28 MB into EP 020.
+checkShort('the time limit: 28 MB of 222 MB after 301 s', [28_000_000, EP020_BYTES, 301_000],
+  "Stopped after 28 MB of 222 MB: this host is too slow for our server's 5-minute limit. Play it online.");
+checkShort('exactly the limit counts as the limit', [28_000_000, EP020_BYTES, PROXY_TIME_LIMIT_MS],
+  "Stopped after 28 MB of 222 MB: this host is too slow for our server's 5-minute limit. Play it online.");
+checkShort('younger than the limit: it was not the limit, so retry', [1_500_000, 3_000_000, 4_000],
+  'The download stopped after 1.5 MB of 3.0 MB. Retry it.');
+checkShort('a second under the limit is still not the limit', [28_000_000, EP020_BYTES, PROXY_TIME_LIMIT_MS - 1_000],
+  'The download stopped after 28 MB of 222 MB. Retry it.');
+{
+  // Next reads `maxDuration` as a literal, so the route cannot import the
+  // constant: read its source instead.
+  const route = readFileSync(new URL('../app/api/audio/route.ts', import.meta.url), 'utf8');
+  const m = /^export const maxDuration = (\d+);/m.exec(route);
+  compare('PROXY_TIME_LIMIT_MS is the route\'s maxDuration', m ? Number(m[1]) * 1000 : null, PROXY_TIME_LIMIT_MS);
+}
+
+// ---------------------------------------------------------------------------
+section('One download at a time — unless every one running is SLOW, and never more than two');
+// ---------------------------------------------------------------------------
+// THE ENGINE'S OWN QUEUE, driven with a fake clock. `DownloadSlots` is the
+// class `download-manager.ts` asks before every download; these runs feed it a
+// fake SLOW host (94 KB/s — Accidentally Interesting, measured by Chad on
+// 2026-12-05, its EP 020 is 222,383,247 bytes) and fake FAST ones, tick it the
+// way the engine does (every DOWNLOAD_GATE_TICK_MS), and record when each
+// download started and how many ever ran at once.
+//
+// Each vector names the wrong version it was written against (`naive`), and the
+// replay below runs that version on the same run: a pool of two, an average
+// since the start, a verdict before the window is full, a third admitted when
+// both are slow, a download that stays "slow" once it was, and a freeze that
+// does not restart the windows.
+const SLOW_BPS = 94_000;
+const FAST_BPS = 2_000_000;
+const EP020 = EP020_BYTES;
+/** One simulated run. `sources` all ask at t=0, in order; `rate(t)` is bytes/s
+ *  at absolute time t (seconds). `restartAt` (seconds) calls restartWindows. */
+function simulateGate(Gate, { sources, restartAt = [], untilS = 3000 }) {
+  const g = new Gate();
+  const STEP = 500;
+  let now = 0;
+  const run = new Map();
+  const started = {};
+  const ended = {};
+  let most = 0;
+  const begin = (keys) => { for (const k of keys) { run.set(k, 0); started[k] = now / 1000; } };
+  for (const s of sources) begin(g.ask(s.key, now));
+  most = Math.max(most, run.size);
+  while (now < untilS * 1000 && Object.keys(ended).length < sources.length) {
+    now += STEP;
+    if (restartAt.includes(now / 1000)) g.restartWindows(now);
+    for (const s of sources) {
+      if (!run.has(s.key)) continue;
+      const got = Math.min(s.size, run.get(s.key) + (s.rate(now / 1000) * STEP) / 1000);
+      run.set(s.key, got);
+      g.bytes(s.key, Math.floor(got), now);
+      if (got >= s.size) { run.delete(s.key); ended[s.key] = now / 1000; begin(g.leave(s.key, now)); }
+    }
+    if (now % DOWNLOAD_GATE_TICK_MS === 0) begin(g.tick(now));
+    most = Math.max(most, run.size);
+  }
+  return { started, most };
+}
+const gateRuns = {
+  slowThenFast: { sources: [
+    { key: 'A', size: EP020, rate: () => SLOW_BPS },
+    { key: 'B', size: 50_000_000, rate: () => FAST_BPS },
+    { key: 'C', size: 50_000_000, rate: () => FAST_BPS },
+  ] },
+  fastFirst: { sources: [
+    // 300 KB/s is above the line, and 12 MB at that speed runs 40 s — longer
+    // than a window, so a gate that judged it slow would have had the chance.
+    { key: 'A', size: 12_000_000, rate: () => 300_000 },
+    { key: 'B', size: 10_000_000, rate: () => FAST_BPS },
+  ] },
+  twoSlow: { sources: [
+    { key: 'A', size: 10_000_000, rate: () => SLOW_BPS },
+    { key: 'B', size: 20_000_000, rate: () => SLOW_BPS },
+    { key: 'C', size: 10_000_000, rate: () => FAST_BPS },
+  ] },
+  silentHost: { sources: [
+    // Nothing for 40 s (a first byte that never comes, a stall), then fast.
+    { key: 'A', size: 20_000_000, rate: (t) => (t < 40 ? 0 : FAST_BPS) },
+    { key: 'B', size: 10_000_000, rate: () => FAST_BPS },
+  ] },
+  stallAfterFastStart: { sources: [
+    // Fast for a minute (120 MB in), then nothing until t=200. Its AVERAGE
+    // stays above the line for ten minutes; it blocks the queue from t=60.
+    { key: 'A', size: 200_000_000, rate: (t) => (t < 60 || t >= 200 ? FAST_BPS : 0) },
+    { key: 'B', size: 10_000_000, rate: () => FAST_BPS },
+  ] },
+  speedsUp: { sources: [
+    // Slow until t=40, then fast. B starts beside it at 30 and ends at 50,
+    // AFTER A sped up: C must wait for A, because A is no longer slow.
+    { key: 'A', size: 100_000_000, rate: (t) => (t < 40 ? SLOW_BPS : FAST_BPS) },
+    { key: 'B', size: 40_000_000, rate: () => FAST_BPS },
+    { key: 'C', size: 10_000_000, rate: () => FAST_BPS },
+  ] },
+  resumed: { restartAt: [20], sources: [
+    { key: 'A', size: 10_000_000, rate: (t) => (t < 100 ? 0 : FAST_BPS) },
+    { key: 'B', size: 10_000_000, rate: () => FAST_BPS },
+  ] },
+};
+function checkGate(label, run, naive, expected) {
+  const got = simulateGate(DownloadSlots, gateRuns[run]);
+  compare(label, got, expected);
+  if (got.most > MAX_DOWNLOADS_AT_ONCE) { failures += 1; console.error(`  FAIL  ${label}: ${got.most} ran at once`); }
+  vectors.push({ label, kind: 'gate', args: [run], naive });
+}
+// The constants are the numbers Chad's case was decided on; a change to one is
+// a change to this list, on purpose.
+compare('the line is 200 KB/s (bytes, 1000-based)', SLOW_DOWNLOAD_BYTES_PER_SEC, 200_000);
+compare('...over a trailing 30 s', SLOW_DOWNLOAD_WINDOW_MS, 30_000);
+compare('...and never more than 2 at once', MAX_DOWNLOADS_AT_ONCE, 2);
+checkGate('a slow host lets the next start beside it after ONE window, and the third when the second ends',
+  'slowThenFast', 'pool2', { started: { A: 0, B: 30, C: 55 }, most: 2 });
+checkGate('a fast first download keeps the queue one at a time, however long it runs',
+  'fastFirst', 'pool2', { started: { A: 0, B: 40 }, most: 1 });
+checkGate('two slow downloads hold the queue: never a third, until one ends',
+  'twoSlow', 'cap3', { started: { A: 0, B: 30, C: 106.5 }, most: 2 });
+checkGate('a host that sends nothing is slow — but only after a whole window',
+  'silentHost', 'early', { started: { A: 0, B: 30 }, most: 2 });
+checkGate('a download that stalls after a fast start is judged on the last 30 s, not its average',
+  'stallAfterFastStart', 'average', { started: { A: 0, B: 88 }, most: 2 });
+checkGate('a slow download that speeds up stops letting others in',
+  'speedsUp', 'sticky', { started: { A: 0, B: 30, C: 88 }, most: 2 });
+checkGate('a page that resumes from a freeze starts every window again',
+  'resumed', 'noRestart', { started: { A: 0, B: 50 }, most: 2 });
+{
+  const g = new DownloadSlots();
+  compare('a key asked twice is ONE download', [g.ask('A', 0), g.ask('A', 0), g.active], [['A'], [], 1]);
+  g.ask('B', 0);
+  compare('a waiter that leaves the line starts nothing and frees nothing', [g.leave('B', 1000), g.active], [[], 1]);
+  compare('nothing beside a download that has run less than a window', g.roomBeside(29_000), false);
+  compare('...and room beside it once it has been slow for one', g.roomBeside(30_000), true);
+  compare('the run ends: the next waiter starts at once', [g.ask('C', 31_000), g.leave('A', 32_000)], [['C'], []]);
+}
+
 // ---------------------------------------------------------------------------
 section('Every vector above is replayed against the obvious wrong version');
 // ---------------------------------------------------------------------------
@@ -838,6 +1008,62 @@ section('Every vector above is replayed against the obvious wrong version');
     return 'remove';
   };
 
+  // The gate's wrong versions. One factory, one knob each.
+  const naiveGate = ({ cap = 2, judge = 'trailing', sticky = false, restart = true } = {}) => class {
+    running = new Map();
+    waiting = [];
+    ask(k, now) { if (!this.running.has(k) && !this.waiting.includes(k)) this.waiting.push(k); return this.fill(now); }
+    leave(k, now) { this.running.delete(k); this.waiting = this.waiting.filter((x) => x !== k); return this.fill(now); }
+    bytes(k, b, now) { const m = this.running.get(k); if (m) { m.bytes = b; m.samples.push({ t: now, bytes: b }); } }
+    tick(now) { return this.fill(now); }
+    restartWindows(now) {
+      if (!restart) return;
+      for (const m of this.running.values()) { m.startedAt = now; m.samples = [{ t: now, bytes: m.bytes }]; }
+    }
+    slow(m, now) {
+      if (m.wasSlow) return true;
+      const W = SLOW_DOWNLOAD_WINDOW_MS;
+      const R = SLOW_DOWNLOAD_BYTES_PER_SEC;
+      const span = judge === 'early' ? Math.min(W, now - m.startedAt) : W;
+      let s;
+      if (judge === 'always') s = true;
+      else if (judge === 'average') s = now - m.startedAt >= W && (m.bytes * 1000) / (now - m.startedAt) < R;
+      else if (span <= 0 || now - m.startedAt < span) s = false;
+      else {
+        let base = m.samples[0];
+        for (const x of m.samples) { if (x.t > now - span) break; base = x; }
+        s = (m.bytes - base.bytes) * 1000 < R * span;
+      }
+      if (sticky && s) m.wasSlow = true;
+      return s;
+    }
+    fill(now) {
+      const out = [];
+      const admits = () => this.running.size === 0
+        || (this.running.size < cap && [...this.running.values()].every((m) => this.slow(m, now)));
+      while (this.waiting.length && admits()) {
+        const k = this.waiting.shift();
+        this.running.set(k, { startedAt: now, bytes: 0, samples: [{ t: now, bytes: 0 }] });
+        out.push(k);
+      }
+      return out;
+    }
+  };
+  const NAIVE_GATES = {
+    // StableKraft's shape at two: no gate at all.
+    pool2: naiveGate({ judge: 'always' }),
+    // The obvious meter: bytes over time since the start.
+    average: naiveGate({ judge: 'average' }),
+    // Judged at the first tick, before a window has passed.
+    early: naiveGate({ judge: 'early' }),
+    // "Both are slow, so let one more in."
+    cap3: naiveGate({ cap: 3 }),
+    // Slow once, slow for good.
+    sticky: naiveGate({ sticky: true }),
+    // A freeze that leaves the windows as they were.
+    noRestart: naiveGate({ restart: false }),
+  };
+
   const call = (impl, v) => {
     try {
       const real = impl === 'real';
@@ -854,6 +1080,10 @@ section('Every vector above is replayed against the obvious wrong version');
         case 'album': return JSON.stringify(real ? albumPlan(...v.args) : naiveAlbum(...v.args));
         case 'batch': return JSON.stringify(real ? newEpisodesBatchPlan(...v.args) : naiveBatch(...v.args));
         case 'step': return JSON.stringify(real ? batchStep(...v.args) : naiveStep(...v.args));
+        // What the screen said before: the browser's own words.
+        case 'broke': return JSON.stringify(real ? brokeOffMessage(...v.args) : 'network error');
+        case 'short': return JSON.stringify(real ? endedShortMessage(...v.args) : 'The download stopped before the end of the episode. Retry it.');
+        case 'gate': return JSON.stringify(simulateGate(real ? DownloadSlots : NAIVE_GATES[v.naive], gateRuns[v.args[0]]));
         case 'groups': return JSON.stringify(shape(real ? groupDownloads(...v.args) : naiveGroups(...v.args)));
         case 'idem': {
           // The property, not the value: does re-deriving change the answer?

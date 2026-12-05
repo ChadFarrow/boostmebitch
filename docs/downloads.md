@@ -138,7 +138,15 @@ the enclosure answers this in one command.
   would cut a large episode off mid-stream on a slow connection — which arrives as a
   corrupt file rather than as a timeout. 90 MB at 300 KB/s is 300 s. If that ceiling
   is ever hit in practice, the fix is range-chunked requests from the client, not a
-  bigger number.
+  bigger number. **It was hit on 2026-12-05** (Chad, Firefox): a 222 MB episode from
+  a host with no CORS, at about 94 KB/s, went red at 28 MB, and the runtime log of
+  the `ui-batch` deploy held four "Task timed out after 300 seconds" lines. A clean
+  short end that old now says so (`endedShortMessage`, `PROXY_TIME_LIMIT_MS`,
+  whose value `check:downloads` compares with this export): "Stopped after 28 MB of
+  222 MB: this host is too slow for our server's 5-minute limit. Play it online."
+  A retry meets the same limit until the range-chunked fix exists. Note the old
+  arithmetic too: the 90 MB case fits, but the largest episodes here are 200 MB and
+  more, so a host under about 700 KB/s never fitted.
 - **The length travels on `X-Expected-Length`, never on `Content-Length` alone.**
   Next 15.5.29 drops `content-length`, `content-encoding` and `transfer-encoding`
   from every route handler's response (`FORBIDDEN_HEADERS` in
@@ -845,7 +853,8 @@ needs it — and its question names *"the 11 tracks not on this device"*.
 ### It is not a new download path
 
 Each track goes through `download()` exactly as a press on its own row would, so
-the queue still runs **one at a time**, every per-track refusal still applies,
+the queue still runs **one at a time** (two while the one running is slow — see
+"One at a time"), every per-track refusal still applies,
 and a failure lands on the record the row's own control reads. The album adds
 two things and no more:
 
@@ -982,6 +991,29 @@ The rows are worked **in list order, newest first** (Chad's choice), **one at a
 time** — the engine's queue runs one download anyway, and the run waits for each
 before it starts the next, so the progress line names one episode.
 
+**Except a SLOW row** (Chad, 2026-12-05: 14 of 34 rows went fine, then one
+self-hosted show at 94 KB/s held the other twenty behind its 222 MB file —
+*"let's apply that fix where we just start moving on to the next one also"*).
+The run races each row's download against `downloadManager.whenSlowBeside`: once
+that download has been slow for a whole window and the engine would start one
+more beside it, the run goes on to the next row, and the slow row finishes by
+itself through the same `batchStep` — downloaded, queued, removed. What follows
+from that, each on purpose:
+
+- **The slow episode joins the listen queue when its download ends**, after rows
+  that were below it on the list. Queueing it before its bytes are stored would
+  break the rule below.
+- **Its place in the queue is held** while it downloads (`queueFullFor`): a later
+  row cannot take the last place and leave 222 MB spent on an episode the queue
+  then refuses.
+- **Its bytes count in the next row's room check** (`bytesBehind`): they are not
+  on disk yet, so `roomFor` cannot see them.
+- **STOP cancels every download the run started**, the slow one too, and still
+  never one the listener started with a row's own ↓.
+- **The run ends when the last row it started ends.** The card names the row it
+  works on, and the slow one under it (*"Slow host, still downloading: …"*); when
+  only the slow one is left, the card is that row's again.
+
 **The feed's own episode, never the row.** The rows are Podcast Index records,
 which carry no value block, so the row's own QUEUE and ↓ each load the feed's
 episode first (`loadEpisodeFromFeed`). The run does the same, once per row, and
@@ -1053,7 +1085,9 @@ the app open until it is done."*
 ### Proof
 
 `npm run check:downloads` replays the `newEpisodesBatchPlan` and `batchStep`
-vectors against the naive versions above. `npm run e2e:newbatch` drives the
+vectors against the naive versions above, and `DownloadSlots` against six wrong
+gates (see "One at a time"). `npm run e2e:slowdl` drives a slow row against
+throttled local hosts (see the same section). `npm run e2e:newbatch` drives the
 section at 390px with mobile emulation, signed out, with the list seeded on disk
 and every route and enclosure answered by CDP (a 4 KB silent WAV after 400 ms —
 real audio, because adding to an idle queue selects its head and the player
@@ -1094,6 +1128,62 @@ The queue runs a single download. StableKraft runs three, and three is right for
 music app on wifi. Here it is wrong: the feature exists for a connection too thin to
 stream on, and on that connection three parallel downloads starve the episode the
 listener is playing right now — turning the fix into the symptom.
+
+### Unless the one running is slow — then two, never three
+
+A queue that waits for a slow HOST waits for nothing it can change. Chad,
+2026-12-05: DOWNLOAD + QUEUE ALL took 14 of 34 episodes, then sat for many minutes
+at 10-15% of one self-hosted 222 MB episode at about 94 KB/s, with twenty behind
+it. So `DownloadSlots` (`download-rules.ts`, the engine's gate) lets the next
+waiter start beside a download that has brought in less than
+`SLOW_DOWNLOAD_BYTES_PER_SEC` (200 KB/s, 1000-based) over the last
+`SLOW_DOWNLOAD_WINDOW_MS` (30 s), and never lets more than
+`MAX_DOWNLOADS_AT_ONCE` (2) run.
+
+| The obvious version… | …and why it is wrong |
+|---|---|
+| a pool of two, always | two downloads on every connection, slow or not — the rule above, half broken |
+| bytes over time since the start | a download that ran fast for ten minutes and then stalled has a high average and holds the queue now |
+| judged at the first tick | a host that takes 4 s to its first byte reads as dead |
+| a third when both are slow | two slow hosts are two ends of the same thin link as often as not; the cap is the cap |
+| slow once, slow for good | a download that speeds up keeps letting others in |
+| a long gap between ticks means a freeze | a hidden tab's timers run once a minute, so switching tabs would turn the rule off; only the page's `resume` event restarts the windows |
+
+`check:downloads` drives the real class with a fake clock, a fake host at 94 KB/s
+and fake fast ones, and replays each run against each of those versions.
+`npm run e2e:slowdl` (`next dev`, about four minutes, the real constants) drives
+DOWNLOAD + QUEUE ALL against a local server that writes each file at its row's
+rate: the second row starts beside a slow one after 30 s and never a third
+beside two slow ones; every file is requested once and stored whole; the slow
+episodes join the queue last; a fast first download that runs longer than a
+window keeps the queue one at a time; a connection broken mid-file leaves its
+row with "The connection broke after 1.0 MB of 2.0 MB." and a RETRY that
+downloads the feed's episode; a hidden tab keeps receiving bytes, and a client
+navigation to Home and back stops nothing; the episode page's DOWNLOAD tile shows
+the same error with RETRY under it. With the line set to 0 it fails 7 checks.
+`SHOTS=<dir>` saves the slow line, the failed row and the tile at 390 and 1280. The
+slow download is never stopped or restarted: the gate can only let one more
+begin. What starts beside it is judged on its own window, so when the slow one
+ends or speeds up the queue is one at a time again.
+
+**The gate alone does nothing for DOWNLOAD + QUEUE ALL.** That run awaits each
+row's download before it starts the next row, so the engine never holds more than
+one of its downloads to choose from. The run has to move on by itself
+(`whenSlowBeside`, in "Download + queue all" above); a change to the engine's
+concurrency that leaves the run as it was changes nothing for that button.
+
+**What it costs.** On a link that is itself below 200 KB/s every download is
+slow, so after 30 s two run at once — one more than the rule above, never three.
+That is the price of the fix Chad approved; nothing tries to tell a slow host
+from a slow link. Two files also sit in memory at once until each is stored,
+because `downloadBytes` holds a whole file in memory before its one `put`; large
+pairs on an iPhone are untested.
+
+**The meter.** `downloadBytes` reports the running byte count on every chunk
+(`onBytes`), which only moves a number; `onProgress` fires on 5% buckets and not
+at all without a length, so it cannot be the meter. The engine asks the gate
+again every `DOWNLOAD_GATE_TICK_MS` (2 s) while anything runs, because a stalled
+download delivers no chunk to ask with.
 
 `AbortController` is created **before** the queue slot is acquired, so cancelling
 something still waiting is honoured and never issues a fetch.
