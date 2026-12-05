@@ -28,8 +28,14 @@
 //      Nostr is this connection, and marks the three warnings.
 //   6. The Streaming, Default amounts and Streamed rows say what their screens
 //      say, also in the first render after a return to the first screen.
-//   7. A Disconnect from Wallet settings, then a new connection, opens on the
+//   7. A wallet notify on the Default amounts screen keeps the screen and a
+//      half-typed field (a dev server only: it reaches `notifyNwc` through the
+//      webpack runtime; a production build prints "skip").
+//   8. A Disconnect from Wallet settings, then a new connection, opens on the
 //      first screen, not on settings.
+// Two more states pin the row values only: saved amounts with streaming per
+// track, and streaming off with two shows on. With MOBILE=1, every row value
+// fits at 320 x 568 too.
 //
 // NOTHING LEAVES THE MACHINE. The NWC wallet is a stub on a local relay, the
 // Nostr account is a NIP-07 stand-in whose keys live in this script, the app's
@@ -195,7 +201,7 @@ const names = (list) => [...new Map(list.map((c) => [`${c.id}|${c.name}`, c.name
 const collect = () => js(COLLECT);
 
 /** One state: storage seeded on this origin with no app running, then a load. */
-async function load({ nwc = true, signedIn = false, flag = null, ios = false, webln = false, streaming = false }) {
+async function load({ nwc = true, signedIn = false, flag = null, ios = false, webln = false, streaming = false, extra = {} }) {
   await navigate(`${APP}/manifest.json`);
   const seed = {
     'e2e:flags': JSON.stringify({ nostr: signedIn, ios, webln }),
@@ -207,6 +213,7 @@ async function load({ nwc = true, signedIn = false, flag = null, ios = false, we
   };
   if (nwc) seed['bmb:nwc_uri'] = URI;
   if (streaming) Object.assign(seed, { 'bmb:stream_on': '1', 'bmb:stream_receipts': '1' });
+  Object.assign(seed, extra);
   if (signedIn) seed['bmb:npub'] = user.npub;
   if (signedIn && flag) seed[`bmb:nwc_backup:${user.npub}`] = flag;
   await js(`(() => { localStorage.clear(); sessionStorage.clear();
@@ -262,6 +269,15 @@ const STATES = [
   { name: 'nwc signed in, flag on, no backup now', opts: { signedIn: true, flag: `${mine.id}@${mine.created_at}` }, backup: null },
   { name: 'webln', opts: { nwc: false, webln: true } },
   { name: 'nwc in the iOS app', opts: { ios: true } },
+  // Two more for the row VALUES only (not in the baseline): long values must fit
+  // a phone, and "off" must say when shows stream under a global off.
+  { name: 'nwc signed out, saved amounts, streaming per track', opts: { extra: {
+    'bmb:boost_default': '21000', 'bmb:boost_all_default': '1000', 'bmb:zap_default': '2100',
+    'bmb:stream_on': '1', 'bmb:stream_mode': 'track', 'bmb:stream_amount': '250',
+  } }, rows: { streaming: 'on · 250 sats/track', amounts: 'Boost 21,000 · All 1,000 · Zap 2,100' } },
+  { name: 'nwc signed out, streaming off, two shows on', opts: { extra: {
+    'bmb:stream_on:show-a': '1', 'bmb:stream_on:show-b': '1',
+  } }, rows: { streaming: 'off · 2 shows on' } },
 ];
 
 if (BASELINE) {
@@ -432,8 +448,7 @@ async function buttonByText(re) {
 }
 const display = (sel) => js(`(() => { const el = ${TOP}?.querySelector(${JSON.stringify(sel)}); return el ? getComputedStyle(el).display : null; })()`);
 const hasBox = (re) => js(`[...${TOP}.querySelectorAll('button')].some((b) => ${re}.test(b.textContent ?? '') && b.getClientRects().length > 0)`);
-const rowValue = (key) => js(`(() => { const r = ${TOP}?.querySelector('[data-wallet-row="${key}"]'); if (!r) return null;
-  const v = r.querySelectorAll('span')[2]; return v && v.textContent !== '›' ? v.textContent : null; })()`);
+const rowValue = (key) => js(`${TOP}?.querySelector('[data-wallet-row="${key}"] [data-row-value]')?.textContent ?? null`);
 const backupLine = () => js(`(() => { const p = ${TOP}?.querySelector('[data-card-part="settings"]'); if (!p) return null;
   const d = [...p.querySelectorAll('div')].find((x) => /backup on Nostr|own connection/.test(x.textContent ?? '') && !x.querySelector('div'));
   return d ? d.textContent : null; })()`);
@@ -483,6 +498,34 @@ for (const s of STATES.filter((x) => !ONLY || x.name.includes(ONLY))) {
     } else {
       t.equal(`${key}: the whole card is hidden`, await display('[data-card-part="settings"]') === 'none' && await display('[data-card-part="main"]') === 'none', true);
     }
+    if (key === 'amounts') {
+      // A wallet notify while a field is half typed: the screen and the typed
+      // text stay (useWalletChange keeps the same view object while connected).
+      // Reached through the dev build's webpack runtime, as e2e:extrecheck does.
+      const field = `[...${TOP}.querySelectorAll('label')].find((l) => l.textContent.trim() === 'Boost')?.control`;
+      const before = await js(`(${field})?.value ?? ''`);
+      await js(`(() => { const f = ${field}; f.focus(); f.select(); return 1; })()`);
+      await send('Input.insertText', { text: '4321' });
+      const fired = await js(`(() => { try { let req = null; self.webpackChunk_N_E.push([[Symbol('e2e')], {}, (r) => { req = r; }]);
+        const k = Object.keys(req.c).find((x) => /lib\\/v4v\\/nwc-state\\.ts$/.test(x)); if (!k) return false;
+        req.c[k].exports.notifyNwc(); return true; } catch { return false; } })()`);
+      if (fired) {
+        await wait(500);
+        t.ok('amounts: a wallet notify keeps the screen and the half-typed field',
+          await js(`!!${TOP}.querySelector('[data-wallet-back]') && (${field})?.value === '4321' && document.activeElement === (${field})`));
+      } else {
+        console.log('  skip amounts: a wallet notify (no dev webpack runtime: a production build)');
+      }
+      // Put the first value back before the field blurs (a blur commits it;
+      // blank clears the saved default), so nothing changes.
+      await js(`(() => { const f = ${field}; f.focus(); f.select(); return 1; })()`);
+      if (before) await send('Input.insertText', { text: before });
+      else {
+        for (const type of ['keyDown', 'keyUp']) {
+          await send('Input.dispatchKeyEvent', { type, key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 });
+        }
+      }
+    }
     if (key === 'streamed') {
       t.ok('streamed: the log is open, with its two entries', await until(`/Homegrown Hits/.test(${TOP}.textContent) && /Bowl After Bowl/.test(${TOP}.textContent)`, 3000));
     }
@@ -497,15 +540,17 @@ for (const s of STATES.filter((x) => !ONLY || x.name.includes(ONLY))) {
   }
 
   // No control went away.
-  const have = names(seenAll);
-  const missing = [...EXPECTED[s.name]];
-  for (const n of have) { const i = missing.indexOf(n); if (i >= 0) missing.splice(i, 1); }
-  t.equal('every control of the old view is on some screen', missing, []);
+  if (EXPECTED[s.name]) {
+    const have = names(seenAll);
+    const missing = [...EXPECTED[s.name]];
+    for (const n of have) { const i = missing.indexOf(n); if (i >= 0) missing.splice(i, 1); }
+    t.equal('every control of the old view is on some screen', missing, []);
+  }
 
   // The rows say what their screens say.
   t.ok('the Streamed row counts the log, in the first render after a return', /^2 · 120 sats$/.test(await rowValue('streamed') ?? ''), await rowValue('streamed'));
-  t.equal('the Default amounts row says what each surface opens with', await rowValue('amounts'), 'Boost — · All 100 · Zap 100');
-  t.equal('the Streaming row says what the switch says', await rowValue('streaming'), s.opts.streaming ? 'on · 10 sats/min' : 'off');
+  t.equal('the Default amounts row says what each surface opens with', await rowValue('amounts'), s.rows?.amounts ?? 'Boost — · All 100 · Zap 100');
+  t.equal('the Streaming row says what the switch says', await rowValue('streaming'), s.rows?.streaming ?? (s.opts.streaming ? 'on · 10 sats/min' : 'off'));
   if (s.opts.signedIn) {
     await press('[data-wallet-row="settings"]');
     await until(`!!${TOP}.querySelector('[data-wallet-back]')`, 5000);
@@ -527,6 +572,16 @@ for (const s of STATES.filter((x) => !ONLY || x.name.includes(ONLY))) {
     t.ok('phone: nothing overflows sideways', fit.doc && fit.pane, JSON.stringify(fit));
     const small = await js(`[...${TOP}.querySelectorAll('[data-wallet-row]')].map((r) => r.getBoundingClientRect()).filter((r) => r.height < 44 || r.width < 24).length`);
     t.equal('phone: every row is at least 44px tall', small, 0);
+    // The narrowest phone: no row value is cut or pushes the row wider.
+    await send('Emulation.setDeviceMetricsOverride', { width: 320, height: 568, deviceScaleFactor: 3, mobile: true });
+    await wait(400);
+    const narrow = await js(`(() => { const de = document.documentElement;
+      const rows = [...${TOP}.querySelectorAll('[data-wallet-row]')].filter((r) => r.scrollWidth > r.clientWidth || [...r.children].some((c) => c.scrollWidth > c.clientWidth + 1)).map((r) => r.dataset.walletRow);
+      return JSON.stringify({ page: de.scrollWidth - de.clientWidth, rows }); })()`);
+    t.equal('320 x 568: nothing overflows, and every row value fits', narrow, JSON.stringify({ page: 0, rows: [] }));
+    await shot(s.name, 'main-320');
+    await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
+    await wait(300);
   }
 }
 

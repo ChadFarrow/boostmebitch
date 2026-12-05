@@ -625,7 +625,7 @@ Two rows make it concrete, and both had already drifted inside a single flex con
 
 **Mixed-height rows wrap and centre.** A `.btn-mini` (27px) beside a `.btn-ghost` (38px) in a `flex` container with the default `align-items: stretch` silently becomes 38px, which is not what the class documents. Five rows in `spark-wallet.tsx` and `nwc-wallet.tsx` carry `flex-wrap items-center` for that reason — the wrap because `↻ BACK UP AGAIN` is wider than `↻ Back up again`.
 
-**Measured under CDP with iPhone safe-area insets (59/34), at 390×844 and 320×568**, driving the real wallet modal to its connected view through a WebLN stand-in: `DISCONNECT` and `SWITCH WALLET →` both render bordered, `text-transform: uppercase`, **26.5px tall** (over the 24px floor), with the document no wider than the viewport and no control past the right edge at either width. Since 2026-12-05 `DISCONNECT` is on the Wallet settings screen and the first screen's rows are 52px tall (`npm run e2e:walletscreens`, `MOBILE=1`).
+**Measured under CDP with iPhone safe-area insets (59/34), at 390×844 and 320×568**, driving the real wallet modal to its connected view through a WebLN stand-in: `DISCONNECT` and `SWITCH WALLET →` both render bordered, `text-transform: uppercase`, **26.5px tall** (over the 24px floor), with the document no wider than the viewport and no control past the right edge at either width. Since 2026-12-05 `DISCONNECT` is on the Wallet settings screen and the first screen's rows are at least 52px tall, each value on a line under its label (`npm run e2e:walletscreens`, `MOBILE=1`).
 
 ### The deferral, written down so it is not mistaken for the rule
 

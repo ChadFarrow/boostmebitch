@@ -482,11 +482,15 @@ function WalletRow({ screen, glyph, value, warn = false, onOpen, rowRef }: {
       className="w-full min-h-[52px] py-2 flex items-center gap-3 border-b border-bone/15 text-left text-sm hover:text-bolt"
     >
       <span aria-hidden className="w-4 text-center text-bolt shrink-0">{glyph}</span>
-      <span className="shrink-0">{SCREEN_LABEL[screen]}</span>
-      {value && (
-        <span className={`ml-auto min-w-0 text-right text-[11px] ${warn ? 'text-bolt' : 'text-muted'}`}>{value}</span>
-      )}
-      <span aria-hidden className={`${value ? '' : 'ml-auto '}text-muted shrink-0`}>›</span>
+      {/* The value sits UNDER the label, not beside it: beside a label it had
+          a third of a 320px row and broke into three lines. */}
+      <span className="min-w-0 flex-1">
+        <span className="block">{SCREEN_LABEL[screen]}</span>
+        {value && (
+          <span data-row-value className={`block text-[11px] ${warn ? 'text-bolt' : 'text-muted'}`}>{value}</span>
+        )}
+      </span>
+      <span aria-hidden className="text-muted shrink-0">›</span>
     </button>
   );
 }
