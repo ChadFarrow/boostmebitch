@@ -5700,6 +5700,23 @@ export function speedShowKey(
  * turned off, while the `<audio>` keeps playing. Asked once; false on the
  * server.
  */
+/**
+ * Whether this browser PAUSES a `<video>` when the page leaves the screen —
+ * iOS and iPadOS WebKit, which is every iPhone browser, the installed app and
+ * the Capacitor shell. WebKit gives a media element with a video track the
+ * background-playback restriction and an `<audio>` none, so a show on the
+ * `<video>` stops on an app switch or a screen lock while the same show on the
+ * `<audio>` plays on. `<Player>` hands a playing `<video>` to the audio route
+ * on hide only where this is true: a desktop tab and Android keep a hidden
+ * `<video>` playing, and a hand-off there would only add two gaps. iPadOS
+ * reports a Mac user agent, so a Mac with touch points counts too.
+ */
+export function backgroundPausesVideo(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent ?? '';
+  return /\b(?:iPhone|iPad|iPod)\b/.test(ua) || (/\bMacintosh\b/.test(ua) && (navigator.maxTouchPoints ?? 0) > 1);
+}
+
 let nativeHlsAudio: boolean | null = null;
 export function canPlayNativeHlsAudio(): boolean {
   if (typeof document === 'undefined') return false;
@@ -5756,6 +5773,13 @@ type WebkitVideo = HTMLVideoElement & {
   webkitSetPresentationMode?: (mode: string) => void;
   webkitPresentationMode?: string;
 };
+
+/** Whether `el` is in picture-in-picture now, by either web API. A video there
+ *  keeps playing with the app in the background, so it needs no hand-off. */
+export function inPictureInPicture(el: HTMLVideoElement): boolean {
+  if (typeof document !== 'undefined' && document.pictureInPictureElement === el) return true;
+  return (el as WebkitVideo).webkitPresentationMode === 'picture-in-picture';
+}
 
 export function pipSupported(el: HTMLVideoElement | null): boolean {
   if (!el || typeof document === 'undefined') return false;

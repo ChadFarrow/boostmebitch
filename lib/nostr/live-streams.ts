@@ -226,7 +226,9 @@ function parseNostrLiveStream(event: Event): NostrLiveStream {
     participants: event.tags
       .filter((t) => t[0] === 'p' && typeof t[1] === 'string' && t[1].length === 64)
       .map((t) => ({ pubkey: t[1], role: t[3] ?? 'participant' })),
-    hashtags: getAllTags('t'),
+    // Deduped: an event that repeats a `t` tag (a game stream, 2026-12-05) printed it
+    // twice on the card, under one React key.
+    hashtags: [...new Set(getAllTags('t'))],
     zapWeights,
     currentViewers: getTag('current_participants')
       ? parseInt(getTag('current_participants')!, 10)
