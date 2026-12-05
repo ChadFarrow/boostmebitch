@@ -342,8 +342,9 @@ export function Player() {
    * The reverse hand-off, desktop Chromium only (`hlsJsFirst`): a live stream
    * hls.js could not load AT ALL goes back to Chrome's own player. hls.js
    * fetches over CORS and Chrome's media element does not, so a stream host
-   * that sends no `Access-Control-Allow-Origin` (or an `http:` playlist, which
-   * this https page may not fetch but may play) played in Chrome before
+   * that sends no `Access-Control-Allow-Origin` (or an `http:` playlist on a
+   * host that also answers on https: Chrome upgrades a media element's request
+   * to https and blocks hls.js's fetch as mixed content) played in Chrome before
    * desktop Chromium moved to hls.js, and after it would only retry (the
    * review of #817). Only before the first fragment buffers, and only when the
    * request got no HTTP status (CORS, mixed content and a dead network all read
