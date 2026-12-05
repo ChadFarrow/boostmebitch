@@ -52,6 +52,7 @@ import {
   PROXY_TOTAL_HEADER,
   PROXY_VALIDATOR_HEADER,
   audioProxyHeaders,
+  endedLong,
   endedShort,
   pieceVerdict,
   proxyBodyLength,
@@ -289,6 +290,12 @@ console.log('\nThe pure rules, as recorded calls');
     [endedShort, [true, 100, null], false],
     // Direct from a host: a gzipped mp3 decodes SHORTER than its header and is whole.
     [endedShort, [false, 900, 1000], false],
+    // More than the stated total, through our route: not the file it said.
+    [endedLong, [true, 201, 200], true],
+    [endedLong, [true, 200, 200], false],
+    [endedLong, [true, 900, null], false],
+    // A host's own answer is not judged: decoded gzip is any length.
+    [endedLong, [false, 1100, 1000], false],
   ];
   for (const [fn, args, want] of calls) {
     const got = fn(...args);
@@ -311,6 +318,7 @@ console.log('\nThe route and the client use the leaf, not a copy');
     [route, /new Headers\(|headers\.set\(/, false, 'route.ts sets no header of its own on the streamed response'],
     [cache, /statedDownloadBytes\(res\.headers, proxied\)/, true, 'downloads-cache.ts reads the length with statedDownloadBytes(res.headers, proxied)'],
     [cache, /endedShort\(proxied, receivedBytes, totalBytes\)/, true, 'downloads-cache.ts counts the bytes with endedShort'],
+    [cache, /endedLong\(proxied, receivedBytes, totalBytes\)/, true, 'downloads-cache.ts refuses a longer file with endedLong'],
     [cache, /\.get\(['"]content-length['"]\)/i, false, "downloads-cache.ts reads no 'content-length' itself"],
   ];
   for (const [src, re, present, label] of scans) {

@@ -7,6 +7,7 @@ import {
   brokenReadMessage,
   downloadFailureMessage,
   endedShort,
+  endedLong,
   pieceMatches,
   proxiedAudioUrl,
   resumeVerdict,
@@ -367,6 +368,10 @@ export async function downloadBytes(
     // for it ("network error") say nothing a listener can use.
     if (!endedShort(proxied, receivedBytes, totalBytes)) {
       if (broke !== null) throw new Error(brokenReadMessage(proxied, receivedBytes, totalBytes, Date.now() - pieceAt));
+      // More than the file it said it was: not that file.
+      if (endedLong(proxied, receivedBytes, totalBytes)) {
+        throw new Error(stoppedShortMessage('changed', receivedBytes, totalBytes, Date.now() - pieceAt));
+      }
       break;
     }
     // A proxied answer stopped short of the file: the route's own end of a

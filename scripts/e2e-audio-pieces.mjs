@@ -28,7 +28,11 @@
 // CDP takes the route's FIRST answer at the Response stage and hands the browser
 // half its body, with every header as it arrived but the length: what the
 // route's clean end at PROXY_PIECE_MS looks like to the client.
+//
+// SHOTS=<dir> saves the two refusals' rows at 390 and 1280 for a review-gate
+// UI reviewer; SHOTS_LIGHT=1 runs in the light theme and names them `-light`.
 import { createHash } from 'node:crypto';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { BRAND } from '../lib/brand.ts';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 
@@ -100,7 +104,7 @@ on(async (m) => {
         });
         return;
       }
-      if (!first && mode !== 'changed') { await send('Fetch.continueRequest', { requestId }); return; }
+      if (!first && mode !== 'changed' && mode !== 'too-long') { await send('Fetch.continueRequest', { requestId }); return; }
       const got = await send('Fetch.getResponseBody', { requestId });
       const whole = Buffer.from(got.result.body, got.result.base64Encoded ? 'base64' : 'utf8');
       let headers = responseHeaders.filter((x) => !/^(content-length|transfer-encoding)$/i.test(x.name));
@@ -110,7 +114,8 @@ on(async (m) => {
       }
       await send('Fetch.fulfillRequest', {
         requestId, responseCode: responseStatusCode, responseHeaders: headers,
-        body: (first ? whole.subarray(0, HALF) : whole).toString('base64'),
+        // 'too-long': the real rest of the file, then 1,000 bytes more.
+        body: (first ? whole.subarray(0, HALF) : mode === 'too-long' ? Buffer.concat([whole, Buffer.alloc(1000)]) : whole).toString('base64'),
       });
       return;
     }
@@ -146,6 +151,7 @@ async function open() {
   await js(`(async () => { localStorage.clear();
     await new Promise((r) => { const d = indexedDB.deleteDatabase('BmbDownloadsDB'); d.onsuccess = d.onerror = d.onblocked = () => r(); });
     for (const k of await caches.keys()) await caches.delete(k);
+    ${LIGHT ? "localStorage.setItem('bmb:theme', 'light');" : ''}
     localStorage.setItem('bmb:favorites:guest', ${JSON.stringify(JSON.stringify(favs))});
     localStorage.setItem('bmb:newmarks:guest', ${JSON.stringify(JSON.stringify(rec))});
     return true; })()`);
@@ -180,6 +186,21 @@ const stored = () => js(`(async () => {
   }
   return out;
 })()`);
+const LIGHT = process.env.SHOTS_LIGHT === '1';
+/** The row and its message, at 390 (as the run) and at 1280. */
+async function shot(name) {
+  if (!process.env.SHOTS) return;
+  mkdirSync(process.env.SHOTS, { recursive: true });
+  for (const [size, m] of [['phone', null], ['desktop', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false }]]) {
+    if (m) await send('Emulation.setDeviceMetricsOverride', m);
+    await js(`(() => { document.querySelector('#fav-new-list [role="alert"]')?.scrollIntoView({ block: 'center' }); return true; })()`);
+    await wait(700);
+    const r = await send('Page.captureScreenshot', { format: 'png' });
+    writeFileSync(`${process.env.SHOTS}/${name}-${size}${LIGHT ? '-light' : ''}.png`, Buffer.from(r.result.data, 'base64'));
+  }
+  await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
+  await wait(400);
+}
 async function finish() {
   console.log(`\n${t.fails ? `${t.fails} of ${t.count} checks FAILED` : `All ${t.count} checks passed`}.`);
   await exit(t.fails ? 1 : 0);
@@ -214,6 +235,8 @@ await open();
   const end = await outcome(120_000);
   t.equal('the row says the episode changed', end, { error: 'The episode changed on its host while it downloaded. Retry it.' });
   t.equal('nothing is stored', await stored(), []);
+  t.equal('no horizontal overflow at 390px', await js('document.documentElement.scrollWidth - document.documentElement.clientWidth'), 0);
+  await shot('new-row-changed');
 }
 
 // ---------------------------------------------------------------------------
@@ -227,6 +250,7 @@ await open();
   t.equal('the row says how far it got', end, { error: 'The download stopped after 4.5 MB of 8.9 MB. Retry it.' });
   t.equal('one answer only: the rest was never asked for', answers.map((a) => a.from), [null]);
   t.equal('nothing is stored', await stored(), []);
+  await shot('new-row-stopped');
 }
 
 // ---------------------------------------------------------------------------
@@ -242,6 +266,22 @@ await open();
   t.equal('nothing is stored', await stored(), []);
 }
 
-section('5. No page errors');
+// ---------------------------------------------------------------------------
+section('5. A piece runs past the stated end: refused as a changed file, nothing stored');
+// ---------------------------------------------------------------------------
+// The route allows 6 requests a minute per IP and sections 1-4 made 7: wait
+// for the window, or this case reads our own 429.
+await wait(61_000);
+mode = 'too-long';
+await open();
+{
+  await pressDownload();
+  const end = await outcome(120_000);
+  t.equal('the row says the episode changed', end, { error: 'The episode changed on its host while it downloaded. Retry it.' });
+  t.equal('the rest was asked for once', answers.map((a) => a.from), [null, String(HALF)]);
+  t.equal('nothing is stored — before, the longer file was stored as whole', await stored(), []);
+}
+
+section('6. No page errors');
 t.equal('no uncaught exception in the page', exceptions, []);
 await finish();

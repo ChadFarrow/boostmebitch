@@ -57,7 +57,7 @@
 // invent: the double redirect, the `.wav`, the query string that is part of the
 // signature.
 
-import { DOWNLOAD_GATE_TICK_MS, MAX_DOWNLOAD_BYTES, MAX_EMPTY_PIECES, MAX_PIECES, PROXY_PIECE_MS, PROXY_START_HEADER, PROXY_TIME_LIMIT_MS, PROXY_TOTAL_HEADER, PROXY_VALIDATOR_HEADER, brokeOffMessage, brokenReadMessage, endPieceAt, parseResumeFrom, pieceMatches, pieceVerdict, resumeVerdict, sourceValidator, stoppedShortMessage, DownloadSlots, MAX_DOWNLOADS_AT_ONCE, SLOW_DOWNLOAD_BYTES_PER_SEC, SLOW_DOWNLOAD_WINDOW_MS, albumPlan, batchStep, groupDownloads, newEpisodesBatchPlan, chaptersRequestUrl, downloadFailureMessage, downloadKey, isDownloadable, proxiedAudioUrl, roomVerdict, transcriptRequestUrl } from '../lib/downloads/download-rules.ts';
+import { DOWNLOAD_GATE_TICK_MS, MAX_DOWNLOAD_BYTES, MAX_EMPTY_PIECES, MAX_PIECES, PROXY_PIECE_MS, PROXY_START_HEADER, PROXY_TIME_LIMIT_MS, PROXY_TOTAL_HEADER, PROXY_VALIDATOR_HEADER, brokeOffMessage, brokenReadMessage, endPieceAt, endedLong, parseResumeFrom, pieceMatches, pieceVerdict, resumeVerdict, sourceValidator, stoppedShortMessage, DownloadSlots, MAX_DOWNLOADS_AT_ONCE, SLOW_DOWNLOAD_BYTES_PER_SEC, SLOW_DOWNLOAD_WINDOW_MS, albumPlan, batchStep, groupDownloads, newEpisodesBatchPlan, chaptersRequestUrl, downloadFailureMessage, downloadKey, isDownloadable, proxiedAudioUrl, roomVerdict, transcriptRequestUrl } from '../lib/downloads/download-rules.ts';
 import { deletesAfterPlay, downloadEpisodeId, isHlsUrl } from '../lib/util.ts';
 import { readFileSync } from 'node:fs';
 import { importFreeProblems, explainImportFree } from './import-free.mjs';
@@ -150,6 +150,7 @@ const PIECE_FNS = {
   resumeVerdict,
   stoppedShortMessage,
   brokenReadMessage,
+  endedLong,
 };
 /** A piece-rule vector, replayed against NAIVE_PIECE[fn]. */
 function checkPiece(label, fn, args, expected, { alsoNaive = false } = {}) {
@@ -903,6 +904,13 @@ checkPiece('a proxied read that broke young: the connection', 'brokenReadMessage
 checkPiece('a HOST\'s own read that broke late: the connection, whatever its age', 'brokenReadMessage', [false, 25_000_000, 50_000_000, 900_000],
   'The connection broke after 25 MB of 50 MB. Retry it.', { alsoNaive: true });
 
+// A file can disagree with its stated total the other way too.
+checkPiece('a proxied file LONGER than its stated total is not that file', 'endedLong', [true, 8_945_230, 8_945_229], true);
+checkPiece('...nor a piece that ran past the end by a whole piece', 'endedLong', [true, 2 * 8_945_229, 8_945_229], true);
+checkPiece('the exact total is whole', 'endedLong', [true, 8_945_229, 8_945_229], false, { alsoNaive: true });
+checkPiece('no stated total: nothing to judge by', 'endedLong', [true, 9_000_000, null], false, { alsoNaive: true });
+checkPiece('a host\'s own answer is not judged (decoded gzip)', 'endedLong', [false, 1100, 1000], false, { alsoNaive: true });
+
 // endPieceAt: real streams, real (short) timers.
 {
   const enc = new TextEncoder();
@@ -1143,6 +1151,8 @@ section('Every vector above is replayed against the obvious wrong version');
     stoppedShortMessage: () => 'The download stopped before the end of the episode. Retry it.',
     // The read broke, so it says the connection broke: every time.
     brokenReadMessage: (_p, r, t) => brokeOffMessage(r, t),
+    // Before: only a SHORT file was caught; a longer one was stored as whole.
+    endedLong: () => false,
   };
   // What someone writes when "download the album" looks like a loop: every row,
   // and the sum of every `<enclosure length>` the feed printed.

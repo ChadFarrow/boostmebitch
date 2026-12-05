@@ -169,7 +169,12 @@ pinned by `check:downloads`, `check:audiowire` and `e2e:audiopieces`:
   takes the total and the validator from the FIRST answer and refuses a piece whose
   start, total or validator differs (`pieceMatches`): "The episode changed on its
   host while it downloaded." **No validator, no resume**: a length alone cannot tell
-  an edited episode from the same one.
+  an edited episode from the same one. **The bytes are counted against the total
+  both ways**: a host whose 206 sends more than its `Content-Range` says ran past
+  the file, and the same words refuse it (`endedLong`). Nothing else would: Next
+  strips `Content-Length`, so the browser does not count a body, and the first
+  version caught only a SHORT file and stored a longer one as whole (#813's
+  security review).
 - **A short end and a broken read continue the same way.** A piece request that meets
   our own 429 (the 6/min limit is shared with every proxied download) or a failed
   fetch waits `PIECE_RETRY_MS` and asks again, `PIECE_ATTEMPTS` times in all, so what

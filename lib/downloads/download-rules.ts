@@ -354,6 +354,18 @@ export function endedShort(proxied: boolean, receivedBytes: number, statedBytes:
 }
 
 /**
+ * The other way a proxied file can disagree with its stated total: MORE bytes
+ * than it said. Each piece's `Content-Range` states the whole file's size, but
+ * nothing counts a host's body against it — Next strips `Content-Length`, so
+ * the browser cannot either. A longer file is not the episode: refused, never
+ * stored as whole (#813's security review). A host's own answer is not judged:
+ * a gzipped body decodes to a different length than its header.
+ */
+export function endedLong(proxied: boolean, receivedBytes: number, statedBytes: number | null): boolean {
+  return proxied && statedBytes !== null && receivedBytes > statedBytes;
+}
+
+/**
  * What to say when the enclosure fetch threw.
  *
  * **A blocked host and a dead network are the SAME `TypeError`**, and saying
