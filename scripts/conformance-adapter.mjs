@@ -2,7 +2,7 @@
 //
 //   npm run check:conformance
 //
-// `../PC20-Nostr/conformance/vectors.test.mjs` is the spec's 31 vectors as
+// `../PC20-Nostr/conformance/vectors.test.mjs` is the spec's 32 vectors as
 // code, driven through the small contract in `conformance/adapter.d.ts` and
 // stated in prose in `conformance/vectors.md`. This
 // file is the shim: it maps that contract onto the real `favorites-list.ts`
