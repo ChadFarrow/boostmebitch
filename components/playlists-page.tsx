@@ -266,7 +266,7 @@ export function PlaylistsPage() {
     selectPodcast(p);
     // AFTER selectPodcast, never before: that action clears `showOrigin` so an
     // ordinary selection resets it without knowing the field exists. This is
-    // what makes the show page offer "← back to playlists" rather than a
+    // what makes the show page offer "← back to music playlists" rather than a
     // results list the visitor never saw.
     setShowOrigin(PLAYLISTS_ORIGIN);
     router.push('/');

@@ -2586,7 +2586,7 @@ full npub is in the input directly above for anyone who wants to compare it.
 
 ### The playlists this npub made (with community playlists only)
 
-`<NpubPlaylists>` (`components/npub-playlists.tsx`) puts a **Playlists** section
+`<NpubPlaylists>` (`components/npub-playlists.tsx`) puts a **Music playlists** section
 first on the page: the community playlists the npub made in this app, read from
 `/api/community-playlists?owner=<hex>`. Chad asked for it on 2026-11-19 and asked
 that it ship with community playlists, so **it sits behind

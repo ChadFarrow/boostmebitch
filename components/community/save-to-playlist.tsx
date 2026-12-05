@@ -575,7 +575,7 @@ export function SaveToPlaylistSheet({ target, onClose, onLate }: {
               <p className="text-xs text-muted py-2">Loading your music playlists…</p>
             ) : published === 'failed' ? (
               <p className="text-xs text-muted py-2">
-                Could not load your playlists.{' '}
+                Could not load your music playlists.{' '}
                 <button type="button" className="btn-inline" onClick={() => setReload((n) => n + 1)}>Try again</button>
               </p>
             ) : published.length ? (
