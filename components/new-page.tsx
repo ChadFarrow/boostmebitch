@@ -7,9 +7,11 @@
 // tab, one tap away, beside Live and Up Next. The two sections used to sit at
 // the top of /favorites, above the whole library; that page is the library
 // alone now. The sections themselves did not change: each one still checks for
-// new items when it mounts (`CHECK_MIN_MS`), so the app looks when the reader
-// opens New, as it looked when they opened Favorites — Chad's choice
-// (`new-check: open`), with no check when the app starts.
+// new items when it mounts (`CHECK_MIN_MS`). Since 2026-12-05 the app also runs
+// the same passes when it opens and when it comes back (`<NewCheckOnOpen>`,
+// Chad: "whenever someone opens the app, can we just check to see what's
+// new"), so the tab's number is current before New opens. One pass per account
+// runs at a time, so this page and the app never ask twice.
 //
 // BOTH SECTIONS STAY MOUNTED, and the inactive one is `hidden`. Unmounting it
 // would stop the NEW MUSIC check while Episodes shows, and

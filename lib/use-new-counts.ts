@@ -12,11 +12,12 @@ import { askableArtistGuids, countNewMusicRows, favoriteArtists, newMusicArtists
  * both sections use): the rows waiting in NEW EPISODES and NEW MUSIC — the New
  * tab's badge — and whether each half has anything to ask about.
  *
- * THE ROWS ON DISK ARE THE SOURCE, never a check: the app looks for new
- * episodes only when the reader opens New (Chad, 2026-12-05: `new-check:
- * open`), so between visits the badge says what is still waiting from the last
- * look. Both setters notify, so ✕, CLEAR, a check pass and DOWNLOAD + QUEUE
- * ALL move the badge at once, with no reload.
+ * THE ROWS ON DISK ARE THE SOURCE, never a check: the passes write them, here
+ * or wherever they run — when New opens, and when the app opens or comes back
+ * (`<NewCheckOnOpen>`, Chad 2026-12-05, which replaced "only when New opens").
+ * Both setters notify, so ✕, CLEAR, a check pass and DOWNLOAD + QUEUE ALL move
+ * the badge at once, with no reload. The menu's "New count on the tab" switch
+ * hides the number in `<TabBar>`, not here.
  *
  * BUT IT COUNTS WHAT THE LISTS PAINT, not every stored row: each section hides
  * rows it cannot clear (no resolved show; an artist no longer followed or found

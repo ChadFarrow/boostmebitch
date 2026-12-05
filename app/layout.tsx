@@ -36,6 +36,7 @@ import { ServiceWorkerRegister } from '@/components/sw-register';
 import { UnofficialAppNotice } from '@/components/unofficial-app-notice';
 import { Player } from '@/components/player';
 import { TabBar } from '@/components/tab-bar';
+import { NewCheckOnOpen } from '@/components/new-check-on-open';
 import { WalletModalHost } from '@/components/wallet-modal-host';
 import { FavoritesPrivacyPrompt } from '@/components/favorites-privacy';
 import { ErrorBoundary } from '@/components/error-boundary';
@@ -336,6 +337,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             Outside the Player boundary on purpose: losing playback should not
             also lose the way to /favorites. */}
         <TabBar />
+        {/* Renders nothing: runs the New checks when the app opens and when it
+            comes back, so the New tab's number is current on every route. */}
+        <NewCheckOnOpen />
         {/* The beta site only: an installed app has no address bar to say which
             site this is. On the screen edge and not in <AppHeader>, which has a
             38px height limit and no spare width at 390px. `z-[65]` keeps it in
