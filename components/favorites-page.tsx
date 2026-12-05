@@ -1312,7 +1312,9 @@ function RestoreBackup() {
       // `publishFavoritesTags` asserts the publish reached a relay, so a
       // resolved promise here is not the empty claim `publishSignedEvent`
       // would have made. The encrypted half rides through untouched either way.
-      await publishFavoritesTags(tags, p.event.content, resolvePublishRelays(identity));
+      // `currentAt`: the restored list must be NEWER than the one it replaces,
+      // or a slow clock publishes a restore the relays discard.
+      await publishFavoritesTags(tags, p.event.content, resolvePublishRelays(identity), p.currentAt);
       // Fresh-device state, in this order. See the note above.
       storage.favBaseline.set(identity.npub, { feeds: [], items: [] });
       storage.favCleared.set(identity.npub, false);

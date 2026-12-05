@@ -97,7 +97,15 @@ export async function fetchLatestEventDetailed(
         // created_at would otherwise take the slot and, discarded later, take
         // the genuine event with it.
         if (expect && !acceptsEvent(expect, e)) return false;
-        if (!best || e.created_at > best.created_at) best = e;
+        // NIP-01's rule for a replaceable event, both halves: the newest, and
+        // on an equal `created_at` the LOWEST id. Comparing the time alone kept
+        // whichever copy of a tie arrived first, so two devices could each
+        // treat a different event as "the list" (favorites review, finding 1).
+        if (
+          !best
+          || e.created_at > best.created_at
+          || (e.created_at === best.created_at && e.id < best.id)
+        ) best = e;
         // A throwing hint must not break the read.
         try { onAccepted?.(e); } catch { /* ignore */ }
         return true;
