@@ -367,6 +367,19 @@ interface AppState {
   playbackRate: number;
   setPlaybackRate: (r: number) => void;
 
+  // The player's volume (0..1) and mute, applied by <Player> to BOTH media
+  // elements, so a switch between the <audio> and the <video> (📺 Video, a
+  // native HLS refusal, the background hand-back) keeps what the listener set.
+  // `volume` starts at 1 and is hydrated from `storage.volume` by <Player>'s
+  // mount, like `playbackRate`; `setVolume` writes through. `muted` is in
+  // memory only and starts false: a mute that survived a reload would be a
+  // player that plays silence (Chad, 2026-12-05: a live stream looping one
+  // ad, "I just want to mute it").
+  volume: number;
+  setVolume: (v: number) => void;
+  muted: boolean;
+  setMuted: (b: boolean) => void;
+
   // True while the position is inside a song of an episode (`musicHoldSpans`,
   // lib/util.ts), so the audio plays at 1× whatever `playbackRate` says. In memory
   // only and never written through `setPlaybackRate`: a hold is not a choice, and
@@ -1395,6 +1408,13 @@ export const useApp = create<AppState>((set, get) => ({
     set({ playbackRate: r });
   },
   musicHold: false,
+  volume: 1,
+  setVolume: (v) => {
+    storage.volume.set(v);
+    set({ volume: storage.volume.get() });
+  },
+  muted: false,
+  setMuted: (b) => set({ muted: b }),
 
   artOk: true,
   setArtOk: (b) => set({ artOk: b }),

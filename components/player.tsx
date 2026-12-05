@@ -54,6 +54,7 @@ import { TransportControls } from './transport-controls';
 import { SpeedButton } from './player/speed-button';
 import { VideoToggle } from './video-toggle';
 import { LiveEdge } from './player/live-edge';
+import { VolumeControl } from './player/volume-control';
 import { PlaySource, type PlaySourceKind } from './player/play-source';
 import { liveLag, behindToShow, type LiveAnchor } from '@/lib/live-lag';
 
@@ -223,6 +224,8 @@ export function Player() {
   const handlePlaybackEnded = useApp((s) => s.handlePlaybackEnded);
   const setPlayerExpanded = useApp((s) => s.setPlayerExpanded);
   const playbackRate = useApp((s) => s.playbackRate);
+  const muted = useApp((s) => s.muted);
+  const volume = useApp((s) => s.volume);
   const musicHold = useApp((s) => s.musicHold);
   const audio = useRef<HTMLAudioElement | null>(null);
   const video = useRef<HTMLVideoElement | null>(null);
@@ -1022,6 +1025,25 @@ export function Player() {
     useApp.setState({ playbackRate: resolvePlaybackRate(useApp.getState().current) });
   }, []);
 
+  // Volume and mute (`<VolumeControl>`). The volume is hydrated here for the
+  // same reason as the speed. Both go on BOTH elements, not on the active one:
+  // `muted` and `volume` survive `load()`, so the element that takes over on a
+  // switch (📺 Video, a native HLS refusal, the background hand-back) already
+  // has them, and no re-source can bring the sound back by itself. Keyed on
+  // `hasCurrent` because the elements mount only with an item (`return null`
+  // below). Setting `volume` on iOS is ignored, not an error; the try is for a
+  // browser that throws on it.
+  useEffect(() => {
+    useApp.setState({ volume: storage.volume.get() });
+  }, []);
+  useEffect(() => {
+    for (const el of [audio.current, video.current]) {
+      if (!el) continue;
+      el.muted = muted;
+      try { el.volume = volume; } catch { /* read-only here */ }
+    }
+  }, [muted, volume, hasCurrent]);
+
   // Applies the speed to the active element. Declared AFTER the source effect
   // and keyed on the same deps, so it runs once the element has been
   // re-sourced. `defaultPlaybackRate` is set as well as `playbackRate` because
@@ -1331,7 +1353,11 @@ export function Player() {
   // Space / k, ← / j, → / l — document-wide, guarded so a key pressed while
   // typing or on a focused control is left alone. See the hook.
   const togglePlay = useCallback(() => setPlaying(!isPlayingRef.current), [setPlaying]);
-  usePlayerHotkeys({ enabled: !!current, togglePlay, skipBy });
+  const toggleMute = useCallback(() => {
+    const { muted: m, setMuted } = useApp.getState();
+    setMuted(!m);
+  }, []);
+  usePlayerHotkeys({ enabled: !!current, togglePlay, skipBy, toggleMute });
 
   // Single chapters fetch for the whole player — passed down to <FullscreenPlayer>
   // so it isn't fetched twice. No-ops on an empty url (music/live/no tag). Above
@@ -2279,6 +2305,11 @@ export function Player() {
                 (its feed is read then), and it slid play/pause 197px left at
                 1440, measured. PiP appears on 📺 Video the same way. Chad,
                 2026-11-26: "layout: b" — play/pause stays in a fixed place. */}
+            {/* Mute (and from lg: the volume slider) — LEFT of the transport
+                for the reason above. Not below sm:, where the bar has no room
+                and the phone has volume keys; the fullscreen player's live rows
+                carry the mute there. */}
+            <VolumeControl className="hidden sm:inline-flex" />
             <VideoToggle className="hidden sm:inline-flex" />
             {pipOk && (
               <button

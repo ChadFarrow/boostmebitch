@@ -135,6 +135,34 @@ export function PipIcon({ className = 'w-4 h-4' }: { className?: string }) {
   );
 }
 
+// The player's mute toggle (`<VolumeControl>`). One shape with two states, so
+// the button never changes size: a speaker with sound waves, or the same
+// speaker with an ✕ where the waves were. `currentColor`, like the others.
+export function SpeakerIcon({ muted = false, className = 'w-4 h-4' }: { muted?: boolean; className?: string }) {
+  return (
+    <svg
+      aria-hidden
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={`flex-shrink-0 ${className}`}
+    >
+      <path d="M4 9h4l5-4v14l-5-4H4z" fill="currentColor" />
+      {muted ? (
+        <path d="M16.5 9.5l5 5M21.5 9.5l-5 5" />
+      ) : (
+        <>
+          <path d="M16 9.5a3.5 3.5 0 0 1 0 5" />
+          <path d="M18.5 7a7 7 0 0 1 0 10" />
+        </>
+      )}
+    </svg>
+  );
+}
+
 // A filled disc with a down arrow cut out of it — "this plays from the file
 // saved on THIS device" (`<PlaySource>`, #669). The disc is the finished state,
 // the way a saved episode is a FILLED download control. Not a bare `↓`: in this
