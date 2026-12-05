@@ -64,8 +64,11 @@ const proxySockets = new Set();
 const proxy = http.createServer((req, res) => {
   // Origin-form paths only: an absolute-form request line (`GET http://…`)
   // would make this an open proxy for as long as the test runs.
-  if (cut || !req.url?.startsWith('/')) { req.socket.destroy(); return; }
-  const up = http.request(new URL(req.url, APP), { method: req.method, headers: req.headers }, (r) => {
+  // And the resolved target must be the app itself: `//other-host/x` is a
+  // path to startsWith('/') and still names another host.
+  const target = req.url?.startsWith('/') ? new URL(req.url, APP) : null;
+  if (cut || !target || target.origin !== new URL(APP).origin) { req.socket.destroy(); return; }
+  const up = http.request(target, { method: req.method, headers: req.headers }, (r) => {
     res.writeHead(r.statusCode ?? 502, r.headers);
     r.pipe(res);
   });
@@ -494,6 +497,26 @@ if (runs(7)) {
     })()`);
     t.equal(`${path}: no sideways scroll, no small target`, m, { over: false, small: [] });
   }
+
+  // 320px, the narrowest phone still in use: the five dock labels and the
+  // three Library labels must all be whole on screen. The switch scrolls
+  // sideways when it must, but a cut "PLAYLIS" at rest is a label nobody reads.
+  await send('Emulation.setDeviceMetricsOverride', { width: 320, height: 640, deviceScaleFactor: 3, mobile: true });
+  for (const path of ['/new', '/favorites', '/downloads', '/playlists']) {
+    await go(path);
+    await wait(800);
+    const m = await js(`(() => {
+      const de = document.documentElement;
+      // The dock label is a link's second child; the last is the sr-only count.
+      const labels = [...document.querySelectorAll('nav[aria-label="Main"] a')].map((a) => a.children[1]).filter(Boolean);
+      const cut = [...labels, ...document.querySelectorAll('nav[aria-label="Library"] a, [role="tab"]')]
+        .filter((e) => { const r = e.getBoundingClientRect(); return r.left < -0.5 || r.right > de.clientWidth + 0.5 || e.scrollWidth > e.clientWidth + 1; })
+        .map((e) => e.textContent.trim());
+      return { over: de.scrollWidth > de.clientWidth, cut };
+    })()`);
+    t.equal(`320px ${path}: no sideways scroll, every label whole`, m, { over: false, cut: [] });
+  }
+  await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
 }
 
 // ---------------------------------------------------------------------------
