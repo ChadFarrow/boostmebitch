@@ -193,7 +193,7 @@ export {
   recordFavoritesPrivacy,
 } from './settings-backup';
 
-export { favoriteFromPodcast, favoritesHydration, hydrateFavorites, keepFavoritesOnRelays, startFavoritesReadRetry } from './favorites-hydrator';
+export { favoriteFromPodcast, favoritesShowsResolved, hydrateFavorites, keepFavoritesOnRelays, startFavoritesReadRetry } from './favorites-hydrator';
 
 export {
   MUTES_KIND,
