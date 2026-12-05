@@ -1159,8 +1159,9 @@ episodes join the queue last; a fast first download that runs longer than a
 window keeps the queue one at a time; a connection broken mid-file leaves its
 row with "The connection broke after 1.0 MB of 2.0 MB." and a RETRY that
 downloads the feed's episode; a hidden tab keeps receiving bytes, and a client
-navigation to Home and back stops nothing. With the line set to 0 it fails 7
-of its 34 checks. The
+navigation to Home and back stops nothing; the episode page's DOWNLOAD tile shows
+the same error with RETRY under it. With the line set to 0 it fails 7 checks.
+`SHOTS=<dir>` saves the slow line, the failed row and the tile at 390 and 1280. The
 slow download is never stopped or restarted: the gate can only let one more
 begin. What starts beside it is judged on its own window, so when the slow one
 ends or speeds up the queue is one at a time again.
