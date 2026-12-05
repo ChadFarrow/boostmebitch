@@ -441,6 +441,122 @@ export function albumPlan(tracks: AlbumTrack[]): AlbumPlan {
   return plan;
 }
 
+/** One row of NEW EPISODES, as DOWNLOAD + QUEUE ALL reads it. */
+export interface BatchRow extends AlbumTrack {
+  /** The item guid. The press loads the feed's own episode BY guid, so a row
+   *  without one can never be queued or downloaded — the row's own QUEUE and
+   *  DOWNLOAD refuse it for the same reason. */
+  guid?: string | null;
+}
+
+export interface BatchPlan extends AlbumPlan {
+  /** Indexes into the input, IN LIST ORDER, of every row a press works on:
+   *  `fetch` plus the rows already on the device or downloading. */
+  rows: number[];
+}
+
+/**
+ * What DOWNLOAD + QUEUE ALL on Favorites › NEW EPISODES would work on, and what
+ * it would cost (#793).
+ *
+ * **The cost is `albumPlan`'s, not a second sum.** The rows go through the same
+ * function the album control uses, so the four ways the obvious total is wrong
+ * (a stored episode charged, a duplicate URL charged twice, a live item or an
+ * HLS manifest counted, a missing size read as zero) are closed here by the
+ * same code. A row with no guid is handed over as having no URL, which is how
+ * `albumPlan` already leaves out a row it cannot download.
+ *
+ * `rows` is what the press walks, in the order the list shows them (newest
+ * first, Chad's choice on 2026-12-05). A row already on the device is IN it —
+ * it costs nothing, but it still goes to the queue and leaves the list.
+ */
+export function newEpisodesBatchPlan(rows: BatchRow[]): BatchPlan {
+  const tracks = rows.map((r) => (r.guid ? r : { ...r, url: null }));
+  const plan = albumPlan(tracks);
+  const order: number[] = [];
+  const seen = new Set<string>();
+  tracks.forEach((t, i) => {
+    if (!isDownloadable(t.url, t.liveStatus)) return;
+    const key = downloadKey(t.url) as string;
+    if (seen.has(key)) return;
+    seen.add(key);
+    order.push(i);
+  });
+  return { ...plan, rows: order };
+}
+
+/** What the press knows about ONE row at a step. */
+export interface BatchRowFacts {
+  /** The feed answered with this episode (`loadEpisodeFromFeed`). */
+  loaded: boolean;
+  /** Its bytes are on this device: a download record exists. */
+  stored: boolean;
+  /** It is in the listen queue. */
+  queued: boolean;
+  /** The listen queue is at its cap. */
+  queueFull: boolean;
+  /** `roomVerdict` for this episode's stated size; `'unknown'` allows. */
+  room: 'yes' | 'no' | 'unknown';
+  /** A download of it ran in this press and did not end stored. */
+  downloadTried: boolean;
+  /** Adding it to the queue ran in this press and it is not queued. */
+  enqueueTried: boolean;
+}
+
+export type BatchStep =
+  | 'download'
+  | 'enqueue'
+  | 'remove'
+  /** Stop the whole press: the queue cannot take this episode. */
+  | 'stop-queue-full'
+  /** Stop the whole press: this episode does not fit, so the next ones will
+   *  not either. */
+  | 'stop-no-room'
+  /** Leave this row on the list and go on with the next. */
+  | 'leave-not-loaded'
+  | 'leave-download-failed'
+  | 'leave-not-queued';
+
+/**
+ * The next thing DOWNLOAD + QUEUE ALL does for one row.
+ *
+ * The press does three things the listener did by hand — download, add to the
+ * queue, remove the row — and the whole safety of it is in WHEN the third one
+ * may happen. **A row leaves the list only when its episode is on the device
+ * AND in the queue.** The list is the listener's own to-do list: a row removed
+ * any earlier is an episode that is neither downloaded nor queued, and its mark
+ * has already moved past it, so nothing ever shows it again.
+ *
+ * The obvious version runs the three steps in order and removes the row at the
+ * end. `check:downloads` replays every vector against it, and it is wrong three
+ * ways:
+ *
+ * - **A failed download removed the row.** The listener reads that as done.
+ * - **A full queue still downloaded.** That spends a hundred-odd megabytes on an
+ *   episode the queue then refuses — the one spend this press may never make, so
+ *   a full queue stops it BEFORE the download.
+ * - **No room meant one failure per remaining row.** Every later download would
+ *   be refused the same way, so it stops once, with one sentence.
+ *
+ * An episode already in the queue (added by hand before the press) still has to
+ * be DOWNLOADED before its row goes: "in the queue" is half of what was asked.
+ */
+export function batchStep(f: BatchRowFacts): BatchStep {
+  if (!f.loaded) return 'leave-not-loaded';
+  if (f.stored && f.queued) return 'remove';
+  if (!f.stored) {
+    if (f.downloadTried) return 'leave-download-failed';
+    if (!f.queued && f.queueFull) return 'stop-queue-full';
+    if (f.room === 'no') return 'stop-no-room';
+    return 'download';
+  }
+  // The cap first: an add the queue refused because it filled meanwhile is a
+  // reason to stop, not a fault in this one episode.
+  if (f.queueFull) return 'stop-queue-full';
+  if (f.enqueueTried) return 'leave-not-queued';
+  return 'enqueue';
+}
+
 /** As much of a `DownloadRecord` as grouping reads. Structural, because this
  *  module may import nothing — not even that type. */
 export interface GroupableDownload {

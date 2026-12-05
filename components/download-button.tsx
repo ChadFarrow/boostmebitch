@@ -137,8 +137,15 @@ export function DownloadButton({
       : state.status === 'queued' ? '···'
         : sizeText ?? '';
 
+  // 'icon' sits in a ROW of fixed controls (Favorites › NEW EPISODES), where a
+  // message stacked under a 36px button widened the controls column to 22ch and
+  // crushed the row's title to "A fee…" on a phone (#795 review). So at 'icon'
+  // the wrapper is `contents`: the button and the message become the ROW's own
+  // flex items, and the message takes a full line under the row (`basis-full
+  // order-last`). The row must be `flex-wrap` for that.
+  const icon = size === 'icon';
   return (
-    <span className="inline-flex flex-col items-stretch gap-1">
+    <span className={icon ? 'contents' : 'inline-flex flex-col items-stretch gap-1'}>
       <button
         type="button"
         onClick={onClick}
@@ -204,7 +211,10 @@ export function DownloadButton({
           different things from the listener. The message wraps under the chip
           rather than inside it, so it cannot resize the control. */}
       {state.status === 'error' && state.error && (
-        <span role="alert" className="max-w-[22ch] text-[11px] leading-tight text-red-400">
+        <span
+          role="alert"
+          className={`text-[11px] leading-tight text-red-400 ${icon ? 'basis-full order-last text-right' : 'max-w-[22ch]'}`}
+        >
           {state.error}
         </span>
       )}
