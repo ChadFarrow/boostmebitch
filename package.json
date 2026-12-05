@@ -88,6 +88,7 @@
     "e2e:favrefusal": "node scripts/e2e-fav-privacy-refusal.mjs",
     "e2e:signin-favorites": "node --experimental-strip-types scripts/e2e-signin-favorites.mjs",
     "e2e:keyboard": "node scripts/e2e-keyboard.mjs",
+    "e2e:volume": "node scripts/e2e-volume.mjs",
     "e2e:artgif": "node scripts/e2e-art-gif.mjs",
     "e2e:artgate": "node scripts/e2e-artgate.mjs",
     "e2e:artbytes": "node scripts/e2e-artbytes.mjs",
@@ -219,6 +220,7 @@
     "e2e:audiopieces": "node scripts/e2e-audio-pieces.mjs",
     "e2e:newmusic": "node scripts/e2e-new-music.mjs",
     "e2e:newopen": "node scripts/e2e-new-check-open.mjs",
+    "e2e:topblur": "node scripts/e2e-top-blur.mjs",
     "check:irc": "node --experimental-strip-types scripts/check-irc.mjs",
     "e2e:irc": "node --experimental-strip-types scripts/e2e-irc.mjs",
     "e2e:liveurl": "node scripts/e2e-live-show-url.mjs"

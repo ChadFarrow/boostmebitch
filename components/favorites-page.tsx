@@ -507,12 +507,14 @@ export function FavoritesPage() {
           else. PINNED because the reader who most wants this row is deep in a
           long section, and a row that scrolled away would send them back up
           the whole list first. `mounted` for the reason the gate above gives:
-          `tabs` is empty on the server. */}
+          `tabs` is empty on the server. SOLID `bg-ink` like <AppHeader>,
+          which it pins under: rows that scroll under a 90% bar showed
+          through it, blurred (2026-12-05). */}
       {mounted && quickButtons.length > 1 && (
         <div
           role="group"
           aria-label="Go to section"
-          className="sticky top-[var(--app-header-h)] z-10 flex gap-1 py-1 bg-ink/90 backdrop-blur"
+          className="sticky top-[var(--app-header-h)] z-10 flex gap-1 py-1 bg-ink"
         >
           {quickButtons.map((b) => {
             const on = tab === b.tab && (split === b.kind || !tabHasBothHalves);

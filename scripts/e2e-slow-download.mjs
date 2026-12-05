@@ -31,6 +31,7 @@
 // SHOTS=<dir> also saves the states a review-gate UI reviewer reads (they open
 // no browser): the slow line on the running card, a failed row with RETRY, and
 // the episode page's DOWNLOAD tile with the same error, at 390 and 1280.
+// SHOTS_LIGHT=1 runs it all in the light theme and names the shots `-light`.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
@@ -188,6 +189,7 @@ async function open(letters) {
   await js(`(async () => { localStorage.clear();
     await new Promise((r) => { const d = indexedDB.deleteDatabase('BmbDownloadsDB'); d.onsuccess = d.onerror = d.onblocked = () => r(); });
     for (const k of await caches.keys()) await caches.delete(k);
+    ${LIGHT ? "localStorage.setItem('bmb:theme', 'light');" : ''}
     localStorage.setItem('bmb:favorites:guest', ${JSON.stringify(JSON.stringify(favs))});
     localStorage.setItem('bmb:newmarks:guest', ${JSON.stringify(JSON.stringify(rec))});
     localStorage.setItem('bmb:listen_queue:guest', ${JSON.stringify(JSON.stringify(head))});
@@ -246,6 +248,8 @@ async function watchCard(stopExpr, ms) {
   }
   return seen;
 }
+/** SHOTS_LIGHT=1: the whole run in the light theme, its shots named `-light`. */
+const LIGHT = process.env.SHOTS_LIGHT === '1';
 const PHONE = { width: 390, height: 844, deviceScaleFactor: 3, mobile: true };
 const DESKTOP = { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false };
 async function shot(name, scrollTo, metrics = PHONE) {
@@ -255,7 +259,7 @@ async function shot(name, scrollTo, metrics = PHONE) {
   await wait(700);
   const r = await send('Page.captureScreenshot', { format: 'png' });
   mkdirSync(process.env.SHOTS, { recursive: true });
-  writeFileSync(`${process.env.SHOTS}/${name}.png`, Buffer.from(r.result.data, 'base64'));
+  writeFileSync(`${process.env.SHOTS}/${name}${LIGHT ? '-light' : ''}.png`, Buffer.from(r.result.data, 'base64'));
   if (metrics !== PHONE) { await send('Emulation.setDeviceMetricsOverride', PHONE); await wait(400); }
 }
 const ROW_G = `[...document.querySelectorAll('#fav-new-list li')].find((x) => /Episode G/.test(x.textContent))`;
@@ -336,9 +340,9 @@ await open(['G', 'H']);
     /1 could not be done and stays on the list: The connection broke after 1\.0 MB of 2\.0 MB\. Retry it\./.test(end ?? ''), end);
   const rowError = await js(`(() => { const li = [...document.querySelectorAll('#fav-new-list li')].find((x) => /Episode G/.test(x.textContent));
     const a = li?.querySelector('[role="alert"]'); const r = li?.querySelector('[data-download-retry]')?.getBoundingClientRect();
-    return { text: a?.textContent ?? null, retry: r ? { w: Math.round(r.width), h: Math.round(r.height) } : null }; })()`);
+    return { text: a?.textContent ?? null, retry: r ? { w: Math.round(r.width * 10) / 10, h: Math.round(r.height * 10) / 10 } : null }; })()`);
   t.equal('G\'s row shows the same sentence in red', rowError.text, 'The connection broke after 1.0 MB of 2.0 MB. Retry it.');
-  t.ok('...with a RETRY button beside it, at least 24×24', rowError.retry && rowError.retry.w >= 24 && rowError.retry.h >= 24, JSON.stringify(rowError.retry));
+  t.ok(`...with a RETRY button beside it, at least 24×24 (${rowError.retry?.w}×${rowError.retry?.h})`, rowError.retry && rowError.retry.w >= 24 && rowError.retry.h >= 24, JSON.stringify(rowError.retry));
   t.equal('no horizontal overflow at 390px with the message and RETRY', await js('document.documentElement.scrollWidth - document.documentElement.clientWidth'), 0);
   await shot('new-failed-row-phone', ROW_G);
   await shot('new-failed-row-desktop', ROW_G, DESKTOP);
@@ -353,11 +357,11 @@ await open(['G', 'H']);
     const r = [...document.querySelectorAll('[data-download-retry]')].find((b) => !b.closest('#fav-new-list'));
     if (!r) return null;
     const box = r.getBoundingClientRect(); const msg = r.parentElement.querySelector('[role="alert"]').getBoundingClientRect();
-    return { text: r.parentElement.querySelector('[role="alert"]').textContent, w: Math.round(box.width), h: Math.round(box.height),
+    return { text: r.parentElement.querySelector('[role="alert"]').textContent, w: Math.round(box.width * 10) / 10, h: Math.round(box.height * 10) / 10,
       under: box.top >= msg.bottom - 1, overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth };
   })()`, 20000);
   t.equal('the episode page\'s DOWNLOAD tile shows the same sentence', tile?.text, 'The connection broke after 1.0 MB of 2.0 MB. Retry it.');
-  t.ok('...with RETRY under it, at least 24×24, and no overflow at 390px', tile && tile.under && tile.w >= 24 && tile.h >= 24 && tile.overflow === 0, JSON.stringify(tile));
+  t.ok(`...with RETRY under it, at least 24×24 (${tile?.w}×${tile?.h}), and no overflow at 390px`, tile && tile.under && tile.w >= 24 && tile.h >= 24 && tile.overflow === 0, JSON.stringify(tile));
   const RETRY_TILE = `[...document.querySelectorAll('[data-download-retry]')].find((b) => !b.closest('#fav-new-list'))`;
   await shot('episode-tile-error-phone', RETRY_TILE);
   await shot('episode-tile-error-desktop', RETRY_TILE, DESKTOP);

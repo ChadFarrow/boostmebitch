@@ -4,9 +4,9 @@ import { raisesKeyboard } from '@/lib/keyboard-inset';
 
 /**
  * Keyboard transport for the player, document-wide: Space and `k` toggle
- * play, ← / `j` skip back 15 s, → / `l` skip forward 30 s — the keys every
- * video site has trained people on, and the thing a media player on a laptop
- * is missing until it has them.
+ * play, ← / `j` skip back 15 s, → / `l` skip forward 30 s, `m` toggles mute —
+ * the keys every video site has trained people on, and the thing a media
+ * player on a laptop is missing until it has them.
  *
  * Mounted once, by <Player> in the root layout, so it works on every route.
  * The whole difficulty is knowing when NOT to fire, and each guard below is a
@@ -44,10 +44,12 @@ export function usePlayerHotkeys({
   enabled,
   togglePlay,
   skipBy,
+  toggleMute,
 }: {
   enabled: boolean;
   togglePlay: () => void;
   skipBy: (deltaSec: number) => void;
+  toggleMute: () => void;
 }): void {
   useEffect(() => {
     if (!enabled) return;
@@ -74,10 +76,15 @@ export function usePlayerHotkeys({
           e.preventDefault();
           skipBy(SKIP_FORWARD_SEC);
           break;
+        case 'm':
+        case 'M':
+          e.preventDefault();
+          toggleMute();
+          break;
         default:
       }
     }
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [enabled, togglePlay, skipBy]);
+  }, [enabled, togglePlay, skipBy, toggleMute]);
 }
