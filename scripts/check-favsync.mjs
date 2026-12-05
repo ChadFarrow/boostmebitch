@@ -95,7 +95,6 @@ import {
   MIN_ABSENCE_ANSWERS,
   baselineSawList,
   itemFirstPair,
-  itemTag,
   nextCreatedAt,
 } from '../lib/nostr/favorites-list.ts';
 import { importFreeProblems, explainImportFree } from './import-free.mjs';
@@ -3252,7 +3251,7 @@ section('Item first — the NIP-73 item layout the 2026-11-29 review proposes (f
 {
   // ['i', item, <url hint>, feed]. Relays index position 1 only, so this is the
   // layout under which `#i podcast:item:guid:X` finds a list. READ always,
-  // WRITTEN only with `itemForm: 'item-first'` (the relay-forms script).
+  // NEVER WRITTEN by this app (finding 3; the relay tests are on PR #815).
   const FIRST = ['i', itemId(I_A), '', showId(F_MUSIC)];
   const FIRST_HINT = ['i', itemId(I_B), 'https://example.com/ep/b', showId(F_MUSIC)];
   const FEED_FIRST = ['i', showId(F_MUSIC), itemId(I_C)];
@@ -3306,38 +3305,12 @@ section('Item first — the NIP-73 item layout the 2026-11-29 review proposes (f
   check('the default writer carries an item-first tag whole beside a new item',
     appOut.filter((t) => t[0] === 'i'), [FIRST, ['i', showId(F_MUSIC2), itemId(I_C)]]);
 
-  // THE OPT-IN WRITER: what the relay-forms script publishes.
-  const mine = groupLocalFavorites([
-    { id: showId(F_POD), medium: 'podcast' },
-    { id: itemId(I_A), feedRef: F_MUSIC, medium: 'music' },
-  ]);
-  const writeFirst = (read, baseline = EMPTY_BASELINE) =>
-    tagsFromList(mergeFavoritesList({ read, local: mine, baseline, itemForm: 'item-first' }), { itemForm: 'item-first' });
-  const out = writeFirst(EMPTY_PARSED);
-  check('itemForm item-first: the episode is written item first, its show at position 3, no placement entry',
-    out.filter((t) => t[0] === 'i'), [['i', showId(F_POD)], FIRST]);
-  check('...its k tags match the kinds of the INDEXED values (position 1)',
-    out.filter((t) => t[0] === 'k').map((t) => t[1]).sort(),
-    [...new Set(out.filter((t) => t[0] === 'i').map((t) => identifierKind(t[1])))].sort());
-  check('...and it is a fixed point under the same writer', writeFirst(parseFavoritesList(out)), out);
-  check('...and under the default writer too', emit(parseFavoritesList(out)), out);
-  check('itemTag defaults to feed-first', itemTag(F_MUSIC, I_A), ['i', showId(F_MUSIC), itemId(I_A)]);
-
-  const onlyItem = tagsFromList(mergeFavoritesList({
-    read: EMPTY_PARSED,
-    local: groupLocalFavorites([{ id: itemId(I_A), feedRef: F_MUSIC }]),
-    baseline: EMPTY_BASELINE,
-    itemForm: 'item-first',
-  }));
-  check('an item-only item-first list emits exactly one k: podcast:item:guid',
-    onlyItem.filter((t) => t[0] === 'k'), [['k', 'podcast:item:guid']]);
-
-  // A legacy two-element item is rewritten into the layout the writer uses,
-  // once: the result reads back as an `item` node and is emitted verbatim.
+  // ...and it never ORIGINATES one: a legacy two-element item is rewritten
+  // FEED FIRST, the spec today, so no list this app touches gains a layout the
+  // reference and onlyboosts misread (finding 3).
   const legacy = parseFavoritesList([['alt', LIST_ALT], ['i', showId(F_MUSIC)], ['i', itemId(I_A)]]);
-  const rewritten = tagsFromList(mergeFavoritesList({ read: legacy, local: NO_LOCAL, baseline: EMPTY_BASELINE }), { itemForm: 'item-first' });
-  check('legacy is rewritten item first under the opt-in writer',
-    rewritten.filter((t) => t[0] === 'i'), [['i', showId(F_MUSIC)], FIRST]);
+  check('a legacy item is rewritten feed first, never item first',
+    emit(legacy).filter((t) => t[0] === 'i'), [['i', showId(F_MUSIC)], ['i', showId(F_MUSIC), itemId(I_A)]]);
 
   // ONE FAVORITE IN TWO LAYOUTS is one favorite.
   const both = parseFavoritesList([['alt', LIST_ALT], FIRST, ['i', showId(F_MUSIC), itemId(I_A)]]);

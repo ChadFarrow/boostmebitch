@@ -78,7 +78,6 @@
     "probe:liveroster": "node --experimental-strip-types --env-file-if-exists=.env.local scripts/probe-live-roster.mjs",
     "probe:npubs": "node --experimental-strip-types scripts/probe-npubs.mjs",
     "probe:favorites": "node --experimental-strip-types scripts/probe-favorites.mjs",
-    "test:favrelay": "node --experimental-strip-types --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --disable-warning=ExperimentalWarning scripts/favorites-relay-forms.mjs",
     "probe:mutes": "node --experimental-strip-types scripts/probe-mutes.mjs",
     "publish:site-profile": "node --experimental-strip-types --env-file=.env.local scripts/publish-site-profile.mjs",
     "publish:site-profile:buddy": "node --experimental-strip-types --env-file=.env.buddy.local scripts/publish-site-profile.mjs",

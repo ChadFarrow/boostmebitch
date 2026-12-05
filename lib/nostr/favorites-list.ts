@@ -289,22 +289,19 @@ export function entryKind(tag: string[]): string | null {
  * Item-first indexes the episode itself and still names its feed, in its own
  * tag, at position 3.
  *
- * BOTH ARE READ, ALWAYS. Item-first is WRITTEN only when a caller passes
- * `itemForm: 'item-first'` (`scripts/favorites-relay-forms.mjs` does, against a
- * test relay). The default stays feed-first because the reference merge and
- * onlyboosts read any item-first tag longer than two elements as LEGACY and
- * rewrite it with the album above it as its feed (review finding 3) — one
- * publish from this app in the new form, and the next onlyboosts publish
- * re-files the episode under the wrong album. Changing the default is a spec
- * change at PC20-Nostr first, every reader before any writer.
+ * BOTH ARE READ. ONLY FEED-FIRST IS WRITTEN: an item-first tag another writer
+ * put on the list is carried byte for byte, and this app never originates one.
+ * The reference merge and onlyboosts read any item-first tag longer than two
+ * elements as LEGACY and rewrite it with the album above it as its feed (review
+ * finding 3) — one publish in the new form, and the next onlyboosts publish
+ * re-files the episode under the wrong album. Writing it is a spec change at
+ * PC20-Nostr first, every reader before any writer. The relay measurements
+ * behind this are on PR #815 (draft, never merged).
  *
  * LEGACY IS EXACTLY TWO ELEMENTS. An item-first tag with a URL hint and no feed
  * (`['i', item, 'https://…']`) is a valid NIP-73 tag that names no feed: it is
  * carried whole as a loose entry, never placed under the group above it.
  */
-export type ItemForm = 'feed-first' | 'item-first';
-
-/** Position 1 is an item and the tag is longer than legacy: NIP-73's layout. */
 function isItemFirst(tag: string[]): boolean {
   return tag.length >= 3 && identifierKind(tag[1] ?? '') === ITEM_KIND;
 }
@@ -321,13 +318,6 @@ export function itemFirstPair(tag: string[]): { itemGuid: string; feedGuid: stri
   const itemGuid = parseItemGuid(tag[1]);
   const feedGuid = parseShowGuid(tag[3] ?? '');
   return itemGuid !== null && feedGuid !== null ? { itemGuid, feedGuid } : null;
-}
-
-/** The `i` tag this device writes for an item of a feed, in the given layout. */
-export function itemTag(feedGuid: string, itemGuid: string, form: ItemForm = 'feed-first'): string[] {
-  return form === 'item-first'
-    ? ['i', itemId(itemGuid), '', showId(feedGuid)]
-    : ['i', showId(feedGuid), itemId(itemGuid)];
 }
 
 /**
@@ -356,10 +346,12 @@ function namedFeedOf(tag: string[]): string {
  *
  * NIP-01 keeps the NEWEST replaceable event (on a tie, the lowest id). A device
  * whose clock is behind the one that wrote the list signs an event OLDER than
- * the one it read, and the relays keep the old one — while a relay that still
- * answers `OK true` lets this app record a baseline for a list that never took
- * effect. The next read lacks the entry, the baseline names it, and the merge
- * reads that as another app removing it. Review finding 1.
+ * the one it read, and the relays keep the old one. strfry says so (`OK false
+ * "replaced: have newer event"`), but a relay holding an OLDER copy answers
+ * `OK true` to the same write, so `assertPublished` passes and the baseline is
+ * recorded for a list that never took effect. The next read lacks the entry,
+ * the baseline names it, and the merge reads that as another app removing it.
+ * Review finding 1.
  *
  * `readCreatedAt` is 0 when no list was read, which leaves `now`.
  */
@@ -1230,7 +1222,7 @@ export function parseFavoritesList(tags: string[][]): ParsedList {
       // its feed at 3. Read like the feed-first form — it names its own feed, so
       // it depends on nothing above it — and carried byte for byte. Without this
       // branch it fell through to `loose` and rendered as an episode with no
-      // show. See `ItemForm`.
+      // show. See `isItemFirst`.
       const first = itemFirstPair(tag);
       if (first !== null) {
         nodes.push({ t: 'item', item: { ...first, medium, tag: tag.slice() } });
@@ -1483,7 +1475,7 @@ function orderRuns(body: string[][]): string[][] {
   return out;
 }
 
-export function tagsFromList(list: ParsedList, opts: { itemForm?: ItemForm } = {}): string[][] {
+export function tagsFromList(list: ParsedList): string[][] {
   // The BODY only: entries and their `medium` headers. `alt` goes on the front
   // and the `k` tags on the back once this is banded, because neither takes part
   // in a run.
@@ -1519,7 +1511,7 @@ export function tagsFromList(list: ParsedList, opts: { itemForm?: ItemForm } = {
       // pass emits the same bytes and the upgrade does not repeat forever.
       body.push(read && read.length > 2
         ? read.slice()
-        : itemTag(node.group.feedGuid, guid, opts.itemForm));
+        : ['i', showId(node.group.feedGuid), itemId(guid)]);
     }
   };
 
@@ -1592,12 +1584,6 @@ export interface MergeInput {
    * `append` decides what is ADDED, never what is kept.
    */
   append?: boolean;
-  /**
-   * The layout of an item tag this merge ORIGINATES. Default `'feed-first'`,
-   * the spec today; carried tags keep whatever layout they arrived in. The app
-   * never passes it — see {@link ItemForm} for why only a test may.
-   */
-  itemForm?: ItemForm;
 }
 
 /**
@@ -1737,9 +1723,7 @@ export function foldHalves(here: ParsedList, moving: ParsedList): ParsedList {
  *  5. Loose entries exist at all, so an identifier kind or tag position we
  *     don't understand survives us.
  */
-export function mergeFavoritesList({
-  read, local, baseline, append = true, itemForm = 'feed-first',
-}: MergeInput): ParsedList {
+export function mergeFavoritesList({ read, local, baseline, append = true }: MergeInput): ParsedList {
   const localByGuid = new Map(local.groups.map((g) => [g.feedGuid, g]));
   const publishedFeeds = new Set(baseline.feeds);
   const publishedItems = new Set(baseline.items);
@@ -1788,7 +1772,7 @@ export function mergeFavoritesList({
       feedGuid,
       itemGuid: guid,
       medium,
-      tag: itemTag(feedGuid, guid, itemForm),
+      tag: ['i', showId(feedGuid), itemId(guid)],
     });
   };
   const taken = new Set<string>();
