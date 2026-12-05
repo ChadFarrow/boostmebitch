@@ -57,7 +57,7 @@
 // invent: the double redirect, the `.wav`, the query string that is part of the
 // signature.
 
-import { DOWNLOAD_GATE_TICK_MS, PROXY_TIME_LIMIT_MS, brokeOffMessage, endedShortMessage, DownloadSlots, MAX_DOWNLOADS_AT_ONCE, SLOW_DOWNLOAD_BYTES_PER_SEC, SLOW_DOWNLOAD_WINDOW_MS, albumPlan, batchStep, groupDownloads, newEpisodesBatchPlan, chaptersRequestUrl, downloadFailureMessage, downloadKey, isDownloadable, proxiedAudioUrl, roomVerdict, transcriptRequestUrl } from '../lib/downloads/download-rules.ts';
+import { DOWNLOAD_GATE_TICK_MS, MAX_DOWNLOAD_BYTES, MAX_EMPTY_PIECES, MAX_PIECES, PROXY_PIECE_MS, PROXY_START_HEADER, PROXY_TIME_LIMIT_MS, PROXY_TOTAL_HEADER, PROXY_VALIDATOR_HEADER, brokeOffMessage, endPieceAt, parseResumeFrom, pieceMatches, pieceVerdict, resumeVerdict, sourceValidator, stoppedShortMessage, DownloadSlots, MAX_DOWNLOADS_AT_ONCE, SLOW_DOWNLOAD_BYTES_PER_SEC, SLOW_DOWNLOAD_WINDOW_MS, albumPlan, batchStep, groupDownloads, newEpisodesBatchPlan, chaptersRequestUrl, downloadFailureMessage, downloadKey, isDownloadable, proxiedAudioUrl, roomVerdict, transcriptRequestUrl } from '../lib/downloads/download-rules.ts';
 import { deletesAfterPlay, downloadEpisodeId, isHlsUrl } from '../lib/util.ts';
 import { readFileSync } from 'node:fs';
 import { importFreeProblems, explainImportFree } from './import-free.mjs';
@@ -139,10 +139,21 @@ function checkBroke(label, args, expected, { alsoNaive = false } = {}) {
   vectors.push({ label, kind: 'broke', args, alsoNaive });
 }
 
-/** An endedShortMessage vector: bytes in, the length stated, ms since the proxied request. */
-function checkShort(label, args, expected, { alsoNaive = false } = {}) {
-  compare(label, endedShortMessage(...args), expected);
-  vectors.push({ label, kind: 'short', args, alsoNaive });
+/** A header list as the rules read one: `get(name)`, any case. */
+const hdrs = (o) => ({ get: (n) => o[n.toLowerCase()] ?? null });
+/** The piece rules, by name, with their arguments as plain JSON. */
+const PIECE_FNS = {
+  parseResumeFrom,
+  sourceValidator: (h) => sourceValidator(hdrs(h)),
+  pieceVerdict: (status, h, from) => pieceVerdict(status, hdrs(h), from),
+  pieceMatches: (h, e) => pieceMatches(hdrs(h), e),
+  resumeVerdict,
+  stoppedShortMessage,
+};
+/** A piece-rule vector, replayed against NAIVE_PIECE[fn]. */
+function checkPiece(label, fn, args, expected, { alsoNaive = false } = {}) {
+  compare(label, PIECE_FNS[fn](...args), expected);
+  vectors.push({ label, kind: 'piece', fn, args, alsoNaive });
 }
 
 /** A batchStep vector (#793): the facts of one row, and the step it gets. */
@@ -802,23 +813,156 @@ checkBroke('nothing arrived: it never started', [0, 222_383_247], 'The connectio
 checkBroke('a total that is not larger says nothing false', [3_000_000, 3_000_000], 'The connection broke after 3.0 MB. Retry it.');
 
 // ---------------------------------------------------------------------------
-section('A proxied download that ended short says how far, and names the route\'s time limit when it was that');
+section('A slow proxied download comes in pieces, and a piece joins only the file it belongs to');
 // ---------------------------------------------------------------------------
 // Chad's case, 2026-12-05: Vercel ended /api/audio at 300 s, 28 MB into EP 020.
-checkShort('the time limit: 28 MB of 222 MB after 301 s', [28_000_000, EP020_BYTES, 301_000],
-  "Stopped after 28 MB of 222 MB: this host is too slow for our server's 5-minute limit. Play it online.");
-checkShort('exactly the limit counts as the limit', [28_000_000, EP020_BYTES, PROXY_TIME_LIMIT_MS],
-  "Stopped after 28 MB of 222 MB: this host is too slow for our server's 5-minute limit. Play it online.");
-checkShort('younger than the limit: it was not the limit, so retry', [1_500_000, 3_000_000, 4_000],
-  'The download stopped after 1.5 MB of 3.0 MB. Retry it.');
-checkShort('a second under the limit is still not the limit', [28_000_000, EP020_BYTES, PROXY_TIME_LIMIT_MS - 1_000],
-  'The download stopped after 28 MB of 222 MB. Retry it.');
 {
   // Next reads `maxDuration` as a literal, so the route cannot import the
   // constant: read its source instead.
   const route = readFileSync(new URL('../app/api/audio/route.ts', import.meta.url), 'utf8');
   const m = /^export const maxDuration = (\d+);/m.exec(route);
   compare('PROXY_TIME_LIMIT_MS is the route\'s maxDuration', m ? Number(m[1]) * 1000 : null, PROXY_TIME_LIMIT_MS);
+  compare('a piece ends at least 30 s before the limit', PROXY_TIME_LIMIT_MS - PROXY_PIECE_MS >= 30_000, true);
+  compare('EP 020 at 94 KB/s fits in MAX_PIECES pieces', Math.ceil(EP020_BYTES / (94_000 * PROXY_PIECE_MS / 1000)) <= MAX_PIECES, true);
+}
+const EP_URL = 'https://media.example/ep%20020.mp3?x=1&y=2';
+checkProxy('the rest of a file: from the byte the client holds', [EP_URL, 28_000_000],
+  `/api/audio?url=${encodeURIComponent(EP_URL)}&from=28000000`);
+checkProxy('from 0 is the whole file: no from at all', [EP_URL, 0], `/api/audio?url=${encodeURIComponent(EP_URL)}`);
+checkProxy('a from that is not a whole positive number is left out', [EP_URL, -5], `/api/audio?url=${encodeURIComponent(EP_URL)}`);
+
+checkPiece('?from absent: the whole file', 'parseResumeFrom', [null], 0, { alsoNaive: true });
+checkPiece('?from=28000000', 'parseResumeFrom', ['28000000'], 28_000_000, { alsoNaive: true });
+checkPiece('?from=0 is refused: absent means the whole file', 'parseResumeFrom', ['0'], null);
+checkPiece('?from with text after the digits is refused', 'parseResumeFrom', ['12abc'], null);
+checkPiece('?from negative is refused', 'parseResumeFrom', ['-5'], null);
+checkPiece('?from in exponent form is refused', 'parseResumeFrom', ['1e9'], null);
+checkPiece('?from with a leading zero is refused', 'parseResumeFrom', ['00012'], null);
+checkPiece('?from at the download cap is refused', 'parseResumeFrom', [String(MAX_DOWNLOAD_BYTES)], null);
+checkPiece('?from of 16 digits is refused', 'parseResumeFrom', ['9999999999999999'], null);
+
+const LM = 'Thu, 04 Dec 2026 10:00:00 GMT';
+checkPiece('a strong ETag is the validator (the Accidentally Interesting host)', 'sourceValidator', [{ etag: '"6b0c3e3d-d414c8f"' }], '"6b0c3e3d-d414c8f"', { alsoNaive: true });
+checkPiece('a weak ETag is no validator', 'sourceValidator', [{ etag: 'W/"abc"' }], null);
+checkPiece('a weak ETag gives way to Last-Modified', 'sourceValidator', [{ etag: 'W/"abc"', 'last-modified': LM }], LM);
+checkPiece('an ETag past 128 characters is refused', 'sourceValidator', [{ etag: `"${'a'.repeat(200)}"` }], null);
+checkPiece('a Last-Modified that is not an HTTP date is refused', 'sourceValidator', [{ 'last-modified': '<script>' }], null);
+checkPiece('no validator at all', 'sourceValidator', [{}], null, { alsoNaive: true });
+
+const RANGE = (r, extra = {}) => ({ 'content-range': r, ...extra });
+checkPiece('a 206 from the byte asked for: the rest of the file', 'pieceVerdict',
+  [206, RANGE('bytes 28000000-222383246/222383247'), 28_000_000], { ok: true, start: 28_000_000, total: EP020_BYTES, length: EP020_BYTES - 28_000_000 });
+checkPiece('a host that answers part of the rest: its length', 'pieceVerdict',
+  [206, RANGE('bytes 100-149/200'), 100], { ok: true, start: 100, total: 200, length: 50 });
+checkPiece('a 200 to a range is the whole file again: no resume', 'pieceVerdict',
+  [200, {}, 28_000_000], { ok: false, why: 'no-range' });
+checkPiece('a 206 from byte 0 is not the rest', 'pieceVerdict',
+  [206, RANGE('bytes 0-222383246/222383247'), 28_000_000], { ok: false, why: 'wrong-range' });
+checkPiece('a 206 with an unknown total is refused', 'pieceVerdict',
+  [206, RANGE('bytes 28000000-28999999/*'), 28_000_000], { ok: false, why: 'wrong-range' });
+checkPiece('a 206 whose end is past its total is refused', 'pieceVerdict',
+  [206, RANGE('bytes 100-300/200'), 100], { ok: false, why: 'wrong-range' });
+checkPiece('an ENCODED 206 is refused: the offsets would not meet', 'pieceVerdict',
+  [206, RANGE('bytes 100-199/200', { 'content-encoding': 'gzip' }), 100], { ok: false, why: 'encoded' });
+checkPiece('a 206 with no Content-Range is refused', 'pieceVerdict', [206, {}, 100], { ok: false, why: 'wrong-range' });
+
+const NEXT = (o) => ({ [PROXY_START_HEADER.toLowerCase()]: o.start, [PROXY_TOTAL_HEADER.toLowerCase()]: o.total, [PROXY_VALIDATOR_HEADER.toLowerCase()]: o.v });
+const WANT = { from: 28_000_000, total: EP020_BYTES, validator: '"6b0c3e3d-d414c8f"' };
+checkPiece('the next piece continues this file', 'pieceMatches', [NEXT({ start: '28000000', total: String(EP020_BYTES), v: '"6b0c3e3d-d414c8f"' }), WANT], 'ok', { alsoNaive: true });
+checkPiece('a new total: the file changed', 'pieceMatches', [NEXT({ start: '28000000', total: '222383999', v: '"6b0c3e3d-d414c8f"' }), WANT], 'changed');
+checkPiece('a new validator: the file changed', 'pieceMatches', [NEXT({ start: '28000000', total: String(EP020_BYTES), v: '"ffff"' }), WANT], 'changed');
+checkPiece('no validator on the next piece: the file cannot be shown the same', 'pieceMatches', [NEXT({ start: '28000000', total: String(EP020_BYTES) }), WANT], 'changed');
+checkPiece('a piece from another byte is not joined', 'pieceMatches', [NEXT({ start: '0', total: String(EP020_BYTES), v: '"6b0c3e3d-d414c8f"' }), WANT], 'wrong-start');
+
+checkPiece('a validator, a first piece: go on', 'resumeVerdict', [{ validator: '"v"', pieces: 1, emptyRun: 0 }], 'resume', { alsoNaive: true });
+checkPiece('one empty piece is a hiccup: go on', 'resumeVerdict', [{ validator: '"v"', pieces: 5, emptyRun: MAX_EMPTY_PIECES - 1 }], 'resume', { alsoNaive: true });
+checkPiece('no validator: never join pieces', 'resumeVerdict', [{ validator: null, pieces: 1, emptyRun: 0 }], 'no-validator');
+checkPiece('pieces in a row with no byte: give up', 'resumeVerdict', [{ validator: '"v"', pieces: 5, emptyRun: MAX_EMPTY_PIECES }], 'no-progress');
+checkPiece('the piece cap: give up', 'resumeVerdict', [{ validator: '"v"', pieces: MAX_PIECES, emptyRun: 0 }], 'too-many');
+
+checkPiece('cannot resume, after a whole piece: too slow, play it online', 'stoppedShortMessage', ['cannot-resume', 28_000_000, EP020_BYTES, 271_000],
+  'Stopped after 28 MB of 222 MB: this host is too slow to download through our server, and it cannot continue a download. Play it online.');
+checkPiece('cannot resume, exactly a whole piece counts', 'stoppedShortMessage', ['cannot-resume', 28_000_000, EP020_BYTES, PROXY_PIECE_MS],
+  'Stopped after 28 MB of 222 MB: this host is too slow to download through our server, and it cannot continue a download. Play it online.');
+checkPiece('cannot resume, a young piece: not the time, so retry', 'stoppedShortMessage', ['cannot-resume', 1_500_000, 3_000_000, 4_000],
+  'The download stopped after 1.5 MB of 3.0 MB. Retry it.');
+checkPiece('the file changed between pieces', 'stoppedShortMessage', ['changed', 50_000_000, EP020_BYTES, 271_000],
+  'The episode changed on its host while it downloaded. Retry it.');
+checkPiece('pieces with no byte', 'stoppedShortMessage', ['no-progress', 50_000_000, EP020_BYTES, 3_000],
+  'The download stopped after 50 MB of 222 MB: the host sent nothing more. Retry it.');
+checkPiece('the piece cap', 'stoppedShortMessage', ['too-many', 150_000_000, EP020_BYTES, 271_000],
+  'Stopped after 150 MB of 222 MB: this host is too slow to download. Play it online.');
+
+// endPieceAt: real streams, real (short) timers.
+{
+  const enc = new TextEncoder();
+  /** A host that sends `chunks`, then nothing, ever (or closes when `close`). */
+  const host = (chunks, close = false) => {
+    let cancelled = false;
+    const stream = new ReadableStream({
+      start(c) { for (const x of chunks) c.enqueue(enc.encode(x)); if (close) c.close(); },
+      pull() { return new Promise(() => {}); },
+      cancel() { cancelled = true; },
+    });
+    return { stream, cancelled: () => cancelled };
+  };
+  /** Reads a stream to its end: the text, and how it ended. */
+  const drain = async (stream, ms = 2000) => {
+    const reader = stream.getReader();
+    let text = '';
+    const giveUp = new Promise((r) => setTimeout(() => r('still open'), ms));
+    for (;;) {
+      const step = await Promise.race([reader.read().then((x) => x, (e) => ({ error: String(e?.message ?? e) })), giveUp]);
+      if (step === 'still open') return { text, end: 'still open' };
+      if (step.error) return { text, end: `error: ${step.error}` };
+      if (step.done) return { text, end: 'clean' };
+      text += new TextDecoder().decode(step.value);
+    }
+  };
+  // The obvious version: a TransformStream that checks the clock per chunk.
+  const naiveEndPieceAt = (body, msLeft, stated) => {
+    const until = Date.now() + msLeft;
+    return body.pipeThrough(new TransformStream({
+      transform(chunk, c) {
+        if (Date.now() > until) { if (stated) c.terminate(); else c.error(new Error('piece time limit')); return; }
+        c.enqueue(chunk);
+      },
+    }));
+  };
+  const cases = [
+    ['a stalled host, length stated: a CLEAN end at the deadline, with what came', ['ab'], false, 80, true, { text: 'ab', end: 'clean' }],
+    ['a host that sends NOTHING, length stated: still ends at the deadline', [], false, 80, true, { text: '', end: 'clean' }],
+    ['a stalled host, NO length stated: an ERROR, never a clean (whole-looking) end', ['ab'], false, 80, false, { text: 'ab', end: 'error: piece time limit' }],
+    ['a host that finishes first: its own clean end', ['ab', 'cd'], true, 60_000, true, { text: 'abcd', end: 'clean' }],
+  ];
+  for (const [label, chunks, close, ms, stated, expected] of cases) {
+    const h = host(chunks, close);
+    compare(`endPieceAt: ${label}`, await drain(endPieceAt(h.stream, ms, stated)), expected);
+    if (!close) compare(`endPieceAt: ...and the host's stream is cancelled (${label.split(':')[0]})`, h.cancelled(), true);
+    if (!close) {
+      const n = host(chunks, close);
+      const naive = await drain(naiveEndPieceAt(n.stream, ms, stated), 400);
+      compare(`naiveEndPieceAt gets "${label}" wrong`, JSON.stringify(naive) !== JSON.stringify(expected), true);
+    }
+  }
+  // A finished body clears its timer: a 10-minute timer left behind holds the
+  // function (and this script) open.
+  const realSet = globalThis.setTimeout;
+  const realClear = globalThis.clearTimeout;
+  const live = new Set();
+  globalThis.setTimeout = (fn, ms, ...a) => { const t = realSet(() => { live.delete(t); fn(...a); }, ms); live.add(t); return t; };
+  globalThis.clearTimeout = (t) => { live.delete(t); realClear(t); };
+  try {
+    // Read with no timer of the test's own, so `live` holds endPieceAt's only.
+    const h = host(['ab'], true);
+    const reader = endPieceAt(h.stream, 600_000, true).getReader();
+    while (!(await reader.read()).done) { /* drain */ }
+    compare('endPieceAt: a body that ends by itself leaves no timer behind', live.size, 0);
+  } finally {
+    for (const t of live) realClear(t);
+    globalThis.setTimeout = realSet;
+    globalThis.clearTimeout = realClear;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -979,6 +1123,15 @@ section('Every vector above is replayed against the obvious wrong version');
   // The obvious wrong one: append the URL raw, so the feed author's own query
   // string becomes parameters on OUR route.
   const naiveProxy = (u) => `/api/audio?url=${u}`;
+  // The piece rules as someone writes them first: trust what arrives.
+  const NAIVE_PIECE = {
+    parseResumeFrom: (raw) => (raw === null ? 0 : parseInt(raw, 10)),
+    sourceValidator: (h) => h.etag ?? h['last-modified'] ?? null,
+    pieceVerdict: (status) => (status >= 200 && status < 300 ? { ok: true } : { ok: false, why: 'no-range' }),
+    pieceMatches: () => 'ok',
+    resumeVerdict: () => 'resume',
+    stoppedShortMessage: () => 'The download stopped before the end of the episode. Retry it.',
+  };
   // What someone writes when "download the album" looks like a loop: every row,
   // and the sum of every `<enclosure length>` the feed printed.
   // What someone writes when grouping looks like a one-liner: bucket by
@@ -1082,7 +1235,7 @@ section('Every vector above is replayed against the obvious wrong version');
         case 'step': return JSON.stringify(real ? batchStep(...v.args) : naiveStep(...v.args));
         // What the screen said before: the browser's own words.
         case 'broke': return JSON.stringify(real ? brokeOffMessage(...v.args) : 'network error');
-        case 'short': return JSON.stringify(real ? endedShortMessage(...v.args) : 'The download stopped before the end of the episode. Retry it.');
+        case 'piece': return JSON.stringify(real ? PIECE_FNS[v.fn](...v.args) : NAIVE_PIECE[v.fn](...v.args));
         case 'gate': return JSON.stringify(simulateGate(real ? DownloadSlots : NAIVE_GATES[v.naive], gateRuns[v.args[0]]));
         case 'groups': return JSON.stringify(shape(real ? groupDownloads(...v.args) : naiveGroups(...v.args)));
         case 'idem': {
