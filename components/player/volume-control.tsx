@@ -54,6 +54,8 @@ export function VolumeControl({
   className = 'inline-flex',
 }: {
   /** `bar`: a `.btn-ghost` square, for the mini-bar and the live action row.
+   *  It stretches to the group's height, so a `self-stretch` group matches
+   *  the BOOST and SHARE beside it (the fullscreen live row).
    *  `mini`: the 24px `.btn-mini` shape, for a row that must not grow. */
   variant?: 'bar' | 'mini';
   className?: string;
@@ -69,7 +71,7 @@ export function VolumeControl({
   const button =
     variant === 'mini'
       ? 'btn-mini min-h-6 min-w-6 py-0 -my-0.5 px-1.5'
-      : 'btn-ghost px-2';
+      : 'btn-ghost px-2 self-stretch';
   const on = muted ? 'text-bolt border-bolt/60' : '';
 
   return (

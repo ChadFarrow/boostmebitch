@@ -1968,8 +1968,9 @@ export function FullscreenPlayer({
                   liveHostPubkey={episode.liveHostPubkey}
                 />
                 {/* Mute at every width (a stream looping one ad, Chad
-                    2026-12-05); the slider beside it from lg:. */}
-                <VolumeControl />
+                    2026-12-05); the slider beside it from lg:. Stretched to
+                    the row, so the square is as tall as SHARE. */}
+                <VolumeControl className="inline-flex self-stretch" />
               </div>
             </div>
             <div className="flex-1 min-h-0">
