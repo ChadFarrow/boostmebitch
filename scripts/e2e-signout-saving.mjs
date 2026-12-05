@@ -226,7 +226,10 @@ async function openPlayer() {
   await until(`!!document.querySelector('[aria-label="Close fullscreen player"]')`, 10000);
   await wait(800);
 }
-const heart = `() => [...document.querySelectorAll('button[aria-label]')].find((b) => b.getAttribute('aria-label') === 'Favorite podcast')`;
+// The show's ♡ is in the header's ⋯ menu since the 2026-12-05 trial
+// (docs/ui.md, "Episode detail view"): while no heart is on screen, open it.
+const heart = `() => [...document.querySelectorAll('button[aria-label]')].find((b) => b.getAttribute('aria-label') === 'Favorite podcast')
+  ?? (document.querySelector('button[aria-label="More for this show"][aria-expanded="false"]')?.click(), null)`;
 const unmute = (pk) => `() => [...(${MENU}?.querySelectorAll('li') ?? [])].find((li) => li.querySelector('span[title="${nip19.npubEncode(pk)}"]'))?.querySelector('button')`;
 const until2 = async (fn, ms = 15000) => {
   const end = Date.now() + ms;
