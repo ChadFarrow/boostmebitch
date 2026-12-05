@@ -308,7 +308,10 @@ await open(['A', 'B']);
   t.ok('(it said something)', !!a);
   t.equal('NOT ONE byte was requested', log.length, 0);
 }
-await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: stub.identifier });
+{
+  const gone = await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: stub.result?.identifier });
+  t.ok('the estimate stub is removed for what follows', !!stub.result?.identifier && !gone.error, JSON.stringify(gone.error ?? stub));
+}
 
 // ---------------------------------------------------------------------------
 section('2. LATE: the limit has room, the store refuses — the run stops at that row, and asks for nothing more');
@@ -322,7 +325,8 @@ await open(['A', 'B', 'C']);
   const q = await send('Storage.overrideQuotaForOrigin', { origin: ORIGIN, quotaSize: 5_000_000 });
   t.ok('Chrome takes the 5 MB quota', !q.error, q.error);
   const est = await js(`navigator.storage.estimate().then((e) => e.quota)`);
-  t.ok('...and estimate() still reports the real limit, as on a full device', est > 1e9, est);
+  // The real limit: not the 5 MB, and not section 1's stub either.
+  t.ok('...and estimate() still reports the real limit, as on a full device', est > 1e9 && est !== 5_000_000_000, est);
   await startRun();
   const end = await done(60_000);
   t.ok('the run ends', !!end, end);
