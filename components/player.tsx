@@ -1774,6 +1774,23 @@ export function Player() {
     const url = videoUrl ?? episode.enclosureUrl;
     if (isHlsRef.current && !hls.current && url && nativeHlsFailedUrl.current !== url) {
       nativeHlsFailedUrl.current = url;
+      // PARK THE REFUSING ELEMENT NOW, inside its own `error` event — the
+      // source effect would do it a moment later, and that moment is the bug.
+      // The spec fires `error` and THEN rejects the element's pending `play()`
+      // promises with `NotSupportedError`, and `pauseIfStillCurrent` reads that
+      // as "this item cannot play" and pauses the store: the hand-off below put
+      // the url on hls.js, which buffered it into a <video> nothing ever
+      // started (readyState 4, paused, ▶ on the bar). Measured 2026-12-05 on a
+      // Stream Road broadcast Chrome refused natively — "I clicked on them,
+      // nothing happened". An element with no `src` is the "no longer holds
+      // the source it was called on" case `pauseIfStillCurrent` already
+      // ignores, for BOTH pending calls (the source effect's and the play
+      // effect's). `e2e:nativehls`.
+      const refused = isVideoRef.current ? video.current : audio.current;
+      if (refused) {
+        refused.removeAttribute('src');
+        refused.load();
+      }
       setAudioErr(null);
       setReloadNonce((n) => n + 1);
       return;

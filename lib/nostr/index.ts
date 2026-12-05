@@ -211,7 +211,7 @@ export {
 export { hydrateMutes } from './mutes-hydrator';
 
 export {
-  fetchNostrLiveStreams,
+  fetchNostrLiveEvents,
   fetchLiveStreamByAddr,
   fetchLatestStreamByPubkey,
   streamNaddr,

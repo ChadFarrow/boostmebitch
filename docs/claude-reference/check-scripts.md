@@ -48,6 +48,7 @@ Moved word for word from `CLAUDE.md` on 2026-11-29, so the files every session l
 | `check:guestkey` | `community/guest-key.ts` — the browser key a playlist with no Nostr account is signed by | the key in a string, log or request; a read error overwrites it |
 | `check:livemerge`, `check:livescan` | `mergeLiveOverPi`, `readPrefixThenScan` — when a read may DELETE a live row | an unreadable feed ends a live show |
 | `check:liveover` | `liveBroadcastIsOver` — stale `live` flags | a badge over silence, or none |
+| `check:liveversions` | `keepNewestVersions`, `streamAddrOf` (`lib/nostr/live-versions.ts`) — which kind:30311 version wins when the index and the relays disagree; replays the real Stream Road events of 2026-12-05 | an `ended` broadcast stays on "Live on Nostr" beside its restart, for up to 2 h |
 | `check:liveroster`, `check:livealwayson`, `check:liveupcoming` | `liveRosterFeedOrder`, `mergeUpcomingSeen`, `favoritesFirst` — which feeds the live cap keeps | a show on air trimmed |
 | `check:feedscan` | `findBlocks`/`findTags` — the linear scanner every feed parser uses | 1 MB of `<!--` pins a lambda for a minute |
 | `check:cappedbody` | `capped-body.ts` — the capped readers, server AND browser | one feed fills the heap |
