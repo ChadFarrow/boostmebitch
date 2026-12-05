@@ -157,6 +157,22 @@ async function resolveBatch<T, R>(
 let inFlight: { npub: string; promise: Promise<void> } | null = null;
 
 /**
+ * The hydration running for `npub` right now, or null. READ-ONLY: it starts
+ * nothing, unlike `hydrateFavorites`, which starts a cycle when none runs.
+ *
+ * For `<NewCheckOnOpen>`, which must not run the New checks on a library this
+ * cycle is still widening. `favoritesSync` turns 'ok' as soon as the relay read
+ * is merged, BEFORE Podcast Index resolves the shows this device had not cached
+ * (`warmPodcastCache` + `resolveBatch` below, one request per 100 guids, in
+ * series). A check in that gap asked about the cached shows only and stamped
+ * `checkedAt`, so the shows that resolved a second later waited out the whole
+ * 15-minute throttle (measured in `e2e:newopen` section 9).
+ */
+export function favoritesHydration(npub: string): Promise<void> | null {
+  return inFlight?.npub === npub ? inFlight.promise : null;
+}
+
+/**
  * Hydrate favorites for `identity`, deduped per npub and serialized against any
  * other favorites cycle.
  */

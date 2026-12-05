@@ -21,15 +21,30 @@
 //   6. Offline (the browser says so), no pass; back online, it runs.
 //   7. On New, the page and the app share ONE pass: a held answer is asked
 //      for once, not twice.
+//   7b. The app's pass is running when the reader TAPS New (a client-side
+//      navigation, so the module state survives): New shows that pass as
+//      checking, starts no second one, and paints what it finds.
 //   8. 390px phone: the menu row is at least 24 px tall, no overflow.
+//   9. SIGNED IN, against a local relay and a CDP signer: no pass while the
+//      relay read is held, none while Podcast Index is still resolving a
+//      favorite this device had not cached (the batch is held past the 3 s
+//      settle), then ONE pass that asks about every show; the account menu
+//      carries the switch at 390px.
 //
-// Signed out: favorites live in `bmb:favorites:guest` and nothing reaches a
-// relay. `/api/new-episodes` and `/api/publisher` are answered here.
+// Sections 1-8 are signed out: favorites live in `bmb:favorites:guest`.
+// `/api/new-episodes`, `/api/publisher`, `/api/by-guid*` and
+// `/api/episode-by-guid*` are answered here. Chrome resolves no host but this
+// machine, so no relay socket the page opens can leave it; section 9's relay
+// is `scripts/local-relay.mjs` on 127.0.0.1, behind a front that can hold its
+// answers, and its key is generated per run.
 //
-// NOT DRIVEN: signed in (the passes wait for the relay read, as the sections
-// do); a real phone resumed from the background (the event is dispatched).
+// NOT DRIVEN: a real phone resumed from the background (the event is
+// dispatched); Amber or a bunker (the CDP signer is NIP-07).
 
+import { createRelay } from './local-relay.mjs';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { finalizeEvent, generateSecretKey, getPublicKey, nip19 } from 'nostr-tools';
+import { WebSocket, WebSocketServer } from 'ws';
 
 const APP = process.env.APP_URL ?? 'http://127.0.0.1:3000';
 await requireApp(APP, `Nothing is serving ${APP}. Start it with \`npm run dev\` in another terminal.`);
@@ -50,11 +65,13 @@ const ALBUM = {
   id: 9101, podcastGuid: guid('alb', 101), url: 'https://feeds.example.invalid/album-101.xml',
   title: 'Album 101', author: 'Open Artist', medium: 'music',
 };
-// What the episodes pass finds: one new episode on each of the first two shows.
-const NEW_EPISODES = () => [1, 2].map((n) => ({
-  id: 710000 + n, guid: `open-ep-${n}`, feedId: 7100 + n, title: `New episode ${n}`,
-  datePublished: nowSec() - 3600 * n, duration: 1800,
-  enclosureUrl: `https://media.example.invalid/open-${n}.mp3`, enclosureType: 'audio/mpeg', enclosureLength: 1000,
+// What the episodes pass finds: one new episode on each of these feeds — the
+// first two signed-out shows, and the first and third signed-in ones.
+const NEW_ON = [7101, 7102, 7201, 7203];
+const newEpisodesFor = (ids) => NEW_ON.filter((id) => ids.includes(id)).map((id, n) => ({
+  id: id * 100 + 1, guid: `open-ep-${id}`, feedId: id, title: `New episode on ${id}`,
+  datePublished: nowSec() - 3600 * (n + 1), duration: 1800,
+  enclosureUrl: `https://media.example.invalid/open-${id}.mp3`, enclosureType: 'audio/mpeg', enclosureLength: 1000,
 }));
 const FAVS = JSON.stringify(Object.fromEntries([...SHOWS, PUB].map((f) => [f.podcastGuid, f])));
 // Every show already looked at two days ago, so a pass asks `since` and does
@@ -63,13 +80,21 @@ const marks = () => Object.fromEntries([...SHOWS, PUB].map((f) => [f.podcastGuid
 const EPISODES_RECORD = (checkedAt) => JSON.stringify({ checkedAt, marks: marks(), seeded: marks(), rows: [] });
 
 // ---- the browser ----------------------------------------------------------
-const { page } = await launchChrome({ name: 'newopen' });
+const { page } = await launchChrome({
+  name: 'newopen',
+  args: ['--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1'],
+});
 const { send, js, until } = page;
 const t = checker();
 const pageErrors = [];
-const asked = { since: [], publisher: [], latest: [] };
+const asked = { since: [], publisher: [], latest: [], batch: [] };
 let holdSince = false;
 const held = [];
+// Section 9: the Podcast Index batch that resolves the show this device has not
+// cached, held past the app's 3 s settle.
+let holdBatch = false;
+const heldBatch = [];
+const KNOWN = {}; // podcastGuid -> the Podcast record `/api/by-guid*` answers with
 const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64');
 const fulfillJson = (requestId, body, responseCode = 200) => send('Fetch.fulfillRequest', {
   requestId, responseCode,
@@ -100,7 +125,24 @@ page.on(async (m) => {
       const ids = (q.get('feeds') ?? '').split(',').map(Number).filter(Boolean);
       asked.since.push({ at: Date.now(), ids });
       if (holdSince) await new Promise((resolve) => held.push(resolve));
-      await fulfillJson(requestId, { episodes: NEW_EPISODES().filter((e) => ids.includes(e.feedId)), covered: ids, truncated: false });
+      await fulfillJson(requestId, { episodes: newEpisodesFor(ids), covered: ids, truncated: false });
+      return;
+    }
+    if (u.pathname === '/api/by-guid/batch') {
+      const fromBody = request.postData ? (JSON.parse(request.postData).guids ?? []) : [];
+      const guids = [...(q.get('guids') ?? '').split(',').filter(Boolean), ...fromBody];
+      asked.batch.push(...guids);
+      if (holdBatch && guids.some((g) => KNOWN[g])) await new Promise((resolve) => heldBatch.push(resolve));
+      await fulfillJson(requestId, { podcasts: Object.fromEntries(guids.map((g) => [g, KNOWN[g] ?? null])) });
+      return;
+    }
+    if (u.pathname === '/api/by-guid') {
+      const p = KNOWN[q.get('guid') ?? ''];
+      await fulfillJson(requestId, p ?? { error: 'not found' }, p ? 200 : 404);
+      return;
+    }
+    if (u.pathname.startsWith('/api/episode-by-guid')) {
+      await fulfillJson(requestId, { error: 'not found' }, 404);
       return;
     }
     if (u.pathname === '/api/publisher') {
@@ -268,6 +310,30 @@ console.log('\n7. On New, the page and the app share ONE pass');
 }
 
 // ---------------------------------------------------------------------------
+console.log('\n7b. The app\'s pass is running when the reader taps New');
+// ---------------------------------------------------------------------------
+{
+  await staleEpisodes();
+  holdSince = true;
+  const before = sinceCount();
+  await openRoute('/downloads');
+  t.ok('the app\'s pass asked, on /downloads', await waitForSince(before + 1, 8000));
+  // A TAP, not Page.navigate: a reload is a new page with new module state,
+  // and the case under test is a section mounting while the pass runs.
+  await js(`${NEW_TAB}.click(), true`);
+  t.ok('the tap opened New without a reload', await until(`location.pathname === '/new'`, 8000));
+  const NEW_TEXT = `(document.querySelector('main') ?? document.body).innerText`;
+  t.ok('New shows the running pass as checking', await until(`/checking/i.test(${NEW_TEXT})`, 5000));
+  await wait(5000);
+  t.equal('New started no second pass', sinceCount() - before, 1);
+  holdSince = false;
+  for (const r of held.splice(0)) r();
+  t.ok('when the answer lands, the checking line goes', await until(`!/checking/i.test(${NEW_TEXT})`, 8000));
+  t.equal('New lists what the pass found', await js(`document.querySelectorAll('#fav-new-list li').length`), 2);
+  t.equal('the tab agrees', await badge(), '3');
+}
+
+// ---------------------------------------------------------------------------
 console.log('\n8. Phone: the menu row and the page fit');
 // ---------------------------------------------------------------------------
 {
@@ -276,6 +342,131 @@ console.log('\n8. Phone: the menu row and the page fit');
   const box = await js(`(() => { const r = ${SWITCH}.getBoundingClientRect(); return { w: Math.round(r.width), h: Math.round(r.height) }; })()`);
   t.ok('the row is at least 24 x 24', box.w >= 24 && box.h >= 24, JSON.stringify(box));
   t.equal('no horizontal overflow at 390px', await js('document.documentElement.scrollWidth <= document.documentElement.clientWidth'), true);
+}
+
+// ---------------------------------------------------------------------------
+console.log('\n9. Signed in: no pass until the library is read AND resolved, then one');
+// ---------------------------------------------------------------------------
+{
+  const sk = generateSecretKey();
+  const pk = getPublicKey(sk);
+  const npub = nip19.npubEncode(pk);
+  // Real-looking feed guids: the list parser wants a UUID after `podcast:guid:`.
+  const S = [1, 2, 3].map((n) => `5e0e0000-0000-4000-8000-00000000000${n}`);
+  const show = (n) => ({
+    id: 7200 + n, podcastGuid: S[n - 1], title: `Signed-in Show ${n}`, author: 'e2e',
+    url: `https://feeds.example.invalid/si-${n}.xml`, medium: 'podcast', image: '',
+  });
+  KNOWN[S[2]] = show(3);
+
+  // The relay, and a front that holds its answers while `holdRelay` is set.
+  const relay = createRelay({ port: 0, log: null });
+  const relayUrl = `ws://127.0.0.1:${await relay.ready}`;
+  let holdRelay = false;
+  const relayHeld = [];
+  const front = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  front.on('connection', (client) => {
+    const up = new WebSocket(relayUrl);
+    const queue = [];
+    up.on('open', () => { for (const m of queue.splice(0)) up.send(m); });
+    client.on('message', (m) => { const s = m.toString(); if (up.readyState === 1) up.send(s); else queue.push(s); });
+    up.on('message', (m) => {
+      const s = m.toString();
+      const deliver = () => { if (client.readyState === 1) client.send(s); };
+      if (holdRelay) relayHeld.push(deliver); else deliver();
+    });
+    client.on('close', () => up.close());
+    up.on('close', () => client.close());
+    client.on('error', () => {});
+    up.on('error', () => {});
+  });
+  await new Promise((resolve, reject) => { front.once('listening', resolve); front.once('error', reject); });
+  const frontUrl = `ws://127.0.0.1:${front.address().port}`;
+  await new Promise((resolve, reject) => {
+    const ws = new WebSocket(relayUrl);
+    const list = finalizeEvent({
+      kind: 10333, created_at: nowSec() - 600, content: '',
+      tags: [['alt', 'PC 2.0 Favorites'], ['visibility', 'public'], ['medium', 'podcast'],
+        ...S.map((g) => ['i', `podcast:guid:${g}`]), ['k', 'podcast:guid']],
+    }, sk);
+    ws.on('open', () => ws.send(JSON.stringify(['EVENT', list])));
+    ws.on('message', (m) => { const d = JSON.parse(m.toString()); if (d[0] !== 'OK') return; ws.close(); if (d[2]) resolve(); else reject(new Error(d[3])); });
+    ws.on('error', reject);
+  });
+
+  // A NIP-07 signer over a CDP binding, as e2e:favorites does.
+  await send('Runtime.addBinding', { name: 'bmbSigner' });
+  page.on(async (m) => {
+    if (m.method !== 'Runtime.bindingCalled' || m.params.name !== 'bmbSigner') return;
+    const { rid, fn, args } = JSON.parse(m.params.payload);
+    let out = null, err = null;
+    if (fn === 'getPublicKey') out = pk;
+    else if (fn === 'signEvent') out = finalizeEvent(args[0], sk);
+    else err = `no ${fn} in this test`;
+    await js(`window.__bmbResolve(${JSON.stringify(rid)}, ${JSON.stringify({ out, err })})`);
+  });
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
+    const waiting = new Map(); let n = 0;
+    window.__bmbResolve = (rid, r) => { const p = waiting.get(rid); waiting.delete(rid); r.err ? p.reject(new Error(r.err)) : p.resolve(r.out); };
+    const call = (fn, ...args) => new Promise((resolve, reject) => {
+      const rid = 'r' + (++n); waiting.set(rid, { resolve, reject });
+      window.bmbSigner(JSON.stringify({ rid, fn, args }));
+    });
+    window.nostr = { getPublicKey: () => call('getPublicKey'), signEvent: (e) => call('signEvent', e) };
+  })();` });
+
+  // This device has cached shows 1 and 2 (with their Podcast Index ids), not 3.
+  const cachedShows = Object.fromEntries([1, 2].map((n) => [S[n - 1], { ...show(n), addedAt: 1700000000000 + n }]));
+  const siMarks = Object.fromEntries(S.map((g) => [g, nowSec() - 2 * DAY]));
+  await seed({
+    'bmb:relays': JSON.stringify([frontUrl]),
+    'bmb:npub': npub,
+    'bmb:signer': 'nip07',
+    [`bmb:favorites:${npub}`]: JSON.stringify(cachedShows),
+    [`bmb:newmarks:${npub}`]: JSON.stringify({ checkedAt: 0, marks: siMarks, seeded: siMarks, rows: [] }),
+  });
+  holdRelay = true;
+  holdBatch = true;
+  const before = sinceCount();
+  await openRoute('/downloads');
+  await wait(3200);
+  t.equal('no pass while the relay read is held', sinceCount(), before);
+  holdRelay = false;
+  for (const deliver of relayHeld.splice(0)) deliver();
+  const batchAsked = async () => {
+    const end = Date.now() + 10000;
+    while (!asked.batch.includes(S[2]) && Date.now() < end) await wait(100);
+    return asked.batch.includes(S[2]);
+  };
+  t.ok('the read landed, and Podcast Index was asked about the uncached show', await batchAsked());
+  await wait(6000);
+  t.equal('no pass on the two shows resolved so far (6 s past the read)', sinceCount(), before);
+  holdBatch = false;
+  for (const r of heldBatch.splice(0)) r();
+  t.ok('once the show resolves, the pass runs', await waitForSince(before + 1, 10000));
+  t.equal('it asks about all three shows', asked.since[before]?.ids.slice().sort(), [7201, 7202, 7203]);
+  await wait(4000);
+  t.equal('exactly one pass', sinceCount() - before, 1);
+  t.ok('the tab counts the 2 new episodes', await until(`${NEW_TAB}?.querySelector('span[aria-hidden].bg-bolt')?.textContent === '2'`, 8000));
+
+  const openAccount = () => js(`(async () => {
+    if (${SWITCH}) return true;
+    const b = [...document.querySelectorAll('button[aria-haspopup="menu"]')].find((b) => /^Account/.test(b.getAttribute('aria-label') || ''));
+    if (!b) return false;
+    b.click();
+    await new Promise((r) => setTimeout(r, 400));
+    return !!${SWITCH};
+  })()`);
+  t.ok('the account menu carries the switch at 390px', await openAccount());
+  const box = await js(`(() => { const r = ${SWITCH}.getBoundingClientRect(); return { w: Math.round(r.width), h: Math.round(r.height) }; })()`);
+  t.ok('its row is at least 24 x 24', box.w >= 24 && box.h >= 24, JSON.stringify(box));
+  t.equal('one tap turns it OFF', await flip(), 'false');
+  t.equal('the number goes', await badge(), null);
+  t.equal('one tap turns it ON', await flip(), 'true');
+  t.equal('the number is back', await badge(), '2');
+
+  front.close();
+  relay.close();
 }
 
 t.equal('no uncaught page errors', pageErrors, []);

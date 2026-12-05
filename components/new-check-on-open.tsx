@@ -4,6 +4,9 @@ import { useEffect, useMemo, useState } from 'react';
 import { useApp } from '@/lib/store';
 import { useOnline } from '@/lib/use-online';
 import { useArtistFollows } from '@/lib/use-artist-follows';
+// Static: the barrel is in the layout already (`<AuthControl>`). A dynamic
+// `import()` of it here measured +2 kB on every route's first load.
+import { favoritesHydration } from '@/lib/nostr';
 
 /**
  * How long the app waits after it opens, or comes back to the front, before it
@@ -29,8 +32,11 @@ const OPEN_SETTLE_MS = 3000;
  * request. One pass per account runs at a time, whoever asks, so this and an
  * open New page never ask twice: the page watches the pass this started.
  *
- * WHEN IT ASKS: once the library is settled (signed in, after the relay read,
- * as the sections wait), `OPEN_SETTLE_MS` after the app opens, again when the
+ * WHEN IT ASKS: once the library is settled — signed in, after the relay read
+ * AND after the hydration that resolves what this device had not cached
+ * (`favoritesHydration`; 'ok' comes before that resolution, so the sections'
+ * 'idle'/'loading' gate alone let a pass ask about the cached shows only and
+ * throttle the rest for 15 minutes) — `OPEN_SETTLE_MS` after the app opens, again when the
  * app comes back to the front (`visibilitychange`; a phone app is resumed far
  * more often than it is opened), and when the ask set changes. Episodes first,
  * then music, one after the other: two passes at once on a phone's first
@@ -90,6 +96,15 @@ export function NewCheckOnOpen() {
           import('@/lib/new-music-check'),
         ]);
         if (cancelled) return;
+        // A hydration still running widens the library when it ends: wait for
+        // it. If it changes `favorites`, the ask key moves, this run is
+        // cancelled and the next one asks 3 s later; if it changes nothing, this
+        // run asks now. A rejected cycle is the hydrator's to report.
+        const hydration = npub ? favoritesHydration(npub) : null;
+        if (hydration) {
+          await hydration.catch(() => {});
+          if (cancelled || document.hidden) return;
+        }
         await episodes.runNewEpisodesCheck(npub, false);
         if (cancelled) return;
         await music.runNewMusicCheck(npub, false);

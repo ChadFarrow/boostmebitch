@@ -1003,7 +1003,10 @@ silent, so both report through one in-memory `favoritesSync` flag (`lib/store.ts
   Podcast Index resolution, which fails for unrelated reasons and must not be
   reported as a relay problem. It's wrapped so a throw lands on `'degraded'`,
   because the caller in `nostr-auth` swallows it and the status would otherwise
-  sit on `'loading'` forever.
+  sit on `'loading'` forever. **So `'ok'` does not mean the library is
+  resolved**: a reader that needs the resolved list (the New checks the app runs
+  when it opens) waits on `favoritesHydration(npub)`, the running cycle's
+  promise, which starts nothing.
 - `syncFavorites` reports through the optional `onDegraded` on `SyncOptions`,
   injected in `syncOptionsFor` exactly like `onSynced` — the callback shape is
   what keeps `favorites.ts` free of React and browser globals. `onSynced` sets
