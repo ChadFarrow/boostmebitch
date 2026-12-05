@@ -29,8 +29,7 @@ import {
   warmEpisodeCache, warmPodcastCache,
 } from '@/lib/podcast-meta';
 import { FavoritesSyncNotice } from '@/components/favorites-sync-notice';
-import { FavoritesNewEpisodes } from '@/components/favorites-new-episodes';
-import { FavoritesNewMusic } from '@/components/favorites-new-music';
+import { useListHandoff } from '@/lib/use-list-handoff';
 import { MutesSyncNotice } from '@/components/mutes-sync-notice';
 import { FavoritesPrivacyControl } from '@/components/favorites-privacy';
 import {
@@ -46,7 +45,7 @@ import {
   groupByMedium, feedNoun, itemNoun, splitLabels, crossSplitLabel,
   useCollapsedGroups, CollapsibleHeading,
 } from '@/components/lists/grouping';
-import type { Episode, FavoriteEpisode, FavoritePodcast, Podcast } from '@/lib/types';
+import type { FavoriteEpisode, FavoritePodcast, Podcast } from '@/lib/types';
 
 /**
  * The favorites library at `/favorites`.
@@ -239,34 +238,10 @@ export function FavoritesPage() {
   // changes no count: after a re-sort, "revealed sixty" names a different sixty.
   const resetKey = `${query}|${tab}|${view.sort}`;
 
-  /**
-   * Open a favorited feed: set the selection, then go home.
-   *
-   * The show and episode views are `<HomePage>` state, so this is a handoff
-   * rather than a navigation with a payload. Setting the store rather than
-   * pushing `/?podcast=<guid>` is the safe direction: the store is
-   * module-level and survives the route change, and `<HomePage>`'s restore
-   * effect early-returns whenever a selection is already set — so a user who
-   * had opened any show earlier in the session would have had their param
-   * silently ignored and landed back on that show. `<HomePage>`'s own
-   * selection-to-URL mirror then writes `?podcast=` for them, so the address
-   * bar still ends up shareable.
-   *
-   * It also keeps working during a Podcast Index outage. A URL handoff would
-   * route back through `resolvePodcastByGuid` and land on a blank home page,
-   * which is the failure mode this repo has already paid for once.
-   */
-  function openFeed(p: Podcast) {
-    selectPodcast(p);
-    // AFTER selectPodcast, never before: that action clears `showOrigin` so an
-    // ordinary selection resets it without knowing the field exists. The show
-    // page's back control reads this to offer a return HERE — it used to say
-    // "← back to results" and clear the selection in place, which on this path
-    // named a results list the visitor had never seen and left no way back to
-    // the library they came from.
-    setShowOrigin(FAVORITES_ORIGIN);
-    router.push('/');
-  }
+  // The show handoff — `openFeed` sets the selection, records where the show
+  // page's back control returns to, and goes home. One copy, shared with /new
+  // (lib/use-list-handoff.ts, which carries the reasoning).
+  const { openFeed } = useListHandoff(FAVORITES_ORIGIN);
 
   /**
    * Open a favorited item. Same handoff, one step longer.
@@ -296,7 +271,7 @@ export function FavoritesPage() {
       : await resolvePodcastByGuid(feedGuid);
     if (!podcast) return;
     selectPodcast(podcast);
-    setShowOrigin(FAVORITES_ORIGIN); // see openFeed
+    setShowOrigin(FAVORITES_ORIGIN); // see `openFeed` in lib/use-list-handoff.ts
     router.push('/');
     const loaded = await loadEpisodeFromFeed(podcast.id, ep.itemGuid);
     if (!loaded) return;
@@ -313,44 +288,6 @@ export function FavoritesPage() {
     // 50), which is a real state for an old favorite. The show page is already
     // on screen — leave them there rather than assembling an episode out of the
     // display cache.
-    if (loaded.episode) openEpisode(loaded.episode);
-  }
-
-  /**
-   * Open a NEW EPISODES row — the same handoff as `openItem`, from a different
-   * shape. Those rows are Podcast Index's indexed record, so they carry a
-   * `feedId` and a guid and nothing else this page can trust: no value block,
-   * no `valueTimeSplits` (see `<NoteQueueButton>`'s note in that section). The
-   * show goes up first and unconditionally, for the three reasons `openItem`
-   * gives, and the episode follows once the feed has answered.
-   *
-   * IT LIVES HERE rather than in `<FavoritesNewEpisodes>` because this is where
-   * the three halves of the handoff already are — `selectPodcast`, then
-   * `setShowOrigin`, then `router.push('/')` — and a second copy is how one of
-   * them goes missing. A row with no guid still opens its SHOW: that is the
-   * page the reader asked for minus one step, not a dead control.
-   */
-  async function openNewEpisode(e: Episode) {
-    if (!e.feedId) return;
-    // The SHOW's name from the reader's own favorite, as the row itself does:
-    // these records carry no `feedTitle`, so `e.title` put the EPISODE's title
-    // in the show header, where it stayed if the feed never answered.
-    const fav = Object.values(useApp.getState().favorites).find((f) => f.id === e.feedId);
-    selectPodcast({
-      id: e.feedId,
-      podcastGuid: e.podcastGuid ?? fav?.podcastGuid,
-      title: e.feedTitle || fav?.title || e.title || '',
-      image: e.feedImage ?? fav?.image ?? e.image,
-    });
-    setShowOrigin(FAVORITES_ORIGIN); // see openFeed
-    router.push('/');
-    if (!e.guid) return;
-    const loaded = await loadEpisodeFromFeed(e.feedId, e.guid);
-    if (!loaded) return;
-    // A second tap (or BACK) during the fetch wins — `openItem` says why.
-    const selected = useApp.getState().selectedPodcast;
-    if (!selected || selected.id !== e.feedId) return;
-    syncSelectedPodcast(loaded.podcast);
     if (loaded.episode) openEpisode(loaded.episode);
   }
 
@@ -623,20 +560,9 @@ export function FavoritesPage() {
           night). */}
       <FavoritesPrivacyControl trailing={<RelayTools />} />
 
-      {/* BELOW the sync notices and ABOVE the loading/empty/rows split.
-          Not above the notices: those explain why the library is short, and
-          they stay the topmost thing. Not inside the rows branch either — but
-          it self-hides when no favorite has a resolved feed id, so an empty
-          library never gets a "new episodes" heading over "Nothing saved yet."
-          It is NOT part of the tab / sort / split state: those describe the
-          library, this describes the wire. */}
-      <FavoritesNewEpisodes key={identity?.npub ?? 'guest'} onOpen={openNewEpisode} />
-
-      {/* New albums from favorited PUBLISHER feeds (artists). Same place and
-          same rules as the section above, and the same handoff — `openFeed`,
-          because a row here is an album, i.e. a show. It self-hides when no
-          favorite is a publisher feed. */}
-      <FavoritesNewMusic key={`music:${identity?.npub ?? 'guest'}`} onOpen={openFeed} />
+      {/* NEW EPISODES and NEW MUSIC lived here until layout E (2026-12-05);
+          they are the New tab now (components/new-page.tsx), and this page is
+          the library alone. */}
 
       {/* The progress and result of an OPML import started from the EMPTY
           card. Here, above the split, because that card turns into the library

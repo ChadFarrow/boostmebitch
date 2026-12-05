@@ -8,14 +8,15 @@ import { readCappedJson } from '@/lib/capped-body';
 import { fmtDate } from '@/lib/format';
 import { fnvHash, isPlaylistMedium, NEW_EPISODES_LATEST_MAX_FEEDS } from '@/lib/util';
 import {
-  albumKeys, mergeNewMusicRows, newMusicArtists, planPublisher, pruneNewMusic, rowKey, selectNewMusic, splitListing,
+  albumKeys, askableArtistGuids, favoriteArtists, mergeNewMusicRows, newMusicArtists, planPublisher, pruneNewMusic,
+  rowKey, selectNewMusic, splitListing,
   stalestFirst,
   type NewMusicAlbum, type NewMusicArtist, type NewMusicRecord, type NewMusicRow, type PublisherPlan,
 } from '@/lib/new-music';
 import { setArtistFollow, useArtistFollows } from '@/lib/use-artist-follows';
 import { PodcastCover } from './podcast-cover';
 import { CollapsibleHeading, useCollapsedGroups } from './lists/grouping';
-import type { FavoritePodcast, Podcast } from '@/lib/types';
+import type { Podcast } from '@/lib/types';
 
 /**
  * "New music" — new albums from the ARTISTS the reader favorited.
@@ -84,14 +85,6 @@ const SETTLE_MS = 2500;
 const PAGE = 12;
 
 type Phase = 'idle' | 'checking' | 'done';
-
-const isPublisher = (f: FavoritePodcast) => f.medium?.toLowerCase() === 'publisher';
-
-/** The publisher feeds among the reader's favorites, as NEW MUSIC artists. */
-const favoriteArtists = (favs: Record<string, FavoritePodcast>): NewMusicArtist[] =>
-  Object.values(favs)
-    .filter((f) => isPublisher(f) && !!f.podcastGuid)
-    .map((f) => ({ podcastGuid: f.podcastGuid, url: f.url, title: f.title }));
 
 /** Only the fields the row renders and opens with. `storage.newMusic` keeps the
  *  same whitelist, so a full `Podcast` never reaches the key either way. */
@@ -359,17 +352,13 @@ export function FavoritesNewMusic({ onOpen }: { onOpen?: (p: Podcast) => void })
    * stored list can still hold an artist the reader just unfavorited. Hidden
    * at render, never deleted here: an unhydrated store is not a removal.
    */
-  const visible = useMemo(() => {
-    const makers = new Set(record.makers ?? []);
-    const live = new Set(publishers.map((f) => f.podcastGuid));
-    return rows.filter((r) => live.has(r.publisherGuid) && !makers.has(r.publisherGuid));
-  }, [rows, publishers, record.makers]);
+  // `askableArtistGuids` is the one rule: the New badge and /new read it too
+  // (lib/use-new-counts.ts), so the dock never counts a row this list hides.
+  const askable = useMemo(() => askableArtistGuids(publishers, record.makers), [publishers, record.makers]);
+  const visible = useMemo(() => rows.filter((r) => askable.has(r.publisherGuid)), [rows, askable]);
   /** The artists the heading counts: every publisher not found to be a
    *  playlist maker. Before its first read, a maker still counts. */
-  const artistCount = useMemo(() => {
-    const makers = new Set(record.makers ?? []);
-    return publishers.filter((f) => !makers.has(f.podcastGuid)).length;
-  }, [publishers, record.makers]);
+  const artistCount = askable.size;
 
   // Signed in, the library is not settled until the relay read lands — the
   // `<FavoritesNewEpisodes>` rule: a pass over the cached subset stamps

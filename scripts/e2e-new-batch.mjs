@@ -189,7 +189,7 @@ const until = async (expr, ms = 15000) => {
     await wait(200);
   }
 };
-/** Seed favorites, the list and the queue, then open /favorites. */
+/** Seed favorites, the list and the queue, then open /new (the New tab, layout E). */
 async function open(letters, { noGuid = [], queue = [], checkedAt = Date.now() } = {}) {
   requests.length = 0;
   feedAsks.length = 0;
@@ -208,7 +208,7 @@ async function open(letters, { noGuid = [], queue = [], checkedAt = Date.now() }
     localStorage.setItem('bmb:newmarks:guest', ${JSON.stringify(JSON.stringify(rec))});
     localStorage.setItem('bmb:listen_queue:guest', ${JSON.stringify(JSON.stringify(queue))});
     return true; })()`);
-  await send('Page.navigate', { url: `${APP}/favorites` });
+  await send('Page.navigate', { url: `${APP}/new` });
   const shown = await until(`!!document.querySelector('[data-batch="button"]')`, 45000);
   if (!shown) {
     t.fail('the section rendered DOWNLOAD + QUEUE ALL within 45 s',
@@ -448,7 +448,7 @@ await open(['P', 'Q', 'R']);
 section('9. Leaving the page does not stop the run, and a pass that was running does not paint its rows back');
 // ---------------------------------------------------------------------------
 // The two claims no section above reaches: the run is a module, so a client
-// navigation away from /favorites is not a stop; and a check pass copies the
+// navigation away from /new is not a stop; and a check pass copies the
 // rows when it starts, so the one that was running when the run removed them
 // must re-read `dismissed` from disk before it writes the list back. A stale
 // `checkedAt` makes the section start a pass, and its request is held until
@@ -463,8 +463,8 @@ await open(['S', 'T'], { checkedAt: 1 });
   await startRun();
   const reached = await (async () => { const end = Date.now() + 10000; while (!held.has('S') && Date.now() < end) await wait(100); return held.has('S'); })();
   t.ok('the run reached S', reached);
-  await js(`document.querySelector('a[href="/downloads"]').click()`);
-  t.ok('the dock took the page to /downloads (a client navigation)', !!(await until(`location.pathname === '/downloads' && !document.querySelector('#fav-new-list')`, 10000)));
+  await js(`document.querySelector('nav[aria-label="Main"] a[href="/favorites"]').click()`);
+  t.ok('the dock\'s Library tab took the page to /favorites (a client navigation)', !!(await until(`location.pathname === '/favorites' && !document.querySelector('#fav-new-list')`, 10000)));
   t.equal('...without a reload: the run\'s module state is the same page\'s', await js('performance.getEntriesByType("navigation").length'), 1);
   held.get('S')?.();
   held.delete('S');
@@ -477,10 +477,10 @@ await open(['S', 'T'], { checkedAt: 1 });
   t.ok('the held pass finished and wrote the list', !!wrote);
   await wait(500);
   t.equal('...and did not write S and T back', await diskRows(), []);
-  await js(`document.querySelector('a[href="/favorites"]').click()`);
-  await until(`location.pathname === '/favorites'`, 10000);
+  await js(`document.querySelector('nav[aria-label="Main"] a[href="/new"]').click()`);
+  await until(`location.pathname === '/new'`, 10000);
   await wait(2000);
-  t.equal('back on /favorites, neither row is shown', await js(visibleRows), []);
+  t.equal('back on /new, neither row is shown', await js(visibleRows), []);
   t.equal('...and the finished run\'s sentence was forgotten when the page was left', await js(`!!document.querySelector('[data-batch="done"]')`), false);
 }
 

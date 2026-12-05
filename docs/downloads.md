@@ -572,8 +572,8 @@ precaching.** Three rules make the failure it describes impossible:
    `bmb-sw-pages-<id>`), and `activate` deletes every `bmb-sw-*` cache that is
    not the current build's.
 
-**TWO documents are precached, and the exception is what makes rule 1 usable.**
-`install` does `cache.add('/')` and `cache.add('/downloads')`. Without it the worker had no offline shell at
+**THREE documents are precached, and the exception is what makes rule 1 usable.**
+`install` precaches `/`, `/downloads` and (since layout E) `/favorites`. Without it the worker had no offline shell at
 all after a fresh install: the FIRST document of a visit is fetched before the
 worker controls the page, so it never passes through the fetch handler and never
 enters `PAGES`. Somebody who installed the app and lost signal without loading a
@@ -592,6 +592,25 @@ mode and was fine on wifi. **It does not reproduce in headless Chrome**, which
 prefetches every dock `<Link>` on the first load and so always has what the tap
 needs; that is recorded in the e2e beside the check rather than left for the
 next person to rediscover.
+
+`/favorites` is the third since layout E (2026-12-05), for the same reason one
+step removed. Downloads left the dock for the Library tab, which points at
+`/favorites` and, offline, at `/downloads` (`libraryHref` in `lib/tabs.ts`,
+`check:tabs`). "Offline" there is `navigator.onLine === false`, which a captive
+portal never says, so the tap can still go to `/favorites` with no route out.
+Without its own document that lands on the home shell, where the Library switch
+(`<LibraryNav>`) that leads to Downloaded does not exist. With it, Downloaded is
+one more tap. `e2e:layout` §8 drives both paths on a production build.
+
+**CDP's offline emulation on the PAGE does not reach the worker's own
+`fetch()`** — measured while writing §8 (2026-12-05). The worker still read the
+live server, so a direct load of `/favorites` passed with `/favorites` dropped
+from the precache list. A worker target is no handle either: an idle worker
+stops, and the one that starts again is a new target with no emulation. So §8
+reaches the app through a proxy in the test and cuts it, and proves the cut with
+a request the worker never cached. **`e2e:downloads` §11 still emulates on the
+page only**, so its offline checks may be answered by the live server; it was
+not changed here.
 
 It does not weaken network-first. Both are still fetched fresh on every load
 that has a connection, and the precached copy is only ever reached when the
@@ -871,7 +890,7 @@ album-wide room check, no question, and a pool in place of the queue, it fails
 
 ## Download + queue all (NEW EPISODES)
 
-**Favorites › NEW EPISODES offers one press for the whole list: download each
+**New › Episodes (Favorites › NEW EPISODES until layout E) offers one press for the whole list: download each
 episode, add it to the queue, then take its row off the list** (#793, from the
 installed Buddy app on Android: *"click a button that would automate the
 download, add to queue, and remove from list in that order for each episode"*).
@@ -1041,6 +1060,6 @@ something still waiting is honoured and never issues a fetch.
   half-written entry is the class of bug the Cache API's atomic `put` avoids
   entirely.
 - **A precaching service worker.** The section above is the argument: a
-  network-first worker is not precaching. The two exceptions are the documents at
-  `/` and `/downloads`, precached because a first visit otherwise leaves nothing
+  network-first worker is not precaching. The three exceptions are the documents at
+  `/`, `/downloads` and `/favorites`, precached because a first visit otherwise leaves nothing
   to open offline with — and still only ever served when a fetch rejects.

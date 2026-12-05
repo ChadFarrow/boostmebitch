@@ -368,8 +368,10 @@ section('8. /downloads and the dock, at a real phone viewport');
       };
     })()
   `);
-  check('five tabs, all clearing 24px, Downloads current, no overflow at 390px', page,
-    { heading: 'Downloads', tabs: 5, smallestTab: 56, current: 'Downloads', overflow: 0 });
+  // Since layout E (2026-12-05) /downloads is a page of the Library tab, so the
+  // lit tab reads Library; the page's own switch marks Downloaded (e2e:layout).
+  check('five tabs, all clearing 24px, Library current, no overflow at 390px', page,
+    { heading: 'Downloads', tabs: 5, smallestTab: 56, current: 'Library', overflow: 0 });
 
   // "Nothing downloaded yet" is a CLAIM about the listener's library, and it may
   // only be made once the read has answered — see `downloadManager.ready()`.

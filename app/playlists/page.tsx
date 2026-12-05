@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import { AppHeader } from '@/components/app-header';
+import { LibraryNav } from '@/components/library-nav';
 import { PlaylistsPage } from '@/components/playlists-page';
 import { BRAND } from '@/lib/brand';
 
@@ -30,6 +31,7 @@ export default function Page() {
           so anything narrower starts the content at a different left edge than
           the header above it. */}
       <main className="max-w-7xl mx-auto px-4 pt-8">
+        <LibraryNav active="playlists" />
         <PlaylistsPage />
       </main>
     </>

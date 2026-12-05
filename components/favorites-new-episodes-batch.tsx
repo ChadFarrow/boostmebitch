@@ -12,8 +12,8 @@ import {
 } from '@/lib/new-episodes-batch';
 
 /**
- * DOWNLOAD + QUEUE ALL — the control at the top of Favorites › NEW EPISODES
- * (#793). Asked for from the installed Buddy app on Android: *"click a button
+ * DOWNLOAD + QUEUE ALL — the control at the top of New › Episodes (Favorites ›
+ * NEW EPISODES until layout E) (#793). Asked for from the installed Buddy app on Android: *"click a button
  * that would automate the download, add to queue, and remove from list in that
  * order for each episode."*
  *
