@@ -17,7 +17,9 @@
 //   3. A press of QUEUE, FAV, PLAYED and SHARE changes that tile and leaves
 //      the menu open (the tile's own state change is the answer).
 //   4. STREAM, which opens a dialog, closes the menu; the dialog takes focus,
-//      and DONE hands focus back to the ⋯.
+//      and DONE hands focus back to the ⋯. Pressed with a REAL tap (mousedown,
+//      mouseup): a close in the click's capture phase passed a script's
+//      `.click()` and opened no dialog on a tap.
 //   5. Keys: the first tile has focus on open, ArrowDown moves, Escape closes
 //      and focus returns to the ⋯. A press outside closes it.
 //   6. The show page: BOOST and ⋯ on one line, no `.tile` in the header, and
@@ -77,7 +79,7 @@ async function viewport(width, height) {
 async function load(url, ready) {
   await send('Page.navigate', { url });
   await until('document.readyState === "complete"');
-  return until(`!!${ready}`, 60000);
+  return until(`!!(${ready})`, 60000);
 }
 /** A real press at the element's middle: mousedown and mouseup, as a finger. */
 async function tap(find) {

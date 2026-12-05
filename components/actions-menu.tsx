@@ -21,8 +21,12 @@ import { useAnchoredMenu } from './use-anchored-menu';
  * press inside the dialog closes the menu anyway (outside-click), unmounting
  * the tile the dialog will hand focus back to. Two ways, below:
  * - a tile that SAYS it opens a dialog (`aria-haspopup="dialog"`, STREAM):
- *   on its press, focus moves to the ⋯ first, so `<ModalShell>` records the ⋯
- *   as where focus goes back to, then the menu closes;
+ *   after its press, focus moves to the ⋯, so `<ModalShell>` records the ⋯ as
+ *   where focus goes back to, then the menu closes. AFTER, in the bubble
+ *   phase, never on capture: on a real tap React flushes the capture phase's
+ *   update before the bubble phase runs, so a close on capture unmounts the
+ *   tile and its own `onClick` never runs. A script's `.click()` does not show
+ *   this (measured 2026-12-05: STREAM opened from `.click()`, not from a tap);
  * - any other dialog (LIKE signed out opens the sign-in sheet): it moves focus
  *   into itself, and focus leaving the menu closes it. Focus then goes back to
  *   the modal under it, or nowhere, because the tile it came from is gone.
@@ -114,6 +118,9 @@ export function ActionsMenu({
             // `at` was measured against, so the edge and the cap agree.
             maxHeight: `calc(${window.innerHeight - (at.top ?? at.bottom ?? 0)}px - max(0.5rem, env(safe-area-inset-${at.top !== undefined ? 'bottom' : 'top'})))`,
           }}
+          // A press in here is not a press on the page behind it: React
+          // bubbles a portal's events to the trigger's ancestors.
+          onClick={(e) => e.stopPropagation()}
           // `useMenuKeys` focuses with `preventScroll`, which stops this panel's
           // own scroll too: an arrow key onto a tile scrolled out of sight
           // would focus something nobody can see.
@@ -123,9 +130,8 @@ export function ActionsMenu({
               are three to nine, and rows of three read as a block. */}
           <div
             className="grid grid-cols-3 gap-2"
-            // Capture, so it runs before the tile's own handler opens the
-            // dialog; both state changes land in one render.
-            onClickCapture={(e) => {
+            // Bubble phase: after the tile's own handler (see the header).
+            onClick={(e) => {
               if (!(e.target as Element).closest('[aria-haspopup="dialog"]')) return;
               triggerRef.current?.focus({ preventScroll: true });
               close();
