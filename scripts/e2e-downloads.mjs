@@ -396,7 +396,8 @@ if (process.env.E2E_DOWNLOADS_FULL === '1') {
         return {
           rows: document.querySelectorAll('ul li').length,
           saysSize: /[0-9]+ (MB|GB)/.test(document.querySelector('h1')?.nextElementSibling?.textContent ?? ''),
-          saysDevice: [...document.querySelectorAll('p')].some(p => /used on this device/.test(p.textContent)),
+          // The quota is named as the browser's LIMIT, never as free space.
+          saysDevice: [...document.querySelectorAll('p')].some(p => /stored by this site\. This browser lets it keep up to .*the device can fill up first/.test(p.textContent)),
           // Eviction is expected on iOS rather than exceptional, so the page
           // says so before it happens.
           saysEviction: [...document.querySelectorAll('p')].some(p => /remove downloads to free space/.test(p.textContent)),

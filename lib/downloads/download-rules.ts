@@ -588,6 +588,10 @@ export interface BatchRowFacts {
   /** Its enclosure is a stream (`enclosureKind` 'stream', an HLS manifest):
    *  it goes to the queue and leaves the list with no download step. */
   streamOnly?: boolean;
+  /** The download that ran failed because the device would not STORE it
+   *  (`DownloadState.reason === 'no-space'`): every later row would fail the
+   *  same way, after spending its whole file. */
+  noSpace?: boolean;
 }
 
 export type BatchStep =
@@ -623,7 +627,11 @@ export type BatchStep =
  *   episode the queue then refuses — the one spend this press may never make, so
  *   a full queue stops it BEFORE the download.
  * - **No room meant one failure per remaining row.** Every later download would
- *   be refused the same way, so it stops once, with one sentence.
+ *   be refused the same way, so it stops once, with one sentence. That holds
+ *   for a refusal that comes LATE too: the estimate said yes (a browser limit
+ *   bigger than the free disk, or no estimate at all) and the store refused
+ *   the bytes (`noSpace`). A network failure is not that: the next row may
+ *   well download, so the run goes on.
  *
  * An episode already in the queue (added by hand before the press) still has to
  * be DOWNLOADED before its row goes: "in the queue" is half of what was asked.
@@ -639,7 +647,7 @@ export function batchStep(f: BatchRowFacts): BatchStep {
   }
   if (f.stored && f.queued) return 'remove';
   if (!f.stored) {
-    if (f.downloadTried) return 'leave-download-failed';
+    if (f.downloadTried) return f.noSpace ? 'stop-no-room' : 'leave-download-failed';
     if (!f.queued && f.queueFull) return 'stop-queue-full';
     if (f.room === 'no') return 'stop-no-room';
     return 'download';
@@ -1001,6 +1009,61 @@ export function brokenReadMessage(
   return proxied && pieceMs >= PROXY_PIECE_MS
     ? stoppedShortMessage('cannot-resume', receivedBytes, totalBytes, pieceMs)
     : brokeOffMessage(receivedBytes, totalBytes);
+}
+
+// --- storage full -------------------------------------------------------------
+//
+// Chad, 2026-12-05: "699 MB of 123 GB used" read as if 122 GB were free. The
+// 123 GB is the BROWSER'S limit for this site (`navigator.storage.estimate()`
+// quota), not free space: Chrome offers a share of the whole disk and Firefox
+// a share of the free space, and the disk can fill long before either. No web
+// API reports free disk space. So the estimate can say yes and the store still
+// refuse, and that late refusal is the one that really happens on a big limit.
+
+/**
+ * Is this the browser saying the site's storage is full? By the error's NAME:
+ * Chrome, Firefox and WebKit throw a `DOMException` named `QuotaExceededError`
+ * from `cache.put` and from an IndexedDB transaction; old Firefox named it
+ * `NS_ERROR_DOM_QUOTA_REACHED`. Anything else that fails a store is NOT called
+ * "no space": that would be a diagnosis nobody made.
+ */
+export function isQuotaError(name: unknown): boolean {
+  return name === 'QuotaExceededError' || name === 'NS_ERROR_DOM_QUOTA_REACHED';
+}
+
+/**
+ * What a download refused for space says, with the numbers the browser gave.
+ *
+ * Two different causes, and the words must not confuse them: the site's LIMIT
+ * is full (`roomVerdict` says no, headroom included — the same arithmetic as
+ * the check before a download), or the limit has room and the store refused
+ * anyway, which leaves the DEVICE. With no estimate (older iOS) it names both.
+ */
+export function noSpaceMessage(
+  estimate: StorageEstimateLike | null | undefined,
+  bytes: number | null | undefined,
+  /** The room check of a whole press (DOWNLOAD + QUEUE ALL): "these episodes". */
+  many = false,
+): string {
+  const quota = estimate && typeof estimate.quota === 'number' && Number.isFinite(estimate.quota) && estimate.quota > 0
+    ? estimate.quota : null;
+  if (quota === null) return 'No space: this device refused to save it. Remove a download or free some space, then retry.';
+  const usage = typeof estimate?.usage === 'number' && Number.isFinite(estimate.usage) ? estimate.usage : 0;
+  if (roomVerdict({ usage, quota }, bytes) === 'no') {
+    return `No space: this browser lets this site keep up to ${sizeWords(quota)}, ${sizeWords(usage)} is in use, and ${many ? 'these episodes need' : 'this episode needs'} ${sizeWords(bytes as number)}. Remove a download, then retry.`;
+  }
+  return `No space: this device refused to save it. This site uses ${sizeWords(usage)} of the ${sizeWords(quota)} this browser allows it, so the device itself may be full. Free some space, then retry.`;
+}
+
+/** What a download WAITING behind one refused for space says. It is never
+ *  started: it would spend its whole file to be refused the same way. */
+export const NOT_STARTED_NO_SPACE = 'Not started: no space for downloads. Remove a download, then retry.';
+
+/** What a store failure that is NOT the space says: the browser's own name for
+ *  it, so the next report says which. */
+export function storeFailedMessage(name: unknown): string {
+  const what = typeof name === 'string' && /^[A-Za-z_]{1,40}$/.test(name) ? ` (${name})` : '';
+  return `This device could not save it${what}. Retry it.`;
 }
 
 // --- the download gate: one at a time, unless the one running is slow --------

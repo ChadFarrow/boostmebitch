@@ -96,11 +96,15 @@ export interface NewEpisodesBatchState {
   removed: string[];
   /** A removal did not reach disk (`storage.newEpisodeMarks.set`). */
   saveFailed: boolean;
+  /** With `stop: 'no-room'`: the sentence with this browser's numbers — the
+   *  refused row's own, or the room check's (`noSpaceMessage`). */
+  noSpaceText: string | null;
 }
 
 const IDLE: NewEpisodesBatchState = {
   phase: 'idle', owner: null, total: 0, index: 0, currentKey: null, currentTitle: null,
   currentEpisode: null, step: null, besideTitle: null, moved: 0, streamed: 0, failed: [], stop: null, removed: [], saveFailed: false,
+  noSpaceText: null,
 };
 
 let state: NewEpisodesBatchState = IDLE;
@@ -385,6 +389,9 @@ async function run(owner: string | null, work: Episode[], overRoom: number): Pro
         if (dlKey) runKeys.delete(dlKey);
         facts.downloadTried = true;
         facts.stored = downloadManager.isStored(real);
+        // Refused by the STORE, not by the network: every later row would be
+        // refused the same way after spending its file, so the run stops.
+        facts.noSpace = !facts.stored && downloadManager.getEpisodeState(real).reason === 'no-space';
         // Asked again: a slow download can end many minutes later, and the
         // queue may have filled meanwhile.
         facts.queueFull = queueFullFor(row);
@@ -409,7 +416,16 @@ async function run(owner: string | null, work: Episode[], overRoom: number): Pro
         return null;
       }
       if (next === 'stop-queue-full') return 'queue-full';
-      if (next === 'stop-no-room') return 'no-room';
+      if (next === 'stop-no-room') {
+        if (!state.noSpaceText) {
+          set({
+            noSpaceText: facts.noSpace
+              ? downloadManager.getEpisodeState(real).error ?? null
+              : await downloadManager.noSpaceText(real?.enclosureLength ? real.enclosureLength + bytesBehind() : null),
+          });
+        }
+        return 'no-room';
+      }
       // 'leave-*': this row stays on the list, and the run goes on.
       const why = next as keyof typeof MESSAGE;
       const own = why === 'leave-download-failed' && real
@@ -444,7 +460,15 @@ async function run(owner: string | null, work: Episode[], overRoom: number): Pro
         });
         continue;
       }
-      if (first === 'halt') { stop = halted(); break; }
+      if (first === 'halt') {
+        stop = halted();
+        // The row may still be loading its feed. Wait for it, so it ends
+        // inside THIS run: else a new run resets `stopAsked`, and the old row
+        // goes on to write its title and counts into the new run's card
+        // (#812's approver). STOP still ends a download at once.
+        await Promise.allSettled([task]);
+        break;
+      }
       if (first) { stop = first; break; }
     }
     // The rows left running behind: the run ends when the last one does. The

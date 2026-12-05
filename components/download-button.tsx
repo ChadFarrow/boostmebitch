@@ -4,6 +4,7 @@ import type { Episode, Podcast } from '@/lib/types';
 import { fmtBytes } from '@/lib/format';
 import { downloadManager } from '@/lib/downloads/download-manager';
 import { useDownloadsVersion } from '@/lib/downloads/use-downloads';
+import { NoSpaceLink } from '@/components/no-space-link';
 
 /**
  * The download control. One button, five states, on every surface that lists an
@@ -225,7 +226,7 @@ export function DownloadButton({
           // under the message, so the control's cluster keeps its width.
           className={`flex gap-1.5 text-[11px] leading-tight text-stop ${icon ? 'basis-full order-last items-start justify-end text-right' : 'flex-col items-start max-w-[22ch]'}`}
         >
-          <span role="alert">{state.error}</span>
+          <span role="alert">{state.error}{state.reason === 'no-space' && <> <NoSpaceLink /></>}</span>
           <button
             type="button"
             onClick={onClick}
