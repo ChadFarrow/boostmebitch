@@ -5,6 +5,7 @@ import { DEFAULT_RELAYS, sanitizeRelays } from './relays';
 import { fetchProfileDetailed } from './profile';
 import { storage } from '../storage';
 import { fnvHash, isHlsUrl } from '../util';
+import { keepNewestVersions } from './live-versions';
 import type { Episode, Podcast, ValueBlock, ValueRecipient } from '../types';
 import type { ProfileMetadata } from './auth';
 
@@ -236,13 +237,18 @@ function parseNostrLiveStream(event: Event): NostrLiveStream {
 }
 
 /**
- * Fetch NIP-53 kind:30311 live stream events from the relay pool.
- * Returns only live and planned streams, deduplicated by NIP-33 address,
- * sorted live-first then by start time.
+ * Fetch every NIP-53 kind:30311 VERSION the relays hold in the window — `ended`
+ * ones included — as raw events, NOT shaped.
+ *
+ * Unshaped on purpose: `<NostrLiveStreams>` unions this with the read index by
+ * address before it shapes (`keepNewestVersions`), and an `ended` version is
+ * the one thing that can take a broadcast the index still serves as `live` off
+ * the air. Shaping here dropped exactly that version, and a restarted stream
+ * showed twice. Callers that want rows run `shapeLiveStreams` on the result.
  */
-export async function fetchNostrLiveStreams(opts?: {
+export async function fetchNostrLiveEvents(opts?: {
   limit?: number;
-}): Promise<NostrLiveStream[]> {
+}): Promise<Event[]> {
   const { limit = 200 } = opts ?? {};
   const relays = LIVE_STREAM_RELAYS;
 
@@ -277,19 +283,15 @@ export async function fetchNostrLiveStreams(opts?: {
         FEED_QUIET_MS,
       );
 
-      return shapeLiveStreams(events);
+      return events;
     } catch {
       return [];
     }
   });
 }
 
-/** The NIP-33 address a kind:30311 event belongs to. A `d` tag is optional, and
- *  the event id stands in when it is absent — the same fallback the index's own
- *  query makes, so the two sides agree about what one broadcast is. */
-export function streamAddrOf(e: Event): string {
-  return `${e.pubkey}:${e.tags.find((t) => t[0] === 'd')?.[1] ?? e.id}`;
-}
+// `streamAddrOf` lives in the import-free leaf beside the merge that keys on it.
+export { streamAddrOf } from './live-versions';
 
 /**
  * Raw kind:30311 events → the rows the homepage renders.
@@ -301,15 +303,9 @@ export function streamAddrOf(e: Event): string {
  * source happened to answer first.
  */
 export function shapeLiveStreams(events: Event[]): NostrLiveStream[] {
-  // Deduplicate replaceable events: keep the newest version per NIP-33 address
-  const byAddr = new Map<string, Event>();
-  for (const e of events) {
-    const addr = streamAddrOf(e);
-    const existing = byAddr.get(addr);
-    if (!existing || e.created_at > existing.created_at) {
-      byAddr.set(addr, e);
-    }
-  }
+  // Deduplicate replaceable events: keep the newest version per NIP-33 address,
+  // BEFORE the status filter below — see `keepNewestVersions`.
+  const byAddr = keepNewestVersions(new Map<string, Event>(), events);
 
   // A genuinely-live kind:30311 event is re-published periodically while
   // broadcasting (zap.stream et al. bump `current_participants` ~every

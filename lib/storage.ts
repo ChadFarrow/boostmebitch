@@ -173,6 +173,7 @@ const KEYS = {
   streamMode: 'bmb:stream_mode',      // 'track' when the unit picker is on "per track"; absent/'rate' = per minute. Show-scope entry overrides the global one, same precedence as the rate.
   streamAmount: 'bmb:stream_amount',  // remembered sats-per-TRACK, kept separate from streamRate so flipping the unit never destroys the other number
   playbackRate: 'bmb:playback_rate', // player speed from PLAYBACK_RATES; absent = 1×. Also the prefix for a podcast's own speed `…:<speedShowKey>`, which overrides the global one. A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
+  volume: 'bmb:volume',            // the player's volume, '0.05'..'0.95' in 0.05 steps; absent = full (1). Mute is NOT stored: a reload that starts silent reads as a broken player. A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
   epOrder: 'bmb:ep_order',            // per-SHOW episode order: 'oldest' when the user flipped that show to oldest-first; absent = newest-first (the feed's own order). A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
   streamOn: 'bmb:stream_on',          // '1' on | '0' off | absent = no opinion. Absent at global scope means OFF (streaming is opt-in); absent at show scope means "follow the global rate", while an explicit '0' means "never stream this show" and outranks a global rate raised later.
   streamPending: 'bmb:stream_pending', // unsent StreamLedger, so closing the tab mid-accrual doesn't silently discard sats the user already owes
@@ -1252,6 +1253,30 @@ export const storage = {
       const key = `${KEYS.epOrder}:${showKey}`;
       if (oldestFirst) safeSet(key, 'oldest');
       else safeRemove(key);
+    },
+  },
+
+  /**
+   * The player's volume, 0..1. Absent = 1 (full), and full removes the key, so
+   * there is one sentinel for "default". Stored in 0.05 steps: the slider's own
+   * step, so a dragged value and a stored value cannot drift apart. Anything
+   * unreadable plays at full volume — a corrupt value must never leave the
+   * player silent with nothing on screen saying why. **0 is never stored**: the
+   * slider's 0 is MUTE, which keeps the last volume, so the floor here is 0.05.
+   * Not read at all on iOS, where `volume` is read-only and the slider is not
+   * shown.
+   */
+  volume: {
+    get: (): number => {
+      const raw = safeGet(KEYS.volume);
+      if (raw === null) return 1;
+      const n = Number(raw);
+      return Number.isFinite(n) && n > 0 && n < 1 ? Math.max(0.05, Math.round(n * 20) / 20) : 1;
+    },
+    set: (v: number) => {
+      const n = Number.isFinite(v) && v > 0 ? Math.max(0.05, Math.round(Math.min(1, v) * 20) / 20) : 1;
+      if (n >= 1) safeRemove(KEYS.volume);
+      else safeSet(KEYS.volume, String(n));
     },
   },
 

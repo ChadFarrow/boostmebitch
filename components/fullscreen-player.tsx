@@ -221,6 +221,7 @@ import { NowPlayingAccountMenu } from './nostr-auth/now-playing-account-menu';
 import { StreamMeter, useStreamPanel } from './streaming-settings';
 import { useLiveBlockImage } from './live-now-playing';
 import { LiveEdge } from './player/live-edge';
+import { VolumeControl } from './player/volume-control';
 import { LiveChatPager, type LivePagerPage } from './player/live-chat-pager';
 import { useFollowActiveRow } from './player/use-follow-active-row';
 import { IRC_GATEWAY_URL, ircChannelFor, ircGatewayOk } from '@/lib/irc/shows';
@@ -1964,6 +1965,10 @@ export function FullscreenPlayer({
                   liveStreamId={liveStreamId}
                   liveHostPubkey={episode.liveHostPubkey}
                 />
+                {/* Mute at every width (a stream looping one ad, Chad
+                    2026-12-05); the slider beside it from lg:. Stretched to
+                    the row, so the square is as tall as SHARE. */}
+                <VolumeControl className="inline-flex self-stretch" />
               </div>
             </div>
             <div className="flex-1 min-h-0">
@@ -2007,11 +2012,16 @@ export function FullscreenPlayer({
                  target, `-my-0.5` so the line box stays the stamp's. */
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <LiveEdge variant="full" behindSec={liveBehindSec} onGoLive={onGoLive} onResume={onResume} />
-                <CopyLinkButton
-                  url={showShareUrl(podcast)}
-                  title={`Copy link to this ${targetWord('feed', podcast).toLowerCase()}`}
-                  className="btn-mini min-h-6 py-0 -my-0.5"
-                />
+                {/* Mute shares the row in the same 24px shape, so the row
+                    stays the stamp's height. */}
+                <div className="flex items-center gap-2">
+                  <VolumeControl variant="mini" />
+                  <CopyLinkButton
+                    url={showShareUrl(podcast)}
+                    title={`Copy link to this ${targetWord('feed', podcast).toLowerCase()}`}
+                    className="btn-mini min-h-6 py-0 -my-0.5"
+                  />
+                </div>
               </div>
             ) : seekBlock}
 
