@@ -57,6 +57,7 @@ import { LiveEdge } from './player/live-edge';
 import { VolumeControl } from './player/volume-control';
 import { PlaySource, type PlaySourceKind } from './player/play-source';
 import { liveLag, behindToShow, type LiveAnchor } from '@/lib/live-lag';
+import { liveStartDepth, latchLiveDepth, liveRebufferGoal, liveHoldDone, liveBufferAhead, liveInGap, LIVE_HOLD_START_SEC } from '@/lib/live-start';
 
 /** How long the now-playing art must hold still before the OS is told about it.
  *  Long enough that a run of ⏭ presses issues no lock-screen fetch at all —
@@ -428,6 +429,141 @@ export function Player() {
   };
   /** ⏭ GO LIVE — the same reconnect a resume from pause makes (below). */
   const goLive = () => setReloadNonce((n) => n + 1);
+
+  /**
+   * A — THE START DEPTH (lib/live-start.ts): how far behind the live edge this
+   * source starts, and the playlist's target duration, as the hls.js branch of
+   * the source effect last read them. 0 until a live playlist is read, and
+   * reset by every source. B reads both for its goal.
+   */
+  const liveDepth = useRef(0);
+  const liveTd = useRef(0);
+  /**
+   * A on a NATIVE element (Safari and every iPhone browser): there is no
+   * playlist to configure, so the start is a seek back on the first `playing`
+   * — never earlier, because an iPhone loses a seek made on an element that is
+   * not playing yet (`armStartSeek`). Armed by the source effect, spent by the
+   * first try. Chrome's own HLS player reports an EMPTY `seekable` on a live
+   * stream (measured 2026-12-05, zap.stream), so there the try finds no
+   * window and changes nothing: detected on `seekable`, never on the browser.
+   */
+  const liveSeekArmed = useRef(false);
+  const deepenNativeLiveStart = (el: HTMLMediaElement) => {
+    if (!liveSeekArmed.current || !isLiveRef.current || hls.current) return;
+    liveSeekArmed.current = false;
+    // An HLS file that is NOT live (an episode's VOD playlist) is "live media"
+    // here too (`isLiveMedia` is any HLS), and it has a finite duration: a
+    // resume near its end must not jump back. A live stream reads Infinity.
+    if (Number.isFinite(el.duration)) return;
+    const s = el.seekable;
+    if (!s.length) return;
+    const start = s.start(0);
+    const end = s.end(s.length - 1);
+    const depth = liveStartDepth(end - start, 0);
+    const target = end - depth;
+    // Only ever BACK, and only when it is worth an audible jump.
+    if (!(target >= start) || el.currentTime - target < 2) return;
+    markDeliberateSeek();
+    lastGoodPos.current = target;
+    el.currentTime = target;
+    liveDepth.current = depth;
+    // The depth was chosen, so it is not "behind": the clock starts again at
+    // the next `playing`, where the seek lands. GO LIVE re-runs the source and
+    // lands at the same depth, so this keeps that button honest too.
+    liveAnchor.current = null;
+    logPlayback('live.depth', { el: el === video.current ? 'v' : 'a', depth: Math.round(depth), win: Math.round(end - start) });
+    // Checked once more, never looped: a seek the element dropped is tried
+    // a second time, and then the start is what it is.
+    window.setTimeout(() => {
+      if (el.paused || !el.seekable.length) return;
+      const endNow = el.seekable.end(el.seekable.length - 1);
+      if (endNow - el.currentTime < depth - 4 && el.currentTime - (endNow - depth) >= 2) {
+        markDeliberateSeek();
+        lastGoodPos.current = endNow - depth;
+        el.currentTime = endNow - depth;
+        liveAnchor.current = null;
+        logPlayback('live.depth', { el: el === video.current ? 'v' : 'a', retry: 1 });
+      }
+    }, 2000);
+  };
+
+  /**
+   * B — THE REBUFFER HOLD (lib/live-start.ts): a live stream on hls.js that ran
+   * dry waits until `liveRebufferGoal` seconds are buffered before it plays on,
+   * so a connection slower than the stream gives ONE longer pause rather than a
+   * dropout every segment. The `N s behind · GO LIVE` row then says what the
+   * pause cost.
+   *
+   * - The ELEMENT is paused, never the store. The store pause sets
+   *   `pausedLive`, and the next play would re-source and throw away the very
+   *   buffer the hold waited for. The transport keeps ❚❚ and the mini-bar its
+   *   buffering line, because `stalled` stays true until the next `playing`.
+   * - hls.js only. A native element (every iPhone browser) is left to its own
+   *   rebuffering: a page in the background runs only while its element plays,
+   *   so a programmatic pause on a locked phone could end the audio for good.
+   *   For the same reason no hold starts on a hidden page.
+   * - Never at the start: the first `playing` of a source has not happened yet
+   *   (`liveAnchor` is null), and a start already waits for its first segment.
+   * - Only when the buffer ran out under the play head: under
+   *   `LIVE_HOLD_START_SEC` ahead, measured across hairline holes
+   *   (`liveBufferAhead`). `noteStarvation` asks for exactly 0, and hls.js
+   *   fires `waiting` with a sliver left, so that test never saw these stalls
+   *   (measured: 30 stalls in 75 s on a link at 0.7×, none counted). A play
+   *   head outside every buffered range (null) is a gap, and hls.js's gap
+   *   controller skips it only on an element that is playing.
+   * - It ends on the goal, on `LIVE_HOLD_MAX_MS`, on a pause, on any new
+   *   source, and at once when the page hides. The foreground nudge stands
+   *   down while it runs.
+   */
+  const liveHold = useRef<{ el: HTMLMediaElement; timer: ReturnType<typeof setInterval>; onHide: () => void } | null>(null);
+  const endLiveHold = (playOn: boolean) => {
+    const h = liveHold.current;
+    if (!h) return;
+    clearInterval(h.timer);
+    document.removeEventListener('visibilitychange', h.onHide);
+    liveHold.current = null;
+    if (playOn && isPlayingRef.current) playOrPark(h.el, () => setPlaying(false));
+  };
+  const maybeHoldLive = (el: HTMLMediaElement) => {
+    if (liveHold.current || !isLiveRef.current || !hls.current || !isPlayingRef.current) return;
+    if (!liveAnchor.current) return;
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+    const goal = liveRebufferGoal(liveDepth.current, liveTd.current);
+    if (goal <= 0) return;
+    const left = liveBufferAhead(el.buffered, el.currentTime);
+    if (left === null || left >= LIVE_HOLD_START_SEC) return;
+    const since = performance.now();
+    el.pause();
+    // The buffering line, for the whole hold: `playing` clears it.
+    setStalled(true);
+    logPlayback('live.hold', { goal });
+    const onHide = () => {
+      if (document.visibilityState !== 'hidden') return;
+      logPlayback('live.play', { why: 'hidden' });
+      endLiveHold(true);
+    };
+    const timer = setInterval(() => {
+      if (!isPlayingRef.current || video.current !== el || !hls.current) { endLiveHold(false); return; }
+      const ahead = liveBufferAhead(el.buffered, el.currentTime);
+      const held = performance.now() - since;
+      // A gap is hls.js's gap controller's to step, and it does that only on
+      // an element that plays. A play head with nothing after it either is a
+      // jump back into a window that slid past it: hold for that one too
+      // (measured on a link at half speed, 2026-12-05: playing it at once
+      // stalled again within the second).
+      if (liveInGap(el.buffered, el.currentTime)) {
+        logPlayback('live.play', { why: 'gap', ms: Math.round(held) });
+        endLiveHold(true);
+      } else if (liveHoldDone(ahead, goal, held)) {
+        logPlayback('live.play', { ahead: Math.round((ahead ?? 0) * 10) / 10, ms: Math.round(held) });
+        endLiveHold(true);
+      }
+    }, 250);
+    document.addEventListener('visibilitychange', onHide);
+    liveHold.current = { el, timer, onHide };
+  };
+  // `<Player>` lives in the root layout: this runs at a page unload or a dev remount.
+  useEffect(() => () => endLiveHold(false), []); // eslint-disable-line react-hooks/exhaustive-deps
   // Set when the user pauses a live item; the signal that the next resume must
   // reconnect rather than continue. Cleared by the source effect, so the FIRST
   // play of an item takes the normal path (that effect owns that play).
@@ -653,6 +789,13 @@ export function Player() {
     pausedLive.current = false;
     // A new source is a fresh connect: it is the new zero for "behind".
     liveAnchor.current = null;
+    // …and a new start depth: read again from this source's playlist (hls.js)
+    // or tried again on its first `playing` (native). A hold of the old source
+    // ends without playing it.
+    liveDepth.current = 0;
+    liveTd.current = 0;
+    liveSeekArmed.current = isLiveMedia;
+    endLiveHold(false);
     setLiveBehindSec(0);
     setAudioErr(null);
     reconnectMsg.current = null;
@@ -720,9 +863,9 @@ export function Player() {
           // We're a *viewer* client, not the broadcaster: smooth playback beats
           // sub-second latency. `lowLatencyMode` loads `#EXT-X-PART` fragments
           // and hugged the live edge with a tiny buffer, so any jitter stalled
-          // playback; off, hls.js waits for whole segments, and a
-          // `liveSyncDurationCount` of 4 keeps a four-segment cushion in front
-          // of the play head.
+          // playback; off, hls.js waits for whole segments. A LIVE playlist's
+          // cushion is set in seconds by the `liveSyncDuration` getter below;
+          // `liveSyncDurationCount: 4` is what any other playlist falls back to.
           //
           // **DO NOT PUT `maxLiveSyncPlaybackRate` BACK.** It was here, set to
           // 1.5, with a comment claiming it "gently catches up instead of
@@ -804,6 +947,43 @@ export function Player() {
             startPosition: startAt > 0 ? startAt : -1,
           });
           hls.current = inst;
+          // A — START IN SECONDS, NOT SEGMENTS (lib/live-start.ts). The depth
+          // is a GETTER on `config.liveSyncDuration`, which hls.js's latency
+          // controller reads every time it is asked for `liveSyncPosition`.
+          // An event listener is too late, and that was measured: the stream
+          // controller stores the start (`nextLoadPosition`) in
+          // `setStartPosition` BEFORE it fires LEVEL_UPDATED, so a
+          // `targetLatency` set there loaded the first segment 24 s behind and
+          // then SEEKED to the stored 4-segment start, 8 s behind (2026-12-05,
+          // e2e:livestart). At that call `latestLevelDetails` already holds the
+          // new playlist, so the getter answers in time. It is defined on the
+          // instance's config after construction because hls.js refuses a
+          // config that sets both `liveSyncDuration` and
+          // `liveSyncDurationCount`; the count stays as what a playlist that
+          // never says `live` (an HLS VOD) falls back to, and its truthy
+          // `userConfig` value is what makes the controller read this at all.
+          // `latchLiveDepth` keeps it steady across reloads. Nothing here calls
+          // `hls.targetLatency =`, the one writer, so a write is ignored.
+          let latched = 0;
+          Object.defineProperty(inst.config, 'liveSyncDuration', {
+            configurable: true,
+            enumerable: true,
+            get: () => {
+              const d = inst.latestLevelDetails;
+              if (!d?.live) return undefined;
+              latched = latchLiveDepth(latched, d.totalduration, d.targetduration);
+              return latched;
+            },
+            set: () => {},
+          });
+          inst.on(HlsLib.Events.LEVEL_UPDATED, (_e, { details }) => {
+            if (!details.live) return;
+            liveTd.current = details.targetduration;
+            const depth = inst.config.liveSyncDuration;
+            if (depth === undefined || depth === liveDepth.current) return;
+            liveDepth.current = depth;
+            logPlayback('live.depth', { el: 'v', depth: Math.round(depth), win: Math.round(details.totalduration), td: details.targetduration });
+          });
           inst.loadSource(url);
           inst.attachMedia(el);
           // Fatal hls.js errors used to freeze the stream until a hard page
@@ -1241,6 +1421,9 @@ export function Player() {
       // and re-sourced the <video> a second time 1.5 s later.
       if (handBackVideo.current()) return;
       if (performance.now() < skipForegroundNudgeUntil.current) return;
+      // A rebuffer hold (B) paused the element on purpose and ends itself; a
+      // `focus` (a click back into the window) must not play it early.
+      if (liveHold.current) return;
       if (!isHlsRef.current || !isPlayingRef.current) return;
       const el = isVideoRef.current ? video.current : audio.current;
       if (!el) return;
@@ -2016,10 +2199,13 @@ export function Player() {
             // a reconnect that is actually armed has a sentence parked in
             // `reconnectMsg`, so a normal buffer dip still says nothing about
             // the stream being unreachable.
-            onWaiting={(e) => { if (noteStarvation(e.currentTarget)) noteLiveGap(); }}
+            // B: a live stream on hls.js that ran dry holds for its rebuffer
+            // goal (`maybeHoldLive`); `waiting` only, because `stalled` is a
+            // claim about the fetch, not the buffer.
+            onWaiting={(e) => { if (noteStarvation(e.currentTarget)) noteLiveGap(); maybeHoldLive(e.currentTarget); }}
             onStalled={(e) => { if (noteStarvation(e.currentTarget)) noteLiveGap(); }}
             onProgress={(e) => sampleHeadroom(e.currentTarget)}
-            onPlaying={(e) => { setStalled(false); sampleHeadroom(e.currentTarget); anchorLiveClock(e.currentTarget); useApp.getState().clearAutoResume(); }}
+            onPlaying={(e) => { setStalled(false); sampleHeadroom(e.currentTarget); anchorLiveClock(e.currentTarget); deepenNativeLiveStart(e.currentTarget); useApp.getState().clearAutoResume(); }}
             onError={(e) => onMediaError(e.currentTarget.error?.code)}
           />
         </InPortal>
@@ -2159,7 +2345,7 @@ export function Player() {
           // means resuming with a warm buffer restores the art in the same tick
           // rather than blanking it for another 20 s of `timeupdate`s.
           onProgress={(e) => { if (!isVideoRef.current) sampleHeadroom(e.currentTarget); }}
-          onPlaying={(e) => { if (!isVideoRef.current) { setStalled(false); sampleHeadroom(e.currentTarget); anchorLiveClock(e.currentTarget); useApp.getState().clearAutoResume(); } }}
+          onPlaying={(e) => { if (!isVideoRef.current) { setStalled(false); sampleHeadroom(e.currentTarget); anchorLiveClock(e.currentTarget); deepenNativeLiveStart(e.currentTarget); useApp.getState().clearAutoResume(); } }}
           onError={(e) => { if (!isVideoRef.current) onMediaError(e.currentTarget.error?.code); }}
         />
         {/* Tighter padding and gap below sm:. At 390px the row has 358px to
