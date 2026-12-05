@@ -572,8 +572,8 @@ precaching.** Three rules make the failure it describes impossible:
    `bmb-sw-pages-<id>`), and `activate` deletes every `bmb-sw-*` cache that is
    not the current build's.
 
-**TWO documents are precached, and the exception is what makes rule 1 usable.**
-`install` does `cache.add('/')` and `cache.add('/downloads')`. Without it the worker had no offline shell at
+**THREE documents are precached, and the exception is what makes rule 1 usable.**
+`install` precaches `/`, `/downloads` and (since layout E) `/favorites`. Without it the worker had no offline shell at
 all after a fresh install: the FIRST document of a visit is fetched before the
 worker controls the page, so it never passes through the fetch handler and never
 enters `PAGES`. Somebody who installed the app and lost signal without loading a
@@ -592,6 +592,15 @@ mode and was fine on wifi. **It does not reproduce in headless Chrome**, which
 prefetches every dock `<Link>` on the first load and so always has what the tap
 needs; that is recorded in the e2e beside the check rather than left for the
 next person to rediscover.
+
+`/favorites` is the third since layout E (2026-12-05), for the same reason one
+step removed. Downloads left the dock for the Library tab, which points at
+`/favorites` and, offline, at `/downloads` (`libraryHref` in `lib/tabs.ts`,
+`check:tabs`). "Offline" there is `navigator.onLine === false`, which a captive
+portal never says, so the tap can still go to `/favorites` with no route out.
+Without its own document that lands on the home shell, where the Library switch
+(`<LibraryNav>`) that leads to Downloaded does not exist. With it, Downloaded is
+one more tap. `e2e:layout` §8 drives both paths on a production build.
 
 It does not weaken network-first. Both are still fetched fresh on every load
 that has a connection, and the precached copy is only ever reached when the
@@ -1041,6 +1050,6 @@ something still waiting is honoured and never issues a fetch.
   half-written entry is the class of bug the Cache API's atomic `put` avoids
   entirely.
 - **A precaching service worker.** The section above is the argument: a
-  network-first worker is not precaching. The two exceptions are the documents at
-  `/` and `/downloads`, precached because a first visit otherwise leaves nothing
+  network-first worker is not precaching. The three exceptions are the documents at
+  `/`, `/downloads` and `/favorites`, precached because a first visit otherwise leaves nothing
   to open offline with — and still only ever served when a fetch rejects.

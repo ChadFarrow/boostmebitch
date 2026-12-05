@@ -19,7 +19,7 @@
 // It imports lib/tabs.ts directly via --experimental-strip-types, so this runs
 // the shipping function rather than a copy, and lib/tabs.ts must stay
 // import-free (asserted at the bottom).
-import { tabForPath, newBadgeText } from '../lib/tabs.ts';
+import { tabForPath, newBadgeText, libraryHref } from '../lib/tabs.ts';
 import { countNewEpisodeRows } from '../lib/util.ts';
 import { countNewMusicRows } from '../lib/new-music.ts';
 import { importFreeProblems } from './import-free.mjs';
@@ -106,6 +106,13 @@ for (const [label, record, want] of MUSIC_COUNTS) {
   const got = countNewMusicRows(record);
   check(`music: ${label} -> ${want}`, got === want, `got ${got}`);
 }
+
+// Offline, the Library tab opens Downloaded: the one Library page whose whole
+// purpose is to work with no connection, and the one the service worker keeps
+// beside '/'. Online it opens Favorites, the first page of the switch.
+console.log('libraryHref — offline opens Downloaded');
+check('online -> /favorites', libraryHref(true) === '/favorites', `got ${libraryHref(true)}`);
+check('offline -> /downloads', libraryHref(false) === '/downloads', `got ${libraryHref(false)}`);
 
 console.log('lib/tabs.ts stays import-free');
 const problems = importFreeProblems('lib/tabs.ts');

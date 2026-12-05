@@ -4,7 +4,8 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { startKeyboardInsetSync } from '@/lib/keyboard-inset';
 import { clearShowSelection } from '@/lib/store';
-import { newBadgeText, tabForPath, type TabId } from '@/lib/tabs';
+import { libraryHref, newBadgeText, tabForPath, type TabId } from '@/lib/tabs';
+import { useOnline } from '@/lib/use-online';
 import { useNewCounts } from '@/lib/use-new-counts';
 import { KbDebug } from './kb-debug';
 
@@ -246,6 +247,9 @@ export function TabBar() {
   const active = tabForPath(pathname);
   const counts = useNewCounts();
   const badge = newBadgeText(counts.episodes + counts.music);
+  // Offline, Library opens Downloaded (`libraryHref`): one tap to the
+  // downloads, as the old Downloads tab gave.
+  const online = useOnline();
 
   /**
    * ON `/` THE HOME TAB IS A VIEW CHANGE, NOT A NAVIGATION.
@@ -289,7 +293,7 @@ export function TabBar() {
             return (
               <Link
                 key={tab.id}
-                href={tab.href}
+                href={tab.id === 'library' ? libraryHref(online) : tab.href}
                 // The home tab is the one that must clear the selection — see
                 // the header comment. Harmless elsewhere but not needed: the
                 // other routes read the store as a handoff, not a filter.

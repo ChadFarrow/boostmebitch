@@ -39,3 +39,15 @@ export function newBadgeText(n: number): string | null {
   if (!Number.isFinite(n) || n < 1) return null;
   return n > 99 ? '99+' : String(Math.floor(n));
 }
+
+/**
+ * Where the Library tab points. Offline it opens Downloaded — the one Library
+ * page that works with no connection, and one of the documents the service
+ * worker keeps (app/sw.js/route.ts) — so airplane mode reaches the downloads in
+ * one tap, as the old Downloads tab did. `navigator.onLine` is a weak signal (it
+ * says `true` on a captive portal), which is why /favorites is precached too:
+ * from there, Downloaded is one more tap.
+ */
+export function libraryHref(online: boolean): '/favorites' | '/downloads' {
+  return online ? '/favorites' : '/downloads';
+}
