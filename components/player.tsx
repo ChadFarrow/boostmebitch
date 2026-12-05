@@ -57,7 +57,7 @@ import { LiveEdge } from './player/live-edge';
 import { VolumeControl } from './player/volume-control';
 import { PlaySource, type PlaySourceKind } from './player/play-source';
 import { liveLag, behindToShow, type LiveAnchor } from '@/lib/live-lag';
-import { liveStartDepth, latchLiveDepth, liveRebufferGoal, liveHoldDone, liveBufferAhead, liveInGap, LIVE_HOLD_START_SEC } from '@/lib/live-start';
+import { liveStartDepth, latchLiveDepth, liveRebufferGoal, liveHoldDone, liveBufferAhead, liveInGap, LIVE_HOLD_START_SEC, LIVE_HOLD_REARM_SEC } from '@/lib/live-start';
 
 /** How long the now-playing art must hold still before the OS is told about it.
  *  Long enough that a run of ⏭ presses issues no lock-screen fetch at all —
@@ -449,11 +449,15 @@ export function Player() {
    */
   const liveSeekArmed = useRef(false);
   const deepenNativeLiveStart = (el: HTMLMediaElement) => {
-    if (!liveSeekArmed.current || !isLiveRef.current || hls.current) return;
+    if (!liveSeekArmed.current || !isLiveRef.current || !isHlsRef.current || hls.current) return;
     liveSeekArmed.current = false;
-    // An HLS file that is NOT live (an episode's VOD playlist) is "live media"
-    // here too (`isLiveMedia` is any HLS), and it has a finite duration: a
-    // resume near its end must not jump back. A live stream reads Infinity.
+    // Not on a hidden page. Every re-source arms this (the hide hand-off, a
+    // lock-screen ▶), and a jump on a locked phone is not something anybody
+    // has tested. What a hidden start costs is the browser's own depth.
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+    // An HLS file that is NOT live (an episode's VOD playlist) has a finite
+    // duration: a resume near its end must not jump back. A live stream reads
+    // Infinity.
     if (Number.isFinite(el.duration)) return;
     const s = el.seekable;
     if (!s.length) return;
@@ -463,26 +467,32 @@ export function Player() {
     const target = end - depth;
     // Only ever BACK, and only when it is worth an audible jump.
     if (!(target >= start) || el.currentTime - target < 2) return;
-    markDeliberateSeek();
-    lastGoodPos.current = target;
-    el.currentTime = target;
+    const src = el.currentSrc;
+    const tag = el === video.current ? 'v' : 'a';
+    const seekTo = (to: number) => {
+      markDeliberateSeek();
+      lastGoodPos.current = to;
+      // The depth was chosen, so it is not "behind": the clock starts again
+      // where the seek lands. On `seeked`, not the next `playing`: a seek that
+      // lands inside the buffer fires no `playing`, and the row would stay
+      // without a clock until the next stall. GO LIVE re-runs the source and
+      // lands at the same depth, so this keeps that button honest too.
+      liveAnchor.current = null;
+      el.addEventListener('seeked', () => { if (el.currentSrc === src) anchorLiveClock(el); }, { once: true });
+      el.currentTime = to;
+    };
+    seekTo(target);
     liveDepth.current = depth;
-    // The depth was chosen, so it is not "behind": the clock starts again at
-    // the next `playing`, where the seek lands. GO LIVE re-runs the source and
-    // lands at the same depth, so this keeps that button honest too.
-    liveAnchor.current = null;
-    logPlayback('live.depth', { el: el === video.current ? 'v' : 'a', depth: Math.round(depth), win: Math.round(end - start) });
-    // Checked once more, never looped: a seek the element dropped is tried
-    // a second time, and then the start is what it is.
+    logPlayback('live.depth', { el: tag, depth: Math.round(depth), win: Math.round(end - start) });
+    // Checked once more, never looped: a seek the element dropped is tried a
+    // second time, and then the start is what it is. Bound to THIS source: an
+    // item that changed inside the 2 s is not this one's to move.
     window.setTimeout(() => {
-      if (el.paused || !el.seekable.length) return;
+      if (el.currentSrc !== src || Number.isFinite(el.duration) || el.paused || !el.seekable.length) return;
       const endNow = el.seekable.end(el.seekable.length - 1);
       if (endNow - el.currentTime < depth - 4 && el.currentTime - (endNow - depth) >= 2) {
-        markDeliberateSeek();
-        lastGoodPos.current = endNow - depth;
-        el.currentTime = endNow - depth;
-        liveAnchor.current = null;
-        logPlayback('live.depth', { el: el === video.current ? 'v' : 'a', retry: 1 });
+        seekTo(endNow - depth);
+        logPlayback('live.depth', { el: tag, retry: 1 });
       }
     }, 2000);
   };
@@ -514,7 +524,12 @@ export function Player() {
    * - It ends on the goal, on `LIVE_HOLD_MAX_MS`, on a pause, on any new
    *   source, and at once when the page hides. The foreground nudge stands
    *   down while it runs.
+   * - After a hold that ran to its ceiling, no new one until the play head has
+   *   moved `LIVE_HOLD_REARM_SEC`. A stream that sends nothing would otherwise
+   *   cycle: the ceiling plays, `waiting` fires at once, a new hold starts,
+   *   every 15 s, each one two more lines in a 150-line log.
    */
+  const liveHoldSpentAt = useRef<number | null>(null);
   const liveHold = useRef<{ el: HTMLMediaElement; timer: ReturnType<typeof setInterval>; onHide: () => void } | null>(null);
   const endLiveHold = (playOn: boolean) => {
     const h = liveHold.current;
@@ -527,6 +542,7 @@ export function Player() {
   const maybeHoldLive = (el: HTMLMediaElement) => {
     if (liveHold.current || !isLiveRef.current || !hls.current || !isPlayingRef.current) return;
     if (!liveAnchor.current) return;
+    if (liveHoldSpentAt.current !== null && el.currentTime < liveHoldSpentAt.current + LIVE_HOLD_REARM_SEC) return;
     if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
     const goal = liveRebufferGoal(liveDepth.current, liveTd.current);
     if (goal <= 0) return;
@@ -556,6 +572,7 @@ export function Player() {
         endLiveHold(true);
       } else if (liveHoldDone(ahead, goal, held)) {
         logPlayback('live.play', { ahead: Math.round((ahead ?? 0) * 10) / 10, ms: Math.round(held) });
+        liveHoldSpentAt.current = (ahead ?? 0) < goal ? el.currentTime : null;
         endLiveHold(true);
       }
     }, 250);
@@ -795,6 +812,7 @@ export function Player() {
     liveDepth.current = 0;
     liveTd.current = 0;
     liveSeekArmed.current = isLiveMedia;
+    liveHoldSpentAt.current = null;
     endLiveHold(false);
     setLiveBehindSec(0);
     setAudioErr(null);
