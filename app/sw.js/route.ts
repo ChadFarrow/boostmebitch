@@ -43,6 +43,12 @@ const OFFLINE_HTML = '<!doctype html><meta charset=utf-8>'
 self.addEventListener('install', (event) => {
   // THREE documents are precached, and no more.
   //
+  // Each one is the SAME for every visitor, and must stay so: nothing under
+  // app/ reads a cookie or a request header for its HTML. A page that ever put
+  // per-user data in its server HTML would have that data kept here, in a cache
+  // every later visitor on the device is served offline — so a precached path
+  // stays a page whose HTML is the shell only.
+  //
   // Everything else still fills from real traffic. This exists because the
   // FIRST load of a page is fetched BEFORE this worker controls it, so it never
   // passes through the fetch handler and never enters PAGES. A visitor who

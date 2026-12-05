@@ -62,7 +62,9 @@ const RELAY = `ws://127.0.0.1:${silent.address().port}`;
 let cut = false;
 const proxySockets = new Set();
 const proxy = http.createServer((req, res) => {
-  if (cut) { req.socket.destroy(); return; }
+  // Origin-form paths only: an absolute-form request line (`GET http://…`)
+  // would make this an open proxy for as long as the test runs.
+  if (cut || !req.url?.startsWith('/')) { req.socket.destroy(); return; }
   const up = http.request(new URL(req.url, APP), { method: req.method, headers: req.headers }, (r) => {
     res.writeHead(r.statusCode ?? 502, r.headers);
     r.pipe(res);
@@ -388,6 +390,12 @@ if (runs(4)) {
   t.equal('...back on /new, the Music half is open again',
     await until(`location.pathname === '/new' && document.querySelector('[role="tab"][aria-selected="true"]')?.textContent.trim().startsWith('Music')`, 10000), true);
   t.equal('...and the address says so', await js('location.search'), '?view=music');
+  // The dock's New is a link to the plain /new: the same page, so nothing
+  // remounts, and the half must follow the address, not only the first load.
+  await js(`document.querySelector('nav[aria-label="Main"] a[href="/new"]')?.click(); true`);
+  t.equal('a tap on the dock\'s New from the Music half opens the plain /new on Episodes',
+    await until(`location.search === '' && document.querySelector('[role="tab"][aria-selected="true"]')?.textContent.trim().startsWith('Episodes')`, 10000), true);
+  t.ok('...and Music again for the next check', await openHalf('Music'));
   t.ok('the Episodes tab takes the word out of the address', await openHalf('Episodes'));
   t.equal('...so a reload opens Episodes', await until(`location.search === ''`, 3000), true);
 }

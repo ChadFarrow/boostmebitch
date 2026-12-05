@@ -291,7 +291,6 @@ export function FavoritesPage() {
     if (loaded.episode) openEpisode(loaded.episode);
   }
 
-
   // The "show N more …" nouns follow the SECTION's medium, not the tab. Under
   // `all` the tab knows no medium and had to say "favorites"; a section does
   // know one, so the control under ALBUMS now offers more albums. `~unknown`

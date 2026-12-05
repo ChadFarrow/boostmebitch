@@ -45,10 +45,14 @@
 // THE OPEN HALF IS IN THE ADDRESS (`?view=music`, by `replaceCurrentUrl`, on
 // the same entry): an album opened from Music hands `/new?view=music` to the
 // show page, and its "← back to new" steps back to this entry, which mounts on
-// Music again. Episodes is the plain `/new`.
+// Music again. Episodes is the plain `/new`. The half FOLLOWS the address on
+// every change, not only the first load (`<ViewFromAddress>`): the dock's New is
+// a link to the plain `/new`, the same page, so nothing remounts, and a tap on
+// it from Music left the address on Episodes and the screen on Music.
 
-import { useEffect, useId, useMemo, useState } from 'react';
+import { Suspense, useEffect, useId, useMemo, useState } from 'react';
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import { clearShowSelection, useApp } from '@/lib/store';
 import { useArtistFollows } from '@/lib/use-artist-follows';
 import { useListHandoff, type ShowOrigin } from '@/lib/use-list-handoff';
@@ -98,13 +102,7 @@ export function NewPage() {
   const [view, setView] = useState<View>('episodes');
   const idBase = useId();
 
-  useEffect(() => {
-    setMounted(true);
-    // `?view=music` opens the Music half. Read here rather than with
-    // `useSearchParams`, which would need a Suspense boundary around a page
-    // that is otherwise static.
-    if (new URLSearchParams(window.location.search).get('view') === 'music') setView('music');
-  }, []);
+  useEffect(() => setMounted(true), []);
 
   const label = (word: string, n: number) => (mounted && n > 0 ? `${word} · ${n}` : word);
   const choose = (v: View) => {
@@ -129,6 +127,13 @@ export function NewPage() {
           Kept on this device.
         </p>
       </div>
+
+      {/* Its own Suspense boundary: `useSearchParams` needs one on a page that is
+          otherwise static, and this child renders nothing, so nothing else on
+          the page waits for the client. */}
+      <Suspense fallback={null}>
+        <ViewFromAddress onView={setView} />
+      </Suspense>
 
       {/* Self-hiding unless signed in AND degraded. Above every branch, so the
           reason a list is short is never inside the thing it explains. */}
@@ -165,6 +170,14 @@ export function NewPage() {
       )}
     </div>
   );
+}
+
+/** Keeps the open half equal to `?view=` — on the first load, on a step back
+ *  to this entry, and on a link to the plain `/new` from the Music half. */
+function ViewFromAddress({ onView }: { onView: (v: View) => void }) {
+  const music = useSearchParams().get('view') === 'music';
+  useEffect(() => onView(music ? 'music' : 'episodes'), [music, onView]);
+  return null;
 }
 
 function NothingToAsk() {
