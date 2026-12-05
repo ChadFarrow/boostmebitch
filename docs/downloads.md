@@ -138,7 +138,15 @@ the enclosure answers this in one command.
   would cut a large episode off mid-stream on a slow connection — which arrives as a
   corrupt file rather than as a timeout. 90 MB at 300 KB/s is 300 s. If that ceiling
   is ever hit in practice, the fix is range-chunked requests from the client, not a
-  bigger number.
+  bigger number. **It was hit on 2026-12-05** (Chad, Firefox): a 222 MB episode from
+  a host with no CORS, at about 94 KB/s, went red at 28 MB, and the runtime log of
+  the `ui-batch` deploy held four "Task timed out after 300 seconds" lines. A clean
+  short end that old now says so (`endedShortMessage`, `PROXY_TIME_LIMIT_MS`,
+  whose value `check:downloads` compares with this export): "Stopped after 28 MB of
+  222 MB: this host is too slow for our server's 5-minute limit. Play it online."
+  A retry meets the same limit until the range-chunked fix exists. Note the old
+  arithmetic too: the 90 MB case fits, but the largest episodes here are 200 MB and
+  more, so a host under about 700 KB/s never fitted.
 - **The length travels on `X-Expected-Length`, never on `Content-Length` alone.**
   Next 15.5.29 drops `content-length`, `content-encoding` and `transfer-encoding`
   from every route handler's response (`FORBIDDEN_HEADERS` in
@@ -1077,7 +1085,9 @@ the app open until it is done."*
 ### Proof
 
 `npm run check:downloads` replays the `newEpisodesBatchPlan` and `batchStep`
-vectors against the naive versions above. `npm run e2e:newbatch` drives the
+vectors against the naive versions above, and `DownloadSlots` against six wrong
+gates (see "One at a time"). `npm run e2e:slowdl` drives a slow row against
+throttled local hosts (see the same section). `npm run e2e:newbatch` drives the
 section at 390px with mobile emulation, signed out, with the list seeded on disk
 and every route and enclosure answered by CDP (a 4 KB silent WAV after 400 ms —
 real audio, because adding to an idle queue selects its head and the player

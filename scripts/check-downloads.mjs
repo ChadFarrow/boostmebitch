@@ -57,8 +57,9 @@
 // invent: the double redirect, the `.wav`, the query string that is part of the
 // signature.
 
-import { DOWNLOAD_GATE_TICK_MS, brokeOffMessage, DownloadSlots, MAX_DOWNLOADS_AT_ONCE, SLOW_DOWNLOAD_BYTES_PER_SEC, SLOW_DOWNLOAD_WINDOW_MS, albumPlan, batchStep, groupDownloads, newEpisodesBatchPlan, chaptersRequestUrl, downloadFailureMessage, downloadKey, isDownloadable, proxiedAudioUrl, roomVerdict, transcriptRequestUrl } from '../lib/downloads/download-rules.ts';
+import { DOWNLOAD_GATE_TICK_MS, PROXY_TIME_LIMIT_MS, brokeOffMessage, endedShortMessage, DownloadSlots, MAX_DOWNLOADS_AT_ONCE, SLOW_DOWNLOAD_BYTES_PER_SEC, SLOW_DOWNLOAD_WINDOW_MS, albumPlan, batchStep, groupDownloads, newEpisodesBatchPlan, chaptersRequestUrl, downloadFailureMessage, downloadKey, isDownloadable, proxiedAudioUrl, roomVerdict, transcriptRequestUrl } from '../lib/downloads/download-rules.ts';
 import { deletesAfterPlay, downloadEpisodeId, isHlsUrl } from '../lib/util.ts';
+import { readFileSync } from 'node:fs';
 import { importFreeProblems, explainImportFree } from './import-free.mjs';
 import { replayVectors } from './replay-vectors.mjs';
 
@@ -136,6 +137,12 @@ function checkBatch(label, rows, expected, { alsoNaive = false, room } = {}) {
 function checkBroke(label, args, expected, { alsoNaive = false } = {}) {
   compare(label, brokeOffMessage(...args), expected);
   vectors.push({ label, kind: 'broke', args, alsoNaive });
+}
+
+/** An endedShortMessage vector: bytes in, the length stated, ms since the proxied request. */
+function checkShort(label, args, expected, { alsoNaive = false } = {}) {
+  compare(label, endedShortMessage(...args), expected);
+  vectors.push({ label, kind: 'short', args, alsoNaive });
 }
 
 /** A batchStep vector (#793): the facts of one row, and the step it gets. */
@@ -788,11 +795,31 @@ const EP020_BYTES = 222_383_247;
 // ---------------------------------------------------------------------------
 section('A connection that broke mid-file says how far it got');
 // ---------------------------------------------------------------------------
-checkBroke('Chad\'s case: 28 MB of the 222 MB file', [28_000_000, EP020_BYTES], 'The connection broke after 28 MB of 222 MB. Retry it.');
+checkBroke('a break at 28 MB of the 222 MB file', [28_000_000, EP020_BYTES], 'The connection broke after 28 MB of 222 MB. Retry it.');
 checkBroke('a small file keeps one decimal', [1_200_000, 2_400_000], 'The connection broke after 1.2 MB of 2.4 MB. Retry it.');
 checkBroke('no stated length: how far, and no total', [5_000_000, null], 'The connection broke after 5.0 MB. Retry it.');
 checkBroke('nothing arrived: it never started', [0, 222_383_247], 'The connection broke before any audio arrived. Retry it.');
 checkBroke('a total that is not larger says nothing false', [3_000_000, 3_000_000], 'The connection broke after 3.0 MB. Retry it.');
+
+// ---------------------------------------------------------------------------
+section('A proxied download that ended short says how far, and names the route\'s time limit when it was that');
+// ---------------------------------------------------------------------------
+// Chad's case, 2026-12-05: Vercel ended /api/audio at 300 s, 28 MB into EP 020.
+checkShort('the time limit: 28 MB of 222 MB after 301 s', [28_000_000, EP020_BYTES, 301_000],
+  "Stopped after 28 MB of 222 MB: this host is too slow for our server's 5-minute limit. Play it online.");
+checkShort('exactly the limit counts as the limit', [28_000_000, EP020_BYTES, PROXY_TIME_LIMIT_MS],
+  "Stopped after 28 MB of 222 MB: this host is too slow for our server's 5-minute limit. Play it online.");
+checkShort('younger than the limit: it was not the limit, so retry', [1_500_000, 3_000_000, 4_000],
+  'The download stopped after 1.5 MB of 3.0 MB. Retry it.');
+checkShort('a second under the limit is still not the limit', [28_000_000, EP020_BYTES, PROXY_TIME_LIMIT_MS - 1_000],
+  'The download stopped after 28 MB of 222 MB. Retry it.');
+{
+  // Next reads `maxDuration` as a literal, so the route cannot import the
+  // constant: read its source instead.
+  const route = readFileSync(new URL('../app/api/audio/route.ts', import.meta.url), 'utf8');
+  const m = /^export const maxDuration = (\d+);/m.exec(route);
+  compare('PROXY_TIME_LIMIT_MS is the route\'s maxDuration', m ? Number(m[1]) * 1000 : null, PROXY_TIME_LIMIT_MS);
+}
 
 // ---------------------------------------------------------------------------
 section('One download at a time — unless every one running is SLOW, and never more than two');
@@ -1055,6 +1082,7 @@ section('Every vector above is replayed against the obvious wrong version');
         case 'step': return JSON.stringify(real ? batchStep(...v.args) : naiveStep(...v.args));
         // What the screen said before: the browser's own words.
         case 'broke': return JSON.stringify(real ? brokeOffMessage(...v.args) : 'network error');
+        case 'short': return JSON.stringify(real ? endedShortMessage(...v.args) : 'The download stopped before the end of the episode. Retry it.');
         case 'gate': return JSON.stringify(simulateGate(real ? DownloadSlots : NAIVE_GATES[v.naive], gateRuns[v.args[0]]));
         case 'groups': return JSON.stringify(shape(real ? groupDownloads(...v.args) : naiveGroups(...v.args)));
         case 'idem': {

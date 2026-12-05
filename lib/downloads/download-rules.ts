@@ -1,5 +1,6 @@
 /**
- * The three pure decisions the downloads feature rests on.
+ * The pure decisions the downloads feature rests on: what may be downloaded,
+ * whether it fits, what a failure says, and when a second download may start.
  *
  * **This module must have NO IMPORTS AT ALL — not even a type-only relative
  * one.** `scripts/check-downloads.mjs` loads the SHIPPING module under
@@ -712,20 +713,50 @@ function sizeWords(bytes: number): string {
 }
 
 /**
- * What to say when the connection broke WHILE the audio arrived.
+ * What to say when the connection broke WHILE the audio arrived (the read
+ * rejected).
  *
  * The browser's own words were shown before: `TypeError: network error`, or
- * Firefox's "NetworkError when attempting to fetch resource." — true and useless,
- * and Chad, 2026-12-05, after a red message on a slow download: *"it just said
- * it stopped, basically"*. How far it got is the fact a listener can use: 28 MB
- * of 222 MB after many minutes says "slow host", 0 bytes says "no connection".
- * A retry starts from the beginning (nothing partial is kept), so the sentence
- * does not promise more.
+ * Firefox's "NetworkError when attempting to fetch resource." True, and nothing
+ * a listener can act on. How far it got is: 28 MB of 222 MB after many minutes
+ * says "slow host", 0 bytes says "no connection". A retry starts from the
+ * beginning (nothing partial is kept), so the sentence does not promise more.
  */
 export function brokeOffMessage(receivedBytes: number, totalBytes: number | null): string {
   if (!(receivedBytes > 0)) return 'The connection broke before any audio arrived. Retry it.';
   const of = totalBytes && totalBytes > receivedBytes ? ` of ${sizeWords(totalBytes)}` : '';
   return `The connection broke after ${sizeWords(receivedBytes)}${of}. Retry it.`;
+}
+
+/**
+ * `maxDuration` of `app/api/audio/route.ts`, in milliseconds: Vercel ends a
+ * proxied download at this age, whatever it is still receiving. Next reads that
+ * export as a literal, so the route cannot import this; `check:downloads` reads
+ * the route's source and fails when the two differ.
+ */
+export const PROXY_TIME_LIMIT_MS = 300_000;
+
+/**
+ * What to say when a PROXIED download ended cleanly with bytes missing
+ * (`endedShort`).
+ *
+ * Chad, 2026-12-05, Firefox: a 222 MB episode from a host with no CORS, at about
+ * 94 KB/s, went red at 10-15% — *"it just said it stopped, basically"*. It had
+ * said "The download stopped before the end of the episode. Retry it." The
+ * cause was Vercel ending `/api/audio` at 300 s (four "Task timed out after 300
+ * seconds" lines in the runtime log): 300 s at 94 KB/s is 28 MB, 12.7% of the
+ * file. A retry meets the same limit at the same place, so that case says so
+ * and sends the listener to the one thing that works, playing it online (the
+ * `<audio>` element needs no CORS). The client's clock starts before the
+ * server's, so an elapsed time under the limit proves it was NOT the limit;
+ * any short end that young keeps "Retry it."
+ */
+export function endedShortMessage(receivedBytes: number, totalBytes: number, elapsedMs: number): string {
+  const how = `after ${sizeWords(receivedBytes)} of ${sizeWords(totalBytes)}`;
+  if (elapsedMs >= PROXY_TIME_LIMIT_MS) {
+    return `Stopped ${how}: this host is too slow for our server's ${PROXY_TIME_LIMIT_MS / 60_000}-minute limit. Play it online.`;
+  }
+  return `The download stopped ${how}. Retry it.`;
 }
 
 // --- the download gate: one at a time, unless the one running is slow --------

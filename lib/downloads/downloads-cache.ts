@@ -1,4 +1,4 @@
-import { MAX_DOWNLOAD_BYTES, brokeOffMessage, roomVerdict, downloadFailureMessage, proxiedAudioUrl, statedDownloadBytes, endedShort } from './download-rules';
+import { MAX_DOWNLOAD_BYTES, brokeOffMessage, endedShortMessage, roomVerdict, downloadFailureMessage, proxiedAudioUrl, statedDownloadBytes, endedShort } from './download-rules';
 
 /**
  * Did the host answer AT ALL — any status, including one it refuses to let us
@@ -196,6 +196,9 @@ export async function downloadBytes(
 
   const { sourceUrl, enclosureType, expectedBytes, onProgress, onBytes, signal } = opts;
   let proxied = false;
+  /** When the proxied request was sent: `endedShortMessage` tells the route's
+   *  time limit from any other short end by it. */
+  let proxiedAt = 0;
 
   // Ask BEFORE fetching. Refusing after the bytes are on the wire has already
   // spent the bandwidth this feature exists to save.
@@ -226,6 +229,7 @@ export async function downloadBytes(
     // would have saved. And the gate protected nothing: an offline device cannot
     // reach our server either, so its retry fails locally, costing us nothing.
     try {
+      proxiedAt = Date.now();
       res = await fetch(proxiedAudioUrl(sourceUrl), { signal, credentials: 'omit' });
       proxied = true;
     } catch (e2) {
@@ -320,7 +324,10 @@ export async function downloadBytes(
     // A cancel and our own refusals keep their meaning. Anything else is the
     // connection breaking mid-file, and the browser's words for that
     // ("network error") say nothing a listener can use: say how far it got.
-    if ((e instanceof DOMException && e.name === 'AbortError') || e instanceof DownloadRefused) throw e;
+    // The signal, not the error's class: `abort(reason)` makes the read reject
+    // with the REASON, which is no AbortError, and a cancel must never read as
+    // a broken connection.
+    if (signal?.aborted || (e instanceof DOMException && e.name === 'AbortError') || e instanceof DownloadRefused) throw e;
     throw new Error(brokeOffMessage(receivedBytes, totalBytes));
   }
 
@@ -328,7 +335,7 @@ export async function downloadBytes(
   // `Content-Length` reached the browser it refused a short body itself; the
   // route can no longer send it, so the count is ours (`endedShort`).
   if (endedShort(proxied, receivedBytes, totalBytes)) {
-    throw new Error('The download stopped before the end of the episode. Retry it.');
+    throw new Error(endedShortMessage(receivedBytes, totalBytes as number, Date.now() - proxiedAt));
   }
 
   // `/api/audio` answers `application/octet-stream` ON PURPOSE, so a hostile
