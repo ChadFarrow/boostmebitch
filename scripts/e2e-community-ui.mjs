@@ -698,11 +698,16 @@ t.ok("its `i` tag sits in a run whose medium tag is musicL", iAt > 0 && favEvent
 // open the row: the track list plays, 12 rows, header heart is pressed
 await click(`${comRows}[0].querySelector(':scope > button')`);
 t.ok('opening the row shows its 12 tracks', await waitFor(`document.querySelectorAll('button[aria-label^="More actions for"]').length === 12`, 40000), String(await js(`document.querySelectorAll('button[aria-label^="More actions for"]').length`)));
+// The header's ♡ is in its ⋯ menu since the 2026-12-05 trial (docs/ui.md,
+// "Episode detail view"); the menu stays open after the heart's press.
+const SHOW_MORE = `document.querySelector('button[aria-label="More for this show"]')`;
+t.ok('the header ⋯ opens', await click(SHOW_MORE) && await waitFor(`!!document.querySelector('[role=menu] button[aria-label="Unfavorite podcast"]')`, 10000));
 t.ok('the header heart is on the open playlist and is pressed', await js(`document.querySelectorAll('button[aria-label="Unfavorite podcast"]').length === 1`));
-await click(`document.querySelector('button[aria-label="Unfavorite podcast"]')`);
+await click(`document.querySelector('[role=menu] button[aria-label="Unfavorite podcast"]')`);
 t.ok('header heart off: the playlist favorite is gone', await waitFor(`!JSON.parse(localStorage.getItem('bmb:favorites:${npub}') || '{}')[${JSON.stringify(plGuid)}]`, 15000));
-await click(`document.querySelector('button[aria-label="Favorite podcast"]')`);
+await click(`document.querySelector('[role=menu] button[aria-label="Favorite podcast"]')`);
 t.ok('header heart on: favorites[<playlist podcastGuid>] is set again', await waitFor(`JSON.parse(localStorage.getItem('bmb:favorites:${npub}') || '{}')[${JSON.stringify(plGuid)}]`, 15000));
+await click(SHOW_MORE); // closes it, so the row menu below is the only one
 // a song's own heart, in its row menu
 t.ok('the row menu opens', await click(`document.querySelectorAll('button[aria-label^="More actions for"]')[0]`) && await waitFor(`document.querySelector('[role=menu] button[aria-label="Favorite episode"]')`, 10000));
 await click(`document.querySelector('[role=menu] button[aria-label="Favorite episode"]')`);

@@ -43,6 +43,7 @@ import { useStreamPanel } from '../streaming-settings';
 import { ResumeLeft } from './resume-left';
 import { PlayedMark } from './played-mark';
 import { EpisodeRowMarks, EpisodeRowMenu } from './episode-row-menu';
+import { ActionsMenu } from '../actions-menu';
 
 /**
  * The two surfaces below the list, deferred in BYTES as well as on screen.
@@ -789,59 +790,70 @@ export function EpisodeList({
             it claims the header's whole width at every breakpoint (the header
             is `flex-wrap` for exactly this).
 
-            ONE PRIMARY, THEN A ROW OF PEERS — the same shape as the episode
-            page and the fullscreen player. This was five controls at three
-            sizes (.btn-bolt, .btn-ghost btn-compact, and whatever
-            `useStreamPanel` hands back) wrapping unpredictably at 390px, with
-            BOOST — the one that moves money — sitting last and looking like
-            the others.
+            ONE PRIMARY AND ONE ⋯, the same shape as the episode page. This was
+            five controls at three sizes wrapping unpredictably at 390px, with
+            BOOST — the one that moves money — sitting last and looking like the
+            others; then a full-width BOOST over a row of up to five `.tile`s,
+            and the rule here was that all of them stay and none hides behind a
+            menu. On 2026-12-05 Chad asked to try the episode page with only
+            PLAY and BOOST in sight and every other action behind the ⋯ ("to
+            see if that simplified version looks better"), and this header
+            follows it so the two pages read as one design. A TRIAL on ui-batch
+            (docs/ui.md); the tile row is in git history.
 
-            ALL FIVE STAY AND NONE HIDES BEHIND A MENU. docs/ui.md says so and
-            the reason has not changed: this is the show's whole action set and
-            there is no rare member of it to demote. The tiles are what makes
-            that affordable — four equal cells scan as one row where four
-            unequal chips scanned as a pile. */}
+            The first column holds the page's PAY action: BOOST on a value show,
+            or ZAP on a playlist this site hosts (its feed has no value block,
+            so never both). ZAP stays OUT of the menu for a second reason: it
+            renders its zap dialog inside its own tile, and a tile in the menu
+            unmounts with the menu, so a press inside that dialog would close it
+            mid-payment (`ActionsMenu`). With neither, the column is empty and
+            the ⋯ keeps its place at the right. */}
         {/* From lg: the cluster stops being `basis-full` and sits BESIDE the
             title, 26rem wide. The header is sticky from sm:, so its height is
-            screen the tracklist cannot use: stacked, it was an 80px cover plus
-            a full-width BOOST and a tile row (~200px) above every scroll. Side
-            by side it is about the height of the cover, even at 112px. */}
-        <div className="basis-full lg:basis-[26rem] lg:flex-none lg:self-center flex flex-col gap-2">
-          {showHasValue && (
-            <button
-              onClick={() => { boostPressRef.current++; setShowBoostOpen(true); }}
-              className="btn-bolt h-11 w-full"
-              title="Boost the show"
-            >
-              <BoltIcon /> BOOST
-            </button>
-          )}
-          {/* auto-fit at 56px: SUPPORT and STREAM are each conditional, so the
-              row is two to four tiles wide and every tile takes an equal share
-              of whatever that is. */}
-          <div className="grid grid-cols-[repeat(auto-fit,minmax(56px,1fr))] gap-2">
-            <FavHeart podcast={data.podcast} size="tile" />
-            <ShareButton podcast={data.podcast} />
-            <CopyRssButton podcast={data.podcast} />
-            {/* ⚡ ZAP the maker of a playlist this site hosts; nothing on any
-                other show (`playlistMaker`). Its feed has no value block
-                and no funding (`buildPlaylistFeedXml`), so no BOOST above and
-                no SUPPORT or STREAM here: FAV / SHARE / RSS / ZAP, four
-                tiles on one row, measured at 390px by `npm run e2e:playlistzap`. */}
-            <PlaylistZapButton podcast={data.podcast} />
-            <SupportButton podcast={data.podcast} />
-            {/* `cloneElement` to restyle rather than a prop on
-                `useStreamPanel`: the hook lives in streaming-settings.tsx, a
-                money-path file, and this is a class name. The button's
-                handler, aria-expanded and title are untouched. Same move the
-                episode page makes, for the same reason. */}
-            {streamButton && cloneElement(
-              streamButton,
-              { className: 'tile' },
-              <span aria-hidden className="text-lg leading-none">≋</span>,
-              'STREAM',
+            screen the tracklist cannot use. */}
+        <div className="basis-full lg:basis-[26rem] lg:flex-none lg:self-center grid grid-cols-[minmax(0,1fr)_3rem] gap-2">
+          <div className="min-w-0 flex flex-col gap-2">
+            {showHasValue && (
+              <button
+                onClick={() => { boostPressRef.current++; setShowBoostOpen(true); }}
+                className="btn-bolt h-11 w-full"
+                title="Boost the show"
+              >
+                <BoltIcon /> BOOST
+              </button>
             )}
+            {/* ⚡ ZAP the maker of a playlist this site hosts; nothing on any
+                other show (`playlistMaker`). */}
+            <PlaylistZapButton podcast={data.podcast} />
           </div>
+          {/* Not "More actions for …" nor "Actions for …": those prefixes name
+              an episode ROW's ⋯ and its menu, and the e2e scripts find rows by
+              them. */}
+          <ActionsMenu
+            label="More for this show"
+            menuLabel="This show's actions"
+            resetKey={data.podcast.id}
+            tiles={(
+              <>
+                <FavHeart podcast={data.podcast} size="tile" />
+                <ShareButton podcast={data.podcast} />
+                <CopyRssButton podcast={data.podcast} />
+                <SupportButton podcast={data.podcast} />
+                {/* `cloneElement` to restyle rather than a prop on
+                    `useStreamPanel`: the hook lives in streaming-settings.tsx, a
+                    money-path file, and this is a class name. The button's
+                    handler, aria-expanded and title are untouched. Same move the
+                    episode page makes, for the same reason. Its dialog is
+                    `{streamDialog}` below, outside the menu. */}
+                {streamButton && cloneElement(
+                  streamButton,
+                  { className: 'tile' },
+                  <span aria-hidden className="text-lg leading-none">≋</span>,
+                  'STREAM',
+                )}
+              </>
+            )}
+          />
         </div>
       </header>
       {/* Portalled by <ModalShell>; rendered bare, see `useStreamPanel`. */}
@@ -853,9 +865,9 @@ export function EpisodeList({
           is on.
 
           ABOVE the list rather than in the header cluster above it: that row is
-          the show's five actions and is already measured tight at 390px, and
-          docs/ui.md says all five stay and none collapse into a menu — a sixth
-          control there means re-measuring the whole cluster.
+          the show's actions (BOOST or ZAP and the ⋯ menu since the 2026-12-05
+          trial), and the order is a way to read the LIST, not something to do
+          with the show.
 
           Hidden on a playlist (its pages are fetched, so there is no full list
           to reverse) and on a list too short to have an order at all, which is
