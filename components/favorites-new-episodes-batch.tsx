@@ -6,6 +6,7 @@ import { fmtBytes } from '@/lib/format';
 import { LISTEN_QUEUE_CAP } from '@/lib/util';
 import { useApp } from '@/lib/store';
 import { downloadManager } from '@/lib/downloads/download-manager';
+import { NoSpaceLink } from '@/components/no-space-link';
 import type { BatchLeftWhy, BatchPlan } from '@/lib/downloads/download-rules';
 import { useDownloadsVersion } from '@/lib/downloads/use-downloads';
 import {
@@ -50,6 +51,8 @@ export function NewEpisodesBatch({ rows, npub }: { rows: Episode[]; npub: string
   const queueLength = useApp((s) => s.listenQueue.length);
   const [asking, setAsking] = useState(false);
   const [refused, setRefused] = useState<string | null>(null);
+  /** `refused` is a space refusal: it carries the link to the downloads. */
+  const [refusedNoSpace, setRefusedNoSpace] = useState(false);
   // A finished run's sentence belongs to this visit: leaving the page forgets
   // it, and a run that ends while no section is on screen keeps none, so it
   // never sits over a list a later check refilled.
@@ -159,13 +162,17 @@ export function NewEpisodesBatch({ rows, npub }: { rows: Episode[]; npub: string
             // Every answer but 'started' is said: a press that does nothing and
             // says nothing reads as a broken button.
             if (r === 'no-room') {
-              setRefused(`Not enough space for these episodes${sizeText ? ` (${sizeText})` : ''} — remove a download to make room.`);
+              setRefused(await downloadManager.noSpaceText(plan.knownBytes, need > 1 ? 'episodes' : 'episode'));
+              setRefusedNoSpace(true);
             } else if (r === 'busy') {
               setRefused('Another DOWNLOAD + QUEUE ALL is still running — wait for it to finish.');
+              setRefusedNoSpace(false);
             } else if (r === 'queue-full') {
               setRefused(`The queue is full (${LISTEN_QUEUE_CAP}) — play or remove an episode in Up Next to make room.`);
+              setRefusedNoSpace(false);
             } else if (r === 'nothing') {
               setRefused('Nothing here can be downloaded or queued.');
+              setRefusedNoSpace(false);
             }
           }}
         >
@@ -180,7 +187,7 @@ export function NewEpisodesBatch({ rows, npub }: { rows: Episode[]; npub: string
     <button
       type="button"
       data-batch="button"
-      onClick={() => { setRefused(null); setAsking(true); }}
+      onClick={() => { setRefused(null); setRefusedNoSpace(false); setAsking(true); }}
       // The visible words first (WCAG 2.5.3, label in name), so a voice-control
       // listener who says "download plus queue all" reaches it.
       aria-label={streams > 0
@@ -229,13 +236,13 @@ export function NewEpisodesBatch({ rows, npub }: { rows: Episode[]; npub: string
     <div data-batch-wrap>
       {summary && (
         <div data-batch="done" role="status" className="mb-2 text-xs leading-snug">
-          <p className="text-bone">{summary.line}</p>
+          <p className="text-bone">{summary.line}{summary.noSpace && <> <NoSpaceLink /></>}</p>
           {/* `text-stop`, not `text-red-400`: the theme token reads on the light
               theme's cream too (red-400 is about 2.6:1 there). */}
           {summary.fail && <p className="text-stop">{summary.fail}</p>}
         </div>
       )}
-      {refused && <p role="alert" className="mb-2 text-[11px] leading-tight text-stop">{refused}</p>}
+      {refused && <p role="alert" className="mb-2 text-[11px] leading-tight text-stop">{refused}{refusedNoSpace && <> <NoSpaceLink /></>}</p>}
       {control}
       {notes}
       {full}
@@ -244,7 +251,7 @@ export function NewEpisodesBatch({ rows, npub }: { rows: Episode[]; npub: string
 }
 
 /** The one sentence a finished run ends with — what moved, and why it stopped. */
-function doneSentence(b: ReturnType<typeof useNewEpisodesBatch>): { line: string; fail: string | null } {
+function doneSentence(b: ReturnType<typeof useNewEpisodesBatch>): { line: string; fail: string | null; noSpace?: boolean } {
   const moved = b.moved === 1 ? '1 episode' : `${b.moved} episodes`;
   const added = `${moved} added to the queue.`;
   const fail = b.failed.length
@@ -253,7 +260,7 @@ function doneSentence(b: ReturnType<typeof useNewEpisodesBatch>): { line: string
   switch (b.stop) {
     case 'stopped': return { line: `Stopped. ${added} The rest stay on the list.`, fail };
     case 'queue-full': return { line: `The queue is full (${LISTEN_QUEUE_CAP}). ${added} The rest stay on the list.`, fail };
-    case 'no-room': return { line: `Not enough space for the next episode — remove a download to make room. ${added}`, fail };
+    case 'no-room': return { line: `${b.noSpaceText ?? 'No space for the next episode. Remove a download, then retry.'} ${added}`, fail, noSpace: true };
     case 'account': return { line: `Stopped: the account changed. ${added}`, fail };
     default: {
       if (fail) return { line: `✓ ${added}`, fail };

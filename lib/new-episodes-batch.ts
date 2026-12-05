@@ -96,11 +96,15 @@ export interface NewEpisodesBatchState {
   removed: string[];
   /** A removal did not reach disk (`storage.newEpisodeMarks.set`). */
   saveFailed: boolean;
+  /** With `stop: 'no-room'`: the sentence with this browser's numbers — the
+   *  refused row's own, or the room check's (`noSpaceMessage`). */
+  noSpaceText: string | null;
 }
 
 const IDLE: NewEpisodesBatchState = {
   phase: 'idle', owner: null, total: 0, index: 0, currentKey: null, currentTitle: null,
   currentEpisode: null, step: null, besideTitle: null, moved: 0, streamed: 0, failed: [], stop: null, removed: [], saveFailed: false,
+  noSpaceText: null,
 };
 
 let state: NewEpisodesBatchState = IDLE;
@@ -289,8 +293,13 @@ async function run(owner: string | null, work: Episode[], overRoom: number): Pro
   /** A stop that a row left running beside a later one reached by itself — the
    *  queue filled before it could join it, say. The run stops at its next row. */
   let rowStop: BatchStop | null = null;
+  /** Set when THIS run ends. `stopAsked` is the press's, and the next press
+   *  resets it: a row still loading its feed when STOP ended the run would then
+   *  go on inside the next run, writing its title and counts into that run's
+   *  card and downloading a row the listener stopped (#812's approver). */
+  let over = false;
   const halted = (): BatchStop | null =>
-    stopAsked ? 'stopped' : accountNow() !== owner ? 'account' : rowStop;
+    over || stopAsked ? 'stopped' : accountNow() !== owner ? 'account' : rowStop;
 
   /** Rows whose slow download goes on while the run works on a later row. */
   const behind = new Map<RunRow, Promise<BatchStop | null>>();
@@ -385,6 +394,9 @@ async function run(owner: string | null, work: Episode[], overRoom: number): Pro
         if (dlKey) runKeys.delete(dlKey);
         facts.downloadTried = true;
         facts.stored = downloadManager.isStored(real);
+        // Refused by the STORE, not by the network: every later row would be
+        // refused the same way after spending its file, so the run stops.
+        facts.noSpace = !facts.stored && downloadManager.getEpisodeState(real).reason === 'no-space';
         // Asked again: a slow download can end many minutes later, and the
         // queue may have filled meanwhile.
         facts.queueFull = queueFullFor(row);
@@ -409,7 +421,16 @@ async function run(owner: string | null, work: Episode[], overRoom: number): Pro
         return null;
       }
       if (next === 'stop-queue-full') return 'queue-full';
-      if (next === 'stop-no-room') return 'no-room';
+      if (next === 'stop-no-room') {
+        if (!state.noSpaceText) {
+          set({
+            noSpaceText: facts.noSpace
+              ? downloadManager.getEpisodeState(real).error ?? null
+              : await downloadManager.noSpaceText(real?.enclosureLength ? real.enclosureLength + bytesBehind() : null),
+          });
+        }
+        return 'no-room';
+      }
       // 'leave-*': this row stays on the list, and the run goes on.
       const why = next as keyof typeof MESSAGE;
       const own = why === 'leave-download-failed' && real
@@ -444,6 +465,8 @@ async function run(owner: string | null, work: Episode[], overRoom: number): Pro
         });
         continue;
       }
+      // STOP ends the run at once, also while this row loads its feed: `over`
+      // stops that row at its next check, whatever a later press does.
       if (first === 'halt') { stop = halted(); break; }
       if (first) { stop = first; break; }
     }
@@ -460,6 +483,7 @@ async function run(owner: string | null, work: Episode[], overRoom: number): Pro
     // now: say so, as the run does when it reaches a full queue itself.
     if (!stop && overRoom > 0 && queueFull()) stop = 'queue-full';
   } finally {
+    over = true;
     runKeys.clear();
     wakeOnStop = null;
     skipped.clear();

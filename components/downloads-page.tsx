@@ -155,9 +155,13 @@ export function DownloadsPage() {
         </div>
       </header>
 
+      {/* The quota is the BROWSER'S LIMIT for this site, not free space (Chad,
+          2026-12-05: "699 MB of 123 GB used" read as 122 GB free). No web API
+          reports free disk space, and the disk can fill long before the limit,
+          so the line names the number for what it is. */}
       {quota && (
-        <p className="font-mono text-[11px] text-muted">
-          {fmtBytes(quota.usage) ?? '0 B'} of {fmtBytes(quota.quota) ?? '—'} used on this device
+        <p data-storage-line className="font-mono text-[11px] text-muted">
+          {fmtBytes(quota.usage) ?? '0 B'} stored by this site. This browser lets it keep up to {fmtBytes(quota.quota) ?? '—'}; the device can fill up first.
         </p>
       )}
 

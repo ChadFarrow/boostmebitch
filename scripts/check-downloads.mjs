@@ -57,7 +57,7 @@
 // invent: the double redirect, the `.wav`, the query string that is part of the
 // signature.
 
-import { DOWNLOAD_GATE_TICK_MS, MAX_DOWNLOAD_BYTES, MAX_EMPTY_PIECES, MAX_PIECES, PROXY_PIECE_MS, PROXY_START_HEADER, PROXY_TIME_LIMIT_MS, PROXY_TOTAL_HEADER, PROXY_VALIDATOR_HEADER, brokeOffMessage, brokenReadMessage, endPieceAt, endedLong, parseResumeFrom, pieceMatches, pieceVerdict, resumeVerdict, sourceValidator, stoppedShortMessage, DownloadSlots, MAX_DOWNLOADS_AT_ONCE, SLOW_DOWNLOAD_BYTES_PER_SEC, SLOW_DOWNLOAD_WINDOW_MS, albumPlan, batchStep, groupDownloads, newEpisodesBatchPlan, chaptersRequestUrl, downloadFailureMessage, downloadKey, isDownloadable, proxiedAudioUrl, roomVerdict, transcriptRequestUrl } from '../lib/downloads/download-rules.ts';
+import { DOWNLOAD_GATE_TICK_MS, MAX_DOWNLOAD_BYTES, MAX_EMPTY_PIECES, MAX_PIECES, PROXY_PIECE_MS, PROXY_START_HEADER, PROXY_TIME_LIMIT_MS, PROXY_TOTAL_HEADER, PROXY_VALIDATOR_HEADER, brokeOffMessage, brokenReadMessage, endPieceAt, endedLong, isQuotaError, noSpaceMessage, storeFailedMessage, parseResumeFrom, pieceMatches, pieceVerdict, resumeVerdict, sourceValidator, stoppedShortMessage, DownloadSlots, MAX_DOWNLOADS_AT_ONCE, SLOW_DOWNLOAD_BYTES_PER_SEC, SLOW_DOWNLOAD_WINDOW_MS, albumPlan, batchStep, groupDownloads, newEpisodesBatchPlan, chaptersRequestUrl, downloadFailureMessage, downloadKey, isDownloadable, proxiedAudioUrl, roomVerdict, transcriptRequestUrl } from '../lib/downloads/download-rules.ts';
 import { deletesAfterPlay, downloadEpisodeId, isHlsUrl } from '../lib/util.ts';
 import { readFileSync } from 'node:fs';
 import { importFreeProblems, explainImportFree } from './import-free.mjs';
@@ -151,6 +151,10 @@ const PIECE_FNS = {
   stoppedShortMessage,
   brokenReadMessage,
   endedLong,
+  // ...and the storage-full rules, which replay the same way.
+  isQuotaError,
+  noSpaceMessage,
+  storeFailedMessage,
 };
 /** A piece-rule vector, replayed against NAIVE_PIECE[fn]. */
 function checkPiece(label, fn, args, expected, { alsoNaive = false } = {}) {
@@ -793,6 +797,10 @@ section('DOWNLOAD + QUEUE ALL removes a row only when its episode is on the devi
   checkStep('a full queue stops a stored row too, without removing it', f({ stored: true, queueFull: true }), 'stop-queue-full');
   checkStep('an add refused because the queue filled is a stop, not a fault', f({ stored: true, queueFull: true, enqueueTried: true }), 'stop-queue-full');
   checkStep('no room stops the press once', f({ room: 'no' }), 'stop-no-room');
+  // The same refusal arriving LATE: the estimate said yes (a browser limit
+  // bigger than the free disk, or none at all) and the store refused the bytes.
+  checkStep('a download the STORE refused stops the press once', f({ downloadTried: true, noSpace: true }), 'stop-no-room');
+  checkStep('...also when it was already queued by hand', f({ downloadTried: true, queued: true, noSpace: true }), 'stop-no-room');
 
   // A stream (an HLS manifest): queued, never downloaded, and it leaves the
   // list once it is in the queue. Device space does not matter to it.
@@ -910,6 +918,39 @@ checkPiece('...nor a piece that ran past the end by a whole piece', 'endedLong',
 checkPiece('the exact total is whole', 'endedLong', [true, 8_945_229, 8_945_229], false, { alsoNaive: true });
 checkPiece('no stated total: nothing to judge by', 'endedLong', [true, 9_000_000, null], false, { alsoNaive: true });
 checkPiece('a host\'s own answer is not judged (decoded gzip)', 'endedLong', [false, 1100, 1000], false, { alsoNaive: true });
+
+// ---------------------------------------------------------------------------
+section('Storage full: named only when the browser says so, with its own numbers');
+// ---------------------------------------------------------------------------
+// Chad, 2026-12-05: "699 MB of 123 GB used". The 123 GB is the browser's LIMIT
+// for the site, not free space, so the estimate can say yes and the store
+// still refuse. The old catch called EVERY failed put "Not enough space".
+checkPiece('QuotaExceededError is no space', 'isQuotaError', ['QuotaExceededError'], true, { alsoNaive: true });
+checkPiece('old Firefox\'s name for it too', 'isQuotaError', ['NS_ERROR_DOM_QUOTA_REACHED'], true, { alsoNaive: true });
+checkPiece('NotAllowedError (storage blocked) is NOT no space', 'isQuotaError', ['NotAllowedError'], false);
+checkPiece('UnknownError is NOT no space', 'isQuotaError', ['UnknownError'], false);
+checkPiece('an error with no name is NOT no space', 'isQuotaError', [undefined], false);
+checkPiece('the limit has room, the store refused: the DEVICE may be full (Chad\'s Mac)', 'noSpaceMessage',
+  [{ usage: 699_000_000, quota: 123_000_000_000 }, EP020_BYTES],
+  'No space: this device refused to save it. This site uses 699 MB of the 123 GB this browser allows it, so the device itself may be full. Free some space, then retry.');
+checkPiece('the limit is full (headroom included): the numbers say so', 'noSpaceMessage',
+  [{ usage: 4_700_000_000, quota: 5_000_000_000 }, EP020_BYTES],
+  'No space: this browser lets this site keep up to 5.0 GB, 4.7 GB is in use, and this episode needs 222 MB. Remove a download, then retry.');
+checkPiece('the room check of a whole press says "these episodes"', 'noSpaceMessage',
+  [{ usage: 4_700_000_000, quota: 5_000_000_000 }, 444_000_000, 'episodes'],
+  'No space: this browser lets this site keep up to 5.0 GB, 4.7 GB is in use, and these episodes need 444 MB. Remove a download, then retry.');
+checkPiece('...and DOWNLOAD ALBUM says "these tracks"', 'noSpaceMessage',
+  [{ usage: 4_700_000_000, quota: 5_000_000_000 }, 120_000_000, 'tracks'],
+  'No space: this browser lets this site keep up to 5.0 GB, 4.7 GB is in use, and these tracks need 120 MB. Remove a download, then retry.');
+checkPiece('no estimate (older iOS): both ways out', 'noSpaceMessage', [null, EP020_BYTES],
+  'No space: this device refused to save it. Remove a download or free some space, then retry.');
+checkPiece('a zero quota is no estimate', 'noSpaceMessage', [{ usage: 0, quota: 0 }, EP020_BYTES],
+  'No space: this device refused to save it. Remove a download or free some space, then retry.');
+checkPiece('a store that failed for another reason names it', 'storeFailedMessage', ['NotAllowedError'],
+  'This device could not save it (NotAllowedError). Retry it.');
+checkPiece('...and never prints a name that is not a plain word', 'storeFailedMessage', ['<b>x</b>'],
+  'This device could not save it. Retry it.');
+checkPiece('...or no name', 'storeFailedMessage', [undefined], 'This device could not save it. Retry it.');
 
 // endPieceAt: real streams, real (short) timers.
 {
@@ -1153,6 +1194,10 @@ section('Every vector above is replayed against the obvious wrong version');
     brokenReadMessage: (_p, r, t) => brokeOffMessage(r, t),
     // Before: only a SHORT file was caught; a longer one was stored as whole.
     endedLong: () => false,
+    // Before: every failed put was "no space", in one sentence with no numbers.
+    isQuotaError: () => true,
+    noSpaceMessage: () => 'Not enough space — remove a download to make room.',
+    storeFailedMessage: () => 'Not enough space — remove a download to make room.',
   };
   // What someone writes when "download the album" looks like a loop: every row,
   // and the sum of every `<enclosure length>` the feed printed.

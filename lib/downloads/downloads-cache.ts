@@ -6,6 +6,9 @@ import {
   brokeOffMessage,
   brokenReadMessage,
   downloadFailureMessage,
+  isQuotaError,
+  noSpaceMessage,
+  storeFailedMessage,
   endedShort,
   endedLong,
   pieceMatches,
@@ -116,9 +119,14 @@ export interface DownloadProgress {
  * and the message is written to be shown to a person rather than logged.
  */
 export class DownloadRefused extends Error {
-  constructor(message: string) {
+  /** `'no-space'`: the device would not store it, or would not have room for
+   *  it. The manager acts on this (it refuses the downloads waiting behind it,
+   *  and DOWNLOAD + QUEUE ALL stops), never on the words. */
+  readonly reason: 'no-space' | null;
+  constructor(message: string, reason: 'no-space' | null = null) {
     super(message);
     this.name = 'DownloadRefused';
+    this.reason = reason;
   }
 }
 
@@ -222,9 +230,9 @@ export async function downloadBytes(
   // Ask BEFORE fetching. Refusing after the bytes are on the wire has already
   // spent the bandwidth this feature exists to save.
   if (expectedBytes) {
-    const room = await hasRoomFor(expectedBytes);
-    if (room === 'no') {
-      throw new DownloadRefused('Not enough space — remove a download to make room.');
+    const estimate = await estimateUsage();
+    if (roomVerdict(estimate, expectedBytes) === 'no') {
+      throw new DownloadRefused(noSpaceMessage(estimate, expectedBytes), 'no-space');
     }
   }
 
@@ -300,9 +308,9 @@ export async function downloadBytes(
   // The size is often only knowable now. Check again rather than trusting the
   // feed's `enclosureLength`, which is routinely wrong or absent.
   if (totalBytes && totalBytes !== expectedBytes) {
-    const room = await hasRoomFor(totalBytes);
-    if (room === 'no') {
-      throw new DownloadRefused('Not enough space — remove a download to make room.');
+    const estimate = await estimateUsage();
+    if (roomVerdict(estimate, totalBytes) === 'no') {
+      throw new DownloadRefused(noSpaceMessage(estimate, totalBytes), 'no-space');
     }
   }
 
@@ -414,11 +422,15 @@ export async function downloadBytes(
   const cache = await caches.open(AUDIO_CACHE);
   try {
     await cache.put(key, new Response(blob, { headers: { 'content-type': type } }));
-  } catch {
-    // The only way past `hasRoomFor` is a quota we could not estimate, which is
-    // exactly the iOS case `roomVerdict` returns 'unknown' for. This is that
-    // decision arriving late, and it is still a refusal rather than a failure.
-    throw new DownloadRefused('Not enough space — remove a download to make room.');
+  } catch (e) {
+    // Past the room checks with a refusal anyway: a quota we could not estimate
+    // (older iOS, where `roomVerdict` says 'unknown'), or a browser limit
+    // bigger than the free disk (Chad's Mac: 123 GB of limit). That is the
+    // space decision arriving LATE, and it says so with the numbers. Any other
+    // failure is NOT called "no space" (`isQuotaError`): it names itself.
+    const name = (e as { name?: unknown } | null)?.name;
+    if (isQuotaError(name)) throw new DownloadRefused(noSpaceMessage(await estimateUsage(), blob.size), 'no-space');
+    throw new DownloadRefused(storeFailedMessage(name));
   }
   return blob.size;
 }

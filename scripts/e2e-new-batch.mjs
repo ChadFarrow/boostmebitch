@@ -90,6 +90,8 @@ let inFlight = 0;
 let maxInFlight = 0;
 const held = new Map();       // letter -> release(), for a request held until told
 const holdNext = new Set();   // letters whose next request is held
+const feedHeld = new Map();   // letter -> release(), for a held /api/feed answer
+const feedHoldNext = new Set(); // letters whose next /api/feed answer is held (13b)
 const snapshots = {};         // letter -> { rows, queue } read when its request arrived
 let snapshotOn = false;
 let holdPass = false;         // hold every /api/new-episodes ask until releasePass()
@@ -156,6 +158,10 @@ on(async (m) => {
       const id = Number(u.searchParams.get('id'));
       const L = ids[id - 7900];
       feedAsks.push(L);
+      if (L && feedHoldNext.has(L)) {
+        feedHoldNext.delete(L);
+        await new Promise((resolve) => feedHeld.set(L, resolve));
+      }
       const body = L ? { podcast: { ...showOf(L), addedAt: undefined }, episodes: [feedEpisode(L)] } : { error: 'not found' };
       await send('Fetch.fulfillRequest', {
         requestId, responseCode: L ? 200 : 404,
@@ -642,6 +648,52 @@ await open(['X'], { queue: head });
   t.equal('it is in the queue', await js(queueOnDisk), ['filler-head', 'X']);
 }
 streamLetters.delete('X');
+
+// ---------------------------------------------------------------------------
+section('13b. STOP while a row loads its FEED ends the run at once, and that row never runs inside the next press');
+// ---------------------------------------------------------------------------
+// P's feed answer is held. STOP ends the run; ✕ removes P; the next press works
+// on Q, whose download is held, so that run is still going when P's feed
+// answers. The next press resets STOP's flag, so P's row used to go on INSIDE
+// Q's run: its title on Q's card, and P downloaded and queued though the
+// listener stopped the run and removed the row (#812's approver).
+await open(['P', 'Q']);
+{
+  feedHoldNext.add('P');
+  await startRun();
+  const loading = await (async () => { const end = Date.now() + 10000; while (!feedHeld.has('P') && Date.now() < end) await wait(100); return feedHeld.has('P'); })();
+  t.ok('the run is loading P\'s feed', loading);
+  await press('/^STOP$/');
+  const ended = await until(`!!document.querySelector('[data-batch="done"]')`, 3000);
+  t.ok('STOP ends the run within 3 s, with P\'s feed still loading', !!ended && feedHeld.has('P'));
+  if (!ended) { feedHeld.get('P')?.(); feedHeld.delete('P'); await waitDone(); }
+  t.ok('✕ removes P', await press('/^Remove Episode P from new episodes$/'));
+  await until(`!${visibleRows}.includes('P')`, 5000);
+  holdNext.add('Q');
+  await startRun();
+  const qRunning = await (async () => { const end = Date.now() + 10000; while (!held.has('Q') && Date.now() < end) await wait(100); return held.has('Q'); })();
+  t.ok('the next press is downloading Q', qRunning);
+  // From here on, any moment the card names P is the fault.
+  await js(`(() => {
+    window.__sawP = false;
+    window.__obsP = new MutationObserver(() => {
+      if (/Episode P/.test(document.querySelector('[data-batch="running"]')?.textContent ?? '')) window.__sawP = true;
+    });
+    window.__obsP.observe(document.body, { subtree: true, childList: true, characterData: true });
+    return true;
+  })()`);
+  feedHeld.get('P')?.();
+  feedHeld.delete('P');
+  await wait(1500);
+  t.equal('P\'s late feed answer never reaches Q\'s card', await js('window.__sawP'), false);
+  held.get('Q')?.();
+  held.delete('Q');
+  const summary = (await waitDone()) ? await batchText('done') : null;
+  await wait(600);
+  t.equal('P was never requested', requests.filter((L) => L === 'P'), []);
+  t.equal('only Q is in the queue', await js(queueOnDisk), ['Q']);
+  t.equal('the closing sentence counts Q alone', summary, '✓ 1 episode downloaded and added to the queue.');
+}
 
 section('14. No page errors');
 t.equal('no uncaught exception in the page', exceptions, []);
