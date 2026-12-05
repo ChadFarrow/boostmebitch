@@ -602,6 +602,16 @@ Without its own document that lands on the home shell, where the Library switch
 (`<LibraryNav>`) that leads to Downloaded does not exist. With it, Downloaded is
 one more tap. `e2e:layout` §8 drives both paths on a production build.
 
+**CDP's offline emulation on the PAGE does not reach the worker's own
+`fetch()`** — measured while writing §8 (2026-12-05). The worker still read the
+live server, so a direct load of `/favorites` passed with `/favorites` dropped
+from the precache list. A worker target is no handle either: an idle worker
+stops, and the one that starts again is a new target with no emulation. So §8
+reaches the app through a proxy in the test and cuts it, and proves the cut with
+a request the worker never cached. **`e2e:downloads` §11 still emulates on the
+page only**, so its offline checks may be answered by the live server; it was
+not changed here.
+
 It does not weaken network-first. Both are still fetched fresh on every load
 that has a connection, and the precached copy is only ever reached when the
 fetch rejects. It cannot go stale across a deploy either, because `PAGES` carries the

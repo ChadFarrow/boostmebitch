@@ -33,6 +33,7 @@
 // Each section names the change it catches; the proofs that it bites are in the
 // PR body (a bare prefix in `tabForPath`, a setter that stops notifying, and
 // '/favorites' dropped from the worker's precache list).
+import http from 'node:http';
 import { WebSocketServer } from 'ws';
 import { generateSecretKey, getPublicKey, nip19 } from 'nostr-tools';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
@@ -49,6 +50,30 @@ const silent = new WebSocketServer({ host: '127.0.0.1', port: 0 });
 silent.on('connection', () => { /* connects, says nothing, ever */ });
 await new Promise((resolve, reject) => { silent.once('listening', resolve); silent.once('error', reject); });
 const RELAY = `ws://127.0.0.1:${silent.address().port}`;
+
+// ---- an origin §8 can take off the network ----------------------------------
+// CDP's offline emulation is per target, and the page's does not reach the
+// service worker's own fetch(): measured, the worker still read the live
+// server, so a direct load passed with '/favorites' out of the precache list.
+// A worker target is no handle either — an idle worker stops, and the one that
+// starts again is a new target with no emulation. So §8 reaches the app
+// through this proxy, and `cutNetwork(true)` drops every connection to it:
+// every request from any target fails, as on a plane.
+let cut = false;
+const proxySockets = new Set();
+const proxy = http.createServer((req, res) => {
+  if (cut) { req.socket.destroy(); return; }
+  const up = http.request(new URL(req.url, APP), { method: req.method, headers: req.headers }, (r) => {
+    res.writeHead(r.statusCode ?? 502, r.headers);
+    r.pipe(res);
+  });
+  up.on('error', () => res.destroy());
+  req.pipe(up);
+});
+proxy.on('connection', (sock) => { proxySockets.add(sock); sock.on('close', () => proxySockets.delete(sock)); });
+await new Promise((resolve, reject) => { proxy.once('error', reject); proxy.listen(0, '127.0.0.1', resolve); });
+const OFFLINE_APP = `http://127.0.0.1:${proxy.address().port}`;
+const cutNetwork = (on) => { cut = on; if (on) for (const sock of proxySockets) sock.destroy(); };
 
 const account = () => {
   const pk = getPublicKey(generateSecretKey());
@@ -405,16 +430,11 @@ if (runs(8)) {
   if (!OFFLINE) {
     console.log('  NOT RUN: needs a production build. Run `npm run build && npm start`, then pass --offline.');
   } else {
-    // A fresh origin: only `/` is ever loaded online, so every other document
-    // the worker can give back offline is one it PRECACHED.
-    await send('Page.navigate', { url: `${APP}/privacy` });
-    await until('document.readyState === "complete"');
-    await js(`(async () => {
-      localStorage.clear();
-      for (const r of await navigator.serviceWorker.getRegistrations()) await r.unregister();
-      for (const n of await caches.keys()) await caches.delete(n);
-      return 1; })()`);
-    await go('/');
+    // A fresh origin, the proxy's: only `/` is ever loaded online there, so
+    // every other document the worker can give back offline is one it
+    // PRECACHED.
+    await send('Page.navigate', { url: `${OFFLINE_APP}/` });
+    await until(`document.readyState === "complete" && !!document.querySelector('nav[aria-label="Main"] a')`, 30000);
     const ready = await until(`(async () => {
       await navigator.serviceWorker.ready;
       for (const n of await caches.keys()) {
@@ -424,8 +444,26 @@ if (runs(8)) {
       return false; })()`, 30000);
     t.ok('the worker installed and kept a /favorites document', ready);
 
+    // Headless Chrome prefetches every dock <Link> on the first load, and the
+    // worker keeps those RSC payloads (`?_rsc=`). Offline, the router can
+    // rebuild a page from one over the home shell, which a phone does not
+    // always have (docs/downloads.md, the /downloads report). Drop every page
+    // entry with a query, so the page offline is the DOCUMENT.
+    await js(`(async () => {
+      for (const n of await caches.keys()) {
+        if (!n.startsWith('bmb-sw-pages-')) continue;
+        const c = await caches.open(n);
+        for (const req of await c.keys()) if (new URL(req.url).search) await c.delete(req);
+      }
+      return 1; })()`);
+
+    // The page's emulation sets `navigator.onLine`, which the Library tab
+    // reads; the cut proxy is what makes the worker's own requests fail.
     await send('Network.enable');
     await send('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
+    cutNetwork(true);
+    t.equal('the network is gone for the worker too: a request it never cached fails',
+      await js(`fetch('/privacy?offline-probe=' + Date.now()).then((r) => r.status, () => 'failed')`), 'failed');
     t.equal('offline, the Library tab points at /downloads',
       await until(`document.querySelector('nav[aria-label="Main"] a:last-child')?.getAttribute('href') === '/downloads'`, 5000), true);
     await js(`document.querySelector('nav[aria-label="Main"] a:last-child')?.click(); true`);
@@ -433,7 +471,7 @@ if (runs(8)) {
     t.equal('...and a tap opens Downloads with Downloaded current',
       [await js('location.pathname'), await libraryCurrent()], ['/downloads', 'Downloaded']);
 
-    await send('Page.navigate', { url: `${APP}/favorites` });
+    await send('Page.navigate', { url: `${OFFLINE_APP}/favorites` });
     await wait(6000);
     t.equal('a direct load of /favorites offline opens its own page, with the switch',
       [await js('location.pathname'), await libraryCurrent()], ['/favorites', 'Favorites']);
@@ -441,6 +479,7 @@ if (runs(8)) {
     await wait(5000);
     t.equal('...and Downloaded opens /downloads from there',
       [await js('location.pathname'), await libraryCurrent()], ['/downloads', 'Downloaded']);
+    cutNetwork(false);
     await send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
   }
 }
@@ -451,5 +490,7 @@ section('Page errors');
 t.equal('no uncaught exception in the page', pageErrors, []);
 
 silent.close();
+cutNetwork(true);
+proxy.close();
 console.log(`\n${t.fails ? `${t.fails} of ${t.count} checks FAILED` : `all ${t.count} checks passed`}`);
 await exit(t.fails ? 1 : 0);
