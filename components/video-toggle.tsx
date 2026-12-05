@@ -1,7 +1,21 @@
 'use client';
 import { useApp } from '@/lib/store';
-import { canPlayNativeHlsAudio, isHlsUrl, pickVideoAlternate } from '@/lib/util';
+import { backgroundPausesVideo, canPlayNativeHlsAudio, isHlsUrl, pickVideoAlternate } from '@/lib/util';
+import { liveHlsPrefersHlsJs } from '@/lib/live-start';
 import type { Episode } from '@/lib/types';
+
+/**
+ * Whether this browser plays a live HLS enclosure through hls.js on the
+ * `<video>` although it has an HLS player of its own: desktop Chromium
+ * (`liveHlsPrefersHlsJs`, lib/live-start.ts). `<Player>` routes by it
+ * (`hlsJsFirst`) and the switch hides by it, so the two cannot disagree: the
+ * `<audio>` route is never taken there, so 🎧 Audio and 📺 Video would play the
+ * same thing and a press would only reload the stream (the review of #817).
+ */
+export function hlsJsFirstHere(): boolean {
+  return typeof navigator !== 'undefined'
+    && liveHlsPrefersHlsJs(navigator.userAgent, backgroundPausesVideo(), typeof MediaSource !== 'undefined');
+}
 
 /**
  * Whether `<VideoToggle>` renders for this episode. A surface that must make
@@ -10,13 +24,14 @@ import type { Episode } from '@/lib/types';
  */
 export function videoToggleShows(episode: Episode | null | undefined): boolean {
   if (!episode) return false;
-  if (isHlsUrl(episode.enclosureUrl)) return canPlayNativeHlsAudio();
+  if (isHlsUrl(episode.enclosureUrl)) return canPlayNativeHlsAudio() && !hlsJsFirstHere();
   return !!pickVideoAlternate(episode);
 }
 
 // Segmented Audio | Video control, shown when the current item carries a video
 // <podcast:alternateEnclosure>, or is an HLS live stream on a browser that
-// plays HLS on the <audio> (Safari — see `canPlayNativeHlsAudio`). Store-driven
+// plays HLS on the <audio> (Safari — see `canPlayNativeHlsAudio`) and does not
+// take hls.js first (desktop Chromium does: `hlsJsFirstHere`). Store-driven
 // (videoMode), so every surface renders the same state and stays in sync.
 // Defaults to Audio (videoMode starts false and resets on every play), which
 // for a live stream is what keeps it playing with the screen off. Elsewhere an

@@ -52,7 +52,7 @@ import { FullscreenPlayer, warmPlayerPanes } from './fullscreen-player';
 import { PodcastCover } from './podcast-cover';
 import { TransportControls } from './transport-controls';
 import { SpeedButton } from './player/speed-button';
-import { VideoToggle } from './video-toggle';
+import { VideoToggle, hlsJsFirstHere } from './video-toggle';
 import { LiveEdge } from './player/live-edge';
 import { VolumeControl } from './player/volume-control';
 import { PlaySource, type PlaySourceKind } from './player/play-source';
@@ -339,6 +339,21 @@ export function Player() {
    */
   const nativeHlsFailedUrl = useRef<string | null>(null);
   /**
+   * The reverse hand-off, desktop Chromium only (`hlsJsFirst`): a live stream
+   * hls.js could not load AT ALL goes back to Chrome's own player. hls.js
+   * fetches over CORS and Chrome's media element does not, so a stream host
+   * that sends no `Access-Control-Allow-Origin` (or an `http:` playlist on a
+   * host that also answers on https: Chrome upgrades a media element's request
+   * to https and blocks hls.js's fetch as mixed content) played in Chrome before
+   * desktop Chromium moved to hls.js, and after it would only retry (the
+   * review of #817). Only before the first fragment buffers, and only when the
+   * request got no HTTP status (CORS, mixed content and a dead network all read
+   * `0`): a 404 from a broadcast that has not started keeps hls.js's retries.
+   * Keyed by URL and set once, like `nativeHlsFailedUrl`, so the two cannot
+   * ping-pong: a stream both players refuse ends on hls.js's retry ladder.
+   */
+  const hlsJsFailedUrl = useRef<string | null>(null);
+  /**
    * The item whose <video> was moved to the <audio> because the app went to
    * the background, or null. A ROUTING override, never a write to `videoMode`:
    * the store's switch still says what the listener chose, so the picture
@@ -363,8 +378,17 @@ export function Player() {
   // stream starts on audio. A native refusal (`nativeHlsFailedUrl`) sends the
   // url to hls.js, which is the <video>, and the reload nonce that sets it
   // re-renders this.
+  //
+  // DESKTOP CHROMIUM TAKES HLS.JS FOR A LIVE STREAM (`liveHlsPrefersHlsJs`,
+  // lib/live-start.ts; Chad, 2026-12-05): its own HLS player has no
+  // `seekable` window, so the start depth and the rebuffer hold cannot reach
+  // it. hls.js is the <video>, as in Firefox, so the picture tile shows there
+  // as it does in Firefox. Android and Apple WebKit keep the native <audio>.
+  // The same test hides <VideoToggle> there (`hlsJsFirstHere`).
+  const hlsJsFirst = isHls && hlsJsFirstHere() && hlsJsFailedUrl.current !== current?.episode.enclosureUrl;
   const hlsOnAudio = isHls
     && !wantVideo
+    && !hlsJsFirst
     && canPlayNativeHlsAudio()
     && nativeHlsFailedUrl.current !== current?.episode.enclosureUrl;
   // The URL that should play through the <video>, if any. Live HLS wins; else
@@ -872,7 +896,11 @@ export function Player() {
       let cancelled = false;
       const nativeHls =
         el.canPlayType('application/vnd.apple.mpegurl') !== '' &&
-        nativeHlsFailedUrl.current !== url;
+        nativeHlsFailedUrl.current !== url &&
+        // Desktop Chromium's own player cannot start a live stream deeper or
+        // hold a stall (`hlsJsFirst`, above). An HLS video ALTERNATE is not
+        // `isHls` and keeps the native player.
+        !hlsJsFirst;
       if (nativeHls) {
         el.src = url;
         if (isPlayingRef.current) playOrPark(el, () => setPlaying(false));
@@ -965,6 +993,15 @@ export function Player() {
             liveSyncDurationCount: 4,
             backBufferLength: 90,
             ignorePlaylistParsingErrors: true,
+            // No rendition larger than the box the picture is drawn in. The
+            // mini-bar's tile is 46 px, and without a cap hls.js picked
+            // zap.stream's 1080p rendition for it: 8.25 Mbit/s and 35% of a
+            // CPU core in Chrome, against 1.7 Mbit/s and 13% for Chrome's own
+            // player on the same stream (60 s each, 2026-12-05). Firefox paid
+            // that too. The cap rises when the fullscreen player draws it
+            // large (hls.js measures the element every second and refetches
+            // ahead at the new size); a box of 0 x 0 keeps the cap it had.
+            capLevelToPlayerSize: true,
             // A VOD rendition (an HLS `alternateEnclosure`) loads from where the
             // audio was, not from fragment 0; -1 is hls.js's own default.
             startPosition: startAt > 0 ? startAt : -1,
@@ -1022,10 +1059,14 @@ export function Player() {
           // a slow reconnect poll instead of hammering.
           let netRetries = 0;
           let mediaRetries = 0;
+          // Whether any fragment ever buffered: the hand-back to Chrome's own
+          // player (`hlsJsFailedUrl`) is only for a stream hls.js never loaded.
+          let everBuffered = false;
           const clearRecover = () => {
             if (recoverTimer.current) { clearTimeout(recoverTimer.current); recoverTimer.current = null; }
           };
           inst.on(HlsLib.Events.FRAG_BUFFERED, () => {
+            everBuffered = true;
             netRetries = 0;
             mediaRetries = 0;
             reconnectMsg.current = null;
@@ -1037,6 +1078,18 @@ export function Player() {
             // the only clue to WHAT failed — surface it so a stuck stream is
             // diagnosable from the UI instead of reading as a silent black box.
             const detail = data.details ? ` (${data.details})` : '';
+            if (data.type === HlsLib.ErrorTypes.NETWORK_ERROR && hlsJsFirst && !everBuffered
+              && (data.response?.code ?? 0) === 0 && hlsJsFailedUrl.current !== url) {
+              // Chrome's own player may still play it (`hlsJsFailedUrl`).
+              hlsJsFailedUrl.current = url;
+              logPlayback('live.native', { why: data.details });
+              clearRecover();
+              inst.destroy();
+              if (hls.current === inst) hls.current = null;
+              setAudioErr(null);
+              setReloadNonce((n) => n + 1);
+              return;
+            }
             if (data.type === HlsLib.ErrorTypes.NETWORK_ERROR) {
               // Backoff 1s→15s so a longer dropout doesn't spin the network; no
               // hard give-up — keep retrying so the stream auto-resumes when the
