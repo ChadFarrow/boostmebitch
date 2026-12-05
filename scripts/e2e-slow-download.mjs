@@ -336,9 +336,9 @@ await open(['G', 'H']);
     /1 could not be done and stays on the list: The connection broke after 1\.0 MB of 2\.0 MB\. Retry it\./.test(end ?? ''), end);
   const rowError = await js(`(() => { const li = [...document.querySelectorAll('#fav-new-list li')].find((x) => /Episode G/.test(x.textContent));
     const a = li?.querySelector('[role="alert"]'); const r = li?.querySelector('[data-download-retry]')?.getBoundingClientRect();
-    return { text: a?.textContent ?? null, retry: r ? { w: Math.round(r.width), h: Math.round(r.height) } : null }; })()`);
+    return { text: a?.textContent ?? null, retry: r ? { w: Math.round(r.width * 10) / 10, h: Math.round(r.height * 10) / 10 } : null }; })()`);
   t.equal('G\'s row shows the same sentence in red', rowError.text, 'The connection broke after 1.0 MB of 2.0 MB. Retry it.');
-  t.ok('...with a RETRY button beside it, at least 24×24', rowError.retry && rowError.retry.w >= 24 && rowError.retry.h >= 24, JSON.stringify(rowError.retry));
+  t.ok(`...with a RETRY button beside it, at least 24×24 (${rowError.retry?.w}×${rowError.retry?.h})`, rowError.retry && rowError.retry.w >= 24 && rowError.retry.h >= 24, JSON.stringify(rowError.retry));
   t.equal('no horizontal overflow at 390px with the message and RETRY', await js('document.documentElement.scrollWidth - document.documentElement.clientWidth'), 0);
   await shot('new-failed-row-phone', ROW_G);
   await shot('new-failed-row-desktop', ROW_G, DESKTOP);
@@ -353,11 +353,11 @@ await open(['G', 'H']);
     const r = [...document.querySelectorAll('[data-download-retry]')].find((b) => !b.closest('#fav-new-list'));
     if (!r) return null;
     const box = r.getBoundingClientRect(); const msg = r.parentElement.querySelector('[role="alert"]').getBoundingClientRect();
-    return { text: r.parentElement.querySelector('[role="alert"]').textContent, w: Math.round(box.width), h: Math.round(box.height),
+    return { text: r.parentElement.querySelector('[role="alert"]').textContent, w: Math.round(box.width * 10) / 10, h: Math.round(box.height * 10) / 10,
       under: box.top >= msg.bottom - 1, overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth };
   })()`, 20000);
   t.equal('the episode page\'s DOWNLOAD tile shows the same sentence', tile?.text, 'The connection broke after 1.0 MB of 2.0 MB. Retry it.');
-  t.ok('...with RETRY under it, at least 24×24, and no overflow at 390px', tile && tile.under && tile.w >= 24 && tile.h >= 24 && tile.overflow === 0, JSON.stringify(tile));
+  t.ok(`...with RETRY under it, at least 24×24 (${tile?.w}×${tile?.h}), and no overflow at 390px`, tile && tile.under && tile.w >= 24 && tile.h >= 24 && tile.overflow === 0, JSON.stringify(tile));
   const RETRY_TILE = `[...document.querySelectorAll('[data-download-retry]')].find((b) => !b.closest('#fav-new-list'))`;
   await shot('episode-tile-error-phone', RETRY_TILE);
   await shot('episode-tile-error-desktop', RETRY_TILE, DESKTOP);

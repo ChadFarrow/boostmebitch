@@ -89,7 +89,7 @@ export function NewEpisodesBatch({ rows, npub }: { rows: Episode[]; npub: string
                 this line, that row sits on the list under a count that has
                 moved past it, and reads as forgotten. */}
             {batch.besideTitle && (
-              <div data-batch-beside className="text-muted line-clamp-2 break-words">Slow host, still downloading: {batch.besideTitle}</div>
+              <div data-batch-beside className="text-muted line-clamp-2 break-words text-balance">Slow host, still downloading: {batch.besideTitle}</div>
             )}
           </div>
           {/* STOP, not CANCEL: the album control's two words. STOP halts a run
