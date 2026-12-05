@@ -1,0 +1,319 @@
+{
+ "provenance": "Stream Road kind:30311 versions of New Music Nudge Unit, read 2026-12-05 ~14:50 UTC. indexLive: what /api/nostr/index?path=/feed/live served (the newest live version per address). relays: what relay.primal.net and relay.fountain.fm held for the same addresses (author query). b932be87 is the 9:18 EST broadcast the host ended at 14:23:43 UTC when it restarted the stream as cb73deec.",
+ "indexLive": [
+  {
+   "id": "a0448d1dbe59059f7e2a194fbf0dd3ce70514ab1715be0384dc57e227ccfaea2",
+   "pubkey": "849317bd734111b02d36091af6611ffb55b85a12364a9849bc14d41c6012f95d",
+   "created_at": 1796481426,
+   "kind": 30311,
+   "tags": [
+    [
+     "d",
+     "cb73deec-f43e-4eb0-b645-b63044a0aa7b"
+    ],
+    [
+     "status",
+     "live"
+    ],
+    [
+     "starts",
+     "1796480861"
+    ],
+    [
+     "title",
+     "New Music Nudge Unit - presents Peggy's All Dayer - Longy plus support"
+    ],
+    [
+     "summary",
+     "Join Aaron of Essex who will be broadcasting the event live on the Radio, Nostr & Rss. The New Music Economy brings together musicians, DJs, creators and fans exploring what happens when music meets Bitcoin, Nostr and Value for Value. Part concert, part experiment and part late-night celebration, it’s about putting artists and audiences back in control — then turning the volume up and seeing what happens."
+    ],
+    [
+     "image",
+     "https://bitcoinessex.co.uk/wp-content/uploads/sites/13/2025/05/NMNU-980x980.png"
+    ],
+    [
+     "thumb",
+     "https://api.streamroad.money/cb73deec-f43e-4eb0-b645-b63044a0aa7b/thumb.webp?n=1796481185"
+    ],
+    [
+     "t",
+     "music"
+    ],
+    [
+     "current_participants",
+     "2"
+    ],
+    [
+     "alt",
+     "Watch live on https://streamroad.money/naddr1qqjxxc3hxdjx2etr94nrgvm9956x2c3s943rvdp4943rvvesxs6xzvrpvymkyq3qsjf300tngygmqtfkpyd0vcglld2msksjxe9fsjduzn2pccqjl9wsxpqqqpmxw6efnf9"
+    ],
+    [
+     "p",
+     "12c41114d90ecd0193d2036f2c454dbd1cbb2c33996d20533c0b5cd03f486cf5",
+     "",
+     "Host"
+    ],
+    [
+     "service",
+     "https://api.streamroad.money/api/v1"
+    ],
+    [
+     "zap",
+     "12c41114d90ecd0193d2036f2c454dbd1cbb2c33996d20533c0b5cd03f486cf5",
+     "",
+     "1"
+    ],
+    [
+     "relays",
+     "wss://relay.primal.net",
+     "wss://relay.nostr.net",
+     "wss://relay.fountain.fm",
+     "wss://nos.lol",
+     "wss://relay.ditto.pub",
+     "wss://relay.damus.io"
+    ],
+    [
+     "streaming",
+     "https://api.streamroad.money/cb73deec-f43e-4eb0-b645-b63044a0aa7b/hls/live.m3u8"
+    ]
+   ],
+   "content": "",
+   "sig": "b067917c3f80f9f44658f016f09e4b7bfca1cc2b100d94bd9e10a967e7af9de257e6348dd754aa699561b6344ee79aaf6ec88a9a4ca74838c13d12c729bf6ffb"
+  },
+  {
+   "id": "a36a22d6dd01bc0116594a359db69e3e7b2425dfe110ab3ed11d19ab36b75cce",
+   "pubkey": "849317bd734111b02d36091af6611ffb55b85a12364a9849bc14d41c6012f95d",
+   "created_at": 1796480503,
+   "kind": 30311,
+   "tags": [
+    [
+     "d",
+     "b932be87-25bd-49bb-8b30-e914fcd589bc"
+    ],
+    [
+     "status",
+     "live"
+    ],
+    [
+     "starts",
+     "1796480313"
+    ],
+    [
+     "title",
+     "New Music Nudge Unit - presents Peggy's All Dayer - Longy plus support"
+    ],
+    [
+     "summary",
+     "Join Aaron of Essex who will be broadcasting the event live on the Radio, Nostr & Rss. The New Music Economy brings together musicians, DJs, creators and fans exploring what happens when music meets Bitcoin, Nostr and Value for Value. Part concert, part experiment and part late-night celebration, it’s about putting artists and audiences back in control — then turning the volume up and seeing what happens."
+    ],
+    [
+     "image",
+     "https://bitcoinessex.co.uk/wp-content/uploads/sites/13/2025/05/NMNU-980x980.png"
+    ],
+    [
+     "thumb",
+     "https://api.streamroad.money/b932be87-25bd-49bb-8b30-e914fcd589bc/thumb.webp?n=1796480328"
+    ],
+    [
+     "t",
+     "music"
+    ],
+    [
+     "current_participants",
+     "1"
+    ],
+    [
+     "alt",
+     "Watch live on https://streamroad.money/naddr1qqjxywfnxf3x2wph95er2cny956rjcnz95uxyves94jnjvf5ve3kgdfc893xxq3qsjf300tngygmqtfkpyd0vcglld2msksjxe9fsjduzn2pccqjl9wsxpqqqpmxwpntmr2"
+    ],
+    [
+     "p",
+     "12c41114d90ecd0193d2036f2c454dbd1cbb2c33996d20533c0b5cd03f486cf5",
+     "",
+     "Host"
+    ],
+    [
+     "service",
+     "https://api.streamroad.money/api/v1"
+    ],
+    [
+     "zap",
+     "12c41114d90ecd0193d2036f2c454dbd1cbb2c33996d20533c0b5cd03f486cf5",
+     "",
+     "1"
+    ],
+    [
+     "relays",
+     "wss://relay.primal.net",
+     "wss://relay.nostr.net",
+     "wss://relay.fountain.fm",
+     "wss://nos.lol",
+     "wss://relay.ditto.pub",
+     "wss://relay.damus.io"
+    ],
+    [
+     "streaming",
+     "https://api.streamroad.money/b932be87-25bd-49bb-8b30-e914fcd589bc/hls/live.m3u8"
+    ]
+   ],
+   "content": "",
+   "sig": "004655189571117691b03ce5011ff541f11b5cb3cf36261f79b9540dad0568c92a475053fbcb2f76ce452eeade51220f82531e8125dc768b66c855a72811b4f4"
+  }
+ ],
+ "relays": [
+  {
+   "id": "745ecaaf9320b6342465176146a660b982d380e7ec92e8b50114047a2ef6edaa",
+   "pubkey": "849317bd734111b02d36091af6611ffb55b85a12364a9849bc14d41c6012f95d",
+   "created_at": 1796482104,
+   "kind": 30311,
+   "tags": [
+    [
+     "d",
+     "cb73deec-f43e-4eb0-b645-b63044a0aa7b"
+    ],
+    [
+     "status",
+     "live"
+    ],
+    [
+     "starts",
+     "1796480861"
+    ],
+    [
+     "title",
+     "New Music Nudge Unit - presents Peggy's All Dayer - Longy plus support"
+    ],
+    [
+     "summary",
+     "Join Aaron of Essex who will be broadcasting the event live on the Radio, Nostr & Rss. The New Music Economy brings together musicians, DJs, creators and fans exploring what happens when music meets Bitcoin, Nostr and Value for Value. Part concert, part experiment and part late-night celebration, it’s about putting artists and audiences back in control — then turning the volume up and seeing what happens."
+    ],
+    [
+     "image",
+     "https://bitcoinessex.co.uk/wp-content/uploads/sites/13/2025/05/NMNU-980x980.png"
+    ],
+    [
+     "thumb",
+     "https://api.streamroad.money/cb73deec-f43e-4eb0-b645-b63044a0aa7b/thumb.webp?n=1796482097"
+    ],
+    [
+     "t",
+     "music"
+    ],
+    [
+     "current_participants",
+     "5"
+    ],
+    [
+     "alt",
+     "Watch live on https://streamroad.money/naddr1qqjxxc3hxdjx2etr94nrgvm9956x2c3s943rvdp4943rvvesxs6xzvrpvymkyq3qsjf300tngygmqtfkpyd0vcglld2msksjxe9fsjduzn2pccqjl9wsxpqqqpmxw6efnf9"
+    ],
+    [
+     "p",
+     "12c41114d90ecd0193d2036f2c454dbd1cbb2c33996d20533c0b5cd03f486cf5",
+     "",
+     "Host"
+    ],
+    [
+     "service",
+     "https://api.streamroad.money/api/v1"
+    ],
+    [
+     "zap",
+     "12c41114d90ecd0193d2036f2c454dbd1cbb2c33996d20533c0b5cd03f486cf5",
+     "",
+     "1"
+    ],
+    [
+     "relays",
+     "wss://relay.primal.net",
+     "wss://relay.nostr.net",
+     "wss://relay.fountain.fm",
+     "wss://nos.lol",
+     "wss://relay.ditto.pub",
+     "wss://relay.damus.io"
+    ],
+    [
+     "streaming",
+     "https://api.streamroad.money/cb73deec-f43e-4eb0-b645-b63044a0aa7b/hls/live.m3u8"
+    ]
+   ],
+   "content": "",
+   "sig": "6333632653ed6678b7a652c819c977f1677d14b1aff3283aef6a1313d002db42532040b4bec08f1b9cf061a32a548bda316f7bd502e80fffd454a2da9cac6aa0"
+  },
+  {
+   "id": "ac7041fdabf7e820a4029794f603ec37112ad0b7bb15bfe150957f5d724f1228",
+   "pubkey": "849317bd734111b02d36091af6611ffb55b85a12364a9849bc14d41c6012f95d",
+   "created_at": 1796480623,
+   "kind": 30311,
+   "tags": [
+    [
+     "d",
+     "b932be87-25bd-49bb-8b30-e914fcd589bc"
+    ],
+    [
+     "status",
+     "ended"
+    ],
+    [
+     "starts",
+     "1796480313"
+    ],
+    [
+     "ends",
+     "1796480503"
+    ],
+    [
+     "title",
+     "New Music Nudge Unit - presents Peggy's All Dayer - Longy plus support"
+    ],
+    [
+     "summary",
+     "Join Aaron of Essex who will be broadcasting the event live on the Radio, Nostr & Rss. The New Music Economy brings together musicians, DJs, creators and fans exploring what happens when music meets Bitcoin, Nostr and Value for Value. Part concert, part experiment and part late-night celebration, it’s about putting artists and audiences back in control — then turning the volume up and seeing what happens."
+    ],
+    [
+     "image",
+     "https://bitcoinessex.co.uk/wp-content/uploads/sites/13/2025/05/NMNU-980x980.png"
+    ],
+    [
+     "thumb",
+     "https://api.streamroad.money/b932be87-25bd-49bb-8b30-e914fcd589bc/thumb.webp?n=1796480328"
+    ],
+    [
+     "t",
+     "music"
+    ],
+    [
+     "alt",
+     "Watch live on https://streamroad.money/naddr1qqjxywfnxf3x2wph95er2cny956rjcnz95uxyves94jnjvf5ve3kgdfc893xxq3qsjf300tngygmqtfkpyd0vcglld2msksjxe9fsjduzn2pccqjl9wsxpqqqpmxwpntmr2"
+    ],
+    [
+     "p",
+     "12c41114d90ecd0193d2036f2c454dbd1cbb2c33996d20533c0b5cd03f486cf5",
+     "",
+     "Host"
+    ],
+    [
+     "service",
+     "https://api.streamroad.money/api/v1"
+    ],
+    [
+     "zap",
+     "12c41114d90ecd0193d2036f2c454dbd1cbb2c33996d20533c0b5cd03f486cf5",
+     "",
+     "1"
+    ],
+    [
+     "relays",
+     "wss://relay.primal.net",
+     "wss://relay.nostr.net",
+     "wss://relay.fountain.fm",
+     "wss://nos.lol",
+     "wss://relay.ditto.pub",
+     "wss://relay.damus.io"
+    ]
+   ],
+   "content": "",
+   "sig": "b93e9d15aa246e87c7099a1f50ad43cd7afa8c0fe525bfb2a5d5a9b9fa5498df3c96c7230b2a4132aa62266518e7289bc02bed3b9aa2c3222818cb8e910bb1f7"
+  }
+ ]
+}

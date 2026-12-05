@@ -3,7 +3,7 @@ import dynamic from 'next/dynamic';
 import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
-  fetchNostrLiveStreams,
+  fetchNostrLiveEvents,
   resolveStreamV4V,
   shapeLiveStreams,
   streamAddrOf,
@@ -16,6 +16,7 @@ import {
   type StreamV4V,
 } from '@/lib/nostr/live-streams';
 import { fetchProfilesFor, indexedLiveStreams, LIVE_STREAM_RELAYS } from '@/lib/nostr';
+import { keepNewestVersions } from '@/lib/nostr/live-versions';
 import type { Event } from 'nostr-tools';
 import { FEED_FANOUT, hasValueRecipients, mapLimit } from '@/lib/util';
 import { storage } from '@/lib/storage';
@@ -73,6 +74,11 @@ export function NostrLiveStreams() {
   // twice — once as it was an hour ago and once as it is now. `shapeLiveStreams`
   // keeps the newest per address, so re-shaping the accumulated set is what
   // makes a second source additive instead of duplicative.
+  //
+  // It holds `ended` versions too, and it must: the index serves the newest
+  // LIVE version of a broadcast, so the relays' `ended` version is the only
+  // thing that can take it off the screen — and only if it is in this map when
+  // the newest version is chosen (`keepNewestVersions`).
   const seenRef = useRef<Map<string, Event>>(new Map());
   // V4V blocks already resolved, by NIP-33 address. `resolveStreamV4V` costs a
   // relay round trip per zap-split recipient, so re-running it on every commit
@@ -86,7 +92,7 @@ export function NostrLiveStreams() {
   useEffect(() => {
     mountedRef.current = true;
     load();
-    // Refetch is gated on visibility + a minimum interval. fetchNostrLiveStreams
+    // Refetch is gated on visibility + a minimum interval. fetchNostrLiveEvents
     // is a kind:30311 querySync across ~12 relays; polling it every 60 s and on
     // every window.focus regardless of whether the tab is even visible (or
     // anything changed) was pure waste. Skip while backgrounded; on the
@@ -109,14 +115,12 @@ export function NostrLiveStreams() {
     };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  /** Merge one source's answer into what is on screen, and resolve it. */
-  async function commit(streams: NostrLiveStream[]) {
-    if (!streams.length || !mountedRef.current) return;
-    for (const s of streams) {
-      const addr = streamAddrOf(s.rawEvent);
-      const prev = seenRef.current.get(addr);
-      if (!prev || s.rawEvent.created_at > prev.created_at) seenRef.current.set(addr, s.rawEvent);
-    }
+  /** Merge one source's VERSIONS into what is on screen, and resolve it. Raw
+   *  events, never shaped rows: a shaped list has already dropped the `ended`
+   *  versions this merge exists to see. */
+  async function commit(events: Event[]) {
+    if (!events.length || !mountedRef.current) return;
+    keepNewestVersions(seenRef.current, events);
     const merged = shapeLiveStreams([...seenRef.current.values()]);
 
     // PAINT FIRST, with whatever is already known, and enrich underneath.
@@ -213,11 +217,11 @@ export function NostrLiveStreams() {
     // merely-slow index worse than none, and letting it substitute for the
     // relay pass would drop streams it has not crawled.
     const indexPass = indexedLiveStreams()
-      .then((streams) => (streams ? commit(streams) : undefined))
+      .then((streams) => (streams ? commit(streams.map((s) => s.rawEvent)) : undefined))
       .catch(() => { /* the index is never a reason to fail this row */ });
 
     try {
-      await commit(await fetchNostrLiveStreams());
+      await commit(await fetchNostrLiveEvents());
       if (mountedRef.current) setFailed(false);
     } catch {
       // What is already on screen stays (stale beats blank); when nothing is,
@@ -263,7 +267,7 @@ export function NostrLiveStreams() {
 
   // Split into their own rows so live streams aren't buried behind a long list
   // of upcoming ones, and so perpetual 24/7 stations don't crowd out genuine
-  // live events. (fetchNostrLiveStreams already sorts upcoming-soonest /
+  // live events. (shapeLiveStreams already sorts upcoming-soonest /
   // live-newest within each group.)
   const live = resolved.filter((r) => r.stream.status === 'live' && !is247(r.stream));
   const radio = resolved.filter((r) => r.stream.status === 'live' && is247(r.stream));

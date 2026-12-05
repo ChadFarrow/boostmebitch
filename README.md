@@ -315,7 +315,7 @@ The resolved target becomes an ordinary bucket in the streaming ledger, so the p
 
 ## Nostr live streams (NIP-53)
 
-`/live` surfaces kind:30311 streams (`fetchNostrLiveStreams`) beside the podcast live items, dropping stale `live` events (no `ended` update within 2h) and sorting upcoming-first then newest. Everything is the shared NIP-53 standard, so it interoperates with **Fountain, tunestr, and zap.stream** — only relay coverage varies.
+`/live` surfaces kind:30311 streams (`fetchNostrLiveEvents`, unioned with the read index by NIP-33 address — every version, `ended` ones included — then `shapeLiveStreams`) beside the podcast live items, dropping stale `live` events (no `ended` update within 2h) and sorting upcoming-first then newest. Everything is the shared NIP-53 standard, so it interoperates with **Fountain, tunestr, and zap.stream** — only relay coverage varies.
 
 - **HLS video** plays in-app via `hls.js` (dynamic-imported; native HLS on Safari). A single `<video>` lives in a **reverse portal** so it moves between the mini-bar and the fullscreen pane without remounting (audio keeps playing when collapsed). Non-HLS media stays on the native `<audio>`.
 - **Two share routes.** `/stream/<naddr>` pins one broadcast; `/live/<npub>` resolves a host's *current* stream at click time, so the URL a show puts in its bio stays valid across broadcasts (each new stream gets a fresh dTag, the npub never changes) and renders a "not live / next up" placeholder when they're offline. `<Player>` is mounted in the root layout, so playback survives browse ↔ stream navigation.
