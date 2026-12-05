@@ -268,7 +268,8 @@ worktree root:
    and `<name>-desktop.png` (1280 × 800), and writes `notes.md` with each URL, what
    changed, `scrollWidth` against `clientWidth`, and every visible control under
    24 × 24. Add `--target '<css>'` to scroll to the changed control and measure it,
-   and `--light` for the light theme when the change touches colour. Chrome is the
+   `--light` for the light theme when the change touches colour, and `--seed <file.json>`
+   (localStorage entries, `:guest` keys) for a page that is empty without local data. Chrome is the
    muted one from `scripts/cdp.mjs`, closed and deleted on exit.
 5. **Read the images and `notes.md` yourself** before the reviewers do: a page that
    was still loading, or an overflow you did not mean, is a fix now, not a round.
