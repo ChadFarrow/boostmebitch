@@ -1907,8 +1907,10 @@ export function Player() {
   const miniStalled = stalled && !audioErr;
   // Short, so it fits both lines it can land on without truncating — a
   // truncated instruction is not an instruction.
-  // A rebuffer hold (B) plays on by itself, so it says so instead.
-  const stallLine = liveHolding ? '⋯ buffering — resumes by itself' : '⋯ buffering — press play to retry';
+  // A rebuffer hold (B) plays on by itself, so it asks the listener to wait
+  // instead. Kept short: at 390 px the line shows about 23 characters, and
+  // "resumes by itself" was cut to "resumes b…" (the review of #814).
+  const stallLine = liveHolding ? '⋯ buffering — wait' : '⋯ buffering — press play to retry';
   const miniChapter = !miniStalled ? activeChapter?.title : undefined;
   // Below `sm:` the `N s behind` of <LiveEdge> folds into this line, the way
   // the buffering line does: at 390 px the row held `● LIVE 7 s behind
