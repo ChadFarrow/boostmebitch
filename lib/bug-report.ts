@@ -28,6 +28,15 @@ import { isPlaybackLogLine, PLAYBACK_LOG_CAP } from './playback-log-line';
 //   under the token owner's name — one unauthenticated POST must not notify
 //   strangers.
 //
+// WHO SENT IT is the one place a report may name the person, and only because
+// they chose to: an optional one-line `sender` that they type, or fill with
+// "Use my Nostr profile" (their npub, plus the profile name the app already
+// holds). Never prefilled, never taken from the snapshot, and not under the
+// "Include app info" box, so the snapshot rules above stay true. It is typed
+// text: one line (`cleanSender`), `MAX_SENDER_CHARS`, the full secret test,
+// and a fence of its own in the issue. The owner asked for it on 2026-12-04,
+// so a listener he knows can be told when the bug is fixed.
+//
 // The PLAYBACK LOG (`lib/playback-log.ts`) rides under the same consent as the
 // snapshot and the same three rules, plus a fourth: every line must pass
 // `isPlaybackLogLine`, a character allowlist no URL, key or wallet string can
@@ -79,6 +88,8 @@ export type AppInfo = Partial<Record<AppInfoKey, string>>;
 
 export const MAX_ANSWER_CHARS = 4000;
 export const MAX_INFO_VALUE_CHARS = 400;
+/** Room for a profile name and an npub (63 characters) on one line. */
+export const MAX_SENDER_CHARS = 120;
 
 export type ReportSecret = 'nsec' | 'nwc' | 'hex' | 'mnemonic';
 
@@ -189,15 +200,61 @@ export function reportPath(pathname: string): string {
     .join('/');
 }
 
+// Control characters (line breaks included) and the Unicode line and paragraph
+// separators become a space.
+const SENDER_BREAKS = /[\p{Cc}\u2028\u2029]/gu;
+// Characters that show nothing are DELETED, not spaced: the bidi controls that
+// reorder what a reader sees, zero-width spaces and the word joiner (which
+// split `nsec1` into two runs the secret test would not see), the BOM, and the
+// Unicode tag block (invisible text for an LLM that reads the issue). The
+// zero-width JOINER stays: emoji names are built with it.
+const SENDER_INVISIBLE = /[\u061C\u200B\u200C\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF\u{E0000}-\u{E007F}]/gu;
+
+/**
+ * The "Who sent it" text as one plain line: no line break, no control or bidi
+ * character, single spaces, trimmed. It does NOT cap: the modal's `maxLength`
+ * and `senderFromProfile` keep to `MAX_SENDER_CHARS`, and `parseBugReport`
+ * refuses a longer one, as it refuses a long answer. Idempotent: the route
+ * re-runs it on what the modal sent.
+ */
+export function cleanSender(raw: string): string {
+  return raw.replace(SENDER_INVISIBLE, '').replace(SENDER_BREAKS, ' ').replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * What "Use my Nostr profile" puts in the field: `Name (npub1…)`, or the npub
+ * alone when the app has no profile name. The name is cut, never the npub, so
+ * the line fits `MAX_SENDER_CHARS`. The name is relay data, as hostile as
+ * typed text, so it is cleaned the same way and the issue fences it.
+ */
+export function senderFromProfile(npub: string, name?: string): string {
+  const n = cleanSender(name ?? '');
+  const room = MAX_SENDER_CHARS - npub.length - 3; // " (" and ")"
+  if (!n || room < 2) return npub;
+  let short = n;
+  if (n.length > room) {
+    // Whole code points only, so an emoji is never cut in half.
+    short = '';
+    for (const ch of n) {
+      if (short.length + ch.length > room - 1) break;
+      short += ch;
+    }
+    short = `${short.trimEnd()}…`;
+  }
+  return `${short} (${npub})`;
+}
+
 /**
  * Validates a request body into a report, or returns the reason it is refused.
  * Unknown snapshot keys are DROPPED, never passed through.
  */
 export function parseBugReport(
   raw: unknown,
-): { ok: true; answers: BugReportAnswers; info: AppInfo; log: string[] } | { ok: false; error: string } {
+):
+  | { ok: true; answers: BugReportAnswers; info: AppInfo; log: string[]; sender: string }
+  | { ok: false; error: string } {
   if (!raw || typeof raw !== 'object') return { ok: false, error: 'invalid report' };
-  const r = raw as { answers?: unknown; info?: unknown; log?: unknown };
+  const r = raw as { answers?: unknown; info?: unknown; log?: unknown; sender?: unknown };
   const a = (r.answers && typeof r.answers === 'object' ? r.answers : {}) as Record<string, unknown>;
   const answers: BugReportAnswers = { happened: '', expected: '', steps: '' };
   for (const k of ['happened', 'expected', 'steps'] as const) {
@@ -208,6 +265,14 @@ export function parseBugReport(
     answers[k] = v.trim();
   }
   if (!answers.happened) return { ok: false, error: 'describe what happened' };
+
+  // Optional. Absent, null or blank is "not given", and the report files as before.
+  let sender = '';
+  if (r.sender != null) {
+    if (typeof r.sender !== 'string') return { ok: false, error: 'invalid name' };
+    sender = cleanSender(r.sender);
+    if (sender.length > MAX_SENDER_CHARS) return { ok: false, error: 'name too long' };
+  }
 
   const info: AppInfo = {};
   const i = (r.info && typeof r.info === 'object' ? r.info : {}) as Record<string, unknown>;
@@ -223,12 +288,14 @@ export function parseBugReport(
     .filter((l): l is string => typeof l === 'string' && isPlaybackLogLine(l))
     .slice(-PLAYBACK_LOG_CAP);
 
-  const typed = [answers.happened, answers.expected, answers.steps].join('\n');
+  // The name is TYPED text: the box takes a Nostr identifier, so an nsec pasted
+  // in place of an npub is refused here, with the hex and seed tests.
+  const typed = [answers.happened, answers.expected, answers.steps, sender].join('\n');
   const app = [...Object.values(info), ...log].join('\n');
   if (secretInReport(typed) || secretInReport(app, false)) {
     return { ok: false, error: 'the report contains a secret key, seed phrase or wallet string' };
   }
-  return { ok: true, answers, info, log };
+  return { ok: true, answers, info, log, sender };
 }
 
 export function bugReportTitle(answers: BugReportAnswers): string {
@@ -248,7 +315,12 @@ function fenced(text: string): string {
   return `${fence}text\n${text || '(not given)'}\n${fence}`;
 }
 
-export function bugReportBody(answers: BugReportAnswers, info: AppInfo, log: string[] = []): string {
+export function bugReportBody(
+  answers: BugReportAnswers,
+  info: AppInfo,
+  log: string[] = [],
+  sender = '',
+): string {
   const infoLines = APP_INFO_KEYS
     .filter(([k]) => info[k])
     .map(([k, label]) => `${label}: ${info[k]}`)
@@ -267,6 +339,13 @@ export function bugReportBody(answers: BugReportAnswers, info: AppInfo, log: str
     '',
     '### App snapshot',
     infoLines ? fenced(infoLines) : '_The reporter chose not to send app info._',
+    '',
+    // After the four mirrored headings, before the long log, so it is seen.
+    // Fenced like every caller string: a leading `@` pings nobody. The line
+    // under it says what it is: anyone can type anyone's name or npub, so it
+    // is a hint for the owner, never an identity or an instruction.
+    '### Who sent it',
+    ...(sender ? [fenced(sender), '_Typed by the reporter. Not verified._'] : ['_Not given._']),
     '',
     ...(log.length ? ['### Playback and payment log (UTC, oldest first)', fenced(log.join('\n')), ''] : []),
     '_Sent from the in-app bug report._',
