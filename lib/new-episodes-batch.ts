@@ -31,8 +31,9 @@ import type { BatchRowFacts } from './downloads/download-rules';
  * a track to the album instead of to the artist. This does the same, once per
  * row, and hands that one episode to both steps.
  *
- * **WHAT STOPS IT, and what each one keeps.** STOP cancels the running download
- * and keeps what finished. A full queue stops it BEFORE the next download, so no
+ * **WHAT STOPS IT, and what each one keeps.** STOP cancels the download the run
+ * started and keeps what finished; a download the listener started with a row's
+ * own ↓ goes on, and only the wait for it ends. A full queue stops it BEFORE the next download, so no
  * data goes to an episode the queue cannot take. No room stops it once. An
  * account switch stops it: the list and the queue belong to the account the
  * press was made in. In every case the rows not yet done stay on the list.
@@ -92,8 +93,14 @@ const listeners = new Set<() => void>();
  *  second run in the gap. */
 let busy = false;
 let stopAsked = false;
-/** The download STOP cancels: the key it is filed under. */
+/** The download STOP cancels: the key it is filed under. Null while the run
+ *  waits on a download the LISTENER started (the row's own ↓): STOP is not a
+ *  request to throw that one away. */
 let downloadKey: string | null = null;
+/** Resolved by STOP, so a run waiting on a download it did not start stops
+ *  waiting at once instead of when that download ends. */
+let wakeOnStop: (() => void) | null = null;
+let stopped: Promise<void> = Promise.resolve();
 /**
  * Rows the listener removed — by ✕ or CLEAR — after the press. The run took its
  * list at the press, so without this it would still download, queue and remove
@@ -166,6 +173,7 @@ export async function startNewEpisodesBatch(
       return 'no-room';
     }
     stopAsked = false;
+    stopped = new Promise((resolve) => { wakeOnStop = resolve; });
     skipped.clear();
     set({ ...IDLE, phase: 'running', owner, total: plan.rows.length });
     void run(owner, plan.rows.map((i) => rows[i]));
@@ -180,7 +188,18 @@ export async function startNewEpisodesBatch(
 export function stopNewEpisodesBatch(): void {
   if (state.phase !== 'running') return;
   stopAsked = true;
+  wakeOnStop?.();
   if (downloadKey) void downloadManager.cancel(downloadKey);
+}
+
+/**
+ * Forget a FINISHED run's closing sentence. The section calls this when it
+ * unmounts, so "3 episodes added to the queue." does not greet the listener
+ * hours later, over a list a later check has refilled. A running press is
+ * never touched.
+ */
+export function forgetNewEpisodesBatchResult(): void {
+  if (state.phase === 'done') set(IDLE);
 }
 
 const accountNow = () => useApp.getState().identity?.npub ?? null;
@@ -242,8 +261,12 @@ async function run(owner: string | null, work: Episode[]): Promise<void> {
         const next = batchStep(facts);
         if (next === 'download' && real && loaded) {
           set({ step: 'download' });
-          downloadKey = downloadManager.storedKeyFor(real);
-          await downloadManager.download(real, loaded.podcast);
+          // Already queued or running: the listener pressed this row's own ↓
+          // first. The run waits for that download and never cancels it — STOP
+          // stops the run, and the race below stops the WAIT.
+          const theirs = ['queued', 'downloading'].includes(downloadManager.getEpisodeState(real).status);
+          downloadKey = theirs ? null : downloadManager.storedKeyFor(real);
+          await Promise.race([downloadManager.download(real, loaded.podcast), stopped]);
           downloadKey = null;
           facts.downloadTried = true;
           facts.stored = downloadManager.isStored(real);
@@ -278,6 +301,7 @@ async function run(owner: string | null, work: Episode[]): Promise<void> {
     }
   } finally {
     downloadKey = null;
+    wakeOnStop = null;
     skipped.clear();
     busy = false;
     set({ phase: 'done', stop, currentKey: null, currentTitle: null, currentEpisode: null, step: null });

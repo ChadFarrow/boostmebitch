@@ -266,7 +266,8 @@ await open(['A', 'B', 'C', 'D', 'E'], { noGuid: ['E'] });
       firstRowTop: document.querySelector('#fav-new-list li')?.getBoundingClientRect().top ?? 0, top: r.top }; })()`);
   // textContent: the three spans sit in a flex row whose gap is CSS, not text.
   t.equal('the button names the action, the count and the size', btn.text, '↓DOWNLOAD + QUEUE ALL· 4 · 16 KB');
-  t.ok('a row with no guid is not counted (4 of 5 rows)', /all 4 episodes, 16 KB/.test(btn.label), btn.label);
+  t.equal('the label starts with the visible words, then the count and size (label in name)', btn.label, 'Download + queue all: 4 episodes, 16 KB');
+  t.ok('a row with no guid is not counted (4 of 5 rows)', /: 4 episodes/.test(btn.label), btn.label);
   t.ok('it sits ABOVE the rows', btn.top < btn.firstRowTop, JSON.stringify(btn));
   t.ok('it is a full-width touch target, at least 24×24', btn.h >= 24 && btn.w >= 300, JSON.stringify(btn));
   t.equal('no horizontal overflow at 390px', await js('document.documentElement.scrollWidth - document.documentElement.clientWidth'), 0);
@@ -319,6 +320,18 @@ section('3. The run: one at a time, in list order; a row leaves only once stored
   t.ok('the closing sentence counts what moved', /✓ 3 episodes added to the queue\./.test(summary ?? ''), summary);
   t.ok('...and names the failure and its cause', /1 could not be done and stays on the list: media\.e2e\.invalid answered 404\./.test(summary ?? ''), summary);
   t.ok('the failed row shows its own error', /answered 404/.test(await js(`[...document.querySelectorAll('#fav-new-list li')][0]?.textContent ?? ''`) ?? ''));
+  // #795 review: the row's error used to stack under its 36px ↓ at 22ch wide,
+  // which crushed the title to "A fee…" on a phone. It is a full line under
+  // the row now, so the title keeps its width: 140px at 390, the same as a
+  // row with no error (358 less the padding, the cover and three 36px controls).
+  const failedRow = await js(`(() => {
+    const li = document.querySelector('#fav-new-list li');
+    const title = li.querySelector('.font-display.line-clamp-2').getBoundingClientRect();
+    const alert = li.querySelector('[role="alert"]').getBoundingClientRect();
+    return { titleW: Math.round(title.width), alertBelow: alert.top >= title.bottom - 1, alertW: Math.round(alert.width) };
+  })()`);
+  t.ok('the failed row keeps its title wide, with the message on its own line below',
+    failedRow.titleW >= 120 && failedRow.alertBelow && failedRow.alertW >= 250, JSON.stringify(failedRow));
   const again = await js(`document.querySelector('[data-batch="button"]')?.textContent.replace(/\\s+/g, ' ').trim() ?? null`);
   t.equal('the button is back, for the row that failed', again, '↓DOWNLOAD + QUEUE ALL· 1 · 4.1 KB');
   t.equal('no horizontal overflow after the run', await js('document.documentElement.scrollWidth - document.documentElement.clientWidth'), 0);
@@ -468,6 +481,7 @@ await open(['S', 'T'], { checkedAt: 1 });
   await until(`location.pathname === '/favorites'`, 10000);
   await wait(2000);
   t.equal('back on /favorites, neither row is shown', await js(visibleRows), []);
+  t.equal('...and the finished run\'s sentence was forgotten when the page was left', await js(`!!document.querySelector('[data-batch="done"]')`), false);
 }
 
 // ---------------------------------------------------------------------------
@@ -507,10 +521,35 @@ await open('ABCDEFGHIJKLMN'.split(''));
 {
   t.equal('14 rows, 12 shown', await js(visibleRows), 'ABCDEFGHIJKL'.split(''));
   const label = await js(`document.querySelector('[data-batch="button"]').getAttribute('aria-label')`);
-  t.ok('the button counts the 12 on screen', /all 12 episodes/.test(label ?? ''), label);
+  t.ok('the button counts the 12 on screen', /: 12 episodes/.test(label ?? ''), label);
 }
 
-section('12. No page errors');
+// ---------------------------------------------------------------------------
+section('12. STOP never cancels a download the listener started with the row\'s own ↓');
+// ---------------------------------------------------------------------------
+// The run joins that download (section 6). STOP stops the RUN — and the wait —
+// at once, and the listener's own download goes on to the end.
+await open(['W', 'G']);
+{
+  holdNext.add('W');
+  t.ok('W\'s own DOWNLOAD was pressed', await press('/^Download Episode W/'));
+  const reached = await (async () => { const end = Date.now() + 10000; while (!held.has('W') && Date.now() < end) await wait(100); return held.has('W'); })();
+  t.ok('W\'s request is in flight', reached);
+  await startRun();
+  t.ok('the run is on W', !!(await until(`/1 of 2 · Downloading/.test(document.querySelector('[data-batch="running"]')?.textContent ?? '')`, 10000)));
+  await press('/^STOP$/');
+  const stopped = await until(`!!document.querySelector('[data-batch="done"]')`, 3000);
+  t.ok('STOP ends the run within 3 s, with W still downloading', !!stopped && held.has('W'));
+  held.get('W')?.();
+  held.delete('W');
+  await until(`!document.querySelector('[aria-label^="Download Episode W"]')`, 10000);
+  await wait(500);
+  t.equal('W\'s own download finished: STOP did not cancel it', (await stored()).includes('W'), true);
+  t.equal('G was never requested, and nothing was queued', { requests, queue: await js(queueOnDisk) }, { requests: ['W'], queue: [] });
+  t.equal('both rows stay on the list', await js(visibleRows), ['W', 'G']);
+}
+
+section('13. No page errors');
 t.equal('no uncaught exception in the page', exceptions, []);
 
 console.log(`\n${t.fails ? `${t.fails} of ${t.count} checks FAILED` : `All ${t.count} checks passed`}.`);

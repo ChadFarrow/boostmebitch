@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { Episode } from '@/lib/types';
 import { fmtBytes } from '@/lib/format';
 import { LISTEN_QUEUE_CAP } from '@/lib/util';
@@ -8,7 +8,7 @@ import { useApp } from '@/lib/store';
 import { downloadManager } from '@/lib/downloads/download-manager';
 import { useDownloadsVersion } from '@/lib/downloads/use-downloads';
 import {
-  startNewEpisodesBatch, stopNewEpisodesBatch, useNewEpisodesBatch,
+  forgetNewEpisodesBatchResult, startNewEpisodesBatch, stopNewEpisodesBatch, useNewEpisodesBatch,
 } from '@/lib/new-episodes-batch';
 
 /**
@@ -42,6 +42,9 @@ export function NewEpisodesBatch({ rows, npub }: { rows: Episode[]; npub: string
   const queueLength = useApp((s) => s.listenQueue.length);
   const [asking, setAsking] = useState(false);
   const [refused, setRefused] = useState<string | null>(null);
+  // A finished run's sentence belongs to this visit: leaving the page forgets
+  // it, so it never sits over a list a later check refilled.
+  useEffect(() => () => forgetNewEpisodesBatchResult(), []);
 
   const mine = batch.owner === npub;
   const running = batch.phase === 'running' && mine;
@@ -57,22 +60,26 @@ export function NewEpisodesBatch({ rows, npub }: { rows: Episode[]; npub: string
     const pct = batch.step === 'download' && dl?.fraction != null ? Math.round(dl.fraction * 100) : null;
     const stepText =
       batch.step === 'download'
-        ? dl?.status === 'queued' ? 'Waiting for another download' : `Downloading${pct === null ? '' : ` · ${pct}%`}`
+        ? dl?.status === 'queued' ? 'Waiting for another download' : 'Downloading'
         : batch.step === 'queue' ? 'Adding to the queue'
           : 'Loading';
     return (
       <div data-batch="running" className="card mb-2 p-3 flex flex-col gap-2">
         <div className="flex items-center justify-between gap-3">
-          {/* `aria-live` so the count and the step are announced as they move;
-              the visible text is the same sentence. */}
-          <div aria-live="polite" className="min-w-0 text-xs leading-snug">
+          {/* `aria-live` so the count and the step are announced as they move.
+              The PERCENT is outside it: it changes every few seconds, and a
+              screen reader would read each one out. */}
+          <div className="min-w-0 text-xs leading-snug">
             <div className="text-bone tabular-nums">
-              <span aria-hidden>↓ </span>{Math.min(batch.index + 1, batch.total)} of {batch.total} · {stepText}
+              <span aria-hidden>↓ </span>
+              <span aria-live="polite">{Math.min(batch.index + 1, batch.total)} of {batch.total} · {stepText}</span>
+              {pct !== null && <span aria-hidden> · {pct}%</span>}
             </div>
             <div className="text-muted truncate">{batch.currentTitle}</div>
           </div>
           {/* STOP, not CANCEL: the album control's two words. STOP halts a run
-              and KEEPS what finished. */}
+              and KEEPS what finished — and never cancels a download the
+              listener started with a row's own ↓. */}
           <button type="button" onClick={stopNewEpisodesBatch} className="btn-mini flex-shrink-0 min-h-[32px] border-bone/40 text-bone">
             STOP
           </button>
@@ -146,7 +153,9 @@ export function NewEpisodesBatch({ rows, npub }: { rows: Episode[]; npub: string
       type="button"
       data-batch="button"
       onClick={() => { setRefused(null); setAsking(true); }}
-      aria-label={`Download and add to the queue all ${eps(count)}${sizeText ? `, ${sizeText}` : ''}`}
+      // The visible words first (WCAG 2.5.3, label in name), so a voice-control
+      // listener who says "download plus queue all" reaches it.
+      aria-label={`Download + queue all: ${eps(count)}${sizeText ? `, ${sizeText}` : ''}`}
       className="btn-ghost w-full mb-2 text-xs"
     >
       <span aria-hidden className="text-base leading-none">↓</span>
@@ -161,10 +170,12 @@ export function NewEpisodesBatch({ rows, npub }: { rows: Episode[]; npub: string
       {summary && (
         <div data-batch="done" role="status" className="mb-2 text-xs leading-snug">
           <p className="text-bone">{summary.line}</p>
-          {summary.fail && <p className="text-red-400">{summary.fail}</p>}
+          {/* `text-stop`, not `text-red-400`: the theme token reads on the light
+              theme's cream too (red-400 is about 2.6:1 there). */}
+          {summary.fail && <p className="text-stop">{summary.fail}</p>}
         </div>
       )}
-      {refused && <p role="alert" className="mb-2 text-[11px] leading-tight text-red-400">{refused}</p>}
+      {refused && <p role="alert" className="mb-2 text-[11px] leading-tight text-stop">{refused}</p>}
       {control}
     </div>
   );

@@ -838,7 +838,10 @@ export function FavoritesNewEpisodes({ onOpen }: { onOpen?: (e: Episode) => void
                   // That is a React duplicate key: wrong row reused, wrong row
                   // dropped by SHOW MORE. `epKey` exists for this and three other
                   // queue surfaces already import it.
-                  <li key={epKey(e)} className="card flex items-center gap-2 p-3 lg:p-4">
+                  // `flex-wrap` for the download error alone: `<DownloadButton
+                  // size="icon">` puts its message on a full line of its own
+                  // under the row, so a failed row keeps its title's width.
+                  <li key={epKey(e)} className="card flex flex-wrap items-center gap-2 p-3 lg:p-4">
                     {/* BOTH SLOTS, never one `||` over the two. `<PodcastCover>`'s
                         `onError` ladder is four rungs and it can only fall
                         through to a source it was handed, so collapsing them

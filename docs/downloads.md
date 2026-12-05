@@ -929,7 +929,10 @@ cannot be loaded that way, so it is not counted, not charged and not worked on.
 
 ### What stops it, and what each stop keeps
 
-- **STOP** cancels the running download and keeps what finished.
+- **STOP** cancels the download the run started and keeps what finished. It
+  never cancels a download the listener started with a row's own ↓: the run
+  only waits on that one, and STOP ends the wait at once (`stopped`) while the
+  download goes on.
 - **A full queue** stops the run *before* the next download.
 - **No room** for the whole spend refuses the press before anything starts
   (the album's check); no room for one episode stops the run once.
@@ -1000,10 +1003,17 @@ keeps what finished and requests nothing more; a full queue stops before the nex
 download; a row whose own ↓ runs is fetched once; ✕ mid-run skips that row; a
 reload mid-run keeps every unfinished row; a client navigation away does not stop
 the run, and a check pass that was held across it does not write the rows back;
-STOP while the run waits behind another download ends it within 3 s; the press
-counts only the 12 rows on screen; no overflow at 390px. Two of its checks were
-proved by mutation: without the end-of-pass disk re-read, section 9 fails; with
-the old `acquire`, section 10 fails.
+STOP while the run waits behind another download ends it within 3 s; STOP on a
+row whose own ↓ runs ends the run and lets that download finish; the press
+counts only the 12 rows on screen; a failed row keeps its title wide, with its
+message on a line below; no overflow at 390px. Four of its checks were proved by
+mutation: without the end-of-pass disk re-read, section 9 fails; with the old
+`acquire`, section 10 fails; with STOP cancelling a joined download, section 12
+fails; with the old stacked error, the failed-row check in section 3 fails.
+
+**A finished run's sentence is forgotten when the section unmounts**
+(`forgetNewEpisodesBatchResult`), so it never sits over a list a later check
+refilled.
 
 ## One at a time
 
