@@ -1,0 +1,201 @@
+'use client';
+
+import { useEffect, useState } from 'react';
+import type { Episode } from '@/lib/types';
+import { fmtBytes } from '@/lib/format';
+import { LISTEN_QUEUE_CAP } from '@/lib/util';
+import { useApp } from '@/lib/store';
+import { downloadManager } from '@/lib/downloads/download-manager';
+import { useDownloadsVersion } from '@/lib/downloads/use-downloads';
+import {
+  forgetNewEpisodesBatchResult, startNewEpisodesBatch, stopNewEpisodesBatch, useNewEpisodesBatch,
+} from '@/lib/new-episodes-batch';
+
+/**
+ * DOWNLOAD + QUEUE ALL — the control at the top of Favorites › NEW EPISODES
+ * (#793). Asked for from the installed Buddy app on Android: *"click a button
+ * that would automate the download, add to queue, and remove from list in that
+ * order for each episode."*
+ *
+ * **It is the second bulk download, and it carries the first one's two guards**
+ * (docs/downloads.md, Chad's yes on 2026-12-05). Bulk download was left out
+ * because it "spends the listener's data without a screen in front of them";
+ * DOWNLOAD ALBUM answered that with the total on the control before the press
+ * and a question before the spend, and so does this:
+ *
+ * - **The count and the size are on the button**, from the plan the press
+ *   asks again (`planNewEpisodes`, whose cost is `albumPlan`'s). An episode
+ *   already on the device costs nothing; a size no feed states shows as `+`.
+ * - **The first press spends nothing.** It asks, with the size, and says the
+ *   two things that are true of this press and no other: each row LEAVES the
+ *   list, and the app must stay open (`lib/new-episodes-batch.ts`, "THE
+ *   BACKGROUND").
+ *
+ * The run lives in `lib/new-episodes-batch.ts`, so this control only renders
+ * it — the progress, STOP, and the sentence it ends with.
+ *
+ * → docs/downloads.md, "Download + queue all (NEW EPISODES)"
+ */
+export function NewEpisodesBatch({ rows, npub }: { rows: Episode[]; npub: string | null }) {
+  useDownloadsVersion();
+  const batch = useNewEpisodesBatch();
+  const queueLength = useApp((s) => s.listenQueue.length);
+  const [asking, setAsking] = useState(false);
+  const [refused, setRefused] = useState<string | null>(null);
+  // A finished run's sentence belongs to this visit: leaving the page forgets
+  // it, so it never sits over a list a later check refilled.
+  useEffect(() => () => forgetNewEpisodesBatchResult(), []);
+
+  const mine = batch.owner === npub;
+  const running = batch.phase === 'running' && mine;
+
+  // BEFORE HYDRATION every episode reads as not downloaded, so the size would
+  // count episodes already on the device and then correct itself — the album
+  // control's rule. A failed read is the same claim made for longer.
+  if (!downloadManager.ready() || downloadManager.readError()) return null;
+
+  if (running) {
+    const current = batch.currentEpisode;
+    const dl = current ? downloadManager.getEpisodeState(current) : null;
+    const pct = batch.step === 'download' && dl?.fraction != null ? Math.round(dl.fraction * 100) : null;
+    const stepText =
+      batch.step === 'download'
+        ? dl?.status === 'queued' ? 'Waiting for another download' : 'Downloading'
+        : batch.step === 'queue' ? 'Adding to the queue'
+          : 'Loading';
+    return (
+      <div data-batch="running" className="card mb-2 p-3 flex flex-col gap-2">
+        <div className="flex items-center justify-between gap-3">
+          {/* `aria-live` so the count and the step are announced as they move.
+              The PERCENT is outside it: it changes every few seconds, and a
+              screen reader would read each one out. */}
+          <div className="min-w-0 text-xs leading-snug">
+            <div className="text-bone tabular-nums">
+              <span aria-hidden>↓ </span>
+              <span aria-live="polite">{Math.min(batch.index + 1, batch.total)} of {batch.total} · {stepText}</span>
+              {pct !== null && <span aria-hidden> · {pct}%</span>}
+            </div>
+            <div className="text-muted truncate">{batch.currentTitle}</div>
+          </div>
+          {/* STOP, not CANCEL: the album control's two words. STOP halts a run
+              and KEEPS what finished — and never cancels a download the
+              listener started with a row's own ↓. */}
+          <button type="button" onClick={stopNewEpisodesBatch} className="btn-mini flex-shrink-0 min-h-[32px] border-bone/40 text-bone">
+            STOP
+          </button>
+        </div>
+        <div aria-hidden className="h-1 bg-bone/15">
+          <div
+            className="h-1 bg-bone transition-[width] duration-300"
+            style={{ width: `${batch.step === 'queue' ? 100 : pct ?? 0}%` }}
+          />
+        </div>
+        <p className="text-[11px] text-muted">Keep the app open until it is done.</p>
+      </div>
+    );
+  }
+
+  const plan = downloadManager.planNewEpisodes(rows);
+  const known = fmtBytes(plan.knownBytes);
+  // `+` when some episodes state no size: the spend is larger than the number.
+  const sizeText = known ? `${known}${plan.unknownSize ? '+' : ''}` : null;
+  const count = plan.rows.length;
+  const need = plan.fetch.length;
+  const eps = (n: number) => (n === 1 ? '1 episode' : `${n} episodes`);
+  // The run stops BEFORE the download that would not fit in the queue, so a
+  // list longer than the room left is worth a sentence before the press.
+  const room = Math.max(0, LISTEN_QUEUE_CAP - queueLength);
+
+  const summary = batch.phase === 'done' && mine ? doneSentence(batch) : null;
+
+  const control = count > 0 && (asking ? (
+    <div data-batch="ask" className="card mb-2 p-3 flex flex-col gap-2">
+      <p className="text-sm text-bone">
+        {need === 0
+          ? `Add ${eps(count)} to the queue? ${count === 1 ? 'It is' : 'They are'} already on this device.`
+          : need === count
+            ? `Download ${eps(count)}${sizeText ? ` (${sizeText})` : ''} and add ${count === 1 ? 'it' : 'them'} to the queue?`
+            : `Download ${eps(need)}${sizeText ? ` (${sizeText})` : ''} and add all ${count} to the queue?`}
+      </p>
+      <p className="text-[11px] leading-snug text-muted">
+        {need > 0 && plan.done > 0 ? `${plan.done} already on this device. ` : ''}
+        {plan.unknownSize > 0 ? `${plan.unknownSize === need ? 'The feeds state no size for them' : `${plan.unknownSize} state no size`}. ` : ''}
+        {room < count ? `The queue has room for ${room} more, and this stops there. ` : ''}
+        Each one leaves this list when it is in the queue. Keep the app open until it is done.
+      </p>
+      <div className="flex gap-2">
+        <button
+          type="button"
+          className="btn flex-1 text-xs"
+          onClick={async () => {
+            setAsking(false);
+            const r = await startNewEpisodesBatch(npub, rows);
+            // Every answer but 'started' is said: a press that does nothing and
+            // says nothing reads as a broken button.
+            if (r === 'no-room') {
+              setRefused(`Not enough space for these episodes${sizeText ? ` (${sizeText})` : ''} — remove a download to make room.`);
+            } else if (r === 'busy') {
+              setRefused('Another DOWNLOAD + QUEUE ALL is still running — wait for it to finish.');
+            } else if (r === 'nothing') {
+              setRefused('Nothing here can be downloaded or queued.');
+            }
+          }}
+        >
+          {need === 0 ? 'ADD TO QUEUE' : 'DOWNLOAD + QUEUE'}
+        </button>
+        <button type="button" className="btn-ghost text-xs" onClick={() => setAsking(false)}>
+          CANCEL
+        </button>
+      </div>
+    </div>
+  ) : (
+    <button
+      type="button"
+      data-batch="button"
+      onClick={() => { setRefused(null); setAsking(true); }}
+      // The visible words first (WCAG 2.5.3, label in name), so a voice-control
+      // listener who says "download plus queue all" reaches it.
+      aria-label={`Download + queue all: ${eps(count)}${sizeText ? `, ${sizeText}` : ''}`}
+      className="btn-ghost w-full mb-2 text-xs"
+    >
+      <span aria-hidden className="text-base leading-none">↓</span>
+      <span>DOWNLOAD + QUEUE ALL</span>
+      <span className="tabular-nums opacity-70">· {count}{sizeText ? ` · ${sizeText}` : ''}</span>
+    </button>
+  ));
+
+  if (!summary && !control && !refused) return null;
+  return (
+    <div data-batch-wrap>
+      {summary && (
+        <div data-batch="done" role="status" className="mb-2 text-xs leading-snug">
+          <p className="text-bone">{summary.line}</p>
+          {/* `text-stop`, not `text-red-400`: the theme token reads on the light
+              theme's cream too (red-400 is about 2.6:1 there). */}
+          {summary.fail && <p className="text-stop">{summary.fail}</p>}
+        </div>
+      )}
+      {refused && <p role="alert" className="mb-2 text-[11px] leading-tight text-stop">{refused}</p>}
+      {control}
+    </div>
+  );
+}
+
+/** The one sentence a finished run ends with — what moved, and why it stopped. */
+function doneSentence(b: ReturnType<typeof useNewEpisodesBatch>): { line: string; fail: string | null } {
+  const moved = b.moved === 1 ? '1 episode' : `${b.moved} episodes`;
+  const added = `${moved} added to the queue.`;
+  const fail = b.failed.length
+    ? `${b.failed.length === 1 ? '1 could not be done and stays' : `${b.failed.length} could not be done and stay`} on the list: ${b.failed[0].message}`
+    : null;
+  switch (b.stop) {
+    case 'stopped': return { line: `Stopped. ${added} The rest stay on the list.`, fail };
+    case 'queue-full': return { line: `The queue is full (${LISTEN_QUEUE_CAP}). ${added} The rest stay on the list.`, fail };
+    case 'no-room': return { line: `Not enough space for the next episode — remove a download to make room. ${added}`, fail };
+    case 'account': return { line: `Stopped: the account changed. ${added}`, fail };
+    default:
+      return fail
+        ? { line: `✓ ${added}`, fail }
+        : { line: `✓ ${moved} downloaded and added to the queue.`, fail: null };
+  }
+}

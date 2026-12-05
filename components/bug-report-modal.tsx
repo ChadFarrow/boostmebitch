@@ -12,10 +12,13 @@ import { getErrorMessage } from '@/lib/util';
 import { playbackLogLines } from '@/lib/playback-log';
 import {
   APP_INFO_KEYS,
+  cleanSender,
   coarseBrowser,
   MAX_ANSWER_CHARS,
+  MAX_SENDER_CHARS,
   reportPath,
   secretInReport,
+  senderFromProfile,
   type AppInfo,
   type BugReportAnswers,
 } from '@/lib/bug-report';
@@ -26,6 +29,11 @@ import {
 // rendering it OUTSIDE its `open &&` block so it survives the menu closing.
 //
 // Nothing here is persisted: a half-typed report is lost on close.
+//
+// "Who sent it" is optional and EMPTY at open, signed in or not: a name or an
+// npub reaches the public issue only when the person types it or presses "Use
+// my Nostr profile". The button reads the identity the app already holds (npub
+// plus the loaded profile name); it starts no relay fetch of its own.
 
 const FIELDS: { key: keyof BugReportAnswers; label: string; placeholder: string }[] = [
   { key: 'happened', label: 'What happened?', placeholder: 'I pressed BOOST and…' },
@@ -69,6 +77,8 @@ type Status =
 
 export function BugReportModal({ onClose }: { onClose: () => void }) {
   const [answers, setAnswers] = useState<BugReportAnswers>({ happened: '', expected: '', steps: '' });
+  const [sender, setSender] = useState('');
+  const identity = useApp((s) => s.identity);
   const [info] = useState<AppInfo>(takeSnapshot);
   // Read at open for the snapshot's reason. It is under the same checkbox: it
   // says what was playing and when, which is app info.
@@ -79,9 +89,13 @@ export function BugReportModal({ onClose }: { onClose: () => void }) {
   const [status, setStatus] = useState<Status>({ kind: 'editing' });
 
   // The refusal is RENDERED, never silent: a user told nothing retypes the key.
+  // The name box is typed text too: an nsec pasted in place of an npub is
+  // refused like one in an answer.
+  // It is tested as the route will see it, cleaned: a zero-width character
+  // inside an nsec splits it here and is deleted there.
   const secret = useMemo(
-    () => secretInReport(`${answers.happened}\n${answers.expected}\n${answers.steps}`),
-    [answers],
+    () => secretInReport(`${answers.happened}\n${answers.expected}\n${answers.steps}\n${cleanSender(sender)}`),
+    [answers, sender],
   );
   const empty = !answers.happened.trim();
   const sending = status.kind === 'sending';
@@ -94,7 +108,12 @@ export function BugReportModal({ onClose }: { onClose: () => void }) {
       const res = await fetch('/api/bug-report', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ answers, info: includeInfo ? info : {}, log: includeInfo ? log : [] }),
+        body: JSON.stringify({
+          answers,
+          info: includeInfo ? info : {},
+          log: includeInfo ? log : [],
+          sender: cleanSender(sender),
+        }),
       });
       const data = (await res.json().catch(() => ({}))) as { number?: number | null; error?: string };
       if (!res.ok) {
@@ -158,6 +177,45 @@ export function BugReportModal({ onClose }: { onClose: () => void }) {
             />
           </label>
         ))}
+      </div>
+
+      <div className="mt-3">
+        <label className="block">
+          <span className="block text-xs font-mono uppercase tracking-wide text-muted mb-1">
+            Your name or npub (optional)
+          </span>
+          <input
+            type="text"
+            className="input"
+            maxLength={MAX_SENDER_CHARS}
+            value={sender}
+            placeholder="So we can tell you when it is fixed"
+            autoComplete="off"
+            spellCheck={false}
+            disabled={sending}
+            onChange={(e) => setSender(e.target.value)}
+            aria-describedby="bug-report-sender-note"
+          />
+        </label>
+        <p id="bug-report-sender-note" className="mt-1 text-[11px] text-muted">
+          This is public too: GitHub shows it with your report and any app info you send.
+        </p>
+        {identity && (
+          <button
+            type="button"
+            className="btn-mini mt-2 min-h-6"
+            disabled={sending}
+            onClick={() => {
+              // Read at press time, so a profile that loaded after the modal
+              // opened is used. `display_name || name`, as the boost modal reads it.
+              const id = useApp.getState().identity;
+              if (!id) return;
+              setSender(senderFromProfile(id.npub, id.profile?.display_name || id.profile?.name));
+            }}
+          >
+            Use my Nostr profile
+          </button>
+        )}
       </div>
 
       <label className="mt-4 flex items-start gap-2 text-sm cursor-pointer min-h-6">
