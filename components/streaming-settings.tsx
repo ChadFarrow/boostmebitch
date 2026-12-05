@@ -777,17 +777,39 @@ export function StreamPulse() {
 }
 
 /**
- * "What has streaming actually cost me" — the `bmb:streamed:<npub>` log.
- *
- * NWC and WebLN wallets have their own transaction history, and Spark's lives
- * inside the SDK — but none of them carry podcast context. This log is the only
- * record anywhere that says WHICH show and WHICH track a payment went to, which
- * is the question a listener actually has. It also records the failure that
- * stopped streaming for an item, so "why is nothing being sent?" is answerable.
+ * The wallet modal's Streaming row: what the GLOBAL control says, in a few
+ * words, read from the same keys `<StreamRate>` reads and re-read on the same
+ * `subscribeStreamRate`. A row value is a claim about money. "off" while shows
+ * the listener turned on one by one still stream would be the confident wrong
+ * answer docs/streaming.md forbids on the global switch, so the row counts them
+ * as the switch's description does.
  */
-export function StreamedLog({ npub }: { npub?: string | null }) {
-  const [entries, setEntries] = useState<StreamedEntry[]>([]);
-  const [expanded, setExpanded] = useState(false);
+export function useStreamingSummary(): string {
+  const read = () => {
+    if (storage.streaming.isOn()) {
+      return storage.streaming.getEffectiveMode(null) === 'track'
+        ? `on · ${storage.streaming.getEffectiveAmount(null).toLocaleString()} sats/track`
+        : `on · ${storage.streaming.getRemembered().toLocaleString()} sats/min`;
+    }
+    const shows = storage.streaming.showsExplicitlyOn();
+    return shows > 0 ? `off · ${shows} ${shows === 1 ? 'show' : 'shows'} on` : 'off';
+  };
+  const [text, setText] = useState(read);
+  useEffect(() => subscribeStreamRate(() => setText(read())), []);
+  return text;
+}
+
+/**
+ * The `bmb:streamed:<npub>` log and its total, read the way `<StreamedLog>` reads
+ * it. Shared with the wallet modal's Streamed row, so the row's count and sum
+ * are the log's own and cannot drift from the screen it opens.
+ */
+export function useStreamedLog(npub?: string | null): { entries: StreamedEntry[]; total: number } {
+  // Read at mount, not only in the effect: the wallet modal remounts its rows on
+  // every return to the first screen, and a first render of `[]` said "none yet"
+  // for a frame over a log that has entries. The modal never renders on the
+  // server (it mounts on a press), so this reads no storage during SSR.
+  const [entries, setEntries] = useState<StreamedEntry[]>(() => storage.streamed.get(npub));
   const sentRef = useRef(streamingStatus().sessionSentSats);
 
   useEffect(() => {
@@ -803,9 +825,27 @@ export function StreamedLog({ npub }: { npub?: string | null }) {
     });
   }, [npub]);
 
-  if (entries.length === 0) return null;
+  return { entries, total: entries.reduce((sum, e) => sum + (e.ok ? e.sats : 0), 0) };
+}
 
-  const total = entries.reduce((sum, e) => sum + (e.ok ? e.sats : 0), 0);
+/**
+ * "What has streaming actually cost me" — the `bmb:streamed:<npub>` log.
+ *
+ * NWC and WebLN wallets have their own transaction history, and Spark's lives
+ * inside the SDK — but none of them carry podcast context. This log is the only
+ * record anywhere that says WHICH show and WHICH track a payment went to, which
+ * is the question a listener actually has. It also records the failure that
+ * stopped streaming for an item, so "why is nothing being sent?" is answerable.
+ */
+export function StreamedLog({ npub, defaultExpanded = false }: {
+  npub?: string | null;
+  /** Open on mount: the wallet modal's Streamed screen holds nothing else. */
+  defaultExpanded?: boolean;
+}) {
+  const { entries, total } = useStreamedLog(npub);
+  const [expanded, setExpanded] = useState(defaultExpanded);
+
+  if (entries.length === 0) return null;
 
   return (
     <div>

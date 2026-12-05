@@ -500,6 +500,9 @@ await nwcConnected();
 await load();
 await openWallet();
 t.ok('iOS app: the connected card has no Switch wallet (its picker would have one row)', (await nwcFormAlone()).open && !(await dialogHasButton('Switch wallet')));
+// Disconnect is on the Wallet settings screen, one row of the first screen.
+await js(`(() => { document.querySelector('[role="dialog"] [data-wallet-row="settings"]')?.click(); return 1; })()`);
+t.ok('iOS app: Disconnect is on the Wallet settings screen', await page.until(`[...document.querySelectorAll('[role="dialog"] button')].some((b) => b.textContent.trim() === 'Disconnect' && b.getClientRects().length > 0)`, 5000));
 await js(`(() => { [...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent.trim() === 'Disconnect').click(); return 1; })()`);
 const toForm = await page.until(`!!document.querySelector('[role="dialog"] ' + ${JSON.stringify(NWC_FIELD)})`, 5000);
 f = await nwcFormAlone();
