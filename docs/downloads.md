@@ -178,6 +178,10 @@ pinned by `check:downloads`, `check:audiowire` and `e2e:audiopieces`:
 - **What it says when it cannot go on** (`stoppedShortMessage`): a host that cannot
   continue, after a whole piece, is "too slow to download through our server, and it
   cannot continue a download. Play it online." A younger short end keeps "Retry it."
+  An answer with NO stated length that the route ended at the piece limit arrives
+  as a broken read, not a short one, and says the same "too slow" words
+  (`brokenReadMessage`): with no total there is no next piece, and "The
+  connection broke… Retry it." would send the listener round the same loop.
 - **The pieces stay in MEMORY until the file is whole**, and the one atomic
   `cache.put` stays: nothing partial is written, so a reload starts again from 0.
 

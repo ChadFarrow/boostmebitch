@@ -4,6 +4,7 @@ import {
   PIECE_RETRY_MS,
   PROXY_VALIDATOR_HEADER,
   brokeOffMessage,
+  brokenReadMessage,
   downloadFailureMessage,
   endedShort,
   pieceMatches,
@@ -365,7 +366,7 @@ export async function downloadBytes(
     // no length. A broken read there says how far it got — the browser's words
     // for it ("network error") say nothing a listener can use.
     if (!endedShort(proxied, receivedBytes, totalBytes)) {
-      if (broke !== null) throw new Error(brokeOffMessage(receivedBytes, totalBytes));
+      if (broke !== null) throw new Error(brokenReadMessage(proxied, receivedBytes, totalBytes, Date.now() - pieceAt));
       break;
     }
     // A proxied answer stopped short of the file: the route's own end of a
@@ -377,7 +378,7 @@ export async function downloadBytes(
     const verdict = resumeVerdict({ validator, pieces, emptyRun });
     if (verdict === 'no-validator') {
       throw new Error(broke !== null
-        ? brokeOffMessage(receivedBytes, total)
+        ? brokenReadMessage(proxied, receivedBytes, total, pieceMs)
         : stoppedShortMessage('cannot-resume', receivedBytes, total, pieceMs));
     }
     if (verdict !== 'resume') throw new Error(stoppedShortMessage(verdict, receivedBytes, total, pieceMs));

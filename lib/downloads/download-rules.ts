@@ -953,10 +953,11 @@ export function resumeVerdict(r: { validator: string | null; pieces: number; emp
 export function stoppedShortMessage(
   why: 'cannot-resume' | 'changed' | 'too-many' | 'no-progress',
   receivedBytes: number,
-  totalBytes: number,
+  totalBytes: number | null,
   pieceMs: number,
 ): string {
-  const how = `after ${sizeWords(receivedBytes)} of ${sizeWords(totalBytes)}`;
+  const of = totalBytes && totalBytes > receivedBytes ? ` of ${sizeWords(totalBytes)}` : '';
+  const how = `after ${sizeWords(receivedBytes)}${of}`;
   switch (why) {
     case 'changed':
       return 'The episode changed on its host while it downloaded. Retry it.';
@@ -970,6 +971,24 @@ export function stoppedShortMessage(
       }
       return `The download stopped ${how}. Retry it.`;
   }
+}
+
+/**
+ * What a read that BROKE says. A proxied answer the route ended at
+ * PROXY_PIECE_MS with no stated length arrives as a broken read (`endPieceAt`
+ * errors it, so a cut file never reads as whole): with no total there is no
+ * next piece, and a retry meets the same end, so "Retry it." would send the
+ * listener round the same loop. Any other broken read is the connection.
+ */
+export function brokenReadMessage(
+  proxied: boolean,
+  receivedBytes: number,
+  totalBytes: number | null,
+  pieceMs: number,
+): string {
+  return proxied && pieceMs >= PROXY_PIECE_MS
+    ? stoppedShortMessage('cannot-resume', receivedBytes, totalBytes, pieceMs)
+    : brokeOffMessage(receivedBytes, totalBytes);
 }
 
 // --- the download gate: one at a time, unless the one running is slow --------
