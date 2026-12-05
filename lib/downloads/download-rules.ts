@@ -164,12 +164,30 @@ export function isDownloadable(
   rawUrl: string | undefined | null,
   liveStatus?: string | null,
 ): boolean {
+  return enclosureKind(rawUrl, liveStatus) === 'file';
+}
+
+/**
+ * What an enclosure IS, for a control that must treat each kind differently:
+ * `'file'` (`isDownloadable`), `'stream'` (an HLS manifest — it PLAYS, so it
+ * can be queued, but there is no file to keep), `'live'` (any
+ * `<podcast:liveItem>`, for the reasons above) and `'none'` (no URL a key can
+ * be made of). DOWNLOAD + QUEUE ALL queues a stream and fetches only a file
+ * (Chad, 2026-12-05, on an HLS `<item>`: "you can queue it, but you can't
+ * download").
+ */
+export type EnclosureKind = 'file' | 'stream' | 'live' | 'none';
+
+export function enclosureKind(
+  rawUrl: string | undefined | null,
+  liveStatus?: string | null,
+): EnclosureKind {
   const key = downloadKey(rawUrl);
-  if (!key) return false;
-  if (liveStatus) return false;
+  if (!key) return 'none';
+  if (liveStatus) return 'live';
   // Must agree with `isHlsUrl` in lib/util.ts — pinned by check:downloads.
-  if (/\.m3u8(\?|#|$)/i.test(key)) return false;
-  return true;
+  if (/\.m3u8(\?|#|$)/i.test(key)) return 'stream';
+  return 'file';
 }
 
 /**
@@ -460,7 +478,18 @@ export interface BatchPlan extends AlbumPlan {
    *  first one the queue cannot take, and every workable row after it. Not in
    *  `rows`, not charged. */
   overRoom: number;
+  /** Of `rows`, the streams (an HLS manifest): queued, never fetched, never
+   *  charged. Each takes a place in the queue like any row. */
+  streams: number[];
+  /** Rows the press leaves on the list, and why, IN LIST ORDER: a live item,
+   *  a row with nothing to load or play (no guid, no URL), the same file as an
+   *  earlier row. Not in `rows`, not in `overRoom`. The line under the button
+   *  names them, so the count never disagrees with the list unexplained. */
+  left: { index: number; why: BatchLeftWhy }[];
 }
+
+/** Why DOWNLOAD + QUEUE ALL leaves a row on the list. */
+export type BatchLeftWhy = 'live' | 'unplayable' | 'same-file';
 
 /**
  * What DOWNLOAD + QUEUE ALL on Favorites › NEW EPISODES would work on, and what
@@ -488,22 +517,28 @@ export interface BatchPlan extends AlbumPlan {
 export function newEpisodesBatchPlan(rows: BatchRow[], room: number = Infinity): BatchPlan {
   const tracks = rows.map((r) => (r.guid ? r : { ...r, url: null }));
   const order: number[] = [];
+  const streams: number[] = [];
+  const left: BatchPlan['left'] = [];
   const seen = new Set<string>();
   let places = room;
   let overRoom = 0;
   tracks.forEach((t, i) => {
-    if (!isDownloadable(t.url, t.liveStatus)) return;
+    const kind = enclosureKind(t.url, t.liveStatus);
+    if (kind === 'none') { left.push({ index: i, why: 'unplayable' }); return; }
+    if (kind === 'live') { left.push({ index: i, why: 'live' }); return; }
     const key = downloadKey(t.url) as string;
-    if (seen.has(key)) return;
+    if (seen.has(key)) { left.push({ index: i, why: 'same-file' }); return; }
     seen.add(key);
     if (overRoom > 0 || (!t.queued && places <= 0)) { overRoom += 1; return; }
     if (!t.queued) places -= 1;
     order.push(i);
+    if (kind === 'stream') streams.push(i);
   });
-  // The cost is `albumPlan`'s, over the rows the press takes and no other.
+  // The cost is `albumPlan`'s, over the rows the press takes and no other. A
+  // stream is not downloadable, so `albumPlan` neither fetches nor charges it.
   const taken = new Set(order);
   const plan = albumPlan(tracks.map((t, i) => (taken.has(i) ? t : { ...t, url: null })));
-  return { ...plan, rows: order, overRoom };
+  return { ...plan, rows: order, overRoom, streams, left };
 }
 
 /** What the press knows about ONE row at a step. */
@@ -522,6 +557,9 @@ export interface BatchRowFacts {
   downloadTried: boolean;
   /** Adding it to the queue ran in this press and it is not queued. */
   enqueueTried: boolean;
+  /** Its enclosure is a stream (`enclosureKind` 'stream', an HLS manifest):
+   *  it goes to the queue and leaves the list with no download step. */
+  streamOnly?: boolean;
 }
 
 export type BatchStep =
@@ -564,6 +602,13 @@ export type BatchStep =
  */
 export function batchStep(f: BatchRowFacts): BatchStep {
   if (!f.loaded) return 'leave-not-loaded';
+  // A stream: queued, never downloaded, and device space is not its concern.
+  if (f.streamOnly) {
+    if (f.queued) return 'remove';
+    if (f.queueFull) return 'stop-queue-full';
+    if (f.enqueueTried) return 'leave-not-queued';
+    return 'enqueue';
+  }
   if (f.stored && f.queued) return 'remove';
   if (!f.stored) {
     if (f.downloadTried) return 'leave-download-failed';

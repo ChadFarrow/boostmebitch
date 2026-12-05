@@ -5,7 +5,7 @@ import { storage } from './storage';
 import { useApp } from './store';
 import { loadEpisodeFromFeed } from './podcast-meta';
 import { downloadManager } from './downloads/download-manager';
-import { batchStep } from './downloads/download-rules';
+import { batchStep, enclosureKind } from './downloads/download-rules';
 import type { BatchPlan, BatchRowFacts } from './downloads/download-rules';
 
 /**
@@ -73,6 +73,9 @@ export interface NewEpisodesBatchState {
   step: 'load' | 'download' | 'queue' | null;
   /** Rows that reached the queue and left the list. */
   moved: number;
+  /** Of `moved`, the streams (an HLS manifest): queued with no download, so
+   *  the closing sentence does not call them downloaded. */
+  streamed: number;
   failed: BatchFailure[];
   stop: BatchStop | null;
   /** The `epKey`s this run removed, so a section that is on screen drops them
@@ -84,7 +87,7 @@ export interface NewEpisodesBatchState {
 
 const IDLE: NewEpisodesBatchState = {
   phase: 'idle', owner: null, total: 0, index: 0, currentKey: null, currentTitle: null,
-  currentEpisode: null, step: null, moved: 0, failed: [], stop: null, removed: [], saveFailed: false,
+  currentEpisode: null, step: null, moved: 0, streamed: 0, failed: [], stop: null, removed: [], saveFailed: false,
 };
 
 let state: NewEpisodesBatchState = IDLE;
@@ -252,6 +255,7 @@ async function run(owner: string | null, work: Episode[], overRoom: number): Pro
   const failed: BatchFailure[] = [];
   const removed: string[] = [];
   let moved = 0;
+  let streamed = 0;
   let stop: BatchStop | null = null;
   const halted = (): BatchStop | null =>
     stopAsked ? 'stopped' : accountNow() !== owner ? 'account' : null;
@@ -271,8 +275,13 @@ async function run(owner: string | null, work: Episode[], overRoom: number): Pro
       if ((stop = halted())) break;
       set({ currentEpisode: real });
 
+      // A stream (an HLS manifest) PLAYS, so it is queued; there is no file to
+      // keep, so it skips the download and the space check (Chad, 2026-12-05).
+      // Read off the FEED's episode, which is what the queue will play.
+      const streamOnly = !!real && enclosureKind(real.enclosureUrl, real.liveStatus) === 'stream';
       const facts: BatchRowFacts = {
         loaded: !!real,
+        streamOnly,
         stored: !!real && downloadManager.isStored(real),
         queued: !!real && inQueue(real),
         queueFull: queueFull(),
@@ -283,7 +292,7 @@ async function run(owner: string | null, work: Episode[], overRoom: number): Pro
       // Asked per episode, once, and only when there is something to fetch: the
       // up-front check covered the TOTAL the feed stated, and this one is what
       // stops the run once instead of failing every row after the first refusal.
-      if (real && !facts.stored) facts.room = await downloadManager.roomFor(real.enclosureLength);
+      if (real && !facts.stored && !streamOnly) facts.room = await downloadManager.roomFor(real.enclosureLength);
 
       for (;;) {
         if ((stop = halted())) break rows;
@@ -315,8 +324,9 @@ async function run(owner: string | null, work: Episode[], overRoom: number): Pro
         if (next === 'remove') {
           const { saved } = removeNewEpisodeRow(owner, key);
           moved += 1;
+          if (streamOnly) streamed += 1;
           removed.push(key);
-          set({ moved, removed: [...removed], saveFailed: state.saveFailed || !saved });
+          set({ moved, streamed, removed: [...removed], saveFailed: state.saveFailed || !saved });
           break;
         }
         if (next === 'stop-queue-full') { stop = 'queue-full'; break rows; }
