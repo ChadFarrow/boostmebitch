@@ -18,7 +18,7 @@ import { Chip } from '@/components/chip';
 import { applyLiveStatuses } from '@/lib/live-status';
 import { loadFeed, loadItemValue, loadPlaylistPage } from '@/lib/podcast-meta';
 import { useLiveStatusPoll } from '@/lib/use-live-status-poll';
-import { PlaylistZapButton } from './playlist-zap';
+import { PlaylistZapButton, playlistMaker } from './playlist-zap';
 // DEFERRED. It is already rendered conditionally at the site below, so its code
 // was in the bundle for a modal most readers never open — `dynamic()` makes the
 // download match that condition. `.then((m) => m.BoostModal)` because it is a
@@ -565,6 +565,8 @@ export function EpisodeList({
   if (!data.podcast) return <div ref={containerRef} className="text-muted text-sm py-8">not found</div>;
 
   const showHasValue = hasValueRecipients(data.podcast.value);
+  // The header's pay action: BOOST, or a hosted playlist's ZAP (see the cluster).
+  const showPays = showHasValue || !!playlistMaker(data.podcast);
 
   // A playlist row reaches the page with no payee, because only its own album feed
   // names one and a page spans dozens of them (app/api/playlist/route.ts). The
@@ -806,13 +808,19 @@ export function EpisodeList({
             so never both). ZAP stays OUT of the menu for a second reason: it
             renders its zap dialog inside its own tile, and a tile in the menu
             unmounts with the menu, so a press inside that dialog would close it
-            mid-payment (`ActionsMenu`). With neither, the column is empty and
-            the ⋯ keeps its place at the right. */}
+            mid-payment (`ActionsMenu`). With neither, the cluster is the ⋯
+            alone, and it sits BESIDE the title instead of under it: a row
+            that held only the ⋯ cost the header 56px for one button
+            (measured at 390px, 2026-12-05). `playlistMaker` is the ZAP's own
+            gate, read the same way. */}
         {/* From lg: the cluster stops being `basis-full` and sits BESIDE the
             title, 26rem wide. The header is sticky from sm:, so its height is
             screen the tracklist cannot use. */}
-        <div className="basis-full lg:basis-[26rem] lg:flex-none lg:self-center grid grid-cols-[minmax(0,1fr)_3rem] gap-2">
-          <div className="min-w-0 flex flex-col gap-2">
+        <div className={showPays
+          ? 'basis-full lg:basis-[26rem] lg:flex-none lg:self-center grid grid-cols-[minmax(0,1fr)_3rem] gap-2'
+          : 'flex-none'}
+        >
+          {showPays && (<div className="min-w-0 flex flex-col gap-2">
             {showHasValue && (
               <button
                 onClick={() => { boostPressRef.current++; setShowBoostOpen(true); }}
@@ -825,7 +833,7 @@ export function EpisodeList({
             {/* ⚡ ZAP the maker of a playlist this site hosts; nothing on any
                 other show (`playlistMaker`). */}
             <PlaylistZapButton podcast={data.podcast} />
-          </div>
+          </div>)}
           {/* Not "More actions for …" nor "Actions for …": those prefixes name
               an episode ROW's ⋯ and its menu, and the e2e scripts find rows by
               them. */}
