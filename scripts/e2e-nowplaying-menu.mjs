@@ -24,9 +24,6 @@
 //      show's now-playing screen: "when I click my wallet here it should open
 //      the wallet modal like on the main page"). It was a readout. The live
 //      screen and an episode's are the same <FullscreenPlayer> bar.
-//   9. From there, the wallet Streaming screen's "Receipts to Nostr" row opens
-//      THIS menu (the player's) on "Posting to Nostr", over the player, and not
-//      the header's copy under it (`accountMenuAt`, the menu cleanup).
 //
 // A throwaway key behind `window.nostr` and an in-memory relay, as e2e:queue
 // does it; the album and its audio are answered here. NOTHING reaches a public
@@ -331,22 +328,6 @@ for (const width of [320, 390, 1280]) {
     !!m && m.w >= 24 && m.h >= 24 && m.h === m.closeH && m.right <= width, JSON.stringify(m));
 }
 await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
-
-// ---------------------------------------------------------------------------
-console.log('\n9. The wallet\'s receipts row opens the player\'s menu on Posting to Nostr');
-await wait(400);
-await js(`${WALLET_BTN}.click()`);
-await until(`!!${DIALOG}?.querySelector('[data-wallet-row="streaming"]')`, 5000);
-await wait(600);
-await js(`${DIALOG}.querySelector('[data-wallet-row="streaming"]').click()`);
-t.ok('the Streaming screen has the Receipts to Nostr row', await until(`!!${DIALOG}?.querySelector('[data-receipts-link]')`, 5000));
-await js(`${DIALOG}.querySelector('[data-receipts-link]').click()`);
-t.ok('a press closes the wallet and opens the player\'s menu on Posting to Nostr',
-  await until(`!document.querySelector('[role="dialog"]') && !!${MENU}?.querySelector('[data-menu-screen="posting"]')`, 5000));
-await wait(800); // past the wallet's history step
-t.ok('…which stays open, with the player under it', await js(`!!${MENU}?.querySelector('[data-menu-screen="posting"]') && ${PLAYER_OPEN}`));
-t.ok('…and the header\'s copy did not open', await js(`!document.querySelector('header [role="menu"]')`));
-await js(`${TRIGGER}.click()`);
 
 t.equal('no uncaught page errors', pageErrors, []);
 console.log(`\n${t.count - t.fails} of ${t.count} passed`);

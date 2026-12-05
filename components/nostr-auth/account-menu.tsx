@@ -4,7 +4,7 @@ import { useMenuKeys } from '../use-menu-keys';
 import { usePathname, useRouter } from 'next/navigation';
 import { subscribeBunkerHealth, subscribeBunkerRestore, bunkerRefusal, restoreBunkerSigner, isKeyEphemeral, shortNpub, type NostrIdentity } from '@/lib/nostr';
 import { storage } from '@/lib/storage';
-import { useApp, type AccountMenuScreen } from '@/lib/store';
+import { useApp } from '@/lib/store';
 import { hasNwc } from '@/lib/v4v/nwc-state';
 import { getErrorMessage } from '@/lib/util';
 import { MutedAccountsSection } from './muted-accounts';
@@ -15,7 +15,7 @@ import { SpamMenuRow } from '../spam-toggle';
 import { NewBadgeMenuRow } from '../new-badge-toggle';
 import { ShareNostrPicker } from '../boost-modal/share-nostr-picker';
 import { useSharePicker } from '../boost-modal/use-share-picker';
-import { StreamReceipts } from '../streaming-settings';
+import { StreamReceipts, receiptsWithheld } from '../streaming-settings';
 import { LABEL as FAVORITES_MODE_LABEL, useFavoritesMode } from '../favorites-privacy';
 import { BugReportModal } from '../bug-report-modal';
 import { BunkerApprovalNotice } from '../bunker-approval-notice';
@@ -214,7 +214,7 @@ function useListUnlock(npub: string): [boolean, (v: boolean) => void] {
 }
 
 /** The sub-screens of the open menu. `main` is the list of rows. */
-type Screen = 'main' | AccountMenuScreen | 'muted' | 'keys';
+type Screen = 'main' | 'posting' | 'muted' | 'keys';
 
 const SCREEN_TITLE: Record<Exclude<Screen, 'main'>, string> = {
   posting: 'Posting to Nostr',
@@ -270,12 +270,20 @@ function MenuRow({
   );
 }
 
-/** "Boosts: my feed" — the posting row's value, from the keys the boost modals write. */
-function postingSummary(): string {
+/**
+ * "Boosts: my feed" — the posting row's value, from the keys the boost modals
+ * write. A row value is a claim: "receipts on" only when a receipt WOULD
+ * publish (`receiptsWithheld`, the test the screen's own notice uses), else
+ * "receipts on, not published", as the screen says.
+ */
+function postingSummary(identity: unknown): string {
   const boosts = !storage.shareNostr.get()
     ? 'not posted'
     : storage.shareNostrAs.get() === 'site' ? 'anonymous' : 'my feed';
-  return `Boosts: ${boosts}${storage.streamReceipts.get() ? ' · receipts on' : ''}`;
+  const receipts = !storage.streamReceipts.get()
+    ? ''
+    : receiptsWithheld(identity) === 'none' ? ' · receipts on' : ' · receipts on, not published';
+  return `Boosts: ${boosts}${receipts}`;
 }
 
 /**
@@ -286,8 +294,9 @@ function postingSummary(): string {
  *     write (`useSharePicker`), drawn by the same `<ShareNostrPicker>`, so a
  *     change in either place is a change in both. The modals keep their picker
  *     for one boost;
- *   - the streaming receipts and running totals moved here from the wallet,
- *     beside the share choice that withholds them (`<StreamReceipts>`);
+ *   - the streaming receipts and running totals (`<StreamReceipts>`, the same
+ *     control the wallet's Streaming screen shows), beside the share choice
+ *     that withholds them;
  *   - favorites and the wallet backup keep their own controls, where their
  *     confirmations and warnings live. This screen shows their state and goes
  *     there.
@@ -359,8 +368,7 @@ export function AccountMenu({
   triggerClassName?: string;
 }) {
   const [open, setOpen] = useState(false);
-  // Which screen of the open menu shows. Every open starts on `main`, except an
-  // open that another surface asks for (`accountMenuAt`, below).
+  // Which screen of the open menu shows. Every open starts on `main`.
   const [screen, setScreen] = useState<Screen>('main');
   const [editing, setEditing] = useState(false);
   const [reporting, setReporting] = useState(false);
@@ -454,21 +462,6 @@ export function AccountMenu({
     if (screen !== 'main') backRef.current?.focus();
     else rowRefs.current[from]?.focus();
   }, [screen, open]);
-
-  // Another surface asks for a screen: the wallet's Streaming screen opens
-  // "Posting to Nostr", where the receipts switch moved. Two of these menus can
-  // be mounted — the header's, and the fullscreen player's `overlay` copy — so
-  // only the one on screen acts: the player's while the player is expanded,
-  // else the header's. The one that acts clears the request.
-  const menuAt = useApp((s) => s.accountMenuAt);
-  const playerExpanded = useApp((s) => s.playerExpanded);
-  useEffect(() => {
-    if (!menuAt || overlay !== playerExpanded) return;
-    useApp.getState().setAccountMenuAt(null);
-    measureOverlayTop();
-    setScreen(menuAt);
-    setOpen(true);
-  }, [menuAt, overlay, playerExpanded, measureOverlayTop]);
 
   // BOTH SIGNER SIGNALS LIVE INSIDE THE CLOSED MENU, AND THAT IS WHY NEITHER
   // ARRIVED. The page-load bunker restore is the one handshake nobody is
@@ -703,7 +696,7 @@ export function AccountMenu({
                   id="posting"
                   glyph="◆"
                   label="Posting to Nostr"
-                  value={postingSummary()}
+                  value={postingSummary(identity)}
                   onClick={() => setScreen('posting')}
                   rowRef={(el) => { rowRefs.current.posting = el; }}
                 />

@@ -40,8 +40,8 @@ predicate, import-free so `check:vpsummary` pins the real thing) and
 `paymentIds`, which is the single source of the identifiers both the boostagram
 and the receipt carry). Opt-ins are `bmb:stream_receipts` and
 `bmb:stream_summaries`, both default **off**; the control is `<StreamReceipts>`
-in `components/streaming-settings.tsx`, shown in the account menu's "Posting to
-Nostr" screen since 2026-12-05 (the wallet's Streaming screen links to it).
+in `components/streaming-settings.tsx`, shown on the wallet's Streaming screen
+and, since 2026-12-05, in the account menu's "Posting to Nostr" screen.
 
 ## Why a summary is derived and not accumulated
 
