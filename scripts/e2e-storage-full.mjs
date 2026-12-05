@@ -45,7 +45,6 @@ function wav(size) {
   b.writeUInt16LE(16, 34); b.write('data', 36); b.writeUInt32LE(data, 40);
   return b;
 }
-const SLOW = 60_000;      // bytes/s: under the 200 KB/s line, like the 94 KB/s host
 const FAST = 2_000_000;
 /** Per letter: its size, its rate, and where it breaks the connection. */
 const plan = {};
@@ -95,7 +94,6 @@ const server = createServer((req, res) => {
 await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
 const PORT = server.address().port;
 const HOST = `http://127.0.0.1:${PORT}`;
-const firstOf = (L) => log.find((r) => r.L === L);
 const asksFor = (L) => log.filter((r) => r.L === L).length;
 
 // ---- the fixture (as e2e:newbatch) ------------------------------------------
@@ -111,6 +109,23 @@ const row = (L, i) => ({
   enclosureUrl: `${HOST}/ep-${L}.wav`, enclosureType: 'audio/wav', enclosureLength: plan[L].size,
 });
 const feedEpisode = (L) => ({ ...row(L, 0), id: 1890000 + ids.indexOf(L) });
+// Section 4: a music album, opened at `/?feed=<id>`, whose tracks are letters
+// served by the same host.
+const ALBUM_ID = 8300;
+const album = {
+  id: ALBUM_ID, podcastGuid: 'e2e-full-album', title: 'Full Album', author: 'e2e',
+  url: 'https://feeds.e2e.invalid/full-album.xml', medium: 'music',
+};
+let albumTracks = [];
+const track = (L, i) => ({
+  id: 1895000 + ids.indexOf(L), guid: `e2e-full-ep-${L}`, feedId: ALBUM_ID, title: `Track ${L}`,
+  datePublished: nowSec() - 3600 * (i + 1), duration: 180, episode: i + 1,
+  enclosureUrl: `${HOST}/ep-${L}.wav`, enclosureType: 'audio/wav', enclosureLength: plan[L].size,
+});
+/** While true, any other app route the album page asks is answered 404 here, so
+ *  nothing reaches Podcast Index. */
+let albumMode = false;
+const otherAsks = [];
 // One episode ahead in the queue, so the PLAYER loads that one and not a row's.
 const head = [{
   episode: { id: 993000, guid: 'filler-head', title: 'Filler head', enclosureUrl: `${HOST}/filler-head.wav`, feedId: 1 },
@@ -134,6 +149,14 @@ on(async (m) => {
   const { requestId, request } = m.params;
   const u = new URL(request.url);
   try {
+    if (u.pathname === '/api/feed' && Number(u.searchParams.get('id')) === ALBUM_ID) {
+      await send('Fetch.fulfillRequest', {
+        requestId, responseCode: 200,
+        responseHeaders: [{ name: 'content-type', value: 'application/json' }],
+        body: b64({ podcast: album, episodes: albumTracks.map(track) }),
+      });
+      return;
+    }
     if (u.pathname === '/api/feed' && u.searchParams.get('id')) {
       const L = ids[Number(u.searchParams.get('id')) - 8100];
       const body = L && plan[L] ? { podcast: { ...showOf(L), addedAt: undefined }, episodes: [feedEpisode(L)] } : { error: 'not found' };
@@ -152,6 +175,14 @@ on(async (m) => {
       });
       return;
     }
+    if (albumMode && u.pathname.startsWith('/api/')) {
+      otherAsks.push(u.pathname);
+      await send('Fetch.fulfillRequest', {
+        requestId, responseCode: 404,
+        responseHeaders: [{ name: 'content-type', value: 'application/json' }], body: b64({ error: 'e2e' }),
+      });
+      return;
+    }
     await send('Fetch.continueRequest', { requestId });
   } catch {
     // The page navigated away under a paused request.
@@ -163,6 +194,7 @@ await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, devi
 await send('Fetch.enable', { patterns: [
   { urlPattern: '*/api/feed*', requestStage: 'Request' },
   { urlPattern: '*/api/new-episodes*', requestStage: 'Request' },
+  { urlPattern: '*/api/*', requestStage: 'Request' },
 ] });
 
 const until = async (expr, ms = 15000) => {
@@ -217,9 +249,7 @@ const startRun = async () => {
   await until(`!!document.querySelector('[data-batch="ask"]')`, 5000);
   await press('/^DOWNLOAD \\+ QUEUE$/');
 };
-const card = () => js(`document.querySelector('[data-batch="running"]')?.textContent?.replace(/\\s+/g, ' ').trim() ?? null`);
 const done = (ms) => until(`document.querySelector('[data-batch="done"]')?.textContent?.replace(/\\s+/g, ' ').trim() ?? null`, ms);
-const queueOnDisk = `JSON.parse(localStorage.getItem('bmb:listen_queue:guest') || '[]').map((i) => (i.episode.guid || '').replace('e2e-full-ep-', ''))`;
 const stored = () => js(`new Promise((resolve) => {
   const req = indexedDB.open('BmbDownloadsDB');
   req.onerror = () => resolve(null);
@@ -391,6 +421,80 @@ await open(['A', 'B', 'C', 'D']);
   t.equal('RETRY stores C now that there is room', await stored(), ['C:3000000']);
   t.equal('...with one request', asksFor('C'), 1);
 }
+
+// ---------------------------------------------------------------------------
+section('4. DOWNLOAD ALBUM: the same sentence, numbers and way out, early and late');
+// ---------------------------------------------------------------------------
+async function openAlbum(letters) {
+  log.length = 0;
+  albumTracks = letters;
+  albumMode = true;
+  await send('Page.navigate', { url: `${APP}/privacy` });
+  await until('document.readyState === "complete"');
+  await js(`(async () => { localStorage.clear();
+    await new Promise((r) => { const d = indexedDB.deleteDatabase('BmbDownloadsDB'); d.onsuccess = d.onerror = d.onblocked = () => r(); });
+    for (const k of await caches.keys()) await caches.delete(k);
+    ${LIGHT ? "localStorage.setItem('bmb:theme', 'light');" : ''}
+    localStorage.setItem('bmb:listen_queue:guest', ${JSON.stringify(JSON.stringify(head))});
+    return true; })()`);
+  await send('Page.navigate', { url: `${APP}/?feed=${ALBUM_ID}` });
+  if (!(await until(`!!document.querySelector('button[aria-label^="Download the whole album"]')`, 45000))) {
+    t.fail('the album page rendered DOWNLOAD ALBUM within 45 s', JSON.stringify(await js(`document.body.innerText.slice(0, 300)`)));
+    await finish();
+  }
+  await wait(800);
+}
+/** An expression for `until`: the album's alert whose text matches `re`. */
+const albumAlert = (re) => `(() => {
+  const p = [...document.querySelectorAll('p[role="alert"]')].find((x) => ${re}.test(x.textContent));
+  return p ? { text: p.textContent.replace(/\\s+/g, ' ').trim(), link: p.querySelector('[data-no-space-link]')?.getAttribute('href') ?? null, stop: p.classList.contains('text-stop') } : null;
+})()`;
+const pressAlbum = async () => {
+  t.ok('DOWNLOAD ALBUM can be pressed', await press('/^Download the whole album/'));
+  await until(`[...document.querySelectorAll('button')].some((b) => b.textContent.trim() === 'DOWNLOAD')`, 5000);
+  t.ok('...and its DOWNLOAD answer', await press('/^DOWNLOAD$/'));
+};
+
+// EARLY: the estimate stub again, two 60 MB tracks.
+Object.assign(plan, { X: { size: 60_000_000, bps: FAST }, Y: { size: 60_000_000, bps: FAST } });
+const albumStub = await send('Page.addScriptToEvaluateOnNewDocument', {
+  source: 'StorageManager.prototype.estimate = async () => ({ usage: 4_700_000_000, quota: 5_000_000_000 });',
+});
+await openAlbum(['X', 'Y']);
+{
+  await pressAlbum();
+  const refused = await until(albumAlert('/No space/'), 10000);
+  t.equal('the album press is refused with the numbers, for "these tracks", the way out, in the stop red', refused, {
+    text: 'No space: this browser lets this site keep up to 5.0 GB, 4.7 GB is in use, and these tracks need 120 MB. Remove a download, then retry. Library › Downloaded',
+    link: '/downloads',
+    stop: true,
+  });
+  t.equal('NOT ONE byte was requested', log.length, 0);
+  t.equal('no overflow at 390', await overflow(), 0);
+  await shot('album-refused-early', `[...document.querySelectorAll('p[role="alert"]')].find((x) => /No space/.test(x.textContent))`);
+}
+await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: albumStub.result?.identifier });
+
+// LATE: three 3 MB tracks under a 5 MB quota. X fits; the store refuses Y;
+// Z, waiting behind it, is refused unstarted.
+Object.assign(plan, {
+  X: { size: 3_000_000, bps: FAST }, Y: { size: 3_000_000, bps: FAST }, Z: { size: 3_000_000, bps: FAST },
+});
+await openAlbum(['X', 'Y', 'Z']);
+{
+  await send('Storage.overrideQuotaForOrigin', { origin: ORIGIN, quotaSize: 5_000_000 });
+  await pressAlbum();
+  const failed = await until(albumAlert('/could not download/'), 30000);
+  t.ok('the album says 2 tracks could not download, with the no-space sentence, the way out and the stop red',
+    /^2 tracks could not download: No space: this device refused to save it\. .* Library › Downloaded$/.test(failed?.text ?? '')
+      && failed?.link === '/downloads' && failed?.stop === true, failed);
+  t.equal('X is on the device; Y is not (nothing partial)', await stored(), ['X:3000000']);
+  t.equal('X and Y were each requested once, and Z NEVER', ['X', 'Y', 'Z'].map(asksFor), [1, 1, 0]);
+  t.equal('no overflow at 390', await overflow(), 0);
+  await shot('album-no-space', `[...document.querySelectorAll('p[role="alert"]')].find((x) => /could not download/.test(x.textContent))`);
+}
+albumMode = false;
+console.log(`  (album page: other app routes answered 404 here: ${[...new Set(otherAsks)].join(', ') || 'none'})`);
 
 t.equal('no page exceptions', exceptions, []);
 await finish();

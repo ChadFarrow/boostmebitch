@@ -1039,18 +1039,26 @@ export function isQuotaError(name: unknown): boolean {
  * the check before a download), or the limit has room and the store refused
  * anyway, which leaves the DEVICE. With no estimate (older iOS) it names both.
  */
+/** What a refused room check is FOR: one download, a DOWNLOAD + QUEUE ALL
+ *  press, or a DOWNLOAD ALBUM press. */
+export type NoSpaceSubject = 'episode' | 'episodes' | 'tracks';
+const NEEDS: Record<NoSpaceSubject, string> = {
+  episode: 'this episode needs',
+  episodes: 'these episodes need',
+  tracks: 'these tracks need',
+};
+
 export function noSpaceMessage(
   estimate: StorageEstimateLike | null | undefined,
   bytes: number | null | undefined,
-  /** The room check of a whole press (DOWNLOAD + QUEUE ALL): "these episodes". */
-  many = false,
+  subject: NoSpaceSubject = 'episode',
 ): string {
   const quota = estimate && typeof estimate.quota === 'number' && Number.isFinite(estimate.quota) && estimate.quota > 0
     ? estimate.quota : null;
   if (quota === null) return 'No space: this device refused to save it. Remove a download or free some space, then retry.';
   const usage = typeof estimate?.usage === 'number' && Number.isFinite(estimate.usage) ? estimate.usage : 0;
   if (roomVerdict({ usage, quota }, bytes) === 'no') {
-    return `No space: this browser lets this site keep up to ${sizeWords(quota)}, ${sizeWords(usage)} is in use, and ${many ? 'these episodes need' : 'this episode needs'} ${sizeWords(bytes as number)}. Remove a download, then retry.`;
+    return `No space: this browser lets this site keep up to ${sizeWords(quota)}, ${sizeWords(usage)} is in use, and ${NEEDS[subject] ?? NEEDS.episode} ${sizeWords(bytes as number)}. Remove a download, then retry.`;
   }
   return `No space: this device refused to save it. This site uses ${sizeWords(usage)} of the ${sizeWords(quota)} this browser allows it, so the device itself may be full. Free some space, then retry.`;
 }

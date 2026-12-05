@@ -293,8 +293,13 @@ async function run(owner: string | null, work: Episode[], overRoom: number): Pro
   /** A stop that a row left running beside a later one reached by itself — the
    *  queue filled before it could join it, say. The run stops at its next row. */
   let rowStop: BatchStop | null = null;
+  /** Set when THIS run ends. `stopAsked` is the press's, and the next press
+   *  resets it: a row still loading its feed when STOP ended the run would then
+   *  go on inside the next run, writing its title and counts into that run's
+   *  card and downloading a row the listener stopped (#812's approver). */
+  let over = false;
   const halted = (): BatchStop | null =>
-    stopAsked ? 'stopped' : accountNow() !== owner ? 'account' : rowStop;
+    over || stopAsked ? 'stopped' : accountNow() !== owner ? 'account' : rowStop;
 
   /** Rows whose slow download goes on while the run works on a later row. */
   const behind = new Map<RunRow, Promise<BatchStop | null>>();
@@ -460,15 +465,9 @@ async function run(owner: string | null, work: Episode[], overRoom: number): Pro
         });
         continue;
       }
-      if (first === 'halt') {
-        stop = halted();
-        // The row may still be loading its feed. Wait for it, so it ends
-        // inside THIS run: else a new run resets `stopAsked`, and the old row
-        // goes on to write its title and counts into the new run's card
-        // (#812's approver). STOP still ends a download at once.
-        await Promise.allSettled([task]);
-        break;
-      }
+      // STOP ends the run at once, also while this row loads its feed: `over`
+      // stops that row at its next check, whatever a later press does.
+      if (first === 'halt') { stop = halted(); break; }
       if (first) { stop = first; break; }
     }
     // The rows left running behind: the run ends when the last one does. The
@@ -484,6 +483,7 @@ async function run(owner: string | null, work: Episode[], overRoom: number): Pro
     // now: say so, as the run does when it reaches a full queue itself.
     if (!stop && overRoom > 0 && queueFull()) stop = 'queue-full';
   } finally {
+    over = true;
     runKeys.clear();
     wakeOnStop = null;
     skipped.clear();

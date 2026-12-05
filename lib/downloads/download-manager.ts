@@ -1,5 +1,6 @@
 import { artCandidates, deletesAfterPlay } from '../util';
 import type { Episode, Podcast } from '../types';
+import type { NoSpaceSubject } from './download-rules';
 import { DOWNLOAD_GATE_TICK_MS, DownloadSlots, NOT_STARTED_NO_SPACE, albumPlan, chaptersRequestUrl, downloadKey, isDownloadable, isQuotaError, newEpisodesBatchPlan, noSpaceMessage, transcriptRequestUrl } from './download-rules';
 import type { AlbumPlan, AlbumTrackState, BatchPlan } from './download-rules';
 import * as cache from './downloads-cache';
@@ -582,8 +583,8 @@ export class DownloadManager {
 
   /** The no-space sentence for `bytes` with this browser's numbers, for a
    *  refusal made before anything is fetched (DOWNLOAD + QUEUE ALL). */
-  async noSpaceText(bytes: number | null | undefined, many = false): Promise<string> {
-    return noSpaceMessage(await this.backend.estimateUsage().catch(() => null), bytes, many);
+  async noSpaceText(bytes: number | null | undefined, subject: NoSpaceSubject = 'episode'): Promise<string> {
+    return noSpaceMessage(await this.backend.estimateUsage().catch(() => null), bytes, subject);
   }
 
   // --- albums ----------------------------------------------------------------

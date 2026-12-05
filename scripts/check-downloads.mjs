@@ -937,8 +937,11 @@ checkPiece('the limit is full (headroom included): the numbers say so', 'noSpace
   [{ usage: 4_700_000_000, quota: 5_000_000_000 }, EP020_BYTES],
   'No space: this browser lets this site keep up to 5.0 GB, 4.7 GB is in use, and this episode needs 222 MB. Remove a download, then retry.');
 checkPiece('the room check of a whole press says "these episodes"', 'noSpaceMessage',
-  [{ usage: 4_700_000_000, quota: 5_000_000_000 }, 444_000_000, true],
+  [{ usage: 4_700_000_000, quota: 5_000_000_000 }, 444_000_000, 'episodes'],
   'No space: this browser lets this site keep up to 5.0 GB, 4.7 GB is in use, and these episodes need 444 MB. Remove a download, then retry.');
+checkPiece('...and DOWNLOAD ALBUM says "these tracks"', 'noSpaceMessage',
+  [{ usage: 4_700_000_000, quota: 5_000_000_000 }, 120_000_000, 'tracks'],
+  'No space: this browser lets this site keep up to 5.0 GB, 4.7 GB is in use, and these tracks need 120 MB. Remove a download, then retry.');
 checkPiece('no estimate (older iOS): both ways out', 'noSpaceMessage', [null, EP020_BYTES],
   'No space: this device refused to save it. Remove a download or free some space, then retry.');
 checkPiece('a zero quota is no estimate', 'noSpaceMessage', [{ usage: 0, quota: 0 }, EP020_BYTES],

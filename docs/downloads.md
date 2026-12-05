@@ -413,7 +413,12 @@ refuses the bytes. Three rules follow:
   downloads for nothing.
 - **The way out is a link, rendered from the TYPED reason** (`DownloadState.reason
   === 'no-space'`, the batch's `no-room` stop), never from the message's words:
-  `<NoSpaceLink>` to Library › Downloaded.
+  `<NoSpaceLink>` to Library › Downloaded. Every surface that refuses for space
+  says the one sentence and shows the link: a row's ↓, DOWNLOAD + QUEUE ALL, and
+  DOWNLOAD ALBUM (its refusal says "these tracks need", `NoSpaceSubject`, and its
+  "N tracks could not download" line links when the first failure's reason is
+  `no-space`). The album kept the old "Not enough space" sentence until the #816
+  review found it: a new refusal surface takes `noSpaceText`, never its own words.
 
 **A refusal stops what would be refused next.** A store that refused one file
 refuses the next one too, after spending its download. So a `no-space` refusal
@@ -442,7 +447,11 @@ numbers and the link. LATE: CDP `Storage.overrideQuotaForOrigin` gives the origi
 5 MB while `estimate()` still reports the real limit (Chad's case): the run stores
 the first 3 MB file, the store refuses the second, the run stops, the third is never
 requested; downloads waiting behind a refused one are refused unstarted; the link
-opens `/downloads`, a delete makes room, and RETRY stores the file.
+opens `/downloads`, a delete makes room, and RETRY stores the file. Section 4 does
+both on DOWNLOAD ALBUM (`/?feed=<id>`, every other app route answered 404 so
+nothing reaches Podcast Index): early, "these tracks need 120 MB" with the link
+and zero requests; late, "2 tracks could not download: No space: …" with the
+link, the first track stored, the third never requested.
 
 ### Delete after playing is the listener's rule, never ours
 
@@ -1131,7 +1140,13 @@ the line under the button names it (`plan.left`, `'unplayable'`).
 - **STOP** cancels the download the run started and keeps what finished. It
   never cancels a download the listener started with a row's own ↓: the run
   only waits on that one, and STOP ends the wait at once (`stopped`) while the
-  download goes on.
+  download goes on. **STOP ends the run at once also while a row loads its
+  feed**, and that row stops at its next check through the run's OWN flag
+  (`over`, set when the run ends). `stopAsked` is the press's flag and the next
+  press resets it, so a row still loading its feed went on inside the next run:
+  its title on that card, and the row downloaded and queued after the listener
+  had stopped the run and removed it (#812's approver; `e2e:newbatch` 13b).
+  Waiting for the row instead held STOP for as long as the feed took.
 - **A full queue** stops the run *before* the next download.
 - **No room** for the whole spend refuses the press before anything starts
   (the album's check); no room for one episode stops the run once — and so does
@@ -1209,7 +1224,9 @@ room for; a queue already full shows no button and requests nothing; a row
 whose own ↓ runs is fetched once; ✕ mid-run skips that row; a
 reload mid-run keeps every unfinished row; a client navigation away does not stop
 the run, and a check pass that was held across it does not write the rows back;
-STOP while the run waits behind another download ends it within 3 s; STOP on a
+STOP while the run waits behind another download ends it within 3 s; STOP while
+a row loads its feed ends the run within 3 s, and that row never runs inside the
+next press (13b); STOP on a
 row whose own ↓ runs ends the run and lets that download finish; every row is
 on the page (no SHOW MORE) and the press counts all of them; a failed row keeps
 its title wide, with its

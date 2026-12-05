@@ -162,7 +162,7 @@ export function NewEpisodesBatch({ rows, npub }: { rows: Episode[]; npub: string
             // Every answer but 'started' is said: a press that does nothing and
             // says nothing reads as a broken button.
             if (r === 'no-room') {
-              setRefused(await downloadManager.noSpaceText(plan.knownBytes, need > 1));
+              setRefused(await downloadManager.noSpaceText(plan.knownBytes, need > 1 ? 'episodes' : 'episode'));
               setRefusedNoSpace(true);
             } else if (r === 'busy') {
               setRefused('Another DOWNLOAD + QUEUE ALL is still running — wait for it to finish.');
