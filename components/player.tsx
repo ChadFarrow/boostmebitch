@@ -1,6 +1,7 @@
 'use client';
 import dynamic from 'next/dynamic';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import {
   createHtmlPortalNode,
   InPortal,
@@ -23,7 +24,7 @@ import { serverAnswers, useNextProbe } from './player/use-next-probe';
 import { useAndroidSessionKeeper } from './player/use-android-session-keeper';
 import { closePlayer, usePlayerHistory } from './player/use-player-history';
 import { fmt } from '@/lib/format';
-import { valueNotRead, artGateOpen, boostButtonTitle, boostGate, canPlayNativeHlsAudio, epKey, isHlsUrl, pickVideoAlternate, pipNeedsOwnButton, pipSupported, playableAhead, playsAsTracks, togglePip, advanceBeforeEnd, splitAtPosition } from '@/lib/util';
+import { valueNotRead, artGateOpen, boostButtonTitle, boostGate, canPlayNativeHlsAudio, epKey, isHlsUrl, pickVideoAlternate, pipNeedsOwnButton, pipSupported, playableAhead, playsAsTracks, togglePip, advanceBeforeEnd, splitAtPosition, backgroundPausesVideo, inPictureInPicture } from '@/lib/util';
 import { useChapters, chapterUrlFor, chapterState, buildChapterNav } from '@/lib/chapters';
 import { useResolvedSplits, splitArtAt, nowPlayingArt } from '@/lib/track-art';
 import { startStreamingEngine, stopStreamingEngine } from '@/lib/v4v/streaming';
@@ -190,6 +191,15 @@ const RESTORE_MAX_TRIES = 3;
 /** The item a `<PlaySource>` answer belongs to — the source effect's own deps. */
 const playSourceKey = (ep: Pick<Episode, 'id' | 'enclosureUrl'>) => `${ep.id}\n${ep.enclosureUrl}`;
 
+/** Whether `el.currentTime` is the element's real position. Before its
+ *  `loadedmetadata` an element reads 0 while `armStartSeek` still waits to seek
+ *  it to the stored position, so a hide or a return in that moment would write
+ *  0 and start the other element at the top. 0 itself is never worth writing:
+ *  the stored position is already there or near it. */
+function positionIsReal(el: HTMLMediaElement): boolean {
+  return el.readyState >= 1 && el.currentTime > 0;
+}
+
 export function Player() {
   // Per-field selectors, not a bare `useApp()`. In zustand v5 a selector-less
   // call re-renders on EVERY store write; <Player> is mounted in the root
@@ -324,6 +334,19 @@ export function Player() {
    * and bumps the nonce; that is the one path here, and it fires once per url.
    */
   const nativeHlsFailedUrl = useRef<string | null>(null);
+  /**
+   * The item whose <video> was moved to the <audio> because the app went to
+   * the background, or null. A ROUTING override, never a write to `videoMode`:
+   * the store's switch still says what the listener chose, so the picture
+   * comes back on return, and it is keyed to the ITEM, so an item that changes
+   * while the phone is in a pocket can never inherit it (a stale `videoMode`
+   * on an item with no video alternate is a black box with no audio).
+   * Set by the hide handler below, cleared by `handBackVideo` on return.
+   */
+  const [bgAudioKey, setBgAudioKey] = useState<string | null>(null);
+  const bgAudioKeyRef = useRef(bgAudioKey);
+  bgAudioKeyRef.current = bgAudioKey;
+  const wantVideo = videoMode && !(current && bgAudioKey === epKey(current.episode));
   const isHls = isHlsUrl(current?.episode.enclosureUrl);
   const videoAlt = current ? pickVideoAlternate(current.episode) : undefined;
   // A LIVE STREAM PLAYS ON THE <audio> WHERE THE BROWSER CAN, UNTIL THE
@@ -337,14 +360,14 @@ export function Player() {
   // url to hls.js, which is the <video>, and the reload nonce that sets it
   // re-renders this.
   const hlsOnAudio = isHls
-    && !videoMode
+    && !wantVideo
     && canPlayNativeHlsAudio()
     && nativeHlsFailedUrl.current !== current?.episode.enclosureUrl;
   // The URL that should play through the <video>, if any. Live HLS wins; else
   // the chosen video alternate when the user toggled video on.
   const videoUrl = isHls
     ? (hlsOnAudio ? undefined : current?.episode.enclosureUrl)
-    : videoMode && videoAlt
+    : wantVideo && videoAlt
       ? videoAlt.source
       : undefined;
   const isVideo = !!videoUrl;
@@ -540,6 +563,10 @@ export function Player() {
   const reconnectMsg = useRef<string | null>(null);
   // Watchdog for the foreground-resume nudge — see the visibilitychange effect.
   const resumeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Until this `performance.now()`, the foreground nudge stands down: the
+  // background hand-back has just re-sourced the <video>, and a fresh element
+  // that has not moved in 1.5 s is loading, not wedged.
+  const skipForegroundNudgeUntil = useRef(0);
   const isPlayingRef = useRef(isPlaying);
   isPlayingRef.current = isPlaying;
 
@@ -986,7 +1013,7 @@ export function Player() {
   // `enclosureUrl` is a dep as well as `id`: an episode object can be enriched
   // in place (`syncSelectedPodcast`, the /api/feed backfill) and a NEW url on
   // the same id must re-attach the source; an identical url never re-runs.
-  }, [current?.episode.id, current?.episode.enclosureUrl, videoMode, reloadNonce]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [current?.episode.id, current?.episode.enclosureUrl, wantVideo, reloadNonce]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Playback speed. Hydrated here rather than at store creation, which also
   // runs on the server. The show's own speed when it has one, else the global
@@ -1024,7 +1051,7 @@ export function Player() {
       el.playbackRate = 1;
       if (rate !== 1) dropRefusedPlaybackRate(rate);
     }
-  }, [effectiveRate, current?.episode.id, current?.episode.enclosureUrl, videoMode, reloadNonce]);
+  }, [effectiveRate, current?.episode.id, current?.episode.enclosureUrl, wantVideo, reloadNonce]);
 
   // Streaming sats. The engine is a module singleton driven by its own 1 Hz
   // timer reading useApp.getState() — mounted from here because <Player> is the
@@ -1107,6 +1134,77 @@ export function Player() {
     setPosition(seekReq.t);
   }, [seekReq]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // A <VIDEO> KEEPS ITS SOUND WHEN THE APP LEAVES THE SCREEN. iOS pauses a
+  // backgrounded <video> that has a video track and lets an <audio> play on,
+  // so a listener who had 📺 Video on heard the show stop the moment they
+  // switched apps or locked the phone, while the same show on Audio kept
+  // going (Chad, iPhone, 2026-12-05). So on the way out the
+  // player moves the item to the audio route — the same re-source the Audio
+  // button makes, at the same position (a live item rejoins the live edge) —
+  // and on the way back it puts the picture back.
+  //
+  // INSIDE `flushSync`, SO THE <audio>'s `play()` RUNS IN THIS EVENT'S TASK.
+  // A plain state update renders in a later task, and on iOS that task may be
+  // the far side of the suspension. React flushes the effects of a sync render
+  // before `flushSync` returns, so the source effect has called `play()` by
+  // the time this handler ends (`e2e:bgvideo` asserts it). Whether iOS lets an
+  // element START in the background is the phone's to show; if it refuses,
+  // `pauseIfStillCurrent` pauses the store, the lock screen keeps the item, and
+  // one lock-screen play (a user gesture to WebKit) resumes it on the audio.
+  // Each hand-off writes `bg.audio` / `bg.video` to the playback log, so a bug
+  // report from the phone shows which it was.
+  //
+  // ONLY WHERE THE BROWSER PAUSES THE <video> (`backgroundPausesVideo`: iOS and
+  // iPadOS). A desktop tab and Android keep a hidden <video> playing, and a
+  // hand-off there would only add two gaps. Not when there is no audio route:
+  // a stream whose native HLS was refused (`nativeHlsFailedUrl`) plays only
+  // through hls.js, which is the <video>. Not in picture-in-picture, which
+  // already keeps playing.
+  useEffect(() => {
+    function onHide() {
+      if (document.visibilityState !== 'hidden') return;
+      const st = useApp.getState();
+      const cur = st.current;
+      if (!cur || !st.videoMode || !isVideoRef.current || !isPlayingRef.current) return;
+      if (!backgroundPausesVideo()) return;
+      const v = video.current;
+      if (!v || inPictureInPicture(v)) return;
+      const ep = cur.episode;
+      if (isHlsUrl(ep.enclosureUrl) && (!canPlayNativeHlsAudio() || nativeHlsFailedUrl.current === ep.enclosureUrl)) {
+        logPlayback('bg.audio', { skip: 'no-audio-route', item: playbackItemId(ep) });
+        return;
+      }
+      if (!isLiveRef.current && positionIsReal(v)) setPosition(v.currentTime);
+      logPlayback('bg.audio', { item: playbackItemId(ep), t: Math.round(v.currentTime) });
+      flushSync(() => setBgAudioKey(epKey(ep)));
+    }
+    document.addEventListener('visibilitychange', onHide);
+    return () => document.removeEventListener('visibilitychange', onHide);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /** Put the picture back after a background hand-off. True when it re-sourced
+   *  the <video> — the caller (`onForeground`) then leaves this return alone. */
+  const handBackVideo = useRef<() => boolean>(() => false);
+  handBackVideo.current = () => {
+    const key = bgAudioKeyRef.current;
+    if (key === null) return false;
+    // Cleared NOW, not at the next render: `focus` arrives on the same return,
+    // and a second pass would log and write the position twice.
+    bgAudioKeyRef.current = null;
+    const cur = useApp.getState().current;
+    const same = !!cur && epKey(cur.episode) === key;
+    logPlayback('bg.video', { same });
+    setBgAudioKey(null);
+    // An item that changed while hidden routes as it would anyway (its
+    // `videoMode` was reset on play): nothing is re-sourced, so the return is
+    // an ordinary one and the nudge below must still see it.
+    if (!same) return false;
+    // The <video> starts where the <audio> got to.
+    if (!isLiveRef.current && audio.current && positionIsReal(audio.current)) setPosition(audio.current.currentTime);
+    skipForegroundNudgeUntil.current = performance.now() + 5000;
+    return true;
+  };
+
   // Resume a live HLS stream when the tab comes back to the foreground. iOS
   // Safari suspends media loading while backgrounded; on return the <video> is
   // paused and stalled at a stale position (the live window has rolled past
@@ -1115,6 +1213,12 @@ export function Player() {
   useEffect(() => {
     function onForeground() {
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      // The background hand-back goes FIRST, in this listener rather than a
+      // second one, so no listener order can let the nudge below watch the
+      // <audio> the hand-back is about to empty — that read "not moving",
+      // and re-sourced the <video> a second time 1.5 s later.
+      if (handBackVideo.current()) return;
+      if (performance.now() < skipForegroundNudgeUntil.current) return;
       if (!isHlsRef.current || !isPlayingRef.current) return;
       const el = isVideoRef.current ? video.current : audio.current;
       if (!el) return;
