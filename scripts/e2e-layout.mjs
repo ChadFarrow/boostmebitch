@@ -476,7 +476,7 @@ if (runs(6)) {
   t.equal('the switch adds nothing to the page\'s `main li` rows', await js(`document.querySelectorAll('nav[aria-label="Library"] li').length`), 0);
   t.equal('/favorites holds no new-episodes or new-music list', await js(`!!document.querySelector('#fav-new-list, [data-new-music]')`), false);
   await go('/');
-  t.ok('Home keeps its ♫ Playlists section', await until(`[...document.querySelectorAll('main h2, main h3, main button, main a')].some((x) => /♫\\s*Playlists/.test(x.textContent))`, 15000));
+  t.ok('Home keeps its ♫ Music playlists section', await until(`[...document.querySelectorAll('main h2, main h3, main button, main a')].some((x) => /♫\\s*Music playlists/.test(x.textContent))`, 15000));
 }
 
 // ---------------------------------------------------------------------------

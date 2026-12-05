@@ -70,17 +70,17 @@ export function YourPlaylists({ onOpen }: { onOpen: (p: Podcast) => void }) {
 
   return (
     <section className="mt-8" data-your-playlists>
-      <h2 className="font-display text-lg">Your playlists</h2>
+      <h2 className="font-display text-lg">Your music playlists</h2>
       <p className="mt-1 max-w-xl text-xs leading-relaxed text-muted">
-        Playlists you published, and the ones you started on this device.
+        Music playlists you published, and the ones you started on this device.
       </p>
 
       {published.state === 'loading' && (
-        <div className="text-[11px] uppercase tracking-widest text-muted mt-4 mb-2 px-1">loading your playlists…</div>
+        <div className="text-[11px] uppercase tracking-widest text-muted mt-4 mb-2 px-1">loading your music playlists…</div>
       )}
       {published.state === 'failed' && (
         <p className="text-sm py-4 px-1 flex flex-wrap items-center gap-3">
-          <span className="text-muted">couldn&apos;t load your published playlists</span>
+          <span className="text-muted">couldn&apos;t load your published music playlists</span>
           <button type="button" onClick={() => setReload((n) => n + 1)} className="btn-ghost btn-compact">↻ RETRY</button>
         </p>
       )}
@@ -112,8 +112,8 @@ export function YourPlaylists({ onOpen }: { onOpen: (p: Podcast) => void }) {
 
       {empty && (
         <p className="text-sm text-muted py-4 px-1 flex flex-wrap items-center gap-3">
-          <span>No playlists yet. Save songs with + PLAYLIST while you listen, or</span>
-          <Link href="/playlists/make" className="btn-mini">+ MAKE PLAYLIST</Link>
+          <span>No music playlists yet. Save songs with + PLAYLIST while you listen, or</span>
+          <Link href="/playlists/make" className="btn-mini">+ MAKE MUSIC PLAYLIST</Link>
         </p>
       )}
     </section>

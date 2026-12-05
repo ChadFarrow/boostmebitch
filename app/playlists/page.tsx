@@ -18,8 +18,8 @@ import { BRAND } from '@/lib/brand';
 // a playing episode does not interrupt it. No bottom padding: the layout
 // footer is the one clearance for the mini-player and the dock (docs/ui.md).
 export const metadata: Metadata = {
-  title: `Playlists — ${BRAND.displayName}`,
-  description: 'Podcasting 2.0 playlists — tracks from hundreds of independent feeds.',
+  title: `Music playlists — ${BRAND.displayName}`,
+  description: 'Podcasting 2.0 music playlists — tracks from hundreds of independent feeds.',
 };
 
 export default function Page() {
