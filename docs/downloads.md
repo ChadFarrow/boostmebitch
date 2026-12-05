@@ -134,19 +134,71 @@ the enclosure answers this in one command.
   only ever makes a Blob of it, and reflecting a hostile host's `text/html` would
   let it execute in *our* origin, which holds the NWC credential and the nsec. Same
   reasoning `/api/transcript` states for its `text/plain`.
-- **`maxDuration = 300`.** A download is one long streamed response, and the default
-  would cut a large episode off mid-stream on a slow connection — which arrives as a
-  corrupt file rather than as a timeout. 90 MB at 300 KB/s is 300 s. If that ceiling
-  is ever hit in practice, the fix is range-chunked requests from the client, not a
-  bigger number. **It was hit on 2026-12-05** (Chad, Firefox): a 222 MB episode from
-  a host with no CORS, at about 94 KB/s, went red at 28 MB, and the runtime log of
-  the `ui-batch` deploy held four "Task timed out after 300 seconds" lines. A clean
-  short end that old now says so (`endedShortMessage`, `PROXY_TIME_LIMIT_MS`,
-  whose value `check:downloads` compares with this export): "Stopped after 28 MB of
-  222 MB: this host is too slow for our server's 5-minute limit. Play it online."
-  A retry meets the same limit until the range-chunked fix exists. Note the old
-  arithmetic too: the 90 MB case fits, but the largest episodes here are 200 MB and
-  more, so a host under about 700 KB/s never fitted.
+- **`maxDuration = 300`, and a slow file comes in PIECES.** A download used to be one
+  long streamed response, and 90 MB at 300 KB/s is 300 s — but the largest episodes
+  here are 200 MB and more, so a host under about 700 KB/s never fitted. **It was hit
+  on 2026-12-05** (Chad, Firefox): a 222 MB episode from a host with no CORS, at about
+  94 KB/s, went red at 28 MB, and the runtime log of the `ui-batch` deploy held four
+  "Task timed out after 300 seconds" lines. The fix is the one this bullet always
+  named, range-chunked requests from the client, and Chad accepted its cost ("do the
+  Vercel pieces for slow episodes"): see "A slow proxied download, in pieces" below.
+  `PROXY_TIME_LIMIT_MS` mirrors this export; `check:downloads` compares the two.
+
+### A slow proxied download, in pieces
+
+The route ends its own answer at `PROXY_PIECE_MS` (270 s from the request's arrival,
+30 s under the limit), and the client asks for the rest with `?from=<bytes it
+holds>`. The rules are in `download-rules.ts` ("A slow proxied download, in pieces"),
+pinned by `check:downloads`, `check:audiowire` and `e2e:audiopieces`:
+
+- **The route's own end is a TIMER** (`endPieceAt`), not a clock check per chunk: a
+  stalled host sends no chunk, and the check would never run.
+- **It ends CLEANLY only when the answer stated a length.** The client counts a short
+  body and continues. With no stated length a clean end would read as a whole file
+  and be stored cut, so the stream ERRORS instead, as `capBytes` does.
+- **The host is asked for `Range: bytes=N-` built from the parsed number**
+  (`parseResumeFrom`: digits only, no leading zero, under `MAX_DOWNLOAD_BYTES`), and
+  with `Accept-Encoding: identity` on every request: a range counts ENCODED bytes and
+  `fetch` decodes. Only a `206` whose `Content-Range` starts at exactly `N`, with a
+  known total and no `Content-Encoding`, is passed on (`pieceVerdict`); anything else
+  is answered `416`, which the client reads as "this host cannot continue". The `413`
+  test reads the WHOLE file's total, not the piece's length.
+- **A piece joins only the file it belongs to.** Every answer carries
+  `X-Range-Start`, `X-Total-Length` and `X-Source-Validator` (a strong `ETag`, else
+  an HTTP-date `Last-Modified`, short and printable, `sourceValidator`). The client
+  takes the total and the validator from the FIRST answer and refuses a piece whose
+  start, total or validator differs (`pieceMatches`): "The episode changed on its
+  host while it downloaded." **No validator, no resume**: a length alone cannot tell
+  an edited episode from the same one. **The bytes are counted against the total
+  both ways**: a host whose 206 sends more than its `Content-Range` says ran past
+  the file, and the same words refuse it (`endedLong`). Nothing else would: Next
+  strips `Content-Length`, so the browser does not count a body, and the first
+  version caught only a SHORT file and stored a longer one as whole (#813's
+  security review).
+- **A short end and a broken read continue the same way.** A piece request that meets
+  our own 429 (the 6/min limit is shared with every proxied download) or a failed
+  fetch waits `PIECE_RETRY_MS` and asks again, `PIECE_ATTEMPTS` times in all, so what
+  is held is not thrown away on the first refusal. `MAX_EMPTY_PIECES` pieces in a row
+  with no byte, or `MAX_PIECES` in all, end it (`resumeVerdict`).
+- **What it says when it cannot go on** (`stoppedShortMessage`): a host that cannot
+  continue, after a whole piece, is "too slow to download through our server, and it
+  cannot continue a download. Play it online." A younger short end keeps "Retry it."
+  An answer with NO stated length that the route ended at the piece limit arrives
+  as a broken read, not a short one, and says the same "too slow" words
+  (`brokenReadMessage`): with no total there is no next piece, and "The
+  connection broke… Retry it." would send the listener round the same loop.
+- **The pieces stay in MEMORY until the file is whole**, and the one atomic
+  `cache.put` stays: nothing partial is written, so a reload starts again from 0.
+
+**What it costs.** One function run of up to 270 s per piece, and the file's bytes
+once: EP 020 (222 MB at 94 KB/s) is about 9 runs. A host fast enough for one run
+still takes one. **And memory**: such a file used to die at 28 MB; now the whole of
+it is held in the tab for as long as it takes (about 40 minutes for EP 020), beside a
+second download if the overlap started one, before the `Blob` and the `put` copy it.
+Whether iOS Safari keeps a tab alive through that was NOT tested. Writing the pieces
+to storage as they arrive would remove it, and would give up the atomic `put`: that
+trade is Chad's decision, not part of this change.
+
 - **The length travels on `X-Expected-Length`, never on `Content-Length` alone.**
   Next 15.5.29 drops `content-length`, `content-encoding` and `transfer-encoding`
   from every route handler's response (`FORBIDDEN_HEADERS` in
@@ -1199,10 +1251,12 @@ something still waiting is honoured and never issues a fetch.
   them. DOWNLOAD ALBUM and DOWNLOAD + QUEUE ALL are the two exceptions, and they
   are because they put that screen back: the total before the press, and a
   question before the spend (above). A third needs both guards and Chad's yes.
-- **Range requests and resuming a partial download.** (Not the playback position,
-  which docs/ui.md calls "resume".) It needs partial bytes kept somewhere, and a
-  half-written entry is the class of bug the Cache API's atomic `put` avoids
-  entirely.
+- **Resuming a partial download across a reload, or from a host directly.** (Not
+  the playback position, which docs/ui.md calls "resume".) Pieces exist only inside
+  one proxied download, in memory ("A slow proxied download, in pieces"). Keeping
+  partial bytes on disk is the half-written entry the Cache API's atomic `put` avoids
+  entirely, and a host's own `Content-Range` is unreadable cross-origin unless it
+  exposes it.
 - **A precaching service worker.** The section above is the argument: a
   network-first worker is not precaching. The three exceptions are the documents at
   `/`, `/downloads` and `/favorites`, precached because a first visit otherwise leaves nothing

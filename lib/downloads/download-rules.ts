@@ -230,8 +230,11 @@ export function roomVerdict(
  * Relative, not absolute: the route is same-origin by construction, so there is
  * no origin to get wrong and no CORS question to answer on the way back.
  */
-export function proxiedAudioUrl(sourceUrl: string): string {
-  return `/api/audio?url=${encodeURIComponent(sourceUrl)}`;
+export function proxiedAudioUrl(sourceUrl: string, from = 0): string {
+  const base = `/api/audio?url=${encodeURIComponent(sourceUrl)}`;
+  // `from` is a byte count this client counted itself, never feed text; the
+  // route parses it again (`parseResumeFrom`) all the same.
+  return Number.isSafeInteger(from) && from > 0 ? `${base}&from=${from}` : base;
 }
 
 /**
@@ -288,15 +291,27 @@ export function proxyBodyLength(upstream: { get(name: string): string | null }):
  * - **`no-store`**: the URL carries a third party's address and the body is
  *   someone's episode.
  */
-export function audioProxyHeaders(upstream: { get(name: string): string | null }): Headers {
+export function audioProxyHeaders(
+  upstream: { get(name: string): string | null },
+  piece: PieceVerdict | null = null,
+): Headers {
   const headers = new Headers();
   headers.set('Content-Type', 'application/octet-stream');
   headers.set('X-Content-Type-Options', 'nosniff');
-  const length = proxyBodyLength(upstream);
+  // A piece's length is the host's `Content-Range`, checked by `pieceVerdict`.
+  const length = piece?.ok ? piece.length : proxyBodyLength(upstream);
   if (length !== null) {
     headers.set(PROXY_LENGTH_HEADER, String(length));
     headers.set('Content-Length', String(length));
   }
+  // The whole file's length and where this body starts, so the client can ask
+  // for the rest (`resumeVerdict`). The first answer starts at 0 and its total
+  // is its own length.
+  const total = piece?.ok ? piece.total : length;
+  if (total !== null) headers.set(PROXY_TOTAL_HEADER, String(total));
+  headers.set(PROXY_START_HEADER, String(piece?.ok ? piece.start : 0));
+  const validator = sourceValidator(upstream);
+  if (validator !== null) headers.set(PROXY_VALIDATOR_HEADER, validator);
   headers.set('Cache-Control', 'no-store');
   return headers;
 }
@@ -336,6 +351,18 @@ export function statedDownloadBytes(
  */
 export function endedShort(proxied: boolean, receivedBytes: number, statedBytes: number | null): boolean {
   return proxied && statedBytes !== null && receivedBytes < statedBytes;
+}
+
+/**
+ * The other way a proxied file can disagree with its stated total: MORE bytes
+ * than it said. Each piece's `Content-Range` states the whole file's size, but
+ * nothing counts a host's body against it — Next strips `Content-Length`, so
+ * the browser cannot either. A longer file is not the episode: refused, never
+ * stored as whole (#813's security review). A host's own answer is not judged:
+ * a gzipped body decodes to a different length than its header.
+ */
+export function endedLong(proxied: boolean, receivedBytes: number, statedBytes: number | null): boolean {
+  return proxied && statedBytes !== null && receivedBytes > statedBytes;
 }
 
 /**
@@ -736,27 +763,244 @@ export function brokeOffMessage(receivedBytes: number, totalBytes: number | null
  */
 export const PROXY_TIME_LIMIT_MS = 300_000;
 
+// --- a slow proxied download, in pieces ---------------------------------------
+//
+// Chad, 2026-12-05, Firefox: a 222 MB episode from a host with no CORS, at about
+// 94 KB/s, went red at 10-15% — *"it just said it stopped, basically"*. Vercel
+// had ended `/api/audio` at 300 s (four "Task timed out after 300 seconds" lines
+// in the runtime log): 300 s at 94 KB/s is 28 MB, 12.7% of the file, and a
+// retry met the same limit at the same place. Chad's answer on the cost: "do the
+// Vercel pieces for slow episodes".
+//
+// So the route ENDS ITS OWN BODY before the limit (`endPieceAt`), and the client
+// asks for the rest from the byte it holds (`?from=N`). The route asks the host
+// for `Range: bytes=N-` and passes on only a `206` whose `Content-Range` starts
+// at N (`pieceVerdict`). The pieces stay in the client's memory until the file
+// is whole, and the ONE atomic `cache.put` stays: nothing partial is ever
+// written, so a reload loses the pieces and starts again, as before.
+//
+// Each piece is one function run of up to 270 s and the bytes of that piece, so
+// a 222 MB file at 94 KB/s is about 9 runs; a fast host still takes one.
+
 /**
- * What to say when a PROXIED download ended cleanly with bytes missing
- * (`endedShort`).
- *
- * Chad, 2026-12-05, Firefox: a 222 MB episode from a host with no CORS, at about
- * 94 KB/s, went red at 10-15% — *"it just said it stopped, basically"*. It had
- * said "The download stopped before the end of the episode. Retry it." The
- * cause was Vercel ending `/api/audio` at 300 s (four "Task timed out after 300
- * seconds" lines in the runtime log): 300 s at 94 KB/s is 28 MB, 12.7% of the
- * file. A retry meets the same limit at the same place, so that case says so
- * and sends the listener to the one thing that works, playing it online (the
- * `<audio>` element needs no CORS). The client's clock starts before the
- * server's, so an elapsed time under the limit proves it was NOT the limit;
- * any short end that young keeps "Retry it."
+ * How long one `/api/audio` answer runs, from the request's arrival, before the
+ * route ends it itself: 30 s under {@link PROXY_TIME_LIMIT_MS}, for the header
+ * wait's share and a clean close. `check:downloads` pins the order.
  */
-export function endedShortMessage(receivedBytes: number, totalBytes: number, elapsedMs: number): string {
-  const how = `after ${sizeWords(receivedBytes)} of ${sizeWords(totalBytes)}`;
-  if (elapsedMs >= PROXY_TIME_LIMIT_MS) {
-    return `Stopped ${how}: this host is too slow for our server's ${PROXY_TIME_LIMIT_MS / 60_000}-minute limit. Play it online.`;
+export const PROXY_PIECE_MS = 270_000;
+
+/** The byte the body of an `/api/audio` answer starts at (0 for the first). */
+export const PROXY_START_HEADER = 'X-Range-Start';
+/** The whole file's length, as the host stated it. Read from the FIRST answer only. */
+export const PROXY_TOTAL_HEADER = 'X-Total-Length';
+/**
+ * The host's validator for the file (`sourceValidator`). Every piece must carry
+ * the first one's, or the bytes are from a different file. No validator, no
+ * resume: a length alone cannot tell an edited episode from the same one.
+ */
+export const PROXY_VALIDATOR_HEADER = 'X-Source-Validator';
+
+/** At most this many pieces for one file: 64 × 270 s is 4.8 hours. */
+export const MAX_PIECES = 64;
+/** Pieces in a row that brought no byte before the download gives up. */
+export const MAX_EMPTY_PIECES = 2;
+/** A piece request that met our rate limit (429) or a failed fetch waits this long, then asks again. */
+export const PIECE_RETRY_MS = 15_000;
+/** How many times one piece is asked for before the download gives up. */
+export const PIECE_ATTEMPTS = 3;
+
+/**
+ * `?from=` of an `/api/audio` request: the byte to start at. `0` when it is
+ * absent (the whole file), `null` for anything else than a whole number of
+ * bytes inside {@link MAX_DOWNLOAD_BYTES}, which the route answers 400. The
+ * route builds the host's `Range` header from THIS number, never from the text.
+ */
+export function parseResumeFrom(raw: string | null): number | null {
+  if (raw === null) return 0;
+  if (!/^[1-9]\d{0,14}$/.test(raw)) return null;
+  const n = Number(raw);
+  return Number.isSafeInteger(n) && n < MAX_DOWNLOAD_BYTES ? n : null;
+}
+
+/**
+ * The host's validator for the file, or `null`: a STRONG `ETag`, else a
+ * `Last-Modified` in the HTTP date form. A weak `ETag` (`W/"…"`) does not
+ * promise the same bytes, so it is no validator for joining pieces. The host
+ * writes this text and the client compares it, so anything outside a short,
+ * printable form is refused rather than passed on.
+ */
+export function sourceValidator(upstream: { get(name: string): string | null }): string | null {
+  const etag = upstream.get('etag')?.trim() ?? '';
+  if (/^"[\x21\x23-\x7e]{1,128}"$/.test(etag)) return etag;
+  const lastModified = upstream.get('last-modified')?.trim() ?? '';
+  if (/^[A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT$/.test(lastModified)) return lastModified;
+  return null;
+}
+
+export type PieceVerdict =
+  | { ok: true; start: number; total: number; length: number }
+  | { ok: false; why: 'no-range' | 'encoded' | 'wrong-range' };
+
+/**
+ * Whether the host's answer to `Range: bytes=<from>-` is the rest of the file.
+ *
+ * - **Only a `206`.** A `200` is the whole file again: the host does not do
+ *   ranges, and its bytes from 0 joined after ours would be a corrupt file.
+ * - **No `Content-Encoding`.** A range counts the ENCODED bytes, and `fetch`
+ *   hands over decoded ones, so the offsets would not meet. The route asks for
+ *   `identity`; this refuses a host that sends an encoding anyway.
+ * - **`Content-Range: bytes <from>-<end>/<total>`**, starting at exactly
+ *   `from`, with a known total (`*` is refused) and an end inside it.
+ */
+export function pieceVerdict(status: number, upstream: { get(name: string): string | null }, from: number): PieceVerdict {
+  if (status !== 206) return { ok: false, why: 'no-range' };
+  if (upstream.get('content-encoding')?.trim()) return { ok: false, why: 'encoded' };
+  const m = /^bytes (\d{1,15})-(\d{1,15})\/(\d{1,15})$/.exec(upstream.get('content-range')?.trim() ?? '');
+  if (!m) return { ok: false, why: 'wrong-range' };
+  const start = Number(m[1]);
+  const end = Number(m[2]);
+  const total = Number(m[3]);
+  if (start !== from || end < start || end >= total) return { ok: false, why: 'wrong-range' };
+  return { ok: true, start, total, length: end - start + 1 };
+}
+
+/**
+ * The route's end for a body: `body`, ended by the route itself `msLeft` from
+ * now if the host has not finished by then.
+ *
+ * **A TIMER, not a check per chunk**: a stalled host sends no chunk, and a check
+ * that runs only when one arrives would never run — the function would hit
+ * Vercel's limit after all.
+ *
+ * **It ends CLEANLY only when the answer stated a length.** The client then
+ * counts a short body and asks for the rest. With no stated length a clean end
+ * would read as a whole file and be stored cut, so the stream ERRORS instead,
+ * as `capBytes` does past its cap: the client sees a broken connection.
+ */
+export function endPieceAt(
+  body: ReadableStream<Uint8Array>,
+  msLeft: number,
+  statedLength: boolean,
+): ReadableStream<Uint8Array> {
+  const reader = body.getReader();
+  let finished = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      timer = setTimeout(() => {
+        if (finished) return;
+        finished = true;
+        reader.cancel().catch(() => {});
+        if (statedLength) controller.close();
+        else controller.error(new Error('piece time limit'));
+      }, Math.max(0, msLeft));
+    },
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read();
+        if (finished) return;
+        if (done) {
+          finished = true;
+          clearTimeout(timer);
+          controller.close();
+          return;
+        }
+        controller.enqueue(value);
+      } catch (e) {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timer);
+        controller.error(e);
+      }
+    },
+    cancel(reason) {
+      finished = true;
+      clearTimeout(timer);
+      return reader.cancel(reason);
+    },
+  });
+}
+
+/**
+ * Whether the route's answer for the next piece continues THIS file: it starts
+ * at the byte the client holds, and it carries the first answer's total and
+ * validator. `changed` is the host's file changing between pieces (a new edit
+ * of the episode); joining those bytes would store a corrupt file.
+ */
+export function pieceMatches(
+  headers: { get(name: string): string | null },
+  expected: { from: number; total: number; validator: string },
+): 'ok' | 'changed' | 'wrong-start' {
+  if (headers.get(PROXY_TOTAL_HEADER) !== String(expected.total)) return 'changed';
+  if (headers.get(PROXY_VALIDATOR_HEADER) !== expected.validator) return 'changed';
+  if (headers.get(PROXY_START_HEADER) !== String(expected.from)) return 'wrong-start';
+  return 'ok';
+}
+
+export type ResumeVerdict = 'resume' | 'no-validator' | 'too-many' | 'no-progress';
+
+/**
+ * Whether a PROXIED download that ended short of its total (cleanly, or with a
+ * broken read) asks for the next piece. `pieces` is how many were asked for so
+ * far; `emptyRun` how many in a row brought no byte.
+ */
+export function resumeVerdict(r: { validator: string | null; pieces: number; emptyRun: number }): ResumeVerdict {
+  if (r.validator === null) return 'no-validator';
+  if (r.emptyRun >= MAX_EMPTY_PIECES) return 'no-progress';
+  if (r.pieces >= MAX_PIECES) return 'too-many';
+  return 'resume';
+}
+
+/**
+ * What a proxied download that stopped short says, by why it could not go on.
+ *
+ * `cannot-resume`: no validator, or the host refused a range (`pieceVerdict`).
+ * When the piece ran to the route's own end ({@link PROXY_PIECE_MS}), the host
+ * was simply too slow for one answer, and a retry meets the same end at the
+ * same place: say so, and send the listener to the one thing that works,
+ * playing it online (the `<audio>` element needs no CORS). The client's clock
+ * starts before the server's, so a younger piece did NOT reach that end, and
+ * keeps "Retry it."
+ */
+export function stoppedShortMessage(
+  why: 'cannot-resume' | 'changed' | 'too-many' | 'no-progress',
+  receivedBytes: number,
+  totalBytes: number | null,
+  pieceMs: number,
+): string {
+  const of = totalBytes && totalBytes > receivedBytes ? ` of ${sizeWords(totalBytes)}` : '';
+  const how = `after ${sizeWords(receivedBytes)}${of}`;
+  switch (why) {
+    case 'changed':
+      return 'The episode changed on its host while it downloaded. Retry it.';
+    case 'no-progress':
+      return `The download stopped ${how}: the host sent nothing more. Retry it.`;
+    case 'too-many':
+      return `Stopped ${how}: this host is too slow to download. Play it online.`;
+    case 'cannot-resume':
+      if (pieceMs >= PROXY_PIECE_MS) {
+        return `Stopped ${how}: this host is too slow to download through our server, and it cannot continue a download. Play it online.`;
+      }
+      return `The download stopped ${how}. Retry it.`;
   }
-  return `The download stopped ${how}. Retry it.`;
+}
+
+/**
+ * What a read that BROKE says. A proxied answer the route ended at
+ * PROXY_PIECE_MS with no stated length arrives as a broken read (`endPieceAt`
+ * errors it, so a cut file never reads as whole): with no total there is no
+ * next piece, and a retry meets the same end, so "Retry it." would send the
+ * listener round the same loop. Any other broken read is the connection.
+ */
+export function brokenReadMessage(
+  proxied: boolean,
+  receivedBytes: number,
+  totalBytes: number | null,
+  pieceMs: number,
+): string {
+  return proxied && pieceMs >= PROXY_PIECE_MS
+    ? stoppedShortMessage('cannot-resume', receivedBytes, totalBytes, pieceMs)
+    : brokeOffMessage(receivedBytes, totalBytes);
 }
 
 // --- the download gate: one at a time, unless the one running is slow --------
