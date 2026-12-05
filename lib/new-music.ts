@@ -1,6 +1,7 @@
 /**
- * NEW MUSIC — the pure half of the section on /favorites that shows new albums
- * from the artists (publisher feeds) the reader favorited.
+ * NEW MUSIC — the pure half of the section on /new (on /favorites until layout
+ * E) that shows new albums from the artists (publisher feeds) the reader
+ * favorited.
  *
  * **An artist is a favorited PUBLISHER FEED** (`<podcast:medium>publisher`), the
  * feed a music host publishes per artist to list that artist's albums as

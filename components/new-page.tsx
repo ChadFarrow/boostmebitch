@@ -19,7 +19,11 @@
 // The empty card is a CLAIM, so it waits for the same things /favorites waits
 // for: the first client tick (the store seeds favorites from localStorage at
 // module scope, so the server renders them empty) and, signed in, the relay
-// read (`favoritesSync` 'idle' or 'loading').
+// read (`favoritesSync` 'idle' or 'loading'). Only the EMPTY case waits, as on
+// /favorites: a device that already holds favorites shows its lists at once,
+// as the sections did on /favorites, and a held read never blanks them. A
+// degraded read with nothing on the device gets `<FavoritesSyncNotice>` alone:
+// "nothing to check" would describe a read that failed as an empty library.
 
 import { useEffect, useId, useMemo, useState } from 'react';
 import Link from 'next/link';
@@ -49,6 +53,7 @@ export function NewPage() {
   const checking = useApp(
     (s) => !!s.identity && (s.favoritesSync === 'idle' || s.favoritesSync === 'loading'),
   );
+  const degraded = useApp((s) => !!s.identity && s.favoritesSync === 'degraded');
   const follows = useArtistFollows(npub);
   const hasArtists = useMemo(
     () => newMusicArtists(favoriteArtists(favorites), follows).length > 0,
@@ -81,13 +86,15 @@ export function NewPage() {
         </p>
       </div>
 
-      {!mounted || checking ? (
+      {/* Self-hiding unless signed in AND degraded. Above every branch, so the
+          reason a list is short is never inside the thing it explains. */}
+      <FavoritesSyncNotice />
+      {!mounted || (nothingToAsk && checking) ? (
         <p className="text-muted text-sm py-8">loading your favorites…</p>
       ) : nothingToAsk ? (
-        <NothingToAsk />
+        degraded ? null : <NothingToAsk />
       ) : (
         <>
-          <FavoritesSyncNotice />
           <UnderlineTabs
             className="mt-6"
             idBase={idBase}

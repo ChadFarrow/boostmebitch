@@ -880,7 +880,7 @@ album-wide room check, no question, and a pool in place of the queue, it fails
 
 ## Download + queue all (NEW EPISODES)
 
-**Favorites › NEW EPISODES offers one press for the whole list: download each
+**New › Episodes (Favorites › NEW EPISODES until layout E) offers one press for the whole list: download each
 episode, add it to the queue, then take its row off the list** (#793, from the
 installed Buddy app on Android: *"click a button that would automate the
 download, add to queue, and remove from list in that order for each episode"*).
