@@ -87,8 +87,9 @@ type Phase = 'idle' | 'checking' | 'done';
 
 const isPublisher = (f: FavoritePodcast) => f.medium?.toLowerCase() === 'publisher';
 
-/** The publisher feeds among the reader's favorites, as NEW MUSIC artists. */
-const favoriteArtists = (favs: Record<string, FavoritePodcast>): NewMusicArtist[] =>
+/** The publisher feeds among the reader's favorites, as NEW MUSIC artists.
+ *  Exported for /new, which shows a sentence where this section hides. */
+export const favoriteArtists = (favs: Record<string, FavoritePodcast>): NewMusicArtist[] =>
   Object.values(favs)
     .filter((f) => isPublisher(f) && !!f.podcastGuid)
     .map((f) => ({ podcastGuid: f.podcastGuid, url: f.url, title: f.title }));
