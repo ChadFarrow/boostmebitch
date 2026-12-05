@@ -391,6 +391,59 @@ answer instead.
 chose to keep. Deleting one to make room for another is a decision they did not ask
 for, and they may be about to get on a plane.
 
+### The estimate's quota is a LIMIT, not free space
+
+Chad, 2026-12-05, in Firefox on a Mac: a download stopped, and `/downloads` read
+*"699 MB of 123 GB used"*, so space looked plentiful. The 123 GB is the browser's
+limit for this site (Firefox and Chrome take a share of the disk's size), not the
+free space on the disk, and **no web API reports free disk space**. So a device can
+be full with the limit far away, and then `roomVerdict` says yes and the store
+refuses the bytes. Three rules follow:
+
+- **The Library line names the number for what it is**: "X stored by this site.
+  This browser lets it keep up to Y; the device can fill up first." Never "of Y
+  used", which reads as a meter with Y − X left.
+- **"No space" is said only when the browser said so** (`isQuotaError`:
+  `QuotaExceededError`, and old Firefox's `NS_ERROR_DOM_QUOTA_REACHED`), and with
+  the numbers that tell which full it is (`noSpaceMessage`): over the limit says
+  *remove a download*; under it says *the device itself may be full, free some
+  space*; no estimate says both. Any other store failure names its error
+  (`storeFailedMessage`) and says nothing about space: the old catch called EVERY
+  failed put "Not enough space", so a blocked store sent the listener deleting
+  downloads for nothing.
+- **The way out is a link, rendered from the TYPED reason** (`DownloadState.reason
+  === 'no-space'`, the batch's `no-room` stop), never from the message's words:
+  `<NoSpaceLink>` to Library › Downloaded.
+
+**A refusal stops what would be refused next.** A store that refused one file
+refuses the next one too, after spending its download. So a `no-space` refusal
+refuses every download still WAITING in the manager without fetching it ("Not
+started: no space for downloads…", `refuseWaiting`), and DOWNLOAD + QUEUE ALL stops
+at that row (`batchStep`: `downloadTried` + `noSpace` is `stop-no-room`, the same
+stop as the estimate's). It pauses by the STEP that failed, not by an error's
+name: a network break still leaves its row and goes on. A download already
+running beside it is left to finish: it may be smaller and fit.
+
+**An IndexedDB write resolves when its TRANSACTION commits, not its request.** A
+put's `onsuccess` fires before the commit, and a quota failure arrives later as
+the transaction's `abort` (`tx.error`). `withStore` resolved on the request, so a
+record that never reached disk read as saved. Every non-read `withStore` now waits
+for `oncomplete` and rejects on `onabort`.
+
+**`persist()` stays as it is**: asked once, lazily, after the first stored
+download (`requestPersistence`). Firefox shows the listener a prompt for it; Chrome
+decides by itself; Safari does not grant it. Asking up front would put a browser
+prompt in front of a press the listener has not made yet, and persistence does not
+make room: it only protects what is stored from eviction.
+
+**Proof:** `npm run e2e:storagefull`. EARLY: `estimate()` stubbed to a 5.0 GB limit
+with 4.7 GB used refuses the press and a row's own ↓ before one request, with the
+numbers and the link. LATE: CDP `Storage.overrideQuotaForOrigin` gives the origin
+5 MB while `estimate()` still reports the real limit (Chad's case): the run stores
+the first 3 MB file, the store refuses the second, the run stops, the third is never
+requested; downloads waiting behind a refused one are refused unstarted; the link
+opens `/downloads`, a delete makes room, and RETRY stores the file.
+
 ### Delete after playing is the listener's rule, never ours
 
 Asked for in issue #460 by a listener who downloads everything in their queue:
@@ -1081,7 +1134,10 @@ the line under the button names it (`plan.left`, `'unplayable'`).
   download goes on.
 - **A full queue** stops the run *before* the next download.
 - **No room** for the whole spend refuses the press before anything starts
-  (the album's check); no room for one episode stops the run once.
+  (the album's check); no room for one episode stops the run once — and so does
+  a download the STORE refused for space after the estimate said yes (see "The
+  estimate's quota is a LIMIT, not free space"). Both say it with the browser's
+  numbers and link to Library › Downloaded.
 - **An account switch** stops it: the list and the queue belong to the account
   the press was made in.
 - **A failure** — a feed that did not answer, a download that did not finish,

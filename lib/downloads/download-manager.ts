@@ -1,6 +1,6 @@
 import { artCandidates, deletesAfterPlay } from '../util';
 import type { Episode, Podcast } from '../types';
-import { DOWNLOAD_GATE_TICK_MS, DownloadSlots, albumPlan, chaptersRequestUrl, downloadKey, isDownloadable, newEpisodesBatchPlan, transcriptRequestUrl } from './download-rules';
+import { DOWNLOAD_GATE_TICK_MS, DownloadSlots, NOT_STARTED_NO_SPACE, albumPlan, chaptersRequestUrl, downloadKey, isDownloadable, isQuotaError, newEpisodesBatchPlan, noSpaceMessage, transcriptRequestUrl } from './download-rules';
 import type { AlbumPlan, AlbumTrackState, BatchPlan } from './download-rules';
 import * as cache from './downloads-cache';
 import * as db from './downloads-db';
@@ -48,6 +48,9 @@ export interface DownloadState {
   fraction: number | null;
   /** Written to be shown to a person, not logged. */
   error?: string;
+  /** Why it failed, where a surface or the batch must ACT on it: the device
+   *  would not store it. Read this, never the words of `error`. */
+  reason?: 'no-space';
 }
 
 const IDLE: DownloadState = { status: 'idle', fraction: null };
@@ -76,6 +79,7 @@ export interface DownloadsBackend {
   deleteDocs: typeof cache.deleteDocs;
   requestPersistence: typeof cache.requestPersistence;
   hasRoomFor: typeof cache.hasRoomFor;
+  estimateUsage: typeof cache.estimateUsage;
   putRecord: typeof db.putRecord;
   getAllRecords: typeof db.getAllRecords;
   deleteRecord: typeof db.deleteRecord;
@@ -94,6 +98,7 @@ const realBackend: DownloadsBackend = {
   deleteDocs: cache.deleteDocs,
   requestPersistence: cache.requestPersistence,
   hasRoomFor: cache.hasRoomFor,
+  estimateUsage: cache.estimateUsage,
   putRecord: db.putRecord,
   getAllRecords: db.getAllRecords,
   deleteRecord: db.deleteRecord,
@@ -118,6 +123,9 @@ export class DownloadManager {
   private byItemGuid = new Map<string, string>();
   private states = new Map<string, DownloadState>();
   private controllers = new Map<string, AbortController>();
+  /** Downloads that were WAITING when one before them was refused for space:
+   *  aborted unstarted, and shown as refused rather than cancelled. */
+  private refusedForSpace = new Set<string>();
   /**
    * The promise of each download queued or running, by key. A second
    * `download()` of the same file returns THIS, so it resolves when the bytes
@@ -428,14 +436,21 @@ export class DownloadManager {
       return true;
     } catch (e) {
       if (isAbort(e)) {
+        if (this.refusedForSpace.delete(key)) {
+          this.setState(key, { status: 'error', fraction: null, error: NOT_STARTED_NO_SPACE, reason: 'no-space' });
+          return false;
+        }
         // The user cancelled. Not an error state — back to idle, so the button
         // reads as something they can press again.
         this.setState(key, null);
         return false;
       }
-      this.setState(key, { status: 'error', fraction: null, error: messageFor(e) });
+      const noSpace = e instanceof cache.DownloadRefused && e.reason === 'no-space';
+      this.setState(key, { status: 'error', fraction: null, error: messageFor(e), ...(noSpace ? { reason: 'no-space' as const } : {}) });
+      if (noSpace) this.refuseWaiting(key);
       return false;
     } finally {
+      this.refusedForSpace.delete(key);
       this.controllers.delete(key);
       if (acquired) this.release(key);
     }
@@ -496,6 +511,10 @@ export class DownloadManager {
       await this.backend.putRecord(record);
     } catch (e) {
       await this.backend.deleteBytes(key).catch(() => {});
+      // The record is the second store, and it can be the one refused.
+      if (isQuotaError((e as { name?: unknown } | null)?.name)) {
+        throw new cache.DownloadRefused(noSpaceMessage(await this.backend.estimateUsage().catch(() => null), sizeBytes), 'no-space');
+      }
       throw e;
     }
     this.remember(record);
@@ -544,6 +563,27 @@ export class DownloadManager {
 
   async cancel(key: string): Promise<void> {
     this.controllers.get(key)?.abort();
+  }
+
+  /**
+   * The device refused to store `failedKey`: every download still WAITING for
+   * its turn would spend its whole file to be refused the same way, so each is
+   * refused now, unstarted (`NOT_STARTED_NO_SPACE`). One already running goes
+   * on: it may be smaller, or a delete may make room before it ends. A press
+   * after this — RETRY, a ↓ — starts as any press does: nothing is blocked.
+   */
+  private refuseWaiting(failedKey: string) {
+    for (const [k, controller] of this.controllers) {
+      if (k === failedKey || this.states.get(k)?.status !== 'queued') continue;
+      this.refusedForSpace.add(k);
+      controller.abort();
+    }
+  }
+
+  /** The no-space sentence for `bytes` with this browser's numbers, for a
+   *  refusal made before anything is fetched (DOWNLOAD + QUEUE ALL). */
+  async noSpaceText(bytes: number | null | undefined, many = false): Promise<string> {
+    return noSpaceMessage(await this.backend.estimateUsage().catch(() => null), bytes, many);
   }
 
   // --- albums ----------------------------------------------------------------

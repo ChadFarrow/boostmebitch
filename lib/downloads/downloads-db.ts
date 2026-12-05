@@ -144,7 +144,20 @@ async function withStore<T>(
 ): Promise<T> {
   const db = await openDb();
   const tx = db.transaction(STORE, mode);
-  return promisify(fn(tx.objectStore(STORE)));
+  const result = promisify(fn(tx.objectStore(STORE)));
+  if (mode === 'readonly') return result;
+  // A WRITE is done when its transaction COMMITS, not when its request
+  // succeeds: a full store aborts the transaction AFTER the request's success
+  // (QuotaExceededError on `tx.error`). Resolving on the request let a record
+  // that never reached disk read as saved — remembered in memory, gone after a
+  // reload, its bytes orphaned in the cache.
+  const committed = new Promise<void>((resolve, reject) => {
+    tx.oncomplete = () => resolve();
+    tx.onabort = () => reject(tx.error ?? new DOMException('indexedDB transaction aborted', 'AbortError'));
+    tx.onerror = () => {}; // the abort that follows carries the error
+  });
+  const [value] = await Promise.all([result, committed]);
+  return value;
 }
 
 export async function putRecord(record: DownloadRecord): Promise<void> {
