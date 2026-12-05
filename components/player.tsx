@@ -1188,7 +1188,7 @@ export function Player() {
   handBackVideo.current = () => {
     const key = bgAudioKeyRef.current;
     if (key === null) return false;
-    // Cleared NOW, not at the next render: \`focus\` arrives on the same return,
+    // Cleared NOW, not at the next render: `focus` arrives on the same return,
     // and a second pass would log and write the position twice.
     bgAudioKeyRef.current = null;
     const cur = useApp.getState().current;

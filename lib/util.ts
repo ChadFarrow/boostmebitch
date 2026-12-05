@@ -5691,16 +5691,6 @@ export function speedShowKey(
 }
 
 /**
- * Whether this browser plays HLS natively on a plain `<audio>` — Safari, which
- * on an iPhone is every browser, and any other browser whose `canPlayType`
- * says so. That is where a live stream is sent to the
- * `<audio>` rather than the `<video>` until the listener asks for the picture
- * (`<Player>`'s `hlsOnAudio`): iOS pauses a backgrounded `<video>` that has a
- * video track, so a live show on the video element stopped when the screen
- * turned off, while the `<audio>` keeps playing. Asked once; false on the
- * server.
- */
-/**
  * Whether this browser PAUSES a `<video>` when the page leaves the screen —
  * iOS and iPadOS WebKit, which is every iPhone browser, the installed app and
  * the Capacitor shell. WebKit gives a media element with a video track the
@@ -5717,6 +5707,16 @@ export function backgroundPausesVideo(): boolean {
   return /\b(?:iPhone|iPad|iPod)\b/.test(ua) || (/\bMacintosh\b/.test(ua) && (navigator.maxTouchPoints ?? 0) > 1);
 }
 
+/**
+ * Whether this browser plays HLS natively on a plain `<audio>` — Safari, which
+ * on an iPhone is every browser, and any other browser whose `canPlayType`
+ * says so. That is where a live stream is sent to the
+ * `<audio>` rather than the `<video>` until the listener asks for the picture
+ * (`<Player>`'s `hlsOnAudio`): iOS pauses a backgrounded `<video>` that has a
+ * video track, so a live show on the video element stopped when the screen
+ * turned off, while the `<audio>` keeps playing. Asked once; false on the
+ * server.
+ */
 let nativeHlsAudio: boolean | null = null;
 export function canPlayNativeHlsAudio(): boolean {
   if (typeof document === 'undefined') return false;

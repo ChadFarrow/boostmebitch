@@ -169,7 +169,7 @@ const press = async (expr) => {
 const PLAY = `([...document.querySelectorAll('button[aria-label="Play"]')].find((b) => /PLAY/.test(b.textContent) && !b.closest('${MINI_BAR}')) ?? document.querySelector('${MINI_BAR} button[aria-label="Play"]'))`;
 const VIDEO_BTN = `[...document.querySelectorAll('[data-video-toggle] button')].find((b) => /video/i.test(b.textContent) && b.offsetParent)`;
 // On a phone the Audio | Video switch is in the fullscreen player; the mini-bar's
-// copy is \`hidden sm:inline-flex\`. The title button opens it.
+// copy is `hidden sm:inline-flex`. The title button opens it.
 const OPEN_FULL = `document.querySelector('${MINI_BAR} button[aria-label^="Open fullscreen player"]')`;
 const PAUSE_BTN = `document.querySelector('${MINI_BAR} button[aria-label="Pause"]')`;
 // The Pause a finger can reach: the fullscreen player covers the mini-bar.
@@ -195,7 +195,7 @@ const show = async () => {
 async function openAndPlay(guid, ua, prep) {
   await send('Emulation.setUserAgentOverride', { userAgent: ua ?? DESKTOP_UA });
   // Each case starts clean: the app restores the last item from storage, and
-  // it writes the current one back on \`pagehide\`, so the origin is cleared
+  // it writes the current one back on `pagehide`, so the origin is cleared
   // from a blank page, after the app has gone.
   await send('Page.navigate', { url: 'about:blank' });
   await wait(500);
@@ -257,11 +257,11 @@ if (await openAndPlay(VOD, IPHONE)) {
 // ---- 1b. Quick turns: the second event arrives before the new element has
 // loaded. Both events go in ONE evaluation with one macrotask between them:
 // React commits the first event's update in a microtask, so by the second one
-// the other element has its new \`src\` and has not reached \`loadedmetadata\`
-// (its \`currentTime\` reads 0). No network delay can make that window: Chrome
+// the other element has its new `src` and has not reached `loadedmetadata`
+// (its `currentTime` reads 0). No network delay can make that window: Chrome
 // serves a file it just played from its media cache.
 console.log('\n1b. Quick turns on the same episode: back, or away again, before the other element has loaded');
-/** Fire \`first\`, let one macrotask pass, report the other element, fire \`second\`. */
+/** Fire `first`, let one macrotask pass, report the other element, fire `second`. */
 const turn = (first, second, other) => js(`(async () => {
   const fire = (st) => { window.__vis(st); document.dispatchEvent(new Event('visibilitychange')); if (st === 'visible') window.dispatchEvent(new Event('focus')); };
   fire('${first}');
