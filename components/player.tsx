@@ -191,6 +191,15 @@ const RESTORE_MAX_TRIES = 3;
 /** The item a `<PlaySource>` answer belongs to — the source effect's own deps. */
 const playSourceKey = (ep: Pick<Episode, 'id' | 'enclosureUrl'>) => `${ep.id}\n${ep.enclosureUrl}`;
 
+/** Whether `el.currentTime` is the element's real position. Before its
+ *  `loadedmetadata` an element reads 0 while `armStartSeek` still waits to seek
+ *  it to the stored position, so a hide or a return in that moment would write
+ *  0 and start the other element at the top. 0 itself is never worth writing:
+ *  the stored position is already there or near it. */
+function positionIsReal(el: HTMLMediaElement): boolean {
+  return el.readyState >= 1 && el.currentTime > 0;
+}
+
 export function Player() {
   // Per-field selectors, not a bare `useApp()`. In zustand v5 a selector-less
   // call re-renders on EVERY store write; <Player> is mounted in the root
@@ -1129,7 +1138,7 @@ export function Player() {
   // backgrounded <video> that has a video track and lets an <audio> play on,
   // so a listener who had 📺 Video on heard the show stop the moment they
   // switched apps or locked the phone, while the same show on Audio kept
-  // going (Chad, 2026-12-05, a Stream Road broadcast). So on the way out the
+  // going (Chad, iPhone, 2026-12-05). So on the way out the
   // player moves the item to the audio route — the same re-source the Audio
   // button makes, at the same position (a live item rejoins the live edge) —
   // and on the way back it puts the picture back.
@@ -1165,7 +1174,7 @@ export function Player() {
         logPlayback('bg.audio', { skip: 'no-audio-route', item: playbackItemId(ep) });
         return;
       }
-      if (!isLiveRef.current) setPosition(v.currentTime);
+      if (!isLiveRef.current && positionIsReal(v)) setPosition(v.currentTime);
       logPlayback('bg.audio', { item: playbackItemId(ep), t: Math.round(v.currentTime) });
       flushSync(() => setBgAudioKey(epKey(ep)));
     }
@@ -1173,20 +1182,26 @@ export function Player() {
     return () => document.removeEventListener('visibilitychange', onHide);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  /** Put the picture back after a background hand-off. True when there was one
-   *  to undo — the caller (`onForeground`) then leaves this return alone. */
+  /** Put the picture back after a background hand-off. True when it re-sourced
+   *  the <video> — the caller (`onForeground`) then leaves this return alone. */
   const handBackVideo = useRef<() => boolean>(() => false);
   handBackVideo.current = () => {
     const key = bgAudioKeyRef.current;
     if (key === null) return false;
+    // Cleared NOW, not at the next render: \`focus\` arrives on the same return,
+    // and a second pass would log and write the position twice.
+    bgAudioKeyRef.current = null;
     const cur = useApp.getState().current;
     const same = !!cur && epKey(cur.episode) === key;
-    // The <video> starts where the <audio> got to. An item that changed while
-    // hidden routes as it would anyway (its `videoMode` was reset on play).
-    if (same && !isLiveRef.current && audio.current) setPosition(audio.current.currentTime);
     logPlayback('bg.video', { same });
-    skipForegroundNudgeUntil.current = performance.now() + 5000;
     setBgAudioKey(null);
+    // An item that changed while hidden routes as it would anyway (its
+    // `videoMode` was reset on play): nothing is re-sourced, so the return is
+    // an ordinary one and the nudge below must still see it.
+    if (!same) return false;
+    // The <video> starts where the <audio> got to.
+    if (!isLiveRef.current && audio.current && positionIsReal(audio.current)) setPosition(audio.current.currentTime);
+    skipForegroundNudgeUntil.current = performance.now() + 5000;
     return true;
   };
 

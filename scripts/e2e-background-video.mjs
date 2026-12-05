@@ -41,6 +41,7 @@ await requireApp(`${APP}/privacy`,
 const HGH = 'ac746d09-7c3b-5bcd-b28a-f12d6456ca8f';
 const VOD = 'e2e-bgvideo-vod';
 const LIVE = 'e2e-bgvideo-live';
+const NEXT = 'e2e-bgvideo-next';
 const IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1';
 
 const dir = mkdtempSync(join(tmpdir(), 'bmb-bgvideo-'));
@@ -104,6 +105,12 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
       window.__plays.push({ tag: this.tagName, src: this.getAttribute('src') || '' });
       return orig.apply(this, arguments);
     };
+    // The lock-screen actions, so a case can press ⏭ while the page is hidden.
+    window.__ms = {};
+    if (navigator.mediaSession) {
+      const set = navigator.mediaSession.setActionHandler.bind(navigator.mediaSession);
+      navigator.mediaSession.setActionHandler = (a, h) => { window.__ms[a] = h; return set(a, h); };
+    }
     window.__vis = (state) => {
       Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state });
       Object.defineProperty(document, 'hidden', { configurable: true, get: () => state === 'hidden' });
@@ -136,7 +143,10 @@ on(async (m) => {
       vod.alternateEnclosures = [{ type: 'video/mp4', title: 'Video', source: `${ORIGIN}/video.mp4`, height: 180 }];
       const live = strip({ ...base, id: -990012, guid: LIVE, title: 'E2E background video live', liveStatus: 'live',
         liveStartTime: now - 600, liveEndTime: now + 3600, enclosureUrl: `${ORIGIN}/live.m3u8`, enclosureType: 'application/x-mpegURL' });
-      data.episodes = [vod, live, ...data.episodes.filter((e) => !e.liveStatus)];
+      // An audio-only episode, the next item in the Up Next queue for case 1c.
+      const next = strip({ ...base, id: -990013, guid: NEXT, title: 'E2E background video next', duration: 120,
+        enclosureUrl: `${ORIGIN}/audio.mp3`, enclosureType: 'audio/mpeg' });
+      data.episodes = [vod, next, live, ...data.episodes.filter((e) => !e.liveStatus)];
     }
     await fulfill(JSON.stringify(data), responseStatusCode,
       (responseHeaders ?? []).filter((h) => !/^content-(length|encoding)$/i.test(h.name)));
@@ -154,7 +164,9 @@ const press = async (expr) => {
     await send('Input.dispatchMouseEvent', { type, x: box.x, y: box.y, button: 'left', clickCount: 1 });
   }
 };
-const PLAY = `[...document.querySelectorAll('button[aria-label="Play"]')].find((b) => /PLAY/.test(b.textContent) && !b.closest('${MINI_BAR}'))`;
+// The page's PLAY, or — when the Up Next queue's head is this item and the
+// player has loaded it (case 1c) — the mini-bar's ▶.
+const PLAY = `([...document.querySelectorAll('button[aria-label="Play"]')].find((b) => /PLAY/.test(b.textContent) && !b.closest('${MINI_BAR}')) ?? document.querySelector('${MINI_BAR} button[aria-label="Play"]'))`;
 const VIDEO_BTN = `[...document.querySelectorAll('[data-video-toggle] button')].find((b) => /video/i.test(b.textContent) && b.offsetParent)`;
 // On a phone the Audio | Video switch is in the fullscreen player; the mini-bar's
 // copy is \`hidden sm:inline-flex\`. The title button opens it.
@@ -180,7 +192,7 @@ const show = async () => {
   await js(`(() => { window.__vis('visible'); document.dispatchEvent(new Event('visibilitychange')); window.dispatchEvent(new Event('focus')); return 1; })()`);
 };
 
-async function openAndPlay(guid, ua) {
+async function openAndPlay(guid, ua, prep) {
   await send('Emulation.setUserAgentOverride', { userAgent: ua ?? DESKTOP_UA });
   // Each case starts clean: the app restores the last item from storage, and
   // it writes the current one back on \`pagehide\`, so the origin is cleared
@@ -188,8 +200,12 @@ async function openAndPlay(guid, ua) {
   await send('Page.navigate', { url: 'about:blank' });
   await wait(500);
   await send('Storage.clearDataForOrigin', { origin: new URL(APP).origin, storageTypes: 'local_storage,session_storage,indexeddb,cache_storage,service_workers' });
+  if (prep && !await prep()) return false;
   await send('Page.navigate', { url: `${APP}/?podcast=${HGH}&episode=${guid}` });
-  if (!await until(`!!${PLAY}`, 40000)) { t.fail(`${guid}: the item shows a PLAY button`, await js('document.title')); return false; }
+  if (!await until(`!!${PLAY}`, 40000)) {
+    t.fail(`${guid}: the item shows a PLAY button`, await js(`JSON.stringify([...document.querySelectorAll('button')].filter((b) => /play/i.test(b.textContent + (b.getAttribute('aria-label') ?? ''))).map((b) => (b.getAttribute('aria-label') ?? '') + '|' + b.textContent.trim().slice(0, 24)))`));
+    return false;
+  }
   await js(`localStorage.removeItem(Object.keys(localStorage).find((k) => k.startsWith('bmb:plog')) ?? 'x'); 1`);
   await wait(400);
   await press(PLAY);
@@ -236,6 +252,77 @@ if (await openAndPlay(VOD, IPHONE)) {
   const back = log.findIndex((l) => / bg\.video /.test(l));
   const resources = back < 0 ? -1 : log.slice(back).filter((l) => / src el=v /.test(l)).length;
   t.ok('the return re-sources the <video> exactly ONCE (visibilitychange + focus, past the 1.5 s nudge)', resources === 1, log.slice(Math.max(0, back)).join(' | '));
+}
+
+// ---- 1b. Quick turns: the second event arrives before the new element has
+// loaded. Both events go in ONE evaluation with one macrotask between them:
+// React commits the first event's update in a microtask, so by the second one
+// the other element has its new \`src\` and has not reached \`loadedmetadata\`
+// (its \`currentTime\` reads 0). No network delay can make that window: Chrome
+// serves a file it just played from its media cache.
+console.log('\n1b. Quick turns on the same episode: back, or away again, before the other element has loaded');
+/** Fire \`first\`, let one macrotask pass, report the other element, fire \`second\`. */
+const turn = (first, second, other) => js(`(async () => {
+  const fire = (st) => { window.__vis(st); document.dispatchEvent(new Event('visibilitychange')); if (st === 'visible') window.dispatchEvent(new Event('focus')); };
+  fire('${first}');
+  await new Promise((r) => setTimeout(r, 0));
+  const el = document.querySelector('${other}');
+  const at = { src: !!el?.getAttribute('src'), rs: el?.readyState, t: el?.currentTime };
+  fire('${second}');
+  if ('${second}' === 'hidden') document.querySelector('video')?.pause();
+  return JSON.stringify(at);
+})()`);
+if (await openAndPlay(VOD, IPHONE)) {
+  const t0 = (await state()).video.t;
+  const at1 = JSON.parse(await turn('hidden', 'visible', 'audio'));
+  t.ok('the return came while the <audio> was still loading (src set, readyState 0)', at1.src && at1.rs === 0, JSON.stringify(at1));
+  await wait(3500);
+  const s1 = await state();
+  t.ok('back before the <audio> loaded: the <video> plays on from where it was, not from 0', !!s1.video?.src && !s1.video.paused && s1.video.t >= t0 - 1, `before ${t0}, after ${s1.video?.t}`);
+  await hide();
+  await wait(2500);
+  const a0 = (await state()).audio.t;
+  const at2 = JSON.parse(await turn('visible', 'hidden', 'video'));
+  t.ok('the hide came while the <video> was still loading (src set, readyState 0)', at2.src && at2.rs === 0, JSON.stringify(at2));
+  await wait(3000);
+  const s2 = await state();
+  t.ok('away again before the <video> loaded: the <audio> plays on from where it was, not from 0', !!s2.audio?.src && !s2.audio.paused && s2.audio.t >= a0 - 1, `before ${a0}, after ${s2.audio?.t}`);
+  await show();
+  await wait(1500);
+}
+
+// ---- 1c. The item changes while hidden (a lock-screen ⏭): nothing to put back.
+console.log('\n1c. The lock screen skips to the next item while hidden');
+/** Put each item in the Up Next queue from its own page, so ⏭ has a next one. */
+async function queueBoth() {
+  for (const [guid, title] of [[VOD, 'E2E background video episode'], [NEXT, 'E2E background video next']]) {
+    await send('Page.navigate', { url: `${APP}/?podcast=${HGH}&episode=${guid}` });
+    const btn = `document.querySelector('button[aria-label="Add ${title} to the queue"]')`;
+    if (!await until(`!!${btn}`, 40000)) { t.fail(`${title}: the page offers "Add to the queue"`); return false; }
+    await press(btn);
+    if (!await until(`!!document.querySelector('button[aria-label="Remove ${title} from the queue"]')`, 5000)) { t.fail(`${title}: the press queues it`); return false; }
+  }
+  return true;
+}
+if (await openAndPlay(VOD, IPHONE, queueBoth)) {
+  const title0 = (await session()).title;
+  await hide();
+  await wait(2000);
+  const had = await js(`typeof window.__ms.nexttrack === 'function'`);
+  t.ok('the lock screen offers ⏭', had);
+  if (had) {
+    await js(`window.__ms.nexttrack({ action: 'nexttrack' }); 1`);
+    await until(`navigator.mediaSession.metadata?.title !== ${JSON.stringify(title0)}`, 15000);
+    await wait(2500);
+    await show();
+    await wait(3500);
+    const s = await state();
+    const log = await plog();
+    const back = log.findIndex((l) => / bg\.video same=0/.test(l));
+    t.ok('the return records the changed item (bg.video same=0)', back >= 0, log.slice(-8).join(' | '));
+    t.ok('the next item plays on the <audio>, and the <video> holds no source', !!s.audio?.src && !s.audio.paused && !s.video?.src, JSON.stringify(s));
+    t.ok('…and its title is on the lock screen', (await session()).title !== title0);
+  }
 }
 
 // ---- 2. A live HLS item on 📺 Video, iPhone: hand-off to the native <audio>, and back.
