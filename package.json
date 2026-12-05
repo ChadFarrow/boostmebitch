@@ -161,6 +161,7 @@
     "e2e:livepage": "node scripts/e2e-live-page-read.mjs",
     "e2e:searchfailed": "node scripts/e2e-search-failed.mjs",
     "e2e:walletscreens": "node scripts/e2e-wallet-screens.mjs",
+    "e2e:accountmenu": "node scripts/e2e-account-menu.mjs",
     "e2e:walletrail": "node scripts/e2e-wallet-balance-rail.mjs",
     "e2e:weblnrail": "node scripts/e2e-webln-rail.mjs",
     "e2e:explorerzaps": "node scripts/e2e-explorer-zaps.mjs",

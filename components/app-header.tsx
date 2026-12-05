@@ -142,8 +142,8 @@ export function AppHeader({ onHome }: { onHome?: () => void }) {
               icon in a row of 38px bordered chips, and it read as a control
               dropped in rather than placed — a rarely-touched preference
               sitting among the primary actions. It lives in the menus now:
-              <ThemeMenuLink> in <AccountMenu> (rendered by <NostrAuth>) and
-              <ThemeMenuRow> in <AuthControl>'s signed-out dropdown. One state
+              <ThemeMenuRow> in <AccountMenu> (rendered by <NostrAuth>) and
+              in <AuthControl>'s signed-out dropdown. One state
               has neither menu — a wallet connected with no Nostr identity —
               and <AuthControl> renders the bare icon itself for exactly that
               case, because it is the component that knows.

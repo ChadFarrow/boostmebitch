@@ -464,8 +464,8 @@ if (rowThere) {
 
   console.log('\n10. iOS app — sign out names the nsec, erases the key, and stays signed out');
   await js(`(() => { document.querySelector(${JSON.stringify(ACCOUNT)}).click(); return 1; })()`);
-  await page.until(`[...document.querySelectorAll('button')].some((b) => b.textContent.trim() === 'sign out')`, 5000);
-  await js(`(() => { [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'sign out').click(); return 1; })()`);
+  await page.until(`[...document.querySelectorAll('button')].some((b) => b.textContent.trim().toLowerCase() === 'sign out')`, 5000);
+  await js(`(() => { [...document.querySelectorAll('button')].find((b) => b.textContent.trim().toLowerCase() === 'sign out').click(); return 1; })()`);
   await page.until(`[...document.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Sign out and erase')`, 5000);
   const warning = await js(`[...document.querySelectorAll('[role="dialog"], [role="alertdialog"]')].map((d) => d.innerText).join(' ')`);
   t.ok('the warning says only the same nsec gets back in, and does not mention Google', /nsec/.test(warning) && !/Google/.test(warning), warning.slice(0, 300));

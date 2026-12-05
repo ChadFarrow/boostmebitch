@@ -298,6 +298,15 @@ Anonymous is set, or under Amber, and publishes nothing in either case; both
 states are spelled out on screen. A silent correct decision is indistinguishable
 from a broken one.
 
+**It is in two places since 2026-12-05: the wallet's Streaming screen and the
+account menu's "Posting to Nostr"**, beside the boost note choice (My feed /
+Anonymous / Don't post) that decides whether it may publish. One component,
+the same two keys. In the wallet it re-reads on `walletOpen` (the modal stays
+mounted across a sign-in and a trip to the boost share picker); in the menu the
+choice is on the same screen, so the menu passes `recheck` (the two share keys)
+and the withheld line follows a press at once. `receiptsWithheld` is the one
+test, and the menu's row value uses it too. It is still off by default.
+
 ### Running totals (kind:33369)
 
 **A second opt-in, off by default even when receipts are on**, because it is a
