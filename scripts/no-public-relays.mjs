@@ -1,6 +1,6 @@
-// A WebSocket that opens to THIS MACHINE only. Import it FIRST, before
-// anything that imports nostr-tools, and nothing in the process can open a
-// socket to a public relay.
+// A WebSocket that opens to THIS MACHINE, or to a TEST RELAY in the sandbox,
+// only. Import it FIRST, before anything that imports nostr-tools, and nothing
+// in the process can open a socket to a public relay.
 //
 // Usage, as the first import of a script:
 //   import { relayGuard } from './no-public-relays.mjs';
@@ -36,6 +36,14 @@
 
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
 
+// THE SANDBOX'S TEST PORTS, and nothing else on that host. The Ubuntu server
+// (192.168.0.243) forwards ports 4000-4099 to the sandbox container, where
+// agents run test relays (`npm run test:favrelay` uses one). That same host
+// also runs Haven, Chad's PUBLIC relay, on 3355, 80 and 443 — so the rule is
+// the host AND the port range AND plain `ws:`, never "a private address".
+const SANDBOX_TEST_HOST = '192.168.0.243';
+const SANDBOX_TEST_PORTS = { min: 4000, max: 4099 };
+
 export const relayGuard = {
   /** Every socket URL the guard let through, in order. */
   opened: [],
@@ -58,8 +66,16 @@ function parse(url) {
 
 function isLocal(url) {
   const u = parse(url);
-  return !!u && (u.protocol === 'ws:' || u.protocol === 'wss:') && LOOPBACK.has(u.hostname);
+  if (!u || (u.protocol !== 'ws:' && u.protocol !== 'wss:')) return false;
+  if (LOOPBACK.has(u.hostname)) return true;
+  const port = Number(u.port); // '' (the default port) is 0: refused
+  return u.protocol === 'ws:'
+    && u.hostname === SANDBOX_TEST_HOST
+    && port >= SANDBOX_TEST_PORTS.min && port <= SANDBOX_TEST_PORTS.max;
 }
+
+/** Would the guard let this relay URL through? For a script's own pre-check. */
+export const relayAllowed = (url) => isLocal(String(url));
 
 class LocalOnlyWebSocket extends Real {
   constructor(url, protocols) {
@@ -68,7 +84,8 @@ class LocalOnlyWebSocket extends Real {
       relayGuard.refused.push(href);
       if (!relayGuard.expectedHost || parse(href)?.hostname !== relayGuard.expectedHost) {
         console.error(`\n  REFUSED: something tried to open ${href}.`);
-        console.error('  Only a relay on this machine may be used here. Nothing was sent; the run stops.');
+        console.error('  Only a relay on this machine, or a sandbox test relay (ws://192.168.0.243:4000-4099),');
+        console.error('  may be used here. Nothing was sent; the run stops.');
         process.exit(1);
       }
       throw new Error(`no-public-relays: refused ${href}`);

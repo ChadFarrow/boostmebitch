@@ -94,6 +94,9 @@ import {
   absenceConfirmed,
   MIN_ABSENCE_ANSWERS,
   baselineSawList,
+  itemFirstPair,
+  itemTag,
+  nextCreatedAt,
 } from '../lib/nostr/favorites-list.ts';
 import { importFreeProblems, explainImportFree } from './import-free.mjs';
 
@@ -3241,6 +3244,139 @@ section('Issue #600 — a sign-in replaced an 81-entry list with 2');
   check('#600: a held create is retried when the relays come back', favoritesReadRetryable('create-held'), true);
   check('#600: the create QUESTION is not retried — it waits for an answer', favoritesReadRetryable('create-pending'), false);
   check('#600: nor is the removal question', favoritesReadRetryable('mass-removal'), false);
+}
+
+// ---------------------------------------------------------------------------
+section('Item first — the NIP-73 item layout the 2026-11-29 review proposes (finding 2)');
+// ---------------------------------------------------------------------------
+{
+  // ['i', item, <url hint>, feed]. Relays index position 1 only, so this is the
+  // layout under which `#i podcast:item:guid:X` finds a list. READ always,
+  // WRITTEN only with `itemForm: 'item-first'` (the relay-forms script).
+  const FIRST = ['i', itemId(I_A), '', showId(F_MUSIC)];
+  const FIRST_HINT = ['i', itemId(I_B), 'https://example.com/ep/b', showId(F_MUSIC)];
+  const FEED_FIRST = ['i', showId(F_MUSIC), itemId(I_C)];
+
+  const parsed = parseFavoritesList([['alt', LIST_ALT], ['medium', 'music'], FIRST, FIRST_HINT]);
+  check('an item-first tag is READ as an item of the feed it names at position 3',
+    parsed.nodes.map((n) => n.t === 'item' ? [n.item.feedGuid, n.item.itemGuid] : n.t),
+    [[F_MUSIC, I_A], [F_MUSIC, I_B]]);
+  // Proof the branch is not vacuous: without it the tag fell to `loose`, and
+  // partitionList rendered it as an episode with NO show — the state the review
+  // called "carried whole", which was true and not enough.
+  check('...so the library row names its feed, and nothing is left loose',
+    [partitionList(parsed).items.map((i) => i.feedGuid), partitionList(parsed).loose.length],
+    [[F_MUSIC, F_MUSIC], 0]);
+  check('itemFirstPair answers null for the feed-first layout', itemFirstPair(FEED_FIRST), null);
+
+  // entryKind: `tag[2] ?? tag[1]` took the `''` URL hint as the identifier and
+  // answered null — no `k` tag, and `bandOf` left the whole run unbanded.
+  check('entryKind: item first with an empty hint is podcast:item:guid', entryKind(FIRST), 'podcast:item:guid');
+  check('entryKind: ...and with a URL hint', entryKind(FIRST_HINT), 'podcast:item:guid');
+
+  // Each layout, and a mix, is a FIXED POINT of read → merge → emit, or two
+  // writers rewrite the event at each other forever.
+  const fixed = (label, tags) => check(label, emit(parseFavoritesList(tags)), tags);
+  fixed('feed-first list round-trips', [
+    ['alt', LIST_ALT], ['medium', 'music'], ['i', showId(F_MUSIC2)], FEED_FIRST, ['k', 'podcast:guid'], ['k', 'podcast:item:guid'],
+  ]);
+  fixed('item-first list round-trips', [
+    ['alt', LIST_ALT], ['medium', 'music'], ['i', showId(F_MUSIC2)], FIRST, FIRST_HINT, ['k', 'podcast:guid'], ['k', 'podcast:item:guid'],
+  ]);
+  fixed('a mixed list round-trips, one album\'s items grouped whichever layout each arrived in', [
+    ['alt', LIST_ALT], ['medium', 'music'], ['i', showId(F_MUSIC2)], FIRST, FEED_FIRST, FIRST_HINT,
+    ['k', 'podcast:guid'], ['k', 'podcast:item:guid'],
+  ]);
+
+  // Band 3 groups by the feed each item NAMES. It used to key on position 1,
+  // which item-first is the ITEM — so every track became its own "feed" and
+  // an album's tracks split apart.
+  const banded = emit(parseFavoritesList([
+    ['alt', LIST_ALT], ['medium', 'music'],
+    FIRST, ['i', showId(F_MUSIC2), itemId(I_ODD)], FEED_FIRST, ['i', showId(F_POD)],
+  ]));
+  check('band order: the feed first, then items grouped by the feed they name',
+    banded.filter((t) => t[0] === 'i'),
+    [['i', showId(F_POD)], FIRST, FEED_FIRST, ['i', showId(F_MUSIC2), itemId(I_ODD)]]);
+
+  // THE APP'S WRITER IS UNCHANGED: it originates feed-first, and carries an
+  // item-first tag another writer put there byte for byte.
+  const local = groupLocalFavorites([{ id: itemId(I_C), feedRef: F_MUSIC2, medium: 'music' }]);
+  const appOut = emit(parseFavoritesList([['alt', LIST_ALT], ['medium', 'music'], FIRST]), local);
+  check('the default writer carries an item-first tag whole beside a new item',
+    appOut.filter((t) => t[0] === 'i'), [FIRST, ['i', showId(F_MUSIC2), itemId(I_C)]]);
+
+  // THE OPT-IN WRITER: what the relay-forms script publishes.
+  const mine = groupLocalFavorites([
+    { id: showId(F_POD), medium: 'podcast' },
+    { id: itemId(I_A), feedRef: F_MUSIC, medium: 'music' },
+  ]);
+  const writeFirst = (read, baseline = EMPTY_BASELINE) =>
+    tagsFromList(mergeFavoritesList({ read, local: mine, baseline, itemForm: 'item-first' }), { itemForm: 'item-first' });
+  const out = writeFirst(EMPTY_PARSED);
+  check('itemForm item-first: the episode is written item first, its show at position 3, no placement entry',
+    out.filter((t) => t[0] === 'i'), [['i', showId(F_POD)], FIRST]);
+  check('...its k tags match the kinds of the INDEXED values (position 1)',
+    out.filter((t) => t[0] === 'k').map((t) => t[1]).sort(),
+    [...new Set(out.filter((t) => t[0] === 'i').map((t) => identifierKind(t[1])))].sort());
+  check('...and it is a fixed point under the same writer', writeFirst(parseFavoritesList(out)), out);
+  check('...and under the default writer too', emit(parseFavoritesList(out)), out);
+  check('itemTag defaults to feed-first', itemTag(F_MUSIC, I_A), ['i', showId(F_MUSIC), itemId(I_A)]);
+
+  const onlyItem = tagsFromList(mergeFavoritesList({
+    read: EMPTY_PARSED,
+    local: groupLocalFavorites([{ id: itemId(I_A), feedRef: F_MUSIC }]),
+    baseline: EMPTY_BASELINE,
+    itemForm: 'item-first',
+  }));
+  check('an item-only item-first list emits exactly one k: podcast:item:guid',
+    onlyItem.filter((t) => t[0] === 'k'), [['k', 'podcast:item:guid']]);
+
+  // A legacy two-element item is rewritten into the layout the writer uses,
+  // once: the result reads back as an `item` node and is emitted verbatim.
+  const legacy = parseFavoritesList([['alt', LIST_ALT], ['i', showId(F_MUSIC)], ['i', itemId(I_A)]]);
+  const rewritten = tagsFromList(mergeFavoritesList({ read: legacy, local: NO_LOCAL, baseline: EMPTY_BASELINE }), { itemForm: 'item-first' });
+  check('legacy is rewritten item first under the opt-in writer',
+    rewritten.filter((t) => t[0] === 'i'), [['i', showId(F_MUSIC)], FIRST]);
+
+  // ONE FAVORITE IN TWO LAYOUTS is one favorite.
+  const both = parseFavoritesList([['alt', LIST_ALT], FIRST, ['i', showId(F_MUSIC), itemId(I_A)]]);
+  const holdA = groupLocalFavorites([{ id: itemId(I_A), feedRef: F_MUSIC }]);
+  check('the device holding it adds no third copy',
+    emit(both, holdA).filter((t) => t[0] === 'i').length, 2);
+  check('one unfavorite takes both copies down',
+    emit(both, NO_LOCAL, { feeds: [], items: [itemClaim(itemId(I_A), F_MUSIC)] }).filter((t) => t[0] === 'i'), []);
+  check('...and rewriting one layout into the other removes nothing',
+    countRemoval([['i', showId(F_MUSIC), itemId(I_A)]], [], [FIRST], []), { removed: 0, total: 1 });
+  check('two items of one feed, item first, are two entries, not one keyed by the feed',
+    countRemoval([FIRST, FIRST_HINT], [], [FIRST], []), { removed: 1, total: 2 });
+  check('the baseline claims the pair', baselineOfList(both).items, [itemClaim(itemId(I_A), F_MUSIC)]);
+
+  // REVIEW FINDING 3. The reference and onlyboosts read an item-first tag longer
+  // than two elements as legacy and rewrite it under the album above it. This
+  // app must not: legacy is EXACTLY two elements.
+  const album = ['i', showId(F_MUSIC2)];
+  const hintOnly = ['i', itemId(I_URL), 'https://example.com/ep/42'];
+  const f3 = parseFavoritesList([['alt', LIST_ALT], ['medium', 'music'], album, hintOnly, FIRST]);
+  const f3out = emit(f3, groupLocalFavorites([{ id: showId(F_POD), medium: 'music' }]));
+  check('finding 3, row 1: an item with only a URL hint is carried whole, not filed under the album above',
+    f3out.some((t) => JSON.stringify(t) === JSON.stringify(hintOnly)), true);
+  check('...and it is not claimed as an item of that album',
+    partitionList(f3).items.find((i) => i.itemGuid === I_URL)?.feedGuid, undefined);
+  check('finding 3, row 2: an item-first tag keeps the feed it names, not the album above',
+    partitionList(f3).items.find((i) => i.itemGuid === I_A)?.feedGuid, F_MUSIC);
+  check('...and is emitted byte for byte', f3out.some((t) => JSON.stringify(t) === JSON.stringify(FIRST)), true);
+}
+
+// ---------------------------------------------------------------------------
+section('created_at — a write is newer than the list it read (review finding 1)');
+// ---------------------------------------------------------------------------
+{
+  check('no list read: now', nextCreatedAt(1_000, 0), 1_000);
+  check('a list read from the past: now', nextCreatedAt(1_000, 900), 1_000);
+  check('a list read from AHEAD of this clock: one second after it', nextCreatedAt(1_000, 1_060), 1_061);
+  check('an equal time still moves forward', nextCreatedAt(1_000, 1_000), 1_001);
+  check('fractions of a second are floored', nextCreatedAt(1_000.9, 0), 1_000);
 }
 
 // ---------------------------------------------------------------------------
