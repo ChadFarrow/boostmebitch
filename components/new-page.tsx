@@ -16,14 +16,36 @@
 // `<FavoritesNewEpisodesBatch>` calls `forgetNewEpisodesBatchResult()` on
 // unmount, so a switch would drop the result of a DOWNLOAD + QUEUE ALL run.
 //
-// The empty card is a CLAIM, so it waits for the same things /favorites waits
-// for: the first client tick (the store seeds favorites from localStorage at
-// module scope, so the server renders them empty) and, signed in, the relay
-// read (`favoritesSync` 'idle' or 'loading'). Only the EMPTY case waits, as on
-// /favorites: a device that already holds favorites shows its lists at once,
-// as the sections did on /favorites, and a held read never blanks them. A
-// degraded read with nothing on the device gets `<FavoritesSyncNotice>` alone:
-// "nothing to check" would describe a read that failed as an empty library.
+// AN EMPTY PAGE OR HALF IS A CLAIM, so each one waits for the read that could
+// prove it wrong. The states, signed in or out ("read" is the relay read of
+// the favorites; signed out it has always answered):
+//
+//   nothing at all (no favorite, no artist followed)
+//     read running      -> `loading your favorites…`
+//     read degraded     -> `<FavoritesSyncNotice>` alone: "nothing to check"
+//                          would describe a failed read as an empty library
+//     read answered     -> the empty card, with the way home
+//   anything at all     -> the two tabs; each half shows its section, and
+//                          where the section hides (no show Podcast Index has
+//                          resolved; no artist that is not a playlist maker):
+//     read running      -> `loading your favorites…`
+//     read degraded     -> nothing: the notice above already says why
+//     shows unresolved  -> `No new episodes to show yet.` (Episodes only):
+//                          favorites a lookup has not resolved are still
+//                          favorites, so never "favorite a show" over them
+//     otherwise         -> the sentence that says how to get one
+//
+// Only the EMPTY case waits: a device that already holds favorites shows its
+// lists at once, as the sections did on /favorites, and a held read never
+// blanks them. Before the first client tick everything waits (the store seeds
+// favorites from localStorage at module scope, so the server renders them
+// empty). `useNewCounts` gives `feeds` and `artists` from the sections' own
+// rules, so a half and its section cannot disagree about hiding.
+//
+// THE OPEN HALF IS IN THE ADDRESS (`?view=music`, by `replaceCurrentUrl`, on
+// the same entry): an album opened from Music hands `/new?view=music` to the
+// show page, and its "← back to new" steps back to this entry, which mounts on
+// Music again. Episodes is the plain `/new`.
 
 import { useEffect, useId, useMemo, useState } from 'react';
 import Link from 'next/link';
@@ -31,23 +53,22 @@ import { clearShowSelection, useApp } from '@/lib/store';
 import { useArtistFollows } from '@/lib/use-artist-follows';
 import { useListHandoff, type ShowOrigin } from '@/lib/use-list-handoff';
 import { useNewCounts } from '@/lib/use-new-counts';
+import { replaceCurrentUrl } from '@/lib/view-history';
 import { FavoritesSyncNotice } from './favorites-sync-notice';
 import { FavoritesNewEpisodes } from './favorites-new-episodes';
-import { FavoritesNewMusic, favoriteArtists } from './favorites-new-music';
-import { newMusicArtists } from '@/lib/new-music';
+import { FavoritesNewMusic } from './favorites-new-music';
+import { favoriteArtists, newMusicArtists } from '@/lib/new-music';
 import { UnderlineTabs, tabPanelProps } from './underline-tabs';
 
 type View = 'episodes' | 'music';
 
-const NEW_ORIGIN: ShowOrigin = { path: '/new', label: 'new' };
+const EPISODES_ORIGIN: ShowOrigin = { path: '/new', label: 'new' };
+const MUSIC_ORIGIN: ShowOrigin = { path: '/new?view=music', label: 'new' };
 
 export function NewPage() {
   const identity = useApp((s) => s.identity);
   const npub = identity?.npub ?? null;
   const favorites = useApp((s) => s.favorites);
-  // Each section hides when it has nothing to ask about; these are their two
-  // rules, so the page can say why a half is empty instead of showing nothing.
-  const hasFeeds = useMemo(() => Object.values(favorites).some((f) => f.id > 0), [favorites]);
   // The `checking` rule of /favorites: signed in and the relay read has not
   // answered. Signed out, the local list IS the library, so it is known at once.
   const checking = useApp(
@@ -55,12 +76,24 @@ export function NewPage() {
   );
   const degraded = useApp((s) => !!s.identity && s.favoritesSync === 'degraded');
   const follows = useArtistFollows(npub);
-  const hasArtists = useMemo(
-    () => newMusicArtists(favoriteArtists(favorites), follows).length > 0,
+  // "Anything at all": a favorite of any kind, resolved or not, or an artist
+  // followed — a playlist maker included, so following only a maker gets the
+  // Music half's sentence rather than the empty card.
+  const anything = useMemo(
+    () => Object.keys(favorites).length > 0 || newMusicArtists(favoriteArtists(favorites), follows).length > 0,
     [favorites, follows],
   );
-  const { episodes, music } = useNewCounts();
-  const { openFeed, openNewEpisode } = useListHandoff(NEW_ORIGIN);
+  // Shows a lookup has not resolved yet (`id` 0). Publishers are left out: an
+  // artist feed Podcast Index never holds keeps id 0 for good, and it is not a
+  // show the Episodes half could ever ask about.
+  const unresolvedShows = useMemo(
+    () => Object.values(favorites).some((f) => !(f.id > 0) && f.medium?.toLowerCase() !== 'publisher'),
+    [favorites],
+  );
+  // The sections' own rules (`newEpisodesAskable`, `askableArtistGuids`).
+  const { episodes, music, feeds, artists } = useNewCounts();
+  const { openNewEpisode } = useListHandoff(EPISODES_ORIGIN);
+  const { openFeed } = useListHandoff(MUSIC_ORIGIN);
   const [mounted, setMounted] = useState(false);
   const [view, setView] = useState<View>('episodes');
   const idBase = useId();
@@ -74,7 +107,18 @@ export function NewPage() {
   }, []);
 
   const label = (word: string, n: number) => (mounted && n > 0 ? `${word} · ${n}` : word);
-  const nothingToAsk = !hasFeeds && !hasArtists;
+  const choose = (v: View) => {
+    setView(v);
+    const url = new URL(window.location.href);
+    if (v === 'music') url.searchParams.set('view', 'music');
+    else url.searchParams.delete('view');
+    replaceCurrentUrl(`${url.pathname}${url.search}${url.hash}`);
+  };
+  /** What a half says where its section hides — see the table at the top. */
+  const instead = (sentence: string) =>
+    checking ? <p className="text-muted text-sm py-4">loading your favorites…</p>
+      : degraded ? null
+        : <p className="text-muted text-sm py-4">{sentence}</p>;
 
   return (
     <div className="max-w-3xl lg:max-w-none">
@@ -89,9 +133,9 @@ export function NewPage() {
       {/* Self-hiding unless signed in AND degraded. Above every branch, so the
           reason a list is short is never inside the thing it explains. */}
       <FavoritesSyncNotice />
-      {!mounted || (nothingToAsk && checking) ? (
+      {!mounted || (!anything && checking) ? (
         <p className="text-muted text-sm py-8">loading your favorites…</p>
-      ) : nothingToAsk ? (
+      ) : !anything ? (
         degraded ? null : <NothingToAsk />
       ) : (
         <>
@@ -99,7 +143,7 @@ export function NewPage() {
             className="mt-6"
             idBase={idBase}
             active={view}
-            onChange={setView}
+            onChange={choose}
             tabs={[
               { id: 'episodes', label: label('Episodes', episodes) },
               { id: 'music', label: label('Music', music) },
@@ -108,17 +152,13 @@ export function NewPage() {
           <div {...tabPanelProps(idBase, view)} className="mt-5">
             <div hidden={view !== 'episodes'}>
               <FavoritesNewEpisodes key={npub ?? 'guest'} onOpen={openNewEpisode} />
-              {!hasFeeds && (
-                <p className="text-muted text-sm py-4">Favorite a show, and its new episodes show up here.</p>
-              )}
+              {!feeds && instead(unresolvedShows
+                ? 'No new episodes to show yet.'
+                : 'Favorite a show, and its new episodes show up here.')}
             </div>
             <div hidden={view !== 'music'}>
               <FavoritesNewMusic key={`music:${npub ?? 'guest'}`} onOpen={openFeed} />
-              {!hasArtists && (
-                <p className="text-muted text-sm py-4">
-                  Follow an artist with ♡ ARTIST on an album, and its new albums show up here.
-                </p>
-              )}
+              {!artists && instead('Follow an artist with ♡ ARTIST on an album, and its new albums show up here.')}
             </div>
           </div>
         </>

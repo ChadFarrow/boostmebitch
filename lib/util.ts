@@ -1781,15 +1781,33 @@ export function pruneNewRows(
 }
 
 /**
+ * Whether NEW EPISODES has a show to ask about: a favorite with a Podcast Index
+ * feed id. A favorite whose `id` is still 0 has none, so the section hides
+ * without one (a heading over an empty list would be a claim no request was
+ * made to earn) — and the badge counts nothing then. Pinned by `check:tabs`.
+ */
+export function newEpisodesAskable(favorites: Readonly<Record<string, { id: number }>>): boolean {
+  return Object.values(favorites).some((f) => f.id > 0);
+}
+
+/**
  * How many NEW EPISODES rows the list paints: the stored rows, less any the
- * reader dismissed. The New tab's badge reads it (`lib/use-new-counts.ts`).
+ * reader dismissed — and none while the section hides (`newEpisodesAskable`).
+ * The New tab's badge reads it (`lib/use-new-counts.ts`).
  *
  * `dismissed` is checked as well as `rows` because ✕ and CLEAR write both, and
  * a check pass that started before the press can write the row back — the
  * section hides it with the same key, so the badge must too, or it says 1 over
- * an empty list. Pinned by `check:tabs`.
+ * an empty list. The hidden section is the same rule: its rows stay on disk
+ * until a full pass prunes them, and no pass runs while it hides, so a count of
+ * the disk would sit on the dock with no row and no control to clear it.
+ * Pinned by `check:tabs`.
  */
-export function countNewEpisodeRows(record: Pick<NewEpisodeMarks, 'rows' | 'dismissed'>): number {
+export function countNewEpisodeRows(
+  record: Pick<NewEpisodeMarks, 'rows' | 'dismissed'>,
+  favorites: Readonly<Record<string, { id: number }>>,
+): number {
+  if (!newEpisodesAskable(favorites)) return 0;
   const rows = record.rows ?? [];
   if (!record.dismissed?.length) return rows.length;
   const gone = new Set(record.dismissed);

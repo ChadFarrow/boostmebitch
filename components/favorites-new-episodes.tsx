@@ -7,7 +7,7 @@ import { loadEpisodeFromFeed } from '@/lib/podcast-meta';
 import {
   advanceMarks, capDismissed, epKey, mergeNewEpisodeRows, NEW_EPISODES_LATEST_MAX_FEEDS,
   NEW_EPISODES_MAX_FEEDS, pruneMarks,
-  pruneNewRows, seedMarks, selectLatestEpisodes, selectNewEpisodes, sinceForBatch,
+  newEpisodesAskable, pruneNewRows, seedMarks, selectLatestEpisodes, selectNewEpisodes, sinceForBatch,
 } from '@/lib/util';
 import { readCappedJson } from '@/lib/capped-body';
 import { fmtDate, fmtDuration } from '@/lib/format';
@@ -702,7 +702,9 @@ export function FavoritesNewEpisodes({ onOpen }: { onOpen?: (e: Episode) => void
   // still 0 has no PI feed id, and a heading over an empty list is a claim
   // about somebody's shows that no request was made to earn.
   if (!mounted) return null;
-  if (!Object.values(favorites).some((f) => f.id > 0)) return null;
+  // `newEpisodesAskable` is the one rule: the New badge reads it too, so the
+  // dock never counts rows this section is hiding.
+  if (!newEpisodesAskable(favorites)) return null;
 
   const key = 'favpage:new';
   const isCollapsed = collapsed.has(key);

@@ -123,6 +123,10 @@ const GUEST_SIX = {
   'bmb:newmarks:guest': episodeRecord(L4),
   'bmb:newmusic:guest': musicRecord(ALBUMS),
 };
+/** Favorited shows Podcast Index has not resolved yet: no feed id to ask about. */
+const pending = (letters) => favs(letters.map((L) => ({ ...showOf(L), id: 0 })));
+/** The artist followed on this device only, with ♡ ARTIST. */
+const FOLLOW_PUB = { [PUB.podcastGuid]: { feedGuid: PUB.podcastGuid, feedUrl: PUB.url, title: PUB.title, addedAt: 1700000000002 } };
 const signedIn = (who) => ({
   'bmb:npub': who.npub,
   'bmb:signer': 'nip07',
@@ -165,6 +169,11 @@ on(async (m) => {
       await fulfillJson(requestId, { feeds: ALBUMS, listed: ALBUMS.length, couldNotAskPi: false });
       return;
     }
+    if (u.pathname === '/api/by-guid') {
+      // Every favorite here is made up: Podcast Index does not hold it.
+      await fulfillJson(requestId, { error: 'not found' }, 404);
+      return;
+    }
     if (u.pathname === '/api/feed') {
       const L = L4.find((x) => String(showOf(x).id) === q.get('id'));
       const a = ALBUMS.find((x) => String(x.id) === q.get('id') || x.url === q.get('url'));
@@ -197,6 +206,7 @@ await send('Fetch.enable', { patterns: [
   { urlPattern: '*/api/new-episodes*', requestStage: 'Request' },
   { urlPattern: '*/api/publisher*', requestStage: 'Request' },
   { urlPattern: '*/api/feed*', requestStage: 'Request' },
+  { urlPattern: '*/api/by-guid*', requestStage: 'Request' },
 ] });
 
 const until = async (expr, ms = 15000) => {
@@ -238,6 +248,9 @@ const pressVisible = (re) => js(`(() => {
   const b = [...document.querySelectorAll('button')].find((x) => x.offsetParent !== null
     && (${re}.test((x.textContent || '').trim()) || ${re}.test(x.getAttribute('aria-label') || '')));
   if (!b) return false; b.click(); return true; })()`);
+/** What the open half of /new shows: `innerText` leaves out the `hidden` one. */
+const panelText = () => js(`document.querySelector('[role="tabpanel"]')?.innerText ?? ''`);
+const openHalf = (word) => js(`(() => { const b = [...document.querySelectorAll('[role="tab"]')].find((x) => x.textContent.trim().startsWith(${JSON.stringify(word)})); b?.click(); return !!b; })()`);
 
 // ---------------------------------------------------------------------------
 if (runs(1)) {
@@ -301,11 +314,32 @@ if (runs(3)) {
   t.equal('...and the tab is named plainly again', await newName(), 'New');
   t.equal('...all of it with no reload', await js('window.__sameDocument === true'), true);
 
+  // The badge counts what /new can SHOW, never the rows on disk: a section
+  // hides rows it cannot clear, and a badge over them could never go away.
+  await seed({ 'bmb:favorites:guest': pending(L4), 'bmb:newmarks:guest': episodeRecord(L4), 'bmb:newmusic:guest': musicRecord(ALBUMS) });
+  await go('/listen');
+  await wait(2000);
+  t.equal('rows on disk, but no resolved show and no artist followed: no badge', await badge(), null);
+
+  // One resolved show with nothing new keeps the tabs on the page after the
+  // follow goes; with nothing at all left, the empty card is right instead.
+  await seed({ 'bmb:favorites:guest': favs([showOf('A')]), 'bmb:artists:guest': FOLLOW_PUB, 'bmb:newmusic:guest': musicRecord(ALBUMS) });
+  await go('/new');
+  t.equal('an artist followed on this device, 2 albums: the badge says 2',
+    await until(`document.querySelector('nav[aria-label="Main"] a[href="/new"] .bg-bolt')?.textContent === '2'`, 10000), true);
+  t.ok('open the Music half', await openHalf('Music'));
+  t.ok('Stop following the artist, on /new itself', await pressVisible(`/^Stop following ${PUB.title}$/`));
+  t.equal('...the badge is gone', await until(`!document.querySelector('nav[aria-label="Main"] a[href="/new"] .bg-bolt')`, 5000), true);
+  t.equal('...the Music tab carries no count', await js(`[...document.querySelectorAll('[role="tab"]')].map((b) => b.textContent.trim())`), ['Episodes', 'Music']);
+  t.ok('...and the half says how to get one back', /Follow an artist with ♡ ARTIST/.test(await panelText()));
+
   // Two accounts on one device, each with its own list. Nothing is fetched for
   // them: the relay holds every read, and the badge reads the device.
   await seed({
     ...signedIn(BOB),
+    [`bmb:favorites:${BOB.npub}`]: favs(['A', 'B', 'C'].map(showOf)),
     [`bmb:newmarks:${BOB.npub}`]: episodeRecord(['A', 'B', 'C']),
+    [`bmb:favorites:${ALICE.npub}`]: favs([PUB]),
     [`bmb:newmusic:${ALICE.npub}`]: musicRecord([album(1)]),
     'bmb:newmarks:guest': episodeRecord(L4),
   });
@@ -340,13 +374,22 @@ if (runs(4)) {
   await js(`${backTo('/^← back to new$/')}?.click()`);
   t.equal('...and it lands on /new', await until(`location.pathname === '/new' && /^new\\.$/.test(document.querySelector('h1')?.textContent ?? '')`, 10000), true);
 
-  await go('/new?view=music');
+  // From a plain /new: the tab click is the only thing that says Music, so the
+  // way back must land on the Music half again, not on Episodes.
+  await go('/new');
+  t.ok('open the Music half by its tab', await openHalf('Music'));
   await until(`!!document.querySelector('[data-new-music] li')`, 15000);
   const album = await js(`(() => {
     const b = [...document.querySelectorAll('[data-new-music] li button')].find((x) => /Layout Album 2/.test(x.textContent));
     b?.click(); return !!b; })()`);
   t.ok('open Layout Album 2 from the Music half', album);
   t.equal('...its page offers the way back to New', await until(`${backTo('/^← back to new$/')}?.textContent.trim()`, 15000), '← back to new');
+  await js(`${backTo('/^← back to new$/')}?.click()`);
+  t.equal('...back on /new, the Music half is open again',
+    await until(`location.pathname === '/new' && document.querySelector('[role="tab"][aria-selected="true"]')?.textContent.trim().startsWith('Music')`, 10000), true);
+  t.equal('...and the address says so', await js('location.search'), '?view=music');
+  t.ok('the Episodes tab takes the word out of the address', await openHalf('Episodes'));
+  t.equal('...so a reload opens Episodes', await until(`location.search === ''`, 3000), true);
 }
 
 // ---------------------------------------------------------------------------
@@ -375,6 +418,31 @@ if (runs(5)) {
   t.equal('signed in, favorites on the device, the read held: the list shows anyway',
     await js(`document.querySelectorAll('#fav-new-list li').length`), 4);
   t.equal('...with no loading line', /loading your favorites…/.test(await js('document.body.innerText')), false);
+
+  // Favorites that Podcast Index has not resolved are still favorites: no
+  // empty card and no "favorite a show" over a library that has 4.
+  await seed({ 'bmb:favorites:guest': pending(L4) });
+  await go('/new');
+  await wait(2000);
+  const unresolved = await js('document.body.innerText');
+  t.equal('signed out, 4 favorites not resolved: no "Nothing to check yet"', /Nothing to check yet/.test(unresolved), false);
+  t.equal('...and no "Favorite a show"', /Favorite a show/.test(unresolved), false);
+  t.ok('...the Episodes half says there is nothing to show yet', /No new episodes to show yet\./.test(await panelText()));
+
+  // A half with nothing of its own while the read is held waits, as the page does.
+  await seed({ ...signedIn(ALICE), [`bmb:artists:${ALICE.npub}`]: FOLLOW_PUB });
+  await go('/new');
+  await wait(3000);
+  const held = await panelText();
+  t.ok('signed in, one artist followed, the read held: the Episodes half waits', /loading your favorites…/.test(held));
+  t.equal('...and does not say "Favorite a show"', /Favorite a show/.test(held), false);
+
+  // A playlist maker is not an artist: the Music half must not go blank.
+  await seed({ 'bmb:favorites:guest': favs([PUB]), 'bmb:newmusic:guest': { ...musicRecord([]), makers: [PUB.podcastGuid] } });
+  await go('/new');
+  t.ok('signed out, the only publisher is a playlist maker: open Music', await openHalf('Music'));
+  await wait(1000);
+  t.ok('...the half says how to follow an artist', /Follow an artist with ♡ ARTIST/.test(await panelText()));
 }
 
 // ---------------------------------------------------------------------------
@@ -479,8 +547,25 @@ if (runs(8)) {
     await wait(5000);
     t.equal('...and Downloaded opens /downloads from there',
       [await js('location.pathname'), await libraryCurrent()], ['/downloads', 'Downloaded']);
-    cutNetwork(false);
+
+    // A captive portal: the browser says it is ONLINE (`navigator.onLine` is
+    // true), so the Library tab still points at /favorites, and every request
+    // fails. The tap must still reach the precached /favorites document, and
+    // Downloaded must be one more tap.
     await send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+    await send('Page.navigate', { url: `${OFFLINE_APP}/` });
+    await wait(6000);
+    t.equal('a captive portal: online to the browser, no request gets through',
+      [await js('navigator.onLine'), await js(`fetch('/privacy?portal-probe=' + Date.now()).then((r) => r.status, () => 'failed')`)], [true, 'failed']);
+    t.equal('...the Library tab points at /favorites',
+      await until(`document.querySelector('nav[aria-label="Main"] a:last-child')?.getAttribute('href') === '/favorites'`, 5000), true);
+    await js(`document.querySelector('nav[aria-label="Main"] a:last-child')?.click(); true`);
+    t.equal('...a tap still opens /favorites, with the switch',
+      await until(`location.pathname === '/favorites' && document.querySelector('nav[aria-label="Library"] a[aria-current="page"]')?.textContent?.trim() === 'Favorites'`, 15000), true);
+    await js(`[...document.querySelectorAll('nav[aria-label="Library"] a')].find((a) => a.getAttribute('href') === '/downloads')?.click(); true`);
+    t.equal('...and Downloaded is one more tap',
+      await until(`location.pathname === '/downloads' && document.querySelector('nav[aria-label="Library"] a[aria-current="page"]')?.textContent?.trim() === 'Downloaded'`, 15000), true);
+    cutNetwork(false);
   }
 }
 
