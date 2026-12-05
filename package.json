@@ -218,6 +218,7 @@
     "e2e:newbatch": "node scripts/e2e-new-batch.mjs",
     "e2e:newmusic": "node scripts/e2e-new-music.mjs",
     "e2e:newopen": "node scripts/e2e-new-check-open.mjs",
+    "e2e:topblur": "node scripts/e2e-top-blur.mjs",
     "check:irc": "node --experimental-strip-types scripts/check-irc.mjs",
     "e2e:irc": "node --experimental-strip-types scripts/e2e-irc.mjs",
     "e2e:liveurl": "node scripts/e2e-live-show-url.mjs"

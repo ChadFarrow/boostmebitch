@@ -97,8 +97,13 @@ export function AppHeader({ onHome }: { onHome?: () => void }) {
   );
   const wordmarkClass = 'flex items-center gap-2 min-w-0 hover:opacity-80 transition';
 
+  // SOLID `bg-ink`, no `backdrop-blur` (Chad, 2026-12-05: "that should be solid
+  // across the top"). It was `bg-ink/90 backdrop-blur`, and the page photo in
+  // app/layout.tsx is `fixed`, so a blurred 10% of it sat behind the logo and
+  // SIGN IN on every device at every scroll position. The iOS 27 system blur
+  // over the top of the screen is a separate thing: components/top-blur-guard.tsx.
   return (
-    <header className="border-b border-bone/15 sticky top-0 z-20 bg-ink/90 backdrop-blur pt-[env(safe-area-inset-top)]">
+    <header className="border-b border-bone/15 sticky top-0 z-20 bg-ink pt-[env(safe-area-inset-top)]">
       {/* `gap-1` below sm:, where it used to be `gap-2`. The wordmark needs
           142px and had 141.6 before the FAVORITES chip joined this row, so the
           chip's width had to come from somewhere or "Boost Me Bitch"
