@@ -471,6 +471,7 @@ An `i` tag is `['i', feedId, itemId]`, and **position 2 is optional**:
 | `['i', 'podcast:guid:<uuid>']` | a **feed favorite**. Two elements |
 | `['i', 'podcast:guid:<uuid>', 'podcast:item:guid:<guid>']` | **item `X` of feed `F`**. Three elements, and it names its own feed |
 | `['i', 'podcast:item:guid:<guid>']` | **legacy** item — belongs to the **most recently opened** feed group |
+| `['i', 'podcast:item:guid:<guid>', <url hint or ''>, 'podcast:guid:<uuid>']` | **item first** (the review's NIP-73 layout): item `X` of feed `F`, the feed at position 3. Read always; never written by this app. See below |
 | `['i', 'podcast:publisher:guid:<uuid>']` | an artist. Belongs to no feed, and this app carries one without originating it |
 | `['k', kind]` | trailing, **one per distinct kind** — ignored entirely on read |
 
@@ -490,6 +491,47 @@ most likely to sit.
 but `podcast:item:guid:` is defined there today, so an entry carrying something
 else belongs to a writer newer than us. Carry the whole tag; reading it as a
 two-element feed entry turns their entry into a followed show.
+
+**Item first: READ it, do not WRITE it.** Relays index the FIRST value of a
+tag only (NIP-01), and NIP-73 makes the second a URL hint. The layout above puts
+the FEED first, so `#i podcast:item:guid:X` finds no list that saved episode X,
+`#i podcast:guid:F` finds every list with one episode of F as if it followed F,
+and its `k` names `podcast:item:guid` while every indexed value is a
+`podcast:guid` — all three measured on a strfry test relay (2026-12-05; the
+script and the report are on PR #815, a draft that never merges). The
+2026-11-29 review of the spec proposes `['i', item, <url hint>, feed]`
+(finding 2). This app READS it (`itemFirstPair`) as an item node of the feed at
+position 3 and carries it byte for byte, but never WRITES it: the reference
+merge and onlyboosts take any item-first tag longer than two elements for legacy
+and re-file it under the album above it (finding 3), so a real list written in
+it is damaged by the next publish of either. Writing it is a spec change at
+PC20-Nostr first, every reader before any writer.
+**Legacy is EXACTLY two elements**: an item-first tag with a URL hint and no feed
+is a valid NIP-73 tag that names no feed, and it is carried, never placed.
+
+Before this, the reader carried an item-first tag (as `loose`) and nothing else:
+it rendered as an episode with no show, `entryKind` read its `''` URL hint as the
+identifier and answered null (no `k` tag, and its whole `medium` run left
+unbanded), and `countRemoval` keyed it by the feed at its last position, so two
+episodes of one feed counted as one entry. `check:favsync` ("Item first") pins
+each of those.
+
+**`created_at` is `max(now, read + 1)`** (`nextCreatedAt`; review finding 1).
+NIP-01 keeps the newest replaceable event, so a device whose clock is behind the
+writer it read signs an event the relays discard. Measured on strfry (PR #815):
+it answers that write `OK false "replaced: have newer event"`.
+**That honest answer does not protect the list.** `assertPublished` needs ONE
+acceptor, and publish sets are partial: a relay holding a stale copy answers
+`OK true` to the same write, the baseline is recorded, and the next read takes
+the newer list from the relay that refused — the favorite is gone with no error.
+Only signing after the read removes the case, on every relay. On an equal
+`created_at` the relay keeps the LOWEST id, and so does `fetchLatestEventDetailed`
+now (`supersedes` in `read-trust.ts`, pinned by `check:readtrust`); it compared
+the time alone, so two devices could each take a different event for the list. Not done:
+the review's "warn and do not publish when the read is far in the future" — that
+needs a user-visible `PublishReason`, and strfry already refuses a `created_at`
+more than 900 s ahead (`invalid: created_at too late`), which surfaces as a
+degraded publish.
 
 **This app ships stages 2 and 4 of the migration; stage 3 is deliberately not
 done.** It reads and writes the three-element form, rewrites a legacy item once,

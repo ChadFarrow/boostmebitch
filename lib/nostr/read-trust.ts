@@ -123,6 +123,27 @@ export function acceptsEvent(expect: ReadExpectation, event: EventShape): boolea
   return true;
 }
 
+/**
+ * Does `candidate` replace `best` as THE version of a replaceable event?
+ *
+ * NIP-01, both halves: the newer `created_at` wins, and on an equal
+ * `created_at` the LOWEST id wins. Comparing the time alone kept whichever copy
+ * of a tie arrived first, so two devices could each treat a different event as
+ * "the list" and each merge over its own (favorites review, 2026-11-29,
+ * finding 1). strfry applies the same rule: it keeps the lower id and answers a
+ * later, higher id at the same second with `OK false "replaced: have newer
+ * event"`. Every `fetchLatestEventDetailed` read takes it — favorites, mutes,
+ * follows, the profile and the backups.
+ */
+export function supersedes(
+  candidate: { created_at: number; id: string },
+  best: { created_at: number; id: string } | null | undefined,
+): boolean {
+  if (!best) return true;
+  if (candidate.created_at !== best.created_at) return candidate.created_at > best.created_at;
+  return candidate.id < best.id;
+}
+
 /** What a wallet-backup read allows before something is published OVER it. */
 export type BackupOverwrite = 'safe' | 'warn-present' | 'warn-unknown';
 

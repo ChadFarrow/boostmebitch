@@ -18,6 +18,7 @@ import {
   effectiveListMode,
   foldHalves,
   mergeFavoritesList,
+  nextCreatedAt,
   parseFavoritesList,
   planFavoritesPublish,
   type FavoritesBaseline,
@@ -283,10 +284,17 @@ export async function publishFavoritesTags(
   tags: string[][],
   content: string,
   relays: string[],
+  /**
+   * `created_at` of the event this publish replaces (`FavoritesRead.updatedAt`,
+   * 0 when none). REQUIRED, like `content`: the event must be newer than the
+   * one it was merged from, or a device with a slow clock publishes a list the
+   * relays discard while answering `OK` (`nextCreatedAt`).
+   */
+  readCreatedAt: number,
 ): Promise<PublishedNote> {
   const template: EventTemplate = {
     kind: FAVORITES_KIND,
-    created_at: Math.floor(Date.now() / 1000),
+    created_at: nextCreatedAt(Date.now() / 1000, readCreatedAt),
     tags,
     content,
   };
@@ -714,7 +722,7 @@ export async function syncFavorites(opts: SyncOptions): Promise<PublishedNote | 
     const content = plan.encryptPrivate && plan.privateTags
       ? await encryptPrivateHalf(opts.pubkey, plan.privateTags)
       : plan.content;
-    const published = await publishFavoritesTags(plan.tags, content, opts.relays);
+    const published = await publishFavoritesTags(plan.tags, content, opts.relays, read.updatedAt);
     // This line is why `assertPublished` exists: the baseline is a promise that
     // `local` will keep asserting these ids, and it may only be made about an
     // event that actually landed.
