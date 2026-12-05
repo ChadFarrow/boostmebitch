@@ -242,6 +242,9 @@ if (zap) {
   const held = await p.js(STATE);
   t.ok('B: it holds (the element pauses itself)', onHold, JSON.stringify(held));
   t.ok('B: the store still plays — ❚❚ stays', held.pauseBtn, JSON.stringify(held));
+  const holdLine = await p.js(`document.querySelector('${MINI_BAR}')?.innerText ?? ''`);
+  t.ok('B: the mini-bar says it resumes by itself, not "press play to retry"',
+    /resumes by itself/.test(holdLine) && !/press play/.test(holdLine), holdLine.replace(/\s+/g, ' ').slice(0, 160));
   const logged = (await plog(p)).filter((l) => / live\.hold /.test(l));
   t.ok(`B: the log names the hold and its goal (${goal} s)`, logged.length === 1 && field(logged[0], 'goal') === goal, JSON.stringify(logged));
   t.ok('B: plays on by itself', await playingIn(p, 30000));

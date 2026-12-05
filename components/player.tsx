@@ -531,12 +531,16 @@ export function Player() {
    */
   const liveHoldSpentAt = useRef<number | null>(null);
   const liveHold = useRef<{ el: HTMLMediaElement; timer: ReturnType<typeof setInterval>; onHide: () => void } | null>(null);
+  // Only for the mini-bar's line: a hold ends by itself, so it must not say
+  // "press play to retry" (`stallLine`).
+  const [liveHolding, setLiveHolding] = useState(false);
   const endLiveHold = (playOn: boolean) => {
     const h = liveHold.current;
     if (!h) return;
     clearInterval(h.timer);
     document.removeEventListener('visibilitychange', h.onHide);
     liveHold.current = null;
+    setLiveHolding(false);
     if (playOn && isPlayingRef.current) playOrPark(h.el, () => setPlaying(false));
   };
   const maybeHoldLive = (el: HTMLMediaElement) => {
@@ -552,6 +556,7 @@ export function Player() {
     el.pause();
     // The buffering line, for the whole hold: `playing` clears it.
     setStalled(true);
+    setLiveHolding(true);
     logPlayback('live.hold', { goal });
     const onHide = () => {
       if (document.visibilityState !== 'hidden') return;
@@ -1902,7 +1907,8 @@ export function Player() {
   const miniStalled = stalled && !audioErr;
   // Short, so it fits both lines it can land on without truncating — a
   // truncated instruction is not an instruction.
-  const stallLine = '⋯ buffering — press play to retry';
+  // A rebuffer hold (B) plays on by itself, so it says so instead.
+  const stallLine = liveHolding ? '⋯ buffering — resumes by itself' : '⋯ buffering — press play to retry';
   const miniChapter = !miniStalled ? activeChapter?.title : undefined;
   // Below `sm:` the `N s behind` of <LiveEdge> folds into this line, the way
   // the buffering line does: at 390 px the row held `● LIVE 7 s behind
