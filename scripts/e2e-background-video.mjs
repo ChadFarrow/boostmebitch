@@ -298,7 +298,11 @@ async function queueBoth() {
   for (const [guid, title] of [[VOD, 'E2E background video episode'], [NEXT, 'E2E background video next']]) {
     await send('Page.navigate', { url: `${APP}/?podcast=${HGH}&episode=${guid}` });
     const btn = `document.querySelector('button[aria-label="Add ${title} to the queue"]')`;
-    if (!await until(`!!${btn}`, 40000)) { t.fail(`${title}: the page offers "Add to the queue"`); return false; }
+    // The page's QUEUE is a button, or a tile in its "More actions" menu.
+    const more = `document.querySelector('button[aria-label="More actions"]')`;
+    await until(`!!${btn} || !!${more}`, 40000);
+    if (!await js(`!!${btn}`) && await js(`!!${more}`)) await press(more);
+    if (!await until(`!!${btn}`, 8000)) { t.fail(`${title}: the page offers "Add to the queue"`); return false; }
     await press(btn);
     if (!await until(`!!document.querySelector('button[aria-label="Remove ${title} from the queue"]')`, 5000)) { t.fail(`${title}: the press queues it`); return false; }
   }
