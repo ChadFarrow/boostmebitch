@@ -110,6 +110,11 @@ export function liveRebufferGoal(depthSec: number, targetDurationSec: number): n
  * only add a pause.
  */
 export const LIVE_HOLD_START_SEC = 1;
+/**
+ * After a hold that ran to its ceiling, the play head must move this far before
+ * another hold may start: a stream that sends nothing would cycle every 15 s.
+ */
+export const LIVE_HOLD_REARM_SEC = 1;
 /** Holes this small between buffered ranges count as no hole (hls.js steps them). */
 export const LIVE_HOLE_SEC = 0.5;
 

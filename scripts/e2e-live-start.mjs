@@ -274,6 +274,24 @@ if (zap) {
   await p.js(`document.querySelector('${MINI_BAR} button[aria-label="Play"], ${MINI_BAR} button[aria-label^="Resume"]')?.click()`);
   t.ok('▶ after it: it plays again', await playingIn(p, 20000));
   t.ok('▶ after it: a new connection (the live reconnect)', (await p.js(STATE)).src !== paused.src || b.playlistReqs > pl, JSON.stringify(await p.js(STATE)));
+
+  // 3b. A stream that sends NOTHING for 45 s past the drain: one hold, which
+  //     runs to its 15 s ceiling, and no second one until the play head moves.
+  //     Without that rule the ceiling played, `waiting` fired at once, and a
+  //     new hold started every 15 s.
+  console.log('\nzap-shaped, B: a dead stream');
+  await wait(5000);
+  const holdsBefore = (await plog(p)).filter((l) => / live\.hold /.test(l)).length;
+  const w3 = (await p.js(STATE)).waits;
+  b.holdUntil = Date.now() + (want + 45) * 1000;
+  await p.until(`(() => { const s = ${STATE}; return s.waits > ${w3}; })()`, (want + 15) * 1000);
+  await wait(42_000);
+  const dead = (await plog(p)).filter((l) => / live\.(hold|play) /.test(l));
+  const holdsDead = dead.filter((l) => / live\.hold /.test(l)).length - holdsBefore;
+  t.ok('dead stream: one hold, not one every 15 s', holdsDead === 1, dead.slice(-6).join('\n         '));
+  t.ok('dead stream: that hold ran to its ceiling', / ms=1[5-9]\d{3}/.test(dead.at(-1) ?? ''), dead.at(-1));
+  t.ok('dead stream: ❚❚ stays the whole time', (await p.js(STATE)).pauseBtn);
+  t.ok('dead stream: it plays again when segments come back', await playingIn(p, 40_000));
   await browser.close();
 }
 
