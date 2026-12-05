@@ -171,7 +171,8 @@ for (const [label, sender] of [
   const outside = outsideFences(body);
   t.equal('...and nothing of it is outside a fence in the issue',
     /[@<\[]|octocat|evil|org\/repo/.test(outside), false);
-  t.equal('...and it is in the issue, under "Who sent it"', body.includes(`### Who sent it\n`) && body.includes(p.sender), true);
+  t.equal('...and it is in the issue, under "Who sent it", marked not verified',
+    body.includes(`### Who sent it\n`) && body.includes(p.sender) && body.includes('_Typed by the reporter. Not verified._'), true);
   t.equal('...and never in the title', /octocat|evil|<img/.test(bugReportTitle(p.answers)), false);
 }
 {
@@ -199,6 +200,10 @@ t.equal('an NWC string in the name is refused', parsedSender(`uri:${NWC}`.slice(
 t.equal('a 64-hex key in the name is refused (the npub form is the way round it)', parsedSender(HEX).ok, false);
 t.equal('the modal and the route refuse the same nsec', secretInReport(`\n\n\n${NSEC}`), 'nsec');
 t.equal('cleanSender is idempotent', cleanSender(cleanSender(' a\u202E\r\nb ')), cleanSender(' a\u202E\r\nb '));
+t.equal('an nsec split by a zero-width space is refused', parsedSender(`n\u200Bsec1${NSEC.slice(5)}`).ok, false);
+t.equal('...and by a word joiner or a BOM', [`nse\u2060c1${NSEC.slice(5)}`, `\uFEFF${NSEC.slice(0, 9)}\uFEFF${NSEC.slice(9)}`].map((x) => parsedSender(x).ok), [false, false]);
+t.equal('Unicode tag characters are deleted', parsedSender('Ann\u{E0041}\u{E0042}').sender, 'Ann');
+t.equal('an emoji built with a zero-width joiner keeps it', parsedSender('👨\u200D👩').sender, '👨\u200D👩');
 
 // "Use my Nostr profile": the npub is never cut, the name is.
 t.equal('no profile name: the npub alone', senderFromProfile(NPUB, undefined), NPUB);
@@ -302,6 +307,8 @@ const named = async (dialog, text) => js(`(async () => {
   const r = await named(DIALOG, `me ${NSEC}`);
   t.equal('an nsec typed in the NAME box is refused, and the modal says why', r.alert?.includes('Nostr secret key'), true);
   t.equal('...and SEND is disabled', r.disabled, true);
+  const hidden = await named(DIALOG, `n\u200Bsec1${NSEC.slice(5)}`);
+  t.equal('an nsec split by a zero-width space in the name box is refused too', hidden.alert?.includes('Nostr secret key') && hidden.disabled, true);
   t.equal('an npub in the name box is fine', await named(DIALOG, NPUB), { alert: null, disabled: false });
 }
 

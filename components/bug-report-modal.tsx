@@ -91,8 +91,10 @@ export function BugReportModal({ onClose }: { onClose: () => void }) {
   // The refusal is RENDERED, never silent: a user told nothing retypes the key.
   // The name box is typed text too: an nsec pasted in place of an npub is
   // refused like one in an answer.
+  // It is tested as the route will see it, cleaned: a zero-width character
+  // inside an nsec splits it here and is deleted there.
   const secret = useMemo(
-    () => secretInReport(`${answers.happened}\n${answers.expected}\n${answers.steps}\n${sender}`),
+    () => secretInReport(`${answers.happened}\n${answers.expected}\n${answers.steps}\n${cleanSender(sender)}`),
     [answers, sender],
   );
   const empty = !answers.happened.trim();
@@ -196,7 +198,7 @@ export function BugReportModal({ onClose }: { onClose: () => void }) {
           />
         </label>
         <p id="bug-report-sender-note" className="mt-1 text-[11px] text-muted">
-          This is public too: it shows with your report on GitHub.
+          This is public too: GitHub shows it with your report and any app info you send.
         </p>
         {identity && (
           <button

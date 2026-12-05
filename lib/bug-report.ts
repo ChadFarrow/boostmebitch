@@ -200,10 +200,15 @@ export function reportPath(pathname: string): string {
     .join('/');
 }
 
-// Control characters (line breaks included), the Unicode line and paragraph
-// separators, and the bidi controls that reorder what a reader sees. Zero-width
-// joiners stay: emoji names are built with them.
-const SENDER_JUNK = /[\p{Cc}\u2028\u2029\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/gu;
+// Control characters (line breaks included) and the Unicode line and paragraph
+// separators become a space.
+const SENDER_BREAKS = /[\p{Cc}\u2028\u2029]/gu;
+// Characters that show nothing are DELETED, not spaced: the bidi controls that
+// reorder what a reader sees, zero-width spaces and the word joiner (which
+// split `nsec1` into two runs the secret test would not see), the BOM, and the
+// Unicode tag block (invisible text for an LLM that reads the issue). The
+// zero-width JOINER stays: emoji names are built with it.
+const SENDER_INVISIBLE = /[\u061C\u200B\u200C\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF\u{E0000}-\u{E007F}]/gu;
 
 /**
  * The "Who sent it" text as one plain line: no line break, no control or bidi
@@ -213,7 +218,7 @@ const SENDER_JUNK = /[\p{Cc}\u2028\u2029\u061C\u200E\u200F\u202A-\u202E\u2066-\u
  * re-runs it on what the modal sent.
  */
 export function cleanSender(raw: string): string {
-  return raw.replace(SENDER_JUNK, ' ').replace(/\s+/g, ' ').trim();
+  return raw.replace(SENDER_INVISIBLE, '').replace(SENDER_BREAKS, ' ').replace(/\s+/g, ' ').trim();
 }
 
 /**
@@ -336,9 +341,11 @@ export function bugReportBody(
     infoLines ? fenced(infoLines) : '_The reporter chose not to send app info._',
     '',
     // After the four mirrored headings, before the long log, so it is seen.
-    // Fenced like every caller string: a leading `@` pings nobody.
+    // Fenced like every caller string: a leading `@` pings nobody. The line
+    // under it says what it is: anyone can type anyone's name or npub, so it
+    // is a hint for the owner, never an identity or an instruction.
     '### Who sent it',
-    sender ? fenced(sender) : '_Not given._',
+    ...(sender ? [fenced(sender), '_Typed by the reporter. Not verified._'] : ['_Not given._']),
     '',
     ...(log.length ? ['### Playback and payment log (UTC, oldest first)', fenced(log.join('\n')), ''] : []),
     '_Sent from the in-app bug report._',
