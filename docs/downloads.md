@@ -919,9 +919,20 @@ those 12. Chad, after a sign-in showed 35: *"it might as well just load the
 whole list since that's on one page now."* Every row renders (at most
 `FAV_NEW_CAP`, 250); each cover is `loading="lazy"`, so a row below the fold
 costs markup, not artwork bytes. The reader still trims with ✕ before the
-press, and the question names the count and the size. When the queue has less room than the
-count, the question says so (*"The queue has room for 5 more, and this stops
-there."*), because the run stops before the download that would not fit.
+press, and the question names the count and the size.
+
+**The press takes the rows the listen queue has room for, and no more.** The
+run stops before the download that would not fit in the queue
+(`LISTEN_QUEUE_CAP`, 50), so `newEpisodesBatchPlan(rows, room)` stops at the
+same row: the first one the queue cannot take (a row already in the queue
+takes no place). The count on the button, the size in the question and the
+room check before the press are for those rows only. A plan over the whole
+list charged downloads that can never happen, so a 250-row list could be
+refused for space the run would not use (review of #800). The question names
+what stays (*"The queue has room for 5 more, so 3 stay on this list."*). A
+queue already full shows no button, only a line that says why
+(`data-batch="full"`); a run that ends with rows left out for room says *"The
+queue is full (50)."*, as a run that reaches a full queue does.
 
 ### A row leaves only when its episode is on the device AND in the queue
 
@@ -1022,12 +1033,15 @@ first press requests nothing; one request at a time in list order; a row still o
 the list while its download runs and gone, with its episode queued, when the next
 starts; the FEED's episode in the queue; a 404 row stays with its message; STOP
 keeps what finished and requests nothing more; a full queue stops before the next
-download; a row whose own ↓ runs is fetched once; ✕ mid-run skips that row; a
+download, and the button and the question count only the rows the queue has
+room for; a queue already full shows no button and requests nothing; a row
+whose own ↓ runs is fetched once; ✕ mid-run skips that row; a
 reload mid-run keeps every unfinished row; a client navigation away does not stop
 the run, and a check pass that was held across it does not write the rows back;
 STOP while the run waits behind another download ends it within 3 s; STOP on a
-row whose own ↓ runs ends the run and lets that download finish; the press
-counts only the 12 rows on screen; a failed row keeps its title wide, with its
+row whose own ↓ runs ends the run and lets that download finish; every row is
+on the page (no SHOW MORE) and the press counts all of them; a failed row keeps
+its title wide, with its
 message on a line below; no overflow at 390px. Four of its checks were proved by
 mutation: without the end-of-pass disk re-read, section 9 fails; with the old
 `acquire`, section 10 fails; with STOP cancelling a joined download, section 12
@@ -1035,7 +1049,11 @@ fails; with the old stacked error, the failed-row check in section 3 fails.
 
 **A finished run's sentence is forgotten when the section unmounts**
 (`forgetNewEpisodesBatchResult`), so it never sits over a list a later check
-refilled.
+refilled. **A run that ends while no section is on screen forgets it at once**:
+`viewNewEpisodesBatch` counts the sections on screen, and the run's `finally`
+forgets the sentence when the count is 0. Forgetting only on unmount kept the
+sentence in a production build (`e2e:newbatch` §9) and passed in `next dev`,
+where React's double mount ran the forget a second time after the run.
 
 ## One at a time
 

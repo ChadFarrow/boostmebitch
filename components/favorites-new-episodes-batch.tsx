@@ -8,7 +8,7 @@ import { useApp } from '@/lib/store';
 import { downloadManager } from '@/lib/downloads/download-manager';
 import { useDownloadsVersion } from '@/lib/downloads/use-downloads';
 import {
-  startNewEpisodesBatch, stopNewEpisodesBatch, useNewEpisodesBatch, viewNewEpisodesBatch,
+  planNewEpisodesBatch, startNewEpisodesBatch, stopNewEpisodesBatch, useNewEpisodesBatch, viewNewEpisodesBatch,
 } from '@/lib/new-episodes-batch';
 
 /**
@@ -96,15 +96,18 @@ export function NewEpisodesBatch({ rows, npub }: { rows: Episode[]; npub: string
     );
   }
 
-  const plan = downloadManager.planNewEpisodes(rows);
+  // Against the queue as it is: the press takes the rows the queue has room
+  // for, and the count and the size are for those rows only (#800).
+  const plan = planNewEpisodesBatch(rows);
   const known = fmtBytes(plan.knownBytes);
   // `+` when some episodes state no size: the spend is larger than the number.
   const sizeText = known ? `${known}${plan.unknownSize ? '+' : ''}` : null;
   const count = plan.rows.length;
   const need = plan.fetch.length;
   const eps = (n: number) => (n === 1 ? '1 episode' : `${n} episodes`);
-  // The run stops BEFORE the download that would not fit in the queue, so a
-  // list longer than the room left is worth a sentence before the press.
+  // The run stops BEFORE the download that would not fit in the queue, so the
+  // plan stops there too (`overRoom`), and the rows it leaves are worth a
+  // sentence before the press.
   const room = Math.max(0, LISTEN_QUEUE_CAP - queueLength);
 
   const summary = batch.phase === 'done' && mine ? doneSentence(batch) : null;
@@ -121,7 +124,7 @@ export function NewEpisodesBatch({ rows, npub }: { rows: Episode[]; npub: string
       <p className="text-[11px] leading-snug text-muted">
         {need > 0 && plan.done > 0 ? `${plan.done} already on this device. ` : ''}
         {plan.unknownSize > 0 ? `${plan.unknownSize === need ? 'The feeds state no size for them' : `${plan.unknownSize} state no size`}. ` : ''}
-        {room < count ? `The queue has room for ${room} more, and this stops there. ` : ''}
+        {plan.overRoom > 0 ? `The queue has room for ${room} more, so ${plan.overRoom} stay${plan.overRoom === 1 ? 's' : ''} on this list. ` : ''}
         Each one leaves this list when it is in the queue. Keep the app open until it is done.
       </p>
       <div className="flex gap-2">
@@ -137,6 +140,8 @@ export function NewEpisodesBatch({ rows, npub }: { rows: Episode[]; npub: string
               setRefused(`Not enough space for these episodes${sizeText ? ` (${sizeText})` : ''} — remove a download to make room.`);
             } else if (r === 'busy') {
               setRefused('Another DOWNLOAD + QUEUE ALL is still running — wait for it to finish.');
+            } else if (r === 'queue-full') {
+              setRefused(`The queue is full (${LISTEN_QUEUE_CAP}) — play or remove an episode in Up Next to make room.`);
             } else if (r === 'nothing') {
               setRefused('Nothing here can be downloaded or queued.');
             }
@@ -165,7 +170,15 @@ export function NewEpisodesBatch({ rows, npub }: { rows: Episode[]; npub: string
     </button>
   ));
 
-  if (!summary && !control && !refused) return null;
+  // Nothing the press could take, because the queue is full: say why there is
+  // no button, rather than lose it without a word.
+  const full = !control && batch.phase !== 'running' && plan.overRoom > 0 && (
+    <p data-batch="full" className="mb-2 text-[11px] leading-snug text-muted">
+      The queue is full ({LISTEN_QUEUE_CAP}). Play or remove an episode in Up Next to download + queue these.
+    </p>
+  );
+
+  if (!summary && !control && !refused && !full) return null;
   return (
     <div data-batch-wrap>
       {summary && (
@@ -178,6 +191,7 @@ export function NewEpisodesBatch({ rows, npub }: { rows: Episode[]; npub: string
       )}
       {refused && <p role="alert" className="mb-2 text-[11px] leading-tight text-stop">{refused}</p>}
       {control}
+      {full}
     </div>
   );
 }

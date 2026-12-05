@@ -6,7 +6,7 @@ import { useApp } from './store';
 import { loadEpisodeFromFeed } from './podcast-meta';
 import { downloadManager } from './downloads/download-manager';
 import { batchStep } from './downloads/download-rules';
-import type { BatchRowFacts } from './downloads/download-rules';
+import type { BatchPlan, BatchRowFacts } from './downloads/download-rules';
 
 /**
  * DOWNLOAD + QUEUE ALL on Favorites › NEW EPISODES (#793): for every row left on
@@ -158,16 +158,28 @@ export function removeNewEpisodeRow(
  * before anything starts, for `downloadAlbum`'s reason too: per-episode checks
  * alone would download four of ten and then refuse.
  */
+/**
+ * The plan for `rows` against the listen queue as it is NOW: the room left in
+ * it, and the rows already in it (#800). The question and the press both ask
+ * this, so the count, the size and the room check are for the rows the press
+ * can finish — the run stops before the first row the queue cannot take.
+ */
+export function planNewEpisodesBatch(rows: Episode[]): BatchPlan {
+  const q = queue();
+  const inQ = new Set(q.map((i) => epKey(i.episode)));
+  return downloadManager.planNewEpisodes(rows, Math.max(0, LISTEN_QUEUE_CAP - q.length), (e) => inQ.has(epKey(e)));
+}
+
 export async function startNewEpisodesBatch(
   owner: string | null,
   rows: Episode[],
-): Promise<'started' | 'busy' | 'nothing' | 'no-room'> {
+): Promise<'started' | 'busy' | 'nothing' | 'no-room' | 'queue-full'> {
   if (busy) return 'busy';
   busy = true;
   try {
     await downloadManager.hydrate();
-    const plan = downloadManager.planNewEpisodes(rows);
-    if (!plan.rows.length) { busy = false; return 'nothing'; }
+    const plan = planNewEpisodesBatch(rows);
+    if (!plan.rows.length) { busy = false; return plan.overRoom > 0 ? 'queue-full' : 'nothing'; }
     if (plan.knownBytes > 0 && (await downloadManager.roomFor(plan.knownBytes)) === 'no') {
       busy = false;
       return 'no-room';
@@ -176,7 +188,7 @@ export async function startNewEpisodesBatch(
     stopped = new Promise((resolve) => { wakeOnStop = resolve; });
     skipped.clear();
     set({ ...IDLE, phase: 'running', owner, total: plan.rows.length });
-    void run(owner, plan.rows.map((i) => rows[i]));
+    void run(owner, plan.rows.map((i) => rows[i]), plan.overRoom);
     return 'started';
   } catch {
     busy = false;
@@ -236,7 +248,7 @@ const MESSAGE: Record<'leave-not-loaded' | 'leave-download-failed' | 'leave-not-
   'leave-not-queued': 'Could not add it to the queue.',
 };
 
-async function run(owner: string | null, work: Episode[]): Promise<void> {
+async function run(owner: string | null, work: Episode[], overRoom: number): Promise<void> {
   const failed: BatchFailure[] = [];
   const removed: string[] = [];
   let moved = 0;
@@ -319,6 +331,9 @@ async function run(owner: string | null, work: Episode[]): Promise<void> {
         break;
       }
     }
+    // The plan left rows out for want of queue room, and the queue is full
+    // now: say so, as the run does when it reaches a full queue itself.
+    if (!stop && overRoom > 0 && queueFull()) stop = 'queue-full';
   } finally {
     downloadKey = null;
     wakeOnStop = null;
