@@ -44,9 +44,14 @@ nothing on the wire.
 
 ## Where this app stands
 
-`npm run check:conformance` is **28 green / 3 red**, and
+`npm run check:conformance` is **29 green / 3 red**, and
 `scripts/conformance.mjs` names each red one and why it is deliberate. A NEW red
 is a regression.
+
+**When the score or the vector count moves, `git grep` the old numbers** (the
+score, `N of M`, `M vectors`, `N/3`). Six files restate them: this one,
+`scripts/conformance.mjs`, `CLAUDE.md`, `README.md`, `docs/nostr.md` and
+`docs/claude-reference/favorites-rules.md`. #820's first round missed two.
 
 **The feed-guid revision** (PC20-Nostr#34): an item entry carries the guid of
 its feed at position 1 of its own `i` tag, with the item's identifier at
