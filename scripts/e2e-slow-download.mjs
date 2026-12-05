@@ -31,6 +31,7 @@
 // SHOTS=<dir> also saves the states a review-gate UI reviewer reads (they open
 // no browser): the slow line on the running card, a failed row with RETRY, and
 // the episode page's DOWNLOAD tile with the same error, at 390 and 1280.
+// SHOTS_LIGHT=1 runs it all in the light theme and names the shots `-light`.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
@@ -188,6 +189,7 @@ async function open(letters) {
   await js(`(async () => { localStorage.clear();
     await new Promise((r) => { const d = indexedDB.deleteDatabase('BmbDownloadsDB'); d.onsuccess = d.onerror = d.onblocked = () => r(); });
     for (const k of await caches.keys()) await caches.delete(k);
+    ${LIGHT ? "localStorage.setItem('bmb:theme', 'light');" : ''}
     localStorage.setItem('bmb:favorites:guest', ${JSON.stringify(JSON.stringify(favs))});
     localStorage.setItem('bmb:newmarks:guest', ${JSON.stringify(JSON.stringify(rec))});
     localStorage.setItem('bmb:listen_queue:guest', ${JSON.stringify(JSON.stringify(head))});
@@ -246,6 +248,8 @@ async function watchCard(stopExpr, ms) {
   }
   return seen;
 }
+/** SHOTS_LIGHT=1: the whole run in the light theme, its shots named `-light`. */
+const LIGHT = process.env.SHOTS_LIGHT === '1';
 const PHONE = { width: 390, height: 844, deviceScaleFactor: 3, mobile: true };
 const DESKTOP = { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false };
 async function shot(name, scrollTo, metrics = PHONE) {
@@ -255,7 +259,7 @@ async function shot(name, scrollTo, metrics = PHONE) {
   await wait(700);
   const r = await send('Page.captureScreenshot', { format: 'png' });
   mkdirSync(process.env.SHOTS, { recursive: true });
-  writeFileSync(`${process.env.SHOTS}/${name}.png`, Buffer.from(r.result.data, 'base64'));
+  writeFileSync(`${process.env.SHOTS}/${name}${LIGHT ? '-light' : ''}.png`, Buffer.from(r.result.data, 'base64'));
   if (metrics !== PHONE) { await send('Emulation.setDeviceMetricsOverride', PHONE); await wait(400); }
 }
 const ROW_G = `[...document.querySelectorAll('#fav-new-list li')].find((x) => /Episode G/.test(x.textContent))`;
