@@ -304,6 +304,7 @@ everyone who streamed to a show (the reason `bmb:stream_summaries` is its own
 switch, `lib/storage.ts`). The rewrite of 2026-12-06 ("Public record of my
 streaming payments", after Chad found the old words hard to read) dropped the
 second one in its first draft; the security review of #827 caught it.
+`e2e:accountmenu` section 2 now fails when either sentence goes.
 
 **It is in two places since 2026-12-05: the wallet's Streaming screen and the
 account menu's "Posting to Nostr"**, beside the boost note choice (My feed /
