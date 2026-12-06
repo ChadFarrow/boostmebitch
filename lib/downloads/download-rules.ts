@@ -1244,3 +1244,108 @@ export class DownloadSlots {
     return started;
   }
 }
+
+/**
+ * A download stored as PARTS: one Blob per part in IndexedDB
+ * (`downloads-parts.ts`), instead of one Cache API entry. The plan is PR #821;
+ * the numbers it moves are docs/downloads.md, "What a download costs in memory".
+ *
+ * This is the size the writer cuts a file into (exact parts, whatever size the
+ * network's chunks are: WebKit's were about 16.7 MB, Chrome's 64 KB). The reader
+ * does not depend on it — `partsVerdict` checks that the parts JOIN, not their
+ * size — so a part size that changes later leaves every stored file readable.
+ */
+export const PART_BYTES = 8 * 1024 * 1024;
+
+/** What the reader knows of one stored part: its place in the run and its length. */
+export interface StoredPart {
+  index: number;
+  start: number;
+  bytes: number;
+}
+
+/**
+ * Why a run's parts are not the file its record names, or `'whole'`.
+ * - `none`: no part at all.
+ * - `order`: the indices are not exactly 0, 1, 2, … (a part missing from the
+ *   middle, a duplicate, one out of place).
+ * - `gap` / `overlap`: a part does not start where the one before it ended.
+ * - `short` / `long`: the parts join, but not to the record's `sizeBytes`.
+ * - `bad`: a length or a start that is not a whole number of bytes (the reader
+ *   passes -1 for a part whose Blob is not the length its row says).
+ */
+export type PartsVerdict = 'whole' | 'none' | 'order' | 'gap' | 'overlap' | 'short' | 'long' | 'bad';
+
+/**
+ * Are these parts exactly the file? The reader plays a parts download only on
+ * `'whole'`; anything else is an eviction (forget the record, delete the parts,
+ * stream). It is the guard that replaces the Cache API's atomic `put`: a record
+ * still means "the whole file is here", and a half-written file never plays.
+ *
+ * The parts are taken in the order given, which is the store's key order
+ * (`[key, run, index]`), so `order` catches a missing index as well as a
+ * duplicate. **The sum of the lengths is not the check**: a gap and an overlap
+ * of the same length add up to the right size over the wrong bytes.
+ */
+export function partsVerdict(parts: StoredPart[], sizeBytes: number): PartsVerdict {
+  if (!Array.isArray(parts) || parts.length === 0) return 'none';
+  if (!Number.isSafeInteger(sizeBytes) || sizeBytes < 0) return 'bad';
+  let end = 0;
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i];
+    if (!p || p.index !== i) return 'order';
+    if (!Number.isSafeInteger(p.start) || !Number.isSafeInteger(p.bytes) || p.bytes <= 0 || p.start < 0) return 'bad';
+    if (p.start > end) return 'gap';
+    if (p.start < end) return 'overlap';
+    end = p.start + p.bytes;
+  }
+  if (end < sizeBytes) return 'short';
+  if (end > sizeBytes) return 'long';
+  return 'whole';
+}
+
+/** One stored part, as the sweep sees it: whose run it is, and when it was written. */
+export interface PartRow {
+  key: string;
+  run: string;
+  writtenAt: number;
+}
+
+/**
+ * How long a run that no record names is left alone. A run is written over the
+ * whole length of a download, and its record is written only after the last
+ * part, so a run that is still being written (in this tab or another) has a
+ * part younger than this. An hour is far longer than the gap between two parts
+ * of any download that is still moving.
+ */
+export const ORPHAN_RUN_MS = 60 * 60 * 1000;
+
+/**
+ * The runs the sweep deletes: every run that no live record names (`liveRuns`,
+ * the `partsRun` of each record read FRESH from disk) AND whose newest part was
+ * written more than `ORPHAN_RUN_MS` ago. In the order first met.
+ *
+ * Both halves are needed. "Not named by a record" alone deletes a download
+ * another tab is writing right now — its record does not exist until its last
+ * part does. "Old" alone deletes a finished download. A part with no usable
+ * `writtenAt` counts as old.
+ */
+export function orphanRuns(rows: PartRow[], liveRuns: string[], now: number): Array<{ key: string; run: string }> {
+  const live = new Set(liveRuns);
+  const newest = new Map<string, { key: string; run: string; at: number }>();
+  for (const r of rows) {
+    if (!r || typeof r.key !== 'string' || typeof r.run !== 'string') continue;
+    const id = `${r.key}\u0000${r.run}`;
+    const at = Number.isFinite(r.writtenAt) ? r.writtenAt : 0;
+    const seen = newest.get(id);
+    if (!seen) newest.set(id, { key: r.key, run: r.run, at });
+    else if (at > seen.at) seen.at = at;
+  }
+  const out: Array<{ key: string; run: string }> = [];
+  for (const r of newest.values()) {
+    if (live.has(r.run)) continue;
+    if (now - r.at < ORPHAN_RUN_MS) continue;
+    out.push({ key: r.key, run: r.run });
+  }
+  return out;
+}

@@ -222,10 +222,14 @@ trade is Chad's decision, not part of this change.
 
 ```
 download-rules.ts    pure decisions, IMPORT-FREE, pinned by check:downloads
-downloads-cache.ts   bytes      → Cache API
-downloads-db.ts      metadata   → IndexedDB
+downloads-cache.ts   bytes      → Cache API (one entry per file)
+downloads-parts.ts   bytes      → IndexedDB BmbDownloadPartsDB (one Blob per part)
+downloads-db.ts      metadata   → IndexedDB BmbDownloadsDB
 download-manager.ts  orchestration only
 ```
+
+A record's `store` says which of the two byte modules holds its file: `'parts'`,
+or absent for the Cache API (see "A download stored as parts").
 
 `download-rules.ts` is import-free because `scripts/check-downloads.mjs` loads the
 **shipping** module under `node --experimental-strip-types`. Nothing else here can
@@ -242,14 +246,14 @@ including the near-misses (`notes-about-m3u8-files.mp3`,
 `ep.mp3?next=stream.m3u8`). **If that section fails, `isHlsUrl` moved and this file
 follows it — never the other way round.**
 
-### Four names that may never be renamed
+### Five names that may never be renamed
 
-`BmbDownloadsDB` (+ its `downloads` store), `bmb-downloads-v1`,
-`bmb-downloads-art-v1` and `bmb-downloads-doc-v1`. These are on-disk
-identifiers. Renaming one migrates nothing: it points the app at storage nothing
+`BmbDownloadsDB` (+ its `downloads` store), `BmbDownloadPartsDB` (+ its `parts`
+and `partials` stores), `bmb-downloads-v1`, `bmb-downloads-art-v1` and
+`bmb-downloads-doc-v1`. These are on-disk identifiers. Renaming one migrates nothing: it points the app at storage nothing
 ever wrote, so every existing download reads back as never having existed while
 its bytes stay on disk, unreachable and uncountable. Guard comments sit at all
-four declaration sites. The doc bucket was the one this section forgot, and it
+five declaration sites. The doc bucket was the one this section forgot, and it
 is the easiest to forget: it arrived a phase later than the other two and it is
 the only one keyed by THIS app's own request URLs rather than by a download key.
 
@@ -490,6 +494,10 @@ APP from deciding to delete; this is the listener deciding, once, in advance.
   element loads the URL, and a `fetch` of it returns every byte. **Not yet
   measured on iOS Safari** — if a replay there fails, the player shows its
   ordinary audio error, and the next play of the episode streams.
+- **Measured for a download stored as parts too** (Chromium 2026-12-06,
+  `e2e:downloads` section 16): delete after playing removed the record and every
+  part, and the element that had played them replayed from 0. Not measured on
+  iOS.
 - It goes through `downloadManager.remove(key)`, the same path as a row's
   DELETE, so the record, the cover and the cached documents go with it.
 
@@ -905,6 +913,16 @@ record that exists is an **ordinary state**: the manager forgets the record and 
 player streams instead, which is what the listener had before they pressed download.
 
 A `null` target must never be read as "the download never happened."
+
+**A download stored as parts is evicted the same way, by a different test.**
+iOS can drop some of an origin's IndexedDB Blobs and not others, so its record
+plays only when `partsVerdict` (`download-rules.ts`) says the run's parts are
+exactly the file: indices 0, 1, 2, … with none missing, each part starting where
+the one before ended, joined to the record's `sizeBytes`, and each Blob the
+length its row states. Anything else forgets the record AND deletes what is left
+of the parts, because nothing can ever play them. **A parts database that will
+not OPEN is not an eviction**: the episode streams and the record stays, for the
+next play (`e2e:downloadsread` section 5).
 
 ---
 
@@ -1403,6 +1421,55 @@ rise. Both scripts serve the file from a local host with
 path (`/api/audio`) runs the same buffering code, and the route refuses a
 loopback host (`safeFetch`). `e2e:dlmemory` takes about 2 minutes,
 `e2e:dlprobe` under a minute at full speed and about 6 at 2 MB/s.
+
+---
+
+## A download stored as parts
+
+**The READER ships first, and nothing writes parts yet.** The plan in
+https://github.com/ChadFarrow/boostmebitch/pull/821 lands in four PRs: measure,
+reader, writer, start again on open. The reader comes before the writer so that
+a revert of the writer leaves every file it wrote playable. **Never revert the
+reader while the writer is live**: the old reader cannot see parts, so every
+parts download would read as evicted and its Blobs would stay on disk with
+nothing to reach them. Roll back writer first, then reader.
+
+- **A database of its own, `BmbDownloadPartsDB` v1**, not a store in
+  `BmbDownloadsDB`. A version bump there is blocked while any tab still holds
+  version 1 open, and an iPhone keeps tabs for days: the new tab would fail its
+  open and say "Couldn't read your downloads". Both stores are made in v1 —
+  `parts` (key path `[key, run, index]`) and `partials` (key path `key`, for the
+  restart on open) — so neither PR that follows needs an upgrade. Both download
+  databases close themselves on `versionchange`.
+- **No index.** Every read is a primary-key range on the store itself. WebKit bug
+  292142 (iOS 18.4.x) ended the Networking process when a second tab read an
+  IndexedDB Blob through an index.
+- **A record names its run** (`store: 'parts'`, `partsRun`, `storedType`). A run
+  is one download attempt (`randomId()`); its record is written only after its
+  last part. So a record still means "the whole file is here", and that is what
+  the Cache API's single atomic `put` used to guarantee. `partsVerdict` is the
+  check at read time (see "Eviction is expected").
+- **Playback joins the parts without a copy**: `new Blob(blobs, { type:
+  storedType })` is a list of references, and the element reads byte ranges
+  from them. The type is kept on the record because there is no cached
+  `Response` to carry a `content-type`.
+- **The sweep.** Once per page load, 15 s after the first GOOD library read,
+  the manager deletes every run that no record names and whose newest part is
+  an hour old (`orphanRuns`). It reads the records again, from disk, first: a
+  download another tab finished is named only by a record this tab has not seen,
+  and a run another tab is still writing has no record at all — the age test is
+  what spares it. After a failed read nothing runs.
+- **A parts file the element refuses streams instead, once.** `<Player>` parks
+  the element inside its `error` event (the native-HLS hand-off's reason), marks
+  the episode, logs `src.localfail`, and attaches the enclosure. The record is
+  KEPT: WPE refused Blobs now and then and played them on the next try ("What a
+  download costs in memory"). The next play of the episode tries its file again.
+  A file stored the old way shows the error as before.
+- **Every delete takes the parts**: DELETE, DELETE ALL (both stores, `partials`
+  too), delete after playing, and an eviction.
+
+`e2e:downloads` section 16 seeds parts by NAME, as every other section seeds the
+Cache API, and waits for the APP to create the database first.
 
 ---
 

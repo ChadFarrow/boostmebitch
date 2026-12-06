@@ -339,6 +339,17 @@ export function Player() {
    */
   const nativeHlsFailedUrl = useRef<string | null>(null);
   /**
+   * The episode (`epKey`) whose downloaded file, stored as PARTS, the element
+   * refused: its next source is the network. `onMediaError` sets it and bumps
+   * `reloadNonce`, once per episode; the source effect then streams, and clears
+   * it when another episode attaches. The record is kept — a refusal can be
+   * one-off (WPE answered error 4 on a first play now and then, on the Cache
+   * path too, docs/downloads.md "What a download costs in memory") — so the next
+   * play of the episode tries its file again. A download stored the old way
+   * (one Cache API entry) shows the error as before.
+   */
+  const localFailedKey = useRef<string | null>(null);
+  /**
    * The reverse hand-off, desktop Chromium only (`hlsJsFirst`): a live stream
    * hls.js could not load AT ALL goes back to Chrome's own player. hls.js
    * fetches over CORS and Chrome's media element does not, so a stream host
@@ -1220,8 +1231,12 @@ export function Player() {
      * `useState` AFTER playback began would re-run the effect, repoint `el.src`
      * and restart the episode from zero.
      */
-    // A live stream is never downloaded, so it never waits on hydration.
-    const localKey = isHlsUrl(episode.enclosureUrl) ? null : downloadManager.localKeyFor(episode);
+    // A live stream is never downloaded, so it never waits on hydration. A
+    // parts download the element just refused streams this once
+    // (`localFailedKey`); any other episode clears the mark.
+    const localFailed = localFailedKey.current === epKey(episode);
+    if (!localFailed) localFailedKey.current = null;
+    const localKey = isHlsUrl(episode.enclosureUrl) || localFailed ? null : downloadManager.localKeyFor(episode);
     if (localKey === null) {
       attach(episode.enclosureUrl);
     } else {
@@ -2157,6 +2172,23 @@ export function Player() {
   }
 
   function onMediaError(code: number | undefined) {
+    // A downloaded file stored as PARTS that the element refused: stream the
+    // episode instead, once (`localFailedKey`). Parked inside the error event
+    // for the reason the HLS hand-off below gives. Before the dead-item skip:
+    // a refused LOCAL file says nothing about the host's file.
+    const el = audio.current;
+    if (
+      !isVideoRef.current && el && localSrcRef.current && el.src === localSrcRef.current
+      && localFailedKey.current !== epKey(episode) && downloadManager.storedAsParts(episode)
+    ) {
+      localFailedKey.current = epKey(episode);
+      logPlayback('src.localfail', { el: 'a', err: code ?? 0, item: playbackItemId(episode) });
+      el.removeAttribute('src');
+      el.load();
+      setAudioErr(null);
+      setReloadNonce((n) => n + 1);
+      return;
+    }
     // A native-HLS refusal is not the end of the road — retry the same url
     // through hls.js first. `hls.current` is null exactly when the native branch
     // owns the element, and the url guard makes this fire once, so a genuinely
