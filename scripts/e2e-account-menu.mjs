@@ -263,6 +263,14 @@ await pressAt(`${receipts}[0]`);
 t.ok('receipts on: bmb:stream_receipts is 1, and the totals switch shows',
   await until(`localStorage.getItem('bmb:stream_receipts') === '1' && ${receipts}.length === 2`, 3000));
 t.equal('…its own name too', await js(`${inMenu('[data-totals-switch]')}?.getAttribute('aria-label') ?? null`), 'Also publish a total per show or album');
+// The two disclosures this screen exists to make (docs/streaming.md, "Its words name
+// both disclosures"). A plainer rewrite dropped the second one once (#827, caught in
+// review): a failure here means the words lost a fact, not that the test needs new words.
+const screenText = `(${MENU}?.textContent ?? '').replace(/\\s+/g, ' ')`;
+t.ok('the receipts text says the events add up to a public list of what you listen to',
+  await js(`${screenText}.includes('a public list of what you listen to')`));
+t.ok('the totals text says one lookup lists everyone who streamed to a show',
+  await js(`${screenText}.includes('One lookup also lists everyone who streamed to that show')`));
 await wait(400); // the track's colour fades in over 150ms
 t.equal('on "Posting to Nostr" the switch is magenta, a Nostr setting',
   await js(`getComputedStyle(${inMenu('[data-receipts-switch] [data-switch-track]')}).borderColor`), NOSTR);
