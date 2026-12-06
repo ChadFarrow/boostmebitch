@@ -1321,9 +1321,9 @@ two at once cost twice that.** `downloadBytes` keeps every chunk (`chunks`),
 copies them into one Blob, and stores that with one `cache.put`, so the whole
 file is in memory twice before it is saved. iOS can close a tab that does that
 with a 222 MB episode (#813), and the slow-host rule lets two run at once. The
-plan to write each 8 MiB part to IndexedDB as it arrives is
-`docs/superpowers/plans/2026-12-06-download-parts-to-storage.md`; these are the
-numbers it has to move, measured first so its PRs can be judged against them.
+plan to write each 8 MiB part to IndexedDB as it arrives is in
+https://github.com/ChadFarrow/boostmebitch/pull/821 (a plan PR that stays open);
+these are the numbers it has to move, measured first so its PRs can be judged against them.
 
 Measured 2026-12-06 in the Ubuntu sandbox (Linux, 8 GB), one file of 300 MB
 (1 MB = 1,000,000 bytes), PSS in MB. "Page" is the renderer (WebKit: the web

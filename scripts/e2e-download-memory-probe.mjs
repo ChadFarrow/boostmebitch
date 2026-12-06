@@ -10,7 +10,7 @@
 // that still holds the first one's memory.
 //
 // WHY. `e2e:dlmemory` measures the app, in Chrome. The plan in
-// docs/superpowers/plans/2026-12-06-download-parts-to-storage.md moves the bytes
+// https://github.com/ChadFarrow/boostmebitch/pull/821 moves the bytes
 // from one Cache API entry to 8 MiB Blob parts in IndexedDB, and three WebKit
 // questions decide whether that helps an iPhone at all, before any app code
 // changes: how much today's path costs there, whether an IndexedDB Blob stays

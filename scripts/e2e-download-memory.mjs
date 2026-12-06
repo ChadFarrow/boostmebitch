@@ -10,8 +10,8 @@
 // one Blob, and stores that with one `cache.put`, so a 222 MB episode costs about
 // twice its size before it is saved (#813), and twice that with two downloads at
 // once (the slow-host rule). iOS can close a tab that uses that much. The plan in
-// docs/superpowers/plans/2026-12-06-download-parts-to-storage.md writes the file in
-// parts as it arrives; this is the number it has to move, measured before and
+// https://github.com/ChadFarrow/boostmebitch/pull/821 writes the file in parts as
+// it arrives; this is the number it has to move, measured before and
 // after on the same machine.
 //
 // HOW IT MEASURES. Linux only: every 250 ms it reads `Pss` for the run's Chrome
