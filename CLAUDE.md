@@ -80,7 +80,7 @@ npm run dev / build / start / lint
 
 **`checks.sh` gates every agent merge** (vibe-kit skill `review-gate`): node_modules against the lockfile, `typecheck`, `lint`, `npm run check`, network and DNS blocked on macOS (its `net` step proves both), ~25 s. It runs no `next build` (Vercel builds both brands on every PR) and no `e2e:*` (rule 10). A UI job shoots its pages with `scripts/review-screens.mjs` on a dev server at port 5100–5199. → [`docs/testing.md`](docs/testing.md) ("Review gate screenshots")
 
-**Chad tests every UI change at ONE address: https://boostmebitch-git-ui-batch-chadfs-projects.vercel.app/** (the `ui-batch` branch alias, saved as a PWA on his phone; Chad, 2026-12-05). Give him that link only, never a per-PR or per-commit Vercel URL, and say when the `ui-batch` deploy that holds your change is Ready.
+**Chad tests every UI change at ONE address: https://boostmebitch-git-ui-batch-chadfs-projects.vercel.app/** (the `ui-batch` branch alias, saved as a PWA on his phone; Chad, 2026-12-05). Give him that link only, never a per-PR or per-commit Vercel URL, and say when the `ui-batch` deploy that holds your change is Ready. **https://alpha.boostmebitch.com replaces it once its DNS record exists: after each merge into `ui-batch`, push a new `alpha` commit with its tree (a plain push, no box; Vercel builds no commit twice).** → [`docs/ops.md`](docs/ops.md) ("The alpha site")
 
 `route.mjs` reads this block from `main` only, over vibe-kit's path-word defaults; `ui`/`ux` send the PR to `ui-batch`, so keep them narrow.
 
