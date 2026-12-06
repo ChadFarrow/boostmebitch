@@ -29,13 +29,23 @@
 // half its body, with every header as it arrived but the length: what the
 // route's clean end at PROXY_PIECE_MS looks like to the client.
 //
+// SURVIVING THE PAGE (PR 4 of #821). Sections 7-10 hold the route's SECOND
+// answer and close the page under it, as a closed app: the next open must go on
+// from the byte the parts reach — never from 0 — and join the host's exact file;
+// a file that changed meanwhile must be refused with nothing kept; a browser
+// with no Web Locks must wait for a press, then go on from the same byte; and
+// CANCEL must keep nothing. `e2e:dlrestart` checks the direct half.
+//
 // SHOTS=<dir> saves the two refusals' rows at 390 and 1280 for a review-gate
-// UI reviewer; SHOTS_LIGHT=1 runs in the light theme and names them `-light`.
+// UI reviewer, and "Not finished" with its saved bytes; SHOTS_LIGHT=1 runs in
+// the light theme and names them `-light`.
 import { createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { BRAND } from '../lib/brand.ts';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
-import { RESET_DOWNLOADS, STORED_FILES } from './dl-storage.mjs';
+import { RESET_DOWNLOADS, STORED_FILES, storedFiles } from './dl-storage.mjs';
+
+const STORED_FILES_NO_HASH = storedFiles({ hash: false });
 
 const APP = process.env.APP_URL ?? 'http://127.0.0.1:3000';
 await requireApp(`${APP}/privacy`, `Nothing is serving ${APP}. Start it with \`npm run dev\` in another terminal.`);
@@ -68,6 +78,8 @@ const row = {
 let mode = 'cut-first';
 /** Every `/api/audio` answer CDP saw: its `from`, its status, its headers. */
 const answers = [];
+/** The answers 'hold-rest' never let through. */
+const held = [];
 on(async (m) => {
   if (m.method === 'Runtime.exceptionThrown') {
     exceptions.push((m.params.exceptionDetails?.exception?.description ?? 'exception').slice(0, 300));
@@ -105,6 +117,8 @@ on(async (m) => {
         });
         return;
       }
+      // 'hold-rest': the rest is never answered; the test closes the page under it.
+      if (!first && mode === 'hold-rest') { held.push(requestId); return; }
       if (!first && mode !== 'changed' && mode !== 'too-long') { await send('Fetch.continueRequest', { requestId }); return; }
       const got = await send('Fetch.getResponseBody', { requestId });
       const whole = Buffer.from(got.result.body, got.result.base64Encoded ? 'base64' : 'utf8');
@@ -176,6 +190,25 @@ const storage = () => js(STORED_FILES);
 const stored = async () => ((await storage())?.files ?? []).filter((f) => f.size >= 100_000).map((f) => ({ size: f.size, sha: f.sha }));
 /** Parts that no record names: what a refused download left behind. */
 const orphans = async () => (await storage())?.orphans ?? null;
+/** The `partials` rows: a download not finished (PR 4 of #821). */
+const partials = async () => (await storage())?.partials ?? null;
+/** The row's download control, by its label — never its queue button, which names the episode too. */
+const rowLabel = () => js(`[...document.querySelectorAll('#fav-new-list button[aria-label]')].map((b) => b.getAttribute('aria-label')).find((a) => /download/i.test(a) && /Episode A/.test(a)) ?? null`);
+/** /new again, as a reopened app: the library stays. */
+async function reload() {
+  answers.length = 0;
+  await send('Page.navigate', { url: `${APP}/new` });
+  if (!(await until(`!!document.querySelector('#fav-new-list button[aria-label*="Episode A"]')`, 45000))) {
+    t.fail('the row rendered its download button within 45 s', JSON.stringify(await js(`document.body.innerText.slice(0, 300)`)));
+    await finish();
+  }
+}
+/** Until the first answer's half is saved as one part and the rest is held. */
+const halfSaved = () => until(`(async () => {
+  const r = await ${STORED_FILES_NO_HASH};
+  const p = r.partials[0];
+  return p && p.heldBytes === ${HALF} && p.partsHeld === 1 && p.state === 'running' ? p : null;
+})()`, 60_000);
 const LIGHT = process.env.SHOTS_LIGHT === '1';
 /** The row and its message, at 390 (as the run) and at 1280. */
 async function shot(name) {
@@ -231,6 +264,7 @@ await open();
   t.equal('the row says the episode changed', end, { error: 'The episode changed on its host while it downloaded. Retry it.' });
   t.equal('nothing is stored', await stored(), []);
   t.equal('...and the part written before the refusal is deleted', await orphans(), []);
+  t.equal('...and no row is kept: nothing starts at the next open', await partials(), []);
   t.equal('no horizontal overflow at 390px', await js('document.documentElement.scrollWidth - document.documentElement.clientWidth'), 0);
   await shot('new-row-changed');
 }
@@ -247,6 +281,7 @@ await open();
   t.equal('one answer only: the rest was never asked for', answers.map((a) => a.from), [null]);
   t.equal('nothing is stored', await stored(), []);
   t.equal('...and the part written before the refusal is deleted', await orphans(), []);
+  t.equal('...and no row is kept: nothing starts at the next open', await partials(), []);
   await shot('new-row-stopped');
 }
 
@@ -262,6 +297,7 @@ await open();
   t.equal('the rest was asked for once', answers.map((a) => a.from), [null, String(HALF)]);
   t.equal('nothing is stored', await stored(), []);
   t.equal('...and the part written before the refusal is deleted', await orphans(), []);
+  t.equal('...and no row is kept: nothing starts at the next open', await partials(), []);
 }
 
 // ---------------------------------------------------------------------------
@@ -279,8 +315,111 @@ await open();
   t.equal('the rest was asked for once', answers.map((a) => a.from), [null, String(HALF)]);
   t.equal('nothing is stored — before, the longer file was stored as whole', await stored(), []);
   t.equal('...and the part written before the refusal is deleted', await orphans(), []);
+  t.equal('...and no row is kept: nothing starts at the next open', await partials(), []);
 }
 
-section('6. No page errors');
+// ---------------------------------------------------------------------------
+section('7. The page closes mid-file: the next open goes on from the saved half, and the file is the host\'s');
+// ---------------------------------------------------------------------------
+mode = 'hold-rest';
+await open();
+{
+  await pressDownload();
+  const row = await halfSaved();
+  t.ok('the first half is saved as one part, and the row says how far', !!row, JSON.stringify(await partials()));
+  t.equal('...with the total and the run it continues', row && [row.total, !!row.run], [SIZE, true]);
+  mode = 'pass';
+  await reload();
+  const end = await outcome(120_000);
+  t.equal('the next open finishes it, with no press', end, { done: true });
+  t.equal('it asked ONLY for the rest: from the byte the part reaches', answers.map((a) => a.from), [String(HALF)]);
+  t.equal('one file is stored, byte for byte the host\'s', await stored(), [{ size: SIZE, sha: REF_SHA }]);
+  t.equal('no row is left', await partials(), []);
+  t.equal('...and no part', await orphans(), []);
+}
+
+// ---------------------------------------------------------------------------
+section('8. The file changed on the host while the page was closed: refused, nothing kept');
+// ---------------------------------------------------------------------------
+await wait(61_000);
+mode = 'hold-rest';
+await open();
+{
+  await pressDownload();
+  t.ok('the first half is saved', !!(await halfSaved()));
+  mode = 'changed';
+  await reload();
+  const end = await outcome(120_000);
+  t.equal('the row says the episode changed', end, { error: 'The episode changed on its host while it downloaded. Retry it.' });
+  t.equal('nothing is stored', await stored(), []);
+  t.equal('the saved half is deleted', await orphans(), []);
+  t.equal('...and the row: RETRY starts from 0, and nothing starts by itself', await partials(), []);
+}
+
+// ---------------------------------------------------------------------------
+section('9. No Web Locks: the next open waits, paused, and CONTINUE goes on from the saved half');
+// ---------------------------------------------------------------------------
+await wait(61_000);
+const noLocks = await send('Page.addScriptToEvaluateOnNewDocument', {
+  source: "Object.defineProperty(Navigator.prototype, 'locks', { configurable: true, get() { return undefined; } });",
+});
+mode = 'hold-rest';
+await open();
+{
+  t.equal('this page has no Web Locks', await js('typeof navigator.locks'), 'undefined');
+  await pressDownload();
+  t.ok('the first half is saved', !!(await halfSaved()));
+  mode = 'pass';
+  await reload();
+  await wait(4000);
+  t.equal('the next open asks for nothing', answers.length, 0);
+  t.equal('the row reads paused, with its saved bytes', await rowLabel(), 'Continue the download of Episode A, 4.5 MB of 8.9 MB saved');
+
+  const pushed = await js(`(() => { if (!window.next?.router?.push) return false; window.next.router.push('/downloads'); return true; })()`);
+  t.ok('/downloads opens in the same page', pushed);
+  await until(`document.querySelectorAll('[data-unfinished]').length === 1 || null`, 15000);
+  const u = await js(`(() => { const li = document.querySelector('[data-unfinished]'); return li && { text: li.textContent.replace(/\\s+/g, ' '), buttons: [...li.querySelectorAll('button')].map((b) => b.textContent.trim()) }; })()`);
+  t.ok('"Not finished" names its saved bytes', /4\.5 MB of 8\.9 MB saved/.test(u?.text ?? ''), u?.text);
+  t.equal('...and offers CONTINUE and DELETE', u?.buttons, ['CONTINUE', 'DELETE']);
+  if (process.env.SHOTS) {
+    for (const [size, m] of [['phone', null], ['desktop', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false }]]) {
+      if (m) await send('Emulation.setDeviceMetricsOverride', m);
+      await js(`(() => { document.querySelector('#dl-unfinished')?.scrollIntoView({ block: 'start' }); window.scrollBy(0, -80); return true; })()`);
+      await wait(700);
+      const r = await send('Page.captureScreenshot', { format: 'png' });
+      mkdirSync(process.env.SHOTS, { recursive: true });
+      writeFileSync(`${process.env.SHOTS}/downloads-unfinished-paused-saved-${size}${LIGHT ? '-light' : ''}.png`, Buffer.from(r.result.data, 'base64'));
+    }
+    await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
+  }
+  await js(`(() => { [...document.querySelectorAll('[data-unfinished] button')].find((b) => b.textContent.trim() === 'CONTINUE')?.click(); return true; })()`);
+  const done = await until(`(async () => (await ${STORED_FILES_NO_HASH}).files.length === 1 || null)()`, 120_000);
+  t.ok('CONTINUE finishes it', !!done);
+  t.equal('...asking only for the rest', answers.map((a) => a.from), [String(HALF)]);
+  t.equal('...and the file is the host\'s', await stored(), [{ size: SIZE, sha: REF_SHA }]);
+  t.equal('no row is left', await partials(), []);
+}
+await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: noLocks.result.identifier });
+
+// ---------------------------------------------------------------------------
+section('10. CANCEL with half saved keeps nothing, and nothing starts at the next open');
+// ---------------------------------------------------------------------------
+mode = 'hold-rest';
+await open();
+{
+  await pressDownload();
+  t.ok('the first half is saved', !!(await halfSaved()));
+  t.ok('the control reads downloading, and is pressed: CANCEL', await js(`(() => { const b = document.querySelector('#fav-new-list button[aria-label^="Downloading Episode A"]'); b?.click(); return !!b; })()`), await rowLabel());
+  await until(`(() => [...document.querySelectorAll('#fav-new-list button[aria-label]')].some((b) => /^Download Episode A to play/.test(b.getAttribute('aria-label'))) || null)()`, 10000);
+  await wait(500);
+  t.equal('the saved half is deleted', await orphans(), []);
+  t.equal('...and the row', await partials(), []);
+  mode = 'pass';
+  await reload();
+  await wait(4000);
+  t.equal('the next open asks for nothing', answers.length, 0);
+}
+
+section('11. No page errors');
 t.equal('no uncaught exception in the page', exceptions, []);
 await finish();

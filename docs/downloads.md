@@ -189,8 +189,9 @@ pinned by `check:downloads`, `check:audiowire` and `e2e:audiopieces`:
   connection broke… Retry it." would send the listener round the same loop.
 - **Each piece goes to disk as it arrives** (since PR 3 of #821: "A download
   stored as parts"); a piece ends on a part's edge. Nothing partial is ever a
-  download: the record is written after the last part, and a failed download
-  deletes its run. A reload still starts again from 0 until PR 4.
+  download: the record is written after the last part. A download the page
+  lost goes on from the byte its parts reach at the next open ("A download that
+  outlives its page"); a failure deletes its run unless that end keeps it.
 
 **What it costs.** One function run of up to 270 s per piece, and the file's bytes
 once: EP 020 (222 MB at 94 KB/s) is about 9 runs. A host fast enough for one run
@@ -1449,7 +1450,7 @@ loopback host (`safeFetch`). `e2e:dlmemory` takes about 2 minutes,
 
 **Every download writes its bytes to IndexedDB as they arrive, 8 MiB at a
 time.** The plan in https://github.com/ChadFarrow/boostmebitch/pull/821 lands in
-four PRs: measure (#822), reader (#823), writer (PR 3), start again on open. The
+four PRs: measure (#822), reader (#823), writer (#824), start again on open (PR 4). The
 reader came before the writer so that a revert of the writer leaves every file it
 wrote playable. **Never revert the reader while the writer is live**: the old
 reader cannot see parts, so every parts download would read as evicted and its
@@ -1470,9 +1471,12 @@ reader.
   with the numbers at the part that did not fit, not after the whole file came
   in (`e2e:storagefull` section 5: a 40 MB file stopped with the host still
   sending). Any other refusal names itself (`storeFailedMessage`).
-- **Every end that is not success deletes the run**: a refusal, a cancel, a
-  broken read, a changed file, a record write that fails. A delete that fails
-  leaves an orphan, which the sweep takes.
+- **Every end that is not success deletes the run, unless `partialEndVerdict`
+  keeps it**: a cancel, a changed file, a host that cannot continue, a record
+  write that fails always delete it; a broken connection, no space and a host
+  that sends nothing keep it only when the download can go on from it
+  (`canContinue`: proxied, with a validator and a stated total). A delete that
+  fails leaves an orphan, which the sweep takes.
 - **The record is written last, and only after `partsVerdict` says the parts
   are the file.** It carries `storedType`: the host's `content-type` (none
   through `/api/audio`, which answers octet-stream on purpose), else the feed's
@@ -1514,8 +1518,9 @@ reader.
   from them. The type is kept on the record because there is no cached
   `Response` to carry a `content-type`.
 - **The sweep.** Once per page load, 15 s after the first GOOD library read,
-  the manager deletes every run that no record names and whose newest part is
-  an hour old (`orphanRuns`). It reads the records again, from disk, first: a
+  the manager deletes every run that no record and no `partials` row names and
+  whose newest part is an hour old (`orphanRuns`). It reads both again, from
+  disk, first: a
   download another tab finished is named only by a record this tab has not seen,
   and a run another tab is still writing has no record at all — the age test is
   what spares it. After a failed read nothing runs.
@@ -1543,6 +1548,102 @@ fill the next case's quota.
 
 ---
 
+## A download that outlives its page
+
+**A download that was waiting or running when the page went away starts again by
+itself at the next open** — Chad, 2026-12-06: *"A reload, a reloaded app. When open
+backup should pick back up these downloads."* PR 4 of #821. A proxied one goes on
+from the byte its saved parts reach; a direct one starts again from 0.
+
+**The `partials` row is the download's promise, and it has ONE writer per moment.**
+One row per file key, in `BmbDownloadPartsDB`:
+
+- **Written when the download is QUEUED** (`queuePartial`, one transaction: an
+  existing row that has not failed is kept as it is; a failed one is queued again),
+  before the lock and before the first byte — so a reload while it waits brings it
+  back.
+- **Updated with every part, in the SAME transaction as the part** (`putPart(part,
+  row)`): `heldBytes` can never name a part that did not commit, or miss one that
+  did. A run's saved bytes are re-read at the restart anyway, and only the
+  contiguous prefix counts (`heldPrefix`).
+- **Deleted when the record is written** (the record names the parts now), on
+  CANCEL, DELETE and DELETE ALL, and at the end of a download whose end keeps
+  nothing.
+- **Every other end is `partialEndVerdict`'s**, one table for the writer (its run)
+  and the manager (the row):
+
+  | End | Saved parts | Row | Starts again on open |
+  |---|---|---|---|
+  | cancel | deleted | deleted | no |
+  | page gone, broken connection | kept if it can go on | kept | yes |
+  | no space, host sent nothing | kept if it can go on | kept if it can go on | no: RETRY |
+  | changed file, host cannot continue, too many pieces, too large, other | deleted | deleted | no |
+
+  **A no-space refusal never starts again by itself**: it would spend the same
+  bytes to be refused the same way on every open. It waits for RETRY, which
+  continues from the saved bytes.
+
+**Only a proxied download can go on from saved bytes** (`canContinue`: proxied, a
+non-empty validator, a stated total, and 0 < saved < total). A direct download's
+host sends no validator the page can read, and its `Content-Range` is unreadable
+cross-origin unless the host exposes it, so a direct one restarts from byte 0 —
+its row is kept so that it STARTS, not so that it continues. A resume asks
+`/api/audio?from=<saved>` and checks the answer with `pieceMatches` against the
+row's total and validator; a mismatch is `changed`, and keeps nothing.
+
+**The restart (`reopen`) runs once per page load, after a GOOD library read.** It
+lists the rows, drops one whose file now has a record (the page went away between
+the record and the row's delete) and one `openVerdict` calls expired, shows a
+failed one as its sentence with RETRY, and queues the rest (`dueOnOpen`) **in the
+order they were pressed, through `enqueue`** — the same queue, slot gate, room check
+and refusals as a press. Nothing restarts in a loop: a restart that fails on the
+connection waits for the NEXT open. A row that does not start again goes after
+`PARTIAL_KEEP_MS` (7 days) untouched, with its parts.
+
+**Two tabs never download one file at once: the Web Lock `bmb-dl:<key>`.** Every
+download asks for it before its slot. **It is a WAITING lock, not `ifAvailable`**
+(the plan in #821 said `ifAvailable`; this is the one change): a second tab that
+skipped would show nothing at all for a file the first tab is fetching, while a
+waiting one shows it queued, and then — inside the lock — reads the record from
+disk, finds the first tab's file, and fetches nothing. Everything a download
+deletes, it deletes inside its lock, so a tab never deletes the run another tab
+is writing. A cancel while waiting for another tab's lock deletes nothing on disk.
+
+**A browser with no Web Locks starts nothing by itself** (`openVerdict`'s
+`paused`): two tabs could both restart the file. The row shows `paused` — outlined,
+its saved percent where the size goes, "Continue the download of …" — and a press
+runs it without a lock, which is no worse than before. Safari has had Web Locks
+since 15.4, so this is for old browsers only.
+
+**Where it shows.**
+
+- The ↓ control: a download that came back is `queued` with its fill at the saved
+  share; a failure with saved bytes names them in its label ("… failed, 104 MB of
+  222 MB saved. Press to try again.").
+- **"Not finished" on `/downloads`**, above the library: every row, with its saved
+  bytes, its state or failure, and CANCEL, or RETRY (CONTINUE when paused) and
+  DELETE. DELETE ALL takes them too. The header counts them, and the size counts
+  their saved bytes, because the browser does.
+- DOWNLOAD ALBUM and DOWNLOAD + QUEUE ALL charge a track with saved bytes only the
+  rest (`albumPlan`'s `held`): the press continues from them.
+- **A DOWNLOAD + QUEUE ALL run does not come back after a reload; its downloads
+  do.** The run is a module of the page. The download it was running goes on by
+  itself and is stored, but nothing queues it or takes its row off: the next
+  press counts it as on the device (`e2e:newbatch` section 8).
+
+**Proof.** `check:downloads` pins every rule above against its obvious wrong
+version. `e2e:dlrestart` (a local host, every download direct): the order pressed
+and one at a time after a reload, a broken connection that goes on at the next
+open, two tabs that fetch a file once, no Web Locks → paused → CONTINUE, CANCEL,
+and a seeded failure with saved bytes that the open leaves alone and DELETE
+removes. `e2e:audiopieces` sections 7–10 (the real `/api/audio`, a real host): a
+page closed mid-file goes on from exactly the saved half and joins the host's exact
+bytes (SHA-256); a file that changed while the page was closed is refused with
+nothing kept; no Web Locks waits, then CONTINUE goes on from the half; CANCEL keeps
+nothing. **Not measured on iOS** (Chad could not connect the iPhone on 2026-12-06).
+
+---
+
 ## What is deliberately not here
 
 - **Offline boosting and an offline payment queue.** The value block is stored so a
@@ -1552,12 +1653,13 @@ fill the next case's quota.
   them. DOWNLOAD ALBUM and DOWNLOAD + QUEUE ALL are the two exceptions, and they
   are because they put that screen back: the total before the press, and a
   question before the spend (above). A third needs both guards and Chad's yes.
-- **Resuming a partial download across a reload, or from a host directly.** (Not
-  the playback position, which docs/ui.md calls "resume".) Pieces exist only inside
-  one proxied download ("A slow proxied download, in pieces"). The parts of a
-  download that did not end are deleted today; keeping them for a restart on open
-  is PR 4 of #821, with its own rules (the `partials` store). A host's own
-  `Content-Range` is unreadable cross-origin unless it exposes it.
+- **Continuing a DIRECT download from its saved bytes.** (Not the playback
+  position, which docs/ui.md calls "resume".) A direct download that the page lost
+  starts again from 0 ("A download that outlives its page"): a host's own
+  `Content-Range` and validator are unreadable cross-origin unless it exposes them.
+- **Downloading while the app is closed.** The restart needs the page open; a
+  Background Fetch would need a worker that owns the bytes, which this app's
+  network-first worker does not (below).
 - **A precaching service worker.** The section above is the argument: a
   network-first worker is not precaching. The three exceptions are the documents at
   `/`, `/downloads` and `/favorites`, precached because a first visit otherwise leaves nothing

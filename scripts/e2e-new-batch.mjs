@@ -34,7 +34,7 @@
 //   npm run e2e:newbatch                                # add --headed to watch
 //   APP_URL=http://127.0.0.1:3793 npm run e2e:newbatch
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
-import { storedFiles } from './dl-storage.mjs';
+import { RESET_DOWNLOADS, storedFiles } from './dl-storage.mjs';
 
 const APP = process.env.APP_URL ?? 'http://127.0.0.1:3000';
 await requireApp(`${APP}/privacy`, `Nothing is serving ${APP}. Start it with \`npm run dev\` in another terminal.`);
@@ -205,12 +205,23 @@ const until = async (expr, ms = 15000) => {
   }
 };
 /** Seed favorites, the list and the queue, then open /new (the New tab, layout E). */
-async function open(letters, { noGuid = [], queue = [], checkedAt = Date.now(), expect = 'button' } = {}) {
+/**
+ * A fresh section: the rows, the favorites and the queue. The downloads stay
+ * from section to section unless `freshDownloads`, which deletes them from a
+ * page that runs no app code (`/manifest.json`): since PR 4 of #821 an app page
+ * starts again, by itself, any download an earlier section left unfinished.
+ */
+async function open(letters, { noGuid = [], queue = [], checkedAt = Date.now(), expect = 'button', freshDownloads = false } = {}) {
   requests.length = 0;
   requestTypes.length = 0;
   feedAsks.length = 0;
   maxInFlight = 0;
   for (const k of Object.keys(snapshots)) delete snapshots[k];
+  if (freshDownloads) {
+    await send('Page.navigate', { url: `${APP}/manifest.json` });
+    await until('document.readyState === "complete"');
+    await js(`(async () => { ${RESET_DOWNLOADS} return true; })()`);
+  }
   await send('Page.navigate', { url: `${APP}/privacy` });
   await until('document.readyState === "complete"');
   const favs = Object.fromEntries(letters.map((L) => [showOf(L).podcastGuid, showOf(L)]));
@@ -487,6 +498,11 @@ await open(['P', 'Q', 'R']);
   t.equal('Q and R stay on the list', await js(visibleRows), ['Q', 'R']);
   t.equal('P is in the queue', await js(queueOnDisk), ['P']);
   t.ok('the button offers the two that are left', /· 2 ·/.test(await js(`document.querySelector('[data-batch="button"]')?.textContent ?? ''`) ?? ''));
+  // PR 4 of #821: the DOWNLOAD that was running goes on by itself after the
+  // reload. The run does not: Q is stored, and neither queued nor taken off.
+  const qStored = await until(`(async () => (await ${storedFiles({ hash: false })}).files.some((f) => /ep-Q\./.test(f.key)) || null)()`, 20000);
+  t.ok('Q\'s download goes on by itself after the reload, and is stored', !!qStored);
+  t.equal('...but the run does not come back: Q is not queued, and stays on the list', [await js(queueOnDisk), await js(visibleRows)], [['P'], ['Q', 'R']]);
 }
 
 // ---------------------------------------------------------------------------
@@ -661,7 +677,9 @@ section('13b. STOP while a row loads its FEED ends the run at once, and that row
 // answers. The next press resets STOP's flag, so P's row used to go on INSIDE
 // Q's run: its title on Q's card, and P downloaded and queued though the
 // listener stopped the run and removed the row (#812's approver).
-await open(['P', 'Q']);
+// Section 8's Q went on by itself after its reload and is on the device: this
+// case needs Q to download, so it starts with no downloads.
+await open(['P', 'Q'], { freshDownloads: true });
 {
   feedHoldNext.add('P');
   await startRun();

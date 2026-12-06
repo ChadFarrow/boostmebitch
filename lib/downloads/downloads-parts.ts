@@ -1,4 +1,5 @@
-import { isQuotaError, partsVerdict, type PartRow } from './download-rules';
+import { isQuotaError, partsVerdict, type PartRow, type PartialEnd, type StoredPart } from './download-rules';
+import type { DownloadRecord } from './downloads-db';
 
 /**
  * The bytes of a download stored as PARTS: one Blob per part in IndexedDB,
@@ -48,6 +49,49 @@ export interface PartRecord {
   bytes: number;
   blob: Blob;
   writtenAt: number;
+}
+
+/**
+ * What a download's record will say, decided at the PRESS: everything but what
+ * the download itself measures. A restart on open writes exactly this, never a
+ * record rebuilt from a feed or a container — `parentFeed` (download-manager.ts)
+ * already decided the feed fields, and `episodeId` is a money key
+ * (`downloadEpisodeId`).
+ */
+export type RecordBase = Omit<DownloadRecord, 'sizeBytes' | 'createdAt' | 'docKeys' | 'store' | 'partsRun' | 'storedType'>;
+
+/**
+ * One row of `partials`, keyed by the download's key: a download that was
+ * QUEUED and has not ended. Written when it is queued, before its first byte, so
+ * one still waiting in the queue comes back too; updated with every part, in
+ * the part's own transaction; deleted when its record is written, or by an end
+ * that keeps nothing (`partialEndVerdict`).
+ *
+ * PERSISTENCE INVARIANT: this shape is on disk in every browser that ran PR 4
+ * of #821. Add fields; never rename or repurpose one (docs/downloads.md).
+ */
+export interface PartialRow {
+  key: string;
+  record: RecordBase;
+  /** `'running'` once a part is written; `'failed'` after an end that kept the row. */
+  state: 'queued' | 'running' | 'failed';
+  /** When it was queued (pressed): the order the queue comes back in. */
+  queuedAt: number;
+  /** The last write; a row that does not start again expires after `PARTIAL_KEEP_MS`. */
+  updatedAt: number;
+  /** The run whose committed parts are `heldBytes`; absent when nothing is saved. */
+  run?: string;
+  proxied?: boolean;
+  /** The total the host stated, when it stated one. */
+  total?: number | null;
+  validator?: string | null;
+  /** The contiguous prefix of committed parts (`heldPrefix`). */
+  heldBytes: number;
+  /** How it ended, for a `'failed'` row. */
+  end?: PartialEnd;
+  /** Its failure, in words for a person. */
+  error?: string;
+  reason?: 'no-space';
 }
 
 let dbPromise: Promise<IDBDatabase> | null = null;
@@ -138,10 +182,84 @@ export async function getPartsObjectUrl(key: string, run: string, sizeBytes: num
  * transaction after the request's success (`downloads-db.ts`'s `withStore`).
  * Throws the store's own error (a `QuotaExceededError`, or what a browser that
  * cannot store a Blob says); the writer names it.
+ *
+ * `row`, when given, is written IN THE SAME TRANSACTION: the row then never
+ * names a part that did not commit, and a part never commits without the row
+ * that lets the next open continue from it.
  */
-export async function putPart(part: PartRecord): Promise<void> {
-  await inTx([PARTS], 'readwrite', (tx) => {
+export async function putPart(part: PartRecord, row?: PartialRow | null): Promise<void> {
+  await inTx(row ? [PARTS, PARTIALS] : [PARTS], 'readwrite', (tx) => {
     tx.objectStore(PARTS).put(part);
+    if (row) tx.objectStore(PARTIALS).put(row);
+  });
+}
+
+/**
+ * The parts of one run, in file order, as the writer continues from them: each
+ * part's place and length, with -1 for a part whose Blob is not the length its
+ * row states (`heldPrefix` stops there). One primary-key range, no index.
+ */
+export async function runParts(key: string, run: string): Promise<StoredPart[]> {
+  const rows = (await inTx<PartRecord[]>([PARTS], 'readonly', (tx) => tx.objectStore(PARTS).getAll(runRange(key, run)))) ?? [];
+  return rows.map((r) => ({
+    index: r.index,
+    start: r.start,
+    bytes: r.blob instanceof Blob && r.blob.size === r.bytes ? r.bytes : -1,
+  }));
+}
+
+/** Delete the parts of one run from `index` on: what lies past the saved prefix. */
+export async function deletePartsFrom(key: string, run: string, index: number): Promise<void> {
+  await inTx([PARTS], 'readwrite', (tx) => {
+    tx.objectStore(PARTS).delete(IDBKeyRange.bound([key, run, index], [key, run, []]));
+  });
+}
+
+/**
+ * Write the `'queued'` row of a download that was just pressed (or restarted),
+ * and return the row as it now stands. ONE transaction reads and writes it, so
+ * two tabs that queue one file do not undo each other: an existing row keeps
+ * its run, its saved bytes and the record its first press decided. A failed row
+ * pressed again is queued again, as of now.
+ */
+export async function queuePartial(fresh: PartialRow): Promise<PartialRow> {
+  let out: PartialRow = fresh;
+  await inTx([PARTIALS], 'readwrite', (tx) => {
+    const store = tx.objectStore(PARTIALS);
+    const req = store.get(fresh.key);
+    req.onsuccess = () => {
+      const old = req.result as PartialRow | undefined;
+      if (old && old.state !== 'failed') { out = old; return; }
+      out = old
+        ? { ...old, state: 'queued', queuedAt: fresh.queuedAt, updatedAt: fresh.updatedAt, end: undefined, error: undefined, reason: undefined }
+        : fresh;
+      store.put(out);
+    };
+  });
+  return out;
+}
+
+/** Write a row as it stands (an end that keeps it). */
+export async function putPartial(row: PartialRow): Promise<void> {
+  await inTx([PARTIALS], 'readwrite', (tx) => {
+    tx.objectStore(PARTIALS).put(row);
+  });
+}
+
+/** One row, or `null` when the download has none. */
+export async function getPartial(key: string): Promise<PartialRow | null> {
+  return (await inTx<PartialRow | undefined>([PARTIALS], 'readonly', (tx) => tx.objectStore(PARTIALS).get(key))) ?? null;
+}
+
+/** Every row: what the app starts again, or lists, on open. */
+export async function listPartials(): Promise<PartialRow[]> {
+  return (await inTx<PartialRow[]>([PARTIALS], 'readonly', (tx) => tx.objectStore(PARTIALS).getAll())) ?? [];
+}
+
+/** Delete a row and leave its parts: the record that names them was written. */
+export async function deletePartial(key: string): Promise<void> {
+  await inTx([PARTIALS], 'readwrite', (tx) => {
+    tx.objectStore(PARTIALS).delete(key);
   });
 }
 

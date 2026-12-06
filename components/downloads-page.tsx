@@ -8,7 +8,8 @@ import { downloadManager } from '@/lib/downloads/download-manager';
 import { useDownloadsVersion } from '@/lib/downloads/use-downloads';
 import { dbRowToEpisode, dbRowToPodcast, type DownloadRecord } from '@/lib/downloads/downloads-db';
 import { estimateUsage } from '@/lib/downloads/downloads-cache';
-import { groupDownloads } from '@/lib/downloads/download-rules';
+import { canContinue, groupDownloads, savedWords } from '@/lib/downloads/download-rules';
+import type { PartialRow } from '@/lib/downloads/downloads-parts';
 import { PodcastCover } from '@/components/podcast-cover';
 import { storage } from '@/lib/storage';
 
@@ -32,6 +33,13 @@ import { storage } from '@/lib/storage';
  * Tinderbox rows on this page. `groupDownloads` (download-rules.ts, pinned by
  * check:downloads) decides the entries and both orders; this file only renders
  * them. A group starts CLOSED — that is the point of it.
+ *
+ * "NOT FINISHED" LISTS EVERY DOWNLOAD THAT WAS QUEUED AND HAS NOT ENDED (PR 4 of
+ * #821), above the library: waiting, running, failed or paused, each with its
+ * saved bytes. Those that were waiting or running when the page went away have
+ * already started again by themselves (`reopen` in download-manager.ts); one
+ * that failed in a way a restart cannot fix waits here for RETRY, which
+ * continues from the saved bytes where it can. DELETE ALL takes these too.
  */
 
 const DOWNLOADS_ORIGIN = { path: '/downloads', label: 'downloads' };
@@ -48,6 +56,7 @@ export function DownloadsPage() {
   // The read THREW: `rows` is what is in memory, not what is on disk.
   const readError = ready && downloadManager.readError();
   const rows = downloadManager.listDownloads();
+  const unfinished = downloadManager.listUnfinished();
   const total = downloadManager.totalBytes();
   const currentKey = downloadManager.storedKeyFor(currentEpisode);
 
@@ -55,7 +64,7 @@ export function DownloadsPage() {
   const refreshQuota = useCallback(() => { void estimateUsage().then(setQuota); }, []);
   // Re-read whenever the library changes, so deleting something is reflected in
   // the device figure rather than only in our own total.
-  useEffect(refreshQuota, [refreshQuota, rows.length]);
+  useEffect(refreshQuota, [refreshQuota, rows.length, unfinished.length]);
 
   const [confirmClear, setConfirmClear] = useState(false);
 
@@ -127,10 +136,15 @@ export function DownloadsPage() {
               ? 'Reading your downloads…'
               : readError && rows.length === 0
                 ? 'Couldn’t read your downloads'
-              : rows.length === 0
+              : rows.length === 0 && unfinished.length === 0
                 ? 'Nothing downloaded yet'
-                // "downloads", not "episodes": an album's are tracks.
-                : `${rows.length} download${rows.length === 1 ? '' : 's'} · ${fmtBytes(total) ?? '—'}`}
+                // "downloads", not "episodes": an album's are tracks. The size
+                // counts the saved parts of those not finished: the browser does.
+                : [
+                  rows.length ? `${rows.length} download${rows.length === 1 ? '' : 's'}` : null,
+                  unfinished.length ? `${unfinished.length} not finished` : null,
+                  fmtBytes(total) ?? '—',
+                ].filter(Boolean).join(' · ')}
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -140,7 +154,7 @@ export function DownloadsPage() {
             ← HOME
           </Link>
           {/* Not while the read failed: ALL would include downloads nobody can see. */}
-          {ready && !readError && rows.length > 0 && (
+          {ready && !readError && (rows.length > 0 || unfinished.length > 0) && (
             <button
               type="button"
               className="btn-ghost text-xs"
@@ -200,12 +214,23 @@ export function DownloadsPage() {
         </p>
       )}
 
-      {ready && !readError && rows.length === 0 && (
+      {ready && !readError && rows.length === 0 && unfinished.length === 0 && (
         <p className="max-w-prose text-sm text-muted">
           Press <span className="font-mono">DOWNLOAD</span> on any episode to keep it here. A
           downloaded episode plays without using data, which is what this is for on a slow or
           metered connection.
         </p>
+      )}
+
+      {unfinished.length > 0 && (
+        <section aria-labelledby="dl-unfinished" className="space-y-2">
+          <h2 id="dl-unfinished" className="font-mono text-xs uppercase tracking-wider text-muted">
+            Not finished
+          </h2>
+          <ul className="space-y-2 lg:space-y-0 lg:grid lg:grid-cols-2 lg:gap-3 lg:items-start">
+            {unfinished.map((p) => <UnfinishedRow key={p.key} row={p} />)}
+          </ul>
+        </section>
       )}
 
       {/* Two columns from lg:, `items-start` so an opened <ShowGroup> grows
@@ -249,6 +274,83 @@ export function DownloadsPage() {
 }
 
 type Play = ReturnType<typeof useApp.getState>['play'];
+
+/**
+ * One download that is not finished. It has no bytes to play yet, so the row is
+ * not a play control; it says where the download is, and offers the one thing
+ * that fits: CANCEL while it waits or runs, RETRY (from the saved bytes where it
+ * can) and DELETE once it failed or waits for a tap.
+ *
+ * The status is a line of its own under the title, never beside the buttons: a
+ * failure's sentence runs to two lines on a phone, and it must not squeeze the
+ * title or move the buttons.
+ */
+function UnfinishedRow({ row }: { row: PartialRow }) {
+  const r = row.record;
+  const state = downloadManager.getState(row.key);
+  const pct = state.fraction === null ? null : Math.round(state.fraction * 100);
+  const saved = canContinue(row) ? savedWords(row.heldBytes, row.total) : null;
+  const active = state.status === 'queued' || state.status === 'downloading';
+  const failed = state.status === 'error';
+  const status =
+    state.status === 'downloading' ? (pct === null ? 'Downloading' : `Downloading, ${pct}%`)
+      : state.status === 'queued' ? 'Waiting for its turn'
+        : state.status === 'paused' ? 'Stopped when the page closed. Press CONTINUE.'
+          : failed ? state.error ?? 'Download failed.'
+            : 'Not started.';
+  return (
+    <li data-unfinished={row.key} className="card flex items-center gap-3 p-3 lg:p-4">
+      <PodcastCover
+        image={r.image}
+        artwork={r.feedImage}
+        title={r.title}
+        seed={r.key}
+        className="w-12 h-12 sm:w-14 sm:h-14 flex-shrink-0"
+        w={160}
+      />
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-sm sm:text-base">{r.title}</span>
+        <span className="block truncate font-mono text-[11px] sm:text-xs text-muted">
+          {[r.feedTitle, saved].filter(Boolean).join(' · ')}
+        </span>
+        <span data-unfinished-status className={`block text-[11px] sm:text-xs leading-snug ${failed ? 'text-stop' : 'text-bone/80'}`}>
+          {status}
+        </span>
+      </span>
+      <div className="flex flex-shrink-0 flex-col items-stretch gap-2 sm:flex-row sm:items-center">
+        {active ? (
+          <button
+            type="button"
+            onClick={() => void downloadManager.cancel(row.key)}
+            className="btn-ghost text-[11px] sm:text-xs"
+            aria-label={`Cancel the download of ${r.title}`}
+          >
+            CANCEL
+          </button>
+        ) : (
+          <>
+            <button
+              type="button"
+              onClick={() => void downloadManager.resume(row.key)}
+              className="btn-ghost text-[11px] sm:text-xs"
+              aria-label={`${state.status === 'paused' ? 'Continue' : 'Retry'} the download of ${r.title}${saved ? `, ${saved}` : ''}`}
+            >
+              {state.status === 'paused' ? 'CONTINUE' : 'RETRY'}
+            </button>
+            <button
+              type="button"
+              onClick={() => void downloadManager.remove(row.key)}
+              className="btn-ghost text-[11px] sm:text-xs"
+              aria-label={`Delete the download of ${r.title}`}
+            >
+              DELETE
+            </button>
+          </>
+        )}
+      </div>
+    </li>
+  );
+}
 
 /**
  * One download. On its own it is a card with SHOW and DELETE; inside a
