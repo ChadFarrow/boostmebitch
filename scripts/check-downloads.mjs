@@ -62,7 +62,7 @@
 // invent: the double redirect, the `.wav`, the query string that is part of the
 // signature.
 
-import { DOWNLOAD_GATE_TICK_MS, MAX_DOWNLOAD_BYTES, ORPHAN_RUN_MS, PARTIAL_KEEP_MS, PART_BYTES, PART_MAX_AGE_MS, blobMediaType, canContinue, dueOnOpen, heldPrefix, openVerdict, orphanRuns, partialEndVerdict, partsVerdict, restBytes, savedWords, MAX_EMPTY_PIECES, MAX_PIECES, PROXY_PIECE_MS, PROXY_START_HEADER, PROXY_TIME_LIMIT_MS, PROXY_TOTAL_HEADER, PROXY_VALIDATOR_HEADER, brokeOffMessage, brokenReadMessage, endPieceAt, endedLong, isQuotaError, noSpaceMessage, storeFailedMessage, parseResumeFrom, pieceMatches, pieceVerdict, resumeVerdict, sourceValidator, stoppedShortMessage, DownloadSlots, MAX_DOWNLOADS_AT_ONCE, SLOW_DOWNLOAD_BYTES_PER_SEC, SLOW_DOWNLOAD_WINDOW_MS, albumPlan, batchStep, groupDownloads, newEpisodesBatchPlan, chaptersRequestUrl, downloadFailureMessage, downloadKey, isDownloadable, proxiedAudioUrl, roomVerdict, transcriptRequestUrl } from '../lib/downloads/download-rules.ts';
+import { DOWNLOAD_GATE_TICK_MS, MAX_DOWNLOAD_BYTES, MAX_RESTARTS, ORPHAN_RUN_MS, PARTIAL_KEEP_MS, PART_BYTES, PART_MAX_AGE_MS, blobMediaType, canContinue, dueOnOpen, heldPrefix, openVerdict, orphanRuns, partialEndVerdict, partsVerdict, restBytes, savedWords, MAX_EMPTY_PIECES, MAX_PIECES, PROXY_PIECE_MS, PROXY_START_HEADER, PROXY_TIME_LIMIT_MS, PROXY_TOTAL_HEADER, PROXY_VALIDATOR_HEADER, brokeOffMessage, brokenReadMessage, endPieceAt, endedLong, isQuotaError, noSpaceMessage, storeFailedMessage, parseResumeFrom, pieceMatches, pieceVerdict, resumeVerdict, sourceValidator, stoppedShortMessage, DownloadSlots, MAX_DOWNLOADS_AT_ONCE, SLOW_DOWNLOAD_BYTES_PER_SEC, SLOW_DOWNLOAD_WINDOW_MS, albumPlan, batchStep, groupDownloads, newEpisodesBatchPlan, chaptersRequestUrl, downloadFailureMessage, downloadKey, isDownloadable, proxiedAudioUrl, roomVerdict, transcriptRequestUrl } from '../lib/downloads/download-rules.ts';
 import { deletesAfterPlay, downloadEpisodeId, isHlsUrl } from '../lib/util.ts';
 import { readFileSync } from 'node:fs';
 import { importFreeProblems, explainImportFree } from './import-free.mjs';
@@ -1304,9 +1304,20 @@ section('openVerdict and dueOnOpen: what starts again by itself when the app ope
   checkPiece('a failure with no end recorded waits, it does not start', 'openVerdict', [row({ state: 'failed' }), NOW, true], 'failed');
   checkPiece('with no Web Locks, one that waited is paused: nothing starts by itself', 'openVerdict', [row({}), NOW, false], 'paused');
   checkPiece('with no Web Locks, a connection failure shows its failure', 'openVerdict', [row({ state: 'failed', end: 'connection' }), NOW, false], 'failed');
-  checkPiece('a row that starts again never ages', 'openVerdict', [row({ updatedAt: NOW - 30 * DAY }), NOW, true], 'restart', { alsoNaive: true });
+  checkPiece('a row that starts again does not age', 'openVerdict', [row({ updatedAt: NOW - 30 * DAY }), NOW, true], 'restart', { alsoNaive: true });
   checkPiece('a failure untouched for seven days expires', 'openVerdict', [row({ state: 'failed', end: 'no-space', ...S, updatedAt: NOW - 7 * DAY }), NOW, true], 'expired');
   checkPiece('a paused row expires after seven days', 'openVerdict', [row({ updatedAt: NOW - 8 * DAY }), NOW, false], 'expired');
+
+  // A host that always breaks late cost the file's size on every open, for
+  // ever (#825 review): three opens in a row start it, then it waits for a tap.
+  compare('MAX_RESTARTS is three', MAX_RESTARTS, 3);
+  checkPiece('a download that started again twice starts a third time', 'openVerdict', [row({ state: 'running', ...S, restarts: 2 }), NOW, true], 'restart', { alsoNaive: true });
+  checkPiece('...and after three it waits for a tap, paused', 'openVerdict', [row({ state: 'running', ...S, restarts: 3 }), NOW, true], 'paused');
+  checkPiece('a connection failure that started again three times waits for RETRY', 'openVerdict', [row({ state: 'failed', end: 'connection', restarts: 3 }), NOW, true], 'failed');
+  checkPiece('...and then ages like any row that waits', 'openVerdict', [row({ state: 'failed', end: 'connection', restarts: 3, updatedAt: NOW - 7 * DAY }), NOW, true], 'expired');
+  checkPiece('a count that is not a number counts as none', 'openVerdict', [row({ restarts: 'x' }), NOW, true], 'restart', { alsoNaive: true });
+  checkPiece('a row at the limit is left out of the restarts', 'dueOnOpen',
+    [[row({ key: 'a', queuedAt: 1 }), row({ key: 'x', queuedAt: 0, restarts: 3 }), row({ key: 'b', queuedAt: 2, restarts: 2 })], NOW, true], ['a', 'b']);
 
   checkPiece('the order pressed, not the order stored', 'dueOnOpen',
     [[row({ key: 'b', queuedAt: 2 }), row({ key: 'a', queuedAt: 1 }), row({ key: 'c', queuedAt: 3 })], NOW, true], ['a', 'b', 'c']);

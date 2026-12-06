@@ -377,6 +377,12 @@ export class DownloadManager {
     const kept: PartialRow[] = [];
     for (const row of rows) {
       if (!row || typeof row.key !== 'string' || !row.record?.enclosureUrl) continue;
+      // Disk is a second parse site: the rule RETRY applies (`resume`) applies
+      // here too, so a rule made stricter later is not bypassed by a saved row.
+      if (!isDownloadable(row.record.enclosureUrl)) {
+        await this.backend.deleteParts(row.key).catch(() => {});
+        continue;
+      }
       // Pressed again while this read was on its way: the press owns it now.
       if (this.inflight.has(row.key)) continue;
       const record = this.records.get(row.key);
@@ -408,7 +414,14 @@ export class DownloadManager {
     this.bump();
     for (const key of dueOnOpen(kept, now, locks)) {
       const row = this.partials.get(key);
-      if (row && !this.inflight.has(key) && !this.records.has(key)) void this.enqueue(key, row.record, true);
+      if (!row || this.inflight.has(key) || this.records.has(key)) continue;
+      // Counted BEFORE it starts, so a page that closes again mid-file still
+      // counts this open (`MAX_RESTARTS`). Each `enqueue` asks for its slot
+      // before any await, so this await does not change the order.
+      const counted: PartialRow = { ...row, restarts: (row.restarts ?? 0) + 1 };
+      this.partials.set(key, counted);
+      await this.backend.putPartial(counted).catch(() => {});
+      if (!this.inflight.has(key) && !this.records.has(key)) void this.enqueue(key, counted.record, true);
     }
   }
 
@@ -628,7 +641,7 @@ export class DownloadManager {
     const turn = this.acquire(key, signal);
     turn.catch(() => {});
     // The row, before the first byte: a reload while this waits brings it back.
-    await this.writeQueued(key, base);
+    await this.writeQueued(key, base, restart);
     try {
       return await this.inTurn(key, signal, turn, () => this.runHeld(key, base, restart, signal));
     } catch (e) {
@@ -679,7 +692,7 @@ export class DownloadManager {
         this.partials.delete(key);
         this.setState(key, null);
         return false;
-      } else if (row === null) await this.writeQueued(key, base);
+      } else if (row === null) await this.writeQueued(key, base, false);
       if (signal.aborted) throw abortError();
       this.setState(key, { status: 'downloading', fraction: savedFraction(this.partials.get(key)) });
       await this.run(key, base, signal);
@@ -750,10 +763,14 @@ export class DownloadManager {
   }
 
   /** The `'queued'` row (`queuePartial`), best effort: with no row on disk the
-   *  download still runs; only a reload would not bring it back. */
-  private async writeQueued(key: string, base: RecordBase): Promise<void> {
+   *  download still runs; only a reload would not bring it back. A press starts
+   *  the restart count again (`restarts: 0`); a restart keeps it. */
+  private async writeQueued(key: string, base: RecordBase, restart: boolean): Promise<void> {
     const now = Date.now();
-    const fresh: PartialRow = { key, record: base, state: 'queued', queuedAt: now, updatedAt: now, heldBytes: 0 };
+    const fresh: PartialRow = {
+      key, record: base, state: 'queued', queuedAt: now, updatedAt: now, heldBytes: 0,
+      ...(restart ? {} : { restarts: 0 }),
+    };
     try {
       this.partials.set(key, await this.backend.queuePartial(fresh));
     } catch {
@@ -1087,7 +1104,15 @@ export class DownloadManager {
     // A "Not finished" row too: its saved parts go with `deleteParts`.
     this.partials.delete(key);
     this.setState(key, null);
-    await Promise.all([
+    // INSIDE THE FILE'S LOCK, like a download's own ends. Outside it, DELETE of
+    // a "Not finished" row while another tab wrote that file was lost: the
+    // writer wrote its row and its record anyway, and the whole file stayed
+    // (`e2e:dlrestart` 3b, 2026-12-06); on a file of more parts, the parts
+    // written before it go from under the record (#825 review). A WAITING
+    // lock: this tab's own download, aborted above, gives it back once it has
+    // settled; another tab's, once that download ends — and then its file goes
+    // too, because DELETE was pressed.
+    await this.underLock(key, () => Promise.all([
       this.backend.deleteRecord(key).catch(() => {}),
       this.backend.deleteBytes(key).catch(() => {}),
       this.backend.deleteParts(key).catch(() => {}),
@@ -1097,8 +1122,24 @@ export class DownloadManager {
       // kilobytes — where ref-counting would be a second bookkeeping structure
       // to keep in step with the first.
       this.backend.deleteDocs(docKeys).catch(() => {}),
-    ]);
+    ]));
     this.bump();
+  }
+
+  /** `fn` holding the file's Web Lock, waiting for it; at once with no Web
+   *  Locks or a lock manager that refuses before it runs `fn`. */
+  private async underLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    if (!hasWebLocks()) return fn();
+    let ran = false;
+    try {
+      return await navigator.locks.request(`bmb-dl:${key}`, () => {
+        ran = true;
+        return fn();
+      });
+    } catch (e) {
+      if (ran) throw e;
+      return fn();
+    }
   }
 
   /**
@@ -1135,6 +1176,12 @@ export class DownloadManager {
     return this.recordFor(episode)?.feedMedium || undefined;
   }
 
+  /**
+   * DELETE ALL. Not under the files' locks: it clears every store at once, and
+   * it cannot know which files another tab is writing. Such a file then reads as
+   * evicted in that tab (`forgetEvicted`: its record names parts that are gone),
+   * so no wrong byte plays, and a press downloads it again.
+   */
   async clearAll(): Promise<void> {
     for (const c of this.controllers.values()) c.abort();
     this.records.clear();

@@ -1593,12 +1593,20 @@ row's total and validator; a mismatch is `changed`, and keeps nothing.
 
 **The restart (`reopen`) runs once per page load, after a GOOD library read.** It
 lists the rows, drops one whose file now has a record (the page went away between
-the record and the row's delete) and one `openVerdict` calls expired, shows a
-failed one as its sentence with RETRY, and queues the rest (`dueOnOpen`) **in the
-order they were pressed, through `enqueue`** — the same queue, slot gate, room check
-and refusals as a press. Nothing restarts in a loop: a restart that fails on the
-connection waits for the NEXT open. A row that does not start again goes after
-`PARTIAL_KEEP_MS` (7 days) untouched, with its parts.
+the record and the row's delete), one `openVerdict` calls expired, and one whose
+URL `isDownloadable` refuses (disk is a second parse site: RETRY's rule applies
+here too), shows a failed one as its sentence with RETRY, and queues the rest
+(`dueOnOpen`) **in the order they were pressed, through `enqueue`** — the same
+queue, slot gate, room check and refusals as a press. Nothing restarts in a loop: a
+restart that fails on the connection waits for the NEXT open.
+
+**At most `MAX_RESTARTS` (3) opens in a row start one download by itself.** `reopen`
+counts each restart on the row (`restarts`) before it starts; at the limit the row
+waits for a tap — paused ("Press CONTINUE"), or its failure with RETRY. A press (↓,
+RETRY, CONTINUE) sets the count to 0 (`queuePartial`). Without it, a host that
+always breaks late cost the file's size on every open, for ever, and a direct
+download starts from byte 0 each time (both review lenses of #825). A row that does
+not start again goes after `PARTIAL_KEEP_MS` (7 days) untouched, with its parts.
 
 **Two tabs never download one file at once: the Web Lock `bmb-dl:<key>`.**
 **The place in line comes first, before any await** (`fetchInto` asks for its slot
@@ -1611,10 +1619,22 @@ tab **gives its slot back** — the next download goes — and does not skip the
 either: it WAITS for the lock, shown queued, then asks for a slot again and — inside
 the lock — reads the record from disk, finds the first tab's file, and fetches
 nothing. (Skipping, the plan's version, would show nothing at all for a file the
-first tab is fetching.) Everything a download deletes, it deletes inside its lock,
-so a tab never deletes the run another tab is writing: a cancel or a no-space
-refusal while waiting for the slot takes the lock if it is free (`settleIfFree`),
-and a cancel while another tab holds it deletes nothing on disk.
+first tab is fetching.) **A download's own ends, and DELETE of one download,
+delete inside its lock**, so a tab never deletes the run another tab is writing: a
+cancel or a no-space refusal while waiting for the slot takes the lock if it is free
+(`settleIfFree`); a cancel while another tab holds it deletes nothing on disk; and
+DELETE (`remove`) WAITS for the lock (`underLock`) — this tab's own download gives it
+back once it has settled, another tab's once it ends, and then that file goes too.
+Before the #825 review DELETE ran outside it: a DELETE of a "Not finished" row while
+another tab wrote that file was LOST — the writer wrote its row and its record
+anyway, and the whole file stayed (`e2e:dlrestart` 3b fails so on that code,
+measured 2026-12-06); on a file of more than one part, the parts written before the
+DELETE go from under the record (the reviewers' case, not driven). Four deletes take no lock, each safe without it: DELETE ALL (it
+clears every store, and a file another tab was writing then reads as evicted, so no
+wrong byte plays); the eviction self-heal (`forgetEvicted`, only the run its own
+record names); the sweep (`orphanRuns`, only runs no record, no row and no tab
+names); and `reopen`'s cleanups (a row whose record exists, or one nobody touched
+for 7 days — neither is a download any tab is running).
 
 **A browser with no Web Locks starts nothing by itself** (`openVerdict`'s
 `paused`): two tabs could both restart the file. The row shows `paused` — outlined,

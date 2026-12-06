@@ -1519,18 +1519,31 @@ export interface PartialOpenFacts extends PartialFacts {
   end?: PartialEnd;
   queuedAt: number;
   updatedAt: number;
+  /** Times it started again by itself since the last press (`MAX_RESTARTS`). */
+  restarts?: number;
 }
 
 /**
  * How long a row that does not start again by itself is kept: a failure that
- * waits for RETRY, or (with no Web Locks) a download that waits for a tap. A
- * row that starts again never ages: it starts on every open until it ends.
+ * waits for RETRY, or a download that waits for a tap. A row that starts again
+ * does not age; `MAX_RESTARTS` is what ends it.
  */
 export const PARTIAL_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
 
 /**
+ * How many opens in a row may start one download again BY ITSELF, with no press
+ * between them. Then it waits for a tap: CONTINUE, or RETRY with its failure.
+ * Without it a host that always breaks late cost the file's size on every open,
+ * for ever — and a direct download starts from byte 0 each time (both review
+ * lenses of #825). A press (↓, RETRY, CONTINUE) starts the count again
+ * (`queuePartial`).
+ */
+export const MAX_RESTARTS = 3;
+
+/**
  * What one `partials` row becomes when the app opens:
- * - `restart`: it starts again now, through the queue (`dueOnOpen` orders them).
+ * - `restart`: it starts again now, through the queue (`dueOnOpen` orders them),
+ *   at most `MAX_RESTARTS` opens in a row; then it is `failed` or `paused`.
  * - `failed`: it shows its failure and its saved bytes, and waits for RETRY.
  * - `paused`: a browser with no Web Locks — two tabs would both start it, so
  *   nothing starts by itself there, and it waits for a tap.
@@ -1538,8 +1551,9 @@ export const PARTIAL_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
  */
 export function openVerdict(row: PartialOpenFacts, now: number, hasLocks: boolean): 'restart' | 'failed' | 'paused' | 'expired' {
   const waiting = row.state === 'queued' || row.state === 'running';
-  const restarts = waiting || (row.state === 'failed' && partialEndVerdict(row.end ?? 'other', canContinue(row)).restart);
-  if (restarts && hasLocks) return 'restart';
+  const may = waiting || (row.state === 'failed' && partialEndVerdict(row.end ?? 'other', canContinue(row)).restart);
+  const count = Number.isFinite(row.restarts) ? Number(row.restarts) : 0;
+  if (may && hasLocks && count < MAX_RESTARTS) return 'restart';
   const at = Number.isFinite(row.updatedAt) ? row.updatedAt : 0;
   if (now - at >= PARTIAL_KEEP_MS) return 'expired';
   return row.state === 'failed' ? 'failed' : 'paused';

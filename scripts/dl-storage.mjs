@@ -63,7 +63,7 @@ export const idbDrained = (ms = 30000) => `(async () => {
  * `partials` row names, and as `partials` every row of a download not finished
  * (PR 4 of #821), with the parts its run holds:
  * `{ files, orphans: [{ key, run, parts, bytes }], partials: [{ key, state, run,
- * heldBytes, total, end, partsHeld, bytesHeld }] }`.
+ * heldBytes, total, end, restarts, partsHeld, bytesHeld }] }`.
  *
  * `hash: false` leaves `sha` null and never reads a byte: a hash reads the whole
  * file into the page, which `e2e:dlmemory` must not count as the download's.
@@ -101,7 +101,7 @@ export const storedFiles = ({ hash = true } = {}) => `(async () => {
   const partials = rows.map((r) => {
     const mine = r.run ? parts.filter((p) => p.key === r.key && p.run === r.run) : [];
     return { key: r.key, state: r.state, run: r.run ?? null, heldBytes: r.heldBytes, total: r.total ?? null,
-      end: r.end ?? null, partsHeld: mine.length, bytesHeld: mine.reduce((n, p) => n + p.bytes, 0) };
+      end: r.end ?? null, restarts: r.restarts ?? 0, partsHeld: mine.length, bytesHeld: mine.reduce((n, p) => n + p.bytes, 0) };
   });
   for (const r of rows) if (r.run) named.add(r.key + '\u0000' + r.run);
   const runs = new Map();

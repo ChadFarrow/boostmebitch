@@ -92,6 +92,9 @@ export interface PartialRow {
   /** Its failure, in words for a person. */
   error?: string;
   reason?: 'no-space';
+  /** Times it started again by itself since the last press (`MAX_RESTARTS`):
+   *  `reopen` counts one before each restart, `queuePartial` sets 0 on a press. */
+  restarts?: number;
 }
 
 let dbPromise: Promise<IDBDatabase> | null = null;
@@ -220,19 +223,27 @@ export async function deletePartsFrom(key: string, run: string, index: number): 
  * and return the row as it now stands. ONE transaction reads and writes it, so
  * two tabs that queue one file do not undo each other: an existing row keeps
  * its run, its saved bytes and the record its first press decided. A failed row
- * pressed again is queued again, as of now.
+ * pressed again is queued again, as of now. A PRESS (`fresh.restarts === 0`)
+ * starts the restart count again; a restart keeps the count `reopen` wrote.
  */
 export async function queuePartial(fresh: PartialRow): Promise<PartialRow> {
   let out: PartialRow = fresh;
+  const pressed = fresh.restarts === 0;
   await inTx([PARTIALS], 'readwrite', (tx) => {
     const store = tx.objectStore(PARTIALS);
     const req = store.get(fresh.key);
     req.onsuccess = () => {
       const old = req.result as PartialRow | undefined;
-      if (old && old.state !== 'failed') { out = old; return; }
-      out = old
-        ? { ...old, state: 'queued', queuedAt: fresh.queuedAt, updatedAt: fresh.updatedAt, end: undefined, error: undefined, reason: undefined }
-        : fresh;
+      if (!old) { store.put(fresh); return; }
+      if (old.state !== 'failed') {
+        out = pressed && old.restarts ? { ...old, restarts: 0 } : old;
+        if (out !== old) store.put(out);
+        return;
+      }
+      out = {
+        ...old, state: 'queued', queuedAt: fresh.queuedAt, updatedAt: fresh.updatedAt, end: undefined, error: undefined, reason: undefined,
+        ...(pressed ? { restarts: 0 } : {}),
+      };
       store.put(out);
     };
   });

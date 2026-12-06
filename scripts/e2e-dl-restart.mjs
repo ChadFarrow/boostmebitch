@@ -302,11 +302,37 @@ await open(['D']);
   t.equal('no horizontal overflow at 390px', await overflow(), 0);
   await shot('downloads-unfinished-failed');
 
+  // MAX_RESTARTS (#825 review): a host that always breaks late cost the file
+  // on every open, for ever. Three opens in a row start it again by itself,
+  // each from byte 0 (a direct download), and it breaks each time.
+  const rowOnDisk = `(async () => (await ${storedFiles({ hash: false })}).partials[0] ?? null)()`;
+  const breaks = async (n) => {
+    log.length = 0;
+    await reopenNew(['D']);
+    const end = Date.now() + 30000;
+    while (Date.now() < end && !log.some((r) => r.L === 'D' && r.broke)) await wait(200);
+    const failedAgain = await until(`(async () => { const p = await ${rowOnDisk}; return p && p.state === 'failed' && p.restarts === ${n} ? true : null; })()`, 15000);
+    return log.length === 1 && log[0].range === null && log[0].broke && !!failedAgain;
+  };
+  for (const n of [1, 2, 3]) t.ok(`open ${n} starts it again by itself, from byte 0; it breaks, and ${n} is counted`, await breaks(n), JSON.stringify(log.map((r) => [r.L, r.range, r.broke])));
+  log.length = 0;
+  await reopenNew(['D']);
+  await wait(3000);
+  t.equal('the fourth open starts nothing', asksFor('D'), 0);
+  t.ok('...and the row shows its failure, for a press', /^Download of Episode D failed/.test(await labelOf('D') ?? ''), await labelOf('D'));
+
+  log.length = 0;
+  t.ok('a press is RETRY', await pressRow('D'));
+  const end = Date.now() + 30000;
+  while (Date.now() < end && !log.some((r) => r.L === 'D' && r.broke)) await wait(200);
+  const reset = await until(`(async () => { const p = await ${rowOnDisk}; return p && p.state === 'failed' ? { restarts: p.restarts } : null; })()`, 15000);
+  t.equal('...it breaks again, and the press started the count again', reset, { restarts: 0 });
+
   delete plan.D.breakAt;
   log.length = 0;
   await reopenNew(['D']);
   const stored = await until(`(async () => (await ${storedFiles({ hash: false })}).files.length === 1 || null)()`, 30000);
-  t.ok('the next open downloads it, with no press', !!stored);
+  t.ok('so the next open downloads it, with no press', !!stored);
   t.equal('it was asked for once, from byte 0', log.map((r) => [r.L, r.range]), [['D', null]]);
   t.equal('no row is left', await partialsOf(), []);
 }
@@ -331,6 +357,55 @@ await open(['E']);
   t.equal('the host was asked for it ONCE', asksFor('E'), 1);
   t.equal('one file, whole', await recordsOf(), ['E:2000000']);
   t.equal('no row is left', await partialsOf(), []);
+  await tab2.close();
+}
+
+// ---------------------------------------------------------------------------
+section('3b. DELETE in one tab waits for the file\'s lock: a download another tab runs is deleted when it ends, not under it');
+// ---------------------------------------------------------------------------
+// Tab 2 shows K as failed (a stale view) while tab 1 presses RETRY on it. A
+// DELETE outside the lock deleted the row under tab 1's writer, which then
+// wrote its part and its record anyway: the file DELETE was pressed for stayed
+// (#825 review). Inside the lock, DELETE waits for tab 1, then takes the file.
+Object.assign(plan, { K: { size: 2_000_000, bps: 300_000, breakAt: 300_000 } });
+await open(['K']);
+{
+  await pressRow('K');
+  const failed = await until(`(() => [...document.querySelectorAll('#fav-new-list button[aria-label]')].map((b) => b.getAttribute('aria-label')).find((x) => /^Download of Episode K failed/.test(x)) ?? null)()`, 30000);
+  t.ok('K fails on the connection in tab 1', !!failed, failed);
+  // At the restart limit, so tab 2's open does not start it: it lists it.
+  const capped = await js(`(async () => {
+    const db = await new Promise((res, rej) => { const r = indexedDB.open('BmbDownloadPartsDB'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+    await new Promise((res, rej) => {
+      const tx = db.transaction('partials', 'readwrite');
+      const st = tx.objectStore('partials');
+      const all = st.getAll();
+      all.onsuccess = () => { for (const row of all.result) st.put({ ...row, restarts: 3 }); };
+      tx.oncomplete = res; tx.onerror = () => rej(tx.error);
+    });
+    db.close();
+    return true;
+  })()`);
+  t.equal('its row is set at the restart limit', capped, true);
+  const tab2 = await chrome.openTab();
+  await wire(tab2);
+  await tab2.send('Page.navigate', { url: `${APP}/downloads` });
+  const listed = await until(`(() => { const li = document.querySelector('[data-unfinished]'); return li ? [...li.querySelectorAll('button')].map((b) => b.textContent.trim()) : null; })()`, 30000, tab2);
+  t.equal('tab 2 lists it failed, with RETRY and DELETE', listed, ['RETRY', 'DELETE']);
+
+  delete plan.K.breakAt;
+  log.length = 0;
+  t.ok('tab 1 presses RETRY', await pressRow('K'));
+  const end = Date.now() + 15000;
+  while (Date.now() < end && sentOf('K') < 300_000) await wait(200);
+  t.ok('tab 1 downloads K', sentOf('K') >= 300_000);
+  await tab2.js(`(() => { [...document.querySelectorAll('[data-unfinished] button')].find((b) => b.textContent.trim() === 'DELETE')?.click(); return true; })()`);
+  t.equal('tab 2 takes the row off its page at once', await until(`document.querySelectorAll('[data-unfinished]').length === 0 || null`, 5000, tab2), true);
+  const done1 = await until(`(() => [...document.querySelectorAll('#fav-new-list button[aria-label]')].some((b) => b.getAttribute('aria-label') === 'Remove the download of Episode K') || null)()`, 30000);
+  t.ok('tab 1 finishes its download (DELETE did not take the run under it)', !!done1);
+  const gone = await until(`(async () => { const s = await ${storedFiles({ hash: false })}; return s.files.length === 0 && s.partials.length === 0 && s.orphans.length === 0 ? true : null; })()`, 10000);
+  t.ok('...and then DELETE takes the file: no record, no row, no part', !!gone, JSON.stringify(await storage()));
+  t.equal('the host was asked for it once', asksFor('K'), 1);
   await tab2.close();
 }
 
