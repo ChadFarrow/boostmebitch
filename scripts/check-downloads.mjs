@@ -34,6 +34,11 @@
 // fails quietly both ways — a slow host holds the whole queue, or a pool starves
 // the episode that plays — so it is driven here with a fake clock.
 //
+// The restart on open (PR 4 of #821) spends data with no press, on every open,
+// until each download ends: `partialEndVerdict`, `openVerdict` and `dueOnOpen`
+// are what keep a no-space refusal from repeating on every open, and nothing
+// from starting twice where there are no Web Locks.
+//
 // `albumPlan` and `groupDownloads` came later, and fail the same quiet way:
 // the first states a spend the press will not make, the second lumps every
 // download that names no show into one nameless entry. Each has its own
@@ -57,7 +62,7 @@
 // invent: the double redirect, the `.wav`, the query string that is part of the
 // signature.
 
-import { DOWNLOAD_GATE_TICK_MS, MAX_DOWNLOAD_BYTES, ORPHAN_RUN_MS, PART_BYTES, PART_MAX_AGE_MS, blobMediaType, orphanRuns, partsVerdict, MAX_EMPTY_PIECES, MAX_PIECES, PROXY_PIECE_MS, PROXY_START_HEADER, PROXY_TIME_LIMIT_MS, PROXY_TOTAL_HEADER, PROXY_VALIDATOR_HEADER, brokeOffMessage, brokenReadMessage, endPieceAt, endedLong, isQuotaError, noSpaceMessage, storeFailedMessage, parseResumeFrom, pieceMatches, pieceVerdict, resumeVerdict, sourceValidator, stoppedShortMessage, DownloadSlots, MAX_DOWNLOADS_AT_ONCE, SLOW_DOWNLOAD_BYTES_PER_SEC, SLOW_DOWNLOAD_WINDOW_MS, albumPlan, batchStep, groupDownloads, newEpisodesBatchPlan, chaptersRequestUrl, downloadFailureMessage, downloadKey, isDownloadable, proxiedAudioUrl, roomVerdict, transcriptRequestUrl } from '../lib/downloads/download-rules.ts';
+import { DOWNLOAD_GATE_TICK_MS, MAX_DOWNLOAD_BYTES, MAX_RESTARTS, ORPHAN_RUN_MS, PARTIAL_KEEP_MS, PART_BYTES, PART_MAX_AGE_MS, blobMediaType, canContinue, dueOnOpen, heldPrefix, openVerdict, orphanRuns, partialEndVerdict, partsVerdict, restBytes, savedWords, MAX_EMPTY_PIECES, MAX_PIECES, PROXY_PIECE_MS, PROXY_START_HEADER, PROXY_TIME_LIMIT_MS, PROXY_TOTAL_HEADER, PROXY_VALIDATOR_HEADER, brokeOffMessage, brokenReadMessage, endPieceAt, endedLong, isQuotaError, noSpaceMessage, storeFailedMessage, parseResumeFrom, pieceMatches, pieceVerdict, resumeVerdict, sourceValidator, stoppedShortMessage, DownloadSlots, MAX_DOWNLOADS_AT_ONCE, SLOW_DOWNLOAD_BYTES_PER_SEC, SLOW_DOWNLOAD_WINDOW_MS, albumPlan, batchStep, groupDownloads, newEpisodesBatchPlan, chaptersRequestUrl, downloadFailureMessage, downloadKey, isDownloadable, proxiedAudioUrl, roomVerdict, transcriptRequestUrl } from '../lib/downloads/download-rules.ts';
 import { deletesAfterPlay, downloadEpisodeId, isHlsUrl } from '../lib/util.ts';
 import { readFileSync } from 'node:fs';
 import { importFreeProblems, explainImportFree } from './import-free.mjs';
@@ -159,6 +164,14 @@ const PIECE_FNS = {
   partsVerdict,
   orphanRuns,
   blobMediaType,
+  // ...and the restart on open (PR 4 of #821).
+  partialEndVerdict,
+  canContinue,
+  heldPrefix,
+  restBytes,
+  openVerdict,
+  dueOnOpen,
+  savedWords,
 };
 /** A piece-rule vector, replayed against NAIVE_PIECE[fn]. */
 function checkPiece(label, fn, args, expected, { alsoNaive = false } = {}) {
@@ -1217,6 +1230,124 @@ section('blobMediaType: a stored file is only ever an audio or a video Blob in t
 }
 
 // ---------------------------------------------------------------------------
+section('partialEndVerdict: what each end keeps, and what starts again on the next open');
+// ---------------------------------------------------------------------------
+{
+  // The table of PR #821, 3.4. Only a lost page and the connection start again
+  // by themselves; a failure a restart cannot fix waits for RETRY.
+  const V = (keepParts, keepRow, restart) => ({ keepParts, keepRow, restart });
+  checkPiece('CANCEL keeps nothing and starts nothing', 'partialEndVerdict', ['cancel', true], V(false, false, false));
+  checkPiece('a lost page keeps parts that can go on, and starts again', 'partialEndVerdict', ['gone', true], V(true, true, true), { alsoNaive: true });
+  checkPiece('...a direct one keeps its row, not its parts: it starts again from 0', 'partialEndVerdict', ['gone', false], V(false, true, true));
+  checkPiece('a broken connection keeps what can go on, and starts on the next open', 'partialEndVerdict', ['connection', true], V(true, true, true), { alsoNaive: true });
+  checkPiece('...and with nothing to go on from, still starts again (from 0)', 'partialEndVerdict', ['connection', false], V(false, true, true));
+  checkPiece('no space keeps what can go on, and waits for RETRY', 'partialEndVerdict', ['no-space', true], V(true, true, false));
+  checkPiece('...and keeps no row when nothing can go on', 'partialEndVerdict', ['no-space', false], V(false, false, false));
+  checkPiece('a host that sends nothing keeps what can go on, and waits for RETRY', 'partialEndVerdict', ['no-progress', true], V(true, true, false));
+  checkPiece('a file that changed keeps nothing: RETRY starts from 0', 'partialEndVerdict', ['changed', true], V(false, false, false));
+  checkPiece('a host that cannot continue keeps nothing', 'partialEndVerdict', ['cannot-resume', true], V(false, false, false));
+  checkPiece('MAX_PIECES ("Play it online") keeps nothing', 'partialEndVerdict', ['too-many', true], V(false, false, false));
+  checkPiece('past MAX_DOWNLOAD_BYTES keeps nothing', 'partialEndVerdict', ['too-large', true], V(false, false, false));
+  checkPiece('any other failure keeps nothing', 'partialEndVerdict', ['other', true], V(false, false, false));
+}
+
+// ---------------------------------------------------------------------------
+section('canContinue and heldPrefix: what a retry or a restart goes on from');
+// ---------------------------------------------------------------------------
+{
+  const F = (o) => ({ proxied: true, validator: '"e1"', total: 1000, heldBytes: 400, ...o });
+  checkPiece('proxied, a validator, a total and saved bytes: it goes on', 'canContinue', [F({})], true, { alsoNaive: true });
+  checkPiece('a direct download cannot: the page sees no validator and no range', 'canContinue', [F({ proxied: false })], false);
+  checkPiece('no validator: no', 'canContinue', [F({ validator: null })], false);
+  checkPiece('an empty validator: no', 'canContinue', [F({ validator: '' })], false);
+  checkPiece('no stated total: no', 'canContinue', [F({ total: null })], false);
+  checkPiece('nothing saved: nothing to go on from', 'canContinue', [F({ heldBytes: 0 })], false, { alsoNaive: true });
+  checkPiece('the whole file saved: nothing to go on with', 'canContinue', [F({ heldBytes: 1000 })], false);
+  checkPiece('a saved figure that is not whole bytes: no', 'canContinue', [F({ heldBytes: 400.5 })], false);
+  checkPiece('no row: no', 'canContinue', [null], false, { alsoNaive: true });
+
+  const P = (index, start, bytes) => ({ index, start, bytes });
+  checkPiece('parts in a row: all of them', 'heldPrefix', [[P(0, 0, 8), P(1, 8, 8), P(2, 16, 4)]], { parts: 3, bytes: 20 }, { alsoNaive: true });
+  checkPiece('a gap: only the parts before it count', 'heldPrefix', [[P(0, 0, 8), P(1, 10, 8)]], { parts: 1, bytes: 8 });
+  checkPiece('a missing part: only the parts before it', 'heldPrefix', [[P(0, 0, 8), P(2, 16, 8)]], { parts: 1, bytes: 8 });
+  checkPiece('a first part that does not start at 0: nothing', 'heldPrefix', [[P(0, 4, 8)]], { parts: 0, bytes: 0 });
+  checkPiece('a broken part (-1): only the parts before it', 'heldPrefix', [[P(0, 0, 8), P(1, 8, -1), P(2, 16, 8)]], { parts: 1, bytes: 8 });
+  checkPiece('no part: nothing', 'heldPrefix', [[]], { parts: 0, bytes: 0 }, { alsoNaive: true });
+
+  checkPiece('a resume asks for room for the REST of the file', 'restBytes', [1000, 400], 600);
+  checkPiece('nothing saved: the whole file', 'restBytes', [1000, 0], 1000, { alsoNaive: true });
+  checkPiece('no saved figure: the whole file', 'restBytes', [1000, null], 1000, { alsoNaive: true });
+  checkPiece('a saved figure at the total is not part of this file', 'restBytes', [1000, 1000], 1000, { alsoNaive: true });
+  checkPiece('a negative saved figure is ignored', 'restBytes', [1000, -5], 1000, { alsoNaive: true });
+
+  checkPiece('"104 MB of 222 MB saved"', 'savedWords', [104_000_000, 222_000_000], '104 MB of 222 MB saved');
+  checkPiece('no total: the saved figure alone', 'savedWords', [4_500_000, null], '4.5 MB saved');
+}
+
+// ---------------------------------------------------------------------------
+section('openVerdict and dueOnOpen: what starts again by itself when the app opens');
+// ---------------------------------------------------------------------------
+{
+  // It spends data with no press, on every open, until each download ends —
+  // so: only what was pressed, in the order pressed, never a refusal a restart
+  // cannot fix, and never where two tabs could both start it (no Web Locks).
+  const NOW = 2_000_000_000_000;
+  const DAY = 24 * 60 * 60 * 1000;
+  const S = { proxied: true, validator: '"e1"', total: 1000, heldBytes: 400 };
+  const row = (o) => ({ key: 'k', state: 'queued', queuedAt: NOW - 1000, updatedAt: NOW - 1000, heldBytes: 0, ...o });
+  compare('PARTIAL_KEEP_MS is seven days', PARTIAL_KEEP_MS, 7 * DAY);
+  checkPiece('a download that waited starts again (Web Locks)', 'openVerdict', [row({}), NOW, true], 'restart', { alsoNaive: true });
+  checkPiece('one that ran starts again', 'openVerdict', [row({ state: 'running', ...S }), NOW, true], 'restart', { alsoNaive: true });
+  checkPiece('a connection failure starts again', 'openVerdict', [row({ state: 'failed', end: 'connection' }), NOW, true], 'restart', { alsoNaive: true });
+  checkPiece('a no-space failure with saved parts waits for RETRY', 'openVerdict', [row({ state: 'failed', end: 'no-space', ...S }), NOW, true], 'failed');
+  checkPiece('a host that sent nothing waits for RETRY', 'openVerdict', [row({ state: 'failed', end: 'no-progress', ...S }), NOW, true], 'failed');
+  checkPiece('a failure with no end recorded waits, it does not start', 'openVerdict', [row({ state: 'failed' }), NOW, true], 'failed');
+  checkPiece('with no Web Locks, one that waited is paused: nothing starts by itself', 'openVerdict', [row({}), NOW, false], 'paused');
+  checkPiece('with no Web Locks, a connection failure shows its failure', 'openVerdict', [row({ state: 'failed', end: 'connection' }), NOW, false], 'failed');
+  checkPiece('a row that starts again does not age', 'openVerdict', [row({ updatedAt: NOW - 30 * DAY }), NOW, true], 'restart', { alsoNaive: true });
+  checkPiece('a failure untouched for seven days expires', 'openVerdict', [row({ state: 'failed', end: 'no-space', ...S, updatedAt: NOW - 7 * DAY }), NOW, true], 'expired');
+  checkPiece('a paused row expires after seven days', 'openVerdict', [row({ updatedAt: NOW - 8 * DAY }), NOW, false], 'expired');
+
+  // A host that always breaks late cost the file's size on every open, for
+  // ever (#825 review): three opens in a row start it, then it waits for a tap.
+  compare('MAX_RESTARTS is three', MAX_RESTARTS, 3);
+  checkPiece('a download that started again twice starts a third time', 'openVerdict', [row({ state: 'running', ...S, restarts: 2 }), NOW, true], 'restart', { alsoNaive: true });
+  checkPiece('...and after three it waits for a tap, paused', 'openVerdict', [row({ state: 'running', ...S, restarts: 3 }), NOW, true], 'paused');
+  checkPiece('a connection failure that started again three times waits for RETRY', 'openVerdict', [row({ state: 'failed', end: 'connection', restarts: 3 }), NOW, true], 'failed');
+  checkPiece('...and then ages like any row that waits', 'openVerdict', [row({ state: 'failed', end: 'connection', restarts: 3, updatedAt: NOW - 7 * DAY }), NOW, true], 'expired');
+  checkPiece('a count that is not a number counts as none', 'openVerdict', [row({ restarts: 'x' }), NOW, true], 'restart', { alsoNaive: true });
+  checkPiece('a row at the limit is left out of the restarts', 'dueOnOpen',
+    [[row({ key: 'a', queuedAt: 1 }), row({ key: 'x', queuedAt: 0, restarts: 3 }), row({ key: 'b', queuedAt: 2, restarts: 2 })], NOW, true], ['a', 'b']);
+
+  checkPiece('the order pressed, not the order stored', 'dueOnOpen',
+    [[row({ key: 'b', queuedAt: 2 }), row({ key: 'a', queuedAt: 1 }), row({ key: 'c', queuedAt: 3 })], NOW, true], ['a', 'b', 'c']);
+  checkPiece('a no-space failure is left out', 'dueOnOpen',
+    [[row({ key: 'a', queuedAt: 1 }), row({ key: 'x', state: 'failed', end: 'no-space', ...S, queuedAt: 0 }), row({ key: 'b', queuedAt: 2 })], NOW, true], ['a', 'b']);
+  checkPiece('with no Web Locks, none', 'dueOnOpen', [[row({ key: 'a' })], NOW, false], []);
+  checkPiece('two pressed in one millisecond keep the order given', 'dueOnOpen',
+    [[row({ key: 'b', queuedAt: 5 }), row({ key: 'a', queuedAt: 5 })], NOW, true], ['b', 'a'], { alsoNaive: true });
+}
+
+// ---------------------------------------------------------------------------
+section('A track or a row with saved parts is charged only the rest');
+// ---------------------------------------------------------------------------
+{
+  // A press continues from the saved parts, so the plan's number — and the
+  // room check before the press — count the rest of the file, never all of it.
+  const T1 = { url: 'https://d12wklypp119aj.cloudfront.net/track/eeb873c6-3c82-4c2e-ac8c-9cd3368f446e', bytes: 5549180 };
+  const T2 = { url: 'https://op3.dev/e,pg=537df90e-0cc4-535b-84d0-dcb3ca87f1f8/https://d12wklypp119aj.cloudfront.net/track/time', bytes: 1858990 };
+  checkAlbum('an album track with 2 MB saved is charged the rest',
+    [{ ...T1, held: 2000000, state: 'none' }, { ...T2, state: 'none' }],
+    { fetch: [0, 1], knownBytes: 5549180 - 2000000 + 1858990, unknownSize: 0, done: 0, active: 0, total: 2 });
+  checkAlbum('a track that came back on open is downloading: not queued again, not charged',
+    [{ ...T1, held: 2000000, state: 'active' }, { ...T2, state: 'none' }],
+    { fetch: [1], knownBytes: 1858990, unknownSize: 0, done: 0, active: 1, total: 2 });
+  checkBatch('a NEW EPISODES row with saved parts is charged the rest',
+    [{ guid: 'g-hgh', url: HGH, bytes: 162000000, held: 62000000, state: 'none' }, { guid: 'g-pod', url: PODTRAC, bytes: 54000000, state: 'none' }],
+    { fetch: [0, 1], knownBytes: 154000000, unknownSize: 0, done: 0, active: 0, total: 2, rows: [0, 1], overRoom: 0, streams: [], left: [] });
+}
+
+// ---------------------------------------------------------------------------
 section('Every vector above is replayed against the obvious wrong version');
 // ---------------------------------------------------------------------------
 {
@@ -1276,6 +1407,20 @@ section('Every vector above is replayed against the obvious wrong version');
     // writing right now, whose record does not exist until its last part does.
     // What the Cache path did for a direct download: the host's type, whatever it is.
     blobMediaType: (host) => host ?? 'audio/mpeg',
+    // Keep every row, keep its parts, and start it again on every open: a
+    // no-space refusal then repeats on every open, spending data for nothing.
+    partialEndVerdict: () => ({ keepParts: true, keepRow: true, restart: true }),
+    // Bytes on disk, so they can go on: a direct download's cannot.
+    canContinue: (f) => (f?.heldBytes ?? 0) > 0,
+    // The sum of the parts: counts a part after a gap, and the next piece is then
+    // asked from a byte the file on disk does not reach.
+    heldPrefix: (parts) => ({ parts: parts.length, bytes: parts.reduce((n, p) => n + p.bytes, 0) }),
+    // The whole file: the saved bytes are already in the usage, counted twice.
+    restBytes: (total) => total,
+    // Every row starts again: also a no-space refusal, also with no Web Locks.
+    openVerdict: () => 'restart',
+    dueOnOpen: (rows) => rows.map((r) => r.key),
+    savedWords: (held) => `${held} bytes saved`,
     orphanRuns: (rows, live) => {
       const out = [];
       for (const r of rows) {

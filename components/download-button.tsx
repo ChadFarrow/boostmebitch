@@ -2,12 +2,13 @@
 import { useCallback, useState } from 'react';
 import type { Episode, Podcast } from '@/lib/types';
 import { fmtBytes } from '@/lib/format';
-import { downloadManager } from '@/lib/downloads/download-manager';
+import { downloadManager, type DownloadState } from '@/lib/downloads/download-manager';
+import { savedWords } from '@/lib/downloads/download-rules';
 import { useDownloadsVersion } from '@/lib/downloads/use-downloads';
 import { NoSpaceLink } from '@/components/no-space-link';
 
 /**
- * The download control. One button, five states, on every surface that lists an
+ * The download control. One button, six states, on every surface that lists an
  * episode.
  *
  * IT IS DELIBERATELY NOT MERGED INTO THE HEART, and that is a rule rather than a
@@ -27,6 +28,14 @@ import { NoSpaceLink } from '@/components/no-space-link';
  * time somebody pressed it. State is carried by the glyph, the colour and the
  * progress fill — none of which changes the box — and the whole meaning is in
  * `aria-label`, which a screen reader announces on every change.
+ *
+ * A DOWNLOAD THE PAGE LOST comes back on open by itself (PR 4 of #821): as
+ * `queued`, its fill at the saved share. In a browser with no Web Locks it is
+ * `paused` instead — outlined, its fill standing still at the saved share, the
+ * saved percent in the size's slot — and a press continues it. The still fill is
+ * the one mark at 'icon' size, which has no size slot: without it a paused row
+ * on /new looked like one never pressed. A failure with saved parts names them
+ * in the label.
  *
  * → docs/downloads.md
  */
@@ -119,7 +128,8 @@ export function DownloadButton({
   // silently turned every `size === 'sm'` test below into a string comparison.
   const stored = key ? downloadManager.recordSize(key) : null;
   const sizeText = fmtBytes(stored ?? episode.enclosureLength);
-  const { glyph, label, tone } = present(state.status, state.fraction, episode.title, sizeText);
+  const saved = state.saved ? savedWords(state.saved.bytes, state.saved.total) : null;
+  const { glyph, label, tone } = present(state.status, state.fraction, episode.title, sizeText, saved);
   const pct = state.fraction === null ? null : Math.round(state.fraction * 100);
 
   /**
@@ -131,12 +141,14 @@ export function DownloadButton({
    * episodes run 160-190 MB, so "before the press" is not a nicety.
    *
    * Empty when the feed states no size, because both sources routinely say `0`
-   * and "0 MB" beside a 160 MB file is worse than silence.
+   * and "0 MB" beside a 160 MB file is worse than silence. A PAUSED download
+   * (no Web Locks: it waits for a tap) shows its saved share in the same slot.
    */
   const meta =
     state.status === 'downloading' && pct !== null ? `${pct}%`
       : state.status === 'queued' ? '···'
-        : sizeText ?? '';
+        : state.status === 'paused' && pct !== null ? `${pct}%`
+          : sizeText ?? '';
 
   // 'icon' sits in a ROW of fixed controls (Favorites › NEW EPISODES), where a
   // message stacked under a 36px button widened the controls column to 22ch and
@@ -161,7 +173,7 @@ export function DownloadButton({
             the last item in a right-aligned row. The width is the only thing
             that animates, and width on an absolutely-positioned child moves
             nothing around it. `aria-hidden` because the label already says it. */}
-        {pct !== null && (state.status === 'downloading' || state.status === 'queued') && (
+        {pct !== null && (state.status === 'downloading' || state.status === 'queued' || state.status === 'paused') && (
           <span
             aria-hidden
             className="absolute inset-y-0 left-0 bg-bone/20 transition-[width] duration-300"
@@ -231,7 +243,7 @@ export function DownloadButton({
             type="button"
             onClick={onClick}
             data-download-retry
-            aria-label={`Retry the download of ${episode.title}`}
+            aria-label={saved ? `Retry the download of ${episode.title}, ${saved}` : `Retry the download of ${episode.title}`}
             className="flex-shrink-0 min-h-[24px] min-w-[24px] px-1.5 border border-stop/60 font-mono uppercase tracking-wider text-stop hover:bg-stop/10"
           >
             RETRY
@@ -259,8 +271,9 @@ export function DownloadMark({ episode, className = '' }: { episode: Episode; cl
     state.status === 'downloaded' ? '✓ downloaded'
       : state.status === 'downloading' ? (pct === null ? '↓ downloading' : `↓ ${pct}%`)
         : state.status === 'queued' ? '↓ waiting'
-          : state.status === 'error' ? '! download failed'
-            : null;
+          : state.status === 'paused' ? (pct === null ? '↓ paused' : `↓ paused at ${pct}%`)
+            : state.status === 'error' ? '! download failed'
+              : null;
   if (!text) return null;
   return (
     <span className={`whitespace-nowrap tabular-nums ${state.status === 'error' ? 'text-stop' : 'text-bone/80'} ${className}`}>
@@ -272,12 +285,22 @@ export function DownloadMark({ episode, className = '' }: { episode: Episode; cl
 type Tone = 'idle' | 'busy' | 'done' | 'error';
 
 function present(
-  status: string,
+  status: DownloadState['status'],
   fraction: number | null,
   title: string,
   sizeText: string | null,
+  /** "104 MB of 222 MB saved", when a press continues from saved parts. */
+  saved: string | null,
 ): { glyph: string; label: string; tone: Tone } {
   switch (status) {
+    case 'paused':
+      // A download the page lost, in a browser that starts nothing by itself
+      // (no Web Locks): outlined like an idle one, because nothing is moving.
+      return {
+        glyph: '↓',
+        label: saved ? `Continue the download of ${title}, ${saved}` : `Continue the download of ${title}`,
+        tone: 'idle',
+      };
     case 'queued':
       return { glyph: '⋯', label: `Cancel the queued download of ${title}`, tone: 'busy' };
     case 'downloading': {
@@ -293,7 +316,12 @@ function present(
     case 'downloaded':
       return { glyph: '✓', label: `Remove the download of ${title}`, tone: 'done' };
     case 'error':
-      return { glyph: '!', label: `Download of ${title} failed. Press to try again.`, tone: 'error' };
+      return {
+        glyph: '!',
+        // The saved bytes are in the name: a press continues from them.
+        label: saved ? `Download of ${title} failed, ${saved}. Press to try again.` : `Download of ${title} failed. Press to try again.`,
+        tone: 'error',
+      };
     default:
       // The size is in the accessible name at EVERY size, including 'tile'
       // where there is no room to show it — a `title` tooltip is not an answer

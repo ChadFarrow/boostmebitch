@@ -416,8 +416,12 @@ export interface AlbumTrack {
   /** The enclosure URL as the feed wrote it. */
   url: string | null | undefined;
   liveStatus?: string | null;
-  /** The feed's `<enclosure length>` — a HINT, routinely absent or `0`. */
+  /** The feed's `<enclosure length>` — a HINT, routinely absent or `0`. The
+   *  engine passes the host's stated total instead when a saved part exists. */
   bytes?: number | null;
+  /** Bytes of this file already saved as parts that a press CONTINUES from
+   *  (`heldPrefix`): a press fetches only the rest, so only the rest is charged. */
+  held?: number | null;
   state: AlbumTrackState;
 }
 
@@ -462,6 +466,10 @@ export interface AlbumPlan {
  *   single-track button: "0 MB" beside a real file is worse than silence, and a
  *   sum that quietly treats a missing size as nothing understates the spend by
  *   exactly the tracks nobody measured. `unknownSize` lets the surface say so.
+ * - **A track that kept saved parts costs only the REST** (`held`, PR 4 of
+ *   #821): the press continues from them, so charging the whole file states a
+ *   spend it will not make, and its room check asks for room the bytes on disk
+ *   already take.
  *
  * No album is too large to offer. What makes this safe is not a cap but the
  * number shown before the press — the reason bulk download was left out at
@@ -481,7 +489,7 @@ export function albumPlan(tracks: AlbumTrack[]): AlbumPlan {
     if (t.state === 'done') { plan.done += 1; return; }
     if (t.state === 'active') { plan.active += 1; return; }
     plan.fetch.push(i);
-    if (typeof t.bytes === 'number' && Number.isFinite(t.bytes) && t.bytes > 0) plan.knownBytes += t.bytes;
+    if (typeof t.bytes === 'number' && Number.isFinite(t.bytes) && t.bytes > 0) plan.knownBytes += restBytes(t.bytes, t.held);
     else plan.unknownSize += 1;
   });
   return plan;
@@ -754,8 +762,10 @@ function sizeWords(bytes: number): string {
  * The browser's own words were shown before: `TypeError: network error`, or
  * Firefox's "NetworkError when attempting to fetch resource." True, and nothing
  * a listener can act on. How far it got is: 28 MB of 222 MB after many minutes
- * says "slow host", 0 bytes says "no connection". A retry starts from the
- * beginning (nothing partial is kept), so the sentence does not promise more.
+ * says "slow host", 0 bytes says "no connection". "Retry it." is true either
+ * way: a proxied download with a validator keeps its saved parts and a retry
+ * CONTINUES from them (`partialEndVerdict`, PR 4 of #821), and it also starts
+ * again by itself on the next open; any other starts from the beginning.
  */
 export function brokeOffMessage(receivedBytes: number, totalBytes: number | null): string {
   if (!(receivedBytes > 0)) return 'The connection broke before any audio arrived. Retry it.';
@@ -1380,4 +1390,190 @@ export function orphanRuns(rows: PartRow[], liveRuns: string[], now: number): Ar
     out.push({ key: r.key, run: r.run });
   }
   return out;
+}
+
+// --- a download the page lost starts again when the app opens (PR 4 of #821) --
+//
+// Chad, 2026-12-06: "A reload, a reloaded app. When open backup should pick
+// back up these downloads." So every download that was waiting or running when
+// the page went away (a reload, a closed app, a page the phone discarded, a
+// crash) starts again by itself on the next open, from a `partials` row written
+// when it was QUEUED. These rules decide what each end keeps, and what starts.
+
+/**
+ * How a download ended, as its saved parts and its `partials` row see it.
+ *
+ * - `cancel`: CANCEL, STOP, ✕ or DELETE — the listener said no.
+ * - `gone`: no end was seen: the page went away while it waited or ran.
+ * - `connection`: no connection, a read that broke, a piece that failed
+ *   {@link PIECE_ATTEMPTS} times, our own route unreachable or busy (429).
+ * - `no-space`: the device refused to store it.
+ * - `no-progress`: the host sent nothing more ({@link MAX_EMPTY_PIECES}).
+ * - `changed`: the file changed on its host.
+ * - `cannot-resume`: the host cannot continue, or there is no validator.
+ * - `too-many`: {@link MAX_PIECES} — "Play it online".
+ * - `too-large`: past {@link MAX_DOWNLOAD_BYTES}.
+ * - `other`: anything else (a 404, a store that failed, an empty file).
+ */
+export type PartialEnd =
+  | 'cancel' | 'gone' | 'connection' | 'no-space' | 'no-progress'
+  | 'changed' | 'cannot-resume' | 'too-many' | 'too-large' | 'other';
+
+export interface PartialEndVerdict {
+  /** The saved parts stay, and a retry continues from them. */
+  keepParts: boolean;
+  /** The `partials` row stays: listed under "Not finished", RETRY offered. */
+  keepRow: boolean;
+  /** It starts again by itself on the next open (`openVerdict`). */
+  restart: boolean;
+}
+
+/**
+ * What each end keeps, and whether it starts again on the next open — the table
+ * of the plan (PR #821, 3.4), one row per end.
+ *
+ * `canContinue` (below) is whether the saved bytes can be continued at all: a
+ * direct download cannot (the page sees no `ETag` and no `Content-Range`), so
+ * its parts never stay. Only the CONNECTION and a lost page start again by
+ * themselves: a phone that opens with no signal fails the restart locally, for
+ * free, and tries again on the next open. A failure a restart cannot fix (no
+ * space, a host that sends nothing) waits for RETRY — the listener has read its
+ * sentence, and a silent repeat would spend data for the same refusal. The
+ * obvious "keep every row and restart it" restarts a no-space refusal on every
+ * open; it is a vector in `check:downloads`.
+ */
+export function partialEndVerdict(end: PartialEnd, canContinue: boolean): PartialEndVerdict {
+  switch (end) {
+    case 'gone':
+    case 'connection':
+      return { keepParts: canContinue, keepRow: true, restart: true };
+    case 'no-space':
+    case 'no-progress':
+      return { keepParts: canContinue, keepRow: canContinue, restart: false };
+    default:
+      return { keepParts: false, keepRow: false, restart: false };
+  }
+}
+
+/** What a `partials` row knows about where its download got to. */
+export interface PartialFacts {
+  /** The bytes came through `/api/audio` (a direct read cannot continue). */
+  proxied?: boolean;
+  /** The first proxied answer's `X-Source-Validator`. */
+  validator?: string | null;
+  /** The total the host stated. */
+  total?: number | null;
+  /** The contiguous prefix of committed parts (`heldPrefix`), never their sum. */
+  heldBytes?: number;
+}
+
+/**
+ * Can a retry or a restart continue from the saved bytes? Only a proxied
+ * download with a validator and a stated total, holding some of the file and
+ * not all of it: `pieceMatches` checks the next answer against exactly these.
+ */
+export function canContinue(f: PartialFacts | null | undefined): boolean {
+  if (!f || f.proxied !== true) return false;
+  if (typeof f.validator !== 'string' || f.validator.length === 0) return false;
+  const total = f.total;
+  const held = f.heldBytes;
+  return Number.isSafeInteger(total) && (total as number) > 0
+    && Number.isSafeInteger(held) && (held as number) > 0 && (held as number) < (total as number);
+}
+
+/**
+ * The saved parts a download continues from: the CONTIGUOUS PREFIX — parts 0,
+ * 1, 2, … each starting where the one before ended — and never the sum of the
+ * parts. A sum counts a part after a gap, and the next piece would then be asked
+ * from a byte the file on disk does not reach. Parts in the store's key order.
+ */
+export function heldPrefix(parts: StoredPart[]): { parts: number; bytes: number } {
+  let end = 0;
+  let n = 0;
+  if (!Array.isArray(parts)) return { parts: 0, bytes: 0 };
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i];
+    if (!p || p.index !== i || p.start !== end) break;
+    if (!Number.isSafeInteger(p.bytes) || p.bytes <= 0) break;
+    end += p.bytes;
+    n += 1;
+  }
+  return { parts: n, bytes: end };
+}
+
+/**
+ * The bytes a download still has to fetch: the whole file less what is saved.
+ * The room check before a resume asks for THIS (3.5 of the plan): the saved
+ * bytes are already in the browser's `usage`, so asking for the whole file
+ * counts them twice. A held figure that is not a part of the file is ignored.
+ */
+export function restBytes(total: number, held: number | null | undefined): number {
+  if (typeof held !== 'number' || !Number.isSafeInteger(held) || held <= 0 || held >= total) return total;
+  return total - held;
+}
+
+/** The fields of a `partials` row that decide what happens to it on open. */
+export interface PartialOpenFacts extends PartialFacts {
+  key: string;
+  state: 'queued' | 'running' | 'failed';
+  end?: PartialEnd;
+  queuedAt: number;
+  updatedAt: number;
+  /** Times it started again by itself since the last press (`MAX_RESTARTS`). */
+  restarts?: number;
+}
+
+/**
+ * How long a row that does not start again by itself is kept: a failure that
+ * waits for RETRY, or a download that waits for a tap. A row that starts again
+ * does not age; `MAX_RESTARTS` is what ends it.
+ */
+export const PARTIAL_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
+
+/**
+ * How many opens in a row may start one download again BY ITSELF, with no press
+ * between them. Then it waits for a tap: CONTINUE, or RETRY with its failure.
+ * Without it a host that always breaks late cost the file's size on every open,
+ * for ever — and a direct download starts from byte 0 each time (both review
+ * lenses of #825). A press (↓, RETRY, CONTINUE) starts the count again
+ * (`queuePartial`).
+ */
+export const MAX_RESTARTS = 3;
+
+/**
+ * What one `partials` row becomes when the app opens:
+ * - `restart`: it starts again now, through the queue (`dueOnOpen` orders them),
+ *   at most `MAX_RESTARTS` opens in a row; then it is `failed` or `paused`.
+ * - `failed`: it shows its failure and its saved bytes, and waits for RETRY.
+ * - `paused`: a browser with no Web Locks — two tabs would both start it, so
+ *   nothing starts by itself there, and it waits for a tap.
+ * - `expired`: not touched for {@link PARTIAL_KEEP_MS}: deleted with its parts.
+ */
+export function openVerdict(row: PartialOpenFacts, now: number, hasLocks: boolean): 'restart' | 'failed' | 'paused' | 'expired' {
+  const waiting = row.state === 'queued' || row.state === 'running';
+  const may = waiting || (row.state === 'failed' && partialEndVerdict(row.end ?? 'other', canContinue(row)).restart);
+  const count = Number.isFinite(row.restarts) ? Number(row.restarts) : 0;
+  if (may && hasLocks && count < MAX_RESTARTS) return 'restart';
+  const at = Number.isFinite(row.updatedAt) ? row.updatedAt : 0;
+  if (now - at >= PARTIAL_KEEP_MS) return 'expired';
+  return row.state === 'failed' ? 'failed' : 'paused';
+}
+
+/**
+ * The keys that start again by themselves on this open, in the order the
+ * listener pressed them (`queuedAt`; ties keep the order given). With no Web
+ * Locks, none: see `openVerdict`.
+ */
+export function dueOnOpen(rows: PartialOpenFacts[], now: number, hasLocks: boolean): string[] {
+  return rows
+    .map((r, i) => ({ r, i }))
+    .filter(({ r }) => openVerdict(r, now, hasLocks) === 'restart')
+    .sort((a, b) => (a.r.queuedAt - b.r.queuedAt) || (a.i - b.i))
+    .map(({ r }) => r.key);
+}
+
+/** "104 MB of 222 MB saved": the words for a download's saved parts. */
+export function savedWords(held: number, total: number | null | undefined): string {
+  const of = typeof total === 'number' && total > held ? ` of ${sizeWords(total)}` : '';
+  return `${sizeWords(held)}${of} saved`;
 }

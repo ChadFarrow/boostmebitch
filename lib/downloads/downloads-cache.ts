@@ -4,6 +4,7 @@ import {
   PART_MAX_AGE_MS,
   PIECE_ATTEMPTS,
   PIECE_RETRY_MS,
+  PROXY_PIECE_MS,
   PROXY_VALIDATOR_HEADER,
   brokeOffMessage,
   brokenReadMessage,
@@ -20,10 +21,15 @@ import {
   statedDownloadBytes,
   stoppedShortMessage,
   blobMediaType,
+  canContinue,
+  heldPrefix,
+  partialEndVerdict,
   partsVerdict,
+  restBytes,
+  type PartialEnd,
   type StoredPart,
 } from './download-rules';
-import { deleteRun, partsStoreMode, putPart, type PartsStoreMode } from './downloads-parts';
+import { deletePartsFrom, deleteRun, partsStoreMode, putPart, runParts, type PartialRow, type PartsStoreMode } from './downloads-parts';
 import { randomId } from '../util';
 
 /**
@@ -140,10 +146,27 @@ export class DownloadRefused extends Error {
    *  it. The manager acts on this (it refuses the downloads waiting behind it,
    *  and DOWNLOAD + QUEUE ALL stops), never on the words. */
   readonly reason: 'no-space' | null;
-  constructor(message: string, reason: 'no-space' | null = null) {
+  /** How it ended, for the saved parts and the `partials` row (`endOf`). */
+  readonly end: PartialEnd;
+  constructor(message: string, reason: 'no-space' | null = null, end: PartialEnd = 'other') {
     super(message);
     this.name = 'DownloadRefused';
     this.reason = reason;
+    this.end = reason === 'no-space' ? 'no-space' : end;
+  }
+}
+
+/**
+ * A download that stopped part of the way, with how it ended (`PartialEnd`):
+ * the words are for a person, the end is what the saved parts and the
+ * `partials` row are decided by (`partialEndVerdict`), never the words.
+ */
+export class DownloadStopped extends Error {
+  readonly end: PartialEnd;
+  constructor(message: string, end: PartialEnd) {
+    super(message);
+    this.name = 'DownloadStopped';
+    this.end = end;
   }
 }
 
@@ -218,11 +241,20 @@ export async function hasRoomFor(bytes: number | null | undefined): Promise<'yes
  * network buffers meanwhile). A part is written when the buffer is full, at the
  * end of every piece, at the end of the file, and when it has held bytes for
  * `PART_MAX_AGE_MS`. A quota refusal of a part stops the download THERE, with
- * the numbers — no longer after the whole file came in. **Every end that is not
- * success deletes the run's parts**, so a record (written by the caller, after
- * this returns) still means "the whole file is here". A browser that cannot
+ * the numbers — no longer after the whole file came in. A browser that cannot
  * keep a Blob in IndexedDB (`partsStoreMode` says `'memory'`) downloads the old
  * way: the whole file in memory, one atomic `cache.put`.
+ *
+ * **A DOWNLOAD WITH A `partials` ROW CONTINUES FROM ITS SAVED PARTS** (PR 4 of
+ * #821): when the row's saved prefix can be continued (`canContinue`: proxied,
+ * a validator, a stated total), the first request is `/api/audio?from=<saved>`
+ * and `pieceMatches` checks it against the row's total and validator. Every
+ * part rewrites the row in its own transaction. **Every end deletes this run's
+ * parts unless `partialEndVerdict` keeps them** — only a broken connection, no
+ * space and a host that sent nothing keep them, and only when they can be
+ * continued — so a record (written by the caller, after this returns) still
+ * means "the whole file is here", and no part is kept that nothing can use.
+ * Every failure names its end (`endOf`): the caller decides the row from it.
  *
  * @returns what was stored, for the record.
  */
@@ -236,155 +268,92 @@ export async function downloadBytes(
     expectedBytes?: number | null;
     onProgress?: (p: DownloadProgress) => void;
     /**
-     * The running byte count, on EVERY chunk. For the engine's slow-download
-     * meter (`DownloadSlots`), which `onProgress` cannot be: that fires on 5%
-     * buckets — about two minutes apart on a 222 MB file at 94 KB/s — and never
-     * at all when the host states no length. It must stay cheap: no render, no
-     * state, just a number.
+     * The bytes this call has received, on EVERY chunk — from 0, also when it
+     * continues saved parts. For the engine's slow-download meter
+     * (`DownloadSlots`), which `onProgress` cannot be: that fires on 5% buckets
+     * — about two minutes apart on a 222 MB file at 94 KB/s — and never at all
+     * when the host states no length. It must stay cheap: no render, no state,
+     * just a number.
      */
     onBytes?: (receivedBytes: number) => void;
     signal?: AbortSignal;
+    /** The download's `partials` row, as queued: continued from, and kept up
+     *  to date with every part. Absent: no row (the old way, all or nothing). */
+    partial?: PartialRow | null;
+    /** The row as this call wrote it, after each write and when its saved
+     *  parts are deleted: the engine's copy for "Not finished". */
+    onPartial?: (row: PartialRow) => void;
   },
 ): Promise<StoredFile> {
   if (!cachesAvailable()) throw new DownloadRefused('This browser cannot store downloads.');
 
-  const { sourceUrl, enclosureType, expectedBytes, onProgress, onBytes, signal } = opts;
+  const { sourceUrl, enclosureType, expectedBytes, onProgress, onBytes, signal, partial, onPartial } = opts;
   let proxied = false;
   /** When the proxied request was sent: `stoppedShortMessage` tells the route's
    *  own end of a piece from any other short end by it. */
   let proxiedAt = 0;
 
-  // Ask BEFORE fetching. Refusing after the bytes are on the wire has already
-  // spent the bandwidth this feature exists to save.
-  if (expectedBytes) {
-    const estimate = await estimateUsage();
-    if (roomVerdict(estimate, expectedBytes) === 'no') {
-      throw new DownloadRefused(noSpaceMessage(estimate, expectedBytes), 'no-space');
-    }
-  }
-
-  // Where the bytes will go, asked before the request for the same reason. A
-  // store so full that it refuses one byte is "No space" now, not after the file.
-  let mode: PartsStoreMode;
-  try {
-    mode = await partsStoreMode();
-  } catch {
-    throw new DownloadRefused(noSpaceMessage(await estimateUsage(), expectedBytes), 'no-space');
-  }
-
-  let res: Response;
-  try {
-    res = await fetch(sourceUrl, { signal, credentials: 'omit', mode: 'cors' });
-  } catch (e) {
-    // An abort is the user cancelling and must stay distinguishable.
-    if (e instanceof DOMException && e.name === 'AbortError') throw e;
-    // A CORS refusal and an offline device are the same TypeError here. Retry
-    // through us EITHER WAY, and ask which it was only if that throws too.
-    //
-    // THE PROBE IS NOT A GATE. It used to be — "only a host that answered may be
-    // retried through us" — and it failed on hosts that were up: reported
-    // 2026-09-28 as "No connection — this device could not reach
-    // dts.podtrac.com." above a transport playing that very episode. A
-    // `no-cors` HEAD rejects for more than a dead network: a host that refuses
-    // HEAD (op3.dev does), a redirect hop to `http:` (blocked as mixed content,
-    // while `<audio>` is auto-upgraded), a redirect chain slower than the
-    // probe's own timeout. Every one of those denied the proxy to a download it
-    // would have saved. And the gate protected nothing: an offline device cannot
-    // reach our server either, so its retry fails locally, costing us nothing.
-    try {
-      proxiedAt = Date.now();
-      res = await fetch(proxiedAudioUrl(sourceUrl), { signal, credentials: 'omit' });
-      proxied = true;
-    } catch (e2) {
-      if (e2 instanceof DOMException && e2.name === 'AbortError') throw e2;
-      // Neither the host nor our route could be fetched. NOW ask: a `no-cors`
-      // HEAD resolves whenever the host answered at all, so it tells an offline
-      // device from an outage of ours. It fails towards "No connection", the
-      // harmless wrong answer.
-      if (!(await hostAnswers(sourceUrl, signal))) {
-        throw new Error(downloadFailureMessage(hostOf(sourceUrl), false));
-      }
-      // Our own route is unreachable while the host is not. Say what is true
-      // rather than blaming the host, whose only sin is a missing header.
-      throw new Error('Could not reach this app’s server to fetch the episode.');
-    }
-    if (!res.ok) {
-      // The route answers the host's 404 verbatim and 502 for anything else, so
-      // a miss stays a fact about the feed rather than an outage of ours.
-      if (res.status === 404) throw new Error(`${hostOf(sourceUrl)} no longer has this episode.`);
-      if (res.status === 413) {
-        throw new DownloadRefused('This episode is too large to download.');
-      }
-      // Our own per-client limit, not the host's policy. DOWNLOAD ALBUM queues
-      // one track after another, so a short album from a host that sends no
-      // CORS header passes the route's 6/min, and blaming the host for that is
-      // a claim about a server that did nothing wrong.
-      if (res.status === 429) {
-        throw new Error('Too many downloads through this app in one minute — wait a minute, then retry.');
-      }
-      // We reached our own server and IT could not read the host — so the host
-      // is still the subject. But a 502 is also what the route answers for a
-      // host that is DOWN (DNS failure, refused, timed out), and "does not let
-      // other apps save its audio" is then a claim about a policy the host
-      // never stated. The direct fetch no longer asks first, so ask now: a host
-      // that answers us refused a datacentre IP; one that does not is down, or
-      // this device is off the network — "No connection" either way.
-      const reachable = res.status === 502 ? await hostAnswers(sourceUrl, signal) : true;
-      throw new Error(downloadFailureMessage(hostOf(sourceUrl), reachable));
-    }
-  }
-  if (!res.ok) throw new Error(`${hostOf(sourceUrl)} answered ${res.status}.`);
-  if (!res.body) throw new Error('This host sent no audio.');
-
-  // Through `/api/audio` the length is on `X-Expected-Length`, because Next
-  // 15.5.29+ drops a route's `Content-Length` — read only `content-length` here
-  // and every proxied download loses its progress bar and its room check.
-  const totalBytes = statedDownloadBytes(res.headers, proxied);
-
-  // The size is often only knowable now. Check again rather than trusting the
-  // feed's `enclosureLength`, which is routinely wrong or absent.
-  if (totalBytes && totalBytes !== expectedBytes) {
-    const estimate = await estimateUsage();
-    if (roomVerdict(estimate, totalBytes) === 'no') {
-      throw new DownloadRefused(noSpaceMessage(estimate, totalBytes), 'no-space');
-    }
-  }
+  // The saved parts a row names, cut to their contiguous prefix. Read before the
+  // room check, which then asks for the REST only (`restBytes`): the saved bytes
+  // are already in the browser's usage.
+  const saved = partial?.run ? await savedRun(key, partial.run) : null;
+  const resume = partial?.run && saved && canContinue({
+    proxied: partial.proxied, validator: partial.validator, total: partial.total, heldBytes: saved.bytes,
+  })
+    ? { run: partial.run, total: partial.total as number, validator: partial.validator as string, saved }
+    : null;
 
   // The bytes on their way to disk. In 'parts' mode at most one part is held
   // (`buffer`), plus the Blob of the part being written; in 'memory' mode every
   // chunk is (`chunks`), until the one `cache.put`.
+  let mode: PartsStoreMode | null = null;
   const chunks: Uint8Array[] = [];
-  const run = randomId();
-  const written: StoredPart[] = [];
+  let run = randomId();
+  let written: StoredPart[] = [];
   let writtenBytes = 0;
   let buffer: Uint8Array[] = [];
   let bufferBytes = 0;
   let bufferSince = 0;
   let receivedBytes = 0;
+  /** Where this call's own bytes start: the saved bytes it continues from. */
+  let startBytes = 0;
+  let totalBytes: number | null = null;
+  let validator: string | null = null;
   // Progress fires on ~5% buckets. Notifying per chunk re-renders the whole
   // subtree hundreds of times a second for a bar that moves one pixel.
   let lastBucket = -1;
+  let stored = false;
+  let failure: unknown = null;
 
-  /** Write the buffer as the next part, if it holds anything. */
+  /** Write the buffer as the next part, if it holds anything — and the row with it. */
   const flush = async (): Promise<void> => {
     if (mode !== 'parts' || bufferBytes === 0) return;
     const part: StoredPart = { index: written.length, start: writtenBytes, bytes: bufferBytes };
     const blob = new Blob(buffer as BlobPart[]);
     buffer = [];
     bufferBytes = 0;
+    const row: PartialRow | null = partial
+      ? {
+        ...partial, state: 'running', run, proxied, total: totalBytes, validator,
+        heldBytes: writtenBytes + part.bytes, updatedAt: Date.now(),
+        end: undefined, error: undefined, reason: undefined,
+      }
+      : null;
     try {
-      await putPart({ key, run, ...part, blob, writtenAt: Date.now() });
+      await putPart({ key, run, ...part, blob, writtenAt: Date.now() }, row);
     } catch (e) {
       // The space decision arriving in the middle of the file: stop here, with
-      // the numbers, rather than read the rest to be refused at the end. The
-      // parts already written are deleted below (`finally`), so the bytes asked
-      // for are the whole file.
+      // the numbers, rather than read the rest to be refused at the end. What
+      // happens to the parts already written is the `finally`'s decision.
       const name = (e as { name?: unknown } | null)?.name;
-      if (isQuotaError(name)) throw new DownloadRefused(noSpaceMessage(await estimateUsage(), totalBytes ?? receivedBytes), 'no-space');
+      if (isQuotaError(name)) {
+        throw new DownloadRefused(noSpaceMessage(await estimateUsage(), restBytes(totalBytes ?? receivedBytes, writtenBytes)), 'no-space');
+      }
       throw new DownloadRefused(storeFailedMessage(name));
     }
     written.push(part);
     writtenBytes += part.bytes;
+    if (row) onPartial?.(row);
   };
 
   /** One chunk from the network: held, and written out a part at a time. */
@@ -419,14 +388,14 @@ export async function downloadBytes(
         if (done) return null;
         if (!value) continue;
         receivedBytes += value.byteLength;
-        onBytes?.(receivedBytes);
+        onBytes?.(receivedBytes - startBytes);
         // THE CAP IS ENFORCED ON WHAT ARRIVED, NOT ON WHAT WAS DECLARED. An
         // endless source sends no `Content-Length` at all, so every check above
         // this line passes it; unbounded, it would fill the disk a part at a
         // time (or, in 'memory' mode, take the tab down). Same rule as
         // lib/capped-body.ts, pointed at audio.
         if (receivedBytes > MAX_DOWNLOAD_BYTES) {
-          throw new DownloadRefused('This file is too large to download — it may be a live stream rather than an episode.');
+          throw new DownloadRefused('This file is too large to download — it may be a live stream rather than an episode.', null, 'too-large');
         }
         // Into memory or onto disk. A write throws only `DownloadRefused`, so
         // the catch below never reads a full disk as a broken connection.
@@ -450,11 +419,79 @@ export async function downloadBytes(
     }
   };
 
-  let stored = false;
   try {
-    // The first proxied answer's validator: every later piece must carry it.
-    const validator = proxied ? res.headers.get(PROXY_VALIDATOR_HEADER) : null;
-    let body: ReadableStream<Uint8Array> = res.body;
+    // Ask BEFORE fetching. Refusing after the bytes are on the wire has already
+    // spent the bandwidth this feature exists to save. A resume asks for the rest.
+    const asked = resume ? restBytes(resume.total, resume.saved.bytes) : expectedBytes;
+    if (asked) {
+      const estimate = await estimateUsage();
+      if (roomVerdict(estimate, asked) === 'no') {
+        throw new DownloadRefused(noSpaceMessage(estimate, asked), 'no-space');
+      }
+    }
+
+    // Where the bytes will go, asked before the request for the same reason. A
+    // store so full that it refuses one byte is "No space" now, not after the file.
+    try {
+      mode = await partsStoreMode();
+    } catch {
+      throw new DownloadRefused(noSpaceMessage(await estimateUsage(), asked), 'no-space');
+    }
+
+    let body: ReadableStream<Uint8Array>;
+    /** The host's own type, for a direct answer only (`blobMediaType`). */
+    let hostType: string | null = null;
+    if (resume && mode === 'parts') {
+      // CONTINUE: the saved prefix is this download's first bytes. Parts past
+      // it (after a gap) can never join, so they go now.
+      run = resume.run;
+      written = resume.saved.parts;
+      writtenBytes = receivedBytes = startBytes = resume.saved.bytes;
+      totalBytes = resume.total;
+      validator = resume.validator;
+      proxied = true;
+      if (resume.saved.stored > written.length) await deletePartsFrom(key, run, written.length).catch(() => {});
+      proxiedAt = Date.now();
+      const next = await fetchPiece(sourceUrl, receivedBytes, resume.total, signal);
+      if (next === 'cannot-resume') {
+        throw new DownloadStopped(stoppedShortMessage('cannot-resume', receivedBytes, resume.total, 0), 'cannot-resume');
+      }
+      const match = pieceMatches(next.headers, { from: receivedBytes, total: resume.total, validator: resume.validator });
+      if (match !== 'ok') {
+        next.body?.cancel().catch(() => {});
+        throw match === 'changed'
+          ? new DownloadStopped(stoppedShortMessage('changed', receivedBytes, resume.total, 0), 'changed')
+          : new DownloadStopped(stoppedShortMessage('cannot-resume', receivedBytes, resume.total, 0), 'cannot-resume');
+      }
+      body = next.body as ReadableStream<Uint8Array>;
+    } else {
+      // FROM THE START. A saved run that cannot be continued (a direct
+      // download: the page sees no validator and no range) goes first.
+      if (partial?.run) {
+        await deleteRun(key, partial.run).catch(() => {});
+        onPartial?.({ ...partial, run: undefined, heldBytes: 0 });
+      }
+      const res = await openDownload(sourceUrl, signal, (at) => { proxiedAt = at; proxied = true; });
+      if (!res.ok) throw new DownloadStopped(`${hostOf(sourceUrl)} answered ${res.status}.`, 'other');
+      if (!res.body) throw new DownloadStopped('This host sent no audio.', 'other');
+      // Through `/api/audio` the length is on `X-Expected-Length`, because Next
+      // 15.5.29+ drops a route's `Content-Length` — read only `content-length` here
+      // and every proxied download loses its progress bar and its room check.
+      totalBytes = statedDownloadBytes(res.headers, proxied);
+      // The size is often only knowable now. Check again rather than trusting the
+      // feed's `enclosureLength`, which is routinely wrong or absent.
+      if (totalBytes && totalBytes !== expectedBytes) {
+        const estimate = await estimateUsage();
+        if (roomVerdict(estimate, totalBytes) === 'no') {
+          throw new DownloadRefused(noSpaceMessage(estimate, totalBytes), 'no-space');
+        }
+      }
+      // The first proxied answer's validator: every later piece must carry it.
+      validator = proxied ? res.headers.get(PROXY_VALIDATOR_HEADER) : null;
+      hostType = proxied ? null : res.headers.get('content-type');
+      body = res.body;
+    }
+
     let pieceAt = proxiedAt;
     let pieces = 1;
     let emptyRun = 0;
@@ -467,10 +504,13 @@ export async function downloadBytes(
       // no length. A broken read there says how far it got — the browser's words
       // for it ("network error") say nothing a listener can use.
       if (!endedShort(proxied, receivedBytes, totalBytes)) {
-        if (broke !== null) throw new Error(brokenReadMessage(proxied, receivedBytes, totalBytes, Date.now() - pieceAt));
+        if (broke !== null) {
+          const ms = Date.now() - pieceAt;
+          throw new DownloadStopped(brokenReadMessage(proxied, receivedBytes, totalBytes, ms), brokenReadEnd(proxied, ms));
+        }
         // More than the file it said it was: not that file.
         if (endedLong(proxied, receivedBytes, totalBytes)) {
-          throw new Error(stoppedShortMessage('changed', receivedBytes, totalBytes, Date.now() - pieceAt));
+          throw new DownloadStopped(stoppedShortMessage('changed', receivedBytes, totalBytes, Date.now() - pieceAt), 'changed');
         }
         break;
       }
@@ -482,39 +522,38 @@ export async function downloadBytes(
       emptyRun = receivedBytes === before ? emptyRun + 1 : 0;
       const verdict = resumeVerdict({ validator, pieces, emptyRun });
       if (verdict === 'no-validator') {
-        throw new Error(broke !== null
+        throw new DownloadStopped(broke !== null
           ? brokenReadMessage(proxied, receivedBytes, total, pieceMs)
-          : stoppedShortMessage('cannot-resume', receivedBytes, total, pieceMs));
+          : stoppedShortMessage('cannot-resume', receivedBytes, total, pieceMs), 'cannot-resume');
       }
-      if (verdict !== 'resume') throw new Error(stoppedShortMessage(verdict, receivedBytes, total, pieceMs));
+      if (verdict !== 'resume') throw new DownloadStopped(stoppedShortMessage(verdict, receivedBytes, total, pieceMs), verdict);
 
       pieceAt = Date.now();
       const next = await fetchPiece(sourceUrl, receivedBytes, total, signal);
       if (next === 'cannot-resume') {
-        throw new Error(stoppedShortMessage('cannot-resume', receivedBytes, total, pieceMs));
+        throw new DownloadStopped(stoppedShortMessage('cannot-resume', receivedBytes, total, pieceMs), 'cannot-resume');
       }
       const match = pieceMatches(next.headers, { from: receivedBytes, total: total, validator: validator as string });
       if (match !== 'ok') {
         next.body?.cancel().catch(() => {});
-        throw new Error(stoppedShortMessage(match === 'changed' ? 'changed' : 'cannot-resume', receivedBytes, total, pieceMs));
+        throw new DownloadStopped(stoppedShortMessage(match === 'changed' ? 'changed' : 'cannot-resume', receivedBytes, total, pieceMs), match === 'changed' ? 'changed' : 'cannot-resume');
       }
       body = next.body as ReadableStream<Uint8Array>;
       pieces += 1;
     }
 
-    // `/api/audio` answers `application/octet-stream` ON PURPOSE, so a hostile
-    // host cannot pick a type in our origin. Stored as that, the blob is a type
-    // no media element is promised to play (WebKit is the one to doubt), so a
-    // proxied download takes the FEED's declared type — and only a media type,
-    // for the same reason the route refuses the host's.
     // A host that sent nothing, with no length to say so: there is no file to
     // keep. (The Cache path once stored the empty Blob, which played nothing.)
     if (receivedBytes === 0) throw new DownloadRefused('The host sent an empty file. Retry it.');
 
-    // Never the host's or the feed's word unless it is a media type: the Blob's
-    // URL is this origin's (`blobMediaType`). The reader filters a parts file's
-    // type again at play time.
-    const type = blobMediaType(proxied ? null : res.headers.get('content-type'), enclosureType);
+    // `/api/audio` answers `application/octet-stream` ON PURPOSE, so a hostile
+    // host cannot pick a type in our origin. Stored as that, the blob is a type
+    // no media element is promised to play (WebKit is the one to doubt), so a
+    // proxied download takes the FEED's declared type — and only a media type,
+    // for the same reason the route refuses the host's. Never the host's or the
+    // feed's word unless it is a media type: the Blob's URL is this origin's
+    // (`blobMediaType`). The reader filters a parts file's type again at play time.
+    const type = blobMediaType(hostType, enclosureType);
 
     if (mode === 'parts') {
       // The guard that replaces the atomic `put`: the record the caller writes
@@ -546,13 +585,122 @@ export async function downloadBytes(
     }
     stored = true;
     return { sizeBytes: blob.size };
+  } catch (e) {
+    failure = e;
+    throw e;
   } finally {
     // Every end that is not success: a refusal, a cancel, a broken read, a
-    // changed file. What was written of this run can never play; it goes now
-    // rather than waiting an hour for the sweep, and before the caller hears of
-    // the failure. A delete that fails leaves an orphan, which the sweep takes.
-    if (!stored && mode === 'parts' && written.length) await deleteRun(key, run).catch(() => {});
+    // changed file. The saved parts stay only when a retry can continue from
+    // them and the end is one that keeps them (`partialEndVerdict`); otherwise
+    // they go now rather than waiting an hour for the sweep, and before the
+    // caller hears of the failure. A delete that fails leaves an orphan, which
+    // the sweep takes.
+    if (!stored && mode === 'parts' && written.length) {
+      const can = canContinue({ proxied, validator, total: totalBytes, heldBytes: writtenBytes });
+      const keepParts = !!partial && partialEndVerdict(endOf(failure, signal), can).keepParts;
+      if (!keepParts) {
+        await deleteRun(key, run).catch(() => {});
+        if (partial) onPartial?.({ ...partial, run: undefined, heldBytes: 0 });
+      }
+    }
   }
+}
+
+/**
+ * The first answer of a download from the start: the host itself, and through
+ * `/api/audio` when the browser throws. `onProxied` hears when (and that) the
+ * answer is the route's. Every failure names its end (`DownloadStopped`).
+ */
+async function openDownload(sourceUrl: string, signal: AbortSignal | undefined, onProxied: (at: number) => void): Promise<Response> {
+  try {
+    return await fetch(sourceUrl, { signal, credentials: 'omit', mode: 'cors' });
+  } catch (e) {
+    // An abort is the user cancelling and must stay distinguishable.
+    if (e instanceof DOMException && e.name === 'AbortError') throw e;
+  }
+  // A CORS refusal and an offline device are the same TypeError here. Retry
+  // through us EITHER WAY, and ask which it was only if that throws too.
+  //
+  // THE PROBE IS NOT A GATE. It used to be — "only a host that answered may be
+  // retried through us" — and it failed on hosts that were up: reported
+  // 2026-09-28 as "No connection — this device could not reach
+  // dts.podtrac.com." above a transport playing that very episode. A
+  // `no-cors` HEAD rejects for more than a dead network: a host that refuses
+  // HEAD (op3.dev does), a redirect hop to `http:` (blocked as mixed content,
+  // while `<audio>` is auto-upgraded), a redirect chain slower than the
+  // probe's own timeout. Every one of those denied the proxy to a download it
+  // would have saved. And the gate protected nothing: an offline device cannot
+  // reach our server either, so its retry fails locally, costing us nothing.
+  let res: Response;
+  try {
+    const at = Date.now();
+    res = await fetch(proxiedAudioUrl(sourceUrl), { signal, credentials: 'omit' });
+    onProxied(at);
+  } catch (e2) {
+    if (e2 instanceof DOMException && e2.name === 'AbortError') throw e2;
+    // Neither the host nor our route could be fetched. NOW ask: a `no-cors`
+    // HEAD resolves whenever the host answered at all, so it tells an offline
+    // device from an outage of ours. It fails towards "No connection", the
+    // harmless wrong answer.
+    if (!(await hostAnswers(sourceUrl, signal))) {
+      throw new DownloadStopped(downloadFailureMessage(hostOf(sourceUrl), false), 'connection');
+    }
+    // Our own route is unreachable while the host is not. Say what is true
+    // rather than blaming the host, whose only sin is a missing header.
+    throw new DownloadStopped('Could not reach this app’s server to fetch the episode.', 'connection');
+  }
+  if (res.ok) return res;
+  // The route answers the host's 404 verbatim and 502 for anything else, so
+  // a miss stays a fact about the feed rather than an outage of ours.
+  if (res.status === 404) throw new DownloadStopped(`${hostOf(sourceUrl)} no longer has this episode.`, 'other');
+  if (res.status === 413) throw new DownloadRefused('This episode is too large to download.');
+  // Our own per-client limit, not the host's policy. DOWNLOAD ALBUM queues
+  // one track after another, so a short album from a host that sends no
+  // CORS header passes the route's 6/min, and blaming the host for that is
+  // a claim about a server that did nothing wrong.
+  if (res.status === 429) {
+    throw new DownloadStopped('Too many downloads through this app in one minute — wait a minute, then retry.', 'connection');
+  }
+  // We reached our own server and IT could not read the host — so the host
+  // is still the subject. But a 502 is also what the route answers for a
+  // host that is DOWN (DNS failure, refused, timed out), and "does not let
+  // other apps save its audio" is then a claim about a policy the host
+  // never stated. The direct fetch no longer asks first, so ask now: a host
+  // that answers us refused a datacentre IP; one that does not is down, or
+  // this device is off the network — "No connection" either way.
+  const reachable = res.status === 502 ? await hostAnswers(sourceUrl, signal) : true;
+  throw new DownloadStopped(downloadFailureMessage(hostOf(sourceUrl), reachable), reachable ? 'other' : 'connection');
+}
+
+/** The saved prefix of one run (`heldPrefix`), and how many parts the run has
+ *  in all. `null` when it has none, or the store cannot be read. */
+async function savedRun(key: string, run: string): Promise<{ parts: StoredPart[]; bytes: number; stored: number } | null> {
+  try {
+    const all = await runParts(key, run);
+    const held = heldPrefix(all);
+    if (!held.parts) return null;
+    return { parts: all.slice(0, held.parts), bytes: held.bytes, stored: all.length };
+  } catch {
+    return null;
+  }
+}
+
+/** A broken read's end: the route's own end of a piece with no total cannot go
+ *  on (`brokenReadMessage` says so); any other is the connection. */
+function brokenReadEnd(proxied: boolean, pieceMs: number): PartialEnd {
+  return proxied && pieceMs >= PROXY_PIECE_MS ? 'cannot-resume' : 'connection';
+}
+
+/**
+ * How a download ended, from what it threw: a cancel (the signal) first, then
+ * the end the error names, else `'other'`. The engine decides the `partials`
+ * row from this, and `downloadBytes` its saved parts, with one rule
+ * (`partialEndVerdict`).
+ */
+export function endOf(e: unknown, signal?: AbortSignal | null): PartialEnd {
+  if (signal?.aborted || (e instanceof DOMException && e.name === 'AbortError')) return 'cancel';
+  if (e instanceof DownloadStopped || e instanceof DownloadRefused) return e.end;
+  return 'other';
 }
 
 /** What `downloadBytes` stored, for the record the caller writes. */
@@ -770,12 +918,15 @@ async function fetchPiece(
     if (res?.ok && res.body) return res;
     if (res?.status === 416) return 'cannot-resume';
     res?.body?.cancel().catch(() => {});
-    if (res?.status === 404) throw new Error(`${hostOf(sourceUrl)} no longer has this episode.`);
+    if (res?.status === 404) throw new DownloadStopped(`${hostOf(sourceUrl)} no longer has this episode.`, 'other');
     const again = res === null || res.status === 429 || res.status >= 500;
     if (!again || attempt >= PIECE_ATTEMPTS) {
-      throw new Error(res?.status === 429
+      // A refusal that is not a range (a 4xx): the route cannot continue it.
+      // Our own limit, a 5xx or no answer: the connection, which a retry (and
+      // the next open) can continue from the saved bytes.
+      throw new DownloadStopped(res?.status === 429
         ? 'Too many downloads through this app in one minute — wait a minute, then retry.'
-        : brokeOffMessage(from, total));
+        : brokeOffMessage(from, total), again ? 'connection' : 'cannot-resume');
     }
     await waitFor(PIECE_RETRY_MS, signal);
   }

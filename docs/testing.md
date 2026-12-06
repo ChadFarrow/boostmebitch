@@ -253,7 +253,31 @@ deleted database's or deleted Blob's space seconds late, and a deleted cache's
 10 s or more late, so the reset keeps the service worker's caches
 (`resetDownloads({ keepServiceWorker: true })`) and the quota and every RETRY
 after a DELETE wait for `idbDrained()` first. Without them one run in three gave
-a case more room than it meant, or less.
+a case more room than it meant, or less. **And a quota set within about 30 s of a
+write that Chrome LET THROUGH is not in force yet**: Chrome checks an IndexedDB
+write against the free-space figure it read then (`SPACE_FIGURE_MS`). Since every
+press writes its `partials` row, section 1's refused press is such a write; section
+2's quota came 6 s later and all three files were stored (2026-12-06), so that one
+call waits it out (`roomAbove(…, { afterWrite: true })`). Not every call: the same
+wait before section 3 made its RETRY after a delete refused on PR 3's code too, so
+the other cases keep the timing they were written with.
+
+**A download that outlives its page is tested by closing the page under it**
+(`e2e:dlrestart`, `e2e:audiopieces` sections 7–10): a `Page.navigate` to the same
+page with NO reset is the reopened app, and `scripts/dl-storage.mjs`' `partials`
+is the row it comes back from. A browser with no Web Locks is a
+`Page.addScriptToEvaluateOnNewDocument` that makes `Navigator.prototype.locks`
+`undefined` (remove it after the case); a second tab is `openTab()` with its own
+`Fetch` wiring; `/downloads` is reached with `window.next.router.push`, so the
+page's downloads and their states stay. **Find a row's download control by a
+label that says "download"**: a NEW EPISODES row also has a queue button whose
+label names the episode, and the first run of `e2e:dlrestart` matched the title
+alone, pressed the queue button, and failed 31 checks that read as a broken
+restart (2026-12-06). **And every app page now restarts what an earlier section
+left unfinished**: a script that keeps the downloads between sections
+(`e2e:newbatch`) finds a file a later case needs absent already stored, so that
+case deletes the downloads first from `/manifest.json`, a page of the origin that
+runs no app code (`open(…, { freshDownloads: true })`).
 
 `checker()` keeps both assertion shapes the scripts already used —
 `equal(label, actual, expected)` and `ok(label, cond, detail)` — so a migrated

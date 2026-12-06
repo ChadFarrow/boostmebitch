@@ -261,6 +261,8 @@ const startRun = async () => {
 const done = (ms) => until(`document.querySelector('[data-batch="done"]')?.textContent?.replace(/\\s+/g, ' ').trim() ?? null`, ms);
 /** Parts that no record names: what a failed or cancelled download left behind (scripts/dl-storage.mjs). */
 const leftovers = async () => (await js(storedFiles({ hash: false })))?.orphans ?? null;
+/** The `partials` rows (PR 4 of #821): a download that goes on at the next open, or waits for RETRY. */
+const unfinishedRows = async () => (await js(storedFiles({ hash: false })))?.partials?.map((p) => p.key.replace(/^.*\/ep-([A-Z])\.wav$/, '$1')) ?? null;
 const stored = () => js(`new Promise((resolve) => {
   const req = indexedDB.open('BmbDownloadsDB');
   req.onerror = () => resolve(null);
@@ -290,12 +292,30 @@ async function shot(name, scrollTo) {
   await wait(400);
 }
 const ORIGIN = new URL(APP).origin;
+/**
+ * How long Chrome keeps an origin's free-space figure for IndexedDB after a
+ * write that it let through. A write inside that time is checked against the
+ * figure, not against a quota set since: measured 2026-12-06 against a quota
+ * 5 MB above use, three 3 MB files were all stored when the quota came 6 s or
+ * 20 s after the last write, and the second was refused at 35 s. Since PR 4 of
+ * #821 every press writes its `partials` row first, so section 1's refused
+ * press is such a write, and section 2's quota came inside its time.
+ *
+ * Only after a write that was LET THROUGH (`afterWrite`): every other case
+ * follows a refusal, which makes Chrome read the figure again. And not
+ * everywhere — the same wait before section 3's quota made its RETRY after a
+ * delete refused on PR 3's code too (measured), so the cases keep the timing
+ * they were written with.
+ */
+const SPACE_FIGURE_MS = 31_000;
 /** A quota `bytes` above what the origin uses now (the header says why). */
-const roomAbove = async (bytes) => {
+const roomAbove = async (bytes, { afterWrite = false } = {}) => {
   // Not while the last case's deleted data is still counted (`idbDrained`).
   await js(idbDrained());
   const used = await js(`navigator.storage.estimate().then((e) => e.usage)`);
-  return send('Storage.overrideQuotaForOrigin', { origin: ORIGIN, quotaSize: used + bytes });
+  const r = await send('Storage.overrideQuotaForOrigin', { origin: ORIGIN, quotaSize: used + bytes });
+  if (afterWrite) await wait(SPACE_FIGURE_MS);
+  return r;
 };
 const rowOf = (L) => `[...document.querySelectorAll('#fav-new-list li')].find((x) => x.textContent.includes('Episode ${L}'))`;
 /** What a row shows under itself: its message, and whether the link is there. */
@@ -370,7 +390,8 @@ Object.assign(plan, {
 });
 await open(['A', 'B', 'C']);
 {
-  const q = await roomAbove(5_000_000);
+  // Section 1's refused press wrote its `partials` row, and Chrome let it through.
+  const q = await roomAbove(5_000_000, { afterWrite: true });
   t.ok('Chrome takes a quota 5 MB above what the site uses', !q.error, q.error);
   const est = await js(`navigator.storage.estimate().then((e) => e.quota)`);
   // The real limit: not the 5 MB, and not section 1's stub either.
@@ -415,6 +436,9 @@ await open(['A', 'B', 'C', 'D']);
     D: { text: 'Not started: no space for downloads. Remove a download, then retry. Library › Downloaded', link: '/downloads' },
   });
   t.equal('only B was requested: C and D never were', ['B', 'C', 'D'].map(asksFor), [1, 0, 0]);
+  // A direct download cannot go on from saved bytes, so a refusal keeps no row:
+  // nothing starts at the next open, and RETRY starts from 0.
+  t.equal('no row is kept for B, C or D', await unfinishedRows(), []);
   t.equal('no overflow at 390', await overflow(), 0);
   await shot('new-rows-no-space', rowOf('C'));
 
@@ -552,6 +576,12 @@ await open(['M']);
   t.equal('no overflow at 390', await overflow(), 0);
   await shot('new-row-mid-file-no-space', rowOf('M'));
   await send('Storage.overrideQuotaForOrigin', { origin: ORIGIN }).catch(() => {});
+  t.equal('...and no row is kept: a direct download cannot go on', await unfinishedRows(), []);
+  log.length = 0;
+  await send('Page.navigate', { url: `${APP}/new` });
+  await until(`!!document.querySelector('[data-batch="button"]')`, 45000);
+  await wait(4000);
+  t.equal('the next open does not start it again', asksFor('M'), 0);
 }
 
 t.equal('no page exceptions', exceptions, []);
