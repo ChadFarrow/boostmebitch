@@ -57,7 +57,7 @@
 // invent: the double redirect, the `.wav`, the query string that is part of the
 // signature.
 
-import { DOWNLOAD_GATE_TICK_MS, MAX_DOWNLOAD_BYTES, MAX_EMPTY_PIECES, MAX_PIECES, PROXY_PIECE_MS, PROXY_START_HEADER, PROXY_TIME_LIMIT_MS, PROXY_TOTAL_HEADER, PROXY_VALIDATOR_HEADER, brokeOffMessage, brokenReadMessage, endPieceAt, endedLong, isQuotaError, noSpaceMessage, storeFailedMessage, parseResumeFrom, pieceMatches, pieceVerdict, resumeVerdict, sourceValidator, stoppedShortMessage, DownloadSlots, MAX_DOWNLOADS_AT_ONCE, SLOW_DOWNLOAD_BYTES_PER_SEC, SLOW_DOWNLOAD_WINDOW_MS, albumPlan, batchStep, groupDownloads, newEpisodesBatchPlan, chaptersRequestUrl, downloadFailureMessage, downloadKey, isDownloadable, proxiedAudioUrl, roomVerdict, transcriptRequestUrl } from '../lib/downloads/download-rules.ts';
+import { DOWNLOAD_GATE_TICK_MS, MAX_DOWNLOAD_BYTES, ORPHAN_RUN_MS, PART_BYTES, orphanRuns, partsVerdict, MAX_EMPTY_PIECES, MAX_PIECES, PROXY_PIECE_MS, PROXY_START_HEADER, PROXY_TIME_LIMIT_MS, PROXY_TOTAL_HEADER, PROXY_VALIDATOR_HEADER, brokeOffMessage, brokenReadMessage, endPieceAt, endedLong, isQuotaError, noSpaceMessage, storeFailedMessage, parseResumeFrom, pieceMatches, pieceVerdict, resumeVerdict, sourceValidator, stoppedShortMessage, DownloadSlots, MAX_DOWNLOADS_AT_ONCE, SLOW_DOWNLOAD_BYTES_PER_SEC, SLOW_DOWNLOAD_WINDOW_MS, albumPlan, batchStep, groupDownloads, newEpisodesBatchPlan, chaptersRequestUrl, downloadFailureMessage, downloadKey, isDownloadable, proxiedAudioUrl, roomVerdict, transcriptRequestUrl } from '../lib/downloads/download-rules.ts';
 import { deletesAfterPlay, downloadEpisodeId, isHlsUrl } from '../lib/util.ts';
 import { readFileSync } from 'node:fs';
 import { importFreeProblems, explainImportFree } from './import-free.mjs';
@@ -155,6 +155,9 @@ const PIECE_FNS = {
   isQuotaError,
   noSpaceMessage,
   storeFailedMessage,
+  // ...and the parts reader's two rules (PR 2 of #821).
+  partsVerdict,
+  orphanRuns,
 };
 /** A piece-rule vector, replayed against NAIVE_PIECE[fn]. */
 function checkPiece(label, fn, args, expected, { alsoNaive = false } = {}) {
@@ -1146,6 +1149,53 @@ checkGate('a page that resumes from a freeze starts every window again',
 }
 
 // ---------------------------------------------------------------------------
+section('partsVerdict: a parts download plays only when its parts are exactly the file');
+// ---------------------------------------------------------------------------
+{
+  // PR 2 of #821 reads a download stored as 8 MiB Blobs in IndexedDB. The Cache
+  // API's atomic put used to be the guarantee that a record meant "the whole
+  // file is here"; with parts, this rule is. Anything but 'whole' is an
+  // eviction: the record is forgotten, the parts deleted, the episode streams.
+  const P = (index, start, bytes) => ({ index, start, bytes });
+  checkPiece('three parts that join to the size are whole', 'partsVerdict', [[P(0, 0, 8), P(1, 8, 8), P(2, 16, 4)], 20], 'whole', { alsoNaive: true });
+  checkPiece('one part the size of the file is whole', 'partsVerdict', [[P(0, 0, 5)], 5], 'whole', { alsoNaive: true });
+  checkPiece('no part at all is none', 'partsVerdict', [[], 20], 'none');
+  checkPiece('a gap and an overlap of the same length add up to the size, and are NOT whole', 'partsVerdict', [[P(0, 0, 8), P(1, 10, 8), P(2, 16, 4)], 20], 'gap');
+  checkPiece('an overlap alone', 'partsVerdict', [[P(0, 0, 8), P(1, 6, 8), P(2, 14, 6)], 20], 'overlap');
+  checkPiece('a first part that does not start at 0 is a gap', 'partsVerdict', [[P(0, 2, 8), P(1, 10, 10)], 20], 'gap');
+  checkPiece('a duplicate part that makes the size is out of order', 'partsVerdict', [[P(0, 0, 8), P(0, 0, 8), P(1, 8, 4)], 20], 'order');
+  checkPiece('a part missing from the middle is out of order', 'partsVerdict', [[P(0, 0, 8), P(2, 16, 4)], 20], 'order');
+  checkPiece('parts out of order that make the size are out of order', 'partsVerdict', [[P(1, 8, 8), P(0, 0, 8), P(2, 16, 4)], 20], 'order');
+  checkPiece('parts that join short of the size are short', 'partsVerdict', [[P(0, 0, 8), P(1, 8, 8)], 20], 'short', { alsoNaive: true });
+  checkPiece('parts that join past the size are long', 'partsVerdict', [[P(0, 0, 8), P(1, 8, 8), P(2, 16, 8)], 20], 'long');
+  checkPiece('a part whose Blob is not its stated length (-1) is bad, though the rest adds up', 'partsVerdict', [[P(0, 0, 8), P(1, 8, -1), P(2, 7, 13)], 20], 'bad');
+  checkPiece('a part of no bytes is bad', 'partsVerdict', [[P(0, 0, 8), P(1, 8, 0), P(2, 8, 12)], 20], 'bad');
+  compare('PART_BYTES is 8 MiB', PART_BYTES, 8 * 1024 * 1024);
+  compare('...so a file at the 600 MiB ceiling is at most 75 parts', Math.ceil(MAX_DOWNLOAD_BYTES / PART_BYTES), 75);
+}
+
+// ---------------------------------------------------------------------------
+section('orphanRuns: the sweep deletes a run no record names, and only once it has gone quiet');
+// ---------------------------------------------------------------------------
+{
+  // A run is one download's parts. Its record is written only after its last
+  // part, so for the whole length of a download — in this tab or another one —
+  // a live run is named by no record. The age test is what spares it.
+  const NOW = 2_000_000_000_000;
+  const H = ORPHAN_RUN_MS;
+  const R = (key, run, writtenAt) => ({ key, run, writtenAt });
+  compare('ORPHAN_RUN_MS is one hour', ORPHAN_RUN_MS, 60 * 60 * 1000);
+  checkPiece('an old run that no record names is deleted', 'orphanRuns', [[R('a', 'r1', NOW - 2 * H)], [], NOW], [{ key: 'a', run: 'r1' }], { alsoNaive: true });
+  checkPiece('a run written a minute ago is kept: another tab is still downloading it', 'orphanRuns', [[R('a', 'r2', NOW - 60_000)], [], NOW], []);
+  checkPiece('an old run that a record names is kept', 'orphanRuns', [[R('a', 'r1', NOW - 3 * H)], ['r1'], NOW], [], { alsoNaive: true });
+  checkPiece('a run is as young as its NEWEST part, not its first', 'orphanRuns', [[R('a', 'r3', NOW - 2 * H), R('a', 'r3', NOW - 5 * 60_000)], [], NOW], []);
+  checkPiece('two tabs, one file: the named run stays, the old unnamed one goes, the young one stays', 'orphanRuns',
+    [[R('a', 'r0', NOW - 2 * H), R('a', 'r1', NOW - 2 * H), R('a', 'r2', NOW - 60_000)], ['r1'], NOW], [{ key: 'a', run: 'r0' }]);
+  checkPiece('a part with no usable time counts as old', 'orphanRuns', [[{ key: 'a', run: 'r4' }], [], NOW], [{ key: 'a', run: 'r4' }], { alsoNaive: true });
+  checkPiece('exactly one hour quiet is old enough', 'orphanRuns', [[R('b', 'r5', NOW - H)], [], NOW], [{ key: 'b', run: 'r5' }], { alsoNaive: true });
+}
+
+// ---------------------------------------------------------------------------
 section('Every vector above is replayed against the obvious wrong version');
 // ---------------------------------------------------------------------------
 {
@@ -1198,6 +1248,19 @@ section('Every vector above is replayed against the obvious wrong version');
     isQuotaError: () => true,
     noSpaceMessage: () => 'Not enough space — remove a download to make room.',
     storeFailedMessage: () => 'Not enough space — remove a download to make room.',
+    // The lengths add up to the size, so the file is whole: blind to a gap and
+    // an overlap of the same length, to a duplicate part, and to parts out of order.
+    partsVerdict: (parts, size) => (parts.reduce((n, x) => n + x.bytes, 0) === size ? 'whole' : 'short'),
+    // No record names it, so nothing needs it: deletes the run another tab is
+    // writing right now, whose record does not exist until its last part does.
+    orphanRuns: (rows, live) => {
+      const out = [];
+      for (const r of rows) {
+        if (live.includes(r.run) || out.some((o) => o.key === r.key && o.run === r.run)) continue;
+        out.push({ key: r.key, run: r.run });
+      }
+      return out;
+    },
   };
   // What someone writes when "download the album" looks like a loop: every row,
   // and the sum of every `<enclosure length>` the feed printed.

@@ -1,10 +1,11 @@
 import { artCandidates, deletesAfterPlay } from '../util';
 import type { Episode, Podcast } from '../types';
 import type { NoSpaceSubject } from './download-rules';
-import { DOWNLOAD_GATE_TICK_MS, DownloadSlots, NOT_STARTED_NO_SPACE, albumPlan, chaptersRequestUrl, downloadKey, isDownloadable, isQuotaError, newEpisodesBatchPlan, noSpaceMessage, transcriptRequestUrl } from './download-rules';
+import { DOWNLOAD_GATE_TICK_MS, DownloadSlots, NOT_STARTED_NO_SPACE, albumPlan, orphanRuns, chaptersRequestUrl, downloadKey, isDownloadable, isQuotaError, newEpisodesBatchPlan, noSpaceMessage, transcriptRequestUrl } from './download-rules';
 import type { AlbumPlan, AlbumTrackState, BatchPlan } from './download-rules';
 import * as cache from './downloads-cache';
 import * as db from './downloads-db';
+import * as parts from './downloads-parts';
 import type { DownloadRecord } from './downloads-db';
 import { resolveEpisodeByGuid, warmEpisodeCache } from '../podcast-meta';
 
@@ -85,6 +86,11 @@ export interface DownloadsBackend {
   getAllRecords: typeof db.getAllRecords;
   deleteRecord: typeof db.deleteRecord;
   clearAllRecords: typeof db.clearAllRecords;
+  getPartsObjectUrl: typeof parts.getPartsObjectUrl;
+  deleteParts: typeof parts.deleteParts;
+  deleteRun: typeof parts.deleteRun;
+  clearAllParts: typeof parts.clearAllParts;
+  listPartRows: typeof parts.listPartRows;
 }
 
 const realBackend: DownloadsBackend = {
@@ -104,7 +110,18 @@ const realBackend: DownloadsBackend = {
   getAllRecords: db.getAllRecords,
   deleteRecord: db.deleteRecord,
   clearAllRecords: db.clearAllRecords,
+  getPartsObjectUrl: parts.getPartsObjectUrl,
+  deleteParts: parts.deleteParts,
+  deleteRun: parts.deleteRun,
+  clearAllParts: parts.clearAllParts,
+  listPartRows: parts.listPartRows,
 };
+
+/**
+ * How long after the first good library read the parts sweep runs: off the
+ * path of the first play, and once per page load.
+ */
+const PARTS_SWEEP_DELAY_MS = 15_000;
 
 /**
  * How long after a FAILED library read the manager reads again, one entry per
@@ -155,6 +172,7 @@ export class DownloadManager {
   /** DOWNLOAD + QUEUE ALL waiting to go on to its next row (`whenSlowBeside`). */
   private roomWaiters = new Set<() => void>();
   private persistenceAsked = false;
+  private partsSwept = false;
 
   constructor(backend: DownloadsBackend = realBackend) {
     this.backend = backend;
@@ -242,8 +260,40 @@ export class DownloadManager {
       this.hydrating = null;
       this.bump();
       if (ok) void this.upgradeLegacyIds();
+      if (ok) this.scheduleSweep();
     })();
     return this.hydrating;
+  }
+
+  /**
+   * Once per page load, after a GOOD library read: delete the parts of every
+   * run that no record names and that has been quiet for an hour
+   * (`orphanRuns`) — a download the page lost in the middle (a crash, a tab the
+   * phone closed), or the losing run of two tabs that downloaded one file.
+   *
+   * The records are read FRESH from disk here, never taken from memory: another
+   * tab may have finished a download since this one hydrated, and its run is
+   * named only by a record this tab has not seen. After a failed read nothing
+   * runs, because every run would look unnamed. A failure deletes nothing and
+   * is not retried until the next load.
+   */
+  private scheduleSweep(): void {
+    if (this.partsSwept || typeof window === 'undefined') return;
+    this.partsSwept = true;
+    setTimeout(() => { void this.sweepParts(); }, PARTS_SWEEP_DELAY_MS);
+  }
+
+  private async sweepParts(): Promise<void> {
+    try {
+      const rows = await this.backend.listPartRows();
+      if (!rows.length) return;
+      const live = (await this.backend.getAllRecords())
+        .map((r) => r.partsRun)
+        .filter((run): run is string => typeof run === 'string');
+      for (const o of orphanRuns(rows, live, Date.now())) await this.backend.deleteRun(o.key, o.run);
+    } catch {
+      // A parts database that will not open, or a read that fails: delete nothing.
+    }
   }
 
   /**
@@ -706,6 +756,7 @@ export class DownloadManager {
     await Promise.all([
       this.backend.deleteRecord(key).catch(() => {}),
       this.backend.deleteBytes(key).catch(() => {}),
+      this.backend.deleteParts(key).catch(() => {}),
       this.backend.deleteImage(key).catch(() => {}),
       // Not ref-counted. Two episodes sharing a chapters URL is not a thing
       // feeds do, and the cost of being wrong is one re-fetch of a few
@@ -735,6 +786,16 @@ export class DownloadManager {
    * same reason as `deletableAfterPlay`: the show `/downloads` rebuilds has no
    * medium. `speedKeyFor` (lib/store.ts) asks it.
    */
+  /**
+   * Is this episode's download stored as parts? `<Player>` asks it when a local
+   * source fails to play: a parts download then streams instead, once
+   * (`src.localfail`), and an old one shows the error as before.
+   */
+  storedAsParts(episode: Episode | null | undefined): boolean {
+    if (!episode || !this.hydrated) return false;
+    return this.recordFor(episode)?.store === 'parts';
+  }
+
   feedMediumFor(episode: Episode | null | undefined): string | undefined {
     if (!episode || !this.hydrated) return undefined;
     return this.recordFor(episode)?.feedMedium || undefined;
@@ -748,6 +809,7 @@ export class DownloadManager {
     await Promise.all([
       this.backend.clearAllRecords().catch(() => {}),
       this.backend.clearAllBytes().catch(() => {}),
+      this.backend.clearAllParts().catch(() => {}),
     ]);
     this.bump();
   }
@@ -760,7 +822,12 @@ export class DownloadManager {
   async forgetEvicted(key: string): Promise<void> {
     this.forget(key);
     this.states.delete(key);
-    await this.backend.deleteRecord(key).catch(() => {});
+    await Promise.all([
+      this.backend.deleteRecord(key).catch(() => {}),
+      // A parts download whose parts are not the whole file is evicted too:
+      // what is left of it can never play, so it goes with the record.
+      this.backend.deleteParts(key).catch(() => {}),
+    ]);
     this.bump();
   }
 
@@ -823,10 +890,19 @@ export class DownloadManager {
    * **The caller owns revoking the URL.**
    */
   async objectUrlFor(key: string): Promise<string | null> {
+    const record = this.records.get(key);
     let url: string | null;
     try {
-      url = await this.backend.getObjectUrl(key);
+      // A record says where its bytes are: parts in IndexedDB, or (no `store`)
+      // one Cache API entry, as every download before parts.
+      url = record?.store === 'parts'
+        ? (record.partsRun
+          ? await this.backend.getPartsObjectUrl(key, record.partsRun, record.sizeBytes, record.storedType ?? record.enclosureType ?? '')
+          : null)
+        : await this.backend.getObjectUrl(key);
     } catch {
+      // The store could not be READ (a parts database that will not open). That
+      // is not an eviction: stream, and keep the record for the next play.
       return null;
     }
     if (url) return url;

@@ -85,6 +85,14 @@ async function hostAnswers(url: string, signal?: AbortSignal): Promise<boolean> 
  * and clean up — which is the class of bug that would otherwise produce a green
  * tick over a truncated file.
  *
+ * NOT THE ONLY BYTES ANY MORE. A file stored as PARTS (`downloads-parts.ts`, the
+ * plan in #821) keeps its bytes in IndexedDB, written as they arrive, because
+ * this one `put` needs the whole file in memory first (docs/downloads.md, "What
+ * a download costs in memory"). The atomicity above is then a RULE instead of
+ * a property: the record is written after the last part, and `partsVerdict`
+ * refuses any run that is not exactly the file. A record without `store` still
+ * reads from here.
+ *
  * PERSISTENCE INVARIANT: all three bucket names are on-disk identifiers. Renaming
  * one does not migrate anything; it orphans every listener's library silently,
  * leaving the bytes on disk with nothing able to find, play or delete them.

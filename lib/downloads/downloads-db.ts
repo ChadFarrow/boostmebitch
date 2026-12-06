@@ -3,8 +3,10 @@ import { downloadEpisodeId } from '../util';
 
 /**
  * The metadata half of a download. The bytes live in the Cache API
- * (`downloads-cache.ts`); this is everything needed to render a row, rebuild a
- * real {@link Episode} and hand it to `play()`.
+ * (`downloads-cache.ts`), or as parts in `BmbDownloadPartsDB`
+ * (`downloads-parts.ts`) when the record says `store: 'parts'`; this is
+ * everything needed to render a row, rebuild a real {@link Episode} and hand it
+ * to `play()`.
  *
  * WHY ITS OWN DATABASE, AND NOT `bmb:*` localStorage. A `DownloadRecord` can
  * carry a whole value block and a `valueTimeSplits` array, and there can be
@@ -90,6 +92,24 @@ export interface DownloadRecord {
    * would mean handing both hooks an episode they have no other use for.
    */
   docKeys?: string[];
+
+  // --- where the bytes are ------------------------------------------------------
+  /**
+   * `'parts'`: the bytes are Blobs in `BmbDownloadPartsDB` (`downloads-parts.ts`),
+   * one per part, under {@link partsRun}. ABSENT: they are one entry in the
+   * Cache API bucket `bmb-downloads-v1`, as every download was before parts —
+   * and such a record reads that bucket for as long as it exists; nothing moves
+   * its bytes (docs/downloads.md, "What a download costs in memory").
+   */
+  store?: 'parts';
+  /** The run whose parts are this file. Another run of the same key is an orphan. */
+  partsRun?: string;
+  /**
+   * The type the joined Blob is given, so the media element knows what it is
+   * playing. With one Cache API entry this rode on the cached Response's
+   * `content-type`; with parts it is kept here.
+   */
+  storedType?: string;
 }
 
 let dbPromise: Promise<IDBDatabase> | null = null;
@@ -119,7 +139,17 @@ function openDb(): Promise<IDBDatabase> {
          */
       }
     };
-    req.onsuccess = () => resolve(req.result);
+    req.onsuccess = () => {
+      const db = req.result;
+      // A later version (a newer deploy in another tab) asks this one to close.
+      // Holding on is what would block its upgrade, below — so this tab closes,
+      // and its next read opens the new version.
+      db.onversionchange = () => {
+        db.close();
+        dbPromise = null;
+      };
+      resolve(db);
+    };
     req.onerror = () => reject(req.error ?? new Error('indexedDB open failed'));
     // A second tab holding an older version open blocks the upgrade. Failing
     // loudly beats hanging forever behind a promise nothing settles.
