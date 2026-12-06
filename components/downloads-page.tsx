@@ -1,5 +1,5 @@
 'use client';
-import { useCallback, useEffect, useId, useState } from 'react';
+import { useCallback, useEffect, useId, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { clearShowSelection, useApp } from '@/lib/store';
@@ -12,6 +12,7 @@ import { canContinue, groupDownloads, savedWords } from '@/lib/downloads/downloa
 import type { PartialRow } from '@/lib/downloads/downloads-parts';
 import { PodcastCover } from '@/components/podcast-cover';
 import { storage } from '@/lib/storage';
+import { downloadSection } from '@/lib/util';
 
 /**
  * The download library at `/downloads`.
@@ -40,6 +41,13 @@ import { storage } from '@/lib/storage';
  * already started again by themselves (`reopen` in download-manager.ts); one
  * that failed in a way a restart cannot fix waits here for RETRY, which
  * continues from the saved bytes where it can. DELETE ALL takes these too.
+ *
+ * PODCASTS AND MUSIC ARE TWO SECTIONS (Chad, 2026-12-06): music is downloaded
+ * to keep, a podcast episode to hear once. Each has its own DELETE, and the
+ * "delete after playing" switch sits in Podcasts. `downloadSection`
+ * (lib/util.ts, pinned by check:downloads) is that switch's own rule, so a row
+ * under Podcasts is one the switch may remove and a row under Music one it
+ * never does — a record with no medium is listed under Music.
  */
 
 const DOWNLOADS_ORIGIN = { path: '/downloads', label: 'downloads' };
@@ -59,6 +67,10 @@ export function DownloadsPage() {
   const unfinished = downloadManager.listUnfinished();
   const total = downloadManager.totalBytes();
   const currentKey = downloadManager.storedKeyFor(currentEpisode);
+  const podcastRows = rows.filter((r) => downloadSection(r.feedMedium) === 'podcasts');
+  const musicRows = rows.filter((r) => downloadSection(r.feedMedium) === 'music');
+  // A section may say it is empty only once the read answered.
+  const readOk = ready && !readError;
 
   const [quota, setQuota] = useState<{ usage: number; quota: number } | null>(null);
   const refreshQuota = useCallback(() => { void estimateUsage().then(setQuota); }, []);
@@ -181,29 +193,6 @@ export function DownloadsPage() {
         </p>
       )}
 
-      {/* Off by default: a download is something the listener chose to keep,
-          so deleting one is only ever their decision (docs/downloads.md,
-          "Delete after playing"). */}
-      {deleteAfterPlay !== null && (
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-          <button
-            type="button"
-            role="switch"
-            aria-checked={deleteAfterPlay}
-            onClick={toggleDeleteAfterPlay}
-            // `hover:bg-bone` when ON: iOS keeps `:hover` after a tap, and
-            // .btn-ghost's `hover:bg-bone/5` then blanked the fill under
-            // `text-ink` — dark on dark until the next tap elsewhere.
-            className={`btn-ghost text-xs ${deleteAfterPlay ? 'bg-bone text-ink hover:bg-bone' : ''}`}
-          >
-            DELETE AFTER PLAYING: {deleteAfterPlay ? 'ON' : 'OFF'}
-          </button>
-          <span className="font-mono text-[11px] text-muted">
-            A podcast episode&apos;s download is removed when it plays to the end. Album tracks stay, and so do downloads saved before this setting existed.
-          </span>
-        </div>
-      )}
-
       {readError && (
         <p role="status" className="max-w-prose text-sm text-muted flex flex-wrap items-center gap-x-3 gap-y-2">
           <span>
@@ -235,31 +224,60 @@ export function DownloadsPage() {
         </section>
       )}
 
-      {/* Two columns from lg:, `items-start` so an opened <ShowGroup> grows
-          alone instead of stretching the card beside it. */}
-      <ul className="space-y-2 lg:space-y-0 lg:grid lg:grid-cols-2 lg:gap-3 lg:items-start">
-        {groupDownloads(rows).map((item) =>
-          item.kind === 'one' ? (
-            <DownloadRow
-              key={item.record.key}
-              r={item.record}
-              cover={covers[item.record.key]}
-              isCurrent={currentKey === item.record.key}
-              onPlay={play}
-              onShow={openShow}
-            />
-          ) : (
-            <ShowGroup
-              key={item.id}
-              records={item.records}
-              covers={covers}
-              currentKey={currentKey}
-              onPlay={play}
-              onShow={openShow}
-            />
-          ),
+      {/* Podcasts always renders: it holds the switch, which a listener sets
+          before anything is downloaded. Music renders only with rows. Its
+          "none" line shows only beside music: an empty library is said once,
+          by the line under the page's heading. */}
+      <DownloadSectionBlock
+        id="podcasts"
+        title="Podcasts"
+        noun="podcast"
+        rows={podcastRows}
+        empty={readOk && podcastRows.length === 0 && musicRows.length > 0 ? 'No podcast episodes downloaded.' : null}
+        covers={covers}
+        currentKey={currentKey}
+        onPlay={play}
+        onShow={openShow}
+        canDelete={readOk}
+      >
+        {/* Off by default: a download is something the listener chose to keep,
+            so deleting one is only ever their decision (docs/downloads.md,
+            "Delete after playing"). */}
+        {deleteAfterPlay !== null && (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={deleteAfterPlay}
+              onClick={toggleDeleteAfterPlay}
+              // `hover:bg-bone` when ON: iOS keeps `:hover` after a tap, and
+              // .btn-ghost's `hover:bg-bone/5` then blanked the fill under
+              // `text-ink` — dark on dark until the next tap elsewhere.
+              className={`btn-ghost text-xs ${deleteAfterPlay ? 'bg-bone text-ink hover:bg-bone' : ''}`}
+            >
+              DELETE AFTER PLAYING: {deleteAfterPlay ? 'ON' : 'OFF'}
+            </button>
+            <span className="font-mono text-[11px] text-muted">
+              An episode&apos;s download is removed when it plays to the end. Music is never removed.
+            </span>
+          </div>
         )}
-      </ul>
+      </DownloadSectionBlock>
+
+      {musicRows.length > 0 && (
+        <DownloadSectionBlock
+          id="music"
+          title="Music"
+          noun="music"
+          rows={musicRows}
+          empty={null}
+          covers={covers}
+          currentKey={currentKey}
+          onPlay={play}
+          onShow={openShow}
+          canDelete={readOk}
+        />
+      )}
 
       {ready && rows.length > 0 && (
         // Eviction is expected rather than exceptional, and saying so here is
@@ -276,6 +294,130 @@ export function DownloadsPage() {
 }
 
 type Play = ReturnType<typeof useApp.getState>['play'];
+
+/**
+ * One section of the library — Podcasts or Music: a heading with the count and
+ * size, its own DELETE, what the caller puts under the heading (the Podcasts
+ * switch), then the rows, grouped by show as everywhere on this page.
+ *
+ * **Its DELETE asks first**, the way a `<ShowGroup>`'s does and for its reason:
+ * one press removes many files. The answer names the count (`DELETE 9`), so it
+ * is never mistaken for the DELETE of a row beside it. It takes this section's
+ * FINISHED downloads only, each by key — the call a row's DELETE makes. The
+ * "Not finished" list keeps its own controls, and the top DELETE ALL still
+ * takes everything. Hidden while the read failed (`canDelete`), as DELETE ALL
+ * is: it would take downloads nobody can see.
+ */
+function DownloadSectionBlock({
+  id,
+  title,
+  noun,
+  rows,
+  empty,
+  covers,
+  currentKey,
+  onPlay,
+  onShow,
+  canDelete,
+  children,
+}: {
+  id: 'podcasts' | 'music';
+  title: string;
+  /** The word in "Delete 9 <noun> downloads". */
+  noun: string;
+  rows: DownloadRecord[];
+  /** The line shown when the section has no rows, or null for none. */
+  empty: string | null;
+  covers: Record<string, string>;
+  currentKey: string | null;
+  onPlay: Play;
+  onShow: (r: DownloadRecord) => void;
+  canDelete: boolean;
+  children?: ReactNode;
+}) {
+  const [asking, setAsking] = useState(false);
+  const headingId = useId();
+  const size = fmtBytes(rows.reduce((n, r) => n + (r.sizeBytes || 0), 0));
+  const showDelete = canDelete && rows.length > 0;
+  return (
+    <section aria-labelledby={headingId} data-dl-section={id} data-dl-count={rows.length} className="space-y-3">
+      <div className="flex items-center justify-between gap-3 border-b border-line pb-2">
+        <div className="flex min-w-0 flex-wrap items-baseline gap-x-3">
+          <h2 id={headingId} className="font-display text-xl">{title}</h2>
+          {rows.length > 0 && (
+            // The size is the number read before pressing DELETE: it wraps
+            // under the title on a narrow screen rather than being cut.
+            <span className="whitespace-nowrap font-mono text-xs text-muted">
+              {[`${rows.length} download${rows.length === 1 ? '' : 's'}`, size].filter(Boolean).join(' · ')}
+            </span>
+          )}
+        </div>
+        {showDelete && (
+          <button
+            type="button"
+            data-dl-section-delete
+            onClick={() => setAsking(true)}
+            className="btn-ghost flex-shrink-0 text-[11px] sm:text-xs"
+            aria-label={`Delete all ${rows.length} ${noun} downloads`}
+          >
+            DELETE
+          </button>
+        )}
+      </div>
+      {showDelete && asking && (
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="basis-full text-xs text-bone">
+            Delete {rows.length} {noun} download{rows.length === 1 ? '' : 's'}{size ? ` (${size})` : ''}? They stream again when you play them.
+          </span>
+          <button
+            type="button"
+            data-dl-section-confirm
+            className="btn-mini border-bone text-bone"
+            onClick={() => {
+              setAsking(false);
+              // By KEY, each one — the same call a row's DELETE makes.
+              void Promise.all(rows.map((r) => downloadManager.remove(r.key)));
+            }}
+          >
+            DELETE {rows.length}
+          </button>
+          <button type="button" data-dl-section-cancel className="btn-mini" onClick={() => setAsking(false)}>
+            CANCEL
+          </button>
+        </div>
+      )}
+      {children}
+      {rows.length === 0 && empty && <p className="font-mono text-[11px] text-muted">{empty}</p>}
+      {/* Two columns from lg:, `items-start` so an opened <ShowGroup> grows
+          alone instead of stretching the card beside it. */}
+      {rows.length > 0 && (
+        <ul className="space-y-2 lg:space-y-0 lg:grid lg:grid-cols-2 lg:gap-3 lg:items-start">
+          {groupDownloads(rows).map((item) =>
+            item.kind === 'one' ? (
+              <DownloadRow
+                key={item.record.key}
+                r={item.record}
+                cover={covers[item.record.key]}
+                isCurrent={currentKey === item.record.key}
+                onPlay={onPlay}
+                onShow={onShow}
+              />
+            ) : (
+              <ShowGroup
+                key={item.id}
+                records={item.records}
+                covers={covers}
+                currentKey={currentKey}
+                onPlay={onPlay}
+                onShow={onShow}
+              />
+            ),
+          )}
+        </ul>
+      )}
+    </section>
+  );
+}
 
 /**
  * One download that is not finished. It has no bytes to play yet, so the row is
