@@ -210,13 +210,13 @@ const halfSaved = () => until(`(async () => {
   return p && p.heldBytes === ${HALF} && p.partsHeld === 1 && p.state === 'running' ? p : null;
 })()`, 60_000);
 const LIGHT = process.env.SHOTS_LIGHT === '1';
-/** The row and its message, at 390 (as the run) and at 1280. */
-async function shot(name) {
+/** The row and its message (or `at`, a page expression), at 390 (as the run) and at 1280. */
+async function shot(name, at = `document.querySelector('#fav-new-list [role="alert"]')`) {
   if (!process.env.SHOTS) return;
   mkdirSync(process.env.SHOTS, { recursive: true });
   for (const [size, m] of [['phone', null], ['desktop', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false }]]) {
     if (m) await send('Emulation.setDeviceMetricsOverride', m);
-    await js(`(() => { document.querySelector('#fav-new-list [role="alert"]')?.scrollIntoView({ block: 'center' }); return true; })()`);
+    await js(`(() => { (${at})?.scrollIntoView({ block: 'center' }); return true; })()`);
     await wait(700);
     const r = await send('Page.captureScreenshot', { format: 'png' });
     writeFileSync(`${process.env.SHOTS}/${name}-${size}${LIGHT ? '-light' : ''}.png`, Buffer.from(r.result.data, 'base64'));
@@ -374,6 +374,10 @@ await open();
   await wait(4000);
   t.equal('the next open asks for nothing', answers.length, 0);
   t.equal('the row reads paused, with its saved bytes', await rowLabel(), 'Continue the download of Episode A, 4.5 MB of 8.9 MB saved');
+  // The 'icon' button has no size slot: the still fill is its one mark.
+  const fill = await js(`(() => { const b = [...document.querySelectorAll('#fav-new-list button[aria-label]')].find((x) => /^Continue the download of Episode A/.test(x.getAttribute('aria-label'))); const f = b?.querySelector('span[aria-hidden][style]'); return f ? { width: f.style.width, moving: !!b.querySelector('.animate-bolt') } : null; })()`);
+  t.equal('...and its fill stands still at the saved half', fill, { width: '50%', moving: false });
+  await shot('new-row-paused-saved', `document.querySelector('#fav-new-list li')`);
 
   const pushed = await js(`(() => { if (!window.next?.router?.push) return false; window.next.router.push('/downloads'); return true; })()`);
   t.ok('/downloads opens in the same page', pushed);

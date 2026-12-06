@@ -140,10 +140,12 @@ export function DownloadsPage() {
                 ? 'Nothing downloaded yet'
                 // "downloads", not "episodes": an album's are tracks. The size
                 // counts the saved parts of those not finished: the browser does.
+                // With only unfinished rows that saved nothing (a direct download
+                // starts again from 0), there is no size to give: no "—".
                 : [
                   rows.length ? `${rows.length} download${rows.length === 1 ? '' : 's'}` : null,
                   unfinished.length ? `${unfinished.length} not finished` : null,
-                  fmtBytes(total) ?? '—',
+                  rows.length ? fmtBytes(total) ?? '—' : fmtBytes(total),
                 ].filter(Boolean).join(' · ')}
           </p>
         </div>
@@ -283,7 +285,9 @@ type Play = ReturnType<typeof useApp.getState>['play'];
  *
  * The status is a line of its own under the title, never beside the buttons: a
  * failure's sentence runs to two lines on a phone, and it must not squeeze the
- * title or move the buttons.
+ * title or move the buttons. The saved bytes are a line of their own too: on the
+ * show's line they were cut to "4.5 MB of…" at 390 px, and they are what RETRY
+ * and CONTINUE keep.
  */
 function UnfinishedRow({ row }: { row: PartialRow }) {
   const r = row.record;
@@ -310,9 +314,12 @@ function UnfinishedRow({ row }: { row: PartialRow }) {
       />
       <span className="min-w-0 flex-1">
         <span className="block truncate text-sm sm:text-base">{r.title}</span>
-        <span className="block truncate font-mono text-[11px] sm:text-xs text-muted">
-          {[r.feedTitle, saved].filter(Boolean).join(' · ')}
-        </span>
+        {r.feedTitle && (
+          <span className="block truncate font-mono text-[11px] sm:text-xs text-muted">{r.feedTitle}</span>
+        )}
+        {saved && (
+          <span data-unfinished-saved className="block font-mono text-[11px] sm:text-xs text-muted">{saved}</span>
+        )}
         <span data-unfinished-status className={`block text-[11px] sm:text-xs leading-snug ${failed ? 'text-stop' : 'text-bone/80'}`}>
           {status}
         </span>

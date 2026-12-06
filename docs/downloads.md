@@ -1600,20 +1600,31 @@ and refusals as a press. Nothing restarts in a loop: a restart that fails on the
 connection waits for the NEXT open. A row that does not start again goes after
 `PARTIAL_KEEP_MS` (7 days) untouched, with its parts.
 
-**Two tabs never download one file at once: the Web Lock `bmb-dl:<key>`.** Every
-download asks for it before its slot. **It is a WAITING lock, not `ifAvailable`**
-(the plan in #821 said `ifAvailable`; this is the one change): a second tab that
-skipped would show nothing at all for a file the first tab is fetching, while a
-waiting one shows it queued, and then — inside the lock — reads the record from
-disk, finds the first tab's file, and fetches nothing. Everything a download
-deletes, it deletes inside its lock, so a tab never deletes the run another tab
-is writing. A cancel while waiting for another tab's lock deletes nothing on disk.
+**Two tabs never download one file at once: the Web Lock `bmb-dl:<key>`.**
+**The place in line comes first, before any await** (`fetchInto` asks for its slot
+synchronously): the row's write, the lock and two reads do not finish in the order
+they began, and when the slot was asked after them, three downloads restarted on
+open began A, C, B (`e2e:dlrestart` section 1, once in five runs). With its slot, a
+download asks for the lock `ifAvailable` (`inTurn`), as the plan in #821 said. It
+is free in all but one case. Held, another tab is downloading this file, so this
+tab **gives its slot back** — the next download goes — and does not skip the file
+either: it WAITS for the lock, shown queued, then asks for a slot again and — inside
+the lock — reads the record from disk, finds the first tab's file, and fetches
+nothing. (Skipping, the plan's version, would show nothing at all for a file the
+first tab is fetching.) Everything a download deletes, it deletes inside its lock,
+so a tab never deletes the run another tab is writing: a cancel or a no-space
+refusal while waiting for the slot takes the lock if it is free (`settleIfFree`),
+and a cancel while another tab holds it deletes nothing on disk.
 
 **A browser with no Web Locks starts nothing by itself** (`openVerdict`'s
 `paused`): two tabs could both restart the file. The row shows `paused` — outlined,
-its saved percent where the size goes, "Continue the download of …" — and a press
-runs it without a lock, which is no worse than before. Safari has had Web Locks
-since 15.4, so this is for old browsers only.
+its fill standing still at the saved share, its saved percent where the size goes,
+"Continue the download of …" — and a press runs it without a lock, which is no
+worse than before. The still fill is the only mark at the `icon` size (/new's
+rows), which has no size slot. Safari has had Web Locks since 15.4, so this is for
+old browsers — **and for any page over plain `http://`**: `navigator.locks` exists
+only in a secure context, so a phone testing the app at `http://<LAN-IP>` sees
+`paused` where production restarts by itself.
 
 **Where it shows.**
 
@@ -1621,7 +1632,8 @@ since 15.4, so this is for old browsers only.
   share; a failure with saved bytes names them in its label ("… failed, 104 MB of
   222 MB saved. Press to try again.").
 - **"Not finished" on `/downloads`**, above the library: every row, with its saved
-  bytes, its state or failure, and CANCEL, or RETRY (CONTINUE when paused) and
+  bytes on a line of their own (on the show's line a phone cut them to "4.5 MB
+  of…"), its state or failure, and CANCEL, or RETRY (CONTINUE when paused) and
   DELETE. DELETE ALL takes them too. The header counts them, and the size counts
   their saved bytes, because the browser does.
 - DOWNLOAD ALBUM and DOWNLOAD + QUEUE ALL charge a track with saved bytes only the

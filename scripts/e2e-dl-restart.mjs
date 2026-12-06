@@ -219,12 +219,13 @@ const unfinished = () => js(`[...document.querySelectorAll('[data-unfinished]')]
   status: li.querySelector('[data-unfinished-status]')?.textContent.trim() ?? null,
   buttons: [...li.querySelectorAll('button')].map((b) => b.textContent.trim()),
 }))`);
-async function shot(name) {
+/** `at` is a page expression for the element the shot scrolls to. */
+async function shot(name, at = `document.querySelector('#dl-unfinished')`) {
   if (!process.env.SHOTS) return;
   mkdirSync(process.env.SHOTS, { recursive: true });
   for (const [size, m] of [['phone', PHONE], ['desktop', DESKTOP]]) {
     await send('Emulation.setDeviceMetricsOverride', m);
-    await js(`(() => { document.querySelector('#dl-unfinished')?.scrollIntoView({ block: 'start' }); window.scrollBy(0, -80); return true; })()`);
+    await js(`(() => { (${at})?.scrollIntoView({ block: 'start' }); window.scrollBy(0, -80); return true; })()`);
     await wait(700);
     const r = await send('Page.captureScreenshot', { format: 'png' });
     writeFileSync(`${process.env.SHOTS}/${name}-${size}${LIGHT ? '-light' : ''}.png`, Buffer.from(r.result.data, 'base64'));
@@ -233,6 +234,12 @@ async function shot(name) {
   await wait(400);
 }
 const overflow = () => js('document.documentElement.scrollWidth - document.documentElement.clientWidth');
+/** [label, width, height] of each button `sel` finds, in CSS px; WCAG 2.5.8 asks 24 by 24. */
+const targets = (sel) => js(`[...document.querySelectorAll(${JSON.stringify(sel)})].map((b) => {
+  const r = b.getBoundingClientRect();
+  return [b.getAttribute('aria-label') || b.textContent.trim(), Math.round(r.width), Math.round(r.height)];
+})`);
+const bigEnough = (list) => list.length > 0 && list.every(([, w, h]) => w >= 24 && h >= 24);
 async function finish() {
   server.close();
   server.closeAllConnections?.();
@@ -291,7 +298,7 @@ await open(['D']);
   const [u] = await unfinished();
   t.ok('...with its failure', /broke off|connection|stopped/i.test(u?.status ?? ''), u?.status);
   t.equal('...and RETRY and DELETE', u?.buttons, ['RETRY', 'DELETE']);
-  t.ok('the header counts it', /1 not finished/.test(await js(`document.body.innerText`)));
+  t.equal('the header counts it, and gives no size: nothing is saved', await js(`document.querySelector('h1')?.nextElementSibling?.textContent?.trim()`), '1 not finished');
   t.equal('no horizontal overflow at 390px', await overflow(), 0);
   await shot('downloads-unfinished-failed');
 
@@ -347,13 +354,20 @@ await open(['F']);
   await wait(4000);
   t.equal('the next open does not start it', asksFor('F'), 0);
   t.equal('the row reads paused, for a press', await labelOf('F'), 'Continue the download of Episode F');
+  const rowButton = (await targets('#fav-new-list button[aria-label]')).filter(([a]) => a === 'Continue the download of Episode F');
+  t.ok('the paused button is at least 24 by 24 px at 390', bigEnough(rowButton), JSON.stringify(rowButton));
+  console.log('  targets, paused row at 390:', JSON.stringify(rowButton));
   t.equal('its row on disk is kept', (await partialsOf()).map((p) => p.L), ['F']);
+  await shot('new-row-paused', `[...document.querySelectorAll('#fav-new-list li')].find((li) => /Episode F/.test(li.textContent))`);
 
   t.ok('/downloads opens in the same page', await goClient('/downloads'));
   await until(`document.querySelectorAll('[data-unfinished]').length === 1 || null`, 15000);
   const [u] = await unfinished();
   t.equal('"Not finished" says it stopped, and offers CONTINUE', [u?.status, u?.buttons], ['Stopped when the page closed. Press CONTINUE.', ['CONTINUE', 'DELETE']]);
   t.equal('no horizontal overflow at 390px', await overflow(), 0);
+  const paused = await targets('[data-unfinished] button');
+  t.ok('CONTINUE and DELETE are at least 24 by 24 px at 390', bigEnough(paused), JSON.stringify(paused));
+  console.log('  targets, "Not finished" paused at 390:', JSON.stringify(paused));
   await shot('downloads-unfinished-paused');
 
   await js(`(() => { [...document.querySelectorAll('[data-unfinished] button')].find((b) => b.textContent.trim() === 'CONTINUE')?.click(); return true; })()`);
@@ -432,12 +446,17 @@ await open(['G']);
   const [u] = await unfinished();
   t.ok('...with its failure, still: the open did not start it', u?.status === failedRow.error, u?.status);
   t.ok('...and its saved bytes', /4\.5 MB of 8\.9 MB saved/.test(u?.text ?? ''), u?.text);
+  const savedLine = await js(`(() => { const e = document.querySelector('[data-unfinished-saved]'); return e && { text: e.textContent, cut: e.scrollWidth > e.clientWidth } })()`);
+  t.equal('...on a line of their own, not cut at 390', savedLine, { text: '4.5 MB of 8.9 MB saved', cut: false });
   t.equal('...and RETRY and DELETE', u?.buttons, ['RETRY', 'DELETE']);
   t.equal('the 8-day-old one is gone, with its parts', (await partialsOf()).map((p) => p.L), ['H']);
   const s = await storage();
   t.equal('...and only the failed one\'s run is on disk (a row names it: not an orphan)', [s?.orphans, s?.partials?.map((p) => p.bytesHeld)], [[], [HALF]]);
   t.ok('the header counts it, with its bytes', /1 not finished · 4\.5 MB/.test(await js(`document.body.innerText`)), await js(`document.querySelector('h1')?.parentElement?.textContent?.replace(/\\s+/g, ' ')`));
   t.equal('no horizontal overflow at 390px', await overflow(), 0);
+  const failed = await targets('[data-unfinished] button');
+  t.ok('RETRY and DELETE are at least 24 by 24 px at 390', bigEnough(failed), JSON.stringify(failed));
+  console.log('  targets, "Not finished" failed at 390:', JSON.stringify(failed));
   await shot('downloads-unfinished-saved');
 
   await js(`(() => { [...document.querySelectorAll('[data-unfinished] button')].find((b) => b.textContent.trim() === 'DELETE')?.click(); return true; })()`);

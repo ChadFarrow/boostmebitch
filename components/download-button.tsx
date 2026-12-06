@@ -31,8 +31,11 @@ import { NoSpaceLink } from '@/components/no-space-link';
  *
  * A DOWNLOAD THE PAGE LOST comes back on open by itself (PR 4 of #821): as
  * `queued`, its fill at the saved share. In a browser with no Web Locks it is
- * `paused` instead — outlined, the saved percent in the size's slot — and a
- * press continues it. A failure with saved parts names them in the label.
+ * `paused` instead — outlined, its fill standing still at the saved share, the
+ * saved percent in the size's slot — and a press continues it. The still fill is
+ * the one mark at 'icon' size, which has no size slot: without it a paused row
+ * on /new looked like one never pressed. A failure with saved parts names them
+ * in the label.
  *
  * → docs/downloads.md
  */
@@ -170,7 +173,7 @@ export function DownloadButton({
             the last item in a right-aligned row. The width is the only thing
             that animates, and width on an absolutely-positioned child moves
             nothing around it. `aria-hidden` because the label already says it. */}
-        {pct !== null && (state.status === 'downloading' || state.status === 'queued') && (
+        {pct !== null && (state.status === 'downloading' || state.status === 'queued' || state.status === 'paused') && (
           <span
             aria-hidden
             className="absolute inset-y-0 left-0 bg-bone/20 transition-[width] duration-300"

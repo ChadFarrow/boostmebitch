@@ -48,10 +48,11 @@ import { resolveEpisodeByGuid, warmEpisodeCache } from '../podcast-meta';
  * writes a `partials` row when it is QUEUED, so on the next open every download
  * that was waiting or running starts again by itself, in the order pressed,
  * through this same queue (`reopen`) — and a proxied one continues from its
- * saved parts. Each run holds the Web Lock `bmb-dl:<key>`, so two tabs never
- * download one file at once: the second waits, and then finds the record. A
- * browser with no Web Locks starts nothing by itself (`openVerdict`'s
- * `paused`). What each end keeps is `partialEndVerdict`.
+ * saved parts. Each run holds its slot and then the Web Lock `bmb-dl:<key>`,
+ * so two tabs never download one file at once: the second gives its slot back,
+ * waits, and then finds the record (`inTurn`). A browser with no Web Locks
+ * starts nothing by itself (`openVerdict`'s `paused`). What each end keeps is
+ * `partialEndVerdict`.
  */
 
 /**
@@ -613,19 +614,27 @@ export class DownloadManager {
   }
 
   private async fetchInto(key: string, base: RecordBase, restart: boolean): Promise<boolean> {
-    // Created BEFORE the queue slot is acquired, so cancelling something that is
-    // still waiting is honoured and never issues a fetch.
+    // Created BEFORE the queue slot is asked for, so cancelling something that
+    // is still waiting is honoured and never issues a fetch.
     const controller = new AbortController();
+    const { signal } = controller;
     this.controllers.set(key, controller);
     this.setState(key, { status: 'queued', fraction: savedFraction(this.partials.get(key)) });
-    // The row, before the first byte and before the lock: a reload while this
-    // waits brings it back.
+    // THE PLACE IN LINE IS TAKEN HERE, BEFORE ANY AWAIT. The awaits that follow
+    // (the row's write, the lock, two reads) do not finish in the order they
+    // began: asked after them, three downloads restarted on open began A, C, B
+    // (`e2e:dlrestart` section 1, 2026-12-06). `inTurn` reads the rejection of a
+    // cancel while waiting.
+    const turn = this.acquire(key, signal);
+    turn.catch(() => {});
+    // The row, before the first byte: a reload while this waits brings it back.
     await this.writeQueued(key, base);
     try {
-      return await this.withLock(key, controller.signal, () => this.runHeld(key, base, restart, controller.signal));
+      return await this.inTurn(key, signal, turn, () => this.runHeld(key, base, restart, signal));
     } catch (e) {
-      // Only the wait for ANOTHER TAB's lock ends here (`runHeld` settles every
-      // other end). The row and its parts are that tab's: nothing is deleted.
+      // Only the wait for ANOTHER TAB's lock ends here (`inTurn` and `runHeld`
+      // settle every other end). The row and its parts are that tab's: nothing
+      // is deleted.
       if (this.refusedForSpace.has(key)) {
         this.setState(key, { status: 'error', fraction: null, error: NOT_STARTED_NO_SPACE, reason: 'no-space' });
         return false;
@@ -645,14 +654,11 @@ export class DownloadManager {
   }
 
   /**
-   * The download, with its lock held. Never throws: every end is settled here,
-   * while no other tab can start this file (`settle`).
+   * The download, with its slot and its lock held (`inTurn`). Never throws:
+   * every end is settled here, while no other tab can start this file
+   * (`settle`), and before `inTurn` gives the slot to the next download.
    */
   private async runHeld(key: string, base: RecordBase, restart: boolean, signal: AbortSignal): Promise<boolean> {
-    // Only a download that GOT the slot gives it back. A cancel while waiting
-    // leaves the line without one (`acquire`), and a release then would hand
-    // the running download's slot to the next waiter: two at once.
-    let acquired = false;
     try {
       // Another tab may have finished this file while this one waited for its
       // lock: its record is on disk, and the bytes are not fetched again.
@@ -674,19 +680,15 @@ export class DownloadManager {
         this.setState(key, null);
         return false;
       } else if (row === null) await this.writeQueued(key, base);
-      await this.acquire(key, signal);
-      acquired = true;
       if (signal.aborted) throw abortError();
       this.setState(key, { status: 'downloading', fraction: savedFraction(this.partials.get(key)) });
       await this.run(key, base, signal);
       return true;
     } catch (e) {
       // AWAITED, so the slot goes to the next download only once this one is
-      // settled: a bare `return` runs the `finally` first, and the next waiter
+      // settled: `inTurn` gives it back when this returns, and the next waiter
       // started before a no-space refusal could refuse it (`refuseWaiting`).
       return await this.settle(key, e, signal);
-    } finally {
-      if (acquired) this.release(key);
     }
   }
 
@@ -760,25 +762,85 @@ export class DownloadManager {
   }
 
   /**
-   * Run `fn` holding the Web Lock `bmb-dl:<key>`, which every tab of this
-   * origin asks for before it downloads that file. A second tab WAITS for it
-   * (shown as queued), then finds the first tab's record (`runHeld`) — or its
-   * saved parts, if that tab was closed. `signal` drops the wait. With no Web
-   * Locks, or a lock manager that refuses before it runs `fn`, `fn` runs at
-   * once: no worse than before locks.
+   * Run `fn` holding this download's SLOT and the Web Lock `bmb-dl:<key>`,
+   * which every tab of this origin holds while it downloads that file.
+   *
+   * The slot comes first (`turn`, asked before any await), so downloads start
+   * in the order pressed. Then the lock, `ifAvailable`: free in all but one
+   * case. Held, another tab downloads this file, so this one GIVES ITS SLOT
+   * BACK — the next download goes — and waits for the lock (shown queued), then
+   * asks for a slot again and finds that tab's record (`runHeld`), or its saved
+   * parts if that tab was closed. `signal` drops either wait. With no Web Locks,
+   * or a lock manager that refuses before it runs `fn`, `fn` runs at once: no
+   * worse than before locks.
+   *
+   * It gives back only a slot it got (a release by a waiter would hand the
+   * running download's slot to the next one: two at once), and only once `fn`
+   * has settled.
    */
-  private async withLock<T>(key: string, signal: AbortSignal, fn: () => Promise<T>): Promise<T> {
-    if (!hasWebLocks()) return fn();
-    let ran = false;
+  private async inTurn(key: string, signal: AbortSignal, turn: Promise<void>, fn: () => Promise<boolean>): Promise<boolean> {
+    let holding = false;
     try {
-      return await navigator.locks.request(`bmb-dl:${key}`, { signal }, () => {
-        ran = true;
+      try {
+        await turn;
+        holding = true;
+      } catch (e) {
+        // Cancelled, or refused for space, while it waited for its slot.
+        return await this.settleIfFree(key, e, signal);
+      }
+      if (!hasWebLocks()) return await fn();
+      const name = `bmb-dl:${key}`;
+      let ran = false;
+      let free: { done: boolean } | null;
+      try {
+        free = await navigator.locks.request(name, { ifAvailable: true }, async (lock) => {
+          if (!lock) return null;
+          ran = true;
+          return { done: await fn() };
+        });
+      } catch (e) {
+        if (ran) throw e;
+        return await fn();
+      }
+      if (free) return free.done;
+      // Another tab downloads this file. The slot goes to the next download
+      // while this one waits for that tab.
+      this.release(key);
+      holding = false;
+      return await navigator.locks.request(name, { signal }, async () => {
+        try {
+          await this.acquire(key, signal);
+          holding = true;
+        } catch (e) {
+          return this.settle(key, e, signal);
+        }
         return fn();
       });
-    } catch (e) {
-      if (ran || isAbort(e) || signal.aborted) throw e;
-      return fn();
+    } finally {
+      if (holding) this.release(key);
     }
+  }
+
+  /**
+   * `settle` for a download that ended before it held its lock: cancelled, or
+   * refused for space, while it waited for its slot. Every delete of a download
+   * happens inside its lock, so it takes the lock when it is free. Held, another
+   * tab downloads this file, and the row and its parts are that tab's: this tab
+   * only forgets it.
+   */
+  private async settleIfFree(key: string, e: unknown, signal: AbortSignal): Promise<false> {
+    if (!hasWebLocks()) return this.settle(key, e, signal);
+    let settled: false | null;
+    try {
+      settled = await navigator.locks.request(`bmb-dl:${key}`, { ifAvailable: true }, (lock) => (lock ? this.settle(key, e, signal) : null));
+    } catch {
+      return this.settle(key, e, signal); // a lock manager that refuses: as with no locks
+    }
+    if (settled === false) return false;
+    const refused = this.refusedForSpace.delete(key);
+    this.partials.delete(key);
+    this.setState(key, refused ? { status: 'error', fraction: null, error: NOT_STARTED_NO_SPACE, reason: 'no-space' } : null);
+    return false;
   }
 
   private async run(key: string, base: RecordBase, signal: AbortSignal): Promise<void> {
@@ -1379,7 +1441,8 @@ function recordBase(key: string, episode: Episode, podcast: Podcast | null): Rec
   };
 }
 
-/** Web Locks: Safari 15.4+, Chrome 69+, Firefox 96+. */
+/** Web Locks: Safari 15.4+, Chrome 69+, Firefox 96+, and a secure context only
+ *  (none over plain `http://`, so a phone test at a LAN address has none). */
 function hasWebLocks(): boolean {
   return typeof navigator !== 'undefined' && typeof navigator.locks?.request === 'function';
 }
