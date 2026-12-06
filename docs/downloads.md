@@ -1480,8 +1480,10 @@ reader.
   `video/…` type (`blobMediaType`). The Blob URL is this origin's, so a host's
   `text/html` there would be a page of ours. The reader filters it again, so a
   record written by anything else is filtered at play time too. The Cache path
-  takes the same rule: it used to store a direct download under the host's raw
-  `content-type`.
+  takes the same rule both ways: it used to store a direct download under the
+  host's raw `content-type`, so `getObjectUrl` re-types an entry from before
+  (a Blob wrapped in a Blob, no copy), and `e2e:downloads` section 16 seeds one
+  as `text/html`.
 - **The probe.** The first download of a page stores and deletes one byte under
   a key no download has (`partsStoreMode`). A browser that refuses it — a
   PRIVATE WebKit context ("Error preparing Blob/File data to be stored in object

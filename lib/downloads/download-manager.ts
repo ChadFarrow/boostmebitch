@@ -916,7 +916,8 @@ export class DownloadManager {
           // Filtered again here: a record is data on disk, whoever wrote it.
           ? await this.backend.getPartsObjectUrl(key, record.partsRun, record.sizeBytes, blobMediaType(record.storedType, record.enclosureType))
           : null)
-        : await this.backend.getObjectUrl(key);
+        // Filtered too: an entry from before #824 keeps its host's raw type.
+        : await this.backend.getObjectUrl(key, record?.enclosureType);
     } catch {
       // The store could not be READ (a parts database that will not open). That
       // is not an eviction: stream, and keep the record for the next play.

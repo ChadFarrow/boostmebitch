@@ -575,13 +575,23 @@ export interface StoredFile {
  *
  * **The caller owns revoking the URL.** A leaked one pins the whole file in
  * memory for the life of the document.
+ *
+ * **The Blob's type is filtered here, not trusted** (`blobMediaType`): an entry
+ * stored before #824 carries a direct download's raw host `content-type`, and
+ * this URL is the app's origin, which holds the NWC string and the nsec — a
+ * `text/html` file opened from the player in a new tab would run there. Only
+ * an `audio/…` or `video/…` type passes; else the feed's `enclosureType`, else
+ * `audio/mpeg`. Re-typing wraps the Blob (`new Blob([blob])`), which copies no
+ * bytes.
  */
-export async function getObjectUrl(key: string): Promise<string | null> {
+export async function getObjectUrl(key: string, enclosureType?: string | null): Promise<string | null> {
   if (!cachesAvailable()) return null;
   const cache = await caches.open(AUDIO_CACHE);
   const res = await cache.match(key);
   if (!res) return null;
-  return URL.createObjectURL(await res.blob());
+  const blob = await res.blob();
+  const type = blobMediaType(blob.type, enclosureType);
+  return URL.createObjectURL(blob.type === type ? blob : new Blob([blob], { type }));
 }
 
 export async function deleteBytes(key: string): Promise<void> {

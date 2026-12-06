@@ -23,7 +23,11 @@
 //   `estimate()` is unchanged) — Chad's case, a limit with room on a device
 //   without it. ABOVE WHAT IT USES, not a flat 5 MB: a production build's
 //   service worker keeps about 8 MB of its own caches (measured 2026-12-06),
-//   none on `npm run dev`, so a flat quota refused everything on a build.
+//   none on `npm run dev`, so a flat quota refused everything on a build. And
+//   only once the figure is TODAY's: the reset keeps the service worker's
+//   caches, and `roomAbove` waits for deleted IndexedDB data to leave the
+//   figure (`scripts/dl-storage.mjs`, `resetDownloads` and `idbDrained`) —
+//   without both, one run in three gave a case more room than it meant.
 // - IN THE MIDDLE (section 5): the bytes go to disk a part at a time since PR 3
 //   of #821, so a refusal arrives at the first part that does not fit.
 //
@@ -35,7 +39,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
-import { RESET_DOWNLOADS, storedFiles } from './dl-storage.mjs';
+import { idbDrained, resetDownloads, storedFiles } from './dl-storage.mjs';
 
 const APP = process.env.APP_URL ?? 'http://127.0.0.1:3000';
 await requireApp(`${APP}/privacy`, `Nothing is serving ${APP}. Start it with \`npm run dev\` in another terminal.`);
@@ -220,7 +224,7 @@ async function open(letters) {
   const marks = Object.fromEntries(letters.map((L) => [showOf(L).podcastGuid, nowSec()]));
   const rec = { checkedAt: Date.now(), marks, seeded: marks, rows: letters.map((L, i) => row(L, i)) };
   await js(`(async () => { localStorage.clear();
-    ${RESET_DOWNLOADS}
+    ${resetDownloads({ keepServiceWorker: true })}
     ${LIGHT ? "localStorage.setItem('bmb:theme', 'light');" : ''}
     localStorage.setItem('bmb:favorites:guest', ${JSON.stringify(JSON.stringify(favs))});
     localStorage.setItem('bmb:newmarks:guest', ${JSON.stringify(JSON.stringify(rec))});
@@ -288,6 +292,8 @@ async function shot(name, scrollTo) {
 const ORIGIN = new URL(APP).origin;
 /** A quota `bytes` above what the origin uses now (the header says why). */
 const roomAbove = async (bytes) => {
+  // Not while the last case's deleted data is still counted (`idbDrained`).
+  await js(idbDrained());
   const used = await js(`navigator.storage.estimate().then((e) => e.usage)`);
   return send('Storage.overrideQuotaForOrigin', { origin: ORIGIN, quotaSize: used + bytes });
 };
@@ -426,6 +432,9 @@ await open(['A', 'B', 'C', 'D']);
   await js(`(() => { document.querySelector('[aria-label="Delete the download of Episode A"]').click(); return true; })()`);
   await until(`!document.querySelector('[aria-label="Delete the download of Episode A"]')`, 10000);
   t.equal('A is deleted', await stored(), []);
+  // Chrome gives A's space back seconds after the delete: RETRY before that
+  // would be refused under this tight quota (a test's timing, not the app's).
+  await js(idbDrained());
 
   await js(`history.back(); true`);
   await until(`location.pathname === '/new' && !!(${rowOf('C')})`, 15000);
@@ -448,7 +457,7 @@ async function openAlbum(letters) {
   await send('Page.navigate', { url: `${APP}/privacy` });
   await until('document.readyState === "complete"');
   await js(`(async () => { localStorage.clear();
-    ${RESET_DOWNLOADS}
+    ${resetDownloads({ keepServiceWorker: true })}
     ${LIGHT ? "localStorage.setItem('bmb:theme', 'light');" : ''}
     localStorage.setItem('bmb:listen_queue:guest', ${JSON.stringify(JSON.stringify(head))});
     return true; })()`);
@@ -541,6 +550,7 @@ await open(['M']);
   t.equal('M is not on the device', await stored(), []);
   t.equal('...and the two parts written before the refusal are deleted', await leftovers(), []);
   t.equal('no overflow at 390', await overflow(), 0);
+  await shot('new-row-mid-file-no-space', rowOf('M'));
   await send('Storage.overrideQuotaForOrigin', { origin: ORIGIN }).catch(() => {});
 }
 

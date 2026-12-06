@@ -1398,7 +1398,9 @@ console.log(`\n16. A DOWNLOAD STORED AS PARTS: IT PLAYS, A BROKEN ONE STREAMS, E
     const parts = await openDb('BmbDownloadPartsDB');
     const recs = await openDb('BmbDownloadsDB');
     const cache = await caches.open('bmb-downloads-v1');
-    await cache.put(${JSON.stringify(OLD.url)}, new Response(file, { headers: { 'content-type': 'audio/wav' } }));
+    // Stored under a HOSTILE host type, as the Cache path kept a direct
+    // download's raw content-type before #824: the reader must re-type it.
+    await cache.put(${JSON.stringify(OLD.url)}, new Response(file, { headers: { 'content-type': 'text/html' } }));
     await put(parts, 'parts', [
       ...cut(file, ${JSON.stringify(GOOD.url)}, 'run-good', three, now - 2 * ${HOUR}),
       // Two orphan runs of the same file: one quiet for two hours, one written a moment ago.
@@ -1446,6 +1448,10 @@ console.log(`\n16. A DOWNLOAD STORED AS PARTS: IT PLAYS, A BROKEN ONE STREAMS, E
   check('the old-way download has a Play control', await press(OLD.title), true);
   check('...and plays from local bytes, all 60 s of it',
     await p6.until(`(() => { const a = document.querySelector('audio'); return !!a && a.src.startsWith('blob:') && !a.paused && a.duration > 59; })()`, 10000), true);
+  // The URL is this origin's: a stored `text/html` must never come back as one
+  // (`blobMediaType` in getObjectUrl); the feed's enclosure type replaces it.
+  check('...as the feed\'s audio type, never the stored text/html',
+    await p6.js(`fetch(document.querySelector('audio').src).then((r) => r.blob()).then((b) => b.type).catch((e) => String(e))`), 'audio/wav');
 
   check('the parts download has a Play control', await press(GOOD.title), true);
   check('...and plays from local bytes, all 60 s of it',

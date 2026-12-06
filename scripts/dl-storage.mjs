@@ -17,13 +17,40 @@
  * Statements (inside an async function) that delete every download: both
  * databases and every cache. The app's own connections close on `versionchange`,
  * so a delete is not blocked by the page that holds them.
+ *
+ * `keepServiceWorker: true` deletes only the download caches (`bmb-downloads*`)
+ * and leaves the service worker's (`bmb-sw-*`). A test that sets a quota from
+ * `estimate().usage` needs it: Chrome keeps counting a deleted cache's bytes for
+ * 10 s or more (measured 2026-12-06, about 8 MB on a production build), so the
+ * room it gives changes in the middle of a case.
  */
-export const RESET_DOWNLOADS = `
+export const resetDownloads = ({ keepServiceWorker = false } = {}) => `
   for (const name of ['BmbDownloadsDB', 'BmbDownloadPartsDB']) {
     await new Promise((r) => { const d = indexedDB.deleteDatabase(name); d.onsuccess = d.onerror = d.onblocked = () => r(); });
   }
-  for (const k of await caches.keys()) await caches.delete(k);
+  for (const k of await caches.keys()) if (${keepServiceWorker ? "k.startsWith('bmb-downloads')" : 'true'}) await caches.delete(k);
 `;
+
+/** `resetDownloads()`: every download and every cache. */
+export const RESET_DOWNLOADS = resetDownloads();
+
+/**
+ * An expression: a promise that settles when IndexedDB holds next to nothing in
+ * `estimate().usageDetails` (or after `ms`), with the last figure. Chrome
+ * releases a deleted database's or deleted Blob's space SECONDS late (measured
+ * 2026-12-06: 3 MB of a deleted database still counted while the next case set
+ * its quota), so a test that sets a quota, or asks for room it just freed,
+ * waits for this first.
+ */
+export const idbDrained = (ms = 30000) => `(async () => {
+  const end = Date.now() + ${ms};
+  for (;;) {
+    const e = await navigator.storage.estimate();
+    const idb = (e.usageDetails && e.usageDetails.indexedDB) || 0;
+    if (idb < 200000 || Date.now() > end) return idb;
+    await new Promise((r) => setTimeout(r, 250));
+  }
+})()`;
 
 /**
  * An expression: a promise of every stored audio file, wherever its bytes are —

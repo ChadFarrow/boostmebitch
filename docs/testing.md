@@ -248,7 +248,12 @@ case's quota. **A quota set with `Storage.overrideQuotaForOrigin` is set ABOVE
 what the origin already uses** (`e2e:storagefull`'s `roomAbove`): a production
 build's service worker keeps about 8 MB of its own caches and `npm run dev`
 none, so a flat 5 MB passed on dev and refused everything on a build
-(2026-12-06).
+(2026-12-06). **And only from a figure that is today's**: Chrome releases a
+deleted database's or deleted Blob's space seconds late, and a deleted cache's
+10 s or more late, so the reset keeps the service worker's caches
+(`resetDownloads({ keepServiceWorker: true })`) and the quota and every RETRY
+after a DELETE wait for `idbDrained()` first. Without them one run in three gave
+a case more room than it meant, or less.
 
 `checker()` keeps both assertion shapes the scripts already used —
 `equal(label, actual, expected)` and `ok(label, cond, detail)` — so a migrated
