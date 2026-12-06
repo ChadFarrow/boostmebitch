@@ -224,6 +224,19 @@ those, and a new script imports it rather than pasting a twelfth copy:
   that label off the bar with its `role="button"` (docs/ui.md), and all five
   went red together, reading as five unrelated app faults.
 
+**Two scripts measure memory, and they run on Linux only.** `e2e:dlmemory`
+(the app, Chrome) and `e2e:dlprobe` (the two storage paths with no app, Chrome
+or WebKit) read each browser process's PSS from `/proc/<pid>/smaps_rollup`
+through `scripts/proc-memory.mjs`, and sum a process TREE: Chrome's renderers,
+GPU and utility processes, WebKit's `WPEWebProcess` and `WPENetworkProcess`. A
+macOS run exits 2. `e2e:dlprobe` is the one script here that drives WebKit
+(Playwright through `scripts/playwright-global.mjs`, with the mute script
+above); **give it a normal profile, never `browser.newContext()`**, which is a
+PRIVATE context, and WebKit there refused a Blob in IndexedDB with "Error
+preparing Blob/File data to be stored in object store" — a run read as "parts
+cannot work on WebKit" until the context was the cause (2026-12-06).
+docs/downloads.md, "What a download costs in memory", has the numbers.
+
 `checker()` keeps both assertion shapes the scripts already used —
 `equal(label, actual, expected)` and `ok(label, cond, detail)` — so a migrated
 assertion keeps its meaning, and every result line starts `ok` or `FAIL`.

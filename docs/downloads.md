@@ -1301,8 +1301,9 @@ concurrency that leaves the run as it was changes nothing for that button.
 slow, so after 30 s two run at once — one more than the rule above, never three.
 That is the price of the fix Chad approved; nothing tries to tell a slow host
 from a slow link. Two files also sit in memory at once until each is stored,
-because `downloadBytes` holds a whole file in memory before its one `put`; large
-pairs on an iPhone are untested.
+because `downloadBytes` holds a whole file in memory before its one `put`: two
+300 MB files raised Chrome's page by 829 MB ("What a download costs in memory",
+below). Large pairs on an iPhone are untested.
 
 **The meter.** `downloadBytes` reports the running byte count on every chunk
 (`onBytes`), which only moves a number; `onProgress` fires on 5% buckets and not
@@ -1312,6 +1313,96 @@ download delivers no chunk to ask with.
 
 `AbortController` is created **before** the queue slot is acquired, so cancelling
 something still waiting is honoured and never issues a fetch.
+
+## What a download costs in memory
+
+**Today a download costs about one and a half times the file in the page, and
+two at once cost twice that.** `downloadBytes` keeps every chunk (`chunks`),
+copies them into one Blob, and stores that with one `cache.put`, so the whole
+file is in memory twice before it is saved. iOS can close a tab that does that
+with a 222 MB episode (#813), and the slow-host rule lets two run at once. The
+plan to write each 8 MiB part to IndexedDB as it arrives is
+`docs/superpowers/plans/2026-12-06-download-parts-to-storage.md`; these are the
+numbers it has to move, measured first so its PRs can be judged against them.
+
+Measured 2026-12-06 in the Ubuntu sandbox (Linux, 8 GB), one file of 300 MB
+(1 MB = 1,000,000 bytes), PSS in MB. "Page" is the renderer (WebKit: the web
+process); "all" is every process of the browser. Rise = highest sample during
+the case minus the mean before it.
+
+**The app** (`e2e:dlmemory`, Chrome, a production build), DOWNLOAD + QUEUE ALL:
+
+| Case | Page rise | All rise |
+|---|---|---|
+| One download, full speed | 468 | 653 |
+| Two at once (one slow for 32 s, then both at 20 MB/s) | 829 | 1,218 |
+| Play the stored file from `/downloads`, seek to 90% | 0 | 24 |
+
+**The two storage paths with no app** (`e2e:dlprobe`; "today" is the path
+above, "parts" the planned writer: exact 8 MiB Blobs, each `put` awaited to its
+commit; play = a blob: URL in a fresh `<audio>`, seek to 90%):
+
+| Path | Chrome, full speed | Chrome, 2 MB/s | WebKit, full speed | WebKit, 2 MB/s |
+|---|---|---|---|---|
+| today: write | 420 / 631 | 452 / 612 | 1,666 / 1,966 | 1,760 / 2,302 |
+| today: play | 10 / 44 | 10 / 33 | 964 / 1,977 | 959 / 1,474 |
+| parts: write | 71 / 144 | 40 / 72 | 297 / 407 | 116 / 150 |
+| parts: play (one Blob of 36 parts) | −13 / −4 | 11 / 35 | 844 / 1,332 | 661 / 804 |
+
+Each cell is page rise / all rise. Each WebKit path ran in a fresh browser
+(`ONLY=`), because WebKit lets no script force a GC.
+
+What the numbers say, and what each one does not:
+
+- **Parts cut the page's cost of a write 6 to 11 times in Chrome and 6 to 15
+  times in WebKit** (full speed to 2 MB/s). That is the whole case for the plan,
+  and it holds in both engines. Today's cost does not fall with the rate: the
+  whole file is held either way, only for longer.
+- **The plan's first limits for PR 3 (page 64 MB, all 96 MB) hold at 2 MB/s (40
+  / 72) and not at full speed (71 / 144).** At full speed Chrome's network
+  service reads ahead of a page that is busy writing parts. So PR 3 checks its
+  limits at 2 MB/s, a network's rate, or sets them from the full-speed row with
+  room for that read-ahead, and says which.
+- **Playing a stored file costs almost nothing in Chrome, from either path**:
+  the media element reads the Blob in ranges. **WPE on Linux used two to three
+  times the file's size to play it, from either path.** iOS plays through
+  AVFoundation, not GStreamer, so this row says nothing about an iPhone; it does
+  say the planned reader does not make playback worse than today's.
+- **WebKit's stream gave chunks of about 16.7 MB, Chrome's of 64 KB.** A writer
+  that flushes "when the buffer passes 8 MiB" made 18 parts of 16.7 MB in
+  WebKit, so the planned writer cuts EXACT parts out of a chunk, as the probe
+  does.
+- **A private WebKit context refused a Blob in IndexedDB** ("Error preparing
+  Blob/File data to be stored in object store"), in Playwright's WPE build of
+  2026-12-06, long after Safari 17.4's fix of bug 268037. The plan's probe and
+  its fall-back to the in-memory path are needed, not a precaution.
+  `PRIVATE=1 BROWSER=webkit npm run e2e:dlprobe` shows it.
+- **WPE answered `MEDIA_ERR_SRC_NOT_SUPPORTED` (4) now and then for a Blob that
+  played on the next try** — today's Cache path as often as joined parts. The
+  probe plays in a fresh element and tries twice, and says so; two failures in a
+  row are real.
+- **None of this is an iPhone.** No number here is a jetsam limit, and the
+  iPhone 11 was not connected (Chad, 2026-12-06). Each PR of the plan says "not
+  measured on iOS".
+
+**Running them.** Linux only (they read `/proc`); docs/testing.md has the
+harness notes.
+
+```bash
+npm run build && npx next start -p 4041 -H 127.0.0.1      # another terminal
+APP_URL=http://127.0.0.1:4041 HOST_PORT=4042 npm run e2e:dlmemory
+HOST_PORT=4043 npm run e2e:dlprobe                         # Chrome
+BROWSER=webkit ONLY=today HOST_PORT=4043 npm run e2e:dlprobe
+BROWSER=webkit ONLY=parts RATE_MBPS=2 HOST_PORT=4043 npm run e2e:dlprobe
+```
+
+`SIZE_MB` sets the file (default 300), `MEM_OUT=<file>` writes the results as
+JSON, and `MAX_RENDERER_MB` / `MAX_TOTAL_MB` make `e2e:dlmemory` fail above a
+rise. Both scripts serve the file from a local host with
+`Access-Control-Allow-Origin: *`, so the app takes the DIRECT path: the proxied
+path (`/api/audio`) runs the same buffering code, and the route refuses a
+loopback host (`safeFetch`). `e2e:dlmemory` takes about 2 minutes,
+`e2e:dlprobe` under a minute at full speed and about 6 at 2 MB/s.
 
 ---
 
