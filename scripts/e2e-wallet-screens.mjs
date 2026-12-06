@@ -49,6 +49,9 @@
 //   MOBILE=1 ... runs it under phone emulation (390×844, mobile: true).
 //   SHOTS=<dir> ... also saves a PNG of each screen of each state there.
 //   ONLY=<text> ... runs only the states whose name holds <text>.
+//   RECEIPTS=1 ... against a dev server started with NEXT_PUBLIC_STREAM_RECEIPTS=1:
+//     the receipts switches are expected. Without it the app has them PARKED
+//     (Chad, 2026-12-06), and no screen may show them.
 
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -296,6 +299,11 @@ if (BASELINE) {
   await relay.close();
   await exit(0);
 }
+
+// The receipts and totals switches are parked unless the app was built with
+// NEXT_PUBLIC_STREAM_RECEIPTS=1: the pin drops them, and a parked app must not show them.
+const RECEIPTS = process.env.RECEIPTS === '1';
+const PARKED = RECEIPTS ? [] : ['switch Public record of my streaming payments', 'switch Also publish a total per show or album'];
 
 // --- The pin -------------------------------------------------------------------------
 // What the old connected view showed, per state: `BASELINE=1` against origin/main
@@ -545,9 +553,10 @@ for (const s of STATES.filter((x) => !ONLY || x.name.includes(ONLY))) {
   // No control went away.
   if (EXPECTED[s.name]) {
     const have = names(seenAll);
-    const missing = [...EXPECTED[s.name]];
+    const missing = EXPECTED[s.name].filter((n) => !PARKED.includes(n));
     for (const n of have) { const i = missing.indexOf(n); if (i >= 0) missing.splice(i, 1); }
     t.equal('every control of the old view is on some screen', missing, []);
+    if (!RECEIPTS) t.ok('parked: no receipts switch on any screen', !have.some((n) => PARKED.includes(n)));
   }
 
   // The rows say what their screens say.

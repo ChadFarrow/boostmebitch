@@ -287,6 +287,8 @@ Skipped for Nostr kind:30311 streams (their payments are NIP-57 zaps) and for it
 
 ### Value-playback receipts (kind:3369 / 33369)
 
+**Parked since 2026-12-06** (Chad: "just remove it from the UI and stuff, but definitely keep the code"): a build without `NEXT_PUBLIC_STREAM_RECEIPTS=1` shows neither switch, publishes neither kind, and clears a stored opt-in once per page load (`STREAM_RECEIPTS_OFFERED` in `lib/storage.ts`). The rest of this section describes the feature as it runs with that variable. → [`docs/value-playback.md`](docs/value-playback.md)
+
 Streaming publishes no kind:1 — a note per ten-minute settle would bury the user's own feed. The one exemption is a **value-playback receipt**, and it is narrow: no client renders these kinds, so they cannot reach anybody's feed. Both are **opt-in and off by default** (`bmb:stream_receipts`, `bmb:stream_summaries`; the summary requires the receipt, being derived from it), and both are further gated on being signed in, on a signer that can sign unattended, and on not being in anonymous or site-signing mode — each withheld state is named on screen, so the switch can never read ON while nothing publishes.
 
 - **kind:3369** — one receipt per settle, carrying the same `action` word the boostagram carried, so the payment and the Nostr record cannot disagree.
