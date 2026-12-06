@@ -1301,7 +1301,33 @@ console.log(`\n16. A DOWNLOAD STORED AS PARTS: IT PLAYS, A BROKEN ONE STREAMS, E
   const { page: p6 } = await launchChrome({ name: 'downloads-parts', autoplay: true, args: ['--window-size=1200,900'] });
   const ex6 = [];
   p6.on((m) => { if (m.method === 'Runtime.exceptionThrown') ex6.push(m.params.exceptionDetails?.exception?.description ?? ''); });
+  // The refused file's ENCLOSURE is served, through CDP, so its fallback can be
+  // seen to PLAY: a 120 s WAV, with byte ranges. Every other host stays unreachable.
+  const STREAM = (() => {
+    const n = 120 * 8000, b = Buffer.alloc(44 + n * 2);
+    b.write('RIFF', 0); b.writeUInt32LE(36 + n * 2, 4); b.write('WAVE', 8); b.write('fmt ', 12);
+    b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22); b.writeUInt32LE(8000, 24);
+    b.writeUInt32LE(16000, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34); b.write('data', 36); b.writeUInt32LE(n * 2, 40);
+    for (let i = 0; i < n; i++) b.writeInt16LE(((i * 53) % 1800) - 900, 44 + i * 2);
+    return b;
+  })();
+  p6.on((m) => {
+    if (m.method !== 'Fetch.requestPaused') return;
+    const range = /bytes=(\d+)-(\d*)/.exec(Object.entries(m.params.request.headers ?? {}).find(([k]) => k.toLowerCase() === 'range')?.[1] ?? '');
+    const s0 = range ? +range[1] : 0;
+    const e0 = range && range[2] ? Math.min(+range[2], STREAM.length - 1) : STREAM.length - 1;
+    const headers = [
+      { name: 'Content-Type', value: 'audio/wav' }, { name: 'Accept-Ranges', value: 'bytes' },
+      { name: 'Access-Control-Allow-Origin', value: '*' }, { name: 'Content-Length', value: String(e0 - s0 + 1) },
+      ...(range ? [{ name: 'Content-Range', value: `bytes ${s0}-${e0}/${STREAM.length}` }] : []),
+    ];
+    void p6.send('Fetch.fulfillRequest', {
+      requestId: m.params.requestId, responseCode: range ? 206 : 200, responseHeaders: headers,
+      body: STREAM.subarray(s0, e0 + 1).toString('base64'),
+    });
+  });
   await p6.send('Page.enable'); await p6.send('Runtime.enable');
+  await p6.send('Fetch.enable', { patterns: [{ urlPattern: '*://example.invalid/parts-refused.wav*' }] });
   await p6.send('Page.navigate', { url: `${APP}/downloads` });
   await wait(3000);
 
@@ -1393,7 +1419,7 @@ console.log(`\n16. A DOWNLOAD STORED AS PARTS: IT PLAYS, A BROKEN ONE STREAMS, E
   check('four downloads seeded: one the old way, three as parts', typeof seeded?.sum, 'number');
 
   await p6.send('Page.navigate', { url: `${APP}/downloads` });
-  const loadedAt = Date.now();
+  let loadedAt = Date.now();
   await p6.until(`!!document.querySelector('button[aria-label="Play ${GOOD.title}"]')`, 15000);
 
   const stored = (url) => p6.js(`(async () => {
@@ -1415,7 +1441,7 @@ console.log(`\n16. A DOWNLOAD STORED AS PARTS: IT PLAYS, A BROKEN ONE STREAMS, E
   check('the parts download has a Play control', await press(GOOD.title), true);
   check('...and plays from local bytes, all 60 s of it',
     await p6.until(`(() => { const a = document.querySelector('audio'); return !!a && a.src.startsWith('blob:') && !a.paused && a.duration > 59 && a.currentTime < 30; })()`, 10000), true);
-  const joined = await p6.js(`(async () => { ${IDB} const b = await (await fetch(document.querySelector('audio').src)).blob(); return { size: b.size, type: b.type, sum: await sum(b) }; })()`);
+  const joined = await p6.js(`(async () => { ${IDB} try { const b = await (await fetch(document.querySelector('audio').src)).blob(); return { size: b.size, type: b.type, sum: await sum(b) }; } catch (e) { return { error: String(e), src: document.querySelector('audio')?.src }; } })()`);
   check('...its three parts join to the very file, in order, with the stored type', joined, { size: seeded?.size, type: 'audio/wav', sum: seeded?.sum });
   // The last part starts at byte 800,000: (800000 - 44) / 16000 = 49.997 s.
   await p6.js(`(() => { document.querySelector('audio').currentTime = 55; return true; })()`);
@@ -1428,14 +1454,38 @@ console.log(`\n16. A DOWNLOAD STORED AS PARTS: IT PLAYS, A BROKEN ONE STREAMS, E
   await wait(500);
   check('...and is forgotten: no record, no part left', await stored(BROKEN.url), { rec: false, parts: [] });
 
+  // On a FRESH page with an EMPTY player, at phone width: the fault below
+  // needs an element that holds no source when the press runs `play()`. So the
+  // page must not reopen the last episode (`bmb:now_playing`): it reopens the
+  // dead stream above, and a press after a dead item is refused at once, before
+  // the download's source attaches — an older fault of its own, not this one.
+  await p6.js(`(localStorage.removeItem('bmb:now_playing'), true)`);
+  await p6.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
+  await p6.send('Page.navigate', { url: `${APP}/downloads` });
+  loadedAt = Date.now();
+  await p6.until(`!!document.querySelector('button[aria-label="Play ${REFUSED.title}"]')`, 15000);
+  check('the player is empty before the press', await p6.js(`!document.querySelector('audio')`), true);
   check('a parts download the element refuses has a Play control', await press(REFUSED.title), true);
   const fellBack = await p6.until(`(() => { const a = document.querySelector('audio'); return !!a && a.src === ${JSON.stringify(REFUSED.url)}; })()`, 10000);
   check('...streams instead, once refused', fellBack, true);
+  // The refused file's own play() calls are rejected AFTER the fallback parked
+  // the element. The one made before its bytes attached saw an empty element,
+  // and once read as current and paused the store: the stream sat at 0:00
+  // under ▶ (`pauseIfStillCurrent`).
+  const streams = await p6.until(`(() => { const a = document.querySelector('audio'); return !!a && a.src === ${JSON.stringify(REFUSED.url)} && !a.paused && a.currentTime > 1; })()`, 10000);
+  check('...and the stream PLAYS: the refused file\'s play() calls do not pause it', streams, true);
+  if (!streams) {
+    console.log('         element:', JSON.stringify(await el()));
+    console.log('         playback log, last 30 lines:');
+    for (const l of JSON.parse((await p6.js(`localStorage.getItem('bmb:plog:device') || '[]'`)) || '[]').slice(-30)) console.log('           ' + l);
+  }
+  await p6.js(`(() => { const a = document.querySelector('audio'); a && a.pause(); return true; })()`);
+  await p6.send('Emulation.clearDeviceMetricsOverride');
   const plog = await p6.js(`localStorage.getItem('bmb:plog:device') || ''`);
   check('...and the playback log says why (src.localfail)', /src\.localfail/.test(plog), true);
   check('...and its download is KEPT for the next play', await stored(REFUSED.url), { rec: true, parts: ['run-r:0', 'run-r:1', 'run-r:2'] });
 
-  // The sweep runs once, 15 s after the first good read of THIS page load.
+  // The sweep runs once per page load, 15 s after its first good read.
   await wait(Math.max(0, loadedAt + 18000 - Date.now()));
   check('the sweep deleted the run quiet for two hours, and kept the young run and the live one',
     await stored(GOOD.url), { rec: true, parts: ['run-good:0', 'run-good:1', 'run-good:2', 'run-young:0'] });

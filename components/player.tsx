@@ -160,7 +160,17 @@ function playOrPark(el: HTMLMediaElement, park: () => void): void {
  *   A newer load plays by itself and a `pause()` has already paused, so an
  *   abort is never a reason to pause the store.
  *
- * The last two predate the skip: a tap on another track after a dead one
+ * - A `NotSupportedError` for a call made on an element with NO source. A
+ *   download's bytes attach asynchronously, so the play effect's `play()` can
+ *   run first, on an empty element; the refusal it gets is about the source
+ *   attached after it, and `attach`'s own `play()` reports on that source. It
+ *   paused the stream that a refused parts file falls back to (`localFailedKey`):
+ *   the fallback parks the element (`src` empty again), so the empty-source call
+ *   read as current. Measured 2026-12-06: `src.localfail`, two
+ *   `play.err name=NotSupportedError`, `want playing=0`, the stream at 0:00
+ *   under ▶.
+ *
+ * The middle two predate the skip: a tap on another track after a dead one
  * loaded it paused. A refusal for the item and source on screen —
  * `NotAllowedError`, `NotSupportedError` — still pauses, as before.
  */
@@ -168,6 +178,7 @@ function pauseIfStillCurrent(el: HTMLMediaElement, key: string | null): (e: unkn
   const src = el.src;
   return (e: unknown) => {
     if (e instanceof DOMException && e.name === 'AbortError') return;
+    if (!src && e instanceof DOMException && e.name === 'NotSupportedError') return;
     if (el.src !== src) return;
     const now = useApp.getState().current;
     if (key && now && epKey(now.episode) !== key) return;

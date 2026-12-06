@@ -1464,7 +1464,10 @@ nothing to reach them. Roll back writer first, then reader.
   the episode, logs `src.localfail`, and attaches the enclosure. The record is
   KEPT: WPE refused Blobs now and then and played them on the next try ("What a
   download costs in memory"). The next play of the episode tries its file again.
-  A file stored the old way shows the error as before.
+  A file stored the old way shows the error as before. The refused file's
+  pending `play()` calls must not pause the stream: `pauseIfStillCurrent`
+  ignores a `NotSupportedError` for a call made on an empty element (see
+  [`ui.md`](ui.md), "the track after a dead one must PLAY").
 - **Every delete takes the parts**: DELETE, DELETE ALL (both stores, `partials`
   too), delete after playing, and an eviction.
 
