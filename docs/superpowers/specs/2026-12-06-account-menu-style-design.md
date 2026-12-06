@@ -51,9 +51,9 @@ more consistent." On the receipts switch: "it was hard to tell what that is."
   "Public record of my streaming payments" — "While streaming sats is on, each
   payment posts a small Nostr event: the show or song, the sats and the time.
   Nostr apps do not show it in a feed, but anyone can read it. Together the
-  events are a public list of what you listen to." Totals: "Also keep a total
-  per show or album" — "Anyone can see in one look how much you streamed to a
-  show or album. A total can only go up, never down." The Posting row says
+  events are a public list of what you listen to." Totals: "Also publish a total per show or album" — "Anyone can see in one look
+  how much you streamed to a show or album. One lookup also lists everyone who
+  streamed to that show. A total can only go up, never down." The Posting row says
   "streaming record on". Each switch's accessible name is its own title (both
   were "Streaming payments").
 - **Not changed:** `<ShareNostrPicker>` (also the boost modals' picker, a money

@@ -262,7 +262,7 @@ t.equal('the receipts switch is named by its own title',
 await pressAt(`${receipts}[0]`);
 t.ok('receipts on: bmb:stream_receipts is 1, and the totals switch shows',
   await until(`localStorage.getItem('bmb:stream_receipts') === '1' && ${receipts}.length === 2`, 3000));
-t.equal('…its own name too', await js(`${inMenu('[data-totals-switch]')}?.getAttribute('aria-label') ?? null`), 'Also keep a total per show or album');
+t.equal('…its own name too', await js(`${inMenu('[data-totals-switch]')}?.getAttribute('aria-label') ?? null`), 'Also publish a total per show or album');
 await wait(400); // the track's colour fades in over 150ms
 t.equal('on "Posting to Nostr" the switch is magenta, a Nostr setting',
   await js(`getComputedStyle(${inMenu('[data-receipts-switch] [data-switch-track]')}).borderColor`), NOSTR);

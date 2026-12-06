@@ -324,11 +324,14 @@ export function receiptsWithheld(identity: unknown): ReceiptsWithheld {
  * says what goes out and to whom ("Public record of my streaming payments"),
  * the text says when it applies (only while streaming sats is on), what one
  * event holds, and what they add up to. Same facts as before
- * (`docs/value-playback.md`). `tone` follows the screen: yellow in the wallet,
- * magenta on "Posting to Nostr".
+ * (`docs/value-playback.md`). The totals text keeps the reverse lookup ("one
+ * lookup also lists everyone who streamed to that show"): it is why totals
+ * are their own switch (`storage.streamSummaries`), and the security review
+ * of #827 caught a first draft that dropped it. `tone` follows the screen:
+ * yellow in the wallet, magenta on "Posting to Nostr".
  */
 export const RECEIPTS_TITLE = 'Public record of my streaming payments';
-export const TOTALS_TITLE = 'Also keep a total per show or album';
+export const TOTALS_TITLE = 'Also publish a total per show or album';
 
 export function StreamReceipts({ recheck, tone = 'bolt' }: { recheck?: string; tone?: SwitchTone }) {
   const [on, setOn] = useState(() => storage.streamReceipts.get());
@@ -383,8 +386,9 @@ export function StreamReceipts({ recheck, tone = 'bolt' }: { recheck?: string; t
           <div className="text-[11px] uppercase tracking-widest text-muted">{TOTALS_TITLE}</div>
           <StreamSwitch on={totals} onChange={changeTotals} label={TOTALS_TITLE} tone={tone} data={{ 'data-totals-switch': '' }} />
           <p className="text-[11px] text-muted mt-1">
-            Anyone can see in one look how much you streamed to a show or album,
-            without reading each event. A total can only go up, never down.
+            Anyone can see in one look how much you streamed to a show or album.
+            One lookup also lists everyone who streamed to that show. A total
+            can only go up, never down.
           </p>
         </div>
       )}

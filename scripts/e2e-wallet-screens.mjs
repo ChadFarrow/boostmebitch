@@ -318,7 +318,7 @@ const EXPECTED = {
     "select Streaming unit",
     "switch Streaming payments",
     "switch Public record of my streaming payments",
-    "switch Also keep a total per show or album",
+    "switch Also publish a total per show or album",
   ],
   "nwc signed in, no backup": [
     "button Close",

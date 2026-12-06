@@ -3,6 +3,14 @@
 import type { ReactNode } from 'react';
 
 /**
+ * Which menu a shared row sits in. The three switch rows (spam, New count,
+ * theme) are in BOTH top-right menus: `'dropdown'` is the signed-out
+ * "Sign in ▾" dropdown's own look (`auth-control.tsx`, unchanged), and
+ * `'account'` is the row look below.
+ */
+export type MenuLook = 'dropdown' | 'account';
+
+/**
  * THE ONE ROW LOOK of the account menu (`components/nostr-auth/account-menu.tsx`).
  *
  * Asked for by Chad, 2026-12-06: "each little setting has its own color scheme
@@ -31,14 +39,6 @@ import type { ReactNode } from 'react';
  *
  * Import-free leaf (React types only).
  */
-/**
- * Which menu a shared row sits in. The three switch rows (spam, New count,
- * theme) are in BOTH top-right menus: `'dropdown'` is the signed-out
- * "Sign in ▾" dropdown's own look (`auth-control.tsx`, unchanged), and
- * `'account'` is this row look.
- */
-export type MenuLook = 'dropdown' | 'account';
-
 export function MenuRowFrame({
   id,
   glyph,
