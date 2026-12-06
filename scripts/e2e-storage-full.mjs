@@ -17,10 +17,19 @@
 //   (as `e2e:album` does) to a 5.0 GB limit with 4.7 GB in use: the press and
 //   a row's own download are refused BEFORE one byte is requested.
 // - LATE: the estimate says yes and the store refuses. CDP
-//   `Storage.overrideQuotaForOrigin` gives the origin a 5 MB quota while
-//   `estimate()` still reports the real one (measured 2026-12-05: Cache
-//   Storage throws `QuotaExceededError` on the put; `estimate()` is unchanged)
-//   — Chad's case, a limit with room on a device without it.
+//   `Storage.overrideQuotaForOrigin` gives the origin a quota 5 MB above what it
+//   already uses (`roomAbove`) while `estimate()` still reports the real one
+//   (measured 2026-12-05: Cache Storage throws `QuotaExceededError` on the put;
+//   `estimate()` is unchanged) — Chad's case, a limit with room on a device
+//   without it. ABOVE WHAT IT USES, not a flat 5 MB: a production build's
+//   service worker keeps about 8 MB of its own caches (measured 2026-12-06),
+//   none on `npm run dev`, so a flat quota refused everything on a build. And
+//   only once the figure is TODAY's: the reset keeps the service worker's
+//   caches, and `roomAbove` waits for deleted IndexedDB data to leave the
+//   figure (`scripts/dl-storage.mjs`, `resetDownloads` and `idbDrained`) —
+//   without both, one run in three gave a case more room than it meant.
+// - IN THE MIDDLE (section 5): the bytes go to disk a part at a time since PR 3
+//   of #821, so a refusal arrives at the first part that does not fit.
 //
 // The hosts are `e2e:slowdl`'s local server (silent WAV, CORS allowed); only
 // the requests the PRESS makes are counted (`Sec-Fetch-Dest: empty`).
@@ -30,6 +39,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { idbDrained, resetDownloads, storedFiles } from './dl-storage.mjs';
 
 const APP = process.env.APP_URL ?? 'http://127.0.0.1:3000';
 await requireApp(`${APP}/privacy`, `Nothing is serving ${APP}. Start it with \`npm run dev\` in another terminal.`);
@@ -214,8 +224,7 @@ async function open(letters) {
   const marks = Object.fromEntries(letters.map((L) => [showOf(L).podcastGuid, nowSec()]));
   const rec = { checkedAt: Date.now(), marks, seeded: marks, rows: letters.map((L, i) => row(L, i)) };
   await js(`(async () => { localStorage.clear();
-    await new Promise((r) => { const d = indexedDB.deleteDatabase('BmbDownloadsDB'); d.onsuccess = d.onerror = d.onblocked = () => r(); });
-    for (const k of await caches.keys()) await caches.delete(k);
+    ${resetDownloads({ keepServiceWorker: true })}
     ${LIGHT ? "localStorage.setItem('bmb:theme', 'light');" : ''}
     localStorage.setItem('bmb:favorites:guest', ${JSON.stringify(JSON.stringify(favs))});
     localStorage.setItem('bmb:newmarks:guest', ${JSON.stringify(JSON.stringify(rec))});
@@ -250,6 +259,8 @@ const startRun = async () => {
   await press('/^DOWNLOAD \\+ QUEUE$/');
 };
 const done = (ms) => until(`document.querySelector('[data-batch="done"]')?.textContent?.replace(/\\s+/g, ' ').trim() ?? null`, ms);
+/** Parts that no record names: what a failed or cancelled download left behind (scripts/dl-storage.mjs). */
+const leftovers = async () => (await js(storedFiles({ hash: false })))?.orphans ?? null;
 const stored = () => js(`new Promise((resolve) => {
   const req = indexedDB.open('BmbDownloadsDB');
   req.onerror = () => resolve(null);
@@ -279,6 +290,13 @@ async function shot(name, scrollTo) {
   await wait(400);
 }
 const ORIGIN = new URL(APP).origin;
+/** A quota `bytes` above what the origin uses now (the header says why). */
+const roomAbove = async (bytes) => {
+  // Not while the last case's deleted data is still counted (`idbDrained`).
+  await js(idbDrained());
+  const used = await js(`navigator.storage.estimate().then((e) => e.usage)`);
+  return send('Storage.overrideQuotaForOrigin', { origin: ORIGIN, quotaSize: used + bytes });
+};
 const rowOf = (L) => `[...document.querySelectorAll('#fav-new-list li')].find((x) => x.textContent.includes('Episode ${L}'))`;
 /** What a row shows under itself: its message, and whether the link is there. */
 const rowSays = (L) => js(`(() => {
@@ -346,14 +364,14 @@ await open(['A', 'B']);
 // ---------------------------------------------------------------------------
 section('2. LATE: the limit has room, the store refuses — the run stops at that row, and asks for nothing more');
 // ---------------------------------------------------------------------------
-// 5 MB for the origin; each file is 3 MB: A fits, B does not.
+// 5 MB above what the origin uses; each file is 3 MB: A fits, B does not.
 Object.assign(plan, {
   A: { size: 3_000_000, bps: FAST }, B: { size: 3_000_000, bps: FAST }, C: { size: 3_000_000, bps: FAST },
 });
 await open(['A', 'B', 'C']);
 {
-  const q = await send('Storage.overrideQuotaForOrigin', { origin: ORIGIN, quotaSize: 5_000_000 });
-  t.ok('Chrome takes the 5 MB quota', !q.error, q.error);
+  const q = await roomAbove(5_000_000);
+  t.ok('Chrome takes a quota 5 MB above what the site uses', !q.error, q.error);
   const est = await js(`navigator.storage.estimate().then((e) => e.quota)`);
   // The real limit: not the 5 MB, and not section 1's stub either.
   t.ok('...and estimate() still reports the real limit, as on a full device', est > 1e9 && est !== 5_000_000_000, est);
@@ -363,6 +381,7 @@ await open(['A', 'B', 'C']);
   t.ok('it says NO SPACE, and that the DEVICE may be full', /^No space: this device refused to save it\. This site uses .* of the .* this browser allows it, so the device itself may be full\. Free some space, then retry\./.test(end ?? ''), end);
   t.equal('...with the way to the downloads', await js(`document.querySelector('[data-batch="done"] [data-no-space-link]')?.getAttribute('href') ?? null`), '/downloads');
   t.equal('A is on the device; B is not (nothing partial)', await stored(), ['A:3000000']);
+  t.equal('...and no part of B is left behind', await leftovers(), []);
   t.equal('A and B were each requested once, and C NEVER: the run stopped', ['A', 'B', 'C'].map(asksFor), [1, 1, 0]);
   const b = await rowSays('B');
   t.ok('B keeps its row, with the no-space message and the link', /^No space: this device refused to save it\./.test(b?.text ?? '') && b?.link === '/downloads', b);
@@ -381,7 +400,7 @@ Object.assign(plan, {
 });
 await open(['A', 'B', 'C', 'D']);
 {
-  await send('Storage.overrideQuotaForOrigin', { origin: ORIGIN, quotaSize: 5_000_000 });
+  await roomAbove(5_000_000);
   await pressRowDownload('A');
   await until(`!!${rowOf('A')}?.querySelector('button[aria-label^="Remove the download"]')`, 20000);
   t.equal('A is stored by its own button', await stored(), ['A:3000000']);
@@ -403,6 +422,9 @@ await open(['A', 'B', 'C', 'D']);
   // rows' states stay for the way back.
   await js(`(() => { ${rowOf('C')}.querySelector('[data-no-space-link]').click(); return true; })()`);
   t.ok('the link opens the downloads', await until(`location.pathname === '/downloads' && !!document.querySelector('[aria-label="Delete the download of Episode A"]')`, 15000));
+  // The line renders after the browser's estimate answers, which can trail the
+  // list under load (one parallel run read it as missing, 2026-12-06).
+  await until(`!!document.querySelector('[data-storage-line]')`, 10000);
   const line = await js(`document.querySelector('[data-storage-line]')?.textContent.replace(/\\s+/g, ' ').trim() ?? null`);
   t.ok('the Library line names the limit as a limit', /^\S+ \S+ stored by this site\. This browser lets it keep up to .+; the device can fill up first\.$/.test(line ?? ''), line);
   t.equal('no overflow at 390 on the downloads page', await overflow(), 0);
@@ -410,6 +432,9 @@ await open(['A', 'B', 'C', 'D']);
   await js(`(() => { document.querySelector('[aria-label="Delete the download of Episode A"]').click(); return true; })()`);
   await until(`!document.querySelector('[aria-label="Delete the download of Episode A"]')`, 10000);
   t.equal('A is deleted', await stored(), []);
+  // Chrome gives A's space back seconds after the delete: RETRY before that
+  // would be refused under this tight quota (a test's timing, not the app's).
+  await js(idbDrained());
 
   await js(`history.back(); true`);
   await until(`location.pathname === '/new' && !!(${rowOf('C')})`, 15000);
@@ -432,8 +457,7 @@ async function openAlbum(letters) {
   await send('Page.navigate', { url: `${APP}/privacy` });
   await until('document.readyState === "complete"');
   await js(`(async () => { localStorage.clear();
-    await new Promise((r) => { const d = indexedDB.deleteDatabase('BmbDownloadsDB'); d.onsuccess = d.onerror = d.onblocked = () => r(); });
-    for (const k of await caches.keys()) await caches.delete(k);
+    ${resetDownloads({ keepServiceWorker: true })}
     ${LIGHT ? "localStorage.setItem('bmb:theme', 'light');" : ''}
     localStorage.setItem('bmb:listen_queue:guest', ${JSON.stringify(JSON.stringify(head))});
     return true; })()`);
@@ -482,19 +506,53 @@ Object.assign(plan, {
 });
 await openAlbum(['X', 'Y', 'Z']);
 {
-  await send('Storage.overrideQuotaForOrigin', { origin: ORIGIN, quotaSize: 5_000_000 });
+  await roomAbove(5_000_000);
   await pressAlbum();
   const failed = await until(albumAlert('/could not download/'), 30000);
   t.ok('the album says 2 tracks could not download, with the no-space sentence, the way out and the stop red',
     /^2 tracks could not download: No space: this device refused to save it\. .* Library › Downloaded$/.test(failed?.text ?? '')
       && failed?.link === '/downloads' && failed?.stop === true, failed);
   t.equal('X is on the device; Y is not (nothing partial)', await stored(), ['X:3000000']);
+  t.equal('...and no part of Y is left behind', await leftovers(), []);
   t.equal('X and Y were each requested once, and Z NEVER', ['X', 'Y', 'Z'].map(asksFor), [1, 1, 0]);
   t.equal('no overflow at 390', await overflow(), 0);
   await shot('album-no-space', `[...document.querySelectorAll('p[role="alert"]')].find((x) => /could not download/.test(x.textContent))`);
 }
 albumMode = false;
 console.log(`  (album page: other app routes answered 404 here: ${[...new Set(otherAsks)].join(', ') || 'none'})`);
+
+// ---------------------------------------------------------------------------
+section('5. IN THE MIDDLE: the store refuses a part — the download stops THERE, says no space, and keeps nothing');
+// ---------------------------------------------------------------------------
+// Since PR 3 of #821 the bytes go to disk 8 MiB at a time as they arrive, so
+// the space decision arrives at the first part that does not fit — not after
+// the whole file came in (it did before: the Cache path's one `put`). M is 40
+// MB at 2 MB/s (20 s); the quota leaves 20 MB of room, so the refusal lands
+// at the third or fourth part, with the host still sending.
+Object.assign(plan, { M: { size: 40_000_000, bps: FAST } });
+await open(['M']);
+{
+  const q = await roomAbove(20_000_000);
+  t.ok('Chrome takes a quota 20 MB above what the site uses', !q.error, q.error);
+  t.ok('M\'s own download can be pressed', await pressRowDownload('M'));
+  await until(`!!${rowOf('M')}?.querySelector('[role="alert"]')`, 60_000);
+  const said = await rowSays('M');
+  const m = log.find((r) => r.L === 'M');
+  console.log(`  host sent ${m ? (m.sent / 1e6).toFixed(1) : '?'} MB of 40 MB; row: ${JSON.stringify(said)}`);
+  t.ok('the row says NO SPACE, with the way to the downloads', /^No space: this device refused to save it\./.test(said?.text ?? '') && said?.link === '/downloads', said);
+  t.equal('M was requested once', asksFor('M'), 1);
+  // At 2 MB/s, a refusal only at the END (the Cache path's) would have read all
+  // 40 MB. The figure `roomAbove` reads lags, so which part is refused varies
+  // (the third or the fourth, measured); that the host still had seconds of
+  // file to send does not.
+  t.ok('the download stopped in the middle: the host still had over 2 MB to send', !!m && m.sent <= 38_000_000, m && m.sent);
+  t.ok('...and the connection is closed, not left reading', !!m && m.end !== null, m);
+  t.equal('M is not on the device', await stored(), []);
+  t.equal('...and the two parts written before the refusal are deleted', await leftovers(), []);
+  t.equal('no overflow at 390', await overflow(), 0);
+  await shot('new-row-mid-file-no-space', rowOf('M'));
+  await send('Storage.overrideQuotaForOrigin', { origin: ORIGIN }).catch(() => {});
+}
 
 t.equal('no page exceptions', exceptions, []);
 await finish();

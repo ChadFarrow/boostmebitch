@@ -5,14 +5,17 @@
 //   npm run build && npx next start -p 4041              # in another terminal
 //   APP_URL=http://127.0.0.1:4041 npm run e2e:dlmemory
 //   SIZE_MB=300 ONLY=single,play,pair MEM_OUT=mem.json MAX_RENDERER_MB=64 MAX_TOTAL_MB=96
+//   RATE_MBPS=2 ...                                       # the host's rate (default: full speed)
 //
-// WHY. `downloadBytes` holds the whole file in memory (`chunks`), copies it into
-// one Blob, and stores that with one `cache.put`, so a 222 MB episode costs about
-// twice its size before it is saved (#813), and twice that with two downloads at
+// WHY. `downloadBytes` held the whole file in memory (`chunks`), copied it into
+// one Blob, and stored that with one `cache.put`, so a 222 MB episode cost about
+// twice its size before it was saved (#813), and twice that with two downloads at
 // once (the slow-host rule). iOS can close a tab that uses that much. The plan in
 // https://github.com/ChadFarrow/boostmebitch/pull/821 writes the file in parts as
-// it arrives; this is the number it has to move, measured before and
-// after on the same machine.
+// it arrives (PR 3); this is the number it had to move, measured before and
+// after on the same machine (docs/downloads.md, "What a download costs in
+// memory"). Every case also checks that each file is 8 MiB PARTS that join to
+// its size, and that no part is left without a record.
 //
 // HOW IT MEASURES. Linux only: every 250 ms it reads `Pss` for the run's Chrome
 // and each of its descendants (`proc-memory.mjs`), and sums them by kind
@@ -22,13 +25,17 @@
 // once it ended. The rise (peak - base) is the number that matters.
 //
 // THE CASES.
-// - `single`: one file of SIZE_MB from a local host at full speed.
+// - `single`: one file of SIZE_MB from a local host at full speed, or at
+//             RATE_MBPS.
 // - `play`:   that file played from /downloads, then a seek to 90%.
 // - `pair`:   two files at once. B is slow (60 KB/s) for 32 s, so the slow-host
-//             rule starts C beside it, then both arrive at 20 MB/s and are held
-//             together, as Chad's 94 KB/s host and the next row were.
-// The rate does not change what is held, only how long: the full-speed case
-// holds the same bytes as a slow one, sooner.
+//             rule starts C beside it, then both arrive at 20 MB/s (or at
+//             RATE_MBPS) and are held together, as Chad's 94 KB/s host and the
+//             next row were.
+// THE RATE. For the Cache path the rate changed only how long the file was held.
+// For parts it changes the number: at full speed Chrome's network service reads
+// ahead of a page that is busy writing, so the limits are judged at RATE_MBPS=2,
+// a network's rate (docs/downloads.md), and the full-speed rise is reported.
 //
 // THE HOST is a local Node server with `Access-Control-Allow-Origin: *`, so the
 // download takes the DIRECT path. The proxied path (`/api/audio`) runs the same
@@ -43,6 +50,7 @@
 import { writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { RESET_DOWNLOADS, storedFiles } from './dl-storage.mjs';
 import { MB, chromeKind, chromeRootPid, procAvailable, sampleTree } from './proc-memory.mjs';
 
 if (!procAvailable()) {
@@ -54,6 +62,8 @@ const APP = process.env.APP_URL ?? 'http://127.0.0.1:3000';
 await requireApp(`${APP}/privacy`, `Nothing is serving ${APP}. Start it with \`npm run build && npx next start\` in another terminal.`);
 
 const SIZE = Math.round(Number(process.env.SIZE_MB ?? 300) * MB);
+/** The host's rate in bytes/s, or null for full speed. */
+const RATE = process.env.RATE_MBPS ? Number(process.env.RATE_MBPS) * MB : null;
 const ONLY = new Set((process.env.ONLY ?? 'single,play,pair').split(',').map((s) => s.trim()));
 const LIMIT = {
   renderer: process.env.MAX_RENDERER_MB ? Number(process.env.MAX_RENDERER_MB) : null,
@@ -190,8 +200,7 @@ async function open(letters) {
   const marks = Object.fromEntries(letters.map((L) => [showOf(L).podcastGuid, nowSec()]));
   const rec = { checkedAt: Date.now(), marks, seeded: marks, rows: letters.map((L, i) => row(L, i)) };
   await js(`(async () => { localStorage.clear();
-    await new Promise((r) => { const d = indexedDB.deleteDatabase('BmbDownloadsDB'); d.onsuccess = d.onerror = d.onblocked = () => r(); });
-    for (const k of await caches.keys()) await caches.delete(k);
+    ${RESET_DOWNLOADS}
     localStorage.setItem('bmb:favorites:guest', ${JSON.stringify(JSON.stringify(favs))});
     localStorage.setItem('bmb:newmarks:guest', ${JSON.stringify(JSON.stringify(rec))});
     return true; })()`);
@@ -309,15 +318,31 @@ async function finish() {
   await exit(t.fails ? 1 : 0);
 }
 
-console.log(`File size ${SIZE / MB} MB. PSS in MB (1 MB = 1,000,000 bytes).`);
+console.log(`File size ${SIZE / MB} MB, host ${RATE ? `${RATE / MB} MB/s` : "at full speed"}. PSS in MB (1 MB = 1,000,000 bytes).`);
+
+/**
+ * After a case is measured: every stored file is PARTS of at most 8 MiB that
+ * join to its size, and no run is left without a record. Read without hashing
+ * (`storedFiles({ hash: false })`), so nothing here is counted in a case.
+ */
+async function checkParts(name, files) {
+  // `open` empties the storage first, so a case holds only its own files.
+  const PART = 8 * 1024 * 1024;
+  const s = await js(storedFiles({ hash: false }));
+  const got = (s?.files ?? []).map((f) => ({ store: f.store, size: f.size, parts: f.parts }));
+  t.equal(`${name}: each file is stored as 8 MiB parts in IndexedDB, joined to its size`, got,
+    Array.from({ length: files }, () => ({ store: 'parts', size: SIZE, parts: Math.ceil(SIZE / PART) })));
+  t.equal(`${name}: no parts are left without a record`, s?.orphans ?? null, []);
+}
 
 // ---- single, then play ------------------------------------------------------
 if (ONLY.has('single') || ONLY.has('play')) {
-  plan.A = { size: SIZE, rates: [] };
+  plan.A = { size: SIZE, rates: RATE ? [{ until: Infinity, bps: RATE }] : [] };
   await open(['A']);
   const r = await measure('single', startRun, () => storedAll(['A']), 600_000);
   t.ok(`single: Episode A is stored whole (${SIZE} bytes)`, r.ok);
   if (ONLY.has('single')) judge(r);
+  await checkParts('single', 1);
 }
 if (ONLY.has('play')) {
   await send('Page.navigate', { url: `${APP}/downloads` });
@@ -334,8 +359,8 @@ if (ONLY.has('play')) {
 
 // ---- pair -------------------------------------------------------------------
 if (ONLY.has('pair')) {
-  plan.B = { size: SIZE, rates: [{ until: 32_000, bps: 60_000 }, { until: Infinity, bps: 20_000_000 }] };
-  plan.C = { size: SIZE, rates: [{ until: Infinity, bps: 20_000_000 }] };
+  plan.B = { size: SIZE, rates: [{ until: 32_000, bps: 60_000 }, { until: Infinity, bps: RATE ?? 20_000_000 }] };
+  plan.C = { size: SIZE, rates: [{ until: Infinity, bps: RATE ?? 20_000_000 }] };
   await open(['B', 'C']);
   const r = await measure('pair', startRun, () => storedAll(['B', 'C']), 900_000);
   t.ok(`pair: Episodes B and C are stored whole (${SIZE} bytes each)`, r.ok);
@@ -343,6 +368,7 @@ if (ONLY.has('pair')) {
   const c = log.find((x) => x.L === 'C' && x.fetched);
   t.ok('pair: C was downloading while B still was (two at once)', !!b && !!c && c.start < (b.end ?? Infinity));
   judge(r);
+  await checkParts('pair', 2);
 }
 
 await finish();

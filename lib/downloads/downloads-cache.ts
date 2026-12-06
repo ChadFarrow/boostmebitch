@@ -1,5 +1,7 @@
 import {
   MAX_DOWNLOAD_BYTES,
+  PART_BYTES,
+  PART_MAX_AGE_MS,
   PIECE_ATTEMPTS,
   PIECE_RETRY_MS,
   PROXY_VALIDATOR_HEADER,
@@ -17,7 +19,12 @@ import {
   roomVerdict,
   statedDownloadBytes,
   stoppedShortMessage,
+  blobMediaType,
+  partsVerdict,
+  type StoredPart,
 } from './download-rules';
+import { deleteRun, partsStoreMode, putPart, type PartsStoreMode } from './downloads-parts';
+import { randomId } from '../util';
 
 /**
  * Did the host answer AT ALL — any status, including one it refuses to let us
@@ -85,13 +92,15 @@ async function hostAnswers(url: string, signal?: AbortSignal): Promise<boolean> 
  * and clean up — which is the class of bug that would otherwise produce a green
  * tick over a truncated file.
  *
- * NOT THE ONLY BYTES ANY MORE. A file stored as PARTS (`downloads-parts.ts`, the
- * plan in #821) keeps its bytes in IndexedDB, written as they arrive, because
- * this one `put` needs the whole file in memory first (docs/downloads.md, "What
- * a download costs in memory"). The atomicity above is then a RULE instead of
- * a property: the record is written after the last part, and `partsVerdict`
- * refuses any run that is not exactly the file. A record without `store` still
- * reads from here.
+ * NOT THE ONLY BYTES ANY MORE, AND NOT THE USUAL ONES. `downloadBytes` writes
+ * each 8 MiB part to IndexedDB as it arrives (`downloads-parts.ts`, the plan in
+ * #821), because this one `put` needs the whole file in memory first
+ * (docs/downloads.md, "What a download costs in memory"). The atomicity above
+ * is then a RULE instead of a property: the record is written after the last
+ * part, `partsVerdict` must say the parts are the file before it is, and every
+ * end that is not success deletes the run. This bucket still holds every
+ * download from before, and every download of a browser that cannot keep a
+ * Blob in IndexedDB (`partsStoreMode`).
  *
  * PERSISTENCE INVARIANT: all three bucket names are on-disk identifiers. Renaming
  * one does not migrate anything; it orphans every listener's library silently,
@@ -202,10 +211,20 @@ export async function hasRoomFor(bytes: number | null | undefined): Promise<'yes
  * through `/api/audio` comes in PIECES when the host is too slow for one
  * function run ("A slow proxied download, in pieces" in download-rules.ts): the
  * route ends its answer before Vercel's limit and this asks for the rest with
- * `from`. The pieces stay in memory until the file is whole, so the one atomic
- * `cache.put` stays, and no half-written entry can exist.
+ * `from`.
  *
- * @returns the number of bytes stored.
+ * THE BYTES GO TO DISK AS THEY ARRIVE: one part of at most `PART_BYTES` at a
+ * time, each in its own committed transaction, while the read waits (the
+ * network buffers meanwhile). A part is written when the buffer is full, at the
+ * end of every piece, at the end of the file, and when it has held bytes for
+ * `PART_MAX_AGE_MS`. A quota refusal of a part stops the download THERE, with
+ * the numbers — no longer after the whole file came in. **Every end that is not
+ * success deletes the run's parts**, so a record (written by the caller, after
+ * this returns) still means "the whole file is here". A browser that cannot
+ * keep a Blob in IndexedDB (`partsStoreMode` says `'memory'`) downloads the old
+ * way: the whole file in memory, one atomic `cache.put`.
+ *
+ * @returns what was stored, for the record.
  */
 export async function downloadBytes(
   key: string,
@@ -226,7 +245,7 @@ export async function downloadBytes(
     onBytes?: (receivedBytes: number) => void;
     signal?: AbortSignal;
   },
-): Promise<number> {
+): Promise<StoredFile> {
   if (!cachesAvailable()) throw new DownloadRefused('This browser cannot store downloads.');
 
   const { sourceUrl, enclosureType, expectedBytes, onProgress, onBytes, signal } = opts;
@@ -242,6 +261,15 @@ export async function downloadBytes(
     if (roomVerdict(estimate, expectedBytes) === 'no') {
       throw new DownloadRefused(noSpaceMessage(estimate, expectedBytes), 'no-space');
     }
+  }
+
+  // Where the bytes will go, asked before the request for the same reason. A
+  // store so full that it refuses one byte is "No space" now, not after the file.
+  let mode: PartsStoreMode;
+  try {
+    mode = await partsStoreMode();
+  } catch {
+    throw new DownloadRefused(noSpaceMessage(await estimateUsage(), expectedBytes), 'no-space');
   }
 
   let res: Response;
@@ -322,14 +350,64 @@ export async function downloadBytes(
     }
   }
 
+  // The bytes on their way to disk. In 'parts' mode at most one part is held
+  // (`buffer`), plus the Blob of the part being written; in 'memory' mode every
+  // chunk is (`chunks`), until the one `cache.put`.
   const chunks: Uint8Array[] = [];
+  const run = randomId();
+  const written: StoredPart[] = [];
+  let writtenBytes = 0;
+  let buffer: Uint8Array[] = [];
+  let bufferBytes = 0;
+  let bufferSince = 0;
   let receivedBytes = 0;
   // Progress fires on ~5% buckets. Notifying per chunk re-renders the whole
   // subtree hundreds of times a second for a bar that moves one pixel.
   let lastBucket = -1;
 
+  /** Write the buffer as the next part, if it holds anything. */
+  const flush = async (): Promise<void> => {
+    if (mode !== 'parts' || bufferBytes === 0) return;
+    const part: StoredPart = { index: written.length, start: writtenBytes, bytes: bufferBytes };
+    const blob = new Blob(buffer as BlobPart[]);
+    buffer = [];
+    bufferBytes = 0;
+    try {
+      await putPart({ key, run, ...part, blob, writtenAt: Date.now() });
+    } catch (e) {
+      // The space decision arriving in the middle of the file: stop here, with
+      // the numbers, rather than read the rest to be refused at the end. The
+      // parts already written are deleted below (`finally`), so the bytes asked
+      // for are the whole file.
+      const name = (e as { name?: unknown } | null)?.name;
+      if (isQuotaError(name)) throw new DownloadRefused(noSpaceMessage(await estimateUsage(), totalBytes ?? receivedBytes), 'no-space');
+      throw new DownloadRefused(storeFailedMessage(name));
+    }
+    written.push(part);
+    writtenBytes += part.bytes;
+  };
+
+  /** One chunk from the network: held, and written out a part at a time. */
+  const keep = async (value: Uint8Array): Promise<void> => {
+    if (mode === 'memory') {
+      chunks.push(value);
+      return;
+    }
+    // Exact parts, whatever the network's chunk size: WebKit's chunks were
+    // about 16.7 MB, Chrome's 64 KB (docs/downloads.md).
+    for (let at = 0; at < value.byteLength;) {
+      const take = Math.min(PART_BYTES - bufferBytes, value.byteLength - at);
+      if (bufferBytes === 0) bufferSince = Date.now();
+      buffer.push(value.subarray(at, at + take));
+      bufferBytes += take;
+      at += take;
+      if (bufferBytes === PART_BYTES) await flush();
+    }
+    if (bufferBytes > 0 && Date.now() - bufferSince >= PART_MAX_AGE_MS) await flush();
+  };
+
   /**
-   * Reads one answer's body into `chunks`. Resolves `null` when it ended
+   * Reads one answer's body (`keep`). Resolves `null` when it ended
    * cleanly and the error when the read broke; a cancel and our own refusals
    * throw, and keep their meaning.
    */
@@ -340,17 +418,19 @@ export async function downloadBytes(
         const { done, value } = await reader.read();
         if (done) return null;
         if (!value) continue;
-        chunks.push(value);
         receivedBytes += value.byteLength;
         onBytes?.(receivedBytes);
         // THE CAP IS ENFORCED ON WHAT ARRIVED, NOT ON WHAT WAS DECLARED. An
         // endless source sends no `Content-Length` at all, so every check above
-        // this line passes it; these chunks are held in memory until the download
-        // completes, so an unbounded one takes the tab down rather than filling
-        // the disk. Same rule as lib/capped-body.ts, pointed at audio.
+        // this line passes it; unbounded, it would fill the disk a part at a
+        // time (or, in 'memory' mode, take the tab down). Same rule as
+        // lib/capped-body.ts, pointed at audio.
         if (receivedBytes > MAX_DOWNLOAD_BYTES) {
           throw new DownloadRefused('This file is too large to download — it may be a live stream rather than an episode.');
         }
+        // Into memory or onto disk. A write throws only `DownloadRefused`, so
+        // the catch below never reads a full disk as a broken connection.
+        await keep(value);
         const fraction = totalBytes ? Math.min(1, receivedBytes / totalBytes) : null;
         const bucket = fraction === null ? -1 : Math.floor(fraction * 20);
         if (onProgress && bucket !== lastBucket) {
@@ -370,77 +450,119 @@ export async function downloadBytes(
     }
   };
 
-  // The first proxied answer's validator: every later piece must carry it.
-  const validator = proxied ? res.headers.get(PROXY_VALIDATOR_HEADER) : null;
-  let body: ReadableStream<Uint8Array> = res.body;
-  let pieceAt = proxiedAt;
-  let pieces = 1;
-  let emptyRun = 0;
-  for (;;) {
-    const before = receivedBytes;
-    const broke = await readBody(body);
-    // Whole, or not ours to continue: a host's own answer, or one that stated
-    // no length. A broken read there says how far it got — the browser's words
-    // for it ("network error") say nothing a listener can use.
-    if (!endedShort(proxied, receivedBytes, totalBytes)) {
-      if (broke !== null) throw new Error(brokenReadMessage(proxied, receivedBytes, totalBytes, Date.now() - pieceAt));
-      // More than the file it said it was: not that file.
-      if (endedLong(proxied, receivedBytes, totalBytes)) {
-        throw new Error(stoppedShortMessage('changed', receivedBytes, totalBytes, Date.now() - pieceAt));
-      }
-      break;
-    }
-    // A proxied answer stopped short of the file: the route's own end of a
-    // piece, or a connection that broke. Both continue the same way.
-    // (`endedShort` is true only under a stated total.)
-    const total = totalBytes as number;
-    const pieceMs = Date.now() - pieceAt;
-    emptyRun = receivedBytes === before ? emptyRun + 1 : 0;
-    const verdict = resumeVerdict({ validator, pieces, emptyRun });
-    if (verdict === 'no-validator') {
-      throw new Error(broke !== null
-        ? brokenReadMessage(proxied, receivedBytes, total, pieceMs)
-        : stoppedShortMessage('cannot-resume', receivedBytes, total, pieceMs));
-    }
-    if (verdict !== 'resume') throw new Error(stoppedShortMessage(verdict, receivedBytes, total, pieceMs));
-
-    pieceAt = Date.now();
-    const next = await fetchPiece(sourceUrl, receivedBytes, total, signal);
-    if (next === 'cannot-resume') {
-      throw new Error(stoppedShortMessage('cannot-resume', receivedBytes, total, pieceMs));
-    }
-    const match = pieceMatches(next.headers, { from: receivedBytes, total: total, validator: validator as string });
-    if (match !== 'ok') {
-      next.body?.cancel().catch(() => {});
-      throw new Error(stoppedShortMessage(match === 'changed' ? 'changed' : 'cannot-resume', receivedBytes, total, pieceMs));
-    }
-    body = next.body as ReadableStream<Uint8Array>;
-    pieces += 1;
-  }
-
-  // `/api/audio` answers `application/octet-stream` ON PURPOSE, so a hostile
-  // host cannot pick a type in our origin. Stored as that, the blob is a type
-  // no media element is promised to play (WebKit is the one to doubt), so a
-  // proxied download takes the FEED's declared type — and only a media type,
-  // for the same reason the route refuses the host's.
-  const type = proxied
-    ? (/^(audio|video)\/[\w.+-]+$/i.test(enclosureType ?? '') ? enclosureType! : 'audio/mpeg')
-    : res.headers.get('content-type') ?? 'audio/mpeg';
-  const blob = new Blob(chunks as BlobPart[], { type });
-  const cache = await caches.open(AUDIO_CACHE);
+  let stored = false;
   try {
-    await cache.put(key, new Response(blob, { headers: { 'content-type': type } }));
-  } catch (e) {
-    // Past the room checks with a refusal anyway: a quota we could not estimate
-    // (older iOS, where `roomVerdict` says 'unknown'), or a browser limit
-    // bigger than the free disk (Chad's Mac: 123 GB of limit). That is the
-    // space decision arriving LATE, and it says so with the numbers. Any other
-    // failure is NOT called "no space" (`isQuotaError`): it names itself.
-    const name = (e as { name?: unknown } | null)?.name;
-    if (isQuotaError(name)) throw new DownloadRefused(noSpaceMessage(await estimateUsage(), blob.size), 'no-space');
-    throw new DownloadRefused(storeFailedMessage(name));
+    // The first proxied answer's validator: every later piece must carry it.
+    const validator = proxied ? res.headers.get(PROXY_VALIDATOR_HEADER) : null;
+    let body: ReadableStream<Uint8Array> = res.body;
+    let pieceAt = proxiedAt;
+    let pieces = 1;
+    let emptyRun = 0;
+    for (;;) {
+      const before = receivedBytes;
+      const broke = await readBody(body);
+      // A piece ends on a part's edge, so each part is one answer's bytes.
+      await flush();
+      // Whole, or not ours to continue: a host's own answer, or one that stated
+      // no length. A broken read there says how far it got — the browser's words
+      // for it ("network error") say nothing a listener can use.
+      if (!endedShort(proxied, receivedBytes, totalBytes)) {
+        if (broke !== null) throw new Error(brokenReadMessage(proxied, receivedBytes, totalBytes, Date.now() - pieceAt));
+        // More than the file it said it was: not that file.
+        if (endedLong(proxied, receivedBytes, totalBytes)) {
+          throw new Error(stoppedShortMessage('changed', receivedBytes, totalBytes, Date.now() - pieceAt));
+        }
+        break;
+      }
+      // A proxied answer stopped short of the file: the route's own end of a
+      // piece, or a connection that broke. Both continue the same way.
+      // (`endedShort` is true only under a stated total.)
+      const total = totalBytes as number;
+      const pieceMs = Date.now() - pieceAt;
+      emptyRun = receivedBytes === before ? emptyRun + 1 : 0;
+      const verdict = resumeVerdict({ validator, pieces, emptyRun });
+      if (verdict === 'no-validator') {
+        throw new Error(broke !== null
+          ? brokenReadMessage(proxied, receivedBytes, total, pieceMs)
+          : stoppedShortMessage('cannot-resume', receivedBytes, total, pieceMs));
+      }
+      if (verdict !== 'resume') throw new Error(stoppedShortMessage(verdict, receivedBytes, total, pieceMs));
+
+      pieceAt = Date.now();
+      const next = await fetchPiece(sourceUrl, receivedBytes, total, signal);
+      if (next === 'cannot-resume') {
+        throw new Error(stoppedShortMessage('cannot-resume', receivedBytes, total, pieceMs));
+      }
+      const match = pieceMatches(next.headers, { from: receivedBytes, total: total, validator: validator as string });
+      if (match !== 'ok') {
+        next.body?.cancel().catch(() => {});
+        throw new Error(stoppedShortMessage(match === 'changed' ? 'changed' : 'cannot-resume', receivedBytes, total, pieceMs));
+      }
+      body = next.body as ReadableStream<Uint8Array>;
+      pieces += 1;
+    }
+
+    // `/api/audio` answers `application/octet-stream` ON PURPOSE, so a hostile
+    // host cannot pick a type in our origin. Stored as that, the blob is a type
+    // no media element is promised to play (WebKit is the one to doubt), so a
+    // proxied download takes the FEED's declared type — and only a media type,
+    // for the same reason the route refuses the host's.
+    // A host that sent nothing, with no length to say so: there is no file to
+    // keep. (The Cache path once stored the empty Blob, which played nothing.)
+    if (receivedBytes === 0) throw new DownloadRefused('The host sent an empty file. Retry it.');
+
+    // Never the host's or the feed's word unless it is a media type: the Blob's
+    // URL is this origin's (`blobMediaType`). The reader filters a parts file's
+    // type again at play time.
+    const type = blobMediaType(proxied ? null : res.headers.get('content-type'), enclosureType);
+
+    if (mode === 'parts') {
+      // The guard that replaces the atomic `put`: the record the caller writes
+      // next says "the whole file is here", so the parts must be exactly it.
+      const verdict = partsVerdict(written, receivedBytes);
+      if (verdict !== 'whole') throw new DownloadRefused(storeFailedMessage('PartsNotWhole'));
+      stored = true;
+      return {
+        sizeBytes: receivedBytes,
+        store: 'parts',
+        partsRun: run,
+        storedType: type,
+      };
+    }
+
+    const blob = new Blob(chunks as BlobPart[], { type });
+    const cache = await caches.open(AUDIO_CACHE);
+    try {
+      await cache.put(key, new Response(blob, { headers: { 'content-type': type } }));
+    } catch (e) {
+      // Past the room checks with a refusal anyway: a quota we could not estimate
+      // (older iOS, where `roomVerdict` says 'unknown'), or a browser limit
+      // bigger than the free disk (Chad's Mac: 123 GB of limit). That is the
+      // space decision arriving LATE, and it says so with the numbers. Any other
+      // failure is NOT called "no space" (`isQuotaError`): it names itself.
+      const name = (e as { name?: unknown } | null)?.name;
+      if (isQuotaError(name)) throw new DownloadRefused(noSpaceMessage(await estimateUsage(), blob.size), 'no-space');
+      throw new DownloadRefused(storeFailedMessage(name));
+    }
+    stored = true;
+    return { sizeBytes: blob.size };
+  } finally {
+    // Every end that is not success: a refusal, a cancel, a broken read, a
+    // changed file. What was written of this run can never play; it goes now
+    // rather than waiting an hour for the sweep, and before the caller hears of
+    // the failure. A delete that fails leaves an orphan, which the sweep takes.
+    if (!stored && mode === 'parts' && written.length) await deleteRun(key, run).catch(() => {});
   }
-  return blob.size;
+}
+
+/** What `downloadBytes` stored, for the record the caller writes. */
+export interface StoredFile {
+  /** The bytes of the file, measured. */
+  sizeBytes: number;
+  /** Set for a file stored as parts; absent for one Cache API entry. */
+  store?: 'parts';
+  partsRun?: string;
+  storedType?: string;
 }
 
 /**
@@ -453,13 +575,23 @@ export async function downloadBytes(
  *
  * **The caller owns revoking the URL.** A leaked one pins the whole file in
  * memory for the life of the document.
+ *
+ * **The Blob's type is filtered here, not trusted** (`blobMediaType`): an entry
+ * stored before #824 carries a direct download's raw host `content-type`, and
+ * this URL is the app's origin, which holds the NWC string and the nsec — a
+ * `text/html` file opened from the player in a new tab would run there. Only
+ * an `audio/…` or `video/…` type passes; else the feed's `enclosureType`, else
+ * `audio/mpeg`. Re-typing wraps the Blob (`new Blob([blob])`), which copies no
+ * bytes.
  */
-export async function getObjectUrl(key: string): Promise<string | null> {
+export async function getObjectUrl(key: string, enclosureType?: string | null): Promise<string | null> {
   if (!cachesAvailable()) return null;
   const cache = await caches.open(AUDIO_CACHE);
   const res = await cache.match(key);
   if (!res) return null;
-  return URL.createObjectURL(await res.blob());
+  const blob = await res.blob();
+  const type = blobMediaType(blob.type, enclosureType);
+  return URL.createObjectURL(blob.type === type ? blob : new Blob([blob], { type }));
 }
 
 export async function deleteBytes(key: string): Promise<void> {
