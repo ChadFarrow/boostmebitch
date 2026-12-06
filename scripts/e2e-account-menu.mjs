@@ -515,6 +515,13 @@ if (process.env.SHOTS) {
       await closeWallet();
     }
   }
+  // Desktop: the same dropdown under the header, at 1280.
+  await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 1000, deviceScaleFactor: 1, mobile: false });
+  await signedIn({ mutes: [MUTE_A], extra: { [`bmb:list_unlock:${npub}`]: '1', 'bmb:stream_receipts': '1' } });
+  await openMenu();
+  await until(`!!${inMenu('[data-menu-row="muted"]')}`, 15000);
+  await shotOf(null, 'menu-dark-main-desktop');
+  await closeMenu();
 }
 
 t.equal('no uncaught page errors', pageErrors, []);
