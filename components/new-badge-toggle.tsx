@@ -1,6 +1,7 @@
 'use client';
 
 import { useApp } from '@/lib/store';
+import { MenuRowFrame, OnOffBox, type MenuLook } from './menu-row';
 
 /**
  * "New count on the tab" — the top-right menu's switch for the number on the
@@ -21,9 +22,24 @@ import { useApp } from '@/lib/store';
  *
  * Geometry is `<SpamMenuRow>`'s, so its label starts at the same x.
  */
-export function NewBadgeMenuRow() {
+export function NewBadgeMenuRow({ look = 'dropdown' }: { look?: MenuLook } = {}) {
   const newBadge = useApp((s) => s.newBadge);
   const setNewBadge = useApp((s) => s.setNewBadge);
+  if (look === 'account') {
+    return (
+      <MenuRowFrame
+        id="new-badge"
+        role="menuitemcheckbox"
+        checked={newBadge}
+        onClick={() => setNewBadge(!newBadge)}
+        data={{ 'data-new-badge-setting': newBadge ? 'on' : 'off' }}
+        glyph="●"
+        label="New count on the tab"
+        value={newBadge ? 'Checks for new episodes and albums when the app opens' : 'No count, and no check until you open New'}
+        trailing={<OnOffBox on={newBadge} />}
+      />
+    );
+  }
   return (
     <button
       role="menuitemcheckbox"

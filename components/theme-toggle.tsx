@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { storage, type ThemeMode } from '@/lib/storage';
 import { MoonIcon, SunIcon } from './icons';
+import { MenuRowFrame, type MenuLook } from './menu-row';
 
 // Pub/sub mirrors the shape of subscribeNwc / subscribeSpark so other
 // components can react to theme flips without prop-drilling. The current
@@ -115,8 +116,20 @@ export function ThemeToggle() {
  * signed in — the same reason the tab bar's Favorites tab is not gated on
  * `identity`.
  */
-export function ThemeMenuRow({ onDone }: { onDone?: () => void }) {
+export function ThemeMenuRow({ onDone, look = 'dropdown' }: { onDone?: () => void; look?: MenuLook }) {
   const { goingLight, toggle } = useThemeMode();
+  if (look === 'account') {
+    return (
+      <MenuRowFrame
+        id="theme"
+        role="menuitem"
+        onClick={() => { toggle(); onDone?.(); }}
+        glyph={goingLight ? <SunIcon className="w-4 h-4" /> : <MoonIcon className="w-4 h-4" />}
+        label={goingLight ? 'Light mode' : 'Dark mode'}
+        value={goingLight ? 'Switch to the bone palette' : 'Switch back to the dark palette'}
+      />
+    );
+  }
   return (
     <button
       role="menuitem"

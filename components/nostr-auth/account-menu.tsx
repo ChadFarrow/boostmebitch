@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useRef, useState, useCallback } from 'react';
+import { useEffect, useRef, useState, useCallback, type ReactNode } from 'react';
 import { useMenuKeys } from '../use-menu-keys';
 import { usePathname, useRouter } from 'next/navigation';
 import { subscribeBunkerHealth, subscribeBunkerRestore, bunkerRefusal, restoreBunkerSigner, isKeyEphemeral, shortNpub, type NostrIdentity } from '@/lib/nostr';
@@ -13,6 +13,8 @@ import { ProfileEditor } from '../profile-editor';
 import { ThemeMenuRow } from '../theme-toggle';
 import { SpamMenuRow } from '../spam-toggle';
 import { NewBadgeMenuRow } from '../new-badge-toggle';
+import { MenuRowFrame, RowChevron } from '../menu-row';
+import { BugIcon, SignOutIcon } from '../icons';
 import { ShareNostrPicker } from '../boost-modal/share-nostr-picker';
 import { useSharePicker } from '../boost-modal/use-share-picker';
 import { StreamReceipts, receiptsWithheld } from '../streaming-settings';
@@ -180,14 +182,18 @@ function ListUnlockSection({ npub, on, onOff }: { npub: string; on: boolean; onO
   if (!on) return null;
 
   return (
-    <div className="border-t border-bone/15 mt-4 pt-3">
-      <p className="text-[10px] text-muted leading-snug">
+    // The same block as <ExportKeySection> above it on this screen: a small
+    // uppercase label, the sentence, a button (Chad, 2026-12-06: "each little
+    // submenu ... needs to reflect the same style").
+    <div className="border-t border-bone/15 mt-4 pt-3 space-y-2">
+      <div className="text-[11px] uppercase tracking-widest text-muted">Private lists</div>
+      <p className="text-[10px] text-muted leading-relaxed">
         Your private favorites and mutes open automatically on this device.
       </p>
       <button
         type="button"
         onClick={() => { storage.listUnlock.set(npub, false); onOff(); }}
-        className="btn-inline text-[11px] text-muted hover:text-nostr mt-1"
+        className="btn-ghost text-[10px] py-1 px-2"
       >
         ask me again instead
       </button>
@@ -223,17 +229,15 @@ const SCREEN_TITLE: Record<Exclude<Screen, 'main'>, string> = {
 };
 
 /**
- * One row of the menu's first screen: a glyph, the label, its value on a line
- * of its own under the label, and › — a row with › opens a screen inside this
- * menu, the same pattern as the wallet's first screen (`<WalletRow>`).
- *
- * At least 52px tall, so every row is a full thumb's height on a phone. The
- * value goes UNDER the label, never beside it: beside it, a 320px menu wrapped
- * the label and the value to three lines (measured on the wallet rows, #806).
+ * A row with › — it opens a screen inside this menu, or goes to the control
+ * that owns its setting — the same pattern as the wallet's first screen
+ * (`<WalletRow>`). It is `<MenuRowFrame>` (components/menu-row.tsx), the ONE
+ * row look every row of this menu shares (Chad, 2026-12-06), with a ›.
  */
 function MenuRow({
   id,
   glyph,
+  glyphClass,
   label,
   value,
   warn = false,
@@ -241,7 +245,9 @@ function MenuRow({
   rowRef,
 }: {
   id: string;
-  glyph: string;
+  glyph: ReactNode;
+  /** `text-bolt` for a Lightning row; the default is the menu's magenta. */
+  glyphClass?: string;
   label: string;
   value?: string | null;
   warn?: boolean;
@@ -249,32 +255,27 @@ function MenuRow({
   rowRef?: (el: HTMLButtonElement | null) => void;
 }) {
   return (
-    <button
-      ref={rowRef}
-      type="button"
-      data-menu-row={id}
+    <MenuRowFrame
+      id={id}
+      glyph={glyph}
+      glyphClass={glyphClass}
+      label={label}
+      value={value}
+      valueWarn={warn}
       onClick={onClick}
-      className="w-full min-h-[52px] py-2 flex items-center gap-3 border-b border-bone/15 text-left text-sm hover:text-nostr"
-    >
-      <span aria-hidden className="w-4 shrink-0 text-center text-nostr">{glyph}</span>
-      <span className="min-w-0 flex-1">
-        <span className="block">{label}</span>
-        {value && (
-          <span data-row-value className={`block text-[11px] ${warn ? 'text-nostr' : 'text-muted'}`}>
-            {value}
-          </span>
-        )}
-      </span>
-      <span aria-hidden className="text-muted">›</span>
-    </button>
+      rowRef={rowRef}
+      trailing={<RowChevron />}
+    />
   );
 }
 
 /**
  * "Boosts: my feed" — the posting row's value, from the keys the boost modals
- * write. A row value is a claim: "receipts on" only when a receipt WOULD
- * publish (`receiptsWithheld`, the test the screen's own notice uses), else
- * "receipts on, not published", as the screen says.
+ * write. A row value is a claim: "streaming record on" only when a receipt
+ * WOULD publish (`receiptsWithheld`, the test the screen's own notice uses),
+ * else "streaming record on, not published", as the screen says. "Streaming
+ * record" is the switch's own title ("Public record of my streaming
+ * payments"), one name for one thing.
  */
 function postingSummary(identity: unknown): string {
   const boosts = !storage.shareNostr.get()
@@ -282,7 +283,7 @@ function postingSummary(identity: unknown): string {
     : storage.shareNostrAs.get() === 'site' ? 'anonymous' : 'my feed';
   const receipts = !storage.streamReceipts.get()
     ? ''
-    : receiptsWithheld(identity) === 'none' ? ' · receipts on' : ' · receipts on, not published';
+    : receiptsWithheld(identity) === 'none' ? ' · streaming record on' : ' · streaming record on, not published';
   return `Boosts: ${boosts}${receipts}`;
 }
 
@@ -321,8 +322,11 @@ function PostingScreen({
     : null;
   return (
     <div data-menu-screen="posting">
-      <p className="text-[11px] text-muted mb-3">What this app posts in your name, in one place.</p>
-      <p className="text-[11px] uppercase tracking-widest text-muted mb-1.5">Boosts and Boost all</p>
+      {/* Each block opens with the wallet's small uppercase label (Boost
+          notes, the receipts switch, Your data on Nostr), so this screen reads
+          like the wallet's Streaming screen (Chad, 2026-12-06). */}
+      <p className="text-[11px] text-muted mb-3">Everything this app can post to Nostr in your name.</p>
+      <p className="text-[11px] uppercase tracking-widest text-muted mb-1.5">Boost notes</p>
       <ShareNostrPicker
         signedIn
         share={shareNostr}
@@ -334,10 +338,11 @@ function PostingScreen({
       <p className="text-[11px] text-muted mt-1.5">
         The boost window shows the same choice. A change there changes it here.
       </p>
-      <StreamReceipts recheck={`${shareNostr}:${shareAs}`} />
-      <div className="mt-3 border-t border-bone/15">
+      <StreamReceipts recheck={`${shareNostr}:${shareAs}`} tone="nostr" />
+      <p className="text-[11px] uppercase tracking-widest text-muted mt-4 mb-1.5">Your data on Nostr</p>
+      <div className="border-t border-bone/15">
         <MenuRow id="favorites" glyph="♡" label="Favorites list" value={favorites} onClick={onFavorites} />
-        <MenuRow id="wallet-backup" glyph="⚡" label="Wallet backup" value={backup} onClick={onWallet} />
+        <MenuRow id="wallet-backup" glyph="⚡" glyphClass="text-bolt" label="Wallet backup" value={backup} onClick={onWallet} />
       </div>
       <p className="text-[11px] text-muted mt-2">
         LIKE, comments and zaps are public each time you press them.
@@ -644,6 +649,10 @@ export function AccountMenu({
           {screen === 'main' ? (
             <>
               <div className="border-b border-bone/15 pb-3 mb-3">
+                {/* The wallet's stamp, in this menu's colour: "⚡ LIGHTNING
+                    WALLET" is yellow there, so this one is magenta (Chad,
+                    2026-12-06: Lightning yellow, Nostr magenta). */}
+                <div data-menu-stamp className="stamp text-nostr border-nostr/60 mb-2">◆ NOSTR ACCOUNT</div>
                 <div className="text-sm">{name || 'Anon'}</div>
                 <div className="text-[10px] text-muted truncate">{shortNpub(identity.npub, 8)}</div>
                 <div className="flex items-center gap-2 mt-2">
@@ -712,19 +721,20 @@ export function AccountMenu({
                     rowRef={(el) => { rowRefs.current.muted = el; }}
                   />
                 )}
-                {/* Reading preferences. The `-mx-3` wrapper puts each row's label
-                    on the same x as the rows above while its hover fill reaches
-                    toward the card's edge. Not in the overlay form: the
-                    fullscreen player is a media surface, and the header on every
-                    other route carries them. The theme row is the signed-out
-                    menu's <ThemeMenuRow>; it was a "light mode" chip in this
+                {/* Reading preferences. The same three rows as the signed-out
+                    "Sign in ▾" dropdown, in this menu's row look
+                    (`look="account"`: the glyph cell, a divider, a magenta
+                    ON/OFF box), so they read as rows of THIS menu (Chad,
+                    2026-12-06). Not in the overlay form: the fullscreen player
+                    is a media surface, and the header on every other route
+                    carries them. The theme row was a "light mode" chip in this
                     menu's footer. */}
                 {!overlay && (
-                  <div className="-mx-3 border-b border-bone/15">
-                    <SpamMenuRow />
-                    <NewBadgeMenuRow />
-                    <ThemeMenuRow />
-                  </div>
+                  <>
+                    <SpamMenuRow look="account" />
+                    <NewBadgeMenuRow look="account" />
+                    <ThemeMenuRow look="account" />
+                  </>
                 )}
                 {/* Only when one of its two applies — a key stored on this
                     device, or private lists that open by themselves — as each
@@ -741,26 +751,22 @@ export function AccountMenu({
                 )}
                 {/* Opens <BugReportModal>, which asks first and then opens a
                     pre-filled GitHub issue; see lib/bug-report.ts. No ›: it
-                    leaves the menu. The empty glyph cell keeps the label on the
-                    rows' x and keeps the button's text exactly its label. */}
-                <button
-                  type="button"
-                  data-menu-row="bug"
+                    leaves the menu. The bug (Chad, 2026-12-06: "put a little
+                    bug in front of" it) and Sign out's door are SVGs, so each
+                    button's text stays exactly its label. */}
+                <MenuRowFrame
+                  id="bug"
+                  glyph={<BugIcon />}
+                  label="Report a bug"
                   onClick={() => { setOpen(false); setReporting(true); }}
-                  className="w-full min-h-[44px] py-2 flex items-center gap-3 border-b border-bone/15 text-left text-sm hover:text-nostr"
-                >
-                  <span aria-hidden className="w-4 shrink-0" />
-                  Report a bug
-                </button>
-                <button
-                  type="button"
-                  data-menu-row="signout"
+                />
+                <MenuRowFrame
+                  id="signout"
+                  glyph={<SignOutIcon />}
+                  label="Sign out"
+                  muted
                   onClick={() => { onSignOut(); setOpen(false); }}
-                  className="w-full min-h-[44px] py-2 flex items-center gap-3 text-left text-sm text-muted hover:text-nostr"
-                >
-                  <span aria-hidden className="w-4 shrink-0" />
-                  Sign out
-                </button>
+                />
               </div>
             </>
           ) : (
