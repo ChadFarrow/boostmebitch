@@ -225,6 +225,10 @@ All in `components/streaming-settings.tsx`; each subscribes to `subscribeStreami
 
 ### Value playback receipts (kind:3369)
 
+**Parked since 2026-12-06:** no switch and nothing published unless the build sets
+`NEXT_PUBLIC_STREAM_RECEIPTS=1` (`STREAM_RECEIPTS_OFFERED`, [`value-playback.md`](value-playback.md)).
+Everything below describes the feature as it runs with that variable.
+
 **Off by default.** Streaming's standing rule is that it publishes nothing to
 Nostr, and the reason was always specific rather than general: the only vehicle
 available was a kind:1, and a note per settle would bury the user's own feed
