@@ -44,6 +44,12 @@
 // the receipts switches are magenta on "Posting to Nostr" and yellow in the
 // wallet, and each is named by its own title.
 //
+// PARKED RECEIPTS (Chad, 2026-12-06: "just remove it from the UI and stuff, but
+// definitely keep the code"): the receipts and totals switches show only in an app
+// built with NEXT_PUBLIC_STREAM_RECEIPTS=1. By default sections 2 and 6 check that
+// they are gone and that an opt-in stored before the park is cleared. RECEIPTS=1
+// runs the receipts checks of 2 and 6 against a dev server started with that variable.
+//
 // A throwaway key behind `window.nostr` and an in-memory relay, as e2e:npmenu
 // does it, and a WebLN stand-in that can pay nothing. NOTHING reaches a public
 // relay or Podcast Index.
@@ -52,6 +58,10 @@ import { createRelay } from './local-relay.mjs';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44, nip04 } from 'nostr-tools';
 
+// Streaming receipts are PARKED unless the app was built with
+// NEXT_PUBLIC_STREAM_RECEIPTS=1 (Chad, 2026-12-06). RECEIPTS=1 runs the receipts checks
+// against such a server; the default checks the parked app.
+const RECEIPTS = process.env.RECEIPTS === '1';
 const APP = process.env.APP_URL ?? 'http://127.0.0.1:3000';
 await requireApp(APP, `Nothing is serving ${APP}. Start it with \`npm run dev\` in another terminal.`);
 
@@ -248,6 +258,16 @@ await pressAt(inMenu('[data-spam-setting]')); // back to on
 
 // ---------------------------------------------------------------------------
 console.log('\n2. Posting to Nostr');
+if (!RECEIPTS) {
+  // PARKED (Chad, 2026-12-06): a listener who opted in before the park. The
+  // stored choice must not survive it, and the row must not claim a record.
+  await closeMenu();
+  await signedIn({ extra: { 'bmb:stream_receipts': '1', 'bmb:stream_summaries': '1' } });
+  await openMenu();
+  t.equal('parked: the Posting row says only the boost choice', await rowValue('posting'), 'Boosts: my feed');
+  t.ok('parked: the stored opt-in is cleared',
+    await until(`localStorage.getItem('bmb:stream_receipts') === null && localStorage.getItem('bmb:stream_summaries') === null`, 3000));
+}
 await pressAt(inMenu('[data-menu-row="posting"]'));
 t.ok('the screen opens with its title', await until(`!!${inMenu('[data-menu-screen="posting"]')} && /Posting to Nostr/.test(${MENU}.querySelector('h4')?.textContent ?? '')`, 3000));
 t.ok('"← Account" has the focus', await until(`document.activeElement?.hasAttribute?.('data-menu-back')`, 2000));
@@ -256,56 +276,69 @@ t.equal('the three choices, My feed pressed',
   JSON.parse(await js(`JSON.stringify([...${MENU}.querySelectorAll('button[aria-pressed]')].map((b) => b.textContent.trim() + ':' + b.getAttribute('aria-pressed')))`)),
   ['My feed:true', 'Anonymous:false', "Don't post:false"]);
 const receipts = `[...(${MENU}?.querySelectorAll('[role="switch"]') ?? [])]`;
-t.equal('one switch (receipts), no totals switch while receipts are off', await js(`${receipts}.length`), 1);
-t.equal('the receipts switch is named by its own title',
-  await js(`${inMenu('[data-receipts-switch]')}?.getAttribute('aria-label') ?? null`), 'Public record of my streaming payments');
-await pressAt(`${receipts}[0]`);
-t.ok('receipts on: bmb:stream_receipts is 1, and the totals switch shows',
-  await until(`localStorage.getItem('bmb:stream_receipts') === '1' && ${receipts}.length === 2`, 3000));
-t.equal('…its own name too', await js(`${inMenu('[data-totals-switch]')}?.getAttribute('aria-label') ?? null`), 'Also publish a total per show or album');
-// The two disclosures this screen exists to make (docs/streaming.md, "Its words name
-// both disclosures"). A plainer rewrite dropped the second one once (#827, caught in
-// review): a failure here means the words lost a fact, not that the test needs new words.
-const screenText = `(${MENU}?.textContent ?? '').replace(/\\s+/g, ' ')`;
-t.ok('the receipts text says the events add up to a public list of what you listen to',
-  await js(`${screenText}.includes('a public list of what you listen to')`));
-t.ok('the totals text says one lookup lists everyone who streamed to a show',
-  await js(`${screenText}.includes('One lookup also lists everyone who streamed to that show')`));
-await wait(400); // the track's colour fades in over 150ms
-t.equal('on "Posting to Nostr" the switch is magenta, a Nostr setting',
-  await js(`getComputedStyle(${inMenu('[data-receipts-switch] [data-switch-track]')}).borderColor`), NOSTR);
-t.ok('…with no "Nothing is published" notice on My feed', !(await js(`/Nothing is published/.test(${MENU}.textContent)`)));
+if (RECEIPTS) {
+  t.equal('one switch (receipts), no totals switch while receipts are off', await js(`${receipts}.length`), 1);
+  t.equal('the receipts switch is named by its own title',
+    await js(`${inMenu('[data-receipts-switch]')}?.getAttribute('aria-label') ?? null`), 'Public record of my streaming payments');
+  await pressAt(`${receipts}[0]`);
+  t.ok('receipts on: bmb:stream_receipts is 1, and the totals switch shows',
+    await until(`localStorage.getItem('bmb:stream_receipts') === '1' && ${receipts}.length === 2`, 3000));
+  t.equal('…its own name too', await js(`${inMenu('[data-totals-switch]')}?.getAttribute('aria-label') ?? null`), 'Also publish a total per show or album');
+  // The two disclosures this screen exists to make (docs/streaming.md, "Its words name
+  // both disclosures"). A plainer rewrite dropped the second one once (#827, caught in
+  // review): a failure here means the words lost a fact, not that the test needs new words.
+  const screenText = `(${MENU}?.textContent ?? '').replace(/\\s+/g, ' ')`;
+  t.ok('the receipts text says the events add up to a public list of what you listen to',
+    await js(`${screenText}.includes('a public list of what you listen to')`));
+  t.ok('the totals text says one lookup lists everyone who streamed to a show',
+    await js(`${screenText}.includes('One lookup also lists everyone who streamed to that show')`));
+  await wait(400); // the track's colour fades in over 150ms
+  t.equal('on "Posting to Nostr" the switch is magenta, a Nostr setting',
+    await js(`getComputedStyle(${inMenu('[data-receipts-switch] [data-switch-track]')}).borderColor`), NOSTR);
+  t.ok('…with no "Nothing is published" notice on My feed', !(await js(`/Nothing is published/.test(${MENU}.textContent)`)));
+} else {
+  t.equal('parked: no receipts or totals switch on Posting to Nostr', await js(`${receipts}.length`), 0);
+  t.ok('parked: no receipts words either', !(await js(`/Public record of my streaming payments|Nothing is published/.test(${MENU}.textContent)`)));
+}
 await pressAt(pick('Anonymous'));
 t.ok('Anonymous writes the keys the boost modals read',
   await until(`localStorage.getItem('bmb:share_nostr') === '1' && localStorage.getItem('bmb:share_nostr_as') === 'site'`, 3000));
-t.ok('…and the receipts notice says Anonymous at once, on the same screen',
-  await until(`/Nothing is published while boosts are set to Anonymous/.test(${MENU}.textContent)`, 3000));
+if (RECEIPTS) {
+  t.ok('…and the receipts notice says Anonymous at once, on the same screen',
+    await until(`/Nothing is published while boosts are set to Anonymous/.test(${MENU}.textContent)`, 3000));
+}
 await pressAt(pick("Don't post"));
 t.ok("Don't post writes bmb:share_nostr = 0", await until(`localStorage.getItem('bmb:share_nostr') === '0'`, 3000));
-t.ok('…and the notice follows it', await until(`/Nothing is published while boosts are set to “Don’t post”/.test(${MENU}.textContent)`, 3000));
+if (RECEIPTS) {
+  t.ok('…and the notice follows it', await until(`/Nothing is published while boosts are set to “Don’t post”/.test(${MENU}.textContent)`, 3000));
+}
 await pressAt(pick('My feed'));
 t.ok('My feed: share on, as self, and no notice', await until(`localStorage.getItem('bmb:share_nostr') === '1'
   && localStorage.getItem('bmb:share_nostr_as') === 'self' && !/Nothing is published/.test(${MENU}.textContent)`, 3000));
-await pressAt(`${receipts}[1]`);
-t.ok('the totals switch writes bmb:stream_summaries', await until(`localStorage.getItem('bmb:stream_summaries') === '1'`, 3000));
+if (RECEIPTS) {
+  await pressAt(`${receipts}[1]`);
+  t.ok('the totals switch writes bmb:stream_summaries', await until(`localStorage.getItem('bmb:stream_summaries') === '1'`, 3000));
+}
 t.equal('the Favorites row names the mode in the control\'s words', await rowValue('favorites'), 'Not on Nostr');
 t.equal('the Wallet backup row has no value with no NWC wallet', await rowValue('wallet-backup'), null);
 await pressAt(inMenu('[data-menu-back]'));
 t.ok('back: the first screen, focus on the Posting row', await until(`document.activeElement?.dataset?.menuRow === 'posting'`, 2000));
-t.equal('…whose value now names the streaming record', await rowValue('posting'), 'Boosts: my feed · streaming record on');
-// A row value is a claim: with Anonymous, receipts are on and none publish.
-await pressAt(inMenu('[data-menu-row="posting"]'));
-await until(`!!${inMenu('[data-menu-screen="posting"]')}`, 3000);
-await pressAt(pick('Anonymous'));
-await until(`/Nothing is published while boosts are set to Anonymous/.test(${MENU}.textContent)`, 3000);
-await pressAt(inMenu('[data-menu-back]'));
-t.equal('with Anonymous, the row says the record is on and not published, as the screen does',
-  await rowValue('posting'), 'Boosts: anonymous · streaming record on, not published');
-await pressAt(inMenu('[data-menu-row="posting"]'));
-await until(`!!${inMenu('[data-menu-screen="posting"]')}`, 3000);
-await pressAt(pick('My feed'));
-await until(`localStorage.getItem('bmb:share_nostr_as') === 'self'`, 3000);
-await pressAt(inMenu('[data-menu-back]'));
+t.equal('…whose value now names what changed', await rowValue('posting'), RECEIPTS ? 'Boosts: my feed · streaming record on' : 'Boosts: my feed');
+if (RECEIPTS) {
+  // A row value is a claim: with Anonymous, receipts are on and none publish.
+  await pressAt(inMenu('[data-menu-row="posting"]'));
+  await until(`!!${inMenu('[data-menu-screen="posting"]')}`, 3000);
+  await pressAt(pick('Anonymous'));
+  await until(`/Nothing is published while boosts are set to Anonymous/.test(${MENU}.textContent)`, 3000);
+  await pressAt(inMenu('[data-menu-back]'));
+  t.equal('with Anonymous, the row says the record is on and not published, as the screen does',
+    await rowValue('posting'), 'Boosts: anonymous · streaming record on, not published');
+  await pressAt(inMenu('[data-menu-row="posting"]'));
+  await until(`!!${inMenu('[data-menu-screen="posting"]')}`, 3000);
+  await pressAt(pick('My feed'));
+  await until(`localStorage.getItem('bmb:share_nostr_as') === 'self'`, 3000);
+  await pressAt(inMenu('[data-menu-back]'));
+}
 await closeMenu();
 t.ok('a closed and opened menu starts on the first screen', await openMenu() && await js(`!!${inMenu('[data-menu-screen="main"]')}`));
 
@@ -360,7 +393,7 @@ t.ok('back: no Keys row', await until(`!!${inMenu('[data-menu-screen="main"]')} 
 await closeMenu();
 
 // ---------------------------------------------------------------------------
-console.log('\n6. The wallet keeps the same receipts switch');
+console.log(RECEIPTS ? '\n6. The wallet keeps the same receipts switch' : '\n6. The wallet has no receipts switch (parked)');
 async function connectWebln() {
   // Signed in, the header has its own Connect button; signed out, "Connect
   // wallet" is a row of the "Sign in" dropdown.
@@ -383,43 +416,72 @@ async function walletStreaming() {
   await pressAt(`${DIALOG}.querySelector('[data-wallet-row="streaming"]')`);
   return until(`!!(${walletReceipts})`, 5000);
 }
+/** The Streaming screen open, whatever it holds (the parked app has no receipts switch). */
+async function walletStreamingScreen() {
+  await pressAt(`document.querySelector('header button[aria-label="Manage Lightning wallet"]')`);
+  await until(`!!${DIALOG}?.querySelector('[data-wallet-row="streaming"]')`, 10000);
+  await wait(500);
+  await pressAt(`${DIALOG}.querySelector('[data-wallet-row="streaming"]')`);
+  return until(`!!${DIALOG}?.querySelector('[data-wallet-back]')`, 5000);
+}
 async function closeWallet() {
   await key('Escape', 'Escape', 27);
   return until(NO_MODAL, 5000);
 }
-await signedIn({ extra: { 'bmb:stream_receipts': '1' } });
-t.ok('a WebLN stand-in connects', await connectWebln());
-t.ok('signed in: the Streaming screen has the receipts switch', await walletStreaming());
-t.ok('…on, as the menu set it', await js(`(${walletReceipts}).getAttribute('aria-checked') === 'true'`));
-t.equal('in the wallet the same switch is yellow, a Lightning screen',
-  await js(`getComputedStyle((${walletReceipts}).querySelector('[data-switch-track]')).borderColor`), BOLT);
-await pressAt(walletReceipts);
-t.ok('…and a press there turns it off', await until(`localStorage.getItem('bmb:stream_receipts') !== '1' && (${walletReceipts}).getAttribute('aria-checked') === 'false'`, 3000));
-await closeWallet();
-await openMenu();
-t.equal('the Posting row says so', await rowValue('posting'), 'Boosts: my feed');
-await pressAt(inMenu('[data-menu-row="posting"]'));
-await until(`!!${inMenu('[data-menu-screen="posting"]')}`, 3000);
-t.ok('…and its screen shows the same switch off', await js(`${receipts}[0]?.getAttribute('aria-checked') === 'false'`));
-await pressAt(`${receipts}[0]`);
-await until(`localStorage.getItem('bmb:stream_receipts') === '1'`, 3000);
-await closeMenu();
-t.ok('turned on in the menu, the wallet shows it on', await walletStreaming() && await js(`(${walletReceipts}).getAttribute('aria-checked') === 'true'`));
-await closeWallet();
+if (RECEIPTS) {
+  await signedIn({ extra: { 'bmb:stream_receipts': '1' } });
+  t.ok('a WebLN stand-in connects', await connectWebln());
+  t.ok('signed in: the Streaming screen has the receipts switch', await walletStreaming());
+  t.ok('…on, as the menu set it', await js(`(${walletReceipts}).getAttribute('aria-checked') === 'true'`));
+  t.equal('in the wallet the same switch is yellow, a Lightning screen',
+    await js(`getComputedStyle((${walletReceipts}).querySelector('[data-switch-track]')).borderColor`), BOLT);
+  await pressAt(walletReceipts);
+  t.ok('…and a press there turns it off', await until(`localStorage.getItem('bmb:stream_receipts') !== '1' && (${walletReceipts}).getAttribute('aria-checked') === 'false'`, 3000));
+  await closeWallet();
+  await openMenu();
+  t.equal('the Posting row says so', await rowValue('posting'), 'Boosts: my feed');
+  await pressAt(inMenu('[data-menu-row="posting"]'));
+  await until(`!!${inMenu('[data-menu-screen="posting"]')}`, 3000);
+  t.ok('…and its screen shows the same switch off', await js(`${receipts}[0]?.getAttribute('aria-checked') === 'false'`));
+  await pressAt(`${receipts}[0]`);
+  await until(`localStorage.getItem('bmb:stream_receipts') === '1'`, 3000);
+  await closeMenu();
+  t.ok('turned on in the menu, the wallet shows it on', await walletStreaming() && await js(`(${walletReceipts}).getAttribute('aria-checked') === 'true'`));
+  await closeWallet();
 
-// Signed out: there is no account menu, so the wallet is the one place.
-await send('Page.navigate', { url: `${APP}/privacy` });
-await until('document.readyState === "complete"');
-await js(`(() => { localStorage.clear(); localStorage.setItem('bmb:stream_receipts', '1'); return 1; })()`);
-await send('Page.navigate', { url: `${APP}/listen` });
-await until(`[...document.querySelectorAll('header button[aria-haspopup="menu"]')].some((b) => /sign in/i.test(b.textContent))`, 30000);
-await connectWebln();
-t.ok('signed out: the Streaming screen still has the switch', await walletStreaming());
-t.ok('…with the signed-out notice', await until(`/Nothing is published while you are signed out/i.test(${DIALOG}?.textContent ?? '')`, 3000),
-  await js(`(${DIALOG}?.textContent ?? '').replace(/\\s+/g, ' ').match(/Publish receipts.{0,200}/)?.[0] ?? 'no dialog'`));
-await pressAt(walletReceipts);
-t.ok('…and a press turns it off, so a later sign-in publishes nothing', await until(`localStorage.getItem('bmb:stream_receipts') !== '1'`, 3000));
-await closeWallet();
+  // Signed out: there is no account menu, so the wallet is the one place.
+  await send('Page.navigate', { url: `${APP}/privacy` });
+  await until('document.readyState === "complete"');
+  await js(`(() => { localStorage.clear(); localStorage.setItem('bmb:stream_receipts', '1'); return 1; })()`);
+  await send('Page.navigate', { url: `${APP}/listen` });
+  await until(`[...document.querySelectorAll('header button[aria-haspopup="menu"]')].some((b) => /sign in/i.test(b.textContent))`, 30000);
+  await connectWebln();
+  t.ok('signed out: the Streaming screen still has the switch', await walletStreaming());
+  t.ok('…with the signed-out notice', await until(`/Nothing is published while you are signed out/i.test(${DIALOG}?.textContent ?? '')`, 3000),
+    await js(`(${DIALOG}?.textContent ?? '').replace(/\\s+/g, ' ').match(/Publish receipts.{0,200}/)?.[0] ?? 'no dialog'`));
+  await pressAt(walletReceipts);
+  t.ok('…and a press turns it off, so a later sign-in publishes nothing', await until(`localStorage.getItem('bmb:stream_receipts') !== '1'`, 3000));
+  await closeWallet();
+} else {
+  // PARKED (Chad, 2026-12-06): the Streaming screen has no receipts switch, and
+  // an opt-in stored before the park is gone once the app loads.
+  await signedIn({ extra: { 'bmb:stream_receipts': '1', 'bmb:stream_summaries': '1' } });
+  t.ok('a WebLN stand-in connects', await connectWebln());
+  t.ok('parked, signed in: the Streaming screen opens', await walletStreamingScreen());
+  t.ok('…with no receipts switch', await js(`!(${walletReceipts})`));
+  t.ok('…and the stored opt-in is gone', await js(`localStorage.getItem('bmb:stream_receipts') === null && localStorage.getItem('bmb:stream_summaries') === null`));
+  await closeWallet();
+  await send('Page.navigate', { url: `${APP}/privacy` });
+  await until('document.readyState === "complete"');
+  await js(`(() => { localStorage.clear(); localStorage.setItem('bmb:stream_receipts', '1'); return 1; })()`);
+  await send('Page.navigate', { url: `${APP}/listen` });
+  await until(`[...document.querySelectorAll('header button[aria-haspopup="menu"]')].some((b) => /sign in/i.test(b.textContent))`, 30000);
+  await connectWebln();
+  t.ok('parked, signed out: the Streaming screen opens', await walletStreamingScreen());
+  t.ok('…with no receipts switch', await js(`!(${walletReceipts})`));
+  t.ok('…and the stored opt-in is gone', await js(`localStorage.getItem('bmb:stream_receipts') === null`));
+  await closeWallet();
+}
 
 // ---------------------------------------------------------------------------
 console.log('\n7. The keyboard');
