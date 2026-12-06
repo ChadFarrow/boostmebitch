@@ -35,6 +35,15 @@
 //   7. The keyboard: Enter on a row opens its screen, Escape closes the menu.
 //   8. 320×568 and 390: no horizontal overflow, every control inside the menu.
 //
+// ONE ROW STYLE (Chad, 2026-12-06: "the style needs to be a little more
+// consistent"; the wallet menu is the model): every row of the first screen
+// has its label at the same x, a filled glyph cell in the Nostr colour, at
+// least 52px, and an ON/OFF box in the Nostr colour where it has one; the
+// header carries the "NOSTR ACCOUNT" stamp; a row's hover colour shows only
+// where the device can hover (iOS keeps :hover on the last tapped element);
+// the receipts switches are magenta on "Posting to Nostr" and yellow in the
+// wallet, and each is named by its own title.
+//
 // A throwaway key behind `window.nostr` and an in-memory relay, as e2e:npmenu
 // does it, and a WebLN stand-in that can pay nothing. NOTHING reaches a public
 // relay or Podcast Index.
@@ -149,6 +158,9 @@ async function key(k, code, vk) {
 }
 const rowValue = (id) => js(`${inMenu(`[data-menu-row="${id}"] [data-row-value]`)}?.textContent ?? null`);
 const rows = async () => JSON.parse(await js(`JSON.stringify([...(${MENU}?.querySelectorAll('[data-menu-row]') ?? [])].map((b) => b.dataset.menuRow))`));
+/** The computed colour of a Tailwind colour class, from a probe element. */
+const tokenColour = (cls) => js(`(() => { const d = document.createElement('span'); d.className = ${JSON.stringify(cls)};
+  document.body.appendChild(d); const c = getComputedStyle(d).color; d.remove(); return c; })()`);
 
 async function signedIn({ mutes = [], extra = {} } = {}) {
   seedMutes(mutes);
@@ -180,7 +192,7 @@ await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, devi
 console.log('\n1. The first screen');
 await signedIn();
 t.ok('the menu opens', await openMenu());
-t.equal('its rows, in order (no mutes, no keys row)', await rows(), ['posting', 'bug', 'signout']);
+t.equal('its rows, in order (no mutes, no keys row)', await rows(), ['posting', 'spam', 'new-badge', 'theme', 'bug', 'signout']);
 t.equal('Posting to Nostr says where boosts go', await rowValue('posting'), 'Boosts: my feed');
 const sw = JSON.parse(await js(`JSON.stringify({
   spam: !!${inMenu('[data-spam-setting]')},
@@ -191,10 +203,46 @@ const sw = JSON.parse(await js(`JSON.stringify({
 t.equal('the header and the three switches are there', sw, { spam: true, badge: true, theme: true, head: true });
 t.ok('"Report a bug" and "Sign out" are each a button with exactly that text',
   await js(`!!${menuButton('/^Report a bug$/')} && !!${menuButton('/^Sign out$/')}`));
-const heights = JSON.parse(await js(`JSON.stringify([...${MENU}.querySelectorAll('[data-menu-row], [data-spam-setting], [data-new-badge-setting]')]
-  .map((b) => [b.dataset.menuRow ?? b.textContent.trim().slice(0, 16), Math.round(b.getBoundingClientRect().height)]))`));
-t.ok('every row is at least 44px tall, and a row with › at least 52px',
-  heights.every(([id, h]) => h >= 44 && (id !== 'posting' || h >= 52)), JSON.stringify(heights));
+const NOSTR = await tokenColour('text-nostr');
+const BOLT = await tokenColour('text-bolt');
+const look = JSON.parse(await js(`JSON.stringify([...${MENU}.querySelectorAll('[data-menu-row]')].map((b) => {
+  const label = b.querySelector('[data-row-label]'); const glyph = b.querySelector('[data-row-glyph]');
+  return { id: b.dataset.menuRow, h: Math.round(b.getBoundingClientRect().height),
+    x: label ? Math.round(label.getBoundingClientRect().left * 2) / 2 : null,
+    glyph: !!glyph && (glyph.textContent.trim() !== '' || !!glyph.querySelector('svg')),
+    glyphColour: glyph ? getComputedStyle(glyph).color : null,
+    onoff: b.querySelector('[data-row-onoff]') ? getComputedStyle(b.querySelector('[data-row-onoff]')).color : null };
+}))`));
+t.ok('every row is at least 52px tall', look.every((r) => r.h >= 52), JSON.stringify(look.map((r) => [r.id, r.h])));
+t.ok('every row\'s label starts at the same x', look.every((r) => r.x !== null && r.x === look[0].x), JSON.stringify(look.map((r) => [r.id, r.x])));
+t.ok('every row has a glyph, in the Nostr colour', look.every((r) => r.glyph && r.glyphColour === NOSTR),
+  JSON.stringify(look.map((r) => [r.id, r.glyph, r.glyphColour])) + ' nostr=' + NOSTR);
+t.ok('the ON boxes (spam, New count) are in the Nostr colour, not the Lightning one',
+  look.filter((r) => r.onoff).length === 2 && look.every((r) => !r.onoff || r.onoff === NOSTR), JSON.stringify(look.map((r) => [r.id, r.onoff])) + ' bolt=' + BOLT);
+t.ok('the header carries the NOSTR ACCOUNT stamp, as the wallet carries LIGHTNING WALLET',
+  await js(`/NOSTR ACCOUNT/.test(${inMenu('[data-menu-stamp]')}?.textContent ?? '')`));
+// iOS keeps :hover on the last element a finger tapped, so an unguarded
+// hover colour stuck on one row's label (Chad's photo, 2026-12-06).
+// Touch emulation is what makes Chrome report `(hover: none)`: it ignores
+// `Emulation.setEmulatedMedia`'s hover feature (measured 2026-12-06). The
+// mouse still sets :hover, as a tap does on iOS, so the old unguarded class
+// turned the label magenta here, and the guarded one does not.
+async function labelColourUnderMouse(hover) {
+  await send('Emulation.setTouchEmulationEnabled', { enabled: hover === 'none', maxTouchPoints: 5 });
+  if (!(await until(`matchMedia('(hover: ${hover})').matches`, 2000))) return `could not emulate hover: ${hover}`;
+  await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 });
+  if (!(await js(`!!${inMenu('[data-menu-row="posting"] [data-row-label]')}`))) return 'no label';
+  const at = JSON.parse(await js(`JSON.stringify((() => { const r = ${inMenu('[data-menu-row="posting"]')}.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })())`));
+  await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: at.x, y: at.y });
+  await wait(250);
+  const c = await js(`getComputedStyle(${inMenu('[data-menu-row="posting"] [data-row-label]')}).color`);
+  await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 });
+  return c;
+}
+const noHover = await labelColourUnderMouse('none');
+t.ok('no hover (a phone): a row under the pointer keeps its colour', noHover !== NOSTR && /^rgb/.test(noHover), noHover);
+t.equal('…and with a mouse it turns magenta', await labelColourUnderMouse('hover'), NOSTR);
+await send('Emulation.setTouchEmulationEnabled', { enabled: false });
 t.ok('a spam switch press does not close the menu', await pressAt(inMenu('[data-spam-setting]')) && (await wait(300), await js(`!!${MENU}`)));
 await pressAt(inMenu('[data-spam-setting]')); // back to on
 
@@ -209,9 +257,15 @@ t.equal('the three choices, My feed pressed',
   ['My feed:true', 'Anonymous:false', "Don't post:false"]);
 const receipts = `[...(${MENU}?.querySelectorAll('[role="switch"]') ?? [])]`;
 t.equal('one switch (receipts), no totals switch while receipts are off', await js(`${receipts}.length`), 1);
+t.equal('the receipts switch is named by its own title',
+  await js(`${inMenu('[data-receipts-switch]')}?.getAttribute('aria-label') ?? null`), 'Public record of my streaming payments');
 await pressAt(`${receipts}[0]`);
 t.ok('receipts on: bmb:stream_receipts is 1, and the totals switch shows',
   await until(`localStorage.getItem('bmb:stream_receipts') === '1' && ${receipts}.length === 2`, 3000));
+t.equal('…its own name too', await js(`${inMenu('[data-totals-switch]')}?.getAttribute('aria-label') ?? null`), 'Also publish a total per show or album');
+await wait(400); // the track's colour fades in over 150ms
+t.equal('on "Posting to Nostr" the switch is magenta, a Nostr setting',
+  await js(`getComputedStyle(${inMenu('[data-receipts-switch] [data-switch-track]')}).borderColor`), NOSTR);
 t.ok('…with no "Nothing is published" notice on My feed', !(await js(`/Nothing is published/.test(${MENU}.textContent)`)));
 await pressAt(pick('Anonymous'));
 t.ok('Anonymous writes the keys the boost modals read',
@@ -230,15 +284,15 @@ t.equal('the Favorites row names the mode in the control\'s words', await rowVal
 t.equal('the Wallet backup row has no value with no NWC wallet', await rowValue('wallet-backup'), null);
 await pressAt(inMenu('[data-menu-back]'));
 t.ok('back: the first screen, focus on the Posting row', await until(`document.activeElement?.dataset?.menuRow === 'posting'`, 2000));
-t.equal('…whose value now names the receipts', await rowValue('posting'), 'Boosts: my feed · receipts on');
+t.equal('…whose value now names the streaming record', await rowValue('posting'), 'Boosts: my feed · streaming record on');
 // A row value is a claim: with Anonymous, receipts are on and none publish.
 await pressAt(inMenu('[data-menu-row="posting"]'));
 await until(`!!${inMenu('[data-menu-screen="posting"]')}`, 3000);
 await pressAt(pick('Anonymous'));
 await until(`/Nothing is published while boosts are set to Anonymous/.test(${MENU}.textContent)`, 3000);
 await pressAt(inMenu('[data-menu-back]'));
-t.equal('with Anonymous, the row says receipts are on and not published, as the screen does',
-  await rowValue('posting'), 'Boosts: anonymous · receipts on, not published');
+t.equal('with Anonymous, the row says the record is on and not published, as the screen does',
+  await rowValue('posting'), 'Boosts: anonymous · streaming record on, not published');
 await pressAt(inMenu('[data-menu-row="posting"]'));
 await until(`!!${inMenu('[data-menu-screen="posting"]')}`, 3000);
 await pressAt(pick('My feed'));
@@ -313,9 +367,7 @@ async function connectWebln() {
   await js(`[...${DIALOG}.querySelectorAll('button')].find((b) => /webln/i.test(b.textContent)).click()`);
   return until(NO_MODAL, 10000);
 }
-const walletSwitches = `[...(${DIALOG}?.querySelectorAll('[role="switch"]') ?? [])]`;
-// The receipts switch is the one in the block that says "Publish receipts to Nostr".
-const walletReceipts = `${walletSwitches}.find((b) => /Publish receipts to Nostr/i.test(b.parentElement?.textContent ?? ''))`;
+const walletReceipts = `${DIALOG}?.querySelector('[data-receipts-switch]')`;
 async function walletStreaming() {
   await pressAt(`document.querySelector('header button[aria-label="Manage Lightning wallet"]')`);
   await until(`!!${DIALOG}?.querySelector('[data-wallet-row="streaming"]')`, 10000);
@@ -331,6 +383,8 @@ await signedIn({ extra: { 'bmb:stream_receipts': '1' } });
 t.ok('a WebLN stand-in connects', await connectWebln());
 t.ok('signed in: the Streaming screen has the receipts switch', await walletStreaming());
 t.ok('…on, as the menu set it', await js(`(${walletReceipts}).getAttribute('aria-checked') === 'true'`));
+t.equal('in the wallet the same switch is yellow, a Lightning screen',
+  await js(`getComputedStyle((${walletReceipts}).querySelector('[data-switch-track]')).borderColor`), BOLT);
 await pressAt(walletReceipts);
 t.ok('…and a press there turns it off', await until(`localStorage.getItem('bmb:stream_receipts') !== '1' && (${walletReceipts}).getAttribute('aria-checked') === 'false'`, 3000));
 await closeWallet();
@@ -410,6 +464,63 @@ for (const [w, h] of [[320, 568], [390, 844]]) {
     }
     if (screen !== 'main') await pressAt(inMenu('[data-menu-back]'));
   }
+  await closeMenu();
+}
+
+// SHOTS=<dir>: the review gate's screenshots (the reviewers open no browser).
+// `review-screens.mjs` seeds localStorage only, and this menu needs a signer
+// behind `window.nostr`, so the shots are taken here. The menu is a dropdown
+// with its own scroll, so each screen is shot on a tall phone, where the whole
+// panel fits, and clipped to the panel. The wallet's first screen is shot too:
+// it is the design model the menu follows (Chad, 2026-12-06).
+if (process.env.SHOTS) {
+  const { writeFileSync } = await import('node:fs');
+  async function shotOf(expr, name) {
+    await wait(500);
+    // `null`: the whole viewport (the wallet is a full-height modal).
+    const r = expr === null
+      ? JSON.parse(await js('JSON.stringify({ x: 0, y: 0, w: innerWidth, h: innerHeight })'))
+      : JSON.parse(await js(`JSON.stringify((() => { const b = (${expr}).getBoundingClientRect();
+      const x = Math.max(0, b.left - 8), y = Math.max(0, b.top - 8);
+      return { x, y, w: Math.min(innerWidth - x, b.width + 16), h: Math.min(innerHeight - y, b.height + 16) }; })())`));
+    const s = await send('Page.captureScreenshot', { format: 'png', clip: { x: r.x, y: r.y, width: r.w, height: r.h, scale: 1 } });
+    writeFileSync(`${process.env.SHOTS}/${name}.png`, Buffer.from((s.result ?? s).data, 'base64'));
+  }
+  for (const theme of ['dark', 'light']) {
+    await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 1600, deviceScaleFactor: 2, mobile: true });
+    await signedIn({ mutes: [MUTE_A], extra: {
+      [`bmb:list_unlock:${npub}`]: '1', 'bmb:stream_receipts': '1', ...(theme === 'light' ? { 'bmb:theme': 'light' } : {}),
+    } });
+    await openMenu();
+    await until(`!!${inMenu('[data-menu-row="muted"]')}`, 15000);
+    await shotOf(MENU, `menu-${theme}-main`);
+    for (const screen of ['posting', 'muted', 'keys']) {
+      await pressAt(inMenu(`[data-menu-row="${screen}"]`));
+      await until(`!!${inMenu('[data-menu-back]')}`, 3000);
+      await shotOf(MENU, `menu-${theme}-${screen}`);
+      await pressAt(inMenu('[data-menu-back]'));
+      await until(`!!${inMenu('[data-menu-screen="main"]')}`, 3000);
+    }
+    await closeMenu();
+    if (theme === 'dark') {
+      await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+      await wait(300);
+      await connectWebln();
+      await pressAt(`document.querySelector('header button[aria-label="Manage Lightning wallet"]')`);
+      await until(`!!${DIALOG}?.querySelector('[data-wallet-row="streaming"]')`, 10000);
+      await shotOf(null, 'wallet-dark-main');
+      await pressAt(`${DIALOG}.querySelector('[data-wallet-row="streaming"]')`);
+      await until(`!!${DIALOG}?.querySelector('[data-wallet-back]')`, 3000);
+      await shotOf(null, 'wallet-dark-streaming');
+      await closeWallet();
+    }
+  }
+  // Desktop: the same dropdown under the header, at 1280.
+  await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 1000, deviceScaleFactor: 1, mobile: false });
+  await signedIn({ mutes: [MUTE_A], extra: { [`bmb:list_unlock:${npub}`]: '1', 'bmb:stream_receipts': '1' } });
+  await openMenu();
+  await until(`!!${inMenu('[data-menu-row="muted"]')}`, 15000);
+  await shotOf(null, 'menu-dark-main-desktop');
   await closeMenu();
 }
 

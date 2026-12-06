@@ -298,6 +298,13 @@ Anonymous is set, or under Amber, and publishes nothing in either case; both
 states are spelled out on screen. A silent correct decision is indistinguishable
 from a broken one.
 
+**Its words name both disclosures, and a plainer rewrite must keep both.** The
+receipts: a public list of what you listen to. The totals: one lookup lists
+everyone who streamed to a show (the reason `bmb:stream_summaries` is its own
+switch, `lib/storage.ts`). The rewrite of 2026-12-06 ("Public record of my
+streaming payments", after Chad found the old words hard to read) dropped the
+second one in its first draft; the security review of #827 caught it.
+
 **It is in two places since 2026-12-05: the wallet's Streaming screen and the
 account menu's "Posting to Nostr"**, beside the boost note choice (My feed /
 Anonymous / Don't post) that decides whether it may publish. One component,

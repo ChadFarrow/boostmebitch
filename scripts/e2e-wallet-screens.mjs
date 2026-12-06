@@ -300,6 +300,9 @@ if (BASELINE) {
 // --- The pin -------------------------------------------------------------------------
 // What the old connected view showed, per state: `BASELINE=1` against origin/main
 // (f23ac5bc), 2026-12-05. A control may be ADDED; none may go missing.
+// 2026-12-06: the receipts and totals switches are named by their own titles
+// (all three switches said "Streaming payments" until then). Same controls,
+// right names: the second and third entries of each run were those two.
 const EXPECTED = {
   "nwc signed out, streaming on, receipts on": [
     "button Close",
@@ -314,8 +317,8 @@ const EXPECTED = {
     "input:text Zap",
     "select Streaming unit",
     "switch Streaming payments",
-    "switch Streaming payments",
-    "switch Streaming payments",
+    "switch Public record of my streaming payments",
+    "switch Also publish a total per show or album",
   ],
   "nwc signed in, no backup": [
     "button Close",
@@ -330,7 +333,7 @@ const EXPECTED = {
     "input:text Zap",
     "select Streaming unit",
     "switch Streaming payments",
-    "switch Streaming payments",
+    "switch Public record of my streaming payments",
   ],
   "nwc signed in, backup is this connection": [
     "button Close",
@@ -346,7 +349,7 @@ const EXPECTED = {
     "input:text Zap",
     "select Streaming unit",
     "switch Streaming payments",
-    "switch Streaming payments",
+    "switch Public record of my streaming payments",
   ],
   "nwc signed in, backup is a newer connection": [
     "button Close",
@@ -362,7 +365,7 @@ const EXPECTED = {
     "input:text Zap",
     "select Streaming unit",
     "switch Streaming payments",
-    "switch Streaming payments",
+    "switch Public record of my streaming payments",
   ],
   "nwc signed in, a backup this device did not make": [
     "button Close",
@@ -378,7 +381,7 @@ const EXPECTED = {
     "input:text Zap",
     "select Streaming unit",
     "switch Streaming payments",
-    "switch Streaming payments",
+    "switch Public record of my streaming payments",
   ],
   "nwc signed in, flag on, no backup now": [
     "button Close",
@@ -394,7 +397,7 @@ const EXPECTED = {
     "input:text Zap",
     "select Streaming unit",
     "switch Streaming payments",
-    "switch Streaming payments",
+    "switch Public record of my streaming payments",
   ],
   "webln": [
     "button Close",
@@ -407,7 +410,7 @@ const EXPECTED = {
     "input:text Zap",
     "select Streaming unit",
     "switch Streaming payments",
-    "switch Streaming payments",
+    "switch Public record of my streaming payments",
   ],
   "nwc in the iOS app": [
     "button Close",
@@ -421,7 +424,7 @@ const EXPECTED = {
     "input:text Zap",
     "select Streaming unit",
     "switch Streaming payments",
-    "switch Streaming payments",
+    "switch Public record of my streaming payments",
   ],
 };
 

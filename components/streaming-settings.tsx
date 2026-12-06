@@ -35,16 +35,37 @@ import { ModalShell } from './modal-shell';
  * because the reclaimed strip would sit over the "Follow my default instead"
  * button directly below and start stealing ITS taps.
  */
+/**
+ * The colour of a switch that is ON: `bolt` (yellow) on a Lightning screen,
+ * `nostr` (magenta) on a Nostr one (Chad, 2026-12-06: "anything that has to do
+ * with lightning settings being yellow. And the settings for your noster stuff
+ * being red"). Whole class names, so Tailwind finds each one.
+ */
+type SwitchTone = 'bolt' | 'nostr';
+const TONE_ON: Record<SwitchTone, { track: string; knob: string; text: string }> = {
+  bolt: { track: 'border-bolt bg-bolt/20', knob: 'bg-bolt', text: 'text-bolt' },
+  nostr: { track: 'border-nostr bg-nostr/20', knob: 'bg-nostr', text: 'text-nostr' },
+};
+
 function StreamSwitch({
   on,
   onChange,
   dimmed = false,
+  label = 'Streaming payments',
+  tone = 'bolt',
+  data,
 }: {
   on: boolean;
   onChange: (v: boolean) => void;
   /** Rendering an inherited value rather than this scope's own opinion. */
   dimmed?: boolean;
+  /** The accessible name: WHAT this switch switches. */
+  label?: string;
+  tone?: SwitchTone;
+  /** Extra `data-*` attributes tests select by. */
+  data?: Record<`data-${string}`, string>;
 }) {
+  const t = TONE_ON[tone];
   return (
     <button
       type="button"
@@ -52,23 +73,27 @@ function StreamSwitch({
       aria-checked={on}
       // Without a name the switch's accessible name was its own visible text:
       // "On, switch, on". This says WHAT is switched; `aria-checked` says how.
-      aria-label="Streaming payments"
+      // Each switch names itself: the two receipts switches said "Streaming
+      // payments" too until 2026-12-06.
+      aria-label={label}
       onClick={() => onChange(!on)}
+      {...data}
       className={`inline-flex items-center gap-2 min-h-[44px] py-2 ${dimmed ? 'opacity-60' : ''}`}
     >
       <span
+        data-switch-track
         className={`relative w-9 h-5 rounded-full border transition-colors ${
-          on ? 'border-bolt bg-bolt/20' : 'border-bone/40 bg-bone/5'
+          on ? t.track : 'border-bone/40 bg-bone/5'
         }`}
       >
         <span
           className={`absolute top-1/2 -translate-y-1/2 w-3 h-3 rounded-full transition-all ${
-            on ? 'left-[18px] bg-bolt' : 'left-[3px] bg-muted'
+            on ? `left-[18px] ${t.knob}` : 'left-[3px] bg-muted'
           }`}
         />
       </span>
       <span
-        className={`text-xs font-mono uppercase tracking-wider ${on ? 'text-bolt' : 'text-muted'}`}
+        className={`text-xs font-mono uppercase tracking-wider ${on ? t.text : 'text-muted'}`}
       >
         {on ? 'On' : 'Off'}
       </span>
@@ -293,8 +318,22 @@ export function receiptsWithheld(identity: unknown): ReceiptsWithheld {
  * wallet is a <ModalShell> over the header). The account menu passes
  * `recheck`, its share choice: the choice changes on the SAME screen there, so
  * the notices re-read on each change, not only on a new identity.
+ *
+ * **The words** were rewritten on 2026-12-06 after Chad, who added the
+ * feature, read it back and "it was hard to tell what that is": the title
+ * says what goes out and to whom ("Public record of my streaming payments"),
+ * the text says when it applies (only while streaming sats is on), what one
+ * event holds, and what they add up to. Same facts as before
+ * (`docs/value-playback.md`). The totals text keeps the reverse lookup ("one
+ * lookup also lists everyone who streamed to that show"): it is why totals
+ * are their own switch (`storage.streamSummaries`), and the security review
+ * of #827 caught a first draft that dropped it. `tone` follows the screen:
+ * yellow in the wallet, magenta on "Posting to Nostr".
  */
-export function StreamReceipts({ recheck }: { recheck?: string }) {
+export const RECEIPTS_TITLE = 'Public record of my streaming payments';
+export const TOTALS_TITLE = 'Also publish a total per show or album';
+
+export function StreamReceipts({ recheck, tone = 'bolt' }: { recheck?: string; tone?: SwitchTone }) {
   const [on, setOn] = useState(() => storage.streamReceipts.get());
   const [totals, setTotals] = useState(() => storage.streamSummaries.get());
   const [landed, setLanded] = useState(true);
@@ -331,32 +370,25 @@ export function StreamReceipts({ recheck }: { recheck?: string }) {
 
   return (
     <div className="mt-4 pt-3 border-t border-line">
-      <div className="flex flex-wrap items-center gap-3">
-        <StreamSwitch on={on} onChange={change} />
-        <span className="text-[11px] uppercase tracking-widest text-muted">
-          Publish receipts to Nostr
-        </span>
-      </div>
-      <p className="text-[11px] text-muted mt-2">
-        Publishes one event for each streaming payment, naming the show or track,
-        the amount and the time. No client shows these in a feed, but they are
-        public and permanent: together they are a timestamped record of what you
-        listened to.
+      {/* The title ABOVE its switch, as "Streaming sats" sits above the
+          streaming switch: beside it, the longer title wrapped under the
+          switch and read as a second, loose line (2026-12-06). */}
+      <div className="text-[11px] uppercase tracking-widest text-muted">{RECEIPTS_TITLE}</div>
+      <StreamSwitch on={on} onChange={change} label={RECEIPTS_TITLE} tone={tone} data={{ 'data-receipts-switch': '' }} />
+      <p className="text-[11px] text-muted mt-1">
+        While streaming sats is on, each payment posts a small Nostr event: the
+        show or song, the sats and the time. Nostr apps do not show it in a
+        feed, but it is public and permanent. Together the events are a public
+        list of what you listen to.
       </p>
       {on && (
         <div className="mt-3 pl-3 border-l border-line">
-          <div className="flex flex-wrap items-center gap-3">
-            <StreamSwitch on={totals} onChange={changeTotals} />
-            <span className="text-[11px] uppercase tracking-widest text-muted">
-              Also publish running totals
-            </span>
-          </div>
-          <p className="text-[11px] text-muted mt-2">
-            Keeps one running total per show or album, so anyone can look up what
-            you have paid it without reading every receipt. This is the
-            searchable half: the totals sit at a fixed address, so a single query
-            answers who has streamed to a show. Totals only ever go up and cannot
-            be lowered later.
+          <div className="text-[11px] uppercase tracking-widest text-muted">{TOTALS_TITLE}</div>
+          <StreamSwitch on={totals} onChange={changeTotals} label={TOTALS_TITLE} tone={tone} data={{ 'data-totals-switch': '' }} />
+          <p className="text-[11px] text-muted mt-1">
+            Anyone can see in one look how much you streamed to a show or album.
+            One lookup also lists everyone who streamed to that show. A total
+            can only go up, never down.
           </p>
         </div>
       )}
