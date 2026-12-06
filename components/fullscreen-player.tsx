@@ -1845,8 +1845,10 @@ export function FullscreenPlayer({
           aria-label="Actions for this episode"
           // THREE COLUMNS, not `auto-fit`: five tiles in a four-wide grid put
           // STREAM alone on a second row beside three empty cells. 3 + 2 reads
-          // as a block. 224px is the width `useAnchoredMenu` is told about, so
-          // the panel cannot hang off the left of the screen.
+          // as a block. 224px is the width `useAnchoredMenu` is told about as
+          // its FIRST GUESS; it then measures the mounted panel (larger text
+          // widens a rem width), so the panel cannot hang off the left of the
+          // screen.
           //
           // CAPPED TO THE ROOM IT OPENS INTO, and it scrolls past that. A
           // `fixed` panel cannot be scrolled to by the page, and the speed

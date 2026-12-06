@@ -36,6 +36,8 @@ import { ServiceWorkerRegister } from '@/components/sw-register';
 import { UnofficialAppNotice } from '@/components/unofficial-app-notice';
 import { Player } from '@/components/player';
 import { TabBar } from '@/components/tab-bar';
+import { NewCheckOnOpen } from '@/components/new-check-on-open';
+import { TopBlurGuard } from '@/components/top-blur-guard';
 import { WalletModalHost } from '@/components/wallet-modal-host';
 import { FavoritesPrivacyPrompt } from '@/components/favorites-privacy';
 import { ErrorBoundary } from '@/components/error-boundary';
@@ -265,12 +267,19 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               both go cream in light mode, and a strip underneath them would be
               covered exactly when a modal is open. The status bar has to stay
               readable over every surface, so this is the topmost layer in the
-              app. Anything new that outranks it re-opens this bug. */}
+              app. Anything new that outranks it re-opens this bug. The one
+              exception is <TopBlurGuard> below: it sits in the browser's top
+              layer, above every z-index, but it is zero-size and transparent
+              and draws nothing, so the strip still shows. */}
         <div
           aria-hidden
           className="fixed inset-x-0 top-0 z-[70] pointer-events-none"
           style={{ height: 'env(safe-area-inset-top, 0px)', background: '#0a0a08' }}
         />
+        {/* iOS 27 blurs the top of a Home Screen app; a top-layer `::backdrop`
+            turns that off. Renders nothing outside iOS Home Screen mode. See
+            components/top-blur-guard.tsx. */}
+        <TopBlurGuard />
         <div aria-hidden className="fixed inset-0 pointer-events-none">
           {/* quality={40}, not the default 75. This is the LCP element on every
               route, and it renders under the `bg-ink/75` overlay directly
@@ -336,6 +345,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             Outside the Player boundary on purpose: losing playback should not
             also lose the way to /favorites. */}
         <TabBar />
+        {/* Renders nothing: runs the New checks when the app opens and when it
+            comes back, so the New tab's number is current on every route. */}
+        <NewCheckOnOpen />
         {/* The beta site only: an installed app has no address bar to say which
             site this is. On the screen edge and not in <AppHeader>, which has a
             38px height limit and no spare width at 390px. `z-[65]` keeps it in

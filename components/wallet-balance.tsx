@@ -523,3 +523,42 @@ export function WalletRelayNotice({ wallet }: { wallet: WalletBalanceState }) {
     </p>
   );
 }
+
+/**
+ * The balance at the top of the wallet modal's first screen, for the NWC and
+ * WebLN cards (Spark's `<ReadyPanel>` keeps its own, so a Spark wallet shows ONE
+ * number). One `useWalletBalance` call for the modal: it renders inside the rail
+ * card, which is mounted once per modal open and only hidden on the other
+ * screens, so it reads on open and on `payment_sent` while the modal is open,
+ * and never after it closes.
+ *
+ * It keeps the two rules the other surfaces keep. A number the connection's
+ * budget caps wears `≤` and says so; and while the wallet relay is unreachable
+ * it shows `<WalletRelayNotice>` INSTEAD of the number, which would be the
+ * cached one and read as a wallet that works.
+ */
+export function RailBalance({ rail }: { rail: 'nwc' | 'webln' }) {
+  const wallet = useWalletBalance(rail);
+  if (wallet.unreachable) return <WalletRelayNotice wallet={wallet} />;
+  if (wallet.rail === null || wallet.balance === null) return null;
+  const formatted = wallet.balance.toLocaleString();
+  return (
+    <div className="flex items-baseline gap-2" data-wallet-balance>
+      <span
+        className="font-display text-3xl leading-none tabular-nums"
+        title={wallet.budget ? `${formatted} sats spendable — ${budgetTitle(wallet.budget)}` : undefined}
+      >
+        {wallet.budget ? '≤' : ''}{formatted}
+      </span>
+      <span className="text-[11px] text-muted">{wallet.budget ? 'sats spendable' : 'sats'}</span>
+      <button
+        type="button"
+        onClick={wallet.recheck}
+        className="ml-auto btn-mini"
+        aria-label="Refresh balance"
+      >
+        ↻
+      </button>
+    </div>
+  );
+}

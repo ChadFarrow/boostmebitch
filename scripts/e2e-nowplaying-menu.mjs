@@ -310,7 +310,7 @@ t.ok('a press opens the wallet', await until(`!!document.querySelector('[role="d
 await wait(800); // past any history step: the modal must still be there
 const w = JSON.parse(await js(`JSON.stringify((() => { const d = ${DIALOG}; if (!d) return null; const r = d.getBoundingClientRect();
   const hit = document.elementFromPoint(r.left + r.width / 2, r.top + Math.min(60, r.height / 2));
-  return { onTop: !!hit && d.contains(hit), player: ${PLAYER_OPEN}, connected: /streaming sats/i.test(d.innerText) }; })())`));
+  return { onTop: !!hit && d.contains(hit), player: ${PLAYER_OPEN}, connected: !!d.querySelector('[data-wallet-row]') }; })())`));
 t.ok('…and it stays open', !!w, JSON.stringify(w));
 t.ok('…on top of the player, not under it', !!w?.onTop, JSON.stringify(w));
 t.ok('…with the player still open under it', !!w?.player, JSON.stringify(w));
