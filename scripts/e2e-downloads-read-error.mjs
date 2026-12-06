@@ -104,6 +104,10 @@ t.ok('it says it could not read the downloads', (await text()).includes(COULDNT)
 t.ok('...and that they are not deleted', (await text()).includes('They are not deleted'));
 t.ok('↻ TRY AGAIN is offered', await js(`!!${tryAgain}`));
 t.ok('DELETE ALL is not offered', !/DELETE ALL/.test(await text()));
+// Nor a section's DELETE (Podcasts, Music): it would take downloads nobody can
+// see. And Podcasts may not claim it has none — the read did not answer.
+t.ok('no section DELETE is offered', await js(`!document.querySelector('[data-dl-section-delete]')`));
+t.ok('Podcasts does not claim it has none', !(await text()).includes('No podcast episodes downloaded'));
 
 // ------------------------------------------------------------------------------------
 section('2. Opens work again, and ↻ TRY AGAIN is pressed');

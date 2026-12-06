@@ -63,7 +63,7 @@
 // signature.
 
 import { DOWNLOAD_GATE_TICK_MS, MAX_DOWNLOAD_BYTES, MAX_RESTARTS, ORPHAN_RUN_MS, PARTIAL_KEEP_MS, PART_BYTES, PART_MAX_AGE_MS, blobMediaType, canContinue, dueOnOpen, heldPrefix, openVerdict, orphanRuns, partialEndVerdict, partsVerdict, restBytes, savedWords, MAX_EMPTY_PIECES, MAX_PIECES, PROXY_PIECE_MS, PROXY_START_HEADER, PROXY_TIME_LIMIT_MS, PROXY_TOTAL_HEADER, PROXY_VALIDATOR_HEADER, brokeOffMessage, brokenReadMessage, endPieceAt, endedLong, isQuotaError, noSpaceMessage, storeFailedMessage, parseResumeFrom, pieceMatches, pieceVerdict, resumeVerdict, sourceValidator, stoppedShortMessage, DownloadSlots, MAX_DOWNLOADS_AT_ONCE, SLOW_DOWNLOAD_BYTES_PER_SEC, SLOW_DOWNLOAD_WINDOW_MS, albumPlan, batchStep, groupDownloads, newEpisodesBatchPlan, chaptersRequestUrl, downloadFailureMessage, downloadKey, isDownloadable, proxiedAudioUrl, roomVerdict, transcriptRequestUrl } from '../lib/downloads/download-rules.ts';
-import { deletesAfterPlay, downloadEpisodeId, isHlsUrl } from '../lib/util.ts';
+import { deletesAfterPlay, downloadEpisodeId, downloadSection, isHlsUrl } from '../lib/util.ts';
 import { readFileSync } from 'node:fs';
 import { importFreeProblems, explainImportFree } from './import-free.mjs';
 import { replayVectors } from './replay-vectors.mjs';
@@ -498,6 +498,32 @@ section('Delete after playing keeps a file whose medium is not known');
   check("an album ('music') is kept", 'music', false, { alsoNaive: true });
   check("a playlist ('musicL') is kept", 'musicL', false, { alsoNaive: true });
   check("'Music', any case, is kept", 'Music', false, { alsoNaive: true });
+}
+
+// ---------------------------------------------------------------------------
+section('/downloads puts a download in Podcasts exactly when delete after playing may remove it');
+// ---------------------------------------------------------------------------
+{
+  // Chad, 2026-12-06: music is downloaded to keep, a podcast episode to hear
+  // once — so the page shows two sections, and the switch sits in Podcasts.
+  // The section IS the switch's boundary: a row under Podcasts is one the switch
+  // can remove, a row under Music one it never does. An unknown medium (a
+  // record from before `feedMedium`, a playlist's track) is therefore MUSIC.
+  const check = (label, medium, expected, opts = {}) => {
+    compare(label, downloadSection(medium), expected);
+    vectors.push({ label, kind: 'section', args: [medium], alsoNaive: !!opts.alsoNaive });
+  };
+  check('a record from before feedMedium existed is music (kept)', undefined, 'music');
+  check('a null medium is music (kept)', null, 'music');
+  check("a feed that declared no medium ('') is a podcast", '', 'podcasts', { alsoNaive: true });
+  check("'podcast' is a podcast", 'podcast', 'podcasts', { alsoNaive: true });
+  check("an album ('music') is music", 'music', 'music', { alsoNaive: true });
+  check("a playlist ('musicL') is music", 'musicL', 'music');
+  check("'Music', any case, is music", 'Music', 'music');
+  // The two rules can never disagree, whatever medium a future feed writes.
+  for (const m of [undefined, null, '', 'podcast', 'music', 'musicL', 'Music', 'video', 'audiobook', 'newsletter', 'podcastL']) {
+    compare(`section and delete-after-play agree on ${JSON.stringify(m)}`, downloadSection(m), deletesAfterPlay(m) ? 'podcasts' : 'music');
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1378,6 +1404,9 @@ section('Every vector above is replayed against the obvious wrong version');
   // What someone writes when "podcast episodes only" looks like a medium test:
   // anything that is not music goes — including a medium nobody recorded.
   const naiveDelAfter = (m) => !['music', 'musicl'].includes(String(m ?? '').toLowerCase());
+  // "Music is music, everything else is a podcast": an old record and a
+  // playlist's track land under Podcasts, beside a switch that keeps them.
+  const naiveSection = (m) => (m === 'music' ? 'music' : 'podcasts');
   // The wording that shipped: ONE sentence for both causes, blaming the network
   // for a host that was up and serving the same file to <audio>.
   const naiveMsg = (host) => `Could not reach ${host} to download this episode.`;
@@ -1526,6 +1555,7 @@ section('Every vector above is replayed against the obvious wrong version');
         case 'transcript': return JSON.stringify(real ? transcriptRequestUrl(...v.args) : naiveDoc(...v.args));
         case 'episodeId': return JSON.stringify(real ? downloadEpisodeId(...v.args) : naiveEpisodeId(...v.args));
         case 'delAfter': return JSON.stringify(real ? deletesAfterPlay(...v.args) : naiveDelAfter(...v.args));
+        case 'section': return JSON.stringify(real ? downloadSection(...v.args) : naiveSection(...v.args));
         case 'msg': return JSON.stringify(real ? downloadFailureMessage(...v.args) : naiveMsg(...v.args));
         case 'proxy': return JSON.stringify(real ? proxiedAudioUrl(...v.args) : naiveProxy(...v.args));
         case 'album': return JSON.stringify(real ? albumPlan(...v.args) : naiveAlbum(...v.args));

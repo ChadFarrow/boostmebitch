@@ -465,8 +465,8 @@ link, the first track stored, the third never requested.
 
 Asked for in issue #460 by a listener who downloads everything in their queue:
 *"can you add a setting that deletes a download after i finish playing it"*.
-`storage.deleteAfterPlay` (`bmb:dl_delete_played`), a switch on `/downloads`,
-**off by default**. It does not contradict the rule above: that rule forbids the
+`storage.deleteAfterPlay` (`bmb:dl_delete_played`), a switch in the Podcasts
+section of `/downloads`, **off by default**. It does not contradict the rule above: that rule forbids the
 APP from deciding to delete; this is the listener deciding, once, in advance.
 
 - **The trigger is the `<audio>` element's `ended`, and nothing else.** It is
@@ -579,6 +579,39 @@ stays. Pinned by `npm run e2e:downloadsread` (8 of 15 fail on the old manager).
 
 **DELETE ALL is a two-press confirm, not `window.confirm`.** In the installed PWA a
 native dialog is a system sheet over the app.
+
+### Podcasts and music are two sections
+
+Asked for by Chad, 2026-12-06: *"I want my podcast and my music to be separate"*,
+and the DELETE ALL *"should be for podcast or music or all … if you download
+[music], you want to keep it longer than you would, say, a podcast."* The page
+lists the finished downloads in a **Podcasts** section, then a **Music** section,
+each with its count, size and its own DELETE. The "Not finished" list stays one
+list above them, and the top DELETE ALL still takes everything.
+
+- **The section is the switch's own boundary.** `downloadSection(feedMedium)`
+  (`lib/util.ts`, pinned by `check:downloads`) is defined FROM
+  `deletesAfterPlay`, so a row under Podcasts is one "delete after playing" may
+  remove and a row under Music one it never does. A record with no medium (one
+  from before `feedMedium`, a playlist's track — see "Delete after playing")
+  is therefore listed under **Music**, the side that keeps. The obvious rule,
+  "`music` is music, the rest are podcasts", puts those beside a switch that
+  will not touch them; that is a vector.
+- **The switch sits in Podcasts**, and its sentence says music is never
+  removed. Podcasts always renders, because a listener sets the switch before
+  anything is downloaded; Music renders only with rows. Podcasts says *"No
+  podcast episodes downloaded."* only beside music: an empty library is said
+  once, by the page's own line, and never while the read failed.
+- **A section's DELETE asks first**, in the shape of a show group's: a sentence
+  with the count and the size, an answer that names the count (`DELETE 9`), and
+  CANCEL. It takes that section's FINISHED downloads only, each by key. It is
+  hidden while the read failed, as DELETE ALL is.
+
+`npm run e2e:dlsections` seeds five records (two podcast episodes, two album
+tracks, one with no medium) and checks all of the above, including that DELETE
+in Podcasts leaves the three music records on disk. With `SHOTS=<dir>` it saves
+the review gate's screenshots: `review-screens.mjs` seeds localStorage only, and
+this page is empty without IndexedDB records.
 
 ### A show with two or more downloads is ONE entry that opens
 
