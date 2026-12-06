@@ -1,7 +1,7 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
 import type { Podcast } from '@/lib/types';
-import { storage, subscribeStreamRate, type StreamedEntry, type StreamMode } from '@/lib/storage';
+import { STREAM_RECEIPTS_OFFERED, storage, subscribeStreamRate, type StreamedEntry, type StreamMode } from '@/lib/storage';
 import { timeAgo } from '@/lib/format';
 import {
   streamShowKey,
@@ -333,7 +333,20 @@ export function receiptsWithheld(identity: unknown): ReceiptsWithheld {
 export const RECEIPTS_TITLE = 'Public record of my streaming payments';
 export const TOTALS_TITLE = 'Also publish a total per show or album';
 
-export function StreamReceipts({ recheck, tone = 'bolt' }: { recheck?: string; tone?: SwitchTone }) {
+type StreamReceiptsProps = { recheck?: string; tone?: SwitchTone };
+
+/**
+ * The receipts switches, or nothing while they are PARKED
+ * (`STREAM_RECEIPTS_OFFERED` in `lib/storage.ts`, Chad 2026-12-06). The gate is
+ * here, not in each host, so "Posting to Nostr" and the wallet's Streaming
+ * screen cannot disagree, and it is a wrapper because the switches hold state:
+ * a return before their hooks would break the rules of hooks.
+ */
+export function StreamReceipts(props: StreamReceiptsProps) {
+  return STREAM_RECEIPTS_OFFERED ? <StreamReceiptsSwitches {...props} /> : null;
+}
+
+function StreamReceiptsSwitches({ recheck, tone = 'bolt' }: StreamReceiptsProps) {
   const [on, setOn] = useState(() => storage.streamReceipts.get());
   const [totals, setTotals] = useState(() => storage.streamSummaries.get());
   const [landed, setLanded] = useState(true);

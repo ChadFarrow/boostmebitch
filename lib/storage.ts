@@ -884,6 +884,27 @@ function collapsedKeys(key: string) {
   };
 }
 
+/**
+ * Whether this build offers the streaming receipts and running totals
+ * (kind:3369 / kind:33369, `docs/value-playback.md`). **PARKED by default**
+ * (Chad, 2026-12-06: "I don't think that's something we need to work on now";
+ * "just remove it from the UI and stuff, but definitely keep the code").
+ *
+ * `NEXT_PUBLIC_STREAM_RECEIPTS=1` at BUILD time brings the feature back as it
+ * was: the switches in "Posting to Nostr" and the wallet's Streaming screen,
+ * and the publishing behind them. Written as the literal
+ * `process.env.NEXT_PUBLIC_…` so Next inlines it into the browser bundle.
+ *
+ * While parked, `streamReceipts.get()` and `streamSummaries.get()` answer
+ * `false`. Every publish path reads them first (the receipt and the summary
+ * queue in `lib/v4v/streaming.ts`, the summary flush in
+ * `lib/nostr/value-playback.ts`), so nothing publishes, also for a listener who
+ * opted in before the park. The stored opt-ins are removed once per page load
+ * (the end of this file), so a listener is not opted in silently when the
+ * feature comes back.
+ */
+export const STREAM_RECEIPTS_OFFERED: boolean = process.env.NEXT_PUBLIC_STREAM_RECEIPTS === '1';
+
 export const storage = {
   npub: {
     get: () => safeGet(KEYS.npub),
@@ -1618,7 +1639,8 @@ export const storage = {
    * switch with no error anywhere — see the safeSet notes in CLAUDE.md.
    */
   streamReceipts: {
-    get: (): boolean => safeGet(KEYS.streamReceipts) === '1',
+    // Parked unless STREAM_RECEIPTS_OFFERED: off, whatever is stored.
+    get: (): boolean => STREAM_RECEIPTS_OFFERED && safeGet(KEYS.streamReceipts) === '1',
     set: (v: boolean): boolean => safeSet(KEYS.streamReceipts, v ? '1' : '0'),
   },
 
@@ -1639,7 +1661,8 @@ export const storage = {
    * lookup. That is enough of a difference to be its own switch.
    */
   streamSummaries: {
-    get: (): boolean => safeGet(KEYS.streamSummaries) === '1',
+    // Parked unless STREAM_RECEIPTS_OFFERED: off, whatever is stored.
+    get: (): boolean => STREAM_RECEIPTS_OFFERED && safeGet(KEYS.streamSummaries) === '1',
     set: (v: boolean): boolean => safeSet(KEYS.streamSummaries, v ? '1' : '0'),
   },
 
@@ -3179,3 +3202,12 @@ export const storage = {
     },
   },
 };
+
+// The park's clean-up (see STREAM_RECEIPTS_OFFERED): an opt-in stored before the
+// streaming receipts were parked is forgotten, so it cannot turn publishing back on
+// by itself in a later build that offers them. Once per page load; nothing on the
+// server (safeRemove does nothing outside a browser).
+if (!STREAM_RECEIPTS_OFFERED) {
+  safeRemove(KEYS.streamReceipts);
+  safeRemove(KEYS.streamSummaries);
+}
