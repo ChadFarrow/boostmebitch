@@ -192,6 +192,9 @@ page.on(async (m) => {
 
 await send('Page.addScriptToEvaluateOnNewDocument', { source: `
   (() => {
+    // Scenario 5k turns the extension OFF for some loads: an iPhone signed in
+    // with Clave has no window.nostr at all until the bunker adapter installs.
+    if (localStorage.getItem('e2e:no-ext') === '1') return;
     const waiting = new Map(); let n = 0;
     window.__bmbResolve = (rid, r) => { const p = waiting.get(rid); waiting.delete(rid); r.err ? p.reject(new Error(r.err)) : p.resolve(r.out); };
     const call = (fn, ...args) => new Promise((resolve, reject) => {
@@ -470,6 +473,10 @@ console.log('\n--- 5. A REAL NIP-46 bunker: no cold-start decrypt, and an error 
   // local relay round trip is a few milliseconds — far too short to aim at.
   // Zero everywhere else, so no other scenario changes timing.
   let replyDelayMs = 0;
+  // Scenario 5k: hold the NEXT `connect` answer (one only), so the page-load
+  // restore finishes this long after the page starts. That is the iPhone shape:
+  // Clave is woken by a push and answers seconds after the mute list was read.
+  let connectDelayMs = 0;
 
   const relayWs = new WebSocket(`ws://127.0.0.1:${PORT}`);
   await new Promise((r) => relayWs.addEventListener('open', r));
@@ -502,6 +509,12 @@ console.log('\n--- 5. A REAL NIP-46 bunker: no cold-start decrypt, and an error 
       try { reply = { id: req.id, result: JSON.stringify(finalizeEvent(JSON.parse(req.params[0]), sk)) }; }
       catch (e) { reply = { id: req.id, error: String((e && e.message) || e) }; }
     }
+    else if (req.method === 'nip44_encrypt' && signEnabled) {
+      // Behind the same flag as signing, for the same reason: 5k D needs a
+      // bunker that can write a list, and nothing before it was written for one.
+      try { reply = { id: req.id, result: nip44.v2.encrypt(req.params[1], convo) }; }
+      catch (e) { reply = { id: req.id, error: String((e && e.message) || e) }; }
+    }
     else if (req.method === 'nip44_decrypt') {
       // A bunker holds the user's key, so it can open a payload encrypted to
       // self. NIP-46 params are [third_party_pubkey, ciphertext]. Answering for
@@ -519,7 +532,9 @@ console.log('\n--- 5. A REAL NIP-46 bunker: no cold-start decrypt, and an error 
       content: nip44.v2.encrypt(JSON.stringify(reply), rpcKey),
     }, bunkerSk);
     const emit = () => relayWs.send(JSON.stringify(['EVENT', out]));
-    if (replyDelayMs > 0) setTimeout(emit, replyDelayMs); else emit();
+    const holdMs = req.method === 'connect' && connectDelayMs > 0 ? connectDelayMs : replyDelayMs;
+    if (req.method === 'connect') connectDelayMs = 0;
+    if (holdMs > 0) setTimeout(emit, holdMs); else emit();
   });
 
   const nip44Content = nip44.v2.encrypt(privateJson, convo);
@@ -658,6 +673,114 @@ console.log('\n--- 5. A REAL NIP-46 bunker: no cold-start decrypt, and an error 
   check('...with the private mute still applied',
     afterRewrite?.privatePubkeys?.includes(PRIVATE_MUTE), true);
   check('...and no notice, since the permission covered it', await noticeText(), null);
+
+  console.log('\n  5k. a bunker that answers LATE at a cold start: the half opens from the BUNKER');
+  // THE RACE BEHIND "IT SAYS MY MUTE LIST WASN'T OPENED" ON AN iPHONE. The
+  // page-load restore installs the bunker adapter only once the signer answers
+  // `connect` — Clave answers after a push wakes it, seconds in — while the mute
+  // list is read as soon as the relays answer. Everything above ran on a local
+  // relay where the restore wins by a mile, so the decrypt always found the
+  // adapter. Hold the `connect` answer and the read gets there first:
+  //  - with an extension in the page (Chad's Safari has one), the decrypt went
+  //    to THAT signer, `activeNostr()` falling back to `window.nostr`;
+  //  - with none, there was no cipher at all, and the half parked as
+  //    "⚠ Your signer couldn't open your private mute list" — a fault claimed
+  //    about a signer nobody had asked.
+  // Each load seeds a NEW ciphertext, so the device has not opened it before
+  // and the permission from 5c must spend a real decrypt.
+  // LIST_SIGNER_WAIT_MS in lib/nostr/signer.ts: how long the read waits for a
+  // restore still on the wire. A plain .mjs cannot import the .ts constant.
+  const SIGNER_WAIT_MS = 20000;
+  const lateLoad = async ({ ext, delayMs, at }) => {
+    const content = nip44.v2.encrypt(privateJson, convo);
+    seedMuteList(content, at);
+    await js(`(() => { ${ext ? `localStorage.removeItem('e2e:no-ext')` : `localStorage.setItem('e2e:no-ext', '1')`}; return 1; })()`);
+    connectDelayMs = delayMs;
+    calls.length = 0;
+    seen.length = 0;
+    await send('Page.navigate', { url: APP });
+    return content;
+  };
+
+  // A. An extension in the page, and the bunker 5 s late.
+  let lateContent = await lateLoad({ ext: true, delayMs: 5000, at: T0 + 900 });
+  await wait(18000);
+  check('A: no decrypt reached the page\'s own window.nostr',
+    calls.some((c) => c.endsWith('.decrypt')), false);
+  check('A: the BUNKER was asked, once it answered', seen.includes('nip44_decrypt'), true);
+  check('A: the new ciphertext is the one remembered', (await readMuted())?.knownPrivateContent, lateContent);
+  check('A: no notice', await noticeText(), null);
+
+  // B. No extension (an iPhone with Clave), the bunker 5 s late.
+  lateContent = await lateLoad({ ext: false, delayMs: 5000, at: T0 + 950 });
+  await wait(18000);
+  check('B: the bunker was asked', seen.includes('nip44_decrypt'), true);
+  check('B: the new ciphertext is the one remembered', (await readMuted())?.knownPrivateContent, lateContent);
+  check('B: no notice, and no "couldn\'t open" claim', await noticeText(), null);
+  check('B: no dot on the closed menu either', (await closedSigns()).dot, false);
+
+  // C. The bunker later than the read will wait — later, in fact, than the
+  // restore itself waits (BUNKER_CALL_TIMEOUT_MS, 30 s), so the restore ends
+  // `unreachable`: what an iPhone relaunch often gets. The half stays shut for
+  // now and says so CALMLY, since nothing failed. The reconnect ladder tries
+  // again 2 s after the failure (BUNKER_RETRY_GAPS_MS), the signer answers that
+  // one at once, and the half must then open BY ITSELF, with no press.
+  // The read's wait starts when it reaches the decrypt, after the relays have
+  // answered — not at the navigation — so the notice is polled for rather than
+  // read at a guessed moment.
+  const lateDelay = SIGNER_WAIT_MS + 15000;
+  const lateStarted = Date.now();
+  lateContent = await lateLoad({ ext: false, delayMs: lateDelay, at: T0 + 1000 });
+  await wait(SIGNER_WAIT_MS - 2000);
+  let lateNotice = null;
+  while (lateNotice === null && Date.now() - lateStarted < lateDelay - 2000) {
+    lateNotice = await noticeText();
+    if (lateNotice === null) await wait(1000);
+  }
+  check('C: while the signer is away, the calm wording', /wasn/i.test(lateNotice ?? ''), true);
+  check('...never the "couldn\'t open" one', /couldn/i.test(lateNotice ?? ''), false);
+  check('...and nothing was asked of anyone yet', seen.some((m) => m.endsWith('_decrypt')), false);
+  await wait(Math.max(0, lateDelay - (Date.now() - lateStarted)) + 10000);
+  check('C: once it answered, the bunker was asked', seen.includes('nip44_decrypt'), true);
+  check('C: the half opened with no press', (await readMuted())?.knownPrivateContent, lateContent);
+  check('C: the notice went by itself', await noticeText(), null);
+
+  // D. A PUBLISH in the same window. `publishMuteList` writes decoded private
+  // entries as PUBLIC p-tags when the signer has no cipher — right for a signer
+  // that lacks one, a leak for a bunker that is merely reconnecting, because the
+  // page's extension (same key here) would still SIGN it. The load publishes by
+  // itself when this device is ahead of the relay and the half is one it has
+  // opened: seed the remembered ciphertext again, make the cache newer, and hold
+  // `connect`. Every kind:10000 that lands must keep the private mute private.
+  signEnabled = true;
+  const knownNow = (await readMuted())?.knownPrivateContent;
+  const dSeed = seedMuteList(knownNow, T0 + 1100);
+  await js(`(() => { const k = 'bmb:muted:' + ${JSON.stringify(npub)};
+    const v = JSON.parse(localStorage.getItem(k)); v.updatedAt = Math.floor(Date.now() / 1000);
+    localStorage.setItem(k, JSON.stringify(v)); localStorage.removeItem('e2e:no-ext'); return 1; })()`);
+  const publishedBefore = published.length;
+  connectDelayMs = 8000;
+  calls.length = 0;
+  seen.length = 0;
+  await send('Page.navigate', { url: APP });
+  await wait(20000);
+  const dPublished = published.slice(publishedBefore);
+  check('D: the load published the list (this device was ahead)', dPublished.length > 0, true);
+  check('D: no published list names the private mute in a PUBLIC tag',
+    dPublished.some((e) => e.tags.some((t) => t[0] === 'p' && t[1] === PRIVATE_MUTE)), false);
+  check('D: every published list carries it in the encrypted half',
+    dPublished.every((e) => { try { return nip44.v2.decrypt(e.content, convo).includes(PRIVATE_MUTE); } catch { return false; } }), true);
+  check('D: signed by the account, not left to the page\'s signer',
+    dPublished.every((e) => e.pubkey === pk) && !calls.includes('signEvent'), true);
+  check('...and the relay holds a newer list than the seed', dPublished.some((e) => e.created_at > dSeed.created_at), true);
+  signEnabled = false;
+
+  // Back to the footing 5d onward was written for: the extension stub in the
+  // page and the bunker installed. These bytes are known, so this load asks
+  // nothing.
+  connectDelayMs = 0;
+  await js(`(() => { localStorage.removeItem('e2e:no-ext'); return 1; })()`);
+  await send('Page.navigate', { url: APP }); await wait(20000);
 
   console.log('\n  5d. a QUEUED approval is asked again, on a NEW request id');
   // THE CLAVE SHAPE, and the only automated proof of it there can be.

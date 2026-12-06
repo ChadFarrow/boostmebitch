@@ -109,6 +109,43 @@ restores itself on load. `walletBackupWithheld` puts that on screen, and
 "Restore from Nostr" is `'user-initiated'`, spends the prompt on purpose, and
 already works.
 
+### A bunker that answers after the read (2026-12-06)
+
+**The page-load restore installs the bunker adapter only when the signer answers
+`connect`, and the mute list is read as soon as the relays answer.** On a local
+relay the restore always won, so `e2e:mutes` 5c passed; on an iPhone Clave
+answers after a push wakes it, and the read got there first. Until the adapter
+installs, `activeNostr()` falls back to `window.nostr`, so the decrypt went to
+**a Safari extension** when one was installed (another signer, maybe another
+key — and an *encrypt* there writes a backup the account cannot open), and with
+none the half parked as *"⚠ Your signer couldn't open your private mute list"*
+about a signer nobody had asked.
+
+- **`getNip04()` / `getNip44()` answer `null` for a `'bunker'` session until its
+  adapter is installed** (`cipherHost`). They never borrow the page's signer.
+- **`waitForListSigner()` is how a read waits**: true at once for every other
+  signer, true when the bunker installs, false when its restore settles without
+  one or after `LIST_SIGNER_WAIT_MS` (20 s). It listens to `subscribeSigner` and
+  `subscribeBunkerRestore`; it does not poll.
+- **A half left shut that way is `'withheld'`, never `'private-unreadable'`**,
+  and `hydrateMutes` opens it by itself when the adapter installs
+  (`openWhenSignerReturns`, one read per time the signer comes back). It does
+  this only when the decrypt was already allowed (`listDecryptOnLoadOk`).
+- **`publishMuteList` waits for it too, and publishes nothing if it does not
+  come.** With no cipher it writes decoded private entries as PUBLIC p-tags (the
+  fallback for a signer that lacks one), and the page's extension would still
+  sign that. The load publishes by itself when this device is ahead of the relay
+  and the half is one it has opened, so this needs no press to reach.
+
+Pinned by `e2e:mutes` 5k: an extension in the page and the bunker 5 s late; no
+extension and the bunker 5 s late; a restore that ends `unreachable`, after
+which the reconnect ladder brings the signer back and the half opens with no
+press; and a load that publishes during the wait, whose lists must keep the
+private mute encrypted and be signed by the bunker. **The favorites read is not changed and still has the race**: it does
+not wait, so in that window `getNip44()` now answers `null` instead of the
+extension, and its private half stays shut for that load — what it already did
+on a phone with no extension — instead of asking another signer.
+
 ### A bunker that answers with an error is not a bunker that is gone
 
 `trackBunkerCall` (`lib/nostr/bunker.ts`) flipped `bunkerStale` on **any**

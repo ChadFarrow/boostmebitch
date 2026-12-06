@@ -7,6 +7,7 @@ import {
   getNip44,
   withDecryptTimeout,
   decryptWithTimeout,
+  waitForListSigner,
   type DecryptPurpose,
 } from './signer';
 import { fetchLatestEvent } from './event-queries';
@@ -123,6 +124,12 @@ export async function fetchMutedPubkeys(
     decryptPrivate?: boolean;
     purpose?: DecryptPurpose;
     alreadyOpened?: (content: string) => boolean;
+    /**
+     * Called when the half was left shut because the session's bunker is not
+     * connected (yet) — not a refusal, not a cipher this signer lacks. The
+     * hydrator says that calmly and opens the half when the signer is back.
+     */
+    onSignerAbsent?: () => void;
   },
 ): Promise<MuteListState | null> {
   const decryptPrivate = opts?.decryptPrivate ?? true;
@@ -179,6 +186,13 @@ export async function fetchMutedPubkeys(
         park('this device already opened this exact ciphertext — reusing it, not asking the signer');
       } else if (!decryptPrivate) {
         park('not spending a signer prompt here — the local cache still filters');
+      } else if (!await waitForListSigner()) {
+        // A bunker session whose signer has not answered since this page
+        // loaded. Asking `window.nostr` instead would ask ANOTHER signer (a
+        // Safari extension), and "no cipher" is not this signer's fault — see
+        // `cipherHost` in ./signer.
+        park('the signer is not connected yet — opening it when the signer is back');
+        opts?.onSignerAbsent?.();
       } else {
         const api = privateCipher === 'nip44' ? getNip44() : getNip04();
         if (!api) {
@@ -300,6 +314,16 @@ export async function publishMuteList(
   relays: string[],
   onPrivateContentKnown?: (content: string) => void,
 ): Promise<PublishedNote> {
+  // A BUNKER THAT IS STILL RECONNECTING IS NOT A SIGNER WITHOUT A CIPHER.
+  // While its adapter is not installed `getNip04()`/`getNip44()` answer null
+  // (`cipherHost` in ./signer), and the fallback below would then write every
+  // private mute as a PUBLIC p-tag — signed by whatever `window.nostr` the page
+  // has, a Safari extension holding the same key (`e2e:mutes` 5k D). So wait for
+  // it, and publish nothing if it does not come: the change stays on this device
+  // and the next publish carries it.
+  if (!await waitForListSigner()) {
+    throw new Error('[mutes] the signer is not connected — nothing published');
+  }
   // Before the encrypt, which is the first thing here that asks a signer.
   assertOwnerSignedIn(owner);
   const tags: string[][] = [];

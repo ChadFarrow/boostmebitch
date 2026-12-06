@@ -17,7 +17,7 @@ import {
   type MuteListState,
 } from './mutes';
 import { resolvePublishRelays } from './relays';
-import { listDecryptOnLoadOk, type DecryptPurpose } from './signer';
+import { isBunkerActive, listDecryptOnLoadOk, subscribeSigner, type DecryptPurpose } from './signer';
 import type { NostrIdentity } from './auth';
 
 /**
@@ -97,10 +97,16 @@ export async function hydrateMutes(
   // already decoded — which, since an unlock became a standing permission, was
   // every cold start. It reads the cache at the moment of the decision; see
   // `fetchMutedPubkeys`.
+  // Set when the half stayed shut only because the session's bunker had not
+  // answered yet (`waitForListSigner`). Nothing was asked and nothing failed,
+  // so it is reported as withheld, never as "couldn't open", and the half is
+  // opened when the signer comes back — see `openWhenSignerReturns`.
+  let signerAbsent = false;
   const muteEvent = await fetchMutedPubkeys(identity.pubkey, relays, {
     decryptPrivate,
     purpose,
     alreadyOpened: (content) => storage.muted.get(identity.npub).knownPrivateContent === content,
+    onSignerAbsent: () => { signerAbsent = true; },
   });
 
   if (!signedIn()) return;
@@ -193,7 +199,7 @@ export async function hydrateMutes(
     // REPORT ON THE RESOLVED STATE, not on the raw read. `adopted` is what the
     // app is actually working from, and it is the only one of the two that knows
     // the blob was reopened.
-    reportPrivateHalf(adopted, decryptPrivate);
+    reportPrivateHalf(adopted, decryptPrivate && !signerAbsent);
   } else {
     // Local is ahead. Keep our pubkeys + non-`p` tags, but adopt the relay's
     // non-`p` tags too so cross-client hashtag mutes survive.
@@ -222,7 +228,7 @@ export async function hydrateMutes(
     };
     storage.muted.set(identity.npub, merged);
     setMutes(merged);
-    reportPrivateHalf(merged, decryptPrivate);
+    reportPrivateHalf(merged, decryptPrivate && !signerAbsent);
     schedulePublishMuteList(
       owner,
       () => storage.muted.get(identity.npub),
@@ -230,6 +236,46 @@ export async function hydrateMutes(
       (content) => storage.muted.rememberPrivateContent(identity.npub, content),
     );
   }
+
+  if (signerAbsent && useApp.getState().mutesSync === 'degraded') openWhenSignerReturns(identity);
+}
+
+// The one pending "open it when the signer is back". One at a time: a second
+// read that also found the signer away replaces the first's.
+let signerReturnStop: (() => void) | null = null;
+
+/**
+ * Open the private half by itself once the session's bunker installs.
+ *
+ * WITHOUT THIS THE NOTICE WOULD WAIT FOR A PRESS THAT IS NOT NEEDED. The read
+ * runs once per page load, and on an iPhone the bunker can install after it —
+ * a relaunch whose restore came back `unreachable` and was revived a minute
+ * later, or a Clave that answered after `LIST_SIGNER_WAIT_MS`. The user already
+ * granted the decrypt (`listDecryptOnLoadOk` was true, or there would be no
+ * `signerAbsent`), so the second read spends nothing they have not agreed to.
+ *
+ * Driven by the signer's own event (`activateBunkerSigner` → `subscribeSigner`),
+ * never a timer, so it costs at most one read per time the signer comes back.
+ * It re-checks the account and the status at that moment: a sign-out, a switch
+ * or a press that already opened the half each make it do nothing.
+ */
+function openWhenSignerReturns(identity: NostrIdentity): void {
+  signerReturnStop?.();
+  const fire = () => {
+    if (!isBunkerActive()) return;
+    stop();
+    const { identity: now, mutesSync } = useApp.getState();
+    if (now?.pubkey !== identity.pubkey || mutesSync !== 'degraded') return;
+    void hydrateMutes(identity).catch(() => { /* it reports its own state */ });
+  };
+  const unsubscribe = subscribeSigner(fire);
+  const stop = () => {
+    unsubscribe();
+    if (signerReturnStop === stop) signerReturnStop = null;
+  };
+  signerReturnStop = stop;
+  // It may have installed between the read giving up and this line.
+  fire();
 }
 
 /**
@@ -242,9 +288,10 @@ export async function hydrateMutes(
  * other symptom.
  *
  * The two reasons are not interchangeable. `decryptPrivate` false means we
- * chose not to ask — nothing is wrong and the control simply spends the prompt.
- * True means we asked and it did not open, which is worth a retry and may mean
- * this signer does not implement the cipher the list is written in.
+ * did not ask — we chose not to, or the session's bunker was not connected yet —
+ * so nothing is wrong and the control simply spends the prompt. True means we
+ * asked and it did not open, which is worth a retry and may mean this signer
+ * does not implement the cipher the list is written in.
  */
 function reportPrivateHalf(read: MuteListState, decryptPrivate: boolean): void {
   const setMutesSync = useApp.getState().setMutesSync;
