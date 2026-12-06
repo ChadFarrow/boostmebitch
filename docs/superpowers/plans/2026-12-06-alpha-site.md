@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans (workspace rule 10: plans run inline). Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** `alpha.boostmebitch.com` serves the branch `alpha`, a copy of the branch under test, with an `ALPHA` tag.
+**Goal:** `alpha.boostmebitch.com` serves the branch `alpha`, which holds the code of the branch under test, with an `ALPHA` tag.
 
 **Architecture:** `lib/beta.ts` gains a second build flag and one `SITE_STAGE`; the tag, `noindex` and the report site read it. The branch and the domain are git and Vercel steps, not code.
 
