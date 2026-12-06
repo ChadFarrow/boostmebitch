@@ -222,6 +222,8 @@
     "e2e:slowdl": "node scripts/e2e-slow-download.mjs",
     "e2e:audiopieces": "node scripts/e2e-audio-pieces.mjs",
     "e2e:storagefull": "node scripts/e2e-storage-full.mjs",
+    "e2e:dlmemory": "node scripts/e2e-download-memory.mjs",
+    "e2e:dlprobe": "node scripts/e2e-download-memory-probe.mjs",
     "e2e:newmusic": "node scripts/e2e-new-music.mjs",
     "e2e:newopen": "node scripts/e2e-new-check-open.mjs",
     "e2e:topblur": "node scripts/e2e-top-blur.mjs",
