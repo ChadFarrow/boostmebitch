@@ -5633,6 +5633,22 @@ export function deletesAfterPlay(feedMedium: string | null | undefined): boolean
   return !playsAsTracks({ medium: feedMedium || undefined });
 }
 
+export type DownloadSection = 'podcasts' | 'music';
+
+/**
+ * Which section of `/downloads` a download is listed in. Takes the record's
+ * `feedMedium`, as `deletesAfterPlay` does.
+ *
+ * Asked for by Chad, 2026-12-06: music is downloaded to keep, a podcast episode
+ * to hear once, so the page lists them apart and "delete after playing" sits in
+ * Podcasts. **The section IS that switch's boundary, so it is defined from
+ * it**: a row under Podcasts is one the switch may remove, a row under Music one
+ * it never does. An unknown medium is therefore MUSIC — the side that keeps.
+ */
+export function downloadSection(feedMedium: string | null | undefined): DownloadSection {
+  return deletesAfterPlay(feedMedium) ? 'podcasts' : 'music';
+}
+
 /**
  * The speeds the SPEED tile cycles through. 3.5× and 5× are NOT in it: each
  * has a tile of its own (`FAST_PLAYBACK_RATES`), because reaching 5× by
