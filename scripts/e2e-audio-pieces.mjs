@@ -35,6 +35,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { BRAND } from '../lib/brand.ts';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { RESET_DOWNLOADS, STORED_FILES } from './dl-storage.mjs';
 
 const APP = process.env.APP_URL ?? 'http://127.0.0.1:3000';
 await requireApp(`${APP}/privacy`, `Nothing is serving ${APP}. Start it with \`npm run dev\` in another terminal.`);
@@ -149,8 +150,7 @@ async function open() {
   const marks = { [show.podcastGuid]: nowSec() };
   const rec = { checkedAt: Date.now(), marks, seeded: marks, rows: [row] };
   await js(`(async () => { localStorage.clear();
-    await new Promise((r) => { const d = indexedDB.deleteDatabase('BmbDownloadsDB'); d.onsuccess = d.onerror = d.onblocked = () => r(); });
-    for (const k of await caches.keys()) await caches.delete(k);
+    ${RESET_DOWNLOADS}
     ${LIGHT ? "localStorage.setItem('bmb:theme', 'light');" : ''}
     localStorage.setItem('bmb:favorites:guest', ${JSON.stringify(JSON.stringify(favs))});
     localStorage.setItem('bmb:newmarks:guest', ${JSON.stringify(JSON.stringify(rec))});
@@ -171,21 +171,11 @@ const outcome = (ms) => until(`(() => {
   if (document.querySelector('button[aria-label="Remove the download of Episode A"]')) return { done: true };
   return null;
 })()`, ms);
-/** Every audio file in the downloads bucket: its size and SHA-256. */
-const stored = () => js(`(async () => {
-  const out = [];
-  for (const name of await caches.keys()) {
-    if (!/download/.test(name)) continue;
-    const cache = await caches.open(name);
-    for (const req of await cache.keys()) {
-      const blob = await (await cache.match(req)).blob();
-      if (blob.size < 100_000) continue;
-      const sha = [...new Uint8Array(await crypto.subtle.digest('SHA-256', await blob.arrayBuffer()))].map((b) => b.toString(16).padStart(2, '0')).join('');
-      out.push({ size: blob.size, sha });
-    }
-  }
-  return out;
-})()`);
+/** Every stored audio file, wherever its bytes are (scripts/dl-storage.mjs): its size and SHA-256. */
+const storage = () => js(STORED_FILES);
+const stored = async () => ((await storage())?.files ?? []).filter((f) => f.size >= 100_000).map((f) => ({ size: f.size, sha: f.sha }));
+/** Parts that no record names: what a refused download left behind. */
+const orphans = async () => (await storage())?.orphans ?? null;
 const LIGHT = process.env.SHOTS_LIGHT === '1';
 /** The row and its message, at 390 (as the run) and at 1280. */
 async function shot(name) {
@@ -223,6 +213,11 @@ await open();
     [answers[1]?.headers['x-range-start'], answers[1]?.headers['x-total-length'], answers[1]?.headers['x-expected-length'], answers[1]?.headers['x-source-validator']],
     [String(HALF), String(SIZE), String(SIZE - HALF), '"887e4d-49dc0818373c0"']);
   t.equal('one file is stored, byte for byte the host\'s', await stored(), [{ size: SIZE, sha: REF_SHA }]);
+  // A piece ends on a part's edge (downloads-cache.ts, `flush`), so each of the
+  // two answers is one part, and the type is the feed's (the route answers
+  // octet-stream on purpose).
+  const f = (await storage())?.files?.find((x) => x.size === SIZE);
+  t.equal('...as PARTS in IndexedDB, one per answer, with the feed\'s media type', f && { store: f.store, parts: f.parts, type: f.type }, { store: 'parts', parts: 2, type: 'audio/mpeg' });
 }
 
 // ---------------------------------------------------------------------------
@@ -235,6 +230,7 @@ await open();
   const end = await outcome(120_000);
   t.equal('the row says the episode changed', end, { error: 'The episode changed on its host while it downloaded. Retry it.' });
   t.equal('nothing is stored', await stored(), []);
+  t.equal('...and the part written before the refusal is deleted', await orphans(), []);
   t.equal('no horizontal overflow at 390px', await js('document.documentElement.scrollWidth - document.documentElement.clientWidth'), 0);
   await shot('new-row-changed');
 }
@@ -250,6 +246,7 @@ await open();
   t.equal('the row says how far it got', end, { error: 'The download stopped after 4.5 MB of 8.9 MB. Retry it.' });
   t.equal('one answer only: the rest was never asked for', answers.map((a) => a.from), [null]);
   t.equal('nothing is stored', await stored(), []);
+  t.equal('...and the part written before the refusal is deleted', await orphans(), []);
   await shot('new-row-stopped');
 }
 
@@ -264,6 +261,7 @@ await open();
   t.equal('the row says how far it got', end, { error: 'The download stopped after 4.5 MB of 8.9 MB. Retry it.' });
   t.equal('the rest was asked for once', answers.map((a) => a.from), [null, String(HALF)]);
   t.equal('nothing is stored', await stored(), []);
+  t.equal('...and the part written before the refusal is deleted', await orphans(), []);
 }
 
 // ---------------------------------------------------------------------------
@@ -280,6 +278,7 @@ await open();
   t.equal('the row says the episode changed', end, { error: 'The episode changed on its host while it downloaded. Retry it.' });
   t.equal('the rest was asked for once', answers.map((a) => a.from), [null, String(HALF)]);
   t.equal('nothing is stored — before, the longer file was stored as whole', await stored(), []);
+  t.equal('...and the part written before the refusal is deleted', await orphans(), []);
 }
 
 section('6. No page errors');

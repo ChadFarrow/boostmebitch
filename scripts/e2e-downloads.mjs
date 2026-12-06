@@ -34,6 +34,7 @@
 // profile, so the new one exited and the assertions quietly attached to the OLD
 // browser's storage. Nothing can attach to a port this run did not choose.
 import { MINI_BAR, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { storedFiles } from './dl-storage.mjs';
 
 const APP = process.env.APP_URL ?? 'http://127.0.0.1:3000';
 
@@ -256,12 +257,12 @@ if (process.env.E2E_DOWNLOADS_FULL === '1') {
     check('a row\'s ⋯ menu offers DOWNLOAD, and it starts', await downloadFirstOffered(), true);
     check('the row says it is downloaded', await waitDownloaded(), true);
     check('the button reached its downloaded state', await downloadedRowMenuSaysRemove(), true);
+    // The bytes are PARTS in IndexedDB since PR 3 of #821 (scripts/dl-storage.mjs
+    // reads either store, by name), so the count is of stored FILES.
+    const files = (await js(storedFiles({ hash: false })))?.files ?? [];
     record = await js(`
       (async () => {
-        const cache = await caches.open('bmb-downloads-v1');
-        const keys = (await cache.keys()).map(r => r.url);
-        const hit = keys.length ? await cache.match(keys[0]) : null;
-        const blob = hit ? await hit.blob() : null;
+        const files = ${JSON.stringify(files)};
         const recs = await new Promise((resolve) => {
           const req = indexedDB.open('BmbDownloadsDB');
           req.onsuccess = () => {
@@ -275,11 +276,12 @@ if (process.env.E2E_DOWNLOADS_FULL === '1') {
           // Reported, not just compared: a storage assertion that fails without
           // saying WHAT it saw sends the next reader guessing at whether the
           // record, the bytes or the key was the missing half.
-          cacheKeys: keys.length,
+          files: files.length,
+          store: files[0]?.store ?? null,
           records: recs.length,
-          keyIsEnclosureUrl: !!r && keys.includes(r.key),
-          bytesMatchRecord: !!blob && !!r && blob.size === r.sizeBytes,
-          type: blob?.type ?? null,
+          keyIsEnclosureUrl: !!r && files.some((f) => f.key === r.key),
+          bytesMatchRecord: !!files[0] && !!r && files[0].size === r.sizeBytes,
+          type: files[0]?.type ?? null,
           hasValue: !!r?.value,
           hasFeedGuid: !!r?.feedGuid,
           // The id it was LISTED under, never the feed id: see downloadEpisodeId.
@@ -290,8 +292,8 @@ if (process.env.E2E_DOWNLOADS_FULL === '1') {
     // The value block is the deliberate divergence from StableKraft, which
     // stores none — so a track played from its downloads page has no recipients
     // and cannot be boosted correctly.
-    check('stored under its enclosure URL, bytes match, value block kept', record, {
-      cacheKeys: 1, records: 1,
+    check('stored as parts under its enclosure URL, bytes match, value block kept', record, {
+      files: 1, store: 'parts', records: 1,
       keyIsEnclosureUrl: true, bytesMatchRecord: true, type: 'audio/mpeg', hasValue: true, hasFeedGuid: true,
       episodeIdKept: true,
     });
@@ -317,8 +319,13 @@ if (process.env.E2E_DOWNLOADS_FULL === '1') {
     check('audio.src is a blob: URL the decoder read', played, { isBlob: true, decoded: true });
 
     // iOS drops an origin's bytes without touching IndexedDB. This is that exact
-    // split state, produced deliberately.
-    await js(`(async () => { const c = await caches.open('bmb-downloads-v1'); for (const r of await c.keys()) await c.delete(r); return true; })()`);
+    // split state, produced deliberately: the record stays, its bytes go —
+    // wherever they were (the parts database closes the app's connection on
+    // `versionchange`, so the delete is not blocked).
+    await js(`(async () => {
+      const c = await caches.open('bmb-downloads-v1'); for (const r of await c.keys()) await c.delete(r);
+      await new Promise((r) => { const d = indexedDB.deleteDatabase('BmbDownloadPartsDB'); d.onsuccess = d.onerror = d.onblocked = () => r(); });
+      return true; })()`);
     await send('Page.navigate', { url: `${APP}/?podcast=${GUID}` });
     await wait(14000);
     await js(play);
@@ -1292,9 +1299,11 @@ console.log(`\n15. DELETE AFTER PLAYING: OFF BY DEFAULT, PODCASTS ONLY, UNKNOWN 
 console.log(`\n16. A DOWNLOAD STORED AS PARTS: IT PLAYS, A BROKEN ONE STREAMS, EVERY DELETE TAKES ITS PARTS`);
 // ---------------------------------------------------------------------------
 // PR 2 of the plan in #821 (docs/downloads.md, "A download stored as parts").
-// Nothing writes parts yet, so they are seeded here by the browser's own
-// IndexedDB API under the exact names, as every section above seeds the Cache
-// API: `BmbDownloadPartsDB` v1, store `parts` keyed by [key, run, index].
+// The parts are seeded here by the browser's own IndexedDB API under the exact
+// names, as every section above seeds the Cache API — so the broken, refused
+// and orphaned shapes can be made on purpose (the writer, PR 3, is driven by
+// e2e:audiopieces, e2e:storagefull, e2e:slowdl and e2e:dlmemory):
+// `BmbDownloadPartsDB` v1, store `parts` keyed by [key, run, index].
 // The database itself must be the APP's: the sweep opens it 15 s after the
 // first good library read, and this section waits for that before it writes.
 {
@@ -1441,7 +1450,18 @@ console.log(`\n16. A DOWNLOAD STORED AS PARTS: IT PLAYS, A BROKEN ONE STREAMS, E
   check('the parts download has a Play control', await press(GOOD.title), true);
   check('...and plays from local bytes, all 60 s of it',
     await p6.until(`(() => { const a = document.querySelector('audio'); return !!a && a.src.startsWith('blob:') && !a.paused && a.duration > 59 && a.currentTime < 30; })()`, 10000), true);
-  const joined = await p6.js(`(async () => { ${IDB} try { const b = await (await fetch(document.querySelector('audio').src)).blob(); return { size: b.size, type: b.type, sum: await sum(b) }; } catch (e) { return { error: String(e), src: document.querySelector('audio')?.src }; } })()`);
+  // One retry, LOGGED: twice (PR 2 and PR 3 of #821) this `fetch` of the
+  // playing blob: URL failed ("Failed to fetch") with another heavy Chrome
+  // running beside this one, while the element went on reading the same parts.
+  // 240 reads during deletes in one store did not fail (2026-12-06), so the
+  // sweep is not the cause. Alone it has never failed.
+  const readJoined = () => p6.js(`(async () => { ${IDB} try { const b = await (await fetch(document.querySelector('audio').src)).blob(); return { size: b.size, type: b.type, sum: await sum(b) }; } catch (e) { return { error: String(e), src: document.querySelector('audio')?.src }; } })()`);
+  let joined = await readJoined();
+  if (joined?.error) {
+    console.log(`  (the join read failed once and is retried: ${joined.error})`);
+    await wait(1000);
+    joined = await readJoined();
+  }
   check('...its three parts join to the very file, in order, with the stored type', joined, { size: seeded?.size, type: 'audio/wav', sum: seeded?.sum });
   // The last part starts at byte 800,000: (800000 - 44) / 16000 = 49.997 s.
   await p6.js(`(() => { document.querySelector('audio').currentTime = 55; return true; })()`);

@@ -1257,6 +1257,38 @@ export class DownloadSlots {
  */
 export const PART_BYTES = 8 * 1024 * 1024;
 
+/**
+ * The longest the writer holds bytes before it writes them as a part, even a
+ * part shorter than {@link PART_BYTES}. A live run then always has a part
+ * younger than this, so the sweep (`orphanRuns`, which waits
+ * {@link ORPHAN_RUN_MS}) can never take a run that is still downloading — on a
+ * link so slow that 8 MiB takes over an hour too. `check:downloads` holds it
+ * well under `ORPHAN_RUN_MS`.
+ */
+export const PART_MAX_AGE_MS = 10 * 60 * 1000;
+
+/** A media type (`audio/…` or `video/…`, no parameters), lower-cased, or `null`. */
+export function mediaType(raw: string | null | undefined): string | null {
+  const t = String(raw ?? '').split(';')[0].trim().toLowerCase();
+  return /^(audio|video)\/[a-z0-9][\w.+-]*$/.test(t) ? t : null;
+}
+
+/**
+ * The type a stored file's Blob carries: the first of the two that is a media
+ * type, else `audio/mpeg`. **Never a type that is not audio or video**: the
+ * Blob's URL is this origin's, and the type comes from a host or a feed — a
+ * `text/html` there would be a page of ours with a stranger's content. The
+ * writer asks it for EITHER store (parts, or the one Cache API entry of a
+ * browser that cannot keep a Blob in IndexedDB) with the host's `content-type` first (`null` for a download
+ * through `/api/audio`, which answers `application/octet-stream` on purpose)
+ * and the feed's `<enclosure type>` second; the reader asks it again with the
+ * record's `storedType` and `enclosureType`, so a record written by anything
+ * else is filtered at play time too.
+ */
+export function blobMediaType(first: string | null | undefined, second: string | null | undefined): string {
+  return mediaType(first) ?? mediaType(second) ?? 'audio/mpeg';
+}
+
 /** What the reader knows of one stored part: its place in the run and its length. */
 export interface StoredPart {
   index: number;

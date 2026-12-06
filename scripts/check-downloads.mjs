@@ -57,7 +57,7 @@
 // invent: the double redirect, the `.wav`, the query string that is part of the
 // signature.
 
-import { DOWNLOAD_GATE_TICK_MS, MAX_DOWNLOAD_BYTES, ORPHAN_RUN_MS, PART_BYTES, orphanRuns, partsVerdict, MAX_EMPTY_PIECES, MAX_PIECES, PROXY_PIECE_MS, PROXY_START_HEADER, PROXY_TIME_LIMIT_MS, PROXY_TOTAL_HEADER, PROXY_VALIDATOR_HEADER, brokeOffMessage, brokenReadMessage, endPieceAt, endedLong, isQuotaError, noSpaceMessage, storeFailedMessage, parseResumeFrom, pieceMatches, pieceVerdict, resumeVerdict, sourceValidator, stoppedShortMessage, DownloadSlots, MAX_DOWNLOADS_AT_ONCE, SLOW_DOWNLOAD_BYTES_PER_SEC, SLOW_DOWNLOAD_WINDOW_MS, albumPlan, batchStep, groupDownloads, newEpisodesBatchPlan, chaptersRequestUrl, downloadFailureMessage, downloadKey, isDownloadable, proxiedAudioUrl, roomVerdict, transcriptRequestUrl } from '../lib/downloads/download-rules.ts';
+import { DOWNLOAD_GATE_TICK_MS, MAX_DOWNLOAD_BYTES, ORPHAN_RUN_MS, PART_BYTES, PART_MAX_AGE_MS, blobMediaType, orphanRuns, partsVerdict, MAX_EMPTY_PIECES, MAX_PIECES, PROXY_PIECE_MS, PROXY_START_HEADER, PROXY_TIME_LIMIT_MS, PROXY_TOTAL_HEADER, PROXY_VALIDATOR_HEADER, brokeOffMessage, brokenReadMessage, endPieceAt, endedLong, isQuotaError, noSpaceMessage, storeFailedMessage, parseResumeFrom, pieceMatches, pieceVerdict, resumeVerdict, sourceValidator, stoppedShortMessage, DownloadSlots, MAX_DOWNLOADS_AT_ONCE, SLOW_DOWNLOAD_BYTES_PER_SEC, SLOW_DOWNLOAD_WINDOW_MS, albumPlan, batchStep, groupDownloads, newEpisodesBatchPlan, chaptersRequestUrl, downloadFailureMessage, downloadKey, isDownloadable, proxiedAudioUrl, roomVerdict, transcriptRequestUrl } from '../lib/downloads/download-rules.ts';
 import { deletesAfterPlay, downloadEpisodeId, isHlsUrl } from '../lib/util.ts';
 import { readFileSync } from 'node:fs';
 import { importFreeProblems, explainImportFree } from './import-free.mjs';
@@ -158,6 +158,7 @@ const PIECE_FNS = {
   // ...and the parts reader's two rules (PR 2 of #821).
   partsVerdict,
   orphanRuns,
+  blobMediaType,
 };
 /** A piece-rule vector, replayed against NAIVE_PIECE[fn]. */
 function checkPiece(label, fn, args, expected, { alsoNaive = false } = {}) {
@@ -1193,6 +1194,26 @@ section('orphanRuns: the sweep deletes a run no record names, and only once it h
     [[R('a', 'r0', NOW - 2 * H), R('a', 'r1', NOW - 2 * H), R('a', 'r2', NOW - 60_000)], ['r1'], NOW], [{ key: 'a', run: 'r0' }]);
   checkPiece('a part with no usable time counts as old', 'orphanRuns', [[{ key: 'a', run: 'r4' }], [], NOW], [{ key: 'a', run: 'r4' }], { alsoNaive: true });
   checkPiece('exactly one hour quiet is old enough', 'orphanRuns', [[R('b', 'r5', NOW - H)], [], NOW], [{ key: 'b', run: 'r5' }], { alsoNaive: true });
+  compare('the writer writes a part at least every PART_MAX_AGE_MS, well inside ORPHAN_RUN_MS', PART_MAX_AGE_MS * 3 <= ORPHAN_RUN_MS, true);
+}
+
+// ---------------------------------------------------------------------------
+section('blobMediaType: a stored file is only ever an audio or a video Blob in this origin');
+// ---------------------------------------------------------------------------
+{
+  // PR 3 of #821 stores the type on the record (`storedType`), because a part
+  // is a Blob with no Response around it. The Blob URL is this origin's, so a
+  // host's or a feed's `text/html` must never reach it (security review of #823).
+  checkPiece('the host\'s own audio type', 'blobMediaType', ['audio/mpeg', 'audio/mp4'], 'audio/mpeg', { alsoNaive: true });
+  checkPiece('a parameter is dropped', 'blobMediaType', ['audio/mpeg; charset=binary', null], 'audio/mpeg');
+  checkPiece('upper case is lowered', 'blobMediaType', ['Audio/MP4', null], 'audio/mp4');
+  checkPiece('a host that says octet-stream takes the feed\'s video type', 'blobMediaType', ['application/octet-stream', 'video/mp4'], 'video/mp4');
+  checkPiece('a host that says text/html is never the type', 'blobMediaType', ['text/html', 'audio/x-m4a'], 'audio/x-m4a');
+  checkPiece('...nor a feed that says it', 'blobMediaType', ['text/html', 'text/html'], 'audio/mpeg');
+  checkPiece('an empty subtype is refused', 'blobMediaType', ['audio/', null], 'audio/mpeg');
+  checkPiece('markup in a type is refused', 'blobMediaType', ['audio/mpeg<script>', null], 'audio/mpeg');
+  checkPiece('no host type (through /api/audio): the feed\'s', 'blobMediaType', [null, 'audio/ogg'], 'audio/ogg');
+  checkPiece('nothing at all: audio/mpeg', 'blobMediaType', [null, undefined], 'audio/mpeg', { alsoNaive: true });
 }
 
 // ---------------------------------------------------------------------------
@@ -1253,6 +1274,8 @@ section('Every vector above is replayed against the obvious wrong version');
     partsVerdict: (parts, size) => (parts.reduce((n, x) => n + x.bytes, 0) === size ? 'whole' : 'short'),
     // No record names it, so nothing needs it: deletes the run another tab is
     // writing right now, whose record does not exist until its last part does.
+    // What the Cache path did for a direct download: the host's type, whatever it is.
+    blobMediaType: (host) => host ?? 'audio/mpeg',
     orphanRuns: (rows, live) => {
       const out = [];
       for (const r of rows) {

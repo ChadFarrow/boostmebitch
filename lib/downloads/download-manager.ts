@@ -1,7 +1,7 @@
 import { artCandidates, deletesAfterPlay } from '../util';
 import type { Episode, Podcast } from '../types';
 import type { NoSpaceSubject } from './download-rules';
-import { DOWNLOAD_GATE_TICK_MS, DownloadSlots, NOT_STARTED_NO_SPACE, albumPlan, orphanRuns, chaptersRequestUrl, downloadKey, isDownloadable, isQuotaError, newEpisodesBatchPlan, noSpaceMessage, transcriptRequestUrl } from './download-rules';
+import { DOWNLOAD_GATE_TICK_MS, DownloadSlots, NOT_STARTED_NO_SPACE, albumPlan, blobMediaType, orphanRuns, chaptersRequestUrl, downloadKey, isDownloadable, isQuotaError, newEpisodesBatchPlan, noSpaceMessage, transcriptRequestUrl } from './download-rules';
 import type { AlbumPlan, AlbumTrackState, BatchPlan } from './download-rules';
 import * as cache from './downloads-cache';
 import * as db from './downloads-db';
@@ -290,7 +290,13 @@ export class DownloadManager {
       const live = (await this.backend.getAllRecords())
         .map((r) => r.partsRun)
         .filter((run): run is string => typeof run === 'string');
-      for (const o of orphanRuns(rows, live, Date.now())) await this.backend.deleteRun(o.key, o.run);
+      for (const o of orphanRuns(rows, live, Date.now())) {
+        // This tab's own download of the file writes a part at least every
+        // PART_MAX_AGE_MS, so `orphanRuns` already spares it; the check is
+        // cheap and does not rest on the clock.
+        if (this.controllers.has(o.key)) continue;
+        await this.backend.deleteRun(o.key, o.run);
+      }
     } catch {
       // A parts database that will not open, or a read that fails: delete nothing.
     }
@@ -513,7 +519,7 @@ export class DownloadManager {
     podcast: Podcast | null,
     signal: AbortSignal,
   ): Promise<void> {
-    const sizeBytes = await this.backend.downloadBytes(key, {
+    const stored = await this.backend.downloadBytes(key, {
       sourceUrl: episode.enclosureUrl,
       enclosureType: episode.enclosureType,
       // The feed's own `<enclosure length>`, which is a HINT: absent or plainly
@@ -532,7 +538,7 @@ export class DownloadManager {
       key,
       enclosureUrl: episode.enclosureUrl,
       enclosureType: episode.enclosureType,
-      sizeBytes,
+      sizeBytes: stored.sizeBytes,
       createdAt: Date.now(),
       itemGuid: episode.guid,
       feedGuid,
@@ -556,15 +562,22 @@ export class DownloadManager {
       chaptersUrl: episode.chaptersUrl,
       transcriptUrl: episode.transcriptUrl,
       transcriptType: episode.transcriptType,
+      // Where the bytes are: parts in IndexedDB, or (absent) one Cache API entry.
+      ...(stored.store === 'parts' ? { store: 'parts' as const, partsRun: stored.partsRun, storedType: stored.storedType } : {}),
     };
 
     try {
       await this.backend.putRecord(record);
     } catch (e) {
-      await this.backend.deleteBytes(key).catch(() => {});
+      // Only THIS run's bytes: another run of the same file (another tab's) is
+      // not this failure's to delete.
+      await (stored.store === 'parts' && stored.partsRun
+        ? this.backend.deleteRun(key, stored.partsRun)
+        : this.backend.deleteBytes(key)
+      ).catch(() => {});
       // The record is the second store, and it can be the one refused.
       if (isQuotaError((e as { name?: unknown } | null)?.name)) {
-        throw new cache.DownloadRefused(noSpaceMessage(await this.backend.estimateUsage().catch(() => null), sizeBytes), 'no-space');
+        throw new cache.DownloadRefused(noSpaceMessage(await this.backend.estimateUsage().catch(() => null), stored.sizeBytes), 'no-space');
       }
       throw e;
     }
@@ -820,13 +833,16 @@ export class DownloadManager {
    * bug. Forget it and let the caller stream.
    */
   async forgetEvicted(key: string): Promise<void> {
+    const run = this.records.get(key)?.partsRun;
     this.forget(key);
     this.states.delete(key);
     await Promise.all([
       this.backend.deleteRecord(key).catch(() => {}),
       // A parts download whose parts are not the whole file is evicted too:
-      // what is left of it can never play, so it goes with the record.
-      this.backend.deleteParts(key).catch(() => {}),
+      // what is left of ITS run can never play, so it goes with the record.
+      // Only its run — another tab may be writing a new run of the same file
+      // right now, and the sweep takes any run nobody finishes.
+      run ? this.backend.deleteRun(key, run).catch(() => {}) : Promise.resolve(),
     ]);
     this.bump();
   }
@@ -897,7 +913,8 @@ export class DownloadManager {
       // one Cache API entry, as every download before parts.
       url = record?.store === 'parts'
         ? (record.partsRun
-          ? await this.backend.getPartsObjectUrl(key, record.partsRun, record.sizeBytes, record.storedType ?? record.enclosureType ?? '')
+          // Filtered again here: a record is data on disk, whoever wrote it.
+          ? await this.backend.getPartsObjectUrl(key, record.partsRun, record.sizeBytes, blobMediaType(record.storedType, record.enclosureType))
           : null)
         : await this.backend.getObjectUrl(key);
     } catch {

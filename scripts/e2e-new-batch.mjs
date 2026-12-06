@@ -34,6 +34,7 @@
 //   npm run e2e:newbatch                                # add --headed to watch
 //   APP_URL=http://127.0.0.1:3793 npm run e2e:newbatch
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { storedFiles } from './dl-storage.mjs';
 
 const APP = process.env.APP_URL ?? 'http://127.0.0.1:3000';
 await requireApp(`${APP}/privacy`, `Nothing is serving ${APP}. Start it with \`npm run dev\` in another terminal.`);
@@ -252,6 +253,8 @@ async function press(re, within = 'document') {
   return true;
 }
 const batchText = (which) => js(`document.querySelector('[data-batch="${which}"]')?.textContent?.replace(/\\s+/g, ' ').trim() ?? null`);
+/** Parts that no record names: what a failed or cancelled download left behind (scripts/dl-storage.mjs). */
+const leftovers = async () => (await js(storedFiles({ hash: false })))?.orphans ?? null;
 const stored = () => js(`new Promise((resolve) => {
   const req = indexedDB.open('BmbDownloadsDB');
   req.onerror = () => resolve(null);
@@ -375,6 +378,7 @@ await open(['F', 'G', 'H']);
   t.equal('G and H stay on the list', await js(visibleRows), ['G', 'H']);
   t.equal('F is in the queue', await js(queueOnDisk), ['F']);
   t.equal('only F is on the device: G\'s download was cancelled', await stored(), ['A', 'B', 'C', 'F']);
+  t.equal('...and no part of G is left behind', await leftovers(), []);
   const summary = await batchText('done');
   t.ok('the sentence says it stopped, and what moved', /Stopped\. 1 episode added to the queue\. The rest stay on the list\./.test(summary ?? ''), summary);
 }

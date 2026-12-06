@@ -236,6 +236,19 @@ PRIVATE context, and WebKit there refused a Blob in IndexedDB with "Error
 preparing Blob/File data to be stored in object store" — a run read as "parts
 cannot work on WebKit" until the context was the cause (2026-12-06).
 docs/downloads.md, "What a download costs in memory", has the numbers.
+**`e2e:dlmemory` judges its limits at `RATE_MBPS=2`**: from loopback at full
+speed Chrome's network service reads ahead of a page that is busy writing parts,
+and the rise measures that, not the writer.
+
+**A test of what a download STORED reads it through `scripts/dl-storage.mjs`**
+(`storedFiles`, `RESET_DOWNLOADS`), never the Cache API bucket alone: since the
+parts writer a new download is in `BmbDownloadPartsDB`, so a bucket-only read
+finds nothing, and a reset that skips that database leaves parts to fill the next
+case's quota. **A quota set with `Storage.overrideQuotaForOrigin` is set ABOVE
+what the origin already uses** (`e2e:storagefull`'s `roomAbove`): a production
+build's service worker keeps about 8 MB of its own caches and `npm run dev`
+none, so a flat 5 MB passed on dev and refused everything on a build
+(2026-12-06).
 
 `checker()` keeps both assertion shapes the scripts already used —
 `equal(label, actual, expected)` and `ok(label, cond, detail)` — so a migrated

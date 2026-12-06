@@ -1,0 +1,81 @@
+// The downloads' storage, reset and read BY NAME from inside a page, for every
+// e2e script that downloads through the app.
+//
+// WHY ONE HELPER. Since PR 3 of the plan in #821 a download keeps its bytes in
+// one of TWO places: parts in IndexedDB `BmbDownloadPartsDB` (the usual case),
+// or one entry in the Cache API bucket `bmb-downloads-v1` (a download from
+// before, or from a browser that cannot keep a Blob in IndexedDB). A script that
+// reads only the bucket sees no file at all, and a reset that deletes only
+// `BmbDownloadsDB` and the caches leaves parts behind to fill the next case's
+// quota. Each export is page-side JavaScript, for `page.js(...)`.
+//
+// The names are spelled out here rather than imported from the app, as in
+// `e2e-downloads.mjs`: a rename in the shipping code must fail a test, not
+// rename both sides at once.
+
+/**
+ * Statements (inside an async function) that delete every download: both
+ * databases and every cache. The app's own connections close on `versionchange`,
+ * so a delete is not blocked by the page that holds them.
+ */
+export const RESET_DOWNLOADS = `
+  for (const name of ['BmbDownloadsDB', 'BmbDownloadPartsDB']) {
+    await new Promise((r) => { const d = indexedDB.deleteDatabase(name); d.onsuccess = d.onerror = d.onblocked = () => r(); });
+  }
+  for (const k of await caches.keys()) await caches.delete(k);
+`;
+
+/**
+ * An expression: a promise of every stored audio file, wherever its bytes are —
+ * `[{ key, store: 'parts' | 'cache', size, sha, type, parts }]`, sorted by key,
+ * where `sha` is the SHA-256 of the whole file (hex) and `parts` the number of
+ * parts (0 for the cache). A record whose parts do not join to its size is
+ * listed with `size` as joined, so a test sees the difference.
+ *
+ * Also lists, as `orphans`, every run in the parts store that no record names:
+ * `{ files, orphans: [{ key, run, parts, bytes }] }`.
+ *
+ * `hash: false` leaves `sha` null and never reads a byte: a hash reads the whole
+ * file into the page, which `e2e:dlmemory` must not count as the download's.
+ */
+export const storedFiles = ({ hash = true } = {}) => `(async () => {
+  const sha = ${hash
+    ? "async (blob) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', await blob.arrayBuffer()))].map((b) => b.toString(16).padStart(2, '0')).join('')"
+    : 'async () => null'};
+  const open = (name) => new Promise((res) => { const r = indexedDB.open(name); r.onsuccess = () => res(r.result); r.onerror = () => res(null); });
+  const all = (db, store) => new Promise((res) => {
+    if (!db || ![...db.objectStoreNames].includes(store)) { res([]); return; }
+    const q = db.transaction(store).objectStore(store).getAll(); q.onsuccess = () => res(q.result); q.onerror = () => res([]);
+  });
+  const recDb = await open('BmbDownloadsDB');
+  const partsDb = await open('BmbDownloadPartsDB');
+  const records = await all(recDb, 'downloads');
+  const parts = await all(partsDb, 'parts');
+  recDb?.close(); partsDb?.close();
+  const files = [];
+  const named = new Set();
+  for (const r of records) {
+    if (r.store !== 'parts') continue;
+    named.add(r.key + '\\u0000' + r.partsRun);
+    const mine = parts.filter((p) => p.key === r.key && p.run === r.partsRun).sort((a, b) => a.index - b.index);
+    const blob = new Blob(mine.map((p) => p.blob), { type: r.storedType || '' });
+    files.push({ key: r.key, store: 'parts', size: blob.size, sha: await sha(blob), type: r.storedType ?? null, parts: mine.length });
+  }
+  const cache = (await caches.keys()).includes('bmb-downloads-v1') ? await caches.open('bmb-downloads-v1') : null;
+  for (const req of cache ? await cache.keys() : []) {
+    const blob = await (await cache.match(req)).blob();
+    files.push({ key: req.url, store: 'cache', size: blob.size, sha: await sha(blob), type: blob.type || null, parts: 0 });
+  }
+  files.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  const runs = new Map();
+  for (const p of parts) {
+    const id = p.key + '\\u0000' + p.run;
+    if (named.has(id)) continue;
+    const o = runs.get(id) ?? { key: p.key, run: p.run, parts: 0, bytes: 0 };
+    o.parts += 1; o.bytes += p.bytes; runs.set(id, o);
+  }
+  return { files, orphans: [...runs.values()] };
+})()`;
+
+/** `storedFiles()`, with hashes. */
+export const STORED_FILES = storedFiles();

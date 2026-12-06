@@ -1,4 +1,4 @@
-import { partsVerdict, type PartRow } from './download-rules';
+import { isQuotaError, partsVerdict, type PartRow } from './download-rules';
 
 /**
  * The bytes of a download stored as PARTS: one Blob per part in IndexedDB,
@@ -7,11 +7,11 @@ import { partsVerdict, type PartRow } from './download-rules';
  * download costs in memory" (today's path holds the whole file twice in memory
  * before its one `cache.put`).
  *
- * THIS MODULE ONLY READS AND DELETES, for now. The reader ships before the
- * writer (PR 2 before PR 3), so that a revert of the writer leaves every parts
- * download playable. **Never revert the reader while the writer is live**: the
- * old reader cannot see parts, so every parts download would read as evicted
- * and its parts would stay on disk, unreachable.
+ * The reader shipped before the writer (#823 before PR 3 of the plan), so that
+ * a revert of the writer leaves every parts download playable. **Never revert
+ * the reader while the writer is live**: the old reader cannot see parts, so
+ * every parts download would read as evicted and its parts would stay on disk,
+ * unreachable. `downloadBytes` (downloads-cache.ts) is the one writer.
  *
  * WHY A DATABASE OF ITS OWN, and not a store in `BmbDownloadsDB`: a
  * `DB_VERSION` bump there is blocked while any tab still holds version 1 open,
@@ -131,6 +131,58 @@ export async function getPartsObjectUrl(key: string, run: string, sizeBytes: num
   }));
   if (partsVerdict(shape, sizeBytes) !== 'whole') return null;
   return URL.createObjectURL(new Blob(rows.map((r) => r.blob), { type }));
+}
+
+/**
+ * Store one part, settled when its transaction COMMITS: a full store aborts the
+ * transaction after the request's success (`downloads-db.ts`'s `withStore`).
+ * Throws the store's own error (a `QuotaExceededError`, or what a browser that
+ * cannot store a Blob says); the writer names it.
+ */
+export async function putPart(part: PartRecord): Promise<void> {
+  await inTx([PARTS], 'readwrite', (tx) => {
+    tx.objectStore(PARTS).put(part);
+  });
+}
+
+/** Where this session's downloads keep their bytes (`partsStoreMode`). */
+export type PartsStoreMode = 'parts' | 'memory';
+
+let modePromise: Promise<PartsStoreMode> | null = null;
+
+/**
+ * Can this browser keep a Blob in `BmbDownloadPartsDB`? Asked once per page,
+ * by storing and deleting one byte under a key no download has, before the
+ * first download writes anything.
+ *
+ * `'memory'`: no — the session downloads the old way, the whole file in memory
+ * and one `cache.put`. Measured 2026-12-06: a PRIVATE WebKit context refuses an
+ * IndexedDB Blob ("Error preparing Blob/File data to be stored in object
+ * store"), and a database may not open at all. No browser loses downloads
+ * because of the parts store.
+ *
+ * A QUOTA error is not an answer about the browser: it is rethrown (the writer
+ * says "No space" with the numbers) and not remembered, so the next download,
+ * after a delete, asks again.
+ */
+export function partsStoreMode(): Promise<PartsStoreMode> {
+  if (modePromise) return modePromise;
+  const asking = (async (): Promise<PartsStoreMode> => {
+    const key = '\u0000probe';
+    const run = `${Date.now()}`;
+    try {
+      await putPart({ key, run, index: 0, start: 0, bytes: 1, blob: new Blob([new Uint8Array(1)]), writtenAt: Date.now() });
+    } catch (e) {
+      if (isQuotaError((e as { name?: unknown } | null)?.name)) throw e;
+      return 'memory';
+    }
+    await deleteRun(key, run).catch(() => {});
+    return 'parts';
+  })();
+  modePromise = asking;
+  // Only an answer is remembered: a quota refusal asks again next time.
+  asking.catch(() => { modePromise = null; });
+  return asking;
 }
 
 /** Delete every part of every run of `key`, and its `partials` row. */

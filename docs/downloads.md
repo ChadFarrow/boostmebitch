@@ -187,17 +187,19 @@ pinned by `check:downloads`, `check:audiowire` and `e2e:audiopieces`:
   as a broken read, not a short one, and says the same "too slow" words
   (`brokenReadMessage`): with no total there is no next piece, and "The
   connection broke… Retry it." would send the listener round the same loop.
-- **The pieces stay in MEMORY until the file is whole**, and the one atomic
-  `cache.put` stays: nothing partial is written, so a reload starts again from 0.
+- **Each piece goes to disk as it arrives** (since PR 3 of #821: "A download
+  stored as parts"); a piece ends on a part's edge. Nothing partial is ever a
+  download: the record is written after the last part, and a failed download
+  deletes its run. A reload still starts again from 0 until PR 4.
 
 **What it costs.** One function run of up to 270 s per piece, and the file's bytes
 once: EP 020 (222 MB at 94 KB/s) is about 9 runs. A host fast enough for one run
-still takes one. **And memory**: such a file used to die at 28 MB; now the whole of
-it is held in the tab for as long as it takes (about 40 minutes for EP 020), beside a
-second download if the overlap started one, before the `Blob` and the `put` copy it.
-Whether iOS Safari keeps a tab alive through that was NOT tested. Writing the pieces
-to storage as they arrive would remove it, and would give up the atomic `put`: that
-trade is Chad's decision, not part of this change.
+still takes one. **And memory**: such a file used to die at 28 MB; then the whole of
+it was held in the tab for as long as it took (about 40 minutes for EP 020), beside a
+second download if the overlap started one, before the `Blob` and the `put` copied
+it. Chad approved the plan that writes it to storage as it arrives instead (#821),
+and its third PR does: the tab now holds at most one 8 MiB part per download.
+Whether iOS Safari keeps a tab alive through either was NOT tested.
 
 - **The length travels on `X-Expected-Length`, never on `Content-Length` alone.**
   Next 15.5.29 drops `content-length`, `content-encoding` and `transfer-encoding`
@@ -222,14 +224,15 @@ trade is Chad's decision, not part of this change.
 
 ```
 download-rules.ts    pure decisions, IMPORT-FREE, pinned by check:downloads
-downloads-cache.ts   bytes      → Cache API (one entry per file)
+downloads-cache.ts   bytes      → the network, then parts; or Cache API (one entry per file)
 downloads-parts.ts   bytes      → IndexedDB BmbDownloadPartsDB (one Blob per part)
 downloads-db.ts      metadata   → IndexedDB BmbDownloadsDB
 download-manager.ts  orchestration only
 ```
 
 A record's `store` says which of the two byte modules holds its file: `'parts'`,
-or absent for the Cache API (see "A download stored as parts").
+or absent for the Cache API (see "A download stored as parts"). `downloadBytes`
+(`downloads-cache.ts`) is the one writer of both.
 
 `download-rules.ts` is import-free because `scripts/check-downloads.mjs` loads the
 **shipping** module under `node --experimental-strip-types`. Nothing else here can
@@ -1318,10 +1321,10 @@ concurrency that leaves the run as it was changes nothing for that button.
 **What it costs.** On a link that is itself below 200 KB/s every download is
 slow, so after 30 s two run at once — one more than the rule above, never three.
 That is the price of the fix Chad approved; nothing tries to tell a slow host
-from a slow link. Two files also sit in memory at once until each is stored,
-because `downloadBytes` holds a whole file in memory before its one `put`: two
-300 MB files raised Chrome's page by 829 MB ("What a download costs in memory",
-below). Large pairs on an iPhone are untested.
+from a slow link. Two files used to sit in memory at once until each was stored:
+two 300 MB files raised Chrome's page by 829 MB. Written as parts, the same pair
+raises it by 40 MB at 2 MB/s ("What a download costs in memory", below). Large
+pairs on an iPhone are untested.
 
 **The meter.** `downloadBytes` reports the running byte count on every chunk
 (`onBytes`), which only moves a number; `onProgress` fires on 5% buckets and not
@@ -1334,14 +1337,15 @@ something still waiting is honoured and never issues a fetch.
 
 ## What a download costs in memory
 
-**Today a download costs about one and a half times the file in the page, and
-two at once cost twice that.** `downloadBytes` keeps every chunk (`chunks`),
-copies them into one Blob, and stores that with one `cache.put`, so the whole
-file is in memory twice before it is saved. iOS can close a tab that does that
-with a 222 MB episode (#813), and the slow-host rule lets two run at once. The
-plan to write each 8 MiB part to IndexedDB as it arrives is in
+**Before PR 3 of the plan, a download cost about one and a half times the file
+in the page, and two at once cost twice that.** `downloadBytes` kept every chunk
+(`chunks`), copied them into one Blob, and stored that with one `cache.put`, so
+the whole file was in memory twice before it was saved. iOS can close a tab that
+does that with a 222 MB episode (#813), and the slow-host rule lets two run at
+once. The plan to write each 8 MiB part to IndexedDB as it arrives is in
 https://github.com/ChadFarrow/boostmebitch/pull/821 (a plan PR that stays open);
-these are the numbers it has to move, measured first so its PRs can be judged against them.
+the tables below are the numbers it had to move, measured first, and then the
+numbers after its writer.
 
 Measured 2026-12-06 in the Ubuntu sandbox (Linux, 8 GB), one file of 300 MB
 (1 MB = 1,000,000 bytes), PSS in MB. "Page" is the renderer (WebKit: the web
@@ -1355,6 +1359,22 @@ the case minus the mean before it.
 | One download, full speed | 468 | 653 |
 | Two at once (one slow for 32 s, then both at 20 MB/s) | 829 | 1,218 |
 | Play the stored file from `/downloads`, seek to 90% | 0 | 24 |
+
+**After the writer (PR 3)** — the same machine, the same cases, `e2e:dlmemory`
+with `RATE_MBPS=2` and with the host at full speed:
+
+| Case | 2 MB/s: page / all | Full speed: page / all |
+|---|---|---|
+| One download | 24 / 43 | 152 / 282 |
+| Two at once | 40 / 74 | 144 / 311 |
+| Play the stored file, seek to 90% | −1 / 27 | −9 / 19 |
+
+**PR 3 is judged at 2 MB/s, a network's rate, and passes the plan's limits
+there (page 64 MB, all 96 MB).** At full speed (75 MB/s from loopback) Chrome's
+network service reads ahead of a page that is busy writing, as the probe
+predicted below; that is still 3 to 6 times less in the page than before. Every
+case also checks that each file is 36 parts of 8 MiB that join to its size, with
+no part left over.
 
 **The two storage paths with no app** (`e2e:dlprobe`; "today" is the path
 above, "parts" the planned writer: exact 8 MiB Blobs, each `put` awaited to its
@@ -1409,6 +1429,7 @@ harness notes.
 ```bash
 npm run build && npx next start -p 4041 -H 127.0.0.1      # another terminal
 APP_URL=http://127.0.0.1:4041 HOST_PORT=4042 npm run e2e:dlmemory
+APP_URL=http://127.0.0.1:4041 RATE_MBPS=2 MAX_RENDERER_MB=64 MAX_TOTAL_MB=96 npm run e2e:dlmemory
 HOST_PORT=4043 npm run e2e:dlprobe                         # Chrome
 BROWSER=webkit ONLY=today HOST_PORT=4043 npm run e2e:dlprobe
 BROWSER=webkit ONLY=parts RATE_MBPS=2 HOST_PORT=4043 npm run e2e:dlprobe
@@ -1426,13 +1447,50 @@ loopback host (`safeFetch`). `e2e:dlmemory` takes about 2 minutes,
 
 ## A download stored as parts
 
-**The READER ships first, and nothing writes parts yet.** The plan in
-https://github.com/ChadFarrow/boostmebitch/pull/821 lands in four PRs: measure,
-reader, writer, start again on open. The reader comes before the writer so that
-a revert of the writer leaves every file it wrote playable. **Never revert the
-reader while the writer is live**: the old reader cannot see parts, so every
-parts download would read as evicted and its Blobs would stay on disk with
-nothing to reach them. Roll back writer first, then reader.
+**Every download writes its bytes to IndexedDB as they arrive, 8 MiB at a
+time.** The plan in https://github.com/ChadFarrow/boostmebitch/pull/821 lands in
+four PRs: measure (#822), reader (#823), writer (PR 3), start again on open. The
+reader came before the writer so that a revert of the writer leaves every file it
+wrote playable. **Never revert the reader while the writer is live**: the old
+reader cannot see parts, so every parts download would read as evicted and its
+Blobs would stay on disk with nothing to reach them. Roll back writer first, then
+reader.
+
+**The writer** (`downloadBytes`, `downloads-cache.ts`):
+
+- **Exact parts of `PART_BYTES` (8 MiB)**, cut out of whatever chunks the network
+  gives: WebKit's are about 16.7 MB, Chrome's 64 KB. Each part is its own
+  transaction, awaited to its COMMIT (`putPart`), while the read waits — the
+  network buffers meanwhile, so the page holds one part, not the file.
+- **A part is also written at the end of every proxied piece, at the end of the
+  file, and after `PART_MAX_AGE_MS` (10 minutes) of holding bytes.** The last
+  keeps a live run younger than the sweep's hour on any link, however slow;
+  `check:downloads` holds the one well under the other.
+- **A refused part stops the download THERE.** A quota refusal says "No space"
+  with the numbers at the part that did not fit, not after the whole file came
+  in (`e2e:storagefull` section 5: a 40 MB file stopped with the host still
+  sending). Any other refusal names itself (`storeFailedMessage`).
+- **Every end that is not success deletes the run**: a refusal, a cancel, a
+  broken read, a changed file, a record write that fails. A delete that fails
+  leaves an orphan, which the sweep takes.
+- **The record is written last, and only after `partsVerdict` says the parts
+  are the file.** It carries `storedType`: the host's `content-type` (none
+  through `/api/audio`, which answers octet-stream on purpose), else the feed's
+  `<enclosure type>`, else `audio/mpeg` — and only ever an `audio/…` or
+  `video/…` type (`blobMediaType`). The Blob URL is this origin's, so a host's
+  `text/html` there would be a page of ours. The reader filters it again, so a
+  record written by anything else is filtered at play time too. The Cache path
+  takes the same rule: it used to store a direct download under the host's raw
+  `content-type`.
+- **The probe.** The first download of a page stores and deletes one byte under
+  a key no download has (`partsStoreMode`). A browser that refuses it — a
+  PRIVATE WebKit context ("Error preparing Blob/File data to be stored in object
+  store", measured 2026-12-06) — downloads the old way for the rest of the page:
+  the whole file in memory and one `cache.put` (`e2e:slowdl` section 5). A QUOTA
+  refusal of that byte is "No space" before the request, and is asked again next
+  time.
+- **An empty body is refused** ("The host sent an empty file."): the Cache path
+  once stored a 0-byte file, which played nothing.
 
 - **A database of its own, `BmbDownloadPartsDB` v1**, not a store in
   `BmbDownloadsDB`. A version bump there is blocked while any tab still holds
@@ -1469,10 +1527,17 @@ nothing to reach them. Roll back writer first, then reader.
   ignores a `NotSupportedError` for a call made on an empty element (see
   [`ui.md`](ui.md), "the track after a dead one must PLAY").
 - **Every delete takes the parts**: DELETE, DELETE ALL (both stores, `partials`
-  too), delete after playing, and an eviction.
+  too) and delete after playing take every run of the file. **An eviction takes
+  only the record's OWN run** (`deleteRun`): another tab may be writing a new run
+  of the same file at that moment, and the sweep takes any run nobody finishes.
+  The sweep also skips a file this tab is downloading now.
 
 `e2e:downloads` section 16 seeds parts by NAME, as every other section seeds the
-Cache API, and waits for the APP to create the database first.
+Cache API, and waits for the APP to create the database first. **Every e2e that
+reads what the app stored goes through `scripts/dl-storage.mjs`** (`storedFiles`,
+`RESET_DOWNLOADS`): it reads both stores by name, so a test of a stored file does
+not pass or fail on which store holds it, and a reset does not leave parts to
+fill the next case's quota.
 
 ---
 
@@ -1487,10 +1552,10 @@ Cache API, and waits for the APP to create the database first.
   question before the spend (above). A third needs both guards and Chad's yes.
 - **Resuming a partial download across a reload, or from a host directly.** (Not
   the playback position, which docs/ui.md calls "resume".) Pieces exist only inside
-  one proxied download, in memory ("A slow proxied download, in pieces"). Keeping
-  partial bytes on disk is the half-written entry the Cache API's atomic `put` avoids
-  entirely, and a host's own `Content-Range` is unreadable cross-origin unless it
-  exposes it.
+  one proxied download ("A slow proxied download, in pieces"). The parts of a
+  download that did not end are deleted today; keeping them for a restart on open
+  is PR 4 of #821, with its own rules (the `partials` store). A host's own
+  `Content-Range` is unreadable cross-origin unless it exposes it.
 - **A precaching service worker.** The section above is the argument: a
   network-first worker is not precaching. The three exceptions are the documents at
   `/`, `/downloads` and `/favorites`, precached because a first visit otherwise leaves nothing

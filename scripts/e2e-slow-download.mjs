@@ -35,6 +35,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { RESET_DOWNLOADS, storedFiles } from './dl-storage.mjs';
 
 const APP = process.env.APP_URL ?? 'http://127.0.0.1:3000';
 await requireApp(`${APP}/privacy`, `Nothing is serving ${APP}. Start it with \`npm run dev\` in another terminal.`);
@@ -187,8 +188,7 @@ async function open(letters) {
   const marks = Object.fromEntries(letters.map((L) => [showOf(L).podcastGuid, nowSec()]));
   const rec = { checkedAt: Date.now(), marks, seeded: marks, rows: letters.map((L, i) => row(L, i)) };
   await js(`(async () => { localStorage.clear();
-    await new Promise((r) => { const d = indexedDB.deleteDatabase('BmbDownloadsDB'); d.onsuccess = d.onerror = d.onblocked = () => r(); });
-    for (const k of await caches.keys()) await caches.delete(k);
+    ${RESET_DOWNLOADS}
     ${LIGHT ? "localStorage.setItem('bmb:theme', 'light');" : ''}
     localStorage.setItem('bmb:favorites:guest', ${JSON.stringify(JSON.stringify(favs))});
     localStorage.setItem('bmb:newmarks:guest', ${JSON.stringify(JSON.stringify(rec))});
@@ -225,6 +225,8 @@ const startRun = async () => {
 const card = () => js(`document.querySelector('[data-batch="running"]')?.textContent?.replace(/\\s+/g, ' ').trim() ?? null`);
 const done = (ms) => until(`document.querySelector('[data-batch="done"]')?.textContent?.replace(/\\s+/g, ' ').trim() ?? null`, ms);
 const queueOnDisk = `JSON.parse(localStorage.getItem('bmb:listen_queue:guest') || '[]').map((i) => (i.episode.guid || '').replace('e2e-slow-ep-', ''))`;
+/** Parts that no record names: what a failed or cancelled download left behind (scripts/dl-storage.mjs). */
+const leftovers = async () => (await js(storedFiles({ hash: false })))?.orphans ?? null;
 const stored = () => js(`new Promise((resolve) => {
   const req = indexedDB.open('BmbDownloadsDB');
   req.onerror = () => resolve(null);
@@ -336,6 +338,7 @@ await open(['G', 'H']);
   t.ok('the run ends', !!end, end);
   t.ok('the run went on to H after G broke', !!firstOf('H') && firstOf('H').start >= firstOf('G').end - 0.5);
   t.equal('H is on the device; G is not', await stored(), ['H:1000000']);
+  t.equal('...and no part of G is left behind', await leftovers(), []);
   t.ok('the closing sentence names G\'s failure in words a person can use',
     /1 could not be done and stays on the list: The connection broke after 1\.0 MB of 2\.0 MB\. Retry it\./.test(end ?? ''), end);
   const rowError = await js(`(() => { const li = [...document.querySelectorAll('#fav-new-list li')].find((x) => /Episode G/.test(x.textContent));
@@ -420,6 +423,37 @@ await open(['I', 'J']);
   t.equal('both on the device', await stored(), ['I:3000000', 'J:1000000']);
 }
 
-section('5. No page errors');
+// ---------------------------------------------------------------------------
+section('5. A browser that cannot keep a Blob in IndexedDB downloads the old way, whole');
+// ---------------------------------------------------------------------------
+// A PRIVATE WebKit context refuses a Blob in IndexedDB (measured 2026-12-06,
+// docs/downloads.md). `partsStoreMode` asks once per page with one byte, and on
+// that refusal the page downloads into memory and one `cache.put`, as before
+// PR 3 of #821. Here every Blob `put` into the parts database fails with
+// WebKit's own words, before the app loads.
+Object.assign(plan, { K: { size: 2_000_000, bps: FAST } });
+{
+  const inject = await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (value, key) {
+      if (this.transaction.db.name === 'BmbDownloadPartsDB' && value && value.blob instanceof Blob) {
+        throw new DOMException('Error preparing Blob/File data to be stored in object store', 'UnknownError');
+      }
+      return key === undefined ? put.call(this, value) : put.call(this, value, key);
+    };
+  })()` });
+  await open(['K']);
+  await startRun();
+  const end = await done(60_000);
+  t.ok('the run ends', !!end, end);
+  t.equal('K is on the device, whole', await stored(), ['K:2000000']);
+  const files = (await js(storedFiles({ hash: false })))?.files ?? [];
+  t.equal('...in the Cache API, not as parts', files.map((f) => ({ store: f.store, size: f.size })), [{ store: 'cache', size: 2_000_000 }]);
+  t.equal('...and nothing is left in the parts database', await leftovers(), []);
+  t.equal('K was requested once', asksFor('K'), 1);
+  await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: inject.result?.identifier });
+}
+
+section('6. No page errors');
 t.equal('no uncaught exception in the page', exceptions, []);
 await finish();
