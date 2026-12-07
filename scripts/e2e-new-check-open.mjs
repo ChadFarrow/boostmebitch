@@ -352,7 +352,11 @@ console.log('\n7b. The app\'s pass is running when the reader taps New');
   for (const r of held.splice(0)) r();
   t.ok('when the answer lands, the checking line goes', await until(`!/checking/i.test(${NEW_TEXT})`, 8000));
   t.equal('New lists what the pass found', await js(`document.querySelectorAll('#fav-new-list li').length`), 2);
-  t.equal('the tab agrees', await badge(), '3');
+  // Rows a pass lands while New is open are rows the reader is looking at:
+  // the number stays off (Chad, 2026-12-07: "When I click the new tab can the
+  // notification clear?"), and the half label still counts them.
+  t.equal('the tab shows no number over rows New is showing', await badge(), null);
+  t.equal('the Episodes half counts them', await js(`[...document.querySelectorAll('[role="tab"]')][0]?.textContent.trim()`), 'Episodes · 2');
 }
 
 // ---------------------------------------------------------------------------

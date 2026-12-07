@@ -1807,11 +1807,22 @@ export function countNewEpisodeRows(
   record: Pick<NewEpisodeMarks, 'rows' | 'dismissed'>,
   favorites: Readonly<Record<string, { id: number }>>,
 ): number {
-  if (!newEpisodesAskable(favorites)) return 0;
-  const rows = record.rows ?? [];
-  if (!record.dismissed?.length) return rows.length;
-  const gone = new Set(record.dismissed);
-  return rows.filter((e) => !gone.has(epKey(e))).length;
+  return paintedNewEpisodeKeys(record, favorites).length;
+}
+
+/**
+ * The `epKey` of each NEW EPISODES row the list paints — the rows
+ * `countNewEpisodeRows` counts, by the same rule. The New tab's number counts
+ * the ones New has not shown yet (`unseenNewCount`, lib/tabs.ts), and New marks
+ * them seen while it is open. Pinned by `check:tabs`.
+ */
+export function paintedNewEpisodeKeys(
+  record: Pick<NewEpisodeMarks, 'rows' | 'dismissed'>,
+  favorites: Readonly<Record<string, { id: number }>>,
+): string[] {
+  if (!newEpisodesAskable(favorites)) return [];
+  const gone = new Set(record.dismissed ?? []);
+  return (record.rows ?? []).map(epKey).filter((k) => !gone.has(k));
 }
 
 /**

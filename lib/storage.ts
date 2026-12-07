@@ -116,6 +116,7 @@ const KEYS = {
   artistFollowsPrefix: 'bmb:artists', // + ':<npub>' — `{ [feedGuid]: { feedGuid, feedUrl, title, addedAt } }`: artists followed with ♡ ARTIST on an album page, for NEW MUSIC. ON THIS DEVICE ONLY and on purpose: never on the shared kind:10333 list until cross-app artist favorites are decided (owner, 2026-11-15) — see `ArtistFollow` in lib/new-music.ts. A user DECISION, not a cache, so deliberately absent from EVICTABLE_PREFIXES.
   deviceFavoritesPrefix: 'bmb:devfavs', // + ':<npub>' — `{ [feedUrlKey]: { feedUrl, title, author, image, medium, addedAt } }`: playlists favorited ON THIS DEVICE (until PI lists them) because Podcast Index does not hold them, so no guid can go on the shared kind:10333 list (Chad, 2026-11-29). Moved to the real favorites by `<FavHeart>` once PI answers with a record — see `DeviceFavorite` in lib/types.ts. A user DECISION, not a cache, so deliberately absent from EVICTABLE_PREFIXES.
   newMusicPrefix: 'bmb:newmusic',     // + ':<npub>' — `{ checkedAt, seen: { [publisherGuid]: albumKey[] }, checked, rows, dismissed, uncovered, makers }`: the "new music" list on /new (on /favorites until layout E) (new albums from favorited PUBLISHER feeds) AND which albums this device has seen each artist list. `makers` names the publisher feeds that list only playlists — a playlist maker's, never an artist's (lib/new-music.ts `splitListing`). A user-facing READ MARKER like bmb:newmarks, not a cache, so deliberately absent from EVICTABLE_PREFIXES: evicting it makes every artist a first look again and drops the list the reader has not read. Pruned to the current publisher favorites on every pass (lib/new-music.ts `pruneNewMusic`).
+  newSeenPrefix: 'bmb:new_seen',      // + ':<npub>' — `{ episodes: epKey[], music: albumKey[] }`: the New rows this device has SHOWN on /new, so the New tab's number counts only the rows that came after the last look (Chad, 2026-12-07: "When I click the new tab can the notification clear?"). Written only while /new is open, and only the keys of rows still stored (lib/tabs.ts `nextNewSeen`), so the two row caps bound it. Its own key, not a field of bmb:newmarks or bmb:newmusic: a pass read-modify-writes those, and a pass that started before the visit would write the marks away. A READ MARKER like those two, so deliberately absent from EVICTABLE_PREFIXES: evicting it puts the number back over rows the reader has already looked at.
   listenQueuePrefix: 'bmb:listen_queue', // + ':<npub>' — the "Up Next" cross-show listen queue. An ORDERED ARRAY, never a keyed object: the order IS the data. A user DECISION, not a network-regenerable cache — deliberately absent from EVICTABLE_PREFIXES, same class as bmb:ep_order and bmb:list_unlock. Items are trimmed at ENQUEUE (lib/util.ts `trimForQueue`) and capped at LISTEN_QUEUE_CAP. No migration from any global key: there has never been one.
   favoritesPrefix: 'bmb:favorites',
   favoriteEpisodesPrefix: 'bmb:favepisodes', // + ':<npub>' — favorited episodes, keyed by item guid
@@ -241,6 +242,14 @@ export interface AmberParkedResult {
   /** The raw string Amber returned. NOT validated here. */
   value: string;
   ts: number;
+}
+
+/** `bmb:new_seen:<npub>` — the keys of the New rows this device has shown on
+ *  /new: `epKey` for NEW EPISODES, `rowKey` for NEW MUSIC. Two lists, because
+ *  an episode guid is free text from a feed and could spell an album key. */
+export interface NewSeen {
+  episodes: string[];
+  music: string[];
 }
 
 export type RailPref = 'nwc' | 'spark' | 'webln';
@@ -392,6 +401,8 @@ const artistFollowsChanged = createObservable();
  *  DOWNLOAD + QUEUE ALL run in `lib/new-episodes-batch.ts`. */
 const newEpisodeMarksChanged = createObservable();
 const newMusicChanged = createObservable();
+/** `bmb:new_seen` — notified from its setter, so the tab's number goes the moment /new marks the rows seen. */
+const newSeenChanged = createObservable();
 
 /** Playlists favorited on this device until PI lists them. Read and written per ENTRY, like
  *  the artist follows: one bad entry must not drop the rest. Keyed by
@@ -2722,6 +2733,41 @@ export const storage = {
       return ok;
     },
     subscribe: (fn: () => void) => newMusicChanged.subscribe(fn),
+  },
+
+  /**
+   * The New rows this device has SHOWN on /new — see `bmb:new_seen` in KEYS.
+   * The New tab's number is the painted rows less these (`lib/use-new-counts.ts`).
+   * Read per entry and capped at the row caps, so a tampered value cannot grow
+   * past what the lists can hold; a bad value reads as nothing seen, which
+   * shows the number again and loses nothing.
+   */
+  newSeen: {
+    get: (npub: string | null | undefined): NewSeen => {
+      const empty: NewSeen = { episodes: [], music: [] };
+      const raw = safeGet(identityKey(KEYS.newSeenPrefix, npub));
+      if (!raw) return empty;
+      try {
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return empty;
+        const keys = (v: unknown, cap: number) =>
+          Array.isArray(v) ? v.filter((k): k is string => typeof k === 'string' && k.length > 0).slice(-cap) : [];
+        return { episodes: keys(parsed.episodes, FAV_NEW_CAP), music: keys(parsed.music, NEW_MUSIC_CAP) };
+      } catch {
+        return empty;
+      }
+    },
+    /** Returns whether the value reached disk. A mark held only in memory
+     *  brings the number back on the next load, over rows already looked at. */
+    set: (npub: string | null | undefined, v: NewSeen): boolean => {
+      const ok = safeSet(
+        identityKey(KEYS.newSeenPrefix, npub),
+        JSON.stringify({ episodes: v.episodes.slice(-FAV_NEW_CAP), music: v.music.slice(-NEW_MUSIC_CAP) }),
+      );
+      newSeenChanged.notify();
+      return ok;
+    },
+    subscribe: (fn: () => void) => newSeenChanged.subscribe(fn),
   },
 
   /** Artists followed on THIS device (♡ ARTIST) — see `bmb:artists` in KEYS.
