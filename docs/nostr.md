@@ -1380,8 +1380,9 @@ answer to `'private-withheld'` when the decrypt was never attempted
 choice with no ⚠. The control is the same `unlock` for both. Since 2026-12-06 it
 also remembers an opened half across loads, as `privateHalfAlreadyOpened` does
 for mutes: `readPrivateHalf` asks `plainCache` (`storage.favPrivatePlain`, the
-plaintext by its exact ciphertext) before the signer, on any read that may
-decrypt. So an unchanged list asks the signer nothing, which is what made a
+plaintext by its exact ciphertext) in place of the decrypt request, on any
+read that may decrypt — after the bunker wait and the cipher check, so a half
+that reads as open still means the signer is there. So an unchanged list asks the signer nothing, which is what made a
 bunker's default decrypt on load acceptable (see signers.md).
 
 ### A half we have opened once is not asked about again

@@ -90,7 +90,7 @@ flips the sync status and unmounts the notice mid-await.
 approve *each* request manually now prompts on cold start instead of showing a
 notice — for each half only when its ciphertext changed since this device last
 opened or wrote it (the mutes read asks `alreadyOpened` and the favorites read
-asks `plainCache` before the signer; see "A half we have opened once" in
+asks `plainCache` in place of the decrypt request; see "A half we have opened once" in
 nostr.md). That is a worse trade for that user. `<ListUnlockSection>` in the account
 menu is the way back, and it renders **only when the flag is set (`'1'`)** —
 granting it removes both notices, so the surface it was granted from is gone, and
@@ -151,7 +151,8 @@ about a signer nobody had asked.
   (`openWhenSignerReturns`, one read per time the signer comes back). It does
   this only when the decrypt was already allowed (`listDecryptOnLoadOk`).
 - **The favorites half does the same** (2026-12-06, when a bunker started to
-  decrypt on load): `readPrivateHalf` waits after its `plainCache` check, a half
+  decrypt on load): `readPrivateHalf` waits for the signer BEFORE its `plainCache` check (a saved
+  plaintext stands in for the decrypt request, never for the signer), a half
   left shut that way is `'private-withheld'`, never `'private-unreadable'`, and
   `hydrateFavorites` reads again when the adapter installs
   (`openFavoritesWhenSignerReturns`). Without it every Clave cold start with a
