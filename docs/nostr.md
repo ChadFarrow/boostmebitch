@@ -1358,8 +1358,11 @@ permanent banner for every Amber and bunker user, which is how a notice stops
 being read.
 
 Two reasons, two sentences, because the user's next move differs.
-`'withheld'` means we chose not to ask (`unattendedDecryptOk()` is false), so
-nothing is broken and the control spends the prompt on purpose.
+`'withheld'` means we did not ask: we chose not to (`unattendedDecryptOk()` is
+false), or the session's bunker had not reconnected yet, in which case the half
+opens by itself when it does (`docs/signers.md`, "A bunker that answers after
+the read"). Either way nothing is broken and the control spends the prompt on
+purpose.
 `'private-unreadable'` means we asked and it did not open, which is worth a
 retry and may mean the signer does not implement the cipher the list uses. Both
 run `hydrateMutes(identity, 'user-initiated')` — the one path that spends a
