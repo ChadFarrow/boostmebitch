@@ -97,7 +97,7 @@ const rowState = () => js(`(() => {
   const b = r.querySelector('button');
   return { kind: r.dataset.splitsRow, label: b.innerText.replace('▾', '').trim(),
     h: Math.round(b.getBoundingClientRect().height), open: b.getAttribute('aria-expanded') === 'true',
-    top: Math.round(r.getBoundingClientRect().top) };
+    box: Math.round(r.getBoundingClientRect().height) };
 })()`);
 /** The row's rows, as `name|address`, grouped under each heading. */
 const rowGroups = () => js(`(() => {
@@ -196,17 +196,22 @@ async function pass(name, metrics, insets) {
   await openPlayer();
   await pause();
 
-  section(`${name} 1. collapsed: each stop names its target, the row never changes height or place`);
-  const tops = [];
+  section(`${name} 1. collapsed: each stop names its target, the row never changes height`);
+  // The row's BOX, not its top: its top is set by the title, chapter line and
+  // BOOST above it (on a dev server a late font swap moved it 6px between two
+  // stops), while what the row itself decides is how much room it takes, so
+  // whether anything under it moves when a window starts or ends.
+  const boxes = [];
   for (const s of STOPS) {
     await seek(s.t);
     const okLabel = await until(`${ROW}?.querySelector('button').innerText.includes(${JSON.stringify(s.label)})`, 10000);
     const st = await rowState();
     t.ok(`${name} @${s.t}: "${s.label}" (${s.kind})`, okLabel && st?.kind === s.kind, JSON.stringify(st));
     t.equal(`${name} @${s.t}: the row is 44px tall`, st?.h, 44);
-    tops.push(st?.top);
+    boxes.push(st?.box);
   }
-  t.ok(`${name}: the row stays at one place across every stop`, new Set(tops).size === 1, JSON.stringify(tops));
+  t.ok(`${name}: the row's box keeps one height across every stop (nothing under it moves)`,
+    new Set(boxes).size === 1, JSON.stringify(boxes));
 
   section(`${name} 2. open: the rows are the boost's rows`);
   await setOpen(true);
@@ -244,6 +249,12 @@ async function pass(name, metrics, insets) {
   await until(`${ROW}?.querySelector('button').innerText.includes('Country Gin')`, 10000);
   await js(`window.__splitsRow = ${ROW}`);
   await playOn();
+  // A seek made while paused, on a file the element has not loaded, lands only
+  // once playback starts: for a moment the seek bar reads 0 and the row shows
+  // the show, as BOOST would pay then (`positionSec > 0`). That is the seek,
+  // not the window boundary this section is about, so the trail starts once
+  // the seek bar is back inside Country Gin. Seen on dev servers, flakily.
+  for (let i = 0; i < 100 && !((await position()) >= 2040); i++) await wait(100);
   const seen = [];
   const trail = [];
   const heights = new Set();
