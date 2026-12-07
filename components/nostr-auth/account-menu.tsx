@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { useMenuKeys } from '../use-menu-keys';
 import { usePathname, useRouter } from 'next/navigation';
-import { subscribeBunkerHealth, subscribeBunkerRestore, bunkerRefusal, restoreBunkerSigner, isKeyEphemeral, listDecryptOptOutOffered, shortNpub, type NostrIdentity } from '@/lib/nostr';
+import { subscribeBunkerHealth, subscribeBunkerRestore, bunkerRefusal, restoreBunkerSigner, isKeyEphemeral, shortNpub, type NostrIdentity } from '@/lib/nostr';
 import { storage } from '@/lib/storage';
 import { useApp } from '@/lib/store';
 import { getErrorMessage } from '@/lib/util';
@@ -159,9 +159,7 @@ function BunkerHealthBanner({ stale, restoring }: { stale: boolean; restoring: b
 /**
  * The way back out of "open my private lists on load".
  *
- * It renders ONLY when the lists open on load for a signer outside the browser
- * (`listDecryptOptOutOffered`) — after a press, or by default for a NIP-46
- * bunker since 2026-12-06 — and that is the point rather than an
+ * It renders ONLY when the flag is set, and that is the point rather than an
  * optimisation. Granting it removes the two notices, so the
  * control the user granted it from is gone; without this there is no surface
  * left that mentions the setting at all. Showing it unconditionally would be
@@ -180,7 +178,7 @@ function ListUnlockSection({ npub }: { npub: string }) {
   // Again when <MutesSyncNotice> starts to load: its button is in this same menu
   // and has just set the flag, so the way back shows at once.
   const loading = useApp((s) => s.mutesLoading);
-  useEffect(() => { setOn(listDecryptOptOutOffered(npub)); }, [npub, loading]);
+  useEffect(() => { setOn(storage.listUnlock.get(npub)); }, [npub, loading]);
 
   if (!on) return null;
 

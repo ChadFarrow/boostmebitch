@@ -473,7 +473,13 @@ async function observeCycle(
   const note = await run({
     ...opts,
     onSynced: (baseline) => { synced = true; opts.onSynced(baseline); },
-    onDegraded: (reason, removal) => { refused = reason; opts.onDegraded?.(reason, removal); },
+    // A bunker still reconnecting is the calm 'private-withheld' on the notice;
+    // to a surface that reports this cycle's result it is still "could not
+    // open the private half", which is what its copy already says.
+    onDegraded: (reason, removal) => {
+      refused = reason === 'private-withheld' ? 'private-unreadable' : reason;
+      opts.onDegraded?.(reason, removal);
+    },
   });
   if (note) return { kind: 'published', note };
   if (synced && refused === undefined) return { kind: 'unchanged' };

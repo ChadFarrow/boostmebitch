@@ -1064,12 +1064,16 @@ export const storage = {
    * THREE states since 2026-12-06, because "never chosen" stopped meaning
    * "off". Chad: decrypt both lists on load for a NIP-46 bunker with no press,
    * "because I guess the user could set permissions in their signer for this".
-   * So absent (`null`) now lets the signer kind decide, and "ask me again
-   * instead" must write an explicit `false` — removing the key, as it did,
-   * would turn the default straight back on for a bunker.
+   * So absent now lets the signer kind decide (`chosen` answers `null`), and
+   * "ask me again instead" must write an explicit `'0'` — removing the key,
+   * as it did, would turn the default straight back on for a bunker.
    */
   listUnlock: {
-    get: (npub: string | null | undefined): boolean | null => {
+    /** Pressed ON (`'1'`). What `<ListUnlockSection>` shows its way back for. */
+    get: (npub: string | null | undefined): boolean =>
+      safeGet(identityKey(KEYS.listUnlockPrefix, npub)) === '1',
+    /** The user's choice, or `null` when they never made one. The gate's read. */
+    chosen: (npub: string | null | undefined): boolean | null => {
       const v = safeGet(identityKey(KEYS.listUnlockPrefix, npub));
       return v === '1' ? true : v === '0' ? false : null;
     },

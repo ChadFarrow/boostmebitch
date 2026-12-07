@@ -25,7 +25,7 @@ export {
   type ProfileMetadata,
 } from './auth';
 
-export { isAmberActive, canSignUnattended, getNip44, listDecryptOptOutOffered, subscribeSigner } from './signer';
+export { isAmberActive, canSignUnattended, getNip44, subscribeSigner } from './signer';
 // Exported for abandonRestoredSession: dropping the polyfill without wiping
 // the stored key (which is what clearLocalSigner does).
 export { deactivateLocalSigner } from './signer';

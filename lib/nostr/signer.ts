@@ -491,7 +491,9 @@ export function unattendedDecryptOk(): boolean {
  * of the list rather than one per load: the mute list's
  * `knownPrivateContent` and the favorites' `storage.favPrivatePlain`, both
  * answered before the signer is. The way back out stays, now as an explicit
- * `false`.
+ * `false`, and still shows only after a press: a bunker that is on by default
+ * shows no block, because the signer's own permission is the control Chad
+ * named.
  *
  * **Amber over NIP-55 keeps the press.** Its decrypt leaves the page for another
  * app, and `decryptWithTimeout` refuses an `'unattended'` one outright, so a
@@ -499,19 +501,9 @@ export function unattendedDecryptOk(): boolean {
  */
 export function listDecryptOnLoadOk(npub: string | null | undefined): boolean {
   if (unattendedDecryptOk()) return true;
-  const chosen = storage.listUnlock.get(npub);
+  const chosen = storage.listUnlock.chosen(npub);
   if (chosen !== null) return chosen;
   return storage.signer.get() === 'bunker';
-}
-
-/**
- * Does "ask me again instead" mean anything for this session right now? Only
- * for a signer outside the browser whose lists open on load. Inside the browser
- * the lists always open (`unattendedDecryptOk`), so the control would do
- * nothing there.
- */
-export function listDecryptOptOutOffered(npub: string | null | undefined): boolean {
-  return !unattendedDecryptOk() && listDecryptOnLoadOk(npub);
 }
 
 // Deliberately NO getActiveLocal() accessor, unlike getActiveBunker, which

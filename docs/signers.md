@@ -44,7 +44,7 @@ Two consequences to keep in mind, because neither is free:
 
 `listDecryptOnLoadOk(npub)` widens `unattendedDecryptOk()` for **the private half
 of favorites and mutes, and nothing else**. It is `unattendedDecryptOk()`, else
-the user's choice in `storage.listUnlock` (`true` / `false`), else — never
+the user's choice (`storage.listUnlock.chosen`: `true` / `false`), else — never
 chosen — `signer === 'bunker'`.
 
 **A NIP-46 bunker opens both lists on load by default (Chad, 2026-12-06).**
@@ -92,10 +92,12 @@ notice — for each half only when its ciphertext changed since this device last
 opened or wrote it (the mutes read asks `alreadyOpened` and the favorites read
 asks `plainCache` before the signer; see "A half we have opened once" in
 nostr.md). That is a worse trade for that user. `<ListUnlockSection>` in the account
-menu is the way back, and it renders **only while the lists open on load for a
-signer outside the browser** (`listDecryptOptOutOffered`: after a press, or by
-default for a bunker) — granting it removes both notices, so the surface it was
-granted from is gone, and nothing else would mention the setting. The failure is visible and one tap from
+menu is the way back, and it renders **only when the flag is set (`'1'`)** —
+granting it removes both notices, so the surface it was granted from is gone, and
+nothing else would mention the setting. A bunker that is on by default shows no
+such block: the signer's own permission is the control Chad named, and the
+section lives in a different screen on `ui-batch`, so a change to it would have
+routed this logic change through the UI batch. The failure is visible and one tap from
 reversible, which is the direction to fail in; it is the same asymmetry
 `storage.sparkOptOut` argues from the other side.
 
