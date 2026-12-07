@@ -1377,10 +1377,12 @@ screenshot beside the (correctly worded) mutes notice. The hydrator is the one
 place that knows whether `decryptPrivate` was true, so it maps the planner's
 answer to `'private-withheld'` when the decrypt was never attempted
 (`FavoritesSyncReason` in `lib/store.ts`), and the notice words that one as a
-choice with no ⚠. The control is the same `unlock` for both. What it does NOT
-yet do is remember an opened half across loads the way `privateHalfAlreadyOpened`
-does for mutes: an Amber user who unlocks sees the notice again on the next cold
-start, because `favorites-list.ts` carries no known-plaintext memory.
+choice with no ⚠. The control is the same `unlock` for both. Since 2026-12-06 it
+also remembers an opened half across loads, as `privateHalfAlreadyOpened` does
+for mutes: `readPrivateHalf` asks `plainCache` (`storage.favPrivatePlain`, the
+plaintext by its exact ciphertext) before the signer, on any read that may
+decrypt. So an unchanged list asks the signer nothing, which is what made a
+bunker's default decrypt on load acceptable (see signers.md).
 
 ### A half we have opened once is not asked about again
 

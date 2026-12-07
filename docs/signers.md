@@ -43,8 +43,22 @@ Two consequences to keep in mind, because neither is free:
 ### The lists opt out of it; the mnemonic never does
 
 `listDecryptOnLoadOk(npub)` widens `unattendedDecryptOk()` for **the private half
-of favorites and mutes, and nothing else**. It is `unattendedDecryptOk() ||
-storage.listUnlock.get(npub)`.
+of favorites and mutes, and nothing else**. It is `unattendedDecryptOk()`, else
+the user's choice in `storage.listUnlock` (`true` / `false`), else — never
+chosen — `signer === 'bunker'`.
+
+**A NIP-46 bunker opens both lists on load by default (Chad, 2026-12-06).**
+Asked whether apps decrypt a private mute list at all (Jumble does, on load, and
+keeps the plaintext per event id), he chose it for both lists: *"the user could
+set permissions in their signer for this … the pop-up thing is kind of
+annoying."* What keeps that at one request per new version of a list, not one per
+load, is that both reads ask this device's copy BEFORE the signer: the mute
+list's `alreadyOpened` (`knownPrivateContent`) and the favorites' `plainCache`
+(`storage.favPrivatePlain`), each matched byte for byte against the `content` on
+the wire. **Amber over NIP-55 keeps the press**: its decrypt leaves the page for
+another app, and `decryptWithTimeout` refuses an `'unattended'` one outright.
+Clave's own prompt behaviour (whether it asks once, or each time) was not
+measured.
 
 **The argument is that the measurement behind the gate was about a different
 secret.** What was measured on the Pixel 6 is the wallet mnemonic: twelve BIP-39
@@ -66,19 +80,22 @@ that there wasn't one, because **tapping unlock remembered nothing**. It passed
 not a one-time consent but a permanent tax.
 
 `storage.listUnlock` is written **only** from a control the user pressed — the
-`unlock` on `<FavoritesSyncNotice>` and the `load` on `<MutesSyncNotice>` — and
-never inferred. Both write it BEFORE the pass that spends it, because a success
+`unlock` on `<FavoritesSyncNotice>` and the `load` on `<MutesSyncNotice>` write
+`'1'`, "ask me again instead" writes `'0'` — and never inferred. `'0'` is
+explicit rather than a removed key because an absent key now means "let the
+signer kind decide", which is ON for a bunker. Both write it BEFORE the pass that spends it, because a success
 flips the sync status and unmounts the notice mid-await.
 
 **The risk this accepts, so it is not rediscovered as a bug:** a signer set to
 approve *each* request manually now prompts on cold start instead of showing a
-notice — for the favorites half on every cold start, and for the mutes half only
-when its ciphertext changed since this device last opened it (the mutes read
-asks `alreadyOpened` before the signer; see "A half we have opened once" in
+notice — for each half only when its ciphertext changed since this device last
+opened or wrote it (the mutes read asks `alreadyOpened` and the favorites read
+asks `plainCache` before the signer; see "A half we have opened once" in
 nostr.md). That is a worse trade for that user. `<ListUnlockSection>` in the account
-menu is the way back, and it renders **only when the flag is set** — granting it
-removes both notices, so the surface it was granted from is gone, and nothing
-else would mention the setting. The failure is visible and one tap from
+menu is the way back, and it renders **only while the lists open on load for a
+signer outside the browser** (`listDecryptOptOutOffered`: after a press, or by
+default for a bunker) — granting it removes both notices, so the surface it was
+granted from is gone, and nothing else would mention the setting. The failure is visible and one tap from
 reversible, which is the direction to fail in; it is the same asymmetry
 `storage.sparkOptOut` argues from the other side.
 
@@ -131,6 +148,12 @@ about a signer nobody had asked.
   and `hydrateMutes` opens it by itself when the adapter installs
   (`openWhenSignerReturns`, one read per time the signer comes back). It does
   this only when the decrypt was already allowed (`listDecryptOnLoadOk`).
+- **The favorites half does the same** (2026-12-06, when a bunker started to
+  decrypt on load): `readPrivateHalf` waits after its `plainCache` check, a half
+  left shut that way is `'private-withheld'`, never `'private-unreadable'`, and
+  `hydrateFavorites` reads again when the adapter installs
+  (`openFavoritesWhenSignerReturns`). Without it every Clave cold start with a
+  private favorites half said "couldn't open".
 - **`publishMuteList` waits for it too, and publishes nothing if it does not
   come.** With no cipher it writes decoded private entries as PUBLIC p-tags (the
   fallback for a signer that lacks one), and the page's extension would still
