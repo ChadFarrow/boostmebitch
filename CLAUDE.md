@@ -66,7 +66,7 @@ npm run dev / build / start / lint
 **`services/nostr-index` has its own checks and this repo's `check:*` do not run them** — `cd services/nostr-index && npm run typecheck && DATABASE_URL=... npm run verify`. → [`docs/nostr-index.md`](docs/nostr-index.md)
 
 
-**`npm run check:claudemd`** guards this file's size and completeness (budget in the script), and **`check:conformance`** runs the spec's 31 vectors against the favorites merge (needs `../PC20-Nostr` or `PC20_NOSTR_DIR`). Neither pins a pure function. **`npm run check` runs every `check:*`** (conformance reported, never gating); **run it with typecheck/lint/build before shipping.**
+**`npm run check:claudemd`** guards this file's size and completeness (budget in the script), and **`check:conformance`** runs the spec's 32 vectors against the favorites merge (needs `../PC20-Nostr` or `PC20_NOSTR_DIR`). Neither pins a pure function. **`npm run check` runs every `check:*`** (conformance reported, never gating); **run it with typecheck/lint/build before shipping.**
 
 **Stop the dev server before `npm run build`, and `rm -rf .next` before starting `dev` again** — the collision runs BOTH ways, and the dev-side symptom is a React Refresh error that reads as an application bug.
 
@@ -160,7 +160,7 @@ Moved word for word to [`docs/claude-reference/relay-publishing.md`](docs/claude
 
 ### Favorites (kind:10333) — a shared event with no undo
 
-One replaceable event, many writer apps, no undo: a wrong publish deletes another app's data. Its rules, the feed-guid deploy order and `check:conformance` at 28/3 moved word for word to [`docs/claude-reference/favorites-rules.md`](docs/claude-reference/favorites-rules.md). **Read it before you touch favorites in any file: `lib/nostr/favorites-*.ts`, the store's `favorites`/`favoriteEpisodes`, a heart, sign-in or hydration, the privacy dialog.**
+One replaceable event, many writer apps, no undo: a wrong publish deletes another app's data. Its rules, the feed-guid deploy order and `check:conformance` at 29/3 moved word for word to [`docs/claude-reference/favorites-rules.md`](docs/claude-reference/favorites-rules.md). **Read it before you touch favorites in any file: `lib/nostr/favorites-*.ts`, the store's `favorites`/`favoriteEpisodes`, a heart, sign-in or hydration, the privacy dialog.**
 
 - **A guard that silently withholds must say so.** The degraded-read branch kept local state, published nothing, announced nothing, read as "your favorites are gone", and nearly got reverted for causing the bug it prevented. A new "we couldn't verify this, so we're doing nothing" path needs a user-visible state, not a `console.warn` (`favoritesSync`, `<FavoritesSyncNotice>`), **and it must RETRY itself** — on a phone the radio is late, not broken: `startFavoritesReadRetry` retries only the reasonless degradation (`favoritesReadRetryable`).
 

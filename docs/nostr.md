@@ -524,7 +524,9 @@ it answers that write `OK false "replaced: have newer event"`.
 acceptor, and publish sets are partial: a relay holding a stale copy answers
 `OK true` to the same write, the baseline is recorded, and the next read takes
 the newer list from the relay that refused — the favorite is gone with no error.
-Only signing after the read removes the case, on every relay. On an equal
+Signing after the read removes the case for every copy the read SAW: a relay
+the read did not reach can still hold a newer list, and nothing here can date
+past what it never saw. On an equal
 `created_at` the relay keeps the LOWEST id, and so does `fetchLatestEventDetailed`
 now (`supersedes` in `read-trust.ts`, pinned by `check:readtrust`); it compared
 the time alone, so two devices could each take a different event for the list. Not done:
@@ -543,7 +545,7 @@ names its own feed and needs no group above it to place it.
 **A reader still on stage 0 misreads every item entry we write**, taking
 `podcast:guid:F` at position 1 and showing a followed show where one saved
 episode was meant. That is a deploy-order dependency on StableKraft rather than a
-code one. `scripts/conformance.mjs` records which vectors are red and why — 28 of 31 green, and the three reds are old ones, not this migration's.
+code one. `scripts/conformance.mjs` records which vectors are red and why — 29 of 32 green, and the three reds are old ones, not this migration's.
 
 **Carry the whole tag, never rebuild it from the model.** A `FeedGroup` records
 the `i` tags it was read from (`feedTag`, `itemTags`) and an `ItemEntry` records
@@ -1364,8 +1366,11 @@ permanent banner for every Amber and bunker user, which is how a notice stops
 being read.
 
 Two reasons, two sentences, because the user's next move differs.
-`'withheld'` means we chose not to ask (`unattendedDecryptOk()` is false), so
-nothing is broken and the control spends the prompt on purpose.
+`'withheld'` means we did not ask: we chose not to (`unattendedDecryptOk()` is
+false), or the session's bunker had not reconnected yet, in which case the half
+opens by itself when it does (`docs/signers.md`, "A bunker that answers after
+the read"). Either way nothing is broken and the control spends the prompt on
+purpose.
 `'private-unreadable'` means we asked and it did not open, which is worth a
 retry and may mean the signer does not implement the cipher the list uses. Both
 run `hydrateMutes(identity, 'user-initiated')` — the one path that spends a
