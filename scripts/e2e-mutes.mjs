@@ -759,12 +759,13 @@ console.log('\n--- 5. A REAL NIP-46 bunker: after "ask me again instead", no col
   // "ask me again instead" writes an explicit '0', so the bunker default
   // cannot turn itself back on. New versions of both lists then stay shut,
   // calmly. The block is inline in the menu on main, and behind the "Keys &
-  // private lists" row on ui-batch.
+  // private lists" row on ui-batch. That row opens a sub-screen with no "Sign
+  // out" on it, so the menu is found by its keys screen too.
   await js(`(() => { localStorage.setItem(${JSON.stringify(unlockKey)}, '1'); return 1; })()`);
   await send('Page.navigate', { url: APP }); await wait(8000);
   await openAccountMenu();
   const pressAskAgain = () => js(`(() => {
-    const m = [...document.querySelectorAll('[role="menu"]')].find((el) => /sign out/i.test(el.innerText || ''));
+    const m = [...document.querySelectorAll('[role="menu"]')].find((el) => /sign out/i.test(el.innerText || '') || el.querySelector('[data-menu-screen="keys"]'));
     const b = m && [...m.querySelectorAll('button')].find((x) => /ask me again instead/i.test(x.textContent || ''));
     if (b) { b.click(); return 'pressed'; }
     const row = m && m.querySelector('[data-menu-row="keys"]');
