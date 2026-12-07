@@ -32,13 +32,17 @@
 // answer off a `content` this writer cannot account for. Every ambiguous wire
 // still asks.
 //
-// MEASURED AGAINST PC20-Nostr@de7a5ce (2026-09-08). Nothing here pins a spec
+// MEASURED AGAINST PC20-Nostr@c11c0a2 (2026-12-05; first at de7a5ce, 2026-09-08,
+// with 31 vectors). Nothing here pins a spec
 // revision — the suite is found by directory — so this count is a claim about a
 // moving target. A different score against a different SHA is the spec moving,
 // which is a PR there and then a commit here; a different score against THIS
 // one is a regression.
 //
-// 28 of 31 pass. The three that do not:
+// 29 of 32 pass. Vector 32 (legacy is exactly two elements, PC20-Nostr#56) is
+// green: this app reads a longer `podcast:item:guid:` tag as an item of the feed
+// it names, or carries it, and never files it under the album above. The three
+// that do not pass:
 //
 //   25  Its LAST assertion only. The pair claim itself works — the merge removes
 //       exactly the claimed copy and keeps the one under the other feed, pinned
@@ -75,7 +79,7 @@
 //       being claimed for the first time. Checked before opening the issue, and
 //       left out of it.
 //
-// So 28 pass / 3 fail is this branch's expected result. A NEW red is a
+// So 29 pass / 3 fail is this branch's expected result. A NEW red is a
 // regression; these three are not.
 
 import { existsSync, readFileSync } from 'node:fs';
@@ -87,8 +91,8 @@ import { spawnSync } from 'node:child_process';
 // sibling checkout still on a merged-and-deleted branch ran 28 vectors, one of
 // them the pre-#47 version of 16, and reported 24/4 — which reads exactly like
 // a regression here and was nothing of the kind.
-const MEASURED_AT = 'de7a5ce';
-const MEASURED_VECTORS = 31;
+const MEASURED_AT = 'c11c0a2';
+const MEASURED_VECTORS = 32;
 
 const dir = process.env.PC20_NOSTR_DIR ?? path.resolve('..', 'PC20-Nostr');
 const suite = path.join(dir, 'conformance', 'vectors.test.mjs');
@@ -112,7 +116,7 @@ const hasMeasured = git('merge-base', '--is-ancestor', MEASURED_AT, 'HEAD').stat
 const stale = vectors < MEASURED_VECTORS || !hasMeasured;
 const warning = stale
   ? `conformance: WARNING spec checkout ${head} (${branch}) has ${vectors} vectors`
-    + `${hasMeasured ? '' : ` and predates ${MEASURED_AT}`} — the expected 28/3 is measured against`
+    + `${hasMeasured ? '' : ` and predates ${MEASURED_AT}`} — the expected 29/3 is measured against`
     + ` ${MEASURED_AT} with ${MEASURED_VECTORS}. Update ${dir} (git switch main && git pull) before`
     + ' reading a new red as a regression.'
   : null;

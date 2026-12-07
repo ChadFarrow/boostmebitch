@@ -652,8 +652,10 @@ interface AppState {
   /**
    * WHY it is withheld, because the user's next move differs.
    *
-   * 'withheld' — we chose not to ask (an out-of-browser signer on a cold
-   * start). Nothing is wrong; the control spends the prompt on purpose.
+   * 'withheld' — we did not ask: we chose not to (an out-of-browser signer on
+   * a cold start), or the session's bunker had not reconnected yet, in which
+   * case `hydrateMutes` opens it by itself when it does. Nothing is wrong; the
+   * control spends the prompt on purpose.
    * 'private-unreadable' — we asked and could not open it. Retrying is worth a
    * try; the cipher may be one this signer does not implement.
    *
