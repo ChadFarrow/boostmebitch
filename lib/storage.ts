@@ -112,10 +112,11 @@ const KEYS = {
   sectionCollapsed: 'bmb:sect_collapsed', // string[] of COLLAPSED section keys: <FeedSection>'s 'npub:sent' / 'npub:recv', and <NpubPlaylists>' 'npub:playlists'. Same sense and same reasoning as favCollapsed below — a section this device has never seen must default to VISIBLE. A device SETTING, not a cache: deliberately absent from EVICTABLE_PREFIXES.
   playlistDraftPrefix: 'bmb:playlist_draft', // + ':<npub>' (new playlist), ':<npub>:<id>' (editing that playlist), ':<npub>:new-<id>' (a further unpublished draft, started from the player's "+ PLAYLIST") and ':guest' (a new playlist made signed out, MOVED to the account at sign-in) — the community-playlist maker's unsent draft, with the song labels. A user's unsent WORK, so a setting: deliberately absent from EVICTABLE_PREFIXES.
   favView: 'bmb:fav_view',            // JSON {tab,sort,split} — the /favorites control row. A device SETTING, not a cache: deliberately absent from EVICTABLE_PREFIXES. (Replaced 'bmb:fav_panel_open', which described a home-page panel that no longer exists; stale values there are inert.)
-  newMarksPrefix: 'bmb:newmarks',     // + ':<npub>' — `{ checkedAt, marks: { [podcastGuid]: datePublished }, rows, uncovered, failed }`: the "new episodes" list on /favorites AND what this device has already shown you of it. The rows are the persisted thing and the marks describe them — holding the rows in React state alone made the CHECK consume the list rather than the reader. Seconds, because that is the unit Podcast Index's `since` takes back. A user-facing READ MARKER, not a cache — nothing on any wire records what this device showed somebody — so deliberately absent from EVICTABLE_PREFIXES, same class as bmb:listen_queue and bmb:ep_order. Evicting it does not cost a refetch, it re-announces a week of episodes as new. Pruned to the current favorites on every write (lib/util.ts `pruneMarks`).
+  newMarksPrefix: 'bmb:newmarks',     // + ':<npub>' — `{ checkedAt, marks: { [podcastGuid]: datePublished }, rows, uncovered, failed }`: the "new episodes" list on /new (on /favorites until layout E) AND what this device has already shown you of it. The rows are the persisted thing and the marks describe them — holding the rows in React state alone made the CHECK consume the list rather than the reader. Seconds, because that is the unit Podcast Index's `since` takes back. A user-facing READ MARKER, not a cache — nothing on any wire records what this device showed somebody — so deliberately absent from EVICTABLE_PREFIXES, same class as bmb:listen_queue and bmb:ep_order. Evicting it does not cost a refetch, it re-announces a week of episodes as new. Pruned to the current favorites on every write (lib/util.ts `pruneMarks`).
   artistFollowsPrefix: 'bmb:artists', // + ':<npub>' — `{ [feedGuid]: { feedGuid, feedUrl, title, addedAt } }`: artists followed with ♡ ARTIST on an album page, for NEW MUSIC. ON THIS DEVICE ONLY and on purpose: never on the shared kind:10333 list until cross-app artist favorites are decided (owner, 2026-11-15) — see `ArtistFollow` in lib/new-music.ts. A user DECISION, not a cache, so deliberately absent from EVICTABLE_PREFIXES.
   deviceFavoritesPrefix: 'bmb:devfavs', // + ':<npub>' — `{ [feedUrlKey]: { feedUrl, title, author, image, medium, addedAt } }`: playlists favorited ON THIS DEVICE (until PI lists them) because Podcast Index does not hold them, so no guid can go on the shared kind:10333 list (Chad, 2026-11-29). Moved to the real favorites by `<FavHeart>` once PI answers with a record — see `DeviceFavorite` in lib/types.ts. A user DECISION, not a cache, so deliberately absent from EVICTABLE_PREFIXES.
-  newMusicPrefix: 'bmb:newmusic',     // + ':<npub>' — `{ checkedAt, seen: { [publisherGuid]: albumKey[] }, checked, rows, dismissed, uncovered, makers }`: the "new music" list on /favorites (new albums from favorited PUBLISHER feeds) AND which albums this device has seen each artist list. `makers` names the publisher feeds that list only playlists — a playlist maker's, never an artist's (lib/new-music.ts `splitListing`). A user-facing READ MARKER like bmb:newmarks, not a cache, so deliberately absent from EVICTABLE_PREFIXES: evicting it makes every artist a first look again and drops the list the reader has not read. Pruned to the current publisher favorites on every pass (lib/new-music.ts `pruneNewMusic`).
+  newMusicPrefix: 'bmb:newmusic',     // + ':<npub>' — `{ checkedAt, seen: { [publisherGuid]: albumKey[] }, checked, rows, dismissed, uncovered, makers }`: the "new music" list on /new (on /favorites until layout E) (new albums from favorited PUBLISHER feeds) AND which albums this device has seen each artist list. `makers` names the publisher feeds that list only playlists — a playlist maker's, never an artist's (lib/new-music.ts `splitListing`). A user-facing READ MARKER like bmb:newmarks, not a cache, so deliberately absent from EVICTABLE_PREFIXES: evicting it makes every artist a first look again and drops the list the reader has not read. Pruned to the current publisher favorites on every pass (lib/new-music.ts `pruneNewMusic`).
+  newSeenPrefix: 'bmb:new_seen',      // + ':<npub>' — `{ episodes: epKey[], music: albumKey[] }`: the New rows this device has SHOWN on /new, so the New tab's number counts only the rows that came after the last look (Chad, 2026-12-07: "When I click the new tab can the notification clear?"). Written only while /new is open, and only the keys of rows still stored (lib/tabs.ts `nextNewSeen`), so the two row caps bound it. Its own key, not a field of bmb:newmarks or bmb:newmusic: a pass read-modify-writes those, and a pass that started before the visit would write the marks away. A READ MARKER like those two, so deliberately absent from EVICTABLE_PREFIXES: evicting it puts the number back over rows the reader has already looked at.
   listenQueuePrefix: 'bmb:listen_queue', // + ':<npub>' — the "Up Next" cross-show listen queue. An ORDERED ARRAY, never a keyed object: the order IS the data. A user DECISION, not a network-regenerable cache — deliberately absent from EVICTABLE_PREFIXES, same class as bmb:ep_order and bmb:list_unlock. Items are trimmed at ENQUEUE (lib/util.ts `trimForQueue`) and capped at LISTEN_QUEUE_CAP. No migration from any global key: there has never been one.
   favoritesPrefix: 'bmb:favorites',
   favoriteEpisodesPrefix: 'bmb:favepisodes', // + ':<npub>' — favorited episodes, keyed by item guid
@@ -138,7 +139,8 @@ const KEYS = {
   nwcBackupPrefix: 'bmb:nwc_backup',  // per-npub `<eventId>@<created_at>` (or legacy '1') when the user opted in to backing up their NWC connection string to Nostr (kind:30078, boostmebitch:wallet:nwc)
   followsPrefix: 'bmb:follows',       // per-npub last-known-good kind:3 follow set (hex[]) — a nuke-guard signal, see lib/nostr/follows.ts
   writeRelaysPrefix: 'bmb:wrelays',   // + ':<npub>' — that account's NIP-65 (kind:10002) WRITE relays, cached so the next load can read the shared lists from the same relays it publishes them to. NOT evictable: losing it re-opens the read-narrower-than-write window, see lib/nostr/relays.ts.
-  listUnlockPrefix: 'bmb:list_unlock', // + ':<npub>' — '1' once THIS account has explicitly opened its private favorites/mutes on this device, which lets the two hydrators decrypt those two coordinates on load instead of asking again every cold start. LISTS ONLY: the wallet mnemonic is never covered, and reads `unattendedDecryptOk()` alone. Absent means "not asked for", which is the safe default and what a new device gets. Deliberately absent from EVICTABLE_PREFIXES — evicting it silently reinstates the notice the user dismissed, which reads as the setting not sticking.
+  listUnlockPrefix: 'bmb:list_unlock', // + ':<npub>' — '1' once THIS account has explicitly opened its private favorites/mutes on this device, '0' once it pressed "ask me again instead". Either lets or stops the two hydrators decrypting those two coordinates on load. LISTS ONLY: the wallet mnemonic is never covered, and reads `unattendedDecryptOk()` alone. Absent means "never chosen", and the signer kind then decides (`listDecryptOnLoadOk`): a NIP-46 bunker opens them, Amber does not. Deliberately absent from EVICTABLE_PREFIXES — evicting it silently undoes a choice the user made, which reads as the setting not sticking.
+  favPrivatePlainPrefix: 'bmb:fav_private_plain', // + ':<npub>' — `{ content, plaintext }`: the private half of this account's kind:10333 as this device last opened or wrote it. Reused only for a `content` byte-identical to the one on the wire, so an unchanged list asks the signer nothing on the next load. A CACHE: evicting it costs one decrypt, so it is in EVICTABLE_PREFIXES.
   sparkOptOutPrefix: 'bmb:spark:opted_out', // + ':<npub>' — set when THAT account explicitly disconnects Spark or replaces a CONNECTED Spark with another rail; suppresses auto-restore on its next login. Never set when Spark wasn't connected (connecting NWC/WebLN on a Spark-less device must not block a later restore). Cleared by every Spark connect path. The account's BACKUP now carries the same word as `["status","retired"]` (#736), and the newer of the two wins — see `sparkMarkAtPrefix` and lib/nostr/spark-backup-state.ts.
   sparkMarkAtPrefix: 'bmb:spark:mark_at', // + ':<npub>' — WHEN `bmb:spark:opted_out:<npub>` was last written (ms), so the sign-in can tell whether the backup's retired tag or this device's mark is newer (#736). A separate key so the mark itself stays '1'/'0' and a build from before this rule still reads it. Absent = a mark written before the time was kept; see `markTime` in lib/nostr/spark-backup-state.ts for what that is worth. Not a cache: deliberately absent from EVICTABLE_PREFIXES.
   // NOTE: the bare `bmb:spark:opted_out` (no npub suffix) is a DEAD key from
@@ -173,6 +175,7 @@ const KEYS = {
   streamMode: 'bmb:stream_mode',      // 'track' when the unit picker is on "per track"; absent/'rate' = per minute. Show-scope entry overrides the global one, same precedence as the rate.
   streamAmount: 'bmb:stream_amount',  // remembered sats-per-TRACK, kept separate from streamRate so flipping the unit never destroys the other number
   playbackRate: 'bmb:playback_rate', // player speed from PLAYBACK_RATES; absent = 1×. Also the prefix for a podcast's own speed `…:<speedShowKey>`, which overrides the global one. A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
+  volume: 'bmb:volume',            // the player's volume, '0.05'..'0.95' in 0.05 steps; absent = full (1). Mute is NOT stored: a reload that starts silent reads as a broken player. A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
   epOrder: 'bmb:ep_order',            // per-SHOW episode order: 'oldest' when the user flipped that show to oldest-first; absent = newest-first (the feed's own order). A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
   streamOn: 'bmb:stream_on',          // '1' on | '0' off | absent = no opinion. Absent at global scope means OFF (streaming is opt-in); absent at show scope means "follow the global rate", while an explicit '0' means "never stream this show" and outranks a global rate raised later.
   streamPending: 'bmb:stream_pending', // unsent StreamLedger, so closing the tab mid-accrual doesn't silently discard sats the user already owes
@@ -182,6 +185,7 @@ const KEYS = {
   boostAllDefault: 'bmb:boost_all_default', // boost-all, PER TRACK
   zapDefault: 'bmb:zap_default',            // the note card's zap dialog
   deleteAfterPlay: 'bmb:dl_delete_played', // '1' when a podcast episode's download is deleted once it plays to the end; absent = keep (the default). A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
+  newBadgeOff: 'bmb:new_badge_off', // '1' when the top-right menu's "New count on the tab" switch is OFF on this device: the New tab shows no number, and the app does not run the New checks when it opens (New's own check still runs when New opens). Absent = ON (the default, Chad 2026-12-05). A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES, as bmb:spam_fold.
   spamFold: 'bmb:spam_fold', // '1' when the "Hide likely spam" switch is OFF on this device, so a reply the spam rule marks is folded behind "N replies hidden as likely spam · SHOW"; absent = hidden, no fold (the default, Chad 2026-11-29). A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
   gifMotion: 'bmb:gif_motion', // '1' when the GIF picker plays its GIFs although Reduce Motion is on (its "Play anyway"); absent = still pictures under Reduce Motion (the default). A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
   resume: 'bmb:resume',               // Record<resumeKey, ResumeEntry> — where each unfinished podcast episode was left, capped at RESUME_CAP newest. DEVICE-wide, not per-npub. Not a cache: nothing can rebuild it, so deliberately absent from EVICTABLE_PREFIXES.
@@ -238,6 +242,14 @@ export interface AmberParkedResult {
   /** The raw string Amber returned. NOT validated here. */
   value: string;
   ts: number;
+}
+
+/** `bmb:new_seen:<npub>` — the keys of the New rows this device has shown on
+ *  /new: `epKey` for NEW EPISODES, `rowKey` for NEW MUSIC. Two lists, because
+ *  an episode guid is free text from a feed and could spell an album key. */
+export interface NewSeen {
+  episodes: string[];
+  music: string[];
 }
 
 export type RailPref = 'nwc' | 'spark' | 'webln';
@@ -384,6 +396,13 @@ function coerceArtistFollows(raw: unknown): Record<string, ArtistFollow> {
   return out;
 }
 const artistFollowsChanged = createObservable();
+/** The two NEW lists — the New tab's badge counts them (`lib/use-new-counts.ts`). Notified
+ *  from the setters, so every writer is covered: a check pass, ✕, CLEAR, and the
+ *  DOWNLOAD + QUEUE ALL run in `lib/new-episodes-batch.ts`. */
+const newEpisodeMarksChanged = createObservable();
+const newMusicChanged = createObservable();
+/** `bmb:new_seen` — notified from its setter, so the tab's number goes the moment /new marks the rows seen. */
+const newSeenChanged = createObservable();
 
 /** Playlists favorited on this device until PI lists them. Read and written per ENTRY, like
  *  the artist follows: one bad entry must not drop the rest. Keyed by
@@ -491,6 +510,8 @@ const EVICTABLE_PREFIXES = [
   KEYS.profilePrefix,
   KEYS.podcastMetaPrefix,
   KEYS.episodeMetaPrefix,
+  // Last: one entry per account, and dropping it costs a signer decrypt.
+  KEYS.favPrivatePlainPrefix,
 ] as const;
 
 const isEvictableKey = (key: string) =>
@@ -877,6 +898,27 @@ function collapsedKeys(key: string) {
   };
 }
 
+/**
+ * Whether this build offers the streaming receipts and running totals
+ * (kind:3369 / kind:33369, `docs/value-playback.md`). **PARKED by default**
+ * (Chad, 2026-12-06: "I don't think that's something we need to work on now";
+ * "just remove it from the UI and stuff, but definitely keep the code").
+ *
+ * `NEXT_PUBLIC_STREAM_RECEIPTS=1` at BUILD time brings the feature back as it
+ * was: the switches in "Posting to Nostr" and the wallet's Streaming screen,
+ * and the publishing behind them. Written as the literal
+ * `process.env.NEXT_PUBLIC_…` so Next inlines it into the browser bundle.
+ *
+ * While parked, `streamReceipts.get()` and `streamSummaries.get()` answer
+ * `false`. Every publish path reads them first (the receipt and the summary
+ * queue in `lib/v4v/streaming.ts`, the summary flush in
+ * `lib/nostr/value-playback.ts`), so nothing publishes, also for a listener who
+ * opted in before the park. The stored opt-ins are removed once per page load
+ * (the end of this file), so a listener is not opted in silently when the
+ * feature comes back.
+ */
+export const STREAM_RECEIPTS_OFFERED: boolean = process.env.NEXT_PUBLIC_STREAM_RECEIPTS === '1';
+
 export const storage = {
   npub: {
     get: () => safeGet(KEYS.npub),
@@ -1056,15 +1098,55 @@ export const storage = {
    * So this flag covers those two lists and NOTHING else. The mnemonic keeps the
    * unconditional gate; see `listDecryptOnLoadOk` in lib/nostr/signer.ts, which
    * is the only reader.
+   *
+   * THREE states since 2026-12-06, because "never chosen" stopped meaning
+   * "off". Chad: decrypt both lists on load for a NIP-46 bunker with no press,
+   * "because I guess the user could set permissions in their signer for this".
+   * So absent now lets the signer kind decide (`chosen` answers `null`), and
+   * "ask me again instead" must write an explicit `'0'` — removing the key,
+   * as it did, would turn the default straight back on for a bunker.
    */
   listUnlock: {
+    /** Pressed ON (`'1'`). What `<ListUnlockSection>` shows its way back for. */
     get: (npub: string | null | undefined): boolean =>
       safeGet(identityKey(KEYS.listUnlockPrefix, npub)) === '1',
-    set: (npub: string | null | undefined, on: boolean): void => {
-      const key = identityKey(KEYS.listUnlockPrefix, npub);
-      if (on) safeSet(key, '1');
-      else safeRemove(key);
+    /** The user's choice, or `null` when they never made one. The gate's read. */
+    chosen: (npub: string | null | undefined): boolean | null => {
+      const v = safeGet(identityKey(KEYS.listUnlockPrefix, npub));
+      return v === '1' ? true : v === '0' ? false : null;
     },
+    set: (npub: string | null | undefined, on: boolean): boolean =>
+      safeSet(identityKey(KEYS.listUnlockPrefix, npub), on ? '1' : '0'),
+  },
+
+  /**
+   * The plaintext of this account's PRIVATE favorites half, as this device last
+   * decrypted it (`readPrivateHalf`) or encrypted it (`syncFavorites`).
+   *
+   * `get` answers only for a `content` byte-identical to the one stored, so the
+   * answer is exactly what a decrypt of that ciphertext under this key returns —
+   * the same bytes, without a signer request. A list another app changed has a
+   * new `content` and is decrypted as before. It is the favorites twin of the
+   * mute list's `knownPrivateContent`, kept apart because the favorites cache
+   * holds no copy of the private TAGS in wire order, which the merge needs.
+   *
+   * The caller still runs the plaintext through `decodePrivateFavorites`, so a
+   * damaged entry reads as a miss, never as an empty half.
+   */
+  favPrivatePlain: {
+    get: (npub: string | null | undefined, content: string): string | null => {
+      if (!content) return null;
+      const raw = safeGet(identityKey(KEYS.favPrivatePlainPrefix, npub));
+      if (!raw) return null;
+      try {
+        const v = JSON.parse(raw) as { content?: unknown; plaintext?: unknown };
+        return v && v.content === content && typeof v.plaintext === 'string' ? v.plaintext : null;
+      } catch {
+        return null;
+      }
+    },
+    set: (npub: string | null | undefined, content: string, plaintext: string): boolean =>
+      !!content && safeSet(identityKey(KEYS.favPrivatePlainPrefix, npub), JSON.stringify({ content, plaintext })),
   },
 
   /**
@@ -1252,6 +1334,30 @@ export const storage = {
       const key = `${KEYS.epOrder}:${showKey}`;
       if (oldestFirst) safeSet(key, 'oldest');
       else safeRemove(key);
+    },
+  },
+
+  /**
+   * The player's volume, 0..1. Absent = 1 (full), and full removes the key, so
+   * there is one sentinel for "default". Stored in 0.05 steps: the slider's own
+   * step, so a dragged value and a stored value cannot drift apart. Anything
+   * unreadable plays at full volume — a corrupt value must never leave the
+   * player silent with nothing on screen saying why. **0 is never stored**: the
+   * slider's 0 is MUTE, which keeps the last volume, so the floor here is 0.05.
+   * Not read at all on iOS, where `volume` is read-only and the slider is not
+   * shown.
+   */
+  volume: {
+    get: (): number => {
+      const raw = safeGet(KEYS.volume);
+      if (raw === null) return 1;
+      const n = Number(raw);
+      return Number.isFinite(n) && n > 0 && n < 1 ? Math.max(0.05, Math.round(n * 20) / 20) : 1;
+    },
+    set: (v: number) => {
+      const n = Number.isFinite(v) && v > 0 ? Math.max(0.05, Math.round(Math.min(1, v) * 20) / 20) : 1;
+      if (n >= 1) safeRemove(KEYS.volume);
+      else safeSet(KEYS.volume, String(n));
     },
   },
 
@@ -1587,7 +1693,8 @@ export const storage = {
    * switch with no error anywhere — see the safeSet notes in CLAUDE.md.
    */
   streamReceipts: {
-    get: (): boolean => safeGet(KEYS.streamReceipts) === '1',
+    // Parked unless STREAM_RECEIPTS_OFFERED: off, whatever is stored.
+    get: (): boolean => STREAM_RECEIPTS_OFFERED && safeGet(KEYS.streamReceipts) === '1',
     set: (v: boolean): boolean => safeSet(KEYS.streamReceipts, v ? '1' : '0'),
   },
 
@@ -1608,7 +1715,8 @@ export const storage = {
    * lookup. That is enough of a difference to be its own switch.
    */
   streamSummaries: {
-    get: (): boolean => safeGet(KEYS.streamSummaries) === '1',
+    // Parked unless STREAM_RECEIPTS_OFFERED: off, whatever is stored.
+    get: (): boolean => STREAM_RECEIPTS_OFFERED && safeGet(KEYS.streamSummaries) === '1',
     set: (v: boolean): boolean => safeSet(KEYS.streamSummaries, v ? '1' : '0'),
   },
 
@@ -1647,6 +1755,20 @@ export const storage = {
     },
   },
 
+  /** The top-right menu's "New count on the tab" switch, stored INVERTED:
+   *  `true` means the switch is OFF — the New tab shows no number and the app
+   *  does not check for new episodes and albums when it opens (`<NewCheckOnOpen>`).
+   *  Absent = on (the default, Chad 2026-12-05); on removes the key. Read
+   *  through the store's `newBadge`. Returns whether it reached disk. See
+   *  docs/storage.md. */
+  newBadgeOff: {
+    get: (): boolean => safeGet(KEYS.newBadgeOff) === '1',
+    set: (v: boolean): boolean => {
+      if (v) return safeSet(KEYS.newBadgeOff, '1');
+      safeRemove(KEYS.newBadgeOff);
+      return true;
+    },
+  },
   /** The top-right menu's "Hide likely spam" switch, stored INVERTED: `true`
    *  means the switch is OFF and a reply the spam rule marks is folded behind
    *  "N replies hidden as likely spam · SHOW" (`<NoteCard>`). Absent = hidden,
@@ -1867,6 +1989,23 @@ export const storage = {
       const cur = storage.muted.get(npub);
       if (cur.knownPrivateContent === content) return true;
       return storage.muted.set(npub, { ...cur, knownPrivateContent: content });
+    },
+    /**
+     * A change the user made here was NOT published (its account left, another
+     * key answered, the signer said no): make the saved copy newer than anything
+     * published so far, so `hydrateMutes` takes its local-ahead branch at this
+     * account's next sign-in. Never for a publish a page load started — see
+     * `MuteListOwner.onUnsent`.
+     * Without it a change made in the same second as the account's previous
+     * publish ties with that publish, the relay's copy wins the tie, and the
+     * change is gone with nothing said (#785).
+     */
+    keepUnpublished: (npub: string | null | undefined): boolean => {
+      const cur = storage.muted.get(npub);
+      return storage.muted.set(npub, {
+        ...cur,
+        updatedAt: Math.max(cur.updatedAt, Math.floor(Date.now() / 1000)) + 1,
+      });
     },
   },
 
@@ -2505,8 +2644,8 @@ export const storage = {
      *  session and are gone on the next load, so the same episodes come back
      *  announced as new. That presents as the feature being broken, never as a
      *  storage fault — the same contract `favorites` and `listenQueue` carry. */
-    set: (npub: string | null | undefined, v: NewEpisodeMarks): boolean =>
-      safeSet(
+    set: (npub: string | null | undefined, v: NewEpisodeMarks): boolean => {
+      const ok = safeSet(
         identityKey(KEYS.newMarksPrefix, npub),
         // TRIMMED here rather than at the caller, so every writer gets it.
         // `description` on a Podcast Index record is routinely a kilobyte of
@@ -2516,7 +2655,11 @@ export const storage = {
         JSON.stringify(
           v.rows ? { ...v, rows: v.rows.slice(0, FAV_NEW_CAP).map(trimForQueue) } : v,
         ),
-      ),
+      );
+      newEpisodeMarksChanged.notify();
+      return ok;
+    },
+    subscribe: (fn: () => void) => newEpisodeMarksChanged.subscribe(fn),
   },
 
   /**
@@ -2577,15 +2720,54 @@ export const storage = {
      *  artist's whole listing then counts as a first look again. Rows are
      *  written through `coerceNewMusicRow`, so a full `Podcast` handed in
      *  (description, value block, podroll) never reaches this key. */
-    set: (npub: string | null | undefined, v: NewMusicRecord): boolean =>
-      safeSet(
+    set: (npub: string | null | undefined, v: NewMusicRecord): boolean => {
+      const ok = safeSet(
         identityKey(KEYS.newMusicPrefix, npub),
         JSON.stringify({
           ...v,
           rows: v.rows.slice(0, NEW_MUSIC_CAP).map(coerceNewMusicRow).filter(Boolean),
           dismissed: v.dismissed ? capKeys(v.dismissed, NEW_MUSIC_DISMISSED_CAP) : undefined,
         }),
-      ),
+      );
+      newMusicChanged.notify();
+      return ok;
+    },
+    subscribe: (fn: () => void) => newMusicChanged.subscribe(fn),
+  },
+
+  /**
+   * The New rows this device has SHOWN on /new — see `bmb:new_seen` in KEYS.
+   * The New tab's number is the painted rows less these (`lib/use-new-counts.ts`).
+   * Read per entry and capped at the row caps, so a tampered value cannot grow
+   * past what the lists can hold; a bad value reads as nothing seen, which
+   * shows the number again and loses nothing.
+   */
+  newSeen: {
+    get: (npub: string | null | undefined): NewSeen => {
+      const empty: NewSeen = { episodes: [], music: [] };
+      const raw = safeGet(identityKey(KEYS.newSeenPrefix, npub));
+      if (!raw) return empty;
+      try {
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return empty;
+        const keys = (v: unknown, cap: number) =>
+          Array.isArray(v) ? v.filter((k): k is string => typeof k === 'string' && k.length > 0).slice(-cap) : [];
+        return { episodes: keys(parsed.episodes, FAV_NEW_CAP), music: keys(parsed.music, NEW_MUSIC_CAP) };
+      } catch {
+        return empty;
+      }
+    },
+    /** Returns whether the value reached disk. A mark held only in memory
+     *  brings the number back on the next load, over rows already looked at. */
+    set: (npub: string | null | undefined, v: NewSeen): boolean => {
+      const ok = safeSet(
+        identityKey(KEYS.newSeenPrefix, npub),
+        JSON.stringify({ episodes: v.episodes.slice(-FAV_NEW_CAP), music: v.music.slice(-NEW_MUSIC_CAP) }),
+      );
+      newSeenChanged.notify();
+      return ok;
+    },
+    subscribe: (fn: () => void) => newSeenChanged.subscribe(fn),
   },
 
   /** Artists followed on THIS device (♡ ARTIST) — see `bmb:artists` in KEYS.
@@ -3109,3 +3291,12 @@ export const storage = {
     },
   },
 };
+
+// The park's clean-up (see STREAM_RECEIPTS_OFFERED): an opt-in stored before the
+// streaming receipts were parked is forgotten, so it cannot turn publishing back on
+// by itself in a later build that offers them. Once per page load; nothing on the
+// server (safeRemove does nothing outside a browser).
+if (!STREAM_RECEIPTS_OFFERED) {
+  safeRemove(KEYS.streamReceipts);
+  safeRemove(KEYS.streamSummaries);
+}

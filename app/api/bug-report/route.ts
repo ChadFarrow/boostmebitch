@@ -16,8 +16,9 @@ import { bugReportBody, bugReportTitle, parseBugReport } from '@/lib/bug-report'
 // `bugReportBody` fencing all caller text so it cannot @mention anyone.
 // GitHub's error body is never reflected; see lib/bug-report.ts.
 
-// Three answers at MAX_ANSWER_CHARS, the snapshot, and a full playback log
-// (PLAYBACK_LOG_CAP lines, typically under 80 characters each).
+// Three answers at MAX_ANSWER_CHARS, the snapshot, a full playback log
+// (PLAYBACK_LOG_CAP lines, typically under 80 characters each) and the
+// optional "Who sent it" line (MAX_SENDER_CHARS).
 const MAX_REQUEST_BYTES = 48 * 1024;
 const DEFAULT_REPO = 'ChadFarrow/boostmebitch';
 
@@ -60,7 +61,7 @@ export async function POST(req: Request) {
       },
       body: JSON.stringify({
         title: bugReportTitle(report.answers),
-        body: bugReportBody(report.answers, report.info, report.log),
+        body: bugReportBody(report.answers, report.info, report.log, report.sender),
         // `user-report` is how the owner tells a listener's report from the
         // owner's own issues: both show the OWNER as the author, because the
         // token is the owner's. `bug` sorts it with the other bugs. Fixed

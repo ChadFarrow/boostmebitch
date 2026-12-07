@@ -471,6 +471,7 @@ An `i` tag is `['i', feedId, itemId]`, and **position 2 is optional**:
 | `['i', 'podcast:guid:<uuid>']` | a **feed favorite**. Two elements |
 | `['i', 'podcast:guid:<uuid>', 'podcast:item:guid:<guid>']` | **item `X` of feed `F`**. Three elements, and it names its own feed |
 | `['i', 'podcast:item:guid:<guid>']` | **legacy** item — belongs to the **most recently opened** feed group |
+| `['i', 'podcast:item:guid:<guid>', <url hint or ''>, 'podcast:guid:<uuid>']` | **item first** (the review's NIP-73 layout): item `X` of feed `F`, the feed at position 3. Read always; never written by this app. See below |
 | `['i', 'podcast:publisher:guid:<uuid>']` | an artist. Belongs to no feed, and this app carries one without originating it |
 | `['k', kind]` | trailing, **one per distinct kind** — ignored entirely on read |
 
@@ -491,6 +492,49 @@ but `podcast:item:guid:` is defined there today, so an entry carrying something
 else belongs to a writer newer than us. Carry the whole tag; reading it as a
 two-element feed entry turns their entry into a followed show.
 
+**Item first: READ it, do not WRITE it.** Relays index the FIRST value of a
+tag only (NIP-01), and NIP-73 makes the second a URL hint. The layout above puts
+the FEED first, so `#i podcast:item:guid:X` finds no list that saved episode X,
+`#i podcast:guid:F` finds every list with one episode of F as if it followed F,
+and its `k` names `podcast:item:guid` while every indexed value is a
+`podcast:guid` — all three measured on a strfry test relay (2026-12-05; the
+script and the report are on PR #815, a draft that never merges). The
+2026-11-29 review of the spec proposes `['i', item, <url hint>, feed]`
+(finding 2). This app READS it (`itemFirstPair`) as an item node of the feed at
+position 3 and carries it byte for byte, but never WRITES it: the reference
+merge and onlyboosts take any item-first tag longer than two elements for legacy
+and re-file it under the album above it (finding 3), so a real list written in
+it is damaged by the next publish of either. Writing it is a spec change at
+PC20-Nostr first, every reader before any writer.
+**Legacy is EXACTLY two elements**: an item-first tag with a URL hint and no feed
+is a valid NIP-73 tag that names no feed, and it is carried, never placed.
+
+Before this, the reader carried an item-first tag (as `loose`) and nothing else:
+it rendered as an episode with no show, `entryKind` read its `''` URL hint as the
+identifier and answered null (no `k` tag, and its whole `medium` run left
+unbanded), and `countRemoval` keyed it by the feed at its last position, so two
+episodes of one feed counted as one entry. `check:favsync` ("Item first") pins
+each of those.
+
+**`created_at` is `max(now, read + 1)`** (`nextCreatedAt`; review finding 1).
+NIP-01 keeps the newest replaceable event, so a device whose clock is behind the
+writer it read signs an event the relays discard. Measured on strfry (PR #815):
+it answers that write `OK false "replaced: have newer event"`.
+**That honest answer does not protect the list.** `assertPublished` needs ONE
+acceptor, and publish sets are partial: a relay holding a stale copy answers
+`OK true` to the same write, the baseline is recorded, and the next read takes
+the newer list from the relay that refused — the favorite is gone with no error.
+Signing after the read removes the case for every copy the read SAW: a relay
+the read did not reach can still hold a newer list, and nothing here can date
+past what it never saw. On an equal
+`created_at` the relay keeps the LOWEST id, and so does `fetchLatestEventDetailed`
+now (`supersedes` in `read-trust.ts`, pinned by `check:readtrust`); it compared
+the time alone, so two devices could each take a different event for the list. Not done:
+the review's "warn and do not publish when the read is far in the future" — that
+needs a user-visible `PublishReason`, and strfry already refuses a `created_at`
+more than 900 s ahead (`invalid: created_at too late`), which surfaces as a
+degraded publish.
+
 **This app ships stages 2 and 4 of the migration; stage 3 is deliberately not
 done.** It reads and writes the three-element form, rewrites a legacy item once,
 claims the (feed, item) pair, and bands each run. A placement feed entry already
@@ -501,7 +545,7 @@ names its own feed and needs no group above it to place it.
 **A reader still on stage 0 misreads every item entry we write**, taking
 `podcast:guid:F` at position 1 and showing a followed show where one saved
 episode was meant. That is a deploy-order dependency on StableKraft rather than a
-code one. `scripts/conformance.mjs` records which vectors are red and why — 28 of 31 green, and the three reds are old ones, not this migration's.
+code one. `scripts/conformance.mjs` records which vectors are red and why — 29 of 32 green, and the three reds are old ones, not this migration's.
 
 **Carry the whole tag, never rebuild it from the model.** A `FeedGroup` records
 the `i` tags it was read from (`feedTag`, `itemTags`) and an `ItemEntry` records
@@ -1003,7 +1047,15 @@ silent, so both report through one in-memory `favoritesSync` flag (`lib/store.ts
   Podcast Index resolution, which fails for unrelated reasons and must not be
   reported as a relay problem. It's wrapped so a throw lands on `'degraded'`,
   because the caller in `nostr-auth` swallows it and the status would otherwise
-  sit on `'loading'` forever.
+  sit on `'loading'` forever. **So `'ok'` does not mean the library is
+  resolved**: a reader that needs the resolved list (the New checks the app runs
+  when it opens) waits on `favoritesShowsResolved(npub)`, which starts nothing:
+  the running cycle's SHOW half, settled once the store holds the resolved
+  shows and on every way the cycle ends, never rejected. **Not the whole
+  cycle**: the saved tracks resolve after the shows (a batch, then one request
+  per item it did not answer), no New pass reads a track, and waiting for them
+  held the app's check until a tap on New ran it (2026-12-05;
+  `e2e:newopen` section 9 holds the tracks through the pass).
 - `syncFavorites` reports through the optional `onDegraded` on `SyncOptions`,
   injected in `syncOptionsFor` exactly like `onSynced` — the callback shape is
   what keeps `favorites.ts` free of React and browser globals. `onSynced` sets
@@ -1152,6 +1204,113 @@ stale `ok: true` gates the kind:3 publish path.)
 
 🚫 on a `<NoteCard>` mutes that author. Interoperates with Damus/Amethyst/Coracle. `MuteListState` (`lib/nostr/mutes.ts`) carries parallel **public** p-tags (event tags) and **private** p-tags (an encrypted JSON tag-array in `event.content`). New mutes go private (Damus default); when the private half cannot be opened, the read path parks the raw ciphertext in `unreadablePrivateContent` and the publish path passes it through verbatim — **we never destroy private mutes set in another client** — while new mutes degrade to public p-tags. Non-`p` tags (`e`, `t`, `word`) are preserved verbatim too.
 
+### A mute list belongs to one account, and the account can change mid-wait (#785)
+
+The store holds ONE mute list and ONE status, the publish waits 1.5 s, and the
+signer is whatever is active when it is asked. So a read or a publish that
+account A started kept going after the user switched to B: A's mutes and A's
+"couldn't open your private mute list" line appeared on B's screen, and A's list,
+signed by B's key, REPLACED B's list on the relays. Reproduced with an extension,
+a remote signer and a pasted key. Three guards, each owning its own checks in
+`npm run e2e:accountswitch`:
+
+- **`hydrateMutes` returns when its account is no longer the store's `identity`**,
+  before it writes anything and again after the read. The store's identity and not
+  `storage.npub`, which another tab can change.
+- **`publishMuteList` takes a `MuteListOwner` and asks `signedIn()` before the
+  encrypt and again before the signature.** Signed out counts as no: a signer is
+  not asked after its account left.
+- **`signAndPublish({ owner })` compares the signature's pubkey and publishes
+  nothing on a mismatch** (`WrongSignerError`). It is the only one that sees an
+  extension or a remote signer change accounts by itself.
+
+**Mute, then switch inside the 1.5 s: the change is kept, not published under the
+wrong key, and not lost.** It is already saved under A, and the refusal calls
+`storage.muted.keepUnpublished`, which makes that copy newer than anything
+published so far. So A's next sign-in on this device takes the local-ahead branch
+and publishes it. Three details are load-bearing:
+
+- **The newer date.** Without it a change in the same second as A's previous
+  publish TIES with it, `nostrNewer` is a `>=`, and the change disappears with
+  nothing said.
+- **Only a change the USER made gets it, never a publish the load started.** A read
+  that nothing answered looks like "no event", so the load republishes a copy that
+  may be old. With a new date on it, A's next sign-in replaced a newer list from
+  A's other device.
+- **The timer is per account.** With one for all, B's first mute cancelled A's
+  waiting publish before it could be refused.
+
+Publishing during the sign-out instead was rejected: a remote signer is
+disconnected and a pasted key erased in the same press. The result is as if the
+change had gone out at the moment of the refusal: a list that another device
+publishes after that wins, and one it published before that does not.
+
+### A sign-out while a save is on its way asks first
+
+Chad, 2026-12-04, on the gap the section above left open for favorites and the
+settings backup: "make sure nothing's being saved while someone's logging out ...
+if a process is underway and someone tries to log out, maybe give them a
+warning". So `useSignOut` asks **"Still saving"** before anything else
+(`components/nostr-auth/saving-dialog.tsx`) whenever `savesPending()`
+(`lib/nostr/debounced-publish.ts`) says a save is still on its way. With nothing
+pending it asks nothing, and sign-out stays one press.
+
+- **What counts as pending.** Every delayed publish of an account's list goes
+  through `createScheduledPublish` — mutes, favorites, the settings backup, the
+  favorites privacy choice — and counts from the moment it is scheduled until
+  its publish settles. A signature `signAndPublish` waits for counts too, but
+  **only until the signer answers**: the relays' half cannot go out under another
+  account, and a slow relay must not stand in front of every sign-out. **A new
+  delayed publish uses `createScheduledPublish`, never a bare `setTimeout`**, or
+  sign-out cannot see it.
+- **Wait** starts every waiting save at once (`flushScheduledSaves`), then signs
+  out when nothing is pending. A signer that never answers would hold it
+  forever, so after 10 s the card says so and counts down, and **30 s after Wait
+  it signs out by itself**, as "Sign out anyway" does (Chad: "b"). Whoever
+  pressed Wait asked to be signed out, and on a shared device a hung signer must
+  not keep the account and its NWC credential signed in. **"Sign out anyway"
+  stays live throughout.** With a `'local'` signer the limit only ends the
+  wait: the sign-out then asks its erase confirm as always, and never erases the
+  key by itself. (A local signer signs in this tab, so in practice it never
+  reaches the limit.)
+- **Sign out anyway** cancels nothing. A waiting mute publish still fires, is
+  refused for the account that left, and stays saved on this device (the section
+  above). A waiting favorites or settings publish goes as it did before this
+  question existed: their owner checks are still "not yet".
+- **× (or Escape, or the backdrop)** keeps the account signed in; the save goes
+  on by itself.
+- **Each sign-out starts a new count** (`forgetPendingSaves`, Chad: "c"). A
+  signature the old signer never answered stays pending for the life of the tab,
+  so every later sign-out — another account's too — asked about it. Nothing is
+  cancelled: a waiting timer still fires and its run counts from then.
+- **A sign-out belongs to the account that pressed it.** The question and the
+  `'local'` erase confirm are waits, and the account can change during one (a
+  failed restore, a sign-in). Run on, the old sign-out stashed B's NWC URI under
+  A's npub — handed to A at A's next sign-in in that tab — signed B out and
+  revoked B's bunker pairing, with no press from B (review gate, PR #787). So the
+  question closes when the store's account changes, and `signout()` stops after
+  each wait unless the account is still the one that pressed, read from the
+  store.
+- **A sign-out nobody pressed asks nothing** (`signout({ ask: false })`).
+  `<NostrAuth>`'s focus check signs out when the extension reports another
+  account and then will not give it. The extension already holds the other key,
+  so "Wait" would sign the leaving account's list with it, and × would keep the
+  leaving account signed in over that key (review gate, PR #787). It goes at
+  once, as every sign-out did before the question existed.
+- **The question ends with its card.** When the menu that drew it unmounts, it
+  ends as × does. Left open, a "Wait" would sign out whenever the signer
+  answered, with no card, no countdown and no 30 s limit. A backstop: the
+  now-playing screen's × pops the card's history entry first, which closes the
+  question as × anyway (measured), and no press reaches the unmount itself.
+
+Pinned by `npm run e2e:signoutsaving`: nothing pending is one press; a pending
+mute and a pending favorite each reach the relay under the account's own key
+before the sign-out; "anyway" signs out at once; × stays signed in; a signer that
+never answers (the sign-out by itself at 30 s, then a next sign-out that asks
+nothing); the now-playing screen's menu, which shares `useSignOut`; an account
+change under an open question; the extension's account change, which signs out
+at once with no question; and the now-playing screen's × under "Wait".
+
 ### The private half is not NIP-04 — it is whatever the writer used
 
 NIP-51 originally specified NIP-04 for private list items and later moved them
@@ -1189,16 +1348,29 @@ app creates from nothing prefers NIP-44, which is what NIP-51 says today.
 
 ### A withheld private half now says so
 
-`<MutesSyncNotice>` (`components/mutes-sync-notice.tsx`, mounted beside
-`<FavoritesSyncNotice>` on `/` and `/favorites`) is the mute equivalent of the
-favorites notice, and closes the gap `docs/signers.md` had listed as missing.
+`<MutesSyncNotice>` (`components/mutes-sync-notice.tsx`, mounted in the account
+menu and beside `<FavoritesSyncNotice>` on `/favorites`) is the mute equivalent of
+the favorites notice, and closes the gap `docs/signers.md` had listed as missing.
+**It left the home page on 2026-12-03** (Chad: *"I think that signer message needs
+a better place also. It interrupts the sites home page"*, then *"A, put it in the
+account menu"*, from mock-ups of three places). A menu is closed most of the time,
+so the account button carries a dot while the list is shut, and its accessible name
+ends in "private mute list not opened": without the dot the withholding is silent
+again. It is the dot a disconnected signer has, and that one wins the name. The
+wait for the signer is `mutesLoading` in the store, not state in the notice: the
+notice unmounts with the menu, and a reopened menu offered the button a second time.
+`<FavoritesSyncNotice>` stays on `/`: it holds publishes that could replace the
+whole list, and the hearts it is about are on that page.
 It renders **only** when a private half exists and stayed shut — otherwise a
 permanent banner for every Amber and bunker user, which is how a notice stops
 being read.
 
 Two reasons, two sentences, because the user's next move differs.
-`'withheld'` means we chose not to ask (`unattendedDecryptOk()` is false), so
-nothing is broken and the control spends the prompt on purpose.
+`'withheld'` means we did not ask: we chose not to (`unattendedDecryptOk()` is
+false), or the session's bunker had not reconnected yet, in which case the half
+opens by itself when it does (`docs/signers.md`, "A bunker that answers after
+the read"). Either way nothing is broken and the control spends the prompt on
+purpose.
 `'private-unreadable'` means we asked and it did not open, which is worth a
 retry and may mean the signer does not implement the cipher the list uses. Both
 run `hydrateMutes(identity, 'user-initiated')` — the one path that spends a
@@ -1213,10 +1385,13 @@ screenshot beside the (correctly worded) mutes notice. The hydrator is the one
 place that knows whether `decryptPrivate` was true, so it maps the planner's
 answer to `'private-withheld'` when the decrypt was never attempted
 (`FavoritesSyncReason` in `lib/store.ts`), and the notice words that one as a
-choice with no ⚠. The control is the same `unlock` for both. What it does NOT
-yet do is remember an opened half across loads the way `privateHalfAlreadyOpened`
-does for mutes: an Amber user who unlocks sees the notice again on the next cold
-start, because `favorites-list.ts` carries no known-plaintext memory.
+choice with no ⚠. The control is the same `unlock` for both. Since 2026-12-06 it
+also remembers an opened half across loads, as `privateHalfAlreadyOpened` does
+for mutes: `readPrivateHalf` asks `plainCache` (`storage.favPrivatePlain`, the
+plaintext by its exact ciphertext) in place of the decrypt request, on any
+read that may decrypt — after the bunker wait and the cipher check, so a half
+that reads as open still means the signer is there. So an unchanged list asks the signer nothing, which is what made a
+bunker's default decrypt on load acceptable (see signers.md).
 
 ### A half we have opened once is not asked about again
 
@@ -1289,7 +1464,7 @@ re-sent, and the private mute survives. Neutering the predicate reproduces the
 user's exact sentence on the reload, which is how the assertion was proved to
 bite.
 
-Filtering is at render time (`<NoteCard>` early-returns null; feeds filter top-level + replies before mapping). It hides muted authors and, since 2026-11-26, muted words (see "Spam replies"). `bmb:muted:<npub>` is `MuteListState` JSON; `lib/storage.ts` auto-promotes the legacy `{ pubkeys, otherTags }` shape on read. Account menu surfaces a collapsible "Muted accounts (N)" with kind:0 lookups firing only while expanded.
+Filtering is at render time (`<NoteCard>` early-returns null; feeds filter top-level + replies before mapping). It hides muted authors and, since 2026-11-26, muted words (see "Spam replies"). `bmb:muted:<npub>` is `MuteListState` JSON; `lib/storage.ts` auto-promotes the legacy `{ pubkeys, otherTags }` shape on read. The account menu has a "Muted accounts" row with the count (only while the list has someone), and its screen lists them with an unmute each; the kind:0 lookups fire only while that screen is open (`<MutedAccountsSection>` mounts with it). Until 2026-12-05 it was a collapsible "Muted accounts (N)" in the menu's body.
 
 **A reconcile reads its local side AFTER the network round trip, never before it.** `hydrateMutes` took `storage.muted.get(npub)` as its first line and then awaited `fetchMutedPubkeys`, so every decision below was made against a snapshot taken up to ten seconds earlier — this hydration does not even *start* until the NIP-65 write set resolves (up to 4 s), then spends up to another 4 s on `fetchLatestEvent`, plus a NIP-04 decrypt. That window is not idle time: it is the user scrolling the feed the page has already painted, which is exactly when a spam account gets muted. A mute made in it was invisible to the reconcile, and both branches then wrote a state without it — to the store, so the note reappeared on screen a few seconds after being hidden, and to `bmb:muted:<npub>`, so it did not survive the reload either. The local-ahead branch also *republished* the loss, so the deletion propagated to the relays and to the user's other clients. Reported as "I keep muting this account but it keeps showing up", which is precisely what it does: the mute works, then a background promise undoes it. **Everything after the read is synchronous, so reading late closes the window rather than narrowing it** — a `setTimeout`-free tail is what makes that true, and a new `await` added below that line reopens the bug. `favorites-hydrator.ts` already reads its merge inputs (`localFavoriteEntries()`, `trustedBaseline()`) after its own await; mutes was the one that did not.
 
@@ -1346,7 +1521,7 @@ A **"Live on Nostr"** horizontal card row renders above the global feed on the b
 
 **Stream id is `<64hex pubkey>:<dTag>`** (the NIP-33 address tail), carried as `episode.guid`. Use the helpers in `lib/nostr/live-streams.ts` — `streamIdOf`, `parseStreamId` (validates the 64-hex pubkey), `isLiveStreamId` — and `streamChatAddr(streamId)` in live-chat.ts for the `30311:`-prefixed chat/zap `a`-tag. Don't inline `indexOf(':')`/`slice`/`/^[0-9a-f]{64}:/`.
 
-**Fetch + filter.** `fetchNostrLiveStreams()` queries kind:30311 over `LIVE_STREAM_RELAYS` (`DEFAULT_RELAYS` ∪ `wss://relay.zap.stream` + `wss://nostr.wine`, sanitized) within a 7-day `since`, dedupes replaceable events by address (newest `created_at` wins), then:
+**Fetch + filter.** `fetchNostrLiveEvents()` queries kind:30311 over `LIVE_STREAM_RELAYS` (`DEFAULT_RELAYS` ∪ `wss://relay.zap.stream` + `wss://nostr.wine`, sanitized) within a 7-day `since` and returns the RAW versions, `ended` ones included. `shapeLiveStreams` then dedupes replaceable events by address (newest `created_at` wins, `keepNewestVersions` in the import-free `lib/nostr/live-versions.ts`), and only THEN reads the status:
 
 - **Drops stale `live` events** older than `LIVE_FRESH_SECS` (2 h). An active 30311 is re-published while broadcasting, but most clients never publish the `ended` status — they just stop updating — so a stale `live` event is a dead broadcast. **Planned streams are exempt** (set once, ahead of time).
 - **Sorts upcoming-first**, then live; within each group newest `startsAt` first.
@@ -2177,6 +2352,25 @@ show twice — once as it was an hour ago and once as it is now. `shapeLiveStrea
 shared by both paths so they cannot disagree about which broadcast is current
 or which one is over.
 
+**The union is of VERSIONS, `ended` ones included — never of shaped rows.** The
+index serves the newest `live`-or-`planned` version per address (`live_heads`
+never holds an `ended` head), so the relays' `ended` version is the only thing
+that can take a finished broadcast off the row, and it can do that only if it is
+in `seenRef` when the newest version is chosen. Both sources were merged AFTER
+`shapeLiveStreams`, which drops `ended`, so the index's last `live` copy always
+won. Measured 2026-12-05 on Stream Road's "New Music Nudge Unit": the host
+restarted the stream, `b932be87` went `ended` on every relay at 14:23:43 UTC,
+the index kept serving its 14:21:43 `live` version, and `/live` showed the show
+twice, both LIVE, with the dead one playing nothing. `commit` now takes raw
+events (`fetchNostrLiveEvents()`, and the index rows' `rawEvent`), folds them in
+with `keepNewestVersions`, and shapes the whole map once. `check:liveversions`
+replays those events. **What is still open**: until the relay pass lands, the
+index's stale `live` row paints for a moment, and it stays when no relay that
+answered holds the `ended` version (a relay returns only its newest 200 in the
+window: about 90 minutes on `relay.primal.net` that day). Making `live_heads`
+drop an address whose newest version is `ended` is the server half; it needs a
+`railway up`.
+
 **The route refuses to answer when the index is behind.** Every other bundle is
 public history, where an hour-old note is still true and a behind index just
 means a slightly shorter feed. A live list is a claim about *right now*: served
@@ -2469,7 +2663,7 @@ full npub is in the input directly above for anyone who wants to compare it.
 
 ### The playlists this npub made (with community playlists only)
 
-`<NpubPlaylists>` (`components/npub-playlists.tsx`) puts a **Playlists** section
+`<NpubPlaylists>` (`components/npub-playlists.tsx`) puts a **Music playlists** section
 first on the page: the community playlists the npub made in this app, read from
 `/api/community-playlists?owner=<hex>`. Chad asked for it on 2026-11-19 and asked
 that it ship with community playlists, so **it sits behind

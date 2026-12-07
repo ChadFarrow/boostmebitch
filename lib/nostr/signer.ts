@@ -27,7 +27,7 @@
 import { storage } from '@/lib/storage';
 import { AmberSigner } from './amber';
 import { LocalSigner } from './local-signer';
-import { closeBunkerSigner, sendBunkerLogout, type BunkerAdapter } from './bunker';
+import { closeBunkerSigner, sendBunkerLogout, subscribeBunkerRestore, type BunkerAdapter } from './bunker';
 
 let amberInstance: AmberSigner | null = null;
 let bunkerInstance: BunkerAdapter | null = null;
@@ -482,9 +482,28 @@ export function unattendedDecryptOk(): boolean {
  * account menu grows a way to turn it back off, shown exactly when the flag is
  * set. The failure is visible and one tap from reversible, which is the
  * direction to fail in — the same asymmetry `storage.sparkOptOut` argues.
+ *
+ * **A NIP-46 BUNKER NO LONGER WAITS FOR THE PRESS (Chad, 2026-12-06).** Asked
+ * whether apps decrypt a private mute list at all ("Jumble does, on load"), he
+ * chose it for both lists: "the user could set permissions in their signer for
+ * this … the pop-up thing is kind of annoying." So a never-chosen flag (`null`)
+ * reads as ON for `bunker`. Two things keep the cost to one request per change
+ * of the list rather than one per load: the mute list's
+ * `knownPrivateContent` and the favorites' `storage.favPrivatePlain`, both
+ * answered before the signer is. The way back out stays, now as an explicit
+ * `false`, and still shows only after a press: a bunker that is on by default
+ * shows no block, because the signer's own permission is the control Chad
+ * named.
+ *
+ * **Amber over NIP-55 keeps the press.** Its decrypt leaves the page for another
+ * app, and `decryptWithTimeout` refuses an `'unattended'` one outright, so a
+ * default-on Amber would only trade the calm notice for a refusal.
  */
 export function listDecryptOnLoadOk(npub: string | null | undefined): boolean {
-  return unattendedDecryptOk() || storage.listUnlock.get(npub);
+  if (unattendedDecryptOk()) return true;
+  const chosen = storage.listUnlock.chosen(npub);
+  if (chosen !== null) return chosen;
+  return storage.signer.get() === 'bunker';
 }
 
 // Deliberately NO getActiveLocal() accessor, unlike getActiveBunker, which
@@ -505,8 +524,29 @@ export function listDecryptOnLoadOk(npub: string | null | undefined): boolean {
 type Nip04Api = NonNullable<NonNullable<Window['nostr']>['nip04']>;
 type Nip44Api = NonNullable<NonNullable<Window['nostr']>['nip44']>;
 
+/**
+ * The signer whose ciphers this session may use: `activeNostr()`, EXCEPT while
+ * a bunker session is still reconnecting.
+ *
+ * A BUNKER SESSION NEVER BORROWS THE PAGE'S `window.nostr`. The page-load
+ * restore installs the adapter only once the signer answers `connect`, and an
+ * iPhone's Clave answers seconds in, after a push wakes it. Until then
+ * `activeNostr()` falls back to the global, which is a Safari extension when
+ * one is installed — another signer, possibly another key. A decrypt sent there
+ * asked the wrong signer; an ENCRYPT sent there (a favorites or settings
+ * backup) writes a payload the account's own key cannot open. With no extension
+ * the answer was "no cipher", which the mute list reported as "⚠ Your signer
+ * couldn't open your private mute list" about a signer nobody had asked
+ * (`e2e:mutes` 5k). So: no cipher until the bunker is back. `waitForListSigner`
+ * is how a read waits for it.
+ */
+function cipherHost(): Window['nostr'] | undefined {
+  if (!bunkerInstance && storage.signer.get() === 'bunker') return undefined;
+  return activeNostr();
+}
+
 export function getNip04(): Nip04Api | null {
-  return activeNostr()?.nip04 ?? null;
+  return cipherHost()?.nip04 ?? null;
 }
 
 // THROUGH `activeNostr`, NOT THE GLOBAL. These two are how the mute list, the
@@ -514,7 +554,56 @@ export function getNip04(): Nip04Api | null {
 // could not be published to `window.nostr` — see `setWindowNostr` — would still
 // be unreachable for every one of them if these read the global directly.
 export function getNip44(): Nip44Api | null {
-  return activeNostr()?.nip44 ?? null;
+  return cipherHost()?.nip44 ?? null;
+}
+
+/**
+ * How long a page-load read of a private list waits for a bunker restore that
+ * is still on the wire. Mirrored as SIGNER_WAIT_MS in scripts/e2e-mutes.mjs.
+ *
+ * Long enough for a phone signer woken by a push (Clave measured at a few
+ * seconds); much shorter than `BUNKER_CONNECT_TIMEOUT_MS` (90 s), which is how
+ * long a SILENT relay holds a restore. Nothing is on screen while the read
+ * waits — this device's cached mutes keep filtering — so the cost of waiting is
+ * only that a list another client changed shows its old private half a little
+ * longer. Past the bound the read parks the half, says so calmly, and opens it
+ * when the adapter installs (`hydrateMutes`).
+ */
+export const LIST_SIGNER_WAIT_MS = 20_000;
+
+/**
+ * Resolve once the session's signer can serve a cipher call: true at once for
+ * every signer but a bunker, and for a bunker that is installed. A bunker still
+ * reconnecting is waited for — true when it installs, false when the restore
+ * ends without one (unreachable, refused) or `maxMs` passes first.
+ *
+ * Waits on the two observables, never on a timer loop: `subscribeSigner` fires
+ * on `activateBunkerSigner`, `subscribeBunkerRestore` when a restore settles.
+ */
+export function waitForListSigner(maxMs: number = LIST_SIGNER_WAIT_MS): Promise<boolean> {
+  if (storage.signer.get() !== 'bunker' || bunkerInstance) return Promise.resolve(true);
+  return new Promise<boolean>((resolve) => {
+    let done = false;
+    const stops: Array<() => void> = [];
+    const finish = (v: boolean) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      for (const s of stops) s();
+      resolve(v);
+    };
+    const timer = setTimeout(() => finish(false), maxMs);
+    stops.push(subscribeSigner(() => { if (bunkerInstance) finish(true); }));
+    // Called at once with the current stage. A restore that is not running and
+    // left no adapter has already given its answer, and it was no.
+    stops.push(subscribeBunkerRestore((s) => {
+      if (bunkerInstance) finish(true);
+      else if (!s.restoring) finish(false);
+    }));
+    // `finish` may have run inside a subscribe call above, before its own
+    // unsubscribe was in the list.
+    if (done) for (const s of stops) s();
+  });
 }
 
 export function requireNip44(): Nip44Api {

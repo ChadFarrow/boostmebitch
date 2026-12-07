@@ -135,6 +135,34 @@ export function PipIcon({ className = 'w-4 h-4' }: { className?: string }) {
   );
 }
 
+// The player's mute toggle (`<VolumeControl>`). One shape with two states, so
+// the button never changes size: a speaker with sound waves, or the same
+// speaker with an ✕ where the waves were. `currentColor`, like the others.
+export function SpeakerIcon({ muted = false, className = 'w-4 h-4' }: { muted?: boolean; className?: string }) {
+  return (
+    <svg
+      aria-hidden
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={`flex-shrink-0 ${className}`}
+    >
+      <path d="M4 9h4l5-4v14l-5-4H4z" fill="currentColor" />
+      {muted ? (
+        <path d="M16.5 9.5l5 5M21.5 9.5l-5 5" />
+      ) : (
+        <>
+          <path d="M16 9.5a3.5 3.5 0 0 1 0 5" />
+          <path d="M18.5 7a7 7 0 0 1 0 10" />
+        </>
+      )}
+    </svg>
+  );
+}
+
 // A filled disc with a down arrow cut out of it — "this plays from the file
 // saved on THIS device" (`<PlaySource>`, #669). The disc is the finished state,
 // the way a saved episode is a FILLED download control. Not a bare `↓`: in this
@@ -341,6 +369,44 @@ export function KeyIcon({ className = 'w-4 h-4' }: { className?: string }) {
   );
 }
 
+/** A bug: "Report a bug" in the account menu (Chad, 2026-12-06: "put a little bug in front of" it). */
+export function BugIcon({ className = 'w-4 h-4' }: { className?: string }) {
+  return (
+    <svg
+      aria-hidden
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={`flex-shrink-0 ${className}`}
+    >
+      <path d="M8 2l1.88 1.88M14.12 3.88 16 2M9 7.13v-1a3 3 0 1 1 6 0v1" />
+      <path d="M12 20c-3.3 0-6-2.7-6-6v-3a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v3c0 3.3-2.7 6-6 6Zm0 0v-9" />
+      <path d="M6.53 9C4.6 8.8 3 7.1 3 5M6 13H2M3 21c0-2.1 1.7-3.9 3.8-4M20.97 5c0 2.1-1.6 3.8-3.5 4M22 13h-4M17.2 17c2.1.1 3.8 1.9 3.8 4" />
+    </svg>
+  );
+}
+
+/** A door with an arrow out of it: "Sign out" in the account menu. */
+export function SignOutIcon({ className = 'w-4 h-4' }: { className?: string }) {
+  return (
+    <svg
+      aria-hidden
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={`flex-shrink-0 ${className}`}
+    >
+      <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9" />
+    </svg>
+  );
+}
+
 /**
  * A puzzle piece — the universal browser-extension mark, which is what Chrome
  * and Firefox both put in their own toolbars. Named after what it IS rather
@@ -360,7 +426,7 @@ export function PuzzleIcon({ className = 'w-4 h-4' }: { className?: string }) {
 
 /*
  * The search-type glyphs: one per option of the search box's type menu, and the
- * same shape wherever that type is named — the hero's BROWSE buttons, the
+ * same shape wherever that type is named — the home page's BROWSE buttons, the
  * `PLAYLIST` stamp on a result row, the /demu page's "Self-hosted" badge.
  *
  * FILLED, like the `♫` they replace, because the menu's MUSIC note was the

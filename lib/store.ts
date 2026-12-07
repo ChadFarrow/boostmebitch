@@ -367,6 +367,19 @@ interface AppState {
   playbackRate: number;
   setPlaybackRate: (r: number) => void;
 
+  // The player's volume (0..1) and mute, applied by <Player> to BOTH media
+  // elements, so a switch between the <audio> and the <video> (📺 Video, a
+  // native HLS refusal, the background hand-back) keeps what the listener set.
+  // `volume` starts at 1 and is hydrated from `storage.volume` by <Player>'s
+  // mount, like `playbackRate`; `setVolume` writes through. `muted` is in
+  // memory only and starts false: a mute that survived a reload would be a
+  // player that plays silence (Chad, 2026-12-05: a live stream looping one
+  // ad, "I just want to mute it").
+  volume: number;
+  setVolume: (v: number) => void;
+  muted: boolean;
+  setMuted: (b: boolean) => void;
+
   // True while the position is inside a song of an episode (`musicHoldSpans`,
   // lib/util.ts), so the audio plays at 1× whatever `playbackRate` says. In memory
   // only and never written through `setPlaybackRate`: a hold is not a choice, and
@@ -542,8 +555,10 @@ interface AppState {
    * 'private-withheld' is the hydrator's, not the planner's: the planner
    * answers 'private-unreadable' for any half it did not get to read, and only
    * the hydrator knows whether that is because the decrypt FAILED or because
-   * it was never asked — an Amber or bunker user is not prompted on load
-   * (`unattendedDecryptOk`). Same split `mutesSyncReason` makes below; the
+   * it was never asked — an Amber user, or a bunker user who chose "ask me
+   * again instead", is not prompted on load (`listDecryptOnLoadOk`), and a
+   * bunker that has not reconnected yet is not asked either. Same split
+   * `mutesSyncReason` makes below; the
    * notice words them differently because one is a fault and one is a choice.
    */
   favoritesSyncReason: FavoritesSyncReason | null;
@@ -609,6 +624,14 @@ interface AppState {
   /** Writes the switch through and then reads it BACK, so the control shows
    *  what persisted (or what `safeSet`'s memory mirror holds this visit). */
   setHideSpam: (hide: boolean) => void;
+  /** The top-right menu's "New count on the tab" switch (`storage.newBadgeOff`,
+   *  inverted). True: the New tab shows how many new episodes and albums wait,
+   *  and the app checks for them when it opens (`<NewCheckOnOpen>`). False: no
+   *  number and no check on open; New still checks when it opens. ON by default
+   *  (Chad, 2026-12-05). `<TabBar>` and `<NewCheckOnOpen>` select it. */
+  newBadge: boolean;
+  /** Writes the switch through and reads it back, as `setHideSpam`. */
+  setNewBadge: (on: boolean) => void;
   isMuted: (pubkey: string | undefined) => boolean;
   mutePubkey: (pubkey: string) => void;
   unmutePubkey: (pubkey: string) => void;
@@ -631,8 +654,10 @@ interface AppState {
   /**
    * WHY it is withheld, because the user's next move differs.
    *
-   * 'withheld' — we chose not to ask (an out-of-browser signer on a cold
-   * start). Nothing is wrong; the control spends the prompt on purpose.
+   * 'withheld' — we did not ask: we chose not to (an out-of-browser signer on
+   * a cold start), or the session's bunker had not reconnected yet, in which
+   * case `hydrateMutes` opens it by itself when it does. Nothing is wrong; the
+   * control spends the prompt on purpose.
    * 'private-unreadable' — we asked and could not open it. Retrying is worth a
    * try; the cipher may be one this signer does not implement.
    *
@@ -640,6 +665,13 @@ interface AppState {
    */
   mutesSyncReason: 'withheld' | 'private-unreadable' | null;
   setMutesSync: (s: 'idle' | 'ok' | 'degraded', reason?: 'withheld' | 'private-unreadable') => void;
+  /**
+   * <MutesSyncNotice>'s button is waiting for the signer. Here and not in the
+   * component, which unmounts with the account menu: closed and opened again
+   * mid-wait, its button was pressable, and a second press asked the signer twice.
+   */
+  mutesLoading: boolean;
+  setMutesLoading: (on: boolean) => void;
 
   // Increments whenever a boost is written to localStorage so feed surfaces
   // can re-derive without polling. Source of truth stays in storage.boosts.
@@ -1380,6 +1412,13 @@ export const useApp = create<AppState>((set, get) => ({
     set({ playbackRate: r });
   },
   musicHold: false,
+  volume: 1,
+  setVolume: (v) => {
+    storage.volume.set(v);
+    set({ volume: storage.volume.get() });
+  },
+  muted: false,
+  setMuted: (b) => set({ muted: b }),
 
   artOk: true,
   setArtOk: (b) => set({ artOk: b }),
@@ -1533,6 +1572,11 @@ export const useApp = create<AppState>((set, get) => ({
     storage.spamFold.set(!hide);
     set({ hideSpam: !storage.spamFold.get() });
   },
+  newBadge: !storage.newBadgeOff.get(),
+  setNewBadge: (on) => {
+    storage.newBadgeOff.set(!on);
+    set({ newBadge: !storage.newBadgeOff.get() });
+  },
   isMuted: (pubkey) => !!pubkey && get().mutedPubkeys.has(pubkey),
   mutePubkey: (pubkey) => set((s) => {
     if (!pubkey || s.mutedPubkeys.has(pubkey)) return s;
@@ -1577,6 +1621,8 @@ export const useApp = create<AppState>((set, get) => ({
   // notice about a problem that is over.
   setMutesSync: (s, reason) =>
     set({ mutesSync: s, mutesSyncReason: s === 'degraded' ? (reason ?? null) : null }),
+  mutesLoading: false,
+  setMutesLoading: (on) => set({ mutesLoading: on }),
 
   boostsTick: 0,
   bumpBoosts: () => set((s) => ({ boostsTick: s.boostsTick + 1 })),
@@ -1602,7 +1648,14 @@ function persistMuted(identity: NostrIdentity | null, state: MuteListState) {
   }
   if (!identity) return; // guest mutes stay local — can't sign without a key
   schedulePublishMuteList(
-    identity.pubkey,
+    {
+      pubkey: identity.pubkey,
+      signedIn: () => useApp.getState().identity?.pubkey === identity.pubkey,
+      onUnsent: () => {
+        if (storage.muted.keepUnpublished(identity.npub)) return;
+        console.warn('[mutes] the unpublished change did not reach storage — it will not survive a reload');
+      },
+    },
     () => storage.muted.get(identity.npub),
     resolvePublishRelays(identity),
     // Remember the ciphertext this publish wrote. We built it, so we know its

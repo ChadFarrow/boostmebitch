@@ -34,7 +34,7 @@ Read NIP-55 carefully and it never promised otherwise: with no `callbackUrl` the
 
 Two consequences to keep in mind, because neither is free:
 
-- **On Amber the private mute list is never decrypted on a cold start** — `hydrateMutes` is its only caller. Private mutes come from this device's cache, so a *fresh* Amber device applies none of them until something decrypts. That was a silent withholding of the kind [`../CLAUDE.md`](../CLAUDE.md) says must be visible, and the "user-initiated load my private mutes" action this file used to list as the missing piece now exists: `<MutesSyncNotice>` renders when a private half is present and shut, and its button runs `hydrateMutes(identity, 'user-initiated')`. **The callbackUrl work did NOT close this**: `nip04_decrypt` is deliberately absent from both `RESUMABLE_TYPES` and `AMBER_PERSISTABLE_TYPES`, the second because a decrypt result is a plaintext and the records now reach disk.
+- **On Amber the private mute list is never decrypted on a cold start** — `hydrateMutes` is its only caller. Private mutes come from this device's cache, so a *fresh* Amber device applies none of them until something decrypts. That was a silent withholding of the kind [`../CLAUDE.md`](../CLAUDE.md) says must be visible, and the "user-initiated load my private mutes" action this file used to list as the missing piece now exists: `<MutesSyncNotice>` (in the account menu, with a dot on the account button) renders when a private half is present and shut, and its button runs `hydrateMutes(identity, 'user-initiated')`. **The callbackUrl work did NOT close this**: `nip04_decrypt` is deliberately absent from both `RESUMABLE_TYPES` and `AMBER_PERSISTABLE_TYPES`, the second because a decrypt result is a plaintext and the records now reach disk.
 - **The `nostrNewer` branch had a latent bug of its own**, independent of Amber: an undecryptable private section made `privatePubkeys` `[]`, and adopting the relay state wholesale overwrote the cached list — silently un-muting everyone the user had muted privately, with no error. It now keeps the cached private entries and takes only the relay's public tags and its newer ciphertext.
 
 ### An out-of-browser signer is two signers, not one
@@ -43,8 +43,22 @@ Two consequences to keep in mind, because neither is free:
 ### The lists opt out of it; the mnemonic never does
 
 `listDecryptOnLoadOk(npub)` widens `unattendedDecryptOk()` for **the private half
-of favorites and mutes, and nothing else**. It is `unattendedDecryptOk() ||
-storage.listUnlock.get(npub)`.
+of favorites and mutes, and nothing else**. It is `unattendedDecryptOk()`, else
+the user's choice (`storage.listUnlock.chosen`: `true` / `false`), else — never
+chosen — `signer === 'bunker'`.
+
+**A NIP-46 bunker opens both lists on load by default (Chad, 2026-12-06).**
+Asked whether apps decrypt a private mute list at all (Jumble does, on load, and
+keeps the plaintext per event id), he chose it for both lists: *"the user could
+set permissions in their signer for this … the pop-up thing is kind of
+annoying."* What keeps that at one request per new version of a list, not one per
+load, is that both reads ask this device's copy BEFORE the signer: the mute
+list's `alreadyOpened` (`knownPrivateContent`) and the favorites' `plainCache`
+(`storage.favPrivatePlain`), each matched byte for byte against the `content` on
+the wire. **Amber over NIP-55 keeps the press**: its decrypt leaves the page for
+another app, and `decryptWithTimeout` refuses an `'unattended'` one outright.
+Clave's own prompt behaviour (whether it asks once, or each time) was not
+measured.
 
 **The argument is that the measurement behind the gate was about a different
 secret.** What was measured on the Pixel 6 is the wallet mnemonic: twelve BIP-39
@@ -66,19 +80,24 @@ that there wasn't one, because **tapping unlock remembered nothing**. It passed
 not a one-time consent but a permanent tax.
 
 `storage.listUnlock` is written **only** from a control the user pressed — the
-`unlock` on `<FavoritesSyncNotice>` and the `load` on `<MutesSyncNotice>` — and
-never inferred. Both write it BEFORE the pass that spends it, because a success
+`unlock` on `<FavoritesSyncNotice>` and the `load` on `<MutesSyncNotice>` write
+`'1'`, "ask me again instead" writes `'0'` — and never inferred. `'0'` is
+explicit rather than a removed key because an absent key now means "let the
+signer kind decide", which is ON for a bunker. Both write it BEFORE the pass that spends it, because a success
 flips the sync status and unmounts the notice mid-await.
 
 **The risk this accepts, so it is not rediscovered as a bug:** a signer set to
 approve *each* request manually now prompts on cold start instead of showing a
-notice — for the favorites half on every cold start, and for the mutes half only
-when its ciphertext changed since this device last opened it (the mutes read
-asks `alreadyOpened` before the signer; see "A half we have opened once" in
+notice — for each half only when its ciphertext changed since this device last
+opened or wrote it (the mutes read asks `alreadyOpened` and the favorites read
+asks `plainCache` in place of the decrypt request; see "A half we have opened once" in
 nostr.md). That is a worse trade for that user. `<ListUnlockSection>` in the account
-menu is the way back, and it renders **only when the flag is set** — granting it
-removes both notices, so the surface it was granted from is gone, and nothing
-else would mention the setting. The failure is visible and one tap from
+menu is the way back, and it renders **only when the flag is set (`'1'`)** —
+granting it removes both notices, so the surface it was granted from is gone, and
+nothing else would mention the setting. A bunker that is on by default shows no
+such block: the signer's own permission is the control Chad named, and the
+section lives in a different screen on `ui-batch`, so a change to it would have
+routed this logic change through the UI batch. The failure is visible and one tap from
 reversible, which is the direction to fail in; it is the same asymmetry
 `storage.sparkOptOut` argues from the other side.
 
@@ -108,6 +127,56 @@ The cost is real and accepted: a bunker user's Spark/NWC wallet no longer
 restores itself on load. `walletBackupWithheld` puts that on screen, and
 "Restore from Nostr" is `'user-initiated'`, spends the prompt on purpose, and
 already works.
+
+### A bunker that answers after the read (2026-12-06)
+
+**The page-load restore installs the bunker adapter only when the signer answers
+`connect`, and the mute list is read as soon as the relays answer.** On a local
+relay the restore always won, so `e2e:mutes` 5c passed; on an iPhone Clave
+answers after a push wakes it, and the read got there first. Until the adapter
+installs, `activeNostr()` falls back to `window.nostr`, so the decrypt went to
+**a Safari extension** when one was installed (another signer, maybe another
+key — and an *encrypt* there writes a backup the account cannot open), and with
+none the half parked as *"⚠ Your signer couldn't open your private mute list"*
+about a signer nobody had asked.
+
+- **`getNip04()` / `getNip44()` answer `null` for a `'bunker'` session until its
+  adapter is installed** (`cipherHost`). They never borrow the page's signer.
+- **`waitForListSigner()` is how a read waits**: true at once for every other
+  signer, true when the bunker installs, false when its restore settles without
+  one or after `LIST_SIGNER_WAIT_MS` (20 s). It listens to `subscribeSigner` and
+  `subscribeBunkerRestore`; it does not poll.
+- **A half left shut that way is `'withheld'`, never `'private-unreadable'`**,
+  and `hydrateMutes` opens it by itself when the adapter installs
+  (`openWhenSignerReturns`, one read per time the signer comes back). It does
+  this only when the decrypt was already allowed (`listDecryptOnLoadOk`).
+- **The favorites half does the same** (2026-12-06, when a bunker started to
+  decrypt on load): `readPrivateHalf` waits for the signer BEFORE its `plainCache` check (a saved
+  plaintext stands in for the decrypt request, never for the signer), a half
+  left shut that way is `'private-withheld'`, never `'private-unreadable'`, and
+  `hydrateFavorites` reads again when the adapter installs
+  (`openFavoritesWhenSignerReturns`). Without it every Clave cold start with a
+  private favorites half said "couldn't open".
+- **`publishMuteList` waits for it too, and publishes nothing if it does not
+  come.** With no cipher it writes decoded private entries as PUBLIC p-tags (the
+  fallback for a signer that lacks one), and the page's extension would still
+  sign that. The load publishes by itself when this device is ahead of the relay
+  and the half is one it has opened, so this needs no press to reach.
+- **Wait, then read the list** (`schedulePublishMuteList`). The debounce does
+  not make runs take turns, so a change during the wait fires a second run that
+  waits beside the first, and both sign when the adapter installs, in the same
+  second. A run that read its state before the wait signed the list from before
+  the change, and the relay could keep that one (the review gate found it; 5k D
+  unmutes during the wait and was red until the read moved).
+
+Pinned by `e2e:mutes` 5k: an extension in the page and the bunker 5 s late; no
+extension and the bunker 5 s late; a restore that ends `unreachable`, after
+which the reconnect ladder brings the signer back and the half opens with no
+press; and a load that publishes during the wait, whose lists must keep the
+private mute encrypted and be signed by the bunker. **The favorites read is not changed and still has the race**: it does
+not wait, so in that window `getNip44()` now answers `null` instead of the
+extension, and its private half stays shut for that load — what it already did
+on a phone with no extension — instead of asking another signer.
 
 ### A bunker that answers with an error is not a bunker that is gone
 
@@ -1721,7 +1790,7 @@ Be precise about what that buys: `extractable: false` is enforced by **WebCrypto
 
 **`isKeyEphemeral()` is surfaced in two places** — the panel's `ephemeral` stage and a soft-hint banner in `<AccountMenu>` (`LocalKeyEphemeralBanner`; a hint, not a modal). Both live **within the session that created the key**, since `memoryOnlyKey` is module state. That's not a gap to plug: in a storage-restricted browser the reload signs the user out anyway, so there's no session left to warn about — don't wire up a subscription to "fix" it. Neither warning is fatal; the Drive blob still exists, so Google + PIN gets the user back.
 
-**Sign-out is confirmed for `'local'` only** (`confirm` in `signout()` — `useSignOut`, `components/nostr-auth/use-sign-out.tsx`, the one body both account menus call — the repo's pattern for irreversible actions). It's the one signer kind where signing out *destroys* something: `clearLocalSigner()` wipes ciphertext **and** wrap key, and the only way back is the same Google account plus the PIN. The gate reads `storage.signer.get()` before `storage.signer.clear()`.
+**Sign-out asks "Still saving" first when a save is on its way** (`useSavingCheck`, `components/nostr-auth/saving-dialog.tsx`; with nothing pending it asks nothing) → [`docs/nostr.md`](docs/nostr.md) ("A sign-out while a save is on its way asks first"). **After that, sign-out is confirmed for `'local'` only** (`confirm` in `signout()` — `useSignOut`, `components/nostr-auth/use-sign-out.tsx`, the one body both account menus call — the repo's pattern for irreversible actions). It's the one signer kind where signing out *destroys* something: `clearLocalSigner()` wipes ciphertext **and** wrap key, and the only way back is the same Google account plus the PIN. The gate reads `storage.signer.get()` before `storage.signer.clear()`.
 
 **No `script-src` CSP, deliberately** (see the comment in `next.config.mjs`). Two structural blockers: the FOUC blocker in `app/layout.tsx` is an inline script that must run pre-paint (needs nonce plumbing), and `connect-src` can't be constrained because the app talks to arbitrary relays, feed hosts and LNURL servers by design — so `script-src` alone would read as more protection than it delivers. What *is* set: `base-uri 'self'; object-src 'none'; frame-ancestors 'none'`.
 
@@ -1804,6 +1873,8 @@ Nothing is behind a tab any more, so a desktop extension user sees the remote-si
 ### Account-change detector
 
 One `window.focus` listener in `components/nostr-auth/index.tsx`, active only while signed in via NIP-07 (`bmb:signer` absent). Re-calls `getPublicKey()` (throttled 30 s); on a change, drives `loginWithExtension` + `completeSignIn`. Multi-identity Alby/nos2x users are first-class. Extension presence is otherwise read at modal-open time.
+
+**It acts only for the account it started for.** Both answers are awaited, and the effect's cleanup sets `cancelled` only when React commits a new account. A refusal that landed between the store's change and that commit signed out the account that had just become active (review gate, PR #787). So a store subscription in the effect also sets `cancelled` the moment the store holds another pubkey; a new profile on the same pubkey does not. Right after it subscribes, the effect also compares the store's pubkey once: a change between React's commit and the effect is not an event the subscription sees, so the check is then stale from the start. Pinned by `npm run e2e:extrecheck`: case 3 sets the store's account in the same microtask run as the refusal (through the dev build's webpack runtime), and without the subscription it signs that account out at K = 0.
 
 ### Lifecycle observables
 

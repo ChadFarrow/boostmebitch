@@ -6,23 +6,26 @@ import { useApp } from '@/lib/store';
 import { storage } from '@/lib/storage';
 import { Avatar } from '../avatar';
 
-// Muted accounts (NIP-51 kind:10000). Only renders when there's at least one
-// muted pubkey so the menu stays compact for users who haven't used the
-// feature. Profile names are best-effort from the kind:0 cache; an unresolved
-// pubkey falls back to its short-npub.
+// Muted accounts (NIP-51 kind:10000): the account menu's "Muted accounts"
+// screen. The menu shows the row only when at least one pubkey is muted, so
+// the menu stays compact for users who haven't used the feature; this screen
+// says so when the last one is unmuted under it. Profile names are best-effort
+// from the kind:0 cache; an unresolved pubkey falls back to its short-npub.
+//
+// It was a fold in the menu (`Muted accounts (N) ▸`) until the menu cleanup
+// gave it its own screen: the screen IS the open state, so names resolve as
+// soon as it mounts.
 export function MutedAccountsSection() {
   const mutedPubkeys = useApp((s) => s.mutedPubkeys);
   const unmutePubkey = useApp((s) => s.unmutePubkey);
   const pubkeys = useMemo(() => Array.from(mutedPubkeys), [mutedPubkeys]);
   const [profiles, setProfiles] = useState<Record<string, ProfileMetadata | null>>({});
-  const [expanded, setExpanded] = useState(false);
 
   // Fill from cache synchronously, then resolve any uncached pubkeys in the
-  // background. Only runs while the section is expanded — collapsed state
-  // doesn't render names so there's no point fetching them. Names cache to
-  // localStorage so re-expanding is instant.
+  // background. It runs on the screen's mount — the menu's first screen
+  // renders no names, so nothing is fetched until this screen opens. Names
+  // cache to localStorage so opening it again is instant.
   useEffect(() => {
-    if (!expanded) return;
     if (pubkeys.length === 0) return;
     const next: Record<string, ProfileMetadata | null> = {};
     const unresolved: string[] = [];
@@ -58,25 +61,15 @@ export function MutedAccountsSection() {
       });
     })();
     return () => { cancelled = true; };
-  }, [pubkeys, expanded]);
+  }, [pubkeys]);
 
-  if (pubkeys.length === 0) return null;
+  if (pubkeys.length === 0) {
+    return <p data-muted-list="empty" className="text-[11px] text-muted">No muted accounts.</p>;
+  }
 
   return (
-    <div className="mt-4">
-      <button
-        type="button"
-        onClick={() => setExpanded((v) => !v)}
-        aria-expanded={expanded}
-        className="w-full text-[11px] uppercase tracking-widest text-bone/60 mb-2 flex items-center justify-between gap-2 hover:text-bone"
-      >
-        <span>Muted accounts ({pubkeys.length})</span>
-        <span aria-hidden className="text-bone/60">
-          {expanded ? '▾' : '▸'}
-        </span>
-      </button>
-      {expanded && (
-      <ul className="space-y-1.5 max-h-48 overflow-y-auto">
+    <div>
+      <ul data-muted-list className="space-y-1.5 max-h-[50dvh] overflow-y-auto overscroll-contain">
         {pubkeys.map((pk) => {
           const profile = profiles[pk];
           const npub = (() => {
@@ -106,7 +99,6 @@ export function MutedAccountsSection() {
           );
         })}
       </ul>
-      )}
     </div>
   );
 }

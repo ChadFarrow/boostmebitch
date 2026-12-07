@@ -7,6 +7,7 @@ import {
   getNip44,
   withDecryptTimeout,
   decryptWithTimeout,
+  waitForListSigner,
   type DecryptPurpose,
 } from './signer';
 import { fetchLatestEvent } from './event-queries';
@@ -123,6 +124,12 @@ export async function fetchMutedPubkeys(
     decryptPrivate?: boolean;
     purpose?: DecryptPurpose;
     alreadyOpened?: (content: string) => boolean;
+    /**
+     * Called when the half was left shut because the session's bunker is not
+     * connected (yet) — not a refusal, not a cipher this signer lacks. The
+     * hydrator says that calmly and opens the half when the signer is back.
+     */
+    onSignerAbsent?: () => void;
   },
 ): Promise<MuteListState | null> {
   const decryptPrivate = opts?.decryptPrivate ?? true;
@@ -179,6 +186,13 @@ export async function fetchMutedPubkeys(
         park('this device already opened this exact ciphertext — reusing it, not asking the signer');
       } else if (!decryptPrivate) {
         park('not spending a signer prompt here — the local cache still filters');
+      } else if (!await waitForListSigner()) {
+        // A bunker session whose signer has not answered since this page
+        // loaded. Asking `window.nostr` instead would ask ANOTHER signer (a
+        // Safari extension), and "no cipher" is not this signer's fault — see
+        // `cipherHost` in ./signer.
+        park('the signer is not connected yet — opening it when the signer is back');
+        opts?.onSignerAbsent?.();
       } else {
         const api = privateCipher === 'nip44' ? getNip44() : getNip04();
         if (!api) {
@@ -239,6 +253,40 @@ export async function fetchMutedPubkeys(
   }
 }
 
+/** Whose list a publish carries, and whether that account is still signed in. */
+export interface MuteListOwner {
+  pubkey: string;
+  /** Asked again after every wait. Signed out counts as no. */
+  signedIn: () => boolean;
+  /**
+   * The publish did not go out. ONLY for a change the user made, and it keeps the
+   * saved copy as the newest one (`storage.muted.keepUnpublished`).
+   *
+   * Never for a publish the LOAD started: `fetchMutedPubkeys` answers `null` for
+   * "nothing answered" as well as for "no event", so the copy it republishes may
+   * be old, and a new date on it would replace a newer list from another device
+   * at the next sign-in.
+   */
+  onUnsent?: () => void;
+}
+
+/**
+ * Refuse a list whose account is no longer the one signed in (#785). The signer
+ * is whatever is active NOW, and kind:10000 is replaceable: account A's list
+ * signed by account B's key replaces B's list, with no undo.
+ *
+ * A refusal loses no change: it is saved on this device under its own account,
+ * `onUnsent` makes that copy newer than anything published, and `hydrateMutes`
+ * publishes a newer local copy at that account's next sign-in.
+ */
+function assertOwnerSignedIn(owner: MuteListOwner): void {
+  if (owner.signedIn()) return;
+  throw new Error(
+    'its account signed out or was switched first. The change is saved on this device '
+    + 'and is published the next time that account signs in here',
+  );
+}
+
 /**
  * Sign and publish a kind:10000 reflecting the given state.
  *
@@ -261,11 +309,23 @@ export async function fetchMutedPubkeys(
  * downgrade this function exists to prevent.
  */
 export async function publishMuteList(
-  ownerPubkey: string,
+  owner: MuteListOwner,
   state: MuteListState,
   relays: string[],
   onPrivateContentKnown?: (content: string) => void,
 ): Promise<PublishedNote> {
+  // A BUNKER THAT IS STILL RECONNECTING IS NOT A SIGNER WITHOUT A CIPHER.
+  // While its adapter is not installed `getNip04()`/`getNip44()` answer null
+  // (`cipherHost` in ./signer), and the fallback below would then write every
+  // private mute as a PUBLIC p-tag — signed by whatever `window.nostr` the page
+  // has, a Safari extension holding the same key (`e2e:mutes` 5k D). So wait for
+  // it, and publish nothing if it does not come: the change stays on this device
+  // and the next publish carries it.
+  if (!await waitForListSigner()) {
+    throw new Error('[mutes] the signer is not connected — nothing published');
+  }
+  // Before the encrypt, which is the first thing here that asks a signer.
+  assertOwnerSignedIn(owner);
   const tags: string[][] = [];
   for (const t of state.publicOtherTags) tags.push(t);
   for (const pk of state.publicPubkeys) tags.push(['p', pk]);
@@ -313,7 +373,8 @@ export async function publishMuteList(
     const api = wanted === 'nip44' ? nip44 : nip04;
 
     if (api) {
-      content = await api.encrypt(ownerPubkey, plaintext);
+      content = await api.encrypt(owner.pubkey, plaintext);
+      assertOwnerSignedIn(owner);
     } else {
       // Degraded: signer can't encrypt with the cipher this list uses, so we
       // surface privates as publics rather than silently drop them.
@@ -334,7 +395,7 @@ export async function publishMuteList(
     tags,
     content,
   };
-  const note = await signAndPublish(template, relays);
+  const note = await signAndPublish(template, relays, { owner: owner.pubkey });
 
   // TELL THE CALLER WHICH CIPHERTEXT IT NOW HOLDS THE PLAINTEXT OF.
   //
@@ -361,16 +422,49 @@ export async function publishMuteList(
 // Debounced wrapper — collapses rapid mute/unmute toggles into a single
 // signing prompt. The getter form lets the caller read the latest store
 // state at fire-time so chained toggles only publish the final shape.
-const _schedulePublish = createScheduledPublish('mutes');
+//
+// ONE TIMER PER ACCOUNT. With one for all, account B's first mute cancelled a
+// publish account A still had waiting, and nothing refused it out loud.
+interface Slot { run: ReturnType<typeof createScheduledPublish>; onUnsent?: () => void }
+const slots = new Map<string, Slot>();
+function slotFor(pubkey: string): Slot {
+  const known = slots.get(pubkey);
+  if (known) return known;
+  const made: Slot = { run: createScheduledPublish('mutes') };
+  slots.set(pubkey, made);
+  return made;
+}
 export function schedulePublishMuteList(
-  ownerPubkey: string,
+  owner: MuteListOwner,
   getState: () => MuteListState,
   relays: string[],
   onPrivateContentKnown?: (content: string) => void,
   delayMs = 1500,
 ) {
-  _schedulePublish(
-    () => publishMuteList(ownerPubkey, getState(), relays, onPrivateContentKnown),
-    delayMs,
-  );
+  const slot = slotFor(owner.pubkey);
+  // A load's publish may replace the waiting publish of a change the user made.
+  // That change still has to survive a refusal.
+  slot.onUnsent = owner.onUnsent ?? slot.onUnsent;
+  slot.run(async () => {
+    const onUnsent = slot.onUnsent;
+    slot.onUnsent = undefined;
+    try {
+      // WAIT, THEN READ. `publishMuteList` waits for a reconnecting bunker
+      // (up to LIST_SIGNER_WAIT_MS), and the debounce does not make runs take
+      // turns: a change made during that wait fires a SECOND run that waits
+      // too, and both wake together when the adapter installs. Reading the
+      // state before the wait let the first one sign the list as it was before
+      // the change — same second, so the relay could keep either, and a newer
+      // list on the relay than in the cache would then drop the change on the
+      // next load. Read after it, both carry the same, newest list
+      // (`e2e:mutes` 5k D).
+      if (!await waitForListSigner()) {
+        throw new Error('[mutes] the signer is not connected — nothing published');
+      }
+      await publishMuteList(owner, getState(), relays, onPrivateContentKnown);
+    } catch (e) {
+      onUnsent?.();
+      throw e; // the scheduler says it in the console
+    }
+  }, delayMs);
 }

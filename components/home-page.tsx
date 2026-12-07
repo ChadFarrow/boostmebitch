@@ -8,7 +8,6 @@ import { Chip } from '@/components/chip';
 import { PodcastResults, EpisodeList } from '@/components/lists';
 import { SavedShowMatches } from '@/components/lists/saved-show-matches';
 import { FavoritesSyncNotice } from '@/components/favorites-sync-notice';
-import { MutesSyncNotice } from '@/components/mutes-sync-notice';
 import { AppHeader } from '@/components/app-header';
 import Link from 'next/link';
 import { demuView } from '@/lib/demu-view';
@@ -702,6 +701,14 @@ export function HomePage() {
   const inDiscussion = useApp((s) => !!s.discussionEpisode);
   const inEpisodeDetail = useApp((s) => !!s.selectedEpisode);
   const drilledIn = inDetailView || inEpisodeDetail || inDiscussion;
+  /**
+   * The links that invite a visitor with nothing open to look around: BROWSE
+   * DEMU under the search box and the Playlists section. ONE rule for both, so
+   * they come and go together: a search, a show, an episode, a discussion or a
+   * publisher feed hides them. `entryResolved` keeps them from flashing during
+   * a `?podcast=` restore that is about to replace this whole page.
+   */
+  const showDiscovery = entryResolved && !drilledIn && !publisherSource && !query && !feeds.length && !loading;
 
   return (
     // NO min-h-screen AND NO BOTTOM PADDING. `<body>` already carries
@@ -764,6 +771,24 @@ export function HomePage() {
             onQueryChange={handleQueryChange}
             retryKey={searchRetry}
           />
+          {/* /demu — every self-hosted album, newest first (#583). Under the
+              box since 2026-12-03: it was a third button in the Playlists
+              section, and DeMu is not a playlist (Chad: "why is demu in
+              playlist?", then "move it near the search box").
+              Outside <SearchBar>, with a gap: the rows the box grows (an npub
+              to open, the secret-key refusal) hang off the input as one
+              control, and this is not one of them.
+              ABOVE the favorites notice: it arrives seconds after the page, so
+              a button below it would move down under a finger. */}
+          {showDiscovery && (
+            <Link
+              href="/demu"
+              className="btn-ghost btn-compact mt-3"
+              title="Browse self-hosted music, newest first"
+            >
+              <EmuIcon /> BROWSE DEMU
+            </Link>
+          )}
           {/* Still here after the favorites panel moved to /favorites, and it
               has to be: hearts render all over this page — search results, the
               podroll, the episode detail view, the layout-mounted fullscreen
@@ -773,7 +798,6 @@ export function HomePage() {
               a panel; the component self-hides unless signed in AND degraded. */}
           <div className="mt-3">
             <FavoritesSyncNotice />
-            <MutesSyncNotice />
           </div>
         </div>
       </section>
@@ -793,28 +817,26 @@ export function HomePage() {
           It is discovery, not navigation: it hides as soon as the visitor
           searches or drills in (`drilledIn` — a show, an episode or a
           discussion), which is the right shape for discovery and the wrong
-          one for a nav item.
-          `entryResolved` keeps it from flashing during a `?podcast=` restore
-          that is about to replace this whole page. */}
-      {entryResolved && !drilledIn && !publisherSource && !query && !feeds.length && !loading && (
+          one for a nav item (`showDiscovery`). */}
+      {showDiscovery && (
         <section aria-labelledby="home-playlists-heading" className="max-w-7xl mx-auto px-4 pt-4">
           <header className="border-b border-bone/15 pb-2 mb-3">
             <h2 id="home-playlists-heading" className="font-display text-2xl">
-              <span aria-hidden className="text-bolt">♫</span> Playlists
+              <span aria-hidden className="text-bolt">♫</span> Music playlists
             </h2>
           </header>
           <p className="max-w-xl text-sm leading-relaxed text-bone/80">
-            Curated Podcasting 2.0 playlists. A boost pays the artist.
+            Curated Podcasting 2.0 music playlists. A boost pays the artist.
           </p>
-          {/* gap-1.5, not gap-2: at 390px the first two buttons were 358.03px with 8px between
+          {/* gap-1.5, not gap-2: at 390px the two buttons were 358.03px with 8px between
               them and the row is 358px, so gap-2 wrapped the second one by 0.03px. With the
               playlist icon (2026-11-19) they measure 189.7 + 158.5px, so gap-1.5 has 3.8px to
-              spare; BROWSE DEMU wraps to its own line. Measure again if a label changes. */}
+              spare (measured again 2026-12-03). Measure again if a label changes. */}
           <div className="mt-4 flex flex-wrap gap-1.5">
             <Link
               href="/playlists"
               className="btn-ghost btn-compact"
-              title="Browse Podcasting 2.0 playlists"
+              title="Browse Podcasting 2.0 music playlists"
             >
               <PlaylistIcon /> BROWSE PLAYLISTS
             </Link>
@@ -823,23 +845,11 @@ export function HomePage() {
               <Link
                 href="/playlists/make"
                 className="btn-bolt-soft btn-compact"
-                title="Make a playlist of your own"
+                title="Make a music playlist of your own"
               >
                 + MAKE PLAYLIST
               </Link>
             )}
-            {/* /demu — every self-hosted album, newest first (#583). It joined
-                this row when main's hero button met this section: the row is
-                the home page's only set of discovery links, and it wraps to
-                its own line at 390px. Same visibility rule as playlists:
-                discovery, not navigation. */}
-            <Link
-              href="/demu"
-              className="btn-ghost btn-compact"
-              title="Browse self-hosted music, newest first"
-            >
-              <EmuIcon /> BROWSE DEMU
-            </Link>
           </div>
         </section>
       )}

@@ -264,8 +264,99 @@ export const claimedItem = (
  * exactly the value most likely to sit at position 2.
  */
 export function entryKind(tag: string[]): string | null {
+  // ITEM FIRST: position 1 IS the entry, and position 2 is NIP-73's URL hint —
+  // `''` when there is none. `tag[2] ?? tag[1]` took that `''` as the
+  // identifier (it is not nullish) and answered null, so the entry earned no
+  // `k` tag and `bandOf` left its whole `medium` run unbanded.
+  if (isItemFirst(tag)) return ITEM_KIND;
   const id = tag[2] ?? tag[1];
   return id ? identifierKind(id) : null;
+}
+
+/**
+ * The two layouts of an item tag that names its feed.
+ *
+ *   'feed-first'  `['i', 'podcast:guid:F', 'podcast:item:guid:X']` — the spec
+ *                 today, and what this app writes.
+ *   'item-first'  `['i', 'podcast:item:guid:X', <url hint>, 'podcast:guid:F']` —
+ *                 the NIP-73 layout the 2026-11-29 review proposes (finding 2).
+ *
+ * Relays index only the FIRST value of a tag (NIP-01), and NIP-73 makes the
+ * second a URL hint. Feed-first therefore files every saved episode under its
+ * show: `#i podcast:item:guid:X` finds no list, `#i podcast:guid:F` finds the
+ * list even when only one episode of F is on it, and the `k` value
+ * `podcast:item:guid` names a kind no indexed value of the list has.
+ * Item-first indexes the episode itself and still names its feed, in its own
+ * tag, at position 3.
+ *
+ * BOTH ARE READ. ONLY FEED-FIRST IS WRITTEN: an item-first tag another writer
+ * put on the list is carried byte for byte, and this app never originates one.
+ * The reference merge and onlyboosts read any item-first tag longer than two
+ * elements as LEGACY and rewrite it with the album above it as its feed (review
+ * finding 3) — one publish in the new form, and the next onlyboosts publish
+ * re-files the episode under the wrong album. Writing it is a spec change at
+ * PC20-Nostr first, every reader before any writer. The relay measurements
+ * behind this are on PR #815 (draft, never merged).
+ *
+ * LEGACY IS EXACTLY TWO ELEMENTS. An item-first tag with a URL hint and no feed
+ * (`['i', item, 'https://…']`) is a valid NIP-73 tag that names no feed: it is
+ * carried whole as a loose entry, never placed under the group above it.
+ */
+function isItemFirst(tag: string[]): boolean {
+  return tag.length >= 3 && identifierKind(tag[1] ?? '') === ITEM_KIND;
+}
+
+/**
+ * The (item, feed) an ITEM-FIRST tag names, or null.
+ *
+ * Null for every other layout, and for an item-first tag whose position 3 is
+ * absent or not a readable feed guid — that one is carried, not read, for the
+ * same reason a feed-first tag with an unreadable position 1 is.
+ */
+export function itemFirstPair(tag: string[]): { itemGuid: string; feedGuid: string } | null {
+  if (!isItemFirst(tag)) return null;
+  const itemGuid = parseItemGuid(tag[1]);
+  const feedGuid = parseShowGuid(tag[3] ?? '');
+  return itemGuid !== null && feedGuid !== null ? { itemGuid, feedGuid } : null;
+}
+
+/**
+ * The identifier an `i` tag is ABOUT — what a removal is counted by.
+ *
+ * The item for every item layout (position 1 item-first, the last element
+ * otherwise), so one favorite in two layouts is one entry and a rewrite from
+ * one layout to the other removes nothing.
+ */
+function entryIdentifier(tag: string[]): string | null {
+  if (tag[0] !== 'i' || !tag[1]) return null;
+  return isItemFirst(tag) ? tag[1] : tag[tag.length - 1];
+}
+
+/**
+ * The feed identifier an item tag names IN ITS OWN TAG, for band 3's grouping.
+ * Position 3 item-first, position 1 feed-first — the same string either way, so
+ * one album's tracks stay together whichever layout each one arrived in.
+ */
+function namedFeedOf(tag: string[]): string {
+  return isItemFirst(tag) ? (tag[3] ?? '') : tag[1];
+}
+
+/**
+ * The `created_at` a writer of this list signs: `max(now, read + 1)`.
+ *
+ * NIP-01 keeps the NEWEST replaceable event (on a tie, the lowest id). A device
+ * whose clock is behind the one that wrote the list signs an event OLDER than
+ * the one it read, and the relays keep the old one. strfry says so (`OK false
+ * "replaced: have newer event"`), but a relay holding an OLDER copy answers
+ * `OK true` to the same write, so `assertPublished` passes and the baseline is
+ * recorded for a list that never took effect. The next read lacks the entry,
+ * the baseline names it, and the merge reads that as another app removing it.
+ * Review finding 1.
+ *
+ * `readCreatedAt` is 0 when no list was read, which leaves `now`.
+ */
+export function nextCreatedAt(nowSec: number, readCreatedAt: number): number {
+  return Math.max(Math.floor(nowSec), Math.floor(readCreatedAt) + 1);
 }
 
 /**
@@ -1127,6 +1218,16 @@ export function parseFavoritesList(tags: string[][]): ParsedList {
     // we cannot read. Tested BEFORE the feed branch, because position 1 is the
     // same string on both and length is the only thing that tells them apart.
     if (tag[2] !== undefined) {
+      // ITEM FIRST, the NIP-73 layout: the item at position 1, a URL hint at 2,
+      // its feed at 3. Read like the feed-first form — it names its own feed, so
+      // it depends on nothing above it — and carried byte for byte. Without this
+      // branch it fell through to `loose` and rendered as an episode with no
+      // show. See `isItemFirst`.
+      const first = itemFirstPair(tag);
+      if (first !== null) {
+        nodes.push({ t: 'item', item: { ...first, medium, tag: tag.slice() } });
+        continue;
+      }
       const feed = parseShowGuid(id);
       const item = parseItemGuid(tag[2]);
       if (feed !== null && item !== null) {
@@ -1294,7 +1395,13 @@ function bandOf(tag: string[]): number | null {
   if (tag[0] !== 'i' || !tag[1]) return null;
   const kind = entryKind(tag);
   if (kind === PUBLISHER_KIND) return 1;
-  if (kind === ITEM_KIND) return tag[2] !== undefined ? 3 : 0;
+  if (kind === ITEM_KIND) {
+    if (tag[2] === undefined) return 0;
+    // Item first with no readable feed at position 3 names no feed, but it is
+    // not legacy either, so no band is right for it: the run keeps wire order.
+    if (isItemFirst(tag)) return itemFirstPair(tag) ? 3 : null;
+    return 3;
+  }
   if (kind === SHOW_KIND) return 2;
   return null;
 }
@@ -1352,11 +1459,12 @@ function orderRuns(body: string[][]): string[][] {
     const banded: string[][][] = [[], [], [], []];
     run.tags.forEach((tag, i) => banded[bands[i] as number].push(tag));
 
-    // Band 3 groups by the feed each item NAMES — position 1 of its own tag,
-    // never the entry above it — groups in order of first appearance.
+    // Band 3 groups by the feed each item NAMES — in its own tag, never the
+    // entry above it (position 1 feed-first, position 3 item-first) — groups in
+    // order of first appearance.
     const byFeed = new Map<string, string[][]>();
     for (const tag of banded[3]) {
-      const feed = tag[1];
+      const feed = namedFeedOf(tag);
       if (!byFeed.has(feed)) byFeed.set(feed, []);
       (byFeed.get(feed) as string[][]).push(tag);
     }
@@ -1961,9 +2069,10 @@ export interface RemovalCount {
 /**
  * How much of the list we READ a publish would remove.
  *
- * Counted by each entry's LAST identifier — its kind lives there (`entryKind`)
- * — so a legacy two-element item tag that the same publish rewrites into the
- * three-element form is the same entry, not a removal and an addition. Both
+ * Counted by the identifier each entry is ABOUT (`entryIdentifier`): the item
+ * for every item layout — its LAST element feed-first, position 1 item-first —
+ * so a legacy two-element item tag that the same publish rewrites, or one item
+ * in either layout, is the same entry, not a removal and an addition. Both
  * halves together, so a mode switch, which moves entries between halves, removes
  * nothing.
  */
@@ -1973,7 +2082,7 @@ export function countRemoval(
   outTags: string[][],
   outPrivateTags: string[][],
 ): RemovalCount {
-  const key = (t: string[]) => (t[0] === 'i' && t[1] ? t[t.length - 1] : null);
+  const key = entryIdentifier;
   const read = new Set<string>();
   for (const t of [...readTags, ...readPrivateTags]) {
     const k = key(t);

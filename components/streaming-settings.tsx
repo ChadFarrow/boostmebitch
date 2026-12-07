@@ -1,7 +1,7 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
 import type { Podcast } from '@/lib/types';
-import { storage, subscribeStreamRate, type StreamedEntry, type StreamMode } from '@/lib/storage';
+import { STREAM_RECEIPTS_OFFERED, storage, subscribeStreamRate, type StreamedEntry, type StreamMode } from '@/lib/storage';
 import { timeAgo } from '@/lib/format';
 import {
   streamShowKey,
@@ -35,16 +35,37 @@ import { ModalShell } from './modal-shell';
  * because the reclaimed strip would sit over the "Follow my default instead"
  * button directly below and start stealing ITS taps.
  */
+/**
+ * The colour of a switch that is ON: `bolt` (yellow) on a Lightning screen,
+ * `nostr` (magenta) on a Nostr one (Chad, 2026-12-06: "anything that has to do
+ * with lightning settings being yellow. And the settings for your noster stuff
+ * being red"). Whole class names, so Tailwind finds each one.
+ */
+type SwitchTone = 'bolt' | 'nostr';
+const TONE_ON: Record<SwitchTone, { track: string; knob: string; text: string }> = {
+  bolt: { track: 'border-bolt bg-bolt/20', knob: 'bg-bolt', text: 'text-bolt' },
+  nostr: { track: 'border-nostr bg-nostr/20', knob: 'bg-nostr', text: 'text-nostr' },
+};
+
 function StreamSwitch({
   on,
   onChange,
   dimmed = false,
+  label = 'Streaming payments',
+  tone = 'bolt',
+  data,
 }: {
   on: boolean;
   onChange: (v: boolean) => void;
   /** Rendering an inherited value rather than this scope's own opinion. */
   dimmed?: boolean;
+  /** The accessible name: WHAT this switch switches. */
+  label?: string;
+  tone?: SwitchTone;
+  /** Extra `data-*` attributes tests select by. */
+  data?: Record<`data-${string}`, string>;
 }) {
+  const t = TONE_ON[tone];
   return (
     <button
       type="button"
@@ -52,23 +73,27 @@ function StreamSwitch({
       aria-checked={on}
       // Without a name the switch's accessible name was its own visible text:
       // "On, switch, on". This says WHAT is switched; `aria-checked` says how.
-      aria-label="Streaming payments"
+      // Each switch names itself: the two receipts switches said "Streaming
+      // payments" too until 2026-12-06.
+      aria-label={label}
       onClick={() => onChange(!on)}
+      {...data}
       className={`inline-flex items-center gap-2 min-h-[44px] py-2 ${dimmed ? 'opacity-60' : ''}`}
     >
       <span
+        data-switch-track
         className={`relative w-9 h-5 rounded-full border transition-colors ${
-          on ? 'border-bolt bg-bolt/20' : 'border-bone/40 bg-bone/5'
+          on ? t.track : 'border-bone/40 bg-bone/5'
         }`}
       >
         <span
           className={`absolute top-1/2 -translate-y-1/2 w-3 h-3 rounded-full transition-all ${
-            on ? 'left-[18px] bg-bolt' : 'left-[3px] bg-muted'
+            on ? `left-[18px] ${t.knob}` : 'left-[3px] bg-muted'
           }`}
         />
       </span>
       <span
-        className={`text-xs font-mono uppercase tracking-wider ${on ? 'text-bolt' : 'text-muted'}`}
+        className={`text-xs font-mono uppercase tracking-wider ${on ? t.text : 'text-muted'}`}
       >
         {on ? 'On' : 'Off'}
       </span>
@@ -243,6 +268,26 @@ function streamRateDescription(v: StreamRateView): string {
   ).toLocaleString()} sats/hour.`;
 }
 
+export type ReceiptsWithheld = 'none' | 'signed-out' | 'no-signer' | 'anonymous' | 'not-posting';
+
+/**
+ * Why a receipt would NOT publish now, or `'none'`. Mirrors
+ * `streamingMayPublish()` + the identity and signer gates in
+ * `maybePublishReceipt`, in the order those refusals actually run. Keep the
+ * two in step: a state this misses is a switch that reads ON while nothing is
+ * published, which is the failure this repo keeps re-learning. One test for
+ * every surface that says whether receipts publish — `<StreamReceipts>`' notice
+ * and the account menu's "Posting to Nostr" row value — so a row cannot say
+ * "receipts on" over a screen that says nothing is published.
+ */
+export function receiptsWithheld(identity: unknown): ReceiptsWithheld {
+  if (!identity) return 'signed-out';
+  if (!canSignUnattended()) return 'no-signer';
+  if (!storage.shareNostr.get()) return 'not-posting';
+  if (storage.shareNostrAs.get() === 'site') return 'anonymous';
+  return 'none';
+}
+
 /**
  * Opt in to publishing a kind:3369 value-playback receipt for each streaming
  * settle.
@@ -264,35 +309,65 @@ function streamRateDescription(v: StreamRateView): string {
  * pubkey and there is no quieter version to send. A switch that reads ON while
  * nothing is ever published is the failure this repo keeps re-learning: a
  * silent correct decision is indistinguishable from a broken one.
+ *
+ * **One control, two places** (the menu cleanup, Chad's design canvas,
+ * 2026-12-05): the wallet's Streaming screen, as before, and the account
+ * menu's "Posting to Nostr", beside the boost share choice it depends on
+ * ("Don't post" and "Anonymous" there both withhold every receipt). Both read
+ * and write the same two keys, and the two are never on screen at once (the
+ * wallet is a <ModalShell> over the header). The account menu passes
+ * `recheck`, its share choice: the choice changes on the SAME screen there, so
+ * the notices re-read on each change, not only on a new identity.
+ *
+ * **The words** were rewritten on 2026-12-06 after Chad, who added the
+ * feature, read it back and "it was hard to tell what that is": the title
+ * says what goes out and to whom ("Public record of my streaming payments"),
+ * the text says when it applies (only while streaming sats is on), what one
+ * event holds, and what they add up to. Same facts as before
+ * (`docs/value-playback.md`). The totals text keeps the reverse lookup ("one
+ * lookup also lists everyone who streamed to that show"): it is why totals
+ * are their own switch (`storage.streamSummaries`), and the security review
+ * of #827 caught a first draft that dropped it. `tone` follows the screen:
+ * yellow in the wallet, magenta on "Posting to Nostr".
  */
-function StreamReceipts() {
+export const RECEIPTS_TITLE = 'Public record of my streaming payments';
+export const TOTALS_TITLE = 'Also publish a total per show or album';
+
+type StreamReceiptsProps = { recheck?: string; tone?: SwitchTone };
+
+/**
+ * The receipts switches, or nothing while they are PARKED
+ * (`STREAM_RECEIPTS_OFFERED` in `lib/storage.ts`, Chad 2026-12-06). The gate is
+ * here, not in each host, so "Posting to Nostr" and the wallet's Streaming
+ * screen cannot disagree, and it is a wrapper because the switches hold state:
+ * a return before their hooks would break the rules of hooks.
+ */
+export function StreamReceipts(props: StreamReceiptsProps) {
+  return STREAM_RECEIPTS_OFFERED ? <StreamReceiptsSwitches {...props} /> : null;
+}
+
+function StreamReceiptsSwitches({ recheck, tone = 'bolt' }: StreamReceiptsProps) {
   const [on, setOn] = useState(() => storage.streamReceipts.get());
   const [totals, setTotals] = useState(() => storage.streamSummaries.get());
   const [landed, setLanded] = useState(true);
   // Read after mount: these depend on browser state the server render has no
   // view of, so deriving them during render is a hydration mismatch.
   //
-  // **Re-read on identity and on the modal opening, never once on mount.** This
-  // panel lives in <WalletModal>, which stays mounted across a sign-in and
-  // across a trip to the boost share picker, so a mount-only effect leaves the
-  // notices describing a state the user has already left — in both directions.
-  // Saying "receipts will publish" when they will not, and showing the Anonymous
-  // warning after the user turned it off, are the same failure: a confident
-  // wrong statement about whether a permanent public event is being written.
+  // **Re-read on identity, on the wallet opening and on each share choice,
+  // never once on mount.** In <WalletModal>, which stays mounted across a
+  // sign-in and across a trip to the boost share picker, and in the account
+  // menu, where the share choice sits on the same screen as this switch, a
+  // mount-only effect leaves the notices describing a state the user has
+  // already left — in both directions. Saying "receipts will publish" when they
+  // will not, and showing the Anonymous warning after the user turned it off,
+  // are the same failure: a confident wrong statement about whether a
+  // permanent public event is being written.
   const identity = useApp((st) => st.identity);
   const walletOpen = useApp((st) => st.walletOpen);
-  const [withheld, setWithheld] = useState<'none' | 'signed-out' | 'no-signer' | 'anonymous' | 'not-posting'>('none');
+  const [withheld, setWithheld] = useState<ReceiptsWithheld>('none');
   useEffect(() => {
-    // Mirrors `streamingMayPublish()` + the identity and signer gates in
-    // `maybePublishReceipt`, in the order those refusals actually run. Keep the
-    // two in step: a state this misses is a switch that reads ON while nothing
-    // is published, which is the failure this repo keeps re-learning.
-    if (!identity) setWithheld('signed-out');
-    else if (!canSignUnattended()) setWithheld('no-signer');
-    else if (!storage.shareNostr.get()) setWithheld('not-posting');
-    else if (storage.shareNostrAs.get() === 'site') setWithheld('anonymous');
-    else setWithheld('none');
-  }, [identity, walletOpen]);
+    setWithheld(receiptsWithheld(identity));
+  }, [identity, walletOpen, recheck]);
 
   function change(v: boolean) {
     setOn(v);
@@ -308,32 +383,25 @@ function StreamReceipts() {
 
   return (
     <div className="mt-4 pt-3 border-t border-line">
-      <div className="flex flex-wrap items-center gap-3">
-        <StreamSwitch on={on} onChange={change} />
-        <span className="text-[11px] uppercase tracking-widest text-muted">
-          Publish receipts to Nostr
-        </span>
-      </div>
-      <p className="text-[11px] text-muted mt-2">
-        Publishes one event for each streaming payment, naming the show or track,
-        the amount and the time. No client shows these in a feed, but they are
-        public and permanent: together they are a timestamped record of what you
-        listened to.
+      {/* The title ABOVE its switch, as "Streaming sats" sits above the
+          streaming switch: beside it, the longer title wrapped under the
+          switch and read as a second, loose line (2026-12-06). */}
+      <div className="text-[11px] uppercase tracking-widest text-muted">{RECEIPTS_TITLE}</div>
+      <StreamSwitch on={on} onChange={change} label={RECEIPTS_TITLE} tone={tone} data={{ 'data-receipts-switch': '' }} />
+      <p className="text-[11px] text-muted mt-1">
+        While streaming sats is on, each payment posts a small Nostr event: the
+        show or song, the sats and the time. Nostr apps do not show it in a
+        feed, but it is public and permanent. Together the events are a public
+        list of what you listen to.
       </p>
       {on && (
         <div className="mt-3 pl-3 border-l border-line">
-          <div className="flex flex-wrap items-center gap-3">
-            <StreamSwitch on={totals} onChange={changeTotals} />
-            <span className="text-[11px] uppercase tracking-widest text-muted">
-              Also publish running totals
-            </span>
-          </div>
-          <p className="text-[11px] text-muted mt-2">
-            Keeps one running total per show or album, so anyone can look up what
-            you have paid it without reading every receipt. This is the
-            searchable half: the totals sit at a fixed address, so a single query
-            answers who has streamed to a show. Totals only ever go up and cannot
-            be lowered later.
+          <div className="text-[11px] uppercase tracking-widest text-muted">{TOTALS_TITLE}</div>
+          <StreamSwitch on={totals} onChange={changeTotals} label={TOTALS_TITLE} tone={tone} data={{ 'data-totals-switch': '' }} />
+          <p className="text-[11px] text-muted mt-1">
+            Anyone can see in one look how much you streamed to a show or album.
+            One lookup also lists everyone who streamed to that show. A total
+            can only go up, never down.
           </p>
         </div>
       )}
@@ -777,17 +845,39 @@ export function StreamPulse() {
 }
 
 /**
- * "What has streaming actually cost me" — the `bmb:streamed:<npub>` log.
- *
- * NWC and WebLN wallets have their own transaction history, and Spark's lives
- * inside the SDK — but none of them carry podcast context. This log is the only
- * record anywhere that says WHICH show and WHICH track a payment went to, which
- * is the question a listener actually has. It also records the failure that
- * stopped streaming for an item, so "why is nothing being sent?" is answerable.
+ * The wallet modal's Streaming row: what the GLOBAL control says, in a few
+ * words, read from the same keys `<StreamRate>` reads and re-read on the same
+ * `subscribeStreamRate`. A row value is a claim about money. "off" while shows
+ * the listener turned on one by one still stream would be the confident wrong
+ * answer docs/streaming.md forbids on the global switch, so the row counts them
+ * as the switch's description does.
  */
-export function StreamedLog({ npub }: { npub?: string | null }) {
-  const [entries, setEntries] = useState<StreamedEntry[]>([]);
-  const [expanded, setExpanded] = useState(false);
+export function useStreamingSummary(): string {
+  const read = () => {
+    if (storage.streaming.isOn()) {
+      return storage.streaming.getEffectiveMode(null) === 'track'
+        ? `on · ${storage.streaming.getEffectiveAmount(null).toLocaleString()} sats/track`
+        : `on · ${storage.streaming.getRemembered().toLocaleString()} sats/min`;
+    }
+    const shows = storage.streaming.showsExplicitlyOn();
+    return shows > 0 ? `off · ${shows} ${shows === 1 ? 'show' : 'shows'} on` : 'off';
+  };
+  const [text, setText] = useState(read);
+  useEffect(() => subscribeStreamRate(() => setText(read())), []);
+  return text;
+}
+
+/**
+ * The `bmb:streamed:<npub>` log and its total, read the way `<StreamedLog>` reads
+ * it. Shared with the wallet modal's Streamed row, so the row's count and sum
+ * are the log's own and cannot drift from the screen it opens.
+ */
+export function useStreamedLog(npub?: string | null): { entries: StreamedEntry[]; total: number } {
+  // Read at mount, not only in the effect: the wallet modal remounts its rows on
+  // every return to the first screen, and a first render of `[]` said "none yet"
+  // for a frame over a log that has entries. The modal never renders on the
+  // server (it mounts on a press), so this reads no storage during SSR.
+  const [entries, setEntries] = useState<StreamedEntry[]>(() => storage.streamed.get(npub));
   const sentRef = useRef(streamingStatus().sessionSentSats);
 
   useEffect(() => {
@@ -803,9 +893,27 @@ export function StreamedLog({ npub }: { npub?: string | null }) {
     });
   }, [npub]);
 
-  if (entries.length === 0) return null;
+  return { entries, total: entries.reduce((sum, e) => sum + (e.ok ? e.sats : 0), 0) };
+}
 
-  const total = entries.reduce((sum, e) => sum + (e.ok ? e.sats : 0), 0);
+/**
+ * "What has streaming actually cost me" — the `bmb:streamed:<npub>` log.
+ *
+ * NWC and WebLN wallets have their own transaction history, and Spark's lives
+ * inside the SDK — but none of them carry podcast context. This log is the only
+ * record anywhere that says WHICH show and WHICH track a payment went to, which
+ * is the question a listener actually has. It also records the failure that
+ * stopped streaming for an item, so "why is nothing being sent?" is answerable.
+ */
+export function StreamedLog({ npub, defaultExpanded = false }: {
+  npub?: string | null;
+  /** Open on mount: the wallet modal's Streamed screen holds nothing else. */
+  defaultExpanded?: boolean;
+}) {
+  const { entries, total } = useStreamedLog(npub);
+  const [expanded, setExpanded] = useState(defaultExpanded);
+
+  if (entries.length === 0) return null;
 
   return (
     <div>

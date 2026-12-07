@@ -1,7 +1,7 @@
 import type {
   Podcast, ValueBlock, ValueRecipient, Episode, AlternateEnclosure,
   BoostResult, StoredBoostLeg, ChapterEntry, ValueTimeSplit, LiveShow,
-  QueueItem, HistoryItem, StoredBoost, FavoriteEpisode,
+  QueueItem, HistoryItem, StoredBoost, FavoriteEpisode, NewEpisodeMarks,
 } from './types';
 import type { CommunityPlaylistSummary } from './community/rules';
 
@@ -146,8 +146,9 @@ export function readPlaylistParam(
  *
  * It bounds what ONE request makes the server read; `FEED_FANOUT` bounds how
  * many of those reads are in flight. Neither is the other (docs/security.md, "A
- * cap on the ITEM COUNT is not a cap on the FAN-OUT"). 24 holds ChadF's 18 and
- * the Community seven in two requests, and keeps the query string near 4 KB.
+ * cap on the ITEM COUNT is not a cap on the FAN-OUT"). 24 held ChadF's 18 and
+ * the Community seven (2026-11-28) in two requests, and keeps the query string
+ * near 4 KB. A longer section takes one more request per 24.
  */
 export const PLAYLIST_COUNT_MAX = 24;
 /** The longest feed URL either side sends or reads (`/api/playlist`'s own cap). */
@@ -1780,6 +1781,51 @@ export function pruneNewRows(
 }
 
 /**
+ * Whether NEW EPISODES has a show to ask about: a favorite with a Podcast Index
+ * feed id. A favorite whose `id` is still 0 has none, so the section hides
+ * without one (a heading over an empty list would be a claim no request was
+ * made to earn) — and the badge counts nothing then. Pinned by `check:tabs`.
+ */
+export function newEpisodesAskable(favorites: Readonly<Record<string, { id: number }>>): boolean {
+  return Object.values(favorites).some((f) => f.id > 0);
+}
+
+/**
+ * How many NEW EPISODES rows the list paints: the stored rows, less any the
+ * reader dismissed — and none while the section hides (`newEpisodesAskable`).
+ * The New tab's badge reads it (`lib/use-new-counts.ts`).
+ *
+ * `dismissed` is checked as well as `rows` because ✕ and CLEAR write both, and
+ * a check pass that started before the press can write the row back — the
+ * section hides it with the same key, so the badge must too, or it says 1 over
+ * an empty list. The hidden section is the same rule: its rows stay on disk
+ * until a full pass prunes them, and no pass runs while it hides, so a count of
+ * the disk would sit on the dock with no row and no control to clear it.
+ * Pinned by `check:tabs`.
+ */
+export function countNewEpisodeRows(
+  record: Pick<NewEpisodeMarks, 'rows' | 'dismissed'>,
+  favorites: Readonly<Record<string, { id: number }>>,
+): number {
+  return paintedNewEpisodeKeys(record, favorites).length;
+}
+
+/**
+ * The `epKey` of each NEW EPISODES row the list paints — the rows
+ * `countNewEpisodeRows` counts, by the same rule. The New tab's number counts
+ * the ones New has not shown yet (`unseenNewCount`, lib/tabs.ts), and New marks
+ * them seen while it is open. Pinned by `check:tabs`.
+ */
+export function paintedNewEpisodeKeys(
+  record: Pick<NewEpisodeMarks, 'rows' | 'dismissed'>,
+  favorites: Readonly<Record<string, { id: number }>>,
+): string[] {
+  if (!newEpisodesAskable(favorites)) return [];
+  const gone = new Set(record.dismissed ?? []);
+  return (record.rows ?? []).map(epKey).filter((k) => !gone.has(k));
+}
+
+/**
  * The same walk, over a list whose rows are not episodes themselves.
  *
  * The listen queue holds `{episode, podcast}` pairs, and it has the same two
@@ -3008,6 +3054,96 @@ export function feedUrlKey(url: string | undefined): string {
 }
 
 /**
+ * The credit line of a curated Community playlist: where it was made, and the
+ * link to that page. Null for a row with no recorded source.
+ *
+ * Matched by `feedUrlKey`, never by the exact string: a playlist Podcast Index
+ * holds comes back with PI's spelling of its URL (a scheme, a trailing slash),
+ * and an exact match would drop the credit from exactly the rows PI resolved.
+ *
+ * **"made on" only when the FEED is on the page's host.** Three of the playlists
+ * listed on v4vmusic.com keep their feed elsewhere (ericpp.github.io,
+ * cdn.kolomona.com), so "made on v4vmusic.com" is not established for them;
+ * they say "listed on". The page must be https, or there is no credit at all:
+ * the href is rendered as is.
+ */
+export function curatedSourceFor(
+  feedUrl: string | undefined,
+  sources: Readonly<Record<string, string>>,
+): { href: string; text: string } | null {
+  const key = feedUrlKey(feedUrl);
+  if (!key) return null;
+  const href = Object.entries(sources).find(([feed]) => feedUrlKey(feed) === key)?.[1];
+  if (!href) return null;
+  let page: URL;
+  let feed: URL;
+  try {
+    page = new URL(href);
+    feed = new URL(feedUrl!.trim());
+  } catch {
+    return null;
+  }
+  if (page.protocol !== 'https:') return null;
+  const host = page.hostname.replace(/^www\./, '');
+  const made = feed.hostname.replace(/^www\./, '') === host;
+  return { href: page.href, text: `${made ? 'made' : 'listed'} on ${host}` };
+}
+
+/**
+ * One group of the Community section on `/playlists`: an outside app's rows, and
+ * how many playlists that app's list NAMES (for "N of M playlists").
+ */
+export interface CommunityAppGroup<A> {
+  app: A;
+  rows: Podcast[];
+  listed: number;
+}
+
+/**
+ * The Community rows of `/playlists`, split by the app each playlist was made on
+ * (Chad, 2026-12-04: "sort that between the boost me bitch playlist and the V for
+ * V music playlist. Just so people know").
+ *
+ * - **`stored`**: the rows `isStored` claims, the playlists made on THIS app (the
+ *   page passes the rows the store answered). Asked FIRST, so a BMB feed that an
+ *   outside app also lists (v4vmusic.com's public list named four on 2026-12-04) stays a BMB
+ *   playlist.
+ * - **`apps`**: one group per app, in `apps` order, each row under the FIRST app
+ *   whose `urls` hold its `feedUrlKey`. Never the exact string: Podcast Index
+ *   hands back its own spelling of a URL, and an exact match would move exactly
+ *   the rows PI resolved out of their group.
+ * - **`other`**: a row no app claims. Never put under an app it was not listed
+ *   for: "Made on <app>" is a claim about where it was made.
+ *
+ * `listed` counts the app's distinct feeds, minus any a stored row holds:
+ * `loadCommunity` drops a curated row whose feed BMB hosts, so counting it would
+ * report a playlist as missing that is on screen in the BMB group. Row order is
+ * kept within each group.
+ */
+export function groupCommunityRows<A extends { readonly urls: readonly string[] }>(
+  rows: readonly Podcast[],
+  apps: readonly A[],
+  isStored: (p: Podcast) => boolean,
+): { stored: Podcast[]; apps: CommunityAppGroup<A>[]; other: Podcast[] } {
+  const stored: Podcast[] = [];
+  const other: Podcast[] = [];
+  const keysOf = apps.map((a) => new Set(a.urls.map(feedUrlKey).filter(Boolean)));
+  const groups: CommunityAppGroup<A>[] = apps.map((app) => ({ app, rows: [], listed: 0 }));
+  for (const p of rows) {
+    if (isStored(p)) { stored.push(p); continue; }
+    const k = feedUrlKey(p.url);
+    const i = k ? keysOf.findIndex((keys) => keys.has(k)) : -1;
+    if (i < 0) other.push(p);
+    else groups[i].rows.push(p);
+  }
+  const held = new Set(stored.map((p) => feedUrlKey(p.url)).filter(Boolean));
+  keysOf.forEach((keys, i) => {
+    groups[i].listed = [...keys].filter((k) => !held.has(k)).length;
+  });
+  return { stored, apps: groups, other };
+}
+
+/**
  * Whether Podcast Index stored a feed's URL with whitespace pasted into it.
  *
  * PI keeps a URL exactly as it was submitted, and its add form keeps pasted
@@ -3335,6 +3471,35 @@ export function boostButtonTitle(gate: BoostGate, noun: 'Episode' | 'Stream'): s
     case 'pending': return 'Checking for a value block…';
     case 'unread': return `Could not read the value block for this ${noun.toLowerCase()} — reload to try again`;
     default: return `${noun} has no value block`;
+  }
+}
+
+/**
+ * The one short line a CLOSED BOOST shows on screen, or null while BOOST is open
+ * or the value block is still being read (`'pending'` has its own "Checking
+ * splits…" row, and it turns into one of the other three within seconds).
+ *
+ * `title` is not enough. A phone has no hover, so a dimmed BOOST with only a
+ * title said nothing at all: reported 2026-12-07 from an iPhone on a feed with no
+ * `<podcast:value>` tag ("why is this boost button not active?"), and read as a
+ * wallet or signer fault. Neither one gates BOOST — only the value block does —
+ * so the line names the value block and nothing else.
+ *
+ * "In this feed" on purpose: Podcast Index can hold a block of its own for a feed
+ * whose RSS names nobody, and another app may offer BOOST from it. This app pays
+ * only who the RSS names (CLAUDE.md, boost invariant 3), so the line says where
+ * it looked.
+ */
+export function boostClosedLine(gate: BoostGate, noun: 'Episode' | 'Stream'): string | null {
+  switch (gate.reason) {
+    // ONE line at 375px (47 characters of `text-xs` mono in a 343px pane):
+    // the first wording wrapped to two at 390, and every line here is cover
+    // the screen gives up.
+    case 'none': return noun === 'Stream'
+      ? 'No value block for this stream: nobody to pay.'
+      : 'No value block in this feed: nobody to pay.';
+    case 'unread': return 'Could not read the value block. Reload.';
+    default: return null;
   }
 }
 
@@ -4970,6 +5135,90 @@ export function redirectLegs(args: {
 }
 
 /**
+ * What the now-playing screen's splits row says at one second of playback.
+ *
+ * - `show`       — no `<podcast:valueTimeSplit>` window is paying anyone else
+ *                  this second: the row lists the show's own block, as before.
+ * - `pending`    — a window covers this second and the resolved list is not in
+ *                  hand yet. The row holds its place; it never lists the show's
+ *                  recipients as the answer, because a boost pressed now pays
+ *                  the song once the list lands.
+ * - `unread`     — a window covers this second and the list could not be read.
+ *                  The boost modal asks again when it opens, so the row cannot
+ *                  say who that boost will pay; it lists the show and says so.
+ * - `unresolved` — the list was read and this window names nobody (Podcast
+ *                  Index has not crawled every album feed), or the episode has
+ *                  no ids to ask with (`askable`). A boost pays the show, so
+ *                  the row lists the show and says why.
+ * - `track`      — the song's block takes `trackPct` of a boost and the show's
+ *                  keeps `hostPct`; the row lists both, each under its share.
+ */
+export type SplitsShown =
+  | { kind: 'show' }
+  | { kind: 'pending' }
+  | { kind: 'unread' }
+  | { kind: 'unresolved' }
+  | { kind: 'track'; split: ValueTimeSplit; trackPct: number; hostPct: number };
+
+/**
+ * Who a boost pressed at `positionSec` pays, as the splits row shows it. Chad
+ * asked for the row to "change as the VTS changes" (2026-12-07), so it is asked
+ * on every second of playback and never frozen.
+ *
+ * **It is the boost modal's rule, copied, and it must stay that rule.** The row
+ * exists to say who the money goes to, so a row that disagrees with the payment
+ * is worse than no row. `useActiveSplit` (`components/boost-modal/`) decides the
+ * TRACK: the window must cover the second in `episode.valueTimeSplits` (the
+ * windows as the feed wrote them), with `positionSec > 0`, and then the same
+ * `splitAtPosition` over the RESOLVED list picks the split, which pays the song
+ * only when `hasValueRecipients`. `splitTrackAndHost` decides the SHARES: a
+ * non-finite `remotePercentage` is 100, a finite one is clamped to 0–100, and
+ * with no show recipients the song takes it all. A 0% window pays the show
+ * only, so the row shows the show. That hook freezes at open and is not a pure
+ * function, so it cannot share this; `check:vts` pins this one instead, with
+ * the windows of a real episode.
+ *
+ * `resolved` is three states on purpose: `undefined` while the read is still
+ * out, `null` when it failed, a list when it answered. `useResolvedSplits`
+ * returns `null` for the first two, and a row that took a read in flight for a
+ * failure would list the show for a moment each time an episode starts.
+ *
+ * `askable` is whether the episode can be asked at all: `useActiveSplit` asks
+ * `/api/value-splits` only with a `feedId` AND an `id`, and without them pays
+ * the show without asking. The read hook answers `null` there too, which is
+ * the FAILED state, and the row's "BOOST checks again" would then be a promise
+ * nothing keeps. So it is required, and a window nobody can ask is
+ * `unresolved`: the show, and why.
+ *
+ * `live` is a live item, whose "song" comes from the live-value watcher and not
+ * from a window (a live item has no timeline). The row keeps its old view
+ * there; this answers only for a recorded episode.
+ */
+export function splitsShownAt(args: {
+  windows: readonly { startTime: number; duration: number }[] | null | undefined;
+  resolved: readonly ValueTimeSplit[] | null | undefined;
+  hostHasRecipients: boolean;
+  positionSec: number;
+  askable: boolean;
+  live?: boolean;
+}): SplitsShown {
+  const { positionSec } = args;
+  if (args.live || !(positionSec > 0)) return { kind: 'show' };
+  if (!splitAtPosition(args.windows, positionSec)) return { kind: 'show' };
+  if (!args.askable) return { kind: 'unresolved' };
+  if (args.resolved === undefined) return { kind: 'pending' };
+  if (args.resolved === null) return { kind: 'unread' };
+  const split = splitAtPosition(args.resolved, positionSec);
+  if (!split || !hasValueRecipients(split.value)) return { kind: 'unresolved' };
+  const raw = split.remotePercentage;
+  const pct = !args.hostHasRecipients
+    ? 100
+    : Number.isFinite(raw) ? Math.min(100, Math.max(0, raw!)) : 100;
+  if (pct <= 0) return { kind: 'show' };
+  return { kind: 'track', split, trackPct: pct, hostPct: 100 - pct };
+}
+
+/**
  * What a boost note says about the TRACK a boost paid — its title and artist,
  * which `boostSentence` puts in the note's one sentence, and the track's NIP-73
  * identifiers — or `null` when it says nothing.
@@ -5380,14 +5629,39 @@ export function feeNote(
  * only `{ podcastGuid }` gets `?podcast=`, which is what the boost modals do for
  * the NIP-73 hints they sign: `?podcast=` opens every kind of show, and the
  * hints keep the one spelling every note signed before this carries.
+ *
+ * **A PLAYLIST WITH NO GUID is linked by its FEED URL: `?playlist=<feed url>`**
+ * (Chad, 2026-12-04, on a v4vmusic.com playlist Podcast Index does not hold:
+ * "these v4vmusic playlist need a share link for them on bmb with a bmb link").
+ * Such a record is built from the RSS alone (`previewPodcastFromChannel`), so
+ * it has no guid to link by, and the SHARE tile rendered nothing. The feed URL
+ * is the spelling `readPlaylistParam` reads back and `<HomePage>` restores
+ * through `/api/playlist`, and the address bar already says it (`viewUrl`
+ * writes `podcastGuid ?? url`), so the link opens the same page on a fresh
+ * browser. Three gates, all needed: a playlist medium (only a playlist has a
+ * restore by URL; an album or a podcast with no guid would land on browse), an
+ * http(s) URL through `httpUrl` (a `?playlist=` link supplies this string, so a
+ * `javascript:` one must reach no clipboard), and NO `episodeGuid` — the
+ * restore finds an episode by the show's PI id, which this record does not
+ * have, so an episode link would quietly open the playlist instead. A guid
+ * always wins. A caller that passes only `{ podcastGuid }` (the boost notes,
+ * `/live`) never reaches this branch, so no feed URL goes into a signed note.
+ * Pinned by `check:playlistrss`.
  */
 export function showShareUrl(
-  show: Pick<Podcast, 'podcastGuid' | 'medium'> | undefined,
+  show: Pick<Podcast, 'podcastGuid' | 'medium' | 'url'> | undefined,
   episodeGuid?: string,
   startSec?: number,
 ): string | null {
+  if (typeof window === 'undefined') return null;
   const podcastGuid = show?.podcastGuid;
-  if (!podcastGuid || typeof window === 'undefined') return null;
+  if (!podcastGuid) {
+    const feedUrl = show && !episodeGuid && isPlaylistMedium(show) ? httpUrl(show.url) : null;
+    if (!feedUrl) return null;
+    const url = new URL('/', window.location.origin);
+    url.searchParams.set('playlist', feedUrl);
+    return url.toString();
+  }
   const url = new URL('/', window.location.origin);
   url.searchParams.set(showLinkParam(show), podcastGuid);
   if (episodeGuid) url.searchParams.set('episode', episodeGuid);
@@ -5483,6 +5757,22 @@ export function deletesAfterPlay(feedMedium: string | null | undefined): boolean
   return !playsAsTracks({ medium: feedMedium || undefined });
 }
 
+export type DownloadSection = 'podcasts' | 'music';
+
+/**
+ * Which section of `/downloads` a download is listed in. Takes the record's
+ * `feedMedium`, as `deletesAfterPlay` does.
+ *
+ * Asked for by Chad, 2026-12-06: music is downloaded to keep, a podcast episode
+ * to hear once, so the page lists them apart and "delete after playing" sits in
+ * Podcasts. **The section IS that switch's boundary, so it is defined from
+ * it**: a row under Podcasts is one the switch may remove, a row under Music one
+ * it never does. An unknown medium is therefore MUSIC — the side that keeps.
+ */
+export function downloadSection(feedMedium: string | null | undefined): DownloadSection {
+  return deletesAfterPlay(feedMedium) ? 'podcasts' : 'music';
+}
+
 /**
  * The speeds the SPEED tile cycles through. 3.5× and 5× are NOT in it: each
  * has a tile of its own (`FAST_PLAYBACK_RATES`), because reaching 5× by
@@ -5575,6 +5865,23 @@ export function speedShowKey(
 }
 
 /**
+ * Whether this browser PAUSES a `<video>` when the page leaves the screen —
+ * iOS and iPadOS WebKit, which is every iPhone browser, the installed app and
+ * the Capacitor shell. WebKit gives a media element with a video track the
+ * background-playback restriction and an `<audio>` none, so a show on the
+ * `<video>` stops on an app switch or a screen lock while the same show on the
+ * `<audio>` plays on. `<Player>` hands a playing `<video>` to the audio route
+ * on hide only where this is true: a desktop tab and Android keep a hidden
+ * `<video>` playing, and a hand-off there would only add two gaps. iPadOS
+ * reports a Mac user agent, so a Mac with touch points counts too.
+ */
+export function backgroundPausesVideo(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent ?? '';
+  return /\b(?:iPhone|iPad|iPod)\b/.test(ua) || (/\bMacintosh\b/.test(ua) && (navigator.maxTouchPoints ?? 0) > 1);
+}
+
+/**
  * Whether this browser plays HLS natively on a plain `<audio>` — Safari, which
  * on an iPhone is every browser, and any other browser whose `canPlayType`
  * says so. That is where a live stream is sent to the
@@ -5640,6 +5947,13 @@ type WebkitVideo = HTMLVideoElement & {
   webkitSetPresentationMode?: (mode: string) => void;
   webkitPresentationMode?: string;
 };
+
+/** Whether `el` is in picture-in-picture now, by either web API. A video there
+ *  keeps playing with the app in the background, so it needs no hand-off. */
+export function inPictureInPicture(el: HTMLVideoElement): boolean {
+  if (typeof document !== 'undefined' && document.pictureInPictureElement === el) return true;
+  return (el as WebkitVideo).webkitPresentationMode === 'picture-in-picture';
+}
 
 export function pipSupported(el: HTMLVideoElement | null): boolean {
   if (!el || typeof document === 'undefined') return false;
