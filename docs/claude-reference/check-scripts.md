@@ -20,7 +20,7 @@ Moved word for word from `CLAUDE.md` on 2026-11-29, so the files every session l
 | `check:lease` | `createLeasePool` — the refcount sharing ONE NIP-47 socket | the socket closes **under a payment in flight** |
 | `check:nwcerror` | `nwc-errors.ts` — what a NIP-47 failure proves, whether a leg may be retried | an unanswered wallet shown as ✗ makes **every leg pay again** |
 | `check:feedxml` | `readAttr` — the attribute reader EVERY feed parser uses | a decoy attribute steers the payee |
-| `check:vts` | `splitAtPosition`, `splitTrackAndHost`, `splitSats`, `streamAction` | a boost and a stream credit different artists |
+| `check:vts` | `splitAtPosition`, `splitTrackAndHost`, `splitSats`, `streamAction`, `splitsShownAt` | a boost and a stream credit different artists; the splits row names someone a boost does not pay |
 | `check:readtrust` | `read-trust.ts` — is an EMPTY read "nobody has it" or "nothing answered"; and `supersedes`, which copy of a replaceable event wins (newest, then lowest id) | an unverified read DELETES |
 | `check:assetlinks` | `assetlinks.ts` — the Digital Asset Links statement | delegates the origin holding the NWC credential |
 | `check:amber` | `amber-callback-url.ts` — the `nostrsigner:` bytes and the returned fragment | Android signing breaks (failed twice) |

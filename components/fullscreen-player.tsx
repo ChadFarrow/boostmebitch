@@ -65,6 +65,7 @@ import { parseStreamId, isLiveStreamId, liveHostShareUrl } from '@/lib/nostr';
 import { BoltIcon, PipIcon, FullscreenIcon, ExitFullscreenIcon } from './icons';
 import {
   episodeContentsLabel,
+  splitsShownAt,
   hasValueRecipients,
   payableValue,
   boostGate,
@@ -207,7 +208,7 @@ import { SaveToPlaylistButton, SaveToPlaylistSheet, targetFromEpisode, type Save
 import { EpisodeLikeButton } from './episode-like-button';
 import { DownloadButton } from './download-button';
 import { PlaySource, type PlaySourceKind } from './player/play-source';
-import { ValueSplitRows } from './value-split-rows';
+import { SplitsRow } from './player/splits-row';
 import { TransportControls } from './transport-controls';
 import { SpeedButton, FastSpeedButton, SpeedSlider } from './player/speed-button';
 import { VideoToggle, videoToggleShows } from './video-toggle';
@@ -616,6 +617,7 @@ export function FullscreenPlayer({
   artOk,
   splitArt,
   splits,
+  splitsRead,
   pipAvailable,
   onPip,
   chapters,
@@ -670,6 +672,10 @@ export function FullscreenPlayer({
   /** The same windows `splitArt` was picked out of, in full — the episode's
    *  tracks, for the Tracks tab. One fetch, two readers, for the reason above. */
   splits: ValueTimeSplit[] | null;
+  /** The same read with its state kept (`useResolvedSplitsRead`): undefined
+   *  while it is out, null when it failed. The splits row needs the difference
+   *  (`splitsShownAt`); the third reader of the one fetch. */
+  splitsRead: ValueTimeSplit[] | null | undefined;
   pipAvailable: boolean;
   onPip: () => void;
   // Fetched once by <Player> and passed down (so it isn't fetched twice).
@@ -1585,23 +1591,25 @@ export function FullscreenPlayer({
       <StreamMeter className="-mt-1" />
 
       {/* Same hairline disclosure row as the episode page — one control
-          for one question, drawn the same way wherever it is asked. */}
+          for one question, drawn the same way wherever it is asked. It FOLLOWS
+          PLAYBACK: inside a <podcast:valueTimeSplit> window it lists the song
+          a boost pays and the show's share (`splitsShownAt`), and outside one
+          the show's block, as before. Gated on the show's block, as BOOST is:
+          with none, BOOST is closed and nothing streams. */}
       {hasValue && value && (
-        <div className="-mt-1 border-t border-bone/10">
-          <button
-            type="button"
-            onClick={() => setValueOpen((v) => !v)}
-            className="flex w-full items-center gap-2 h-11 text-xs text-muted hover:text-bone transition"
-            aria-expanded={valueOpen}
-          >
-            <BoltIcon className="w-3.5 h-3.5 text-bolt" />
-            <span>Splits to {value.recipients.length} recipient{value.recipients.length === 1 ? '' : 's'}</span>
-            <span aria-hidden className={`ml-auto transition-transform ${valueOpen ? 'rotate-180' : ''}`}>▾</span>
-          </button>
-          {valueOpen && (
-            <ValueSplitRows value={value} className="space-y-2 pb-3" />
-          )}
-        </div>
+        <SplitsRow
+          value={value}
+          showTitle={podcast.title}
+          shown={splitsShownAt({
+            windows: episode.valueTimeSplits,
+            resolved: splitsRead,
+            hostHasRecipients: hasValue,
+            positionSec,
+            live: episode.liveStatus === 'live',
+          })}
+          open={valueOpen}
+          onToggle={() => setValueOpen((v) => !v)}
+        />
       )}
       {/* WHILE THE BLOCK IS UNREAD THE ROW HOLDS ITS PLACE. A favorites
           shuffle track (and a playlist row) starts with no value block
