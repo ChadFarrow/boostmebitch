@@ -77,10 +77,12 @@ const PRIVATE_MUTE = '2'.repeat(64);
 const FOREIGN_WORD = 'a?iv=b'; // the trap: a keyword mute holding the NIP-04 separator
 
 const published = [];
+// The kind:10333 lists the app publishes (5k E).
+const favPublished = [];
 const relay = createRelay({
   port: 0,
   log: null,
-  onEvent: (e) => { if (e.kind === 10000) published.push(e); },
+  onEvent: (e) => { if (e.kind === 10000) published.push(e); if (e.kind === 10333) favPublished.push(e); },
 });
 const { events } = relay;
 // Port 0 and read back, never a fixed port: another run can already hold one.
@@ -89,6 +91,15 @@ const PORT = await relay.ready;
 // Seed the relay directly rather than dialling it — `events` is exposed for
 // exactly this. Each scenario replaces the last, which is what a replaceable
 // event does and what the app has to cope with.
+// A kind:10333 favorites list with ONLY a private half, for the steps that
+// check that the favorites half opens with the mute list (5l, 5k).
+function seedFavorites(content, createdAt) {
+  for (const [id, e] of events) if (e.kind === 10333) events.delete(id);
+  const ev = finalizeEvent({ kind: 10333, created_at: createdAt, tags: [], content }, sk);
+  events.set(ev.id, ev);
+  return ev;
+}
+
 function seedMuteList(content, createdAt) {
   for (const [id, e] of events) if (e.kind === 10000) events.delete(id);
   const ev = finalizeEvent({
@@ -456,7 +467,7 @@ console.log('\n--- 4. A half we cannot open is carried BYTE FOR BYTE, and says s
 }
 
 // ---------------------------------------------------------------------------
-console.log('\n--- 5. A REAL NIP-46 bunker: no cold-start decrypt, and an error is not a disconnect ---');
+console.log('\n--- 5. A REAL NIP-46 bunker: after "ask me again instead", no cold-start decrypt; an error is not a disconnect ---');
 // ---------------------------------------------------------------------------
 {
   // A minimal remote signer speaking NIP-46 over the same local relay. It has
@@ -475,6 +486,9 @@ console.log('\n--- 5. A REAL NIP-46 bunker: no cold-start decrypt, and an error 
 
   const seen = [];
   const seenIds = [];
+  // The ciphertext of each `nip44_decrypt`, so a step can tell the favorites
+  // half from the mute half.
+  const decrypted = [];
   let answerWithError = null; // when set, every RPC is answered with this error
   // Scenario 5d/5e: answer the first N requests of one method with an error and
   // then behave normally. This is Clave's shape — it does not hold a request
@@ -509,6 +523,7 @@ console.log('\n--- 5. A REAL NIP-46 bunker: no cold-start decrypt, and an error 
     try { req = JSON.parse(nip44.v2.decrypt(ev.content, rpcKey)); } catch { return; }
     seen.push(req.method);
     seenIds.push(req.id);
+    if (req.method === 'nip44_decrypt') decrypted.push(req.params[1]);
 
     // The signer's ANSWER. `error` is what nostr-tools rejects with, unwrapped
     // as a bare string — which is exactly what makes it distinguishable from a
@@ -566,6 +581,10 @@ console.log('\n--- 5. A REAL NIP-46 bunker: no cold-start decrypt, and an error 
     localStorage.setItem('bmb:npub', ${JSON.stringify(npub)});
     localStorage.setItem('bmb:signer', 'bunker');
     localStorage.setItem('bmb:bunker', ${JSON.stringify(JSON.stringify({ uri: `bunker://${bunkerPk}?relay=ws://127.0.0.1:${PORT}`, clientSk: hex(clientSk) }))});
+    // "ask me again instead", pressed: since 2026-12-06 a bunker opens the
+    // private halves on load when nothing was chosen (5l). This step and the
+    // ones after it pin the press path, which that choice brings back.
+    localStorage.setItem(${JSON.stringify(`bmb:list_unlock:${npub}`)}, '0');
     return 1; })()`);
   // See the note in scenario 1: clear after the bootstrap load, not before it.
   calls.length = 0;
@@ -694,6 +713,74 @@ console.log('\n--- 5. A REAL NIP-46 bunker: no cold-start decrypt, and an error 
     afterRewrite?.privatePubkeys?.includes(PRIVATE_MUTE), true);
   check('...and no notice, since the permission covered it', await noticeText(), null);
 
+  console.log('\n  5l. NOTHING chosen: a bunker opens BOTH private halves on load, once per version');
+  // Chad, 2026-12-06, asked whether to decrypt on load with no press: "Both,
+  // yes. Because I guess the user could set permissions in their signer for
+  // this … the pop-up thing is kind of annoying." So with `bmb:list_unlock`
+  // absent, `listDecryptOnLoadOk` is true for 'bunker'. He was told it costs
+  // one request per new version of a list, not one per load, as Jumble does:
+  // the second load below is what proves that, for BOTH lists.
+  const unlockKey = `bmb:list_unlock:${npub}`;
+  const favPlainKey = `bmb:fav_private_plain:${npub}`;
+  const readFavPlain = async () => { const raw = await js(`localStorage.getItem(${JSON.stringify(favPlainKey)})`); return raw ? JSON.parse(raw) : null; };
+  const FAV_ID = 'podcast:guid:5e0d6d1e-7a43-4c5b-9a43-2f3f1c0d6b11';
+  const favPlain = JSON.stringify([['i', FAV_ID]]);
+  let favContent = nip44.v2.encrypt(favPlain, convo);
+  seedFavorites(favContent, T0 + 850);
+  let muteContent = nip44.v2.encrypt(privateJson, convo);
+  seedMuteList(muteContent, T0 + 850);
+  await js(`(() => { localStorage.removeItem(${JSON.stringify(unlockKey)}); return 1; })()`);
+  calls.length = 0;
+  seen.length = 0;
+  decrypted.length = 0;
+  await send('Page.navigate', { url: APP }); await wait(20000);
+  check('5l: no press, and the bunker opened the mute half once', decrypted.filter((c) => c === muteContent).length, 1);
+  check('5l: ...and the favorites half once', decrypted.filter((c) => c === favContent).length, 1);
+  check('5l: ...and nothing went to the page\'s own window.nostr', calls.some((c) => c.endsWith('.decrypt')), false);
+  check('5l: no mute notice', await noticeText(), null);
+  check('5l: the private mute is applied', (await readMuted())?.privatePubkeys?.includes(PRIVATE_MUTE), true);
+  check('5l: this device keeps the favorites plaintext of that ciphertext', await readFavPlain(), { content: favContent, plaintext: favPlain });
+
+  seen.length = 0;
+  decrypted.length = 0;
+  await send('Page.navigate', { url: APP }); await wait(20000);
+  check('5l: a second load of the same two lists asks the bunker NOTHING', seen.filter((m) => m.endsWith('_decrypt')), []);
+  check('5l: ...and the private mute is still applied', (await readMuted())?.privatePubkeys?.includes(PRIVATE_MUTE), true);
+  check('5l: ...and no notice', await noticeText(), null);
+
+  // The way back, for a user who pressed "load" once (so the block shows):
+  // "ask me again instead" writes an explicit '0', so the bunker default
+  // cannot turn itself back on. New versions of both lists then stay shut,
+  // calmly. The block is inline in the menu on main, and behind the "Keys &
+  // private lists" row on ui-batch.
+  await js(`(() => { localStorage.setItem(${JSON.stringify(unlockKey)}, '1'); return 1; })()`);
+  await send('Page.navigate', { url: APP }); await wait(8000);
+  await openAccountMenu();
+  const pressAskAgain = () => js(`(() => {
+    const m = [...document.querySelectorAll('[role="menu"]')].find((el) => /sign out/i.test(el.innerText || ''));
+    const b = m && [...m.querySelectorAll('button')].find((x) => /ask me again instead/i.test(x.textContent || ''));
+    if (b) { b.click(); return 'pressed'; }
+    const row = m && m.querySelector('[data-menu-row="keys"]');
+    if (row) { row.click(); return 'row'; }
+    return null;
+  })()`);
+  let askAgain = await pressAskAgain();
+  if (askAgain === 'row') { await wait(500); askAgain = await pressAskAgain(); }
+  const optedOut = askAgain === 'pressed';
+  check('5l: "ask me again instead" was pressed', optedOut, true);
+  check('5l: ...and it is stored as an explicit no', await js(`localStorage.getItem(${JSON.stringify(unlockKey)})`), '0');
+  favContent = nip44.v2.encrypt(favPlain, convo);
+  seedFavorites(favContent, T0 + 860);
+  muteContent = nip44.v2.encrypt(privateJson, convo);
+  seedMuteList(muteContent, T0 + 860);
+  seen.length = 0;
+  decrypted.length = 0;
+  await send('Page.navigate', { url: APP }); await wait(20000);
+  check('5l: after it, new versions of both lists are NOT decrypted', seen.filter((m) => m.endsWith('_decrypt')), []);
+  check('5l: ...and the mute notice is the calm one', /wasn/i.test(await noticeText() ?? ''), true);
+  // Back to the permission 5c granted, which 5k is written against.
+  await js(`(() => { localStorage.setItem(${JSON.stringify(unlockKey)}, '1'); return 1; })()`);
+
   console.log('\n  5k. a bunker that answers LATE at a cold start: the half opens from the BUNKER');
   // THE RACE BEHIND "IT SAYS MY MUTE LIST WASN'T OPENED" ON AN iPHONE. The
   // page-load restore installs the bunker adapter only once the signer answers
@@ -711,9 +798,14 @@ console.log('\n--- 5. A REAL NIP-46 bunker: no cold-start decrypt, and an error 
   // LIST_SIGNER_WAIT_MS in lib/nostr/signer.ts: how long the read waits for a
   // restore still on the wire. A plain .mjs cannot import the .ts constant.
   const SIGNER_WAIT_MS = 20000;
+  // Each load also seeds a NEW favorites ciphertext: the favorites half takes
+  // the same wait, and the same "open it when the signer is back".
+  let lateFav = null;
   const lateLoad = async ({ ext, delayMs, at }) => {
     const content = nip44.v2.encrypt(privateJson, convo);
     seedMuteList(content, at);
+    lateFav = nip44.v2.encrypt(favPlain, convo);
+    seedFavorites(lateFav, at);
     await js(`(() => { ${ext ? `localStorage.removeItem('e2e:no-ext')` : `localStorage.setItem('e2e:no-ext', '1')`}; return 1; })()`);
     connectDelayMs = delayMs;
     calls.length = 0;
@@ -730,6 +822,7 @@ console.log('\n--- 5. A REAL NIP-46 bunker: no cold-start decrypt, and an error 
   check('A: the BUNKER was asked, once it answered', seen.includes('nip44_decrypt'), true);
   check('A: the new ciphertext is the one remembered', (await readMuted())?.knownPrivateContent, lateContent);
   check('A: no notice', await noticeText(), null);
+  check('A: the favorites half was opened by the BUNKER too', decrypted.includes(lateFav) && (await readFavPlain())?.content === lateFav, true);
 
   // B. No extension (an iPhone with Clave), the bunker 5 s late.
   lateContent = await lateLoad({ ext: false, delayMs: 5000, at: T0 + 950 });
@@ -738,6 +831,7 @@ console.log('\n--- 5. A REAL NIP-46 bunker: no cold-start decrypt, and an error 
   check('B: the new ciphertext is the one remembered', (await readMuted())?.knownPrivateContent, lateContent);
   check('B: no notice, and no "couldn\'t open" claim', await noticeText(), null);
   check('B: no dot on the closed menu either', (await closedSigns()).dot, false);
+  check('B: the favorites half opened after the wait', (await readFavPlain())?.content, lateFav);
 
   // C. The bunker later than the read will wait — later, in fact, than the
   // restore itself waits (BUNKER_CALL_TIMEOUT_MS, 30 s), so the restore ends
@@ -760,10 +854,19 @@ console.log('\n--- 5. A REAL NIP-46 bunker: no cold-start decrypt, and an error 
   check('C: while the signer is away, the calm wording', /wasn/i.test(lateNotice ?? ''), true);
   check('...never the "couldn\'t open" one', /couldn/i.test(lateNotice ?? ''), false);
   check('...and nothing was asked of anyone yet', seen.some((m) => m.endsWith('_decrypt')), false);
-  await wait(Math.max(0, lateDelay - (Date.now() - lateStarted)) + 10000);
+  // Polled, not a fixed wait: the half opens on the reconnect ladder's retry,
+  // a few seconds after the held answer, and a fixed 10 s margin failed once
+  // on a busy machine with nothing wrong.
+  await wait(Math.max(0, lateDelay - (Date.now() - lateStarted)));
+  for (let i = 0; i < 30; i++) {
+    if (seen.includes('nip44_decrypt') && (await readMuted())?.knownPrivateContent === lateContent
+      && decrypted.includes(lateFav) && (await noticeText()) === null) break;
+    await wait(1000);
+  }
   check('C: once it answered, the bunker was asked', seen.includes('nip44_decrypt'), true);
   check('C: the half opened with no press', (await readMuted())?.knownPrivateContent, lateContent);
   check('C: the notice went by itself', await noticeText(), null);
+  check('C: the favorites half opened by itself too, from the bunker', decrypted.includes(lateFav) && (await readFavPlain())?.content === lateFav, true);
 
   // D. A PUBLISH in the same window. `publishMuteList` writes decoded private
   // entries as PUBLIC p-tags when the signer has no cipher — right for a signer
@@ -773,7 +876,8 @@ console.log('\n--- 5. A REAL NIP-46 bunker: no cold-start decrypt, and an error 
   // opened: seed the remembered ciphertext again, make the cache newer, and hold
   // `connect`. Every kind:10000 that lands must keep the private mute private.
   signEnabled = true;
-  const knownNow = (await readMuted())?.knownPrivateContent;
+  // C's ciphertext when C opened it; else the same bytes, so D still runs.
+  const knownNow = (await readMuted())?.knownPrivateContent ?? lateContent;
   const dSeed = seedMuteList(knownNow, T0 + 1100);
   await js(`(() => { const k = 'bmb:muted:' + ${JSON.stringify(npub)};
     const v = JSON.parse(localStorage.getItem(k)); v.updatedAt = Math.floor(Date.now() / 1000);
@@ -808,6 +912,36 @@ console.log('\n--- 5. A REAL NIP-46 bunker: no cold-start decrypt, and an error 
   check('D: signed by the account, not left to the page\'s signer',
     dPublished.every((e) => e.pubkey === pk) && !calls.includes('signEvent'), true);
   check('...and the relay holds a newer list than the seed', dPublished.some((e) => e.created_at > dSeed.created_at), true);
+
+  // E. The FAVORITES half in the same window. The list on the relay is the
+  // one C left in this device's plaintext cache, so opening it needs no
+  // decrypt — and a favorite added on this device makes the load publish. The
+  // cache must not open the half before the bunker is back: the publish
+  // encrypts and signs, and only the bunker may. (Asked before the wait, the
+  // half opened at once, the publish found no cipher, refused as "couldn't
+  // open", and nothing tried again.)
+  const E_GUID = 'fce40d63-ef30-5c85-af07-d99b3c759807';
+  const favBefore = favPublished.length;
+  await js(`(() => { const n = ${JSON.stringify(npub)};
+    localStorage.setItem('bmb:fav_privacy:' + n, 'private');
+    const k = 'bmb:favorites:' + n; const v = JSON.parse(localStorage.getItem(k) || '{}');
+    v[${JSON.stringify(E_GUID)}] = { id: 0, podcastGuid: ${JSON.stringify(E_GUID)}, title: 'E2E local favorite', medium: 'music', addedAt: 1 };
+    localStorage.setItem(k, JSON.stringify(v)); localStorage.removeItem('e2e:no-ext'); return 1; })()`);
+  check('E: the relay list is the one this device holds the plaintext of', (await readFavPlain())?.content, lateFav);
+  connectDelayMs = 10000;
+  calls.length = 0;
+  seen.length = 0;
+  await send('Page.navigate', { url: APP });
+  await wait(7000);
+  check('E: while the bunker is away, no favorites list was published', favPublished.length, favBefore);
+  check('E: ...and the page\'s own signer was not used', calls.filter((c) => /signEvent|crypt/.test(c)), []);
+  await wait(20000);
+  const ePublished = favPublished.slice(favBefore);
+  check('E: once it answered, the favorite added here was published, in the private half',
+    ePublished.some((e) => { try { return nip44.v2.decrypt(e.content, convo).includes(E_GUID); } catch { return false; } }), true);
+  check('E: ...encrypted and signed by the bunker, not the page',
+    seen.includes('nip44_encrypt') && seen.includes('sign_event') && !calls.some((c) => /signEvent|crypt/.test(c)), true);
+  check('E: ...and the unchanged half was not decrypted again', seen.includes('nip44_decrypt'), false);
   signEnabled = false;
 
   // Back to the footing 5d onward was written for: the extension stub in the
@@ -1093,6 +1227,9 @@ console.log('\n--- 5. A REAL NIP-46 bunker: no cold-start decrypt, and an error 
       localStorage.setItem('bmb:npub', ${JSON.stringify(npub)});
       localStorage.setItem('bmb:signer', 'bunker');
       localStorage.setItem('bmb:bunker', ${JSON.stringify(JSON.stringify({ uri: `bunker://${bunkerPk}?relay=ws://127.0.0.1:${PORT}`, clientSk: hex(clientSk) }))});
+      // The press below is the discriminating step, so keep the halves shut on
+      // load ("ask me again instead"), as step 5 does.
+      localStorage.setItem(${JSON.stringify(`bmb:list_unlock:${npub}`)}, '0');
       return 1; })()`);
     seen.length = 0;
     await send('Page.navigate', { url: APP }); await wait(20000);
