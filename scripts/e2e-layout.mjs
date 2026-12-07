@@ -293,31 +293,81 @@ if (runs(2)) {
 
 // ---------------------------------------------------------------------------
 if (runs(3)) {
-  section('3. The New badge counts what is waiting, and moves with no reload');
+  section('3. The New badge counts what New has not shown; opening New clears it and keeps the rows');
   // ---------------------------------------------------------------------------
-  // Catches a setter that stops notifying (✕ and CLEAR would leave the badge
-  // stale until a reload), a count that ignores `dismissed`, and a badge that
-  // reads another account's list.
+  // Chad, 2026-12-07: "When I click the new tab can the notification clear?"
+  // Catches a badge that stays after New opens, rows that go with it, a reload
+  // that brings it back, a new row after the look that never shows (or counts
+  // the old rows again), a setter that stops notifying (✕ and CLEAR would
+  // leave the half labels stale until a reload), a count that ignores
+  // `dismissed`, and a badge that reads another account's list.
+  const NEW_BADGE = `document.querySelector('nav[aria-label="Main"] a[href="/new"] .bg-bolt')`;
+  const halves = () => js(`[...document.querySelectorAll('[role="tab"]')].map((b) => b.textContent.trim())`);
+  const rowsOnNew = () => js(`[document.querySelectorAll('#fav-new-list li').length, document.querySelectorAll('[data-new-music] li').length]`);
+  const seenOnDisk = (who = 'guest') => js(`(() => { const v = JSON.parse(localStorage.getItem('bmb:new_seen:${who}') ?? 'null'); return v && [v.episodes.length, v.music.length]; })()`);
   await seed(GUEST_SIX);
   await go('/listen');
   t.equal('4 episodes + 2 albums: the badge says 6', await badge(), '6');
   t.equal('...and the tab is named with it', await newName(), 'New, 6 new');
+  t.equal('...nothing is marked seen before New opens', await seenOnDisk(), null);
 
   await go('/new');
   await until(`!!document.querySelector('#fav-new-list li')`, 20000);
   await js('window.__sameDocument = true');
-  t.equal('the halves carry their counts', await js(`[...document.querySelectorAll('[role="tab"]')].map((b) => b.textContent.trim())`),
-    ['Episodes · 4', 'Music · 2']);
+  t.equal('opening New clears the badge', await until(`!${NEW_BADGE}`, 5000), true);
+  t.equal('...and the tab is named plainly', await newName(), 'New');
+  t.equal('...every row is still on New, both halves', await rowsOnNew(), [4, 2]);
+  t.equal('...and the halves still carry their counts', await halves(), ['Episodes · 4', 'Music · 2']);
+  t.equal('...both halves are marked seen on this device', await seenOnDisk(), [4, 2]);
   t.ok('✕ on one episode', await pressVisible('/^Remove Episode A from new episodes$/'));
-  t.equal('...the badge says 5', await until(`document.querySelector('nav[aria-label="Main"] a[href="/new"] .bg-bolt')?.textContent === '5'`, 5000), true);
+  t.equal('...the half says 3, with no reload', await until(`[...document.querySelectorAll('[role="tab"]')][0]?.textContent.trim() === 'Episodes · 3'`, 5000), true);
   t.ok('CLEAR the episodes', await pressVisible('/^CLEAR$/'));
-  t.equal('...the badge says 2', await until(`document.querySelector('nav[aria-label="Main"] a[href="/new"] .bg-bolt')?.textContent === '2'`, 5000), true);
-  t.ok('open the Music half', await js(`(() => { const b = [...document.querySelectorAll('[role="tab"]')].find((x) => /^Music/.test(x.textContent.trim())); b?.click(); return !!b; })()`));
+  t.equal('...the half carries no count', await until(`[...document.querySelectorAll('[role="tab"]')][0]?.textContent.trim() === 'Episodes'`, 5000), true);
+  t.ok('open the Music half', await openHalf('Music'));
   await until(`!!document.querySelector('[data-new-music] li')`, 5000);
   t.ok('CLEAR the albums', await pressVisible('/^CLEAR$/'));
-  t.equal('...the badge is gone', await until(`!document.querySelector('nav[aria-label="Main"] a[href="/new"] .bg-bolt')`, 5000), true);
-  t.equal('...and the tab is named plainly again', await newName(), 'New');
+  t.equal('...both halves carry no count', await until(`[...document.querySelectorAll('[role="tab"]')].map((b) => b.textContent.trim()).join() === 'Episodes,Music'`, 5000), true);
+  t.equal('...no badge came back on the way', await badge(), null);
   t.equal('...all of it with no reload', await js('window.__sameDocument === true'), true);
+
+  // A reload keeps it cleared; a row found after the look brings it back,
+  // counting only itself, while New still lists every row waiting.
+  await seed(GUEST_SIX);
+  await go('/new');
+  await until(`!!document.querySelector('#fav-new-list li')`, 20000);
+  t.equal('a fresh look at New clears the badge', await until(`!${NEW_BADGE}`, 5000), true);
+  await go('/listen');
+  await wait(1500);
+  t.equal('a reload on another page keeps it cleared', await badge(), null);
+  await go('/new');
+  await until(`!!document.querySelector('#fav-new-list li')`, 20000);
+  await wait(800);
+  t.equal('a reload on New keeps it cleared, rows and all', [await badge(), await rowsOnNew()], [null, [4, 2]]);
+  await js(`(() => {
+    localStorage.setItem('bmb:favorites:guest', ${JSON.stringify(JSON.stringify(favs([...L4, 'E'].map(showOf).concat(PUB))))});
+    localStorage.setItem('bmb:newmarks:guest', ${JSON.stringify(JSON.stringify(episodeRecord(['E', ...L4])))});
+    return 1; })()`);
+  await go('/listen');
+  t.equal('one new episode after the look: the badge says 1, not 7', await until(`${NEW_BADGE}?.textContent === '1'`, 5000) && await badge(), '1');
+  t.equal('...and the tab is named with it', await newName(), 'New, 1 new');
+  await go('/new');
+  await until(`!!document.querySelector('#fav-new-list li')`, 20000);
+  t.equal('...New lists all 5 with the albums, and the badge goes again', [await until(`!${NEW_BADGE}`, 5000), await rowsOnNew(), await halves()],
+    [true, [5, 2], ['Episodes · 5', 'Music · 2']]);
+  t.equal('...and the new row joins the marks', await seenOnDisk(), [5, 2]);
+
+  // The menu switch OFF still counts a look: turning it on must not put a
+  // number back over rows already looked at.
+  await seed({ ...GUEST_SIX, 'bmb:new_badge_off': '1' });
+  await go('/listen');
+  t.equal('the switch off: no number', await badge(), null);
+  await go('/new');
+  await until(`!!document.querySelector('#fav-new-list li')`, 20000);
+  t.equal('...New opened with the switch off marks the rows seen', await until(`(() => { const v = JSON.parse(localStorage.getItem('bmb:new_seen:guest') ?? 'null'); return !!v && v.episodes.length === 4 && v.music.length === 2; })()`, 5000), true);
+  await js(`localStorage.removeItem('bmb:new_badge_off'), 1`);
+  await go('/listen');
+  await wait(1500);
+  t.equal('...the switch on again: still no number', await badge(), null);
 
   // The badge counts what /new can SHOW, never the rows on disk: a section
   // hides rows it cannot clear, and a badge over them could never go away.
@@ -329,12 +379,14 @@ if (runs(3)) {
   // One resolved show with nothing new keeps the tabs on the page after the
   // follow goes; with nothing at all left, the empty card is right instead.
   await seed({ 'bmb:favorites:guest': favs([showOf('A')]), 'bmb:artists:guest': FOLLOW_PUB, 'bmb:newmusic:guest': musicRecord(ALBUMS) });
-  await go('/new');
+  await go('/listen');
   t.equal('an artist followed on this device, 2 albums: the badge says 2',
-    await until(`document.querySelector('nav[aria-label="Main"] a[href="/new"] .bg-bolt')?.textContent === '2'`, 10000), true);
+    await until(`${NEW_BADGE}?.textContent === '2'`, 10000), true);
+  await go('/new');
+  t.equal('...New lists them and clears the badge', [await until(`${NEW_BADGE} === null && document.querySelectorAll('[data-new-music] li').length === 2`, 10000), await halves()],
+    [true, ['Episodes', 'Music · 2']]);
   t.ok('open the Music half', await openHalf('Music'));
   t.ok('Stop following the artist, on /new itself', await pressVisible(`/^Stop following ${PUB.title}$/`));
-  t.equal('...the badge is gone', await until(`!document.querySelector('nav[aria-label="Main"] a[href="/new"] .bg-bolt')`, 5000), true);
   t.equal('...the Music tab carries no count', await js(`[...document.querySelectorAll('[role="tab"]')].map((b) => b.textContent.trim())`), ['Episodes', 'Music']);
   t.ok('...and the half says how to get one back', /Follow an artist with ♡ ARTIST/.test(await panelText()));
 
@@ -353,6 +405,12 @@ if (runs(3)) {
   await js(`(() => { localStorage.setItem('bmb:npub', ${JSON.stringify(ALICE.npub)}); localStorage.setItem('e2e:pk', ${JSON.stringify(ALICE.pk)}); return 1; })()`);
   await go('/listen');
   t.equal('signed in as the other: its own 1', await until(`document.querySelector('nav[aria-label="Main"] a[href="/new"] .bg-bolt')?.textContent === '1'`, 15000) && await badge(), '1');
+  // A look is per account, as the lists are.
+  await go('/new');
+  t.equal('...New opened as that account clears its badge', await until(`${NEW_BADGE} === null && document.querySelectorAll('[data-new-music] li').length === 1`, 15000), true);
+  await js(`(() => { localStorage.setItem('bmb:npub', ${JSON.stringify(BOB.npub)}); localStorage.setItem('e2e:pk', ${JSON.stringify(BOB.pk)}); return 1; })()`);
+  await go('/listen');
+  t.equal('...the first account still shows its own 3', await until(`${NEW_BADGE}?.textContent === '3'`, 15000) && await badge(), '3');
 }
 
 // ---------------------------------------------------------------------------

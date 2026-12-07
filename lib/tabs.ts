@@ -41,6 +41,42 @@ export function newBadgeText(n: number): string | null {
 }
 
 /**
+ * How many of the rows a New list PAINTS this device has not shown yet: the
+ * number on the New tab (Chad, 2026-12-07: "When I click the new tab can the
+ * notification clear?"). `painted` is the list's keys (`paintedNewEpisodeKeys`,
+ * `paintedNewMusicKeys`), `seen` what New painted when it was last open
+ * (`storage.newSeen`). A row stays on New until the reader acts on it; the
+ * number counts only the ones that came after the last look.
+ */
+export function unseenNewCount(painted: readonly string[], seen: readonly string[]): number {
+  if (!painted.length) return 0;
+  const was = new Set(seen);
+  return painted.filter((k) => !was.has(k)).length;
+}
+
+/**
+ * What to write as `seen` while New is open, or `null` to write nothing.
+ *
+ * `null` when every painted key is already seen: the setter notifies, so a
+ * write on every render would loop (write, notify, read, write). Otherwise the
+ * old marks plus every painted key, KEPT ONLY WHERE A STORED ROW STILL HAS THE
+ * KEY (`stored`, the rows on disk, painted or hidden): a row the reader cleared
+ * or a pass pruned takes its mark with it, so the row caps bound this list and
+ * it needs no cap of its own. A hidden row keeps an old mark (a section that
+ * hides it may show it again) but never gets a new one.
+ */
+export function nextNewSeen(
+  seen: readonly string[],
+  painted: readonly string[],
+  stored: readonly string[],
+): string[] | null {
+  const was = new Set(seen);
+  if (painted.every((k) => was.has(k))) return null;
+  const keep = new Set(stored);
+  return [...new Set([...seen, ...painted])].filter((k) => keep.has(k));
+}
+
+/**
  * Where the Library tab points. Offline it opens Downloaded — the one Library
  * page that works with no connection, and one of the documents the service
  * worker keeps (app/sw.js/route.ts) — so airplane mode reaches the downloads in

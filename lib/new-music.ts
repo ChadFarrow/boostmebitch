@@ -231,9 +231,22 @@ export function countNewMusicRows(
   record: Pick<NewMusicRecord, 'rows' | 'dismissed' | 'makers'>,
   publishers: readonly Pick<NewMusicArtist, 'podcastGuid'>[],
 ): number {
+  return paintedNewMusicKeys(record, publishers).length;
+}
+
+/**
+ * The `rowKey` of each NEW MUSIC row the list paints — the rows
+ * `countNewMusicRows` counts, by the same rule. The New tab's number counts the
+ * ones New has not shown yet (`unseenNewCount`, lib/tabs.ts). Pinned by
+ * `check:tabs`.
+ */
+export function paintedNewMusicKeys(
+  record: Pick<NewMusicRecord, 'rows' | 'dismissed' | 'makers'>,
+  publishers: readonly Pick<NewMusicArtist, 'podcastGuid'>[],
+): string[] {
   const artists = askableArtistGuids(publishers, record.makers);
   const gone = new Set(record.dismissed ?? []);
-  return (record.rows ?? []).filter((r) => artists.has(r.publisherGuid) && !gone.has(rowKey(r))).length;
+  return (record.rows ?? []).filter((r) => artists.has(r.publisherGuid)).map(rowKey).filter((k) => !gone.has(k));
 }
 
 /** Keep the newest `n`, a repeat moving to its latest position. */
