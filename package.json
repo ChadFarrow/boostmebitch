@@ -180,6 +180,7 @@
     "e2e:boostdefault": "node scripts/e2e-boost-default.mjs",
     "e2e:menuedge": "node scripts/e2e-menu-edge.mjs",
     "e2e:boosttrack": "node scripts/e2e-boost-track-change.mjs",
+    "e2e:splitsrow": "node scripts/e2e-splits-row.mjs",
     "e2e:npmenu": "node scripts/e2e-nowplaying-menu.mjs",
     "e2e:livecatchup": "node --experimental-strip-types scripts/e2e-live-catch-up.mjs",
     "e2e:livestart": "node --experimental-strip-types scripts/e2e-live-start.mjs",
