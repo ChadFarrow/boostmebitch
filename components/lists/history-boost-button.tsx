@@ -62,14 +62,12 @@ export function HistoryBoostButton({ episode, podcast }: { episode: Episode; pod
     const fresh = await loadEpisodeFromFeed(podcast.id, episode.guid).catch(() => null);
     if (!fresh?.episode) { setState({ kind: 'failed' }); return; }
     const gate = boostGate(fresh.episode, fresh.podcast);
-    // The feed did not answer, and nothing else here will ask it: RETRY is the ask.
-    if (gate.reason === 'pending') { setState({ kind: 'failed' }); return; }
+    // The feed did not answer, and nothing else here will ask it: RETRY is the
+    // ask. `unread` (a read that FAILED) is the same answer — not "nobody to
+    // pay" — so it keeps the RETRY rather than words with no way to ask again.
+    if (gate.reason === 'pending' || gate.reason === 'unread') { setState({ kind: 'failed' }); return; }
     if (!gate.hasValue) {
-      setState({
-        kind: 'closed',
-        short: gate.reason === 'unread' ? 'Value block unread' : 'No value block',
-        title: boostButtonTitle(gate, 'Episode'),
-      });
+      setState({ kind: 'closed', short: 'No value block', title: boostButtonTitle(gate, 'Episode') });
       return;
     }
     // Read at the press, not subscribed: the modal freezes its target at open
