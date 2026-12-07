@@ -19,9 +19,9 @@
 // It imports lib/tabs.ts directly via --experimental-strip-types, so this runs
 // the shipping function rather than a copy, and lib/tabs.ts must stay
 // import-free (asserted at the bottom).
-import { tabForPath, newBadgeText, libraryHref } from '../lib/tabs.ts';
-import { countNewEpisodeRows, newEpisodesAskable } from '../lib/util.ts';
-import { askableArtistGuids, countNewMusicRows, favoriteArtists } from '../lib/new-music.ts';
+import { tabForPath, newBadgeText, libraryHref, unseenNewCount, nextNewSeen } from '../lib/tabs.ts';
+import { countNewEpisodeRows, newEpisodesAskable, paintedNewEpisodeKeys } from '../lib/util.ts';
+import { askableArtistGuids, countNewMusicRows, favoriteArtists, paintedNewMusicKeys } from '../lib/new-music.ts';
 import { importFreeProblems } from './import-free.mjs';
 
 let failures = 0;
@@ -133,6 +133,59 @@ const fa = favoriteArtists({
   c: { id: 3, podcastGuid: '', url: 'https://x.test/c.xml', title: 'C', medium: 'publisher' },
 });
 check('favoriteArtists: the publishers with a guid, case-blind on medium', fa.length === 1 && fa[0].podcastGuid === 'pub-b', JSON.stringify(fa));
+
+// The badge counts the painted rows New has not SHOWN yet (Chad, 2026-12-07:
+// "When I click the new tab can the notification clear?"). Opening New marks
+// every painted row seen and leaves the rows; a row found later brings the
+// number back, counting only itself. `paintedNew*Keys` must name exactly the
+// rows `countNew*Rows` counts, or the badge counts a row the list hides (a
+// number New can never clear) or misses one it paints.
+console.log('paintedNewEpisodeKeys / paintedNewMusicKeys — the keys of the rows the list paints');
+for (const [label, record, favs, want] of EP_COUNTS) {
+  const keys = paintedNewEpisodeKeys(record, favs);
+  check(`episode keys: ${label} -> ${want}`, keys.length === want && keys.length === countNewEpisodeRows(record, favs), JSON.stringify(keys));
+}
+check('episode keys are epKey: guid, else feedId:id',
+  JSON.stringify(paintedNewEpisodeKeys({ checkedAt: 1, marks: {}, rows: [ep('a'), { guid: '', feedId: 7, id: 9 }] }, SHOWS)) === '["a","7:9"]');
+for (const [label, record, publishers, want] of MUSIC_COUNTS) {
+  const keys = paintedNewMusicKeys(record, publishers);
+  check(`music keys: ${label} -> ${want}`, keys.length === want && keys.length === countNewMusicRows(record, publishers), JSON.stringify(keys));
+}
+check('music keys are rowKey: the album guid first',
+  JSON.stringify(paintedNewMusicKeys({ checkedAt: 1, seen: {}, checked: {}, rows: [album('a')] }, PUB1)) === '["guid:a"]');
+
+console.log('unseenNewCount — the New tab counts only what New has not shown');
+const UNSEEN = [
+  ['nothing painted', [], ['a'], 0],
+  ['2 rows, none seen', ['a', 'b'], [], 2],
+  ['2 rows, both seen (New was opened)', ['a', 'b'], ['a', 'b'], 0],
+  ['a third row after the look: 1, not 3', ['a', 'b', 'c'], ['a', 'b'], 1],
+  ['seen keys of rows already cleared count nothing', ['c'], ['a', 'b'], 1],
+];
+for (const [label, painted, seen, want] of UNSEEN) {
+  const got = unseenNewCount(painted, seen);
+  check(`${label} -> ${want}`, got === want, `got ${got}`);
+}
+// The wrong rule this replaces: a number stored as "how many were seen". A
+// cleared row and a new one in the same span leave the count equal, and the
+// new row never shows. It must fail the vector below, or it stopped testing.
+const byCount = (painted, seenCount) => Math.max(0, painted.length - seenCount);
+check('a count of seen rows misses a new row after a clear (the vector bites)',
+  byCount(['b', 'c'], 2) === 0 && unseenNewCount(['b', 'c'], ['a', 'b']) === 1);
+
+console.log('nextNewSeen — what New writes while it is open');
+const NEXT = [
+  ['everything painted is seen: write nothing (no notify loop)', ['a', 'b'], ['a', 'b'], ['a', 'b'], null],
+  ['nothing painted: write nothing', ['a'], [], ['a'], null],
+  ['first look: every painted row', [], ['a', 'b'], ['a', 'b'], ['a', 'b']],
+  ['a new row: added after the old marks', ['a'], ['a', 'b'], ['a', 'b'], ['a', 'b']],
+  ['a mark whose row is gone from disk goes with it', ['x', 'a'], ['a', 'b'], ['a', 'b'], ['a', 'b']],
+  ['a hidden row on disk keeps its old mark, gets no new one', ['h'], ['a'], ['a', 'h', 'k'], ['h', 'a']],
+];
+for (const [label, seen, painted, stored, want] of NEXT) {
+  const got = nextNewSeen(seen, painted, stored);
+  check(label, JSON.stringify(got) === JSON.stringify(want), `got ${JSON.stringify(got)}`);
+}
 
 // Offline, the Library tab opens Downloaded: the one Library page whose whole
 // purpose is to work with no connection, and the one the service worker keeps

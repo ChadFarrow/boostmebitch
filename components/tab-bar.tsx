@@ -91,11 +91,14 @@ import { KbDebug } from './kb-debug';
  * and named for what they hold, and there are still exactly five.
  *
  * - NEW is a tab because "what is new" was the top of /favorites, above the
- *   whole library. It is /new now, and its badge counts the rows still waiting
- *   there (`useNewCounts`). The checks run when New opens AND when the app
- *   opens or comes back (`<NewCheckOnOpen>`, Chad 2026-12-05), so the number
- *   is current on every route. The menu's "New count on the tab" switch turns
- *   the number, and the check on open, off.
+ *   whole library. It is /new now, and its badge counts the rows waiting
+ *   there that New has not shown yet (`useNewCounts().unseen`): opening New
+ *   clears the number and leaves the rows (Chad, 2026-12-07: "When I click the
+ *   new tab can the notification clear?"), and a row found after that brings
+ *   it back. The checks run when New opens AND when the app opens or comes
+ *   back (`<NewCheckOnOpen>`, Chad 2026-12-05), so the number is current on
+ *   every route. The menu's "New count on the tab" switch turns the number,
+ *   and the check on open, off.
  * - UP NEXT is the /listen page under the name of what it holds first. The URL
  *   stays, and so does `/queue`'s redirect, so old links still land.
  * - LIBRARY is ONE tab over three pages — /favorites, /downloads and
@@ -251,7 +254,9 @@ export function TabBar() {
   // The menu's "New count on the tab" switch: off, no number and no
   // `, N new` in the tab's name (`<NewBadgeMenuRow>`).
   const showBadge = useApp((s) => s.newBadge);
-  const badge = showBadge ? newBadgeText(counts.episodes + counts.music) : null;
+  // `unseen`, not every row waiting: New clears the number when it opens and
+  // keeps the rows (`useNewCounts`).
+  const badge = showBadge ? newBadgeText(counts.unseen) : null;
   // Offline, Library opens Downloaded (`libraryHref`): one tap to the
   // downloads, as the old Downloads tab gave.
   const online = useOnline();
