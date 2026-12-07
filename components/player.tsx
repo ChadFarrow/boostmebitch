@@ -26,7 +26,7 @@ import { closePlayer, usePlayerHistory } from './player/use-player-history';
 import { fmt } from '@/lib/format';
 import { valueNotRead, artGateOpen, boostButtonTitle, boostGate, canPlayNativeHlsAudio, epKey, isHlsUrl, pickVideoAlternate, pipNeedsOwnButton, pipSupported, playableAhead, playsAsTracks, togglePip, advanceBeforeEnd, splitAtPosition, backgroundPausesVideo, inPictureInPicture } from '@/lib/util';
 import { useChapters, chapterUrlFor, chapterState, buildChapterNav } from '@/lib/chapters';
-import { useResolvedSplits, splitArtAt, nowPlayingArt } from '@/lib/track-art';
+import { useResolvedSplitsRead, splitArtAt, nowPlayingArt } from '@/lib/track-art';
 import { startStreamingEngine, stopStreamingEngine } from '@/lib/v4v/streaming';
 import { startLiveValueWatcher, stopLiveValueWatcher } from '@/lib/v4v/live-value';
 import { downloadManager } from '@/lib/downloads/download-manager';
@@ -1705,7 +1705,11 @@ export function Player() {
   // Two surfaces read the one fetch: the art below (the cover of whatever is
   // playing this second — the pre-recorded twin of the live block) and the
   // fullscreen player's Tracks list, which is the same windows enumerated.
-  const splits = useResolvedSplits(current?.episode);
+  // `splitsRead` keeps the read's state (undefined while out, null when it
+  // failed) for the splits row (`splitsShownAt`); everything else reads the
+  // plain list, exactly as `useResolvedSplits` returns it.
+  const splitsRead = useResolvedSplitsRead(current?.episode);
+  const splits = splitsRead ?? null;
   const splitArt = splitArtAt(splits, positionSec);
 
   // THE SONG'S LYRICS, inside a show. The window playing this second (the same
@@ -2688,6 +2692,7 @@ export function Player() {
         artOk={artUsable}
         splitArt={splitArt}
         splits={splits}
+        splitsRead={splitsRead}
         pipAvailable={stagePipOk}
         onPip={requestPip}
         chapters={chapters}
