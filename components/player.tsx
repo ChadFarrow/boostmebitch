@@ -1904,6 +1904,9 @@ export function Player() {
   // because the modal's render below was gated on this surface's answer.
   const boost = boostGate(episode, podcast);
   const hasValue = boost.hasValue;
+  // BOOST is closed and will stay closed until something changes: no payee in
+  // the feed, or a read that failed. Not a read still in flight (`'pending'`).
+  const boostShut = !hasValue && boost.reason !== 'pending';
   const isLive = episode.liveStatus === 'live';
   // No mark on a live item: ● LIVE already says it comes over the network, and
   // it can never be a download (`isDownloadable` refuses every liveItem).
@@ -2646,11 +2649,20 @@ export function Player() {
                 track rows make — the word cost 104px of a 358px row and the
                 bolt already says "boost" everywhere else in this app. The
                 aria-label is REQUIRED, not decorative: `title` is not an
-                accessible name, so without it the mobile button is unlabelled. */}
+                accessible name, so without it the mobile button is unlabelled.
+
+                A CLOSED BOOST OPENS THE PLAYER, which says why in words
+                (`boostClosedLine`). This bar has no room for a sentence and a
+                phone never shows the title, so a disabled bolt here said
+                nothing, and a tap on it did nothing (Chad, 2026-12-07). Only a
+                read still in flight stays disabled: it answers within seconds.
+                `openBoost` is never reached without a payee — the modal
+                asserts `value!`. */}
             <button
-              onClick={openBoost}
-              disabled={!hasValue}
-              className="btn-bolt btn-compact flex-shrink-0 min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 disabled:opacity-40 disabled:cursor-not-allowed"
+              onClick={boostShut ? () => setPlayerExpanded(true) : openBoost}
+              disabled={!hasValue && !boostShut}
+              data-boost-shut={boostShut ? boost.reason : undefined}
+              className={`btn-bolt btn-compact flex-shrink-0 min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 disabled:opacity-40 disabled:cursor-not-allowed ${boostShut ? 'opacity-40' : ''}`}
               title={boostButtonTitle(boost, 'Episode')}
               aria-label={boostButtonTitle(boost, 'Episode')}
             >
