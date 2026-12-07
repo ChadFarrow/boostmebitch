@@ -28,7 +28,7 @@ import {
   type PublishReason,
   type RemovalCount,
 } from './favorites-list';
-import { decryptWithTimeout, getNip44, requireNip44, type DecryptPurpose } from './signer';
+import { decryptWithTimeout, getNip44, requireNip44, waitForListSigner, type DecryptPurpose } from './signer';
 import { payloadSurvivesAmber } from './amber-callback-url';
 // ---------------------------------------------------------------------------
 // Cross-app favorites — the I/O half. The wire format and the merge live in
@@ -142,6 +142,33 @@ export interface FavoritesReadOptions {
    * wallet modal's own restore button for a release.
    */
   purpose?: DecryptPurpose;
+  /**
+   * This device's plaintext of a private half it already opened or wrote.
+   * Asked AFTER the permission above and BEFORE the signer, so an unchanged
+   * list costs no request and needs no signer at all. Omitted, every read
+   * decrypts, as before.
+   */
+  plainCache?: PrivatePlainCache;
+  /**
+   * Called when the half stayed shut only because the session's bunker has not
+   * answered yet (`waitForListSigner`) — not a refusal, not a cipher the signer
+   * lacks. The hydrator reports that calmly and reads again when it is back.
+   */
+  onSignerAbsent?: () => void;
+}
+
+/**
+ * The plaintext of the private half by its ciphertext (`storage.favPrivatePlain`
+ * behind it). Injected, like `onSynced`, so this module stays free of browser
+ * storage.
+ *
+ * Exact by construction: `get` answers only for a `content` byte-identical to
+ * one this device decrypted or encrypted under this account's key, so the
+ * answer is the plaintext a decrypt would return, without the request.
+ */
+export interface PrivatePlainCache {
+  get(content: string): string | null;
+  put(content: string, plaintext: string): void;
 }
 
 const EMPTY_READ: FavoritesRead = {
@@ -187,12 +214,34 @@ async function readPrivateHalf(
     );
     return unreadable();
   }
+  // A bunker restored at page load installs its adapter only when the signer
+  // answers, often after the relays did. Until then `getNip44()` is null for it
+  // (never the page's `window.nostr`), so the half would read as a signer
+  // without NIP-44. Wait for it, as the mute list does.
+  if (!await waitForListSigner()) {
+    console.info('[favorites] the signer has not connected yet — private favorites carried verbatim for now');
+    opts.onSignerAbsent?.();
+    return unreadable();
+  }
   if (!getNip44()) {
     console.info(
       '[favorites] kind:10333 carries an encrypted half but this signer has no NIP-44 — '
       + 'private favorites will round-trip opaquely',
     );
     return unreadable();
+  }
+
+  // The same ciphertext this device already opened (or wrote) needs no
+  // decrypt request. Asked only HERE, after the wait and the cipher check, so it
+  // replaces the request and nothing else: a half that reads as open still
+  // means the signer is connected and can encrypt and sign. Asked before the
+  // wait, a cache hit opened the half while a bunker was still reconnecting,
+  // and the publish that followed reached for a cipher that was not there yet.
+  // A plaintext that no longer decodes is a miss, never an empty half.
+  const known = opts.plainCache?.get(content);
+  const knownTags = known == null ? null : decodePrivateFavorites(known);
+  if (knownTags) {
+    return { privateList: parseFavoritesList(knownTags), privateTags: knownTags, privateUnreadable: false };
   }
 
   try {
@@ -202,6 +251,7 @@ async function readPrivateHalf(
       console.warn('[favorites] private half decrypted to something that is not a tag array — preserving as an opaque blob');
       return unreadable();
     }
+    opts.plainCache?.put(content, plaintext);
     return { privateList: parseFavoritesList(tags), privateTags: tags, privateUnreadable: false };
   } catch (e) {
     console.warn(
@@ -323,7 +373,7 @@ export interface SyncOptions {
    * `onSynced` rather than reaching for the store here, which keeps this module
    * free of React and browser globals.
    */
-  onDegraded?: (reason: PublishReason, removal?: RemovalCount) => void;
+  onDegraded?: (reason: PublishReason | 'private-withheld', removal?: RemovalCount) => void;
   // -- the private half -----------------------------------------------------
 
   /**
@@ -361,6 +411,12 @@ export interface SyncOptions {
    * at all and is carried opaquely.
    */
   purpose?: DecryptPurpose;
+  /**
+   * This device's plaintext of the private half, by ciphertext. Read by the
+   * cycle's own read, and written after a publish that encrypted a new half.
+   * See `FavoritesReadOptions.plainCache`.
+   */
+  plainCache?: PrivatePlainCache;
   /**
    * Take this device's entries OFF the relays and publish nothing further.
    *
@@ -403,7 +459,7 @@ export interface SyncOptions {
  * everything after one item guid. A throw reaches the debounce's warn. A
  * truncated publish reaches the relays.
  */
-async function encryptPrivateHalf(pubkey: string, tags: string[][]): Promise<string> {
+async function encryptPrivateHalf(pubkey: string, tags: string[][]): Promise<{ content: string; plaintext: string }> {
   const plaintext = encodePrivateFavorites(tags);
   if (!payloadSurvivesAmber(plaintext)) {
     throw new Error(
@@ -411,7 +467,7 @@ async function encryptPrivateHalf(pubkey: string, tags: string[][]): Promise<str
       + 'external signer a payload it will truncate. encodePrivateFavorites has regressed.',
     );
   }
-  return requireNip44().encrypt(pubkey, plaintext);
+  return { content: await requireNip44().encrypt(pubkey, plaintext), plaintext };
 }
 
 /**
@@ -448,9 +504,16 @@ export async function syncFavorites(opts: SyncOptions): Promise<PublishedNote | 
   // not happen. Returning null is the same "nothing recorded" answer every other
   // refusal gives, so nothing downstream writes a baseline off it.
   if (stored === 'off' && !opts.withdraw) return null;
+  // Set when the private half stayed shut only because the session's bunker
+  // has not reconnected yet: the refusal below is then the calm
+  // 'private-withheld', which the hydrator's "read again when the signer is
+  // back" answers, not a "couldn't open".
+  let signerAbsent = false;
   const read = await fetchFavoritesList(opts.pubkey, opts.relays, {
     decryptPrivate: !!opts.purpose,
     purpose: opts.purpose,
+    plainCache: opts.plainCache,
+    onSignerAbsent: () => { signerAbsent = true; },
   });
 
   // THE LIST'S OWN ANSWER OUTRANKS THIS DEVICE'S SETTING.
@@ -650,7 +713,7 @@ export async function syncFavorites(opts: SyncOptions): Promise<PublishedNote | 
   // user cannot otherwise tell "hidden here by choice" from "this app has not
   // been able to open it", and both render as a shorter list.
   if (plan.reason === 'private-unreadable') {
-    opts.onDegraded?.(plan.reason);
+    opts.onDegraded?.(signerAbsent ? 'private-withheld' : plan.reason);
     console.warn(
       '[favorites] REFUSING to publish — this list has an encrypted half we could not read, '
       + 'and this change would replace it. Carried verbatim instead.',
@@ -719,14 +782,18 @@ export async function syncFavorites(opts: SyncOptions): Promise<PublishedNote | 
   }
 
   try {
-    const content = plan.encryptPrivate && plan.privateTags
+    const encrypted = plan.encryptPrivate && plan.privateTags
       ? await encryptPrivateHalf(opts.pubkey, plan.privateTags)
-      : plan.content;
+      : null;
+    const content = encrypted ? encrypted.content : plan.content;
     const published = await publishFavoritesTags(plan.tags, content, opts.relays, read.updatedAt);
     // This line is why `assertPublished` exists: the baseline is a promise that
     // `local` will keep asserting these ids, and it may only be made about an
     // event that actually landed.
     opts.onSynced(plan.baseline);
+    // Our own write: the next load reads these exact bytes back, and must not
+    // spend a signer request to learn what it just encrypted.
+    if (encrypted) opts.plainCache?.put(encrypted.content, encrypted.plaintext);
     return published;
   } catch (e) {
     // Only the reached-nobody case is a relay problem. A signing rejection is

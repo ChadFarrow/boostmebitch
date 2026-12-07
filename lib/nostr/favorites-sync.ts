@@ -19,6 +19,7 @@ import {
   type FavoriteEntry,
   type FavoritesRead,
   type LocalList,
+  type PrivatePlainCache,
   type SyncOptions,
 } from './favorites';
 // Straight from the import-free leaf rather than through './favorites': the
@@ -224,9 +225,22 @@ export function trustedBaseline(npub: string): FavoritesBaseline {
   return EMPTY_BASELINE;
 }
 
+/**
+ * `storage.favPrivatePlain` for one account, in the shape the read and the
+ * cycle take. Bound to the npub here, once, so no caller can hand one
+ * account's plaintext to another account's read.
+ */
+export function favoritesPlainCache(npub: string): PrivatePlainCache {
+  return {
+    get: (content) => storage.favPrivatePlain.get(npub, content),
+    put: (content, plaintext) => { storage.favPrivatePlain.set(npub, content, plaintext); },
+  };
+}
+
 export function syncOptionsFor(identity: NostrIdentity): SyncOptions {
   return {
     pubkey: identity.pubkey,
+    plainCache: favoritesPlainCache(identity.npub),
     relays: resolvePublishRelays(identity),
     // Getters, not values: the debounce re-reads at fire time, so a burst of
     // heart-taps publishes once with the final set.
@@ -459,7 +473,13 @@ async function observeCycle(
   const note = await run({
     ...opts,
     onSynced: (baseline) => { synced = true; opts.onSynced(baseline); },
-    onDegraded: (reason, removal) => { refused = reason; opts.onDegraded?.(reason, removal); },
+    // A bunker still reconnecting is the calm 'private-withheld' on the notice;
+    // to a surface that reports this cycle's result it is still "could not
+    // open the private half", which is what its copy already says.
+    onDegraded: (reason, removal) => {
+      refused = reason === 'private-withheld' ? 'private-unreadable' : reason;
+      opts.onDegraded?.(reason, removal);
+    },
   });
   if (note) return { kind: 'published', note };
   if (synced && refused === undefined) return { kind: 'unchanged' };

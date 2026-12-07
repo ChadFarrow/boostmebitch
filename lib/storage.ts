@@ -138,7 +138,8 @@ const KEYS = {
   nwcBackupPrefix: 'bmb:nwc_backup',  // per-npub `<eventId>@<created_at>` (or legacy '1') when the user opted in to backing up their NWC connection string to Nostr (kind:30078, boostmebitch:wallet:nwc)
   followsPrefix: 'bmb:follows',       // per-npub last-known-good kind:3 follow set (hex[]) — a nuke-guard signal, see lib/nostr/follows.ts
   writeRelaysPrefix: 'bmb:wrelays',   // + ':<npub>' — that account's NIP-65 (kind:10002) WRITE relays, cached so the next load can read the shared lists from the same relays it publishes them to. NOT evictable: losing it re-opens the read-narrower-than-write window, see lib/nostr/relays.ts.
-  listUnlockPrefix: 'bmb:list_unlock', // + ':<npub>' — '1' once THIS account has explicitly opened its private favorites/mutes on this device, which lets the two hydrators decrypt those two coordinates on load instead of asking again every cold start. LISTS ONLY: the wallet mnemonic is never covered, and reads `unattendedDecryptOk()` alone. Absent means "not asked for", which is the safe default and what a new device gets. Deliberately absent from EVICTABLE_PREFIXES — evicting it silently reinstates the notice the user dismissed, which reads as the setting not sticking.
+  listUnlockPrefix: 'bmb:list_unlock', // + ':<npub>' — '1' once THIS account has explicitly opened its private favorites/mutes on this device, '0' once it pressed "ask me again instead". Either lets or stops the two hydrators decrypting those two coordinates on load. LISTS ONLY: the wallet mnemonic is never covered, and reads `unattendedDecryptOk()` alone. Absent means "never chosen", and the signer kind then decides (`listDecryptOnLoadOk`): a NIP-46 bunker opens them, Amber does not. Deliberately absent from EVICTABLE_PREFIXES — evicting it silently undoes a choice the user made, which reads as the setting not sticking.
+  favPrivatePlainPrefix: 'bmb:fav_private_plain', // + ':<npub>' — `{ content, plaintext }`: the private half of this account's kind:10333 as this device last opened or wrote it. Reused only for a `content` byte-identical to the one on the wire, so an unchanged list asks the signer nothing on the next load. A CACHE: evicting it costs one decrypt, so it is in EVICTABLE_PREFIXES.
   sparkOptOutPrefix: 'bmb:spark:opted_out', // + ':<npub>' — set when THAT account explicitly disconnects Spark or replaces a CONNECTED Spark with another rail; suppresses auto-restore on its next login. Never set when Spark wasn't connected (connecting NWC/WebLN on a Spark-less device must not block a later restore). Cleared by every Spark connect path. The account's BACKUP now carries the same word as `["status","retired"]` (#736), and the newer of the two wins — see `sparkMarkAtPrefix` and lib/nostr/spark-backup-state.ts.
   sparkMarkAtPrefix: 'bmb:spark:mark_at', // + ':<npub>' — WHEN `bmb:spark:opted_out:<npub>` was last written (ms), so the sign-in can tell whether the backup's retired tag or this device's mark is newer (#736). A separate key so the mark itself stays '1'/'0' and a build from before this rule still reads it. Absent = a mark written before the time was kept; see `markTime` in lib/nostr/spark-backup-state.ts for what that is worth. Not a cache: deliberately absent from EVICTABLE_PREFIXES.
   // NOTE: the bare `bmb:spark:opted_out` (no npub suffix) is a DEAD key from
@@ -498,6 +499,8 @@ const EVICTABLE_PREFIXES = [
   KEYS.profilePrefix,
   KEYS.podcastMetaPrefix,
   KEYS.episodeMetaPrefix,
+  // Last: one entry per account, and dropping it costs a signer decrypt.
+  KEYS.favPrivatePlainPrefix,
 ] as const;
 
 const isEvictableKey = (key: string) =>
@@ -1084,15 +1087,55 @@ export const storage = {
    * So this flag covers those two lists and NOTHING else. The mnemonic keeps the
    * unconditional gate; see `listDecryptOnLoadOk` in lib/nostr/signer.ts, which
    * is the only reader.
+   *
+   * THREE states since 2026-12-06, because "never chosen" stopped meaning
+   * "off". Chad: decrypt both lists on load for a NIP-46 bunker with no press,
+   * "because I guess the user could set permissions in their signer for this".
+   * So absent now lets the signer kind decide (`chosen` answers `null`), and
+   * "ask me again instead" must write an explicit `'0'` — removing the key,
+   * as it did, would turn the default straight back on for a bunker.
    */
   listUnlock: {
+    /** Pressed ON (`'1'`). What `<ListUnlockSection>` shows its way back for. */
     get: (npub: string | null | undefined): boolean =>
       safeGet(identityKey(KEYS.listUnlockPrefix, npub)) === '1',
-    set: (npub: string | null | undefined, on: boolean): void => {
-      const key = identityKey(KEYS.listUnlockPrefix, npub);
-      if (on) safeSet(key, '1');
-      else safeRemove(key);
+    /** The user's choice, or `null` when they never made one. The gate's read. */
+    chosen: (npub: string | null | undefined): boolean | null => {
+      const v = safeGet(identityKey(KEYS.listUnlockPrefix, npub));
+      return v === '1' ? true : v === '0' ? false : null;
     },
+    set: (npub: string | null | undefined, on: boolean): boolean =>
+      safeSet(identityKey(KEYS.listUnlockPrefix, npub), on ? '1' : '0'),
+  },
+
+  /**
+   * The plaintext of this account's PRIVATE favorites half, as this device last
+   * decrypted it (`readPrivateHalf`) or encrypted it (`syncFavorites`).
+   *
+   * `get` answers only for a `content` byte-identical to the one stored, so the
+   * answer is exactly what a decrypt of that ciphertext under this key returns —
+   * the same bytes, without a signer request. A list another app changed has a
+   * new `content` and is decrypted as before. It is the favorites twin of the
+   * mute list's `knownPrivateContent`, kept apart because the favorites cache
+   * holds no copy of the private TAGS in wire order, which the merge needs.
+   *
+   * The caller still runs the plaintext through `decodePrivateFavorites`, so a
+   * damaged entry reads as a miss, never as an empty half.
+   */
+  favPrivatePlain: {
+    get: (npub: string | null | undefined, content: string): string | null => {
+      if (!content) return null;
+      const raw = safeGet(identityKey(KEYS.favPrivatePlainPrefix, npub));
+      if (!raw) return null;
+      try {
+        const v = JSON.parse(raw) as { content?: unknown; plaintext?: unknown };
+        return v && v.content === content && typeof v.plaintext === 'string' ? v.plaintext : null;
+      } catch {
+        return null;
+      }
+    },
+    set: (npub: string | null | undefined, content: string, plaintext: string): boolean =>
+      !!content && safeSet(identityKey(KEYS.favPrivatePlainPrefix, npub), JSON.stringify({ content, plaintext })),
   },
 
   /**

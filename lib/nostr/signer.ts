@@ -482,9 +482,28 @@ export function unattendedDecryptOk(): boolean {
  * account menu grows a way to turn it back off, shown exactly when the flag is
  * set. The failure is visible and one tap from reversible, which is the
  * direction to fail in — the same asymmetry `storage.sparkOptOut` argues.
+ *
+ * **A NIP-46 BUNKER NO LONGER WAITS FOR THE PRESS (Chad, 2026-12-06).** Asked
+ * whether apps decrypt a private mute list at all ("Jumble does, on load"), he
+ * chose it for both lists: "the user could set permissions in their signer for
+ * this … the pop-up thing is kind of annoying." So a never-chosen flag (`null`)
+ * reads as ON for `bunker`. Two things keep the cost to one request per change
+ * of the list rather than one per load: the mute list's
+ * `knownPrivateContent` and the favorites' `storage.favPrivatePlain`, both
+ * answered before the signer is. The way back out stays, now as an explicit
+ * `false`, and still shows only after a press: a bunker that is on by default
+ * shows no block, because the signer's own permission is the control Chad
+ * named.
+ *
+ * **Amber over NIP-55 keeps the press.** Its decrypt leaves the page for another
+ * app, and `decryptWithTimeout` refuses an `'unattended'` one outright, so a
+ * default-on Amber would only trade the calm notice for a refusal.
  */
 export function listDecryptOnLoadOk(npub: string | null | undefined): boolean {
-  return unattendedDecryptOk() || storage.listUnlock.get(npub);
+  if (unattendedDecryptOk()) return true;
+  const chosen = storage.listUnlock.chosen(npub);
+  if (chosen !== null) return chosen;
+  return storage.signer.get() === 'bunker';
 }
 
 // Deliberately NO getActiveLocal() accessor, unlike getActiveBunker, which
