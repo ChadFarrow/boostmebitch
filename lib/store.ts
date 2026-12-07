@@ -555,8 +555,10 @@ interface AppState {
    * 'private-withheld' is the hydrator's, not the planner's: the planner
    * answers 'private-unreadable' for any half it did not get to read, and only
    * the hydrator knows whether that is because the decrypt FAILED or because
-   * it was never asked — an Amber or bunker user is not prompted on load
-   * (`unattendedDecryptOk`). Same split `mutesSyncReason` makes below; the
+   * it was never asked — an Amber user, or a bunker user who chose "ask me
+   * again instead", is not prompted on load (`listDecryptOnLoadOk`), and a
+   * bunker that has not reconnected yet is not asked either. Same split
+   * `mutesSyncReason` makes below; the
    * notice words them differently because one is a fault and one is a choice.
    */
   favoritesSyncReason: FavoritesSyncReason | null;
