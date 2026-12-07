@@ -34,7 +34,7 @@
 //
 // The browser comes from scripts/cdp.mjs: CHROME_PATH, else the usual install
 // paths; muted, on a free debug port, and closed on any exit.
-import { MINI_BAR, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { MINI_BAR, WEBLN_PRESENT, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 
 const APP = process.env.APP_URL ?? 'http://127.0.0.1:3000';
 const MOBILE = process.argv.includes('--mobile');
@@ -67,6 +67,9 @@ async function tab(page) {
   });
   await send('Page.enable');
   await send('Runtime.enable');
+  // A wallet is present, so BOOST opens its modal alone and pushes ONE entry:
+  // with none, the wallet modal opens over it (WEBLN_PRESENT, scripts/cdp.mjs).
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: WEBLN_PRESENT });
   // `--mobile`: a phone viewport through device emulation. A narrow window
   // is not one — Chrome lays the page out at its default width and crops.
   if (MOBILE) {
