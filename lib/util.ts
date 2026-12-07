@@ -3464,6 +3464,35 @@ export function boostButtonTitle(gate: BoostGate, noun: 'Episode' | 'Stream'): s
 }
 
 /**
+ * The one short line a CLOSED BOOST shows on screen, or null while BOOST is open
+ * or the value block is still being read (`'pending'` has its own "Checking
+ * splits…" row, and it turns into one of the other three within seconds).
+ *
+ * `title` is not enough. A phone has no hover, so a dimmed BOOST with only a
+ * title said nothing at all: reported 2026-12-07 from an iPhone on a feed with no
+ * `<podcast:value>` tag ("why is this boost button not active?"), and read as a
+ * wallet or signer fault. Neither one gates BOOST — only the value block does —
+ * so the line names the value block and nothing else.
+ *
+ * "In this feed" on purpose: Podcast Index can hold a block of its own for a feed
+ * whose RSS names nobody, and another app may offer BOOST from it. This app pays
+ * only who the RSS names (CLAUDE.md, boost invariant 3), so the line says where
+ * it looked.
+ */
+export function boostClosedLine(gate: BoostGate, noun: 'Episode' | 'Stream'): string | null {
+  switch (gate.reason) {
+    // ONE line at 375px (47 characters of `text-xs` mono in a 343px pane):
+    // the first wording wrapped to two at 390, and every line here is cover
+    // the screen gives up.
+    case 'none': return noun === 'Stream'
+      ? 'No value block for this stream: nobody to pay.'
+      : 'No value block in this feed: nobody to pay.';
+    case 'unread': return 'Could not read the value block. Reload.';
+    default: return null;
+  }
+}
+
+/**
  * Whether a recipient pays over LNURL rather than keysend.
  *
  * `type` alone is not the answer, because an address containing an `@` is a
