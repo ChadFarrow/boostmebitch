@@ -5073,8 +5073,9 @@ export function redirectLegs(args: {
  *                  The boost modal asks again when it opens, so the row cannot
  *                  say who that boost will pay; it lists the show and says so.
  * - `unresolved` — the list was read and this window names nobody (Podcast
- *                  Index has not crawled every album feed). A boost pays the
- *                  show, so the row lists the show and says why.
+ *                  Index has not crawled every album feed), or the episode has
+ *                  no ids to ask with (`askable`). A boost pays the show, so
+ *                  the row lists the show and says why.
  * - `track`      — the song's block takes `trackPct` of a boost and the show's
  *                  keeps `hostPct`; the row lists both, each under its share.
  */
@@ -5108,6 +5109,13 @@ export type SplitsShown =
  * returns `null` for the first two, and a row that took a read in flight for a
  * failure would list the show for a moment each time an episode starts.
  *
+ * `askable` is whether the episode can be asked at all: `useActiveSplit` asks
+ * `/api/value-splits` only with a `feedId` AND an `id`, and without them pays
+ * the show without asking. The read hook answers `null` there too, which is
+ * the FAILED state, and the row's "BOOST checks again" would then be a promise
+ * nothing keeps. So it is required, and a window nobody can ask is
+ * `unresolved`: the show, and why.
+ *
  * `live` is a live item, whose "song" comes from the live-value watcher and not
  * from a window (a live item has no timeline). The row keeps its old view
  * there; this answers only for a recorded episode.
@@ -5117,11 +5125,13 @@ export function splitsShownAt(args: {
   resolved: readonly ValueTimeSplit[] | null | undefined;
   hostHasRecipients: boolean;
   positionSec: number;
+  askable: boolean;
   live?: boolean;
 }): SplitsShown {
   const { positionSec } = args;
   if (args.live || !(positionSec > 0)) return { kind: 'show' };
   if (!splitAtPosition(args.windows, positionSec)) return { kind: 'show' };
+  if (!args.askable) return { kind: 'unresolved' };
   if (args.resolved === undefined) return { kind: 'pending' };
   if (args.resolved === null) return { kind: 'unread' };
   const split = splitAtPosition(args.resolved, positionSec);

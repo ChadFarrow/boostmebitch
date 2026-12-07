@@ -1605,6 +1605,7 @@ export function FullscreenPlayer({
             resolved: splitsRead,
             hostHasRecipients: hasValue,
             positionSec,
+            askable: !!episode.feedId && !!episode.id,
             live: episode.liveStatus === 'live',
           })}
           open={valueOpen}

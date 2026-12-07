@@ -1325,7 +1325,7 @@ const OB3_CG = { startTime: 1904, duration: 141, remotePercentage: 99, remoteIte
 const OB3_UI = { startTime: 2047, duration: 210, remotePercentage: 99, remoteItem: { feedGuid: 'c75ecbc8-b61c-42f9-a178-5cb4f3419171', itemGuid: 'f0c37e23-ab1a-470c-b0bd-11716d0eeb3e' }, value: { type: 'lightning', method: 'lnaddress', recipients: [{ name: 'Sara Jade', type: 'lnaddress', address: 'sarajademusic@strike.me', split: 98, fee: false }, { name: 'MSP 2.0', type: 'lnaddress', address: 'musicsideproject@getalby.com', split: 1, fee: false }, { name: 'Podcastindex.org', type: 'lnaddress', address: 'podcastindex@getalby.com', split: 1, fee: false }] }, title: 'Under the Ice', feedId: 8136409, feedTitle: 'Under the Ice (Single)', episodeGuid: 'f0c37e23-ab1a-470c-b0bd-11716d0eeb3e', trackDuration: 211, feedMedium: 'music' };
 const OB3_RAW = [OB3_CG_RAW, OB3_UI_RAW];
 const OB3_RES = [OB3_CG, OB3_UI];
-const OB3 = (over) => ({ windows: OB3_RAW, resolved: OB3_RES, hostHasRecipients: true, ...over });
+const OB3 = (over) => ({ windows: OB3_RAW, resolved: OB3_RES, hostHasRecipients: true, askable: true, ...over });
 const ROW_SHOW = { kind: 'show' };
 const UI_AT = (trackPct, hostPct, split = OB3_UI) => ({ kind: 'track', split, trackPct, hostPct });
 const SHOWN_VECTORS = [
@@ -1348,6 +1348,15 @@ const SHOWN_VECTORS = [
     args: OB3({ resolved: undefined, positionSec: 2081 }), expect: { kind: 'pending' } },
   { label: 'inside a window, list read failed → unread, never the show',
     args: OB3({ resolved: null, positionSec: 2081 }), expect: { kind: 'unread' } },
+  // An episode with no `feedId` or no `id` is never asked: `useActiveSplit` goes
+  // idle and the boost pays the show. The read hook answers `null` (the FAILED
+  // state) there, so without `askable` the row promised a re-ask nothing makes.
+  { label: 'inside a window, nothing to ask with (no feedId/id) → unresolved: the show is paid',
+    args: OB3({ resolved: null, askable: false, positionSec: 2081 }), expect: { kind: 'unresolved' } },
+  { label: 'nothing to ask with, but a list in hand → still unresolved (the modal never reads it)',
+    args: OB3({ askable: false, positionSec: 2081 }), expect: { kind: 'unresolved' } },
+  { label: 'nothing to ask with, outside a window → the show', alsoNaive: true,
+    args: OB3({ resolved: null, askable: false, positionSec: 50 }), expect: ROW_SHOW },
   { label: 'outside a window, list not read yet → the show (nothing to wait for)', alsoNaive: true,
     args: OB3({ resolved: undefined, positionSec: 50 }), expect: ROW_SHOW },
   // The song is paid only when the RESOLVED window names someone; the modal
