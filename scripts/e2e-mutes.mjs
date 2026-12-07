@@ -240,6 +240,26 @@ const noticeText = async () => {
   })()`);
 };
 /** Press the notice's own load/retry button, in the open menu. */
+// Unmute one account through the account menu: "Muted accounts (N)" opens the
+// list in place on main; on ui-batch it is a row that opens its own screen.
+async function unmuteViaMenu(pubkeyHex) {
+  if (!await openAccountMenu()) return false;
+  await js(`(() => {
+    const m = [...document.querySelectorAll('[role="menu"]')].find((el) => /sign out/i.test(el.innerText || ''));
+    const row = m && (m.querySelector('[data-menu-row="muted"]')
+      || [...m.querySelectorAll('button')].find((b) => (b.textContent || '').trim().startsWith('Muted accounts (')));
+    if (row) row.click();
+    return !!row;
+  })()`);
+  await wait(500);
+  return js(`(() => {
+    const span = document.querySelector('li span[title=${JSON.stringify(nip19.npubEncode(pubkeyHex))}]');
+    const b = span && [...span.closest('li').querySelectorAll('button')].find((x) => /unmute/i.test(x.textContent || ''));
+    if (b) b.click();
+    return !!b;
+  })()`);
+}
+
 async function pressLoad() {
   await noticeText();
   return js(`(() => {
@@ -759,12 +779,27 @@ console.log('\n--- 5. A REAL NIP-46 bunker: no cold-start decrypt, and an error 
     const v = JSON.parse(localStorage.getItem(k)); v.updatedAt = Math.floor(Date.now() / 1000);
     localStorage.setItem(k, JSON.stringify(v)); localStorage.removeItem('e2e:no-ext'); return 1; })()`);
   const publishedBefore = published.length;
-  connectDelayMs = 8000;
+  // Long enough that the load's publish has fired and is waiting when the
+  // unmute below lands, short of LIST_SIGNER_WAIT_MS and the 30 s call timeout.
+  connectDelayMs = 14000;
   calls.length = 0;
   seen.length = 0;
   await send('Page.navigate', { url: APP });
-  await wait(20000);
+  // A CHANGE DURING THE WAIT. The debounce does not make runs take turns, so
+  // the unmute fires a second publish that waits beside the first, and both
+  // wake together when the bunker is back. A run that read the list before
+  // its wait signs the list as it was before the unmute, in the same second
+  // as the newer one, so the relay may keep either.
+  await wait(7000);
+  const dUnmuteAt = published.length;
+  const unmuted = await unmuteViaMenu(PUBLIC_MUTE);
+  check('D: the unmute was pressed while the bunker was still away', unmuted && !seen.includes('nip44_decrypt') && published.length === dUnmuteAt, true);
+  await wait(16000);
   const dPublished = published.slice(publishedBefore);
+  const dAfterUnmute = published.slice(dUnmuteAt);
+  check('D: lists were published after the unmute', dAfterUnmute.length > 0, true);
+  check('D: no list published after the unmute still names the unmuted account',
+    dAfterUnmute.some((e) => e.tags.some((t) => t[0] === 'p' && t[1] === PUBLIC_MUTE)), false);
   check('D: the load published the list (this device was ahead)', dPublished.length > 0, true);
   check('D: no published list names the private mute in a PUBLIC tag',
     dPublished.some((e) => e.tags.some((t) => t[0] === 'p' && t[1] === PRIVATE_MUTE)), false);

@@ -136,6 +136,12 @@ about a signer nobody had asked.
   fallback for a signer that lacks one), and the page's extension would still
   sign that. The load publishes by itself when this device is ahead of the relay
   and the half is one it has opened, so this needs no press to reach.
+- **Wait, then read the list** (`schedulePublishMuteList`). The debounce does
+  not make runs take turns, so a change during the wait fires a second run that
+  waits beside the first, and both sign when the adapter installs, in the same
+  second. A run that read its state before the wait signed the list from before
+  the change, and the relay could keep that one (the review gate found it; 5k D
+  unmutes during the wait and was red until the read moved).
 
 Pinned by `e2e:mutes` 5k: an extension in the page and the bunker 5 s late; no
 extension and the bunker 5 s late; a restore that ends `unreachable`, after

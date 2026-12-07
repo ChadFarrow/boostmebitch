@@ -449,6 +449,18 @@ export function schedulePublishMuteList(
     const onUnsent = slot.onUnsent;
     slot.onUnsent = undefined;
     try {
+      // WAIT, THEN READ. `publishMuteList` waits for a reconnecting bunker
+      // (up to LIST_SIGNER_WAIT_MS), and the debounce does not make runs take
+      // turns: a change made during that wait fires a SECOND run that waits
+      // too, and both wake together when the adapter installs. Reading the
+      // state before the wait let the first one sign the list as it was before
+      // the change — same second, so the relay could keep either, and a newer
+      // list on the relay than in the cache would then drop the change on the
+      // next load. Read after it, both carry the same, newest list
+      // (`e2e:mutes` 5k D).
+      if (!await waitForListSigner()) {
+        throw new Error('[mutes] the signer is not connected — nothing published');
+      }
       await publishMuteList(owner, getState(), relays, onPrivateContentKnown);
     } catch (e) {
       onUnsent?.();
