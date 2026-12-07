@@ -54,7 +54,7 @@
 import {
   inMusicHold, mergeEpisodeContents, musicHoldLeadSec, musicHoldSpans, payableLeg, payableSplit,
   redirectLegs, splitAtPosition, splitSats, splitTrackAndHost, streamAction, boostNoteTrack,
-  withFeedMediums, boostSentence, itemFeedGuid, boostAllLines, noteNamesClient,
+  withFeedMediums, boostSentence, itemFeedGuid, boostAllLines, noteNamesClient, splitsShownAt,
 } from '../lib/util.ts';
 import { replayVectors } from './replay-vectors.mjs';
 
@@ -1306,6 +1306,97 @@ console.log('\nwithFeedMediums — every vector replayed against filling remoteI
 replayVectors({
   vectors: MEDIUM_VECTORS,
   invoke: (which, v) => runMedium(which === 'real' ? realMedium : naiveMedium, v),
+  fail: failHold,
+});
+
+// ── splitsShownAt — the now-playing splits row ──────────────────────────────
+// What the row under BOOST says this second. It must name whoever a boost
+// pressed now pays, so it copies the boost modal's rule (`useActiveSplit` for
+// the song, `splitTrackAndHost` for the shares) — and a row that disagrees with
+// the payment is worse than no row.
+//
+// Wire vectors from The OnlyBoosts Social Hour, Ep. 003 (feedId 8125803,
+// episode 64290191949), the episode Chad sent on 2026-12-07 at 34:41 inside
+// "Under the Ice". RAW is `episode.valueTimeSplits` as `/api/feed` carries it;
+// RES is the same window as `/api/value-splits` resolves it (`image` left out).
+const OB3_CG_RAW = { startTime: 1904, duration: 141, remotePercentage: 99, remoteItem: { feedGuid: 'dfc51831-1d1b-4f06-80e3-2f7051dc4052', itemGuid: 'd8eb75d1-67fa-4179-9496-ad2957e146f2' }, value: null };
+const OB3_UI_RAW = { startTime: 2047, duration: 210, remotePercentage: 99, remoteItem: { feedGuid: 'c75ecbc8-b61c-42f9-a178-5cb4f3419171', itemGuid: 'f0c37e23-ab1a-470c-b0bd-11716d0eeb3e' }, value: null };
+const OB3_CG = { startTime: 1904, duration: 141, remotePercentage: 99, remoteItem: { feedGuid: 'dfc51831-1d1b-4f06-80e3-2f7051dc4052', itemGuid: 'd8eb75d1-67fa-4179-9496-ad2957e146f2' }, value: { type: 'lightning', method: 'lnaddress', recipients: [{ name: 'Strange Love', type: 'lnaddress', address: 'strangeloveofmusic@fountain.fm', split: 100, fee: false }, { name: 'MSP 2.0', type: 'lnaddress', address: 'musicsideproject@getalby.com', split: 1, fee: false }, { name: 'Podcastindex.org', type: 'lnaddress', address: 'podcastindex@getalby.com', split: 1, fee: false }] }, title: 'Country Gin', feedId: 7698614, feedTitle: 'Strange Love', episodeGuid: 'd8eb75d1-67fa-4179-9496-ad2957e146f2', trackDuration: 142, feedMedium: 'music' };
+const OB3_UI = { startTime: 2047, duration: 210, remotePercentage: 99, remoteItem: { feedGuid: 'c75ecbc8-b61c-42f9-a178-5cb4f3419171', itemGuid: 'f0c37e23-ab1a-470c-b0bd-11716d0eeb3e' }, value: { type: 'lightning', method: 'lnaddress', recipients: [{ name: 'Sara Jade', type: 'lnaddress', address: 'sarajademusic@strike.me', split: 98, fee: false }, { name: 'MSP 2.0', type: 'lnaddress', address: 'musicsideproject@getalby.com', split: 1, fee: false }, { name: 'Podcastindex.org', type: 'lnaddress', address: 'podcastindex@getalby.com', split: 1, fee: false }] }, title: 'Under the Ice', feedId: 8136409, feedTitle: 'Under the Ice (Single)', episodeGuid: 'f0c37e23-ab1a-470c-b0bd-11716d0eeb3e', trackDuration: 211, feedMedium: 'music' };
+const OB3_RAW = [OB3_CG_RAW, OB3_UI_RAW];
+const OB3_RES = [OB3_CG, OB3_UI];
+const OB3 = (over) => ({ windows: OB3_RAW, resolved: OB3_RES, hostHasRecipients: true, ...over });
+const ROW_SHOW = { kind: 'show' };
+const UI_AT = (trackPct, hostPct, split = OB3_UI) => ({ kind: 'track', split, trackPct, hostPct });
+const SHOWN_VECTORS = [
+  { label: 'before the first window → the show', alsoNaive: true,
+    args: OB3({ positionSec: 50 }), expect: ROW_SHOW },
+  { label: 'Chad\'s screenshot, 34:41 inside Under the Ice → the song at 99%, the show at 1%', alsoNaive: true,
+    args: OB3({ positionSec: 2081 }), expect: UI_AT(99, 1) },
+  { label: 'the second Country Gin ends (half-open) → the show', alsoNaive: true,
+    args: OB3({ positionSec: 2045 }), expect: ROW_SHOW },
+  { label: 'the first second of Under the Ice → the song', alsoNaive: true,
+    args: OB3({ positionSec: 2047 }), expect: UI_AT(99, 1) },
+  { label: 'after the last window → the show', alsoNaive: true,
+    args: OB3({ positionSec: 2257 }), expect: ROW_SHOW },
+  { label: 'a NaN position → the show', alsoNaive: true,
+    args: OB3({ positionSec: NaN }), expect: ROW_SHOW },
+  // The read's three states. Inside a window, neither "not read yet" nor "could
+  // not read" may list the show as the answer: a boost pressed then pays the
+  // song once the list lands (the modal waits), or asks again on open.
+  { label: 'inside a window, list not read yet → pending, never the show',
+    args: OB3({ resolved: undefined, positionSec: 2081 }), expect: { kind: 'pending' } },
+  { label: 'inside a window, list read failed → unread, never the show',
+    args: OB3({ resolved: null, positionSec: 2081 }), expect: { kind: 'unread' } },
+  { label: 'outside a window, list not read yet → the show (nothing to wait for)', alsoNaive: true,
+    args: OB3({ resolved: undefined, positionSec: 50 }), expect: ROW_SHOW },
+  // The song is paid only when the RESOLVED window names someone; the modal
+  // reads that as `'unresolved'` and pays the show.
+  { label: 'a window the resolver could not name (value null) → unresolved: the show is paid',
+    args: OB3({ resolved: [OB3_CG, { ...OB3_UI, value: null }], positionSec: 2081 }), expect: { kind: 'unresolved' } },
+  { label: 'a window whose block lists nobody → unresolved',
+    args: OB3({ resolved: [OB3_CG, { ...OB3_UI, value: { ...OB3_UI.value, recipients: [] } }], positionSec: 2081 }), expect: { kind: 'unresolved' } },
+  { label: 'a read that answered with no windows → unresolved, not the show unexplained',
+    args: OB3({ resolved: [], positionSec: 2081 }), expect: { kind: 'unresolved' } },
+  // The raw windows decide whether a window covers this second — `useActiveSplit`
+  // tests `episode.valueTimeSplits` first, then the resolved list.
+  { label: 'no raw window covers this second → the show, whatever the resolved list says',
+    args: OB3({ windows: [OB3_CG_RAW], positionSec: 2081 }), expect: ROW_SHOW },
+  // `positionSec > 0` is "is this episode playing" (`useActiveSplit`).
+  { label: 'position 0 under a window authored at 0 → the show',
+    args: OB3({ windows: [{ ...OB3_UI_RAW, startTime: 0 }], resolved: [{ ...OB3_UI, startTime: 0 }], positionSec: 0 }), expect: ROW_SHOW },
+  { label: 'a live item → the show (its song comes from the watcher, not a window)',
+    args: OB3({ positionSec: 2081, live: true }), expect: ROW_SHOW },
+  // The shares: `splitTrackAndHost`'s clamp and fold, as percentages.
+  { label: 'no remotePercentage → the song takes the whole boost', alsoNaive: true,
+    args: OB3({ resolved: [OB3_CG, { ...OB3_UI, remotePercentage: undefined }], positionSec: 2081 }),
+    expect: UI_AT(100, 0, { ...OB3_UI, remotePercentage: undefined }) },
+  { label: 'remotePercentage 150 → clamped to 100',
+    args: OB3({ resolved: [OB3_CG, { ...OB3_UI, remotePercentage: 150 }], positionSec: 2081 }),
+    expect: UI_AT(100, 0, { ...OB3_UI, remotePercentage: 150 }) },
+  { label: 'remotePercentage NaN → the whole boost, as splitTrackAndHost reads it',
+    args: OB3({ resolved: [OB3_CG, { ...OB3_UI, remotePercentage: NaN }], positionSec: 2081 }),
+    expect: UI_AT(100, 0, { ...OB3_UI, remotePercentage: NaN }) },
+  { label: 'remotePercentage 0 → the show only',
+    args: OB3({ resolved: [OB3_CG, { ...OB3_UI, remotePercentage: 0 }], positionSec: 2081 }), expect: ROW_SHOW },
+  { label: 'remotePercentage -5 → clamped to 0 → the show only',
+    args: OB3({ resolved: [OB3_CG, { ...OB3_UI, remotePercentage: -5 }], positionSec: 2081 }), expect: ROW_SHOW },
+  { label: 'a show with no recipients → the song takes it all (nobody to take the rest)',
+    args: OB3({ hostHasRecipients: false, positionSec: 2081 }), expect: UI_AT(100, 0) },
+];
+// The surface written the obvious way: the resolved window at this second, its
+// percentage as written, and the show otherwise.
+const naiveShown = (a) => {
+  const split = splitAtPosition(a.resolved ?? [], a.positionSec);
+  if (!split) return ROW_SHOW;
+  const p = split.remotePercentage ?? 100;
+  return { kind: 'track', split, trackPct: p, hostPct: 100 - p };
+};
+console.log('\nsplitsShownAt — the now-playing splits row names who a boost pays this second');
+for (const v of SHOWN_VECTORS) check(v.label, splitsShownAt(v.args), v.expect);
+replayVectors({
+  vectors: SHOWN_VECTORS,
+  invoke: (which, v) => JSON.stringify((which === 'real' ? splitsShownAt : naiveShown)(v.args)),
   fail: failHold,
 });
 
