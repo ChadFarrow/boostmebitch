@@ -11,15 +11,20 @@
 // long-lived branch needs a revert, and docs/ops.md records how a later re-merge
 // of a reverted feature loses code on a green build. A rebuild leaves no trace.
 //
-// WHY THIS NEVER PUSHES: every push in this workspace asks Chad first, through
-// a hook that reads the command line. A script that pushes from inside itself is
-// invisible to that hook, so this one prints the command and stops.
+// WHY THIS NEVER PUSHES: every push in this workspace goes through a hook that
+// reads the command line. A script that pushes from inside itself is invisible
+// to that hook, so this one prints the command and stops.
 //
-// WHY THE PRINTED LEASE NAMES A SHA: a bare `--force-with-lease` compares with
-// `origin/beta`, and every fetch moves that ref. So after any fetch, a stale
-// rebuild on one machine overwrites the list the other machine pushed, with no
-// message. The sha here is the `origin/beta` the list was read from. An empty
-// sha means the push expects no `beta` on origin at all.
+// WHY THE RESULT IS A NEW COMMIT ON TOP OF `origin/beta`: the rebuilt tree goes
+// into a commit whose first parent is the `origin/beta` the list was read from,
+// and whose second parent is the rebuild itself (so `origin/main` stays its
+// ancestor). The push is then a fast-forward, the same method as `alpha`:
+// - a plain push of `beta` runs with no box (Chad's exception in the push
+//   guard), so an agent rebuilds beta after each merge into `main` (CLAUDE.md);
+// - a stale rebuild cannot overwrite the list the other machine pushed: git
+//   refuses it as a non-fast-forward. A force push needed a lease with a sha for
+//   that, because a bare `--force-with-lease` follows every fetch.
+// The tree is still built from scratch, so a dropped PR leaves no trace in it.
 //
 // WHY THE LIST LIVES ON `beta` AND IS READ FROM `origin/beta`: a change to the
 // list needs no PR into `main`, and the two machines read one list. The cost is
@@ -32,6 +37,13 @@
 // the patch id, so merging that branch again conflicts with its own change on
 // `main`. A `gh` failure stops the run for the same reason: a guess here reads
 // as a real conflict between two PRs.
+//
+// WHY `rebuild` LEAVES A BROKEN BRANCH OUT AND GOES ON: it runs after every
+// merge into `main`, from a task that is about something else. A listed branch
+// that no longer merges, or is gone from origin, must not hold beta back from
+// `main`. It stays on the list, so the next rebuild tries it again, and the run,
+// the list file and the commit name it. `add` and `drop` still stop: there a
+// person chose the list and waits for the answer.
 
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -81,6 +93,15 @@ function readList(ref) {
   const r = run('git', ['show', `${ref}:${LIST_FILE}`], root);
   if (!r.ok) return [];
   return r.out.split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
+}
+
+const LEFT_NOTE = '# Left out of this build: ';
+/** The branches the last rebuild could not merge, as its list file names them. */
+function readLeft(ref) {
+  const r = run('git', ['show', `${ref}:${LIST_FILE}`], root);
+  if (!r.ok) return null;
+  const line = r.out.split('\n').find((l) => l.startsWith(LEFT_NOTE));
+  return line ? line.slice(LEFT_NOTE.length) : null;
 }
 
 /**
@@ -146,34 +167,56 @@ function pruneMerged(list) {
   });
 }
 
-function buildBeta(list) {
-  for (const name of list) {
-    if (!shaOf(`refs/remotes/origin/${name}`)) {
-      throw new Stop(`${name} is on the list, but it is not a branch on origin. Drop it, or push it again.`);
-    }
-  }
+/**
+ * Builds the rebuild in a temporary worktree and returns its sha, with the
+ * branches it left out. With `keepGoing` a branch that is gone from origin or
+ * does not merge is left out; without it, the run stops.
+ */
+function buildBeta(list, keepGoing) {
+  const left = [];
+  const leaveOut = (name, why) => {
+    if (!keepGoing) throw new Stop(why);
+    left.push({ name, why });
+  };
+  const present = list.filter((name) => {
+    if (shaOf(`refs/remotes/origin/${name}`)) return true;
+    leaveOut(name, `${name} is on the list, but it is not a branch on origin. Drop it, or push it again.`);
+    return false;
+  });
   const dir = mkdtempSync(join(tmpdir(), 'bmb-beta-'));
   try {
     git(['worktree', 'add', '--quiet', '--detach', dir, 'origin/main']);
-    for (const name of list) {
+    const merged = [];
+    for (const name of present) {
       const r = run('git', ['merge', '--quiet', '--no-ff', '--no-edit', '-m', `beta: merge ${name}`, `origin/${name}`], dir);
       if (!r.ok) {
         const files = run('git', ['diff', '--name-only', '--diff-filter=U'], dir).out;
         run('git', ['merge', '--abort'], dir);
-        throw new Stop(`${name} does not merge. Fix this on the PR branch, and run this again.\n${files || r.err}`);
+        leaveOut(name, `${name} does not merge. Fix this on the PR branch (merge main into it), and run this again.\n${files || r.err}`);
+        continue;
       }
+      merged.push(name);
       console.log(`Merged ${name}.`);
     }
     const header = '# Written by scripts/beta.mjs. One branch per line, merged in this order.\n';
-    writeFileSync(join(dir, LIST_FILE), header + list.map((n) => `${n}\n`).join(''));
+    const note = left.length ? `${LEFT_NOTE}${left.map((l) => l.name).join(', ')}\n` : '';
+    writeFileSync(join(dir, LIST_FILE), header + note + list.map((n) => `${n}\n`).join(''));
     git(['add', LIST_FILE], dir);
-    git(['commit', '--quiet', '-m', `beta: ${list.length} branches`, '-m', list.join('\n') || '(none)'], dir);
-    return git(['rev-parse', 'HEAD'], dir);
+    const subject = left.length ? `beta: ${merged.length} of ${list.length} branches` : `beta: ${list.length} branches`;
+    const body = (merged.join('\n') || '(none)') + (left.length ? `\n\nLeft out:\n${left.map((l) => l.name).join('\n')}` : '');
+    git(['commit', '--quiet', '-m', subject, '-m', body], dir);
+    return { sha: git(['rev-parse', 'HEAD'], dir), subject, body, left };
   } finally {
     run('git', ['worktree', 'remove', '--force', dir], root);
     run('git', ['worktree', 'prune'], root);
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+/** The rebuild's tree in a commit on top of `origin/beta`, so the push is a fast-forward. */
+function onTopOf(originBeta, built) {
+  if (!originBeta) return built.sha;
+  return git(['commit-tree', `${built.sha}^{tree}`, '-p', originBeta, '-p', built.sha, '-m', built.subject, '-m', built.body]);
 }
 
 function main() {
@@ -194,6 +237,8 @@ function main() {
   warnIfLocalDiffers(originBeta);
   if (cmd === 'list') {
     console.log(list.length ? list.join('\n') : '(the list is empty)');
+    const left = originBeta ? readLeft('origin/beta') : null;
+    if (left) console.log(`Left out of the last build (they did not merge): ${left}`);
     return;
   }
 
@@ -201,12 +246,15 @@ function main() {
 
   const changed = cmd === 'rebuild' ? list : applyChange(cmd, names, list);
   const next = pruneMerged(changed);
-  const sha = buildBeta(next);
+  const built = buildBeta(next, cmd === 'rebuild');
+  const sha = onTopOf(originBeta, built);
   git(['branch', '--force', 'beta', sha]);
 
-  console.log(`\nLocal beta is ${sha.slice(0, 7)}, with ${next.length} branches:`);
-  for (const name of next) console.log(`  ${name}`);
-  console.log(`\nPush it with:\ngit push --force-with-lease=beta:${originBeta ?? ''} origin beta`);
+  const inBuild = next.filter((name) => !built.left.some((l) => l.name === name));
+  console.log(`\nLocal beta is ${sha.slice(0, 7)}, with ${inBuild.length} branches:`);
+  for (const name of inBuild) console.log(`  ${name}`);
+  for (const l of built.left) console.log(`\nLeft out ${l.name}. It stays on the list, so the next rebuild tries it again.\n${l.why}`);
+  console.log(`\nPush it with a plain push (a fast-forward; if git refuses it, origin/beta moved: run this again):\ngit push origin beta`);
 }
 
 try {

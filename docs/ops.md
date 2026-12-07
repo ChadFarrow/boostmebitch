@@ -524,30 +524,59 @@ never changes the production deployment. **`beta` is `origin/main` plus the PR
 branches listed in `.beta-branches`, and it is rebuilt from scratch each time.**
 That file exists only on `beta`.
 
+**Three sites, three jobs (Chad, 2026-12-07):** `www` (`main`) is the live
+site, and a major site change goes straight to `main`; alpha (`ui-batch`) is for
+really crazy experiments; beta is for things people can check out that Chad is
+not sure are needed yet. **So beta is `main` plus only the PRs Chad picks to show
+people, never `ui-batch`** (Chad dropped it from the list on 2026-12-07; alpha has
+it). **Beta follows `main`**: after every merge into `main`, the agent that merged
+rebuilds it (Chad, 2026-12-07: "an agent makes beta rebuild from main after each
+merge, like alpha").
+
 ```bash
 npm run beta -- list
 npm run beta -- add 512 507 505     # a PR number or a branch name
 npm run beta -- drop 505
-npm run beta -- rebuild             # after main or a listed branch moved
+npm run beta -- rebuild             # after each merge into main (CLAUDE.md), or when a listed branch moved
+git push origin beta                # the plain push each command prints
 npm run beta:test                   # the script against real git, no network
 ```
 
-The script works in a temporary worktree, so the checkout it runs from does not
-change, and it moves only the local `beta`. **It never pushes**: it prints
-`git push --force-with-lease=beta:<sha> origin beta`, because a push from inside a
-script is invisible to the hook that asks Chad first. The sha is the `origin/beta`
-the list was read from: a bare `--force-with-lease` compares with whatever the last
-fetch left, so it lets a stale rebuild overwrite the other machine's list. It drops an entry whose PR is merged,
-because a squash merge changes the patch id and merging that branch again
-conflicts with its own change on `main`.
+**After your PR merges into `main`, rebuild beta.** Beside the standing step for
+`ui-batch` (merge `main` into it, then push the new `alpha` commit), run
+`npm run beta -- rebuild` and the `git push origin beta` it prints, each as its own
+command. It is a plain fast-forward, the same method as `alpha`, so the push guard
+shows no box (Chad's exception for `beta`, 2026-11-17) and Chad has no step. If git
+refuses it, another rebuild reached `origin/beta` first: run the rebuild again. **A
+merge that Chad makes on GitHub himself starts no rebuild**: beta gets it at the
+next agent merge, or run the two commands by hand.
 
+The script works in a temporary worktree, so the checkout it runs from does not
+change, and it moves only the local `beta`. **It never pushes**: a push from inside
+a script is invisible to the hook that reads each command. **The rebuilt tree goes
+into a commit whose first parent is the `origin/beta` the list was read from** (the
+second parent is the rebuild, so `origin/main` stays an ancestor). So the push is a
+fast-forward: no force, no box, and a stale rebuild from the other machine is
+refused as a non-fast-forward instead of overwriting the list it pushed. The tree
+is still built from scratch, so a dropped PR leaves no trace in it. It drops an
+entry whose PR is merged, because a squash merge changes the patch id and merging
+that branch again conflicts with its own change on `main`.
+
+- **`rebuild` leaves a broken branch out and goes on.** A listed branch that no
+  longer merges on top of `main`, or that is gone from origin, is left out of that
+  build. It stays on the list, so the next rebuild tries it again, and the output,
+  the commit and the list file (`# Left out of this build: ...`) name it;
+  `npm run beta -- list` shows it too. Tell Chad which branch was left out. Beta
+  never holds a half-merged branch. `add` and `drop` still stop on such a branch.
 - **Fix a conflict on the PR branch**, usually by merging `main` into it, so the
-  next rebuild stays clean. A rebuild keeps no resolutions.
+  next rebuild takes it again. A rebuild keeps no resolutions.
 - **`beta` never merges into `main`.** Each feature still lands through its own
   PR. The script refuses to run if `.beta-branches` ever appears on `origin/main`.
 - **The list is read from `origin/beta`**, so both machines agree. A second `add`
   before a push starts from the old list, and each command warns, naming what local
   `beta` holds.
+- **Each rebuild is a new commit, so Vercel builds beta after every merge into
+  `main`**, on the `boostmebitch` project and as a plain preview on `boostmebuddy`.
 
 **Beta protects the code, not the data.** It uses the same relays, the same
 `SITE_NOSTR_SK` and real sats. Favorites (kind:10333) and the kind:30078 wallet
