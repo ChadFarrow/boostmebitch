@@ -69,6 +69,7 @@ import {
   payableValue,
   boostGate,
   boostButtonTitle,
+  boostClosedLine,
   playsAsTracks,
   transcriptWord,
   showShareUrl,
@@ -719,6 +720,9 @@ export function FullscreenPlayer({
   const [liveTab, setLiveTab] = useState<LiveTab>('chat');
   const [liveTabChannel, setLiveTabChannel] = useState<string | null>(null);
   const liveTabsId = useId();
+  // The closed BOOST's reason line (`boostClosedLine`), named by the button it
+  // explains.
+  const boostReasonId = useId();
   // How many songs this broadcast has played, so PLAYED is a tab only when it
   // has rows. The same log <LivePlayedTracks> reads.
   const livePlayedCount = useSyncExternalStore(
@@ -1627,10 +1631,30 @@ export function FullscreenPlayer({
       disabled={!hasValue}
       className={`btn-bolt ${layout} disabled:opacity-40 disabled:cursor-not-allowed`}
       title={boostButtonTitle(boost, 'Episode')}
+      aria-describedby={boostClosedLine(boost, 'Episode') ? boostReasonId : undefined}
     >
       <BoltIcon /> BOOST
     </button>
   );
+  // WHY BOOST IS CLOSED, IN WORDS ON THE SCREEN (`boostClosedLine`). The title
+  // above is all there was, and a phone never shows a title: a dim BOOST read as
+  // "the wallet is not connected" (Chad, 2026-12-07, iPhone, a feed with no
+  // value block). Nothing for an open BOOST or a pending read, which keeps its
+  // own "Checking splits…" row below.
+  //
+  // INSIDE THE BOOST LINE (`controlsRef`), never in `valueBlock` under it: the
+  // cover takes the slack down to 12px under that line, so a row below it is
+  // under the fold on a phone. Inside, the slack measure counts it and the
+  // cover gives up its height, which is the trade docs/ui.md makes for BOOST.
+  const boostReason = (noun: 'Episode' | 'Stream', layout: string) => {
+    const line = boostClosedLine(boost, noun);
+    if (!line) return null;
+    return (
+      <p id={boostReasonId} data-boost-closed={boost.reason} className={`text-xs text-muted leading-snug ${layout}`}>
+        {line}
+      </p>
+    );
+  };
   // THE PAGE THE PAGER OPENS ON: PLAYER, the art first (Chad, 2026-11-24: "I
   // want the [art] to be the first thing people see … then they can swipe over
   // to the chat"). The pager remounts on a turn of the phone across 640px, so
@@ -1913,6 +1937,9 @@ export function FullscreenPlayer({
                 <TransportControls size="lg" playOnly />
                 {boostButton('justify-self-end')}
               </div>
+              {/* Its own line under the bar's grid: BOOST's cell is ~108px at
+                  320, too narrow for a sentence beside it. */}
+              {boostReason('Episode', 'text-right')}
             </div>
           }
         />
@@ -1959,6 +1986,7 @@ export function FullscreenPlayer({
                   disabled={!hasValue}
                   className="btn-bolt flex-1 min-w-[7rem] disabled:opacity-40 disabled:cursor-not-allowed"
                   title={boostButtonTitle(boost, 'Stream')}
+                  aria-describedby={boostClosedLine(boost, 'Stream') ? boostReasonId : undefined}
                 >
                   <BoltIcon /> BOOST
                 </button>
@@ -1971,6 +1999,7 @@ export function FullscreenPlayer({
                     2026-12-05); the slider beside it from lg:. Stretched to
                     the row, so the square is as tall as SHARE. */}
                 <VolumeControl className="inline-flex self-stretch" />
+                {boostReason('Stream', 'basis-full')}
               </div>
             </div>
             <div className="flex-1 min-h-0">
@@ -2099,6 +2128,10 @@ export function FullscreenPlayer({
                 {/* With the IRC chat a live item has no skip buttons, so
                     BOOST shares the transport's line and the chat keeps it. */}
                 {boostButton(showIrc ? 'flex-1' : 'basis-full sm:basis-auto sm:flex-1')}
+                {/* A line of its own under BOOST, inside this measured block;
+                    `-mt-1` takes the row gap from 12px to 8px, so it reads as
+                    BOOST's caption, not as the next control. */}
+                {boostReason('Episode', 'basis-full -mt-1 text-center sm:text-right')}
               </div>
             </div>
 
