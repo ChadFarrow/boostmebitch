@@ -35,7 +35,7 @@
 //
 // It needs the network: the episode comes from Podcast Index through the app's
 // routes.
-import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { WEBLN_PRESENT, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { createRelay } from './local-relay.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip04, nip19, nip44 } from 'nostr-tools';
 
@@ -59,6 +59,12 @@ page.on((m) => {
 });
 await send('Page.enable');
 await send('Runtime.enable');
+// A wallet is present from the first page on, so BOOST and ZAP open their own
+// dialog alone: with none, the wallet modal opens over it (WEBLN_PRESENT,
+// scripts/cdp.mjs), and DIALOG, the first dialog, would close under a wallet
+// that stays. It survives each localStorage.clear(): it lives in the page, not
+// in storage. Section 5 installs its own WebLN, which runs after this one.
+await send('Page.addScriptToEvaluateOnNewDocument', { source: WEBLN_PRESENT });
 
 // ---- helpers ----------------------------------------------------------------
 const DIALOG = `document.querySelector('[role="dialog"]')`;

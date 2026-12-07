@@ -37,7 +37,7 @@
 
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { finalizeEvent, generateSecretKey, getPublicKey, nip44 } from 'nostr-tools';
+import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44 } from 'nostr-tools';
 import { createRelay } from './local-relay.mjs';
 import { MINI_BAR, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 
@@ -338,6 +338,64 @@ t.ok('the button is at least 24x24', btn.w >= 24 && btn.h >= 24, JSON.stringify(
 await shot('wallet-first-boostall-phone.png');
 await js(`(${ALL_CONNECT}).click()`);
 t.ok('the button opens the wallet over it', await stackIs(['boostall', 'wallet']), JSON.stringify(await stack()));
+t.ok('both close', await closeAll());
+
+// -----------------------------------------------------------------------------
+console.log('\n7b. Amber, browser: a tap on NWC as the wallet appears is not consent to read the backup');
+// -----------------------------------------------------------------------------
+// The wallet now opens by itself, so the second tap of a double-tap on BOOST
+// can land on a picker row. Under a signer that may not decrypt unattended,
+// the NWC form reads the backup on mount only after a CHOSEN tap, and Amber
+// shows that read in clear (PICK_SETTLE_MS, components/wallet-modal.tsx). No
+// Amber exists here and none is asked: the read is a REQ for the NWC d-tag on
+// the local relay, which holds no backup, so nothing is decrypted.
+const amberNpub = nip19.npubEncode(getPublicKey(generateSecretKey()));
+const nwcReqs = [];
+const stopReqWatch = on((m) => {
+  if (m.method === 'Network.webSocketFrameSent' && (m.params.response?.payloadData ?? '').includes('boostmebitch:wallet:nwc')) nwcReqs.push(1);
+});
+await phone();
+await go(`/?podcast=${BOWL}`, `
+  localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify([`ws://127.0.0.1:${relayPort}`]))});
+  localStorage.setItem('bmb:npub', ${JSON.stringify(amberNpub)});
+  localStorage.setItem('bmb:signer', 'amber')`);
+t.ok('an episode plays', await playFirst());
+await until(`(() => { const b = ${MINI_BOOST}; return !!b && !b.disabled; })()`, 20000);
+await wait(2000);
+nwcReqs.length = 0;
+const NWC_ROW = `[...(${DIALOGS}.at(-1)?.querySelectorAll('button') ?? [])].find((b) => b.innerText.includes('Connect a Lightning wallet you already have'))`;
+// BOOST, then the NWC row the moment it exists: one evaluation, so no CDP
+// round trip sits between the wallet appearing and the tap.
+const tapAfter = await js(`new Promise((done) => {
+  ${MINI_BOOST}.click();
+  const t0 = performance.now();
+  const tick = () => {
+    const row = ${NWC_ROW};
+    if (row && ${DIALOGS}.length === 2) { row.click(); done(Math.round(performance.now() - t0)); }
+    else if (performance.now() - t0 > 8000) done(null);
+    else requestAnimationFrame(tick);
+  };
+  tick();
+})`);
+t.ok('the wallet stacked and the NWC row was tapped within 500 ms', tapAfter !== null && tapAfter < 500, String(tapAfter));
+const WITHHELD = `(() => { const d = ${DIALOGS}.at(-1); return !!d && /read\\s+automatically/.test(d.innerText) && /Restore from Nostr backup/.test(d.innerText); })()`;
+t.ok('the NWC form opens, saying the backup was not read', await until(`!!(${NWC_FIELD}) && ${WITHHELD}`, 8000),
+  (await js(`${DIALOGS}.at(-1)?.innerText`))?.slice(0, 400));
+await shot('wallet-first-amber-fasttap-phone.png');
+await wait(3000);
+t.equal('the fast tap read no backup (no signer request)', nwcReqs.length, 0);
+// The same tap, made after the picker settled, is a choice: the read starts.
+await js(`[...${DIALOGS}.at(-1).querySelectorAll('button')].find((b) => /back/i.test(b.innerText)).click()`);
+await until(`!!(${NWC_ROW})`, 5000);
+await wait(800);
+await js(`(${NWC_ROW}).click()`);
+t.ok('a settled tap opens the form with no note', await until(`!!(${NWC_FIELD}) && !${WITHHELD}`, 8000));
+const readStarted = async () => {
+  for (let i = 0; i < 40; i++) { if (nwcReqs.length > 0) return true; await wait(250); }
+  return false;
+};
+t.ok('and reads the backup (so the check above measured something)', await readStarted());
+stopReqWatch();
 t.ok('both close', await closeAll());
 
 // -----------------------------------------------------------------------------

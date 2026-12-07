@@ -2,7 +2,7 @@
 
 import { useWalletChange } from '@/lib/use-wallet-change';
 import dynamic from 'next/dynamic';
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { ModalShell } from './modal-shell';
 import { hasNwc } from '@/lib/v4v/nwc-state';
 import { hasSpark, sparkAvailable, sparkLastFailure, subscribeSparkFailure } from '@/lib/v4v/spark';
@@ -25,12 +25,23 @@ type Rail = 'nwc' | 'spark' | 'webln';
 // `picked`: a tap in the picker chose this form. False when the modal opened
 // straight on it because the picker would have had one row — that tap is what
 // consents to the form's backup read, so without it the read waits for one.
+// Also false for a tap in the picker's first PICK_SETTLE_MS on screen (below).
 type WalletView =
   | { kind: 'picker'; switching: boolean }
   | { kind: 'connecting'; rail: Rail; switching: boolean; picked: boolean }
   | { kind: 'connected' };
 
 type PickerRow = { rail: Rail; icon: string; title: string; desc: string };
+
+// A tap this soon after the picker appeared is not consent to a backup read.
+// The picker now opens BY ITSELF over a pay dialog with no wallet
+// (`useWalletFirst`), so the second tap of a double-tap on a BOOST can land on
+// a row one frame later — and under a signer that may not decrypt unattended
+// (Amber, a bunker) the NWC form's read on mount puts the connection string in
+// the signer's approval sheet. Such a tap still opens the form (it is never
+// dropped); the read waits for the form's own Restore button, as after the
+// one-row skip. A person reads "Connect a wallet" before tapping: far longer.
+const PICK_SETTLE_MS = 500;
 
 // The rows the picker offers. Read per call, not captured: an extension can
 // inject `window.webln` after the modal mounted.
@@ -118,6 +129,12 @@ export function WalletModal({ onClose }: Props) {
   const backRef = useRef<HTMLButtonElement>(null);
   const rowRefs = useRef<Partial<Record<Exclude<Screen, 'main'>, HTMLButtonElement | null>>>({});
   const lastScreen = useRef<Screen>('main');
+  // When the picker last came on screen. A layout effect runs before the
+  // browser paints or dispatches the next input, so no tap can beat it.
+  const pickerShownAt = useRef(0);
+  useLayoutEffect(() => {
+    if (view.kind === 'picker') pickerShownAt.current = performance.now();
+  }, [view.kind]);
   // Sync view when wallet state changes externally (e.g. auto-restore completes
   // after the modal is already open, or a disconnect fires from outside).
   useWalletChange(() => {
@@ -153,7 +170,8 @@ export function WalletModal({ onClose }: Props) {
       return;
     }
     if (rail === 'webln') { void handleWeblnPickerClick(switching); return; }
-    setView({ kind: 'connecting', rail, switching, picked: true });
+    const settled = performance.now() - pickerShownAt.current >= PICK_SETTLE_MS;
+    setView({ kind: 'connecting', rail, switching, picked: settled });
   }
 
   async function handleWeblnPickerClick(switching: boolean) {
