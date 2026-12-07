@@ -48,13 +48,8 @@ import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import {
   PROXY_LENGTH_HEADER,
-  PROXY_START_HEADER,
-  PROXY_TOTAL_HEADER,
-  PROXY_VALIDATOR_HEADER,
   audioProxyHeaders,
-  endedLong,
   endedShort,
-  pieceVerdict,
   proxyBodyLength,
   statedDownloadBytes,
 } from '../lib/downloads/download-rules.ts';
@@ -109,10 +104,6 @@ const VECTORS = {
   // with or without a length — Next's own behaviour, measured, kept so that a
   // Next that starts ending such a body cleanly is caught here.
   'cut-error': { upstream: { 'content-type': 'audio/mpeg', 'content-length': String(SOUNDHELIX) }, send: SOUNDHELIX / 2 | 0, end: 'error', alsoNaive: true },
-  // THE REST OF A FILE (`?from=1000`): the host's 206 for `Range: bytes=1000-`.
-  // Its length is the piece's, and where it starts, the file's total and the
-  // validator must reach the client, or no piece can ever be joined.
-  piece: { upstream: { 'content-type': 'audio/mpeg', 'content-range': `bytes 1000-${SOUNDHELIX - 1}/${SOUNDHELIX}`, etag: '"soundhelix-1"' }, from: 1000, send: SOUNDHELIX - 1000, end: 'close' },
 };
 
 function body(bytes, end) {
@@ -134,8 +125,7 @@ function body(bytes, end) {
 const server = createServer(async (rawReq, rawRes) => {
   const [, impl, name] = rawReq.url.split('/');
   const v = VECTORS[name];
-  const up = new Headers(v.upstream);
-  const headers = impl === 'naive' ? naive.headers(up) : shipping.headers(up, v.from ? pieceVerdict(206, up, v.from) : null);
+  const headers = (impl === 'naive' ? naive : shipping).headers(new Headers(v.upstream));
   const response = new Response(body(v.send, v.end), { status: 200, headers });
   try {
     await sendResponse(new NodeNextRequest(rawReq), new NodeNextResponse(rawRes), response);
@@ -181,7 +171,6 @@ function judge(name, r) {
   const v = VECTORS[name];
   switch (name) {
     case 'whole':
-    case 'piece':
       if (r.outcome !== 'accepted') return `a whole file was ${r.outcome} (${r.why ?? ''})`;
       if (r.received !== v.send) return `received ${r.received} of ${v.send}`;
       if (r.stated !== v.send) return `the client read a length of ${r.stated}, not ${v.send}: no progress bar, no room check`;
@@ -225,20 +214,6 @@ console.log('\nThe headers the builder moved out of the route still arrive');
   for (const [k, val] of Object.entries(want)) {
     if (r.wire?.[k] !== val) fail(`${k} arrived as ${JSON.stringify(r.wire?.[k])}, not ${val}`);
     else ok(`${k}: ${val}`);
-  }
-  const p = await download('shipping', 'piece');
-  const pieceWant = {
-    [PROXY_LENGTH_HEADER.toLowerCase()]: String(SOUNDHELIX - 1000),
-    [PROXY_START_HEADER.toLowerCase()]: '1000',
-    [PROXY_TOTAL_HEADER.toLowerCase()]: String(SOUNDHELIX),
-    [PROXY_VALIDATOR_HEADER.toLowerCase()]: '"soundhelix-1"',
-  };
-  const firstWant = { [PROXY_START_HEADER.toLowerCase()]: '0', [PROXY_TOTAL_HEADER.toLowerCase()]: String(SOUNDHELIX) };
-  for (const [which, got, w] of [['piece', p, pieceWant], ['whole', r, firstWant]]) {
-    for (const [k, val] of Object.entries(w)) {
-      if (got.wire?.[k] !== val) fail(`${which}: ${k} arrived as ${JSON.stringify(got.wire?.[k])}, not ${val}`);
-      else ok(`${which}: ${k}: ${val}`);
-    }
   }
 }
 
@@ -290,12 +265,6 @@ console.log('\nThe pure rules, as recorded calls');
     [endedShort, [true, 100, null], false],
     // Direct from a host: a gzipped mp3 decodes SHORTER than its header and is whole.
     [endedShort, [false, 900, 1000], false],
-    // More than the stated total, through our route: not the file it said.
-    [endedLong, [true, 201, 200], true],
-    [endedLong, [true, 200, 200], false],
-    [endedLong, [true, 900, null], false],
-    // A host's own answer is not judged: decoded gzip is any length.
-    [endedLong, [false, 1100, 1000], false],
   ];
   for (const [fn, args, want] of calls) {
     const got = fn(...args);
@@ -312,13 +281,10 @@ console.log('\nThe route and the client use the leaf, not a copy');
   const route = readFileSync(new URL('../app/api/audio/route.ts', import.meta.url), 'utf8');
   const cache = readFileSync(new URL('../lib/downloads/downloads-cache.ts', import.meta.url), 'utf8');
   const scans = [
-    [route, /audioProxyHeaders\(upstream\.headers, piece\)/, true, 'route.ts builds its headers with audioProxyHeaders(upstream.headers, piece)'],
-    [route, /pieceVerdict\(upstream\.status, upstream\.headers, from\)/, true, 'route.ts checks a piece with pieceVerdict'],
-    [route, /endPieceAt\(upstream\.body,/, true, 'route.ts ends its body with endPieceAt'],
+    [route, /audioProxyHeaders\(upstream\.headers\)/, true, 'route.ts builds its headers with audioProxyHeaders(upstream.headers)'],
     [route, /new Headers\(|headers\.set\(/, false, 'route.ts sets no header of its own on the streamed response'],
     [cache, /statedDownloadBytes\(res\.headers, proxied\)/, true, 'downloads-cache.ts reads the length with statedDownloadBytes(res.headers, proxied)'],
     [cache, /endedShort\(proxied, receivedBytes, totalBytes\)/, true, 'downloads-cache.ts counts the bytes with endedShort'],
-    [cache, /endedLong\(proxied, receivedBytes, totalBytes\)/, true, 'downloads-cache.ts refuses a longer file with endedLong'],
     [cache, /\.get\(['"]content-length['"]\)/i, false, "downloads-cache.ts reads no 'content-length' itself"],
   ];
   for (const [src, re, present, label] of scans) {

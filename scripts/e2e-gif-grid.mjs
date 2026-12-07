@@ -25,7 +25,7 @@
 
 import { register } from 'node:module';
 import { readFileSync } from 'node:fs';
-import { WEBLN_PRESENT, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 
 register('./e2e-resolve-hook.mjs', import.meta.url);
 
@@ -286,9 +286,6 @@ on(async (m) => {
     });
   } catch { /* the page navigated away under a paused request */ }
 });
-// A wallet is present, so BOOST opens its modal alone: this script is about the
-// GIF picker inside it, not the wallet (WEBLN_PRESENT, scripts/cdp.mjs).
-await send('Page.addScriptToEvaluateOnNewDocument', { source: WEBLN_PRESENT });
 // Every <video> the page ever makes, counted from before any app script runs.
 await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
   window.__videosMade = 0;

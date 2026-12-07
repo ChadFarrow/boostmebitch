@@ -134,74 +134,11 @@ the enclosure answers this in one command.
   only ever makes a Blob of it, and reflecting a hostile host's `text/html` would
   let it execute in *our* origin, which holds the NWC credential and the nsec. Same
   reasoning `/api/transcript` states for its `text/plain`.
-- **`maxDuration = 300`, and a slow file comes in PIECES.** A download used to be one
-  long streamed response, and 90 MB at 300 KB/s is 300 s — but the largest episodes
-  here are 200 MB and more, so a host under about 700 KB/s never fitted. **It was hit
-  on 2026-12-05** (Chad, Firefox): a 222 MB episode from a host with no CORS, at about
-  94 KB/s, went red at 28 MB, and the runtime log of the `ui-batch` deploy held four
-  "Task timed out after 300 seconds" lines. The fix is the one this bullet always
-  named, range-chunked requests from the client, and Chad accepted its cost ("do the
-  Vercel pieces for slow episodes"): see "A slow proxied download, in pieces" below.
-  `PROXY_TIME_LIMIT_MS` mirrors this export; `check:downloads` compares the two.
-
-### A slow proxied download, in pieces
-
-The route ends its own answer at `PROXY_PIECE_MS` (270 s from the request's arrival,
-30 s under the limit), and the client asks for the rest with `?from=<bytes it
-holds>`. The rules are in `download-rules.ts` ("A slow proxied download, in pieces"),
-pinned by `check:downloads`, `check:audiowire` and `e2e:audiopieces`:
-
-- **The route's own end is a TIMER** (`endPieceAt`), not a clock check per chunk: a
-  stalled host sends no chunk, and the check would never run.
-- **It ends CLEANLY only when the answer stated a length.** The client counts a short
-  body and continues. With no stated length a clean end would read as a whole file
-  and be stored cut, so the stream ERRORS instead, as `capBytes` does.
-- **The host is asked for `Range: bytes=N-` built from the parsed number**
-  (`parseResumeFrom`: digits only, no leading zero, under `MAX_DOWNLOAD_BYTES`), and
-  with `Accept-Encoding: identity` on every request: a range counts ENCODED bytes and
-  `fetch` decodes. Only a `206` whose `Content-Range` starts at exactly `N`, with a
-  known total and no `Content-Encoding`, is passed on (`pieceVerdict`); anything else
-  is answered `416`, which the client reads as "this host cannot continue". The `413`
-  test reads the WHOLE file's total, not the piece's length.
-- **A piece joins only the file it belongs to.** Every answer carries
-  `X-Range-Start`, `X-Total-Length` and `X-Source-Validator` (a strong `ETag`, else
-  an HTTP-date `Last-Modified`, short and printable, `sourceValidator`). The client
-  takes the total and the validator from the FIRST answer and refuses a piece whose
-  start, total or validator differs (`pieceMatches`): "The episode changed on its
-  host while it downloaded." **No validator, no resume**: a length alone cannot tell
-  an edited episode from the same one. **The bytes are counted against the total
-  both ways**: a host whose 206 sends more than its `Content-Range` says ran past
-  the file, and the same words refuse it (`endedLong`). Nothing else would: Next
-  strips `Content-Length`, so the browser does not count a body, and the first
-  version caught only a SHORT file and stored a longer one as whole (#813's
-  security review).
-- **A short end and a broken read continue the same way.** A piece request that meets
-  our own 429 (the 6/min limit is shared with every proxied download) or a failed
-  fetch waits `PIECE_RETRY_MS` and asks again, `PIECE_ATTEMPTS` times in all, so what
-  is held is not thrown away on the first refusal. `MAX_EMPTY_PIECES` pieces in a row
-  with no byte, or `MAX_PIECES` in all, end it (`resumeVerdict`).
-- **What it says when it cannot go on** (`stoppedShortMessage`): a host that cannot
-  continue, after a whole piece, is "too slow to download through our server, and it
-  cannot continue a download. Play it online." A younger short end keeps "Retry it."
-  An answer with NO stated length that the route ended at the piece limit arrives
-  as a broken read, not a short one, and says the same "too slow" words
-  (`brokenReadMessage`): with no total there is no next piece, and "The
-  connection broke… Retry it." would send the listener round the same loop.
-- **Each piece goes to disk as it arrives** (since PR 3 of #821: "A download
-  stored as parts"); a piece ends on a part's edge. Nothing partial is ever a
-  download: the record is written after the last part. A download the page
-  lost goes on from the byte its parts reach at the next open ("A download that
-  outlives its page"); a failure deletes its run unless that end keeps it.
-
-**What it costs.** One function run of up to 270 s per piece, and the file's bytes
-once: EP 020 (222 MB at 94 KB/s) is about 9 runs. A host fast enough for one run
-still takes one. **And memory**: such a file used to die at 28 MB; then the whole of
-it was held in the tab for as long as it took (about 40 minutes for EP 020), beside a
-second download if the overlap started one, before the `Blob` and the `put` copied
-it. Chad approved the plan that writes it to storage as it arrives instead (#821),
-and its third PR does: the tab now holds at most one 8 MiB part per download.
-Whether iOS Safari keeps a tab alive through either was NOT tested.
-
+- **`maxDuration = 300`.** A download is one long streamed response, and the default
+  would cut a large episode off mid-stream on a slow connection — which arrives as a
+  corrupt file rather than as a timeout. 90 MB at 300 KB/s is 300 s. If that ceiling
+  is ever hit in practice, the fix is range-chunked requests from the client, not a
+  bigger number.
 - **The length travels on `X-Expected-Length`, never on `Content-Length` alone.**
   Next 15.5.29 drops `content-length`, `content-encoding` and `transfer-encoding`
   from every route handler's response (`FORBIDDEN_HEADERS` in
@@ -225,15 +162,10 @@ Whether iOS Safari keeps a tab alive through either was NOT tested.
 
 ```
 download-rules.ts    pure decisions, IMPORT-FREE, pinned by check:downloads
-downloads-cache.ts   bytes      → the network, then parts; or Cache API (one entry per file)
-downloads-parts.ts   bytes      → IndexedDB BmbDownloadPartsDB (one Blob per part)
-downloads-db.ts      metadata   → IndexedDB BmbDownloadsDB
+downloads-cache.ts   bytes      → Cache API
+downloads-db.ts      metadata   → IndexedDB
 download-manager.ts  orchestration only
 ```
-
-A record's `store` says which of the two byte modules holds its file: `'parts'`,
-or absent for the Cache API (see "A download stored as parts"). `downloadBytes`
-(`downloads-cache.ts`) is the one writer of both.
 
 `download-rules.ts` is import-free because `scripts/check-downloads.mjs` loads the
 **shipping** module under `node --experimental-strip-types`. Nothing else here can
@@ -250,14 +182,14 @@ including the near-misses (`notes-about-m3u8-files.mp3`,
 `ep.mp3?next=stream.m3u8`). **If that section fails, `isHlsUrl` moved and this file
 follows it — never the other way round.**
 
-### Five names that may never be renamed
+### Four names that may never be renamed
 
-`BmbDownloadsDB` (+ its `downloads` store), `BmbDownloadPartsDB` (+ its `parts`
-and `partials` stores), `bmb-downloads-v1`, `bmb-downloads-art-v1` and
-`bmb-downloads-doc-v1`. These are on-disk identifiers. Renaming one migrates nothing: it points the app at storage nothing
+`BmbDownloadsDB` (+ its `downloads` store), `bmb-downloads-v1`,
+`bmb-downloads-art-v1` and `bmb-downloads-doc-v1`. These are on-disk
+identifiers. Renaming one migrates nothing: it points the app at storage nothing
 ever wrote, so every existing download reads back as never having existed while
 its bytes stay on disk, unreachable and uncountable. Guard comments sit at all
-five declaration sites. The doc bucket was the one this section forgot, and it
+four declaration sites. The doc bucket was the one this section forgot, and it
 is the easiest to forget: it arrived a phase later than the other two and it is
 the only one keyed by THIS app's own request URLs rather than by a download key.
 
@@ -399,74 +331,12 @@ answer instead.
 chose to keep. Deleting one to make room for another is a decision they did not ask
 for, and they may be about to get on a plane.
 
-### The estimate's quota is a LIMIT, not free space
-
-Chad, 2026-12-05, in Firefox on a Mac: a download stopped, and `/downloads` read
-*"699 MB of 123 GB used"*, so space looked plentiful. The 123 GB is the browser's
-limit for this site (Firefox and Chrome take a share of the disk's size), not the
-free space on the disk, and **no web API reports free disk space**. So a device can
-be full with the limit far away, and then `roomVerdict` says yes and the store
-refuses the bytes. Three rules follow:
-
-- **The Library line names the number for what it is**: "X stored by this site.
-  This browser lets it keep up to Y; the device can fill up first." Never "of Y
-  used", which reads as a meter with Y − X left.
-- **"No space" is said only when the browser said so** (`isQuotaError`:
-  `QuotaExceededError`, and old Firefox's `NS_ERROR_DOM_QUOTA_REACHED`), and with
-  the numbers that tell which full it is (`noSpaceMessage`): over the limit says
-  *remove a download*; under it says *the device itself may be full, free some
-  space*; no estimate says both. Any other store failure names its error
-  (`storeFailedMessage`) and says nothing about space: the old catch called EVERY
-  failed put "Not enough space", so a blocked store sent the listener deleting
-  downloads for nothing.
-- **The way out is a link, rendered from the TYPED reason** (`DownloadState.reason
-  === 'no-space'`, the batch's `no-room` stop), never from the message's words:
-  `<NoSpaceLink>` to Library › Downloaded. Every surface that refuses for space
-  says the one sentence and shows the link: a row's ↓, DOWNLOAD + QUEUE ALL, and
-  DOWNLOAD ALBUM (its refusal says "these tracks need", `NoSpaceSubject`, and its
-  "N tracks could not download" line links when the first failure's reason is
-  `no-space`). The album kept the old "Not enough space" sentence until the #816
-  review found it: a new refusal surface takes `noSpaceText`, never its own words.
-
-**A refusal stops what would be refused next.** A store that refused one file
-refuses the next one too, after spending its download. So a `no-space` refusal
-refuses every download still WAITING in the manager without fetching it ("Not
-started: no space for downloads…", `refuseWaiting`), and DOWNLOAD + QUEUE ALL stops
-at that row (`batchStep`: `downloadTried` + `noSpace` is `stop-no-room`, the same
-stop as the estimate's). It pauses by the STEP that failed, not by an error's
-name: a network break still leaves its row and goes on. A download already
-running beside it is left to finish: it may be smaller and fit.
-
-**An IndexedDB write resolves when its TRANSACTION commits, not its request.** A
-put's `onsuccess` fires before the commit, and a quota failure arrives later as
-the transaction's `abort` (`tx.error`). `withStore` resolved on the request, so a
-record that never reached disk read as saved. Every non-read `withStore` now waits
-for `oncomplete` and rejects on `onabort`.
-
-**`persist()` stays as it is**: asked once, lazily, after the first stored
-download (`requestPersistence`). Firefox shows the listener a prompt for it; Chrome
-decides by itself; Safari does not grant it. Asking up front would put a browser
-prompt in front of a press the listener has not made yet, and persistence does not
-make room: it only protects what is stored from eviction.
-
-**Proof:** `npm run e2e:storagefull`. EARLY: `estimate()` stubbed to a 5.0 GB limit
-with 4.7 GB used refuses the press and a row's own ↓ before one request, with the
-numbers and the link. LATE: CDP `Storage.overrideQuotaForOrigin` gives the origin
-5 MB while `estimate()` still reports the real limit (Chad's case): the run stores
-the first 3 MB file, the store refuses the second, the run stops, the third is never
-requested; downloads waiting behind a refused one are refused unstarted; the link
-opens `/downloads`, a delete makes room, and RETRY stores the file. Section 4 does
-both on DOWNLOAD ALBUM (`/?feed=<id>`, every other app route answered 404 so
-nothing reaches Podcast Index): early, "these tracks need 120 MB" with the link
-and zero requests; late, "2 tracks could not download: No space: …" with the
-link, the first track stored, the third never requested.
-
 ### Delete after playing is the listener's rule, never ours
 
 Asked for in issue #460 by a listener who downloads everything in their queue:
 *"can you add a setting that deletes a download after i finish playing it"*.
-`storage.deleteAfterPlay` (`bmb:dl_delete_played`), a switch in the Podcasts
-section of `/downloads`, **off by default**. It does not contradict the rule above: that rule forbids the
+`storage.deleteAfterPlay` (`bmb:dl_delete_played`), a switch on `/downloads`,
+**off by default**. It does not contradict the rule above: that rule forbids the
 APP from deciding to delete; this is the listener deciding, once, in advance.
 
 - **The trigger is the `<audio>` element's `ended`, and nothing else.** It is
@@ -498,10 +368,6 @@ APP from deciding to delete; this is the listener deciding, once, in advance.
   element loads the URL, and a `fetch` of it returns every byte. **Not yet
   measured on iOS Safari** — if a replay there fails, the player shows its
   ordinary audio error, and the next play of the episode streams.
-- **Measured for a download stored as parts too** (Chromium 2026-12-06,
-  `e2e:downloads` section 16): delete after playing removed the record and every
-  part, and the element that had played them replayed from 0. Not measured on
-  iOS.
 - It goes through `downloadManager.remove(key)`, the same path as a row's
   DELETE, so the record, the cover and the cached documents go with it.
 
@@ -579,39 +445,6 @@ stays. Pinned by `npm run e2e:downloadsread` (8 of 15 fail on the old manager).
 
 **DELETE ALL is a two-press confirm, not `window.confirm`.** In the installed PWA a
 native dialog is a system sheet over the app.
-
-### Podcasts and music are two sections
-
-Asked for by Chad, 2026-12-06: *"I want my podcast and my music to be separate"*,
-and the DELETE ALL *"should be for podcast or music or all … if you download
-[music], you want to keep it longer than you would, say, a podcast."* The page
-lists the finished downloads in a **Podcasts** section, then a **Music** section,
-each with its count, size and its own DELETE. The "Not finished" list stays one
-list above them, and the top DELETE ALL still takes everything.
-
-- **The section is the switch's own boundary.** `downloadSection(feedMedium)`
-  (`lib/util.ts`, pinned by `check:downloads`) is defined FROM
-  `deletesAfterPlay`, so a row under Podcasts is one "delete after playing" may
-  remove and a row under Music one it never does. A record with no medium (one
-  from before `feedMedium`, a playlist's track — see "Delete after playing")
-  is therefore listed under **Music**, the side that keeps. The obvious rule,
-  "`music` is music, the rest are podcasts", puts those beside a switch that
-  will not touch them; that is a vector.
-- **The switch sits in Podcasts**, and its sentence says music is never
-  removed. Podcasts always renders, because a listener sets the switch before
-  anything is downloaded; Music renders only with rows. Podcasts says *"No
-  podcast episodes downloaded."* only beside music: an empty library is said
-  once, by the page's own line, and never while the read failed.
-- **A section's DELETE asks first**, in the shape of a show group's: a sentence
-  with the count and the size, an answer that names the count (`DELETE 9`), and
-  CANCEL. It takes that section's FINISHED downloads only, each by key. It is
-  hidden while the read failed, as DELETE ALL is.
-
-`npm run e2e:dlsections` seeds five records (two podcast episodes, two album
-tracks, one with no medium) and checks all of the above, including that DELETE
-in Podcasts leaves the three music records on disk. With `SHOTS=<dir>` it saves
-the review gate's screenshots: `review-screens.mjs` seeds localStorage only, and
-this page is empty without IndexedDB records.
 
 ### A show with two or more downloads is ONE entry that opens
 
@@ -739,8 +572,8 @@ precaching.** Three rules make the failure it describes impossible:
    `bmb-sw-pages-<id>`), and `activate` deletes every `bmb-sw-*` cache that is
    not the current build's.
 
-**THREE documents are precached, and the exception is what makes rule 1 usable.**
-`install` precaches `/`, `/downloads` and (since layout E) `/favorites`. Without it the worker had no offline shell at
+**TWO documents are precached, and the exception is what makes rule 1 usable.**
+`install` does `cache.add('/')` and `cache.add('/downloads')`. Without it the worker had no offline shell at
 all after a fresh install: the FIRST document of a visit is fetched before the
 worker controls the page, so it never passes through the fetch handler and never
 enters `PAGES`. Somebody who installed the app and lost signal without loading a
@@ -759,25 +592,6 @@ mode and was fine on wifi. **It does not reproduce in headless Chrome**, which
 prefetches every dock `<Link>` on the first load and so always has what the tap
 needs; that is recorded in the e2e beside the check rather than left for the
 next person to rediscover.
-
-`/favorites` is the third since layout E (2026-12-05), for the same reason one
-step removed. Downloads left the dock for the Library tab, which points at
-`/favorites` and, offline, at `/downloads` (`libraryHref` in `lib/tabs.ts`,
-`check:tabs`). "Offline" there is `navigator.onLine === false`, which a captive
-portal never says, so the tap can still go to `/favorites` with no route out.
-Without its own document that lands on the home shell, where the Library switch
-(`<LibraryNav>`) that leads to Downloaded does not exist. With it, Downloaded is
-one more tap. `e2e:layout` §8 drives both paths on a production build.
-
-**CDP's offline emulation on the PAGE does not reach the worker's own
-`fetch()`** — measured while writing §8 (2026-12-05). The worker still read the
-live server, so a direct load of `/favorites` passed with `/favorites` dropped
-from the precache list. A worker target is no handle either: an idle worker
-stops, and the one that starts again is a new target with no emulation. So §8
-reaches the app through a proxy in the test and cuts it, and proves the cut with
-a request the worker never cached. **`e2e:downloads` §11 still emulates on the
-page only**, so its offline checks may be answered by the live server; it was
-not changed here.
 
 It does not weaken network-first. Both are still fetched fresh on every load
 that has a connection, and the precached copy is only ever reached when the
@@ -951,16 +765,6 @@ player streams instead, which is what the listener had before they pressed downl
 
 A `null` target must never be read as "the download never happened."
 
-**A download stored as parts is evicted the same way, by a different test.**
-iOS can drop some of an origin's IndexedDB Blobs and not others, so its record
-plays only when `partsVerdict` (`download-rules.ts`) says the run's parts are
-exactly the file: indices 0, 1, 2, … with none missing, each part starting where
-the one before ended, joined to the record's `sizeBytes`, and each Blob the
-length its row states. Anything else forgets the record AND deletes what is left
-of the parts, because nothing can ever play them. **A parts database that will
-not OPEN is not an eviction**: the episode streams and the record stays, for the
-next play (`e2e:downloadsread` section 5).
-
 ---
 
 ## Two lookups, because a URL can move
@@ -1022,8 +826,7 @@ needs it — and its question names *"the 11 tracks not on this device"*.
 ### It is not a new download path
 
 Each track goes through `download()` exactly as a press on its own row would, so
-the queue still runs **one at a time** (two while the one running is slow — see
-"One at a time"), every per-track refusal still applies,
+the queue still runs **one at a time**, every per-track refusal still applies,
 and a failure lands on the record the row's own control reads. The album adds
 two things and no more:
 
@@ -1068,7 +871,7 @@ album-wide room check, no question, and a pool in place of the queue, it fails
 
 ## Download + queue all (NEW EPISODES)
 
-**New › Episodes (Favorites › NEW EPISODES until layout E) offers one press for the whole list: download each
+**Favorites › NEW EPISODES offers one press for the whole list: download each
 episode, add it to the queue, then take its row off the list** (#793, from the
 installed Buddy app on Android: *"click a button that would automate the
 download, add to queue, and remove from list in that order for each episode"*).
@@ -1079,8 +882,7 @@ It is the second exception to "bulk download" below, approved by Chad on
   QUEUE ALL · 4 · 640 MB`. The cost is `albumPlan`'s (through
   `newEpisodesBatchPlan`), so the four rules in the table above hold here by the
   same code: an episode on the device costs nothing, a URL listed twice is one
-  file, a live item is left out, an HLS manifest is never fetched or charged,
-  an unknown size shows `+`.
+  file, a live item or HLS manifest is left out, an unknown size shows `+`.
 - **The first press spends nothing.** It asks — *"Download 4 episodes (640 MB)
   and add them to the queue?"* — and says the two things true of this press
   only: each row leaves the list when it is in the queue, and the app must stay
@@ -1092,53 +894,12 @@ it after removing what they do not want with ✕, and on a list longer than a
 screen a control at the bottom is out of sight. It waits for
 `downloadManager.ready()` for the album's reason, and hides on a failed read.
 
-**It works on the whole list, because the whole list is on screen.** Until
-2026-12-05 the list showed 12 at a time behind SHOW MORE and the press took only
-those 12. Chad, after a sign-in showed 35: *"it might as well just load the
-whole list since that's on one page now."* Every row renders (at most
-`FAV_NEW_CAP`, 250); each cover is `loading="lazy"`, so a row below the fold
-costs markup, not artwork bytes. The reader still trims with ✕ before the
-press, and the question names the count and the size.
-
-**The press takes the rows the listen queue has room for, and no more.** The
-run stops before the download that would not fit in the queue
-(`LISTEN_QUEUE_CAP`, 50), so `newEpisodesBatchPlan(rows, room)` stops at the
-same row: the first one the queue cannot take (a row already in the queue
-takes no place). The count on the button, the size in the question and the
-room check before the press are for those rows only. A plan over the whole
-list charged downloads that can never happen, so a 250-row list could be
-refused for space the run would not use (review of #800). The question names
-what stays (*"The queue has room for 5 more, so 3 stay on this list."*). A
-queue already full shows no button, only a line that says why
-(`data-batch="full"`); a run that ends with rows left out for room says *"The
-queue is full (50)."*, as a run that reaches a full queue does.
-
-**A stream is queued, not downloaded** (Chad, 2026-12-05, on "Jorfest 2026" from
-Pixel Palace, an `<item>` whose enclosure is a Cloudflare Stream HLS manifest:
-the button said 34 over a list of 35 — *"you can queue it, but you can't
-download"*). `enclosureKind` (`download-rules.ts`) tells a `'file'` from a
-`'stream'` (an `.m3u8`), a `'live'` item and `'none'`; `isDownloadable` is its
-`'file'`. The plan takes a stream like any row — it takes a place in the queue,
-so the 50-room rule counts it — and lists it in `plan.streams`; `albumPlan`
-neither fetches nor charges it. `batchStep` sends a stream (`streamOnly`,
-read off the FEED's episode, which is what the queue will play) straight to
-`'enqueue'`, then `'remove'`: no download step and no space check. With a
-stream in the list the button says both counts — `↓ QUEUE ALL 35 · DOWNLOAD 34
-· 1.1 GB` — and the closing sentence counts the streams apart (*"35 episodes
-added to the queue: 34 downloaded, 1 stream with nothing to download."*). A
-list of streams only says `QUEUE ALL 1`, asks *"Add 1 episode to the queue?
-There is nothing to download."* and answers ADD TO QUEUE.
-
-**Every row the press leaves on the list is named, so the count never
-disagrees with the list unexplained.** `plan.left` holds each row it does not
-take and why — `'live'`, `'unplayable'` (no guid or no URL) or `'same-file'`
-(the same file as an earlier row) — in list order; a row cut for queue room
-is `overRoom`, never `left`. The line under the button (`data-batch="notes"`)
-says what the streams do and names what stays: one row by title (*"“Live
-from the studio” stays on this list: it is live."*), more by reason (*"3 stay on this
-list: 2 are live, 1 cannot be loaded from its feed."*). It is not shown over
-the question, and it stays when no button is left. `npm run e2e:newbatch`
-section 13 pins it.
+**It works on the rows ON SCREEN, never the ones behind SHOW MORE.** The list
+shows 12 at a time, and the reader trims it with ✕ before the press — they
+cannot trim a row they have not seen, so the press does not spend data on one.
+The next press offers the next page. When the queue has less room than the
+count, the question says so (*"The queue has room for 5 more, and this stops
+there."*), because the run stops before the download that would not fit.
 
 ### A row leaves only when its episode is on the device AND in the queue
 
@@ -1160,54 +921,21 @@ The rows are worked **in list order, newest first** (Chad's choice), **one at a
 time** — the engine's queue runs one download anyway, and the run waits for each
 before it starts the next, so the progress line names one episode.
 
-**Except a SLOW row** (Chad, 2026-12-05: 14 of 34 rows went fine, then one
-self-hosted show at 94 KB/s held the other twenty behind its 222 MB file —
-*"let's apply that fix where we just start moving on to the next one also"*).
-The run races each row's download against `downloadManager.whenSlowBeside`: once
-that download has been slow for a whole window and the engine would start one
-more beside it, the run goes on to the next row, and the slow row finishes by
-itself through the same `batchStep` — downloaded, queued, removed. What follows
-from that, each on purpose:
-
-- **The slow episode joins the listen queue when its download ends**, after rows
-  that were below it on the list. Queueing it before its bytes are stored would
-  break the rule below.
-- **Its place in the queue is held** while it downloads (`queueFullFor`): a later
-  row cannot take the last place and leave 222 MB spent on an episode the queue
-  then refuses.
-- **Its bytes count in the next row's room check** (`bytesBehind`): they are not
-  on disk yet, so `roomFor` cannot see them.
-- **STOP cancels every download the run started**, the slow one too, and still
-  never one the listener started with a row's own ↓.
-- **The run ends when the last row it started ends.** The card names the row it
-  works on, and the slow one under it (*"Slow host, still downloading: …"*); when
-  only the slow one is left, the card is that row's again.
-
 **The feed's own episode, never the row.** The rows are Podcast Index records,
 which carry no value block, so the row's own QUEUE and ↓ each load the feed's
 episode first (`loadEpisodeFromFeed`). The run does the same, once per row, and
 hands that one episode to both the download and the queue. A row with no `guid`
-cannot be loaded that way, so it is not counted, not charged and not worked on;
-the line under the button names it (`plan.left`, `'unplayable'`).
+cannot be loaded that way, so it is not counted, not charged and not worked on.
 
 ### What stops it, and what each stop keeps
 
 - **STOP** cancels the download the run started and keeps what finished. It
   never cancels a download the listener started with a row's own ↓: the run
   only waits on that one, and STOP ends the wait at once (`stopped`) while the
-  download goes on. **STOP ends the run at once also while a row loads its
-  feed**, and that row stops at its next check through the run's OWN flag
-  (`over`, set when the run ends). `stopAsked` is the press's flag and the next
-  press resets it, so a row still loading its feed went on inside the next run:
-  its title on that card, and the row downloaded and queued after the listener
-  had stopped the run and removed it (#812's approver; `e2e:newbatch` 13b).
-  Waiting for the row instead held STOP for as long as the feed took.
+  download goes on.
 - **A full queue** stops the run *before* the next download.
 - **No room** for the whole spend refuses the press before anything starts
-  (the album's check); no room for one episode stops the run once — and so does
-  a download the STORE refused for space after the estimate said yes (see "The
-  estimate's quota is a LIMIT, not free space"). Both say it with the browser's
-  numbers and link to Library › Downloaded.
+  (the album's check); no room for one episode stops the run once.
 - **An account switch** stops it: the list and the queue belong to the account
   the press was made in.
 - **A failure** — a feed that did not answer, a download that did not finish,
@@ -1263,9 +991,7 @@ the app open until it is done."*
 ### Proof
 
 `npm run check:downloads` replays the `newEpisodesBatchPlan` and `batchStep`
-vectors against the naive versions above, and `DownloadSlots` against six wrong
-gates (see "One at a time"). `npm run e2e:slowdl` drives a slow row against
-throttled local hosts (see the same section). `npm run e2e:newbatch` drives the
+vectors against the naive versions above. `npm run e2e:newbatch` drives the
 section at 390px with mobile emulation, signed out, with the list seeded on disk
 and every route and enclosure answered by CDP (a 4 KB silent WAV after 400 ms —
 real audio, because adding to an idle queue selects its head and the player
@@ -1274,33 +1000,20 @@ first press requests nothing; one request at a time in list order; a row still o
 the list while its download runs and gone, with its episode queued, when the next
 starts; the FEED's episode in the queue; a 404 row stays with its message; STOP
 keeps what finished and requests nothing more; a full queue stops before the next
-download, and the button and the question count only the rows the queue has
-room for; a queue already full shows no button and requests nothing; a row
-whose own ↓ runs is fetched once; ✕ mid-run skips that row; a
+download; a row whose own ↓ runs is fetched once; ✕ mid-run skips that row; a
 reload mid-run keeps every unfinished row; a client navigation away does not stop
 the run, and a check pass that was held across it does not write the rows back;
-STOP while the run waits behind another download ends it within 3 s; STOP while
-a row loads its feed ends the run within 3 s, and that row never runs inside the
-next press (13b); STOP on a
-row whose own ↓ runs ends the run and lets that download finish; every row is
-on the page (no SHOW MORE) and the press counts all of them; a failed row keeps
-its title wide, with its
-message on a line below; a stream is queued and never requested by the press
-(the queue gets a head first, so the PLAYER's own load of its head is not
-mistaken for a download), with both counts on the button, the line under it
-naming the stream and a row with no guid, and the closing sentence counting
-the stream apart; no overflow at 390px. Four of its checks were proved by
+STOP while the run waits behind another download ends it within 3 s; STOP on a
+row whose own ↓ runs ends the run and lets that download finish; the press
+counts only the 12 rows on screen; a failed row keeps its title wide, with its
+message on a line below; no overflow at 390px. Four of its checks were proved by
 mutation: without the end-of-pass disk re-read, section 9 fails; with the old
 `acquire`, section 10 fails; with STOP cancelling a joined download, section 12
 fails; with the old stacked error, the failed-row check in section 3 fails.
 
 **A finished run's sentence is forgotten when the section unmounts**
 (`forgetNewEpisodesBatchResult`), so it never sits over a list a later check
-refilled. **A run that ends while no section is on screen forgets it at once**:
-`viewNewEpisodesBatch` counts the sections on screen, and the run's `finally`
-forgets the sentence when the count is 0. Forgetting only on unmount kept the
-sentence in a production build (`e2e:newbatch` §9) and passed in `next dev`,
-where React's double mount ran the forget a second time after the run.
+refilled.
 
 ## One at a time
 
@@ -1309,403 +1022,8 @@ music app on wifi. Here it is wrong: the feature exists for a connection too thi
 stream on, and on that connection three parallel downloads starve the episode the
 listener is playing right now — turning the fix into the symptom.
 
-### Unless the one running is slow — then two, never three
-
-A queue that waits for a slow HOST waits for nothing it can change. Chad,
-2026-12-05: DOWNLOAD + QUEUE ALL took 14 of 34 episodes, then sat for many minutes
-at 10-15% of one self-hosted 222 MB episode at about 94 KB/s, with twenty behind
-it. So `DownloadSlots` (`download-rules.ts`, the engine's gate) lets the next
-waiter start beside a download that has brought in less than
-`SLOW_DOWNLOAD_BYTES_PER_SEC` (200 KB/s, 1000-based) over the last
-`SLOW_DOWNLOAD_WINDOW_MS` (30 s), and never lets more than
-`MAX_DOWNLOADS_AT_ONCE` (2) run.
-
-| The obvious version… | …and why it is wrong |
-|---|---|
-| a pool of two, always | two downloads on every connection, slow or not — the rule above, half broken |
-| bytes over time since the start | a download that ran fast for ten minutes and then stalled has a high average and holds the queue now |
-| judged at the first tick | a host that takes 4 s to its first byte reads as dead |
-| a third when both are slow | two slow hosts are two ends of the same thin link as often as not; the cap is the cap |
-| slow once, slow for good | a download that speeds up keeps letting others in |
-| a long gap between ticks means a freeze | a hidden tab's timers run once a minute, so switching tabs would turn the rule off; only the page's `resume` event restarts the windows |
-
-`check:downloads` drives the real class with a fake clock, a fake host at 94 KB/s
-and fake fast ones, and replays each run against each of those versions.
-`npm run e2e:slowdl` (`next dev`, about four minutes, the real constants) drives
-DOWNLOAD + QUEUE ALL against a local server that writes each file at its row's
-rate: the second row starts beside a slow one after 30 s and never a third
-beside two slow ones; every file is requested once and stored whole; the slow
-episodes join the queue last; a fast first download that runs longer than a
-window keeps the queue one at a time; a connection broken mid-file leaves its
-row with "The connection broke after 1.0 MB of 2.0 MB." and a RETRY that
-downloads the feed's episode; a hidden tab keeps receiving bytes, and a client
-navigation to Home and back stops nothing; the episode page's DOWNLOAD tile shows
-the same error with RETRY under it. With the line set to 0 it fails 7 checks.
-`SHOTS=<dir>` saves the slow line, the failed row and the tile at 390 and 1280. The
-slow download is never stopped or restarted: the gate can only let one more
-begin. What starts beside it is judged on its own window, so when the slow one
-ends or speeds up the queue is one at a time again.
-
-**The gate alone does nothing for DOWNLOAD + QUEUE ALL.** That run awaits each
-row's download before it starts the next row, so the engine never holds more than
-one of its downloads to choose from. The run has to move on by itself
-(`whenSlowBeside`, in "Download + queue all" above); a change to the engine's
-concurrency that leaves the run as it was changes nothing for that button.
-
-**What it costs.** On a link that is itself below 200 KB/s every download is
-slow, so after 30 s two run at once — one more than the rule above, never three.
-That is the price of the fix Chad approved; nothing tries to tell a slow host
-from a slow link. Two files used to sit in memory at once until each was stored:
-two 300 MB files raised Chrome's page by 829 MB. Written as parts, the same pair
-raises it by 40 MB at 2 MB/s ("What a download costs in memory", below). Large
-pairs on an iPhone are untested.
-
-**The meter.** `downloadBytes` reports the running byte count on every chunk
-(`onBytes`), which only moves a number; `onProgress` fires on 5% buckets and not
-at all without a length, so it cannot be the meter. The engine asks the gate
-again every `DOWNLOAD_GATE_TICK_MS` (2 s) while anything runs, because a stalled
-download delivers no chunk to ask with.
-
 `AbortController` is created **before** the queue slot is acquired, so cancelling
 something still waiting is honoured and never issues a fetch.
-
-## What a download costs in memory
-
-**Before PR 3 of the plan, a download cost about one and a half times the file
-in the page, and two at once cost twice that.** `downloadBytes` kept every chunk
-(`chunks`), copied them into one Blob, and stored that with one `cache.put`, so
-the whole file was in memory twice before it was saved. iOS can close a tab that
-does that with a 222 MB episode (#813), and the slow-host rule lets two run at
-once. The plan to write each 8 MiB part to IndexedDB as it arrives is in
-https://github.com/ChadFarrow/boostmebitch/pull/821 (a plan PR that stays open);
-the tables below are the numbers it had to move, measured first, and then the
-numbers after its writer.
-
-Measured 2026-12-06 in the Ubuntu sandbox (Linux, 8 GB), one file of 300 MB
-(1 MB = 1,000,000 bytes), PSS in MB. "Page" is the renderer (WebKit: the web
-process); "all" is every process of the browser. Rise = highest sample during
-the case minus the mean before it.
-
-**The app** (`e2e:dlmemory`, Chrome, a production build), DOWNLOAD + QUEUE ALL:
-
-| Case | Page rise | All rise |
-|---|---|---|
-| One download, full speed | 468 | 653 |
-| Two at once (one slow for 32 s, then both at 20 MB/s) | 829 | 1,218 |
-| Play the stored file from `/downloads`, seek to 90% | 0 | 24 |
-
-**After the writer (PR 3)** — the same machine, the same cases, `e2e:dlmemory`
-with `RATE_MBPS=2` and with the host at full speed:
-
-| Case | 2 MB/s: page / all | Full speed: page / all |
-|---|---|---|
-| One download | 24 / 43 | 152 / 282 |
-| Two at once | 40 / 74 | 144 / 311 |
-| Play the stored file, seek to 90% | −1 / 27 | −9 / 19 |
-
-**PR 3 is judged at 2 MB/s, a network's rate, and passes the plan's limits
-there (page 64 MB, all 96 MB).** At full speed (75 MB/s from loopback) Chrome's
-network service reads ahead of a page that is busy writing, as the probe
-predicted below; that is still 3 to 6 times less in the page than before. Every
-case also checks that each file is 36 parts of 8 MiB that join to its size, with
-no part left over.
-
-**The two storage paths with no app** (`e2e:dlprobe`; "today" is the path
-above, "parts" the planned writer: exact 8 MiB Blobs, each `put` awaited to its
-commit; play = a blob: URL in a fresh `<audio>`, seek to 90%):
-
-| Path | Chrome, full speed | Chrome, 2 MB/s | WebKit, full speed | WebKit, 2 MB/s |
-|---|---|---|---|---|
-| today: write | 420 / 631 | 452 / 612 | 1,666 / 1,966 | 1,760 / 2,302 |
-| today: play | 10 / 44 | 10 / 33 | 964 / 1,977 | 959 / 1,474 |
-| parts: write | 71 / 144 | 40 / 72 | 297 / 407 | 116 / 150 |
-| parts: play (one Blob of 36 parts) | −13 / −4 | 11 / 35 | 844 / 1,332 | 661 / 804 |
-
-Each cell is page rise / all rise. Each WebKit path ran in a fresh browser
-(`ONLY=`), because WebKit lets no script force a GC.
-
-What the numbers say, and what each one does not:
-
-- **Parts cut the page's cost of a write 6 to 11 times in Chrome and 6 to 15
-  times in WebKit** (full speed to 2 MB/s). That is the whole case for the plan,
-  and it holds in both engines. Today's cost does not fall with the rate: the
-  whole file is held either way, only for longer.
-- **The plan's first limits for PR 3 (page 64 MB, all 96 MB) hold at 2 MB/s (40
-  / 72) and not at full speed (71 / 144).** At full speed Chrome's network
-  service reads ahead of a page that is busy writing parts. So PR 3 checks its
-  limits at 2 MB/s, a network's rate, or sets them from the full-speed row with
-  room for that read-ahead, and says which.
-- **Playing a stored file costs almost nothing in Chrome, from either path**:
-  the media element reads the Blob in ranges. **WPE on Linux used two to three
-  times the file's size to play it, from either path.** iOS plays through
-  AVFoundation, not GStreamer, so this row says nothing about an iPhone; it does
-  say the planned reader does not make playback worse than today's.
-- **WebKit's stream gave chunks of about 16.7 MB, Chrome's of 64 KB.** A writer
-  that flushes "when the buffer passes 8 MiB" made 18 parts of 16.7 MB in
-  WebKit, so the planned writer cuts EXACT parts out of a chunk, as the probe
-  does.
-- **A private WebKit context refused a Blob in IndexedDB** ("Error preparing
-  Blob/File data to be stored in object store"), in Playwright's WPE build of
-  2026-12-06, long after Safari 17.4's fix of bug 268037. The plan's probe and
-  its fall-back to the in-memory path are needed, not a precaution.
-  `PRIVATE=1 BROWSER=webkit npm run e2e:dlprobe` shows it.
-- **WPE answered `MEDIA_ERR_SRC_NOT_SUPPORTED` (4) now and then for a Blob that
-  played on the next try** — today's Cache path as often as joined parts. The
-  probe plays in a fresh element and tries twice, and says so; two failures in a
-  row are real.
-- **None of this is an iPhone.** No number here is a jetsam limit, and the
-  iPhone 11 was not connected (Chad, 2026-12-06). Each PR of the plan says "not
-  measured on iOS".
-
-**Running them.** Linux only (they read `/proc`); docs/testing.md has the
-harness notes.
-
-```bash
-npm run build && npx next start -p 4041 -H 127.0.0.1      # another terminal
-APP_URL=http://127.0.0.1:4041 HOST_PORT=4042 npm run e2e:dlmemory
-APP_URL=http://127.0.0.1:4041 RATE_MBPS=2 MAX_RENDERER_MB=64 MAX_TOTAL_MB=96 npm run e2e:dlmemory
-HOST_PORT=4043 npm run e2e:dlprobe                         # Chrome
-BROWSER=webkit ONLY=today HOST_PORT=4043 npm run e2e:dlprobe
-BROWSER=webkit ONLY=parts RATE_MBPS=2 HOST_PORT=4043 npm run e2e:dlprobe
-```
-
-`SIZE_MB` sets the file (default 300), `MEM_OUT=<file>` writes the results as
-JSON, and `MAX_RENDERER_MB` / `MAX_TOTAL_MB` make `e2e:dlmemory` fail above a
-rise. Both scripts serve the file from a local host with
-`Access-Control-Allow-Origin: *`, so the app takes the DIRECT path: the proxied
-path (`/api/audio`) runs the same buffering code, and the route refuses a
-loopback host (`safeFetch`). `e2e:dlmemory` takes about 2 minutes,
-`e2e:dlprobe` under a minute at full speed and about 6 at 2 MB/s.
-
----
-
-## A download stored as parts
-
-**Every download writes its bytes to IndexedDB as they arrive, 8 MiB at a
-time.** The plan in https://github.com/ChadFarrow/boostmebitch/pull/821 lands in
-four PRs: measure (#822), reader (#823), writer (#824), start again on open (PR 4). The
-reader came before the writer so that a revert of the writer leaves every file it
-wrote playable. **Never revert the reader while the writer is live**: the old
-reader cannot see parts, so every parts download would read as evicted and its
-Blobs would stay on disk with nothing to reach them. Roll back writer first, then
-reader.
-
-**The writer** (`downloadBytes`, `downloads-cache.ts`):
-
-- **Exact parts of `PART_BYTES` (8 MiB)**, cut out of whatever chunks the network
-  gives: WebKit's are about 16.7 MB, Chrome's 64 KB. Each part is its own
-  transaction, awaited to its COMMIT (`putPart`), while the read waits — the
-  network buffers meanwhile, so the page holds one part, not the file.
-- **A part is also written at the end of every proxied piece, at the end of the
-  file, and after `PART_MAX_AGE_MS` (10 minutes) of holding bytes.** The last
-  keeps a live run younger than the sweep's hour on any link, however slow;
-  `check:downloads` holds the one well under the other.
-- **A refused part stops the download THERE.** A quota refusal says "No space"
-  with the numbers at the part that did not fit, not after the whole file came
-  in (`e2e:storagefull` section 5: a 40 MB file stopped with the host still
-  sending). Any other refusal names itself (`storeFailedMessage`).
-- **Every end that is not success deletes the run, unless `partialEndVerdict`
-  keeps it**: a cancel, a changed file, a host that cannot continue, a record
-  write that fails always delete it; a broken connection, no space and a host
-  that sends nothing keep it only when the download can go on from it
-  (`canContinue`: proxied, with a validator and a stated total). A delete that
-  fails leaves an orphan, which the sweep takes.
-- **The record is written last, and only after `partsVerdict` says the parts
-  are the file.** It carries `storedType`: the host's `content-type` (none
-  through `/api/audio`, which answers octet-stream on purpose), else the feed's
-  `<enclosure type>`, else `audio/mpeg` — and only ever an `audio/…` or
-  `video/…` type (`blobMediaType`). The Blob URL is this origin's, so a host's
-  `text/html` there would be a page of ours. The reader filters it again, so a
-  record written by anything else is filtered at play time too. The Cache path
-  takes the same rule both ways: it used to store a direct download under the
-  host's raw `content-type`, so `getObjectUrl` re-types an entry from before
-  (a Blob wrapped in a Blob, no copy), and `e2e:downloads` section 16 seeds one
-  as `text/html`.
-- **The probe.** The first download of a page stores and deletes one byte under
-  a key no download has (`partsStoreMode`). A browser that refuses it — a
-  PRIVATE WebKit context ("Error preparing Blob/File data to be stored in object
-  store", measured 2026-12-06) — downloads the old way for the rest of the page:
-  the whole file in memory and one `cache.put` (`e2e:slowdl` section 5). A QUOTA
-  refusal of that byte is "No space" before the request, and is asked again next
-  time.
-- **An empty body is refused** ("The host sent an empty file."): the Cache path
-  once stored a 0-byte file, which played nothing.
-
-- **A database of its own, `BmbDownloadPartsDB` v1**, not a store in
-  `BmbDownloadsDB`. A version bump there is blocked while any tab still holds
-  version 1 open, and an iPhone keeps tabs for days: the new tab would fail its
-  open and say "Couldn't read your downloads". Both stores are made in v1 —
-  `parts` (key path `[key, run, index]`) and `partials` (key path `key`, for the
-  restart on open) — so neither PR that follows needs an upgrade. Both download
-  databases close themselves on `versionchange`.
-- **No index.** Every read is a primary-key range on the store itself. WebKit bug
-  292142 (iOS 18.4.x) ended the Networking process when a second tab read an
-  IndexedDB Blob through an index.
-- **A record names its run** (`store: 'parts'`, `partsRun`, `storedType`). A run
-  is one download attempt (`randomId()`); its record is written only after its
-  last part. So a record still means "the whole file is here", and that is what
-  the Cache API's single atomic `put` used to guarantee. `partsVerdict` is the
-  check at read time (see "Eviction is expected").
-- **Playback joins the parts without a copy**: `new Blob(blobs, { type:
-  storedType })` is a list of references, and the element reads byte ranges
-  from them. The type is kept on the record because there is no cached
-  `Response` to carry a `content-type`.
-- **The sweep.** Once per page load, 15 s after the first GOOD library read,
-  the manager deletes every run that no record and no `partials` row names and
-  whose newest part is an hour old (`orphanRuns`). It reads both again, from
-  disk, first: a
-  download another tab finished is named only by a record this tab has not seen,
-  and a run another tab is still writing has no record at all — the age test is
-  what spares it. After a failed read nothing runs.
-- **A parts file the element refuses streams instead, once.** `<Player>` parks
-  the element inside its `error` event (the native-HLS hand-off's reason), marks
-  the episode, logs `src.localfail`, and attaches the enclosure. The record is
-  KEPT: WPE refused Blobs now and then and played them on the next try ("What a
-  download costs in memory"). The next play of the episode tries its file again.
-  A file stored the old way shows the error as before. The refused file's
-  pending `play()` calls must not pause the stream: `pauseIfStillCurrent`
-  ignores a `NotSupportedError` for a call made on an empty element (see
-  [`ui.md`](ui.md), "the track after a dead one must PLAY").
-- **Every delete takes the parts**: DELETE, DELETE ALL (both stores, `partials`
-  too) and delete after playing take every run of the file. **An eviction takes
-  only the record's OWN run** (`deleteRun`): another tab may be writing a new run
-  of the same file at that moment, and the sweep takes any run nobody finishes.
-  The sweep also skips a file this tab is downloading now.
-
-`e2e:downloads` section 16 seeds parts by NAME, as every other section seeds the
-Cache API, and waits for the APP to create the database first. **Every e2e that
-reads what the app stored goes through `scripts/dl-storage.mjs`** (`storedFiles`,
-`RESET_DOWNLOADS`): it reads both stores by name, so a test of a stored file does
-not pass or fail on which store holds it, and a reset does not leave parts to
-fill the next case's quota.
-
----
-
-## A download that outlives its page
-
-**A download that was waiting or running when the page went away starts again by
-itself at the next open** — Chad, 2026-12-06: *"A reload, a reloaded app. When open
-backup should pick back up these downloads."* PR 4 of #821. A proxied one goes on
-from the byte its saved parts reach; a direct one starts again from 0.
-
-**The `partials` row is the download's promise, and it has ONE writer per moment.**
-One row per file key, in `BmbDownloadPartsDB`:
-
-- **Written when the download is QUEUED** (`queuePartial`, one transaction: an
-  existing row that has not failed is kept as it is; a failed one is queued again),
-  before the lock and before the first byte — so a reload while it waits brings it
-  back.
-- **Updated with every part, in the SAME transaction as the part** (`putPart(part,
-  row)`): `heldBytes` can never name a part that did not commit, or miss one that
-  did. A run's saved bytes are re-read at the restart anyway, and only the
-  contiguous prefix counts (`heldPrefix`).
-- **Deleted when the record is written** (the record names the parts now), on
-  CANCEL, DELETE and DELETE ALL, and at the end of a download whose end keeps
-  nothing.
-- **Every other end is `partialEndVerdict`'s**, one table for the writer (its run)
-  and the manager (the row):
-
-  | End | Saved parts | Row | Starts again on open |
-  |---|---|---|---|
-  | cancel | deleted | deleted | no |
-  | page gone, broken connection | kept if it can go on | kept | yes |
-  | no space, host sent nothing | kept if it can go on | kept if it can go on | no: RETRY |
-  | changed file, host cannot continue, too many pieces, too large, other | deleted | deleted | no |
-
-  **A no-space refusal never starts again by itself**: it would spend the same
-  bytes to be refused the same way on every open. It waits for RETRY, which
-  continues from the saved bytes.
-
-**Only a proxied download can go on from saved bytes** (`canContinue`: proxied, a
-non-empty validator, a stated total, and 0 < saved < total). A direct download's
-host sends no validator the page can read, and its `Content-Range` is unreadable
-cross-origin unless the host exposes it, so a direct one restarts from byte 0 —
-its row is kept so that it STARTS, not so that it continues. A resume asks
-`/api/audio?from=<saved>` and checks the answer with `pieceMatches` against the
-row's total and validator; a mismatch is `changed`, and keeps nothing.
-
-**The restart (`reopen`) runs once per page load, after a GOOD library read.** It
-lists the rows, drops one whose file now has a record (the page went away between
-the record and the row's delete), one `openVerdict` calls expired, and one whose
-URL `isDownloadable` refuses (disk is a second parse site: RETRY's rule applies
-here too), shows a failed one as its sentence with RETRY, and queues the rest
-(`dueOnOpen`) **in the order they were pressed, through `enqueue`** — the same
-queue, slot gate, room check and refusals as a press. Nothing restarts in a loop: a
-restart that fails on the connection waits for the NEXT open.
-
-**At most `MAX_RESTARTS` (3) opens in a row start one download by itself.** `reopen`
-counts each restart on the row (`restarts`) before it starts; at the limit the row
-waits for a tap — paused ("Press CONTINUE"), or its failure with RETRY. A press (↓,
-RETRY, CONTINUE) sets the count to 0 (`queuePartial`). Without it, a host that
-always breaks late cost the file's size on every open, for ever, and a direct
-download starts from byte 0 each time (both review lenses of #825). A row that does
-not start again goes after `PARTIAL_KEEP_MS` (7 days) untouched, with its parts.
-
-**Two tabs never download one file at once: the Web Lock `bmb-dl:<key>`.**
-**The place in line comes first, before any await** (`fetchInto` asks for its slot
-synchronously): the row's write, the lock and two reads do not finish in the order
-they began, and when the slot was asked after them, three downloads restarted on
-open began A, C, B (`e2e:dlrestart` section 1, once in five runs). With its slot, a
-download asks for the lock `ifAvailable` (`inTurn`), as the plan in #821 said. It
-is free in all but one case. Held, another tab is downloading this file, so this
-tab **gives its slot back** — the next download goes — and does not skip the file
-either: it WAITS for the lock, shown queued, then asks for a slot again and — inside
-the lock — reads the record from disk, finds the first tab's file, and fetches
-nothing. (Skipping, the plan's version, would show nothing at all for a file the
-first tab is fetching.) **A download's own ends, and DELETE of one download,
-delete inside its lock**, so a tab never deletes the run another tab is writing: a
-cancel or a no-space refusal while waiting for the slot takes the lock if it is free
-(`settleIfFree`); a cancel while another tab holds it deletes nothing on disk; and
-DELETE (`remove`) WAITS for the lock (`underLock`) — this tab's own download gives it
-back once it has settled, another tab's once it ends, and then that file goes too.
-Before the #825 review DELETE ran outside it: a DELETE of a "Not finished" row while
-another tab wrote that file was LOST — the writer wrote its row and its record
-anyway, and the whole file stayed (`e2e:dlrestart` 3b fails so on that code,
-measured 2026-12-06); on a file of more than one part, the parts written before the
-DELETE go from under the record (the reviewers' case, not driven). Four deletes take no lock, each safe without it: DELETE ALL (it
-clears every store, and a file another tab was writing then reads as evicted, so no
-wrong byte plays); the eviction self-heal (`forgetEvicted`, only the run its own
-record names); the sweep (`orphanRuns`, only runs no record, no row and no tab
-names); and `reopen`'s cleanups (a row whose record exists, or one nobody touched
-for 7 days — neither is a download any tab is running).
-
-**A browser with no Web Locks starts nothing by itself** (`openVerdict`'s
-`paused`): two tabs could both restart the file. The row shows `paused` — outlined,
-its fill standing still at the saved share, its saved percent where the size goes,
-"Continue the download of …" — and a press runs it without a lock, which is no
-worse than before. The still fill is the only mark at the `icon` size (/new's
-rows), which has no size slot. Safari has had Web Locks since 15.4, so this is for
-old browsers — **and for any page over plain `http://`**: `navigator.locks` exists
-only in a secure context, so a phone testing the app at `http://<LAN-IP>` sees
-`paused` where production restarts by itself.
-
-**Where it shows.**
-
-- The ↓ control: a download that came back is `queued` with its fill at the saved
-  share; a failure with saved bytes names them in its label ("… failed, 104 MB of
-  222 MB saved. Press to try again.").
-- **"Not finished" on `/downloads`**, above the library: every row, with its saved
-  bytes on a line of their own (on the show's line a phone cut them to "4.5 MB
-  of…"), its state or failure, and CANCEL, or RETRY (CONTINUE when paused) and
-  DELETE. DELETE ALL takes them too. The header counts them, and the size counts
-  their saved bytes, because the browser does.
-- DOWNLOAD ALBUM and DOWNLOAD + QUEUE ALL charge a track with saved bytes only the
-  rest (`albumPlan`'s `held`): the press continues from them.
-- **A DOWNLOAD + QUEUE ALL run does not come back after a reload; its downloads
-  do.** The run is a module of the page. The download it was running goes on by
-  itself and is stored, but nothing queues it or takes its row off: the next
-  press counts it as on the device (`e2e:newbatch` section 8).
-
-**Proof.** `check:downloads` pins every rule above against its obvious wrong
-version. `e2e:dlrestart` (a local host, every download direct): the order pressed
-and one at a time after a reload, a broken connection that goes on at the next
-open, two tabs that fetch a file once, no Web Locks → paused → CONTINUE, CANCEL,
-and a seeded failure with saved bytes that the open leaves alone and DELETE
-removes. `e2e:audiopieces` sections 7–10 (the real `/api/audio`, a real host): a
-page closed mid-file goes on from exactly the saved half and joins the host's exact
-bytes (SHA-256); a file that changed while the page was closed is refused with
-nothing kept; no Web Locks waits, then CONTINUE goes on from the half; CANCEL keeps
-nothing. **Not measured on iOS** (Chad could not connect the iPhone on 2026-12-06).
 
 ---
 
@@ -1718,14 +1036,11 @@ nothing. **Not measured on iOS** (Chad could not connect the iPhone on 2026-12-0
   them. DOWNLOAD ALBUM and DOWNLOAD + QUEUE ALL are the two exceptions, and they
   are because they put that screen back: the total before the press, and a
   question before the spend (above). A third needs both guards and Chad's yes.
-- **Continuing a DIRECT download from its saved bytes.** (Not the playback
-  position, which docs/ui.md calls "resume".) A direct download that the page lost
-  starts again from 0 ("A download that outlives its page"): a host's own
-  `Content-Range` and validator are unreadable cross-origin unless it exposes them.
-- **Downloading while the app is closed.** The restart needs the page open; a
-  Background Fetch would need a worker that owns the bytes, which this app's
-  network-first worker does not (below).
+- **Range requests and resuming a partial download.** (Not the playback position,
+  which docs/ui.md calls "resume".) It needs partial bytes kept somewhere, and a
+  half-written entry is the class of bug the Cache API's atomic `put` avoids
+  entirely.
 - **A precaching service worker.** The section above is the argument: a
-  network-first worker is not precaching. The three exceptions are the documents at
-  `/`, `/downloads` and `/favorites`, precached because a first visit otherwise leaves nothing
+  network-first worker is not precaching. The two exceptions are the documents at
+  `/` and `/downloads`, precached because a first visit otherwise leaves nothing
   to open offline with — and still only ever served when a fetch rejects.

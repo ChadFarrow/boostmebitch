@@ -26,7 +26,7 @@ import { closePlayer, usePlayerHistory } from './player/use-player-history';
 import { fmt } from '@/lib/format';
 import { valueNotRead, artGateOpen, boostButtonTitle, boostGate, canPlayNativeHlsAudio, epKey, isHlsUrl, pickVideoAlternate, pipNeedsOwnButton, pipSupported, playableAhead, playsAsTracks, togglePip, advanceBeforeEnd, splitAtPosition, backgroundPausesVideo, inPictureInPicture } from '@/lib/util';
 import { useChapters, chapterUrlFor, chapterState, buildChapterNav } from '@/lib/chapters';
-import { useResolvedSplitsRead, splitArtAt, nowPlayingArt } from '@/lib/track-art';
+import { useResolvedSplits, splitArtAt, nowPlayingArt } from '@/lib/track-art';
 import { startStreamingEngine, stopStreamingEngine } from '@/lib/v4v/streaming';
 import { startLiveValueWatcher, stopLiveValueWatcher } from '@/lib/v4v/live-value';
 import { downloadManager } from '@/lib/downloads/download-manager';
@@ -160,17 +160,7 @@ function playOrPark(el: HTMLMediaElement, park: () => void): void {
  *   A newer load plays by itself and a `pause()` has already paused, so an
  *   abort is never a reason to pause the store.
  *
- * - A `NotSupportedError` for a call made on an element with NO source. A
- *   download's bytes attach asynchronously, so the play effect's `play()` can
- *   run first, on an empty element; the refusal it gets is about the source
- *   attached after it, and `attach`'s own `play()` reports on that source. It
- *   paused the stream that a refused parts file falls back to (`localFailedKey`):
- *   the fallback parks the element (`src` empty again), so the empty-source call
- *   read as current. Measured 2026-12-06: `src.localfail`, two
- *   `play.err name=NotSupportedError`, `want playing=0`, the stream at 0:00
- *   under ▶.
- *
- * The middle two predate the skip: a tap on another track after a dead one
+ * The last two predate the skip: a tap on another track after a dead one
  * loaded it paused. A refusal for the item and source on screen —
  * `NotAllowedError`, `NotSupportedError` — still pauses, as before.
  */
@@ -178,7 +168,6 @@ function pauseIfStillCurrent(el: HTMLMediaElement, key: string | null): (e: unkn
   const src = el.src;
   return (e: unknown) => {
     if (e instanceof DOMException && e.name === 'AbortError') return;
-    if (!src && e instanceof DOMException && e.name === 'NotSupportedError') return;
     if (el.src !== src) return;
     const now = useApp.getState().current;
     if (key && now && epKey(now.episode) !== key) return;
@@ -349,17 +338,6 @@ export function Player() {
    * and bumps the nonce; that is the one path here, and it fires once per url.
    */
   const nativeHlsFailedUrl = useRef<string | null>(null);
-  /**
-   * The episode (`epKey`) whose downloaded file, stored as PARTS, the element
-   * refused: its next source is the network. `onMediaError` sets it and bumps
-   * `reloadNonce`, once per episode; the source effect then streams, and clears
-   * it when another episode attaches. The record is kept — a refusal can be
-   * one-off (WPE answered error 4 on a first play now and then, on the Cache
-   * path too, docs/downloads.md "What a download costs in memory") — so the next
-   * play of the episode tries its file again. A download stored the old way
-   * (one Cache API entry) shows the error as before.
-   */
-  const localFailedKey = useRef<string | null>(null);
   /**
    * The reverse hand-off, desktop Chromium only (`hlsJsFirst`): a live stream
    * hls.js could not load AT ALL goes back to Chrome's own player. hls.js
@@ -1242,12 +1220,8 @@ export function Player() {
      * `useState` AFTER playback began would re-run the effect, repoint `el.src`
      * and restart the episode from zero.
      */
-    // A live stream is never downloaded, so it never waits on hydration. A
-    // parts download the element just refused streams this once
-    // (`localFailedKey`); any other episode clears the mark.
-    const localFailed = localFailedKey.current === epKey(episode);
-    if (!localFailed) localFailedKey.current = null;
-    const localKey = isHlsUrl(episode.enclosureUrl) || localFailed ? null : downloadManager.localKeyFor(episode);
+    // A live stream is never downloaded, so it never waits on hydration.
+    const localKey = isHlsUrl(episode.enclosureUrl) ? null : downloadManager.localKeyFor(episode);
     if (localKey === null) {
       attach(episode.enclosureUrl);
     } else {
@@ -1705,11 +1679,7 @@ export function Player() {
   // Two surfaces read the one fetch: the art below (the cover of whatever is
   // playing this second — the pre-recorded twin of the live block) and the
   // fullscreen player's Tracks list, which is the same windows enumerated.
-  // `splitsRead` keeps the read's state (undefined while out, null when it
-  // failed) for the splits row (`splitsShownAt`); everything else reads the
-  // plain list, exactly as `useResolvedSplits` returns it.
-  const splitsRead = useResolvedSplitsRead(current?.episode);
-  const splits = splitsRead ?? null;
+  const splits = useResolvedSplits(current?.episode);
   const splitArt = splitArtAt(splits, positionSec);
 
   // THE SONG'S LYRICS, inside a show. The window playing this second (the same
@@ -1908,9 +1878,6 @@ export function Player() {
   // because the modal's render below was gated on this surface's answer.
   const boost = boostGate(episode, podcast);
   const hasValue = boost.hasValue;
-  // BOOST is closed and will stay closed until something changes: no payee in
-  // the feed, or a read that failed. Not a read still in flight (`'pending'`).
-  const boostShut = !hasValue && boost.reason !== 'pending';
   const isLive = episode.liveStatus === 'live';
   // No mark on a live item: ● LIVE already says it comes over the network, and
   // it can never be a download (`isDownloadable` refuses every liveItem).
@@ -2190,23 +2157,6 @@ export function Player() {
   }
 
   function onMediaError(code: number | undefined) {
-    // A downloaded file stored as PARTS that the element refused: stream the
-    // episode instead, once (`localFailedKey`). Parked inside the error event
-    // for the reason the HLS hand-off below gives. Before the dead-item skip:
-    // a refused LOCAL file says nothing about the host's file.
-    const el = audio.current;
-    if (
-      !isVideoRef.current && el && localSrcRef.current && el.src === localSrcRef.current
-      && localFailedKey.current !== epKey(episode) && downloadManager.storedAsParts(episode)
-    ) {
-      localFailedKey.current = epKey(episode);
-      logPlayback('src.localfail', { el: 'a', err: code ?? 0, item: playbackItemId(episode) });
-      el.removeAttribute('src');
-      el.load();
-      setAudioErr(null);
-      setReloadNonce((n) => n + 1);
-      return;
-    }
     // A native-HLS refusal is not the end of the road — retry the same url
     // through hls.js first. `hls.current` is null exactly when the native branch
     // owns the element, and the url guard makes this fire once, so a genuinely
@@ -2653,20 +2603,11 @@ export function Player() {
                 track rows make — the word cost 104px of a 358px row and the
                 bolt already says "boost" everywhere else in this app. The
                 aria-label is REQUIRED, not decorative: `title` is not an
-                accessible name, so without it the mobile button is unlabelled.
-
-                A CLOSED BOOST OPENS THE PLAYER, which says why in words
-                (`boostClosedLine`). This bar has no room for a sentence and a
-                phone never shows the title, so a disabled bolt here said
-                nothing, and a tap on it did nothing (Chad, 2026-12-07). Only a
-                read still in flight stays disabled: it answers within seconds.
-                `openBoost` is never reached without a payee — the modal
-                asserts `value!`. */}
+                accessible name, so without it the mobile button is unlabelled. */}
             <button
-              onClick={boostShut ? () => setPlayerExpanded(true) : openBoost}
-              disabled={!hasValue && !boostShut}
-              data-boost-shut={boostShut ? boost.reason : undefined}
-              className={`btn-bolt btn-compact flex-shrink-0 min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 disabled:opacity-40 disabled:cursor-not-allowed ${boostShut ? 'opacity-40' : ''}`}
+              onClick={openBoost}
+              disabled={!hasValue}
+              className="btn-bolt btn-compact flex-shrink-0 min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 disabled:opacity-40 disabled:cursor-not-allowed"
               title={boostButtonTitle(boost, 'Episode')}
               aria-label={boostButtonTitle(boost, 'Episode')}
             >
@@ -2692,7 +2633,6 @@ export function Player() {
         artOk={artUsable}
         splitArt={splitArt}
         splits={splits}
-        splitsRead={splitsRead}
         pipAvailable={stagePipOk}
         onPip={requestPip}
         chapters={chapters}

@@ -1,6 +1,5 @@
 import type { Metadata } from 'next';
 import { AppHeader } from '@/components/app-header';
-import { LibraryNav } from '@/components/library-nav';
 import { PlaylistsPage } from '@/components/playlists-page';
 import { BRAND } from '@/lib/brand';
 
@@ -18,8 +17,8 @@ import { BRAND } from '@/lib/brand';
 // a playing episode does not interrupt it. No bottom padding: the layout
 // footer is the one clearance for the mini-player and the dock (docs/ui.md).
 export const metadata: Metadata = {
-  title: `Music playlists — ${BRAND.displayName}`,
-  description: 'Podcasting 2.0 music playlists — tracks from hundreds of independent feeds.',
+  title: `Playlists — ${BRAND.displayName}`,
+  description: 'Podcasting 2.0 playlists — tracks from hundreds of independent feeds.',
 };
 
 export default function Page() {
@@ -31,7 +30,6 @@ export default function Page() {
           so anything narrower starts the content at a different left edge than
           the header above it. */}
       <main className="max-w-7xl mx-auto px-4 pt-8">
-        <LibraryNav active="playlists" />
         <PlaylistsPage />
       </main>
     </>

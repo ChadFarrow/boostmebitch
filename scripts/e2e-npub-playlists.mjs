@@ -152,7 +152,7 @@ try {
     t.ok('the section appears', await until(`!!document.querySelector('${SECTION} li')`, 20000));
     t.ok('the store answered 200', answers.slice(from).some((a) => a.owner === A.pk && a.status === 200));
     let s = await readSection();
-    t.ok('the heading says Music playlists', /Music playlists/.test(s.heading), s.heading);
+    t.ok('the heading says Playlists', /Playlists/.test(s.heading), s.heading);
     t.equal('the count', s.count, '(3)');
     t.equal('three rows', s.rows.length, 3);
     t.ok('newest first', /A newest/.test(s.rows[0]) && /A middle/.test(s.rows[1]) && /A oldest/.test(s.rows[2]), JSON.stringify(s.rows));

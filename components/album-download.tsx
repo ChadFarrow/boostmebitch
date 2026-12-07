@@ -4,7 +4,6 @@ import type { Episode, Podcast } from '@/lib/types';
 import { fmtBytes } from '@/lib/format';
 import { downloadManager } from '@/lib/downloads/download-manager';
 import { useDownloadsVersion } from '@/lib/downloads/use-downloads';
-import { NoSpaceLink } from './no-space-link';
 
 /**
  * DOWNLOAD ALBUM: every track of a music album in one decision.
@@ -67,11 +66,9 @@ export function AlbumDownload({ episodes, podcast }: { episodes: Episode[]; podc
     .filter((s) => s.status === 'error');
 
   const failure = failed.length > 0 && (
-    <p role="alert" className="basis-full text-[11px] leading-tight text-stop">
+    <p role="alert" className="basis-full text-[11px] leading-tight text-red-400">
       {failed.length === 1 ? '1 track' : `${failed.length} tracks`} could not download
       {failed[0].error ? `: ${failed[0].error}` : '.'}
-      {/* From the typed reason, never the words: the way to make room. */}
-      {failed[0].reason === 'no-space' && <> <NoSpaceLink /></>}
     </p>
   );
 
@@ -128,9 +125,9 @@ export function AlbumDownload({ episodes, podcast }: { episodes: Episode[]; podc
           onClick={async () => {
             setConfirming(false);
             const r = await downloadManager.downloadAlbum(episodes, podcast);
-            // The same sentence, numbers and way out as every other refusal
-            // for space (`noSpaceMessage`), for the tracks this press fetches.
-            if (r === 'no-room') setRefused(await downloadManager.noSpaceText(plan.knownBytes, 'tracks'));
+            if (r === 'no-room') {
+              setRefused(`Not enough space for this album${sizeText ? ` (${sizeText})` : ''} — remove a download to make room.`);
+            }
           }}
         >
           DOWNLOAD
@@ -160,7 +157,7 @@ export function AlbumDownload({ episodes, podcast }: { episodes: Episode[]; podc
         {sizeText && <span className="tabular-nums opacity-70">{sizeText}</span>}
       </button>
       {refused && (
-        <p role="alert" className="basis-full text-[11px] leading-tight text-stop">{refused} <NoSpaceLink /></p>
+        <p role="alert" className="basis-full text-[11px] leading-tight text-red-400">{refused}</p>
       )}
       {failure}
     </span>

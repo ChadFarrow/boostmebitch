@@ -822,11 +822,11 @@ export function HomePage() {
         <section aria-labelledby="home-playlists-heading" className="max-w-7xl mx-auto px-4 pt-4">
           <header className="border-b border-bone/15 pb-2 mb-3">
             <h2 id="home-playlists-heading" className="font-display text-2xl">
-              <span aria-hidden className="text-bolt">♫</span> Music playlists
+              <span aria-hidden className="text-bolt">♫</span> Playlists
             </h2>
           </header>
           <p className="max-w-xl text-sm leading-relaxed text-bone/80">
-            Curated Podcasting 2.0 music playlists. A boost pays the artist.
+            Curated Podcasting 2.0 playlists. A boost pays the artist.
           </p>
           {/* gap-1.5, not gap-2: at 390px the two buttons were 358.03px with 8px between
               them and the row is 358px, so gap-2 wrapped the second one by 0.03px. With the
@@ -836,7 +836,7 @@ export function HomePage() {
             <Link
               href="/playlists"
               className="btn-ghost btn-compact"
-              title="Browse Podcasting 2.0 music playlists"
+              title="Browse Podcasting 2.0 playlists"
             >
               <PlaylistIcon /> BROWSE PLAYLISTS
             </Link>
@@ -845,7 +845,7 @@ export function HomePage() {
               <Link
                 href="/playlists/make"
                 className="btn-bolt-soft btn-compact"
-                title="Make a music playlist of your own"
+                title="Make a playlist of your own"
               >
                 + MAKE PLAYLIST
               </Link>

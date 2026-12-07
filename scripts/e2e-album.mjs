@@ -35,7 +35,6 @@
 //   npm run build && npm start          # in another terminal
 //   npm run e2e:album                   # add --headed to watch it
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
-import { storedFiles } from './dl-storage.mjs';
 
 const APP = process.env.APP_URL ?? 'http://127.0.0.1:3000';
 const ALBUM_GUID = '537df90e-0cc4-535b-84d0-dcb3ca87f1f8';
@@ -383,10 +382,8 @@ section('5. On /downloads the album is ONE entry, closed, that opens in album or
     await press(`/^DELETE ${TRACKS}$/`), `no button reads DELETE ${TRACKS}`);
   const gone = await until(async () => ((await stored()) === 0 ? 'gone' : null), 10000);
   t.equal('DELETE removes every track of the album from the database', gone, 'gone');
-  // Wherever the bytes were (scripts/dl-storage.mjs): parts since PR 3 of #821.
-  const left = await js(storedFiles({ hash: false }));
-  const cacheLeft = [...left.files.map((f) => f.key), ...left.orphans.map((o) => o.key)].filter((k) => /cloudfront|op3\.dev/.test(k)).length;
-  t.equal('...and every track\'s bytes, parts or cache', cacheLeft, 0);
+  const cacheLeft = await js(`caches.open('bmb-downloads-v1').then((c) => c.keys()).then((ks) => ks.filter((r) => /cloudfront|op3\\.dev/.test(r.url)).length)`);
+  t.equal('...and every track\'s bytes from the cache', cacheLeft, 0);
   await wait(800);
   const after = await js(`({ groups: document.querySelectorAll('li button[aria-expanded]').length,
     lone: document.querySelectorAll('button[aria-label="Play A Lone Episode"]').length })`);

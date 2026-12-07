@@ -40,19 +40,6 @@ export const wait = (ms) => new Promise((r) => setTimeout(r, ms));
  *  five went red at once with nothing pointing at the cause. */
 export const MINI_BAR = '[data-mini-player]';
 
-/** A page script (for `Page.addScriptToEvaluateOnNewDocument`) that makes a
- *  WebLN extension PRESENT and refuses every call. For a script whose subject is
- *  NOT the wallet but which opens a boost modal: with no wallet at all, the
- *  wallet modal opens over the boost modal (`useWalletFirst`, docs/wallets.md),
- *  and focus, history and dialog counts change under the script. A present
- *  extension is a wallet `pickRail()` pays with, so the boost modal opens alone,
- *  and nothing can be paid: `enable` rejects before any payment, and nothing in
- *  the app calls it without a press (its balance is read only once enabled). */
-export const WEBLN_PRESENT = `(() => {
-  const no = () => Promise.reject(new Error('e2e: this WebLN stub pays nothing'));
-  window.webln = { enable: no, getInfo: no, getBalance: no, sendPayment: no, keysend: no, makeInvoice: no };
-})();`;
-
 /** The header `app/api/bug-report/route.ts` answers with a parse and no issue. */
 export const BUG_REPORT_DRY_RUN_HEADER = 'X-Bug-Report-Dry-Run';
 

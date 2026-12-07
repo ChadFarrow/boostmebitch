@@ -649,8 +649,8 @@ try {
   await D.js(`([...${SHEET}.querySelectorAll('button')].find((x) => x.textContent === 'CREATE').click(), 1)`);
   await wait(300);
   await D.js(`(document.querySelector('header [aria-haspopup="menu"]').click(), 1)`);
-  t.ok('signed out during the check', await D.until(`[...document.querySelectorAll('button')].some((x) => x.textContent.trim().toLowerCase() === 'sign out')`, 5000)
-    && await D.js(`([...document.querySelectorAll('button')].find((x) => x.textContent.trim().toLowerCase() === 'sign out').click(), true)`)
+  t.ok('signed out during the check', await D.until(`[...document.querySelectorAll('button')].some((x) => x.textContent.trim() === 'sign out')`, 5000)
+    && await D.js(`([...document.querySelectorAll('button')].find((x) => x.textContent.trim() === 'sign out').click(), true)`)
     && await D.until(`!localStorage.getItem('bmb:npub')`, 5000));
   t.ok('CREATE is refused, in words', await D.until(`/Not added: the account changed\\. Press CREATE again\\./.test(document.body.innerText)`, 20000), await text(D));
   t.equal('and no draft was made', await draftsNow(), before);

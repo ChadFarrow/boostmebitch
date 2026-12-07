@@ -5,9 +5,7 @@
 // playlist need nostr to make them can we add a zap button at the top to zap
 // the maker of the playlist").
 //
-// A tile in the show header, beside the `⋯` that holds FAV / SHARE / RSS since
-// the 2026-12-05 trial. It stays OUT of that menu: `MakerZap` renders its zap
-// dialog inside the tile, and a menu tile unmounts with the menu. It is a
+// A tile in the show header's row of peers (FAV / SHARE / RSS / ZAP). It is a
 // zap to a PERSON, like ⚡ zap on a Nostr note, never a boost: no boostagram,
 // no value block, no keysend (boost invariant 12). docs/money-boosts.md,
 // "A playlist maker's ZAP", holds the reasoning for each rule below.
@@ -23,7 +21,7 @@ import { ZapTilePending } from './zap-tile-pending';
 // `/` first-load JS 348 kB on main, 350 kB with `MakerZap` imported here
 // statically, 348 kB deferred.
 // While its chunk loads, the tile's place is held (`<ZapTilePending>`), so the
-// header paints ZAP and the `⋯` at once instead of reflowing when ZAP arrives.
+// row paints four tiles at once instead of reflowing when ZAP arrives.
 const MakerZap = dynamic(() => import('./maker-zap').then((m) => m.MakerZap), {
   ssr: false,
   loading: () => <ZapTilePending />,

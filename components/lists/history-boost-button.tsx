@@ -41,9 +41,8 @@ type State =
   | { kind: 'idle' }
   | { kind: 'busy' }
   | { kind: 'failed' }
-  /** The feed answered and BOOST is closed for it — `short` is the words the row
-   *  shows in its place, `title` the full sentence. */
-  | { kind: 'closed'; short: string; title: string };
+  /** The feed answered and BOOST is closed for it — `title` says why. */
+  | { kind: 'closed'; title: string };
 
 type Target = { episode: Episode; podcast: Podcast; positionSec: number };
 
@@ -55,19 +54,17 @@ export function HistoryBoostButton({ episode, podcast }: { episode: Episode; pod
     if (state.kind === 'busy') return;
     // The feed is searched by item guid; without one there is nothing to find.
     if (!episode.guid) {
-      setState({ kind: 'closed', short: 'Cannot load', title: 'This episode has no guid, so it cannot be loaded again to boost' });
+      setState({ kind: 'closed', title: 'This episode has no guid, so it cannot be loaded again to boost' });
       return;
     }
     setState({ kind: 'busy' });
     const fresh = await loadEpisodeFromFeed(podcast.id, episode.guid).catch(() => null);
     if (!fresh?.episode) { setState({ kind: 'failed' }); return; }
     const gate = boostGate(fresh.episode, fresh.podcast);
-    // The feed did not answer, and nothing else here will ask it: RETRY is the
-    // ask. `unread` (a read that FAILED) is the same answer — not "nobody to
-    // pay" — so it keeps the RETRY rather than words with no way to ask again.
-    if (gate.reason === 'pending' || gate.reason === 'unread') { setState({ kind: 'failed' }); return; }
+    // The feed did not answer, and nothing else here will ask it: RETRY is the ask.
+    if (gate.reason === 'pending') { setState({ kind: 'failed' }); return; }
     if (!gate.hasValue) {
-      setState({ kind: 'closed', short: 'No value block', title: boostButtonTitle(gate, 'Episode') });
+      setState({ kind: 'closed', title: boostButtonTitle(gate, 'Episode') });
       return;
     }
     // Read at the press, not subscribed: the modal freezes its target at open
@@ -80,17 +77,7 @@ export function HistoryBoostButton({ episode, podcast }: { episode: Episode; pod
 
   const busy = state.kind === 'busy';
   const failed = state.kind === 'failed';
-
-  // CLOSED IS WORDS, NOT A DIM BUTTON — the episode list's row does the same
-  // ("No value block"). A dimmed bolt with a title said nothing on a phone, which
-  // has no hover, and the press had already been spent finding out.
-  if (state.kind === 'closed') {
-    return (
-      <span role="status" data-boost-closed title={state.title} className="self-center flex-shrink-0 text-xs text-muted">
-        {state.short}
-      </span>
-    );
-  }
+  const closed = state.kind === 'closed';
 
   return (
     <>
@@ -102,12 +89,14 @@ export function HistoryBoostButton({ episode, podcast }: { episode: Episode; pod
         // `title` is not an accessible name, so the label carries the state.
         aria-label={failed ? `Retry loading ${episode.title} to boost it` : `Boost ${episode.title}`}
         title={
-          failed ? 'Could not load this episode from its feed — press to try again' : 'Send a boost'
+          failed ? 'Could not load this episode from its feed — press to try again'
+            : closed ? state.title
+              : 'Send a boost'
         }
         // <EpisodeList>'s row BOOST: icon-only below sm: with a 44px target,
         // the word from sm:.
         className={`btn-bolt btn-compact self-center flex-shrink-0 min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 ${
-          busy ? 'opacity-50' : ''
+          busy || closed ? 'opacity-50' : ''
         }`}
       >
         {busy ? <span aria-hidden className="inline-block w-4 text-center">…</span>

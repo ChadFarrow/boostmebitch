@@ -1,6 +1,5 @@
 import type { Metadata } from 'next';
 import { AppHeader } from '@/components/app-header';
-import { LibraryNav } from '@/components/library-nav';
 import { DownloadsPage } from '@/components/downloads-page';
 import { BRAND } from '@/lib/brand';
 
@@ -24,7 +23,6 @@ export default function Page() {
     <>
       <AppHeader />
       <main className="max-w-7xl mx-auto px-4 pt-8">
-        <LibraryNav active="downloads" />
         <DownloadsPage />
       </main>
     </>

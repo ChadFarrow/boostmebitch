@@ -130,7 +130,7 @@ function NpubPlaylistsSection({ pubkey, npub, muted }: { pubkey: string; npub: s
           <span aria-hidden className="text-bone/60 text-sm">{collapsed ? '▸' : '▾'}</span>
           <span className="min-w-0">
             <h2 className="font-display text-2xl">
-              <span className="text-bolt">♫</span> Music playlists
+              <span className="text-bolt">♫</span> Playlists
             </h2>
           </span>
           {count !== null && <span className="text-xs text-muted shrink-0">({count})</span>}
@@ -140,12 +140,12 @@ function NpubPlaylistsSection({ pubkey, npub, muted }: { pubkey: string; npub: s
         {!collapsed && (
           <>
             <p className="text-xs text-muted leading-relaxed mb-3">
-              Community music playlists this npub made in this app. Every track lives in its own
+              Community playlists this npub made in this app. Every track lives in its own
               artist&apos;s feed, so a boost pays the artist, not the list.
             </p>
             {failed && (
               <p className="text-sm py-2 flex flex-wrap items-center gap-3" data-npub-playlists-failed>
-                <span className="text-muted">couldn&apos;t load this npub&apos;s music playlists just now</span>
+                <span className="text-muted">couldn&apos;t load this npub&apos;s playlists just now</span>
                 <button
                   type="button"
                   onClick={() => void load()}

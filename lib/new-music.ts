@@ -1,7 +1,6 @@
 /**
- * NEW MUSIC — the pure half of the section on /new (on /favorites until layout
- * E) that shows new albums from the artists (publisher feeds) the reader
- * favorited.
+ * NEW MUSIC — the pure half of the section on /favorites that shows new albums
+ * from the artists (publisher feeds) the reader favorited.
  *
  * **An artist is a favorited PUBLISHER FEED** (`<podcast:medium>publisher`), the
  * feed a music host publishes per artist to list that artist's albums as
@@ -187,66 +186,6 @@ export function albumKeys(a: Pick<NewMusicAlbum, 'podcastGuid' | 'url'>): string
 /** A row's one identity: the album's first key. React key and dismiss key. */
 export function rowKey(row: Pick<NewMusicRow, 'album'>): string {
   return albumKeys(row.album)[0] ?? `title:${row.album.title}`;
-}
-
-/**
- * The publisher feeds among the reader's favorites, as NEW MUSIC artists: the
- * favorites whose medium is `publisher` (any case) and that carry a guid.
- * Structural, so a `FavoritePodcast` fits without a type import here.
- */
-export function favoriteArtists(
-  favorites: Readonly<Record<string, { medium?: string; podcastGuid: string; url?: string; title?: string }>>,
-): NewMusicArtist[] {
-  return Object.values(favorites)
-    .filter((f) => f.medium?.toLowerCase() === 'publisher' && !!f.podcastGuid)
-    .map((f) => ({ podcastGuid: f.podcastGuid, url: f.url, title: f.title }));
-}
-
-/**
- * The artists NEW MUSIC asks about and PAINTS: every artist it follows
- * (`newMusicArtists`) not found to be a playlist maker. The section shows only
- * the rows of these, heads its list with their count, and hides with none; the
- * badge and /new read the same set, so the three cannot disagree.
- */
-export function askableArtistGuids(
-  publishers: readonly Pick<NewMusicArtist, 'podcastGuid'>[],
-  makers?: readonly string[],
-): Set<string> {
-  const isMaker = new Set(makers ?? []);
-  return new Set(publishers.map((p) => p.podcastGuid).filter((g) => !isMaker.has(g)));
-}
-
-/**
- * How many NEW MUSIC rows the list paints: the stored rows of an artist still
- * followed and not a playlist maker (`askableArtistGuids`), less any whose
- * `rowKey` the reader dismissed — the rule `countNewEpisodeRows` (lib/util.ts)
- * gives the episode list, for the New tab's badge.
- *
- * The rows of an artist no longer followed stay on disk until a full pass
- * prunes them, and inside the 60-minute throttle, or with no artist left to
- * ask about, no pass runs: a count of the disk sat on the dock over a list that
- * hid them, with no control to clear them. Pinned by `check:tabs`.
- */
-export function countNewMusicRows(
-  record: Pick<NewMusicRecord, 'rows' | 'dismissed' | 'makers'>,
-  publishers: readonly Pick<NewMusicArtist, 'podcastGuid'>[],
-): number {
-  return paintedNewMusicKeys(record, publishers).length;
-}
-
-/**
- * The `rowKey` of each NEW MUSIC row the list paints — the rows
- * `countNewMusicRows` counts, by the same rule. The New tab's number counts the
- * ones New has not shown yet (`unseenNewCount`, lib/tabs.ts). Pinned by
- * `check:tabs`.
- */
-export function paintedNewMusicKeys(
-  record: Pick<NewMusicRecord, 'rows' | 'dismissed' | 'makers'>,
-  publishers: readonly Pick<NewMusicArtist, 'podcastGuid'>[],
-): string[] {
-  const artists = askableArtistGuids(publishers, record.makers);
-  const gone = new Set(record.dismissed ?? []);
-  return (record.rows ?? []).filter((r) => artists.has(r.publisherGuid)).map(rowKey).filter((k) => !gone.has(k));
 }
 
 /** Keep the newest `n`, a repeat moving to its latest position. */

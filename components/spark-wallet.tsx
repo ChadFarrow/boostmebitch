@@ -80,17 +80,9 @@ interface Props {
    *  before the window closes (a pasted seed whose backup reached no relay). */
   onConnected?: (opts?: { keepOpen?: boolean }) => void;
   onDisconnected?: () => void;
-  /** Which half of the connected card shows, as on `<NwcWallet>`: the wallet
-   *  modal mounts the card once and hides a half, so a top-up invoice and the
-   *  balance read survive a visit to Wallet settings. */
-  part?: 'main' | 'settings' | 'none';
-  /** The Wallet settings row's value, as on `<NwcWallet>`: "⚠ check the
-   *  backup" while this wallet has no backup on Nostr (`UnbackedWallet`), so
-   *  the row that leads to Disconnect says it too. Null otherwise. */
-  onSettingsValue?: (value: { text: string; warn: boolean } | null) => void;
 }
 
-export function SparkWallet({ mode, onConnected, onDisconnected, part = 'main', onSettingsValue }: Props) {
+export function SparkWallet({ mode, onConnected, onDisconnected }: Props) {
   const identity = useApp((s) => s.identity);
   // This page load found the account's backup retired and left it down (#736).
   const retiredHere = useApp((s) => !!identity && s.sparkRetiredFor === identity.npub);
@@ -282,7 +274,7 @@ export function SparkWallet({ mode, onConnected, onDisconnected, part = 'main', 
 
   if (mode === 'card') {
     if (!hasSpark()) return null;
-    return <ReadyPanel owner={owner} onDisconnect={disconnect} part={part} onSettingsValue={onSettingsValue} />;
+    return <ReadyPanel owner={owner} onDisconnect={disconnect} />;
   }
 
   // mode === 'form'
@@ -386,19 +378,9 @@ export function SparkWallet({ mode, onConnected, onDisconnected, part = 'main', 
   );
 }
 
-function ReadyPanel({ owner, onDisconnect, part, onSettingsValue }: {
-  owner: string | null;
-  onDisconnect: () => void;
-  part: 'main' | 'settings' | 'none';
-  onSettingsValue?: (value: { text: string; warn: boolean } | null) => void;
-}) {
+function ReadyPanel({ owner, onDisconnect }: { owner: string | null; onDisconnect: () => void }) {
   const identity = useApp((s) => s.identity);
   const unbackedWallet = useUnbackedWallet(identity?.npub);
-  const unbackedNow = !!unbackedWallet;
-  useEffect(() => {
-    onSettingsValue?.(unbackedNow ? { text: '⚠ check the backup', warn: true } : null);
-  }, [unbackedNow]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => () => onSettingsValue?.(null), []); // eslint-disable-line react-hooks/exhaustive-deps
   const [backupBusy, setBackupBusy] = useState(false);
   const [backupErr, setBackupErr] = useState<string | null>(null);
   const [backupSaved, setBackupSaved] = useState(false);
@@ -497,133 +479,114 @@ function ReadyPanel({ owner, onDisconnect, part, onSettingsValue }: {
     setShowReceive(false);
   }
 
-  // A receive in progress: Disconnect waits until it is done or cancelled, as
-  // it always has (the old card drew it beside Receive, which the panel hides).
-  const receiving = showReceive || !!invoice;
   return (
     <div className="space-y-2 text-[11px]">
-      {/* Wallet settings. `hidden`, never a display class (see <NwcWallet>). */}
-      <div hidden={part !== 'settings'} className="space-y-2" data-card-part="settings">
-        <div className="text-muted">Spark{owner ? ` · ${owner.slice(0, 8)}…` : ''}</div>
-        {/* The "no backup" warning is on the first screen, with Back up
-            again. Disconnect is here, so it is said here too: a Disconnect
-            now loses this wallet unless the user kept the seed. */}
-        {unbackedWallet && (
+      <div className="flex items-baseline gap-3">
+        <span className="text-muted">Spark{owner ? ` · ${owner.slice(0, 8)}…` : ''}</span>
+      </div>
+      <div className="flex items-baseline gap-2">
+        <span className="text-bone text-base font-mono">
+          {balance == null ? '—' : balance.toLocaleString()}
+        </span>
+        <span className="text-muted">sats</span>
+        <button
+          onClick={refresh}
+          disabled={refreshing}
+          className="text-muted hover:text-bolt ml-2 min-h-6 min-w-6 disabled:opacity-30"
+          title="Re-read balance from the SDK"
+          // The glyph is the content, and content outranks `title` in the
+          // accessible-name algorithm — so the name was "↻".
+          aria-label="Refresh balance"
+        >
+          {refreshing ? '…' : '↻'}
+        </button>
+      </div>
+
+      {/* See `UnbackedWallet`. It states the COST (this wallet is gone after
+          a reload) rather than the mechanism, and never shows the seed. */}
+      {unbackedWallet && (
+        <div role="status" className="card border-bolt/40 p-3 space-y-2 break-words">
           <p className="text-bolt">
-            This wallet has no backup on Nostr. Keep the seed phrase you pasted before you
-            disconnect, or press Back up again on the first screen.
+            This wallet has no backup on Nostr: the backup reached none of your relays.
           </p>
-        )}
-        {receiving ? (
-          <p className="text-muted">Receive is open on the first screen. Press cancel or done there to disconnect.</p>
-        ) : (
-          <button onClick={onDisconnect} className="btn-mini">Disconnect</button>
-        )}
-      </div>
-      <div hidden={part !== 'main'} className="space-y-2" data-card-part="main">
-        <div className="flex items-baseline gap-2">
-          <span className="text-bone text-base font-mono">
-            {balance == null ? '—' : balance.toLocaleString()}
-          </span>
-          <span className="text-muted">sats</span>
-          <button
-            onClick={refresh}
-            disabled={refreshing}
-            className="text-muted hover:text-bolt ml-2 min-h-6 min-w-6 disabled:opacity-30"
-            title="Re-read balance from the SDK"
-            // The glyph is the content, and content outranks `title` in the
-            // accessible-name algorithm — so the name was "↻".
-            aria-label="Refresh balance"
-          >
-            {refreshing ? '…' : '↻'}
+          <p className="text-muted">
+            After a reload, this app opens the wallet in your Nostr backup, or none, and not
+            this one. Keep the seed phrase you pasted.
+          </p>
+          <button onClick={backUpAgain} disabled={backupBusy} className="btn-bolt disabled:opacity-40">
+            {backupBusy ? 'Backing up…' : 'Back up again'}
           </button>
+          {backupErr && <div className="text-nostr/80">The backup failed again: {backupErr}</div>}
         </div>
+      )}
+      {backupSaved && !unbackedWallet && (
+        <div className="text-muted">✓ Backed up to Nostr.</div>
+      )}
 
-        {/* See `UnbackedWallet`. It states the COST (this wallet is gone after
-            a reload) rather than the mechanism, and never shows the seed. */}
-        {unbackedWallet && (
-          <div role="status" className="card border-bolt/40 p-3 space-y-2 break-words">
-            <p className="text-bolt">
-              This wallet has no backup on Nostr: the backup reached none of your relays.
-            </p>
-            <p className="text-muted">
-              After a reload, this app opens the wallet in your Nostr backup, or none, and not
-              this one. Keep the seed phrase you pasted.
-            </p>
-            <button onClick={backUpAgain} disabled={backupBusy} className="btn-bolt disabled:opacity-40">
-              {backupBusy ? 'Backing up…' : 'Back up again'}
+      {!showReceive && !invoice && (
+        <div className="flex flex-wrap items-center gap-2">
+          <button onClick={() => setShowReceive(true)} className="btn-ghost">Receive</button>
+          <button onClick={onDisconnect} className="btn-mini">Disconnect</button>
+        </div>
+      )}
+
+      {showReceive && !invoice && (
+        <div className="space-y-2">
+          <div className="text-muted">
+            Pay this invoice from any Lightning wallet to fund your Spark wallet.
+            Leave amount blank for a zero-amount invoice (sender chooses).
+          </div>
+          <div className="flex gap-2">
+            <input
+              className="input"
+              type="number"
+              inputMode="numeric"
+              min={1}
+              placeholder="amount in sats (optional)"
+              aria-label="Amount in sats (optional)"
+              value={amountSats}
+              onChange={(e) => setAmountSats(e.target.value)}
+            />
+            <button
+              onClick={generate}
+              disabled={generating}
+              className="btn-bolt disabled:opacity-30"
+            >
+              {generating ? 'Generating…' : 'Generate'}
             </button>
-            {backupErr && <div className="text-nostr/80">The backup failed again: {backupErr}</div>}
           </div>
-        )}
-        {backupSaved && !unbackedWallet && (
-          <div className="text-muted">✓ Backed up to Nostr.</div>
-        )}
+          <button onClick={() => setShowReceive(false)} className="btn-mini">cancel</button>
+        </div>
+      )}
 
-        {!showReceive && !invoice && (
+      {invoice && (
+        <div className="space-y-2">
+          <div className="text-muted">
+            Scan with another Lightning wallet, or copy the BOLT11 below.
+            Balance updates the moment Spark claims the deposit.
+            {feeSats != null && feeSats > 0 ? ` Network fee: ${feeSats.toLocaleString()} sats.` : ''}
+          </div>
+          <div className="flex justify-center bg-bone p-3">
+            <QRCodeSVG
+              value={`lightning:${invoice}`}
+              size={200}
+              level="M"
+              fgColor="#0a0a08"
+              bgColor="#f5f1e8"
+            />
+          </div>
+          <code className="block card p-2 text-[10px] leading-snug break-all select-all">
+            {invoice}
+          </code>
           <div className="flex flex-wrap items-center gap-2">
-            <button onClick={() => setShowReceive(true)} className="btn-ghost">Receive</button>
+            <button onClick={copy} className="btn-ghost">{copied ? 'Copied' : 'Copy'}</button>
+            <button onClick={clearInvoice} className="btn-mini">done</button>
           </div>
-        )}
+        </div>
+      )}
 
-        {showReceive && !invoice && (
-          <div className="space-y-2">
-            <div className="text-muted">
-              Pay this invoice from any Lightning wallet to fund your Spark wallet.
-              Leave amount blank for a zero-amount invoice (sender chooses).
-            </div>
-            <div className="flex gap-2">
-              <input
-                className="input"
-                type="number"
-                inputMode="numeric"
-                min={1}
-                placeholder="amount in sats (optional)"
-                aria-label="Amount in sats (optional)"
-                value={amountSats}
-                onChange={(e) => setAmountSats(e.target.value)}
-              />
-              <button
-                onClick={generate}
-                disabled={generating}
-                className="btn-bolt disabled:opacity-30"
-              >
-                {generating ? 'Generating…' : 'Generate'}
-              </button>
-            </div>
-            <button onClick={() => setShowReceive(false)} className="btn-mini">cancel</button>
-          </div>
-        )}
-
-        {invoice && (
-          <div className="space-y-2">
-            <div className="text-muted">
-              Scan with another Lightning wallet, or copy the BOLT11 below.
-              Balance updates the moment Spark claims the deposit.
-              {feeSats != null && feeSats > 0 ? ` Network fee: ${feeSats.toLocaleString()} sats.` : ''}
-            </div>
-            <div className="flex justify-center bg-bone p-3">
-              <QRCodeSVG
-                value={`lightning:${invoice}`}
-                size={200}
-                level="M"
-                fgColor="#0a0a08"
-                bgColor="#f5f1e8"
-              />
-            </div>
-            <code className="block card p-2 text-[10px] leading-snug break-all select-all">
-              {invoice}
-            </code>
-            <div className="flex flex-wrap items-center gap-2">
-              <button onClick={copy} className="btn-ghost">{copied ? 'Copied' : 'Copy'}</button>
-              <button onClick={clearInvoice} className="btn-mini">done</button>
-            </div>
-          </div>
-        )}
-
-        <SparkFailureNotice op="balance" />
-        {err && <div className="text-nostr/80">{err}</div>}
-      </div>
+      <SparkFailureNotice op="balance" />
+      {err && <div className="text-nostr/80">{err}</div>}
     </div>
   );
 }

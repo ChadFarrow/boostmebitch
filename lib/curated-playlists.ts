@@ -75,7 +75,7 @@ export const MUSICL_PUBLISHER_URL =
 export const COMMUNITY_COLLECTION_URL = 'bmb:collection:community';
 
 /** What the Community collection is CALLED, wherever it is introduced. */
-export const COMMUNITY_COLLECTION_TITLE = 'Community music playlists';
+export const COMMUNITY_COLLECTION_TITLE = 'Community playlists';
 
 export const COMMUNITY_PLAYLIST_URLS: readonly string[] = [
   // "Christmas" — Sir Libre, 36 tracks. Moved here from the extras that used to

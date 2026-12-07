@@ -47,19 +47,6 @@ import type { Episode, ValueTimeSplit } from './types';
  * and `useLiveBlockImage` already covers them.
  */
 export function useResolvedSplits(episode: Episode | undefined): ValueTimeSplit[] | null {
-  return useResolvedSplitsRead(episode) ?? null;
-}
-
-/**
- * `useResolvedSplits` with the read's state kept: `undefined` while the read is
- * still out, `null` when it failed (or there is nothing to read), the list when
- * it answered. The now-playing splits row needs the difference
- * (`splitsShownAt`): inside a window, "not read yet" holds the row's place and
- * "could not read" says so, and neither may list the show as the answer.
- * Every other reader wants the plain list, so `useResolvedSplits` folds the two
- * into `null` exactly as before.
- */
-export function useResolvedSplitsRead(episode: Episode | undefined): ValueTimeSplit[] | null | undefined {
   const feedId = episode?.feedId;
   const episodeId = episode?.id;
   // The windows themselves ride on the episode, so "does this episode redirect
@@ -90,8 +77,7 @@ export function useResolvedSplitsRead(episode: Episode | undefined): ValueTimeSp
     return () => { cancelled = true; };
   }, [key, feedId, episodeId]);
 
-  if (!key) return null;
-  return loaded?.key === key ? loaded.list : undefined;
+  return key && loaded?.key === key ? loaded.list : null;
 }
 
 /**

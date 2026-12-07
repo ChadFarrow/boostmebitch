@@ -23,24 +23,6 @@ const ROWS: { kind: AmountDefaultKind; label: string }[] = [
   { kind: 'zap', label: 'Zap' },
 ];
 
-/**
- * The wallet modal's Default amounts row: what each surface OPENS WITH, in one
- * line. Blank means a boost opens blank and boost-all and the zap dialog open
- * at 100: the fallbacks in `<BoostModal>`, `<BoostAllModal>` and `<ZapDialog>`
- * (`readAmountDefault(kind) ?? …`). Change one there and change it here.
- */
-export function useDefaultAmountsSummary(): string {
-  const read = () => {
-    const boost = readAmountDefault('boost');
-    const all = readAmountDefault('boostAll') ?? 100;
-    const zap = readAmountDefault('zap') ?? 100;
-    return `Boost ${boost === null ? '—' : boost.toLocaleString()} · All ${all.toLocaleString()} · Zap ${zap.toLocaleString()}`;
-  };
-  const [text, setText] = useState(read);
-  useEffect(() => subscribeAmountDefaults(() => setText(read())), []);
-  return text;
-}
-
 export function DefaultAmounts() {
   const hintId = useId();
   return (

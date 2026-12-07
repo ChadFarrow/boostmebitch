@@ -28,7 +28,6 @@
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { MINI_BAR, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
-import { storedFiles } from './dl-storage.mjs';
 
 const APP = process.env.APP_URL ?? 'http://127.0.0.1:3000';
 await requireApp(`${APP}/privacy`,
@@ -257,10 +256,7 @@ const saved = await until(`(async () => {
   if (!db) return false;
   const rec = await new Promise((res) => { const g = db.transaction('downloads').objectStore('downloads').get(${JSON.stringify(EP.A.url)}); g.onsuccess = () => res(g.result); g.onerror = () => res(null); });
   db.close();
-  if (!rec) return false;
-  // Wherever its bytes are (scripts/dl-storage.mjs): parts since PR 3 of #821.
-  const files = (await ${storedFiles({ hash: false })}).files;
-  return files.some((f) => f.key === ${JSON.stringify(EP.A.url)} && f.size === rec.sizeBytes);
+  return !!rec && !!(await (await caches.open('bmb-downloads-v1')).match(${JSON.stringify(EP.A.url)}));
 })()`, 20000);
 t.ok('A is downloaded (record + bytes)', saved, JSON.stringify(fetched.slice(-4)));
 // CDP names a `fetch()` from the page `XHR` (or `Fetch`); the element's own

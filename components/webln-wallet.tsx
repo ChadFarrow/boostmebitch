@@ -3,17 +3,14 @@
 import { useEffect, useState } from 'react';
 import { getErrorMessage } from '@/lib/util';
 import { isWeblnEnabled, subscribeWebln, weblnDisable, weblnEnable } from '@/lib/v4v/webln';
-import { RailBalance } from './wallet-balance';
 
 interface Props {
   mode: 'form' | 'card';
   onConnected?: () => void;
   onDisconnected?: () => void;
-  /** Which half of the connected card shows, as on `<NwcWallet>`. */
-  part?: 'main' | 'settings' | 'none';
 }
 
-export function WeblnWallet({ mode, onConnected, onDisconnected, part = 'main' }: Props) {
+export function WeblnWallet({ mode, onConnected, onDisconnected }: Props) {
   const [enabling, setEnabling] = useState(false);
   const [enabled, setEnabled] = useState(isWeblnEnabled());
   const [err, setErr] = useState<string | null>(null);
@@ -40,22 +37,16 @@ export function WeblnWallet({ mode, onConnected, onDisconnected, part = 'main' }
     if (!enabled) return null;
     return (
       <div className="space-y-2">
-        {/* The halves, as on <NwcWallet>: `hidden`, never a display class. */}
-        <div hidden={part !== 'main'} data-card-part="main">
-          <RailBalance rail="webln" />
-        </div>
-        <div hidden={part !== 'settings'} className="space-y-2" data-card-part="settings">
-          <div className="text-[11px] text-muted">WebLN enabled for this site.</div>
-          <button
-            onClick={disconnect}
-            // `py-1.5` is a TOUCH TARGET, not spacing — see <CollapsibleHeading>
-            // in lists/grouping.tsx. text-[11px] is a 16.5px line box, which is
-            // under WCAG 2.5.8's 24x24 floor with no vertical padding. 16.5 + 12 = 28.5.
-            className="btn-mini"
-          >
-            Disconnect
-          </button>
-        </div>
+        <div className="text-[11px] text-muted">WebLN enabled for this site.</div>
+        <button
+          onClick={disconnect}
+          // `py-1.5` is a TOUCH TARGET, not spacing — see <CollapsibleHeading>
+          // in lists/grouping.tsx. text-[11px] is a 16.5px line box, which is
+          // under WCAG 2.5.8's 24x24 floor with no vertical padding. 16.5 + 12 = 28.5.
+          className="btn-mini"
+        >
+          Disconnect
+        </button>
       </div>
     );
   }

@@ -203,8 +203,8 @@ export function SaveToPlaylistButton({
         }}
         className={triggerClasses(size)}
         aria-haspopup="dialog"
-        aria-label={`Save ${target.label.title} to a music playlist`}
-        title="Save to a music playlist"
+        aria-label={`Save ${target.label.title} to a playlist`}
+        title="Save to a playlist"
         data-save-to-playlist
       >
         <span aria-hidden className={`inline-block w-[0.9em] text-center ${size === 'sm' ? 'text-base' : 'text-lg'} leading-none`}>+</span>
@@ -504,9 +504,9 @@ export function SaveToPlaylistSheet({ target, onClose, onLate }: {
       onKeyDown={(e) => e.stopPropagation()}
       onPointerDown={(e) => e.stopPropagation()}
     >
-    <ModalShell onClose={onClose} label="Save to a music playlist" className="w-full max-w-md" closeButton clearsPlayer={false}>
+    <ModalShell onClose={onClose} label="Save to playlist" className="w-full max-w-md" closeButton clearsPlayer={false}>
       <div className="px-4 pt-4 pb-5">
-        <h2 className="font-display text-xl">Save to a music playlist</h2>
+        <h2 className="font-display text-xl">Save to playlist</h2>
         {'songs' in target ? (
           // The count keeps its place. It is the ALBUM's, so the songs that go in and the
           // ones listed below as refused add up to it.
@@ -556,7 +556,7 @@ export function SaveToPlaylistSheet({ target, onClose, onLate }: {
             </form>
           ) : (
             <button ref={newBtnRef} type="button" className="btn-mini" onClick={() => setNaming(true)} data-new-playlist>
-              + NEW MUSIC PLAYLIST
+              + NEW PLAYLIST
             </button>
           )}
         </div>
@@ -565,23 +565,23 @@ export function SaveToPlaylistSheet({ target, onClose, onLate }: {
         {local.length ? (
           <ul className="divide-y divide-bone/10">{local.map(renderRow)}</ul>
         ) : (
-          <p className="text-xs text-muted py-2">No unpublished music playlists on this device.</p>
+          <p className="text-xs text-muted py-2">No unpublished playlists on this device.</p>
         )}
 
         {(identity || guest) && (
           <>
             <h3 className="text-[11px] uppercase tracking-widest text-muted mt-5">Published</h3>
             {published === null ? (
-              <p className="text-xs text-muted py-2">Loading your music playlists…</p>
+              <p className="text-xs text-muted py-2">Loading your playlists…</p>
             ) : published === 'failed' ? (
               <p className="text-xs text-muted py-2">
-                Could not load your music playlists.{' '}
+                Could not load your playlists.{' '}
                 <button type="button" className="btn-inline" onClick={() => setReload((n) => n + 1)}>Try again</button>
               </p>
             ) : published.length ? (
               <ul className="divide-y divide-bone/10">{published.map(renderRow)}</ul>
             ) : (
-              <p className="text-xs text-muted py-2">You have not published a music playlist yet.</p>
+              <p className="text-xs text-muted py-2">You have not published a playlist yet.</p>
             )}
           </>
         )}

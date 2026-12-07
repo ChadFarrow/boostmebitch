@@ -65,12 +65,10 @@ import { parseStreamId, isLiveStreamId, liveHostShareUrl } from '@/lib/nostr';
 import { BoltIcon, PipIcon, FullscreenIcon, ExitFullscreenIcon } from './icons';
 import {
   episodeContentsLabel,
-  splitsShownAt,
   hasValueRecipients,
   payableValue,
   boostGate,
   boostButtonTitle,
-  boostClosedLine,
   playsAsTracks,
   transcriptWord,
   showShareUrl,
@@ -209,7 +207,7 @@ import { SaveToPlaylistButton, SaveToPlaylistSheet, targetFromEpisode, type Save
 import { EpisodeLikeButton } from './episode-like-button';
 import { DownloadButton } from './download-button';
 import { PlaySource, type PlaySourceKind } from './player/play-source';
-import { SplitsRow } from './player/splits-row';
+import { ValueSplitRows } from './value-split-rows';
 import { TransportControls } from './transport-controls';
 import { SpeedButton, FastSpeedButton, SpeedSlider } from './player/speed-button';
 import { VideoToggle, videoToggleShows } from './video-toggle';
@@ -618,7 +616,6 @@ export function FullscreenPlayer({
   artOk,
   splitArt,
   splits,
-  splitsRead,
   pipAvailable,
   onPip,
   chapters,
@@ -673,10 +670,6 @@ export function FullscreenPlayer({
   /** The same windows `splitArt` was picked out of, in full — the episode's
    *  tracks, for the Tracks tab. One fetch, two readers, for the reason above. */
   splits: ValueTimeSplit[] | null;
-  /** The same read with its state kept (`useResolvedSplitsRead`): undefined
-   *  while it is out, null when it failed. The splits row needs the difference
-   *  (`splitsShownAt`); the third reader of the one fetch. */
-  splitsRead: ValueTimeSplit[] | null | undefined;
   pipAvailable: boolean;
   onPip: () => void;
   // Fetched once by <Player> and passed down (so it isn't fetched twice).
@@ -726,9 +719,6 @@ export function FullscreenPlayer({
   const [liveTab, setLiveTab] = useState<LiveTab>('chat');
   const [liveTabChannel, setLiveTabChannel] = useState<string | null>(null);
   const liveTabsId = useId();
-  // The closed BOOST's reason line (`boostClosedLine`), named by the button it
-  // explains.
-  const boostReasonId = useId();
   // How many songs this broadcast has played, so PLAYED is a tab only when it
   // has rows. The same log <LivePlayedTracks> reads.
   const livePlayedCount = useSyncExternalStore(
@@ -1595,26 +1585,23 @@ export function FullscreenPlayer({
       <StreamMeter className="-mt-1" />
 
       {/* Same hairline disclosure row as the episode page — one control
-          for one question, drawn the same way wherever it is asked. It FOLLOWS
-          PLAYBACK: inside a <podcast:valueTimeSplit> window it lists the song
-          a boost pays and the show's share (`splitsShownAt`), and outside one
-          the show's block, as before. Gated on the show's block, as BOOST is:
-          with none, BOOST is closed and nothing streams. */}
+          for one question, drawn the same way wherever it is asked. */}
       {hasValue && value && (
-        <SplitsRow
-          value={value}
-          showTitle={podcast.title}
-          shown={splitsShownAt({
-            windows: episode.valueTimeSplits,
-            resolved: splitsRead,
-            hostHasRecipients: hasValue,
-            positionSec,
-            askable: !!episode.feedId && !!episode.id,
-            live: episode.liveStatus === 'live',
-          })}
-          open={valueOpen}
-          onToggle={() => setValueOpen((v) => !v)}
-        />
+        <div className="-mt-1 border-t border-bone/10">
+          <button
+            type="button"
+            onClick={() => setValueOpen((v) => !v)}
+            className="flex w-full items-center gap-2 h-11 text-xs text-muted hover:text-bone transition"
+            aria-expanded={valueOpen}
+          >
+            <BoltIcon className="w-3.5 h-3.5 text-bolt" />
+            <span>Splits to {value.recipients.length} recipient{value.recipients.length === 1 ? '' : 's'}</span>
+            <span aria-hidden className={`ml-auto transition-transform ${valueOpen ? 'rotate-180' : ''}`}>▾</span>
+          </button>
+          {valueOpen && (
+            <ValueSplitRows value={value} className="space-y-2 pb-3" />
+          )}
+        </div>
       )}
       {/* WHILE THE BLOCK IS UNREAD THE ROW HOLDS ITS PLACE. A favorites
           shuffle track (and a playlist row) starts with no value block
@@ -1640,30 +1627,10 @@ export function FullscreenPlayer({
       disabled={!hasValue}
       className={`btn-bolt ${layout} disabled:opacity-40 disabled:cursor-not-allowed`}
       title={boostButtonTitle(boost, 'Episode')}
-      aria-describedby={boostClosedLine(boost, 'Episode') ? boostReasonId : undefined}
     >
       <BoltIcon /> BOOST
     </button>
   );
-  // WHY BOOST IS CLOSED, IN WORDS ON THE SCREEN (`boostClosedLine`). The title
-  // above is all there was, and a phone never shows a title: a dim BOOST read as
-  // "the wallet is not connected" (Chad, 2026-12-07, iPhone, a feed with no
-  // value block). Nothing for an open BOOST or a pending read, which keeps its
-  // own "Checking splits…" row below.
-  //
-  // INSIDE THE BOOST LINE (`controlsRef`), never in `valueBlock` under it: the
-  // cover takes the slack down to 12px under that line, so a row below it is
-  // under the fold on a phone. Inside, the slack measure counts it and the
-  // cover gives up its height, which is the trade docs/ui.md makes for BOOST.
-  const boostReason = (noun: 'Episode' | 'Stream', layout: string) => {
-    const line = boostClosedLine(boost, noun);
-    if (!line) return null;
-    return (
-      <p id={boostReasonId} data-boost-closed={boost.reason} className={`text-xs text-muted leading-snug ${layout}`}>
-        {line}
-      </p>
-    );
-  };
   // THE PAGE THE PAGER OPENS ON: PLAYER, the art first (Chad, 2026-11-24: "I
   // want the [art] to be the first thing people see … then they can swipe over
   // to the chat"). The pager remounts on a turn of the phone across 640px, so
@@ -1878,10 +1845,8 @@ export function FullscreenPlayer({
           aria-label="Actions for this episode"
           // THREE COLUMNS, not `auto-fit`: five tiles in a four-wide grid put
           // STREAM alone on a second row beside three empty cells. 3 + 2 reads
-          // as a block. 224px is the width `useAnchoredMenu` is told about as
-          // its FIRST GUESS; it then measures the mounted panel (larger text
-          // widens a rem width), so the panel cannot hang off the left of the
-          // screen.
+          // as a block. 224px is the width `useAnchoredMenu` is told about, so
+          // the panel cannot hang off the left of the screen.
           //
           // CAPPED TO THE ROOM IT OPENS INTO, and it scrolls past that. A
           // `fixed` panel cannot be scrolled to by the page, and the speed
@@ -1946,9 +1911,6 @@ export function FullscreenPlayer({
                 <TransportControls size="lg" playOnly />
                 {boostButton('justify-self-end')}
               </div>
-              {/* Its own line under the bar's grid: BOOST's cell is ~108px at
-                  320, too narrow for a sentence beside it. */}
-              {boostReason('Episode', 'text-right')}
             </div>
           }
         />
@@ -1995,7 +1957,6 @@ export function FullscreenPlayer({
                   disabled={!hasValue}
                   className="btn-bolt flex-1 min-w-[7rem] disabled:opacity-40 disabled:cursor-not-allowed"
                   title={boostButtonTitle(boost, 'Stream')}
-                  aria-describedby={boostClosedLine(boost, 'Stream') ? boostReasonId : undefined}
                 >
                   <BoltIcon /> BOOST
                 </button>
@@ -2008,7 +1969,6 @@ export function FullscreenPlayer({
                     2026-12-05); the slider beside it from lg:. Stretched to
                     the row, so the square is as tall as SHARE. */}
                 <VolumeControl className="inline-flex self-stretch" />
-                {boostReason('Stream', 'basis-full')}
               </div>
             </div>
             <div className="flex-1 min-h-0">
@@ -2137,10 +2097,6 @@ export function FullscreenPlayer({
                 {/* With the IRC chat a live item has no skip buttons, so
                     BOOST shares the transport's line and the chat keeps it. */}
                 {boostButton(showIrc ? 'flex-1' : 'basis-full sm:basis-auto sm:flex-1')}
-                {/* A line of its own under BOOST, inside this measured block;
-                    `-mt-1` takes the row gap from 12px to 8px, so it reads as
-                    BOOST's caption, not as the next control. */}
-                {boostReason('Episode', 'basis-full -mt-1 text-center sm:text-right')}
               </div>
             </div>
 

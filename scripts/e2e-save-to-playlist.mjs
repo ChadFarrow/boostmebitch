@@ -318,10 +318,10 @@ try {
     const page = await C.js(`(() => { const y = document.querySelector('[data-your-playlists]');
       const hs = [...document.querySelectorAll('main h2, h2')].map((h) => h.textContent.trim());
       return { first: hs[0], stub: y.textContent.includes(${JSON.stringify(STUB_TITLE)}), tracks: y.textContent.includes('10 tracks'),
-        drafts: y.textContent.includes('Repro one'), empty: y.textContent.includes('No music playlists yet') }; })()`);
-    t.equal('/playlists: Your music playlists is the first section', page.first, 'Your music playlists');
+        drafts: y.textContent.includes('Repro one'), empty: y.textContent.includes('No playlists yet') }; })()`);
+    t.equal('/playlists: Your playlists is the first section', page.first, 'Your playlists');
     t.ok('it lists the published playlist with its track count', page.stub && page.tracks, JSON.stringify(page));
-    t.ok('and this device\'s drafts under it, with no "No music playlists yet"', page.drafts && !page.empty, JSON.stringify(page));
+    t.ok('and this device\'s drafts under it, with no "No playlists yet"', page.drafts && !page.empty, JSON.stringify(page));
     t.equal('/playlists at 390 px: no sideways overflow', await C.js(`document.documentElement.scrollWidth - document.documentElement.clientWidth`), 0);
     t.equal('every control in Your playlists is at least 24 x 24', await smallTargets(C, '[data-your-playlists]'), []);
 

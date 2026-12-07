@@ -1,7 +1,7 @@
 import type {
   Podcast, ValueBlock, ValueRecipient, Episode, AlternateEnclosure,
   BoostResult, StoredBoostLeg, ChapterEntry, ValueTimeSplit, LiveShow,
-  QueueItem, HistoryItem, StoredBoost, FavoriteEpisode, NewEpisodeMarks,
+  QueueItem, HistoryItem, StoredBoost, FavoriteEpisode,
 } from './types';
 import type { CommunityPlaylistSummary } from './community/rules';
 
@@ -1781,51 +1781,6 @@ export function pruneNewRows(
 }
 
 /**
- * Whether NEW EPISODES has a show to ask about: a favorite with a Podcast Index
- * feed id. A favorite whose `id` is still 0 has none, so the section hides
- * without one (a heading over an empty list would be a claim no request was
- * made to earn) — and the badge counts nothing then. Pinned by `check:tabs`.
- */
-export function newEpisodesAskable(favorites: Readonly<Record<string, { id: number }>>): boolean {
-  return Object.values(favorites).some((f) => f.id > 0);
-}
-
-/**
- * How many NEW EPISODES rows the list paints: the stored rows, less any the
- * reader dismissed — and none while the section hides (`newEpisodesAskable`).
- * The New tab's badge reads it (`lib/use-new-counts.ts`).
- *
- * `dismissed` is checked as well as `rows` because ✕ and CLEAR write both, and
- * a check pass that started before the press can write the row back — the
- * section hides it with the same key, so the badge must too, or it says 1 over
- * an empty list. The hidden section is the same rule: its rows stay on disk
- * until a full pass prunes them, and no pass runs while it hides, so a count of
- * the disk would sit on the dock with no row and no control to clear it.
- * Pinned by `check:tabs`.
- */
-export function countNewEpisodeRows(
-  record: Pick<NewEpisodeMarks, 'rows' | 'dismissed'>,
-  favorites: Readonly<Record<string, { id: number }>>,
-): number {
-  return paintedNewEpisodeKeys(record, favorites).length;
-}
-
-/**
- * The `epKey` of each NEW EPISODES row the list paints — the rows
- * `countNewEpisodeRows` counts, by the same rule. The New tab's number counts
- * the ones New has not shown yet (`unseenNewCount`, lib/tabs.ts), and New marks
- * them seen while it is open. Pinned by `check:tabs`.
- */
-export function paintedNewEpisodeKeys(
-  record: Pick<NewEpisodeMarks, 'rows' | 'dismissed'>,
-  favorites: Readonly<Record<string, { id: number }>>,
-): string[] {
-  if (!newEpisodesAskable(favorites)) return [];
-  const gone = new Set(record.dismissed ?? []);
-  return (record.rows ?? []).map(epKey).filter((k) => !gone.has(k));
-}
-
-/**
  * The same walk, over a list whose rows are not episodes themselves.
  *
  * The listen queue holds `{episode, podcast}` pairs, and it has the same two
@@ -3475,35 +3430,6 @@ export function boostButtonTitle(gate: BoostGate, noun: 'Episode' | 'Stream'): s
 }
 
 /**
- * The one short line a CLOSED BOOST shows on screen, or null while BOOST is open
- * or the value block is still being read (`'pending'` has its own "Checking
- * splits…" row, and it turns into one of the other three within seconds).
- *
- * `title` is not enough. A phone has no hover, so a dimmed BOOST with only a
- * title said nothing at all: reported 2026-12-07 from an iPhone on a feed with no
- * `<podcast:value>` tag ("why is this boost button not active?"), and read as a
- * wallet or signer fault. Neither one gates BOOST — only the value block does —
- * so the line names the value block and nothing else.
- *
- * "In this feed" on purpose: Podcast Index can hold a block of its own for a feed
- * whose RSS names nobody, and another app may offer BOOST from it. This app pays
- * only who the RSS names (CLAUDE.md, boost invariant 3), so the line says where
- * it looked.
- */
-export function boostClosedLine(gate: BoostGate, noun: 'Episode' | 'Stream'): string | null {
-  switch (gate.reason) {
-    // ONE line at 375px (47 characters of `text-xs` mono in a 343px pane):
-    // the first wording wrapped to two at 390, and every line here is cover
-    // the screen gives up.
-    case 'none': return noun === 'Stream'
-      ? 'No value block for this stream: nobody to pay.'
-      : 'No value block in this feed: nobody to pay.';
-    case 'unread': return 'Could not read the value block. Reload.';
-    default: return null;
-  }
-}
-
-/**
  * Whether a recipient pays over LNURL rather than keysend.
  *
  * `type` alone is not the answer, because an address containing an `@` is a
@@ -5135,90 +5061,6 @@ export function redirectLegs(args: {
 }
 
 /**
- * What the now-playing screen's splits row says at one second of playback.
- *
- * - `show`       — no `<podcast:valueTimeSplit>` window is paying anyone else
- *                  this second: the row lists the show's own block, as before.
- * - `pending`    — a window covers this second and the resolved list is not in
- *                  hand yet. The row holds its place; it never lists the show's
- *                  recipients as the answer, because a boost pressed now pays
- *                  the song once the list lands.
- * - `unread`     — a window covers this second and the list could not be read.
- *                  The boost modal asks again when it opens, so the row cannot
- *                  say who that boost will pay; it lists the show and says so.
- * - `unresolved` — the list was read and this window names nobody (Podcast
- *                  Index has not crawled every album feed), or the episode has
- *                  no ids to ask with (`askable`). A boost pays the show, so
- *                  the row lists the show and says why.
- * - `track`      — the song's block takes `trackPct` of a boost and the show's
- *                  keeps `hostPct`; the row lists both, each under its share.
- */
-export type SplitsShown =
-  | { kind: 'show' }
-  | { kind: 'pending' }
-  | { kind: 'unread' }
-  | { kind: 'unresolved' }
-  | { kind: 'track'; split: ValueTimeSplit; trackPct: number; hostPct: number };
-
-/**
- * Who a boost pressed at `positionSec` pays, as the splits row shows it. Chad
- * asked for the row to "change as the VTS changes" (2026-12-07), so it is asked
- * on every second of playback and never frozen.
- *
- * **It is the boost modal's rule, copied, and it must stay that rule.** The row
- * exists to say who the money goes to, so a row that disagrees with the payment
- * is worse than no row. `useActiveSplit` (`components/boost-modal/`) decides the
- * TRACK: the window must cover the second in `episode.valueTimeSplits` (the
- * windows as the feed wrote them), with `positionSec > 0`, and then the same
- * `splitAtPosition` over the RESOLVED list picks the split, which pays the song
- * only when `hasValueRecipients`. `splitTrackAndHost` decides the SHARES: a
- * non-finite `remotePercentage` is 100, a finite one is clamped to 0–100, and
- * with no show recipients the song takes it all. A 0% window pays the show
- * only, so the row shows the show. That hook freezes at open and is not a pure
- * function, so it cannot share this; `check:vts` pins this one instead, with
- * the windows of a real episode.
- *
- * `resolved` is three states on purpose: `undefined` while the read is still
- * out, `null` when it failed, a list when it answered. `useResolvedSplits`
- * returns `null` for the first two, and a row that took a read in flight for a
- * failure would list the show for a moment each time an episode starts.
- *
- * `askable` is whether the episode can be asked at all: `useActiveSplit` asks
- * `/api/value-splits` only with a `feedId` AND an `id`, and without them pays
- * the show without asking. The read hook answers `null` there too, which is
- * the FAILED state, and the row's "BOOST checks again" would then be a promise
- * nothing keeps. So it is required, and a window nobody can ask is
- * `unresolved`: the show, and why.
- *
- * `live` is a live item, whose "song" comes from the live-value watcher and not
- * from a window (a live item has no timeline). The row keeps its old view
- * there; this answers only for a recorded episode.
- */
-export function splitsShownAt(args: {
-  windows: readonly { startTime: number; duration: number }[] | null | undefined;
-  resolved: readonly ValueTimeSplit[] | null | undefined;
-  hostHasRecipients: boolean;
-  positionSec: number;
-  askable: boolean;
-  live?: boolean;
-}): SplitsShown {
-  const { positionSec } = args;
-  if (args.live || !(positionSec > 0)) return { kind: 'show' };
-  if (!splitAtPosition(args.windows, positionSec)) return { kind: 'show' };
-  if (!args.askable) return { kind: 'unresolved' };
-  if (args.resolved === undefined) return { kind: 'pending' };
-  if (args.resolved === null) return { kind: 'unread' };
-  const split = splitAtPosition(args.resolved, positionSec);
-  if (!split || !hasValueRecipients(split.value)) return { kind: 'unresolved' };
-  const raw = split.remotePercentage;
-  const pct = !args.hostHasRecipients
-    ? 100
-    : Number.isFinite(raw) ? Math.min(100, Math.max(0, raw!)) : 100;
-  if (pct <= 0) return { kind: 'show' };
-  return { kind: 'track', split, trackPct: pct, hostPct: 100 - pct };
-}
-
-/**
  * What a boost note says about the TRACK a boost paid — its title and artist,
  * which `boostSentence` puts in the note's one sentence, and the track's NIP-73
  * identifiers — or `null` when it says nothing.
@@ -5755,22 +5597,6 @@ export function downloadEpisodeId(r: {
 export function deletesAfterPlay(feedMedium: string | null | undefined): boolean {
   if (typeof feedMedium !== 'string') return false;
   return !playsAsTracks({ medium: feedMedium || undefined });
-}
-
-export type DownloadSection = 'podcasts' | 'music';
-
-/**
- * Which section of `/downloads` a download is listed in. Takes the record's
- * `feedMedium`, as `deletesAfterPlay` does.
- *
- * Asked for by Chad, 2026-12-06: music is downloaded to keep, a podcast episode
- * to hear once, so the page lists them apart and "delete after playing" sits in
- * Podcasts. **The section IS that switch's boundary, so it is defined from
- * it**: a row under Podcasts is one the switch may remove, a row under Music one
- * it never does. An unknown medium is therefore MUSIC — the side that keeps.
- */
-export function downloadSection(feedMedium: string | null | undefined): DownloadSection {
-  return deletesAfterPlay(feedMedium) ? 'podcasts' : 'music';
 }
 
 /**

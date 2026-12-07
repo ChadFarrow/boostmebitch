@@ -9,7 +9,6 @@ import { hasAnyWallet } from '@/lib/v4v/wallets';
 import { WalletBalanceChip } from './wallet-balance';
 import { ThemeMenuRow, ThemeToggle } from './theme-toggle';
 import { SpamMenuRow } from './spam-toggle';
-import { NewBadgeMenuRow } from './new-badge-toggle';
 import { BugReportModal } from './bug-report-modal';
 
 // The header auth control — one entry point for two independent logins.
@@ -282,7 +281,6 @@ export function AuthControl({ overlay = false }: { overlay?: boolean } = {}) {
                 <div className="border-t border-bone/15 mt-1 pt-1">
                   <ThemeMenuRow />
                   <SpamMenuRow />
-                  <NewBadgeMenuRow />
                   <button
                     role="menuitem"
                     type="button"

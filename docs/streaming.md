@@ -207,11 +207,11 @@ All in `components/streaming-settings.tsx`; each subscribes to `subscribeStreami
   - **"Nothing was sent" is a claim about money and must be DERIVED, never assumed from the presence of an error** (`sentClause`, shared by `<StreamMeter>` and `<StreamPulse>` so one wording can't drift from the other). Two independent things make it false, and neither is visible on screen. First, the bullet above: a force settle flushes several buckets in one chained batch, so bucket 1 can pay and bucket 2 fail — `lastError` then describes only the last one, beside sats that are already gone. `StreamingStatus.lastErrorSentSats` carries what the failing batch had already paid (`batchSentSats`, reset in `chain` order rather than at enqueue time, or a batch queued behind a running one zeroes the count mid-flight). Second, a NIP-47 reply timeout is not a refusal — the engine still counts it as a failure on purpose, the safe direction for an unattended payer, but `StreamingStatus.lastErrorIndeterminate` stops the readout promoting that to fact. This is the same rule the boost modal follows when it renders `?` instead of `✗`: **losing sats is recoverable, telling someone they still have sats they've already spent is not.** Both fields are scoped to the current item exactly like `lastError` and cleared with it in `clearGiveUp`, or a stale partial-send figure captions the next failure.
   - **`accruedSats` sums EVERY bucket, not the current track's.** A sub-floor carry left over from earlier rate-mode listening therefore reads as part of the current track's figure — which is why a 200-sat credit can show as 204. Correct arithmetic, confusing presentation; it has been raised once and is a UX decision, not a bug.
 - **`<StreamPulse>`** — a `≋ N` chip on the mini-bar's show line (not the controls cluster — that side is tight on mobile). `shrink-0`, so the already-truncating title just truncates ~40 px earlier and nothing else moves. It exists because the mini-bar is where most listening happens: without it, a user who never opens the fullscreen player has **no signal at all** that money is leaving. The `⚠` failure state is never hidden at any width.
-- **`<StreamedLog>`** — the `bmb:streamed:<npub>` history, the wallet modal's **Streamed** screen (open there, `defaultExpanded`; "Nothing streamed yet on this device." when empty). `useStreamedLog(npub)` is its one reader, shared with the first screen's Streamed row ("N · X sats"); it reads at mount, so a return to the first screen never paints "none yet" for a frame. NWC and WebLN wallets have their own transaction lists and Spark's lives in the SDK, but **none of them carry podcast context** — this is the only record that says which show and which track. It re-reads only when `sessionSentSats` changes, not on every notify. `timeAgo` takes unix **seconds** while `StreamedEntry.ts` is **ms**; the mismatch doesn't throw, it silently renders 1970.
+- **`<StreamedLog>`** — the `bmb:streamed:<npub>` history, collapsible, in the wallet modal's `connected` view under `<StreamRate>` (mirrors the account menu's "Muted accounts (N)"). NWC and WebLN wallets have their own transaction lists and Spark's lives in the SDK, but **none of them carry podcast context** — this is the only record that says which show and which track. It re-reads only when `sessionSentSats` changes, not on every notify. `timeAgo` takes unix **seconds** while `StreamedEntry.ts` is **ms**; the mismatch doesn't throw, it silently renders 1970.
 
 ### The `≋ STREAM` control — four entry points, one hook
 
-`useStreamPanel(podcast, enabled)` returns `{ button, dialog }`; the show header, the episode detail page and the fullscreen player each render both, and the wallet modal renders `<StreamRate>` bare at **global** scope, on its Streaming screen (its row's value is `useStreamingSummary`, which re-reads on `subscribeStreamRate`). All of them edit the **same show-scoped keys** and stay in sync through `subscribeStreamRate` — there is no per-episode streaming setting, and adding one would mean a second scope in the resolution rule.
+`useStreamPanel(podcast, enabled)` returns `{ button, dialog }`; the show header, the episode detail page and the fullscreen player each render both, and the wallet modal renders `<StreamRate>` bare at **global** scope. All of them edit the **same show-scoped keys** and stay in sync through `subscribeStreamRate` — there is no per-episode streaming setting, and adding one would mean a second scope in the resolution rule.
 
 - **STREAM opens a DIALOG (`<ModalShell>`), not a panel in the page, on all three surfaces.** The hook returns `{ button, dialog }`. It used to return an inline `<StreamRate>` panel that each surface placed at a different point in the document, and in the fullscreen player the button moved into the top bar's `⋯` menu while the panel stayed under BOOST — off the bottom of a phone. Reported from an iPhone on 2026-09-22: *"it opens the streaming settings just fine but it's confusing since I have to scroll down to know that it opened it."* A dialog is on screen wherever the button was, which the panel could not be on all three surfaces at once. **One dialog everywhere**, rather than a dialog in the player and a panel on the show page, because one control drawn two ways is the drift this hook exists to stop.
 - **Render `dialog` BARE.** It is portalled, so where a surface puts it does not matter — but a wrapper `<div>` with a border and padding, which every surface had round the old panel, stays in the page while the dialog is open.
@@ -224,10 +224,6 @@ All in `components/streaming-settings.tsx`; each subscribes to `subscribeStreami
 
 
 ### Value playback receipts (kind:3369)
-
-**Parked since 2026-12-06:** no switch and nothing published unless the build sets
-`NEXT_PUBLIC_STREAM_RECEIPTS=1` (`STREAM_RECEIPTS_OFFERED`, [`value-playback.md`](value-playback.md)).
-Everything below describes the feature as it runs with that variable.
 
 **Off by default.** Streaming's standing rule is that it publishes nothing to
 Nostr, and the reason was always specific rather than general: the only vehicle
@@ -301,23 +297,6 @@ instead and the ledger has already moved on, yielding a zero-length interval.
 Anonymous is set, or under Amber, and publishes nothing in either case; both
 states are spelled out on screen. A silent correct decision is indistinguishable
 from a broken one.
-
-**Its words name both disclosures, and a plainer rewrite must keep both.** The
-receipts: a public list of what you listen to. The totals: one lookup lists
-everyone who streamed to a show (the reason `bmb:stream_summaries` is its own
-switch, `lib/storage.ts`). The rewrite of 2026-12-06 ("Public record of my
-streaming payments", after Chad found the old words hard to read) dropped the
-second one in its first draft; the security review of #827 caught it.
-`e2e:accountmenu` section 2 now fails when either sentence goes.
-
-**It is in two places since 2026-12-05: the wallet's Streaming screen and the
-account menu's "Posting to Nostr"**, beside the boost note choice (My feed /
-Anonymous / Don't post) that decides whether it may publish. One component,
-the same two keys. In the wallet it re-reads on `walletOpen` (the modal stays
-mounted across a sign-in and a trip to the boost share picker); in the menu the
-choice is on the same screen, so the menu passes `recheck` (the two share keys)
-and the withheld line follows a press at once. `receiptsWithheld` is the one
-test, and the menu's row value uses it too. It is still off by default.
 
 ### Running totals (kind:33369)
 

@@ -234,17 +234,6 @@ function write(mode: 'push' | 'replace', id: string, url: string) {
  * before its patch. `replaceState` fires no `hashchange`.
  */
 export function replaceHash(hash: string) {
-  replaceCurrentUrl(`${window.location.pathname}${window.location.search}#${hash}`);
-}
-
-/**
- * Put `url` (a path, with its query and hash) on the CURRENT entry, with no new
- * one: the half of `/new` (`?view=music`), so the way back from an album opened
- * there lands on that half again. The rules of `replaceHash` above: the entry's
- * other fields stay, and Next.js's own fields go in only before its patch — so
- * its router follows the new address with no fetch and no reload.
- */
-export function replaceCurrentUrl(url: string) {
   const cur = window.history.state as Record<string, unknown> | null;
   const patched = nextHasPatched();
   const data: Record<string, unknown> = {};
@@ -253,7 +242,7 @@ export function replaceCurrentUrl(url: string) {
       if (!patched || !NEXT_FIELDS.includes(k)) data[k] = v;
     }
   }
-  window.history.replaceState(data, '', url);
+  window.history.replaceState(data, '', `${window.location.pathname}${window.location.search}#${hash}`);
 }
 
 /**

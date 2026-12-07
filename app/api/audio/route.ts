@@ -3,15 +3,7 @@ import { rateLimit } from '@/lib/rate-limit';
 import { safeFetch } from '@/lib/safe-fetch';
 import { BRAND } from '@/lib/brand';
 import { getErrorMessage, httpUrl } from '@/lib/util';
-import {
-  MAX_DOWNLOAD_BYTES,
-  PROXY_PIECE_MS,
-  audioProxyHeaders,
-  endPieceAt,
-  parseResumeFrom,
-  pieceVerdict,
-  proxyBodyLength,
-} from '@/lib/downloads/download-rules';
+import { MAX_DOWNLOAD_BYTES, audioProxyHeaders } from '@/lib/downloads/download-rules';
 
 /**
  * The enclosure proxy, and it exists ONLY because some hosts refuse the browser.
@@ -53,11 +45,9 @@ import {
  * feed-supplied URLs today.
  */
 
-// The longest Vercel lets one answer run. A slow host's file does not fit in it
-// (222 MB at 94 KB/s is 40 minutes; Chad hit it on 2026-12-05), so the answer
-// ends itself at PROXY_PIECE_MS and the client asks for the rest with `from`
-// ("A slow proxied download, in pieces" in download-rules.ts). Next reads this
-// as a literal: `check:downloads` compares it with PROXY_TIME_LIMIT_MS.
+// A download is a long single response. The default would cut a large episode
+// off mid-stream on a slow connection, which reads as a corrupt file rather
+// than a timeout. MAX_DOWNLOAD_BYTES at 300 KB/s needs well over 120 s.
 export const maxDuration = 300;
 // Audio is never rendered, so nothing here may be cached by a shared cache: the
 // URL carries a third party's address and the body is someone's episode.
@@ -71,8 +61,6 @@ export const dynamic = 'force-dynamic';
 const AUDIO_LIMIT_PER_MIN = 6;
 
 export async function GET(req: Request) {
-  // The piece's clock starts at arrival: the header wait is part of it.
-  const arrivedAt = Date.now();
   const limited = rateLimit(req, 'audio', AUDIO_LIMIT_PER_MIN);
   if (limited) return limited;
 
@@ -83,10 +71,6 @@ export async function GET(req: Request) {
   // tracking-prefix chains.
   const url = raw && raw.length <= 4096 ? httpUrl(raw) : null;
   if (!url) return NextResponse.json({ error: 'bad url' }, { status: 400 });
-  // The byte to start at, for the rest of a file a piece did not finish. The
-  // host's `Range` header is built from this NUMBER, never from the text.
-  const from = parseResumeFrom(new URL(req.url).searchParams.get('from'));
-  if (from === null) return NextResponse.json({ error: 'bad from' }, { status: 400 });
 
   try {
     // `safeFetch` re-validates every redirect hop and resolves each hostname —
@@ -109,26 +93,9 @@ export async function GET(req: Request) {
       // Buzzsprout's audio host answers 403 to Node's default `node`
       // (measured 2026-11-27), so this route passed on a 403 for every
       // Buzzsprout enclosure until this was set.
-      //
-      // `identity`: a range counts encoded bytes and `fetch` decodes, so an
-      // encoded body could neither state a length nor be resumed.
-      headers: {
-        Accept: '*/*',
-        'Accept-Encoding': 'identity',
-        'User-Agent': BRAND.userAgent,
-        ...(from > 0 ? { Range: `bytes=${from}-` } : {}),
-      },
+      headers: { Accept: '*/*', 'User-Agent': BRAND.userAgent },
       signal: headersDeadline.signal,
     }).finally(() => clearTimeout(timer));
-
-    // The rest of a file: only a 206 that starts where the client stopped.
-    // Anything else is answered 416, which the client reads as "this host
-    // cannot continue a download" — never a 502 it would blame on the network.
-    const piece = from > 0 ? pieceVerdict(upstream.status, upstream.headers, from) : null;
-    if (piece && !piece.ok) {
-      await upstream.body?.cancel().catch(() => {});
-      return NextResponse.json({ error: 'host cannot resume' }, { status: upstream.status === 404 ? 404 : upstream.ok || upstream.status === 416 ? 416 : 502 });
-    }
 
     if (!upstream.ok) {
       // Release the socket: an unread body holds the connection open.
@@ -151,8 +118,7 @@ export async function GET(req: Request) {
     // client enforces the same ceiling on what actually arrives, because
     // `Content-Length` is a claim and an endless source sends none at all —
     // this is the cheap half, not the guard.
-    // For a piece, the WHOLE file's length: the cap is on the file, not the piece.
-    const declared = piece?.ok ? piece.total : Number(upstream.headers.get('content-length'));
+    const declared = Number(upstream.headers.get('content-length'));
     if (Number.isFinite(declared) && declared > MAX_DOWNLOAD_BYTES) {
       await upstream.body?.cancel().catch(() => {});
       return NextResponse.json({ error: 'episode too large' }, { status: 413 });
@@ -166,14 +132,9 @@ export async function GET(req: Request) {
     // through Next's real `sendResponse`. The length goes on
     // `X-Expected-Length`: Next 15.5.29+ drops a route's `Content-Length`, and
     // it is the progress bar's denominator and the client's truncation count.
-    const headers = audioProxyHeaders(upstream.headers, piece);
+    const headers = audioProxyHeaders(upstream.headers);
 
-    // The answer ends ITSELF before Vercel's limit. With a stated length that
-    // is a clean short end, which the client counts and continues with `from`;
-    // with none it errors, so a cut file can never read as a whole one.
-    const statedLength = piece?.ok === true || proxyBodyLength(upstream.headers) !== null;
-    const body = endPieceAt(upstream.body, PROXY_PIECE_MS - (Date.now() - arrivedAt), statedLength);
-    return new NextResponse(body.pipeThrough(capBytes(MAX_DOWNLOAD_BYTES - from)), {
+    return new NextResponse(upstream.body.pipeThrough(capBytes(MAX_DOWNLOAD_BYTES)), {
       status: 200,
       headers,
     });

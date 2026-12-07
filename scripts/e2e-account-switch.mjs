@@ -113,8 +113,7 @@ async function freshBrowser() {
 
 // ---- the page --------------------------------------------------------------
 const TRIGGER = `[...document.querySelectorAll('button[aria-haspopup="menu"]')].find((b) => /^Account:/.test(b.getAttribute('aria-label') || ''))`;
-// The account menu: "Sign out" on its first screen, "← Account" on the others.
-const MENU = `[...document.querySelectorAll('[role="menu"]')].find((m) => /sign out/i.test(m.innerText || '') || !!m.querySelector('[data-menu-back]'))`;
+const MENU = `[...document.querySelectorAll('[role="menu"]')].find((m) => /sign out/i.test(m.innerText || ''))`;
 const signedInAs = () => js(`localStorage.getItem('bmb:npub')`);
 
 /** Press the app's buttons one after another, as fast as they render. */
@@ -130,10 +129,7 @@ const press = (steps, ms = 12000) => js(`(async () => {
   return Date.now() - started;
 })()`);
 const openMenu = `() => ${MENU} ? document.createElement('i') : ${TRIGGER}`;
-// "Sign out" is on the menu's first screen. After an unmute the menu is on its
-// "Muted accounts" screen, so this step presses "← Account" first and waits.
-const signOutBtn = `() => { const back = ${MENU}?.querySelector('[data-menu-back]'); if (back) { back.click(); return null; }
-  return [...(${MENU}?.querySelectorAll('button') ?? [])].find((b) => /^sign out$/i.test(b.textContent.trim())); }`;
+const signOutBtn = `() => [...(${MENU}?.querySelectorAll('button') ?? [])].find((b) => /^sign out$/i.test(b.textContent.trim()))`;
 const signInMenu = `() => [...document.querySelectorAll('button[aria-haspopup="menu"]')].find((b) => b.textContent.trim().startsWith('Sign in'))`;
 const nostrRow = `() => [...document.querySelectorAll('[role="menuitem"]')].find((b) => b.textContent.includes('Sign in with Nostr'))`;
 const extensionRow = `() => [...document.querySelectorAll('button')].find((b) => b.textContent.includes('Browser Extension'))`;
@@ -165,16 +161,14 @@ async function muteMessage() {
   return js(`([...document.querySelectorAll('[role="status"]')].map((n) => n.innerText).find((x) => /mute list/i.test(x)) ?? null)`);
 }
 
-/** Pubkeys in the open menu's "Muted accounts" screen (a row of the first screen). */
+/** Pubkeys in the open menu's "Muted accounts" list. */
 async function mutedOnScreen() {
   await press([openMenu]);
   await wait(300);
   return js(`(async () => {
-    if (!${MENU}?.querySelector('[data-muted-list]')) {
-      const b = ${MENU}?.querySelector('[data-menu-row="muted"]');
-      if (!b) return [];
-      b.click();
-    }
+    const b = [...(${MENU}?.querySelectorAll('button') ?? [])].find((x) => /Muted accounts \\(/.test(x.textContent));
+    if (!b) return [];
+    if (b.getAttribute('aria-expanded') !== 'true') b.click();
     await new Promise((r) => setTimeout(r, 300));
     return [...${MENU}.querySelectorAll('li span[title^="npub"]')].map((s) => s.title).sort();
   })()`);
@@ -439,7 +433,7 @@ console.log('\n2. A unmutes someone and switches to B inside the 1.5 s');
   seed(A, [['p', X], ['p', KEEP]], '', Math.floor(Date.now() / 1000)); // what A last published
   const first = await press([unmute(X), signOutBtn, anyway]);
   active = B;
-  const listBtn = `() => ${MENU}?.querySelector('[data-muted-list]') ? document.createElement('i') : ${MENU}?.querySelector('[data-menu-row="muted"]')`;
+  const listBtn = `() => { const b = [...(${MENU}?.querySelectorAll('button') ?? [])].find((x) => /Muted accounts \\(/.test(x.textContent)); return b && (b.getAttribute('aria-expanded') === 'true' ? document.createElement('i') : b); }`;
   const second = await press([...SIGN_IN, `() => !document.querySelector('[role="dialog"]') && (${TRIGGER})`, listBtn, unmute(Z)]);
   t.ok('B\'s change was made before A\'s publish was due', typeof first === 'number' && typeof second === 'number' && first + second < 1400, `${first} + ${second} ms`);
   t.ok('B\'s change is published under B\'s key', await until2(async () => JSON.stringify(pTags(onRelay(B))) === JSON.stringify([W]), 15000), JSON.stringify(pTags(onRelay(B))));

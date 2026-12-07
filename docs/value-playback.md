@@ -11,15 +11,7 @@ ticker, ephemeral) and **33369** (running totals, addressable). All three
 reference content with NIP-73 `i`/`k` tags, so one `#i` filter finds every event
 for a feed, an episode or a track regardless of which kind produced it.
 
-**PARKED since 2026-12-06** (Chad: *"I don't think that's something we need to
-work on now"*; *"just remove it from the UI and stuff, but definitely keep the
-code"*). A build without `NEXT_PUBLIC_STREAM_RECEIPTS=1` shows no switch,
-publishes neither kind, and clears a stored opt-in once per page load
-(`STREAM_RECEIPTS_OFFERED` in `lib/storage.ts`). The code below is unchanged and
-comes back with that variable; `RECEIPTS=1 npm run e2e:accountmenu` and
-`e2e:walletscreens` test it against such a dev server.
-
-**This app emits `3369` and `33369`** (when not parked). The ephemeral ticker `23369` is
+**This app emits `3369` and `33369`.** The ephemeral ticker `23369` is
 specified and not implemented; nothing here publishes or reads it.
 `npm run probe:kinds` covers all three, so the relay answer is on hand if it is
 added later.
@@ -48,8 +40,7 @@ predicate, import-free so `check:vpsummary` pins the real thing) and
 `paymentIds`, which is the single source of the identifiers both the boostagram
 and the receipt carry). Opt-ins are `bmb:stream_receipts` and
 `bmb:stream_summaries`, both default **off**; the control is `<StreamReceipts>`
-in `components/streaming-settings.tsx`, shown on the wallet's Streaming screen
-and, since 2026-12-05, in the account menu's "Posting to Nostr" screen.
+in `components/streaming-settings.tsx`.
 
 ## Why a summary is derived and not accumulated
 

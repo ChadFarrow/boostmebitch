@@ -1,7 +1,6 @@
 'use client';
 
 import { useApp } from '@/lib/store';
-import { MenuRowFrame, OnOffBox, type MenuLook } from './menu-row';
 
 /**
  * "Hide likely spam" — the top-right menu's switch for the replies the spam
@@ -24,24 +23,9 @@ import { MenuRowFrame, OnOffBox, type MenuLook } from './menu-row';
  * Geometry matches the signed-out menu's rows exactly, including the `w-4`
  * centred glyph column, so its label starts at the same x as the rows above.
  */
-export function SpamMenuRow({ look = 'dropdown' }: { look?: MenuLook } = {}) {
+export function SpamMenuRow() {
   const hideSpam = useApp((s) => s.hideSpam);
   const setHideSpam = useApp((s) => s.setHideSpam);
-  if (look === 'account') {
-    return (
-      <MenuRowFrame
-        id="spam"
-        role="menuitemcheckbox"
-        checked={hideSpam}
-        onClick={() => setHideSpam(!hideSpam)}
-        data={{ 'data-spam-setting': hideSpam ? 'hide' : 'fold' }}
-        glyph="⊘"
-        label="Hide likely spam"
-        value={hideSpam ? 'Replies marked as spam are not shown' : 'Replies marked as spam fold behind a SHOW button'}
-        trailing={<OnOffBox on={hideSpam} />}
-      />
-    );
-  }
   return (
     <button
       role="menuitemcheckbox"

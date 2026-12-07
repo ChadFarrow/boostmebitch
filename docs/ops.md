@@ -566,9 +566,8 @@ else. It shows a `BETA` tag on the screen edge, because an installed app has no
 address bar; it sets `noindex`, because Vercel adds no `X-Robots-Tag` to a preview
 on a custom domain; and it makes the bug report's `site` say
 `beta.boostmebitch.com`. It does NOT change `BRAND.domain`, which a NIP-05 and
-every boost note read. `npm run e2e:beta` drives all three at phone size, in each
-mode (`BETA_EXPECT=on`, `alpha` for the alpha site below, `off`), and never files
-a report.
+every boost note read. `npm run e2e:beta` drives all three at phone size, in both
+modes, and never files a report.
 
 **Its variables are scoped to the branch `beta`**, so PR previews do not get them.
 The Preview environment already holds the rest.
@@ -584,57 +583,6 @@ The Preview environment already holds the rest.
 
 The `boostmebuddy` project also builds `beta` as an ordinary preview, as it does
 every branch. That preview has no domain, and it is harmless.
-
-## The alpha site
-
-**Three stages (Chad, 2026-12-06):** alpha is what Chad is testing now
-("drastic changes"), beta is the public release of new things, the main site is
-what is good enough. `alpha.boostmebitch.com` is the address of the first stage,
-so a test branch no longer needs a new preview address each time.
-
-**The branch `alpha` holds the CODE of one branch, the branch under test, in a
-commit of its own.** No list, no script (Chad: "I don't know if I need this much
-stuff"). It follows **`ui-batch`** since 2026-12-06. The domain is bound to
-`alpha`, so the address never changes when the work does.
-
-- **Vercel builds nothing for a commit it built before (measured 2026-12-06).**
-  `alpha` pushed at `ui-batch`'s own commit got no deployment; the same tree in a
-  new commit built in about a minute. So `alpha` never holds another branch's
-  commit: each update is a NEW commit whose tree is the source's tree.
-- **After a merge into the branch that `alpha` follows**, write that commit and
-  push it. Its first parent is the old `alpha`, so the push is a fast-forward;
-  `alpha` is not a release branch to the push guard, so there is no box. Not
-  `git merge`: a merge can conflict, and after `ui-batch` is made again from
-  `main` it can keep old lines with no message (see "Re-landing a reverted
-  feature" below). This writes the source's tree exactly:
-  ```bash
-  git fetch origin
-  C=$(git commit-tree 'origin/ui-batch^{tree}' -p origin/alpha -p origin/ui-batch \
-      -m "alpha: ui-batch at $(git rev-parse --short origin/ui-batch)")
-  git branch -f alpha "$C"                 # never while `alpha` is checked out
-  git push origin alpha
-  git diff --quiet origin/alpha origin/ui-batch && echo same
-  ```
-  The last line is the check before you say a build is Ready: `alpha` holds the
-  code under test, not an older copy.
-- **To follow another branch** (a new test, or a new `ui-batch` after a batch
-  merged into `main`), use the same lines with that branch's name. The push is
-  still a fast-forward. Then change the branch name in this section and in
-  `CLAUDE.md`.
-- **`NEXT_PUBLIC_ALPHA=1`** (`lib/beta.ts`, `SITE_STAGE`) marks the build as
-  `NEXT_PUBLIC_BETA=1` marks beta: an `ALPHA` tag, `noindex`, and
-  `alpha.boostmebitch.com` as the bug report's `site`. It is set on the
-  `boostmebitch` project, Preview, **scoped to the branch `alpha` only**, and it
-  must exist before an `alpha` build: Next inlines it. `BETA_EXPECT=alpha npm run
-  e2e:beta` checks a build.
-- **What alpha does not have, on purpose:** every variable scoped to `beta` or
-  Production — the bug-report token (a report fails), the IRC gateway, the read
-  index (it reads the relays), community playlists — and Google sign-in (not an
-  authorized origin), and the cross-brand CORS list (`lib/cross-brand-cors.ts`
-  names beta; only Buddy's production deploy can widen it). Same relays, same
-  `SITE_NOSTR_SK`, real sats, as beta.
-- **Chad's one step:** the DNS record at Namecheap: type A, host `alpha`, value
-  `76.76.21.21`, as beta's. Boost Me Bitch only; Buddy has no alpha.
 
 ## Re-landing a reverted feature: the merge will not tell you what it dropped
 

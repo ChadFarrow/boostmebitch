@@ -2,7 +2,7 @@
 
 import { useWalletChange } from '@/lib/use-wallet-change';
 import dynamic from 'next/dynamic';
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useState, useSyncExternalStore } from 'react';
 import { ModalShell } from './modal-shell';
 import { hasNwc } from '@/lib/v4v/nwc-state';
 import { hasSpark, sparkAvailable, sparkLastFailure, subscribeSparkFailure } from '@/lib/v4v/spark';
@@ -17,31 +17,20 @@ import { storage } from '@/lib/storage';
 const NwcWallet = dynamic(() => import('./nwc-wallet').then((m) => m.NwcWallet), { ssr: false });
 import { SparkWallet } from './spark-wallet';
 import { WeblnWallet } from './webln-wallet';
-import { StreamRate, StreamedLog, useStreamedLog, useStreamingSummary } from './streaming-settings';
-import { DefaultAmounts, useDefaultAmountsSummary } from './boost-modal/default-amounts';
+import { StreamRate, StreamedLog } from './streaming-settings';
+import { DefaultAmounts } from './boost-modal/default-amounts';
 
 type Rail = 'nwc' | 'spark' | 'webln';
 
 // `picked`: a tap in the picker chose this form. False when the modal opened
 // straight on it because the picker would have had one row — that tap is what
 // consents to the form's backup read, so without it the read waits for one.
-// Also false for a tap in the picker's first PICK_SETTLE_MS on screen (below).
 type WalletView =
   | { kind: 'picker'; switching: boolean }
   | { kind: 'connecting'; rail: Rail; switching: boolean; picked: boolean }
   | { kind: 'connected' };
 
 type PickerRow = { rail: Rail; icon: string; title: string; desc: string };
-
-// A tap this soon after the picker appeared is not consent to a backup read.
-// The picker now opens BY ITSELF over a pay dialog with no wallet
-// (`useWalletFirst`), so the second tap of a double-tap on a BOOST can land on
-// a row one frame later — and under a signer that may not decrypt unattended
-// (Amber, a bunker) the NWC form's read on mount puts the connection string in
-// the signer's approval sheet. Such a tap still opens the form (it is never
-// dropped); the read waits for the form's own Restore button, as after the
-// one-row skip. A person reads "Connect a wallet" before tapping: far longer.
-const PICK_SETTLE_MS = 500;
 
 // The rows the picker offers. Read per call, not captured: an extension can
 // inject `window.webln` after the modal mounted.
@@ -96,21 +85,6 @@ function getActiveRail(): Rail | null {
   return null;
 }
 
-// The connected view's screens (2026-12-05, from the design Chad picked): one
-// first screen with the balance, the card's warnings, Top up, Switch wallet and
-// four rows, and each row its own screen. `view` is the WalletView the screen
-// was opened in: a new view object (any setView) is a new start, so a Disconnect
-// from Wallet settings and a new connection open on the first screen.
-type Screen = 'main' | 'streaming' | 'amounts' | 'streamed' | 'settings';
-type ScreenState = { screen: Exclude<Screen, 'main'>; rail: Rail | null; view: WalletView } | null;
-
-const SCREEN_LABEL: Record<Exclude<Screen, 'main'>, string> = {
-  streaming: 'Streaming',
-  amounts: 'Default amounts',
-  streamed: 'Streamed',
-  settings: 'Wallet settings',
-};
-
 interface Props {
   onClose: () => void;
 }
@@ -122,19 +96,6 @@ export function WalletModal({ onClose }: Props) {
   const sparkDidNotOpen = useSyncExternalStore(subscribeSparkFailure, sparkLastFailure, () => null)?.op === 'connect';
   const backupWithheld = useApp((s) => s.walletBackupWithheld);
   const [view, setView] = useState<WalletView>(firstView);
-  const [opened, setOpened] = useState<ScreenState>(null);
-  // The Wallet settings row's value, sent up by the NWC card (its backup on
-  // Nostr) or the Spark card (a wallet with no backup), for the rail that sent it.
-  const [settingsValue, setSettingsValue] = useState<{ rail: Rail; value: { text: string; warn: boolean } | null } | null>(null);
-  const backRef = useRef<HTMLButtonElement>(null);
-  const rowRefs = useRef<Partial<Record<Exclude<Screen, 'main'>, HTMLButtonElement | null>>>({});
-  const lastScreen = useRef<Screen>('main');
-  // When the picker last came on screen. A layout effect runs before the
-  // browser paints or dispatches the next input, so no tap can beat it.
-  const pickerShownAt = useRef(0);
-  useLayoutEffect(() => {
-    if (view.kind === 'picker') pickerShownAt.current = performance.now();
-  }, [view.kind]);
   // Sync view when wallet state changes externally (e.g. auto-restore completes
   // after the modal is already open, or a disconnect fires from outside).
   useWalletChange(() => {
@@ -170,8 +131,7 @@ export function WalletModal({ onClose }: Props) {
       return;
     }
     if (rail === 'webln') { void handleWeblnPickerClick(switching); return; }
-    const settled = performance.now() - pickerShownAt.current >= PICK_SETTLE_MS;
-    setView({ kind: 'connecting', rail, switching, picked: settled });
+    setView({ kind: 'connecting', rail, switching, picked: true });
   }
 
   async function handleWeblnPickerClick(switching: boolean) {
@@ -192,23 +152,6 @@ export function WalletModal({ onClose }: Props) {
 
   const activeRail = getActiveRail();
   const onlyRow = onlyPickerRow();
-  const screen: Screen = view.kind === 'connected' && opened && opened.view === view && opened.rail === activeRail
-    ? opened.screen : 'main';
-
-  // The focus follows the screen: into a screen, onto its "← Wallet"; back out,
-  // onto the row that opened it. Without it a keyboard or screen-reader user is
-  // left on a button that no longer exists.
-  useEffect(() => {
-    const prev = lastScreen.current;
-    lastScreen.current = screen;
-    if (prev === screen) return;
-    if (screen !== 'main') backRef.current?.focus();
-    else if (prev !== 'main') rowRefs.current[prev]?.focus();
-  }, [screen]);
-
-  function openScreen(next: Screen) {
-    setOpened(next === 'main' ? null : { screen: next, rail: activeRail, view });
-  }
 
   let headerTitle = 'Connect a wallet';
   let headerSub: string | null = 'Pick one to send Lightning payments.';
@@ -229,81 +172,47 @@ export function WalletModal({ onClose }: Props) {
 
   function renderBody() {
     if (view.kind === 'connected') {
-      const part = screen === 'main' ? 'main' : screen === 'settings' ? 'settings' : 'none';
-      const railValue = settingsValue && settingsValue.rail === activeRail ? settingsValue.value : null;
       return (
         <div className="p-5 space-y-4">
-          {screen !== 'main' && (
-            <div className="space-y-3">
-              <button ref={backRef} onClick={() => openScreen('main')} className="btn-mini" data-wallet-back>
-                ← Wallet
-              </button>
-              {/* Streaming and Default amounts carry their own heading. */}
-              {(screen === 'settings' || screen === 'streamed') && (
-                <h4 className="font-display text-lg leading-tight">{SCREEN_LABEL[screen]}</h4>
-              )}
-            </div>
+          {activeRail === 'nwc' && (
+            <NwcWallet mode="card" onDisconnected={handleDisconnected} />
           )}
-          {/* The rail card, mounted ONCE for as long as this view lasts, on
-              every screen: it holds the top-up invoice, the one-time "restored"
-              notice and the backup read, and a remount would lose or repeat
-              them. Each card hides the half a screen does not show. */}
-          <div hidden={part === 'none'}>
-            {activeRail === 'nwc' && (
-              <NwcWallet
-                mode="card"
-                part={part}
-                onDisconnected={handleDisconnected}
-                onSettingsValue={(value) => setSettingsValue({ rail: 'nwc', value })}
-              />
-            )}
-            {activeRail === 'spark' && (
-              <SparkWallet
-                mode="card"
-                part={part}
-                onDisconnected={handleDisconnected}
-                onSettingsValue={(value) => setSettingsValue({ rail: 'spark', value })}
-              />
-            )}
-            {activeRail === 'webln' && (
-              <WeblnWallet mode="card" part={part} onDisconnected={handleDisconnected} />
-            )}
-            {!activeRail && (
-              <div className="text-[11px] text-muted">No wallet active.</div>
-            )}
+          {activeRail === 'spark' && (
+            <SparkWallet mode="card" onDisconnected={handleDisconnected} />
+          )}
+          {activeRail === 'webln' && (
+            <WeblnWallet mode="card" onDisconnected={handleDisconnected} />
+          )}
+          {!activeRail && (
+            <div className="text-[11px] text-muted">No wallet active.</div>
+          )}
+          {/* The amount each boost surface opens with, all three together. Here
+              for the reason streaming is below: this is where the user looks
+              at what they spend. It opens ON TOP of an open boost modal, so it
+              and that modal's SET AS DEFAULT re-read on subscribeAmountDefaults
+              (docs/money-boosts.md, "Default amounts"). */}
+          <div className="border-t border-bone/15 pt-4">
+            <DefaultAmounts />
           </div>
-          {screen === 'main' && (
-            <>
-              {!onlyRow && (
-                <div>
-                  <button
-                    onClick={() => setView({ kind: 'picker', switching: true })}
-                    className="btn-mini"
-                  >
-                    Switch wallet →
-                  </button>
-                </div>
-              )}
-              <WalletRows
-                npub={identity?.npub}
-                settingsValue={railValue}
-                onOpen={openScreen}
-                rowRef={(key, el) => { rowRefs.current[key] = el; }}
-              />
-            </>
-          )}
-          {/* The amount each boost surface opens with, all three together. It
-              opens ON TOP of an open boost modal, so it and that modal's SET AS
-              DEFAULT re-read on subscribeAmountDefaults (docs/money-boosts.md,
-              "Default amounts"). */}
-          {screen === 'amounts' && <DefaultAmounts />}
           {/* Streaming lives with the wallet, not in a settings page: it's a
               standing instruction to spend from THIS wallet without asking
               again, so the place it's turned on should be the place the user
               is looking at their balance — and the same place the record of
               what it has cost them lives. */}
-          {screen === 'streaming' && <StreamRate />}
-          {screen === 'streamed' && <StreamedScreen npub={identity?.npub} />}
+          <div className="border-t border-bone/15 pt-4 space-y-4">
+            <StreamRate />
+            <StreamedLog npub={identity?.npub} />
+          </div>
+          {!onlyRow && (
+            <div className="border-t border-bone/15 pt-3 text-center">
+              <button
+                onClick={() => setView({ kind: 'picker', switching: true })}
+                className="btn-mini"
+              >
+                Switch wallet →
+              </button>
+            </div>
+          )}
         </div>
       );
     }
@@ -451,78 +360,4 @@ export function WalletModal({ onClose }: Props) {
       {renderBody()}
     </ModalShell>
   );
-}
-
-/**
- * The first screen's four rows. Each value is a claim about money or about a
- * backup, so each comes from the same source as the screen it opens: the
- * streaming keys `<StreamRate>` reads, the defaults the boost modals open with,
- * the `bmb:streamed` log `<StreamedLog>` lists, and the NWC card's own reading
- * of the backup on Nostr (`onSettingsValue`). A value that is not known yet is
- * left out, never guessed.
- */
-function WalletRows({ npub, settingsValue, onOpen, rowRef }: {
-  npub?: string | null;
-  settingsValue: { text: string; warn: boolean } | null;
-  onOpen: (screen: Screen) => void;
-  rowRef: (key: Exclude<Screen, 'main'>, el: HTMLButtonElement | null) => void;
-}) {
-  const streaming = useStreamingSummary();
-  const amounts = useDefaultAmountsSummary();
-  const { entries, total } = useStreamedLog(npub);
-  const streamed = entries.length === 0 ? 'none yet' : `${entries.length} · ${total.toLocaleString()} sats`;
-  return (
-    <div className="border-t border-bone/15">
-      <WalletRow screen="streaming" glyph="≋" value={streaming} onOpen={onOpen} rowRef={rowRef} />
-      <WalletRow screen="amounts" glyph="⚡" value={amounts} onOpen={onOpen} rowRef={rowRef} />
-      <WalletRow screen="streamed" glyph="◷" value={streamed} onOpen={onOpen} rowRef={rowRef} />
-      <WalletRow
-        screen="settings"
-        glyph="⚙"
-        value={settingsValue?.text ?? null}
-        warn={settingsValue?.warn}
-        onOpen={onOpen}
-        rowRef={rowRef}
-      />
-    </div>
-  );
-}
-
-function WalletRow({ screen, glyph, value, warn = false, onOpen, rowRef }: {
-  screen: Exclude<Screen, 'main'>;
-  glyph: ReactNode;
-  value: string | null;
-  warn?: boolean;
-  onOpen: (screen: Screen) => void;
-  rowRef: (key: Exclude<Screen, 'main'>, el: HTMLButtonElement | null) => void;
-}) {
-  return (
-    <button
-      type="button"
-      ref={(el) => rowRef(screen, el)}
-      onClick={() => onOpen(screen)}
-      data-wallet-row={screen}
-      className="w-full min-h-[52px] py-2 flex items-center gap-3 border-b border-bone/15 text-left text-sm hover:text-bolt"
-    >
-      <span aria-hidden className="w-4 text-center text-bolt shrink-0">{glyph}</span>
-      {/* The value sits UNDER the label, not beside it: beside a label it had
-          a third of a 320px row and broke into three lines. */}
-      <span className="min-w-0 flex-1">
-        <span className="block">{SCREEN_LABEL[screen]}</span>
-        {value && (
-          <span data-row-value className={`block text-[11px] ${warn ? 'text-bolt' : 'text-muted'}`}>{value}</span>
-        )}
-      </span>
-      <span aria-hidden className="text-muted shrink-0">›</span>
-    </button>
-  );
-}
-
-/** The Streamed screen: the log, open, or a line saying there is none yet. */
-function StreamedScreen({ npub }: { npub?: string | null }) {
-  const { entries } = useStreamedLog(npub);
-  if (entries.length === 0) {
-    return <p className="text-xs text-muted">Nothing streamed yet on this device.</p>;
-  }
-  return <StreamedLog npub={npub} defaultExpanded />;
 }

@@ -82,11 +82,6 @@ const streamKeys = () => js(`JSON.stringify(Object.keys(localStorage).filter((k)
 
 await send('Page.navigate', { url: `${APP}/?podcast=${ALBUM_GUID}` });
 const STREAM_TILE = `[...document.querySelectorAll('button[aria-haspopup="dialog"]')].find((b) => /STREAM/.test(b.textContent))`;
-// The show header's STREAM is in its ⋯ menu since Chad's trial of 2026-12-05
-// (docs/ui.md, "Episode detail view").
-const SHOW_MORE = `document.querySelector('button[aria-label="More for this show"]')`;
-await until(() => js(`!!(${SHOW_MORE})`), 30000);
-await tap(SHOW_MORE);
 await until(() => js(`!!(${STREAM_TILE})`), 30000);
 const keysBefore = await streamKeys();
 
@@ -99,9 +94,6 @@ section('1. On the show page, STREAM opens a dialog, on screen, naming the show'
   const d = await dialog();
   console.log(`  dialog: ${JSON.stringify(d)}`);
   t.equal('one dialog opens', d.count, 1);
-  // Left open under the dialog, the menu's key handler would take the arrow
-  // keys and Tab from the dialog's fields (`ActionsMenu`).
-  t.ok('...and the ⋯ menu closed on the press', await js(`!document.querySelector('[role=menu]')`));
   t.ok('...wholly inside the viewport', d.onScreen, JSON.stringify(d.box));
   t.ok('...on top of everything else', d.onTop, JSON.stringify(d));
   t.ok('...naming the show it will spend on', /Tinderbox/.test(d.text || ''), d.text);

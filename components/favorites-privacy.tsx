@@ -39,9 +39,7 @@ import {
 
 const MODES: FavoritesPrivacy[] = ['public', 'private', 'off'];
 
-// Exported for the account menu's "Posting to Nostr" screen, whose Favorites
-// row shows the current mode in the same words as the control.
-export const LABEL: Record<FavoritesPrivacy, string> = {
+const LABEL: Record<FavoritesPrivacy, string> = {
   public: 'Public',
   private: 'Private',
   off: 'Not on Nostr',

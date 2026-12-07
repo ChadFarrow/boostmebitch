@@ -97,13 +97,8 @@ export function AppHeader({ onHome }: { onHome?: () => void }) {
   );
   const wordmarkClass = 'flex items-center gap-2 min-w-0 hover:opacity-80 transition';
 
-  // SOLID `bg-ink`, no `backdrop-blur` (Chad, 2026-12-05: "that should be solid
-  // across the top"). It was `bg-ink/90 backdrop-blur`, and the page photo in
-  // app/layout.tsx is `fixed`, so a blurred 10% of it sat behind the logo and
-  // SIGN IN on every device at every scroll position. The iOS 27 system blur
-  // over the top of the screen is a separate thing: components/top-blur-guard.tsx.
   return (
-    <header className="border-b border-bone/15 sticky top-0 z-20 bg-ink pt-[env(safe-area-inset-top)]">
+    <header className="border-b border-bone/15 sticky top-0 z-20 bg-ink/90 backdrop-blur pt-[env(safe-area-inset-top)]">
       {/* `gap-1` below sm:, where it used to be `gap-2`. The wordmark needs
           142px and had 141.6 before the FAVORITES chip joined this row, so the
           chip's width had to come from somewhere or "Boost Me Bitch"
@@ -147,8 +142,8 @@ export function AppHeader({ onHome }: { onHome?: () => void }) {
               icon in a row of 38px bordered chips, and it read as a control
               dropped in rather than placed — a rarely-touched preference
               sitting among the primary actions. It lives in the menus now:
-              <ThemeMenuRow> in <AccountMenu> (rendered by <NostrAuth>) and
-              in <AuthControl>'s signed-out dropdown. One state
+              <ThemeMenuLink> in <AccountMenu> (rendered by <NostrAuth>) and
+              <ThemeMenuRow> in <AuthControl>'s signed-out dropdown. One state
               has neither menu — a wallet connected with no Nostr identity —
               and <AuthControl> renders the bare icon itself for exactly that
               case, because it is the component that knows.

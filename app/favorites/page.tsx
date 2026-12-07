@@ -1,6 +1,5 @@
 import type { Metadata } from 'next';
 import { AppHeader } from '@/components/app-header';
-import { LibraryNav } from '@/components/library-nav';
 import { FavoritesPage } from '@/components/favorites-page';
 import { BRAND } from '@/lib/brand';
 
@@ -26,7 +25,6 @@ export default function Page() {
           measure, so the content below it started at a different left edge on
           each and the page looked inset by mistake rather than by design. */}
       <main className="max-w-7xl mx-auto px-4 pt-8">
-        <LibraryNav active="favorites" />
         <FavoritesPage />
       </main>
     </>
