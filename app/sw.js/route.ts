@@ -41,7 +41,13 @@ const OFFLINE_HTML = '<!doctype html><meta charset=utf-8>'
   + '<p>No connection, and this page was not saved.</p>';
 
 self.addEventListener('install', (event) => {
-  // TWO documents are precached, and no more.
+  // THREE documents are precached, and no more.
+  //
+  // Each one is the SAME for every visitor, and must stay so: nothing under
+  // app/ reads a cookie or a request header for its HTML. A page that ever put
+  // per-user data in its server HTML would have that data kept here, in a cache
+  // every later visitor on the device is served offline — so a precached path
+  // stays a page whose HTML is the shell only.
   //
   // Everything else still fills from real traffic. This exists because the
   // FIRST load of a page is fetched BEFORE this worker controls it, so it never
@@ -66,8 +72,17 @@ self.addEventListener('install', (event) => {
     // Reported from an iPhone: the tab did not open in airplane mode and was
     // fine on wifi. It does not reproduce in headless Chrome, which prefetches
     // every dock <Link> on the first load and so always has what the tap needs.
+    //
+    // '/favorites' is here since layout E (2026-12-05) for the same reason one
+    // step removed. Downloads left the dock: the Library tab points at
+    // /favorites, and offline at /downloads (libraryHref, lib/tabs.ts) — but
+    // offline means navigator.onLine === false, which a captive portal or
+    // Wi-Fi with no route out never says. Then the tap goes to /favorites, and
+    // without its own document it lands on the home shell, where the Library
+    // switch that leads to Downloaded does not exist. With it, Downloaded is one
+    // more tap.
     const staticCache = await caches.open(STATIC);
-    for (const path of ['/', '/downloads']) {
+    for (const path of ['/', '/downloads', '/favorites']) {
       try {
         const res = await fetch(path);
         if (!res.ok) continue;

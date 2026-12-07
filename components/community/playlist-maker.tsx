@@ -682,7 +682,7 @@ export function PlaylistMaker() {
   if (!identity && restoring) {
     return (
       <section>
-        <h1 className="headline text-3xl sm:text-4xl">new playlist</h1>
+        <h1 className="headline text-3xl sm:text-4xl">new music playlist</h1>
         <p className="mt-3 text-sm text-muted" role="status">Signing in…</p>
       </section>
     );
@@ -692,7 +692,7 @@ export function PlaylistMaker() {
   if (!identity && editNeedsSignIn) {
     return (
       <section>
-        <h1 className="headline text-3xl sm:text-4xl">edit playlist</h1>
+        <h1 className="headline text-3xl sm:text-4xl">edit music playlist</h1>
         <p className="mt-3 max-w-xl text-sm leading-relaxed text-bone/80" data-testid="not-yours">
           Only the person who made this playlist can change it. Open it in the browser where you made it, or sign in with the Nostr account that made it.
         </p>
@@ -704,7 +704,7 @@ export function PlaylistMaker() {
   if (!ready) {
     return (
       <section>
-        <h1 className="headline text-3xl sm:text-4xl">new playlist</h1>
+        <h1 className="headline text-3xl sm:text-4xl">new music playlist</h1>
         <p className="mt-3 text-sm text-muted" role="status">Loading…</p>
       </section>
     );
@@ -713,11 +713,11 @@ export function PlaylistMaker() {
   if (deleted) {
     return (
       <section>
-        <h1 className="headline text-3xl sm:text-4xl">playlist deleted</h1>
+        <h1 className="headline text-3xl sm:text-4xl">music playlist deleted</h1>
         <p className="mt-3 text-sm text-bone/80">
           {deleted === 'gone' ? 'This playlist was deleted.' : 'The playlist is gone.'} Its feed address no longer works.
         </p>
-        <Link href="/playlists" className="btn-ghost btn-compact mt-4 inline-flex">♫ BROWSE PLAYLISTS</Link>
+        <Link href="/playlists" className="btn-ghost btn-compact mt-4 inline-flex">♫ BROWSE MUSIC PLAYLISTS</Link>
       </section>
     );
   }
@@ -751,9 +751,9 @@ export function PlaylistMaker() {
   if (loadError) {
     return (
       <section>
-        <h1 className="headline text-3xl sm:text-4xl">edit playlist</h1>
+        <h1 className="headline text-3xl sm:text-4xl">edit music playlist</h1>
         <p role="alert" className="mt-3 text-sm text-bone/80">{loadError}</p>
-        <Link href="/playlists/make" className="btn-ghost btn-compact mt-4 inline-flex">+ MAKE A NEW PLAYLIST</Link>
+        <Link href="/playlists/make" className="btn-ghost btn-compact mt-4 inline-flex">+ MAKE A NEW MUSIC PLAYLIST</Link>
       </section>
     );
   }
@@ -765,7 +765,7 @@ export function PlaylistMaker() {
 
   return (
     <section aria-labelledby="maker-heading">
-      <h1 id="maker-heading" className="headline text-3xl sm:text-4xl">{editingId ? 'edit playlist' : 'new playlist'}</h1>
+      <h1 id="maker-heading" className="headline text-3xl sm:text-4xl">{editingId ? 'edit music playlist' : 'new music playlist'}</h1>
       {carryNote && <p role="status" className="mt-3 max-w-xl text-xs text-bone/80" data-carry-note>{carryNote}</p>}
 
       <div className="mt-4 h-32 w-32 border border-bone/30 bg-ink/40" aria-hidden data-testid="cover-preview">

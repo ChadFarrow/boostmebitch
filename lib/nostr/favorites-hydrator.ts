@@ -155,7 +155,36 @@ async function resolveBatch<T, R>(
   return [first, ...rest];
 }
 
-let inFlight: { npub: string; promise: Promise<void> } | null = null;
+let inFlight: { npub: string; promise: Promise<void>; shows: Promise<void> } | null = null;
+
+/**
+ * The SHOW half of the hydration running for `npub` right now, or null.
+ * READ-ONLY: it starts nothing, unlike `hydrateFavorites`, which starts a cycle
+ * when none runs. It settles once the store holds the shows this cycle
+ * resolved (`setFavorites(mergedShows)` in `runHydrate`, or the paint when no
+ * show needed resolving), and on EVERY other way the cycle ends — 'off', a
+ * degraded read, a planner refusal, a throw — so a reader is never stranded.
+ * It never rejects.
+ *
+ * For `<NewCheckOnOpen>`, which must not run the New checks on a library this
+ * cycle is still widening. `favoritesSync` turns 'ok' as soon as the relay read
+ * is merged, BEFORE Podcast Index resolves the shows this device had not cached
+ * (`warmPodcastCache` + `resolveBatch` below, one request per 100 guids, in
+ * series). A check in that gap asked about the cached shows only and stamped
+ * `checkedAt`, so the shows that resolved a second later waited out the whole
+ * 15-minute throttle (measured in `e2e:newopen` section 9).
+ *
+ * NOT THE WHOLE CYCLE. The saved TRACKS resolve after the shows — a batch, then
+ * one request per item it did not answer, six at a time — and neither New pass
+ * reads a track. Waiting for the whole cycle held the app's check behind that
+ * half, so on a signed-in load it did not check by itself, and a tap on New,
+ * whose own check waits for 'ok' only, ran it (Chad, 2026-12-05: "when I
+ * clicked on the new tab, it looks like it launched right then").
+ * `e2e:newopen` section 9 holds the tracks through the pass.
+ */
+export function favoritesShowsResolved(npub: string): Promise<void> | null {
+  return inFlight?.npub === npub ? inFlight.shows : null;
+}
 
 // The one pending "read it again when the signer is back". One at a time: a
 // second read that also found the signer away replaces the first's.
@@ -216,13 +245,24 @@ function openFavoritesWhenSignerReturns(identity: NostrIdentity): void {
  */
 export function hydrateFavorites(identity: NostrIdentity, purpose: DecryptPurpose = 'unattended'): Promise<void> {
   if (inFlight?.npub === identity.npub) return inFlight.promise;
-  const promise = serializeFavoritesCycle(() => runHydrate(identity, purpose))
-    .finally(() => { if (inFlight?.npub === identity.npub) inFlight = null; });
-  inFlight = { npub: identity.npub, promise };
+  let showsResolved = () => {};
+  const shows = new Promise<void>((resolve) => { showsResolved = resolve; });
+  const promise = serializeFavoritesCycle(() => runHydrate(identity, purpose, showsResolved))
+    .finally(() => {
+      // Every exit ends the wait, the early returns and a throw included.
+      showsResolved();
+      if (inFlight?.npub === identity.npub) inFlight = null;
+    });
+  inFlight = { npub: identity.npub, promise, shows };
   return promise;
 }
 
-async function runHydrate(identity: NostrIdentity, purpose: DecryptPurpose = 'unattended'): Promise<void> {
+/** `onShowsResolved`: see `favoritesShowsResolved`. */
+async function runHydrate(
+  identity: NostrIdentity,
+  purpose: DecryptPurpose = 'unattended',
+  onShowsResolved: () => void = () => {},
+): Promise<void> {
   const {
     setFavorites, setFavoriteEpisodes, setFavoritesSync, setFavoritesPrivateHalf,
   } = useApp.getState();
@@ -767,6 +807,10 @@ async function runHydrate(identity: NostrIdentity, purpose: DecryptPurpose = 'un
     }
     setFavorites(mergedShows);
   }
+
+  // THE SHOWS ARE SETTLED, so the New checks may ask now
+  // (`favoritesShowsResolved`). What follows changes no show.
+  onShowsResolved();
 
   if (unresolvedEpisodes.length > 0) {
     // Same prefetch for tracks, and this is the half that runs out of budget

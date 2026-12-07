@@ -34,7 +34,7 @@
 //
 // The browser comes from scripts/cdp.mjs: CHROME_PATH, else the usual install
 // paths; muted, on a free debug port, and closed on any exit.
-import { MINI_BAR, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { MINI_BAR, WEBLN_PRESENT, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 
 const APP = process.env.APP_URL ?? 'http://127.0.0.1:3000';
 const MOBILE = process.argv.includes('--mobile');
@@ -67,6 +67,9 @@ async function tab(page) {
   });
   await send('Page.enable');
   await send('Runtime.enable');
+  // A wallet is present, so BOOST opens its modal alone and pushes ONE entry:
+  // with none, the wallet modal opens over it (WEBLN_PRESENT, scripts/cdp.mjs).
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: WEBLN_PRESENT });
   // `--mobile`: a phone viewport through device emulation. A narrow window
   // is not one — Chrome lays the page out at its default width and crops.
   if (MOBILE) {
@@ -228,7 +231,7 @@ await A.click(`document.querySelector('main a[href="/playlists"]')`);
 t.ok('the playlists page listed playlists', await A.until(`location.pathname === '/playlists' && document.querySelectorAll('main li > button').length > 0`, 30000));
 await A.click(`document.querySelector('main li > button')`);
 t.ok('a playlist opened on /, offering the way back to playlists',
-  await A.until(`location.pathname === '/' && ${backIs('← back to playlists')}`, 30000));
+  await A.until(`location.pathname === '/' && ${backIs('← back to music playlists')}`, 30000));
 v = await A.view();
 t.ok('…and it is not the show left above', !!v.playlist || (!!v.podcast && v.podcast !== leftAt.podcast), JSON.stringify(v));
 await A.step(-1);
@@ -388,9 +391,9 @@ t.ok('/playlists listed playlists', await E.until(`location.pathname === '/playl
 await E.js(MARK);
 const plBase = await E.count();
 await E.click(`document.querySelector('main li > button')`);
-t.ok('a playlist opened on /, offering "← back to playlists"', await E.until(`location.pathname === '/' && ${backIs('← back to playlists')}`, 30000));
-await E.clickBack('← back to playlists');
-t.ok('"← back to playlists" → /playlists', await E.until(`location.pathname === '/playlists'`, 15000));
+t.ok('a playlist opened on /, offering "← back to music playlists"', await E.until(`location.pathname === '/' && ${backIs('← back to music playlists')}`, 30000));
+await E.clickBack('← back to music playlists');
+t.ok('"← back to music playlists" → /playlists', await E.until(`location.pathname === '/playlists'`, 15000));
 t.equal('…by stepping back: no entry added', await E.count(), plBase + 1);
 t.equal('…and the entry behind is the one before /playlists', await E.behind(), `${APP}/demu`);
 t.ok('no page load', await E.js(SAME_DOC));

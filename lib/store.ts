@@ -624,6 +624,14 @@ interface AppState {
   /** Writes the switch through and then reads it BACK, so the control shows
    *  what persisted (or what `safeSet`'s memory mirror holds this visit). */
   setHideSpam: (hide: boolean) => void;
+  /** The top-right menu's "New count on the tab" switch (`storage.newBadgeOff`,
+   *  inverted). True: the New tab shows how many new episodes and albums wait,
+   *  and the app checks for them when it opens (`<NewCheckOnOpen>`). False: no
+   *  number and no check on open; New still checks when it opens. ON by default
+   *  (Chad, 2026-12-05). `<TabBar>` and `<NewCheckOnOpen>` select it. */
+  newBadge: boolean;
+  /** Writes the switch through and reads it back, as `setHideSpam`. */
+  setNewBadge: (on: boolean) => void;
   isMuted: (pubkey: string | undefined) => boolean;
   mutePubkey: (pubkey: string) => void;
   unmutePubkey: (pubkey: string) => void;
@@ -1563,6 +1571,11 @@ export const useApp = create<AppState>((set, get) => ({
   setHideSpam: (hide) => {
     storage.spamFold.set(!hide);
     set({ hideSpam: !storage.spamFold.get() });
+  },
+  newBadge: !storage.newBadgeOff.get(),
+  setNewBadge: (on) => {
+    storage.newBadgeOff.set(!on);
+    set({ newBadge: !storage.newBadgeOff.get() });
   },
   isMuted: (pubkey) => !!pubkey && get().mutedPubkeys.has(pubkey),
   mutePubkey: (pubkey) => set((s) => {
