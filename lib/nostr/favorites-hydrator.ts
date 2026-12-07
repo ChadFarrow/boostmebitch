@@ -157,10 +157,6 @@ async function resolveBatch<T, R>(
 
 let inFlight: { npub: string; promise: Promise<void> } | null = null;
 
-/**
- * Hydrate favorites for `identity`, deduped per npub and serialized against any
- * other favorites cycle.
- */
 // The one pending "read it again when the signer is back". One at a time: a
 // second read that also found the signer away replaces the first's.
 let favoritesSignerReturnStop: (() => void) | null = null;
@@ -182,9 +178,15 @@ function openFavoritesWhenSignerReturns(identity: NostrIdentity): void {
   const fire = () => {
     if (!isBunkerActive()) return;
     stop();
-    const { identity: now, favoritesSync, favoritesSyncReason } = useApp.getState();
-    if (now?.pubkey !== identity.pubkey || favoritesSync !== 'degraded' || favoritesSyncReason !== 'private-withheld') return;
-    void hydrateFavorites(identity).catch(() => { /* it reports its own state */ });
+    // The cycle that gave up may still be running — it is, for the call at the
+    // end of this function. `hydrateFavorites` would hand that cycle's promise
+    // back and read nothing, so wait for it to end, then read again.
+    const pending = inFlight?.npub === identity.npub ? inFlight.promise : Promise.resolve();
+    void pending.catch(() => {}).then(() => {
+      const { identity: now, favoritesSync, favoritesSyncReason } = useApp.getState();
+      if (now?.pubkey !== identity.pubkey || favoritesSync !== 'degraded' || favoritesSyncReason !== 'private-withheld') return;
+      return hydrateFavorites(identity);
+    }).catch(() => { /* it reports its own state */ });
   };
   const unsubscribe = subscribeSigner(fire);
   const stop = () => {
@@ -196,6 +198,10 @@ function openFavoritesWhenSignerReturns(identity: NostrIdentity): void {
   fire();
 }
 
+/**
+ * Hydrate favorites for `identity`, deduped per npub and serialized against any
+ * other favorites cycle.
+ */
 /**
  * `purpose` is how an explicit retry differs from a page load.
  *
