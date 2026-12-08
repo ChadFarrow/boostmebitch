@@ -1275,8 +1275,15 @@ pending it asks nothing, and sign-out stays one press.
   reaches the limit.)
 - **Sign out anyway** cancels nothing. A waiting mute publish still fires, is
   refused for the account that left, and stays saved on this device (the section
-  above). A waiting favorites or settings publish goes as it did before this
-  question existed: their owner checks are still "not yet".
+  above). A waiting favorites sync cycle reads the store when its timer fires,
+  and sign-out has emptied it, so the wholesale-delete refusal ("REFUSING to
+  publish", `lib/nostr/favorites.ts`) stops it, not the owner check. A publish
+  whose list is already built (a RESTORE waiting on its signature,
+  `e2e:restorecheck` §4) goes out if the signer answers with the old account's
+  key, and is refused (`publishFavoritesTags`' `owner`, `WrongSignerError`) if
+  it answers with any other. Favorites has no `signedIn()` check before the
+  signature, as mutes do. A waiting settings publish goes as it did before this
+  question existed: its owner check is still "not yet".
 - **× (or Escape, or the backdrop)** keeps the account signed in; the save goes
   on by itself.
 - **Each sign-out starts a new count** (`forgetPendingSaves`, Chad: "c"). A
