@@ -679,21 +679,31 @@ stuff"). It follows **`ui-batch`** since 2026-12-06. The domain is bound to
     publish on the local Postgres (`docs/testing.md`), never on alpha. Podcast
     Index and podping notices never leave alpha (`piNotifyBase` and
     `podpingEndpoint` allow production and the branch `beta` only). Until it is
-    set, alpha also has no known-live list (`/live` shows fewer live shows) and
-    a shared link to a playlist this site hosts opens nothing.
+    set, alpha also has no known-live list (`lib/live-feeds.ts`), so `/live` can
+    miss a show `www` lists (2026-12-08: `www` had Shock Rock! live, alpha did
+    not), and a shared `?playlist=<guid>` link to a playlist this site hosts
+    opens Home with the line "Saving playlists is off on this site for now, so
+    this playlist link opens nothing here." (`/api/by-guid` finds those only
+    through the store).
   - `GITHUB_BUG_TOKEN` (sensitive): a report says reports are not set up.
   - Google sign-in: `https://alpha.boostmebitch.com` is not an authorized
     JavaScript origin of the OAuth client (Google Cloud console).
   - The IRC chat: the gateway's `[allowed_origins]` (thelounge-candr
     `gateway/config.conf`) does not name alpha, so the socket is refused.
 - **Off on alpha on purpose:** `COMMUNITY_PI_NOTIFY` and `PODPING_BEARER_TOKEN`
-  (a Podcast Index add or a podping is public and permanent), and the
-  cross-brand CORS list (`lib/cross-brand-cors.ts` names beta; only Buddy's
-  production deploy can widen it), so a boost note in Buddy's words is signed
-  with a one-time key on alpha. Same relays, same `SITE_NOSTR_SK`, real sats,
-  as beta.
+  (a Podcast Index add or a podping is public and permanent). Same relays, same
+  `SITE_NOSTR_SK`, real sats, as beta.
+- **Buddy's cross-brand CORS list does not name alpha yet** (`lib/cross-brand-cors.ts`
+  names www and beta; only Buddy's production deploy serves it), so a boost note in
+  Buddy's words is signed with a one-time key on alpha. #846 adds alpha; it waits,
+  with `hold`, for Chad's yes, because Buddy's real key would then sign notes that
+  alpha's unfinished code builds.
 - **Chad's one step:** the DNS record at Namecheap: type A, host `alpha`, value
   `76.76.21.21`, as beta's. Boost Me Bitch only; Buddy has no alpha.
+- **Retiring alpha:** remove the Vercel domain and the DNS record together, and
+  the origin in `lib/cross-brand-cors.ts` if #846 merged. A record left behind
+  lets another party claim the host, and a listed origin would then read Buddy's
+  signing routes from it.
 
 ## Re-landing a reverted feature: the merge will not tell you what it dropped
 
