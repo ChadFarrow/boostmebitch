@@ -693,15 +693,17 @@ stuff"). It follows **`ui-batch`** since 2026-12-06. The domain is bound to
 - **Off on alpha on purpose:** `COMMUNITY_PI_NOTIFY` and `PODPING_BEARER_TOKEN`
   (a Podcast Index add or a podping is public and permanent). Same relays, same
   `SITE_NOSTR_SK`, real sats, as beta.
-- **Buddy's cross-brand CORS list does not name alpha yet** (`lib/cross-brand-cors.ts`
-  names www and beta; only Buddy's production deploy serves it), so a boost note in
-  Buddy's words is signed with a one-time key on alpha. #846 adds alpha; it waits,
-  with `hold`, for Chad's yes, because Buddy's real key would then sign notes that
-  alpha's unfinished code builds.
+- **Buddy's cross-brand CORS list names alpha** (#846, Chad's yes, 2026-12-08):
+  `lib/cross-brand-cors.ts` lists www, beta and alpha, and only Buddy's production
+  deploy serves it, so a boost note in Buddy's words on alpha gets Buddy's stamp and
+  site key, as on www. Buddy's real key thereby signs notes that alpha's unfinished
+  code builds; that is the trade Chad accepted. Measured after the merge: Buddy's
+  three signing routes answer alpha's preflight with its origin, and a page on
+  alpha reads their 400 answers.
 - **Chad's one step:** the DNS record at Namecheap: type A, host `alpha`, value
   `76.76.21.21`, as beta's. Boost Me Bitch only; Buddy has no alpha.
 - **Retiring alpha:** remove the Vercel domain and the DNS record together, and
-  the origin in `lib/cross-brand-cors.ts` if #846 merged. A record left behind
+  the origin in `lib/cross-brand-cors.ts` (and its `check:brand` vector). A record left behind
   lets another party claim the host, and a listed origin would then read Buddy's
   signing routes from it.
 
