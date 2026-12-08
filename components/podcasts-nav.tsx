@@ -8,13 +8,15 @@ import { SectionNav } from './section-nav';
 /**
  * The Podcasts switch — one row over the pages the Podcasts tab owns (mockup B
  * "no Library tab", Chad, 2026-12-08): For you (new episodes of the shows you
- * favorited — the tab lands here) and Saved (the shows, episodes and podcast
- * downloads you keep). Recommended (the podrolls of your shows) joins later. The
- * drawing and its rules are `<SectionNav>`.
+ * favorited — the tab lands here), Top (the shows the most people favorited),
+ * Recommended (the shows that the podrolls of your saved shows list) and Saved
+ * (the shows, episodes and podcast downloads you keep). The drawing and its
+ * rules are `<SectionNav>`.
  */
 const PAGES = [
   { id: 'foryou', href: '/podcasts', label: 'For you' },
   { id: 'top', href: '/podcasts/most-favorited', label: 'Top' },
+  { id: 'recommended', href: '/podcasts/recommended', label: 'Recommended' },
   { id: 'saved', href: '/podcasts/saved', label: 'Saved' },
 ] as const;
 

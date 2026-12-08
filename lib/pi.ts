@@ -2752,7 +2752,10 @@ function fundingFromPi(f: any): FundingLink[] | undefined {
 
 // Parse a channel-level <podcast:podroll> block into its remoteItem entries.
 // Same before-first-<item> channel slice + readAttr idiom used for feedMedium.
-function parsePodroll(channelXml: string): PodrollItem[] | undefined {
+// Exported for Podcasts › Recommended (lib/podroll-server.ts), which reads only
+// the channel head of each saved show: one parser, so the show page's PODROLL
+// and the Recommended list can never disagree about a feed.
+export function parsePodroll(channelXml: string): PodrollItem[] | undefined {
   const block = firstBlock(channelXml, 'podcast:podroll');
   if (!block || block.selfClosing) return undefined;
   const items: PodrollItem[] = [];

@@ -31,6 +31,7 @@ import {
   STREAM_RATE_MAX_PER_MIN,
 } from './v4v/stream-ledger';
 import { coerceProfileMetadata } from './nostr/profile-metadata';
+import { parsePodrollCache, type PodrollCache } from './podroll-recs';
 import { parseSparkMark, type SparkDeviceMark } from './nostr/spark-backup-state';
 import { isPlaybackLogLine, PLAYBACK_LOG_CAP } from './playback-log-line';
 import { createObservable } from './pubsub';
@@ -127,6 +128,7 @@ const KEYS = {
   podcastMetaPrefix: 'bmb:pmeta',     // /api/by-guid result, keyed by guid
   episodeMetaPrefix: 'bmb:epmeta',    // /api/episode-by-guid result, keyed by '<feedGuid>:<itemGuid>'
   feedNotesPrefix: 'bmb:feed',        // last DiscoveredNote[] per feed surface
+  podrollRecsPrefix: 'bmb:podrecs',   // + ':<npub>' — `{ v: 1, sources: { [savedShowGuid]: { at, items: PodrollRef[] } } }`: Podcasts › Recommended's copy of each saved show's <podcast:podroll>, read by /api/podrolls (lib/podroll-recs.ts). A CACHE, so it is in EVICTABLE_PREFIXES: evicting it costs one feed read per saved show on the next visit, nothing else. One entry per SHOW with its own date, so the daily refresh and a new favorite read only the shows that need it. A show that could not be read is never written (unread is not empty).
   socialThreadPrefix: 'bmb:social',   // last DiscoveredNote[] per podcast:socialInteract URI
   playbackLogPrefix: 'bmb:plog',      // string[] — the last PLAYBACK_LOG_CAP lines of lib/playback-log.ts, one key (`bmb:plog:device`). DEVICE-wide. A DIAGNOSTIC, so it is the FIRST namespace EVICTABLE_PREFIXES drops: losing it costs a bug report some detail and nothing else.
   boostsPrefix: 'bmb:boosts',         // sent-boost log, keyed by npub or 'guest'
@@ -507,6 +509,8 @@ const EVICTABLE_PREFIXES = [
   KEYS.playbackLogPrefix,
   KEYS.socialThreadPrefix,
   KEYS.feedNotesPrefix,
+  // One feed read per saved show to rebuild, so after the note caches.
+  KEYS.podrollRecsPrefix,
   KEYS.profilePrefix,
   KEYS.podcastMetaPrefix,
   KEYS.episodeMetaPrefix,
@@ -2668,6 +2672,25 @@ export const storage = {
    * one bad artist must not empty a list the reader has not read, nor turn
    * every artist into a first look.
    */
+  /**
+   * Podcasts › Recommended's podroll copy, per account (`bmb:podrecs`). Read
+   * through `parsePodrollCache`, which checks it as it checks an answer: a bad
+   * entry is dropped, never trusted. `set` returns whether it reached disk.
+   */
+  podrollRecs: {
+    get: (npub: string | null | undefined): PodrollCache | null => {
+      const raw = safeGet(identityKey(KEYS.podrollRecsPrefix, npub));
+      if (!raw) return null;
+      try {
+        return parsePodrollCache(JSON.parse(raw));
+      } catch {
+        return null;
+      }
+    },
+    set: (npub: string | null | undefined, v: PodrollCache): boolean =>
+      safeSet(identityKey(KEYS.podrollRecsPrefix, npub), JSON.stringify(v)),
+  },
+
   newMusic: {
     get: (npub: string | null | undefined): NewMusicRecord => {
       const empty: NewMusicRecord = { checkedAt: 0, seen: {}, checked: {}, rows: [] };

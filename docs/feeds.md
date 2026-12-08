@@ -484,6 +484,16 @@ Chad, Telegram 403/408/418, 2026-12-08: count the public kind:10333 favorites, p
 - **A worse count keeps the last copy** (`mostFavoritedMayReplace`): a count that reached no favorites relay or no profile relay never replaces it; one that reached fewer favorites relays AND found fewer authors, or fewer profile relays AND fewer named people, keeps the last copy until it is 7 days old. The log line is counts only (relays, authors, named, rows).
 - **The response** is `{ countedAt, podcasts, music }`, each row `{ guid, id, title, author, image, artwork, medium, count }`, with `s-maxage=600, stale-while-revalidate=3600`; 60 a minute per IP.
 
+### Podcasts › Recommended and `/api/podrolls` — the podroll of each saved show
+
+bob, for Chad, 2026-12-08: every `<podcast:podroll>` remoteItem across the saved shows, one row per feed GUID, A to Z, kept on the device only and read again about daily. Podcast Index does not index podroll, so the feed is the only source.
+
+- **Show GUIDs in, never a URL** (`app/api/podrolls/route.ts`, `GET ?guids=a,b`, UUIDs only, at most `MAX_PODROLL_GUIDS` (20) a request, 30 a minute per IP). The feed address comes from `batchPodcasts` on the server, so the route cannot be aimed at an address of the caller's choosing.
+- **The channel head only** (`lib/podroll-server.ts`): `safeFetch` with `serverUserAgent()`, then `readUntil(res, 512 KB, '<item')` (`lib/capped-body.ts`, `check:cappedbody`), which stops the transfer at the first item, so a 10 MB feed costs its head. Then the show page's own parser, `parsePodroll(channelSlice(xml))` (exported from `lib/pi.ts`): one parser, so the show page's PODROLL and this list cannot disagree. `PI_FANOUT` feeds at a time.
+- **`null` is "could not read", `[]` is "read, none".** No Podcast Index record, a non-200, a timeout, or a head past 512 KB is `null`. The client records `[]` and never `null` (`mergePodrolls`, `check:podrollrecs`), so an unread show keeps its old entry and is asked again; the page says how many feeds were not read and never shows "no recommendations" for them.
+- **`s-maxage=3600` with NO `stale-while-revalidate`** (60 s when any show was unread). **The browser honours `stale-while-revalidate` too**, not only the CDN: with it, Chrome answered the next day's read from its own day-old copy and asked again behind it, and `e2e:recommended` section 4 saw two requests for one press. The page also fetches with `cache: 'no-cache'`, because its device copy is the cache.
+- **The device copy** is `bmb:podrecs:<npub>` (docs/storage.md), one entry per saved show with its own date, so a new favorite or the daily refresh reads only the shows that need it. The LIST is derived from that copy and the current favorites on every render.
+
 ### Typo tolerance — near matches over our own playlist rosters
 
 `/search/byterm` forgives no typo: `muton` finds nothing about mutton. One lane adds near matches, and **they are appended, never promoted**.

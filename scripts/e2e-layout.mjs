@@ -367,7 +367,7 @@ if (runs(2)) {
   // reached from Saved, and lighting Music or Podcasts there would be a guess.
   const CASES = [
     ['/', 'Home'], ['/music', 'Music'], ['/music/for-you', 'Music'], ['/music/saved', 'Music'], ['/demu', 'Music'], ['/demu/about', 'Music'],
-    ['/playlists', 'Music'], ['/playlists/make', 'Music'], ['/podcasts', 'Podcasts'], ['/podcasts/saved', 'Podcasts'], ['/live', 'Live'],
+    ['/playlists', 'Music'], ['/playlists/make', 'Music'], ['/podcasts', 'Podcasts'], ['/podcasts/recommended', 'Podcasts'], ['/podcasts/saved', 'Podcasts'], ['/live', 'Live'],
     ['/listen', 'Up Next'], ['/favorites', null], ['/downloads', null],
     ['/musical', null], ['/newsletter', null], ['/livestream', null],
   ];
@@ -698,10 +698,10 @@ if (runs(6)) {
     await go(path);
     t.equal(`${path}: the Music switch, with ${want} current`, [await switchLinks('Music'), await musicCurrent()], [MUSIC, want]);
   }
-  for (const [path, want] of [['/podcasts', 'For you'], ['/podcasts/most-favorited', 'Top'], ['/podcasts/saved', 'Saved']]) {
+  for (const [path, want] of [['/podcasts', 'For you'], ['/podcasts/most-favorited', 'Top'], ['/podcasts/recommended', 'Recommended'], ['/podcasts/saved', 'Saved']]) {
     await go(path);
     t.equal(`${path}: the Podcasts switch, with ${want} current`, [await switchLinks('Podcasts'), await podcastsCurrent()],
-      [[['For you', '/podcasts'], ['Top', '/podcasts/most-favorited'], ['Saved', '/podcasts/saved']], want]);
+      [[['For you', '/podcasts'], ['Top', '/podcasts/most-favorited'], ['Recommended', '/podcasts/recommended'], ['Saved', '/podcasts/saved']], want]);
   }
   for (const [path, want] of [['/favorites', 'Favorites'], ['/downloads', 'Downloaded']]) {
     await go(path);
@@ -728,7 +728,7 @@ if (runs(7)) {
   // WCAG 2.5.8. A tab or switch link under 24px is a miss a thumb pays for.
   const SWITCH = 'nav[aria-label="Main"] a, nav[aria-label="Library"] a, nav[aria-label="Music"] a, nav[aria-label="Podcasts"] a, [data-saved-page] a, [data-saved-page] button';
   await seed({ ...GUEST_SIX, ...SAVED });
-  for (const path of ['/', '/music', '/music/for-you', '/music/most-favorited', '/music/saved', '/podcasts', '/podcasts/most-favorited', '/podcasts/saved', '/demu', '/listen', '/favorites', '/downloads', '/playlists']) {
+  for (const path of ['/', '/music', '/music/for-you', '/music/most-favorited', '/music/saved', '/podcasts', '/podcasts/most-favorited', '/podcasts/recommended', '/podcasts/saved', '/demu', '/listen', '/favorites', '/downloads', '/playlists']) {
     await go(path);
     await wait(800);
     const m = await js(`(() => {
@@ -750,7 +750,7 @@ if (runs(7)) {
   // too (the Pro Max phones): the full padding at 430 left six links 30px short.
   for (const [W, H] of [[320, 640], [360, 780], [390, 844], [430, 932], [440, 956]]) {
   await send('Emulation.setDeviceMetricsOverride', { width: W, height: H, deviceScaleFactor: 3, mobile: true });
-  for (const path of ['/music', '/music/for-you', '/music/most-favorited', '/music/saved', '/podcasts', '/podcasts/most-favorited', '/podcasts/saved', '/favorites', '/downloads', '/playlists']) {
+  for (const path of ['/music', '/music/for-you', '/music/most-favorited', '/music/saved', '/podcasts', '/podcasts/most-favorited', '/podcasts/recommended', '/podcasts/saved', '/favorites', '/downloads', '/playlists']) {
     await go(path);
     await wait(800);
     const m = await js(`(() => {
