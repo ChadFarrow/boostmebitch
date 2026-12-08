@@ -132,11 +132,19 @@ export function newEpisodeSide(
   feedId: number | undefined,
   favorites: Readonly<Record<string, { id: number; medium?: string }>>,
 ): NewPage {
-  if (!feedId || !(feedId > 0)) return 'podcasts';
-  for (const f of Object.values(favorites)) {
-    if (f.id === feedId && savedSide(f.medium) === 'music') return 'music';
-  }
-  return 'podcasts';
+  return sideOf(feedId, musicFeedIds(favorites));
+}
+
+/** The ids of the favorites on the Music side — the one rule both the row
+ *  answer above and the split below read, so they cannot drift apart. */
+function musicFeedIds(favorites: Readonly<Record<string, { id: number; medium?: string }>>): Set<number> {
+  const ids = new Set<number>();
+  for (const f of Object.values(favorites)) if (f.id > 0 && savedSide(f.medium) === 'music') ids.add(f.id);
+  return ids;
+}
+
+function sideOf(feedId: number | undefined, music: ReadonlySet<number>): NewPage {
+  return feedId && feedId > 0 && music.has(feedId) ? 'music' : 'podcasts';
 }
 
 /**
@@ -148,10 +156,9 @@ export function splitNewEpisodeRows<R extends { feedId?: number }>(
   rows: readonly R[],
   favorites: Readonly<Record<string, { id: number; medium?: string }>>,
 ): { podcasts: R[]; music: R[] } {
-  const music = new Set<number>();
-  for (const f of Object.values(favorites)) if (f.id > 0 && savedSide(f.medium) === 'music') music.add(f.id);
+  const music = musicFeedIds(favorites);
   const out: { podcasts: R[]; music: R[] } = { podcasts: [], music: [] };
-  for (const r of rows) (r.feedId && music.has(r.feedId) ? out.music : out.podcasts).push(r);
+  for (const r of rows) out[sideOf(r.feedId, music)].push(r);
   return out;
 }
 
