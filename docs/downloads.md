@@ -72,7 +72,7 @@ three costs, and what each one actually came to:
 | Objection | Answer |
 | --- | --- |
 | **SSRF surface** — a feed-supplied URL fetched server-side | `safeFetch` is what this repo already points at that shape, for `/api/transcript`, `/api/chapters` and `/api/art`. It re-validates every redirect hop and re-resolves each hostname. |
-| **Audio bytes through our host** — 90 MB an episode | Real, and the only genuine cost. Bounded three ways: **the direct path still takes every host that allows it**, so op3.dev, libsyn, megaphone, transistor and buzzsprout never touch the route; `MAX_DOWNLOAD_BYTES` caps one file; a client may take 6 whole files' worth of stated bytes a minute, in at most 60 requests (`lib/downloads/audio-limit.ts`; until 2026-12-08 it was 6 requests a minute, which refused an album). It is paid **once per download** — playback is from the blob and never returns to the network. |
+| **Audio bytes through our host** — 90 MB an episode | Real, and the only genuine cost. Bounded three ways: **the direct path still takes every host that allows it**, so op3.dev, libsyn, megaphone, transistor and buzzsprout never touch the route; `MAX_DOWNLOAD_BYTES` caps one file; a client may take 6 whole files' worth of stated bytes a minute, in at most 60 requests (`lib/downloads/audio-limit.ts`; until 2026-12-08 it was 6 requests a minute, which refused an album). **An answer that states no length, or has any `Content-Encoding`, is charged a whole file**: `fetch` decodes an encoding, so its stated length is the compressed size (the rule `proxyBodyLength` applies to the length the route promises; `check:audiolimit` holds the two in agreement). It is paid **once per download** — playback is from the blob and never returns to the network. |
 | **An allowlist that drifts** — StableKraft's two lists went out of sync at 16 entries versus 14 | **There is no allowlist.** The trigger is the browser's own refusal, so there is nothing to maintain and nothing to drift. |
 
 **The shape is `lnurlFetch`'s, not a new one.** `lib/v4v/lnurl-fetch.ts` tries the
@@ -699,7 +699,7 @@ indistinguishable from a broken one — the rule `<FavoritesSyncNotice>` exists 
 | Neither the host nor our route could be fetched, and the HEAD probe rejects — or the route answered 502 and the probe rejects (a host that is down) | "No connection — this device could not reach `<host>`." |
 | Our own route is unreachable while the host is up | "Could not reach this app's server to fetch the episode." |
 | The host no longer has the file (route answered 404) | "`<host>` no longer has this episode." |
-| The route's own limit (route answered 429): more than 60 requests, or 6 whole files' worth of stated bytes, in a minute. An album no longer reaches it (`check:audiolimit`) | "Too many downloads through this app in one minute — wait a minute, then retry." |
+| The route's own limit (route answered 429): more than 60 requests, or 6 whole files' worth of stated bytes, in a minute (a file with no stated length or with an encoding counts whole). An album from a host that states its lengths no longer reaches it (`check:audiolimit`); one from a host that states none still stops at its 7th track | "Too many downloads through this app in one minute — wait a minute, then retry." |
 | `roomVerdict` said `'no'` | "Not enough space — remove a download to make room." |
 | HLS, a live item, or no URL | The button does not render at all. |
 | Anything else | The thrown message, or "Download failed — tap to retry." |

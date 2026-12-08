@@ -34,12 +34,14 @@
 //
 // `naive()` is the route before the fix: 6 requests a minute, no byte budget,
 // and `Number(contentLength)` as the charge (the route's own `declared` line, for
-// which a missing header is 0 — a file of unknown size that costs nothing).
+// which a missing header is 0 — a file of unknown size that costs nothing — and
+// which takes a gzip body's COMPRESSED length as its size: the hole the review
+// of #844 found in the first version of this fix).
 
 import { readFileSync } from 'node:fs';
 import { createSpendWindow } from '../lib/spend-window.ts';
 import { AUDIO_FULL_FILES_PER_MIN, AUDIO_REQUESTS_PER_MIN, audioCharge } from '../lib/downloads/audio-limit.ts';
-import { MAX_DOWNLOAD_BYTES } from '../lib/downloads/download-rules.ts';
+import { MAX_DOWNLOAD_BYTES, proxyBodyLength } from '../lib/downloads/download-rules.ts';
 import { replayVectors } from './replay-vectors.mjs';
 import { importFreeProblems, explainImportFree } from './import-free.mjs';
 
@@ -75,13 +77,18 @@ for (const path of ['lib/spend-window.ts', 'lib/downloads/audio-limit.ts']) {
 
 // ---------------------------------------------------------------------------
 // The route's admission, in its order. `requests` is a list of
-// `{ at: seconds, ip, len: Content-Length string or null }`. Returns the
-// indexes of the requests that got a 429.
+// `{ at: seconds, ip, len: Content-Length string or null, enc?: Content-Encoding }`.
+// Returns the indexes of the requests that got a 429.
+
+/** The host's headers as the route reads them (`upstream.headers.get`). */
+const hostHeaders = (len, enc) => ({
+  get: (name) => (name === 'content-length' ? len ?? null : name === 'content-encoding' ? enc ?? null : null),
+});
 
 const REAL = {
   requests: AUDIO_REQUESTS_PER_MIN,
   bytes: AUDIO_FULL_FILES_PER_MIN * MAX,
-  charge: (len) => audioCharge(len, MAX),
+  charge: (len, enc) => audioCharge(hostHeaders(len, enc), MAX),
   window: createSpendWindow,
 };
 
@@ -107,7 +114,7 @@ function admit(config, requests) {
   requests.forEach((r, i) => {
     const now = 1_000_000 + Math.round(r.at * 1000);
     if (!step(count, `audio:${r.ip}`, 'audio', 1, config.requests, now)) { refused.push(i); return; }
-    if (!step(bytes, `audio-bytes:${r.ip}`, 'audio-bytes', config.charge(r.len), config.bytes, now)) refused.push(i);
+    if (!step(bytes, `audio-bytes:${r.ip}`, 'audio-bytes', config.charge(r.len, r.enc), config.bytes, now)) refused.push(i);
   });
   return refused;
 }
@@ -157,15 +164,22 @@ checkAdmit('the route-wide budget: 21 clients with 6 whole files each, the 121st
   Array.from({ length: 21 * 6 }, (_, i) => ({ at: i * 0.1, ip: `c${Math.floor(i / 6)}`, len: String(MAX) })),
   [120, 121, 122, 123, 124, 125], { alsoNaive: true });
 
+checkAdmit('7 gzip answers that state 600 KB each (each may decode to a whole file): the 7th is refused',
+  Array.from({ length: 7 }, (_, i) => ({ at: i * 2, ip: 'listener', len: String(600 * 1024), enc: 'gzip' })), [6], { alsoNaive: true });
+checkAdmit('12 gzip answers that state 600 KB each, 4 s apart: everything past 6 whole files is refused',
+  Array.from({ length: 12 }, (_, i) => ({ at: i * 4, ip: 'listener', len: String(600 * 1024), enc: 'gzip' })), [6, 7, 8, 9, 10, 11], { alsoNaive: true });
+
 section('The request count still bounds the fetches one client starts');
 
 checkAdmit('61 tiny files in a minute: the 61st is refused', queue(61, 0.5, '1024'), [60]);
 
 section('audioCharge: what an answer costs');
 
-function checkCharge(label, len, expected, { alsoNaive = false } = {}) {
-  compare(label, audioCharge(len, MAX), expected);
-  vectors.push({ label, kind: 'charge', args: [len], alsoNaive });
+const chargeCases = [];
+function checkCharge(label, len, expected, { alsoNaive = false, enc = null } = {}) {
+  compare(label, audioCharge(hostHeaders(len, enc), MAX), expected);
+  vectors.push({ label, kind: 'charge', args: [len, enc], alsoNaive });
+  chargeCases.push([len, enc]);
 }
 checkCharge('a stated length is charged as stated', '10810267', 10810267, { alsoNaive: true });
 checkCharge('no Content-Length: a whole file', null, MAX);
@@ -176,7 +190,21 @@ checkCharge('an exponent is not a length: a whole file', '1e3', MAX);
 checkCharge('spaces around the digits are read', ' 123 ', 123, { alsoNaive: true });
 checkCharge('over the cap: a whole file, never more', String(MAX + 1), MAX);
 checkCharge('beyond a safe integer: a whole file', '99999999999999999999', MAX);
-checkCharge('an empty file costs nothing', '0', 0, { alsoNaive: true });
+checkCharge('a zero length is no claim: a whole file (as proxyBodyLength)', '0', MAX);
+checkCharge('a gzip body states its COMPRESSED size: a whole file', String(600 * 1024), MAX, { enc: 'gzip' });
+checkCharge('a br body: a whole file', '10810267', MAX, { enc: 'br' });
+checkCharge('any encoding at all, identity included: a whole file (as proxyBodyLength)', '10810267', MAX, { enc: 'identity' });
+checkCharge('an encoding header that is only spaces is no encoding', '10810267', 10810267, { enc: '  ', alsoNaive: true });
+
+// ONE RULE, TWO READERS. `proxyBodyLength` decides the length the route
+// PROMISES; `audioCharge` what it CHARGES. They must agree on every case above:
+// the charge is the promise, or a whole file when there is none (or it is over
+// the cap).
+for (const [len, enc] of chargeCases) {
+  const promised = proxyBodyLength(hostHeaders(len, enc));
+  const expected = promised === null || promised > MAX ? MAX : promised;
+  compare(`audioCharge agrees with proxyBodyLength: ${JSON.stringify([len, enc])}`, audioCharge(hostHeaders(len, enc), MAX), expected);
+}
 
 section('createSpendWindow: a cost per call, and a refusal records nothing');
 
@@ -225,7 +253,7 @@ const repr = (v) => JSON.stringify(v);
 const call = (which, v) => {
   try {
     if (v.kind === 'admit') return repr(admit(which === 'real' ? REAL : NAIVE, ...v.args));
-    if (v.kind === 'charge') return repr(which === 'real' ? audioCharge(v.args[0], MAX) : Number(v.args[0]));
+    if (v.kind === 'charge') return repr(which === 'real' ? audioCharge(hostHeaders(...v.args), MAX) : Number(v.args[0]));
     if (v.kind === 'window') return repr(runWindow(...v.args, which === 'real' ? createSpendWindow : naiveWindow));
     return `unknown kind ${v.kind}`;
   } catch (e) {
@@ -247,8 +275,8 @@ const rate = readFileSync('lib/rate-limit.ts', 'utf8');
 const has = (label, text, re) => compare(label, re.test(text), true);
 has('route: the count is AUDIO_REQUESTS_PER_MIN', route, /const AUDIO_LIMIT_PER_MIN = AUDIO_REQUESTS_PER_MIN;/);
 has('route: rateLimit is its first step, with that count', route, /GET\(req: Request\) \{[\s\S]{0,200}?rateLimit\(req, 'audio', AUDIO_LIMIT_PER_MIN\)/);
-has('route: the bytes are charged by audioCharge of the stated length, a whole file at most', route,
-  /spendLimit\(\s*req,\s*'audio-bytes',\s*audioCharge\(upstream\.headers\.get\('content-length'\), MAX_DOWNLOAD_BYTES\),\s*AUDIO_FULL_FILES_PER_MIN \* MAX_DOWNLOAD_BYTES,?\s*\)/);
+has('route: the bytes are charged by audioCharge of the host\'s headers, a whole file at most', route,
+  /spendLimit\(\s*req,\s*'audio-bytes',\s*audioCharge\(upstream\.headers, MAX_DOWNLOAD_BYTES\),\s*AUDIO_FULL_FILES_PER_MIN \* MAX_DOWNLOAD_BYTES,?\s*\)/);
 has('route: a refusal of the bytes is returned', route, /if \(overBudget\) \{[\s\S]{0,120}?return overBudget;/);
 has('rate-limit: GLOBAL_MULTIPLIER is the 20 modelled here', rate, /const GLOBAL_MULTIPLIER = 20;/);
 has('rate-limit: spendLimit uses a spend window per client and one per route', rate,

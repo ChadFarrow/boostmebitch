@@ -17,15 +17,19 @@
 // 6 x MAX_DOWNLOAD_BYTES a minute per client. That bound is unchanged: the
 // route charges each answer the bytes the host states (`audioCharge`) against
 // `AUDIO_FULL_FILES_PER_MIN` x MAX_DOWNLOAD_BYTES, and an answer that states
-// no length is charged a whole file. Ten 10 MB tracks cost about a sixth of one
+// no length, or encodes its body, is charged a whole file. Ten 10 MB tracks cost about a sixth of one
 // 600 MB file, so an album fits, and seven 600 MB files in a minute are refused
 // as before.
 //
 // THE REQUEST COUNT STAYS TOO, HIGHER. It bounds what the bytes cannot: how many
-// third-party fetches one client starts through our server, whatever their size.
-// 60 is one file a second, which a one-at-a-time queue does not reach in
-// practice (each proxied file is a function call, the host's first byte, the
-// transfer, and the parts written to disk).
+// third-party fetches one client starts through our server, whatever their size,
+// and so how many answers it can hold open (each up to the route's 300 s: about
+// 300 at 60 a minute, 30 at the old 6). 60 is sized against real lists, NOT
+// against the queue's pace: a one-at-a-time queue CAN pass one file a second
+// (the 10 tracks of 2026-12-08 stored in about 4 s from a local build). A
+// 34-row DOWNLOAD + QUEUE ALL batch plus a second device's 20-track album on
+// the same household IP is 54. A list over 60 proxied files in a minute still
+// gets the 429.
 //
 // IMPORT-FREE ON PURPOSE: `check:audiolimit` loads it under plain Node.
 
@@ -39,20 +43,26 @@ export const AUDIO_REQUESTS_PER_MIN = 60;
 export const AUDIO_FULL_FILES_PER_MIN = 6;
 
 /**
- * What one `/api/audio` answer costs against the byte budget: the host's stated
- * `Content-Length`, or `maxBytes` (a whole file) when it states none, or none we
- * can read. A stated length over `maxBytes` is refused (413) before it is
- * charged; it costs `maxBytes` here all the same.
+ * What one `/api/audio` answer costs against the byte budget, from the HOST's
+ * headers: its stated `Content-Length` when that is a whole, positive byte
+ * count, else `maxBytes` (a whole file). A stated length over `maxBytes` is
+ * refused (413) before it is charged; it costs `maxBytes` here all the same.
  *
- * The stated length is a claim, and it is still the right thing to charge: the
- * route reads the host with `fetch`, which ends a plain body at its
- * Content-Length (measured on Node 24, 2026-12-08: a host that stated 10 bytes
- * and sent 1,000 gave 10). A gzip-encoded body can decode to more than it
- * states; the route's own cap still ends every answer at `maxBytes`.
+ * ANY `Content-Encoding` COSTS A WHOLE FILE. `fetch` decodes it, so the stated
+ * length is the COMPRESSED size: a host could state 600 KB of gzip that decodes
+ * to 600 MiB (review of #844). It is the rule `proxyBodyLength` in
+ * download-rules.ts already applies to the length the route promises, and
+ * `check:audiolimit` holds the two in agreement.
+ *
+ * A plain stated length is a claim, and it is still the right thing to charge:
+ * `fetch` ends a plain body at its Content-Length (measured on Node 24,
+ * 2026-12-08: a host that stated 10 bytes and sent 1,000 gave 10), and the
+ * route's own cap ends every answer at `maxBytes`.
  */
-export function audioCharge(contentLength: string | null | undefined, maxBytes: number): number {
-  const text = (contentLength ?? '').trim();
+export function audioCharge(upstream: { get(name: string): string | null }, maxBytes: number): number {
+  if (upstream.get('content-encoding')?.trim()) return maxBytes;
+  const text = (upstream.get('content-length') ?? '').trim();
   if (!/^\d{1,16}$/.test(text)) return maxBytes;
   const n = Number(text);
-  return Number.isSafeInteger(n) && n <= maxBytes ? n : maxBytes;
+  return Number.isSafeInteger(n) && n > 0 && n <= maxBytes ? n : maxBytes;
 }

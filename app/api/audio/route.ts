@@ -129,12 +129,13 @@ export async function GET(req: Request) {
       return NextResponse.json({ error: 'audio fetch failed' }, { status: 502 });
     }
     // THE BANDWIDTH BOUND: the bytes the host states, or a whole file when it
-    // states none (`audioCharge`), against AUDIO_FULL_FILES_PER_MIN whole files
-    // a minute per client. Asked only now, because only now is the length known.
+    // states none or encodes the body (`audioCharge`), against
+    // AUDIO_FULL_FILES_PER_MIN whole files a minute per client. Asked only now,
+    // because only now is the length known.
     const overBudget = spendLimit(
       req,
       'audio-bytes',
-      audioCharge(upstream.headers.get('content-length'), MAX_DOWNLOAD_BYTES),
+      audioCharge(upstream.headers, MAX_DOWNLOAD_BYTES),
       AUDIO_FULL_FILES_PER_MIN * MAX_DOWNLOAD_BYTES,
     );
     if (overBudget) {
