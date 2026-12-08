@@ -255,6 +255,32 @@ if (NODB) {
   await go(`/?album=${NO_SUCH}`);
   await wait(6000);
   t.ok('?album=<guid>: no saving-off line', await js(`!document.querySelector('${LINK_OFF}')`));
+  // A store answer that lands AFTER the visitor opened something must not bring
+  // the line back on the way home: hold the answer 12 s, open a show, go BACK.
+  const slow = await send('Page.addScriptToEvaluateOnNewDocument', { source: `
+    (() => { const f = window.fetch; window.fetch = (u, i) => String(u).includes('/api/community-playlists') && !(i?.method && i.method !== 'GET') ? new Promise((r) => setTimeout(r, 12000)).then(() => f(u, i)) : f(u, i); })();
+  ` });
+  const slowAt = Date.now();
+  await go(`/?playlist=${NO_SUCH}`);
+  await waitFor(`!!document.querySelector('input[type=search], main input[placeholder*="earch" i]')`, 30000);
+  await js(`(() => { const i = document.querySelector('input[type=search], main input[placeholder*="earch" i]'); const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set; set.call(i, 'bowl after bowl'); i.dispatchEvent(new Event('input', { bubbles: true })); i.form?.requestSubmit?.(); return 1; })()`);
+  await waitFor(`[...document.querySelectorAll('main button')].some((x) => /Bowl After Bowl/.test(x.innerText))`, 30000);
+  const openedEarly = await js(`(() => { const a = [...document.querySelectorAll('main button')].find((x) => /^B?\\s*Bowl After Bowl/.test(x.innerText.trim())); if (!a) return false; a.click(); return true; })()`);
+  t.ok('late store answer: a show opened before it landed', openedEarly && Date.now() - slowAt < 12000, `${Date.now() - slowAt} ms`);
+  await wait(Math.max(0, 14000 - (Date.now() - slowAt)));
+  await js(`[...document.querySelectorAll('button')].find((x) => /BACK/.test(x.innerText))?.click()`);
+  await wait(2500);
+  t.ok('late store answer: no saving-off line on the way home', await js(`!document.querySelector('${LINK_OFF}')`));
+  if (slow.result?.identifier) await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: slow.result.identifier });
+  // Podcast Index down is not this cause: a 5xx from /api/by-guid leaves no
+  // not-found answer, so the line stays away (last: the 5xx trips the breaker).
+  const down = await send('Page.addScriptToEvaluateOnNewDocument', { source: `
+    (() => { const f = window.fetch; window.fetch = (u, i) => String(u).includes('/api/by-guid') ? Promise.resolve(new Response('{}', { status: 503 })) : f(u, i); })();
+  ` });
+  await go(`/?playlist=${NO_SUCH}`);
+  await wait(6000);
+  t.ok('?playlist=<guid> with /api/by-guid down: no saving-off line', await js(`!document.querySelector('${LINK_OFF}')`));
+  if (down.result?.identifier) await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: down.result.identifier });
 
   console.log(`\n${t.count - t.fails}/${t.count} passed`);
   await exit(t.fails ? 1 : 0);

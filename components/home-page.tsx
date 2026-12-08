@@ -12,7 +12,7 @@ import { AppHeader } from '@/components/app-header';
 import Link from 'next/link';
 import { demuView } from '@/lib/demu-view';
 import { useApp } from '@/lib/store';
-import { loadEpisodeFromFeed, loadFeed, loadPlaylistPage, resolvePodcastByGuid, piMaybeUp, tripPiBreaker } from '@/lib/podcast-meta';
+import { guidAnsweredMissing, loadEpisodeFromFeed, loadFeed, loadPlaylistPage, resolvePodcastByGuid, piMaybeUp, tripPiBreaker } from '@/lib/podcast-meta';
 import { useRouter } from 'next/navigation';
 import { SEARCH_TYPES, isMusicMedium, isPlaylistMedium, linkedShowGuid, readPlaylistParam } from '@/lib/util';
 import type { SearchType } from '@/lib/util';
@@ -171,9 +171,14 @@ export function HomePage() {
    * community store (alpha until its `COMMUNITY_DB_URL` is set). A playlist
    * this site hosts is found only through the store (`/api/by-guid`), so the
    * link fell to Home without a word; now one line says why (#845). Set only
-   * when the store itself answers `configured: false`, never on a miss alone.
+   * when the store itself answers `configured: false`, never on a miss alone,
+   * and only when `/api/by-guid` ANSWERED not-found: Podcast Index down or a
+   * 429 is not this cause (`guidAnsweredMissing`).
    */
   const [playlistLinkOff, setPlaylistLinkOff] = useState(false);
+  // Set once the visitor opens anything: a store answer that lands after that
+  // must not bring the line back on the way home.
+  const playlistLinkSpent = useRef(false);
 
   /**
    * Whether the mount-time restore below has FINISHED — the show, and the
@@ -330,8 +335,8 @@ export function HomePage() {
       // Only a bare `?playlist=<guid>` (an album's or a show's own link keeps
       // its old fall to Home), and only where the maker is on at all.
       const playlistGuid = !params.get('podcast') && !params.get('album') ? readPlaylistParam(params.get('playlist'))?.guid : undefined;
-      if (!podcast && playlistGuid && COMMUNITY_PLAYLISTS_ON) {
-        void communityStoreOff().then((off) => { if (off && !cancelled) setPlaylistLinkOff(true); });
+      if (!podcast && playlistGuid && COMMUNITY_PLAYLISTS_ON && guidAnsweredMissing(playlistGuid)) {
+        void communityStoreOff().then((off) => { if (off && !cancelled && !playlistLinkSpent.current) setPlaylistLinkOff(true); });
       }
       if (!podcast || useApp.getState().selectedPodcast) return;
       setSelected(podcast);
@@ -717,7 +722,7 @@ export function HomePage() {
   const inEpisodeDetail = useApp((s) => !!s.selectedEpisode);
   const drilledIn = inDetailView || inEpisodeDetail || inDiscussion;
   // The line answers the link it came with, once: opening anything clears it.
-  useEffect(() => { if (drilledIn) setPlaylistLinkOff(false); }, [drilledIn]);
+  useEffect(() => { if (drilledIn) { playlistLinkSpent.current = true; setPlaylistLinkOff(false); } }, [drilledIn]);
   /**
    * The links that invite a visitor with nothing open to look around: BROWSE
    * DEMU under the search box and the Playlists section. ONE rule for both, so
