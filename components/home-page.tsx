@@ -802,7 +802,9 @@ export function HomePage() {
               silently withheld from right here. Its old slot was inside the
               panel that just went away. Unconditional now rather than gated on
               a panel; the component self-hides unless signed in AND degraded. */}
-          <div className="mt-3">
+          {/* `empty:hidden`: the notice is null almost always, and an empty
+              box's margin was part of the gap above the Nostr feed. */}
+          <div className="mt-3 empty:hidden">
             <FavoritesSyncNotice />
           </div>
         </div>
@@ -813,7 +815,11 @@ export function HomePage() {
           (`<MusicNav>`), one tap from every route, so Home no longer has to be
           its way in. The search box's Playlists lane stays. */}
 
-      {/* Results grid */}
+      {/* Results grid. Only when it has something to draw: idle, its empty
+          box and padding sat between the search and the Nostr feed (Chad,
+          2026-12-08: "We could close that gap between search and the Nostr
+          feed"). */}
+      {(drilledIn || showLeftRightLayout) && (
       <section className="max-w-7xl mx-auto px-4 pt-2">
         {inDiscussion ? (
           <DiscussionView />
@@ -984,9 +990,13 @@ export function HomePage() {
           </aside>
         ) : null}
       </section>
+      )}
 
+      {/* Idle, the hero's pb-6 and this pt-2 make 32 px, the hero's own gap
+          above the search (mt-8). Under results or an open episode it keeps
+          pt-12. */}
       {entryResolved && !inDetailView && (
-        <section className="max-w-7xl mx-auto px-4 pt-12">
+        <section className={`max-w-7xl mx-auto px-4 ${drilledIn || showLeftRightLayout ? 'pt-12' : 'pt-2'}`}>
           <GlobalNostrFeed />
         </section>
       )}
