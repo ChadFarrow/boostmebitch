@@ -702,10 +702,12 @@ stuff"). It follows **`ui-batch`** since 2026-12-06. The domain is bound to
   alpha reads their 400 answers.
 - **Chad's one step:** the DNS record at Namecheap: type A, host `alpha`, value
   `76.76.21.21`, as beta's. Boost Me Bitch only; Buddy has no alpha.
-- **Retiring alpha:** remove the Vercel domain and the DNS record together, and
-  the origin in `lib/cross-brand-cors.ts` (and its `check:brand` vector). A record left behind
-  lets another party claim the host, and a listed origin would then read Buddy's
-  signing routes from it.
+- **Retiring alpha, in this order:** first merge into `main` the removal of the
+  origin from `lib/cross-brand-cors.ts` (with its `check:brand` vector and the alpha
+  mentions in `docs/security.md` and `docs/nostr.md`), and wait until Buddy's
+  production deploy of it is live. Then remove the Vercel domain and the DNS record
+  together. A record left behind lets another party claim the host, and a listed
+  origin would then read Buddy's signing routes from it.
 
 ## Re-landing a reverted feature: the merge will not tell you what it dropped
 
