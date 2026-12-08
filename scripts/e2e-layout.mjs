@@ -623,8 +623,10 @@ if (runs(7)) {
   // 320px, the narrowest phone still in use: the five dock labels and the
   // switch labels must all be whole on screen. A switch scrolls sideways when
   // it must, but a cut "PLAYLIS" at rest is a label nobody reads. Each dock
-  // cell must also keep the 44px floor.
-  await send('Emulation.setDeviceMetricsOverride', { width: 320, height: 640, deviceScaleFactor: 3, mobile: true });
+  // cell must also keep the 44px floor. 360px and 390px too: the switch steps
+  // its padding at 360px and 430px, and the five Music links fill each step.
+  for (const [W, H] of [[320, 640], [360, 780], [390, 844]]) {
+  await send('Emulation.setDeviceMetricsOverride', { width: W, height: H, deviceScaleFactor: 3, mobile: true });
   for (const path of ['/music', '/music/for-you', '/music/saved', '/podcasts', '/podcasts/saved', '/favorites', '/downloads', '/playlists']) {
     await go(path);
     await wait(800);
@@ -633,13 +635,22 @@ if (runs(7)) {
       // The dock label is a link's second child; the last is the sr-only count.
       const tabs = [...document.querySelectorAll('nav[aria-label="Main"] a')];
       const labels = tabs.map((a) => a.children[1]).filter(Boolean);
-      const cut = [...labels, ...document.querySelectorAll('nav[aria-label="Library"] a, nav[aria-label="Music"] a, nav[aria-label="Podcasts"] a')]
-        .filter((e) => { const r = e.getBoundingClientRect(); return r.left < -0.5 || r.right > de.clientWidth + 0.5 || e.scrollWidth > e.clientWidth + 1; })
+      // A switch link is measured against its STRIP's box, which clips it: the
+      // page edge said nothing about a fifth Music link cut at the strip's edge
+      // (round 1 of #852 shot "SAVEI" at 390px with this check green).
+      const SW = 'nav[aria-label="Library"] a, nav[aria-label="Music"] a, nav[aria-label="Podcasts"] a';
+      const cut = [...labels, ...document.querySelectorAll(SW)]
+        .filter((e) => {
+          const r = e.getBoundingClientRect();
+          const box = e.closest('nav')?.getBoundingClientRect() ?? { left: 0, right: de.clientWidth };
+          return r.left < Math.max(0, box.left) - 0.5 || r.right > Math.min(de.clientWidth, box.right) + 0.5 || e.scrollWidth > e.clientWidth + 1;
+        })
         .map((e) => e.textContent.trim());
       const narrow = tabs.filter((a) => a.getBoundingClientRect().width < 44).map((a) => a.textContent.trim());
       return { over: de.scrollWidth > de.clientWidth, cut, narrow };
     })()`);
-    t.equal(`320px ${path}: no sideways scroll, every label whole, every tab 44px wide`, m, { over: false, cut: [], narrow: [] });
+    t.equal(`${W}px ${path}: no sideways scroll, every label whole, every tab 44px wide`, m, { over: false, cut: [], narrow: [] });
+  }
   }
   await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
 }

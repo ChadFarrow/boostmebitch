@@ -49,7 +49,7 @@ the DOWNLOADED counts equal the two sections of `/downloads`.
 
 ### Music › Saved
 
-- **ALBUMS · N** (`music` feeds) and **TRACKS · N** (`music` items): cover tiles,
+- **ALBUMS · N** (`music` feeds) and **SINGLES · N** (`music` items; `/favorites`' own word, from `crossSplitLabel`): cover tiles,
   4 across on a phone, 8 on a desktop; `ALL N →` opens `/favorites?tab=music&split=feeds|items`.
 - **PLAYLISTS · N** (`musicl` feeds, device-only ones too), only when not empty:
   tiles, `ALL N →` to `/favorites?tab=musicl`.
