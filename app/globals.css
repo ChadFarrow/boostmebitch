@@ -254,6 +254,27 @@ body::before {
   .btn-inline {
     @apply underline underline-offset-2;
   }
+  /* A 44 x 44 TOUCH TARGET round a control that LOOKS smaller, with no change
+     to its look or to the layout. The ::after is centred on the control and
+     never smaller than it, so it only adds hit area where the control is under
+     44px on an axis (WCAG 2.5.8's floor is 24; Apple's is 44 pt, Material's 48
+     dp). For a control in a bar or a line whose height is a measured budget:
+     the fullscreen player's top bar, a stamp under a show's title (UI review,
+     2026-12-08, findings 11 and 12). Not for controls in a tight row: two
+     targets that overlap send a tap to the later one. Not on an element that
+     is itself `position: absolute` or `fixed`: it sets `position: relative`. */
+  .hit-44 {
+    position: relative;
+  }
+  .hit-44::after {
+    content: '';
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: max(100%, 44px);
+    height: max(100%, 44px);
+    transform: translate(-50%, -50%);
+  }
   /* A secondary action in a ROW OF PEERS: glyph over a one-word label, 52px
      tall, full width of its grid cell. The episode page's Fav / Share / Stream /
      Support / Discuss / More row is six of these. It exists because that row
