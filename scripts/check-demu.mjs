@@ -731,10 +731,10 @@ console.log('\nThe generator mark:');
   const disagree = sample.filter((g) => {
     const app = demuAppOf(g);
     const mark = demuGenMark(g);
-    return ((app === 'msp' || app === 'sovereign') && mark !== 'tool') || (app === 'podhome' && mark !== 'platform');
+    return ((app === 'msp' || app === 'mspclassic' || app === 'sovereign') && mark !== 'tool') || (app === 'podhome' && mark !== 'platform');
   });
   if (disagree.length) fail(`the badge and the mark disagree on ${JSON.stringify(disagree)}`);
-  else ok('every MSP or Sovereign Feeds badge is a tool mark, every Podhome badge a platform mark');
+  else ok('every MSP (2.0 or classic) or Sovereign Feeds badge is a tool mark, every Podhome badge a platform mark');
 
   // The lists stay well formed: words, a known `where`, a note; no line twice; no line
   // on both lists. A one-line PR from Chad adds a tool, and this is what checks it.
@@ -939,8 +939,21 @@ console.log('\nThe app badge:');
 {
   const vectors = [
     ['Fountain', 'fountain'],
-    ['Music Side Project Studio', 'msp'],
+    // Two Music Side Projects, two badges (Chad, 2026-12-07: "stuff that was done before
+    // I took over, I want to make sure it has the original logo"). Until that day both
+    // texts gave `msp`; the RULE changed, not the reading. The classic tool, Steven Bell's
+    // github.com/thebells1111/msp-studio, writes exactly "Music Side Project Studio"
+    // (createChannel.js), and Chad's MSP 2.0 "MSP 2.0 - Music Side Project Studio".
+    ['Music Side Project Studio', 'mspclassic'],
+    ['  music side project STUDIO ', 'mspclassic'],
     ['MSP 2.0 - Music Side Project Studio', 'msp'],
+    // Only the classic tool's one fixed text is classic: any other MSP spelling is the
+    // tool that still changes, MSP 2.0.
+    ['Music Side Project Studio 2', 'msp'],
+    ['Made with Music Side Project Studio', 'msp'],
+    ['MSP', 'msp'],
+    ['MSP 2.0', 'msp'],
+    ['MSP Studio', 'msp'],
     ['Sovereign Feeds', 'sovereign'],
     // A different tool: 13 feeds, all on one artist's own site — self-made.
     ['sovereign-music-feed-generator', 'self'],
@@ -1052,6 +1065,7 @@ console.log('\nThe app badge:');
   const iconRows = demuRosterRows([
     { id: 11, podcastGuid: 'h1', title: 'a', generator: '', url: 'https://henrikflyman.com/a.xml', newestItemPubdate: 4 },
     { id: 12, podcastGuid: 'h2', title: 'b', generator: 'Music Side Project Studio', url: 'https://henrikflyman.com/b.xml', newestItemPubdate: 3 },
+    { id: 20, podcastGuid: 'h10', title: 'j', generator: 'MSP 2.0 - Music Side Project Studio', url: 'https://musicsideproject.com/api/hosted/j.xml', newestItemPubdate: 0.05 },
     { id: 13, podcastGuid: 'h3', title: 'c', generator: 'Sovereign Feeds', url: 'https://henrikflyman.com/c.xml', newestItemPubdate: 2 },
     { id: 14, podcastGuid: 'h4', title: 'd', generator: '', url: 'https://example.com/d.xml', newestItemPubdate: 1 },
     { id: 15, podcastGuid: 'h5', title: 'e', generator: '', url: 'https://feed.justcast.com/shows/e/audioposts.rss', newestItemPubdate: 0.5 },
@@ -1061,7 +1075,8 @@ console.log('\nThe app badge:');
     { id: 18, podcastGuid: 'h8', title: 'h', generator: 'Handcrafted from Demu Open Source Template v0.1.1', url: 'https://henrikflyman.com/h.xml', newestItemPubdate: 0.2 },
     { id: 19, podcastGuid: 'h9', title: 'i', generator: 'Sunami', url: 'https://henrikflyman.com/i.xml', newestItemPubdate: 0.1 },
   ], () => null).map((a) => [a.id, a.app, 'hostIcon' in a]).sort((x, y) => x[0] - y[0]);
-  const wantRows = [[11, 'self', false], [12, 'msp', false], [13, 'sovereign', false], [14, 'self', false], [15, 'self', false], [16, 'powerpress', false], [17, 'self', false], [18, 'demutemplate', false], [19, 'sunami', false]];
+  // 12 is the classic Music Side Project's text, 20 MSP 2.0's (Chad, 2026-12-07: two badges).
+  const wantRows = [[11, 'self', false], [12, 'mspclassic', false], [13, 'sovereign', false], [14, 'self', false], [15, 'self', false], [16, 'powerpress', false], [17, 'self', false], [18, 'demutemplate', false], [19, 'sunami', false], [20, 'msp', false]];
   if (JSON.stringify(iconRows) !== JSON.stringify(wantRows)) fail(`demuRosterRows rows gave ${JSON.stringify(iconRows)}`);
   else ok('demuRosterRows: a row carries its app and no `hostIcon`, on a site with a saved icon or not');
   // Every listed host has its picture, and no picture lies there unlisted.
@@ -1111,7 +1126,8 @@ console.log('\nThe breakdown:');
     tools: [
       // The own-tool row stands by its count like any other (Chad, 2026-12-02): here in
       // the middle, and second in a tie by name.
-      { app: 'msp', label: 'Music Side Project', feeds: 4 },
+      // MSP 2.0's label since 2026-12-07, when the classic tool got a badge of its own.
+      { app: 'msp', label: 'Music Side Project 2.0', feeds: 4 },
       { app: 'self', label: 'Their own tool, or by hand', feeds: 4 },
       { app: 'sunami', label: 'Sunami', feeds: 3 },
       { app: 'demutemplate', label: 'DeMu template', feeds: 1 },
@@ -1216,7 +1232,8 @@ console.log('\nThe new-feed check:');
   else ok('demuRowFromPiFeed: the newest track date, when given, wins over lastUpdateTime');
   // The same rules as the rebuild: a row built here goes through demuRosterRows.
   const pass = demuRosterFromPi({ feeds: [row] }, closedService);
-  if (!pass || pass.length !== 1 || pass[0].id !== 9 || pass[0].app !== 'msp') fail(`a new MSP feed through demuRosterRows gave ${JSON.stringify(pass)}`);
+  // The row's text is the classic tool's, so its badge is the classic one (2026-12-07).
+  if (!pass || pass.length !== 1 || pass[0].id !== 9 || pass[0].app !== 'mspclassic') fail(`a new MSP feed through demuRosterRows gave ${JSON.stringify(pass)}`);
   else ok('a new self-hosted feed passes demuRosterRows with its app badge');
   for (const [label, extra] of [['a Wavlake generator', { generator: 'Wavlake' }], ['no generator field', { generator: undefined }], ['dead', { dead: 1 }], ['a closed host (RSS Blue)', { url: 'https://feeds.rssblue.com/x' }], ['Fountain', { generator: 'Fountain' }], ['Podhome', { generator: 'Podhome (https://www.podhome.fm)' }]]) {
     const r = demuRowFromPiFeed(feed(extra));
