@@ -13,9 +13,10 @@
 // store), served at once, and counted again behind the answer when it is older than an
 // hour. Not a Vercel Cron: a cron fires on production only, and Chad tests on alpha.
 //
-// Raw sockets and `verifyEvent`, not a nostr-tools pool: `lib/nostr/` is browser-only,
-// and nostr-tools 2.19.4's pool leaks a MessagePort per message under Node.
-import { verifyEvent, type Event } from 'nostr-tools/pure';
+// Raw sockets and `verifyEvent` (`reqOnce`, lib/relay-req.ts), not a nostr-tools pool:
+// `lib/nostr/` is browser-only, and nostr-tools 2.19.4's pool leaks a MessagePort per
+// message under Node.
+import { type Event } from 'nostr-tools/pure';
 import { BRAND } from './brand';
 import { demuMaySave } from './demu-copy';
 import {
@@ -24,6 +25,7 @@ import {
   type MostFavoritedCopy, type MostFavoritedRow,
 } from './most-favorited';
 import { podcastsByGuids } from './pi';
+import { reqOnce, type ReqLimits } from './relay-req';
 import { runAfter, vercelRuntime, type VercelRuntime } from './vercel-runtime';
 
 /**
@@ -41,11 +43,15 @@ const PROFILE_RELAYS = ['wss://purplepag.es', 'wss://relay.primal.net', 'wss://r
  */
 const NO_UA_RELAYS = new Set(['wss://relay.damus.io']);
 
-const RELAY_WAIT_MS = 8000;
 const RELAY_MAX_EVENTS = 5000;
-/** All a relay may send in one query. A kind:10333 measured 40 KB at most (2026-12-08). */
-const RELAY_MAX_BYTES = 16 * 1024 * 1024;
-const MESSAGE_MAX_BYTES = 512 * 1024;
+/** What one relay may cost one query (`reqOnce`). A kind:10333 measured 40 KB at most (2026-12-08). */
+const RELAY_LIMITS: ReqLimits = {
+  waitMs: 8000,
+  maxEvents: RELAY_MAX_EVENTS,
+  maxBytes: 16 * 1024 * 1024,
+  maxMessageBytes: 512 * 1024,
+};
+const headersFor = (url: string) => (NO_UA_RELAYS.has(url) ? undefined : { 'User-Agent': BRAND.userAgent });
 const AUTHORS_MAX = 5000;
 const AUTHORS_PER_REQ = 250;
 /** Podcast Index names at most this many guids, the most favorited first. */
@@ -60,81 +66,9 @@ const COPY_TTL_S = 30 * 24 * 60 * 60;
 /** One per environment and branch, as the DeMu copy (a branch may change the rules). */
 const COPY_KEY = `most-favorited:${MOST_FAVORITED_COPY_VERSION}:${process.env.VERCEL_ENV || 'local'}:${process.env.VERCEL_GIT_COMMIT_REF || 'none'}`;
 
-type OpenSocket = new (url: string, init?: { headers: Record<string, string> }) => WebSocket;
-
-/**
- * One REQ to one relay, closed at EOSE, at a cap, or after RELAY_WAIT_MS. `eose` is true
- * only when the relay said it sent everything: a timeout, an error, a CLOSED or a cap is
- * "did not answer", never "holds nothing". Each event is checked for its kind and its
- * signature before it counts.
- */
-function reqOnce(url: string, filter: Record<string, unknown>, kind: number, accept: (e: Event) => boolean = () => true): Promise<{ events: Event[]; eose: boolean }> {
-  return new Promise((resolve) => {
-    const events: Event[] = [];
-    let bytes = 0;
-    let settled = false;
-    let ws: WebSocket | undefined;
-    const finish = (eose: boolean) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      try {
-        ws?.close();
-      } catch {
-        // Already closed.
-      }
-      resolve({ events, eose });
-    };
-    const timer = setTimeout(() => finish(false), RELAY_WAIT_MS);
-    try {
-      ws = NO_UA_RELAYS.has(url)
-        ? new WebSocket(url)
-        : new (WebSocket as unknown as OpenSocket)(url, { headers: { 'User-Agent': BRAND.userAgent } });
-    } catch {
-      finish(false);
-      return;
-    }
-    ws.onopen = () => {
-      try {
-        ws?.send(JSON.stringify(['REQ', 'mf', filter]));
-      } catch {
-        finish(false);
-      }
-    };
-    ws.onmessage = (m: MessageEvent) => {
-      if (settled || typeof m.data !== 'string') return;
-      bytes += m.data.length;
-      if (bytes > RELAY_MAX_BYTES) return finish(false);
-      if (m.data.length > MESSAGE_MAX_BYTES) return;
-      let d: unknown;
-      try {
-        d = JSON.parse(m.data);
-      } catch {
-        return;
-      }
-      if (!Array.isArray(d) || d[1] !== 'mf') return;
-      if (d[0] === 'EOSE') return finish(true);
-      if (d[0] === 'CLOSED') return finish(false);
-      if (d[0] !== 'EVENT') return;
-      const e = d[2] as Event;
-      let good = false;
-      try {
-        good = !!e && typeof e === 'object' && e.kind === kind && accept(e) && verifyEvent(e);
-      } catch {
-        good = false;
-      }
-      if (!good) return;
-      events.push(e);
-      if (events.length >= RELAY_MAX_EVENTS) finish(false);
-    };
-    ws.onerror = () => finish(false);
-    ws.onclose = () => finish(false);
-  });
-}
-
 /** One count from the relays and Podcast Index. Throws on a PI failure. */
 async function countOnce(): Promise<MostFavoritedCopy> {
-  const favRuns = await Promise.all(FAVORITES_RELAYS.map((u) => reqOnce(u, { kinds: [10333], limit: RELAY_MAX_EVENTS }, 10333)));
+  const favRuns = await Promise.all(FAVORITES_RELAYS.map((u) => reqOnce(u, { kinds: [10333], limit: RELAY_MAX_EVENTS }, 10333, { limits: RELAY_LIMITS, headers: headersFor(u) })));
   const favorites = newestPerAuthor(favRuns.flatMap((r) => r.events));
   const lists = [...favorites.values()].slice(0, AUTHORS_MAX);
   const authors = lists.map((e) => e.pubkey);
@@ -146,7 +80,7 @@ async function countOnce(): Promise<MostFavoritedCopy> {
     let eose = true;
     for (const c of chunks) {
       const wanted = new Set(c);
-      const r = await reqOnce(u, { kinds: [0], authors: c }, 0, (e) => wanted.has(e.pubkey));
+      const r = await reqOnce(u, { kinds: [0], authors: c }, 0, { limits: RELAY_LIMITS, headers: headersFor(u), accept: (e) => wanted.has(e.pubkey) });
       events.push(...r.events);
       eose &&= r.eose;
     }

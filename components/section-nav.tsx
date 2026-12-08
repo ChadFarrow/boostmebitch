@@ -27,10 +27,12 @@ import Link from 'next/link';
  *
  * DENSER WITH SIX PAGES. Music's sixth page (Top, Most favorited, 2026-12-08)
  * left the strip 26px short at 320 and 28px at 360 even with a three-letter
- * label (measured). A strip of six or more steps one size down below 430px:
- * `px-1` and `tracking-wide` below 360, `px-1.5` and `tracking-wider` from 360.
- * A strip of five or fewer keeps the steps above, so Podcasts and Library do
- * not change.
+ * label, and the full `px-3.5` left it 30px short at 430 and 20px at 440, the
+ * Pro Max phones (measured). So a strip of six or more steps one size down:
+ * `px-1` and `tracking-wide` below 360, `px-1.5` and `tracking-wider` from 360,
+ * `px-2` and `tracking-widest` from 430, and `px-3.5` only from 480. A strip of
+ * five or fewer keeps the steps above, so Podcasts and Library do not change.
+ * `e2e:layout` section 7 measures 430 and 440 too.
  *
  * PLAIN LINKS IN THE NAV, NOT A `<ul>`. On these pages `main li` is the page's
  * rows — the favorites, the downloads, the playlists — and the e2e scripts
@@ -44,6 +46,20 @@ import Link from 'next/link';
  * final review of layout B). The dot sits over the label's corner and takes no
  * width, so the 320px measurement in `e2e:layout` still holds.
  */
+/** The two looks: the padding, the dot's inset and the bar's inset step together. */
+const LOOK = {
+  normal: {
+    link: 'px-1.5 min-[360px]:px-2 min-[430px]:px-3.5 tracking-wider min-[360px]:tracking-widest',
+    dot: 'right-0 min-[360px]:right-0.5 min-[430px]:right-1.5',
+    bar: 'left-1.5 right-1.5 min-[360px]:left-2 min-[360px]:right-2 min-[430px]:left-3.5 min-[430px]:right-3.5',
+  },
+  dense: {
+    link: 'px-1 min-[360px]:px-1.5 min-[430px]:px-2 min-[480px]:px-3.5 tracking-wide min-[360px]:tracking-wider min-[430px]:tracking-widest',
+    dot: 'right-0 min-[430px]:right-0.5 min-[480px]:right-1.5',
+    bar: 'left-1 right-1 min-[360px]:left-1.5 min-[360px]:right-1.5 min-[430px]:left-2 min-[430px]:right-2 min-[480px]:left-3.5 min-[480px]:right-3.5',
+  },
+} as const;
+
 export function SectionNav<Id extends string>({ label, pages, active, marks }: {
   label: string;
   pages: readonly { id: Id; href: string; label: string }[];
@@ -58,16 +74,14 @@ export function SectionNav<Id extends string>({ label, pages, active, marks }: {
     >
       {pages.map((p) => {
         const on = p.id === active;
-        const dense = pages.length >= 6;
+        const look = pages.length >= 6 ? LOOK.dense : LOOK.normal;
         const mark = marks?.[p.id] ?? null;
         return (
           <Link
             key={p.id}
             href={p.href}
             aria-current={on ? 'page' : undefined}
-            className={`relative shrink-0 flex items-center h-11 ${dense
-              ? 'px-1 min-[360px]:px-1.5 tracking-wide min-[360px]:tracking-wider min-[430px]:tracking-widest'
-              : 'px-1.5 min-[360px]:px-2 tracking-wider min-[360px]:tracking-widest'} min-[430px]:px-3.5 text-xs font-semibold uppercase whitespace-nowrap transition ${
+            className={`relative shrink-0 flex items-center h-11 ${look.link} text-xs font-semibold uppercase whitespace-nowrap transition ${
               on ? 'text-bone' : 'text-muted hover:text-bone'
             }`}
           >
@@ -77,7 +91,7 @@ export function SectionNav<Id extends string>({ label, pages, active, marks }: {
                 <span
                   aria-hidden="true"
                   data-new-mark
-                  className={`absolute top-2.5 right-0 ${dense ? '' : 'min-[360px]:right-0.5'} min-[430px]:right-1.5 h-1.5 w-1.5 rounded-full bg-bolt`}
+                  className={`absolute top-2.5 ${look.dot} h-1.5 w-1.5 rounded-full bg-bolt`}
                 />
                 <span className="sr-only">, {mark} new</span>
               </>
@@ -85,9 +99,7 @@ export function SectionNav<Id extends string>({ label, pages, active, marks }: {
             {/* `bottom-0`, not `-bottom-px` — `<UnderlineTabs>` says why:
                 a bar below the box is a pixel of vertical scroll in an
                 `overflow-x-auto` strip. */}
-            {on && <span aria-hidden className={`absolute ${dense
-              ? 'left-1 right-1 min-[360px]:left-1.5 min-[360px]:right-1.5'
-              : 'left-1.5 right-1.5 min-[360px]:left-2 min-[360px]:right-2'} min-[430px]:left-3.5 min-[430px]:right-3.5 bottom-0 h-0.5 bg-bolt`} />}
+            {on && <span aria-hidden className={`absolute ${look.bar} bottom-0 h-0.5 bg-bolt`} />}
           </Link>
         );
       })}

@@ -746,8 +746,9 @@ if (runs(7)) {
   // it must, but a cut "PLAYLIS" at rest is a label nobody reads. Each dock
   // cell must also keep the 44px floor. 360px and 390px too: the switch steps
   // its padding at 360px and 430px, and the six Music links fill each step
-  // (a strip of six is drawn one size denser, `<SectionNav>`).
-  for (const [W, H] of [[320, 640], [360, 780], [390, 844]]) {
+  // (a strip of six is drawn one size denser, `<SectionNav>`). 430px and 440px
+  // too (the Pro Max phones): the full padding at 430 left six links 30px short.
+  for (const [W, H] of [[320, 640], [360, 780], [390, 844], [430, 932], [440, 956]]) {
   await send('Emulation.setDeviceMetricsOverride', { width: W, height: H, deviceScaleFactor: 3, mobile: true });
   for (const path of ['/music', '/music/for-you', '/music/most-favorited', '/music/saved', '/podcasts', '/podcasts/most-favorited', '/podcasts/saved', '/favorites', '/downloads', '/playlists']) {
     await go(path);
