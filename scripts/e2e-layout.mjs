@@ -114,6 +114,15 @@ const album = (k) => ({
   title: `Layout Album ${k}`, author: 'e2e', medium: 'music',
 });
 const ALBUMS = [album(1), album(2)];
+/** `/api/most-favorited`'s answer: totals only (a feed and how many people), never who. */
+const MF_ROW = (f, count) => ({ guid: f.podcastGuid, id: f.id, title: f.title, author: f.author, medium: f.medium, count });
+const MF_OK = {
+  countedAt: Date.UTC(2026, 11, 8, 16, 0, 0),
+  podcasts: [MF_ROW(showOf('A'), 5), MF_ROW(showOf('B'), 4)],
+  music: [MF_ROW(album(2), 3), MF_ROW(album(1), 2)],
+};
+let mostFav = { status: 200, body: MF_OK };
+let mostFavAsks = 0;
 /**
  * PR 3b: a SAVED album (a music favorite Podcast Index resolved) and one new
  * track on it. Its row is in the same `bmb:newmarks` list as the podcast
@@ -227,6 +236,12 @@ on(async (m) => {
       await fulfillJson(requestId, { episodes: [], covered: ids, truncated: false });
       return;
     }
+    if (u.pathname === '/api/most-favorited') {
+      // The count is the server's (relays + Podcast Index); the page only reads it.
+      await fulfillJson(requestId, mostFav.body, mostFav.status);
+      mostFavAsks++;
+      return;
+    }
     if (u.pathname === '/api/publisher') {
       await fulfillJson(requestId, { feeds: ALBUMS, listed: ALBUMS.length, couldNotAskPi: false });
       return;
@@ -269,6 +284,7 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
 await send('Fetch.enable', { patterns: [
   { urlPattern: '*/api/new-episodes*', requestStage: 'Request' },
   { urlPattern: '*/api/publisher*', requestStage: 'Request' },
+  { urlPattern: '*/api/most-favorited*', requestStage: 'Request' },
   { urlPattern: '*/api/feed*', requestStage: 'Request' },
   { urlPattern: '*/api/by-guid*', requestStage: 'Request' },
 ] });
@@ -712,7 +728,7 @@ if (runs(7)) {
   // WCAG 2.5.8. A tab or switch link under 24px is a miss a thumb pays for.
   const SWITCH = 'nav[aria-label="Main"] a, nav[aria-label="Library"] a, nav[aria-label="Music"] a, nav[aria-label="Podcasts"] a, [data-saved-page] a, [data-saved-page] button';
   await seed({ ...GUEST_SIX, ...SAVED });
-  for (const path of ['/', '/music', '/music/for-you', '/music/saved', '/podcasts', '/podcasts/saved', '/demu', '/listen', '/favorites', '/downloads', '/playlists']) {
+  for (const path of ['/', '/music', '/music/for-you', '/music/most-favorited', '/music/saved', '/podcasts', '/podcasts/most-favorited', '/podcasts/saved', '/demu', '/listen', '/favorites', '/downloads', '/playlists']) {
     await go(path);
     await wait(800);
     const m = await js(`(() => {
@@ -729,10 +745,11 @@ if (runs(7)) {
   // switch labels must all be whole on screen. A switch scrolls sideways when
   // it must, but a cut "PLAYLIS" at rest is a label nobody reads. Each dock
   // cell must also keep the 44px floor. 360px and 390px too: the switch steps
-  // its padding at 360px and 430px, and the five Music links fill each step.
+  // its padding at 360px and 430px, and the six Music links fill each step
+  // (a strip of six is drawn one size denser, `<SectionNav>`).
   for (const [W, H] of [[320, 640], [360, 780], [390, 844]]) {
   await send('Emulation.setDeviceMetricsOverride', { width: W, height: H, deviceScaleFactor: 3, mobile: true });
-  for (const path of ['/music', '/music/for-you', '/music/saved', '/podcasts', '/podcasts/saved', '/favorites', '/downloads', '/playlists']) {
+  for (const path of ['/music', '/music/for-you', '/music/most-favorited', '/music/saved', '/podcasts', '/podcasts/most-favorited', '/podcasts/saved', '/favorites', '/downloads', '/playlists']) {
     await go(path);
     await wait(800);
     const m = await js(`(() => {
@@ -967,6 +984,66 @@ if (runs(10)) {
   await wait(1500);
   t.equal('Podcasts › Saved leaves the Podcasts badge, and the switch marks For you',
     [await until(`${BADGE('/podcasts')}?.textContent`, 10000), await js(`!!document.querySelector('nav[aria-label="Podcasts"] a[href="/podcasts"] [data-new-mark]')`)], ['4', true]);
+}
+
+// ---------------------------------------------------------------------------
+if (runs(11)) {
+  section('11. Most favorited: Podcasts › Top and Music › Top');
+  // ---------------------------------------------------------------------------
+  // Catches a list in the wrong order or on the wrong page, a count not shown, a
+  // row that does not open its show or comes back elsewhere, an empty count shown
+  // as a blank page, and a failed count with no way to try again. The rules that
+  // decide WHAT is listed are pure and pinned in `check:mostfav`.
+  const ROWS = (side) => js(`[...document.querySelectorAll('[data-most-favorited="${side}"] li')].map((li) => [li.querySelector('[data-most-favorited-title]')?.textContent, li.querySelector('[data-most-favorited-count]')?.textContent])`);
+  const backTo = (re) => `[...document.querySelectorAll('button,a')].find((x) => ${re}.test(x.textContent.trim()))`;
+  await seed({});
+  mostFav = { status: 200, body: MF_OK };
+  await go('/podcasts/most-favorited');
+  t.equal('Podcasts › Top lists the shows, most people first, each with its count',
+    await until(`document.querySelectorAll('[data-most-favorited="podcasts"] li').length === 2`, 15000) && await ROWS('podcasts'),
+    [['Layout Show A', '5'], ['Layout Show B', '4']]);
+  t.equal('...Top is the current page of the Podcasts switch, and the Podcasts tab is lit',
+    await js(`[document.querySelector('nav[aria-label="Podcasts"] a[aria-current="page"]')?.textContent.trim(), document.querySelector('nav[aria-label="Main"] a[aria-current="page"]')?.getAttribute('href')]`),
+    ['Top', '/podcasts']);
+  t.equal('...a row is named with its count', await js(`document.querySelector('[data-most-favorited="podcasts"] li button')?.getAttribute('aria-label')`), 'Layout Show A, 5 people');
+  t.equal('...and says when it was counted', await js(`/^Counted /.test([...document.querySelectorAll('[data-most-favorited="podcasts"] p')].pop()?.textContent ?? '')`), true);
+  t.equal('...with no heart on a row (this page writes no favorite)', await js(`document.querySelectorAll('[data-most-favorited] li button').length`), 2);
+
+  await js(`document.querySelector('[data-most-favorited="podcasts"] li button')?.click()`);
+  t.equal('a row opens its show, which offers the way back', await until(`location.pathname === '/' && ${backTo('/^← back to most favorited$/')}?.textContent.trim()`, 15000), '← back to most favorited');
+  await js(`${backTo('/^← back to most favorited$/')}?.click()`);
+  t.equal('...and lands on /podcasts/most-favorited', await until(`location.pathname === '/podcasts/most-favorited' && !!document.querySelector('[data-most-favorited="podcasts"] li')`, 15000), true);
+
+  await go('/music/most-favorited');
+  t.equal('Music › Top lists the albums, most people first',
+    await until(`document.querySelectorAll('[data-most-favorited="music"] li').length === 2`, 15000) && await ROWS('music'),
+    [['Layout Album 2', '3'], ['Layout Album 1', '2']]);
+  t.equal('...Top is current in the Music switch, and the Music tab is lit',
+    await js(`[document.querySelector('nav[aria-label="Music"] a[aria-current="page"]')?.textContent.trim(), document.querySelector('nav[aria-label="Main"] a[aria-current="page"]')?.getAttribute('href')]`),
+    ['Top', '/music']);
+  await js(`document.querySelector('[data-most-favorited="music"] li button')?.click()`);
+  t.equal('an album opens, and its page goes back to Music › Top', await until(`location.pathname === '/' && ${backTo('/^← back to most favorited$/')}?.textContent.trim()`, 15000), '← back to most favorited');
+  await js(`${backTo('/^← back to most favorited$/')}?.click()`);
+  t.equal('...on /music/most-favorited', await until(`location.pathname === '/music/most-favorited'`, 15000), true);
+
+  mostFav = { status: 200, body: { ...MF_OK, podcasts: [] } };
+  await go('/podcasts/most-favorited');
+  t.ok('no show with enough people: the page says so, with a way home',
+    await until(`document.querySelector('[data-most-favorited-state="empty"]')?.innerText.includes('No show has enough favorites') && !!document.querySelector('[data-most-favorited-state="empty"] a[href="/"]')`, 15000));
+
+  mostFav = { status: 503, body: { error: 'not counted yet' } };
+  await go('/music/most-favorited');
+  t.ok('no count yet: "Could not load the counts." with RETRY',
+    await until(`!!document.querySelector('[data-most-favorited-state="failed"]') && /^RETRY$/.test(document.querySelector('[data-most-favorited-state="failed"] button')?.textContent.trim() ?? '')`, 15000));
+  mostFav = { status: 200, body: MF_OK };
+  const asked = mostFavAsks;
+  await js(`document.querySelector('[data-most-favorited-state="failed"] button')?.click()`);
+  t.equal('...RETRY asks again and shows the list', await until(`document.querySelectorAll('[data-most-favorited="music"] li').length === 2`, 10000) && mostFavAsks > asked, true);
+
+  mostFav = { status: 200, body: { countedAt: 'soon', podcasts: 'x', music: null } };
+  await go('/music/most-favorited');
+  t.ok('an answer that is not a count is "Could not load", not an empty list', await until(`!!document.querySelector('[data-most-favorited-state="failed"]')`, 15000));
+  mostFav = { status: 200, body: MF_OK };
 }
 
 // ---------------------------------------------------------------------------
