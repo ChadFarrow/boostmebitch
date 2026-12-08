@@ -19,6 +19,10 @@
 // `[]`). A plain sign-out does not show it: sign-out empties the guest store
 // itself, and the hydrator's wipe guard refuses the empty merge.
 //
+// SECTION 5 IS THE WRONG KEY. The extension answers RESTORE with another
+// account's signature (an extension can switch accounts by itself). A's list
+// signed by B's key would replace B's list with no undo; nothing may land.
+//
 // PRIVATE BY CONSTRUCTION. A throwaway key, the in-memory relay from
 // `npm run relay`, and `bmb:relays` pointing every favorites read and publish
 // at it. On top of that the browser cannot resolve ANY host but this machine
@@ -128,6 +132,9 @@ await send('Runtime.addBinding', { name: 'bmbSigner' });
 // extension answers for whichever key is active; a held request keeps the key
 // it was asked of.
 let activeSk = sk;
+// Section 5: the extension switched accounts by itself, so it signs with
+// another key while it still reports (and the app still names) the old one.
+let signOverride = null;
 let holdSign = false;
 const held = [];
 page.on(async (m) => {
@@ -140,7 +147,7 @@ page.on(async (m) => {
   }
   let out; let err = null;
   if (fn === 'getPublicKey') out = getPublicKey(activeSk);
-  else if (fn === 'signEvent') out = finalizeEvent(args[0], activeSk);
+  else if (fn === 'signEvent') out = finalizeEvent(args[0], signOverride ?? activeSk);
   else err = `no such method ${fn}`;
   await js(`window.__bmbResolve(${JSON.stringify(rid)}, ${JSON.stringify({ out, err })})`);
 });
@@ -411,6 +418,29 @@ try {
   await wait(5000); // what A's hydrate would have written into the store by now
   t.equal('B\'s list on this device is still B\'s', await bCache(), [A3]);
   t.ok('B is still signed in', (await js(`localStorage.getItem('bmb:npub')`)) === npubB);
+
+  // ---- 5. the extension answers RESTORE with another account's key ---------
+  // kind:10333 is replaceable and carries the whole list, so A's backup signed
+  // by B's key would REPLACE B's list, with no undo. An extension can change
+  // accounts by itself and the app cannot see it before the answer, so
+  // `publishFavoritesTags` passes `owner` and `signAndPublish` refuses a
+  // signature by any other key (#785).
+  console.log('\n  5. the extension answers RESTORE with another account\'s key\n');
+  activeSk = sk;
+  await signIn();
+  await choose(BAD_FILE);
+  await until(`!!document.querySelector('[data-restore-findings]')`, 30000);
+  before = published.length;
+  signOverride = skB;
+  await js(`document.querySelector('[data-restore-apply]').click()`);
+  const answered = await until(`document.body.innerText.includes('another account') || document.body.innerText.includes('Restored ')`, 30000);
+  await wait(1500); // a publish the guard missed would have landed by now
+  signOverride = null;
+  const text5 = await js(`document.body.innerText`);
+  t.ok('RESTORE answered', answered);
+  t.equal('nothing reached the relay', published.length, before);
+  t.equal('no event signed by B\'s key', published.slice(before).filter((e) => e.pubkey === getPublicKey(skB)).length, 0);
+  t.ok('the window says why', text5.includes('another account') && !text5.includes('Restored '), text5.slice(0, 400));
 } catch (e) {
   t.fail('the run threw', e?.stack ?? String(e));
 } finally {

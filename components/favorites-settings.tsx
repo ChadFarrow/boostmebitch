@@ -700,7 +700,7 @@ function RestoreBackup() {
       // would have made. The encrypted half rides through untouched either way.
       // `currentAt`: the restored list must be NEWER than the one it replaces,
       // or a slow clock publishes a restore the relays discard.
-      await publishFavoritesTags(tags, p.event.content, resolvePublishRelays(identity), p.currentAt);
+      await publishFavoritesTags(tags, p.event.content, resolvePublishRelays(identity), p.currentAt, identity.pubkey);
       // The × stays live (see the window), so the user can sign out and in as
       // someone else while the publish runs. The steps below empty the STORE
       // and hydrate this account into it: after a switch that store is the
