@@ -35,7 +35,7 @@ import { fnvHash, httpUrl, compareEpisodeOrder, listedTrackGuids, splitOnBareUrl
 import { createBoundedCache } from './bounded-cache';
 import { serverUserAgent } from './user-agent';
 import { closedService, movedCandidates, permanentMoveTarget, pickLiveTwin, pickMovedEntry, type RedirectHop } from './moved-feeds';
-import { DEMU_DELTA_EVERY_MS, DEMU_DELTA_WINDOW_MS, demuCopiesToHide, demuCopyCandidates, demuDeltaMerge, demuDeltaPick, demuItemValueGaps, demuPlatformOf, demuRosterFromPi, demuRowFromPiFeed, demuValueGaps, hasValueBlock, isDemuFeed, keepForDemu, looseName, withCoverFallback, withGenMarks } from './demu';
+import { DEMU_DELTA_EVERY_MS, DEMU_DELTA_WINDOW_MS, demuCopiesToHide, demuCopyCandidates, demuDeltaMerge, demuDeltaPick, demuItemValueGaps, demuPlatformOf, demuRosterFromPi, demuRowFromPiFeed, demuValueGaps, hasValueBlock, isDemuFeed, keepForDemu, looseName, NEW_MUSIC_MAX, NEW_MUSIC_NEEDS_VALUE, NEW_MUSIC_WINDOW, newMusicRows, newMusicWindow, withCoverFallback, withGenMarks } from './demu';
 import { DEMU_CLOCK_FEEDS, DEMU_CLOCK_ROWS, demuClock, demuDatesInHand, demuKnownIn, demuKnownKey, demuKnownOut, demuNewness, demuOlderRecords } from './demu-new';
 import type { DemuClockPoint, DemuTrackRow } from './demu-new';
 import { demuGenMark } from './demu-generators';
@@ -1070,6 +1070,129 @@ export async function getDemuRoster(req: Request): Promise<{
   return built
     ? { albums: built.albums, texts: built.texts, answered: true, fetchedAt: built.builtAt, thisDeploy: true }
     : { albums: [], texts: new Map(), answered: false, fetchedAt: null, thisDeploy: true };
+}
+
+// ─── The New music list (Chad, 2026-12-08) ───────────────────────────────────
+//
+// Every music feed in Podcast Index with a value block, from every host, newest
+// first, without DeMu's spam (`newMusicRows`, lib/demu.ts; the red X's are applied
+// by `/api/new-music`). The same two Podcast Index answers as the DeMu roster, in a
+// cache of its own: no saved copy and no new-feed check, so a new feed shows at the
+// next rebuild. Design: docs/superpowers/specs/2026-12-08-music-podcasts-tabs-design.md.
+
+type NewMusicRoster = { albums: DemuAlbum[]; texts: Map<number, string>; builtAt: number };
+/** A rebuild every 3 hours, behind the answer. */
+const NEW_MUSIC_FRESH_MS = 3 * 60 * 60_000;
+/** A list this old is not served: the page says it could not load and the next load rebuilds. */
+const NEW_MUSIC_KEEP_MS = 24 * 60 * 60_000;
+/** A cold request waits this long; past it the rebuild goes on and the next load has the list. */
+const NEW_MUSIC_COLD_WAIT_MS = 25_000;
+/** A rebuild that failed while a list is in hand waits this long before the next try. */
+const NEW_MUSIC_RETRY_MS = 60_000;
+/** At most this many guids to the live batch call (25 per call), and feeds to the item read, per rebuild. */
+const NEW_MUSIC_MAX_BATCH = 400;
+const NEW_MUSIC_MAX_ITEM_READS = 300;
+const NEW_MUSIC_KEY = 'new-music';
+const newMusicCache = createBoundedCache<NewMusicRoster>({ maxAgeMs: NEW_MUSIC_KEEP_MS, maxEntries: 1 });
+let newMusicInFlight: Promise<NewMusicRoster | null> | null = null;
+let newMusicFailedAt = 0;
+const newMusicNow = () => newMusicCache.get(NEW_MUSIC_KEY, Date.now())?.value ?? null;
+
+/** One rebuild, or `null` when Podcast Index could not be asked — never cached, as for DeMu. */
+async function refreshNewMusic(): Promise<NewMusicRoster | null> {
+  try {
+    const t0 = Date.now();
+    const [data, valueIds] = await Promise.all([
+      pi<unknown>('/podcasts/bymedium?medium=music', DEMU_MAX_BYTES),
+      NEW_MUSIC_NEEDS_VALUE ? fetchValueFeedIds() : Promise.resolve(new Set<number>()),
+    ]);
+    const rows = (data as { feeds?: unknown } | null)?.feeds;
+    if (!Array.isArray(rows) || rows.length === 0) {
+      console.warn('[pi] New music refresh read no music feeds; not cached');
+      return null;
+    }
+    // The DeMu date where this instance has it: when DeMu first SAW an album, which a
+    // back-dated release does not hide. Every other album goes by its newest track.
+    const seen = new Map((demuNow()?.albums ?? []).map((a) => [a.id, a]));
+    const all = newMusicRows(rows as PiMusicRow[], closedService).map((a) => {
+      const d = seen.get(a.id);
+      return d?.seenAt ? { ...a, seenAt: d.seenAt, ...(d.newTracks ? { newTracks: d.newTracks } : {}) } : a;
+    });
+    const at = Date.now();
+    const win = newMusicWindow(all, Math.floor(at / 1000), NEW_MUSIC_WINDOW);
+    let kept: DemuAlbum[];
+    let asked = 0;
+    if (NEW_MUSIC_NEEDS_VALUE) {
+      // The newest gaps first (`win` is newest first); one past a cap is not proven, so not kept.
+      const gaps = demuValueGaps(win, valueIds, DEMU_HIDDEN).slice(0, NEW_MUSIC_MAX_BATCH);
+      const batch = await batchHasValue(gaps);
+      const unproved = demuItemValueGaps(win, valueIds, batch, DEMU_HIDDEN).slice(0, NEW_MUSIC_MAX_ITEM_READS);
+      const items = await demuItemValue(unproved);
+      asked = gaps.length + unproved.length;
+      kept = keepForDemu(win, { valueIds, batch, items, hidden: DEMU_HIDDEN, hiddenAuthors: DEMU_HIDDEN_AUTHORS });
+    } else {
+      kept = win.filter((a) => {
+        const guid = a.podcastGuid?.toLowerCase();
+        return !(guid && DEMU_HIDDEN.has(guid)) && !(a.author && DEMU_HIDDEN_AUTHORS.has(a.author.trim()));
+      });
+    }
+    const albums = kept.slice(0, NEW_MUSIC_MAX);
+    if (!albums.length) {
+      console.warn('[pi] New music refresh kept no album; not cached');
+      return null;
+    }
+    const ids = new Set(albums.map((a) => a.id));
+    const texts = new Map<number, string>();
+    for (const r of rows as PiMusicRow[]) {
+      if (typeof r?.id === 'number' && ids.has(r.id)) texts.set(r.id, typeof r.generator === 'string' ? r.generator : '');
+    }
+    console.info(`[pi] New music rebuilt in ${Date.now() - t0} ms: ${albums.length} of ${all.length} albums, ${asked} value questions`);
+    const built: NewMusicRoster = { albums, texts, builtAt: at };
+    newMusicCache.set(NEW_MUSIC_KEY, built, at);
+    return built;
+  } catch (e) {
+    console.warn('[pi] New music refresh failed:', e instanceof Error ? e.message : e);
+    return null;
+  }
+}
+
+function rebuildNewMusic(): Promise<NewMusicRoster | null> {
+  newMusicInFlight ??= refreshNewMusic().finally(() => { newMusicInFlight = null; });
+  return newMusicInFlight;
+}
+
+/**
+ * The New music list for `/api/new-music`. With a list in hand it answers at once and
+ * a due rebuild runs after the answer. `answered: false` means NOT LOADED, never empty.
+ */
+export async function getNewMusicRoster(): Promise<{
+  albums: DemuAlbum[];
+  /** PI id -> generator text, for the tag X's. Never sent to the page. */
+  texts: ReadonlyMap<number, string>;
+  answered: boolean;
+  fetchedAt: number | null;
+}> {
+  const cur = newMusicNow();
+  if (cur) {
+    const now = Date.now();
+    if (now - cur.builtAt > NEW_MUSIC_FRESH_MS && !newMusicInFlight && now - newMusicFailedAt > NEW_MUSIC_RETRY_MS) {
+      const rebuild = rebuildNewMusic();
+      runAfter(async () => { newMusicFailedAt = (await rebuild) ? 0 : Date.now(); });
+    }
+    return { albums: cur.albums, texts: cur.texts, answered: true, fetchedAt: cur.builtAt };
+  }
+  const first = !newMusicInFlight;
+  const rebuild = rebuildNewMusic();
+  // Keeps the function alive past the bound, so the rebuild finishes for the next load.
+  if (first) runAfter(async () => { await rebuild; });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const built = await Promise.race([
+    rebuild,
+    new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), NEW_MUSIC_COLD_WAIT_MS); }),
+  ]).finally(() => { if (timer) clearTimeout(timer); });
+  return built
+    ? { albums: built.albums, texts: built.texts, answered: true, fetchedAt: built.builtAt }
+    : { albums: [], texts: new Map(), answered: false, fetchedAt: null };
 }
 
 export async function getPodcast(feedId: number): Promise<Podcast | null> {
