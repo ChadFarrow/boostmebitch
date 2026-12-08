@@ -505,7 +505,10 @@ export function LivePage() {
                     className={`btn-ghost !px-2.5 !py-1 text-xs ${on ? '!border-nostr text-nostr' : 'text-muted'}`}
                   >
                     <span aria-hidden className="mr-1">{t.icon}</span>
-                    {t.label} <span className="opacity-60">{count}</span>
+                    {/* The count at the chip's own colour, never faded: it is what the
+                        chip is for ("how many are live?"), and at 60% it
+                        measured 2.6:1 (UI review, 2026-12-08). */}
+                    {t.label} <span>{count}</span>
                   </button>
                 );
               })}

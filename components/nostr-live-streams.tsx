@@ -339,7 +339,8 @@ export function NostrLiveStreams() {
                 className={`btn-ghost !px-2.5 !py-1 text-xs ${on ? '!border-nostr text-nostr' : 'text-muted'}`}
               >
                 <span aria-hidden className="mr-1">{t.icon}</span>
-                {t.label} <span className="opacity-60">{t.items.length}</span>
+                {/* Full colour: see the RSS chips in live-page.tsx. */}
+                {t.label} <span>{t.items.length}</span>
               </button>
             );
           })}
@@ -425,8 +426,9 @@ function StreamCard({
       badges={
         <>
           {stream.status === 'live' ? (
-            <span className="stamp shrink-0 whitespace-nowrap text-nostr border-nostr/60 bg-nostr/10 animate-bolt">
-              ● LIVE
+            // The dot pulses, the word stays: see <LiveBadge>.
+            <span className="stamp shrink-0 whitespace-nowrap text-nostr border-nostr/60 bg-nostr/10">
+              <span aria-hidden className="animate-bolt">●</span> LIVE
             </span>
           ) : (
             <span className="stamp shrink-0 whitespace-nowrap text-bolt border-bolt/60">UPCOMING</span>
