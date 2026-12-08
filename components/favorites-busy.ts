@@ -3,7 +3,8 @@ import { createContext, useContext, useEffect } from 'react';
 
 /**
  * "Something in the Your favorites window is working" — reported up to the
- * window (components/favorites-settings.tsx) so it cannot be closed under it.
+ * window (components/favorites-settings.tsx) so Escape, the backdrop and back
+ * cannot close it under the work. Its × stays live (see the window).
  *
  * Why the window must know: the mode switch, the private-half repair and
  * RESTORE publish the shared kind:10333 event, and each shows the cycle's

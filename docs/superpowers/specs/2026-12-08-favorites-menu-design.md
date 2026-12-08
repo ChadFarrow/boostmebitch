@@ -38,8 +38,9 @@ favorites' keeps the mixed list"). bob's brief: the settings go to the account m
   `components/favorites-settings.tsx`); for everyone, "OPML" (`<OpmlLibraryImport>`,
   unchanged). No export button: the owner's call of 2026-11-01 (docs/ui.md, "Importing
   OPML") keeps the export off-screen, and nothing since reverses it.
-  It cannot be dismissed (Escape, backdrop, back, ×) while a child dialog is open or a
+  Escape, the backdrop and back cannot dismiss it while a child dialog is open or a
   tool is busy: a nested dialog's Escape bubbles through the React tree to the window.
+  The × stays live (a hung signer must not trap the user).
 - **`/favorites`**: the list, the sync notices, the quick buttons, and the empty card's
   OPML import (the empty state's own offer). The privacy row, the relay tools and the
   library OPML box go. One small button in the header opens the window

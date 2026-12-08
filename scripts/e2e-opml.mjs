@@ -243,7 +243,17 @@ await clickButton('done');
 
 console.log('\n3–4. With a library: the window has one import line, and no export');
 t.ok('the page itself offers no OPML box any more', !(await js(`!!document.querySelector('[data-opml-library]')`)));
+// The window is a <ModalShell>, so it is one history step (#556): the
+// phone's back closes it and stays on /favorites, in this document.
+const histAt = async () => JSON.parse(await js(`JSON.stringify({ n: history.length, url: location.href })`));
+const beforeWin = await histAt();
+await js('window.__sameDoc = 1');
 t.ok('the header button opens the window', await openSettings());
+t.equal('…on the same URL', (await histAt()).url, beforeWin.url);
+await js('history.back()');
+t.ok('back closes the window', await until(`!document.querySelector('[data-fav-settings]')`, 5000));
+t.ok('…on /favorites still, in the same document', await until(`location.href === ${JSON.stringify(beforeWin.url)} && window.__sameDoc === 1`, 5000));
+t.ok('the header button opens it again', await openSettings());
 t.ok('the window offers no export', !(await js(`[...document.querySelectorAll('button')].some(b => /export/i.test(b.textContent))`)));
 const inBox = (label) => `[...document.querySelectorAll('[data-opml-library] button')].find(b => b.textContent.trim().toLowerCase() === ${JSON.stringify(label)})`;
 const LINE = `[...document.querySelectorAll('[data-opml-library] button')].find(b => b.textContent.toLowerCase().includes('import your shows from opml'))`;

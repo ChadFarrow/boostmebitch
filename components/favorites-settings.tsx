@@ -47,10 +47,13 @@ import type { Podcast } from '@/lib/types';
  * the dialog shows, so nobody would see it. Here nothing that publishes is a
  * child of a menu, the player or a page.
  *
- * **It cannot be closed while something in it works** (`FavoritesBusyContext`,
- * components/favorites-busy.ts): not by Escape, the backdrop, back, or the ×.
- * The × of other modals stays live mid-send because the send reports its own
- * result; here closing unmounts the control that would report it.
+ * **It cannot be closed BY ACCIDENT while something in it works**
+ * (`FavoritesBusyContext`, components/favorites-busy.ts): no Escape, backdrop
+ * or back. The × stays live, as `<ModalShell>` says every × must: a signer that
+ * never answers would otherwise leave no way out but a reload. A press on it
+ * mid-publish is deliberate; the publish runs on in lib/nostr, and only the
+ * sentence that would report it is lost — as on the page these tools came
+ * from, which had no lock at all.
  *
  * Everything below the window is MOVED, not rewritten, from components/
  * favorites-page.tsx (PR 4): the reasoning in each comment still holds, with
@@ -97,11 +100,13 @@ function FavoritesSettings({ onClose }: { onClose: () => void }) {
       onClose={onClose}
       label="Your favorites"
       dismissable={!busy}
-      closeButton={!busy}
+      closeButton
       className="w-full max-w-lg p-5"
     >
       <FavoritesBusyContext.Provider value={report}>
-        <div data-fav-settings="" className="flex flex-col gap-5">
+        {/* `data-busy`: the lock is state, not DOM, so e2e:accountmenu reads it
+            here before it presses Escape. */}
+        <div data-fav-settings="" data-busy={busy ? '' : undefined} className="flex flex-col gap-5">
           <h2 className="font-display text-xl pr-8">Your favorites</h2>
           {/* Signed out there is no event, no key and no signer: favorites are
               on this device only, and OPML is the one thing here for them. */}

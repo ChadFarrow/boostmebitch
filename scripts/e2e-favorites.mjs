@@ -284,6 +284,17 @@ check('and `content` is empty', last?.content, '');
 // state the app is genuinely in rather than a seeded flag.
 check('with no private half, the private-half control is hidden',
   (await privateTool()).present, false);
+check('...and the page says nothing about an encrypted half',
+  await js(`!!document.querySelector('[data-fav-private-half]')`), false);
+
+// ⇩ BACKUP moved into the "Your favorites" window (PR 4). It reads the relays
+// and saves the event; the sentence under it is what this pins (the download
+// itself is denied, so no file lands on this machine).
+await openSettings();
+await send('Page.setDownloadBehavior', { behavior: 'deny' });
+await js(`(() => { const b = [...document.querySelectorAll('[data-fav-settings] button')].find((x) => x.textContent.trim().toLowerCase() === '⇩ backup'); if (b) b.click(); return !!b; })()`);
+check('BACKUP in the window reads the list and says what it saved',
+  await until(`/saved 2 public entries/.test(document.querySelector('[data-fav-settings]')?.innerText ?? '')`, 20000), true);
 
 console.log('\n--- 2. SWITCH TO PRIVATE: the entries move ---');
 const before = published.length;
@@ -329,6 +340,10 @@ check('and the plaintext we signed carried no raw "?"', plain.includes('?'), fal
 // indistinguishable from a deleted feature.
 console.log('\n--- 2c. THE PRIVATE-HALF CONTROL APPEARS, AND REFUSES TO MERGE IN PRIVATE MODE ---');
 check('with a private half, the control is on screen', (await privateTool()).present, true);
+// In Private mode the half IS the list: the page's "also has an encrypted
+// half" line would never leave, so it stays hidden here.
+check('...but in Private mode the page line about it stays hidden',
+  await js(`!!document.querySelector('[data-fav-private-half]')`), false);
 await pressPrivateTool();
 await wait(9000);
 const toolPanel = (await privateTool()).panel;

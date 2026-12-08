@@ -8,6 +8,7 @@ import { FavoritesSyncNotice } from '@/components/favorites-sync-notice';
 import { useListHandoff } from '@/lib/use-list-handoff';
 import { MutesSyncNotice } from '@/components/mutes-sync-notice';
 import { useFavoritesTotal } from '@/components/favorites-settings';
+import { useFavoritesMode } from '@/components/favorites-privacy';
 import {
   OpmlImportControls, OpmlImportPanel, useOpmlImport, type OpmlImporter,
 } from '@/components/favorites-opml';
@@ -49,6 +50,7 @@ export function FavoritesPage() {
   const identity = useApp((s) => s.identity);
   const setFavSettings = useApp((s) => s.setFavSettings);
   const privateHalf = useApp((s) => s.favoritesPrivateHalf);
+  const { mode: favMode } = useFavoritesMode();
   // Signed in AND the relay read came back untrustworthy. Same expression
   // <FavoritesSyncNotice> gates itself on — 'idle' is the pre-hydration and
   // signed-out state, never a failure. Read here too because the EMPTY branch
@@ -509,8 +511,13 @@ export function FavoritesPage() {
           its control was deleted as clutter once and restored the same night,
           because with it gone nobody could SEE that state). The tool is in the
           window now, which is closed by default, so the state itself stays on
-          this page: one line, and the button to the tool. */}
-      {mounted && identity && privateHalf === 'present' && (
+          this page: one line, and the button to the tool.
+
+          NOT in Private mode: there the encrypted half IS the list (the
+          hydrator marks it 'present' on every load), so the line would be a
+          permanent banner about nothing (docs/nostr.md, "A withheld private
+          half now says so": a banner that never leaves stops being read). */}
+      {mounted && identity && privateHalf === 'present' && favMode !== 'private' && (
         <p data-fav-private-half="" className="text-[11px] text-muted">
           Your list on Nostr also has an encrypted half.{' '}
           <button type="button" onClick={() => setFavSettings(true)} className="btn-inline min-h-6 underline underline-offset-2 hover:text-bone">
