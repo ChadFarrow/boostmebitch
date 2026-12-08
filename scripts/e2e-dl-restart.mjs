@@ -168,7 +168,7 @@ const until = async (expr, ms = 15000, tab = page) => {
   }
 };
 const LIGHT = process.env.SHOTS_LIGHT === '1';
-/** A fresh library with these rows in NEW EPISODES, and /new open. */
+/** A fresh library with these rows in NEW EPISODES, and /podcasts open. */
 async function open(letters) {
   log.length = 0;
   mostOpen = 0;
@@ -185,9 +185,9 @@ async function open(letters) {
     return true; })()`);
   await reopenNew(letters);
 }
-/** /new again, as a reload: the library and the rows stay. */
+/** /podcasts again, as a reload: the library and the rows stay. */
 async function reopenNew(letters, tab = page) {
-  await tab.send('Page.navigate', { url: `${APP}/new` });
+  await tab.send('Page.navigate', { url: `${APP}/podcasts` });
   const L = letters[letters.length - 1];
   if (!(await until(`!!document.querySelector('button[aria-label*="Episode ${L}"]')`, 45000, tab))) {
     t.fail('the rows rendered their download buttons within 45 s', JSON.stringify(await tab.js(`document.body.innerText.slice(0, 300)`)));

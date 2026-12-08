@@ -204,7 +204,7 @@ async function open(letters) {
     localStorage.setItem('bmb:favorites:guest', ${JSON.stringify(JSON.stringify(favs))});
     localStorage.setItem('bmb:newmarks:guest', ${JSON.stringify(JSON.stringify(rec))});
     return true; })()`);
-  await send('Page.navigate', { url: `${APP}/new` });
+  await send('Page.navigate', { url: `${APP}/podcasts` });
   if (!(await until(`!!document.querySelector('[data-batch="button"]')`, 45000))) {
     t.fail('the section rendered its button within 45 s', JSON.stringify(await js(`document.body.innerText.slice(0, 300)`)));
     await finish();

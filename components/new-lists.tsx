@@ -1,0 +1,167 @@
+'use client';
+
+// The two "what is new for you" pages of layout B (Chad, 2026-12-08): Podcasts
+// (`/podcasts`, new episodes from the shows the reader favorited) and Music ›
+// For you (`/music/for-you`, new albums from the artists they follow). Until
+// layout B they were the two halves of /new (layout E, 2026-12-05); `/new` now
+// redirects here. The sections themselves did not change: each one still checks
+// for new items when it mounts (`CHECK_MIN_MS`), and the app runs the same
+// passes when it opens and when it comes back (`<NewCheckOnOpen>`), so each
+// tab's number is current before its page opens. One pass per account runs at a
+// time, so a page and the app never ask twice.
+//
+// AN EMPTY PAGE IS A CLAIM, so each one waits for the read that could prove it
+// wrong. The states, signed in or out ("read" is the relay read of the
+// favorites; signed out it has always answered):
+//
+//   nothing at all (no favorite, no artist followed)
+//     read running      -> `loading your favorites…`
+//     read degraded     -> `<FavoritesSyncNotice>` alone: "nothing to check"
+//                          would describe a failed read as an empty library
+//     read answered     -> the empty card, with the way home
+//   anything at all     -> the section, and where the section hides (no show
+//                          Podcast Index has resolved; no artist that is not a
+//                          playlist maker):
+//     read running      -> `loading your favorites…`
+//     read degraded     -> nothing: the notice above already says why
+//     shows unresolved  -> `No new episodes to show yet.` (Podcasts only):
+//                          favorites a lookup has not resolved are still
+//                          favorites, so never "favorite a show" over them
+//     otherwise         -> the sentence that says how to get one
+//
+// Only the EMPTY case waits: a device that already holds favorites shows its
+// list at once, and a held read never blanks it. Before the first client tick
+// everything waits (the store seeds favorites from localStorage at module
+// scope, so the server renders them empty). `useNewCounts` gives `feeds` and
+// `artists` from the sections' own rules, so a page and its section cannot
+// disagree about hiding.
+//
+// EACH PAGE CLEARS ONLY ITS OWN TAB'S NUMBER (`markSeen: 'episodes' | 'music'`,
+// `nextSeenRecord`): opening Podcasts never clears the Music badge, and back.
+
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import Link from 'next/link';
+import { clearShowSelection, useApp } from '@/lib/store';
+import { useArtistFollows } from '@/lib/use-artist-follows';
+import { useListHandoff, type ShowOrigin } from '@/lib/use-list-handoff';
+import { useNewCounts } from '@/lib/use-new-counts';
+import { FavoritesSyncNotice } from './favorites-sync-notice';
+import { FavoritesNewEpisodes } from './favorites-new-episodes';
+import { FavoritesNewMusic } from './favorites-new-music';
+import { favoriteArtists, newMusicArtists } from '@/lib/new-music';
+
+const PODCASTS_ORIGIN: ShowOrigin = { path: '/podcasts', label: 'podcasts' };
+const FOR_YOU_ORIGIN: ShowOrigin = { path: '/music/for-you', label: 'for you' };
+
+/** The state table above, for one page. */
+function useNewListState(section: 'episodes' | 'music') {
+  const identity = useApp((s) => s.identity);
+  const npub = identity?.npub ?? null;
+  const favorites = useApp((s) => s.favorites);
+  // The `checking` rule of /favorites: signed in and the relay read has not
+  // answered. Signed out, the local list IS the library, so it is known at once.
+  const checking = useApp(
+    (s) => !!s.identity && (s.favoritesSync === 'idle' || s.favoritesSync === 'loading'),
+  );
+  const degraded = useApp((s) => !!s.identity && s.favoritesSync === 'degraded');
+  const follows = useArtistFollows(npub);
+  // "Anything at all": a favorite of any kind, resolved or not, or an artist
+  // followed — a playlist maker included, so following only a maker gets the
+  // section's sentence rather than the empty card.
+  const anything = useMemo(
+    () => Object.keys(favorites).length > 0 || newMusicArtists(favoriteArtists(favorites), follows).length > 0,
+    [favorites, follows],
+  );
+  // Shows a lookup has not resolved yet (`id` 0). Publishers are left out: an
+  // artist feed Podcast Index never holds keeps id 0 for good, and it is not a
+  // show the Podcasts page could ever ask about.
+  const unresolvedShows = useMemo(
+    () => Object.values(favorites).some((f) => !(f.id > 0) && f.medium?.toLowerCase() !== 'publisher'),
+    [favorites],
+  );
+  const { feeds, artists } = useNewCounts({ markSeen: section });
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
+  /** What the page says where its section hides — see the table at the top. */
+  const instead = (sentence: string) =>
+    checking ? <p className="text-muted text-sm py-4">loading your favorites…</p>
+      : degraded ? null
+        : <p className="text-muted text-sm py-4">{sentence}</p>;
+  return { npub, checking, degraded, anything, unresolvedShows, feeds, artists, mounted, instead };
+}
+
+function NewListFrame({ title, intro, state, children }: {
+  title: string;
+  intro: string;
+  state: ReturnType<typeof useNewListState>;
+  children: ReactNode;
+}) {
+  const { mounted, anything, checking, degraded } = state;
+  return (
+    <div className="max-w-3xl lg:max-w-none">
+      <h1 className="headline text-3xl sm:text-5xl">{title}<span className="text-bolt">.</span></h1>
+      <p className="text-muted text-sm mt-2">{intro}</p>
+      {/* Self-hiding unless signed in AND degraded. Above every branch, so the
+          reason a list is short is never inside the thing it explains. */}
+      <FavoritesSyncNotice />
+      {!mounted || (!anything && checking) ? (
+        <p className="text-muted text-sm py-8">loading your favorites…</p>
+      ) : !anything ? (
+        degraded ? null : <NothingToAsk />
+      ) : (
+        <div className="mt-6">{children}</div>
+      )}
+    </div>
+  );
+}
+
+/** `/podcasts`: new episodes from the shows the reader favorited. */
+export function PodcastsPage() {
+  const state = useNewListState('episodes');
+  const { openNewEpisode } = useListHandoff(PODCASTS_ORIGIN);
+  return (
+    <NewListFrame
+      title="podcasts"
+      intro="New episodes from the shows you favorited. Kept on this device."
+      state={state}
+    >
+      <FavoritesNewEpisodes key={state.npub ?? 'guest'} onOpen={openNewEpisode} />
+      {!state.feeds && state.instead(state.unresolvedShows
+        ? 'No new episodes to show yet.'
+        : 'Favorite a show, and its new episodes show up here.')}
+    </NewListFrame>
+  );
+}
+
+/** `/music/for-you`: new albums from the artists the reader follows. */
+export function MusicForYou() {
+  const state = useNewListState('music');
+  const { openFeed } = useListHandoff(FOR_YOU_ORIGIN);
+  return (
+    <NewListFrame
+      title="for you"
+      intro="New albums from the artists you follow. Kept on this device."
+      state={state}
+    >
+      <FavoritesNewMusic key={`music:${state.npub ?? 'guest'}`} onOpen={openFeed} />
+      {!state.artists && state.instead('Follow an artist with ♡ ARTIST on an album, and its new albums show up here.')}
+    </NewListFrame>
+  );
+}
+
+function NothingToAsk() {
+  return (
+    <div className="card p-6 mt-6">
+      <p className="font-display text-xl">Nothing to check yet.</p>
+      <p className="text-muted text-sm mt-2">
+        Favorite a show or follow an artist, and what is new shows up here.
+      </p>
+      {/* `clearShowSelection`, like every other page's home link: the store
+          outlives the route change, so without it this lands on `/` re-opened
+          to the last show. */}
+      <Link href="/" onClick={clearShowSelection} className="btn-ghost btn-compact mt-4 inline-flex">
+        ← FIND SOMETHING TO PLAY
+      </Link>
+    </div>
+  );
+}

@@ -239,8 +239,9 @@ export function replaceHash(hash: string) {
 
 /**
  * Put `url` (a path, with its query and hash) on the CURRENT entry, with no new
- * one: the half of `/new` (`?view=music`), so the way back from an album opened
- * there lands on that half again. The rules of `replaceHash` above: the entry's
+ * one: `replaceHash` above uses it (until layout B, 2026-12-08, it also wrote
+ * the half of `/new`, `?view=music`, which is a page of its own now). The rules
+ * of `replaceHash`: the entry's
  * other fields stay, and Next.js's own fields go in only before its patch — so
  * its router follows the new address with no fetch and no reload.
  */
