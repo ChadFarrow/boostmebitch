@@ -609,6 +609,20 @@ interface AppState {
   favPrivacyPrompt: boolean;
   setFavPrivacyPrompt: (open: boolean) => void;
 
+  /**
+   * The "Your favorites" window is open (components/favorites-settings.tsx):
+   * who can see the list, BACKUP, CHECK PRIVATE FAVORITES, RESTORE and OPML.
+   *
+   * Lifted for the reason `walletOpen` is, and one more: the account menu that
+   * opens it is a dropdown that closes on any press outside it, and these
+   * controls publish the shared kind:10333 event from dialogs of their own. A
+   * dialog that is the menu's child is unmounted mid-publish by the press that
+   * lands in it. Mounted once in app/layout.tsx, the window outlives the menu,
+   * the fullscreen player and the page under it.
+   */
+  favSettings: boolean;
+  setFavSettings: (open: boolean) => void;
+
   // NIP-51 kind:10000 mute list, hydrated on login from the user's relay
   // event. Filter is applied at render time in NoteCard and feed surfaces.
   mutedPubkeys: Set<string>;
@@ -1562,6 +1576,8 @@ export const useApp = create<AppState>((set, get) => ({
 
   favPrivacyPrompt: false,
   setFavPrivacyPrompt: (open) => set({ favPrivacyPrompt: open }),
+  favSettings: false,
+  setFavSettings: (open) => set({ favSettings: open }),
 
   // Hydrate from the guest cache; once the user signs in, hydrateMutes
   // replaces this with their NIP-51 set reconciled against the relay event.
