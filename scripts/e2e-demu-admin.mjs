@@ -1,6 +1,8 @@
-// e2e for /admin's DeMu list and Chad's red X's (lib/demu-admin.ts,
-// lib/demu-hides-store.ts, docs/ui.md "Admin page"), in a real browser, against a
-// local dev server and a LOCAL Postgres.
+// e2e for /admin's DeMu and New music lists and Chad's red X's (lib/demu-admin.ts,
+// lib/demu-admin-api.ts, lib/demu-hides-store.ts, docs/ui.md "Admin page"), in a
+// real browser, against a local dev server and a LOCAL Postgres. The two tabs save
+// into ONE set of X's; the New music section proves an X made on one tab hides on
+// both pages and comes off from the other tab.
 //
 // Needs a dev server started with, on the command line (never in .env.local):
 //   COMMUNITY_DB_URL=postgres://postgres:test@localhost:54329/postgres
@@ -19,7 +21,7 @@
 // public list still answers, `no-store`.
 //
 // `--off`: production's setup, a server WITHOUT NEXT_PUBLIC_COMMUNITY_PLAYLISTS=on
-// and with the same ADMIN_NPUBS (lib/admin-gate.ts): /admin has the DeMu tab alone,
+// and with the same ADMIN_NPUBS (lib/admin-gate.ts): /admin has the DeMu and New music tabs alone,
 // it loads, and nothing reads the playlists admin route.
 // `--off-no-admin`: the Buddy deploy's setup, switch off and NO ADMIN_NPUBS: /admin
 // and /api/demu/admin are a 404. Neither mode touches the database.
@@ -174,7 +176,7 @@ const signIn = async () => {
 const openAdmin = async () => {
   await send('Page.navigate', { url: `${APP}/admin` });
   t.ok('/admin opens on the Playlists tab', await waitFor(isSelected('Playlists'), 30000));
-  t.equal('four tabs: Playlists, DeMu, Banned, Not in PI', await js(`[...document.querySelectorAll('[role=tab]')].map((b) => b.textContent.trim())`), ['Playlists', 'DeMu', 'Banned', 'Not in PI']);
+  t.equal('five tabs: Playlists, DeMu, New music, Banned, Not in PI', await js(`[...document.querySelectorAll('[role=tab]')].map((b) => b.textContent.trim())`), ['Playlists', 'DeMu', 'New music', 'Banned', 'Not in PI']);
   await wait(1500);
   t.equal('the DeMu list is neither drawn nor read before its tab opens', [await js(`!!${SECTION}`), await reads('/api/demu/admin')], [false, 0]);
   const before = signs;
@@ -197,7 +199,7 @@ if (OFF) {
   // A hash that names a tab this deploy does not have opens the one it has.
   await send('Page.navigate', { url: `${APP}/admin#playlists` });
   t.ok('switch off: /admin#playlists opens the DeMu tab', await waitFor(isSelected('DeMu'), 30000));
-  t.equal('switch off: one tab only, DeMu', await js(`[...document.querySelectorAll('[role=tab]')].map((b) => b.textContent.trim())`), ['DeMu']);
+  t.equal('switch off: the two red X tabs only, DeMu and New music', await js(`[...document.querySelectorAll('[role=tab]')].map((b) => b.textContent.trim())`), ['DeMu', 'New music']);
   t.ok('switch off: the DeMu list loads by itself', await waitFor(`document.querySelector('[data-testid=admin-demu-count]')`, 45000));
   await wait(1000);
   t.equal('switch off: one signature, and no read of the playlists admin route', [signs - s0, await reads('/api/community-playlists')], [1, 0]);
@@ -333,6 +335,82 @@ const albumBox = `[...document.querySelectorAll('[data-testid=admin-demu-group] 
   await press(`document.querySelector('[data-testid=admin-demu-orphans] [data-testid=demu-x]')`);
   await settled();
   t.ok('and its X comes off', !(await js(`!!document.querySelector('[data-testid=admin-demu-orphans]')`)) && (await rowsInDb()).length === 0);
+}
+
+// ---- the New music tab: the SAME X's, picked from the /music list ---------------------------
+// Chad, 2026-12-08: "a New music list in /admin, so you can red X spam there too".
+// One set of X's: an X made on either tab hides the album on /demu and /music.
+const newMusicIds = async () => {
+  const r = await fetch(`${APP}/api/new-music`, { headers: { 'x-real-ip': IP, 'cache-control': 'no-cache' } });
+  const j = await r.json();
+  return { ids: new Set((j.albums ?? []).map((a) => a.id)), answered: j.answered };
+};
+const NM = '[data-testid=admin-newmusic]';
+const nmGroupRow = (label) => `[...document.querySelectorAll('[data-testid=admin-newmusic-group]')].find((li) => li.querySelector('summary code')?.textContent === ${JSON.stringify(label)})`;
+{
+  t.equal('New music: an unsigned GET is a 401', (await call('GET', '/api/new-music/admin', { sk: null })).status, 401);
+  t.equal('New music: a non-admin key is a 403', (await call('POST', '/api/new-music/admin', { sk: OTHER_SK, body: { kind: 'tag', key: 'wavlake', hidden: true } })).status, 403);
+  let nm = null;
+  for (let i = 0; i < 10 && !nm?.answered; i++) { nm = (await call('GET', '/api/new-music/admin')).body; if (!nm?.answered) await wait(3000); }
+  t.ok('New music: the admin list answers every /music album', nm?.answered === true && nm.shown + nm.hidden > 100, `${nm?.shown} shown`);
+  const nmPublic = await newMusicIds();
+  t.equal('New music: it lists exactly the albums /api/new-music serves', nm.shown, nmPublic.ids.size);
+  const plat = nm.groups.find((g) => g.key === 'wavlake');
+  t.ok('the Wavlake group is marked a hosting platform', plat?.platform === true, JSON.stringify(nm.groups.map((g) => [g.key, g.albums.length, g.platform ?? false])));
+  t.ok('the Fountain group is marked a hosting platform too', nm.groups.find((g) => g.key === 'fountain')?.platform === true);
+  t.ok('a tool group (Music Side Project) is not', nm.groups.some((g) => g.key === 'music side project' && !g.platform));
+  const refused = await call('POST', '/api/new-music/admin', { body: { kind: 'tag', key: 'wavlake', hidden: true } });
+  t.equal('a tag X on a hosting platform: 400, nothing saved', [refused.status, (await rowsInDb()).length], [400, 0]);
+  const viaDemu = await call('POST', '/api/demu/admin', { body: { kind: 'album', key: plat.albums[0].key, hidden: true } });
+  t.equal('the DeMu route refuses an X on an album only New music lists (404)', viaDemu.status, 404);
+
+  // A shared tool tag X'd on the New music tab hides its albums on /demu too.
+  const demuMsp = api.groups.find((g) => g.key === 'music side project').albums.map((a) => a.id);
+  const tagged = await call('POST', '/api/new-music/admin', { body: { kind: 'tag', key: 'music side project', hidden: true } });
+  t.ok('a tag X from the New music tab saves (200, the group now hidden)', tagged.status === 200 && tagged.body.groups.find((g) => g.key === 'music side project')?.hidden === true, `status ${tagged.status}`);
+  const d = await demuIds();
+  t.ok('and /api/demu drops every Music Side Project album too', demuMsp.every((id) => !d.ids.has(id)), `${demuMsp.filter((id) => d.ids.has(id)).length} still there`);
+  const off = await call('POST', '/api/new-music/admin', { body: { kind: 'tag', key: 'music side project', hidden: false } });
+  t.equal('and the X comes off from the same tab', [off.status, (await rowsInDb()).length], [200, 0]);
+
+  // The page: its own tab, one signature, no tag box on a platform, a filter that finds an album.
+  await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+  const s0 = signs;
+  await press(tabSel('New music'));
+  t.ok('the New music tab loads its list', await waitFor(`document.querySelector('[data-testid=admin-newmusic-count]')`, 45000));
+  t.equal('with ONE signature, and the hash #new-music', [signs - s0, await js(`location.hash`)], [1, '#new-music']);
+  t.ok('its count line names /music', /on \/music, 0 hidden/.test(await js(`document.querySelector('[data-testid=admin-newmusic-count]').textContent`)));
+  t.equal('the Wavlake group draws NO tag box', await js(`${nmGroupRow(plat.label)}?.querySelector(':scope > [data-testid=demu-x]') ?? null`), null);
+  t.ok('and says album X\'s only', await js(`${nmGroupRow(plat.label)}?.querySelector('summary').textContent.includes("album X's only")`));
+  const target = plat.albums.find((a) => a.title && a.title.length >= 4) ?? plat.albums[0];
+  const words = target.title.slice(0, 24);
+  await js(`(() => { const i = document.querySelector('[data-testid=admin-newmusic-filter]'); const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    set.call(i, ${JSON.stringify(words)}); i.dispatchEvent(new Event('input', { bubbles: true })); return 1; })()`);
+  await wait(500);
+  const nmBox = `[...document.querySelectorAll('${NM} [data-testid=admin-newmusic-group] li')].find((li) => li.querySelector('a')?.href === 'https://podcastindex.org/podcast/${target.id}')?.querySelector('[data-testid=demu-x]')`;
+  t.ok(`the filter ("${words}") opens the group and shows the album`, await js(`(() => { const b = ${nmBox}; return !!b && b.getClientRects().length > 0; })()`));
+  t.ok('and says how many match', /match/.test(await js(`document.querySelector('[data-testid=admin-newmusic-matches]')?.textContent ?? ''`)));
+  t.ok('390 px: no horizontal overflow with the filter open', await js(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`));
+  t.equal('390 px: the filter, boxes and summaries are at least 24x24', await js(`[...document.querySelectorAll('${NM} [data-testid=demu-x], ${NM} summary, ${NM} input')]
+    .map((e) => e.getBoundingClientRect()).filter((r) => r.width > 0 && (r.width < 24 || r.height < 24)).length`), 0);
+  const s1 = signs;
+  await press(nmBox);
+  await settled();
+  t.equal('an album X on the New music tab: one signature, the box checked', [signs - s1, await js(`${nmBox}?.getAttribute('aria-checked')`)], [1, 'true']);
+  t.ok('the database has it by the album key', (await rowsInDb()).some((r) => r.kind === 'album' && r.key === target.key));
+  t.ok('/api/new-music no longer lists the album', !(await newMusicIds()).ids.has(target.id));
+
+  // On the DeMu tab it is an X "not on this list", and it comes off there. That tab
+  // was loaded before the X and redraws only at its next read: a reload here.
+  await send('Page.navigate', { url: `${APP}/admin#demu` });
+  await waitFor(isSelected('DeMu'), 10000);
+  await send('Page.reload');
+  t.ok('the DeMu tab lists the X under "not on this list"', await waitFor(`document.querySelector('[data-testid=admin-demu-orphans]')?.textContent.includes('not on this list')`, 45000));
+  await press(`document.querySelector('[data-testid=admin-demu-orphans] summary')`);
+  await press(`document.querySelector('[data-testid=admin-demu-orphans] [data-testid=demu-x]')`);
+  await settled();
+  t.ok('and it comes off from the DeMu tab', (await rowsInDb()).length === 0 && (await newMusicIds()).ids.has(target.id));
+  await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
 }
 
 // ---- layout: phone and desktop ------------------------------------------------------------
