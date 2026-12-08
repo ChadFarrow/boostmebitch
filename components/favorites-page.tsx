@@ -563,8 +563,9 @@ export function FavoritesPage() {
       <FavoritesPrivacyControl trailing={<RelayTools />} />
 
       {/* NEW EPISODES and NEW MUSIC lived here until layout E (2026-12-05);
-          they are the New tab now (components/new-page.tsx), and this page is
-          the library alone. */}
+          they were the New tab of layout E, and since layout B (2026-12-08)
+          they are Podcasts and Music › For you (components/new-lists.tsx).
+          This page is the library alone. */}
 
       {/* The progress and result of an OPML import started from the EMPTY
           card. Here, above the split, because that card turns into the library

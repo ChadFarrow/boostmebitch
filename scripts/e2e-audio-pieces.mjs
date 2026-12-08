@@ -169,7 +169,7 @@ async function open() {
     localStorage.setItem('bmb:favorites:guest', ${JSON.stringify(JSON.stringify(favs))});
     localStorage.setItem('bmb:newmarks:guest', ${JSON.stringify(JSON.stringify(rec))});
     return true; })()`);
-  await send('Page.navigate', { url: `${APP}/new` });
+  await send('Page.navigate', { url: `${APP}/podcasts` });
   const btn = await until(`!!document.querySelector('button[aria-label^="Download Episode A to play"]')`, 45000);
   if (!btn) {
     t.fail('the row rendered its download button within 45 s', JSON.stringify(await js(`document.body.innerText.slice(0, 300)`)));
@@ -194,10 +194,10 @@ const orphans = async () => (await storage())?.orphans ?? null;
 const partials = async () => (await storage())?.partials ?? null;
 /** The row's download control, by its label — never its queue button, which names the episode too. */
 const rowLabel = () => js(`[...document.querySelectorAll('#fav-new-list button[aria-label]')].map((b) => b.getAttribute('aria-label')).find((a) => /download/i.test(a) && /Episode A/.test(a)) ?? null`);
-/** /new again, as a reopened app: the library stays. */
+/** /podcasts again, as a reopened app: the library stays. */
 async function reload() {
   answers.length = 0;
-  await send('Page.navigate', { url: `${APP}/new` });
+  await send('Page.navigate', { url: `${APP}/podcasts` });
   if (!(await until(`!!document.querySelector('#fav-new-list button[aria-label*="Episode A"]')`, 45000))) {
     t.fail('the row rendered its download button within 45 s', JSON.stringify(await js(`document.body.innerText.slice(0, 300)`)));
     await finish();

@@ -23,7 +23,6 @@ import { communityStoreOff } from '@/lib/community/client';
 import type { Podcast } from '@/lib/types';
 import { NO_SELECTION, applyStoreView, backOr, currentEntryView, stepBackToOrigin, syncEntry, viewForEntry } from '@/lib/view-history';
 import type { HomeView } from '@/lib/view-history';
-import { EmuIcon, PlaylistIcon } from '@/components/icons';
 
 /**
  * The three heavy surfaces this page can show but usually does not, split out
@@ -723,14 +722,6 @@ export function HomePage() {
   const drilledIn = inDetailView || inEpisodeDetail || inDiscussion;
   // The line answers the link it came with, once: opening anything clears it.
   useEffect(() => { if (drilledIn) { playlistLinkSpent.current = true; setPlaylistLinkOff(false); } }, [drilledIn]);
-  /**
-   * The links that invite a visitor with nothing open to look around: BROWSE
-   * DEMU under the search box and the Playlists section. ONE rule for both, so
-   * they come and go together: a search, a show, an episode, a discussion or a
-   * publisher feed hides them. `entryResolved` keeps them from flashing during
-   * a `?podcast=` restore that is about to replace this whole page.
-   */
-  const showDiscovery = entryResolved && !drilledIn && !publisherSource && !query && !feeds.length && !loading;
 
   return (
     // NO min-h-screen AND NO BOTTOM PADDING. `<body>` already carries
@@ -798,24 +789,12 @@ export function HomePage() {
             onQueryChange={handleQueryChange}
             retryKey={searchRetry}
           />
-          {/* /demu — every self-hosted album, newest first (#583). Under the
-              box since 2026-12-03: it was a third button in the Playlists
-              section, and DeMu is not a playlist (Chad: "why is demu in
-              playlist?", then "move it near the search box").
-              Outside <SearchBar>, with a gap: the rows the box grows (an npub
-              to open, the secret-key refusal) hang off the input as one
-              control, and this is not one of them.
-              ABOVE the favorites notice: it arrives seconds after the page, so
-              a button below it would move down under a finger. */}
-          {showDiscovery && (
-            <Link
-              href="/demu"
-              className="btn-ghost btn-compact mt-3"
-              title="Browse self-hosted music, newest first"
-            >
-              <EmuIcon /> BROWSE DEMU
-            </Link>
-          )}
+          {/* BROWSE DEMU sat here from 2026-12-03 to layout B (2026-12-08): DeMu
+              is a page of the Music tab now (`<MusicNav>`), and Home is search
+              all and the Nostr feed (Chad: "Main page is still the search all
+              and Nostr feed but there is a music section with this new music
+              addition, DeMu and playlist"). The search's DEMU type and its
+              "browse all DeMu →" link stay. */}
           {/* Still here after the favorites panel moved to /favorites, and it
               has to be: hearts render all over this page — search results, the
               podroll, the episode detail view, the layout-mounted fullscreen
@@ -829,57 +808,10 @@ export function HomePage() {
         </div>
       </section>
 
-      {/* The one curated entry point in the app, as a section of its own.
-          It sat inside the search block above, 16px under the box, until
-          2026-11-12, and it read as part of the search rather than as a way
-          to the playlists — so it moved down here under its own heading,
-          styled like <GlobalNostrFeed>'s, while staying the same link.
-          It NAVIGATES — the collection is `/playlists`, a page you can
-          bookmark and leave with the back button, rather than an aside this
-          page swapped itself into behind a `?publisher=` param.
-          It renders at EVERY width. Playlists are not a tab in <TabBar> — they
-          are content, not a destination — and the header holds no navigation
-          (see <AppHeader>), so this section and the search box's Playlists
-          lane are the ways in. **Delete it and `/playlists` has no way in.**
-          It is discovery, not navigation: it hides as soon as the visitor
-          searches or drills in (`drilledIn` — a show, an episode or a
-          discussion), which is the right shape for discovery and the wrong
-          one for a nav item (`showDiscovery`). */}
-      {showDiscovery && (
-        <section aria-labelledby="home-playlists-heading" className="max-w-7xl mx-auto px-4 pt-4">
-          <header className="border-b border-bone/15 pb-2 mb-3">
-            <h2 id="home-playlists-heading" className="font-display text-2xl">
-              <span aria-hidden className="text-bolt">♫</span> Music playlists
-            </h2>
-          </header>
-          <p className="max-w-xl text-sm leading-relaxed text-bone/80">
-            Curated Podcasting 2.0 music playlists. A boost pays the artist.
-          </p>
-          {/* gap-1.5, not gap-2: at 390px the two buttons were 358.03px with 8px between
-              them and the row is 358px, so gap-2 wrapped the second one by 0.03px. With the
-              playlist icon (2026-11-19) they measure 189.7 + 158.5px, so gap-1.5 has 3.8px to
-              spare (measured again 2026-12-03). Measure again if a label changes. */}
-          <div className="mt-4 flex flex-wrap gap-1.5">
-            <Link
-              href="/playlists"
-              className="btn-ghost btn-compact"
-              title="Browse Podcasting 2.0 music playlists"
-            >
-              <PlaylistIcon /> BROWSE PLAYLISTS
-            </Link>
-            {/* Signed out it still links: the maker page asks for sign-in itself. */}
-            {COMMUNITY_PLAYLISTS_ON && (
-              <Link
-                href="/playlists/make"
-                className="btn-bolt-soft btn-compact"
-                title="Make a music playlist of your own"
-              >
-                + MAKE PLAYLIST
-              </Link>
-            )}
-          </div>
-        </section>
-      )}
+      {/* The Music playlists section (BROWSE PLAYLISTS, + MAKE PLAYLIST) sat here
+          until layout B (2026-12-08): Playlists is a page of the Music tab now
+          (`<MusicNav>`), one tap from every route, so Home no longer has to be
+          its way in. The search box's Playlists lane stays. */}
 
       {/* Results grid */}
       <section className="max-w-7xl mx-auto px-4 pt-2">

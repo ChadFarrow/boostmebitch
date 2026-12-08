@@ -194,7 +194,7 @@ async function open(letters) {
     localStorage.setItem('bmb:newmarks:guest', ${JSON.stringify(JSON.stringify(rec))});
     localStorage.setItem('bmb:listen_queue:guest', ${JSON.stringify(JSON.stringify(head))});
     return true; })()`);
-  await send('Page.navigate', { url: `${APP}/new` });
+  await send('Page.navigate', { url: `${APP}/podcasts` });
   if (!(await until(`!!document.querySelector('[data-batch="button"]')`, 45000))) {
     t.fail('the section rendered its button within 45 s', JSON.stringify(await js(`document.body.innerText.slice(0, 300)`)));
     await finish();
@@ -413,8 +413,8 @@ await open(['I', 'J']);
   await until(`location.pathname === '/'`, 10000);
   const onHome = await js('location.pathname');
   await wait(3000);
-  await js(`(() => { const a = [...document.querySelectorAll('a')].find((x) => x.getAttribute('href') === '/new'); a?.click(); return !!a; })()`);
-  await until(`location.pathname === '/new'`, 10000);
+  await js(`(() => { const a = [...document.querySelectorAll('a')].find((x) => x.getAttribute('href') === '/podcasts'); a?.click(); return !!a; })()`);
+  await until(`location.pathname === '/podcasts'`, 10000);
   t.equal('the app went to Home and back with a client navigation', onHome, '/');
   const end = await done(90_000);
   t.ok('the run ends', !!end, end);

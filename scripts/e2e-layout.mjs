@@ -1,7 +1,8 @@
-// End-to-end for the dock of layout E (Chad, 2026-12-05): Home · Live · New ·
-// Up Next · Library, the New page and its badge, and the Library switch.
-// See components/tab-bar.tsx, lib/tabs.ts, components/new-page.tsx and
-// components/library-nav.tsx.
+// End-to-end for the dock of layout B (Chad, 2026-12-08): Home · Music ·
+// Podcasts · Live · Up Next · Library, the two New lists (Podcasts and Music ›
+// For you) and their badges, and the Music and Library switches.
+// See components/tab-bar.tsx, lib/tabs.ts, components/new-lists.tsx,
+// components/music-nav.tsx and components/library-nav.tsx.
 //
 // Usage:
 //   npm run dev -- -p 5150                           # in another terminal
@@ -25,8 +26,8 @@
 // exactly the state §5 needs, and nothing can be published anywhere.
 //
 // THE NEW LISTS ARE SEEDED, NOT CHECKED. Each record's `checkedAt` is now, so
-// neither section starts a pass on mount (the app checks when New opens and the
-// last look is older than CHECK_MIN_MS). The three API routes the sections and
+// neither section starts a pass on mount (the app checks when a New list opens
+// and the last look is older than CHECK_MIN_MS). The three API routes the sections and
 // the row handoff call are answered here anyway, so a pass that did start would
 // find nothing new and never reach Podcast Index.
 //
@@ -239,47 +240,52 @@ async function go(path) {
 const DOCK = `[...document.querySelectorAll('nav[aria-label="Main"] a')]`;
 const dock = () => js(`${DOCK}.map((a) => [a.children[1]?.textContent ?? '', a.getAttribute('href')])`);
 const current = () => js(`(() => { const a = document.querySelector('nav[aria-label="Main"] a[aria-current="page"]'); return a ? a.children[1].textContent : null; })()`);
-const badge = () => js(`document.querySelector('nav[aria-label="Main"] a[href="/new"] .bg-bolt')?.textContent ?? null`);
-/** The New tab's text WITHOUT its aria-hidden parts: what a screen reader names it. */
-const newName = () => js(`(() => {
-  const a = document.querySelector('nav[aria-label="Main"] a[href="/new"]');
+/** A dock tab's badge, by the tab's href ('/music' or '/podcasts'). */
+const badgeOf = (href) => js(`document.querySelector('nav[aria-label="Main"] a[href="${href}"] .bg-bolt')?.textContent ?? null`);
+const badges = async () => [await badgeOf('/music'), await badgeOf('/podcasts')];
+/** A tab's text WITHOUT its aria-hidden parts: what a screen reader names it. */
+const tabName = (href) => js(`(() => {
+  const a = document.querySelector('nav[aria-label="Main"] a[href="${href}"]');
   if (!a) return null;
   const c = a.cloneNode(true);
   c.querySelectorAll('[aria-hidden="true"], [aria-hidden=""]').forEach((x) => x.remove());
   return c.textContent.replace(/\\s+/g, ' ').trim(); })()`);
 const libraryCurrent = () => js(`document.querySelector('nav[aria-label="Library"] a[aria-current="page"]')?.textContent?.trim() ?? null`);
-/** The one VISIBLE button whose text or label matches — `/new` keeps both halves mounted. */
+const musicCurrent = () => js(`document.querySelector('nav[aria-label="Music"] a[aria-current="page"]')?.textContent?.trim() ?? null`);
+/** The one VISIBLE button whose text or label matches. */
 const pressVisible = (re) => js(`(() => {
   const b = [...document.querySelectorAll('button')].find((x) => x.offsetParent !== null
     && (${re}.test((x.textContent || '').trim()) || ${re}.test(x.getAttribute('aria-label') || '')));
   if (!b) return false; b.click(); return true; })()`);
-/** What the open half of /new shows: `innerText` leaves out the `hidden` one. */
-const panelText = () => js(`document.querySelector('[role="tabpanel"]')?.innerText ?? ''`);
-const openHalf = (word) => js(`(() => { const b = [...document.querySelectorAll('[role="tab"]')].find((x) => x.textContent.trim().startsWith(${JSON.stringify(word)})); b?.click(); return !!b; })()`);
+const mainText = () => js(`document.querySelector('main')?.innerText ?? ''`);
+const BADGE = (href) => `document.querySelector('nav[aria-label="Main"] a[href="${href}"] .bg-bolt')`;
+const episodeRows = () => js(`document.querySelectorAll('#fav-new-list li').length`);
+const seenOnDisk = (who = 'guest') => js(`(() => { const v = JSON.parse(localStorage.getItem('bmb:new_seen:${who}') ?? 'null'); return v && [v.episodes.length, v.music.length]; })()`);
 
 // ---------------------------------------------------------------------------
 if (runs(1)) {
-  section('1. Five tabs, in order, each to its page');
+  section('1. Six tabs, in order, each to its page');
   // ---------------------------------------------------------------------------
   // Catches a tab dropped, renamed or reordered, and Library pointing anywhere
   // but /favorites while online.
   await seed({});
   await go('/');
-  t.equal('Home · Live · New · Up Next · Library, and where each goes', await dock(),
-    [['Home', '/'], ['Live', '/live'], ['New', '/new'], ['Up Next', '/listen'], ['Library', '/favorites']]);
+  t.equal('Home · Music · Podcasts · Live · Up Next · Library, and where each goes', await dock(),
+    [['Home', '/'], ['Music', '/music'], ['Podcasts', '/podcasts'], ['Live', '/live'], ['Up Next', '/listen'], ['Library', '/favorites']]);
 }
 
 // ---------------------------------------------------------------------------
 if (runs(2)) {
-  section('2. The lit tab follows the route');
+  section('2. The lit tab follows the route; /new lands on its new page');
   // ---------------------------------------------------------------------------
-  // Catches a bare prefix in `tabForPath` — /newsletter and /livestream are not
-  // routes, but the dock still renders on the 404 page, and a prefix lights New
-  // and Live there — and a Library page that lights no tab.
+  // Catches a bare prefix in `tabForPath` — /musical and /livestream are not
+  // routes, but the dock still renders on the 404 page, and a prefix lights
+  // Music and Live there — and a Music or Library page that lights no tab.
   const CASES = [
-    ['/', 'Home'], ['/live', 'Live'], ['/new', 'New'], ['/listen', 'Up Next'],
-    ['/favorites', 'Library'], ['/downloads', 'Library'], ['/playlists', 'Library'],
-    ['/playlists/make', 'Library'], ['/demu', null], ['/newsletter', null], ['/livestream', null],
+    ['/', 'Home'], ['/music', 'Music'], ['/music/for-you', 'Music'], ['/demu', 'Music'], ['/demu/about', 'Music'],
+    ['/playlists', 'Music'], ['/playlists/make', 'Music'], ['/podcasts', 'Podcasts'], ['/live', 'Live'],
+    ['/listen', 'Up Next'], ['/favorites', 'Library'], ['/downloads', 'Library'],
+    ['/musical', null], ['/newsletter', null], ['/livestream', null],
   ];
   for (const [path, want] of CASES) {
     await go(path);
@@ -289,109 +295,124 @@ if (runs(2)) {
   await until(`location.pathname === '/listen'`, 10000);
   await wait(400);
   t.equal('/queue lands on /listen with Up Next lit', [await js('location.pathname'), await current()], ['/listen', 'Up Next']);
+  // The old New tab of layout E: a bookmark or an installed app's page.
+  await go('/new');
+  t.equal('/new lands on /podcasts with Podcasts lit', [await until(`location.pathname === '/podcasts'`, 10000), await current()], [true, 'Podcasts']);
+  await go('/new?view=music');
+  t.equal('/new?view=music lands on /music/for-you with Music lit',
+    [await until(`location.pathname === '/music/for-you'`, 10000), await current(), await musicCurrent()], [true, 'Music', 'For you']);
 }
 
 // ---------------------------------------------------------------------------
 if (runs(3)) {
-  section('3. The New badge counts what New has not shown; opening New clears it and keeps the rows');
+  section('3. Each tab counts what its page has not shown; opening one clears only its own');
   // ---------------------------------------------------------------------------
-  // Chad, 2026-12-07: "When I click the new tab can the notification clear?"
-  // Catches a badge that stays after New opens, rows that go with it, a reload
-  // that brings it back, a new row after the look that never shows (or counts
-  // the old rows again), a setter that stops notifying (✕ and CLEAR would
-  // leave the half labels stale until a reload), a count that ignores
-  // `dismissed`, and a badge that reads another account's list.
-  const NEW_BADGE = `document.querySelector('nav[aria-label="Main"] a[href="/new"] .bg-bolt')`;
-  const halves = () => js(`[...document.querySelectorAll('[role="tab"]')].map((b) => b.textContent.trim())`);
-  const rowsOnNew = () => js(`[document.querySelectorAll('#fav-new-list li').length, document.querySelectorAll('[data-new-music] li').length]`);
-  const seenOnDisk = (who = 'guest') => js(`(() => { const v = JSON.parse(localStorage.getItem('bmb:new_seen:${who}') ?? 'null'); return v && [v.episodes.length, v.music.length]; })()`);
+  // Chad, 2026-12-07: "When I click the new tab can the notification clear?";
+  // layout B (2026-12-08) split the one New tab into Music and Podcasts.
+  // Catches a badge that stays after its page opens, a page that clears the
+  // OTHER tab's badge too, rows that go with the number, a reload that brings
+  // it back, a new row after the look that never shows (or counts the old rows
+  // again), a setter that stops notifying, a count that ignores `dismissed`, and
+  // a badge that reads another account's list.
   await seed(GUEST_SIX);
   await go('/listen');
-  t.equal('4 episodes + 2 albums: the badge says 6', await badge(), '6');
-  t.equal('...and the tab is named with it', await newName(), 'New, 6 new');
-  t.equal('...nothing is marked seen before New opens', await seenOnDisk(), null);
+  t.equal('4 episodes + 2 albums: Music says 2, Podcasts says 4', await badges(), ['2', '4']);
+  t.equal('...and each tab is named with its number', [await tabName('/music'), await tabName('/podcasts')], ['Music, 2 new', 'Podcasts, 4 new']);
+  t.equal('...nothing is marked seen before a page opens', await seenOnDisk(), null);
 
-  await go('/new');
+  await go('/podcasts');
   await until(`!!document.querySelector('#fav-new-list li')`, 20000);
   await js('window.__sameDocument = true');
-  t.equal('opening New clears the badge', await until(`!${NEW_BADGE}`, 5000), true);
-  t.equal('...and the tab is named plainly', await newName(), 'New');
-  t.equal('...every row is still on New, both halves', await rowsOnNew(), [4, 2]);
-  t.equal('...and the halves still carry their counts', await halves(), ['Episodes · 4', 'Music · 2']);
-  t.equal('...both halves are marked seen on this device', await seenOnDisk(), [4, 2]);
+  t.equal('opening Podcasts clears its badge', await until(`!${BADGE('/podcasts')}`, 5000), true);
+  t.equal('...and leaves the Music badge at 2', await badgeOf('/music'), '2');
+  t.equal('...the tab is named plainly', await tabName('/podcasts'), 'Podcasts');
+  t.equal('...every episode row is still there', await episodeRows(), 4);
+  t.equal('...only the episodes are marked seen', await seenOnDisk(), [4, 0]);
   t.ok('✕ on one episode', await pressVisible('/^Remove Episode A from new episodes$/'));
-  t.equal('...the half says 3, with no reload', await until(`[...document.querySelectorAll('[role="tab"]')][0]?.textContent.trim() === 'Episodes · 3'`, 5000), true);
+  t.equal('...3 rows, with no reload', await until(`document.querySelectorAll('#fav-new-list li').length === 3`, 5000), true);
   t.ok('CLEAR the episodes', await pressVisible('/^CLEAR$/'));
-  t.equal('...the half carries no count', await until(`[...document.querySelectorAll('[role="tab"]')][0]?.textContent.trim() === 'Episodes'`, 5000), true);
-  t.ok('open the Music half', await openHalf('Music'));
-  await until(`!!document.querySelector('[data-new-music] li')`, 5000);
+  t.equal('...no row left', await until(`document.querySelectorAll('#fav-new-list li').length === 0`, 5000), true);
+
+  await js(`document.querySelector('nav[aria-label="Main"] a[href="/music"]')?.click(); true`);
+  await until(`location.pathname === '/music'`, 10000);
+  t.equal('the Music tab opens New music, and its badge stays: For you was not shown', await badgeOf('/music'), '2');
+  // The number is For you's, so the switch must say where it is (final review
+  // of layout B: a badge with no pointer on the page it opens never goes away).
+  const FOR_YOU = `document.querySelector('nav[aria-label="Music"] a[href="/music/for-you"]')`;
+  const forYouName = () => js(`(() => { const a = ${FOR_YOU}?.cloneNode(true); if (!a) return null;
+    a.querySelectorAll('[aria-hidden="true"]').forEach((x) => x.remove()); return a.textContent.replace(/\\s+/g, ' ').trim(); })()`);
+  t.equal('...and the switch marks For you, named with the count',
+    [await js(`!!${FOR_YOU}?.querySelector('[data-new-mark]')`), await forYouName()], [true, 'For you, 2 new']);
+  await js(`${FOR_YOU}?.click(); true`);
+  t.equal('For you clears the Music badge', await until(`location.pathname === '/music/for-you' && !${BADGE('/music')}`, 10000), true);
+  t.equal('...and its mark in the switch', [await until(`!${FOR_YOU}?.querySelector('[data-new-mark]')`, 5000), await forYouName()], [true, 'For you']);
+  t.equal('...with its 2 rows still there', await until(`document.querySelectorAll('[data-new-music] li').length === 2`, 5000), true);
   t.ok('CLEAR the albums', await pressVisible('/^CLEAR$/'));
-  t.equal('...both halves carry no count', await until(`[...document.querySelectorAll('[role="tab"]')].map((b) => b.textContent.trim()).join() === 'Episodes,Music'`, 5000), true);
-  t.equal('...no badge came back on the way', await badge(), null);
+  t.equal('...no row left', await until(`document.querySelectorAll('[data-new-music] li').length === 0`, 5000), true);
+  t.equal('...no badge came back on the way', await badges(), [null, null]);
   t.equal('...all of it with no reload', await js('window.__sameDocument === true'), true);
 
   // A reload keeps it cleared; a row found after the look brings it back,
-  // counting only itself, while New still lists every row waiting.
+  // counting only itself, while the page still lists every row waiting.
   await seed(GUEST_SIX);
-  await go('/new');
+  await go('/podcasts');
   await until(`!!document.querySelector('#fav-new-list li')`, 20000);
-  t.equal('a fresh look at New clears the badge', await until(`!${NEW_BADGE}`, 5000), true);
+  await go('/music/for-you');
+  await until(`!!document.querySelector('[data-new-music] li')`, 20000);
+  t.equal('a fresh look at both pages clears both badges', await until(`!${BADGE('/podcasts')} && !${BADGE('/music')}`, 5000), true);
   await go('/listen');
   await wait(1500);
-  t.equal('a reload on another page keeps it cleared', await badge(), null);
-  await go('/new');
+  t.equal('a reload on another page keeps them cleared', await badges(), [null, null]);
+  await go('/podcasts');
   await until(`!!document.querySelector('#fav-new-list li')`, 20000);
   await wait(800);
-  t.equal('a reload on New keeps it cleared, rows and all', [await badge(), await rowsOnNew()], [null, [4, 2]]);
+  t.equal('a reload on Podcasts keeps it cleared, rows and all', [await badges(), await episodeRows()], [[null, null], 4]);
   await js(`(() => {
     localStorage.setItem('bmb:favorites:guest', ${JSON.stringify(JSON.stringify(favs([...L4, 'E'].map(showOf).concat(PUB))))});
     localStorage.setItem('bmb:newmarks:guest', ${JSON.stringify(JSON.stringify(episodeRecord(['E', ...L4])))});
     return 1; })()`);
   await go('/listen');
-  t.equal('one new episode after the look: the badge says 1, not 7', await until(`${NEW_BADGE}?.textContent === '1'`, 5000) && await badge(), '1');
-  t.equal('...and the tab is named with it', await newName(), 'New, 1 new');
-  await go('/new');
+  t.equal('one new episode after the look: Podcasts says 1, not 5; Music stays clear',
+    await until(`${BADGE('/podcasts')}?.textContent === '1'`, 5000) && await badges(), [null, '1']);
+  t.equal('...and the tab is named with it', await tabName('/podcasts'), 'Podcasts, 1 new');
+  await go('/podcasts');
   await until(`!!document.querySelector('#fav-new-list li')`, 20000);
-  t.equal('...New lists all 5 with the albums, and the badge goes again', [await until(`!${NEW_BADGE}`, 5000), await rowsOnNew(), await halves()],
-    [true, [5, 2], ['Episodes · 5', 'Music · 2']]);
+  t.equal('...Podcasts lists all 5, and the badge goes again', [await until(`!${BADGE('/podcasts')}`, 5000), await episodeRows()], [true, 5]);
   t.equal('...and the new row joins the marks', await seenOnDisk(), [5, 2]);
 
   // The menu switch OFF still counts a look: turning it on must not put a
   // number back over rows already looked at.
   await seed({ ...GUEST_SIX, 'bmb:new_badge_off': '1' });
   await go('/listen');
-  t.equal('the switch off: no number', await badge(), null);
-  await go('/new');
+  t.equal('the switch off: no number on either tab', await badges(), [null, null]);
+  await go('/podcasts');
   await until(`!!document.querySelector('#fav-new-list li')`, 20000);
-  t.equal('...New opened with the switch off marks the rows seen', await until(`(() => { const v = JSON.parse(localStorage.getItem('bmb:new_seen:guest') ?? 'null'); return !!v && v.episodes.length === 4 && v.music.length === 2; })()`, 5000), true);
+  await go('/music/for-you');
+  await until(`!!document.querySelector('[data-new-music] li')`, 20000);
+  t.equal('...both pages opened with the switch off mark their rows seen', await until(`(() => { const v = JSON.parse(localStorage.getItem('bmb:new_seen:guest') ?? 'null'); return !!v && v.episodes.length === 4 && v.music.length === 2; })()`, 5000), true);
   await js(`localStorage.removeItem('bmb:new_badge_off'), 1`);
   await go('/listen');
   await wait(1500);
-  t.equal('...the switch on again: still no number', await badge(), null);
+  t.equal('...the switch on again: still no number', await badges(), [null, null]);
 
-  // The badge counts what /new can SHOW, never the rows on disk: a section
+  // A badge counts what its page can SHOW, never the rows on disk: a section
   // hides rows it cannot clear, and a badge over them could never go away.
   await seed({ 'bmb:favorites:guest': pending(L4), 'bmb:newmarks:guest': episodeRecord(L4), 'bmb:newmusic:guest': musicRecord(ALBUMS) });
   await go('/listen');
   await wait(2000);
-  t.equal('rows on disk, but no resolved show and no artist followed: no badge', await badge(), null);
+  t.equal('rows on disk, but no resolved show and no artist followed: no badge', await badges(), [null, null]);
 
-  // One resolved show with nothing new keeps the tabs on the page after the
-  // follow goes; with nothing at all left, the empty card is right instead.
   await seed({ 'bmb:favorites:guest': favs([showOf('A')]), 'bmb:artists:guest': FOLLOW_PUB, 'bmb:newmusic:guest': musicRecord(ALBUMS) });
   await go('/listen');
-  t.equal('an artist followed on this device, 2 albums: the badge says 2',
-    await until(`${NEW_BADGE}?.textContent === '2'`, 10000), true);
-  await go('/new');
-  t.equal('...New lists them and clears the badge', [await until(`${NEW_BADGE} === null && document.querySelectorAll('[data-new-music] li').length === 2`, 10000), await halves()],
-    [true, ['Episodes', 'Music · 2']]);
-  t.ok('open the Music half', await openHalf('Music'));
-  t.ok('Stop following the artist, on /new itself', await pressVisible(`/^Stop following ${PUB.title}$/`));
-  t.equal('...the Music tab carries no count', await js(`[...document.querySelectorAll('[role="tab"]')].map((b) => b.textContent.trim())`), ['Episodes', 'Music']);
-  t.ok('...and the half says how to get one back', /Follow an artist with ♡ ARTIST/.test(await panelText()));
+  t.equal('an artist followed on this device, 2 albums: Music says 2',
+    await until(`${BADGE('/music')}?.textContent === '2'`, 10000), true);
+  await go('/music/for-you');
+  t.equal('...For you lists them and clears the badge', await until(`${BADGE('/music')} === null && document.querySelectorAll('[data-new-music] li').length === 2`, 10000), true);
+  t.ok('Stop following the artist, on For you itself', await pressVisible(`/^Stop following ${PUB.title}$/`));
+  t.ok('...and the page says how to get one back', await until(`/Follow an artist with ♡ ARTIST/.test(document.querySelector('main')?.innerText ?? '')`, 5000));
 
   // Two accounts on one device, each with its own list. Nothing is fetched for
-  // them: the relay holds every read, and the badge reads the device.
+  // them: the relay holds every read, and the badges read the device.
   await seed({
     ...signedIn(BOB),
     [`bmb:favorites:${BOB.npub}`]: favs(['A', 'B', 'C'].map(showOf)),
@@ -401,29 +422,29 @@ if (runs(3)) {
     'bmb:newmarks:guest': episodeRecord(L4),
   });
   await go('/listen');
-  t.equal('signed in as one account: its own 3', await until(`document.querySelector('nav[aria-label="Main"] a[href="/new"] .bg-bolt')?.textContent === '3'`, 15000) && await badge(), '3');
+  t.equal('signed in as one account: its own 3 episodes, no music', await until(`${BADGE('/podcasts')}?.textContent === '3'`, 15000) && await badges(), [null, '3']);
   await js(`(() => { localStorage.setItem('bmb:npub', ${JSON.stringify(ALICE.npub)}); localStorage.setItem('e2e:pk', ${JSON.stringify(ALICE.pk)}); return 1; })()`);
   await go('/listen');
-  t.equal('signed in as the other: its own 1', await until(`document.querySelector('nav[aria-label="Main"] a[href="/new"] .bg-bolt')?.textContent === '1'`, 15000) && await badge(), '1');
+  t.equal('signed in as the other: its own 1 album, no episodes', await until(`${BADGE('/music')}?.textContent === '1'`, 15000) && await badges(), ['1', null]);
   // A look is per account, as the lists are.
-  await go('/new');
-  t.equal('...New opened as that account clears its badge', await until(`${NEW_BADGE} === null && document.querySelectorAll('[data-new-music] li').length === 1`, 15000), true);
+  await go('/music/for-you');
+  t.equal('...For you opened as that account clears its badge', await until(`${BADGE('/music')} === null && document.querySelectorAll('[data-new-music] li').length === 1`, 15000), true);
   await js(`(() => { localStorage.setItem('bmb:npub', ${JSON.stringify(BOB.npub)}); localStorage.setItem('e2e:pk', ${JSON.stringify(BOB.pk)}); return 1; })()`);
   await go('/listen');
-  t.equal('...the first account still shows its own 3', await until(`${NEW_BADGE}?.textContent === '3'`, 15000) && await badge(), '3');
+  t.equal('...the first account still shows its own 3', await until(`${BADGE('/podcasts')}?.textContent === '3'`, 15000) && await badgeOf('/podcasts'), '3');
 }
 
 // ---------------------------------------------------------------------------
 if (runs(4)) {
-  section('4. What is opened from New comes back to New');
+  section('4. What is opened from a New list comes back to that list');
   // ---------------------------------------------------------------------------
   // Catches the handoff losing its origin: the show page would say "back to
   // favorites" and return to the wrong page. An EPISODE opens its own page
-  // first, whose back link goes to the show, as it did from /favorites; the
-  // show page is where the origin is named. An ALBUM opens the show page.
+  // first, whose back link goes to the show; the show page is where the origin
+  // is named. An ALBUM opens the show page.
   const backTo = (re) => `[...document.querySelectorAll('button,a')].find((x) => ${re}.test(x.textContent.trim()))`;
   await seed(GUEST_SIX);
-  await go('/new');
+  await go('/podcasts');
   await until(`!!document.querySelector('#fav-new-list li')`, 20000);
   const opened = await js(`(() => {
     const li = [...document.querySelectorAll('#fav-new-list li')].find((x) => /Episode B/.test(x.textContent));
@@ -432,109 +453,111 @@ if (runs(4)) {
   t.ok('open Episode B', opened);
   t.ok('...its page opens', await until(`location.pathname === '/' && !!${backTo('/^← back to episodes$/i')}`, 15000));
   await js(`${backTo('/^← back to episodes$/i')}?.click()`);
-  const back = await until(`${backTo('/^← back to new$/')}?.textContent.trim()`, 15000);
-  t.equal('...its show offers the way back to New', back, '← back to new');
-  await js(`${backTo('/^← back to new$/')}?.click()`);
-  t.equal('...and it lands on /new', await until(`location.pathname === '/new' && /^new\\.$/.test(document.querySelector('h1')?.textContent ?? '')`, 10000), true);
+  const back = await until(`${backTo('/^← back to podcasts$/')}?.textContent.trim()`, 15000);
+  t.equal('...its show offers the way back to Podcasts', back, '← back to podcasts');
+  await js(`${backTo('/^← back to podcasts$/')}?.click()`);
+  t.equal('...and it lands on /podcasts', await until(`location.pathname === '/podcasts' && /^podcasts\\.$/.test(document.querySelector('h1')?.textContent ?? '')`, 10000), true);
 
-  // From a plain /new: the tab click is the only thing that says Music, so the
-  // way back must land on the Music half again, not on Episodes.
-  await go('/new');
-  t.ok('open the Music half by its tab', await openHalf('Music'));
+  await go('/music/for-you');
   await until(`!!document.querySelector('[data-new-music] li')`, 15000);
   const album = await js(`(() => {
     const b = [...document.querySelectorAll('[data-new-music] li button')].find((x) => /Layout Album 2/.test(x.textContent));
     b?.click(); return !!b; })()`);
-  t.ok('open Layout Album 2 from the Music half', album);
-  t.equal('...its page offers the way back to New', await until(`${backTo('/^← back to new$/')}?.textContent.trim()`, 15000), '← back to new');
-  await js(`${backTo('/^← back to new$/')}?.click()`);
-  t.equal('...back on /new, the Music half is open again',
-    await until(`location.pathname === '/new' && document.querySelector('[role="tab"][aria-selected="true"]')?.textContent.trim().startsWith('Music')`, 10000), true);
-  t.equal('...and the address says so', await js('location.search'), '?view=music');
-  // The dock's New is a link to the plain /new: the same page, so nothing
-  // remounts, and the half must follow the address, not only the first load.
-  await js(`document.querySelector('nav[aria-label="Main"] a[href="/new"]')?.click(); true`);
-  t.equal('a tap on the dock\'s New from the Music half opens the plain /new on Episodes',
-    await until(`location.search === '' && document.querySelector('[role="tab"][aria-selected="true"]')?.textContent.trim().startsWith('Episodes')`, 10000), true);
-  t.ok('...and Music again for the next check', await openHalf('Music'));
-  t.ok('the Episodes tab takes the word out of the address', await openHalf('Episodes'));
-  t.equal('...so a reload opens Episodes', await until(`location.search === ''`, 3000), true);
+  t.ok('open Layout Album 2 from For you', album);
+  t.equal('...its page offers the way back to For you', await until(`${backTo('/^← back to for you$/')}?.textContent.trim()`, 15000), '← back to for you');
+  await js(`${backTo('/^← back to for you$/')}?.click()`);
+  t.equal('...back on /music/for-you, with For you current in the Music switch',
+    await until(`location.pathname === '/music/for-you' && document.querySelector('nav[aria-label="Music"] a[aria-current="page"]')?.textContent.trim() === 'For you'`, 10000), true);
 }
 
 // ---------------------------------------------------------------------------
 if (runs(5)) {
-  section('5. New with nothing to check, and New while the read is held');
+  section('5. A New list with nothing to check, and while the read is held');
   // ---------------------------------------------------------------------------
   // Catches an empty card shown before the relay answered, a held read that
   // blanks a device's own lists, and an empty page with no way on.
   await seed({});
-  await go('/new');
-  t.ok('signed out, no favorites: it says so', await until(`/Nothing to check yet\\./.test(document.body.innerText)`, 10000));
-  t.equal('...and offers a way home', await js(`(() => { const a = [...document.querySelectorAll('main a')].find((x) => /FIND SOMETHING TO PLAY/.test(x.textContent)); return a ? a.getAttribute('href') : null; })()`), '/');
+  // Each page names its own way to fill it: following an artist puts nothing on
+  // /podcasts (final review of layout B).
+  for (const [path, how] of [['/podcasts', /Favorite a show, and its new episodes show up here\./], ['/music/for-you', /Follow an artist with ♡ ARTIST on an album, and its new albums show up here\./]]) {
+    await go(path);
+    t.ok(`${path}, signed out, no favorites: it says so`, await until(`/Nothing to check yet\\./.test(document.body.innerText)`, 10000));
+    t.ok('...with this page\'s own way to fill it', how.test(await mainText()), (await mainText()).slice(0, 300));
+    t.equal('...and offers a way home', await js(`(() => { const a = [...document.querySelectorAll('main a')].find((x) => /FIND SOMETHING TO PLAY/.test(x.textContent)); return a ? a.getAttribute('href') : null; })()`), '/');
+  }
 
   await seed(signedIn(ALICE));
-  await go('/new');
+  await go('/podcasts');
   await wait(3000);
   t.ok('signed in, nothing on the device, the read held: it waits', /loading your favorites…/.test(await js('document.body.innerText')));
   t.equal('...and does not claim there is nothing', /Nothing to check yet/.test(await js('document.body.innerText')), false);
 
   await seed({ ...signedIn(ALICE), [`bmb:favorites:${ALICE.npub}`]: favs(L4.map(showOf)), [`bmb:newmarks:${ALICE.npub}`]: episodeRecord(L4) });
-  await go('/new');
+  await go('/podcasts');
   // At the same 3 s as above, where the empty case proved the read still held:
   // the relay read gives up later and goes 'degraded', and a list that shows
   // only then is the regression this pins.
   await wait(3000);
-  t.equal('signed in, favorites on the device, the read held: the list shows anyway',
-    await js(`document.querySelectorAll('#fav-new-list li').length`), 4);
+  t.equal('signed in, favorites on the device, the read held: the list shows anyway', await episodeRows(), 4);
   t.equal('...with no loading line', /loading your favorites…/.test(await js('document.body.innerText')), false);
 
   // Favorites that Podcast Index has not resolved are still favorites: no
   // empty card and no "favorite a show" over a library that has 4.
   await seed({ 'bmb:favorites:guest': pending(L4) });
-  await go('/new');
+  await go('/podcasts');
   await wait(2000);
-  const unresolved = await js('document.body.innerText');
+  const unresolved = await mainText();
   t.equal('signed out, 4 favorites not resolved: no "Nothing to check yet"', /Nothing to check yet/.test(unresolved), false);
   t.equal('...and no "Favorite a show"', /Favorite a show/.test(unresolved), false);
-  t.ok('...the Episodes half says there is nothing to show yet', /No new episodes to show yet\./.test(await panelText()));
+  t.ok('...Podcasts says there is nothing to show yet', /No new episodes to show yet\./.test(unresolved));
 
-  // A half with nothing of its own while the read is held waits, as the page does.
+  // A page with nothing of its own while the read is held waits.
   await seed({ ...signedIn(ALICE), [`bmb:artists:${ALICE.npub}`]: FOLLOW_PUB });
-  await go('/new');
+  await go('/podcasts');
   await wait(3000);
-  const held = await panelText();
-  t.ok('signed in, one artist followed, the read held: the Episodes half waits', /loading your favorites…/.test(held));
+  const held = await mainText();
+  t.ok('signed in, one artist followed, the read held: Podcasts waits', /loading your favorites…/.test(held));
   t.equal('...and does not say "Favorite a show"', /Favorite a show/.test(held), false);
 
-  // A playlist maker is not an artist: the Music half must not go blank.
+  // A playlist maker is not an artist: For you must not go blank.
   await seed({ 'bmb:favorites:guest': favs([PUB]), 'bmb:newmusic:guest': { ...musicRecord([]), makers: [PUB.podcastGuid] } });
-  await go('/new');
-  t.ok('signed out, the only publisher is a playlist maker: open Music', await openHalf('Music'));
+  await go('/music/for-you');
   await wait(1000);
-  t.ok('...the half says how to follow an artist', /Follow an artist with ♡ ARTIST/.test(await panelText()));
+  t.ok('signed out, the only publisher is a playlist maker: For you says how to follow an artist', /Follow an artist with ♡ ARTIST/.test(await mainText()));
 }
 
 // ---------------------------------------------------------------------------
 if (runs(6)) {
-  section('6. The Library switch, and what stayed where it was');
+  section('6. The Music and Library switches, and what left Home');
   // ---------------------------------------------------------------------------
-  // Catches a Library page without the switch, the wrong half marked current,
-  // the new lists left behind on /favorites, and Home losing its playlists.
+  // Catches a Music or Library page without its switch, the wrong page marked
+  // current, the new lists left behind on /favorites, and Home keeping the
+  // links that moved to the Music tab.
   await seed(GUEST_SIX);
-  for (const [path, want] of [['/favorites', 'Favorites'], ['/downloads', 'Downloaded'], ['/playlists', 'Playlists']]) {
+  const MUSIC = [['For you', '/music/for-you'], ['New', '/music'], ['DeMu', '/demu'], ['Playlists', '/playlists']];
+  for (const [path, want] of [['/music/for-you', 'For you'], ['/music', 'New'], ['/demu', 'DeMu'], ['/playlists', 'Playlists']]) {
     await go(path);
-    t.equal(`${path}: the switch, with ${want} current`, [
+    t.equal(`${path}: the Music switch, with ${want} current`, [
+      await js(`[...document.querySelectorAll('nav[aria-label="Music"] a')].map((a) => [a.textContent.trim(), a.getAttribute('href')])`),
+      await musicCurrent(),
+    ], [MUSIC, want]);
+  }
+  for (const [path, want] of [['/favorites', 'Favorites'], ['/downloads', 'Downloaded']]) {
+    await go(path);
+    t.equal(`${path}: the Library switch, with ${want} current`, [
       await js(`[...document.querySelectorAll('nav[aria-label="Library"] a')].map((a) => [a.textContent.trim(), a.getAttribute('href')])`),
       await libraryCurrent(),
-    ], [[['Favorites', '/favorites'], ['Downloaded', '/downloads'], ['Playlists', '/playlists']], want]);
+    ], [[['Favorites', '/favorites'], ['Downloaded', '/downloads']], want]);
   }
   await go('/favorites');
   await wait(1500);
   // On these pages `main li` is the rows, and e2e:favorites counts them so.
-  t.equal('the switch adds nothing to the page\'s `main li` rows', await js(`document.querySelectorAll('nav[aria-label="Library"] li').length`), 0);
+  t.equal('the switches add nothing to the page\'s `main li` rows', await js(`document.querySelectorAll('nav[aria-label="Library"] li, nav[aria-label="Music"] li').length`), 0);
   t.equal('/favorites holds no new-episodes or new-music list', await js(`!!document.querySelector('#fav-new-list, [data-new-music]')`), false);
   await go('/');
-  t.ok('Home keeps its ♫ Music playlists section', await until(`[...document.querySelectorAll('main h2, main h3, main button, main a')].some((x) => /♫\\s*Music playlists/.test(x.textContent))`, 15000));
+  await wait(2000);
+  t.equal('Home has no ♫ Music playlists section and no BROWSE DEMU: both are in the Music tab',
+    await js(`[...document.querySelectorAll('main h2, main h3, main button, main a')].some((x) => /♫\\s*Music playlists|BROWSE DEMU|BROWSE PLAYLISTS/.test(x.textContent))`), false);
 }
 
 // ---------------------------------------------------------------------------
@@ -542,13 +565,14 @@ if (runs(7)) {
   section('7. 390px: nothing overflows, and every target is at least 24 by 24');
   // ---------------------------------------------------------------------------
   // WCAG 2.5.8. A tab or switch link under 24px is a miss a thumb pays for.
+  const SWITCH = 'nav[aria-label="Main"] a, nav[aria-label="Library"] a, nav[aria-label="Music"] a';
   await seed(GUEST_SIX);
-  for (const path of ['/', '/new', '/listen', '/favorites', '/downloads', '/playlists']) {
+  for (const path of ['/', '/music', '/music/for-you', '/podcasts', '/demu', '/listen', '/favorites', '/downloads', '/playlists']) {
     await go(path);
     await wait(800);
     const m = await js(`(() => {
       const de = document.documentElement;
-      const small = [...document.querySelectorAll('nav[aria-label="Main"] a, nav[aria-label="Library"] a, [role="tab"]')]
+      const small = [...document.querySelectorAll('${SWITCH}')]
         .map((e) => { const r = e.getBoundingClientRect(); return [e.textContent.trim().slice(0, 20), Math.round(r.width), Math.round(r.height)]; })
         .filter(([, w, h]) => w < 24 || h < 24);
       return { over: de.scrollWidth > de.clientWidth, small };
@@ -556,23 +580,26 @@ if (runs(7)) {
     t.equal(`${path}: no sideways scroll, no small target`, m, { over: false, small: [] });
   }
 
-  // 320px, the narrowest phone still in use: the five dock labels and the
-  // three Library labels must all be whole on screen. The switch scrolls
-  // sideways when it must, but a cut "PLAYLIS" at rest is a label nobody reads.
+  // 320px, the narrowest phone still in use: the six dock labels and the
+  // switch labels must all be whole on screen. A switch scrolls sideways when
+  // it must, but a cut "PLAYLIS" at rest is a label nobody reads. Each dock
+  // cell must also keep the 44px floor.
   await send('Emulation.setDeviceMetricsOverride', { width: 320, height: 640, deviceScaleFactor: 3, mobile: true });
-  for (const path of ['/new', '/favorites', '/downloads', '/playlists']) {
+  for (const path of ['/music', '/music/for-you', '/podcasts', '/favorites', '/downloads', '/playlists']) {
     await go(path);
     await wait(800);
     const m = await js(`(() => {
       const de = document.documentElement;
       // The dock label is a link's second child; the last is the sr-only count.
-      const labels = [...document.querySelectorAll('nav[aria-label="Main"] a')].map((a) => a.children[1]).filter(Boolean);
-      const cut = [...labels, ...document.querySelectorAll('nav[aria-label="Library"] a, [role="tab"]')]
+      const tabs = [...document.querySelectorAll('nav[aria-label="Main"] a')];
+      const labels = tabs.map((a) => a.children[1]).filter(Boolean);
+      const cut = [...labels, ...document.querySelectorAll('nav[aria-label="Library"] a, nav[aria-label="Music"] a')]
         .filter((e) => { const r = e.getBoundingClientRect(); return r.left < -0.5 || r.right > de.clientWidth + 0.5 || e.scrollWidth > e.clientWidth + 1; })
         .map((e) => e.textContent.trim());
-      return { over: de.scrollWidth > de.clientWidth, cut };
+      const narrow = tabs.filter((a) => a.getBoundingClientRect().width < 44).map((a) => a.textContent.trim());
+      return { over: de.scrollWidth > de.clientWidth, cut, narrow };
     })()`);
-    t.equal(`320px ${path}: no sideways scroll, every label whole`, m, { over: false, cut: [] });
+    t.equal(`320px ${path}: no sideways scroll, every label whole, every tab 44px wide`, m, { over: false, cut: [], narrow: [] });
   }
   await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
 }
@@ -660,7 +687,7 @@ if (runs(8)) {
 
 // ---------------------------------------------------------------------------
 if (runs(9)) {
-  section('9. New shows every row: no page of 12, no SHOW MORE');
+  section('9. Each New list shows every row: no page of 12, no SHOW MORE');
   // ---------------------------------------------------------------------------
   // Chad, 2026-12-05, after a sign-in showed 35 new episodes: "it might as well
   // just load the whole list since that's on one page now." Catches a page cap
@@ -668,10 +695,12 @@ if (runs(9)) {
   const L14 = 'ABCDEFGHIJKLMN'.split('');
   const A14 = Array.from({ length: 14 }, (_, k) => album(k + 1));
   await seed({ 'bmb:favorites:guest': favs([...L14.map(showOf), PUB]), 'bmb:newmarks:guest': episodeRecord(L14), 'bmb:newmusic:guest': musicRecord(A14) });
-  await go('/new');
-  t.equal('Episodes: all 14 rows', await until(`document.querySelectorAll('#fav-new-list li').length === 14`, 20000), true);
-  t.equal('Music: all 14 rows', await until(`document.querySelectorAll('[data-new-music] li').length === 14`, 20000), true);
-  t.equal('no SHOW MORE on either half', await js(`[...document.querySelectorAll('button')].some((b) => /^SHOW MORE/.test(b.textContent.trim()))`), false);
+  await go('/podcasts');
+  t.equal('Podcasts: all 14 rows', await until(`document.querySelectorAll('#fav-new-list li').length === 14`, 20000), true);
+  t.equal('...no SHOW MORE', await js(`[...document.querySelectorAll('button')].some((b) => /^SHOW MORE/.test(b.textContent.trim()))`), false);
+  await go('/music/for-you');
+  t.equal('For you: all 14 rows', await until(`document.querySelectorAll('[data-new-music] li').length === 14`, 20000), true);
+  t.equal('...no SHOW MORE', await js(`[...document.querySelectorAll('button')].some((b) => /^SHOW MORE/.test(b.textContent.trim()))`), false);
 }
 
 // ---------------------------------------------------------------------------
