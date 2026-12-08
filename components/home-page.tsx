@@ -12,13 +12,14 @@ import { AppHeader } from '@/components/app-header';
 import Link from 'next/link';
 import { demuView } from '@/lib/demu-view';
 import { useApp } from '@/lib/store';
-import { loadEpisodeFromFeed, loadFeed, loadPlaylistPage, resolvePodcastByGuid, piMaybeUp, tripPiBreaker } from '@/lib/podcast-meta';
+import { guidAnsweredMissing, loadEpisodeFromFeed, loadFeed, loadPlaylistPage, resolvePodcastByGuid, piMaybeUp, tripPiBreaker } from '@/lib/podcast-meta';
 import { useRouter } from 'next/navigation';
 import { SEARCH_TYPES, isMusicMedium, isPlaylistMedium, linkedShowGuid, readPlaylistParam } from '@/lib/util';
 import type { SearchType } from '@/lib/util';
 
 import { loadCollection } from '@/lib/playlist-collection';
-import { communityIdFromFeedUrl } from '@/lib/curated-playlists';
+import { COMMUNITY_PLAYLISTS_ON, communityIdFromFeedUrl } from '@/lib/curated-playlists';
+import { communityStoreOff } from '@/lib/community/client';
 import type { Podcast } from '@/lib/types';
 import { NO_SELECTION, applyStoreView, backOr, currentEntryView, stepBackToOrigin, syncEntry, viewForEntry } from '@/lib/view-history';
 import type { HomeView } from '@/lib/view-history';
@@ -164,6 +165,19 @@ export function HomePage() {
    * did.
    */
   const [entryResolved, setEntryResolved] = useState(false);
+  /**
+   * A `?playlist=<guid>` link that resolved NOTHING on a deploy with no
+   * community store (alpha until its `COMMUNITY_DB_URL` is set). A playlist
+   * this site hosts is found only through the store (`/api/by-guid`), so the
+   * link fell to Home without a word; now one line says why (#845). Set only
+   * when the store itself answers `configured: false`, never on a miss alone,
+   * and only when `/api/by-guid` ANSWERED not-found: Podcast Index down or a
+   * 429 is not this cause (`guidAnsweredMissing`).
+   */
+  const [playlistLinkOff, setPlaylistLinkOff] = useState(false);
+  // Set once the visitor opens anything: a store answer that lands after that
+  // must not bring the line back on the way home.
+  const playlistLinkSpent = useRef(false);
 
   /**
    * Whether the mount-time restore below has FINISHED — the show, and the
@@ -317,6 +331,12 @@ export function HomePage() {
       // visitor is looking at the browse page and must get the whole one.
       if (cancelled) return;
       setEntryResolved(true);
+      // Only a bare `?playlist=<guid>` (an album's or a show's own link keeps
+      // its old fall to Home), and only where the maker is on at all.
+      const playlistGuid = !params.get('podcast') && !params.get('album') ? readPlaylistParam(params.get('playlist'))?.guid : undefined;
+      if (!podcast && playlistGuid && COMMUNITY_PLAYLISTS_ON && guidAnsweredMissing(playlistGuid)) {
+        void communityStoreOff().then((off) => { if (off && !cancelled && !playlistLinkSpent.current) setPlaylistLinkOff(true); });
+      }
       if (!podcast || useApp.getState().selectedPodcast) return;
       setSelected(podcast);
       if (!episodeGuid) return;
@@ -700,6 +720,8 @@ export function HomePage() {
   const inDiscussion = useApp((s) => !!s.discussionEpisode);
   const inEpisodeDetail = useApp((s) => !!s.selectedEpisode);
   const drilledIn = inDetailView || inEpisodeDetail || inDiscussion;
+  // The line answers the link it came with, once: opening anything clears it.
+  useEffect(() => { if (drilledIn) { playlistLinkSpent.current = true; setPlaylistLinkOff(false); } }, [drilledIn]);
 
   return (
     // NO min-h-screen AND NO BOTTOM PADDING. `<body>` already carries
@@ -750,6 +772,11 @@ export function HomePage() {
           <p className="mt-4 max-w-xl text-sm leading-relaxed text-bone/80">
             Search Podcasting 2.0 shows, stream episodes, and send Lightning boosts straight
             to creators — no account, no middleman.
+          </p>
+        )}
+        {playlistLinkOff && !drilledIn && (
+          <p role="status" data-testid="playlist-link-off" className="mt-4 max-w-xl border border-line px-3 py-2 text-sm leading-relaxed text-bone">
+            Saving playlists is off on this site for now, so this playlist link opens nothing here.
           </p>
         )}
         <div className={`mt-8 max-w-xl ${drilledIn ? 'lg:mt-0' : ''}`}>
