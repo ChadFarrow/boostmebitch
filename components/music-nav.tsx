@@ -17,6 +17,7 @@ import { SectionNav } from './section-nav';
 const PAGES = [
   { id: 'foryou', href: '/music/for-you', label: 'For you' },
   { id: 'new', href: '/music', label: 'New' },
+  { id: 'top', href: '/music/most-favorited', label: 'Top' },
   { id: 'demu', href: '/demu', label: 'DeMu' },
   { id: 'playlists', href: '/playlists', label: 'Playlists' },
   { id: 'saved', href: '/music/saved', label: 'Saved' },

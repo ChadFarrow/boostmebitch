@@ -14,6 +14,7 @@ import { SectionNav } from './section-nav';
  */
 const PAGES = [
   { id: 'foryou', href: '/podcasts', label: 'For you' },
+  { id: 'top', href: '/podcasts/most-favorited', label: 'Top' },
   { id: 'saved', href: '/podcasts/saved', label: 'Saved' },
 ] as const;
 
