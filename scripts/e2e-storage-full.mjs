@@ -360,7 +360,7 @@ await open(['A', 'B']);
     return p ? { text: p.textContent.replace(/\\s+/g, ' ').trim(), link: p.querySelector('[data-no-space-link]')?.getAttribute('href') ?? null } : null;
   })()`, 10000);
   t.equal('the press is refused with this browser\'s numbers, for BOTH episodes', refused, {
-    text: 'No space: this browser lets this site keep up to 5.0 GB, 4.7 GB is in use, and these episodes need 120 MB. Remove a download, then retry. Library › Downloaded',
+    text: 'No space: this browser lets this site keep up to 5.0 GB, 4.7 GB is in use, and these episodes need 120 MB. Remove a download, then retry. Downloads',
     link: '/downloads',
   });
   t.equal('no run started', await js(`!!document.querySelector('[data-batch="running"]')`), false);
@@ -370,7 +370,7 @@ await open(['A', 'B']);
   t.ok('a row\'s own download can be pressed', await pressRowDownload('A'));
   const a = await until(`(() => { const t = ${rowOf('A')}?.querySelector('[role="alert"]')?.textContent; return t || null; })()`, 10000);
   t.equal('...and is refused the same way, for THIS episode', await rowSays('A'), {
-    text: 'No space: this browser lets this site keep up to 5.0 GB, 4.7 GB is in use, and this episode needs 60 MB. Remove a download, then retry. Library › Downloaded',
+    text: 'No space: this browser lets this site keep up to 5.0 GB, 4.7 GB is in use, and this episode needs 60 MB. Remove a download, then retry. Downloads',
     link: '/downloads',
   });
   t.ok('(it said something)', !!a);
@@ -432,8 +432,8 @@ await open(['A', 'B', 'C', 'D']);
   const says = { B: await rowSays('B'), C: await rowSays('C'), D: await rowSays('D') };
   t.ok('B, which ran, says no space', /^No space: this device refused to save it\./.test(says.B?.text ?? '') && says.B?.link === '/downloads', says.B);
   t.equal('C and D, which waited, are refused without spending anything', { C: says.C, D: says.D }, {
-    C: { text: 'Not started: no space for downloads. Remove a download, then retry. Library › Downloaded', link: '/downloads' },
-    D: { text: 'Not started: no space for downloads. Remove a download, then retry. Library › Downloaded', link: '/downloads' },
+    C: { text: 'Not started: no space for downloads. Remove a download, then retry. Downloads', link: '/downloads' },
+    D: { text: 'Not started: no space for downloads. Remove a download, then retry. Downloads', link: '/downloads' },
   });
   t.equal('only B was requested: C and D never were', ['B', 'C', 'D'].map(asksFor), [1, 0, 0]);
   // A direct download cannot go on from saved bytes, so a refusal keeps no row:
@@ -513,7 +513,7 @@ await openAlbum(['X', 'Y']);
   await pressAlbum();
   const refused = await until(albumAlert('/No space/'), 10000);
   t.equal('the album press is refused with the numbers, for "these tracks", the way out, in the stop red', refused, {
-    text: 'No space: this browser lets this site keep up to 5.0 GB, 4.7 GB is in use, and these tracks need 120 MB. Remove a download, then retry. Library › Downloaded',
+    text: 'No space: this browser lets this site keep up to 5.0 GB, 4.7 GB is in use, and these tracks need 120 MB. Remove a download, then retry. Downloads',
     link: '/downloads',
     stop: true,
   });
@@ -534,7 +534,7 @@ await openAlbum(['X', 'Y', 'Z']);
   await pressAlbum();
   const failed = await until(albumAlert('/could not download/'), 30000);
   t.ok('the album says 2 tracks could not download, with the no-space sentence, the way out and the stop red',
-    /^2 tracks could not download: No space: this device refused to save it\. .* Library › Downloaded$/.test(failed?.text ?? '')
+    /^2 tracks could not download: No space: this device refused to save it\. .* Downloads$/.test(failed?.text ?? '')
       && failed?.link === '/downloads' && failed?.stop === true, failed);
   t.equal('X is on the device; Y is not (nothing partial)', await stored(), ['X:3000000']);
   t.equal('...and no part of Y is left behind', await leftovers(), []);

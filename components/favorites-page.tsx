@@ -2,7 +2,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { Event as NostrEvent } from 'nostr-tools';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
 import { clearShowSelection, useApp } from '@/lib/store';
 import { storage, type FavView } from '@/lib/storage';
 import { BRAND } from '@/lib/brand';
@@ -25,7 +24,7 @@ import {
 import { getErrorMessage } from '@/lib/util';
 import { closedService, itemOnClosedHost } from '@/lib/moved-feeds';
 import {
-  loadEpisodeFromFeed, lookupFeedGuids, resolveEpisodeByGuid, resolvePodcastByGuid,
+  lookupFeedGuids, resolveEpisodeByGuid, resolvePodcastByGuid,
   warmEpisodeCache, warmPodcastCache,
 } from '@/lib/podcast-meta';
 import { FavoritesSyncNotice } from '@/components/favorites-sync-notice';
@@ -91,11 +90,6 @@ export function FavoritesPage() {
   const checking = useApp(
     (s) => !!s.identity && (s.favoritesSync === 'idle' || s.favoritesSync === 'loading'),
   );
-  const selectPodcast = useApp((s) => s.selectPodcast);
-  const setShowOrigin = useApp((s) => s.setShowOrigin);
-  const syncSelectedPodcast = useApp((s) => s.syncSelectedPodcast);
-  const openEpisode = useApp((s) => s.openEpisode);
-  const router = useRouter();
 
   // `mounted` gate, for the reason <AuthControl> and the old home-page panel
   // both document: lib/store.ts hydrates `favorites` from localStorage at
@@ -120,6 +114,31 @@ export function FavoritesPage() {
     setView(next);
     storage.favView.set(next);
   }
+
+  // A Saved page's `ALL N →` lands here with the filter it counted:
+  // `?tab=<medium key>&split=feeds|items` (`components/saved-page.tsx`). Applied
+  // ONCE, as if the reader had pressed that filter, so it is remembered like a
+  // press and the controls show it. Read from `window.location`, not
+  // `useSearchParams`, which would need a Suspense boundary around the page. A
+  // tab the library does not hold falls to All by the derivation below. The
+  // params are then dropped from the address, so a reload keeps whatever the
+  // reader chose after landing rather than the link's filter. Only a value
+  // shaped like a `groupByMedium` key is kept: `bmb:fav_view` is a setting, and
+  // a setting displaces caches when space is short, so a link must not be able
+  // to park kilobytes there (security review of #852).
+  useEffect(() => {
+    const p = new URLSearchParams(window.location.search);
+    const raw = p.get('tab');
+    if (raw === null) return;
+    window.history.replaceState(window.history.state, '', window.location.pathname);
+    const tab = raw.trim().toLowerCase();
+    if (!/^~?[a-z0-9][a-z0-9._-]{0,39}$/.test(tab)) return;
+    const s = p.get('split');
+    const split: 'feeds' | 'items' | 'all' = s === 'feeds' || s === 'items' ? s : 'all';
+    const next = { ...storage.favView.get(), tab, split };
+    setView(next);
+    storage.favView.set(next);
+  }, []);
 
   // Counts presses of the quick buttons. The scroll has to wait for the commit,
   // because the press is what changes how much sits below the controls: on the
@@ -241,55 +260,8 @@ export function FavoritesPage() {
   // The show handoff — `openFeed` sets the selection, records where the show
   // page's back control returns to, and goes home. One copy, shared with /new
   // (lib/use-list-handoff.ts, which carries the reasoning).
-  const { openFeed } = useListHandoff(FAVORITES_ORIGIN);
+  const { openFeed, openItem } = useListHandoff(FAVORITES_ORIGIN);
 
-  /**
-   * Open a favorited item. Same handoff, one step longer.
-   *
-   * The show goes up FIRST and unconditionally: it is what the user sees while
-   * the feed loads, it is where they land if the episode can't be found, and
-   * `selectPodcast` clears `selectedEpisode`, so opening the episode before it
-   * would immediately undo itself. It also means `<EpisodeList>` mounts on `/`
-   * and fetches the same feed alongside this call — that looks like waste and
-   * isn't, because `<EpisodeList>` is the only writer of `episodeQueue`, which
-   * is what `<TransportControls>` computes prev/next from.
-   */
-  async function openItem(ep: FavoriteEpisode) {
-    const { feedGuid } = ep;
-    // feedId is present for anything this device resolved through PI. An entry
-    // synced from another app before its backfill ran has only the guid, so
-    // fall back to resolving it on demand.
-    if (!feedGuid) return;
-    const podcast: Podcast | null = ep.feedId
-      ? {
-          id: ep.feedId,
-          podcastGuid: feedGuid,
-          title: ep.podcastTitle ?? ep.title ?? '',
-          image: ep.image,
-          url: ep.feedUrl,
-        }
-      : await resolvePodcastByGuid(feedGuid);
-    if (!podcast) return;
-    selectPodcast(podcast);
-    setShowOrigin(FAVORITES_ORIGIN); // see `openFeed` in lib/use-list-handoff.ts
-    router.push('/');
-    const loaded = await loadEpisodeFromFeed(podcast.id, ep.itemGuid);
-    if (!loaded) return;
-    // A second tap (or a tap on BACK) during the fetch must win — otherwise a
-    // slow response drags the user into an episode of a show they already left.
-    // Compares ids, not mount identity, so it holds across the navigation.
-    const selected = useApp.getState().selectedPodcast;
-    if (!selected || selected.id !== podcast.id) return;
-    // Fill in the RSS-derived funding/medium/podroll the by-guid resolve
-    // doesn't carry, so the episode page shows the same SUPPORT link it would
-    // if opened from the show.
-    syncSelectedPodcast(loaded.podcast);
-    // No episode means the feed doesn't list this guid (PI returns the latest
-    // 50), which is a real state for an old favorite. The show page is already
-    // on screen — leave them there rather than assembling an episode out of the
-    // display cache.
-    if (loaded.episode) openEpisode(loaded.episode);
-  }
 
   // The "show N more …" nouns follow the SECTION's medium, not the tab. Under
   // `all` the tab knows no medium and had to say "favorites"; a section does

@@ -1,9 +1,10 @@
 import Link from 'next/link';
 
 /**
- * One row of links over the pages a dock tab owns: the Library switch
- * (`<LibraryNav>`) and the Music switch (`<MusicNav>`). One drawing, so the two
- * switches cannot drift apart.
+ * One row of links over the pages a dock tab owns: the Music switch
+ * (`<MusicNav>`), the Podcasts switch (`<PodcastsNav>`), and the pair over
+ * /favorites and /downloads (`<LibraryNav>`). One drawing, so the switches
+ * cannot drift apart.
  *
  * LINKS, NOT ARIA TABS. Each half is its own page with its own URL, so a
  * `role="tablist"` would promise arrow-key panel switching that a navigation
@@ -14,12 +15,15 @@ import Link from 'next/link';
  * Rendered by each route file under `<AppHeader>`, above the page body, so the
  * pages start at the same place and the switch does not move between them.
  *
- * NARROWER BELOW 360px. At `px-3.5` and `tracking-widest` the Library labels
+ * NARROWER ON A PHONE. At `px-3.5` and `tracking-widest` the Library labels
  * needed about 320px, and a 320px phone has 288px inside the page padding, so
- * "PLAYLISTS" sat cut at the edge of the scroll strip. Below 360px the padding
- * and the letter spacing step down one size, and the bar's inset follows the
- * padding; from 360px up the switch is drawn as `<UnderlineTabs>` is
- * (`e2e:layout` measures 320px).
+ * "PLAYLISTS" sat cut at the edge of the scroll strip. Since Music gained a
+ * fifth page (Saved, 2026-12-08) its labels need about 375px at that size and
+ * cut "SAVED" at 390px too. So the padding steps: `px-1.5` and
+ * `tracking-wider` below 360px, `px-2` from 360px, and `px-3.5` (as
+ * `<UnderlineTabs>` is drawn) from 430px; the bar's inset and the dot follow
+ * the padding. `e2e:layout` section 7 measures every label whole against the
+ * STRIP's box at 320, 360 and 390px.
  *
  * PLAIN LINKS IN THE NAV, NOT A `<ul>`. On these pages `main li` is the page's
  * rows — the favorites, the downloads, the playlists — and the e2e scripts
@@ -53,7 +57,7 @@ export function SectionNav<Id extends string>({ label, pages, active, marks }: {
             key={p.id}
             href={p.href}
             aria-current={on ? 'page' : undefined}
-            className={`relative shrink-0 flex items-center h-11 px-2 min-[360px]:px-3.5 text-xs font-semibold uppercase tracking-wider min-[360px]:tracking-widest whitespace-nowrap transition ${
+            className={`relative shrink-0 flex items-center h-11 px-1.5 min-[360px]:px-2 min-[430px]:px-3.5 text-xs font-semibold uppercase tracking-wider min-[360px]:tracking-widest whitespace-nowrap transition ${
               on ? 'text-bone' : 'text-muted hover:text-bone'
             }`}
           >
@@ -63,7 +67,7 @@ export function SectionNav<Id extends string>({ label, pages, active, marks }: {
                 <span
                   aria-hidden="true"
                   data-new-mark
-                  className="absolute top-2.5 right-0.5 min-[360px]:right-1.5 h-1.5 w-1.5 rounded-full bg-bolt"
+                  className="absolute top-2.5 right-0 min-[360px]:right-0.5 min-[430px]:right-1.5 h-1.5 w-1.5 rounded-full bg-bolt"
                 />
                 <span className="sr-only">, {mark} new</span>
               </>
@@ -71,7 +75,7 @@ export function SectionNav<Id extends string>({ label, pages, active, marks }: {
             {/* `bottom-0`, not `-bottom-px` — `<UnderlineTabs>` says why:
                 a bar below the box is a pixel of vertical scroll in an
                 `overflow-x-auto` strip. */}
-            {on && <span aria-hidden className="absolute left-2 right-2 min-[360px]:left-3.5 min-[360px]:right-3.5 bottom-0 h-0.5 bg-bolt" />}
+            {on && <span aria-hidden className="absolute left-1.5 right-1.5 min-[360px]:left-2 min-[360px]:right-2 min-[430px]:left-3.5 min-[430px]:right-3.5 bottom-0 h-0.5 bg-bolt" />}
           </Link>
         );
       })}

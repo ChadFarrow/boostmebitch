@@ -11,7 +11,7 @@ import Link from 'next/link';
 export function NoSpaceLink() {
   return (
     <Link href="/downloads" data-no-space-link className="underline underline-offset-2 whitespace-nowrap">
-      Library › Downloaded
+      Downloads
     </Link>
   );
 }
