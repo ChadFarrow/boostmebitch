@@ -13,7 +13,7 @@ import {
 } from '@/lib/favorites-audit';
 import {
   fetchFavoritesList, hydrateFavorites, publishFavoritesTags, resolvePublishRelays,
-  syncFavoritesNow,
+  syncFavoritesNow, WrongSignerError,
 } from '@/lib/nostr';
 import {
   EMPTY_PARSED, baselineOfList, checkRestore, massRemoval, parseFavoritesList, repairsProblem,
@@ -723,6 +723,17 @@ function RestoreBackup() {
           + 'The list on screen is what the relays now hold.',
       });
     } catch (e) {
+      // The signer changed accounts by itself (an extension or a remote
+      // signer can). Nothing went out, so the relay advice below does not
+      // apply: say what to change instead.
+      if (e instanceof WrongSignerError) {
+        setMsg({
+          tone: 'no',
+          text: 'Your signer answered with another account\'s key, so nothing was published. '
+            + 'Switch your signer back to this account, then try again.',
+        });
+        return;
+      }
       setMsg({
         tone: 'no',
         text: `${getErrorMessage(e, 'The restore failed.')} `

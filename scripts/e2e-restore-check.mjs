@@ -440,7 +440,15 @@ try {
   t.ok('RESTORE answered', answered);
   t.equal('nothing reached the relay', published.length, before);
   t.equal('no event signed by B\'s key', published.slice(before).filter((e) => e.pubkey === getPublicKey(skB)).length, 0);
-  t.ok('the window says why', text5.includes('another account') && !text5.includes('Restored '), text5.slice(0, 400));
+  t.ok('the window says why, and what to do', text5.includes('another account\'s key, so nothing was published') && text5.includes('Switch your signer back') && !text5.includes('Restored '), text5.slice(0, 400));
+  await js(`[...document.querySelectorAll('[data-fav-settings] p, [data-fav-settings] div')].filter((n) => n.textContent.includes('another account')).at(-1)?.scrollIntoView({ block: 'center' })`);
+  await wait(200);
+  await shot('wrong-key-desktop');
+  await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
+  await wait(300);
+  await js(`[...document.querySelectorAll('[data-fav-settings] p, [data-fav-settings] div')].filter((n) => n.textContent.includes('another account')).at(-1)?.scrollIntoView({ block: 'center' })`);
+  await wait(200);
+  await shot('wrong-key-phone');
 } catch (e) {
   t.fail('the run threw', e?.stack ?? String(e));
 } finally {
