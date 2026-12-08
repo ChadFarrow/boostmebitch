@@ -9,8 +9,9 @@
 // dropping every tie at the cut; Music lists every album with 2 or more.
 import {
   MOST_FAVORITED_COPY_VERSION, MOST_FAVORITED_STALE_MS, countFavorites, mostFavoritedRows, parseMostFavoritedCopy, favoriteGuids, mostFavoritedMayReplace, mostFavoritedSide,
-  musicMostFavorited, newestPerAuthor, podcastsMostFavorited, profileHasName,
+  musicMostFavorited, newestPerAuthor, podcastsMostFavorited, profileHasName, mostFavoritedListed, mostFavoritedAdminList,
 } from '../lib/most-favorited.ts';
+import { demuAlbumKey } from '../lib/demu-admin.ts';
 import { importFreeProblems, explainImportFree } from './import-free.mjs';
 
 let failures = 0;
@@ -134,6 +135,11 @@ equal('music is Music; musicL and publisher are neither; anything else, and none
   equal('another version, a missing list or bad health is no copy',
     [{ ...copy, v: 0 }, { ...copy, music: null }, { ...copy, health: { ...health, authors: -1 } }, null, 'x', []].map(parseMostFavoritedCopy),
     [null, null, null, null, null, null]);
+  const cand = { ...copy, podcastCandidates: [row, { ...row, guid: 'g2', id: 8, count: 2 }] };
+  equal('the uncut candidates come back too (an added field: version 1 still means the cut list)',
+    parseMostFavoritedCopy(JSON.parse(JSON.stringify(cand))), cand);
+  equal('candidates that are not a list are left out, and the copy still reads',
+    parseMostFavoritedCopy({ ...copy, podcastCandidates: 'x' }), copy);
   equal('a bad row drops and the rest stay; an unknown field is not carried',
     parseMostFavoritedCopy({ ...copy, podcasts: [row, { ...row, id: 0 }, { ...row, count: 1 }, { ...row, guid: '' }, { ...row, image: 7 }, { ...row, pubkey: 'npub1x' }] }).podcasts,
     [row, { ...row, image: undefined }, row].map((r) => JSON.parse(JSON.stringify(r))));
@@ -145,6 +151,49 @@ equal('music is Music; musicL and publisher are neither; anything else, and none
   equal('the page keeps good rows in order and drops the rest', mostFavoritedRows([row, { ...row, id: 'x' }, null, { ...row, guid: 'g2', count: 2 }]),
     [row, { ...row, guid: 'g2', count: 2 }]);
   equal('a list that is not a list is no rows', [mostFavoritedRows(undefined), mostFavoritedRows({ 0: row })], [[], []]);
+}
+
+// ── Chad's red X's on Top: the DeMu album X's, Podcasts cut AFTER them ────────
+{
+  // Top keys a row as the DeMu lists key an album, so one X is one row of demu_hides.
+  const key = (r) => demuAlbumKey({ id: r.id, podcastGuid: r.guid });
+  equal('one feed, one key: a Top row (lower-case guid) and a roster album (PI\'s guid, any case)',
+    [key({ id: 5, guid: 'aa11bb22-0000-4000-8000-00000000abcd' }), demuAlbumKey({ id: 5, podcastGuid: 'AA11BB22-0000-4000-8000-00000000ABCD' })],
+    ['aa11bb22-0000-4000-8000-00000000abcd', 'aa11bb22-0000-4000-8000-00000000abcd']);
+  const show = (n, count) => ({ guid: `p${String(n).padStart(2, '0')}`, id: 100 + n, title: `Show ${String(n).padStart(2, '0')}`, count });
+  // Eleven shows tied at 2: the cut lists none. One X: ten remain, and all ten list.
+  const tied = Array.from({ length: 11 }, (_, i) => show(i + 1, 2));
+  const copy = { podcasts: [], podcastCandidates: tied, music: [] };
+  equal('eleven shows tied at 2 and no X: none listed (every tie at the cut drops)', mostFavoritedListed(copy, () => false).podcasts, []);
+  const x1 = new Set([key(tied[3])]);
+  const listed = mostFavoritedListed(copy, (r) => x1.has(key(r))).podcasts;
+  equal('eleven tied at 2 and one X: the other ten list (the cut runs after the X)', listed.map((r) => r.title), tied.filter((_, i) => i !== 3).map((r) => r.title));
+  // Twelve shows: one at 5, the rest at 3 or 2. An X on the top show lets the next move up.
+  const ranked = [show(1, 5), ...Array.from({ length: 9 }, (_, i) => show(i + 2, 3)), show(11, 2), show(12, 2)];
+  const r0 = mostFavoritedListed({ podcasts: [], podcastCandidates: ranked, music: [] }, () => false).podcasts;
+  equal('no X: the ten at 3 or more, highest first', r0.map((r) => r.count), [5, 3, 3, 3, 3, 3, 3, 3, 3, 3]);
+  const xTop = new Set([key(ranked[0])]);
+  const r1 = mostFavoritedListed({ podcasts: [], podcastCandidates: ranked, music: [] }, (r) => xTop.has(key(r))).podcasts;
+  equal('an X on the top show: the nine at 3 and the two at 2 make 11, so the cut keeps the nine', r1.map((r) => r.title), ranked.slice(1, 10).map((r) => r.title));
+  // A copy from before the candidates (the cut list only): an X still takes its row out.
+  const old = { podcasts: r0, music: [] };
+  equal('an older copy with no candidates: the X still hides its show from the cut list',
+    mostFavoritedListed(old, (r) => xTop.has(key(r))).podcasts.map((r) => r.title), r0.slice(1).map((r) => r.title));
+  const album = (n, count) => ({ guid: `m${n}`, id: 200 + n, title: `Album ${n}`, count, medium: 'music' });
+  const music = [album(1, 4), album(2, 3), album(3, 2)];
+  const xa = new Set([key(music[1])]);
+  equal('Music: an X takes its album out, the rest stay in order', mostFavoritedListed({ podcasts: [], music }, (r) => xa.has(key(r))).music.map((r) => r.title), ['Album 1', 'Album 3']);
+
+  // The admin list: what Top shows, and every candidate an X hides, each with its key.
+  const admin = mostFavoritedAdminList({ podcasts: [], podcastCandidates: ranked, music }, key, new Set([key(ranked[0]), key(ranked[11]), key(music[1])]));
+  // X's on Show 01 (5) and Show 12 (2) leave ten: nine at 3 and Show 11 at 2, so all ten list.
+  equal('admin Podcasts: what Top lists, and each X\'d show (one at the bottom too), highest first',
+    admin.podcasts.map((r) => [r.title, r.hidden]),
+    [['Show 01', true], ...ranked.slice(1, 11).map((r) => [r.title, false]), ['Show 12', true]]);
+  equal('admin Music: every album, with its X', admin.music.map((r) => [r.title, r.hidden]), [['Album 1', false], ['Album 2', true], ['Album 3', false]]);
+  equal('each admin row carries the key the X is saved under', admin.music[1].key, key(music[1]));
+  equal('the counts: shown on Top and hidden by an X', [admin.shown, admin.hidden], [{ podcasts: 10, music: 2 }, { podcasts: 2, music: 1 }]);
+  check('an admin row names no person: only the total', admin.podcasts.every((r) => Object.keys(r).every((k) => ['guid', 'id', 'title', 'author', 'image', 'artwork', 'medium', 'count', 'key', 'hidden'].includes(k))), admin.podcasts[0]);
 }
 
 console.log(failures ? `\n${failures} most-favorited check(s) FAILED` : '\nall most-favorited checks pass');

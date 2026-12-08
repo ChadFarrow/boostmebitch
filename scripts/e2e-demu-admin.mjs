@@ -1,8 +1,10 @@
-// e2e for /admin's DeMu and New music lists and Chad's red X's (lib/demu-admin.ts,
-// lib/demu-admin-api.ts, lib/demu-hides-store.ts, docs/ui.md "Admin page"), in a
-// real browser, against a local dev server and a LOCAL Postgres. The two tabs save
-// into ONE set of X's; the New music section proves an X made on one tab hides on
-// both pages and comes off from the other tab.
+// e2e for /admin's DeMu, New music and Top lists and Chad's red X's (lib/demu-admin.ts,
+// lib/demu-admin-api.ts, lib/demu-hides-store.ts, lib/most-favorited-admin.ts,
+// docs/ui.md "Admin page"), in a real browser, against a local dev server and a LOCAL
+// Postgres. The three tabs save into ONE set of X's; the New music section proves an X
+// made on one tab hides on both pages and comes off from the other tab, and the Top
+// section proves the same for Podcasts › Top and Music › Top. The dev server counts Top
+// from the real public relays (read only), so the Top section waits for that count.
 //
 // Needs a dev server started with, on the command line (never in .env.local):
 //   COMMUNITY_DB_URL=postgres://postgres:test@localhost:54329/postgres
@@ -14,14 +16,15 @@
 // that is not on this machine (scripts/local-target.mjs). The dev server asks
 // the real Podcast Index for the DeMu roster.
 //
-// APP_URL overrides the server, on this machine only.
+// APP_URL overrides the server, on this machine only. SHOT_DIR=/some/dir also writes
+// screenshots of the Top tab there (phone and desktop, with one X).
 //
 // `--db-down`: the second half, against a server whose COMMUNITY_DB_URL points at
 // a port nothing serves (`postgres://postgres:test@localhost:1/postgres`): the
 // public list still answers, `no-store`.
 //
 // `--off`: production's setup, a server WITHOUT NEXT_PUBLIC_COMMUNITY_PLAYLISTS=on
-// and with the same ADMIN_NPUBS (lib/admin-gate.ts): /admin has the DeMu and New music tabs alone,
+// and with the same ADMIN_NPUBS (lib/admin-gate.ts): /admin has the DeMu, New music and Top tabs alone,
 // it loads, and nothing reads the playlists admin route.
 // `--off-no-admin`: the Buddy deploy's setup, switch off and NO ADMIN_NPUBS: /admin
 // and /api/demu/admin are a 404. Neither mode touches the database.
@@ -30,6 +33,8 @@ import { localAppUrl, localDbUrl } from './local-target.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19 } from 'nostr-tools';
 import { getToken } from 'nostr-tools/nip98';
 import pg from 'pg';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 const APP = localAppUrl('http://127.0.0.1:5137');
 await requireApp(APP, `Nothing is serving ${APP}. Start the dev server (see the top of this file).`);
@@ -61,6 +66,7 @@ const demuIds = async () => {
 if (process.argv.includes('--off-no-admin')) {
   t.equal('switch off, no admin named: /admin is a 404', (await fetch(`${APP}/admin`)).status, 404);
   t.equal('and /api/demu/admin, signed by the test admin key, is a 404 too', (await call('GET', '/api/demu/admin')).status, 404);
+  t.equal('and /api/most-favorited/admin is a 404 too', (await call('GET', '/api/most-favorited/admin')).status, 404);
   console.log(`\n${t.count - t.fails}/${t.count} passed`);
   process.exit(t.fails ? 1 : 0);
 }
@@ -71,6 +77,14 @@ if (process.argv.includes('--db-down')) {
   t.ok('database down: the answer is no-store, so no CDN keeps a list that may show what Chad hid', /no-store/.test(d.cache ?? ''), d.cache);
   const g = await call('GET', '/api/demu/admin');
   t.ok('database down: /admin says it could not read (a 500), never an empty list of X\'s', g.status === 500, `status ${g.status}`);
+  let top = null;
+  for (let i = 0; i < 10 && top?.status !== 200; i++) {
+    const r = await fetch(`${APP}/api/most-favorited`, { headers: { 'x-real-ip': IP } });
+    top = { status: r.status, cache: r.headers.get('cache-control') };
+    if (top.status !== 200) await wait(3000);
+  }
+  t.ok('database down: /api/most-favorited still answers, no-store (Top\'s X\'s were not read)', top?.status === 200 && /no-store/.test(top.cache ?? ''), JSON.stringify(top));
+  t.ok('database down: the Top tab\'s read says it could not read (a 500)', (await call('GET', '/api/most-favorited/admin')).status === 500);
   console.log(`\n${t.count - t.fails}/${t.count} passed`);
   await exit(t.fails ? 1 : 0);
 }
@@ -149,6 +163,14 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
   })();
 ` });
 
+const SHOT_DIR = process.env.SHOT_DIR;
+if (SHOT_DIR) mkdirSync(SHOT_DIR, { recursive: true });
+async function shot(name) {
+  if (!SHOT_DIR) return;
+  const r = await send('Page.captureScreenshot', { format: 'png' });
+  writeFileSync(join(SHOT_DIR, `${name}.png`), Buffer.from(r.result.data, 'base64'));
+}
+
 const waitFor = async (expr, ms = 30000) => {
   const end = Date.now() + ms;
   while (Date.now() < end) { if (await js(`!!(${expr})`)) return true; await wait(250); }
@@ -176,7 +198,7 @@ const signIn = async () => {
 const openAdmin = async () => {
   await send('Page.navigate', { url: `${APP}/admin` });
   t.ok('/admin opens on the Playlists tab', await waitFor(isSelected('Playlists'), 30000));
-  t.equal('five tabs: Playlists, DeMu, New music, Banned, Not in PI', await js(`[...document.querySelectorAll('[role=tab]')].map((b) => b.textContent.trim())`), ['Playlists', 'DeMu', 'New music', 'Banned', 'Not in PI']);
+  t.equal('six tabs: Playlists, DeMu, New music, Top, Banned, Not in PI', await js(`[...document.querySelectorAll('[role=tab]')].map((b) => b.textContent.trim())`), ['Playlists', 'DeMu', 'New music', 'Top', 'Banned', 'Not in PI']);
   await wait(1500);
   t.equal('the DeMu list is neither drawn nor read before its tab opens', [await js(`!!${SECTION}`), await reads('/api/demu/admin')], [false, 0]);
   const before = signs;
@@ -199,7 +221,7 @@ if (OFF) {
   // A hash that names a tab this deploy does not have opens the one it has.
   await send('Page.navigate', { url: `${APP}/admin#playlists` });
   t.ok('switch off: /admin#playlists opens the DeMu tab', await waitFor(isSelected('DeMu'), 30000));
-  t.equal('switch off: the two red X tabs only, DeMu and New music', await js(`[...document.querySelectorAll('[role=tab]')].map((b) => b.textContent.trim())`), ['DeMu', 'New music']);
+  t.equal('switch off: the red X tabs only, DeMu, New music and Top', await js(`[...document.querySelectorAll('[role=tab]')].map((b) => b.textContent.trim())`), ['DeMu', 'New music', 'Top']);
   t.ok('switch off: the DeMu list loads by itself', await waitFor(`document.querySelector('[data-testid=admin-demu-count]')`, 45000));
   await wait(1000);
   t.equal('switch off: one signature, and no read of the playlists admin route', [signs - s0, await reads('/api/community-playlists')], [1, 0]);
@@ -411,6 +433,94 @@ const nmGroupRow = (label) => `[...document.querySelectorAll('[data-testid=admin
   await settled();
   t.ok('and it comes off from the DeMu tab', (await rowsInDb()).length === 0 && (await newMusicIds()).ids.has(target.id));
   await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+}
+
+// ---- Top: the same X's, picked from Podcasts › Top and Music › Top --------------------------
+const mostFav = async () => {
+  const r = await fetch(`${APP}/api/most-favorited`, { headers: { 'x-real-ip': IP, 'cache-control': 'no-cache' } });
+  return { status: r.status, cache: r.headers.get('cache-control'), body: r.status === 200 ? await r.json() : null };
+};
+const TOPS = '[data-testid=admin-top]';
+const topBox = (id) => `[...document.querySelectorAll('${TOPS} [data-testid=admin-top-row]')].find((li) => li.querySelector('a')?.href === 'https://podcastindex.org/podcast/${id}')?.querySelector('[data-testid=demu-x]')`;
+const ids = (rows) => rows.map((r) => r.id);
+{
+  t.equal('Top: an unsigned GET is a 401', (await call('GET', '/api/most-favorited/admin', { sk: null })).status, 401);
+  t.equal('Top: a non-admin key is a 403', (await call('POST', '/api/most-favorited/admin', { sk: OTHER_SK, body: { key: 'x', hidden: true } })).status, 403);
+  const codes = [];
+  for (const body of [{ key: '', hidden: true }, { key: 'x'.repeat(201), hidden: true }, { key: 'x', hidden: 'yes' }]) {
+    codes.push((await call('POST', '/api/most-favorited/admin', { body })).status);
+  }
+  t.equal('Top: an empty or 201-character key, a non-boolean hidden: 400 each', codes, [400, 400, 400]);
+  // The dev server counts from the real relays: the first read may wait for that count.
+  let top = null;
+  for (let i = 0; i < 15 && !top?.answered; i++) { top = (await call('GET', '/api/most-favorited/admin')).body; if (!top?.answered) await wait(3000); }
+  t.ok('Top: the admin list answers the count', top?.answered === true && top.podcasts.length > 0, JSON.stringify(top?.shown));
+  const pub0 = await mostFav();
+  t.equal('Top: no X yet, so it lists exactly what /api/most-favorited serves',
+    [ids(top.podcasts), ids(top.music), top.hidden], [ids(pub0.body.podcasts), ids(pub0.body.music), { podcasts: 0, music: 0 }]);
+  t.ok('Top: an admin row carries a total and no person', [...top.podcasts, ...top.music].every((r) => Object.keys(r).every((k) => ['key', 'hidden', 'id', 'title', 'author', 'count'].includes(k))));
+  t.ok('Top: no X saved, so the public lists are CDN-cacheable', /s-maxage/.test(pub0.cache ?? ''), pub0.cache);
+  const notListed = await call('POST', '/api/most-favorited/admin', { body: { key: 'not-a-feed-on-top', hidden: true } });
+  t.equal('Top: an X on a feed Top does not carry: 404, nothing saved', [notListed.status, (await rowsInDb()).length], [404, 0]);
+
+  // The page: its own tab, one signature, a show X'd and taken off by a click.
+  await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+  const s0 = signs;
+  await press(tabSel('Top'));
+  t.ok('the Top tab loads its list', await waitFor(`document.querySelector('[data-testid=admin-top-count]')`, 45000));
+  t.equal('with ONE signature, and the hash #top', [signs - s0, await js(`location.hash`)], [1, '#top']);
+  t.equal('it draws a row per show and album', await js(`document.querySelectorAll('${TOPS} [data-testid=admin-top-row]').length`), top.podcasts.length + top.music.length);
+  t.ok('390 px: no horizontal overflow', await js(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`));
+  t.equal('390 px: every box is at least 24x24', await js(`[...document.querySelectorAll('${TOPS} [data-testid=demu-x]')]
+    .map((e) => e.getBoundingClientRect()).filter((r) => r.width > 0 && (r.width < 24 || r.height < 24)).length`), 0);
+  // A title link is one line of text, as on the DeMu tab: WCAG 2.5.8's spacing exception,
+  // so the centres of two links are at least 24 px apart.
+  t.equal('390 px: the title links are at least 24 px apart (WCAG 2.5.8 spacing)', await js(`(() => {
+    const c = [...document.querySelectorAll('${TOPS} [data-testid=admin-top-row] a')].map((e) => e.getBoundingClientRect())
+      .filter((r) => r.width > 0).map((r) => [r.left + r.width / 2, r.top + r.height / 2]);
+    let close = 0;
+    for (let i = 0; i < c.length; i++) for (let j = i + 1; j < c.length; j++) if (Math.hypot(c[i][0] - c[j][0], c[i][1] - c[j][1]) < 24) close++;
+    return close; })()`), 0);
+  const show = top.podcasts[0];
+  const s1 = signs;
+  await press(topBox(show.id));
+  await settled();
+  t.equal(`an X on the top show (${show.title}): one signature, the box checked`, [signs - s1, await js(`${topBox(show.id)}?.getAttribute('aria-checked')`)], [1, 'true']);
+  t.ok('the database has it as an ALBUM row, by the DeMu album key', (await rowsInDb()).some((r) => r.kind === 'album' && r.key === show.key));
+  await js(`window.scrollTo(0, 0); 1`);
+  await shot('admin-top-phone');
+  await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+  await wait(400);
+  await shot('admin-top-desktop');
+  await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+  await wait(400);
+  const pub1 = await mostFav();
+  t.ok('/api/most-favorited no longer lists the show', !ids(pub1.body.podcasts).includes(show.id));
+  const after = (await call('GET', '/api/most-favorited/admin')).body;
+  t.equal('and the admin list agrees with it: the cut ran after the X', ids(after.podcasts.filter((r) => !r.hidden)), ids(pub1.body.podcasts));
+  t.ok('the X is drawn on the DeMu tab as one "not on this list" (one spam list)',
+    (await call('GET', '/api/demu/admin')).body.orphans.some((o) => o.kind === 'album' && o.key === show.key));
+  const s2 = signs;
+  await press(topBox(show.id));
+  await settled();
+  t.equal('the X comes off from the Top tab: one signature, the box clear', [signs - s2, await js(`${topBox(show.id)}?.getAttribute('aria-checked')`)], [1, 'false']);
+  t.ok('and the show is back on /api/most-favorited, nothing in the database', ids((await mostFav()).body.podcasts).includes(show.id) && (await rowsInDb()).length === 0);
+
+  // An album: an X made on Top hides it on Music › Top, and it comes off from the DeMu tab.
+  if (top.music.length) {
+    const album = top.music[0];
+    const x = await call('POST', '/api/most-favorited/admin', { body: { key: album.key, hidden: true } });
+    t.ok(`an album X from the Top tab (${album.title}) saves`, x.status === 200 && x.body.music.find((r) => r.key === album.key)?.hidden === true, `status ${x.status}`);
+    t.ok('and Music › Top drops the album', !ids((await mostFav()).body.music).includes(album.id));
+    const viaDemu = await call('POST', '/api/demu/admin', { body: { kind: 'album', key: album.key, hidden: false } });
+    t.ok('the DeMu tab takes it off (one list, both ways)', viaDemu.status === 200 && (await rowsInDb()).length === 0 && ids((await mostFav()).body.music).includes(album.id));
+  } else {
+    t.ok('Music › Top has no album to X now (skipped the album half)', true);
+  }
+  await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+  // The layout checks below measure the DeMu tab.
+  await press(tabSel('DeMu'));
+  t.ok('back on the DeMu tab', await waitFor(isSelected('DeMu'), 5000));
 }
 
 // ---- layout: phone and desktop ------------------------------------------------------------

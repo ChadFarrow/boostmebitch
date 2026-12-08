@@ -171,8 +171,77 @@ export interface MostFavoritedCopy {
   v: number;
   countedAt: number;
   health: MostFavoritedHealth;
+  /** The cut list, before any red X. An older deploy serves this one. */
   podcasts: MostFavoritedRow[];
   music: MostFavoritedRow[];
+  /**
+   * Every show with 2 or more people, UNCUT, highest first: Chad's red X's take rows out
+   * of it and the cut runs after them (`mostFavoritedListed`), so the next show moves up.
+   * An ADDED field, so version 1 still means `podcasts` is the cut list and a rollback
+   * serves no uncut list. A copy from before it has none.
+   */
+  podcastCandidates?: MostFavoritedRow[];
+}
+
+/** The lists Top serves. */
+export interface MostFavoritedLists {
+  podcasts: MostFavoritedRow[];
+  music: MostFavoritedRow[];
+}
+
+type ListsOfCopy = Pick<MostFavoritedCopy, 'podcasts' | 'music' | 'podcastCandidates'>;
+
+/**
+ * What Top lists after Chad's red X's (the DeMu album X's, `demu_hides`). Podcasts: the
+ * X's leave the candidates first, then the cut runs, so an X on a listed show lets the
+ * next one up — and every tie at the cut still drops. A copy with no candidates (counted
+ * before them) has only the cut list: an X takes its row out of that. Music: an X takes
+ * its album out. `hidden` gets each row; the caller keys it.
+ */
+export function mostFavoritedListed(copy: ListsOfCopy, hidden: (r: MostFavoritedRow) => boolean): MostFavoritedLists {
+  return {
+    podcasts: podcastsMostFavorited((copy.podcastCandidates ?? copy.podcasts).filter((r) => !hidden(r))),
+    music: copy.music.filter((r) => !hidden(r)),
+  };
+}
+
+/** One row of /admin's Top tab: the row, the key its X is saved under, and whether one is. */
+export interface MostFavoritedAdminRow extends MostFavoritedRow {
+  key: string;
+  hidden: boolean;
+}
+
+export interface MostFavoritedAdminLists {
+  podcasts: MostFavoritedAdminRow[];
+  music: MostFavoritedAdminRow[];
+  /** Rows Top shows now. */
+  shown: { podcasts: number; music: number };
+  /** Candidates an X hides. */
+  hidden: { podcasts: number; music: number };
+}
+
+/**
+ * /admin's Top tab: the rows Top shows now, and every candidate an X hides (also one the
+ * cut would drop anyway, so its X can come off), highest first. `keyOf` is the DeMu album
+ * key (`demuAlbumKey`), passed in so this file stays import-free.
+ */
+export function mostFavoritedAdminList(
+  copy: ListsOfCopy,
+  keyOf: (r: MostFavoritedRow) => string,
+  hiddenKeys: ReadonlySet<string>,
+): MostFavoritedAdminLists {
+  const isHidden = (r: MostFavoritedRow) => hiddenKeys.has(keyOf(r));
+  const listed = mostFavoritedListed(copy, isHidden);
+  const mark = (r: MostFavoritedRow, hidden: boolean): MostFavoritedAdminRow => ({ ...r, key: keyOf(r), hidden });
+  const xPodcasts = (copy.podcastCandidates ?? copy.podcasts).filter(isHidden);
+  const podcasts = [...listed.podcasts.map((r) => mark(r, false)), ...xPodcasts.map((r) => mark(r, true))].sort(byCount);
+  const music = copy.music.map((r) => mark(r, isHidden(r)));
+  return {
+    podcasts,
+    music,
+    shown: { podcasts: listed.podcasts.length, music: listed.music.length },
+    hidden: { podcasts: xPodcasts.length, music: music.length - listed.music.length },
+  };
 }
 
 const TEXT_MAX = 2048;
@@ -215,5 +284,6 @@ export function parseMostFavoritedCopy(v: unknown): MostFavoritedCopy | null {
     health: { countedAt: h.countedAt as number, authors: h.authors as number, named: h.named as number, eventRelays: h.eventRelays as number, profileRelays: h.profileRelays as number },
     podcasts: rows(o.podcasts),
     music: rows(o.music),
+    ...(Array.isArray(o.podcastCandidates) ? { podcastCandidates: rows(o.podcastCandidates) } : {}),
   };
 }

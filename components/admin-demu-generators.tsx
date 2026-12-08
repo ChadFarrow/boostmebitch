@@ -35,8 +35,14 @@ const LISTS: Record<HidesList, {
   },
 };
 
-/** Where an X hides an album: both pages, whichever tab it was made on. */
+/** Where a tag X (and the code list) hides an album: both pages, whichever tab it was made on. */
 const BOTH = '/demu and /music';
+/**
+ * Where an ALBUM X hides it: both pages, and Music › Top when the album is on it (the
+ * Top tab saves into the same album X's). A tag X never reaches Top: a count has no
+ * generator text.
+ */
+export const ALBUM_WHERE = '/demu, /music and Music › Top';
 
 /** What `/api/demu/admin` and `/api/new-music/admin` answer, GET and POST alike. */
 interface Answer extends DemuAdminList {
@@ -59,20 +65,24 @@ function readAnswer(j: unknown): Answer | null {
   return a as Answer;
 }
 
-function signError(e: unknown, fallback: string): string {
+export function signError(e: unknown, fallback: string): string {
   return e instanceof SignTimeoutError ? 'The signer did not answer.'
     : e instanceof NoSignerError ? 'No signer is connected.'
     : fallback;
 }
 
-/** The red X box. `checked` = hidden from /demu and /music. A box only draws an X the server saved. */
-function XBox({ checked, label, disabled, busy, locked, onToggle }: {
+/**
+ * The red X box. `checked` = hidden from `where` (the DeMu lists: /demu, /music and
+ * Music › Top). A box only draws an X the server saved.
+ */
+export function XBox({ checked, label, disabled, busy, locked, onToggle, where = BOTH }: {
   checked: boolean;
   label: string;
   disabled?: boolean;
   busy?: boolean;
   locked?: boolean;
   onToggle?: () => void;
+  where?: string;
 }) {
   return (
     <button
@@ -83,7 +93,7 @@ function XBox({ checked, label, disabled, busy, locked, onToggle }: {
       aria-busy={busy || undefined}
       // The name stays the same in both states (aria-checked carries the state);
       // the hover text says the state and what a click does.
-      title={locked ? 'Always hidden (code)' : checked ? `Hidden from ${BOTH}. Click to show it.` : `Shown. Click to hide it from ${BOTH}.`}
+      title={locked ? 'Always hidden (code)' : checked ? `Hidden from ${where}. Click to show it.` : `Shown. Click to hide it from ${where}.`}
       disabled={disabled || locked}
       onClick={onToggle}
       data-testid="demu-x"
@@ -190,9 +200,9 @@ export function AdminHidesList({ list: which }: { list: HidesList }) {
       <h2 id={`${L.testid}-head`} className="sr-only">{L.name} list</h2>
       <p className="max-w-xl text-sm leading-relaxed text-bone/80">
         {L.intro} A red X hides from {BOTH}, whichever tab it is made on (one spam list):
-        on a tag, every album with that tag, new versions too; on an album, that album. A box
-        with no X shows. Each click saves at once, and your signer asks each time.
-        Both pages follow within about ten minutes.
+        on a tag, every album with that tag, new versions too; on an album, that album, and
+        from Music › Top too. A box with no X shows. Each click saves at once, and your
+        signer asks each time. The pages follow within about ten minutes.
       </p>
       <p className="mt-2 max-w-xl text-sm leading-relaxed text-muted">{L.removed}</p>
 
@@ -317,7 +327,8 @@ function DemuList({ page, testid, list, saving, saveError, onToggle, onReload }:
                     <li key={a.id} className="flex items-start gap-2">
                       <XBox
                         checked={a.hidden}
-                        label={`Hidden from ${BOTH}: the album ${a.title || `Feed ${a.id}`}`}
+                        where={ALBUM_WHERE}
+                        label={`Hidden from ${ALBUM_WHERE}: the album ${a.title || `Feed ${a.id}`}`}
                         busy={busy('album', a.key)}
                         disabled={off}
                         onToggle={() => onToggle('album', a.key, !a.hidden)}
@@ -351,15 +362,16 @@ function DemuList({ page, testid, list, saving, saveError, onToggle, onReload }:
                 <span className="text-muted"> — {list.orphans.length}</span>
               </summary>
               <p className="mt-1 text-xs text-muted">
-                Made on the other tab, or for an album that left this list. Each still hides its
-                album wherever it shows.
+                Made on another tab (Top&apos;s X&apos;s on shows too), or for an album that left this list.
+                Each still hides its album wherever it shows.
               </p>
               <ul className="mb-2 mt-1 flex flex-col gap-1 text-sm">
                 {list.orphans.map((o) => (
                   <li key={`${o.kind}:${o.key}`} className="flex items-start gap-2">
                     <XBox
                       checked
-                      label={`Hidden from ${BOTH}: the ${o.kind} ${o.label || o.key} (not on this list)`}
+                      where={o.kind === 'album' ? ALBUM_WHERE : BOTH}
+                      label={`Hidden from ${o.kind === 'album' ? ALBUM_WHERE : BOTH}: the ${o.kind} ${o.label || o.key} (not on this list)`}
                       busy={busy(o.kind, o.key)}
                       disabled={off}
                       onToggle={() => onToggle(o.kind, o.key, false)}
