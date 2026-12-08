@@ -2683,12 +2683,6 @@ export const storage = {
   },
 
   /**
-   * The NEW MUSIC section's record — see `bmb:newmusic` in KEYS and
-   * `lib/new-music.ts`. Read PER ENTRY, like `newEpisodeMarks`: one bad row or
-   * one bad artist must not empty a list the reader has not read, nor turn
-   * every artist into a first look.
-   */
-  /**
    * Podcasts › Recommended's podroll copy, per account (`bmb:podrecs`). Read
    * through `parsePodrollCache`, which checks it as it checks an answer: a bad
    * entry is dropped, never trusted. `set` returns whether it reached disk.
@@ -2707,6 +2701,12 @@ export const storage = {
       safeSet(identityKey(KEYS.podrollRecsPrefix, npub), JSON.stringify(v)),
   },
 
+  /**
+   * The NEW MUSIC section's record — see `bmb:newmusic` in KEYS and
+   * `lib/new-music.ts`. Read PER ENTRY, like `newEpisodeMarks`: one bad row or
+   * one bad artist must not empty a list the reader has not read, nor turn
+   * every artist into a first look.
+   */
   newMusic: {
     get: (npub: string | null | undefined): NewMusicRecord => {
       const empty: NewMusicRecord = { checkedAt: 0, seen: {}, checked: {}, rows: [] };

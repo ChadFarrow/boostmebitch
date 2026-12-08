@@ -27,8 +27,10 @@ import { PodcastCover } from './podcast-cover';
  * read again after a day. The LIST is derived from that copy and the current
  * favorites on every render, so saving or removing a show changes it at once.
  *
- * READ-ONLY. A row opens the show, like Most favorited; it has no heart, so this
- * page writes no favorite.
+ * The LIST is read-only. A row opens the show, like Most favorited; it has no
+ * heart, so nothing on the list writes a favorite. (The shared
+ * `<FavoritesSyncNotice>` it shows on a degraded read keeps its own retry and
+ * unlock buttons, as on every page that shows it.)
  *
  * Reads only while the favorites are KNOWN: signed out, or a sync that is 'ok'
  * (or 'off', local only) with its shows resolved (`favoritesShowsResolved`). A
