@@ -26,6 +26,7 @@ import {
   hasValueBlock, demuValueGaps, keepWithValue, keepForDemu, mspFeedGuids, confirmValueMissing,
   demuAppOf, DEMU_APPS, DEMU_HOST_ICONS, DEMU_HOUSE_APPS, demuHostIcon, demuBreakdown, demuSiteOf, withCoverFallback, saysTest, demuCopyCandidates, demuCopiesToHide,
   demuDeltaPick, demuRowFromPiFeed, demuDeltaMerge, DEMU_DELTA_EVERY_MS, DEMU_DELTA_WINDOW_MS, DEMU_DELTA_MAX_LOOKUPS,
+  newMusicRows, newMusicWindow, NEW_MUSIC_NEEDS_VALUE, NEW_MUSIC_MAX, NEW_MUSIC_WINDOW,
 } from '../lib/demu.ts';
 import { DEMU_HIDE_LIST, DEMU_HIDE_AUTHORS } from '../lib/demu-hide-list.ts';
 import { DEMU_HOLIDAYS, thanksgivingDay, easterSunday, laborDay, demuHolidayOn, demuHolidayFor } from '../lib/demu-holiday.ts';
@@ -1445,6 +1446,50 @@ for (const kind of ['group', 'age', 'date', 'sort', 'query', 'roster']) {
 }
 
 // ── The module must stay loadable under plain Node ───────────────────────────
+// ─── The New music list (Chad, 2026-12-08) ───────────────────────────────────
+// "every host, value-block feeds only, AI music stays, red X removes spam only".
+// `newMusicRows` keeps EVERY host (no `demuPlatformOf` rule), and gives the yellow
+// emu only to a feed the DeMu rule keeps: on New music the emu still means DeMu.
+{
+  const closed = (url) => (String(url).includes('closed.example') ? 'Closed Host' : null);
+  const got = newMusicRows([
+    { id: 1, podcastGuid: 'g1', title: 'Wavlake album', generator: 'Wavlake', url: 'https://wavlake.com/feed/music/x', newestItemPubdate: 10 },
+    { id: 2, podcastGuid: 'g2', title: 'Fountain album', generator: 'Fountain', url: 'https://feeds.fountain.fm/x', newestItemPubdate: 11 },
+    { id: 3, podcastGuid: 'g3', title: 'Podhome album', generator: 'Podhome (https://www.podhome.fm)', url: 'https://serve.podhome.fm/x', newestItemPubdate: 12 },
+    { id: 4, podcastGuid: 'g4', title: 'Self album', generator: '', url: 'https://artist.example/feed.xml', newestItemPubdate: 13 },
+    { id: 5, podcastGuid: 'g5', title: 'Dead album', generator: '', url: 'https://artist.example/dead.xml', newestItemPubdate: 14, dead: 1 },
+    { id: 6, podcastGuid: 'g6', title: 'Closed album', generator: '', url: 'https://closed.example/x.xml', newestItemPubdate: 15 },
+    { id: 7, podcastGuid: 'g7', title: 'Fountain, other tool', generator: 'Other', url: 'https://feeds.fountain.fm/y', newestItemPubdate: 16 },
+    { id: 8, podcastGuid: 'g8', title: 'No generator field', url: 'https://artist.example/n.xml', newestItemPubdate: 17 },
+    { id: 9, podcastGuid: 'G4', title: 'Self album, older copy', generator: '', url: 'https://artist.example/old.xml', newestItemPubdate: 3 },
+    { id: 10, podcastGuid: 'g10', title: 'Epoch', generator: '', url: 'https://epochradio.com/feed/z', newestItemPubdate: 9 },
+  ], closed);
+  const shape = got.map((a) => [a.id, a.app ?? null, a.medium]).sort((x, y) => x[0] - y[0]);
+  const want = [[1, 'wavlake', 'music'], [2, 'fountain', 'music'], [3, 'podhome', 'music'], [4, 'self', 'music'], [7, null, 'music'], [8, null, 'music'], [10, 'epoch', 'music']];
+  if (JSON.stringify(shape) !== JSON.stringify(want)) fail(`newMusicRows gave ${JSON.stringify(shape)}, want ${JSON.stringify(want)}`);
+  else ok('newMusicRows keeps every host, drops dead and closed, one row per guid, emu only for a DeMu feed');
+  // The DeMu roster of the same rows is a strict subset: nothing on /demu is missing from New music.
+  const demuIds = demuRosterRows([
+    { id: 4, podcastGuid: 'g4', title: 'Self album', generator: '', url: 'https://artist.example/feed.xml', newestItemPubdate: 13 },
+  ], closed).map((a) => a.id);
+  if (!demuIds.every((id) => got.some((a) => a.id === id))) fail('newMusicRows lost a feed that the DeMu roster keeps');
+  else ok('every DeMu roster feed is on New music');
+
+  const now = 1_000_000;
+  const win = newMusicWindow([
+    { id: 1, title: 'a', medium: 'music', newestItemPubdate: 100 },
+    { id: 2, title: 'b', medium: 'music', newestItemPubdate: 300 },
+    { id: 3, title: 'c', medium: 'music', newestItemPubdate: 200 },
+  ], now, 2).map((a) => a.id);
+  if (JSON.stringify(win) !== JSON.stringify([2, 3])) fail(`newMusicWindow gave ${JSON.stringify(win)}, want [2,3]`);
+  else ok('newMusicWindow keeps the newest n, newest first');
+  if (NEW_MUSIC_NEEDS_VALUE !== true || NEW_MUSIC_MAX !== 1000 || NEW_MUSIC_WINDOW !== 1500) {
+    fail(`New music constants: needsValue ${NEW_MUSIC_NEEDS_VALUE}, max ${NEW_MUSIC_MAX}, window ${NEW_MUSIC_WINDOW}`);
+  } else ok('New music: value block required, 1,000 albums, window 1,500');
+  if (demuAppOf('Wavlake', 'https://wavlake.com/feed/music/x') !== 'wavlake') fail('demuAppOf: a Wavlake feed is not `wavlake`');
+  else ok('demuAppOf names Wavlake');
+}
+
 {
   for (const path of ['lib/demu.ts', 'lib/demu-hide-list.ts', 'lib/demu-holiday.ts', 'lib/demu-generators.ts']) {
     const problems = importFreeProblems(path);
