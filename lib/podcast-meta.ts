@@ -322,6 +322,17 @@ export function resolvePodcastByGuid(guid: string): Promise<Podcast | null> {
 }
 
 /**
+ * True only when `/api/by-guid` ANSWERED that it holds nothing for this guid:
+ * the negative entry `resolveVia` writes for a not-found. A 429, a 5xx, a
+ * network error or an open breaker writes none, so each reads false. A caller
+ * that names a CAUSE for a miss must not name one for a failure to ask (Home's
+ * "saving is off" line for a `?playlist=` link, #847).
+ */
+export function guidAnsweredMissing(guid: string): boolean {
+  return podcastMem.has(guid) && podcastMem.get(guid) === null;
+}
+
+/**
  * Resolve by RSS feed URL. Used as the podroll fallback when a
  * `<podcast:remoteItem>`'s feedGuid isn't indexed by Podcast Index but the
  * entry carries a feedUrl hint — the same PI-coverage gap that forced the RSS
