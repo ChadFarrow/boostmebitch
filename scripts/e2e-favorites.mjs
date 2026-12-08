@@ -121,7 +121,7 @@ await new Promise((resolve, reject) => { bad.once('listening', resolve); bad.onc
 const BAD_PORT = bad.address().port;
 
 // ---- CDP -----------------------------------------------------------------
-const { send } = page;
+const { send, until } = page;
 const js = page.jsOrThrow;
 
 await send('Page.enable'); await send('Runtime.enable');
@@ -174,6 +174,17 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
 ` });
 
 const t = checker();
+// THE MODE CONTROL AND THE RELAY TOOLS LIVE IN THE "YOUR FAVORITES" WINDOW
+// (components/favorites-settings.tsx, since PR 4), not on the page. /favorites
+// opens it from its header button. The window is a `role="dialog"` too, so every
+// read of "the dialog" below means the topmost one that is NOT the window.
+const SWITCH_DIALOG = `[...document.querySelectorAll('[role="dialog"]')].filter((d) => !d.querySelector('[data-fav-settings]')).at(-1)`;
+async function openSettings() {
+  if (await js(`!!document.querySelector('[data-fav-settings]')`)) return true;
+  await until(`!!document.querySelector('[data-fav-settings-open]')`, 15000);
+  await js(`(() => { document.querySelector('[data-fav-settings-open]')?.click(); return 1; })()`);
+  return until(`!!document.querySelector('[data-fav-settings]')`, 5000);
+}
 async function chooseMode(label) {
   // Dismiss whatever is open first. The first-favorite prompt and a switch
   // confirmation can both be up, and clicking "the first Switch button in a
@@ -186,18 +197,19 @@ async function chooseMode(label) {
   // harness was written, and that selector had silently matched nothing since —
   // every click a no-op, every scenario after the first driving an app in a
   // state it had not been put into.
+  await openSettings();
   await js(`(() => { const t=document.querySelector('button[aria-haspopup="menu"][aria-label^="Favorites are"]'); if (t) t.click(); return 1; })()`);
   await wait(400);
   await js(`(() => { const b=[...document.querySelectorAll('[role="menuitemradio"]')].find(x=>x.textContent.trim()===${JSON.stringify(label)}); if (b && !b.disabled) b.click(); return 1; })()`);
   await wait(1200);
-  const heading = await js(`(() => { const d=document.querySelector('[role="dialog"]'); return d ? d.querySelector('h3')?.textContent.trim() : null; })()`);
+  const heading = await js(`(() => { const d=${SWITCH_DIALOG}; return d ? d.querySelector('h3')?.textContent.trim() : null; })()`);
   check(`the dialog is about ${label}`, heading, `Switch to ${label}?`);
-  await js(`(() => { const d=document.querySelector('[role="dialog"]'); const b=[...d.querySelectorAll('button')].find(x=>['Switch','Save'].includes(x.textContent.trim())); b.click(); return 1; })()`);
+  await js(`(() => { const d=${SWITCH_DIALOG}; const b=[...d.querySelectorAll('button')].find(x=>['Switch','Save'].includes(x.textContent.trim())); b.click(); return 1; })()`);
 }
 // What the mode control says WITHOUT being opened — the trigger's own
 // `aria-label`, which is `${label}: ${triggerText}` and reads "Favorites are:
 // Not set" for an account that has not chosen.
-const modeControlSays = () => js(`(() => { const t=document.querySelector('button[aria-haspopup="menu"][aria-label^="Favorites are"]'); return t ? t.getAttribute('aria-label') : null; })()`);
+const modeControlSays = async () => (await openSettings(), js(`(() => { const t=document.querySelector('button[aria-haspopup="menu"][aria-label^="Favorites are"]'); return t ? t.getAttribute('aria-label') : null; })()`));
 const check = (l, a, b) => t.equal(l, a, b);
 
 // Is the private-half control on screen, and what does its panel say?
@@ -207,17 +219,17 @@ const check = (l, a, b) => t.equal(l, a, b);
 // three modules (store, hydrator, component) and no `check:*` can see it: a
 // pure-function pin sees one function, and the failure here is a control that
 // is simply absent from a page that renders correctly in every other respect.
-const privateTool = () => js(`(() => {
+const privateTool = async () => (await openSettings(), js(`(() => {
   const b = [...document.querySelectorAll('button')]
     .find((x) => x.textContent.trim().includes('check private favorites'));
   return JSON.stringify({ present: !!b, panel: b ? (b.parentElement?.innerText ?? '') : '' });
-})()`).then(JSON.parse);
-const pressPrivateTool = () => js(`(() => {
+})()`).then(JSON.parse));
+const pressPrivateTool = async () => (await openSettings(), js(`(() => {
   const b = [...document.querySelectorAll('button')]
     .find((x) => x.textContent.trim().includes('check private favorites'));
   if (b) b.click();
   return !!b;
-})()`);
+})()`));
 
 await send('Page.navigate', { url: APP }); await wait(2500);
 await js(`(() => { localStorage.clear();
@@ -279,7 +291,7 @@ check('the control shows Public as chosen before the switch',
   await modeControlSays(), 'Favorites are: Public');
 await chooseMode('Private');
 await wait(22000);
-const dlgErr = await js(`(() => { const d=document.querySelector('[role="dialog"]'); return d ? (d.querySelector('[role="alert"]')?.textContent ?? 'still open, no error shown') : null; })()`);
+const dlgErr = await js(`(() => { const d=${SWITCH_DIALOG}; return d ? (d.querySelector('[role="alert"]')?.textContent ?? 'still open, no error shown') : null; })()`);
 check('the dialog closed (null) rather than reporting a problem', dlgErr, null);
 
 last = published[published.length - 1];

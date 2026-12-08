@@ -138,6 +138,16 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
   })();
 ` });
 
+// RESTORE lives in the "Your favorites" window (components/favorites-settings.tsx,
+// since PR 4); /favorites opens it from its header button.
+async function openRestore() {
+  await until(`!!document.querySelector('[data-fav-settings-open]')`, 30000);
+  if (!(await js(`!!document.querySelector('[data-fav-settings]')`))) {
+    await js(`(() => { document.querySelector('[data-fav-settings-open]').click(); return 1; })()`);
+  }
+  await until(`!!document.querySelector('[data-restore-input]')`, 30000);
+}
+
 async function signIn() {
   await send('Page.navigate', { url: `${APP}/favorites` });
   await wait(500);
@@ -148,7 +158,7 @@ async function signIn() {
     localStorage.setItem('bmb:fav_privacy:' + ${JSON.stringify(npub)}, 'public');
   })()`);
   await send('Page.navigate', { url: `${APP}/favorites` });
-  await until(`!!document.querySelector('[data-restore-input]')`, 30000);
+  await openRestore();
 }
 
 async function choose(path) {
@@ -248,7 +258,7 @@ try {
   console.log('\n  2. phone emulation — layout, cancel, nothing ticked\n');
   await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
   await send('Page.reload');
-  await until(`!!document.querySelector('[data-restore-input]')`, 30000);
+  await openRestore();
   let before = published.length;
   await choose(BAD_FILE);
   await until(`!!document.querySelector('[data-restore-findings]')`, 30000);
@@ -289,7 +299,7 @@ try {
   });
   const beforeReload = published.length;
   await send('Page.reload');
-  await until(`!!document.querySelector('[data-restore-input]')`, 30000);
+  await openRestore();
   await wait(3000);
   // The ordinary sync may republish the restored file in this app's own
   // framing on the next load. That is the existing cycle, not the check — but

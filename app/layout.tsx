@@ -40,6 +40,7 @@ import { NewCheckOnOpen } from '@/components/new-check-on-open';
 import { TopBlurGuard } from '@/components/top-blur-guard';
 import { WalletModalHost } from '@/components/wallet-modal-host';
 import { FavoritesPrivacyPrompt } from '@/components/favorites-privacy';
+import { FavoritesSettingsHost } from '@/components/favorites-settings';
 import { ErrorBoundary } from '@/components/error-boundary';
 import { BRAND, siteTitle } from '@/lib/brand';
 import { SITE_STAGE } from '@/lib/beta';
@@ -380,6 +381,10 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             happened to re-toggle the same item back on `/`.
             It portals to document.body, so it contributes no layout here. */}
         <FavoritesPrivacyPrompt />
+        {/* The "Your favorites" window: the account menu and /favorites open
+            it through `favSettings`. Here, beside the first-favorite prompt,
+            so nothing that publishes kind:10333 is a child of a menu or page. */}
+        <FavoritesSettingsHost />
         <ServiceWorkerRegister />
       </body>
     </html>

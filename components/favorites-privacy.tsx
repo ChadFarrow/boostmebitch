@@ -32,6 +32,7 @@ import {
   type FavoritesCycleOutcome,
   type FavoritesPrivacy,
 } from '@/lib/nostr';
+import { useReportFavoritesBusy } from './favorites-busy';
 
 // ---------------------------------------------------------------------------
 // Vocabulary
@@ -147,7 +148,7 @@ export function useFavoritesMode(): { mode: FavoritesPrivacy | null; mounted: bo
 }
 
 /**
- * The control on /favorites.
+ * The control in the "Your favorites" window (components/favorites-settings.tsx).
  *
  * Renders nothing signed out: favorites are already local-only then, so all
  * three options describe the same behaviour and offering a choice between them
@@ -158,6 +159,9 @@ export function FavoritesPrivacyControl({ trailing }: { trailing?: React.ReactNo
   const { mode, mounted } = useFavoritesMode();
   const [pending, setPending] = useState<FavoritesPrivacy | null>(null);
   const gated = mounted && !privateFavoritesEnabled();
+  // The switch dialog is this control's child, so the window around it must
+  // not close while it is up — see components/favorites-busy.ts.
+  useReportFavoritesBusy('privacy-dialog', pending !== null);
 
   if (!identity || !mounted) return null;
 

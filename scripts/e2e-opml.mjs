@@ -1,4 +1,6 @@
-// End-to-end for the OPML import on /favorites (the page has no export button).
+// End-to-end for the OPML import: the empty card on /favorites, and the "Your
+// favorites" window (components/favorites-settings.tsx) that the page's header
+// button opens, which also has the export since PR 4.
 //
 // Usage:
 //   npm run dev                                   # in another terminal
@@ -15,12 +17,11 @@
 //   2. Signed out, phone width: the import adds through the store into
 //      `bmb:favorites:guest`, the result panel SURVIVES the empty card
 //      unmounting under it, and two addresses for one show add one favorite.
-//   3. With a library, the import is ONE quiet line under it, and import
-//      only — the page has no export button (the export code is kept for a
-//      later change). The line opens a note with the IMPORT button ON SCREEN,
-//      not under the dock, and the result opens INSIDE that box, at the bottom
-//      where the reader is — not at the top of the page, out of view. A show
-//      added from there lands, and the result survives it.
+//   3. With a library, the import is ONE quiet line in the "Your favorites"
+//      window, beside the export, which saves the shows and says how many.
+//      The line opens a note with the IMPORT button ON SCREEN, and the result
+//      opens INSIDE that box, where the reader is. A show added from there
+//      lands, and the result survives it.
 //   4. A second import of the same file adds nothing.
 //   5. No horizontal overflow at 390px, and every new control is 24×24 or more.
 //   6. Signed in with an empty relay list (seeded Public): the panel says
@@ -156,6 +157,18 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
 
 const t = checker();
 const text = () => js('document.body.innerText');
+// The library import and the export live in the "Your favorites" window
+// (PR 4); /favorites opens it from its header button.
+async function openSettings() {
+  if (await js(`!!document.querySelector('[data-fav-settings]')`)) return true;
+  await until(`!!document.querySelector('[data-fav-settings-open]')`, 30000);
+  await js(`(() => { document.querySelector('[data-fav-settings-open]')?.click(); return 1; })()`);
+  return until(`!!document.querySelector('[data-fav-settings]')`, 5000);
+}
+async function closeSettings() {
+  await js(`(() => { document.querySelector('[data-fav-settings]')?.closest('[role="dialog"]')?.querySelector('button[aria-label^="Close"]')?.click(); return 1; })()`);
+  return until(`!document.querySelector('[data-fav-settings]')`, 5000);
+}
 const panel = () => js(`(() => { const p=document.querySelector('[data-opml-panel]'); return p ? p.innerText : null; })()`);
 const clickButton = (label) => js(`(() => { const b=[...document.querySelectorAll('button')].find(x=>x.textContent.trim().toLowerCase()===${JSON.stringify(label)}); if (b && !b.disabled) { b.click(); return true; } return false; })()`);
 
@@ -228,8 +241,14 @@ await measure('library with the panel open');
 
 await clickButton('done');
 
-console.log('\n3–4. With a library: one line at the bottom, import only');
-t.ok('the page offers no export', !(await js(`[...document.querySelectorAll('button')].some(b => b.textContent.toLowerCase().includes('export opml'))`)));
+console.log('\n3–4. With a library: the window has one import line and the export');
+t.ok('the page itself offers no OPML box any more', !(await js(`!!document.querySelector('[data-opml-library]')`)));
+t.ok('the header button opens the window', await openSettings());
+await send('Page.setDownloadBehavior', { behavior: 'deny' });
+t.ok('the window offers the export', await until(`!!document.querySelector('[data-opml-export] button')`, 5000));
+await js(`(() => { document.querySelector('[data-opml-export] button').click(); return 1; })()`);
+t.ok('the export says what it saved', await until(`/^Saved 2 shows to .+\\.opml\\.$/.test(document.querySelector('[data-opml-export] [data-opml-export-said]')?.textContent.trim() ?? '')`, 15000),
+  await js(`document.querySelector('[data-opml-export]')?.innerText ?? null`));
 const inBox = (label) => `[...document.querySelectorAll('[data-opml-library] button')].find(b => b.textContent.trim().toLowerCase() === ${JSON.stringify(label)})`;
 const LINE = `[...document.querySelectorAll('[data-opml-library] button')].find(b => b.textContent.toLowerCase().includes('import your shows from opml'))`;
 const BOX_PANEL = `document.querySelector('[data-opml-library] [data-opml-panel]')`;
@@ -239,8 +258,6 @@ const topInView = (sel) => `(() => { const el = ${sel}; if (!el) return false; c
   const hit = document.elementFromPoint(r.left + Math.min(20, r.width / 2), y); return !!hit && (hit === el || el.contains(hit)); })()`;
 t.ok('under the library, one line offers the import', await until(`!!${LINE}`, 5000));
 t.ok('the note is closed until the line is pressed', !(await text()).includes('OPML is the file every podcast app uses'));
-// As a reader does: from the BOTTOM of the page, where the line is.
-await js(`(() => { window.scrollTo(0, document.documentElement.scrollHeight); return 1; })()`);
 await js(`(() => { ${LINE}.click(); return 1; })()`);
 t.ok('one press opens the note', await until(`document.body.innerText.includes('OPML is the file every podcast app uses')`, 3000));
 t.ok('its file button is on screen, not under the dock', await until(topInView(inBox('⇧ choose a file')), 3000));
@@ -366,23 +383,8 @@ await clickButton(ready === 1 ? 'add 1 show' : `add ${ready} shows`);
 t.ok('ADD puts them in the guest store', await until(`Object.keys(JSON.parse(localStorage.getItem('bmb:favorites:guest')||'{}')).length === ${ready}`, 5000));
 await clickButton('done');
 
-t.ok('under the library, the line is there', await until(`!!${LINE}`, 8000));
-// As a reader does: scroll until the page stops moving, THEN press. The list
-// reveals rows as it scrolls, and New Episodes sits above it and grows when its
-// check starts (`SETTLE_MS`, 1.2 s) and when it answers. A press in that window
-// is the race docs/ui.md leaves alone, and without this wait the check below
-// fails about half its runs. Ten quiet samples outlast `SETTLE_MS`.
-{
-  let last = -1, quiet = 0;
-  for (let i = 0; i < 150 && quiet < 10; i++) {
-    const height = await js(`document.documentElement.scrollHeight`);
-    const checking = await js(`document.body.innerText.includes('checking')`);
-    quiet = height === last && !checking ? quiet + 1 : 0;
-    last = height;
-    await js(`(() => { window.scrollTo(0, document.documentElement.scrollHeight); return 1; })()`);
-    await wait(200);
-  }
-}
+await openSettings();
+t.ok('in the window, the line is there', await until(`!!${LINE}`, 8000));
 await js(`(() => { ${LINE}.click(); return 1; })()`);
 t.ok('the open box offers the link box', await until(`!!document.querySelector('[data-opml-library] [data-opml-link] input')`, 3000));
 t.ok('the link box is on screen, not under the dock', await until(topInView(`document.querySelector('[data-opml-library] [data-opml-link] input')`), 3000));
@@ -410,10 +412,11 @@ await fresh(signIn());
 // BOTH conditions. The empty card alone is also what the page shows for the
 // moment before the signer restores — signed out, nothing to read — so it
 // passes before the relay read has even started. The privacy menu renders
-// only with an identity.
-t.ok('the empty card shows once signed in and the relay read answers', await until(`
-  !!document.querySelector('button[aria-haspopup="menu"][aria-label^="Favorites are"]')
-  && document.body.innerText.includes('Coming from another podcast app?')`, 30000));
+// only with an identity; it is in the window since PR 4, so look, then close.
+await openSettings();
+t.ok('signed in: the window has the privacy menu', await until(`!!document.querySelector('button[aria-haspopup="menu"][aria-label^="Favorites are"]')`, 30000));
+await closeSettings();
+t.ok('the empty card shows once signed in and the relay read answers', await until(`document.body.innerText.includes('Coming from another podcast app?')`, 30000));
 await pickFile();
 const addReady = `(() => { const b=[...document.querySelectorAll('button')].find(x=>x.textContent.trim().toLowerCase()==='add 2 shows'); return !!b && !b.disabled; })()`;
 t.ok('the lookup finishes', await until(addReady, 60000), `panel: ${JSON.stringify(await panel())}`);
@@ -469,6 +472,7 @@ t.equal('"Not on Nostr": nothing is published', published.length, offBefore);
 // The relay still holds the public list step 6 published, so this account reads
 // as Public with shows in it, and the link's shows are new to it.
 await fresh(signIn());
+await openSettings();
 t.ok('Public: the library line shows once the relay read answers', await until(`!!document.querySelector('button[aria-haspopup="menu"][aria-label^="Favorites are"]') && !!${LINE}`, 30000));
 await js(`(() => { ${LINE}.click(); return 1; })()`);
 await until(`!!${LINK_BOX}`, 3000);
