@@ -67,6 +67,7 @@
     "check:nip46error": "node --experimental-strip-types scripts/check-nip46-errors.mjs",
     "check:chapters": "node --experimental-strip-types scripts/check-chapters-json.mjs",
     "check:art": "node --experimental-strip-types scripts/check-art.mjs",
+    "check:audiolimit": "node --experimental-strip-types scripts/check-audio-limit.mjs",
     "check:vpsummary": "node --experimental-strip-types scripts/check-value-playback-summary.mjs",
     "check:nwcbudget": "node --experimental-strip-types scripts/check-nwc-budget.mjs",
     "check:musicl": "node --experimental-strip-types scripts/check-musicl-playlist.mjs",
