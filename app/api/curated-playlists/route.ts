@@ -42,8 +42,8 @@ const CURATED_CACHE = { 'Cache-Control': 'public, max-age=60, s-maxage=300, stal
  * not cost Podcast Index a full fan-out on every page load.
  *
  * `no-store` keeps a short or PI-less answer out of the shared cache, which is
- * right, but it also sends every visitor to this function, and one resolve is up
- * to 17 PI lookups (`getPodcastByFeedUrl` has no cache of its own). A feed whose
+ * right, but it also sends every visitor to this function, and one resolve is one
+ * PI lookup per entry (`getPodcastByFeedUrl` has no cache of its own). A feed whose
  * owner deleted it leaves the list short for good, so without this every load
  * would pay that again; the per-entry `/api/search` it replaced cached each
  * entry for 60 s on its own. A complete answer is reused for the CDN's 5
