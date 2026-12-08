@@ -770,9 +770,25 @@ if (runs(7)) {
         })
         .map((e) => e.textContent.trim());
       const narrow = tabs.filter((a) => a.getBoundingClientRect().width < 44).map((a) => a.textContent.trim());
-      return { over: de.scrollWidth > de.clientWidth, cut, narrow };
+      // A visible divider between each pair of switch links. Without one the
+      // gap between two links is about one word space, so "FOR YOU NEW TOP
+      // DEMU" read as one line of words (Chad, 2026-12-08, iPhone at 390px).
+      const unsplit = [];
+      for (const nav of document.querySelectorAll('nav[aria-label="Library"], nav[aria-label="Music"], nav[aria-label="Podcasts"]')) {
+        const links = [...nav.querySelectorAll('a')];
+        for (let i = 1; i < links.length; i++) {
+          const a = links[i - 1].getBoundingClientRect();
+          const b = links[i].getBoundingClientRect();
+          const ok = [...nav.querySelectorAll('[data-switch-sep]')].some((s) => {
+            const r = s.getBoundingClientRect();
+            return r.width >= 1 && r.height >= 8 && r.left >= a.right - 0.5 && r.right <= b.left + 0.5 && getComputedStyle(s).visibility === 'visible';
+          });
+          if (!ok) unsplit.push(links[i - 1].textContent.trim() + '|' + links[i].textContent.trim());
+        }
+      }
+      return { over: de.scrollWidth > de.clientWidth, cut, narrow, unsplit };
     })()`);
-    t.equal(`${W}px ${path}: no sideways scroll, every label whole, every tab 44px wide`, m, { over: false, cut: [], narrow: [] });
+    t.equal(`${W}px ${path}: no sideways scroll, every label whole, every tab 44px wide, a divider between switch links`, m, { over: false, cut: [], narrow: [], unsplit: [] });
   }
   }
   await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
