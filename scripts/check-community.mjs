@@ -346,6 +346,12 @@ check('suffix junk -> null', communityIdFromFeedUrl(communityFeedUrl(id) + '?x=1
     ['https://cdn.kolomona.com/podcasts/lightning-thrashes/playlists/001-to-060-lightning-thrashes-playlist.xml',
       'https://ericpp.github.io/rss/herbivore_college_years.xml']
       .every((u) => appOf(feedUrlKey(u)).map((a) => a.id).join() === 'v4vmusic'));
+  // The podtunes.app charts head their own group, never "Made on v4vmusic.com":
+  // a plain append to the curated list put them there.
+  check('apps: the podtunes.app charts are podtunes.app playlists, after v4vmusic.com',
+    COMMUNITY_PLAYLIST_APPS[1]?.id === 'podtunes' && COMMUNITY_PLAYLIST_APPS[1].makeUrl === 'https://podtunes.app/playlists'
+    && ['https://podtunes.app/api/public/charts/tracks.xml', 'https://podtunes.app/api/public/charts/singles.xml']
+      .every((u) => appOf(feedUrlKey(u)).map((a) => a.id).join() === 'podtunes'));
 
   const A = { id: 'a', urls: ['https://a.example/one.xml', 'https://a.example/two.xml', 'https://b.example/kept.xml'] };
   const B = { id: 'b', urls: ['https://b.example/x.xml'] };
