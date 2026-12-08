@@ -956,7 +956,7 @@ function installCleanupHook(identity: NostrIdentity, malformed: string[]) {
       try {
         // `read.content` verbatim: this hook edits the PUBLIC half only, and
         // rewriting a private half it never decrypted would delete it.
-        await publishFavoritesTags(tagsFromList(kept), read.content, relays, read.updatedAt);
+        await publishFavoritesTags(tagsFromList(kept), read.content, relays, read.updatedAt, identity.pubkey);
       } catch (e) {
         // Reporting "removed N" for an event no relay took would be a lie the
         // user acts on — they'd stop running it. The baseline below stays

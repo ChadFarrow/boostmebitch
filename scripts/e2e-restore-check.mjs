@@ -12,6 +12,10 @@
 // and its SHUFFLE with nothing on screen to say why. This file adds a duplicate,
 // a feed id the format cannot read, and a feed Podcast Index does not hold.
 //
+// SECTION 4 IS THE WRONG KEY. The extension answers RESTORE with another
+// account's signature (an extension can switch accounts by itself). A's list
+// signed by B's key would replace B's list with no undo; nothing may land.
+//
 // PRIVATE BY CONSTRUCTION. A throwaway key, the in-memory relay from
 // `npm run relay`, and `bmb:relays` pointing every favorites read and publish
 // at it. On top of that the browser cannot resolve ANY host but this machine
@@ -117,12 +121,17 @@ await send('Runtime.enable');
 await send('DOM.enable');
 
 await send('Runtime.addBinding', { name: 'bmbSigner' });
+// Section 4: the extension switches to another account by itself, so it signs
+// with another key while the app still names this one.
+const skB = generateSecretKey();
+const pkB = getPublicKey(skB);
+let signWith = sk;
 page.on(async (m) => {
   if (m.method !== 'Runtime.bindingCalled' || m.params.name !== 'bmbSigner') return;
   const { rid, fn, args } = JSON.parse(m.params.payload);
   let out; let err = null;
   if (fn === 'getPublicKey') out = pk;
-  else if (fn === 'signEvent') out = finalizeEvent(args[0], sk);
+  else if (fn === 'signEvent') out = finalizeEvent(args[0], signWith);
   else err = `no such method ${fn}`;
   await js(`window.__bmbResolve(${JSON.stringify(rid)}, ${JSON.stringify({ out, err })})`);
 });
@@ -316,6 +325,28 @@ try {
   t.ok('CHECK AGAIN finds the medium problems', p3.includes('Set the medium on 4 favorites'), p3);
   t.ok('and nothing is left unchecked', !/not checked/.test(p3), p3);
   t.equal('still nothing published by the check', published.length, before);
+
+  // ---- 4. the extension answers RESTORE with another account's key ---------
+  // kind:10333 is replaceable and carries the whole list, so A's backup signed
+  // by B's key would REPLACE B's list, with no undo. An extension can change
+  // accounts by itself and the app cannot see it before the answer, so
+  // `publishFavoritesTags` passes `owner` and `signAndPublish` refuses a
+  // signature by any other key (#785).
+  console.log('\n  4. the extension answers RESTORE with another account\'s key\n');
+  await signIn();
+  await choose(BAD_FILE);
+  await until(`!!document.querySelector('[data-restore-findings]')`, 30000);
+  before = published.length;
+  signWith = skB;
+  await js(`document.querySelector('[data-restore-apply]').click()`);
+  const answered = await until(`document.body.innerText.includes('another account') || document.body.innerText.includes('Restored ')`, 30000);
+  await wait(1500); // a publish the guard missed would have landed by now
+  signWith = sk;
+  const text4 = await js(`document.body.innerText`);
+  t.ok('RESTORE answered', answered);
+  t.equal('nothing reached the relay', published.length, before);
+  t.equal('no event signed by the other key', published.filter((e) => e.pubkey === pkB).length, 0);
+  t.ok('the panel says why', text4.includes('another account') && !text4.includes('Restored '), text4.slice(0, 400));
 } catch (e) {
   t.fail('the run threw', e?.stack ?? String(e));
 } finally {

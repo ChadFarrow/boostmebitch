@@ -1386,7 +1386,7 @@ function RestoreBackup() {
       // would have made. The encrypted half rides through untouched either way.
       // `currentAt`: the restored list must be NEWER than the one it replaces,
       // or a slow clock publishes a restore the relays discard.
-      await publishFavoritesTags(tags, p.event.content, resolvePublishRelays(identity), p.currentAt);
+      await publishFavoritesTags(tags, p.event.content, resolvePublishRelays(identity), p.currentAt, identity.pubkey);
       // Fresh-device state, in this order. See the note above.
       storage.favBaseline.set(identity.npub, { feeds: [], items: [] });
       storage.favCleared.set(identity.npub, false);
