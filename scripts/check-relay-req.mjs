@@ -47,6 +47,7 @@ const PLAYS = {
   flood: (ws) => send(ws, ...Array.from({ length: 10 }, (_, i) => ['EVENT', 'mf', fav(i + 1)])),
   oversize: (ws) => send(ws, ['EVENT', 'mf', ev(10333, 'x'.repeat(5_000))], ['EVENT', 'mf', fav(1)], ['EOSE', 'mf']),
   bytes: (ws) => send(ws, ...Array.from({ length: 6 }, () => ['NOTICE', 'y'.repeat(3_900)]), ['EVENT', 'mf', fav(1)], ['EOSE', 'mf']),
+  binflood: (ws) => { for (let i = 0; i < 6; i++) ws.send(Buffer.alloc(3_900, 1)); send(ws, ['EVENT', 'mf', fav(1)], ['EOSE', 'mf']); },
   closed: (ws) => send(ws, ['EVENT', 'mf', fav(1)], ['CLOSED', 'mf', 'blocked: no']),
   othersub: (ws) => send(ws, ['EVENT', 'other', fav(1)], ['EOSE', 'other']),
   junk: (ws) => { send(ws, 'not json', '{"a":1}', ['EVENT'], ['EVENT', 'mf', fav(1)]); ws.send(Buffer.from('binary')); send(ws, ['EOSE', 'mf']); },
@@ -75,8 +76,8 @@ const run = async (path, opts = {}) => {
   return { contents: r.events.map((e) => e.content), eose: r.eose, ms: Date.now() - t0 };
 };
 
-const [good, silent, wrongkind, badsig, flood, oversize, bytes, closed, othersub, junk, drop, refused, noUa, gone] = await Promise.all([
-  run('good'), run('silent'), run('wrongkind'), run('badsig'), run('flood'), run('oversize'), run('bytes'),
+const [good, silent, wrongkind, badsig, flood, oversize, bytes, binflood, closed, othersub, junk, drop, refused, noUa, gone] = await Promise.all([
+  run('good'), run('silent'), run('wrongkind'), run('badsig'), run('flood'), run('oversize'), run('bytes'), run('binflood'),
   run('closed'), run('othersub'), run('junk'), run('drop'),
   run('good-accept', { accept: (e) => e.content !== 'fav 1' }),
   run('good-noua', { headers: undefined }),
@@ -91,6 +92,7 @@ equal('a forged, a partial or a null event does not count', [badsig.contents, ba
 equal('a flood stops at the event cap, and is not eose', [flood.contents.length, flood.eose], [LIMITS.maxEvents, false]);
 equal('one oversized message is skipped, the rest still count', [oversize.contents, oversize.eose], [['fav 1'], true]);
 equal('past the byte cap the query stops, not eose', [bytes.contents, bytes.eose], [[], false]);
+equal('...binary frames count against the byte cap too (review of #854)', [binflood.contents, binflood.eose], [[], false]);
 equal('a CLOSED is "did not answer", even after an event', [closed.contents, closed.eose], [['fav 1'], false]);
 equal('an EVENT or EOSE of another subscription is not ours', [othersub.contents, othersub.eose], [[], false]);
 equal('junk, a short array and a binary frame are ignored', [junk.contents, junk.eose], [['fav 1'], true]);

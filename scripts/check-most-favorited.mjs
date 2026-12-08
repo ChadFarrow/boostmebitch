@@ -36,6 +36,9 @@ else ok('lib/most-favorited.ts is import-free');
   equal('the newest per author wins', [...m.entries()].map(([k, e]) => [k, e.id]).sort(), [['a', 'x2'], ['b', 'y1']]);
   const tie = newestPerAuthor([ev('a', 10, 'ff'), ev('a', 10, '0a')]);
   equal('the same created_at: the lower id wins (NIP-01)', tie.get('a').id, '0a');
+  // The author cut keeps the first authors PLACED, and the server reads Chad's relays
+  // first, so a newer copy from a later relay must not move its author to the back.
+  equal('an author keeps the place where it was first seen', [...m.keys()], ['a', 'b']);
 }
 
 // ── Which tags are favorites of a show or album ──────────────────────────────
@@ -48,6 +51,17 @@ else ok('lib/most-favorited.ts is import-free');
   equal('an empty, a spaced or a too-long guid does not count',
     g([['i', 'podcast:guid:'], ['i', 'podcast:guid:a b'], ['i', `podcast:guid:${'x'.repeat(101)}`]]), []);
   equal('tags that are not a list of lists do not throw', [g('nope'), g([null, 'i', ['i'], ['i', 7]])], [[], []]);
+  // An entry is told apart BY LENGTH (lib/nostr/favorites-list.ts, `entryKind`): the
+  // feed-first item tag's position 1 is byte for byte a feed favorite's. Counting it
+  // made one saved track a vote for its album (review of #854).
+  equal('a saved episode or track (feed-first item tag) is not a vote for its show or album',
+    g([['i', 'podcast:guid:F', 'podcast:item:guid:X']]), []);
+  equal('...nor the item-first layout, nor a legacy item under its feed entry',
+    g([['i', 'podcast:item:guid:X', '', 'podcast:guid:F'], ['i', 'podcast:item:guid:Y']]), []);
+  equal('a two-element feed entry still counts beside its own items',
+    g([['i', 'podcast:guid:F'], ['i', 'podcast:guid:F', 'podcast:item:guid:X'], ['i', 'podcast:guid:G', 'podcast:item:guid:Y']]), ['f']);
+  equal('a feed tag with anything after the guid is not a feed favorite (its kind is its LAST value)',
+    g([['i', 'podcast:guid:H', ''], ['i', 'podcast:guid:K', 'wss://hint']]), []);
 }
 
 // ── Whose favorites count: an account with a name ────────────────────────────

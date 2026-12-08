@@ -32,8 +32,12 @@ import { runAfter, vercelRuntime, type VercelRuntime } from './vercel-runtime';
  * Where favorites are read. FIXED, never a relay an event names (that would let a
  * stranger point this server at any host). relay.fountain.fm is left out: it holds no
  * kind:10333 and never sends EOSE (measured 2026-09-03).
+ *
+ * ORDER MATTERS: the first relay to name an author places it, and `AUTHORS_MAX` keeps
+ * the first authors placed. Chad's own relays come first, so a flood of keys on a big
+ * public relay cannot push their authors past the cut (review of #854).
  */
-const FAVORITES_RELAYS = ['wss://relay.primal.net', 'wss://relay.damus.io', 'wss://nos.lol', 'wss://podtards.com', 'wss://chadf.nostr1.com'];
+const FAVORITES_RELAYS = ['wss://podtards.com', 'wss://chadf.nostr1.com', 'wss://relay.primal.net', 'wss://relay.damus.io', 'wss://nos.lol'];
 /** Where names are read: the profile relay first, then two large ones. */
 const PROFILE_RELAYS = ['wss://purplepag.es', 'wss://relay.primal.net', 'wss://relay.damus.io'];
 /**
@@ -92,7 +96,8 @@ async function countOnce(): Promise<MostFavoritedCopy> {
 
   const counted = [...countFavorites(lists, named)]
     .filter(([, n]) => n >= MOST_FAVORITED_MIN_PEOPLE)
-    .sort((a, b) => b[1] - a[1])
+    // Ties by guid, so a cut at GUIDS_MAX does not depend on the order relays answered.
+    .sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
     .slice(0, GUIDS_MAX);
   const feeds = counted.length ? await podcastsByGuids(counted.map(([g]) => g)) : new Map();
   const rows: (MostFavoritedRow & { side: 'podcasts' | 'music' | null })[] = [];

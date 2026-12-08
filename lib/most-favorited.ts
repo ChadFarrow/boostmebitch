@@ -42,15 +42,19 @@ export function newestPerAuthor<E extends { id: string; pubkey: string; created_
 }
 
 /**
- * The shows and albums one favorites event names in PUBLIC: each `i` tag that starts
- * `podcast:guid:`. Not `podcast:item:guid:` (an episode or a track), and not the private
- * half, which is ciphertext. Lower-cased, so one author counts a guid once.
+ * The shows and albums one favorites event names in PUBLIC: each `i` tag of EXACTLY two
+ * elements whose value starts `podcast:guid:`. An entry is told apart by its LENGTH, as
+ * `entryKind` (lib/nostr/favorites-list.ts) reads it: `['i','podcast:guid:F',
+ * 'podcast:item:guid:X']` is item X of feed F, and its position 1 is byte for byte a feed
+ * favorite's, so a test of position 1 alone made one saved track a vote for its album.
+ * Not an item in any layout, and not the private half, which is ciphertext. Lower-cased,
+ * so one author counts a guid once.
  */
 export function favoriteGuids(event: { tags: unknown }): Set<string> {
   const out = new Set<string>();
   if (!Array.isArray(event.tags)) return out;
   for (const t of event.tags) {
-    if (!Array.isArray(t) || t[0] !== 'i' || typeof t[1] !== 'string' || !t[1].startsWith(PREFIX)) continue;
+    if (!Array.isArray(t) || t.length !== 2 || t[0] !== 'i' || typeof t[1] !== 'string' || !t[1].startsWith(PREFIX)) continue;
     const g = t[1].slice(PREFIX.length).trim().toLowerCase();
     if (g && g.length <= GUID_MAX && !/\s/.test(g)) out.add(g);
   }

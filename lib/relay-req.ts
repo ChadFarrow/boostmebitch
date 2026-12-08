@@ -19,7 +19,7 @@ export type ReqLimits = {
   waitMs: number;
   /** Events kept; at the cap the query stops. */
   maxEvents: number;
-  /** Characters of every message together; past it the query stops. */
+  /** Characters of every text message and bytes of every binary one, together; past it the query stops. */
   maxBytes: number;
   /** One message longer than this is skipped, not parsed. */
   maxMessageBytes: number;
@@ -64,6 +64,9 @@ export function reqOnce(
       finish(false);
       return;
     }
+    // A binary frame counts against `maxBytes` too, by its byteLength: skipping it
+    // uncounted let a relay stream binary forever under the cap (review of #854).
+    ws.binaryType = 'arraybuffer';
     ws.onopen = () => {
       try {
         ws?.send(JSON.stringify(['REQ', 'mf', filter]));
@@ -72,13 +75,14 @@ export function reqOnce(
       }
     };
     ws.onmessage = (m: MessageEvent) => {
-      if (settled || typeof m.data !== 'string') return;
-      bytes += m.data.length;
+      if (settled) return;
+      const data: unknown = m.data;
+      bytes += typeof data === 'string' ? data.length : data instanceof ArrayBuffer ? data.byteLength : limits.maxMessageBytes;
       if (bytes > limits.maxBytes) return finish(false);
-      if (m.data.length > limits.maxMessageBytes) return;
+      if (typeof data !== 'string' || data.length > limits.maxMessageBytes) return;
       let d: unknown;
       try {
-        d = JSON.parse(m.data);
+        d = JSON.parse(data);
       } catch {
         return;
       }
