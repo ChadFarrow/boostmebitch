@@ -8,7 +8,6 @@ import { Chip } from '@/components/chip';
 import { PodcastResults, EpisodeList } from '@/components/lists';
 import { SavedShowMatches } from '@/components/lists/saved-show-matches';
 import { FavoritesSyncNotice } from '@/components/favorites-sync-notice';
-import { MutesSyncNotice } from '@/components/mutes-sync-notice';
 import { AppHeader } from '@/components/app-header';
 import Link from 'next/link';
 import { demuView } from '@/lib/demu-view';
@@ -65,6 +64,14 @@ const EpisodeDetailView = dynamic(
   { ssr: false },
 );
 
+/** Whether a query string names a show the mount-time restore will look up —
+ *  the same three params it reads: `?podcast=`/`?album=`/`?playlist=<guid>`,
+ *  `?feed=<id>`, or `?playlist=<feed url>`. */
+function arrivalNamesShow(search: string): boolean {
+  const p = new URLSearchParams(search);
+  return !!(linkedShowGuid((k) => p.get(k)) || p.get('feed') || readPlaylistParam(p.get('playlist')));
+}
+
 export function HomePage() {
   const [feeds, setFeeds] = useState<Podcast[]>([]);
   const [loading, setLoading] = useState(false);
@@ -91,6 +98,8 @@ export function HomePage() {
    * ends up naming a lane that is no longer running.
    */
   const [searchType, setSearchType] = useState<SearchType>('all');
+  // Bumped by "Try again" under a search that got no answer (`searchInfo.failed`).
+  const [searchRetry, setSearchRetry] = useState(0);
   const [searchKey, setSearchKey] = useState(0);
   const [publisherSource, setPublisherSource] = useState<Podcast | null>(null);
   const [publisherAlbums, setPublisherAlbums] = useState<Podcast[] | null>(null);
@@ -367,8 +376,21 @@ export function HomePage() {
   // nothing when the URL already matches — which is what a `popstate` restore
   // produces, so stepping back never pushes. The mapping, and why each param is
   // or is not written, is `viewUrl` in lib/view-history.ts.
+  //
+  // **While a link to a show is still being restored, the address it arrived
+  // on IS the description, so nothing is written.** The first commit has no
+  // selection yet, and writing it put a bare `/` in the entry. Anything that
+  // pushes in that gap copies the bare `/`: a refresh with a live stream in the
+  // full-screen player reopens the player (`restoreLive`) before the show has
+  // resolved, so its entry sat on a `/` entry, and closing the player showed
+  // the show under a bare `/` — or, the other way round, a `/` that a second
+  // refresh opened as the home page. Measured 2026-12-02 by `e2e:liveurl`,
+  // once PLAY on `/live` started putting live shows at `/?podcast=`. The write
+  // at `urlSettled` is a REPLACE either way, and it names whatever the restore
+  // ended on, a dead link's `/` included.
   useEffect(() => {
     if (typeof window === 'undefined') return;
+    if (!urlSettled && arrivalNamesShow(initialSearch.current)) return;
     syncEntry(
       { selectedPodcast: selected, selectedEpisode, discussionEpisode, showOrigin, publisher: publisherSource },
       landed.current ? 'push' : 'replace',
@@ -632,7 +654,21 @@ export function HomePage() {
    * reports 0, and an invented number here would be the same kind of confident
    * wrong answer.
    */
-  const emptyState = searchInfo.type === 'all' ? undefined : (
+  //
+  // A search that got NO ANSWER outranks both: it is not a result, so neither
+  // sentence about an empty result may print (full-code review 2026-11-19).
+  const emptyState = searchInfo.failed ? (
+    <div className="flex flex-col items-start gap-2" role="status">
+      <p className="text-muted text-sm">
+        {searchInfo.failed === 'busy'
+          ? 'Search is busy right now, so “' + query + '” was not looked up. Wait a moment, then try again.'
+          : 'Search didn’t answer, so “' + query + '” was not looked up.'}
+      </p>
+      <Chip active={false} onClick={() => setSearchRetry((n) => n + 1)}>
+        ↻ try again
+      </Chip>
+    </div>
+  ) : searchInfo.type === 'all' ? undefined : (
     <div className="flex flex-col items-start gap-2">
       <p className="text-muted text-sm">
         No {applied.noun} match “{query}”.
@@ -665,6 +701,14 @@ export function HomePage() {
   const inDiscussion = useApp((s) => !!s.discussionEpisode);
   const inEpisodeDetail = useApp((s) => !!s.selectedEpisode);
   const drilledIn = inDetailView || inEpisodeDetail || inDiscussion;
+  /**
+   * The links that invite a visitor with nothing open to look around: BROWSE
+   * DEMU under the search box and the Playlists section. ONE rule for both, so
+   * they come and go together: a search, a show, an episode, a discussion or a
+   * publisher feed hides them. `entryResolved` keeps them from flashing during
+   * a `?podcast=` restore that is about to replace this whole page.
+   */
+  const showDiscovery = entryResolved && !drilledIn && !publisherSource && !query && !feeds.length && !loading;
 
   return (
     // NO min-h-screen AND NO BOTTOM PADDING. `<body>` already carries
@@ -725,7 +769,26 @@ export function HomePage() {
             onResults={handleResults}
             onLoading={setLoading}
             onQueryChange={handleQueryChange}
+            retryKey={searchRetry}
           />
+          {/* /demu — every self-hosted album, newest first (#583). Under the
+              box since 2026-12-03: it was a third button in the Playlists
+              section, and DeMu is not a playlist (Chad: "why is demu in
+              playlist?", then "move it near the search box").
+              Outside <SearchBar>, with a gap: the rows the box grows (an npub
+              to open, the secret-key refusal) hang off the input as one
+              control, and this is not one of them.
+              ABOVE the favorites notice: it arrives seconds after the page, so
+              a button below it would move down under a finger. */}
+          {showDiscovery && (
+            <Link
+              href="/demu"
+              className="btn-ghost btn-compact mt-3"
+              title="Browse self-hosted music, newest first"
+            >
+              <EmuIcon /> BROWSE DEMU
+            </Link>
+          )}
           {/* Still here after the favorites panel moved to /favorites, and it
               has to be: hearts render all over this page — search results, the
               podroll, the episode detail view, the layout-mounted fullscreen
@@ -735,7 +798,6 @@ export function HomePage() {
               a panel; the component self-hides unless signed in AND degraded. */}
           <div className="mt-3">
             <FavoritesSyncNotice />
-            <MutesSyncNotice />
           </div>
         </div>
       </section>
@@ -755,10 +817,8 @@ export function HomePage() {
           It is discovery, not navigation: it hides as soon as the visitor
           searches or drills in (`drilledIn` — a show, an episode or a
           discussion), which is the right shape for discovery and the wrong
-          one for a nav item.
-          `entryResolved` keeps it from flashing during a `?podcast=` restore
-          that is about to replace this whole page. */}
-      {entryResolved && !drilledIn && !publisherSource && !query && !feeds.length && !loading && (
+          one for a nav item (`showDiscovery`). */}
+      {showDiscovery && (
         <section aria-labelledby="home-playlists-heading" className="max-w-7xl mx-auto px-4 pt-4">
           <header className="border-b border-bone/15 pb-2 mb-3">
             <h2 id="home-playlists-heading" className="font-display text-2xl">
@@ -768,10 +828,10 @@ export function HomePage() {
           <p className="max-w-xl text-sm leading-relaxed text-bone/80">
             Curated Podcasting 2.0 playlists. A boost pays the artist.
           </p>
-          {/* gap-1.5, not gap-2: at 390px the first two buttons were 358.03px with 8px between
+          {/* gap-1.5, not gap-2: at 390px the two buttons were 358.03px with 8px between
               them and the row is 358px, so gap-2 wrapped the second one by 0.03px. With the
               playlist icon (2026-11-19) they measure 189.7 + 158.5px, so gap-1.5 has 3.8px to
-              spare; BROWSE DEMU wraps to its own line. Measure again if a label changes. */}
+              spare (measured again 2026-12-03). Measure again if a label changes. */}
           <div className="mt-4 flex flex-wrap gap-1.5">
             <Link
               href="/playlists"
@@ -790,18 +850,6 @@ export function HomePage() {
                 + MAKE PLAYLIST
               </Link>
             )}
-            {/* /demu — every self-hosted album, newest first (#583). It joined
-                this row when main's hero button met this section: the row is
-                the home page's only set of discovery links, and it wraps to
-                its own line at 390px. Same visibility rule as playlists:
-                discovery, not navigation. */}
-            <Link
-              href="/demu"
-              className="btn-ghost btn-compact"
-              title="Browse self-hosted music, newest first"
-            >
-              <EmuIcon /> BROWSE DEMU
-            </Link>
           </div>
         </section>
       )}
@@ -931,7 +979,7 @@ export function HomePage() {
               // the menu names — "12 albums" has to be true of the twelve rows
               // under it, and during a round trip those two disagree.
               <div className="text-[11px] uppercase tracking-widest text-muted mb-2 px-1 flex flex-wrap items-baseline gap-x-3 gap-y-1">
-                <span>{loading ? 'searching…' : query ? `${feeds.length} ${resultNoun}` : 'feeds'}</span>
+                <span>{loading ? 'searching…' : searchInfo.failed ? 'no answer' : query ? `${feeds.length} ${resultNoun}` : 'feeds'}</span>
                 {/* The DEMU type is a filter over Podcast Index's ranked rows,
                     so a broad word comes back short (`bitcoin`: 0 under DEMU,
                     11 on /demu). This hands the same words to /demu, whose list

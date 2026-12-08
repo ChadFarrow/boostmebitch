@@ -12,9 +12,13 @@
 // check script loads the real module under plain Node and can test both
 // brands. The Bitch deploy (`bmb`) opens nothing.
 
+// `alpha.` is Chad's own test stage (the `alpha` branch, docs/ops.md): it shows
+// every screen of `www`, so a Buddy-worded note there must reach Buddy too, or
+// it falls back to a one-time key without a word (Chad, 2026-12-08).
 const BITCH_ORIGINS: readonly string[] = [
   'https://www.boostmebitch.com',
   'https://beta.boostmebitch.com',
+  'https://alpha.boostmebitch.com',
 ];
 
 /** Origins allowed to call this deploy's signing routes from a browser. */

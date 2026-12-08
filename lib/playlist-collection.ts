@@ -1,6 +1,6 @@
-import { loadPlaylistPage, piMaybeUp, tripPiBreaker } from '@/lib/podcast-meta';
+import { piMaybeUp, tripPiBreaker } from '@/lib/podcast-meta';
 import type { Podcast } from '@/lib/types';
-import { communityPlaylistToPodcast, mapLimit, PI_FANOUT, piConfirmedMisses } from '@/lib/util';
+import { communityPlaylistToPodcast, countBatches, piConfirmedMisses, readTrackCounts } from '@/lib/util';
 import { COMMUNITY_COLLECTION_URL, COMMUNITY_PLAYLIST_URLS, COMMUNITY_PLAYLISTS_ON } from '@/lib/curated-playlists';
 import { fetchCommunityPlaylists } from '@/lib/community/client';
 
@@ -24,21 +24,6 @@ export {
   COMMUNITY_COLLECTION_URL,
   COMMUNITY_COLLECTION_TITLE,
 } from '@/lib/curated-playlists';
-
-/** One feed URL → the `Podcast` it resolves to, or null. */
-async function resolveFeedUrl(url: string): Promise<Podcast | null> {
-  try {
-    // `/api/search` with a URL is the app's existing "resolve this feed" door:
-    // Podcast Index first, the raw RSS when PI does not hold it, and the
-    // blank-record repair when PI holds it badly. Re-implementing any of that
-    // here is how the two would drift.
-    const res = await fetch(`/api/search?q=${encodeURIComponent(url)}`);
-    if (!res.ok) return null;
-    return (await res.json()).feeds?.[0] ?? null;
-  } catch {
-    return null;
-  }
-}
 
 /**
  * One collection's children — a publisher feed's, or a curated URL list's.
@@ -96,6 +81,13 @@ export interface Collection {
    * that half is MISSING — said by name, never folded into `listed`.
    */
   storeDown?: boolean;
+  /**
+   * Community only: how many of `feeds`, from the front, came from the store —
+   * the playlists made on THIS app. `/playlists` groups the rows by the app they
+   * were made on, and this is the store's own word for which rows are ours,
+   * whatever URL a row carries.
+   */
+  stored?: number;
 }
 
 /**
@@ -173,7 +165,7 @@ async function loadCommunity(onStored?: (feeds: Podcast[]) => void): Promise<Col
   void storeRead.then((l) => {
     if (l && l.length) onStored?.(l.map(communityPlaylistToPodcast));
   });
-  const [list, rest] = await Promise.all([storeRead, loadUrlList(curated)]);
+  const [list, rest] = await Promise.all([storeRead, loadCurated()]);
   const storeDown = list === null;
   const stored = (list ?? []).map(communityPlaylistToPodcast);
   const have = new Set(stored.map((p) => p.url));
@@ -182,101 +174,81 @@ async function loadCommunity(onStored?: (feeds: Podcast[]) => void): Promise<Col
     // The curated half failed outright. With stored rows in hand the page can
     // still show them, with the curated ones counted as missing.
     if (!stored.length) return null;
-    return { feeds: stored, listed: stored.length + curated.length - dupes, couldNotAskPi: false, storeDown };
+    return { feeds: stored, listed: stored.length + curated.length - dupes, couldNotAskPi: false, storeDown, stored: stored.length };
   }
   return {
     feeds: [...stored, ...rest.feeds.filter((f) => !have.has(f.url))],
     listed: stored.length + rest.listed - dupes,
     couldNotAskPi: rest.couldNotAskPi,
     storeDown,
+    stored: stored.length,
   };
 }
 
 /**
- * A collection that is a LIST OF URLS rather than a publisher feed.
+ * The curated URL list, resolved by the server in ONE request
+ * (`/api/curated-playlists`).
  *
- * `listed` is the length of the list, so the caller's "N of M" line works
- * identically here — and it is more precise than the publisher branch can be,
- * because this side knows exactly what it asked for.
+ * It used to be one `/api/search` call per entry from here, bounded at
+ * `PI_FANOUT`, against that route's 60/min per-IP limit, which held the list to
+ * about twelve. The route resolves the list the way `/api/publisher` resolves a
+ * publisher's children, and the CDN shares one answer between visitors.
  *
- * **`couldNotAskPi` is always false, and that is a limitation rather than a
- * claim.** `/api/search` carries no rate-limit signal the way `/api/publisher`
- * now does, so this cannot tell "Podcast Index does not hold this feed" from
- * "Podcast Index would not answer just now". Most of this list genuinely is
- * unindexed, so `NOT IN PI` is the true stamp for it; under a rate limit the one
- * entry PI does hold is mis-stamped for a single load. Reporting `true` instead
- * would suppress the stamp on every row, which is wrong far more often.
+ * `listed` is the length of the list, so the caller's "N of M" line works as it
+ * does for a publisher feed. `couldNotAskPi` is the route's: true when Podcast
+ * Index rate limited it or failed, so every row was read from RSS.
  *
- * Deduped by URL before resolving. `<PodcastResults>` keys rows by `p.id`, so
- * two entries resolving to one feed give two rows one key and the second becomes
- * unreachable; it also keeps `listed` honest and saves a rate-limit slot.
+ * **It never trips the Podcast Index breaker.** The route answers from the
+ * feeds' own RSS when PI fails, so a non-ok answer here is this list's read
+ * failing (`upstream: 'feed'`), not PI.
  */
-async function loadUrlList(urls: readonly string[]): Promise<Collection | null> {
-  const wanted = [...new Set(urls)];
-  // BOUNDED. `urls` comes from a playlist's remote items — third-party data — and
-  // each `resolveFeedUrl` reaches `/api/search`, so an unbounded start turns one
-  // caller into N parallel Podcast Index calls against our own quota and the
-  // per-IP limiter. `PI_FANOUT` because Podcast Index is what is being
-  // protected; a count cap on the list would not have helped, since the cap
-  // decides how many are resolved and `Promise.all` still starts every one of
-  // them at once.
-  const resolved = await mapLimit(wanted, PI_FANOUT, resolveFeedUrl);
-  const feeds = resolved.filter((f): f is Podcast => f !== null);
-  // EVERY entry failing is a failed READ, not an empty collection — an empty
-  // state is a claim, and `[]` here may only ever mean the list itself is empty.
-  // It deliberately does NOT trip the Podcast Index breaker: `resolveFeedUrl`
-  // cannot tell a 429 from an outage from a dead host, and this path needs no PI
-  // at all, since `/api/search` reads the raw RSS when PI lacks the feed.
-  if (!feeds.length && wanted.length) return null;
-  return { feeds, listed: wanted.length, couldNotAskPi: false };
-}
-
-/**
- * An offset past the last ref of any playlist, so `/api/playlist` answers with
- * its `total` and resolves NO rows.
- *
- * Mirrors `MAX_PLAYLIST_REFS` in `lib/feed-xml.ts`, which is the ceiling the
- * parser itself applies — a copy rather than an import because that module
- * pulls in `nostr-tools`, which is a lot of bundle to carry for one number.
- * **Drift degrades safely in the one direction it can go**: if that cap is ever
- * raised above this, a long playlist resolves a one-row page instead of none,
- * which costs one extra Podcast Index call and returns the identical `total`.
- */
-const PAST_LAST_REF = 5000;
-
-/**
- * The deduped track count for one playlist, or null when we could not ask.
- *
- * `/api/playlist` answers `total` for the WHOLE list on every page, so the
- * cheapest way to ask "how long is this?" is to ask for a page that does not
- * exist: past the last ref the route returns `total: refs.length` from an early
- * branch that never calls `batchEpisodes`. The count is the same number either
- * way — it is `refs.length` after the parser's dedupe, which is what a reader
- * sees when they open the list.
- *
- * **The saving is the point, not a micro-optimisation.** A collection is ~10
- * rows and this runs once per row, so asking for a REAL page (`limit: 1`) spent
- * ~20 Podcast Index calls on a line of small text — one `piRecordFor` plus one
- * `batchEpisodes` per row, on top of `/api/publisher`'s own fan-out. That was
- * enough to rate-limit PI from a few page reloads, and a rate-limited PI makes
- * `/api/publisher` drop the children it cannot resolve, so the collection came
- * back SHORT and the page stated the short number as fact. The count was paying
- * for itself in wrong counts. This halves it to the one `piRecordFor` the route
- * makes unconditionally.
- *
- * **Returns null rather than 0 on every failure.** That route is rate limited
- * to 30/min per IP, so a 429 on a household IP shared by a phone and a desktop
- * is ordinary. Zero would render as an empty playlist, which is a claim about
- * the feed rather than about our request — the same distinction `couldNotAsk`
- * draws inside the route.
- */
-export async function playlistTrackCount(feedUrl: string): Promise<number | null> {
+async function loadCurated(): Promise<Collection | null> {
   try {
-    const { total } = await loadPlaylistPage({ feedUrl, offset: PAST_LAST_REF, limit: 1 });
-    return typeof total === 'number' ? total : null;
+    const res = await fetch('/api/curated-playlists');
+    if (!res.ok) return null;
+    const body = await res.json();
+    const feeds: Podcast[] = Array.isArray(body?.feeds) ? body.feeds : [];
+    if (!feeds.length) return null;
+    const listed: number = typeof body.listed === 'number' ? body.listed : feeds.length;
+    return { feeds, listed, couldNotAskPi: body.couldNotAskPi === true };
   } catch {
     return null;
   }
+}
+
+/**
+ * The deduped track counts for a list of playlists, by feed URL. A URL missing
+ * from the answer is "we could not ask" and shows no count.
+ *
+ * **One request per `PLAYLIST_COUNT_MAX` rows** (`/api/playlist-counts`), never
+ * one per row. The page used to ask `/api/playlist` once per row and stopped at
+ * 12, because every row spent the 30-per-minute allowance that OPENING a
+ * playlist needs, plus a Podcast Index lookup for a number PI does not hold. With
+ * 25 rows on the page, 13 had no count (Chad, 2026-11-28). The count route reads
+ * the RSS only (or our store), on its own allowance, and takes the length from
+ * the same channel read `/api/playlist` takes its `total` from.
+ *
+ * The batches are sorted (`countBatches`), so the same set is the same query
+ * string for every viewer and the shared cache answers it. A batch that fails —
+ * a 429 on a household IP, a network blip — costs only its own rows their count:
+ * never a 0, which would read as an empty playlist (`readTrackCounts`).
+ */
+export async function playlistTrackCounts(
+  feedUrls: readonly (string | undefined)[],
+): Promise<Record<string, number>> {
+  const out: Record<string, number> = {};
+  for (const batch of countBatches(feedUrls)) {
+    try {
+      const q = new URLSearchParams();
+      for (const u of batch) q.append('url', u);
+      const res = await fetch(`/api/playlist-counts?${q}`);
+      if (!res.ok) continue;
+      Object.assign(out, readTrackCounts(await res.json(), batch));
+    } catch {
+      /* this batch's rows keep no count */
+    }
+  }
+  return out;
 }
 
 /** The most guids one `/api/by-guid/batch` request takes (`MAX_BATCH` in `lib/pi-batch.ts`). */

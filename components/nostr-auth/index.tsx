@@ -15,7 +15,8 @@ import {
   deactivateLocalSigner,
   fetchProfile,
   fetchRelayList,
-  fetchEncryptedMnemonicDetailed,
+  readSparkBackup,
+  decryptSparkBackup,
   publishEncryptedMnemonic,
   fetchEncryptedNwcDetailed,
   fetchSettings,
@@ -24,11 +25,13 @@ import {
   hydrateFavorites,
   startFavoritesReadRetry,
   hydrateMutes,
-  unionMutedPubkeys,
+  emptyMuteState,
   type NostrIdentity,
 } from '@/lib/nostr';
 import { hasSpark, sparkAvailable, sparkDisconnect, sparkInitFromMnemonic, sparkSeedIsActive } from '@/lib/v4v/spark';
 import { hasNwc, saveNwcUri, clearNwcUri } from '@/lib/v4v/nwc-state';
+import { isWeblnEnabled } from '@/lib/v4v/webln';
+import { remoteStateOf, sparkSignInVerdict } from '@/lib/nostr/spark-backup-state';
 import { useApp } from '@/lib/store';
 import { storage } from '@/lib/storage';
 import { getErrorMessage } from '@/lib/util';
@@ -61,7 +64,7 @@ export function NostrAuth() {
   const setFavoriteEpisodes = useApp((s) => s.setFavoriteEpisodes);
   const setListenQueue = useApp((s) => s.setListenQueue);
   const resetFavoritesSync = useApp((s) => s.resetFavoritesSync);
-  const setMutedPubkeys = useApp((s) => s.setMutedPubkeys);
+  const setMutes = useApp((s) => s.setMutes);
   const setMutesSync = useApp((s) => s.setMutesSync);
   // One button opens the sign-in modal, which owns the per-method (extension
   // / remote-signer / Amber) flows and their own busy/error state. Open-state
@@ -71,6 +74,7 @@ export function NostrAuth() {
   const setModalOpen = useApp((s) => s.setSignInOpen);
   const setWalletRestoring = useApp((s) => s.setWalletRestoring);
   const setWalletBackupWithheld = useApp((s) => s.setWalletBackupWithheld);
+  const setSparkRetiredFor = useApp((s) => s.setSparkRetiredFor);
 
   async function loadProfile(id: NostrIdentity) {
     // Dedupe across remounts (StrictMode runs effects twice in dev; Fast
@@ -121,7 +125,7 @@ export function NostrAuth() {
     // `writeRelays`. So the "fast path" was being gated on a 4s-bounded relay
     // round trip it had no dependency on, and a Google account's wallet took
     // seconds to appear on every reload while the local seed sat right there.
-    // The relay-backed half (fetchEncryptedMnemonicDetailed) still runs on `enriched`,
+    // The relay-backed half (readSparkBackup) still runs on `enriched`,
     // where the NIP-65 write relays genuinely matter.
     //
     // The condition is captured ONCE, here: after a successful derive
@@ -157,7 +161,23 @@ export function NostrAuth() {
     // Not inside the iOS app (`sparkAvailable`): the init would refuse anyway,
     // but only after the signer was asked to decrypt a seed nothing will use,
     // and after the header said "connecting…" for a wallet that never comes.
-    const shouldRestoreSpark = decryptOk && sparkAvailable() && !hasSpark() && !storage.sparkOptOut.get(id.npub);
+    //
+    // THE BACKUP CAN OVERRULE THIS DEVICE'S MARK (#736). OnlyBoosts opens the
+    // same wallet and tags its backup `["status","retired"]` when the wallet
+    // is replaced or disconnected there, and the NEWER of that tag and this
+    // device's mark wins (`sparkSignInVerdict`). So the backup is read even
+    // when this device opted out with a TIMED mark: a newer untagged backup
+    // (the wallet reopened in OnlyBoosts) brings it back unless another wallet
+    // is connected here. An opt-out from before the time was kept beats every
+    // backup (`markTime`), so its read could only answer "stay down" and is
+    // skipped. `shouldRestoreSpark` is the DEVICE's own word: it alone drives
+    // "connecting…" and the local fast path, which must never bring up a
+    // wallet this device opted out of before the read has spoken.
+    setSparkRetiredFor(null);
+    const sparkMarkAtStart = storage.sparkOptOut.mark(id.npub);
+    const sparkReadOk = decryptOk && sparkAvailable() && !hasSpark()
+      && !(sparkMarkAtStart?.out && sparkMarkAtStart.at === null);
+    const shouldRestoreSpark = sparkReadOk && !sparkMarkAtStart?.out;
 
     // Tell the header a wallet is on its way, so it shows "connecting…" rather
     // than offering "Connect wallet" for one the user already has —
@@ -261,24 +281,55 @@ export function NostrAuth() {
     // them with the bare `id` queries only DEFAULT_RELAYS, silently missing
     // backups published from a session that had custom write relays — the
     // primary reason NWC and Spark failed to auto-restore on mobile.
-    const sparkPromise = shouldRestoreSpark
+    const sparkPromise = sparkReadOk
       ? (async () => {
           // Already in flight since before the relay phase above — for a local
           // signer the wallet is typically up by now. Null for every other
-          // signer kind, leaving the behaviour below unchanged.
+          // signer kind, and when this device opted out.
           const derived = await derivedSparkPromise;
 
-          // The backup is still authoritative — a user who pasted their own
-          // seed has one that differs from the derived default, and it must
-          // win. Only re-init when it actually disagrees, so the common case
-          // (never changed wallets) costs nothing beyond the query we were
-          // already making.
-          const { mnemonic, trustworthy } = await fetchEncryptedMnemonicDetailed(enriched, 'unattended');
-          if (mnemonic && mnemonic !== derived) {
-            await sparkInitFromMnemonic({ mnemonic, ownerPubkey: id.pubkey });
+          // Read the backup's HEAD first and decide before any decrypt (#736):
+          // a retired backup is not restored by itself, so the signer is never
+          // asked to decrypt a seed nothing will open. The tag is plain, so the
+          // read asks no signer. The SAME event goes to the decrypt below.
+          const { event, trustworthy } = await readSparkBackup(enriched);
+          if (storage.npub.get() !== id.npub) return;
+          const remote = remoteStateOf(event);
+          // The mark is read NOW, not at the top: a press during the read
+          // ("Restore from Nostr", Disconnect) wrote a newer word, and it wins.
+          const verdict = sparkSignInVerdict(storage.sparkOptOut.mark(id.npub), remote, {
+            otherWallet: hasNwc() || isWeblnEnabled(),
+          });
+          if (verdict.adopt) storage.sparkOptOut.adopt(id.npub, verdict.adopt);
+          if (verdict.retiredWithheld) setSparkRetiredFor(id.npub);
+          if (!verdict.restore) {
+            // The local fast path brought the derived wallet up before the
+            // read. Take it down, but only while it is still the running
+            // wallet: a seed pasted during the read is the user's choice.
+            if (derived && sparkSeedIsActive(derived)) {
+              await sparkDisconnect();
+              storage.walletBalance.clear(id.npub);
+            }
+            // NEVER fall through to the backfill below. With an event in hand
+            // `trustworthy` is true, and `derived` is the running wallet, so
+            // every one of its guards would pass and the publish would REPLACE
+            // the retired backup — which may hold a pasted, funded seed.
             return;
           }
-          if (mnemonic) return;
+
+          if (remote) {
+            // The backup is still authoritative — a user who pasted their own
+            // seed has one that differs from the derived default, and it must
+            // win. Only re-init when it actually disagrees, so the common case
+            // (never changed wallets) costs nothing beyond the query we were
+            // already making. A backup is THERE, so nothing below may publish
+            // over it, whatever the decrypt returned.
+            const mnemonic = await decryptSparkBackup(enriched, event, 'unattended');
+            if (mnemonic && mnemonic !== derived) {
+              await sparkInitFromMnemonic({ mnemonic, ownerPubkey: id.pubkey });
+            }
+            return;
+          }
 
           // No backup on the relays, and we derived this wallet from a key we
           // hold: publish one. `provisionSparkFromKey` does this on the
@@ -497,7 +548,7 @@ export function NostrAuth() {
     if (Object.keys(cachedFavEpisodes).length > 0) setFavoriteEpisodes(cachedFavEpisodes);
     const cachedMutes = storage.muted.get(stored);
     if (cachedMutes.publicPubkeys.length || cachedMutes.privatePubkeys.length) {
-      setMutedPubkeys(unionMutedPubkeys(cachedMutes));
+      setMutes(cachedMutes);
     }
     // REPLACES rather than unions, which is the mutes rule and not the
     // favorites one. Favorites are a set and a union of two sets is still a
@@ -519,7 +570,7 @@ export function NostrAuth() {
     loadProfile(bare);
     // loadProfile is re-created each render; the effect self-guards on
     // `identity` so listing it would only add no-op re-runs.
-  }, [identity, setIdentity, setFavorites, setFavoriteEpisodes, setMutedPubkeys, setListenQueue]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [identity, setIdentity, setFavorites, setFavoriteEpisodes, setMutes, setListenQueue]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // BRING THE NIP-46 TRANSPORT BACK WITH THE APP. Both mobile OSes suspend the
   // page's WebSocket while the browser is backgrounded, and for a remote signer
@@ -579,6 +630,18 @@ export function NostrAuth() {
 
     let cancelled = false;
     let lastCheck = 0;
+    // THE CHECK BELONGS TO THIS ACCOUNT. Both extension answers are awaited, and
+    // React re-runs this effect (the cleanup below) only when it commits a new
+    // account. A refusal that landed between the store's change and that
+    // commit signed out the account that had just become active (review gate,
+    // PR #787). So `cancelled` also turns true the moment the store holds
+    // another account. Pinned by `npm run e2e:extrecheck`.
+    const unsubscribe = useApp.subscribe((st) => {
+      if ((st.identity?.pubkey ?? null) !== identity.pubkey) cancelled = true;
+    });
+    // A change between React's commit and this effect is not an event the
+    // subscription sees: then the check is stale from the start.
+    if ((useApp.getState().identity?.pubkey ?? null) !== identity.pubkey) cancelled = true;
 
     const onFocus = async () => {
       if (cancelled) return;
@@ -598,8 +661,11 @@ export function NostrAuth() {
           if (!cancelled) completeSignIn(newId, 'extension');
         } catch {
           // If the second call fails (extension locked, denied), drop
-          // identity so the user can sign in fresh manually.
-          if (!cancelled) signout();
+          // identity so the user can sign in fresh manually. Nobody pressed
+          // this, so it asks nothing: the extension holds another key now,
+          // and "Still saving" would sign this account's list with it
+          // (use-sign-out.tsx, "A TEARDOWN NOBODY PRESSED").
+          if (!cancelled) void signout({ ask: false });
         }
       } catch {
         // Extension may be locked or have transiently disconnected;
@@ -610,6 +676,7 @@ export function NostrAuth() {
     window.addEventListener('focus', onFocus);
     return () => {
       cancelled = true;
+      unsubscribe();
       window.removeEventListener('focus', onFocus);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -662,7 +729,7 @@ export function NostrAuth() {
     setFavorites({});
     setFavoriteEpisodes({});
     resetFavoritesSync();
-    setMutedPubkeys(new Set());
+    setMutes(emptyMuteState());
     setMutesSync('idle');
     setListenQueue([]);
   }
@@ -711,10 +778,14 @@ export function NostrAuth() {
       // "signed-out queue is adopted" from becoming "A's queue follows the
       // user into B".
       setListenQueue([]);
+      // Same reason as sign-out: the stored play list is device-wide, and A's
+      // favorites shuffle must not come back on B's next load. Not on
+      // abandonRestoredSession: a restore that failed is not a new person.
+      useApp.getState().forgetPlayList();
       // The relay-health flag is per-account too: without this, B inherits A's
       // "couldn't reach the relays" notice over B's own freshly-hydrated list.
       resetFavoritesSync();
-      setMutedPubkeys(new Set());
+      setMutes(emptyMuteState());
       setMutesSync('idle');
       // The follow singleton is module state shared by every FollowButton.
       // ensureFollowsLoaded resets it on an identity change, but only once a
@@ -771,7 +842,7 @@ export function NostrAuth() {
     }
     const cachedMuteState = storage.muted.get(id.npub);
     if (cachedMuteState.publicPubkeys.length || cachedMuteState.privatePubkeys.length) {
-      setMutedPubkeys(unionMutedPubkeys(cachedMuteState));
+      setMutes(cachedMuteState);
     }
     // This account's own queue wins. Otherwise, a queue built while signed
     // OUT is ADOPTED — the same asymmetry favorites have two blocks up, and

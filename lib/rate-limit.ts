@@ -18,6 +18,7 @@
 // 429 under `COULD_NOT_ASK` (an uncached null, no breaker trip), so the client
 // degrades for a minute instead of poisoning its caches.
 import { NextResponse } from 'next/server';
+import { createSpendWindow } from './spend-window';
 
 const WINDOW_MS = 60_000;
 // The per-route ceiling, as a multiple of one honest client's allowance. 20
@@ -123,5 +124,34 @@ export function rateLimit(req: Request, route: string, limit: number): NextRespo
   routeHits.push(now);
   buckets.set(key, ipHits);
   routeBuckets.set(route, routeHits);
+  return null;
+}
+
+// A BUDGET per minute instead of a count: `spendLimit` charges each call its
+// own cost (`lib/spend-window.ts`). Two windows, as `rateLimit` has two buckets:
+// one per `route:ip`, with the same MAX_BUCKETS ceiling, and one per route at
+// `budget × GLOBAL_MULTIPLIER`, never evicted (it holds one key per route).
+const ipSpend = createSpendWindow(WINDOW_MS, MAX_BUCKETS);
+const routeSpend = createSpendWindow(WINDOW_MS, Number.POSITIVE_INFINITY);
+
+/**
+ * Returns a 429 response when `cost` more would take the client past `budget`
+ * for `route` in the past minute, or the route past `budget × GLOBAL_MULTIPLIER`
+ * on this instance; else records the cost and returns null (caller proceeds).
+ * A refusal records nothing, as in `rateLimit`. `/api/audio` charges the bytes a
+ * host states here, after its `rateLimit` count (lib/downloads/audio-limit.ts).
+ */
+export function spendLimit(req: Request, route: string, cost: number, budget: number): NextResponse | null {
+  const key = `${route}:${clientIp(req)}`;
+  const now = Date.now();
+  const routeBudget = budget * GLOBAL_MULTIPLIER;
+  if (!ipSpend.fits(key, cost, budget, now) || !routeSpend.fits(route, cost, routeBudget, now)) {
+    return NextResponse.json(
+      { error: 'rate limited — try again in a minute' },
+      { status: 429, headers: { 'Retry-After': '60' } },
+    );
+  }
+  ipSpend.spend(key, cost, budget, now);
+  routeSpend.spend(route, cost, routeBudget, now);
   return null;
 }

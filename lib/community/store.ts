@@ -35,6 +35,16 @@ function getPool(): Pool | null {
   return pool;
 }
 
+/**
+ * The same pool, for the one other table in this database: `live_feeds`, the
+ * known-live list (lib/live-feeds.ts). `null` when the store is not configured.
+ * One pool per instance, because `max: 3` is a budget against the database's
+ * own connection cap, and a second pool would double it.
+ */
+export function communityPool(): Pool | null {
+  return getPool();
+}
+
 function db(): Pool {
   const p = getPool();
   if (!p) throw new Error('community store is not configured');
@@ -220,4 +230,164 @@ export async function listBans(): Promise<{ pubkey: string; bannedAt: string; ba
     'select pubkey, banned_at, banned_by from community_bans order by banned_at desc',
   );
   return rows.map((r) => ({ pubkey: r.pubkey, bannedAt: r.banned_at.toISOString(), bannedBy: r.banned_by }));
+}
+
+// ── Podcast Index notice state (lib/community/pi-notify.ts) ──────────────────
+// Three columns that only these functions read (scripts/community-schema.sql). They
+// are NOT in COLS on purpose: the public feeds and lists never select them, so a
+// deploy that reaches a database without them keeps every feed working, and only the
+// notices stop (fail closed) until `npm run community:schema` runs.
+
+// `maker_ln`: the maker's Lightning address, the playlist ZAP tile's HINT (rules.ts,
+// `cleanMakerLn`). NOT in COLS either, for the same reason as the pi_* columns: a
+// deploy that reaches a database without it keeps every feed, list and SAVE working,
+// and only the hint is missing until `npm run community:schema` runs.
+
+/**
+ * Store (a string) or clear (null) the maker's Lightning address. False: not stored.
+ * NEVER throws. POST and PUT call it AFTER the playlist row is saved, so a throw here
+ * answered 500 for a playlist that exists, and a maker who pressed PUBLISH again got
+ * a second copy of it. The hint only lights the tile; losing it costs nothing else.
+ */
+export async function setMakerLn(id: string, makerLn: string | null): Promise<boolean> {
+  try {
+    await db().query(
+      'update community_playlists set maker_ln = $2 where id = $1 and maker_ln is distinct from $2',
+      [id, makerLn],
+    );
+    return true;
+  } catch (e) {
+    if (isMissingColumn(e)) {
+      console.warn('[community] no maker_ln column: run `npm run community:schema`; the ZAP hint is not stored');
+    } else {
+      // The code only: a pg error's message can quote the statement's values.
+      const code = e && typeof e === 'object' ? String((e as { code?: unknown }).code ?? 'none') : 'none';
+      console.warn(`[community] the ZAP hint was not stored (code ${code}); the playlist is saved`);
+    }
+    return false;
+  }
+}
+
+/**
+ * Who owns the live playlist with this guid, and whether a Lightning address is stored
+ * for them. `null`: no such live playlist. `zappable: null`: no column (unknown).
+ */
+export async function readMakerHint(
+  podcastGuid: string,
+): Promise<{ owner: string; zappable: boolean | null } | null> {
+  try {
+    const r = await readQuery<{ owner_pubkey: string; maker_ln: string | null }>(
+      'select owner_pubkey, maker_ln from community_playlists where podcast_guid = $1 and deleted_at is null',
+      [podcastGuid],
+    );
+    const row = r.rows[0];
+    return row ? { owner: row.owner_pubkey, zappable: !!row.maker_ln } : null;
+  } catch (e) {
+    if (!isMissingColumn(e)) throw e;
+    const found = await findPlaylistByGuid(podcastGuid);
+    return found ? { owner: found.ownerPubkey, zappable: null } : null;
+  }
+}
+
+/** Postgres "undefined_column": the schema with the pi_* columns was not applied. */
+export function isMissingColumn(e: unknown): boolean {
+  return !!e && typeof e === 'object' && (e as { code?: unknown }).code === '42703';
+}
+
+/** What the notice rules read for one live playlist (`piNoticeAllowed` in rules.ts). */
+export interface PiNoticeRow {
+  podcastGuid: string;
+  songCount: number;
+  banned: boolean;
+  piFeedId: number | null;
+  /** Read back as written (whole milliseconds), so `claimPiNotice` can compare it. */
+  piNotifiedAt: Date | null;
+  piFirstNotifiedAt: Date | null;
+  ownerFirstToday: number;
+  allFirstToday: number;
+}
+
+/**
+ * The notice state of one LIVE playlist, or null when it is gone or unknown. The two
+ * counts are first notices since `now - dayMs`, deleted playlists included: a feed
+ * that was announced was announced.
+ */
+export async function readPiNoticeRow(id: string, now: Date, dayMs: number): Promise<PiNoticeRow | null> {
+  const { rows } = await readQuery<{
+    podcast_guid: string; song_count: number; banned: boolean; pi_feed_id: string | null;
+    pi_notified_at: Date | null; pi_first_notified_at: Date | null; owner_first_today: number; all_first_today: number;
+  }>(
+    `select p.podcast_guid,
+            jsonb_array_length(p.songs) as song_count,
+            exists (select 1 from community_bans b where b.pubkey = p.owner_pubkey) as banned,
+            p.pi_feed_id, p.pi_notified_at, p.pi_first_notified_at,
+            (select count(*) from community_playlists o
+              where o.owner_pubkey = p.owner_pubkey
+                and o.pi_first_notified_at > $2::timestamptz - interval '1 millisecond' * $3::float8)::int as owner_first_today,
+            (select count(*) from community_playlists a
+              where a.pi_first_notified_at > $2::timestamptz - interval '1 millisecond' * $3::float8)::int as all_first_today
+       from community_playlists p
+      where p.id = $1 and p.deleted_at is null`,
+    [id, now, dayMs],
+  );
+  const r = rows[0];
+  if (!r) return null;
+  // bigint comes back as a string; a PI feed id fits a double.
+  const pi = r.pi_feed_id === null ? null : Number(r.pi_feed_id);
+  return {
+    podcastGuid: r.podcast_guid,
+    songCount: r.song_count,
+    banned: r.banned,
+    piFeedId: pi !== null && Number.isSafeInteger(pi) && pi > 0 ? pi : null,
+    piNotifiedAt: r.pi_notified_at,
+    piFirstNotifiedAt: r.pi_first_notified_at,
+    ownerFirstToday: r.owner_first_today,
+    allFirstToday: r.all_first_today,
+  };
+}
+
+/**
+ * Take the notice slot of one playlist: set `pi_notified_at` to `at` (and the first
+ * notice time, once), but only if it still holds `prev`, the value the rules were
+ * given. Two SAVEs at once read the same `prev`; one of them updates the row and the
+ * other gets false, so one notice goes, not two. A write, so it is never retried.
+ */
+export async function claimPiNotice(id: string, prev: Date | null, at: Date): Promise<boolean> {
+  const { rowCount } = await db().query(
+    `update community_playlists
+        set pi_notified_at = $3::timestamptz,
+            pi_first_notified_at = coalesce(pi_first_notified_at, $3::timestamptz)
+      where id = $1 and deleted_at is null and pi_notified_at is not distinct from $2::timestamptz`,
+    [id, prev, at],
+  );
+  return (rowCount ?? 0) > 0;
+}
+
+/** Store the Podcast Index feed id a lookup found. */
+export async function setPiFeedId(id: string, piFeedId: number): Promise<void> {
+  await db().query(
+    'update community_playlists set pi_feed_id = $2 where id = $1 and pi_feed_id is distinct from $2',
+    [id, piFeedId],
+  );
+}
+
+/** The notice state of the live playlists, for /admin. */
+export interface PiState { id: string; podcastGuid: string; piFeedId: number | null; piNotifiedAt: string | null }
+
+export async function listPiStates(limit: number): Promise<PiState[]> {
+  const n = Math.max(1, Math.min(200, Math.floor(limit)));
+  const { rows } = await readQuery<{ id: string; podcast_guid: string; pi_feed_id: string | null; pi_notified_at: Date | null }>(
+    `select id, podcast_guid, pi_feed_id, pi_notified_at from community_playlists
+      where deleted_at is null order by created_at desc, id limit $1`,
+    [n],
+  );
+  return rows.map((r) => {
+    const pi = r.pi_feed_id === null ? null : Number(r.pi_feed_id);
+    return {
+      id: r.id,
+      podcastGuid: r.podcast_guid,
+      piFeedId: pi !== null && Number.isSafeInteger(pi) && pi > 0 ? pi : null,
+      piNotifiedAt: r.pi_notified_at ? r.pi_notified_at.toISOString() : null,
+    };
+  });
 }

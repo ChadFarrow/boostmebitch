@@ -1,5 +1,5 @@
 'use client';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type {
   Episode,
   Podcast,
@@ -9,10 +9,11 @@ import type {
 } from '@/lib/types';
 import { BRAND } from '@/lib/brand';
 import { useApp } from '@/lib/store';
-import { requestFavoritesSync } from '@/lib/nostr';
+import { favoritesMode, requestFavoritesSync } from '@/lib/nostr';
 import { targetWord } from '@/lib/util';
 import { communityIdFromFeedUrl } from '@/lib/curated-playlists';
 import { setArtistFollow, useArtistFollows } from '@/lib/use-artist-follows';
+import { deviceFeedKey, deviceHeartKey, dropDeviceFavorite, setDeviceFavorite, useDeviceFavorite } from '@/lib/device-favorites';
 
 // The ♡ / ♥ favorite toggle. Lives in its own module (rather than lists.tsx)
 // because several unrelated surfaces render it — the podcast rows + show header
@@ -61,6 +62,7 @@ function HeartButton({
   onToggle,
   label,
   word,
+  deviceOnly = false,
 }: {
   isFav: boolean;
   size: Size;
@@ -69,6 +71,10 @@ function HeartButton({
   label: string;
   /** Replaces FAVORITE. See `nameTarget` on the exported hearts. */
   word?: string;
+  /** Saved on this device until Podcast Index lists the playlist
+   *  (`bmb:devfavs`): the title says so instead of claiming a sync. See
+   *  `DeviceFavHeart`. */
+  deviceOnly?: boolean;
 }) {
   return (
     <button
@@ -76,9 +82,13 @@ function HeartButton({
       aria-pressed={isFav}
       aria-label={isFav ? `Unfavorite ${label}` : `Favorite ${label}`}
       title={
-        synced
-          ? (isFav ? 'Unfavorite (synced to Nostr)' : 'Favorite (syncs to Nostr)')
-          : (isFav ? 'Unfavorite' : 'Favorite (sign in with Nostr to sync)')
+        deviceOnly
+          // "Until", not "only": the favorite moves to the account's list
+          // once Podcast Index holds the playlist (`GuidFavHeart`).
+          ? (isFav ? 'Unfavorite (saved on this device until Podcast Index lists this playlist)' : 'Favorite on this device (until Podcast Index lists this playlist)')
+          : synced
+            ? (isFav ? 'Unfavorite (synced to Nostr)' : 'Favorite (syncs to Nostr)')
+            : (isFav ? 'Unfavorite' : 'Favorite (sign in with Nostr to sync)')
       }
       className={heartClasses(isFav, size)}
     >
@@ -179,13 +189,65 @@ export function FavHeart({
   size?: Size;
   nameTarget?: boolean;
 }) {
-  const guid = podcast.podcastGuid;
-  const isFav = useApp((s) => !!guid && !!s.favorites[guid]);
+  // A feed with no canonical GUID has no favorite on the shared list. A
+  // PLAYLIST without one still gets a heart, saved on this device until PI lists it
+  // (`DeviceFavHeart`); anything else gets none.
+  return podcast.podcastGuid
+    ? <GuidFavHeart podcast={podcast} size={size} nameTarget={nameTarget} />
+    : <DeviceFavHeart podcast={podcast} size={size} nameTarget={nameTarget} />;
+}
+
+function favoriteFrom(podcast: Podcast, guid: string, addedAt: number): FavoritePodcast {
+  return {
+    id: podcast.id,
+    podcastGuid: guid,
+    title: podcast.title,
+    author: podcast.author,
+    image: podcast.image,
+    artwork: podcast.artwork,
+    url: podcast.url,
+    medium: declaredMedium(podcast),
+    addedAt,
+  };
+}
+
+function GuidFavHeart({ podcast, size, nameTarget }: { podcast: Podcast; size: Size; nameTarget: boolean }) {
+  const guid = podcast.podcastGuid!;
+  const isFav = useApp((s) => !!s.favorites[guid]);
   const addFavorite = useApp((s) => s.addFavorite);
   const removeFavorite = useApp((s) => s.removeFavorite);
   const identity = useApp((s) => s.identity);
+  const favoritesSync = useApp((s) => s.favoritesSync);
+  const npub = identity?.npub ?? null;
 
-  if (!guid) return null; // can't favorite a podcast without a canonical GUID
+  // **The move of a device-only favorite to the shared list.** A playlist saved
+  // on this device while Podcast Index did not hold it (`DeviceFavHeart`), now
+  // rendered from a Podcast Index RECORD: a real feed id and not `isPreview`, so PI answered for
+  // this feed, and with it a guid every app resolves. Added through the same
+  // `addFavorite` + `requestFavoritesSync` a press uses, then the device entry
+  // goes. Signed in it waits for a SETTLED read of the list (`ok`, or `off`,
+  // where the list stays on this device anyway): a cycle started on an
+  // unhydrated store is how a list gets damaged (docs/nostr.md). And it waits
+  // for the account's favorites MODE: with none (an account with no list that
+  // never chose), `requestFavoritesSync` opens the "where do favorites go?"
+  // question, which a page load must not do. The reader's first press asks it,
+  // and the move runs on a later render. A BMB-hosted
+  // playlist (negative id) never moves: its rows always carry the guid, so no
+  // device entry is ever made for one.
+  // `!isPreview` as well as the id: a record built from RSS is never PI's
+  // answer, whatever id a future builder gives it.
+  const moveKey = podcast.id > 0 && !podcast.isPreview ? deviceFeedKey(podcast.url) : null;
+  const held = useDeviceFavorite(npub, moveKey);
+  useEffect(() => {
+    if (!held || !moveKey) return;
+    if (identity && favoritesSync !== 'ok' && favoritesSync !== 'off') return;
+    if (identity && !favoritesMode(identity.npub)) return;
+    if (!useApp.getState().favorites[guid]) {
+      addFavorite(favoriteFrom(podcast, guid, held.addedAt || Date.now()));
+      requestFavoritesSync(identity);
+    }
+    dropDeviceFavorite(npub, moveKey);
+  }, [held, moveKey, guid, identity, npub, favoritesSync, addFavorite, podcast]);
 
   function toggle(e: React.MouseEvent) {
     // Cards and rows that embed this heart are themselves clickable (play /
@@ -193,20 +255,9 @@ export function FavHeart({
     e.stopPropagation();
     e.preventDefault();
     if (isFav) {
-      removeFavorite(guid!);
+      removeFavorite(guid);
     } else {
-      const fav: FavoritePodcast = {
-        id: podcast.id,
-        podcastGuid: guid!,
-        title: podcast.title,
-        author: podcast.author,
-        image: podcast.image,
-        artwork: podcast.artwork,
-        url: podcast.url,
-        medium: declaredMedium(podcast),
-        addedAt: Date.now(),
-      };
-      addFavorite(fav);
+      addFavorite(favoriteFrom(podcast, guid, Date.now()));
     }
     requestFavoritesSync(identity);
   }
@@ -218,6 +269,78 @@ export function FavHeart({
       synced={!!identity}
       onToggle={toggle}
       label="podcast"
+      word={nameTarget ? targetWord('feed', podcast) : undefined}
+    />
+  );
+}
+
+/**
+ * The favorites map indexed by `deviceFeedKey` of each feed URL, built once per
+ * map. The store's selectors run on every store change (playback ticks among
+ * them), so a per-heart scan of a 500-entry library with a URL parse each was
+ * the cost to avoid.
+ */
+const byFeedKey = new WeakMap<object, Map<string, FavoritePodcast>>();
+function favoritesByFeedKey(favorites: Record<string, FavoritePodcast>): Map<string, FavoritePodcast> {
+  let index = byFeedKey.get(favorites);
+  if (!index) {
+    index = new Map();
+    for (const f of Object.values(favorites)) {
+      const k = deviceFeedKey(f.url);
+      if (k && !index.has(k)) index.set(k, f);
+    }
+    byFeedKey.set(favorites, index);
+  }
+  return index;
+}
+
+/**
+ * The heart of a PLAYLIST that Podcast Index does not hold, saved ON THIS DEVICE
+ * ONLY (`bmb:devfavs`, lib/device-favorites.ts). Chad, 2026-11-29: every
+ * community playlist gets a heart, in PI or not; "worst case scenario they stay
+ * local to Boost Me Bitch".
+ *
+ * Nothing here reaches Nostr: with no guid any app can resolve, the shared list
+ * has no way to name this feed (`DeviceFavorite` in lib/types.ts). It shows on
+ * /favorites under its own heading, and moves to the shared list by itself once
+ * a Podcast Index record for the feed is rendered (`GuidFavHeart`).
+ *
+ * **The same feed may already be a REAL favorite.** Under a Podcast Index rate
+ * limit every playlist row is built from its RSS, with no guid, including the
+ * ones PI holds and the reader favorited on an earlier load. So the heart first
+ * looks for a favorite with this feed URL: filled, and a press removes THAT
+ * favorite, rather than an empty heart over a real favorite whose press would
+ * save a second copy here.
+ */
+function DeviceFavHeart({ podcast, size, nameTarget }: { podcast: Podcast; size: Size; nameTarget: boolean }) {
+  const identity = useApp((s) => s.identity);
+  const removeFavorite = useApp((s) => s.removeFavorite);
+  const npub = identity?.npub ?? null;
+  const key = deviceHeartKey(podcast);
+  const held = useDeviceFavorite(npub, key);
+  const real = useApp((s) => (key ? favoritesByFeedKey(s.favorites).get(key) : undefined));
+
+  if (!key) return null;
+
+  function toggle(e: React.MouseEvent) {
+    e.stopPropagation();
+    e.preventDefault();
+    if (real) {
+      removeFavorite(real.podcastGuid);
+      requestFavoritesSync(identity);
+      return;
+    }
+    setDeviceFavorite(npub, podcast, !held);
+  }
+
+  return (
+    <HeartButton
+      isFav={!!real || !!held}
+      size={size}
+      synced={!!identity && !!real}
+      deviceOnly={!real}
+      onToggle={toggle}
+      label={real ? 'playlist' : 'playlist on this device'}
       word={nameTarget ? targetWord('feed', podcast) : undefined}
     />
   );

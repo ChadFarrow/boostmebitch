@@ -20,7 +20,17 @@
 //   1. With an Android user agent, playing starts a second player: a 10 s
 //      silent loop from a `blob:` URL (`useAndroidSessionKeeper`). Longer than
 //      5 s, or Chrome would count it a one-shot player and disable the
-//      lock-screen controls.
+//      lock-screen controls. Its silence is 48000 Hz STEREO: the WAV header,
+//      and the format Chrome's decoder reports for it.
+//
+//      THE SECOND FAULT (#725, 2026-11-28, Reed's Pixel 8): the first keeper
+//      was 8000 Hz mono, and podcasts played like an old telephone. Chrome on
+//      Android mixes players that have the same channel layout into one output,
+//      at the rate of the first one to start, so a MONO track after the keeper
+//      played at 8 kHz (a stereo track got an output of its own). A desktop
+//      resamples every player to the hardware rate and cannot hear it, so this
+//      pins the CAUSE, the keeper's format; the old keeper fails all three
+//      format checks here.
 //   2. It plays straight through a track that ENDS and through ⏭: no pause, no
 //      destroy, while the main player is replaced for each new file. So the
 //      session always holds a playing player.
@@ -82,6 +92,11 @@ await send('Fetch.enable', { patterns: [{ urlPattern: '*/api/*', requestStage: '
 page.on(async (m) => {
   if (m.method === 'Runtime.exceptionThrown') {
     pageErrors.push((m.params.exceptionDetails?.exception?.description ?? '').slice(0, 300));
+    return;
+  }
+  if (m.method === 'Media.playerPropertiesChanged') {
+    const p = playerOf(m.params.playerId);
+    p.props = { ...(p.props ?? {}), ...Object.fromEntries(m.params.properties.map((x) => [x.name, x.value])) };
     return;
   }
   if (m.method === 'Media.playerEventsAdded') {
@@ -171,6 +186,17 @@ t.ok('exactly one keeper player: a blob: URL, 10 s long', keepers().length === 1
 const keeper = keepers()[0];
 t.equal('…and it is playing', keeper?.events.at(-1), 'kPlay');
 t.ok('…and it is longer than 5 s, so Chrome does not count it one-shot', (keeper?.duration ?? 0) > 5);
+// The FORMAT of the WAV the hook built, read from the keeper's own blob: URL
+// (the URL dies at the next openAlbum(), so it is read here).
+const wav = keeper?.url ? await js(`fetch(${JSON.stringify(keeper.url)}).then((r) => r.arrayBuffer())
+  .then((b) => { const v = new DataView(b); return { channels: v.getUint16(22, true), rate: v.getUint32(24, true) }; })`) : null;
+t.equal('…and it is stereo, so it never shares an output with a mono track', wav?.channels, 2);
+t.equal('…at 48000 Hz, so a stereo track that shares its output is not cut to a low rate', wav?.rate, 48000);
+// …and as Chrome's decoder reports it: the channel LAYOUT is what its mixer
+// matches players on (the sample rate is not), so this is the value that counts.
+let decoded = null;
+try { const [a] = JSON.parse(keeper?.props?.kAudioTracks ?? '[]'); decoded = a ? `${a['channel layout']} ${a['samples per second']}` : null; } catch { /* stays null */ }
+t.equal('…and Chrome decodes it as STEREO at 48000 Hz', decoded, 'STEREO 48000');
 t.ok('the playback log says it started', await js(`(localStorage.getItem('bmb:plog:device') ?? '').includes('keeper on=1')`));
 t.equal('the keeper writes no m.* lines: the log has m.playing only for the track',
   await js(`(localStorage.getItem('bmb:plog:device') ?? '').split('\\n').filter((l) => / m\\.playing /.test(l) && !/ el=a/.test(l)).length`), 0);

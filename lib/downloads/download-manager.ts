@@ -1,7 +1,7 @@
 import { artCandidates, deletesAfterPlay } from '../util';
 import type { Episode, Podcast } from '../types';
-import { albumPlan, chaptersRequestUrl, downloadKey, isDownloadable, transcriptRequestUrl } from './download-rules';
-import type { AlbumPlan, AlbumTrackState } from './download-rules';
+import { albumPlan, chaptersRequestUrl, downloadKey, isDownloadable, newEpisodesBatchPlan, transcriptRequestUrl } from './download-rules';
+import type { AlbumPlan, AlbumTrackState, BatchPlan } from './download-rules';
 import * as cache from './downloads-cache';
 import * as db from './downloads-db';
 import type { DownloadRecord } from './downloads-db';
@@ -82,6 +82,13 @@ const realBackend: DownloadsBackend = {
   clearAllRecords: db.clearAllRecords,
 };
 
+/**
+ * How long after a FAILED library read the manager reads again, one entry per
+ * retry. After the last, a surface that mounts asks again, and so does
+ * `/downloads`' TRY AGAIN (`readError`).
+ */
+const READ_RETRY_MS = [2_000, 10_000, 30_000] as const;
+
 export class DownloadManager {
   private backend: DownloadsBackend;
   private records = new Map<string, DownloadRecord>();
@@ -93,10 +100,23 @@ export class DownloadManager {
   private byItemGuid = new Map<string, string>();
   private states = new Map<string, DownloadState>();
   private controllers = new Map<string, AbortController>();
+  /**
+   * The promise of each download queued or running, by key. A second
+   * `download()` of the same file returns THIS, so it resolves when the bytes
+   * are stored (or not) — see `download`.
+   */
+  private inflight = new Map<string, Promise<boolean>>();
   private listeners = new Set<() => void>();
   private version = 0;
   private hydrated = false;
   private hydrating: Promise<void> | null = null;
+  /**
+   * The last IndexedDB read THREW, so the library in memory is not the library
+   * on disk. See `readError`.
+   */
+  private readFailed = false;
+  private readRetries = 0;
+  private readRetryTimer: ReturnType<typeof setTimeout> | null = null;
   private queue: Array<() => void> = [];
   private busy = false;
   private persistenceAsked = false;
@@ -111,8 +131,9 @@ export class DownloadManager {
     this.listeners.add(fn);
     // Hydrating on first subscribe rather than at module load keeps IndexedDB
     // off the critical path of a cold page, and means nothing runs on a server
-    // render.
-    void this.hydrate();
+    // render. After a failed read, a surface mounting later asks again — but
+    // not while a timed retry is already due (`READ_RETRY_MS`).
+    if (!this.hydrated || (this.readFailed && !this.readRetryTimer)) void this.hydrate();
     return () => { this.listeners.delete(fn); };
   };
 
@@ -133,20 +154,51 @@ export class DownloadManager {
    */
   ready = (): boolean => this.hydrated;
 
+  /**
+   * True when the read THREW: `ready()` is true so nothing hangs, but the list
+   * in memory is not the list on disk, so no surface may say "nothing
+   * downloaded" and no control may offer to download what may already be there.
+   *
+   * Full-code review 2026-11-19: a failed read used to be treated as an empty
+   * library, for the life of the tab — every download hidden until a reload,
+   * under "Nothing downloaded yet". It retries now (`READ_RETRY_MS`, then on the
+   * next surface that mounts, and on `/downloads`' TRY AGAIN).
+   */
+  readError = (): boolean => this.readFailed;
+
+  /** `/downloads`' TRY AGAIN: read now, ahead of any timed retry. */
+  retryRead = (): Promise<void> => {
+    if (this.readRetryTimer) { clearTimeout(this.readRetryTimer); this.readRetryTimer = null; }
+    return this.hydrate();
+  };
+
   async hydrate(): Promise<void> {
-    if (this.hydrated) return;
+    if (this.hydrated && !this.readFailed) return;
     if (this.hydrating) return this.hydrating;
     this.hydrating = (async () => {
+      let ok = false;
       try {
+        // MERGED into what is in memory, never replacing it: a download that
+        // finished while the read was failing is real, and is already there.
         for (const r of await this.backend.getAllRecords()) this.remember(r);
+        ok = true;
       } catch {
-        // No IndexedDB, or a blocked upgrade. An empty library is the honest
-        // answer; `ready()` still flips so no surface hangs on "loading".
+        // No IndexedDB, a blocked upgrade, or a transient failure. NOT an empty
+        // library: `readError()` says so, and a retry is scheduled.
+      }
+      this.readFailed = !ok;
+      if (ok) {
+        this.readRetries = 0;
+      } else if (typeof window !== 'undefined' && !this.readRetryTimer && this.readRetries < READ_RETRY_MS.length) {
+        this.readRetryTimer = setTimeout(() => {
+          this.readRetryTimer = null;
+          void this.hydrate();
+        }, READ_RETRY_MS[this.readRetries++]);
       }
       this.hydrated = true;
       this.hydrating = null;
       this.bump();
-      void this.upgradeLegacyIds();
+      if (ok) void this.upgradeLegacyIds();
     })();
     return this.hydrating;
   }
@@ -212,6 +264,9 @@ export class DownloadManager {
 
   canDownload(episode: Episode | null | undefined): boolean {
     if (!episode) return false;
+    // The library could not be read, so this may already be on disk — and a
+    // store that refuses a read is unlikely to take a write (`readError`).
+    if (this.readFailed) return false;
     return isDownloadable(episode.enclosureUrl, episode.liveStatus);
   }
 
@@ -299,20 +354,43 @@ export class DownloadManager {
     const key = this.storedKeyFor(episode);
     if (!key) return false;
     if (this.records.has(key)) return true;
-    const existing = this.states.get(key)?.status;
-    if (existing === 'queued' || existing === 'downloading') return true;
+    /**
+     * ALREADY QUEUED OR RUNNING: wait for THAT download, never start a second.
+     *
+     * This answered `true` at once, which read as "stored" to a caller that
+     * awaits it. DOWNLOAD + QUEUE ALL (#793) does: it removes a row only once
+     * the episode is on the device, so a row whose own ↓ was pressed first
+     * would have left the list with its bytes still arriving — or never
+     * arriving, if that download then failed.
+     */
+    const pending = this.inflight.get(key);
+    if (pending) return pending;
+    const run = this.fetchInto(key, episode, podcast ?? null);
+    this.inflight.set(key, run);
+    try {
+      return await run;
+    } finally {
+      if (this.inflight.get(key) === run) this.inflight.delete(key);
+    }
+  }
 
+  private async fetchInto(key: string, episode: Episode, podcast: Podcast | null): Promise<boolean> {
     // Created BEFORE the queue slot is acquired, so cancelling something that is
     // still waiting is honoured and never issues a fetch.
     const controller = new AbortController();
     this.controllers.set(key, controller);
     this.setState(key, { status: 'queued', fraction: null });
 
+    // Only a download that GOT the slot gives it back. A cancel while waiting
+    // leaves the line without one (`acquire`), and a release then would hand
+    // the running download's slot to the next waiter: two at once.
+    let acquired = false;
     try {
-      await this.acquire();
+      await this.acquire(controller.signal);
+      acquired = true;
       if (controller.signal.aborted) throw abortError();
       this.setState(key, { status: 'downloading', fraction: null });
-      await this.run(key, episode, podcast ?? null, controller.signal);
+      await this.run(key, episode, podcast, controller.signal);
       return true;
     } catch (e) {
       if (isAbort(e)) {
@@ -325,7 +403,7 @@ export class DownloadManager {
       return false;
     } finally {
       this.controllers.delete(key);
-      this.release();
+      if (acquired) this.release();
     }
   }
 
@@ -340,8 +418,8 @@ export class DownloadManager {
       enclosureType: episode.enclosureType,
       // The feed's own `<enclosure length>`, which is a HINT: absent or plainly
       // wrong on plenty of feeds. It buys a room check BEFORE the request goes
-      // out; `downloadBytes` re-runs it against the real `Content-Length` when
-      // the headers arrive, which is still ahead of any of the body.
+      // out; `downloadBytes` re-runs it against the length the response states
+      // (`statedDownloadBytes`) when the headers arrive, still ahead of the body.
       expectedBytes: episode.enclosureLength ?? null,
       signal,
       onProgress: (p) => this.setState(key, { status: 'downloading', fraction: p.fraction }),
@@ -452,6 +530,36 @@ export class DownloadManager {
       bytes: e.enclosureLength,
       state: this.albumTrackState(e),
     })));
+  }
+
+  /**
+   * What DOWNLOAD + QUEUE ALL on NEW EPISODES would work on and download right
+   * now (#793) — `newEpisodesBatchPlan`, which takes its cost from
+   * `albumPlan`. The control renders it and the press asks it again, as the
+   * album control does.
+   */
+  planNewEpisodes(episodes: Episode[]): BatchPlan {
+    return newEpisodesBatchPlan(episodes.map((e) => ({
+      guid: e.guid,
+      url: e.enclosureUrl,
+      liveStatus: e.liveStatus,
+      bytes: e.enclosureLength,
+      state: this.albumTrackState(e),
+    })));
+  }
+
+  /**
+   * The room check `downloadAlbum` runs before anything is queued, for a
+   * caller that queues its own downloads one by one (DOWNLOAD + QUEUE ALL).
+   * `'unknown'` allows, for the reason on `roomVerdict`.
+   */
+  roomFor(bytes: number | null | undefined): Promise<'yes' | 'no' | 'unknown'> {
+    return this.backend.hasRoomFor(bytes).catch(() => 'unknown' as const);
+  }
+
+  /** True when this episode's bytes are on the device. */
+  isStored(episode: Episode | null | undefined): boolean {
+    return this.getEpisodeState(episode).status === 'downloaded';
   }
 
   private albumTrackState(episode: Episode): AlbumTrackState {
@@ -658,12 +766,32 @@ export class DownloadManager {
 
   // --- the one-at-a-time queue ----------------------------------------------
 
-  private acquire(): Promise<void> {
+  /**
+   * A waiter that is CANCELLED leaves the line at once and rejects with an
+   * abort. It used to wait for its turn and only then see the abort, so a
+   * cancel behind a long download did nothing for minutes: the row read
+   * "queued", a second ↓ was told a download was already on its way, and
+   * DOWNLOAD + QUEUE ALL's STOP (#793) waited for somebody else's episode.
+   */
+  private acquire(signal: AbortSignal): Promise<void> {
+    if (signal.aborted) return Promise.reject(abortError());
     if (!this.busy) {
       this.busy = true;
       return Promise.resolve();
     }
-    return new Promise((resolve) => this.queue.push(resolve));
+    return new Promise((resolve, reject) => {
+      const onAbort = () => {
+        const i = this.queue.indexOf(waiter);
+        if (i >= 0) this.queue.splice(i, 1);
+        reject(abortError());
+      };
+      const waiter = () => {
+        signal.removeEventListener('abort', onAbort);
+        resolve();
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      this.queue.push(waiter);
+    });
   }
 
   private release() {

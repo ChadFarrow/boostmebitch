@@ -44,10 +44,15 @@
 //      sheet or the page. The album panel does the same for a 40-track album.
 //  11. A shuffled single that is ALSO a track of the album opened on screen,
 //      built from the favorite (so its id is not the album row's). While the
-//      shuffle owns it the row is lit and the cover offers "Play album", which
-//      starts the album at track 1. After a reload drops the shuffle, the row
-//      is still lit, ⏭ is on, and the song's end continues the album (Chad,
-//      desktop, 2026-11-14: `advance via=none` had stopped it).
+//      shuffle owns it the row is lit and the cover offers "Play album from
+//      the start", which starts the album at track 1 — and goes on doing so
+//      while the album plays (Chad, 2026-11-22: "album-over: yes"); it never
+//      draws ❚❚. After a reload with NO stored list (`bmb:play_list` missing:
+//      a write that failed, or a load from before it existed) the row is still
+//      lit, ⏭ is on, and the song's end continues the album (Chad, desktop,
+//      2026-11-14: `advance via=none` had stopped it). With the stored list, a
+//      reload keeps the shuffle (Chad, iPhone, 2026-11-30: "I can't continue
+//      my shuffle"; the rest of that is `e2e:resumelists`).
 //  12. ⤮ SHUFFLE on an album, opened by its `/?podcast=` URL (Chad, 2026-11-14:
 //      "BMB needs album shuffles here"). It sits ahead of DOWNLOAD ALBUM, plays
 //      the album's playable tracks in a random order through the shuffle's
@@ -330,10 +335,12 @@ async function panel() {
   await wait(300);
   const r = JSON.parse(await js(`JSON.stringify((() => {
     const p = document.querySelector('[data-shuffle-panel]');
-    if (!p) return { present: false, album: !!document.body.textContent.match(/Album · \\d+ tracks/) };
+    // The list is the TRACKS tab of the info panel's strip (docs/ui.md): the
+    // heading is that tab's label, and an album's list carries data-track-panel.
+    if (!p) return { present: false, album: !!document.querySelector('[data-track-panel]') };
     return {
       present: true,
-      heading: p.querySelector('p')?.textContent.trim().toLowerCase(),
+      heading: p.querySelector('[role=tab]')?.textContent.trim().toLowerCase(),
       keys: [...p.querySelectorAll('li')].map((li) => li.dataset.key),
       active: p.querySelector('li[aria-current="true"]')?.dataset.key ?? null,
     };
@@ -369,7 +376,7 @@ t.equal('no episode request: every record was cached', { get: seen.get, batch: s
 await until(`!(document.querySelector('audio')?.paused ?? true)`, 5000);
 t.equal('it plays', await paused(), false);
 let p = await panel();
-t.ok('the now-playing screen lists the shuffle, not an album', p.present && /^shuffle · 8 tracks$/.test(p.heading ?? ''), JSON.stringify(p));
+t.ok('the now-playing screen lists the shuffle, not an album', p.present && /^shuffle \(8\)$/.test(p.heading ?? ''), JSON.stringify(p));
 const order = p.keys ?? [];
 t.equal('the shuffle is every single, once', order.slice().sort(), SINGLES.map((s) => s.itemGuid).sort());
 t.equal('the first row is what plays', nOf(order[0]), await srcN());
@@ -613,7 +620,7 @@ console.log('\n9. ⏮/⏭ walk past a track whose file is dead');
 console.log('\n10. The track list follows the playing row');
 {
   const SHUFFLE_UL = `document.querySelector('[data-shuffle-panel] ul')`;
-  const ALBUM_UL = `[...document.querySelectorAll('p')].find((p) => /^Album · ${LONG} tracks$/.test(p.textContent.trim()))?.parentElement.querySelector('ul')`;
+  const ALBUM_UL = `(() => { const p = document.querySelector('[data-track-panel="album"]'); return p && /^Tracks \\(${LONG}\\)$/.test(p.querySelector('[role=tab]')?.textContent.trim() ?? '') ? p.querySelector('[role=tabpanel] > ul') : null; })()`;
   // Where the playing row sits in its list's box, and whether anything ABOVE
   // the box scrolled: the sheet's own scroll row on a phone, or the page. Every
   // ancestor up to the fixed sheet opened at 0 and nobody touched it here, so a
@@ -691,6 +698,19 @@ console.log('\n10. The track list follows the playing row');
     // The listener scrolls back to the top to read. The track keeps playing,
     // so the sheet re-renders on every `timeupdate` — none of which may pull
     // the list back. Only the next track does.
+    //
+    // FIRST LET THE LAST ⏭'s SMOOTH SCROLL FINISH. `centred` passes once the
+    // row is within 20px of the middle, while the animation still has frames
+    // to run, and its last frame landed AFTER the instant scroll to the top:
+    // the list read 2, not 0, for the whole wait — on the panel before the
+    // TRACKS tab too (1 run in 6, measured 2026-11-26), so a race in this test,
+    // not a pull by the hook.
+    for (let prev = null, n = 0; n < 20; n++) {
+      const top = await js(`${SHUFFLE_UL}?.scrollTop ?? null`);
+      if (top === prev) break;
+      prev = top;
+      await wait(150);
+    }
     await js(`(() => { const ul = ${SHUFFLE_UL}; ul.scrollTo({ top: 0, behavior: 'instant' }); return true; })()`);
     await until(`(() => { const a = document.querySelector('audio'); return !!a && !a.paused && a.currentTime > 0.3; })()`, 8000);
     const before = await js(`document.querySelector('audio').currentTime`);
@@ -744,7 +764,10 @@ const ALBUM_SINGLE = {
   itemGuid: ALBUM_EPISODES[1].guid, feedGuid: ALBUM_GUID, title: 'Album track 1', podcastTitle: 'E2E Album',
   medium: 'music', addedAt: 1700000000100, enclosureUrl: `${APP}/api/e2e-audio.wav?album=1`,
 };
-const COVER = `[...document.querySelectorAll('header button.group')].find((b) => /^(Play album|Pause)$/.test(b.getAttribute('aria-label') ?? ''))`;
+// `Pause` stays in the pattern so a cover that drew ❚❚ again would be FOUND,
+// and fail the label check, rather than read as missing.
+const COVER = `[...document.querySelectorAll('header button.group')].find((b) => /^(Play album from the start|Pause)$/.test(b.getAttribute('aria-label') ?? ''))`;
+const ALBUM_START = { label: 'Play album from the start', glyph: '▶' };
 const cover = async () => JSON.parse(await js(`JSON.stringify((() => { const b = ${COVER};
   return b ? { label: b.getAttribute('aria-label'), glyph: b.lastElementChild?.textContent.trim() } : null; })())`));
 const litRows = async () => JSON.parse(await js(`JSON.stringify([...document.querySelectorAll('ul > li')]
@@ -777,19 +800,26 @@ const nx = await miniNext();
 t.ok('A: ⏭ stays the shuffle\'s — its next, or off at its end — never the album\'s',
   nx?.label === 'Next in shuffle' ? nx.disabled === false : nx?.disabled === true, JSON.stringify(nx));
 console.log(`       (this run: ${nx?.label}, ${nx?.disabled ? 'off' : 'on'})`);
-t.equal('A: the cover offers the album, not a pause', await cover(), { label: 'Play album', glyph: '▶' });
+t.equal('A: the cover offers the album, not a pause', await cover(), ALBUM_START);
 await js(`${COVER}?.click()`);
 t.ok('A: ▶ starts the album at its first track', await waitSrc((s) => /album(=|%3D)0(\D|$)/.test(s)), await src());
 t.ok('A: …and ends the shuffle', (await miniNext())?.label !== 'Next in shuffle', JSON.stringify(await miniNext()));
 await until(`!(document.querySelector('audio')?.paused ?? true)`, 5000);
-t.equal('A: the album owns it now, so the cover pauses', await cover(), { label: 'Pause', glyph: '❚❚' });
+t.equal('A: the album plays now, and the cover still offers the start — never ❚❚', await cover(), ALBUM_START);
 await endTrack();
 t.ok('A: the album goes on to its second track', await waitSrc((s) => /album(=|%3D)1(\D|$)/.test(s), 10000), await src());
 await js(`${COVER}?.click()`);
-t.ok('A: ❚❚ on the cover pauses', await until(`document.querySelector('audio')?.paused === true`, 5000));
+t.ok('A: on track 2, ▶ on the cover starts the album over at track 1', await waitSrc((s) => /album(=|%3D)0(\D|$)/.test(s), 5000), await src());
+await pressMini('/^Pause$/');
+await until(`document.querySelector('audio')?.paused === true`, 5000);
 
-// B: a reload drops the shuffle and puts the song back on its own — Chad's log.
+// B: a reload with no stored list drops the shuffle and puts the song back on
+// its own — Chad's log of 2026-11-14. Since 2026-11-30 a reload keeps the
+// shuffle (C below), so the list is removed first: this is a write that failed,
+// or a load from before `bmb:play_list` existed, and the album must still go on.
 t.ok('B: the shuffle reaches the album\'s song', await shuffleToAlbumSingle(), await src());
+await wait(300);
+await js(`(() => { localStorage.removeItem('bmb:play_list'); return true; })()`);
 await send('Page.reload');
 await until('document.readyState === "complete"');
 await until(`!!document.querySelector('[aria-label="Filter favorites"]')`);
@@ -798,13 +828,39 @@ t.ok('B: the reload puts the song back, paused',
 t.ok('B: the album opens', await openAlbum());
 t.equal('B: the song\'s row is lit', await litRows(), ['Album track 1']);
 t.equal('B: ⏭ is the album\'s and is on', await miniNext(), { label: 'Next track', disabled: false });
-t.equal('B: no list owns the song, so the cover resumes it', await cover(), { label: 'Play album', glyph: '▶' });
-await js(`${COVER}?.click()`);
+t.equal('B: the cover offers the album from the start', await cover(), ALBUM_START);
+// The song is resumed from the mini player: the cover now starts the album over.
+await pressMini('/^Play$/');
 await until(`!(document.querySelector('audio')?.paused ?? true)`, 5000);
-t.ok('B: ▶ plays the song in the player', /album(=|%3D)1(\D|$)/.test(await src()) && await paused() === false, await src());
+t.ok('B: ▶ in the mini player plays the song', /album(=|%3D)1(\D|$)/.test(await src()) && await paused() === false, await src());
 await endTrack();
 t.ok('B: when it ends, the album goes on to the next track', await waitSrc((s) => /album(=|%3D)2(\D|$)/.test(s), 10000), await src());
 t.equal('B: the playback log says the album moved it', await lastAdvance(), 'advance via=tracks');
+await js(`${COVER}?.click()`);
+t.ok('B: ▶ on the cover starts the album over at track 1', await waitSrc((s) => /album(=|%3D)0(\D|$)/.test(s), 5000), await src());
+
+// C: with the stored list, a reload KEEPS the shuffle (Chad, iPhone,
+// 2026-11-30: "I can't continue my shuffle"). The shuffle holds two tracks, in
+// a random order, so the song is its first (⏭ on) or its last (⏮ on).
+t.ok('C: the shuffle reaches the album\'s song', await shuffleToAlbumSingle(), await src());
+await pressMini('/^Pause$/');
+await until(`document.querySelector('audio')?.paused === true`, 5000);
+await send('Page.reload');
+await until('document.readyState === "complete"');
+await until(`!!document.querySelector('[aria-label="Filter favorites"]')`);
+t.ok('C: the reload puts the song back, paused',
+  await waitSrc((s) => /album(=|%3D)1(\D|$)/.test(s)) && await paused() === true, JSON.stringify({ src: await src(), paused: await paused() }));
+const cNext = await miniNext();
+const cPrev = await miniPrev();
+t.ok('C: ⏮ or ⏭ is the shuffle\'s and is on — the shuffle came back',
+  (cNext?.label === 'Next in shuffle' && cNext.disabled === false) || (cPrev?.label === 'Previous in shuffle' && cPrev.disabled === false),
+  JSON.stringify({ cNext, cPrev }));
+t.ok('C: the album opens', await openAlbum());
+t.equal('C: the song\'s row is lit', await litRows(), ['Album track 1']);
+const cNx = await miniNext();
+t.ok('C: ⏭ stays the shuffle\'s — its next, or off at its end — never the album\'s',
+  cNx?.label === 'Next in shuffle' ? cNx.disabled === false : cNx?.disabled === true, JSON.stringify(cNx));
+t.equal('C: the cover offers the album, not a pause', await cover(), ALBUM_START);
 
 // ---------------------------------------------------------------------------
 console.log('\n12. ⤮ SHUFFLE on an album');
@@ -851,9 +907,9 @@ t.ok('B: never the row with no file', firstK !== 4 && firstK !== null, String(fi
 await until(`!(document.querySelector('audio')?.paused ?? true)`, 5000);
 t.equal('B: ⏭ is the shuffle\'s', await miniNext(), { label: 'Next in shuffle', disabled: false });
 t.equal('B: the playing track\'s row is lit', await shufLit(), [`Shuf track ${firstK}`]);
-t.equal('B: the cover offers the album in order, not a pause', await cover(), { label: 'Play album', glyph: '▶' });
+t.equal('B: the cover offers the album in order, not a pause', await cover(), ALBUM_START);
 const bPanel = await panel();
-t.equal('B: the now-playing screen lists the shuffle', bPanel.heading, 'shuffle · 5 tracks');
+t.equal('B: the now-playing screen lists the shuffle', bPanel.heading, 'shuffle (5)');
 t.equal('B: …every playable track once, and not the row with no file',
   [...(bPanel.keys ?? [])].sort(), PLAYABLE.map((e) => e.guid).sort());
 t.equal('B: …with the playing track marked', bPanel.active, guidOfK(firstK));
@@ -885,7 +941,7 @@ for (let round = 1; round <= 4; round += 1) {
   const p = await panel();
   t.ok(`C${round}: the press changes the song (was ${was}, now ${playingK})`, moved && playingK !== was, await src());
   t.equal(`C${round}: the song that was playing is the shuffle's last track`, p.keys?.at(-1), guidOfK(was));
-  t.equal(`C${round}: a new press is a whole new shuffle`, p.heading, 'shuffle · 5 tracks');
+  t.equal(`C${round}: a new press is a whole new shuffle`, p.heading, 'shuffle (5)');
 }
 
 // D: the cover still plays the album in order, and that ends the shuffle.

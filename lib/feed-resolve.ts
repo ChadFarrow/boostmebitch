@@ -1,6 +1,6 @@
-import { getFeedFromRss, getPodcastByFeedUrl } from '@/lib/pi';
+import { getFeedFromRss, getPodcastByDeclaredGuid, getPodcastByFeedUrl } from '@/lib/pi';
 import { piCouldNotAskStatus } from '@/lib/pi-error';
-import { mergeRssOverPi, piRecordIsBlank, mapLimit, PI_FANOUT, FEED_FANOUT } from '@/lib/util';
+import { mergeRssOverPi, piRecordIsBlank, mapLimit, probeThenBatch, isPlaylistMedium, PI_FANOUT, FEED_FANOUT } from '@/lib/util';
 import type { Podcast } from '@/lib/types';
 
 /**
@@ -110,11 +110,49 @@ export async function resolveFeedUrls(urls: readonly string[]): Promise<Resolved
     parsed.forEach((p, i) => { if (p) rescued.set(needsRss[i], p); });
   }
 
+  // A child PI missed by URL can still be one PI holds, under the URL with
+  // whitespace pasted into it (`getPodcastByDeclaredGuid`). Asked only about a
+  // child whose RSS was just read, so the document is a cache hit and the cost
+  // is one PI call each. `probeThenBatch`, because a child above may be `null`
+  // from a swallowed throw: a PI that failed the probe gets no second burst. A
+  // child not answered keeps its RSS record, as before.
+  const heldElsewhere: Record<string, Podcast | null> = {};
+  if (!couldNotAskPi) {
+    const missed = [...new Set(urls.filter((u, i) => fromPi[i] === null && rescued.has(u)))];
+    await probeThenBatch(missed, getPodcastByDeclaredGuid, (url) => url, heldElsewhere);
+  }
+
   const feeds = fromPi.map((f, i) => {
     const rss = rescued.get(urls[i]);
     if (f && !piRecordIsBlank(f)) return f;
     if (f && rss) return mergeRssOverPi(f, rss);
+    const held = heldElsewhere[urls[i]];
+    if (held && rss) return mergeRssOverPi(held, rss);
     return f ?? rss ?? null;
   });
   return { feeds, couldNotAskPi };
+}
+
+/**
+ * A CURATED playlist that Podcast Index holds under a base medium gets the
+ * feed's own list medium.
+ *
+ * `/api/feed`'s rule: the feed's `<podcast:medium>` outranks PI's, because PI's
+ * is a crawl that can be stale or wrong. Measured 2026-12-04: "The College Years
+ * Playlist" (PI 7074166) declares `musicL`, and PI holds it as `music`, so its
+ * row on `/playlists` lost the PLAYLIST stamp and its track count
+ * (`isPlaylistMedium` gates both).
+ *
+ * Only for lists whose every entry is a playlist by choice — the curated ones —
+ * and only toward a list medium: a feed that does not declare one keeps PI's
+ * record untouched. PI's id and guid stay. The RSS read goes through the
+ * 5-minute feed cache, and it is asked only about a PI record that is not
+ * already a playlist (one on 2026-12-04).
+ */
+export async function withFeedListMedium(feeds: (Podcast | null)[]): Promise<(Podcast | null)[]> {
+  return mapLimit(feeds, FEED_FANOUT, async (f) => {
+    if (!f || f.isPreview || !f.url || isPlaylistMedium(f)) return f;
+    const rss = await getFeedFromRss(f.url).then((r) => r?.podcast ?? null).catch(() => null);
+    return rss && isPlaylistMedium(rss) ? { ...f, medium: rss.medium } : f;
+  });
 }

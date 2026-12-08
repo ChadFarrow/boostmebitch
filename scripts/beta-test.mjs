@@ -13,7 +13,10 @@
 //   branch, because that is where Chad is when he runs it;
 // - a push happens: the bare origin is read directly;
 // - a squash-merged PR stays listed: a merge then conflicts for no real reason;
-// - a refusal half-applies: the local `beta` sha is compared before and after.
+// - a refusal half-applies: the local `beta` sha is compared before and after;
+// - a push needs force: every printed push is a plain push, and it must land as
+//   a fast-forward of `origin/beta` (a stale one must be refused);
+// - a broken listed branch holds a rebuild back, or half-merges into it.
 import { spawnSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -22,7 +25,7 @@ import { fileURLToPath } from 'node:url';
 import { checker, exit } from './cdp.mjs';
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'beta.mjs');
-const FIRST_PUSH = 'git push --force-with-lease=beta: origin beta';
+const PUSH = 'git push origin beta';
 const t = checker();
 const root = mkdtempSync(join(tmpdir(), 'bmb-beta-test-'));
 
@@ -161,6 +164,7 @@ const listOn = (cwd, ref = 'beta') =>
 const filesOn = (cwd, ref = 'beta') => git(cwd, 'ls-tree', '--name-only', ref).split('\n');
 const worktrees = (cwd) => git(cwd, 'worktree', 'list').split('\n').length;
 const lastLine = (s) => s.trim().split('\n').at(-1);
+const isAncestor = (cwd, a, b) => gitTry(cwd, 'merge-base', '--is-ancestor', a, b) !== null;
 /** The push line runs as printed, because what counts is what git does with it. */
 const runPrinted = (cwd, line) => spawnSync('sh', ['-c', line], { cwd, env: ENV, encoding: 'utf8' });
 
@@ -191,7 +195,7 @@ try {
     t.ok('feat-b is merged', filesOn(c.clone).includes('b.txt'));
     t.ok('beta is built on origin/main',
       gitTry(c.clone, 'merge-base', '--is-ancestor', 'origin/main', 'beta') !== null);
-    t.equal('the last line is the push, and it expects no beta on origin', lastLine(r.stdout), FIRST_PUSH);
+    t.equal('the last line is a plain push', lastLine(r.stdout), PUSH);
     t.equal('nothing was pushed', git(c.origin, 'branch', '--list', 'beta'), '');
     t.equal('the checkout stayed on its branch', git(c.clone, 'rev-parse', '--abbrev-ref', 'HEAD'), 'work');
     t.equal('the uncommitted file was not touched',
@@ -211,10 +215,13 @@ try {
     t.equal('list changes no branch', gitTry(second, 'rev-parse', '--verify', '--quiet', 'refs/heads/beta'), null);
 
     console.log('3. add by PR number, add a listed name, drop');
+    const before = git(c.origin, 'rev-parse', 'refs/heads/beta');
     const add7 = beta(c.clone, 'add', '7');
     t.equal('add 7: exit 0', add7.status, 0);
     t.equal('add 7 resolves to feat-c', listOn(c.clone), ['feat-a', 'feat-b', 'feat-c']);
-    t.equal('the printed line replaces beta on origin', runPrinted(c.clone, lastLine(add7.stdout)).status, 0);
+    t.ok('the new beta stands on the old origin/beta', isAncestor(c.clone, before, 'beta'));
+    t.ok('origin/main is still an ancestor of beta', isAncestor(c.clone, 'origin/main', 'beta'));
+    t.equal('the plain printed push replaces beta on origin', runPrinted(c.clone, lastLine(add7.stdout)).status, 0);
     t.equal('origin holds the new list', listOn(c.origin), ['feat-a', 'feat-b', 'feat-c']);
 
     const again = beta(c.clone, 'add', 'feat-c');
@@ -261,6 +268,33 @@ try {
     t.equal('conflict: the list on origin is unchanged', listOn(c.clone, 'origin/beta'), ['feat-x']);
   }
 
+  console.log('5b. a rebuild leaves a broken branch out, keeps it listed, and goes on');
+  {
+    const c = fresh();
+    seedList(c, ['feat-x', 'feat-y', 'feat-c', 'feat-a']);
+    git(c.seed, 'push', '--quiet', 'origin', '--delete', 'feat-c');
+    const before = git(c.origin, 'rev-parse', 'refs/heads/beta');
+    const r = beta(c.clone, 'rebuild');
+    t.equal('exit 0', r.status, 0);
+    t.equal('every name stays on the list, in order', listOn(c.clone), ['feat-x', 'feat-y', 'feat-c', 'feat-a']);
+    t.equal('the branch that merges first is in, the one that conflicts is not',
+      `${git(c.clone, 'show', 'beta:list.txt')}\n`, LIST('one-edited', 'two-x'));
+    t.ok('the branch after them is merged', filesOn(c.clone).includes('a.txt'));
+    t.ok('the branch gone from origin is out', !filesOn(c.clone).includes('c.txt'));
+    t.ok('the output names the conflict and its file', r.stdout.includes('Left out feat-y') && r.stdout.includes('list.txt'), r.stdout);
+    t.ok('the output names the gone branch', r.stdout.includes('Left out feat-c'), r.stdout);
+    t.ok('the list file names both', git(c.clone, 'show', 'beta:.beta-branches').includes('# Left out of this build: feat-y, feat-c')
+      || git(c.clone, 'show', 'beta:.beta-branches').includes('# Left out of this build: feat-c, feat-y'));
+    t.ok('the commit names them', /Left out:\n[\s\S]*feat-y/.test(git(c.clone, 'log', '-1', '--format=%B', 'beta')));
+    t.equal('the last line is still the plain push', lastLine(r.stdout), PUSH);
+    t.ok('the new beta stands on the old origin/beta', isAncestor(c.clone, before, 'beta'));
+    t.equal('no worktree left behind', worktrees(c.clone), 1);
+    t.equal('the push lands as a fast-forward', runPrinted(c.clone, lastLine(r.stdout)).status, 0);
+    const l = beta(c.clone, 'list');
+    t.ok('list names what the last build left out', l.stdout.includes('Left out of the last build') && l.stdout.includes('feat-y'), l.stdout);
+    refuses(c, 'add still stops on a listed branch that does not merge', ['add', 'feat-b'], 'feat-');
+  }
+
   console.log('6. refusals');
   {
     const c = fresh();
@@ -281,7 +315,7 @@ try {
     const c = fresh();
     seedList(c, ['feat-c']);
     git(c.seed, 'push', '--quiet', 'origin', '--delete', 'feat-c');
-    refuses(c, 'a listed branch is gone from origin, PR still open', ['rebuild'], 'feat-c');
+    refuses(c, 'add, while a listed branch is gone from origin', ['add', 'feat-a'], 'feat-c');
   }
   {
     const c = fresh();
@@ -306,7 +340,7 @@ try {
     t.equal('list: exit 0', l.status, 0);
     t.ok('list also warns about the unpushed rebuild', /local beta/i.test(l.stdout) && l.stdout.includes('feat-b'), l.stdout);
   }
-  console.log('8. a fetch must not cancel the lease');
+  console.log('8. a stale rebuild cannot overwrite the other machine\'s list');
   {
     const c = fresh();
     seedList(c, ['feat-a']);
@@ -319,7 +353,8 @@ try {
     t.equal('machine 2 pushes', runPrinted(second, lastLine(other.stdout)).status, 0);
     t.equal('machine 1 fetches, as list does', beta(c.clone, 'list').status, 0);
     const stale = runPrinted(c.clone, lastLine(first.stdout));
-    t.ok('the stale push is refused after that fetch', stale.status !== 0, stale.stderr);
+    t.ok('the stale push is refused as a non-fast-forward, also after that fetch',
+      stale.status !== 0 && /rejected|non-fast-forward|fetch first/.test(stale.stderr), stale.stderr);
     t.equal('origin keeps the list of machine 2', listOn(c.origin), ['feat-a', 'feat-c']);
   }
 } catch (e) {

@@ -10,7 +10,7 @@
 // here that the boost orchestrator doesn't already do is the LNURL ↔ zap
 // request handshake.
 
-import { bech32 } from '@scure/base';
+import { decodeLnurl, encodeLnurl } from './lnurl-bech32';
 import type { EventTemplate } from 'nostr-tools';
 import { buildLnurlComment, lnurlCallbackRefused, lnurlCommentRetry, lnurlErrorReason } from '../util';
 import { sparkPayInvoice } from './spark';
@@ -18,7 +18,7 @@ import { weblnPayInvoice } from './webln';
 import { pickRail, type Rail } from './boost';
 import { bolt11AmountMsat } from './bolt11';
 import { lnurlFetch } from './lnurl-fetch';
-import { zapRequestTags } from '@/lib/nostr/zap-request';
+import { zapRequestTags, type Nip73Refs } from '@/lib/nostr/zap-request';
 import { NwcIndeterminateError } from './nwc-errors';
 // Re-exported so a component can tell "the wallet never answered" from a plain failure
 // without reaching past the v4v surface (docs/money-boosts.md, rule 11).
@@ -61,9 +61,10 @@ interface PreparedZap {
   rail: Rail;
 }
 
+// Both directions have NO length limit: see `encodeLnurl` (a Lightning address
+// on getalby.com or Wallet of Satoshi encodes past bech32's 90-character default).
 function lud06ToUrl(lud06: string): string {
-  const { bytes } = bech32.decodeToBytes(lud06.toLowerCase());
-  return new TextDecoder().decode(bytes);
+  return decodeLnurl(lud06);
 }
 
 function lnAddressToUrl(addr: string): string {
@@ -89,7 +90,7 @@ async function fetchPayMetadata(url: string): Promise<LnurlPayMetadata> {
 }
 
 function lnurlBech32(rawUrl: string): string {
-  return bech32.encodeFromBytes('lnurl', new TextEncoder().encode(rawUrl));
+  return encodeLnurl(rawUrl);
 }
 
 export async function sendZap(args: {
@@ -100,6 +101,14 @@ export async function sendZap(args: {
   comment?: string;
   /** Optional event id being zapped (omit for pubkey-only "profile zap"). */
   eventId?: string;
+  /**
+   * The show (and item) this zap is FOR, as NIP-73 `k`/`i` pairs. The
+   * recipient's server mirrors them onto the receipt, which is the only place a
+   * receipt says what it paid for. A playlist maker's ZAP names the playlist
+   * (`components/lists/playlist-zap.tsx`); a zap on a note names nothing.
+   * This is not a boost: no boostagram, no value block (boost invariant 12).
+   */
+  refs?: Nip73Refs;
   /** Relays where the zap receipt should be published; the recipient's LN
    *  service publishes the receipt, so include relays the recipient is likely
    *  to read from. */
@@ -206,6 +215,7 @@ async function prepareZap(args: Parameters<typeof sendZap>[0]): Promise<Prepared
     lnurl,
     recipientPubkey: args.recipientPubkey,
     eventId: args.eventId,
+    refs: args.refs,
   });
 
   // The zap request's content is what Nostr clients RENDER as the zap message,

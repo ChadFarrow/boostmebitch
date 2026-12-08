@@ -1,0 +1,336 @@
+// End-to-end for the device-only playlist favorite (`bmb:devfavs`,
+// lib/device-favorites.ts): a playlist Podcast Index does not hold still gets a
+// heart (Chad, 2026-11-29), saved on this device and NEVER on the shared
+// kind:10333 list.
+//
+// Usage:
+//   npm run dev                                   # in another terminal
+//   npm run e2e:devfavs                           # headless
+//   APP_URL=http://127.0.0.1:5130 npm run e2e:devfavs -- --headed --keep
+//
+// WHAT IT PINS:
+//
+//   1. On /playlists a playlist row with no guid has a heart, and a press saves
+//      it under `bmb:devfavs:<account>` by feed URL — not in `bmb:favorites`.
+//      A not-in-PI feed that is NOT a playlist still has no heart.
+//   2. /favorites lists it under "playlists saved on this device", counts it in
+//      the total, filters it, and its heart removes it.
+//   3. THE MOVE. A device favorite whose feed now renders from a Podcast Index
+//      record (a feed id and a guid) moves into the real favorites, with its
+//      first `addedAt`, and leaves `bmb:devfavs`.
+//   4. A guid-less row whose URL is already a REAL favorite (a rate-limited load
+//      builds every row from RSS) shows a filled heart, and a press removes that
+//      favorite instead of saving a second copy on the device.
+//   5. Signed in, against a local relay and a throwaway key: a device press
+//      publishes NO kind:10333; the move publishes one, naming the PI guid.
+//      On an account that already HAS a list (mode not seeded: the hydrator
+//      reads it from the wire), the move publishes the old entries plus the PI
+//      guid. On an account with no list and no mode, the move WAITS: no
+//      "where do favorites go?" question opens on a page load, and nothing is
+//      published.
+//   6. No horizontal overflow at 390 (CDP phone emulation) and 1280, and the
+//      device heart clears 24×24.
+//
+// The playlist rows are STUBBED over CDP `Fetch` (`/api/curated-playlists`, the
+// community store, the publisher feed), so the run does not depend on Podcast Index or on
+// the feed hosts. NOTHING REACHES A PUBLIC RELAY: `bmb:relays` names only the
+// local relay, and the key is generated per run.
+
+import { readFileSync } from 'node:fs';
+import { createRelay } from './local-relay.mjs';
+import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44, nip04 } from 'nostr-tools';
+
+const APP = process.env.APP_URL ?? 'http://127.0.0.1:3000';
+await requireApp(APP, `Nothing is serving ${APP}. Start it with \`npm run dev\` in another terminal.`);
+
+// ---- the fixture ------------------------------------------------------------
+// The curated URLs the Community section reads through `/api/curated-playlists`,
+// read from the list itself so the stubs follow it.
+const curated = [...readFileSync(new URL('../lib/curated-playlists.ts', import.meta.url), 'utf8')
+  .split('export const COMMUNITY_PLAYLIST_URLS')[1]
+  .split('];')[0]
+  .matchAll(/'(https:\/\/[^']+)'/g)].map((m) => m[1]);
+if (curated.length < 4) { console.log('FAIL the curated list has fewer than 4 URLs'); process.exit(1); }
+const [NOT_IN_PI, IN_PI, RATE_LIMITED, ALBUM] = curated;
+const PI_GUID = 'b0b0b0b0-0000-4000-8000-000000000001';
+const REAL_GUID = 'c0c0c0c0-0000-4000-8000-000000000002';
+const urlKey = (u) => { const x = new URL(u); return `${x.host}${x.pathname.replace(/\/+$/, '')}${x.search}`; };
+
+const searchAnswer = (q) => {
+  if (q === NOT_IN_PI) return { feeds: [{ id: -1001, title: 'E2E not in PI', author: 'e2e maker', url: NOT_IN_PI, medium: 'musicl', isPreview: true }] };
+  if (q === IN_PI) return { feeds: [{ id: 7000001, podcastGuid: PI_GUID, title: 'E2E in PI', author: 'e2e maker', url: IN_PI, medium: 'musicL' }] };
+  if (q === RATE_LIMITED) return { feeds: [{ id: -1003, title: 'E2E read from RSS', author: 'e2e maker', url: RATE_LIMITED, medium: 'musicl', isPreview: true }] };
+  if (q === ALBUM) return { feeds: [{ id: -1004, title: 'E2E album not in PI', author: 'e2e band', url: ALBUM, medium: 'music', isPreview: true }] };
+  return null;
+};
+
+// ---- the relay and the key --------------------------------------------------
+const published = [];
+const relay = createRelay({ port: 0, log: null, onEvent: (e) => published.push(e) });
+const PORT = await relay.ready;
+const sk = generateSecretKey();
+const pk = getPublicKey(sk);
+const npub = nip19.npubEncode(pk);
+const convo = nip44.v2.utils.getConversationKey(sk, pk);
+const lists = () => published.filter((e) => e.kind === 10333 && e.pubkey === pk);
+
+// ---- the browser ------------------------------------------------------------
+const { page } = await launchChrome({ name: 'devfavs', args: ['--disable-gpu'] });
+const { send, js, until } = page;
+await send('Page.enable');
+await send('Runtime.enable');
+const pageErrors = [];
+page.on((m) => {
+  if (m.method === 'Runtime.exceptionThrown') {
+    pageErrors.push((m.params.exceptionDetails?.exception?.description ?? '').slice(0, 300));
+  }
+});
+
+// The stubs. Only the reads that build /playlists' rows; everything else is the
+// real app.
+await send('Fetch.enable', { patterns: [
+  { urlPattern: '*/api/curated-playlists*', requestStage: 'Request' },
+  { urlPattern: '*/api/community-playlists*', requestStage: 'Request' },
+  { urlPattern: '*/api/publisher?*', requestStage: 'Request' },
+  { urlPattern: '*/api/playlist-counts?*', requestStage: 'Request' },
+] });
+page.on(async (m) => {
+  if (m.method !== 'Fetch.requestPaused') return;
+  const { requestId, request } = m.params;
+  const u = new URL(request.url);
+  let status = 200;
+  let body;
+  if (u.pathname === '/api/curated-playlists') {
+    // The four stubbed entries resolve; the rest of the list is "could not be
+    // loaded", as a real route reports a feed it could not read.
+    const feeds = curated.map((q) => searchAnswer(q)?.feeds?.[0]).filter(Boolean);
+    body = { feeds, listed: new Set(curated).size, couldNotAskPi: false };
+  } else if (u.pathname.startsWith('/api/community-playlists')) {
+    body = { playlists: [] };
+  } else if (u.pathname === '/api/publisher') {
+    body = { feeds: [], listed: 0 };
+  } else {
+    status = 503; body = { error: 'stub' };
+  }
+  await send('Fetch.fulfillRequest', {
+    requestId,
+    responseCode: status,
+    responseHeaders: [{ name: 'content-type', value: 'application/json' }],
+    body: Buffer.from(JSON.stringify(body)).toString('base64'),
+  });
+});
+
+// A window.nostr indistinguishable from an extension (the e2e:favorites signer).
+await send('Runtime.addBinding', { name: 'bmbSigner' });
+page.on(async (m) => {
+  if (m.method !== 'Runtime.bindingCalled' || m.params.name !== 'bmbSigner') return;
+  const { rid, fn, args } = JSON.parse(m.params.payload);
+  let out, err = null;
+  try {
+    if (fn === 'getPublicKey') out = pk;
+    else if (fn === 'signEvent') out = finalizeEvent(args[0], sk);
+    else if (fn === 'nip44.encrypt') out = nip44.v2.encrypt(args[1], convo);
+    else if (fn === 'nip44.decrypt') out = nip44.v2.decrypt(args[1], convo);
+    else if (fn === 'nip04.encrypt') out = await nip04.encrypt(sk, args[0], args[1]);
+    else if (fn === 'nip04.decrypt') out = await nip04.decrypt(sk, args[0], args[1]);
+    else err = `no such method ${fn}`;
+  } catch (e) { err = String(e?.message ?? e); }
+  await js(`window.__bmbResolve(${JSON.stringify(rid)}, ${JSON.stringify({ out, err })})`);
+});
+await send('Page.addScriptToEvaluateOnNewDocument', { source: `
+  (() => {
+    const waiting = new Map(); let n = 0;
+    window.__bmbResolve = (rid, r) => { const p = waiting.get(rid); waiting.delete(rid); r.err ? p.reject(new Error(r.err)) : p.resolve(r.out); };
+    const call = (fn, ...args) => new Promise((resolve, reject) => {
+      const rid = 'r' + (++n); waiting.set(rid, { resolve, reject });
+      window.bmbSigner(JSON.stringify({ rid, fn, args }));
+    });
+    window.nostr = {
+      getPublicKey: () => call('getPublicKey'),
+      signEvent: (e) => call('signEvent', e),
+      nip44: { encrypt: (p, t) => call('nip44.encrypt', p, t), decrypt: (p, c) => call('nip44.decrypt', p, c) },
+      nip04: { encrypt: (p, t) => call('nip04.encrypt', p, t), decrypt: (p, c) => call('nip04.decrypt', p, c) },
+    };
+  })();
+` });
+
+const t = checker();
+
+const phone = () => send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
+const desktop = () => send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+
+/** Clear storage, seed it, then open `path`. `who` is 'guest' or the npub. */
+async function open(path, seed = {}, signedIn = false, mode = 'public') {
+  await send('Page.navigate', { url: `${APP}/privacy` });
+  await until('document.readyState === "complete"');
+  await js(`(() => { localStorage.clear();
+    localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify([`ws://127.0.0.1:${PORT}`]))});
+    ${signedIn ? `
+    localStorage.setItem('bmb:npub', ${JSON.stringify(npub)});
+    localStorage.setItem('bmb:signer', 'nip07');
+    ${mode ? `localStorage.setItem('bmb:fav_privacy:' + ${JSON.stringify(npub)}, ${JSON.stringify(mode)});` : ''}` : ''}
+    for (const [k, v] of Object.entries(${JSON.stringify(seed)})) localStorage.setItem(k, JSON.stringify(v));
+    return 1; })()`);
+  await send('Page.navigate', { url: `${APP}${path}` });
+  await until('document.readyState === "complete"');
+}
+
+// The row of one playlist on /playlists, by its title.
+const ROW = (title) => `[...document.querySelectorAll('li')].find((li) => li.textContent.includes(${JSON.stringify(title)}))`;
+const heart = (title) => `${ROW(title)}?.querySelector('button[aria-pressed]')`;
+const heartState = (title) => js(`(() => { const b = ${heart(title)}; return b ? JSON.stringify({ pressed: b.getAttribute('aria-pressed'), label: b.getAttribute('aria-label'), title: b.getAttribute('title') }) : null; })()`).then((v) => (v ? JSON.parse(v) : null));
+const stored = (key) => js(`localStorage.getItem(${JSON.stringify(key)})`).then((v) => (v ? JSON.parse(v) : null));
+const rowsReady = (title) => until(`!!(${ROW(title)})`, 20000);
+const overflow = () => js(`JSON.stringify([document.documentElement.scrollWidth, document.documentElement.clientWidth])`).then(JSON.parse);
+const box = (expr) => js(`(() => { const r = ${expr}.getBoundingClientRect(); return JSON.stringify([Math.round(r.width), Math.round(r.height)]); })()`).then(JSON.parse);
+
+for (const [width, size] of [['390', phone], ['1280', desktop]]) {
+  await size();
+  console.log(`\n— signed out, ${width} px —`);
+
+  // 1. The heart on /playlists.
+  await open('/playlists');
+  await rowsReady('E2E not in PI');
+  await rowsReady('E2E in PI');
+  t.equal(`${width}: a not-in-PI playlist has an empty device heart`, await heartState('E2E not in PI'), {
+    pressed: 'false',
+    label: 'Favorite playlist on this device',
+    title: 'Favorite on this device (until Podcast Index lists this playlist)',
+  });
+  t.equal(`${width}: a playlist PI holds keeps the ordinary heart`, (await heartState('E2E in PI'))?.label, 'Favorite podcast');
+  await rowsReady('E2E album not in PI');
+  t.equal(`${width}: a not-in-PI feed that is no playlist has no heart`, await heartState('E2E album not in PI'), null);
+  const [sw, cw] = await overflow();
+  t.ok(`${width}: /playlists has no horizontal overflow`, sw <= cw, `scrollWidth ${sw} > clientWidth ${cw}`);
+  // The phone chip is a 44×44 square; the desktop 'sm' chip is ~18 px tall by
+  // design for EVERY heart (`heartClasses`), so there the device heart must be
+  // the same box as the ordinary one beside it.
+  const [hw, hh] = await box(heart('E2E not in PI'));
+  if (width === '390') t.ok(`${width}: the device heart clears 24×24`, hw >= 24 && hh >= 24, `${hw}×${hh}`);
+  else t.equal(`${width}: the device heart is the ordinary heart's box`, [hw, hh], await box(heart('E2E in PI')));
+
+  await js(`${heart('E2E not in PI')}.click()`);
+  await wait(300);
+  t.equal(`${width}: the press fills the heart`, (await heartState('E2E not in PI'))?.pressed, 'true');
+  const devfavs = await stored('bmb:devfavs:guest');
+  t.equal(`${width}: the press stores the feed URL under bmb:devfavs:guest`, devfavs?.[urlKey(NOT_IN_PI)] && {
+    feedUrl: devfavs[urlKey(NOT_IN_PI)].feedUrl, title: devfavs[urlKey(NOT_IN_PI)].title, medium: devfavs[urlKey(NOT_IN_PI)].medium,
+  }, { feedUrl: NOT_IN_PI, title: 'E2E not in PI', medium: 'musicl' });
+  const favs = (await stored('bmb:favorites:guest')) ?? {};
+  t.ok(`${width}: nothing goes into bmb:favorites`, !Object.values(favs).some((f) => f.url === NOT_IN_PI), JSON.stringify(favs));
+
+  // 2. /favorites.
+  await send('Page.navigate', { url: `${APP}/favorites` });
+  await until('document.readyState === "complete"');
+  await until(`!!document.querySelector('[aria-label="Filter favorites"]')`, 20000);
+  await wait(800);
+  const heading = await js(`[...document.querySelectorAll('section > button[aria-expanded]')].map((b) => b.querySelector('span')?.textContent.trim().toLowerCase() ?? '').find((s) => s.startsWith('playlists saved on this device')) ?? null`);
+  t.equal(`${width}: /favorites has the device section`, heading, 'playlists saved on this device — 1');
+  t.ok(`${width}: the total counts it`, /\b1 saved\b/i.test(await js(`document.body.innerText`)));
+  t.equal(`${width}: the row's heart is filled`, (await heartState('E2E not in PI'))?.pressed, 'true');
+  const [fsw, fcw] = await overflow();
+  t.ok(`${width}: /favorites has no horizontal overflow`, fsw <= fcw, `scrollWidth ${fsw} > clientWidth ${fcw}`);
+  await js(`(() => { const i = document.querySelector('[aria-label="Filter favorites"]'); const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set; set.call(i, 'zzz-no-match'); i.dispatchEvent(new Event('input', { bubbles: true })); return 1; })()`);
+  await wait(300);
+  t.ok(`${width}: a filter that misses says so`, (await js(`document.body.innerText`)).includes('Nothing matches'));
+  await js(`(() => { const i = document.querySelector('[aria-label="Filter favorites"]'); const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set; set.call(i, 'e2e maker'); i.dispatchEvent(new Event('input', { bubbles: true })); return 1; })()`);
+  await wait(300);
+  t.ok(`${width}: a filter on the maker finds it`, !!(await js(`!!(${ROW('E2E not in PI')})`)));
+  await js(`${heart('E2E not in PI')}.click()`);
+  await wait(400);
+  t.equal(`${width}: its heart removes it`, Object.keys((await stored('bmb:devfavs:guest')) ?? {}).length, 0);
+  t.ok(`${width}: the row is gone`, !(await js(`!!(${ROW('E2E not in PI')})`)));
+
+  // 3. The move: a device favorite whose feed now renders from a PI record.
+  await open('/playlists', { 'bmb:devfavs:guest': { [urlKey(IN_PI)]: { feedUrl: IN_PI, title: 'E2E in PI', medium: 'musicl', addedAt: 1700000000123 } } });
+  await rowsReady('E2E in PI');
+  await wait(800);
+  const moved = (await stored('bmb:favorites:guest')) ?? {};
+  t.equal(`${width}: the move adds the PI favorite with its first addedAt`, moved[PI_GUID] && { url: moved[PI_GUID].url, id: moved[PI_GUID].id, addedAt: moved[PI_GUID].addedAt }, { url: IN_PI, id: 7000001, addedAt: 1700000000123 });
+  t.equal(`${width}: the move drops the device entry`, Object.keys((await stored('bmb:devfavs:guest')) ?? {}).length, 0);
+  t.equal(`${width}: the moved row's heart is filled`, (await heartState('E2E in PI'))?.pressed, 'true');
+
+  // 4. A guid-less row that is already a real favorite.
+  await open('/playlists', { 'bmb:favorites:guest': { [REAL_GUID]: { id: 7000002, podcastGuid: REAL_GUID, title: 'E2E read from RSS', url: RATE_LIMITED, medium: 'musicl', addedAt: 1700000000456 } } });
+  await rowsReady('E2E read from RSS');
+  await wait(300);
+  t.equal(`${width}: a real favorite by URL shows a filled heart`, await heartState('E2E read from RSS'), {
+    pressed: 'true', label: 'Unfavorite playlist', title: 'Unfavorite',
+  });
+  await js(`${heart('E2E read from RSS')}.click()`);
+  await wait(300);
+  t.ok(`${width}: the press removes that favorite`, !((await stored('bmb:favorites:guest')) ?? {})[REAL_GUID]);
+  t.equal(`${width}: and saves no device copy`, Object.keys((await stored('bmb:devfavs:guest')) ?? {}).length, 0);
+}
+
+// 5. Signed in: what reaches the relay.
+await desktop();
+console.log('\n— signed in, local relay —');
+await open('/playlists', {}, true);
+await rowsReady('E2E not in PI');
+await until(`!!document.querySelector('header')`);
+await wait(3000);
+const before = lists().length;
+await js(`${heart('E2E not in PI')}.click()`);
+await wait(6000);
+t.equal('a device press publishes no kind:10333', lists().length, before);
+t.ok('the press is stored for this account', !!((await stored(`bmb:devfavs:${npub}`)) ?? {})[urlKey(NOT_IN_PI)]);
+t.equal('the device heart is filled', (await heartState('E2E not in PI'))?.pressed, 'true');
+
+await open('/playlists', {
+  [`bmb:devfavs:${npub}`]: {
+    [urlKey(NOT_IN_PI)]: { feedUrl: NOT_IN_PI, title: 'E2E not in PI', medium: 'musicl', addedAt: 1700000000001 },
+    [urlKey(IN_PI)]: { feedUrl: IN_PI, title: 'E2E in PI', medium: 'musicl', addedAt: 1700000000002 },
+  },
+}, true);
+await rowsReady('E2E in PI');
+await until(`(() => { const e = JSON.parse(localStorage.getItem(${JSON.stringify(`bmb:devfavs:${npub}`)}) || '{}'); return !e[${JSON.stringify(urlKey(IN_PI))}]; })()`, 20000).catch(() => {});
+await wait(6000);
+const after = lists();
+const last = after[after.length - 1];
+const named = (last?.tags ?? []).filter((tag) => tag[0] === 'i').map((tag) => tag[1]);
+t.ok('the move publishes a kind:10333', after.length > before, `before ${before}, after ${after.length}`);
+t.ok('it names the PI guid', named.includes(`podcast:guid:${PI_GUID}`), JSON.stringify(named));
+t.equal('it names nothing else (the device-only playlist stays off the list)', named.length, 1);
+const left = (await stored(`bmb:devfavs:${npub}`)) ?? {};
+t.equal('the device keeps only the not-in-PI playlist', Object.keys(left), [urlKey(NOT_IN_PI)]);
+
+// An account that already has a list, mode NOT seeded: the hydrator reads the
+// mode from the wire, and the move keeps every entry.
+relay.events.clear();
+const OLD = ['d1d1d1d1-0000-4000-8000-000000000001', 'd1d1d1d1-0000-4000-8000-000000000002'];
+const seeded = finalizeEvent({
+  kind: 10333, created_at: Math.floor(Date.now() / 1000) - 3600, content: '',
+  tags: [['alt', 'PC 2.0 Favorites'], ['visibility', 'public'], ['medium', 'podcast'], ...OLD.map((g) => ['i', `podcast:guid:${g}`])],
+}, sk);
+relay.events.set(seeded.id, seeded);
+const beforeList = lists().length;
+await open('/playlists', {
+  [`bmb:devfavs:${npub}`]: { [urlKey(IN_PI)]: { feedUrl: IN_PI, title: 'E2E in PI', medium: 'musicl', addedAt: 1700000000003 } },
+}, true, null);
+await rowsReady('E2E in PI');
+await until(`(() => { const e = JSON.parse(localStorage.getItem(${JSON.stringify(`bmb:devfavs:${npub}`)}) || '{}'); return !e[${JSON.stringify(urlKey(IN_PI))}]; })()`, 20000);
+await wait(6000);
+const withList = lists().slice(beforeList);
+const keptTags = (withList.at(-1)?.tags ?? []).filter((tag) => tag[0] === 'i').map((tag) => tag[1]).sort();
+t.equal('on an account with a list, the move keeps every old entry and adds the PI guid', keptTags, [...OLD, PI_GUID].map((g) => `podcast:guid:${g}`).sort());
+t.equal('...and keeps its visibility', (withList.at(-1)?.tags ?? []).find((tag) => tag[0] === 'visibility'), ['visibility', 'public']);
+t.equal('...and no question opened', await js(`document.querySelectorAll('[role="dialog"]').length`), 0);
+
+// An account with no list and no mode: the move waits.
+relay.events.clear();
+const beforeNone = lists().length;
+await open('/playlists', {
+  [`bmb:devfavs:${npub}`]: { [urlKey(IN_PI)]: { feedUrl: IN_PI, title: 'E2E in PI', medium: 'musicl', addedAt: 1700000000004 } },
+}, true, null);
+await rowsReady('E2E in PI');
+await wait(8000);
+t.equal('with no list and no mode, no question opens on a page load', await js(`document.querySelectorAll('[role="dialog"]').length`), 0);
+t.equal('...nothing is published', lists().length, beforeNone);
+t.ok('...and the device entry waits', !!((await stored(`bmb:devfavs:${npub}`)) ?? {})[urlKey(IN_PI)]);
+
+t.equal('no page exception', pageErrors, []);
+console.log(`\n${t.count - t.fails}/${t.count} passed`);
+relay.close?.();
+await exit(t.fails ? 1 : 0);

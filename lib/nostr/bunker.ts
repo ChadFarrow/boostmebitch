@@ -36,6 +36,7 @@ import {
   type EventTemplate,
   type SimplePool,
 } from 'nostr-tools';
+import { normalizeURL } from 'nostr-tools/utils';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js';
 import { newPool } from './pool';
 import { storage } from '../storage';
@@ -50,7 +51,42 @@ import {
   NIP46_MAX_REQUEST_BYTES,
   type Nip46Listener,
 } from './nip46-errors';
+import { installNip46Resubscribe } from './nip46-resubscribe';
 import { httpUrl } from '../util';
+import { logPlayback } from '../playback-log';
+import {
+  heldReplyNeedsLine,
+  signerLineFits,
+  signerNotYetLine,
+  signerReplyLine,
+  signerTimeoutLine,
+  type SignerLogLine,
+} from './signer-log';
+
+/**
+ * Write one signer line into the bug report's log (`lib/playback-log.ts`, the
+ * same ring as the `pay.*` lines). Only a line from a `./signer-log.ts` builder
+ * reaches it: every value there is a closed word or a bounded integer, never a
+ * label, a relay, a key, a request's content or the signer's own text. A line
+ * equal to the previous signer line is not written again, and `signerLineFits`
+ * bounds the rest, so a flapping link cannot push the playback lines out of
+ * the 150-line ring.
+ */
+let lastSignerLine = '';
+const signerLineTimes: number[] = [];
+let heldRepliesThisPage = 0;
+export function logSigner(line: SignerLogLine): void {
+  if (line.code === 'signer.reply_held') {
+    const first = heldRepliesThisPage === 0;
+    heldRepliesThisPage += 1;
+    if (!heldReplyNeedsLine(Number(line.fields.held), first)) return;
+  }
+  const key = `${line.code} ${JSON.stringify(line.fields)}`;
+  if (key === lastSignerLine) return;
+  if (!signerLineFits(signerLineTimes, Date.now())) return;
+  lastSignerLine = key;
+  try { logPlayback(line.code, line.fields); } catch { /* a log line never breaks signing */ }
+}
 
 // A RESULT BEATS AN ERROR ON THE SAME REQUEST ID, patched onto the pinned
 // nostr-tools 2.19.4 — the reasoning lives beside `holdErrorsForResult` in
@@ -82,11 +118,25 @@ function installNip46ResultBeatsError(): void {
   };
   const original = proto.setupSubscription;
   proto.setupSubscription = function setupSubscription(this: ListenerHost, params: unknown) {
-    if (!isHeldListenerTable(this.listeners)) this.listeners = holdErrorsForResult(this.listeners);
+    if (!isHeldListenerTable(this.listeners)) {
+      // The hook writes `signer.reply_held` / `signer.reply_late` (after=grace):
+      // the field number the 5 s window has never had (./signer-log.ts).
+      this.listeners = holdErrorsForResult(this.listeners, undefined, undefined, {
+        onReply: (r) => logSigner(signerReplyLine({ late: r.late, after: 'grace', sinceRequestMs: r.sinceRequestMs, sinceErrorMs: r.sinceErrorMs })),
+      });
+    }
     return original.call(this, params);
   };
 }
 installNip46ResultBeatsError();
+
+// ONE DROPPED RELAY MUST NOT LOSE EVERY ANSWER. The pinned library subscribes
+// again only when ALL session relays have closed, so a drop of the one Clave
+// answers on (relay.powr.build) left the page deaf while Clave kept signing.
+// Installed AFTER the hold above, so it wraps that wrapper and the hold still
+// sees every table. Reasoning and the wrong shapes it avoids:
+// ./nip46-resubscribe.ts, pinned by `check:relaysocket`.
+installNip46Resubscribe(BunkerSigner, normalizeURL);
 
 // A NIP-46 `auth_url` is the raw `error` string of a kind:24133 reply, so the
 // REMOTE SIGNER chooses it — and the sign-in modal renders it as the "Approve
@@ -127,6 +177,16 @@ function safeAuthUrl(cb?: (url: string) => void): ((url: string) => void) | unde
 // connect 822 ms, live delivery 210 ms. The "costs nothing" argument below is
 // about THIS side's wait, not the signer's.
 //
+// relay.nostrconnect.com went the same way: on 2026-11-20 it refused 8 of 9
+// connections (HTTP 500 on the WebSocket upgrade), the evening the owner's
+// first Clave sign-in in the iOS app hung after the approval. Replaced by
+// offchain.pub, measured the same way: 3 of 3 round trips, connect 205–327 ms,
+// live delivery 117–217 ms (relay.nsec.app, relay.nostr.net and nostr.oxtr.dev
+// were all down; relay.coinos.io worked, a little slower). It shares no host
+// with DEFAULT_RELAYS or anything else the app opens — the rule below.
+// `npm run e2e:pairing` pairs a stand-in signer over EACH relay here alone,
+// against the real relays, so a dead one fails a run instead of a sign-in.
+//
 // THIS SET USED TO CARRY damus, primal AND nos.lol, and removing them is the
 // fix rather than a tidy-up. The reasoning for a wide set was ack redundancy
 // across an iOS app switch. On iOS it buys the opposite: WebKit bug 302561 —
@@ -135,7 +195,7 @@ function safeAuthUrl(cb?: (url: string) => void): ((url: string) => void) | unde
 // baseline. All three of those share a host with DEFAULT_RELAYS, so the bunker's
 // own SimplePool opens the SECOND socket to each and they may never connect —
 // three relays in the URI that the signer can reach and this page cannot.
-// relay.nostrconnect.com and relay.powr.build are the two nothing else in the app
+// offchain.pub and relay.powr.build are the two nothing else in the app
 // connects to, which is exactly why they are the pair left standing.
 //
 // Conduit reach the same number from the other side: `pairRemoteSignerFromNostrConnect`
@@ -149,7 +209,7 @@ function safeAuthUrl(cb?: (url: string) => void): ((url: string) => void) | unde
 // resolves on the first matching kind:24133 response, so a slow or silent relay
 // here costs nothing. The cost here is the socket, not the wait.
 const NOSTRCONNECT_RELAYS = [
-  'wss://relay.nostrconnect.com',
+  'wss://offchain.pub',
   CLAVE_RELAY,
 ];
 
@@ -283,8 +343,11 @@ const BUNKER_LOGOUT_TIMEOUT_MS = 4_000;
 // URI. The iOS Safari + Primal failure mode is that the user approves
 // in Primal, but iOS suspended the WebSocket while they were in the
 // other app, so the bunker's connect-ack is delivered to a dead
-// subscription and lost. nostr-tools' setupSubscription uses limit:0
-// with no `since`, so reconnecting can't replay the missed event.
+// subscription and lost. (2.19.4's filters carry no `limit`, so a relay
+// that keeps kind:24133 replays the ack to a fresh subscription —
+// relay.powr.build does, for at least 60 s, measured 2026-11-20 — but only
+// a relay that kept it, and only within its window; 2.20+'s `limit: 0`
+// would end even that. Asking again with the same key is the sure way.)
 //
 // On retry within the same paste session we want to reuse the SAME
 // clientSk so the bunker recognizes us as the already-approved client
@@ -727,6 +790,18 @@ type BunkerCallOpts = {
    * reconnect that rebuilt it, or by a sign-out. See `closeBunkerSigner`.
    */
   superseded?: () => boolean;
+  /**
+   * A SIGN-IN'S OWN HANDSHAKE (`connect`, `get_public_key`), before any session
+   * exists. Its failure says nothing about a session, so it never SETS the
+   * health flag — that flag renders "Signer disconnected" in `<AccountMenu>`,
+   * which does not ask which signer the session uses. A paste or a QR pairing
+   * that timed out raised it while signed out, and the user's next sign-in, by
+   * extension or Google, opened onto a banner about a signer it never used
+   * (full-code review 2026-11-19). A handshake that SUCCEEDS still clears it,
+   * as every answered call does. The restore (`restoreBunkerFromStorage`) is not
+   * a handshake: it IS the session's health, and `runBunkerRestore` sets it.
+   */
+  handshake?: boolean;
 };
 
 /**
@@ -790,12 +865,25 @@ async function trackBunkerCall<T>(
 async function runBunkerCall<T>(
   issue: () => Promise<T>,
   label: string,
-  { probe, deadline, superseded }: BunkerCallOpts = {},
+  { probe, deadline, superseded, handshake }: BunkerCallOpts = {},
 ): Promise<T> {
   // ISSUED ONCE, outside the loop. Awaiting a settled promise again is free and
   // cannot re-send; calling `issue()` again would be the second approval.
   const inFlight = issue();
+  const issuedAt = Date.now();
   const stop = deadline ?? Date.now() + BUNKER_CALL_TIMEOUT_MS;
+  // A session call that gives up on silence writes `signer.timeout`, and a
+  // result that still comes afterwards writes `signer.reply_late after=timeout`
+  // with the signer's real reply time. Session calls only (`probe`): a restore's
+  // own failure is its `signer.connect` line, and its pool is closed with it.
+  const gaveUp = (ping: 'pong' | 'dead') => {
+    if (!probe) return;
+    logSigner(signerTimeoutLine(label, ping));
+    inFlight.then(
+      () => logSigner(signerReplyLine({ late: true, after: 'timeout', sinceRequestMs: Date.now() - issuedAt, label })),
+      () => {},
+    );
+  };
   for (;;) {
     // Never longer than the old bound in one go, so a genuinely dead link is
     // still noticed on the same schedule it always was.
@@ -816,6 +904,10 @@ async function runBunkerCall<T>(
       // sat out its bound and then accused the session. Reported as "the red
       // reconnect thing pops up with Clave a lot" (docs/signers.md).
       if (superseded?.()) throw e;
+      // No session yet, so no flag to move — see `BunkerCallOpts.handshake`.
+      // Without a probe every branch below throws anyway; this skips only the
+      // flag, never the error.
+      if (handshake) throw e;
       if (isRemoteSignerError(e)) {
         // The signer answered. An error RESPONSE proves the round trip worked.
         if (bunkerStale) clearBunkerStale();
@@ -849,6 +941,7 @@ async function runBunkerCall<T>(
         // like. No reason passed — there is nothing to quote, and passing none
         // is what drops a refusal an earlier failure had recorded.
         markBunkerStale();
+        gaveUp('dead');
         throw e;
       }
       if (Date.now() >= stop) {
@@ -856,6 +949,7 @@ async function runBunkerCall<T>(
         // caller must hear so; the transport is demonstrably fine, so the
         // reconnect banner stays down.
         if (bunkerStale) clearBunkerStale();
+        gaveUp('pong');
         throw e;
       }
       // Alive, in budget, no answer yet: the signer is holding this request for
@@ -1002,7 +1096,13 @@ async function withApprovalWait<T>(
         const gap = approvalGapFor(attempt);
         // No room for another attempt inside the budget — give the caller the
         // signer's own last answer rather than a message we made up.
-        if (Date.now() - started + gap > BUNKER_APPROVAL_BUDGET_MS) throw e;
+        if (Date.now() - started + gap > BUNKER_APPROVAL_BUDGET_MS) {
+          logSigner(signerNotYetLine(label, attempt, true));
+          throw e;
+        }
+        // The first "not yet" of this wait only; the re-issues between are the
+        // same fact, and the end of the wait is the line above.
+        if (attempt === 1) logSigner(signerNotYetLine(label, attempt, false));
         activeApprovalWaits.add(token);
         setApprovalStage({ waiting: true, label, attempt });
         await waitBeforeReissue(gap, generation);
@@ -1313,8 +1413,8 @@ export async function connectBunkerFromUri(
       // reaches the call the wait protects. `isApprovalPending` fails closed on
       // anything that is not a bare string off the wire, so a timeout or a dead
       // transport still propagates on the first answer.
-      await withApprovalWait(() => withTimeout(s.connect(), timeoutMs, 'connect'), 'connect');
-      const pk = await withApprovalWait(() => s.getPublicKey(), 'get_public_key');
+      await withApprovalWait(() => withTimeout(s.connect(), timeoutMs, 'connect'), 'connect', { handshake: true });
+      const pk = await withApprovalWait(() => s.getPublicKey(), 'get_public_key', { handshake: true });
       return { inner: s, pubkey: pk, pool };
     } catch (e) {
       // Both halves, in that order, and neither may throw over the real error:
@@ -1345,18 +1445,43 @@ export async function connectBunkerFromUri(
   };
 }
 
-/** Drop any in-flight clientSk memos (paste flow + nostrconnect generate
- *  flow). Called when the user closes the OtherSignIn disclosure so a
- *  stale client identity doesn't outlive the session. */
+/** Drop the in-flight attempts (paste flow + nostrconnect generate flow) when
+ *  the sign-in sheet closes — and PARK the nostrconnect pairing rather than
+ *  forget it.
+ *
+ *  WHY PARK. Clave saves its connection row BEFORE it sends the ack
+ *  (`runSingleConnect`), and stops re-sending the ack after ~15 s. So a user
+ *  who approved, came back to a page that never heard the ack, and closed the
+ *  sheet already has a row in Clave for this client key. Forgetting the key
+ *  made the next try mint a new one, and Clave listed a second connection for
+ *  one device (reproduced in `e2e:claveentries` 7). Kept, the next open offers
+ *  the SAME key: Clave updates its row instead of adding one, and an ack that
+ *  relay.powr.build still holds signs the user in with no second approval (7b).
+ *
+ *  Parked, not live: `hasPendingNostrConnect` ignores it, so a deliberate close
+ *  does not land the next desktop sheet on the QR screen. It keeps the 10-minute
+ *  TTL it was made with and is DELETED once past it (`sweepExpiredNostrConnect`,
+ *  on every read and on page load), and any sign-in or sign-out discards it
+ *  (`discardPendingNostrConnect`). The in-memory state still goes: the listener
+ *  is the modal's to abandon, and the paste flow's memos are per attempt. */
 export function clearPendingBunkerAttempts(): void {
   pendingClientSks.clear();
   nostrconnectMemo = null;
-  storage.ncPending.clear();
+  const saved = sweepExpiredNostrConnect();
+  if (saved) storage.ncPending.set({ uri: saved.uri, clientSk: saved.clientSk, ts: saved.ts, parked: true });
   // Nothing shadows that memo any more. There used to be a Clave handoff record
   // beside it — which URI had already been handed to the app — because the
   // header row launched Clave itself and the modal had to know not to launch it
   // again. Reaching Clave is now an `<a href>` the user taps, so there is no
   // second launcher and nothing to keep in step.
+}
+
+/** Forget the nostrconnect pairing entirely, parked or not. Called when a
+ *  sign-in of any kind succeeds and on sign-out: the pairing was for a sign-in
+ *  that is now done, or a session the user has ended. */
+export function discardPendingNostrConnect(): void {
+  nostrconnectMemo = null;
+  storage.ncPending.clear();
 }
 
 /**
@@ -1450,8 +1575,10 @@ export function nostrConnectUri(): string {
  *  it is asking about. */
 export function hasPendingNostrConnect(): boolean {
   if (nostrconnectMemo) return true;
-  const saved = storage.ncPending.get();
-  return !!saved && Date.now() - saved.ts < NC_PENDING_TTL_MS;
+  const saved = sweepExpiredNostrConnect();
+  // A PARKED pairing is one the user closed the sheet on: kept for reuse, never
+  // a reason to open the sheet on its QR screen.
+  return !!saved && !saved.parked;
 }
 
 // How long a pairing stays resumable across a page load. Deliberately longer
@@ -1459,6 +1586,19 @@ export function hasPendingNostrConnect(): boolean {
 // the pairing becoming unusable, and after a navigation the user needs time to
 // come back and press "again". Same distinction AMBER_PENDING_TTL_MS draws.
 const NC_PENDING_TTL_MS = 10 * 60_000;
+
+/** The stored pairing if it is inside its TTL; an expired one is DELETED, not
+ *  just ignored. A parked key may be one the signer already approved (Clave
+ *  saves its row before the ack), so it must not outlive the reason it was kept.
+ *  Run on every read and once per page load (below). */
+function sweepExpiredNostrConnect(): ReturnType<typeof storage.ncPending.get> {
+  const saved = storage.ncPending.get();
+  if (!saved) return null;
+  if (Date.now() - saved.ts < NC_PENDING_TTL_MS) return saved;
+  storage.ncPending.clear();
+  return null;
+}
+if (typeof window !== 'undefined') sweepExpiredNostrConnect();
 
 function ensureNostrConnectMemo(): { uri: string; clientSk: Uint8Array; secret: string } {
   if (nostrconnectMemo) return nostrconnectMemo;
@@ -1468,8 +1608,8 @@ function ensureNostrConnectMemo(): { uri: string; clientSk: Uint8Array; secret: 
   // nothing about. Reusing the persisted clientSk is what lets the signer
   // recognise an already-approved client and re-ack without a second approval;
   // minting a fresh one here would make that recovery impossible.
-  const saved = storage.ncPending.get();
-  if (saved && Date.now() - saved.ts < NC_PENDING_TTL_MS) {
+  const saved = sweepExpiredNostrConnect();
+  if (saved) {
     try {
       const restored = {
         uri: saved.uri,
@@ -1480,6 +1620,8 @@ function ensureNostrConnectMemo(): { uri: string; clientSk: Uint8Array; secret: 
         secret: '',
       };
       nostrconnectMemo = restored;
+      // In use again, so no longer parked: a reload from here resumes it.
+      if (saved.parked) storage.ncPending.set({ uri: saved.uri, clientSk: saved.clientSk, ts: saved.ts });
       return restored;
     } catch {
       storage.ncPending.clear();
@@ -1609,7 +1751,7 @@ export function startNostrConnect(
       // `withApprovalWait` keeps BUNKER_CALL_TIMEOUT_MS per attempt, so the
       // only behaviour added is the re-issue, and only on an approval-pending
       // answer. A terminal refusal still throws on the first response.
-      pubkey = await withApprovalWait(() => signer.getPublicKey(), 'get_public_key');
+      pubkey = await withApprovalWait(() => signer.getPublicKey(), 'get_public_key', { handshake: true });
     } catch (e) {
       try { await signer.close(); } catch { /* ignore */ }
       try { pool.destroy(); } catch { /* ignore */ }

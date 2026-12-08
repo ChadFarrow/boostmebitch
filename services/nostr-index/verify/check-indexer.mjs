@@ -58,6 +58,8 @@ const cfg = {
   // waited that out would be a check nobody runs.
   resubscribeIntervalMs: 300,
   connectivityCheckMs: 300,
+  // The retention run has its own check (check-retention.mjs).
+  livePrune: false,
 };
 
 const indexer = new Indexer(db, cfg);
@@ -411,6 +413,217 @@ await relay.close();
 
   full.stop();
   await capped.close();
+}
+
+// --- a write that FAILS is tried again, never lost ------------------------
+//
+// Finding 16 (full-code review 2026-11-19). `take` marked the id seen BEFORE
+// the write, so a write that failed left it marked and every later copy was
+// skipped as a duplicate: the event was gone for the life of the process.
+// Here the first two connections the indexer asks for fail, as a Postgres
+// restart does, and the note has to land anyway — from the retry, since the
+// one relay sends it once. Against the code before the fix the row never comes.
+{
+  let failConnects = 2;
+  const flaky = new Proxy(db, {
+    get(target, prop) {
+      if (prop === 'connect') {
+        return async (...args) => {
+          if (failConnects > 0) { failConnects--; throw new Error('e2e: the connection was refused'); }
+          return target.connect(...args);
+        };
+      }
+      const v = Reflect.get(target, prop, target);
+      return typeof v === 'function' ? v.bind(target) : v;
+    },
+  });
+  const note = sign({
+    kind: 1, created_at: NOW + 200, content: 'a boost written while Postgres was away',
+    tags: [['k', 'podcast:guid'], ['i', `podcast:guid:${FEED}`]],
+  });
+  const lone = await startMockRelay([]);
+  const retrying = new Indexer(flaky, { ...cfg, relays: [lone.url()], ingestRetryMs: 200 });
+  await retrying.start();
+  // Wait until the indexer's backfill reads have used up the failures — they
+  // go through `query`, not `connect`, so only the note's write can fail.
+  lone.push(note);
+  await waitFor(async () => failConnects === 0, 'the note\'s first write failed (twice)', 10_000);
+  await waitFor(
+    async () => (await count('select count(*)::int as n from events where id = $1', [note.id])) === 1,
+    'the note landed on a RETRY, though the relay sent it once',
+    10_000,
+  );
+  retrying.stop();
+  await lone.close();
+}
+
+// --- a relay that CLOSES what it cannot afford, and one that was down -------
+//
+// relay.damus.io meters what it DELIVERS per client IP (damus-io/noteguard
+// `read_bandwidth`, 1,048,570 bytes a minute) and answers a REQ it cannot
+// afford with CLOSED "rate-limited: ..." (`readBudget` in mock-relay.mjs). One
+// core REQ with no `since` replays 1.42 MB of stored notes (measured on
+// relay.primal.net, 2026-12-01). nostr-tools drops a CLOSED subscription; the
+// pool told the indexer only when EVERY relay of a group had closed, so nothing
+// noticed one relay's close, and the watchdog re-sent the same REQs every two
+// minutes — `/health` named damus in `relaysWithoutSubscriptions` for as long
+// as the process ran.
+//
+// Three relays: a healthy one, a budgeted one (CLOSED on replay), and one that
+// refuses every connection at start and then comes back. Then the budgeted one
+// drops its sockets and refuses the reconnect for a while — the acceptance
+// check of the deploy: damus keeps a subscription after a reconnect.
+{
+  const { setState } = await import('../src/store.ts');
+  await db.query('truncate events, event_tags, profiles, tracked_pubkeys, pi_queue, indexer_state, live_heads cascade');
+  // Backfill pages through `querySync`, a separate path; marked done so only the
+  // live subscriptions talk to these relays.
+  for (const name of ['podcast-notes', 'boostagrams']) {
+    await setState(db, `backfill:${name}`, { backfillDone: true, status: 'done' });
+  }
+  // Stored notes an hour and more old: 40 of ~1.2 KB is a replay six times the
+  // budget below, so a REQ that asks for it from the start is always closed.
+  const heavy = Array.from({ length: 40 }, (_, i) => sign({
+    kind: 1, created_at: NOW - 3600 - i * 60, content: `old note ${i} ${'x'.repeat(1000)}`,
+    tags: [['k', 'podcast:guid'], ['i', `podcast:guid:${FEED}`]],
+  }));
+  // Older than any retry window: only a REQ asked from the start gets it.
+  const onlyOnDown = sign({
+    kind: 1, created_at: NOW - 7200, content: 'only on the relay that was down at start',
+    tags: [['k', 'podcast:guid'], ['i', `podcast:guid:${FEED}`]],
+  });
+
+  const healthy = await startMockRelay(heavy);
+  const budgeted = await startMockRelay(heavy, { readBudget: { bytes: 8_000, perMs: 1_000 } });
+  const wasDown = await startMockRelay([onlyOnDown]);
+  wasDown.refuse(true);
+
+  const urls = [healthy.url(), budgeted.url(), wasDown.url()];
+  const three = new Indexer(db, { ...cfg, relays: urls, profileRelays: [], relayRetryMs: 200 });
+  await three.start();
+
+  await waitFor(async () => budgeted.budgetClosed() > 0, 'the budgeted relay CLOSED the replay it could not afford');
+  await sleep(500);
+  wasDown.refuse(false);
+
+  const holdsCore = (relay) => relay.liveFilters().some((f) => f['#k']?.includes('podcast:guid'));
+  await waitFor(async () => holdsCore(budgeted), 'the budgeted relay holds the core subscription LIVE again', 10_000);
+  const retried = budgeted.reqLog().filter((r) => r.filters.some((f) => f['#k']));
+  ok(retried.length >= 2 && typeof retried.at(-1).filters[0].since === 'number' && retried.at(-1).filters[0].since >= NOW - 3600,
+     `the core REQ asked again after a CLOSED carries a recent \`since\`, not the whole replay (since ${retried.at(-1)?.filters[0].since})`);
+
+  const fresh = sign({
+    kind: 1, created_at: Math.floor(Date.now() / 1000), content: 'pushed only to the budgeted relay',
+    tags: [['k', 'podcast:guid'], ['i', `podcast:guid:${FEED}`]],
+  });
+  budgeted.push(fresh);
+  await waitFor(
+    async () => (await count('select count(*)::int as n from events where id = $1', [fresh.id])) === 1,
+    'an event pushed ONLY to the budgeted relay reached Postgres',
+  );
+
+  await waitFor(
+    async () => (await count('select count(*)::int as n from events where id = $1', [onlyOnDown.id])) === 1,
+    'the relay that refused connections at start was asked from the start once it came back',
+    15_000,
+  );
+
+  // Subless clears and STAYS clear, over several watchdog ticks (300 ms each),
+  // and the healthy relay is not re-asked for everything while that happens.
+  // Core REQs only: the reply and tracked groups legitimately rebuild as notes
+  // land, and only a watchdog rebuild sends the core group again.
+  await waitFor(async () => (await three.health()).relaysWithoutSubscriptions.length === 0,
+    'no relay is left connected without subscriptions');
+  const coreReqs = (relay) => relay.reqLog().filter((r) => r.filters.some((f) => f['#k'])).length;
+  const healthyCore = coreReqs(healthy);
+  for (let i = 0; i < 4; i++) {
+    await sleep(400);
+    const h = await three.health();
+    ok(h.relaysWithoutSubscriptions.length === 0 && h.relaysConnected === 3,
+       `tick ${i + 1}: all three relays connected, none without subscriptions`);
+    const perRelay = h.subscriptionsByRelay ?? {};
+    ok(urls.every((u) => (perRelay[u] ?? 0) >= 2),
+       `tick ${i + 1}: /health counts core and live open on every relay (${JSON.stringify(perRelay)})`);
+  }
+  ok(healthyCore === 1 && coreReqs(healthy) === healthyCore,
+     `the healthy relay was asked for the core group once, and not again while the others recovered (${healthyCore}, then ${coreReqs(healthy)})`);
+
+  // A reconnect: every socket dropped, the next connections refused, then back.
+  budgeted.refuse(true);
+  budgeted.dropConnections();
+  await sleep(1_000);
+  ok(!holdsCore(budgeted), 'the budgeted relay lost its subscriptions with its sockets');
+  budgeted.refuse(false);
+  await waitFor(async () => holdsCore(budgeted),
+    'after a dropped connection and refused reconnects, the budgeted relay holds the core subscription again', 15_000);
+  const afterReconnect = sign({
+    kind: 1, created_at: Math.floor(Date.now() / 1000), content: 'pushed only to the budgeted relay after its reconnect',
+    tags: [['k', 'podcast:guid'], ['i', `podcast:guid:${FEED}`]],
+  });
+  budgeted.push(afterReconnect);
+  await waitFor(
+    async () => (await count('select count(*)::int as n from events where id = $1', [afterReconnect.id])) === 1,
+    'an event pushed ONLY to the budgeted relay after its reconnect reached Postgres',
+  );
+  await waitFor(async () => (await three.health()).relaysWithoutSubscriptions.length === 0,
+    'no relay is left connected without subscriptions after the reconnect');
+
+  three.stop();
+  await healthy.close();
+  await budgeted.close();
+  await wasDown.close();
+}
+
+// --- a relay's CLOSED reason in the log --------------------------------------
+//
+// The reason is whatever JSON the relay sent. `String()` throws on
+// `{"toString":1}`, and it ran inside `onclose`, before the re-ask.
+{
+  const { logText } = await import('../src/indexer.ts');
+  let out;
+  try { out = logText(JSON.parse('{"toString":1}')); } catch { out = undefined; }
+  ok(typeof out === 'string', `logText does not throw on a reason a relay crafted (${out})`);
+  const forged = logText('rate-limited\n[indexer] forged line\u2028\u202Eevil');
+  ok(!/[\n\r\u2028\u2029\u202a-\u202e]/.test(forged), `logText keeps one line in one direction (${JSON.stringify(forged)})`);
+  ok(logText('x'.repeat(500)).length === 200, 'logText keeps at most 200 characters');
+}
+
+// --- a relay that closes EVERY subscription is left to its own re-ask --------
+//
+// The watchdog rebuilds every subscription on every relay when one relay is
+// connected and holds none. For a relay that CLOSED them, that rebuild sends it,
+// at once and with no `since`, the same REQs it closed, and churns the healthy
+// relays too. So a relay with a re-ask waiting is left to it. The re-ask wait
+// here (3 s) is longer than ten watchdog ticks (300 ms), which is what makes
+// the old rebuild visible: it would ask the healthy relay for the core group a
+// second time.
+{
+  const healthy = await startMockRelay([]);
+  const closer = await startMockRelay([], { readBudget: { bytes: 0, perMs: 1_000 } });
+  const urls = [healthy.url(), closer.url()];
+  const two = new Indexer(db, { ...cfg, relays: urls, profileRelays: [], relayRetryMs: 3_000 });
+  const coreReqs = (relay) => relay.reqLog().filter((r) => r.filters.some((f) => f['#k']));
+  await two.start();
+
+  await waitFor(async () => coreReqs(closer).length === 1 && closer.budgetClosed() >= 2,
+    'the closing relay CLOSED the core and live subscriptions');
+  for (let i = 0; i < 6; i++) {
+    await sleep(300);
+    const h = await two.health();
+    ok(h.relaysWithoutSubscriptions.includes(closer.url()) && !h.relaysWithoutSubscriptions.includes(healthy.url()),
+       `tick ${i + 1}: /health names the closing relay, and only it, as holding no subscriptions`);
+  }
+  ok(coreReqs(healthy).length === 1,
+     `the watchdog did not rebuild the healthy relay while the closing one waited on its re-ask (${coreReqs(healthy).length} core REQs)`);
+  ok(coreReqs(closer).length === 1,
+     `the closing relay was not asked again before its re-ask wait (${coreReqs(closer).length} core REQs)`);
+  await waitFor(async () => coreReqs(closer).length >= 2, 'the closing relay is asked again after its wait', 5_000);
+  ok(typeof coreReqs(closer)[1].filters[0].since === 'number',
+     'that re-ask carries a `since`');
+
+  two.stop();
+  await healthy.close();
+  await closer.close();
 }
 
 await closePool();

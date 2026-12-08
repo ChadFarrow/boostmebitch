@@ -232,6 +232,14 @@ interface Props {
   mode: 'form' | 'card';
   onConnected?: () => void;
   onDisconnected?: () => void;
+  /**
+   * The form reads the Nostr backup on mount (default). False when no tap
+   * chose this form and the signer would be asked to decrypt: the wallet modal
+   * opens straight on it when NWC is the only row, and for a signer that
+   * renders plaintext (`walletBackupWithheld`) the wallet button alone must not
+   * put a connection string in an approval sheet. The manual button stays.
+   */
+  autoRestore?: boolean;
 }
 
 // Opt-in checkbox to encrypt + back up the NWC connection string to Nostr.
@@ -339,7 +347,7 @@ function BackupStatus({ head, written, canRepair }: {
 const autoCheckedNpubs = new Set<string>();
 
 
-export function NwcWallet({ mode, onConnected, onDisconnected }: Props) {
+export function NwcWallet({ mode, onConnected, onDisconnected, autoRestore = true }: Props) {
   const [, setTick] = useState(0);
   const [draft, setDraft] = useState('');
   const [err, setErr] = useState<string | null>(null);
@@ -411,7 +419,7 @@ export function NwcWallet({ mode, onConnected, onDisconnected }: Props) {
   // at most once per npub per page load; "no backup found" stays silent (the
   // manual restore button remains for retries).
   useEffect(() => {
-    if (mode !== 'form' || hasNwc()) return;
+    if (mode !== 'form' || hasNwc() || !autoRestore) return;
     if (!identity || getNip44() === null) return;
     if (autoCheckedNpubs.has(identity.npub)) return;
     autoCheckedNpubs.add(identity.npub);
@@ -433,7 +441,7 @@ export function NwcWallet({ mode, onConnected, onDisconnected }: Props) {
       .finally(() => { if (!cancelled) setAutoChecking(false); });
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, identity]);
+  }, [mode, identity, autoRestore]);
 
   // One-time restore confirmation: visible while this card mount lives,
   // cleared on unmount so the next modal open shows the plain card.
@@ -540,7 +548,7 @@ export function NwcWallet({ mode, onConnected, onDisconnected }: Props) {
       nwcGetBudget().then(setBudget).catch(() => {});
       bump();
     } catch (e) {
-      setErr(`Couldn’t use the backup: ${e instanceof Error ? e.message : 'unknown error'}`);
+      setErr(`Couldn’t use the backup: ${getErrorMessage(e, 'unknown error')}`);
     } finally {
       setBusy(false);
     }
@@ -574,7 +582,7 @@ export function NwcWallet({ mode, onConnected, onDisconnected }: Props) {
       bump();
       onConnected?.();
     } catch (e) {
-      setErr(`Restore failed: ${e instanceof Error ? e.message : 'unknown error'}`);
+      setErr(`Restore failed: ${getErrorMessage(e, 'unknown error')}`);
     } finally {
       setBusy(false);
     }
@@ -595,7 +603,7 @@ export function NwcWallet({ mode, onConnected, onDisconnected }: Props) {
       try {
         probeError = await nwcValidate(uri);
       } catch (e) {
-        const msg = e instanceof Error ? e.message : String(e);
+        const msg = getErrorMessage(e, String(e));
         console.error('[nwc] probe threw unexpectedly:', e);
         setErr(`Probe failed: ${msg}`);
         return;
@@ -617,7 +625,7 @@ export function NwcWallet({ mode, onConnected, onDisconnected }: Props) {
           const note = await publishEncryptedNwc(identity, uri);
           recordBackup(identity.npub, note.event);
         } catch (e) {
-          setErr(`Connected, but Nostr backup failed: ${e instanceof Error ? e.message : 'unknown error'}`);
+          setErr(`Connected, but Nostr backup failed: ${getErrorMessage(e, 'unknown error')}`);
         }
       }
       setDraft('');
@@ -654,7 +662,7 @@ export function NwcWallet({ mode, onConnected, onDisconnected }: Props) {
       try {
         await removeBackupIfOurs(identity);
       } catch (e) {
-        setErr(`Couldn’t remove the Nostr backup: ${e instanceof Error ? e.message : 'unknown error'}. Tap Disconnect again to retry.`);
+        setErr(`Couldn’t remove the Nostr backup: ${getErrorMessage(e, 'unknown error')}. Tap Disconnect again to retry.`);
         setBusy(false);
         return;
       }
@@ -700,7 +708,7 @@ export function NwcWallet({ mode, onConnected, onDisconnected }: Props) {
       recordBackup(identity.npub, published.event);
       setNote('✓ Backup replaced with this connection.');
     } catch (e) {
-      setErr(`Backup failed: ${e instanceof Error ? e.message : 'unknown error'}`);
+      setErr(`Backup failed: ${getErrorMessage(e, 'unknown error')}`);
     } finally {
       setBusy(false);
     }
@@ -722,7 +730,7 @@ export function NwcWallet({ mode, onConnected, onDisconnected }: Props) {
         setNote('Stopped backing up this connection. The backup on Nostr is another device’s connection, so it stays.');
       }
     } catch (e) {
-      setErr(`Backup ${next ? 'enable' : 'disable'} failed: ${e instanceof Error ? e.message : 'unknown error'}`);
+      setErr(`Backup ${next ? 'enable' : 'disable'} failed: ${getErrorMessage(e, 'unknown error')}`);
     } finally {
       // Re-render so the card's live read of storage.nwcBackup reflects the
       // change (success) or stays put (failure).

@@ -1,6 +1,6 @@
 'use client';
 import { create } from 'zustand';
-import type { Episode, Podcast, FavoriteEpisode, FavoritePodcast, HistoryItem, QueueItem, ValueBlock, ValueTimeSplit } from './types';
+import type { Episode, Podcast, FavoriteEpisode, FavoritePodcast, HistoryItem, QueueItem, ValueBlock, ValueTimeSplit, AlternateEnclosure } from './types';
 import type { NostrIdentity, PublishReason } from './nostr';
 
 /** Why `favoritesSync` is 'degraded' — see the field for the extra value. */
@@ -10,10 +10,12 @@ export interface FavoritesSyncCount { removed?: number; total: number }
 import { storage } from './storage';
 import { resolvePublishRelays } from './nostr/relays';
 import { schedulePublishMuteList, unionMutedPubkeys, type MuteListState } from './nostr/mutes';
+import { mutedWordsOf } from './nostr/reply-spam';
 import {
-  addToHistory, epKey, insertShuffled, isPlayableRow, LISTEN_QUEUE_CAP, listKey, nextPlayableIndexBy,
-  nextPlayableIndexRepeating,
-  playingRowIndex, playsAsTracks, queueShowFor, shuffleIndexOf, speedShowKey, trimForQueue,
+  addToHistory, epKey, insertShuffled, isPlayableRow, keepPlayingShowList, LISTEN_QUEUE_CAP, listKey,
+  nextPlayableIndexBy, nextPlayableIndexRepeating,
+  playingRowIndex, playingShowList, playsAsTracks, queueShowFor, restorePlayList, shuffleIndexOf, speedShowKey, trimForQueue,
+  withAlternatesIfAbsent, type ShowList,
 } from './util';
 import { savedStartSec } from './resume-position';
 import { downloadManager } from './downloads/download-manager';
@@ -35,6 +37,21 @@ interface AppState {
   isPlaying: boolean;
   positionSec: number;
   episodeQueue: Episode[];
+  /**
+   * The show `episodeQueue` is the list OF — the podcast `<EpisodeList>` (or the
+   * album ▶) wrote it for. Not derivable from the rows: a playlist row carries
+   * its album's ids. Compare with `sameList`.
+   */
+  episodeQueueOwner: Pick<Podcast, 'id' | 'podcastGuid' | 'url'> | null;
+  /**
+   * The PLAYING show's list, kept when a page wrote another show's list over
+   * `episodeQueue` while it played (`keepPlayingShowList`). ⏮, ⏭ and the end of
+   * a track walk the list of the show that plays — `episodeQueue` when it is
+   * that list, else this one (`playingShowList`) — so opening a playlist that
+   * holds the playing song no longer sends the album on to the playlist's next
+   * row. Memory only, like `episodeQueue`.
+   */
+  keptQueue: ShowList | null;
 
   /** `startSec` omitted = resume where this episode was left (0 if never, or
    *  if it never resumes — see lib/resume-position.ts). An explicit start, 0
@@ -53,6 +70,21 @@ interface AppState {
    *  saved place. For a surface that opens the now-playing screen on an item
    *  (a HISTORY row) without making the press an autoplay. */
   cue: (episode: Episode, podcast: Podcast) => void;
+  /**
+   * A refresh picks a LIVE item back up (docs/ui.md): the item as its feed
+   * reads it now, at the live edge, playing if it played before the refresh,
+   * with the full-screen player as it was. `autoResumeKey` marks the start as
+   * the page's own, so a browser's refusal shows "tap to resume".
+   */
+  restoreLive: (episode: Episode, podcast: Podcast, o: { playing: boolean; expanded: boolean }) => void;
+  /** The item whose start after a refresh was the page's own, until it plays or is refused. */
+  autoResumeKey: string | null;
+  /** The item whose start after a refresh the browser refused: `<LiveEdge>` offers TAP TO RESUME. */
+  liveResumeBlocked: string | null;
+  /** `play()` was refused (`NotAllowedError`) for `key`. Marks it blocked only when that start was the page's own. */
+  noteAutoplayRefused: (key: string) => void;
+  /** The element plays: the page's own start is over, refused or not. */
+  clearAutoResume: () => void;
   togglePlay: () => void;
   setPlaying: (b: boolean) => void;
   setPosition: (s: number) => void;
@@ -86,11 +118,17 @@ interface AppState {
   // dropped; `payableValue` reads `episode.value` first, so the stale copy
   // outranks the feed's own.
   markCurrentValueUnread: (guid: string) => void;
+  /**
+   * The playing item's `<podcast:alternateEnclosure>` renditions, read from its
+   * feed at play time (`/api/item-value`). Only fills a field that is ABSENT:
+   * an episode built from the feed already carries the feed's own answer.
+   */
+  refreshCurrentAlternates: (guid: string, alts: AlternateEnclosure[] | undefined) => void;
   refreshCurrentValue: (guid: string, value: ValueBlock | null | undefined, vts: ValueTimeSplit[] | undefined) => void;
   /** `complete` is false while the list has rows still to load — a playlist
    *  page with a next page. REPEAT wraps only a complete list: wrapping a
    *  prefix would restart the playlist at track 50 of 300. */
-  setEpisodeQueue: (episodes: Episode[], complete?: boolean) => void;
+  setEpisodeQueue: (episodes: Episode[], owner: Pick<Podcast, 'id' | 'podcastGuid' | 'url'> | null, complete?: boolean) => void;
   /** False while `episodeQueue` is a prefix of its list (see `setEpisodeQueue`). */
   episodeQueueComplete: boolean;
 
@@ -246,6 +284,20 @@ interface AppState {
   extendShuffle: (id: number, more: QueueItem[]) => void;
   /** Jump to a row of the shuffle. Removes nothing and does not end it. */
   playFromShuffle: (index: number) => void;
+  /**
+   * The `id` of the shuffle that was running when an account signed out or
+   * was switched (`forgetPlayList`). It goes on playing in memory, but
+   * `useNowPlaying` never writes it to `bmb:play_list` again — a playlist page
+   * joining it late, or REPEAT, would otherwise put the old account's list
+   * (private favorites included) back on disk for the next person's load.
+   */
+  playListForeignShuffle: number | null;
+  /**
+   * Sign-out and an account switch: remove `bmb:play_list` and keep the
+   * running shuffle off disk. NOT on a failed restore (`abandonRestoredSession`):
+   * that is no new person.
+   */
+  forgetPlayList: () => void;
 
   /**
    * The play history on the Listen tab: podcast episodes this device played
@@ -315,6 +367,19 @@ interface AppState {
   playbackRate: number;
   setPlaybackRate: (r: number) => void;
 
+  // The player's volume (0..1) and mute, applied by <Player> to BOTH media
+  // elements, so a switch between the <audio> and the <video> (📺 Video, a
+  // native HLS refusal, the background hand-back) keeps what the listener set.
+  // `volume` starts at 1 and is hydrated from `storage.volume` by <Player>'s
+  // mount, like `playbackRate`; `setVolume` writes through. `muted` is in
+  // memory only and starts false: a mute that survived a reload would be a
+  // player that plays silence (Chad, 2026-12-05: a live stream looping one
+  // ad, "I just want to mute it").
+  volume: number;
+  setVolume: (v: number) => void;
+  muted: boolean;
+  setMuted: (b: boolean) => void;
+
   // True while the position is inside a song of an episode (`musicHoldSpans`,
   // lib/util.ts), so the audio plays at 1× whatever `playbackRate` says. In memory
   // only and never written through `setPlaybackRate`: a hold is not a choice, and
@@ -364,8 +429,18 @@ interface AppState {
    * so, and this flag is how.
    */
   walletBackupWithheld: boolean;
+  /**
+   * The npub whose Spark backup this page load found RETIRED and left down
+   * (#736): OnlyBoosts tags the backup `["status","retired"]` when the wallet
+   * is replaced or disconnected there, and a tagged backup is not restored by
+   * itself. The Spark form says so above "Restore from Nostr", which still
+   * opens it. Keyed by npub so it never speaks for another account; null when
+   * nothing was withheld. A guard that silently withholds must say so.
+   */
+  sparkRetiredFor: string | null;
   setWalletRestoring: (b: boolean) => void;
   setWalletBackupWithheld: (b: boolean) => void;
+  setSparkRetiredFor: (npub: string | null) => void;
 
   // The podcast currently shown in the detail view. Lifted into the store so
   // surfaces outside `app/page.tsx` (e.g. a podcast-name link in a Nostr note
@@ -480,8 +555,10 @@ interface AppState {
    * 'private-withheld' is the hydrator's, not the planner's: the planner
    * answers 'private-unreadable' for any half it did not get to read, and only
    * the hydrator knows whether that is because the decrypt FAILED or because
-   * it was never asked — an Amber or bunker user is not prompted on load
-   * (`unattendedDecryptOk`). Same split `mutesSyncReason` makes below; the
+   * it was never asked — an Amber user, or a bunker user who chose "ask me
+   * again instead", is not prompted on load (`listDecryptOnLoadOk`), and a
+   * bunker that has not reconnected yet is not asked either. Same split
+   * `mutesSyncReason` makes below; the
    * notice words them differently because one is a fault and one is a choice.
    */
   favoritesSyncReason: FavoritesSyncReason | null;
@@ -535,10 +612,24 @@ interface AppState {
   // NIP-51 kind:10000 mute list, hydrated on login from the user's relay
   // event. Filter is applied at render time in NoteCard and feed surfaces.
   mutedPubkeys: Set<string>;
+  /** The `word` tags of the same list, lower case (`mutedWordsOf`). A note or
+   *  reply whose text contains one is hidden like a muted author's
+   *  (`mutedWordHit`). This app writes no word mutes; another client does. */
+  mutedWords: string[];
+  /** The top-right menu's "Hide likely spam" switch (`storage.spamFold`,
+   *  inverted). True: a reply the spam rule marks is not rendered and no fold
+   *  box is either. False: it is folded behind "N replies hidden as likely
+   *  spam · SHOW". ON by default (Chad, 2026-11-29). `<NoteCard>` selects it. */
+  hideSpam: boolean;
+  /** Writes the switch through and then reads it BACK, so the control shows
+   *  what persisted (or what `safeSet`'s memory mirror holds this visit). */
+  setHideSpam: (hide: boolean) => void;
   isMuted: (pubkey: string | undefined) => boolean;
   mutePubkey: (pubkey: string) => void;
   unmutePubkey: (pubkey: string) => void;
-  setMutedPubkeys: (next: Set<string>) => void;
+  /** The ONE way to put a mute list in the store: authors and words together,
+   *  so no caller can set one and leave the other describing an older list. */
+  setMutes: (state: MuteListState) => void;
   /**
    * Whether the last hydration could open the PRIVATE half of the mute list.
    *
@@ -555,8 +646,10 @@ interface AppState {
   /**
    * WHY it is withheld, because the user's next move differs.
    *
-   * 'withheld' — we chose not to ask (an out-of-browser signer on a cold
-   * start). Nothing is wrong; the control spends the prompt on purpose.
+   * 'withheld' — we did not ask: we chose not to (an out-of-browser signer on
+   * a cold start), or the session's bunker had not reconnected yet, in which
+   * case `hydrateMutes` opens it by itself when it does. Nothing is wrong; the
+   * control spends the prompt on purpose.
    * 'private-unreadable' — we asked and could not open it. Retrying is worth a
    * try; the cipher may be one this signer does not implement.
    *
@@ -564,6 +657,13 @@ interface AppState {
    */
   mutesSyncReason: 'withheld' | 'private-unreadable' | null;
   setMutesSync: (s: 'idle' | 'ok' | 'degraded', reason?: 'withheld' | 'private-unreadable') => void;
+  /**
+   * <MutesSyncNotice>'s button is waiting for the signer. Here and not in the
+   * component, which unmounts with the account menu: closed and opened again
+   * mid-wait, its button was pressable, and a second press asked the signer twice.
+   */
+  mutesLoading: boolean;
+  setMutesLoading: (on: boolean) => void;
 
   // Increments whenever a boost is written to localStorage so feed surfaces
   // can re-derive without polling. Source of truth stays in storage.boosts.
@@ -763,11 +863,17 @@ function shuffleRepeats(s: AppState): boolean {
   return !!s.repeatList && !!s.shuffle?.source && s.shuffle.source === s.repeatList;
 }
 
-/** Does REPEAT wrap `episodeQueue`? Only the repeating playlist's own rows
- *  (they play with it as their show), and only once the list is all loaded. */
-function episodeQueueRepeats(s: AppState): boolean {
-  return !!s.repeatList && s.episodeQueueComplete && !!s.current
+/** Does REPEAT wrap `list`, the playing show's rows? Only the repeating
+ *  playlist's own rows (they play with it as their show), and only once the
+ *  list is all loaded. */
+function episodeQueueRepeats(s: AppState, list: ShowList): boolean {
+  return !!s.repeatList && list.complete && !!s.current
     && listKey(s.current.podcast) === s.repeatList;
+}
+
+/** `episodeQueue` and its two fields as one `ShowList`. */
+export function openedList(s: Pick<AppState, 'episodeQueue' | 'episodeQueueOwner' | 'episodeQueueComplete'>): ShowList {
+  return { episodes: s.episodeQueue, owner: s.episodeQueueOwner, complete: s.episodeQueueComplete };
 }
 
 /**
@@ -784,10 +890,17 @@ function episodeQueueRepeats(s: AppState): boolean {
  * guard is the code that shipped before the queue existed, reached on exactly
  * the states it was reached on before.
  *
- * In the `episodeQueue` branch `podcast` is carried from the current item
- * rather than looked up, because that array is one feed's display order and
- * every row in it belongs to the same show. **That is the sentence the listen
- * queue breaks**, and why a queued item carries its own.
+ * In the third branch `podcast` is carried from the current item rather than
+ * looked up, because the list walked is one feed's display order and every row
+ * in it belongs to the same show. **That is the sentence the listen queue
+ * breaks**, and why a queued item carries its own.
+ *
+ * **That list is the PLAYING show's, never the list opened last**
+ * (`playingShowList`): `episodeQueue` when the page on screen is that show,
+ * else `keptQueue`, else nowhere to go. One song is a row of its album and of
+ * every playlist naming it, under the same id, so a row match alone walked a
+ * playlist opened after its album's song started, under the album's show
+ * (full-code review 2026-11-19; `e2e:albumpanel` 6–11).
  *
  * `passOver` is the listener's press (`listenerPass`): the same walk, past the
  * files this tab knows are dead, in all three lists.
@@ -814,12 +927,14 @@ function stepTo(
   const qIdx = queueIndexOf(s);
   if (qIdx >= 0) return queueStepTo(s, qIdx, step, passItem);
 
+  const list = playingShowList(s.current, openedList(s), s.keptQueue);
+  if (!list) return null;
   // By `isPlayingRow`, not `id` alone: a favorites-shuffle track reaches the
   // player under an id the album's own row does not carry.
-  const idx = playingRowIndex(s.episodeQueue, s.current);
-  const to = nextPlayableIndexRepeating(s.episodeQueue, idx, step, (e) => e, passOver, episodeQueueRepeats(s));
+  const idx = playingRowIndex(list.episodes, s.current);
+  const to = nextPlayableIndexRepeating(list.episodes, idx, step, (e) => e, passOver, episodeQueueRepeats(s, list));
   if (to < 0) return null;
-  const episode = s.episodeQueue[to];
+  const episode = list.episodes[to];
   return {
     current: { episode, podcast: s.current.podcast },
     isPlaying: true,
@@ -932,6 +1047,8 @@ export const useApp = create<AppState>((set, get) => ({
   isPlaying: false,
   positionSec: 0,
   episodeQueue: [],
+  episodeQueueOwner: null,
+  keptQueue: null,
 
   previewKey: null,
   // `play` and `cue` END a shuffle: they are how the listener picks something
@@ -965,6 +1082,25 @@ export const useApp = create<AppState>((set, get) => ({
       videoMode: false,
       shuffle: null,
     }),
+  restoreLive: (episode, podcast, o) =>
+    set({
+      current: { episode, podcast },
+      isPlaying: o.playing,
+      // A live item has no place to come back to: it starts at the live edge.
+      positionSec: 0,
+      videoMode: false,
+      shuffle: null,
+      previewKey: null,
+      playerExpanded: o.expanded,
+      autoResumeKey: o.playing ? epKey(episode) : null,
+      liveResumeBlocked: null,
+    }),
+  autoResumeKey: null,
+  liveResumeBlocked: null,
+  noteAutoplayRefused: (key) =>
+    set((s) => (s.autoResumeKey === key ? { autoResumeKey: null, liveResumeBlocked: key } : {})),
+  clearAutoResume: () =>
+    set((s) => (s.autoResumeKey || s.liveResumeBlocked ? { autoResumeKey: null, liveResumeBlocked: null } : {})),
   togglePlay: () => set((s) => ({ isPlaying: !s.isPlaying })),
   setPlaying: (b) => set({ isPlaying: b }),
   setPosition: (s) => set({ positionSec: s }),
@@ -992,6 +1128,12 @@ export const useApp = create<AppState>((set, get) => ({
       if (vts !== undefined && ep.valueTimeSplits !== vts) { ep.valueTimeSplits = vts; changed = true; }
       return changed ? { current: { ...s.current, episode: ep } } : {};
     }),
+  refreshCurrentAlternates: (guid, alts) =>
+    set((s) => {
+      if (!s.current || !guid || s.current.episode.guid !== guid) return {};
+      const ep = withAlternatesIfAbsent(s.current.episode, alts);
+      return ep === s.current.episode ? {} : { current: { ...s.current, episode: ep } };
+    }),
   // The feed did not answer, so BOOST says that rather than "no value block".
   markCurrentValueUnread: (guid) =>
     set((s) => {
@@ -999,7 +1141,14 @@ export const useApp = create<AppState>((set, get) => ({
       if (s.current.episode.value !== undefined) return {};
       return { current: { ...s.current, episode: { ...s.current.episode, liveValueState: 'unread' } } };
     }),
-  setEpisodeQueue: (episodes, complete = true) => set({ episodeQueue: episodes, episodeQueueComplete: complete }),
+  // Owner and rows in one `set`, and the playing show's list kept when another
+  // show's list replaces it (`keepPlayingShowList`).
+  setEpisodeQueue: (episodes, owner, complete = true) => set((s) => ({
+    episodeQueue: episodes,
+    episodeQueueOwner: owner,
+    episodeQueueComplete: complete,
+    keptQueue: keepPlayingShowList(s.current, openedList(s), s.keptQueue, owner),
+  })),
   episodeQueueComplete: true,
   repeatList: null,
   setRepeatList: (key) => set({ repeatList: key }),
@@ -1109,10 +1258,24 @@ export const useApp = create<AppState>((set, get) => ({
       if (s.current) return {};
       const last = storage.nowPlaying.get();
       if (!last || !isPlayableRow(last.episode) || last.episode.liveStatus) return {};
+      const current = { episode: last.episode, podcast: last.podcast };
+      // The LIST that owned it comes back in the same `set` (docs/ui.md, "A
+      // resume keeps the list"): the shuffle, or the album's or playlist's rows,
+      // only when it holds this item (`restorePlayList`). Never through
+      // `startShuffle` or `shuffleRow`, which PLAY — this is a reveal, paused.
+      const back = restorePlayList(storage.playList.get(), current, s.episodeQueueOwner);
       return {
-        current: { episode: last.episode, podcast: last.podcast },
+        current,
         positionSec: savedStartSec(last.episode, last.podcast),
         videoMode: false,
+        ...(back?.shuffle ? { shuffle: { id: ++shuffleSeq, ...back.shuffle } } : {}),
+        ...(back?.episodeQueue ? {
+          episodeQueue: [...back.episodeQueue.episodes],
+          episodeQueueOwner: back.episodeQueue.owner,
+          episodeQueueComplete: back.episodeQueue.complete,
+        } : {}),
+        ...(back?.keptQueue ? { keptQueue: back.keptQueue } : {}),
+        ...(back?.repeatList ? { repeatList: back.repeatList } : {}),
       };
     }),
   // Replaces, never unions. An order nobody chose is worse than either order,
@@ -1175,6 +1338,11 @@ export const useApp = create<AppState>((set, get) => ({
   },
 
   shuffle: null,
+  playListForeignShuffle: null,
+  forgetPlayList: () => {
+    storage.playList.clear();
+    set((s) => ({ playListForeignShuffle: s.shuffle?.id ?? null }));
+  },
   startShuffle: (items, source = null) => {
     if (!items.length) return null;
     const id = ++shuffleSeq;
@@ -1236,6 +1404,13 @@ export const useApp = create<AppState>((set, get) => ({
     set({ playbackRate: r });
   },
   musicHold: false,
+  volume: 1,
+  setVolume: (v) => {
+    storage.volume.set(v);
+    set({ volume: storage.volume.get() });
+  },
+  muted: false,
+  setMuted: (b) => set({ muted: b }),
 
   artOk: true,
   setArtOk: (b) => set({ artOk: b }),
@@ -1256,6 +1431,8 @@ export const useApp = create<AppState>((set, get) => ({
   setWalletRestoring: (b) => set({ walletRestoring: b }),
   walletBackupWithheld: false,
   setWalletBackupWithheld: (b) => set({ walletBackupWithheld: b }),
+  sparkRetiredFor: null,
+  setSparkRetiredFor: (npub) => set({ sparkRetiredFor: npub }),
 
   selectedPodcast: null,
   // Leaving the detail view (or switching shows) also drops any open
@@ -1381,6 +1558,12 @@ export const useApp = create<AppState>((set, get) => ({
   // Hydrate from the guest cache; once the user signs in, hydrateMutes
   // replaces this with their NIP-51 set reconciled against the relay event.
   mutedPubkeys: unionMutedPubkeys(storage.muted.get(null)),
+  mutedWords: mutedWordsOf(storage.muted.get(null)),
+  hideSpam: !storage.spamFold.get(),
+  setHideSpam: (hide) => {
+    storage.spamFold.set(!hide);
+    set({ hideSpam: !storage.spamFold.get() });
+  },
   isMuted: (pubkey) => !!pubkey && get().mutedPubkeys.has(pubkey),
   mutePubkey: (pubkey) => set((s) => {
     if (!pubkey || s.mutedPubkeys.has(pubkey)) return s;
@@ -1410,7 +1593,13 @@ export const useApp = create<AppState>((set, get) => ({
     persistMuted(s.identity, nextState);
     return { mutedPubkeys: unionMutedPubkeys(nextState) };
   }),
-  setMutedPubkeys: (next) => set({ mutedPubkeys: next }),
+  setMutes: (state) => set((s) => {
+    const words = mutedWordsOf(state);
+    // Keep the old array when the words did not change: `<NoteCard>` selects
+    // it, and a new reference on every hydrate re-renders every card for nothing.
+    const same = words.length === s.mutedWords.length && words.every((w, i) => w === s.mutedWords[i]);
+    return { mutedPubkeys: unionMutedPubkeys(state), mutedWords: same ? s.mutedWords : words };
+  }),
 
   mutesSync: 'idle',
   mutesSyncReason: null,
@@ -1419,6 +1608,8 @@ export const useApp = create<AppState>((set, get) => ({
   // notice about a problem that is over.
   setMutesSync: (s, reason) =>
     set({ mutesSync: s, mutesSyncReason: s === 'degraded' ? (reason ?? null) : null }),
+  mutesLoading: false,
+  setMutesLoading: (on) => set({ mutesLoading: on }),
 
   boostsTick: 0,
   bumpBoosts: () => set((s) => ({ boostsTick: s.boostsTick + 1 })),
@@ -1444,7 +1635,14 @@ function persistMuted(identity: NostrIdentity | null, state: MuteListState) {
   }
   if (!identity) return; // guest mutes stay local — can't sign without a key
   schedulePublishMuteList(
-    identity.pubkey,
+    {
+      pubkey: identity.pubkey,
+      signedIn: () => useApp.getState().identity?.pubkey === identity.pubkey,
+      onUnsent: () => {
+        if (storage.muted.keepUnpublished(identity.npub)) return;
+        console.warn('[mutes] the unpublished change did not reach storage — it will not survive a reload');
+      },
+    },
     () => storage.muted.get(identity.npub),
     resolvePublishRelays(identity),
     // Remember the ciphertext this publish wrote. We built it, so we know its

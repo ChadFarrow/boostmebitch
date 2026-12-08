@@ -36,8 +36,8 @@
 // URL, and a genuinely repeated pair (that feed writes 1770 entries of which
 // 1217 are distinct). Real wire data carries the shapes nobody invents — a
 // UUID-gated item parser would look correct forever against synthetic vectors.
-import { parsePlaylistRemoteItems, parsePublisherMediums, channelSlice, MAX_PLAYLIST_REFS } from '../lib/feed-xml.ts';
-import { isPlaylistMedium, playsAsTracks, playlistCoverFallback, PLAYLIST_COVER_STYLE, filterPlaylistsByQuery, nearPlaylistsByQuery, matchPlaylistsByQuery, editDistanceWithin, rankPlaylistsFirst, rankPublishersFirst, piRecordIsBlank, mergeRssOverPi, payableValue, feedItemValue, valueNotRead, boostGate, withoutStoredValue, carriesV4V, PLAYLIST_MEDIUMS, SEARCH_TYPES, parseSearchType, matchesSearchType, mergeSearchLanes, curatedNotListed, feedUrlKey, piConfirmedMisses } from '../lib/util.ts';
+import { parsePlaylistRemoteItems, parsePublisherMediums, channelSlice, MAX_PLAYLIST_REFS, parseItemEnclosure } from '../lib/feed-xml.ts';
+import { isPlaylistMedium, playsAsTracks, playlistCoverFallback, PLAYLIST_COVER_STYLE, filterPlaylistsByQuery, nearPlaylistsByQuery, matchPlaylistsByQuery, editDistanceWithin, rankPlaylistsFirst, rankPublishersFirst, piRecordIsBlank, mergeRssOverPi, payableValue, feedItemValue, feedEnclosure, valueNotRead, boostGate, withoutStoredValue, carriesV4V, PLAYLIST_MEDIUMS, SEARCH_TYPES, parseSearchType, matchesSearchType, mergeSearchLanes, curatedNotListed, feedUrlKey, piConfirmedMisses, readsEpisodeDocs, readsTranscript, transcriptWord, feedUrlsMatchBarWhitespace, countRequestUrls, countBatches, readTrackCounts, PLAYLIST_COUNT_MAX } from '../lib/util.ts';
 import { readFileSync } from 'node:fs';
 import { replayVectors } from './replay-vectors.mjs';
 
@@ -1209,6 +1209,100 @@ console.log('\nWhose value block /api/feed ships on a row: only the RSS names a 
 }
 
 // ---------------------------------------------------------------------------
+console.log('\nWhich file /api/feed ships on a row: the feed\'s <enclosure>, not PI\'s copy');
+// ---------------------------------------------------------------------------
+{
+  // `feedEnclosure` is the expression /api/feed runs where it used to ship PI's
+  // `enclosureUrl` as it came. Measured 2026-11-20: Podcast Index held the bare
+  // CloudFront URL for Wavlake track 42bdf099 (`dateCrawled` 1702106096,
+  // 2023-12-09), while the live feed (wavlake.com/feed/10b82d0f-…) wraps the
+  // same file in op3.dev. PI's copy plays the right bytes and hides the play
+  // from the publisher's analytics. 12 of 50 sampled playlist tracks.
+  //
+  // FROM THE WIRE: WAVLAKE_* and JB_* are copied verbatim from the live feeds
+  // and from PI's /episodes/byguid (2026-11-20); the other tags are synthetic
+  // and say so by their example.com hosts. Every rss item is read through the
+  // real `parseItemEnclosure` the enrichment pass uses, so the entity decode is
+  // pinned too.
+  const fromWire = (tag) => parseItemEnclosure(tag);
+  const WAVLAKE_TAG = '<enclosure url="https://op3.dev/e,pg=6b111f5d-3cc8-5af7-8640-152ca2f5c031/https://d12wklypp119aj.cloudfront.net/track/42bdf099-9dfb-4400-871f-f6a10fd298e7.mp3" length="1858178" type="audio/mpeg"/>';
+  const WAVLAKE_PI = { enclosureUrl: 'https://d12wklypp119aj.cloudfront.net/track/42bdf099-9dfb-4400-871f-f6a10fd298e7.mp3', enclosureType: 'audio/mpeg', enclosureLength: 1858178 };
+  const WAVLAKE_OP3 = { enclosureUrl: 'https://op3.dev/e,pg=6b111f5d-3cc8-5af7-8640-152ca2f5c031/https://d12wklypp119aj.cloudfront.net/track/42bdf099-9dfb-4400-871f-f6a10fd298e7.mp3', enclosureType: 'audio/mpeg', enclosureLength: 1858178 };
+  // An entity in the attribute: the feed writes `&#39;`, PI holds `'`. Decoded,
+  // they are the same file.
+  const JB_TAG = '<enclosure url="https://jimmiebratcher.s3.us-west-1.amazonaws.com/Man+It&#39;s+Chrismas+AGAIN/Joy+To+The+World.mp3" type="audio/mpeg" length="11281592"/>';
+  const JB_PI = { enclosureUrl: "https://jimmiebratcher.s3.us-west-1.amazonaws.com/Man+It's+Chrismas+AGAIN/Joy+To+The+World.mp3", enclosureType: 'audio/mpeg', enclosureLength: 11281592 };
+
+  const vv = [];
+  // args: [rssItem, row]
+  const enc = (label, args, expect, opts = {}) => vv.push({ label, args, expect, ...opts });
+
+  // ── the feed decides ─────────────────────────────────────────────────────
+  enc('Wavlake: the feed\'s op3.dev-prefixed URL replaces PI\'s bare CloudFront copy',
+    [fromWire(WAVLAKE_TAG), WAVLAKE_PI], WAVLAKE_OP3);
+  enc('a feed that moved its file: the feed\'s URL, type and length ship together',
+    [fromWire('<enclosure url="https://cdn.example.com/new.m4a" length="2000" type="audio/x-m4a"/>'), WAVLAKE_PI],
+    { enclosureUrl: 'https://cdn.example.com/new.m4a', enclosureType: 'audio/x-m4a', enclosureLength: 2000 });
+  enc('the URL ships byte for byte, never normalized (synthetic: a space and an upper-case host)',
+    [{ enclosureUrl: 'https://CDN.example.com/Track One.mp3' }, WAVLAKE_PI],
+    { enclosureUrl: 'https://CDN.example.com/Track One.mp3', enclosureType: 'audio/mpeg', enclosureLength: 1858178 });
+  enc('a tag with no length or type keeps the row\'s for those, and still ships the feed\'s URL',
+    [fromWire('<enclosure url="https://op3.dev/e/https://d12wklypp119aj.cloudfront.net/track/42bdf099-9dfb-4400-871f-f6a10fd298e7.mp3"/>'), WAVLAKE_PI],
+    { enclosureUrl: 'https://op3.dev/e/https://d12wklypp119aj.cloudfront.net/track/42bdf099-9dfb-4400-871f-f6a10fd298e7.mp3', enclosureType: 'audio/mpeg', enclosureLength: 1858178 });
+
+  // ── refusals: the row's file keeps playing ───────────────────────────────
+  enc('the feed was not read, or the scan did not reach the item: PI\'s row stands',
+    [undefined, WAVLAKE_PI], WAVLAKE_PI, { alsoNaive: true });
+  enc('an item with no <enclosure> keeps the row',
+    [{ enclosureUrl: undefined }, WAVLAKE_PI], WAVLAKE_PI, { alsoNaive: true });
+  enc('a blank url keeps the row',
+    [fromWire('<enclosure url="  " type="audio/mpeg"/>'), WAVLAKE_PI], WAVLAKE_PI, { alsoNaive: true });
+  enc('a non-http(s) scheme never reaches <audio src>',
+    [fromWire('<enclosure url="javascript:alert(1)" type="audio/mpeg"/>'), WAVLAKE_PI], WAVLAKE_PI, { alsoNaive: true });
+  enc('an unparseable url keeps the row',
+    [fromWire('<enclosure url="op3.dev/e/no-scheme.mp3"/>'), WAVLAKE_PI], WAVLAKE_PI, { alsoNaive: true });
+  enc('an http: feed URL never replaces an https: row (mixed audio on an https page)',
+    [fromWire('<enclosure url="http://d12wklypp119aj.cloudfront.net/track/42bdf099-9dfb-4400-871f-f6a10fd298e7.mp3" length="1858178" type="audio/mpeg"/>'), WAVLAKE_PI],
+    WAVLAKE_PI, { alsoNaive: true });
+
+  // ── must still work ──────────────────────────────────────────────────────
+  enc('an http: feed URL does replace an http: row: no downgrade happens',
+    [fromWire('<enclosure url="http://op3.dev/e/http://example.com/a.mp3" length="5" type="audio/mpeg"/>'), { enclosureUrl: 'http://example.com/a.mp3' }],
+    { enclosureUrl: 'http://op3.dev/e/http://example.com/a.mp3', enclosureType: 'audio/mpeg', enclosureLength: 5 });
+  enc('Jimmie Bratcher: an entity-encoded feed URL decodes to PI\'s own URL',
+    [fromWire(JB_TAG), JB_PI], JB_PI, { alsoNaive: true });
+  enc('a feed URL equal to the row\'s ships unchanged',
+    [fromWire(WAVLAKE_TAG), WAVLAKE_OP3], WAVLAKE_OP3, { alsoNaive: true });
+
+  const ser = (v) => JSON.stringify(v, ['enclosureUrl', 'enclosureType', 'enclosureLength']);
+  // The route as it was: PI's enclosure fields shipped as they came.
+  const naive = (_rssItem, row) => ({ enclosureUrl: row.enclosureUrl, enclosureType: row.enclosureType, enclosureLength: row.enclosureLength });
+  const call = (impl, v) => {
+    try {
+      return ser(impl === 'real' ? feedEnclosure(...v.args) : naive(...v.args));
+    } catch (e) {
+      return `threw ${(e && e.message) || e}`;
+    }
+  };
+
+  for (const v of vv) {
+    const got = call('real', v);
+    if (got !== ser(v.expect)) {
+      fail(`${v.label}\n          got  ${got}\n          want ${ser(v.expect)}`);
+      continue;
+    }
+    if (v.alsoNaive) { ok(`${v.label} (must-still-work — naive() may agree)`); continue; }
+    if (got !== call('naive', v)) ok(`${v.label} — and naive() gets it wrong`);
+    else {
+      fail(`"${v.label}" passes against naive() too — the vector proves nothing.\n`
+        + '          Either it is a must-still-work input (mark it { alsoNaive: true })\n'
+        + '          or it does not exercise anything feedEnclosure adds.');
+    }
+  }
+  console.log(`  ${vv.length} vector(s) replayed, ${vv.filter((v) => v.alsoNaive).length} exempt as must-still-work`);
+}
+
+// ---------------------------------------------------------------------------
 console.log('\nA row no feed has answered for is not a row with no value block');
 // ---------------------------------------------------------------------------
 {
@@ -1588,6 +1682,278 @@ console.log('\nWhich kind of thing the search box was asked for');
     else fail(`${v.label}\n          got  ${got}\n          want ${ser(v.expect)}`);
   }
   replayVectors({ vectors, invoke, fail });
+}
+
+// ---------------------------------------------------------------------------
+console.log('\nA playlist track reads no chapters, so ⏮/⏭ stay the playlist\'s (#647)');
+// ---------------------------------------------------------------------------
+{
+  // REPORTED 2026-11-22 from Chad's iPhone (the installed app on beta), on the
+  // musicL playlist "WrathfulTs Top Tracks": ⏭ greyed out on track 10 while
+  // tracks 11-17 sat below it. Track 10 comes from a podhome `music` feed that
+  // writes `<podcast:chapters>` with ONE chapter, start 0, "100 sats from
+  // ChadF". The gate read `isMusicMedium(current.podcast)`, and the podcast of
+  // a playlist row is the PLAYLIST, so the track's chapters loaded and
+  // `buildChapterNav` took ⏮/⏭ over: one chapter leaves no next chapter, and a
+  // spent chapter override falls through to the listen queue only, never to
+  // the playlist. The same track played from its own album read no chapters.
+  // `playsAsTracks` is the rule its own comment states ("chapters/transcripts
+  // are suppressed").
+  const naive = (current) => !!current && current.episode.liveStatus !== 'live'
+    && current.podcast.medium?.toLowerCase() !== 'music';
+  const ep = (o = {}) => ({ guid: 'e2e-track-10', chaptersUrl: 'https://feeds.example.invalid/chapters/10.json', ...o });
+  const vectors = [];
+  const vec = (label, args, expect, opts = {}) => vectors.push({ label, args, expect, ...opts });
+
+  // ── The report ──────────────────────────────────────────────────────────
+  vec('a musicL playlist track with <podcast:chapters>: no chapters', [{ episode: ep(), podcast: { medium: 'musicL' } }], false);
+  vec('…whatever the case of the medium', [{ episode: ep(), podcast: { medium: 'musicl' } }], false);
+
+  // ── What must keep working ──────────────────────────────────────────────
+  vec('a podcast episode still reads its chapters', [{ episode: ep(), podcast: { medium: 'podcast' } }], true, { alsoNaive: true });
+  vec('a feed with no medium is a podcast', [{ episode: ep(), podcast: {} }], true, { alsoNaive: true });
+  // A podcastL row is an EPISODE: its chapters are why somebody plays it.
+  vec('a podcastL playlist episode still reads its chapters', [{ episode: ep(), podcast: { medium: 'podcastL' } }], true, { alsoNaive: true });
+  vec('a music album reads none, as before', [{ episode: ep(), podcast: { medium: 'music' } }], false, { alsoNaive: true });
+  vec('a live item reads none', [{ episode: ep({ liveStatus: 'live' }), podcast: { medium: 'podcast' } }], false, { alsoNaive: true });
+  vec('nothing playing reads none', [null], false, { alsoNaive: true });
+
+  const ser = (v) => JSON.stringify(v);
+  const invoke = (impl, v) => {
+    try {
+      return ser((impl === 'real' ? readsEpisodeDocs : naive)(...v.args));
+    } catch (e) {
+      return `threw ${(e && e.message) || e}`;
+    }
+  };
+  for (const v of vectors) {
+    const got = invoke('real', v);
+    if (got === ser(v.expect)) ok(v.label);
+    else fail(`${v.label}\n          got  ${got}\n          want ${ser(v.expect)}`);
+  }
+  replayVectors({ vectors, invoke, fail });
+
+  // THE WIRING. A pure gate nobody calls proves nothing: the two now-playing
+  // readers must ask it, and must not keep a second, narrower test of their own.
+  const body = (rel, fn) => {
+    const src = readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8')
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/(^|\s)\/\/.*$/gm, '$1');
+    const m = new RegExp(`export function ${fn}\\b[\\s\\S]*?\\n}\\n`).exec(src);
+    return m ? m[0] : null;
+  };
+  {
+    const b = body('lib/chapters.ts', 'chapterUrlFor');
+    if (!b) fail('lib/chapters.ts: `chapterUrlFor` not found');
+    else if (/\breadsEpisodeDocs\(/.test(b) && !/\bisMusicMedium\(/.test(b)) ok('chapterUrlFor asks readsEpisodeDocs, and nothing narrower');
+    else fail("lib/chapters.ts: `chapterUrlFor` must gate on readsEpisodeDocs(current), never isMusicMedium — a playlist track's chapters take ⏭ (#647)");
+  }
+  // The transcript LEFT this gate on 2026-11-26 (lyrics): it drives no
+  // transport control, so #647 does not reach it. The next section pins its own.
+  {
+    const b = body('lib/transcript.ts', 'transcriptSourceFor');
+    if (!b) fail('lib/transcript.ts: `transcriptSourceFor` not found');
+    else if (/\breadsTranscript\(/.test(b) && !/\breadsEpisodeDocs\(|\bplaysAsTracks\(|\bisMusicMedium\(/.test(b)) ok('transcriptSourceFor asks readsTranscript, and no track gate');
+    else fail('lib/transcript.ts: `transcriptSourceFor` must gate on readsTranscript(current) alone — a track gate there turns every song\'s lyrics off');
+  }
+}
+
+// ---------------------------------------------------------------------------
+console.log('\nA track reads its own transcript: its lyrics (Chad, 2026-11-26)');
+// ---------------------------------------------------------------------------
+{
+  // ASKED 2026-11-26: "can we show lyrics for music tracks on BMB? some tracks
+  // have transcripts like some of Heycitizens stuff for example". The HeyCitizen
+  // album "The Heycitizen Experience" (PI 6650997) writes an application/srt
+  // <podcast:transcript> on 13 of its 19 items, and Podcast Index carries the
+  // url on the episode record, so the album page AND a musicL playlist row both
+  // had it in hand. The player never fetched it: `transcriptSourceFor` asked
+  // `readsEpisodeDocs`, the chapters gate, which says no to every track. The
+  // naive below IS that old gate.
+  const naive = (current) => readsEpisodeDocs(current);
+  const ep = (o = {}) => ({ guid: 'd489101a-4e62-492f-812e-9fe51def9423', transcriptUrl: 'https://feeds.example.invalid/MoeFactz.srt', ...o });
+  const vectors = [];
+  const vec = (label, args, expect, opts = {}) => vectors.push({ label, args, expect, ...opts });
+
+  // ── The request ─────────────────────────────────────────────────────────
+  vec('a music album track reads its transcript', [{ episode: ep(), podcast: { medium: 'music' } }], true);
+  vec('a musicL playlist track reads its transcript', [{ episode: ep(), podcast: { medium: 'musicL' } }], true);
+  vec('…whatever the case of the medium', [{ episode: ep(), podcast: { medium: 'MUSIC' } }], true);
+
+  // ── What must keep working ──────────────────────────────────────────────
+  vec('a podcast episode still reads its transcript', [{ episode: ep(), podcast: { medium: 'podcast' } }], true, { alsoNaive: true });
+  vec('a feed with no medium is a podcast', [{ episode: ep(), podcast: {} }], true, { alsoNaive: true });
+  vec('a podcastL playlist episode still reads its transcript', [{ episode: ep(), podcast: { medium: 'podcastL' } }], true, { alsoNaive: true });
+  vec('a live item reads none', [{ episode: ep({ liveStatus: 'live' }), podcast: { medium: 'podcast' } }], false, { alsoNaive: true });
+  vec('a live music item reads none', [{ episode: ep({ liveStatus: 'live' }), podcast: { medium: 'music' } }], false, { alsoNaive: true });
+  vec('nothing playing reads none', [null], false, { alsoNaive: true });
+
+  const ser = (v) => JSON.stringify(v);
+  const invoke = (impl, v) => {
+    try {
+      return ser((impl === 'real' ? readsTranscript : naive)(...v.args));
+    } catch (e) {
+      return `threw ${(e && e.message) || e}`;
+    }
+  };
+  for (const v of vectors) {
+    const got = invoke('real', v);
+    if (got === ser(v.expect)) ok(v.label);
+    else fail(`${v.label}\n          got  ${got}\n          want ${ser(v.expect)}`);
+  }
+  replayVectors({ vectors, invoke, fail });
+
+  // THE WORD. "Lyrics" on rows that are songs; a podcastL row is an episode.
+  for (const [podcast, want] of [
+    [{ medium: 'music' }, 'Lyrics'],
+    [{ medium: 'musicL' }, 'Lyrics'],
+    [{ medium: 'podcastL' }, 'Transcript'],
+    [{ medium: 'podcast' }, 'Transcript'],
+    [{}, 'Transcript'],
+    [null, 'Transcript'],
+  ]) {
+    const got = transcriptWord(podcast);
+    if (got === want) ok(`transcriptWord(${JSON.stringify(podcast)}) is ${want}`);
+    else fail(`transcriptWord(${JSON.stringify(podcast)}) is ${got}, want ${want}`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// feedUrlsMatchBarWhitespace — is PI's stored URL this one with whitespace in it?
+//
+// FROM THE WIRE: Podcast Index feed 8132371 (Homegrown Hits - Hitsgiving 2026),
+// added by hand at podcastindex.org/add on 2026-11-27, stores `url` and
+// `originalUrl` with three spaces before `/refs`, as the two strings below. A
+// chat had broken the URL across lines. `/podcasts/byfeedurl` with the real URL
+// answers 400 "Feed url not found.", so /api/publisher and /api/playlist stamped
+// the playlist NOT IN PI while PI read it every crawl. `naive()` is the
+// comparator the app already had, `feedUrlKey(a) === feedUrlKey(b)`: it misses
+// every damaged form, and it calls two blanks one feed.
+{
+  console.log('\nfeedUrlsMatchBarWhitespace — PI\'s URL with pasted whitespace is still this feed');
+  const naive = (a, b) => feedUrlKey(a) === feedUrlKey(b);
+  const REAL = 'https://raw.githubusercontent.com/ChadFarrow/chadf-musicl-playlists/refs/heads/main/docs/HGH-hitsgiving-2026-playlist.xml';
+  const STORED = 'https://raw.githubusercontent.com/ChadFarrow/chadf-musicl-playlists   /refs/heads/main/docs/HGH-hitsgiving-2026-playlist.xml';
+  const OTHER = 'https://raw.githubusercontent.com/ChadFarrow/chadf-musicl-playlists/refs/heads/main/docs/HGH-hitsgiving-2025-playlist.xml';
+  const vectors = [];
+  const vec = (label, args, expect, opts = {}) => vectors.push({ label, args, expect, ...opts });
+
+  // ── What must keep working ──────────────────────────────────────────────
+  vec('the same URL matches', [REAL, REAL], true, { alsoNaive: true });
+  vec('another playlist does not match', [OTHER, REAL], false, { alsoNaive: true });
+  vec('http against https is one feed, as feedUrlKey says', [REAL.replace('https:', 'http:'), REAL], true, { alsoNaive: true });
+  vec('the path keeps its case', [REAL.replace('HGH-', 'hgh-'), REAL], false, { alsoNaive: true });
+  vec('whitespace does not hide another feed', [OTHER.replace('/refs', '   /refs'), REAL], false, { alsoNaive: true });
+  vec('a blank stored URL is no match', ['', REAL], false, { alsoNaive: true });
+  vec('a missing stored URL is no match', [undefined, REAL], false, { alsoNaive: true });
+  // The URL parser drops a bare tab or line break itself (WHATWG), so feedUrlKey
+  // already folded this one. A space it encodes as %20 and keeps.
+  vec('a bare line break in the URL', [REAL.replace('/docs/', '/docs/\n'), REAL], true, { alsoNaive: true });
+
+  // ── What naive() gets wrong ─────────────────────────────────────────────
+  vec('PI feed 8132371: three spaces before /refs', [STORED, REAL], true);
+  vec('a line break and an indent', [REAL.replace('/refs/', '/refs/\r\n    '), REAL], true);
+  vec('the spaces sent as %20', [STORED.replace(/ /g, '%20'), REAL], true);
+  vec('the line break sent as %0A', [REAL.replace('/docs/', '/docs/%0a'), REAL], true);
+  vec('two blank URLs are not one feed', ['', ''], false);
+  vec('two missing URLs are not one feed', [undefined, undefined], false);
+  vec('whitespace alone is not a URL', ['   ', ' '], false);
+
+  const ser = (v) => JSON.stringify(v);
+  const invoke = (impl, v) => {
+    try {
+      return ser((impl === 'real' ? feedUrlsMatchBarWhitespace : naive)(...v.args));
+    } catch (e) {
+      return `threw ${(e && e.message) || e}`;
+    }
+  };
+  for (const v of vectors) {
+    const got = invoke('real', v);
+    if (got === ser(v.expect)) ok(v.label);
+    else fail(`${v.label}\n          got  ${got}\n          want ${ser(v.expect)}`);
+  }
+  replayVectors({ vectors, invoke, fail });
+}
+
+// ---------------------------------------------------------------------------
+// The /playlists track counts: one /api/playlist-counts request per batch.
+//
+// Chad, 2026-11-28, of the live /playlists: "some of the playlist on this page,
+// don't have the number of tracks listed". The page asked /api/playlist once per
+// row and stopped at 12 of 25. The count now has its own route; these pin its
+// three edges. `countRequestUrls` is what the ROUTE accepts, `countBatches` what
+// the CLIENT sends, `readTrackCounts` what the client keeps of the answer.
+// FROM THE WIRE: the 18 URLs ChadF's publisher feed lists and the 7 Community
+// URLs, as the live page held them on 2026-11-28 (two shown; the length is the
+// fact the batching is about).
+{
+  console.log('\nThe /playlists track counts: what the route takes, what the page sends, what it keeps');
+  const GH = 'https://raw.githubusercontent.com/ChadFarrow/chadf-musicl-playlists/refs/heads/main/docs/';
+  const LT = `${GH}LT-music-playlist.xml`;
+  const TFT = `${GH}TFT-music-playlist.xml`;
+  const XMAS = 'https://v4vmusic.com/playlist/508a029b-020f-4334-9704-e0a9a5f800fb.xml';
+  const many = (n) => Array.from({ length: n }, (_, i) => `${GH}p${String(i).padStart(2, '0')}.xml`);
+  const vectors = [];
+  const vec = (label, kind, args, expect, opts = {}) => vectors.push({ label, kind, args, expect, ...opts });
+  const naive = {
+    // The route with no refusals: trim, drop blanks, take the rest.
+    request: (raw) => raw.map((u) => u.trim()).filter(Boolean),
+    // The page sending its rows as they came, in one request.
+    batches: (urls) => [urls.filter(Boolean)],
+    // The answer taken as it came.
+    read: (body) => body.counts,
+  };
+  const real = { request: countRequestUrls, batches: countBatches, read: readTrackCounts };
+
+  // ── What must keep working ──────────────────────────────────────────────
+  vec('the route takes one playlist URL', 'request', [[LT]], [LT], { alsoNaive: true });
+  vec('the route keeps the order it was given', 'request', [[TFT, LT, XMAS]], [TFT, LT, XMAS], { alsoNaive: true });
+  vec('the route takes a full batch', 'request', [many(PLAYLIST_COUNT_MAX)], many(PLAYLIST_COUNT_MAX), { alsoNaive: true });
+  vec('the page sends one playlist as one batch', 'batches', [[LT]], [[LT]], { alsoNaive: true });
+  vec('a count is kept', 'read', [{ counts: { [LT]: 615 } }, [LT]], { [LT]: 615 }, { alsoNaive: true });
+  vec('a TRUE zero is kept (Flowgnar lists no track)', 'read', [{ counts: { [LT]: 0 } }, [LT]], { [LT]: 0 }, { alsoNaive: true });
+
+  // ── What naive() gets wrong ─────────────────────────────────────────────
+  vec('the route refuses more than a batch', 'request', [many(PLAYLIST_COUNT_MAX + 1)], null);
+  vec('the route refuses a javascript: URL', 'request', [[LT, 'javascript:alert(1)']], null);
+  vec('the route refuses a file: URL', 'request', [['file:///etc/passwd']], null);
+  vec('the route refuses a URL past 2048 characters', 'request', [[`${GH}${'a'.repeat(2050)}.xml`]], null);
+  vec('the route refuses an empty list', 'request', [[]], null);
+  vec('the route refuses a list of blanks', 'request', [['', '   ']], null);
+  vec('the route reads a repeated URL once', 'request', [[LT, ` ${LT} `, LT]], [LT]);
+  vec('the page sorts, so one set is one query string', 'batches', [[TFT, XMAS, LT]], [[LT, TFT, XMAS]]);
+  vec('the page sends a repeated row once', 'batches', [[LT, LT, ` ${LT}`]], [[LT]]);
+  vec('the page splits the live 25 rows into two batches', 'batches', [many(25)], [many(25).slice(0, PLAYLIST_COUNT_MAX), many(25).slice(PLAYLIST_COUNT_MAX)]);
+  vec('the page drops what the route would refuse the batch for', 'batches', [[undefined, '', 'javascript:alert(1)', LT]], [[LT]]);
+  vec('the page sends nothing for no rows', 'batches', [[]], []);
+  vec('a count for a URL nobody asked about is dropped', 'read', [{ counts: { [LT]: 1, [TFT]: 2 } }, [LT]], { [LT]: 1 });
+  vec('a count sent as a string is dropped', 'read', [{ counts: { [LT]: '615' } }, [LT]], {});
+  vec('a negative count is dropped', 'read', [{ counts: { [LT]: -1 } }, [LT]], {});
+  vec('a fractional count is dropped', 'read', [{ counts: { [LT]: 1.5 } }, [LT]], {});
+  vec('a null count is dropped', 'read', [{ counts: { [LT]: null } }, [LT]], {});
+  vec('an answer with no counts keeps nothing', 'read', [{ error: 'rate limited' }, [LT]], {});
+  vec('an empty body keeps nothing', 'read', [null, [LT]], {});
+
+  const ser = (v) => JSON.stringify(v ?? null);
+  const invoke = (impl, v) => {
+    try {
+      return ser((impl === 'real' ? real : naive)[v.kind](...v.args));
+    } catch (e) {
+      return `threw ${(e && e.message) || e}`;
+    }
+  };
+  for (const v of vectors) {
+    const got = invoke('real', v);
+    if (got === ser(v.expect)) ok(v.label);
+    else fail(`${v.label}\n          got  ${got}\n          want ${ser(v.expect)}`);
+  }
+  replayVectors({ vectors, invoke, fail });
+
+  // The two sides compose: every batch the page sends, the route takes as sent.
+  const sent = countBatches([...many(60), XMAS, LT, TFT]);
+  const takes = sent.every((b) => JSON.stringify(countRequestUrls(b)) === JSON.stringify(b));
+  if (takes && sent.length === 3) ok('every batch the page sends, the route accepts unchanged (63 rows, 3 batches)');
+  else fail(`a batch the page sends is refused or changed by the route: ${JSON.stringify(sent.map((b) => b.length))}`);
 }
 
 if (failures) {

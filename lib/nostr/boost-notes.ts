@@ -1,7 +1,7 @@
 import { nip19, finalizeEvent, generateSecretKey } from 'nostr-tools';
 import type { Event, EventTemplate } from 'nostr-tools';
 import type { Boostagram, Episode, FeedNpub, Podcast, BoostResult, ValueTimeSplit } from '../types';
-import { boostNoteTrack, boostSentence, heardOnLines, httpUrl, itemFeedGuid, playlistBoostContext, showShareUrl, type BoostNoteTrack } from '../util';
+import { boostNoteTrack, boostSentence, heardOnLines, httpUrl, itemFeedGuid, notePageLine, noteSiteLine, playlistBoostContext, showShareUrl, type BoostNoteTrack } from '../util';
 import type { QuotedZapReceipt } from './zap-summary-receipt';
 import { BRAND, clientTag, noteBrandFor, type Brand } from '../brand';
 import { COMMUNITY_FEED_ORIGIN, COMMUNITY_FEED_PATH } from '../curated-playlists';
@@ -149,70 +149,66 @@ const SITE_SIGN_TAGS_TOTAL_LEN = 4096;
  * the limit is what bounds the free text a stranger can have the site sign —
  * not far above, then. The parts of the body and their maximums: the modal's
  * 250-character message, 120 characters a name (`noteTrackText`), eight
- * mentions, links within 512 (`noteLink`, this site's own link included),
- * banner titles within 120, BOOST ALL's list within `BOOST_ALL_LISTED_MAX`
- * tracks. The receipt's relay hints are the user's own write relays and have
- * no maximum; three long real ones (filter.nostr.wine puts the npub in the
- * URL) add ~390 characters. Measured with all of them at once and a song
- * inside an episode: about 5,030 (`e2e:mentions` prints it and fails if the
- * limit drifts 1,000 above it). Past that the body gives way part by part
- * (`SHEDS`). One body still has no maximum: a message that repeats one
+ * mentions, the one link line (`siteLine`: a playlist's page within about 100, or
+ * a track's page within about 250, `notePageLine`), banner titles within
+ * 120, BOOST ALL's list within `BOOST_ALL_LISTED_MAX` tracks. The receipt's
+ * relay hints are the user's own write relays and have no maximum; three long
+ * real ones (filter.nostr.wine puts the npub in the URL) add ~390 characters.
+ * Measured with all of them at once, a song inside an episode and the longest
+ * track line: about 4,234 (about 4,025 while the line was the host);
+ * BOOST ALL at its maximum, about 4,280 (`e2e:mentions` prints both, and fails
+ * if the limit drifts 1,000 above the first). Past that the body gives way part
+ * by part (`SHEDS`). One body still has no maximum: a message that repeats one
  * @mention dozens of times, since each becomes a 69-character `nostr:npub`.
+ *
+ * It was 5500 until 2026-11-22, when the body still printed two links of up
+ * to 512 characters each (a listen link and this site's deep link) and the
+ * largest real note measured about 5,030. Without them it is about 1,000
+ * shorter, so the limit came down by the same amount.
  */
-const SITE_SIGN_MAX_CONTENT = 5500;
+const SITE_SIGN_MAX_CONTENT = 4800;
 
 /**
- * The longest link the note carries, in its body or its `r` tags or as an `i`
- * tag's hint: the site-sign route's MAX_TAG_ITEM_LEN, which refuses the whole
+ * The longest link the note carries, in its `r` tag or as an `i` tag's hint
+ * (the body names only its one link line, `siteLine`, and the banner): the
+ * site-sign route's MAX_TAG_ITEM_LEN, which refuses the whole
  * template past it. A longer link is LEFT OUT, never cut — a cut URL is a dead
  * link in a note nobody can edit.
  */
 const NOTE_LINK_MAX = 512;
 const noteLink = (url: string | null | undefined): string | null =>
   url && url.length <= NOTE_LINK_MAX ? url : null;
+/**
+ * A NIP-73 `i` tag the site-sign route will take: the identifier and its hint
+ * each within the route's MAX_TAG_ITEM_LEN, which refuses the WHOLE template
+ * for one long item. A hint past it is left off (it is optional). An
+ * identifier past it — a feed-chosen item guid, which is often a URL and has no
+ * maximum — drops the tag: a note missing one identifier still goes out, and a
+ * refused one does not, on either path, since the self-signed note is built by
+ * the same function. `null` means "no tag".
+ */
+const noteITag = (id: string, hint?: string | null): string[] | null => {
+  if (id.length > NOTE_LINK_MAX) return null;
+  const h = noteLink(hint);
+  return h ? ['i', id, h] : ['i', id];
+};
 const tagsLen = (tags: string[][]) =>
   tags.reduce((n, t) => n + t.reduce((m, x) => m + x.length, 0), 0);
-
-/**
- * Best public listen-link for what was boosted, in preference order:
- *  1. the EPISODE's own web page (RSS `<link>`, via PI's `link` or the RSS
- *     pass) when boosting an episode — a boost note should land the reader on
- *     that episode, not the show's front door.
- *  2. the item guid when it's an http(s) URL. RSS defines `<guid>` as a
- *     permalink unless `isPermaLink="false"` says otherwise, and plenty of
- *     feeds (Bowl After Bowl among them) use the episode page URL verbatim.
- *     We don't parse that attribute, so this is a heuristic — but it only runs
- *     when the feed published no `<link>` at all, where the alternative is
- *     dropping the reader on the show, and the `?p=123`-style guids that set
- *     isPermaLink="false" still redirect to the post.
- *  3. pod.link smart-link by Apple iTunes ID — auto-routes the visitor to
- *     their preferred podcast app on click
- *  4. Podcast Index page — human-readable feed metadata
- *  5. raw RSS feed URL
- *
- * Both episode sources are feed-supplied, so both are http(s)-validated before
- * going in a public note. Levels 3–5 are show-level: neither pod.link nor PI
- * has an episode URL constructible from a guid (pod.link's episode paths key
- * on an id of their own), so a feed with neither a `<link>` nor a URL guid
- * falls back to the show here. The BMB link below stays episode-specific
- * either way.
- */
-function podcastLandingUrl(podcast: Podcast, episode?: Episode): string | null {
-  // Each candidate within `noteLink`'s length, or the next one stands in.
-  const episodePage = noteLink(httpUrl(episode?.link)) ?? noteLink(httpUrl(episode?.guid));
-  if (episodePage) return episodePage;
-  if (podcast.itunesId) return `https://pod.link/${podcast.itunesId}`;
-  if (podcast.id) return `https://podcastindex.org/podcast/${podcast.id}`;
-  return noteLink(podcast.url);
-}
 
 /**
  * BoostMeBitch in-app deep link. Episode-specific when boosting an episode:
  * `?podcast=<guid>&episode=<guid>` is a restorable view per the URL contract
  * (components/home-page.tsx hydrates it), and app/page.tsx emits episode-level
- * Open Graph tags for it, so the unfurl shows the episode's own title and art.
- * Emitted alongside the listen-link (not as a replacement) so readers get both
- * affordances: listen elsewhere, or boost back here.
+ * Open Graph tags for it, so a card drawn for it shows the episode's own title
+ * and art.
+ *
+ * It is the note's `r` tag and its `i` hints, and NOT a line of the body since
+ * 2026-11-22. The body names this site with no scheme, which no client draws a
+ * card for (`formatContent`): the host alone until 2026-12-01, then the same
+ * page in the spelling the page writes for itself (`notePageLine`). Notes
+ * before 2026-11-22 printed this URL beside a listen link (the episode's page,
+ * pod.link, Podcast Index or the feed), and clients drew both as cards above
+ * the banner — the show's art three times.
  *
  * Both guids are encodeURIComponent'd. The episode guid is an arbitrary
  * feed-chosen string and is routinely a URL. The podcast guid is MEANT to be a
@@ -506,7 +502,11 @@ interface Shed { heard: boolean; banner: boolean; song: boolean; by: boolean; re
  * maximum (its cover URLs), and the song's name is worth more than a picture of
  * it. Then the song, then the "by <artist>", then the receipt's `nostr:nevent`
  * line LAST — its `q` tag stays, so Fountain still lists the note and only its
- * ⚡ figure is lost.
+ * ⚡ figure is lost. The link line never gives way: it is the note's one link,
+ * about 100 characters for a playlist's page and at most about 250 for a
+ * track's, whose guids `noteSiteLine` and `notePageLine` cap (`siteLine`).
+ * Since 2026-11-22 there is no listen link in the body to give way
+ * (`formatContent`).
  */
 const SHEDS: readonly Shed[] = [
   { heard: false, banner: false, song: false, by: false, receipt: false },
@@ -529,9 +529,6 @@ function noteHeardOn(nc: NoteContext): string[] {
 
 function formatContent(args: PublishArgs, nc: NoteContext, shed: Shed, heard: string[]): string {
   const { podcast, episode, boostagram } = args;
-  // The song's OWN feed for a playlist song (the container rule): both landing
-  // links name the album. The sentence's `from` stays the playlist (`podcast`).
-  const { show } = nc;
   const totalSats = Math.round((boostagram.value_msat_total ?? 0) / 1000);
 
   const lines: string[] = ['⚡ Boost ⚡', ''];
@@ -568,11 +565,51 @@ function formatContent(args: PublishArgs, nc: NoteContext, shed: Shed, heard: st
   // format puts one blank line between blocks, and a client otherwise runs the
   // two into one paragraph (Chad, on a beta note, 2026-11-19).
   if (heard.length) lines.push('', ...heard);
-  const link = podcastLandingUrl(show, episode);
-  if (link) lines.push('', link);
-  const bmbLink = bmbLandingUrl(show, episode, nc.brand.origin);
-  if (bmbLink && bmbLink !== link) lines.push(bmbLink);
+  // ONE link, to this site, written with NO SCHEME. Until 2026-12-01 it was
+  // the host alone, `www.boostmebitch.com`. Chad, 2026-11-22, on a note in jumble.social that showed the show's art
+  // three times: a card for the listen link (podcastindex.org), a card for the
+  // deep link, and the banner. "I just want the 100 sat … art that Boost Me
+  // Bitch has, and then a link to Boost Me Bitch."
+  //
+  // Read in seven clients' source that day: every one draws a preview card for
+  // an `https://` URL, and none draws one for a host with no scheme. Jumble,
+  // Amethyst and Nostur link it, Damus links it in a thread; Coracle,
+  // noStrudel, YakiHonne and Damus's timeline print it as text (`docs/nostr.md`,
+  // "ONE link in the body, with no scheme"). The `www.` form because Nostur
+  // links only that one everywhere, and it is the origin's own host, so a tap
+  // is not redirected.
+  //
+  // A song heard on a PLAYLIST names that playlist's page, still with no
+  // scheme: `www.boostmebitch.com/?playlist=<guid>` (Chad, 2026-11-29: "could
+  // the link in the Nostr note go to the playlist page and not just the sites
+  // page?"). One short parameter, not the two-guid deep link.
+  //
+  // Every other note, since 2026-12-01, names the page of the TRACK or episode
+  // it paid, still with no scheme: `www.boostmebitch.com/?album=<feed guid>&
+  // episode=<item guid>` (`notePageLine`). Chad, on his boost to "Under the
+  // Ice" (note 163cd371…) in Nostur: the post "didn't have a link to the
+  // track, it just had a link to Boost Me Bitch dot com". Asked whether it
+  // should carry `https://` so Primal links it too (Primal links only
+  // `https?://` text), he chose `link: plain`: no client draws a card for it,
+  // and Primal, Coracle, noStrudel, YakiHonne and Damus's timeline show it as
+  // text. No listen link: an app reads the show and the item from the `i`
+  // tags, never from a URL in the text.
+  lines.push('', siteLine(nc, episode));
   return lines.join('\n');
+}
+
+/**
+ * The body's one link, with no scheme: for a song heard on a playlist, that
+ * playlist's page, on the origin its `i` tag's hint already names
+ * (`heardOrigin`: Buddy's for a playlist BMB hosts; `noteSiteLine`); for any
+ * other note, the page of the track or episode it paid, on the note brand's
+ * origin, the same page its `r` tag names (`notePageLine`, since 2026-12-01).
+ * Each falls back to the host. See `formatContent`.
+ */
+function siteLine(nc: NoteContext, episode: Episode | undefined): string {
+  return nc.container
+    ? noteSiteLine(nc.heardOrigin, nc.container.podcastGuid)
+    : notePageLine(nc.brand.origin, nc.show, episode?.guid);
 }
 
 // The unsigned kind:1 boost-note template — shared by the user-signed path
@@ -615,19 +652,18 @@ function buildBoostNoteTemplate(args: PublishArgs, selfSigned: boolean): EventTe
   // playlist's page still lists the note. The boostagram's `remote_feed_guid`
   // and the summary receipt already name the row's own feed.
   const ownFeed = itemFeedGuid(podcast, episode);
-  if (ownFeed) {
-    tags.push(['i', `podcast:guid:${ownFeed}`, siteLandingUrl(ownFeed, undefined, brand.origin)]);
-    tags.push(['k', 'podcast:guid']);
-  } else if (podcast.podcastGuid) {
-    tags.push(showHint
-      ? ['i', `podcast:guid:${podcast.podcastGuid}`, showHint]
-      : ['i', `podcast:guid:${podcast.podcastGuid}`]);
+  const feedTag = ownFeed
+    ? noteITag(`podcast:guid:${ownFeed}`, siteLandingUrl(ownFeed, undefined, brand.origin))
+    : podcast.podcastGuid
+      ? noteITag(`podcast:guid:${podcast.podcastGuid}`, showHint)
+      : null;
+  if (feedTag) {
+    tags.push(feedTag);
     tags.push(['k', 'podcast:guid']);
   }
-  if (episode?.guid) {
-    tags.push(itemHint
-      ? ['i', `podcast:item:guid:${episode.guid}`, itemHint]
-      : ['i', `podcast:item:guid:${episode.guid}`]);
+  const itemTag = episode?.guid ? noteITag(`podcast:item:guid:${episode.guid}`, itemHint) : null;
+  if (itemTag) {
+    tags.push(itemTag);
     tags.push(['k', 'podcast:item:guid']);
   }
   // The TRACK the boost paid, as NIP-73 identifiers after the show's and the
@@ -641,13 +677,15 @@ function buildBoostNoteTemplate(args: PublishArgs, selfSigned: boolean): EventTe
   // shared format's rule 15 (PC20-Nostr pc20-boost-notes.md) keeps each item
   // guid right after its own feed's guid, so a reader pairs them by order. No
   // second `k`: the kind is declared above. Its hint is the playlist's page:
-  // the community feed origin for a playlist BMB hosts. The body no longer
-  // prints that link (`heardOnLines`), so this tag is where it is kept.
+  // the community feed origin for a playlist BMB hosts. The body prints the
+  // same page as its link line, with no scheme (`siteLine`, since 2026-11-29),
+  // in the `?playlist=` spelling; this tag keeps the `?podcast=` one.
   if (ownFeed && podcast.podcastGuid) {
-    const playlistHint = noteLink(siteLandingUrl(podcast.podcastGuid, undefined, nc.heardOrigin));
-    tags.push(playlistHint
-      ? ['i', `podcast:guid:${podcast.podcastGuid}`, playlistHint]
-      : ['i', `podcast:guid:${podcast.podcastGuid}`]);
+    const playlistTag = noteITag(
+      `podcast:guid:${podcast.podcastGuid}`,
+      siteLandingUrl(podcast.podcastGuid, undefined, nc.heardOrigin),
+    );
+    if (playlistTag) tags.push(playlistTag);
   }
   const trackTags = (withHints: boolean): string[][] => {
     if (!track) return [];
@@ -655,20 +693,24 @@ function buildBoostNoteTemplate(args: PublishArgs, selfSigned: boolean): EventTe
     const feed = track.feedGuid ?? ownFeed ?? podcast.podcastGuid;
     if (track.feedGuid) {
       const hint = withHints ? siteLandingUrl(track.feedGuid, undefined, brand.origin) : null;
-      out.push(hint ? ['i', `podcast:guid:${track.feedGuid}`, hint] : ['i', `podcast:guid:${track.feedGuid}`]);
+      const t = noteITag(`podcast:guid:${track.feedGuid}`, hint);
+      if (t) out.push(t);
     }
     if (track.itemGuid) {
       const hint = withHints && feed ? siteLandingUrl(feed, track.itemGuid, brand.origin) : null;
-      out.push(hint && hint.length <= 512
-        ? ['i', `podcast:item:guid:${track.itemGuid}`, hint]
-        : ['i', `podcast:item:guid:${track.itemGuid}`]);
+      const t = noteITag(`podcast:item:guid:${track.itemGuid}`, hint);
+      if (t) out.push(t);
     }
     return out;
   };
-  const linkUrl = podcastLandingUrl(show, episode);
-  if (linkUrl) tags.push(['r', linkUrl]);
+  // ONE `r` tag: this site's deep link. The body prints the same page with no
+  // scheme (`formatContent`, since 2026-12-01; the host alone before), so this
+  // tag is where its `https://` form is kept, beside the `i` hints. None of the seven clients read on
+  // 2026-11-22 draws a kind:1's `r` tag (for Amethyst, only its text renderer
+  // was read), so it adds no card. Notes before that carry a second one, the
+  // listen link.
   const bmbUrl = bmbLandingUrl(show, episode, brand.origin);
-  if (bmbUrl && bmbUrl !== linkUrl) tags.push(['r', bmbUrl]);
+  if (bmbUrl) tags.push(['r', bmbUrl]);
   // <podcast:txt purpose="nostr"> — tag the show/track artist so the boost
   // lands in their mentions instead of being a post about them they never see.
   //

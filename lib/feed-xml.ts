@@ -114,7 +114,7 @@ function isAttrSpace(ch: string): boolean {
 }
 
 // Decode the handful of XML entities that show up in short text nodes
-// (funding labels). Mirrors the entity pass inside extractText.
+// (funding labels, and every element `extractText` reads).
 export function decodeXmlText(raw: string): string {
   return decodeXmlEntities(
     raw.replace(/^\s*<!\[CDATA\[([\s\S]*?)\]\]>\s*$/i, '$1').trim(),
@@ -390,6 +390,31 @@ export function firstTag(xml: string, name: string): TagHit | undefined {
 }
 
 /**
+ * An item's `<enclosure>` as the three fields an `Episode` carries, each
+ * undefined when the tag or the attribute is missing.
+ *
+ * **The URL is entity-decoded, and only that.** `readAttr` returns raw bytes,
+ * and `&#39;` or `&amp;` in an attribute are XML, not part of the URL: measured
+ * 2026-11-20, Jimmie Bratcher's album feed writes
+ * `Man+It&#39;s+Chrismas+AGAIN/Joy+To+The+World.mp3`, and S3 serves the key
+ * with an apostrophe. Nothing else is normalized — no `new URL().href` — because
+ * download keys and the dead-file set compare strings. `check:musicl` pins it
+ * through `feedEnclosure`'s wire vectors.
+ */
+export function parseItemEnclosure(inner: string): { enclosureUrl?: string; enclosureType?: string; enclosureLength?: number } {
+  const enc = firstTag(inner, 'enclosure');
+  if (!enc) return {};
+  const url = readAttr(enc.attrs, 'url');
+  const type = readAttr(enc.attrs, 'type');
+  const length = Number(readAttr(enc.attrs, 'length'));
+  return {
+    enclosureUrl: url === undefined ? undefined : decodeXmlEntities(url),
+    enclosureType: type === undefined ? undefined : decodeXmlEntities(type),
+    enclosureLength: Number.isFinite(length) && length > 0 ? length : undefined,
+  };
+}
+
+/**
  * Every `<name …>…</name>` block in document order. A self-closing tag is a
  * block with an empty `inner`; the caller decides whether that counts. The
  * FIRST close tag wins, so nested same-name tags end at the inner close — the
@@ -419,8 +444,64 @@ export function findBlocks(source: string, name: string, opts?: { max?: number }
   return out;
 }
 
+/** The tag a live read is about. `readPrefixThenScan` searches the rest of a
+ *  large feed for it, so it is the needle there and the block name here. */
+export const LIVE_ITEM_TAG = 'podcast:liveItem';
+
+/**
+ * What a live read may parse, from a body `readPrefixThenScan` (lib/capped-body.ts)
+ * read with `LIVE_ITEM_TAG` as its needle — or `null` when nothing can be proved.
+ *
+ * - **The whole body** (`truncated: false`): the document itself, `whole: true`,
+ *   exactly what a capped read returned before.
+ * - **A body past the cut whose rest never names a live item**: the live item
+ *   blocks of the kept prefix, as their own small document, `whole: false`. That
+ *   is EVERY live item the feed has, so a read built on it may still say "these
+ *   are all of them" — which is what lets `mergeLiveOverPi` drop a Podcast Index
+ *   row the feed no longer lists. Only the blocks are kept: the prefix is not a
+ *   feed, and a document a reader could mistake for one must not exist.
+ * - **A rest that names one** (`needleAfterKept: true`): `null`. A live item past
+ *   the cut, or one cut in half, would be missed, and an `ok` read that misses
+ *   one takes a running broadcast off the page. So the read reports unreadable,
+ *   as every feed past the cap did before.
+ *
+ * A live item is a `<channel>` child (Podcasting 2.0), and feeds write it before
+ * their `<item>`s, so a large feed keeps it in the prefix: measured 2026-11-25 on
+ * Global Voice Radio Network's 11.9 MB Podhome feed, all three live items sat in
+ * the first 12 KB. Pinned by `check:livescan`.
+ */
+export function liveReadDocument(
+  xml: string,
+  read: { truncated: boolean; needleAfterKept: boolean },
+): { xml: string; whole: boolean } | null {
+  if (!read.truncated) return { xml, whole: true };
+  if (read.needleAfterKept) return null;
+  const blocks = findBlocks(xml, LIVE_ITEM_TAG);
+  return { xml: blocks.map((b) => xml.slice(b.start, b.end)).join('\n'), whole: false };
+}
+
 export function firstBlock(xml: string, name: string): BlockHit | undefined {
   return findBlocks(xml, name, { max: 1 })[0];
+}
+
+/**
+ * The text of the first `<tag>…</tag>` in `xml`, CDATA unwrapped and entities
+ * decoded — every title, guid, description and link `lib/pi.ts` reads off a
+ * feed. A self-closing `<tag/>` has no text node: absent, not `''`.
+ *
+ * It lived in `lib/pi.ts` with its own entity pass, which decoded `&amp;`
+ * FIRST — so the literal text `&amp;lt;` became `<`, a double decode — and
+ * read numeric references with `fromCharCode`, which truncates anything above
+ * U+FFFF: `&#x1F3B5;` came out as the private-use U+F3B5, not 🎵. Both reached
+ * titles AND guids, and a guid is a lookup key another app compares against
+ * its own parse (full-code review 2026-11-19). It now goes through
+ * `decodeXmlText`, the one decoder, and moved here so `check:feedxml` can load
+ * it (`lib/pi.ts` cannot load under type-stripping).
+ */
+export function extractText(xml: string, tag: string): string | undefined {
+  const hit = firstBlock(xml, tag);
+  if (!hit || hit.selfClosing) return undefined;
+  return decodeXmlText(hit.inner);
 }
 
 /**
@@ -789,31 +870,6 @@ export function feedHasValueTag(xml: string): boolean {
   // `firstTag` matches the NAME exactly, so `<podcast:valueRecipient>` and
   // `<podcast:valueTimeSplit>` are not a value block (check:demu pins both).
   return firstTag(xml, 'podcast:value') !== undefined;
-}
-
-/**
- * Every feed a document's `<podcast:remoteItem>` tags name — ANYWHERE in it:
- * channel-level, inside an `<item>`, inside a `<podcast:valueTimeSplit>`.
- * Lower-cased, deduped, in document order, capped at `MAX_PLAYLIST_REFS`.
- *
- * For `/demu`'s always-show list: Homegrown Hits plays only DeMu and names each
- * song's feed in a valueTimeSplit's remoteItem (1,932 tags, 631 feeds on
- * 2026-11-16). Through `readAttr`, like every parser here, so an
- * `x-feedGuid` decoy is not a feedGuid. Unlike `parsePlaylistRemoteItems` this
- * reads feeds only — no item guids, no podroll rule — because the caller asks
- * "does this show play anything from that feed", not "which track is this".
- */
-export function remoteItemFeedGuids(xml: string): string[] {
-  const out: string[] = [];
-  const seen = new Set<string>();
-  for (const tag of findTags(xml, 'podcast:remoteItem')) {
-    const g = readAttr(tag.attrs, 'feedGuid')?.trim().toLowerCase();
-    if (!g || seen.has(g)) continue;
-    seen.add(g);
-    out.push(g);
-    if (out.length >= MAX_PLAYLIST_REFS) break;
-  }
-  return out;
 }
 
 /**

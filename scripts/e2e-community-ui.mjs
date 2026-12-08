@@ -6,7 +6,7 @@
 //   ADMIN_NPUBS=npub1nzwqkakt2cuhrlwfhme3asrvx4s0xfyadm57tkpu2a39t9hqtahs7fsn89 (the test-only admin key of
 //   e2e-community-api.mjs; section 11 signs in with it) NEXT_PUBLIC_COMMUNITY_PLAYLISTS=on
 //   NEXT_PUBLIC_COMMUNITY_FEED_ORIGIN=http://localhost:3123 npm run dev -- -p 3123
-// APP_URL overrides the server.
+// APP_URL overrides the server, on this machine only (scripts/local-target.mjs).
 //
 // The switch-OFF half is a second run against a second server, in two commands:
 //   1. the same dev server command WITHOUT NEXT_PUBLIC_COMMUNITY_PLAYLISTS=on
@@ -18,11 +18,12 @@
 // public network.
 import { createRelay } from './local-relay.mjs';
 import { checker, exit, launchChrome, MINI_BAR, requireApp, wait } from './cdp.mjs';
+import { localAppUrl } from './local-target.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19 } from 'nostr-tools';
 import { getToken } from 'nostr-tools/nip98';
 
 const OFF = process.argv.includes('--off'); // run against a dev server started WITHOUT the switch
-const APP = (process.env.APP_URL || 'http://localhost:3123').replace(/\/$/, '');
+const APP = localAppUrl('http://localhost:3123');
 await requireApp(APP, `Nothing is serving ${APP}. Start the dev server (see the top of this file).`);
 
 const sk = generateSecretKey();
@@ -152,8 +153,16 @@ if (OFF) {
   await go('/playlists');
   const section = (h) => `[...document.querySelectorAll('section')].find((s) => s.querySelector('h2')?.textContent === ${JSON.stringify(h)})`;
   t.ok('the Community section is there', await waitFor(`${section('Community playlists')}`, 30000));
-  t.ok('the old blurb', await js(`${section('Community playlists')}.innerText.includes('Built on other hosts, and mostly by other people in the V4V community.')`));
-  t.ok('not the new blurb', await js(`!document.body.innerText.includes('Made by listeners on BMB')`));
+  t.ok('the blurb', await js(`${section('Community playlists')}.innerText.includes('Made by listeners, sorted by the app each one was made on.')`));
+  // Off, nobody can make a playlist here: no group for this app, and no link to the maker (a 404).
+  // The outside apps are COMMUNITY_PLAYLIST_APPS: v4vmusic.com, then podtunes.app (2026-12-08).
+  t.equal('off: the outside apps\' groups only (v4vmusic.com, podtunes.app), and no group for this app',
+    await waitFor(`${section('Community playlists')}.querySelectorAll('[data-playlist-app]').length === 2`, 30000)
+      && await js(`[...${section('Community playlists')}.querySelectorAll('[data-playlist-app]')].map((g) => [g.dataset.playlistApp, g.querySelector('h3')?.textContent])`),
+    [['v4vmusic', 'Made on v4vmusic.com'], ['podtunes', 'Made on podtunes.app']]);
+  t.equal('off: their make links, each in a new tab; none to /playlists/make',
+    await js(`[...document.querySelectorAll('a[data-make-playlist]')].map((a) => [a.getAttribute('href'), a.target, a.rel])`),
+    [['https://v4vmusic.com/playlists', '_blank', 'noopener noreferrer'], ['https://podtunes.app/playlists', '_blank', 'noopener noreferrer']]);
   // The line is `uppercase` in CSS, and innerText returns the transformed text
   // ("LOADING PLAYLISTS…"), so a case-sensitive test never sees it and the wait
   // ends at once: the count then raced the second section's load (7 of 21).
@@ -161,11 +170,16 @@ if (OFF) {
   const rowsAll = `[...document.querySelectorAll('section li')].filter((l) => l.innerText.includes('PLAYLIST'))`;
   const countable = await js(`${rowsAll}.length`);
   t.ok('there are more than 12 playlist rows to count', countable > 12, String(countable));
-  t.ok('every one of the 12 count slots is used', await waitFor(`${rowsAll}.filter((l) => l.innerText.includes(' tracks')).length === 12`, 90000), String(await js(`${rowsAll}.filter((l) => l.innerText.includes(' tracks')).length`)));
+  // Every row, not the 12 the old per-row pass stopped at (Chad, 2026-11-28).
+  t.ok('every playlist row prints a count', await waitFor(`${rowsAll}.filter((l) => /\\d tracks?/.test(l.innerText)).length === ${countable}`, 90000), String(await js(`${rowsAll}.filter((l) => /\\d tracks?/.test(l.innerText)).length`)));
   t.equal('no stored rows, no EDIT', await js(`document.querySelectorAll('a[data-edit-playlist]').length`), 0);
   t.equal('the page never asked the store', await js(`window.__fetched.filter((u) => u.includes('/api/community-playlists')).length`), 0);
   t.ok('off: no horizontal overflow', await overflowFree());
-  t.equal('off: /admin is a 404', (await fetch(`${APP}/admin`)).status, 404);
+  // The same server command carries ADMIN_NPUBS, and an admin named is what keeps /admin with the
+  // switch off: its DeMu tab alone, as on production (lib/admin-gate.ts). The playlist tabs are not there.
+  const adminRes = await fetch(`${APP}/admin`);
+  const adminHtml = await adminRes.text();
+  t.equal('off: /admin with ADMIN_NPUBS is 200 with ONE tab, DeMu', [adminRes.status, (adminHtml.match(/role="tab"/g) ?? []).length, /role="tab"[^>]*>DeMu</.test(adminHtml)], [200, 1, true]);
   console.log(`\n${t.count - t.fails}/${t.count} passed`);
   await exit(t.fails ? 1 : 0);
 }
@@ -334,7 +348,7 @@ t.equal('the rows are numbered 1 to 12', await numbers(), Array.from({ length: 1
 t.ok('a row shows the saved title, no fetch', (await body()).includes(real[0].title));
 const txt = await body();
 for (const w of ['TITLE', 'DESCRIPTION', 'PLAYLIST ART LINK', '+ ADD SONGS', 'PUBLISH',
-  'Square is preferred, 1400–3000 px. Empty: BMB makes the cover from the first four songs.',
+  'Square is preferred, 1400–3000 px. Empty: BMB makes the cover from your songs’ pictures.',
   'Only you can change this playlist.']) t.ok(`copy: ${w}`, txt.includes(w), 'missing');
 t.ok('footer names the signer', /Signed in as \S+/.test(txt));
 t.equal('row buttons are labelled', await js(`['Move up','Move down','Remove'].map((l) => document.querySelectorAll('[aria-label="' + l + '"]').length)`), [12, 12, 12]);
@@ -551,12 +565,21 @@ const id = /feeds\/playlists\/([0-9a-f-]{36})\.xml$/.exec(feedUrl)?.[1];
 t.ok('the feed address is the playlist feed', !!id, feedUrl);
 t.equal('the feed answers 200', (await fetch(feedUrl)).status, 200);
 t.equal('the saved draft is gone', await stored(), null);
+// The server announces the feed to Podcast Index at PUBLISH (lib/community/pi-notify.ts);
+// the maker sees one status line and no button. A localhost feed is never in the index:
+// this is the REAL lookup answering "not listed", so the line says waiting.
+t.ok('published: the Podcast Index line says waiting (the real lookup)', await waitFor(`document.querySelector('[data-testid=pi-listing]')?.dataset.pi === 'waiting'`, 20000),
+  await js(`document.querySelector('[data-testid=pi-listing]')?.dataset.pi ?? 'no line'`));
+t.equal('published: one line of text, no link and no button',
+  await js(`(() => { const x = document.querySelector('[data-testid=pi-listing]'); return [x.innerText.trim(), x.querySelectorAll('a, button').length]; })()`),
+  ['Podcast Index: waiting. A new playlist can take some minutes to show there.', 0]);
+t.ok('published: no add form anywhere on the page', await js(`![...document.querySelectorAll('a')].some((a) => a.href.startsWith('https://podcastindex.org/add'))`));
 t.ok('published: no horizontal overflow', await overflowFree());
 t.equal('published: controls at least 24 x 24', await tooSmall('main button, main a, main input', 24, 24), []);
 
 
 console.log('--- 7a. /playlists: listed first, EDIT on your own, hearts (390 x 844) ---');
-// A fresh fake address: /api/playlist allows 30 a minute, and this page counts rows as well as opening one.
+// A fresh fake address: /api/playlist allows 30 a minute, and a reader opens rows here.
 IP = `10.79.${Math.floor(Math.random() * 250)}.${Math.floor(Math.random() * 250) + 1}`;
 await send('Network.setExtraHTTPHeaders', { headers: { 'x-real-ip': IP } });
 // Recorders, installed for every later document: each EVENT frame the page sends, with the
@@ -569,8 +592,13 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
     const f = window.fetch;
     window.fetch = (...a) => {
       let mode = null; try { mode = localStorage.getItem('__e2eStore'); } catch {}
-      if (mode && String(a[0]) === '/api/community-playlists') {
-        if (mode === 'down') return Promise.resolve(new Response('{}', { status: 503 }));
+      const u = String(a[0]);
+      // 'down' is the WHOLE store down: the Community list AND the owner reads
+      // ('?owner=') of "Your playlists", as when the database cannot be reached.
+      if (mode === 'down' && (u === '/api/community-playlists' || u.startsWith('/api/community-playlists?owner='))) {
+        return Promise.resolve(new Response('{}', { status: 503 }));
+      }
+      if (mode && u === '/api/community-playlists') {
         if (mode === 'dupe') return Promise.resolve(new Response(JSON.stringify({ playlists: [{ id: '11111111-1111-4111-8111-111111111111', title: 'DUPE STORED', description: '', feedUrl: 'https://v4vmusic.com/playlist/508a029b-020f-4334-9704-e0a9a5f800fb.xml', podcastGuid: 'dupe-guid', ownerPubkey: 'a'.repeat(64), ownerNpub: 'npub1dupe', coverUrl: '', songCount: 1, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' }] }), { status: 200 }));
       }
       return f(...a);
@@ -585,7 +613,21 @@ await js(`localStorage.setItem('bmb:fav_privacy:${npub}', 'public'); 1`);
 await go('/playlists');
 t.ok('Community lists the new playlist', await waitFor(`${community} && ${comRows}.some((l) => l.innerText.includes('e2e community playlist'))`, 30000));
 t.ok('...first', await js(`${comRows}[0].innerText.includes('e2e community playlist')`));
-t.ok('the blurb is the new one', await js(`${community}.innerText.includes('Made by listeners on BMB, and by other people in the V4V community.')`));
+t.ok('the blurb', await js(`${community}.innerText.includes('Made by listeners, sorted by the app each one was made on.')`));
+// Chad, 2026-12-04: the Community rows sorted by the app each was made on, this app first.
+const group = (k) => `${community}.querySelector('[data-playlist-app="${k}"]')`;
+const groupRows = (k) => `[...${group(k)}.querySelectorAll('li')]`;
+t.equal('the groups, in order: this app, then v4vmusic.com, then podtunes.app',
+  await js(`[...${community}.querySelectorAll('[data-playlist-app]')].map((g) => [g.dataset.playlistApp, g.querySelector('h3')?.textContent])`),
+  [['here', 'Made on Boost Me Bitch'], ['v4vmusic', 'Made on v4vmusic.com'], ['podtunes', 'Made on podtunes.app']]);
+t.ok('the new playlist is in this app\'s group, and in no other', await js(`${groupRows('here')}.some((l) => l.innerText.includes('e2e community playlist')) && !${groupRows('v4vmusic')}.some((l) => l.innerText.includes('e2e community playlist'))`));
+await waitFor(`!/loading playlists/i.test(${community}.innerText)`, 60000);
+t.ok('the v4vmusic.com group lists the curated playlists, none with EDIT', await js(`${groupRows('v4vmusic')}.length >= 10 && !${group('v4vmusic')}.querySelector('a[data-edit-playlist]')`), String(await js(`${groupRows('v4vmusic')}.length`)));
+t.equal('the make links: this app\'s maker, then v4vmusic.com/playlists and podtunes.app/playlists in a new tab',
+  await js(`[...${community}.querySelectorAll('a[data-make-playlist]')].map((a) => [a.closest('[data-playlist-app]').dataset.playlistApp, a.getAttribute('href'), a.target || null])`),
+  [['here', '/playlists/make', null], ['v4vmusic', 'https://v4vmusic.com/playlists', '_blank'], ['podtunes', 'https://podtunes.app/playlists', '_blank']]);
+t.equal('each group\'s count line equals its rows', await js(`[...${community}.querySelectorAll('[data-playlist-app]')].map((g) => { const m = /^(\\d+)(?: of \\d+)? playlists?$/mi.exec(g.innerText); return !!m && Number(m[1]) === g.querySelectorAll('li').length; })`), [true, true, true]);
+t.equal('the make links are at least 24 px tall', await tooSmall('a[data-make-playlist]', 0, 24), []);
 t.equal('exactly one EDIT in the section, on that row', await js(`[${comRows}.filter((l) => l.querySelector('a[data-edit-playlist]')).length, ${comRows}[0].querySelector('a[data-edit-playlist]')?.getAttribute('href')]`), [1, `/playlists/make?id=${id}`]);
 t.equal('EDIT is named for its playlist', await js(`${comRows}[0].querySelector('a[data-edit-playlist]')?.getAttribute('aria-label')`), 'Edit e2e community playlist');
 t.ok('EDIT is a sibling of the row button, never inside it', await js(`!document.querySelector('li button a[data-edit-playlist], li button [data-edit-playlist]')`));
@@ -598,7 +640,9 @@ if (piMiss) t.ok('the stored row PI answered "not found" for stamps NOT IN PI', 
 else t.ok('the stored row PI did not answer "not found" for prints no NOT IN PI', await js(`!${comRows}[0].innerText.includes('NOT IN PI')`));
 t.ok('a curated row PI has not indexed still stamps NOT IN PI (the stamp is not suppressed everywhere)', await waitFor(`${comRows}.some((l) => !l.querySelector('a[data-edit-playlist]') && !l.innerText.includes('e2e community playlist') && l.innerText.includes('NOT IN PI'))`, 30000));
 t.ok('the stored row shows its track count', await waitFor(`${comRows}[0].innerText.includes('12 tracks')`, 30000));
-t.ok('counted rows == min(12, countable rows), not fewer', await waitFor(`(() => { const r = [...document.querySelectorAll('section li')].filter((l) => l.innerText.includes('PLAYLIST')); return r.length >= 1 && r.filter((l) => l.innerText.includes(' tracks')).length === Math.min(12, r.length); })()`, 90000), await js(`[...document.querySelectorAll('section li')].filter((l) => l.innerText.includes(' tracks')).length + ' of ' + [...document.querySelectorAll('section li')].length`));
+// Every playlist row is counted: the old pass stopped at 12 (Chad, 2026-11-28),
+// and `/api/playlist-counts` has no row cap. `/ \d+ tracks?/` takes "1 track".
+t.ok('every playlist row prints a count, past the old 12', await waitFor(`(() => { const r = [...document.querySelectorAll('section li')].filter((l) => l.innerText.includes('PLAYLIST')); return r.length >= 1 && r.filter((l) => /\\d tracks?/.test(l.innerText)).length === r.length; })()`, 90000), await js(`[...document.querySelectorAll('section li')].filter((l) => l.innerText.includes(' tracks')).length + ' of ' + [...document.querySelectorAll('section li')].length`));
 t.ok('/playlists: no horizontal overflow', await overflowFree());
 t.equal('EDIT is at least 24 x 24', await tooSmall('a[data-edit-playlist]', 24, 24), []);
 t.equal('the row heart is at least 24 x 24', await tooSmall('li button[aria-label$="podcast"]', 24, 24), []);
@@ -617,15 +661,24 @@ await js(`localStorage.setItem('bmb:npub', ${JSON.stringify(npub)}); 1`);
 await js(`localStorage.setItem('__e2eStore', 'down'); 1`);
 await go('/playlists');
 t.ok('store down: the curated rows are still listed', await waitFor(`${community} && ${comRows}.length >= 1 && !/loading playlists/i.test(${community}.innerText)`, 40000));
-t.ok('store down: the line names the missing half, with a RETRY', await js(`${community}.innerText.includes("Playlists made on BMB couldn't be loaded just now.") && !![...${community}.querySelectorAll('[data-testid=store-down] button')].find((b) => b.textContent.includes('RETRY'))`));
+t.ok('store down: the line names the missing half, with a RETRY', await js(`${community}.innerText.includes("Playlists made on Boost Me Bitch couldn't be loaded just now.") && !![...${community}.querySelectorAll('[data-testid=store-down] button')].find((b) => b.textContent.includes('RETRY'))`));
+t.ok('store down: the line is in this app\'s group, which prints no count', await js(`!!${group('here')}.querySelector('[data-testid=store-down]') && !/^\\d+ playlists?$/mi.test(${group('here')}.innerText)`));
 t.ok('store down: not folded into a count ("1 more")', await js(`!/\\d+ more couldn't be loaded/.test(${community}.innerText) && !/\\d+ of \\d+ playlists/i.test(${community}.innerText)`));
 t.ok('store down: no stored row, no EDIT', await js(`!${community}.innerText.includes('e2e community playlist') && !document.querySelector('a[data-edit-playlist]')`));
+// "Your playlists" asks the store for the owner's rows on its own: a failed read is
+// "couldn't load" with a RETRY, never "No playlists yet" (an empty claim).
+const yours = `document.querySelector('[data-your-playlists]')`;
+t.ok('store down: Your playlists says its read failed, with a RETRY, never "No playlists yet"', await waitFor(`!!${yours} && ${yours}.innerText.includes("couldn't load your published playlists") && [...${yours}.querySelectorAll('button')].some((b) => b.textContent.includes('RETRY')) && !${yours}.innerText.includes('No playlists yet')`, 20000));
+// RETRY once the store answers again: the published row comes back, with its EDIT.
+await js(`localStorage.removeItem('__e2eStore'); 1`);
+await js(`[...${yours}.querySelectorAll('button')].find((b) => b.textContent.includes('RETRY')).click(); 1`);
+t.ok('Your playlists RETRY: the published row comes back, with its EDIT', await waitFor(`${yours}.innerText.includes('e2e community playlist') && !!${yours}.querySelector('a[data-edit-playlist][href="/playlists/make?id=${id}"]')`, 30000));
 // a stored playlist and a curated one with the same feed URL: one row
 await js(`localStorage.setItem('__e2eStore', 'dupe'); 1`);
 await go('/playlists');
 t.ok('same feed URL: the stored row shows', await waitFor(`${community} && ${comRows}.some((l) => l.innerText.includes('DUPE STORED'))`, 40000));
 await waitFor(`!/loading playlists/i.test(${community}.innerText)`, 40000);
-t.equal('same feed URL: it appears once, and the count line equals the rows', await js(`(() => { const n = ${comRows}.length; const m = /^(\\d+)(?: of \\d+)? playlists$/mi.exec(${community}.innerText); return [${comRows}.filter((l) => l.innerText.includes('DUPE STORED')).length, m && Number(m[1]) === n && n <= 7]; })()`), [1, true]);
+t.equal('same feed URL: it appears once, in this app\'s group, and each group\'s count line equals its rows', await js(`(() => { const counts = [...${community}.querySelectorAll('[data-playlist-app]')].map((g) => { const m = /^(\\d+)(?: of \\d+)? playlists?$/mi.exec(g.innerText); return !!m && Number(m[1]) === g.querySelectorAll('li').length; }); return [${comRows}.filter((l) => l.innerText.includes('DUPE STORED')).length, ${groupRows('here')}.filter((l) => l.innerText.includes('DUPE STORED')).length, counts]; })()`), [1, 1, [true, true, true]]);
 t.ok('same feed URL: that row has no EDIT', await js(`!${comRows}[0].querySelector('a[data-edit-playlist]')`));
 await js(`localStorage.removeItem('__e2eStore'); 1`);
 
@@ -697,7 +750,7 @@ const dlg = (sel) => `document.querySelector('[role=dialog]')${sel ? '.querySele
 const dlgBtn = (label) => `[...document.querySelectorAll('[role=dialog] button')].find((b) => b.textContent.trim() === ${JSON.stringify(label)})`;
 t.ok('+ ADD SONGS opens the sheet', await click(byText('+ ADD SONGS')) && await waitFor(dlg()));
 t.ok('the header reads 0 in sheet playlist', await waitFor(`document.querySelector('[data-testid=add-count]')?.innerText === '0 in sheet playlist'`));
-t.ok('the one-at-a-time line is shown', (await js(`document.querySelector('[role=dialog]').innerText`)).includes('Pick songs one at a time. A whole album cannot go in.'));
+t.ok('the line says both ways in', (await js(`document.querySelector('[role=dialog]').innerText`)).includes('Open an album to pick songs, or press + ADD ALL for the whole album.'));
 // a pasted secret key is refused and never fetched
 await js(`window.__searchCalls = 0; const f = window.fetch; window.fetch = (...a) => { if (String(a[0]).includes('/api/search')) window.__searchCalls++; return f(...a); }; 1`);
 await setValue('[role=dialog] input[type=search]', 'nsec1' + 'q'.repeat(58));
@@ -811,8 +864,18 @@ t.equal('the edit slot is cleared after a save', await js(`localStorage.getItem(
 await click(byText('EDIT'));
 await waitFor(`!!${byText('SAVE')}`);
 await setValue('#pl-title', 'e2e community playlist v3');
+// The lookup answers from a stub from here: 'listed' as PI answers a feed it holds,
+// '429' as a rate limit does. The wrapper reads the mode on each call.
+const piMode = (m) => js(`(() => { if (!window.__piWrapped) { const f0 = window.fetch; window.fetch = (u, i) => { const m = window.__piMode; if (m && String(u).startsWith('/api/by-guid?url=')) return Promise.resolve(m === 'listed' ? new Response(JSON.stringify({ podcast: { id: 920666 } }), { status: 200, headers: { 'content-type': 'application/json' } }) : new Response('{"error":"rate limited"}', { status: 429 })); return f0(u, i); }; window.__piWrapped = true; } window.__piMode = ${JSON.stringify(m)}; return 1; })()`);
+await piMode('listed');
 await click(byText('SAVE'));
 t.ok('a second SAVE works', await waitFor(`document.querySelector('[data-testid=published]')?.innerText.includes('e2e community playlist v3')`, 30000));
+t.ok('a listed feed: Podcast Index says listed', await waitFor(`document.querySelector('[data-testid=pi-listing]')?.dataset.pi === 'listed'`, 10000));
+t.equal('a listed feed: "In Podcast Index", and the one link opens its PI page',
+  await js(`[...document.querySelectorAll('[data-testid=pi-listing] a')].map((a) => [a.href, a.innerText.trim()])`),
+  [['https://podcastindex.org/podcast/920666', 'OPEN IN PODCAST INDEX →']]);
+t.ok('a listed feed: the line starts "In Podcast Index."', await js(`document.querySelector('[data-testid=pi-listing]').innerText.startsWith('In Podcast Index.')`));
+t.equal('a listed feed: controls at least 24 x 24', await tooSmall('main button, main a, main input', 24, 24), []);
 
 await click(byText('EDIT'));
 await waitFor(`!!${byText('SAVE')}`);
@@ -824,8 +887,12 @@ await click(byText('SAVE'));
 t.ok('a 409 shows the warning', await waitFor(`document.querySelector('[data-testid=refusals]')?.innerText.includes('This playlist changed elsewhere. Your edits are kept; SAVE again to overwrite.')`, 20000));
 t.equal('and keeps the form', await js(`document.querySelector('#pl-title').value`), 'my edit');
 await wait(500);
+await piMode('429');
 await click(byText('SAVE'));
 t.ok('the next SAVE succeeds', await waitFor(`document.querySelector('[data-testid=published]')?.innerText.includes('my edit')`, 30000));
+t.ok('no answer from the lookup (429): the line says waiting, no error, no link', await waitFor(`document.querySelector('[data-testid=pi-listing]')?.dataset.pi === 'waiting'`, 10000)
+  && await js(`document.querySelectorAll('[data-testid=pi-listing] a').length === 0 && !/error|fail/i.test(document.querySelector('[data-testid=pi-listing]').innerText)`));
+await piMode(null);
 t.equal('the server has the user edit', (await serverVersion()).title, 'my edit');
 
 console.log('--- 8b. a draft restored after a change elsewhere ---');
@@ -901,6 +968,11 @@ const as = async (key, hex) => {
 const inDialog = (label) => `[...document.querySelectorAll('[role=dialog] button')].find((b) => b.textContent.trim() === ${JSON.stringify(label)})`;
 const rowBtn = (pid, label) => `[...document.querySelector('[data-admin-playlist="${pid}"]').querySelectorAll('button')].find((b) => b.textContent.trim() === ${JSON.stringify(label)})`;
 const adminIds = () => js(`[...document.querySelectorAll('[data-admin-playlist]')].map((e) => e.getAttribute('data-admin-playlist'))`);
+// /admin shows one tab at a time (components/admin-page.tsx); each section is drawn only on its tab.
+const tabTo = async (label) => {
+  const ok = await click(`[...document.querySelectorAll('[role=tab]')].find((b) => b.textContent.trim() === ${JSON.stringify(label)})`);
+  return ok && waitFor(`[...document.querySelectorAll('[role=tab]')].find((b) => b.textContent.trim() === ${JSON.stringify(label)})?.getAttribute('aria-selected') === 'true'`, 5000);
+};
 
 // signed out
 await js(`localStorage.removeItem('bmb:npub'); localStorage.removeItem('bmb:signer'); 1`);
@@ -921,14 +993,30 @@ await go('/admin');
 t.ok('the admin sees the rows', await waitFor(`document.querySelectorAll('[data-admin-playlist]').length >= 3`, 30000));
 const ids = await adminIds();
 t.ok('rows are newest first (B1, A2, A1 in that order)', ids.indexOf(pb1.id) < ids.indexOf(pa2.id) && ids.indexOf(pa2.id) < ids.indexOf(pa1.id), ids.join(','));
+// The fallback list: Podcast Index does not list a localhost feed, so A1 is in it, with
+// its feed address, COPY and PI's own form (Chad adds it by hand; the form has a captcha).
+t.ok('admin: the Not in PI tab opens', await tabTo('Not in PI'));
+t.equal('admin: one section at a time: no playlist row on the Not in PI tab', await js(`document.querySelectorAll('[data-admin-playlist]').length`), 0);
+t.ok('admin: "Not in Podcast Index" lists a playlist PI does not list', await waitFor(`!!document.querySelector('[data-admin-unlisted="${pa1.id}"]')`, 10000),
+  await js(`document.querySelector('[data-testid=admin-pi-unknown]')?.innerText ?? 'no unknown note'`));
+t.equal('admin: an unlisted row: its feed address, COPY, and the PI form in a new tab',
+  await js(`(() => { const li = document.querySelector('[data-admin-unlisted="${pa1.id}"]'); const a = li.querySelector('a');
+    return [li.innerText.includes(${JSON.stringify(communityFeed(pa1.id))}), [...li.querySelectorAll('button')].some((b) => b.textContent.trim() === 'COPY'),
+      a && [a.href, a.target, a.rel, a.textContent.trim()], li.innerText.includes('not told yet')]; })()`),
+  [true, true, ['https://podcastindex.org/add', '_blank', 'noopener noreferrer', 'OPEN PI FORM →'], true]);
+t.ok('admin: back to the Playlists tab', await tabTo('Playlists'));
+t.ok('admin: the rows are there again', await waitFor(`document.querySelectorAll('[data-admin-playlist]').length >= 3`, 5000));
 const rowText = await js(`document.querySelector('[data-admin-playlist="${pa1.id}"]').innerText`);
 t.ok('a row: title, 12 songs, a short npub', rowText.includes(A1) && rowText.includes('12 songs') && rowText.includes('npub1'), rowText);
 t.ok('a row: DELETE and BAN MAKER', await js(`!!${rowBtn(pa1.id, 'DELETE')} && !!${rowBtn(pa1.id, 'BAN MAKER')}`));
 // A localhost cover is refused by the proxy in dev (safeFetch) and the thumb falls back, so the request is the proof.
 t.ok('a row: the cover is asked of /api/art first', await waitFor(`performance.getEntriesByType('resource').some((e) => e.name.includes('/api/art?url=') && e.name.includes(${JSON.stringify(encodeURIComponent(pa1.id))}))`, 15000));
-t.ok('the Banned list is there', (await body()).includes('Banned'));
-t.ok('admin: no horizontal overflow', await overflowFree());
 t.equal('admin: every control at least 24 x 24', await tooSmall('main button, main a', 24, 24), []);
+t.ok('admin: no horizontal overflow', await overflowFree());
+t.ok('the Banned tab is there', await tabTo('Banned'));
+t.ok('and says no one is banned', await waitFor(`document.querySelector('main')?.innerText.includes('No one is banned.')`, 5000));
+t.ok('admin: the tab is in the URL', await js(`location.hash === '#banned'`));
+await tabTo('Playlists');
 
 // DELETE asks first
 await click(rowBtn(pa1.id, 'DELETE'));
@@ -960,7 +1048,7 @@ const publishRefused = async (title) => {
 };
 const unbanFirst = async () => {
   await as(ADMIN_SK, adminPk);
-  await go('/admin');
+  await go('/admin#banned');
   if (!(await waitFor(`document.querySelectorAll('[data-admin-ban]').length === 1`, 30000))) return false;
   await click(byText('UNBAN'));
   return waitFor(`document.querySelectorAll('[data-admin-ban]').length === 0`, 20000);
@@ -978,11 +1066,14 @@ t.ok('with BAN AND DELETE ALL, BAN ONLY and CANCEL', await js(`['BAN AND DELETE 
 t.ok('the dialog names the maker by short npub too', await js(`document.querySelector('[role=dialog]').innerText.includes('npub1')`));
 t.equal('the three buttons are at least 24 x 24', await tooSmall('[role=dialog] button', 24, 24), []);
 await click(inDialog('BAN ONLY'));
+await waitFor(`document.querySelector('[data-testid=admin-note]')?.textContent === 'Banned.'`, 20000);
+await tabTo('Banned');
 t.ok('BAN ONLY: the maker is in the Banned list', await waitFor(`document.querySelectorAll('[data-admin-ban]').length === 1`, 20000));
+t.equal('a banned row has UNBAN at least 24 x 24', await tooSmall('[data-admin-ban] button', 24, 24), []);
+await tabTo('Playlists');
 t.equal('BAN ONLY: both playlists stay in the admin list', [(await adminIds()).includes(pa2.id), (await adminIds()).includes(pa4.id)], [true, true]);
 t.equal('BAN ONLY: both feeds still answer 200', [(await fetch(communityFeed(pa2.id))).status, (await fetch(communityFeed(pa4.id))).status], [200, 200]);
 t.equal('BAN ONLY: both stay on /playlists', await onPlaylists([A2, A4]), [true, true]);
-t.equal('a banned row has UNBAN at least 24 x 24', await tooSmall('[data-admin-ban] button', 24, 24), []);
 t.ok('BAN ONLY: the maker PUBLISH is refused', await publishRefused(`e2e admin A3 ${tag}`));
 t.ok('UNBAN after BAN ONLY', await unbanFirst());
 
@@ -992,7 +1083,10 @@ await waitFor(`document.querySelector('[data-admin-playlist="${pa4.id}"]')`, 300
 await click(rowBtn(pa2.id, 'BAN MAKER'));
 await waitFor(`document.querySelector('[role=dialog]')`);
 await click(inDialog('BAN AND DELETE ALL'));
+await waitFor(`document.querySelector('[data-testid=admin-note]')?.textContent.startsWith('Banned.')`, 20000);
+await tabTo('Banned');
 t.ok('BAN AND DELETE ALL: the maker is in the Banned list', await waitFor(`document.querySelectorAll('[data-admin-ban]').length === 1`, 20000));
+await tabTo('Playlists');
 t.equal('BOTH of the maker playlists are gone from the admin list', [(await adminIds()).includes(pa2.id), (await adminIds()).includes(pa4.id)], [false, false]);
 t.ok('the other maker is untouched', (await adminIds()).includes(pb1.id));
 t.equal('BOTH feeds answer 410', [(await fetch(communityFeed(pa2.id))).status, (await fetch(communityFeed(pa4.id))).status], [410, 410]);

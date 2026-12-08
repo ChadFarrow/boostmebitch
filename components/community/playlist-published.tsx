@@ -1,5 +1,6 @@
 'use client';
 
+import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useApp } from '@/lib/store';
 import { CopyLinkButton } from '@/components/copy-link-button';
@@ -7,6 +8,44 @@ import { RowThumb } from '@/components/chapter-ui';
 import { artCandidates } from '@/lib/util';
 import { communityPlaylistToPodcast } from '@/lib/util';
 import type { CommunityPlaylistSummary } from '@/lib/community/rules';
+
+/** When the status line asks Podcast Index again after the first answer, in ms from mount. */
+const PI_RECHECK_AT = [10_000, 30_000, 90_000];
+
+/**
+ * Is this feed in Podcast Index? `undefined` while the first answer is out; a PI
+ * feed id when it is listed; `null` when it is not, or when no answer came (a 429,
+ * a 5xx, offline). The server announced the feed at PUBLISH (lib/community/
+ * pi-notify.ts) and PI takes some minutes to list a new one, so a miss is asked
+ * again at 10 s, 30 s and 90 s, then the line stays as it is. Never an error: the
+ * playlist works without PI.
+ */
+function usePiFeedId(feedUrl: string): number | null | undefined {
+  const [id, setId] = useState<number | null | undefined>(undefined);
+  useEffect(() => {
+    let live = true;
+    let found = false;
+    setId(undefined);
+    const ask = () => {
+      if (!live || found) return;
+      fetch(`/api/by-guid?url=${encodeURIComponent(feedUrl)}`, { cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((j: { podcast?: { id?: unknown } } | null) => {
+          const n = j?.podcast?.id;
+          // A positive id is PI's; the RSS fallbacks elsewhere mint negative ones.
+          const pi = typeof n === 'number' && Number.isInteger(n) && n > 0 ? n : null;
+          if (pi) found = true;
+          // A later miss never hides an id an earlier answer gave.
+          if (live) setId((cur) => pi ?? (typeof cur === 'number' ? cur : null));
+        })
+        .catch(() => { if (live) setId((cur) => (typeof cur === 'number' ? cur : null)); });
+    };
+    ask();
+    const timers = PI_RECHECK_AT.map((ms) => setTimeout(ask, ms));
+    return () => { live = false; timers.forEach(clearTimeout); };
+  }, [feedUrl]);
+  return id;
+}
 
 /**
  * Screen 5: the playlist is live. `summary` is what the owner listing says about
@@ -35,6 +74,7 @@ export function PlaylistPublished({
   onEdit: () => void;
 }) {
   const router = useRouter();
+  const piFeedId = usePiFeedId(feedUrl);
   const selectPodcast = useApp((s) => s.selectPodcast);
   const setShowOrigin = useApp((s) => s.setShowOrigin);
 
@@ -96,6 +136,31 @@ export function PlaylistPublished({
           Paste this address into any Podcasting 2.0 app to follow the playlist. It updates when you edit it.
         </p>
       </div>
+
+      <p
+        className="mt-6 max-w-xl text-xs leading-relaxed text-muted"
+        data-testid="pi-listing"
+        data-pi={piFeedId === undefined ? 'checking' : piFeedId ? 'listed' : 'waiting'}
+        role="status"
+      >
+        {piFeedId === undefined ? (
+          'Checking Podcast Index…'
+        ) : piFeedId ? (
+          <>
+            In Podcast Index.{' '}
+            <a
+              href={`https://podcastindex.org/podcast/${piFeedId}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="btn-ghost btn-compact mt-2 inline-flex"
+            >
+              OPEN IN PODCAST INDEX →
+            </a>
+          </>
+        ) : (
+          'Podcast Index: waiting. A new playlist can take some minutes to show there.'
+        )}
+      </p>
     </section>
   );
 }

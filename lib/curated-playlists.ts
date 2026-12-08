@@ -35,8 +35,9 @@ export const MUSICL_PUBLISHER_URL =
  * The feed above is ChadF's and lists what ChadF publishes. These are not his,
  * they span two hosts and four authors, and **no publisher feed lists them**:
  * v4vmusic.com publishes none — measured, `/publisher.xml`, `/feed.xml` and
- * `/playlists.xml` all 404 and `/api/playlists` answers 401 — so the zero-deploy
- * road this module prefers genuinely does not exist for them.
+ * `/playlists.xml` all 404 and `/api/playlists` answers 401 (with `?public=true`
+ * it answers a JSON listing to pick from, not a feed) — so the zero-deploy road
+ * this module prefers genuinely does not exist for them.
  *
  * **They are a separate collection rather than extras appended to ChadF's.**
  * The previous arrangement (`EXTRA_PLAYLIST_URLS`) appended them to that feed's
@@ -45,14 +46,26 @@ export const MUSICL_PUBLISHER_URL =
  * out of the publisher feed itself. Two collections cost one more heading; one
  * collection costs somebody else's credit.
  *
- * Named for what it IS, never for a host: the Lightning Thrashes entry is on
- * cdn.kolomona.com, so "v4vmusic playlists" would have been false on screen the
- * day it shipped.
+ * Named for what it IS, never for a host. Inside it the rows are grouped by the
+ * APP a playlist was made on (`COMMUNITY_PLAYLIST_APPS`, below), never by the
+ * host of its feed: three entries live on cdn.kolomona.com and one on
+ * ericpp.github.io, and every one of them is a v4vmusic.com playlist — its
+ * public list names all 17 (measured 2026-12-04). The two podtunes.app charts
+ * (added 2026-12-08) are the second app's.
  *
- * Keep this list SHORT. A URL in the codebase needs a deploy to change, and
- * every entry costs one `/api/search` call on load — that route's per-IP limit
- * is 60/min, shared with the search box on a household IP. Past ~15 entries
- * this wants a batch door rather than a fan-out.
+ * **The page reads the whole list in ONE request** (`/api/curated-playlists`),
+ * which resolves it on the server and is shared through the CDN. It used to be
+ * one `/api/search` call per entry, against that route's 60/min per-IP limit,
+ * and the list was held to about twelve for that reason. A URL in the codebase
+ * still needs a deploy to change, and `lib/curated-roster.ts` resolves the same
+ * list for search, so keep it to playlists someone chose (Chad's pick of
+ * 2026-12-04 took it to 17).
+ *
+ * **Consent: add only a playlist whose owner PUBLISHED a feed** (Chad,
+ * 2026-12-04: "I want to make sure these are meant to be shared"). On v4vmusic
+ * a feed exists only after the owner presses "Publish Playlist to RSS Feed?",
+ * and the public list (`/api/playlists?public=true`) then carries its
+ * `feedUrl`. Never build a feed for a playlist that has none.
  *
  * **A v4vmusic `/s/<n>` link is a WEB PAGE, not a feed.** It answers 200 with
  * HTML and no `<podcast:medium>`, so it looks addable and resolves to nothing;
@@ -82,9 +95,145 @@ export const COMMUNITY_PLAYLIST_URLS: readonly string[] = [
   // "Massif - Damn Your Idols" — Ashna, 26 tracks.
   'https://v4vmusic.com/playlist/7585c2bd-c334-4e1b-bd9e-8c957279a5c4.xml',
   // "Lightning Thrashes Playlist episodes 1 - 60" — Kolomona Myer AKA Sir
-  // Libre, 383 tracks. The one entry not on v4vmusic, and the reason this
-  // collection is not named after a host.
+  // Libre, 383 tracks. Its feed is on cdn.kolomona.com, but it is a v4vmusic.com
+  // playlist: the public list (`/api/playlists?public=true`) names it, id
+  // cme2swos50ihwli1xhfb2uz0a (measured 2026-12-04).
   'https://cdn.kolomona.com/podcasts/lightning-thrashes/playlists/001-to-060-lightning-thrashes-playlist.xml',
+  // Chad's pick from v4vmusic.com's public playlists (2026-12-04, "v4v ticked"),
+  // newest first. Each owner published the feed. Track counts are the feed's
+  // own remote items on that day.
+  // "In The Flow" — Two For Tunestr, 17 tracks.
+  'https://v4vmusic.com/playlist/b8362522-18ef-4fb4-8221-0e3d470c76d8.xml',
+  // "Nostr Gang" — Nostr Gang, 10 tracks. The one somebody asked BMB to add.
+  'https://v4vmusic.com/playlist/aa66cc11-ea7e-40c9-acfb-e78ef2b3ad14.xml',
+  // "For Sallyforth" — boo-bury, 34 tracks.
+  'https://v4vmusic.com/playlist/ef7bcfb7-68fc-400f-b953-6c547604c357.xml',
+  // "This Is: My Friend Jimi" — TJ Doerfel, 17 tracks.
+  'https://v4vmusic.com/playlist/2b93eb4b-99b1-4ef5-bee7-4c3483e89604.xml',
+  // "two four 'n six more" — Coinlaffs, 30 tracks.
+  'https://v4vmusic.com/playlist/a1e0d00d-67fd-4d4b-b1d8-1025f303d63e.xml',
+  // "Strange Love's Fav Tracks" — Strange Love, 10 tracks.
+  'https://v4vmusic.com/playlist/20b23a40-7adc-48c8-9281-9fcbb87814c0.xml',
+  // "BTCPhoto favorites" — BTCPhoto, 36 tracks.
+  'https://v4vmusic.com/playlist/c78c7559-8f06-4964-9d01-9fd17a0bac23.xml',
+  // "The College Years Playlist" — Herbivore Fan, 10 tracks. Its owner keeps the
+  // feed on ericpp.github.io, not on v4vmusic.
+  'https://ericpp.github.io/rss/herbivore_college_years.xml',
+  // "Best of Lightning Thrashes Playlist" — Sir Libre, 49 tracks.
+  'https://cdn.kolomona.com/podcasts/lightning-thrashes/playlists/best-of-lightning-thrashes-playlist-rss.xml',
+  // "Boostagram Ball Playlist 1 to 25" — 278 tracks.
+  'https://cdn.kolomona.com/podcasts/lightning-thrashes/playlists/001-to-025-boostagram-ball-playlist.xml',
+  // The two podtunes.app charts (Chad, 2026-12-08: "see if we can maybe add
+  // those to the community playlist ... if they're actual playlist"). Both are
+  // musicL feeds of remote items with a fixed <podcast:guid>, built by podtunes
+  // from its listeners' boosts and downloads and rebuilt every Friday 00:00 UTC,
+  // so the tracks change weekly and the URL and guid stay. Neither is in Podcast
+  // Index (measured 2026-12-08), so each row is an RSS preview. Their group is
+  // podtunes.app (`PODTUNES_PLAYLIST_URLS`, below), never v4vmusic.com.
+  // "podtunes Charts – Top 100 Tracks" — 77 tracks on 2026-12-08.
+  'https://podtunes.app/api/public/charts/tracks.xml',
+  // "podtunes Charts – Top 50 Singles" — 32 tracks on 2026-12-08.
+  'https://podtunes.app/api/public/charts/singles.xml',
+];
+
+/**
+ * The entries of `COMMUNITY_PLAYLIST_URLS` that were made on podtunes.app: its
+ * own group on `/playlists`. Each one is ALSO in that list, because the route
+ * and the search roster read only that list; `check:community` fails when an
+ * entry here is missing there, or a curated feed sits in two apps.
+ */
+const PODTUNES_PLAYLIST_URLS: readonly string[] = [
+  'https://podtunes.app/api/public/charts/tracks.xml',
+  'https://podtunes.app/api/public/charts/singles.xml',
+];
+
+/**
+ * The v4vmusic.com page of a curated playlist, by its feed URL: the row's credit
+ * line ("made on v4vmusic.com") links to it.
+ *
+ * Only the entries added from Chad's pick of 2026-12-04 carry one. The seven
+ * above them were on the site before, and Chad asked that an entry already
+ * listed stays as it is.
+ *
+ * A SEPARATE map, never a field on the array above: `scripts/e2e-device-favorites.mjs`
+ * reads that array as plain quoted strings, by position.
+ */
+export const COMMUNITY_PLAYLIST_SOURCES: Readonly<Record<string, string>> = {
+  'https://v4vmusic.com/playlist/b8362522-18ef-4fb4-8221-0e3d470c76d8.xml': 'https://v4vmusic.com/?playlist=cmwphrdls0p1iod01pl6nqa87',
+  'https://v4vmusic.com/playlist/aa66cc11-ea7e-40c9-acfb-e78ef2b3ad14.xml': 'https://v4vmusic.com/?playlist=cmq3tm4g2021eod0inlrfp476',
+  'https://v4vmusic.com/playlist/ef7bcfb7-68fc-400f-b953-6c547604c357.xml': 'https://v4vmusic.com/?playlist=cmpayn088057uod0iv8vaasbv',
+  'https://v4vmusic.com/playlist/2b93eb4b-99b1-4ef5-bee7-4c3483e89604.xml': 'https://v4vmusic.com/?playlist=cmofsioxo3kkrod0jp2m3sujn',
+  'https://v4vmusic.com/playlist/a1e0d00d-67fd-4d4b-b1d8-1025f303d63e.xml': 'https://v4vmusic.com/?playlist=cmknl4ld80045od0ivguql60f',
+  'https://v4vmusic.com/playlist/20b23a40-7adc-48c8-9281-9fcbb87814c0.xml': 'https://v4vmusic.com/?playlist=cmk2scunq06zwod0i3y3hlp6b',
+  'https://v4vmusic.com/playlist/c78c7559-8f06-4964-9d01-9fd17a0bac23.xml': 'https://v4vmusic.com/?playlist=cmja7hml407mhod0igtnv06no',
+  'https://ericpp.github.io/rss/herbivore_college_years.xml': 'https://v4vmusic.com/?playlist=cmffv869200v3od1ydva7dsf2',
+  'https://cdn.kolomona.com/podcasts/lightning-thrashes/playlists/best-of-lightning-thrashes-playlist-rss.xml': 'https://v4vmusic.com/?playlist=cme7uk1gb0056p91y8rkhctp1',
+  'https://cdn.kolomona.com/podcasts/lightning-thrashes/playlists/001-to-025-boostagram-ball-playlist.xml': 'https://v4vmusic.com/?playlist=cme2su0cv0hzcli1xm4kre8lo',
+};
+
+/**
+ * An app OTHER than this one where listeners make playlists: one group of the
+ * Community section on `/playlists`, headed "Made on <name>", with a link to
+ * where a listener makes a playlist there (Chad, 2026-12-04: "the separate apps
+ * are starting to let you make playlist, sort that between the boost me bitch
+ * playlist and the V for V music playlist. Just so people know").
+ *
+ * The playlists made on THIS app are not in it: they are the store's rows, and
+ * the page puts them first under the brand's own name.
+ */
+export interface PlaylistApp {
+  /** Stable key: the React key and the group's `data-playlist-app`. */
+  readonly id: string;
+  /** The app as it is written on screen, after "Made on". */
+  readonly name: string;
+  /**
+   * Where a listener makes a playlist on that app (https): its own make page when
+   * it has one, else its home page (Chad: "if there's not, then just put a link
+   * for v4vmusic.com").
+   */
+  readonly makeUrl: string;
+  /**
+   * The curated feeds made on that app, or listed there with the feed kept on
+   * another host. Every entry of `COMMUNITY_PLAYLIST_URLS` is in exactly one app
+   * (`check:community`).
+   */
+  readonly urls: readonly string[];
+}
+
+/**
+ * The outside apps, in the order the page shows their groups.
+ *
+ * **Grouped by where the playlist was MADE, never by the host of its feed**: the
+ * three cdn.kolomona.com feeds and the ericpp.github.io one are v4vmusic.com
+ * playlists. A row is matched to its app by `feedUrlKey`, because Podcast Index
+ * hands back its own spelling of a URL (`groupCommunityRows`).
+ *
+ * **Another app:** add an entry with its own `urls`, add those URLs to
+ * `COMMUNITY_PLAYLIST_URLS` (the route and the search roster read only that
+ * list), and leave them out of v4vmusic.com's list, as podtunes.app's are. Keep
+ * `COMMUNITY_PLAYLIST_URLS` an array of quoted strings:
+ * `scripts/e2e-device-favorites.mjs` reads it as text, by position.
+ */
+export const COMMUNITY_PLAYLIST_APPS: readonly PlaylistApp[] = [
+  {
+    id: 'v4vmusic',
+    name: 'v4vmusic.com',
+    // The page with the "Create Playlist" button, read from its page bundle on
+    // 2026-12-04 (its strings ask the listener to log in; not tried, since
+    // nothing is written to v4vmusic.com). `/playlists/new`, `/create` and
+    // `/my-playlists` all 404.
+    makeUrl: 'https://v4vmusic.com/playlists',
+    urls: COMMUNITY_PLAYLIST_URLS.filter((u) => !PODTUNES_PLAYLIST_URLS.includes(u)),
+  },
+  {
+    id: 'podtunes',
+    name: 'podtunes.app',
+    // Its "Your playlists" tab makes one: "Build your own mixes: create a
+    // playlist here or pick 'Add to playlist' on any track" (its page bundle,
+    // read 2026-12-08; nothing written there). `/playlists/new` and `/create` 404.
+    makeUrl: 'https://podtunes.app/playlists',
+    urls: PODTUNES_PLAYLIST_URLS,
+  },
 ];
 
 /**
@@ -104,9 +253,9 @@ export const COMMUNITY_PLAYLISTS_ON: boolean = process.env.NEXT_PUBLIC_COMMUNITY
  * SERVER ONLY: the reads that keep a PUBLISHED playlist working — its feed file and
  * cover (`/feeds/playlists/*`), playing it from its feed URL (`/api/playlist`), and
  * finding it by guid (`/api/by-guid`). On wherever the feature is on, and also on a
- * deploy with `COMMUNITY_FEEDS=on` and the feature off. Production runs that way so a
- * playlist made on beta already lives at its final Buddy address and plays on the
- * main site, while the maker stays on beta (Chad, 2026-11-12). The name has no
+ * deploy with `COMMUNITY_FEEDS=on` and the feature off. Production ran that way until
+ * the maker launched there (2026-12-02), and it is how to turn the maker off without
+ * losing the published feeds. The name has no
  * `NEXT_PUBLIC_` prefix, so a browser bundle always reads it as false.
  */
 export const COMMUNITY_FEEDS_ON: boolean = COMMUNITY_PLAYLISTS_ON || process.env.COMMUNITY_FEEDS === 'on';

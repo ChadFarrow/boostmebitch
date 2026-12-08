@@ -61,7 +61,8 @@
  * `podcast:publisher:guid:` target, which is neither the item nor its show, and
  * a note tagging all three (a real shape, below) must not resolve to it.
  */
-import { episodeLinkInNote, landingLinksInNote, noteOwnItemGuid } from '../lib/util.ts';
+import { episodeLinkInNote, landingLinksInNote, noteOwnItemGuid, notePageLine, noteSiteLine, withoutSiteDomainLine } from '../lib/util.ts';
+import { BRANDS } from '../lib/brand.ts';
 import { replayVectors } from './replay-vectors.mjs';
 
 let failures = 0;
@@ -97,6 +98,35 @@ function checkLanding(label, tags, body, expected, { alsoNaive = false } = {}) {
   compare(label, landingLinksInNote(tags, body), expected);
   vectors.push({ label, kind: 'landing', args: [tags, body], alsoNaive });
 }
+
+/**
+ * The same, for `withoutSiteDomainLine`: the body our card prints for a boost
+ * note we published, without the line naming our site by its host.
+ */
+function checkSiteLine(label, body, expected, { alsoNaive = false } = {}) {
+  compare(label, withoutSiteDomainLine(body, OUR_DOMAINS), expected);
+  vectors.push({ label, kind: 'siteLine', args: [body, OUR_DOMAINS], alsoNaive });
+}
+/**
+ * The same, for `noteSiteLine`: the body's one link line, which the builder
+ * writes and `withoutSiteDomainLine` takes back off on our own card. One kind
+ * in one file, so the line one function writes is the line the other removes.
+ */
+function checkNoteLine(label, origin, playlistGuid, expected, { alsoNaive = false } = {}) {
+  compare(label, noteSiteLine(origin, playlistGuid), expected);
+  vectors.push({ label, kind: 'noteLine', args: [origin, playlistGuid], alsoNaive });
+}
+/**
+ * The same, for `notePageLine`: the link line of a note NOT heard on a
+ * playlist, since 2026-12-01 — the track's page with no scheme.
+ */
+function checkPageLine(label, origin, show, itemGuid, expected, { alsoNaive = false } = {}) {
+  compare(label, notePageLine(origin, show, itemGuid), expected);
+  vectors.push({ label, kind: 'pageLine', args: [origin, show, itemGuid], alsoNaive });
+}
+// As components/nostr-note-card.tsx builds it: each brand's origin host and
+// its bare domain.
+const OUR_DOMAINS = Object.values(BRANDS).flatMap((b) => [new URL(b.origin).host, b.domain]);
 
 function section(name) {
   console.log(`\n${name}`);
@@ -591,6 +621,155 @@ checkLanding(
 );
 
 // ---------------------------------------------------------------------------
+section('withoutSiteDomainLine — the one link a boost note has written since 2026-11-22');
+// ---------------------------------------------------------------------------
+
+// Built by the SHIPPING builder (publishBoostNote, 2026-11-22) against a local
+// relay: the body names the site by its host with no scheme, between the
+// sentence and the banner. The same word is in the banner's URL below it and,
+// for a signed-out boost, in the default sender name above it — so the whole
+// line goes, never an indexOf (removeUrl), which cut the sentence or the URL.
+const BANNER = 'https://www.boostmebitch.com/api/og/boost.png?art=https%3A%2F%2Fassets.podhome.fm%2Fa.jpg&title=Chad+and+Reeds+Podcast&sats=100';
+const SIGNED_IN = `⚡ Boost ⚡\n\nChadF and 33 others boosted 100 sats to Chad and Reeds Podcast via BoostMeBitch\n\nwww.boostmebitch.com\n\n${BANNER}`;
+const SITE_DEFAULT = `⚡ Boost ⚡\n\ngreat show\n\nboostmebitch.com user boosted 100 sats to Chad and Reeds Podcast via BoostMeBitch\n\nwww.boostmebitch.com\n\n${BANNER}`;
+const BUDDY_BANNER = BANNER.replace('boostmebitch', 'boostmebuddy');
+const BUDDY = `⚡ Boost ⚡\n\nboostmebuddy.com user boosted 100 sats to Chad and Reeds Podcast via BoostMeBuddy\n\nwww.boostmebuddy.com\n\n${BUDDY_BANNER}`;
+checkSiteLine('a signed-in note loses the host line, and only it', SIGNED_IN,
+  `⚡ Boost ⚡\n\nChadF and 33 others boosted 100 sats to Chad and Reeds Podcast via BoostMeBitch\n\n${BANNER}`);
+checkSiteLine('a signed-out note keeps "boostmebitch.com user" whole', SITE_DEFAULT,
+  `⚡ Boost ⚡\n\ngreat show\n\nboostmebitch.com user boosted 100 sats to Chad and Reeds Podcast via BoostMeBitch\n\n${BANNER}`);
+checkSiteLine('a Buddy note loses its own host line', BUDDY,
+  `⚡ Boost ⚡\n\nboostmebuddy.com user boosted 100 sats to Chad and Reeds Podcast via BoostMeBuddy\n\n${BUDDY_BANNER}`);
+// A message that IS the host, typed by the sender: the builder writes its line
+// after the message, so only the last one goes.
+checkSiteLine('a message line that is the host stays; the builder\'s line goes',
+  SITE_DEFAULT.replace('great show', 'www.boostmebitch.com'),
+  `⚡ Boost ⚡\n\nwww.boostmebitch.com\n\nboostmebitch.com user boosted 100 sats to Chad and Reeds Podcast via BoostMeBitch\n\n${BANNER}`);
+// A note from before 2026-11-22 (SALTY_BODY, verbatim off the relays) has no
+// host line, and the host inside its deep link and its banner is not one.
+checkSiteLine('an older note, with no host line, is left as it is', SALTY_BODY, SALTY_BODY);
+checkSiteLine('a body with no link at all is left as it is', '⚡ Boost ⚡\n\nChadF boosted 100 sats to X', '⚡ Boost ⚡\n\nChadF boosted 100 sats to X', { alsoNaive: true });
+
+// ---------------------------------------------------------------------------
+section('noteSiteLine — a song heard on a playlist links the playlist page (Chad, 2026-11-29)');
+// ---------------------------------------------------------------------------
+
+// Chad, 2026-11-29, on his boost of Daddy Government from the Hitsgiving 2026
+// playlist (note 8a1cf46d…): "could the link in the Nostr note go to the
+// playlist page and not just the sites page?" He chose the form with NO
+// scheme, so the 2026-11-22 rule still holds: no client draws a card for it.
+// The value is `?playlist=<guid>`, the link the playlist page itself writes
+// (`showLinkParam`).
+const BMB = Object.values(BRANDS).find((b) => b.origin.includes('boostmebitch')).origin;
+const BUDDY_ORIGIN = Object.values(BRANDS).find((b) => b.origin.includes('boostmebuddy')).origin;
+const HITSGIVING_2026 = 'b645bff1-f51b-5703-80c7-3a846b2c644e';
+checkNoteLine('no playlist: the host, as since 2026-11-22', BMB, null, 'www.boostmebitch.com', { alsoNaive: true });
+checkNoteLine('a playlist with no guid: the host (its feed URL is no short link)', BMB, '', 'www.boostmebitch.com', { alsoNaive: true });
+checkNoteLine('a playlist: the host and ?playlist=<guid>, no scheme', BMB, HITSGIVING_2026,
+  `www.boostmebitch.com/?playlist=${HITSGIVING_2026}`, { alsoNaive: true });
+checkNoteLine('a playlist BMB hosts: the Buddy origin', BUDDY_ORIGIN, HITSGIVING_2026,
+  `www.boostmebuddy.com/?playlist=${HITSGIVING_2026}`, { alsoNaive: true });
+checkNoteLine('a test origin keeps its port', 'http://localhost:3123', HITSGIVING_2026,
+  `localhost:3123/?playlist=${HITSGIVING_2026}`, { alsoNaive: true });
+// A podcast:guid is feed text. Unencoded, `&` starts a second parameter and
+// `#` ends the link, in a note nobody can edit.
+checkNoteLine('a guid with & and # is encoded', BMB, 'a&b#c',
+  'www.boostmebitch.com/?playlist=a%26b%23c');
+checkNoteLine('a guid with a space is encoded, so the link stays one word', BMB, 'a b',
+  'www.boostmebitch.com/?playlist=a%20b');
+// `readPlaylistParam` reads an http(s) value as a FEED URL, so a guid shaped
+// like one would open the wrong thing — or nothing.
+checkNoteLine('a guid shaped like a URL: the host', BMB, 'https://example.com/feed.xml', 'www.boostmebitch.com');
+// The page TRIMS the value before that test (`readPlaylistParam`), so the
+// builder reads the guid the same way: a space before a URL is still a URL
+// (security review, PR #739), and a guid with spaces round it is written as
+// the guid the page will look up.
+checkNoteLine('a URL-shaped guid behind a space: the host', BMB, ' https://example.com/feed.xml', 'www.boostmebitch.com');
+checkNoteLine('a guid with spaces round it is written trimmed', BMB, `  ${HITSGIVING_2026}\n`,
+  `www.boostmebitch.com/?playlist=${HITSGIVING_2026}`);
+checkNoteLine('a guid of spaces only: the host', BMB, '   ', 'www.boostmebitch.com');
+// The line is the one part of the body with no shed step (`SHEDS`): a long
+// guid goes to the host, never cut short.
+checkNoteLine('a guid longer than 64 characters encoded: the host, never cut', BMB, 'x'.repeat(65), 'www.boostmebitch.com');
+checkNoteLine('64 characters is still a link', BMB, 'x'.repeat(64), `www.boostmebitch.com/?playlist=${'x'.repeat(64)}`, { alsoNaive: true });
+
+// The card takes the line back off. Body of note 8a1cf46d… verbatim off the
+// relays (2026-11-29), with its host line written the new way: the same
+// sentence, Heard-on block, banner and quoted receipt.
+const HG_BANNER = 'https://www.boostmebitch.com/api/og/boost.png?art=https%3A%2F%2Fphafe.com%2Fwp-content%2Fuploads%2Frssfeed%2Fmusic%2Fmatt_finlay%2Fgovernment_approved_ep%2Fcover-150.jpg&title=Homegrown+Hits+-+Hitsgiving+2026+%28Episode+160%29&ep=Daddy+Government+-ft+Courage+Is+The+Cure+%5B432Hz%5D&sats=100';
+const HG_HEAD = '⚡ Boost ⚡\n\nChadF and 33 others boosted 100 sats to Daddy Government -ft Courage Is The Cure [432Hz] by Matt Finlay from Homegrown Hits - Hitsgiving 2026 (Episode 160) via BoostMeBitch\n\n🎧 Heard on Homegrown Hits - Hitsgiving 2026 (Episode 160)';
+const HG_TAIL = `${HG_BANNER}\n\nnostr:nevent1qvzqqqpxqupzqwpq7nlctpm5w5cv0l40u37pukfw8ns062ffknus0eq8zj7jdaqgqyt8wumn8ghj7un9d3shjtnswf5k6ctv9ehx2aqpzamhxue69uhhyetvv9ujuen0w4h8gctfdchxvmgqyz2ua9el4axslw8f5pdnqacyu5uapl9ght6ggwah5fzy06wv6rfgs04cva3`;
+checkSiteLine('a playlist note loses its playlist line, and only it',
+  `${HG_HEAD}\n\nwww.boostmebitch.com/?playlist=${HITSGIVING_2026}\n\n${HG_TAIL}`, `${HG_HEAD}\n\n${HG_TAIL}`);
+checkSiteLine('...on Buddy too',
+  `${HG_HEAD}\n\nwww.boostmebuddy.com/?playlist=${HITSGIVING_2026}\n\n${HG_TAIL}`, `${HG_HEAD}\n\n${HG_TAIL}`);
+// The whole line, as for the host: a sentence that mentions the link is text.
+checkSiteLine('a line that only starts with the playlist link stays',
+  `${HG_HEAD}\n\nwww.boostmebitch.com/?playlist=${HITSGIVING_2026} is great\n\n${HG_TAIL}`,
+  `${HG_HEAD}\n\nwww.boostmebitch.com/?playlist=${HITSGIVING_2026} is great\n\n${HG_TAIL}`);
+// Another site's playlist link is not ours to hide.
+checkSiteLine('another host\'s ?playlist= line stays',
+  `${HG_HEAD}\n\nwww.example.com/?playlist=${HITSGIVING_2026}\n\n${HG_TAIL}`,
+  `${HG_HEAD}\n\nwww.example.com/?playlist=${HITSGIVING_2026}\n\n${HG_TAIL}`);
+
+// ---------------------------------------------------------------------------
+section('notePageLine — any other note links the track\'s page (Chad, 2026-12-01)');
+// ---------------------------------------------------------------------------
+
+// Chad, 2026-12-01, on his boost to Sara Jade's "Under the Ice" (note
+// 163cd371…), read in Nostur: the post "didn't have a link to the track, it
+// just had a link to Boost Me Bitch dot com". He chose `link: plain` over
+// `https://`: no client draws a card for it. The parameter is the one the page
+// writes (`showLinkParam`): `?album=` for music, `?podcast=` for the rest.
+const UNDER_THE_ICE = 'c75ecbc8-b61c-42f9-a178-5cb4f3419171';
+const UNDER_THE_ICE_ITEM = 'f0c37e23-ab1a-470c-b0bd-11716d0eeb3e';
+const MUSIC = { podcastGuid: UNDER_THE_ICE, medium: 'music' };
+checkPageLine('Chad\'s note: the album and the track, no scheme', BMB, MUSIC, UNDER_THE_ICE_ITEM,
+  `www.boostmebitch.com/?album=${UNDER_THE_ICE}&episode=${UNDER_THE_ICE_ITEM}`);
+checkPageLine('a podcast episode says ?podcast=', BMB, { podcastGuid: UNDER_THE_ICE, medium: 'podcast' }, UNDER_THE_ICE_ITEM,
+  `www.boostmebitch.com/?podcast=${UNDER_THE_ICE}&episode=${UNDER_THE_ICE_ITEM}`, { alsoNaive: true });
+checkPageLine('no medium says ?podcast=', BMB, { podcastGuid: UNDER_THE_ICE }, UNDER_THE_ICE_ITEM,
+  `www.boostmebitch.com/?podcast=${UNDER_THE_ICE}&episode=${UNDER_THE_ICE_ITEM}`, { alsoNaive: true });
+checkPageLine('Buddy\'s origin on a Buddy note', BUDDY_ORIGIN, MUSIC, UNDER_THE_ICE_ITEM,
+  `www.boostmebuddy.com/?album=${UNDER_THE_ICE}&episode=${UNDER_THE_ICE_ITEM}`);
+checkPageLine('a show boost: the show\'s page', BMB, MUSIC, undefined, `www.boostmebitch.com/?album=${UNDER_THE_ICE}`);
+checkPageLine('an empty item guid: the show\'s page', BMB, MUSIC, '', `www.boostmebitch.com/?album=${UNDER_THE_ICE}`);
+checkPageLine('no feed guid: the host', BMB, { medium: 'music' }, UNDER_THE_ICE_ITEM, 'www.boostmebitch.com', { alsoNaive: true });
+// Both guids are feed text; an item guid is often a URL.
+checkPageLine('a URL item guid is encoded, so the link stays one word', BMB, MUSIC, 'https://example.com/ep 1?x=1#y',
+  `www.boostmebitch.com/?album=${UNDER_THE_ICE}&episode=https%3A%2F%2Fexample.com%2Fep%201%3Fx%3D1%23y`);
+checkPageLine('a feed guid with & is encoded', BMB, { podcastGuid: 'a&b', medium: 'music' }, 'i',
+  'www.boostmebitch.com/?album=a%26b&episode=i');
+// Never cut: past its cap a guid is left out, with the narrower page.
+checkPageLine('an item guid of 128 encoded is printed', BMB, MUSIC, 'g'.repeat(128),
+  `www.boostmebitch.com/?album=${UNDER_THE_ICE}&episode=${'g'.repeat(128)}`);
+checkPageLine('an item guid past 128 encoded: the show\'s page, never cut', BMB, MUSIC, 'g'.repeat(129),
+  `www.boostmebitch.com/?album=${UNDER_THE_ICE}`);
+checkPageLine('a feed guid past 64 encoded: the host, never cut', BMB, { podcastGuid: 'f'.repeat(65), medium: 'music' }, 'i',
+  'www.boostmebitch.com');
+// A playlist boosted as a show: `?playlist=`, read back by `readPlaylistParam`,
+// which takes an http(s) value as a feed URL.
+checkPageLine('a playlist show: ?playlist=', BMB, { podcastGuid: HITSGIVING_2026, medium: 'musicL' }, undefined,
+  `www.boostmebitch.com/?playlist=${HITSGIVING_2026}`);
+checkPageLine('a playlist show whose guid is shaped like a URL: the host', BMB,
+  { podcastGuid: 'https://example.com/feed.xml', medium: 'musicL' }, 'i', 'www.boostmebitch.com');
+
+// The card takes it back off: the WHOLE line, our host, `/?`, one of the three
+// show parameters, then one word. Chad's note's head, with the new line.
+const ICE_HEAD = '⚡ Boost ⚡\n\nThanks for trying out my musicsideproject.com site.\n\nChadF and 33 others boosted 333 sats to Under the Ice by Sara Jade from Under the Ice (Single) via BoostMeBitch';
+const ICE_LINE = `www.boostmebitch.com/?album=${UNDER_THE_ICE}&episode=${UNDER_THE_ICE_ITEM}`;
+checkSiteLine('a track note loses its track line, and only it', `${ICE_HEAD}\n\n${ICE_LINE}\n\n${BANNER}`, `${ICE_HEAD}\n\n${BANNER}`);
+checkSiteLine('...a podcast note too', `${ICE_HEAD}\n\n${ICE_LINE.replace('?album=', '?podcast=')}\n\n${BANNER}`, `${ICE_HEAD}\n\n${BANNER}`);
+checkSiteLine('...on Buddy too', `${ICE_HEAD}\n\n${ICE_LINE.replace('boostmebitch', 'boostmebuddy')}\n\n${BANNER}`, `${ICE_HEAD}\n\n${BANNER}`);
+checkSiteLine('a line that only starts with the track link stays',
+  `${ICE_HEAD}\n\n${ICE_LINE} is great\n\n${BANNER}`, `${ICE_HEAD}\n\n${ICE_LINE} is great\n\n${BANNER}`);
+checkSiteLine('another host\'s ?album= line stays',
+  `${ICE_HEAD}\n\n${ICE_LINE.replace('www.boostmebitch.com', 'www.example.com')}\n\n${BANNER}`,
+  `${ICE_HEAD}\n\n${ICE_LINE.replace('www.boostmebitch.com', 'www.example.com')}\n\n${BANNER}`);
+checkSiteLine('our host with another parameter stays',
+  `${ICE_HEAD}\n\nwww.boostmebitch.com/?feed=123\n\n${BANNER}`, `${ICE_HEAD}\n\nwww.boostmebitch.com/?feed=123\n\n${BANNER}`);
+
+// ---------------------------------------------------------------------------
 section('total replay against naive()');
 // ---------------------------------------------------------------------------
 
@@ -637,6 +816,38 @@ function naiveLanding(tags, body) {
   return (tags ?? []).filter((t) => t[0] === 'r').map((t) => t[1]);
 }
 
+/**
+ * The obvious wrong `withoutSiteDomainLine`: `removeUrl` (an indexOf) for each
+ * of our domains — what the card did for every other link it hid.
+ */
+function naiveSiteLine(body, domains) {
+  let text = body;
+  for (const d of domains) {
+    const at = text.indexOf(d);
+    if (at >= 0) text = (text.slice(0, at) + text.slice(at + d.length)).replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  }
+  return text;
+}
+
+/**
+ * The obvious wrong `noteSiteLine`: the guid written into the line as it came,
+ * whenever there is one — no encoding, no length limit, no URL test.
+ */
+/**
+ * The obvious wrong `notePageLine`: the `r` tag's spelling with its scheme cut
+ * off — `?podcast=` for every show, both guids as they came, no length limit.
+ */
+function naivePageLine(origin, show, itemGuid) {
+  const host = new URL(origin).host;
+  if (!show.podcastGuid) return host;
+  return `${host}/?podcast=${show.podcastGuid}${itemGuid ? `&episode=${itemGuid}` : ''}`;
+}
+
+function naiveNoteLine(origin, playlistGuid) {
+  const host = new URL(origin).host;
+  return playlistGuid ? `${host}/?playlist=${playlistGuid}` : host;
+}
+
 {
   const repr = (v) => {
     try {
@@ -647,8 +858,12 @@ function naiveLanding(tags, body) {
   };
   const call = (which, v) => {
     try {
-      const real = v.kind === 'ownItem' ? noteOwnItemGuid : v.kind === 'landing' ? landingLinksInNote : episodeLinkInNote;
-      const wrong = v.kind === 'ownItem' ? naiveOwnItem : v.kind === 'landing' ? naiveLanding : naive;
+      const real = v.kind === 'ownItem' ? noteOwnItemGuid : v.kind === 'landing' ? landingLinksInNote
+        : v.kind === 'siteLine' ? withoutSiteDomainLine : v.kind === 'noteLine' ? noteSiteLine
+        : v.kind === 'pageLine' ? notePageLine : episodeLinkInNote;
+      const wrong = v.kind === 'ownItem' ? naiveOwnItem : v.kind === 'landing' ? naiveLanding
+        : v.kind === 'siteLine' ? naiveSiteLine : v.kind === 'noteLine' ? naiveNoteLine
+        : v.kind === 'pageLine' ? naivePageLine : naive;
       return repr(which === 'real' ? real(...v.args) : wrong(...v.args));
     } catch (e) {
       // A wrong implementation is allowed to throw where the real one returns.

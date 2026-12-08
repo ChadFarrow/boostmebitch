@@ -23,6 +23,7 @@ import { backupReadRelays, resolvePublishRelays } from './relays';
 import { requireNip44, decryptWithTimeout, type DecryptPurpose } from './signer';
 import { encodeAmberSafe, decodeAmberSafe } from './amber-safe-text';
 import type { NostrIdentity } from './auth';
+import type { Event } from 'nostr-tools';
 
 export const WALLET_BACKUP_KIND = 30078;
 /**
@@ -90,20 +91,59 @@ export async function fetchEncryptedMnemonicDetailed(
   identity: NostrIdentity,
   purpose: DecryptPurpose,
 ): Promise<{ mnemonic: string | null; trustworthy: boolean }> {
+  const { event, trustworthy } = await readSparkBackup(identity);
+  return { mnemonic: await decryptSparkBackup(identity, event, purpose), trustworthy };
+}
+
+/**
+ * The Spark backup event as the relays hold it, NOT decrypted: the head half
+ * of {@link fetchEncryptedMnemonicDetailed}, for a caller that must look at the
+ * event before it spends a decrypt on it.
+ *
+ * The page-load restore is that caller (#736). The backup can carry
+ * `["status","retired"]` (OnlyBoosts writes it when the wallet is replaced or
+ * disconnected there), and a retired backup is not restored by itself — so
+ * the restore reads the tag first, and a signer is never asked to decrypt a
+ * seed that nothing will open. The tag is a plain tag, so this read asks no
+ * signer at all. See lib/nostr/spark-backup-state.ts.
+ *
+ * Hand the SAME event to {@link decryptSparkBackup}: a second read could
+ * return a different event than the one the decision was made on.
+ *
+ * `trustworthy` and the `expect` predicate are exactly the ones
+ * `fetchEncryptedMnemonicDetailed` documents above.
+ */
+export async function readSparkBackup(
+  identity: NostrIdentity,
+): Promise<{ event: Event | null; trustworthy: boolean }> {
   const { event, trustworthy } = await fetchLatestEventDetailed(
     backupReadRelays(identity),
     { kinds: [WALLET_BACKUP_KIND], authors: [identity.pubkey], '#d': [WALLET_BACKUP_D_TAG], limit: 1 },
     FEED_QUERY_MAX_WAIT_MS,
     { pubkey: identity.pubkey, kinds: [WALLET_BACKUP_KIND], dTag: WALLET_BACKUP_D_TAG },
   );
-  // An event with empty content is a tombstone (the shape `deleteEncryptedNwc`
-  // writes at the NWC coordinate; nothing writes one here today). It's the
-  // user's own latest word on this coordinate, so it's a *reliable* absence —
-  // trustworthy stays whatever the query reported, which is true by definition
-  // once an event is in hand.
-  if (!event || !event.content) return { mnemonic: null, trustworthy };
+  return { event, trustworthy };
+}
 
-  return { mnemonic: await decryptWithTimeout(identity.pubkey, event.content, purpose), trustworthy };
+/**
+ * Decrypt the seed out of an event {@link readSparkBackup} returned, or null
+ * when there is no event or it is an empty tombstone.
+ *
+ * An event with empty content is a tombstone (the shape `deleteEncryptedNwc`
+ * writes at the NWC coordinate; nothing writes one here today). It is the
+ * user's own latest word on this coordinate, so it is a *reliable* absence.
+ * A decrypt failure or timeout on an event that exists REJECTS, as the read
+ * always has — see the note on {@link fetchEncryptedMnemonicDetailed}.
+ * `purpose` passes straight through to `decryptWithTimeout`: never hardcode one
+ * here (signer-rules.md).
+ */
+export async function decryptSparkBackup(
+  identity: NostrIdentity,
+  event: Event | null,
+  purpose: DecryptPurpose,
+): Promise<string | null> {
+  if (!event || !event.content) return null;
+  return decryptWithTimeout(identity.pubkey, event.content, purpose);
 }
 
 /**

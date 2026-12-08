@@ -29,6 +29,7 @@ NIP-07 perms ever requested: `getPublicKey`, `signEvent`, `nip04.{en,de}crypt` a
 - **`fetchLatestEventDetailed`** returns `{ event, trustworthy }`; `fetchLatestEvent` is a thin wrapper, so callers that don't cache misses are unaffected.
 - `trustworthy` is a **signal, not a guarantee** — a relay that never connects doesn't hold nostr-tools' aggregate `oneose` open, so EOSE means "every *reachable* relay confirmed none." Same caveat as the kind:3 `ok` flag.
 - An event that arrives but won't parse **is** a cacheable miss — we heard back.
+- **A relay that CONNECTS and then says nothing stays in the denominator — and our own close at the deadline must not take it out.** Three outcomes per relay, three different counts (`perRelayRead`): never connected leaves `reached` (a dead default must not degrade every read); connected and refused with `CLOSED` before EOSE leaves it too (we learned nothing); connected, took the REQ and stayed silent stays `reached` and unanswered, which degrades the read. Until 2026-11-26 the third case read as the first: `finish()` closed every sub before resolving, and nostr-tools' `sub.close()` runs the sub's `onclose` synchronously — the "closed on us" branch — so every relay still silent at the deadline was dropped by our own hand, and an absence beside it read as trustworthy. That is the read `backupOverwriteVerdict` trusts before a derived Spark seed may replace the backup coordinate. The counts are now taken before the closes and `terminal` ignores anything after `settled`. Pinned by `npm run e2e:readtrust` (scripted relays that answer, hang, refuse and are absent), which `check:readtrust` cannot do under plain Node.
 - Same discipline as `fetchFollowList`'s `ok` and `resolveProfilesForNotes`' `firstHealthy`. **Apply it to any new negative cache.**
 
 **`resolvePublishRelays(identity)`** (`lib/nostr/relays.ts`) is the single source of truth for publish targets: `bmb:relays` override, else NIP-65 write relays **unioned with `DEFAULT_RELAYS`**, capped at 20. The union (not write-relays-*instead-of*) is deliberate — a user whose write relays are all dead/AUTH-gated was getting "published to 0/N relays" on a boost that paid. A manual override is used as-is.
@@ -66,6 +67,7 @@ Both surface `<FavoritesSyncNotice>`. Its wording names the consequence — "cou
 Two things fix it together, and neither is sufficient alone:
 
 - **`bmb:wrelays:<npub>` caches the resolved write set**, and `resolvePublishRelays` falls back to it whenever `identity.writeRelays` is absent. That covers every caller at once rather than asking each to remember, which is the same reason the sanitize step lives there. The live NIP-65 answer always wins over the cache — a user who narrows their write set must not keep publishing to relays they just dropped — and an empty answer is never cached, since `fetchRelayList` returns the same `null` for "no kind:10002" and "nothing answered".
+- **`fetchRelayList` asks `DEFAULT_RELAYS ∪ PROFILE_RELAYS` (purplepag.es), never the defaults alone.** On a device or origin with no cached write set, its answer is the ONLY way the write set exists, and every read above falls back to the defaults without it. It queried the defaults alone until 2026-11-23, and on a new Vercel preview origin the owner's Spark backup — on two of his four write relays, none of them a default — read as *"No backup found on your write relays."*: damus failed to connect, nos.lol hung, and primal and fountain did not hold his kind:10002. purplepag.es held it and sent EOSE in under a second, a miss included, so it costs no wait (`querySync` already waits for the slowest default). The figures are in the comment above `fetchRelayList`.
 - **Hydration awaits the write set when this device has no cached one.** That is a first-sign-in-per-account cost only, paid against a query already in flight, and it is what makes the cache exist in the first place. Every later load starts wide immediately.
 
 **A new read of a shared, replaceable, multi-writer event inherits this: pass the publish relay set explicitly, and treat a missing one as a reason to wait rather than a reason to narrow.** `fetchFavoritesList` already refuses to default its `queryRelays` for exactly this reason; `fetchMutedPubkeys` still has a default, and the hydrator now overrides it.
@@ -469,6 +471,7 @@ An `i` tag is `['i', feedId, itemId]`, and **position 2 is optional**:
 | `['i', 'podcast:guid:<uuid>']` | a **feed favorite**. Two elements |
 | `['i', 'podcast:guid:<uuid>', 'podcast:item:guid:<guid>']` | **item `X` of feed `F`**. Three elements, and it names its own feed |
 | `['i', 'podcast:item:guid:<guid>']` | **legacy** item — belongs to the **most recently opened** feed group |
+| `['i', 'podcast:item:guid:<guid>', <url hint or ''>, 'podcast:guid:<uuid>']` | **item first** (the review's NIP-73 layout): item `X` of feed `F`, the feed at position 3. Read always; never written by this app. See below |
 | `['i', 'podcast:publisher:guid:<uuid>']` | an artist. Belongs to no feed, and this app carries one without originating it |
 | `['k', kind]` | trailing, **one per distinct kind** — ignored entirely on read |
 
@@ -489,6 +492,49 @@ but `podcast:item:guid:` is defined there today, so an entry carrying something
 else belongs to a writer newer than us. Carry the whole tag; reading it as a
 two-element feed entry turns their entry into a followed show.
 
+**Item first: READ it, do not WRITE it.** Relays index the FIRST value of a
+tag only (NIP-01), and NIP-73 makes the second a URL hint. The layout above puts
+the FEED first, so `#i podcast:item:guid:X` finds no list that saved episode X,
+`#i podcast:guid:F` finds every list with one episode of F as if it followed F,
+and its `k` names `podcast:item:guid` while every indexed value is a
+`podcast:guid` — all three measured on a strfry test relay (2026-12-05; the
+script and the report are on PR #815, a draft that never merges). The
+2026-11-29 review of the spec proposes `['i', item, <url hint>, feed]`
+(finding 2). This app READS it (`itemFirstPair`) as an item node of the feed at
+position 3 and carries it byte for byte, but never WRITES it: the reference
+merge and onlyboosts take any item-first tag longer than two elements for legacy
+and re-file it under the album above it (finding 3), so a real list written in
+it is damaged by the next publish of either. Writing it is a spec change at
+PC20-Nostr first, every reader before any writer.
+**Legacy is EXACTLY two elements**: an item-first tag with a URL hint and no feed
+is a valid NIP-73 tag that names no feed, and it is carried, never placed.
+
+Before this, the reader carried an item-first tag (as `loose`) and nothing else:
+it rendered as an episode with no show, `entryKind` read its `''` URL hint as the
+identifier and answered null (no `k` tag, and its whole `medium` run left
+unbanded), and `countRemoval` keyed it by the feed at its last position, so two
+episodes of one feed counted as one entry. `check:favsync` ("Item first") pins
+each of those.
+
+**`created_at` is `max(now, read + 1)`** (`nextCreatedAt`; review finding 1).
+NIP-01 keeps the newest replaceable event, so a device whose clock is behind the
+writer it read signs an event the relays discard. Measured on strfry (PR #815):
+it answers that write `OK false "replaced: have newer event"`.
+**That honest answer does not protect the list.** `assertPublished` needs ONE
+acceptor, and publish sets are partial: a relay holding a stale copy answers
+`OK true` to the same write, the baseline is recorded, and the next read takes
+the newer list from the relay that refused — the favorite is gone with no error.
+Signing after the read removes the case for every copy the read SAW: a relay
+the read did not reach can still hold a newer list, and nothing here can date
+past what it never saw. On an equal
+`created_at` the relay keeps the LOWEST id, and so does `fetchLatestEventDetailed`
+now (`supersedes` in `read-trust.ts`, pinned by `check:readtrust`); it compared
+the time alone, so two devices could each take a different event for the list. Not done:
+the review's "warn and do not publish when the read is far in the future" — that
+needs a user-visible `PublishReason`, and strfry already refuses a `created_at`
+more than 900 s ahead (`invalid: created_at too late`), which surfaces as a
+degraded publish.
+
 **This app ships stages 2 and 4 of the migration; stage 3 is deliberately not
 done.** It reads and writes the three-element form, rewrites a legacy item once,
 claims the (feed, item) pair, and bands each run. A placement feed entry already
@@ -499,7 +545,7 @@ names its own feed and needs no group above it to place it.
 **A reader still on stage 0 misreads every item entry we write**, taking
 `podcast:guid:F` at position 1 and showing a followed show where one saved
 episode was meant. That is a deploy-order dependency on StableKraft rather than a
-code one. `scripts/conformance.mjs` records which vectors are red and why — 28 of 31 green, and the three reds are old ones, not this migration's.
+code one. `scripts/conformance.mjs` records which vectors are red and why — 29 of 32 green, and the three reds are old ones, not this migration's.
 
 **Carry the whole tag, never rebuild it from the model.** A `FeedGroup` records
 the `i` tags it was read from (`feedTag`, `itemTags`) and an `ItemEntry` records
@@ -1085,6 +1131,31 @@ Any new caller that writes durable state on the strength of a cycle inherits
 this — it is `assertPublished`'s rule one layer up, and the same reason that one
 exists.
 
+**And a `null` is ALSO "nothing to say" — so a caller that reports the result
+reads `syncFavoritesNowDetailed`, never the bare `null`.** When the relay already
+holds exactly these bytes, `syncFavorites` records the baseline through
+`onSynced` and returns `null` too. `syncFavoritesNowDetailed` and
+`withdrawThisDevice` answer a `FavoritesCycleOutcome` — `published`,
+`unchanged` or `refused` (with the reason) — told apart by which callback the
+cycle called: every return path calls exactly one, or neither when it refuses
+before reading, and "unchanged" is a claim only `onSynced` may make. The switch
+half of the privacy dialog discarded the answer (full-code review 2026-11-19,
+finding 14): a refused move closed the dialog while the entries stayed where
+they were — for a switch to Private, in plaintext, under a control reading
+Private. A refused move now keeps the dialog open with the reason; the mode
+stays recorded (reverting it would publish the next heart under the mode the
+person left) and every later cycle retries the move.
+
+**The dialog's "hold" is reported SYNCHRONOUSLY, before the mode is written.**
+`<FavoritesPrivacyPrompt>` closes itself once a mode exists, unless the dialog
+holds it. The hold used to be reported from an effect, which runs in the same
+commit as the mode write — and a parent's effect reads the state of its own
+render, so the prompt unmounted at the instant of Save, before the publish had
+answered. `apply` now calls `onBusyChange(true)` before `recordFavoritesPrivacy`,
+and the effect keeps the hold while an error is on screen.
+`npm run e2e:favrefusal` drives both (a fixture relay that answers REQs and
+refuses EVENTs); against the code before the fix, both scenarios fail.
+
 ### Module split
 
 `lib/nostr/favorites-list.ts` is the wire format, the merge, **and the private
@@ -1125,6 +1196,113 @@ stale `ok: true` gates the kind:3 publish path.)
 
 🚫 on a `<NoteCard>` mutes that author. Interoperates with Damus/Amethyst/Coracle. `MuteListState` (`lib/nostr/mutes.ts`) carries parallel **public** p-tags (event tags) and **private** p-tags (an encrypted JSON tag-array in `event.content`). New mutes go private (Damus default); when the private half cannot be opened, the read path parks the raw ciphertext in `unreadablePrivateContent` and the publish path passes it through verbatim — **we never destroy private mutes set in another client** — while new mutes degrade to public p-tags. Non-`p` tags (`e`, `t`, `word`) are preserved verbatim too.
 
+### A mute list belongs to one account, and the account can change mid-wait (#785)
+
+The store holds ONE mute list and ONE status, the publish waits 1.5 s, and the
+signer is whatever is active when it is asked. So a read or a publish that
+account A started kept going after the user switched to B: A's mutes and A's
+"couldn't open your private mute list" line appeared on B's screen, and A's list,
+signed by B's key, REPLACED B's list on the relays. Reproduced with an extension,
+a remote signer and a pasted key. Three guards, each owning its own checks in
+`npm run e2e:accountswitch`:
+
+- **`hydrateMutes` returns when its account is no longer the store's `identity`**,
+  before it writes anything and again after the read. The store's identity and not
+  `storage.npub`, which another tab can change.
+- **`publishMuteList` takes a `MuteListOwner` and asks `signedIn()` before the
+  encrypt and again before the signature.** Signed out counts as no: a signer is
+  not asked after its account left.
+- **`signAndPublish({ owner })` compares the signature's pubkey and publishes
+  nothing on a mismatch** (`WrongSignerError`). It is the only one that sees an
+  extension or a remote signer change accounts by itself.
+
+**Mute, then switch inside the 1.5 s: the change is kept, not published under the
+wrong key, and not lost.** It is already saved under A, and the refusal calls
+`storage.muted.keepUnpublished`, which makes that copy newer than anything
+published so far. So A's next sign-in on this device takes the local-ahead branch
+and publishes it. Three details are load-bearing:
+
+- **The newer date.** Without it a change in the same second as A's previous
+  publish TIES with it, `nostrNewer` is a `>=`, and the change disappears with
+  nothing said.
+- **Only a change the USER made gets it, never a publish the load started.** A read
+  that nothing answered looks like "no event", so the load republishes a copy that
+  may be old. With a new date on it, A's next sign-in replaced a newer list from
+  A's other device.
+- **The timer is per account.** With one for all, B's first mute cancelled A's
+  waiting publish before it could be refused.
+
+Publishing during the sign-out instead was rejected: a remote signer is
+disconnected and a pasted key erased in the same press. The result is as if the
+change had gone out at the moment of the refusal: a list that another device
+publishes after that wins, and one it published before that does not.
+
+### A sign-out while a save is on its way asks first
+
+Chad, 2026-12-04, on the gap the section above left open for favorites and the
+settings backup: "make sure nothing's being saved while someone's logging out ...
+if a process is underway and someone tries to log out, maybe give them a
+warning". So `useSignOut` asks **"Still saving"** before anything else
+(`components/nostr-auth/saving-dialog.tsx`) whenever `savesPending()`
+(`lib/nostr/debounced-publish.ts`) says a save is still on its way. With nothing
+pending it asks nothing, and sign-out stays one press.
+
+- **What counts as pending.** Every delayed publish of an account's list goes
+  through `createScheduledPublish` — mutes, favorites, the settings backup, the
+  favorites privacy choice — and counts from the moment it is scheduled until
+  its publish settles. A signature `signAndPublish` waits for counts too, but
+  **only until the signer answers**: the relays' half cannot go out under another
+  account, and a slow relay must not stand in front of every sign-out. **A new
+  delayed publish uses `createScheduledPublish`, never a bare `setTimeout`**, or
+  sign-out cannot see it.
+- **Wait** starts every waiting save at once (`flushScheduledSaves`), then signs
+  out when nothing is pending. A signer that never answers would hold it
+  forever, so after 10 s the card says so and counts down, and **30 s after Wait
+  it signs out by itself**, as "Sign out anyway" does (Chad: "b"). Whoever
+  pressed Wait asked to be signed out, and on a shared device a hung signer must
+  not keep the account and its NWC credential signed in. **"Sign out anyway"
+  stays live throughout.** With a `'local'` signer the limit only ends the
+  wait: the sign-out then asks its erase confirm as always, and never erases the
+  key by itself. (A local signer signs in this tab, so in practice it never
+  reaches the limit.)
+- **Sign out anyway** cancels nothing. A waiting mute publish still fires, is
+  refused for the account that left, and stays saved on this device (the section
+  above). A waiting favorites or settings publish goes as it did before this
+  question existed: their owner checks are still "not yet".
+- **× (or Escape, or the backdrop)** keeps the account signed in; the save goes
+  on by itself.
+- **Each sign-out starts a new count** (`forgetPendingSaves`, Chad: "c"). A
+  signature the old signer never answered stays pending for the life of the tab,
+  so every later sign-out — another account's too — asked about it. Nothing is
+  cancelled: a waiting timer still fires and its run counts from then.
+- **A sign-out belongs to the account that pressed it.** The question and the
+  `'local'` erase confirm are waits, and the account can change during one (a
+  failed restore, a sign-in). Run on, the old sign-out stashed B's NWC URI under
+  A's npub — handed to A at A's next sign-in in that tab — signed B out and
+  revoked B's bunker pairing, with no press from B (review gate, PR #787). So the
+  question closes when the store's account changes, and `signout()` stops after
+  each wait unless the account is still the one that pressed, read from the
+  store.
+- **A sign-out nobody pressed asks nothing** (`signout({ ask: false })`).
+  `<NostrAuth>`'s focus check signs out when the extension reports another
+  account and then will not give it. The extension already holds the other key,
+  so "Wait" would sign the leaving account's list with it, and × would keep the
+  leaving account signed in over that key (review gate, PR #787). It goes at
+  once, as every sign-out did before the question existed.
+- **The question ends with its card.** When the menu that drew it unmounts, it
+  ends as × does. Left open, a "Wait" would sign out whenever the signer
+  answered, with no card, no countdown and no 30 s limit. A backstop: the
+  now-playing screen's × pops the card's history entry first, which closes the
+  question as × anyway (measured), and no press reaches the unmount itself.
+
+Pinned by `npm run e2e:signoutsaving`: nothing pending is one press; a pending
+mute and a pending favorite each reach the relay under the account's own key
+before the sign-out; "anyway" signs out at once; × stays signed in; a signer that
+never answers (the sign-out by itself at 30 s, then a next sign-out that asks
+nothing); the now-playing screen's menu, which shares `useSignOut`; an account
+change under an open question; the extension's account change, which signs out
+at once with no question; and the now-playing screen's × under "Wait".
+
 ### The private half is not NIP-04 — it is whatever the writer used
 
 NIP-51 originally specified NIP-04 for private list items and later moved them
@@ -1162,16 +1340,29 @@ app creates from nothing prefers NIP-44, which is what NIP-51 says today.
 
 ### A withheld private half now says so
 
-`<MutesSyncNotice>` (`components/mutes-sync-notice.tsx`, mounted beside
-`<FavoritesSyncNotice>` on `/` and `/favorites`) is the mute equivalent of the
-favorites notice, and closes the gap `docs/signers.md` had listed as missing.
+`<MutesSyncNotice>` (`components/mutes-sync-notice.tsx`, mounted in the account
+menu and beside `<FavoritesSyncNotice>` on `/favorites`) is the mute equivalent of
+the favorites notice, and closes the gap `docs/signers.md` had listed as missing.
+**It left the home page on 2026-12-03** (Chad: *"I think that signer message needs
+a better place also. It interrupts the sites home page"*, then *"A, put it in the
+account menu"*, from mock-ups of three places). A menu is closed most of the time,
+so the account button carries a dot while the list is shut, and its accessible name
+ends in "private mute list not opened": without the dot the withholding is silent
+again. It is the dot a disconnected signer has, and that one wins the name. The
+wait for the signer is `mutesLoading` in the store, not state in the notice: the
+notice unmounts with the menu, and a reopened menu offered the button a second time.
+`<FavoritesSyncNotice>` stays on `/`: it holds publishes that could replace the
+whole list, and the hearts it is about are on that page.
 It renders **only** when a private half exists and stayed shut — otherwise a
 permanent banner for every Amber and bunker user, which is how a notice stops
 being read.
 
 Two reasons, two sentences, because the user's next move differs.
-`'withheld'` means we chose not to ask (`unattendedDecryptOk()` is false), so
-nothing is broken and the control spends the prompt on purpose.
+`'withheld'` means we did not ask: we chose not to (`unattendedDecryptOk()` is
+false), or the session's bunker had not reconnected yet, in which case the half
+opens by itself when it does (`docs/signers.md`, "A bunker that answers after
+the read"). Either way nothing is broken and the control spends the prompt on
+purpose.
 `'private-unreadable'` means we asked and it did not open, which is worth a
 retry and may mean the signer does not implement the cipher the list uses. Both
 run `hydrateMutes(identity, 'user-initiated')` — the one path that spends a
@@ -1186,10 +1377,13 @@ screenshot beside the (correctly worded) mutes notice. The hydrator is the one
 place that knows whether `decryptPrivate` was true, so it maps the planner's
 answer to `'private-withheld'` when the decrypt was never attempted
 (`FavoritesSyncReason` in `lib/store.ts`), and the notice words that one as a
-choice with no ⚠. The control is the same `unlock` for both. What it does NOT
-yet do is remember an opened half across loads the way `privateHalfAlreadyOpened`
-does for mutes: an Amber user who unlocks sees the notice again on the next cold
-start, because `favorites-list.ts` carries no known-plaintext memory.
+choice with no ⚠. The control is the same `unlock` for both. Since 2026-12-06 it
+also remembers an opened half across loads, as `privateHalfAlreadyOpened` does
+for mutes: `readPrivateHalf` asks `plainCache` (`storage.favPrivatePlain`, the
+plaintext by its exact ciphertext) in place of the decrypt request, on any
+read that may decrypt — after the bunker wait and the cipher check, so a half
+that reads as open still means the signer is there. So an unchanged list asks the signer nothing, which is what made a
+bunker's default decrypt on load acceptable (see signers.md).
 
 ### A half we have opened once is not asked about again
 
@@ -1262,7 +1456,7 @@ re-sent, and the private mute survives. Neutering the predicate reproduces the
 user's exact sentence on the reload, which is how the assertion was proved to
 bite.
 
-Filtering is at render time (`<NoteCard>` early-returns null; feeds filter top-level + replies before mapping). `bmb:muted:<npub>` is `MuteListState` JSON; `lib/storage.ts` auto-promotes the legacy `{ pubkeys, otherTags }` shape on read. Account menu surfaces a collapsible "Muted accounts (N)" with kind:0 lookups firing only while expanded.
+Filtering is at render time (`<NoteCard>` early-returns null; feeds filter top-level + replies before mapping). It hides muted authors and, since 2026-11-26, muted words (see "Spam replies"). `bmb:muted:<npub>` is `MuteListState` JSON; `lib/storage.ts` auto-promotes the legacy `{ pubkeys, otherTags }` shape on read. Account menu surfaces a collapsible "Muted accounts (N)" with kind:0 lookups firing only while expanded.
 
 **A reconcile reads its local side AFTER the network round trip, never before it.** `hydrateMutes` took `storage.muted.get(npub)` as its first line and then awaited `fetchMutedPubkeys`, so every decision below was made against a snapshot taken up to ten seconds earlier — this hydration does not even *start* until the NIP-65 write set resolves (up to 4 s), then spends up to another 4 s on `fetchLatestEvent`, plus a NIP-04 decrypt. That window is not idle time: it is the user scrolling the feed the page has already painted, which is exactly when a spam account gets muted. A mute made in it was invisible to the reconcile, and both branches then wrote a state without it — to the store, so the note reappeared on screen a few seconds after being hidden, and to `bmb:muted:<npub>`, so it did not survive the reload either. The local-ahead branch also *republished* the loss, so the deletion propagated to the relays and to the user's other clients. Reported as "I keep muting this account but it keeps showing up", which is precisely what it does: the mute works, then a background promise undoes it. **Everything after the read is synchronous, so reading late closes the window rather than narrowing it** — a `setTimeout`-free tail is what makes that true, and a new `await` added below that line reopens the bug. `favorites-hydrator.ts` already reads its merge inputs (`localFavoriteEntries()`, `trustedBaseline()`) after its own await; mutes was the one that did not.
 
@@ -1319,7 +1513,7 @@ A **"Live on Nostr"** horizontal card row renders above the global feed on the b
 
 **Stream id is `<64hex pubkey>:<dTag>`** (the NIP-33 address tail), carried as `episode.guid`. Use the helpers in `lib/nostr/live-streams.ts` — `streamIdOf`, `parseStreamId` (validates the 64-hex pubkey), `isLiveStreamId` — and `streamChatAddr(streamId)` in live-chat.ts for the `30311:`-prefixed chat/zap `a`-tag. Don't inline `indexOf(':')`/`slice`/`/^[0-9a-f]{64}:/`.
 
-**Fetch + filter.** `fetchNostrLiveStreams()` queries kind:30311 over `LIVE_STREAM_RELAYS` (`DEFAULT_RELAYS` ∪ `wss://relay.zap.stream` + `wss://nostr.wine`, sanitized) within a 7-day `since`, dedupes replaceable events by address (newest `created_at` wins), then:
+**Fetch + filter.** `fetchNostrLiveEvents()` queries kind:30311 over `LIVE_STREAM_RELAYS` (`DEFAULT_RELAYS` ∪ `wss://relay.zap.stream` + `wss://nostr.wine`, sanitized) within a 7-day `since` and returns the RAW versions, `ended` ones included. `shapeLiveStreams` then dedupes replaceable events by address (newest `created_at` wins, `keepNewestVersions` in the import-free `lib/nostr/live-versions.ts`), and only THEN reads the status:
 
 - **Drops stale `live` events** older than `LIVE_FRESH_SECS` (2 h). An active 30311 is re-published while broadcasting, but most clients never publish the `ended` status — they just stop updating — so a stale `live` event is a dead broadcast. **Planned streams are exempt** (set once, ahead of time).
 - **Sorts upcoming-first**, then live; within each group newest `startsAt` first.
@@ -1361,6 +1555,7 @@ A **"Live on Nostr"** horizontal card row renders above the global feed on the b
 - **`fetchLatestStreamByPubkey` runs TWO queries — `authors: [pubkey]` AND `#p: [pubkey]`.** Platform-published streams (Shosho, zap.stream) are authored by the **platform's** key with the host in a `p` tag, so an authors-only query finds nothing for exactly the hosts most likely to hand out a share link. Host-role is checked client-side; no `#d` filter, same reasoning as `fetchLiveStreamByAddr`.
 - **`episode.liveHostPubkey` is what the share link is built from, never the stream id's author half** (`streamHostPubkey` — the NIP-53 `p` tag with role `host`, falling back to the event author). Building it from the address's pubkey points a platform-published stream's permanent link at the *platform*, so it would resolve to whatever that platform is streaming next.
 - **Offline is a first-class state, not a 404** — name, avatar, and a "Next: <title> — starts <time>" line when the latest event is `planned`. A bio link that 404s between broadcasts reads as broken.
+- **"Offline" is a CLAIM, so it needs a read that can be believed** (full-code review 2026-11-19). The two queries were `pool.querySync`, which resolves at the library's aggregate EOSE — and a failed connection fires that too, in milliseconds — so an offline phone or a relay outage read as an empty answer, and the page said the host *"isn't live right now"* while they were on air. They are `collectEventsDetailed` now, and `fetchLatestStreamByPubkey` returns `{ stream, trustworthy }`: a live stream in hand is its own proof; otherwise the absence holds only when BOTH reads are `complete`. With no believable read in three tries the page renders a third state, *"Couldn't reach the Nostr relays, so we can't tell whether they're live"*, with **↻ Try again**. A planned stream from an untrusted read still feeds the "Next:" line. Pinned by `npm run e2e:livepage` (on the old read, 5 of its checks fail).
 
 Retries up to 3× at 800 ms, breaking early on `live`, for the cold-relay timeout `/stream` hits too. V4V enrichment lands as a second `play()` with the **same `episode.id`**, so the hls attachment isn't torn down.
 
@@ -1787,20 +1982,34 @@ own. No count on list rows (one `#i` per row), and no list of who liked.
   - **No extra `k` tag.** `k` names the identifier's KIND, and both kinds are already declared by the show/episode pairs.
   - **A guid the note already tags is not repeated** — a `musicL` playlist row already IS the track. **An over-long guid is dropped, never truncated**: a truncated guid names a different item.
   - **Title and artist are feed text: flattened to one line and capped at 120 characters each.** A newline in a title would otherwise forge a second line of a note the SITE may sign.
-  - **A real note always fits the site-sign route, and past every real maximum the body gives way part by part — never the note.** `/api/nostr/site-sign` refuses the whole template past 5500 characters of body or 4096 of tag text. 5500 sits just above the largest REAL note, about 5,030 characters with every part at its maximum (`e2e:mentions` measures it and fails if the limit drifts 1,000 above): the modal's 250-character message with four typed mentions inline, 120 characters a name, a song inside an episode, eight mentions, links within 512, banner titles within 120 (the banner draws 47), and the summary receipt with three long relay hints. The hints are relays the user writes to, so they have no maximum; three like `wss://filter.nostr.wine/<npub>?broadcast=true` add ~390. `noteLink` leaves a link over 512 out of the body, the `r` tags and this site's show and item `i` hints — never cut; for the episode's page the next landing page stands in, and this site's own link is simply left out (the own-feed and track hints are not length-checked). BOOST ALL lists at most `BOOST_ALL_LISTED_MAX` (20) tracks by name, then `• and K more`; its sentence keeps the full count. It was 2000 until 2026-11-17, and a real note measured 2032 there — refused, RETRY NOTE with it. The limit still bounds the free text a stranger can have the site sign (`docs/security.md`), so it is not raised further. Past every real maximum the body gives way in `SHEDS` order: the banner line (its `imeta` goes with it), then the song, then the "by <artist>", then the receipt's `nostr:nevent` line — its `q` tag stays. One body still has no maximum: a message that repeats one @mention dozens of times, since each becomes a 69-character `nostr:npub`; the route refuses that one. The track's hints, then its tags, give way when the tags would pass 4096 (`SITE_SIGN_*` in `boost-notes.ts`, kept beside the route's numbers).
+  - **A real note always fits the site-sign route, and past every real maximum the body gives way part by part — never the note.** `/api/nostr/site-sign` refuses the whole template past 4800 characters of body or 4096 of tag text. 4800 sits just above the largest REAL note, about 4,234 characters with every part at its maximum, and BOOST ALL's at about 4,280 (`e2e:mentions` measures both and fails if the limit drifts 1,000 above the first): the modal's 250-character message with four typed mentions inline, 120 characters a name, a song inside an episode, eight mentions, the track's page as the one link at its longest (a 64-character feed guid and a 128-character item guid, `notePageLine`, since 2026-12-01; about 4,025 while the line was the site's host), banner titles within 120 (the banner draws 47), and the summary receipt with three long relay hints. It was 5500 until 2026-11-22, while the body still printed two links of up to 512 characters each and the largest note measured about 5,030. The hints are relays the user writes to, so they have no maximum; three like `wss://filter.nostr.wine/<npub>?broadcast=true` add ~390. `noteLink` leaves a link over 512 out of the `r` tag and every `i` hint — never cut, simply left out. **An `i` tag whose IDENTIFIER is over 512 is left out whole, with its `k`** (`noteITag`): an item guid is feed-chosen, often a URL, and has no maximum, and until 2026-11-26 one past 512 made the route refuse the whole note, on both paths. `e2e:mentions` runs every template it builds through the route's own `validateBoostTemplate`, not a copy of its numbers. BOOST ALL lists at most `BOOST_ALL_LISTED_MAX` (20) tracks by name, then `• and K more`; its sentence keeps the full count. It was 2000 until 2026-11-17, and a real note measured 2032 there — refused, RETRY NOTE with it. The limit still bounds the free text a stranger can have the site sign (`docs/security.md`), so it is not raised further. Past every real maximum the body gives way in `SHEDS` order: the Heard-on lines, the banner line (its `imeta` goes with it), then the song, then the "by <artist>", then the receipt's `nostr:nevent` line — its `q` tag stays. One body still has no maximum: a message that repeats one @mention dozens of times, since each becomes a 69-character `nostr:npub`; the route refuses that one. The track's hints, then its tags, give way when the tags would pass 4096 (`SITE_SIGN_*` in `boost-notes.ts`, kept beside the route's numbers).
   - **The live source is the SAME snapshot the boostagram's `remote_*` came from** (`liveTargetSnapshot()`, read once in `go()`), so the note and the boostagram name one song. A block the played-tracks list would not keep — the show's own default block, a host segment with no item — is not named (`isNotPlayed`, `lib/live-played.ts`).
   - **The artist is display text**, from `/api/remote-item` (`fetchRemoteItemParent`, shared with the played list) or the played list's own row. It is asked for while the wallet pays and waited for at most 2 s (`NOTE_ARTIST_WAIT_MS`); a miss drops only the "by <artist>" words. A playlist row's artist is looked up the same way (`PublishArgs.itemArtist`).
   - `contentOverride` (Boost-all) never gets the song — its summary names every track itself.
 - **A song played from a PLAYLIST: the sentence names the playlist as where it was found, and every link and hint names the song's OWN album** (Chad's spec `docs/superpowers/specs/2026-11-12-community-playlists-design.md`, "Boost notes from a playlist song", merged with the shared format on 2026-11-17). `noteContext` in `boost-notes.ts` runs `playlistBoostContext` (`lib/util.ts`, pinned by `check:community`) once per note: `container` is the playlist when it is a list medium and the song names another feed (guid-less RSS previews included), and `show` is the song's own feed (`ownShowOf`, an allowlist that carries none of the playlist's facts). Every rule follows from the container rule in CLAUDE.md:
   - **The words follow the shared format**: `boostSentence` gets the playlist as `show`, so a track on a playlist reads `to <track> by <artist> from <playlist>` (rule 3). The tags follow it too: the song's own `podcast:guid:` first (`itemFeedGuid`), then its `podcast:item:guid:`, then any track a split paid, then the playlist's `podcast:guid:` LAST with no `k` (rule 15). What reads which: `fetchPodcastNotes` (the playlist page's discussion, `<PodcastNostrFeed>`) asks `#i` for the playlist's guid and, for a playlist, nothing else, so without that last tag the note left that page; `fetchEpisodeNotes` asks the song's `podcast:item:guid:`; `nip73GuidsFromTags` (`discover.ts`) takes the FIRST `podcast:guid:` as the note's show; `inheritPodcastTags` (`interactions.ts`) copies every `podcast:` `i`/`k` onto a reply, so a reply is found on both pages too.
-  - **`show` wherever the note LINKS**: both landing links and their `r` tags, and the item's `i` hint — the album and the song, never the playlist's page with the song in it. The banner keeps the sentence's words (its small line is `from <playlist>`), and its art never takes the playlist's cover (`boostArtUrls`).
-  - **`🎧 Heard on <playlist> by nostr:<maker npub>`, ONE line and no link**, a block of its own under the sentence (one blank line between, the shared format's block rule) and before the landing links (`heardOnLines`). The playlist's link left the body on 2026-11-19 (Chad, on a beta note): a playlist page has no title of its own, so a client unfurled it to the site's general card. Its `i` tag still carries that link as its hint, and `check:notelink` still reads an older note that printed it. For ANY playlist container — ChadF's, the seven community feeds, BMB-hosted ones; no npub drops ` by …`. It names the playlist a second time ON PURPOSE: the spec asked for the line before the sentence named the playlist, and Chad decides its wording on beta. The maker is the playlist's first npub. `noteNpubs` (unchanged) `p`-tags it through `podcast` only while its cap of 4 leaves room after the episode's own npubs; the Heard-on line names the maker either way, and the trailing mention run (`withMentionRun`, `check:mentions`) does not print an npub the body already names. The playlist tag's hint is on `COMMUNITY_FEED_ORIGIN` for a playlist BMB hosts and on the note brand's origin for any other. It never becomes the unfurl: `episodeLinkInNote` takes only a podcast app's URL (`check:notelink` vector).
+  - **`show` wherever the note LINKS**: the deep link in its `r` tag, and the item's `i` hint — the album and the song, never the playlist's page with the song in it. The banner keeps the sentence's words (its small line is `from <playlist>`), and its art never takes the playlist's cover (`boostArtUrls`).
+  - **`🎧 Heard on <playlist> by nostr:<maker npub>`, ONE line and no link**, a block of its own under the sentence (one blank line between, the shared format's block rule) and before the site's host line (`heardOnLines`). The playlist's link left the body on 2026-11-19 (Chad, on a beta note): a playlist page has no title of its own, so a client unfurled it to the site's general card. Its `i` tag still carries that link as its hint, and `check:notelink` still reads an older note that printed it. For ANY playlist container — ChadF's, the seven community feeds, BMB-hosted ones; no npub drops ` by …`. It names the playlist a second time ON PURPOSE: the spec asked for the line before the sentence named the playlist, and Chad decides its wording on beta. The maker is the playlist's first npub. `noteNpubs` (unchanged) `p`-tags it through `podcast` only while its cap of 4 leaves room after the episode's own npubs; the Heard-on line names the maker either way, and the trailing mention run (`withMentionRun`, `check:mentions`) does not print an npub the body already names. The playlist tag's hint is on `COMMUNITY_FEED_ORIGIN` for a playlist BMB hosts and on the note brand's origin for any other. It never becomes the unfurl: `episodeLinkInNote` takes only a podcast app's URL (`check:notelink` vector).
   - **Boost All's `contentOverride` gets the Heard-on lines under its summary**; its summary's `from` is `podcast.title`, by the same rule as the sentence.
   - **The Heard-on lines give way FIRST** when a body would pass the site-sign cap (`SHEDS`): the sentence already names the playlist and its `i` tag records it. Then the banner, the song, the `by`, the receipt line, as above.
 - **A song from a playlist BMB HOSTS ON THE PRODUCTION BUDDY ORIGIN is shared in Buddy's words, on either deploy** (spec decision 17). Both modals compute `noteBrand = noteBrandFor(ctx.hosted, COMMUNITY_FEED_ORIGIN)` (`lib/brand.ts`, pinned on both deploys by `check:brand`): Buddy only when the playlist is hosted AND `COMMUNITY_FEED_ORIGIN === BRANDS.buddy.origin`. **A test store's playlist (a feed origin set to a test site) keeps the deploy's own words**: under Buddy's words an Anonymous note went to Buddy's PRODUCTION site-sign, signed by Buddy's real key, beside a Heard-on link to the test site (final review C1). The same one call is the note builder's default, the site route choice and the summary receipt's brand, which is a REQUIRED argument of `mintSummaryReceipt` so it cannot fall back to a second decision. They pass `brand` and `senderName: resolveSenderName(name, anonymous, noteBrand)` to the publish call ONLY; the boostagram keeps `resolveSenderName(name, anonymous)` and `app_name: BRAND.wireName`, because an artist's aggregator reads them to say which site paid (`check:brand` scans both modals for that). What `PublishArgs.brand` changes: the deep links and `i` hints, the banner origin (`/api/og/boost.png` on Buddy), the sentence's sender default (`boostmebuddy.com user`), **the sentence's `via <app>` and the `client` tag — one expression, `noteAppName`: the note brand's `wireName` when it is not this deploy's, else the boostagram's `app_name`.** That is the one place a note leaves the shared format's rule 7 (`via` = the boostagram's `app_name`): a Buddy-signed kind:1 that said `via BoostMeBitch` would carry the other brand's word forever. On the site path it changes the signer: `publishBoostNoteViaSite` asks `${brand.origin}` for BOTH the stamp (`/api/nostr/site-stamp`) and the signature (`/api/nostr/site-sign`), so Buddy's key signs, Buddy's address sells the stamp, and this deploy never holds the key. `mintSummaryReceipt({ …, brand })` asks the same deploy's `/api/nostr/zap-receipt-sign` and names its key. It quotes ANOTHER brand's answer only when that brand's pinned key signed it, so a note and the receipt it quotes always come from ONE deploy; this deploy's own answer needs no such test, because the stamp route's receipt check refuses a receipt its key did not sign. The receipt's NIP-73 URL hints are in the note's brand too (`receiptRefUrls`). `PublishArgs.brand` may be omitted; the builder then makes the same `noteBrandFor` decision itself. `<ShareNostrPicker brand>` names the account that will post.
-  - **All three cross-origin calls need Buddy to answer with CORS** (`lib/cross-brand-cors.ts`, allows `www.` and `beta.boostmebitch.com`; on `site-sign`, `site-stamp` and `zap-receipt-sign`). When Buddy cannot be reached, the stamp ladder signs the note with a one-time key and says so, like any other stamp failure — **never with this deploy's key**, which would sign Buddy's words with the other brand's. Beta leaves `NEXT_PUBLIC_COMMUNITY_FEED_ORIGIN` unset (`docs/ops.md`), so its playlists are on the Buddy origin and its notes for them ask Buddy's production routes too; `e2e:communitynote --test-origin` pins the test-origin case.
-- **Two `r` tags** when the URLs differ: a listen-link via `podcastLandingUrl` and a BMB deep-link via `bmbLandingUrl`. Both are appended to the body so readers see "listen elsewhere" and "boost back on BMB" as separate affordances. **Both take the `episode` and point at it when there is one** — a boost note about one episode that lands the reader on the show's front door makes them go hunt for it:
-  - `podcastLandingUrl` prefers the **episode's own page** (`Episode.link`, the RSS `<link>`), then **the item guid when it's an http(s) URL** — RSS defines `<guid>` as a permalink unless `isPermaLink="false"`, and plenty of feeds (Bowl After Bowl) use the episode page URL verbatim; we don't parse that attribute, so it's a heuristic that only runs when the feed published no `<link>` at all, where the alternative is dropping the reader on the show. Then `https://pod.link/<itunesId>`, `https://podcastindex.org/podcast/<feedId>`, the raw RSS URL. Those last three are show-level on purpose: neither pod.link nor PI has an episode URL constructible from a guid (pod.link's episode paths key on an id of their own).
+  - **All three cross-origin calls need Buddy to answer with CORS** (`lib/cross-brand-cors.ts`, allows `www.`, `beta.` and `alpha.boostmebitch.com`; on `site-sign`, `site-stamp` and `zap-receipt-sign`). When Buddy cannot be reached, the stamp ladder signs the note with a one-time key and says so, like any other stamp failure — **never with this deploy's key**, which would sign Buddy's words with the other brand's. Beta leaves `NEXT_PUBLIC_COMMUNITY_FEED_ORIGIN` unset (`docs/ops.md`), so its playlists are on the Buddy origin and its notes for them ask Buddy's production routes too; `e2e:communitynote --test-origin` pins the test-origin case.
+- **ONE link in the body, with no scheme: since 2026-12-01 the page of the track or episode the boost paid — `www.boostmebitch.com/?album=<feed guid>&episode=<item guid>` (`notePageLine`, `lib/util.ts`).** Chad, on his boost to Sara Jade's "Under the Ice" (note `163cd371…`), read in Nostur: the post *"didn't have a link to the track, it just had a link to Boost Me Bitch dot com"*, and Primal showed none either. From 2026-11-22 the body named only the host (below), and the track's page was only in the `r` tag and the `i` hints, which no client shows. **Primal links only `https?://` text** (`urlRegex`, primal-web-app `src/constants.ts`, read 2026-12-01), so this line is plain text there, as in Coracle, noStrudel, YakiHonne and Damus's timeline; it is a link in Nostur, Jumble and Amethyst, and in Damus's thread view. Offered `https://` — a link in every client, and a preview card of the track's page beside the banner in every client — Chad chose **`link: plain`**: no card, as 2026-11-22 decided. **The parameter is the one the page writes for itself** (`showLinkParam`): `?album=` for music, `?podcast=` for a podcast, `?playlist=` for a playlist boosted as a show; the `r` tag and the `i` hints keep `?podcast=`, and all three open the same show (`linkedShowGuid`). **Narrowest first, never cut**: the item's page; the show's page with no item guid, or one past `NOTE_ITEM_GUID_MAX` (128) encoded — an item guid is feed text and often a URL; the host when the show has no guid, its guid passes `NOTE_FEED_GUID_MAX` (64) encoded, or a playlist's guid is shaped like a URL (`readPlaylistParam`). Both guids are encoded. A song heard on a PLAYLIST keeps its playlist line, below. **Our own card hides it** (`withoutSiteDomainLine`): the whole line, our host, `/?`, one of `playlist`/`album`/`podcast`, then one word. Pinned by `check:notelink` (both functions, one replay), `e2e:mentions` section 5d (and the budget at the longest line), `e2e:notewording` sections 3, 4 and 7, and `e2e:feedbuttons` section 9.
+- **From 2026-11-22 to 2026-12-01: ONE link in the body, with no scheme: the note brand's host, `www.boostmebitch.com` (`siteLine`).** It is still the last fallback above, and what notes of those days carry. Chad, on a note in jumble.social that showed the show's art three times — a card for the listen link (`https://podcastindex.org/podcast/7968805`), a card for the deep link, and the banner: *"really I just want like the 100 sat Chad and Reed podcast art that Boost Me Bitch has, and then a link to Boost Me Bitch."* The banner stays, and so do the `p` tags and the trailing mentions. The listen link left the body and its `r` tag; the deep link left the body and is now the one `r` tag, beside the `i` hints. What seven clients do with each form, read from their source on 2026-11-22 (no test note was published):
+
+  | Client | an `https://…` URL | `www.boostmebitch.com` |
+  |---|---|---|
+  | Jumble | card (the last URL of each paragraph) | link, no card (`EmbeddedBareDomainParser`, since 2026-09-30: "never a preview card") |
+  | Amethyst | card for every URL (`automaticallyShowUrlPreview` defaults to ALWAYS) | link (opened as `https://`), no card |
+  | Nostur | card for every URL, when the note autoloads (followed or Web of Trust) | link in every view (Foundation's markdown auto-links `www.`, as `http://`), no card |
+  | Damus | card for the first link, always | text in the timeline; a link in the thread view (iOS data detectors, inferred) |
+  | Coracle | card at the end of a line (`show_link_previews` defaults on) | text |
+  | noStrudel | card at the end of a line | text |
+  | YakiHonne (web) | card for every URL | text |
+
+  So no form is a link without a card in all seven, and a host with no scheme is the only form that is a card in none. **The `www.` form**, not the bare `boostmebitch.com`: Nostur links a bare domain only in its detail view, and the `www.` host is the origin's own, so a tap is not redirected (the apex 307s). **The host, never the deep link** (until 2026-12-01): `www.boostmebitch.com/?podcast=…&episode=…` is a line of noise wherever it is text. **Not markdown**: only Amethyst renders `[BoostMeBitch](https://…)`; Damus, Nostur and Coracle print the brackets and still draw the card. **No client draws a kind:1's `r` tag** (for Amethyst only its text renderer was read), so the deep link there adds no card. **Our own card hides the line** (`withoutSiteDomainLine`, `check:notelink`): on boostmebitch.com it names the page the reader is on. It takes the WHOLE line and never an `indexOf` (`removeUrl`), because the same word is in the default sender name (`boostmebitch.com user boosted …`) and in the banner's URL, both above it.
+  - **A song heard on a PLAYLIST: the line is that playlist's page, still with no scheme — `www.boostmebitch.com/?playlist=<guid>` (`noteSiteLine`, `lib/util.ts`), since 2026-11-29.** Chad, on his boost from the Hitsgiving 2026 playlist (note `8a1cf46d…`): *"could the link in the Nostr note go to the playlist page and not just the sites page?"* Offered the `https://` form too, he chose this one: an `https://` line is a card in every client, the playlist's art beside the banner, which is what 2026-11-22 removed. One short parameter, unlike the two-guid deep link above, and `?playlist=<guid>` is the link the playlist page writes for itself (`showLinkParam`); `http://` (Nostur) 308s to it with the query kept. What the seven clients do with the path form, read from source on 2026-11-29 (no test note published): **a card in none**, because every card path reads only a URL with `http(s)://`. Jumble links it with path and query as `https://` (a `bare-url` node, which `link-previews.ts` never previews); Amethyst links it as `https://` (`SchemelessUrlSegment`; only a `LinkSegment` reaches `LinkPreview`); Nostur links it as `http://` (its preview pattern needs a scheme; whether Foundation's markdown keeps the query is closed source, GFM's www-autolink rule says it does); Damus prints text in the timeline (nostrdb's parser needs `http`) and iOS data detectors likely link it in the thread view; Coracle (`@welshman/content` requires a scheme), noStrudel (`applesauce-core`'s link regex is `https?://`) and YakiHonne print text. **The host alone** for a playlist with no guid, for an encoded guid over `NOTE_FEED_GUID_MAX` (64; left out, never cut), and for a guid shaped like a URL, which `readPlaylistParam` would read as a feed address. **The origin is `heardOrigin`**, the one the playlist's `i` hint names: Buddy's for a playlist BMB hosts. **BOOST ALL is unchanged**: its `contentOverride` body writes no link line at all. **Our card hides this line too** (`withoutSiteDomainLine`): the whole line, our host, `/?playlist=` and one word. Pinned by `check:notelink` (both functions, one replay), `e2e:mentions` 5c (self- and site-signed, and a guid-less playlist), `e2e:notewording` sections 1 and 6 (the real modal) and `e2e:feedbuttons` section 9 (the card).
+- **ONE `r` tag: this site's deep link, `bmbLandingUrl`.** A note before 2026-11-22 carries two: the listen link too, from `podcastLandingUrl` (removed; it took the episode's own page, then a URL-shaped item guid, then `pod.link/<itunesId>`, the Podcast Index page, the raw RSS). `landingLinksInNote` still hides both from our card on those notes, and the site-sign route still takes two `r` tags, for a note an old open tab builds.
   - `bmbLandingUrl` appends `&episode=<guid>` (encodeURIComponent'd — unlike the podcast UUID, an item guid is arbitrary feed-chosen text and is routinely a URL). `?podcast=&episode=` is a restorable view per the URL contract and `app/page.tsx` emits episode-level OG tags for it, so the unfurl carries the episode's own title and art. Still null without a `podcastGuid`, which is what keeps live-stream boosts (synthetic podcast, no guid) from emitting one.
     - **Emitting the OG tags is not the same as a fetcher finding them, and that gap is `htmlLimitedBots` in `next.config.mjs`.** Next 15 STREAMS metadata: `generateMetadata` runs while the shell is already flushing, so for an ordinary user agent the `<meta>` tags land in the **body** (the browser hoists them; a preview fetcher reads the head and stops). Only a UA matching Next's built-in bot list gets a blocking render. Measured on the production deploy, one URL, one request each: `Twitterbot/1.0` → `og:title` at byte 5761 with `</head>` at 7398; curl's default UA → `og:title` at 22251 with `</head>` at 4024. The visible symptom was a boost note's deep link unfurling in jumble as a blank card titled with the hostname, while the same note in another client showed the episode's title, description and art — which reads as one client's bug and is not. The setting **replaces** Next's list rather than extending it, so the built-in pattern is copied verbatim and the generic-fetcher words appended; **re-copy it on a Next upgrade**, because a bot dropped from the list costs a preview card nobody will report.
       - **It does not fix jumble, and no word list can.** `scout.jumble.social` sends `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36` — captured by pointing it at a request logger — which is byte-for-byte a real Chrome UA, so any pattern that catches it catches every Chrome visitor too. What the list does buy is every *honest* fetcher (curl, axios, python-requests, and the preview services that identify themselves), which is worth having on its own. The only lever that would reach jumble is `htmlLimitedBots: /.*/`, i.e. blocking metadata for everyone, and that was measured and **declined**: three runs each against production gave ~0.35 s TTFB blocking against ~0.19 s streamed, about +150 ms on the document for every visitor, to fill in one client's small secondary link card. The picture that matters — the `/api/og/boost.png` banner — is a bare image URL in the body and renders in jumble regardless, because a client does not need a preview service to show an image it can see in the text. **Don't re-open this by widening the regex**: a pattern broad enough to match that UA is a pattern that turns streaming off for everyone, with the cost hidden in a word list instead of stated.
@@ -1866,8 +2075,8 @@ Publish target is `resolvePublishRelays(identity)`. Body lives in `formatContent
 
 🎧 Heard on [playlist title] by nostr:[maker npub]   (a playlist song only)
 
-[pod.link or PI URL]
-[boostmebitch.com deep link]
+[www.boostmebitch.com/?album=<feed>&episode=<item> — the track's page, no scheme: the one link]
+   (a playlist song: www.boostmebitch.com/?playlist=<guid>; no page to name: www.boostmebitch.com)
 
 [the /api/og/boost.png banner URL — rendered as the picture]
 
@@ -2074,6 +2283,20 @@ How it runs, and why each part is shaped the way it is:
 - **The literal `'BoostMeBitch'`, not `BRAND.wireName`** — the fixture's `app_name` is that string on both deploys, and both read the same relays.
 - **Two places, both on the WIRE event**: `visibleNotes` (every feed hook and the npub explorer) reads `rawEvent`, and `assemble()` in `lib/nostr/index-client.ts` drops them from the index bundle before assembly, so a reply under one is orphaned and dropped too. A bundle of nothing but test notes is `null`, like an empty one.
 
+### Spam replies — folded for every visitor, by what the spam cannot rotate
+
+**On 2026-11-26 the signed-out home page showed 159 reply cards, and 53 were crypto "airdrop" spam.** The relay forest under the home page's notes held 67 spam replies out of 118. Of 32 keys measured, 20 had posted their first note less than a day earlier, and the keys follow each other (4 to 24 followers each). So a mute list is always behind, a follower count proves nothing, and a signed-out visitor has no mute list at all. Chad chose the rule ("A plus D, with a fold and SHOW button"); the measurement is in the header of `lib/nostr/reply-spam.ts`.
+
+- **`spamReplyIds` (`lib/nostr/reply-spam.ts`, pinned by `check:replyspam`) marks a reply on two signals, never on its text.** The spam rotates about ten templates and swaps letters for Cyrillic, Greek, Cherokee and Armenian look-alikes, so an exact text match caught 0 of 67. (1) **The link**: a host that `HOST_SPREAD_MIN` (4) different keys link in one feed's replies, or that look-alike replies from `SEED_KEYS_MIN` (2) different keys link, marks every reply linking it — two, so one look-alike reply that links a video site cannot fold every real reply to it. A link to a media file does not count, and the two deploys' own hosts are exempt. (2) **The look-alikes**: `MIXED_WORDS_MIN` (2) words that mix ASCII letters with look-alike letters. Together: 67 of 67 spam, 0 of 51 real replies.
+- **What happens to a marked reply is the viewer's switch: "Hide likely spam" in the top-right menu, ON by default (Chad, 2026-11-29).** ON, `<NoteCard>` renders nothing for it — no card, no fold box, and no empty reply column under a thread whose replies are all marked. OFF, it renders "N replies hidden as likely spam · SHOW" under the thread, and SHOW renders them dimmed; a false hit then costs a tap. The replies under a marked reply go with it either way. **Why the default flipped:** a network-wide airdrop wave (Fountain's home feed showed it too) put the fold under 72 of 97 home-page posts on 2026-11-29, and 85 of the 85 replies folded that day linked `ai.evmnest.cc` or `ai.solhub.cc`; Chad did not want to see even the box. The cost is that a wrong hit is now invisible until the viewer turns the switch off, so **a rule that widens `spamReplyIds` must be measured against real replies first**, as the two in place were.
+- **The switch is read in ONE place, a `useApp((s) => s.hideSpam)` selector inside `<NoteCard>`**, so every surface that renders a card follows it with no prop to forget (the card is memoized). It lives in BOTH top-right menus, the signed-out sign-in dropdown and `<AccountMenu>` (`<SpamMenuRow>`, `components/spam-toggle.tsx`), for the theme control's reason: the feed works signed out. Not in the `overlay` form, as the theme is not. The one header state with no menu — a wallet connected and no Nostr identity — has no switch and keeps the default. Stored device-wide as `bmb:spam_fold` (`'1'` = OFF, absent = ON; [`storage.md`](storage.md)); not in the Nostr settings backup, like the theme.
+- **There is no list, no job and no stored verdict, so there is nothing to "run again".** `spamReplyIds` runs in the browser over the replies a feed holds, every time it renders, so a new key or a new host is judged on the next page load. A daily job would add nothing to the two signals; what they miss (below) needs a different signal, not a fresher run.
+- **The count runs over the WHOLE FEED, not one thread** — the spam spreads one or two replies over many threads. A surface that renders a list of cards provides the set through `SpamReplies` (`useSpamReplyIds`, `lib/nostr/use-feed.ts`): the global, podcast and episode feeds, the npub explorer and the social thread. Where no surface provides it, a top-level `<NoteCard>` counts over its own thread and hands the answer down, so a new surface is weaker without it, never unprotected.
+- **What it does not catch**: AI reply bots on old keys that post no link (a diet account and a stoic account the same day). A key mute still hides them. **What it can fold wrongly** (none occurred in the measured data): 4 people linking one page host in one feed's replies; look-alike spam from 2 keys that links a popular host; a writer who mixes scripts inside two words.
+- **`useSpamReplyIds` returns the SAME Set while its members do not change**: the set is a context value, so a new one re-renders every memoized `<NoteCard>` on each mute press.
+- **The viewer's NIP-51 `word` mutes hide a note or a reply** (`mutedWordHit`, `store.mutedWords`). Case-insensitive, anywhere in the text, as Damus matches — and also against the text with look-alikes folded, so a muted "airdrop" hides "АirdrОp". A word-muted reply leaves with the replies under it, as a muted author's does. This app writes no word mutes; another client does, and `mutes.ts` already carried the tags untouched. **`setMutes(state)` is the ONE way to put a mute list in the store**, so `mutedPubkeys` and `mutedWords` can never describe two different lists, and `visibleNotes` takes `mutedWords` as a required argument.
+- **Tested by `npm run e2e:replyspam`**: the home page with a fixed index bundle of three real threads, signed out (hidden by default with no fold and no empty box; the switch OFF brings the fold, SHOW, HIDE, and survives a reload; a phone layout with the menu row measured) and signed in on a local relay (a muted word, and the account menu's switch).
+
 ### Bot announcements of a boost — one card per payment
 
 **Some accounts re-announce boosts they see, and each announcement is a NEW signed kind:1 by the bot.** MSP 2.0's bot announces every boost its artists receive; Boostr_Bot every boost its podcasts receive. The sender's own app usually posts its own note about the same payment seconds apart, both carry the same NIP-73 tags, so every feed showed one boost as two cards (reported 2026-10-02 off the global feed: Quincy Simon's Fountain note and MSP 2.0's announcement, 3 s apart). **The id dedupe cannot see it** — the read index keys `events` on `id`, `mergeNotes` and `splitTopLevel` merge on `id`, and these are two genuine events by two keys. So nothing is dropped from the index, which stores signed events and decides nothing; `dropBoostEchoes` (`lib/nostr/boost-echo.ts`) decides which ONE a feed renders, and **the note the sender signed stays** — it holds their own words, their replies, and it is the card a zap or repost should reach.
@@ -2120,6 +2343,25 @@ show twice — once as it was an hour ago and once as it is now. `shapeLiveStrea
 (`lib/nostr/live-streams.ts`) keeps the newest per `pubkey:dTag`, and it is
 shared by both paths so they cannot disagree about which broadcast is current
 or which one is over.
+
+**The union is of VERSIONS, `ended` ones included — never of shaped rows.** The
+index serves the newest `live`-or-`planned` version per address (`live_heads`
+never holds an `ended` head), so the relays' `ended` version is the only thing
+that can take a finished broadcast off the row, and it can do that only if it is
+in `seenRef` when the newest version is chosen. Both sources were merged AFTER
+`shapeLiveStreams`, which drops `ended`, so the index's last `live` copy always
+won. Measured 2026-12-05 on Stream Road's "New Music Nudge Unit": the host
+restarted the stream, `b932be87` went `ended` on every relay at 14:23:43 UTC,
+the index kept serving its 14:21:43 `live` version, and `/live` showed the show
+twice, both LIVE, with the dead one playing nothing. `commit` now takes raw
+events (`fetchNostrLiveEvents()`, and the index rows' `rawEvent`), folds them in
+with `keepNewestVersions`, and shapes the whole map once. `check:liveversions`
+replays those events. **What is still open**: until the relay pass lands, the
+index's stale `live` row paints for a moment, and it stays when no relay that
+answered holds the `ended` version (a relay returns only its newest 200 in the
+window: about 90 minutes on `relay.primal.net` that day). Making `live_heads`
+drop an address whose newest version is `ended` is the server half; it needs a
+`railway up`.
 
 **The route refuses to answer when the index is behind.** Every other bundle is
 public history, where an hour-old note is still true and a behind index just
@@ -2269,6 +2511,20 @@ must go through `parseQuoteRefs` and not an `e`/`q` tag scan, because Fountain
 writes the reference as a `nostr:nevent1…` URI in the note **body**. Dedupe on
 the receipt's own id only: a receipt whose `targetEventId` names a note in the
 list is someone zapping that boost note, which is a second real payment.
+
+**The zaps panel UNIONS its two answers by receipt id; it never sets one over the
+other** (full-code review 2026-11-19). It paints the read index's receipts first,
+and the relay pass landed with `setZaps(z)`. `fetchZapsReceivedBy` answers `[]`
+for a read that failed or that no relay answered — it catches its own errors — so
+the index's receipts were replaced by "no zaps to this npub surfaced…" (measured
+on main by `npm run e2e:explorerzaps`: two receipts painted, then zero). An empty
+answer from one source is not an absence in the other, which is the same union
+`useNostrFeed` does for the boost panels. **And the panel waits for the received
+boosts only while they can still arrive:** `quotedEventIds` needs them, but a
+received read that FAILED with nothing on screen leaves `received.notes` null with
+`err` set, and gating on null alone held the panel at "searching nostr relays…" for
+the life of the page. That second half has no e2e: `fetchBoostsReceivedBy` catches
+its own reads, so no input reaches the state.
 
 **The zaps section may print a sats total and the received-boosts one still may
 not** — see the review-pass note below for why the boosts sum was removed. The

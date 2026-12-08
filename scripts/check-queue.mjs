@@ -85,9 +85,19 @@
 // inside the same feed: a shuffled favorite's id is not its album row's, and a
 // copy feed repeats the original's guids. Its two naives are the id-only match
 // that shipped and the guid-alone match that pays the copy.
+//
+// `playingShowList` and `keepPlayingShowList` (2026-11-28) say WHICH list of one
+// show's rows ⏮, ⏭ and the end of a track walk: the playing show's, never the
+// list opened last. Their naive is the code that shipped: walk `episodeQueue`,
+// keep nothing.
 
 import {
   addToHistory,
+  advanceBeforeEnd,
+  albumHoldsCurrent,
+  coverStartSeeks,
+  isPlaylistMedium,
+  HIDDEN_ADVANCE_LEAD_SEC,
   albumShuffleTracks,
   boostedOnDevice,
   epKey,
@@ -105,12 +115,21 @@ import {
   fnvHash,
   isPlayingRow,
   isShuffleableTrack,
+  keepPlayingShowList,
+  playingShowList,
   listKey,
   nextPlayableIndexRepeating,
   playlistShuffleTracks,
   playingRowIndex,
   sameCurrentTrack,
   trimForQueue,
+  readLiveRefresh,
+  LIVE_REFRESH_WINDOW_MS,
+  packPlayList,
+  PLAY_LIST_CAP,
+  playListOf,
+  readPlayList,
+  restorePlayList,
 } from '../lib/util.ts';
 import { replayVectors } from './replay-vectors.mjs';
 
@@ -928,6 +947,459 @@ section('Every vector above is replayed against the obvious wrong version');
   // `{ alsoNaive: true }` vector used to have its `differs` result discarded, so
   // the exemption hid exactly what it was granted to protect.
   replayVectors({ vectors, invoke: call, fail: (msg) => { failures += 1; console.error(`  FAIL  ${msg}`); } });
+}
+
+// ---------------------------------------------------------------------------
+section('A hidden iPhone page moves to the next track BEFORE the end (#647)');
+// ---------------------------------------------------------------------------
+{
+  // REPORTED 2026-11-22 from Chad's iPhone, the installed app on beta, a musicL
+  // playlist in the background: a track ENDED, the app moved on at once
+  // (`advance via=tracks`, `src`, `play.call vis=hidden`), the next file reached
+  // HAVE_METADATA, `stalled`, and played only when the app came back to the
+  // screen, 41 ms after `vis state=visible`.
+  //
+  // WebKit (MediaSessionManagerCocoa::sessionWillEndPlayback) deactivates the
+  // audio session when the last playing session is audio that has ENDED, and
+  // that rule has no background test. The iOS rule beside it skips deactivation
+  // on a plain pause in the background, and Apple documents why: a nonmixable
+  // audio session cannot be made active while the app is in the background
+  // (AVAudioSession.ErrorCode.cannotInterruptOthers). A source swapped while
+  // the old one still PLAYS never ends, so it never deactivates — the same path
+  // as the lock-screen ⏭. So the page swaps about a second early, but only
+  // where all of that applies.
+  //
+  // `naive()` is the obvious overreach: advance near the end everywhere. That
+  // cuts the last second of every track in the foreground, on Android and on a
+  // desktop, where nothing is broken.
+  const L = HIDDEN_ADVANCE_LEAD_SEC;
+  const naive = (s) => Number.isFinite(s.duration) && s.duration - s.currentTime <= L;
+  const base = { hidden: true, ios: true, paused: false, hasNext: true, done: false, playbackRate: 1, duration: 183, currentTime: 183 - L / 2 };
+  const vv = [];
+  const v = (label, over, expect, opts = {}) => vv.push({ label, args: [{ ...base, ...over }], expect, ...opts });
+
+  // ── Where it applies ────────────────────────────────────────────────────
+  v('hidden, iOS, half a lead from the end, a next track: advance now', {}, true, { alsoNaive: true });
+  v('…at exactly one lead from the end', { currentTime: 183 - L }, true, { alsoNaive: true });
+  // A podcast in the listen queue may play faster. The lead is wall-clock time,
+  // or a 2× episode reaches its end before the swap.
+  v('at 2× a media lead and a half from the end is under a second of wall time', { playbackRate: 2, currentTime: 183 - L * 1.5 }, true);
+
+  // ── Where it must not ───────────────────────────────────────────────────
+  v('on screen: the track plays to its last second', { hidden: false }, false);
+  v('not iOS (Android, a desktop): unchanged', { ios: false }, false);
+  v('nothing plays next: the track plays to its end, which stops', { hasNext: false }, false);
+  v('paused: nothing moves', { paused: true }, false);
+  v('once per track', { done: true }, false);
+  v('two leads from the end: not yet', { currentTime: 183 - 2 * L }, false, { alsoNaive: true });
+  v('at 2× two and a half media leads from the end: not yet', { playbackRate: 2, currentTime: 183 - L * 2.5 }, false, { alsoNaive: true });
+  // An element AT its end is ended: its `ended` handler owns it.
+  v('at the end: the ended handler moves on, not this', { currentTime: 183 }, false);
+  // A track shorter than two leads would be skipped from its first second.
+  v('a track shorter than two leads is never cut', { duration: L * 1.5, currentTime: L }, false);
+  v('a live stream has no end', { duration: Infinity, currentTime: 3600 }, false, { alsoNaive: true });
+  v('no duration yet', { duration: NaN, currentTime: 0 }, false, { alsoNaive: true });
+
+  for (const x of vv) compare(x.label, advanceBeforeEnd(...x.args), x.expect);
+  const invoke = (impl, x) => {
+    try {
+      return JSON.stringify(impl === 'real' ? advanceBeforeEnd(...x.args) : naive(...x.args));
+    } catch (e) {
+      return `threw ${(e && e.message) || e}`;
+    }
+  };
+  replayVectors({ vectors: vv, invoke, fail: (msg) => { failures += 1; console.error(`  FAIL  ${msg}`); } });
+}
+
+// ---------------------------------------------------------------------------
+section('The cover ▶ starts the list over: a playlist and an album');
+// ---------------------------------------------------------------------------
+{
+  // REPORTED 2026-11-22 from Chad's iPhone, the installed app on beta, on the
+  // musicL playlist "WrathfulTs Top Tracks": the app came back from a reload on
+  // track 13, and the ▶ on the playlist's art resumed track 13. Chad: "I think
+  // the album art play button should just start the playlist over again, even
+  // if you were already playing it." #652 made a playlist's cover start over;
+  // asked about albums, Chad answered "album-over: yes" the same day.
+  //
+  // So the header cover (`<EpisodeList>`) ALWAYS starts its list at the first
+  // playable row, from 0:00. What is left to decide is `coverStartSeeks`: when
+  // the first row IS the item in the player (the same `episode.id`,
+  // `<Player>`'s source key), `play()` loads nothing and the song goes on from
+  // where it was, so the cover must seek to 0 too.
+  //
+  // `naive()` is the code #652 shipped: an album that holds the track toggles
+  // (pause/resume) instead of starting over. Each vector is `[list, first,
+  // current, shuffle, listenQueue]`, the context the cover is pressed in; the
+  // real decision reads `first` and `current` only, which is the point.
+  const naive = (list, first, current, shuffle, listenQueue) =>
+    (!isPlaylistMedium(list) && albumHoldsCurrent(list, current, shuffle, listenQueue)
+      ? 'toggle'
+      : !!current && current.episode.id === first.id);
+  const real = (_list, first, current) => coverStartSeeks(first, current);
+  const MUSICL = { ...PLAYLIST_SHOW };
+  const ROWS = [1, 2, 3].map((n) => plRow(n));
+  const on = (episode, podcast) => ({ episode, podcast });
+  const asItem = (episode, podcast) => ({ episode, podcast });
+  const vv = [];
+  const v = (label, args, expect, opts = {}) => vv.push({ label, args, expect, ...opts });
+
+  // ── An album: now a start, as a playlist is ─────────────────────────────
+  v('album, its second track playing or paused: start at track 1, never resume track 2',
+    [ALBUM_SHOW, TRACKS[0], on(TRACKS[1], ALBUM_SHOW), null, []], false);
+  // `revealNowPlaying` puts the song back alone after a reload, with the album
+  // as its show: no list holds it, so the old rule resumed it.
+  v('album after a reload, the song back alone: start at track 1',
+    [ALBUM_SHOW, TRACKS[0], on(TRACKS[2], ALBUM_SHOW), null, []], false);
+  v('album, its FIRST track playing or paused: back to 0:00 (seek), never pause',
+    [ALBUM_SHOW, TRACKS[0], on(TRACKS[0], ALBUM_SHOW), null, []], true);
+  v('album, nothing in the player: start, no seek',
+    [ALBUM_SHOW, TRACKS[0], null, null, []], false, { alsoNaive: true });
+  v('album, a shuffle on its third track: start in order at track 1',
+    [ALBUM_SHOW, TRACKS[0], on(TRACKS[2], ALBUM_SHOW), [asItem(TRACKS[2], ALBUM_SHOW)], []],
+    false, { alsoNaive: true });
+  v('album, a shuffle on its FIRST track: start, and seek to 0',
+    [ALBUM_SHOW, TRACKS[0], on(TRACKS[0], ALBUM_SHOW), [asItem(TRACKS[0], ALBUM_SHOW)], []],
+    true, { alsoNaive: true });
+  v('album, another show playing: start, no seek',
+    [ALBUM_SHOW, TRACKS[0], on(ROWS[1], MUSICL), null, []], false, { alsoNaive: true });
+
+  // ── A playlist: as #652 shipped it ──────────────────────────────────────
+  v('playlist, nothing in the player: start, no seek',
+    [MUSICL, ROWS[0], null, null, []], false, { alsoNaive: true });
+  v('playlist, its third row playing or paused: start at the first row',
+    [MUSICL, ROWS[0], on(ROWS[2], MUSICL), null, []], false, { alsoNaive: true });
+  v('playlist, its FIRST row in the player: start, and seek to 0',
+    [MUSICL, ROWS[0], on(ROWS[0], MUSICL), null, []], true, { alsoNaive: true });
+  v('playlist, Up Next holds its first row: start, and seek to 0',
+    [MUSICL, ROWS[0], on(ROWS[0], MUSICL), null, [asItem(ROWS[0], MUSICL)]], true, { alsoNaive: true });
+  // The favorites shuffle builds the song from the favorite (`-fnvHash`), so
+  // it is a different `episode.id`: the player loads the row's file from 0.
+  v('the same song under another id: no seek — the player reloads it',
+    [MUSICL, ROWS[0], on({ ...ROWS[0], id: -12345 }, ALBUM_SHOW), null, []], false, { alsoNaive: true });
+
+  for (const x of vv) compare(x.label, real(...x.args), x.expect);
+  const invoke = (impl, x) => {
+    try {
+      return JSON.stringify(impl === 'real' ? real(...x.args) : naive(...x.args));
+    } catch (e) {
+      return `threw ${(e && e.message) || e}`;
+    }
+  };
+  replayVectors({ vectors: vv, invoke, fail: (msg) => { failures += 1; console.error(`  FAIL  ${msg}`); } });
+}
+
+// ---------------------------------------------------------------------------
+section('A refresh brings back the LIVE item in this tab (readLiveRefresh)');
+// ---------------------------------------------------------------------------
+// Chad, 2026-11-22: a refresh on a live stream "should pick back up", with the
+// full-screen player and the chat. `bmb:now_playing` never holds a live item
+// (a broadcast that ended is nothing to come back to), so the tab keeps its own
+// record in sessionStorage when the page hides: the feed id and item guid ONLY,
+// never the episode, because a copy from disk names no payee and the live
+// status must be fresh. The reload reads the item from its feed again.
+//
+// What comes back from storage is input. The naive reader trusts it: any age
+// (a tab left a day then refreshed would reopen a show long over), a missing
+// guid, a `playing` that is any truthy value.
+{
+  const NOW = 1_700_000_000_000;
+  const rec = (over = {}) => ({ feedId: 7123, guid: 'live-guid-1', playing: true, expanded: true, at: NOW - 60_000, ...over });
+  const shape = (r) => (r ? { feedId: r.feedId, guid: r.guid, playing: r.playing, expanded: r.expanded } : null);
+  const real = (raw, now) => shape(readLiveRefresh(raw, now));
+  const naive = (raw) => (raw && typeof raw === 'object'
+    ? { feedId: raw.feedId, guid: raw.guid, playing: !!raw.playing, expanded: !!raw.expanded } : null);
+  const vv = [];
+  const v = (label, args, expect, opts = {}) => vv.push({ label, kind: 'liverefresh', args, expect, ...opts });
+  const PICK = { feedId: 7123, guid: 'live-guid-1', playing: true, expanded: true };
+  v('a minute old, playing, full screen: back as it was', [rec(), NOW], PICK, { alsoNaive: true });
+  v('paused and closed stay paused and closed', [rec({ playing: false, expanded: false }), NOW],
+    { ...PICK, playing: false, expanded: false }, { alsoNaive: true });
+  v('just inside the window', [rec({ at: NOW - LIVE_REFRESH_WINDOW_MS }), NOW], PICK, { alsoNaive: true });
+  v('past the window (a tab left, then refreshed): nothing', [rec({ at: NOW - LIVE_REFRESH_WINDOW_MS - 1 }), NOW], null);
+  v('saved in the future (a clock step): nothing', [rec({ at: NOW + 60_000 }), NOW], null);
+  v('no guid: nothing', [rec({ guid: '' }), NOW], null);
+  v('a feed id that is not a positive integer: nothing', [rec({ feedId: '7123' }), NOW], null);
+  v('playing as a string is not playing', [rec({ playing: 'true' }), NOW], { ...PICK, playing: false });
+  v('expanded as a number is not expanded', [rec({ expanded: 1 }), NOW], { ...PICK, expanded: false });
+  v('no time: nothing', [rec({ at: undefined }), NOW], null);
+  v('null: nothing', [null, NOW], null, { alsoNaive: true });
+  v('an array: nothing', [[rec()], NOW], null);
+  compare('the window is the chat hold: 5 minutes', LIVE_REFRESH_WINDOW_MS, 300_000);
+
+  for (const x of vv) compare(x.label, real(...x.args), x.expect);
+  const invoke = (impl, x) => {
+    try {
+      return JSON.stringify(impl === 'real' ? real(...x.args) : naive(...x.args));
+    } catch (e) {
+      return `threw ${(e && e.message) || e}`;
+    }
+  };
+  replayVectors({ vectors: vv, invoke, fail: (msg) => { failures += 1; console.error(`  FAIL  ${msg}`); } });
+}
+
+// ---------------------------------------------------------------------------
+section('⏮/⏭ and the end of a track walk the PLAYING show\'s list (playingShowList, keepPlayingShowList)');
+// ---------------------------------------------------------------------------
+// Full-code review 2026-11-19, the step half #697 left. `episodeQueue` is the
+// list opened LAST, and one song is a row of its album and of every playlist
+// naming it, under the same id. So a song played from album A went on, after
+// playlist P (which holds it) was opened, to P's next row — another album's
+// song, under A's show — and a song of A that P does not hold stopped at its
+// end. The store now KEEPS the playing show's list when a page writes another
+// show's list over it, and walks the list of the show that plays only.
+//
+// `naive()` is the code that shipped: walk `episodeQueue` whatever its show,
+// and keep nothing. Each vector is a call; the shape is the owner's guid of the
+// answer (or null), so a wrong list is named in the failure.
+{
+  const A = { id: 5001, podcastGuid: 'album-a', url: 'https://x.example/a.xml' };
+  const P = { id: 6001, podcastGuid: 'playlist-p', url: 'https://x.example/p.xml' };
+  const B = { id: 7001, podcastGuid: 'album-b', url: 'https://x.example/b.xml' };
+  // Album A as another surface spells it: no guid, the same Podcast Index id.
+  const A_BY_ID = { id: 5001, podcastGuid: '', url: 'https://x.example/a-moved.xml' };
+  const rows = (owner, n = 3) => ({
+    episodes: Array.from({ length: n }, (_, i) => ({ id: owner.id * 10 + i, guid: `${owner.podcastGuid}-${i}`, enclosureUrl: 'https://cdn.example/x.mp3' })),
+    owner, complete: true,
+  });
+  const LA = rows(A); const LP = rows(P); const LB = rows(B);
+  const EMPTY = { episodes: [], owner: null, complete: true };
+  const on = (podcast) => ({ podcast });
+  const shape = (l) => (l ? (l.owner?.podcastGuid || `id:${l.owner?.id}`) : null);
+  const naive = {
+    walked: (current, opened) => (current ? opened : null),
+    kept: (_current, _opened, kept) => kept,
+  };
+  const real = { walked: playingShowList, kept: keepPlayingShowList };
+  const vv = [];
+  const v = (label, kind, args, expect, opts = {}) => vv.push({ label, kind, args, expect, ...opts });
+
+  // ── Which list a step walks ─────────────────────────────────────────────
+  v('A plays, A open: A', 'walked', [on(A), LA, null], 'album-a', { alsoNaive: true });
+  v('P plays, P open: P', 'walked', [on(P), LP, LA], 'playlist-p', { alsoNaive: true });
+  v('A plays, P opened after (A kept): A, never P', 'walked', [on(A), LP, LA], 'album-a');
+  v('P plays, A opened after (P kept): P, never A', 'walked', [on(P), LA, LP], 'playlist-p');
+  v('A plays, B opened after P (A still kept): A', 'walked', [on(A), LB, LA], 'album-a');
+  v('A plays, P open, nothing kept (A never listed this session): nowhere', 'walked', [on(A), LP, null], null);
+  v('B plays, P open, A kept: nowhere — neither is B', 'walked', [on(B), LP, LA], null);
+  v('A plays under a second spelling of A (one PI id): A', 'walked', [on(A_BY_ID), LA, null], 'album-a', { alsoNaive: true });
+  v('nothing plays: nowhere', 'walked', [null, LA, LP], null, { alsoNaive: true });
+  v('A plays, an empty write on screen, A kept: A', 'walked', [on(A), EMPTY, LA], 'album-a');
+
+  // ── What a page's write keeps ───────────────────────────────────────────
+  v('A plays from A, P written over it: A is kept', 'kept', [on(A), LA, null, P], 'album-a');
+  v('P plays from P, A written over it: P is kept', 'kept', [on(P), LP, LA, A], 'playlist-p');
+  v('A plays from A, an empty write (no feed yet): A is kept', 'kept', [on(A), LA, null, null], 'album-a');
+  v('A plays from A, A written again (a next page, the order toggle): kept unchanged', 'kept', [on(A), LA, null, A], null, { alsoNaive: true });
+  v('A plays, P on screen, B written over P: A stays kept', 'kept', [on(A), LP, LA, B], 'album-a', { alsoNaive: true });
+  v('A plays, an empty write on screen, P written: A stays kept', 'kept', [on(A), EMPTY, LA, P], 'album-a', { alsoNaive: true });
+  v('nothing plays, A on screen, P written: nothing kept', 'kept', [null, LA, null, P], null, { alsoNaive: true });
+  v('A plays under a second spelling, A on screen, P written: A is kept', 'kept', [on(A_BY_ID), LA, null, P], 'album-a');
+
+  for (const x of vv) compare(x.label, shape(real[x.kind](...x.args)), x.expect);
+  const invoke = (impl, x) => {
+    try {
+      return JSON.stringify(shape((impl === 'real' ? real : naive)[x.kind](...x.args)));
+    } catch (e) {
+      return `threw ${(e && e.message) || e}`;
+    }
+  };
+  replayVectors({ vectors: vv, invoke, fail: (msg) => { failures += 1; console.error(`  FAIL  ${msg}`); } });
+}
+
+// ---------------------------------------------------------------------------
+section('A resume keeps the list (playListOf, packPlayList, readPlayList, restorePlayList)');
+// ---------------------------------------------------------------------------
+// Chad, iPhone, 2026-11-30: after a break, Play on the mini player resumed the
+// last song ALONE — "I don't have Skip or back anymore … I can't continue my
+// shuffle." iOS discards a page in the background; the shuffle, `episodeQueue`
+// and `keptQueue` lived in memory, and `bmb:now_playing` holds one item. Now
+// `bmb:play_list` holds the list that owned it, and `revealNowPlaying` puts it
+// back beside the song.
+//
+// The naives are what shipped and what anybody writes first: no list at all
+// on a load (`restore` answers null), the list opened last whatever plays
+// (`of`), the state written as it is (`pack`, value blocks and show notes
+// included), and storage trusted as it is (`read`).
+{
+  const VAL = { model: { type: 'lightning', method: 'keysend' }, recipients: [{ name: 'a', type: 'node', address: 'STOREDVALUE', split: 100 }] };
+  const ALB = { id: 8001, podcastGuid: 'album-r', url: 'https://x.example/r.xml', medium: 'music', title: 'R', value: VAL };
+  const PL = { id: 8002, podcastGuid: 'playlist-r', url: 'https://x.example/pl.xml', medium: 'musicL', title: 'PL' };
+  const TALK = { id: 8003, podcastGuid: 'talk-r', url: 'https://x.example/t.xml', medium: 'podcast', title: 'T' };
+  const ep = (owner, i) => ({
+    id: owner.id * 10 + i, guid: `${owner.podcastGuid}-${i}`, podcastGuid: owner.podcastGuid, feedId: owner.id,
+    title: `t${i}`, enclosureUrl: `https://cdn.example/${owner.id}/${i}.mp3`,
+    description: 'LONGNOTES', value: VAL, valueTimeSplits: [{ startTime: 0, duration: 10, remotePercentage: 90, feedGuid: 'x', itemGuid: 'y' }],
+  });
+  const RA = [0, 1, 2, 3].map((i) => ep(ALB, i));
+  const RT = [0, 1, 2].map((i) => ep(TALK, i));
+  const SH = [2, 0, 3, 1].map((i) => ({ episode: RA[i], podcast: ALB }));
+  const FAV = [0, 1, 2].map((i) => ({ episode: { ...RA[i], id: -100 - i }, podcast: { id: 0, podcastGuid: `own-${i}`, title: `own ${i}`, medium: 'music' } }));
+  const on = (episode, podcast) => ({ episode, podcast });
+  const st = (over) => ({
+    current: null, shuffle: null, listenQueue: [], episodeQueue: [], episodeQueueOwner: null,
+    episodeQueueComplete: true, keptQueue: null, repeatList: null, ...over,
+  });
+  const LA = { episodes: RA, owner: ALB, complete: true };
+  const LP = { episodes: [RA[1], ep(PL, 9)], owner: PL, complete: true };
+
+  const shapeList = (l) => (!l ? null : l.kind === 'shuffle'
+    ? `shuffle:${l.items.length}:${l.source ?? '-'}:${l.repeat ? 'repeat' : 'once'}`
+    : `tracks:${l.list.owner?.podcastGuid}:${l.list.episodes.length}:${l.list.complete ? 'complete' : 'part'}:${l.repeat ? 'repeat' : 'once'}`);
+  const shapePack = (o) => {
+    const json = JSON.stringify(o);
+    return {
+      kind: o.kind,
+      rows: (o.items ?? o.episodes ?? []).length,
+      shows: o.shows?.length ?? 0,
+      first: o.items ? o.items[0][1].guid : o.episodes?.[0]?.guid,
+      complete: o.complete ?? null,
+      value: json.includes('STOREDVALUE') || json.includes('remotePercentage'),
+      notes: json.includes('LONGNOTES'),
+    };
+  };
+  const shapeRead = (l) => (!l ? null : {
+    list: shapeList(l),
+    value: JSON.stringify(l).includes('STOREDVALUE'),
+    funding: JSON.stringify((l.items ?? []).map((i) => i.podcast.funding ?? null)),
+  });
+  const shapeRestore = (r) => (!r ? null : {
+    shuffle: r.shuffle ? r.shuffle.items.length : null,
+    episodeQueue: r.episodeQueue?.owner?.podcastGuid ?? null,
+    keptQueue: r.keptQueue?.owner?.podcastGuid ?? null,
+    repeatList: r.repeatList ?? null,
+  });
+  const real = {
+    of: (s) => shapeList(playListOf(s)),
+    pack: (l, c, cap) => shapePack(packPlayList(l, c, cap)),
+    read: (raw) => shapeRead(readPlayList(raw)),
+    restore: (stored, c, opened) => shapeRestore(restorePlayList(stored, c, opened)),
+  };
+  const naive = {
+    // The list opened last, or the shuffle whenever there is one.
+    of: (s) => shapeList(!s.current ? null : s.shuffle
+      ? { kind: 'shuffle', items: s.shuffle.items, source: s.shuffle.source ?? null, repeat: false }
+      : s.episodeQueue.length ? { kind: 'tracks', list: { episodes: s.episodeQueue, owner: s.episodeQueueOwner, complete: s.episodeQueueComplete }, repeat: false } : null),
+    // The state as it is.
+    pack: (l) => shapePack(l.kind === 'shuffle'
+      ? { kind: 'shuffle', shows: l.items.map((i) => i.podcast), items: l.items.map((i, n) => [n, i.episode]) }
+      : { kind: 'tracks', episodes: l.list.episodes, complete: l.list.complete }),
+    // Storage trusted as it is.
+    read: (raw) => {
+      if (!raw || typeof raw !== 'object') return null;
+      if (raw.kind === 'shuffle') {
+        return shapeRead({ kind: 'shuffle', items: (raw.items ?? []).map(([i, e]) => ({ episode: e, podcast: raw.shows?.[i] ?? {} })), source: raw.source ?? null, repeat: !!raw.repeat });
+      }
+      return shapeRead({ kind: 'tracks', list: { episodes: raw.episodes ?? [], owner: raw.owner, complete: !!raw.complete }, repeat: !!raw.repeat });
+    },
+    // What shipped: a load brings back no list.
+    restore: () => null,
+  };
+  const vv = [];
+  const v = (label, kind, args, expect, opts = {}) => vv.push({ label, kind, args, expect, ...opts });
+
+  // ── Which list owns the playing track ───────────────────────────────────
+  v('a shuffle that holds the song: the shuffle', 'of', [st({ current: on(RA[2], ALB), shuffle: { items: SH, source: null }, episodeQueue: RA, episodeQueueOwner: ALB })],
+    'shuffle:4:-:once', { alsoNaive: true });
+  v('a shuffle that does not hold the song: not the shuffle', 'of', [st({ current: on(RA[2], ALB), shuffle: { items: [{ episode: ep(PL, 5), podcast: PL }], source: null }, episodeQueue: RA, episodeQueueOwner: ALB })],
+    'tracks:album-r:4:complete:once');
+  v('a playlist shuffle with REPEAT on it: repeats', 'of', [st({ current: on(RA[2], PL), shuffle: { items: SH.map((i) => ({ ...i, podcast: PL })), source: 'playlist-r' }, repeatList: 'playlist-r' })],
+    'shuffle:4:playlist-r:repeat');
+  v('REPEAT on another list: once', 'of', [st({ current: on(RA[2], PL), shuffle: { items: SH.map((i) => ({ ...i, podcast: PL })), source: 'playlist-r' }, repeatList: 'album-r' })],
+    'shuffle:4:playlist-r:once', { alsoNaive: true });
+  v('an album track from its open album: the album', 'of', [st({ current: on(RA[1], ALB), episodeQueue: RA, episodeQueueOwner: ALB })],
+    'tracks:album-r:4:complete:once', { alsoNaive: true });
+  v('an album track, a playlist opened after (album kept): the album, never the playlist', 'of',
+    [st({ current: on(RA[1], ALB), episodeQueue: LP.episodes, episodeQueueOwner: PL, keptQueue: LA })], 'tracks:album-r:4:complete:once');
+  v('the album on REPEAT: repeats', 'of', [st({ current: on(RA[1], ALB), episodeQueue: RA, episodeQueueOwner: ALB, repeatList: 'album-r' })],
+    'tracks:album-r:4:complete:repeat');
+  v('a song from Up Next: nothing (Up Next is on disk already)', 'of',
+    [st({ current: on(RA[1], ALB), listenQueue: [{ episode: RA[1], podcast: ALB }], episodeQueue: RA, episodeQueueOwner: ALB })], null);
+  v('a podcast episode: nothing (its list is no track list)', 'of', [st({ current: on(RT[1], TALK), episodeQueue: RT, episodeQueueOwner: TALK })], null);
+  v('a song its open list does not hold: nothing', 'of', [st({ current: on(ep(ALB, 7), ALB), episodeQueue: RA, episodeQueueOwner: ALB })], null);
+  v('nothing playing: nothing', 'of', [st({ episodeQueue: RA, episodeQueueOwner: ALB })], null, { alsoNaive: true });
+
+  // ── What goes to disk ───────────────────────────────────────────────────
+  v('an album shuffle: one show for four rows, no value block, no show notes', 'pack',
+    [{ kind: 'shuffle', items: SH, source: null, repeat: false }, on(RA[2], ALB), 400],
+    { kind: 'shuffle', rows: 4, shows: 1, first: 'album-r-2', complete: null, value: false, notes: false });
+  v('a favorites shuffle: each row its own show', 'pack',
+    [{ kind: 'shuffle', items: FAV, source: null, repeat: false }, on(FAV[0].episode, FAV[0].podcast), 400],
+    { kind: 'shuffle', rows: 3, shows: 3, first: 'album-r-0', complete: null, value: false, notes: false });
+  v('an album in order: its rows, complete', 'pack',
+    [{ kind: 'tracks', list: LA, repeat: false }, on(RA[1], ALB), 400],
+    { kind: 'tracks', rows: 4, shows: 0, first: 'album-r-0', complete: true, value: false, notes: false });
+  v('past the cap, a window around the PLAYING row, and never complete', 'pack',
+    [{ kind: 'tracks', list: LA, repeat: false }, on(RA[3], ALB), 2],
+    { kind: 'tracks', rows: 2, shows: 0, first: 'album-r-2', complete: false, value: false, notes: false });
+  v('a shuffle past the cap keeps the playing row', 'pack',
+    [{ kind: 'shuffle', items: SH, source: null, repeat: false }, on(RA[1], ALB), 2],
+    { kind: 'shuffle', rows: 2, shows: 1, first: 'album-r-3', complete: null, value: false, notes: false });
+
+  // ── What comes back from disk ───────────────────────────────────────────
+  const packed = packPlayList({ kind: 'shuffle', items: SH, source: null, repeat: false }, on(RA[2], ALB));
+  const rawShuffle = (over = {}) => ({ ...JSON.parse(JSON.stringify(packed)), ...over });
+  const withValue = rawShuffle();
+  withValue.shows[0].value = VAL;
+  withValue.items[0][1].value = VAL;
+  const badShow = rawShuffle();
+  badShow.items[1][0] = 7;
+  const noFile = rawShuffle();
+  delete noFile.items[2][1].enclosureUrl;
+  const funded = rawShuffle();
+  funded.shows[0].funding = [{ url: 'javascript:alert(1)' }, { url: 'https://support.example/x' }];
+  v('a packed album shuffle reads back whole', 'read', [rawShuffle()], { list: 'shuffle:4:-:once', value: false, funding: '[null,null,null,null]' }, { alsoNaive: true });
+  v('a value block on disk is dropped, on a row and on a show', 'read', [withValue], { list: 'shuffle:4:-:once', value: false, funding: '[null,null,null,null]' });
+  v('an item whose show is missing is dropped, the rest survive', 'read', [badShow], { list: 'shuffle:3:-:once', value: false, funding: '[null,null,null]' });
+  v('an item with no file is dropped', 'read', [noFile], { list: 'shuffle:3:-:once', value: false, funding: '[null,null,null]' });
+  v('a funding link that is not http(s) is dropped', 'read', [funded],
+    { list: 'shuffle:4:-:once', value: false, funding: JSON.stringify(Array(4).fill([{ url: 'https://support.example/x' }])) });
+  // `httpUrl` hands back `URL.href`, so a link with no path gains a `/`: an
+  // equality test against it dropped a valid SUPPORT link from every row.
+  const bareHost = rawShuffle();
+  bareHost.shows[0].funding = [{ url: 'https://support.example', message: 'Support' }];
+  v('a funding link with no path is kept, in its parsed form', 'read', [bareHost],
+    { list: 'shuffle:4:-:once', value: false, funding: JSON.stringify(Array(4).fill([{ url: 'https://support.example/', message: 'Support' }])) });
+  v('REPEAT on a shuffle no playlist started: once', 'read', [rawShuffle({ repeat: true })], { list: 'shuffle:4:-:once', value: false, funding: '[null,null,null,null]' });
+  const tracks = JSON.parse(JSON.stringify(packPlayList({ kind: 'tracks', list: LP, repeat: true }, on(RA[1], PL))));
+  tracks.episodes.push({ id: 99, guid: 'unresolved', enclosureUrl: '' }, { guid: 'no-id', enclosureUrl: 'https://cdn.example/n.mp3' });
+  v('a playlist in order: an unresolved row stays a row, a row with no id goes', 'read', [tracks],
+    { list: 'tracks:playlist-r:3:complete:repeat', value: false, funding: '[]' });
+  v('a list with no owner id: nothing', 'read', [{ ...tracks, owner: { podcastGuid: 'playlist-r' } }], null);
+  const many = { v: 1, kind: 'tracks', repeat: false, complete: true, owner: { id: 1 },
+    episodes: Array.from({ length: PLAY_LIST_CAP + 5 }, (_, i) => ({ id: i, guid: `m${i}`, enclosureUrl: 'https://cdn.example/m.mp3' })) };
+  v('more rows than the cap: cut to the cap', 'read', [many], { list: `tracks:undefined:${PLAY_LIST_CAP}:complete:once`, value: false, funding: '[]' });
+  v('another version: nothing', 'read', [rawShuffle({ v: 2 })], null);
+  v('an array: nothing', 'read', [[packed]], null);
+  v('null: nothing', 'read', [null], null, { alsoNaive: true });
+
+  // ── What a load puts back beside the restored song ──────────────────────
+  const storedShuffle = readPlayList(rawShuffle());
+  const storedAlbum = readPlayList(JSON.parse(JSON.stringify(packPlayList({ kind: 'tracks', list: LA, repeat: false }, on(RA[1], ALB)))));
+  const storedRepeat = readPlayList(JSON.parse(JSON.stringify(packPlayList({ kind: 'tracks', list: LA, repeat: true }, on(RA[1], ALB)))));
+  const storedPlShuffle = readPlayList(JSON.parse(JSON.stringify(packPlayList({ kind: 'shuffle', items: SH.map((i) => ({ ...i, podcast: PL })), source: 'playlist-r', repeat: true }, on(RA[2], PL)))));
+  const NONE = { shuffle: null, episodeQueue: null, keptQueue: null, repeatList: null };
+  v('a stored shuffle that holds the song: the shuffle', 'restore', [storedShuffle, on(RA[0], ALB), null], { ...NONE, shuffle: 4 });
+  v('a stored shuffle that does not hold the song (it was left): nothing', 'restore', [storedShuffle, on(ep(ALB, 7), ALB), null], null, { alsoNaive: true });
+  v('a playlist shuffle on REPEAT: the shuffle and REPEAT', 'restore', [storedPlShuffle, on(RA[0], PL), null], { ...NONE, shuffle: 4, repeatList: 'playlist-r' });
+  v('the album in order, no page written yet: into episodeQueue', 'restore', [storedAlbum, on(RA[2], ALB), null], { ...NONE, episodeQueue: 'album-r' });
+  v('the album in order, another show\'s page written: kept', 'restore', [storedAlbum, on(RA[2], ALB), TALK], { ...NONE, keptQueue: 'album-r' });
+  v('the album in order, its own page written already: nothing to add', 'restore', [storedAlbum, on(RA[2], ALB), ALB], NONE);
+  v('the album on REPEAT: REPEAT comes back', 'restore', [storedRepeat, on(RA[2], ALB), null], { ...NONE, episodeQueue: 'album-r', repeatList: 'album-r' });
+  v('the album\'s rows, a song of ANOTHER show: nothing', 'restore', [storedAlbum, on(RA[2], PL), null], null, { alsoNaive: true });
+  v('the album\'s rows, a song it does not hold: nothing', 'restore', [storedAlbum, on(ep(ALB, 7), ALB), null], null, { alsoNaive: true });
+  v('nothing stored: nothing', 'restore', [null, on(RA[2], ALB), null], null, { alsoNaive: true });
+  compare('the cap is a number this repo states', PLAY_LIST_CAP, 400);
+
+  for (const x of vv) compare(x.label, real[x.kind](...x.args), x.expect);
+  const invoke = (impl, x) => {
+    try {
+      return JSON.stringify((impl === 'real' ? real : naive)[x.kind](...x.args));
+    } catch (e) {
+      return `threw ${(e && e.message) || e}`;
+    }
+  };
+  replayVectors({ vectors: vv, invoke, fail: (msg) => { failures += 1; console.error(`  FAIL  ${msg}`); } });
 }
 
 if (failures) {

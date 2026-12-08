@@ -16,7 +16,7 @@
 //     `npm run e2e:communitynote -- --test-origin`: a TEST store's playlist, as on beta,
 //     keeps the deploy's own words and never asks Buddy (final review C1). Sections 0, T1, T2.
 // Each run refuses to go on when the server's origin does not fit it. APP_URL overrides
-// the server.
+// the server, on this machine only (scripts/local-target.mjs).
 //
 // THE SECOND SERVER — the Buddy deploy — is started BY THIS SCRIPT, never by hand and never
 // production. A BMB-hosted playlist's site-signed note is signed by the Buddy deploy, so the
@@ -67,12 +67,13 @@ import { fileURLToPath } from 'node:url';
 import { createRelay } from './local-relay.mjs';
 import { createFakeStampAddress } from './fake-stamp-address.mjs';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { localAppUrl } from './local-target.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44 } from 'nostr-tools';
 import { getToken } from 'nostr-tools/nip98';
 import { BRANDS } from '../lib/brand.ts';
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..');
-const APP = (process.env.APP_URL || 'http://localhost:3123').replace(/\/$/, '');
+const APP = localAppUrl('http://localhost:3123');
 await requireApp(APP, `Nothing is serving ${APP}. Start the dev server (see the top of this file).`);
 
 const BUDDY = BRANDS.buddy;
@@ -613,13 +614,21 @@ if (TEST_ORIGIN) {
   t.ok(`🎧 Heard on ${PLAYLIST_TITLE} by nostr:<maker npub>`, n1?.content.includes(`🎧 Heard on ${PLAYLIST_TITLE} by nostr:${makerNpub}`), n1?.content);
   const lines1 = n1?.content.split('\n') ?? [];
   const heard1 = lines1.indexOf(`🎧 Heard on ${PLAYLIST_TITLE} by nostr:${makerNpub}`);
-  t.ok("the body prints no playlist link: the line after Heard-on is blank", lines1[heard1 + 1] === ''
+  // Chad, 2026-11-29: the note's one link line is the playlist's page, with no
+  // scheme, on the hosted origin (`noteSiteLine`) — a block of its own after
+  // Heard-on, and never the `https://…/?podcast=` link a client draws a card for.
+  const playlistLine1 = `${new URL(HOSTED_ORIGIN).host}/?playlist=${encodeURIComponent(PL_GUID)}`;
+  t.ok(`the link line after Heard-on is the playlist page with no scheme: ${playlistLine1}`, lines1[heard1 + 1] === ''
+    && lines1[heard1 + 2] === playlistLine1
     && !n1?.content.includes(`/?podcast=${encodeURIComponent(PL_GUID)}`), n1?.content);
   t.equal(`the playlist's i tag hint is on the hosted origin (${HOSTED_ORIGIN})`,
     tagsOf(n1, 'i').find((x) => x[1] === `podcast:guid:${PL_GUID}`)?.[2], `${HOSTED_ORIGIN}/?podcast=${encodeURIComponent(PL_GUID)}`);
-  t.ok("the Heard-on line is a block of its own under the sentence (one blank line between), and the listen links after it name the song's OWN album",
-    heard1 > 0 && heard1 === lines1.indexOf(sentence1) + 2 && lines1[heard1 - 1] === ''
-    && lines1.findIndex((l) => l.startsWith(`${BUDDY.origin}/?podcast=${encodeURIComponent(song.podcastGuid)}`)) > heard1 + 1, n1?.content);
+  t.ok('the Heard-on line is a block of its own under the sentence (one blank line between)',
+    heard1 > 0 && heard1 === lines1.indexOf(sentence1) + 2 && lines1[heard1 - 1] === '', n1?.content);
+  // The `https://…/?podcast=<album>` listen link left the body on 2026-11-22 (docs/nostr.md,
+  // "ONE link in the body"); the song's page stays in the `r` tag, checked below.
+  t.equal("the playlist line is the ONLY page link in the body: no listen link to the song's album, with or without a scheme",
+    lines1.filter((l) => /\/\?(?:playlist|album|podcast)=/i.test(l)), [playlistLine1]);
   t.ok("the maker's npub is printed once, not again in the trailing run", (n1?.content.split(`nostr:${makerNpub}`).length ?? 0) - 1 === 1, n1?.content);
   t.ok('a p tag names the maker', tagsOf(n1, 'p').some((x) => x[1] === makerPk), JSON.stringify(tagsOf(n1, 'p')));
   t.equal('client = BoostMeBuddy', tag1(n1, 'client'), ['client', BUDDY.wireName]);
@@ -658,8 +667,8 @@ if (TEST_ORIGIN) {
   t.equal('the note template says client BoostMeBuddy', tag1(tmpl2, 'client'), ['client', BUDDY.wireName]);
   t.ok("the template's imeta passes Buddy's own banner rule", tag1(tmpl2, 'imeta')?.[1]?.startsWith(`url ${BUDDY.origin}/api/og/boost.png?`), JSON.stringify(tag1(tmpl2, 'imeta')));
   t.ok("the template names Buddy's anonymous sender", tmpl2?.content?.includes(`${BUDDY.senderName} boosted 100 sats`), tmpl2?.content);
-  t.ok('the template is within the route limits (5500 / 40 / 4096)',
-    (tmpl2?.content?.length ?? 9e9) <= 5500 && (tmpl2?.tags?.length ?? 99) <= 40
+  t.ok('the template is within the route limits (4800 / 40 / 4096)',
+    (tmpl2?.content?.length ?? 9e9) <= 4800 && (tmpl2?.tags?.length ?? 99) <= 40
     && (tmpl2?.tags ?? []).flat().reduce((s, x) => s + x.length, 0) <= 4096);
   const n2 = await newNote(before);
   t.ok('the note reached the LOCAL relay', !!n2);

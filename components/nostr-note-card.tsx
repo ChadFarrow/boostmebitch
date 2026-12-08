@@ -1,25 +1,26 @@
 'use client';
-import { memo, useContext, useEffect, useId, useMemo, useState } from 'react';
+import { memo, useContext, useEffect, useMemo, useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
-import { ModalShell } from './modal-shell';
 import { useConfirm } from './confirm-dialog';
 import {
   isPodcastComment,
   LocalNoteSink,
+  mutedWordHit,
   noteFromEvent,
   resolvePublishRelays,
   shortNpub,
+  SpamReplies,
+  spamReplyIdsIn,
   type DiscoveredNote,
 } from '@/lib/nostr';
 import { publishQuoteRepost, publishReply, publishRepost } from '@/lib/nostr/interactions';
 import { MessageInput } from './message-input';
 import type { MentionNpub } from '@/lib/nostr/mention-tags';
-import { sendZap, NwcIndeterminateError } from '@/lib/v4v/zap';
-import { DefaultAmountControl, MIN_BOOST_SATS, readAmountDefault } from './boost-modal/amount-input';
+import { ZapDialog } from './zap-dialog';
 import { useApp } from '@/lib/store';
 import { loadEpisodeFromFeed } from '@/lib/podcast-meta';
 import type { Episode, Podcast } from '@/lib/types';
-import { episodeLinkInNote, landingLinksInNote, getErrorMessage, noteNamesClient } from '@/lib/util';
+import { episodeLinkInNote, landingLinksInNote, getErrorMessage, noteNamesClient, withoutSiteDomainLine } from '@/lib/util';
 import { BRANDS } from '@/lib/brand';
 import { extractImages, removeUrl, renderNostrText, timeAgo } from '@/lib/format';
 import { Avatar } from './avatar';
@@ -40,6 +41,12 @@ type ActionState = 'idle' | 'busy' | 'done' | 'error';
  */
 const OUR_CLIENTS = new Set(Object.values(BRANDS).map((b) => b.wireName));
 const OUR_ORIGINS = new Set(Object.values(BRANDS).map((b) => b.origin));
+/**
+ * Our hosts, the way a boost note's body names our site (`withoutSiteDomainLine`):
+ * the builder writes the origin's host (`www.…`), and the bare domain is here
+ * too so the card does not depend on which of the two it chose.
+ */
+const OUR_DOMAINS = Object.values(BRANDS).flatMap((b) => [new URL(b.origin).host, b.domain]);
 
 /**
  * Is this URL one of our own boost banners?
@@ -104,7 +111,14 @@ function NoteCardImpl({
   //
   // `<FavHeart>` is the reference for this: it selects booleans at all five
   // variants for the same reason.
-  const isMuted = useApp((s) => s.mutedPubkeys.has(note.pubkey));
+  const authorMuted = useApp((s) => s.mutedPubkeys.has(note.pubkey));
+  // The viewer's NIP-51 `word` mutes. The ARRAY is selected, not a per-note
+  // answer: `setMutes` keeps its reference until the words change, so this is
+  // one re-render per real change, and the text scan runs in the memo below
+  // rather than on every store update.
+  const mutedWords = useApp((s) => s.mutedWords);
+  const wordMuted = useMemo(() => mutedWordHit(note.content, mutedWords), [note.content, mutedWords]);
+  const isMuted = authorMuted || wordMuted;
   // The replies need per-reply answers, so this narrows to a stable STRING —
   // which of this note's replies are muted — rather than to the whole Set. A
   // mute of somebody who is not in this thread leaves it byte-identical, so
@@ -116,6 +130,22 @@ function NoteCardImpl({
       .sort()
       .join(','),
   );
+  // The feed's spam fold set (`SpamReplies`, docs/nostr.md "Spam replies").
+  // Outside a feed that provides one, a TOP-LEVEL card counts over its own
+  // thread and hands the answer down to its replies through the same context.
+  const feedSpam = useContext(SpamReplies);
+  const ownSpam = useMemo(
+    () => (feedSpam || depth > 0 ? null : spamReplyIdsIn([note])),
+    [feedSpam, depth, note],
+  );
+  const spamIds = feedSpam ?? ownSpam;
+  const [showSpam, setShowSpam] = useState(false);
+  // The top-right menu's "Hide likely spam" switch, ON by default (Chad,
+  // 2026-11-29: the fold box sat under every other post during the airdrop
+  // wave). On: a marked reply and its fold box are not rendered at all. Off:
+  // the fold below. Read HERE, through a selector, so every surface that
+  // renders a card follows it — the card is memoized and takes no prop for it.
+  const hideSpam = useApp((s) => s.hideSpam);
   const mutePubkey = useApp((s) => s.mutePubkey);
   const selectPodcast = useApp((s) => s.selectPodcast);
   const openEpisode = useApp((s) => s.openEpisode);
@@ -126,11 +156,19 @@ function NoteCardImpl({
     shortNpub(note.npub);
   // Memoised: this card is `memo`'d, but `mutedPubkeys` changes identity on
   // every hydrate and there is one of these per note in a feed.
-  const visibleReplies = useMemo(() => {
-    if (!mutedReplyKey) return note.replies ?? [];
-    const muted = new Set(mutedReplyKey.split(','));
-    return (note.replies ?? []).filter((r) => !muted.has(r.pubkey));
-  }, [note.replies, mutedReplyKey]);
+  // A muted author or a muted word takes a reply out altogether, as before; a
+  // reply the spam rule marks goes to `spamReplies`, which renders behind the
+  // fold only while the viewer has turned "Hide likely spam" off (`hideSpam`).
+  const { visibleReplies, spamReplies } = useMemo(() => {
+    const muted = mutedReplyKey ? new Set(mutedReplyKey.split(',')) : null;
+    const kept = (note.replies ?? []).filter((r) =>
+      !(muted?.has(r.pubkey)) && !mutedWordHit(r.content, mutedWords));
+    if (!spamIds?.size) return { visibleReplies: kept, spamReplies: [] as DiscoveredNote[] };
+    return {
+      visibleReplies: kept.filter((r) => !spamIds.has(r.id)),
+      spamReplies: kept.filter((r) => spamIds.has(r.id)),
+    };
+  }, [note.replies, mutedReplyKey, mutedWords, spamIds]);
   const sats =
     note.amountMsat && note.amountMsat > 0
       ? Math.round(note.amountMsat / 1000)
@@ -215,9 +253,11 @@ function NoteCardImpl({
   const cardHref = podcast ? episodeLink : null;
   // The card restates the destination, so leaving the raw link under it prints
   // the same fact twice, once as a wall of magenta. For our own notes that is
-  // both landing links, which the note names in its own `r` tags.
-  const contentBody = (ourNote ? landingLinksInNote(note.rawEvent?.tags ?? [], rawBody) : [])
+  // both landing links, which the note names in its own `r` tags — or, since
+  // 2026-11-22, the one line naming this site by its host.
+  const withoutLinks = (ourNote ? landingLinksInNote(note.rawEvent?.tags ?? [], rawBody) : [])
     .reduce((text, url) => removeUrl(text, url), cardHref ? removeUrl(rawBody, cardHref) : rawBody);
+  const contentBody = ourNote ? withoutSiteDomainLine(withoutLinks, OUR_DOMAINS) : withoutLinks;
   /**
    * The boost banner goes when the card is showing, and ONLY then.
    *
@@ -416,7 +456,7 @@ function NoteCardImpl({
   return (
     <div>
     {confirmEl}
-    <article className="card p-3 flex gap-3">
+    <article data-note-id={note.id} className="card p-3 flex gap-3">
       <Avatar
         pubkey={note.pubkey}
         picture={note.author?.picture}
@@ -715,19 +755,47 @@ function NoteCardImpl({
 
         {zapOpen && identity && (
           <ZapDialog
-            note={note}
+            recipient={{
+              pubkey: note.pubkey,
+              npub: note.npub,
+              name: note.author?.display_name || note.author?.name,
+              lud16: note.author?.lud16,
+              lud06: note.author?.lud06,
+            }}
+            eventId={note.id}
             identity={identity}
             onClose={() => setZapOpen(false)}
           />
         )}
       </div>
     </article>
-    {visibleReplies.length > 0 && (
+    {/* With the switch on, a thread whose replies are ALL marked renders no
+        wrapper: an empty bordered box would be the fold box by another name. */}
+    {(visibleReplies.length > 0 || (!hideSpam && spamReplies.length > 0)) && (
+      <SpamReplies.Provider value={spamIds}>
       <div className={`mt-3 border-l-2 border-nostr/30 space-y-3 ${depth < 2 ? 'ml-4 pl-2 sm:ml-6 sm:pl-3' : 'ml-2 pl-2'}`}>
         {visibleReplies.map((r) => (
           <NoteCard key={r.id} note={r} repostedIds={repostedIds} depth={depth + 1} />
         ))}
+        {!hideSpam && spamReplies.length > 0 && (
+          <div data-spam-fold={spamReplies.length} className="space-y-3">
+            <button
+              type="button"
+              onClick={() => setShowSpam((v) => !v)}
+              aria-expanded={showSpam}
+              className="btn-mini min-h-6 hover:text-bone hover:border-bone/60"
+            >
+              {spamReplies.length} {spamReplies.length === 1 ? 'reply' : 'replies'} hidden as likely spam · {showSpam ? 'hide' : 'show'}
+            </button>
+            {showSpam && spamReplies.map((r) => (
+              <div key={r.id} data-spam-reply className="opacity-60">
+                <NoteCard note={r} repostedIds={repostedIds} depth={depth + 1} />
+              </div>
+            ))}
+          </div>
+        )}
       </div>
+      </SpamReplies.Provider>
     )}
     </div>
   );
@@ -742,139 +810,3 @@ function NoteCardImpl({
  * mutated in place (see useViewerReposts), or memoized cards won't update.
  */
 export const NoteCard = memo(NoteCardImpl);
-
-function ZapDialog({
-  note,
-  identity,
-  onClose,
-}: {
-  note: DiscoveredNote;
-  identity: NonNullable<ReturnType<typeof useApp.getState>['identity']>;
-  onClose: () => void;
-}) {
-  // The zap dialog's OWN saved default (SET AS DEFAULT, below the field),
-  // never a boost surface's. docs/money-boosts.md, "Default amounts".
-  const [amount, setAmount] = useState(() => readAmountDefault('zap') ?? 100);
-  const [comment, setComment] = useState('');
-  const [state, setState] = useState<ActionState>('idle');
-  const [err, setErr] = useState<string | null>(null);
-  // The wallet was asked and never answered: the zap MAY have been paid. Send
-  // stays disabled, because pressing it again is how the same sats go out twice.
-  const [unanswered, setUnanswered] = useState(false);
-  // NoteCard renders inside feeds, which sit in the layout's `relative z-0`
-  // content wrapper, so this dialog's z-index couldn't rise above the
-  // body-level mini-player (z-30) without escaping it. <ModalShell> owns the
-  // portal that does the escaping.
-
-  const lud = note.author?.lud16 || note.author?.lud06;
-  const canZap = !!lud;
-
-  async function onZap() {
-    if (!canZap || amount < MIN_BOOST_SATS) return;
-    setState('busy');
-    setErr(null);
-    try {
-      await sendZap({
-        recipientPubkey: note.pubkey,
-        recipientLud16: note.author?.lud16,
-        recipientLud06: note.author?.lud06,
-        amountSats: amount,
-        comment: comment.trim() || undefined,
-        eventId: note.id,
-        relays: resolvePublishRelays(identity),
-      });
-      setState('done');
-      setTimeout(onClose, 800);
-    } catch (e) {
-      // `sendZap` keeps a reply timeout as `NwcIndeterminateError`: the request
-      // was published and the wallet may have paid. A plain failure re-enables
-      // Send; this one must not (boost invariant 11, docs/money-boosts.md).
-      if (e instanceof NwcIndeterminateError) setUnanswered(true);
-      setErr(getErrorMessage(e, 'zap failed'));
-      setState('error');
-    }
-  }
-
-  const zapTarget = note.author?.display_name || note.author?.name || shortNpub(note.npub, 6);
-  // htmlFor/id — both fields were bare siblings, so neither had an accessible
-  // name, on the dialog that sends the zap.
-  const amountId = useId();
-  const commentId = useId();
-
-  return (
-    // Not dismissable while paying — this is a real Lightning send.
-    <ModalShell
-      onClose={onClose}
-      label={`Zap ${zapTarget}`}
-      className="p-4 max-w-sm w-full"
-      dismissable={state !== 'busy'}
-      closeButton
-    >
-        {/* `pr-8` keeps the title clear of the shell's × in the corner. */}
-        <header className="mb-3 pr-8">
-          <h3 className="font-display text-lg">⚡ Zap {zapTarget}</h3>
-        </header>
-        {!canZap && (
-          <p className="text-sm text-red-400">
-            This author has no Lightning address on their Nostr profile, so they can&apos;t receive zaps.
-          </p>
-        )}
-        {canZap && (
-          <>
-            <label htmlFor={amountId} className="block text-[11px] uppercase tracking-widest text-muted mb-1">amount (sats)</label>
-            <input
-              id={amountId}
-              type="number"
-              min={MIN_BOOST_SATS}
-              step={1}
-              value={amount}
-              // Math.round: the field accepts decimals, and a fractional sat is
-              // not a thing that can be sent. No clamp to the minimum here — that
-              // would rewrite the field mid-keystroke; the send button gates it.
-              onChange={(e) => setAmount(Math.max(0, Math.round(Number(e.target.value) || 0)))}
-              className="input w-full mb-2"
-            />
-            <div className="flex justify-end mb-3">
-              <DefaultAmountControl kind="zap" typed={amount} disabled={state === 'busy'} />
-            </div>
-            <div className="flex gap-2 mb-3">
-              {[100, 500, 1000, 5000].map((n) => (
-                <button
-                  key={n}
-                  onClick={() => setAmount(n)}
-                  className="btn-ghost text-xs flex-1"
-                >
-                  {n}
-                </button>
-              ))}
-            </div>
-            <label htmlFor={commentId} className="block text-[11px] uppercase tracking-widest text-muted mb-1">comment (optional)</label>
-            <input
-              id={commentId}
-              type="text"
-              value={comment}
-              onChange={(e) => setComment(e.target.value)}
-              placeholder="great post"
-              className="input w-full mb-3"
-            />
-            {amount < MIN_BOOST_SATS && (
-              <p className="text-[11px] text-muted mb-2">minimum {MIN_BOOST_SATS} sats</p>
-            )}
-            <button
-              onClick={onZap}
-              disabled={state === 'busy' || state === 'done' || unanswered || amount < MIN_BOOST_SATS}
-              className="btn-bolt w-full"
-            >
-              {state === 'busy' ? 'paying…' : state === 'done' ? 'zapped ⚡' : unanswered ? 'check your wallet' : `Send ${amount} sats`}
-            </button>
-            {err && <p className="text-xs text-red-400 mt-2">{err}</p>}
-            {unanswered && (
-              <p className="text-xs text-muted mt-2">
-                Your wallet did not answer, so this zap may have been paid. Check your wallet before you zap again.
-              </p>
-            )}
-          </>
-        )}
-    </ModalShell>
-  );
-}

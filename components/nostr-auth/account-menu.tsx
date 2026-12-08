@@ -10,10 +10,13 @@ import { MutedAccountsSection } from './muted-accounts';
 import { ExportKeySection } from './export-key';
 import { ProfileEditor } from '../profile-editor';
 import { ThemeMenuLink } from '../theme-toggle';
+import { SpamMenuRow } from '../spam-toggle';
 import { BugReportModal } from '../bug-report-modal';
 import { BunkerApprovalNotice } from '../bunker-approval-notice';
 import { BunkerRestoreNotice } from '../bunker-restore-notice';
+import { MutesSyncNotice } from '../mutes-sync-notice';
 import { Avatar } from '../avatar';
+import { isNativeIos } from '@/lib/native/platform';
 
 // Surfaced inside AccountMenu when the NIP-46 bunker subscription has
 // gone stale (typically because iOS suspended the PWA's WebSocket while
@@ -32,7 +35,9 @@ function LocalKeyEphemeralBanner() {
   return (
     <div className="text-[11px] text-bolt/80 border border-bolt/40 bg-bolt/10 px-2 py-1.5 mb-3">
       Storage is restricted in this browser — you&apos;ll be signed out when you
-      reload. Sign in with Google and your PIN to come back.
+      reload. {isNativeIos()
+        ? 'Paste your nsec again to come back.'
+        : 'Sign in with Google and your PIN to come back.'}
     </div>
   );
 }
@@ -128,7 +133,7 @@ function BunkerHealthBanner({ stale, restoring }: { stale: boolean; restoring: b
             component's own state and this component only exists while the panel
             is open — so pressing Reconnect, closing the menu and opening it
             again showed a fresh, pressable RECONNECT with a restore still on the
-            wire, for up to 90 s if a relay connected and then went quiet. The
+            wire, for about 30 s if a relay connected and then went quiet. The
             module flag outlives the panel, so the control says what is actually
             happening. `restoreBunkerSigner` coalesces, so a press there joins
             the attempt rather than opening a competing transport — but a control
@@ -155,7 +160,7 @@ function BunkerHealthBanner({ stale, restoring }: { stale: boolean; restoring: b
  * The way back out of "open my private lists on load".
  *
  * It renders ONLY when the flag is set, and that is the point rather than an
- * optimisation. Granting it removes the two notices from the page, so the
+ * optimisation. Granting it removes the two notices, so the
  * control the user granted it from is gone; without this there is no surface
  * left that mentions the setting at all. Showing it unconditionally would be
  * worse in the other direction — a preference nobody has expressed, sitting in
@@ -166,11 +171,14 @@ function BunkerHealthBanner({ stale, restoring }: { stale: boolean; restoring: b
  * exactly the state the user is asking to return to.
  */
 function ListUnlockSection({ npub }: { npub: string }) {
-  // Read once on mount rather than during render: this is localStorage, so a
+  // Read in an effect rather than during render: this is localStorage, so a
   // render-time read differs between the server pass and the first client one
   // and React calls that a hydration mismatch.
   const [on, setOn] = useState(false);
-  useEffect(() => { setOn(storage.listUnlock.get(npub)); }, [npub]);
+  // Again when <MutesSyncNotice> starts to load: its button is in this same menu
+  // and has just set the flag, so the way back shows at once.
+  const loading = useApp((s) => s.mutesLoading);
+  useEffect(() => { setOn(storage.listUnlock.get(npub)); }, [npub, loading]);
 
   if (!on) return null;
 
@@ -300,6 +308,12 @@ export function AccountMenu({
     };
   }, [open]);
 
+  // The private mute list stayed shut, and <MutesSyncNotice> in the menu below
+  // says so. The notice was a box on the home page until 2026-12-03 (Chad: "It
+  // interrupts the sites home page"); with it in here, this dot is the only
+  // thing a closed menu shows about it.
+  const mutesShut = useApp((s) => s.mutesSync === 'degraded');
+
   const name = identity.profile?.display_name || identity.profile?.name;
   const pic = identity.profile?.picture;
 
@@ -320,7 +334,7 @@ export function AccountMenu({
           // accessible name of its own. It reads as part of the button's name
           // rather than as a `title`, because a hover tooltip is not reachable
           // on the phone this whole path exists for.
-          (signerStale ? ' — signer disconnected' : '')
+          (signerStale ? ' — signer disconnected' : mutesShut ? ' — private mute list not opened' : '')
         }
       >
         {/* THE MARKER IS AN OVERLAY, NEVER ITS OWN COLUMN. This row has no width
@@ -342,10 +356,13 @@ export function AccountMenu({
           ) : (
             <span className="text-nostr">◆</span>
           )}
-          {signerStale && (
+          {/* ONE dot for both, and it pulses for the signer alone: a dead link
+              stops every signature, a shut mute list only shortens the list. */}
+          {(signerStale || mutesShut) && (
             <span
               aria-hidden
-              className="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full bg-nostr animate-bolt"
+              data-account-dot
+              className={`absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full bg-nostr ${signerStale ? 'animate-bolt' : ''}`}
             />
           )}
         </span>
@@ -366,7 +383,7 @@ export function AccountMenu({
           <BunkerApprovalNotice> renders null unless a wait is live, which
           leaves a zero-height box nothing can be clicked through.
 
-          `bg-ink` because both notices tint with `bg-nostr/10`, which is
+          `bg-ink` because both notices tint with `bg-bone/5`, which is
           translucent: floating over the page, the search box and the episode
           title read straight through the sentence. Inside the menu the card
           is already opaque. A zero-height box paints nothing, so the fill
@@ -448,6 +465,16 @@ export function AccountMenu({
           <BunkerRestoreNotice className="mb-3" />
           <BunkerHealthBanner stale={signerStale} restoring={restoring} />
           <LocalKeyEphemeralBanner />
+          {/* Beside the mute list it is about. It renders null unless a private
+              half exists and stayed shut. */}
+          <MutesSyncNotice />
+
+          {/* A reading preference, beside the mute list it works with. The `-mx-3`
+              wrapper puts the row's label on the same x as the name above while its
+              hover fill reaches toward the card's edge. Not in the overlay
+              form, as the theme link is not: the fullscreen player is a media
+              surface, and the header on every other route carries it. */}
+          {!overlay && <div className="-mx-3"><SpamMenuRow /></div>}
 
           <MutedAccountsSection />
 

@@ -19,6 +19,7 @@ import {
   type FavoriteEntry,
   type FavoritesRead,
   type LocalList,
+  type PrivatePlainCache,
   type SyncOptions,
 } from './favorites';
 // Straight from the import-free leaf rather than through './favorites': the
@@ -33,7 +34,9 @@ import {
   PRIVATE_FAVORITES_ENABLED,
   type FavoritesBaseline,
   type FavoritesPrivacy,
+  type PublishReason,
 } from './favorites-list';
+import type { PublishedNote } from './publish';
 import type { DecryptPurpose } from './signer';
 import type { NostrIdentity } from './auth';
 
@@ -222,9 +225,22 @@ export function trustedBaseline(npub: string): FavoritesBaseline {
   return EMPTY_BASELINE;
 }
 
+/**
+ * `storage.favPrivatePlain` for one account, in the shape the read and the
+ * cycle take. Bound to the npub here, once, so no caller can hand one
+ * account's plaintext to another account's read.
+ */
+export function favoritesPlainCache(npub: string): PrivatePlainCache {
+  return {
+    get: (content) => storage.favPrivatePlain.get(npub, content),
+    put: (content, plaintext) => { storage.favPrivatePlain.set(npub, content, plaintext); },
+  };
+}
+
 export function syncOptionsFor(identity: NostrIdentity): SyncOptions {
   return {
     pubkey: identity.pubkey,
+    plainCache: favoritesPlainCache(identity.npub),
     relays: resolvePublishRelays(identity),
     // Getters, not values: the debounce re-reads at fire time, so a burst of
     // heart-taps publishes once with the final set.
@@ -427,15 +443,77 @@ export function syncFavoritesNow(
 }
 
 /**
+ * What one cycle a person pressed a button for actually did.
+ *
+ * `syncFavorites` answers `null` for TWO different things: a REFUSAL (a
+ * degraded read, 'mass-removal', 'private-unreadable', a publish that reached
+ * no relay …) and "nothing to say", where the relay already holds these exact
+ * bytes and the baseline is recorded. A caller that tells a person what
+ * happened cannot read one null as both. The privacy dialog read it as neither
+ * and closed as though the move were done while the entries sat where they
+ * were (full-code review 2026-11-19, finding 14); reading every null as a
+ * refusal instead reports a failure for a list that needed no publish.
+ *
+ * The two callbacks tell them apart: every return path of `syncFavorites`
+ * calls exactly one of them, or neither when it refuses before reading (the
+ * 'off' guard). "Unchanged" is a CLAIM, so only `onSynced` may make it; a null
+ * nothing explains is a refusal with no reason.
+ */
+export type FavoritesCycleOutcome =
+  | { kind: 'published'; note: PublishedNote }
+  | { kind: 'unchanged' }
+  | { kind: 'refused'; reason: PublishReason | null };
+
+async function observeCycle(
+  opts: SyncOptions,
+  run: (o: SyncOptions) => Promise<PublishedNote | null>,
+): Promise<FavoritesCycleOutcome> {
+  let synced = false;
+  let refused: PublishReason | null | undefined;
+  const note = await run({
+    ...opts,
+    onSynced: (baseline) => { synced = true; opts.onSynced(baseline); },
+    // A bunker still reconnecting is the calm 'private-withheld' on the notice;
+    // to a surface that reports this cycle's result it is still "could not
+    // open the private half", which is what its copy already says.
+    onDegraded: (reason, removal) => {
+      refused = reason === 'private-withheld' ? 'private-unreadable' : reason;
+      opts.onDegraded?.(reason, removal);
+    },
+  });
+  if (note) return { kind: 'published', note };
+  if (synced && refused === undefined) return { kind: 'unchanged' };
+  return { kind: 'refused', reason: refused ?? null };
+}
+
+/**
+ * `syncFavoritesNow`, answering what the cycle DID rather than a bare
+ * `PublishedNote | null` — for a surface that tells the person the result.
+ */
+export function syncFavoritesNowDetailed(
+  identity: NostrIdentity,
+  purpose?: DecryptPurpose,
+  userChose = false,
+  confirmRemoval?: number,
+): Promise<FavoritesCycleOutcome> {
+  return serializeFavoritesCycle(() =>
+    observeCycle(cycleOptionsFor(identity, purpose, userChose, confirmRemoval), syncFavorites),
+  );
+}
+
+/**
  * Take this device's entries off the relays, then stop syncing.
  *
  * Always user-initiated — it is reached from a confirmation the user read — so
  * it decrypts the private half and can therefore remove entries from both. It
  * refuses on an untrustworthy read like every other cycle: "remove my entries"
  * is not a licence to publish over a list we could not see.
+ *
+ * Answers a `FavoritesCycleOutcome`: 'unchanged' means the relay already holds
+ * none of this device's entries, which is a success for the person asking.
  */
-export function withdrawThisDevice(identity: NostrIdentity) {
+export function withdrawThisDevice(identity: NostrIdentity): Promise<FavoritesCycleOutcome> {
   return serializeFavoritesCycle(() =>
-    withdrawFavorites(cycleOptionsFor(identity, 'user-initiated')),
+    observeCycle(cycleOptionsFor(identity, 'user-initiated'), withdrawFavorites),
   );
 }

@@ -38,8 +38,10 @@ import {
 } from '@/components/favorites-opml';
 import { saveFile } from '@/lib/save-file';
 import { SelectMenu, type SelectOption } from '@/components/select-menu';
-import { FavoriteFeedRows, FavoriteItemRows, sortFavorites } from '@/components/lists/favorites';
+import { DeviceFavoriteRows, FavoriteFeedRows, FavoriteItemRows, sortFavorites } from '@/components/lists/favorites';
+import { useDeviceFavorites } from '@/lib/device-favorites';
 import { FavoritesShuffleButton } from '@/components/favorites-shuffle-button';
+import { displayMedium, lacksMediumOrImage, useParentFeeds } from '@/lib/use-parent-media';
 import {
   groupByMedium, feedNoun, itemNoun, splitLabels, crossSplitLabel,
   useCollapsedGroups, CollapsibleHeading,
@@ -133,7 +135,24 @@ export function FavoritesPage() {
 
   const feedRows = useMemo(() => Object.values(favorites), [favorites]);
   const itemRows = useMemo(() => Object.values(favoriteEpisodes), [favoriteEpisodes]);
-  const total = feedRows.length + itemRows.length;
+  // Playlists favorited on THIS DEVICE until PI lists them (lib/device-favorites.ts): Podcast
+  // Index does not hold them, so they are not on the shared list and not in
+  // `favorites`. Rendered in their own section, counted in the tabs and the
+  // total as the feed half of their medium, and never handed to anything that
+  // reads `podcastGuid` (the backup, OPML, the moved-feed tools).
+  const deviceFavs = useDeviceFavorites(identity?.npub ?? null);
+  const deviceRows = useMemo(() => Object.values(deviceFavs), [deviceFavs]);
+  const total = feedRows.length + itemRows.length + deviceRows.length;
+  // An item with no medium of its own is GROUPED by its parent feed's, as
+  // Podcast Index reports it — display only, the rows stay the store's
+  // objects (`useParentFeeds` says why). Every place below that buckets an
+  // item asks `itemMedium`, never `row.medium`, so the tab counts, the
+  // sections and the SHUFFLE under music cannot disagree. An item with no
+  // IMAGE draws its parent's cover from the same answer (`FavoriteItemRows`),
+  // as Add songs does — before, the same song had its album's cover there and
+  // a letter here (full-code review 2026-11-19).
+  const parents = useParentFeeds(itemRows, lacksMediumOrImage);
+  const itemMedium = (r: FavoriteEpisode) => displayMedium(r, parents);
 
   // The tab strip is `groupByMedium`'s own output, deliberately, rather than a
   // hand-written list of media. That keeps three properties this page would
@@ -145,7 +164,8 @@ export function FavoritesPage() {
   const tabs = useMemo(() => {
     const merged = [
       ...feedRows.map((r) => ({ medium: r.medium, kind: 'feeds' as const })),
-      ...itemRows.map((r) => ({ medium: r.medium, kind: 'items' as const })),
+      ...deviceRows.map((r) => ({ medium: r.medium, kind: 'feeds' as const })),
+      ...itemRows.map((r) => ({ medium: displayMedium(r, parents), kind: 'items' as const })),
     ];
     // Counted per HALF as well as per medium, because the mixed tab offers one
     // chip per (medium, half) pair and a chip that filters to nothing is worse
@@ -157,7 +177,7 @@ export function FavoritesPage() {
       feedCount: g.rows.filter((r) => r.kind === 'feeds').length,
       itemCount: g.rows.filter((r) => r.kind === 'items').length,
     }));
-  }, [feedRows, itemRows]);
+  }, [feedRows, deviceRows, itemRows, parents]);
 
   // A medium can disappear under the user (the last album of it unfavorited),
   // and a tab that no longer exists would filter everything away with no way
@@ -193,8 +213,12 @@ export function FavoritesPage() {
     [feedRows, tab, query, view.sort],
   );
   const items = useMemo(
-    () => sortFavorites(itemRows.filter((r) => inTab(r, tab) && matches(itemHay(r), query)), view.sort),
-    [itemRows, tab, query, view.sort],
+    () => sortFavorites(itemRows.filter((r) => inTab({ medium: displayMedium(r, parents) }, tab) && matches(itemHay(r), query)), view.sort),
+    [itemRows, tab, query, view.sort, parents],
+  );
+  const deviceShown = useMemo(
+    () => sortFavorites(deviceRows.filter((r) => inTab(r, tab) && matches(`${r.title ?? ''} ${r.author ?? ''}`.toLowerCase(), query)), view.sort),
+    [deviceRows, tab, query, view.sort],
   );
 
   // ONE hook for the whole page — see the note on useCollapsedGroups. A medium
@@ -496,11 +520,16 @@ export function FavoritesPage() {
       for (const g of groupByMedium(rows, (r) => r.medium)) out.set(g.key, (out.get(g.key) ?? 0) - g.rows.length);
       return out;
     };
-    return { feeds: less(halfTotals.feeds, allClosedFeeds), items: less(halfTotals.items, allClosedItems) };
-  }, [halfTotals, allClosedFeeds, allClosedItems]);
+    return {
+      // The device-only playlists have their own section, so the medium's own
+      // feed section must not count them in its "N of M".
+      feeds: less(less(halfTotals.feeds, allClosedFeeds), deviceRows),
+      items: less(halfTotals.items, allClosedItems.map((r) => ({ medium: displayMedium(r, parents) }))),
+    };
+  }, [halfTotals, allClosedFeeds, allClosedItems, parents, deviceRows]);
   const closedShown = (showFeeds ? closedFeeds.length : 0) + (showItems ? closedItems.length : 0);
   const closedTotal = (showFeeds ? allClosedFeeds.filter((r) => inTab(r, tab)).length : 0)
-    + (showItems ? allClosedItems.filter((r) => inTab(r, tab)).length : 0);
+    + (showItems ? allClosedItems.filter((r) => inTab({ medium: itemMedium(r) }, tab)).length : 0);
   const closedHeading = `${[...new Set([
     ...closedFeeds.map((r) => closedService(r.url)),
     ...closedItems.map((r) => closedService(r.enclosureUrl) ?? closedService(r.image)),
@@ -513,7 +542,7 @@ export function FavoritesPage() {
     : [];
   const itemSections = showItems
     ? tab === 'all'
-      ? mediumSections(openItems, 'items', openTotals.items, !!query)
+      ? mediumSections(openItems, 'items', openTotals.items, !!query, itemMedium)
       : [{ fold: 'favpage:items', mediumKey: tab, heading: headingFor('items'), rows: openItems, ofTotal: openTotals.items.get(tab) ?? 0 }]
     : [];
 
@@ -689,7 +718,7 @@ export function FavoritesPage() {
           {/* A filter that matches nothing is NOT an empty library, and saying
               so in the same words would be the same mistake as reporting a
               degraded read as an empty list. The true total stays on screen. */}
-          {query && !feeds.length && !items.length ? (
+          {query && !feeds.length && !items.length && !deviceShown.length ? (
             <p className="text-muted text-sm py-8">
               Nothing matches “{q.trim()}”.{' '}
               <button type="button" onClick={() => setQ('')} className="btn-inline hover:text-bone">
@@ -727,6 +756,7 @@ export function FavoritesPage() {
                   <FavoriteItemRows
                     id={`${itemsListId}closed`}
                     rows={closedItems}
+                    parents={parents}
                     resetKey={resetKey}
                     hidden={collapsed.has('favpage:closed')}
                     noun={(n) => (n === 1 ? 'track or episode' : 'tracks and episodes')}
@@ -754,6 +784,26 @@ export function FavoritesPage() {
                   />
                 </Section>
               ))}
+              {showFeeds && (
+                <Section
+                  key="favpage:device"
+                  listId={`${feedsListId}device`}
+                  heading="playlists saved on this device"
+                  shown={deviceShown.length}
+                  ofTotal={deviceRows.filter((r) => inTab(r, tab)).length}
+                  collapsed={collapsed.has('favpage:device')}
+                  onToggle={() => toggleCollapsed('favpage:device')}
+                >
+                  <DeviceFavoriteRows
+                    id={`${feedsListId}device`}
+                    rows={deviceShown}
+                    resetKey={resetKey}
+                    hidden={collapsed.has('favpage:device')}
+                    noun={(n) => (n === 1 ? 'playlist' : 'playlists')}
+                    onSelect={openFeed}
+                  />
+                </Section>
+              )}
               {itemSections.map((sec) => (
                 <Section
                   key={sec.fold}
@@ -773,6 +823,7 @@ export function FavoritesPage() {
                   <FavoriteItemRows
                     id={`${itemsListId}${sec.mediumKey}`}
                     rows={sec.rows}
+                    parents={parents}
                     resetKey={resetKey}
                     hidden={collapsed.has(sec.fold)}
                     noun={(n) => itemNoun(sec.mediumKey, n)}
@@ -1333,7 +1384,9 @@ function RestoreBackup() {
       // `publishFavoritesTags` asserts the publish reached a relay, so a
       // resolved promise here is not the empty claim `publishSignedEvent`
       // would have made. The encrypted half rides through untouched either way.
-      await publishFavoritesTags(tags, p.event.content, resolvePublishRelays(identity));
+      // `currentAt`: the restored list must be NEWER than the one it replaces,
+      // or a slow clock publishes a restore the relays discard.
+      await publishFavoritesTags(tags, p.event.content, resolvePublishRelays(identity), p.currentAt);
       // Fresh-device state, in this order. See the note above.
       storage.favBaseline.set(identity.npub, { feeds: [], items: [] });
       storage.favCleared.set(identity.npub, false);
@@ -1826,8 +1879,9 @@ function mediumSections<T extends { medium?: string }>(
   kind: 'feeds' | 'items',
   totals: Map<string, number>,
   narrowed: boolean,
+  mediumOf: (row: T) => string | undefined = (r) => r.medium,
 ) {
-  return groupByMedium(rows, (r) => r.medium).map((g) => ({
+  return groupByMedium(rows, mediumOf).map((g) => ({
     // Its OWN namespace, not the `show:<medium>` / `ep:<medium>` keys an older
     // build of this page wrote. Those said "this medium's group is folded" about
     // a group that no longer exists, and a fold under `all` is a different

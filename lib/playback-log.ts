@@ -33,6 +33,19 @@ import type { Episode } from './types';
 // ms and a fixed reason word (`legLogFields`); never an amount, a recipient, a
 // payment hash or an error's own text.
 //
+// SPARK LINES too (#304): `spark.connect` and `spark.balance`, written by
+// `lib/v4v/spark.ts` when the SDK failed, with a fixed reason word
+// (`sparkErrorCode`: network, timeout, auth, other) — never the error's text.
+// A repeat of the same failure is not written again.
+//
+// SIGNER LINES too (Chad, 2026-11-29, after a Clave report that carried no
+// signer trace): `signer.connect`, `signer.reconnect`, `signer.timeout`,
+// `signer.notyet`, `signer.reply_held`, `signer.reply_late`, written through
+// `logSigner` (`lib/nostr/bunker.ts`) from the builders in
+// `lib/nostr/signer-log.ts` only. The line format FORCES any value into its
+// character set, so it is not their safety: every value is a closed word or a
+// bounded number. They are rate-bounded so the ring keeps its playback lines.
+//
 // Browser-only. Every write goes to disk at once, because the case this is for
 // is a page the OS froze or discarded with the screen off, and the lines
 // before that are the point.

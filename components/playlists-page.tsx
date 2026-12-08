@@ -3,18 +3,26 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { PodcastResults } from '@/components/lists';
+import { RowFooter } from '@/components/lists/moved-offer';
 import { useApp } from '@/lib/store';
 import {
   MUSICL_PUBLISHER_URL,
   COMMUNITY_COLLECTION_URL,
   COMMUNITY_COLLECTION_TITLE,
   loadCollection,
-  playlistTrackCount,
+  playlistTrackCounts,
   playlistsNotInPi,
 } from '@/lib/playlist-collection';
-import { COMMUNITY_PLAYLISTS_ON, communityIdFromFeedUrl } from '@/lib/curated-playlists';
+import {
+  COMMUNITY_PLAYLISTS_ON,
+  COMMUNITY_PLAYLIST_APPS,
+  COMMUNITY_PLAYLIST_SOURCES,
+  communityIdFromFeedUrl,
+} from '@/lib/curated-playlists';
 import { useGuestKey } from '@/lib/community/use-guest-key';
-import { isPlaylistMedium } from '@/lib/util';
+import { YourPlaylists } from '@/components/community/your-playlists';
+import { BRAND } from '@/lib/brand';
+import { curatedSourceFor, groupCommunityRows, isPlaylistMedium } from '@/lib/util';
 import type { Podcast } from '@/lib/types';
 
 /** Read by `<HomePage>`'s back control — see `showOrigin` in lib/store.ts. */
@@ -31,40 +39,16 @@ const PLAYLISTS_ORIGIN = { path: '/playlists', label: 'playlists' };
  * shortfall line and the retry drifting apart between them — the fault this
  * module's own header records from when one file held two copies of the fetch.
  */
-/**
- * How many rows get a track count, and how many of those run at once.
- *
- * Sized against `/api/playlist`'s own 30-per-minute per-IP limit, which this
- * page SHARES with opening a playlist. 12 across BOTH sections leaves the
- * visitor most of the budget for the thing they came to do.
- */
-const MAX_COUNTED_ROWS = 12;
-const COUNT_CONCURRENCY = 3;
-/**
- * Of those 12, how many are held back for playlists made on BMB. The cap is
- * claimed eagerly by whichever section answers first, and ChadF's section can
- * fill all 12 before the store answers — which left the newest listener-made
- * playlist with no count. Reserved, so arrival order cannot decide it.
- *
- * Reserved ONLY while it can be used: 0 with the switch off (nothing is ever
- * stored, and ChadF's section must keep every slot), and once the Community
- * section has loaded, only as many as there are stored rows.
- */
-const COUNT_RESERVED_OWN = 4;
-
 const SECTIONS: readonly { url: string; heading: string; blurb: string }[] = [
   // Community first, ChadF's music-show playlists below it (Chad, 2026-11-15).
   {
     url: COMMUNITY_COLLECTION_URL,
     heading: COMMUNITY_COLLECTION_TITLE,
-    // With the switch off the list is the curated seven only, and NOT "made by
-    // other people": entry 2 of COMMUNITY_PLAYLIST_URLS is ChadF's own, made on
-    // v4vmusic rather than by the tooling that writes the publisher feed, so
-    // the true claim is the host. With it on, stored playlists are made by
-    // listeners on BMB, and the curated seven are still "other people".
-    blurb: COMMUNITY_PLAYLISTS_ON
-      ? 'Made by listeners on BMB, and by other people in the V4V community.'
-      : 'Built on other hosts, and mostly by other people in the V4V community.',
+    // "Listeners", never "other people": entry 2 of COMMUNITY_PLAYLIST_URLS is
+    // ChadF's own, made on v4vmusic. The groups under it name the app each
+    // playlist was made on (`communityGroups`), so the blurb need not, and it
+    // stays true with the maker switch off, when only the outside apps show.
+    blurb: 'Made by listeners, sorted by the app each one was made on.',
   },
   {
     url: MUSICL_PUBLISHER_URL,
@@ -94,7 +78,8 @@ interface SectionState {
   /**
    * Podcast Index was rate limiting, so these rows were read from the feeds'
    * own RSS. The list is COMPLETE and the documents are authoritative; what is
-   * missing is PI's id and guid, so `<FavHeart>` withholds the favorite for one
+   * missing is PI's id and guid, so `<FavHeart>` offers only the device-only
+   * favorite (filled when the feed URL is already a favorite) for one
    * load and the rows must not claim `NOT IN PI` about feeds nobody asked about.
    */
   noPi: boolean;
@@ -102,10 +87,12 @@ interface SectionState {
   failed: boolean;
   /** Community only: the store of BMB-made playlists could not be read. */
   storeDown: boolean;
+  /** Community only: how many rows, from the front, came from the store (`Collection.stored`). */
+  stored: number;
 }
 
 const INITIAL: SectionState = {
-  playlists: null, listed: 0, noPi: false, loading: true, failed: false, storeDown: false,
+  playlists: null, listed: 0, noPi: false, loading: true, failed: false, storeDown: false, stored: 0,
 };
 
 /**
@@ -148,7 +135,7 @@ export function PlaylistsPage() {
     // "loading playlists…" count, and only into an EMPTY section: on a retry the
     // rows already on screen stay until the whole collection is back.
     const collection = await loadCollection(SECTIONS[i].url, (stored) => {
-      setSections((prev) => prev.map((st, j) => (j === i && st.playlists === null ? { ...st, playlists: stored } : st)));
+      setSections((prev) => prev.map((st, j) => (j === i && st.playlists === null ? { ...st, playlists: stored, stored: stored.length } : st)));
     });
     if (!collection) {
       // Keep whatever is already on screen. A retry that fails must not empty a
@@ -162,13 +149,15 @@ export function PlaylistsPage() {
       listed: collection.listed,
       noPi: collection.couldNotAskPi,
       storeDown: collection.storeDown === true,
+      stored: collection.stored ?? 0,
     });
   }, [patch]);
 
   useEffect(() => { SECTIONS.forEach((_, i) => void load(i)); }, [load]);
 
   /**
-   * Track counts, one request per row, AFTER the collections have painted.
+   * Track counts, AFTER the collections have painted: one `/api/playlist-counts`
+   * request per section (`playlistTrackCounts`), never one per row.
    *
    * Deliberately not folded into `/api/publisher`: that route answers for any
    * publisher feed and would then read every child's RSS to serve a number only
@@ -176,90 +165,58 @@ export function PlaylistsPage() {
    * is an annotation, and holding the covers back for it would trade the whole
    * page against a line of small text.
    *
-   * **The ceiling is NOT cosmetic, which an earlier version of this comment
-   * claimed.** `/api/playlist` allows 30 per minute per IP and it is the same
-   * bucket the visitor's next TAP on a row spends — so an uncapped pass does
-   * not merely lose annotations, it makes opening a playlist 429 and
-   * `<EpisodeList>` render its load error. Two sections make that likelier, not
-   * less: 17 rows today, and both lists grow without a deploy.
+   * **It used to be one `/api/playlist` request per row, capped at 12 for the
+   * page**, because each spent the 30-per-minute allowance the visitor's next
+   * TAP on a row needs (and a Podcast Index lookup). The page has 25 rows, so 13
+   * printed no count, the whole Community section among them (Chad, 2026-11-28:
+   * "some of the playlist on this page, don't have the number of tracks
+   * listed"). The count route has its own allowance and asks PI nothing, so
+   * there is no cap: every playlist row is asked about.
    *
-   * So the pass is CAPPED and the rest of the rows simply show no count, which
-   * is how an annotation should degrade. `COUNT_CONCURRENCY` spreads even those
-   * rather than firing them as one spike.
+   * **Per SECTION, so the request is the same for every viewer.** Sections land
+   * in any order (and the stored rows paint before the curated half), so a page-
+   * wide "everything not asked yet" would be a different set on every load and
+   * a different cache entry. Within a section the set is fixed by its data: the
+   * stored rows, then the rest of the section when it lands.
    *
-   * **The dependency is a STRING, and that is the other half.** `sections` is a
-   * new array on every `patch`, and mount produces four of them (two loading,
-   * then each collection resolving) — so depending on it cancelled every
-   * request in flight and re-issued the whole set, four times over. One RETRY
-   * past `/api/playlist`'s 60 s `max-age` then doubled it again. `urlKey`
-   * changes only when the set of countable URLs does.
-   *
-   * `askedRef` is what stops a re-run re-asking about a URL already answered,
-   * without making `counts` a dependency (which would re-arm the effect on
-   * every arriving count).
+   * **The dependency is a STRING.** `sections` is a new array on every `patch`,
+   * and mount produces four of them, so depending on it would re-run this on
+   * every arriving answer. `countKey` changes only when a section's set of
+   * countable URLs does, and `askedRef` stops a re-run re-asking about a URL that
+   * section already asked about, without making `counts` a dependency.
    *
    * Gated on `isPlaylistMedium` because a publisher feed may list albums, and
-   * "tracks" is the wrong noun for one. Deduped by URL across the sections.
+   * "tracks" is the wrong noun for one.
    */
-  const urlKey = useMemo(
-    () => [...new Set(
-      sections
-        .flatMap((s) => s.playlists ?? [])
+  const countKey = useMemo(
+    () => JSON.stringify(sections.map((s) => [...new Set(
+      (s.playlists ?? [])
         .filter((p) => p.url && isPlaylistMedium(p))
         .map((p) => p.url!),
-    )].join('\n'),
+    )])),
     [sections],
   );
-  const askedRef = useRef<Set<string>>(new Set());
+  const askedRef = useRef<Set<string>[]>(SECTIONS.map(() => new Set()));
   const aliveRef = useRef(true);
   useEffect(() => {
     aliveRef.current = true;
     return () => { aliveRef.current = false; };
   }, []);
 
-  /**
-   * How many count slots are held for stored rows RIGHT NOW. Part of the effect's
-   * key, so a freed slot goes to the other rows the moment it is known.
-   */
-  const communityState = sections[SECTIONS.findIndex((x) => x.url === COMMUNITY_COLLECTION_URL)];
-  const ownRows = (communityState.playlists ?? []).filter((p) => communityIdFromFeedUrl(p.url)).length;
-  const communityLoaded = !communityState.loading;
-  const reserved = !COMMUNITY_PLAYLISTS_ON
-    ? 0
-    : communityLoaded ? Math.min(ownRows, COUNT_RESERVED_OWN) : COUNT_RESERVED_OWN;
-
   useEffect(() => {
-    if (!urlKey) return;
-    // **The cap is a TOTAL for the page, not a per-run one**, and the claim is
-    // made EAGERLY (see above). Cancellation is the PAGE's unmount, not this
-    // effect's cleanup: a re-run for a freed slot must not abandon the URLs an
-    // earlier run claimed and had not reached yet.
-    const isOwn = (u: string) => !!communityIdFromFeedUrl(u);
-    const asked = [...askedRef.current];
-    const ownLeft = (COMMUNITY_PLAYLISTS_ON ? COUNT_RESERVED_OWN : 0) - asked.filter(isOwn).length;
-    const restLeft = MAX_COUNTED_ROWS - reserved - asked.filter((u) => !isOwn(u)).length;
-    const fresh = urlKey.split('\n').filter((u) => !askedRef.current.has(u));
-    const urls = [
-      ...fresh.filter(isOwn).slice(0, Math.max(0, ownLeft)),
-      ...fresh.filter((u) => !isOwn(u)).slice(0, Math.max(0, restLeft)),
-    ];
-    if (!urls.length) return;
-    for (const u of urls) askedRef.current.add(u);
-
-    let next = 0;
-    const worker = async () => {
-      while (aliveRef.current) {
-        const url = urls[next++];
-        if (!url) return;
-        const total = await playlistTrackCount(url);
-        if (!aliveRef.current || total === null) continue;
-        setCounts((prev) => (prev[url] === total ? prev : { ...prev, [url]: total }));
-      }
-    };
-    void Promise.allSettled(
-      Array.from({ length: Math.min(COUNT_CONCURRENCY, urls.length) }, worker),
-    );
-  }, [urlKey, reserved]);
+    // Cancellation is the PAGE's unmount, not this effect's cleanup: a re-run
+    // for the rest of a section must not drop an answer an earlier run asked for.
+    (JSON.parse(countKey) as string[][]).forEach((urls, i) => {
+      const asked = askedRef.current[i];
+      const fresh = urls.filter((u) => !asked.has(u));
+      if (!fresh.length) return;
+      for (const u of fresh) asked.add(u);
+      void playlistTrackCounts(fresh).then((got) => {
+        if (!aliveRef.current || !Object.keys(got).length) return;
+        setCounts((prev) => ({ ...prev, ...got }));
+      });
+    });
+  }, [countKey]);
 
   /**
    * The playlists made on BMB that Podcast Index ANSWERED "not found" for, by
@@ -274,6 +231,7 @@ export function PlaylistsPage() {
    * changes. Keyed by id, never by row, so the same playlist listed again under
    * ChadF's playlists (his publisher feed names some of them) gets the same stamp.
    */
+  const communityState = sections[SECTIONS.findIndex((x) => x.url === COMMUNITY_COLLECTION_URL)];
   const [notInPi, setNotInPi] = useState<ReadonlySet<string>>(() => new Set());
   const ownKey = useMemo(
     () => (communityState.playlists ?? [])
@@ -314,6 +272,181 @@ export function PlaylistsPage() {
     router.push('/');
   }
 
+  /**
+   * One list of playlist rows. Both sections render through it, and the
+   * Community section once per group (`communityGroups`), so the stamp, EDIT,
+   * count and credit rules cannot drift apart between them.
+   */
+  function rowList(feeds: Podcast[], state: SectionState, credit: boolean) {
+    return (
+      <PodcastResults
+        feeds={feeds}
+        selected={null}
+        onSelect={openPlaylist}
+        // A playlist from our own store stamps only on PI's own answer
+        // (`notInPi` above), never on `isPreview`, which for it says
+        // nothing about PI.
+        piUnasked={(p) => {
+          const own = communityIdFromFeedUrl(p.url);
+          return own ? !notInPi.has(own) : state.noPi;
+        }}
+        action={(p) => {
+          const id = communityIdFromFeedUrl(p.url);
+          const maker = p.nostrNpubs?.[0]?.pubkey;
+          // Mine: made under the signed-in account, or under the guest key this browser keeps.
+          if (!id || !maker || (maker !== identity?.pubkey && maker !== guest?.pubkey)) return null;
+          return (
+            <Link href={`/playlists/make?id=${id}`} className="btn-mini" data-edit-playlist aria-label={`Edit ${p.title}`}>
+              EDIT
+            </Link>
+          );
+        }}
+        meta={(p) => {
+          const n = p.url ? counts[p.url] : undefined;
+          if (n === undefined) return null;
+          return n === 1 ? '1 track' : `${n.toLocaleString()} tracks`;
+        }}
+        // The credit of a playlist made on another site, and the way to
+        // its page there (`COMMUNITY_PLAYLIST_SOURCES`). Under the row,
+        // never in it: the row is a <button>, and a link inside a button
+        // is invalid and unreachable by keyboard.
+        footer={credit ? (p) => {
+          const src = curatedSourceFor(p.url, COMMUNITY_PLAYLIST_SOURCES);
+          if (!src) return null;
+          return (
+            <RowFooter flush>
+              <a
+                href={src.href}
+                target="_blank"
+                rel="noopener noreferrer"
+                data-playlist-source
+                aria-label={`${p.title}: ${src.text} (opens in a new tab)`}
+                className="inline-flex items-center min-h-[24px] underline decoration-muted/50 underline-offset-2 hover:text-bone"
+              >
+                {src.text} ↗
+              </a>
+            </RowFooter>
+          );
+        } : undefined}
+      />
+    );
+  }
+
+  /**
+   * The Community section's rows, in one group per app they were made on (Chad,
+   * 2026-12-04: "sort that between the boost me bitch playlist and the V for V
+   * music playlist. Just so people know"): this app first, then each app of
+   * `COMMUNITY_PLAYLIST_APPS`, each with a link to where a listener makes one.
+   *
+   * **Every number is a claim about ONE group.** The store and the curated list
+   * fail apart (`storeDown`, the curated half's shortfall), so each group carries
+   * its own count and its own shortfall, never one total over both: a merged
+   * "5 of 22" says nothing about WHICH app's playlists are missing.
+   *
+   * **This app's group exists only with the maker on**: off, the store is not
+   * read and `/playlists/make` is a 404, so the group and its link would offer
+   * nothing.
+   *
+   * A plain function, never a component declared in here: a component made anew
+   * on every render would remount every row, and their covers, each time.
+   */
+  function communityGroups(i: number, state: SectionState, rows: Podcast[]) {
+    // The store's rows by the store's own word (`stored`), never by their URL.
+    const mine = new Set(rows.slice(0, state.stored));
+    const g = groupCommunityRows(rows, COMMUNITY_PLAYLIST_APPS, (p) => mine.has(p));
+    const makeLink = 'inline-flex items-center min-h-[24px] underline decoration-muted/50 underline-offset-2 hover:text-bone';
+    return (
+      <>
+        {COMMUNITY_PLAYLISTS_ON && (
+          <div className="mt-6" data-playlist-app="here">
+            <h3 className="font-display text-base">Made on {BRAND.displayName}</h3>
+            <p className="text-xs text-muted">
+              <Link href="/playlists/make" data-make-playlist className={makeLink}>
+                Make your own on {BRAND.displayName}
+              </Link>
+            </p>
+            {(state.loading || (!state.failed && !state.storeDown)) && (
+              <div className="text-[11px] uppercase tracking-widest text-muted mt-3 mb-2 px-1">
+                {state.loading ? 'loading playlists…' : `${g.stored.length} ${g.stored.length === 1 ? 'playlist' : 'playlists'}`}
+              </div>
+            )}
+
+            {/* The store half is missing: say WHICH half, not "1 more". */}
+            {!state.loading && !state.failed && state.storeDown && (
+              <p className="text-xs text-muted mt-3 mb-3 px-1 flex flex-wrap items-center gap-3" data-testid="store-down">
+                <span>Playlists made on {BRAND.displayName} couldn&apos;t be loaded just now.</span>
+                <button type="button" onClick={() => void load(i)} className="btn-ghost btn-compact">
+                  ↻ RETRY
+                </button>
+              </p>
+            )}
+
+            {g.stored.length > 0 && rowList(g.stored, state, false)}
+          </div>
+        )}
+
+        {g.apps.map(({ app, rows: appRows, listed }) => {
+          const short = Math.max(0, listed - appRows.length);
+          return (
+            <div key={app.id} className="mt-6" data-playlist-app={app.id}>
+              <h3 className="font-display text-base">Made on {app.name}</h3>
+              <p className="text-xs text-muted">
+                <a
+                  href={app.makeUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-make-playlist
+                  aria-label={`Make your own on ${app.name} (opens in a new tab)`}
+                  className={makeLink}
+                >
+                  Make your own on {app.name} ↗
+                </a>
+              </p>
+              {/* No count over a group with no rows and a shortfall: "0 of 17"
+                  above "17 more couldn't be loaded" says one thing twice. */}
+              {(state.loading || (!state.failed && (appRows.length > 0 || short === 0))) && (
+                <div className="text-[11px] uppercase tracking-widest text-muted mt-3 mb-2 px-1">
+                  {state.loading
+                    ? 'loading playlists…'
+                    : short > 0
+                      ? `${appRows.length} of ${listed} playlists`
+                      : `${appRows.length} ${appRows.length === 1 ? 'playlist' : 'playlists'}`}
+                </div>
+              )}
+              {!state.loading && !state.failed && short > 0 && (
+                <p className={`text-xs text-muted mb-3 px-1 flex flex-wrap items-center gap-3 ${appRows.length ? '' : 'mt-3'}`}>
+                  <span>
+                    {!appRows.length
+                      ? listed === 1
+                        ? "This playlist couldn't be loaded just now"
+                        : `These ${listed} playlists couldn't be loaded just now`
+                      : short === 1
+                        ? "1 more couldn't be loaded just now"
+                        : `${short} more couldn't be loaded just now`}
+                  </span>
+                  <button type="button" onClick={() => void load(i)} className="btn-ghost btn-compact">
+                    ↻ RETRY
+                  </button>
+                </p>
+              )}
+              {appRows.length > 0 && rowList(appRows, state, true)}
+            </div>
+          );
+        })}
+
+        {/* A row no app's list names (Podcast Index answered with a URL that
+            matches none). Shown, never dropped, and never under an app's
+            "Made on" heading, which would be a claim about where it was made. */}
+        {g.other.length > 0 && (
+          <div className="mt-6" data-playlist-app="other">
+            <h3 className="font-display text-base mb-2">Other playlists</h3>
+            {rowList(g.other, state, true)}
+          </div>
+        )}
+      </>
+    );
+  }
+
   return (
     <>
       <h1 className="headline text-3xl sm:text-4xl">playlists</h1>
@@ -322,12 +455,35 @@ export function PlaylistsPage() {
         boost pays the artist, not the list.
       </p>
 
+      {/* The visitor's own playlists FIRST, then Community, then ChadF's (Chad,
+          2026-11-25). Nothing while the maker is off: nobody can have made one. */}
+      {COMMUNITY_PLAYLISTS_ON && <YourPlaylists onOpen={openPlaylist} />}
+
       {SECTIONS.map((section, i) => {
         const state = sections[i];
         const rows = state.playlists ?? [];
         // Never negative: `listed` is 0 before the first successful load, and an
         // older deploy of the route reports it as the row count rather than as 0.
         const missing = Math.max(0, state.listed - rows.length);
+        if (section.url === COMMUNITY_COLLECTION_URL) {
+          return (
+            <section key={section.url} className="mt-8">
+              <h2 className="font-display text-lg">{section.heading}</h2>
+              <p className="mt-1 max-w-xl text-xs leading-relaxed text-muted">{section.blurb}</p>
+              {/* The whole collection failed: one line for the section, above the
+                  groups, and any rows a failed retry leaves stay readable below. */}
+              {state.failed && (
+                <p className="text-sm pt-4 px-1 flex flex-wrap items-center gap-3">
+                  <span className="text-muted">couldn&apos;t load these — check your connection</span>
+                  <button type="button" onClick={() => void load(i)} className="btn-ghost btn-compact">
+                    ↻ RETRY
+                  </button>
+                </p>
+              )}
+              {communityGroups(i, state, rows)}
+            </section>
+          );
+        }
         return (
           <section key={section.url} className="mt-8">
             <h2 className="font-display text-lg">{section.heading}</h2>
@@ -373,16 +529,6 @@ export function PlaylistsPage() {
               </p>
             )}
 
-            {/* The store half is missing: say WHICH half, not "1 more". */}
-            {!state.loading && !state.failed && state.storeDown && (
-              <p className="text-xs text-muted mb-3 px-1 flex flex-wrap items-center gap-3" data-testid="store-down">
-                <span>Playlists made on BMB couldn&apos;t be loaded just now.</span>
-                <button type="button" onClick={() => void load(i)} className="btn-ghost btn-compact">
-                  ↻ RETRY
-                </button>
-              </p>
-            )}
-
             {/* Above the list, not instead of it: a retry that fails still
                 leaves the previously loaded rows readable underneath. */}
             {state.failed && (
@@ -395,33 +541,7 @@ export function PlaylistsPage() {
             )}
 
             {state.loading && !rows.length ? null : rows.length ? (
-              <PodcastResults
-                feeds={rows}
-                selected={null}
-                onSelect={openPlaylist}
-                // A playlist from our own store stamps only on PI's own answer
-                // (`notInPi` above), never on `isPreview`, which for it says
-                // nothing about PI.
-                piUnasked={(p) => {
-                  const own = communityIdFromFeedUrl(p.url);
-                  return own ? !notInPi.has(own) : state.noPi;
-                }}
-                action={(p) => {
-                  const id = communityIdFromFeedUrl(p.url);
-                  const maker = p.nostrNpubs?.[0]?.pubkey;
-                  // Mine: made under the signed-in account, or under the guest key this browser keeps.
-                  if (!id || !maker || (maker !== identity?.pubkey && maker !== guest?.pubkey)) return null;
-                  return (
-                    <Link href={`/playlists/make?id=${id}`} className="btn-mini" data-edit-playlist aria-label={`Edit ${p.title}`}>
-                      EDIT
-                    </Link>
-                  );
-                }}
-                meta={(p) => {
-                  const n = p.url ? counts[p.url] : undefined;
-                  return n === undefined ? null : `${n.toLocaleString()} tracks`;
-                }}
-              />
+              rowList(rows, state, false)
             ) : state.failed || state.listed > 0 ? null : (
               // **Gated on `listed`, never on how many rows rendered.**
               // "Nothing" is a claim about the COLLECTION; `rows.length === 0`

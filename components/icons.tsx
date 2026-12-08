@@ -54,6 +54,27 @@ export function ShareIcon({ className = 'w-4 h-4' }: { className?: string }) {
   );
 }
 
+// Two chain links on a diagonal — the "this goes somewhere else" mark most sites
+// use, and the one Chad asked for on a chapter that published a `url`. It
+// replaced a `↗` there that nobody noticed. `currentColor`, like the rest.
+export function LinkIcon({ className = 'w-4 h-4' }: { className?: string }) {
+  return (
+    <svg
+      aria-hidden
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={`flex-shrink-0 ${className}`}
+    >
+      <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+      <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+    </svg>
+  );
+}
+
 // Thumbs-up for the episode LIKE tile. Not the 👍 emoji: that is a colour glyph,
 // yellow in BOTH states on every platform, so it was the one coloured icon in a
 // monochrome row and could not show whether you had liked anything. This one
@@ -110,6 +131,68 @@ export function PipIcon({ className = 'w-4 h-4' }: { className?: string }) {
     >
       <rect x="2" y="4" width="20" height="16" rx="2" />
       <rect x="12" y="11" width="8" height="6" rx="1" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+// The player's mute toggle (`<VolumeControl>`). One shape with two states, so
+// the button never changes size: a speaker with sound waves, or the same
+// speaker with an ✕ where the waves were. `currentColor`, like the others.
+export function SpeakerIcon({ muted = false, className = 'w-4 h-4' }: { muted?: boolean; className?: string }) {
+  return (
+    <svg
+      aria-hidden
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={`flex-shrink-0 ${className}`}
+    >
+      <path d="M4 9h4l5-4v14l-5-4H4z" fill="currentColor" />
+      {muted ? (
+        <path d="M16.5 9.5l5 5M21.5 9.5l-5 5" />
+      ) : (
+        <>
+          <path d="M16 9.5a3.5 3.5 0 0 1 0 5" />
+          <path d="M18.5 7a7 7 0 0 1 0 10" />
+        </>
+      )}
+    </svg>
+  );
+}
+
+// A filled disc with a down arrow cut out of it — "this plays from the file
+// saved on THIS device" (`<PlaySource>`, #669). The disc is the finished state,
+// the way a saved episode is a FILLED download control. Not a bare `↓`: in this
+// app that arrow means a download is still RUNNING (`<DownloadMark>`'s "↓ 47%").
+export function SavedIcon({ className = 'w-3 h-3' }: { className?: string }) {
+  return (
+    <svg aria-hidden viewBox="0 0 24 24" className={`fill-current flex-shrink-0 ${className}`}>
+      <path
+        fillRule="evenodd"
+        d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20ZM11 6h2v7.17l2.59-2.58L17 12l-5 5-5-5 1.41-1.41L11 13.17V6Z"
+      />
+    </svg>
+  );
+}
+
+// A cloud — "this plays over the network" (`<PlaySource>`, #669). Not `≋`:
+// that glyph is the streaming-SATS meter, on the same line of the mini-bar.
+export function CloudIcon({ className = 'w-3 h-3' }: { className?: string }) {
+  return (
+    <svg
+      aria-hidden
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={`flex-shrink-0 ${className}`}
+    >
+      <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z" />
     </svg>
   );
 }
@@ -305,7 +388,7 @@ export function PuzzleIcon({ className = 'w-4 h-4' }: { className?: string }) {
 
 /*
  * The search-type glyphs: one per option of the search box's type menu, and the
- * same shape wherever that type is named — the hero's BROWSE buttons, the
+ * same shape wherever that type is named — the home page's BROWSE buttons, the
  * `PLAYLIST` stamp on a result row, the /demu page's "Self-hosted" badge.
  *
  * FILLED, like the `♫` they replace, because the menu's MUSIC note was the

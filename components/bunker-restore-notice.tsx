@@ -14,11 +14,18 @@ import {
 // `bunkerStale`, which `restoreBunkerSigner` sets only once the connect attempt
 // SETTLES, so the window before that showed nothing at all. The two ways it can
 // fail are nothing like each other in length: no network rejects in
-// milliseconds, while a relay that CONNECTS and then answers nothing costs the
-// whole 90 s `BUNKER_CONNECT_TIMEOUT_MS`. For those 90 s the app looks signed
-// in, `window.nostr` is not installed, and anything the user touches that signs
+// milliseconds, while a relay that CONNECTS and then answers nothing holds the
+// handshake until it times out. For that window the app looks signed in,
+// `window.nostr` is not installed, and anything the user touches that signs
 // fails with a generic error — CLAUDE.md's "a guard that withholds must say so",
 // failed one step earlier than the rule is usually read.
+//
+// THE COPY NAMES NO LIMIT. It said "up to 90 seconds" after
+// `BUNKER_CONNECT_TIMEOUT_MS`, and against a signer that never answers it
+// ended at 30 (measured 2026-11-29: notice from 6 s to 30 s, red dot at 31 s),
+// because the handshake's `withApprovalWait` gives up at the first 30 s slice
+// of `runBunkerCall`. The notice already counts the seconds, so a number in
+// the sentence could only drift from the one beside it.
 //
 // THE ANSWER IS A PROGRESS STATE, NOT A SMALLER NUMBER. docs/signers.md records
 // why the timeout is that long: a queueing signer answers `permission denied`
@@ -74,14 +81,15 @@ export function BunkerRestoreNotice({ className = '' }: { className?: string }) 
   const probing = stage.phase === 'probing';
 
   return (
-    <div role="status" className={`border border-nostr/40 bg-nostr/10 p-2 flex flex-col gap-1 ${className}`}>
+    // A wait, not a fault: the quiet border (see <BunkerApprovalNotice>).
+    <div role="status" className={`border border-bone/15 bg-bone/5 p-2 flex flex-col gap-1 ${className}`}>
       <span className="text-[11px] text-bone leading-snug">
         ◆ {probing ? 'Checking the link to your signer' : 'Reconnecting to your signer'}… ({secs}s)
       </span>
       <span className="text-[10px] text-muted leading-snug">
         {probing
           ? 'Your signer still works while this runs.'
-          : 'Anything that needs your signature will fail until this finishes. A relay that answers slowly can hold it for up to 90 seconds.'}
+          : 'Anything that needs your signature will fail until this finishes.'}
       </span>
     </div>
   );

@@ -15,7 +15,8 @@
 // <UnresolvedFavoriteRow> placeholder. Dropping unresolved entries here would
 // make a PI outage look like the user had removed them.
 
-import type { FavoriteEpisode, FavoritePodcast, Podcast } from '@/lib/types';
+import type { DeviceFavorite, FavoriteEpisode, FavoritePodcast, Podcast } from '@/lib/types';
+import { deviceFavoritePodcast } from '@/lib/device-favorites';
 import { authorLine } from '@/lib/util';
 import { PodcastCover } from '../podcast-cover';
 import { FavEpisodeRowHeart, FavFeedRowHeart } from '../fav-heart';
@@ -23,6 +24,7 @@ import { PodcastRow } from './podcast-results';
 import { useRevealed, useAutoReveal, ShowMore } from './grouping';
 import { MovedOffer, RowFooter, useMovedNotices } from './moved-offer';
 import { closedService, itemOnClosedHost } from '@/lib/moved-feeds';
+import { displayImage, type ParentFeed } from '@/lib/use-parent-media';
 
 export type FavSort = 'recent' | 'az';
 
@@ -113,10 +115,15 @@ export function UnresolvedFavoriteRow({
  */
 export function FavoriteItemRow({
   ep,
+  parents,
   onOpen,
   footer,
 }: {
   ep: FavoriteEpisode;
+  /** `useParentFeeds`' answer: a row with no image of its own draws its parent
+   *  feed's cover (`displayImage`), as Add songs does. Display only — the row
+   *  stays the store's object, because a heart re-adds it verbatim. */
+  parents: ReadonlyMap<string, ParentFeed>;
   onOpen: (ep: FavoriteEpisode) => void;
   /** A line inside the `<li>`, under the row — see `PodcastRow`'s `footer`. */
   footer?: React.ReactNode;
@@ -135,7 +142,7 @@ export function FavoriteItemRow({
         className="flex-1 min-w-0 flex gap-3 py-3 text-left cursor-pointer"
       >
         <PodcastCover
-          image={ep.image}
+          image={displayImage(ep, parents)}
           title={title}
           seed={ep.itemGuid}
           className="w-14 h-14 border border-bone/20 flex-shrink-0 text-xl"
@@ -358,10 +365,55 @@ export function FavoriteFeedRows({
   );
 }
 
+/**
+ * Playlists favorited on THIS DEVICE until PI lists them (lib/device-favorites.ts). Each row is
+ * the row a not-in-PI playlist has on `/playlists`, rebuilt from the stored feed
+ * URL, so opening it takes the same path; its heart is the device heart, so a
+ * press removes the entry. `piUnasked`: whether PI holds the feed TODAY was not
+ * asked here, so the row makes no NOT IN PI claim — the heading already says
+ * where the favorite lives.
+ */
+export function DeviceFavoriteRows({
+  id,
+  rows,
+  resetKey,
+  hidden,
+  noun,
+  onSelect,
+}: {
+  id: string;
+  rows: DeviceFavorite[];
+  resetKey: string;
+  hidden: boolean;
+  noun: (n: number) => string;
+  onSelect: (p: Podcast) => void;
+}) {
+  return (
+    <PagedList
+      id={id}
+      rows={rows}
+      resetKey={resetKey}
+      hidden={hidden}
+      noun={noun}
+      render={(f) => (
+        <PodcastRow
+          key={f.feedUrl}
+          podcast={deviceFavoritePodcast(f)}
+          selected={false}
+          onSelect={onSelect}
+          showV4VStamp={false}
+          piUnasked
+        />
+      )}
+    />
+  );
+}
+
 /** Favorited items — episodes and tracks. */
 export function FavoriteItemRows({
   id,
   rows,
+  parents,
   resetKey,
   hidden,
   noun,
@@ -369,6 +421,9 @@ export function FavoriteItemRows({
 }: {
   id: string;
   rows: FavoriteEpisode[];
+  /** See `FavoriteItemRow`. Required, so a new list of saved items cannot
+   *  forget it and draw letters again. */
+  parents: ReadonlyMap<string, ParentFeed>;
   resetKey: string;
   hidden: boolean;
   noun: (n: number) => string;
@@ -391,6 +446,7 @@ export function FavoriteItemRows({
             <FavoriteItemRow
               key={ep.itemGuid}
               ep={ep}
+              parents={parents}
               onOpen={onOpen}
               footer={movedFooter(itemOnClosedHost(ep), ep.feedGuid, { itemGuid: ep.itemGuid }, ep.carried, notices[ep.itemGuid])}
             />

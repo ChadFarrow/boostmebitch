@@ -1,8 +1,10 @@
 import { NextResponse } from 'next/server';
-import { rateLimit } from '@/lib/rate-limit';
+import { rateLimit, spendLimit } from '@/lib/rate-limit';
+import { AUDIO_FULL_FILES_PER_MIN, AUDIO_REQUESTS_PER_MIN, audioCharge } from '@/lib/downloads/audio-limit';
 import { safeFetch } from '@/lib/safe-fetch';
+import { BRAND } from '@/lib/brand';
 import { getErrorMessage, httpUrl } from '@/lib/util';
-import { MAX_DOWNLOAD_BYTES } from '@/lib/downloads/download-rules';
+import { MAX_DOWNLOAD_BYTES, audioProxyHeaders } from '@/lib/downloads/download-rules';
 
 /**
  * The enclosure proxy, and it exists ONLY because some hosts refuse the browser.
@@ -53,11 +55,12 @@ export const maxDuration = 300;
 export const dynamic = 'force-dynamic';
 
 /**
- * Deliberately low. A download is a rare, deliberate act — six in a minute is
- * already someone hammering the button — and every request through here is
- * potentially MAX_DOWNLOAD_BYTES of our bandwidth, the one cost this route adds.
+ * Two limits per client, and `lib/downloads/audio-limit.ts` gives the reason for
+ * each number: this request count, asked before the host is, and a byte budget
+ * below, asked once the host states a length. The count alone was 6 a minute,
+ * and it refused the last four tracks of a ten-track album (2026-12-08).
  */
-const AUDIO_LIMIT_PER_MIN = 6;
+const AUDIO_LIMIT_PER_MIN = AUDIO_REQUESTS_PER_MIN;
 
 export async function GET(req: Request) {
   const limited = rateLimit(req, 'audio', AUDIO_LIMIT_PER_MIN);
@@ -88,8 +91,11 @@ export async function GET(req: Request) {
     const timer = setTimeout(() => headersDeadline.abort(), 30_000);
     const upstream = await safeFetch(url, {
       // Never forward credentials or the caller's headers: this request is ours,
-      // not theirs, and an enclosure needs neither.
-      headers: { Accept: '*/*' },
+      // not theirs, and an enclosure needs neither. The User-Agent is OURS:
+      // Buzzsprout's audio host answers 403 to Node's default `node`
+      // (measured 2026-11-27), so this route passed on a 403 for every
+      // Buzzsprout enclosure until this was set.
+      headers: { Accept: '*/*', 'User-Agent': BRAND.userAgent },
       signal: headersDeadline.signal,
     }).finally(() => clearTimeout(timer));
 
@@ -122,23 +128,27 @@ export async function GET(req: Request) {
     if (!upstream.body) {
       return NextResponse.json({ error: 'audio fetch failed' }, { status: 502 });
     }
-
-    const headers = new Headers();
-    // `audio/*` verbatim would let a hostile host pick our Content-Type. The
-    // client only ever turns this into a Blob, so an opaque octet-stream is
-    // enough and nosniff stops the browser inferring anything else.
-    headers.set('Content-Type', 'application/octet-stream');
-    headers.set('X-Content-Type-Options', 'nosniff');
-    // Only when the body arrives as the host sent it: fetch DECODES a
-    // `Content-Encoding`, so the declared length is the compressed size and the
-    // client would stop short and keep a truncated file as complete.
-    const encoded = !!upstream.headers.get('content-encoding');
-    if (!encoded && Number.isFinite(declared) && declared > 0) {
-      // Carried so the progress bar has a denominator — the one upstream header
-      // worth reflecting.
-      headers.set('Content-Length', String(declared));
+    // THE BANDWIDTH BOUND: the bytes the host states, or a whole file when it
+    // states none or encodes the body (`audioCharge`), against
+    // AUDIO_FULL_FILES_PER_MIN whole files a minute per client. Asked only now,
+    // because only now is the length known.
+    const overBudget = spendLimit(
+      req,
+      'audio-bytes',
+      audioCharge(upstream.headers, MAX_DOWNLOAD_BYTES),
+      AUDIO_FULL_FILES_PER_MIN * MAX_DOWNLOAD_BYTES,
+    );
+    if (overBudget) {
+      await upstream.body.cancel().catch(() => {});
+      return overBudget;
     }
-    headers.set('Cache-Control', 'no-store');
+
+    // The type, `nosniff`, `no-store` and the length all come from ONE builder
+    // in the import-free leaf, so `check:audiowire` sends these exact headers
+    // through Next's real `sendResponse`. The length goes on
+    // `X-Expected-Length`: Next 15.5.29+ drops a route's `Content-Length`, and
+    // it is the progress bar's denominator and the client's truncation count.
+    const headers = audioProxyHeaders(upstream.headers);
 
     return new NextResponse(upstream.body.pipeThrough(capBytes(MAX_DOWNLOAD_BYTES)), {
       status: 200,

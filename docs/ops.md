@@ -292,9 +292,13 @@ route answers **401** without one.
 static `{"ok":true}` that never touched the database, which is how this service
 came to sit stalled for hours in August 2026 while reporting itself healthy. It
 now carries `indexedThrough`, `secondsBehind`, `relaysConnected` /
-`relaysConfigured`, `relaysDown` and `relaysWithoutSubscriptions`. `ok` is false
+`relaysConfigured`, `relaysDown`, `relaysWithoutSubscriptions` and
+`subscriptionsByRelay`. `ok` is false
 when no relay is connected, or when a connected relay carries no subscriptions —
-the shape of that stall. It is **not** false merely because `secondsBehind` is
+the shape of that stall. A relay that closed only some of its subscriptions
+reads `ok`; its count in `subscriptionsByRelay` is lower than the others'. The
+log names every subscription a relay closes, with its reason, as
+`[indexer] <relay> closed it: <reason> (<group>); asking again in <n> s`. It is **not** false merely because `secondsBehind` is
 large: this corpus is quiet enough that hours can pass between notes.
 
 It answers HTTP 200 either way on purpose, so Railway's health check cannot
@@ -520,30 +524,59 @@ never changes the production deployment. **`beta` is `origin/main` plus the PR
 branches listed in `.beta-branches`, and it is rebuilt from scratch each time.**
 That file exists only on `beta`.
 
+**Three sites, three jobs (Chad, 2026-12-07):** `www` (`main`) is the live
+site, and a major site change goes straight to `main`; alpha (`ui-batch`) is for
+really crazy experiments; beta is for things people can check out that Chad is
+not sure are needed yet. **So beta is `main` plus only the PRs Chad picks to show
+people, never `ui-batch`** (Chad dropped it from the list on 2026-12-07; alpha has
+it). **Beta follows `main`**: after every merge into `main`, the agent that merged
+rebuilds it (Chad, 2026-12-07: "an agent makes beta rebuild from main after each
+merge, like alpha").
+
 ```bash
 npm run beta -- list
 npm run beta -- add 512 507 505     # a PR number or a branch name
 npm run beta -- drop 505
-npm run beta -- rebuild             # after main or a listed branch moved
+npm run beta -- rebuild             # after each merge into main (CLAUDE.md), or when a listed branch moved
+git push origin beta                # the plain push each command prints
 npm run beta:test                   # the script against real git, no network
 ```
 
-The script works in a temporary worktree, so the checkout it runs from does not
-change, and it moves only the local `beta`. **It never pushes**: it prints
-`git push --force-with-lease=beta:<sha> origin beta`, because a push from inside a
-script is invisible to the hook that asks Chad first. The sha is the `origin/beta`
-the list was read from: a bare `--force-with-lease` compares with whatever the last
-fetch left, so it lets a stale rebuild overwrite the other machine's list. It drops an entry whose PR is merged,
-because a squash merge changes the patch id and merging that branch again
-conflicts with its own change on `main`.
+**After your PR merges into `main`, rebuild beta.** Beside the standing step for
+`ui-batch` (merge `main` into it, then push the new `alpha` commit), run
+`npm run beta -- rebuild` and the `git push origin beta` it prints, each as its own
+command. It is a plain fast-forward, the same method as `alpha`, so the push guard
+shows no box (Chad's exception for `beta`, 2026-11-17) and Chad has no step. If git
+refuses it, another rebuild reached `origin/beta` first: run the rebuild again. **A
+merge that Chad makes on GitHub himself starts no rebuild**: beta gets it at the
+next agent merge, or run the two commands by hand.
 
+The script works in a temporary worktree, so the checkout it runs from does not
+change, and it moves only the local `beta`. **It never pushes**: a push from inside
+a script is invisible to the hook that reads each command. **The rebuilt tree goes
+into a commit whose first parent is the `origin/beta` the list was read from** (the
+second parent is the rebuild, so `origin/main` stays an ancestor). So the push is a
+fast-forward: no force, no box, and a stale rebuild from the other machine is
+refused as a non-fast-forward instead of overwriting the list it pushed. The tree
+is still built from scratch, so a dropped PR leaves no trace in it. It drops an
+entry whose PR is merged, because a squash merge changes the patch id and merging
+that branch again conflicts with its own change on `main`.
+
+- **`rebuild` leaves a broken branch out and goes on.** A listed branch that no
+  longer merges on top of `main`, or that is gone from origin, is left out of that
+  build. It stays on the list, so the next rebuild tries it again, and the output,
+  the commit and the list file (`# Left out of this build: ...`) name it;
+  `npm run beta -- list` shows it too. Tell Chad which branch was left out. Beta
+  never holds a half-merged branch. `add` and `drop` still stop on such a branch.
 - **Fix a conflict on the PR branch**, usually by merging `main` into it, so the
-  next rebuild stays clean. A rebuild keeps no resolutions.
+  next rebuild takes it again. A rebuild keeps no resolutions.
 - **`beta` never merges into `main`.** Each feature still lands through its own
   PR. The script refuses to run if `.beta-branches` ever appears on `origin/main`.
 - **The list is read from `origin/beta`**, so both machines agree. A second `add`
   before a push starts from the old list, and each command warns, naming what local
   `beta` holds.
+- **Each rebuild is a new commit, so Vercel builds beta after every merge into
+  `main`**, on the `boostmebitch` project and as a plain preview on `boostmebuddy`.
 
 **Beta protects the code, not the data.** It uses the same relays, the same
 `SITE_NOSTR_SK` and real sats. Favorites (kind:10333) and the kind:30078 wallet
@@ -575,6 +608,7 @@ The Preview environment already holds the rest.
 | `NOSTR_INDEX_URL`, `NOSTR_INDEX_KEY` | beta reads like production; the app sends no write to the index |
 | `PLAYLIST_DB_URL`, `PLAYLIST_DB_CA` | same; `lib/playlist-db.ts` is read-only |
 | `COMMUNITY_DB_URL`, `NEXT_PUBLIC_COMMUNITY_PLAYLISTS`, `ADMIN_NPUBS` (and `COMMUNITY_DB_CA`) | community playlists on the REAL store, the one production reads; see "Community playlists database" below |
+| `NEXT_PUBLIC_IRC_GATEWAY_URL` | the IRC chat beside an opted-in live show (`docs/irc.md`), set on beta since 2026-11-21 and on Production of both projects since 2026-11-26; the chat leaves beta with #646 (Chad, 2026-11-27). The gateway's `wss://` address on Chad's box (thelounge-candr). Unset or not `wss://`: no chat anywhere. `NEXT_PUBLIC_`, so a change needs a rebuild, and each origin that serves it (both brands' sites and beta) must be in the gateway's `[allowed_origins]` |
 
 The `boostmebuddy` project also builds `beta` as an ordinary preview, as it does
 every branch. That preview has no domain, and it is harmless.
@@ -670,38 +704,44 @@ upgrade rather than forcing it.
 |---|---|
 | `COMMUNITY_DB_URL` | Postgres connection string. Unset: the list route answers `{ playlists: [] }` and the other routes answer 503 `playlists are not configured` |
 | `COMMUNITY_DB_CA` | Optional root CA (PEM, or one line with `\n`) for a TLS server. Unset: the URL decides, so a local non-TLS Postgres works |
-| `ADMIN_NPUBS` | npubs (comma or space separated) that may use `/api/community-playlists/admin` |
+| `ADMIN_NPUBS` | npubs (comma or space separated) that may use `/api/community-playlists/admin` and `/api/demu/admin`. With the playlists switch OFF, a valid npub here is also what makes `/admin` exist, with its DeMu tab alone (`adminPageOn`, `lib/admin-gate.ts`); unset there, `/admin` and `/api/demu/admin` are a 404. The page reads it at BUILD time, the routes per request |
 | `NEXT_PUBLIC_COMMUNITY_PLAYLISTS` | `on` turns every community-playlist route and surface on; anything else answers 404, except the reads `COMMUNITY_FEEDS` keeps |
 | `COMMUNITY_FEEDS` | Server only. `on` keeps a published playlist working with the feature off: its feed and cover (`/feeds/playlists/*`), playing it from its feed URL, and finding it by guid. The maker, the list, search, admin and every write stay 404 |
 | `NEXT_PUBLIC_COMMUNITY_FEED_ORIGIN` | Origin of the public feed URLs. Default `https://www.boostmebuddy.com`; local tests set `http://localhost:3123` |
-| `COMMUNITY_PI_NOTIFY` | `on` sends each published or saved community playlist to Podcast Index (`lib/community/pi-notify.ts`), test playlists included. PUBLIC AND PERMANENT: PI has no delete. It also needs the feed origin `https://www.boostmebuddy.com` and Vercel production or the branch `beta`; a PR preview and a laptop never send. Set it on the `boostmebitch` Preview environment scoped to branch `beta`, where the maker runs, and on Production when the maker launches. Needs a `PODCAST_INDEX_KEY` with PI's write permission. `PI_NOTIFY_API` (tests only) points it at a loopback stub |
-| `PODPING_ENDPOINT_URL`, `PODPING_BEARER_TOKEN` | Both set, and `COMMUNITY_PI_NOTIFY=on`, send a podping (medium `musicL`) through Chad's msp-podping-service each time a community playlist is published, saved or deleted (`lib/community/podping-notify.ts`). PUBLIC AND PERMANENT: it is written to Hive. The endpoint is the pusher's address (`https://…`, the `musicL-playlist-updater` value) and the token is `PODPING_BEARER_TOKEN` there, the Railway `PODPING_SHARED_SECRET`; mark the token *sensitive*. Same places as `COMMUNITY_PI_NOTIFY`: the `boostmebitch` Preview environment scoped to branch `beta`, and Production when the maker launches. A PR preview and a laptop never send. Tests use a loopback stub and a test token |
-| `GITHUB_ARCHIVE_TOKEN` | Optional, sensitive. After each publish, edit and delete, the server asks GitHub to run `playlist-archive.yml`, which copies every playlist feed to the `playlists` branch (`lib/community/archive-notify.ts`). A fine-grained token on this repo only, with Actions: Read and write and nothing else; sent only where the feed origin is `https://www.boostmebuddy.com`. Set it on the `boostmebitch` Preview environment (branch `beta`) and on Production of both projects. Unset: no request, and the workflow's 15-minute schedule still copies. `PLAYLIST_ARCHIVE_API` (tests only) points it at a loopback stub |
+| `COMMUNITY_PI_NOTIFY` | `on` announces each published or saved community playlist to Podcast Index (`lib/community/pi-notify.ts`: a keyless `hub/pubnotify`, a second one 15 s later, the podping, then a read-key lookup of the PI id; within the rules of `piNoticeAllowed`), test playlists included. PUBLIC AND PERMANENT: PI has no delete. It also needs the feed origin `https://www.boostmebuddy.com` and Vercel production or the branch `beta`; a PR preview and a laptop never send. Set it on the `boostmebitch` Preview environment scoped to branch `beta`, and on Production of both projects, ONLY when Chad says so: it is off everywhere since 2026-11-29 ("Turning on Podcast Index" below). The pubnotify needs no key; the lookups use the read-only `PODCAST_INDEX_KEY`. Needs the three `pi_*` columns (`npm run community:schema`), or it sends nothing. `PI_NOTIFY_API` and `PI_NOTIFY_SETTLE_MS` (tests only) point it at a loopback stub and shorten the wait |
+| `PODPING_ENDPOINT_URL`, `PODPING_BEARER_TOKEN` | Both set, and `COMMUNITY_PI_NOTIFY=on`, send a podping (medium `musicL`) through Chad's msp-podping-service each time a community playlist is published, saved or deleted (`lib/community/podping-notify.ts`). PUBLIC AND PERMANENT: it is written to Hive. The endpoint is the pusher's address (`https://…`, the `musicL-playlist-updater` value) and the token is `PODPING_BEARER_TOKEN` there, the Railway `PODPING_SHARED_SECRET`; mark the token *sensitive*. Same places as `COMMUNITY_PI_NOTIFY`: the `boostmebitch` Preview environment scoped to branch `beta` (set there, inert while `COMMUNITY_PI_NOTIFY` is off), and Production of both projects ONLY when Chad says so (not set). A PR preview and a laptop never send. Tests use a loopback stub and a test token |
+| `GITHUB_ARCHIVE_TOKEN` | Optional, sensitive. After each publish, edit and delete, the server asks GitHub to run `playlist-archive.yml`, which copies every playlist feed to the `playlists` branch (`lib/community/archive-notify.ts`). A fine-grained token on this repo only, with Actions: Read and write and nothing else; sent only where the feed origin is `https://www.boostmebuddy.com`. Set it on the `boostmebitch` Preview environment (branch `beta`) and on Production of both projects. Unset: no request, and the workflow's schedule still copies (set to 15 minutes, really hours apart: "The GitHub copy of the playlists"). `PLAYLIST_ARCHIVE_API` (tests only) points it at a loopback stub |
 
-### Where each setting goes: beta and production now, launch later
+### Where each setting goes: beta and production
 
-**There is one database, and it is real.** Beta writes the playlists, and production serves them, from the same `COMMUNITY_DB_URL`. Chad decided on 2026-11-12 that a playlist made on beta must keep working on the main site at launch, with no move and no redirect. So beta's playlists are real data: never wipe that database, and never point beta at a test one.
+**There is one database, and it is real.** Beta writes the playlists, and production serves them, from the same `COMMUNITY_DB_URL`. Chad decided on 2026-11-12 that a playlist made on beta must keep working on the main site at launch, with no move and no redirect. **The maker is live on both production sites since 2026-12-02.** Beta's playlists are real data: never wipe that database, and never point beta at a test one.
 
 **`NEXT_PUBLIC_*` values are compiled into the build.** Changing one in Vercel changes nothing until the project is deployed again, so redeploy after every change to the switch or the feed origin. The server-only values (`COMMUNITY_DB_URL`, `COMMUNITY_FEEDS`, `ADMIN_NPUBS`) also need a new deployment to reach the functions.
 
-**Production (now).** BOTH projects' Production environment, because every feed address is on `www.boostmebuddy.com` (served by `boostmebuddy`) and a link to a playlist can open on either site:
+**Production.** BOTH projects' Production environment, because every feed address is on `www.boostmebuddy.com` (served by `boostmebuddy`) and a link to a playlist can open on either site:
 
 1. `COMMUNITY_DB_URL` (the same value on both, and the same database beta uses), `COMMUNITY_DB_CA` if needed, and `COMMUNITY_FEEDS=on`.
-2. Leave `NEXT_PUBLIC_COMMUNITY_PLAYLISTS` and `NEXT_PUBLIC_COMMUNITY_FEED_ORIGIN` UNSET: the feature is off, and the feed origin defaults to `https://www.boostmebuddy.com`.
-3. `buddy-sign-cors` must be deployed on `boostmebuddy`: beta's notes for these playlists are Buddy notes, signed by Buddy's site key from the bitch origin. Without it a site-signed note for a playlist song fails (the payment is unaffected).
+2. `NEXT_PUBLIC_COMMUNITY_PLAYLISTS=on` (set 2026-12-02). Leave `NEXT_PUBLIC_COMMUNITY_FEED_ORIGIN` UNSET: the feed origin defaults to `https://www.boostmebuddy.com`.
+3. `buddy-sign-cors` must be deployed on `boostmebuddy`: the bitch site's notes (and beta's) for these playlists are Buddy notes, signed by Buddy's site key from the bitch origin. Without it a site-signed note for a playlist song fails (the payment is unaffected).
+4. `ADMIN_NPUBS` on both: Chad's npub alone (Chad, 2026-12-01: "admin is just me"), set on `boostmebitch` 2026-12-01 and on `boostmebuddy` 2026-12-02. With the switch on, `/admin` has the playlist tabs and the DeMu tab; with it off, the DeMu tab alone.
+5. Not set on Production (2026-12-02): `GITHUB_ARCHIVE_TOKEN` (Chad's secret, see "The GitHub copy of the playlists"), `COMMUNITY_PI_NOTIFY` and the two `PODPING_*`.
 
-**Beta (now).** The `boostmebitch` project, Preview environment, every variable scoped to the branch `beta`, so a PR preview gets none of them and the feature is off there: `COMMUNITY_DB_URL` (the real database), `COMMUNITY_DB_CA` if needed, `NEXT_PUBLIC_COMMUNITY_PLAYLISTS=on` and `ADMIN_NPUBS`. Leave `NEXT_PUBLIC_COMMUNITY_FEED_ORIGIN` UNSET, so beta publishes every playlist at its final Buddy address. Then redeploy `beta` (`npm run beta -- rebuild` and the push it prints, or a redeploy in Vercel).
+**Beta.** The `boostmebitch` project, Preview environment, every variable scoped to the branch `beta`, so a PR preview gets none of them and the feature is off there: `COMMUNITY_DB_URL` (the real database), `COMMUNITY_DB_CA` if needed, `NEXT_PUBLIC_COMMUNITY_PLAYLISTS=on` and `ADMIN_NPUBS`. Leave `NEXT_PUBLIC_COMMUNITY_FEED_ORIGIN` UNSET, so beta publishes every playlist at its final Buddy address. Then redeploy `beta` (`npm run beta -- rebuild` and the push it prints, or a redeploy in Vercel).
 
-**Launch (when Chad turns it on).** On BOTH production projects add `ADMIN_NPUBS` and `NEXT_PUBLIC_COMMUNITY_PLAYLISTS=on`, then deploy `boostmebuddy` before `boostmebitch`. Nothing moves: every feed already has its final address. `COMMUNITY_FEEDS` may stay; the feature switch covers it.
+**Launch: done 2026-12-02.** Chad merged #673, #674 and #772 (`4e96b053`); then the switch was set on both Production projects, with `ADMIN_NPUBS` on `boostmebuddy`, and `boostmebuddy` was redeployed before `boostmebitch`. Nothing moved: every feed already had its final address. `COMMUNITY_FEEDS=on` stays, for the next paragraph.
+
+**Turning the maker off.** In a spam flood, ban and delete in `/admin` first: the playlist tabs go away with the switch. Then remove `NEXT_PUBLIC_COMMUNITY_PLAYLISTS` from Production of both projects and redeploy both, which keeps every later fix; prefer it. Instant Rollback in Vercel is faster and works only with a build from BEFORE the switch, because the value is compiled in: `boostmebuddy-2yrgooo06` and `boostmebitch-j30d1wq7d` (2026-12-02) are the last ones. It drops every fix merged since, one project at a time, and later merges do not go live until it is undone. **Beta has its own switch**, on the Preview environment (branch `beta`), and writes the same database, so a rollback leaves it open to anyone: remove it there too and redeploy beta, or leave it on to keep its `/admin`. Published feeds, covers, stored playlists, GitHub copies, notes and favorites stay. While it is off a maker cannot edit or delete, and the playlist tabs of `/admin` are gone from that site.
+
+**No daily limit on new playlists, by Chad's choice (2026-12-02):** "we're just gonna leave it off. Till It becomes an issue." What limits a flood today is 6 writes a minute per IP (in memory, per server instance), then ban and delete in `/admin`. Both are weak against a determined person: a guest gets a new key by clearing site data, so a ban stops one key, and the public list and `/admin` both show only the newest 200.
 
 **The feeds are part of every playlist's address.** With both `NEXT_PUBLIC_COMMUNITY_PLAYLISTS` and `COMMUNITY_FEEDS` off on `boostmebuddy`, every `/feeds/playlists/*` answers 404, so every podcast app subscribed to a playlist loses it. To stop new playlists and keep the feeds, turn the feature switch off and leave `COMMUNITY_FEEDS=on`.
 
-**Turning on Podcast Index (Chad's step).** Each submission is public and permanent, so the switch goes on only when Chad says so. (1) Check that the `PODCAST_INDEX_KEY` beta uses has PI's write permission. (2) Add `COMMUNITY_PI_NOTIFY=on` to the `boostmebitch` Preview environment, scoped to branch `beta`, and redeploy beta. (3) Nothing is sent yet: the existing playlists go only when someone presses SAVE on them, and new ones when they are published. So the first playlist in PI is the one Chad saves or publishes first. (4) Read the `[community-pi]` line in the Vercel runtime log of that request: `feed <id> added` is success; `refused: 401` means the key lacks write permission (fix the key, then SAVE again). Remove the variable and redeploy to stop.
+**Turning on Podcast Index (Chad's step).** **Done for beta on 2026-11-22, and turned OFF again on 2026-11-29** (Chad: "If that's what sends them to Podcast Index, then that needs to stay off, because I don't have write keys yet"): `COMMUNITY_PI_NOTIFY` was removed from the `boostmebitch` Preview environment (branch `beta`) and beta redeployed. The two `PODPING_*` variables are still there, inert without it, so no podping goes either. No environment of `boostmebitch` or `boostmebuddy` has the switch. The steps below are how to turn it back on. Chad's PI key is read-only and a keyless `hub/pubnotify` adds no new feed (measured 2026-11-23), so Chad adds each playlist by hand from the `/admin` list "Not in Podcast Index" (docs/feeds.md, "NO KEY CAN ADD A FEED"); since #666 the app never calls `add/byfeedurl`. **The three `pi_*` columns (#666) must be in the shared database before the notices work**: run `npm run community:schema` with the production `COMMUNITY_DB_URL` (beta and production share it). Without them every feed still works and no notice goes out. No playlist on beta may come from a test: the playlist e2e scripts refuse any server or database that is not on this machine (`scripts/local-target.mjs`, docs/testing.md). Each submission is public and permanent, so the switch goes on only when Chad says so. (1) Run `npm run community:schema` against the shared database. (2) Add `COMMUNITY_PI_NOTIFY=on` to the `boostmebitch` Preview environment, scoped to branch `beta`, and redeploy beta. (3) Nothing is sent yet: the existing playlists go only when someone presses SAVE on them, and new ones when they are published. So the first playlist in PI is the one Chad saves or publishes first. (4) Read the `[community-pi]` lines in the Vercel runtime log of that request: `first notice`, then two `hub/pubnotify … 200`, then `in Podcast Index as feed <id>` or `not in Podcast Index yet`. `no notice (<reason>)` names the rule that stopped it. The `[community-feed] read` lines of the feed origin's project show whether PI's crawler came. Remove the variable and redeploy to stop.
 
-**Turning on the podping (Chad's step).** A podping is public and permanent too. (1) `COMMUNITY_PI_NOTIFY=on` must already be on the `boostmebitch` Preview environment scoped to branch `beta` (the step above). (2) Add `PODPING_ENDPOINT_URL` and `PODPING_BEARER_TOKEN` there, scoped to branch `beta`, with the two values `musicL-playlist-updater` uses (`PODPING_ENDPOINT_URL`, and the Railway `PODPING_SHARED_SECRET` as `PODPING_BEARER_TOKEN`); type the token into Vercel yourself, never into a chat. Redeploy beta. (3) Press SAVE on a playlist on beta. (4) In the Vercel runtime log of that request read the `[community-podping]` line: `enqueued <feed url>` is success, `pusher answered 401` means the token is wrong. Remove either variable and redeploy to stop.
+**Turning on the podping (Chad's step).** A podping is public and permanent too. (1) `COMMUNITY_PI_NOTIFY=on` must already be on the `boostmebitch` Preview environment scoped to branch `beta` (the step above). (2) Add `PODPING_ENDPOINT_URL` and `PODPING_BEARER_TOKEN` there, scoped to branch `beta`, with the two values `musicL-playlist-updater` uses (`PODPING_ENDPOINT_URL`, and the Railway `PODPING_SHARED_SECRET` as `PODPING_BEARER_TOKEN`); type the token into Vercel yourself, never into a chat. Redeploy beta. (3) Press SAVE on a playlist on beta. (4) In the Vercel runtime log of that request read the `[community-podping]` line: `enqueued <feed url>` is success, `pusher answered 401` means the token is wrong. Remove either variable and redeploy to stop. On 2026-11-22 the token went from Railway to Vercel by a pipe, so it never showed on a screen: `railway variables -s msp-podping-service --json` (project `podping`) into a one-line `python3` that writes `PODPING_SHARED_SECRET` with no newline, into `vercel env add PODPING_BEARER_TOKEN preview beta --sensitive`.
 
 ### The GitHub copy of the playlists
 
-`.github/workflows/playlist-archive.yml` copies every playlist feed to the `playlists` branch of this repo (docs/feeds.md, "The GitHub copy"). It runs every 15 minutes from the copy of the file on `main`, so it starts the day that file merges; the first run makes the branch. **Run workflow** on the Actions page starts one by hand. A red run is a failed push (the branch moved: the next run starts from its new tip) or a git error; a feed that could not be read is a yellow warning, and its old copy stays.
+`.github/workflows/playlist-archive.yml` copies every playlist feed to the `playlists` branch of this repo (docs/feeds.md, "The GitHub copy"). It is set to run every 15 minutes (GitHub runs it hours apart, see below) from the copy of the file on `main`, so it starts the day that file merges; the first run makes the branch. **Run workflow** on the Actions page starts one by hand. A red run is a failed push (the branch moved: the next run starts from its new tip) or a git error; a feed that could not be read is a yellow warning, and its old copy stays.
 
-`GITHUB_ARCHIVE_TOKEN` makes the copy follow a publish within about a minute instead of within 15. The site sends one `workflow_dispatch` after each publish, edit and delete. Unset, nothing is sent and the schedule alone keeps the copy. Make it a **fine-grained** personal access token: repository access **only `ChadFarrow/boostmebitch`**, permission **Actions: Read and write**, nothing else (Metadata: Read is added by GitHub). It cannot push, read code that is not public, or read secrets. What a leaked one CAN do: start, re-run or cancel this repo's workflows, at a branch or tag that already exists. That includes `android-release.yml`: on a branch it only builds, and on an old release tag with `publish` it releases that tag's APKs again. Set it as **sensitive** on the `boostmebitch` Preview environment (branch `beta`) and on Production of both projects, and redeploy. A fine-grained token expires: when it does, the dispatch fails in the function log (`[playlist-archive]`) and the 15-minute schedule still copies.
+**Done for beta on 2026-11-22** (Chad made the token, named "Boost Me Buddy playlist copy"; `~/Vibe/agent-dispatcher/handoffs/set-github-archive-token.mjs` tested it and piped it to Vercel; a SAVE started the copy one second later). **Production of both projects: not yet** (the maker launched there on 2026-12-02 without it), so a publish there waits for the schedule. `GITHUB_ARCHIVE_TOKEN` makes the copy follow a publish within about a minute. The schedule alone is far slower than its 15 minutes: GitHub ran it 5 to 23 hours apart between 2026-11-27 and 2026-12-02. The site sends one `workflow_dispatch` after each publish, edit and delete. Unset, nothing is sent and the schedule alone keeps the copy. Make it a **fine-grained** personal access token: repository access **only `ChadFarrow/boostmebitch`**, permission **Actions: Read and write**, nothing else (Metadata: Read is added by GitHub). It cannot push, read code that is not public, or read secrets. What a leaked one CAN do: start, re-run or cancel this repo's workflows, at a branch or tag that already exists. That includes `android-release.yml`: on a branch it only builds, and on an old release tag with `publish` it releases that tag's APKs again. Set it as **sensitive** on the `boostmebitch` Preview environment (branch `beta`) and on Production of both projects, and redeploy. A fine-grained token expires: when it does, the dispatch fails in the function log (`[playlist-archive]`) and the schedule still copies, late.

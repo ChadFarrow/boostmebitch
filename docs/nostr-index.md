@@ -36,15 +36,16 @@ current directory, so it cannot be run from a worktree. → [`ops.md`](ops.md)
 the repo's `check:*` scripts; `check-api.mjs`, `check-live-heads.mjs`,
 `check-search.mjs` and `check-indexer.mjs` need a Postgres, and the indexer one
 drives a scripted local relay (`verify/mock-relay.mjs`). `verify:ingest`,
-`verify:yield` and `verify:rejections` run with no database. No Postgres on the
+`verify:yield`, `verify:rejections` and `verify:ua` (the `User-Agent` this service
+sends PI, `src/user-agent.ts`) run with no database. No Postgres on the
 machine and no Docker? `embedded-postgres` from npm, installed in a scratch
 directory, runs a real one without root — the whole suite ran green that way on
 2026-09-19. Homebrew's `postgresql@17` works too; give it `-c
 unix_socket_directories=''` and TCP when the data directory's path is long.
 
 **`check-indexer.mjs` prints `ok` and then does not exit** (seen on `main` at
-9f9959dd, 2026-11-17), so `npm run verify` never reaches `verify:yield` and
-`verify:rejections`. Run those two by name until that is fixed.
+9f9959dd, 2026-11-17), so `npm run verify` never reaches `verify:yield`,
+`verify:rejections` and `verify:ua`. Run those three by name until that is fixed.
 
 ## A `void` on a background loop ends the process
 
@@ -192,6 +193,52 @@ the index answers nothing for that long on the first deploy. It reads `events`
 and writes only the new table, so ingest by the previous process is not blocked.
 Its indexes are on a table the file creates, so nothing has to be built by hand.
 
+## Old kind:30311 versions are deleted, by a loop and never by a migration
+
+**Every kind:30311 version older than `LIVE_RETENTION_SECS` (the live window plus
+one day) is deleted once an hour, except a `live_heads` row's version, a version
+another event names in an `e` or `q` tag, and a tombstoned one**
+(`src/retention.ts`). Nothing else in this service deletes rows. On 2026-11-26
+the 5 GB volume was 80% full and growing 41-59 MB a day, about 85% of it from
+this kind: 624,102 versions, 514,281 of them older than eight days and read by
+nothing (`liveStreams` reads `live_heads` inside the window, the promotion looks
+back the window, the live subscription asks for nothing older). A note that
+quotes a pruned version later gets no copy from here; the client reads it from
+the relays. `INDEX_LIVE_PRUNE=off` stops it.
+
+- **Not a migration.** `migrate.ts` runs a file in one transaction before the
+  API listens: half a million deletes there is one giant write on a nearly full
+  disk, with the service down for all of it.
+- **`deleted_at is null` is in the batch query for the plan, not only for the
+  rule.** `events_kind_created_idx` is partial; without the predicate the batch
+  read the whole heap and sorted on disk (18.4 s, 45 MB of temp files, on
+  production), with it 0.38 s cold. So the 166 tombstoned old versions stay.
+- **WAL, not rows, is what fills a nearly full disk first.** `data_checksums`
+  and `full_page_writes` are on and `wal_compression` is off, so the first
+  change to a page after a checkpoint writes the whole page. Measured on a
+  quarter-scale copy (production widths, checksums on): the delete writes
+  5.1-5.6 kB of WAL per version, up to 4 MB per 500-row batch, so each batch
+  first reads `pg_control_checkpoint()` and waits while more than 64 MB was
+  written since the last checkpoint. That bounds the loop. It does not bound the
+  **autovacuum that follows**, which the guard cannot pause. Measured on
+  production on 2026-11-26, in the first pass of the backlog: `event_tags` was
+  vacuumed at about 700,000 dead rows and wrote 0.71 GB of WAL, and `events` at
+  about 180,000 dead rows and wrote 0.70-0.77 GB. That is about 4.3 kB and
+  3.7-4.1 kB per deleted version (the quarter-scale copy predicted 3.8 and 2.6).
+  **Each pass took one to two minutes and forced a WAL checkpoint**
+  (`max_wal_size` is 1 GB). `pg_wal` grew from 128 MB to 752 MB, and Postgres
+  kept those segments for reuse. It repeats each time 20% of a table is dead:
+  during the backlog, and after it about every two weeks. The volume was grown
+  from 5 GB to 10 GB for this. Keep well over 1.5 GB free on it, or that vacuum
+  can fill it, and a Postgres that cannot write WAL stops.
+- **Deleting does not lower the volume meter.** The space goes back to Postgres
+  for new rows and the files keep their size, so Railway's usage stays where it
+  was and stops growing. `VACUUM FULL` would shrink the files, but it locks the
+  tables and needs room for a full copy; do not run it here.
+- **A batch takes `pg_try_advisory_xact_lock`** (two processes overlap during a
+  deploy) and `skip locked` on its rows, so a kind:5 and the prune never wait on
+  each other. `check-retention.mjs` pins all of it against the old live query.
+
 ## Everything a caller can name has to be bounded
 
 - **`until` is CLAMPED, never refused.** node-postgres serializes a parameter
@@ -263,6 +310,31 @@ fingerprint (`fingerprintOf`) — so **anything that changes what enters
 `tracked_pubkeys` is a relay-load decision**: after it ships, count the
 `tracked subscriptions rebuilt` lines in the log.
 
+**One note may add at most `MAX_TRACKED_P_TAGS` (16) p-tags; a note with more
+adds its author only** (full-code review 2026-11-19, finding 16). Every p-tag of
+a corpus note is stamped `seen_at = now()`, so one signed note with 5,000 p-tags
+and a podcast `i` tag — anybody can publish one — took the whole window and
+pushed every real author's profile, zap and deletion subscriptions out. None
+rather than "the first sixteen": the order of the list is the sender's choice.
+Sixteen is twice the eight the site-sign route allows on a note of ours. The
+cap shrinks what enters the table, so it can only make the rebuild rate fall.
+
+## A failed write is retried, never marked seen
+
+`Indexer.take` adds an id to `seen` BEFORE the write, so a duplicate from the
+next relay skips the round trip. Before finding 16 a write that FAILED (a
+Postgres restart, a dropped connection) left the id there: every later copy,
+live or from backfill, was a "duplicate", and the event was lost for the life of
+the process — for good, once backfill had walked past it. Now a failure forgets
+the id and schedules one retry of the event itself (`ingestRetryDelay`: 30 s,
+2 min, 10 min, then it gives up; `INDEX_INGEST_RETRY_MS` sets the base), because
+the other copies usually arrived in the same second and are already gone. At
+most 2,000 events wait at once, so an outage that fails every write cannot hold
+the stream in memory. The write is idempotent, so a copy and a retry that both
+land cost one no-op insert. `check-indexer.mjs` fails the first two connections
+of a write and needs the note to land; against the code before the fix it never
+does.
+
 ## A relay keeps 20 subscriptions live, and a refused one still answers
 
 nos.lol and relay.primal.net keep **20** subscriptions live per connection
@@ -277,8 +349,8 @@ sampled from the log between 2026-09-05 and 2026-09-18.
 
 Two rules now, both in `src/indexer.ts`:
 
-- **Every filter of a group rides ONE REQ** (`subscribeFilters`, over
-  `subscribeMap`): 14 per relay, `PLANNED_SUBS_PER_RELAY`, which
+- **Every filter of a group rides ONE REQ** (`subscribeFilters`, one
+  `relaySubscription` per relay): 14 per relay, `PLANNED_SUBS_PER_RELAY`, which
   `check-indexer.mjs` holds at least two under `RELAY_SUB_CAP` for the ping
   and a backfill page. Each relay gets its own copy of each filter, because
   nostr-tools writes a reconnect's `since` INTO the filter object.
@@ -293,6 +365,57 @@ tracked REQ is 100,590 bytes, under `MAX_REQ_BYTES`. So raising `PUBKEY_CHUNK`,
 axes. `check-indexer.mjs` drives a full-size index against a mock relay that
 enforces both limits (`startMockRelay(…, { maxSubsPerConnection,
 maxMessageBytes })`); the previous code fails it with 35 refusals.
+
+## A relay can CLOSE what it cannot afford, and it closes the same REQ again
+
+relay.damus.io meters the bytes it DELIVERS per client IP (damus-io/noteguard
+`read_bandwidth`, 1,048,570 bytes a minute, one bucket across reconnects). Its
+source answers a REQ opened while the bucket holds under 512 bytes with
+`CLOSED "ERROR: rate-limited: ..."`, and stops a replay it cannot afford; one
+probe on 2026-12-01 also got a CLOSED, with a retry hint, 1.3 s into a large
+replay. One core REQ with no `since` replays 1.42 MB of stored notes and one
+tracked REQ 1.88 MB (measured on relay.primal.net, 2026-12-01), so the first REQ
+empties the bucket and the REQs after it are closed as they open. A damus that
+answers new connections 503 (seen the same day) loses the REQ at `ensureRelay`
+instead, with the same result. nostr-tools deletes a CLOSED subscription, and
+`subscribeMap` reported a close only when EVERY relay of a group had closed, so
+nothing logged one relay's close: `/health` named damus in
+`relaysWithoutSubscriptions` from the 2026-12-01 deploy on, and the watchdog
+re-sent the same REQs, with no `since`, every two minutes. The live indexer's
+closes were never logged, so the deploy log of the fix is their first record.
+A zero-delivery REQ (`{ids:[…], limit:0}`) costs no budget, so it is how to
+probe damus's admission without spending the bucket.
+
+Three rules now, in `relaySubscription` (`src/indexer.ts`):
+
+- **Each relay's subscription is its own**, so one relay's close is seen. The
+  relays of a group share one `alreadyHaveEvent`, so an event is still parsed
+  and verified once.
+- **A close this process did not make is logged and asked again** after
+  `INDEX_RELAY_RETRY_MS` (30 s, then 1 and 2 min). After a relay's CLOSED the
+  re-ask carries a `since` ten minutes before the closed REQ was sent: history
+  that relay did not deliver comes from the others and from backfill. A REQ
+  that never reached the relay (no connection) is asked again unchanged, so a
+  relay down at boot still replays its history when it comes back.
+- **The watchdog leaves a relay with a re-ask waiting alone**: its rebuild from
+  scratch would send that relay, at once, the replay it just closed.
+
+The whole subscription set, asked with the re-ask's `since` (now − 630 s),
+replayed 13,569 bytes on relay.primal.net (2026-12-01). A tracked or reply
+rebuild still sends every relay its REQs with no `since`, so a short drop in
+damus's count after a `tracked subscriptions rebuilt` line is expected; a
+`closed it` line for the same group at every backoff step is not, and means the
+window is too wide.
+
+`relaysWithoutSubscriptions` names only a relay holding NONE; a partial loss
+shows as a lower count in `subscriptionsByRelay`. That count includes what a
+DOWN relay holds for its reconnect, so read it with `relaysDown`. `check-indexer.mjs` drives a
+budgeted mock relay (`readBudget`) beside a healthy one and one that refuses
+every connection at start (`refuse(true)`), then drops the budgeted relay's
+sockets and refuses its reconnect, and a second index beside a relay that closes
+every REQ (`readBudget: { bytes: 0 }`) checks the watchdog leaves it to its
+re-ask. The previous code never holds the core group on the budgeted relay
+again (13 failures); without the watchdog's exclusion, 3.
 
 ## A deletion can arrive before its note
 

@@ -72,7 +72,7 @@ three costs, and what each one actually came to:
 | Objection | Answer |
 | --- | --- |
 | **SSRF surface** — a feed-supplied URL fetched server-side | `safeFetch` is what this repo already points at that shape, for `/api/transcript`, `/api/chapters` and `/api/art`. It re-validates every redirect hop and re-resolves each hostname. |
-| **Audio bytes through our host** — 90 MB an episode | Real, and the only genuine cost. Bounded three ways: **the direct path still takes every host that allows it**, so op3.dev, libsyn, megaphone, transistor and buzzsprout never touch the route; `MAX_DOWNLOAD_BYTES` caps one file; `rateLimit` caps a client at 6/min. It is paid **once per download** — playback is from the blob and never returns to the network. |
+| **Audio bytes through our host** — 90 MB an episode | Real, and the only genuine cost. Bounded three ways: **the direct path still takes every host that allows it**, so op3.dev, libsyn, megaphone, transistor and buzzsprout never touch the route; `MAX_DOWNLOAD_BYTES` caps one file; a client may take 6 whole files' worth of stated bytes a minute, in at most 60 requests (`lib/downloads/audio-limit.ts`; until 2026-12-08 it was 6 requests a minute, which refused an album). **An answer that states no length, or has any `Content-Encoding`, is charged a whole file**: `fetch` decodes an encoding, so its stated length is the compressed size (the rule `proxyBodyLength` applies to the length the route promises; `check:audiolimit` holds the two in agreement). It is paid **once per download** — playback is from the blob and never returns to the network. |
 | **An allowlist that drifts** — StableKraft's two lists went out of sync at 16 entries versus 14 | **There is no allowlist.** The trigger is the browser's own refusal, so there is nothing to maintain and nothing to drift. |
 
 **The shape is `lnurlFetch`'s, not a new one.** `lib/v4v/lnurl-fetch.ts` tries the
@@ -122,7 +122,7 @@ are `ID3` rather than an error page, and it becomes a `blob:` URL.
 **Re-measure before you conclude a host is broken.** `curl -sIL -H 'Origin: …'` on
 the enclosure answers this in one command.
 
-### Three rules for `/api/audio`
+### Four rules for `/api/audio`
 
 - **The catch LOGS the message and returns a constant.** `assertSafeFetchUrl` names
   the host it rejected, so reflecting it would turn the route into an oracle
@@ -139,6 +139,22 @@ the enclosure answers this in one command.
   corrupt file rather than as a timeout. 90 MB at 300 KB/s is 300 s. If that ceiling
   is ever hit in practice, the fix is range-chunked requests from the client, not a
   bigger number.
+- **The length travels on `X-Expected-Length`, never on `Content-Length` alone.**
+  Next 15.5.29 drops `content-length`, `content-encoding` and `transfer-encoding`
+  from every route handler's response (`FORBIDDEN_HEADERS` in
+  `next/dist/server/send-response.js`, its fix for GHSA-pc58-hwjq-p385), and
+  16.4.5, 16.4.6 and the 16.5 canary do too — so pinning 15.5.28 only waits for
+  the next security release. From #662 (2026-11-22) production answered this route
+  with no length: no progress bar, no second room check. Measured on a local
+  `next build && next start` that day: 15.5.28 sent `content-length: 8945229`,
+  15.5.29 sent `Transfer-Encoding: chunked` and nothing else, and every other route
+  answered the same on both. `audioProxyHeaders` (`download-rules.ts`) sets both
+  headers; `statedDownloadBytes` reads ours first. **The client also COUNTS**
+  (`endedShort`): with `Content-Length` on the wire the browser refused a body
+  that ended short by itself, and with chunked framing a clean early end is a whole
+  body to it. A body that ERRORS mid-stream still fails at the socket (Next
+  destroys it, measured on both versions). `check:audiowire` drives Next's real
+  `sendResponse` over a socket and fails when the length stops reaching the client.
 
 ---
 
@@ -249,7 +265,8 @@ Both sources lie in the same two ways: the attribute is routinely absent or
 `"0"`, and PI mirrors the zero. `numOrUndef` (`lib/pi.ts`) and `fmtBytes`
 (`lib/format.tsx`) both answer *nothing* rather than a number in that case —
 "0 MB" beside a 160 MB file is worse than silence. It is a **hint**, never a
-fact: the response `Content-Length` is what the second room check uses.
+fact: the length the response states (`statedDownloadBytes`: `X-Expected-Length`
+through `/api/audio`, `Content-Length` from a host) is what the second room check uses.
 
 The visible size shares ONE FIXED-WIDTH SLOT with the download percentage, and
 that is a layout rule rather than a space saving. `<FavHeart>` documents why: this
@@ -412,6 +429,19 @@ any more — so a row's DELETE is the only way those bytes ever come back.
 `downloadManager.ready()` is true. `<FavoritesPage>` shipped saying "Nothing saved
 yet." over a full library because it had no in-flight state, and it self-corrected
 a moment later, which is what made it worse.
+
+**A read that FAILED is not an empty library — `downloadManager.readError()`** (full-code
+review 2026-11-19). `hydrate()` used to catch a failed IndexedDB read and call the
+library hydrated and empty for the life of the tab: "Nothing downloaded yet" over
+downloads on the device, the player streaming what it had stored, and no second read
+until a reload. Now `ready()` still flips (nothing hangs; `localKeyFor` answers `null`,
+so the player streams), but `readError()` is true: `/downloads` says *"Couldn't read
+your downloads"* with **↻ TRY AGAIN** (`retryRead`) and hides DELETE ALL (it would
+include downloads nobody can see), and `canDownload` answers false, because the file may
+already be on disk and a store that refuses a read is unlikely to take a write. The
+manager reads again 2 s, 10 s and 30 s after the failure (`READ_RETRY_MS`), then when the
+next surface subscribes; a read MERGES into memory, so a download finished meanwhile
+stays. Pinned by `npm run e2e:downloadsread` (8 of 15 fail on the old manager).
 
 **DELETE ALL is a two-press confirm, not `window.confirm`.** In the installed PWA a
 native dialog is a system sheet over the app.
@@ -669,7 +699,7 @@ indistinguishable from a broken one — the rule `<FavoritesSyncNotice>` exists 
 | Neither the host nor our route could be fetched, and the HEAD probe rejects — or the route answered 502 and the probe rejects (a host that is down) | "No connection — this device could not reach `<host>`." |
 | Our own route is unreachable while the host is up | "Could not reach this app's server to fetch the episode." |
 | The host no longer has the file (route answered 404) | "`<host>` no longer has this episode." |
-| The route's own 6/min limit (route answered 429) — an album from a no-CORS host reaches it | "Too many downloads through this app in one minute — wait a minute, then retry." |
+| The route's own limit (route answered 429): more than 60 requests, or 6 whole files' worth of stated bytes, in a minute (a file with no stated length or with an encoding counts whole). An album from a host that states its lengths no longer reaches it (`check:audiolimit`); one from a host that states none still stops at its 7th track | "Too many downloads through this app in one minute — wait a minute, then retry." |
 | `roomVerdict` said `'no'` | "Not enough space — remove a download to make room." |
 | HLS, a live item, or no URL | The button does not render at all. |
 | Anything else | The thrown message, or "Download failed — tap to retry." |
@@ -827,15 +857,163 @@ is the show's actions and is measured tight at 390px (docs/ui.md).
 
 `npm run e2e:album` drives Tinderbox in a real browser at 390px. Podcast Index,
 the feed and the engine are real; the enclosure requests are paused by CDP
-`Fetch` and answered with 4 KB after 400 ms, so a run costs 56 KB instead of
-43 MB and a parallel queue would show as more than one request in flight. It
+`Fetch` and answered with 4 KB after 400 ms, so a run costs 52 KB instead of
+38 MB and a parallel queue would show as more than one request in flight (13
+tracks since 2026-11-22; the 14th was a replaced copy that Podcast Index keeps,
+see feeds.md, "A show lists what its feed lists"). It
 checks: a 90 MB quota refuses the album before one request (every track fits
 alone, the album does not — so only the album-wide check can refuse there); the
 first press spends nothing; STOP keeps the finished tracks and requests nothing
 more; the rest fetches only what was missing, never more than one at a time,
-and ends with 14 records in `BmbDownloadsDB`. Against one build with no
+and ends with 13 records in `BmbDownloadsDB`. Against one build with no
 album-wide room check, no question, and a pool in place of the queue, it fails
 14 of its 22 checks, those three directly.
+
+## Download + queue all (NEW EPISODES)
+
+**Favorites › NEW EPISODES offers one press for the whole list: download each
+episode, add it to the queue, then take its row off the list** (#793, from the
+installed Buddy app on Android: *"click a button that would automate the
+download, add to queue, and remove from list in that order for each episode"*).
+It is the second exception to "bulk download" below, approved by Chad on
+2026-12-05, and it carries the album's two guards unchanged:
+
+- **The count and the size are on the control before the press**: `↓ DOWNLOAD +
+  QUEUE ALL · 4 · 640 MB`. The cost is `albumPlan`'s (through
+  `newEpisodesBatchPlan`), so the four rules in the table above hold here by the
+  same code: an episode on the device costs nothing, a URL listed twice is one
+  file, a live item or HLS manifest is left out, an unknown size shows `+`.
+- **The first press spends nothing.** It asks — *"Download 4 episodes (640 MB)
+  and add them to the queue?"* — and says the two things true of this press
+  only: each row leaves the list when it is in the queue, and the app must stay
+  open. No cellular warning (Chad's choice): the question with the total is the
+  guard, as it is for an album.
+
+The control sits at the **top** of the list (Chad's choice): the listener presses
+it after removing what they do not want with ✕, and on a list longer than a
+screen a control at the bottom is out of sight. It waits for
+`downloadManager.ready()` for the album's reason, and hides on a failed read.
+
+**It works on the rows ON SCREEN, never the ones behind SHOW MORE.** The list
+shows 12 at a time, and the reader trims it with ✕ before the press — they
+cannot trim a row they have not seen, so the press does not spend data on one.
+The next press offers the next page. When the queue has less room than the
+count, the question says so (*"The queue has room for 5 more, and this stops
+there."*), because the run stops before the download that would not fit.
+
+### A row leaves only when its episode is on the device AND in the queue
+
+`batchStep` (`download-rules.ts`, pinned by `check:downloads`) decides each
+row's next step from its facts, and `lib/new-episodes-batch.ts` is the async
+shell around it that holds no rule of its own. The row is the listener's to-do
+list and its mark has already moved past it, so a row removed early is an
+episode that is neither downloaded nor queued and that nothing will show again.
+The obvious version — run the three steps, remove at the end — is wrong three
+ways, each a vector:
+
+| The naive version… | …and why that is wrong |
+|---|---|
+| removes the row after a failed download | the episode is gone from the list and was never saved |
+| downloads before it asks whether the queue is full | spends the data on an episode the queue then refuses (`LISTEN_QUEUE_CAP`, 50) |
+| goes on after the device says no room | fails every remaining row one by one instead of stopping once |
+
+The rows are worked **in list order, newest first** (Chad's choice), **one at a
+time** — the engine's queue runs one download anyway, and the run waits for each
+before it starts the next, so the progress line names one episode.
+
+**The feed's own episode, never the row.** The rows are Podcast Index records,
+which carry no value block, so the row's own QUEUE and ↓ each load the feed's
+episode first (`loadEpisodeFromFeed`). The run does the same, once per row, and
+hands that one episode to both the download and the queue. A row with no `guid`
+cannot be loaded that way, so it is not counted, not charged and not worked on.
+
+### What stops it, and what each stop keeps
+
+- **STOP** cancels the download the run started and keeps what finished. It
+  never cancels a download the listener started with a row's own ↓: the run
+  only waits on that one, and STOP ends the wait at once (`stopped`) while the
+  download goes on.
+- **A full queue** stops the run *before* the next download.
+- **No room** for the whole spend refuses the press before anything starts
+  (the album's check); no room for one episode stops the run once.
+- **An account switch** stops it: the list and the queue belong to the account
+  the press was made in.
+- **A failure** — a feed that did not answer, a download that did not finish,
+  an add the queue refused — leaves that row on the list, and the run goes on.
+  The closing sentence counts them and quotes the first one's own message.
+- **✕ or CLEAR during a run** takes those rows out of it
+  (`skipNewEpisodesBatchRows`): a row the listener just removed is not
+  downloaded or queued.
+
+In every case the rows not yet done stay on the list, so a second press finishes
+them — and one whose download did finish is queued with no new download.
+
+### The run is a module, and the section must not paint its rows back
+
+The run lives in `lib/new-episodes-batch.ts`, at module level like the download
+engine, because a press can run for minutes and leaving `/favorites` is not a
+request to stop. It removes a row from DISK (`removeNewEpisodeRow`, the same
+write ✕ makes) as each one reaches the queue. Two things in
+`favorites-new-episodes.tsx` keep that true on screen:
+
+- the section takes the run's `removed` keys into its `dismissed` set and off
+  its rows;
+- a check pass **re-reads `dismissed` from disk before it writes the list
+  back**. It copies the rows when it starts, so without that re-read a pass
+  that was running while the run removed rows wrote them back. NEW MUSIC does
+  the same at the end of its pass.
+
+### A second `download()` of the same file waits for the first
+
+`DownloadManager.download` answered `true` at once for a file already queued or
+downloading. Every caller before this one discarded the answer (`void`), but the
+run awaits it and then asks `isStored` — so a row whose own ↓ was pressed first
+would have moved on with its bytes still arriving. It now returns the promise of
+the download in flight (`inflight`), so it resolves when the bytes are stored or
+the download fails. It still never starts a second fetch.
+
+**A cancelled download leaves the line at once** (`acquire`). A download waiting
+for the one slot used to see its abort only when the slot came, so a cancel
+behind a long download did nothing for minutes: the row read "queued", a second
+↓ was told a download was on its way, and STOP waited for somebody else's
+episode. Only a download that got the slot gives it back (`acquired` in
+`fetchInto`) — a release from one that never had it would start two at once.
+
+### The background
+
+A web app cannot download in the background. Chrome on Android freezes a hidden
+page after about a minute (the #793 report's own playback log shows
+`vis state=hidden`, then `freeze` sixty seconds later), and the run freezes with
+it and goes on when the app comes back. A download the freeze breaks fails like
+any other: its row stays, with its error. That is why the question says *"Keep
+the app open until it is done."*
+
+### Proof
+
+`npm run check:downloads` replays the `newEpisodesBatchPlan` and `batchStep`
+vectors against the naive versions above. `npm run e2e:newbatch` drives the
+section at 390px with mobile emulation, signed out, with the list seeded on disk
+and every route and enclosure answered by CDP (a 4 KB silent WAV after 400 ms —
+real audio, because adding to an idle queue selects its head and the player
+drains a file it cannot decode). It checks: the count and size on the button; the
+first press requests nothing; one request at a time in list order; a row still on
+the list while its download runs and gone, with its episode queued, when the next
+starts; the FEED's episode in the queue; a 404 row stays with its message; STOP
+keeps what finished and requests nothing more; a full queue stops before the next
+download; a row whose own ↓ runs is fetched once; ✕ mid-run skips that row; a
+reload mid-run keeps every unfinished row; a client navigation away does not stop
+the run, and a check pass that was held across it does not write the rows back;
+STOP while the run waits behind another download ends it within 3 s; STOP on a
+row whose own ↓ runs ends the run and lets that download finish; the press
+counts only the 12 rows on screen; a failed row keeps its title wide, with its
+message on a line below; no overflow at 390px. Four of its checks were proved by
+mutation: without the end-of-pass disk re-read, section 9 fails; with the old
+`acquire`, section 10 fails; with STOP cancelling a joined download, section 12
+fails; with the old stacked error, the failed-row check in section 3 fails.
+
+**A finished run's sentence is forgotten when the section unmounts**
+(`forgetNewEpisodesBatchResult`), so it never sits over a list a later check
+refilled.
 
 ## One at a time
 
@@ -853,10 +1031,11 @@ something still waiting is honoured and never issues a fetch.
 
 - **Offline boosting and an offline payment queue.** The value block is stored so a
   boost works once the network is back; nothing is queued while it is not.
-- **Auto-download, and bulk download of anything but an album.** Both spend the
-  listener's data without a screen in front of them. DOWNLOAD ALBUM is the one
-  exception, and it is one because it puts that screen back: the total before
-  the press, and a question before the spend (above).
+- **Auto-download, and bulk download of anything but an album or the NEW
+  EPISODES list.** Both spend the listener's data without a screen in front of
+  them. DOWNLOAD ALBUM and DOWNLOAD + QUEUE ALL are the two exceptions, and they
+  are because they put that screen back: the total before the press, and a
+  question before the spend (above). A third needs both guards and Chad's yes.
 - **Range requests and resuming a partial download.** (Not the playback position,
   which docs/ui.md calls "resume".) It needs partial bytes kept somewhere, and a
   half-written entry is the class of bug the Cache API's atomic `put` avoids

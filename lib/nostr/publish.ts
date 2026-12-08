@@ -1,6 +1,7 @@
 import { nip19, type Event, type EventTemplate } from 'nostr-tools';
 import { withPool } from './pool';
 import { activeNostr } from './signer';
+import { trackPending } from './debounced-publish';
 
 export interface PublishedNote {
   id: string;
@@ -71,6 +72,15 @@ export function unlessStopped<T>(p: Promise<T>, signal: AbortSignal | undefined)
   });
 }
 
+/** Thrown by {@link signAndPublish} when the signature is not `owner`'s. Nothing
+ *  was published. */
+export class WrongSignerError extends Error {
+  constructor() {
+    super('the signer answered with another account\'s key; nothing was published');
+    this.name = 'WrongSignerError';
+  }
+}
+
 // Sign + publish a single event template across the given relays. Used by
 // both publishBoostNote (kind:1) and the shared favorites list (kind:30078).
 //
@@ -85,19 +95,29 @@ export function unlessStopped<T>(p: Promise<T>, signal: AbortSignal | undefined)
 // contacted, so a caller can tell "waiting on the signer" from "waiting on the
 // relays" — the episode like's WAITING label blamed the signer for both.
 //
+// `owner` is the hex pubkey whose event this is. The signer is whatever is
+// active when it answers, and an extension or a remote signer can change
+// accounts by itself, so an account's list could go out under another
+// account's key — and a replaceable event signed that way REPLACES that
+// account's own, with no undo (#785). Checked on the signature, the one thing
+// every signer kind returns, and it costs no extra prompt. Pass it for every
+// replaceable event that carries a whole list.
+//
 // `settle: 'first'` resolves on the FIRST relay that accepts — see
 // `publishSignedEvent`. Opt-in; every other caller waits for all relays.
 export async function signAndPublish(
   template: EventTemplate,
   relays: string[],
-  opts: { signal?: AbortSignal; onSigned?: () => void; settle?: PublishSettle } = {},
+  opts: { signal?: AbortSignal; onSigned?: () => void; settle?: PublishSettle; owner?: string } = {},
 ): Promise<PublishedNote> {
   const nostr = activeNostr();
   if (!nostr) {
     throw new Error('No Nostr signer available');
   }
-  const signed = await unlessStopped(nostr.signEvent(template), opts.signal);
+  // Counted while the signer has it, so a sign-out asks first (`useSignOut`).
+  const signed = await trackPending(unlessStopped(nostr.signEvent(template), opts.signal));
   if (opts.signal?.aborted) throw new SignStoppedError();
+  if (opts.owner && signed.pubkey !== opts.owner) throw new WrongSignerError();
   opts.onSigned?.();
   return publishSignedEvent(signed, relays, opts.settle);
 }

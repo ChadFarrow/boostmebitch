@@ -11,13 +11,15 @@ import type { EventTemplate } from 'nostr-tools/pure';
 import { httpUrl } from '@/lib/util';
 import { BRAND } from '@/lib/brand';
 
-// Just above the largest REAL boost note (about 5,030 characters, measured by
-// `e2e:mentions` with every part at its maximum), so a real boost never meets
-// it — at 2000 a real note measured 2032 and was refused, RETRY NOTE with it.
-// It is still the bound on the free text a caller can have this key sign, so
-// not far above. lib/nostr/boost-notes.ts keeps the same number
-// (SITE_SIGN_MAX_CONTENT); change both together.
-const MAX_CONTENT = 5500;
+// Just above the largest REAL boost note (about 4,234 characters, and BOOST ALL
+// about 4,280, measured by `e2e:mentions` with every part at its maximum), so a
+// real boost never meets it — at 2000 a real note measured 2032 and was
+// refused, RETRY NOTE with it. It is still the bound on the free text a caller
+// can have this key sign, so not far above. It was 5500 until 2026-11-22, when
+// the body still carried two links of up to 512 characters each.
+// lib/nostr/boost-notes.ts keeps the same number (SITE_SIGN_MAX_CONTENT);
+// change both together.
+const MAX_CONTENT = 4800;
 const MAX_TAGS = 40;
 // MAX_TAGS bounds the tag COUNT; these bound their size. Without them the
 // oracle would sign an event whose tags carry megabytes of attacker-chosen
@@ -91,8 +93,9 @@ const MAX_P_TAGS = 8;
 // to the shape `buildBoostNoteTemplate` (lib/nostr/boost-notes.ts) actually
 // emits, rather than to "any 512-character string":
 //
-//   - `r` is the episode's landing page and this site's own link — at most two,
-//     and each one an http(s) URL. Tested with `httpUrl(v) !== null`, not
+//   - `r` is this site's own deep link. A note built before 2026-11-22 (an old
+//     open tab) also carries the episode's listen link, so at most two, and
+//     each one an http(s) URL. Tested with `httpUrl(v) !== null`, not
 //     `httpUrl(v) === v`: `bmbLandingUrl` does not encode the guid it embeds,
 //     so the normalised form can differ from the literal by a character.
 //   - `imeta` names the banner, which is ALWAYS this deploy's own
@@ -104,6 +107,27 @@ const MAX_P_TAGS = 8;
 // NIP-05-verified identity, to render or load an attacker-chosen URL.
 const MAX_R_TAGS = 2;
 const BANNER_PREFIX = `url ${BRAND.origin}/api/og/boost.png?`;
+
+// The WHOLE `imeta` tag, not just its first entry. NIP-92 makes every element
+// a `<key> <value>` pair, and a client reads them all: an `imeta` whose first
+// entry was this site's banner could still carry `fallback https://evil/…`, a
+// second `url`, or a `thumb`/`image` pointing anywhere, as elements 2 to 7 —
+// a signed instruction, under the site's NIP-05-verified name, to load an
+// attacker-chosen host from every reader's device, which is the one thing the
+// `url` rule exists to refuse. `buildBoostNoteTemplate` writes exactly one
+// shape (`['imeta', 'url <banner>', 'm image/png', 'dim 1200x300']`, since the
+// banner replaced the cover art), so the rule is that shape and nothing else.
+// The URL may hold no whitespace: a client splitting an entry on its spaces
+// would read a second key out of it. `URLSearchParams` encodes a space as `+`,
+// so a real banner never has one.
+const BANNER_IMETA_REST = ['m image/png', 'dim 1200x300'];
+function bannerImetaOk(imeta: string[]): boolean {
+  const url = imeta[1] ?? '';
+  return imeta.length === 2 + BANNER_IMETA_REST.length
+    && url.startsWith(BANNER_PREFIX)
+    && !/\s/.test(url.slice('url '.length))
+    && BANNER_IMETA_REST.every((entry, i) => imeta[i + 2] === entry);
+}
 
 // Bound the signing oracle: this endpoint must only ever sign boost-shaped
 // kind:1 notes as the site, never arbitrary events (DMs, kind:0 hijack, etc.).
@@ -151,9 +175,7 @@ export function validateBoostTemplate(
     throw new Error('invalid r tag');
   }
   const imeta = strTags.find((tag) => tag[0] === 'imeta');
-  if (imeta && !(imeta[1] ?? '').startsWith(BANNER_PREFIX)) {
-    throw new Error('invalid imeta tag');
-  }
+  if (imeta && !bannerImetaOk(imeta)) throw new Error('invalid imeta tag');
   const qTags = strTags.filter((tag) => tag[0] === 'q');
   if (qTags.length > MAX_Q_TAGS) throw new Error('too many q tags');
   for (const q of qTags) {
