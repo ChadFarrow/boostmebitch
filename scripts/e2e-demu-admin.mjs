@@ -452,10 +452,17 @@ const ids = (rows) => rows.map((r) => r.id);
   }
   t.equal('Top: an empty or 201-character key, a non-boolean hidden: 400 each', codes, [400, 400, 400]);
   // The dev server counts from the real relays: the first read may wait for that count.
+  // The PUBLIC route first: `next dev` compiles a route at its first request, and that
+  // compile starts the server modules again with no count in hand, so a public route
+  // compiled after the admin read counted a second time (and, hearing fewer relays, gave
+  // one album fewer). A deploy compiles nothing at run time.
+  let pub0 = null;
+  for (let i = 0; i < 15 && pub0?.status !== 200; i++) { pub0 = await mostFav(); if (pub0.status !== 200) await wait(3000); }
+  t.equal('Top: /api/most-favorited answers a count', pub0?.status, 200);
   let top = null;
   for (let i = 0; i < 15 && !top?.answered; i++) { top = (await call('GET', '/api/most-favorited/admin')).body; if (!top?.answered) await wait(3000); }
   t.ok('Top: the admin list answers the count', top?.answered === true && top.podcasts.length > 0, JSON.stringify(top?.shown));
-  const pub0 = await mostFav();
+  t.equal('Top: both read ONE count', top.countedAt, pub0.body.countedAt);
   t.equal('Top: no X yet, so it lists exactly what /api/most-favorited serves',
     [ids(top.podcasts), ids(top.music), top.hidden], [ids(pub0.body.podcasts), ids(pub0.body.music), { podcasts: 0, music: 0 }]);
   t.ok('Top: an admin row carries a total and no person', [...top.podcasts, ...top.music].every((r) => Object.keys(r).every((k) => ['key', 'hidden', 'id', 'title', 'author', 'count'].includes(k))));
