@@ -601,7 +601,7 @@ if (runs(4)) {
   const back = await until(`${backTo('/^← back to podcasts$/')}?.textContent.trim()`, 15000);
   t.equal('...its show offers the way back to Podcasts', back, '← back to podcasts');
   await js(`${backTo('/^← back to podcasts$/')}?.click()`);
-  t.equal('...and it lands on /podcasts', await until(`location.pathname === '/podcasts' && /^podcasts\\.$/.test(document.querySelector('h1')?.textContent ?? '')`, 10000), true);
+  t.equal('...and it lands on /podcasts', await until(`location.pathname === '/podcasts' && /^for you\\.$/.test(document.querySelector('h1')?.textContent ?? '')`, 10000), true);
 
   await go('/music/for-you');
   await until(`!!document.querySelector('[data-new-music] li')`, 15000);

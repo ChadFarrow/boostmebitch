@@ -450,7 +450,8 @@ export function LivePage() {
           mini-player and the dock — see docs/ui.md's dock section. A second
           one here made /live scroll with nothing on air. */}
       <main className="max-w-7xl mx-auto px-4 pt-8">
-        <h1 className="headline text-2xl sm:text-3xl mb-1">live now</h1>
+        {/* The tab's word and the yellow dot, as on every other tab. */}
+        <h1 className="headline text-2xl sm:text-3xl mb-1">live<span className="text-bolt">.</span></h1>
         <p className="text-muted text-sm mb-8">
           Podcast shows broadcasting right now, and live streams on Nostr.
         </p>

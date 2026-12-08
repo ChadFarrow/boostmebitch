@@ -21,7 +21,7 @@ import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 const APP = 'http://localhost:3000';
 const PLAYLIST = 'https://raw.githubusercontent.com/ChadFarrow/chadf-musicl-playlists/refs/heads/main/docs/HGH-music-playlist.xml';
 const STALE = 'STALE PAYEE FROM DISK';
-const BOOST_ROW = 'button[aria-label="Boost this track"]';
+const BOOST_ROW = 'button[aria-label^="Boost this track"]';
 
 await requireApp(APP, `Nothing is serving ${APP}. Start it with \`npm run build && npm run start\`.`);
 const t = checker();

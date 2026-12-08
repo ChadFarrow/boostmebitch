@@ -55,7 +55,7 @@ import { createRelay } from './local-relay.mjs';
 
 const APP = process.env.APP_URL ?? 'http://127.0.0.1:3000';
 const PLAYLIST = 'https://raw.githubusercontent.com/ChadFarrow/chadf-musicl-playlists/refs/heads/main/docs/HGH-music-playlist.xml';
-const BOOST_ROW = 'button[aria-label="Boost this track"]';
+const BOOST_ROW = 'button[aria-label^="Boost this track"]';
 const PLAYER_BOOST = '[aria-label="Send a boost"]';
 const BOOSTAGRAM_TLV = 7629169;
 /** Homegrown Hits, whose one rewritten item plays as the live show. */

@@ -139,7 +139,8 @@ export function PodcastsPage() {
   const { openNewEpisode } = useListHandoff(PODCASTS_ORIGIN);
   return (
     <NewListFrame
-      title="podcasts"
+      // The switch's word, as on Music › For you (UI review, 2026-12-08).
+      title="for you"
       intro="New episodes from the shows you favorited. Kept on this device."
       how={PODCASTS_HOW}
       state={state}
@@ -189,7 +190,7 @@ function NothingToAsk({ how }: { how: string }) {
           outlives the route change, so without it this lands on `/` re-opened
           to the last show. */}
       <Link href="/" onClick={clearShowSelection} className="btn-ghost btn-compact mt-4 inline-flex">
-        ← FIND SOMETHING TO PLAY
+        FIND SOMETHING TO PLAY →
       </Link>
     </div>
   );

@@ -196,10 +196,16 @@ function ValueBlockDetails({ value }: { value: ValueBlock }) {
 
 type RowValueState = 'reading' | 'none' | 'unread';
 
-function rowBoostLabel(state: RowValueState | undefined): string {
+/**
+ * The row BOOST's name. It says TRACK on an album or a playlist and EPISODE on
+ * a show (a podcast's row read "Boost this track": UI review, 2026-12-08), and
+ * it carries the row's title, so each row's BOOST has its own name and none is
+ * the episode page's "Boost this episode".
+ */
+function rowBoostLabel(state: RowValueState | undefined, asTracks: boolean, title: string): string {
   if (state === 'reading') return 'Checking for a value block…';
   if (state === 'unread') return 'Could not read the value block — press to try again';
-  return 'Boost this track';
+  return `Boost this ${asTracks ? 'track' : 'episode'}: ${title}`;
 }
 
 export function EpisodeList({
@@ -1201,7 +1207,7 @@ export function EpisodeList({
                       <span className="text-nostr">💬 discussion</span>
                     ) : null}
                     {e.valueTimeSplits?.length ? (
-                      <span className="text-bolt">⚡ {e.valueTimeSplits.length} tracks</span>
+                      <span className="text-bolt">⚡ {e.valueTimeSplits.length} {e.valueTimeSplits.length === 1 ? 'track' : 'tracks'}</span>
                     ) : null}
                   </div>
                 ) : null}
@@ -1224,8 +1230,8 @@ export function EpisodeList({
                   // BOOST repeats on every row, and the show's BOOST and the
                   // player's are the filled ones (UI review, 2026-12-08).
                   className="btn-bolt-soft btn-compact self-center flex-shrink-0 min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0"
-                  title={rowBoostLabel(rowValue[e.id])}
-                  aria-label={rowBoostLabel(rowValue[e.id])}
+                  title={rowBoostLabel(rowValue[e.id], asTracks, e.title)}
+                  aria-label={rowBoostLabel(rowValue[e.id], asTracks, e.title)}
                 >
                   <BoltIcon />
                   <span className="hidden sm:inline">BOOST</span>

@@ -148,7 +148,8 @@ export function NewMusicPage() {
 
   return (
     <>
-      <h1 className="headline text-3xl sm:text-5xl">new music<span className="text-bolt">.</span></h1>
+      {/* The switch's word, New: see the Top page. */}
+      <h1 className="headline text-3xl sm:text-5xl">new<span className="text-bolt">.</span></h1>
       <p data-newmusic-intro className="mt-2 max-w-xl text-sm leading-relaxed text-bone/80">
         Every album and single with a value block, from every host, newest first.
       </p>

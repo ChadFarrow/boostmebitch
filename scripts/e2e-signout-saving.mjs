@@ -232,7 +232,8 @@ async function openPlayer() {
 }
 // The show's ♡ is in the header's ⋯ menu since the 2026-12-05 trial
 // (docs/ui.md, "Episode detail view"): while no heart is on screen, open it.
-const heart = `() => [...document.querySelectorAll('button[aria-label]')].find((b) => b.getAttribute('aria-label') === 'Favorite podcast')
+// A feed heart names what it saves (UI review, 2026-12-08): this fixture is an album.
+const heart = `() => [...document.querySelectorAll('button[aria-label]')].find((b) => b.getAttribute('aria-label') === 'Favorite album')
   ?? (document.querySelector('button[aria-label="More for this show"][aria-expanded="false"]')?.click(), null)`;
 const unmute = (pk) => `() => [...(${MENU}?.querySelectorAll('li') ?? [])].find((li) => li.querySelector('span[title="${nip19.npubEncode(pk)}"]'))?.querySelector('button')`;
 const until2 = async (fn, ms = 15000) => {
@@ -349,7 +350,7 @@ if (want(3)) {
   const A = account();
   await loadAs(A);
   t.ok('the heart is pressed', typeof (await press([heart])) === 'number');
-  t.ok('...and fills', await until(`!!document.querySelector('button[aria-label="Unfavorite podcast"]')`, 3000));
+  t.ok('...and fills', await until(`!!document.querySelector('button[aria-label="Unfavorite album"]')`, 3000));
   await press([openMenu, signOutBtn]);
   t.ok('the question comes', await until(`!!(${DIALOG})`, 3000));
   await press([dialogBtn('Wait')]);
@@ -365,7 +366,7 @@ if (want(4)) {
   const A = account();
   await loadAs(A);
   t.ok('the heart is pressed', typeof (await press([heart])) === 'number');
-  t.ok('...and fills', await until(`!!document.querySelector('button[aria-label="Unfavorite podcast"]')`, 3000));
+  t.ok('...and fills', await until(`!!document.querySelector('button[aria-label="Unfavorite album"]')`, 3000));
   await press([openMenu, signOutBtn]);
   t.ok('the question comes', await until(`!!(${DIALOG})`, 3000));
   const pressed = await press([dialogBtn('Sign out anyway')]);
@@ -436,7 +437,7 @@ if (want(7)) {
   await loadAs(A);
   holdSign = true; // the favorite's signature waits, so the save is still pending on the player
   t.ok('the heart is pressed', typeof (await press([heart])) === 'number');
-  t.ok('...and fills', await until(`!!document.querySelector('button[aria-label="Unfavorite podcast"]')`, 3000));
+  t.ok('...and fills', await until(`!!document.querySelector('button[aria-label="Unfavorite album"]')`, 3000));
   await openPlayer();
   await press([npTrigger, npSignOut]);
   t.ok('the question comes over the player', await until(`!!(${DIALOG})`, 3000));
@@ -489,7 +490,7 @@ if (want(9)) {
   await loadAs(A);
   holdSign = true; // A's favorite is still being signed when the extension changes
   t.ok('the heart is pressed', typeof (await press([heart])) === 'number');
-  t.ok('...and fills', await until(`!!document.querySelector('button[aria-label="Unfavorite podcast"]')`, 3000));
+  t.ok('...and fills', await until(`!!document.querySelector('button[aria-label="Unfavorite album"]')`, 3000));
   t.ok('A\'s favorite waits for its signature', await until2(async () => held.length > 0, 5000));
   // The extension now holds C, and its second answer fails (locked, denied).
   extSwitch = { to: C, n: 0 };
@@ -509,7 +510,7 @@ if (want(10)) {
   await loadAs(A);
   holdSign = true; // the favorite's signature waits, so "Wait" waits
   t.ok('the heart is pressed', typeof (await press([heart])) === 'number');
-  t.ok('...and fills', await until(`!!document.querySelector('button[aria-label="Unfavorite podcast"]')`, 3000));
+  t.ok('...and fills', await until(`!!document.querySelector('button[aria-label="Unfavorite album"]')`, 3000));
   await openPlayer();
   await press([npTrigger, npSignOut]);
   t.ok('the question comes over the player', await until(`!!(${DIALOG})`, 3000));

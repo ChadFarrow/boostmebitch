@@ -69,7 +69,9 @@ export function MostFavoritedPage({ side }: { side: Side }) {
   const words = WORDS[side];
   return (
     <div className="max-w-3xl lg:max-w-none" data-most-favorited={side}>
-      <h1 className="headline text-3xl sm:text-5xl">most favorited<span className="text-bolt">.</span></h1>
+      {/* The switch's own word, Top (UI review, 2026-12-08: a title names the
+          control that opened it). The intro says "most favorited". */}
+      <h1 className="headline text-3xl sm:text-5xl">top<span className="text-bolt">.</span></h1>
       <p className="text-muted text-sm mt-2">{words.intro}</p>
       {state.phase === 'loading' ? (
         <p className="text-muted text-sm py-8" data-most-favorited-state="loading">counting favorites…</p>
@@ -87,7 +89,7 @@ export function MostFavoritedPage({ side }: { side: Side }) {
               outlives the route change, so without it this lands on `/` re-opened
               to the last show. */}
           <Link href="/" onClick={clearShowSelection} className="btn-ghost btn-compact mt-4 inline-flex">
-            ← FIND SOMETHING TO PLAY
+            FIND SOMETHING TO PLAY →
           </Link>
         </div>
       ) : (

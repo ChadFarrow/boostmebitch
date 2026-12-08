@@ -502,7 +502,7 @@ The lane each option runs, and why the selector is a server concern rather than 
 
 ### Most favorited (`/podcasts/most-favorited`, `/music/most-favorited`, `components/most-favorited-page.tsx`)
 
-**The shows and the albums the most people favorited on Nostr** (Chad, Telegram 403/408/418, 2026-12-08). The switch label is **Top** on both tabs, because a longer label does not fit six Music pages at 320px (above); the page title says *most favorited.* The list is the server's (`/api/most-favorited`; docs/feeds.md says how it is counted), so it is the same for everyone and needs no sign-in.
+**The shows and the albums the most people favorited on Nostr** (Chad, Telegram 403/408/418, 2026-12-08). The switch label is **Top** on both tabs, because a longer label does not fit six Music pages at 320px (above); the page title is the switch's word, *top.* (UI review, 2026-12-08: every section title is its tab's or switch's label and the yellow dot — top., new., for you., DeMu., live.), and the intro says most favorited The list is the server's (`/api/most-favorited`; docs/feeds.md says how it is counted), so it is the same for everyone and needs no sign-in.
 
 - **Totals only, on the wire and on the page.** A row is a cover, a title, the author and a count ("5 PEOPLE"); its name is "`<title>`, N people". Never who: the route has no pubkey to send.
 - **It writes nothing.** No heart on a row, as on the Saved pages: hearts publish the shared kind:10333 event, which has no undo. A row opens its show or album with "← back to most favorited" (`useListHandoff`, `openFeed`), which returns to the page it came from.

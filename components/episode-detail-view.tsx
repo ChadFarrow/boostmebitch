@@ -222,7 +222,10 @@ export function EpisodeDetailView() {
     // value block takes no boosts, so its notes are comments; the panel's
     // own heading names both.
     : t === 'boosts' ? (hasValue ? 'Boosts' : 'Comments')
-    : 'Show notes';
+    // The fullscreen player's words for the same panel: ABOUT as a tab, and
+    // "About this episode" standing alone. It was SHOW NOTES here, ABOUT
+    // there (UI review, 2026-12-08), and the shorter tab helps the strip fit.
+    : `About this ${targetWord('item', podcast).toLowerCase()}`;
 
   // COMMENT: the Comments tab, scrolled to its box with the cursor in it. The
   // box needs the episode guid to tag, which is also what gates the tab.
@@ -526,7 +529,7 @@ export function EpisodeDetailView() {
               // <UnderlineTabs> for why it is an underline and not a pill.
               <UnderlineTabs
                 className="mb-4"
-                tabs={infoTabs.map((t) => ({ id: t, label: infoLabel(t) }))}
+                tabs={infoTabs.map((t) => ({ id: t, label: t === 'notes' ? 'About' : infoLabel(t) }))}
                 active={activeInfo}
                 onChange={setInfoTab}
                 idBase={infoTabsId}
