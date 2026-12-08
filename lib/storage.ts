@@ -31,7 +31,7 @@ import {
   STREAM_RATE_MAX_PER_MIN,
 } from './v4v/stream-ledger';
 import { coerceProfileMetadata } from './nostr/profile-metadata';
-import { parseSparkMark, type SparkDeviceMark } from './nostr/spark-backup-state';
+import { formatSparkBackupRecord, parseSparkBackupRecord, parseSparkMark, type SparkBackupRecord, type SparkDeviceMark } from './nostr/spark-backup-state';
 import { isPlaybackLogLine, PLAYBACK_LOG_CAP } from './playback-log-line';
 import { createObservable } from './pubsub';
 import { readHoldSnapshot, holdSnapshotFresh, MAX_SAVED_ROWS, type IrcHoldSnapshot } from './irc/protocol';
@@ -143,6 +143,7 @@ const KEYS = {
   favPrivatePlainPrefix: 'bmb:fav_private_plain', // + ':<npub>' — `{ content, plaintext }`: the private half of this account's kind:10333 as this device last opened or wrote it. Reused only for a `content` byte-identical to the one on the wire, so an unchanged list asks the signer nothing on the next load. A CACHE: evicting it costs one decrypt, so it is in EVICTABLE_PREFIXES.
   sparkOptOutPrefix: 'bmb:spark:opted_out', // + ':<npub>' — set when THAT account explicitly disconnects Spark or replaces a CONNECTED Spark with another rail; suppresses auto-restore on its next login. Never set when Spark wasn't connected (connecting NWC/WebLN on a Spark-less device must not block a later restore). Cleared by every Spark connect path. The account's BACKUP now carries the same word as `["status","retired"]` (#736), and the newer of the two wins — see `sparkMarkAtPrefix` and lib/nostr/spark-backup-state.ts.
   sparkMarkAtPrefix: 'bmb:spark:mark_at', // + ':<npub>' — WHEN `bmb:spark:opted_out:<npub>` was last written (ms), so the sign-in can tell whether the backup's retired tag or this device's mark is newer (#736). A separate key so the mark itself stays '1'/'0' and a build from before this rule still reads it. Absent = a mark written before the time was kept; see `markTime` in lib/nostr/spark-backup-state.ts for what that is worth. Not a cache: deliberately absent from EVICTABLE_PREFIXES.
+  sparkBackupPrefix: 'bmb:spark:backup', // + ':<npub>' — `<eventId>:<sha256 of content>` of the Spark backup this device's wallet came from or wrote. Never the content. It is how a disconnect knows the backup on the relays is THIS wallet before it tags it retired: a wallet replaced elsewhere since is not ours to retire (#736). Not a cache: deliberately absent from EVICTABLE_PREFIXES.
   // NOTE: the bare `bmb:spark:opted_out` (no npub suffix) is a DEAD key from
   // the pre-per-npub code. It is deliberately never read or written — see the
   // long note in sparkOptOut.get. It still sits in the localStorage of anyone
@@ -1205,6 +1206,21 @@ export const storage = {
     clear: (npub: string | null | undefined) => writeSparkMark(npub, { out: false, at: Date.now() }),
     /** Record the BACKUP's word as this device's, at the backup's own time. */
     adopt: (npub: string | null | undefined, mark: SparkDeviceMark) => writeSparkMark(npub, mark),
+  },
+
+  /**
+   * Which Spark backup this device's wallet came from or wrote (#736): its
+   * event id and the SHA-256 of its content, never the content. A disconnect
+   * tags the backup retired only when the backup on the relays is this one
+   * (`sparkRestampVerdict`), so a wallet the user replaced on another device or
+   * in OnlyBoosts since is never retired from here.
+   */
+  sparkBackup: {
+    get: (npub: string | null | undefined): SparkBackupRecord | null =>
+      parseSparkBackupRecord(safeGet(identityKey(KEYS.sparkBackupPrefix, npub))),
+    set: (npub: string | null | undefined, rec: SparkBackupRecord) =>
+      safeSet(identityKey(KEYS.sparkBackupPrefix, npub), formatSparkBackupRecord(rec)),
+    clear: (npub: string | null | undefined) => safeRemove(identityKey(KEYS.sparkBackupPrefix, npub)),
   },
 
   /** Per-npub opt-in flag: '1' when the user wants their NWC connection

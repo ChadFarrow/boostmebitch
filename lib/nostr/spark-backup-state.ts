@@ -27,21 +27,51 @@
 //      retired in the other app stays down here; one reopened there comes back
 //      here, unless this device opted out later.
 //   3. A tagged backup is never restored by itself at sign-in. It is still
-//      offered by hand ("Restore from Nostr").
+//      offered by hand ("Restore from Nostr" reopens it and clears the tag).
 //   4. Only a press republishes. Nothing unattended signs a publish.
 //
-// WHAT THIS APP DOES TODAY: it READS the tag (rules 2 and 3) and writes
-// nothing. A disconnect here still records the mark on this device only, and
-// "Restore from Nostr" opens a tagged backup without clearing the tag, so
-// OnlyBoosts still sees it retired. Writing the tag (rule 1) is the second
-// half of #736, a separate change.
+// WHERE THIS APP FOLLOWS THEM. Rules 2 and 3: the sign-in in
+// components/nostr-auth/index.tsx (#741). Rule 1 and the untag of rule 3:
+// `restampSparkBackup` in lib/nostr/wallet-backup.ts, run by Disconnect, by a
+// connected Spark replaced with another rail (`clearOtherWallets`), and by a
+// manual restore of a retired backup — each one a press (rule 4).
 
 /** The tag, exactly as OnlyBoosts writes and reads it. */
 export const SPARK_RETIRED_TAG: readonly [string, string] = ['status', 'retired'];
 
+/** The subset of a Nostr event these rules read. Structural, so no import. */
+export interface SparkBackupEventShape {
+  id: string;
+  created_at: number;
+  tags: string[][];
+  content: string;
+}
+
 /** True when the backup carries `["status","retired"]`. */
 export function isRetiredBackup(ev: { tags?: string[][] } | null | undefined): boolean {
   return !!ev?.tags?.some((t) => t[0] === SPARK_RETIRED_TAG[0] && t[1] === SPARK_RETIRED_TAG[1]);
+}
+
+/**
+ * The tags of a restamped backup: the `d` tag first, then every tag the read
+ * event carried except `d` and `status` (another app may have written one, and
+ * a restamp is not ours to strip it), then the retired tag when retiring.
+ * OnlyBoosts' `backupTemplate` writes `[['d', D], ['status','retired']]` from a
+ * backup this app wrote, which this reproduces exactly.
+ */
+export function restampTags(readTags: string[][], dTag: string, retired: boolean): string[][] {
+  const kept = readTags.filter((t) => t[0] !== 'd' && t[0] !== 'status').map((t) => [...t]);
+  return [['d', dTag], ...kept, ...(retired ? [[...SPARK_RETIRED_TAG]] : [])];
+}
+
+/**
+ * The restamp's `created_at`. A replaceable event replaces the stored one only
+ * when it is NEWER; at an equal `created_at` the lower id wins, which is a coin
+ * toss. So never the read event's second or an earlier one, even when this
+ * device's clock is behind the device that wrote it.
+ */
+export function restampCreatedAt(readCreatedAt: number, nowSec: number): number {
+  return Math.max(Math.floor(nowSec), Math.floor(readCreatedAt) + 1);
 }
 
 // ── This device's mark ─────────────────────────────────────────────────────
@@ -130,4 +160,79 @@ export function sparkSignInVerdict(
   if (remote.retired) return { restore: false, adopt: { out: true, at: remote.at }, retiredWithheld: true };
   if (deviceOut && opts.otherWallet) return { restore: false, adopt: null, retiredWithheld: false };
   return { restore: true, adopt: deviceOut ? { out: false, at: remote.at } : null, retiredWithheld: false };
+}
+
+// ── Which backup is this device's ──────────────────────────────────────────
+
+/**
+ * The backup this device's wallet came from or wrote: its event id and a
+ * fingerprint of its content. A restamp (here or in OnlyBoosts) changes the id
+ * and keeps the content, so the fingerprint is what still matches after one.
+ * Never the content itself.
+ */
+export interface SparkBackupRecord {
+  id: string;
+  fp: string;
+}
+
+const HEX64 = /^[0-9a-f]{64}$/;
+
+export function formatSparkBackupRecord(r: SparkBackupRecord): string {
+  return `${r.id}:${r.fp}`;
+}
+
+export function parseSparkBackupRecord(raw: string | null): SparkBackupRecord | null {
+  if (!raw) return null;
+  const [id, fp, extra] = raw.split(':');
+  if (extra !== undefined || !HEX64.test(id ?? '') || !HEX64.test(fp ?? '')) return null;
+  return { id, fp };
+}
+
+/**
+ * May this device republish the backup with the tag set (or cleared)?
+ *
+ *  - `absent`   — no backup, or an empty tombstone: nothing to mark.
+ *  - `same`     — it already says what we would write.
+ *  - `unknown`  — this device has no record of which backup its wallet is,
+ *                 so it cannot tell. Never stamp on a guess: the backup may be
+ *                 another wallet's. Distinct from `not-ours` because the
+ *                 screen says something different (the mark stayed on this
+ *                 device only, and the backup may still be this wallet).
+ *  - `not-ours` — it is not the wallet this device ran. A wallet replaced on
+ *                 another device or in the other app since is not this
+ *                 device's to retire: tagging it would take down, everywhere,
+ *                 the wallet the user now uses.
+ *  - `stamp`    — republish its own content with the new tags.
+ *
+ * `event` MUST be the newest backup from a COMPLETE read (`newestBackup` over
+ * `collectEventsDetailed`, no grace exit): the restamp's `created_at` is later
+ * than the read event's, so restamping a stale one replaces a newer backup.
+ * `fingerprint` is the read event's content fingerprint (null when unknown).
+ */
+export type SparkRestampVerdict = 'absent' | 'same' | 'unknown' | 'not-ours' | 'stamp';
+
+export function sparkRestampVerdict(
+  event: SparkBackupEventShape | null,
+  fingerprint: string | null,
+  record: SparkBackupRecord | null,
+  retired: boolean,
+): SparkRestampVerdict {
+  if (!event || !event.content) return 'absent';
+  if (isRetiredBackup(event) === retired) return 'same';
+  if (!record) return 'unknown';
+  if (event.id === record.id) return 'stamp';
+  if (fingerprint !== null && fingerprint === record.fp) return 'stamp';
+  return 'not-ours';
+}
+
+/**
+ * The backup a replaceable read resolves to: the newest `created_at`, and on a
+ * tie the LOWER id, which is the one NIP-01 relays keep. Null for none.
+ */
+export function newestBackup<T extends { id: string; created_at: number }>(events: readonly T[]): T | null {
+  let best: T | null = null;
+  for (const e of events) {
+    if (!best || e.created_at > best.created_at || (e.created_at === best.created_at && e.id < best.id)) best = e;
+  }
+  return best;
 }
