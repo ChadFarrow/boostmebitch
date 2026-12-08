@@ -421,7 +421,8 @@ refuses the bytes. Three rules follow:
   downloads for nothing.
 - **The way out is a link, rendered from the TYPED reason** (`DownloadState.reason
   === 'no-space'`, the batch's `no-room` stop), never from the message's words:
-  `<NoSpaceLink>` to Library › Downloaded. Every surface that refuses for space
+  `<NoSpaceLink>` to Downloads (`/downloads`; it said "Library › Downloaded"
+  until the Library tab went, 2026-12-08). Every surface that refuses for space
   says the one sentence and shows the link: a row's ↓, DOWNLOAD + QUEUE ALL, and
   DOWNLOAD ALBUM (its refusal says "these tracks need", `NoSpaceSubject`, and its
   "N tracks could not download" line links when the first failure's reason is
@@ -739,8 +740,10 @@ precaching.** Three rules make the failure it describes impossible:
    `bmb-sw-pages-<id>`), and `activate` deletes every `bmb-sw-*` cache that is
    not the current build's.
 
-**THREE documents are precached, and the exception is what makes rule 1 usable.**
-`install` precaches `/`, `/downloads` and (since layout E) `/favorites`. Without it the worker had no offline shell at
+**SEVEN documents are precached, and the exception is what makes rule 1 usable.**
+`install` precaches `/`, `/downloads`, (since layout E) `/favorites`, and (since
+the Saved pages, 2026-12-08) `/music`, `/podcasts`, `/music/saved` and
+`/podcasts/saved`. Without it the worker had no offline shell at
 all after a fresh install: the FIRST document of a visit is fetched before the
 worker controls the page, so it never passes through the fetch handler and never
 enters `PAGES`. Somebody who installed the app and lost signal without loading a
@@ -761,13 +764,21 @@ needs; that is recorded in the e2e beside the check rather than left for the
 next person to rediscover.
 
 `/favorites` is the third since layout E (2026-12-05), for the same reason one
-step removed. Downloads left the dock for the Library tab, which points at
-`/favorites` and, offline, at `/downloads` (`libraryHref` in `lib/tabs.ts`,
-`check:tabs`). "Offline" there is `navigator.onLine === false`, which a captive
-portal never says, so the tap can still go to `/favorites` with no route out.
-Without its own document that lands on the home shell, where the Library switch
-(`<LibraryNav>`) that leads to Downloaded does not exist. With it, Downloaded is
-one more tap. `e2e:layout` §8 drives both paths on a production build.
+step removed. Downloads left the dock for the Library tab, which pointed at
+`/favorites` and, offline, at `/downloads`. "Offline" there is
+`navigator.onLine === false`, which a captive portal never says, so the tap
+could still go to `/favorites` with no route out. Without its own document that
+landed on the home shell, where the Library switch (`<LibraryNav>`) that leads
+to Downloaded does not exist. With it, Downloaded is one more tap.
+
+The four Music and Podcasts documents are there since the Library tab went
+(mockup B, 2026-12-08), for the same two reasons. Offline, the Music and
+Podcasts tabs open `/music/saved` and `/podcasts/saved` (`tabHref` in
+`lib/tabs.ts`, `check:tabs`), whose DOWNLOADED section comes first and plays
+from the device. On a captive portal the tabs still point at `/music` and
+`/podcasts`, so those documents are kept too, and Saved is one more tap on
+their switch. `/favorites` stays: a Saved page's `ALL N →` and footer link to it.
+`e2e:layout` §8 drives every path on a production build.
 
 **CDP's offline emulation on the PAGE does not reach the worker's own
 `fetch()`** — measured while writing §8 (2026-12-05). The worker still read the
@@ -789,9 +800,15 @@ error screen taught, and it is worth stating separately from the fix. Rejecting
 does not hand the navigation back to the browser's own offline page — it
 REPLACES that page with a service-worker error, which is a worse screen than
 having no worker installed at all. So a navigation that misses its exact URL
-falls back to the shell, and then to a minimal inline document; it never throws.
-The app reads its own deep-link parameters off `window.location` on mount, so
-`/?podcast=…` served from the shell still lands where the reader meant.
+falls back to the same PATH with no query, then to the shell, and then to a
+minimal inline document; it never throws. The app reads its own deep-link
+parameters off `window.location` on mount, so `/?podcast=…` served from the
+shell still lands where the reader meant, and so does `/favorites?tab=music&split=feeds`
+(a Saved page's ALL link) served from the precached `/favorites`: before the
+path step it got the home shell, with no favorites list on it (code review of
+#852; `e2e:layout` section 8, `--offline`). The path step looks the pathname up
+as its own key and never uses `ignoreSearch`: the pages cache also holds RSC
+payloads (`?_rsc=`), and one of those is not a document.
 
 A **subresource** is the opposite and still rejects, deliberately: that is
 exactly what happens with no worker installed, and it is what the app's own
@@ -1207,7 +1224,7 @@ the line under the button names it (`plan.left`, `'unplayable'`).
   (the album's check); no room for one episode stops the run once — and so does
   a download the STORE refused for space after the estimate said yes (see "The
   estimate's quota is a LIMIT, not free space"). Both say it with the browser's
-  numbers and link to Library › Downloaded.
+  numbers and link to Downloads.
 - **An account switch** stops it: the list and the queue belong to the account
   the press was made in.
 - **A failure** — a feed that did not answer, a download that did not finish,
@@ -1726,6 +1743,7 @@ nothing. **Not measured on iOS** (Chad could not connect the iPhone on 2026-12-0
   Background Fetch would need a worker that owns the bytes, which this app's
   network-first worker does not (below).
 - **A precaching service worker.** The section above is the argument: a
-  network-first worker is not precaching. The three exceptions are the documents at
-  `/`, `/downloads` and `/favorites`, precached because a first visit otherwise leaves nothing
+  network-first worker is not precaching. The seven exceptions are the documents at
+  `/`, `/downloads`, `/favorites`, `/music`, `/podcasts`, `/music/saved` and
+  `/podcasts/saved`, precached because a first visit otherwise leaves nothing
   to open offline with — and still only ever served when a fetch rejects.

@@ -41,7 +41,9 @@ const OFFLINE_HTML = '<!doctype html><meta charset=utf-8>'
   + '<p>No connection, and this page was not saved.</p>';
 
 self.addEventListener('install', (event) => {
-  // THREE documents are precached, and no more.
+  // SEVEN documents are precached, and no more: '/', '/downloads',
+  // '/favorites', and since the Saved pages (2026-12-08) '/music', '/podcasts',
+  // '/music/saved' and '/podcasts/saved' (the reasons are below).
   //
   // Each one is the SAME for every visitor, and must stay so: nothing under
   // app/ reads a cookie or a request header for its HTML. A page that ever put
@@ -74,15 +76,22 @@ self.addEventListener('install', (event) => {
     // every dock <Link> on the first load and so always has what the tap needs.
     //
     // '/favorites' is here since layout E (2026-12-05) for the same reason one
-    // step removed. Downloads left the dock: the Library tab points at
-    // /favorites, and offline at /downloads (libraryHref, lib/tabs.ts) — but
+    // step removed. Downloads left the dock: the Library tab pointed at
+    // /favorites, and offline at /downloads (then libraryHref, lib/tabs.ts) — but
     // offline means navigator.onLine === false, which a captive portal or
     // Wi-Fi with no route out never says. Then the tap goes to /favorites, and
     // without its own document it lands on the home shell, where the Library
     // switch that leads to Downloaded does not exist. With it, Downloaded is one
     // more tap.
+    //
+    // '/music/saved' and '/podcasts/saved' since the Library tab went (mockup B,
+    // 2026-12-08): offline, the Music and Podcasts tabs open them (tabHref),
+    // and their DOWNLOADED sections play from the device. '/music' and
+    // '/podcasts' for the captive-portal reason above: navigator.onLine says
+    // true, the tap goes to the tab's first page, and its own document carries
+    // the switch whose Saved is one more tap.
     const staticCache = await caches.open(STATIC);
-    for (const path of ['/', '/downloads', '/favorites']) {
+    for (const path of ['/', '/downloads', '/favorites', '/music', '/podcasts', '/music/saved', '/podcasts/saved']) {
       try {
         const res = await fetch(path);
         if (!res.ok) continue;
@@ -193,7 +202,16 @@ self.addEventListener('fetch', (event) => {
       // navigation that missed its exact URL falls back to the shell: the app
       // reads its own deep-link parameters off window.location on mount, so
       // '/?podcast=…' served the shell still lands where the reader meant.
+      //
+      // Before the shell, the same PATH with no query: a Saved page's ALL N
+      // link is '/favorites?tab=music&split=feeds', which never matches the
+      // precached '/favorites' exactly, and the home shell has no favorites
+      // list (code review of #852). That page reads its query off
+      // window.location too. By pathname, never with ignoreSearch: PAGES also
+      // holds RSC payloads ('?_rsc='), and one of those is not a document.
       if (request.mode === 'navigate') {
+        const page = url.search ? await caches.match(url.pathname) : undefined;
+        if (page) return page;
         const shell = await caches.match('/');
         if (shell) return shell;
         return new Response(OFFLINE_HTML, {

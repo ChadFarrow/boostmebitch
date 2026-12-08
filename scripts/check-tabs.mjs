@@ -3,12 +3,13 @@
 // Usage:
 //   npm run check:tabs
 //
-// The dock has six tabs since layout B (Chad, 2026-12-08): Home · Music ·
-// Podcasts · Live · Up Next · Library. Four of them own more than one route —
-// Music is `/music` (New music and For you), `/demu` and `/playlists`; Podcasts
-// is `/podcasts` and the old `/new` that redirects to it; Up Next keeps the
-// `/listen` URL and its `/queue` redirect; Library is `/favorites` and
-// `/downloads` — so "which tab is lit" is not `pathname.startsWith(href)`.
+// The dock has five tabs since the Saved pages (Chad, 2026-12-08, mockup B "no
+// Library tab"): Home · Music · Podcasts · Live · Up Next. Three of them own more
+// than one route — Music is `/music` (New music, For you, Saved), `/demu` and
+// `/playlists`; Podcasts is `/podcasts` (For you, Saved) and the old `/new` that
+// redirects to it; Up Next keeps the `/listen` URL and its `/queue` redirect — so
+// "which tab is lit" is not `pathname.startsWith(href)`. `/favorites` and
+// `/downloads` stay as pages and light no tab.
 //
 // THE NAIVE PREFIX IS THE BUG THIS PINS. A bare `startsWith('/music')` lights
 // Music on `/musical`, and `startsWith('/live')` lights Live on `/livestream`. A
@@ -20,7 +21,7 @@
 // It imports lib/tabs.ts directly via --experimental-strip-types, so this runs
 // the shipping function rather than a copy, and lib/tabs.ts must stay
 // import-free (asserted at the bottom).
-import { tabForPath, newBadgeText, libraryHref, unseenNewCount, nextNewSeen, nextSeenRecord } from '../lib/tabs.ts';
+import { tabForPath, newBadgeText, tabHref, savedSide, unseenNewCount, nextNewSeen, nextSeenRecord } from '../lib/tabs.ts';
 import { countNewEpisodeRows, newEpisodesAskable, paintedNewEpisodeKeys } from '../lib/util.ts';
 import { askableArtistGuids, countNewMusicRows, favoriteArtists, paintedNewMusicKeys } from '../lib/new-music.ts';
 import { importFreeProblems } from './import-free.mjs';
@@ -37,6 +38,7 @@ const PATHS = [
   ['/', 'home', false],
   ['/music', 'music', false],
   ['/music/for-you', 'music', false],
+  ['/music/saved', 'music', false],
   ['/musical', null, true],
   ['/demu', 'music', false],
   ['/demu/about', 'music', false],
@@ -44,6 +46,7 @@ const PATHS = [
   ['/playlists', 'music', false],
   ['/playlists/make', 'music', false],
   ['/podcasts', 'podcasts', false],
+  ['/podcasts/saved', 'podcasts', false],
   ['/podcastsx', null, true],
   ['/new', 'podcasts', false],
   ['/new/', 'podcasts', false],
@@ -53,8 +56,9 @@ const PATHS = [
   ['/livestream', null, true],
   ['/listen', 'upnext', false],
   ['/queue', 'upnext', false],
-  ['/favorites', 'library', false],
-  ['/downloads', 'library', false],
+  ['/favorites', null, false],
+  ['/downloads', null, false],
+  ['/library', null, false],
   ['/npub/npub1abc', null, false],
   ['/stream/naddr1x', null, false],
 ];
@@ -70,8 +74,7 @@ for (const [path, want] of PATHS) {
 function naive(p) {
   if (p === '/') return 'home';
   const roots = [['/music', 'music'], ['/demu', 'music'], ['/playlists', 'music'], ['/podcasts', 'podcasts'],
-    ['/new', 'podcasts'], ['/live', 'live'], ['/listen', 'upnext'], ['/queue', 'upnext'],
-    ['/favorites', 'library'], ['/downloads', 'library']];
+    ['/new', 'podcasts'], ['/live', 'live'], ['/listen', 'upnext'], ['/queue', 'upnext']];
   for (const [root, id] of roots) if (p.startsWith(root)) return id;
   return null;
 }
@@ -210,12 +213,29 @@ check('episodes: adds e2, leaves the music as it is',
 check('nothing new in that half: write nothing', nextSeenRecord(SEEN0, 'music', ['m1'], ['m1']) === null);
 check('unseen music does not make Podcasts write', nextSeenRecord(SEEN0, 'episodes', ['e1'], ['e1']) === null);
 
-// Offline, the Library tab opens Downloaded: the one Library page whose whole
-// purpose is to work with no connection, and the one the service worker keeps
-// beside '/'. Online it opens Favorites, the first page of the switch.
-console.log('libraryHref — offline opens Downloaded');
-check('online -> /favorites', libraryHref(true) === '/favorites', `got ${libraryHref(true)}`);
-check('offline -> /downloads', libraryHref(false) === '/downloads', `got ${libraryHref(false)}`);
+// Offline, Music and Podcasts open their Saved page (Chad, 2026-12-08: "Offline:
+// Music and Podcasts open Saved with Downloaded first"): the downloads are there,
+// and the service worker keeps both documents. Every other tab keeps its href.
+console.log('tabHref — offline, Music and Podcasts open Saved');
+for (const [id, online, want] of [
+  ['home', true, '/'], ['home', false, '/'],
+  ['music', true, '/music'], ['music', false, '/music/saved'],
+  ['podcasts', true, '/podcasts'], ['podcasts', false, '/podcasts/saved'],
+  ['live', true, '/live'], ['live', false, '/live'],
+  ['upnext', true, '/listen'], ['upnext', false, '/listen'],
+]) check(`${id} ${online ? 'online' : 'offline'} -> ${want}`, tabHref(id, online) === want, `got ${tabHref(id, online)}`);
+
+// Which Saved page lists a favorite. ONE rule, so each medium lands on exactly
+// one page: music, playlists (musicL) and artists (publisher) are Music; every
+// other declared medium is Podcasts; no medium is neither, and both pages name
+// those in one line rather than guess.
+console.log('savedSide — each medium on exactly one Saved page');
+for (const [m, want] of [
+  ['music', 'music'], ['MUSIC', 'music'], ['musicL', 'music'], ['musicl', 'music'], ['publisher', 'music'], [' Music ', 'music'],
+  ['podcast', 'podcasts'], ['video', 'podcasts'], ['film', 'podcasts'], ['audiobook', 'podcasts'],
+  ['newsletter', 'podcasts'], ['blog', 'podcasts'], ['podcastL', 'podcasts'], ['somethingnew', 'podcasts'],
+  [undefined, 'unknown'], ['', 'unknown'], ['   ', 'unknown'],
+]) check(`${JSON.stringify(m)} -> ${want}`, savedSide(m) === want, `got ${savedSide(m)}`);
 
 console.log('lib/tabs.ts stays import-free');
 const problems = importFreeProblems('lib/tabs.ts');

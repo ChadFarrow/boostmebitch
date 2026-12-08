@@ -524,8 +524,10 @@ await open(['S', 'T'], { checkedAt: 1 });
   await startRun();
   const reached = await (async () => { const end = Date.now() + 10000; while (!held.has('S') && Date.now() < end) await wait(100); return held.has('S'); })();
   t.ok('the run reached S', reached);
-  await js(`document.querySelector('nav[aria-label="Main"] a[href="/favorites"]').click()`);
-  t.ok('the dock\'s Library tab took the page to /favorites (a client navigation)', !!(await until(`location.pathname === '/favorites' && !document.querySelector('#fav-new-list')`, 10000)));
+  // Any dock tab is a client navigation. Up Next, because its page asks no
+  // server for anything (the Library tab this used went with the Saved pages).
+  await js(`document.querySelector('nav[aria-label="Main"] a[href="/listen"]').click()`);
+  t.ok('the dock\'s Up Next tab took the page to /listen (a client navigation)', !!(await until(`location.pathname === '/listen' && !document.querySelector('#fav-new-list')`, 10000)));
   t.equal('...without a reload: the run\'s module state is the same page\'s', await js('performance.getEntriesByType("navigation").length'), 1);
   held.get('S')?.();
   held.delete('S');
