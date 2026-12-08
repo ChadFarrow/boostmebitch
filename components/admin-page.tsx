@@ -7,22 +7,27 @@ import { replaceHash } from '@/lib/view-history';
 import { UnderlineTabs, tabPanelProps, type UnderlineTab } from '@/components/underline-tabs';
 import { AdminPlaylists, type AdminPlaylistsView } from '@/components/community/admin-playlists';
 import { AdminHidesList } from '@/components/admin-demu-generators';
+import { AdminTopHides } from '@/components/admin-top-hides';
 
-export type AdminTab = AdminPlaylistsView | 'demu' | 'new-music';
+export type AdminTab = AdminPlaylistsView | 'demu' | 'new-music' | 'top';
 
 const ALL_TABS: UnderlineTab<AdminTab>[] = [
   { id: 'playlists', label: 'Playlists' },
   { id: 'demu', label: 'DeMu' },
   { id: 'new-music', label: 'New music' },
+  { id: 'top', label: 'Top' },
   { id: 'banned', label: 'Banned' },
   { id: 'not-in-pi', label: 'Not in PI' },
 ];
-/** Where the playlists switch is off (production): the two red X lists only. */
-const DEMU_ONLY = ALL_TABS.filter((t) => t.id === 'demu' || t.id === 'new-music');
+/** The red X lists: one set of X's (`demu_hides`), each picked from its own list. */
+const X_TABS: readonly AdminTab[] = ['demu', 'new-music', 'top'];
+const isXTab = (t: AdminTab): t is 'demu' | 'new-music' | 'top' => X_TABS.includes(t);
+/** Where the playlists switch is off (production): the red X lists only. */
+const DEMU_ONLY = ALL_TABS.filter((t) => isXTab(t.id));
 
 /** The reads behind the tabs: Playlists, Banned and Not in PI share ONE signed GET; each red X list has its own. */
-type Source = 'playlists' | 'demu' | 'new-music';
-const sourceOf = (t: AdminTab): Source => (t === 'demu' || t === 'new-music' ? t : 'playlists');
+type Source = 'playlists' | 'demu' | 'new-music' | 'top';
+const sourceOf = (t: AdminTab): Source => (isXTab(t) ? t : 'playlists');
 
 /** The tab a URL hash names, if this page has it; else the first tab. */
 function tabOf(hash: string, tabs: UnderlineTab<AdminTab>[]): AdminTab {
@@ -100,7 +105,7 @@ export function AdminPage({ playlistsOn }: { playlistsOn: boolean }) {
       <>
         {opened.has('playlists') && playlistsOn && (
           <div hidden={sourceOf(active) !== 'playlists'}>
-            <AdminPlaylists view={active === 'demu' || active === 'new-music' ? 'playlists' : active} />
+            <AdminPlaylists view={isXTab(active) ? 'playlists' : active} />
           </div>
         )}
         {opened.has('demu') && (
@@ -111,6 +116,11 @@ export function AdminPage({ playlistsOn }: { playlistsOn: boolean }) {
         {opened.has('new-music') && (
           <div hidden={active !== 'new-music'}>
             <AdminHidesList list="new-music" />
+          </div>
+        )}
+        {opened.has('top') && (
+          <div hidden={active !== 'top'}>
+            <AdminTopHides />
           </div>
         )}
       </>
