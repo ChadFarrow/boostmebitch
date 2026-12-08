@@ -12,11 +12,16 @@
 //   3. A day-old entry is read again, and only that one.
 //   4. A failed read (503) writes nothing, says how many feeds were not read and
 //      offers TRY AGAIN, never "no recommendations". TRY AGAIN reads them.
-//   5. A recommended show that is then saved leaves the list, and only the new
+//   5. Podcast Index cannot be asked for the names (503): the page says so,
+//      never "no recommendations"; TRY AGAIN names them.
+//   6. A saved show whose feed cannot be read gets a dated miss: a reload does
+//      not read it again, the footer says so, and TRY AGAIN reads it at once.
+//   7. A recommended show that is then saved leaves the list, and only the new
 //      saved show is read.
-//   6. Signed in as A, A's read is held; the signer switches to B (the window
-//      focus check). The held answer writes nothing under A or B, and B's page
-//      shows none of A's recommendations.
+//   8. Signed in as A, a read completes and is kept under A. Then A's next read
+//      is held, and the signer switches to B (the window focus check). The held
+//      answer writes nothing under A or B, and B's page shows none of A's
+//      recommendations.
 //
 // Chrome resolves no host but this machine; the app server reads Podcast Index
 // and the feeds. A local relay serves A's favorites. Throwaway keys only.
@@ -116,16 +121,27 @@ const errors = [];
 page.on((m) => { if (m.method === 'Runtime.exceptionThrown') errors.push(m.params.exceptionDetails?.exception?.description?.split('\n')[0] ?? 'exception'); });
 
 // The route, watched: 'pass' sends it on, 'fail' answers 503, 'hold' keeps it.
+// `namesMode` does the same to Podcast Index's batch route (the names).
 let mode = 'pass';
+let namesMode = 'pass';
 const asked = []; // the guids of each request, in order
 const heldReqs = [];
-await send('Fetch.enable', { patterns: [{ urlPattern: '*/api/podrolls*', requestStage: 'Request' }] });
+const FAIL_503 = { responseCode: 503, responseHeaders: [{ name: 'Content-Type', value: 'application/json' }], body: Buffer.from('{"error":"down"}').toString('base64') };
+await send('Fetch.enable', { patterns: [
+  { urlPattern: '*/api/podrolls*', requestStage: 'Request' },
+  { urlPattern: '*/api/by-guid/batch*', requestStage: 'Request' },
+] });
 page.on(async (m) => {
   if (m.method !== 'Fetch.requestPaused') return;
   const { requestId, request } = m.params;
+  if (request.url.includes('/api/by-guid/batch')) {
+    if (namesMode === 'fail') await send('Fetch.fulfillRequest', { requestId, ...FAIL_503 });
+    else await send('Fetch.continueRequest', { requestId });
+    return;
+  }
   asked.push(new URL(request.url).searchParams.get('guids').split(',').sort());
   if (mode === 'fail') {
-    await send('Fetch.fulfillRequest', { requestId, responseCode: 503, responseHeaders: [{ name: 'Content-Type', value: 'application/json' }], body: Buffer.from('{"error":"down"}').toString('base64') });
+    await send('Fetch.fulfillRequest', { requestId, ...FAIL_503 });
   } else if (mode === 'hold') {
     heldReqs.push(requestId);
   } else {
@@ -227,8 +243,48 @@ t.ok('TRY AGAIN reads them', await until(`document.querySelectorAll('[data-recom
 t.equal('in one request', asked, [[NA, PC20].sort()]);
 t.ok('the failure note is gone', !(await js(`!!document.querySelector('[data-recommended-unread]')`)));
 
-// ── 5. A recommended show that is saved leaves the list ──────────────────────
-console.log('\n5. save a recommended show');
+// ── 5. Podcast Index cannot be asked for the names ───────────────────────────
+console.log('\n5. the names cannot be looked up');
+// The names are cached for 7 days on the device; clear them so they are asked.
+await js(`Object.keys(localStorage).filter((k) => k.startsWith('bmb:pmeta:')).forEach((k) => localStorage.removeItem(k))`);
+namesMode = 'fail';
+asked.length = 0;
+await open();
+t.ok('the page says the shows could not be looked up', await until(`!!document.querySelector('[data-recommended-state="unnamed"]')`, 30000),
+  await js(`document.querySelector('[data-recommended-page]')?.textContent.slice(0, 400)`));
+t.ok('it does not say "no recommendations"', !(await js(`!!document.querySelector('[data-recommended-state="empty"]')`)));
+t.equal('the podrolls came from the device copy', asked, []);
+await shot('recommended-unnamed-phone');
+namesMode = 'pass';
+await js(`document.querySelector('[data-recommended-retry]').click()`);
+t.ok('TRY AGAIN names them', await until(`document.querySelectorAll('[data-recommended-row]').length >= 3`, 60000));
+
+// ── 6. A dead feed gets a dated miss ─────────────────────────────────────────
+console.log('\n6. a feed that cannot be read');
+const DEAD = crypto.randomUUID(); // Podcast Index has no such show, so its feed cannot be read
+const favsDead = { ...GUEST_FAVS, [DEAD]: { id: 0, podcastGuid: DEAD, title: 'A Show With No Feed', medium: 'podcast', addedAt: 3 } };
+await js(`localStorage.setItem('bmb:favorites:guest', ${JSON.stringify(JSON.stringify(favsDead))})`);
+asked.length = 0;
+await open();
+t.ok('the footer says one feed could not be read', await until(`document.querySelector('[data-recommended-footer] [data-recommended-unread]')?.getAttribute('data-recommended-unread') === '1'`, 60000),
+  await js(`document.querySelector('[data-recommended-footer]')?.textContent`));
+t.equal('only the new show was read', asked, [[DEAD]]);
+copy = await podrecs('guest');
+t.ok('it has a dated miss and no entry', typeof copy?.misses?.[DEAD] === 'number' && !(DEAD in copy.sources), JSON.stringify(copy?.misses));
+asked.length = 0;
+await open();
+await until(`!!document.querySelector('[data-recommended-footer] [data-recommended-unread]')`, 30000);
+await wait(3000);
+t.equal('a reload does not read it again', asked, []);
+await js(`document.querySelector('[data-recommended-footer] [data-recommended-retry]').click()`);
+await wait(5000);
+t.equal('TRY AGAIN reads it at once', asked, [[DEAD]]);
+await js(`localStorage.setItem('bmb:favorites:guest', ${JSON.stringify(JSON.stringify(GUEST_FAVS))})`);
+
+// ── 7. A recommended show that is saved leaves the list ──────────────────────
+console.log('\n7. save a recommended show');
+await open();
+await until(`document.querySelectorAll('[data-recommended-row]').length >= 3`, 30000);
 rows = await js(READ);
 const pick = rows[0];
 const pickFacts = (await (await fetch(`${APP}/api/by-guid/batch?guids=${pick.guid}`)).json()).podcasts?.[pick.guid];
@@ -242,8 +298,8 @@ t.equal('only the new saved show is read', asked, [[pick.guid]]);
 t.ok('its row is gone', !(await js(READ)).some((r) => r.guid === pick.guid));
 await js(`localStorage.setItem('bmb:favorites:guest', ${JSON.stringify(JSON.stringify(GUEST_FAVS))})`);
 
-// ── 6. An account switch while A's read waits writes nothing ─────────────────
-console.log('\n6. switch accounts mid-read');
+// ── 8. Signed in: a read completes; an account switch while one waits writes nothing
+console.log('\n8. signed in, then switch accounts mid-read');
 await js(`(() => {
   localStorage.clear();
   localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify([`ws://127.0.0.1:${PORT}`]))});
@@ -251,11 +307,20 @@ await js(`(() => {
   localStorage.setItem('bmb:signer', 'nip07');
   localStorage.setItem('bmb:fav_privacy:' + ${JSON.stringify(npubA)}, 'public');
 })()`);
-mode = 'hold';
+mode = 'pass';
 asked.length = 0;
 activeSk = skA;
 await open();
 // The read starts only after A's favorites are loaded and their shows resolved.
+t.ok('signed in as A, the rows appear', await until(`document.querySelectorAll('[data-recommended-row]').length >= 3`, 90000),
+  await js(`document.querySelector('[data-recommended-page]')?.textContent.slice(0, 300)`));
+t.ok('A\'s read is kept under A', !!(await podrecs(npubA))?.sources?.[PC20]);
+t.equal('this visit published no favorite', published.length, seeded);
+// Now hold A's next read: the copy goes, so the next visit must read again.
+await js(`localStorage.removeItem('bmb:podrecs:' + ${JSON.stringify(npubA)})`);
+mode = 'hold';
+asked.length = 0;
+await open();
 for (let i = 0; i < 120 && !heldReqs.length; i++) await wait(500);
 t.ok('A\'s read is waiting', heldReqs.length > 0, await js(`document.querySelector('[data-recommended-page]')?.textContent.slice(0, 300)`));
 t.equal('A asked for A\'s saved show', asked[0] ?? null, [PC20]);

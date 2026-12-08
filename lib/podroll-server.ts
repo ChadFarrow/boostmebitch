@@ -9,7 +9,8 @@
  * pointed at an address of the caller's choosing.
  *
  * `null` is "could not read" (no Podcast Index record, a failed or non-200
- * fetch, a channel head past `HEAD_MAX_BYTES`), and it is a different answer
+ * fetch, a channel head past `HEAD_MAX_BYTES`, a 200 that is not RSS — a parked
+ * domain or a login page), and it is a different answer
  * from `[]` ("read, no podroll"): the client records the second and never the
  * first (lib/podroll-recs.ts `mergePodrolls`).
  */
@@ -17,10 +18,10 @@ import { readUntil } from './capped-body';
 import { channelSlice } from './feed-xml';
 import { parsePodroll } from './pi';
 import { batchPodcasts } from './pi-batch';
+import { cleanPodroll, looksLikeFeedHead, type PodrollRef } from './podroll-recs';
 import { safeFetch } from './safe-fetch';
 import { serverUserAgent } from './user-agent';
 import { mapLimit, PI_FANOUT } from './util';
-import type { PodrollItem } from './types';
 
 /** Shows per request: each is one Podcast Index answer and one RSS read, `PI_FANOUT` at a time. */
 export const MAX_PODROLL_GUIDS = 20;
@@ -29,7 +30,7 @@ const HEAD_MAX_BYTES = 512 * 1024;
 const FETCH_TIMEOUT_MS = 8000;
 
 /** The podroll in one feed's channel head, or `null` when the head could not be read. */
-async function readPodrollAt(url: string): Promise<PodrollItem[] | null> {
+async function readPodrollAt(url: string): Promise<PodrollRef[] | null> {
   try {
     const res = await safeFetch(url, {
       headers: { 'User-Agent': serverUserAgent() },
@@ -43,7 +44,11 @@ async function readPodrollAt(url: string): Promise<PodrollItem[] | null> {
     // can be 10 MB of items after it.
     const { bytes, found, truncated } = await readUntil(res, HEAD_MAX_BYTES, '<item');
     if (!found && truncated) return null;
-    return parsePodroll(channelSlice(new TextDecoder().decode(bytes))) ?? [];
+    const head = new TextDecoder().decode(bytes);
+    if (!looksLikeFeedHead(head)) return null;
+    // Cleaned HERE too (UUID guids, http(s) addresses, the per-show cap), so the
+    // answer is bounded before it leaves, whatever the feed wrote.
+    return cleanPodroll(parsePodroll(channelSlice(head)) ?? []);
   } catch {
     return null;
   }
@@ -54,14 +59,14 @@ async function readPodrollAt(url: string): Promise<PodrollItem[] | null> {
  * when it could not be read. Throws only when Podcast Index does (the probe of
  * `batchPodcasts`), so a 429 reaches the client as a 429, never as "no podroll".
  */
-export async function readPodrolls(guids: string[]): Promise<Record<string, PodrollItem[] | null>> {
+export async function readPodrolls(guids: string[]): Promise<Record<string, PodrollRef[] | null>> {
   const wanted = guids.slice(0, MAX_PODROLL_GUIDS);
   const shows = await batchPodcasts(wanted);
   const answers = await mapLimit(wanted, PI_FANOUT, async (g) => {
     const url = shows[g]?.url;
     return url ? readPodrollAt(url) : null;
   });
-  const out: Record<string, PodrollItem[] | null> = {};
+  const out: Record<string, PodrollRef[] | null> = {};
   wanted.forEach((g, i) => { out[g] = answers[i] ?? null; });
   return out;
 }

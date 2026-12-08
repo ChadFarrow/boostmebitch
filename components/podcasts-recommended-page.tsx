@@ -3,22 +3,22 @@
 import Link from 'next/link';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { favoritesShowsResolved } from '@/lib/nostr';
-import { resolvePodcastByFeedUrl, resolvePodcastByGuid, piMaybeUp, warmPodcastCache } from '@/lib/podcast-meta';
+import { lookupFeedGuids, lookupFeedUrls } from '@/lib/podcast-meta';
 import {
-  isFeedGuid, mergePodrolls, recommendationRefs, sortRecommendations, staleSources,
-  type PodrollCache, type RecommendationRef,
+  finalRecommendations, isFeedGuid, mergePodrolls, recommendationRefs, staleSources,
+  type PodrollCache,
 } from '@/lib/podroll-recs';
 import { storage } from '@/lib/storage';
 import { clearShowSelection, useApp } from '@/lib/store';
 import { savedSide } from '@/lib/tabs';
 import type { Podcast } from '@/lib/types';
 import { useListHandoff, type ShowOrigin } from '@/lib/use-list-handoff';
-import { authorLine, mapLimit, PI_FANOUT } from '@/lib/util';
+import { authorLine } from '@/lib/util';
 import { PodcastCover } from './podcast-cover';
 
 /**
  * Podcasts › Recommended (bob, for Chad, 2026-12-08): every show that the
- * `<podcast:podroll>` of a saved podcast lists, one row per feed, A to Z. A show
+ * `<podcast:podroll>` of a saved podcast lists, one row per show, A to Z. A show
  * already saved is left out, so the list is only what is new to the reader.
  *
  * The podrolls come from `/api/podrolls` (each saved show's channel head) and are
@@ -34,18 +34,17 @@ import { PodcastCover } from './podcast-cover';
  * half-read list would drop the entries of the shows it is missing. The account
  * is captured before each read and checked after every await, so a switch mid-
  * read writes nothing under either account (#857's lesson).
+ *
+ * UNKNOWN IS NOT EMPTY, twice: a feed that could not be read is counted as
+ * unread (never "no podroll"), and a show Podcast Index could not be ASKED about
+ * is counted as unnamed (never "no such show"). "No recommendations" is said
+ * only when every feed was read and every row was answered.
  */
 const ORIGIN: ShowOrigin = { path: '/podcasts/recommended', label: 'recommended' };
 /** Shows per request: `MAX_PODROLL_GUIDS` in lib/podroll-server.ts. */
 const CHUNK = 20;
 
-type Phase = 'waiting' | 'reading' | 'done' | 'partial';
-
-async function resolveRef(ref: RecommendationRef): Promise<Podcast | null> {
-  const byGuid = await resolvePodcastByGuid(ref.feedGuid);
-  if (byGuid) return byGuid;
-  return ref.feedUrl ? resolvePodcastByFeedUrl(ref.feedUrl) : null;
-}
+type Phase = 'waiting' | 'reading' | 'done';
 
 export function PodcastsRecommendedPage() {
   const npub = useApp((s) => s.identity?.npub ?? null);
@@ -56,7 +55,12 @@ export function PodcastsRecommendedPage() {
   const [cache, setCache] = useState<PodrollCache | null>(null);
   const [phase, setPhase] = useState<Phase>('waiting');
   const [retry, setRetry] = useState(0);
-  const [podcasts, setPodcasts] = useState<Record<string, Podcast | null>>({});
+  // TRY AGAIN asks a recent miss too; a visit does not (`staleSources`).
+  const forceRef = useRef(false);
+  // Podcast Index's answers by feed guid: a record, `null` (no such show), or
+  // ABSENT (not asked, or asking failed).
+  const [named, setNamed] = useState<Record<string, Podcast | null>>({});
+  const [naming, setNaming] = useState(false);
 
   // The saved podcasts (Music's albums and artists are Music's), lower case.
   const sources = useMemo(
@@ -67,6 +71,7 @@ export function PodcastsRecommendedPage() {
   );
   const sourcesKey = sources.join(',');
   const saved = useMemo(() => new Set(Object.keys(favorites).map((g) => g.toLowerCase())), [favorites]);
+  const savedIds = useMemo(() => new Set(Object.values(favorites).map((f) => f.id).filter((id) => id > 0)), [favorites]);
   const titleOf = useMemo(() => {
     const m = new Map<string, string>();
     for (const f of Object.values(favorites)) if (f.title) m.set(f.podcastGuid.toLowerCase(), f.title);
@@ -76,7 +81,7 @@ export function PodcastsRecommendedPage() {
   // The stored copy of this account, shown before any read.
   useEffect(() => {
     setCache(storage.podrollRecs.get(npub));
-    setPodcasts({});
+    setNamed({});
   }, [npub]);
 
   // The store hydrates from storage at module scope: `{}` on the server, full on
@@ -86,6 +91,7 @@ export function PodcastsRecommendedPage() {
   useEffect(() => setMounted(true), []);
   const known = mounted && (!npub || favoritesSync === 'ok' || favoritesSync === 'off');
 
+  // ── The podrolls ────────────────────────────────────────────────────────────
   useEffect(() => {
     if (!known) {
       setPhase('waiting');
@@ -101,18 +107,19 @@ export function PodcastsRecommendedPage() {
       const shows = owner ? favoritesShowsResolved(owner) : null;
       if (shows) await shows;
       if (!stillOwner()) return;
+      const force = forceRef.current;
+      forceRef.current = false;
       let next = storage.podrollRecs.get(owner);
-      const stale = staleSources(list, next, Date.now());
+      const stale = staleSources(list, next, Date.now(), force);
       if (!stale.length) {
         // Nothing to read, but a show no longer saved still leaves the copy.
         const pruned = mergePodrolls(next, {}, list, Date.now());
-        if (next && Object.keys(pruned.sources).length !== Object.keys(next.sources).length) storage.podrollRecs.set(owner, pruned);
+        if (next && JSON.stringify(pruned) !== JSON.stringify(next)) storage.podrollRecs.set(owner, pruned);
         setCache(pruned);
         setPhase('done');
         return;
       }
       setPhase('reading');
-      let failed = false;
       for (let i = 0; i < stale.length; i += CHUNK) {
         const chunk = stale.slice(i, i + CHUNK);
         let answers: Record<string, unknown> | null = null;
@@ -120,7 +127,8 @@ export function PodcastsRecommendedPage() {
           // `no-cache`: the device copy IS this page's cache, so a read that is
           // due must not be answered from the browser's HTTP cache.
           const res = await fetch(`/api/podrolls?guids=${chunk.join(',')}`, { signal: ac.signal, cache: 'no-cache' });
-          // A 429 or a 5xx is "could not ask": nothing is written for it.
+          // A 429 or a 5xx is "could not ask": nothing at all is written for it,
+          // not even a miss (the feed was never tried).
           if (res.ok) {
             const d = (await res.json()) as { podrolls?: unknown };
             if (d.podrolls && typeof d.podrolls === 'object') answers = d.podrolls as Record<string, unknown>;
@@ -129,10 +137,7 @@ export function PodcastsRecommendedPage() {
           // aborted or offline: the same "could not ask"
         }
         if (!stillOwner()) return;
-        if (!answers) {
-          failed = true;
-          break;
-        }
+        if (!answers) break;
         // Only the shows this request asked about.
         const asked: Record<string, unknown> = {};
         for (const g of chunk) if (g in answers) asked[g] = answers[g];
@@ -141,8 +146,7 @@ export function PodcastsRecommendedPage() {
         setCache(next);
       }
       if (!stillOwner()) return;
-      const unread = list.some((g) => !next?.sources[g]);
-      setPhase(failed || unread ? 'partial' : 'done');
+      setPhase('done');
     })(), 0);
     return () => {
       clearTimeout(timer);
@@ -151,50 +155,71 @@ export function PodcastsRecommendedPage() {
   }, [known, npub, sourcesKey, retry]);
 
   const refs = useMemo(() => recommendationRefs(sources, cache, saved), [sources, cache, saved]);
+  // The names are asked by this KEY, not by `refs`: every read and every prune
+  // makes a new `refs` array, and keyed on that, one reload asked Podcast Index
+  // for the same names three times (measured with 200 saved shows).
+  const refsKey = refs.map((r) => r.feedGuid).join(',');
+  const refsRef = useRef(refs);
+  refsRef.current = refs;
 
-  // Names and covers from Podcast Index: the batch first, then one by one for
-  // what it did not answer, a feed address as the last try (as `<Podroll>`).
+  // ── The names ───────────────────────────────────────────────────────────────
+  // Batched, with the three states kept apart (`lookupFeedGuids`): the guid
+  // first, then the podroll's feed address for a guid Podcast Index does not
+  // hold (`lookupFeedUrls`, also batched). A lookup that could not ask leaves
+  // the ref ABSENT, so TRY AGAIN asks it again.
   const gen = useRef(0);
   useEffect(() => {
-    const todo = refs.filter((r) => !(r.feedGuid in podcasts));
-    if (!todo.length || !piMaybeUp()) return;
+    const todo = refsRef.current.filter((r) => !(r.feedGuid in named));
     const g = ++gen.current;
-    void (async () => {
-      await warmPodcastCache(todo.map((r) => r.feedGuid));
-      if (g !== gen.current) return;
-      const got = await mapLimit(todo, PI_FANOUT, resolveRef);
-      if (g !== gen.current) return;
-      setPodcasts((prev) => {
-        const out = { ...prev };
-        todo.forEach((r, i) => { out[r.feedGuid] = got[i] ?? null; });
-        return out;
-      });
-    })();
-    // `podcasts` is read for the filter only; a resolve that lands re-runs this
-    // with nothing to do.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [refs]);
-
-  const rows = useMemo(() => {
-    const out: { guid: string; title: string; podcast: Podcast; from: string[] }[] = [];
-    for (const r of refs) {
-      const p = podcasts[r.feedGuid];
-      if (p) out.push({ guid: r.feedGuid, title: p.title, podcast: p, from: r.from });
+    // Nothing left to ask: also ends a run this one superseded, whose refs are gone.
+    if (!todo.length) {
+      setNaming(false);
+      return;
     }
-    return sortRecommendations(out);
-  }, [refs, podcasts]);
-  const naming = refs.some((r) => !(r.feedGuid in podcasts));
+    setNaming(true);
+    void (async () => {
+      const out: Record<string, Podcast | null> = {};
+      const byGuid = await lookupFeedGuids(todo.map((r) => r.feedGuid));
+      for (const r of todo) if (r.feedGuid in byGuid.answers) out[r.feedGuid] = byGuid.answers[r.feedGuid];
+      const byAddress = todo.filter((r) => out[r.feedGuid] === null && r.feedUrl);
+      if (byAddress.length && !byGuid.stopped) {
+        const u = await lookupFeedUrls(byAddress.map((r) => r.feedUrl!));
+        for (const r of byAddress) {
+          if (!(r.feedUrl! in u.answers)) delete out[r.feedGuid]; // could not ask: unknown, not missing
+          else if (u.answers[r.feedUrl!]) out[r.feedGuid] = u.answers[r.feedUrl!];
+        }
+      }
+      if (g !== gen.current) return;
+      setNamed((prev) => ({ ...prev, ...out }));
+      setNaming(false);
+    })();
+    // `named` is read for the filter only; an answer that lands re-runs this
+    // with nothing left to do (an unasked ref waits for TRY AGAIN).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [refsKey, retry]);
+
+  const final = useMemo(() => finalRecommendations(refs, named, saved, savedIds), [refs, named, saved, savedIds]);
+  const rows = final.rows;
   const unreadCount = known ? sources.filter((g) => !cache?.sources[g]).length : 0;
-  // Unread is not empty: a read that failed says so, never "no recommendations".
-  const unreadNote = phase === 'partial' && unreadCount > 0;
+  const busy = phase !== 'done' || naming;
+  const tryAgain = () => {
+    forceRef.current = true;
+    setRetry((n) => n + 1);
+  };
   const retryButton = (className: string) => (
-    <button type="button" data-recommended-retry onClick={() => setRetry((n) => n + 1)} className={className}>TRY AGAIN</button>
+    <button type="button" data-recommended-retry onClick={tryAgain} className={className}>TRY AGAIN</button>
   );
 
   const fromLine = (from: string[]) => {
     const names = from.map((g) => titleOf.get(g)).filter((t): t is string => !!t);
     if (!names.length) return null;
-    return names.length === 1 ? `Recommended by ${names[0]}` : `Recommended by ${names[0]} and ${names.length - 1} more`;
+    return (
+      <>
+        <span className="text-muted">Recommended by </span>
+        <span className="text-bone/90">{names[0]}</span>
+        {names.length > 1 && <span className="text-muted"> and {names.length - 1} more</span>}
+      </>
+    );
   };
 
   return (
@@ -211,7 +236,7 @@ export function PodcastsRecommendedPage() {
             ← FIND SOMETHING TO PLAY
           </Link>
         </div>
-      ) : rows.length === 0 && (phase === 'waiting' || phase === 'reading' || naming) ? (
+      ) : rows.length === 0 && busy ? (
         <p className="text-muted text-sm py-8" data-recommended-state={phase === 'waiting' ? 'waiting' : 'reading'}>
           {phase === 'waiting'
             ? 'Waiting for your saved shows…'
@@ -219,7 +244,7 @@ export function PodcastsRecommendedPage() {
               ? `Reading the podrolls of ${sources.length} ${sources.length === 1 ? 'show' : 'shows'}…`
               : 'Finding the recommended shows…'}
         </p>
-      ) : rows.length === 0 && unreadNote ? (
+      ) : rows.length === 0 && unreadCount > 0 ? (
         <div className="card p-6 mt-6" data-recommended-state="failed">
           <p className="font-display text-xl">Could not read the podrolls.</p>
           <p className="text-muted text-sm mt-2">
@@ -227,6 +252,17 @@ export function PodcastsRecommendedPage() {
               {unreadCount} of {sources.length} {sources.length === 1 ? 'feed' : 'feeds'} could not be read.
             </span>{' '}
             A feed or the app may be offline. Try again in a minute.
+          </p>
+          {retryButton('btn-ghost btn-compact mt-4')}
+        </div>
+      ) : rows.length === 0 && final.unknown > 0 ? (
+        <div className="card p-6 mt-6" data-recommended-state="unnamed">
+          <p className="font-display text-xl">Could not find the recommended shows.</p>
+          <p className="text-muted text-sm mt-2">
+            <span data-recommended-unknown={final.unknown}>
+              Podcast Index did not answer for {final.unknown} {final.unknown === 1 ? 'show' : 'shows'}.
+            </span>{' '}
+            Try again in a minute.
           </p>
           {retryButton('btn-ghost btn-compact mt-4')}
         </div>
@@ -260,7 +296,7 @@ export function PodcastsRecommendedPage() {
                     <span className="min-w-0 flex-1 block">
                       <span data-recommended-title className="text-sm sm:text-base font-display leading-tight line-clamp-2 break-words">{r.podcast.title}</span>
                       {author && <span className="text-[11px] sm:text-xs text-muted line-clamp-1 break-words sm:mt-0.5">{author}</span>}
-                      {by && <span data-recommended-from className="text-[11px] sm:text-xs text-bolt/80 line-clamp-1 break-words sm:mt-0.5">{by}</span>}
+                      {by && <span data-recommended-from className="text-[11px] sm:text-xs line-clamp-1 break-words sm:mt-0.5">{by}</span>}
                     </span>
                   </button>
                 </li>
@@ -273,12 +309,24 @@ export function PodcastsRecommendedPage() {
         <p className="text-muted text-xs mt-4" data-recommended-footer>
           From the podrolls of {sources.length} saved {sources.length === 1 ? 'podcast' : 'podcasts'}.
           {phase === 'reading' && rows.length > 0 && ' Reading…'}
-          {unreadNote && rows.length > 0 && (
+          {rows.length > 0 && !busy && (unreadCount > 0 || final.unknown > 0) && (
             <>
-              {' '}
-              <span data-recommended-unread={unreadCount}>
-                {unreadCount} {unreadCount === 1 ? 'feed' : 'feeds'} could not be read.
-              </span>{' '}
+              {unreadCount > 0 && (
+                <>
+                  {' '}
+                  <span data-recommended-unread={unreadCount}>
+                    {unreadCount} {unreadCount === 1 ? 'feed' : 'feeds'} could not be read.
+                  </span>
+                </>
+              )}
+              {final.unknown > 0 && (
+                <>
+                  {' '}
+                  <span data-recommended-unknown={final.unknown}>
+                    {final.unknown} {final.unknown === 1 ? 'show' : 'shows'} could not be looked up.
+                  </span>
+                </>
+              )}{' '}
               {retryButton('btn-inline')}
             </>
           )}

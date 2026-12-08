@@ -8,8 +8,9 @@
 // shows, deduped by feed GUID, A–Z by title", kept on the device only and read
 // again about once a day.
 import {
-  PODROLL_RECS_FRESH_MS, PODROLL_MAX_PER_SHOW, PODROLL_MAX_SOURCES, isFeedGuid, cleanPodroll, staleSources,
-  mergePodrolls, recommendationRefs, sortRecommendations, parsePodrollCache,
+  PODROLL_RECS_FRESH_MS, PODROLL_MISS_RETRY_MS, PODROLL_MAX_PER_SHOW, PODROLL_MAX_SOURCES, RECOMMENDATIONS_MAX,
+  isFeedGuid, cleanPodroll, staleSources, mergePodrolls, recommendationRefs, sortRecommendations, parsePodrollCache,
+  looksLikeFeedHead, finalRecommendations,
 } from '../lib/podroll-recs.ts';
 import { importFreeProblems, explainImportFree } from './import-free.mjs';
 
@@ -69,16 +70,27 @@ const DAY = 24 * 3600 * 1000;
   equal(`at most ${PODROLL_MAX_SOURCES} shows are asked about`, staleSources(lots, null, NOW).length, PODROLL_MAX_SOURCES);
 }
 
+// ── A feed that could not be read is not asked again on every visit ─────────
+{
+  const H = 3600 * 1000;
+  const cache = { v: 1, sources: {}, misses: { [G(1)]: NOW - H, [G(2)]: NOW - PODROLL_MISS_RETRY_MS - 1 } };
+  equal('a recent miss waits, an old miss is asked again', staleSources([G(1), G(2)], cache, NOW), [G(2)]);
+  equal('TRY AGAIN (force) asks a recent miss too', staleSources([G(1), G(2)], cache, NOW, true), [G(1), G(2)]);
+  equal('a miss dated ahead of the clock does not hold a show back', staleSources([G(1)], { v: 1, sources: {}, misses: { [G(1)]: NOW + DAY } }, NOW), [G(1)]);
+  check('a miss waits 6 hours', PODROLL_MISS_RETRY_MS === 6 * H);
+}
+
 // ── What an answer may write ────────────────────────────────────────────────
 {
-  const old = { v: 1, sources: { [G(1)]: { at: NOW - 2 * DAY, items: [{ feedGuid: G(9) }] }, [G(5)]: { at: NOW, items: [] } } };
+  const old = { v: 1, sources: { [G(1)]: { at: NOW - 2 * DAY, items: [{ feedGuid: G(9) }] }, [G(5)]: { at: NOW, items: [] } }, misses: { [G(2)]: NOW - DAY, [G(5)]: NOW } };
   const next = mergePodrolls(old, { [G(1)]: null, [G(2)]: [{ feedGuid: G(8) }], [G(3)]: [] }, [G(1), G(2), G(3)], NOW);
   equal('an unread show (null) keeps its old entry, a read one gets its own, an empty podroll is recorded',
     next.sources,
     { [G(1)]: { at: NOW - 2 * DAY, items: [{ feedGuid: G(9) }] }, [G(2)]: { at: NOW, items: [{ feedGuid: G(8) }] }, [G(3)]: { at: NOW, items: [] } });
+  equal('an unread show gets a dated miss; a read clears its miss; a show no longer saved loses its miss', next.misses, { [G(1)]: NOW });
   check('a show no longer saved is dropped', !(G(5) in next.sources));
   const fresh = mergePodrolls(null, { [G(1)]: null }, [G(1)], NOW);
-  equal('an unread show with no old entry writes nothing for it', fresh.sources, {});
+  equal('an unread show with no old entry writes no entry, only its miss', [fresh.sources, fresh.misses], [{}, { [G(1)]: NOW }]);
   const answers = { [G(4)]: [{ feedGuid: 'junk' }, { feedGuid: G(7) }] };
   equal('an answer is cleaned before it is kept', mergePodrolls(null, answers, [G(4)], NOW).sources[G(4)].items, [{ feedGuid: G(7) }]);
 }
@@ -97,6 +109,49 @@ const DAY = 24 * 3600 * 1000;
   const all = recommendationRefs([G(1)], cache, new Set());
   equal('a feedUrl hint travels with its row', all.find((r) => r.feedGuid === G(11)), { feedGuid: G(11), feedUrl: 'https://b.example/rss', from: [G(1)] });
   equal('a show recommending itself is not a row', all.some((r) => r.feedGuid === G(1)), false);
+  const wide = { v: 1, sources: { [G(1)]: { at: NOW, items: Array.from({ length: 50 }, (_, i) => ({ feedGuid: G(1000 + i) })) } } };
+  for (let k = 2; k <= 15; k++) wide.sources[G(k)] = { at: NOW, items: Array.from({ length: 50 }, (_, i) => ({ feedGuid: G(k * 1000 + i) })) };
+  const srcs = Array.from({ length: 15 }, (_, i) => G(i + 1));
+  equal(`at most ${RECOMMENDATIONS_MAX} rows are named`, recommendationRefs(srcs, wide, new Set()).length, RECOMMENDATIONS_MAX);
+}
+
+// ── A 200 that is not a feed is not "no podroll" ─────────────────────────────
+{
+  check('an RSS head is a feed', looksLikeFeedHead('<?xml version="1.0"?>\n<rss version="2.0" xmlns:podcast="x"><channel><title>t</title>'));
+  check('a head that starts at <channel> is a feed', looksLikeFeedHead('<CHANNEL><title>t</title>'));
+  check('an HTML page is not', !looksLikeFeedHead('<!doctype html><html><head><title>Parked</title></head><body>for sale</body></html>'));
+  check('an empty body is not', !looksLikeFeedHead(''));
+  check('a word that starts like the tag is not', !looksLikeFeedHead('<rssfeed><channelx>'));
+}
+
+// ── After the names: saved under another guid, or one show twice ─────────────
+{
+  const refs = [
+    { feedGuid: G(10), from: [G(1)] },
+    { feedGuid: G(11), from: [G(2)] },
+    { feedGuid: G(12), from: [G(1)] },
+    { feedGuid: G(13), from: [G(1)] },
+    { feedGuid: G(14), from: [G(3)] },
+    { feedGuid: G(15), from: [G(1)] },
+  ];
+  const named = {
+    [G(10)]: { id: 7, podcastGuid: G(10), title: 'Beta' },
+    [G(11)]: { id: 7, podcastGuid: G(10), title: 'Beta' }, // the same show, reached by its feedUrl
+    [G(12)]: { id: 8, podcastGuid: G(99), title: 'Saved Already' }, // resolved to a saved guid
+    [G(13)]: { id: 42, podcastGuid: G(13), title: 'Saved By Id' },
+    [G(14)]: null, // Podcast Index has no such show
+    // G(15) absent: could not ask
+  };
+  const out = finalRecommendations(refs, named, new Set([G(99)]), new Set([42]));
+  equal('one row per show, sources merged; a show saved under another guid or by id is not a row',
+    out.rows.map((r) => [r.guid, r.podcast.title, r.from]), [[G(10), 'Beta', [G(1), G(2)]]]);
+  equal('a missing show and an unasked show are counted apart', [out.missing, out.unknown], [1, 1]);
+  const az = finalRecommendations(
+    [{ feedGuid: G(20), from: [G(1)] }, { feedGuid: G(21), from: [G(1)] }],
+    { [G(20)]: { id: 1, podcastGuid: G(20), title: 'zed' }, [G(21)]: { id: 2, podcastGuid: G(21), title: 'Alpha' } },
+    new Set(), new Set(),
+  );
+  equal('the rows are A to Z', az.rows.map((r) => r.podcast.title), ['Alpha', 'zed']);
 }
 
 // ── A to Z ──────────────────────────────────────────────────────────────────
@@ -119,7 +174,10 @@ const DAY = 24 * 3600 * 1000;
     [G(2)]: { at: 'yesterday', items: [] },
     [G(3)]: { at: NOW, items: 'none' },
   } });
-  equal('bad entries go, good ones are cleaned', got, { v: 1, sources: { [G(1)]: { at: NOW, items: [{ feedGuid: G(9) }] } } });
+  equal('bad entries go, good ones are cleaned', got, { v: 1, sources: { [G(1)]: { at: NOW, items: [{ feedGuid: G(9) }] } }, misses: {} });
+  equal('misses are read back, bad ones dropped',
+    parsePodrollCache({ v: 1, sources: {}, misses: { [G(1)]: NOW, 'junk': NOW, [G(2)]: 'soon' } }),
+    { v: 1, sources: {}, misses: { [G(1)]: NOW } });
 }
 
 console.log(failures ? `\n  ${failures} FAILED\n` : '\n  all podroll-recs checks passed\n');
