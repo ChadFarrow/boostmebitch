@@ -12,6 +12,13 @@
 // and its SHUFFLE with nothing on screen to say why. This file adds a duplicate,
 // a feed id the format cannot read, and a feed Podcast Index does not hold.
 //
+// SECTION 4 IS A SWITCH MID-PUBLISH. The "Your favorites" window keeps its ×
+// live, so RESTORE can still be waiting on the signer when the user signs out
+// and in as account B. Without `stillSignedInAs` the rest of the restore ran
+// against B's store and emptied B's cached list (measured: one album, then
+// `[]`). A plain sign-out does not show it: sign-out empties the guest store
+// itself, and the hydrator's wipe guard refuses the empty merge.
+//
 // PRIVATE BY CONSTRUCTION. A throwaway key, the in-memory relay from
 // `npm run relay`, and `bmb:relays` pointing every favorites read and publish
 // at it. On top of that the browser cannot resolve ANY host but this machine
@@ -117,12 +124,23 @@ await send('Runtime.enable');
 await send('DOM.enable');
 
 await send('Runtime.addBinding', { name: 'bmbSigner' });
+// Section 4 holds the RESTORE signature while the user switches account. The
+// extension answers for whichever key is active; a held request keeps the key
+// it was asked of.
+let activeSk = sk;
+let holdSign = false;
+const held = [];
 page.on(async (m) => {
   if (m.method !== 'Runtime.bindingCalled' || m.params.name !== 'bmbSigner') return;
   const { rid, fn, args } = JSON.parse(m.params.payload);
+  if (holdSign && fn === 'signEvent' && args[0]?.kind === 10333) {
+    const key = activeSk;
+    held.push(async () => js(`window.__bmbResolve(${JSON.stringify(rid)}, ${JSON.stringify({ out: finalizeEvent(args[0], key), err: null })})`));
+    return;
+  }
   let out; let err = null;
-  if (fn === 'getPublicKey') out = pk;
-  else if (fn === 'signEvent') out = finalizeEvent(args[0], sk);
+  if (fn === 'getPublicKey') out = getPublicKey(activeSk);
+  else if (fn === 'signEvent') out = finalizeEvent(args[0], activeSk);
   else err = `no such method ${fn}`;
   await js(`window.__bmbResolve(${JSON.stringify(rid)}, ${JSON.stringify({ out, err })})`);
 });
@@ -326,6 +344,73 @@ try {
   t.ok('CHECK AGAIN finds the medium problems', p3.includes('Set the medium on 4 favorites'), p3);
   t.ok('and nothing is left unchecked', !/not checked/.test(p3), p3);
   t.equal('still nothing published by the check', published.length, before);
+
+  // ---- 4. the user switches account while RESTORE waits for its signature --
+  // The window's × stays live (a hung signer must not trap anyone), so the
+  // user can leave mid-publish and sign in as someone else. RESTORE then
+  // empties the STORE and hydrates the account it started with: by then that
+  // store is account B's, and B's cached list was replaced. `stillSignedInAs`
+  // stops it instead.
+  console.log('\n  4. the user switches to account B while RESTORE waits for its signature\n');
+  const skB = generateSecretKey();
+  const npubB = nip19.npubEncode(getPublicKey(skB));
+  await seed(finalizeEvent({
+    kind: 10333, created_at: now - 600, content: '',
+    tags: [ALT, ['medium', 'music'], ['i', sg(A3)], ...KS],
+  }, skB));
+  const bCache = async () => Object.keys(JSON.parse((await js(`localStorage.getItem('bmb:favorites:${npubB}')`)) || '{}')).sort();
+  await signIn();
+  await js(`localStorage.setItem('bmb:fav_privacy:${npubB}', 'public')`);
+  await choose(BAD_FILE);
+  await until(`!!document.querySelector('[data-restore-findings]')`, 30000);
+  before = published.length;
+  holdSign = true;
+  await js(`document.querySelector('[data-restore-apply]').click()`);
+  const heldAt = Date.now();
+  while (!held.length && Date.now() - heldAt < 10000) await wait(50);
+  t.ok('A\'s restore waits on its signature', held.length > 0);
+  await js(`document.querySelector('[data-fav-settings]').closest('[role="dialog"]').querySelector('button[aria-label="Close"]').click()`);
+  t.ok('the × closes the window while it publishes', await until(`!document.querySelector('[data-fav-settings]')`, 5000));
+  // Sign out (the held signature counts as a save on its way, so the app asks
+  // first), then sign in as B, all through the app's own buttons.
+  const TRIGGER = `document.querySelector('header button[aria-haspopup="menu"][aria-label^="Account:"]')`;
+  await js(`${TRIGGER}.click()`);
+  await until(`!!document.querySelector('[role="menu"] [data-menu-row="signout"]')`, 5000);
+  await js(`document.querySelector('[role="menu"] [data-menu-row="signout"]').click()`);
+  await until(`!localStorage.getItem('bmb:npub') || [...document.querySelectorAll('[role="dialog"] button')].some((b) => b.textContent.trim() === 'Sign out anyway')`, 5000);
+  await js(`[...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent.trim() === 'Sign out anyway')?.click()`);
+  t.ok('A signed out', await until(`!localStorage.getItem('bmb:npub')`, 5000));
+  activeSk = skB;
+  const pressed = await js(`(async () => {
+    const steps = [
+      () => [...document.querySelectorAll('button[aria-haspopup="menu"]')].find((b) => b.textContent.trim().startsWith('Sign in')),
+      () => [...document.querySelectorAll('[role="menuitem"]')].find((b) => b.textContent.includes('Sign in with Nostr')),
+      () => [...document.querySelectorAll('button')].find((b) => b.textContent.includes('Browser Extension')),
+    ];
+    const end = Date.now() + 12000;
+    for (const find of steps) {
+      let el = null;
+      while (!(el = find()) && Date.now() < end) await new Promise((r) => setTimeout(r, 20));
+      if (!el) return 'missing: ' + find.toString().slice(0, 100);
+      el.click();
+    }
+    return 'ok';
+  })()`);
+  t.equal('the sign-in buttons were there', pressed, 'ok');
+  t.ok('B signed in', await until(`localStorage.getItem('bmb:npub') === ${JSON.stringify(npubB)}`, 15000));
+  const bEnd = Date.now() + 20000;
+  let bList = await bCache();
+  while (!bList.includes(A3) && Date.now() < bEnd) { await wait(200); bList = await bCache(); }
+  t.equal('B\'s list is loaded: one album', bList, [A3]);
+  holdSign = false;
+  for (const release of held.splice(0)) await release();
+  const reachedBy = Date.now() + 15000;
+  while (published.length === before && Date.now() < reachedBy) await wait(100);
+  t.equal('A\'s restore still reaches the relay', published.length, before + 1);
+  t.equal('…signed by A', published[published.length - 1]?.pubkey, pk);
+  await wait(5000); // what A's hydrate would have written into the store by now
+  t.equal('B\'s list on this device is still B\'s', await bCache(), [A3]);
+  t.ok('B is still signed in', (await js(`localStorage.getItem('bmb:npub')`)) === npubB);
 } catch (e) {
   t.fail('the run threw', e?.stack ?? String(e));
 } finally {

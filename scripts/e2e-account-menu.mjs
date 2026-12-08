@@ -567,6 +567,22 @@ t.ok('All favorites counts them', await until(`(${inMenu('[data-menu-row="all-fa
 await pressAt(inMenu('[data-menu-row="all-favorites"]'));
 t.ok('…and goes to /favorites, the menu closed', await until(`location.pathname === '/favorites' && !${MENU}`, 15000), await js('location.pathname'));
 t.ok('…whose header says the same count', await until(`/^2 saved$/i.test([...document.querySelectorAll('main span')].map((x) => x.textContent.trim()).find((x) => /saved$/i.test(x)) ?? '')`, 15000));
+// Signed in, the header button carries its longest label. At 320 it wraps
+// under "2 saved" if it must, but never off the screen or under 24px.
+await send('Emulation.setDeviceMetricsOverride', { width: 320, height: 568, deviceScaleFactor: 3, mobile: true });
+await wait(400);
+const hdr = JSON.parse(await js(`JSON.stringify((() => { const b = document.querySelector('[data-fav-settings-open]'); const r = b.getBoundingClientRect();
+  return { text: b.textContent.trim(), left: Math.round(r.left), right: Math.round(r.right), h: Math.round(r.height), w: Math.round(r.width),
+    sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth }; })())`));
+t.ok('320: the signed-in header button is on screen, at least 24px tall, no sideways scroll',
+  /backup/.test(hdr.text) && hdr.left >= 0 && hdr.right <= 320 && hdr.h >= 24 && hdr.w >= 24 && hdr.sw === hdr.cw, JSON.stringify(hdr));
+if (process.env.SHOTS) {
+  const { writeFileSync } = await import('node:fs');
+  const s = await send('Page.captureScreenshot', { format: 'png', clip: { x: 0, y: 0, width: 320, height: 568, scale: 1 } });
+  writeFileSync(`${process.env.SHOTS}/favorites-signed-in-320.png`, Buffer.from((s.result ?? s).data, 'base64'));
+}
+await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
+await wait(300);
 await openMenu();
 await pressAt(inMenu('[data-menu-row="fav-privacy"]'));
 t.ok('"Who can see them" opens the window, the menu closed', await until(`!!document.querySelector('[data-fav-settings]') && !${MENU}`, 5000));

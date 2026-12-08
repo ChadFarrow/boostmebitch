@@ -79,6 +79,12 @@ export function useFavoritesTotal(): number {
   return shows + items + device;
 }
 
+/** Is `pubkey` still the signed-in account? Asked after an await in a tool that
+ *  publishes, before it writes anything local. */
+function stillSignedInAs(pubkey: string): boolean {
+  return useApp.getState().identity?.pubkey === pubkey;
+}
+
 function FavoritesSettings({ onClose }: { onClose: () => void }) {
   const identity = useApp((s) => s.identity);
   // Its own importer, held HERE for the reason the page held one: the result
@@ -132,7 +138,7 @@ function FavoritesSettings({ onClose }: { onClose: () => void }) {
           )}
           <section aria-labelledby="fav-settings-opml" data-fav-settings-section="opml">
             <h3 id="fav-settings-opml" className="text-[11px] uppercase tracking-widest text-muted mb-1.5">
-              Import from another podcast app (OPML)
+              OPML
             </h3>
             <OpmlLibraryImport importer={opml} />
           </section>
@@ -395,6 +401,10 @@ function PrivateFavoritesTool() {
       });
       // 3. One ordinary cycle.
       const note = await syncFavoritesNow(identity, 'user-initiated');
+      // The × stays live (see the window), so the account can change or sign
+      // out while the cycle runs. What follows describes THIS account's list:
+      // written into another account's store, it would be false there.
+      if (!stillSignedInAs(identity.pubkey)) return;
       if (!note) {
         setProblem(
           'The merge was not published — the app refused the cycle rather than write over '
@@ -691,6 +701,14 @@ function RestoreBackup() {
       // `currentAt`: the restored list must be NEWER than the one it replaces,
       // or a slow clock publishes a restore the relays discard.
       await publishFavoritesTags(tags, p.event.content, resolvePublishRelays(identity), p.currentAt);
+      // The × stays live (see the window), so the user can sign out and in as
+      // someone else while the publish runs. The steps below empty the STORE
+      // and hydrate this account into it: after a switch that store is the
+      // other account's, and its cached list was emptied (e2e:restorecheck §4
+      // measured it, `[A3]` to `[]`). Stop here instead. The restore is on the
+      // relays; this account's next load reads it as it reads any other app's
+      // write.
+      if (!stillSignedInAs(identity.pubkey)) return;
       // Fresh-device state, in this order. See the note above.
       storage.favBaseline.set(identity.npub, { feeds: [], items: [] });
       storage.favCleared.set(identity.npub, false);

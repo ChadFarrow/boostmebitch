@@ -5,7 +5,7 @@
 //
 // Two surfaces, one vocabulary, one file:
 //
-//   <FavoritesPrivacyControl>  the segmented control on /favorites
+//   <FavoritesPrivacyControl>  the mode menu in the "Your favorites" window
 //   <FavoritesPrivacyModal>    the first-favorite question, and every
 //                              confirmation for a switch
 //
