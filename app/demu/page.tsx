@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import { AppHeader } from '@/components/app-header';
 import { DemuPage } from '@/components/demu-page';
+import { MusicNav } from '@/components/music-nav';
 import { BRAND } from '@/lib/brand';
 
 // Every self-hosted (DeMu) music album, the newest thing first — the place
@@ -20,6 +21,7 @@ export default function Page() {
     <>
       <AppHeader />
       <main className="max-w-7xl mx-auto px-4 pt-8">
+        <MusicNav active="demu" />
         <DemuPage />
       </main>
     </>

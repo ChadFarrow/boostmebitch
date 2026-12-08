@@ -1,31 +1,38 @@
 /**
- * The dock's five tabs and the routes each one lights — layout E (Chad,
- * 2026-12-05): Home · Live · New · Up Next · Library.
+ * The dock's six tabs and the routes each one lights — layout B (Chad,
+ * 2026-12-08: "I like b"): Home · Music · Podcasts · Live · Up Next · Library.
+ * It replaced layout E (2026-12-05), whose New tab split in two: its Music half
+ * is Music › For you, its Episodes half is Podcasts.
  *
  * IMPORT-FREE, and it must stay so: `npm run check:tabs` loads this file under
  * plain Node to run the shipping rule rather than a copy.
  *
  * A ROUTE BELONGS TO A TAB WHEN IT IS THE TAB'S ROOT OR ONE SEGMENT UNDER IT,
- * never on a bare prefix: `startsWith('/new')` would light New on
- * `/newsletter`. Two tabs own more than one root. Up Next keeps the `/listen`
- * URL (and `/queue`, which redirects there), so old links still land on it.
- * Library is one tab over three pages — favorites, downloads and playlists —
- * each of which carries the Library switch (`components/library-nav.tsx`).
+ * never on a bare prefix: `startsWith('/music')` would light Music on
+ * `/musical`. Four tabs own more than one root. Music is New music and For you
+ * (`/music`), DeMu and Playlists, each of which carries the Music switch
+ * (`components/music-nav.tsx`). Podcasts also owns `/new`, which redirects to
+ * it, so an old link lights the tab it lands on. Up Next keeps the `/listen`
+ * URL (and `/queue`, which redirects there). Library is favorites and
+ * downloads, each carrying the Library switch (`components/library-nav.tsx`).
  */
 
-export type TabId = 'home' | 'live' | 'new' | 'upnext' | 'library';
+export type TabId = 'home' | 'music' | 'podcasts' | 'live' | 'upnext' | 'library';
 
 const ROOTS: readonly (readonly [string, TabId])[] = [
+  ['/music', 'music'],
+  ['/demu', 'music'],
+  ['/playlists', 'music'],
+  ['/podcasts', 'podcasts'],
+  ['/new', 'podcasts'],
   ['/live', 'live'],
-  ['/new', 'new'],
   ['/listen', 'upnext'],
   ['/queue', 'upnext'],
   ['/favorites', 'library'],
   ['/downloads', 'library'],
-  ['/playlists', 'library'],
 ];
 
-/** Which tab `pathname` lights, or null for a route no tab owns (`/demu`, `/npub/…`). */
+/** Which tab `pathname` lights, or null for a route no tab owns (`/npub/…`, `/stream/…`). */
 export function tabForPath(pathname: string): TabId | null {
   if (pathname === '/') return 'home';
   for (const [root, id] of ROOTS) {
@@ -34,7 +41,7 @@ export function tabForPath(pathname: string): TabId | null {
   return null;
 }
 
-/** The New tab's badge: nothing at zero (or for a count that is not a number), capped at `99+`. */
+/** A tab's New badge (Music, Podcasts): nothing at zero (or for a count that is not a number), capped at `99+`. */
 export function newBadgeText(n: number): string | null {
   if (!Number.isFinite(n) || n < 1) return null;
   return n > 99 ? '99+' : String(Math.floor(n));
@@ -74,6 +81,26 @@ export function nextNewSeen(
   if (painted.every((k) => was.has(k))) return null;
   const keep = new Set(stored);
   return [...new Set([...seen, ...painted])].filter((k) => keep.has(k));
+}
+
+/** The two halves of the New record: Podcasts shows the episodes, Music › For you the music. */
+export type NewSection = 'episodes' | 'music';
+
+/**
+ * The whole seen record to write while ONE tab's New list is open, or `null` to
+ * write nothing: `nextNewSeen` for that half, the other half as it is. Opening
+ * Podcasts must not clear the Music number, and back (layout B, 2026-12-08):
+ * a write of both halves would clear a badge from a page that never showed it.
+ */
+export function nextSeenRecord(
+  seen: { episodes: readonly string[]; music: readonly string[] },
+  section: NewSection,
+  painted: readonly string[],
+  stored: readonly string[],
+): { episodes: string[]; music: string[] } | null {
+  const next = nextNewSeen(seen[section], painted, stored);
+  if (!next) return null;
+  return { episodes: [...seen.episodes], music: [...seen.music], [section]: next };
 }
 
 /**

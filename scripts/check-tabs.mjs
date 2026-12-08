@@ -3,14 +3,15 @@
 // Usage:
 //   npm run check:tabs
 //
-// The dock has five tabs since layout E (Chad, 2026-12-05): Home · Live · New ·
-// Up Next · Library. Two of them own more than one route — Up Next keeps the
-// `/listen` URL and its `/queue` redirect, and Library is ONE tab over
-// `/favorites`, `/downloads` and `/playlists` — so "which tab is lit" is no
-// longer `pathname.startsWith(href)`.
+// The dock has six tabs since layout B (Chad, 2026-12-08): Home · Music ·
+// Podcasts · Live · Up Next · Library. Four of them own more than one route —
+// Music is `/music` (New music and For you), `/demu` and `/playlists`; Podcasts
+// is `/podcasts` and the old `/new` that redirects to it; Up Next keeps the
+// `/listen` URL and its `/queue` redirect; Library is `/favorites` and
+// `/downloads` — so "which tab is lit" is not `pathname.startsWith(href)`.
 //
-// THE NAIVE PREFIX IS THE BUG THIS PINS. A bare `startsWith('/new')` lights New
-// on `/newsletter`, and `startsWith('/live')` lights Live on `/livestream`. A
+// THE NAIVE PREFIX IS THE BUG THIS PINS. A bare `startsWith('/music')` lights
+// Music on `/musical`, and `startsWith('/live')` lights Live on `/livestream`. A
 // route belongs to a tab only when it IS the tab's root or sits one segment
 // under it. `naive()` below is that wrong version, replayed against the same
 // vectors: it must FAIL the segment vectors, or the vectors stopped testing the
@@ -19,7 +20,7 @@
 // It imports lib/tabs.ts directly via --experimental-strip-types, so this runs
 // the shipping function rather than a copy, and lib/tabs.ts must stay
 // import-free (asserted at the bottom).
-import { tabForPath, newBadgeText, libraryHref, unseenNewCount, nextNewSeen } from '../lib/tabs.ts';
+import { tabForPath, newBadgeText, libraryHref, unseenNewCount, nextNewSeen, nextSeenRecord } from '../lib/tabs.ts';
 import { countNewEpisodeRows, newEpisodesAskable, paintedNewEpisodeKeys } from '../lib/util.ts';
 import { askableArtistGuids, countNewMusicRows, favoriteArtists, paintedNewMusicKeys } from '../lib/new-music.ts';
 import { importFreeProblems } from './import-free.mjs';
@@ -34,19 +35,26 @@ const check = (label, cond, detail = '') => {
 // [path, expected tab id or null, is this a segment-boundary vector?]
 const PATHS = [
   ['/', 'home', false],
+  ['/music', 'music', false],
+  ['/music/for-you', 'music', false],
+  ['/musical', null, true],
+  ['/demu', 'music', false],
+  ['/demu/about', 'music', false],
+  ['/demux', null, true],
+  ['/playlists', 'music', false],
+  ['/playlists/make', 'music', false],
+  ['/podcasts', 'podcasts', false],
+  ['/podcastsx', null, true],
+  ['/new', 'podcasts', false],
+  ['/new/', 'podcasts', false],
+  ['/newsletter', null, true],
   ['/live', 'live', false],
   ['/live/npub1abc', 'live', false],
   ['/livestream', null, true],
-  ['/new', 'new', false],
-  ['/new/', 'new', false],
-  ['/newsletter', null, true],
   ['/listen', 'upnext', false],
   ['/queue', 'upnext', false],
   ['/favorites', 'library', false],
   ['/downloads', 'library', false],
-  ['/playlists', 'library', false],
-  ['/playlists/make', 'library', false],
-  ['/demu', null, false],
   ['/npub/npub1abc', null, false],
   ['/stream/naddr1x', null, false],
 ];
@@ -61,8 +69,9 @@ for (const [path, want] of PATHS) {
 // keep proving that they test the boundary, not only the happy routes.
 function naive(p) {
   if (p === '/') return 'home';
-  const roots = [['/live', 'live'], ['/new', 'new'], ['/listen', 'upnext'], ['/queue', 'upnext'],
-    ['/favorites', 'library'], ['/downloads', 'library'], ['/playlists', 'library']];
+  const roots = [['/music', 'music'], ['/demu', 'music'], ['/playlists', 'music'], ['/podcasts', 'podcasts'],
+    ['/new', 'podcasts'], ['/live', 'live'], ['/listen', 'upnext'], ['/queue', 'upnext'],
+    ['/favorites', 'library'], ['/downloads', 'library']];
   for (const [root, id] of roots) if (p.startsWith(root)) return id;
   return null;
 }
@@ -186,6 +195,20 @@ for (const [label, seen, painted, stored, want] of NEXT) {
   const got = nextNewSeen(seen, painted, stored);
   check(label, JSON.stringify(got) === JSON.stringify(want), `got ${JSON.stringify(got)}`);
 }
+
+// Each tab clears ONLY its own number (layout B, 2026-12-08): Music › For you
+// marks the music rows seen and Podcasts marks the episodes. A write of both
+// halves would clear the other tab's badge from a page that never showed it.
+console.log('nextSeenRecord — opening one tab marks only its own half');
+const SEEN0 = { episodes: ['e1'], music: ['m1'] };
+const onlyMusic = nextSeenRecord(SEEN0, 'music', ['m1', 'm2'], ['m1', 'm2']);
+check('music: adds m2, leaves the episodes as they are',
+  JSON.stringify(onlyMusic) === JSON.stringify({ episodes: ['e1'], music: ['m1', 'm2'] }), JSON.stringify(onlyMusic));
+const onlyEpisodes = nextSeenRecord(SEEN0, 'episodes', ['e1', 'e2'], ['e1', 'e2']);
+check('episodes: adds e2, leaves the music as it is',
+  JSON.stringify(onlyEpisodes) === JSON.stringify({ episodes: ['e1', 'e2'], music: ['m1'] }), JSON.stringify(onlyEpisodes));
+check('nothing new in that half: write nothing', nextSeenRecord(SEEN0, 'music', ['m1'], ['m1']) === null);
+check('unseen music does not make Podcasts write', nextSeenRecord(SEEN0, 'episodes', ['e1'], ['e1']) === null);
 
 // Offline, the Library tab opens Downloaded: the one Library page whose whole
 // purpose is to work with no connection, and the one the service worker keeps

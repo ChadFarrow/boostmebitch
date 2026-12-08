@@ -195,14 +195,19 @@ async function openRoute(path) {
   openedAt = Date.now();
   await send('Page.navigate', { url: `${APP}${path}` });
   await until('document.readyState === "complete"');
-  await until(`!!document.querySelector('nav[aria-label="Main"] a[href="/new"]')`, 30000);
+  await until(`!!document.querySelector('nav[aria-label="Main"] a[href="/podcasts"]')`, 30000);
 }
-const NEW_TAB = `document.querySelector('nav[aria-label="Main"] a[href="/new"]')`;
-const badge = () => js(`${NEW_TAB}?.querySelector('span[aria-hidden].bg-bolt')?.textContent ?? null`);
+// Layout B (2026-12-08) split the New tab: Podcasts counts the episodes, Music
+// the albums. NEW_TAB is Podcasts (the tab a tap opens the episode list from);
+// `badge()` is the two numbers added up, or null when neither tab has one, so
+// "2 episodes and 1 album" still reads '3'; `tabName()` names both tabs.
+const NEW_TAB = `document.querySelector('nav[aria-label="Main"] a[href="/podcasts"]')`;
+const BOTH = `(() => { const n = ['/music', '/podcasts'].map((h) => document.querySelector('nav[aria-label="Main"] a[href="' + h + '"] span[aria-hidden].bg-bolt')?.textContent).filter(Boolean).map(Number); return n.length ? String(n.reduce((a, b) => a + b, 0)) : null; })()`;
+const badge = () => js(BOTH);
 // The tab's accessible name: its text without the aria-hidden badge.
-const tabName = () => js(`(() => { const a = ${NEW_TAB}.cloneNode(true);
+const tabName = () => js(`['/music', '/podcasts'].map((h) => { const a = document.querySelector('nav[aria-label="Main"] a[href="' + h + '"]').cloneNode(true);
   a.querySelectorAll('[aria-hidden]').forEach((n) => n.remove());
-  return a.textContent.replace(/\\s+/g, ' ').trim(); })()`);
+  return a.textContent.replace(/\\s+/g, ' ').trim(); }).join(' | ')`);
 const staleEpisodes = () => js(`(() => { const r = JSON.parse(localStorage.getItem('bmb:newmarks:guest'));
   r.checkedAt = 0; localStorage.setItem('bmb:newmarks:guest', JSON.stringify(r)); return true; })()`);
 const sinceCount = () => asked.since.length;
@@ -236,10 +241,10 @@ t.ok('the episodes pass asked within 10 s, with no visit to New', await waitForS
 t.ok('not in the first 2.5 s after the app opened', asked.since[0] && asked.since[0].at - openedAt >= 2500,
   asked.since[0] ? `${asked.since[0].at - openedAt} ms` : 'no request');
 t.equal('it asked about every show and the artist, in one request', asked.since[0]?.ids.slice().sort(), [7101, 7102, 7103, 8001]);
-await until(`${NEW_TAB}?.querySelector('span[aria-hidden].bg-bolt')?.textContent === '3'`, 10000);
+await until(`${BOTH} === '3'`, 10000);
 t.equal('the music pass read the artist', asked.publisher, [PUB.url]);
-t.equal('the New tab counts 2 episodes and 1 album', await badge(), '3');
-t.equal('the tab\'s name carries the count', await tabName(), 'New, 3 new');
+t.equal('the two tabs count 2 episodes and 1 album', await badge(), '3');
+t.equal('each tab\'s name carries its count', await tabName(), 'Music, 1 new | Podcasts, 2 new');
 t.equal('the page is still /downloads', await js('location.pathname'), '/downloads');
 
 // ---------------------------------------------------------------------------
@@ -275,8 +280,11 @@ console.log('\n4. The switch OFF: no number, no check on open');
   t.equal('no bmb:new_badge_off key by default', await badgeKey(), null);
   t.equal('one tap turns it OFF', await flip(), 'false');
   t.ok('the menu stays open', await js(`!!${SWITCH}`));
+  // Layout B has no New tab: the line names the two pages that still check.
+  t.ok('its line names the pages that still check, not a New tab',
+    /no check until you open Podcasts or For you/.test(await js(`${SWITCH}.textContent`)), await js(`${SWITCH}.textContent`));
   t.equal('the number goes at once', await badge(), null);
-  t.equal('the tab is named "New"', await tabName(), 'New');
+  t.equal('the tabs are named plainly', await tabName(), 'Music | Podcasts');
   t.equal('bmb:new_badge_off is "1"', await badgeKey(), '1');
   const before = sinceCount();
   await staleEpisodes();
@@ -319,7 +327,7 @@ console.log('\n7. On New, the page and the app share ONE pass');
   await staleEpisodes();
   holdSince = true;
   const before = sinceCount();
-  await openRoute('/new');
+  await openRoute('/podcasts');
   // New's own check asks after 1.2 s and the app's after 3 s; the first answer
   // is held past both, so a second pass would have asked by now.
   t.ok('a pass asked', await waitForSince(before + 1, 8000));
@@ -343,7 +351,7 @@ console.log('\n7b. The app\'s pass is running when the reader taps New');
   // A TAP, not Page.navigate: a reload is a new page with new module state,
   // and the case under test is a section mounting while the pass runs.
   await js(`${NEW_TAB}.click(), true`);
-  t.ok('the tap opened New without a reload', await until(`location.pathname === '/new'`, 8000));
+  t.ok('the tap opened Podcasts without a reload', await until(`location.pathname === '/podcasts'`, 8000));
   const NEW_TEXT = `(document.querySelector('main') ?? document.body).innerText`;
   t.ok('New shows the running pass as checking', await until(`/checking/i.test(${NEW_TEXT})`, 5000));
   await wait(5000);
@@ -355,8 +363,11 @@ console.log('\n7b. The app\'s pass is running when the reader taps New');
   // Rows a pass lands while New is open are rows the reader is looking at:
   // the number stays off (Chad, 2026-12-07: "When I click the new tab can the
   // notification clear?"), and the half label still counts them.
-  t.equal('the tab shows no number over rows New is showing', await badge(), null);
-  t.equal('the Episodes half counts them', await js(`[...document.querySelectorAll('[role="tab"]')][0]?.textContent.trim()`), 'Episodes · 2');
+  // Only Podcasts: the album the earlier sections found is still unseen on
+  // Music, and opening Podcasts must leave that number (layout B).
+  t.equal('the Podcasts tab shows no number over rows the page is showing',
+    await js(`${NEW_TAB}?.querySelector('span[aria-hidden].bg-bolt')?.textContent ?? null`), null);
+  t.equal('the page lists them both', await js(`document.querySelectorAll('#fav-new-list li').length`), 2);
 }
 
 // ---------------------------------------------------------------------------
@@ -439,7 +450,7 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
   window.nostr = { getPublicKey: () => call('getPublicKey'), signEvent: (e) => call('signEvent', e) };
 })();` });
 
-const SIGNED_IN_BADGE = (n) => `${NEW_TAB}?.querySelector('span[aria-hidden].bg-bolt')?.textContent === '${n}'`;
+const SIGNED_IN_BADGE = (n) => `${BOTH} === '${n}'`;
 const openAccount = () => js(`(async () => {
   if (${SWITCH}) return true;
   const b = [...document.querySelectorAll('button[aria-haspopup="menu"]')].find((b) => /^Account/.test(b.getAttribute('aria-label') || ''));
@@ -584,7 +595,7 @@ for (const [w, h, mobile, base] of [[1280, 900, false, 7300], [390, 844, true, 7
   t.ok('and within 6 s of it', firstAt && firstAt - pressedAt < 6000, firstAt ? `${firstAt - pressedAt} ms` : 'no request');
   t.ok('the tab shows the 3 new episodes with no tap', await until(SIGNED_IN_BADGE(3), 8000));
   t.equal('the page is still /downloads', await js('location.pathname'), '/downloads');
-  t.equal('the tab\'s name carries the count', await tabName(), 'New, 3 new');
+  t.equal('the tab\'s name carries the count', await tabName(), 'Music | Podcasts, 3 new');
   const overflow = await js('document.documentElement.scrollWidth - document.documentElement.clientWidth');
   t.equal('no horizontal overflow', overflow, 0);
   afterSignIn = me;
@@ -616,7 +627,7 @@ console.log('\n12. Signed in with an empty list: no pass, no number, no error');
   await wait(7000);
   t.equal('no pass', [asked.latest.length, sinceCount(), asked.publisher.length], before);
   t.equal('no number on the tab', await badge(), null);
-  t.equal('the tab is named "New"', await tabName(), 'New');
+  t.equal('the tabs are named plainly', await tabName(), 'Music | Podcasts');
 }
 
 front.close();

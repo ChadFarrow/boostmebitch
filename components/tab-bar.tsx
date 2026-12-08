@@ -86,28 +86,36 @@ import { KbDebug } from './kb-debug';
  * on `/live/<npub>` — correct, that route is a live stream, and until now
  * nothing lit there.
  *
- * LAYOUT E (Chad, 2026-12-05): Home · Live · New · Up Next · Library. Chad's
- * three priorities — Live, new episodes and the queue — are each one tap away
- * and named for what they hold, and there are still exactly five.
+ * LAYOUT B (Chad, 2026-12-08: "I like b", of three mockups): Home · Music ·
+ * Podcasts · Live · Up Next · Library. It replaced layout E (2026-12-05: Home ·
+ * Live · New · Up Next · Library). Chad: "there is a music section with this new
+ * music addition, DeMu and playlist", and "podcast also having a dedicated
+ * section in the library and the app". Six cells still clear the 44px floor at
+ * 320px (53px each); seven would not.
  *
- * - NEW is a tab because "what is new" was the top of /favorites, above the
- *   whole library. It is /new now, and its badge counts the rows waiting
- *   there that New has not shown yet (`useNewCounts().unseen`): opening New
- *   clears the number and leaves the rows (Chad, 2026-12-07: "When I click the
- *   new tab can the notification clear?"), and a row found after that brings
- *   it back. The checks run when New opens AND when the app opens or comes
- *   back (`<NewCheckOnOpen>`, Chad 2026-12-05), so the number is current on
- *   every route. The menu's "New count on the tab" switch turns the number,
- *   and the check on open, off.
+ * - MUSIC is New music (`/music`, every value-block album, newest first), For
+ *   you (`/music/for-you`, new albums from followed artists — the old New ›
+ *   Music half), DeMu and Playlists, one switch on each (`<MusicNav>`). Its
+ *   badge counts the For you rows that page has not shown yet
+ *   (`useNewCounts().unseenMusic`).
+ * - PODCASTS is `/podcasts`, the old New › Episodes half. Its badge counts the
+ *   episode rows Podcasts has not shown yet (`unseenEpisodes`). `/new` redirects
+ *   to one of the two and lights Podcasts, so old links land.
+ * - Each badge clears when ITS page opens and leaves the rows (Chad, 2026-12-07:
+ *   "When I click the new tab can the notification clear?"); opening one never
+ *   clears the other (`nextSeenRecord`, lib/tabs.ts). The checks run when the
+ *   page opens AND when the app opens or comes back (`<NewCheckOnOpen>`), so the
+ *   numbers are current on every route. The menu's "New count on the tab"
+ *   switch turns both numbers, and the check on open, off.
  * - UP NEXT is the /listen page under the name of what it holds first. The URL
  *   stays, and so does `/queue`'s redirect, so old links still land.
- * - LIBRARY is ONE tab over three pages — /favorites, /downloads and
- *   /playlists — each carrying the same switch (`<LibraryNav>`). Downloads
- *   left the dock: Chad, "downloads should be with your library".
+ * - LIBRARY is ONE tab over /favorites and /downloads, each carrying the same
+ *   switch (`<LibraryNav>`). Playlists moved to Music in layout B. Downloads
+ *   left the dock in layout E: Chad, "downloads should be with your library".
  *
  * Which tab a route lights is `tabForPath` (lib/tabs.ts, `check:tabs`): a route
  * belongs to a tab at its root or one segment under it, never on a bare prefix,
- * so `/newsletter` lights nothing.
+ * so `/musical` lights nothing.
  */
 
 // Every tab is a LINK. The Wallet tab was the only `kind: 'modal'` one and it
@@ -116,7 +124,7 @@ import { KbDebug } from './kb-debug';
 type Tab = {
   /** What `tabForPath` answers for this tab's routes (lib/tabs.ts). */
   id: TabId;
-  href: '/' | '/live' | '/new' | '/listen' | '/favorites';
+  href: '/' | '/music' | '/podcasts' | '/live' | '/listen' | '/favorites';
   label: string;
   icon: React.ReactNode;
 };
@@ -136,6 +144,34 @@ const TABS: Tab[] = [
     ),
   },
   {
+    // MUSIC — see LAYOUT B above. A beamed pair of notes: music, not one
+    // single song. The badge carries the For you count.
+    id: 'music',
+    href: '/music',
+    label: 'Music',
+    icon: (
+      <svg viewBox="0 0 24 24" className="w-5 h-5" aria-hidden {...stroke}>
+        <path d="M9 18V6l10-2v12" />
+        <circle cx="6.5" cy="18" r="2.5" />
+        <circle cx="16.5" cy="16" r="2.5" />
+      </svg>
+    ),
+  },
+  {
+    // PODCASTS — see LAYOUT B above. A studio microphone on its stand: speech,
+    // where the notes are music. The badge carries the new-episode count.
+    id: 'podcasts',
+    href: '/podcasts',
+    label: 'Podcasts',
+    icon: (
+      <svg viewBox="0 0 24 24" className="w-5 h-5" aria-hidden {...stroke}>
+        <rect x="9" y="3" width="6" height="11" rx="3" />
+        <path d="M5.5 11a6.5 6.5 0 0 0 13 0" />
+        <path d="M12 17.5V21M9 21h6" />
+      </svg>
+    ),
+  },
+  {
     id: 'live',
     href: '/live',
     label: 'Live',
@@ -149,19 +185,6 @@ const TABS: Tab[] = [
         <path d="M15.8 8.2a5.5 5.5 0 0 1 0 7.6" />
         <path d="M5.3 5.3a10 10 0 0 0 0 13.4" />
         <path d="M18.7 5.3a10 10 0 0 1 0 13.4" />
-      </svg>
-    ),
-  },
-  {
-    // NEW — see LAYOUT E above. A bell: something arrived for you. Not a star
-    // or a sparkle, which read as favorites; the badge carries the count.
-    id: 'new',
-    href: '/new',
-    label: 'New',
-    icon: (
-      <svg viewBox="0 0 24 24" className="w-5 h-5" aria-hidden {...stroke}>
-        <path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 1.5h-15z" />
-        <path d="M10 20.5h4" />
       </svg>
     ),
   },
@@ -200,8 +223,8 @@ const TABS: Tab[] = [
     ),
   },
   {
-    // LIBRARY — see LAYOUT E above. What you HAVE: favorites, downloads and
-    // playlists, one switch on each of the three pages. A shelf of spines and
+    // LIBRARY — see LAYOUT B above. What you HAVE: favorites and downloads,
+    // one switch on each page (playlists moved to Music in layout B). A shelf of spines and
     // one leaning book, the canvas's glyph; not the heart, which says favorites
     // only, and not the tray, which says downloads only.
     id: 'library',
@@ -223,7 +246,7 @@ const TABS: Tab[] = [
  *
  * `html, body` set JetBrains Mono, so every label costs a FIXED advance per
  * character: `Downloads` and `Favorites` were nine characters and measured 56px
- * against `Home`'s 25px (since layout E the longest are the seven of `Up Next`
+ * against `Home`'s 25px (since layout B the longest is the eight of `Podcasts`
  * and `Library`), inside cells that are all the same width. The gaps a
  * reader actually sees are between label EDGES, so the dock read as evenly
  * spaced on the left and crowded on the right — 49px between the first two
@@ -254,9 +277,11 @@ export function TabBar() {
   // The menu's "New count on the tab" switch: off, no number and no
   // `, N new` in the tab's name (`<NewBadgeMenuRow>`).
   const showBadge = useApp((s) => s.newBadge);
-  // `unseen`, not every row waiting: New clears the number when it opens and
-  // keeps the rows (`useNewCounts`).
-  const badge = showBadge ? newBadgeText(counts.unseen) : null;
+  // Unseen rows, not every row waiting: each page clears ITS number when it
+  // opens and keeps the rows (`useNewCounts`). One number per tab.
+  const badges: Partial<Record<TabId, string | null>> = showBadge
+    ? { music: newBadgeText(counts.unseenMusic), podcasts: newBadgeText(counts.unseenEpisodes) }
+    : {};
   // Offline, Library opens Downloaded (`libraryHref`): one tap to the
   // downloads, as the old Downloads tab gave.
   const online = useOnline();
@@ -299,7 +324,7 @@ export function TabBar() {
         >
           {TABS.map((tab) => {
             const current = active === tab.id;
-            const count = tab.id === 'new' ? badge : null;
+            const count = badges[tab.id] ?? null;
             return (
               <Link
                 key={tab.id}

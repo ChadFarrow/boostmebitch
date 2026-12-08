@@ -286,15 +286,17 @@ if (NODB) {
   await exit(t.fails ? 1 : 0);
 }
 
-// ---- 1. home: the button, next to BROWSE PLAYLISTS ---------------------------
-console.log('--- 1. home: MAKE PLAYLIST next to BROWSE PLAYLISTS (390 x 844) ---');
+// ---- 1. the maker is on /playlists, not on Home -------------------------------
+// + MAKE PLAYLIST was Home's, beside BROWSE PLAYLISTS, until layout B (2026-12-08)
+// moved Playlists into the Music tab. /playlists already links the maker from
+// its "Made on" section (and from the empty "Your music playlists"), so Home's
+// button left with no copy.
+console.log('--- 1. the maker is on /playlists, and Home has no playlist buttons (390 x 844) ---');
+await go('/playlists');
+t.ok('/playlists links the maker', await waitFor(`!!document.querySelector('[data-playlist-app="here"] a[data-make-playlist]')`), 'not found');
+t.ok('/playlists: no horizontal overflow', await overflowFree());
 await go('/');
-t.ok('home shows + MAKE PLAYLIST', await waitFor(`document.body.innerText.includes('+ MAKE PLAYLIST')`), 'not found');
-const pair = await js(`(() => { const f = (t) => [...document.querySelectorAll('a')].find((a) => a.textContent.trim().endsWith(t))?.getBoundingClientRect();
-  const a = f('BROWSE PLAYLISTS'), b = f('+ MAKE PLAYLIST'); return a && b ? { sameRow: Math.abs(a.top - b.top) < 4, gap: b.left - a.right } : null; })()`);
-t.ok('both buttons on one row', pair?.sameRow === true, JSON.stringify(pair));
-t.ok('home: no horizontal overflow', await overflowFree());
-t.equal('home: both buttons at least 24 x 24', await tooSmall('section[aria-labelledby="home-playlists-heading"] a'), []);
+t.equal('home carries no playlist buttons now', await js(`document.body.innerText.includes('+ MAKE PLAYLIST') || document.body.innerText.includes('BROWSE PLAYLISTS')`), false);
 
 // ---- 2. signed out: the form works, and PUBLISH lists what is missing ---------
 // Chad, 2026-11-15: a press of PUBLISH with something missing opens a popup, and

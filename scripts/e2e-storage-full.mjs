@@ -230,7 +230,7 @@ async function open(letters) {
     localStorage.setItem('bmb:newmarks:guest', ${JSON.stringify(JSON.stringify(rec))});
     localStorage.setItem('bmb:listen_queue:guest', ${JSON.stringify(JSON.stringify(head))});
     return true; })()`);
-  await send('Page.navigate', { url: `${APP}/new` });
+  await send('Page.navigate', { url: `${APP}/podcasts` });
   if (!(await until(`!!document.querySelector('[data-batch="button"]')`, 45000))) {
     t.fail('the section rendered its button within 45 s', JSON.stringify(await js(`document.body.innerText.slice(0, 300)`)));
     await finish();
@@ -461,7 +461,7 @@ await open(['A', 'B', 'C', 'D']);
   await js(idbDrained());
 
   await js(`history.back(); true`);
-  await until(`location.pathname === '/new' && !!(${rowOf('C')})`, 15000);
+  await until(`location.pathname === '/podcasts' && !!(${rowOf('C')})`, 15000);
   await wait(800);
   log.length = 0;
   const retried = await js(`(() => { const b = ${rowOf('C')}?.querySelector('[data-download-retry]'); if (!b) return false; b.click(); return true; })()`);
@@ -578,7 +578,7 @@ await open(['M']);
   await send('Storage.overrideQuotaForOrigin', { origin: ORIGIN }).catch(() => {});
   t.equal('...and no row is kept: a direct download cannot go on', await unfinishedRows(), []);
   log.length = 0;
-  await send('Page.navigate', { url: `${APP}/new` });
+  await send('Page.navigate', { url: `${APP}/podcasts` });
   await until(`!!document.querySelector('[data-batch="button"]')`, 45000);
   await wait(4000);
   t.equal('the next open does not start it again', asksFor('M'), 0);

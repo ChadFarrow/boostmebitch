@@ -217,17 +217,21 @@ t.equal('…this show', (await A.view()).podcast, show);
 t.ok('no page load', await A.js(SAME_DOC));
 
 console.log('7. another route and back: each entry shows ITS view, not the last show in the store');
-// /playlists is reached from the browse view's BROWSE PLAYLISTS button only,
-// and it hands the playlist to `/` through the store and `router.push('/')`. So
+// /playlists is reached from the dock's Music tab and its switch (layout B,
+// 2026-12-08; Home's BROWSE PLAYLISTS button until then), and it hands the
+// playlist to `/` through the store and `router.push('/')`. So
 // the store holds the playlist when the steps back land on `/` again — the
 // case where the store and the entry disagree.
 await A.openFirstEpisode();
 await A.until(EPISODE_UP);
 const leftAt = await A.view();
 await A.click(`document.querySelector('main button[aria-label="Go to home"]')`);
-t.ok('the wordmark → browse, with BROWSE PLAYLISTS on offer',
-  await A.until(`${BROWSE_UP} && !!document.querySelector('main a[href="/playlists"]')`));
-await A.click(`document.querySelector('main a[href="/playlists"]')`);
+t.ok('the wordmark → browse, with the Music tab on offer',
+  await A.until(`${BROWSE_UP} && !!document.querySelector('nav[aria-label="Main"] a[href="/music"]')`));
+await A.click(`document.querySelector('nav[aria-label="Main"] a[href="/music"]')`);
+t.ok('the Music tab → New music, with Playlists in its switch',
+  await A.until(`location.pathname === '/music' && !!document.querySelector('nav[aria-label="Music"] a[href="/playlists"]')`, 30000));
+await A.click(`document.querySelector('nav[aria-label="Music"] a[href="/playlists"]')`);
 t.ok('the playlists page listed playlists', await A.until(`location.pathname === '/playlists' && document.querySelectorAll('main li > button').length > 0`, 30000));
 await A.click(`document.querySelector('main li > button')`);
 t.ok('a playlist opened on /, offering the way back to playlists',
@@ -236,6 +240,8 @@ v = await A.view();
 t.ok('…and it is not the show left above', !!v.playlist || (!!v.podcast && v.podcast !== leftAt.podcast), JSON.stringify(v));
 await A.step(-1);
 t.ok('back → /playlists', await A.until(`location.pathname === '/playlists'`));
+await A.step(-1);
+t.ok('back → /music', await A.until(`location.pathname === '/music'`));
 await A.step(-1);
 t.ok('back → browse, not the playlist the store still holds', await A.until(`location.pathname === '/' && ${BROWSE_UP}`));
 await wait(1000);

@@ -179,7 +179,7 @@ export interface DemuAlbum {
 
 /** Every app with a badge; `self` is anything else (a house, drawn inline). */
 export type DemuApp =
-  | 'fountain' | 'msp' | 'mspclassic' | 'sovereign' | 'podhome' | 'epoch'
+  | 'wavlake' | 'fountain' | 'msp' | 'mspclassic' | 'sovereign' | 'podhome' | 'epoch'
   | 'sunami' | 'musicindex' | 'demutemplate'
   | 'castopod' | 'powerpress' | 'indiesats' | 'peertube'
   | 'self';
@@ -209,6 +209,8 @@ export const DEMU_LIGHT_BADGE_APPS: readonly DemuApp[] = ['podhome', 'demutempla
  * when an app here has no picture.
  */
 export const DEMU_APPS: Record<DemuApp, { label: string }> = {
+  // Only the New music page shows it: /demu drops every Wavlake feed (`demuPlatformOf`).
+  wavlake: { label: 'Wavlake' },
   fountain: { label: 'Fountain' },
   // Two Music Side Projects, two badges (Chad, 2026-12-07): `msp` is Chad's MSP 2.0,
   // `mspclassic` the original tool of Steven Bell (`isMspClassicGenerator`).
@@ -276,6 +278,8 @@ export function isEpochRadioFeed(url: string | undefined): boolean {
 export function demuAppOf(generator: string | undefined, url?: string): DemuApp {
   if (isEpochRadioFeed(url)) return 'epoch';
   const g = (generator ?? '').trim();
+  // The same test as `demuPlatformOf`'s Wavlake branch, so the badge and the rule agree.
+  if (/wavlake/i.test(g)) return 'wavlake';
   if (/^fountain\b/i.test(g)) return 'fountain';
   if (isMspClassicGenerator(g)) return 'mspclassic';
   if (isMspGenerator(g)) return 'msp';
@@ -489,6 +493,101 @@ export function demuRosterRows(
     if (!held || isNewer(a, held)) byGuid.set(key, a);
   }
   return [...byGuid.values(), ...noGuid];
+}
+
+// ─── The New music list (Chad, 2026-12-08) ───────────────────────────────────
+//
+// "Since BMB has a DeMu button I want to have a page to show all new music also",
+// "sorted new to old like the DeMu". Final rule: every host (Wavlake and Fountain
+// too), only feeds with a value block, AI music stays, and only spam goes — the
+// spam list is DeMu's (`DEMU_HIDE_LIST`, `DEMU_HIDE_AUTHORS` and the red X's of
+// /admin; Chad: "Use the same spam list from the DeMu tab"). lib/pi.ts builds it
+// (`getNewMusicRoster`) from the same Podcast Index answers as the DeMu roster.
+
+/** The value rule, as one switch (bob, 2026-12-08): `false` lists every music feed that is not spam. */
+export const NEW_MUSIC_NEEDS_VALUE = true;
+/** At most this many albums in one answer: all ~8,700 music feeds would be ~3.6 MB of JSON. */
+export const NEW_MUSIC_MAX = 1000;
+/**
+ * The value questions go only to this many of the newest candidates, so one refresh
+ * asks a bounded number of Podcast Index calls. Room above `NEW_MUSIC_MAX` for the
+ * feeds that turn out to have no value block, or to be spam.
+ */
+export const NEW_MUSIC_WINDOW = 1500;
+
+/**
+ * The New music rows from `/podcasts/bymedium?medium=music`: like `demuRosterRows`
+ * but with NO platform rule — every host stays. A dead feed and a closed host go,
+ * and one row per guid (the newer). A row with no `generator` field stays too: the
+ * DeMu rule fails closed on it, this list has no rule to fail.
+ *
+ * The badge: a named app keeps its logo; the yellow emu (`self`) stays only on a
+ * feed the DeMu rule keeps (`isDemuFeed`), so on this page too the emu means DeMu.
+ * Any other feed has no badge.
+ */
+export function newMusicRows(
+  rows: readonly PiMusicRow[],
+  closedService: (url: string) => string | null,
+): DemuAlbum[] {
+  const byGuid = new Map<string, DemuAlbum>();
+  const noGuid: DemuAlbum[] = [];
+  for (const row of rows) {
+    if (row.dead === 1 || closedService(row.url ?? '') !== null) continue;
+    const named = demuAppOf(row.generator, row.url);
+    const app = named !== 'self' || isDemuFeed(row, closedService) ? named : undefined;
+    const a: DemuAlbum = {
+      id: row.id,
+      podcastGuid: row.podcastGuid || undefined,
+      title: row.title ?? '',
+      author: row.author || undefined,
+      image: row.image || row.artwork || undefined,
+      artwork: row.artwork && row.artwork !== row.image ? row.artwork : undefined,
+      url: row.url || undefined,
+      medium: 'music',
+      newestItemPubdate:
+        typeof row.newestItemPubdate === 'number' && row.newestItemPubdate > 0 ? row.newestItemPubdate : undefined,
+      episodeCount: typeof row.episodeCount === 'number' ? row.episodeCount : undefined,
+      ...(app ? { app } : {}),
+    };
+    if (!a.podcastGuid) {
+      noGuid.push(a);
+      continue;
+    }
+    const key = a.podcastGuid.toLowerCase();
+    const held = byGuid.get(key);
+    if (!held || isNewer(a, held)) byGuid.set(key, a);
+  }
+  return [...byGuid.values(), ...noGuid];
+}
+
+/** The newest `n` albums, newest first, by the DeMu order (`sortDemuAlbums`). */
+export function newMusicWindow(albums: readonly DemuAlbum[], nowSec: number, n: number): DemuAlbum[] {
+  return sortDemuAlbums(albums, nowSec).slice(0, n);
+}
+
+/**
+ * What one `/api/new-music` request does (`getNewMusicRoster` in `lib/pi.ts`).
+ * `builtAt` is null while this instance holds no list: there is no saved copy,
+ * so every instance is cold after a deploy. A COLD request inside `retryMs` of a
+ * failed rebuild is refused at once (`answered: false`), as a warm one already
+ * was: without that, each load and each "try again" started a full rebuild
+ * against a Podcast Index that was answering 429, and kept the shared key
+ * limited for search and feeds too. A running rebuild is always joined.
+ */
+export type NewMusicStep = 'serve' | 'serve+rebuild' | 'build' | 'refuse';
+export function newMusicStep(o: {
+  now: number;
+  builtAt: number | null;
+  failedAt: number;
+  inFlight: boolean;
+  freshMs: number;
+  retryMs: number;
+}): NewMusicStep {
+  const retryDue = o.now - o.failedAt > o.retryMs;
+  if (o.builtAt !== null) {
+    return o.now - o.builtAt > o.freshMs && !o.inFlight && retryDue ? 'serve+rebuild' : 'serve';
+  }
+  return o.inFlight || retryDue ? 'build' : 'refuse';
 }
 
 /**
