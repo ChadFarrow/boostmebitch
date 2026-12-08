@@ -329,7 +329,7 @@ await send('Page.navigate', { url: `${APP}/?playlist=${encodeURIComponent(PLAYLI
 const rows = await until(`() => document.querySelectorAll('${BOOST_ROW}').length`, 60000);
 t.ok('the playlist rows render', rows >= 4, `saw ${rows}`);
 await js(`(() => {
-  const li = [...document.querySelectorAll('ul.divide-y > li')].filter((r) => r.querySelector('button.btn-bolt'))[0];
+  const li = [...document.querySelectorAll('ul.divide-y > li')].filter((r) => r.querySelector('button.btn-bolt-soft'))[0];
   li.querySelector('button').click();
 })()`);
 t.ok('the player\'s BOOST is live once the track\'s payee is read',

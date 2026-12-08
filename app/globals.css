@@ -183,11 +183,14 @@ body::before {
            active:translate-y-px;
     font-variant-emoji: text;
   }
-  /* "Active / current" variant of .btn-bolt — amber outline + faint wash +
-     amber text, transparent-ish so the amber reads on the dark page. Used for a
-     toggle whose ON state is the current item (e.g. the detail-view
-     PLAY→PAUSE/RESUME button): layering text-bolt over .btn's solid bg-bone gave
-     muddy amber-on-cream, unreadable in dark mode. */
+  /* The QUIET bolt button: amber outline + faint wash + amber text, so the
+     amber reads on the dark page without a fill. It is the BOOST that repeats
+     on every episode and track row (<EpisodeList>): a filled .btn-bolt on each
+     row put five to seven yellow blocks on one phone screen, and the show's own
+     BOOST and the player's could not stand out (UI review, 2026-12-08,
+     finding 4). The filled .btn-bolt stays for the ONE boost of an area. It was
+     first the "current" state of the episode page's PLAY, which is now the
+     player's filled white in every state. */
   .btn-bolt-soft {
     @apply inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-mono uppercase tracking-wider
            border border-bolt bg-bolt/10 text-bolt transition

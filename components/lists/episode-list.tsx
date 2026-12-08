@@ -1220,7 +1220,10 @@ export function EpisodeList({
                   type="button"
                   onClick={(ev) => { ev.stopPropagation(); void boostRow(e); }}
                   disabled={rowValue[e.id] === 'reading'}
-                  className="btn-bolt btn-compact self-center flex-shrink-0 min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0"
+                  // The quiet .btn-bolt-soft, not the filled .btn-bolt: this
+                  // BOOST repeats on every row, and the show's BOOST and the
+                  // player's are the filled ones (UI review, 2026-12-08).
+                  className="btn-bolt-soft btn-compact self-center flex-shrink-0 min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0"
                   title={rowBoostLabel(rowValue[e.id])}
                   aria-label={rowBoostLabel(rowValue[e.id])}
                 >
