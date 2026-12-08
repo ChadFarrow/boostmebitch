@@ -50,7 +50,8 @@ export const MUSICL_PUBLISHER_URL =
  * APP a playlist was made on (`COMMUNITY_PLAYLIST_APPS`, below), never by the
  * host of its feed: three entries live on cdn.kolomona.com and one on
  * ericpp.github.io, and every one of them is a v4vmusic.com playlist — its
- * public list names all 17 (measured 2026-12-04).
+ * public list names all 17 (measured 2026-12-04). The two podtunes.app charts
+ * (added 2026-12-08) are the second app's.
  *
  * **The page reads the whole list in ONE request** (`/api/curated-playlists`),
  * which resolves it on the server and is shared through the CDN. It used to be
@@ -122,6 +123,28 @@ export const COMMUNITY_PLAYLIST_URLS: readonly string[] = [
   'https://cdn.kolomona.com/podcasts/lightning-thrashes/playlists/best-of-lightning-thrashes-playlist-rss.xml',
   // "Boostagram Ball Playlist 1 to 25" — 278 tracks.
   'https://cdn.kolomona.com/podcasts/lightning-thrashes/playlists/001-to-025-boostagram-ball-playlist.xml',
+  // The two podtunes.app charts (Chad, 2026-12-08: "see if we can maybe add
+  // those to the community playlist ... if they're actual playlist"). Both are
+  // musicL feeds of remote items with a fixed <podcast:guid>, built by podtunes
+  // from its listeners' boosts and downloads and rebuilt every Friday 00:00 UTC,
+  // so the tracks change weekly and the URL and guid stay. Neither is in Podcast
+  // Index (measured 2026-12-08), so each row is an RSS preview. Their group is
+  // podtunes.app (`PODTUNES_PLAYLIST_URLS`, below), never v4vmusic.com.
+  // "podtunes Charts – Top 100 Tracks" — 77 tracks on 2026-12-08.
+  'https://podtunes.app/api/public/charts/tracks.xml',
+  // "podtunes Charts – Top 50 Singles" — 32 tracks on 2026-12-08.
+  'https://podtunes.app/api/public/charts/singles.xml',
+];
+
+/**
+ * The entries of `COMMUNITY_PLAYLIST_URLS` that were made on podtunes.app: its
+ * own group on `/playlists`. Each one is ALSO in that list, because the route
+ * and the search roster read only that list; `check:community` fails when an
+ * entry here is missing there, or a curated feed sits in two apps.
+ */
+const PODTUNES_PLAYLIST_URLS: readonly string[] = [
+  'https://podtunes.app/api/public/charts/tracks.xml',
+  'https://podtunes.app/api/public/charts/singles.xml',
 ];
 
 /**
@@ -185,9 +208,9 @@ export interface PlaylistApp {
  * playlists. A row is matched to its app by `feedUrlKey`, because Podcast Index
  * hands back its own spelling of a URL (`groupCommunityRows`).
  *
- * **A third app:** add an entry with its own `urls`, add those URLs to
+ * **Another app:** add an entry with its own `urls`, add those URLs to
  * `COMMUNITY_PLAYLIST_URLS` (the route and the search roster read only that
- * list), and give v4vmusic.com its own list without them. Keep
+ * list), and leave them out of v4vmusic.com's list, as podtunes.app's are. Keep
  * `COMMUNITY_PLAYLIST_URLS` an array of quoted strings:
  * `scripts/e2e-device-favorites.mjs` reads it as text, by position.
  */
@@ -200,7 +223,16 @@ export const COMMUNITY_PLAYLIST_APPS: readonly PlaylistApp[] = [
     // nothing is written to v4vmusic.com). `/playlists/new`, `/create` and
     // `/my-playlists` all 404.
     makeUrl: 'https://v4vmusic.com/playlists',
-    urls: COMMUNITY_PLAYLIST_URLS,
+    urls: COMMUNITY_PLAYLIST_URLS.filter((u) => !PODTUNES_PLAYLIST_URLS.includes(u)),
+  },
+  {
+    id: 'podtunes',
+    name: 'podtunes.app',
+    // Its "Your playlists" tab makes one: "Build your own mixes: create a
+    // playlist here or pick 'Add to playlist' on any track" (its page bundle,
+    // read 2026-12-08; nothing written there). `/playlists/new` and `/create` 404.
+    makeUrl: 'https://podtunes.app/playlists',
+    urls: PODTUNES_PLAYLIST_URLS,
   },
 ];
 
