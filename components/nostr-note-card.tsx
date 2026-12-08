@@ -469,7 +469,8 @@ function NoteCardImpl({
             href={`https://njump.me/${encodeURIComponent(note.npub)}`}
             target="_blank"
             rel="noopener noreferrer"
-            className="font-display text-sm text-bone hover:text-bolt truncate"
+            // `py-0.5`: a 24px target (WCAG 2.5.8), it was 20 (UI review, 2026-12-08).
+            className="font-display text-sm text-bone hover:text-bolt truncate py-0.5"
             title={note.npub}
           >
             {name}
@@ -642,7 +643,11 @@ function NoteCardImpl({
           />
         ) : null}
 
-        <div className="flex items-center gap-3 mt-2 text-[11px] flex-wrap">
+        {/* Every action here is at least 24px tall (WCAG 2.5.8): at 11px they
+            were 17px, so "view on nostr →" and each signed-in action fell under
+            the floor (UI review, 2026-12-08, finding 11). The row was already
+            8px clear of the card above it; it grows 7px. */}
+        <div className="flex items-center gap-3 mt-2 text-[11px] flex-wrap [&>a]:inline-flex [&>a]:items-center [&>a]:min-h-6 [&>button]:inline-flex [&>button]:items-center [&>button]:min-h-6">
           {identity ? (
             <>
               <button

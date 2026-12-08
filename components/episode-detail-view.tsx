@@ -295,14 +295,16 @@ export function EpisodeDetailView() {
                 that this line acts: a phone has no hover (docs/ui.md, "What
                 makes a control look like a control"). `py-1` makes the
                 target 24px at text-xs (WCAG 2.5.8); it replaces `mt-1`, so the
-                name sits where it did. The accessible name keeps the visible
+                name sits where it did. `.hit-44` makes the touch target 44px
+                tall without moving anything: the title above and the date
+                line below are not controls (UI review, 2026-12-08). The accessible name keeps the visible
                 text and adds the noun, e.g. "Open album that lasts forever".
                 No title, no button: an empty one is a focus stop with no name. */}
             {podcast.title ? (
               <button
                 type="button"
                 onClick={() => backOr({ selectedEpisode: null }, closeEpisode)}
-                className="btn-inline block max-w-full text-left break-words py-1 text-xs sm:text-sm text-muted [@media(hover:hover)]:hover:text-bone"
+                className="btn-inline hit-44 block max-w-full text-left break-words py-1 text-xs sm:text-sm text-muted [@media(hover:hover)]:hover:text-bone"
                 aria-label={`Open ${targetWord('feed', podcast).toLowerCase()} ${podcast.title}`}
               >
                 {podcast.title}

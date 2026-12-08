@@ -783,7 +783,10 @@ export function EpisodeList({
                 <button
                   type="button"
                   onClick={() => setValueOpen((v) => !v)}
-                  className="stamp text-bolt border-bolt/60 hover:bg-bolt/10 transition cursor-pointer"
+                  // `min-h-6`: 24px (WCAG 2.5.8); it was 21 (UI review, 2026-12-08).
+                  // Not 44: on an album it sits 8px under ♡ ARTIST and 12px over
+                  // BOOST, so a larger hit area would take a strip of each.
+                  className="stamp min-h-6 text-bolt border-bolt/60 hover:bg-bolt/10 transition cursor-pointer"
                   aria-expanded={valueOpen}
                   title={valueOpen ? 'Hide split details' : 'Show split details'}
                 >
