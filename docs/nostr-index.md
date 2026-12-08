@@ -349,8 +349,8 @@ sampled from the log between 2026-09-05 and 2026-09-18.
 
 Two rules now, both in `src/indexer.ts`:
 
-- **Every filter of a group rides ONE REQ** (`subscribeFilters`, over
-  `subscribeMap`): 14 per relay, `PLANNED_SUBS_PER_RELAY`, which
+- **Every filter of a group rides ONE REQ** (`subscribeFilters`, one
+  `relaySubscription` per relay): 14 per relay, `PLANNED_SUBS_PER_RELAY`, which
   `check-indexer.mjs` holds at least two under `RELAY_SUB_CAP` for the ping
   and a backfill page. Each relay gets its own copy of each filter, because
   nostr-tools writes a reconnect's `since` INTO the filter object.
@@ -365,6 +365,57 @@ tracked REQ is 100,590 bytes, under `MAX_REQ_BYTES`. So raising `PUBKEY_CHUNK`,
 axes. `check-indexer.mjs` drives a full-size index against a mock relay that
 enforces both limits (`startMockRelay(…, { maxSubsPerConnection,
 maxMessageBytes })`); the previous code fails it with 35 refusals.
+
+## A relay can CLOSE what it cannot afford, and it closes the same REQ again
+
+relay.damus.io meters the bytes it DELIVERS per client IP (damus-io/noteguard
+`read_bandwidth`, 1,048,570 bytes a minute, one bucket across reconnects). Its
+source answers a REQ opened while the bucket holds under 512 bytes with
+`CLOSED "ERROR: rate-limited: ..."`, and stops a replay it cannot afford; one
+probe on 2026-12-01 also got a CLOSED, with a retry hint, 1.3 s into a large
+replay. One core REQ with no `since` replays 1.42 MB of stored notes and one
+tracked REQ 1.88 MB (measured on relay.primal.net, 2026-12-01), so the first REQ
+empties the bucket and the REQs after it are closed as they open. A damus that
+answers new connections 503 (seen the same day) loses the REQ at `ensureRelay`
+instead, with the same result. nostr-tools deletes a CLOSED subscription, and
+`subscribeMap` reported a close only when EVERY relay of a group had closed, so
+nothing logged one relay's close: `/health` named damus in
+`relaysWithoutSubscriptions` from the 2026-12-01 deploy on, and the watchdog
+re-sent the same REQs, with no `since`, every two minutes. The live indexer's
+closes were never logged, so the deploy log of the fix is their first record.
+A zero-delivery REQ (`{ids:[…], limit:0}`) costs no budget, so it is how to
+probe damus's admission without spending the bucket.
+
+Three rules now, in `relaySubscription` (`src/indexer.ts`):
+
+- **Each relay's subscription is its own**, so one relay's close is seen. The
+  relays of a group share one `alreadyHaveEvent`, so an event is still parsed
+  and verified once.
+- **A close this process did not make is logged and asked again** after
+  `INDEX_RELAY_RETRY_MS` (30 s, then 1 and 2 min). After a relay's CLOSED the
+  re-ask carries a `since` ten minutes before the closed REQ was sent: history
+  that relay did not deliver comes from the others and from backfill. A REQ
+  that never reached the relay (no connection) is asked again unchanged, so a
+  relay down at boot still replays its history when it comes back.
+- **The watchdog leaves a relay with a re-ask waiting alone**: its rebuild from
+  scratch would send that relay, at once, the replay it just closed.
+
+The whole subscription set, asked with the re-ask's `since` (now − 630 s),
+replayed 13,569 bytes on relay.primal.net (2026-12-01). A tracked or reply
+rebuild still sends every relay its REQs with no `since`, so a short drop in
+damus's count after a `tracked subscriptions rebuilt` line is expected; a
+`closed it` line for the same group at every backoff step is not, and means the
+window is too wide.
+
+`relaysWithoutSubscriptions` names only a relay holding NONE; a partial loss
+shows as a lower count in `subscriptionsByRelay`. That count includes what a
+DOWN relay holds for its reconnect, so read it with `relaysDown`. `check-indexer.mjs` drives a
+budgeted mock relay (`readBudget`) beside a healthy one and one that refuses
+every connection at start (`refuse(true)`), then drops the budgeted relay's
+sockets and refuses its reconnect, and a second index beside a relay that closes
+every REQ (`readBudget: { bytes: 0 }`) checks the watchdog leaves it to its
+re-ask. The previous code never holds the core group on the budgeted relay
+again (13 failures); without the watchdog's exclusion, 3.
 
 ## A deletion can arrive before its note
 

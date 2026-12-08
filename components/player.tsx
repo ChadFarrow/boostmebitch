@@ -1,6 +1,7 @@
 'use client';
 import dynamic from 'next/dynamic';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import {
   createHtmlPortalNode,
   InPortal,
@@ -23,9 +24,9 @@ import { serverAnswers, useNextProbe } from './player/use-next-probe';
 import { useAndroidSessionKeeper } from './player/use-android-session-keeper';
 import { closePlayer, usePlayerHistory } from './player/use-player-history';
 import { fmt } from '@/lib/format';
-import { valueNotRead, artGateOpen, boostButtonTitle, boostGate, canPlayNativeHlsAudio, epKey, isHlsUrl, pickVideoAlternate, pipNeedsOwnButton, pipSupported, playableAhead, playsAsTracks, togglePip, advanceBeforeEnd, splitAtPosition } from '@/lib/util';
+import { valueNotRead, artGateOpen, boostButtonTitle, boostGate, canPlayNativeHlsAudio, epKey, isHlsUrl, pickVideoAlternate, pipNeedsOwnButton, pipSupported, playableAhead, playsAsTracks, togglePip, advanceBeforeEnd, splitAtPosition, backgroundPausesVideo, inPictureInPicture } from '@/lib/util';
 import { useChapters, chapterUrlFor, chapterState, buildChapterNav } from '@/lib/chapters';
-import { useResolvedSplits, splitArtAt, nowPlayingArt } from '@/lib/track-art';
+import { useResolvedSplitsRead, splitArtAt, nowPlayingArt } from '@/lib/track-art';
 import { startStreamingEngine, stopStreamingEngine } from '@/lib/v4v/streaming';
 import { startLiveValueWatcher, stopLiveValueWatcher } from '@/lib/v4v/live-value';
 import { downloadManager } from '@/lib/downloads/download-manager';
@@ -51,10 +52,12 @@ import { FullscreenPlayer, warmPlayerPanes } from './fullscreen-player';
 import { PodcastCover } from './podcast-cover';
 import { TransportControls } from './transport-controls';
 import { SpeedButton } from './player/speed-button';
-import { VideoToggle } from './video-toggle';
+import { VideoToggle, hlsJsFirstHere } from './video-toggle';
 import { LiveEdge } from './player/live-edge';
+import { VolumeControl } from './player/volume-control';
 import { PlaySource, type PlaySourceKind } from './player/play-source';
 import { liveLag, behindToShow, type LiveAnchor } from '@/lib/live-lag';
+import { liveStartDepth, latchLiveDepth, liveRebufferGoal, liveHoldDone, liveBufferAhead, liveInGap, LIVE_HOLD_START_SEC, LIVE_HOLD_REARM_SEC } from '@/lib/live-start';
 
 /** How long the now-playing art must hold still before the OS is told about it.
  *  Long enough that a run of ⏭ presses issues no lock-screen fetch at all —
@@ -157,7 +160,17 @@ function playOrPark(el: HTMLMediaElement, park: () => void): void {
  *   A newer load plays by itself and a `pause()` has already paused, so an
  *   abort is never a reason to pause the store.
  *
- * The last two predate the skip: a tap on another track after a dead one
+ * - A `NotSupportedError` for a call made on an element with NO source. A
+ *   download's bytes attach asynchronously, so the play effect's `play()` can
+ *   run first, on an empty element; the refusal it gets is about the source
+ *   attached after it, and `attach`'s own `play()` reports on that source. It
+ *   paused the stream that a refused parts file falls back to (`localFailedKey`):
+ *   the fallback parks the element (`src` empty again), so the empty-source call
+ *   read as current. Measured 2026-12-06: `src.localfail`, two
+ *   `play.err name=NotSupportedError`, `want playing=0`, the stream at 0:00
+ *   under ▶.
+ *
+ * The middle two predate the skip: a tap on another track after a dead one
  * loaded it paused. A refusal for the item and source on screen —
  * `NotAllowedError`, `NotSupportedError` — still pauses, as before.
  */
@@ -165,6 +178,7 @@ function pauseIfStillCurrent(el: HTMLMediaElement, key: string | null): (e: unkn
   const src = el.src;
   return (e: unknown) => {
     if (e instanceof DOMException && e.name === 'AbortError') return;
+    if (!src && e instanceof DOMException && e.name === 'NotSupportedError') return;
     if (el.src !== src) return;
     const now = useApp.getState().current;
     if (key && now && epKey(now.episode) !== key) return;
@@ -190,6 +204,15 @@ const RESTORE_MAX_TRIES = 3;
 /** The item a `<PlaySource>` answer belongs to — the source effect's own deps. */
 const playSourceKey = (ep: Pick<Episode, 'id' | 'enclosureUrl'>) => `${ep.id}\n${ep.enclosureUrl}`;
 
+/** Whether `el.currentTime` is the element's real position. Before its
+ *  `loadedmetadata` an element reads 0 while `armStartSeek` still waits to seek
+ *  it to the stored position, so a hide or a return in that moment would write
+ *  0 and start the other element at the top. 0 itself is never worth writing:
+ *  the stored position is already there or near it. */
+function positionIsReal(el: HTMLMediaElement): boolean {
+  return el.readyState >= 1 && el.currentTime > 0;
+}
+
 export function Player() {
   // Per-field selectors, not a bare `useApp()`. In zustand v5 a selector-less
   // call re-renders on EVERY store write; <Player> is mounted in the root
@@ -213,6 +236,8 @@ export function Player() {
   const handlePlaybackEnded = useApp((s) => s.handlePlaybackEnded);
   const setPlayerExpanded = useApp((s) => s.setPlayerExpanded);
   const playbackRate = useApp((s) => s.playbackRate);
+  const muted = useApp((s) => s.muted);
+  const volume = useApp((s) => s.volume);
   const musicHold = useApp((s) => s.musicHold);
   const audio = useRef<HTMLAudioElement | null>(null);
   const video = useRef<HTMLVideoElement | null>(null);
@@ -324,6 +349,45 @@ export function Player() {
    * and bumps the nonce; that is the one path here, and it fires once per url.
    */
   const nativeHlsFailedUrl = useRef<string | null>(null);
+  /**
+   * The episode (`epKey`) whose downloaded file, stored as PARTS, the element
+   * refused: its next source is the network. `onMediaError` sets it and bumps
+   * `reloadNonce`, once per episode; the source effect then streams, and clears
+   * it when another episode attaches. The record is kept — a refusal can be
+   * one-off (WPE answered error 4 on a first play now and then, on the Cache
+   * path too, docs/downloads.md "What a download costs in memory") — so the next
+   * play of the episode tries its file again. A download stored the old way
+   * (one Cache API entry) shows the error as before.
+   */
+  const localFailedKey = useRef<string | null>(null);
+  /**
+   * The reverse hand-off, desktop Chromium only (`hlsJsFirst`): a live stream
+   * hls.js could not load AT ALL goes back to Chrome's own player. hls.js
+   * fetches over CORS and Chrome's media element does not, so a stream host
+   * that sends no `Access-Control-Allow-Origin` (or an `http:` playlist on a
+   * host that also answers on https: Chrome upgrades a media element's request
+   * to https and blocks hls.js's fetch as mixed content) played in Chrome before
+   * desktop Chromium moved to hls.js, and after it would only retry (the
+   * review of #817). Only before the first fragment buffers, and only when the
+   * request got no HTTP status (CORS, mixed content and a dead network all read
+   * `0`): a 404 from a broadcast that has not started keeps hls.js's retries.
+   * Keyed by URL and set once, like `nativeHlsFailedUrl`, so the two cannot
+   * ping-pong: a stream both players refuse ends on hls.js's retry ladder.
+   */
+  const hlsJsFailedUrl = useRef<string | null>(null);
+  /**
+   * The item whose <video> was moved to the <audio> because the app went to
+   * the background, or null. A ROUTING override, never a write to `videoMode`:
+   * the store's switch still says what the listener chose, so the picture
+   * comes back on return, and it is keyed to the ITEM, so an item that changes
+   * while the phone is in a pocket can never inherit it (a stale `videoMode`
+   * on an item with no video alternate is a black box with no audio).
+   * Set by the hide handler below, cleared by `handBackVideo` on return.
+   */
+  const [bgAudioKey, setBgAudioKey] = useState<string | null>(null);
+  const bgAudioKeyRef = useRef(bgAudioKey);
+  bgAudioKeyRef.current = bgAudioKey;
+  const wantVideo = videoMode && !(current && bgAudioKey === epKey(current.episode));
   const isHls = isHlsUrl(current?.episode.enclosureUrl);
   const videoAlt = current ? pickVideoAlternate(current.episode) : undefined;
   // A LIVE STREAM PLAYS ON THE <audio> WHERE THE BROWSER CAN, UNTIL THE
@@ -336,15 +400,24 @@ export function Player() {
   // stream starts on audio. A native refusal (`nativeHlsFailedUrl`) sends the
   // url to hls.js, which is the <video>, and the reload nonce that sets it
   // re-renders this.
+  //
+  // DESKTOP CHROMIUM TAKES HLS.JS FOR A LIVE STREAM (`liveHlsPrefersHlsJs`,
+  // lib/live-start.ts; Chad, 2026-12-05): its own HLS player has no
+  // `seekable` window, so the start depth and the rebuffer hold cannot reach
+  // it. hls.js is the <video>, as in Firefox, so the picture tile shows there
+  // as it does in Firefox. Android and Apple WebKit keep the native <audio>.
+  // The same test hides <VideoToggle> there (`hlsJsFirstHere`).
+  const hlsJsFirst = isHls && hlsJsFirstHere() && hlsJsFailedUrl.current !== current?.episode.enclosureUrl;
   const hlsOnAudio = isHls
-    && !videoMode
+    && !wantVideo
+    && !hlsJsFirst
     && canPlayNativeHlsAudio()
     && nativeHlsFailedUrl.current !== current?.episode.enclosureUrl;
   // The URL that should play through the <video>, if any. Live HLS wins; else
   // the chosen video alternate when the user toggled video on.
   const videoUrl = isHls
     ? (hlsOnAudio ? undefined : current?.episode.enclosureUrl)
-    : videoMode && videoAlt
+    : wantVideo && videoAlt
       ? videoAlt.source
       : undefined;
   const isVideo = !!videoUrl;
@@ -402,6 +475,163 @@ export function Player() {
   };
   /** ⏭ GO LIVE — the same reconnect a resume from pause makes (below). */
   const goLive = () => setReloadNonce((n) => n + 1);
+
+  /**
+   * A — THE START DEPTH (lib/live-start.ts): how far behind the live edge this
+   * source starts, and the playlist's target duration, as the hls.js branch of
+   * the source effect last read them. 0 until a live playlist is read, and
+   * reset by every source. B reads both for its goal.
+   */
+  const liveDepth = useRef(0);
+  const liveTd = useRef(0);
+  /**
+   * A on a NATIVE element (Safari and every iPhone browser): there is no
+   * playlist to configure, so the start is a seek back on the first `playing`
+   * — never earlier, because an iPhone loses a seek made on an element that is
+   * not playing yet (`armStartSeek`). Armed by the source effect, spent by the
+   * first try. Chrome's own HLS player reports an EMPTY `seekable` on a live
+   * stream (measured 2026-12-05, zap.stream), so there the try finds no
+   * window and changes nothing: detected on `seekable`, never on the browser.
+   */
+  const liveSeekArmed = useRef(false);
+  const deepenNativeLiveStart = (el: HTMLMediaElement) => {
+    if (!liveSeekArmed.current || !isLiveRef.current || !isHlsRef.current || hls.current) return;
+    liveSeekArmed.current = false;
+    // Not on a hidden page. Every re-source arms this (the hide hand-off, a
+    // lock-screen ▶), and a jump on a locked phone is not something anybody
+    // has tested. What a hidden start costs is the browser's own depth.
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+    // An HLS file that is NOT live (an episode's VOD playlist) has a finite
+    // duration: a resume near its end must not jump back. A live stream reads
+    // Infinity.
+    if (Number.isFinite(el.duration)) return;
+    const s = el.seekable;
+    if (!s.length) return;
+    const start = s.start(0);
+    const end = s.end(s.length - 1);
+    const depth = liveStartDepth(end - start, 0);
+    const target = end - depth;
+    // Only ever BACK, and only when it is worth an audible jump.
+    if (!(target >= start) || el.currentTime - target < 2) return;
+    const src = el.currentSrc;
+    const tag = el === video.current ? 'v' : 'a';
+    const seekTo = (to: number) => {
+      markDeliberateSeek();
+      lastGoodPos.current = to;
+      // The depth was chosen, so it is not "behind": the clock starts again
+      // where the seek lands. On `seeked`, not the next `playing`: a seek that
+      // lands inside the buffer fires no `playing`, and the row would stay
+      // without a clock until the next stall. GO LIVE re-runs the source and
+      // lands at the same depth, so this keeps that button honest too.
+      liveAnchor.current = null;
+      el.addEventListener('seeked', () => { if (el.currentSrc === src) anchorLiveClock(el); }, { once: true });
+      el.currentTime = to;
+    };
+    seekTo(target);
+    liveDepth.current = depth;
+    logPlayback('live.depth', { el: tag, depth: Math.round(depth), win: Math.round(end - start) });
+    // Checked once more, never looped: a seek the element dropped is tried a
+    // second time, and then the start is what it is. Bound to THIS source: an
+    // item that changed inside the 2 s is not this one's to move.
+    window.setTimeout(() => {
+      if (el.currentSrc !== src || Number.isFinite(el.duration) || el.paused || !el.seekable.length) return;
+      const endNow = el.seekable.end(el.seekable.length - 1);
+      if (endNow - el.currentTime < depth - 4 && el.currentTime - (endNow - depth) >= 2) {
+        seekTo(endNow - depth);
+        logPlayback('live.depth', { el: tag, retry: 1 });
+      }
+    }, 2000);
+  };
+
+  /**
+   * B — THE REBUFFER HOLD (lib/live-start.ts): a live stream on hls.js that ran
+   * dry waits until `liveRebufferGoal` seconds are buffered before it plays on,
+   * so a connection slower than the stream gives ONE longer pause rather than a
+   * dropout every segment. The `N s behind · GO LIVE` row then says what the
+   * pause cost.
+   *
+   * - The ELEMENT is paused, never the store. The store pause sets
+   *   `pausedLive`, and the next play would re-source and throw away the very
+   *   buffer the hold waited for. The transport keeps ❚❚ and the mini-bar its
+   *   buffering line, because `stalled` stays true until the next `playing`.
+   * - hls.js only. A native element (every iPhone browser) is left to its own
+   *   rebuffering: a page in the background runs only while its element plays,
+   *   so a programmatic pause on a locked phone could end the audio for good.
+   *   For the same reason no hold starts on a hidden page.
+   * - Never at the start: the first `playing` of a source has not happened yet
+   *   (`liveAnchor` is null), and a start already waits for its first segment.
+   * - Only when the buffer ran out under the play head: under
+   *   `LIVE_HOLD_START_SEC` ahead, measured across hairline holes
+   *   (`liveBufferAhead`). `noteStarvation` asks for exactly 0, and hls.js
+   *   fires `waiting` with a sliver left, so that test never saw these stalls
+   *   (measured: 30 stalls in 75 s on a link at 0.7×, none counted). A play
+   *   head outside every buffered range (null) is a gap, and hls.js's gap
+   *   controller skips it only on an element that is playing.
+   * - It ends on the goal, on `LIVE_HOLD_MAX_MS`, on a pause, on any new
+   *   source, and at once when the page hides. The foreground nudge stands
+   *   down while it runs.
+   * - After a hold that ran to its ceiling, no new one until the play head has
+   *   moved `LIVE_HOLD_REARM_SEC`. A stream that sends nothing would otherwise
+   *   cycle: the ceiling plays, `waiting` fires at once, a new hold starts,
+   *   every 15 s, each one two more lines in a 150-line log.
+   */
+  const liveHoldSpentAt = useRef<number | null>(null);
+  const liveHold = useRef<{ el: HTMLMediaElement; timer: ReturnType<typeof setInterval>; onHide: () => void } | null>(null);
+  // Only for the mini-bar's line: a hold ends by itself, so it must not say
+  // "press play to retry" (`stallLine`).
+  const [liveHolding, setLiveHolding] = useState(false);
+  const endLiveHold = (playOn: boolean) => {
+    const h = liveHold.current;
+    if (!h) return;
+    clearInterval(h.timer);
+    document.removeEventListener('visibilitychange', h.onHide);
+    liveHold.current = null;
+    setLiveHolding(false);
+    if (playOn && isPlayingRef.current) playOrPark(h.el, () => setPlaying(false));
+  };
+  const maybeHoldLive = (el: HTMLMediaElement) => {
+    if (liveHold.current || !isLiveRef.current || !hls.current || !isPlayingRef.current) return;
+    if (!liveAnchor.current) return;
+    if (liveHoldSpentAt.current !== null && el.currentTime < liveHoldSpentAt.current + LIVE_HOLD_REARM_SEC) return;
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+    const goal = liveRebufferGoal(liveDepth.current, liveTd.current);
+    if (goal <= 0) return;
+    const left = liveBufferAhead(el.buffered, el.currentTime);
+    if (left === null || left >= LIVE_HOLD_START_SEC) return;
+    const since = performance.now();
+    el.pause();
+    // The buffering line, for the whole hold: `playing` clears it.
+    setStalled(true);
+    setLiveHolding(true);
+    logPlayback('live.hold', { goal });
+    const onHide = () => {
+      if (document.visibilityState !== 'hidden') return;
+      logPlayback('live.play', { why: 'hidden' });
+      endLiveHold(true);
+    };
+    const timer = setInterval(() => {
+      if (!isPlayingRef.current || video.current !== el || !hls.current) { endLiveHold(false); return; }
+      const ahead = liveBufferAhead(el.buffered, el.currentTime);
+      const held = performance.now() - since;
+      // A gap is hls.js's gap controller's to step, and it does that only on
+      // an element that plays. A play head with nothing after it either is a
+      // jump back into a window that slid past it: hold for that one too
+      // (measured on a link at half speed, 2026-12-05: playing it at once
+      // stalled again within the second).
+      if (liveInGap(el.buffered, el.currentTime)) {
+        logPlayback('live.play', { why: 'gap', ms: Math.round(held) });
+        endLiveHold(true);
+      } else if (liveHoldDone(ahead, goal, held)) {
+        logPlayback('live.play', { ahead: Math.round((ahead ?? 0) * 10) / 10, ms: Math.round(held) });
+        liveHoldSpentAt.current = (ahead ?? 0) < goal ? el.currentTime : null;
+        endLiveHold(true);
+      }
+    }, 250);
+    document.addEventListener('visibilitychange', onHide);
+    liveHold.current = { el, timer, onHide };
+  };
+  // `<Player>` lives in the root layout: this runs at a page unload or a dev remount.
+  useEffect(() => () => endLiveHold(false), []); // eslint-disable-line react-hooks/exhaustive-deps
   // Set when the user pauses a live item; the signal that the next resume must
   // reconnect rather than continue. Cleared by the source effect, so the FIRST
   // play of an item takes the normal path (that effect owns that play).
@@ -540,6 +770,10 @@ export function Player() {
   const reconnectMsg = useRef<string | null>(null);
   // Watchdog for the foreground-resume nudge — see the visibilitychange effect.
   const resumeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Until this `performance.now()`, the foreground nudge stands down: the
+  // background hand-back has just re-sourced the <video>, and a fresh element
+  // that has not moved in 1.5 s is loading, not wedged.
+  const skipForegroundNudgeUntil = useRef(0);
   const isPlayingRef = useRef(isPlaying);
   isPlayingRef.current = isPlaying;
 
@@ -623,6 +857,14 @@ export function Player() {
     pausedLive.current = false;
     // A new source is a fresh connect: it is the new zero for "behind".
     liveAnchor.current = null;
+    // …and a new start depth: read again from this source's playlist (hls.js)
+    // or tried again on its first `playing` (native). A hold of the old source
+    // ends without playing it.
+    liveDepth.current = 0;
+    liveTd.current = 0;
+    liveSeekArmed.current = isLiveMedia;
+    liveHoldSpentAt.current = null;
+    endLiveHold(false);
     setLiveBehindSec(0);
     setAudioErr(null);
     reconnectMsg.current = null;
@@ -676,7 +918,11 @@ export function Player() {
       let cancelled = false;
       const nativeHls =
         el.canPlayType('application/vnd.apple.mpegurl') !== '' &&
-        nativeHlsFailedUrl.current !== url;
+        nativeHlsFailedUrl.current !== url &&
+        // Desktop Chromium's own player cannot start a live stream deeper or
+        // hold a stall (`hlsJsFirst`, above). An HLS video ALTERNATE is not
+        // `isHls` and keeps the native player.
+        !hlsJsFirst;
       if (nativeHls) {
         el.src = url;
         if (isPlayingRef.current) playOrPark(el, () => setPlaying(false));
@@ -690,9 +936,9 @@ export function Player() {
           // We're a *viewer* client, not the broadcaster: smooth playback beats
           // sub-second latency. `lowLatencyMode` loads `#EXT-X-PART` fragments
           // and hugged the live edge with a tiny buffer, so any jitter stalled
-          // playback; off, hls.js waits for whole segments, and a
-          // `liveSyncDurationCount` of 4 keeps a four-segment cushion in front
-          // of the play head.
+          // playback; off, hls.js waits for whole segments. A LIVE playlist's
+          // cushion is set in seconds by the `liveSyncDuration` getter below;
+          // `liveSyncDurationCount: 4` is what any other playlist falls back to.
           //
           // **DO NOT PUT `maxLiveSyncPlaybackRate` BACK.** It was here, set to
           // 1.5, with a comment claiming it "gently catches up instead of
@@ -769,11 +1015,57 @@ export function Player() {
             liveSyncDurationCount: 4,
             backBufferLength: 90,
             ignorePlaylistParsingErrors: true,
+            // No rendition larger than the box the picture is drawn in. The
+            // mini-bar's tile is 46 px, and without a cap hls.js picked
+            // zap.stream's 1080p rendition for it: 8.25 Mbit/s and 35% of a
+            // CPU core in Chrome, against 1.7 Mbit/s and 13% for Chrome's own
+            // player on the same stream (60 s each, 2026-12-05). Firefox paid
+            // that too. The cap rises when the fullscreen player draws it
+            // large (hls.js measures the element every second and refetches
+            // ahead at the new size); a box of 0 x 0 keeps the cap it had.
+            capLevelToPlayerSize: true,
             // A VOD rendition (an HLS `alternateEnclosure`) loads from where the
             // audio was, not from fragment 0; -1 is hls.js's own default.
             startPosition: startAt > 0 ? startAt : -1,
           });
           hls.current = inst;
+          // A — START IN SECONDS, NOT SEGMENTS (lib/live-start.ts). The depth
+          // is a GETTER on `config.liveSyncDuration`, which hls.js's latency
+          // controller reads every time it is asked for `liveSyncPosition`.
+          // An event listener is too late, and that was measured: the stream
+          // controller stores the start (`nextLoadPosition`) in
+          // `setStartPosition` BEFORE it fires LEVEL_UPDATED, so a
+          // `targetLatency` set there loaded the first segment 24 s behind and
+          // then SEEKED to the stored 4-segment start, 8 s behind (2026-12-05,
+          // e2e:livestart). At that call `latestLevelDetails` already holds the
+          // new playlist, so the getter answers in time. It is defined on the
+          // instance's config after construction because hls.js refuses a
+          // config that sets both `liveSyncDuration` and
+          // `liveSyncDurationCount`; the count stays as what a playlist that
+          // never says `live` (an HLS VOD) falls back to, and its truthy
+          // `userConfig` value is what makes the controller read this at all.
+          // `latchLiveDepth` keeps it steady across reloads. Nothing here calls
+          // `hls.targetLatency =`, the one writer, so a write is ignored.
+          let latched = 0;
+          Object.defineProperty(inst.config, 'liveSyncDuration', {
+            configurable: true,
+            enumerable: true,
+            get: () => {
+              const d = inst.latestLevelDetails;
+              if (!d?.live) return undefined;
+              latched = latchLiveDepth(latched, d.totalduration, d.targetduration);
+              return latched;
+            },
+            set: () => {},
+          });
+          inst.on(HlsLib.Events.LEVEL_UPDATED, (_e, { details }) => {
+            if (!details.live) return;
+            liveTd.current = details.targetduration;
+            const depth = inst.config.liveSyncDuration;
+            if (depth === undefined || depth === liveDepth.current) return;
+            liveDepth.current = depth;
+            logPlayback('live.depth', { el: 'v', depth: Math.round(depth), win: Math.round(details.totalduration), td: details.targetduration });
+          });
           inst.loadSource(url);
           inst.attachMedia(el);
           // Fatal hls.js errors used to freeze the stream until a hard page
@@ -789,10 +1081,14 @@ export function Player() {
           // a slow reconnect poll instead of hammering.
           let netRetries = 0;
           let mediaRetries = 0;
+          // Whether any fragment ever buffered: the hand-back to Chrome's own
+          // player (`hlsJsFailedUrl`) is only for a stream hls.js never loaded.
+          let everBuffered = false;
           const clearRecover = () => {
             if (recoverTimer.current) { clearTimeout(recoverTimer.current); recoverTimer.current = null; }
           };
           inst.on(HlsLib.Events.FRAG_BUFFERED, () => {
+            everBuffered = true;
             netRetries = 0;
             mediaRetries = 0;
             reconnectMsg.current = null;
@@ -804,6 +1100,18 @@ export function Player() {
             // the only clue to WHAT failed — surface it so a stuck stream is
             // diagnosable from the UI instead of reading as a silent black box.
             const detail = data.details ? ` (${data.details})` : '';
+            if (data.type === HlsLib.ErrorTypes.NETWORK_ERROR && hlsJsFirst && !everBuffered
+              && (data.response?.code ?? 0) === 0 && hlsJsFailedUrl.current !== url) {
+              // Chrome's own player may still play it (`hlsJsFailedUrl`).
+              hlsJsFailedUrl.current = url;
+              logPlayback('live.native', { why: data.details });
+              clearRecover();
+              inst.destroy();
+              if (hls.current === inst) hls.current = null;
+              setAudioErr(null);
+              setReloadNonce((n) => n + 1);
+              return;
+            }
             if (data.type === HlsLib.ErrorTypes.NETWORK_ERROR) {
               // Backoff 1s→15s so a longer dropout doesn't spin the network; no
               // hard give-up — keep retrying so the stream auto-resumes when the
@@ -934,8 +1242,12 @@ export function Player() {
      * `useState` AFTER playback began would re-run the effect, repoint `el.src`
      * and restart the episode from zero.
      */
-    // A live stream is never downloaded, so it never waits on hydration.
-    const localKey = isHlsUrl(episode.enclosureUrl) ? null : downloadManager.localKeyFor(episode);
+    // A live stream is never downloaded, so it never waits on hydration. A
+    // parts download the element just refused streams this once
+    // (`localFailedKey`); any other episode clears the mark.
+    const localFailed = localFailedKey.current === epKey(episode);
+    if (!localFailed) localFailedKey.current = null;
+    const localKey = isHlsUrl(episode.enclosureUrl) || localFailed ? null : downloadManager.localKeyFor(episode);
     if (localKey === null) {
       attach(episode.enclosureUrl);
     } else {
@@ -986,7 +1298,7 @@ export function Player() {
   // `enclosureUrl` is a dep as well as `id`: an episode object can be enriched
   // in place (`syncSelectedPodcast`, the /api/feed backfill) and a NEW url on
   // the same id must re-attach the source; an identical url never re-runs.
-  }, [current?.episode.id, current?.episode.enclosureUrl, videoMode, reloadNonce]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [current?.episode.id, current?.episode.enclosureUrl, wantVideo, reloadNonce]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Playback speed. Hydrated here rather than at store creation, which also
   // runs on the server. The show's own speed when it has one, else the global
@@ -994,6 +1306,25 @@ export function Player() {
   useEffect(() => {
     useApp.setState({ playbackRate: resolvePlaybackRate(useApp.getState().current) });
   }, []);
+
+  // Volume and mute (`<VolumeControl>`). The volume is hydrated here for the
+  // same reason as the speed. Both go on BOTH elements, not on the active one:
+  // `muted` and `volume` survive `load()`, so the element that takes over on a
+  // switch (📺 Video, a native HLS refusal, the background hand-back) already
+  // has them, and no re-source can bring the sound back by itself. Keyed on
+  // `hasCurrent` because the elements mount only with an item (`return null`
+  // below). Setting `volume` on iOS is ignored, not an error; the try is for a
+  // browser that throws on it.
+  useEffect(() => {
+    useApp.setState({ volume: storage.volume.get() });
+  }, []);
+  useEffect(() => {
+    for (const el of [audio.current, video.current]) {
+      if (!el) continue;
+      el.muted = muted;
+      try { el.volume = volume; } catch { /* read-only here */ }
+    }
+  }, [muted, volume, hasCurrent]);
 
   // Applies the speed to the active element. Declared AFTER the source effect
   // and keyed on the same deps, so it runs once the element has been
@@ -1024,7 +1355,7 @@ export function Player() {
       el.playbackRate = 1;
       if (rate !== 1) dropRefusedPlaybackRate(rate);
     }
-  }, [effectiveRate, current?.episode.id, current?.episode.enclosureUrl, videoMode, reloadNonce]);
+  }, [effectiveRate, current?.episode.id, current?.episode.enclosureUrl, wantVideo, reloadNonce]);
 
   // Streaming sats. The engine is a module singleton driven by its own 1 Hz
   // timer reading useApp.getState() — mounted from here because <Player> is the
@@ -1107,6 +1438,77 @@ export function Player() {
     setPosition(seekReq.t);
   }, [seekReq]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // A <VIDEO> KEEPS ITS SOUND WHEN THE APP LEAVES THE SCREEN. iOS pauses a
+  // backgrounded <video> that has a video track and lets an <audio> play on,
+  // so a listener who had 📺 Video on heard the show stop the moment they
+  // switched apps or locked the phone, while the same show on Audio kept
+  // going (Chad, iPhone, 2026-12-05). So on the way out the
+  // player moves the item to the audio route — the same re-source the Audio
+  // button makes, at the same position (a live item rejoins the live edge) —
+  // and on the way back it puts the picture back.
+  //
+  // INSIDE `flushSync`, SO THE <audio>'s `play()` RUNS IN THIS EVENT'S TASK.
+  // A plain state update renders in a later task, and on iOS that task may be
+  // the far side of the suspension. React flushes the effects of a sync render
+  // before `flushSync` returns, so the source effect has called `play()` by
+  // the time this handler ends (`e2e:bgvideo` asserts it). Whether iOS lets an
+  // element START in the background is the phone's to show; if it refuses,
+  // `pauseIfStillCurrent` pauses the store, the lock screen keeps the item, and
+  // one lock-screen play (a user gesture to WebKit) resumes it on the audio.
+  // Each hand-off writes `bg.audio` / `bg.video` to the playback log, so a bug
+  // report from the phone shows which it was.
+  //
+  // ONLY WHERE THE BROWSER PAUSES THE <video> (`backgroundPausesVideo`: iOS and
+  // iPadOS). A desktop tab and Android keep a hidden <video> playing, and a
+  // hand-off there would only add two gaps. Not when there is no audio route:
+  // a stream whose native HLS was refused (`nativeHlsFailedUrl`) plays only
+  // through hls.js, which is the <video>. Not in picture-in-picture, which
+  // already keeps playing.
+  useEffect(() => {
+    function onHide() {
+      if (document.visibilityState !== 'hidden') return;
+      const st = useApp.getState();
+      const cur = st.current;
+      if (!cur || !st.videoMode || !isVideoRef.current || !isPlayingRef.current) return;
+      if (!backgroundPausesVideo()) return;
+      const v = video.current;
+      if (!v || inPictureInPicture(v)) return;
+      const ep = cur.episode;
+      if (isHlsUrl(ep.enclosureUrl) && (!canPlayNativeHlsAudio() || nativeHlsFailedUrl.current === ep.enclosureUrl)) {
+        logPlayback('bg.audio', { skip: 'no-audio-route', item: playbackItemId(ep) });
+        return;
+      }
+      if (!isLiveRef.current && positionIsReal(v)) setPosition(v.currentTime);
+      logPlayback('bg.audio', { item: playbackItemId(ep), t: Math.round(v.currentTime) });
+      flushSync(() => setBgAudioKey(epKey(ep)));
+    }
+    document.addEventListener('visibilitychange', onHide);
+    return () => document.removeEventListener('visibilitychange', onHide);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /** Put the picture back after a background hand-off. True when it re-sourced
+   *  the <video> — the caller (`onForeground`) then leaves this return alone. */
+  const handBackVideo = useRef<() => boolean>(() => false);
+  handBackVideo.current = () => {
+    const key = bgAudioKeyRef.current;
+    if (key === null) return false;
+    // Cleared NOW, not at the next render: `focus` arrives on the same return,
+    // and a second pass would log and write the position twice.
+    bgAudioKeyRef.current = null;
+    const cur = useApp.getState().current;
+    const same = !!cur && epKey(cur.episode) === key;
+    logPlayback('bg.video', { same });
+    setBgAudioKey(null);
+    // An item that changed while hidden routes as it would anyway (its
+    // `videoMode` was reset on play): nothing is re-sourced, so the return is
+    // an ordinary one and the nudge below must still see it.
+    if (!same) return false;
+    // The <video> starts where the <audio> got to.
+    if (!isLiveRef.current && audio.current && positionIsReal(audio.current)) setPosition(audio.current.currentTime);
+    skipForegroundNudgeUntil.current = performance.now() + 5000;
+    return true;
+  };
+
   // Resume a live HLS stream when the tab comes back to the foreground. iOS
   // Safari suspends media loading while backgrounded; on return the <video> is
   // paused and stalled at a stale position (the live window has rolled past
@@ -1115,6 +1517,15 @@ export function Player() {
   useEffect(() => {
     function onForeground() {
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      // The background hand-back goes FIRST, in this listener rather than a
+      // second one, so no listener order can let the nudge below watch the
+      // <audio> the hand-back is about to empty — that read "not moving",
+      // and re-sourced the <video> a second time 1.5 s later.
+      if (handBackVideo.current()) return;
+      if (performance.now() < skipForegroundNudgeUntil.current) return;
+      // A rebuffer hold (B) paused the element on purpose and ends itself; a
+      // `focus` (a click back into the window) must not play it early.
+      if (liveHold.current) return;
       if (!isHlsRef.current || !isPlayingRef.current) return;
       const el = isVideoRef.current ? video.current : audio.current;
       if (!el) return;
@@ -1227,7 +1638,11 @@ export function Player() {
   // Space / k, ← / j, → / l — document-wide, guarded so a key pressed while
   // typing or on a focused control is left alone. See the hook.
   const togglePlay = useCallback(() => setPlaying(!isPlayingRef.current), [setPlaying]);
-  usePlayerHotkeys({ enabled: !!current, togglePlay, skipBy });
+  const toggleMute = useCallback(() => {
+    const { muted: m, setMuted } = useApp.getState();
+    setMuted(!m);
+  }, []);
+  usePlayerHotkeys({ enabled: !!current, togglePlay, skipBy, toggleMute });
 
   // Single chapters fetch for the whole player — passed down to <FullscreenPlayer>
   // so it isn't fetched twice. No-ops on an empty url (music/live/no tag). Above
@@ -1290,7 +1705,11 @@ export function Player() {
   // Two surfaces read the one fetch: the art below (the cover of whatever is
   // playing this second — the pre-recorded twin of the live block) and the
   // fullscreen player's Tracks list, which is the same windows enumerated.
-  const splits = useResolvedSplits(current?.episode);
+  // `splitsRead` keeps the read's state (undefined while out, null when it
+  // failed) for the splits row (`splitsShownAt`); everything else reads the
+  // plain list, exactly as `useResolvedSplits` returns it.
+  const splitsRead = useResolvedSplitsRead(current?.episode);
+  const splits = splitsRead ?? null;
   const splitArt = splitArtAt(splits, positionSec);
 
   // THE SONG'S LYRICS, inside a show. The window playing this second (the same
@@ -1489,6 +1908,9 @@ export function Player() {
   // because the modal's render below was gated on this surface's answer.
   const boost = boostGate(episode, podcast);
   const hasValue = boost.hasValue;
+  // BOOST is closed and will stay closed until something changes: no payee in
+  // the feed, or a read that failed. Not a read still in flight (`'pending'`).
+  const boostShut = !hasValue && boost.reason !== 'pending';
   const isLive = episode.liveStatus === 'live';
   // No mark on a live item: ● LIVE already says it comes over the network, and
   // it can never be a download (`isDownloadable` refuses every liveItem).
@@ -1571,7 +1993,10 @@ export function Player() {
   const miniStalled = stalled && !audioErr;
   // Short, so it fits both lines it can land on without truncating — a
   // truncated instruction is not an instruction.
-  const stallLine = '⋯ buffering — press play to retry';
+  // A rebuffer hold (B) plays on by itself, so it asks the listener to wait
+  // instead. Kept short: at 390 px the line shows about 23 characters, and
+  // "resumes by itself" was cut to "resumes b…" (the review of #814).
+  const stallLine = liveHolding ? '⋯ buffering — wait' : '⋯ buffering — press play to retry';
   const miniChapter = !miniStalled ? activeChapter?.title : undefined;
   // Below `sm:` the `N s behind` of <LiveEdge> folds into this line, the way
   // the buffering line does: at 390 px the row held `● LIVE 7 s behind
@@ -1765,6 +2190,23 @@ export function Player() {
   }
 
   function onMediaError(code: number | undefined) {
+    // A downloaded file stored as PARTS that the element refused: stream the
+    // episode instead, once (`localFailedKey`). Parked inside the error event
+    // for the reason the HLS hand-off below gives. Before the dead-item skip:
+    // a refused LOCAL file says nothing about the host's file.
+    const el = audio.current;
+    if (
+      !isVideoRef.current && el && localSrcRef.current && el.src === localSrcRef.current
+      && localFailedKey.current !== epKey(episode) && downloadManager.storedAsParts(episode)
+    ) {
+      localFailedKey.current = epKey(episode);
+      logPlayback('src.localfail', { el: 'a', err: code ?? 0, item: playbackItemId(episode) });
+      el.removeAttribute('src');
+      el.load();
+      setAudioErr(null);
+      setReloadNonce((n) => n + 1);
+      return;
+    }
     // A native-HLS refusal is not the end of the road — retry the same url
     // through hls.js first. `hls.current` is null exactly when the native branch
     // owns the element, and the url guard makes this fire once, so a genuinely
@@ -1774,6 +2216,23 @@ export function Player() {
     const url = videoUrl ?? episode.enclosureUrl;
     if (isHlsRef.current && !hls.current && url && nativeHlsFailedUrl.current !== url) {
       nativeHlsFailedUrl.current = url;
+      // PARK THE REFUSING ELEMENT NOW, inside its own `error` event — the
+      // source effect would do it a moment later, and that moment is the bug.
+      // The spec fires `error` and THEN rejects the element's pending `play()`
+      // promises with `NotSupportedError`, and `pauseIfStillCurrent` reads that
+      // as "this item cannot play" and pauses the store: the hand-off below put
+      // the url on hls.js, which buffered it into a <video> nothing ever
+      // started (readyState 4, paused, ▶ on the bar). Measured 2026-12-05 on a
+      // Stream Road broadcast Chrome refused natively — "I clicked on them,
+      // nothing happened". An element with no `src` is the "no longer holds
+      // the source it was called on" case `pauseIfStillCurrent` already
+      // ignores, for BOTH pending calls (the source effect's and the play
+      // effect's). `e2e:nativehls`.
+      const refused = isVideoRef.current ? video.current : audio.current;
+      if (refused) {
+        refused.removeAttribute('src');
+        refused.load();
+      }
       setAudioErr(null);
       setReloadNonce((n) => n + 1);
       return;
@@ -1869,10 +2328,13 @@ export function Player() {
             // a reconnect that is actually armed has a sentence parked in
             // `reconnectMsg`, so a normal buffer dip still says nothing about
             // the stream being unreachable.
-            onWaiting={(e) => { if (noteStarvation(e.currentTarget)) noteLiveGap(); }}
+            // B: a live stream on hls.js that ran dry holds for its rebuffer
+            // goal (`maybeHoldLive`); `waiting` only, because `stalled` is a
+            // claim about the fetch, not the buffer.
+            onWaiting={(e) => { if (noteStarvation(e.currentTarget)) noteLiveGap(); maybeHoldLive(e.currentTarget); }}
             onStalled={(e) => { if (noteStarvation(e.currentTarget)) noteLiveGap(); }}
             onProgress={(e) => sampleHeadroom(e.currentTarget)}
-            onPlaying={(e) => { setStalled(false); sampleHeadroom(e.currentTarget); anchorLiveClock(e.currentTarget); useApp.getState().clearAutoResume(); }}
+            onPlaying={(e) => { setStalled(false); sampleHeadroom(e.currentTarget); anchorLiveClock(e.currentTarget); deepenNativeLiveStart(e.currentTarget); useApp.getState().clearAutoResume(); }}
             onError={(e) => onMediaError(e.currentTarget.error?.code)}
           />
         </InPortal>
@@ -2012,7 +2474,7 @@ export function Player() {
           // means resuming with a warm buffer restores the art in the same tick
           // rather than blanking it for another 20 s of `timeupdate`s.
           onProgress={(e) => { if (!isVideoRef.current) sampleHeadroom(e.currentTarget); }}
-          onPlaying={(e) => { if (!isVideoRef.current) { setStalled(false); sampleHeadroom(e.currentTarget); anchorLiveClock(e.currentTarget); useApp.getState().clearAutoResume(); } }}
+          onPlaying={(e) => { if (!isVideoRef.current) { setStalled(false); sampleHeadroom(e.currentTarget); anchorLiveClock(e.currentTarget); deepenNativeLiveStart(e.currentTarget); useApp.getState().clearAutoResume(); } }}
           onError={(e) => { if (!isVideoRef.current) onMediaError(e.currentTarget.error?.code); }}
         />
         {/* Tighter padding and gap below sm:. At 390px the row has 358px to
@@ -2158,6 +2620,11 @@ export function Player() {
                 (its feed is read then), and it slid play/pause 197px left at
                 1440, measured. PiP appears on 📺 Video the same way. Chad,
                 2026-11-26: "layout: b" — play/pause stays in a fixed place. */}
+            {/* Mute (and from lg: the volume slider) — LEFT of the transport
+                for the reason above. Not below sm:, where the bar has no room
+                and the phone has volume keys; the fullscreen player's live rows
+                carry the mute there. */}
+            <VolumeControl className="hidden sm:inline-flex" />
             <VideoToggle className="hidden sm:inline-flex" />
             {pipOk && (
               <button
@@ -2186,11 +2653,20 @@ export function Player() {
                 track rows make — the word cost 104px of a 358px row and the
                 bolt already says "boost" everywhere else in this app. The
                 aria-label is REQUIRED, not decorative: `title` is not an
-                accessible name, so without it the mobile button is unlabelled. */}
+                accessible name, so without it the mobile button is unlabelled.
+
+                A CLOSED BOOST OPENS THE PLAYER, which says why in words
+                (`boostClosedLine`). This bar has no room for a sentence and a
+                phone never shows the title, so a disabled bolt here said
+                nothing, and a tap on it did nothing (Chad, 2026-12-07). Only a
+                read still in flight stays disabled: it answers within seconds.
+                `openBoost` is never reached without a payee — the modal
+                asserts `value!`. */}
             <button
-              onClick={openBoost}
-              disabled={!hasValue}
-              className="btn-bolt btn-compact flex-shrink-0 min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 disabled:opacity-40 disabled:cursor-not-allowed"
+              onClick={boostShut ? () => setPlayerExpanded(true) : openBoost}
+              disabled={!hasValue && !boostShut}
+              data-boost-shut={boostShut ? boost.reason : undefined}
+              className={`btn-bolt btn-compact flex-shrink-0 min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 disabled:opacity-40 disabled:cursor-not-allowed ${boostShut ? 'opacity-40' : ''}`}
               title={boostButtonTitle(boost, 'Episode')}
               aria-label={boostButtonTitle(boost, 'Episode')}
             >
@@ -2216,6 +2692,7 @@ export function Player() {
         artOk={artUsable}
         splitArt={splitArt}
         splits={splits}
+        splitsRead={splitsRead}
         pipAvailable={stagePipOk}
         onPip={requestPip}
         chapters={chapters}

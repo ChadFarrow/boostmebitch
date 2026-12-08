@@ -125,6 +125,11 @@ import {
   trimForQueue,
   readLiveRefresh,
   LIVE_REFRESH_WINDOW_MS,
+  packPlayList,
+  PLAY_LIST_CAP,
+  playListOf,
+  readPlayList,
+  restorePlayList,
 } from '../lib/util.ts';
 import { replayVectors } from './replay-vectors.mjs';
 
@@ -1195,6 +1200,201 @@ section('⏮/⏭ and the end of a track walk the PLAYING show\'s list (playingSh
   const invoke = (impl, x) => {
     try {
       return JSON.stringify(shape((impl === 'real' ? real : naive)[x.kind](...x.args)));
+    } catch (e) {
+      return `threw ${(e && e.message) || e}`;
+    }
+  };
+  replayVectors({ vectors: vv, invoke, fail: (msg) => { failures += 1; console.error(`  FAIL  ${msg}`); } });
+}
+
+// ---------------------------------------------------------------------------
+section('A resume keeps the list (playListOf, packPlayList, readPlayList, restorePlayList)');
+// ---------------------------------------------------------------------------
+// Chad, iPhone, 2026-11-30: after a break, Play on the mini player resumed the
+// last song ALONE — "I don't have Skip or back anymore … I can't continue my
+// shuffle." iOS discards a page in the background; the shuffle, `episodeQueue`
+// and `keptQueue` lived in memory, and `bmb:now_playing` holds one item. Now
+// `bmb:play_list` holds the list that owned it, and `revealNowPlaying` puts it
+// back beside the song.
+//
+// The naives are what shipped and what anybody writes first: no list at all
+// on a load (`restore` answers null), the list opened last whatever plays
+// (`of`), the state written as it is (`pack`, value blocks and show notes
+// included), and storage trusted as it is (`read`).
+{
+  const VAL = { model: { type: 'lightning', method: 'keysend' }, recipients: [{ name: 'a', type: 'node', address: 'STOREDVALUE', split: 100 }] };
+  const ALB = { id: 8001, podcastGuid: 'album-r', url: 'https://x.example/r.xml', medium: 'music', title: 'R', value: VAL };
+  const PL = { id: 8002, podcastGuid: 'playlist-r', url: 'https://x.example/pl.xml', medium: 'musicL', title: 'PL' };
+  const TALK = { id: 8003, podcastGuid: 'talk-r', url: 'https://x.example/t.xml', medium: 'podcast', title: 'T' };
+  const ep = (owner, i) => ({
+    id: owner.id * 10 + i, guid: `${owner.podcastGuid}-${i}`, podcastGuid: owner.podcastGuid, feedId: owner.id,
+    title: `t${i}`, enclosureUrl: `https://cdn.example/${owner.id}/${i}.mp3`,
+    description: 'LONGNOTES', value: VAL, valueTimeSplits: [{ startTime: 0, duration: 10, remotePercentage: 90, feedGuid: 'x', itemGuid: 'y' }],
+  });
+  const RA = [0, 1, 2, 3].map((i) => ep(ALB, i));
+  const RT = [0, 1, 2].map((i) => ep(TALK, i));
+  const SH = [2, 0, 3, 1].map((i) => ({ episode: RA[i], podcast: ALB }));
+  const FAV = [0, 1, 2].map((i) => ({ episode: { ...RA[i], id: -100 - i }, podcast: { id: 0, podcastGuid: `own-${i}`, title: `own ${i}`, medium: 'music' } }));
+  const on = (episode, podcast) => ({ episode, podcast });
+  const st = (over) => ({
+    current: null, shuffle: null, listenQueue: [], episodeQueue: [], episodeQueueOwner: null,
+    episodeQueueComplete: true, keptQueue: null, repeatList: null, ...over,
+  });
+  const LA = { episodes: RA, owner: ALB, complete: true };
+  const LP = { episodes: [RA[1], ep(PL, 9)], owner: PL, complete: true };
+
+  const shapeList = (l) => (!l ? null : l.kind === 'shuffle'
+    ? `shuffle:${l.items.length}:${l.source ?? '-'}:${l.repeat ? 'repeat' : 'once'}`
+    : `tracks:${l.list.owner?.podcastGuid}:${l.list.episodes.length}:${l.list.complete ? 'complete' : 'part'}:${l.repeat ? 'repeat' : 'once'}`);
+  const shapePack = (o) => {
+    const json = JSON.stringify(o);
+    return {
+      kind: o.kind,
+      rows: (o.items ?? o.episodes ?? []).length,
+      shows: o.shows?.length ?? 0,
+      first: o.items ? o.items[0][1].guid : o.episodes?.[0]?.guid,
+      complete: o.complete ?? null,
+      value: json.includes('STOREDVALUE') || json.includes('remotePercentage'),
+      notes: json.includes('LONGNOTES'),
+    };
+  };
+  const shapeRead = (l) => (!l ? null : {
+    list: shapeList(l),
+    value: JSON.stringify(l).includes('STOREDVALUE'),
+    funding: JSON.stringify((l.items ?? []).map((i) => i.podcast.funding ?? null)),
+  });
+  const shapeRestore = (r) => (!r ? null : {
+    shuffle: r.shuffle ? r.shuffle.items.length : null,
+    episodeQueue: r.episodeQueue?.owner?.podcastGuid ?? null,
+    keptQueue: r.keptQueue?.owner?.podcastGuid ?? null,
+    repeatList: r.repeatList ?? null,
+  });
+  const real = {
+    of: (s) => shapeList(playListOf(s)),
+    pack: (l, c, cap) => shapePack(packPlayList(l, c, cap)),
+    read: (raw) => shapeRead(readPlayList(raw)),
+    restore: (stored, c, opened) => shapeRestore(restorePlayList(stored, c, opened)),
+  };
+  const naive = {
+    // The list opened last, or the shuffle whenever there is one.
+    of: (s) => shapeList(!s.current ? null : s.shuffle
+      ? { kind: 'shuffle', items: s.shuffle.items, source: s.shuffle.source ?? null, repeat: false }
+      : s.episodeQueue.length ? { kind: 'tracks', list: { episodes: s.episodeQueue, owner: s.episodeQueueOwner, complete: s.episodeQueueComplete }, repeat: false } : null),
+    // The state as it is.
+    pack: (l) => shapePack(l.kind === 'shuffle'
+      ? { kind: 'shuffle', shows: l.items.map((i) => i.podcast), items: l.items.map((i, n) => [n, i.episode]) }
+      : { kind: 'tracks', episodes: l.list.episodes, complete: l.list.complete }),
+    // Storage trusted as it is.
+    read: (raw) => {
+      if (!raw || typeof raw !== 'object') return null;
+      if (raw.kind === 'shuffle') {
+        return shapeRead({ kind: 'shuffle', items: (raw.items ?? []).map(([i, e]) => ({ episode: e, podcast: raw.shows?.[i] ?? {} })), source: raw.source ?? null, repeat: !!raw.repeat });
+      }
+      return shapeRead({ kind: 'tracks', list: { episodes: raw.episodes ?? [], owner: raw.owner, complete: !!raw.complete }, repeat: !!raw.repeat });
+    },
+    // What shipped: a load brings back no list.
+    restore: () => null,
+  };
+  const vv = [];
+  const v = (label, kind, args, expect, opts = {}) => vv.push({ label, kind, args, expect, ...opts });
+
+  // ── Which list owns the playing track ───────────────────────────────────
+  v('a shuffle that holds the song: the shuffle', 'of', [st({ current: on(RA[2], ALB), shuffle: { items: SH, source: null }, episodeQueue: RA, episodeQueueOwner: ALB })],
+    'shuffle:4:-:once', { alsoNaive: true });
+  v('a shuffle that does not hold the song: not the shuffle', 'of', [st({ current: on(RA[2], ALB), shuffle: { items: [{ episode: ep(PL, 5), podcast: PL }], source: null }, episodeQueue: RA, episodeQueueOwner: ALB })],
+    'tracks:album-r:4:complete:once');
+  v('a playlist shuffle with REPEAT on it: repeats', 'of', [st({ current: on(RA[2], PL), shuffle: { items: SH.map((i) => ({ ...i, podcast: PL })), source: 'playlist-r' }, repeatList: 'playlist-r' })],
+    'shuffle:4:playlist-r:repeat');
+  v('REPEAT on another list: once', 'of', [st({ current: on(RA[2], PL), shuffle: { items: SH.map((i) => ({ ...i, podcast: PL })), source: 'playlist-r' }, repeatList: 'album-r' })],
+    'shuffle:4:playlist-r:once', { alsoNaive: true });
+  v('an album track from its open album: the album', 'of', [st({ current: on(RA[1], ALB), episodeQueue: RA, episodeQueueOwner: ALB })],
+    'tracks:album-r:4:complete:once', { alsoNaive: true });
+  v('an album track, a playlist opened after (album kept): the album, never the playlist', 'of',
+    [st({ current: on(RA[1], ALB), episodeQueue: LP.episodes, episodeQueueOwner: PL, keptQueue: LA })], 'tracks:album-r:4:complete:once');
+  v('the album on REPEAT: repeats', 'of', [st({ current: on(RA[1], ALB), episodeQueue: RA, episodeQueueOwner: ALB, repeatList: 'album-r' })],
+    'tracks:album-r:4:complete:repeat');
+  v('a song from Up Next: nothing (Up Next is on disk already)', 'of',
+    [st({ current: on(RA[1], ALB), listenQueue: [{ episode: RA[1], podcast: ALB }], episodeQueue: RA, episodeQueueOwner: ALB })], null);
+  v('a podcast episode: nothing (its list is no track list)', 'of', [st({ current: on(RT[1], TALK), episodeQueue: RT, episodeQueueOwner: TALK })], null);
+  v('a song its open list does not hold: nothing', 'of', [st({ current: on(ep(ALB, 7), ALB), episodeQueue: RA, episodeQueueOwner: ALB })], null);
+  v('nothing playing: nothing', 'of', [st({ episodeQueue: RA, episodeQueueOwner: ALB })], null, { alsoNaive: true });
+
+  // ── What goes to disk ───────────────────────────────────────────────────
+  v('an album shuffle: one show for four rows, no value block, no show notes', 'pack',
+    [{ kind: 'shuffle', items: SH, source: null, repeat: false }, on(RA[2], ALB), 400],
+    { kind: 'shuffle', rows: 4, shows: 1, first: 'album-r-2', complete: null, value: false, notes: false });
+  v('a favorites shuffle: each row its own show', 'pack',
+    [{ kind: 'shuffle', items: FAV, source: null, repeat: false }, on(FAV[0].episode, FAV[0].podcast), 400],
+    { kind: 'shuffle', rows: 3, shows: 3, first: 'album-r-0', complete: null, value: false, notes: false });
+  v('an album in order: its rows, complete', 'pack',
+    [{ kind: 'tracks', list: LA, repeat: false }, on(RA[1], ALB), 400],
+    { kind: 'tracks', rows: 4, shows: 0, first: 'album-r-0', complete: true, value: false, notes: false });
+  v('past the cap, a window around the PLAYING row, and never complete', 'pack',
+    [{ kind: 'tracks', list: LA, repeat: false }, on(RA[3], ALB), 2],
+    { kind: 'tracks', rows: 2, shows: 0, first: 'album-r-2', complete: false, value: false, notes: false });
+  v('a shuffle past the cap keeps the playing row', 'pack',
+    [{ kind: 'shuffle', items: SH, source: null, repeat: false }, on(RA[1], ALB), 2],
+    { kind: 'shuffle', rows: 2, shows: 1, first: 'album-r-3', complete: null, value: false, notes: false });
+
+  // ── What comes back from disk ───────────────────────────────────────────
+  const packed = packPlayList({ kind: 'shuffle', items: SH, source: null, repeat: false }, on(RA[2], ALB));
+  const rawShuffle = (over = {}) => ({ ...JSON.parse(JSON.stringify(packed)), ...over });
+  const withValue = rawShuffle();
+  withValue.shows[0].value = VAL;
+  withValue.items[0][1].value = VAL;
+  const badShow = rawShuffle();
+  badShow.items[1][0] = 7;
+  const noFile = rawShuffle();
+  delete noFile.items[2][1].enclosureUrl;
+  const funded = rawShuffle();
+  funded.shows[0].funding = [{ url: 'javascript:alert(1)' }, { url: 'https://support.example/x' }];
+  v('a packed album shuffle reads back whole', 'read', [rawShuffle()], { list: 'shuffle:4:-:once', value: false, funding: '[null,null,null,null]' }, { alsoNaive: true });
+  v('a value block on disk is dropped, on a row and on a show', 'read', [withValue], { list: 'shuffle:4:-:once', value: false, funding: '[null,null,null,null]' });
+  v('an item whose show is missing is dropped, the rest survive', 'read', [badShow], { list: 'shuffle:3:-:once', value: false, funding: '[null,null,null]' });
+  v('an item with no file is dropped', 'read', [noFile], { list: 'shuffle:3:-:once', value: false, funding: '[null,null,null]' });
+  v('a funding link that is not http(s) is dropped', 'read', [funded],
+    { list: 'shuffle:4:-:once', value: false, funding: JSON.stringify(Array(4).fill([{ url: 'https://support.example/x' }])) });
+  // `httpUrl` hands back `URL.href`, so a link with no path gains a `/`: an
+  // equality test against it dropped a valid SUPPORT link from every row.
+  const bareHost = rawShuffle();
+  bareHost.shows[0].funding = [{ url: 'https://support.example', message: 'Support' }];
+  v('a funding link with no path is kept, in its parsed form', 'read', [bareHost],
+    { list: 'shuffle:4:-:once', value: false, funding: JSON.stringify(Array(4).fill([{ url: 'https://support.example/', message: 'Support' }])) });
+  v('REPEAT on a shuffle no playlist started: once', 'read', [rawShuffle({ repeat: true })], { list: 'shuffle:4:-:once', value: false, funding: '[null,null,null,null]' });
+  const tracks = JSON.parse(JSON.stringify(packPlayList({ kind: 'tracks', list: LP, repeat: true }, on(RA[1], PL))));
+  tracks.episodes.push({ id: 99, guid: 'unresolved', enclosureUrl: '' }, { guid: 'no-id', enclosureUrl: 'https://cdn.example/n.mp3' });
+  v('a playlist in order: an unresolved row stays a row, a row with no id goes', 'read', [tracks],
+    { list: 'tracks:playlist-r:3:complete:repeat', value: false, funding: '[]' });
+  v('a list with no owner id: nothing', 'read', [{ ...tracks, owner: { podcastGuid: 'playlist-r' } }], null);
+  const many = { v: 1, kind: 'tracks', repeat: false, complete: true, owner: { id: 1 },
+    episodes: Array.from({ length: PLAY_LIST_CAP + 5 }, (_, i) => ({ id: i, guid: `m${i}`, enclosureUrl: 'https://cdn.example/m.mp3' })) };
+  v('more rows than the cap: cut to the cap', 'read', [many], { list: `tracks:undefined:${PLAY_LIST_CAP}:complete:once`, value: false, funding: '[]' });
+  v('another version: nothing', 'read', [rawShuffle({ v: 2 })], null);
+  v('an array: nothing', 'read', [[packed]], null);
+  v('null: nothing', 'read', [null], null, { alsoNaive: true });
+
+  // ── What a load puts back beside the restored song ──────────────────────
+  const storedShuffle = readPlayList(rawShuffle());
+  const storedAlbum = readPlayList(JSON.parse(JSON.stringify(packPlayList({ kind: 'tracks', list: LA, repeat: false }, on(RA[1], ALB)))));
+  const storedRepeat = readPlayList(JSON.parse(JSON.stringify(packPlayList({ kind: 'tracks', list: LA, repeat: true }, on(RA[1], ALB)))));
+  const storedPlShuffle = readPlayList(JSON.parse(JSON.stringify(packPlayList({ kind: 'shuffle', items: SH.map((i) => ({ ...i, podcast: PL })), source: 'playlist-r', repeat: true }, on(RA[2], PL)))));
+  const NONE = { shuffle: null, episodeQueue: null, keptQueue: null, repeatList: null };
+  v('a stored shuffle that holds the song: the shuffle', 'restore', [storedShuffle, on(RA[0], ALB), null], { ...NONE, shuffle: 4 });
+  v('a stored shuffle that does not hold the song (it was left): nothing', 'restore', [storedShuffle, on(ep(ALB, 7), ALB), null], null, { alsoNaive: true });
+  v('a playlist shuffle on REPEAT: the shuffle and REPEAT', 'restore', [storedPlShuffle, on(RA[0], PL), null], { ...NONE, shuffle: 4, repeatList: 'playlist-r' });
+  v('the album in order, no page written yet: into episodeQueue', 'restore', [storedAlbum, on(RA[2], ALB), null], { ...NONE, episodeQueue: 'album-r' });
+  v('the album in order, another show\'s page written: kept', 'restore', [storedAlbum, on(RA[2], ALB), TALK], { ...NONE, keptQueue: 'album-r' });
+  v('the album in order, its own page written already: nothing to add', 'restore', [storedAlbum, on(RA[2], ALB), ALB], NONE);
+  v('the album on REPEAT: REPEAT comes back', 'restore', [storedRepeat, on(RA[2], ALB), null], { ...NONE, episodeQueue: 'album-r', repeatList: 'album-r' });
+  v('the album\'s rows, a song of ANOTHER show: nothing', 'restore', [storedAlbum, on(RA[2], PL), null], null, { alsoNaive: true });
+  v('the album\'s rows, a song it does not hold: nothing', 'restore', [storedAlbum, on(ep(ALB, 7), ALB), null], null, { alsoNaive: true });
+  v('nothing stored: nothing', 'restore', [null, on(RA[2], ALB), null], null, { alsoNaive: true });
+  compare('the cap is a number this repo states', PLAY_LIST_CAP, 400);
+
+  for (const x of vv) compare(x.label, real[x.kind](...x.args), x.expect);
+  const invoke = (impl, x) => {
+    try {
+      return JSON.stringify((impl === 'real' ? real : naive)[x.kind](...x.args));
     } catch (e) {
       return `threw ${(e && e.message) || e}`;
     }

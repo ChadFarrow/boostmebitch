@@ -189,6 +189,27 @@ for (const want of ['edit profile', 'my boosts', 'report a bug', 'sign out']) {
 t.ok('no theme link on this screen', !items.some((x) => /light mode|dark mode/.test(x)), JSON.stringify(items));
 
 // ---------------------------------------------------------------------------
+console.log('\n2b. "Who can see them" opens the Your favorites window ABOVE the player');
+await js(`${MENU}.querySelector('[data-menu-row="fav-privacy"]').click()`);
+t.ok('the window opens and the menu closes', await until(`!!document.querySelector('[data-fav-settings]') && !${MENU}`, 5000));
+const above = JSON.parse(await js(`JSON.stringify((() => { const d = document.querySelector('[data-fav-settings]').closest('[role="dialog"]');
+  const r = d.getBoundingClientRect(); const hit = document.elementFromPoint(r.left + r.width / 2, r.top + 20);
+  return { onTop: !!hit && d.contains(hit), player: !!document.querySelector('[aria-label="Close fullscreen player"]') }; })())`));
+t.ok('…on top of the fullscreen player, which stays open', above.onTop && above.player, JSON.stringify(above));
+// Back (the phone's button) closes the window only: the player was a step of
+// its own before it, and stays (#556).
+await js('history.back()');
+t.ok('back closes the window, and the player stays', await until(`!document.querySelector('[data-fav-settings]') && !!document.querySelector('[aria-label="Close fullscreen player"]')`, 5000));
+await js(`${TRIGGER}.click()`);
+await until(`!!${MENU}`, 5000);
+await js(`${MENU}.querySelector('[data-menu-row="fav-tools"]').click()`);
+t.ok('"Backup, restore, OPML" opens it again over the player', await until(`!!document.querySelector('[data-fav-settings]')`, 5000));
+await js(`document.querySelector('[data-fav-settings]').closest('[role="dialog"]').querySelector('button[aria-label="Close"]').click()`);
+t.ok('its × closes it, back to the player', await until(`!document.querySelector('[data-fav-settings]') && !!document.querySelector('[aria-label="Close fullscreen player"]')`, 5000));
+await js(`${TRIGGER}.click()`);
+await until(`!!${MENU}`, 5000);
+
+// ---------------------------------------------------------------------------
 console.log('\n5. Layout');
 await js(`${TRIGGER}.click()`); // close it
 await wait(300);
@@ -310,7 +331,7 @@ t.ok('a press opens the wallet', await until(`!!document.querySelector('[role="d
 await wait(800); // past any history step: the modal must still be there
 const w = JSON.parse(await js(`JSON.stringify((() => { const d = ${DIALOG}; if (!d) return null; const r = d.getBoundingClientRect();
   const hit = document.elementFromPoint(r.left + r.width / 2, r.top + Math.min(60, r.height / 2));
-  return { onTop: !!hit && d.contains(hit), player: ${PLAYER_OPEN}, connected: /streaming sats/i.test(d.innerText) }; })())`));
+  return { onTop: !!hit && d.contains(hit), player: ${PLAYER_OPEN}, connected: !!d.querySelector('[data-wallet-row]') }; })())`));
 t.ok('…and it stays open', !!w, JSON.stringify(w));
 t.ok('…on top of the player, not under it', !!w?.onTop, JSON.stringify(w));
 t.ok('…with the player still open under it', !!w?.player, JSON.stringify(w));

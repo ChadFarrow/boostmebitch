@@ -3,7 +3,10 @@ import { useEffect } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { startKeyboardInsetSync } from '@/lib/keyboard-inset';
-import { clearShowSelection } from '@/lib/store';
+import { clearShowSelection, useApp } from '@/lib/store';
+import { newBadgeText, tabForPath, tabHref, type TabId } from '@/lib/tabs';
+import { useOnline } from '@/lib/use-online';
+import { useNewCounts } from '@/lib/use-new-counts';
 import { KbDebug } from './kb-debug';
 
 /**
@@ -79,33 +82,116 @@ import { KbDebug } from './kb-debug';
  * moved the Nostr live row OFF the home page: that row was the only way to find
  * a live broadcast, `<podcast:liveItem>` shows had no discovery surface at all,
  * and putting both behind one tab is what let the home page stop paying for a
- * relay scan on every first paint. `match` is a PREFIX, so the tab also lights
+ * relay scan on every first paint. `tabForPath` (lib/tabs.ts) also lights it
  * on `/live/<npub>` — correct, that route is a live stream, and until now
  * nothing lit there.
+ *
+ * LAYOUT B (Chad, 2026-12-08: "I like b", of three mockups): Home · Music ·
+ * Podcasts · Live · Up Next. It replaced layout E (2026-12-05: Home · Live · New
+ * · Up Next · Library). Chad: "there is a music section with this new music
+ * addition, DeMu and playlist", and "podcast also having a dedicated section in
+ * the library and the app". It had a sixth tab, Library, until the same day:
+ * "Maybe we move favorites into music and podcast and remove the library tab?"
+ * (mockup B "no Library tab"). Five cells clear the 44px floor at 320px (64px
+ * each); seven would not.
+ *
+ * - MUSIC is New music (`/music`, every value-block album, newest first), For
+ *   you (`/music/for-you`, new albums from followed artists — the old New ›
+ *   Music half), DeMu, Playlists and Saved (`/music/saved`: albums, tracks,
+ *   playlists, artists and music downloads), one switch on each (`<MusicNav>`). Its
+ *   badge counts the For you rows that page has not shown yet
+ *   (`useNewCounts().unseenMusic`).
+ * - PODCASTS is For you (`/podcasts`, the old New › Episodes half) and Saved
+ *   (`/podcasts/saved`: shows, episodes and podcast downloads), one switch on
+ *   each (`<PodcastsNav>`). Its badge counts the
+ *   episode rows Podcasts has not shown yet (`unseenEpisodes`). `/new` redirects
+ *   to one of the two and lights Podcasts, so old links land.
+ * - Each badge clears when ITS page opens and leaves the rows (Chad, 2026-12-07:
+ *   "When I click the new tab can the notification clear?"); opening one never
+ *   clears the other (`nextSeenRecord`, lib/tabs.ts). The checks run when the
+ *   page opens AND when the app opens or comes back (`<NewCheckOnOpen>`), so the
+ *   numbers are current on every route. The menu's "New count on the tab"
+ *   switch turns both numbers, and the check on open, off.
+ * - UP NEXT is the /listen page under the name of what it holds first. The URL
+ *   stays, and so does `/queue`'s redirect, so old links still land.
+ * - OFFLINE, Music and Podcasts open their Saved page (`tabHref`): Chad,
+ *   "Offline: Music and Podcasts open Saved with Downloaded first".
+ * - /favorites and /downloads stay as pages and light no tab: each Saved page
+ *   links to both (its ALL → and its footer), and the account menu reaches All
+ *   favorites. Downloads left the dock in layout E, the Library tab in layout B.
+ *
+ * Which tab a route lights is `tabForPath` (lib/tabs.ts, `check:tabs`): a route
+ * belongs to a tab at its root or one segment under it, never on a bare prefix,
+ * so `/musical` lights nothing.
  */
 
 // Every tab is a LINK. The Wallet tab was the only `kind: 'modal'` one and it
 // is gone — see the Queue entry below for why that swap needed the boost
 // modal's own connect control to land first.
 type Tab = {
-  href: '/' | '/listen' | '/live' | '/favorites' | '/downloads';
+  /** What `tabForPath` answers for this tab's routes (lib/tabs.ts). */
+  id: TabId;
+  href: '/' | '/music' | '/podcasts' | '/live' | '/listen';
   label: string;
   icon: React.ReactNode;
-  /** Whether `pathname` belongs to this tab. `/` is exact; the rest are prefixes. */
-  match: (pathname: string) => boolean;
 };
 
 const stroke = { fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round' } as const;
 
 const TABS: Tab[] = [
   {
+    id: 'home',
     href: '/',
     label: 'Home',
-    match: (p) => p === '/',
     icon: (
       <svg viewBox="0 0 24 24" className="w-5 h-5" aria-hidden {...stroke}>
         <path d="M3 10.5 12 3l9 7.5" />
         <path d="M5.5 9.5V20h13V9.5" />
+      </svg>
+    ),
+  },
+  {
+    // MUSIC — see LAYOUT B above. A beamed pair of notes: music, not one
+    // single song. The badge carries the For you count.
+    id: 'music',
+    href: '/music',
+    label: 'Music',
+    icon: (
+      <svg viewBox="0 0 24 24" className="w-5 h-5" aria-hidden {...stroke}>
+        <path d="M9 18V6l10-2v12" />
+        <circle cx="6.5" cy="18" r="2.5" />
+        <circle cx="16.5" cy="16" r="2.5" />
+      </svg>
+    ),
+  },
+  {
+    // PODCASTS — see LAYOUT B above. A studio microphone on its stand: speech,
+    // where the notes are music. The badge carries the new-episode count.
+    id: 'podcasts',
+    href: '/podcasts',
+    label: 'Podcasts',
+    icon: (
+      <svg viewBox="0 0 24 24" className="w-5 h-5" aria-hidden {...stroke}>
+        <rect x="9" y="3" width="6" height="11" rx="3" />
+        <path d="M5.5 11a6.5 6.5 0 0 0 13 0" />
+        <path d="M12 17.5V21M9 21h6" />
+      </svg>
+    ),
+  },
+  {
+    id: 'live',
+    href: '/live',
+    label: 'Live',
+    icon: (
+      // A broadcast glyph: a filled centre with two pairs of arcs radiating.
+      // Deliberately NOT a red dot — the `● LIVE` stamp owns that colour, and a
+      // tab that looks permanently on air is a lie every hour of the day.
+      <svg viewBox="0 0 24 24" className="w-5 h-5" aria-hidden {...stroke}>
+        <circle cx="12" cy="12" r="2.25" fill="currentColor" stroke="none" />
+        <path d="M8.2 8.2a5.5 5.5 0 0 0 0 7.6" />
+        <path d="M15.8 8.2a5.5 5.5 0 0 1 0 7.6" />
+        <path d="M5.3 5.3a10 10 0 0 0 0 13.4" />
+        <path d="M18.7 5.3a10 10 0 0 1 0 13.4" />
       </svg>
     ),
   },
@@ -126,9 +212,13 @@ const TABS: Tab[] = [
     // LISTEN, not Queue, since 2026-10-01: the tab holds Up Next AND the play
     // history (the episodes the queue drained, kept so they can be boosted).
     // `/queue` redirects to `/listen`, so an old link still lands here.
+    //
+    // UP NEXT, not Listen, since layout E (2026-12-05): the label names the
+    // queue, which is what Chad wants one tap away. The page and its History
+    // half did not change, and neither did the URL.
+    id: 'upnext',
     href: '/listen',
-    label: 'Listen',
-    match: (p) => p.startsWith('/listen'),
+    label: 'Up Next',
     icon: (
       // A stack of rows with a play glyph at the head: a list that plays,
       // rather than a bare list (which reads as another favorites) or a bare
@@ -139,47 +229,6 @@ const TABS: Tab[] = [
       </svg>
     ),
   },
-  {
-    href: '/live',
-    label: 'Live',
-    match: (p) => p.startsWith('/live'),
-    icon: (
-      // A broadcast glyph: a filled centre with two pairs of arcs radiating.
-      // Deliberately NOT a red dot — the `● LIVE` stamp owns that colour, and a
-      // tab that looks permanently on air is a lie every hour of the day.
-      <svg viewBox="0 0 24 24" className="w-5 h-5" aria-hidden {...stroke}>
-        <circle cx="12" cy="12" r="2.25" fill="currentColor" stroke="none" />
-        <path d="M8.2 8.2a5.5 5.5 0 0 0 0 7.6" />
-        <path d="M15.8 8.2a5.5 5.5 0 0 1 0 7.6" />
-        <path d="M5.3 5.3a10 10 0 0 0 0 13.4" />
-        <path d="M18.7 5.3a10 10 0 0 1 0 13.4" />
-      </svg>
-    ),
-  },
-  {
-    href: '/favorites',
-    label: 'Favorites',
-    match: (p) => p.startsWith('/favorites'),
-    icon: (
-      <svg viewBox="0 0 24 24" className="w-5 h-5" aria-hidden {...stroke}>
-        <path d="M12 21s-7-4.6-9.3-9A5.2 5.2 0 0 1 12 6.6 5.2 5.2 0 0 1 21.3 12C19 16.4 12 21 12 21z" />
-      </svg>
-    ),
-  },
-  {
-    href: '/downloads',
-    label: 'Downloads',
-    match: (p) => p.startsWith('/downloads'),
-    icon: (
-      // An arrow into a tray. Deliberately not a cloud: the whole point of this
-      // destination is that the bytes are HERE, not somewhere else.
-      <svg viewBox="0 0 24 24" className="w-5 h-5" aria-hidden {...stroke}>
-        <path d="M12 3v10" />
-        <path d="M8 10.5 12 14.5l4-4" />
-        <path d="M4 16v3.5h16V16" />
-      </svg>
-    ),
-  },
 ];
 
 /**
@@ -187,8 +236,8 @@ const TABS: Tab[] = [
  * the reason is arithmetic rather than taste.
  *
  * `html, body` set JetBrains Mono, so every label costs a FIXED advance per
- * character: `Downloads` and `Favorites` are nine characters and measured 56px
- * against `Home`'s 25px, inside cells that are all the same width. The gaps a
+ * character: `Downloads` and `Favorites` were nine characters and measured 56px
+ * against `Home`'s 25px (since layout B the longest is the eight of `Podcasts`), inside cells that are all the same width. The gaps a
  * reader actually sees are between label EDGES, so the dock read as evenly
  * spaced on the left and crowded on the right — 49px between the first two
  * labels and 22px between the last two at 390px, and only 8px at 320px.
@@ -213,6 +262,19 @@ const itemClass = (current: boolean) =>
 
 export function TabBar() {
   const pathname = usePathname() ?? '/';
+  const active = tabForPath(pathname);
+  const counts = useNewCounts();
+  // The menu's "New count on the tab" switch: off, no number and no
+  // `, N new` in the tab's name (`<NewBadgeMenuRow>`).
+  const showBadge = useApp((s) => s.newBadge);
+  // Unseen rows, not every row waiting: each page clears ITS number when it
+  // opens and keeps the rows (`useNewCounts`). One number per tab.
+  const badges: Partial<Record<TabId, string | null>> = showBadge
+    ? { music: newBadgeText(counts.unseenMusic), podcasts: newBadgeText(counts.unseenEpisodes) }
+    : {};
+  // Offline, Music and Podcasts open their Saved page (`tabHref`): one tap to
+  // the downloads, as the old Downloads and Library tabs gave.
+  const online = useOnline();
 
   /**
    * ON `/` THE HOME TAB IS A VIEW CHANGE, NOT A NAVIGATION.
@@ -251,11 +313,12 @@ export function TabBar() {
           style={{ gridTemplateColumns: `repeat(${TABS.length}, minmax(0, 1fr))` }}
         >
           {TABS.map((tab) => {
-            const current = tab.match(pathname);
+            const current = active === tab.id;
+            const count = badges[tab.id] ?? null;
             return (
               <Link
-                key={tab.href}
-                href={tab.href}
+                key={tab.id}
+                href={tabHref(tab.id, online)}
                 // The home tab is the one that must clear the selection — see
                 // the header comment. Harmless elsewhere but not needed: the
                 // other routes read the store as a handoff, not a filter.
@@ -263,8 +326,22 @@ export function TabBar() {
                 aria-current={current ? 'page' : undefined}
                 className={itemClass(current)}
               >
-                {tab.icon}
+                {/* The badge rides the icon's corner, so the label row keeps one
+                    height on every tab. It is hidden from the accessibility
+                    tree; the `sr-only` words carry the count in the name. */}
+                <span className="relative">
+                  {tab.icon}
+                  {count && (
+                    <span
+                      aria-hidden
+                      className="absolute -top-1.5 left-3 min-w-4 h-4 px-1 rounded-full bg-bolt text-ink font-mono text-[10px] leading-4 text-center"
+                    >
+                      {count}
+                    </span>
+                  )}
+                </span>
                 <span>{tab.label}</span>
+                {count && <span className="sr-only">, {count} new</span>}
               </Link>
             );
           })}

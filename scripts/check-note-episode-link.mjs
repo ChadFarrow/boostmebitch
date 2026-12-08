@@ -61,7 +61,7 @@
  * `podcast:publisher:guid:` target, which is neither the item nor its show, and
  * a note tagging all three (a real shape, below) must not resolve to it.
  */
-import { episodeLinkInNote, landingLinksInNote, noteOwnItemGuid, noteSiteLine, withoutSiteDomainLine } from '../lib/util.ts';
+import { episodeLinkInNote, landingLinksInNote, noteOwnItemGuid, notePageLine, noteSiteLine, withoutSiteDomainLine } from '../lib/util.ts';
 import { BRANDS } from '../lib/brand.ts';
 import { replayVectors } from './replay-vectors.mjs';
 
@@ -115,6 +115,14 @@ function checkSiteLine(label, body, expected, { alsoNaive = false } = {}) {
 function checkNoteLine(label, origin, playlistGuid, expected, { alsoNaive = false } = {}) {
   compare(label, noteSiteLine(origin, playlistGuid), expected);
   vectors.push({ label, kind: 'noteLine', args: [origin, playlistGuid], alsoNaive });
+}
+/**
+ * The same, for `notePageLine`: the link line of a note NOT heard on a
+ * playlist, since 2026-12-01 — the track's page with no scheme.
+ */
+function checkPageLine(label, origin, show, itemGuid, expected, { alsoNaive = false } = {}) {
+  compare(label, notePageLine(origin, show, itemGuid), expected);
+  vectors.push({ label, kind: 'pageLine', args: [origin, show, itemGuid], alsoNaive });
 }
 // As components/nostr-note-card.tsx builds it: each brand's origin host and
 // its bare domain.
@@ -705,6 +713,63 @@ checkSiteLine('another host\'s ?playlist= line stays',
   `${HG_HEAD}\n\nwww.example.com/?playlist=${HITSGIVING_2026}\n\n${HG_TAIL}`);
 
 // ---------------------------------------------------------------------------
+section('notePageLine — any other note links the track\'s page (Chad, 2026-12-01)');
+// ---------------------------------------------------------------------------
+
+// Chad, 2026-12-01, on his boost to Sara Jade's "Under the Ice" (note
+// 163cd371…), read in Nostur: the post "didn't have a link to the track, it
+// just had a link to Boost Me Bitch dot com". He chose `link: plain` over
+// `https://`: no client draws a card for it. The parameter is the one the page
+// writes (`showLinkParam`): `?album=` for music, `?podcast=` for the rest.
+const UNDER_THE_ICE = 'c75ecbc8-b61c-42f9-a178-5cb4f3419171';
+const UNDER_THE_ICE_ITEM = 'f0c37e23-ab1a-470c-b0bd-11716d0eeb3e';
+const MUSIC = { podcastGuid: UNDER_THE_ICE, medium: 'music' };
+checkPageLine('Chad\'s note: the album and the track, no scheme', BMB, MUSIC, UNDER_THE_ICE_ITEM,
+  `www.boostmebitch.com/?album=${UNDER_THE_ICE}&episode=${UNDER_THE_ICE_ITEM}`);
+checkPageLine('a podcast episode says ?podcast=', BMB, { podcastGuid: UNDER_THE_ICE, medium: 'podcast' }, UNDER_THE_ICE_ITEM,
+  `www.boostmebitch.com/?podcast=${UNDER_THE_ICE}&episode=${UNDER_THE_ICE_ITEM}`, { alsoNaive: true });
+checkPageLine('no medium says ?podcast=', BMB, { podcastGuid: UNDER_THE_ICE }, UNDER_THE_ICE_ITEM,
+  `www.boostmebitch.com/?podcast=${UNDER_THE_ICE}&episode=${UNDER_THE_ICE_ITEM}`, { alsoNaive: true });
+checkPageLine('Buddy\'s origin on a Buddy note', BUDDY_ORIGIN, MUSIC, UNDER_THE_ICE_ITEM,
+  `www.boostmebuddy.com/?album=${UNDER_THE_ICE}&episode=${UNDER_THE_ICE_ITEM}`);
+checkPageLine('a show boost: the show\'s page', BMB, MUSIC, undefined, `www.boostmebitch.com/?album=${UNDER_THE_ICE}`);
+checkPageLine('an empty item guid: the show\'s page', BMB, MUSIC, '', `www.boostmebitch.com/?album=${UNDER_THE_ICE}`);
+checkPageLine('no feed guid: the host', BMB, { medium: 'music' }, UNDER_THE_ICE_ITEM, 'www.boostmebitch.com', { alsoNaive: true });
+// Both guids are feed text; an item guid is often a URL.
+checkPageLine('a URL item guid is encoded, so the link stays one word', BMB, MUSIC, 'https://example.com/ep 1?x=1#y',
+  `www.boostmebitch.com/?album=${UNDER_THE_ICE}&episode=https%3A%2F%2Fexample.com%2Fep%201%3Fx%3D1%23y`);
+checkPageLine('a feed guid with & is encoded', BMB, { podcastGuid: 'a&b', medium: 'music' }, 'i',
+  'www.boostmebitch.com/?album=a%26b&episode=i');
+// Never cut: past its cap a guid is left out, with the narrower page.
+checkPageLine('an item guid of 128 encoded is printed', BMB, MUSIC, 'g'.repeat(128),
+  `www.boostmebitch.com/?album=${UNDER_THE_ICE}&episode=${'g'.repeat(128)}`);
+checkPageLine('an item guid past 128 encoded: the show\'s page, never cut', BMB, MUSIC, 'g'.repeat(129),
+  `www.boostmebitch.com/?album=${UNDER_THE_ICE}`);
+checkPageLine('a feed guid past 64 encoded: the host, never cut', BMB, { podcastGuid: 'f'.repeat(65), medium: 'music' }, 'i',
+  'www.boostmebitch.com');
+// A playlist boosted as a show: `?playlist=`, read back by `readPlaylistParam`,
+// which takes an http(s) value as a feed URL.
+checkPageLine('a playlist show: ?playlist=', BMB, { podcastGuid: HITSGIVING_2026, medium: 'musicL' }, undefined,
+  `www.boostmebitch.com/?playlist=${HITSGIVING_2026}`);
+checkPageLine('a playlist show whose guid is shaped like a URL: the host', BMB,
+  { podcastGuid: 'https://example.com/feed.xml', medium: 'musicL' }, 'i', 'www.boostmebitch.com');
+
+// The card takes it back off: the WHOLE line, our host, `/?`, one of the three
+// show parameters, then one word. Chad's note's head, with the new line.
+const ICE_HEAD = '⚡ Boost ⚡\n\nThanks for trying out my musicsideproject.com site.\n\nChadF and 33 others boosted 333 sats to Under the Ice by Sara Jade from Under the Ice (Single) via BoostMeBitch';
+const ICE_LINE = `www.boostmebitch.com/?album=${UNDER_THE_ICE}&episode=${UNDER_THE_ICE_ITEM}`;
+checkSiteLine('a track note loses its track line, and only it', `${ICE_HEAD}\n\n${ICE_LINE}\n\n${BANNER}`, `${ICE_HEAD}\n\n${BANNER}`);
+checkSiteLine('...a podcast note too', `${ICE_HEAD}\n\n${ICE_LINE.replace('?album=', '?podcast=')}\n\n${BANNER}`, `${ICE_HEAD}\n\n${BANNER}`);
+checkSiteLine('...on Buddy too', `${ICE_HEAD}\n\n${ICE_LINE.replace('boostmebitch', 'boostmebuddy')}\n\n${BANNER}`, `${ICE_HEAD}\n\n${BANNER}`);
+checkSiteLine('a line that only starts with the track link stays',
+  `${ICE_HEAD}\n\n${ICE_LINE} is great\n\n${BANNER}`, `${ICE_HEAD}\n\n${ICE_LINE} is great\n\n${BANNER}`);
+checkSiteLine('another host\'s ?album= line stays',
+  `${ICE_HEAD}\n\n${ICE_LINE.replace('www.boostmebitch.com', 'www.example.com')}\n\n${BANNER}`,
+  `${ICE_HEAD}\n\n${ICE_LINE.replace('www.boostmebitch.com', 'www.example.com')}\n\n${BANNER}`);
+checkSiteLine('our host with another parameter stays',
+  `${ICE_HEAD}\n\nwww.boostmebitch.com/?feed=123\n\n${BANNER}`, `${ICE_HEAD}\n\nwww.boostmebitch.com/?feed=123\n\n${BANNER}`);
+
+// ---------------------------------------------------------------------------
 section('total replay against naive()');
 // ---------------------------------------------------------------------------
 
@@ -768,6 +833,16 @@ function naiveSiteLine(body, domains) {
  * The obvious wrong `noteSiteLine`: the guid written into the line as it came,
  * whenever there is one — no encoding, no length limit, no URL test.
  */
+/**
+ * The obvious wrong `notePageLine`: the `r` tag's spelling with its scheme cut
+ * off — `?podcast=` for every show, both guids as they came, no length limit.
+ */
+function naivePageLine(origin, show, itemGuid) {
+  const host = new URL(origin).host;
+  if (!show.podcastGuid) return host;
+  return `${host}/?podcast=${show.podcastGuid}${itemGuid ? `&episode=${itemGuid}` : ''}`;
+}
+
 function naiveNoteLine(origin, playlistGuid) {
   const host = new URL(origin).host;
   return playlistGuid ? `${host}/?playlist=${playlistGuid}` : host;
@@ -784,9 +859,11 @@ function naiveNoteLine(origin, playlistGuid) {
   const call = (which, v) => {
     try {
       const real = v.kind === 'ownItem' ? noteOwnItemGuid : v.kind === 'landing' ? landingLinksInNote
-        : v.kind === 'siteLine' ? withoutSiteDomainLine : v.kind === 'noteLine' ? noteSiteLine : episodeLinkInNote;
+        : v.kind === 'siteLine' ? withoutSiteDomainLine : v.kind === 'noteLine' ? noteSiteLine
+        : v.kind === 'pageLine' ? notePageLine : episodeLinkInNote;
       const wrong = v.kind === 'ownItem' ? naiveOwnItem : v.kind === 'landing' ? naiveLanding
-        : v.kind === 'siteLine' ? naiveSiteLine : v.kind === 'noteLine' ? naiveNoteLine : naive;
+        : v.kind === 'siteLine' ? naiveSiteLine : v.kind === 'noteLine' ? naiveNoteLine
+        : v.kind === 'pageLine' ? naivePageLine : naive;
       return repr(which === 'real' ? real(...v.args) : wrong(...v.args));
     } catch (e) {
       // A wrong implementation is allowed to throw where the real one returns.

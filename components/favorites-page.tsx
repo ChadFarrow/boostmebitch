@@ -1,42 +1,17 @@
 'use client';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import type { Event as NostrEvent } from 'nostr-tools';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
 import { clearShowSelection, useApp } from '@/lib/store';
 import { storage, type FavView } from '@/lib/storage';
-import { BRAND } from '@/lib/brand';
-import {
-  backupRefusal, backupSummary, favoritesBackupFilename, parseFavoritesBackup,
-  serializeFavoritesBackup,
-} from '@/lib/favorites-export';
-import {
-  auditHalves, auditSummary, favoriteIds, type PrivateOnlyEntry,
-} from '@/lib/favorites-audit';
-import {
-  fetchFavoritesList, hydrateFavorites, publishFavoritesTags, resolvePublishRelays,
-  syncFavoritesNow,
-} from '@/lib/nostr';
-import {
-  EMPTY_PARSED, baselineOfList, checkRestore, massRemoval, parseFavoritesList, repairsProblem,
-  restoreFeedGuids, restoreTags, type ParsedList, type RestoreCheck, type RestoreFeedFact, type RestoreFinding,
-  type RestoreRepair,
-} from '@/lib/nostr/favorites-list';
-import { getErrorMessage } from '@/lib/util';
 import { closedService, itemOnClosedHost } from '@/lib/moved-feeds';
-import {
-  loadEpisodeFromFeed, lookupFeedGuids, resolveEpisodeByGuid, resolvePodcastByGuid,
-  warmEpisodeCache, warmPodcastCache,
-} from '@/lib/podcast-meta';
 import { FavoritesSyncNotice } from '@/components/favorites-sync-notice';
-import { FavoritesNewEpisodes } from '@/components/favorites-new-episodes';
-import { FavoritesNewMusic } from '@/components/favorites-new-music';
+import { useListHandoff } from '@/lib/use-list-handoff';
 import { MutesSyncNotice } from '@/components/mutes-sync-notice';
-import { FavoritesPrivacyControl } from '@/components/favorites-privacy';
+import { useFavoritesTotal } from '@/components/favorites-settings';
+import { useFavoritesMode } from '@/components/favorites-privacy';
 import {
-  OpmlImportControls, OpmlImportPanel, OpmlLibraryImport, useOpmlImport, type OpmlImporter,
+  OpmlImportControls, OpmlImportPanel, useOpmlImport, type OpmlImporter,
 } from '@/components/favorites-opml';
-import { saveFile } from '@/lib/save-file';
 import { SelectMenu, type SelectOption } from '@/components/select-menu';
 import { DeviceFavoriteRows, FavoriteFeedRows, FavoriteItemRows, sortFavorites } from '@/components/lists/favorites';
 import { useDeviceFavorites } from '@/lib/device-favorites';
@@ -46,7 +21,7 @@ import {
   groupByMedium, feedNoun, itemNoun, splitLabels, crossSplitLabel,
   useCollapsedGroups, CollapsibleHeading,
 } from '@/components/lists/grouping';
-import type { Episode, FavoriteEpisode, FavoritePodcast, Podcast } from '@/lib/types';
+import type { FavoriteEpisode, FavoritePodcast } from '@/lib/types';
 
 /**
  * The favorites library at `/favorites`.
@@ -73,6 +48,9 @@ export function FavoritesPage() {
   const favorites = useApp((s) => s.favorites);
   const favoriteEpisodes = useApp((s) => s.favoriteEpisodes);
   const identity = useApp((s) => s.identity);
+  const setFavSettings = useApp((s) => s.setFavSettings);
+  const privateHalf = useApp((s) => s.favoritesPrivateHalf);
+  const { mode: favMode } = useFavoritesMode();
   // Signed in AND the relay read came back untrustworthy. Same expression
   // <FavoritesSyncNotice> gates itself on — 'idle' is the pre-hydration and
   // signed-out state, never a failure. Read here too because the EMPTY branch
@@ -92,11 +70,6 @@ export function FavoritesPage() {
   const checking = useApp(
     (s) => !!s.identity && (s.favoritesSync === 'idle' || s.favoritesSync === 'loading'),
   );
-  const selectPodcast = useApp((s) => s.selectPodcast);
-  const setShowOrigin = useApp((s) => s.setShowOrigin);
-  const syncSelectedPodcast = useApp((s) => s.syncSelectedPodcast);
-  const openEpisode = useApp((s) => s.openEpisode);
-  const router = useRouter();
 
   // `mounted` gate, for the reason <AuthControl> and the old home-page panel
   // both document: lib/store.ts hydrates `favorites` from localStorage at
@@ -122,6 +95,31 @@ export function FavoritesPage() {
     storage.favView.set(next);
   }
 
+  // A Saved page's `ALL N →` lands here with the filter it counted:
+  // `?tab=<medium key>&split=feeds|items` (`components/saved-page.tsx`). Applied
+  // ONCE, as if the reader had pressed that filter, so it is remembered like a
+  // press and the controls show it. Read from `window.location`, not
+  // `useSearchParams`, which would need a Suspense boundary around the page. A
+  // tab the library does not hold falls to All by the derivation below. The
+  // params are then dropped from the address, so a reload keeps whatever the
+  // reader chose after landing rather than the link's filter. Only a value
+  // shaped like a `groupByMedium` key is kept: `bmb:fav_view` is a setting, and
+  // a setting displaces caches when space is short, so a link must not be able
+  // to park kilobytes there (security review of #852).
+  useEffect(() => {
+    const p = new URLSearchParams(window.location.search);
+    const raw = p.get('tab');
+    if (raw === null) return;
+    window.history.replaceState(window.history.state, '', window.location.pathname);
+    const tab = raw.trim().toLowerCase();
+    if (!/^~?[a-z0-9][a-z0-9._-]{0,39}$/.test(tab)) return;
+    const s = p.get('split');
+    const split: 'feeds' | 'items' | 'all' = s === 'feeds' || s === 'items' ? s : 'all';
+    const next = { ...storage.favView.get(), tab, split };
+    setView(next);
+    storage.favView.set(next);
+  }, []);
+
   // Counts presses of the quick buttons. The scroll has to wait for the commit,
   // because the press is what changes how much sits below the controls: on the
   // old, longer list the browser would clamp to a position the new list cannot
@@ -142,7 +140,8 @@ export function FavoritesPage() {
   // reads `podcastGuid` (the backup, OPML, the moved-feed tools).
   const deviceFavs = useDeviceFavorites(identity?.npub ?? null);
   const deviceRows = useMemo(() => Object.values(deviceFavs), [deviceFavs]);
-  const total = feedRows.length + itemRows.length + deviceRows.length;
+  // The same count the account menu shows (`useFavoritesTotal`): one expression.
+  const total = useFavoritesTotal();
   // An item with no medium of its own is GROUPED by its parent feed's, as
   // Podcast Index reports it — display only, the rows stay the store's
   // objects (`useParentFeeds` says why). Every place below that buckets an
@@ -239,120 +238,11 @@ export function FavoritesPage() {
   // changes no count: after a re-sort, "revealed sixty" names a different sixty.
   const resetKey = `${query}|${tab}|${view.sort}`;
 
-  /**
-   * Open a favorited feed: set the selection, then go home.
-   *
-   * The show and episode views are `<HomePage>` state, so this is a handoff
-   * rather than a navigation with a payload. Setting the store rather than
-   * pushing `/?podcast=<guid>` is the safe direction: the store is
-   * module-level and survives the route change, and `<HomePage>`'s restore
-   * effect early-returns whenever a selection is already set — so a user who
-   * had opened any show earlier in the session would have had their param
-   * silently ignored and landed back on that show. `<HomePage>`'s own
-   * selection-to-URL mirror then writes `?podcast=` for them, so the address
-   * bar still ends up shareable.
-   *
-   * It also keeps working during a Podcast Index outage. A URL handoff would
-   * route back through `resolvePodcastByGuid` and land on a blank home page,
-   * which is the failure mode this repo has already paid for once.
-   */
-  function openFeed(p: Podcast) {
-    selectPodcast(p);
-    // AFTER selectPodcast, never before: that action clears `showOrigin` so an
-    // ordinary selection resets it without knowing the field exists. The show
-    // page's back control reads this to offer a return HERE — it used to say
-    // "← back to results" and clear the selection in place, which on this path
-    // named a results list the visitor had never seen and left no way back to
-    // the library they came from.
-    setShowOrigin(FAVORITES_ORIGIN);
-    router.push('/');
-  }
+  // The show handoff — `openFeed` sets the selection, records where the show
+  // page's back control returns to, and goes home. One copy, shared with /new
+  // (lib/use-list-handoff.ts, which carries the reasoning).
+  const { openFeed, openItem } = useListHandoff(FAVORITES_ORIGIN);
 
-  /**
-   * Open a favorited item. Same handoff, one step longer.
-   *
-   * The show goes up FIRST and unconditionally: it is what the user sees while
-   * the feed loads, it is where they land if the episode can't be found, and
-   * `selectPodcast` clears `selectedEpisode`, so opening the episode before it
-   * would immediately undo itself. It also means `<EpisodeList>` mounts on `/`
-   * and fetches the same feed alongside this call — that looks like waste and
-   * isn't, because `<EpisodeList>` is the only writer of `episodeQueue`, which
-   * is what `<TransportControls>` computes prev/next from.
-   */
-  async function openItem(ep: FavoriteEpisode) {
-    const { feedGuid } = ep;
-    // feedId is present for anything this device resolved through PI. An entry
-    // synced from another app before its backfill ran has only the guid, so
-    // fall back to resolving it on demand.
-    if (!feedGuid) return;
-    const podcast: Podcast | null = ep.feedId
-      ? {
-          id: ep.feedId,
-          podcastGuid: feedGuid,
-          title: ep.podcastTitle ?? ep.title ?? '',
-          image: ep.image,
-          url: ep.feedUrl,
-        }
-      : await resolvePodcastByGuid(feedGuid);
-    if (!podcast) return;
-    selectPodcast(podcast);
-    setShowOrigin(FAVORITES_ORIGIN); // see openFeed
-    router.push('/');
-    const loaded = await loadEpisodeFromFeed(podcast.id, ep.itemGuid);
-    if (!loaded) return;
-    // A second tap (or a tap on BACK) during the fetch must win — otherwise a
-    // slow response drags the user into an episode of a show they already left.
-    // Compares ids, not mount identity, so it holds across the navigation.
-    const selected = useApp.getState().selectedPodcast;
-    if (!selected || selected.id !== podcast.id) return;
-    // Fill in the RSS-derived funding/medium/podroll the by-guid resolve
-    // doesn't carry, so the episode page shows the same SUPPORT link it would
-    // if opened from the show.
-    syncSelectedPodcast(loaded.podcast);
-    // No episode means the feed doesn't list this guid (PI returns the latest
-    // 50), which is a real state for an old favorite. The show page is already
-    // on screen — leave them there rather than assembling an episode out of the
-    // display cache.
-    if (loaded.episode) openEpisode(loaded.episode);
-  }
-
-  /**
-   * Open a NEW EPISODES row — the same handoff as `openItem`, from a different
-   * shape. Those rows are Podcast Index's indexed record, so they carry a
-   * `feedId` and a guid and nothing else this page can trust: no value block,
-   * no `valueTimeSplits` (see `<NoteQueueButton>`'s note in that section). The
-   * show goes up first and unconditionally, for the three reasons `openItem`
-   * gives, and the episode follows once the feed has answered.
-   *
-   * IT LIVES HERE rather than in `<FavoritesNewEpisodes>` because this is where
-   * the three halves of the handoff already are — `selectPodcast`, then
-   * `setShowOrigin`, then `router.push('/')` — and a second copy is how one of
-   * them goes missing. A row with no guid still opens its SHOW: that is the
-   * page the reader asked for minus one step, not a dead control.
-   */
-  async function openNewEpisode(e: Episode) {
-    if (!e.feedId) return;
-    // The SHOW's name from the reader's own favorite, as the row itself does:
-    // these records carry no `feedTitle`, so `e.title` put the EPISODE's title
-    // in the show header, where it stayed if the feed never answered.
-    const fav = Object.values(useApp.getState().favorites).find((f) => f.id === e.feedId);
-    selectPodcast({
-      id: e.feedId,
-      podcastGuid: e.podcastGuid ?? fav?.podcastGuid,
-      title: e.feedTitle || fav?.title || e.title || '',
-      image: e.feedImage ?? fav?.image ?? e.image,
-    });
-    setShowOrigin(FAVORITES_ORIGIN); // see openFeed
-    router.push('/');
-    if (!e.guid) return;
-    const loaded = await loadEpisodeFromFeed(e.feedId, e.guid);
-    if (!loaded) return;
-    // A second tap (or BACK) during the fetch wins — `openItem` says why.
-    const selected = useApp.getState().selectedPodcast;
-    if (!selected || selected.id !== e.feedId) return;
-    syncSelectedPodcast(loaded.podcast);
-    if (loaded.episode) openEpisode(loaded.episode);
-  }
 
   // The "show N more …" nouns follow the SECTION's medium, not the tab. Under
   // `all` the tab knows no medium and had to say "favorites"; a section does
@@ -557,6 +447,21 @@ export function FavoritesPage() {
           {mounted && total > 0 && (
             <span className="text-[11px] uppercase tracking-widest text-muted">{total} saved</span>
           )}
+          {/* The settings that lived on this page (who can see the list,
+              BACKUP, CHECK PRIVATE FAVORITES, RESTORE, OPML) are in the "Your
+              favorites" window since PR 4, opened from the account menu and
+              from here (components/favorites-settings.tsx). Signed out, only
+              OPML is there. */}
+          {mounted && (
+            <button
+              type="button"
+              data-fav-settings-open=""
+              onClick={() => setFavSettings(true)}
+              className="btn-mini min-h-6"
+            >
+              {identity ? '⇅ backup · restore · OPML' : '⇅ OPML'}
+            </button>
+          )}
         </div>
       </div>
 
@@ -570,12 +475,14 @@ export function FavoritesPage() {
           else. PINNED because the reader who most wants this row is deep in a
           long section, and a row that scrolled away would send them back up
           the whole list first. `mounted` for the reason the gate above gives:
-          `tabs` is empty on the server. */}
+          `tabs` is empty on the server. SOLID `bg-ink` like <AppHeader>,
+          which it pins under: rows that scroll under a 90% bar showed
+          through it, blurred (2026-12-05). */}
       {mounted && quickButtons.length > 1 && (
         <div
           role="group"
           aria-label="Go to section"
-          className="sticky top-[var(--app-header-h)] z-10 flex gap-1 py-1 bg-ink/90 backdrop-blur"
+          className="sticky top-[var(--app-header-h)] z-10 flex gap-1 py-1 bg-ink"
         >
           {quickButtons.map((b) => {
             const on = tab === b.tab && (split === b.kind || !tabHasBothHalves);
@@ -599,44 +506,30 @@ export function FavoritesPage() {
         </div>
       )}
 
-      {/* Above the loading/empty/rows split on purpose, so it is reachable in
-          every one of them. A signed-in user with nothing saved yet is exactly
-          who most wants to set this BEFORE their first favorite, and putting it
-          inside the rows branch would hide it from them. Self-hiding signed
-          out, where all three options describe the same behaviour. */}
-      {/* The privacy menu and <RelayTools> share ONE row — see the control
-          itself for why they are passed in rather than stacked. They are the
-          same question: where this list lives, and how to get a copy of it out
-          or put one back.
+      {/* An encrypted half beside the public tags is a state no other screen
+          shows (see <PrivateFavoritesTool> in components/favorites-settings.tsx:
+          its control was deleted as clutter once and restored the same night,
+          because with it gone nobody could SEE that state). The tool is in the
+          window now, which is closed by default, so the state itself stays on
+          this page: one line, and the button to the tool.
 
-          A FULL-WIDTH row, which is the constraint that has not changed. These
-          were once in the header cluster beside `N saved`, where a refusal —
-          a sentence, not a word — wrapped to four lines in a column two thirds
-          of the page wide.
+          NOT in Private mode: there the encrypted half IS the list (the
+          hydrator marks it 'present' on every load), so the line would be a
+          permanent banner about nothing (docs/nostr.md, "A withheld private
+          half now says so": a banner that never leaves stops being read). */}
+      {mounted && identity && privateHalf === 'present' && favMode !== 'private' && (
+        <p data-fav-private-half="" className="text-[11px] text-muted">
+          Your list on Nostr also has an encrypted half.{' '}
+          <button type="button" onClick={() => setFavSettings(true)} className="btn-inline min-h-6 underline underline-offset-2 hover:text-bone">
+            Check private favorites
+          </button>
+        </p>
+      )}
 
-          Deliberately NOT gated on `total`: this reads the relays, so a device
-          holding nothing local can still hold the account's list, and the empty
-          branch below is exactly where somebody checking what is stored would
-          look. NOT folded away either — <PrivateFavoritesTool> exists to make a
-          both-halves state VISIBLE, and a disclosure defaulting closed would
-          undo that (see its comment: deleted as clutter once, restored the same
-          night). */}
-      <FavoritesPrivacyControl trailing={<RelayTools />} />
-
-      {/* BELOW the sync notices and ABOVE the loading/empty/rows split.
-          Not above the notices: those explain why the library is short, and
-          they stay the topmost thing. Not inside the rows branch either — but
-          it self-hides when no favorite has a resolved feed id, so an empty
-          library never gets a "new episodes" heading over "Nothing saved yet."
-          It is NOT part of the tab / sort / split state: those describe the
-          library, this describes the wire. */}
-      <FavoritesNewEpisodes key={identity?.npub ?? 'guest'} onOpen={openNewEpisode} />
-
-      {/* New albums from favorited PUBLISHER feeds (artists). Same place and
-          same rules as the section above, and the same handoff — `openFeed`,
-          because a row here is an album, i.e. a show. It self-hides when no
-          favorite is a publisher feed. */}
-      <FavoritesNewMusic key={`music:${identity?.npub ?? 'guest'}`} onOpen={openFeed} />
+      {/* NEW EPISODES and NEW MUSIC lived here until layout E (2026-12-05);
+          they were the New tab of layout E, and since layout B (2026-12-08)
+          they are Podcasts and Music › For you (components/new-lists.tsx).
+          This page is the library alone. */}
 
       {/* The progress and result of an OPML import started from the EMPTY
           card. Here, above the split, because that card turns into the library
@@ -833,996 +726,9 @@ export function FavoritesPage() {
               ))}
             </>
           )}
-          {/* UNDER the library, not above it: rarely pressed, and the controls
-              above are judged on how fast they get you to a favorite. The
-              empty branch offers the import in its own card instead. */}
-          <OpmlLibraryImport importer={opml} />
         </>
       )}
     </div>
-  );
-}
-
-/**
- * The three controls that ask the RELAYS something, on one row.
- *
- * They are siblings rather than one widget because they answer different
- * questions and cost different things: `⇩ BACKUP` writes a file from a plain
- * read, `⌕ CHECK PRIVATE FAVORITES` spends a signer prompt to open the
- * encrypted half and, where there is something to repair, repairs it, and
- * `⇧ RESTORE FROM BACKUP` puts a file back. Sharing a row is what says they
- * are about the same subject — the list as stored, not the list as painted.
- *
- * **The private-half controls were deleted on 2026-09-03 as clutter and
- * restored the same night, and the reason is the strongest argument they
- * have.** Within hours the reference account reached the both-halves state
- * again — 451 public `i` tags beside 38,320 characters of ciphertext — on a
- * fresh device whose baseline claimed nothing, which is the copy-instead-of-
- * move route this file's own comments describe. With them gone there was no
- * way to see that had happened and no way to undo it: the ordinary Public sync
- * only empties `content` for entries the baseline CLAIMS, and nothing else
- * writes that claim. A restore cannot substitute, because
- * `parseFavoritesBackup` verifies the signature and so refuses a hand-made
- * file. **Do not delete them again without a replacement for both halves of
- * that job — seeing the state, and clearing it.**
- *
- * <PrivateFavoritesTool> is that replacement and it keeps both halves. What
- * changed is WHEN it is on screen: it hides itself for an account the app has
- * positively observed to have no encrypted half, which is the answer to the
- * clutter complaint that does not cost anybody the repair.
- */
-function RelayTools() {
-  const identity = useApp((s) => s.identity);
-  // Signed out there is no event, no key that signed one, and no signer.
-  if (!identity) return null;
-  // A FRAGMENT, not a wrapper. These are handed to <FavoritesPrivacyControl>
-  // as its `trailing` and sit in the same flex row as the privacy menu, so a
-  // container of their own would make the three of them one item that wraps as
-  // a block instead of three controls that wrap individually. Each tool is
-  // still its own column span, because each renders its refusal or result
-  // sentence directly under its own button.
-  return (
-    <>
-      <DownloadFavorites />
-      <PrivateFavoritesTool />
-      <RestoreBackup />
-    </>
-  );
-}
-
-/** One state for four causes — see `FavoritesRead.privateUnreadable`. */
-const SIGNER_REFUSED =
-  'Your signer did not open the encrypted half. If it opened a moment ago it most likely '
-  + 'timed out — bring your signer to the front, unlock it, and press this again. If it never '
-  + 'opens, the half was written in a cipher this signer cannot read: the app carries it '
-  + 'untouched and never shows it, and switching to Private stays refused, because writing a '
-  + 'new encrypted half would destroy this one.';
-
-/** What `check()` found, painted before the titles arrive. */
-interface Finding {
-  audit: ReturnType<typeof auditHalves>;
-  /** The decrypted half, kept so the repair needs no second read. */
-  privateList: ParsedList;
-  lines: string[];
-}
-
-/**
- * See the encrypted half, and clear it — ONE control, ONE read, ONE prompt.
- *
- * **Why it is a control rather than something the page just knows.** A list
- * can hold entries in the plaintext tags and in the encrypted `content` at
- * once, and from every other screen in this app that state is invisible: the
- * public half renders, the private half is carried byte for byte, and nothing
- * counts either. See `lib/favorites-audit.ts`.
- *
- * **The decrypt is `'user-initiated'`, and that word is the whole reason this
- * is a button.** Everything stored encrypted-to-self is otherwise read on page
- * load, before the user touches anything, which is why `decryptPrivate`
- * defaults to false and why `purpose` is a required argument. An external
- * signer renders the plaintext on its approval sheet, so a decrypt nobody
- * asked for puts a list of somebody's private favorites on screen uninvited.
- * The purpose is passed straight through from this click and never hardcoded
- * further down — hardcoding it one level up is how `fetchEncryptedMnemonic`
- * silently overrode every caller.
- *
- * **A refusal to decrypt is a real answer, not an error.** Not every signer
- * implements NIP-44, and the half may be another app's, written in a cipher
- * this one cannot open. That state is what makes a switch to Private
- * impossible (`planFavoritesPublish` refuses on `private-unreadable`), so it is
- * reported as the finding it is rather than as a failure.
- *
- * **It used to be two buttons and that is what made it unusable.** Looking
- * cost one signer prompt, acting cost a second one over the same bytes, and
- * the success message sent the user back for a third to confirm. Three
- * approval sheets, two panels of numbers that did not use the same words, and
- * no statement anywhere of what to do about it. The read is now done once and
- * the action is offered from the finding it produced. Building the plan from
- * that earlier read is no less safe: `syncFavoritesNow` re-reads before it
- * publishes, and an entry another app adds in between is simply not claimed by
- * the baseline, so it is carried rather than deleted — the correct direction
- * to fail in.
- *
- * **It is hidden unless it is needed.** `favoritesPrivateHalf` is read off
- * `content` being non-empty during ordinary hydration, at no cost — see the
- * store field. 'none' hides this; 'present' shows it; 'unknown' shows it only
- * while `favoritesSync` is 'degraded', because a read that never answered is
- * not evidence of an empty half and must not hide the one control that repairs
- * one. `engaged` then pins it open for the rest of the session, or a merge
- * that empties the half would unmount the message saying so.
- *
- * **The repair is refused in Private mode, where it would do the opposite of
- * its label.** `syncFavorites` in mode 'private' puts everything the store
- * holds INTO the encrypted half, so "move them into my public list" would have
- * emptied the public tags instead. The mode switch is the right instrument
- * there, and this says so rather than offering the button.
- *
- * **The merge itself is three steps and the order is the whole safety
- * argument.**
- *
- *  1. ADOPT the private-only entries into the local store first. They are
- *     about to stop existing in the half that holds them, and the public merge
- *     publishes what the STORE holds — so an entry not adopted before the sync
- *     is deleted rather than moved. Their `medium` hint comes along, because
- *     for an entry Podcast Index cannot resolve it is the only description
- *     that will ever exist.
- *  2. CLAIM the private half in the baseline, from the read we just verified.
- *     This is the promise the merge is waiting for: the removal is gated on
- *     `baselineHalf(baseline, 'private')`, and a device that never published
- *     the private half claims nothing in it, so without this the ciphertext
- *     rides forward on every publish forever. Found on a real account at 284
- *     entries in both halves at once. The guard is right to be there — a
- *     baseline is a promise that these entries are ours to delete — and what
- *     was missing was the evidence, which the decrypt above produces.
- *  3. SYNC normally. Nothing bespoke publishes here: the ordinary cycle sees a
- *     store holding everything and a private baseline claiming the half, and
- *     converges to one public list by itself.
- *
- * **What it deliberately cannot reach.** `baselineOfList` claims GROUPS only,
- * so a loose node in the private half — an identifier kind outside our table,
- * or an item that appeared before any feed group — is never claimed and
- * therefore never dropped. If another writer's entry is in there in a shape
- * this app does not model, it survives this repair. That is the correct
- * direction to fail in.
- *
- * **A refusal is a `null`, not a throw.** `syncFavoritesNow` returns null
- * without recording anything on a degraded read, a wholesale-delete guard, an
- * unreadable private half, or a publish that reached no relay. `await` looks
- * like success and a `try/catch` catches nothing, so the return value is
- * tested — telling someone their list was merged when it was not is the one
- * error they cannot check without another round trip. The success sentence is
- * DERIVED from `note.event.content` for the same reason: "the encrypted half
- * is empty" is a claim about bytes we just published, and the published event
- * is right there to be read rather than assumed.
- */
-function PrivateFavoritesTool() {
-  const identity = useApp((s) => s.identity);
-  const addFavorite = useApp((s) => s.addFavorite);
-  const addFavoriteEpisode = useApp((s) => s.addFavoriteEpisode);
-  const setFavoritesPrivateHalf = useApp((s) => s.setFavoritesPrivateHalf);
-  const privateHalf = useApp((s) => s.favoritesPrivateHalf);
-  const sync = useApp((s) => s.favoritesSync);
-  const [engaged, setEngaged] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [finding, setFinding] = useState<Finding | null>(null);
-  const [named, setNamed] = useState<NamedEntry[] | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
-  const [confirming, setConfirming] = useState(false);
-  const [done, setDone] = useState<string | null>(null);
-
-  const needed = privateHalf === 'present' || sync === 'degraded';
-  if (!identity || (!needed && !engaged)) return null;
-
-  const mode = storage.favPrivacy.get(identity.npub) ?? undefined;
-
-  async function check() {
-    if (!identity) return;
-    setEngaged(true);
-    setBusy(true);
-    setFinding(null);
-    setNamed(null);
-    setProblem(null);
-    setConfirming(false);
-    setDone(null);
-    try {
-      const read = await fetchFavoritesList(identity.pubkey, resolvePublishRelays(identity), {
-        decryptPrivate: true,
-        purpose: 'user-initiated',
-      });
-      // Same rule the backup runs on: a read that could not be trusted says
-      // nothing about what is stored, and a confident "no private half" over a
-      // failed query is the worst answer available here — it is the one that
-      // would send someone into a mode switch.
-      if (!read.trustworthy) {
-        setProblem('The relays could not be read just now — try again in a moment.');
-        return;
-      }
-      if (!read.exists) {
-        setProblem('No favorites list is stored on the relays for this account.');
-        return;
-      }
-      if (read.privateUnreadable) {
-        // TWO answers in one sentence, because `privateUnreadable` is one state
-        // for four causes and only one of them is permanent. A signer that goes
-        // away does not reject — it HANGS, and `withDecryptTimeout` lands the
-        // hang in this same branch — so the common case is a retry, and copy
-        // that reads as a verdict sends the user to look for a problem with
-        // their list instead of opening their signer.
-        setProblem(SIGNER_REFUSED);
-        return;
-      }
-      const privateList = read.privateList ?? EMPTY_PARSED;
-      const audit = auditHalves(read.list, privateList);
-      // The counts paint first and the titles fill in after: `nameEntries`
-      // fans out to Podcast Index, and a panel that waits for it reads as a
-      // button that did nothing for several seconds.
-      setFinding({ audit, privateList, lines: auditSummary(audit, mode) });
-      // A free observation from a trustworthy read: keep the row's visibility
-      // honest without waiting for the next page load.
-      setFavoritesPrivateHalf(read.content !== '' ? 'present' : 'none');
-      setNamed(await nameEntries(audit.privateOnlyEntries));
-    } catch (e) {
-      setProblem(getErrorMessage(e, 'The read failed.'));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function merge(f: Finding) {
-    if (!identity) return;
-    setBusy(true);
-    setProblem(null);
-    try {
-      // 1. Adopt, BEFORE the baseline claim — see the note above.
-      const now = Date.now();
-      for (const e of f.audit.privateOnlyEntries) {
-        if (e.kind === 'feed') {
-          addFavorite({ id: 0, podcastGuid: e.guid, medium: e.medium, addedAt: now });
-        } else if (e.parentFeedGuid) {
-          addFavoriteEpisode({
-            itemGuid: e.guid, feedGuid: e.parentFeedGuid, medium: e.medium, addedAt: now,
-          });
-        }
-      }
-      // 2. Claim the half we just read. The public claims are left exactly as
-      //    they were: this promise is about the private half only, and
-      //    rewriting the public one would disown entries this device published.
-      const priv = baselineOfList(f.privateList);
-      const existing = storage.favBaseline.get(identity.npub);
-      storage.favBaseline.set(identity.npub, {
-        ...existing, privateFeeds: priv.feeds, privateItems: priv.items,
-      });
-      // 3. One ordinary cycle.
-      const note = await syncFavoritesNow(identity, 'user-initiated');
-      if (!note) {
-        setProblem(
-          'The merge was not published — the app refused the cycle rather than write over '
-          + 'something it could not verify. Nothing on the relays changed. Try again in a moment.',
-        );
-        return;
-      }
-      // What we actually published, never what we meant to publish.
-      const emptied = note.event.content === '';
-      setFavoritesPrivateHalf(emptied ? 'none' : 'present');
-      setFinding(null);
-      setNamed(null);
-      setConfirming(false);
-      setDone(emptied
-        ? 'Done. Your favorites are in the public tags only, and the encrypted half is now '
-          + 'empty. Take a fresh ⇩ BACKUP.'
-        : 'Published, but the encrypted half is not empty — part of it belongs to another app '
-          + 'and this device cannot claim it. Your own entries are in the public list now. '
-          + 'Take a fresh ⇩ BACKUP.');
-    } catch (e) {
-      setProblem(getErrorMessage(e, 'The merge failed.'));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  // Nothing in the encrypted half means nothing to repair, so the panel states
-  // the finding and offers no action. `mode === 'private'` means the entries
-  // are exactly where the user asked them to be.
-  const repairable = !!finding && finding.audit.privateCount > 0 && mode !== 'private';
-
-  return (
-    <span className="flex flex-col items-start gap-1">
-      <button
-        type="button"
-        onClick={check}
-        disabled={busy}
-        className="btn-mini disabled:opacity-50"
-        title="Open the encrypted half of your list and count what is in it. Nothing is published until you confirm."
-      >
-        {busy && !finding ? 'opening…' : '⌕ check private favorites'}
-      </button>
-
-      {problem && <span className="text-[11px] text-bone max-w-prose">{problem}</span>}
-      {done && <span className="text-[11px] text-muted max-w-prose">{done}</span>}
-
-      {finding && (
-        <span className="card p-3 flex flex-col gap-2 items-start max-w-prose">
-          {finding.lines.map((l) => (
-            <span key={l} className="text-[11px] text-muted">{l}</span>
-          ))}
-
-          {named && named.length > 0 && (
-            <ul className="text-[11px] text-muted flex flex-col gap-0.5">
-              {named.map((e) => (
-                <li key={e.id} className="flex flex-col">
-                  <span className={e.title ? 'text-bone' : undefined}>
-                    {e.title ?? 'Podcast Index does not know this track'}
-                  </span>
-                  {e.kind === 'item' && (
-                    <span>
-                      {e.parentTitle
-                        ? `from ${e.parentTitle}`
-                        : e.parentFeedGuid
-                          ? `from feed ${e.parentFeedGuid}`
-                          : 'no parent feed recorded — unopenable in any app'}
-                    </span>
-                  )}
-                  {/* The identifier always, even when a title resolved: it is
-                      what the entry IS, and it is the only thing that can be
-                      matched against a raw event or handed to another app. */}
-                  <span className="font-mono break-all opacity-70">{e.id}</span>
-                </li>
-              ))}
-            </ul>
-          )}
-
-          {finding.audit.privateCount > 0 && mode === 'private' && (
-            <span className="text-[11px] text-muted">
-              Your favorites are set to Private, so this is where they belong. To bring them
-              into the public list, press PUBLIC above — that moves them in one update.
-            </span>
-          )}
-
-          {repairable && !confirming && (
-            <button
-              type="button"
-              className="btn text-xs"
-              disabled={busy}
-              onClick={() => setConfirming(true)}
-            >
-              move them into my public list
-            </button>
-          )}
-
-          {repairable && confirming && (
-            <span className="flex flex-col gap-2 items-start">
-              <span className="text-[11px] text-bone">
-                This will publish {finding.audit.publicCount + finding.audit.privateOnly}{' '}
-                favorites as public tags and empty the encrypted half.
-              </span>
-              <span className="text-[11px] text-muted">
-                {finding.audit.privateOnly > 0
-                  ? `${finding.audit.privateOnly} of them ${finding.audit.privateOnly === 1 ? 'exists' : 'exist'} only in the encrypted half today and will be adopted first, so nothing is lost. `
-                  : 'Every entry in the encrypted half is already public, so nothing new is published. '}
-                The {finding.audit.inBoth} already in both halves
-                {finding.audit.inBoth === 1 ? ' stays where it is' : ' stay where they are'}, in
-                the clear.
-              </span>
-              {/* Named rather than implied: this is the irreversible half of the
-                  operation, and "take a backup" is only useful advice before it. */}
-              <span className="text-[11px] text-muted">
-                Take a ⇩ BACKUP first if you have not. Emptying the encrypted half cannot be
-                undone from inside this app.
-              </span>
-              <span className="flex gap-2">
-                <button
-                  type="button"
-                  className="btn text-xs"
-                  disabled={busy}
-                  onClick={() => merge(finding)}
-                >
-                  {busy ? 'moving…' : 'move'}
-                </button>
-                <button
-                  type="button"
-                  className="btn-ghost text-xs"
-                  disabled={busy}
-                  onClick={() => setConfirming(false)}
-                >
-                  cancel
-                </button>
-              </span>
-            </span>
-          )}
-
-          <button
-            type="button"
-            className="btn-ghost text-xs"
-            disabled={busy}
-            onClick={() => { setFinding(null); setNamed(null); setConfirming(false); }}
-          >
-            close
-          </button>
-        </span>
-      )}
-    </span>
-  );
-}
-
-/**
- * Put a `⇩ BACKUP` file back on the relays. The most destructive control here.
- *
- * **It republishes the CONTENT of the backup, not the backup event.** A
- * replaceable event is superseded by `created_at`, so re-sending the original
- * signed bytes would be ignored by every relay already holding something newer
- * — which is exactly the case a restore is for. So this signs a NEW event
- * carrying the backup's `tags` and `content` verbatim. The signature in the
- * file is therefore not what lands; it is what proves the file is genuine
- * before we agree to publish it.
- *
- * **Every check in `parseFavoritesBackup` is a refusal to publish something
- * the user did not sign** — a verified signature, this account's pubkey, and
- * kind 10333. An edited file fails, which is correct: the value of a backup is
- * that it IS the event, and an edited one is a new list wearing an old
- * signature.
- *
- * **It refuses on a read it cannot trust, and that is not the usual reason.**
- * Elsewhere the danger of a bad read is writing over data we could not see.
- * Here the write happens regardless — the user asked for it — so the read is
- * what makes the CONFIRMATION honest. Without it the panel cannot say what is
- * being replaced, and "restore" with no statement of the cost is the one thing
- * this control must never be.
- *
- * **Afterwards the device is reset to a fresh-device state on purpose.** The
- * store and the baseline are cleared before `hydrateFavorites` runs, and the
- * ordering is the whole correctness argument: leave the OLD favorites in the
- * store and the next cycle reads them as local additions and republishes them,
- * silently undoing the restore; leave the OLD baseline and it claims ids the
- * restored list does not have, so the next cycle publishes their removal. An
- * empty store beside an empty baseline is the one combination that means
- * "adopt what the relay holds", which is precisely what we want and is the
- * path a new browser already takes. `favCleared` is cleared too, or the
- * wholesale-delete guard reads the empty store as a deliberate clear-all.
- *
- * **A signature proves who wrote the file, not that it is right**, so the panel
- * checks the public half first (`checkRestore`) and offers each repair as a box
- * (`restoreTags`). Nothing ticked publishes the file byte for byte; nothing
- * publishes at all before RESTORE. See docs/ui.md, "The restore check".
- */
-function RestoreBackup() {
-  const identity = useApp((s) => s.identity);
-  const setFavorites = useApp((s) => s.setFavorites);
-  const setFavoriteEpisodes = useApp((s) => s.setFavoriteEpisodes);
-  const fileRef = useRef<HTMLInputElement>(null);
-  const [busy, setBusy] = useState(false);
-  const [plan, setPlan] = useState<RestorePlan | null>(null);
-  const [check, setCheck] = useState<RestoreCheckState | null>(null);
-  const [repair, setRepair] = useState<RestoreRepair>(DEFAULT_REPAIR);
-  const [msg, setMsg] = useState<{ tone: 'ok' | 'no'; text: string } | null>(null);
-  // Which file the check in flight belongs to. A second file chosen while the
-  // first is still being checked must not receive the first one's findings.
-  const checkFor = useRef(0);
-
-  // What RESTORE publishes, recomputed as the boxes change, so the numbers on
-  // screen are always the numbers of the list that would land.
-  const outTags = useMemo(
-    () => (plan && check?.result ? restoreTags(plan.event.tags, check.result, repair) : plan?.event.tags ?? []),
-    [plan, check, repair],
-  );
-  const outIds = useMemo(() => favoriteIds(parseFavoritesList(outTags)), [outTags]);
-  const removed = useMemo(() => {
-    if (!plan) return 0;
-    const out = new Set(outIds);
-    return plan.currentIds.filter((id) => !out.has(id)).length;
-  }, [plan, outIds]);
-
-  if (!identity) return null;
-
-  async function runCheck(tags: string[][]) {
-    const token = ++checkFor.current;
-    setCheck({ result: null, stopped: false, titles: {} });
-    // `lookupFeedGuids` answers a failure as "stopped" rather than throwing, but
-    // RESTORE is held while this runs, so anything else that throws must still
-    // end it: as the findings the tags alone give, every feed "not checked".
-    const { answers, stopped } = await lookupFeedGuids(restoreFeedGuids(tags))
-      .catch(() => ({ answers: {} as Record<string, Podcast | null>, stopped: true }));
-    if (token !== checkFor.current) return;
-    const feeds: Record<string, RestoreFeedFact | null> = {};
-    const titles: Record<string, string> = {};
-    for (const [guid, podcast] of Object.entries(answers)) {
-      feeds[guid] = podcast ? { medium: podcast.medium } : null;
-      if (podcast?.title) titles[guid] = podcast.title;
-    }
-    setCheck({ result: checkRestore(tags, feeds), stopped, titles });
-  }
-
-  async function chosen(file: File | undefined) {
-    if (!identity || !file) return;
-    setBusy(true);
-    setPlan(null);
-    setCheck(null);
-    setRepair(DEFAULT_REPAIR);
-    setMsg(null);
-    checkFor.current += 1;
-    try {
-      const parsed = parseFavoritesBackup(await file.text(), identity.pubkey);
-      if (!parsed.ok) {
-        setMsg({ tone: 'no', text: `Not restored — ${parsed.error}.` });
-        return;
-      }
-      // The confirmation has to name what is being REPLACED, so the current
-      // state is read before anything is offered. A degraded read means the
-      // panel would have to guess, and a restore panel that guesses is worse
-      // than no restore.
-      const read = await fetchFavoritesList(identity.pubkey, resolvePublishRelays(identity));
-      if (!read.trustworthy) {
-        setMsg({
-          tone: 'no',
-          text: 'The relays could not be read, so this cannot say what the restore would replace. '
-            + 'Nothing was changed — try again in a moment.',
-        });
-        return;
-      }
-      const currentIds = read.exists ? favoriteIds(read.list) : [];
-      setPlan({
-        event: parsed.event,
-        backupCount: favoriteIds(parseFavoritesList(parsed.event.tags)).length,
-        backupHasPrivate: parsed.event.content.length > 0,
-        currentIds,
-        currentExists: read.exists,
-        currentAt: read.updatedAt,
-      });
-      void runCheck(parsed.event.tags);
-    } catch (e) {
-      setMsg({ tone: 'no', text: getErrorMessage(e, 'That file could not be read.') });
-    } finally {
-      setBusy(false);
-      // Always: without it, choosing the same file twice fires no change event.
-      if (fileRef.current) fileRef.current.value = '';
-    }
-  }
-
-  async function apply(p: RestorePlan, tags: string[][], count: number, fixed: boolean) {
-    if (!identity) return;
-    setBusy(true);
-    setMsg(null);
-    try {
-      // `publishFavoritesTags` asserts the publish reached a relay, so a
-      // resolved promise here is not the empty claim `publishSignedEvent`
-      // would have made. The encrypted half rides through untouched either way.
-      await publishFavoritesTags(tags, p.event.content, resolvePublishRelays(identity));
-      // Fresh-device state, in this order. See the note above.
-      storage.favBaseline.set(identity.npub, { feeds: [], items: [] });
-      storage.favCleared.set(identity.npub, false);
-      setFavorites({});
-      setFavoriteEpisodes({});
-      await hydrateFavorites(identity, 'user-initiated');
-      setPlan(null);
-      setCheck(null);
-      setMsg({
-        tone: 'ok',
-        text: `Restored ${count} favorites from the backup${fixed ? ', with the repairs you chose' : ''}. `
-          + 'The list on screen is what the relays now hold.',
-      });
-    } catch (e) {
-      setMsg({
-        tone: 'no',
-        text: `${getErrorMessage(e, 'The restore failed.')} `
-          + 'If it reached no relay, nothing changed; reload and check before trying again.',
-      });
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  const checking = !!check && !check.result;
-  const fixed = !!check?.result && check.result.findings.some((f) => repairsProblem(repair, f.problem));
-  const currentCount = plan?.currentIds.length ?? 0;
-  // #600's rule, on the list that would land: more than half of what the
-  // relays hold, and at least three. Then the button itself says the number.
-  const mass = !!plan?.currentExists && massRemoval({ removed, total: currentCount });
-
-  return (
-    <span className="flex flex-col items-start gap-1">
-      <input
-        ref={fileRef}
-        type="file"
-        accept="application/json,.json"
-        className="hidden"
-        data-restore-input
-        onChange={(e) => chosen(e.target.files?.[0])}
-      />
-      <button
-        type="button"
-        onClick={() => fileRef.current?.click()}
-        disabled={busy}
-        className="btn-mini disabled:opacity-50"
-        title="Publish a backup file back to the relays, replacing the list stored there."
-      >
-        {busy && !plan ? 'reading file…' : '⇧ restore from backup'}
-      </button>
-      {plan && (
-        <span className="card p-3 flex flex-col gap-2 items-start max-w-prose" data-restore-panel>
-          <span className="text-[11px] text-bone">
-            Replace the list on the relays with this backup?
-          </span>
-          <span className="text-[11px] text-muted">
-            The backup holds {plan.backupCount} favorites, saved{' '}
-            {new Date(plan.event.created_at * 1000).toLocaleString()}
-            {plan.backupHasPrivate ? ', with an encrypted half' : ''}.{' '}
-            {plan.currentExists
-              ? `The relays currently hold ${currentCount}, last written ${new Date(plan.currentAt * 1000).toLocaleString()}.`
-              : 'The relays currently hold no list for this account.'}
-          </span>
-          {/* The number that decides it, stated as a loss rather than a diff:
-              "replaces 287 with 284" is arithmetic a person has to do under
-              pressure, and getting it wrong costs entries. It is the SET
-              difference, so a backup of the same size that holds other
-              favorites still says what goes. */}
-          {plan.currentExists && removed > 0 && (
-            <span className="text-[11px] text-bone" data-restore-removed={removed}>
-              {removed} of the {currentCount} favorites on the relays are not in this backup.
-              The restore removes them, and anything added since the backup was taken.
-            </span>
-          )}
-          <RestoreFindings
-            plan={plan}
-            check={check}
-            repair={repair}
-            setRepair={setRepair}
-            onRetry={() => runCheck(plan.event.tags)}
-            disabled={busy}
-          />
-          <span className="text-[11px] text-muted">
-            This replaces the whole event, including for every other app that reads your
-            favorites. It cannot be undone except by restoring another backup.
-          </span>
-          <span className="flex gap-2 flex-wrap">
-            <button
-              type="button"
-              className="btn text-xs"
-              disabled={busy || checking}
-              data-restore-apply
-              onClick={() => apply(plan, outTags, outIds.length, fixed)}
-            >
-              {busy ? 'restoring…' : checking ? 'checking…'
-                : `${fixed ? 'restore with repairs' : 'restore'}${mass ? ` — removes ${removed}` : ''}`}
-            </button>
-            <button
-              type="button"
-              className="btn-ghost text-xs"
-              disabled={busy}
-              onClick={() => { checkFor.current += 1; setPlan(null); setCheck(null); }}
-            >
-              cancel
-            </button>
-          </span>
-        </span>
-      )}
-      {msg && (
-        <span className={`text-[11px] max-w-prose ${msg.tone === 'ok' ? 'text-muted' : 'text-bone'}`}>
-          {msg.text}
-        </span>
-      )}
-    </span>
-  );
-}
-
-interface RestorePlan {
-  event: NostrEvent;
-  backupCount: number;
-  backupHasPrivate: boolean;
-  /** Favorites on the relays now, by id — the removal is a set difference. */
-  currentIds: string[];
-  currentExists: boolean;
-  currentAt: number;
-}
-
-/** `result` is null while Podcast Index is being asked. */
-interface RestoreCheckState {
-  result: RestoreCheck | null;
-  /** Asking stopped early, so `notChecked` is "could not ask", not "no feed". */
-  stopped: boolean;
-  /** Feed titles by guid, from the same answers, to name the rows. */
-  titles: Record<string, string>;
-}
-
-/**
- * The repairs a restore starts with. The two that lose nothing are on; the one
- * that drops rows is off, because a row this app cannot read may be another
- * app's, and dropping it is the user's call to make with the box.
- */
-const DEFAULT_REPAIR: RestoreRepair = { medium: true, duplicates: true, unreadable: false };
-
-const sumEntries = (fs: RestoreFinding[]) => fs.reduce((n, f) => n + f.entries, 0);
-
-/**
- * Up to three feeds a set of findings comes from, named the way the library
- * names them: the title Podcast Index gave, else the start of the guid.
- */
-function exampleFeeds(fs: RestoreFinding[], titles: Record<string, string>): string {
-  const counts = new Map<string, number>();
-  for (const f of fs) if (f.feedGuid) counts.set(f.feedGuid, (counts.get(f.feedGuid) ?? 0) + f.entries);
-  const names = [...counts.entries()].slice(0, 3).map(([guid, n]) =>
-    `${titles[guid] ?? `feed ${guid.slice(0, 8)}…`}${n > 1 ? ` ×${n}` : ''}`);
-  return names.join(' · ') + (counts.size > 3 ? ` · and ${counts.size - 3} more` : '');
-}
-
-/**
- * The restore check, on screen: what is wrong with the backup, and a box for
- * each repair. It publishes nothing — RESTORE does, with the boxes as they are.
- */
-function RestoreFindings({
-  plan, check, repair, setRepair, onRetry, disabled,
-}: {
-  plan: RestorePlan;
-  check: RestoreCheckState | null;
-  repair: RestoreRepair;
-  setRepair: (r: RestoreRepair) => void;
-  onRetry: () => void;
-  disabled: boolean;
-}) {
-  if (!check) return null;
-  if (!check.result) {
-    return <span className="text-[11px] text-muted" data-restore-checking>Checking the backup with Podcast Index…</span>;
-  }
-  const { findings, notChecked } = check.result;
-  const of = (...ps: RestoreFinding['problem'][]) => findings.filter((f) => ps.includes(f.problem));
-  const medium = of('no-medium', 'wrong-medium');
-  const noMedium = of('no-medium');
-  const wrong = of('wrong-medium');
-  const dupes = of('duplicate');
-  const broken = of('unreadable', 'no-parent');
-  const unknown = of('unknown-feed');
-  const unreadable = of('unreadable');
-  const orphans = of('no-parent');
-  const n = sumEntries;
-  // The most common "filed as X, feed says Y" pair, so the line names the
-  // actual mistake rather than "a different medium".
-  const pairs = new Map<string, number>();
-  for (const f of wrong) {
-    const k = `${f.medium} → ${f.feedMedium}`;
-    pairs.set(k, (pairs.get(k) ?? 0) + f.entries);
-  }
-  const topPair = [...pairs.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
-  const clean = !medium.length && !dupes.length && !broken.length && !unknown.length && !notChecked;
-
-  const box = (key: keyof RestoreRepair, label: string, detail: string | null, attr: string) => (
-    <label className="flex items-start gap-2 min-h-[24px] cursor-pointer" {...{ [attr]: '' }}>
-      <input
-        type="checkbox"
-        className="mt-1 h-4 w-4 shrink-0 accent-bolt"
-        checked={repair[key]}
-        disabled={disabled}
-        onChange={(e) => setRepair({ ...repair, [key]: e.target.checked })}
-      />
-      <span className="flex flex-col">
-        <span className="text-[11px] text-bone">{label}</span>
-        {detail && <span className="text-[11px] text-muted">{detail}</span>}
-      </span>
-    </label>
-  );
-
-  return (
-    <span className="flex flex-col gap-1.5 items-start border-l-2 border-line pl-2" data-restore-findings>
-      <span className="text-[11px] text-bone">
-        {clean ? 'Checked: no problems found in the backup.' : 'The check found:'}
-      </span>
-      {medium.length > 0 && box(
-        'medium',
-        `Set the medium on ${n(medium)} ${n(medium) === 1 ? 'favorite' : 'favorites'} from what the feed declares`,
-        [
-          noMedium.length
-            ? `${n(noMedium)} ${n(noMedium) === 1 ? 'has none, so it shows' : 'have none, so they show'} under “medium unknown”.`
-            : null,
-          wrong.length ? `${n(wrong)} ${n(wrong) === 1 ? 'carries' : 'carry'} another one (${topPair}).` : null,
-          exampleFeeds(medium, check.titles),
-        ].filter(Boolean).join(' '),
-        'data-restore-fix-medium',
-      )}
-      {dupes.length > 0 && box(
-        'duplicates',
-        `Remove ${n(dupes)} duplicate ${n(dupes) === 1 ? 'row' : 'rows'}`,
-        'The first copy of each stays.',
-        'data-restore-fix-duplicates',
-      )}
-      {broken.length > 0 && box(
-        'unreadable',
-        `Remove ${n(broken)} ${n(broken) === 1 ? 'row' : 'rows'} no app can open`,
-        [
-          unreadable.length
-            ? `${n(unreadable)} ${n(unreadable) === 1 ? 'names a feed id' : 'name feed ids'} this format cannot read.`
-            : null,
-          orphans.length
-            ? `${n(orphans)} ${n(orphans) === 1 ? 'names no feed, so nothing can look it up' : 'name no feed, so nothing can look them up'}.`
-            : null,
-        ].filter(Boolean).join(' '),
-        'data-restore-fix-unreadable',
-      )}
-      {unknown.length > 0 && (
-        <span className="text-[11px] text-muted" data-restore-unknown>
-          {n(unknown) === 1
-            ? '1 favorite is from a feed Podcast Index does not know. It is kept as it is.'
-            : `${n(unknown)} favorites are from feeds Podcast Index does not know. They are kept as they are.`}{' '}
-          {exampleFeeds(unknown, check.titles)}
-        </span>
-      )}
-      {notChecked > 0 && (
-        <span className="text-[11px] text-muted" data-restore-notchecked>
-          {notChecked} {notChecked === 1 ? 'favorite was' : 'favorites were'} not checked: Podcast Index did
-          not answer.{' '}
-          <button type="button" className="btn-inline" disabled={disabled} onClick={onRetry}>check again</button>
-        </span>
-      )}
-      {plan.backupHasPrivate && (
-        <span className="text-[11px] text-muted">
-          The encrypted half is not checked. It is restored exactly as saved.
-        </span>
-      )}
-    </span>
-  );
-}
-
-interface NamedEntry extends PrivateOnlyEntry {
-  /** Null when Podcast Index has no answer, which is not a failure. */
-  title: string | null;
-  /**
-   * The album or show this item sits under, resolved from `parentFeedGuid`.
-   *
-   * Worth its own lookup because it answers a different question and answers
-   * it more often. "Which track is this" fails whenever Podcast Index has not
-   * indexed the item — the normal case for a music track — while "which album
-   * is it from" only needs the FEED, which PI is far more likely to hold. On
-   * the account this was built for, 224 of 228 item favorites resolve to no
-   * title at all, so without this a private-only entry is a bare guid and the
-   * user has no way to recognise their own favorite.
-   *
-   * It cannot tell you a track was favorited from a PLAYLIST: a `musicL`
-   * container is never recorded as an item's parent (`containerIsParent`),
-   * because the playlist is not the track's publisher. The album is the truth
-   * the wire keeps.
-   */
-  parentTitle: string | null;
-}
-
-/**
- * Put a title on each private-only entry, where Podcast Index has one.
- *
- * **Capped, and the cap is not cosmetic.** This fans out one resolve per
- * entry, and the number of entries is whatever another writer put in the
- * encrypted half — an unbounded list against our own per-IP limiter, which a
- * real favorites hydration already runs close to. `NAME_LIMIT` bounds it; the
- * summary above already states the true count, so nothing is hidden by
- * stopping.
- *
- * **Batch door first, then resolve**, per the rule `<Podroll>` learned: the
- * warm fills the same memory the per-entry resolvers read, so the second pass
- * usually issues no requests at all — while still keeping what a batch cannot
- * do, which is answer for a guid the warm could not ask about.
- *
- * **A failure returns the entries unnamed rather than nothing.** The
- * identifier is the answer; the title is a convenience, and an entry Podcast
- * Index has never indexed is exactly the kind most likely to be sitting
- * forgotten in a private half.
- */
-const NAME_LIMIT = 25;
-
-async function nameEntries(entries: PrivateOnlyEntry[]): Promise<NamedEntry[]> {
-  const slice = entries.slice(0, NAME_LIMIT);
-  const feeds = slice.filter((e) => e.kind === 'feed');
-  const items = slice.filter((e) => e.kind === 'item' && e.parentFeedGuid);
-  // The parents go through the SAME batch door as the feed favorites — one
-  // request for both sets, deduped by the warm itself.
-  const feedGuids = [
-    ...feeds.map((e) => e.guid),
-    ...items.map((e) => e.parentFeedGuid!),
-  ];
-  try {
-    await Promise.all([
-      feedGuids.length ? warmPodcastCache(feedGuids) : Promise.resolve(),
-      items.length
-        ? warmEpisodeCache(items.map((e) => ({ feedGuid: e.parentFeedGuid!, itemGuid: e.guid })))
-        : Promise.resolve(),
-    ]);
-  } catch {
-    // A warm is an accelerator; the per-entry pass below stands on its own.
-  }
-  return Promise.all(slice.map(async (e): Promise<NamedEntry> => {
-    try {
-      if (e.kind === 'feed') {
-        const p = await resolvePodcastByGuid(e.guid);
-        return { ...e, title: p?.title ?? null, parentTitle: null };
-      }
-      if (!e.parentFeedGuid) return { ...e, title: null, parentTitle: null };
-      // Both lookups, and the parent is not a fallback for the item — it is a
-      // second fact. An item PI has never indexed still has a parent it may
-      // know perfectly well, which is what turns a bare guid into something
-      // the user can recognise.
-      const [ep, parent] = await Promise.all([
-        resolveEpisodeByGuid(e.parentFeedGuid, e.guid),
-        resolvePodcastByGuid(e.parentFeedGuid),
-      ]);
-      return { ...e, title: ep?.title ?? null, parentTitle: parent?.title ?? null };
-    } catch {
-      return { ...e, title: null, parentTitle: null };
-    }
-  }));
-}
-
-/**
- * Save the kind:10333 event to a file, exactly as the relays hold it.
- *
- * Module-private: one consumer, and the pure half — the refusal rule, the
- * serializer, the filename — is `lib/favorites-export.ts`. This half owns the
- * relay read, the Blob and the `<a download>`.
- *
- * **It re-reads the relays; it does not serialize the store.** The store is a
- * merged, resolved, device-local view — the very thing a backup must not be,
- * because it cannot be published back. `fetchFavoritesList` is the same reader
- * the sync cycle uses, filter and `dTag: ''` intake expectation included, so
- * this cannot drift into accepting an event the sync path would reject.
- *
- * **A read it cannot trust produces NO file.** The two failures are not
- * symmetric: no file sends the user back tomorrow, while a file holding an
- * older event than the relays now have looks identical to a good one and
- * replaces the newer list the moment it is restored. `backupRefusal` owns that
- * decision and the reason is rendered, never swallowed.
- *
- * **It never decrypts.** A private half rides into the file as the ciphertext
- * the relay served, which is both what a backup needs and what keeps a signer
- * prompt — and the user's plaintext favorites on disk — out of a control
- * nobody asked that of. `backupSummary` says so on screen, because a private
- * list looks empty in a raw event.
- */
-function DownloadFavorites() {
-  const identity = useApp((s) => s.identity);
-  const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState<{ tone: 'ok' | 'no'; text: string } | null>(null);
-
-  // Signed out there is no event and no key to have signed one.
-  if (!identity) return null;
-
-  async function download() {
-    if (!identity) return;
-    setBusy(true);
-    setMsg(null);
-    try {
-      const read = await fetchFavoritesList(identity.pubkey, resolvePublishRelays(identity));
-      const refusal = backupRefusal({
-        trustworthy: read.trustworthy,
-        exists: read.exists,
-        mode: storage.favPrivacy.get(identity.npub),
-      });
-      if (refusal || !read.event) {
-        setMsg({ tone: 'no', text: refusal ?? 'no event came back from the relays' });
-        return;
-      }
-      saveFile(
-        new Blob([serializeFavoritesBackup(read.event)], { type: 'application/json' }),
-        favoritesBackupFilename(read.event, BRAND.domain),
-      );
-      // The COUNT, not the tag total: an `i` tag is a favorite or a
-      // placement group, and `⇧ RESTORE FROM BACKUP` reads it the same way.
-      const count = favoriteIds(parseFavoritesList(read.event.tags)).length;
-      setMsg({ tone: 'ok', text: backupSummary(read.event, count) });
-    } catch (e) {
-      setMsg({ tone: 'no', text: getErrorMessage(e, 'the relay read failed') });
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <span className="flex flex-col items-start gap-1">
-      <button
-        type="button"
-        onClick={download}
-        disabled={busy}
-        className="btn-mini disabled:opacity-50"
-        title="Save the Nostr event holding your favorites, exactly as the relays store it."
-      >
-        {busy ? 'reading relays…' : '⇩ backup'}
-      </button>
-      {msg && (
-        <span className={`text-[11px] ${msg.tone === 'ok' ? 'text-muted' : 'text-bone'}`}>
-          {msg.tone === 'ok' ? msg.text : `no backup written — ${msg.text}`}
-        </span>
-      )}
-    </span>
   );
 }
 

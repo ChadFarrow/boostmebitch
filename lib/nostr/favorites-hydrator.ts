@@ -68,11 +68,12 @@ import {
   trustedBaseline,
   recordFavoritesBaseline,
   listDecryptOnLoadOk,
+  favoritesPlainCache,
 } from './favorites-sync';
 import { getErrorMessage, mapLimit } from '@/lib/util';
 import { closedService, itemOnClosedHost, mergeResolvedRow } from '@/lib/moved-feeds';
 import { resolvePublishRelays } from './relays';
-import type { DecryptPurpose } from './signer';
+import { isBunkerActive, subscribeSigner, type DecryptPurpose } from './signer';
 import type { NostrIdentity } from './auth';
 
 /** A resolved show as a favorite. Exported for the OPML import, which adds
@@ -154,7 +155,77 @@ async function resolveBatch<T, R>(
   return [first, ...rest];
 }
 
-let inFlight: { npub: string; promise: Promise<void> } | null = null;
+let inFlight: { npub: string; promise: Promise<void>; shows: Promise<void> } | null = null;
+
+/**
+ * The SHOW half of the hydration running for `npub` right now, or null.
+ * READ-ONLY: it starts nothing, unlike `hydrateFavorites`, which starts a cycle
+ * when none runs. It settles once the store holds the shows this cycle
+ * resolved (`setFavorites(mergedShows)` in `runHydrate`, or the paint when no
+ * show needed resolving), and on EVERY other way the cycle ends — 'off', a
+ * degraded read, a planner refusal, a throw — so a reader is never stranded.
+ * It never rejects.
+ *
+ * For `<NewCheckOnOpen>`, which must not run the New checks on a library this
+ * cycle is still widening. `favoritesSync` turns 'ok' as soon as the relay read
+ * is merged, BEFORE Podcast Index resolves the shows this device had not cached
+ * (`warmPodcastCache` + `resolveBatch` below, one request per 100 guids, in
+ * series). A check in that gap asked about the cached shows only and stamped
+ * `checkedAt`, so the shows that resolved a second later waited out the whole
+ * 15-minute throttle (measured in `e2e:newopen` section 9).
+ *
+ * NOT THE WHOLE CYCLE. The saved TRACKS resolve after the shows — a batch, then
+ * one request per item it did not answer, six at a time — and neither New pass
+ * reads a track. Waiting for the whole cycle held the app's check behind that
+ * half, so on a signed-in load it did not check by itself, and a tap on New,
+ * whose own check waits for 'ok' only, ran it (Chad, 2026-12-05: "when I
+ * clicked on the new tab, it looks like it launched right then").
+ * `e2e:newopen` section 9 holds the tracks through the pass.
+ */
+export function favoritesShowsResolved(npub: string): Promise<void> | null {
+  return inFlight?.npub === npub ? inFlight.shows : null;
+}
+
+// The one pending "read it again when the signer is back". One at a time: a
+// second read that also found the signer away replaces the first's.
+let favoritesSignerReturnStop: (() => void) | null = null;
+
+/**
+ * Read the list again by itself once the session's bunker installs — the
+ * favorites twin of `openWhenSignerReturns` in ./mutes-hydrator.
+ *
+ * The read runs once per page load, and on an iPhone the bunker can install
+ * after it (a Clave that answered after `LIST_SIGNER_WAIT_MS`, a restore revived
+ * later). The decrypt was already allowed (`listDecryptOnLoadOk`, or there would
+ * be no `signerAbsent`), so the second read spends nothing new. Driven by the
+ * signer's own event, never a timer; it re-checks the account and the status
+ * when it fires, so a sign-out, a switch or a press that opened the half make
+ * it do nothing.
+ */
+function openFavoritesWhenSignerReturns(identity: NostrIdentity): void {
+  favoritesSignerReturnStop?.();
+  const fire = () => {
+    if (!isBunkerActive()) return;
+    stop();
+    // The cycle that gave up may still be running — it is, for the call at the
+    // end of this function. `hydrateFavorites` would hand that cycle's promise
+    // back and read nothing, so wait for it to end, then read again.
+    const pending = inFlight?.npub === identity.npub ? inFlight.promise : Promise.resolve();
+    void pending.catch(() => {}).then(() => {
+      const { identity: now, favoritesSync, favoritesSyncReason } = useApp.getState();
+      if (now?.pubkey !== identity.pubkey || favoritesSync !== 'degraded' || favoritesSyncReason !== 'private-withheld') return;
+      return hydrateFavorites(identity);
+    }).catch(() => { /* it reports its own state */ });
+  };
+  const unsubscribe = subscribeSigner(fire);
+  const stop = () => {
+    unsubscribe();
+    if (favoritesSignerReturnStop === stop) favoritesSignerReturnStop = null;
+  };
+  favoritesSignerReturnStop = stop;
+  // It may have installed between the read giving up and this line.
+  fire();
+}
 
 /**
  * Hydrate favorites for `identity`, deduped per npub and serialized against any
@@ -174,13 +245,24 @@ let inFlight: { npub: string; promise: Promise<void> } | null = null;
  */
 export function hydrateFavorites(identity: NostrIdentity, purpose: DecryptPurpose = 'unattended'): Promise<void> {
   if (inFlight?.npub === identity.npub) return inFlight.promise;
-  const promise = serializeFavoritesCycle(() => runHydrate(identity, purpose))
-    .finally(() => { if (inFlight?.npub === identity.npub) inFlight = null; });
-  inFlight = { npub: identity.npub, promise };
+  let showsResolved = () => {};
+  const shows = new Promise<void>((resolve) => { showsResolved = resolve; });
+  const promise = serializeFavoritesCycle(() => runHydrate(identity, purpose, showsResolved))
+    .finally(() => {
+      // Every exit ends the wait, the early returns and a throw included.
+      showsResolved();
+      if (inFlight?.npub === identity.npub) inFlight = null;
+    });
+  inFlight = { npub: identity.npub, promise, shows };
   return promise;
 }
 
-async function runHydrate(identity: NostrIdentity, purpose: DecryptPurpose = 'unattended'): Promise<void> {
+/** `onShowsResolved`: see `favoritesShowsResolved`. */
+async function runHydrate(
+  identity: NostrIdentity,
+  purpose: DecryptPurpose = 'unattended',
+  onShowsResolved: () => void = () => {},
+): Promise<void> {
   const {
     setFavorites, setFavoriteEpisodes, setFavoritesSync, setFavoritesPrivateHalf,
   } = useApp.getState();
@@ -215,6 +297,11 @@ async function runHydrate(identity: NostrIdentity, purpose: DecryptPurpose = 'un
   // Hoisted so the degraded branch below can tell "we asked and it did not
   // open" from "we chose not to ask" — the planner cannot, see there.
   const decryptPrivate = purpose === 'user-initiated' || listDecryptOnLoadOk(identity.npub);
+  // Set when the half stayed shut only because the session's bunker had not
+  // answered yet (`waitForListSigner`). Nothing was asked and nothing failed,
+  // so it is reported as withheld, and read again when the signer is back —
+  // see `openFavoritesWhenSignerReturns`.
+  let signerAbsent = false;
   let read: Awaited<ReturnType<typeof fetchFavoritesList>>;
   try {
     // DO NOT SPEND A SIGNER PROMPT HERE. This runs on every page load and on
@@ -224,6 +311,11 @@ async function runHydrate(identity: NostrIdentity, purpose: DecryptPurpose = 'un
     // resolved and the prompt came straight back. The ciphertext rides through
     // opaquely instead, the local cache still renders, and the retry on
     // <FavoritesSyncNotice> is the user's explicit way in.
+    //
+    // Since 2026-12-06 that holds for Amber only: a NIP-46 bunker decrypts here
+    // by default (`listDecryptOnLoadOk`; Chad: the user sets permissions in
+    // the signer), and `plainCache` keeps it to one request per new version of
+    // the list.
     //
     // **The feature flag governs CHOOSING private, never READING it, and
     // conflating the two is a total block with no way out.** With
@@ -247,6 +339,10 @@ async function runHydrate(identity: NostrIdentity, purpose: DecryptPurpose = 'un
       // without a sheet.
       decryptPrivate,
       purpose,
+      // This device's copy of a private half it already opened: an unchanged
+      // list asks the signer nothing (Chad, 2026-12-06).
+      plainCache: favoritesPlainCache(identity.npub),
+      onSignerAbsent: () => { signerAbsent = true; },
     });
   } catch (e) {
     setFavoritesSync('degraded');
@@ -429,11 +525,14 @@ async function runHydrate(identity: NostrIdentity, purpose: DecryptPurpose = 'un
     // sheet uninvited, a bunker on the user's phone would prompt — so nothing
     // is broken and the notice must not say a signer "couldn't". It shipped
     // saying exactly that, and an Amber user read it as an error on every load.
-    setFavoritesSync('degraded', decryptPrivate ? 'private-unreadable' : 'private-withheld');
+    // A bunker that has not answered yet is the same calm state: nothing was
+    // asked, and the half opens by itself when the signer is back.
+    setFavoritesSync('degraded', decryptPrivate && !signerAbsent ? 'private-unreadable' : 'private-withheld');
     console.warn(
       '[favorites] this list has an encrypted half we could not read — keeping local '
       + 'favorites as-is and carrying the ciphertext untouched',
     );
+    if (signerAbsent) openFavoritesWhenSignerReturns(identity);
     return;
   }
 
@@ -709,6 +808,10 @@ async function runHydrate(identity: NostrIdentity, purpose: DecryptPurpose = 'un
     setFavorites(mergedShows);
   }
 
+  // THE SHOWS ARE SETTLED, so the New checks may ask now
+  // (`favoritesShowsResolved`). What follows changes no show.
+  onShowsResolved();
+
   if (unresolvedEpisodes.length > 0) {
     // Same prefetch for tracks, and this is the half that runs out of budget
     // first: 232 items against 213 shows on the list this was measured against.
@@ -897,7 +1000,7 @@ function installCleanupHook(identity: NostrIdentity, malformed: string[]) {
       try {
         // `read.content` verbatim: this hook edits the PUBLIC half only, and
         // rewriting a private half it never decrypted would delete it.
-        await publishFavoritesTags(tagsFromList(kept), read.content, relays);
+        await publishFavoritesTags(tagsFromList(kept), read.content, relays, read.updatedAt, identity.pubkey);
       } catch (e) {
         // Reporting "removed N" for an event no relay took would be a lie the
         // user acts on — they'd stop running it. The baseline below stays

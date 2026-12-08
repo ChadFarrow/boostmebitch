@@ -29,6 +29,7 @@
 // `Content-Length` the browser takes a short body as whole — the case
 // `endedShort` exists for.
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { storedFiles } from './dl-storage.mjs';
 
 const APP = process.env.APP_URL ?? 'http://127.0.0.1:3000';
 const ALBUM_GUID = '537df90e-0cc4-535b-84d0-dcb3ca87f1f8';
@@ -118,13 +119,9 @@ async function startDownload(i) {
 }
 /** Row `i`'s visible text, where `<DownloadMark>` says "↓ 47%" or "✓ downloaded". */
 const rowText = (i) => js(`(${ROWS}[${i}]?.textContent || '').replace(/\\s+/g, ' ')`);
-/** Cache entries in the audio bucket, read by its on-disk NAME. */
-const cached = () => js(`(async () => {
-  const cache = await caches.open('bmb-downloads-v1');
-  const out = [];
-  for (const req of await cache.keys()) out.push({ url: req.url, size: (await (await cache.match(req)).blob()).size });
-  return out;
-})()`);
+/** Every stored audio file, parts or Cache API entry, read by its on-disk NAME (scripts/dl-storage.mjs). */
+const storage = async () => (await js(storedFiles({ hash: false }))) ?? { files: [], orphans: [] };
+const cached = async () => (await storage()).files.map((f) => ({ url: f.key, size: f.size, store: f.store }));
 
 await send('Page.navigate', { url: `${APP}/?podcast=${ALBUM_GUID}` });
 const rows = await until(() => js(`${ROWS}.length`), 45000);
@@ -154,7 +151,7 @@ section('1. A proxied download states its length, shows a percentage, and stores
   t.ok('the row showed a download percentage while it ran (the length reached the client)', seen.size >= 2, [...seen].join(','));
   t.ok('the row says ✓ downloaded', !!done);
   const c = await cached();
-  t.ok('one file is stored, exactly X-Expected-Length bytes', c.length === 1 && String(c[0].size) === p?.headers['x-expected-length'], JSON.stringify(c));
+  t.ok('one file is stored as parts, exactly X-Expected-Length bytes', c.length === 1 && c[0].store === 'parts' && String(c[0].size) === p?.headers['x-expected-length'], JSON.stringify(c));
 }
 
 // ---------------------------------------------------------------------------
@@ -175,6 +172,7 @@ section('2. A proxied body that ends cleanly with half its bytes is REFUSED, not
   t.ok('the row reports the download FAILED', !!failed, failed);
   t.ok('row 1 never says ✓ downloaded', !/✓ downloaded/.test(await rowText(1)));
   t.equal('nothing more is stored', (await cached()).length, before);
+  t.equal('...and no part of it is left behind', (await storage()).orphans, []);
 }
 
 console.log(`\n${t.fails ? `${t.fails} of ${t.count} checks FAILED.` : `All ${t.count} checks passed.`}`);

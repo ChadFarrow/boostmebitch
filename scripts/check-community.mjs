@@ -6,15 +6,16 @@ import {
   COMMUNITY_FEED_ORIGIN, COMMUNITY_FEED_PATH, COMMUNITY_PLAYLISTS_ON,
   communityFeedUrl, communityCoverUrl, communityIdFromFeedUrl, coverVersion,
   COMMUNITY_PUBLISHER_PATH, communityPublisherFeedUrl,
+  COMMUNITY_PLAYLIST_URLS, COMMUNITY_PLAYLIST_SOURCES, COMMUNITY_PLAYLIST_APPS,
 } from '../lib/curated-playlists.ts';
 import {
   validatePlaylistDraft, artVerdict, withIndexFeedUrls, MAX_PLAYLIST_BODY_BYTES, MAX_SONGS, MAX_URL_LEN,
   artUploadSize, uploadedArtUrl, ART_UPLOAD_SERVER,
   blossomServersFromTags, artUploadServers, MAX_USER_BLOSSOM_SERVERS, coverStyleFor,
-  foldName, MAX_OWNER_NAME_LEN, archiveDispatchBase, PRODUCTION_FEED_ORIGIN, piNotifyBase, PI_API_BASE,
+  foldName, MAX_OWNER_NAME_LEN, cleanMakerLn, makerLnOf, MAX_MAKER_LN_LEN, archiveDispatchBase, PRODUCTION_FEED_ORIGIN, piNotifyBase, PI_API_BASE,
   podpingEndpoint, podpingRequestUrl, PODPING_MEDIUM, PODPING_REASON,
   piNoticeAllowed, piSecondNotifyMs, piFeedIdFrom, PI_NOTICE_THROTTLE_MS, PI_NOTICE_OWNER_DAILY,
-  PI_NOTICE_GLOBAL_DAILY, PI_SECOND_NOTIFY_MS, PI_ADD_FORM, MIN_SONGS,
+  PI_NOTICE_GLOBAL_DAILY, PI_SECOND_NOTIFY_MS, PI_ADD_FORM, MIN_SONGS, addSong, addSongs, albumAddText, songIdsFit, songsAddedElsewhere,
 } from '../lib/community/rules.ts';
 import { readFileSync } from 'node:fs';
 import { textHoldsSecret, looksLikeSecretKey } from '../lib/nostr/npub-input.ts';
@@ -28,7 +29,7 @@ import { bech32 } from '@scure/base';
 import { generateSecretKey, finalizeEvent, getPublicKey, verifyEvent } from 'nostr-tools/pure';
 import { getToken, validateEventMethodTag } from 'nostr-tools/nip98';
 import { verifyNip98, adminPubkeys, authMessage } from '../lib/community/auth.ts';
-import { communityPlaylistToPodcast, fnvHash, playlistBoostContext, heardOnLines } from '../lib/util.ts';
+import { communityPlaylistToPodcast, fnvHash, playlistBoostContext, heardOnLines, curatedSourceFor, feedUrlKey, groupCommunityRows } from '../lib/util.ts';
 import { composeCover, noteSvg } from '../lib/community/cover-compose.ts';
 import sharp from 'sharp';
 import { BRANDS } from '../lib/brand.ts';
@@ -295,7 +296,89 @@ check('round trip', communityIdFromFeedUrl(communityFeedUrl(id)) === id);
 check('non-uuid -> null', communityIdFromFeedUrl(`${COMMUNITY_FEED_ORIGIN}/feeds/playlists/x.xml`) === null);
 check('other origin -> null', communityIdFromFeedUrl(`https://evil.example/feeds/playlists/${id}.xml`) === null);
 check('undefined -> null', communityIdFromFeedUrl(undefined) === null);
+
+// The curated Community list and the credit line of its rows (curatedSourceFor).
+{
+  const keys = COMMUNITY_PLAYLIST_URLS.map(feedUrlKey);
+  check('curated list: no feed listed twice', new Set(keys).size === keys.length);
+  check('curated list: every entry is https', COMMUNITY_PLAYLIST_URLS.every((u) => u.startsWith('https://')));
+  check('curated sources: every source names a listed feed',
+    Object.keys(COMMUNITY_PLAYLIST_SOURCES).every((f) => keys.includes(feedUrlKey(f))));
+  check('curated sources: every page is a v4vmusic.com playlist page',
+    Object.values(COMMUNITY_PLAYLIST_SOURCES).every((h) => /^https:\/\/v4vmusic\.com\/\?playlist=[a-z0-9]+$/.test(h)));
+  const V4V = 'https://v4vmusic.com/playlist/aa66cc11-ea7e-40c9-acfb-e78ef2b3ad14.xml';
+  const PAGE = 'https://v4vmusic.com/?playlist=cmq3tm4g2021eod0inlrfp476';
+  const ELSEWHERE = 'https://ericpp.github.io/rss/herbivore_college_years.xml';
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  check('credit: a feed on v4vmusic.com is "made on" it',
+    same(curatedSourceFor(V4V, COMMUNITY_PLAYLIST_SOURCES), { href: PAGE, text: 'made on v4vmusic.com' }));
+  check('credit: a feed kept on another host is "listed on" v4vmusic.com',
+    curatedSourceFor(ELSEWHERE, COMMUNITY_PLAYLIST_SOURCES)?.text === 'listed on v4vmusic.com');
+  // Podcast Index hands back its own spelling of a URL; the credit must survive it.
+  const piSpelling = V4V.replace('https://', 'http://') + '/';
+  check('credit: matched by feedUrlKey, so PI\'s spelling keeps it',
+    curatedSourceFor(piSpelling, COMMUNITY_PLAYLIST_SOURCES)?.href === PAGE);
+  const naive = (u, m) => (m[u] ? { href: m[u] } : null);
+  check('credit: an exact-string lookup loses PI\'s spelling (the naive version fails)',
+    naive(piSpelling, COMMUNITY_PLAYLIST_SOURCES) === null);
+  check('credit: an unlisted feed has none', curatedSourceFor('https://example.com/feed.xml', COMMUNITY_PLAYLIST_SOURCES) === null);
+  check('credit: no URL, none', curatedSourceFor(undefined, COMMUNITY_PLAYLIST_SOURCES) === null);
+  check('credit: a page that is not https gives none',
+    curatedSourceFor('https://a.example/f.xml', { 'https://a.example/f.xml': 'javascript:alert(1)' }) === null
+    && curatedSourceFor('https://a.example/f.xml', { 'https://a.example/f.xml': 'http://a.example/p' }) === null);
+}
 check('suffix junk -> null', communityIdFromFeedUrl(communityFeedUrl(id) + '?x=1') === null);
+// The Community section's groups: which app each curated playlist was made on
+// (COMMUNITY_PLAYLIST_APPS), and the rows split by it (groupCommunityRows).
+{
+  const keys = COMMUNITY_PLAYLIST_URLS.map(feedUrlKey);
+  const appOf = (k) => COMMUNITY_PLAYLIST_APPS.filter((a) => a.urls.some((u) => feedUrlKey(u) === k));
+  check('apps: every curated feed is in exactly one app', keys.every((k) => appOf(k).length === 1));
+  check('apps: every app feed is a curated feed (the route reads only that list)',
+    COMMUNITY_PLAYLIST_APPS.every((a) => a.urls.every((u) => keys.includes(feedUrlKey(u)))));
+  check('apps: ids are distinct', new Set(COMMUNITY_PLAYLIST_APPS.map((a) => a.id)).size === COMMUNITY_PLAYLIST_APPS.length);
+  check('apps: every make link is https', COMMUNITY_PLAYLIST_APPS.every((a) => new URL(a.makeUrl).protocol === 'https:'));
+  check('apps: v4vmusic.com first, its make link is its playlists page',
+    COMMUNITY_PLAYLIST_APPS[0]?.id === 'v4vmusic' && COMMUNITY_PLAYLIST_APPS[0].name === 'v4vmusic.com'
+    && COMMUNITY_PLAYLIST_APPS[0].makeUrl === 'https://v4vmusic.com/playlists');
+  // Feeds on another host are still v4vmusic.com playlists: grouped by app, never by host.
+  check('apps: the cdn.kolomona.com and ericpp.github.io feeds are v4vmusic.com playlists',
+    ['https://cdn.kolomona.com/podcasts/lightning-thrashes/playlists/001-to-060-lightning-thrashes-playlist.xml',
+      'https://ericpp.github.io/rss/herbivore_college_years.xml']
+      .every((u) => appOf(feedUrlKey(u)).map((a) => a.id).join() === 'v4vmusic'));
+  // The podtunes.app charts head their own group, never "Made on v4vmusic.com":
+  // a plain append to the curated list put them there.
+  check('apps: the podtunes.app charts are podtunes.app playlists, after v4vmusic.com',
+    COMMUNITY_PLAYLIST_APPS[1]?.id === 'podtunes' && COMMUNITY_PLAYLIST_APPS[1].makeUrl === 'https://podtunes.app/playlists'
+    && ['https://podtunes.app/api/public/charts/tracks.xml', 'https://podtunes.app/api/public/charts/singles.xml']
+      .every((u) => appOf(feedUrlKey(u)).map((a) => a.id).join() === 'podtunes'));
+
+  const A = { id: 'a', urls: ['https://a.example/one.xml', 'https://a.example/two.xml', 'https://b.example/kept.xml'] };
+  const B = { id: 'b', urls: ['https://b.example/x.xml'] };
+  const BMB_FEED = communityFeedUrl(id);
+  const isStored = (p) => !!communityIdFromFeedUrl(p.url);
+  const row = (url, title = url) => ({ id: -1, title, url });
+  const g = groupCommunityRows([
+    row(BMB_FEED, 'stored'),
+    row('http://a.example/two.xml/', 'two, PI spelling'),
+    row('https://b.example/x.xml', 'x'),
+    row('https://a.example/one.xml', 'one'),
+    row('https://nowhere.example/z.xml', 'z'),
+  ], [A, B], isStored);
+  const titles = (rs) => rs.map((r) => r.title).join('|');
+  check('groups: a stored row is this app\'s', titles(g.stored) === 'stored');
+  check('groups: matched by feedUrlKey, PI spelling too, order kept', titles(g.apps[0].rows) === 'two, PI spelling|one');
+  check('groups: in apps order, each row under its own app', g.apps.map((x) => x.app.id).join() === 'a,b' && titles(g.apps[1].rows) === 'x');
+  check('groups: a row no app names is OTHER, never under an app', titles(g.other) === 'z');
+  check('groups: listed is the app\'s distinct feeds', g.apps[0].listed === 3 && g.apps[1].listed === 1);
+  // An outside app that also lists a BMB feed (v4vmusic.com listed four on 2026-12-04): it stays this app's,
+  // and the app's count does not report it missing.
+  const both = groupCommunityRows([row(BMB_FEED, 'stored')], [{ id: 'c', urls: [BMB_FEED, 'https://c.example/f.xml'] }], isStored);
+  check('groups: a BMB feed an outside app lists is this app\'s', titles(both.stored) === 'stored' && both.apps[0].rows.length === 0);
+  check('groups: a feed a stored row holds is not counted for the app', both.apps[0].listed === 1);
+  check('groups: no rows, every app still listed', groupCommunityRows([], [A], isStored).apps[0].listed === 3);
+}
+
 check('coverVersion', coverVersion('2026-11-12T00:00:00.000Z') === 1794441600);
 
 // ---- The feed document ------------------------------------------------------
@@ -455,6 +538,38 @@ check('escapeXml', escapeXml(`&<>"'`) === '&amp;&lt;&gt;&quot;&apos;');
   const r = V(draft({ ownerName: nsec }));
   check('name box: the secret refusal names the field "name"', !r.ok && r.problems.some((p) => p.kind === 'secret' && p.field === 'name'));
   check('foldName of a non-string is empty', foldName(null) === '' && foldName({}) === '');
+}
+
+// ---- the maker's Lightning address, the ZAP tile's stored HINT (cleanMakerLn) ----
+// Three answers: undefined LEAVES the stored value, null CLEARS it, a string stores
+// it. The naive version (`typeof raw === 'string' ? raw : null`) stores whatever a
+// client sends, a secret key included, and turns "said nothing" into a clear.
+{
+  const nsec = nsecEncode(generateSecretKey());
+  const naive = (raw) => (typeof raw === 'string' ? raw : null);
+  const clean = (raw) => cleanMakerLn(raw, textHoldsSecret);
+  const V = [
+    { kind: 'a lud16 is kept, lower-cased', args: ['  SirTJ@GetAlby.com '], want: 'sirtj@getalby.com' },
+    { kind: 'a long real lud16 is kept', args: ['a-playlist-maker-with-a-long-lightning-name@example.com'], want: 'a-playlist-maker-with-a-long-lightning-name@example.com', alsoNaive: true },
+    { kind: 'a lud06 is kept', args: ['LNURL1DP68GURN8GHJ7UM9WFMXJCM99E3K7MF0V9CXJ0M385EKVCENXC6R2C35XVUKXEFCV5MKVV34X5EKZD3EV56NYD3HXQURZEPEXEJXXEPNXSCRVWFNV9NXZCN9XQ6XYEFHVGCXXCMYXYMNSERXFQ5FNS'], want: 'lnurl1dp68gurn8ghj7um9wfmxjcm99e3k7mf0v9cxj0m385ekvcenxc6r2c35xvukxefcv5mkvv34x5ekzd3ev56nyd3hxqurzepexejxxepnxscrvwfnv9nxzcn9xq6xyefhvgcxxcmyxymnserxfq5fns' },
+    { kind: 'absent says nothing (leave it)', args: [undefined], want: undefined },
+    { kind: 'null clears', args: [null], want: null, alsoNaive: true },
+    { kind: 'empty clears', args: ['   '], want: null },
+    { kind: 'a secret key is never stored', args: [nsec], want: null },
+    { kind: 'not an address is dropped', args: ['https://example.com/pay'], want: null },
+    { kind: 'a number is dropped', args: [42], want: null, alsoNaive: true },
+    { kind: 'too long is dropped', args: ['a'.repeat(MAX_MAKER_LN_LEN) + '@example.com'], want: null },
+  ];
+  for (const v of V) {
+    check('maker ln: ' + v.kind, clean(...v.args) === v.want);
+    const n = naive(...v.args);
+    if (v.alsoNaive) check('maker ln: ' + v.kind + ' (naive agrees)', n === v.want);
+    else check('maker ln: ' + v.kind + ' fails against naive (can fail)', n !== v.want);
+  }
+  check('makerLnOf: lud16 first', makerLnOf({ lud16: 'a@b.co', lud06: 'lnurl1x' }) === 'a@b.co');
+  check('makerLnOf: lud06 when no lud16', makerLnOf({ lud06: 'lnurl1x' }) === 'lnurl1x');
+  check('makerLnOf: a profile with no address clears', makerLnOf({ name: 'x' }) === null);
+  check('makerLnOf: no profile says nothing', makerLnOf(undefined) === undefined && makerLnOf(null) === undefined);
 }
 
 // ---- the maker's publisher feed (buildPublisherFeedXml) ----
@@ -936,6 +1051,171 @@ check('escapeXml', escapeXml(`&<>"'`) === '&amp;&lt;&gt;&quot;&apos;');
     const n = naive(...v.args);
     if (v.alsoNaive) check('local target: ' + v.kind + ' (naive agrees)', n === v.want);
     else check('local target: ' + v.kind + ' fails against naive (can fail)', n !== v.want);
+  }
+}
+
+// addSong: the player's "+ PLAYLIST" collects into a local draft. A duplicate pair or a
+// 501st song would make the maker's next SAVE fail on a problem the user did not cause
+// there, so both are refused here. Replayed against naive(), which appends blindly.
+{
+  console.log('\naddSong');
+  const naive = (list, s) => ({ songs: [...list, s], result: 'added' });
+  const same = (a, b) => a.result === b.result && JSON.stringify(a.songs) === JSON.stringify(b.songs);
+  const s1 = { feedGuid: 'F1', itemGuid: 'I1' };
+  const vectors = [
+    { name: 'adds to the end', args: [[{ feedGuid: 'F0', itemGuid: 'I0' }], s1],
+      want: { result: 'added', songs: [{ feedGuid: 'F0', itemGuid: 'I0' }, s1] }, alsoNaive: true },
+    { name: 'the same pair is not added twice', args: [[s1], { ...s1 }], want: { result: 'already', songs: [s1] } },
+    { name: 'same item guid under ANOTHER feed is a different song', args: [[s1], { feedGuid: 'F2', itemGuid: 'I1' }],
+      want: { result: 'added', songs: [s1, { feedGuid: 'F2', itemGuid: 'I1' }] }, alsoNaive: true },
+    { name: 'no 501st song', args: [songs(MAX_SONGS), s1], want: { result: 'full', songs: songs(MAX_SONGS) } },
+    { name: 'a client feedUrl is not copied', args: [[], { ...s1, feedUrl: 'https://evil.example/feed' }],
+      want: { result: 'added', songs: [s1] } },
+  ];
+  for (const v of vectors) {
+    const input = JSON.parse(JSON.stringify(v.args[0]));
+    const got = addSong(...v.args);
+    check(`addSong: ${v.name}`, same(got, v.want));
+    check(`addSong: ${v.name} — input unchanged`, JSON.stringify(v.args[0]) === JSON.stringify(input));
+    const n = naive(...v.args);
+    const naiveAgrees = same(n, v.want);
+    check(`addSong: ${v.name} — ${v.alsoNaive ? 'naive() still agrees' : 'fails against naive()'}`, naiveAgrees === !!v.alsoNaive);
+  }
+}
+
+// addSongs: a whole album at once (Chad, 2026-12-03). Two naive versions, each the shape
+// the feature could take and be wrong:
+// - append(): every song at the end. Doubles what is there and passes 500.
+// - fill(): skips what is there, then takes songs until the list is full. Half an album.
+// Each vector names the naive versions it is ALSO right for (the must-still-work half).
+{
+  console.log('\naddSongs');
+  const key = (s) => s.feedGuid + '\0' + s.itemGuid;
+  const append = (list, add) => ({ songs: [...list, ...add], result: 'added', added: add.length, already: 0 });
+  const fill = (list, add) => {
+    const held = new Set(list.map(key));
+    const fresh = add.filter((s) => !held.has(key(s)));
+    const took = fresh.slice(0, Math.max(0, MAX_SONGS - list.length));
+    return { songs: [...list, ...took], result: took.length ? 'added' : fresh.length ? 'full' : 'already', added: took.length, already: add.length - fresh.length };
+  };
+  const same = (a, b) => JSON.stringify([a.result, a.added, a.already, a.songs]) === JSON.stringify([b.result, b.added, b.already, b.songs]);
+  const al = (n, from = 1) => Array.from({ length: n }, (_, i) => ({ feedGuid: 'AL', itemGuid: 't' + (i + from) }));
+  const vectors = [
+    { name: 'a whole album goes to the end, in order', args: [songs(2), al(9)],
+      want: { result: 'added', added: 9, already: 0, songs: [...songs(2), ...al(9)] }, room: MAX_SONGS - 11, also: ['append', 'fill'] },
+    { name: 'what is there is skipped, the rest keeps album order', args: [[...al(1, 4), ...songs(1)], al(5)],
+      want: { result: 'added', added: 4, already: 1, songs: [...al(1, 4), ...songs(1), ...al(3), ...al(1, 5)] }, room: MAX_SONGS - 6, also: ['fill'] },
+    { name: 'all there: nothing changes', args: [al(3), al(3)], want: { result: 'already', added: 0, already: 3, songs: al(3) }, room: MAX_SONGS - 3, also: ['fill'] },
+    { name: 'the same item guid under ANOTHER feed is a different song', args: [[{ feedGuid: 'X', itemGuid: 't1' }], al(1)],
+      want: { result: 'added', added: 1, already: 0, songs: [{ feedGuid: 'X', itemGuid: 't1' }, ...al(1)] }, room: MAX_SONGS - 2, also: ['append', 'fill'] },
+    { name: 'a song the album lists twice goes in once and is not "already there"', args: [[], [...al(2), ...al(1)]],
+      want: { result: 'added', added: 2, already: 0, songs: al(2) }, room: MAX_SONGS - 2, also: [] },
+    { name: 'no room: none of it goes in', args: [songs(MAX_SONGS - 5), al(9)],
+      want: { result: 'full', added: 0, already: 0, songs: songs(MAX_SONGS - 5) }, room: 5, also: [] },
+    { name: 'room for exactly all of it', args: [songs(MAX_SONGS - 9), al(9)],
+      want: { result: 'added', added: 9, already: 0, songs: [...songs(MAX_SONGS - 9), ...al(9)] }, room: 0, also: ['append', 'fill'] },
+    { name: 'songs already there need no room', args: [[...songs(MAX_SONGS - 9), ...al(8)], al(9)],
+      want: { result: 'added', added: 1, already: 8, songs: [...songs(MAX_SONGS - 9), ...al(9)] }, room: 0, also: ['fill'] },
+    { name: 'a full list that holds the album says already, not full', args: [[...songs(MAX_SONGS - 2), ...al(2)], al(2)],
+      want: { result: 'already', added: 0, already: 2, songs: [...songs(MAX_SONGS - 2), ...al(2)] }, room: 0, also: ['fill'] },
+    { name: 'an empty album changes nothing', args: [songs(1), []], want: { result: 'already', added: 0, already: 0, songs: songs(1) }, room: MAX_SONGS - 1, also: ['fill'] },
+    { name: 'a client feedUrl is not copied', args: [[], [{ ...al(1)[0], feedUrl: 'https://evil.example/feed' }]],
+      want: { result: 'added', added: 1, already: 0, songs: al(1) }, room: MAX_SONGS - 1, also: [] },
+  ];
+  const naives = { append, fill };
+  for (const v of vectors) {
+    const before = JSON.stringify(v.args);
+    const got = addSongs(...v.args);
+    check(`addSongs: ${v.name}`, same(got, v.want));
+    check(`addSongs: ${v.name} — room`, got.room === v.room);
+    check(`addSongs: ${v.name} — inputs unchanged`, JSON.stringify(v.args) === before);
+    for (const [n, f] of Object.entries(naives)) {
+      const claimed = v.also.includes(n);
+      check(`addSongs: ${v.name} — ${claimed ? `${n}() still agrees` : `fails against ${n}()`}`, same(f(...v.args), v.want) === claimed);
+    }
+  }
+}
+
+// albumAddText: the one line a person reads. naive() is the count with no grammar and no reason.
+{
+  console.log('\nalbumAddText');
+  const naive = (o) => `Added ${o.added} songs`;
+  const vectors = [
+    { o: { result: 'added', added: 9, already: 2, room: 0 }, wanted: 11, want: 'Added 9 songs, 2 were already there' },
+    { o: { result: 'added', added: 8, already: 1, room: 0 }, wanted: 9, want: 'Added 8 songs, 1 was already there' },
+    { o: { result: 'added', added: 1, already: 0, room: 0 }, wanted: 1, want: 'Added 1 song' },
+    { o: { result: 'added', added: 9, already: 0, room: 0 }, wanted: 9, want: 'Added 9 songs', alsoNaive: true },
+    { o: { result: 'already', added: 0, already: 1, room: 4 }, wanted: 1, want: 'Nothing added: this song was already there' },
+    { o: { result: 'already', added: 0, already: 12, room: 4 }, wanted: 12, want: 'Nothing added: all 12 songs were already there' },
+    { o: { result: 'full', added: 0, already: 0, room: 5 }, wanted: 9, want: `Nothing added: a playlist holds up to ${MAX_SONGS} songs. This one has room for 5, and the album has 9` },
+    { o: { result: 'full', added: 0, already: 2, room: 5 }, wanted: 9, want: `Nothing added: a playlist holds up to ${MAX_SONGS} songs. This one has room for 5, and the album has 7 more` },
+  ];
+  for (const v of vectors) {
+    check(`albumAddText: ${v.want}`, albumAddText(v.o, v.wanted) === v.want);
+    check(`albumAddText: ${v.want} — ${v.alsoNaive ? 'naive() still agrees' : 'fails against naive()'}`, (naive(v.o) === v.want) === !!v.alsoNaive);
+  }
+}
+
+// songIdsFit: the ids `validatePlaylistDraft` accepts. A song let in past it makes the next
+// SAVE fail on a problem the user did not make, so the two must agree on every pair.
+{
+  console.log('\nsongIdsFit');
+  const naive = (f, i) => !!f && !!i;
+  const vectors = [
+    { name: 'both ids', args: ['F', 'I'], want: true, alsoNaive: true },
+    { name: 'no feed id', args: ['', 'I'], want: false, alsoNaive: true },
+    { name: 'no item id', args: ['F', ''], want: false, alsoNaive: true },
+    { name: 'longest feed id', args: ['f'.repeat(120), 'I'], want: true, alsoNaive: true },
+    { name: 'feed id too long', args: ['f'.repeat(121), 'I'], want: false },
+    { name: 'longest item id', args: ['F', 'i'.repeat(2048)], want: true, alsoNaive: true },
+    { name: 'item id too long', args: ['F', 'i'.repeat(2049)], want: false },
+  ];
+  for (const v of vectors) {
+    check(`songIdsFit: ${v.name}`, songIdsFit(...v.args) === v.want);
+    check(`songIdsFit: ${v.name} — ${v.alsoNaive ? 'naive() still agrees' : 'fails against naive()'}`, (naive(...v.args) === v.want) === !!v.alsoNaive);
+    const r = validatePlaylistDraft({ title: 'T', description: '', ownerName: '', artUrl: null, songs: [...songs(MIN_SONGS), { feedGuid: v.args[0], itemGuid: v.args[1] }] }, () => false);
+    const bad = !r.ok && r.problems.some((p) => p.kind === 'bad-song');
+    check(`songIdsFit: ${v.name} — validatePlaylistDraft agrees`, bad === !v.want);
+  }
+}
+
+// songsAddedElsewhere: what the maker takes in from a draft slot that the player's
+// "+ PLAYLIST" wrote behind it (PR #673's review: the maker's next edit wrote its own
+// older list over the add, and the song was lost behind "✓ ADDED"). Two naive
+// versions, each the shape a fix could take and be wrong:
+// - makerWins(): what shipped. The maker's state is the truth, so nothing is taken in.
+// - noBaseline(): everything on disk the maker does not show. A song the maker
+//   removed while a stale disk still holds it comes back.
+// Each vector names the naive versions it is ALSO right for (the must-still-work half).
+{
+  console.log('\nsongsAddedElsewhere');
+  const makerWins = () => [];
+  const noBaseline = (_seen, disk, cur) => disk.filter((s) => !cur.some((c) => c.feedGuid === s.feedGuid && c.itemGuid === s.itemGuid));
+  const A = { feedGuid: 'FA', itemGuid: 'IA' };
+  const B = { feedGuid: 'FB', itemGuid: 'IB' };
+  const C = { feedGuid: 'FC', itemGuid: 'IC' };
+  const vectors = [
+    { name: 'a song added behind the maker is taken in', args: [[A, B], [A, B, C], [A, B]], want: [C], also: ['noBaseline'] },
+    { name: 'a song removed in the maker, still on a stale disk, does not come back', args: [[A, B], [A, B], [A]], want: [], also: ['makerWins'] },
+    { name: 'removed, written, then added again by the sheet: kept', args: [[A], [A, B], [A]], want: [B], also: ['noBaseline'] },
+    { name: 'a song already on screen is not doubled', args: [[A], [A, B], [A, B]], want: [], also: ['makerWins', 'noBaseline'] },
+    { name: 'a pair twice on disk comes in once', args: [[], [C, C], []], want: [C], also: [] },
+    { name: 'the same item guid under ANOTHER feed is a different song', args: [[A], [A, { feedGuid: 'FX', itemGuid: 'IA' }], [A]],
+      want: [{ feedGuid: 'FX', itemGuid: 'IA' }], also: ['noBaseline'] },
+    { name: 'disk order is kept', args: [[A], [A, C, B], [A]], want: [C, B], also: ['noBaseline'] },
+    { name: 'the maker wrote its own add: nothing new', args: [[A, B], [A, B], [A, B]], want: [], also: ['makerWins', 'noBaseline'] },
+  ];
+  const naives = { makerWins, noBaseline };
+  for (const v of vectors) {
+    const before = JSON.stringify(v.args);
+    const got = songsAddedElsewhere(...v.args);
+    check(`songsAddedElsewhere: ${v.name}`, JSON.stringify(got) === JSON.stringify(v.want));
+    check(`songsAddedElsewhere: ${v.name} — inputs unchanged`, JSON.stringify(v.args) === before);
+    for (const [n, f] of Object.entries(naives)) {
+      const agrees = JSON.stringify(f(...v.args)) === JSON.stringify(v.want);
+      const claimed = v.also.includes(n);
+      check(`songsAddedElsewhere: ${v.name} — ${claimed ? `${n}() still agrees` : `fails against ${n}()`}`, agrees === claimed);
+    }
   }
 }
 

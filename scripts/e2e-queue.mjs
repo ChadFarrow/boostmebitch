@@ -321,7 +321,7 @@ const resurrect = await js(`document.querySelectorAll('li').length`);
 check('and it does not come back on the next load', { rows: resurrect }, { rows: 0 });
 
 // ---------------------------------------------------------------------------
-section('6. The dock reaches it, Listen is second, and /queue still lands');
+section('6. The dock reaches it as Up Next, and /queue still lands');
 // ---------------------------------------------------------------------------
 const dock = await js(`
   (() => {
@@ -333,8 +333,12 @@ const dock = await js(`
     };
   })()
 `);
-check('five tabs, Listen second, Wallet gone, and /listen is current',
-  dock, { labels: ['Home', 'Listen', 'Live', 'Favorites', 'Downloads'], current: 'Listen' });
+// Layout E (2026-12-05): the tab that opens /listen is named Up Next, for the
+// queue it holds first. Layout B and the Saved pages (2026-12-08): Music and
+// Podcasts took New's and Library's places. Nothing here seeds a New list, so
+// no tab carries a badge and each tab's text is its label.
+check('five tabs, Up Next last, and /listen is current',
+  dock, { labels: ['Home', 'Music', 'Podcasts', 'Live', 'Up Next'], current: 'Up Next' });
 
 // The tab was `/queue` until 2026-10-01. A shared link, a bookmark and the
 // installed app's last route can still say so; it must land, not 404.

@@ -1,5 +1,5 @@
-// End-to-end for NEW MUSIC on /favorites: new albums from favorited PUBLISHER
-// feeds (artists). See components/favorites-new-music.tsx and lib/new-music.ts.
+// End-to-end for NEW MUSIC on /music/for-you (layout B; the Music half of /new
+// in layout E, and on /favorites before it): new albums from favorited PUBLISHER feeds (artists). See components/favorites-new-music.tsx and lib/new-music.ts.
 //
 // Usage:
 //   npm run dev                                    # in another terminal
@@ -201,7 +201,7 @@ async function seed(entries, { clear = true } = {}) {
     for (const k in s) { if (s[k] === null) localStorage.removeItem(k); else localStorage.setItem(k, s[k]); } return true; })()`);
 }
 async function openFavorites() {
-  await send('Page.navigate', { url: `${APP}/favorites` });
+  await send('Page.navigate', { url: `${APP}/music/for-you` });
   await until('document.readyState === "complete"');
   await until(`!!document.querySelector('[aria-label="Filter favorites"]') || !!document.querySelector('[data-new-music]')`, 15000);
 }

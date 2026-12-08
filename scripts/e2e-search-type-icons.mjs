@@ -15,15 +15,21 @@
  *   its word, every row at least 24px tall, the menu inside the viewport;
  * - the closed button, once per type: it carries the same glyph as the row, its
  *   accessible name is the word alone, and its height does not move;
- * - the hero's BROWSE PLAYLISTS / BROWSE DEMU, a search result's PLAYLIST stamp,
- *   /demu's title and its "Self-hosted" badge: the same SVG as the menu's row for that type;
+ * - a search result's PLAYLIST stamp, /demu's title and its "Self-hosted" badge: the
+ *   same SVG as the menu's row for that type;
  * - NPUB's key in the box's left slot (centred on the input), and on the "look it
  *   up" chip an npub typed under ALL offers. That search is answered INSIDE the
  *   browser (CDP Fetch), so the npub never reaches the dev server or Podcast Index;
+ * - that Home carries no BROWSE DEMU and no BROWSE PLAYLISTS: layout B (2026-12-08)
+ *   moved both into the Music tab, and Home is the search and the Nostr feed. Until
+ *   then this script held where BROWSE DEMU stood and that it carried the DEMU glyph;
  * - no horizontal overflow on the phone.
  *
  * The browser resolves no host but this machine, so nothing it runs reaches a
- * relay. The dev server asks Podcast Index for the one search and for /demu.
+ * relay. The dev server asks Podcast Index for the one search. `/api/demu` is
+ * answered INSIDE the browser with one self-hosted album that has no saved icon:
+ * the emu badge is only on such a row, and the newest real albums need not have
+ * one (a site with a saved icon shows that instead).
  *
  *   BMB_APP=http://localhost:3000 node scripts/e2e-search-type-icons.mjs
  *   SHOT_DIR=/some/dir   also writes screenshots there
@@ -120,15 +126,9 @@ async function round(label) {
   await go('/');
   t.ok(`${label}: the type button renders`, await until(`!!document.querySelector('${TRIGGER}')`, 20000));
 
-  // The hero first: it hides once anything is searched.
-  await until(`!!document.querySelector('a[href="/demu"].btn-ghost')`, 15000);
-  const hero = await jsOrThrow(`(() => ['/playlists', '/demu'].map((h) => {
-    const a = document.querySelector('a[href="' + h + '"].btn-ghost');
-    if (!a) return null;
-    const svg = a.querySelector('svg');
-    return { svg: svg ? svg.innerHTML : null, h: a.getBoundingClientRect().height, text: a.textContent.trim(),
-      sameColour: svg ? getComputedStyle(svg).color === getComputedStyle(a).color : false };
-  }))()`);
+  // Layout B: the two discovery buttons left Home for the Music tab.
+  t.equal(`${label}: no BROWSE DEMU and no BROWSE PLAYLISTS on Home`,
+    await js(`document.querySelectorAll('main a[href="/demu"].btn-ghost, main a[href="/playlists"].btn-ghost').length`), 0);
 
   await openMenu();
   const rows = await readRows();
@@ -194,15 +194,6 @@ async function round(label) {
   const allSlot = await slot();
   t.equal(`${label}: ALL — the left icon is the plain ⌕ again`, allSlot.text, '⌕');
 
-  t.ok(`${label}: BROWSE PLAYLISTS carries the PLAYLISTS glyph`, hero[0]?.svg && hero[0].svg === rows[4].svg, JSON.stringify(hero[0]?.text));
-  t.ok(`${label}: BROWSE DEMU carries the DEMU glyph`, hero[1]?.svg && hero[1].svg === rows[2].svg, JSON.stringify(hero[1]?.text));
-  t.ok(`${label}: the two hero buttons are one height`, hero[0] && hero[1] && Math.abs(hero[0].h - hero[1].h) < 0.5);
-  t.ok(`${label}: each hero glyph is the colour of its words`, hero.every((h) => h?.sameColour));
-  if (label.startsWith('phone')) {
-    const r = await jsOrThrow(`(() => { const a = document.querySelector('a[href="/playlists"].btn-ghost').parentElement.getBoundingClientRect();
-      return { x: a.left - 8, y: a.top - 8, width: a.width + 16, height: a.height + 16 }; })()`);
-    await shot('phone-hero', r);
-  }
 }
 
 await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 2, mobile: false });
@@ -214,6 +205,16 @@ await round('phone 390×844');
 console.log('\n  the PLAYLIST stamp and the /demu badge (phone)');
 await go('/');
 await until(`!!document.querySelector('${TRIGGER}')`, 20000);
+// Warm the playlist roster first. A cold roster answers its first search with
+// no playlist lane BY DESIGN (`ROSTER_COLD_WAIT_MS`, lib/pi.ts: "a lane that is
+// missing once"), and under `next dev` every route compile re-evaluates
+// lib/pi.ts, so the pages this run opened left it cold: the one search below
+// then showed "0 PLAYLISTS" with nothing wrong in the stamp it is here to check.
+for (let i = 0; i < 10; i++) {
+  const n = await js(`fetch('/api/search?q=music&type=playlist').then((r) => r.json()).then((d) => d.feeds?.length ?? 0, () => 0)`);
+  if (n > 0) break;
+  await wait(2000);
+}
 // Typed too soon after the load, the text lands before React has taken the
 // input over, and no search runs from it.
 await wait(1500);
@@ -235,6 +236,17 @@ if (stampSeen) {
 } else {
   t.fail('a PLAYLIST stamp rendered for the search "music" under PLAYLISTS', 'no result came back from Podcast Index within 30 s');
 }
+
+const offRoster = page.on((m) => {
+  if (m.method !== 'Fetch.requestPaused') return;
+  send('Fetch.fulfillRequest', { requestId: m.params.requestId, responseCode: 200,
+    responseHeaders: [{ name: 'content-type', value: 'application/json' }],
+    body: Buffer.from(JSON.stringify({ answered: true, fetchedAt: Date.now(), albums: [{ id: 1,
+      podcastGuid: '00000000-0000-4000-8000-000000000001', title: 'A self-hosted album', author: 'e2e',
+      url: 'https://no-saved-icon.invalid/feed.xml', medium: 'music', app: 'self',
+      newestItemPubdate: Math.floor(Date.now() / 1000) - 3600, episodeCount: 1 }] })).toString('base64') });
+});
+await send('Fetch.enable', { patterns: [{ urlPattern: '*/api/demu*', requestStage: 'Request' }] });
 
 // `?holiday=none`: while a costume is in season the title's emu wears a costume, which is a
 // different SVG by design (e2e:demuholiday covers it). This compares the plain one.
@@ -258,6 +270,8 @@ if (badgeSeen) {
 }
 t.ok('/demu: no horizontal overflow on the phone',
   await js('document.documentElement.scrollWidth <= document.documentElement.clientWidth'));
+await send('Fetch.disable');
+offRoster();
 
 // An npub typed under ALL: the box offers "look it up", with NPUB's key on the chip.
 // The search the box still runs is answered HERE, empty, so the npub never leaves

@@ -8,22 +8,21 @@ import { Chip } from '@/components/chip';
 import { PodcastResults, EpisodeList } from '@/components/lists';
 import { SavedShowMatches } from '@/components/lists/saved-show-matches';
 import { FavoritesSyncNotice } from '@/components/favorites-sync-notice';
-import { MutesSyncNotice } from '@/components/mutes-sync-notice';
 import { AppHeader } from '@/components/app-header';
 import Link from 'next/link';
 import { demuView } from '@/lib/demu-view';
 import { useApp } from '@/lib/store';
-import { loadEpisodeFromFeed, loadFeed, loadPlaylistPage, resolvePodcastByGuid, piMaybeUp, tripPiBreaker } from '@/lib/podcast-meta';
+import { guidAnsweredMissing, loadEpisodeFromFeed, loadFeed, loadPlaylistPage, resolvePodcastByGuid, piMaybeUp, tripPiBreaker } from '@/lib/podcast-meta';
 import { useRouter } from 'next/navigation';
 import { SEARCH_TYPES, isMusicMedium, isPlaylistMedium, linkedShowGuid, readPlaylistParam } from '@/lib/util';
 import type { SearchType } from '@/lib/util';
 
 import { loadCollection } from '@/lib/playlist-collection';
 import { COMMUNITY_PLAYLISTS_ON, communityIdFromFeedUrl } from '@/lib/curated-playlists';
+import { communityStoreOff } from '@/lib/community/client';
 import type { Podcast } from '@/lib/types';
 import { NO_SELECTION, applyStoreView, backOr, currentEntryView, stepBackToOrigin, syncEntry, viewForEntry } from '@/lib/view-history';
 import type { HomeView } from '@/lib/view-history';
-import { EmuIcon, PlaylistIcon } from '@/components/icons';
 
 /**
  * The three heavy surfaces this page can show but usually does not, split out
@@ -64,6 +63,14 @@ const EpisodeDetailView = dynamic(
   () => import('@/components/episode-detail-view').then((m) => m.EpisodeDetailView),
   { ssr: false },
 );
+
+/** Whether a query string names a show the mount-time restore will look up —
+ *  the same three params it reads: `?podcast=`/`?album=`/`?playlist=<guid>`,
+ *  `?feed=<id>`, or `?playlist=<feed url>`. */
+function arrivalNamesShow(search: string): boolean {
+  const p = new URLSearchParams(search);
+  return !!(linkedShowGuid((k) => p.get(k)) || p.get('feed') || readPlaylistParam(p.get('playlist')));
+}
 
 export function HomePage() {
   const [feeds, setFeeds] = useState<Podcast[]>([]);
@@ -158,6 +165,19 @@ export function HomePage() {
    * did.
    */
   const [entryResolved, setEntryResolved] = useState(false);
+  /**
+   * A `?playlist=<guid>` link that resolved NOTHING on a deploy with no
+   * community store (alpha until its `COMMUNITY_DB_URL` is set). A playlist
+   * this site hosts is found only through the store (`/api/by-guid`), so the
+   * link fell to Home without a word; now one line says why (#845). Set only
+   * when the store itself answers `configured: false`, never on a miss alone,
+   * and only when `/api/by-guid` ANSWERED not-found: Podcast Index down or a
+   * 429 is not this cause (`guidAnsweredMissing`).
+   */
+  const [playlistLinkOff, setPlaylistLinkOff] = useState(false);
+  // Set once the visitor opens anything: a store answer that lands after that
+  // must not bring the line back on the way home.
+  const playlistLinkSpent = useRef(false);
 
   /**
    * Whether the mount-time restore below has FINISHED — the show, and the
@@ -311,6 +331,12 @@ export function HomePage() {
       // visitor is looking at the browse page and must get the whole one.
       if (cancelled) return;
       setEntryResolved(true);
+      // Only a bare `?playlist=<guid>` (an album's or a show's own link keeps
+      // its old fall to Home), and only where the maker is on at all.
+      const playlistGuid = !params.get('podcast') && !params.get('album') ? readPlaylistParam(params.get('playlist'))?.guid : undefined;
+      if (!podcast && playlistGuid && COMMUNITY_PLAYLISTS_ON && guidAnsweredMissing(playlistGuid)) {
+        void communityStoreOff().then((off) => { if (off && !cancelled && !playlistLinkSpent.current) setPlaylistLinkOff(true); });
+      }
       if (!podcast || useApp.getState().selectedPodcast) return;
       setSelected(podcast);
       if (!episodeGuid) return;
@@ -369,8 +395,21 @@ export function HomePage() {
   // nothing when the URL already matches — which is what a `popstate` restore
   // produces, so stepping back never pushes. The mapping, and why each param is
   // or is not written, is `viewUrl` in lib/view-history.ts.
+  //
+  // **While a link to a show is still being restored, the address it arrived
+  // on IS the description, so nothing is written.** The first commit has no
+  // selection yet, and writing it put a bare `/` in the entry. Anything that
+  // pushes in that gap copies the bare `/`: a refresh with a live stream in the
+  // full-screen player reopens the player (`restoreLive`) before the show has
+  // resolved, so its entry sat on a `/` entry, and closing the player showed
+  // the show under a bare `/` — or, the other way round, a `/` that a second
+  // refresh opened as the home page. Measured 2026-12-02 by `e2e:liveurl`,
+  // once PLAY on `/live` started putting live shows at `/?podcast=`. The write
+  // at `urlSettled` is a REPLACE either way, and it names whatever the restore
+  // ended on, a dead link's `/` included.
   useEffect(() => {
     if (typeof window === 'undefined') return;
+    if (!urlSettled && arrivalNamesShow(initialSearch.current)) return;
     syncEntry(
       { selectedPodcast: selected, selectedEpisode, discussionEpisode, showOrigin, publisher: publisherSource },
       landed.current ? 'push' : 'replace',
@@ -681,6 +720,8 @@ export function HomePage() {
   const inDiscussion = useApp((s) => !!s.discussionEpisode);
   const inEpisodeDetail = useApp((s) => !!s.selectedEpisode);
   const drilledIn = inDetailView || inEpisodeDetail || inDiscussion;
+  // The line answers the link it came with, once: opening anything clears it.
+  useEffect(() => { if (drilledIn) { playlistLinkSpent.current = true; setPlaylistLinkOff(false); } }, [drilledIn]);
 
   return (
     // NO min-h-screen AND NO BOTTOM PADDING. `<body>` already carries
@@ -733,6 +774,11 @@ export function HomePage() {
             to creators — no account, no middleman.
           </p>
         )}
+        {playlistLinkOff && !drilledIn && (
+          <p role="status" data-testid="playlist-link-off" className="mt-4 max-w-xl border border-line px-3 py-2 text-sm leading-relaxed text-bone">
+            Saving playlists is off on this site for now, so this playlist link opens nothing here.
+          </p>
+        )}
         <div className={`mt-8 max-w-xl ${drilledIn ? 'lg:mt-0' : ''}`}>
           <SearchBar
             key={searchKey}
@@ -743,6 +789,12 @@ export function HomePage() {
             onQueryChange={handleQueryChange}
             retryKey={searchRetry}
           />
+          {/* BROWSE DEMU sat here from 2026-12-03 to layout B (2026-12-08): DeMu
+              is a page of the Music tab now (`<MusicNav>`), and Home is search
+              all and the Nostr feed (Chad: "Main page is still the search all
+              and Nostr feed but there is a music section with this new music
+              addition, DeMu and playlist"). The search's DEMU type and its
+              "browse all DeMu →" link stay. */}
           {/* Still here after the favorites panel moved to /favorites, and it
               has to be: hearts render all over this page — search results, the
               podroll, the episode detail view, the layout-mounted fullscreen
@@ -750,80 +802,24 @@ export function HomePage() {
               silently withheld from right here. Its old slot was inside the
               panel that just went away. Unconditional now rather than gated on
               a panel; the component self-hides unless signed in AND degraded. */}
-          <div className="mt-3">
+          {/* `empty:hidden`: the notice is null almost always, and an empty
+              box's margin was part of the gap above the Nostr feed. */}
+          <div className="mt-3 empty:hidden">
             <FavoritesSyncNotice />
-            <MutesSyncNotice />
           </div>
         </div>
       </section>
 
-      {/* The one curated entry point in the app, as a section of its own.
-          It sat inside the search block above, 16px under the box, until
-          2026-11-12, and it read as part of the search rather than as a way
-          to the playlists — so it moved down here under its own heading,
-          styled like <GlobalNostrFeed>'s, while staying the same link.
-          It NAVIGATES — the collection is `/playlists`, a page you can
-          bookmark and leave with the back button, rather than an aside this
-          page swapped itself into behind a `?publisher=` param.
-          It renders at EVERY width. Playlists are not a tab in <TabBar> — they
-          are content, not a destination — and the header holds no navigation
-          (see <AppHeader>), so this section and the search box's Playlists
-          lane are the ways in. **Delete it and `/playlists` has no way in.**
-          It is discovery, not navigation: it hides as soon as the visitor
-          searches or drills in (`drilledIn` — a show, an episode or a
-          discussion), which is the right shape for discovery and the wrong
-          one for a nav item.
-          `entryResolved` keeps it from flashing during a `?podcast=` restore
-          that is about to replace this whole page. */}
-      {entryResolved && !drilledIn && !publisherSource && !query && !feeds.length && !loading && (
-        <section aria-labelledby="home-playlists-heading" className="max-w-7xl mx-auto px-4 pt-4">
-          <header className="border-b border-bone/15 pb-2 mb-3">
-            <h2 id="home-playlists-heading" className="font-display text-2xl">
-              <span aria-hidden className="text-bolt">♫</span> Playlists
-            </h2>
-          </header>
-          <p className="max-w-xl text-sm leading-relaxed text-bone/80">
-            Curated Podcasting 2.0 playlists. A boost pays the artist.
-          </p>
-          {/* gap-1.5, not gap-2: at 390px the first two buttons were 358.03px with 8px between
-              them and the row is 358px, so gap-2 wrapped the second one by 0.03px. With the
-              playlist icon (2026-11-19) they measure 189.7 + 158.5px, so gap-1.5 has 3.8px to
-              spare; BROWSE DEMU wraps to its own line. Measure again if a label changes. */}
-          <div className="mt-4 flex flex-wrap gap-1.5">
-            <Link
-              href="/playlists"
-              className="btn-ghost btn-compact"
-              title="Browse Podcasting 2.0 playlists"
-            >
-              <PlaylistIcon /> BROWSE PLAYLISTS
-            </Link>
-            {/* Signed out it still links: the maker page asks for sign-in itself. */}
-            {COMMUNITY_PLAYLISTS_ON && (
-              <Link
-                href="/playlists/make"
-                className="btn-bolt-soft btn-compact"
-                title="Make a playlist of your own"
-              >
-                + MAKE PLAYLIST
-              </Link>
-            )}
-            {/* /demu — every self-hosted album, newest first (#583). It joined
-                this row when main's hero button met this section: the row is
-                the home page's only set of discovery links, and it wraps to
-                its own line at 390px. Same visibility rule as playlists:
-                discovery, not navigation. */}
-            <Link
-              href="/demu"
-              className="btn-ghost btn-compact"
-              title="Browse self-hosted music, newest first"
-            >
-              <EmuIcon /> BROWSE DEMU
-            </Link>
-          </div>
-        </section>
-      )}
+      {/* The Music playlists section (BROWSE PLAYLISTS, + MAKE PLAYLIST) sat here
+          until layout B (2026-12-08): Playlists is a page of the Music tab now
+          (`<MusicNav>`), one tap from every route, so Home no longer has to be
+          its way in. The search box's Playlists lane stays. */}
 
-      {/* Results grid */}
+      {/* Results grid. Only when it has something to draw: idle, its empty
+          box and padding sat between the search and the Nostr feed (Chad,
+          2026-12-08: "We could close that gap between search and the Nostr
+          feed"). */}
+      {(drilledIn || showLeftRightLayout) && (
       <section className="max-w-7xl mx-auto px-4 pt-2">
         {inDiscussion ? (
           <DiscussionView />
@@ -994,9 +990,13 @@ export function HomePage() {
           </aside>
         ) : null}
       </section>
+      )}
 
+      {/* Idle, the hero's pb-6 and this pt-2 make 32 px, the hero's own gap
+          above the search (mt-8). Under results or an open episode it keeps
+          pt-12. */}
       {entryResolved && !inDetailView && (
-        <section className="max-w-7xl mx-auto px-4 pt-12">
+        <section className={`max-w-7xl mx-auto px-4 ${drilledIn || showLeftRightLayout ? 'pt-12' : 'pt-2'}`}>
           <GlobalNostrFeed />
         </section>
       )}

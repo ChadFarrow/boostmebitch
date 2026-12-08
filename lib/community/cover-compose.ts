@@ -7,6 +7,8 @@ export const COVER_SIZE = 1400;
 const HALF = COVER_SIZE / 2;
 export const COVER_BG = '#0A0A08';
 export const COVER_ACCENT = '#FAE500';
+/** The side of a tile's print. */
+const COVER_PRINT_SIDE = 32;
 export const COVER_JPEG = { quality: 85, mozjpeg: true } as const;
 
 /**
@@ -24,6 +26,20 @@ export function noteSvg(): string {
     + `<rect x="1010" y="350" width="44" height="530"/>`
     + `<polygon points="630,430 1054,350 1054,490 630,570"/>`
     + `</g></svg>`;
+}
+
+/**
+ * A tile's print: 32 x 32 RGB bytes, what `samePicture` (cover-pick.ts) compares.
+ * The colour space is fixed, so a grey and a colour copy of one picture give
+ * prints of one length.
+ */
+export async function tilePrint(tile: Buffer): Promise<Buffer> {
+  return sharp(tile)
+    .resize(COVER_PRINT_SIDE, COVER_PRINT_SIDE, { fit: 'fill' })
+    .toColourspace('srgb')
+    .removeAlpha()
+    .raw()
+    .toBuffer();
 }
 
 /** The 2 x 2 tiles (each 700 x 700) on the dark canvas; a missing tile repeats the previous; none gives the note. */

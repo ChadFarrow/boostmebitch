@@ -46,6 +46,9 @@ create index if not exists community_playlists_pi_first_idx
 -- The known-live list (lib/live-feeds.ts, docs/feeds.md "Known live shows").
 -- The first 15-minute check run makes these itself (LIVE_FEEDS_SCHEMA, the same
 -- text); this copy is for a manual run. The page reads no row until they exist.
+-- The maker's Lightning address, the playlist ZAP tile's hint (lib/community/store.ts,
+-- setMakerLn). Not in COLS: without it every feed and SAVE still works.
+alter table community_playlists add column if not exists maker_ln text;
 create table if not exists live_feeds (
   feed_id bigint primary key,
   url text not null,
@@ -70,3 +73,16 @@ create table if not exists live_feeds_runs (
   last_run timestamptz not null
 );
 insert into live_feeds_runs (id, last_run) values (1, 'epoch') on conflict (id) do nothing;
+
+-- Chad's red X's on /admin: the tags and albums hidden from /demu (lib/demu-hides-store.ts,
+-- docs/ui.md "Admin page"). The first X makes this itself (DEMU_HIDES_SCHEMA, the same
+-- text, pinned by check:demuadmin); this copy is for a manual run. Until it exists, /demu
+-- hides nothing beyond the code rules.
+create table if not exists demu_hides (
+  kind text not null check (kind in ('tag', 'album')),
+  key text not null check (char_length(key) between 1 and 200),
+  label text not null default '',
+  hidden_by text not null,
+  hidden_at timestamptz not null default now(),
+  primary key (kind, key)
+);

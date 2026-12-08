@@ -1,6 +1,6 @@
 'use client';
 
-// /demu — every self-hosted (DeMu) music album, newest track first, in week,
+// /demu — every self-hosted (DeMu) music album, the newest thing first, in week,
 // month and year groups, with a search box that filters the whole list.
 // Design: docs/superpowers/specs/2026-11-15-demu-page-design.md; the list
 // logic is pure and pinned in lib/demu.ts (`check:demu`).
@@ -11,15 +11,17 @@
 // DEMU search type (a filter over PI's ranked rows) cannot.
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { PodcastResults } from '@/components/lists';
 import { ShowMore, useAutoReveal, useRevealed } from '@/components/lists/grouping';
 import { useAlbumCoverPlay } from '@/components/lists/use-album-cover-play';
 import { useApp } from '@/lib/store';
-import { DEMU_APPS, demuAge, demuDateLabel, demuGroups, matchesDemuQuery, sortDemuAlbums } from '@/lib/demu';
+import { DEMU_APPS, DEMU_HOUSE_APPS, DEMU_LIGHT_BADGE_APPS, demuAge, demuBreakdown, demuDateLabel, demuGroups, matchesDemuQuery, sortDemuAlbums } from '@/lib/demu';
 import type { DemuAlbum } from '@/lib/demu';
 import { demuHolidayFor } from '@/lib/demu-holiday';
 import { demuView } from '@/lib/demu-view';
+import { demuNewLabel, demuOrderSec } from '@/lib/demu';
 import type { Podcast } from '@/lib/types';
 import { EmuIcon } from './icons';
 import { HolidayEmuIcon } from './demu-costumes';
@@ -102,6 +104,8 @@ export function DemuPage() {
   );
   const sentinel = useAutoReveal(remaining, more);
   const groups = useMemo(() => demuGroups(visible, new Date(now)), [visible, now]);
+  // The whole roster, never the filtered rows: the total does not move with the search.
+  const totals = useMemo(() => (albums.length ? demuBreakdown(albums) : null), [albums]);
 
   // Keep the words and the revealed count for a return visit; the scroll
   // position is saved at the moment an album opens (see `openAlbum`), because
@@ -143,14 +147,20 @@ export function DemuPage() {
   const detail = (p: Podcast) => {
     const a = p as unknown as DemuAlbum;
     const at = new Date(now);
-    const date = demuDateLabel(a.newestItemPubdate, at);
-    const age = demuAge(a.newestItemPubdate, at);
+    const sec = demuOrderSec(a, Math.floor(now / 1000));
+    const date = demuDateLabel(sec, at);
+    const age = demuAge(sec, at);
     if (!date && !age) return null;
+    const fresh = demuNewLabel(a, Math.floor(now / 1000));
     return (
-      <>
-        {date}
-        {age ? <span data-demu-age className="text-bolt">{date ? ' · ' : ''}{age}</span> : null}
-      </>
+      // The row never wraps this line; with the label it must, on a 320 px phone.
+      <span className="flex flex-wrap gap-x-2">
+        <span>
+          {date}
+          {age ? <span data-demu-age className="text-bolt">{date ? ' · ' : ''}{age}</span> : null}
+        </span>
+        {fresh ? <span data-demu-new className="text-bone">{fresh}</span> : null}
+      </span>
     );
   };
 
@@ -173,17 +183,21 @@ export function DemuPage() {
   // draws no badge.
   const coverBadge = (p: Podcast) => {
     const app = (p as unknown as DemuAlbum).app;
-    if (!app) return null;
-    const label = DEMU_APPS[app].label;
+    // An answer newer than this page can name an app it has no label for.
+    const appLabel = app && DEMU_APPS[app]?.label;
+    if (!appLabel) return null;
+    // A named tool wears its logo; every other cover (a custom generator, or none) the
+    // yellow emu (Chad, 2026-12-02). The image path is built from an app the page knows.
+    const house = DEMU_HOUSE_APPS.includes(app);
     return (
       <span
         data-demu-app={app}
         role="img"
-        aria-label={label}
-        title={label}
-        className={`absolute -top-1.5 -left-1.5 w-5 h-5 rounded-full overflow-hidden border border-ink flex items-center justify-center ${app === 'podhome' ? 'bg-bone' : 'bg-ink'}`}
+        aria-label={appLabel}
+        title={appLabel}
+        className={`absolute -top-1.5 -left-1.5 w-5 h-5 rounded-full overflow-hidden border border-ink flex items-center justify-center ${DEMU_LIGHT_BADGE_APPS.includes(app) ? 'bg-bone' : 'bg-ink'}`}
       >
-        {app === 'self' ? (
+        {house ? (
           // The search menu's DEMU glyph, so the badge and the type it was
           // found under are one shape.
           <EmuIcon className="w-3.5 h-3.5 text-bolt" />
@@ -191,7 +205,13 @@ export function DemuPage() {
           // A 96 px file from /public, drawn at 20 px: `next/image` would only add a
           // resize round trip for an icon this small.
           // eslint-disable-next-line @next/next/no-img-element
-          <img src={`/demu-apps/${app}.png`} alt="" width={20} height={20} className="w-full h-full object-cover" />
+          <img
+            src={`/demu-apps/${app}.png`}
+            alt=""
+            width={20}
+            height={20}
+            className="w-full h-full object-cover"
+          />
         )}
       </span>
     );
@@ -205,17 +225,43 @@ export function DemuPage() {
           type it lists (Chad, 2026-11-19: "use that logo for the DeMu page as well").
           The badge on a self-hosted cover below is the same component. The
           title's emu, and only that one, wears the day's costume. */}
-      <h1 data-demu-title className="headline text-3xl sm:text-4xl flex items-center gap-2">
-        {holiday ? (
-          <HolidayEmuIcon holiday={holiday} className="w-[1em] h-[1em] text-bolt" />
-        ) : (
-          <EmuIcon className="w-[1em] h-[1em] text-bolt" />
-        )}
-        DeMu
-      </h1>
-      <p className="mt-2 max-w-xl text-sm leading-relaxed text-bone/80">
-        Self-hosted music.
+      {/* The subtitle sits to the RIGHT of the logo (Chad, 2026-12-02: "can we have
+          'Self-hosted music' to the right of DeMu maybe?"), at the foot of the
+          heading. It says what DeMu is short for (Chad, 2026-12-02: "the /demu needs
+          to mention decentralized music somewhere"), and "Self-hosted" opens the line
+          below. It wraps under the logo only when the row is too narrow for both
+          (a 320 px phone); from 360 px up they share one line. */}
+      <div data-demu-head className="flex flex-wrap items-end gap-x-3 gap-y-1">
+        <h1 data-demu-title className="headline text-3xl sm:text-4xl flex items-center gap-2">
+          {holiday ? (
+            <HolidayEmuIcon holiday={holiday} className="w-[1em] h-[1em] text-bolt" />
+          ) : (
+            <EmuIcon className="w-[1em] h-[1em] text-bolt" />
+          )}
+          DeMu
+        </h1>
+        <p data-demu-subtitle className="pb-1 text-sm leading-relaxed text-bone/80">
+          Decentralized Music.
+        </p>
+      </div>
+      {/* The little explainer (Chad, 2026-12-02): what the list is, in his words
+          "without it sounding like we're just banning people", the total he asked
+          for, and a button to the breakdown. FEEDS, not albums: a feed may be one
+          single or ten tracks. The numbers appear once the list has loaded. */}
+      <p data-demu-intro className="mt-3 max-w-xl text-sm leading-relaxed text-bone/80">
+        Self-hosted by the artist. Their music, their feed, their site, their wallet.
+        {totals ? (
+          <>
+            {' '}
+            <span data-demu-total className="text-bolt whitespace-nowrap">
+              {totals.feeds.toLocaleString('en-US')} feeds from {totals.sites.toLocaleString('en-US')} sites.
+            </span>
+          </>
+        ) : null}
       </p>
+      <Link href="/demu/about" data-demu-about className="btn-ghost btn-compact mt-3 inline-flex items-center">
+        HOW THIS LIST IS MADE →
+      </Link>
 
       <label className="mt-6 block max-w-xl">
         <span className="block text-[10px] uppercase tracking-[0.18em] text-muted mb-1.5">Search DeMu</span>

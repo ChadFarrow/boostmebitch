@@ -7,8 +7,8 @@
 
 import { SimplePool, type Event, type Filter } from 'nostr-tools';
 import { normalizeURL } from 'nostr-tools/utils';
-import type { AbstractRelay } from 'nostr-tools/abstract-relay';
-import type { SubCloser, SubscribeManyParams } from 'nostr-tools/abstract-pool';
+import type { AbstractRelay, Subscription } from 'nostr-tools/abstract-relay';
+import type { SubCloser } from 'nostr-tools/abstract-pool';
 import type { Db } from './db.ts';
 import type { Config } from './config.ts';
 import { emptyStats, indexedThrough, ingestEvent, recentNoteIds, setState, getState, trackedPubkeys, type IngestStats } from './store.ts';
@@ -154,6 +154,57 @@ const CONNECTIVITY_CHECK_MS = 60_000;
 const DEAD_CHECKS_BEFORE_REBUILD = 2;
 
 /**
+ * A subscription that ONE relay closed — its CLOSED, or a connection that gave
+ * up on it — is asked of that relay again after this, doubling up to
+ * 2^RELAY_RETRY_MAX_STEPS times it (30 s, 1 min, 2 min, 2 min, ...). The wait
+ * starts again from the first step once an answered REQ has stayed open for
+ * RELAY_RETRY_STABLE_STEPS waits.
+ *
+ * relay.damus.io meters the bytes it DELIVERS per client IP (damus-io/noteguard
+ * `read_bandwidth`: 1,048,570 bytes a minute). Its source answers a REQ opened
+ * while the bucket holds under 512 bytes with CLOSED "rate-limited", and stops
+ * a replay it cannot afford; one probe on 2026-12-01 also got a CLOSED 1.3 s
+ * into a large replay. One core REQ with no `since` replays 1.42 MB of stored
+ * notes and one tracked REQ 1.88 MB (measured on relay.primal.net, 2026-12-01):
+ * the first one empties the bucket, so the REQs after it are CLOSED as they
+ * open. nostr-tools drops a CLOSED subscription, and the pool reported a close
+ * only when EVERY relay of a group had closed, so nothing here logged one relay's
+ * close — the log line below is the first record of them. `/health` named damus
+ * in `relaysWithoutSubscriptions` from the deploy on, and the watchdog's
+ * rebuild re-sent the same REQs, with no `since`, every two minutes.
+ */
+const RELAY_RETRY_MS = 30_000;
+const RELAY_RETRY_MAX_STEPS = 2;
+const RELAY_RETRY_STABLE_STEPS = 10;
+
+/**
+ * How far before the closed REQ was sent its re-ask starts.
+ *
+ * A relay that CLOSED a REQ closes the same REQ again, so the re-ask carries a
+ * `since`: the relay then replays only what arrived around and after the close,
+ * not the whole stored history that did not fit. History it did not deliver
+ * still comes from the other relays and from `backfillLoop`. The slack covers
+ * events whose `created_at` trails the clock. A REQ that never reached the relay
+ * (no connection) is asked again UNCHANGED: nothing the relay said narrows it.
+ */
+const RETRY_SINCE_SLACK_SECS = 600;
+
+/** A relay's own words (a CLOSED reason) for one log line: no control,
+ *  line-separator or direction characters, so it cannot forge a second line or
+ *  reorder this one, and at most 200 of them. Never throws: the reason is
+ *  whatever JSON the relay sent, and `String({"toString":1})` throws — inside
+ *  `onclose`, before the re-ask, so that relay's subscription would be lost. */
+export function logText(text: unknown): string {
+  let s: string;
+  try {
+    s = typeof text === 'string' ? text : JSON.stringify(text) ?? String(text);
+  } catch {
+    s = typeof text;
+  }
+  return s.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, ' ').slice(0, 200);
+}
+
+/**
  * `AbstractSimplePool.relays` is protected, and whether a socket is actually
  * open is exactly what the watchdog and /health have to read. This subclass
  * exists for that one accessor and nothing else.
@@ -221,6 +272,9 @@ export class Indexer {
   // the membership is not, and the subscriptions silently never rebuild.
   private trackedFingerprint = '';
   private replyFingerprint = '';
+  // Relays with a re-ask scheduled (`relaySubscription`), by normalised url:
+  // how many subscriptions wait on one. The watchdog leaves such a relay alone.
+  private relayRetries = new Map<string, number>();
 
   // Plain assignments, not parameter properties - strip-only TypeScript
   // rejects those, and this service runs without a build step.
@@ -337,13 +391,104 @@ export class Indexer {
    * reconnect moved the `since` of every other relay's next re-fire, and, for
    * the core group, of the module-level CORE_FILTERS that `backfillLoop`
    * spreads into its paging query.
+   *
+   * Each relay's subscription is its OWN (`relaySubscription`), not one
+   * `subscribeMap` over every relay: that call reports a close only once every
+   * relay has closed, which is how one relay's CLOSED went unseen. The relays
+   * of one call share `alreadyHaveEvent`, as `subscribeMap`'s own dedupe did, so
+   * an event every relay sends is still parsed and verified once.
    */
-  private subscribeFilters(filters: Filter[], params: SubscribeManyParams): SubCloser {
+  private subscribeFilters(group: string, filters: Filter[], onevent: (e: Event) => void): SubCloser {
     const urls = Array.from(new Set(this.relays.map((u) => normalizeURL(u))));
-    return this.pool.subscribeMap(
-      urls.flatMap((url) => filters.map((filter) => ({ url, filter: { ...filter } }))),
-      params,
-    );
+    const known = new Set<string>();
+    const alreadyHaveEvent = (id: string): boolean => {
+      if (known.has(id)) return true;
+      known.add(id);
+      return false;
+    };
+    const closers = urls.map((url) => this.relaySubscription(url, group, filters, onevent, alreadyHaveEvent));
+    return { close: () => { for (const close of closers) close(); } };
+  }
+
+  /**
+   * One relay's subscription to `filters`, which asks again when the relay —
+   * not this process — ends it. Returns the function that closes it for good.
+   *
+   * A close is ours when `closed` is set first (`replaceSubs`, the watchdog,
+   * `stop`); anything else is the relay's CLOSED or a connection that gave up
+   * on it, and is retried (RELAY_RETRY_MS, RETRY_SINCE_SLACK_SECS).
+   */
+  private relaySubscription(
+    url: string,
+    group: string,
+    filters: Filter[],
+    onevent: (e: Event) => void,
+    alreadyHaveEvent: (id: string) => boolean,
+  ): () => void {
+    const base = this.cfg.relayRetryMs ?? RELAY_RETRY_MS;
+    let closed = false;
+    let attempt = 0;
+    let timer: NodeJS.Timeout | undefined;
+    let sub: Subscription | undefined;
+
+    const retry = (since: number | undefined, why: string): void => {
+      if (closed || this.stopped) return;
+      const delay = base * 2 ** Math.min(attempt, RELAY_RETRY_MAX_STEPS);
+      attempt++;
+      console.warn(
+        `[indexer] ${url} ${why} (${group}); asking again in ${Math.round(delay / 1000)} s` +
+        (since === undefined ? '' : ` from ${new Date(since * 1000).toISOString()}`),
+      );
+      this.relayRetries.set(url, (this.relayRetries.get(url) ?? 0) + 1);
+      timer = setTimeout(() => {
+        timer = undefined;
+        this.retryDone(url);
+        void open(since).catch(logErr(`${group} subscription on ${url}`));
+      }, delay);
+      timer.unref?.();
+    };
+
+    const open = async (since?: number): Promise<void> => {
+      let relay: AbstractRelay;
+      try {
+        relay = await this.pool.ensureRelay(url);
+      } catch (e) {
+        retry(since, `could not connect: ${logText(e instanceof Error ? e.message : e)}`);
+        return;
+      }
+      if (closed || this.stopped) return;
+      const openedAt = Date.now();
+      sub = relay.subscribe(
+        filters.map((f) => (since === undefined ? { ...f } : { ...f, since: Math.max(f.since ?? 0, since) })),
+        {
+          onevent,
+          alreadyHaveEvent,
+          onclose: (reason) => {
+            sub = undefined;
+            if (closed || this.stopped) return;
+            if (Date.now() - openedAt >= base * RELAY_RETRY_STABLE_STEPS) attempt = 0;
+            retry(Math.floor(openedAt / 1000) - RETRY_SINCE_SLACK_SECS, `closed it: ${logText(reason)}`);
+          },
+        },
+      );
+    };
+
+    void open().catch(logErr(`${group} subscription on ${url}`));
+    return () => {
+      closed = true;
+      if (timer) {
+        clearTimeout(timer);
+        timer = undefined;
+        this.retryDone(url);
+      }
+      sub?.close();
+    };
+  }
+
+  private retryDone(url: string): void {
+    const n = (this.relayRetries.get(url) ?? 1) - 1;
+    if (n > 0) this.relayRetries.set(url, n);
+    else this.relayRetries.delete(url);
   }
 
   /**
@@ -356,10 +501,10 @@ export class Indexer {
    * of these filters carries a `since` the gap could fall behind, so the new REQ
    * is answered with the stored matches first.
    *
-   * `SubCloser.close` is typed `void`, but the pool's is `async` — it waits for
-   * the relay connections before sending — so its promise is what is awaited.
-   * One CLOSE and the next REQ then leave through the same resolved connection
-   * promise, in order.
+   * A relay subscription's close sends its CLOSE through the relay's connection
+   * promise, and the next REQ leaves through the same promise after
+   * `ensureRelay`, so they reach the relay in order. One still waiting for its
+   * connection never sends a REQ at all once it is closed.
    */
   private async replaceSubs(group: string, open: () => SubCloser[]): Promise<void> {
     const old = this.subs.get(group) ?? [];
@@ -384,10 +529,7 @@ export class Indexer {
   /** Live subscriptions for the two core filters, in one REQ per relay. */
   private async subscribeCore(): Promise<void> {
     await this.replaceSubs('core', () => [
-      this.subscribeFilters(CORE_FILTERS.map(({ filter }) => filter), {
-        onevent: (e) => void this.take(e, 'core'),
-        onclose: () => console.warn('[indexer] core subscription closed'),
-      }),
+      this.subscribeFilters('core', CORE_FILTERS.map(({ filter }) => filter), (e) => void this.take(e, 'core')),
     ]);
   }
 
@@ -407,10 +549,7 @@ export class Indexer {
   private async subscribeLive(): Promise<void> {
     const since = Math.floor(Date.now() / 1000) - LIVE_WINDOW_SECS;
     await this.replaceSubs('live', () => [
-      this.subscribeFilters([{ kinds: [LIVE_STREAM_KIND], since, limit: LIVE_SEED_LIMIT }], {
-        onevent: (e) => void this.take(e, 'live'),
-        onclose: () => console.warn('[indexer] live subscription closed'),
-      }),
+      this.subscribeFilters('live', [{ kinds: [LIVE_STREAM_KIND], since, limit: LIVE_SEED_LIMIT }], (e) => void this.take(e, 'live')),
     ]);
   }
 
@@ -435,7 +574,7 @@ export class Indexer {
     this.replyFingerprint = fingerprint;
 
     await this.replaceSubs('replies', () => replyReqs(ids).map((filters) =>
-      this.subscribeFilters(filters, { onevent: (e) => void this.take(e, 'replies') }),
+      this.subscribeFilters('replies', filters, (e) => void this.take(e, 'replies')),
     ));
     console.log(`[indexer] reply subscriptions rebuilt for ${ids.length} notes`);
   }
@@ -459,7 +598,7 @@ export class Indexer {
     this.trackedFingerprint = fingerprint;
 
     await this.replaceSubs('tracked', () => trackedReqs(pubkeys).map((filters) =>
-      this.subscribeFilters(filters, { onevent: (e) => void this.take(e, 'tracked') }),
+      this.subscribeFilters('tracked', filters, (e) => void this.take(e, 'tracked')),
     ));
     console.log(`[indexer] tracked subscriptions rebuilt for ${pubkeys.length} pubkeys`);
   }
@@ -471,18 +610,27 @@ export class Indexer {
    * subscriptions on it. That is the shape of the failure this whole change
    * exists for — the process looks perfectly healthy from outside and indexes
    * nothing — and it is invisible to a plain connected/disconnected count.
+   *
+   * `open` is how many subscriptions each relay holds, by configured url. Zero
+   * is only the TOTAL loss; a relay that closed 13 of its 14 reads as healthy in
+   * `subless`, so /health reports the number. nostr-tools' own `forced-ping:`
+   * REQ is not one of ours and is not counted.
    */
-  connectedRelays(): { connected: string[]; down: string[]; subless: string[] } {
+  connectedRelays(): { connected: string[]; down: string[]; subless: string[]; open: Record<string, number> } {
     const connected: string[] = [];
     const down: string[] = [];
     const subless: string[] = [];
+    const open: Record<string, number> = {};
     for (const url of this.relays) {
       const relay = this.pool.relayFor(url);
+      let n = 0;
+      for (const id of relay?.openSubs.keys() ?? []) if (!id.startsWith('forced-ping:')) n++;
+      open[url] = n;
       if (!relay?.connected) { down.push(url); continue; }
       connected.push(url);
-      if (relay.openSubs.size === 0) subless.push(url);
+      if (n === 0) subless.push(url);
     }
-    return { connected, down, subless };
+    return { connected, down, subless, open };
   }
 
   /**
@@ -513,10 +661,16 @@ export class Indexer {
    * which is the failure itself rather than a proxy for it. Two consecutive
    * observations, because `subscribeMany` reaches a relay asynchronously and a
    * relay legitimately has no subs for a moment right after start.
+   *
+   * A relay whose subscriptions wait on a re-ask (`relaySubscription`) is left
+   * out: the relay ended them, the re-ask is already scheduled, and a rebuild
+   * from scratch would send it, at once, the full replay it just refused — the
+   * loop that kept relay.damus.io without subscriptions (RELAY_RETRY_MS).
    */
   private async checkConnectivity(): Promise<void> {
     if (this.stopped) return;
-    const { connected, down, subless } = this.connectedRelays();
+    const { connected, down, subless: unsubscribed } = this.connectedRelays();
+    const subless = unsubscribed.filter((url) => !this.relayRetries.has(normalizeURL(url)));
 
     // Re-dial anything down. With reconnect enabled `ensureRelay` returns the
     // SAME relay object, so its existing subscriptions come back with it; this
@@ -561,9 +715,10 @@ export class Indexer {
     relaysDown: string[];
     relaysWithoutSubscriptions: string[];
     subscriptions: number;
+    subscriptionsByRelay: Record<string, number>;
   }> {
     const through = await indexedThrough(this.db);
-    const { connected, down, subless } = this.connectedRelays();
+    const { connected, down, subless, open } = this.connectedRelays();
     return {
       indexedThrough: through,
       secondsBehind: through ? Math.max(0, Math.floor(Date.now() / 1000) - through) : -1,
@@ -572,6 +727,7 @@ export class Indexer {
       relaysDown: down,
       relaysWithoutSubscriptions: subless,
       subscriptions: this.subCount(),
+      subscriptionsByRelay: open,
     };
   }
 

@@ -3,7 +3,7 @@ import { withErrorHandling, requireJsonBody, readCappedRequestJson, NO_STORE } f
 import { rateLimit } from '@/lib/rate-limit';
 import { COMMUNITY_PLAYLISTS_ON, communityFeedUrl } from '@/lib/curated-playlists';
 import {
-  validatePlaylistDraft, withIndexFeedUrls, MAX_PLAYLIST_BODY_BYTES, type DraftProblem, type ArtRefusal,
+  cleanMakerLn, validatePlaylistDraft, withIndexFeedUrls, MAX_PLAYLIST_BODY_BYTES, type DraftProblem, type ArtRefusal,
 } from '@/lib/community/rules';
 import { textHoldsSecret } from '@/lib/nostr/npub-input';
 import { cleanText } from '@/lib/community/clean-text';
@@ -11,7 +11,7 @@ import { checkArt, verifySongs } from '@/lib/community/checks';
 import { authenticate, summaryOf, NOT_FOUND, NOT_CONFIGURED, BANNED } from '@/lib/community/http';
 import { notifyPodcastIndexAfter } from '@/lib/community/pi-notify';
 import { requestPlaylistArchiveAfter } from '@/lib/community/archive-notify';
-import { communityStoreConfigured, createPlaylist, isBanned, listPlaylists } from '@/lib/community/store';
+import { communityStoreConfigured, createPlaylist, isBanned, listPlaylists, setMakerLn } from '@/lib/community/store';
 
 export const runtime = 'nodejs';
 // The Podcast Index notice runs in `after()` and waits for its second pubnotify
@@ -32,7 +32,11 @@ export async function GET(req: Request) {
   if (limited) return limited;
   if (!COMMUNITY_PLAYLISTS_ON) return NOT_FOUND();
   return withErrorHandling(async () => {
-    if (!communityStoreConfigured()) return NextResponse.json({ playlists: [] }, { headers: NO_STORE });
+    // `configured: false` is the server's word that this deploy has NO store (no
+    // `COMMUNITY_DB_URL`: alpha until Chad sets it), so the maker and /playlists
+    // say saving is off instead of showing "0 playlists" or failing a save.
+    // Only this answer carries it; a store that answers carries nothing.
+    if (!communityStoreConfigured()) return NextResponse.json({ playlists: [], configured: false }, { headers: NO_STORE });
     const owner = new URL(req.url).searchParams.get('owner');
     if (owner !== null && !HEX64.test(owner)) {
       return NextResponse.json({ error: 'invalid owner' }, { status: 400 });
@@ -66,7 +70,7 @@ export async function POST(req: Request) {
     if (await isBanned(auth.pubkey)) {
       return BANNED();
     }
-    const raw = (parsed.body && typeof parsed.body === 'object' ? parsed.body : {}) as { draft?: unknown };
+    const raw = (parsed.body && typeof parsed.body === 'object' ? parsed.body : {}) as { draft?: unknown; makerLn?: unknown };
     // A secret key in the title or description is refused here (`{ kind: 'secret' }`,
     // the text never echoed) before anything is stored or sent to Podcast Index.
     const v = validatePlaylistDraft(raw.draft, textHoldsSecret);
@@ -93,6 +97,11 @@ export async function POST(req: Request) {
     });
     // A ban that landed after the isBanned read above is caught inside the INSERT.
     if (row === 'banned') return BANNED();
+    // The ZAP tile's hint (rules.ts, `cleanMakerLn`). Stored after the row, and a
+    // failed write (no column, or any other error) only loses the hint: `setMakerLn`
+    // never throws, so a saved playlist never answers 500 (store.ts).
+    const makerLn = cleanMakerLn(raw.makerLn, textHoldsSecret);
+    if (makerLn !== undefined) await setMakerLn(row.id, makerLn);
     notifyPodcastIndexAfter(row.id, 'publish');
     requestPlaylistArchiveAfter();
     return NextResponse.json({ id: row.id, feedUrl: communityFeedUrl(row.id) }, { status: 201, headers: NO_STORE });

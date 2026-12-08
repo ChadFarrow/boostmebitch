@@ -1,8 +1,8 @@
 import { piMaybeUp, tripPiBreaker } from '@/lib/podcast-meta';
 import type { Podcast } from '@/lib/types';
-import { communityPlaylistToPodcast, countBatches, mapLimit, PI_FANOUT, piConfirmedMisses, readTrackCounts } from '@/lib/util';
+import { communityPlaylistToPodcast, countBatches, piConfirmedMisses, readTrackCounts } from '@/lib/util';
 import { COMMUNITY_COLLECTION_URL, COMMUNITY_PLAYLIST_URLS, COMMUNITY_PLAYLISTS_ON } from '@/lib/curated-playlists';
-import { fetchCommunityPlaylists } from '@/lib/community/client';
+import { fetchCommunityPlaylistsState } from '@/lib/community/client';
 
 /**
  * The curated playlist collection: which feed it comes from, and how to read it.
@@ -24,21 +24,6 @@ export {
   COMMUNITY_COLLECTION_URL,
   COMMUNITY_COLLECTION_TITLE,
 } from '@/lib/curated-playlists';
-
-/** One feed URL → the `Podcast` it resolves to, or null. */
-async function resolveFeedUrl(url: string): Promise<Podcast | null> {
-  try {
-    // `/api/search` with a URL is the app's existing "resolve this feed" door:
-    // Podcast Index first, the raw RSS when PI does not hold it, and the
-    // blank-record repair when PI holds it badly. Re-implementing any of that
-    // here is how the two would drift.
-    const res = await fetch(`/api/search?q=${encodeURIComponent(url)}`);
-    if (!res.ok) return null;
-    return (await res.json()).feeds?.[0] ?? null;
-  } catch {
-    return null;
-  }
-}
 
 /**
  * One collection's children — a publisher feed's, or a curated URL list's.
@@ -96,6 +81,19 @@ export interface Collection {
    * that half is MISSING — said by name, never folded into `listed`.
    */
   storeDown?: boolean;
+  /**
+   * Community only: the server said it has NO store (`configured: false`: no
+   * `COMMUNITY_DB_URL` on this deploy). Not a failure, so never `storeDown`:
+   * `/playlists` says saving is off here instead of "0 playlists".
+   */
+  storeOff?: boolean;
+  /**
+   * Community only: how many of `feeds`, from the front, came from the store —
+   * the playlists made on THIS app. `/playlists` groups the rows by the app they
+   * were made on, and this is the store's own word for which rows are ours,
+   * whatever URL a row carries.
+   */
+  stored?: number;
 }
 
 /**
@@ -169,12 +167,17 @@ export async function loadCollection(
  */
 async function loadCommunity(onStored?: (feeds: Podcast[]) => void): Promise<Collection | null> {
   const curated = [...new Set(COMMUNITY_PLAYLIST_URLS)];
-  const storeRead = COMMUNITY_PLAYLISTS_ON ? fetchCommunityPlaylists() : Promise.resolve([]);
-  void storeRead.then((l) => {
+  const storeRead = COMMUNITY_PLAYLISTS_ON
+    ? fetchCommunityPlaylistsState()
+    : Promise.resolve({ playlists: [], configured: true });
+  void storeRead.then((s) => {
+    const l = s?.playlists;
     if (l && l.length) onStored?.(l.map(communityPlaylistToPodcast));
   });
-  const [list, rest] = await Promise.all([storeRead, loadUrlList(curated)]);
+  const [state, rest] = await Promise.all([storeRead, loadCurated()]);
+  const list = state ? state.playlists : null;
   const storeDown = list === null;
+  const storeOff = state?.configured === false;
   const stored = (list ?? []).map(communityPlaylistToPodcast);
   const have = new Set(stored.map((p) => p.url));
   const dupes = curated.filter((u) => have.has(u)).length;
@@ -182,53 +185,47 @@ async function loadCommunity(onStored?: (feeds: Podcast[]) => void): Promise<Col
     // The curated half failed outright. With stored rows in hand the page can
     // still show them, with the curated ones counted as missing.
     if (!stored.length) return null;
-    return { feeds: stored, listed: stored.length + curated.length - dupes, couldNotAskPi: false, storeDown };
+    return { feeds: stored, listed: stored.length + curated.length - dupes, couldNotAskPi: false, storeDown, storeOff, stored: stored.length };
   }
   return {
     feeds: [...stored, ...rest.feeds.filter((f) => !have.has(f.url))],
     listed: stored.length + rest.listed - dupes,
     couldNotAskPi: rest.couldNotAskPi,
     storeDown,
+    storeOff,
+    stored: stored.length,
   };
 }
 
 /**
- * A collection that is a LIST OF URLS rather than a publisher feed.
+ * The curated URL list, resolved by the server in ONE request
+ * (`/api/curated-playlists`).
  *
- * `listed` is the length of the list, so the caller's "N of M" line works
- * identically here — and it is more precise than the publisher branch can be,
- * because this side knows exactly what it asked for.
+ * It used to be one `/api/search` call per entry from here, bounded at
+ * `PI_FANOUT`, against that route's 60/min per-IP limit, which held the list to
+ * about twelve. The route resolves the list the way `/api/publisher` resolves a
+ * publisher's children, and the CDN shares one answer between visitors.
  *
- * **`couldNotAskPi` is always false, and that is a limitation rather than a
- * claim.** `/api/search` carries no rate-limit signal the way `/api/publisher`
- * now does, so this cannot tell "Podcast Index does not hold this feed" from
- * "Podcast Index would not answer just now". Most of this list genuinely is
- * unindexed, so `NOT IN PI` is the true stamp for it; under a rate limit the one
- * entry PI does hold is mis-stamped for a single load. Reporting `true` instead
- * would suppress the stamp on every row, which is wrong far more often.
+ * `listed` is the length of the list, so the caller's "N of M" line works as it
+ * does for a publisher feed. `couldNotAskPi` is the route's: true when Podcast
+ * Index rate limited it or failed, so every row was read from RSS.
  *
- * Deduped by URL before resolving. `<PodcastResults>` keys rows by `p.id`, so
- * two entries resolving to one feed give two rows one key and the second becomes
- * unreachable; it also keeps `listed` honest and saves a rate-limit slot.
+ * **It never trips the Podcast Index breaker.** The route answers from the
+ * feeds' own RSS when PI fails, so a non-ok answer here is this list's read
+ * failing (`upstream: 'feed'`), not PI.
  */
-async function loadUrlList(urls: readonly string[]): Promise<Collection | null> {
-  const wanted = [...new Set(urls)];
-  // BOUNDED. `urls` comes from a playlist's remote items — third-party data — and
-  // each `resolveFeedUrl` reaches `/api/search`, so an unbounded start turns one
-  // caller into N parallel Podcast Index calls against our own quota and the
-  // per-IP limiter. `PI_FANOUT` because Podcast Index is what is being
-  // protected; a count cap on the list would not have helped, since the cap
-  // decides how many are resolved and `Promise.all` still starts every one of
-  // them at once.
-  const resolved = await mapLimit(wanted, PI_FANOUT, resolveFeedUrl);
-  const feeds = resolved.filter((f): f is Podcast => f !== null);
-  // EVERY entry failing is a failed READ, not an empty collection — an empty
-  // state is a claim, and `[]` here may only ever mean the list itself is empty.
-  // It deliberately does NOT trip the Podcast Index breaker: `resolveFeedUrl`
-  // cannot tell a 429 from an outage from a dead host, and this path needs no PI
-  // at all, since `/api/search` reads the raw RSS when PI lacks the feed.
-  if (!feeds.length && wanted.length) return null;
-  return { feeds, listed: wanted.length, couldNotAskPi: false };
+async function loadCurated(): Promise<Collection | null> {
+  try {
+    const res = await fetch('/api/curated-playlists');
+    if (!res.ok) return null;
+    const body = await res.json();
+    const feeds: Podcast[] = Array.isArray(body?.feeds) ? body.feeds : [];
+    if (!feeds.length) return null;
+    const listed: number = typeof body.listed === 'number' ? body.listed : feeds.length;
+    return { feeds, listed, couldNotAskPi: body.couldNotAskPi === true };
+  } catch {
+    return null;
+  }
 }
 
 /**

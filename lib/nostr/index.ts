@@ -53,7 +53,7 @@ export {
 } from './clave';
 export { primalConnectUrl, PRIMAL_PLAY_URL } from './primal';
 
-export { fetchProfile, fetchRawProfile, publishProfile } from './profile';
+export { fetchProfile, fetchProfileDetailed, fetchRawProfile, publishProfile } from './profile';
 
 export {
   DEFAULT_RELAYS,
@@ -113,6 +113,7 @@ export { STAMP_FAILURE_TEXT, type SiteNoteState, type StampFailure } from '../si
 export {
   type PublishedNote,
   SignStoppedError,
+  WrongSignerError,
 } from './publish';
 
 export {
@@ -197,7 +198,7 @@ export {
   recordFavoritesPrivacy,
 } from './settings-backup';
 
-export { favoriteFromPodcast, hydrateFavorites, keepFavoritesOnRelays, startFavoritesReadRetry } from './favorites-hydrator';
+export { favoriteFromPodcast, favoritesShowsResolved, hydrateFavorites, keepFavoritesOnRelays, startFavoritesReadRetry } from './favorites-hydrator';
 
 export {
   MUTES_KIND,
@@ -215,7 +216,7 @@ export {
 export { hydrateMutes } from './mutes-hydrator';
 
 export {
-  fetchNostrLiveStreams,
+  fetchNostrLiveEvents,
   fetchLiveStreamByAddr,
   fetchLatestStreamByPubkey,
   streamNaddr,

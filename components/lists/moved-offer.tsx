@@ -63,9 +63,16 @@ function hostLabel(url: string | undefined): string {
   return host;
 }
 
-/** The footer line under a row: indented to the row's text (56px cover + 12px gap). */
-export function RowFooter({ children }: { children: React.ReactNode }) {
-  return <div className="basis-full pl-[68px] pb-3 -mt-1 text-xs text-muted space-y-1.5">{children}</div>;
+/**
+ * The footer line under a row: indented to the row's text (56px cover + 12px gap).
+ *
+ * `flush` pulls it up by the row's own `gap-3`, which the wrapped `<li>` also puts
+ * between its lines, so a one-line footer (`/playlists`' credit link) reads as the
+ * row's last line, not a detached one. It stops at the row button's edge: the two
+ * targets never overlap.
+ */
+export function RowFooter({ children, flush = false }: { children: React.ReactNode; flush?: boolean }) {
+  return <div className={`basis-full pl-[68px] pb-3 ${flush ? '-mt-3' : '-mt-1'} text-xs text-muted space-y-1.5`}>{children}</div>;
 }
 
 type Candidate = { podcast: Podcast; items: Episode[] };

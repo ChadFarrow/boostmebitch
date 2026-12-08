@@ -1,21 +1,25 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useApp } from '@/lib/store';
 import { storage } from '@/lib/storage';
 import { loadEpisodeFromFeed } from '@/lib/podcast-meta';
+import { capDismissed, epKey } from '@/lib/util';
+import { newEpisodesAskableOn, splitNewEpisodeRows, type NewPage } from '@/lib/tabs';
 import {
-  advanceMarks, capDismissed, epKey, mergeNewEpisodeRows, NEW_EPISODES_LATEST_MAX_FEEDS,
-  NEW_EPISODES_MAX_FEEDS, pruneMarks,
-  pruneNewRows, seedMarks, selectLatestEpisodes, selectNewEpisodes, sinceForBatch,
-} from '@/lib/util';
-import { readCappedJson } from '@/lib/capped-body';
+  CHECK_MIN_MS, MAX_FEEDS, noteNewEpisodesDismissed, runNewEpisodesCheck, SETTLE_MS, watchNewEpisodesCheck,
+  type NewEpisodesPhase,
+} from '@/lib/new-episodes-check';
 import { fmtDate, fmtDuration } from '@/lib/format';
 import { PodcastCover } from './podcast-cover';
 import { NoteQueueButton } from './note-queue-button';
 import { DownloadButton } from './download-button';
 import { PlayedMark } from './lists/played-mark';
 import { CollapsibleHeading, useCollapsedGroups } from './lists/grouping';
+import { NewEpisodesBatch } from './favorites-new-episodes-batch';
+import {
+  removeNewEpisodeRow, skipNewEpisodesBatchRows, useNewEpisodesBatch,
+} from '@/lib/new-episodes-batch';
 import type { Episode, FavoritePodcast, NewEpisodeMarks } from '@/lib/types';
 
 /**
@@ -93,59 +97,38 @@ import type { Episode, FavoritePodcast, NewEpisodeMarks } from '@/lib/types';
  * per request through `advanceable`.
  */
 
-/** The freshness check runs at most this often. `checkedAt` lives on disk, so
- *  this survives a reload and is shared across tabs — a tab-switcher costs
- *  nothing. */
-const CHECK_MIN_MS = 15 * 60 * 1000;
-/**
- * One REQUEST's worth of feeds.
- *
- * The route caps at the same number and that cap is a SECURITY one — `feeds` is
- * attacker-controlled length, and every id past it is one more Podcast Index
- * call on our quota — so raising it there is not how a bigger library gets
- * covered. A library larger than this is covered by successive REQUESTS inside
- * one pass; see `MAX_BATCHES`.
- */
-const MAX_FEEDS = NEW_EPISODES_MAX_FEEDS;
-/**
- * Requests one pass may issue, and they go out SEQUENTIALLY.
- *
- * `/api/new-episodes` allows 30 requests a minute per IP, a phone and a desktop
- * share one household IP, and each request is already a bounded fan-out of its
- * own upstream — so a pass may not spend that allowance in a parallel burst.
- * Five requests cover 500 shows, which is past any real library. A library
- * larger still is `deferred`, and the stalest-first order in `check` makes the
- * next pass cover the part this one did not.
- */
-const MAX_BATCHES = 5;
-/**
- * First-check requests (`?latest=1`) one pass may issue, in the same series.
- * Each names `NEW_EPISODES_LATEST_MAX_FEEDS` shows, so ten cover 240 — a
- * 221-show library in one pass — and a pass stays at 15 requests at most
- * against the route's 30 a minute. A larger library is seeded over the next
- * passes; nothing is lost, only later.
- */
-const MAX_SEED_BATCHES = 10;
-/**
- * How long the ask set must hold still before the first check.
- *
- * `favorites` is replaced WHOLESALE on every mutation, and a cold hydration
- * resolves each show's Podcast Index id one at a time — so the askable list goes
- * 0, 1, 2, … 213 as a series of new objects. Without a settle window the first
- * check ran against whichever prefix existed on the mount tick, stamped
- * `checkedAt`, and every later pass was then refused by the throttle below: the
- * user was told "Nothing new" about a library the app had asked about three
- * shows of. It self-corrected fifteen minutes later, which is what made it worse.
- */
-const SETTLE_MS = 1200;
-/** Rows revealed at a time. A BYTES cap, not a tidiness one: each row mounts a
- *  `<PodcastCover>` against third-party artwork, which is the same reason
- *  `useRevealed` exists on the page this sits in. */
-const PAGE = 12;
+type Phase = NewEpisodesPhase;
 
-type Phase = 'idle' | 'checking' | 'done' | 'failed';
+/**
+ * **ONE RECORD, TWO PAGES** (PR 3b; Chad, Telegram 368, 2026-12-08: "new tracks
+ * of favorited MUSIC albums move from Podcasts to Music > For you"). The rows
+ * stay one `bmb:newmarks` list, filled by one check, and each page paints its
+ * half of it (`splitNewEpisodeRows`, lib/tabs.ts: by the medium of the
+ * favorite a row's `feedId` names). `rows` below is the WHOLE list; `painted`
+ * is this page's half, and everything the reader can press — the count, ✕,
+ * CLEAR, DOWNLOAD + QUEUE ALL — takes `painted` only, so CLEAR on Podcasts
+ * never empties For you. The check's own lines (checking, failed, could not
+ * check, not checked yet) are about the one pass, so both pages say them.
+ */
+const PAGE_WORDS: Record<NewPage, {
+  heading: string; listId: string; foldKey: string; checking: string; failed: string;
+  shows: (n: number) => string; row: string;
+}> = {
+  podcasts: {
+    heading: 'NEW EPISODES', listId: 'fav-new-list', foldKey: 'favpage:new',
+    checking: 'checking your shows for new episodes…', failed: 'Could not check for new episodes.',
+    shows: (n) => (n === 1 ? 'show' : 'shows'), row: 'new episodes',
+  },
+  music: {
+    heading: 'NEW TRACKS', listId: 'fav-new-tracks', foldKey: 'favpage:new-tracks',
+    checking: 'checking your albums for new tracks…', failed: 'Could not check for new tracks.',
+    // The pass covers the whole library, so its counts are favorites, not albums.
+    shows: (n) => (n === 1 ? 'favorite' : 'favorites'), row: 'new tracks',
+  },
+};
 
-export function FavoritesNewEpisodes({ onOpen }: { onOpen?: (e: Episode) => void }) {
+export function FavoritesNewEpisodes({ page = 'podcasts', onOpen }: { page?: NewPage; onOpen?: (e: Episode) => void }) {
+  const words = PAGE_WORDS[page];
   const favorites = useApp((s) => s.favorites);
   const identity = useApp((s) => s.identity);
   const favoritesSync = useApp((s) => s.favoritesSync);
@@ -176,33 +159,11 @@ export function FavoritesNewEpisodes({ onOpen }: { onOpen?: (e: Episode) => void
   const [progress, setProgress] = useState({ done: 0, total: 0 });
   const [record, setRecord] = useState<NewEpisodeMarks>({ checkedAt: 0, marks: {} });
   const [marksSaved, setMarksSaved] = useState(true);
-  const [shown, setShown] = useState(PAGE);
   const [collapsed, toggleCollapsed] = useCollapsedGroups();
-  // React 19 double-invokes effects in development. Without this the check
-  // fires twice on every mount and the second one is refused by the throttle,
-  // which looks like the throttle working when it is really hiding a bug.
-  //
-  // KEYED BY ACCOUNT, not a boolean: a pass is a minute of sequential requests,
-  // and a boolean left true by account A's pass refused account B's first check
-  // after a switch.
-  const running = useRef<string | null>(null);
-  /**
-   * Rows the reader removed WHILE a pass was running — by ✕ or by CLEAR.
-   *
-   * A pass copies `stored.rows` when it starts, merges into that copy, paints it
-   * after every request and writes it back at the end. So a row removed during
-   * the pass came straight back, painted by the next request and written to
-   * disk by the last one. Every paint and the final write filter through this
-   * set; the pass empties it when it starts and when it settles.
-   */
-  const dismissed = useRef<Set<string>>(new Set());
 
   useEffect(() => setMounted(true), []);
 
   const npub = identity?.npub ?? null;
-  // What the RENDER is showing, read by a pass after each await. See `check`.
-  const npubNow = useRef(npub);
-  npubNow.current = npub;
 
   /**
    * PAINT WHAT THIS DEVICE ALREADY FOUND, before any request.
@@ -218,6 +179,19 @@ export function FavoritesNewEpisodes({ onOpen }: { onOpen?: (e: Episode) => void
     setRecord(stored);
     setRows(stored.rows ?? []);
   }, [npub]);
+
+  /**
+   * WATCH THIS ACCOUNT'S PASS, whoever started it (`lib/new-episodes-check.ts`).
+   * AFTER the paint above, so a pass that is already running paints over the
+   * disk with what it holds so far. Re-keyed on `npub`, so an account switch
+   * stops painting A's pass here.
+   */
+  useEffect(
+    () => watchNewEpisodesCheck(npub, {
+      setRecord, setPhase, setRows, setUncovered, setDeferred, setChecked, setProgress, setMarksSaved,
+    }),
+    [npub],
+  );
 
   /**
    * A STABLE key over the ASK SET, never the `favorites` object.
@@ -258,6 +232,8 @@ export function FavoritesNewEpisodes({ onOpen }: { onOpen?: (e: Episode) => void
     return m;
   }, [favorites]);
   const showTitle = (e: Episode) => e.feedTitle || feedTitles.get(e.feedId ?? 0);
+  /** This page's half of the list — the only rows it paints, counts or presses on. */
+  const painted = useMemo(() => splitNewEpisodeRows(rows, favorites)[page], [rows, favorites, page]);
   /**
    * The row's feed as the favorites store knows it, for the PLAYED mark. The
    * mark's key is the feed guid, and these records often carry none — without
@@ -282,322 +258,7 @@ export function FavoritesNewEpisodes({ onOpen }: { onOpen?: (e: Episode) => void
 
   // Reads the live store rather than closing over `favorites`, so it is stable
   // for a given account. `askKey` is what re-arms the effect below.
-  const check = useCallback(async (force: boolean) => {
-    const runKey = npub ?? ':guest';
-    if (running.current === runKey) return;
-    /**
-     * THE PASS WRITES ITS OWN ACCOUNT'S DISK, AND PAINTS ONLY ITS OWN ACCOUNT.
-     * The storage writes below use the captured `npub` and were always right;
-     * the state setters were not — an account switch mid-pass painted A's new
-     * episodes into B's section, and they sat there until B's next pass.
-     */
-    const onScreen = () => npubNow.current === npub;
-    const stored = storage.newEpisodeMarks.get(npub);
-    setRecord(stored);
-
-    const favs = useApp.getState().favorites;
-    const askable = Object.values(favs).filter((f) => f.id > 0);
-    if (!askable.length) { setPhase('done'); return; }
-
-    /**
-     * STALEST MARK FIRST, then slice.
-     *
-     * The slice used to be over `Object.values` insertion order, so a library
-     * over the pass ceiling had the same arbitrary shows checked on every pass
-     * and the rest were never asked about at all. Ordering by mark makes the
-     * truncation self-correcting: a feed just covered has the newest mark and
-     * goes to the back, so the tail of a library past `MAX_FEEDS × MAX_BATCHES`
-     * is covered by the next pass and stays covered. A feed with NO mark sorts
-     * first, which is right — it is the one we know least about.
-     */
-    const ordered = [...askable].sort(
-      (a, b) => (stored.marks[a.podcastGuid] ?? 0) - (stored.marks[b.podcastGuid] ?? 0),
-    );
-    const asked = ordered.slice(0, MAX_FEEDS * MAX_BATCHES);
-    // BEFORE the throttle can return, so a throttled pass cannot claim "nothing
-    // new" over a tail it never asked about. These two need no request.
-    setDeferred(askable.length - asked.length);
-    setChecked(asked.length);
-
-    if (!force && Date.now() - stored.checkedAt < CHECK_MIN_MS) {
-      // Inside the throttle: repaint the stored list AND the stored outcome.
-      // The outcome half is what a failed pass needs: `checkedAt` is stamped on
-      // a total failure too (the backoff below), so a reload inside the window
-      // arrived here with `uncovered` at its initial 0 and said "Nothing new
-      // since …" about shows no request had come back for.
-      // REPAINT, not `setPhase` alone — leaving `rows` at its mount value was
-      // the whole first bug. A visit two minutes after a check found a full
-      // record on disk, returned here, and rendered an empty section, so the
-      // list was only ever visible in the single render that followed a check.
-      setRows(stored.rows ?? []);
-      setUncovered(stored.uncovered ?? 0);
-      setPhase(stored.failed ? 'failed' : 'done');
-      return;
-    }
-
-    running.current = runKey;
-    dismissed.current = new Set();
-    const persistedDismissed = new Set(stored.dismissed ?? []);
-    const dismissedSet = () => {
-      if (!dismissed.current.size) return persistedDismissed.size ? persistedDismissed : undefined;
-      if (!persistedDismissed.size) return dismissed.current;
-      const u = new Set(persistedDismissed);
-      for (const k of dismissed.current) u.add(k);
-      return u;
-    };
-    const keep = (list: Episode[]) =>
-      dismissed.current.size ? list.filter((e) => !dismissed.current.has(epKey(e))) : list;
-    // Shows never asked for their latest episode — see "A SHOW'S FIRST CHECK".
-    // Within `asked`, so the pass ceiling bounds these requests too.
-    const seededBefore = stored.seeded ?? {};
-    const toSeed = asked
-      .filter((f) => !(f.podcastGuid in seededBefore))
-      .slice(0, NEW_EPISODES_LATEST_MAX_FEEDS * MAX_SEED_BATCHES);
-    /**
-     * THE ORDINARY CHECK IS ONLY FOR SHOWS WITH A MARK (or already seeded). A
-     * show with neither gets the first check ALONE: run together, the
-     * seven-day ask for a new device's daily news shows filled every place on
-     * the list and came back truncated, so no mark moved and the next pass
-     * flooded again (measured 2026-10-01). `seedMarks` gives it a mark instead.
-     */
-    const ordinary = asked.filter(
-      (f) => f.podcastGuid in stored.marks || f.podcastGuid in seededBefore,
-    );
-    setPhase('checking');
-    setProgress({ done: 0, total: ordinary.length + toSeed.length });
-
-    const guidByFeedId: Record<number, string> = {};
-    for (const f of asked) guidByFeedId[f.id] = f.podcastGuid;
-
-    /**
-     * ONE PASS, SEVERAL REQUESTS — never one bigger request.
-     *
-     * The route's `MAX_FEEDS` is a security cap on an attacker-controlled list
-     * length, so the way to cover 217 shows is 3 requests of 100, not 1 request
-     * of 217. They run SEQUENTIALLY: the route allows 30 requests a minute per
-     * IP, a phone and a desktop share one household IP, and each request is
-     * already a bounded fan-out of its own upstream.
-     */
-    const batches: (typeof asked)[] = [];
-    for (let i = 0; i < ordinary.length; i += MAX_FEEDS) batches.push(ordinary.slice(i, i + MAX_FEEDS));
-
-    /**
-     * THE LIST, accumulated across every request of the pass.
-     *
-     * It starts from what is already on disk, because a pass ADDS to the list
-     * rather than replacing it, and it is what `advanceMarks` is handed below
-     * — a mark may only describe a row the merge kept.
-     */
-    let merged = stored.rows ?? [];
-    const coveredIds: number[] = [];
-    /**
-     * The guids a mark may advance over, collected per request.
-     *
-     * A request's `truncated` flag describes THAT request: PI's `max` is
-     * global across the chunk, so what it dropped lies between the mark and
-     * what it returned. Its feeds therefore stay out of this list and their
-     * marks hold, while the other requests' feeds settle normally. Collecting
-     * them rather than advancing per request is what lets the marks be
-     * computed once, against the FINAL list — see below.
-     */
-    const advanceable: string[] = [];
-    // Whether ANY request answered. It is what separates "we checked and there
-    // is nothing" from "we could not check" — a pass where every request failed
-    // is the `failed` phase, and a pass where one of three failed is a `done`
-    // phase carrying an `uncovered` count.
-    let answered = false;
-
-    try {
-      for (const batch of batches) {
-        const guids = batch.map((f) => f.podcastGuid);
-        // Per BATCH, not per pass. `sinceForBatch` returns the oldest mark in
-        // the set, so one floor over the whole library would ask every request
-        // for the least-recently-checked show's window.
-        const since = sinceForBatch(stored.marks, guids, Date.now());
-        try {
-          const res = await fetch(
-            `/api/new-episodes?feeds=${batch.map((f) => f.id).join(',')}&since=${since}`,
-          );
-          if (!res.ok) throw new Error(String(res.status));
-          // Capped like every other read in this app (CLAUDE.md): it is our own
-          // route, but the bound should be asserted here, not inherited.
-          const data = (await readCappedJson(res)) as {
-            episodes?: unknown; covered?: unknown; truncated?: unknown;
-          };
-          const episodes: Episode[] = Array.isArray(data.episodes) ? data.episodes : [];
-          const covered: number[] = Array.isArray(data.covered) ? data.covered : [];
-          const truncated = !!data.truncated;
-          answered = true;
-          coveredIds.push(...covered);
-          if (!truncated) {
-            advanceable.push(...covered.map((id) => guidByFeedId[id]).filter(Boolean));
-          }
-
-          // Selected against `stored.marks` — the marks as the pass STARTED —
-          // and merged into what the earlier requests found. Both halves
-          // matter: selecting against a running `marks` would empty the list as
-          // it filled, and replacing rather than merging would make request 3
-          // delete what request 1 found.
-          merged = mergeNewEpisodeRows(
-            merged,
-            selectNewEpisodes(episodes, stored.marks, guidByFeedId, Date.now()),
-            dismissedSet(),
-          );
-          // Paint what the pass holds so far, before the next request goes out.
-          if (onScreen()) setRows(keep(merged));
-        } catch {
-          // This request's feeds stay OUT of `covered`, exactly as a chunk the
-          // route could not ask about does. A request that failed is not a set
-          // of shows with nothing new, and the next request still goes out.
-        }
-        if (onScreen()) setProgress((p) => ({ done: p.done + batch.length, total: p.total }));
-      }
-
-      /**
-       * A SHOW'S FIRST CHECK — its latest episode, once per show per device.
-       *
-       * After the ordinary requests, so their rows paint first, and in the same
-       * series (the route's 30-a-minute allowance). It ADDS to the list and
-       * never moves a mark: the marks below still advance only for feeds an
-       * ordinary request covered. A request that fails leaves its shows out of
-       * `seeded`, so the next pass asks them again.
-       */
-      const seeded = { ...seededBefore };
-      // The raw answers, for `seedMarks` — the newest date a feed has, whether
-      // or not its row is shown.
-      const seedEpisodes: Episode[] = [];
-      const seedCovered: string[] = [];
-      for (let i = 0; i < toSeed.length; i += NEW_EPISODES_LATEST_MAX_FEEDS) {
-        const batch = toSeed.slice(i, i + NEW_EPISODES_LATEST_MAX_FEEDS);
-        try {
-          const res = await fetch(`/api/new-episodes?feeds=${batch.map((f) => f.id).join(',')}&latest=1`);
-          if (!res.ok) throw new Error(String(res.status));
-          const data = (await readCappedJson(res)) as { episodes?: unknown; covered?: unknown };
-          const episodes: Episode[] = Array.isArray(data.episodes) ? data.episodes : [];
-          const covered: number[] = Array.isArray(data.covered) ? data.covered : [];
-          const nowSec = Math.floor(Date.now() / 1000);
-          answered = true;
-          seedEpisodes.push(...episodes);
-          for (const id of covered) {
-            const g = guidByFeedId[id];
-            if (!g) continue;
-            seeded[g] = nowSec;
-            seedCovered.push(g);
-          }
-          merged = mergeNewEpisodeRows(
-            merged,
-            selectLatestEpisodes(episodes, guidByFeedId, Date.now()),
-            dismissedSet(),
-          );
-          if (onScreen()) setRows(keep(merged));
-        } catch {
-          // Not recorded in `seeded`: asked again next pass. A show that was
-          // ONLY in this request counts as uncovered below.
-        }
-        if (onScreen()) setProgress((p) => ({ done: p.done + batch.length, total: p.total }));
-      }
-
-      // Against the feeds ASKED ABOUT. The library's tail beyond the pass
-      // ceiling is `deferred`, counted above — folding the two together was how
-      // a 227-favorite library got told "Nothing new" about 127 shows no
-      // request was ever made for.
-      // A show is covered by the request that was ITS check: the ordinary one
-      // when it had a mark, the first check when that was all it got. Counting
-      // a first-check answer for a show whose ordinary check failed would let
-      // "Nothing new" be said about it.
-      const ordinaryCovered = new Set(coveredIds.map((id) => guidByFeedId[id]));
-      const firstCovered = new Set(seedCovered);
-      const isOrdinary = new Set(ordinary.map((f) => f.podcastGuid));
-      const uncoveredCount = asked.filter((f) =>
-        isOrdinary.has(f.podcastGuid)
-          ? !ordinaryCovered.has(f.podcastGuid)
-          : !firstCovered.has(f.podcastGuid)).length;
-      if (onScreen()) setUncovered(uncoveredCount);
-
-      /**
-       * MARKS ONCE, OVER THE FINAL LIST — not once per request.
-       *
-       * Two rules meet here and only this order satisfies both. A mark may
-       * only describe a row on the list, and the list is capped: request 3's
-       * newer rows can push request 1's out of it. Advancing per request would
-       * therefore mark request 1's rows as seen and then drop them, which is
-       * the silent consumption this whole file exists to prevent. `truncated`
-       * is still honoured per request, through `advanceable`.
-       */
-      let marks = advanceMarks(stored.marks, merged, advanceable, guidByFeedId, false);
-      // Then a show the first check covered and that had NO mark gets one: the
-      // newest date its feed has. A show with a mark is untouched — see seedMarks.
-      marks = seedMarks(marks, seedEpisodes, seedCovered, guidByFeedId);
-      let nextSeeded = seeded;
-
-      // The marks above see the UNFILTERED list, and that is deliberate: a row
-      // the reader dismissed was shown to them, so its mark must move past it or
-      // the next pass fetches it again. Only the rows drop it.
-      let nextRows = keep(merged);
-      if (answered) {
-        /**
-         * PRUNING IS A DELETION, so it needs a favorites list worth deleting
-         * against. Before this gate it ran against whatever snapshot the pass
-         * happened to see, and the pre-hydration snapshot is the cached subset —
-         * so a mark for a show still favorited was dropped, and this key's own
-         * doc says what that costs: "it re-announces a week of episodes as new."
-         *
-         * 'idle' and 'loading' both mean a read may still widen the list. For a
-         * signed-OUT reader the local cache IS the whole truth and 'idle' is the
-         * resting state, so that one prunes. 'degraded' does not: a half this
-         * signer could not open is a shorter list for a reason that has nothing
-         * to do with what is favorited. Skipping the prune costs only dead
-         * weight, which `pruneMarks`' own cap already bounds.
-         */
-        const sync = useApp.getState().favoritesSync;
-        if (!npub || sync === 'ok' || sync === 'off') {
-          marks = pruneMarks(marks, Object.keys(favs));
-          // Same gate, same reason: a re-favorited show is asked again.
-          nextSeeded = pruneMarks(nextSeeded, Object.keys(favs));
-          // The rows get the same gate for the same reason, and they need it
-          // MORE than the marks do: a stale mark is dead weight the cap bounds,
-          // while a row for an unfavorited show is a row on screen that the
-          // reader cannot get rid of.
-          nextRows = pruneNewRows(nextRows, Object.values(favs).map((f) => f.id));
-          if (onScreen()) setRows(nextRows);
-        }
-      }
-
-      // STAMP `checkedAt` EVEN WHEN EVERY REQUEST FAILED, with the marks
-      // untouched. The throttle reads that value, so leaving it alone meant a
-      // failed check armed nothing: with Podcast Index down, every heart toggle
-      // issued a fresh pass, no backoff. Bulk-editing twenty favorites during an
-      // outage was twenty passes. `running` guards concurrent runs, never
-      // sequential ones, and "try again" below ignores the throttle.
-      //
-      // Do NOT drop `safeSet`'s answer. Marks held only in the memory mirror
-      // work all session and are gone on the next load, so the same episodes
-      // come back announced as new — which reads as the feature being broken,
-      // never as a storage fault.
-      //
-      // The OUTCOME rides with the stamp, for the throttle's repaint above.
-      const allDismissed = dismissedSet();
-      const next = {
-        checkedAt: Date.now(), marks, rows: nextRows,
-        uncovered: uncoveredCount, failed: !answered,
-        dismissed: allDismissed?.size ? capDismissed([...allDismissed]) : undefined,
-        seeded: nextSeeded,
-      };
-      const saved = storage.newEpisodeMarks.set(npub, next);
-      if (onScreen()) {
-        setMarksSaved(saved);
-        setRecord(next);
-        // Keep whatever is painted on a total failure. A failed check is not an
-        // empty library.
-        setPhase(answered ? 'done' : 'failed');
-      }
-    } finally {
-      if (running.current === runKey) {
-        running.current = null;
-        dismissed.current = new Set();
-      }
-    }
-  }, [npub]);
+  const check = useCallback((force: boolean) => runNewEpisodesCheck(npub, force), [npub]);
 
   /**
    * "I have seen these" — the one control that retires a row early.
@@ -614,17 +275,25 @@ export function FavoritesNewEpisodes({ onOpen }: { onOpen?: (e: Episode) => void
    * way to say "done".
    */
   const clearRows = useCallback(() => {
-    // Everything on screen, for a pass that is still running. See `dismissed`.
-    for (const e of rows) dismissed.current.add(epKey(e));
+    // Everything THIS PAGE paints, never the other page's rows: the list on disk
+    // is shared, and CLEAR on Podcasts emptying For you was the PR 3b trap.
+    const keys = painted.map((e) => epKey(e));
+    const gone = new Set(keys);
+    // For a pass that is still running. See `dismissed`.
+    noteNewEpisodesDismissed(npub, keys);
+    // And for a DOWNLOAD + QUEUE ALL that is running: CLEAR is "not these".
+    skipNewEpisodesBatchRows(keys);
     const stored = storage.newEpisodeMarks.get(npub);
-    const keys = rows.map((e) => epKey(e));
     const prev = stored.dismissed ?? [];
-    const next = { ...stored, rows: [], dismissed: capDismissed([...prev, ...keys]) };
+    const next = {
+      ...stored,
+      rows: (stored.rows ?? []).filter((r) => !gone.has(epKey(r))),
+      dismissed: capDismissed([...prev, ...keys]),
+    };
     setMarksSaved(storage.newEpisodeMarks.set(npub, next));
     setRecord(next);
-    setRows([]);
-    setShown(PAGE);
-  }, [npub, rows]);
+    setRows((list) => list.filter((r) => !gone.has(epKey(r))));
+  }, [npub, painted]);
 
   /**
    * CLEAR for ONE row — the ✕ on each row.
@@ -636,18 +305,31 @@ export function FavoritesNewEpisodes({ onOpen }: { onOpen?: (e: Episode) => void
    */
   const dismissRow = useCallback((e: Episode) => {
     const k = epKey(e);
-    dismissed.current.add(k);
-    const stored = storage.newEpisodeMarks.get(npub);
-    const prev = stored.dismissed ?? [];
-    const next = {
-      ...stored,
-      rows: (stored.rows ?? []).filter((r) => epKey(r) !== k),
-      dismissed: capDismissed([...prev, k]),
-    };
-    setMarksSaved(storage.newEpisodeMarks.set(npub, next));
+    noteNewEpisodesDismissed(npub, [k]);
+    skipNewEpisodesBatchRows([k]);
+    // The one disk write for a row leaving the list — DOWNLOAD + QUEUE ALL
+    // makes the same one (`removeNewEpisodeRow`).
+    const { record: next, saved } = removeNewEpisodeRow(npub, k);
+    setMarksSaved(saved);
     setRecord(next);
     setRows((list) => list.filter((r) => epKey(r) !== k));
   }, [npub]);
+
+  /**
+   * DOWNLOAD + QUEUE ALL removes rows from DISK as each one reaches the queue
+   * (`lib/new-episodes-batch.ts`); this takes them off the screen and into
+   * `dismissed`, so a pass running meanwhile does not paint them back. Only for
+   * the account the run belongs to.
+   */
+  const batch = useNewEpisodesBatch();
+  useEffect(() => {
+    if (batch.owner !== npub || !batch.removed.length) return;
+    const gone = new Set(batch.removed);
+    noteNewEpisodesDismissed(npub, gone);
+    setRows((list) => (list.some((r) => gone.has(epKey(r))) ? list.filter((r) => !gone.has(epKey(r))) : list));
+    setRecord(storage.newEpisodeMarks.get(npub));
+    if (batch.saveFailed) setMarksSaved(false);
+  }, [batch.removed, batch.owner, batch.saveFailed, npub]);
 
   // A SIGNED-IN library is not settled until the relay read lands. A pass
   // against the cached subset stamps `checkedAt`, and the throttle then refused
@@ -675,9 +357,11 @@ export function FavoritesNewEpisodes({ onOpen }: { onOpen?: (e: Episode) => void
   // still 0 has no PI feed id, and a heading over an empty list is a claim
   // about somebody's shows that no request was made to earn.
   if (!mounted) return null;
-  if (!Object.values(favorites).some((f) => f.id > 0)) return null;
+  // `newEpisodesAskableOn` is the one rule, per page: the badge reads it too,
+  // so the dock never counts rows this section is hiding.
+  if (!newEpisodesAskableOn(favorites, page)) return null;
 
-  const key = 'favpage:new';
+  const key = words.foldKey;
   const isCollapsed = collapsed.has(key);
   const stale = Date.now() - record.checkedAt >= CHECK_MIN_MS;
   const when = record.checkedAt ? fmtDate(Math.floor(record.checkedAt / 1000)) : null;
@@ -687,8 +371,8 @@ export function FavoritesNewEpisodes({ onOpen }: { onOpen?: (e: Episode) => void
       <CollapsibleHeading
         label={
           <span className="flex items-center gap-2">
-            <span>NEW EPISODES</span>
-            {rows.length > 0 && <span className="text-bolt">{rows.length}</span>}
+            <span>{words.heading}</span>
+            {painted.length > 0 && <span className="text-bolt">{painted.length}</span>}
             {phase === 'checking' && (
               <span className="text-muted normal-case">
                 {progress.total > MAX_FEEDS
@@ -700,7 +384,7 @@ export function FavoritesNewEpisodes({ onOpen }: { onOpen?: (e: Episode) => void
         }
         collapsed={isCollapsed}
         onToggle={() => toggleCollapsed(key)}
-        controls="fav-new-list"
+        controls={words.listId}
         className="mb-2"
       />
 
@@ -711,18 +395,18 @@ export function FavoritesNewEpisodes({ onOpen }: { onOpen?: (e: Episode) => void
           unrendered for this reason and `<FeedSection>` keeps the wrapper; this
           was the one folding surface doing neither. Rows still unmount, which is
           what the fold is for. */}
-      <div id="fav-new-list" hidden={isCollapsed}>
+      <div id={words.listId} hidden={isCollapsed}>
         {!isCollapsed && (
           <>
           {/* Every state is named, because the wrong one is a claim about
                 somebody's shows that the app had not earned. */}
-            {phase === 'checking' && rows.length === 0 && (
-              <p className="text-muted text-sm py-3">checking your shows for new episodes…</p>
+            {phase === 'checking' && painted.length === 0 && (
+              <p className="text-muted text-sm py-3">{words.checking}</p>
             )}
 
             {phase === 'failed' && (
               <p className="text-nostr text-sm py-3">
-                Could not check for new episodes.{' '}
+                {words.failed}{' '}
                 <button type="button" onClick={() => void check(true)} className="underline">
                   try again
                 </button>
@@ -734,7 +418,7 @@ export function FavoritesNewEpisodes({ onOpen }: { onOpen?: (e: Episode) => void
                 one of them is true here. */}
             {phase === 'done' && uncovered > 0 && (
               <p className="text-muted text-sm py-3">
-                Could not check {uncovered} of your shows.{' '}
+                Could not check {uncovered} of your {words.shows(uncovered)}.{' '}
                 <button type="button" onClick={() => void check(true)} className="underline">
                   try again
                 </button>
@@ -755,10 +439,10 @@ export function FavoritesNewEpisodes({ onOpen }: { onOpen?: (e: Episode) => void
                 for any real library and this reads "Nothing new since …". The
                 scoped form is what a library past that ceiling gets, and it is
                 still earned: "Nothing new from the 500 shows checked". */}
-            {phase === 'done' && rows.length === 0 && uncovered === 0 && (
+            {phase === 'done' && painted.length === 0 && uncovered === 0 && (
               <p className="text-muted text-sm py-3">
                 {deferred > 0
-                  ? `Nothing new from the ${checked} ${checked === 1 ? 'show' : 'shows'} checked.`
+                  ? `Nothing new from the ${checked} ${words.shows(checked)} checked.`
                   : `Nothing new${when ? ` since ${when}` : ''}.`}{' '}
                 {deferred === 0 && stale && (
                   <button type="button" onClick={() => void check(true)} className="underline">
@@ -778,7 +462,7 @@ export function FavoritesNewEpisodes({ onOpen }: { onOpen?: (e: Episode) => void
                 which is why the line above withholds its own. */}
             {phase === 'done' && deferred > 0 && (
               <p className="text-muted text-sm py-3">
-                {deferred} more {deferred === 1 ? 'show has' : 'shows have'} not been checked yet.{' '}
+                {deferred} more {words.shows(deferred)} {deferred === 1 ? 'has' : 'have'} not been checked yet.{' '}
                 <button type="button" onClick={() => void check(true)} className="underline">
                   check the rest
                 </button>
@@ -791,17 +475,35 @@ export function FavoritesNewEpisodes({ onOpen }: { onOpen?: (e: Episode) => void
               </p>
             )}
 
-            {rows.length > 0 && (
+            {/* DOWNLOAD + QUEUE ALL sits at the TOP of the list (Chad, 2026-12-05):
+                the reader presses it after removing what they do not want, and
+                a list longer than one screen would put a bottom control out of
+                sight. It renders its own progress and its closing sentence, and
+                nothing while the downloads library is unread. */}
+            {/* EVERY row is on screen, so the press takes the whole list (Chad,
+                2026-12-05: "it might as well just load the whole list since
+                that's on one page now"). It was a page of 12 behind SHOW MORE;
+                each row's cover is `loading="lazy"` (`<PodcastCover>`), so a
+                row below the fold costs its markup and no artwork bytes, and
+                the list is capped at `FAV_NEW_CAP` rows on disk. */}
+            {/* `painted`, never `rows`: the press takes only what this page
+                shows, so QUEUE ALL on Podcasts never queues a track (PR 3b). */}
+            <NewEpisodesBatch rows={painted} npub={npub} page={page} />
+
+            {painted.length > 0 && (
               // A grid from md: — the rows are fixed-height cards, so they tile.
               <ul className="space-y-2 md:space-y-0 md:grid md:grid-cols-2 md:gap-2">
-                {rows.slice(0, shown).map((e) => (
+                {painted.map((e) => (
                   // `epKey`, NOT `guid ?? id`. A feed can publish `<guid></guid>`
                   // and `extractText` returns `''` for it, which `??` keeps — so
                   // every such episode of one feed shared the key `<feedId>:`.
                   // That is a React duplicate key: wrong row reused, wrong row
-                  // dropped by SHOW MORE. `epKey` exists for this and three other
+                  // dropped. `epKey` exists for this and three other
                   // queue surfaces already import it.
-                  <li key={epKey(e)} className="card flex items-center gap-2 p-3 lg:p-4">
+                  // `flex-wrap` for the download error alone: `<DownloadButton
+                  // size="icon">` puts its message on a full line of its own
+                  // under the row, so a failed row keeps its title's width.
+                  <li key={epKey(e)} className="card flex flex-wrap items-center gap-2 p-3 lg:p-4">
                     {/* BOTH SLOTS, never one `||` over the two. `<PodcastCover>`'s
                         `onError` ladder is four rungs and it can only fall
                         through to a source it was handed, so collapsing them
@@ -932,8 +634,8 @@ export function FavoritesNewEpisodes({ onOpen }: { onOpen?: (e: Episode) => void
                       type="button"
                       onClick={() => dismissRow(e)}
                       className="btn-ghost w-9 h-9 p-0 flex-shrink-0 inline-flex items-center justify-center"
-                      title="Remove from new episodes"
-                      aria-label={`Remove ${e.title} from new episodes`}
+                      title={`Remove from ${words.row}`}
+                      aria-label={`Remove ${e.title} from ${words.row}`}
                     >
                       <span aria-hidden>✕</span>
                     </button>
@@ -941,26 +643,19 @@ export function FavoritesNewEpisodes({ onOpen }: { onOpen?: (e: Episode) => void
                 ))}
               </ul>
             )}
-            {/* CLEAR sits beside SHOW MORE and only while there is a list. It
-                is the reader's half of the bargain the persisted list makes:
-                rows now stay until somebody says otherwise, so somebody needs a
-                way to say it. Both are plain `.btn-ghost`s at one size, which
-                is the cluster rule the favorites controls already follow. */}
-            {rows.length > 0 && (
+            {/* CLEAR only while there is a list. It is the reader's half of the
+                bargain the persisted list makes: rows now stay until somebody
+                says otherwise, so somebody needs a way to say it. A plain
+                `.btn-ghost`, the cluster rule the favorites controls follow. */}
+            {painted.length > 0 && (
               <div className="flex gap-2 mt-2">
-                {rows.length > shown && (
-                  <button
-                    type="button"
-                    onClick={() => setShown((n) => n + PAGE)}
-                    className="btn-ghost flex-1 md:flex-none md:px-8 text-xs"
-                  >
-                    SHOW MORE ({rows.length - shown})
-                  </button>
-                )}
                 <button
                   type="button"
                   onClick={clearRows}
-                  className={`btn-ghost text-xs ${rows.length > shown ? '' : 'w-full md:w-auto md:px-8'}`}
+                  // For you has two CLEARs (tracks, albums): the name says which.
+                  // The visible word first (WCAG 2.5.3, label in name).
+                  aria-label={`Clear ${words.row}`}
+                  className="btn-ghost text-xs w-full md:w-auto md:px-8"
                 >
                   CLEAR
                 </button>

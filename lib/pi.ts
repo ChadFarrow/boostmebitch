@@ -21,7 +21,6 @@ import {
   splitAnchors,
   escapeDanglingLt,
   parsePublisherRef,
-  remoteItemFeedGuids,
   feedHasValueTag,
   newestItemImage,
   parseItemEnclosure,
@@ -36,9 +35,17 @@ import { fnvHash, httpUrl, compareEpisodeOrder, listedTrackGuids, splitOnBareUrl
 import { createBoundedCache } from './bounded-cache';
 import { serverUserAgent } from './user-agent';
 import { closedService, movedCandidates, permanentMoveTarget, pickLiveTwin, pickMovedEntry, type RedirectHop } from './moved-feeds';
-import { confirmValueMissing, demuCopiesToHide, demuCopyCandidates, demuRosterFromPi, demuValueGaps, hasValueBlock, keepForDemu, mspFeedGuids, withCoverFallback } from './demu';
-import { DEMU_HIDE_AUTHORS, DEMU_HIDE_LIST, HOMEGROWN_HITS_FEED_URL } from './demu-hide-list';
-import type { DemuAlbum, PiMusicRow } from './demu';
+import { DEMU_DELTA_EVERY_MS, DEMU_DELTA_WINDOW_MS, demuCopiesToHide, demuCopyCandidates, demuDeltaMerge, demuDeltaPick, demuItemValueGaps, demuPlatformOf, demuRosterFromPi, demuRowFromPiFeed, demuValueGaps, hasValueBlock, isDemuFeed, keepForDemu, looseName, NEW_MUSIC_MAX, NEW_MUSIC_NEEDS_VALUE, NEW_MUSIC_WINDOW, newMusicRows, newMusicStep, newMusicWindow, withCoverFallback, withGenMarks } from './demu';
+import { DEMU_CLOCK_FEEDS, DEMU_CLOCK_ROWS, demuClock, demuDatesInHand, demuKnownIn, demuKnownKey, demuKnownOut, demuNewness, demuOlderRecords } from './demu-new';
+import type { DemuClockPoint, DemuTrackRow } from './demu-new';
+import { demuGenMark } from './demu-generators';
+import { DEMU_HIDE_AUTHORS, DEMU_HIDE_LIST } from './demu-hide-list';
+import { DEMU_COPY_MAX_AGE_MS, demuCopyIsBetter, demuCopyKey, demuCopyOf, demuListChanged, demuMaySave, demuMemoryAfterRebuild, demuRefreshDue, parseDemuCopy } from './demu-copy';
+import type { DemuRosterState } from './demu-copy';
+import type { DemuAlbum, PiMusicRow, PiNewFeed } from './demu';
+import { BUILD_ID } from './build-id';
+import { runAfter, vercelRuntime } from './vercel-runtime';
+import type { VercelRuntime } from './vercel-runtime';
 
 const BASE = 'https://api.podcastindex.org/api/1.0';
 
@@ -428,19 +435,21 @@ export async function searchPlaylistFeeds(query: string, limit: number): Promise
 //
 // ONE call: `/podcasts/bymedium?medium=music` answers all of PI's music feeds
 // at once (8,671 on 2026-11-15, ~1 s) and ignores `max`. `demuRosterRows`
-// (lib/demu.ts, pinned by `check:demu`) keeps the DeMu ones: no Wavlake
-// generator, no closed host, not dead, one row per guid.
+// (lib/demu.ts, pinned by `check:demu`) keeps the DeMu ones: not Wavlake,
+// Fountain, Podhome or Epoch Radio (`demuPlatformOf`), no closed host, not dead,
+// one row per guid.
 
 /** A music feed changes slowly; one refresh serves six hours. */
 const DEMU_ROSTER_FRESH_MS = 6 * 60 * 60_000;
-/** A failed refresh keeps serving the last good roster for up to a day. */
-const DEMU_ROSTER_STALE_MS = 24 * 60 * 60_000;
 /**
- * How long a page load waits on a COLD roster before it answers "not loaded
+ * How long a page load waits when there is NO list anywhere, not in this instance
+ * and not in the saved copy (lib/demu-copy.ts), before it answers "not loaded
  * yet"; past this the refresh keeps running and the next load is served from
  * cache. 8 s, not the curated roster's 2.5 s: a refresh is now the music list
  * and the value file in parallel, then the batch calls — ~2–3.5 s measured on
- * 2026-11-16 — and this route serves only the /demu page, which says "loading
+ * 2026-11-16 — then the item-value calls, the copy rule and the cover reads:
+ * 5.5 s on a dev server on 2026-12-01 (inputs 1.7, batch 0.4, items 0.7,
+ * copies 0.3, covers 2.4) — and this route serves only the /demu page, which says "loading
  * DeMu…" while it waits. Under the bound, a cold instance's first visitor
  * would mostly get "Could not load". Still inside PI_TIMEOUT_MS-sized calls.
  */
@@ -488,6 +497,19 @@ async function fetchValueFeedIds(): Promise<Set<number>> {
  * Throws on a PI failure, so the whole refresh fails and is not cached.
  */
 async function batchHasValue(guids: readonly string[]): Promise<Map<string, boolean>> {
+  const out = new Map<string, boolean>();
+  for (const f of await batchFeedsByGuid(guids) as { podcastGuid?: unknown; valueBlock?: unknown }[]) {
+    if (typeof f?.podcastGuid === 'string') out.set(f.podcastGuid.toLowerCase(), hasValueBlock(f.valueBlock));
+  }
+  return out;
+}
+
+/**
+ * Podcast Index's raw feed records for these guids, from `/podcasts/batch/byguid`
+ * (`DEMU_BATCH_SIZE` a request, `PI_FANOUT` at a time). A guid PI does not hold is simply
+ * absent. Throws on a PI failure (a 429 too), so a caller can keep what it had.
+ */
+async function batchFeedsByGuid(guids: readonly string[]): Promise<unknown[]> {
   const chunks: string[][] = [];
   for (let i = 0; i < guids.length; i += DEMU_BATCH_SIZE) chunks.push(guids.slice(i, i + DEMU_BATCH_SIZE));
   const answers = await mapLimit(chunks, PI_FANOUT, async (chunk) => {
@@ -502,41 +524,135 @@ async function batchHasValue(guids: readonly string[]): Promise<Map<string, bool
     const data = JSON.parse(await readCappedText(res)) as { feeds?: unknown };
     return Array.isArray(data.feeds) ? data.feeds : [];
   });
-  const out = new Map<string, boolean>();
-  for (const feeds of answers) {
-    for (const f of feeds as { podcastGuid?: unknown; valueBlock?: unknown }[]) {
-      if (typeof f?.podcastGuid === 'string') out.set(f.podcastGuid.toLowerCase(), hasValueBlock(f.valueBlock));
-    }
+  return answers.flat();
+}
+
+/**
+ * guid (lower-cased) -> its show or album, for the guids Podcast Index holds (Most
+ * favorited, lib/most-favorited-server.ts). A guid PI does not hold is absent. Throws on
+ * a PI failure, so the caller keeps its last answer.
+ */
+export async function podcastsByGuids(guids: readonly string[]): Promise<Map<string, Podcast>> {
+  const out = new Map<string, Podcast>();
+  for (const f of await batchFeedsByGuid(guids)) {
+    const p = podcastFromPiFeed(f);
+    if (p?.podcastGuid) out.set(p.podcastGuid.toLowerCase(), p);
   }
   return out;
 }
 
 /**
  * At most this many TRACKS (summed `episodeCount`) in one `/episodes/byfeedid`
- * call for the copy rule. PI's `max` is GLOBAL across the ids and caps at
- * `PI_EPISODE_MAX` (1000); 400 leaves room for a count that lags the feed.
- * An album over it is never read, so it is never a copy.
+ * call. PI's `max` is GLOBAL across the ids and caps at `PI_EPISODE_MAX` (1000);
+ * 400 leaves room for a count that lags the feed and for the rows PI keeps of a
+ * track that changed. An album over it is read alone and is never a copy.
  */
 const DEMU_TRACKS_PER_CALL = 400;
+/** Calls for the halves of full ones, in one refresh. */
+const DEMU_EXTRA_READS = 24;
 
 /**
- * Each album's audio URLs from Podcast Index, for the copy rule
- * (`demuCopiesToHide`, lib/demu.ts). One `/episodes/byfeedid` call takes many
+ * The track rows of each feed from Podcast Index, for the copy rule
+ * (`demuCopiesToHide`, lib/demu.ts) and for when an album last had something new
+ * (`demuNewness`, lib/demu-new.ts). One `/episodes/byfeedid` call takes many
  * ids and no `since` (measured 2026-11-17: 8084427,8084476,8084510 answer one
- * catbox MP3 each). Two or three calls for the candidates of 2026-11-17.
+ * catbox MP3 each). 12 calls and 1.5 s for the 531 albums of 2026-12-03.
  *
- * A call that fails, or comes back FULL (`max` reached, so some feed lost
- * tracks), leaves its albums out of the map — and an album that is not in the
- * map is never a copy. So a PI failure here shows a copy, never hides an album,
- * and does not fail the refresh.
+ * A call that comes back FULL (`max` reached, so some feed lost tracks) is read
+ * again as two halves, a few times: PI keeps the old rows of a track that changed,
+ * so one feed with a small count can fill a call that 199 others are in. A call
+ * that fails, or one feed that fills a call, leaves its feeds out of the map. A feed that is not in the map is
+ * never a copy and keeps the date it has. So a PI failure here shows a copy,
+ * never hides an album, moves nothing, and does not fail the refresh.
  */
-async function demuTrackLists(albums: readonly DemuAlbum[]): Promise<Map<number, string[]>> {
+async function demuTrackRows(feeds: readonly { id: number; episodeCount?: number }[]): Promise<Map<number, DemuTrackRow[]>> {
+  const chunks: number[][] = [];
+  let chunk: number[] = [];
+  let tracks = 0;
+  for (const f of feeds) {
+    const n = Math.max(0, f.episodeCount ?? 0);
+    if (chunk.length && (tracks + n > DEMU_TRACKS_PER_CALL || chunk.length >= PI_FEED_IDS_MAX)) {
+      chunks.push(chunk);
+      chunk = [];
+      tracks = 0;
+    }
+    chunk.push(f.id);
+    tracks += n;
+  }
+  if (chunk.length) chunks.push(chunk);
+  const out = new Map<number, DemuTrackRow[]>();
+  const halves: number[][] = [];
+  const read = (lists: number[][]) => mapLimit(lists, PI_FANOUT, async (ids) => {
+    try {
+      const data = await pi<{ items?: unknown }>(`/episodes/byfeedid?id=${ids.join(',')}&max=${PI_EPISODE_MAX}`);
+      if (!Array.isArray(data?.items)) throw new Error('/episodes/byfeedid sent no items array');
+      const rows = data.items as DemuTrackRow[];
+      if (rows.length >= PI_EPISODE_MAX) {
+        const mid = Math.ceil(ids.length / 2);
+        if (ids.length > 1) halves.push(ids.slice(0, mid), ids.slice(mid));
+        return;
+      }
+      const lists = new Map<number, DemuTrackRow[]>(ids.map((id) => [id, []]));
+      for (const r of rows) {
+        if (typeof r?.id !== 'number') continue;
+        // Only the fields that are read: the descriptions are most of the body.
+        lists.get(Number(r.feedId))?.push({
+          id: r.id, feedId: Number(r.feedId), guid: r.guid, title: r.title, enclosureUrl: r.enclosureUrl,
+          datePublished: r.datePublished, dateCrawled: r.dateCrawled,
+        });
+      }
+      for (const [id, list] of lists) out.set(id, list);
+    } catch (e) {
+      console.warn('[pi] DeMu could not read some tracks; those albums stay as they are:', e instanceof Error ? e.message : e);
+    }
+  });
+  await read(chunks);
+  // Eight halvings reach one feed of 200. Bounded, because the rows are in the hands of feed authors.
+  for (let left = DEMU_EXTRA_READS; halves.length && left > 0;) {
+    const next = halves.splice(0, left);
+    left -= next.length;
+    await read(next);
+  }
+  return out;
+}
+
+/** The item-id clock (`demuClock`), or `[]` when it could not be read: then no album is dated anew. */
+async function demuReadClock(): Promise<DemuClockPoint[]> {
+  try {
+    const data = await pi<{ items?: unknown }>(`/episodes/byfeedid?id=${DEMU_CLOCK_FEEDS.join(',')}&max=${DEMU_CLOCK_ROWS}`);
+    const clock = demuClock(Array.isArray(data?.items) ? (data.items as DemuTrackRow[]) : [], Math.floor(Date.now() / 1000));
+    if (!clock.length) console.warn('[pi] DeMu clock read no usable rows; the dates stay as they are');
+    return clock;
+  } catch (e) {
+    console.warn('[pi] DeMu clock could not be read; the dates stay as they are:', e instanceof Error ? e.message : e);
+    return [];
+  }
+}
+
+/**
+ * Whether any ITEM of each feed carries a value block — the item-level half of
+ * Chad's value rule (`demuItemValueGaps`, lib/demu.ts). Both channel sources
+ * miss a block on an item (MOOKY, Fiat Is Dead), and Podcast Index's
+ * `/episodes/byfeedid` gives each item its own `value`. Many ids per call, at
+ * most `DEMU_TRACKS_PER_CALL` tracks; a bigger feed is asked alone. A feed with
+ * no track in PI is answered `false`: PI holds no item that could pay.
+ *
+ * A call that FAILS throws, so the refresh fails and is not cached: a list
+ * cached without its item-level payers would hide them for six hours. A call
+ * that comes back FULL (`max` reached, so some feed lost items) leaves its feeds
+ * to their own RSS (`feedHasValueTag`, any `<podcast:value>`); an unreadable one
+ * is not proven, so it is not kept.
+ */
+async function demuItemValue(albums: readonly DemuAlbum[]): Promise<Map<number, boolean>> {
   const chunks: DemuAlbum[][] = [];
   let chunk: DemuAlbum[] = [];
   let tracks = 0;
   for (const a of albums) {
-    const n = a.episodeCount ?? 0;
-    if (n <= 0 || n > DEMU_TRACKS_PER_CALL) continue;
+    const n = Math.max(0, a.episodeCount ?? 0);
+    if (n > DEMU_TRACKS_PER_CALL) {
+      chunks.push([a]);
+      continue;
+    }
     if (chunk.length && (tracks + n > DEMU_TRACKS_PER_CALL || chunk.length >= PI_FEED_IDS_MAX)) {
       chunks.push(chunk);
       chunk = [];
@@ -546,57 +662,73 @@ async function demuTrackLists(albums: readonly DemuAlbum[]): Promise<Map<number,
     tracks += n;
   }
   if (chunk.length) chunks.push(chunk);
-  const out = new Map<number, string[]>();
+  const out = new Map<number, boolean>();
+  const unread: DemuAlbum[] = [];
   await mapLimit(chunks, PI_FANOUT, async (ids) => {
-    try {
-      const data = await pi<{ items?: unknown }>(`/episodes/byfeedid?id=${ids.map((a) => a.id).join(',')}&max=${PI_EPISODE_MAX}`);
-      const rows = Array.isArray(data?.items) ? (data.items as { feedId?: unknown; enclosureUrl?: unknown }[]) : [];
-      if (rows.length >= PI_EPISODE_MAX) return;
-      const lists = new Map<number, string[]>(ids.map((a) => [a.id, []]));
-      for (const r of rows) {
-        const list = lists.get(Number(r?.feedId));
-        if (list && typeof r?.enclosureUrl === 'string' && r.enclosureUrl.trim()) list.push(r.enclosureUrl.trim());
-      }
-      for (const [id, list] of lists) out.set(id, list);
-    } catch (e) {
-      console.warn('[pi] DeMu copy rule could not read tracks; those albums stay:', e instanceof Error ? e.message : e);
+    const data = await pi<{ items?: unknown }>(`/episodes/byfeedid?id=${ids.map((a) => a.id).join(',')}&max=${PI_EPISODE_MAX}`);
+    const rows = Array.isArray(data?.items) ? (data.items as { feedId?: unknown; value?: unknown }[]) : [];
+    if (rows.length >= PI_EPISODE_MAX) {
+      unread.push(...ids);
+      return;
     }
+    const asked = new Set(ids.map((a) => a.id));
+    for (const id of asked) out.set(id, false);
+    for (const r of rows) {
+      const id = Number(r?.feedId);
+      if (asked.has(id) && hasValueBlock(r?.value)) out.set(id, true);
+    }
+  });
+  await mapLimit(unread.filter((a) => a.url), FEED_FANOUT, async (a) => {
+    const xml = await fetchFeedXml(a.url!);
+    if (xml != null) out.set(a.id, feedHasValueTag(xml));
   });
   return out;
 }
 
 /**
- * The feeds Homegrown Hits plays — shown on /demu with or without a value
- * block, and beyond the hide list's reach (`keepForDemu`). The show's own feed
- * (1.3 MB on 2026-11-16) is read through `remoteItemFeedGuids`. A failure is
- * NOT a failed refresh: the list then follows the other rules alone, which
- * drops only the few played feeds without a value block (1 of 477 that day),
- * and the next refresh restores them.
+ * An album with no cover at all borrows its newest track's, from its own RSS
+ * (`newestItemImage`): 4 feeds on 2026-11-16, all Crem Road. Through safeFetch and the RSS
+ * cache; a feed that cannot be read keeps its letter placeholder.
  */
-async function fetchHomegrownHitsPlayed(): Promise<Set<string>> {
-  try {
-    const res = await fetch(HOMEGROWN_HITS_FEED_URL, {
-      headers: { 'User-Agent': serverUserAgent() },
-      cache: 'no-store',
-      signal: AbortSignal.timeout(PI_TIMEOUT_MS),
-    });
-    if (!res.ok) throw new Error(`${res.status}`);
-    return new Set(remoteItemFeedGuids(await readCappedText(res, 16 * 1024 * 1024)));
-  } catch (e) {
-    console.warn('[pi] Homegrown Hits feed unreadable; /demu follows the other rules alone:', e instanceof Error ? e.message : e);
-    return new Set();
-  }
+async function demuCovers(albums: readonly DemuAlbum[]): Promise<Map<string, string>> {
+  const covers = new Map<string, string>();
+  await mapLimit(albums.filter((a) => !a.image && !a.artwork && a.url && a.podcastGuid), FEED_FANOUT, async (a) => {
+    const xml = await fetchFeedXml(a.url!);
+    const img = xml == null ? undefined : newestItemImage(xml);
+    if (img) covers.set(a.podcastGuid!.toLowerCase(), img);
+  });
+  return covers;
 }
+
+const audioSetKey = (urls: readonly string[]) => [...new Set(urls)].sort().join('\n');
 
 const DEMU_HIDDEN = new Set(DEMU_HIDE_LIST.map((h) => h.guid.toLowerCase()));
 const DEMU_HIDDEN_AUTHORS = new Set(DEMU_HIDE_AUTHORS);
 
-const demuRoster = createBoundedCache<DemuAlbum[]>({
-  maxAgeMs: DEMU_ROSTER_STALE_MS,
+/**
+ * The roster: its albums, their generator texts and how fresh it is. A failed refresh
+ * keeps serving the last good one for as long as a saved copy may live, seven days.
+ */
+type DemuRoster = DemuRosterState<DemuAlbum>;
+const demuRoster = createBoundedCache<DemuRoster>({
+  maxAgeMs: DEMU_COPY_MAX_AGE_MS,
   maxEntries: 1,
 });
 const DEMU_KEY = 'music';
-let demuInFlight: Promise<DemuAlbum[] | null> | null = null;
+let demuInFlight: Promise<DemuRoster | null> | null = null;
+const demuNow = () => demuRoster.get(DEMU_KEY, Date.now())?.value ?? null;
+const demuKeep = (r: DemuRoster) => demuRoster.set(DEMU_KEY, r, r.builtAt);
+
+// The saved copy (lib/demu-copy.ts): the same roster in a store that outlives a deploy,
+// so the first visitor after one gets a list at once. Every refresh writes it.
+const DEMU_COPY_KEY = demuCopyKey(process.env.VERCEL_ENV, process.env.VERCEL_GIT_COMMIT_REF);
+/** The CDN tag of `/api/demu`: a refresh that adds, removes or re-dates an album drops the CDN's copy. */
+export const DEMU_CDN_TAG = 'demu-roster';
+
+/** The new-feed check drops a feed PI never answers for after this many tries (`DemuRoster.tries`). */
+const DEMU_DELTA_MAX_TRIES = 12;
+/** The check never reads PI's days-old value file: it asks the live batch call about every feed. */
+const DEMU_NO_VALUE_FILE: ReadonlySet<number> = new Set();
 
 /**
  * One refresh. Resolves `null` when Podcast Index could not be asked, and that
@@ -604,12 +736,11 @@ let demuInFlight: Promise<DemuAlbum[] | null> | null = null;
  * served for six hours as "there is no DeMu music" — the page saying so over a
  * PI outage, with nothing in a log to show why.
  */
-async function refreshDemuRoster(): Promise<DemuAlbum[] | null> {
+async function refreshDemuRoster(): Promise<DemuRoster | null> {
   try {
-    const [data, valueIds, played] = await Promise.all([
+    const [data, valueIds] = await Promise.all([
       pi<unknown>('/podcasts/bymedium?medium=music', DEMU_MAX_BYTES),
       fetchValueFeedIds(),
-      fetchHomegrownHitsPlayed(),
     ]);
     // `null` when the answer read nothing — never cached, for the reason above.
     const candidates = demuRosterFromPi(data, closedService);
@@ -617,48 +748,93 @@ async function refreshDemuRoster(): Promise<DemuAlbum[] | null> {
       console.warn('[pi] DeMu roster refresh read no DeMu albums; not cached');
       return null;
     }
-    // Chad's rules, in his order (`keepForDemu`): played by Homegrown Hits →
-    // shown; on the hide list → not; made by MSP → shown; otherwise a value
-    // block is required — the static file's, plus the live batch answer for
-    // feeds the file does not list.
+    // Chad's rules (`keepForDemu`): a value block always, on the channel or on an
+    // item (Chad, 2026-12-01: "no valueblock and it gets removed" — no exception
+    // for Homegrown Hits or MSP any more); then every hidden feed goes. Until
+    // 2026-12-01 a feed Homegrown Hits plays was beyond the hide list's reach, and
+    // the show's own feed was read for that each refresh; Chad, 2026-12-01: "hh
+    // remove the rule".
     const rows = (data as { feeds?: unknown } | null)?.feeds;
-    const msp = mspFeedGuids(Array.isArray(rows) ? (rows as PiMusicRow[]) : []);
-    // Only a HIDDEN feed skips the batch question. A played or MSP feed is shown
-    // either way, but its NO VALUE BLOCK stamp must rest on an answer, not on the
-    // static file being days old (`valueMissing` in lib/demu.ts).
+    // Channel level: the static file, plus the live batch answer for feeds the
+    // file does not list. Item level: PI's items, for feeds neither proved. A
+    // hidden feed is out whatever it pays, so it skips both value questions.
     const batch = await batchHasValue(demuValueGaps(candidates, valueIds, DEMU_HIDDEN));
-    const shown = keepForDemu(candidates, { valueIds, batch, played, hidden: DEMU_HIDDEN, msp, hiddenAuthors: DEMU_HIDDEN_AUTHORS });
+    const items = await demuItemValue(demuItemValueGaps(candidates, valueIds, batch, DEMU_HIDDEN));
+    const shown = keepForDemu(candidates, { valueIds, batch, items, hidden: DEMU_HIDDEN, hiddenAuthors: DEMU_HIDDEN_AUTHORS });
+    const at = Date.now();
+    const musicRows = Array.isArray(rows) ? (rows as PiMusicRow[]) : [];
+    // An older record of an album on the list, at another address: its tracks say when the
+    // album was first seen. A record on a platform is not one; the album was not DeMu there.
+    // `generator` fails closed on another kind, as in `isDemuFeed`: dead rows come here too.
+    const older = demuOlderRecords(shown, musicRows.filter((r) => typeof r?.generator === 'string' && !demuPlatformOf(r)));
+    const olderIds = new Set([...older.values()].flat());
+    const [trackRows, clock, covers] = await Promise.all([
+      demuTrackRows([...shown, ...musicRows.filter((r) => olderIds.has(r.id as number))]),
+      demuReadClock(),
+      demuCovers(shown),
+    ]);
     // Then one row per set of tracks: an older COPY of an album on the list goes
     // (`demuCopiesToHide`, Chad, 2026-11-17). After `keepForDemu`, so a copy is
     // compared only with albums that are shown. A failed read hides nothing.
-    const copies = demuCopiesToHide(shown, await demuTrackLists(demuCopyCandidates(shown)), played);
+    const audio = new Map<number, string[]>();
+    for (const a of demuCopyCandidates(shown)) {
+      const list = (a.episodeCount ?? 0) <= DEMU_TRACKS_PER_CALL ? trackRows.get(a.id) : undefined;
+      if (list) audio.set(a.id, list.flatMap((r) => (typeof r.enclosureUrl === 'string' && r.enclosureUrl.trim() ? [r.enclosureUrl.trim()] : [])));
+    }
+    const copies = demuCopiesToHide(shown, audio);
     const kept = copies.size ? shown.filter((a) => !copies.has(a.id)) : shown;
-    // A NO VALUE BLOCK stamp must be true of the FEED, not of PI's channel-level
-    // data: MOOKY pays from an item-level block PI does not see. So each marked
-    // album's own RSS decides (a handful of feeds, through safeFetch and the RSS
-    // cache); an unreadable one loses the mark rather than gaining a false claim.
-    const rss = new Map<string, boolean | null>();
-    await mapLimit(kept.filter((a) => a.valueMissing && a.podcastGuid), FEED_FANOUT, async (a) => {
-      const xml = a.url ? await fetchFeedXml(a.url) : null;
-      rss.set(a.podcastGuid!.toLowerCase(), xml == null ? null : feedHasValueTag(xml));
-    });
-    const confirmed = confirmValueMissing(kept, rss);
-    // An album with no cover at all borrows its newest track's, from its own RSS
-    // (`newestItemImage`) — 4 feeds on 2026-11-16, all Crem Road. Same reader and
-    // fan-out as above; a feed that cannot be read keeps its letter placeholder.
-    const covers = new Map<string, string>();
-    await mapLimit(confirmed.filter((a) => !a.image && !a.artwork && a.url && a.podcastGuid), FEED_FANOUT, async (a) => {
-      const xml = await fetchFeedXml(a.url!);
-      const img = xml == null ? undefined : newestItemImage(xml);
-      if (img) covers.set(a.podcastGuid!.toLowerCase(), img);
-    });
-    const albums = withCoverFallback(confirmed, covers);
+    // When each album last had something new. A copy that went, and an older record, date
+    // the album that stays: the same music at a new address is not new.
+    const copiesOf = new Map<string, number[]>();
+    for (const id of copies) {
+      const set = audioSetKey(audio.get(id) ?? []);
+      if (set) copiesOf.set(set, [...(copiesOf.get(set) ?? []), id]);
+    }
+    const datingRows = new Map<number, DemuTrackRow[]>();
+    for (const a of kept) {
+      const own = trackRows.get(a.id);
+      if (!own) continue;
+      const others = [
+        ...(older.get(a.id) ?? []),
+        ...(copiesOf.size ? copiesOf.get(audioSetKey(audio.get(a.id) ?? [])) ?? [] : []),
+      ];
+      // One of them not read: dating without it could call the album new, so it keeps its date.
+      if (others.some((id) => !trackRows.has(id))) continue;
+      datingRows.set(a.id, [...own, ...others.flatMap((id) => trackRows.get(id)!)]);
+    }
+    const prev = demuNow();
+    const before = new Map((prev?.albums ?? []).map((a) => [demuKnownKey(a), a]));
+    let dated: DemuAlbum[];
+    let known: DemuRoster['known'] = prev?.known ?? new Map();
+    try {
+      ({ albums: dated, known } = demuNewness({
+        albums: kept, rows: datingRows, clock, known, before, nowSec: Math.floor(at / 1000), titleKey: looseName,
+      }));
+    } catch (e) {
+      // The list without new dates, never no list.
+      console.warn('[pi] DeMu could not date the albums; the dates stay as they are:', e instanceof Error ? e.message : e);
+      dated = demuDatesInHand(kept, before);
+    }
+    // Each album's generator mark (`demuGenMark`, Chad's list in
+    // lib/demu-generators.ts): a mark only, it removes nothing.
+    const albums = withGenMarks(withCoverFallback(dated, covers), musicRows, demuGenMark);
     if (!albums.length) {
       console.warn('[pi] DeMu roster refresh kept no album with a value block; not cached');
       return null;
     }
-    demuRoster.set(DEMU_KEY, albums, Date.now());
-    return albums;
+    const texts = new Map<number, string>();
+    const seen = new Set<number>();
+    const ids = new Set(albums.map((a) => a.id));
+    for (const r of musicRows) {
+      if (typeof r?.id !== 'number') continue;
+      seen.add(r.id);
+      if (ids.has(r.id)) texts.set(r.id, typeof r.generator === 'string' ? r.generator : '');
+    }
+    const built: DemuRoster = {
+      albums, texts, builtAt: at, checkedAt: at, build: BUILD_ID, known, ...demuMemoryAfterRebuild(demuNow(), seen, BUILD_ID),
+    };
+    demuKeep(built);
+    return built;
   } catch (e) {
     console.warn('[pi] DeMu roster refresh failed:', e instanceof Error ? e.message : e);
     return null;
@@ -666,32 +842,388 @@ async function refreshDemuRoster(): Promise<DemuAlbum[] | null> {
 }
 
 /**
- * The DeMu roster for `/api/demu`.
- *
- * `answered: false` means NOT LOADED (cold and not ready inside the bound, or
- * every refresh so far failed), never "empty": the page must say "could not
- * load", and the route must not let a CDN keep that answer. A stale roster is
- * served as-is while a refresh runs behind it; refreshes are deduped.
+ * The newest track date of each album, from PI's items (`datePublished`): one
+ * call for the few albums a check found. A call that fails or comes back FULL
+ * gives no date, and the album then carries `lastUpdateTime` (`demuRowFromPiFeed`).
  */
-export async function getDemuRoster(): Promise<{ albums: DemuAlbum[]; answered: boolean; fetchedAt: number | null }> {
-  const now = Date.now();
-  const hit = demuRoster.get(DEMU_KEY, now);
-  if (!hit || hit.ageMs >= DEMU_ROSTER_FRESH_MS) {
-    if (!demuInFlight) {
-      demuInFlight = refreshDemuRoster().finally(() => { demuInFlight = null; });
+async function demuNewestDates(albums: readonly DemuAlbum[]): Promise<Map<number, number>> {
+  const out = new Map<number, number>();
+  const ids = albums.filter((a) => (a.episodeCount ?? 0) <= DEMU_TRACKS_PER_CALL).map((a) => a.id);
+  if (!ids.length) return out;
+  try {
+    const data = await pi<{ items?: unknown }>(`/episodes/byfeedid?id=${ids.join(',')}&max=${PI_EPISODE_MAX}`);
+    const rows = Array.isArray(data?.items) ? (data.items as { feedId?: unknown; datePublished?: unknown }[]) : [];
+    if (rows.length >= PI_EPISODE_MAX) return out;
+    for (const r of rows) {
+      const id = Number(r?.feedId);
+      const at = Number(r?.datePublished);
+      if (Number.isInteger(id) && Number.isFinite(at) && at > 0) out.set(id, Math.max(out.get(id) ?? 0, at));
     }
-    if (!hit) {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const albums = await Promise.race([
-        demuInFlight,
-        new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), DEMU_ROSTER_COLD_WAIT_MS); }),
-      ]).finally(() => { if (timer) clearTimeout(timer); });
-      return albums
-        ? { albums, answered: true, fetchedAt: Date.now() }
-        : { albums: [], answered: false, fetchedAt: null };
+  } catch (e) {
+    console.warn('[pi] DeMu new-feed check could not read track dates:', e instanceof Error ? e.message : e);
+  }
+  return out;
+}
+
+/**
+ * The new-feed check (Chad, 2026-12-02: "can't we just see what's new?"): the
+ * feeds Podcast Index ADDED in the last `DEMU_DELTA_WINDOW_MS`, each looked up,
+ * the music ones that pass the SAME rules as the rebuild added to the cached
+ * roster. An accelerator, never an authority: it throws on any failure, the
+ * caller swallows that, and the list stays as it was; a feed it could not settle
+ * is looked up again by the next check (until it ages out of the window), and
+ * the rebuild settles the rest. Bounded: one `/recent/newfeeds` call and at most
+ * `DEMU_DELTA_MAX_LOOKUPS` feed lookups, then two to four calls for the few music
+ * feeds found. The roster keeps ITS build time, so the rebuild cadence is unchanged.
+ * Left to the rebuild: the older-copy rule, a cover borrowed from a track, and a
+ * feed whose medium or generator changed. What it learned (`done`, `tries`) goes
+ * into the roster, so the saved copy carries it and no instance asks twice.
+ */
+async function refreshDemuDelta(start: DemuRoster): Promise<void> {
+  const now = Date.now();
+  // Counted before the calls, so a check that fails waits its turn again too.
+  demuKeep({ ...start, checkedAt: now });
+  const done = new Map(start.done);
+  const tries = new Map(start.tries);
+  try {
+    await demuDeltaLookups(start, now, done, tries);
+  } finally {
+    const cur = demuNow();
+    if (cur) demuKeep({ ...cur, done, tries });
+  }
+}
+
+async function demuDeltaLookups(start: DemuRoster, now: number, done: Map<number, number>, tries: Map<number, number>): Promise<void> {
+  for (const [id, at] of done) if (now - at > DEMU_DELTA_WINDOW_MS * 2) { done.delete(id); tries.delete(id); }
+  const data = await pi<{ feeds?: unknown }>(`/recent/newfeeds?since=${Math.floor((now - DEMU_DELTA_WINDOW_MS) / 1000)}&max=1000`);
+  if (!Array.isArray(data?.feeds)) throw new Error('/recent/newfeeds sent no feeds array');
+  const listed = new Set((data.feeds as PiNewFeed[]).map((f) => Number(f?.id)));
+  for (const id of tries.keys()) if (!listed.has(id)) tries.delete(id); // out of the window: never asked again
+  const ids = demuDeltaPick(data.feeds as PiNewFeed[], new Set(start.albums.map((a) => a.id)), done);
+  if (!ids.length) return;
+  const rows: PiMusicRow[] = [];
+  const other: number[] = [];
+  await mapLimit(ids, PI_FANOUT, async (id) => {
+    let settled = false;
+    try {
+      const d = await pi<{ feed?: unknown }>(`/podcasts/byfeedid?id=${id}`);
+      const r = demuRowFromPiFeed(d?.feed);
+      if (r === 'other') { other.push(id); settled = true; }
+      else if (r) { rows.push(r); settled = true; }
+    } catch {
+      // Unknown to PI, or a failed call: not settled, so the next check asks again.
+    }
+    if (!settled) {
+      const n = (tries.get(id) ?? 0) + 1;
+      tries.set(id, n);
+      if (n >= DEMU_DELTA_MAX_TRIES) done.set(id, now);
+    }
+  });
+  for (const id of other) done.set(id, now);
+  if (!rows.length) return;
+  const candidates = demuRosterFromPi({ feeds: rows }, closedService);
+  if (candidates) {
+    const batch = await batchHasValue(demuValueGaps(candidates, DEMU_NO_VALUE_FILE, DEMU_HIDDEN));
+    const items = await demuItemValue(demuItemValueGaps(candidates, DEMU_NO_VALUE_FILE, batch, DEMU_HIDDEN));
+    const shown = keepForDemu(candidates, { valueIds: DEMU_NO_VALUE_FILE, batch, items, hidden: DEMU_HIDDEN, hiddenAuthors: DEMU_HIDDEN_AUTHORS });
+    const dates = await demuNewestDates(shown);
+    // New to Podcast Index, so new to the list, from the second PI added the feed. An album
+    // remembered from before is back at another address: the rebuild dates it by its tracks.
+    const added = new Map((data.feeds as PiNewFeed[]).map((f) => [Number(f?.id), Number(f?.timeAdded)]));
+    const seenAt = (a: DemuAlbum): Partial<DemuAlbum> => {
+      const sec = added.get(a.id)!;
+      return sec > 0 && sec * 1000 <= now && !start.known.has(demuKnownKey(a)) ? { seenAt: sec } : {};
+    };
+    const found = withGenMarks(
+      shown.map((a) => ({ ...a, ...(dates.has(a.id) ? { newestItemPubdate: dates.get(a.id) } : {}), ...seenAt(a) })),
+      rows,
+      demuGenMark,
+    );
+    // The roster may have been replaced while the calls ran: merge into what it holds NOW.
+    const cur = demuNow();
+    if (cur) {
+      const merged = demuDeltaMerge(cur.albums, found);
+      if (merged.added) {
+        // Each new album's generator text goes in with it, so Chad's tag X's hold for it at once.
+        const texts = new Map(cur.texts);
+        const ids = new Set(merged.albums.map((a) => a.id));
+        for (const r of rows) if (ids.has(r.id) && !texts.has(r.id)) texts.set(r.id, typeof r.generator === 'string' ? r.generator : '');
+        demuKeep({ ...cur, albums: merged.albums, texts });
+        console.info(`[pi] DeMu new-feed check added ${merged.added} album(s): ${found.map((a) => a.id).join(',')}`);
+      }
     }
   }
-  return { albums: hit.value, answered: true, fetchedAt: now - hit.ageMs };
+  // Only now are they settled: a failure above leaves them to the next check.
+  for (const r of rows) done.set(r.id, now);
+}
+
+/**
+ * The saved copy, or `null`. A deploy is when Chad's rules change, so the rules that need
+ * no call run again on it: the hide list, the hidden authors, the platforms, the closed
+ * hosts. The value, medium and copy rules wait for the rebuild that a copy from another
+ * deploy always starts.
+ */
+async function readDemuCopy(runtime: VercelRuntime): Promise<DemuRoster | null> {
+  const t0 = Date.now();
+  const raw = await runtime.read(DEMU_COPY_KEY);
+  const copy = parseDemuCopy<DemuAlbum>(raw, Date.now(), demuKnownIn);
+  if (!copy) {
+    if (raw) console.warn('[pi] DeMu saved copy refused (another version, too old, or not whole); rebuilding');
+    return null;
+  }
+  const albums = copy.albums.filter((a) => {
+    const guid = a.podcastGuid?.toLowerCase();
+    if (guid && DEMU_HIDDEN.has(guid)) return false;
+    if (a.author && DEMU_HIDDEN_AUTHORS.has(a.author.trim())) return false;
+    return isDemuFeed({ generator: copy.texts.get(a.id), url: a.url }, closedService);
+  });
+  if (!albums.length) return null;
+  console.info(`[pi] DeMu saved copy read in ${Date.now() - t0} ms: ${albums.length} albums, ${copy.build === BUILD_ID ? 'this' : 'another'} deploy, ${DEMU_COPY_KEY}`);
+  return { ...copy, albums };
+}
+
+/** The copy becomes this instance's roster when it knows more than the one in hand. */
+async function adoptDemuCopy(runtime: VercelRuntime): Promise<DemuRoster | null> {
+  const copy = await readDemuCopy(runtime);
+  // Read AFTER the wait: a rebuild may have finished meanwhile.
+  if (copy && demuCopyIsBetter(copy, demuNow(), BUILD_ID)) demuKeep(copy);
+  return demuNow();
+}
+
+async function saveDemuCopy(runtime: VercelRuntime, r: DemuRoster): Promise<void> {
+  await runtime.write(DEMU_COPY_KEY, demuCopyOf(r, demuKnownOut), Math.floor(DEMU_COPY_MAX_AGE_MS / 1000));
+}
+
+/** One rebuild at a time per instance, however many requests ask. */
+function rebuildDemu(): Promise<DemuRoster | null> {
+  demuInFlight ??= refreshDemuRoster().finally(() => { demuInFlight = null; });
+  return demuInFlight;
+}
+
+/** When the running refresh began; 0 for none. One that never ended frees its place after a minute. */
+let demuRefreshingSince = 0;
+const DEMU_REFRESH_STUCK_MS = 60_000;
+/** A rebuild that failed while a list is in hand waits this long: one reads up to 28 MB. */
+const DEMU_REBUILD_RETRY_MS = 60_000;
+let demuRebuildFailedAt = 0;
+/** The answer must reach the CDN before its copy is dropped, or the old list is stored again. */
+const DEMU_DROP_DELAY_MS = 1000;
+
+/**
+ * Refresh AFTER the answer is sent, so no visitor waits for it. `served` is the list that
+ * answer carries. When the refresh adds, removes or re-dates an album, or replaces another deploy's
+ * list (its marks and covers may differ), the CDN's copy of that answer is dropped, so the
+ * next visitor gets the new list and not the old one first.
+ */
+function refreshDemuBehind(runtime: VercelRuntime, served: DemuRoster): void {
+  const began = Date.now();
+  if (began - demuRefreshingSince < DEMU_REFRESH_STUCK_MS) return;
+  demuRefreshingSince = began;
+  runAfter(async () => {
+    try {
+      // Another instance may have done it: its copy costs one store read and no PI call.
+      const cur = await adoptDemuCopy(runtime) ?? served;
+      const due = demuRefreshDue(cur, Date.now(), BUILD_ID, DEMU_ROSTER_FRESH_MS, DEMU_DELTA_EVERY_MS);
+      if (due === 'rebuild') {
+        if (Date.now() - demuRebuildFailedAt < DEMU_REBUILD_RETRY_MS) return;
+        demuRebuildFailedAt = (await rebuildDemu()) ? 0 : Date.now();
+      }
+      else if (due === 'check') {
+        await refreshDemuDelta(cur)
+          .catch((e) => console.warn('[pi] DeMu new-feed check failed; the list stays as it is:', e instanceof Error ? e.message : e));
+      }
+      const end = demuNow();
+      if (!end) return;
+      // A refresh that failed changed nothing, and must not write over a newer copy.
+      if (end !== cur) await saveDemuCopy(runtime, end);
+      if (served.build !== end.build || demuListChanged(served.albums, end.albums)) {
+        await new Promise((resolve) => setTimeout(resolve, DEMU_DROP_DELAY_MS));
+        await runtime.dropCdn(DEMU_CDN_TAG);
+      }
+    } catch (e) {
+      console.warn('[pi] DeMu refresh failed; the list stays as it is:', e instanceof Error ? e.message : e);
+    } finally {
+      demuRefreshingSince = 0;
+    }
+  });
+}
+
+/**
+ * The DeMu roster for `/api/demu` and the DeMu half of /admin.
+ *
+ * With a list in hand, or a saved copy of one, it answers AT ONCE and any refresh runs
+ * after the answer. Only with neither does a request wait for a rebuild.
+ *
+ * `answered: false` means NOT LOADED (no list, and no rebuild inside the bound), never
+ * "empty": the page must say "could not load", and the route must not let a CDN keep that
+ * answer.
+ */
+export async function getDemuRoster(req: Request): Promise<{
+  albums: DemuAlbum[];
+  /** PI id -> generator text, for every album. Never sent to the page. */
+  texts: ReadonlyMap<number, string>;
+  answered: boolean;
+  fetchedAt: number | null;
+  /** This deploy built the list. `false`: a copy another deploy saved, with the rebuild running behind. */
+  thisDeploy: boolean;
+}> {
+  const runtime = vercelRuntime(demuMaySave(process.env.VERCEL_ENV, process.env.VERCEL_URL, req.headers.get('host')));
+  const cur = demuNow() ?? await adoptDemuCopy(runtime);
+  if (cur) {
+    if (demuRefreshDue(cur, Date.now(), BUILD_ID, DEMU_ROSTER_FRESH_MS, DEMU_DELTA_EVERY_MS)) refreshDemuBehind(runtime, cur);
+    return { albums: cur.albums, texts: cur.texts, answered: true, fetchedAt: cur.builtAt, thisDeploy: cur.build === BUILD_ID };
+  }
+  const first = !demuInFlight;
+  const rebuild = rebuildDemu();
+  // Past the bound the rebuild goes on, and the next load has it, from the copy too. The
+  // request that started it saves; others that wait for it do not save it again.
+  if (first) {
+    runAfter(async () => {
+      const r = await rebuild;
+      if (r) await saveDemuCopy(runtime, r);
+    });
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const built = await Promise.race([
+    rebuild,
+    new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), DEMU_ROSTER_COLD_WAIT_MS); }),
+  ]).finally(() => { if (timer) clearTimeout(timer); });
+  return built
+    ? { albums: built.albums, texts: built.texts, answered: true, fetchedAt: built.builtAt, thisDeploy: true }
+    : { albums: [], texts: new Map(), answered: false, fetchedAt: null, thisDeploy: true };
+}
+
+// ─── The New music list (Chad, 2026-12-08) ───────────────────────────────────
+//
+// Every music feed in Podcast Index with a value block, from every host, newest
+// first, without DeMu's spam (`newMusicRows`, lib/demu.ts; the red X's are applied
+// by `/api/new-music`). The same two Podcast Index answers as the DeMu roster, in a
+// cache of its own: no saved copy and no new-feed check, so a new feed shows at the
+// next rebuild. Design: docs/superpowers/specs/2026-12-08-music-podcasts-tabs-design.md.
+
+type NewMusicRoster = { albums: DemuAlbum[]; texts: Map<number, string>; builtAt: number };
+/** A rebuild every 3 hours, behind the answer. */
+const NEW_MUSIC_FRESH_MS = 3 * 60 * 60_000;
+/** A list this old is not served: the page says it could not load and the next load rebuilds. */
+const NEW_MUSIC_KEEP_MS = 24 * 60 * 60_000;
+/** A cold request waits this long; past it the rebuild goes on and the next load has the list. */
+const NEW_MUSIC_COLD_WAIT_MS = 25_000;
+/** A rebuild that failed while a list is in hand waits this long before the next try. */
+const NEW_MUSIC_RETRY_MS = 60_000;
+/** At most this many guids to the live batch call (25 per call), and feeds to the item read, per rebuild. */
+const NEW_MUSIC_MAX_BATCH = 400;
+const NEW_MUSIC_MAX_ITEM_READS = 300;
+const NEW_MUSIC_KEY = 'new-music';
+const newMusicCache = createBoundedCache<NewMusicRoster>({ maxAgeMs: NEW_MUSIC_KEEP_MS, maxEntries: 1 });
+let newMusicInFlight: Promise<NewMusicRoster | null> | null = null;
+let newMusicFailedAt = 0;
+const newMusicNow = () => newMusicCache.get(NEW_MUSIC_KEY, Date.now())?.value ?? null;
+
+/** One rebuild, or `null` when Podcast Index could not be asked — never cached, as for DeMu. */
+async function refreshNewMusic(): Promise<NewMusicRoster | null> {
+  try {
+    const t0 = Date.now();
+    const [data, valueIds] = await Promise.all([
+      pi<unknown>('/podcasts/bymedium?medium=music', DEMU_MAX_BYTES),
+      NEW_MUSIC_NEEDS_VALUE ? fetchValueFeedIds() : Promise.resolve(new Set<number>()),
+    ]);
+    const rows = (data as { feeds?: unknown } | null)?.feeds;
+    if (!Array.isArray(rows) || rows.length === 0) {
+      console.warn('[pi] New music refresh read no music feeds; not cached');
+      return null;
+    }
+    // The DeMu date where this instance has it: when DeMu first SAW an album, which a
+    // back-dated release does not hide. Every other album goes by its newest track.
+    const seen = new Map((demuNow()?.albums ?? []).map((a) => [a.id, a]));
+    const all = newMusicRows(rows as PiMusicRow[], closedService).map((a) => {
+      const d = seen.get(a.id);
+      return d?.seenAt ? { ...a, seenAt: d.seenAt, ...(d.newTracks ? { newTracks: d.newTracks } : {}) } : a;
+    });
+    const at = Date.now();
+    const win = newMusicWindow(all, Math.floor(at / 1000), NEW_MUSIC_WINDOW);
+    let kept: DemuAlbum[];
+    let asked = 0;
+    if (NEW_MUSIC_NEEDS_VALUE) {
+      // The newest gaps first (`win` is newest first); one past a cap is not proven, so not kept.
+      const gaps = demuValueGaps(win, valueIds, DEMU_HIDDEN).slice(0, NEW_MUSIC_MAX_BATCH);
+      const batch = await batchHasValue(gaps);
+      const unproved = demuItemValueGaps(win, valueIds, batch, DEMU_HIDDEN).slice(0, NEW_MUSIC_MAX_ITEM_READS);
+      const items = await demuItemValue(unproved);
+      asked = gaps.length + unproved.length;
+      kept = keepForDemu(win, { valueIds, batch, items, hidden: DEMU_HIDDEN, hiddenAuthors: DEMU_HIDDEN_AUTHORS });
+    } else {
+      kept = win.filter((a) => {
+        const guid = a.podcastGuid?.toLowerCase();
+        return !(guid && DEMU_HIDDEN.has(guid)) && !(a.author && DEMU_HIDDEN_AUTHORS.has(a.author.trim()));
+      });
+    }
+    const albums = kept.slice(0, NEW_MUSIC_MAX);
+    if (!albums.length) {
+      console.warn('[pi] New music refresh kept no album; not cached');
+      return null;
+    }
+    const ids = new Set(albums.map((a) => a.id));
+    const texts = new Map<number, string>();
+    for (const r of rows as PiMusicRow[]) {
+      if (typeof r?.id === 'number' && ids.has(r.id)) texts.set(r.id, typeof r.generator === 'string' ? r.generator : '');
+    }
+    console.info(`[pi] New music rebuilt in ${Date.now() - t0} ms: ${albums.length} of ${all.length} albums, ${asked} value questions`);
+    const built: NewMusicRoster = { albums, texts, builtAt: at };
+    newMusicCache.set(NEW_MUSIC_KEY, built, at);
+    return built;
+  } catch (e) {
+    console.warn('[pi] New music refresh failed:', e instanceof Error ? e.message : e);
+    return null;
+  }
+}
+
+function rebuildNewMusic(): Promise<NewMusicRoster | null> {
+  newMusicInFlight ??= refreshNewMusic().finally(() => { newMusicInFlight = null; });
+  return newMusicInFlight;
+}
+
+/**
+ * The New music list for `/api/new-music`. With a list in hand it answers at once and
+ * a due rebuild runs after the answer. `answered: false` means NOT LOADED, never empty.
+ */
+export async function getNewMusicRoster(): Promise<{
+  albums: DemuAlbum[];
+  /** PI id -> generator text, for the tag X's. Never sent to the page. */
+  texts: ReadonlyMap<number, string>;
+  answered: boolean;
+  fetchedAt: number | null;
+}> {
+  const cur = newMusicNow();
+  const step = newMusicStep({
+    now: Date.now(),
+    builtAt: cur?.builtAt ?? null,
+    failedAt: newMusicFailedAt,
+    inFlight: !!newMusicInFlight,
+    freshMs: NEW_MUSIC_FRESH_MS,
+    retryMs: NEW_MUSIC_RETRY_MS,
+  });
+  if (cur) {
+    if (step === 'serve+rebuild') {
+      const rebuild = rebuildNewMusic();
+      runAfter(async () => { newMusicFailedAt = (await rebuild) ? 0 : Date.now(); });
+    }
+    return { albums: cur.albums, texts: cur.texts, answered: true, fetchedAt: cur.builtAt };
+  }
+  // Cold, and a rebuild failed inside the retry minute: no new one (`newMusicStep`).
+  if (step === 'refuse') return { albums: [], texts: new Map(), answered: false, fetchedAt: null };
+  const first = !newMusicInFlight;
+  const rebuild = rebuildNewMusic();
+  // Keeps the function alive past the bound, so the rebuild finishes for the next
+  // load, and records a failure so the next cold request inside a minute asks nothing.
+  if (first) runAfter(async () => { newMusicFailedAt = (await rebuild) ? 0 : Date.now(); });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const built = await Promise.race([
+    rebuild,
+    new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), NEW_MUSIC_COLD_WAIT_MS); }),
+  ]).finally(() => { if (timer) clearTimeout(timer); });
+  return built
+    ? { albums: built.albums, texts: built.texts, answered: true, fetchedAt: built.builtAt }
+    : { albums: [], texts: new Map(), answered: false, fetchedAt: null };
 }
 
 export async function getPodcast(feedId: number): Promise<Podcast | null> {
@@ -3018,4 +3550,3 @@ export async function resolveValueTimeSplits(
   }
   return resolved;
 }
-
