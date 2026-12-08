@@ -14,7 +14,7 @@ import { AppHeader } from '@/components/app-header';
 import { CopyLinkButton } from '@/components/copy-link-button';
 import { FavHeart } from '@/components/fav-heart';
 import { LiveBadge } from '@/components/live-badge';
-import { LiveCard, LIVE_GRID } from '@/components/live-card';
+import { LiveCard, LIVE_ACTION, LIVE_GRID, LIVE_PLAY } from '@/components/live-card';
 
 /**
  * `/live` — everything on air, from both of this app's live sources.
@@ -766,7 +766,7 @@ function ShowCard({ show }: { show: LiveShow }) {
             type="button"
             onClick={playAndOpen}
             disabled={!playable}
-            className="btn-mini disabled:opacity-60 disabled:cursor-not-allowed"
+            className={LIVE_PLAY}
             title={pending ? 'Not started yet' : undefined}
           >
             {isCurrent && isPlaying ? '❚❚ PLAYING' : '▶ PLAY'}
@@ -779,7 +779,7 @@ function ShowCard({ show }: { show: LiveShow }) {
           <CopyLinkButton
             url={showShareUrl({ podcastGuid: show.podcastGuid })}
             title="Copy link to this show"
-            className="btn-mini"
+            className={LIVE_ACTION}
           />
           {boostable && <span className="stamp text-bolt border-bolt/60">V4V</span>}
         </>

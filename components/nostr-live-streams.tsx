@@ -31,7 +31,7 @@ const BoostModal = dynamic(
   () => import('./boost-modal').then((m) => m.BoostModal),
   { ssr: false },
 );
-import { LiveCard, LIVE_GRID } from './live-card';
+import { LiveCard, LIVE_ACTION, LIVE_GRID, LIVE_PLAY } from './live-card';
 import { CopyLinkButton } from './copy-link-button';
 import { fmtLiveTime } from '@/lib/format';
 import type { ProfileMetadata } from '@/lib/nostr/auth';
@@ -497,7 +497,7 @@ function StreamCard({
             // otherwise disable the only control that can stop the audio — while
             // it renders ❚❚ and keeps playing.
             disabled={(stream.status === 'planned' || !stream.streamUrl) && !(isCurrentStream && isPlaying)}
-            className="btn-mini disabled:opacity-60 disabled:cursor-not-allowed"
+            className={LIVE_PLAY}
             title={
               isCurrentStream && isPlaying
                 ? 'Pause'
@@ -529,7 +529,8 @@ function StreamCard({
             <button
               type="button"
               onClick={(e) => { e.stopPropagation(); onBoost(); }}
-              className="btn-bolt text-xs py-1 px-2 shrink-0 flex items-center gap-1"
+              // 44 x 44 below sm:, the row's height there (LIVE_PLAY).
+              className="btn-bolt text-xs py-1 px-2 shrink-0 flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0"
               title="Boost this stream"
               // REQUIRED, not decorative — `title` is not an accessible name, so
               // without this the button reads as unlabelled and its only content
@@ -548,7 +549,7 @@ function StreamCard({
           <CopyLinkButton
             url={liveHostShareUrl(streamHostPubkey(stream))}
             title="Copy link to this stream"
-            className="btn-mini"
+            className={LIVE_ACTION}
           />
         </>
       }

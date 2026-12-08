@@ -343,7 +343,12 @@ export function EpisodeDetailView() {
           <button
             type="button"
             onClick={handlePlay}
-            className={`h-11 w-full ${isThisPlaying ? 'btn-bolt-soft' : 'btn'}`}
+            // The player's filled white in every state, PLAY, RESUME and
+            // PAUSE: one look for Play across the app (UI review, 2026-12-08,
+            // finding 5). It was `.btn-bolt-soft`, a yellow outline, while this
+            // episode was the current one, which made BOOST beside it the
+            // stronger of the two. The word already says the state.
+            className="btn h-11 w-full"
             aria-label={isThisPlaying && isPlaying ? 'Pause' : isThisPlaying ? 'Resume' : saved ? `Resume at ${fmt(saved.t)}` : 'Play'}
           >
             {isThisPlaying && isPlaying ? '❚❚ PAUSE' : isThisPlaying ? '▶ RESUME' : saved ? `▶ RESUME ${fmt(saved.t)}` : '▶ PLAY'}
