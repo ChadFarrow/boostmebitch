@@ -59,6 +59,8 @@ const PATHS = [
   ['/livestream', null, true],
   ['/listen', 'upnext', false],
   ['/queue', 'upnext', false],
+  ['/music/most-favorited', 'music', false],
+  ['/podcasts/most-favorited', 'podcasts', false],
   ['/favorites', null, false],
   ['/downloads', null, false],
   ['/library', null, false],

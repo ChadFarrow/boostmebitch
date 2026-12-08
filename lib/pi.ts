@@ -497,6 +497,19 @@ async function fetchValueFeedIds(): Promise<Set<number>> {
  * Throws on a PI failure, so the whole refresh fails and is not cached.
  */
 async function batchHasValue(guids: readonly string[]): Promise<Map<string, boolean>> {
+  const out = new Map<string, boolean>();
+  for (const f of await batchFeedsByGuid(guids) as { podcastGuid?: unknown; valueBlock?: unknown }[]) {
+    if (typeof f?.podcastGuid === 'string') out.set(f.podcastGuid.toLowerCase(), hasValueBlock(f.valueBlock));
+  }
+  return out;
+}
+
+/**
+ * Podcast Index's raw feed records for these guids, from `/podcasts/batch/byguid`
+ * (`DEMU_BATCH_SIZE` a request, `PI_FANOUT` at a time). A guid PI does not hold is simply
+ * absent. Throws on a PI failure (a 429 too), so a caller can keep what it had.
+ */
+async function batchFeedsByGuid(guids: readonly string[]): Promise<unknown[]> {
   const chunks: string[][] = [];
   for (let i = 0; i < guids.length; i += DEMU_BATCH_SIZE) chunks.push(guids.slice(i, i + DEMU_BATCH_SIZE));
   const answers = await mapLimit(chunks, PI_FANOUT, async (chunk) => {
@@ -511,11 +524,19 @@ async function batchHasValue(guids: readonly string[]): Promise<Map<string, bool
     const data = JSON.parse(await readCappedText(res)) as { feeds?: unknown };
     return Array.isArray(data.feeds) ? data.feeds : [];
   });
-  const out = new Map<string, boolean>();
-  for (const feeds of answers) {
-    for (const f of feeds as { podcastGuid?: unknown; valueBlock?: unknown }[]) {
-      if (typeof f?.podcastGuid === 'string') out.set(f.podcastGuid.toLowerCase(), hasValueBlock(f.valueBlock));
-    }
+  return answers.flat();
+}
+
+/**
+ * guid (lower-cased) -> its show or album, for the guids Podcast Index holds (Most
+ * favorited, lib/most-favorited-server.ts). A guid PI does not hold is absent. Throws on
+ * a PI failure, so the caller keeps its last answer.
+ */
+export async function podcastsByGuids(guids: readonly string[]): Promise<Map<string, Podcast>> {
+  const out = new Map<string, Podcast>();
+  for (const f of await batchFeedsByGuid(guids)) {
+    const p = podcastFromPiFeed(f);
+    if (p?.podcastGuid) out.set(p.podcastGuid.toLowerCase(), p);
   }
   return out;
 }
