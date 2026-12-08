@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
-import { rateLimit } from '@/lib/rate-limit';
+import { rateLimit, spendLimit } from '@/lib/rate-limit';
+import { AUDIO_FULL_FILES_PER_MIN, AUDIO_REQUESTS_PER_MIN, audioCharge } from '@/lib/downloads/audio-limit';
 import { safeFetch } from '@/lib/safe-fetch';
 import { BRAND } from '@/lib/brand';
 import { getErrorMessage, httpUrl } from '@/lib/util';
@@ -54,11 +55,12 @@ export const maxDuration = 300;
 export const dynamic = 'force-dynamic';
 
 /**
- * Deliberately low. A download is a rare, deliberate act — six in a minute is
- * already someone hammering the button — and every request through here is
- * potentially MAX_DOWNLOAD_BYTES of our bandwidth, the one cost this route adds.
+ * Two limits per client, and `lib/downloads/audio-limit.ts` gives the reason for
+ * each number: this request count, asked before the host is, and a byte budget
+ * below, asked once the host states a length. The count alone was 6 a minute,
+ * and it refused the last four tracks of a ten-track album (2026-12-08).
  */
-const AUDIO_LIMIT_PER_MIN = 6;
+const AUDIO_LIMIT_PER_MIN = AUDIO_REQUESTS_PER_MIN;
 
 export async function GET(req: Request) {
   const limited = rateLimit(req, 'audio', AUDIO_LIMIT_PER_MIN);
@@ -125,6 +127,19 @@ export async function GET(req: Request) {
     }
     if (!upstream.body) {
       return NextResponse.json({ error: 'audio fetch failed' }, { status: 502 });
+    }
+    // THE BANDWIDTH BOUND: the bytes the host states, or a whole file when it
+    // states none (`audioCharge`), against AUDIO_FULL_FILES_PER_MIN whole files
+    // a minute per client. Asked only now, because only now is the length known.
+    const overBudget = spendLimit(
+      req,
+      'audio-bytes',
+      audioCharge(upstream.headers.get('content-length'), MAX_DOWNLOAD_BYTES),
+      AUDIO_FULL_FILES_PER_MIN * MAX_DOWNLOAD_BYTES,
+    );
+    if (overBudget) {
+      await upstream.body.cancel().catch(() => {});
+      return overBudget;
     }
 
     // The type, `nosniff`, `no-store` and the length all come from ONE builder
