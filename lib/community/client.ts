@@ -146,15 +146,43 @@ export async function fetchPlaylist(id: string): Promise<StoredPlaylist | null> 
   }
 }
 
-/** `owner` is a hex pubkey. `null` = could not load (never an empty list for a failure). */
-export async function fetchCommunityPlaylists(owner?: string): Promise<CommunityPlaylistSummary[] | null> {
+/**
+ * The list route's answer with the server's word on its store. `configured` is
+ * false ONLY when the route said `configured: false` (the deploy has no
+ * `COMMUNITY_DB_URL`), never for a failure. `owner` is a hex pubkey. `null` =
+ * could not load (never an empty list for a failure).
+ */
+export async function fetchCommunityPlaylistsState(
+  owner?: string,
+): Promise<{ playlists: CommunityPlaylistSummary[]; configured: boolean } | null> {
   try {
     const q = owner ? `?owner=${encodeURIComponent(owner)}` : '';
     const r = await fetch(`${PLAYLISTS_PATH}${q}`, { cache: 'no-store' });
     if (!r.ok) return null;
-    const j = (await r.json()) as { playlists?: CommunityPlaylistSummary[] };
-    return Array.isArray(j.playlists) ? j.playlists : null;
+    const j = (await r.json()) as { playlists?: CommunityPlaylistSummary[]; configured?: unknown };
+    return Array.isArray(j.playlists) ? { playlists: j.playlists, configured: j.configured !== false } : null;
   } catch {
     return null;
   }
+}
+
+/** `owner` is a hex pubkey. `null` = could not load (never an empty list for a failure). */
+export async function fetchCommunityPlaylists(owner?: string): Promise<CommunityPlaylistSummary[] | null> {
+  return (await fetchCommunityPlaylistsState(owner))?.playlists ?? null;
+}
+
+/**
+ * The owner `communityStoreOff` asks about. No secp256k1 public key is all zeros,
+ * so no playlist can be owned by it: the ask costs a store one empty query,
+ * never the whole list.
+ */
+const NO_OWNER = '0'.repeat(64);
+
+/**
+ * True only when the server says this deploy has no store (`configured: false`).
+ * A failed ask is false, so the server stays the one that refuses a save: a
+ * wrong "off" here would stop every save on a site that has its database.
+ */
+export async function communityStoreOff(): Promise<boolean> {
+  return (await fetchCommunityPlaylistsState(NO_OWNER))?.configured === false;
 }

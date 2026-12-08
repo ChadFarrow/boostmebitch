@@ -97,6 +97,9 @@ and a dev server started with its env on the command line, never in `.env.local`
   `127.0.0.1` or `[::1]` (a DNS name that resolves there too), or a database URL with a `host` or
   `hostaddr` parameter, ends the run with exit 2 before the first request. A new script that writes
   playlists uses the same two helpers.
+- **No-database half.** Restart the server without `COMMUNITY_DB_URL` (the switch still on), then run
+  `node scripts/e2e-community-ui.mjs --nodb`: the maker and `/playlists` say saving is off, and
+  PUBLISH signs and sends nothing. It is how alpha runs until its database is set (docs/ops.md).
 - **Switch-off half.** Restart the server without `NEXT_PUBLIC_COMMUNITY_PLAYLISTS=on`, then run
   `node scripts/e2e-community-api.mjs --off` and `node scripts/e2e-community-ui.mjs --off`.
 - **Network.** The UI script seeds its 12 songs from live Podcast Index data, so it needs the internet.

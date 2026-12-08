@@ -32,7 +32,11 @@ export async function GET(req: Request) {
   if (limited) return limited;
   if (!COMMUNITY_PLAYLISTS_ON) return NOT_FOUND();
   return withErrorHandling(async () => {
-    if (!communityStoreConfigured()) return NextResponse.json({ playlists: [] }, { headers: NO_STORE });
+    // `configured: false` is the server's word that this deploy has NO store (no
+    // `COMMUNITY_DB_URL`: alpha until Chad sets it), so the maker and /playlists
+    // say saving is off instead of showing "0 playlists" or failing a save.
+    // Only this answer carries it; a store that answers carries nothing.
+    if (!communityStoreConfigured()) return NextResponse.json({ playlists: [], configured: false }, { headers: NO_STORE });
     const owner = new URL(req.url).searchParams.get('owner');
     if (owner !== null && !HEX64.test(owner)) {
       return NextResponse.json({ error: 'invalid owner' }, { status: 400 });

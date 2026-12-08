@@ -8,6 +8,9 @@
 //   NEXT_PUBLIC_COMMUNITY_FEED_ORIGIN=http://localhost:3123 npm run dev -- -p 3123
 // APP_URL overrides the server, on this machine only (scripts/local-target.mjs).
 //
+// The NO-DATABASE half (the switch on, no store: alpha until its COMMUNITY_DB_URL is set) is
+// a third run, against the same dev server command WITHOUT COMMUNITY_DB_URL:
+//   node scripts/e2e-community-ui.mjs --nodb
 // The switch-OFF half is a second run against a second server, in two commands:
 //   1. the same dev server command WITHOUT NEXT_PUBLIC_COMMUNITY_PLAYLISTS=on
 //   2. node scripts/e2e-community-ui.mjs --off
@@ -23,6 +26,7 @@ import { finalizeEvent, generateSecretKey, getPublicKey, nip19 } from 'nostr-too
 import { getToken } from 'nostr-tools/nip98';
 
 const OFF = process.argv.includes('--off'); // run against a dev server started WITHOUT the switch
+const NODB = process.argv.includes('--nodb'); // the switch ON, and no COMMUNITY_DB_URL
 const APP = localAppUrl('http://localhost:3123');
 await requireApp(APP, `Nothing is serving ${APP}. Start the dev server (see the top of this file).`);
 
@@ -34,6 +38,7 @@ const sk2 = generateSecretKey();
 const pk2 = getPublicKey(sk2);
 const npub2 = nip19.npubEncode(pk2);
 let cur = { sk, pk };
+let signCalls = 0; // every signEvent the fake signer was asked for
 // A fresh fake client address per run, so the 6-writes-a-minute limit never makes a run wait.
 let IP = `10.77.${Math.floor(Math.random() * 250)}.${Math.floor(Math.random() * 250) + 1}`;
 const published = []; // every event that reached the LOCAL relay
@@ -58,7 +63,7 @@ page.on(async (m) => {
   let out, err = null;
   try {
     if (fn === 'getPublicKey') out = cur.pk;
-    else if (fn === 'signEvent') out = finalizeEvent(args[0], cur.sk);
+    else if (fn === 'signEvent') { signCalls++; out = finalizeEvent(args[0], cur.sk); }
     else err = `no such method ${fn}`;
   } catch (e) { err = String(e?.message ?? e); }
   await js(`window.__bmbResolve(${JSON.stringify(rid)}, ${JSON.stringify({ out, err })})`);
@@ -180,6 +185,62 @@ if (OFF) {
   const adminRes = await fetch(`${APP}/admin`);
   const adminHtml = await adminRes.text();
   t.equal('off: /admin with ADMIN_NPUBS is 200 with ONE tab, DeMu', [adminRes.status, (adminHtml.match(/role="tab"/g) ?? []).length, /role="tab"[^>]*>DeMu</.test(adminHtml)], [200, 1, true]);
+  console.log(`\n${t.count - t.fails}/${t.count} passed`);
+  await exit(t.fails ? 1 : 0);
+}
+
+if (NODB) {
+  // Chad, 2026-12-08: alpha shows every screen, and a feature still missing its secret
+  // says so, never "0 playlists" or a failed save. The server's word is the list
+  // route's `configured: false`; the maker then signs and sends nothing.
+  console.log('--- NODB. switch on, no store: saving is off, said on the maker and on /playlists (390 x 844) ---');
+  const listRes = await fetch(`${APP}/api/community-playlists`).then((r) => r.json()).catch(() => null);
+  t.equal('the list route says it has no store', listRes, { playlists: [], configured: false });
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: `
+    (() => { window.__cpWrites = 0; const f = window.fetch; window.fetch = (u, i) => { if (String(u).includes('/api/community-playlists') && i?.method && i.method !== 'GET') window.__cpWrites++; return f(u, i); }; })();
+  ` });
+  const OFF_LINE = 'Saving playlists is off on this site for now. Your playlist stays on this device.';
+
+  // Signed in: a complete playlist, PUBLISH, and the signer is never asked.
+  await signedIn();
+  await js(`localStorage.setItem('bmb:fav_privacy:${npub}', 'public'); 1`);
+  await seed(draft(), labels);
+  await go('/playlists/make');
+  t.ok('signed in: the form shows the twelve songs', await waitFor(`document.querySelectorAll('[data-song-row]').length === 12`, 30000));
+  t.ok('the maker says saving is off, above the form', await waitFor(`/^Saving playlists is off on this site for now\\./.test(document.querySelector('[data-testid=saving-off]')?.innerText ?? '')`, 10000));
+  t.ok('a complete playlist: no reason line', await waitFor(`!document.querySelector('[data-testid=why-blocked]')`, 20000));
+  t.ok('PUBLISH answers with the off line', (await click(byText('PUBLISH'))) && await waitFor(`document.querySelector('[data-testid=refusals]')?.innerText === ${JSON.stringify(OFF_LINE)}`, 10000),
+    await js(`document.querySelector('[data-testid=refusals]')?.innerText ?? '(none)'`));
+  t.equal('...the signer was never asked', signCalls, 0);
+  t.equal('...and nothing was sent to the store', await js(`window.__cpWrites`), 0);
+  t.equal('...the playlist stays on this device', (await stored())?.draft.songs.length, 12);
+  t.ok('...no Published screen', await js(`!/published/i.test(document.querySelector('h1, h2')?.textContent ?? '')`));
+  t.ok('maker: no horizontal overflow', await overflowFree());
+
+  // Signed out: I DON'T HAVE NOSTR goes the same way, and sends nothing.
+  await js(`(() => { localStorage.clear(); return 1; })()`);
+  await seedGuest(draft(), labels);
+  await go('/playlists/make');
+  t.ok('signed out: the :guest draft comes back', await waitFor(`document.querySelectorAll('[data-song-row]').length === 12`, 30000));
+  t.ok('signed out: the off line shows too', await waitFor(`!!document.querySelector('[data-testid=saving-off]')`, 10000));
+  await waitFor(`document.querySelector('[data-start-choice]')`, 10000);
+  await click(`document.querySelector('[data-start-choice]')?.closest('[role=dialog]')?.querySelector('button[aria-label=Close]')`);
+  await waitFor(`!document.querySelector('[role=dialog]')`, 3000);
+  t.ok('PUBLISH with no choice made still asks first', (await click(byText('PUBLISH'))) && await waitFor(`document.querySelector('[data-start-choice]')`, 5000));
+  t.ok('I DON\'T HAVE NOSTR then answers with the off line',
+    (await click(`document.querySelector('[data-start-guest]')`))
+    && await waitFor(`document.querySelector('[data-testid=refusals]')?.innerText === ${JSON.stringify(OFF_LINE)}`, 10000),
+    await js(`document.querySelector('[data-testid=refusals]')?.innerText ?? '(none)'`));
+  t.equal('...and nothing was sent to the store', await js(`window.__cpWrites`), 0);
+
+  // /playlists: this app's group names itself, links the maker, and says saving is off, never "0 playlists".
+  await go('/playlists');
+  const here = `document.querySelector('[data-playlist-app="here"]')`;
+  t.ok('/playlists: the group for this app is there', await waitFor(`${here}`, 30000));
+  t.ok('...it says saving is off', await waitFor(`${here}?.querySelector('[data-testid=store-off]')?.innerText === 'Saving playlists is off on this site for now, so none show here.'`, 30000));
+  t.ok('...with no count and no "could not be loaded" line', await js(`!/\\d+ playlists?\\b/i.test(${here}.innerText) && !${here}.querySelector('[data-testid=store-down]')`), await js(`${here}.innerText`));
+  t.equal('...and its maker link', await js(`${here}.querySelector('a[data-make-playlist]')?.getAttribute('href')`), '/playlists/make');
+  t.ok('/playlists: no horizontal overflow', await overflowFree());
   console.log(`\n${t.count - t.fails}/${t.count} passed`);
   await exit(t.fails ? 1 : 0);
 }
