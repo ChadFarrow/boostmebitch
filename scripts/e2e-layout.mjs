@@ -37,7 +37,7 @@
 // Each section names the change it catches; the proofs that it bites are in the
 // PR body (a bare prefix in `tabForPath`, a setter that stops notifying, and
 // '/favorites' dropped from the worker's precache list; for the Saved pages, a
-// section count that differs from /favorites under the filter its ALL opens).
+// list that draws only the page's first row of tiles).
 import http from 'node:http';
 import { WebSocketServer } from 'ws';
 import { generateSecretKey, getPublicKey, nip19 } from 'nostr-tools';
@@ -728,7 +728,10 @@ if (runs(7)) {
   // WCAG 2.5.8. A tab or switch link under 24px is a miss a thumb pays for.
   const SWITCH = 'nav[aria-label="Main"] a, nav[aria-label="Library"] a, nav[aria-label="Music"] a, nav[aria-label="Podcasts"] a, [data-saved-page] a, [data-saved-page] button';
   await seed({ ...GUEST_SIX, ...SAVED });
-  for (const path of ['/', '/music', '/music/for-you', '/music/most-favorited', '/music/saved', '/podcasts', '/podcasts/most-favorited', '/podcasts/recommended', '/podcasts/saved', '/demu', '/listen', '/favorites', '/downloads', '/playlists']) {
+  // The Saved pages' whole lists too: every tile and the "← saved" link.
+  const LISTS = ['/music/saved?list=music&split=feeds', '/music/saved?list=music&split=items', '/music/saved?list=musicl&split=feeds',
+    '/podcasts/saved?list=podcast&split=feeds', '/podcasts/saved?list=podcast&split=items', '/podcasts/saved?list=downloaded'];
+  for (const path of ['/', '/music', '/music/for-you', '/music/most-favorited', '/music/saved', '/podcasts', '/podcasts/most-favorited', '/podcasts/recommended', '/podcasts/saved', '/demu', '/listen', '/favorites', '/downloads', '/playlists', ...LISTS]) {
     await go(path);
     await wait(800);
     const m = await js(`(() => {
@@ -851,16 +854,28 @@ if (runs(8)) {
         && document.querySelector('nav[aria-label="Podcasts"] a[aria-current="page"]')?.textContent?.trim() === 'Saved'
         && document.querySelector('[data-saved-section]')?.getAttribute('data-saved-section') === 'podcasts-downloaded'`, 15000), true);
 
+    // DOWNLOADED's ALL opens its whole list on the same page: offline, the
+    // router's fetch fails and the worker serves '/podcasts/saved' by its path.
+    await js(`document.querySelector('[data-saved-section="podcasts-downloaded"] a[data-saved-all]')?.click(); true`);
+    t.equal('...and its ALL opens the DOWNLOADED list there, not the home shell',
+      await until(`location.pathname === '/podcasts/saved' && location.search === '?list=downloaded'
+        && !!document.querySelector('[data-saved-list="downloaded"]')
+        && document.querySelector('nav[aria-label="Podcasts"] a[aria-current="page"]')?.textContent?.trim() === 'Saved'`, 15000), true);
+
     for (const [path, nav, want] of [['/music/saved', 'Music', 'Saved'], ['/podcasts/saved', 'Podcasts', 'Saved'], ['/favorites', 'Library', 'Favorites']]) {
       await send('Page.navigate', { url: `${OFFLINE_APP}${path}` });
       t.equal(`a direct load of ${path} offline opens its own page, with the ${nav} switch`,
         await until(`location.pathname === '${path}' && document.querySelector('nav[aria-label="${nav}"] a[aria-current="page"]')?.textContent?.trim() === '${want}'`, 15000), true);
     }
     // A Saved page's ALL link carries a query, so it never matches the
-    // precached '/favorites' exactly; the worker must serve that document,
-    // not the home shell (code review of #852).
+    // precached '/music/saved' exactly; the worker must serve that document,
+    // not the home shell. The same for '/favorites?tab=' (code review of #852).
+    await send('Page.navigate', { url: `${OFFLINE_APP}/music/saved?list=music&split=feeds` });
+    t.equal('a direct load of an ALL list offline (/music/saved?list=…) opens that list, not the home shell',
+      await until(`location.pathname === '/music/saved' && !!document.querySelector('[data-saved-list="music|feeds"]')
+        && document.querySelector('nav[aria-label="Music"] a[aria-current="page"]')?.textContent?.trim() === 'Saved'`, 15000), true);
     await send('Page.navigate', { url: `${OFFLINE_APP}/favorites?tab=music&split=feeds` });
-    t.equal('an ALL link offline (/favorites?tab=…) opens /favorites, not the home shell',
+    t.equal('a link with a query offline (/favorites?tab=…) opens /favorites, not the home shell',
       await until(`location.pathname === '/favorites' && document.querySelector('nav[aria-label="Library"] a[aria-current="page"]')?.textContent?.trim() === 'Favorites'`, 15000), true);
     await js(`[...document.querySelectorAll('nav[aria-label="Library"] a')].find((a) => a.getAttribute('href') === '/downloads')?.click(); true`);
     t.equal('...and Downloaded opens /downloads from /favorites',
@@ -908,11 +923,11 @@ if (runs(9)) {
 if (runs(10)) {
   section('10. Music › Saved and Podcasts › Saved');
   // ---------------------------------------------------------------------------
-  // Catches a favorite on the wrong page, a section count that differs from
-  // /favorites under the filter its ALL opens (the preset not applied, or a
-  // different grouping), a tile that does not open its show or comes back
-  // elsewhere, the +N chip, the empty states, and a Saved page that clears
-  // the Podcasts badge.
+  // Catches a favorite on the wrong page, an ALL that opens the old
+  // /favorites page or a list with a count other than its section's, a list
+  // that draws only the page's first row, a tile that does not open its show
+  // or comes back elsewhere, the +N chip, the empty states, and a Saved page
+  // that clears the Podcasts badge.
   const SECTIONS = `[...document.querySelectorAll('[data-saved-section]')].map((e) => [e.getAttribute('data-saved-section'), Number(e.getAttribute('data-saved-count'))])`;
   await seed(SAVED);
   await go('/music/saved');
@@ -925,9 +940,9 @@ if (runs(10)) {
   const POD_WANT = [['podcast|feeds', 4], ['podcast|items', 2], ['video|feeds', 1], ['podcasts-downloaded', 0]];
   t.equal('Podcasts › Saved: shows 4, episodes 2, video 1, then DOWNLOADED at 0 (online: last)',
     await until(`JSON.stringify(${SECTIONS}) === ${JSON.stringify(JSON.stringify(POD_WANT))}`, 20000) && await js(SECTIONS), POD_WANT);
-  t.equal('...DOWNLOADED at 0 still links to /downloads',
+  t.equal('...DOWNLOADED at 0 still links to its list (the DELETE AFTER PLAYING switch is there)',
     await js(`(() => { const a = document.querySelector('[data-saved-section="podcasts-downloaded"] a[data-saved-all]'); return a && [a.getAttribute('href'), a.textContent.trim()]; })()`),
-    ['/downloads', 'downloads →']);
+    ['/podcasts/saved?list=downloaded', 'downloads →']);
   t.equal('...and the footer link to All favorites', await js(`document.querySelector('[data-saved-all-favorites]')?.getAttribute('href')`), '/favorites');
   t.equal('each ALL link is named for its list, not "ALL N →" alone',
     await js(`[...document.querySelectorAll('a[data-saved-all]')].map((a) => a.getAttribute('aria-label'))`),
@@ -942,28 +957,66 @@ if (runs(10)) {
     await until(`!location.search && JSON.parse(localStorage.getItem('bmb:fav_view')).tab === 'podcast' ? JSON.parse(localStorage.getItem('bmb:fav_view')) : null`, 10000),
     { tab: 'podcast', sort: 'az', split: 'all' });
 
-  // Every ALL → lands on /favorites with its filter on, and /favorites counts
-  // the same number under it. A tab reload between, so each preset is the URL's.
-  for (const [page, want] of [['/music/saved', MUSIC_WANT], ['/podcasts/saved', POD_WANT]]) {
+  // Every ALL → opens that section's whole list on the same Saved page (Chad,
+  // 2026-12-08: "a page that just has the albums and not the old library
+  // page"): N entries drawn, every one visible, the Saved switch still lit, a
+  // way back, and none of /favorites' controls. A tab reload between.
+  const LIST_STATE = (nav) => `(() => {
+    const l = document.querySelector('[data-saved-list]');
+    if (!l) return null;
+    const lis = [...l.querySelectorAll('ul > li')];
+    return {
+      list: l.getAttribute('data-saved-list'),
+      count: Number(l.getAttribute('data-saved-count')),
+      drawn: lis.length,
+      visible: lis.filter((li) => li.getBoundingClientRect().height > 0).length,
+      lit: document.querySelector('nav[aria-label="${nav}"] a[aria-current="page"]')?.textContent?.trim(),
+      back: l.querySelector('a[data-saved-back]')?.getAttribute('href'),
+      old: !!document.querySelector('nav[aria-label="Library"], input[aria-label="Filter favorites"], [data-saved-list] button[aria-haspopup="menu"]'),
+    }; })()`;
+  for (const [page, want, nav] of [['/music/saved', MUSIC_WANT, 'Music'], ['/podcasts/saved', POD_WANT, 'Podcasts']]) {
     for (const [id, n] of want) {
-      if (id === 'artists' || id.endsWith('-downloaded')) continue;
+      if (id === 'artists') continue;
       await go(page);
       await until(`!!document.querySelector('[data-saved-section="${id}"] a[data-saved-all]')`, 20000);
       await js(`document.querySelector('[data-saved-section="${id}"] a[data-saved-all]').click(); true`);
-      const [tab, split] = id.split('|');
-      const landed = await until(`(() => {
-        if (location.pathname !== '/favorites') return null;
-        const v = JSON.parse(localStorage.getItem('bmb:fav_view') ?? '{}');
-        const trig = document.querySelector('input[aria-label="Filter favorites"]')?.parentElement?.querySelector('button[aria-haspopup="menu"]');
-        // The trigger reads "<label><count>▾".
-        const num = Number((trig?.textContent ?? '').match(/(\\d+)\\D*$/)?.[1] ?? NaN);
-        // The params are dropped once applied, so a reload keeps a later choice.
-        return v.tab === '${tab}' && v.split === '${split}' && num === ${n} && !location.search ? [v.tab, v.split, num] : null; })()`, 20000);
-      t.equal(`${page} ${id} · ${n}: ALL opens /favorites filtered to it, and it counts ${n} there too`, landed, [tab, split, n]);
+      const [medium, split] = id.split('|');
+      const search = id.endsWith('-downloaded') ? '?list=downloaded' : `?list=${encodeURIComponent(medium)}&split=${split}`;
+      await until(`location.pathname === '${page}' && location.search === '${search}' && ${LIST_STATE(nav)}?.count === ${n}`, 20000);
+      const st = await js(LIST_STATE(nav));
+      const listId = id.endsWith('-downloaded') ? 'downloaded' : id;
+      t.equal(`${page} ${id} · ${n}: ALL opens ${page}${search}, ${n} drawn and visible, Saved lit, a way back, no /favorites controls`,
+        st && [st.list, st.count, id.endsWith('-downloaded') ? n : st.drawn, id.endsWith('-downloaded') ? n : st.visible, st.lit, st.back, st.old],
+        [listId, n, n, n, 'Saved', page, false]);
     }
   }
 
+  // A long list draws every tile at phone width: the page shows one row of 4,
+  // the list all of them. Twelve more albums than the library has.
+  const many = Array.from({ length: 12 }, (_, k) => ({ ...album(20 + k), addedAt: 1700000001000 + k }));
+  await seed({ ...SAVED, 'bmb:favorites:guest': { ...SAVED['bmb:favorites:guest'], ...favs(many) } });
+  await go('/music/saved');
+  t.equal('14 albums: the page draws 8 tiles and shows 4 at 390px',
+    await until(`(() => { const lis = [...document.querySelectorAll('[data-saved-section="music|feeds"] li')];
+      return lis.length === 8 ? [lis.length, lis.filter((li) => li.getBoundingClientRect().height > 0).length] : null; })()`, 20000), [8, 4]);
+  await go('/music/saved?list=music&split=feeds');
+  t.equal('...its list draws and shows all 14, newest first',
+    await until(`(() => { const st = ${LIST_STATE('Music')}; return st?.drawn === 14 ? [st.drawn, st.visible, document.querySelector('[data-saved-list] li')?.textContent.includes('Layout Album 31')] : null; })()`, 20000),
+    [14, 14, true]);
+
+  // A list the library does not hold, or a value that is no medium: "nothing
+  // here", once the read is known, and the value is never written on the page.
+  await go('/music/saved?list=zz-no-such-medium&split=feeds');
+  t.equal('an unknown list says "Nothing saved here now." and does not echo the value',
+    await until(`/Nothing saved here now/.test(document.querySelector('[data-saved-list]')?.innerText ?? '') && !document.body.innerText.includes('zz-no-such-medium')`, 15000), true);
+  await go('/podcasts/saved?list=music&split=feeds');
+  t.equal('...and so does a Music list asked for on Podcasts › Saved',
+    await until(`/Nothing saved here now/.test(document.querySelector('[data-saved-list]')?.innerText ?? '')`, 15000), true);
+  await go(`/music/saved?list=${'x'.repeat(600)}&split=feeds`);
+  t.equal('...an over-long ?list= is the Saved page itself', await until(`!!document.querySelector('[data-saved-section]') && !document.querySelector('[data-saved-list]')`, 15000), true);
+
   // A tile opens its show on Home, and the show's back control comes back here.
+  await seed(SAVED);
   await go('/podcasts/saved');
   await until(`!!document.querySelector('[data-saved-section="podcast|feeds"] li button')`, 20000);
   await js(`document.querySelector('[data-saved-section="podcast|feeds"] li button').click(); true`);
@@ -971,6 +1024,20 @@ if (runs(10)) {
     await until(`location.pathname === '/' && [...document.querySelectorAll('button, a')].some((b) => /back to saved/.test(b.textContent))`, 15000), true);
   await js(`[...document.querySelectorAll('button, a')].find((b) => /back to saved/.test(b.textContent))?.click(); true`);
   t.equal('...and back lands on Podcasts › Saved', await until(`location.pathname === '/podcasts/saved'`, 15000), true);
+
+  // From a whole list, the show's back control names the list and returns to
+  // it, query and all; "← saved" there goes to the Saved page.
+  await go('/podcasts/saved?list=podcast&split=feeds');
+  await until(`!!document.querySelector('[data-saved-list="podcast|feeds"] li button')`, 20000);
+  await js(`document.querySelector('[data-saved-list="podcast|feeds"] li button').click(); true`);
+  t.equal('a tile on the shows list opens the show, with "← back to shows"',
+    await until(`location.pathname === '/' && [...document.querySelectorAll('button, a')].some((b) => /back to shows/.test(b.textContent))`, 15000), true);
+  await js(`[...document.querySelectorAll('button, a')].find((b) => /back to shows/.test(b.textContent))?.click(); true`);
+  t.equal('...and back lands on the shows list',
+    await until(`location.pathname === '/podcasts/saved' && location.search === '?list=podcast&split=feeds' && !!document.querySelector('[data-saved-list="podcast|feeds"]')`, 15000), true);
+  await js(`document.querySelector('a[data-saved-back]').click(); true`);
+  t.equal('...whose "← saved" opens Podcasts › Saved',
+    await until(`location.pathname === '/podcasts/saved' && !location.search && !!document.querySelector('[data-saved-section="podcast|feeds"]')`, 15000), true);
 
   // Ten followed artists: eight chips and +2, which shows the rest in place.
   await seed({ 'bmb:artists:guest': Object.fromEntries(Array.from({ length: 10 }, (_, k) => [guid('lart', k + 1), FOLLOW(k + 1)])) });

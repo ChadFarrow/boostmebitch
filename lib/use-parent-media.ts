@@ -52,6 +52,19 @@ export function useParentFeeds(
   rows: FavoriteEpisode[],
   wants: (r: FavoriteEpisode) => boolean,
 ): ReadonlyMap<string, ParentFeed> {
+  return useParentFeedsState(rows, wants).parents;
+}
+
+/**
+ * `useParentFeeds`, plus `settled`: every parent it was asked about has been
+ * answered (found, absent, or the ask failed). A Saved list grouped by the
+ * parents' medium may say "nothing here" only then: before, a single whose
+ * medium is its album's is on no list yet (components/saved-page.tsx).
+ */
+export function useParentFeedsState(
+  rows: FavoriteEpisode[],
+  wants: (r: FavoriteEpisode) => boolean,
+): { parents: ReadonlyMap<string, ParentFeed>; settled: boolean } {
   const key = useMemo(() => {
     const wanted = new Set<string>();
     for (const r of rows) {
@@ -60,12 +73,24 @@ export function useParentFeeds(
     return [...wanted].sort().join(',');
   }, [rows, wants]);
   const [parents, setParents] = useState<ReadonlyMap<string, ParentFeed>>(() => new Map());
+  // The `key` whose answer is in: `settled` compares it, so a new key is
+  // unsettled from its first render, with no effect in between.
+  const [answered, setAnswered] = useState('');
 
   useEffect(() => {
     if (!key) return;
     const guids = key.split(',');
     let cancelled = false;
     void (async () => {
+      try {
+        await answer(guids);
+      } finally {
+        if (!cancelled) setAnswered(key);
+      }
+    })();
+    return () => { cancelled = true; };
+
+    async function answer(guids: string[]) {
       await warmPodcastCache(guids);
       const found = await mapLimit(guids, PI_FANOUT, async (guid) => {
         try {
@@ -87,11 +112,10 @@ export function useParentFeeds(
         }
         return next ?? prev;
       });
-    })();
-    return () => { cancelled = true; };
+    }
   }, [key]);
 
-  return parents;
+  return { parents, settled: !key || answered === key };
 }
 
 /** An item row's medium for grouping: its own, else its parent feed's. */
