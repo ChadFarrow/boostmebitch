@@ -205,6 +205,16 @@ await round('phone 390×844');
 console.log('\n  the PLAYLIST stamp and the /demu badge (phone)');
 await go('/');
 await until(`!!document.querySelector('${TRIGGER}')`, 20000);
+// Warm the playlist roster first. A cold roster answers its first search with
+// no playlist lane BY DESIGN (`ROSTER_COLD_WAIT_MS`, lib/pi.ts: "a lane that is
+// missing once"), and under `next dev` every route compile re-evaluates
+// lib/pi.ts, so the pages this run opened left it cold: the one search below
+// then showed "0 PLAYLISTS" with nothing wrong in the stamp it is here to check.
+for (let i = 0; i < 10; i++) {
+  const n = await js(`fetch('/api/search?q=music&type=playlist').then((r) => r.json()).then((d) => d.feeds?.length ?? 0, () => 0)`);
+  if (n > 0) break;
+  await wait(2000);
+}
 // Typed too soon after the load, the text lands before React has taken the
 // input over, and no search runs from it.
 await wait(1500);
