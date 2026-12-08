@@ -226,6 +226,10 @@ those, and a new script imports it rather than pasting a twelfth copy:
   Five scripts spelled it `[aria-label="Open fullscreen player"]`; #443 took
   that label off the bar with its `role="button"` (docs/ui.md), and all five
   went red together, reading as five unrelated app faults.
+- **A press goes to a button with a box (`getClientRects().length > 0`).** A JS
+  `el.click()` also fires on a button inside a `hidden` half of the wallet card
+  (#806), which no person can press: `e2e:sparkretired` pressed Disconnect on
+  the first screen for a week before it opened "Wallet settings" first (#743).
 
 **Two scripts measure memory, and they run on Linux only.** `e2e:dlmemory`
 (the app, Chrome) and `e2e:dlprobe` (the two storage paths with no app, Chrome

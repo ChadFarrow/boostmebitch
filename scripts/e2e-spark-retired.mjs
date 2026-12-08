@@ -283,7 +283,9 @@ async function closeWallet() {
   await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
   await page.until(`!document.querySelector('[role="dialog"]')`, 3000);
 }
-const BUTTON = (text) => `[...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent.trim() === ${JSON.stringify(text)})`;
+// A button a person can press: one with a box. A JS click reaches a button in a
+// `hidden` half of the wallet card too (#806), which no person can.
+const BUTTON = (text) => `[...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent.trim() === ${JSON.stringify(text)} && b.getClientRects().length > 0)`;
 async function click(text, ms = 10000) {
   if (!(await page.until(`!!(${BUTTON(text)}) && !(${BUTTON(text)}).disabled`, ms))) return false;
   await js(`(() => { (${BUTTON(text)}).click(); return 1; })()`);
@@ -487,8 +489,13 @@ async function openedAtSignIn(acct, backup, extra) {
   t.ok('...from the backup put there', decrypted.includes(backup.content));
   return up;
 }
+// Disconnect is on the "Wallet settings" screen (#806), as a person reaches it:
+// the row first, then the button.
+const SETTINGS_ROW = `document.querySelector('[role="dialog"] [data-wallet-row="settings"]')`;
 async function pressDisconnect() {
   await openWallet();
+  if (!(await page.until(`!!${SETTINGS_ROW}`, 10000))) return false;
+  await js(`(() => { ${SETTINGS_ROW}.click(); return 1; })()`);
   return click('Disconnect');
 }
 
