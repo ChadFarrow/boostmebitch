@@ -26,9 +26,15 @@ import {
   type SparkFailure,
 } from '@/lib/v4v/spark';
 import {
+  decryptSparkBackup,
   fetchEncryptedMnemonicDetailed,
+  forgetSparkBackup,
   publishEncryptedMnemonic,
+  readSparkBackup,
+  recordSparkBackup,
 } from '@/lib/nostr';
+import { isRetiredBackup } from '@/lib/nostr/spark-backup-state';
+import { markSparkBackup } from '@/lib/spark-backup-tag';
 import { backupOverwriteVerdict, type BackupOverwrite } from '@/lib/nostr/read-trust';
 import { getErrorMessage, sparkFailureCause } from '@/lib/util';
 
@@ -95,6 +101,7 @@ export function SparkWallet({ mode, onConnected, onDisconnected, part = 'main', 
   // This page load found the account's backup retired and left it down (#736).
   const retiredHere = useApp((s) => !!identity && s.sparkRetiredFor === identity.npub);
   const setSparkRetiredFor = useApp((s) => s.setSparkRetiredFor);
+  const setSparkTagNote = useApp((s) => s.setSparkTagNote);
   const [internalMode, setInternalMode] = useState<InternalMode>('idle');
   const [draftMnemonic, setDraftMnemonic] = useState<string | null>(null);
   const [confirmed, setConfirmed] = useState(false);
@@ -169,12 +176,16 @@ export function SparkWallet({ mode, onConnected, onDisconnected, part = 'main', 
     setInternalMode('busy'); setErr(null);
     try {
       storage.sparkOptOut.clear(identity?.npub);
+      // A new seed: whatever backup this device recorded is not its own. The
+      // publish records the new one once a relay holds it (#736).
+      forgetSparkBackup(identity.npub);
       await publishEncryptedMnemonic(identity, draftMnemonic);
       await sparkInitFromMnemonic({ mnemonic: draftMnemonic, ownerPubkey: identity.pubkey });
       setDraftMnemonic(null);
       setConfirmed(false);
       setInternalMode('idle');
       setSparkRetiredFor(null);
+      setSparkTagNote(null);
       onConnected?.();
     } catch (e) {
       // A failed init is already on screen as <SparkFailureNotice>; say it once.
@@ -196,8 +207,11 @@ export function SparkWallet({ mode, onConnected, onDisconnected, part = 'main', 
     setInternalMode('restoring');
     try {
       storage.sparkOptOut.clear(identity?.npub);
-      const { mnemonic: m, trustworthy } = await fetchEncryptedMnemonicDetailed(identity, 'user-initiated');
-      if (!m) {
+      // The event and the seed both: the event is what this device records as
+      // its wallet's backup, and what says whether it was retired (#736).
+      const { event, trustworthy } = await readSparkBackup(identity);
+      const m = await decryptSparkBackup(identity, event, 'user-initiated');
+      if (!m || !event) {
         // An empty read is "no backup" only when the relays reliably answered.
         setErr(
           trustworthy
@@ -210,6 +224,15 @@ export function SparkWallet({ mode, onConnected, onDisconnected, part = 'main', 
       await sparkInitFromMnemonic({ mnemonic: m, ownerPubkey: identity.pubkey });
       setInternalMode('idle');
       setSparkRetiredFor(null);
+      setSparkTagNote(null);
+      // The wallet is open from exactly this event, so it is this device's
+      // backup. A retired one is turned back on for everyone: OnlyBoosts and
+      // the other devices then open it again, as this press asked (#736). Not
+      // waited for: on a phone signer the signature is a prompt.
+      if (sparkSeedIsActive(m)) {
+        recordSparkBackup(identity.npub, event);
+        if (isRetiredBackup(event)) void markSparkBackup(identity, false);
+      }
       onConnected?.();
     } catch (e) {
       setErr(sparkFailureIs(e) ? null : getErrorMessage(e, 'failed to restore wallet'));
@@ -239,6 +262,10 @@ export function SparkWallet({ mode, onConnected, onDisconnected, part = 'main', 
       }
       storage.sparkOptOut.clear(identity?.npub);
       setUnbacked(null);
+      // A pasted seed has no backup until the publish below lands, and that
+      // publish records it. Until then no backup on Nostr is this wallet's, so
+      // a Disconnect must not retire the one this device recorded before (#736).
+      forgetSparkBackup(identity.npub);
       await sparkInitFromMnemonic({ mnemonic: trimmed, ownerPubkey: identity.pubkey });
       // Back up so silent auto-restore works on the next load. Non-fatal: the
       // wallet is already up and the user holds the seed they just pasted, so
@@ -260,6 +287,7 @@ export function SparkWallet({ mode, onConnected, onDisconnected, part = 'main', 
       setPasteSeed('');
       setInternalMode('idle');
       setSparkRetiredFor(null);
+      setSparkTagNote(null);
       if (backedUp) {
         onConnected?.();
       } else {
@@ -277,6 +305,10 @@ export function SparkWallet({ mode, onConnected, onDisconnected, part = 'main', 
     await sparkDisconnect();
     storage.sparkOptOut.set(identity?.npub);
     storage.walletBalance.clear(identity?.npub);
+    // Turned off here, so turned off on Nostr too: the backup gains the
+    // retired tag, and OnlyBoosts and the other devices leave it down (#736).
+    // Not waited for — the mark on this device is already written.
+    if (identity) void markSparkBackup(identity, true);
     onDisconnected?.();
   }
 
@@ -333,7 +365,8 @@ export function SparkWallet({ mode, onConnected, onDisconnected, part = 'main', 
           Your saved Spark wallet was turned off, here or in another app such
           as OnlyBoosts, so it did not open by itself. Tap{' '}
           <strong className="text-bone">Restore from Nostr</strong> below to
-          open it again on this device.
+          open it again. That also turns it back on for OnlyBoosts and your
+          other devices.
         </div>
       )}
       <div className="text-xs text-bone/70 leading-relaxed">
