@@ -26,7 +26,7 @@ import { finalizeEvent, generateSecretKey, getPublicKey, nip19 } from 'nostr-too
 import { getToken } from 'nostr-tools/nip98';
 
 const OFF = process.argv.includes('--off'); // run against a dev server started WITHOUT the switch
-const NODB = process.argv.includes('--nodb'); // the switch ON, and no COMMUNITY_DB_URL
+const NODB = process.argv.includes('--nodb'); // the switch ON, and no COMMUNITY_DB_URL (maker, /playlists, a ?playlist= link)
 const APP = localAppUrl('http://localhost:3123');
 await requireApp(APP, `Nothing is serving ${APP}. Start the dev server (see the top of this file).`);
 
@@ -241,6 +241,21 @@ if (NODB) {
   t.ok('...with no count and no "could not be loaded" line', await js(`!/\\d+ playlists?\\b/i.test(${here}.innerText) && !${here}.querySelector('[data-testid=store-down]')`), await js(`${here}.innerText`));
   t.equal('...and its maker link', await js(`${here}.querySelector('a[data-make-playlist]')?.getAttribute('href')`), '/playlists/make');
   t.ok('/playlists: no horizontal overflow', await overflowFree());
+
+  // A shared `?playlist=<guid>` link: a playlist this site hosts is found only
+  // through the store, so here it resolves nothing. One line says why, never a
+  // silent Home; a show's or an album's own link keeps its plain fall to Home.
+  const LINK_OFF = '[data-testid=playlist-link-off]';
+  const NO_SUCH = '00000000-0000-4000-8000-000000000845';
+  await go(`/?playlist=${NO_SUCH}`);
+  t.ok('?playlist=<guid>: the line says saving is off', await waitFor(`document.querySelector('${LINK_OFF}')?.innerText === 'Saving playlists is off on this site for now, so this playlist link opens nothing here.'`, 30000));
+  t.equal('...as a status line', await js(`document.querySelector('${LINK_OFF}')?.getAttribute('role')`), 'status');
+  t.ok('...and the page is Home, with its search', await js(`!!document.querySelector('h1') && /search/i.test(document.querySelector('h1').innerText)`));
+  t.ok('?playlist=<guid>: no horizontal overflow', await overflowFree());
+  await go(`/?album=${NO_SUCH}`);
+  await wait(6000);
+  t.ok('?album=<guid>: no saving-off line', await js(`!document.querySelector('${LINK_OFF}')`));
+
   console.log(`\n${t.count - t.fails}/${t.count} passed`);
   await exit(t.fails ? 1 : 0);
 }
