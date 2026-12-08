@@ -179,7 +179,7 @@ export interface DemuAlbum {
 
 /** Every app with a badge; `self` is anything else (a house, drawn inline). */
 export type DemuApp =
-  | 'fountain' | 'msp' | 'sovereign' | 'podhome' | 'epoch'
+  | 'fountain' | 'msp' | 'mspclassic' | 'sovereign' | 'podhome' | 'epoch'
   | 'sunami' | 'musicindex' | 'demutemplate'
   | 'castopod' | 'powerpress' | 'indiesats' | 'peertube'
   | 'self';
@@ -210,7 +210,10 @@ export const DEMU_LIGHT_BADGE_APPS: readonly DemuApp[] = ['podhome', 'demutempla
  */
 export const DEMU_APPS: Record<DemuApp, { label: string }> = {
   fountain: { label: 'Fountain' },
-  msp: { label: 'Music Side Project' },
+  // Two Music Side Projects, two badges (Chad, 2026-12-07): `msp` is Chad's MSP 2.0,
+  // `mspclassic` the original tool of Steven Bell (`isMspClassicGenerator`).
+  msp: { label: 'Music Side Project 2.0' },
+  mspclassic: { label: 'Music Side Project (classic)' },
   sovereign: { label: 'Sovereign Feeds' },
   podhome: { label: 'Podhome' },
   epoch: { label: 'Epoch Radio' },
@@ -227,6 +230,23 @@ export const DEMU_APPS: Record<DemuApp, { label: string }> = {
 /** "Made by MSP": "MSP" as a word, or "Music Side Project" — both spellings on the wire. */
 export function isMspGenerator(generator: string | undefined): boolean {
   return /\bmsp\b|music side project/i.test(generator ?? '');
+}
+
+/**
+ * Made by the CLASSIC Music Side Project Studio, Steven Bell's tool, before Chad's MSP
+ * 2.0 took the name over on 2025-12-31 (Chad, 2026-12-07: "for the MSP logo, like stuff
+ * that was done before I took over, I want to make sure it has the original logo. So if
+ * anyone goes on the DeMu page and scrolls back, say, a year, it will have Stephen B's
+ * logo"). The classic tool wrote ONE fixed text, `Music Side Project Studio`
+ * (`createChannel.js` and `blankFeed.json` in github.com/thebells1111/msp-studio), and it
+ * no longer changes. MSP 2.0 writes `MSP 2.0 - Music Side Project Studio` and may write
+ * something else one day, so ONLY the classic text is classic and every other MSP
+ * spelling keeps MSP 2.0's badge. The tag is the only proof there is: until 2026-01-18
+ * (MSP-2.0 e3d557b) MSP 2.0 kept the tag of a feed it imported, so a few classic tags
+ * may come from an MSP 2.0 save of that time; since then a save writes the 2.0 tag.
+ */
+export function isMspClassicGenerator(generator: string | undefined): boolean {
+  return (generator ?? '').trim().toLowerCase() === 'music side project studio';
 }
 
 /** A feed on epochradio.com: the host or a subdomain of it, never a substring. */
@@ -257,6 +277,7 @@ export function demuAppOf(generator: string | undefined, url?: string): DemuApp 
   if (isEpochRadioFeed(url)) return 'epoch';
   const g = (generator ?? '').trim();
   if (/^fountain\b/i.test(g)) return 'fountain';
+  if (isMspClassicGenerator(g)) return 'mspclassic';
   if (isMspGenerator(g)) return 'msp';
   if (/^sovereign feeds\b/i.test(g)) return 'sovereign';
   if (/^podhome\b/i.test(g)) return 'podhome';
