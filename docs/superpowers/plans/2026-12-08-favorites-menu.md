@@ -30,10 +30,10 @@
 
 **Files:** Create `components/favorites-settings.tsx`; Modify `lib/store.ts` (flag), `app/layout.tsx` (host), `components/favorites-page.tsx` (remove the row, the library OPML box and the moved tools; header button), `components/favorites-privacy.tsx` (report the open dialog), `components/saved-page.tsx` (footer words); Test: `scripts/e2e-favorites.mjs`, `scripts/e2e-fav-privacy-refusal.mjs`, `scripts/e2e-opml.mjs`, `scripts/e2e-restore-check.mjs`.
 
-**Interfaces — Produces:** `favSettings: boolean`, `setFavSettings(open: boolean)` in the store; `FavoritesSettingsHost()`; `useFavoritesTotal(): number`; `useReportFavoritesBusy(key: string, on: boolean)`; DOM hooks `[data-fav-settings-open]`, `[data-fav-settings]` (the window), `[data-opml-export]`.
+**Interfaces — Produces:** `favSettings: boolean`, `setFavSettings(open: boolean)` in the store; `FavoritesSettingsHost()`; `useFavoritesTotal(): number`; `useReportFavoritesBusy(key: string, on: boolean)`; DOM hooks `[data-fav-settings-open]`, `[data-fav-settings]` (the window).
 
 - [ ] Step 1: in the four e2e scripts, after each `Page.navigate` to `/favorites`, press `[data-fav-settings-open]` and wait for `[data-fav-settings]` before touching a moved control (`Favorites are`, `check private favorites`, RESTORE, `[data-opml-library]`). Run one (e2e:opml) on a build of the base: Expected FAIL (no `[data-fav-settings-open]`).
-- [ ] Step 2: implement per the spec. The window: `ModalShell label="Your favorites" dismissable={!busy} closeButton={!busy}`; sections "Who can see them" (signed in), "Backup and restore" (signed in, gated with the mode's `mounted`), "OPML" (import box + export button with the returned sentence in a polite live region).
+- [ ] Step 2: implement per the spec. The window: `ModalShell label="Your favorites" dismissable={!busy} closeButton={!busy}`; sections "Who can see them" (signed in), "Backup and restore" (signed in), "OPML" (the import box; no export, per the 2026-11-01 owner call).
 - [ ] Step 3: typecheck, lint, `npm run check`; build; run the four scripts against the prod server and the local relay. Expected: all pass.
 - [ ] Step 4: commit.
 

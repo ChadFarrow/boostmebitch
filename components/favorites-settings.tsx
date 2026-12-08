@@ -25,8 +25,8 @@ import {
   lookupFeedGuids, resolveEpisodeByGuid, resolvePodcastByGuid,
   warmEpisodeCache, warmPodcastCache,
 } from '@/lib/podcast-meta';
-import { FavoritesPrivacyControl, useFavoritesMode } from '@/components/favorites-privacy';
-import { OpmlLibraryImport, exportFavoritesOpml, useOpmlImport } from '@/components/favorites-opml';
+import { FavoritesPrivacyControl } from '@/components/favorites-privacy';
+import { OpmlLibraryImport, useOpmlImport } from '@/components/favorites-opml';
 import { FavoritesBusyContext, useReportFavoritesBusy } from '@/components/favorites-busy';
 import { ModalShell } from '@/components/modal-shell';
 import { saveFile } from '@/lib/save-file';
@@ -78,7 +78,6 @@ export function useFavoritesTotal(): number {
 
 function FavoritesSettings({ onClose }: { onClose: () => void }) {
   const identity = useApp((s) => s.identity);
-  const { mounted } = useFavoritesMode();
   // Its own importer, held HERE for the reason the page held one: the result
   // panel must survive what the import changes under it (`useOpmlImport`).
   const opml = useOpmlImport();
@@ -106,7 +105,9 @@ function FavoritesSettings({ onClose }: { onClose: () => void }) {
           <h2 className="font-display text-xl pr-8">Your favorites</h2>
           {/* Signed out there is no event, no key and no signer: favorites are
               on this device only, and OPML is the one thing here for them. */}
-          {identity && mounted && (
+          {/* No `mounted` gate here: the window only ever renders after a
+              press, never on the server. The mode control gates itself. */}
+          {identity && (
             <>
               <section aria-labelledby="fav-settings-who" data-fav-settings-section="privacy">
                 <h3 id="fav-settings-who" className="text-[11px] uppercase tracking-widest text-muted mb-1.5">
@@ -126,41 +127,13 @@ function FavoritesSettings({ onClose }: { onClose: () => void }) {
           )}
           <section aria-labelledby="fav-settings-opml" data-fav-settings-section="opml">
             <h3 id="fav-settings-opml" className="text-[11px] uppercase tracking-widest text-muted mb-1.5">
-              OPML, for other podcast apps
+              Import from another podcast app (OPML)
             </h3>
-            <ExportOpml />
             <OpmlLibraryImport importer={opml} />
           </section>
         </div>
       </FavoritesBusyContext.Provider>
     </ModalShell>
-  );
-}
-
-/**
- * Save the favorite SHOWS as an OPML file (`exportFavoritesOpml`), and say what
- * was saved. The sentence is the function's own: how many, the file name, or
- * why nothing was written.
- */
-function ExportOpml() {
-  const [busy, setBusy] = useState(false);
-  const [said, setSaid] = useState<string | null>(null);
-  async function run() {
-    setBusy(true);
-    setSaid(null);
-    try {
-      setSaid(await exportFavoritesOpml());
-    } finally {
-      setBusy(false);
-    }
-  }
-  return (
-    <div data-opml-export="" className="flex flex-col items-start gap-1">
-      <button type="button" onClick={run} disabled={busy} className="btn-mini min-h-6 disabled:opacity-50">
-        {busy ? 'saving…' : '⇩ export shows (OPML)'}
-      </button>
-      <span data-opml-export-said="" aria-live="polite" className="text-[11px] text-muted">{said}</span>
-    </div>
   );
 }
 
@@ -196,10 +169,11 @@ function RelayTools() {
   const identity = useApp((s) => s.identity);
   // Signed out there is no event, no key that signed one, and no signer.
   if (!identity) return null;
-  // A FRAGMENT, not a wrapper. These are handed to <FavoritesPrivacyControl>
-  // as its `trailing` and sit in the same flex row as the privacy menu, so a
-  // container of their own would make the three of them one item that wraps as
-  // a block instead of three controls that wrap individually. Each tool is
+  // A FRAGMENT, not a wrapper. These sit in the window's "Backup and restore"
+  // flex row (they were <FavoritesPrivacyControl>'s `trailing`, beside the
+  // privacy menu, until PR 4), so a container of their own would make the
+  // three of them one item that wraps as a block instead of three controls that
+  // wrap individually. Each tool is
   // still its own column span, because each renders its refusal or result
   // sentence directly under its own button.
   return (

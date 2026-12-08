@@ -28,7 +28,7 @@ favorites' keeps the mixed list"). bob's brief: the settings go to the account m
   - `♡ All favorites` — value: the same total `/favorites` counts (shows + items +
     device-only playlists), shown only when above 0 — goes to `/favorites`.
   - `◐ Who can see them` — value: the mode in the control's words (`LABEL`), or
-    "Not chosen yet" — opens the window.
+    "Not set" (the control's own placeholder) — opens the window.
   - `⇅ Backup, restore, OPML` — opens the window.
   The Posting screen's "Favorites list" row opens the window too (it went to
   `/favorites`).
@@ -36,7 +36,8 @@ favorites' keeps the mixed list"). bob's brief: the settings go to the account m
   (`<FavoritesPrivacyControl>`, unchanged) and "Backup and restore" (`<RelayTools>`:
   BACKUP, CHECK PRIVATE FAVORITES, RESTORE, moved verbatim from `favorites-page.tsx` to
   `components/favorites-settings.tsx`); for everyone, "OPML" (`<OpmlLibraryImport>`,
-  unchanged, plus an export button that calls the existing `exportFavoritesOpml`).
+  unchanged). No export button: the owner's call of 2026-11-01 (docs/ui.md, "Importing
+  OPML") keeps the export off-screen, and nothing since reverses it.
   It cannot be dismissed (Escape, backdrop, back, ×) while a child dialog is open or a
   tool is busy: a nested dialog's Escape bubbles through the React tree to the window.
 - **`/favorites`**: the list, the sync notices, the quick buttons, and the empty card's

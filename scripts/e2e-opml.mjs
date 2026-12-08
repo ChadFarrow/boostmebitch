@@ -1,6 +1,7 @@
 // End-to-end for the OPML import: the empty card on /favorites, and the "Your
 // favorites" window (components/favorites-settings.tsx) that the page's header
-// button opens, which also has the export since PR 4.
+// button opens (PR 4). Neither has an export button (the export code is kept
+// for a later change that gives it a button: docs/ui.md, "Importing OPML").
 //
 // Usage:
 //   npm run dev                                   # in another terminal
@@ -18,8 +19,7 @@
 //      `bmb:favorites:guest`, the result panel SURVIVES the empty card
 //      unmounting under it, and two addresses for one show add one favorite.
 //   3. With a library, the import is ONE quiet line in the "Your favorites"
-//      window, beside the export, which saves the shows and says how many.
-//      The line opens a note with the IMPORT button ON SCREEN, and the result
+//      window, and the window offers no export. The line opens a note with the IMPORT button ON SCREEN, and the result
 //      opens INSIDE that box, where the reader is. A show added from there
 //      lands, and the result survives it.
 //   4. A second import of the same file adds nothing.
@@ -241,14 +241,10 @@ await measure('library with the panel open');
 
 await clickButton('done');
 
-console.log('\n3–4. With a library: the window has one import line and the export');
+console.log('\n3–4. With a library: the window has one import line, and no export');
 t.ok('the page itself offers no OPML box any more', !(await js(`!!document.querySelector('[data-opml-library]')`)));
 t.ok('the header button opens the window', await openSettings());
-await send('Page.setDownloadBehavior', { behavior: 'deny' });
-t.ok('the window offers the export', await until(`!!document.querySelector('[data-opml-export] button')`, 5000));
-await js(`(() => { document.querySelector('[data-opml-export] button').click(); return 1; })()`);
-t.ok('the export says what it saved', await until(`/^Saved 2 shows to .+\\.opml\\.$/.test(document.querySelector('[data-opml-export] [data-opml-export-said]')?.textContent.trim() ?? '')`, 15000),
-  await js(`document.querySelector('[data-opml-export]')?.innerText ?? null`));
+t.ok('the window offers no export', !(await js(`[...document.querySelectorAll('button')].some(b => /export/i.test(b.textContent))`)));
 const inBox = (label) => `[...document.querySelectorAll('[data-opml-library] button')].find(b => b.textContent.trim().toLowerCase() === ${JSON.stringify(label)})`;
 const LINE = `[...document.querySelectorAll('[data-opml-library] button')].find(b => b.textContent.toLowerCase().includes('import your shows from opml'))`;
 const BOX_PANEL = `document.querySelector('[data-opml-library] [data-opml-panel]')`;

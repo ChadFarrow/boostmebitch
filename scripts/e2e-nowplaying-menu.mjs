@@ -189,6 +189,19 @@ for (const want of ['edit profile', 'my boosts', 'report a bug', 'sign out']) {
 t.ok('no theme link on this screen', !items.some((x) => /light mode|dark mode/.test(x)), JSON.stringify(items));
 
 // ---------------------------------------------------------------------------
+console.log('\n2b. "Who can see them" opens the Your favorites window ABOVE the player');
+await js(`${MENU}.querySelector('[data-menu-row="fav-privacy"]').click()`);
+t.ok('the window opens and the menu closes', await until(`!!document.querySelector('[data-fav-settings]') && !${MENU}`, 5000));
+const above = JSON.parse(await js(`JSON.stringify((() => { const d = document.querySelector('[data-fav-settings]').closest('[role="dialog"]');
+  const r = d.getBoundingClientRect(); const hit = document.elementFromPoint(r.left + r.width / 2, r.top + 20);
+  return { onTop: !!hit && d.contains(hit), player: !!document.querySelector('[aria-label="Close fullscreen player"]') }; })())`));
+t.ok('…on top of the fullscreen player, which stays open', above.onTop && above.player, JSON.stringify(above));
+await js(`document.querySelector('[data-fav-settings]').closest('[role="dialog"]').querySelector('button[aria-label="Close"]').click()`);
+t.ok('its × closes it, back to the player', await until(`!document.querySelector('[data-fav-settings]') && !!document.querySelector('[aria-label="Close fullscreen player"]')`, 5000));
+await js(`${TRIGGER}.click()`);
+await until(`!!${MENU}`, 5000);
+
+// ---------------------------------------------------------------------------
 console.log('\n5. Layout');
 await js(`${TRIGGER}.click()`); // close it
 await wait(300);

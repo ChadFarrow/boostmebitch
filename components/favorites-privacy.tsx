@@ -154,7 +154,7 @@ export function useFavoritesMode(): { mode: FavoritesPrivacy | null; mounted: bo
  * three options describe the same behaviour and offering a choice between them
  * would be a lie.
  */
-export function FavoritesPrivacyControl({ trailing }: { trailing?: React.ReactNode }) {
+export function FavoritesPrivacyControl() {
   const identity = useApp((s) => s.identity);
   const { mode, mounted } = useFavoritesMode();
   const [pending, setPending] = useState<FavoritesPrivacy | null>(null);
@@ -213,17 +213,6 @@ export function FavoritesPrivacyControl({ trailing }: { trailing?: React.ReactNo
           label="Favorites are"
           className="shrink-0"
         />
-        {/* `<RelayTools>` from the page. It is passed IN rather than rendered
-            beside this component because the two belong to one question — where
-            this list lives, and getting a copy of it out or back — and the
-            controls read as unrelated the moment a blank row separates them.
-            They are all `.btn-mini`, so the row is one family; it wraps to a
-            second line on the narrowest phones and still reads as one cluster.
-
-            It rides this component's null gate, which is a small change and the
-            right one: both need an identity, and the tools alone were
-            appearing for one frame before the mode resolved. */}
-        {trailing}
         <p className="w-full text-[11px] text-muted">
           {current
             ? describe(current)
