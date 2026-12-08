@@ -14,6 +14,7 @@ import { savedSide } from '@/lib/tabs';
 import type { Podcast } from '@/lib/types';
 import { useListHandoff, type ShowOrigin } from '@/lib/use-list-handoff';
 import { authorLine } from '@/lib/util';
+import { FavoritesSyncNotice } from './favorites-sync-notice';
 import { PodcastCover } from './podcast-cover';
 
 /**
@@ -33,7 +34,9 @@ import { PodcastCover } from './podcast-cover';
  * (or 'off', local only) with its shows resolved (`favoritesShowsResolved`). A
  * half-read list would drop the entries of the shows it is missing. The account
  * is captured before each read and checked after every await, so a switch mid-
- * read writes nothing under either account (#857's lesson).
+ * read writes nothing under either account (#857's lesson). A DEGRADED read is
+ * not "waiting": `<FavoritesSyncNotice>` says why and carries the retry, and the
+ * page says the list waits for it, so it never shows "Waiting…" with no way out.
  *
  * UNKNOWN IS NOT EMPTY, twice: a feed that could not be read is counted as
  * unread (never "no podroll"), and a show Podcast Index could not be ASKED about
@@ -90,6 +93,7 @@ export function PodcastsRecommendedPage() {
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
   const known = mounted && (!npub || favoritesSync === 'ok' || favoritesSync === 'off');
+  const degraded = mounted && !!npub && favoritesSync === 'degraded';
 
   // ── The podrolls ────────────────────────────────────────────────────────────
   useEffect(() => {
@@ -228,6 +232,11 @@ export function PodcastsRecommendedPage() {
       <p className="text-muted text-sm mt-2">
         The shows that your saved podcasts recommend in the podroll of their feeds. Shows you saved are not listed. Read again once a day, on this device.
       </p>
+      {/* Self-hiding unless signed in AND degraded: the reason, and its retry.
+          `empty:hidden` drops the gap when it renders nothing. */}
+      <div className="mt-3 empty:hidden">
+        <FavoritesSyncNotice />
+      </div>
       {known && !sources.length ? (
         <div className="card p-6 mt-6" data-recommended-state="none">
           <p className="font-display text-xl">No saved podcasts yet.</p>
@@ -237,9 +246,11 @@ export function PodcastsRecommendedPage() {
           </Link>
         </div>
       ) : rows.length === 0 && busy ? (
-        <p className="text-muted text-sm py-8" data-recommended-state={phase === 'waiting' ? 'waiting' : 'reading'}>
+        <p className="text-muted text-sm py-8" data-recommended-state={phase === 'waiting' ? (degraded ? 'degraded' : 'waiting') : 'reading'}>
           {phase === 'waiting'
-            ? 'Waiting for your saved shows…'
+            ? degraded
+              ? 'This list waits until your saved shows are confirmed.'
+              : 'Waiting for your saved shows…'
             : phase === 'reading'
               ? `Reading the podrolls of ${sources.length} ${sources.length === 1 ? 'show' : 'shows'}…`
               : 'Finding the recommended shows…'}

@@ -22,6 +22,9 @@
 //      is held, and the signer switches to B (the window focus check). The held
 //      answer writes nothing under A or B, and B's page shows none of A's
 //      recommendations.
+//   9. Signed in with the favorites read degraded (the only relay is dead): the
+//      sync notice shows, the page says the list waits for the saved shows (never
+//      a bare "Waiting…"), and no podroll is read.
 //
 // Chrome resolves no host but this machine; the app server reads Podcast Index
 // and the feeds. A local relay serves A's favorites. Throwaway keys only.
@@ -344,6 +347,26 @@ if (byB.length) console.log(`  note: B published ${byB.length} kind:10333 during
 t.equal('this page published no favorite for A', published.slice(seeded).filter((e) => e.pubkey === getPublicKey(skA)).length, 0);
 t.equal('no page error in any section', errors, []);
 await shot('recommended-after-switch-phone');
+
+// ── 9. A degraded favorites read is not "waiting" ────────────────────────────
+console.log('\n9. the favorites read is degraded');
+await js(`(() => {
+  localStorage.clear();
+  localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify(['ws://127.0.0.1:9']))});
+  localStorage.setItem('bmb:npub', ${JSON.stringify(npubA)});
+  localStorage.setItem('bmb:signer', 'nip07');
+})()`);
+activeSk = skA;
+mode = 'pass';
+asked.length = 0;
+await open();
+t.ok('the page says the list waits for the saved shows', await until(`!!document.querySelector('[data-recommended-state="degraded"]')`, 60000),
+  await js(`document.querySelector('[data-recommended-page]')?.textContent.slice(0, 400)`));
+t.ok('the favorites notice says why', await js(`[...document.querySelectorAll('[data-recommended-page] [role="status"]')].some((n) => n.textContent.trim().length > 0)`));
+t.equal('no bare "Waiting for your saved shows"', await js(`!!document.querySelector('[data-recommended-state="waiting"]')`), false);
+t.equal('no podroll is read', asked, []);
+t.equal('no page error', errors, []);
+await shot('recommended-degraded-phone');
 
 relay.close?.();
 console.log(`\n${t.count - t.fails}/${t.count} passed`);
