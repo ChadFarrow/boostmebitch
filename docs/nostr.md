@@ -2845,6 +2845,15 @@ So `MergeInput.append` exists, and it gates pass 2 and only pass 2 — **`append
 **The emission order changes in the private → public direction too**, and the suite does not catch it: entries arriving from the emptied half take the wire positions and anything this device adds is appended after them. Vector 17 asserts membership there, so `check:favsync` pins the order instead.
 
 
+## A server read of kind:10333 for Most favorited (`lib/most-favorited-server.ts`)
+
+The `/api/most-favorited` count (docs/feeds.md) is the only server code that reads favorites. It reads them and keeps totals; it writes nothing and stores no pubkey.
+
+- **Raw WebSockets, not `newPool()`.** nostr-tools 2.19.4 leaks a `MessagePort` per message in Node (below), and a count reads thousands of events, so `reqOnce` opens Node's global `WebSocket`, sends one REQ, and closes at EOSE, at the time cap or at a size cap. Each event is checked with `verifyEvent` from `nostr-tools/pure`, and for the kind it asked.
+- **Fixed relays only.** The relay lists are constants; a relay named in an event is never opened.
+- **relay.damus.io gets no User-Agent** (`NO_UA_RELAYS`): it refuses a WebSocket that sends one (measured 2026-11-29 for the Haven dashboard, again 2026-12-08). primal, purplepag.es, podtards and chadf.nostr1 accept `BRAND.userAgent`.
+- **The read index cannot do this**: `services/nostr-index` forbids kind 10333 (`FORBIDDEN_KINDS`) on purpose. Do not lift that for this count.
+
 ## An nevent relay hint must go through `withExtraRelays`, not into the shared pool
 
 `fetchSocialInteractThread` (`lib/nostr/discover.ts`) unioned up to four feed-supplied hint relays into the relay list it handed `withPool`. `withPool` returns the **long-lived shared pool** and deliberately never closes anything — that is its whole purpose, and `lib/nostr/pool.ts` says in place that one-off extras MUST be torn down or they accumulate sockets for the life of the tab.
