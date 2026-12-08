@@ -1,5 +1,8 @@
+'use client';
+
 import { Fragment } from 'react';
 import Link from 'next/link';
+import { landAtTop } from '@/lib/land-at-top';
 
 /**
  * One row of links over the pages a dock tab owns: the Music switch
@@ -50,6 +53,28 @@ import Link from 'next/link';
  * count them by that selector; more `<li>` made every count too high. The `nav`
  * landmark and its label are what a screen reader needs here.
  *
+ * PINNED UNDER THE APP HEADER (Chad, 2026-12-08: "I think they should maybe
+ * we pin those ... if you're kind of scroll down the list and then you can
+ * switch back-and-forth"). The strip sits in a sticky band at
+ * `top: var(--app-header-h)`, so it stays flush under `<AppHeader>` while the
+ * list scrolls. The band is SOLID `bg-ink`, as the header is (rows that scroll
+ * under a see-through bar showed through it, `<AppHeader>`), with no shadow:
+ * the strip's own hairline is the edge, as the header's is. The ink is a
+ * `before:` layer as wide as the SCREEN, not the strip's box: a band only as
+ * wide as `max-w-7xl` read as a black box floating on the hero photo at
+ * 1440px. The layer also reaches 32px UP, through the page's `pt-8` to the
+ * header, so at the top of the page the header and the switch are one solid
+ * block rather than two bars with a stripe of photo between them; pinned, that
+ * 32px sits under the header. The strip itself keeps its width, so the label
+ * measurements above do not move. `z-10`: under the header's `z-20`, over the
+ * rows. A press on a link marks its page to open at
+ * the top (`landAtTop`, `lib/land-at-top.ts`): Next keeps a scroll up to the
+ * header's height, which put the page's title under this band.
+ * `pin={false}` is for `<LibraryNav>`: `/favorites` pins its own "Go to
+ * section" row at the same place, and two pinned rows would cover each other.
+ * `e2e:layout` section 12 checks the band flush under the header and nothing
+ * over it, at 320, 390 and 1280px.
+ *
  * `marks` puts a bolt dot on a page that holds new rows, with ", N new" in its
  * name — the dock tab's badge, at the page the number belongs to. Music needs
  * it: its tab opens New music, while its number counts For you, and a number
@@ -71,17 +96,19 @@ const LOOK = {
   },
 } as const;
 
-export function SectionNav<Id extends string>({ label, pages, active, marks }: {
+export function SectionNav<Id extends string>({ label, pages, active, marks, pin = true }: {
   label: string;
   pages: readonly { id: Id; href: string; label: string }[];
   active: Id;
   /** Per page: the count text of its new rows (`newBadgeText`), or null for none. */
   marks?: Partial<Record<Id, string | null>>;
+  /** Pinned under the app header (the default); see PINNED above. */
+  pin?: boolean;
 }) {
-  return (
+  const strip = (
     <nav
       aria-label={label}
-      className="mb-6 flex max-w-full overflow-x-auto overscroll-x-contain border-b border-bone/15"
+      className={`${pin ? '' : 'mb-6 '}flex max-w-full overflow-x-auto overscroll-x-contain border-b border-bone/15`}
     >
       {pages.map((p, i) => {
         const on = p.id === active;
@@ -92,6 +119,7 @@ export function SectionNav<Id extends string>({ label, pages, active, marks }: {
             {i > 0 && <span aria-hidden="true" data-switch-sep className="shrink-0 self-center h-3 w-px bg-bone/25" />}
             <Link
               href={p.href}
+              onClick={(e) => landAtTop(e, p.href)}
               aria-current={on ? 'page' : undefined}
               className={`relative shrink-0 flex items-center h-11 ${look.link} text-xs font-semibold uppercase whitespace-nowrap transition ${
                 on ? 'text-bone' : 'text-muted hover:text-bone'
@@ -117,5 +145,12 @@ export function SectionNav<Id extends string>({ label, pages, active, marks }: {
         );
       })}
     </nav>
+  );
+  return pin ? (
+    <div className="sticky top-[var(--app-header-h)] z-10 mb-6 before:absolute before:-top-8 before:bottom-0 before:left-1/2 before:-z-10 before:w-screen before:-translate-x-1/2 before:bg-ink">
+      {strip}
+    </div>
+  ) : (
+    strip
   );
 }

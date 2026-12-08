@@ -4,7 +4,7 @@
 // Music, Podcasts and Library switches, and Music › Saved and Podcasts › Saved.
 // See components/tab-bar.tsx, lib/tabs.ts, components/new-lists.tsx,
 // components/music-nav.tsx, components/podcasts-nav.tsx,
-// components/library-nav.tsx and components/saved-page.tsx.
+// components/library-nav.tsx, components/saved-page.tsx and lib/land-at-top.ts.
 //
 // Usage:
 //   npm run dev -- -p 5150                           # in another terminal
@@ -14,7 +14,8 @@
 //   APP_URL=http://127.0.0.1:5150 npm run e2e:layout -- --offline
 //
 //   --sections=3,8   runs only those sections (§8 still needs --offline).
-//   §10 is the Saved pages.
+//   §10 is the Saved pages, §12 the pinned switches and a press that opens
+//   its page at the top.
 //
 // §8 NEEDS A PRODUCTION BUILD: <ServiceWorkerRegister> registers the worker
 // only when NODE_ENV is production, so on `npm run dev` there is nothing to go
@@ -1061,6 +1062,149 @@ if (runs(11)) {
   await go('/music/most-favorited');
   t.ok('an answer that is not a count is "Could not load", not an empty list', await until(`!!document.querySelector('[data-most-favorited-state="failed"]')`, 15000));
   mostFav = { status: 200, body: MF_OK };
+}
+
+// ---------------------------------------------------------------------------
+if (runs(12)) {
+  section('12. The Music and Podcasts switches stay pinned, and a dock or switch press opens its page at the top');
+  // ---------------------------------------------------------------------------
+  // Chad, 2026-12-08 (iPhone, alpha): back on Music from another dock tab, the
+  // switch was under the app header with only its yellow bar showing. Two
+  // causes, and each check below names the one it catches:
+  // - the switch scrolled away with the page (it was not pinned);
+  // - Next keeps the old page's scroll when the new `<main>` still has its top
+  //   on screen: its scroll check skips the sticky header, so a scroll of up to
+  //   the header's height (71px here, about 118px on a notched iPhone) carried
+  //   over to the new page, with the switch under the header.
+  // THE PAGES ARE MADE LONG BY ONE STYLE RULE, `main::after`, not by rows: the
+  // rule lives in <head>, so it survives the client navigations and the Back
+  // this section drives, and every page is long enough to scroll 2000px.
+  const TALL = `(() => { if (!document.querySelector('style[data-e2e-tall]')) { const s = document.createElement('style'); s.dataset.e2eTall = ''; s.textContent = 'main::after { content: ""; display: block; height: 3000px; }'; document.head.append(s); } return true; })()`;
+  /**
+   * Where a switch sits: its gap under the app header's bottom (0 when pinned
+   * flush), and whether a tap at the middle of each link lands inside the
+   * switch (nothing paints over it). Null when the page has no such switch.
+   */
+  const PIN = (label) => js(`(() => {
+    const nav = document.querySelector('nav[aria-label="${label}"]');
+    const head = document.querySelector('[aria-label="Go to home"]')?.closest('header');
+    if (!nav || !head) return null;
+    const n = nav.getBoundingClientRect();
+    const y = n.top + n.height / 2;
+    const hit = [...nav.querySelectorAll('a')].every((a) => {
+      const r = a.getBoundingClientRect();
+      const x = Math.min(Math.max(r.left + r.width / 2, 1), innerWidth - 1);
+      return nav.contains(document.elementFromPoint(x, y));
+    });
+    return { gap: Math.round((n.top - head.getBoundingClientRect().bottom) * 2) / 2, hit };
+  })()`);
+  const scrollTo = async (y) => { await js(`(window.scrollTo(0, ${y}), true)`); await wait(250); return js('Math.round(scrollY)'); };
+  const PAGES = [
+    ['/music', 'Music'], ['/music/for-you', 'Music'], ['/music/most-favorited', 'Music'], ['/demu', 'Music'],
+    ['/playlists', 'Music'], ['/music/saved', 'Music'],
+    ['/podcasts', 'Podcasts'], ['/podcasts/most-favorited', 'Podcasts'], ['/podcasts/recommended', 'Podcasts'], ['/podcasts/saved', 'Podcasts'],
+  ];
+
+  // Catches a switch that is not pinned, a pinned one off by a gap or under the
+  // header, and a row that paints over it. 300px puts the first rows under it.
+  await seed({ ...GUEST_SIX, ...SAVED });
+  for (const [W, H] of [[390, 844], [320, 640]]) {
+    await send('Emulation.setDeviceMetricsOverride', { width: W, height: H, deviceScaleFactor: 3, mobile: true });
+    for (const [path, label] of PAGES) {
+      await go(path);
+      await js(TALL);
+      const got = [];
+      // At least `y`, not exactly: rows that load above move the place by
+      // scroll anchoring (2000 read 2052 on For you), and only ever down.
+      for (const y of [300, 2000]) got.push([(await scrollTo(y)) >= y, await PIN(label)]);
+      t.equal(`${W}px ${path}: scrolled 300 and 2000px, the ${label} switch sits flush under the header, and a tap on each link lands on it`,
+        got, [[true, { gap: 0, hit: true }], [true, { gap: 0, hit: true }]]);
+    }
+  }
+  await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
+
+  // Catches a dock press that keeps the old page's scroll: 40 and 65px are
+  // under the header's 71px, where Next keeps it; 2000px is where Next resets.
+  for (const [from, tab, to, label] of [['/podcasts', 'Music', '/music', 'Music'], ['/music', 'Podcasts', '/podcasts', 'Podcasts']]) {
+    for (const y of [40, 65, 2000]) {
+      await go(from);
+      await js(TALL);
+      await scrollTo(y);
+      await tapDock(tab);
+      await until(`location.pathname === '${to}' && !!document.querySelector('nav[aria-label="${label}"]')`, 15000);
+      await wait(400);
+      t.equal(`from ${from} scrolled ${y}px, the ${tab} tab opens ${to} at the top, with its switch in view`,
+        [await js('location.pathname'), await js('Math.round(scrollY)'), (await PIN(label))?.gap > 0], [to, 0, true]);
+    }
+  }
+
+  // Catches a switch press that keeps the scroll: the page title would start
+  // under the pinned switch.
+  for (const y of [40, 65, 2000]) {
+    await go('/music');
+    await js(TALL);
+    await scrollTo(y);
+    await js(`document.querySelector('nav[aria-label="Music"] a[href="/music/most-favorited"]')?.click(); true`);
+    await until(`location.pathname === '/music/most-favorited' && document.querySelector('nav[aria-label="Music"] a[aria-current="page"]')?.textContent.trim() === 'Top'`, 15000);
+    await wait(400);
+    t.equal(`scrolled ${y}px on New, a press on Top opens it at the top, its title under the switch`,
+      [await js('Math.round(scrollY)'), await js(`(() => { const h = document.querySelector('main h1'); const n = document.querySelector('nav[aria-label="Music"]'); return !!h && h.getBoundingClientRect().top >= n.getBoundingClientRect().bottom; })()`)],
+      [0, true]);
+  }
+
+  // Catches a press on the tab that is open doing nothing: it goes to the top
+  // of its page, and stays on it.
+  await go('/music');
+  await js(TALL);
+  await scrollTo(1500);
+  await tapDock('Music');
+  await until(`scrollY === 0`, 5000);
+  t.equal('on /music scrolled 1500px, a press on the Music tab goes to the top of the same page', [await js('location.pathname'), await js('Math.round(scrollY)')], ['/music', 0]);
+
+  // Catches a reset that also fires on Back: Back keeps the place it left.
+  await go('/podcasts');
+  await js(TALL);
+  await scrollTo(1200);
+  await tapDock('Music');
+  await until(`location.pathname === '/music'`, 15000);
+  await wait(400);
+  await js('history.back(); true');
+  await until(`location.pathname === '/podcasts'`, 15000);
+  await wait(800);
+  // Not an exact 1200: rows that load above the place move it by scroll
+  // anchoring (measured 1606 on a page that kept it). A reset reads 0.
+  t.ok('Back from Music returns to /podcasts near the place it left (1200px), not the top', await js('scrollY > 600'), `scrollY ${await js('Math.round(scrollY)')}`);
+
+  // Catches a pinned Library switch: /favorites pins its own "Go to section" row
+  // at the same place, and two pinned rows would cover each other.
+  await go('/favorites');
+  await js(TALL);
+  await until(`!!document.querySelector('[role="group"][aria-label="Go to section"]')`, 15000);
+  await scrollTo(1500);
+  t.equal('/favorites scrolled 1500px: its "Go to section" row is flush under the header, and nothing covers it', await js(`(() => {
+    const g = document.querySelector('[role="group"][aria-label="Go to section"]');
+    const head = document.querySelector('[aria-label="Go to home"]').closest('header');
+    const r = g.getBoundingClientRect();
+    return [Math.round((r.top - head.getBoundingClientRect().bottom) * 2) / 2, g.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2))];
+  })()`), [0, true]);
+
+  // Signed in, the header holds the account menu: the switch still meets it.
+  await seed({ ...signedIn(ALICE), [`bmb:favorites:${ALICE.npub}`]: favs(L4.map(showOf)), [`bmb:newmarks:${ALICE.npub}`]: episodeRecord(L4) });
+  await go('/podcasts');
+  await js(TALL);
+  await scrollTo(1500);
+  t.equal('signed in, /podcasts scrolled 1500px: the switch is flush under the header', await PIN('Podcasts'), { gap: 0, hit: true });
+
+  // Desktop: the same, at 1280px.
+  await seed({ ...GUEST_SIX, ...SAVED });
+  await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+  for (const [path, label] of [['/music', 'Music'], ['/podcasts/saved', 'Podcasts']]) {
+    await go(path);
+    await js(TALL);
+    await scrollTo(1500);
+    t.equal(`1280px ${path} scrolled 1500px: the ${label} switch is flush under the header`, await PIN(label), { gap: 0, hit: true });
+  }
+  await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
 }
 
 // ---------------------------------------------------------------------------
