@@ -6,21 +6,23 @@ import { storage } from '@/lib/storage';
 import { replaceHash } from '@/lib/view-history';
 import { UnderlineTabs, tabPanelProps, type UnderlineTab } from '@/components/underline-tabs';
 import { AdminPlaylists, type AdminPlaylistsView } from '@/components/community/admin-playlists';
-import { AdminDemuGenerators } from '@/components/admin-demu-generators';
+import { AdminHidesList } from '@/components/admin-demu-generators';
 
-export type AdminTab = AdminPlaylistsView | 'demu';
+export type AdminTab = AdminPlaylistsView | 'demu' | 'new-music';
 
 const ALL_TABS: UnderlineTab<AdminTab>[] = [
   { id: 'playlists', label: 'Playlists' },
   { id: 'demu', label: 'DeMu' },
+  { id: 'new-music', label: 'New music' },
   { id: 'banned', label: 'Banned' },
   { id: 'not-in-pi', label: 'Not in PI' },
 ];
-const DEMU_ONLY = ALL_TABS.filter((t) => t.id === 'demu');
+/** Where the playlists switch is off (production): the two red X lists only. */
+const DEMU_ONLY = ALL_TABS.filter((t) => t.id === 'demu' || t.id === 'new-music');
 
-/** The two reads behind the tabs: Playlists, Banned and Not in PI share ONE signed GET. */
-type Source = 'playlists' | 'demu';
-const sourceOf = (t: AdminTab): Source => (t === 'demu' ? 'demu' : 'playlists');
+/** The reads behind the tabs: Playlists, Banned and Not in PI share ONE signed GET; each red X list has its own. */
+type Source = 'playlists' | 'demu' | 'new-music';
+const sourceOf = (t: AdminTab): Source => (t === 'demu' || t === 'new-music' ? t : 'playlists');
 
 /** The tab a URL hash names, if this page has it; else the first tab. */
 function tabOf(hash: string, tabs: UnderlineTab<AdminTab>[]): AdminTab {
@@ -34,17 +36,19 @@ function tabOf(hash: string, tabs: UnderlineTab<AdminTab>[]): AdminTab {
  * scrolling as much").
  *
  * - **Which tabs.** `playlistsOn` (the playlists switch, read by the server page)
- *   gives all four; with it off (production) the DeMu tab is the only one, and a
- *   hash naming another tab opens DeMu.
+ *   gives all five; with it off (production) DeMu and New music are the only
+ *   tabs (the two red X lists, one set of X's), and a hash naming another tab
+ *   opens DeMu.
  * - **The tab is in the URL hash** (`#demu`), written with `replaceState`: a reload
  *   opens the same tab, the back button leaves the page in one step, and switching
  *   tabs adds no history entries.
  * - **Each read waits for its tab.** Nothing mounts until the hash is read, so
  *   `/admin#demu` never signs for the playlists list. A tab's first opening signs
- *   once (Playlists, Banned and Not in PI share one read; DeMu has its own) and
+ *   once (Playlists, Banned and Not in PI share one read; DeMu and New music
+ *   each have their own) and
  *   its section then stays mounted, hidden, so a return to it signs nothing.
- * - **Signing in is here**, above every section: on production the DeMu tab is
- *   the whole page, so it cannot leave SIGN IN to the playlists section.
+ * - **Signing in is here**, above every section: on production the two red X
+ *   tabs are the whole page, so it cannot leave SIGN IN to the playlists section.
  */
 export function AdminPage({ playlistsOn }: { playlistsOn: boolean }) {
   const tabs = playlistsOn ? ALL_TABS : DEMU_ONLY;
@@ -96,12 +100,17 @@ export function AdminPage({ playlistsOn }: { playlistsOn: boolean }) {
       <>
         {opened.has('playlists') && playlistsOn && (
           <div hidden={sourceOf(active) !== 'playlists'}>
-            <AdminPlaylists view={active === 'demu' ? 'playlists' : active} />
+            <AdminPlaylists view={active === 'demu' || active === 'new-music' ? 'playlists' : active} />
           </div>
         )}
         {opened.has('demu') && (
           <div hidden={active !== 'demu'}>
-            <AdminDemuGenerators />
+            <AdminHidesList list="demu" />
+          </div>
+        )}
+        {opened.has('new-music') && (
+          <div hidden={active !== 'new-music'}>
+            <AdminHidesList list="new-music" />
           </div>
         )}
       </>
