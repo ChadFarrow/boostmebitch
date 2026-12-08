@@ -23,6 +23,8 @@ import { ALBUM_WHERE, XBox, signError } from '@/components/admin-demu-generators
 interface Row {
   key: string;
   hidden: boolean;
+  /** Top lists it now. */
+  listed: boolean;
   id: number;
   title: string;
   author?: string;
@@ -129,7 +131,8 @@ export function AdminTopHides() {
       </p>
       <p className="mt-2 max-w-xl text-sm leading-relaxed text-muted">
         Podcasts › Top lists 10 shows or fewer, so a show you hide lets the next one up.
-        An X stays when its show or album drops below 2 people; it then waits under
+        A show below that cut, or in a tie that is too big to list, says &quot;not on
+        Top&quot;: X it, and the shows under it can move up. An X stays when its show or album drops below 2 people; it then waits under
         &quot;Saved X&apos;s not on this list&quot; on the DeMu and New music tabs, where it
         can come off.
       </p>
@@ -243,7 +246,7 @@ function TopList({ title, testid, rows, what, where, empty, saving, off, onToggl
                   {r.title || `Feed ${r.id}`}
                 </a>
                 <span className="text-muted">
-                  {r.author ? ` · ${r.author}` : ''} · {plural(r.count, 'person', 'people')}{r.hidden ? ' · hidden' : ''}
+                  {r.author ? ` · ${r.author}` : ''} · {plural(r.count, 'person', 'people')}{r.hidden ? ' · hidden' : r.listed ? '' : ' · not on Top'}
                 </span>
               </span>
             </li>

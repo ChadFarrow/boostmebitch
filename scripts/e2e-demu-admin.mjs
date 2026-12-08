@@ -464,8 +464,12 @@ const ids = (rows) => rows.map((r) => r.id);
   t.ok('Top: the admin list answers the count', top?.answered === true && top.podcasts.length > 0, JSON.stringify(top?.shown));
   t.equal('Top: both read ONE count', top.countedAt, pub0.body.countedAt);
   t.equal('Top: no X yet, so it lists exactly what /api/most-favorited serves',
-    [ids(top.podcasts), ids(top.music), top.hidden], [ids(pub0.body.podcasts), ids(pub0.body.music), { podcasts: 0, music: 0 }]);
-  t.ok('Top: an admin row carries a total and no person', [...top.podcasts, ...top.music].every((r) => Object.keys(r).every((k) => ['key', 'hidden', 'id', 'title', 'author', 'count'].includes(k))));
+    [ids(top.podcasts.filter((r) => r.listed)), ids(top.music.filter((r) => r.listed)), top.hidden], [ids(pub0.body.podcasts), ids(pub0.body.music), { podcasts: 0, music: 0 }]);
+  // Every candidate has a row, also one below the cut or in a tie Top cannot list, so
+  // the spam show in such a tie can still be X'd. Each one not listed says so.
+  t.equal('Top: the rows marked listed are the ones the count line says are on Top',
+    [top.podcasts.filter((r) => r.listed).length, top.music.filter((r) => r.listed).length], [top.shown.podcasts, top.shown.music]);
+  t.ok('Top: an admin row carries a total and no person', [...top.podcasts, ...top.music].every((r) => Object.keys(r).every((k) => ['key', 'hidden', 'listed', 'id', 'title', 'author', 'count'].includes(k))));
   t.ok('Top: no X saved, so the public lists are CDN-cacheable', /s-maxage/.test(pub0.cache ?? ''), pub0.cache);
   const notListed = await call('POST', '/api/most-favorited/admin', { body: { key: 'not-a-feed-on-top', hidden: true } });
   t.equal('Top: an X on a feed Top does not carry: 404, nothing saved', [notListed.status, (await rowsInDb()).length], [404, 0]);
@@ -477,6 +481,9 @@ const ids = (rows) => rows.map((r) => r.id);
   t.ok('the Top tab loads its list', await waitFor(`document.querySelector('[data-testid=admin-top-count]')`, 45000));
   t.equal('with ONE signature, and the hash #top', [signs - s0, await js(`location.hash`)], [1, '#top']);
   t.equal('it draws a row per show and album', await js(`document.querySelectorAll('${TOPS} [data-testid=admin-top-row]').length`), top.podcasts.length + top.music.length);
+  t.equal('a row Top does not list (and no X) says "not on Top"',
+    await js(`[...document.querySelectorAll('${TOPS} [data-testid=admin-top-row]')].filter((e) => e.textContent.endsWith(' · not on Top')).length`),
+    [...top.podcasts, ...top.music].filter((r) => !r.listed && !r.hidden).length);
   t.ok('390 px: no horizontal overflow', await js(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`));
   t.equal('390 px: every box is at least 24x24', await js(`[...document.querySelectorAll('${TOPS} [data-testid=demu-x]')]
     .map((e) => e.getBoundingClientRect()).filter((r) => r.width > 0 && (r.width < 24 || r.height < 24)).length`), 0);
@@ -504,7 +511,7 @@ const ids = (rows) => rows.map((r) => r.id);
   const pub1 = await mostFav();
   t.ok('/api/most-favorited no longer lists the show', !ids(pub1.body.podcasts).includes(show.id));
   const after = (await call('GET', '/api/most-favorited/admin')).body;
-  t.equal('and the admin list agrees with it: the cut ran after the X', ids(after.podcasts.filter((r) => !r.hidden)), ids(pub1.body.podcasts));
+  t.equal('and the admin list agrees with it: the cut ran after the X', ids(after.podcasts.filter((r) => r.listed)), ids(pub1.body.podcasts));
   t.ok('the X is drawn on the DeMu tab as one "not on this list" (one spam list)',
     (await call('GET', '/api/demu/admin')).body.orphans.some((o) => o.kind === 'album' && o.key === show.key));
   const s2 = signs;

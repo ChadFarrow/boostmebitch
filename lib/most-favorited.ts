@@ -209,6 +209,8 @@ export function mostFavoritedListed(copy: ListsOfCopy, hidden: (r: MostFavorited
 export interface MostFavoritedAdminRow extends MostFavoritedRow {
   key: string;
   hidden: boolean;
+  /** Top lists it now: not X'd, and inside the cut. */
+  listed: boolean;
 }
 
 export interface MostFavoritedAdminLists {
@@ -221,9 +223,11 @@ export interface MostFavoritedAdminLists {
 }
 
 /**
- * /admin's Top tab: the rows Top shows now, and every candidate an X hides (also one the
- * cut would drop anyway, so its X can come off), highest first. `keyOf` is the DeMu album
- * key (`demuAlbumKey`), passed in so this file stays import-free.
+ * /admin's Top tab: every candidate, highest first, each marked with its X and whether Top
+ * lists it now. Not only the listed rows: eleven shows tied at 2 make Top list none, and
+ * the spam show in that tie must still have a box (review of #860). An X'd row stays too,
+ * so its X can come off. `keyOf` is the DeMu album key (`demuAlbumKey`), passed in so this
+ * file stays import-free.
  */
 export function mostFavoritedAdminList(
   copy: ListsOfCopy,
@@ -232,10 +236,15 @@ export function mostFavoritedAdminList(
 ): MostFavoritedAdminLists {
   const isHidden = (r: MostFavoritedRow) => hiddenKeys.has(keyOf(r));
   const listed = mostFavoritedListed(copy, isHidden);
-  const mark = (r: MostFavoritedRow, hidden: boolean): MostFavoritedAdminRow => ({ ...r, key: keyOf(r), hidden });
-  const xPodcasts = (copy.podcastCandidates ?? copy.podcasts).filter(isHidden);
-  const podcasts = [...listed.podcasts.map((r) => mark(r, false)), ...xPodcasts.map((r) => mark(r, true))].sort(byCount);
-  const music = copy.music.map((r) => mark(r, isHidden(r)));
+  const onTop = new Set([...listed.podcasts, ...listed.music].map(keyOf));
+  const mark = (r: MostFavoritedRow): MostFavoritedAdminRow => {
+    const key = keyOf(r);
+    return { ...r, key, hidden: hiddenKeys.has(key), listed: onTop.has(key) };
+  };
+  const candidates = copy.podcastCandidates ?? copy.podcasts;
+  const xPodcasts = candidates.filter(isHidden);
+  const podcasts = candidates.map(mark).sort(byCount);
+  const music = copy.music.map(mark);
   return {
     podcasts,
     music,

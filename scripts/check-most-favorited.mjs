@@ -187,13 +187,20 @@ equal('music is Music; musicL and publisher are neither; anything else, and none
   // The admin list: what Top shows, and every candidate an X hides, each with its key.
   const admin = mostFavoritedAdminList({ podcasts: [], podcastCandidates: ranked, music }, key, new Set([key(ranked[0]), key(ranked[11]), key(music[1])]));
   // X's on Show 01 (5) and Show 12 (2) leave ten: nine at 3 and Show 11 at 2, so all ten list.
-  equal('admin Podcasts: what Top lists, and each X\'d show (one at the bottom too), highest first',
-    admin.podcasts.map((r) => [r.title, r.hidden]),
-    [['Show 01', true], ...ranked.slice(1, 11).map((r) => [r.title, false]), ['Show 12', true]]);
-  equal('admin Music: every album, with its X', admin.music.map((r) => [r.title, r.hidden]), [['Album 1', false], ['Album 2', true], ['Album 3', false]]);
+  equal('admin Podcasts: every candidate, highest first, each with its X and whether Top lists it',
+    admin.podcasts.map((r) => [r.title, r.hidden, r.listed]),
+    [['Show 01', true, false], ...ranked.slice(1, 11).map((r) => [r.title, false, true]), ['Show 12', true, false]]);
+  // Eleven tied at 2 and no X: Top lists none, but the tab lists all eleven, so the
+  // spam show in the tie can be X'd (review of #860: an empty tab could X nothing).
+  const tie = mostFavoritedAdminList({ podcasts: [], podcastCandidates: tied, music: [] }, key, new Set());
+  equal('a tie that empties Top: the admin list still has every candidate, none listed, none hidden',
+    [tie.podcasts.length, tie.podcasts.filter((r) => r.listed).length, tie.podcasts.filter((r) => r.hidden).length, tie.shown.podcasts], [11, 0, 0, 0]);
+  const below = mostFavoritedAdminList({ podcasts: [], podcastCandidates: ranked, music: [] }, key, new Set());
+  equal('no X: the two at 2 are listed as candidates below the cut', below.podcasts.filter((r) => !r.listed).map((r) => r.title), ['Show 11', 'Show 12']);
+  equal('admin Music: every album, with its X', admin.music.map((r) => [r.title, r.hidden, r.listed]), [['Album 1', false, true], ['Album 2', true, false], ['Album 3', false, true]]);
   equal('each admin row carries the key the X is saved under', admin.music[1].key, key(music[1]));
   equal('the counts: shown on Top and hidden by an X', [admin.shown, admin.hidden], [{ podcasts: 10, music: 2 }, { podcasts: 2, music: 1 }]);
-  check('an admin row names no person: only the total', admin.podcasts.every((r) => Object.keys(r).every((k) => ['guid', 'id', 'title', 'author', 'image', 'artwork', 'medium', 'count', 'key', 'hidden'].includes(k))), admin.podcasts[0]);
+  check('an admin row names no person: only the total', admin.podcasts.every((r) => Object.keys(r).every((k) => ['guid', 'id', 'title', 'author', 'image', 'artwork', 'medium', 'count', 'key', 'hidden', 'listed'].includes(k))), admin.podcasts[0]);
 }
 
 console.log(failures ? `\n${failures} most-favorited check(s) FAILED` : '\nall most-favorited checks pass');

@@ -8,8 +8,9 @@
 // also leaves Music › Top. `/api/most-favorited` applies them at each answer
 // (`mostFavoritedListed`). A Top row has no generator text, so it takes no tag X.
 //
-// GET  the list: the rows Top shows now and every candidate an X hides, with each
-//      count (a TOTAL, never who). POST `{ key, hidden }` saves one X or takes it off,
+// GET  the list: every candidate, with its X, whether Top lists it now, and its count
+//      (a TOTAL, never who). A tie that makes Top list no show still lists the tie, so
+//      the spam show in it can be X'd. POST `{ key, hidden }` saves one X or takes it off,
 //      then answers the list as GET does, read again from the database: the page draws
 //      only what was saved.
 //
@@ -46,9 +47,14 @@ async function adminAnswer(req: Request) {
   const [copy, rows] = await Promise.all([getMostFavorited(req), readDemuHideRows()]);
   if (!copy) return null;
   const lists = mostFavoritedAdminList(copy, keyOf, demuHidesOf(rows).albums);
-  // The admin rows need no art: the title, the author, the count and the X.
+  // The admin rows need no art: the title, the author, the count and the X. The text is
+  // Podcast Index's, so it is cleaned as the DeMu tabs clean theirs (`demuPlainText`):
+  // a direction mark in an author name would turn "N people · hidden" around.
   const slim = (list: typeof lists.podcasts) =>
-    list.map(({ key, hidden, id, title, author, count }) => ({ key, hidden, id, title, ...(author ? { author } : {}), count }));
+    list.map(({ key, hidden, listed, id, title, author, count }) => {
+      const by = demuPlainText(author);
+      return { key, hidden, listed, id, title: demuPlainText(title), ...(by ? { author: by } : {}), count };
+    });
   return {
     answered: true,
     countedAt: copy.countedAt,
