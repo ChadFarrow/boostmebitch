@@ -656,12 +656,42 @@ stuff"). It follows **`ui-batch`** since 2026-12-06. The domain is bound to
   `boostmebitch` project, Preview, **scoped to the branch `alpha` only**, and it
   must exist before an `alpha` build: Next inlines it. `BETA_EXPECT=alpha npm run
   e2e:beta` checks a build.
-- **What alpha does not have, on purpose:** every variable scoped to `beta` or
-  Production — the bug-report token (a report fails), the IRC gateway, the read
-  index (it reads the relays), community playlists — and Google sign-in (not an
-  authorized origin), and the cross-brand CORS list (`lib/cross-brand-cors.ts`
-  names beta; only Buddy's production deploy can widen it). Same relays, same
-  `SITE_NOSTR_SK`, real sats, as beta.
+- **Alpha shows every screen `www` has (Chad, 2026-12-08: "add all the UI
+  items to the site so I can see them. I don't really need that to work right
+  now").** So it has every setting an agent can copy, and a feature still
+  missing its secret says it is off, never a 404, a crash or an empty spot.
+  Each is on the `boostmebitch` project, Preview, **scoped to the branch
+  `alpha`**, copied by pipe from beta's record or the source of truth (compared
+  by hash, never printed), and needs a new `alpha` build after a change:
+  `NEXT_PUBLIC_COMMUNITY_PLAYLISTS`, `ADMIN_NPUBS`, `COMMUNITY_FEEDS`,
+  `NOSTR_INDEX_URL`, `NOSTR_INDEX_KEY`, `NEXT_PUBLIC_IRC_GATEWAY_URL`,
+  `PODPING_ENDPOINT_URL`, `PLAYLIST_DB_URL` and `PLAYLIST_DB_CA` (2026-12-08;
+  the last two from `.env.local`, see vibe-kit `secrets-map.md`).
+- **Not on alpha yet, each a line in Chad's To do note:**
+  - `COMMUNITY_DB_URL`: the playlist maker opens, and PUBLISH and `/playlists`
+    say "Saving playlists is off on this site for now" (the list route's
+    `configured: false`; nothing is signed or sent). It is type sensitive, so
+    Vercel cannot give beta's copy back: Chad pastes it from the Neon console
+    with `~/Vibe/agent-dispatcher/handoffs/alpha-community-db-url.sh` (hidden
+    input), then an agent rebuilds `alpha`. **It is the ONE real database**
+    that `www` and beta serve (Chad's yes, 2026-12-08), so a playlist made on
+    alpha is real data and an unfinished maker on alpha writes it: test a
+    publish on the local Postgres (`docs/testing.md`), never on alpha. Podcast
+    Index and podping notices never leave alpha (`piNotifyBase` and
+    `podpingEndpoint` allow production and the branch `beta` only). Until it is
+    set, alpha also has no known-live list (`/live` shows fewer live shows) and
+    a shared link to a playlist this site hosts opens nothing.
+  - `GITHUB_BUG_TOKEN` (sensitive): a report says reports are not set up.
+  - Google sign-in: `https://alpha.boostmebitch.com` is not an authorized
+    JavaScript origin of the OAuth client (Google Cloud console).
+  - The IRC chat: the gateway's `[allowed_origins]` (thelounge-candr
+    `gateway/config.conf`) does not name alpha, so the socket is refused.
+- **Off on alpha on purpose:** `COMMUNITY_PI_NOTIFY` and `PODPING_BEARER_TOKEN`
+  (a Podcast Index add or a podping is public and permanent), and the
+  cross-brand CORS list (`lib/cross-brand-cors.ts` names beta; only Buddy's
+  production deploy can widen it), so a boost note in Buddy's words is signed
+  with a one-time key on alpha. Same relays, same `SITE_NOSTR_SK`, real sats,
+  as beta.
 - **Chad's one step:** the DNS record at Namecheap: type A, host `alpha`, value
   `76.76.21.21`, as beta's. Boost Me Bitch only; Buddy has no alpha.
 
@@ -754,7 +784,7 @@ upgrade rather than forcing it.
 
 | Variable | Use |
 |---|---|
-| `COMMUNITY_DB_URL` | Postgres connection string. Unset: the list route answers `{ playlists: [] }` and the other routes answer 503 `playlists are not configured` |
+| `COMMUNITY_DB_URL` | Postgres connection string. Unset: the list route answers `{ playlists: [], configured: false }` and the other routes answer 503 `playlists are not configured`; with the switch on, the maker and `/playlists` then say "Saving playlists is off on this site for now" and the maker signs and sends nothing (`communityStoreOff`, `e2e:communityui --nodb`) |
 | `COMMUNITY_DB_CA` | Optional root CA (PEM, or one line with `\n`) for a TLS server. Unset: the URL decides, so a local non-TLS Postgres works |
 | `ADMIN_NPUBS` | npubs (comma or space separated) that may use `/api/community-playlists/admin` and `/api/demu/admin`. With the playlists switch OFF, a valid npub here is also what makes `/admin` exist, with its DeMu tab alone (`adminPageOn`, `lib/admin-gate.ts`); unset there, `/admin` and `/api/demu/admin` are a 404. The page reads it at BUILD time, the routes per request |
 | `NEXT_PUBLIC_COMMUNITY_PLAYLISTS` | `on` turns every community-playlist route and surface on; anything else answers 404, except the reads `COMMUNITY_FEEDS` keeps |

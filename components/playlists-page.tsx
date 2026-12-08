@@ -87,12 +87,14 @@ interface SectionState {
   failed: boolean;
   /** Community only: the store of BMB-made playlists could not be read. */
   storeDown: boolean;
+  /** Community only: this deploy has no store at all (`Collection.storeOff`). */
+  storeOff: boolean;
   /** Community only: how many rows, from the front, came from the store (`Collection.stored`). */
   stored: number;
 }
 
 const INITIAL: SectionState = {
-  playlists: null, listed: 0, noPi: false, loading: true, failed: false, storeDown: false, stored: 0,
+  playlists: null, listed: 0, noPi: false, loading: true, failed: false, storeDown: false, storeOff: false, stored: 0,
 };
 
 /**
@@ -149,6 +151,7 @@ export function PlaylistsPage() {
       listed: collection.listed,
       noPi: collection.couldNotAskPi,
       storeDown: collection.storeDown === true,
+      storeOff: collection.storeOff === true,
       stored: collection.stored ?? 0,
     });
   }, [patch]);
@@ -365,7 +368,15 @@ export function PlaylistsPage() {
                 Make your own on {BRAND.displayName}
               </Link>
             </p>
-            {(state.loading || (!state.failed && !state.storeDown)) && (
+            {/* No store on this deploy (alpha until its database is set): say so,
+                never "0 playlists". The maker still opens, and says the same. */}
+            {!state.loading && state.storeOff && (
+              <p className="text-xs text-muted mt-3 mb-3 px-1" data-testid="store-off">
+                Saving playlists is off on this site for now, so none show here.
+              </p>
+            )}
+
+            {(state.loading || (!state.failed && !state.storeDown && !state.storeOff)) && (
               <div className="text-[11px] uppercase tracking-widest text-muted mt-3 mb-2 px-1">
                 {state.loading ? 'loading playlists…' : `${g.stored.length} ${g.stored.length === 1 ? 'playlist' : 'playlists'}`}
               </div>
