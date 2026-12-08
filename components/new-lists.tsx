@@ -2,7 +2,11 @@
 
 // The two "what is new for you" pages of layout B (Chad, 2026-12-08): Podcasts
 // (`/podcasts`, new episodes from the shows the reader favorited) and Music ›
-// For you (`/music/for-you`, new albums from the artists they follow). Until
+// For you (`/music/for-you`, new albums from the artists they follow, and since
+// PR 3b the new tracks of the albums they saved: Chad, Telegram 368, "new
+// tracks of favorited MUSIC albums move from Podcasts to Music > For you").
+// Both lists of new episodes and new tracks are ONE record and ONE check, split
+// at paint time (`splitNewEpisodeRows`, lib/tabs.ts). Until
 // layout B they were the two halves of /new (layout E, 2026-12-05); `/new` now
 // redirects here. The sections themselves did not change: each one still checks
 // for new items when it mounts (`CHECK_MIN_MS`), and the app runs the same
@@ -24,9 +28,13 @@
 //                          playlist maker):
 //     read running      -> `loading your favorites…`
 //     read degraded     -> nothing: the notice above already says why
-//     shows unresolved  -> `No new episodes to show yet.` (Podcasts only):
-//                          favorites a lookup has not resolved are still
-//                          favorites, so never "favorite a show" over them
+//     shows unresolved  -> `No new episodes to show yet.` (Podcasts) or
+//                          `No new tracks to show yet.` (For you, with no
+//                          artist followed): favorites a lookup has not
+//                          resolved are still favorites, so never "favorite a
+//                          show" over them. Each page counts its own side
+//                          (`savedSide`): an unresolved album says nothing on
+//                          Podcasts.
 //     otherwise         -> the sentence that says how to get one
 //
 // Only the EMPTY case waits: a device that already holds favorites shows its
@@ -36,7 +44,7 @@
 // `artists` from the sections' own rules, so a page and its section cannot
 // disagree about hiding.
 //
-// EACH PAGE CLEARS ONLY ITS OWN TAB'S NUMBER (`markSeen: 'episodes' | 'music'`,
+// EACH PAGE CLEARS ONLY ITS OWN TAB'S NUMBER (`markSeen: 'podcasts' | 'music'`,
 // `nextSeenRecord`): opening Podcasts never clears the Music badge, and back.
 
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
@@ -49,15 +57,16 @@ import { FavoritesSyncNotice } from './favorites-sync-notice';
 import { FavoritesNewEpisodes } from './favorites-new-episodes';
 import { FavoritesNewMusic } from './favorites-new-music';
 import { favoriteArtists, newMusicArtists } from '@/lib/new-music';
+import { savedSide, type NewPage } from '@/lib/tabs';
 
 const PODCASTS_HOW = 'Favorite a show, and its new episodes show up here.';
-const FOR_YOU_HOW = 'Follow an artist with ♡ ARTIST on an album, and its new albums show up here.';
+const FOR_YOU_HOW = 'Favorite an album, and its new tracks show up here. Follow an artist with ♡ ARTIST, and its new albums do too.';
 
 const PODCASTS_ORIGIN: ShowOrigin = { path: '/podcasts', label: 'podcasts' };
 const FOR_YOU_ORIGIN: ShowOrigin = { path: '/music/for-you', label: 'for you' };
 
 /** The state table above, for one page. */
-function useNewListState(section: 'episodes' | 'music') {
+function useNewListState(page: NewPage) {
   const identity = useApp((s) => s.identity);
   const npub = identity?.npub ?? null;
   const favorites = useApp((s) => s.favorites);
@@ -75,14 +84,18 @@ function useNewListState(section: 'episodes' | 'music') {
     () => Object.keys(favorites).length > 0 || newMusicArtists(favoriteArtists(favorites), follows).length > 0,
     [favorites, follows],
   );
-  // Shows a lookup has not resolved yet (`id` 0). Publishers are left out: an
-  // artist feed Podcast Index never holds keeps id 0 for good, and it is not a
-  // show the Podcasts page could ever ask about.
+  // Shows (or, on For you, albums) a lookup has not resolved yet (`id` 0), on
+  // THIS page's side (`savedSide`). Publishers are left out: an artist feed
+  // Podcast Index never holds keeps id 0 for good, and it has no episodes or
+  // tracks of its own to ask about.
   const unresolvedShows = useMemo(
-    () => Object.values(favorites).some((f) => !(f.id > 0) && f.medium?.toLowerCase() !== 'publisher'),
-    [favorites],
+    () => Object.values(favorites).some((f) => {
+      if (f.id > 0 || f.medium?.trim().toLowerCase() === 'publisher') return false;
+      return (savedSide(f.medium) === 'music') === (page === 'music');
+    }),
+    [favorites, page],
   );
-  const { feeds, artists } = useNewCounts({ markSeen: section });
+  const { feeds, tracks, artists } = useNewCounts({ markSeen: page });
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
   /** What the page says where its section hides — see the table at the top. */
@@ -90,7 +103,7 @@ function useNewListState(section: 'episodes' | 'music') {
     checking ? <p className="text-muted text-sm py-4">loading your favorites…</p>
       : degraded ? null
         : <p className="text-muted text-sm py-4">{sentence}</p>;
-  return { npub, checking, degraded, anything, unresolvedShows, feeds, artists, mounted, instead };
+  return { npub, checking, degraded, anything, unresolvedShows, feeds, tracks, artists, mounted, instead };
 }
 
 function NewListFrame({ title, intro, how, state, children }: {
@@ -120,9 +133,9 @@ function NewListFrame({ title, intro, how, state, children }: {
   );
 }
 
-/** `/podcasts`: new episodes from the shows the reader favorited. */
+/** `/podcasts`: new episodes from the shows the reader favorited (no albums: PR 3b). */
 export function PodcastsPage() {
-  const state = useNewListState('episodes');
+  const state = useNewListState('podcasts');
   const { openNewEpisode } = useListHandoff(PODCASTS_ORIGIN);
   return (
     <NewListFrame
@@ -131,25 +144,33 @@ export function PodcastsPage() {
       how={PODCASTS_HOW}
       state={state}
     >
-      <FavoritesNewEpisodes key={state.npub ?? 'guest'} onOpen={openNewEpisode} />
+      <FavoritesNewEpisodes key={state.npub ?? 'guest'} page="podcasts" onOpen={openNewEpisode} />
       {!state.feeds && state.instead(state.unresolvedShows ? 'No new episodes to show yet.' : PODCASTS_HOW)}
     </NewListFrame>
   );
 }
 
-/** `/music/for-you`: new albums from the artists the reader follows. */
+/**
+ * `/music/for-you`: the new tracks of the albums the reader saved (PR 3b), then
+ * the new albums from the artists they follow. Tracks first: they are on
+ * albums the reader chose one by one, where a followed artist's new album is a
+ * wider net. Each section hides on its own rule, and the page's sentence shows
+ * only when both hide.
+ */
 export function MusicForYou() {
   const state = useNewListState('music');
-  const { openFeed } = useListHandoff(FOR_YOU_ORIGIN);
+  const { openFeed, openNewEpisode } = useListHandoff(FOR_YOU_ORIGIN);
   return (
     <NewListFrame
       title="for you"
-      intro="New albums from the artists you follow. Kept on this device."
+      intro="New tracks on the albums you saved, and new albums from the artists you follow. Kept on this device."
       how={FOR_YOU_HOW}
       state={state}
     >
+      <FavoritesNewEpisodes key={`tracks:${state.npub ?? 'guest'}`} page="music" onOpen={openNewEpisode} />
       <FavoritesNewMusic key={`music:${state.npub ?? 'guest'}`} onOpen={openFeed} />
-      {!state.artists && state.instead(FOR_YOU_HOW)}
+      {!state.artists && !state.tracks
+        && state.instead(state.unresolvedShows ? 'No new tracks to show yet.' : FOR_YOU_HOW)}
     </NewListFrame>
   );
 }

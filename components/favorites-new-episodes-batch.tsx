@@ -45,7 +45,13 @@ import {
  *
  * → docs/downloads.md, "Download + queue all (NEW EPISODES)"
  */
-export function NewEpisodesBatch({ rows, npub }: { rows: Episode[]; npub: string | null }) {
+export function NewEpisodesBatch({ rows, npub, page = 'podcasts' }: {
+  rows: Episode[];
+  npub: string | null;
+  /** The page this control is on (PR 3b). A run belongs to the page it was
+   *  started on, and the music page counts tracks, not episodes. */
+  page?: 'podcasts' | 'music';
+}) {
   useDownloadsVersion();
   const batch = useNewEpisodesBatch();
   const queueLength = useApp((s) => s.listenQueue.length);
@@ -58,7 +64,7 @@ export function NewEpisodesBatch({ rows, npub }: { rows: Episode[]; npub: string
   // never sits over a list a later check refilled.
   useEffect(() => viewNewEpisodesBatch(), []);
 
-  const mine = batch.owner === npub;
+  const mine = batch.owner === npub && (batch.page ?? 'podcasts') === page;
   const running = batch.phase === 'running' && mine;
 
   // BEFORE HYDRATION every episode reads as not downloaded, so the size would
@@ -125,14 +131,14 @@ export function NewEpisodesBatch({ rows, npub }: { rows: Episode[]; npub: string
   // the rows less the streams.
   const streams = plan.streams.length;
   const onDevice = count - streams;
-  const eps = (n: number) => (n === 1 ? '1 episode' : `${n} episodes`);
+  const eps = (n: number) => countWord(n, page);
   const streamWords = streams === 1 ? '1 stream goes' : `${streams} streams go`;
   // The run stops BEFORE the download that would not fit in the queue, so the
   // plan stops there too (`overRoom`), and the rows it leaves are worth a
   // sentence before the press.
   const room = Math.max(0, LISTEN_QUEUE_CAP - queueLength);
 
-  const summary = batch.phase === 'done' && mine ? doneSentence(batch) : null;
+  const summary = batch.phase === 'done' && mine ? doneSentence(batch, page) : null;
 
   const control = count > 0 && (asking ? (
     <div data-batch="ask" className="card mb-2 p-3 flex flex-col gap-2">
@@ -158,11 +164,11 @@ export function NewEpisodesBatch({ rows, npub }: { rows: Episode[]; npub: string
           className="btn flex-1 text-xs"
           onClick={async () => {
             setAsking(false);
-            const r = await startNewEpisodesBatch(npub, rows);
+            const r = await startNewEpisodesBatch(npub, rows, page);
             // Every answer but 'started' is said: a press that does nothing and
             // says nothing reads as a broken button.
             if (r === 'no-room') {
-              setRefused(await downloadManager.noSpaceText(plan.knownBytes, need > 1 ? 'episodes' : 'episode'));
+              setRefused(await downloadManager.noSpaceText(plan.knownBytes, page === 'music' ? 'tracks' : need > 1 ? 'episodes' : 'episode'));
               setRefusedNoSpace(true);
             } else if (r === 'busy') {
               setRefused('Another DOWNLOAD + QUEUE ALL is still running — wait for it to finish.');
@@ -215,7 +221,7 @@ export function NewEpisodesBatch({ rows, npub }: { rows: Episode[]; npub: string
   // Why the button's numbers differ from the list's: the streams it queues
   // without a download, and the rows it leaves (`plan.left`). Under the
   // button, not in the question: it is true before any press.
-  const leftLine = leftSentence(plan.left, rows);
+  const leftLine = leftSentence(plan.left, rows, page);
   const notes = !asking && (leftLine || (control && streams > 0)) && (
     <p data-batch="notes" className="mb-2 -mt-1 text-[11px] leading-snug text-muted">
       {control && streams > 0 ? `${streamWords} in Up Next but ${streams === 1 ? 'does' : 'do'} not download. ` : ''}
@@ -250,9 +256,15 @@ export function NewEpisodesBatch({ rows, npub }: { rows: Episode[]; npub: string
   );
 }
 
+/** "1 episode", "3 episodes" — or tracks, on For you's NEW TRACKS (PR 3b). */
+function countWord(n: number, page: 'podcasts' | 'music'): string {
+  const noun = page === 'music' ? 'track' : 'episode';
+  return n === 1 ? `1 ${noun}` : `${n} ${noun}s`;
+}
+
 /** The one sentence a finished run ends with — what moved, and why it stopped. */
-function doneSentence(b: ReturnType<typeof useNewEpisodesBatch>): { line: string; fail: string | null; noSpace?: boolean } {
-  const moved = b.moved === 1 ? '1 episode' : `${b.moved} episodes`;
+function doneSentence(b: ReturnType<typeof useNewEpisodesBatch>, page: 'podcasts' | 'music'): { line: string; fail: string | null; noSpace?: boolean } {
+  const moved = countWord(b.moved, page);
   const added = `${moved} added to the queue.`;
   const fail = b.failed.length
     ? `${b.failed.length === 1 ? '1 could not be done and stays' : `${b.failed.length} could not be done and stay`} on the list: ${b.failed[0].message}`
@@ -276,14 +288,15 @@ function doneSentence(b: ReturnType<typeof useNewEpisodesBatch>): { line: string
 
 /** The rows DOWNLOAD + QUEUE ALL leaves on the list, said in one sentence: by
  *  title when there is one, by reason when there are more. */
-function leftSentence(left: BatchPlan['left'], rows: Episode[]): string | null {
+function leftSentence(left: BatchPlan['left'], rows: Episode[], page: 'podcasts' | 'music'): string | null {
+  const noun = page === 'music' ? 'track' : 'episode';
   if (!left.length) return null;
   if (left.length === 1) {
     const { index, why } = left[0];
     const reason = why === 'live' ? 'it is live'
-      : why === 'same-file' ? 'it is the same file as another episode here'
+      : why === 'same-file' ? `it is the same file as another ${noun} here`
         : 'it cannot be loaded from its feed';
-    return `“${rows[index]?.title ?? 'One episode'}” stays on this list: ${reason}.`;
+    return `“${rows[index]?.title ?? `One ${noun}`}” stays on this list: ${reason}.`;
   }
   const n = (why: BatchLeftWhy) => left.filter((l) => l.why === why).length;
   const live = n('live');
@@ -292,7 +305,7 @@ function leftSentence(left: BatchPlan['left'], rows: Episode[]): string | null {
   const parts = [
     live ? `${live} ${live === 1 ? 'is' : 'are'} live` : '',
     none ? `${none} cannot be loaded from ${none === 1 ? 'its feed' : 'their feeds'}` : '',
-    same ? `${same} ${same === 1 ? 'is the same file' : 'are the same files'} as another episode here` : '',
+    same ? `${same} ${same === 1 ? 'is the same file' : 'are the same files'} as another ${noun} here` : '',
   ].filter(Boolean);
   return `${left.length} stay on this list: ${parts.join(', ')}.`;
 }

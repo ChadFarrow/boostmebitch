@@ -21,7 +21,10 @@
 // It imports lib/tabs.ts directly via --experimental-strip-types, so this runs
 // the shipping function rather than a copy, and lib/tabs.ts must stay
 // import-free (asserted at the bottom).
-import { tabForPath, newBadgeText, tabHref, savedSide, unseenNewCount, nextNewSeen, nextSeenRecord } from '../lib/tabs.ts';
+import {
+  tabForPath, newBadgeText, tabHref, savedSide, unseenNewCount, nextNewSeen, nextSeenRecord,
+  newEpisodeSide, splitNewEpisodeRows, newEpisodesAskableOn,
+} from '../lib/tabs.ts';
 import { countNewEpisodeRows, newEpisodesAskable, paintedNewEpisodeKeys } from '../lib/util.ts';
 import { askableArtistGuids, countNewMusicRows, favoriteArtists, paintedNewMusicKeys } from '../lib/new-music.ts';
 import { importFreeProblems } from './import-free.mjs';
@@ -202,16 +205,98 @@ for (const [label, seen, painted, stored, want] of NEXT) {
 // Each tab clears ONLY its own number (layout B, 2026-12-08): Music › For you
 // marks the music rows seen and Podcasts marks the episodes. A write of both
 // halves would clear the other tab's badge from a page that never showed it.
-console.log('nextSeenRecord — opening one tab marks only its own half');
+console.log('nextSeenRecord — opening one page marks only the rows it paints');
+// `painted` is per half; `stored` is every key on disk for that half (painted or
+// hidden). Podcasts paints episodes only; For you paints its albums (the music
+// half) AND the new tracks of saved albums, whose keys are epKeys and so live in
+// the EPISODES half, the half whose stored set holds them.
 const SEEN0 = { episodes: ['e1'], music: ['m1'] };
-const onlyMusic = nextSeenRecord(SEEN0, 'music', ['m1', 'm2'], ['m1', 'm2']);
-check('music: adds m2, leaves the episodes as they are',
+const onlyMusic = nextSeenRecord(SEEN0, { episodes: [], music: ['m1', 'm2'] }, { episodes: ['e1'], music: ['m1', 'm2'] });
+check('For you, albums only: adds m2, leaves the episodes as they are',
   JSON.stringify(onlyMusic) === JSON.stringify({ episodes: ['e1'], music: ['m1', 'm2'] }), JSON.stringify(onlyMusic));
-const onlyEpisodes = nextSeenRecord(SEEN0, 'episodes', ['e1', 'e2'], ['e1', 'e2']);
-check('episodes: adds e2, leaves the music as it is',
+const onlyEpisodes = nextSeenRecord(SEEN0, { episodes: ['e1', 'e2'], music: [] }, { episodes: ['e1', 'e2'], music: ['m1'] });
+check('Podcasts: adds e2, leaves the music as it is',
   JSON.stringify(onlyEpisodes) === JSON.stringify({ episodes: ['e1', 'e2'], music: ['m1'] }), JSON.stringify(onlyEpisodes));
-check('nothing new in that half: write nothing', nextSeenRecord(SEEN0, 'music', ['m1'], ['m1']) === null);
-check('unseen music does not make Podcasts write', nextSeenRecord(SEEN0, 'episodes', ['e1'], ['e1']) === null);
+check('nothing new on that page: write nothing',
+  nextSeenRecord(SEEN0, { episodes: [], music: ['m1'] }, { episodes: ['e1'], music: ['m1'] }) === null);
+check('unseen music does not make Podcasts write',
+  nextSeenRecord(SEEN0, { episodes: ['e1'], music: [] }, { episodes: ['e1'], music: ['m1', 'm9'] }) === null);
+const both = nextSeenRecord(SEEN0, { episodes: ['t1'], music: ['m1', 'm2'] }, { episodes: ['e1', 't1'], music: ['m1', 'm2'] });
+check('For you with a new track: the track key goes in the episodes half, the album in the music half, in ONE record',
+  JSON.stringify(both) === JSON.stringify({ episodes: ['e1', 't1'], music: ['m1', 'm2'] }), JSON.stringify(both));
+
+// THE TWO ORDERS. Stored: podcast episodes p1 p2, a track t1, albums m1. Each
+// page's number must reach 0 when it opens and STAY 0 when the other opens —
+// "does not come back", not only "does not clear". The trap is the stored list:
+// Podcasts must hand over EVERY stored episode key, or nextNewSeen drops t1.
+console.log('nextSeenRecord — Podcasts then For you, and For you then Podcasts');
+const FAVS2 = {
+  p: { id: 11, medium: 'podcast' }, a: { id: 22, medium: 'music' },
+};
+const ROWS2 = [{ k: 'p1', feedId: 11 }, { k: 'p2', feedId: 11 }, { k: 't1', feedId: 22 }];
+const STORED2 = { episodes: ROWS2.map((r) => r.k), music: ['m1'] };
+const split2 = splitNewEpisodeRows(ROWS2, FAVS2);
+const painted2 = {
+  podcasts: { episodes: split2.podcasts.map((r) => r.k), music: [] },
+  music: { episodes: split2.music.map((r) => r.k), music: ['m1'] },
+};
+const numbers = (seen) => ({
+  podcasts: unseenNewCount(painted2.podcasts.episodes, seen.episodes),
+  music: unseenNewCount(painted2.music.episodes, seen.episodes) + unseenNewCount(['m1'], seen.music),
+});
+const open = (seen, page) => nextSeenRecord(seen, painted2[page], STORED2) ?? seen;
+let seen2 = { episodes: [], music: [] };
+check('before any look: Podcasts 2, Music 2 (1 album + 1 track)', JSON.stringify(numbers(seen2)) === JSON.stringify({ podcasts: 2, music: 2 }), JSON.stringify(numbers(seen2)));
+seen2 = open(seen2, 'podcasts');
+check('Podcasts opens: Podcasts 0, Music stays 2', JSON.stringify(numbers(seen2)) === JSON.stringify({ podcasts: 0, music: 2 }), JSON.stringify(numbers(seen2)));
+seen2 = open(seen2, 'music');
+check('...then For you: both 0', JSON.stringify(numbers(seen2)) === JSON.stringify({ podcasts: 0, music: 0 }), JSON.stringify(numbers(seen2)));
+seen2 = open(seen2, 'podcasts');
+check('...and Podcasts again: the Music number does not come back', JSON.stringify(numbers(seen2)) === JSON.stringify({ podcasts: 0, music: 0 }), JSON.stringify(numbers(seen2)));
+let seen3 = { episodes: [], music: [] };
+seen3 = open(seen3, 'music');
+check('For you opens first: Music 0, Podcasts stays 2', JSON.stringify(numbers(seen3)) === JSON.stringify({ podcasts: 2, music: 0 }), JSON.stringify(numbers(seen3)));
+seen3 = open(seen3, 'podcasts');
+check('...then Podcasts: both 0, the track mark kept', JSON.stringify(numbers(seen3)) === JSON.stringify({ podcasts: 0, music: 0 }) && seen3.episodes.includes('t1'), JSON.stringify(seen3));
+const narrow = nextSeenRecord({ episodes: ['t1'], music: [] }, painted2.podcasts, { episodes: split2.podcasts.map((r) => r.k), music: ['m1'] });
+check('(the trap, pinned) a stored list of Podcasts rows only would drop the track mark',
+  !!narrow && !narrow.episodes.includes('t1'), JSON.stringify(narrow));
+
+// Which page paints a NEW EPISODES row. One rule, keyed on the medium of the
+// favorited show the row's feedId names (savedSide): music, musicL and
+// publisher are Music › For you; everything else — another medium, no medium,
+// no favorite with that id, a favorite not resolved yet (id 0) — stays on
+// Podcasts, where it was before the split. No row is in neither half.
+console.log('newEpisodeSide / splitNewEpisodeRows — every row on exactly one page');
+const FAVS = {
+  g1: { id: 1, medium: 'music' }, g2: { id: 2, medium: 'musicL' }, g3: { id: 3, medium: 'publisher' },
+  g4: { id: 4, medium: 'podcast' }, g5: { id: 5, medium: 'video' }, g6: { id: 6 }, g7: { id: 0, medium: 'music' },
+  g8: { id: 8, medium: ' MUSIC ' },
+};
+for (const [feedId, want] of [
+  [1, 'music'], [2, 'music'], [3, 'music'], [8, 'music'],
+  [4, 'podcasts'], [5, 'podcasts'], [6, 'podcasts'], [0, 'podcasts'], [99, 'podcasts'], [undefined, 'podcasts'],
+]) check(`feedId ${feedId} -> ${want}`, newEpisodeSide(feedId, FAVS) === want, `got ${newEpisodeSide(feedId, FAVS)}`);
+const ROWS = [1, 2, 3, 4, 5, 6, 0, 99, 8, undefined].map((feedId, i) => ({ i, feedId }));
+const split = splitNewEpisodeRows(ROWS, FAVS);
+check('split: music rows', JSON.stringify(split.music.map((r) => r.i)) === '[0,1,2,8]', JSON.stringify(split.music.map((r) => r.i)));
+check('split: podcast rows, order kept', JSON.stringify(split.podcasts.map((r) => r.i)) === '[3,4,5,6,7,9]', JSON.stringify(split.podcasts.map((r) => r.i)));
+check('split: every row in exactly one half', split.music.length + split.podcasts.length === ROWS.length
+  && new Set([...split.music, ...split.podcasts]).size === ROWS.length);
+check('split: no favorites, every row on Podcasts', splitNewEpisodeRows(ROWS, {}).podcasts.length === ROWS.length);
+
+console.log('newEpisodesAskableOn — each page hides when it has nothing to ask about');
+for (const [label, favs, podcasts, music] of [
+  ['shows and albums', { a: { id: 1, medium: 'podcast' }, b: { id: 2, medium: 'music' } }, true, true],
+  ['albums only', { b: { id: 2, medium: 'music' } }, false, true],
+  ['shows only', { a: { id: 1, medium: 'podcast' } }, true, false],
+  ['a show with no medium', { a: { id: 1 } }, true, false],
+  ['an album not resolved yet', { b: { id: 0, medium: 'music' } }, false, false],
+  ['a publisher only (an artist feed has no tracks of its own)', { c: { id: 3, medium: 'publisher' } }, false, false],
+  ['nothing', {}, false, false],
+]) check(`${label}: Podcasts ${podcasts}, Music ${music}`,
+  newEpisodesAskableOn(favs, 'podcasts') === podcasts && newEpisodesAskableOn(favs, 'music') === music,
+  `got ${newEpisodesAskableOn(favs, 'podcasts')} / ${newEpisodesAskableOn(favs, 'music')}`);
 
 // Offline, Music and Podcasts open their Saved page (Chad, 2026-12-08: "Offline:
 // Music and Podcasts open Saved with Downloaded first"): the downloads are there,
