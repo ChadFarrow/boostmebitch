@@ -13,7 +13,7 @@ import {
 } from '@/lib/favorites-audit';
 import {
   fetchFavoritesList, hydrateFavorites, publishFavoritesTags, resolvePublishRelays,
-  syncFavoritesNow,
+  syncFavoritesNow, WrongSignerError,
 } from '@/lib/nostr';
 import {
   EMPTY_PARSED, baselineOfList, checkRestore, massRemoval, parseFavoritesList, repairsProblem,
@@ -131,7 +131,11 @@ function FavoritesSettings({ onClose }: { onClose: () => void }) {
                   Backup and restore
                 </h3>
                 <div className="flex flex-wrap items-start gap-2">
-                  <RelayTools />
+                  {/* Keyed by account: the extension's focus check can switch
+                      the store from A straight to B with this window open, and
+                      a restore plan or a private-half finding read for A must
+                      not stay on screen to be pressed as B (e2e:restorecheck §6). */}
+                  <RelayTools key={identity.pubkey} />
                 </div>
               </section>
             </>
@@ -700,7 +704,15 @@ function RestoreBackup() {
       // would have made. The encrypted half rides through untouched either way.
       // `currentAt`: the restored list must be NEWER than the one it replaces,
       // or a slow clock publishes a restore the relays discard.
-      await publishFavoritesTags(tags, p.event.content, resolvePublishRelays(identity), p.currentAt);
+      // The owner is the backup's verified author (`parseFavoritesBackup`
+      // matched it to the account that chose the file), never the account
+      // signed in at the press: after a switch those differ, and "signed in"
+      // as owner let B's signature through on A's list.
+      if (!stillSignedInAs(p.event.pubkey)) {
+        setMsg({ tone: 'no', text: 'The signed-in account changed, so nothing was restored.' });
+        return;
+      }
+      await publishFavoritesTags(tags, p.event.content, resolvePublishRelays(identity), p.currentAt, p.event.pubkey);
       // The × stays live (see the window), so the user can sign out and in as
       // someone else while the publish runs. The steps below empty the STORE
       // and hydrate this account into it: after a switch that store is the
@@ -708,7 +720,7 @@ function RestoreBackup() {
       // measured it, `[A3]` to `[]`). Stop here instead. The restore is on the
       // relays; this account's next load reads it as it reads any other app's
       // write.
-      if (!stillSignedInAs(identity.pubkey)) return;
+      if (!stillSignedInAs(p.event.pubkey)) return;
       // Fresh-device state, in this order. See the note above.
       storage.favBaseline.set(identity.npub, { feeds: [], items: [] });
       storage.favCleared.set(identity.npub, false);
@@ -723,6 +735,17 @@ function RestoreBackup() {
           + 'The list on screen is what the relays now hold.',
       });
     } catch (e) {
+      // The signer changed accounts by itself (an extension or a remote
+      // signer can). Nothing went out, so the relay advice below does not
+      // apply: say what to change instead.
+      if (e instanceof WrongSignerError) {
+        setMsg({
+          tone: 'no',
+          text: 'Your signer answered with another account\'s key, so nothing was published. '
+            + 'Switch your signer back to this account, then try again.',
+        });
+        return;
+      }
       setMsg({
         tone: 'no',
         text: `${getErrorMessage(e, 'The restore failed.')} `

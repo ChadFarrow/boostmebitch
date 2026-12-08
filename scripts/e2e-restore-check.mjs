@@ -19,6 +19,15 @@
 // `[]`). A plain sign-out does not show it: sign-out empties the guest store
 // itself, and the hydrator's wipe guard refuses the empty merge.
 //
+// SECTION 5 IS THE WRONG KEY. The extension answers RESTORE with another
+// account's signature (an extension can switch accounts by itself). A's list
+// signed by B's key would replace B's list with no undo; nothing may land.
+//
+// SECTION 6 IS A SWITCH WITH THE PLAN OPEN. The extension's focus check moves
+// the store from A straight to B while A's restore plan is on screen. With the
+// signed-in account as RESTORE's owner, a press published A's list under B's
+// key and the owner check passed; the plan must be gone and nothing may land.
+//
 // PRIVATE BY CONSTRUCTION. A throwaway key, the in-memory relay from
 // `npm run relay`, and `bmb:relays` pointing every favorites read and publish
 // at it. On top of that the browser cannot resolve ANY host but this machine
@@ -128,6 +137,9 @@ await send('Runtime.addBinding', { name: 'bmbSigner' });
 // extension answers for whichever key is active; a held request keeps the key
 // it was asked of.
 let activeSk = sk;
+// Section 5: the extension switched accounts by itself, so it signs with
+// another key while it still reports (and the app still names) the old one.
+let signOverride = null;
 let holdSign = false;
 const held = [];
 page.on(async (m) => {
@@ -140,7 +152,7 @@ page.on(async (m) => {
   }
   let out; let err = null;
   if (fn === 'getPublicKey') out = getPublicKey(activeSk);
-  else if (fn === 'signEvent') out = finalizeEvent(args[0], activeSk);
+  else if (fn === 'signEvent') out = finalizeEvent(args[0], signOverride ?? activeSk);
   else err = `no such method ${fn}`;
   await js(`window.__bmbResolve(${JSON.stringify(rid)}, ${JSON.stringify({ out, err })})`);
 });
@@ -411,6 +423,92 @@ try {
   await wait(5000); // what A's hydrate would have written into the store by now
   t.equal('B\'s list on this device is still B\'s', await bCache(), [A3]);
   t.ok('B is still signed in', (await js(`localStorage.getItem('bmb:npub')`)) === npubB);
+
+  // ---- 5. the extension answers RESTORE with another account's key ---------
+  // kind:10333 is replaceable and carries the whole list, so A's backup signed
+  // by B's key would REPLACE B's list, with no undo. An extension can change
+  // accounts by itself and the app cannot see it before the answer, so
+  // `publishFavoritesTags` passes `owner` and `signAndPublish` refuses a
+  // signature by any other key (#785).
+  console.log('\n  5. the extension answers RESTORE with another account\'s key\n');
+  activeSk = sk;
+  await signIn();
+  await choose(BAD_FILE);
+  await until(`!!document.querySelector('[data-restore-findings]')`, 30000);
+  before = published.length;
+  signOverride = skB;
+  await js(`document.querySelector('[data-restore-apply]').click()`);
+  const answered = await until(`document.body.innerText.includes('another account') || document.body.innerText.includes('Restored ')`, 30000);
+  await wait(1500); // a publish the guard missed would have landed by now
+  signOverride = null;
+  const text5 = await js(`document.body.innerText`);
+  t.ok('RESTORE answered', answered);
+  t.equal('nothing reached the relay', published.length, before);
+  t.equal('no event signed by B\'s key', published.slice(before).filter((e) => e.pubkey === getPublicKey(skB)).length, 0);
+  t.ok('the window says why, and what to do', text5.includes('another account\'s key, so nothing was published') && text5.includes('Switch your signer back') && !text5.includes('Restored '), text5.slice(0, 400));
+  await js(`[...document.querySelectorAll('[data-fav-settings] p, [data-fav-settings] div')].filter((n) => n.textContent.includes('another account')).at(-1)?.scrollIntoView({ block: 'center' })`);
+  await wait(200);
+  await shot('wrong-key-desktop');
+  await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
+  await wait(300);
+  await js(`[...document.querySelectorAll('[data-fav-settings] p, [data-fav-settings] div')].filter((n) => n.textContent.includes('another account')).at(-1)?.scrollIntoView({ block: 'center' })`);
+  await wait(200);
+  await shot('wrong-key-phone');
+
+  // ---- 6. the extension switches accounts while A's restore plan is open ---
+  // The focus check (components/nostr-auth) moves the store from A straight to
+  // B, with no signed-out moment between, so the window stays open. A's plan
+  // was read for A: it must not survive to be pressed as B, and if a press
+  // ever reaches RESTORE its owner is the backup's author, not B.
+  console.log('\n  6. the extension switches to B while A\'s restore plan is open\n');
+  await send('Emulation.clearDeviceMetricsOverride');
+  activeSk = sk;
+  await signIn();
+  await wait(3000); // A's load settles first, so what follows is the switch alone
+  // Sixth section in one Chrome: its WebSocket backoff can make the panel's
+  // relay read slow or degraded, so choose once more before giving up.
+  for (let tries = 0; tries < 2; tries++) {
+    await choose(BAD_FILE);
+    if (await until(`!!document.querySelector('[data-restore-apply]')`, 30000)) break;
+    console.log(`         no plan yet: ${(await js(`document.querySelector('[data-fav-settings]')?.textContent ?? ''`)).match(/(Not restored|The relays could not)[^.]*\./)?.[0] ?? '(no message)'}`);
+  }
+  await until(`!!document.querySelector('[data-restore-findings]')`, 30000);
+  t.ok('A\'s restore plan is on screen', await js(`!!document.querySelector('[data-restore-apply]')`));
+  before = published.length;
+  activeSk = skB;
+  // The check is throttled (30 s from its last ask), so return to the tab
+  // until it asks again.
+  const switchBy = Date.now() + 45000;
+  let switched = false;
+  while (!switched && Date.now() < switchBy) {
+    await js(`window.dispatchEvent(new Event('focus')), 1`);
+    switched = await until(`localStorage.getItem('bmb:npub') === ${JSON.stringify(npubB)}`, 2000);
+  }
+  t.ok('the focus check switched the app to B', switched);
+  t.ok('the window is still open', await js(`!!document.querySelector('[data-fav-settings]')`));
+  await wait(3000); // B's load
+  const stale = await js(`!!document.querySelector('[data-restore-apply]')`);
+  t.ok('A\'s restore plan is gone', !stale);
+  if (stale) {
+    await js(`document.querySelector('[data-restore-apply]').click()`);
+    await wait(5000); // a publish would have landed by now
+    console.log(`         after the press: ${(await js(`document.querySelector('[data-fav-settings]')?.textContent ?? ''`)).match(/[^.]*(account|Restored)[^.]*\./g)?.join(' | ') ?? '(no message)'}`);
+  }
+  // A restore REPLACES the list: A's backup holds no A3, so B's own album
+  // survives only if no restore went out under B's key. (Asserting "no event
+  // by B at all" is not this section's claim: see the note below.)
+  const byB = published.filter((e) => e.pubkey === getPublicKey(skB));
+  const bNewest = byB.reduce((a, e) => (!a || e.created_at >= a.created_at ? e : a), null);
+  t.ok('no restore replaced B\'s list on the relay: B\'s album is still in it', !!bNewest?.tags.some((x) => x[0] === 'i' && x[1] === sg(A3) && x.length === 2), JSON.stringify(bNewest?.tags));
+  t.ok('…and on this device', (await bCache()).includes(A3), JSON.stringify(await bCache()));
+  // Measured 2026-12-08: the same switch can ALSO publish A's favorites INTO
+  // B's list under B's key (merged with B's own, not replacing it). That is
+  // the favorites half of the #785 switch gap (A's load lands after the
+  // switch; Chad, 2026-12-04: not fixed for favorites), not RESTORE, and the
+  // keyed tools do not cause it. Reported, not asserted.
+  const leaked = published.slice(before).filter((e) => e.pubkey === getPublicKey(skB));
+  if (leaked.length) console.log(`  note ${leaked.length} event(s) by B after the switch; B's list on this device: ${JSON.stringify(await bCache())}`);
+  await shot('after-switch-desktop');
 } catch (e) {
   t.fail('the run threw', e?.stack ?? String(e));
 } finally {
