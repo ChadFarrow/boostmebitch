@@ -351,6 +351,9 @@ export async function publishFavoritesTags(
    */
   owner: string,
 ): Promise<PublishedNote> {
+  // `signAndPublish` skips the comparison for a falsy owner, so an empty string
+  // would switch the guard off without a type error.
+  if (!owner) throw new Error('[favorites] no owner pubkey for this publish — nothing published');
   const template: EventTemplate = {
     kind: FAVORITES_KIND,
     created_at: nextCreatedAt(Date.now() / 1000, readCreatedAt),

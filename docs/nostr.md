@@ -1275,8 +1275,13 @@ pending it asks nothing, and sign-out stays one press.
   reaches the limit.)
 - **Sign out anyway** cancels nothing. A waiting mute publish still fires, is
   refused for the account that left, and stays saved on this device (the section
-  above). A waiting favorites or settings publish goes as it did before this
-  question existed: their owner checks are still "not yet".
+  above). A waiting favorites publish is still the old account's own list: it
+  goes out if the signer answers with that account's key, and it is refused
+  (`publishFavoritesTags`' `owner`, `WrongSignerError`) if the signer answers
+  with any other, the baseline keeping the change for that account's next
+  cycle. Favorites has no `signedIn()` check before the signature, as mutes do.
+  A waiting settings publish goes as it did before this question existed: its
+  owner check is still "not yet".
 - **× (or Escape, or the backdrop)** keeps the account signed in; the save goes
   on by itself.
 - **Each sign-out starts a new count** (`forgetPendingSaves`, Chad: "c"). A
