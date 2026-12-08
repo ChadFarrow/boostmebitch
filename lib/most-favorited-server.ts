@@ -127,6 +127,8 @@ async function countOnce(): Promise<MostFavoritedCopy> {
     },
     podcasts: podcastsMostFavorited(rows.filter((r) => r.side === 'podcasts')).map(strip),
     music: musicMostFavorited(rows.filter((r) => r.side === 'music')).map(strip),
+    // Uncut, for Chad's red X's: the cut runs after them, at each answer (`mostFavoritedListed`).
+    podcastCandidates: rows.filter((r) => r.side === 'podcasts').map(strip),
   };
 }
 
