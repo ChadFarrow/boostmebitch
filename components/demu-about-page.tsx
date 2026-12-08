@@ -20,6 +20,9 @@ type Load = { status: 'loading' } | { status: 'failed' } | { status: 'loaded'; a
 /** Where each tool lives on the web (every one answered 200 on 2026-12-02). */
 const TOOL_LINKS: Partial<Record<DemuApp, string>> = {
   msp: 'https://musicsideproject.com',
+  // The classic tool's own site, studio.musicsideproject.com, has no DNS record any
+  // more (2026-12-07); its code is public, MIT, and answered 200 that day.
+  mspclassic: 'https://github.com/thebells1111/msp-studio',
   sovereign: 'https://sovereignfeeds.com',
   sunami: 'https://sunami.app',
   musicindex: 'https://github.com/InTheMorning/musicindex-studio',
