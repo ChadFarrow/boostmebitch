@@ -1150,7 +1150,7 @@ export function FullscreenPlayer({
   // this track's show. Widening the panel to playlists widened that too, so the
   // panel now asks.
   const trackList: TrackListTab | null = shuffleIdx >= 0 && shuffle ? {
-    label: `Shuffle (${shuffle.items.length})`,
+    label: `Shuffle ${shuffle.items.length}`,
     attrs: { 'data-shuffle-panel': '' },
     body: (
       <FollowList open={listsMounted} activeIndex={followShuffleIdx}>
@@ -1188,7 +1188,8 @@ export function FullscreenPlayer({
       </FollowList>
     ),
   } : followAlbumIdx >= 0 ? {
-    label: `Tracks (${episodeQueue.length})`,
+    // The count without brackets, as `episodeContentsLabel` writes it.
+    label: `Tracks ${episodeQueue.length}`,
     attrs: { 'data-track-panel': isPlaylist ? 'playlist' : 'album' },
     body: (
       <FollowList open={listsMounted} activeIndex={followAlbumIdx}>
