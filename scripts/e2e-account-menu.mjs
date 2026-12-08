@@ -34,6 +34,13 @@
 //      screen says nothing is published (Anonymous).
 //   7. The keyboard: Enter on a row opens its screen, Escape closes the menu.
 //   8. 320×568 and 390: no horizontal overflow, every control inside the menu.
+//   9. YOUR FAVORITES (PR 4, mockup B): All favorites goes to /favorites with
+//      the page's own count, never 0; "Who can see them" names the mode and,
+//      like "Backup, restore, OPML", opens the "Your favorites" window
+//      (components/favorites-settings.tsx) above the page with the menu
+//      closed. While the mode dialog is up its backdrop covers the window's ×
+//      and Escape reaches the dialog only; once it closes, Escape closes the
+//      window.
 //
 // ONE ROW STYLE (Chad, 2026-12-06: "the style needs to be a little more
 // consistent"; the wallet menu is the model): every row of the first screen
@@ -202,7 +209,8 @@ await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, devi
 console.log('\n1. The first screen');
 await signedIn();
 t.ok('the menu opens', await openMenu());
-t.equal('its rows, in order (no mutes, no keys row)', await rows(), ['posting', 'spam', 'new-badge', 'theme', 'bug', 'signout']);
+t.equal('its rows, in order (no mutes, no keys row)', await rows(),
+  ['all-favorites', 'fav-privacy', 'fav-tools', 'posting', 'spam', 'new-badge', 'theme', 'bug', 'signout']);
 t.equal('Posting to Nostr says where boosts go', await rowValue('posting'), 'Boosts: my feed');
 const sw = JSON.parse(await js(`JSON.stringify({
   spam: !!${inMenu('[data-spam-setting]')},
@@ -347,7 +355,10 @@ console.log('\n3. The Favorites and Wallet backup rows leave the menu');
 await pressAt(inMenu('[data-menu-row="posting"]'));
 await until(`!!${inMenu('[data-menu-screen="posting"]')}`, 3000);
 await pressAt(inMenu('[data-menu-row="favorites"]'));
-t.ok('Favorites list goes to /favorites and closes the menu', await until(`location.pathname === '/favorites' && !${MENU}`, 15000), await js('location.pathname'));
+t.ok('Favorites list opens the "Your favorites" window and closes the menu',
+  await until(`!!document.querySelector('[data-fav-settings]') && !${MENU}`, 5000));
+await js(`${DIALOG}?.querySelector('button[aria-label^="Close"]')?.click()`);
+await until(NO_MODAL, 5000);
 await openMenu();
 await pressAt(inMenu('[data-menu-row="posting"]'));
 await until(`!!${inMenu('[data-menu-screen="posting"]')}`, 3000);
@@ -363,7 +374,7 @@ await signedIn({ mutes: [MUTE_A, MUTE_B] });
 await openMenu();
 t.ok('the row counts the mutes from the relay', await until(`(${inMenu('[data-menu-row="muted"] [data-row-value]')}?.textContent ?? '') === '2 accounts'`, 15000),
   await rowValue('muted'));
-t.equal('…between Posting and the switches', (await rows()).slice(0, 2), ['posting', 'muted']);
+t.equal('…between Posting and the switches', (await rows()).slice(3, 5), ['posting', 'muted']);
 await pressAt(inMenu('[data-menu-row="muted"]'));
 t.ok('its screen lists the two', await until(`${MENU}?.querySelectorAll('[data-muted-list] li').length === 2`, 3000));
 await pressAt(`[...${MENU}.querySelectorAll('[data-muted-list] li button')][0]`);
@@ -537,6 +548,87 @@ for (const [w, h] of [[320, 568], [390, 844]]) {
   await closeMenu();
 }
 
+// ---------------------------------------------------------------------------
+console.log('\n9. Your favorites');
+await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
+await signedIn();
+await openMenu();
+t.equal('nothing saved: All favorites shows no count (never "0")', await rowValue('all-favorites'), null);
+t.equal('"Who can see them" names the mode in the control\'s words', await rowValue('fav-privacy'), 'Not on Nostr');
+await closeMenu();
+// Two shows on this device ("Not on Nostr" publishes nothing): the row counts
+// what /favorites counts.
+await signedIn({ extra: { [`bmb:favorites:${npub}`]: JSON.stringify({
+  'fce40d63-ef30-5c85-af07-d99b3c759807': { id: 0, podcastGuid: 'fce40d63-ef30-5c85-af07-d99b3c759807', title: 'Homegrown Hits', medium: 'music', addedAt: 1 },
+  '917393e3-1b1e-5cef-ace4-edaa54e1f810': { id: 0, podcastGuid: '917393e3-1b1e-5cef-ace4-edaa54e1f810', title: 'Podcasting 2.0', medium: 'podcast', addedAt: 2 },
+}) } });
+await openMenu();
+t.ok('All favorites counts them', await until(`(${inMenu('[data-menu-row="all-favorites"] [data-row-value]')}?.textContent ?? '') === '2'`, 15000), await rowValue('all-favorites'));
+await pressAt(inMenu('[data-menu-row="all-favorites"]'));
+t.ok('…and goes to /favorites, the menu closed', await until(`location.pathname === '/favorites' && !${MENU}`, 15000), await js('location.pathname'));
+t.ok('…whose header says the same count', await until(`/^2 saved$/i.test([...document.querySelectorAll('main span')].map((x) => x.textContent.trim()).find((x) => /saved$/i.test(x)) ?? '')`, 15000));
+// Signed in, the header button carries its longest label. At 320 it wraps
+// under "2 saved" if it must, but never off the screen or under 24px.
+await send('Emulation.setDeviceMetricsOverride', { width: 320, height: 568, deviceScaleFactor: 3, mobile: true });
+await wait(400);
+const hdr = JSON.parse(await js(`JSON.stringify((() => { const b = document.querySelector('[data-fav-settings-open]'); const r = b.getBoundingClientRect();
+  return { text: b.textContent.trim(), left: Math.round(r.left), right: Math.round(r.right), h: Math.round(r.height), w: Math.round(r.width),
+    sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth }; })())`));
+t.ok('320: the signed-in header button is on screen, at least 24px tall, no sideways scroll',
+  /backup/.test(hdr.text) && hdr.left >= 0 && hdr.right <= 320 && hdr.h >= 24 && hdr.w >= 24 && hdr.sw === hdr.cw, JSON.stringify(hdr));
+if (process.env.SHOTS) {
+  const { writeFileSync } = await import('node:fs');
+  const s = await send('Page.captureScreenshot', { format: 'png', clip: { x: 0, y: 0, width: 320, height: 568, scale: 1 } });
+  writeFileSync(`${process.env.SHOTS}/favorites-signed-in-320.png`, Buffer.from((s.result ?? s).data, 'base64'));
+}
+await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
+await wait(300);
+await openMenu();
+await pressAt(inMenu('[data-menu-row="fav-privacy"]'));
+t.ok('"Who can see them" opens the window, the menu closed', await until(`!!document.querySelector('[data-fav-settings]') && !${MENU}`, 5000));
+t.ok('…with the mode, the backup tools and OPML',
+  await until(`['privacy', 'backup', 'opml'].every((k) => !!document.querySelector('[data-fav-settings-section="' + k + '"]'))`, 5000),
+  await js(`(document.querySelector('[data-fav-settings]')?.innerText ?? '').slice(0, 300)`));
+// <ModalShell> moves the focus into the card once it is up; a press before
+// that can be undone by it (the mode menu closes when the focus leaves it).
+await until(`!!document.querySelector('[data-fav-settings]')?.closest('[role="dialog"]')?.contains(document.activeElement)`, 3000);
+const top = JSON.parse(await js(`JSON.stringify((() => { const d = document.querySelector('[data-fav-settings]').closest('[role="dialog"]');
+  const r = d.getBoundingClientRect(); const hit = document.elementFromPoint(r.left + r.width / 2, r.top + 20);
+  return { onTop: !!hit && d.contains(hit), sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth }; })())`));
+t.ok('…on top of the page, no sideways overflow', top.onTop && top.sw === top.cw, JSON.stringify(top));
+// The lock. The mode dialog is the window's child: while it is up the window
+// shows no ×, and Escape closes the dialog only.
+await js(`(() => { document.querySelector('[data-fav-settings] button[aria-haspopup="menu"][aria-label^="Favorites are"]').click(); return 1; })()`);
+await until(`!![...document.querySelectorAll('[role="menuitemradio"]')].find((x) => x.textContent.trim() === 'Public')`, 5000);
+await js(`(() => { [...document.querySelectorAll('[role="menuitemradio"]')].find((x) => x.textContent.trim() === 'Public').click(); return 1; })()`);
+const SWITCH = `[...document.querySelectorAll('[role="dialog"]')].find((d) => !d.querySelector('[data-fav-settings]'))`;
+t.ok('choosing Public opens the switch dialog over the window', await until(`/Switch to Public/.test(${SWITCH}?.textContent ?? '')`, 5000));
+t.ok('…and the window reports the lock', await until(`document.querySelector('[data-fav-settings]').hasAttribute('data-busy')`, 3000));
+// The window's × stays live (a hung signer must not trap anyone), but while
+// the dialog is up a press there lands on the dialog's backdrop, not on it.
+t.ok('…and the window\'s × is under the dialog\'s backdrop', await js(`(() => {
+  const x = document.querySelector('[data-fav-settings]').closest('[role="dialog"]').querySelector('button[aria-label="Close"]');
+  if (!x) return false; const r = x.getBoundingClientRect();
+  const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+  return !!hit && !x.contains(hit); })()`));
+await key('Escape', 'Escape', 27);
+t.ok('Escape closes the dialog, and the window stays', await until(`!${SWITCH} && !!document.querySelector('[data-fav-settings]')`, 3000));
+t.ok('…and the lock is off', await until(`!document.querySelector('[data-fav-settings]').hasAttribute('data-busy')`, 3000));
+t.ok('…with its × reachable again', await until(`(() => {
+  const x = document.querySelector('[data-fav-settings]').closest('[role="dialog"]').querySelector('button[aria-label="Close"]');
+  if (!x) return false; const r = x.getBoundingClientRect();
+  const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+  return !!hit && x.contains(hit); })()`, 3000));
+t.equal('…and nothing changed the mode', await js(`localStorage.getItem('bmb:fav_privacy:${npub}')`), 'off');
+await js(`document.querySelector('[data-fav-settings]').closest('[role="dialog"]').focus()`);
+await key('Escape', 'Escape', 27);
+t.ok('a second Escape closes the window', await until(NO_MODAL, 5000));
+await openMenu();
+await pressAt(inMenu('[data-menu-row="fav-tools"]'));
+t.ok('"Backup, restore, OPML" opens the same window', await until(`!!document.querySelector('[data-fav-settings]') && !${MENU}`, 5000));
+await js(`document.querySelector('[data-fav-settings]').closest('[role="dialog"]').querySelector('button[aria-label="Close"]').click()`);
+await until(NO_MODAL, 5000);
+
 // SHOTS=<dir>: the review gate's screenshots (the reviewers open no browser).
 // `review-screens.mjs` seeds localStorage only, and this menu needs a signer
 // behind `window.nostr`, so the shots are taken here. The menu is a dropdown
@@ -572,6 +664,18 @@ if (process.env.SHOTS) {
       await until(`!!${inMenu('[data-menu-screen="main"]')}`, 3000);
     }
     await closeMenu();
+    // The "Your favorites" window the menu's rows open (PR 4), at phone size.
+    await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+    await wait(300);
+    await openMenu();
+    await pressAt(inMenu('[data-menu-row="fav-tools"]'));
+    await until(`!!document.querySelector('[data-fav-settings]')`, 5000);
+    await shotOf(null, `window-${theme}-390`);
+    await send('Emulation.setDeviceMetricsOverride', { width: 320, height: 568, deviceScaleFactor: 2, mobile: true });
+    await shotOf(null, `window-${theme}-320`);
+    await js(`document.querySelector('[data-fav-settings]').closest('[role="dialog"]').querySelector('button[aria-label="Close"]').click()`);
+    await until(NO_MODAL, 5000);
+    await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 1600, deviceScaleFactor: 2, mobile: true });
     if (theme === 'dark') {
       await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
       await wait(300);
@@ -591,7 +695,11 @@ if (process.env.SHOTS) {
   await openMenu();
   await until(`!!${inMenu('[data-menu-row="muted"]')}`, 15000);
   await shotOf(null, 'menu-dark-main-desktop');
-  await closeMenu();
+  await pressAt(inMenu('[data-menu-row="fav-privacy"]'));
+  await until(`!!document.querySelector('[data-fav-settings]')`, 5000);
+  await shotOf(null, 'window-dark-desktop');
+  await js(`document.querySelector('[data-fav-settings]').closest('[role="dialog"]').querySelector('button[aria-label="Close"]').click()`);
+  await until(NO_MODAL, 5000);
 }
 
 t.equal('no uncaught page errors', pageErrors, []);

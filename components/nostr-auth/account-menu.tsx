@@ -19,6 +19,7 @@ import { ShareNostrPicker } from '../boost-modal/share-nostr-picker';
 import { useSharePicker } from '../boost-modal/use-share-picker';
 import { StreamReceipts, receiptsWithheld } from '../streaming-settings';
 import { LABEL as FAVORITES_MODE_LABEL, useFavoritesMode } from '../favorites-privacy';
+import { useFavoritesTotal } from '../favorites-settings';
 import { BugReportModal } from '../bug-report-modal';
 import { BunkerApprovalNotice } from '../bunker-approval-notice';
 import { BunkerRestoreNotice } from '../bunker-restore-notice';
@@ -511,6 +512,11 @@ export function AccountMenu({
   const mutesShut = useApp((s) => s.mutesSync === 'degraded');
   const mutedCount = useApp((s) => s.mutedPubkeys.size);
   const [listUnlock, setListUnlock] = useListUnlock(identity.npub);
+  // YOUR FAVORITES (PR 4, mockup B). The count is the one /favorites shows
+  // (`useFavoritesTotal`), and like the page it says nothing rather than "0".
+  const favTotal = useFavoritesTotal();
+  const { mode: favMode, mounted: favModeMounted } = useFavoritesMode();
+  const favModeValue = !favModeMounted ? null : favMode ? FAVORITES_MODE_LABEL[favMode] : 'Not set';
 
   const name = identity.profile?.display_name || identity.profile?.name;
   const pic = identity.profile?.picture;
@@ -536,6 +542,16 @@ export function AccountMenu({
       else collapseOnArrival.current = to;
     }
     router.push(to);
+  }
+
+  // The favorites settings open in the "Your favorites" window, never inside
+  // this menu: they publish kind:10333 from dialogs of their own, and this
+  // menu closes on any press outside it, which would unmount such a dialog
+  // mid-publish (components/favorites-settings.tsx). Close, then open, as the
+  // wallet row does; this menu adds no history entry, so the window's stays.
+  function openFavSettings() {
+    setOpen(false);
+    useApp.getState().setFavSettings(true);
   }
 
   return (
@@ -701,6 +717,21 @@ export function AccountMenu({
                   accounts and the keys moved one level down, and "Posting to
                   Nostr" is new. */}
               <div data-menu-screen="main">
+                {/* Chad's mockup B (2026-12-08): the favorites group first, then
+                    the account. "Who can see them" and "Backup, restore, OPML"
+                    open the same window; the mode is the value, so a closed
+                    window still says where the list lives. */}
+                <p className="text-[11px] uppercase tracking-widest text-muted mb-1">Your favorites</p>
+                <MenuRow
+                  id="all-favorites"
+                  glyph="♡"
+                  label="All favorites"
+                  value={favTotal > 0 ? String(favTotal) : null}
+                  onClick={() => goTo('/favorites')}
+                />
+                <MenuRow id="fav-privacy" glyph="◐" label="Who can see them" value={favModeValue} onClick={openFavSettings} />
+                <MenuRow id="fav-tools" glyph="⇅" label="Backup, restore, OPML" onClick={openFavSettings} />
+                <p className="text-[11px] uppercase tracking-widest text-muted mt-3 mb-1">Account</p>
                 <MenuRow
                   id="posting"
                   glyph="◆"
@@ -784,7 +815,7 @@ export function AccountMenu({
               {screen === 'posting' && (
                 <PostingScreen
                   identity={identity}
-                  onFavorites={() => goTo('/favorites')}
+                  onFavorites={openFavSettings}
                   onWallet={() => { setOpen(false); useApp.getState().setWalletOpen(true); }}
                 />
               )}

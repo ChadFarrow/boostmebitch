@@ -187,7 +187,7 @@ export function SavedPage({ side }: { side: SavedSide }) {
         )}
         <p className="border-t border-line pt-4">
           <Link href="/favorites" data-saved-all-favorites className="inline-flex min-h-6 items-center text-sm underline underline-offset-2 hover:text-bone text-muted">
-            All favorites, with backup, restore and OPML →
+            All favorites →
           </Link>
         </p>
       </div>
