@@ -102,11 +102,11 @@ export function NewPage() {
   // paints, in both halves, counts as shown — and the rows stay until the
   // reader acts on them (Chad, 2026-12-07: "When I click the new tab can the
   // notification clear?").
-  const { episodes, music, feeds, artists } = useNewCounts({ markSeen: true });
+  const [view, setView] = useState<View>('episodes');
+  const { episodes, music, feeds, artists } = useNewCounts({ markSeen: view });
   const { openNewEpisode } = useListHandoff(EPISODES_ORIGIN);
   const { openFeed } = useListHandoff(MUSIC_ORIGIN);
   const [mounted, setMounted] = useState(false);
-  const [view, setView] = useState<View>('episodes');
   const idBase = useId();
 
   useEffect(() => setMounted(true), []);
