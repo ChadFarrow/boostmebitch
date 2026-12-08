@@ -114,6 +114,20 @@ const album = (k) => ({
   title: `Layout Album ${k}`, author: 'e2e', medium: 'music',
 });
 const ALBUMS = [album(1), album(2)];
+/**
+ * PR 3b: a SAVED album (a music favorite Podcast Index resolved) and one new
+ * track on it. Its row is in the same `bmb:newmarks` list as the podcast
+ * episodes — one record, one check — and For you paints it, not Podcasts.
+ */
+const SAVED_ALBUM = {
+  id: 9800, podcastGuid: guid('lsav', 1), title: 'Layout Saved Album', author: 'e2e',
+  url: 'https://feeds.e2e.invalid/layout-saved-album.xml', medium: 'music', addedAt: 1700000000020,
+};
+const TRACK = {
+  id: 980001, guid: 'e2e-layout-track-T', feedId: SAVED_ALBUM.id, title: 'Track T',
+  datePublished: nowSec() - 1800, duration: 200,
+  enclosureUrl: 'https://media.e2e.invalid/layout-track-T.mp3', enclosureType: 'audio/mpeg', enclosureLength: 4096,
+};
 
 const favs = (list) => Object.fromEntries(list.map((f) => [f.podcastGuid, f]));
 const episodeRecord = (letters) => {
@@ -131,6 +145,18 @@ const musicRecord = (albums) => ({
 const GUEST_SIX = {
   'bmb:favorites:guest': favs([...L4.map(showOf), PUB]),
   'bmb:newmarks:guest': episodeRecord(L4),
+  'bmb:newmusic:guest': musicRecord(ALBUMS),
+};
+const withTrack = (rec) => ({
+  ...rec,
+  marks: { ...rec.marks, [SAVED_ALBUM.podcastGuid]: nowSec() },
+  seeded: { ...rec.seeded, [SAVED_ALBUM.podcastGuid]: nowSec() },
+  rows: [TRACK, ...rec.rows],
+});
+/** GUEST_SIX plus the saved album and its new track: Podcasts 4, Music 3 (2 albums + 1 track). */
+const GUEST_TRACK = {
+  'bmb:favorites:guest': favs([...L4.map(showOf), PUB, SAVED_ALBUM]),
+  'bmb:newmarks:guest': withTrack(episodeRecord(L4)),
   'bmb:newmusic:guest': musicRecord(ALBUMS),
 };
 /**
@@ -213,8 +239,10 @@ on(async (m) => {
     if (u.pathname === '/api/feed') {
       const L = L4.find((x) => String(showOf(x).id) === q.get('id'));
       const a = ALBUMS.find((x) => String(x.id) === q.get('id') || x.url === q.get('url'));
+      const saved = String(SAVED_ALBUM.id) === q.get('id') || SAVED_ALBUM.url === q.get('url');
       const body = L ? { podcast: { ...showOf(L), addedAt: undefined }, episodes: [row(L, 0)] }
-        : a ? { podcast: { ...a, description: '' }, episodes: [] } : null;
+        : saved ? { podcast: { ...SAVED_ALBUM, addedAt: undefined, description: '' }, episodes: [TRACK] }
+          : a ? { podcast: { ...a, description: '' }, episodes: [] } : null;
       await fulfillJson(requestId, body ?? { error: 'not found' }, body ? 200 : 404);
       return;
     }
@@ -296,6 +324,8 @@ const pressVisible = (re) => js(`(() => {
 const mainText = () => js(`document.querySelector('main')?.innerText ?? ''`);
 const BADGE = (href) => `document.querySelector('nav[aria-label="Main"] a[href="${href}"] .bg-bolt')`;
 const episodeRows = () => js(`document.querySelectorAll('#fav-new-list li').length`);
+const trackRows = () => js(`document.querySelectorAll('#fav-new-tracks li').length`);
+const diskTitles = () => js(`(JSON.parse(localStorage.getItem('bmb:newmarks:guest') || '{}').rows || []).map((r) => r.title)`);
 const seenOnDisk = (who = 'guest') => js(`(() => { const v = JSON.parse(localStorage.getItem('bmb:new_seen:${who}') ?? 'null'); return v && [v.episodes.length, v.music.length]; })()`);
 
 // ---------------------------------------------------------------------------
@@ -449,6 +479,67 @@ if (runs(3)) {
   t.ok('Stop following the artist, on For you itself', await pressVisible(`/^Stop following ${PUB.title}$/`));
   t.ok('...and the page says how to get one back', await until(`/Follow an artist with ♡ ARTIST/.test(document.querySelector('main')?.innerText ?? '')`, 5000));
 
+  // PR 3b (Chad, Telegram 368): a new track of a saved album is For you's, not
+  // Podcasts'. One record and one check, split at paint time — so each page
+  // counts, clears and CLEARs only its own rows, and neither number comes back
+  // when the other page opens. Catches a split that leaves the track on
+  // Podcasts, a Podcasts look that drops For you's track mark (a stored list
+  // too narrow for nextNewSeen), and a CLEAR that empties the other page's rows.
+  await seed(GUEST_TRACK);
+  await go('/listen');
+  t.equal('a saved album with a new track: Music says 3 (2 albums + 1 track), Podcasts 4',
+    await until(`${BADGE('/music')}?.textContent === '3'`, 10000) && await badges(), ['3', '4']);
+  await go('/podcasts');
+  await until(`!!document.querySelector('#fav-new-list li')`, 20000);
+  t.equal('Podcasts lists its 4 episodes and not the track', [await episodeRows(), /Track T/.test(await mainText())], [4, false]);
+  t.equal('...clears its own badge; Music stays 3', await until(`!${BADGE('/podcasts')}`, 5000) && await badgeOf('/music'), '3');
+  await go('/music/for-you');
+  await until(`!!document.querySelector('#fav-new-tracks li') && !!document.querySelector('[data-new-music] li')`, 20000);
+  t.equal('For you lists NEW TRACKS (1) above the 2 new albums', [
+    await trackRows(),
+    await js(`document.querySelectorAll('[data-new-music] li').length`),
+    await js(`!!(document.querySelector('#fav-new-tracks').compareDocumentPosition(document.querySelector('[data-new-music]')) & Node.DOCUMENT_POSITION_FOLLOWING)`),
+  ], [1, 2, true]);
+  t.equal('...and clears the Music badge', await until(`!${BADGE('/music')}`, 5000), true);
+  t.equal('...the track mark sits in the episodes half (4 + 1), the albums in the music half', await seenOnDisk(), [5, 2]);
+  await go('/podcasts');
+  await until(`!!document.querySelector('#fav-new-list li')`, 20000);
+  await wait(800);
+  t.equal('Podcasts again: the Music number does not come back', await badges(), [null, null]);
+  t.equal('...and the track mark is kept', await js(`JSON.parse(localStorage.getItem('bmb:new_seen:guest')).episodes.includes(${JSON.stringify(TRACK.guid)})`), true);
+  t.ok('CLEAR the episodes on Podcasts', await pressVisible('/^CLEAR$/'));
+  t.equal('...the track stays on disk for For you',
+    await until(`document.querySelectorAll('#fav-new-list li').length === 0`, 5000) && await diskTitles(), ['Track T']);
+
+  await seed(GUEST_TRACK);
+  await go('/music/for-you');
+  await until(`!!document.querySelector('#fav-new-tracks li')`, 20000);
+  t.equal('For you first: Music clears, Podcasts stays 4', await until(`!${BADGE('/music')}`, 5000) && await badges(), [null, '4']);
+  await go('/podcasts');
+  await until(`!!document.querySelector('#fav-new-list li')`, 20000);
+  t.equal('...then Podcasts: both clear', await until(`!${BADGE('/podcasts')}`, 5000) && await badges(), [null, null]);
+  await go('/listen');
+  await wait(1500);
+  t.equal('...and both stay clear on another page', await badges(), [null, null]);
+  await go('/music/for-you');
+  await until(`!!document.querySelector('#fav-new-tracks li')`, 20000);
+  t.ok('CLEAR the new tracks on For you (its own CLEAR, by name)', await pressVisible('/^Clear new tracks$/'));
+  t.equal('...the track goes; the 2 albums and the 4 episodes stay', await until(`document.querySelectorAll('#fav-new-tracks li').length === 0`, 5000)
+    && [await js(`document.querySelectorAll('[data-new-music] li').length`), (await diskTitles()).length], [2, 4]);
+
+  await seed({ ...GUEST_TRACK, 'bmb:new_seen:guest': { episodes: [TRACK.guid], music: [] } });
+  await go('/listen');
+  t.equal('a device that already showed the track: Music counts the 2 albums only',
+    await until(`${BADGE('/music')}?.textContent === '2'`, 10000) && await badges(), ['2', '4']);
+
+  await seed({ 'bmb:favorites:guest': favs([SAVED_ALBUM]), 'bmb:newmarks:guest': withTrack({ checkedAt: Date.now(), marks: {}, seeded: {}, rows: [] }) });
+  await go('/listen');
+  t.equal('only an album saved, with a new track: Music 1, no Podcasts number',
+    await until(`${BADGE('/music')}?.textContent === '1'`, 10000) && await badges(), ['1', null]);
+  await go('/podcasts');
+  t.ok('...Podcasts says how to get a show, with no list and no "No new episodes to show yet"',
+    await until(`/Favorite a show, and its new episodes show up here/.test(document.querySelector('main')?.innerText ?? '') && !document.querySelector('#fav-new-list')`, 10000));
+
   // Two accounts on one device, each with its own list. Nothing is fetched for
   // them: the relay holds every read, and the badges read the device.
   await seed({
@@ -506,6 +597,20 @@ if (runs(4)) {
   await js(`${backTo('/^← back to for you$/')}?.click()`);
   t.equal('...back on /music/for-you, with For you current in the Music switch',
     await until(`location.pathname === '/music/for-you' && document.querySelector('nav[aria-label="Music"] a[aria-current="page"]')?.textContent.trim() === 'For you'`, 10000), true);
+
+  // PR 3b: a TRACK opens from NEW TRACKS on For you and comes back there.
+  await seed(GUEST_TRACK);
+  await go('/music/for-you');
+  await until(`!!document.querySelector('#fav-new-tracks li')`, 15000);
+  const track = await js(`(() => {
+    const b = [...document.querySelectorAll('#fav-new-tracks li button')].find((x) => /Track T/.test(x.textContent));
+    b?.click(); return !!b; })()`);
+  t.ok('open Track T from NEW TRACKS on For you', track);
+  t.ok('...its page opens', await until(`location.pathname === '/' && !!${backTo('/^← back to episodes$/i')}`, 15000));
+  await js(`${backTo('/^← back to episodes$/i')}?.click()`);
+  t.equal('...its album offers the way back to For you', await until(`${backTo('/^← back to for you$/')}?.textContent.trim()`, 15000), '← back to for you');
+  await js(`${backTo('/^← back to for you$/')}?.click()`);
+  t.equal('...and it lands on /music/for-you', await until(`location.pathname === '/music/for-you'`, 10000), true);
 }
 
 // ---------------------------------------------------------------------------
@@ -517,7 +622,7 @@ if (runs(5)) {
   await seed({});
   // Each page names its own way to fill it: following an artist puts nothing on
   // /podcasts (final review of layout B).
-  for (const [path, how] of [['/podcasts', /Favorite a show, and its new episodes show up here\./], ['/music/for-you', /Follow an artist with ♡ ARTIST on an album, and its new albums show up here\./]]) {
+  for (const [path, how] of [['/podcasts', /Favorite a show, and its new episodes show up here\./], ['/music/for-you', /Favorite an album, and its new tracks show up here\. Follow an artist with ♡ ARTIST, and its new albums do too\./]]) {
     await go(path);
     t.ok(`${path}, signed out, no favorites: it says so`, await until(`/Nothing to check yet\\./.test(document.body.innerText)`, 10000));
     t.ok('...with this page\'s own way to fill it', how.test(await mainText()), (await mainText()).slice(0, 300));
