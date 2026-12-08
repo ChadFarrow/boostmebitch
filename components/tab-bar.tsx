@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { startKeyboardInsetSync } from '@/lib/keyboard-inset';
 import { clearShowSelection, useApp } from '@/lib/store';
-import { libraryHref, newBadgeText, tabForPath, type TabId } from '@/lib/tabs';
+import { newBadgeText, tabForPath, tabHref, type TabId } from '@/lib/tabs';
 import { useOnline } from '@/lib/use-online';
 import { useNewCounts } from '@/lib/use-new-counts';
 import { KbDebug } from './kb-debug';
@@ -87,18 +87,23 @@ import { KbDebug } from './kb-debug';
  * nothing lit there.
  *
  * LAYOUT B (Chad, 2026-12-08: "I like b", of three mockups): Home · Music ·
- * Podcasts · Live · Up Next · Library. It replaced layout E (2026-12-05: Home ·
- * Live · New · Up Next · Library). Chad: "there is a music section with this new
- * music addition, DeMu and playlist", and "podcast also having a dedicated
- * section in the library and the app". Six cells still clear the 44px floor at
- * 320px (53px each); seven would not.
+ * Podcasts · Live · Up Next. It replaced layout E (2026-12-05: Home · Live · New
+ * · Up Next · Library). Chad: "there is a music section with this new music
+ * addition, DeMu and playlist", and "podcast also having a dedicated section in
+ * the library and the app". It had a sixth tab, Library, until the same day:
+ * "Maybe we move favorites into music and podcast and remove the library tab?"
+ * (mockup B "no Library tab"). Five cells clear the 44px floor at 320px (64px
+ * each); seven would not.
  *
  * - MUSIC is New music (`/music`, every value-block album, newest first), For
  *   you (`/music/for-you`, new albums from followed artists — the old New ›
- *   Music half), DeMu and Playlists, one switch on each (`<MusicNav>`). Its
+ *   Music half), DeMu, Playlists and Saved (`/music/saved`: albums, tracks,
+ *   playlists, artists and music downloads), one switch on each (`<MusicNav>`). Its
  *   badge counts the For you rows that page has not shown yet
  *   (`useNewCounts().unseenMusic`).
- * - PODCASTS is `/podcasts`, the old New › Episodes half. Its badge counts the
+ * - PODCASTS is For you (`/podcasts`, the old New › Episodes half) and Saved
+ *   (`/podcasts/saved`: shows, episodes and podcast downloads), one switch on
+ *   each (`<PodcastsNav>`). Its badge counts the
  *   episode rows Podcasts has not shown yet (`unseenEpisodes`). `/new` redirects
  *   to one of the two and lights Podcasts, so old links land.
  * - Each badge clears when ITS page opens and leaves the rows (Chad, 2026-12-07:
@@ -109,9 +114,11 @@ import { KbDebug } from './kb-debug';
  *   switch turns both numbers, and the check on open, off.
  * - UP NEXT is the /listen page under the name of what it holds first. The URL
  *   stays, and so does `/queue`'s redirect, so old links still land.
- * - LIBRARY is ONE tab over /favorites and /downloads, each carrying the same
- *   switch (`<LibraryNav>`). Playlists moved to Music in layout B. Downloads
- *   left the dock in layout E: Chad, "downloads should be with your library".
+ * - OFFLINE, Music and Podcasts open their Saved page (`tabHref`): Chad,
+ *   "Offline: Music and Podcasts open Saved with Downloaded first".
+ * - /favorites and /downloads stay as pages and light no tab: each Saved page
+ *   links to both (its ALL → and its footer), and the account menu reaches All
+ *   favorites. Downloads left the dock in layout E, the Library tab in layout B.
  *
  * Which tab a route lights is `tabForPath` (lib/tabs.ts, `check:tabs`): a route
  * belongs to a tab at its root or one segment under it, never on a bare prefix,
@@ -124,7 +131,7 @@ import { KbDebug } from './kb-debug';
 type Tab = {
   /** What `tabForPath` answers for this tab's routes (lib/tabs.ts). */
   id: TabId;
-  href: '/' | '/music' | '/podcasts' | '/live' | '/listen' | '/favorites';
+  href: '/' | '/music' | '/podcasts' | '/live' | '/listen';
   label: string;
   icon: React.ReactNode;
 };
@@ -222,22 +229,6 @@ const TABS: Tab[] = [
       </svg>
     ),
   },
-  {
-    // LIBRARY — see LAYOUT B above. What you HAVE: favorites and downloads,
-    // one switch on each page (playlists moved to Music in layout B). A shelf of spines and
-    // one leaning book, the canvas's glyph; not the heart, which says favorites
-    // only, and not the tray, which says downloads only.
-    id: 'library',
-    href: '/favorites',
-    label: 'Library',
-    icon: (
-      <svg viewBox="0 0 24 24" className="w-5 h-5" aria-hidden {...stroke}>
-        <path d="M5 4v16" />
-        <path d="M10 4v16" />
-        <path d="M14.5 5.2 19 19.6" />
-      </svg>
-    ),
-  },
 ];
 
 /**
@@ -246,8 +237,7 @@ const TABS: Tab[] = [
  *
  * `html, body` set JetBrains Mono, so every label costs a FIXED advance per
  * character: `Downloads` and `Favorites` were nine characters and measured 56px
- * against `Home`'s 25px (since layout B the longest is the eight of `Podcasts`
- * and `Library`), inside cells that are all the same width. The gaps a
+ * against `Home`'s 25px (since layout B the longest is the eight of `Podcasts`), inside cells that are all the same width. The gaps a
  * reader actually sees are between label EDGES, so the dock read as evenly
  * spaced on the left and crowded on the right — 49px between the first two
  * labels and 22px between the last two at 390px, and only 8px at 320px.
@@ -282,8 +272,8 @@ export function TabBar() {
   const badges: Partial<Record<TabId, string | null>> = showBadge
     ? { music: newBadgeText(counts.unseenMusic), podcasts: newBadgeText(counts.unseenEpisodes) }
     : {};
-  // Offline, Library opens Downloaded (`libraryHref`): one tap to the
-  // downloads, as the old Downloads tab gave.
+  // Offline, Music and Podcasts open their Saved page (`tabHref`): one tap to
+  // the downloads, as the old Downloads and Library tabs gave.
   const online = useOnline();
 
   /**
@@ -328,7 +318,7 @@ export function TabBar() {
             return (
               <Link
                 key={tab.id}
-                href={tab.id === 'library' ? libraryHref(online) : tab.href}
+                href={tabHref(tab.id, online)}
                 // The home tab is the one that must clear the selection — see
                 // the header comment. Harmless elsewhere but not needed: the
                 // other routes read the store as a handoff, not a filter.

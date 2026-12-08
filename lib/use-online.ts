@@ -8,8 +8,8 @@ import { useEffect, useState } from 'react';
  *
  * A WEAK SIGNAL: it reports whether a network interface exists, so it is
  * `true` on a captive portal and on Wi-Fi with no route out
- * (docs/downloads.md). Use it to pick a better first guess — the Library tab's
- * destination — never to decide that something will work.
+ * (docs/downloads.md). Use it to pick a better first guess — where the Music
+ * and Podcasts tabs open (`tabHref`) — never to decide that something will work.
  */
 export function useOnline(): boolean {
   const [online, setOnline] = useState(true);

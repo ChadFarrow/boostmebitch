@@ -1,9 +1,10 @@
 import Link from 'next/link';
 
 /**
- * One row of links over the pages a dock tab owns: the Library switch
- * (`<LibraryNav>`) and the Music switch (`<MusicNav>`). One drawing, so the two
- * switches cannot drift apart.
+ * One row of links over the pages a dock tab owns: the Music switch
+ * (`<MusicNav>`), the Podcasts switch (`<PodcastsNav>`), and the pair over
+ * /favorites and /downloads (`<LibraryNav>`). One drawing, so the switches
+ * cannot drift apart.
  *
  * LINKS, NOT ARIA TABS. Each half is its own page with its own URL, so a
  * `role="tablist"` would promise arrow-key panel switching that a navigation

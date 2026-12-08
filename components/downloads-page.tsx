@@ -90,41 +90,7 @@ export function DownloadsPage() {
     setDeleteAfterPlay(storage.deleteAfterPlay.get());
   }
 
-  /**
-   * Covers rendered from the bytes stored with each download.
-   *
-   * `/downloads` is the ONE surface that has to paint art with no network —
-   * everywhere else a cover goes through `/api/art`, which is a request. The
-   * blob URLs are revoked when the set changes and on unmount; a leaked one pins
-   * its image for the life of the document.
-   *
-   * A miss just leaves `<PodcastCover>` to its normal ladder, which is right:
-   * with a connection it fetches, and without one it falls through to the
-   * generated placeholder rather than a broken image.
-   */
-  const [covers, setCovers] = useState<Record<string, string>>({});
-  const keys = rows.map((r) => r.key).join('\u0000');
-  useEffect(() => {
-    let cancelled = false;
-    const made: string[] = [];
-    void Promise.all(
-      keys.split('\u0000').filter(Boolean).map(async (k) => {
-        const url = await downloadManager.coverUrlFor(k);
-        if (url) made.push(url);
-        return [k, url] as const;
-      }),
-    ).then((pairs) => {
-      if (cancelled) {
-        made.forEach((u) => URL.revokeObjectURL(u));
-        return;
-      }
-      setCovers(Object.fromEntries(pairs.filter((p): p is readonly [string, string] => !!p[1])));
-    });
-    return () => {
-      cancelled = true;
-      made.forEach((u) => URL.revokeObjectURL(u));
-    };
-  }, [keys]);
+  const covers = useDownloadCovers(rows);
 
   function openShow(r: DownloadRecord) {
     selectPodcast(dbRowToPodcast(r));
@@ -506,7 +472,7 @@ function UnfinishedRow({ row }: { row: PartialRow }) {
  * `<ShowGroup>` (`nested`) it drops the card, the show's name and SHOW, which
  * the group already carries once — and the title gets that width back.
  */
-function DownloadRow({
+export function DownloadRow({
   r,
   cover,
   isCurrent,
@@ -718,4 +684,49 @@ function ShowGroup({
       )}
     </li>
   );
+}
+
+/**
+ * The covers of `rows`, as blob URLs made from the bytes stored with each
+ * download, keyed by record key. Shared by `/downloads` and the DOWNLOADED
+ * sections of the Saved pages (`components/saved-page.tsx`), which must paint
+ * the same art with no network.
+ */
+export function useDownloadCovers(rows: readonly DownloadRecord[]): Record<string, string> {
+  /**
+   * Covers rendered from the bytes stored with each download.
+   *
+   * `/downloads` is the ONE surface that has to paint art with no network —
+   * everywhere else a cover goes through `/api/art`, which is a request. The
+   * blob URLs are revoked when the set changes and on unmount; a leaked one pins
+   * its image for the life of the document.
+   *
+   * A miss just leaves `<PodcastCover>` to its normal ladder, which is right:
+   * with a connection it fetches, and without one it falls through to the
+   * generated placeholder rather than a broken image.
+   */
+  const [covers, setCovers] = useState<Record<string, string>>({});
+  const keys = rows.map((r) => r.key).join('\u0000');
+  useEffect(() => {
+    let cancelled = false;
+    const made: string[] = [];
+    void Promise.all(
+      keys.split('\u0000').filter(Boolean).map(async (k) => {
+        const url = await downloadManager.coverUrlFor(k);
+        if (url) made.push(url);
+        return [k, url] as const;
+      }),
+    ).then((pairs) => {
+      if (cancelled) {
+        made.forEach((u) => URL.revokeObjectURL(u));
+        return;
+      }
+      setCovers(Object.fromEntries(pairs.filter((p): p is readonly [string, string] => !!p[1])));
+    });
+    return () => {
+      cancelled = true;
+      made.forEach((u) => URL.revokeObjectURL(u));
+    };
+  }, [keys]);
+  return covers;
 }

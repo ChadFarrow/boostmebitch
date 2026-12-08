@@ -1,23 +1,26 @@
 /**
- * The dock's six tabs and the routes each one lights — layout B (Chad,
- * 2026-12-08: "I like b"): Home · Music · Podcasts · Live · Up Next · Library.
- * It replaced layout E (2026-12-05), whose New tab split in two: its Music half
- * is Music › For you, its Episodes half is Podcasts.
+ * The dock's five tabs and the routes each one lights: Home · Music · Podcasts ·
+ * Live · Up Next. Layout B (Chad, 2026-12-08: "I like b") had a sixth, Library;
+ * the same day it went (mockup B "no Library tab": "Maybe we move favorites into
+ * music and podcast and remove the library tab?"), and each of Music and Podcasts
+ * gained a Saved page. Layout B replaced layout E (2026-12-05), whose New tab
+ * split in two: its Music half is Music › For you, its Episodes half Podcasts.
  *
  * IMPORT-FREE, and it must stay so: `npm run check:tabs` loads this file under
  * plain Node to run the shipping rule rather than a copy.
  *
  * A ROUTE BELONGS TO A TAB WHEN IT IS THE TAB'S ROOT OR ONE SEGMENT UNDER IT,
  * never on a bare prefix: `startsWith('/music')` would light Music on
- * `/musical`. Four tabs own more than one root. Music is New music and For you
- * (`/music`), DeMu and Playlists, each of which carries the Music switch
- * (`components/music-nav.tsx`). Podcasts also owns `/new`, which redirects to
- * it, so an old link lights the tab it lands on. Up Next keeps the `/listen`
- * URL (and `/queue`, which redirects there). Library is favorites and
- * downloads, each carrying the Library switch (`components/library-nav.tsx`).
+ * `/musical`. Three tabs own more than one root. Music is New music, For you and
+ * Saved (`/music`), DeMu and Playlists, each of which carries the Music switch
+ * (`components/music-nav.tsx`). Podcasts is For you and Saved (`/podcasts`,
+ * `components/podcasts-nav.tsx`) and also owns `/new`, which redirects to it,
+ * so an old link lights the tab it lands on. Up Next keeps the `/listen` URL
+ * (and `/queue`, which redirects there). `/favorites` and `/downloads` stay as
+ * pages, reached from the Saved pages (and the account menu), and light no tab.
  */
 
-export type TabId = 'home' | 'music' | 'podcasts' | 'live' | 'upnext' | 'library';
+export type TabId = 'home' | 'music' | 'podcasts' | 'live' | 'upnext';
 
 const ROOTS: readonly (readonly [string, TabId])[] = [
   ['/music', 'music'],
@@ -28,8 +31,6 @@ const ROOTS: readonly (readonly [string, TabId])[] = [
   ['/live', 'live'],
   ['/listen', 'upnext'],
   ['/queue', 'upnext'],
-  ['/favorites', 'library'],
-  ['/downloads', 'library'],
 ];
 
 /** Which tab `pathname` lights, or null for a route no tab owns (`/npub/…`, `/stream/…`). */
@@ -104,13 +105,35 @@ export function nextSeenRecord(
 }
 
 /**
- * Where the Library tab points. Offline it opens Downloaded — the one Library
- * page that works with no connection, and one of the documents the service
- * worker keeps (app/sw.js/route.ts) — so airplane mode reaches the downloads in
- * one tap, as the old Downloads tab did. `navigator.onLine` is a weak signal (it
- * says `true` on a captive portal), which is why /favorites is precached too:
- * from there, Downloaded is one more tap.
+ * Where a dock tab points. Offline, Music and Podcasts open their Saved page
+ * (Chad, 2026-12-08: "Offline: Music and Podcasts open Saved with Downloaded
+ * first"): the downloads are there, and the service worker keeps both documents
+ * (app/sw.js/route.ts). `navigator.onLine` is a weak signal (it says `true` on a
+ * captive portal), which is why `/music` and `/podcasts` are precached too: from
+ * either, Saved is one more tap.
  */
-export function libraryHref(online: boolean): '/favorites' | '/downloads' {
-  return online ? '/favorites' : '/downloads';
+export function tabHref(id: TabId, online: boolean): string {
+  switch (id) {
+    case 'home': return '/';
+    case 'music': return online ? '/music' : '/music/saved';
+    case 'podcasts': return online ? '/podcasts' : '/podcasts/saved';
+    case 'live': return '/live';
+    case 'upnext': return '/listen';
+  }
+}
+
+/**
+ * Which Saved page lists a favorite of this medium. ONE rule, so each medium
+ * lands on exactly one page: music, playlists (`musicL`) and artists
+ * (`publisher`) are Music; every other declared medium is Podcasts; no medium
+ * is `unknown`, which neither page lists and both name in one line, because
+ * nobody declared what those entries are (the reason `/favorites` keeps them in
+ * their own bucket). Downloads keep their own rule (`downloadSection`, which
+ * files a record with no medium under Music), so a Saved page's DOWNLOADED count
+ * is the matching section of `/downloads`.
+ */
+export function savedSide(medium?: string): 'music' | 'podcasts' | 'unknown' {
+  const m = (medium ?? '').trim().toLowerCase();
+  if (!m) return 'unknown';
+  return m === 'music' || m === 'musicl' || m === 'publisher' ? 'music' : 'podcasts';
 }

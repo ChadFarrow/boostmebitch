@@ -375,10 +375,11 @@ section('8. /downloads and the dock, at a real phone viewport');
       };
     })()
   `);
-  // Since layout E (2026-12-05) /downloads is a page of the Library tab, so the
-  // lit tab reads Library; the page's own switch marks Downloaded (e2e:layout).
-  check('five tabs, all clearing 24px, Library current, no overflow at 390px', page,
-    { heading: 'Downloads', tabs: 5, smallestTab: 56, current: 'Library', overflow: 0 });
+  // Since the Saved pages (2026-12-08) there is no Library tab: /downloads is
+  // reached from Music › Saved and Podcasts › Saved, and lights no tab; the
+  // page's own switch marks Downloaded (e2e:layout).
+  check('five tabs, all clearing 24px, no tab current, no overflow at 390px', page,
+    { heading: 'Downloads', tabs: 5, smallestTab: 56, current: null, overflow: 0 });
 
   // "Nothing downloaded yet" is a CLAIM about the listener's library, and it may
   // only be made once the read has answered — see `downloadManager.ready()`.
@@ -711,22 +712,25 @@ section('11. The service worker: offline launch, and cleanup that spares downloa
   const freshShell = await js(`
     (async () => {
       await navigator.serviceWorker.ready;
-      let shell = false, downloads = false;
+      let shell = false, downloads = false, saved = false;
       for (const n of await caches.keys()) {
         if (!n.startsWith('bmb-sw-pages-')) continue;
         const c = await caches.open(n);
         if (await c.match('/')) shell = true;
         if (await c.match('/downloads')) downloads = true;
+        if (await c.match('/podcasts/saved')) saved = true;
       }
-      return { shell, downloads };
+      return { shell, downloads, saved };
     })()
   `);
   // Both, and `/downloads` for its own reason: it is the route whose purpose is
   // to work without a network, and a client-side tab change that loses its RSC
   // fetch falls back to a real navigation, which must land on that route's own
-  // document rather than on the shell.
-  check('a first load leaves both precached documents behind',
-    freshShell, { shell: true, downloads: true });
+  // document rather than on the shell. `/podcasts/saved` since the Saved pages
+  // (2026-12-08): it is where the Podcasts tab goes offline, with DOWNLOADED
+  // first (e2e:layout §8 checks the other precached documents).
+  check('a first load leaves the precached documents behind',
+    freshShell, { shell: true, downloads: true, saved: true });
 
   await send('Network.enable');
   // Empty the browser's own disk cache first, or this grades Chrome. Cutting
@@ -739,7 +743,9 @@ section('11. The service worker: offline launch, and cleanup that spares downloa
   const coldLaunch = await js(`
     (() => ({
       hasDock: !!document.querySelector('nav[aria-label="Main"]'),
-      reactMounted: !!document.querySelector('nav[aria-label="Main"] a[href="/downloads"]'),
+      // The dock's OFFLINE target: only a mounted app that read navigator.onLine
+      // points Podcasts at Saved (it was Library at /downloads until 2026-12-08).
+      reactMounted: !!document.querySelector('nav[aria-label="Main"] a[href="/podcasts/saved"]'),
     }))()
   `);
   check('...and that shell boots the app with the network cut',
@@ -763,21 +769,22 @@ section('11. The service worker: offline launch, and cleanup that spares downloa
           if (!(u.pathname === '/' && !u.search)) await c.delete(req);
         }
       }
-      // ...and drop the /downloads ROUTE CHUNK. Chrome prefetches every dock
-      // <Link> on the first load, so its chunk and payload are already in these
-      // caches and the tap works on them. A phone that never prefetched has
-      // neither, and then the tap needs a network nobody has.
+      // ...and drop the /podcasts/saved ROUTE CHUNK (the offline Podcasts
+      // tab's page; /downloads until the Library tab went). Chrome prefetches
+      // every dock <Link> on the first load, so its chunk and payload are
+      // already in these caches and the tap works on them. A phone that never
+      // prefetched has neither, and then the tap needs a network nobody has.
       for (const n of await caches.keys()) {
         if (!n.startsWith('bmb-sw-static-')) continue;
         const c = await caches.open(n);
         for (const req of await c.keys()) {
-          if (req.url.includes('/downloads/')) await c.delete(req);
+          if (req.url.includes('/podcasts/saved/')) await c.delete(req);
         }
       }
       return true;
     })()
   `);
-  await js(`document.querySelector('nav[aria-label="Main"] a[href="/downloads"]')?.click(); true`);
+  await js(`document.querySelector('nav[aria-label="Main"] a[href="/podcasts/saved"]')?.click(); true`);
   await wait(5000);
   const tabHop = await js(`
     (() => ({
@@ -791,8 +798,8 @@ section('11. The service worker: offline launch, and cleanup that spares downloa
   // report could not be reproduced on this machine. It is kept because the
   // invariant is real and a future change that breaks it on a warm profile too
   // should not pass silently.
-  check('the Downloads tab opens with the network cut',
-    tabHop, { path: '/downloads', heading: 'Downloads' });
+  check('the Podcasts tab opens Saved with the network cut',
+    tabHop, { path: '/podcasts/saved', heading: 'saved.' });
 
   await send('Page.navigate', { url: `${APP}/?podcast=never-cached-guid` });
   await wait(8000);
@@ -827,7 +834,9 @@ section('11. The service worker: offline launch, and cleanup that spares downloa
     (() => ({
       title: document.title.slice(0, 30),
       hasDock: !!document.querySelector('nav[aria-label="Main"]'),
-      reactMounted: !!document.querySelector('nav[aria-label="Main"] a[href="/downloads"]'),
+      // The dock's OFFLINE target: only a mounted app that read navigator.onLine
+      // points Podcasts at Saved (it was Library at /downloads until 2026-12-08).
+      reactMounted: !!document.querySelector('nav[aria-label="Main"] a[href="/podcasts/saved"]'),
     }))()
   `);
   check('the app still boots with the network cut, dock and all',
