@@ -122,12 +122,17 @@ export function FavoritesPage() {
   // `useSearchParams`, which would need a Suspense boundary around the page. A
   // tab the library does not hold falls to All by the derivation below. The
   // params are then dropped from the address, so a reload keeps whatever the
-  // reader chose after landing rather than the link's filter.
+  // reader chose after landing rather than the link's filter. Only a value
+  // shaped like a `groupByMedium` key is kept: `bmb:fav_view` is a setting, and
+  // a setting displaces caches when space is short, so a link must not be able
+  // to park kilobytes there (security review of #852).
   useEffect(() => {
     const p = new URLSearchParams(window.location.search);
-    const tab = p.get('tab');
-    if (!tab) return;
+    const raw = p.get('tab');
+    if (raw === null) return;
     window.history.replaceState(window.history.state, '', window.location.pathname);
+    const tab = raw.trim().toLowerCase();
+    if (!/^~?[a-z0-9][a-z0-9._-]{0,39}$/.test(tab)) return;
     const s = p.get('split');
     const split: 'feeds' | 'items' | 'all' = s === 'feeds' || s === 'items' ? s : 'all';
     const next = { ...storage.favView.get(), tab, split };

@@ -717,6 +717,12 @@ if (runs(8)) {
       t.equal(`a direct load of ${path} offline opens its own page, with the ${nav} switch`,
         await until(`location.pathname === '${path}' && document.querySelector('nav[aria-label="${nav}"] a[aria-current="page"]')?.textContent?.trim() === '${want}'`, 15000), true);
     }
+    // A Saved page's ALL link carries a query, so it never matches the
+    // precached '/favorites' exactly; the worker must serve that document,
+    // not the home shell (code review of #852).
+    await send('Page.navigate', { url: `${OFFLINE_APP}/favorites?tab=music&split=feeds` });
+    t.equal('an ALL link offline (/favorites?tab=…) opens /favorites, not the home shell',
+      await until(`location.pathname === '/favorites' && document.querySelector('nav[aria-label="Library"] a[aria-current="page"]')?.textContent?.trim() === 'Favorites'`, 15000), true);
     await js(`[...document.querySelectorAll('nav[aria-label="Library"] a')].find((a) => a.getAttribute('href') === '/downloads')?.click(); true`);
     t.equal('...and Downloaded opens /downloads from /favorites',
       await until(`location.pathname === '/downloads' && document.querySelector('nav[aria-label="Library"] a[aria-current="page"]')?.textContent?.trim() === 'Downloaded'`, 15000), true);
@@ -784,6 +790,18 @@ if (runs(10)) {
     await js(`(() => { const a = document.querySelector('[data-saved-section="podcasts-downloaded"] a[data-saved-all]'); return a && [a.getAttribute('href'), a.textContent.trim()]; })()`),
     ['/downloads', 'downloads →']);
   t.equal('...and the footer link to All favorites', await js(`document.querySelector('[data-saved-all-favorites]')?.getAttribute('href')`), '/favorites');
+  t.equal('each ALL link is named for its list, not "ALL N →" alone',
+    await js(`[...document.querySelectorAll('a[data-saved-all]')].map((a) => a.getAttribute('aria-label'))`),
+    ['All 4 shows', 'All 2 episodes', 'All 1 video feeds', null]);
+
+  // A link may only set a tab shaped like a medium key: bmb:fav_view is a
+  // setting, and a setting displaces caches when space is short.
+  await go('/privacy');
+  await js(`localStorage.setItem('bmb:fav_view', JSON.stringify({ tab: 'podcast', sort: 'az', split: 'all' })); 1`);
+  await go(`/favorites?tab=${'x'.repeat(600)}&split=items`);
+  t.equal('an over-long ?tab= is not stored, and the address drops it anyway',
+    await until(`!location.search && JSON.parse(localStorage.getItem('bmb:fav_view')).tab === 'podcast' ? JSON.parse(localStorage.getItem('bmb:fav_view')) : null`, 10000),
+    { tab: 'podcast', sort: 'az', split: 'all' });
 
   // Every ALL → lands on /favorites with its filter on, and /favorites counts
   // the same number under it. A tab reload between, so each preset is the URL's.

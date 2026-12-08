@@ -216,7 +216,13 @@ function SavedSection({ id, heading, count, allHref, allLabel, children }: {
         <h2 id={headingId} className="font-mono text-xs uppercase tracking-widest text-muted">
           {heading} · {count}
         </h2>
-        <Link href={allHref} data-saved-all className="inline-flex min-h-6 items-center font-mono text-xs uppercase tracking-widest text-bolt hover:underline">
+        <Link
+          href={allHref}
+          data-saved-all
+          // Every section's link reads "ALL N →"; the name says which list.
+          aria-label={allLabel ? undefined : `All ${count} ${heading}`}
+          className="inline-flex min-h-6 items-center font-mono text-xs uppercase tracking-widest text-bolt hover:underline"
+        >
           {allLabel ?? `all ${count}`} →
         </Link>
       </div>

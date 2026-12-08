@@ -800,9 +800,15 @@ error screen taught, and it is worth stating separately from the fix. Rejecting
 does not hand the navigation back to the browser's own offline page — it
 REPLACES that page with a service-worker error, which is a worse screen than
 having no worker installed at all. So a navigation that misses its exact URL
-falls back to the shell, and then to a minimal inline document; it never throws.
-The app reads its own deep-link parameters off `window.location` on mount, so
-`/?podcast=…` served from the shell still lands where the reader meant.
+falls back to the same PATH with no query, then to the shell, and then to a
+minimal inline document; it never throws. The app reads its own deep-link
+parameters off `window.location` on mount, so `/?podcast=…` served from the
+shell still lands where the reader meant, and so does `/favorites?tab=music&split=feeds`
+(a Saved page's ALL link) served from the precached `/favorites`: before the
+path step it got the home shell, with no favorites list on it (code review of
+#852; `e2e:layout` section 8, `--offline`). The path step looks the pathname up
+as its own key and never uses `ignoreSearch`: the pages cache also holds RSC
+payloads (`?_rsc=`), and one of those is not a document.
 
 A **subresource** is the opposite and still rejects, deliberately: that is
 exactly what happens with no worker installed, and it is what the app's own

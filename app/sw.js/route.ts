@@ -202,7 +202,16 @@ self.addEventListener('fetch', (event) => {
       // navigation that missed its exact URL falls back to the shell: the app
       // reads its own deep-link parameters off window.location on mount, so
       // '/?podcast=…' served the shell still lands where the reader meant.
+      //
+      // Before the shell, the same PATH with no query: a Saved page's ALL N
+      // link is '/favorites?tab=music&split=feeds', which never matches the
+      // precached '/favorites' exactly, and the home shell has no favorites
+      // list (code review of #852). That page reads its query off
+      // window.location too. By pathname, never with ignoreSearch: PAGES also
+      // holds RSC payloads ('?_rsc='), and one of those is not a document.
       if (request.mode === 'navigate') {
+        const page = url.search ? await caches.match(url.pathname) : undefined;
+        if (page) return page;
         const shell = await caches.match('/');
         if (shell) return shell;
         return new Response(OFFLINE_HTML, {

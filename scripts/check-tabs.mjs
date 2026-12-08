@@ -74,8 +74,7 @@ for (const [path, want] of PATHS) {
 function naive(p) {
   if (p === '/') return 'home';
   const roots = [['/music', 'music'], ['/demu', 'music'], ['/playlists', 'music'], ['/podcasts', 'podcasts'],
-    ['/new', 'podcasts'], ['/live', 'live'], ['/listen', 'upnext'], ['/queue', 'upnext'],
-    ['/favorites', 'library'], ['/downloads', 'library']];
+    ['/new', 'podcasts'], ['/live', 'live'], ['/listen', 'upnext'], ['/queue', 'upnext']];
   for (const [root, id] of roots) if (p.startsWith(root)) return id;
   return null;
 }
