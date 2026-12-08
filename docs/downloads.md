@@ -1092,6 +1092,17 @@ download, add to queue, and remove from list in that order for each episode"*).
 It is the second exception to "bulk download" below, approved by Chad on
 2026-12-05, and it carries the album's two guards unchanged:
 
+**It is on two pages and takes only the rows its page paints** (PR 3b). The new
+tracks of saved albums moved from Podcasts to Music › For you (NEW TRACKS); they
+are still rows of the one `bmb:newmarks` list, split at paint time by
+`splitNewEpisodeRows` (`lib/tabs.ts`). Each section hands its own half to
+`<NewEpisodesBatch rows page>`, so QUEUE ALL on Podcasts never queues a track,
+and CLEAR removes only its own page's keys from the list on disk. A run records
+the page it was started on (`page` in the run state), and only that page's
+section shows its progress and its closing sentence: the run is a module, so
+without it a Podcasts run painted itself over NEW TRACKS after a client
+navigation. The music page counts "tracks". `e2e:newbatch` section 13c pins it.
+
 - **The count and the size are on the control before the press**: `↓ DOWNLOAD +
   QUEUE ALL · 4 · 640 MB`. The cost is `albumPlan`'s (through
   `newEpisodesBatchPlan`), so the four rules in the table above hold here by the

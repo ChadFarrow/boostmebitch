@@ -84,24 +84,94 @@ export function nextNewSeen(
   return [...new Set([...seen, ...painted])].filter((k) => keep.has(k));
 }
 
-/** The two halves of the New record: Podcasts shows the episodes, Music › For you the music. */
-export type NewSection = 'episodes' | 'music';
+/**
+ * The page a New list is on: Podcasts (`/podcasts`) or Music › For you
+ * (`/music/for-you`).
+ */
+export type NewPage = 'podcasts' | 'music';
 
 /**
- * The whole seen record to write while ONE tab's New list is open, or `null` to
- * write nothing: `nextNewSeen` for that half, the other half as it is. Opening
- * Podcasts must not clear the Music number, and back (layout B, 2026-12-08):
- * a write of both halves would clear a badge from a page that never showed it.
+ * The whole seen record to write while ONE page is open, or `null` to write
+ * nothing: `nextNewSeen` for each half, with the keys THIS page paints in that
+ * half. Opening Podcasts must not clear the Music number, and back (layout B,
+ * 2026-12-08): a write of keys a page never showed would clear a badge from a
+ * page that never showed it.
+ *
+ * TWO HALVES, NOT TWO PAGES. The halves are the two stored records: `episodes`
+ * holds the keys of `bmb:newmarks` rows (epKeys) and `music` the keys of
+ * `bmb:newmusic` albums. Podcasts paints episode rows only; For you paints its
+ * albums AND the new tracks of saved albums (PR 3b), whose keys are epKeys, so
+ * their marks sit in the `episodes` half — the half whose stored set holds
+ * them, or `nextNewSeen` would prune them as soon as they were written.
+ *
+ * `stored` is EVERY key on disk for each half, whichever page paints it. A
+ * caller that passes only its own page's rows deletes the other page's marks,
+ * and its number comes back (`check:tabs` pins that trap).
  */
 export function nextSeenRecord(
   seen: { episodes: readonly string[]; music: readonly string[] },
-  section: NewSection,
-  painted: readonly string[],
-  stored: readonly string[],
+  painted: { episodes: readonly string[]; music: readonly string[] },
+  stored: { episodes: readonly string[]; music: readonly string[] },
 ): { episodes: string[]; music: string[] } | null {
-  const next = nextNewSeen(seen[section], painted, stored);
-  if (!next) return null;
-  return { episodes: [...seen.episodes], music: [...seen.music], [section]: next };
+  const episodes = nextNewSeen(seen.episodes, painted.episodes, stored.episodes);
+  const music = nextNewSeen(seen.music, painted.music, stored.music);
+  if (!episodes && !music) return null;
+  return { episodes: episodes ?? [...seen.episodes], music: music ?? [...seen.music] };
+}
+
+/**
+ * Which page paints a NEW EPISODES row (the one `bmb:newmarks` record, the one
+ * check). Music › For you when the favorite with this PI feed id is music, a
+ * playlist or an artist (`savedSide`); Podcasts for everything else — another
+ * medium, no medium, no favorite with that id, a favorite not resolved yet
+ * (`id` 0) — which is where every row was before the split (Chad, Telegram 368,
+ * 2026-12-08: the new tracks of favorited music albums move to Music › For you).
+ * No row is on neither page.
+ */
+export function newEpisodeSide(
+  feedId: number | undefined,
+  favorites: Readonly<Record<string, { id: number; medium?: string }>>,
+): NewPage {
+  if (!feedId || !(feedId > 0)) return 'podcasts';
+  for (const f of Object.values(favorites)) {
+    if (f.id === feedId && savedSide(f.medium) === 'music') return 'music';
+  }
+  return 'podcasts';
+}
+
+/**
+ * The rows each page paints, in their stored order. The ONE split: the
+ * section, the dock's number and DOWNLOAD + QUEUE ALL all read it, so a page
+ * never counts or queues a row it does not show.
+ */
+export function splitNewEpisodeRows<R extends { feedId?: number }>(
+  rows: readonly R[],
+  favorites: Readonly<Record<string, { id: number; medium?: string }>>,
+): { podcasts: R[]; music: R[] } {
+  const music = new Set<number>();
+  for (const f of Object.values(favorites)) if (f.id > 0 && savedSide(f.medium) === 'music') music.add(f.id);
+  const out: { podcasts: R[]; music: R[] } = { podcasts: [], music: [] };
+  for (const r of rows) (r.feedId && music.has(r.feedId) ? out.music : out.podcasts).push(r);
+  return out;
+}
+
+/**
+ * Whether a page's new-episode list has anything to ask about: a favorite with
+ * a Podcast Index id on that page. An artist feed (`publisher`) is on the
+ * Music side but has no tracks of its own, so it does not put NEW TRACKS on
+ * For you, where its albums already have a section. The per-page form of
+ * `newEpisodesAskable` (lib/util.ts): a page whose list hides shows no number.
+ */
+export function newEpisodesAskableOn(
+  favorites: Readonly<Record<string, { id: number; medium?: string }>>,
+  page: NewPage,
+): boolean {
+  return Object.values(favorites).some((f) => {
+    if (!(f.id > 0)) return false;
+    const side = savedSide(f.medium);
+    if (page === 'music') return side === 'music' && (f.medium ?? '').trim().toLowerCase() !== 'publisher';
+    return side !== 'music';
+  });
 }
 
 /**

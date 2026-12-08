@@ -211,7 +211,7 @@ const until = async (expr, ms = 15000) => {
  * page that runs no app code (`/manifest.json`): since PR 4 of #821 an app page
  * starts again, by itself, any download an earlier section left unfinished.
  */
-async function open(letters, { noGuid = [], queue = [], checkedAt = Date.now(), expect = 'button', freshDownloads = false } = {}) {
+async function open(letters, { noGuid = [], queue = [], checkedAt = Date.now(), expect = 'button', freshDownloads = false, albums = [] } = {}) {
   requests.length = 0;
   requestTypes.length = 0;
   feedAsks.length = 0;
@@ -224,7 +224,9 @@ async function open(letters, { noGuid = [], queue = [], checkedAt = Date.now(), 
   }
   await send('Page.navigate', { url: `${APP}/privacy` });
   await until('document.readyState === "complete"');
-  const favs = Object.fromEntries(letters.map((L) => [showOf(L).podcastGuid, showOf(L)]));
+  // `albums`: letters whose favorite is a MUSIC album, so its new row is a
+  // track that Music › For you paints, not Podcasts (PR 3b).
+  const favs = Object.fromEntries(letters.map((L) => [showOf(L).podcastGuid, { ...showOf(L), ...(albums.includes(L) ? { medium: 'music' } : {}) }]));
   const marks = Object.fromEntries(letters.map((L) => [showOf(L).podcastGuid, nowSec()]));
   const rec = {
     checkedAt, marks, seeded: marks,
@@ -717,6 +719,39 @@ await open(['P', 'Q'], { freshDownloads: true });
   t.equal('P was never requested', requests.filter((L) => L === 'P'), []);
   t.equal('only Q is in the queue', await js(queueOnDisk), ['Q']);
   t.equal('the closing sentence counts Q alone', summary, '✓ 1 episode downloaded and added to the queue.');
+}
+
+// ---------------------------------------------------------------------------
+section('13c. A saved album\'s new track is For you\'s: QUEUE ALL on Podcasts leaves it, and its run stays on Podcasts');
+// ---------------------------------------------------------------------------
+// PR 3b: one list on disk, two pages. The press takes the rows ITS page paints,
+// and a run started on Podcasts never paints itself in For you's section. Last,
+// because every letter is used above and X is off the device only after 13.
+await open(['X', 'Y', 'Z'], { albums: ['Z'] });
+{
+  t.equal('Podcasts shows X and Y, not the album\'s track', await js(visibleRows), ['X', 'Y']);
+  const label = await js(`document.querySelector('[data-batch="button"]').getAttribute('aria-label')`);
+  t.ok('the button counts the 2 episodes only', /: 2 episodes/.test(label ?? ''), label);
+  holdNext.add('X');
+  await startRun();
+  const reached = await (async () => { const end = Date.now() + 10000; while (!held.has('X') && Date.now() < end) await wait(100); return held.has('X'); })();
+  t.ok('the run reached X', reached);
+  // Client navigations, so the run's module state stays: the dock's Music tab,
+  // then For you in the Music switch.
+  await js(`document.querySelector('nav[aria-label="Main"] a[href="/music"]').click()`);
+  await until(`location.pathname === '/music' && !!document.querySelector('nav[aria-label="Music"] a[href="/music/for-you"]')`, 15000);
+  await js(`document.querySelector('nav[aria-label="Music"] a[href="/music/for-you"]').click()`);
+  t.ok('For you lists the track under NEW TRACKS', !!(await until(`location.pathname === '/music/for-you' && !!document.querySelector('#fav-new-tracks li')`, 20000)));
+  t.equal('...with no reload', await js('performance.getEntriesByType("navigation").length'), 1);
+  await wait(500);
+  t.equal('...and does not paint the Podcasts run as its own', await js(`!!document.querySelector('#fav-new-tracks [data-batch="running"]')`), false);
+  const own = await js(`document.querySelector('#fav-new-tracks [data-batch="button"]')?.getAttribute('aria-label') ?? null`);
+  t.ok('...its own button counts 1 track', /: 1 track(,|$)/.test(own ?? ''), own);
+  held.get('X')?.();
+  held.delete('X');
+  t.ok('the run goes on and queues X and Y', !!(await until(`${queueOnDisk}.length === 2`, 20000)));
+  t.equal('...and the track is still on the list on disk', await diskRows(), ['Z']);
+  t.equal('...and still on For you', await js(`document.querySelectorAll('#fav-new-tracks li').length`), 1);
 }
 
 section('14. No page errors');
