@@ -62,7 +62,7 @@ const LivePlayedTracks = dynamic(
 );
 import type { Episode, Podcast, ValueTimeSplit } from '@/lib/types';
 import { parseStreamId, isLiveStreamId, liveHostShareUrl } from '@/lib/nostr';
-import { BoltIcon, PipIcon, FullscreenIcon, ExitFullscreenIcon } from './icons';
+import { BoltIcon, ChevronDownIcon, PipIcon, FullscreenIcon, ExitFullscreenIcon } from './icons';
 import {
   episodeContentsLabel,
   splitsShownAt,
@@ -1756,8 +1756,16 @@ export function FullscreenPlayer({
       )}
       <div className="flex items-center justify-between px-5 pt-4 pb-2 flex-shrink-0 border-b border-bone/10">
         <div className="flex items-center gap-3">
-          <button onClick={onClose} className={`btn-ghost px-2 py-1 text-xs lg:text-sm flex-shrink-0 ${BAR_CHIP_LG}`} aria-label="Back">
-            ← back
+          {/* ONE CLOSE, a ⌄ at the top left (UI review, 2026-12-08, finding 12).
+              ← BACK here and ✕ at the right both ran `onClose`, so the bar had
+              two exits that did the same thing, and a listener stopped to think
+              which one keeps the music playing. ⌄ says "put this away", the
+              mark Apple Music, Spotify and Apple Podcasts use. Its chip is the
+              bar's 26px shape (⋯ beside it on the right), and `.hit-44` gives
+              it a 44 x 44 target without making the bar taller. The label is
+              the one the e2e scripts and the ✕ used. */}
+          <button onClick={onClose} className={`btn-ghost hit-44 px-2 py-1 leading-none flex-shrink-0 ${BAR_CHIP_LG}`} aria-label="Close fullscreen player" title="Close">
+            <ChevronDownIcon className="w-4 h-4 lg:w-5 lg:h-5" />
           </button>
           {/* HIDDEN BELOW sm:, because the bar's right-hand cluster is now four
               controls wide — ⋯, ↓, the account chip and ✕ — and at 390px that
@@ -1806,7 +1814,7 @@ export function FullscreenPlayer({
             // bar's height — what the cover measures against — is unchanged.
             // At EVERY width: desktop uses the phone's menu too, by request,
             // instead of the row of five tiles it had from lg: (docs/ui.md).
-            className={`btn-ghost px-2 py-1 text-base leading-none flex-shrink-0 ${BAR_CHIP_LG} ${
+            className={`btn-ghost hit-44 px-2 py-1 text-base leading-none flex-shrink-0 ${BAR_CHIP_LG} ${
               tiles.open ? 'border-bone bg-bone/5 text-bone' : ''
             }`}
             aria-haspopup="menu"
@@ -1840,9 +1848,6 @@ export function FullscreenPlayer({
               subscriptions, so it is mounted only while the screen is. */}
           {open && <NowPlayingAccountMenu className={BAR_CHIP_LG} />}
           <AuthControl overlay />
-          <button onClick={onClose} className={`btn-ghost px-2 py-1 text-base lg:text-lg leading-none ${BAR_CHIP_LG}`} aria-label="Close fullscreen player">
-            ✕
-          </button>
         </div>
       </div>
 
