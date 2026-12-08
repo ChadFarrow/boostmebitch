@@ -336,8 +336,16 @@ if (runs(3)) {
   await js(`document.querySelector('nav[aria-label="Main"] a[href="/music"]')?.click(); true`);
   await until(`location.pathname === '/music'`, 10000);
   t.equal('the Music tab opens New music, and its badge stays: For you was not shown', await badgeOf('/music'), '2');
-  await js(`[...document.querySelectorAll('nav[aria-label="Music"] a')].find((a) => a.getAttribute('href') === '/music/for-you')?.click(); true`);
+  // The number is For you's, so the switch must say where it is (final review
+  // of layout B: a badge with no pointer on the page it opens never goes away).
+  const FOR_YOU = `document.querySelector('nav[aria-label="Music"] a[href="/music/for-you"]')`;
+  const forYouName = () => js(`(() => { const a = ${FOR_YOU}?.cloneNode(true); if (!a) return null;
+    a.querySelectorAll('[aria-hidden="true"]').forEach((x) => x.remove()); return a.textContent.replace(/\\s+/g, ' ').trim(); })()`);
+  t.equal('...and the switch marks For you, named with the count',
+    [await js(`!!${FOR_YOU}?.querySelector('[data-new-mark]')`), await forYouName()], [true, 'For you, 2 new']);
+  await js(`${FOR_YOU}?.click(); true`);
   t.equal('For you clears the Music badge', await until(`location.pathname === '/music/for-you' && !${BADGE('/music')}`, 10000), true);
+  t.equal('...and its mark in the switch', [await until(`!${FOR_YOU}?.querySelector('[data-new-mark]')`, 5000), await forYouName()], [true, 'For you']);
   t.equal('...with its 2 rows still there', await until(`document.querySelectorAll('[data-new-music] li').length === 2`, 5000), true);
   t.ok('CLEAR the albums', await pressVisible('/^CLEAR$/'));
   t.equal('...no row left', await until(`document.querySelectorAll('[data-new-music] li').length === 0`, 5000), true);
@@ -469,9 +477,12 @@ if (runs(5)) {
   // Catches an empty card shown before the relay answered, a held read that
   // blanks a device's own lists, and an empty page with no way on.
   await seed({});
-  for (const path of ['/podcasts', '/music/for-you']) {
+  // Each page names its own way to fill it: following an artist puts nothing on
+  // /podcasts (final review of layout B).
+  for (const [path, how] of [['/podcasts', /Favorite a show, and its new episodes show up here\./], ['/music/for-you', /Follow an artist with ♡ ARTIST on an album, and its new albums show up here\./]]) {
     await go(path);
     t.ok(`${path}, signed out, no favorites: it says so`, await until(`/Nothing to check yet\\./.test(document.body.innerText)`, 10000));
+    t.ok('...with this page\'s own way to fill it', how.test(await mainText()), (await mainText()).slice(0, 300));
     t.equal('...and offers a way home', await js(`(() => { const a = [...document.querySelectorAll('main a')].find((x) => /FIND SOMETHING TO PLAY/.test(x.textContent)); return a ? a.getAttribute('href') : null; })()`), '/');
   }
 

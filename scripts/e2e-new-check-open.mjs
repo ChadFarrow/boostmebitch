@@ -280,6 +280,9 @@ console.log('\n4. The switch OFF: no number, no check on open');
   t.equal('no bmb:new_badge_off key by default', await badgeKey(), null);
   t.equal('one tap turns it OFF', await flip(), 'false');
   t.ok('the menu stays open', await js(`!!${SWITCH}`));
+  // Layout B has no New tab: the line names the two pages that still check.
+  t.ok('its line names the pages that still check, not a New tab',
+    /no check until you open Podcasts or For you/.test(await js(`${SWITCH}.textContent`)), await js(`${SWITCH}.textContent`));
   t.equal('the number goes at once', await badge(), null);
   t.equal('the tabs are named plainly', await tabName(), 'Music | Podcasts');
   t.equal('bmb:new_badge_off is "1"', await badgeKey(), '1');

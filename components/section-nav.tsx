@@ -25,11 +25,20 @@ import Link from 'next/link';
  * rows — the favorites, the downloads, the playlists — and the e2e scripts
  * count them by that selector; more `<li>` made every count too high. The `nav`
  * landmark and its label are what a screen reader needs here.
+ *
+ * `marks` puts a bolt dot on a page that holds new rows, with ", N new" in its
+ * name — the dock tab's badge, at the page the number belongs to. Music needs
+ * it: its tab opens New music, while its number counts For you, and a number
+ * with no pointer on the page it opens was a number that never went away (the
+ * final review of layout B). The dot sits over the label's corner and takes no
+ * width, so the 320px measurement in `e2e:layout` still holds.
  */
-export function SectionNav<Id extends string>({ label, pages, active }: {
+export function SectionNav<Id extends string>({ label, pages, active, marks }: {
   label: string;
   pages: readonly { id: Id; href: string; label: string }[];
   active: Id;
+  /** Per page: the count text of its new rows (`newBadgeText`), or null for none. */
+  marks?: Partial<Record<Id, string | null>>;
 }) {
   return (
     <nav
@@ -38,6 +47,7 @@ export function SectionNav<Id extends string>({ label, pages, active }: {
     >
       {pages.map((p) => {
         const on = p.id === active;
+        const mark = marks?.[p.id] ?? null;
         return (
           <Link
             key={p.id}
@@ -48,6 +58,16 @@ export function SectionNav<Id extends string>({ label, pages, active }: {
             }`}
           >
             {p.label}
+            {mark && (
+              <>
+                <span
+                  aria-hidden="true"
+                  data-new-mark
+                  className="absolute top-2.5 right-0.5 min-[360px]:right-1.5 h-1.5 w-1.5 rounded-full bg-bolt"
+                />
+                <span className="sr-only">, {mark} new</span>
+              </>
+            )}
             {/* `bottom-0`, not `-bottom-px` — `<UnderlineTabs>` says why:
                 a bar below the box is a pixel of vertical scroll in an
                 `overflow-x-auto` strip. */}

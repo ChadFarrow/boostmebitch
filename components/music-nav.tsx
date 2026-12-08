@@ -1,3 +1,8 @@
+'use client';
+
+import { useApp } from '@/lib/store';
+import { newBadgeText } from '@/lib/tabs';
+import { useNewCounts } from '@/lib/use-new-counts';
 import { SectionNav } from './section-nav';
 
 /**
@@ -17,6 +22,15 @@ const PAGES = [
 
 export type MusicPage = (typeof PAGES)[number]['id'];
 
+/**
+ * For you carries the Music tab's number as a dot (`marks`, `<SectionNav>`): the
+ * tab opens New music, and the number belongs to For you. Read-only here — For
+ * you itself marks its rows seen — and off when the menu's switch turns the
+ * number off. Never on For you while it is open: the number goes as it opens.
+ */
 export function MusicNav({ active }: { active: MusicPage }) {
-  return <SectionNav label="Music" pages={PAGES} active={active} />;
+  const { unseenMusic } = useNewCounts();
+  const showBadge = useApp((s) => s.newBadge);
+  const mark = showBadge && active !== 'foryou' ? newBadgeText(unseenMusic) : null;
+  return <SectionNav label="Music" pages={PAGES} active={active} marks={{ foryou: mark }} />;
 }

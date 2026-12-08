@@ -566,6 +566,31 @@ export function newMusicWindow(albums: readonly DemuAlbum[], nowSec: number, n: 
 }
 
 /**
+ * What one `/api/new-music` request does (`getNewMusicRoster` in `lib/pi.ts`).
+ * `builtAt` is null while this instance holds no list: there is no saved copy,
+ * so every instance is cold after a deploy. A COLD request inside `retryMs` of a
+ * failed rebuild is refused at once (`answered: false`), as a warm one already
+ * was: without that, each load and each "try again" started a full rebuild
+ * against a Podcast Index that was answering 429, and kept the shared key
+ * limited for search and feeds too. A running rebuild is always joined.
+ */
+export type NewMusicStep = 'serve' | 'serve+rebuild' | 'build' | 'refuse';
+export function newMusicStep(o: {
+  now: number;
+  builtAt: number | null;
+  failedAt: number;
+  inFlight: boolean;
+  freshMs: number;
+  retryMs: number;
+}): NewMusicStep {
+  const retryDue = o.now - o.failedAt > o.retryMs;
+  if (o.builtAt !== null) {
+    return o.now - o.builtAt > o.freshMs && !o.inFlight && retryDue ? 'serve+rebuild' : 'serve';
+  }
+  return o.inFlight || retryDue ? 'build' : 'refuse';
+}
+
+/**
  * A whole `/podcasts/bymedium?medium=music` answer → the roster, or `null` when
  * the answer READ NOTHING: no body, no `feeds` list, an empty list, or rows that
  * all fail (every row without `generator` fails closed, so a PI schema change

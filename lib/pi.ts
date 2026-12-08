@@ -35,7 +35,7 @@ import { fnvHash, httpUrl, compareEpisodeOrder, listedTrackGuids, splitOnBareUrl
 import { createBoundedCache } from './bounded-cache';
 import { serverUserAgent } from './user-agent';
 import { closedService, movedCandidates, permanentMoveTarget, pickLiveTwin, pickMovedEntry, type RedirectHop } from './moved-feeds';
-import { DEMU_DELTA_EVERY_MS, DEMU_DELTA_WINDOW_MS, demuCopiesToHide, demuCopyCandidates, demuDeltaMerge, demuDeltaPick, demuItemValueGaps, demuPlatformOf, demuRosterFromPi, demuRowFromPiFeed, demuValueGaps, hasValueBlock, isDemuFeed, keepForDemu, looseName, NEW_MUSIC_MAX, NEW_MUSIC_NEEDS_VALUE, NEW_MUSIC_WINDOW, newMusicRows, newMusicWindow, withCoverFallback, withGenMarks } from './demu';
+import { DEMU_DELTA_EVERY_MS, DEMU_DELTA_WINDOW_MS, demuCopiesToHide, demuCopyCandidates, demuDeltaMerge, demuDeltaPick, demuItemValueGaps, demuPlatformOf, demuRosterFromPi, demuRowFromPiFeed, demuValueGaps, hasValueBlock, isDemuFeed, keepForDemu, looseName, NEW_MUSIC_MAX, NEW_MUSIC_NEEDS_VALUE, NEW_MUSIC_WINDOW, newMusicRows, newMusicStep, newMusicWindow, withCoverFallback, withGenMarks } from './demu';
 import { DEMU_CLOCK_FEEDS, DEMU_CLOCK_ROWS, demuClock, demuDatesInHand, demuKnownIn, demuKnownKey, demuKnownOut, demuNewness, demuOlderRecords } from './demu-new';
 import type { DemuClockPoint, DemuTrackRow } from './demu-new';
 import { demuGenMark } from './demu-generators';
@@ -1173,18 +1173,28 @@ export async function getNewMusicRoster(): Promise<{
   fetchedAt: number | null;
 }> {
   const cur = newMusicNow();
+  const step = newMusicStep({
+    now: Date.now(),
+    builtAt: cur?.builtAt ?? null,
+    failedAt: newMusicFailedAt,
+    inFlight: !!newMusicInFlight,
+    freshMs: NEW_MUSIC_FRESH_MS,
+    retryMs: NEW_MUSIC_RETRY_MS,
+  });
   if (cur) {
-    const now = Date.now();
-    if (now - cur.builtAt > NEW_MUSIC_FRESH_MS && !newMusicInFlight && now - newMusicFailedAt > NEW_MUSIC_RETRY_MS) {
+    if (step === 'serve+rebuild') {
       const rebuild = rebuildNewMusic();
       runAfter(async () => { newMusicFailedAt = (await rebuild) ? 0 : Date.now(); });
     }
     return { albums: cur.albums, texts: cur.texts, answered: true, fetchedAt: cur.builtAt };
   }
+  // Cold, and a rebuild failed inside the retry minute: no new one (`newMusicStep`).
+  if (step === 'refuse') return { albums: [], texts: new Map(), answered: false, fetchedAt: null };
   const first = !newMusicInFlight;
   const rebuild = rebuildNewMusic();
-  // Keeps the function alive past the bound, so the rebuild finishes for the next load.
-  if (first) runAfter(async () => { await rebuild; });
+  // Keeps the function alive past the bound, so the rebuild finishes for the next
+  // load, and records a failure so the next cold request inside a minute asks nothing.
+  if (first) runAfter(async () => { newMusicFailedAt = (await rebuild) ? 0 : Date.now(); });
   let timer: ReturnType<typeof setTimeout> | undefined;
   const built = await Promise.race([
     rebuild,

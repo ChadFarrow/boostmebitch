@@ -26,7 +26,7 @@ import {
   hasValueBlock, demuValueGaps, keepWithValue, keepForDemu, mspFeedGuids, confirmValueMissing,
   demuAppOf, DEMU_APPS, DEMU_HOST_ICONS, DEMU_HOUSE_APPS, demuHostIcon, demuBreakdown, demuSiteOf, withCoverFallback, saysTest, demuCopyCandidates, demuCopiesToHide,
   demuDeltaPick, demuRowFromPiFeed, demuDeltaMerge, DEMU_DELTA_EVERY_MS, DEMU_DELTA_WINDOW_MS, DEMU_DELTA_MAX_LOOKUPS,
-  newMusicRows, newMusicWindow, NEW_MUSIC_NEEDS_VALUE, NEW_MUSIC_MAX, NEW_MUSIC_WINDOW,
+  newMusicRows, newMusicWindow, NEW_MUSIC_NEEDS_VALUE, NEW_MUSIC_MAX, NEW_MUSIC_WINDOW, newMusicStep,
 } from '../lib/demu.ts';
 import { DEMU_HIDE_LIST, DEMU_HIDE_AUTHORS } from '../lib/demu-hide-list.ts';
 import { DEMU_HOLIDAYS, thanksgivingDay, easterSunday, laborDay, demuHolidayOn, demuHolidayFor } from '../lib/demu-holiday.ts';
@@ -1488,6 +1488,30 @@ for (const kind of ['group', 'age', 'date', 'sort', 'query', 'roster']) {
   } else ok('New music: value block required, 1,000 albums, window 1,500');
   if (demuAppOf('Wavlake', 'https://wavlake.com/feed/music/x') !== 'wavlake') fail('demuAppOf: a Wavlake feed is not `wavlake`');
   else ok('demuAppOf names Wavlake');
+
+  // What one /api/new-music request does (`getNewMusicRoster`). No saved copy, so
+  // every instance starts COLD after a deploy: a cold request after a failed
+  // rebuild must not start another one inside the retry minute, or each load and
+  // each "try again" sends Podcast Index a full rebuild (the 28 MB bymedium read
+  // and the value file) while it is answering 429 (final review of layout B).
+  const H = 3_600_000, M = 60_000, T = 10 * H;
+  const step = (o) => newMusicStep({ now: T, builtAt: null, failedAt: 0, inFlight: false, freshMs: 3 * H, retryMs: M, ...o });
+  const STEPS = [
+    ['cold, never failed: build', {}, 'build'],
+    ['cold, failed 10 s ago: refuse at once', { failedAt: T - 10_000 }, 'refuse'],
+    ['cold, failed exactly a minute ago: still refuse', { failedAt: T - M }, 'refuse'],
+    ['cold, failed 61 s ago: build again', { failedAt: T - 61_000 }, 'build'],
+    ['cold, failed 10 s ago, a rebuild running: join it', { failedAt: T - 10_000, inFlight: true }, 'build'],
+    ['warm and fresh: serve', { builtAt: T - H }, 'serve'],
+    ['warm and stale: serve, and rebuild after', { builtAt: T - 4 * H }, 'serve+rebuild'],
+    ['warm and stale, a rebuild running: serve', { builtAt: T - 4 * H, inFlight: true }, 'serve'],
+    ['warm and stale, failed 10 s ago: serve', { builtAt: T - 4 * H, failedAt: T - 10_000 }, 'serve'],
+  ];
+  for (const [name, o, want] of STEPS) {
+    const got = step(o);
+    if (got !== want) fail(`newMusicStep, ${name}: ${got}, want ${want}`);
+    else ok(`newMusicStep, ${name}`);
+  }
 }
 
 {

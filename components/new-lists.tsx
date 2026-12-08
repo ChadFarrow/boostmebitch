@@ -50,6 +50,9 @@ import { FavoritesNewEpisodes } from './favorites-new-episodes';
 import { FavoritesNewMusic } from './favorites-new-music';
 import { favoriteArtists, newMusicArtists } from '@/lib/new-music';
 
+const PODCASTS_HOW = 'Favorite a show, and its new episodes show up here.';
+const FOR_YOU_HOW = 'Follow an artist with ♡ ARTIST on an album, and its new albums show up here.';
+
 const PODCASTS_ORIGIN: ShowOrigin = { path: '/podcasts', label: 'podcasts' };
 const FOR_YOU_ORIGIN: ShowOrigin = { path: '/music/for-you', label: 'for you' };
 
@@ -90,9 +93,11 @@ function useNewListState(section: 'episodes' | 'music') {
   return { npub, checking, degraded, anything, unresolvedShows, feeds, artists, mounted, instead };
 }
 
-function NewListFrame({ title, intro, state, children }: {
+function NewListFrame({ title, intro, how, state, children }: {
   title: string;
   intro: string;
+  /** The empty card's sentence: how to put something on THIS page. */
+  how: string;
   state: ReturnType<typeof useNewListState>;
   children: ReactNode;
 }) {
@@ -107,7 +112,7 @@ function NewListFrame({ title, intro, state, children }: {
       {!mounted || (!anything && checking) ? (
         <p className="text-muted text-sm py-8">loading your favorites…</p>
       ) : !anything ? (
-        degraded ? null : <NothingToAsk />
+        degraded ? null : <NothingToAsk how={how} />
       ) : (
         <div className="mt-6">{children}</div>
       )}
@@ -123,12 +128,11 @@ export function PodcastsPage() {
     <NewListFrame
       title="podcasts"
       intro="New episodes from the shows you favorited. Kept on this device."
+      how={PODCASTS_HOW}
       state={state}
     >
       <FavoritesNewEpisodes key={state.npub ?? 'guest'} onOpen={openNewEpisode} />
-      {!state.feeds && state.instead(state.unresolvedShows
-        ? 'No new episodes to show yet.'
-        : 'Favorite a show, and its new episodes show up here.')}
+      {!state.feeds && state.instead(state.unresolvedShows ? 'No new episodes to show yet.' : PODCASTS_HOW)}
     </NewListFrame>
   );
 }
@@ -141,21 +145,25 @@ export function MusicForYou() {
     <NewListFrame
       title="for you"
       intro="New albums from the artists you follow. Kept on this device."
+      how={FOR_YOU_HOW}
       state={state}
     >
       <FavoritesNewMusic key={`music:${state.npub ?? 'guest'}`} onOpen={openFeed} />
-      {!state.artists && state.instead('Follow an artist with ♡ ARTIST on an album, and its new albums show up here.')}
+      {!state.artists && state.instead(FOR_YOU_HOW)}
     </NewListFrame>
   );
 }
 
-function NothingToAsk() {
+/**
+ * Each page names ITS way to fill it: layout E's one card said "favorite a show
+ * or follow an artist" over both halves, and on `/podcasts` an artist followed
+ * adds nothing (the final review of layout B).
+ */
+function NothingToAsk({ how }: { how: string }) {
   return (
     <div className="card p-6 mt-6">
       <p className="font-display text-xl">Nothing to check yet.</p>
-      <p className="text-muted text-sm mt-2">
-        Favorite a show or follow an artist, and what is new shows up here.
-      </p>
+      <p className="text-muted text-sm mt-2">{how}</p>
       {/* `clearShowSelection`, like every other page's home link: the store
           outlives the route change, so without it this lands on `/` re-opened
           to the last show. */}

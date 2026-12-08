@@ -35,7 +35,7 @@ export function NewBadgeMenuRow({ look = 'dropdown' }: { look?: MenuLook } = {})
         data={{ 'data-new-badge-setting': newBadge ? 'on' : 'off' }}
         glyph="●"
         label="New count on the tab"
-        value={newBadge ? 'Checks for new episodes and albums when the app opens' : 'No count, and no check until you open New'}
+        value={newBadge ? 'Checks for new episodes and albums when the app opens' : 'No count, and no check until you open Podcasts or For you'}
         trailing={<OnOffBox on={newBadge} />}
       />
     );
@@ -55,7 +55,7 @@ export function NewBadgeMenuRow({ look = 'dropdown' }: { look?: MenuLook } = {})
         <span className="text-[11px] text-muted">
           {newBadge
             ? 'Checks for new episodes and albums when the app opens'
-            : 'No count, and no check until you open New'}
+            : 'No count, and no check until you open Podcasts or For you'}
         </span>
       </span>
       <span
