@@ -532,14 +532,18 @@ console.log('\n  cross-brand CORS');
   }
   const { crossBrandOrigins, corsHeaders } = await import('../lib/cross-brand-cors.ts');
   const ALLOW = 'Access-Control-Allow-Origin';
-  eq('buddy allows exactly the two Bitch origins',
+  eq('buddy allows exactly the three Bitch origins',
     JSON.stringify(crossBrandOrigins('buddy')),
-    JSON.stringify(['https://www.boostmebitch.com', 'https://beta.boostmebitch.com']));
+    JSON.stringify(['https://www.boostmebitch.com', 'https://beta.boostmebitch.com', 'https://alpha.boostmebitch.com']));
   eq('bmb allows no origin', JSON.stringify(crossBrandOrigins('bmb')), '[]');
   eq('buddy answers the Bitch origin with its own origin',
     corsHeaders('https://www.boostmebitch.com', 'buddy')[ALLOW], 'https://www.boostmebitch.com');
   eq('buddy answers the beta origin',
     corsHeaders('https://beta.boostmebitch.com', 'buddy')[ALLOW], 'https://beta.boostmebitch.com');
+  eq('buddy answers the alpha origin',
+    corsHeaders('https://alpha.boostmebitch.com', 'buddy')[ALLOW], 'https://alpha.boostmebitch.com');
+  ok('an alpha look-alike (suffix) origin gets none', !(ALLOW in corsHeaders('https://alpha.boostmebitch.com.evil.example', 'buddy')));
+  ok('the alpha origin opens nothing on the Bitch deploy', !(ALLOW in corsHeaders('https://alpha.boostmebitch.com', 'bmb')));
   eq('allowed answer carries the full header set',
     JSON.stringify(corsHeaders('https://www.boostmebitch.com', 'buddy')),
     JSON.stringify({
