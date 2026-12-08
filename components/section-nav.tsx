@@ -1,3 +1,4 @@
+import { Fragment } from 'react';
 import Link from 'next/link';
 
 /**
@@ -33,6 +34,16 @@ import Link from 'next/link';
  * `px-2` and `tracking-widest` from 430, and `px-3.5` only from 480. A strip of
  * five or fewer keeps the steps above, so Podcasts and Library do not change.
  * `e2e:layout` section 7 measures 430 and 440 too.
+ *
+ * A DIVIDER BETWEEN LINKS. The dense padding leaves about one word space
+ * between two labels, and "For you" has a space of its own, so on a phone the
+ * Music row read as one line of words: "FOR YOU NEW TOP DEMU PLAYLISTS SAVED"
+ * (Chad, 2026-12-08, iPhone at 390px: "The tabs all run together"). A 1px by
+ * 12px hairline between each pair marks where one label ends; it takes 1px
+ * of width, so every label stays whole at 320px. It is decoration
+ * (`aria-hidden`), and a span, not a border on the link, so the 44px link
+ * boxes and the bar inset do not move. `e2e:layout` section 7 checks a divider
+ * between each pair at every width.
  *
  * PLAIN LINKS IN THE NAV, NOT A `<ul>`. On these pages `main li` is the page's
  * rows — the favorites, the downloads, the playlists — and the e2e scripts
@@ -72,35 +83,37 @@ export function SectionNav<Id extends string>({ label, pages, active, marks }: {
       aria-label={label}
       className="mb-6 flex max-w-full overflow-x-auto overscroll-x-contain border-b border-bone/15"
     >
-      {pages.map((p) => {
+      {pages.map((p, i) => {
         const on = p.id === active;
         const look = pages.length >= 6 ? LOOK.dense : LOOK.normal;
         const mark = marks?.[p.id] ?? null;
         return (
-          <Link
-            key={p.id}
-            href={p.href}
-            aria-current={on ? 'page' : undefined}
-            className={`relative shrink-0 flex items-center h-11 ${look.link} text-xs font-semibold uppercase whitespace-nowrap transition ${
-              on ? 'text-bone' : 'text-muted hover:text-bone'
-            }`}
-          >
-            {p.label}
-            {mark && (
-              <>
-                <span
-                  aria-hidden="true"
-                  data-new-mark
-                  className={`absolute top-2.5 ${look.dot} h-1.5 w-1.5 rounded-full bg-bolt`}
-                />
-                <span className="sr-only">, {mark} new</span>
-              </>
-            )}
-            {/* `bottom-0`, not `-bottom-px` — `<UnderlineTabs>` says why:
-                a bar below the box is a pixel of vertical scroll in an
-                `overflow-x-auto` strip. */}
-            {on && <span aria-hidden className={`absolute ${look.bar} bottom-0 h-0.5 bg-bolt`} />}
-          </Link>
+          <Fragment key={p.id}>
+            {i > 0 && <span aria-hidden="true" data-switch-sep className="shrink-0 self-center h-3 w-px bg-bone/25" />}
+            <Link
+              href={p.href}
+              aria-current={on ? 'page' : undefined}
+              className={`relative shrink-0 flex items-center h-11 ${look.link} text-xs font-semibold uppercase whitespace-nowrap transition ${
+                on ? 'text-bone' : 'text-muted hover:text-bone'
+              }`}
+            >
+              {p.label}
+              {mark && (
+                <>
+                  <span
+                    aria-hidden="true"
+                    data-new-mark
+                    className={`absolute top-2.5 ${look.dot} h-1.5 w-1.5 rounded-full bg-bolt`}
+                  />
+                  <span className="sr-only">, {mark} new</span>
+                </>
+              )}
+              {/* `bottom-0`, not `-bottom-px` — `<UnderlineTabs>` says why:
+                  a bar below the box is a pixel of vertical scroll in an
+                  `overflow-x-auto` strip. */}
+              {on && <span aria-hidden className={`absolute ${look.bar} bottom-0 h-0.5 bg-bolt`} />}
+            </Link>
+          </Fragment>
         );
       })}
     </nav>
