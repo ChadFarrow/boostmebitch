@@ -350,8 +350,10 @@ t.equal('…on /favorites still, in this document', [await D.js('location.href')
 t.equal('…and the next back goes to the episode view, not to a copy of /favorites', await D.behind(), episodeUrl);
 await D.step(1);
 t.ok('forward → the player again, the screen that entry was', await D.until(PLAYER_UP, 5000));
-t.ok('its ← back was there to press', await D.click(PLAYER_CONTROL('Back')));
-t.ok('← back closed it', await D.until(PLAYER_DOWN, 5000));
+// One close since the UI review of 2026-12-08: the ⌄ (← back and ✕ both ran
+// onClose). Pressed twice below, once after a forward and once after a reopen.
+t.ok('its ⌄ was there to press', await D.click(PLAYER_CONTROL('Close fullscreen player')));
+t.ok('⌄ closed it', await D.until(PLAYER_DOWN, 5000));
 t.equal('…by stepping back: no entry left behind for it', [await D.js('location.href'), await D.behind()], [favUrl, episodeUrl]);
 await D.click(`document.querySelector('[aria-label^="Open fullscreen player"]')`);
 t.ok('opened once more', await D.until(PLAYER_UP, 10000));

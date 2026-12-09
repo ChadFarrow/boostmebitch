@@ -47,8 +47,16 @@ const asPodcast = (r: MostFavoritedRow): Podcast => ({
   id: r.id, podcastGuid: r.guid, title: r.title, author: r.author, image: r.image, artwork: r.artwork, medium: r.medium,
 });
 
-export function MostFavoritedPage({ side }: { side: Side }) {
-  const { openFeed } = useListHandoff(ORIGINS[side]);
+/**
+ * `embedded`: the list under another page's empty card, not a page of its own
+ * (UI review, 2026-12-08, finding 7: Podcasts › For you landed every new or
+ * signed-out listener on "Nothing to check yet."). It gets a smaller `h2`, the
+ * host page's `origin` (so a row's ← back returns there), no empty card (the
+ * host already has one, with the way home; a failed count shows nothing either)
+ * and its own data attribute, so the Top page's e2e selectors never count it.
+ */
+export function MostFavoritedPage({ side, embedded }: { side: Side; embedded?: { origin: ShowOrigin } }) {
+  const { openFeed } = useListHandoff(embedded?.origin ?? ORIGINS[side]);
   const [state, setState] = useState<State>({ phase: 'loading' });
 
   const load = useCallback(async (signal?: AbortSignal) => {
@@ -71,10 +79,28 @@ export function MostFavoritedPage({ side }: { side: Side }) {
   }, [load]);
 
   const words = WORDS[side];
+  // Embedded, a failed or empty count says nothing: the host page's own card
+  // already says what goes there and offers the way home.
+  if (embedded && (state.phase === 'failed' || (state.phase === 'ready' && state.rows.length === 0))) return null;
   return (
-    <div className="max-w-3xl lg:max-w-none" data-most-favorited={side}>
-      <h1 className="headline text-3xl sm:text-5xl">most favorited<span className="text-bolt">.</span></h1>
-      <p className="text-muted text-sm mt-2"><PhoneShort phone={words.phone}>{words.intro}</PhoneShort></p>
+    <div
+      className={embedded ? 'mt-10' : 'max-w-3xl lg:max-w-none'}
+      data-most-favorited={embedded ? undefined : side}
+      data-top-embedded={embedded ? side : undefined}
+    >
+      {embedded ? (
+        <>
+          <h2 className="headline text-2xl sm:text-3xl">top {side}<span className="text-bolt">.</span></h2>
+          <p className="text-muted text-sm mt-2">The {side === 'podcasts' ? 'shows' : 'albums'} the most people favorited on Nostr. Start with one of these.</p>
+        </>
+      ) : (
+        <>
+          {/* The switch's own word, Top (UI review, 2026-12-08: a title names the
+              control that opened it). The intro says "most favorited". */}
+          <h1 className="headline text-3xl sm:text-5xl">top<span className="text-bolt">.</span></h1>
+          <p className="text-muted text-sm mt-2"><PhoneShort phone={words.phone}>{words.intro}</PhoneShort></p>
+        </>
+      )}
       {state.phase === 'loading' ? (
         <p className="text-muted text-sm py-8" data-most-favorited-state="loading">counting favorites…</p>
       ) : state.phase === 'failed' ? (
@@ -91,7 +117,7 @@ export function MostFavoritedPage({ side }: { side: Side }) {
               outlives the route change, so without it this lands on `/` re-opened
               to the last show. */}
           <Link href="/" onClick={clearShowSelection} className="btn-ghost btn-compact mt-4 inline-flex">
-            ← FIND SOMETHING TO PLAY
+            FIND SOMETHING TO PLAY →
           </Link>
         </div>
       ) : (

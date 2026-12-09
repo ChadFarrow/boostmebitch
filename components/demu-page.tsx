@@ -238,7 +238,7 @@ export function DemuPage() {
           ) : (
             <EmuIcon className="w-[1em] h-[1em] text-bolt" />
           )}
-          DeMu
+          DeMu<span className="text-bolt">.</span>
         </h1>
         <p data-demu-subtitle className="pb-1 text-sm leading-relaxed text-bone/80">
           Decentralized Music.
@@ -266,7 +266,7 @@ export function DemuPage() {
       {/* Below `sm:` the label is `sr-only` and the count sits on the first
           week line, as on New music (UI review, 2026-12-08, finding 2). The
           explainer and HOW THIS LIST IS MADE above stay: Chad asked for both. */}
-      <label className="mt-4 sm:mt-6 block max-w-xl">
+      <label className="mt-3 sm:mt-6 block max-w-xl">
         <span className="sr-only sm:not-sr-only sm:block text-[10px] uppercase tracking-[0.18em] text-muted sm:mb-1.5">Search DeMu</span>
         <input
           className="input min-h-11"
@@ -300,7 +300,7 @@ export function DemuPage() {
           ) : (
             <>
               {groups.map((g, i) => (
-                <section key={g.key} className="mt-4">
+                <section key={g.key} className="mt-3 sm:mt-4">
                   <DateGroupHeading label={g.label} count={i === 0 && !q ? count(sorted.length) : null} />
                   <PodcastResults feeds={g.albums} selected={null} onSelect={openAlbum} meta={meta} detail={detail} stamp={stamp} coverBadge={coverBadge} coverPlay={coverPlay} />
                 </section>

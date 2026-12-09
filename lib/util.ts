@@ -4911,7 +4911,7 @@ export function mergeEpisodeContents(
  * them. A pure music episode publishing windows and no chapters still says
  * `Tracks`, which is the only case where that word describes the whole list.
  *
- * **The count is never the merged row count.** `Chapters (31)` on 14 songs and
+ * **The count is never the merged row count.** `Chapters 31` on 14 songs and
  * 17 talk breaks claims 31 chapters; the label and the number have to name the
  * same thing or the number is worse than absent.
  *
@@ -4924,9 +4924,12 @@ export function episodeContentsLabel(
   chapters: readonly ChapterEntry[] | null | undefined,
 ): string {
   const chapterCount = chapters?.length ?? 0;
+  // No brackets round the count (`CHAPTERS 16`): two characters a tab, and
+  // with ABOUT they let the episode page's four tabs fit a 390px phone
+  // (UI review, 2026-12-08; <UnderlineTabs>).
   return chapterCount
-    ? `Chapters (${chapterCount})`
-    : `Tracks (${splits?.length ?? 0})`;
+    ? `Chapters ${chapterCount}`
+    : `Tracks ${splits?.length ?? 0}`;
 }
 
 /**

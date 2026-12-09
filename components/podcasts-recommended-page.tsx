@@ -247,7 +247,7 @@ export function PodcastsRecommendedPage() {
           <p className="font-display text-xl">No saved podcasts yet.</p>
           <p className="text-muted text-sm mt-2">Save a show, and the shows that it recommends come here.</p>
           <Link href="/" onClick={clearShowSelection} className="btn-ghost btn-compact mt-4 inline-flex">
-            ← FIND SOMETHING TO PLAY
+            FIND SOMETHING TO PLAY →
           </Link>
         </div>
       ) : rows.length === 0 && busy ? (

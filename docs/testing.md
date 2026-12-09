@@ -290,6 +290,15 @@ runs no app code (`open(…, { freshDownloads: true })`).
 `equal(label, actual, expected)` and `ok(label, cond, detail)` — so a migrated
 assertion keeps its meaning, and every result line starts `ok` or `FAIL`.
 
+**A change to a control's class, label or parent element breaks the scripts that
+find it by them, and no `check:*` sees it.** Before such a change, grep `scripts/`
+for the old class, the old `aria-label` AND every `parentElement` walk from that
+control. The UI review fixes of 2026-12-08 (#864) moved the row BOOST from `.btn-bolt`
+to `.btn-bolt-soft` and the player's close into the bar's left cluster: two
+scripts were updated, and the gate found five more (`e2e:rsspay`, `e2e:nwcrelay`,
+`e2e:communitynote` on the row class; `e2e:npmenu`, `e2e:signoutsaving` on the
+bar, found as the close button's `parentElement`).
+
 ## Chad's iPhone is not a stock iPhone: test UI with the accessibility settings on AND off
 
 Chad's iPhone runs Reduce Transparency and Reduce Motion, so what he sees can differ from what

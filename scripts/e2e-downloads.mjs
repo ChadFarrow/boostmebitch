@@ -1092,7 +1092,7 @@ console.log(`\n13. A PANE THAT CANNOT LOAD COSTS THE PANE, NOT PLAYBACK`);
   const post = await p3.js(`(() => { const a = document.querySelector('audio');
     return { audio: a ? { t: a.currentTime, paused: a.paused } : null,
              bar: !!document.querySelector(${JSON.stringify(MINI_BAR)}),
-             expanded: !!document.querySelector('button[aria-label="Back"]'),
+             expanded: !!document.querySelector('button[aria-label="Close fullscreen player"]'),
              says: /could not load/i.test(document.body.innerText) }; })()`);
 
   check('a lazy pane chunk really did fail to load', caught.length > 0, true);

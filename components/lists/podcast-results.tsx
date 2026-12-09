@@ -266,8 +266,10 @@ export function PodcastRow({
           {/* The AUTHOR truncates, never the meta: every `meta` is a short
               label (a track count), and at 390px "Kolomona Myer AKA Sir Libre"
               pushed "615 tracks" under the ellipsis. `\u00a0` because a flex
-              item drops the leading space of its own line. */}
-          <div className="text-xs text-muted flex min-w-0">
+              item drops the leading space of its own line. 13px on a phone,
+              12 from `sm:` (UI review, 2026-12-08, finding 15: the artist and
+              the date are what a listener scans a list for). */}
+          <div className="text-[13px] sm:text-xs text-muted flex min-w-0">
             <span className="truncate min-w-0">{podcast.author}</span>
             {meta ? (
               <span className="shrink-0 whitespace-nowrap">
@@ -276,7 +278,7 @@ export function PodcastRow({
               </span>
             ) : null}
           </div>
-          {detail ? <div className="text-xs text-muted whitespace-nowrap mt-0.5">{detail}</div> : null}
+          {detail ? <div className="text-[13px] sm:text-xs text-muted whitespace-nowrap mt-0.5">{detail}</div> : null}
         </div>
       </button>
       {/* `self-center`, and it is not cosmetic: a bare flex child inherits

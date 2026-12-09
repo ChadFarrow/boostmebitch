@@ -139,8 +139,10 @@ page.on(async (m) => {
   }
 });
 
-// The player's bar is the row holding its ✕; the menu button is the account one in it.
-const BAR = `document.querySelector('[aria-label="Close fullscreen player"]')?.parentElement`;
+// The player's bar is the whole top row: since the UI review of 2026-12-08 its one
+// close, the ⌄, sits in the LEFT cluster, so the row is the ⌄'s grandparent. The menu
+// button is the account one in it.
+const BAR = `document.querySelector('[aria-label="Close fullscreen player"]')?.parentElement?.parentElement`;
 const TRIGGER = `${BAR}?.querySelector('button[aria-haspopup="menu"][aria-label^="Account:"]')`;
 const MENU = `${BAR}?.querySelector('[role="menu"]')`;
 
