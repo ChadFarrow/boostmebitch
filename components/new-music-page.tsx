@@ -10,6 +10,8 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
+import { detailPathFor } from '@/lib/tabs';
+import { rememberListPlace } from '@/lib/list-place';
 import { PodcastResults } from '@/components/lists';
 import { ShowMore, useAutoReveal, useRevealed } from '@/components/lists/grouping';
 import { useAlbumCoverPlay } from '@/components/lists/use-album-cover-play';
@@ -93,7 +95,10 @@ export function NewMusicPage() {
     newMusicView.scrollY = window.scrollY;
     selectPodcast(p);
     setShowOrigin(NEW_MUSIC_ORIGIN);
-    router.push('/');
+    // Under the Music tab (`detailPathFor`, lib/tabs.ts): `/music/view`.
+    // Back returns here at this place (lib/list-place.ts).
+    rememberListPlace();
+    router.push(detailPathFor(NEW_MUSIC_ORIGIN.path));
   }
 
   const meta = (p: Podcast) => trackLabel((p as unknown as DemuAlbum).episodeCount) || null;

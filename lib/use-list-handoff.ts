@@ -3,14 +3,18 @@
 import { useRouter } from 'next/navigation';
 import { useApp } from './store';
 import { loadEpisodeFromFeed, resolvePodcastByGuid } from './podcast-meta';
+import { detailPathFor } from './tabs';
+import { rememberListPlace } from './list-place';
 import type { Episode, FavoriteEpisode, Podcast } from './types';
 
 /** Where the show page's "← back to …" control returns: a route and the word it shows. */
 export type ShowOrigin = { path: string; label: string };
 
 /**
- * The handoff from a list page to a show on `/` — shared by /favorites, the
- * New lists and the Saved pages, so it exists once. `origin` is the page the show's back control returns to;
+ * The handoff from a list page to a show — shared by /favorites, the New
+ * lists, the Saved pages, Top and Recommended, so it exists once. A Music or a
+ * Podcasts page opens the show under its own tab (`detailPathFor`), every other
+ * page on `/`. `origin` is the page the show's back control returns to;
  * pass a module-level constant, so it is the same object on every render.
  */
 export function useListHandoff(origin: ShowOrigin): {
@@ -23,9 +27,15 @@ export function useListHandoff(origin: ShowOrigin): {
   const syncSelectedPodcast = useApp((s) => s.syncSelectedPodcast);
   const openEpisode = useApp((s) => s.openEpisode);
   const router = useRouter();
+  /**
+   * Where the show opens: under the origin's tab for a Music or a Podcasts page
+   * (`/music/view`, `/podcasts/view`), else `/` (`/favorites`). The one rule
+   * is `detailPathFor` (lib/tabs.ts, `check:tabs`).
+   */
+  const showPath = detailPathFor(origin.path);
 
   /**
-   * Open a favorited feed: set the selection, then go home.
+   * Open a favorited feed: set the selection, then go to the show's route.
    *
    * The show and episode views are `<HomePage>` state, so this is a handoff
    * rather than a navigation with a payload. Setting the store rather than
@@ -50,7 +60,9 @@ export function useListHandoff(origin: ShowOrigin): {
     // named a results list the visitor had never seen and left no way back to
     // the library they came from.
     setShowOrigin(origin);
-    router.push('/');
+    // Back returns to this list at this place (lib/list-place.ts).
+    rememberListPlace();
+    router.push(showPath);
   }
 
   /**
@@ -63,7 +75,7 @@ export function useListHandoff(origin: ShowOrigin): {
    *
    * IT LIVES HERE rather than in `<FavoritesNewEpisodes>` because this is where
    * the three halves of the handoff already are — `selectPodcast`, then
-   * `setShowOrigin`, then `router.push('/')` — and a second copy is how one of
+   * `setShowOrigin`, then `router.push(showPath)` — and a second copy is how one of
    * them goes missing. It moved here from `favorites-page.tsx` when the section
    * moved to /new (layout E, 2026-12-05): the origin is now a parameter, so the
    * back control names the page the reader really came from. A row with no guid still opens its SHOW: that is the
@@ -82,7 +94,8 @@ export function useListHandoff(origin: ShowOrigin): {
       image: e.feedImage ?? fav?.image ?? e.image,
     });
     setShowOrigin(origin); // see openFeed
-    router.push('/');
+    rememberListPlace();
+    router.push(showPath);
     if (!e.guid) return;
     const loaded = await loadEpisodeFromFeed(e.feedId, e.guid);
     if (!loaded) return;
@@ -125,7 +138,8 @@ export function useListHandoff(origin: ShowOrigin): {
     if (!podcast) return;
     selectPodcast(podcast);
     setShowOrigin(origin); // see openFeed
-    router.push('/');
+    rememberListPlace();
+    router.push(showPath);
     const loaded = await loadEpisodeFromFeed(podcast.id, ep.itemGuid);
     if (!loaded) return;
     // A second tap (or a tap on BACK) during the fetch must win — otherwise a

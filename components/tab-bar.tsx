@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { startKeyboardInsetSync } from '@/lib/keyboard-inset';
 import { landAtTop, useLandAtTop } from '@/lib/land-at-top';
+import { useListPlace } from '@/lib/list-place';
 import { clearShowSelection, useApp } from '@/lib/store';
 import { newBadgeText, tabForPath, tabHref, type TabId } from '@/lib/tabs';
 import { useOnline } from '@/lib/use-online';
@@ -302,6 +303,10 @@ export function TabBar() {
   // (`lib/land-at-top.ts`: Next keeps a scroll up to the header's height). Here
   // because this component is on every route; the switch only marks its press.
   useLandAtTop();
+  // Back to a list from a show it handed over puts the reader's place back
+  // (`lib/list-place.ts`): most lists draw their rows after the browser has
+  // already restored, and clamped, the scroll.
+  useListPlace();
 
   return (
     <>

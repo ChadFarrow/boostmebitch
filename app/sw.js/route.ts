@@ -41,9 +41,11 @@ const OFFLINE_HTML = '<!doctype html><meta charset=utf-8>'
   + '<p>No connection, and this page was not saved.</p>';
 
 self.addEventListener('install', (event) => {
-  // SEVEN documents are precached, and no more: '/', '/downloads',
-  // '/favorites', and since the Saved pages (2026-12-08) '/music', '/podcasts',
-  // '/music/saved' and '/podcasts/saved' (the reasons are below).
+  // NINE documents are precached, and no more: '/', '/downloads',
+  // '/favorites', since the Saved pages (2026-12-08) '/music', '/podcasts',
+  // '/music/saved' and '/podcasts/saved', and since the tab detail routes
+  // (UI review finding 1, 2026-12-08) '/music/view' and '/podcasts/view'
+  // (the reasons are below).
   //
   // Each one is the SAME for every visitor, and must stay so: nothing under
   // app/ reads a cookie or a request header for its HTML. A page that ever put
@@ -90,8 +92,15 @@ self.addEventListener('install', (event) => {
     // '/podcasts' for the captive-portal reason above: navigator.onLine says
     // true, the tap goes to the tab's first page, and its own document carries
     // the switch whose Saved is one more tap.
+    //
+    // '/music/view' and '/podcasts/view' since a show opened from a Music or a
+    // Podcasts page opens there (detailPathFor, lib/tabs.ts). Offline, a tile on
+    // Saved hands its show over to that route: without its own document the
+    // navigation landed on the home shell, hero and search above the show and
+    // Home lit. The bare path is the same shell for every visitor, and the
+    // page reads its ?album= or ?podcast= in the browser (the path step below).
     const staticCache = await caches.open(STATIC);
-    for (const path of ['/', '/downloads', '/favorites', '/music', '/podcasts', '/music/saved', '/podcasts/saved']) {
+    for (const path of ['/', '/downloads', '/favorites', '/music', '/podcasts', '/music/saved', '/podcasts/saved', '/music/view', '/podcasts/view']) {
       try {
         const res = await fetch(path);
         if (!res.ok) continue;

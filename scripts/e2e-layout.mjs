@@ -597,7 +597,7 @@ if (runs(4)) {
     const b = li && [...li.querySelectorAll('button')].find((x) => /Episode B/.test(x.textContent));
     b?.click(); return !!b; })()`);
   t.ok('open Episode B', opened);
-  t.ok('...its page opens', await until(`location.pathname === '/' && !!${backTo('/^← back to episodes$/i')}`, 15000));
+  t.ok('...its page opens', await until(`location.pathname === '/podcasts/view' && !!${backTo('/^← back to episodes$/i')}`, 15000));
   await js(`${backTo('/^← back to episodes$/i')}?.click()`);
   const back = await until(`${backTo('/^← back to podcasts$/')}?.textContent.trim()`, 15000);
   t.equal('...its show offers the way back to Podcasts', back, '← back to podcasts');
@@ -623,7 +623,7 @@ if (runs(4)) {
     const b = [...document.querySelectorAll('#fav-new-tracks li button')].find((x) => /Track T/.test(x.textContent));
     b?.click(); return !!b; })()`);
   t.ok('open Track T from NEW TRACKS on For you', track);
-  t.ok('...its page opens', await until(`location.pathname === '/' && !!${backTo('/^← back to episodes$/i')}`, 15000));
+  t.ok('...its page opens', await until(`location.pathname === '/music/view' && !!${backTo('/^← back to episodes$/i')}`, 15000));
   await js(`${backTo('/^← back to episodes$/i')}?.click()`);
   t.equal('...its album offers the way back to For you', await until(`${backTo('/^← back to for you$/')}?.textContent.trim()`, 15000), '← back to for you');
   await js(`${backTo('/^← back to for you$/')}?.click()`);
@@ -814,7 +814,7 @@ if (runs(8)) {
     // PRECACHED.
     await send('Page.navigate', { url: `${OFFLINE_APP}/` });
     await until(`document.readyState === "complete" && !!document.querySelector('nav[aria-label="Main"] a')`, 30000);
-    const PRECACHED = ['/downloads', '/favorites', '/music', '/podcasts', '/music/saved', '/podcasts/saved'];
+    const PRECACHED = ['/downloads', '/favorites', '/music', '/podcasts', '/music/saved', '/podcasts/saved', '/music/view', '/podcasts/view'];
     const kept = await until(`(async () => {
       await navigator.serviceWorker.ready;
       for (const n of await caches.keys()) {
@@ -878,6 +878,17 @@ if (runs(8)) {
       await until(`location.pathname === '/music/saved' && location.search === '?list=music&split=feeds'
         && !!document.querySelector('[data-saved-list] a[data-saved-back]')
         && document.querySelector('nav[aria-label="Music"] a[aria-current="page"]')?.textContent?.trim() === 'Saved'`, 15000), true);
+    // A show opened from a Music or a Podcasts page is on its tab's detail
+    // route (detailPathFor). Offline, its own document must answer, never the
+    // home shell: the shell draws the hero (h1.headline) over the show. The
+    // show itself may not resolve with no network, and then the page goes to
+    // the tab's first page; either way, no hero.
+    await send('Page.navigate', { url: `${OFFLINE_APP}/podcasts/view?podcast=layout-offline-0000-4000-8000-000000000000` });
+    await wait(1500);
+    t.equal('a direct load of a detail link offline (/podcasts/view?podcast=…) gets its own document, not the home shell',
+      await until(`!document.querySelector('h1.headline')
+        && document.querySelector('nav[aria-label="Main"] a[aria-current="page"]')?.children[1]?.textContent === 'Podcasts'
+        && (document.querySelector('h1.sr-only')?.textContent === 'Podcasts' || location.pathname === '/podcasts')`, 15000), true);
     await send('Page.navigate', { url: `${OFFLINE_APP}/favorites?tab=music&split=feeds` });
     t.equal('a link with a query offline (/favorites?tab=…) opens /favorites, not the home shell',
       await until(`location.pathname === '/favorites' && document.querySelector('nav[aria-label="Library"] a[aria-current="page"]')?.textContent?.trim() === 'Favorites'`, 15000), true);
@@ -1016,7 +1027,7 @@ if (runs(10)) {
   await wait(500);
   const deep = await js('Math.round(scrollY)');
   await js(`document.querySelectorAll('[data-saved-list] li')[13].querySelector('button').click(); true`);
-  await until(`location.pathname === '/' && [...document.querySelectorAll('button, a')].some((b) => /back to albums/.test(b.textContent))`, 15000);
+  await until(`location.pathname === '/music/view' && [...document.querySelectorAll('button, a')].some((b) => /back to albums/.test(b.textContent))`, 15000);
   await js(`[...document.querySelectorAll('button, a')].find((b) => /back to albums/.test(b.textContent))?.click(); true`);
   await until(`location.search === '?list=music&split=feeds' && document.querySelectorAll('[data-saved-list] li').length === 14`, 15000);
   await wait(800);
@@ -1044,13 +1055,13 @@ if (runs(10)) {
     await until(`/couldn.t confirm|No relay returned|No favorites list was found/i.test(document.querySelector('[data-saved-list]')?.innerText ?? '')`, 45000),
     await js(`document.querySelector('[data-saved-list]')?.innerText.slice(0, 300) ?? null`));
 
-  // A tile opens its show on Home, and the show's back control comes back here.
+  // A tile opens its show under the Podcasts tab, and the show's back control comes back here.
   await seed(SAVED);
   await go('/podcasts/saved');
   await until(`!!document.querySelector('[data-saved-section="podcast|feeds"] li button')`, 20000);
   await js(`document.querySelector('[data-saved-section="podcast|feeds"] li button').click(); true`);
-  t.equal('a show tile opens the show on Home, with "← back to saved"',
-    await until(`location.pathname === '/' && [...document.querySelectorAll('button, a')].some((b) => /back to saved/.test(b.textContent))`, 15000), true);
+  t.equal('a show tile opens the show under the Podcasts tab, with "← back to saved"',
+    await until(`location.pathname === '/podcasts/view' && [...document.querySelectorAll('button, a')].some((b) => /back to saved/.test(b.textContent))`, 15000), true);
   await js(`[...document.querySelectorAll('button, a')].find((b) => /back to saved/.test(b.textContent))?.click(); true`);
   t.equal('...and back lands on Podcasts › Saved', await until(`location.pathname === '/podcasts/saved'`, 15000), true);
 
@@ -1060,7 +1071,7 @@ if (runs(10)) {
   await until(`!!document.querySelector('[data-saved-list="podcast|feeds"] li button')`, 20000);
   await js(`document.querySelector('[data-saved-list="podcast|feeds"] li button').click(); true`);
   t.equal('a tile on the shows list opens the show, with "← back to shows"',
-    await until(`location.pathname === '/' && [...document.querySelectorAll('button, a')].some((b) => /back to shows/.test(b.textContent))`, 15000), true);
+    await until(`location.pathname === '/podcasts/view' && [...document.querySelectorAll('button, a')].some((b) => /back to shows/.test(b.textContent))`, 15000), true);
   await js(`[...document.querySelectorAll('button, a')].find((b) => /back to shows/.test(b.textContent))?.click(); true`);
   t.equal('...and back lands on the shows list',
     await until(`location.pathname === '/podcasts/saved' && location.search === '?list=podcast&split=feeds' && !!document.querySelector('[data-saved-list="podcast|feeds"]')`, 15000), true);
@@ -1123,7 +1134,7 @@ if (runs(11)) {
   t.equal('...with no heart on a row (this page writes no favorite)', await js(`document.querySelectorAll('[data-most-favorited] li button').length`), 2);
 
   await js(`document.querySelector('[data-most-favorited="podcasts"] li button')?.click()`);
-  t.equal('a row opens its show, which offers the way back', await until(`location.pathname === '/' && ${backTo('/^← back to most favorited$/')}?.textContent.trim()`, 15000), '← back to most favorited');
+  t.equal('a row opens its show, which offers the way back', await until(`location.pathname === '/podcasts/view' && ${backTo('/^← back to most favorited$/')}?.textContent.trim()`, 15000), '← back to most favorited');
   await js(`${backTo('/^← back to most favorited$/')}?.click()`);
   t.equal('...and lands on /podcasts/most-favorited', await until(`location.pathname === '/podcasts/most-favorited' && !!document.querySelector('[data-most-favorited="podcasts"] li')`, 15000), true);
 
@@ -1135,7 +1146,7 @@ if (runs(11)) {
     await js(`[document.querySelector('nav[aria-label="Music"] a[aria-current="page"]')?.textContent.trim(), document.querySelector('nav[aria-label="Main"] a[aria-current="page"]')?.getAttribute('href')]`),
     ['Top', '/music']);
   await js(`document.querySelector('[data-most-favorited="music"] li button')?.click()`);
-  t.equal('an album opens, and its page goes back to Music › Top', await until(`location.pathname === '/' && ${backTo('/^← back to most favorited$/')}?.textContent.trim()`, 15000), '← back to most favorited');
+  t.equal('an album opens, and its page goes back to Music › Top', await until(`location.pathname === '/music/view' && ${backTo('/^← back to most favorited$/')}?.textContent.trim()`, 15000), '← back to most favorited');
   await js(`${backTo('/^← back to most favorited$/')}?.click()`);
   t.equal('...on /music/most-favorited', await until(`location.pathname === '/music/most-favorited'`, 15000), true);
 

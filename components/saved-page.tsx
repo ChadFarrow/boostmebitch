@@ -4,7 +4,7 @@ import { Suspense, useEffect, useMemo, useState, useSyncExternalStore, type Reac
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { clearShowSelection, useApp } from '@/lib/store';
-import { savedSide } from '@/lib/tabs';
+import { DETAIL_PATHS, savedSide } from '@/lib/tabs';
 import { downloadSection } from '@/lib/util';
 import { downloadManager } from '@/lib/downloads/download-manager';
 import { useDownloadsVersion } from '@/lib/downloads/use-downloads';
@@ -577,8 +577,9 @@ function ArtistChips({ artists, onOpen }: {
             ) : (
               // A followed artist whose feed this device never resolved: the
               // show page's own guid link opens it (clearing the selection
-              // first, or `/` restores the last show instead).
-              <Link href={`/?podcast=${encodeURIComponent(a.guid)}`} onClick={clearShowSelection} className={chip}>
+              // first, or the page restores the last show instead), under the
+              // Music tab, where artists are (`DETAIL_PATHS`, lib/tabs.ts).
+              <Link href={`${DETAIL_PATHS.music}?podcast=${encodeURIComponent(a.guid)}`} onClick={clearShowSelection} className={chip}>
                 <span aria-hidden className="text-nostr">♡</span>{a.title}
               </Link>
             )}

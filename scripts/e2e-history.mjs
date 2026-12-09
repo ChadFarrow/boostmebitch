@@ -234,8 +234,8 @@ t.ok('the Music tab → New music, with Playlists in its switch',
 await A.click(`document.querySelector('nav[aria-label="Music"] a[href="/playlists"]')`);
 t.ok('the playlists page listed playlists', await A.until(`location.pathname === '/playlists' && document.querySelectorAll('main li > button').length > 0`, 30000));
 await A.click(`document.querySelector('main li > button')`);
-t.ok('a playlist opened on /, offering the way back to playlists',
-  await A.until(`location.pathname === '/' && ${backIs('← back to music playlists')}`, 30000));
+t.ok('a playlist opened under the Music tab, offering the way back to playlists',
+  await A.until(`location.pathname === '/music/view' && ${backIs('← back to music playlists')}`, 30000));
 v = await A.view();
 t.ok('…and it is not the show left above', !!v.playlist || (!!v.podcast && v.podcast !== leftAt.podcast), JSON.stringify(v));
 await A.step(-1);
@@ -379,14 +379,14 @@ t.ok('/demu listed albums', await E.until(`location.pathname === '/demu' && ${DE
 await E.js(MARK);
 const demuBase = await E.count();
 await E.click(DEMU_ROW);
-t.ok('an album opened on /, offering "← back to DeMu"', await E.until(`location.pathname === '/' && ${backIs('← back to DeMu')}`, 30000));
+t.ok('an album opened under the Music tab, offering "← back to DeMu"', await E.until(`location.pathname === '/music/view' && ${backIs('← back to DeMu')}`, 30000));
 t.equal('…and pushed one entry', await E.count(), demuBase + 1);
 await E.clickBack('← back to DeMu');
 t.ok('"← back to DeMu" → /demu', await E.until(`location.pathname === '/demu' && ${DEMU_LISTED}`, 15000));
 t.equal('…by stepping back: no entry added', await E.count(), demuBase + 1);
 t.equal('…so the back button now leaves for the page before /demu', await E.behind(), 'about:blank');
 await E.step(1);
-t.ok('forward → the album again', await E.until(`location.pathname === '/' && ${backIs('← back to DeMu')}`, 15000));
+t.ok('forward → the album again', await E.until(`location.pathname === '/music/view' && ${backIs('← back to DeMu')}`, 15000));
 await E.clickBack('← back to DeMu');
 t.ok('"← back to DeMu" after a step forward → /demu', await E.until(`location.pathname === '/demu'`, 15000));
 t.equal('…by stepping back again', [await E.count(), await E.behind()], [demuBase + 1, 'about:blank']);
@@ -397,7 +397,7 @@ t.ok('/playlists listed playlists', await E.until(`location.pathname === '/playl
 await E.js(MARK);
 const plBase = await E.count();
 await E.click(`document.querySelector('main li > button')`);
-t.ok('a playlist opened on /, offering "← back to music playlists"', await E.until(`location.pathname === '/' && ${backIs('← back to music playlists')}`, 30000));
+t.ok('a playlist opened under the Music tab, offering "← back to music playlists"', await E.until(`location.pathname === '/music/view' && ${backIs('← back to music playlists')}`, 30000));
 await E.clickBack('← back to music playlists');
 t.ok('"← back to music playlists" → /playlists', await E.until(`location.pathname === '/playlists'`, 15000));
 t.equal('…by stepping back: no entry added', await E.count(), plBase + 1);
