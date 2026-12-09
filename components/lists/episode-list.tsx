@@ -43,6 +43,7 @@ import { useStreamPanel } from '../streaming-settings';
 import { ResumeLeft } from './resume-left';
 import { PlayedMark } from './played-mark';
 import { EpisodeRowMarks, EpisodeRowMenu } from './episode-row-menu';
+import { CoverPlayMark } from './cover-play-mark';
 import { ActionsMenu } from '../actions-menu';
 
 /**
@@ -1132,22 +1133,10 @@ export function EpisodeList({
                   seed={e.guid ?? String(e.id)}
                   className="w-full h-full border border-bone/40 [@media(hover:hover)]:group-hover:border-bolt text-base"
                 />
-                {/* THE TOUCH SCREEN'S ▶ on a row that is not the current one:
-                    `<PodcastRow>`'s cover badge, the same 20px square in the
-                    same corner (UI review, 2026-12-08, finding 3: on a phone
-                    the cover was a Play button with nothing on it that said
-                    so). Hidden under `(hover: hover)`, where the scrim below
-                    reveals on hover; visible by default. Before the scrim, so
-                    the current row's scrim covers the corner. */}
-                {e.liveStatus !== 'pending' && !playing && (
-                  <span
-                    aria-hidden
-                    data-row-play-badge
-                    className="absolute left-px bottom-px w-5 h-5 grid place-items-center bg-ink/70 text-bone text-[10px] leading-none [font-variant-emoji:text] pointer-events-none [@media(hover:hover)]:hidden"
-                  >
-                    ▶
-                  </span>
-                )}
+                {/* The touch screen's faint ▶ on a row that is not the
+                    current one (`<CoverPlayMark>`, the album cover's mark).
+                    Before the scrim, so the current row's scrim covers it. */}
+                {e.liveStatus !== 'pending' && !playing && <CoverPlayMark kind="row" />}
                 {/* The SCRIM follows identity and the GLYPH follows the
                     transport, which is why this differs from the album header
                     above. Gating the scrim on `isThisPlaying` too would fade

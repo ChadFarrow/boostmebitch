@@ -11,6 +11,7 @@ import { carriesV4V, isPlaylistMedium, playlistCoverFallback } from '@/lib/util'
 import { PodcastCover } from '../podcast-cover';
 import { FavHeart } from '../fav-heart';
 import { PlaylistIcon } from '../icons';
+import { CoverPlayMark } from './cover-play-mark';
 
 /**
  * A cover that is its own control — see `<PodcastRow>`'s `coverPlay`. Built by
@@ -153,29 +154,10 @@ export function PodcastRow({
           holds ? 'border-bolt' : coverPlay ? 'border-bone/20 [@media(hover:hover)]:group-hover/cover:border-bolt' : 'border-bone/20'
         }`}
       />
-      {coverPlay?.state === 'idle' ? (
-        // THE TOUCH SCREEN'S ▶ (UI review, 2026-12-08, finding 3: on a phone
-        // the cover was a Play button with nothing on it that said so). A
-        // 20px square of `bg-ink/70` with a bone ▶ in the cover's bottom-left
-        // corner, INSIDE its border, on an idle cover only: every other state
-        // draws the full overlay below, and two glyphs on one cover would say
-        // two things. Hidden under `(hover: hover)`, where the overlay reveals
-        // on hover, so a mouse sees the art as before; visible by default, so
-        // a device that matches neither query still sees a control. It never
-        // changes on hover or press, so iOS's held hover cannot make it read
-        // as "current" (the reason the overlay is gated). NOT the round
-        // 24px badge Chad found "too distracting" on 2026-11-17: that one sat
-        // OUTSIDE the art's bottom-right corner with a bone border, at every
-        // width. Before the overlay in the DOM, so a press dims it with the
-        // art; the app badge (top-left) stays on top of both.
-        <span
-          aria-hidden
-          data-cover-play-badge
-          className="absolute left-px bottom-px w-5 h-5 grid place-items-center bg-ink/70 text-bone text-[10px] leading-none [font-variant-emoji:text] pointer-events-none [@media(hover:hover)]:hidden"
-        >
-          ▶
-        </span>
-      ) : null}
+      {/* The touch screen's faint ▶ over an idle cover (`<CoverPlayMark>`).
+          Before the overlay in the DOM, so a press dims it with the art; the
+          app badge (top-left) stays on top of both. */}
+      {coverPlay?.state === 'idle' ? <CoverPlayMark kind="cover" /> : null}
       {coverPlay ? (
         // The overlay sits INSIDE the cover's border (`inset-px`), so the bolt
         // border of the current album is not dimmed by it. An idle cover's
