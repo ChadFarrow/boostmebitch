@@ -3,6 +3,7 @@ import { useEffect } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { startKeyboardInsetSync } from '@/lib/keyboard-inset';
+import { landAtTop, useLandAtTop } from '@/lib/land-at-top';
 import { clearShowSelection, useApp } from '@/lib/store';
 import { newBadgeText, tabForPath, tabHref, type TabId } from '@/lib/tabs';
 import { useOnline } from '@/lib/use-online';
@@ -297,6 +298,10 @@ export function TabBar() {
   // Mounted here rather than in the layout because this is the component the
   // variable exists for, and it is on every route already.
   useEffect(() => startKeyboardInsetSync(), []);
+  // A tab opens its page at the top, and so does a switch link
+  // (`lib/land-at-top.ts`: Next keeps a scroll up to the header's height). Here
+  // because this component is on every route; the switch only marks its press.
+  useLandAtTop();
 
   return (
     <>
@@ -315,14 +320,20 @@ export function TabBar() {
           {TABS.map((tab) => {
             const current = active === tab.id;
             const count = badges[tab.id] ?? null;
+            const href = tabHref(tab.id, online);
             return (
               <Link
                 key={tab.id}
-                href={tabHref(tab.id, online)}
+                href={href}
                 // The home tab is the one that must clear the selection — see
                 // the header comment. Harmless elsewhere but not needed: the
                 // other routes read the store as a handoff, not a filter.
-                onClick={tab.href === '/' ? onHomeTab : undefined}
+                // Every tab then marks its page to open at the top; on `/`,
+                // `onHomeTab` has already prevented the navigation and scrolled.
+                onClick={(e) => {
+                  if (tab.href === '/') onHomeTab(e);
+                  landAtTop(e, href);
+                }}
                 aria-current={current ? 'page' : undefined}
                 className={itemClass(current)}
               >
