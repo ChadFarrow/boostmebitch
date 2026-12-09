@@ -148,13 +148,15 @@ export function NewMusicPage() {
 
   return (
     <>
-      <h1 className="headline text-3xl sm:text-5xl">new music<span className="text-bolt">.</span></h1>
+      {/* The switch's word, New: see the Top page. */}
+      <h1 className="headline text-3xl sm:text-5xl">new<span className="text-bolt">.</span></h1>
       <p data-newmusic-intro className="mt-2 max-w-xl text-sm leading-relaxed text-bone/80">
         Every album and single with a value block, from every host, newest first.
       </p>
 
       <label className="mt-6 block max-w-xl">
-        <span className="block text-[10px] uppercase tracking-[0.18em] text-muted mb-1.5">Search new music</span>
+        {/* 12px, not 10: the smallest size here (UI review, 2026-12-08, finding 15). */}
+        <span className="block text-xs uppercase tracking-[0.18em] text-muted mb-1.5">Search new music</span>
         <input
           className="input min-h-11"
           value={query}
@@ -165,7 +167,7 @@ export function NewMusicPage() {
       </label>
 
       {load.status === 'loading' && (
-        <p className="text-[11px] uppercase tracking-widest text-muted mt-4 px-1">loading new music…</p>
+        <p className="text-xs uppercase tracking-widest text-muted mt-4 px-1">loading new music…</p>
       )}
 
       {load.status === 'failed' && (
@@ -179,7 +181,7 @@ export function NewMusicPage() {
 
       {load.status === 'loaded' && (
         <>
-          <div className="text-[11px] uppercase tracking-widest text-muted mt-4 mb-2 px-1">
+          <div className="text-xs uppercase tracking-widest text-muted mt-4 mb-2 px-1">
             {q ? `${count(sorted.length)} match “${q}”` : count(sorted.length)}
           </div>
           {sorted.length === 0 ? (
@@ -188,7 +190,7 @@ export function NewMusicPage() {
             <>
               {groups.map((g) => (
                 <section key={g.key} className="mt-4">
-                  <h2 className="font-mono text-[11px] font-semibold uppercase tracking-[0.18em] text-bolt border-b border-bolt/40 pb-1.5 mb-1 px-1">
+                  <h2 className="font-mono text-xs font-semibold uppercase tracking-[0.18em] text-bolt border-b border-bolt/40 pb-1.5 mb-1 px-1">
                     {g.label}
                   </h2>
                   <PodcastResults feeds={g.albums} selected={null} onSelect={openAlbum} meta={meta} detail={detail} coverBadge={coverBadge} coverPlay={coverPlay} />

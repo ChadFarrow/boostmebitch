@@ -56,6 +56,7 @@ import { useNewCounts } from '@/lib/use-new-counts';
 import { FavoritesSyncNotice } from './favorites-sync-notice';
 import { FavoritesNewEpisodes } from './favorites-new-episodes';
 import { FavoritesNewMusic } from './favorites-new-music';
+import { MostFavoritedPage } from './most-favorited-page';
 import { favoriteArtists, newMusicArtists } from '@/lib/new-music';
 import { savedSide, type NewPage } from '@/lib/tabs';
 
@@ -106,12 +107,14 @@ function useNewListState(page: NewPage) {
   return { npub, checking, degraded, anything, unresolvedShows, feeds, tracks, artists, mounted, instead };
 }
 
-function NewListFrame({ title, intro, how, state, children }: {
+function NewListFrame({ title, intro, how, state, after, children }: {
   title: string;
   intro: string;
   /** The empty card's sentence: how to put something on THIS page. */
   how: string;
   state: ReturnType<typeof useNewListState>;
+  /** Shown under the empty card, and only there. */
+  after?: ReactNode;
   children: ReactNode;
 }) {
   const { mounted, anything, checking, degraded } = state;
@@ -125,7 +128,7 @@ function NewListFrame({ title, intro, how, state, children }: {
       {!mounted || (!anything && checking) ? (
         <p className="text-muted text-sm py-8">loading your favorites…</p>
       ) : !anything ? (
-        degraded ? null : <NothingToAsk how={how} />
+        degraded ? null : <><NothingToAsk how={how} />{after}</>
       ) : (
         <div className="mt-6">{children}</div>
       )}
@@ -137,15 +140,27 @@ function NewListFrame({ title, intro, how, state, children }: {
 export function PodcastsPage() {
   const state = useNewListState('podcasts');
   const { openNewEpisode } = useListHandoff(PODCASTS_ORIGIN);
+  // TOP PODCASTS UNDER AN EMPTY PAGE (UI review, 2026-12-08, finding 7): the
+  // Podcasts tab lands here, and a new or signed-out listener saw only
+  // "Nothing to check yet." Chad keeps this landing, so the page shows the Top
+  // list under its sentence until a show is saved. Only where the page says
+  // HOW to fill it: never while the read runs or is degraded (that would put a
+  // discovery list over a library we could not read), and never over shows a
+  // lookup has not resolved yet.
+  const top = <MostFavoritedPage side="podcasts" embedded={{ origin: PODCASTS_ORIGIN }} />;
+  const noShow = !state.feeds && !state.unresolvedShows && !state.checking && !state.degraded;
   return (
     <NewListFrame
-      title="podcasts"
+      // The switch's word, as on Music › For you (UI review, 2026-12-08).
+      title="for you"
       intro="New episodes from the shows you favorited. Kept on this device."
       how={PODCASTS_HOW}
       state={state}
+      after={top}
     >
       <FavoritesNewEpisodes key={state.npub ?? 'guest'} page="podcasts" onOpen={openNewEpisode} />
       {!state.feeds && state.instead(state.unresolvedShows ? 'No new episodes to show yet.' : PODCASTS_HOW)}
+      {noShow && top}
     </NewListFrame>
   );
 }
@@ -189,7 +204,7 @@ function NothingToAsk({ how }: { how: string }) {
           outlives the route change, so without it this lands on `/` re-opened
           to the last show. */}
       <Link href="/" onClick={clearShowSelection} className="btn-ghost btn-compact mt-4 inline-flex">
-        ← FIND SOMETHING TO PLAY
+        FIND SOMETHING TO PLAY →
       </Link>
     </div>
   );

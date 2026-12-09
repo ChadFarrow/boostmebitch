@@ -259,7 +259,7 @@ section('6. The boost modal: the notice, Check again, and a payment never retrie
 {
   // Past the swap's rate limit, so each press below can really dial.
   await wait(5200);
-  await js(`document.querySelector('ul.divide-y > li button.btn-bolt')?.click()`);
+  await js(`document.querySelector('ul.divide-y > li button.btn-bolt-soft')?.click()`);
   const opened = await until(`() => !!document.querySelector('[role="dialog"]')`, 20000);
   t.ok('the modal opens', opened);
   t.ok('it says the relay cannot be reached', await until(`() => document.querySelector('[role="dialog"]')?.innerText.includes(${JSON.stringify(NOTICE)})`, 15000));

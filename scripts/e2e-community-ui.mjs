@@ -791,8 +791,8 @@ await go('/playlists');
 await waitFor(`${community} && ${comRows}.some((l) => l.innerText.includes('e2e community playlist'))`, 30000);
 const favGuids = (k) => js(`Object.keys(JSON.parse(localStorage.getItem(${JSON.stringify(k + ':' + npub)}) || '{}'))`);
 const favEntry = (k, key) => js(`JSON.parse(localStorage.getItem(${JSON.stringify(k + ':' + npub)}) || '{}')[${JSON.stringify(key)}] ?? null`);
-t.ok('the row heart (podcast) renders for a stored playlist', await js(`!!${comRows}[0].querySelector('button[aria-label="Favorite podcast"]')`));
-await click(`${comRows}[0].querySelector('button[aria-label="Favorite podcast"]')`);
+t.ok('the row heart (playlist) renders for a stored playlist', await js(`!!${comRows}[0].querySelector('button[aria-label="Favorite playlist"]')`));
+await click(`${comRows}[0].querySelector('button[aria-label="Favorite playlist"]')`);
 t.ok('row heart: favorites[<playlist podcastGuid>] is set', await waitFor(`JSON.parse(localStorage.getItem('bmb:favorites:${npub}') || '{}')[${JSON.stringify(plGuid)}]`, 15000), JSON.stringify(await favGuids('bmb:favorites')));
 t.ok('the favorite is the playlist: its url and the musicL medium', await js(`(() => { const f = JSON.parse(localStorage.getItem('bmb:favorites:${npub}'))[${JSON.stringify(plGuid)}]; return f.url === ${JSON.stringify(feedUrl)} && /^musicl$/i.test(f.medium ?? ''); })()`), JSON.stringify(await favEntry('bmb:favorites', plGuid)));
 const waitPublished = async (needle) => { for (let i = 0; i < 40; i++) { const e = published.filter((x) => x.kind === 10333 && JSON.stringify(x.tags).includes(needle)).at(-1); if (e) return e; await wait(250); } return null; };
@@ -806,11 +806,11 @@ t.ok('opening the row shows its 12 tracks', await waitFor(`document.querySelecto
 // The header's ♡ is in its ⋯ menu since the 2026-12-05 trial (docs/ui.md,
 // "Episode detail view"); the menu stays open after the heart's press.
 const SHOW_MORE = `document.querySelector('button[aria-label="More for this show"]')`;
-t.ok('the header ⋯ opens', await click(SHOW_MORE) && await waitFor(`!!document.querySelector('[role=menu] button[aria-label="Unfavorite podcast"]')`, 10000));
-t.ok('the header heart is on the open playlist and is pressed', await js(`document.querySelectorAll('button[aria-label="Unfavorite podcast"]').length === 1`));
-await click(`document.querySelector('[role=menu] button[aria-label="Unfavorite podcast"]')`);
+t.ok('the header ⋯ opens', await click(SHOW_MORE) && await waitFor(`!!document.querySelector('[role=menu] button[aria-label="Unfavorite playlist"]')`, 10000));
+t.ok('the header heart is on the open playlist and is pressed', await js(`document.querySelectorAll('button[aria-label="Unfavorite playlist"]').length === 1`));
+await click(`document.querySelector('[role=menu] button[aria-label="Unfavorite playlist"]')`);
 t.ok('header heart off: the playlist favorite is gone', await waitFor(`!JSON.parse(localStorage.getItem('bmb:favorites:${npub}') || '{}')[${JSON.stringify(plGuid)}]`, 15000));
-await click(`document.querySelector('[role=menu] button[aria-label="Favorite podcast"]')`);
+await click(`document.querySelector('[role=menu] button[aria-label="Favorite playlist"]')`);
 t.ok('header heart on: favorites[<playlist podcastGuid>] is set again', await waitFor(`JSON.parse(localStorage.getItem('bmb:favorites:${npub}') || '{}')[${JSON.stringify(plGuid)}]`, 15000));
 await click(SHOW_MORE); // closes it, so the row menu below is the only one
 // a song's own heart, in its row menu

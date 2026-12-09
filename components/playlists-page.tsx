@@ -460,7 +460,9 @@ export function PlaylistsPage() {
 
   return (
     <>
-      <h1 className="headline text-3xl sm:text-4xl">music playlists</h1>
+      {/* The switch's word under the Music tab (UI review, 2026-12-08); the
+          line under it still says MUSIC playlists (docs/ui.md). */}
+      <h1 className="headline text-3xl sm:text-4xl">playlists<span className="text-bolt">.</span></h1>
       <p className="mt-2 max-w-xl text-sm leading-relaxed text-bone/80">
         Curated Podcasting 2.0 music playlists. Every track lives in its own artist&apos;s feed, so a
         boost pays the artist, not the list.

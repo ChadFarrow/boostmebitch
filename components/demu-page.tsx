@@ -238,7 +238,7 @@ export function DemuPage() {
           ) : (
             <EmuIcon className="w-[1em] h-[1em] text-bolt" />
           )}
-          DeMu
+          DeMu<span className="text-bolt">.</span>
         </h1>
         <p data-demu-subtitle className="pb-1 text-sm leading-relaxed text-bone/80">
           Decentralized Music.

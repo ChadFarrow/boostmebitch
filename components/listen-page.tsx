@@ -95,7 +95,7 @@ function EmptyQueue() {
           opened a show, emptied their queue and pressed this lands on `/`
           re-opened to that show, with the URL mirror rewriting the bar. */}
       <Link href="/" onClick={clearShowSelection} className="btn-ghost btn-compact mt-4 inline-flex">
-        ← FIND SOMETHING TO PLAY
+        FIND SOMETHING TO PLAY →
       </Link>
     </div>
   );
@@ -113,7 +113,7 @@ function EmptyHistory() {
         on this device only.
       </p>
       <Link href="/" onClick={clearShowSelection} className="btn-ghost btn-compact mt-4 inline-flex">
-        ← FIND SOMETHING TO PLAY
+        FIND SOMETHING TO PLAY →
       </Link>
     </div>
   );
