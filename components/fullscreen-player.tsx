@@ -1775,9 +1775,9 @@ export function FullscreenPlayer({
               the one thing on this bar that says what is already obvious. */}
           <span className="hidden sm:inline text-[11px] lg:text-xs text-muted uppercase tracking-widest">Now Playing</span>
         </div>
-        {/* `flex-shrink-0`, here and on ← BACK, because neither may grow
-            taller. Signed out below ~400px this cluster holds ↓, SIGN IN ▾ and
-            ✕, and SIGN IN wrapped onto two lines and took the bar from 63px to
+        {/* `flex-shrink-0`, here and on the ⌄, because neither may grow
+            taller. Signed out below ~400px this cluster held ↓, SIGN IN ▾ and
+            ✕ (the ✕ is gone since the UI review of 2026-12-08), and SIGN IN wrapped onto two lines and took the bar from 63px to
             83px — 20px off the cover's reserve. The squeeze lands on NOW
             PLAYING instead, which folds onto two 16px lines and so stays inside
             the 38px the chips already set. Not `whitespace-nowrap`: that is
@@ -1794,7 +1794,7 @@ export function FullscreenPlayer({
               chips; see <AuthControl>. The balance box below opens the wallet
               when one is connected, and the boost modal this screen opens says
               "⚡ NO WALLET — CONNECT ONE" when there is none. So with both logins set this renders nothing
-              and the bar is ← BACK, ⋯ and ✕ — the account menu belongs to
+              and the bar is the ⌄ and ⋯ — the account menu belongs to
               <NostrAuth>, which these routes mount hidden. */}
           {/* THE SEVEN SECONDARY ACTIONS, one tap away instead of on the screen.
               The now-playing screen is for the show, the transport and BOOST;

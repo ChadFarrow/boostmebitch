@@ -220,7 +220,8 @@ const nostrRow = `() => [...document.querySelectorAll('[role="menuitem"]')].find
 const extensionRow = `() => [...document.querySelectorAll('button')].find((b) => b.textContent.includes('Browser Extension'))`;
 const SIGN_IN = [signInMenu, nostrRow, extensionRow];
 const savingDialogs = () => js(`[...document.querySelectorAll('[role="dialog"]')].filter((d) => d.textContent.includes('Still saving')).length`);
-const BAR = `document.querySelector('[aria-label="Close fullscreen player"]')?.parentElement`;
+// The whole top row of the player: the ⌄ sits in its left cluster (UI review, 2026-12-08).
+const BAR = `document.querySelector('[aria-label="Close fullscreen player"]')?.parentElement?.parentElement`;
 const npTrigger = `() => ${BAR}?.querySelector('button[aria-haspopup="menu"][aria-label^="Account:"]')`;
 const npSignOut = `() => [...(${BAR}?.querySelector('[role="menu"]')?.querySelectorAll('button') ?? [])].find((b) => /^sign out$/i.test(b.textContent.trim()))`;
 async function openPlayer() {
