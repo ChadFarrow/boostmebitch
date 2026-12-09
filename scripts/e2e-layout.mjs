@@ -896,6 +896,18 @@ if (runs(8)) {
         && document.querySelector('nav[aria-label="Main"] a[aria-current="page"]')?.children[1]?.textContent === 'Podcasts'
         && (document.querySelector('h1.sr-only')?.textContent === 'Podcasts' || location.pathname === '/podcasts')`, 15000),
       await js(`JSON.stringify({ path: location.pathname + location.search, h1: [...document.querySelectorAll('h1')].map((h) => h.className.slice(0, 30) + '|' + h.textContent.slice(0, 30)), lit: document.querySelector('nav[aria-label="Main"] a[aria-current="page"]')?.children[1]?.textContent ?? null })`));
+    // An OLD link offline (`/?podcast=…`, from a share or a boost note): the
+    // worker answers `/` with the home shell, the landing moves it under its
+    // tab (`landingTabFor`), and with no network the router's fetch of the
+    // detail route fails, so the browser loads `/podcasts/view` itself, which
+    // the worker precached. The home hero must not stay on screen.
+    await send('Page.navigate', { url: `${OFFLINE_APP}/?podcast=layout-offline-0000-4000-8000-000000000000` });
+    await wait(1500);
+    t.ok('an old link offline (/?podcast=…) moves under Podcasts, not the home shell',
+      await until(`!${HOME_HERO}
+        && location.pathname.startsWith('/podcasts')
+        && document.querySelector('nav[aria-label="Main"] a[aria-current="page"]')?.children[1]?.textContent === 'Podcasts'`, 20000),
+      await js(`JSON.stringify({ path: location.pathname + location.search, lit: document.querySelector('nav[aria-label="Main"] a[aria-current="page"]')?.children[1]?.textContent ?? null })`));
     await send('Page.navigate', { url: `${OFFLINE_APP}/favorites?tab=music&split=feeds` });
     t.equal('a link with a query offline (/favorites?tab=…) opens /favorites, not the home shell',
       await until(`location.pathname === '/favorites' && document.querySelector('nav[aria-label="Library"] a[aria-current="page"]')?.textContent?.trim() === 'Favorites'`, 15000), true);
