@@ -11,6 +11,7 @@ import { carriesV4V, isPlaylistMedium, playlistCoverFallback } from '@/lib/util'
 import { PodcastCover } from '../podcast-cover';
 import { FavHeart } from '../fav-heart';
 import { PlaylistIcon } from '../icons';
+import { CoverPlayMark } from './cover-play-mark';
 
 /**
  * A cover that is its own control — see `<PodcastRow>`'s `coverPlay`. Built by
@@ -153,6 +154,10 @@ export function PodcastRow({
           holds ? 'border-bolt' : coverPlay ? 'border-bone/20 [@media(hover:hover)]:group-hover/cover:border-bolt' : 'border-bone/20'
         }`}
       />
+      {/* The touch screen's faint ▶ over an idle cover (`<CoverPlayMark>`).
+          Before the overlay in the DOM, so a press dims it with the art; the
+          app badge (top-left) stays on top of both. */}
+      {coverPlay?.state === 'idle' ? <CoverPlayMark kind="cover" /> : null}
       {coverPlay ? (
         // The overlay sits INSIDE the cover's border (`inset-px`), so the bolt
         // border of the current album is not dimmed by it. An idle cover's
