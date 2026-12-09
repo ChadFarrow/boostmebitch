@@ -1,14 +1,16 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
   <channel>
-    <title>Brunch</title>
+    <title>Songs Discovered</title>
     <description>4-5 Songs I would have shared during pleb chain radio&apos;s Sunday Brunch. 
 
-And some vibe coding songs to make the playlist long enough.</description>
+And some vibe coding songs to make the playlist long enough.
+
+Going to add other songs I found that I liked.</description>
     <link>https://www.boostmebuddy.com/feeds/playlists/836ced9e-6f6b-415a-80a0-8c698b68069b.xml</link>
     <language>en</language>
-    <pubDate>Tue, 24 Nov 2026 04:23:37 GMT</pubDate>
-    <lastBuildDate>Tue, 24 Nov 2026 04:23:37 GMT</lastBuildDate>
+    <pubDate>Wed, 09 Dec 2026 05:36:33 GMT</pubDate>
+    <lastBuildDate>Wed, 09 Dec 2026 05:36:33 GMT</lastBuildDate>
     <generator>Boost Me Buddy (https://www.boostmebuddy.com)</generator>
     <podcast:guid>886e4c54-bf01-5c73-8d46-a33762bfdd92</podcast:guid>
     <podcast:publisher>
@@ -17,10 +19,10 @@ And some vibe coding songs to make the playlist long enough.</description>
     <podcast:medium>musicL</podcast:medium>
     <podcast:txt purpose="npub">npub15rp8pt5u4r8m5yavdceuzsr8zcah0jtwwpfu2nmp22ss3yjawn3qhtdruw</podcast:txt>
     <itunes:author>Pyrohawk</itunes:author>
-    <itunes:image href="https://www.boostmebuddy.com/feeds/playlists/836ced9e-6f6b-415a-80a0-8c698b68069b.jpg?v=1795494217"/>
+    <itunes:image href="https://www.boostmebuddy.com/feeds/playlists/836ced9e-6f6b-415a-80a0-8c698b68069b.jpg?v=1796794593"/>
     <image>
-      <url>https://www.boostmebuddy.com/feeds/playlists/836ced9e-6f6b-415a-80a0-8c698b68069b.jpg?v=1795494217</url>
-      <title>Brunch</title>
+      <url>https://www.boostmebuddy.com/feeds/playlists/836ced9e-6f6b-415a-80a0-8c698b68069b.jpg?v=1796794593</url>
+      <title>Songs Discovered</title>
       <link>https://www.boostmebuddy.com/feeds/playlists/836ced9e-6f6b-415a-80a0-8c698b68069b.xml</link>
     </image>
     <podcast:remoteItem feedGuid="0b758f0d-e0d2-5628-a0dc-1ad55fa9c35e" itemGuid="0874367f-eee5-4bda-aadc-89660382639d" feedUrl="https://wavlake.com/feed/music/d0e3f7e3-ba8d-4cad-9b9f-5b18e7229f0c" medium="music"/>
@@ -33,5 +35,7 @@ And some vibe coding songs to make the playlist long enough.</description>
     <podcast:remoteItem feedGuid="770479d6-23fc-5877-aef3-4ae0096f2b5c" itemGuid="deebbe78-7c8d-4ce3-a1f9-a04f831de001" feedUrl="https://wavlake.com/feed/music/0873ae1e-46ea-452c-83b9-8bc27cd11589" medium="music"/>
     <podcast:remoteItem feedGuid="71d0057e-0586-590c-bee7-56a08792902b" itemGuid="3fead214-2de9-43d6-b78a-c6f62aab5478" feedUrl="https://wavlake.com/feed/music/94eb61a2-7193-41b9-b5ca-0403ada4ba55" medium="music"/>
     <podcast:remoteItem feedGuid="4d7a8657-5bca-5911-907b-5604a8ab1d0d" itemGuid="472fa2af-f35d-4f8c-b20c-be90d58b1818" feedUrl="https://wavlake.com/feed/music/2160843d-6960-48c2-8c6d-20dcad100cd9" medium="music"/>
+    <podcast:remoteItem feedGuid="f1b3b0f8-6ece-5301-b9b2-d5b43a9616ab" itemGuid="d85fce76-b8f5-4485-b000-bd2fd1b3f23c" feedUrl="https://wavlake.com/feed/music/2a512a07-5f8c-485b-9e50-f09d6b823ceb" medium="music"/>
+    <podcast:remoteItem feedGuid="70879f34-f71a-5b53-b0cf-1f10ada7bada" itemGuid="f0c3685f-9daa-4af7-ad87-fe3e0ba39932" feedUrl="https://wavlake.com/feed/music/3bd67867-8efe-42ee-95cd-0d98c04d161a" medium="music"/>
   </channel>
 </rss>
