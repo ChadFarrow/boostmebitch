@@ -15,7 +15,7 @@
 //
 //   --sections=3,8   runs only those sections (§8 still needs --offline).
 //   §10 is the Saved pages, §12 the pinned switches and a press that opens
-//   its page at the top.
+//   its page at the top, §13 the rail and the list panel from lg:.
 //
 // §8 NEEDS A PRODUCTION BUILD: <ServiceWorkerRegister> registers the worker
 // only when NODE_ENV is production, so on `npm run dev` there is nothing to go
@@ -1332,6 +1332,53 @@ if (runs(12)) {
     await scrollTo(1500);
     t.equal(`1280px ${path} scrolled 1500px: the ${label} switch is flush under the header`, await PIN(label), { gap: 0, hit: true });
   }
+  await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
+}
+
+// ---------------------------------------------------------------------------
+if (runs(13)) {
+  section('13. From lg: (1024px) the dock is a rail down the left edge, and a list sits on a panel');
+  // ---------------------------------------------------------------------------
+  // UI review 2026-12-08, findings 8 and 9 (Chad, 2026-12-09: "yes build 8 and
+  // 9"). One <nav> restyled, never a second one: §1 still counts five links.
+  // Each check names what it catches:
+  // - the rail is not full height, or not on the left edge (a lost `lg:top-0`,
+  //   `lg:right-auto` or `--rail-w`);
+  // - the items are not one column, or a cell fell under 44 x 44 (HIG);
+  // - the page is not moved right of the rail (the layout's `--rail-w` padding);
+  // - the list panel is missing, or shows on a phone width.
+  const RAIL = `(() => {
+    const n = document.querySelector('nav[aria-label="Main"]');
+    const r = n.getBoundingClientRect();
+    const a = [...n.querySelectorAll('a')].map((x) => x.getBoundingClientRect());
+    const head = document.querySelector('[aria-label="Go to home"]').closest('header').getBoundingClientRect();
+    const d = document.documentElement;
+    return {
+      nav: [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(innerHeight - r.bottom)],
+      columns: new Set(a.map((b) => Math.round(b.left))).size,
+      cellsAtLeast44: a.every((b) => b.width >= 44 && b.height >= 44),
+      label: getComputedStyle(n.querySelector('a > span:nth-child(2)')).fontSize,
+      headerLeft: Math.round(head.left),
+      overflow: d.scrollWidth > d.clientWidth,
+    };
+  })()`;
+  const PANEL = `(() => { const p = document.querySelector('.list-panel'); return p ? getComputedStyle(p).backgroundColor : 'none'; })()`;
+  await seed({ ...GUEST_SIX });
+  for (const width of [1440, 1024]) {
+    await send('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: 1, mobile: false });
+    await go('/music/most-favorited');
+    await until(`!!document.querySelector('.list-panel li')`, 15000);
+    t.equal(`${width}px: the five tabs are one column on the left edge, 80px wide and full height, each cell 44 x 44 or more, 12px labels; the page starts right of it and does not overflow`,
+      await js(RAIL), { nav: [0, 0, 80, 0], columns: 1, cellsAtLeast44: true, label: '12px', headerLeft: 80, overflow: false });
+    t.equal(`${width}px: the Top list sits on the ink panel at 90%`, await js(PANEL), 'rgba(10, 10, 8, 0.9)');
+  }
+  // One pixel under lg: the bottom bar, as on a phone, and no panel.
+  await send('Emulation.setDeviceMetricsOverride', { width: 1023, height: 800, deviceScaleFactor: 1, mobile: false });
+  await go('/music/most-favorited');
+  await until(`!!document.querySelector('.list-panel li')`, 15000);
+  const under = await js(RAIL);
+  t.equal('1023px: the dock is the bottom bar across the width, five cells in a row; the page starts at 0', [under.nav[0], under.nav[3], under.columns, under.headerLeft], [0, 0, 5, 0]);
+  t.equal('1023px: no panel under the list', await js(PANEL), 'rgba(0, 0, 0, 0)');
   await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
 }
 

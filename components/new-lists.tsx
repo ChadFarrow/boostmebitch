@@ -133,7 +133,9 @@ function NewListFrame({ title, intro, phone, how, state, after, children }: {
       ) : !anything ? (
         degraded ? null : <><NothingToAsk how={how} />{after}</>
       ) : (
-        <div className="mt-6">{children}</div>
+        // `list-panel`: from `lg:` the rows sit on a solid panel, off the
+        // photo (globals.css, UI review finding 9).
+        <div className="mt-6 list-panel">{children}</div>
       )}
     </div>
   );

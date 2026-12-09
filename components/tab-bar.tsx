@@ -33,6 +33,28 @@ import { KbDebug } from './kb-debug';
  * full-viewport overlays are the exception and still pay the inset: they cover
  * this bar rather than stacking on it.
  *
+ * FROM `lg:` IT IS A RAIL DOWN THE LEFT EDGE, NOT A BAR (UI review
+ * 2026-12-08, finding 8; Chad, 2026-12-09: "yes build 8 and 9"). At 1440px the
+ * five cells were 256px apart with 10px labels at the very bottom, under the
+ * player: the eye and the pointer travelled to the bottom edge to switch, and
+ * the labels were hard to read at arm's length. A laptop is the Expanded size
+ * class (Material 3: a navigation rail; Apple HIG: a sidebar replaces the tab
+ * bar), so from `lg:` the SAME `<nav>` turns into a column `--rail-w` (80px,
+ * globals.css) wide, full height, items stacked from the top, a 24px icon over
+ * a 12px label in a 72px cell. It is one element restyled, never a second nav
+ * shown at one width: every e2e script counts `nav[aria-label="Main"] a` and
+ * reads a link's `children[1]`, and two navs would double both. Phones and
+ * tablets in portrait keep the bottom bar exactly as it was. Not the header:
+ * docs/ui.md keeps `<AppHeader>` free of navigation, with the measurements.
+ * At `lg:` `--tabbar-h` is 0, so `--dock-b` is the bottom inset alone and the
+ * mini-bar sits on the bottom edge, its `left` at `--rail-w`; the content
+ * wrapper in app/layout.tsx is padded by `--rail-w`. The rail is SOLID `bg-ink`
+ * as the header is (docs/ui.md: a see-through bar shows the fixed photo), and
+ * the current item adds a bolt bar at its leading edge, so it is not marked by
+ * colour alone. It does NOT take `--kb-inset`: that moves a BOTTOM-anchored
+ * element down with the keyboard, and a full-height column moved down is a
+ * column cut off at the top.
+ *
  * THE ON-SCREEN KEYBOARD, AND THE VIEWPORT IT LEAVES BEHIND.
  * `translateY(var(--kb-inset))` pushes the whole dock down by two things at
  * once: the keyboard's height while a field is focused, so the bar hides
@@ -258,8 +280,10 @@ const TABS: Tab[] = [
  * put the narrowest tab under that floor at 320px.
  */
 const itemClass = (current: boolean) =>
-  `flex flex-col items-center justify-center gap-1 font-display text-[10px] transition ${
-    current ? 'text-bolt' : 'text-muted hover:text-bone'
+  `relative flex flex-col items-center justify-center gap-1 font-display text-[10px] transition lg:gap-1.5 lg:text-xs lg:[&_svg]:w-6 lg:[&_svg]:h-6 ${
+    current
+      ? 'text-bolt lg:before:absolute lg:before:left-0 lg:before:inset-y-3 lg:before:w-[3px] lg:before:bg-bolt'
+      : 'text-muted hover:text-bone lg:hover:bg-bone/5'
   }`;
 
 export function TabBar() {
@@ -315,12 +339,14 @@ export function TabBar() {
       <KbDebug />
       <nav
         aria-label="Main"
-        className="fixed inset-x-0 bottom-0 z-30 bg-ink/95 backdrop-blur border-t border-bone/15 pb-[env(safe-area-inset-bottom)]"
-        style={{ transform: 'translateY(var(--kb-inset, 0px))' }}
+        // The rail's classes are all `lg:`; see FROM `lg:` above. The
+        // transform and the column count are classes, not inline styles, so
+        // the `lg:` ones can override them.
+        className="fixed inset-x-0 bottom-0 z-30 bg-ink/95 backdrop-blur border-t border-bone/15 pb-[env(safe-area-inset-bottom)] [transform:translateY(var(--kb-inset,0px))] lg:right-auto lg:top-0 lg:w-[var(--rail-w)] lg:bg-ink lg:backdrop-blur-none lg:border-t-0 lg:border-r lg:pb-0 lg:pl-[env(safe-area-inset-left)] lg:[transform:none]"
       >
         <div
-          className="max-w-7xl mx-auto grid h-[var(--tabbar-h)]"
-          style={{ gridTemplateColumns: `repeat(${TABS.length}, minmax(0, 1fr))` }}
+          className="max-w-7xl mx-auto grid h-[var(--tabbar-h)] [grid-template-columns:repeat(var(--tab-n),minmax(0,1fr))] lg:max-w-none lg:h-auto lg:pt-2 lg:[grid-template-columns:minmax(0,1fr)] lg:auto-rows-[72px]"
+          style={{ '--tab-n': TABS.length } as React.CSSProperties}
         >
           {TABS.map((tab) => {
             const current = active === tab.id;

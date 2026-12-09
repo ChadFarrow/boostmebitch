@@ -291,7 +291,7 @@ export function PodcastsRecommendedPage() {
         </div>
       ) : (
         <div className="mt-6">
-          <ul className="space-y-2 md:space-y-0 md:grid md:grid-cols-2 md:gap-2" data-recommended-list>
+          <ul className="list-panel space-y-2 md:space-y-0 md:grid md:grid-cols-2 md:gap-2" data-recommended-list>
             {rows.map((r) => {
               const by = fromLine(r.from);
               const author = authorLine(r.podcast.title, r.podcast.author);

@@ -619,6 +619,13 @@ The wordmark is a `<button>` on `/` (where "home" means clearing the search and 
 
 **Navigation is a bottom tab bar on every route** (`components/tab-bar.tsx`, mounted in the root layout beside `<Player>`). Home / **Music** / **Podcasts** / Live / **Up Next** / **Library** since layout B (Chad, 2026-12-08: *"I like b"*; see below), which split layout E's New tab (Home / Live / New / Up Next / Library, 2026-12-05). Before it the dock was Home / Listen / Live / Favorites / Downloads, and the second tab was **Queue** at `/queue` until 2026-10-01 (see "The play history" below; `/queue` redirects). Every tab is a LINK; the Wallet tab was the only `kind: 'modal'` one and it is gone, which is why that union type collapsed to one shape. It exists because `<AppHeader>`'s right-hand cluster had zero slack and every link added there came off the wordmark — the measurements are in the header section above, and they are why this is a move rather than a re-division.
 
+**From `lg:` (1024px) the same `<nav>` is a RAIL down the left edge** (UI review 2026-12-08, finding 8; Chad, 2026-12-09: *"yes build 8 and 9"*). At 1440px the five bottom cells sat 256px apart with 10px labels under the player; a laptop is the Expanded size class, which takes a navigation rail (Material 3) or a sidebar (Apple HIG), not a bottom bar. The rail is `--rail-w` wide (80px plus `safe-area-inset-left`), full height, solid `bg-ink` like the header, with the five items stacked from the top in 72px cells: a 24px icon over a 12px `font-display` label. The current item keeps `text-bolt` and `aria-current="page"` and adds a 3px bolt bar at its leading edge, so it is not marked by colour alone. Below `lg:` nothing changed. What to keep when you touch it:
+- **It is ONE element restyled with `lg:` classes, never a second nav shown at one width.** Every e2e script counts `nav[aria-label="Main"] a` and reads a link's `children[1]`; a second nav doubles both. The column count and the keyboard transform are CLASSES (`[grid-template-columns:repeat(var(--tab-n),…)]`, `[transform:translateY(var(--kb-inset,0px))]`), not inline styles, because an inline style beats every `lg:` override.
+- **The rail never takes `--kb-inset`** (`lg:[transform:none]`): that variable moves a bottom-anchored element down with the keyboard, and a full-height column moved down is cut off at the top.
+- **The variables carry the geometry, as they do for the bar.** From `lg:` `--tabbar-h` is 0, so `--dock-b` is the bottom inset alone: the mini-bar sits on the bottom edge and the footer stops padding for a bar that is not there. `--rail-w` (0 below `lg:`) is read by the content wrapper's left padding (`app/layout.tsx`), the mini-bar's `left` (`<Player>`) and `<SectionNav>`'s full-width band (`100vw - --rail-w`: a `100vw` band centred on a strip that is itself right of the rail ran half a rail past the right edge). Something new that is fixed to the left or bottom edge, or as wide as the screen, reads them too.
+- **Not in the header.** `<AppHeader>` stays brand + account (see its section above).
+- `e2e:layout` §13 checks the rail at 1440 and 1024 (one column on the left edge, 80px, full height, every cell 44 x 44 or more, 12px labels, the header starting at 80, no overflow) and the bottom bar at 1023.
+
 **`/live`'s two sections share one card and one grid, and the split between them is content, not layout.** `<LiveCard>` + `LIVE_GRID` (`components/live-card.tsx`) own the frame, the 64px art, the badge row, the three text lines and the action row; each section fills the slots. What stays separate is the CONTENT, because the objects are: a `<podcast:liveItem>` has a feed, a `podcastGuid`, a share URL and a ♡, while a kind:30311 stream has an npub, an naddr, a viewer count and hashtags. Merging those would be one component holding two sets of affordances and a flag to choose between them; merging the *frame* is what stops them drifting apart again, which is what happened.
 
 **▶ PLAY and the art on an RSS card play the broadcast AND open its show; the address becomes the show's own.** Chad, 2026-12-02, listening to MMO live: *"When you bring up a live to listen to, instead of the URL having boostmebitch.com/live, can it have the actual page like the share button on the page has?"* Only the card's title opened the show; PLAY and the art played it and left the address on `/live`, so a copy or a reload of the address lost the show. Now `playAndOpen` (`components/live-page.tsx`) calls `play` and then the title's own hand-off — `selectPodcast`, `setShowOrigin({ path: '/live' })`, `router.push('/')` — and `<HomePage>`'s mirror writes `?podcast=<guid>` (`?feed=<id>` for a row with no guid) through `viewUrl`, which names a show with the same `showLinkParam` as `showShareUrl`. The URL is never pushed by hand: a `/?podcast=` handoff is silently ignored by a restore that already has a selection (the `openShow` comment). Back, and `← back to live`, step back to `/live` with the stream still playing. The player is NOT expanded in the same press (a view pushed above the player's entry is a known gap, under "The open fullscreen player is a history entry"); the mini-bar opens it, IRC panel included, over the show's address. A Nostr card already worked this way: it opens `/stream/<naddr>`. `npm run e2e:liveurl` pins it at 1280 px and 390 px, with fixtures and no relay.
@@ -2407,6 +2414,20 @@ bone wash automatically. The same image doubles as the OG image.
   `position: sticky` descendants (the page header scrolled away instead of
   pinning). `clip` blocks sideways scroll without creating a scroll container.
   Do not switch it back.
+- **From `lg:` a LIST sits on a solid panel; the page title and the margins stay
+  on the photo** (`.list-panel`, `app/globals.css`; UI review 2026-12-08, finding
+  9). At 1440px the right column of New music and the Live grid sat over the
+  busiest part of `hero.jpg` (handwriting, a tape, a pink stamp), and the thin
+  FAVORITE outlines and 12px dates went under it; WCAG 1.4.3 and 1.4.11 count
+  the real background, photo included. The class is `rgb(var(--ink) / 0.9)`,
+  pulled into the page's `px-4` gutter with `margin-inline: -1rem` and
+  `padding: 1rem`, so the rows keep their x. **It hugs the list, never the whole
+  column**: with the rail, a column-wide panel leaves (viewport − rail − 1280) / 2
+  of photo per side — 40px at 1440, none from 1024 to about 1360 — so a
+  full-height one takes the art off most laptops. On today: New music, DeMu, both
+  Top lists, Recommended, both For you lists and both Live sections. A new list
+  page under `<AppHeader>` puts the class on its list block. Below `lg:` it is
+  nothing, so phones are unchanged.
 
 ### Modals
 

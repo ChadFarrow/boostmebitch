@@ -122,7 +122,7 @@ export function MostFavoritedPage({ side, embedded }: { side: Side; embedded?: {
         </div>
       ) : (
         <div className="mt-6">
-          <ul className="space-y-2 md:space-y-0 md:grid md:grid-cols-2 md:gap-2">
+          <ul className="list-panel space-y-2 md:space-y-0 md:grid md:grid-cols-2 md:gap-2">
             {state.rows.map((r) => (
               <li key={r.guid} className="card p-3 lg:p-4">
                 {/* The cover, the text and the count are ONE control to one place. */}
