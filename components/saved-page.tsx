@@ -15,6 +15,7 @@ import { useArtistFollows } from '@/lib/use-artist-follows';
 import { useListHandoff, type ShowOrigin } from '@/lib/use-list-handoff';
 import { useOnline } from '@/lib/use-online';
 import { crossSplitLabel, groupByMedium } from '@/components/lists/grouping';
+import { PhoneShort } from '@/components/phone-short';
 import { sortFavorites } from '@/components/lists/favorites';
 import { PodcastCover } from '@/components/podcast-cover';
 import { FavoritesSyncNotice } from '@/components/favorites-sync-notice';
@@ -221,9 +222,11 @@ function SavedOverview({ side }: { side: SavedSide }) {
     <div data-saved-page={side}>
       <h1 className="headline text-3xl sm:text-5xl">saved<span className="text-bolt">.</span></h1>
       <p className="text-muted text-sm mt-2">
-        {side === 'music'
-          ? 'The albums, singles, playlists and artists you favorited, and the music on this device.'
-          : 'The shows and episodes you favorited, and the episodes on this device.'}
+        <PhoneShort phone="Your favorites and downloads.">
+          {side === 'music'
+            ? 'The albums, singles, playlists and artists you favorited, and the music on this device.'
+            : 'The shows and episodes you favorited, and the episodes on this device.'}
+        </PhoneShort>
       </p>
       <FavoritesSyncNotice />
       <div className="mt-6 space-y-8">

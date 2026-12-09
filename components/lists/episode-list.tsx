@@ -43,6 +43,7 @@ import { useStreamPanel } from '../streaming-settings';
 import { ResumeLeft } from './resume-left';
 import { PlayedMark } from './played-mark';
 import { EpisodeRowMarks, EpisodeRowMenu } from './episode-row-menu';
+import { CoverPlayMark } from './cover-play-mark';
 import { ActionsMenu } from '../actions-menu';
 
 /**
@@ -1130,19 +1131,28 @@ export function EpisodeList({
                   artwork={e.feedImage || data.podcast?.artwork}
                   title={e.title}
                   seed={e.guid ?? String(e.id)}
-                  className="w-full h-full border border-bone/40 group-hover:border-bolt text-base"
+                  className="w-full h-full border border-bone/40 [@media(hover:hover)]:group-hover:border-bolt text-base"
                 />
+                {/* The touch screen's faint ▶ on a row that is not the
+                    current one (`<CoverPlayMark>`, the album cover's mark).
+                    Before the scrim, so the current row's scrim covers it. */}
+                {e.liveStatus !== 'pending' && !playing && <CoverPlayMark kind="row" />}
                 {/* The SCRIM follows identity and the GLYPH follows the
                     transport, which is why this differs from the album header
                     above. Gating the scrim on `isThisPlaying` too would fade
                     the control out the moment the listener paused — no visible
-                    way back, on the one row they are most likely to press. */}
+                    way back, on the one row they are most likely to press.
+                    The hover reveal is `(hover: hover)` only, as on
+                    `<PodcastRow>`'s cover: iOS holds `:hover` on the last row
+                    tapped, and a held scrim on a row that is not current read
+                    as "this one plays". A phone has the badge above. */}
                 {e.liveStatus !== 'pending' && (
                   <div
+                    data-row-play-scrim
                     className={`absolute inset-0 grid place-items-center bg-ink/55 transition pointer-events-none ${
                       playing
                         ? 'opacity-100 text-bolt'
-                        : 'opacity-0 group-hover:opacity-100 text-bone group-hover:text-bolt'
+                        : 'opacity-0 [@media(hover:hover)]:group-hover:opacity-100 text-bone [@media(hover:hover)]:group-hover:text-bolt'
                     }`}
                   >
                     {isThisPlaying ? '❚❚' : '▶'}

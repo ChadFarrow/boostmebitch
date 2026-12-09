@@ -13,7 +13,8 @@ import { useRouter } from 'next/navigation';
 import { detailPathFor } from '@/lib/tabs';
 import { rememberListPlace } from '@/lib/list-place';
 import { PodcastResults } from '@/components/lists';
-import { ShowMore, useAutoReveal, useRevealed } from '@/components/lists/grouping';
+import { DateGroupHeading, ShowMore, useAutoReveal, useRevealed } from '@/components/lists/grouping';
+import { PhoneShort } from '@/components/phone-short';
 import { useAlbumCoverPlay } from '@/components/lists/use-album-cover-play';
 import { useApp } from '@/lib/store';
 import { DEMU_APPS, DEMU_HOUSE_APPS, DEMU_LIGHT_BADGE_APPS, demuAge, demuDateLabel, demuGroups, demuNewLabel, demuOrderSec, matchesDemuQuery, sortDemuAlbums } from '@/lib/demu';
@@ -156,12 +157,21 @@ export function NewMusicPage() {
       {/* The switch's word, New: see the Top page. */}
       <h1 className="headline text-3xl sm:text-5xl">new<span className="text-bolt">.</span></h1>
       <p data-newmusic-intro className="mt-2 max-w-xl text-sm leading-relaxed text-bone/80">
-        Every album and single with a value block, from every host, newest first.
+        <PhoneShort phone="New albums with a value block.">
+          Every album and single with a value block, from every host, newest first.
+        </PhoneShort>
       </p>
 
-      <label className="mt-6 block max-w-xl">
+      {/* Below `sm:` the label is `sr-only`: the placeholder already says what
+          the box searches, and the line it took is a row of albums on a small
+          phone (UI review, 2026-12-08, finding 2). It still names the box for a
+          screen reader. `mt-3` there, and `mt-3` over each week, for the same
+          reason: #864's 13px row text made a row 85px tall, and at 320 x 568
+          with the player open the first row then cleared the mini player by
+          1px; 12px gaps give it 9. */}
+      <label className="mt-3 sm:mt-6 block max-w-xl">
         {/* 12px, not 10: the smallest size here (UI review, 2026-12-08, finding 15). */}
-        <span className="block text-xs uppercase tracking-[0.18em] text-muted mb-1.5">Search new music</span>
+        <span className="sr-only sm:not-sr-only sm:block text-xs uppercase tracking-[0.18em] text-muted sm:mb-1.5">Search new music</span>
         <input
           className="input min-h-11"
           value={query}
@@ -186,18 +196,18 @@ export function NewMusicPage() {
 
       {load.status === 'loaded' && (
         <>
-          <div className="text-xs uppercase tracking-widest text-muted mt-4 mb-2 px-1">
+          {/* Without a search, a phone shows the count on the first week line
+              (`<DateGroupHeading>`), and this line from `sm:` only. */}
+          <div className={`${q ? '' : 'hidden sm:block '}text-xs uppercase tracking-widest text-muted mt-4 mb-2 px-1`}>
             {q ? `${count(sorted.length)} match “${q}”` : count(sorted.length)}
           </div>
           {sorted.length === 0 ? (
             <p className="text-muted text-sm py-4 px-1">No albums match “{q}”.</p>
           ) : (
             <>
-              {groups.map((g) => (
-                <section key={g.key} className="mt-4">
-                  <h2 className="font-mono text-xs font-semibold uppercase tracking-[0.18em] text-bolt border-b border-bolt/40 pb-1.5 mb-1 px-1">
-                    {g.label}
-                  </h2>
+              {groups.map((g, i) => (
+                <section key={g.key} className="mt-3 sm:mt-4">
+                  <DateGroupHeading label={g.label} count={i === 0 && !q ? count(sorted.length) : null} />
                   <PodcastResults feeds={g.albums} selected={null} onSelect={openAlbum} meta={meta} detail={detail} coverBadge={coverBadge} coverPlay={coverPlay} />
                 </section>
               ))}
