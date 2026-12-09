@@ -42,6 +42,54 @@ export function tabForPath(pathname: string): TabId | null {
   return null;
 }
 
+/**
+ * WHERE A SHOW OPENS: UNDER THE TAB IT CAME FROM (UI review finding 1, Chad,
+ * 2026-12-08). A show, album, playlist or episode opened from a Music or a
+ * Podcasts page opens on that tab's DETAIL ROUTE, so the tab stays lit in the
+ * dock and the home hero and search are not above it: Apple HIG and Material 3,
+ * each tab keeps its own stack. Before, every hand-off went to `/`, which lit
+ * Home and put the show about 280px down at 390px.
+ *
+ * The detail route is `<HomePage>` in its tab mode (`components/home-page.tsx`),
+ * so the view is the same store state mirrored into the same query params
+ * (`?podcast=`, `?album=`, `?playlist=`, `?feed=`, `?episode=`,
+ * `?discussion=`; `viewUrl`, lib/view-history.ts) under another path. Query
+ * params rather than a path segment: a show with no guid is `?feed=<id>` and
+ * a playlist with no guid is `?playlist=<feed url>`, and neither has a segment
+ * to put in a path.
+ *
+ * Every other origin keeps `/`: Home's own search, Live (its card's PLAY keeps
+ * the show's `/?podcast=` address, docs/ui.md), `/favorites`, `/downloads` and
+ * `/npub/…`, which light no tab. A shared or old `/?podcast=` link still opens
+ * on `/`: SHARE and the boost notes keep that form (`showShareUrl`).
+ */
+export const DETAIL_PATHS = { music: '/music/view', podcasts: '/podcasts/view' } as const;
+export type DetailTab = keyof typeof DETAIL_PATHS;
+
+/**
+ * The route a hand-off from `originPath` opens its show on: the detail route of
+ * the origin's tab for Music and Podcasts, else `/`. The query and the hash go
+ * first: a Saved list's origin is its own address, query and all
+ * (`/music/saved?list=albums`).
+ */
+export function detailPathFor(originPath: string): string {
+  const path = originPath.split(/[?#]/)[0] || '/';
+  const tab = tabForPath(path);
+  return tab === 'music' || tab === 'podcasts' ? DETAIL_PATHS[tab] : '/';
+}
+
+/** Which tab's detail route `pathname` is, or null. */
+export function detailTabOf(pathname: string): DetailTab | null {
+  if (pathname === DETAIL_PATHS.music) return 'music';
+  if (pathname === DETAIL_PATHS.podcasts) return 'podcasts';
+  return null;
+}
+
+/** Whether `<HomePage>` draws the show views on `pathname`: `/` and the two detail routes. */
+export function isShowRoute(pathname: string): boolean {
+  return pathname === '/' || detailTabOf(pathname) !== null;
+}
+
 /** A tab's New badge (Music, Podcasts): nothing at zero (or for a count that is not a number), capped at `99+`. */
 export function newBadgeText(n: number): string | null {
   if (!Number.isFinite(n) || n < 1) return null;

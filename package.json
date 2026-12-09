@@ -228,6 +228,7 @@
     "e2e:moved": "node scripts/e2e-moved.mjs",
     "e2e:mentionlinks": "node scripts/e2e-mention-links.mjs",
     "e2e:layout": "node scripts/e2e-layout.mjs",
+    "e2e:tabdetail": "node scripts/e2e-tab-detail.mjs",
     "e2e:newbatch": "node scripts/e2e-new-batch.mjs",
     "e2e:slowdl": "node scripts/e2e-slow-download.mjs",
     "e2e:audiopieces": "node scripts/e2e-audio-pieces.mjs",

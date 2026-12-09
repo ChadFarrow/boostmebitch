@@ -377,7 +377,7 @@ t.equal('C: the cover offers Pause', (await cover('E2E Album C'))?.state, 'playi
 // ---------------------------------------------------------------------------
 console.log('\n7. The rest of the row still opens the album');
 await js(`(() => { const li = ${rowOf('E2E Album A')}; [...li.children].find((c) => c.tagName === 'BUTTON' && !c.dataset.coverPlay).click(); })()`);
-t.ok('A: the row opens the album page', await until(`location.pathname === '/' && document.body.textContent.includes('back to DeMu') && document.body.textContent.includes('A track 2')`, 20000));
+t.ok('A: the row opens the album page', await until(`location.pathname === '/music/view' && document.body.textContent.includes('back to DeMu') && document.body.textContent.includes('A track 2')`, 20000));
 t.equal('C still plays under the open album', await track(), 'C-0');
 const header = () => js(`document.querySelector('header button.group')?.getAttribute('aria-label') ?? null`);
 t.equal('the album header offers the album from the start', await header(), 'Play album from the start');
