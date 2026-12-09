@@ -94,11 +94,13 @@ self.addEventListener('install', (event) => {
     // the switch whose Saved is one more tap.
     //
     // '/music/view' and '/podcasts/view' since a show opened from a Music or a
-    // Podcasts page opens there (detailPathFor, lib/tabs.ts). Offline, a tile on
-    // Saved hands its show over to that route: without its own document the
-    // navigation landed on the home shell, hero and search above the show and
-    // Home lit. The bare path is the same shell for every visitor, and the
+    // Podcasts page opens there (detailPathFor, lib/tabs.ts). Offline, a reload
+    // of a show, or a link to one, loads that route as a document: without its
+    // own document it landed on the home shell, hero and search above the show
+    // and Home lit. The bare path is the same shell for every visitor, and the
     // page reads its ?album= or ?podcast= in the browser (the path step below).
+    // A TAP on a list is not served from here: the hand-off is a router push
+    // that the router's prefetch carries (useListHandoff, docs/ui.md).
     const staticCache = await caches.open(STATIC);
     for (const path of ['/', '/downloads', '/favorites', '/music', '/podcasts', '/music/saved', '/podcasts/saved', '/music/view', '/podcasts/view']) {
       try {
