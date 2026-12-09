@@ -95,8 +95,10 @@ export function FavoritesPage() {
     storage.favView.set(next);
   }
 
-  // A Saved page's `ALL N →` lands here with the filter it counted:
-  // `?tab=<medium key>&split=feeds|items` (`components/saved-page.tsx`). Applied
+  // A link may land here with a filter: `?tab=<medium key>&split=feeds|items`.
+  // Today that is a Saved page's "no known type" line, `?tab=~unknown`
+  // (`components/saved-page.tsx`); its `ALL N →` opens a list on the Saved
+  // page itself since 2026-12-08, and old links still land here. Applied
   // ONCE, as if the reader had pressed that filter, so it is remembered like a
   // press and the controls show it. Read from `window.location`, not
   // `useSearchParams`, which would need a Suspense boundary around the page. A
