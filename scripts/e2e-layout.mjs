@@ -1346,7 +1346,8 @@ if (runs(13)) {
   //   `lg:right-auto` or `--rail-w`);
   // - the items are not one column, or a cell fell under 44 x 44 (HIG);
   // - the page is not moved right of the rail (the layout's `--rail-w` padding);
-  // - the list panel is missing, or shows on a phone width.
+  // - the list panel is missing, or shows on a phone width;
+  // - a header menu measures the rail as dock and caps itself at 160px.
   const RAIL = `(() => {
     const n = document.querySelector('nav[aria-label="Main"]');
     const r = n.getBoundingClientRect();
@@ -1371,6 +1372,18 @@ if (runs(13)) {
     t.equal(`${width}px: the five tabs are one column on the left edge, 80px wide and full height, each cell 44 x 44 or more, 12px labels; the page starts right of it and does not overflow`,
       await js(RAIL), { nav: [0, 0, 80, 0], columns: 1, cellsAtLeast44: true, label: '12px', headerLeft: 80, overflow: false });
     t.equal(`${width}px: the Top list sits on the ink panel at 90%`, await js(PANEL), 'rgba(10, 10, 8, 0.9)');
+    // The header's Sign in menu caps its height at the room above the dock
+    // (`useRoomAboveDock`, #868). The rail's top is 0, and counting it capped
+    // the menu at the 160px floor: it must get the room down to the screen's
+    // bottom edge (no mini-bar here, nothing plays), and show every item.
+    await js(`[...document.querySelectorAll('header button')].find((b) => /sign in/i.test(b.textContent))?.click(); true`);
+    await until(`!!document.querySelector('header [role="menu"]')?.style.maxHeight`, 5000);
+    t.equal(`${width}px: the Sign in menu gets the room to the bottom edge, not the 160px floor, and does not scroll`, await js(`(() => {
+      const m = document.querySelector('header [role="menu"]');
+      const t = document.querySelector('header button[aria-haspopup="menu"]').getBoundingClientRect().bottom;
+      return [parseInt(m.style.maxHeight, 10) === Math.floor(innerHeight - (t + 8) - 8), m.scrollHeight <= m.clientHeight];
+    })()`), [true, true]);
+    await js(`document.querySelector('header button[aria-haspopup="menu"]').click(); true`);
   }
   // One pixel under lg: the bottom bar, as on a phone, and no panel.
   await send('Emulation.setDeviceMetricsOverride', { width: 1023, height: 800, deviceScaleFactor: 1, mobile: false });
