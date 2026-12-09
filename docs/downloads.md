@@ -777,7 +777,7 @@ Podcasts tabs open `/music/saved` and `/podcasts/saved` (`tabHref` in
 `lib/tabs.ts`, `check:tabs`), whose DOWNLOADED section comes first and plays
 from the device. On a captive portal the tabs still point at `/music` and
 `/podcasts`, so those documents are kept too, and Saved is one more tap on
-their switch. `/favorites` stays: a Saved page's `ALL N →` and footer link to it.
+their switch. `/favorites` stays: a Saved page's footer and unknown-type line link to it. A Saved page's `ALL N →` opens a list on the Saved page itself (`?list=`), so offline it is the same precached document, found by its path (below); DOWNLOADED's list there draws this side's `DownloadSectionBlock`, with DELETE AFTER PLAYING on Podcasts.
 `e2e:layout` §8 drives every path on a production build.
 
 **CDP's offline emulation on the PAGE does not reach the worker's own
@@ -803,10 +803,11 @@ having no worker installed at all. So a navigation that misses its exact URL
 falls back to the same PATH with no query, then to the shell, and then to a
 minimal inline document; it never throws. The app reads its own deep-link
 parameters off `window.location` on mount, so `/?podcast=…` served from the
-shell still lands where the reader meant, and so does `/favorites?tab=music&split=feeds`
-(a Saved page's ALL link) served from the precached `/favorites`: before the
-path step it got the home shell, with no favorites list on it (code review of
-#852; `e2e:layout` section 8, `--offline`). The path step looks the pathname up
+shell still lands where the reader meant, and so does `/music/saved?list=music&split=feeds`
+(a Saved page's ALL link) served from the precached `/music/saved`, and
+`/favorites?tab=~unknown` from `/favorites`: before the path step a query got the
+home shell, with no such page on it (code review of #852; `e2e:layout` section 8,
+`--offline`, taps DOWNLOADED's ALL and loads an ALL list directly). The path step looks the pathname up
 as its own key and never uses `ignoreSearch`: the pages cache also holds RSC
 payloads (`?_rsc=`), and one of those is not a document.
 

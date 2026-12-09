@@ -204,10 +204,10 @@ self.addEventListener('fetch', (event) => {
       // '/?podcast=…' served the shell still lands where the reader meant.
       //
       // Before the shell, the same PATH with no query: a Saved page's ALL N
-      // link is '/favorites?tab=music&split=feeds', which never matches the
-      // precached '/favorites' exactly, and the home shell has no favorites
-      // list (code review of #852). That page reads its query off
-      // window.location too. By pathname, never with ignoreSearch: PAGES also
+      // link is '/music/saved?list=music&split=feeds', and its unknown-type
+      // line '/favorites?tab=~unknown'; neither matches the precached
+      // document exactly, and the home shell has neither page (code review of
+      // #852). Both pages read their query in the browser. By pathname, never with ignoreSearch: PAGES also
       // holds RSC payloads ('?_rsc='), and one of those is not a document.
       if (request.mode === 'navigate') {
         const page = url.search ? await caches.match(url.pathname) : undefined;

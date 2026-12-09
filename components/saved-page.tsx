@@ -1,7 +1,8 @@
 'use client';
 
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { Suspense, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import { clearShowSelection, useApp } from '@/lib/store';
 import { savedSide } from '@/lib/tabs';
 import { downloadSection } from '@/lib/util';
@@ -9,15 +10,21 @@ import { downloadManager } from '@/lib/downloads/download-manager';
 import { useDownloadsVersion } from '@/lib/downloads/use-downloads';
 import { dbRowToPodcast, type DownloadRecord } from '@/lib/downloads/downloads-db';
 import { useDeviceFavorites, deviceFavoritePodcast } from '@/lib/device-favorites';
-import { displayImage, displayMedium, lacksMediumOrImage, useParentFeeds } from '@/lib/use-parent-media';
+import { displayImage, displayMedium, lacksMediumOrImage, useParentFeedsState } from '@/lib/use-parent-media';
 import { useArtistFollows } from '@/lib/use-artist-follows';
-import { useListHandoff } from '@/lib/use-list-handoff';
+import { useListHandoff, type ShowOrigin } from '@/lib/use-list-handoff';
 import { useOnline } from '@/lib/use-online';
 import { crossSplitLabel, groupByMedium } from '@/components/lists/grouping';
 import { sortFavorites } from '@/components/lists/favorites';
 import { PodcastCover } from '@/components/podcast-cover';
 import { FavoritesSyncNotice } from '@/components/favorites-sync-notice';
-import { DownloadRow, useDownloadCovers } from '@/components/downloads-page';
+import {
+  DeleteAfterPlaySwitch,
+  DownloadRow,
+  DownloadSectionBlock,
+  DownloadsReadError,
+  useDownloadCovers,
+} from '@/components/downloads-page';
 import type { DeviceFavorite, FavoriteEpisode, FavoritePodcast, Podcast } from '@/lib/types';
 
 /**
@@ -33,14 +40,22 @@ import type { DeviceFavorite, FavoriteEpisode, FavoritePodcast, Podcast } from '
  *   how many in one line that links to All favorites.
  * - **The sections are `/favorites`' own (medium, half) pairs**, built by the
  *   same `groupByMedium` over the same rows (device-only playlists included, an
- *   item grouped by its parent's medium), so `N` here is the number `/favorites`
- *   shows under the filter `ALL N →` opens (`?tab=&split=`, applied once there).
+ *   item grouped by its parent's medium), so `N` is the number `/favorites`
+ *   counts under that filter too.
+ * - **`ALL N →` opens that section's whole list ON THIS PAGE**:
+ *   `?list=<medium key>&split=feeds|items`, or `?list=downloaded` (Chad,
+ *   2026-12-08: "When I click all albums it should go to a page that just has
+ *   the albums and not the old library page"). Same route, so the Music or
+ *   Podcasts tab and the Saved switch stay lit, and offline the worker serves
+ *   the precached document by its path (app/sw.js). The query is read, compared
+ *   with the keys the rows make, and never stored or echoed.
  * - **It renders and links, and writes nothing.** No heart: `/favorites` and the
  *   show page publish the shared kind:10333 event, and a third writer is how a
- *   list gets clobbered. A tile opens the show ("← back to saved").
+ *   list gets clobbered. A tile opens the show ("← back to saved", or "← back
+ *   to albums" from a whole list).
  * - **DOWNLOADED never waits for the favorites read**, and offline it comes
  *   first (Chad: "Offline: Music and Podcasts open Saved with Downloaded first").
- *   It draws `/downloads`' own row, cover and play path, never a copy.
+ *   It draws `/downloads`' own row, section, cover and play path, never a copy.
  */
 export type SavedSide = 'music' | 'podcasts';
 
@@ -59,34 +74,95 @@ const CHIPS = 8;
 type FeedRow = FavoritePodcast | DeviceFavorite;
 const isDevice = (r: FeedRow): r is DeviceFavorite => !('podcastGuid' in r);
 
+/** One section's whole list, named by the address. */
+export type SavedList = { kind: 'downloaded' } | { kind: 'feeds' | 'items'; medium: string };
+
+/**
+ * `?list=` and `?split=` as a list, or `null` for the Saved page itself. Any
+ * medium key is taken as it is: it is only compared with the keys
+ * `groupByMedium` makes, so a value that matches none draws "nothing here",
+ * never the value.
+ */
+export function parseSavedList(list: string | null, split: string | null): SavedList | null {
+  if (!list || list.length > 64) return null;
+  if (list === 'downloaded') return { kind: 'downloaded' };
+  return split === 'feeds' || split === 'items' ? { kind: split, medium: list } : null;
+}
+
+/** The address of one section's whole list: the ALL link and the show's way back. */
+export function savedListHref(side: SavedSide, list: SavedList): string {
+  const base = ORIGIN[side].path;
+  return list.kind === 'downloaded'
+    ? `${base}?list=downloaded`
+    : `${base}?list=${encodeURIComponent(list.medium)}&split=${list.kind}`;
+}
+
+/**
+ * The page, or one of its lists. `useSearchParams` needs a Suspense boundary
+ * on a static page (`next build` fails without it), so this one wraps the
+ * content only: the header and the switch stay in the prerendered document.
+ */
 export function SavedPage({ side }: { side: SavedSide }) {
+  return (
+    <Suspense fallback={<p className="text-muted text-sm">loading your favorites…</p>}>
+      <SavedRoute side={side} />
+    </Suspense>
+  );
+}
+
+function SavedRoute({ side }: { side: SavedSide }) {
+  const params = useSearchParams();
+  const list = parseSavedList(params.get('list'), params.get('split'));
+  if (!list) return <SavedOverview side={side} />;
+  if (list.kind === 'downloaded') return <SavedDownloadedList side={side} />;
+  // Keyed, so going from one list to another starts it fresh.
+  return <SavedListPage key={`${list.medium}|${list.kind}`} side={side} list={list} />;
+}
+
+const noSubscribe = () => () => {};
+/**
+ * False while React hydrates the prerendered page, true on every render after
+ * and on a mount by client navigation. The store hydrates from storage at
+ * module scope: `{}` on the server, full on the client, so nothing from it
+ * renders before this (see /favorites). Unlike a `mounted` effect, a list
+ * reached by the show's BACK draws in its first commit, so the browser can put
+ * the reader back where they were in a long list.
+ */
+function useHydrated(): boolean {
+  return useSyncExternalStore(noSubscribe, () => true, () => false);
+}
+
+type Section = {
+  key: string;
+  medium: string;
+  kind: 'feeds' | 'items';
+  heading: string;
+  feeds?: FeedRow[];
+  items?: FavoriteEpisode[];
+};
+
+/** What both the page and a whole list read: the sections, from one grouping. */
+function useSavedLibrary(side: SavedSide) {
   const favorites = useApp((s) => s.favorites);
   const favoriteEpisodes = useApp((s) => s.favoriteEpisodes);
-  const identity = useApp((s) => s.identity);
-  const npub = identity?.npub ?? null;
+  const npub = useApp((s) => s.identity?.npub ?? null);
   // The `checking` rule of /favorites: signed in and the relay read has not
   // answered. Signed out, the local list IS the library.
   const checking = useApp((s) => !!s.identity && (s.favoritesSync === 'idle' || s.favoritesSync === 'loading'));
-  const online = useOnline();
-  const { openFeed, openItem } = useListHandoff(ORIGIN[side]);
-  // The store hydrates from storage at module scope: `{}` on the server, full
-  // on the client. Nothing from it renders before mount (see /favorites).
-  const [mounted, setMounted] = useState(false);
-  useEffect(() => setMounted(true), []);
+  const hydrated = useHydrated();
 
   const feedRows = useMemo(() => Object.values(favorites), [favorites]);
   const itemRows = useMemo(() => Object.values(favoriteEpisodes), [favoriteEpisodes]);
   const deviceFavs = useDeviceFavorites(npub);
   const deviceRows = useMemo(() => Object.values(deviceFavs), [deviceFavs]);
-  const parents = useParentFeeds(itemRows, lacksMediumOrImage);
-  const follows = useArtistFollows(npub);
+  const { parents, settled: parentsSettled } = useParentFeedsState(itemRows, lacksMediumOrImage);
 
   const sections = useMemo(() => {
     const feeds = groupByMedium<FeedRow>([...feedRows, ...deviceRows], (r) => r.medium);
     const items = groupByMedium(itemRows, (r) => displayMedium(r, parents));
     const mine = <T,>(gs: { key: string; label: string; rows: T[] }[]) =>
       gs.filter((g) => g.key !== '~unknown' && savedSide(g.key) === side);
-    const out: { key: string; medium: string; kind: 'feeds' | 'items'; heading: string; feeds?: FeedRow[]; items?: FavoriteEpisode[] }[] = [];
+    const out: Section[] = [];
     for (const g of mine(feeds)) {
       if (g.key === 'publisher') continue; // the ARTISTS chips below
       const heading = g.key === 'musicl' ? 'playlists' : crossSplitLabel(g.key, g.label, 'feeds');
@@ -101,6 +177,15 @@ export function SavedPage({ side }: { side: SavedSide }) {
     const order = (s: { medium: string; kind: string }) => media.indexOf(s.medium) * 2 + (s.kind === 'items' ? 1 : 0);
     return out.sort((x, y) => order(x) - order(y));
   }, [feedRows, deviceRows, itemRows, parents, side]);
+
+  return { npub, checking, hydrated, feedRows, itemRows, parents, parentsSettled, sections };
+}
+
+function SavedOverview({ side }: { side: SavedSide }) {
+  const { npub, checking, hydrated, feedRows, itemRows, parents, sections } = useSavedLibrary(side);
+  const online = useOnline();
+  const { openFeed, openItem } = useListHandoff(ORIGIN[side]);
+  const follows = useArtistFollows(npub);
 
   const artists = useMemo(() => {
     if (side !== 'music') return [];
@@ -143,7 +228,7 @@ export function SavedPage({ side }: { side: SavedSide }) {
       <FavoritesSyncNotice />
       <div className="mt-6 space-y-8">
         {!online && downloads}
-        {!mounted ? (
+        {!hydrated ? (
           <p className="text-muted text-sm">loading your favorites…</p>
         ) : !anything ? (
           checking ? <p className="text-muted text-sm">loading your favorites…</p> : (
@@ -164,22 +249,16 @@ export function SavedPage({ side }: { side: SavedSide }) {
                 id={s.key}
                 heading={s.heading}
                 count={(s.feeds ?? s.items ?? []).length}
-                allHref={`/favorites?tab=${encodeURIComponent(s.medium)}&split=${s.kind}`}
+                allHref={savedListHref(side, { kind: s.kind, medium: s.medium })}
               >
-                {s.feeds ? (
-                  <FeedTiles rows={s.feeds} onOpen={openFeed} />
-                ) : s.medium === 'music' ? (
-                  <ItemTiles rows={s.items ?? []} parents={parents} onOpen={openItem} />
-                ) : (
-                  <ItemRows rows={s.items ?? []} parents={parents} onOpen={openItem} />
-                )}
+                <SectionBody section={s} parents={parents} onOpenFeed={openFeed} onOpenItem={openItem} />
               </SavedSection>
             ))}
             {artists.length > 0 && <ArtistChips artists={artists} onOpen={openFeed} />}
           </>
         )}
         {online && downloads}
-        {mounted && unknown > 0 && (
+        {hydrated && unknown > 0 && (
           <p data-saved-unknown={unknown} className="text-muted text-sm">
             {unknown === 1 ? '1 favorite has' : `${unknown} favorites have`} no known type yet, so neither Music nor Podcasts lists {unknown === 1 ? 'it' : 'them'}.{' '}
             <Link href="/favorites?tab=~unknown" className="underline underline-offset-2 hover:text-bone">See {unknown === 1 ? 'it' : 'them'} in All favorites</Link>
@@ -191,6 +270,121 @@ export function SavedPage({ side }: { side: SavedSide }) {
           </Link>
         </p>
       </div>
+    </div>
+  );
+}
+
+/** A section's tiles or rows: the first few on the page, every one on its list. */
+function SectionBody({ section, parents, onOpenFeed, onOpenItem, all = false }: {
+  section: Section;
+  parents: ReadonlyMap<string, { medium?: string; image?: string }>;
+  onOpenFeed: (p: Podcast) => void;
+  onOpenItem: (ep: FavoriteEpisode) => Promise<void>;
+  all?: boolean;
+}) {
+  if (section.feeds) return <FeedTiles rows={section.feeds} onOpen={onOpenFeed} all={all} />;
+  const items = section.items ?? [];
+  return section.medium === 'music'
+    ? <ItemTiles rows={items} parents={parents} onOpen={onOpenItem} all={all} />
+    : <ItemRows rows={items} parents={parents} onOpen={onOpenItem} all={all} />;
+}
+
+/** "← saved", above a whole list: the same look as the `ALL N →` that opened it. */
+function BackToSaved({ side }: { side: SavedSide }) {
+  return (
+    <Link
+      href={ORIGIN[side].path}
+      data-saved-back
+      aria-label={side === 'music' ? 'Back to Music › Saved' : 'Back to Podcasts › Saved'}
+      className="inline-flex min-h-6 items-center font-mono text-xs uppercase tracking-widest text-bolt hover:underline"
+    >
+      ← saved
+    </Link>
+  );
+}
+
+/**
+ * Where the reader was on a whole list when a tile opened its show: MODULE
+ * STATE, as /demu keeps its place (lib/demu-view.ts). It survives the trip to
+ * the show and back, and a reload starts fresh. Saved at the press, because by
+ * unmount the router may already have scrolled; an ALL press clears it, so a
+ * list opened anew starts at its top.
+ */
+let listScroll: { path: string; y: number } | null = null;
+
+/** The heading a list's address names before its rows are in, for the keys every library has. */
+function knownHeading(list: { kind: 'feeds' | 'items'; medium: string }): string | null {
+  if (list.medium === 'musicl' && list.kind === 'feeds') return 'playlists';
+  if (list.medium === 'music' || list.medium === 'podcast') return crossSplitLabel(list.medium, list.medium, list.kind);
+  return null;
+}
+
+/**
+ * One section's whole list: every album (or single, playlist, show, episode),
+ * newest first, as the section draws them, with no filter, sort or tabs (Chad,
+ * 2026-12-08: "a page that just has the albums"). "Nothing here" is a claim, so
+ * it waits for the favorites read and for the parent feeds that place a single.
+ */
+function SavedListPage({ side, list }: { side: SavedSide; list: { kind: 'feeds' | 'items'; medium: string } }) {
+  const { checking, hydrated, parents, parentsSettled, sections } = useSavedLibrary(side);
+  const section = sections.find((s) => s.medium === list.medium && s.kind === list.kind);
+  const heading = section?.heading ?? knownHeading(list);
+  const path = savedListHref(side, list);
+  // One object per list (`useListHandoff` wants it stable): the show's back
+  // control returns HERE, with this query, and names the list.
+  const origin = useMemo<ShowOrigin>(() => ({ path, label: heading ?? ORIGIN[side].label }), [path, heading, side]);
+  const handoff = useListHandoff(origin);
+  const openFeed = (p: Podcast) => {
+    listScroll = { path, y: window.scrollY };
+    handoff.openFeed(p);
+  };
+  const openItem = (ep: FavoriteEpisode) => {
+    listScroll = { path, y: window.scrollY };
+    return handoff.openItem(ep);
+  };
+  const count = section ? (section.feeds ?? section.items ?? []).length : 0;
+  const settled = hydrated && !checking && parentsSettled;
+  const drawn = !!section && hydrated;
+
+  // Back from a show: the same place, once the tiles are on screen.
+  useEffect(() => {
+    if (!drawn || listScroll?.path !== path) return;
+    const { y } = listScroll;
+    listScroll = null;
+    requestAnimationFrame(() => window.scrollTo(0, y));
+  }, [drawn, path]);
+
+  return (
+    // `data-saved-list` names the section the ROWS made, never the address's
+    // value: one that matches nothing is not written anywhere on the page.
+    // Both attributes follow `drawn`, which is false on the server AND in the
+    // hydration render: React does not patch an attribute that differs only at
+    // hydration, so one keyed on `section` (the store is read in the first
+    // client render) stayed "none" on a direct load.
+    <div data-saved-page={side} data-saved-list={drawn ? `${section.medium}|${section.kind}` : 'none'} data-saved-count={drawn ? count : undefined}>
+      <BackToSaved side={side} />
+      <h1 className="headline text-3xl sm:text-5xl mt-3">{heading ?? 'saved'}<span className="text-bolt">.</span></h1>
+      {/* In every state, as on the Saved page: a degraded read (relays down,
+          a private half not opened) must say so over "Nothing saved here
+          now.", not only over a drawn list. */}
+      <FavoritesSyncNotice />
+      {drawn ? (
+        <>
+          <p className="text-muted text-sm mt-2">{count === 1 ? '1 saved.' : `${count} saved, newest first.`}</p>
+          <div className="mt-6">
+            <SectionBody section={section} parents={parents} onOpenFeed={openFeed} onOpenItem={openItem} all />
+          </div>
+        </>
+      ) : !settled ? (
+        <p className="text-muted text-sm mt-6">loading your favorites…</p>
+      ) : (
+        <div className="card p-6 mt-6">
+          <p className="font-display text-xl">Nothing saved here now.</p>
+          <p className="text-muted text-sm mt-2">
+            <Link href={ORIGIN[side].path} className="underline underline-offset-2 hover:text-bone">Saved</Link> lists what you favorited.
+          </p>
+        </div>
+      )}
     </div>
   );
 }
@@ -218,6 +412,7 @@ function SavedSection({ id, heading, count, allHref, allLabel, children }: {
         </h2>
         <Link
           href={allHref}
+          onClick={() => { listScroll = null; }}
           data-saved-all
           // Every section's link reads "ALL N →"; the name says which list.
           aria-label={allLabel ? undefined : `All ${count} ${heading}`}
@@ -231,22 +426,33 @@ function SavedSection({ id, heading, count, allHref, allLabel, children }: {
   );
 }
 
-function Tile({ title, image, artwork, seed, onOpen }: {
+/** The page's tile grid (one row) and a whole list's (every tile, a larger cover on a phone). */
+const GRID = {
+  some: 'grid grid-cols-4 lg:grid-cols-8 gap-3',
+  all: 'grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-x-3 gap-y-4',
+};
+
+function Tile({ title, sub, image, artwork, seed, onOpen, all }: {
   title: string;
+  /** The artist or album under the title, on a whole list. */
+  sub?: string;
   image?: string | null;
   artwork?: string | null;
   seed: string;
   onOpen?: () => void;
+  all: boolean;
 }) {
   const body = (
     <>
       <PodcastCover image={image} artwork={artwork} title={title} seed={seed} className="w-full aspect-square" />
       <span className="mt-1.5 block text-xs font-display leading-tight line-clamp-2 break-words">{title}</span>
+      {all && sub && <span className="mt-0.5 block text-[11px] text-muted truncate">{sub}</span>}
     </>
   );
   return (
-    // The 5th to 8th tile show from `lg` only: one row of four on a phone.
-    <li className="min-w-0 [&:nth-child(n+5)]:hidden lg:[&:nth-child(n+5)]:block">
+    // On the page, the 5th to 8th tile show from `lg` only: one row of four on
+    // a phone. A whole list shows every tile.
+    <li className={all ? 'min-w-0' : 'min-w-0 [&:nth-child(n+5)]:hidden lg:[&:nth-child(n+5)]:block'}>
       {onOpen ? (
         <button type="button" onClick={onOpen} className="block w-full text-left hover:opacity-90">{body}</button>
       ) : (
@@ -256,15 +462,17 @@ function Tile({ title, image, artwork, seed, onOpen }: {
   );
 }
 
-function FeedTiles({ rows, onOpen }: { rows: FeedRow[]; onOpen: (p: Podcast) => void }) {
-  const fav = sortFavorites(rows.filter((r): r is FavoritePodcast => !isDevice(r)), 'recent');
-  const shown: FeedRow[] = [...fav, ...rows.filter(isDevice)].slice(0, TILES);
+function FeedTiles({ rows, onOpen, all }: { rows: FeedRow[]; onOpen: (p: Podcast) => void; all: boolean }) {
+  // One order for both kinds: a playlist saved on this device only carries
+  // `addedAt` too, so "newest first" holds across the whole list.
+  const ordered: FeedRow[] = sortFavorites(rows, 'recent');
+  const shown = all ? ordered : ordered.slice(0, TILES);
   return (
-    <ul className="grid grid-cols-4 lg:grid-cols-8 gap-3">
+    <ul className={all ? GRID.all : GRID.some}>
       {shown.map((r) => {
         if (isDevice(r)) {
           const p = deviceFavoritePodcast(r);
-          return <Tile key={r.feedUrl} title={p.title || r.feedUrl} image={p.image} seed={r.feedUrl} onOpen={() => onOpen(p)} />;
+          return <Tile key={r.feedUrl} title={p.title || r.feedUrl} sub={p.author} image={p.image} seed={r.feedUrl} onOpen={() => onOpen(p)} all={all} />;
         }
         // An entry PI has not answered for (id 0) or a carried private one has
         // no show to open yet: drawn, not pressable.
@@ -273,10 +481,12 @@ function FeedTiles({ rows, onOpen }: { rows: FeedRow[]; onOpen: (p: Podcast) => 
           <Tile
             key={r.podcastGuid}
             title={r.title || 'Not found yet'}
+            sub={r.author}
             image={r.image}
             artwork={r.artwork}
             seed={r.podcastGuid}
             onOpen={live ? () => onOpen(toPodcast(r)) : undefined}
+            all={all}
           />
         );
       })}
@@ -284,35 +494,41 @@ function FeedTiles({ rows, onOpen }: { rows: FeedRow[]; onOpen: (p: Podcast) => 
   );
 }
 
-function ItemTiles({ rows, parents, onOpen }: {
+function ItemTiles({ rows, parents, onOpen, all }: {
   rows: FavoriteEpisode[];
-  parents: ReturnType<typeof useParentFeeds>;
+  parents: ReadonlyMap<string, { medium?: string; image?: string }>;
   onOpen: (ep: FavoriteEpisode) => Promise<void>;
+  all: boolean;
 }) {
-  const shown = sortFavorites(rows, 'recent').slice(0, TILES);
+  const sorted = sortFavorites(rows, 'recent');
+  const shown = all ? sorted : sorted.slice(0, TILES);
   return (
-    <ul className="grid grid-cols-4 lg:grid-cols-8 gap-3">
+    <ul className={all ? GRID.all : GRID.some}>
       {shown.map((r) => (
         <Tile
           key={`${r.feedGuid}|${r.itemGuid}`}
           title={r.title || r.podcastTitle || 'Not found yet'}
+          sub={r.title ? r.podcastTitle : undefined}
           image={displayImage(r, parents)}
           seed={r.itemGuid}
           onOpen={r.feedGuid ? () => void onOpen(r) : undefined}
+          all={all}
         />
       ))}
     </ul>
   );
 }
 
-function ItemRows({ rows, parents, onOpen }: {
+function ItemRows({ rows, parents, onOpen, all }: {
   rows: FavoriteEpisode[];
-  parents: ReturnType<typeof useParentFeeds>;
+  parents: ReadonlyMap<string, { medium?: string; image?: string }>;
   onOpen: (ep: FavoriteEpisode) => Promise<void>;
+  all: boolean;
 }) {
-  const shown = sortFavorites(rows, 'recent').slice(0, ROWS);
+  const sorted = sortFavorites(rows, 'recent');
+  const shown = all ? sorted : sorted.slice(0, ROWS);
   return (
-    <ul className="space-y-2">
+    <ul className={all ? 'space-y-2 md:space-y-0 md:grid md:grid-cols-2 md:gap-2' : 'space-y-2'}>
       {shown.map((r) => {
         const title = r.title || 'Not found yet';
         const body = (
@@ -380,33 +596,44 @@ function ArtistChips({ artists, onOpen }: {
   );
 }
 
+/** This side's finished downloads, read as `/downloads` reads them. */
+function useSideDownloads(side: SavedSide) {
+  useDownloadsVersion();
+  const ready = downloadManager.ready();
+  // The read THREW: what is in memory is not what is on disk, so no section
+  // may say "nothing downloaded" (docs/downloads.md).
+  const readError = ready && downloadManager.readError();
+  const rows = downloadManager.listDownloads().filter((r) => downloadSection(r.feedMedium) === side);
+  return { ready, readError, rows };
+}
+
 /**
  * This side's downloads, as `/downloads` draws them (`DownloadRow`, its covers
  * from the stored bytes, its play path). Rendered whatever the favorites read is
  * doing: the downloads are on this device. Podcasts keeps its link at 0,
- * because "Delete after playing" is set on `/downloads`.
+ * because its list holds "Delete after playing".
  */
 function SavedDownloads({ side }: { side: SavedSide }) {
-  useDownloadsVersion();
   const play = useApp((s) => s.play);
   const currentEpisode = useApp((s) => s.current?.episode);
   const { openFeed } = useListHandoff(ORIGIN[side]);
-  const ready = downloadManager.ready();
-  const rows = downloadManager.listDownloads().filter((r) => downloadSection(r.feedMedium) === side);
+  const { ready, readError, rows } = useSideDownloads(side);
   const shown = rows.slice(0, ROWS);
   const covers = useDownloadCovers(shown);
   const currentKey = downloadManager.storedKeyFor(currentEpisode);
-  if (ready && rows.length === 0 && side === 'music') return null;
+  if (ready && !readError && rows.length === 0 && side === 'music') return null;
   return (
     <SavedSection
       id={`${side}-downloaded`}
       heading="downloaded"
       count={rows.length}
-      allHref="/downloads"
+      allHref={savedListHref(side, { kind: 'downloaded' })}
       allLabel={rows.length ? undefined : 'downloads'}
     >
       {!ready ? (
         <p className="text-muted text-sm">Reading your downloads…</p>
+      ) : readError && rows.length === 0 ? (
+        <p className="text-muted text-sm">Couldn&apos;t read your downloads.</p>
       ) : rows.length === 0 ? (
         <p className="text-muted text-sm">Nothing downloaded yet. Downloads also has the switch that deletes an episode after it plays.</p>
       ) : (
@@ -424,5 +651,60 @@ function SavedDownloads({ side }: { side: SavedSide }) {
         </ul>
       )}
     </SavedSection>
+  );
+}
+
+const DOWNLOADED_ORIGIN = {
+  music: { path: savedListHref('music', { kind: 'downloaded' }), label: 'downloaded' },
+  podcasts: { path: savedListHref('podcasts', { kind: 'downloaded' }), label: 'downloaded' },
+} as const;
+
+/**
+ * This side's whole DOWNLOADED list: `/downloads`' own section for it
+ * (`DownloadSectionBlock`: grouped by show, its count, size and DELETE), and
+ * on Podcasts the DELETE AFTER PLAYING switch. The unfinished downloads and the
+ * space line stay on `/downloads`, linked at the foot.
+ */
+function SavedDownloadedList({ side }: { side: SavedSide }) {
+  const play = useApp((s) => s.play);
+  const currentEpisode = useApp((s) => s.current?.episode);
+  const { openFeed } = useListHandoff(DOWNLOADED_ORIGIN[side]);
+  const { ready, readError, rows } = useSideDownloads(side);
+  const covers = useDownloadCovers(rows);
+  const currentKey = downloadManager.storedKeyFor(currentEpisode);
+  const readOk = ready && !readError;
+  return (
+    <div data-saved-page={side} data-saved-list="downloaded" data-saved-count={readOk ? rows.length : undefined}>
+      <BackToSaved side={side} />
+      <h1 className="headline text-3xl sm:text-5xl mt-3">downloaded<span className="text-bolt">.</span></h1>
+      <p className="text-muted text-sm mt-2">
+        {side === 'music' ? 'The music on this device. It plays with no connection.' : 'The episodes on this device. They play with no connection.'}
+      </p>
+      <div className="mt-6 space-y-6">
+        {!ready && <p className="text-muted text-sm">Reading your downloads…</p>}
+        {readError && <DownloadsReadError />}
+        {ready && (
+          <DownloadSectionBlock
+            id={side}
+            title={side === 'music' ? 'Music' : 'Podcasts'}
+            noun={side === 'music' ? 'music' : 'podcast'}
+            rows={rows}
+            empty={readOk && rows.length === 0 ? 'Nothing downloaded yet.' : null}
+            covers={covers}
+            currentKey={currentKey}
+            onPlay={play}
+            onShow={(d) => openFeed(dbRowToPodcast(d))}
+            canDelete={readOk}
+          >
+            {side === 'podcasts' && <DeleteAfterPlaySwitch />}
+          </DownloadSectionBlock>
+        )}
+        <p className="border-t border-line pt-4">
+          <Link href="/downloads" data-saved-all-downloads className="inline-flex min-h-6 items-center text-sm underline underline-offset-2 hover:text-bone text-muted">
+            Unfinished downloads and the space they use →
+          </Link>
+        </p>
+      </div>
+    </div>
   );
 }

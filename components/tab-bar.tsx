@@ -118,8 +118,8 @@ import { KbDebug } from './kb-debug';
  * - OFFLINE, Music and Podcasts open their Saved page (`tabHref`): Chad,
  *   "Offline: Music and Podcasts open Saved with Downloaded first".
  * - /favorites and /downloads stay as pages and light no tab: each Saved page
- *   links to both (its ALL → and its footer), and the account menu reaches All
- *   favorites. Downloads left the dock in layout E, the Library tab in layout B.
+ *   links to both (its footer, and DOWNLOADED's list), its ALL → opens a list
+ *   on the Saved page itself, and the account menu reaches All favorites. Downloads left the dock in layout E, the Library tab in layout B.
  *
  * Which tab a route lights is `tabForPath` (lib/tabs.ts, `check:tabs`): a route
  * belongs to a tab at its root or one segment under it, never on a bare prefix,
