@@ -222,7 +222,10 @@ export function EpisodeDetailView() {
     // value block takes no boosts, so its notes are comments; the panel's
     // own heading names both.
     : t === 'boosts' ? (hasValue ? 'Boosts' : 'Comments')
-    : 'Show notes';
+    // The fullscreen player's words for the same panel: ABOUT as a tab, and
+    // "About this episode" standing alone. It was SHOW NOTES here, ABOUT
+    // there (UI review, 2026-12-08), and the shorter tab helps the strip fit.
+    : `About this ${targetWord('item', podcast).toLowerCase()}`;
 
   // COMMENT: the Comments tab, scrolled to its box with the cursor in it. The
   // box needs the episode guid to tag, which is also what gates the tab.
@@ -292,14 +295,16 @@ export function EpisodeDetailView() {
                 that this line acts: a phone has no hover (docs/ui.md, "What
                 makes a control look like a control"). `py-1` makes the
                 target 24px at text-xs (WCAG 2.5.8); it replaces `mt-1`, so the
-                name sits where it did. The accessible name keeps the visible
+                name sits where it did. `.hit-44` makes the touch target 44px
+                tall without moving anything: the title above and the date
+                line below are not controls (UI review, 2026-12-08). The accessible name keeps the visible
                 text and adds the noun, e.g. "Open album that lasts forever".
                 No title, no button: an empty one is a focus stop with no name. */}
             {podcast.title ? (
               <button
                 type="button"
                 onClick={() => backOr({ selectedEpisode: null }, closeEpisode)}
-                className="btn-inline block max-w-full text-left break-words py-1 text-xs sm:text-sm text-muted [@media(hover:hover)]:hover:text-bone"
+                className="btn-inline hit-44 block max-w-full text-left break-words py-1 text-xs sm:text-sm text-muted [@media(hover:hover)]:hover:text-bone"
                 aria-label={`Open ${targetWord('feed', podcast).toLowerCase()} ${podcast.title}`}
               >
                 {podcast.title}
@@ -343,7 +348,12 @@ export function EpisodeDetailView() {
           <button
             type="button"
             onClick={handlePlay}
-            className={`h-11 w-full ${isThisPlaying ? 'btn-bolt-soft' : 'btn'}`}
+            // The player's filled white in every state, PLAY, RESUME and
+            // PAUSE: one look for Play across the app (UI review, 2026-12-08,
+            // finding 5). It was `.btn-bolt-soft`, a yellow outline, while this
+            // episode was the current one, which made BOOST beside it the
+            // stronger of the two. The word already says the state.
+            className="btn h-11 w-full"
             aria-label={isThisPlaying && isPlaying ? 'Pause' : isThisPlaying ? 'Resume' : saved ? `Resume at ${fmt(saved.t)}` : 'Play'}
           >
             {isThisPlaying && isPlaying ? '❚❚ PAUSE' : isThisPlaying ? '▶ RESUME' : saved ? `▶ RESUME ${fmt(saved.t)}` : '▶ PLAY'}
@@ -521,7 +531,7 @@ export function EpisodeDetailView() {
               // <UnderlineTabs> for why it is an underline and not a pill.
               <UnderlineTabs
                 className="mb-4"
-                tabs={infoTabs.map((t) => ({ id: t, label: infoLabel(t) }))}
+                tabs={infoTabs.map((t) => ({ id: t, label: t === 'notes' ? 'About' : infoLabel(t) }))}
                 active={activeInfo}
                 onChange={setInfoTab}
                 idBase={infoTabsId}

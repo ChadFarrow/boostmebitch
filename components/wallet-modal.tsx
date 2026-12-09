@@ -118,6 +118,7 @@ interface Props {
 
 export function WalletModal({ onClose }: Props) {
   const identity = useApp((s) => s.identity);
+  const setSignInOpen = useApp((s) => s.setSignInOpen);
   // A Spark wallet the page-load restore could not open: the picker is the
   // first thing the person sees, so its row says so and the form says why (#304).
   const sparkDidNotOpen = useSyncExternalStore(subscribeSparkFailure, sparkLastFailure, () => null)?.op === 'connect';
@@ -435,22 +436,27 @@ export function WalletModal({ onClose }: Props) {
             const connected = railConnected(rail);
             // Spark encrypts its seed to the user's Nostr key and backs it up to
             // their relays, so it genuinely can't run without an identity — its
-            // connect card would dead-end on the same guard. Disable the row with
-            // a hint instead. NWC/WebLN work fully signed-out.
+            // connect card would dead-end on the same guard. Signed out, the row
+            // OPENS SIGN IN instead (UI review, 2026-12-08, finding 14: a
+            // disabled row with a pink hint looked pressable and did nothing,
+            // and Spark is the easiest wallet for a new listener). Sign in opens
+            // ON TOP of this sheet, which stays mounted, so after the sign-in
+            // the same picker is there with this row live (or, when the account
+            // has a Spark backup, the restore flips it to the connected card).
+            // It is never a close-then-open: since #617 the close's history
+            // step would close the new modal. NWC/WebLN work fully signed-out.
             const needsNostr = rail === 'spark' && !identity;
             return (
               <button
                 key={rail}
-                onClick={() => handlePickerClick(rail, switching)}
-                disabled={needsNostr}
-                className={`w-full text-left card p-3 transition ${
-                  needsNostr ? 'opacity-50 cursor-not-allowed' : 'hover:border-bone/40'
-                }`}
+                onClick={() => (needsNostr ? setSignInOpen(true) : handlePickerClick(rail, switching))}
+                data-needs-nostr={needsNostr || undefined}
+                className="w-full text-left card p-3 transition hover:border-bone/40"
               >
                 <div className="text-sm font-medium">
                   {icon} {title}
                   {needsNostr && (
-                    <span className="ml-2 text-[11px] text-nostr">◆ Sign in with Nostr</span>
+                    <span className="ml-2 text-[11px] text-nostr">◆ Sign in with Nostr first →</span>
                   )}
                   {rail === 'spark' && !needsNostr && !connected && sparkDidNotOpen && (
                     <span className="ml-2 text-[11px] text-nostr" data-spark-did-not-open>did not open · tap for why</span>

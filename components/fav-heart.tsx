@@ -55,6 +55,18 @@ function heartClasses(isFav: boolean, size: Size) {
   }`;
 }
 
+/**
+ * What a feed heart's name says it saves: "Favorite album" on an album row, not
+ * "Favorite podcast" (UI review, 2026-12-08). `targetWord`'s word, with SHOW
+ * read as "podcast", the word these hearts always used for a show.
+ */
+function heartLabel(podcast: Pick<Podcast, 'medium'>): string {
+  // `targetWord` reads the medium alone, so a stored favorite (no full Podcast
+  // yet) gets the same word as the feed it names.
+  const w = targetWord('feed', podcast as Podcast);
+  return w === 'SHOW' ? 'podcast' : w.toLowerCase();
+}
+
 function HeartButton({
   isFav,
   size,
@@ -268,7 +280,7 @@ function GuidFavHeart({ podcast, size, nameTarget }: { podcast: Podcast; size: S
       size={size}
       synced={!!identity}
       onToggle={toggle}
-      label="podcast"
+      label={heartLabel(podcast)}
       word={nameTarget ? targetWord('feed', podcast) : undefined}
     />
   );
@@ -503,7 +515,7 @@ export function FavFeedRowHeart({
   }
 
   return (
-    <HeartButton isFav={isFav} size={size} synced={!!identity} onToggle={toggle} label="podcast" />
+    <HeartButton isFav={isFav} size={size} synced={!!identity} onToggle={toggle} label={heartLabel(favorite)} />
   );
 }
 

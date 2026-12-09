@@ -196,10 +196,16 @@ function ValueBlockDetails({ value }: { value: ValueBlock }) {
 
 type RowValueState = 'reading' | 'none' | 'unread';
 
-function rowBoostLabel(state: RowValueState | undefined): string {
+/**
+ * The row BOOST's name. It says TRACK on an album or a playlist and EPISODE on
+ * a show (a podcast's row read "Boost this track": UI review, 2026-12-08), and
+ * it carries the row's title, so each row's BOOST has its own name and none is
+ * the episode page's "Boost this episode".
+ */
+function rowBoostLabel(state: RowValueState | undefined, asTracks: boolean, title: string): string {
   if (state === 'reading') return 'Checking for a value block…';
   if (state === 'unread') return 'Could not read the value block — press to try again';
-  return 'Boost this track';
+  return `Boost this ${asTracks ? 'track' : 'episode'}: ${title}`;
 }
 
 export function EpisodeList({
@@ -777,7 +783,10 @@ export function EpisodeList({
                 <button
                   type="button"
                   onClick={() => setValueOpen((v) => !v)}
-                  className="stamp text-bolt border-bolt/60 hover:bg-bolt/10 transition cursor-pointer"
+                  // `min-h-6`: 24px (WCAG 2.5.8); it was 21 (UI review, 2026-12-08).
+                  // Not 44: on an album it sits 8px under ♡ ARTIST and 12px over
+                  // BOOST, so a larger hit area would take a strip of each.
+                  className="stamp min-h-6 text-bolt border-bolt/60 hover:bg-bolt/10 transition cursor-pointer"
                   aria-expanded={valueOpen}
                   title={valueOpen ? 'Hide split details' : 'Show split details'}
                 >
@@ -1201,7 +1210,7 @@ export function EpisodeList({
                       <span className="text-nostr">💬 discussion</span>
                     ) : null}
                     {e.valueTimeSplits?.length ? (
-                      <span className="text-bolt">⚡ {e.valueTimeSplits.length} tracks</span>
+                      <span className="text-bolt">⚡ {e.valueTimeSplits.length} {e.valueTimeSplits.length === 1 ? 'track' : 'tracks'}</span>
                     ) : null}
                   </div>
                 ) : null}
@@ -1220,9 +1229,12 @@ export function EpisodeList({
                   type="button"
                   onClick={(ev) => { ev.stopPropagation(); void boostRow(e); }}
                   disabled={rowValue[e.id] === 'reading'}
-                  className="btn-bolt btn-compact self-center flex-shrink-0 min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0"
-                  title={rowBoostLabel(rowValue[e.id])}
-                  aria-label={rowBoostLabel(rowValue[e.id])}
+                  // The quiet .btn-bolt-soft, not the filled .btn-bolt: this
+                  // BOOST repeats on every row, and the show's BOOST and the
+                  // player's are the filled ones (UI review, 2026-12-08).
+                  className="btn-bolt-soft btn-compact self-center flex-shrink-0 min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0"
+                  title={rowBoostLabel(rowValue[e.id], asTracks, e.title)}
+                  aria-label={rowBoostLabel(rowValue[e.id], asTracks, e.title)}
                 >
                   <BoltIcon />
                   <span className="hidden sm:inline">BOOST</span>
