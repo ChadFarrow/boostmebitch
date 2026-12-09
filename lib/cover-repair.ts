@@ -16,7 +16,7 @@
 //   address is dead too must not ask again on every render.
 // - NOT OFFLINE (`navigator.onLine === false`) and not while the PI breaker is
 //   open: every cover fails then, and none of them is dead. Neither case marks
-//   the guid, so it is asked once the network is back.
+//   the guid, so the cover's next mount (a page opened again) asks.
 // - BOUNDED: at most SESSION_CAP guids a session, PI_FANOUT at a time. An art
 //   host that is down fails a whole list at once; that must not become one
 //   `/api/by-guid` request per tile.
