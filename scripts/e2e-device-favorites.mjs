@@ -198,7 +198,7 @@ for (const [width, size] of [['390', phone], ['1280', desktop]]) {
     label: 'Favorite playlist on this device',
     title: 'Favorite on this device (until Podcast Index lists this playlist)',
   });
-  t.equal(`${width}: a playlist PI holds keeps the ordinary heart`, (await heartState('E2E in PI'))?.label, 'Favorite podcast');
+  t.equal(`${width}: a playlist PI holds keeps the ordinary heart`, (await heartState('E2E in PI'))?.label, 'Favorite playlist');
   await rowsReady('E2E album not in PI');
   t.equal(`${width}: a not-in-PI feed that is no playlist has no heart`, await heartState('E2E album not in PI'), null);
   const [sw, cw] = await overflow();
