@@ -1574,7 +1574,7 @@ export function FullscreenPlayer({
       <h1 className="font-display text-2xl lg:text-3xl leading-tight">{episode.title}</h1>
       <p className="text-sm text-muted mt-1.5">{podcast.title}</p>
       {authorLine(podcast.title, podcast.author) && (
-        <p className="text-xs text-muted/70 mt-0.5">{authorLine(podcast.title, podcast.author)}</p>
+        <p className="text-xs text-muted mt-0.5">{authorLine(podcast.title, podcast.author)}</p>
       )}
       {withErr && audioErr && (
         <p className="text-xs text-nostr mt-2 break-words">⚠ {audioErr}</p>
@@ -1988,7 +1988,7 @@ export function FullscreenPlayer({
                   <p className="text-sm text-muted mt-1">{podcast.title}</p>
                 )}
                 {authorLine(podcast.title, podcast.author) && (
-                  <p className="text-xs text-muted/70 mt-0.5">{authorLine(podcast.title, podcast.author)}</p>
+                  <p className="text-xs text-muted mt-0.5">{authorLine(podcast.title, podcast.author)}</p>
                 )}
               </div>
               {/* Play/pause now lives on the video; prev/next aren't meaningful

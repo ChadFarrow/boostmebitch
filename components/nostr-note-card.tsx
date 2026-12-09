@@ -555,13 +555,17 @@ function NoteCardImpl({
 
         {images.length > 0 && (
           <div className="mt-2 flex flex-col gap-2">
-            {images.map((src) => (
+            {images.map((src, i) => (
               <a
                 key={src}
                 href={src}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="block"
+                // The image inside is `alt=""` (decoration: the note's text says
+                // what it is), so without a name a screen reader read only the
+                // address (WCAG 2.4.4, UI review, 2026-12-08).
+                aria-label={images.length > 1 ? `Open picture ${i + 1} of ${images.length} in a new tab` : 'Open picture in a new tab'}
               >
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
