@@ -16,6 +16,11 @@ const PAGES = [
 
 export type LibraryPage = (typeof PAGES)[number]['id'];
 
+/**
+ * NOT PINNED, unlike the Music and Podcasts switches: `/favorites` pins its own
+ * "Go to section" row under the app header, and a second pinned row there
+ * would cover it (`e2e:layout` section 12).
+ */
 export function LibraryNav({ active }: { active: LibraryPage }) {
-  return <SectionNav label="Library" pages={PAGES} active={active} />;
+  return <SectionNav label="Library" pages={PAGES} active={active} pin={false} />;
 }
