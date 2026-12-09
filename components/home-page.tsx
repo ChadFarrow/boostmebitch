@@ -13,7 +13,7 @@ import Link from 'next/link';
 import { demuView } from '@/lib/demu-view';
 import { useApp } from '@/lib/store';
 import { guidAnsweredMissing, loadEpisodeFromFeed, loadFeed, loadPlaylistPage, resolvePodcastByGuid, piMaybeUp, tripPiBreaker } from '@/lib/podcast-meta';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { SEARCH_TYPES, isMusicMedium, isPlaylistMedium, linkedShowGuid, readPlaylistParam } from '@/lib/util';
 import type { SearchType } from '@/lib/util';
 
@@ -23,6 +23,20 @@ import { communityStoreOff } from '@/lib/community/client';
 import type { Podcast } from '@/lib/types';
 import { NO_SELECTION, applyStoreView, backOr, currentEntryView, stepBackToOrigin, syncEntry, viewForEntry } from '@/lib/view-history';
 import type { HomeView } from '@/lib/view-history';
+import { DETAIL_PATHS, tabHref } from '@/lib/tabs';
+import type { DetailTab } from '@/lib/tabs';
+
+/**
+ * Where the show page's back control returns on a detail route when no page
+ * handed the show over: a reload (the origin is not in the URL), a link to the
+ * detail route itself, or a show opened in place from a podroll card, which
+ * clears the origin (`selectPodcast`). The tab's own first page, never "← back
+ * to results": a detail route has no results list.
+ */
+const TAB_ORIGIN: Record<DetailTab, { path: string; label: string }> = {
+  music: { path: tabHref('music', true), label: 'music' },
+  podcasts: { path: tabHref('podcasts', true), label: 'podcasts' },
+};
 
 /**
  * The three heavy surfaces this page can show but usually does not, split out
@@ -72,7 +86,19 @@ function arrivalNamesShow(search: string): boolean {
   return !!(linkedShowGuid((k) => p.get(k)) || p.get('feed') || readPlaylistParam(p.get('playlist')));
 }
 
-export function HomePage() {
+/**
+ * `tab`: this page is a tab's DETAIL ROUTE (`/music/view`, `/podcasts/view`;
+ * `DETAIL_PATHS` in lib/tabs.ts), where a show opened from a Music or a
+ * Podcasts page lands (UI review finding 1, 2026-12-08). The views, the store,
+ * the URL mirror and the history are `/`'s, under another path. What it leaves
+ * out: the home hero, the search, the publisher aside and the Nostr feed, so
+ * the show starts under the header and the dock keeps that tab lit
+ * (`tabForPath`). It never shows an empty view: the mirror writes none, and a
+ * mount with nothing to show replaces itself with the tab's first page.
+ */
+export function HomePage({ tab }: { tab?: DetailTab } = {}) {
+  /** The path this page draws its views on: `/`, or the tab's detail route. */
+  const ownPath = tab ? DETAIL_PATHS[tab] : '/';
   const [feeds, setFeeds] = useState<Podcast[]>([]);
   const [loading, setLoading] = useState(false);
   const [query, setQuery] = useState('');
@@ -212,8 +238,21 @@ export function HomePage() {
    * otherwise sit in the address bar attached to a different episode), so a live
    * read races a rewrite that is now guaranteed to erase the parameter.
    */
+  //
+  // **Read from the router while a client navigation is still on its way in.**
+  // Next writes the new address in an insertion effect AFTER this render, so a
+  // page reached by a push renders with the OLD `window.location`. On `/` that
+  // never mattered (no other page carried show params); with the detail
+  // routes it does: Home from `/music/view?album=X` rendered `/` with
+  // `?album=X` and reopened the album there. `routerSearch` is the address
+  // being rendered, so a push with a query (`/music/view?podcast=…`, the Saved
+  // page's artist link) still restores from it.
+  const routerSearch = useSearchParams();
+  const arrivedHere = typeof window !== 'undefined' && window.location.pathname === ownPath;
   const initialSearch = useRef<string>(
-    typeof window === 'undefined' ? '' : window.location.search,
+    typeof window === 'undefined' ? ''
+      : arrivedHere ? window.location.search
+        : (routerSearch?.size ? `?${routerSearch.toString()}` : ''),
   );
 
   /**
@@ -224,8 +263,13 @@ export function HomePage() {
    * effect stamps the entry on mount, so under StrictMode's second effect run a
    * live read would find this page's own stamp and skip a deep link's restore.
    */
+  //
+  // Only when the browser is already ON this page's path (a load, Back or
+  // Forward): mid-push, `history.state` is still the page being left, and when
+  // that page was the other `<HomePage>` route its record would be applied
+  // here (Home from an album on `/music/view` opened the album on `/`).
   const landedOn = useRef<HomeView | null>(
-    typeof window === 'undefined' ? null : currentEntryView(),
+    arrivedHere ? currentEntryView() : null,
   );
 
   // Which publisher load is current. Opening B, or leaving the publisher view,
@@ -375,6 +419,17 @@ export function HomePage() {
     return () => { cancelled = true; };
   }, [setSelected, openEpisode, openDiscussion]);
 
+  // A detail route with NOTHING to show — a bare `/music/view`, a link that
+  // resolved no show, an entry the history no longer describes — is the tab's
+  // first page, with no step back to an empty page. Only once the restore has
+  // finished, and only then: a selection cleared LATER is a press on Home or
+  // the wordmark (`clearShowSelection`) on its way to `/`, and a replace here
+  // would race that navigation.
+  useEffect(() => {
+    if (!tab || !urlSettled) return;
+    if (!useApp.getState().selectedPodcast) router.replace(TAB_ORIGIN[tab].path);
+  }, [tab, urlSettled, router]);
+
   // Back-compat: old shared links used ?stream=<naddr> on the home route.
   // Redirect them to the dedicated /stream/<naddr> page.
   useEffect(() => {
@@ -407,15 +462,21 @@ export function HomePage() {
   // once PLAY on `/live` started putting live shows at `/?podcast=`. The write
   // at `urlSettled` is a REPLACE either way, and it names whatever the restore
   // ended on, a dead link's `/` included.
+  //
+  // **A detail route never writes an empty view.** Its selection is cleared
+  // only on the way out (Home, the wordmark), and that write would push a bare
+  // `/music/view` entry under the next page, so Back from Home would land on
+  // a page with nothing to show.
   useEffect(() => {
     if (typeof window === 'undefined') return;
     if (!urlSettled && arrivalNamesShow(initialSearch.current)) return;
+    if (tab && !selected) return;
     syncEntry(
       { selectedPodcast: selected, selectedEpisode, discussionEpisode, showOrigin, publisher: publisherSource },
       landed.current ? 'push' : 'replace',
     );
     if (urlSettled) landed.current = true;
-  }, [urlSettled, selected, selectedEpisode, discussionEpisode, showOrigin, publisherSource]);
+  }, [tab, urlSettled, selected, selectedEpisode, discussionEpisode, showOrigin, publisherSource]);
 
   // Mount-time hydration of the publisher view from ?publisher=<feedUrl>. Detail
   // wins, so skip if a podcast/feed param is present. The publisher record isn't
@@ -430,6 +491,8 @@ export function HomePage() {
   // rewritten. Measured on this branch and on main before the fix.
   useEffect(() => {
     if (typeof window === 'undefined') return;
+    // A detail route has no publisher aside.
+    if (tab) return;
     const params = new URLSearchParams(initialSearch.current);
     const feedUrl = params.get('publisher');
     // `playlist` belongs in this skip set beside `podcast` and `feed`: all
@@ -604,8 +667,9 @@ export function HomePage() {
   /**
    * Back and forward between entries of THIS page put that entry's view back.
    *
-   * Only on `/`: a step to another route is Next.js's, and this page unmounts.
-   * A step INTO `/` from another route is the mount path (`landedOn`).
+   * Only on this page's own path (`/`, or the detail route): a step to another
+   * route is Next.js's, and this page unmounts. A step INTO it from another
+   * route is the mount path (`landedOn`).
    *
    * `flushSync`, because the view is two kinds of state — the store half and the
    * publisher aside, which is this component's — and the mirror effect above
@@ -621,9 +685,11 @@ export function HomePage() {
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const onPopState = (e: PopStateEvent) => {
-      if (window.location.pathname !== '/') return;
+      if (window.location.pathname !== ownPath) return;
       const view = viewForEntry(e.state, window.location.href);
       if (!view) { window.location.reload(); return; }
+      // A detail route has no empty view to step to (see the replace above).
+      if (tab && !view.selectedPodcast) { router.replace(TAB_ORIGIN[tab].path); return; }
       flushSync(() => {
         applyStoreView(view);
         if ((view.publisher?.url ?? null) === (publisherSource?.url ?? null)) return;
@@ -633,7 +699,7 @@ export function HomePage() {
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, [publisherSource, handleSelect]);
+  }, [publisherSource, handleSelect, ownPath, tab, router]);
   // Favorites moved to `/favorites`, and the `mounted` gate this page used to
   // carry went with them: it existed solely because `hasFavorites` fed
   // `showLeftRightLayout`, and lib/store.ts hydrates `favorites` from
@@ -720,6 +786,10 @@ export function HomePage() {
   const inDiscussion = useApp((s) => !!s.discussionEpisode);
   const inEpisodeDetail = useApp((s) => !!s.selectedEpisode);
   const drilledIn = inDetailView || inEpisodeDetail || inDiscussion;
+  // The show page's back control: the page that handed the show over, else on
+  // a detail route the tab's first page (`TAB_ORIGIN`), else none ("← back to
+  // results", on `/`).
+  const backTarget = showOrigin ?? (tab ? TAB_ORIGIN[tab] : null);
   // The line answers the link it came with, once: opening anything clears it.
   useEffect(() => { if (drilledIn) { playlistLinkSpent.current = true; setPlaylistLinkOff(false); } }, [drilledIn]);
 
@@ -732,12 +802,21 @@ export function HomePage() {
       {/* Shared with /favorites — see <AppHeader> for why the wordmark is a
           button here and a link everywhere else, and for the 71px it owes
           `--app-header-h`. */}
-      <AppHeader onHome={goHome} />
+      {/* No `onHome` on a detail route: there the wordmark is the plain link
+          home every other route has, and `goHome` would clear the view in place
+          and leave the visitor on an empty detail route. */}
+      <AppHeader onHome={tab ? undefined : goHome} />
+
+      {/* A detail route: no hero and no search, so the show starts under the
+          header. Its one level-1 heading names the tab, as each tab's other
+          pages do with their big title; the show's own title follows it. */}
+      {tab && <h1 className="sr-only">{tab === 'music' ? 'Music' : 'Podcasts'}</h1>}
 
       {/* Hero. From lg: a drilled-in view (show, episode, discussion) drops
           the headline from SIGHT and keeps it for screen readers: at 1440px
           the three words and their margin cost ~180px above every show and
           episode, and the search box below is the part still in use there. */}
+      {!tab && (
       <section className={`max-w-7xl mx-auto px-4 pt-10 pb-6 ${drilledIn ? 'lg:pt-6' : ''}`}>
         {/* An <h1>: this is the home page's one top-level heading, and every
             other route has one. The document outline started at level 2 here
@@ -809,6 +888,7 @@ export function HomePage() {
           </div>
         </div>
       </section>
+      )}
 
       {/* The Music playlists section (BROWSE PLAYLISTS, + MAKE PLAYLIST) sat here
           until layout B (2026-12-08): Playlists is a page of the Music tab now
@@ -820,7 +900,14 @@ export function HomePage() {
           2026-12-08: "We could close that gap between search and the Nostr
           feed"). */}
       {(drilledIn || showLeftRightLayout) && (
-      <section className="max-w-7xl mx-auto px-4 pt-2">
+      <section className={`max-w-7xl mx-auto px-4 ${tab ? 'pt-6' : 'pt-2'}`}>
+        {/* The sync notice sits in the hero on `/`; a detail route has none,
+            and its hearts are on this page. */}
+        {tab && (
+          <div className="mb-3 empty:hidden">
+            <FavoritesSyncNotice />
+          </div>
+        )}
         {inDiscussion ? (
           <DiscussionView />
         ) : inEpisodeDetail ? (
@@ -849,17 +936,17 @@ export function HomePage() {
           // browser's back button reopened the show just left. A modified click
           // (new tab, new window) stays the browser's.
           <div>
-            {showOrigin ? (
+            {backTarget ? (
               <Link
-                href={showOrigin.path}
+                href={backTarget.path}
                 className="btn-ghost text-xs mb-3 w-fit"
                 aria-label="Back"
                 onClick={(e) => {
                   if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-                  if (stepBackToOrigin(showOrigin.path)) e.preventDefault();
+                  if (stepBackToOrigin(backTarget.path)) e.preventDefault();
                 }}
               >
-                ← back to {showOrigin.label}
+                ← back to {backTarget.label}
               </Link>
             ) : (
               <button
@@ -995,7 +1082,7 @@ export function HomePage() {
       {/* Idle, the hero's pb-6 and this pt-2 make 32 px, the hero's own gap
           above the search (mt-8). Under results or an open episode it keeps
           pt-12. */}
-      {entryResolved && !inDetailView && (
+      {!tab && entryResolved && !inDetailView && (
         <section className={`max-w-7xl mx-auto px-4 ${drilledIn || showLeftRightLayout ? 'pt-12' : 'pt-2'}`}>
           <GlobalNostrFeed />
         </section>

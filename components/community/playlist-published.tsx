@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
+import { detailPathFor } from '@/lib/tabs';
 import { useApp } from '@/lib/store';
 import { CopyLinkButton } from '@/components/copy-link-button';
 import { RowThumb } from '@/components/chapter-ui';
@@ -83,7 +84,8 @@ export function PlaylistPublished({
     // The store-then-navigate handoff, all three halves (docs/ui.md).
     selectPodcast(communityPlaylistToPodcast(summary));
     setShowOrigin({ path: '/playlists', label: 'music playlists' });
-    router.push('/');
+    // Under the Music tab (`detailPathFor`, lib/tabs.ts): `/music/view`.
+    router.push(detailPathFor('/playlists'));
   }
 
   return (

@@ -24,6 +24,7 @@
 import {
   tabForPath, newBadgeText, tabHref, savedSide, unseenNewCount, nextNewSeen, nextSeenRecord,
   newEpisodeSide, splitNewEpisodeRows, newEpisodesAskableOn,
+  detailPathFor, detailTabOf, isShowRoute, DETAIL_PATHS,
 } from '../lib/tabs.ts';
 import { countNewEpisodeRows, newEpisodesAskable, paintedNewEpisodeKeys } from '../lib/util.ts';
 import { askableArtistGuids, countNewMusicRows, favoriteArtists, paintedNewMusicKeys } from '../lib/new-music.ts';
@@ -66,6 +67,9 @@ const PATHS = [
   ['/library', null, false],
   ['/npub/npub1abc', null, false],
   ['/stream/naddr1x', null, false],
+  // The detail routes (UI review finding 1): a show opened from a tab lights it.
+  ['/music/view', 'music', false],
+  ['/podcasts/view', 'podcasts', false],
 ];
 
 console.log('tabForPath — which tab a route lights');
@@ -323,6 +327,34 @@ for (const [m, want] of [
   ['newsletter', 'podcasts'], ['blog', 'podcasts'], ['podcastL', 'podcasts'], ['somethingnew', 'podcasts'],
   [undefined, 'unknown'], ['', 'unknown'], ['   ', 'unknown'],
 ]) check(`${JSON.stringify(m)} -> ${want}`, savedSide(m) === want, `got ${savedSide(m)}`);
+
+// Where a hand-off opens its show (UI review finding 1, 2026-12-08): under the
+// tab of the page it came from, for Music and Podcasts only. Every other origin
+// keeps `/` — Home, Live, /favorites, /downloads, /npub — so Live's
+// `/?podcast=` address and the old links do not move. A Saved list's origin
+// carries its query; the query must not decide the tab.
+console.log('detailPathFor — the route a hand-off opens its show on');
+for (const [origin, want] of [
+  ['/music', '/music/view'], ['/music/for-you', '/music/view'], ['/music/saved', '/music/view'],
+  ['/music/saved?list=albums&split=feeds', '/music/view'], ['/music/most-favorited', '/music/view'],
+  ['/demu', '/music/view'], ['/playlists', '/music/view'], ['/music/view', '/music/view'],
+  ['/podcasts', '/podcasts/view'], ['/podcasts/saved?list=shows', '/podcasts/view'],
+  ['/podcasts/most-favorited', '/podcasts/view'], ['/podcasts/recommended', '/podcasts/view'], ['/new', '/podcasts/view'],
+  ['/', '/'], ['/live', '/'], ['/live/npub1abc', '/'], ['/favorites', '/'], ['/favorites?tab=~unknown', '/'],
+  ['/downloads', '/'], ['/npub/npub1abc', '/'], ['/stream/naddr1x', '/'], ['/listen', '/'],
+  ['/musical', '/'], ['/podcastsx?x=1', '/'], ['', '/'],
+]) check(`${JSON.stringify(origin)} -> ${want}`, detailPathFor(origin) === want, `got ${detailPathFor(origin)}`);
+for (const [p, want] of [
+  ['/music/view', 'music'], ['/podcasts/view', 'podcasts'], ['/', null], ['/music', null],
+  ['/music/view/x', null], ['/podcasts/viewer', null],
+]) check(`detailTabOf(${JSON.stringify(p)}) -> ${want}`, detailTabOf(p) === want, `got ${detailTabOf(p)}`);
+for (const [p, want] of [['/', true], ['/music/view', true], ['/podcasts/view', true], ['/music', false], ['/npub/npub1abc', false]]) {
+  check(`isShowRoute(${JSON.stringify(p)}) -> ${want}`, isShowRoute(p) === want, `got ${isShowRoute(p)}`);
+}
+// Each detail route lights the tab it belongs to, by the one rule.
+for (const [tab, path] of Object.entries(DETAIL_PATHS)) {
+  check(`${path} lights ${tab}`, tabForPath(path) === tab, `got ${tabForPath(path)}`);
+}
 
 console.log('lib/tabs.ts stays import-free');
 const problems = importFreeProblems('lib/tabs.ts');
