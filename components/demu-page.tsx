@@ -14,7 +14,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { PodcastResults } from '@/components/lists';
-import { ShowMore, useAutoReveal, useRevealed } from '@/components/lists/grouping';
+import { DateGroupHeading, ShowMore, useAutoReveal, useRevealed } from '@/components/lists/grouping';
 import { useAlbumCoverPlay } from '@/components/lists/use-album-cover-play';
 import { useApp } from '@/lib/store';
 import { DEMU_APPS, DEMU_HOUSE_APPS, DEMU_LIGHT_BADGE_APPS, demuAge, demuBreakdown, demuDateLabel, demuGroups, matchesDemuQuery, sortDemuAlbums } from '@/lib/demu';
@@ -263,8 +263,11 @@ export function DemuPage() {
         HOW THIS LIST IS MADE →
       </Link>
 
-      <label className="mt-6 block max-w-xl">
-        <span className="block text-[10px] uppercase tracking-[0.18em] text-muted mb-1.5">Search DeMu</span>
+      {/* Below `sm:` the label is `sr-only` and the count sits on the first
+          week line, as on New music (UI review, 2026-12-08, finding 2). The
+          explainer and HOW THIS LIST IS MADE above stay: Chad asked for both. */}
+      <label className="mt-4 sm:mt-6 block max-w-xl">
+        <span className="sr-only sm:not-sr-only sm:block text-[10px] uppercase tracking-[0.18em] text-muted sm:mb-1.5">Search DeMu</span>
         <input
           className="input min-h-11"
           value={query}
@@ -289,18 +292,16 @@ export function DemuPage() {
 
       {load.status === 'loaded' && (
         <>
-          <div className="text-[11px] uppercase tracking-widest text-muted mt-4 mb-2 px-1">
+          <div className={`${q ? '' : 'hidden sm:block '}text-[11px] uppercase tracking-widest text-muted mt-4 mb-2 px-1`}>
             {q ? `${count(sorted.length)} match “${q}”` : count(sorted.length)}
           </div>
           {sorted.length === 0 ? (
             <p className="text-muted text-sm py-4 px-1">No DeMu albums match “{q}”.</p>
           ) : (
             <>
-              {groups.map((g) => (
+              {groups.map((g, i) => (
                 <section key={g.key} className="mt-4">
-                  <h2 className="font-mono text-[11px] font-semibold uppercase tracking-[0.18em] text-bolt border-b border-bolt/40 pb-1.5 mb-1 px-1">
-                    {g.label}
-                  </h2>
+                  <DateGroupHeading label={g.label} count={i === 0 && !q ? count(sorted.length) : null} />
                   <PodcastResults feeds={g.albums} selected={null} onSelect={openAlbum} meta={meta} detail={detail} stamp={stamp} coverBadge={coverBadge} coverPlay={coverPlay} />
                 </section>
               ))}

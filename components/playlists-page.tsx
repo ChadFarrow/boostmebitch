@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { PodcastResults } from '@/components/lists';
 import { RowFooter } from '@/components/lists/moved-offer';
+import { PhoneShort } from '@/components/phone-short';
 import { useApp } from '@/lib/store';
 import {
   MUSICL_PUBLISHER_URL,
@@ -462,8 +463,10 @@ export function PlaylistsPage() {
     <>
       <h1 className="headline text-3xl sm:text-4xl">music playlists</h1>
       <p className="mt-2 max-w-xl text-sm leading-relaxed text-bone/80">
-        Curated Podcasting 2.0 music playlists. Every track lives in its own artist&apos;s feed, so a
-        boost pays the artist, not the list.
+        <PhoneShort phone="Music playlists that pay artists.">
+          Curated Podcasting 2.0 music playlists. Every track lives in its own artist&apos;s feed, so a
+          boost pays the artist, not the list.
+        </PhoneShort>
       </p>
 
       {/* The visitor's own playlists FIRST, then Community, then ChadF's (Chad,

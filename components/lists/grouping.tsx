@@ -357,6 +357,38 @@ export function ShowMore({
 }
 
 /**
+ * The week or month line over a group of the New music and DeMu lists.
+ *
+ * `count` (the first group only, and only while no search runs) puts the
+ * list's size, "1,000 albums", at the right end of this line ON A PHONE (UI
+ * review, 2026-12-08, finding 2: at 320 x 568 with the player open the page
+ * top left no album on screen). From `sm:` the page keeps its own count line
+ * above the groups, so the desktop page is as it was. A SIBLING of the `h2`,
+ * never inside it: the heading's name stays the week. Below `sm:` the letter
+ * spacing is `0.1em` on the label and `tracking-wide` on the count, so the
+ * longest label ("LAST WEEK · SEP 28–OCT 4", 24 characters) and "1,000
+ * ALBUMS" share one line at 320px: 276px of 280, measured. At the `0.18em`
+ * and `tracking-widest` of `sm:` they needed 310px and the count wrapped,
+ * which gave back the line it was meant to save. `flex-wrap` with `ml-auto`
+ * stays for a longer count or a larger font: the count then drops under the
+ * label at the right instead of pushing it out of the screen. While a search
+ * runs, the page's own line says "N albums match …" at every width, because
+ * that sentence is the answer to the search.
+ */
+export function DateGroupHeading({ label, count }: { label: string; count?: string | null }) {
+  return (
+    <div className="flex flex-wrap items-baseline gap-x-2 sm:gap-x-3 border-b border-bolt/40 pb-1.5 mb-1 px-1">
+      <h2 className="font-mono text-[11px] font-semibold uppercase tracking-[0.1em] sm:tracking-[0.18em] text-bolt">{label}</h2>
+      {count ? (
+        <span data-list-count className="sm:hidden ml-auto whitespace-nowrap text-[11px] uppercase tracking-wide text-muted">
+          {count}
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
+/**
  * Reveal the next page when the "show more" control scrolls into view.
  *
  * **This changes the TRIGGER, never the page size.** `FAV_PAGE` is a bytes cap

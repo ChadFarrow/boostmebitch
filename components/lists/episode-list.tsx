@@ -1121,19 +1121,40 @@ export function EpisodeList({
                   artwork={e.feedImage || data.podcast?.artwork}
                   title={e.title}
                   seed={e.guid ?? String(e.id)}
-                  className="w-full h-full border border-bone/40 group-hover:border-bolt text-base"
+                  className="w-full h-full border border-bone/40 [@media(hover:hover)]:group-hover:border-bolt text-base"
                 />
+                {/* THE TOUCH SCREEN'S ▶ on a row that is not the current one:
+                    `<PodcastRow>`'s cover badge, the same 20px square in the
+                    same corner (UI review, 2026-12-08, finding 3: on a phone
+                    the cover was a Play button with nothing on it that said
+                    so). Hidden under `(hover: hover)`, where the scrim below
+                    reveals on hover; visible by default. Before the scrim, so
+                    the current row's scrim covers the corner. */}
+                {e.liveStatus !== 'pending' && !playing && (
+                  <span
+                    aria-hidden
+                    data-row-play-badge
+                    className="absolute left-px bottom-px w-5 h-5 grid place-items-center bg-ink/70 text-bone text-[10px] leading-none [font-variant-emoji:text] pointer-events-none [@media(hover:hover)]:hidden"
+                  >
+                    ▶
+                  </span>
+                )}
                 {/* The SCRIM follows identity and the GLYPH follows the
                     transport, which is why this differs from the album header
                     above. Gating the scrim on `isThisPlaying` too would fade
                     the control out the moment the listener paused — no visible
-                    way back, on the one row they are most likely to press. */}
+                    way back, on the one row they are most likely to press.
+                    The hover reveal is `(hover: hover)` only, as on
+                    `<PodcastRow>`'s cover: iOS holds `:hover` on the last row
+                    tapped, and a held scrim on a row that is not current read
+                    as "this one plays". A phone has the badge above. */}
                 {e.liveStatus !== 'pending' && (
                   <div
+                    data-row-play-scrim
                     className={`absolute inset-0 grid place-items-center bg-ink/55 transition pointer-events-none ${
                       playing
                         ? 'opacity-100 text-bolt'
-                        : 'opacity-0 group-hover:opacity-100 text-bone group-hover:text-bolt'
+                        : 'opacity-0 [@media(hover:hover)]:group-hover:opacity-100 text-bone [@media(hover:hover)]:group-hover:text-bolt'
                     }`}
                   >
                     {isThisPlaying ? '❚❚' : '▶'}

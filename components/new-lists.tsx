@@ -54,6 +54,7 @@ import { useArtistFollows } from '@/lib/use-artist-follows';
 import { useListHandoff, type ShowOrigin } from '@/lib/use-list-handoff';
 import { useNewCounts } from '@/lib/use-new-counts';
 import { FavoritesSyncNotice } from './favorites-sync-notice';
+import { PhoneShort } from './phone-short';
 import { FavoritesNewEpisodes } from './favorites-new-episodes';
 import { FavoritesNewMusic } from './favorites-new-music';
 import { favoriteArtists, newMusicArtists } from '@/lib/new-music';
@@ -106,9 +107,11 @@ function useNewListState(page: NewPage) {
   return { npub, checking, degraded, anything, unresolvedShows, feeds, tracks, artists, mounted, instead };
 }
 
-function NewListFrame({ title, intro, how, state, children }: {
+function NewListFrame({ title, intro, phone, how, state, children }: {
   title: string;
   intro: string;
+  /** The intro on a phone: one line at 320px (`<PhoneShort>`). */
+  phone: string;
   /** The empty card's sentence: how to put something on THIS page. */
   how: string;
   state: ReturnType<typeof useNewListState>;
@@ -118,7 +121,7 @@ function NewListFrame({ title, intro, how, state, children }: {
   return (
     <div className="max-w-3xl lg:max-w-none">
       <h1 className="headline text-3xl sm:text-5xl">{title}<span className="text-bolt">.</span></h1>
-      <p className="text-muted text-sm mt-2">{intro}</p>
+      <p className="text-muted text-sm mt-2"><PhoneShort phone={phone}>{intro}</PhoneShort></p>
       {/* Self-hiding unless signed in AND degraded. Above every branch, so the
           reason a list is short is never inside the thing it explains. */}
       <FavoritesSyncNotice />
@@ -141,6 +144,7 @@ export function PodcastsPage() {
     <NewListFrame
       title="podcasts"
       intro="New episodes from the shows you favorited. Kept on this device."
+      phone="New episodes of your saved shows."
       how={PODCASTS_HOW}
       state={state}
     >
@@ -164,6 +168,7 @@ export function MusicForYou() {
     <NewListFrame
       title="for you"
       intro="New tracks on the albums you saved, and new albums from the artists you follow. Kept on this device."
+      phone="New from the music you saved."
       how={FOR_YOU_HOW}
       state={state}
     >

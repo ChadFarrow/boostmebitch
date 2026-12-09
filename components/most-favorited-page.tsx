@@ -6,6 +6,7 @@ import { mostFavoritedRows, type MostFavoritedRow } from '@/lib/most-favorited';
 import { clearShowSelection } from '@/lib/store';
 import type { Podcast } from '@/lib/types';
 import { useListHandoff, type ShowOrigin } from '@/lib/use-list-handoff';
+import { PhoneShort } from './phone-short';
 import { PodcastCover } from './podcast-cover';
 
 /**
@@ -23,12 +24,15 @@ const ORIGINS: Record<Side, ShowOrigin> = {
   music: { path: '/music/most-favorited', label: 'most favorited' },
 };
 
-const WORDS: Record<Side, { intro: string; empty: string }> = {
+// `phone`: the intro on a phone, one line at 320px (`<PhoneShort>`).
+const WORDS: Record<Side, { intro: string; phone: string; empty: string }> = {
   podcasts: {
+    phone: 'Shows most favorited on Nostr.',
     intro: 'The shows that the most people favorited on Nostr: 10 at most, each with 2 people or more. Counted about once an hour from public favorites.',
     empty: 'No show has enough favorites to list yet.',
   },
   music: {
+    phone: 'Albums most favorited on Nostr.',
     intro: 'The albums and singles that 2 or more people favorited on Nostr. Counted about once an hour from public favorites.',
     empty: 'No album or single has 2 favorites yet.',
   },
@@ -70,7 +74,7 @@ export function MostFavoritedPage({ side }: { side: Side }) {
   return (
     <div className="max-w-3xl lg:max-w-none" data-most-favorited={side}>
       <h1 className="headline text-3xl sm:text-5xl">most favorited<span className="text-bolt">.</span></h1>
-      <p className="text-muted text-sm mt-2">{words.intro}</p>
+      <p className="text-muted text-sm mt-2"><PhoneShort phone={words.phone}>{words.intro}</PhoneShort></p>
       {state.phase === 'loading' ? (
         <p className="text-muted text-sm py-8" data-most-favorited-state="loading">counting favorites…</p>
       ) : state.phase === 'failed' ? (
