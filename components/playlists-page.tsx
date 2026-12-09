@@ -2,6 +2,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
+import { detailPathFor } from '@/lib/tabs';
+import { rememberListPlace } from '@/lib/list-place';
 import { PodcastResults } from '@/components/lists';
 import { RowFooter } from '@/components/lists/moved-offer';
 import { PhoneShort } from '@/components/phone-short';
@@ -273,7 +275,10 @@ export function PlaylistsPage() {
     // what makes the show page offer "← back to music playlists" rather than a
     // results list the visitor never saw.
     setShowOrigin(PLAYLISTS_ORIGIN);
-    router.push('/');
+    // Under the Music tab (`detailPathFor`, lib/tabs.ts): `/music/view`.
+    // Back returns here at this place (lib/list-place.ts).
+    rememberListPlace();
+    router.push(detailPathFor(PLAYLISTS_ORIGIN.path));
   }
 
   /**

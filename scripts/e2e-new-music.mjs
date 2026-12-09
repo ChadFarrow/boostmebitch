@@ -268,15 +268,15 @@ t.ok('an undated row says when it was found', /found /.test(await sectionText())
 // ---- 4. a row opens its album ---------------------------------------------
 console.log('4. open');
 await js(`[...document.querySelectorAll('[data-new-music] li button')].find((b) => /Album 104/.test(b.textContent))?.click()`);
-await until(`location.pathname === '/'`, 8000);
+await until(`location.pathname === '/music/view'`, 8000);
 await until(`/Album 104/.test(document.body.textContent)`, 8000);
-t.ok('opens on / with the album on screen', true);
+t.ok('opens under the Music tab with the album on screen', await js(`location.pathname === '/music/view' && /Album 104/.test(document.body.textContent)`));
 await wait(800);
 t.ok('the album page loads by PI id', asked.feed.includes('id=9104'), JSON.stringify(asked.feed));
 await openFavorites();
 await until(`!!document.querySelector('[data-new-music] li')`, 10000);
 await js(`[...document.querySelectorAll('[data-new-music] li button')].find((b) => /Album 105/.test(b.textContent))?.click()`);
-await until(`location.pathname === '/'`, 8000);
+await until(`location.pathname === '/music/view'`, 8000);
 for (let i = 0; i < 40 && !asked.feed.includes(`url=${albumUrl(105)}`); i++) await wait(250);
 t.ok('an album PI does not hold opens by its feed URL', asked.feed.includes(`url=${albumUrl(105)}`), JSON.stringify(asked.feed));
 

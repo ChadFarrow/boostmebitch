@@ -13,6 +13,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
+import { detailPathFor } from '@/lib/tabs';
+import { rememberListPlace } from '@/lib/list-place';
 import { PodcastResults } from '@/components/lists';
 import { DateGroupHeading, ShowMore, useAutoReveal, useRevealed } from '@/components/lists/grouping';
 import { useAlbumCoverPlay } from '@/components/lists/use-album-cover-play';
@@ -137,7 +139,10 @@ export function DemuPage() {
     demuView.scrollY = window.scrollY;
     selectPodcast(p);
     setShowOrigin(DEMU_ORIGIN);
-    router.push('/');
+    // Under the Music tab (`detailPathFor`, lib/tabs.ts): `/music/view`.
+    // Back returns here at this place (lib/list-place.ts).
+    rememberListPlace();
+    router.push(detailPathFor(DEMU_ORIGIN.path));
   }
 
   // The track count rides on the author line (it may be cut on a narrow

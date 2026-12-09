@@ -740,10 +740,11 @@ precaching.** Three rules make the failure it describes impossible:
    `bmb-sw-pages-<id>`), and `activate` deletes every `bmb-sw-*` cache that is
    not the current build's.
 
-**SEVEN documents are precached, and the exception is what makes rule 1 usable.**
-`install` precaches `/`, `/downloads`, (since layout E) `/favorites`, and (since
+**NINE documents are precached, and the exception is what makes rule 1 usable.**
+`install` precaches `/`, `/downloads`, (since layout E) `/favorites`, (since
 the Saved pages, 2026-12-08) `/music`, `/podcasts`, `/music/saved` and
-`/podcasts/saved`. Without it the worker had no offline shell at
+`/podcasts/saved`, and (since the tab detail routes, the same day) `/music/view`
+and `/podcasts/view`. Without it the worker had no offline shell at
 all after a fresh install: the FIRST document of a visit is fetched before the
 worker controls the page, so it never passes through the fetch handler and never
 enters `PAGES`. Somebody who installed the app and lost signal without loading a
@@ -778,6 +779,7 @@ Podcasts tabs open `/music/saved` and `/podcasts/saved` (`tabHref` in
 from the device. On a captive portal the tabs still point at `/music` and
 `/podcasts`, so those documents are kept too, and Saved is one more tap on
 their switch. `/favorites` stays: a Saved page's footer and unknown-type line link to it. A Saved page's `ALL N →` opens a list on the Saved page itself (`?list=`), so offline it is the same precached document, found by its path (below); DOWNLOADED's list there draws this side's `DownloadSectionBlock`, with DELETE AFTER PLAYING on Podcasts.
+The two detail documents are there because a show opened from a Music or a Podcasts page opens on its tab's detail route (`detailPathFor`, docs/ui.md): offline, a reload of a show, or a link to one such as `/music/view?album=…`, loads that route as a document, and without its own document it landed on the home shell, hero and search above the show and Home lit. A TAP on a list row or a Saved tile does not come here: the hand-off is a router push of the bare path with the show in the store, and offline it opens the show only through the router's prefetch (`useListHandoff`, docs/ui.md); without one, the router falls back to a document load of the bare path, with an empty store, which goes to the tab's first page. The bare path is the same shell for every visitor and reads its query in the browser, so the path step below serves it.
 `e2e:layout` §8 drives every path on a production build.
 
 **CDP's offline emulation on the PAGE does not reach the worker's own
@@ -1755,7 +1757,7 @@ nothing. **Not measured on iOS** (Chad could not connect the iPhone on 2026-12-0
   Background Fetch would need a worker that owns the bytes, which this app's
   network-first worker does not (below).
 - **A precaching service worker.** The section above is the argument: a
-  network-first worker is not precaching. The seven exceptions are the documents at
-  `/`, `/downloads`, `/favorites`, `/music`, `/podcasts`, `/music/saved` and
-  `/podcasts/saved`, precached because a first visit otherwise leaves nothing
+  network-first worker is not precaching. The nine exceptions are the documents at
+  `/`, `/downloads`, `/favorites`, `/music`, `/podcasts`, `/music/saved`,
+  `/podcasts/saved`, `/music/view` and `/podcasts/view`, precached because a first visit otherwise leaves nothing
   to open offline with — and still only ever served when a fetch rejects.
