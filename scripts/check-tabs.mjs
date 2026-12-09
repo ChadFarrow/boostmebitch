@@ -24,7 +24,7 @@
 import {
   tabForPath, newBadgeText, tabHref, savedSide, unseenNewCount, nextNewSeen, nextSeenRecord,
   newEpisodeSide, splitNewEpisodeRows, newEpisodesAskableOn,
-  detailPathFor, detailTabOf, isShowRoute, DETAIL_PATHS,
+  detailPathFor, detailTabOf, isShowRoute, landingTabFor, DETAIL_PATHS,
 } from '../lib/tabs.ts';
 import { countNewEpisodeRows, newEpisodesAskable, paintedNewEpisodeKeys } from '../lib/util.ts';
 import { askableArtistGuids, countNewMusicRows, favoriteArtists, paintedNewMusicKeys } from '../lib/new-music.ts';
@@ -351,6 +351,18 @@ for (const [p, want] of [
 for (const [p, want] of [['/', true], ['/music/view', true], ['/podcasts/view', true], ['/music', false], ['/npub/npub1abc', false]]) {
   check(`isShowRoute(${JSON.stringify(p)}) -> ${want}`, isShowRoute(p) === want, `got ${isShowRoute(p)}`);
 }
+console.log('landingTabFor — where an old show link that lands on / belongs');
+for (const [search, want] of [
+  ['?album=g1', 'music'], ['?album=g1&episode=e1&t=90', 'music'],
+  ['?podcast=g1', 'podcasts'], ['?podcast=g1&episode=e1&discussion=1', 'podcasts'], ['?feed=123', 'podcasts'],
+  // Stays on /: no show, Home's publisher aside, the old ?stream= redirect, and
+  // a playlist link (its "saving is off" line is Home's alone, #845).
+  ['?playlist=g1', null], ['?playlist=https%3A%2F%2Fx.example%2Ffeed.xml', null], ['?playlist=g1&episode=e1', null],
+  ['', null], ['?', null], ['?t=90', null], ['?episode=e1', null], ['?album=', null], ['?podcast=', null],
+  ['?publisher=https%3A%2F%2Fx.example%2Fpub.xml', null], ['?podcast=g1&publisher=https%3A%2F%2Fx.example%2Fp', null],
+  ['?stream=naddr1x', null], ['?album=g1&stream=naddr1x', null],
+]) check(`landingTabFor(${JSON.stringify(search)}) -> ${want}`, landingTabFor(search) === want, `got ${landingTabFor(search)}`);
+
 // Each detail route lights the tab it belongs to, by the one rule.
 for (const [tab, path] of Object.entries(DETAIL_PATHS)) {
   check(`${path} lights ${tab}`, tabForPath(path) === tab, `got ${tabForPath(path)}`);

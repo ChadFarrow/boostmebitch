@@ -21,9 +21,9 @@ import { loadCollection } from '@/lib/playlist-collection';
 import { COMMUNITY_PLAYLISTS_ON, communityIdFromFeedUrl } from '@/lib/curated-playlists';
 import { communityStoreOff } from '@/lib/community/client';
 import type { Podcast } from '@/lib/types';
-import { NO_SELECTION, applyStoreView, backOr, currentEntryView, stepBackToOrigin, syncEntry, viewForEntry } from '@/lib/view-history';
+import { NO_SELECTION, applyStoreView, backOr, currentEntryView, entryIsStamped, stepBackToOrigin, syncEntry, viewForEntry } from '@/lib/view-history';
 import type { HomeView } from '@/lib/view-history';
-import { DETAIL_PATHS, tabHref } from '@/lib/tabs';
+import { DETAIL_PATHS, landingTabFor, savedSide, tabHref } from '@/lib/tabs';
 import type { DetailTab } from '@/lib/tabs';
 
 /**
@@ -272,6 +272,37 @@ export function HomePage({ tab }: { tab?: DetailTab } = {}) {
     arrivedHere ? currentEntryView() : null,
   );
 
+  /**
+   * An old or shared show link that LANDS on `/` goes on under its tab (Chad,
+   * 2026-12-09, the follow-up to finding 1): `/?album=X` becomes
+   * `/music/view?album=X`, `/?podcast=X` becomes `/podcasts/view?podcast=X`,
+   * the whole query carried (`episode`, `discussion`, `t`). `landingTabFor`
+   * (lib/tabs.ts) says where; this says WHETHER, and the answer is only for a
+   * document load of a link nobody in this tab opened yet:
+   *
+   * - On `/` itself, read before the push writes the address (`arrivedHere`):
+   *   every in-app hand-off pushes a BARE `/` with the show in the store (Home's
+   *   search, Live, `/favorites`, a note's show link), so a push never lands
+   *   here with a query.
+   * - With no stamp of this app's on the entry (`entryIsStamped`): a show opened
+   *   on `/` (Home's search, Live's PLAY) is stamped by the mirror, and the
+   *   browser keeps the stamp across a reload and a Back. So a reload of that
+   *   show stays on `/`, as `e2e:liveurl` §3 requires, and only a pasted,
+   *   shared or bookmarked link moves.
+   *
+   * Read during the first render, for the reason `landedOn` is. The page acts
+   * on it in the restore effect, before anything resolves: no request, and the
+   * mirror (which waits for `urlSettled`) never strips the params.
+   */
+  //
+  // Decided ONCE, on the first client render (`undefined` until then): a later
+  // render reads the entry after the mirror stamped it.
+  const landingMove = useRef<string | null | undefined>(undefined);
+  if (landingMove.current === undefined && typeof window !== 'undefined') {
+    const to = !tab && arrivedHere && !entryIsStamped() ? landingTabFor(initialSearch.current) : null;
+    landingMove.current = to ? `${DETAIL_PATHS[to]}${initialSearch.current}` : null;
+  }
+
   // Which publisher load is current. Opening B, or leaving the publisher view,
   // retires A's still-running `loadCollection`, or A's albums land late under
   // B's header and A's `finally` clears B's spinner.
@@ -284,6 +315,9 @@ export function HomePage({ tab }: { tab?: DetailTab } = {}) {
   // Nostr thread. Bad/unresolvable params fall back to browse silently.
   useEffect(() => {
     if (typeof window === 'undefined') return;
+    // An old link that landed on `/` restores on its tab's detail route
+    // instead (`landingMove`): that page runs this same restore.
+    if (landingMove.current) { router.replace(landingMove.current); return; }
     // **The entry's own view wins over its URL and over the store.** Back from
     // `/favorites` into `/?podcast=A` must show A — but the store, which
     // outlives this page, may hold show B, handed to `/` from favorites after A
@@ -335,6 +369,10 @@ export function HomePage({ tab }: { tab?: DetailTab } = {}) {
     // Checked after each await rather than once at the top, because it is the
     // awaits that let the navigation happen.
     let cancelled = false;
+    // Set when the restore hands the link to the other tab's route: then this
+    // page must not settle (an empty settled detail route replaces itself with
+    // its tab's first page, which would race the move).
+    let moved = false;
     (async () => {
       let podcast: Podcast | null = null;
       // A playlist with no guid restores by FEED URL, because a musicL feed
@@ -374,6 +412,16 @@ export function HomePage({ tab }: { tab?: DetailTab } = {}) {
       // here on; on a failure — a guid PI doesn't hold, PI down, offline — the
       // visitor is looking at the browse page and must get the whole one.
       if (cancelled) return;
+      // A `?podcast=` or `?feed=` link is a guess at its tab (`landingTabFor`):
+      // an album shared before albums said `?album=` lands here. It goes on to
+      // Music before it opens, so that page restores it whole (episode, `t`).
+      // One way only, and only from this restore (a hand-off never reaches it),
+      // so it cannot loop. `savedSide` is the rule the Saved pages split by.
+      if (tab === 'podcasts' && podcast && savedSide(podcast.medium) === 'music') {
+        moved = true;
+        router.replace(`${DETAIL_PATHS.music}${initialSearch.current}`);
+        return;
+      }
       setEntryResolved(true);
       // Only a bare `?playlist=<guid>` (an album's or a show's own link keeps
       // its old fall to Home), and only where the maker is on at all.
@@ -415,9 +463,9 @@ export function HomePage({ tab }: { tab?: DetailTab } = {}) {
         const pod = useApp.getState().selectedPodcast ?? loaded.podcast;
         if (pod) useApp.getState().play(ep, pod, startSec);
       }
-    })().finally(() => { if (!cancelled) setUrlSettled(true); });
+    })().finally(() => { if (!cancelled && !moved) setUrlSettled(true); });
     return () => { cancelled = true; };
-  }, [setSelected, openEpisode, openDiscussion]);
+  }, [setSelected, openEpisode, openDiscussion, router, tab]);
 
   // A detail route with NOTHING to show — a bare `/music/view`, a link that
   // resolved no show, an entry the history no longer describes — is the tab's

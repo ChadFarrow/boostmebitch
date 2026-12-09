@@ -313,6 +313,19 @@ export function viewForEntry(state: unknown, href: string): HomeView | null {
   return hasViewParams(href) ? null : EMPTY_VIEW;
 }
 
+/**
+ * Whether the current history entry carries this page's id: one the app wrote
+ * (a view change, a hand-off's entry, the landing's own stamp). The browser
+ * keeps `history.state` across a reload and a Back or Forward, records or not,
+ * so this still answers after a reload, when `currentEntryView` cannot. The
+ * first load of a pasted or shared link has none (measured 2026-12-09: no
+ * state on that load; the stamp at the first render after a reload and after
+ * a cross-document Back). Read it during a render, before the mirror stamps.
+ */
+export function entryIsStamped(): boolean {
+  return !!idOf(window.history.state);
+}
+
 /** The record for the current entry, if this page made it. */
 export function currentEntryView(): HomeView | null {
   const id = idOf(window.history.state);

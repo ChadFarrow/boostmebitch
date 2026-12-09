@@ -131,6 +131,11 @@ const A = await tab(browser.page);
  *  a render before the view does, and the episode view is a lazy chunk. */
 const backIs = (label) => `[...document.querySelectorAll('main button, main a')].some((b) => b.textContent.trim() === ${JSON.stringify(label)})`;
 const SHOW_UP = backIs('← back to results');
+// A show reached by a LINK — a document load of `/?podcast=…` — lands under its
+// tab since 2026-12-09 (`landingTabFor`, lib/tabs.ts), on `/podcasts/view`,
+// where the show's back control names the tab. Tabs B, D and F open that way;
+// A opens its show from Home's search, which keeps `/`.
+const SHOW_LINKED = backIs('← back to podcasts');
 const EPISODE_UP = backIs('← back to episodes');
 // A show is named by `?podcast=`, `?album=` or `?playlist=` (lib/util.ts `showLinkParam`).
 const BROWSE_UP = `!['podcast', 'album', 'playlist'].some((k) => new URLSearchParams(location.search).has(k)) && ![...document.querySelectorAll('main button, main a')].some((b) => b.textContent.trim().startsWith('← back'))`;
@@ -266,13 +271,14 @@ await wait(500);
 const deepBase = await B.count();
 await B.send('Page.navigate', { url: `${APP}/?podcast=${show}&episode=${encodeURIComponent(episode)}&t=5` });
 t.ok('the deep link restored the episode view', await B.until(EPISODE_UP, 30000));
+t.equal('…under the Podcasts tab (an old link moves there)', await B.js('location.pathname'), '/podcasts/view');
 await wait(2000);
 v = await B.view();
 t.equal('…of this episode, and `t` is gone from the URL', [v.podcast, v.episode, v.t], [show, episode, null]);
 t.equal('the restore pushed nothing', await B.count(), deepBase + 1);
 t.equal('back leaves for the page before', await B.behind(), 'about:blank');
 await B.clickBack('← back to episodes');
-t.ok('"← back to episodes" with nothing behind → the show view', await B.until(SHOW_UP));
+t.ok('"← back to episodes" with nothing behind → the show view', await B.until(SHOW_LINKED));
 t.equal('…and pushes it', await B.count(), deepBase + 2);
 await B.step(-1);
 t.ok('back → the episode view', await B.until(EPISODE_UP));
@@ -314,7 +320,7 @@ const PLAYER_UP = `(() => { const x = document.querySelector('[aria-label="Close
 const PLAYER_DOWN = `!${PLAYER_UP}`;
 const PLAYER_CONTROL = (label) => `document.querySelector('[aria-label="Close fullscreen player"]')?.closest('div.fixed')?.querySelector('button[aria-label=${JSON.stringify(label)}]')`;
 await D.send('Page.navigate', { url: `${APP}/?podcast=${show}` });
-t.ok('a show link restored the show view', await D.until(SHOW_UP, 30000));
+t.ok('a show link restored the show view', await D.until(SHOW_LINKED, 30000));
 await D.js(MARK);
 const showUrl = await D.js('location.href');
 t.ok('an episode row was there to open', !!(await D.openFirstEpisode()));
@@ -324,7 +330,9 @@ t.ok('▶ PLAY was there to press', await D.click(`[...document.querySelectorAll
 t.ok('the mini-player came up', await D.until(`!!document.querySelector(${JSON.stringify(MINI_BAR)})`, 15000));
 await wait(800);
 
-// On `/` first: the entry it pushes must carry the view of the entry under it.
+// On the show's own page first (`/podcasts/view` since an old link moves under
+// its tab, the same `<HomePage>` views): the entry it pushes must carry the
+// view of the entry under it.
 let before = await D.count();
 await D.click(`document.querySelector('[aria-label^="Open fullscreen player"]')`);
 t.ok('the fullscreen player opened over the episode view', await D.until(PLAYER_UP, 10000));
@@ -362,7 +370,7 @@ t.ok('its ✕ was there to press', await D.click(PLAYER_CONTROL('Close fullscree
 t.ok('✕ closed it', await D.until(PLAYER_DOWN, 5000));
 t.equal('…the same way', [await D.js('location.href'), await D.behind()], [favUrl, episodeUrl]);
 await D.step(-1);
-t.ok('back from /favorites → the episode view, with the player still closed', await D.until(`location.pathname === '/' && ${EPISODE_UP} && ${PLAYER_DOWN}`, 10000));
+t.ok('back from /favorites → the episode view, with the player still closed', await D.until(`location.pathname === new URL(${JSON.stringify(episodeUrl)}).pathname && ${EPISODE_UP} && ${PLAYER_DOWN}`, 10000));
 t.equal('…of this episode', await D.js('location.href'), episodeUrl);
 t.ok('no page load', await D.js(SAME_DOC));
 
@@ -425,7 +433,7 @@ const escape = async (P) => {
   }
 };
 await F.send('Page.navigate', { url: `${APP}/?podcast=${BOWL}` });
-t.ok('a value show opened, with BOOST', await F.until(`${SHOW_UP} && !!${BOOST_BTN}`, 30000));
+t.ok('a value show opened, with BOOST', await F.until(`${SHOW_LINKED} && !!${BOOST_BTN}`, 30000));
 await F.js(MARK);
 await wait(800);
 const fUrl = await F.js('location.href');
@@ -439,7 +447,7 @@ await wait(300);
 t.equal('…and pushed one entry, on the same URL', [await F.count(), await F.js('location.href')], [fCount + 1, fUrl]);
 await F.step(-1);
 t.ok('back → the modal closed', await F.until(`${DIALOGS} === 0`, 5000));
-t.ok('…over the show view, still there', await F.until(SHOW_UP, 5000));
+t.ok('…over the show view, still there', await F.until(SHOW_LINKED, 5000));
 t.equal('…on its URL, in this document', [await F.js('location.href'), await F.js(SAME_DOC)], [fUrl, true]);
 t.equal('…and the next back goes where it went before the modal opened', await F.behind(), fBehind);
 
@@ -499,7 +507,7 @@ await wait(300);
 await F.step(-1);
 t.ok('back → the sign-in modal closed', await F.until(`${DIALOGS} === 0`, 5000));
 t.equal('…and the page behind it did not move', [await F.js('location.href'), await F.js(SAME_DOC)], [fUrl, true]);
-t.ok('…the show view still there', await F.until(SHOW_UP, 3000));
+t.ok('…the show view still there', await F.until(SHOW_LINKED, 3000));
 
 // Over the fullscreen player: its entry and the modal's stack. The player's
 // own BOOST opens the modal; back closes the modal and leaves the player up,
