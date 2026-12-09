@@ -353,10 +353,11 @@ for (const [p, want] of [['/', true], ['/music/view', true], ['/podcasts/view', 
 }
 console.log('landingTabFor — where an old show link that lands on / belongs');
 for (const [search, want] of [
-  ['?album=g1', 'music'], ['?album=g1&episode=e1&t=90', 'music'], ['?playlist=g1', 'music'],
-  ['?playlist=https%3A%2F%2Fx.example%2Ffeed.xml', 'music'],
+  ['?album=g1', 'music'], ['?album=g1&episode=e1&t=90', 'music'],
   ['?podcast=g1', 'podcasts'], ['?podcast=g1&episode=e1&discussion=1', 'podcasts'], ['?feed=123', 'podcasts'],
-  // Stays on /: no show, Home's publisher aside, the old ?stream= redirect.
+  // Stays on /: no show, Home's publisher aside, the old ?stream= redirect, and
+  // a playlist link (its "saving is off" line is Home's alone, #845).
+  ['?playlist=g1', null], ['?playlist=https%3A%2F%2Fx.example%2Ffeed.xml', null], ['?playlist=g1&episode=e1', null],
   ['', null], ['?', null], ['?t=90', null], ['?episode=e1', null], ['?album=', null], ['?podcast=', null],
   ['?publisher=https%3A%2F%2Fx.example%2Fpub.xml', null], ['?podcast=g1&publisher=https%3A%2F%2Fx.example%2Fp', null],
   ['?stream=naddr1x', null], ['?album=g1&stream=naddr1x', null],

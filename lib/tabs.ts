@@ -88,11 +88,14 @@ export function detailTabOf(pathname: string): DetailTab | null {
 
 /**
  * The tab an old or shared show link belongs under when it LANDS on `/` (Chad,
- * 2026-12-09, the follow-up to finding 1): `?album=` and `?playlist=` under
- * Music (Music › Playlists is where a playlist lives), `?podcast=` and
- * `?feed=` under Podcasts. Null for anything that stays on `/`: no show param,
- * a `?publisher=` (the publisher aside is Home's alone) or an old `?stream=`
- * (it has its own redirect).
+ * 2026-12-09, the follow-up to finding 1): `?album=` under Music, `?podcast=`
+ * and `?feed=` under Podcasts. Null for anything that stays on `/`: no show
+ * param, a `?publisher=` (the publisher aside is Home's alone), an old
+ * `?stream=` (it has its own redirect), and a `?playlist=`. A playlist link
+ * that resolves nothing on a deploy with no community store gets a line on
+ * Home that says why (`playlistLinkOff`, #845); a detail route has no hero to
+ * hold it and replaces an empty view with its tab's first page, so the link
+ * would land on Music › New without a word.
  *
  * `?podcast=` and `?feed=` are a GUESS: an album shared before albums wrote
  * `?album=` (2026-11-20) says `?podcast=`, and a `?feed=` names no medium. So
@@ -102,8 +105,8 @@ export function detailTabOf(pathname: string): DetailTab | null {
  */
 export function landingTabFor(search: string): DetailTab | null {
   const p = new URLSearchParams(search);
-  if (p.has('publisher') || p.has('stream')) return null;
-  if (p.get('album') || p.get('playlist')) return 'music';
+  if (p.has('publisher') || p.has('stream') || p.has('playlist')) return null;
+  if (p.get('album')) return 'music';
   if (p.get('podcast') || p.get('feed')) return 'podcasts';
   return null;
 }
