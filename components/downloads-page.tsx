@@ -80,16 +80,6 @@ export function DownloadsPage() {
 
   const [confirmClear, setConfirmClear] = useState(false);
 
-  // Read after mount: storage is browser-only and the server render must not
-  // claim a state. The control renders what READS BACK, never what was asked
-  // for — a write that did not reach disk must not show as ON.
-  const [deleteAfterPlay, setDeleteAfterPlay] = useState<boolean | null>(null);
-  useEffect(() => { setDeleteAfterPlay(storage.deleteAfterPlay.get()); }, []);
-  function toggleDeleteAfterPlay() {
-    storage.deleteAfterPlay.set(!deleteAfterPlay);
-    setDeleteAfterPlay(storage.deleteAfterPlay.get());
-  }
-
   const covers = useDownloadCovers(rows);
 
   function openShow(r: DownloadRecord) {
@@ -159,17 +149,7 @@ export function DownloadsPage() {
         </p>
       )}
 
-      {readError && (
-        <p role="status" className="max-w-prose text-sm text-muted flex flex-wrap items-center gap-x-3 gap-y-2">
-          <span>
-            This device&apos;s download storage did not answer, so downloads you have may be
-            missing from this list. They are not deleted.
-          </span>
-          <button type="button" className="btn-ghost btn-compact" onClick={() => void downloadManager.retryRead()}>
-            ↻ TRY AGAIN
-          </button>
-        </p>
-      )}
+      {readError && <DownloadsReadError />}
 
       {ready && !readError && rows.length === 0 && unfinished.length === 0 && (
         <p className="max-w-prose text-sm text-muted">
@@ -206,28 +186,7 @@ export function DownloadsPage() {
         onShow={openShow}
         canDelete={readOk}
       >
-        {/* Off by default: a download is something the listener chose to keep,
-            so deleting one is only ever their decision (docs/downloads.md,
-            "Delete after playing"). */}
-        {deleteAfterPlay !== null && (
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <button
-              type="button"
-              role="switch"
-              aria-checked={deleteAfterPlay}
-              onClick={toggleDeleteAfterPlay}
-              // `hover:bg-bone` when ON: iOS keeps `:hover` after a tap, and
-              // .btn-ghost's `hover:bg-bone/5` then blanked the fill under
-              // `text-ink` — dark on dark until the next tap elsewhere.
-              className={`btn-ghost text-xs ${deleteAfterPlay ? 'bg-bone text-ink hover:bg-bone' : ''}`}
-            >
-              DELETE AFTER PLAYING: {deleteAfterPlay ? 'ON' : 'OFF'}
-            </button>
-            <span className="font-mono text-[11px] text-muted">
-              An episode&apos;s download is removed when it plays to the end. Music is never removed.
-            </span>
-          </div>
-        )}
+        <DeleteAfterPlaySwitch />
       </DownloadSectionBlock>
 
       {musicRows.length > 0 && (
@@ -259,6 +218,63 @@ export function DownloadsPage() {
   );
 }
 
+/**
+ * The one "couldn't read" line, with its retry: here and on a Saved page's
+ * DOWNLOADED list (components/saved-page.tsx). A read that failed is not an
+ * empty library (docs/downloads.md).
+ */
+export function DownloadsReadError() {
+  return (
+    <p role="status" className="max-w-prose text-sm text-muted flex flex-wrap items-center gap-x-3 gap-y-2">
+      <span>
+        This device&apos;s download storage did not answer, so downloads you have may be
+        missing from this list. They are not deleted.
+      </span>
+      <button type="button" className="btn-ghost btn-compact" onClick={() => void downloadManager.retryRead()}>
+        ↻ TRY AGAIN
+      </button>
+    </p>
+  );
+}
+
+/**
+ * DELETE AFTER PLAYING, under the Podcasts downloads: here and on Podcasts ›
+ * Saved › downloaded. One copy, so the two cannot read the setting differently.
+ *
+ * Off by default: a download is something the listener chose to keep, so
+ * deleting one is only ever their decision (docs/downloads.md, "Delete after
+ * playing"). Read after mount: storage is browser-only and the server render
+ * must not claim a state. The control renders what READS BACK, never what was
+ * asked for — a write that did not reach disk must not show as ON.
+ */
+export function DeleteAfterPlaySwitch() {
+  const [on, setOn] = useState<boolean | null>(null);
+  useEffect(() => { setOn(storage.deleteAfterPlay.get()); }, []);
+  if (on === null) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+      <button
+        type="button"
+        role="switch"
+        aria-checked={on}
+        onClick={() => {
+          storage.deleteAfterPlay.set(!on);
+          setOn(storage.deleteAfterPlay.get());
+        }}
+        // `hover:bg-bone` when ON: iOS keeps `:hover` after a tap, and
+        // .btn-ghost's `hover:bg-bone/5` then blanked the fill under
+        // `text-ink` — dark on dark until the next tap elsewhere.
+        className={`btn-ghost text-xs ${on ? 'bg-bone text-ink hover:bg-bone' : ''}`}
+      >
+        DELETE AFTER PLAYING: {on ? 'ON' : 'OFF'}
+      </button>
+      <span className="font-mono text-[11px] text-muted">
+        An episode&apos;s download is removed when it plays to the end. Music is never removed.
+      </span>
+    </div>
+  );
+}
+
 type Play = ReturnType<typeof useApp.getState>['play'];
 
 /**
@@ -273,8 +289,11 @@ type Play = ReturnType<typeof useApp.getState>['play'];
  * "Not finished" list keeps its own controls, and the top DELETE ALL still
  * takes everything. Hidden while the read failed (`canDelete`), as DELETE ALL
  * is: it would take downloads nobody can see.
+ *
+ * A Saved page's DOWNLOADED list draws its side's section with this too
+ * (components/saved-page.tsx), so the two pages group and delete alike.
  */
-function DownloadSectionBlock({
+export function DownloadSectionBlock({
   id,
   title,
   noun,
