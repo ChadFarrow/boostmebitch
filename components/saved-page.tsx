@@ -355,13 +355,22 @@ function SavedListPage({ side, list }: { side: SavedSide; list: { kind: 'feeds' 
   }, [drawn, path]);
 
   return (
-    <div data-saved-page={side} data-saved-list={`${list.medium}|${list.kind}`} data-saved-count={section ? count : undefined}>
+    // `data-saved-list` names the section the ROWS made, never the address's
+    // value: one that matches nothing is not written anywhere on the page.
+    // Both attributes follow `drawn`, which is false on the server AND in the
+    // hydration render: React does not patch an attribute that differs only at
+    // hydration, so one keyed on `section` (the store is read in the first
+    // client render) stayed "none" on a direct load.
+    <div data-saved-page={side} data-saved-list={drawn ? `${section.medium}|${section.kind}` : 'none'} data-saved-count={drawn ? count : undefined}>
       <BackToSaved side={side} />
       <h1 className="headline text-3xl sm:text-5xl mt-3">{heading ?? 'saved'}<span className="text-bolt">.</span></h1>
+      {/* In every state, as on the Saved page: a degraded read (relays down,
+          a private half not opened) must say so over "Nothing saved here
+          now.", not only over a drawn list. */}
+      <FavoritesSyncNotice />
       {drawn ? (
         <>
-          <p className="text-muted text-sm mt-2">{count} {heading}, newest first.</p>
-          <FavoritesSyncNotice />
+          <p className="text-muted text-sm mt-2">{count === 1 ? '1 saved.' : `${count} saved, newest first.`}</p>
           <div className="mt-6">
             <SectionBody section={section} parents={parents} onOpenFeed={openFeed} onOpenItem={openItem} all />
           </div>
@@ -454,8 +463,9 @@ function Tile({ title, sub, image, artwork, seed, onOpen, all }: {
 }
 
 function FeedTiles({ rows, onOpen, all }: { rows: FeedRow[]; onOpen: (p: Podcast) => void; all: boolean }) {
-  const fav = sortFavorites(rows.filter((r): r is FavoritePodcast => !isDevice(r)), 'recent');
-  const ordered: FeedRow[] = [...fav, ...rows.filter(isDevice)];
+  // One order for both kinds: a playlist saved on this device only carries
+  // `addedAt` too, so "newest first" holds across the whole list.
+  const ordered: FeedRow[] = sortFavorites(rows, 'recent');
   const shown = all ? ordered : ordered.slice(0, TILES);
   return (
     <ul className={all ? GRID.all : GRID.some}>

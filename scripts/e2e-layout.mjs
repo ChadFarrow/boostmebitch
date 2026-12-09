@@ -872,7 +872,10 @@ if (runs(8)) {
     // not the home shell. The same for '/favorites?tab=' (code review of #852).
     await send('Page.navigate', { url: `${OFFLINE_APP}/music/saved?list=music&split=feeds` });
     t.equal('a direct load of an ALL list offline (/music/saved?list=…) opens that list, not the home shell',
-      await until(`location.pathname === '/music/saved' && !!document.querySelector('[data-saved-list="music|feeds"]')
+      // The list page itself ("← saved" in a list), whatever it holds: this
+      // section seeds no albums, so the list may say "Nothing saved here now."
+      await until(`location.pathname === '/music/saved' && location.search === '?list=music&split=feeds'
+        && !!document.querySelector('[data-saved-list] a[data-saved-back]')
         && document.querySelector('nav[aria-label="Music"] a[aria-current="page"]')?.textContent?.trim() === 'Saved'`, 15000), true);
     await send('Page.navigate', { url: `${OFFLINE_APP}/favorites?tab=music&split=feeds` });
     t.equal('a link with a query offline (/favorites?tab=…) opens /favorites, not the home shell',
@@ -1003,17 +1006,42 @@ if (runs(10)) {
   t.equal('...its list draws and shows all 14, newest first',
     await until(`(() => { const st = ${LIST_STATE('Music')}; return st?.drawn === 14 ? [st.drawn, st.visible, document.querySelector('[data-saved-list] li')?.textContent.includes('Layout Album 31')] : null; })()`, 20000),
     [14, 14, true]);
+  t.ok('...under "14 saved, newest first."', /14 saved, newest first\./.test(await js(`document.querySelector('[data-saved-list]').innerText`)));
+
+  // Back from a show opened deep in the list lands where the reader was, not
+  // at the top: `listScroll` is saved at the press and restored once the
+  // tiles are drawn (`useHydrated` draws them in the first commit).
+  await js(`document.querySelectorAll('[data-saved-list] li')[13].scrollIntoView({ block: 'center' }); true`);
+  await wait(500);
+  const deep = await js('Math.round(scrollY)');
+  await js(`document.querySelectorAll('[data-saved-list] li')[13].querySelector('button').click(); true`);
+  await until(`location.pathname === '/' && [...document.querySelectorAll('button, a')].some((b) => /back to albums/.test(b.textContent))`, 15000);
+  await js(`[...document.querySelectorAll('button, a')].find((b) => /back to albums/.test(b.textContent))?.click(); true`);
+  await until(`location.search === '?list=music&split=feeds' && document.querySelectorAll('[data-saved-list] li').length === 14`, 15000);
+  await wait(800);
+  const backY = await js('Math.round(scrollY)');
+  t.ok(`...back from a show opened at the end of it lands at the same place (${deep} px, then ${backY} px)`, deep > 100 && Math.abs(backY - deep) <= 2);
 
   // A list the library does not hold, or a value that is no medium: "nothing
   // here", once the read is known, and the value is never written on the page.
   await go('/music/saved?list=zz-no-such-medium&split=feeds');
   t.equal('an unknown list says "Nothing saved here now." and does not echo the value',
-    await until(`/Nothing saved here now/.test(document.querySelector('[data-saved-list]')?.innerText ?? '') && !document.body.innerText.includes('zz-no-such-medium')`, 15000), true);
+    await until(`/Nothing saved here now/.test(document.querySelector('[data-saved-list]')?.innerText ?? '') && !document.body.innerText.includes('zz-no-such-medium')
+      && ![...document.querySelectorAll('body *')].some((e) => [...e.attributes].some((a) => a.value.includes('zz-no-such-medium')))`, 15000), true);
   await go('/podcasts/saved?list=music&split=feeds');
   t.equal('...and so does a Music list asked for on Podcasts › Saved',
     await until(`/Nothing saved here now/.test(document.querySelector('[data-saved-list]')?.innerText ?? '')`, 15000), true);
   await go(`/music/saved?list=${'x'.repeat(600)}&split=feeds`);
   t.equal('...an over-long ?list= is the Saved page itself', await until(`!!document.querySelector('[data-saved-section]') && !document.querySelector('[data-saved-list]')`, 15000), true);
+
+  // Signed in, nothing on the device, and the relay never answers: the read
+  // goes degraded, and the list says so as the Saved page does, not a bare
+  // "Nothing saved here now." that reads as a library gone.
+  await seed(signedIn(ALICE));
+  await go('/music/saved?list=music&split=feeds');
+  t.ok('signed in, the favorites read degraded: a list loaded directly shows the sync notice',
+    await until(`/couldn.t confirm|No relay returned|No favorites list was found/i.test(document.querySelector('[data-saved-list]')?.innerText ?? '')`, 45000),
+    await js(`document.querySelector('[data-saved-list]')?.innerText.slice(0, 300) ?? null`));
 
   // A tile opens its show on Home, and the show's back control comes back here.
   await seed(SAVED);

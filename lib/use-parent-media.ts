@@ -91,7 +91,9 @@ export function useParentFeedsState(
     return () => { cancelled = true; };
 
     async function answer(guids: string[]) {
-      await warmPodcastCache(guids);
+      // The batch is an accelerator: if it throws, each guid is still asked
+      // below, and the throw is not left as an unhandled rejection.
+      await warmPodcastCache(guids).catch(() => undefined);
       const found = await mapLimit(guids, PI_FANOUT, async (guid) => {
         try {
           const p = await resolvePodcastByGuid(guid);
