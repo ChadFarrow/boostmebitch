@@ -745,6 +745,15 @@ zero by construction. Reading the map uses `key in obj`, never `?? null`: the
 latter turns every unanswered guid into a cached miss, which is exactly the
 poisoning `COULD_NOT_ASK` exists to prevent.
 
+**The batch door is not FRESH, so a fresh read uses the single route.** The
+batch answers from the read index first, which keeps Podcast Index's record a
+week (`INDEX_PI_TTL_HOURS`). Measured 2026-12-08 on Bowl After Bowl, hours
+after its publisher moved the cover: `/api/by-guid/batch` gave the old podbean
+address (403), `/api/by-guid?guid=` gave the new one. `refreshPodcastByGuid`
+(`lib/podcast-meta.ts`) is the one past-the-caches read, for a cover whose every
+address failed (`lib/cover-repair.ts`, [`ui.md`](ui.md)); it records a record
+in both tiers and records nothing else, and it never trips the breaker.
+
 ### `/api/opml`: a pasted link to an OPML file
 
 The file half of the import reads in the browser. The link half cannot, because
