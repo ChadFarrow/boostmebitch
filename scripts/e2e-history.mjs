@@ -370,7 +370,7 @@ t.ok('its ✕ was there to press', await D.click(PLAYER_CONTROL('Close fullscree
 t.ok('✕ closed it', await D.until(PLAYER_DOWN, 5000));
 t.equal('…the same way', [await D.js('location.href'), await D.behind()], [favUrl, episodeUrl]);
 await D.step(-1);
-t.ok('back from /favorites → the episode view, with the player still closed', await D.until(`location.pathname === '/' && ${EPISODE_UP} && ${PLAYER_DOWN}`, 10000));
+t.ok('back from /favorites → the episode view, with the player still closed', await D.until(`location.pathname === new URL(${JSON.stringify(episodeUrl)}).pathname && ${EPISODE_UP} && ${PLAYER_DOWN}`, 10000));
 t.equal('…of this episode', await D.js('location.href'), episodeUrl);
 t.ok('no page load', await D.js(SAME_DOC));
 
