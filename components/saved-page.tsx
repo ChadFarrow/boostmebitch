@@ -432,19 +432,21 @@ const GRID = {
   all: 'grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-x-3 gap-y-4',
 };
 
-function Tile({ title, sub, image, artwork, seed, onOpen, all }: {
+function Tile({ title, sub, image, artwork, seed, repairGuid, onOpen, all }: {
   title: string;
   /** The artist or album under the title, on a whole list. */
   sub?: string;
   image?: string | null;
   artwork?: string | null;
   seed: string;
+  /** The feed's podcast:guid: a dead cover asks once for the current one. */
+  repairGuid?: string;
   onOpen?: () => void;
   all: boolean;
 }) {
   const body = (
     <>
-      <PodcastCover image={image} artwork={artwork} title={title} seed={seed} className="w-full aspect-square" />
+      <PodcastCover image={image} artwork={artwork} title={title} seed={seed} repairGuid={repairGuid} className="w-full aspect-square" />
       <span className="mt-1.5 block text-xs font-display leading-tight line-clamp-2 break-words">{title}</span>
       {all && sub && <span className="mt-0.5 block text-[11px] text-muted truncate">{sub}</span>}
     </>
@@ -485,6 +487,7 @@ function FeedTiles({ rows, onOpen, all }: { rows: FeedRow[]; onOpen: (p: Podcast
             image={r.image}
             artwork={r.artwork}
             seed={r.podcastGuid}
+            repairGuid={r.podcastGuid}
             onOpen={live ? () => onOpen(toPodcast(r)) : undefined}
             all={all}
           />
@@ -511,6 +514,7 @@ function ItemTiles({ rows, parents, onOpen, all }: {
           sub={r.title ? r.podcastTitle : undefined}
           image={displayImage(r, parents)}
           seed={r.itemGuid}
+          repairGuid={r.feedGuid || undefined}
           onOpen={r.feedGuid ? () => void onOpen(r) : undefined}
           all={all}
         />
@@ -533,7 +537,7 @@ function ItemRows({ rows, parents, onOpen, all }: {
         const title = r.title || 'Not found yet';
         const body = (
           <>
-            <PodcastCover image={displayImage(r, parents)} title={title} seed={r.itemGuid} className="w-12 h-12 flex-shrink-0" />
+            <PodcastCover image={displayImage(r, parents)} title={title} seed={r.itemGuid} repairGuid={r.feedGuid || undefined} className="w-12 h-12 flex-shrink-0" />
             <span className="min-w-0 flex-1">
               <span className="block text-sm font-display leading-tight line-clamp-2 break-words">{title}</span>
               {r.podcastTitle && <span className="block text-[11px] text-muted truncate">{r.podcastTitle}</span>}
