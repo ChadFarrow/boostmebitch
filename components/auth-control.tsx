@@ -11,6 +11,8 @@ import { ThemeMenuRow, ThemeToggle } from './theme-toggle';
 import { SpamMenuRow } from './spam-toggle';
 import { NewBadgeMenuRow } from './new-badge-toggle';
 import { BugReportModal } from './bug-report-modal';
+import { useRoomAboveDock } from './use-room-above-dock';
+import { ScrollCue, useScrollCue } from './scroll-cue';
 
 // The header auth control — one entry point for two independent logins.
 // Lightning (wallet) and Nostr are separate: a wallet connects without any
@@ -87,6 +89,12 @@ export function AuthControl({ overlay = false }: { overlay?: boolean } = {}) {
   const authMenuRef = useRef<HTMLDivElement | null>(null);
   const closeMenu = useCallback(() => setMenuOpen(false), []);
   useMenuKeys({ open: menuOpen, menuRef: authMenuRef, triggerRef: authTriggerRef, close: closeMenu });
+  // Capped to the room above the dock, and it scrolls with a "more" cue: at
+  // 375×667 "Report a bug" sat under the tab bar, where no scroll reached it
+  // (2026-12-09). The overlay form is inside the fullscreen player, which
+  // covers the dock, so it is not capped by it.
+  const authMenuRoom = useRoomAboveDock(authTriggerRef, menuOpen && !overlay);
+  const authMenuCue = useScrollCue(authMenuRef, menuOpen);
 
   // THE OVERLAY'S CONTROLS ARE 26px, not `.btn-ghost`'s 38. That bar is
   // <FullscreenPlayer>'s — ← BACK, the ⋯ menu, the balance box and ✕ are all
@@ -171,7 +179,8 @@ export function AuthControl({ overlay = false }: { overlay?: boolean } = {}) {
             <div
               ref={authMenuRef}
               role="menu"
-              className="absolute right-0 top-full mt-2 w-60 card bg-ink p-2 z-40 shadow-xl"
+              className="absolute right-0 top-full mt-2 w-60 card bg-ink p-2 z-40 shadow-xl overflow-y-auto overscroll-contain"
+              style={authMenuRoom ? { maxHeight: authMenuRoom } : undefined}
             >
               {/* Order: the two Nostr-identity options first (Nostr proper, then
                   Google, which also ends in a Nostr identity — it just mints the
@@ -297,6 +306,7 @@ export function AuthControl({ overlay = false }: { overlay?: boolean } = {}) {
                   </button>
                 </div>
               )}
+              <ScrollCue shown={authMenuCue.shown} bottom={authMenuCue.bottom} />
             </div>
           )}
         </>
