@@ -60,8 +60,9 @@ export function tabForPath(pathname: string): TabId | null {
  *
  * Every other origin keeps `/`: Home's own search, Live (its card's PLAY keeps
  * the show's `/?podcast=` address, docs/ui.md), `/favorites`, `/downloads` and
- * `/npub/…`, which light no tab. A shared or old `/?podcast=` link still opens
- * on `/`: SHARE and the boost notes keep that form (`showShareUrl`).
+ * `/npub/…`, which light no tab. SHARE and the boost notes keep the `/?podcast=`
+ * form (`showShareUrl`); a LANDING on such a link moves under its tab
+ * (`landingTabFor`, below).
  */
 export const DETAIL_PATHS = { music: '/music/view', podcasts: '/podcasts/view' } as const;
 export type DetailTab = keyof typeof DETAIL_PATHS;
@@ -82,6 +83,28 @@ export function detailPathFor(originPath: string): string {
 export function detailTabOf(pathname: string): DetailTab | null {
   if (pathname === DETAIL_PATHS.music) return 'music';
   if (pathname === DETAIL_PATHS.podcasts) return 'podcasts';
+  return null;
+}
+
+/**
+ * The tab an old or shared show link belongs under when it LANDS on `/` (Chad,
+ * 2026-12-09, the follow-up to finding 1): `?album=` and `?playlist=` under
+ * Music (Music › Playlists is where a playlist lives), `?podcast=` and
+ * `?feed=` under Podcasts. Null for anything that stays on `/`: no show param,
+ * a `?publisher=` (the publisher aside is Home's alone) or an old `?stream=`
+ * (it has its own redirect).
+ *
+ * `?podcast=` and `?feed=` are a GUESS: an album shared before albums wrote
+ * `?album=` (2026-11-20) says `?podcast=`, and a `?feed=` names no medium. So
+ * the Podcasts detail route moves a show that resolves as music to Music, one
+ * way only (`<HomePage>`'s restore). The caller decides WHETHER it is a landing
+ * (a document load of `/` with no entry this app wrote); this only says where.
+ */
+export function landingTabFor(search: string): DetailTab | null {
+  const p = new URLSearchParams(search);
+  if (p.has('publisher') || p.has('stream')) return null;
+  if (p.get('album') || p.get('playlist')) return 'music';
+  if (p.get('podcast') || p.get('feed')) return 'podcasts';
   return null;
 }
 

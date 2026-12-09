@@ -85,6 +85,8 @@ on(async (m) => {
   const q = u.searchParams;
   try {
     if (u.pathname === '/api/most-favorited') { await fulfillJson(requestId, MOST_FAV); return; }
+    // Home's search, for a show opened ON `/` (§6): any query finds Show 04.
+    if (u.pathname === '/api/search') { await fulfillJson(requestId, { feeds: [SHOWS[3]], total: 1 }); return; }
     if (u.pathname === '/api/by-guid') {
       const f = ALL.find((x) => x.podcastGuid === q.get('guid'));
       await fulfillJson(requestId, f ? { podcast: f } : { error: 'not found' }, f ? 200 : 404);
@@ -108,6 +110,7 @@ const PHONE = { width: 390, height: 844, deviceScaleFactor: 3, mobile: true };
 await send('Emulation.setDeviceMetricsOverride', PHONE);
 await send('Fetch.enable', { patterns: [
   { urlPattern: '*/api/most-favorited*', requestStage: 'Request' },
+  { urlPattern: '*/api/search*', requestStage: 'Request' },
   { urlPattern: '*/api/feed*', requestStage: 'Request' },
   { urlPattern: '*/api/by-guid*', requestStage: 'Request' },
 ] });
@@ -316,7 +319,7 @@ await js(`${BACK}.click(); true`);
 t.ok('...and it opens /music', await until(`location.pathname === '/music'`, 15000));
 
 // ---------------------------------------------------------------------------
-section('6. A bare detail route and an old link');
+section('6. A bare detail route, and an old link moves under its tab');
 // ---------------------------------------------------------------------------
 await fresh();
 await go('/music/view');
@@ -324,9 +327,42 @@ t.ok('a bare /music/view is replaced by /music', await until(`location.pathname 
 t.equal('...Music lit', await lit(), 'Music');
 await go(`/podcasts/view?podcast=${encodeURIComponent(guid('nosuch', 1))}`);
 t.ok('a detail link that resolves no show lands on /podcasts', await until(`location.pathname === '/podcasts'`, 20000));
+// An old or shared link that LANDS on `/` goes on under its tab, by a
+// replace: no extra history entry, the whole query carried.
+const lenBefore = await js('history.length');
 await go(`/?podcast=${encodeURIComponent(SHOWS[2].podcastGuid)}`);
-t.ok('an old /?podcast= link still opens its show on /', await until(`location.pathname === '/' && ${showTitleOnScreen(SHOWS[2].title)}`, 20000));
-t.equal('...with Home lit, as before', await lit(), 'Home');
+t.ok('an old /?podcast= link opens its show on /podcasts/view', await until(`location.pathname === '/podcasts/view' && new URLSearchParams(location.search).get('podcast') === ${JSON.stringify(SHOWS[2].podcastGuid)} && ${showTitleOnScreen(SHOWS[2].title)}`, 20000));
+t.equal('...Podcasts lit', await lit(), 'Podcasts');
+t.equal('...by a replace (one entry for the one load)', await js('history.length'), lenBefore + 1);
+const back2 = await detailState();
+t.equal('...no hero, no search, and the back control names the tab', [back2.hero, back2.search, back2.back], [false, false, '← back to podcasts']);
+const albEp = `${ALBUMS[2].podcastGuid}-ep-2`;
+await go(`/?album=${encodeURIComponent(ALBUMS[2].podcastGuid)}&episode=${encodeURIComponent(albEp)}`);
+t.ok('an old /?album=…&episode= link opens that track on /music/view', await until(`location.pathname === '/music/view' && new URLSearchParams(location.search).get('episode') === ${JSON.stringify(albEp)} && ${showTitleOnScreen(`${ALBUMS[2].title} · Episode 2`)}`, 20000));
+t.equal('...Music lit', await lit(), 'Music');
+// An album shared before albums wrote `?album=` says `?podcast=`: Podcasts is
+// a guess, and the show's medium moves it on to Music, one way.
+await go(`/?podcast=${encodeURIComponent(ALBUMS[3].podcastGuid)}`);
+t.ok('an old /?podcast= link to an ALBUM ends on /music/view?album=', await until(`location.pathname === '/music/view' && new URLSearchParams(location.search).get('album') === ${JSON.stringify(ALBUMS[3].podcastGuid)} && ${showTitleOnScreen(ALBUMS[3].title)}`, 20000));
+t.equal('...Music lit', await lit(), 'Music');
+await go('/?publisher=https%3A%2F%2Ffeeds.e2e.invalid%2Fpub.xml');
+await wait(2500);
+t.equal('a /?publisher= link stays on / (the aside is Home\'s)', [await js('location.pathname'), await lit()], ['/', 'Home']);
+// A show opened ON `/` (Home's search) is stamped by the mirror, and a
+// reload keeps it there: only a link nobody in this tab opened moves.
+await go('/');
+await js(`(() => { const i = [...document.querySelectorAll('main input')].find((x) => x.getBoundingClientRect().height > 0); i.focus(); return 1; })()`);
+await send('Input.insertText', { text: 'detail show' });
+await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+const hit = `[...document.querySelectorAll('main button')].find((b) => b.textContent.includes(${JSON.stringify(SHOWS[3].title)}) && b.getBoundingClientRect().height > 0)`;
+t.ok('Home search finds a show', await until(`!!${hit}`, 15000));
+await js(`${hit}.click()`);
+t.ok('...it opens on /', await until(`location.pathname === '/' && new URLSearchParams(location.search).get('podcast') === ${JSON.stringify(SHOWS[3].podcastGuid)} && ${showTitleOnScreen(SHOWS[3].title)}`, 20000));
+await send('Page.reload');
+await until('document.readyState === "complete"', 30000);
+await wait(3000);
+t.ok('...and a reload keeps it on /, Home lit', await until(`location.pathname === '/' && ${showTitleOnScreen(SHOWS[3].title)}`, 20000) && await lit() === 'Home', JSON.stringify(await js('location.pathname + location.search')));
 await go(`/podcasts/view?podcast=${encodeURIComponent(SHOWS[2].podcastGuid)}`);
 t.ok('the address of a detail route is a link too', await until(`location.pathname === '/podcasts/view' && ${showTitleOnScreen(SHOWS[2].title)}`, 20000));
 t.equal('...Podcasts lit', await lit(), 'Podcasts');
