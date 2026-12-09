@@ -2541,7 +2541,9 @@ the ×, Escape, Cancel, the sign-in modal, and a modal over the fullscreen playe
   `pointer-events-none`, shown only while content is below the edge, and it sits
   above a sticky footer (the boost modals' CANCEL / SEND) instead of over it. The
   hook watches the content too, not only the box's size: a card at its max
-  height keeps its size when a view swaps inside it.
+  height keeps its size when a view swaps inside it. Pinned by `npm run e2e:sheetfit`
+  (`scripts/e2e-sheet-fit.mjs`): its sections 1, 2, 3 and 5 fail on the commit
+  before the fix, and section 4 holds a card that fits where `pb-28` put it.
 - **A header dropdown caps itself to the room above the dock and scrolls:
   `useRoomAboveDock` (`components/use-room-above-dock.ts`).** The header is a
   stacking context under the dock, so a taller panel put its last rows under the
