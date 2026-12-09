@@ -880,15 +880,17 @@ if (runs(8)) {
         && document.querySelector('nav[aria-label="Music"] a[aria-current="page"]')?.textContent?.trim() === 'Saved'`, 15000), true);
     // A show opened from a Music or a Podcasts page is on its tab's detail
     // route (detailPathFor). Offline, its own document must answer, never the
-    // home shell: the shell draws the hero (h1.headline) over the show. The
-    // show itself may not resolve with no network, and then the page goes to
-    // the tab's first page; either way, no hero.
+    // home shell: the shell draws the home hero ("search. listen. boost.")
+    // over the show. The show itself does not resolve with no network, so the
+    // page then goes to the tab's first page; either way, no home hero.
     await send('Page.navigate', { url: `${OFFLINE_APP}/podcasts/view?podcast=layout-offline-0000-4000-8000-000000000000` });
     await wait(1500);
-    t.equal('a direct load of a detail link offline (/podcasts/view?podcast=…) gets its own document, not the home shell',
-      await until(`!document.querySelector('h1.headline')
+    const HOME_HERO = `[...document.querySelectorAll('h1')].some((h) => /search\\.\\s*listen\\./.test(h.textContent))`;
+    t.ok('a direct load of a detail link offline (/podcasts/view?podcast=…) gets its own document, not the home shell',
+      await until(`!${HOME_HERO}
         && document.querySelector('nav[aria-label="Main"] a[aria-current="page"]')?.children[1]?.textContent === 'Podcasts'
-        && (document.querySelector('h1.sr-only')?.textContent === 'Podcasts' || location.pathname === '/podcasts')`, 15000), true);
+        && (document.querySelector('h1.sr-only')?.textContent === 'Podcasts' || location.pathname === '/podcasts')`, 15000),
+      await js(`JSON.stringify({ path: location.pathname + location.search, h1: [...document.querySelectorAll('h1')].map((h) => h.className.slice(0, 30) + '|' + h.textContent.slice(0, 30)), lit: document.querySelector('nav[aria-label="Main"] a[aria-current="page"]')?.children[1]?.textContent ?? null })`));
     await send('Page.navigate', { url: `${OFFLINE_APP}/favorites?tab=music&split=feeds` });
     t.equal('a link with a query offline (/favorites?tab=…) opens /favorites, not the home shell',
       await until(`location.pathname === '/favorites' && document.querySelector('nav[aria-label="Library"] a[aria-current="page"]')?.textContent?.trim() === 'Favorites'`, 15000), true);
@@ -1089,8 +1091,9 @@ if (runs(10)) {
   await js(`[...document.querySelectorAll('[data-saved-section="artists"] button')].find((b) => b.textContent.trim() === '+2')?.click(); true`);
   t.equal('...+2 shows the other two in place', await until(`document.querySelectorAll('[data-saved-section="artists"] li').length === 10`, 5000) && (await chips()).slice(-2),
     ['Layout Followed 09', 'Layout Followed 10']);
-  t.equal('...a followed artist with no resolved feed opens by its guid', await js(`document.querySelector('[data-saved-section="artists"] a')?.getAttribute('href')`),
-    `/?podcast=${encodeURIComponent(guid('lart', 1))}`);
+  // Under the Music tab since the tab detail routes (DETAIL_PATHS, lib/tabs.ts).
+  t.equal('...a followed artist with no resolved feed opens by its guid, under Music', await js(`document.querySelector('[data-saved-section="artists"] a')?.getAttribute('href')`),
+    `/music/view?podcast=${encodeURIComponent(guid('lart', 1))}`);
 
   // Nothing saved.
   await seed({});

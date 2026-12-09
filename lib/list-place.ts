@@ -23,16 +23,25 @@ import { usePathname } from 'next/navigation';
  * FORWARD (`popstate`) arrives at that address — the browser's Back, Android's,
  * and "← back to …", which steps back (`stepBackToOrigin`). It scrolls as soon
  * as the page is tall enough, watching the page grow for up to 4 s, and stops at
- * the first touch, wheel or key, so it never fights the reader. A PUSH to the
- * address (a tab, a switch link, a "← back to …" that had nothing behind it)
- * opens the page at the top as before, and spends the record either way, so an
- * old place is never put back on a later visit.
+ * the first touch, wheel or key, so it never fights the reader.
+ *
+ * THE RECORD FOLLOWS THE BROWSER'S OWN RULE: a Back gives the place back, a
+ * push opens the page at the top. So a Back KEEPS the record (Back, Forward,
+ * Back gives the place again), and while the reader is on that list a scroll
+ * moves it (scroll on after a Back, leave by a tab, come Back: the new place).
+ * The one exception is the restore itself: from the popstate until it ends the
+ * record holds still, or the clamped scroll of the short, loading page would be
+ * taken for the reader's place. A PUSH to the address (a tab, a switch link, a
+ * "← back to …" that had nothing behind it) opens the page at the top as before
+ * and drops the record, so an old place never comes back on a later visit.
  */
 let saved: { url: string; y: number } | null = null;
 /** The address the last Back or Forward arrived at. An address, not a flag: a
  *  Back INSIDE the show (episode → show) changes no pathname, so a flag would
  *  still be set when a later PUSH reaches the list, and put an old place back. */
 let poppedTo: string | null = null;
+/** A restore is under way: the record must not follow the scroll yet. */
+let restoring = false;
 
 const here = () => `${window.location.pathname}${window.location.search}`;
 
@@ -47,22 +56,34 @@ export function useListPlace(): void {
   const pathname = usePathname();
   useEffect(() => {
     // Next's listener and this one both run during the one dispatch, before
-    // React renders the page the event names, so the address is set in time.
-    const onPop = () => { poppedTo = here(); };
+    // React renders the page the event names, so the address is set in time,
+    // and before any scroll event of the page that arrives.
+    const onPop = () => {
+      poppedTo = here();
+      if (saved && poppedTo === saved.url) restoring = true;
+    };
+    const onScroll = () => {
+      if (!restoring && saved && here() === saved.url) saved.y = Math.round(window.scrollY);
+    };
     window.addEventListener('popstate', onPop);
-    return () => window.removeEventListener('popstate', onPop);
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      window.removeEventListener('popstate', onPop);
+      window.removeEventListener('scroll', onScroll);
+    };
   }, []);
   useEffect(() => {
     const wasPop = poppedTo === here();
     poppedTo = null;
     const s = saved;
-    if (!s || here() !== s.url) return;
-    saved = null;
-    if (!wasPop || s.y <= 0) return;
+    if (!s || here() !== s.url) { restoring = false; return; }
+    if (!wasPop) { saved = null; restoring = false; return; }
+    if (s.y <= 0) { restoring = false; return; }
     let done = false;
     const stop = () => {
       if (done) return;
       done = true;
+      restoring = false;
       ro.disconnect();
       clearTimeout(timer);
       for (const ev of ['wheel', 'touchstart', 'keydown'] as const) window.removeEventListener(ev, stop);

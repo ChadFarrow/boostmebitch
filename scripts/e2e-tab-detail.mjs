@@ -194,6 +194,30 @@ async function driveTop({ side, tab, listPath, detailPath, item, kind, episode }
   t.ok(`...at the place the reader left (${deep}px, then ${backY}px)`, deep > 300 && Math.abs(backY - deep) <= 40, `deep ${deep}, back ${backY}`);
   t.equal(`...with ${tab} still lit`, await lit(), tab);
 
+  // A Back keeps the place: Forward to the show and Back again gives it again.
+  await js('history.forward(); true');
+  t.ok('Forward → the show', await until(`location.pathname === ${JSON.stringify(detailPath)} && ${showTitleOnScreen(item.title)}`, 15000));
+  await js('history.back(); true');
+  await until(`location.pathname === ${JSON.stringify(listPath)} && document.querySelectorAll('[data-most-favorited="${side}"] li').length === ${N}`, 15000);
+  await wait(1200);
+  const againY = await js('Math.round(scrollY)');
+  t.ok(`...and Back again: the same place (${againY}px)`, Math.abs(againY - backY) <= 40, `expected ~${backY}, got ${againY}`);
+
+  // The place follows the reader: scroll on, leave by the Home tab, come Back.
+  await js(`window.scrollTo(0, ${backY} - 400); true`);
+  await wait(500);
+  const movedY = await js('Math.round(scrollY)');
+  await js(`document.querySelector('nav[aria-label="Main"] a[href="/"]').click(); true`);
+  await until(`location.pathname === '/'`, 15000);
+  await wait(800);
+  await js('history.back(); true');
+  await until(`location.pathname === ${JSON.stringify(listPath)} && document.querySelectorAll('[data-most-favorited="${side}"] li').length === ${N}`, 15000);
+  await wait(1200);
+  const followY = await js('Math.round(scrollY)');
+  t.ok(`scrolled to ${movedY}px, Home, Back: the list at ${movedY}px, not the old place (${followY}px)`, Math.abs(followY - movedY) <= 40, `expected ~${movedY}, got ${followY}`);
+  await js(`window.scrollTo(0, ${backY}); true`);
+  await wait(500);
+
   // The page's own "← back to most favorited" does the same (it steps back).
   await js(`${rowButton(side, item.title)}.click(); true`);
   t.ok(`the ${kind} again`, await until(`location.pathname === ${JSON.stringify(detailPath)} && ${showTitleOnScreen(item.title)}`, 20000));
@@ -236,6 +260,9 @@ section('3. Home or the wordmark from a show, then Back: the show, not an empty 
 async function openFromTop(side, item) {
   await go(side === 'music' ? '/music/most-favorited' : '/podcasts/most-favorited');
   await until(`!!${rowButton(side, item.title)}`, 20000);
+  // From where the reader would tap it, so the place remembered is not 0.
+  await js(`${rowButton(side, item.title)}.scrollIntoView({ block: 'center' }); true`);
+  await wait(400);
   await js(`${rowButton(side, item.title)}.click(); true`);
   return until(`location.pathname !== '/${side}/most-favorited' && ${showTitleOnScreen(item.title)}`, 20000);
 }
@@ -268,6 +295,13 @@ await wait(800);
 t.equal('...at the top, Podcasts lit', [await js('Math.round(scrollY)'), await lit()], [0, 'Podcasts']);
 t.equal('...its first page, For you, current in the switch',
   await js(`document.querySelector('nav[aria-label="Podcasts"] a[aria-current="page"]')?.textContent.trim() ?? null`), 'For you');
+// The show was handed over by Top, so Top's place is remembered; a PUSH to Top
+// (the switch's own link) still opens it at the top.
+await js(`[...document.querySelectorAll('nav[aria-label="Podcasts"] a')].find((a) => a.textContent.trim() === 'Top').click(); true`);
+t.ok('the switch\'s Top → /podcasts/most-favorited',
+  await until(`location.pathname === '/podcasts/most-favorited' && document.querySelectorAll('[data-most-favorited="podcasts"] li').length === ${N}`, 15000));
+await wait(1200);
+t.equal('...at the top: a push never puts a remembered place back', await js('Math.round(scrollY)'), 0);
 
 // ---------------------------------------------------------------------------
 section('5. A reload keeps the show and the tab');

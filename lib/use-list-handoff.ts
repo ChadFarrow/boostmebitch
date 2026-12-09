@@ -1,5 +1,6 @@
 'use client';
 
+import { useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { useApp } from './store';
 import { loadEpisodeFromFeed, resolvePodcastByGuid } from './podcast-meta';
@@ -33,6 +34,19 @@ export function useListHandoff(origin: ShowOrigin): {
    * is `detailPathFor` (lib/tabs.ts, `check:tabs`).
    */
   const showPath = detailPathFor(origin.path);
+  /**
+   * Fetch the detail route's page now, while the list is on screen. The
+   * hand-off is a bare push with the show in the store, so the router needs
+   * that page's RSC payload at the tap; offline it cannot fetch it, and its
+   * fallback is a document load, which drops the store (the precached
+   * document then has nothing to show). `router.prefetch` is a FULL prefetch
+   * here (Next 15, no segment cache), kept for the router's stale time, so a
+   * Saved tile tapped offline soon after the page loaded still opens its show.
+   * `/` is left as it was.
+   */
+  useEffect(() => {
+    if (showPath !== '/') router.prefetch(showPath);
+  }, [router, showPath]);
 
   /**
    * Open a favorited feed: set the selection, then go to the show's route.
