@@ -2513,8 +2513,13 @@ the ×, Escape, Cancel, the sign-in modal, and a modal over the fullscreen playe
   the modal footer). Every overlay `createPortal`s to `document.body`, guarded by
   a mounted `portalTarget` state so SSR renders nothing. The `BoostModal` opened
   *from* `<Player>` happened to work pre-portal because it shared the player's
-  body-level context. Modals also add `pb-28` so the centered card clears the
-  mini-player bar.
+  body-level context. A modal also keeps 7rem under the card so a centered card
+  clears the mini-player bar (`clearsPlayer`, default on). **That room is a
+  shrink-first spacer, never padding** (the overlay's `::after`, `shrink-[999]`):
+  a card that fits sits where `pb-28` put it, and a taller card takes the room
+  back before it scrolls. As `pb-28` it was 112px a tall card could not use, and
+  on an iPhone in Brave the sign-in card stopped that far above the toolbar with
+  "Continue with Google" cut in half at its edge (2026-12-09).
 - **An overlay is `fixed inset-x-0 top-0 h-[100dvh]`, never `fixed inset-0`, and
   its card caps at `max-h-full`, never `max-h-[92vh]`.** Two bugs stack in the
   obvious version. `inset-0` sizes to iOS Safari's **large** (toolbar-hidden)
@@ -2528,6 +2533,20 @@ the ×, Escape, Cancel, the sign-in modal, and a modal over the fullscreen playe
   spends exactly what the padding leaves and needs no edit if the padding changes.
   Applies to all six overlays (`boost-modal`, `boost-all-modal`, `wallet-modal`,
   `sign-in-modal`, `profile-editor`, note-card `ZapDialog`).
+- **A box that scrolls says so: `<ScrollCue>` + `useScrollCue` (`components/scroll-cue.tsx`).**
+  A list that scrolls inside a box and ends at a row border reads as the whole
+  list. `<ModalShell>` renders one at the foot of every card, and a dropdown that
+  scrolls renders its own as its LAST child (the account menu, the signed-out
+  Sign in menu). It is a fade and `MORE ▾`, `aria-hidden` and
+  `pointer-events-none`, shown only while content is below the edge, and it sits
+  above a sticky footer (the boost modals' CANCEL / SEND) instead of over it. The
+  hook watches the content too, not only the box's size: a card at its max
+  height keeps its size when a view swaps inside it.
+- **A header dropdown caps itself to the room above the dock and scrolls:
+  `useRoomAboveDock` (`components/use-room-above-dock.ts`).** The header is a
+  stacking context under the dock, so a taller panel put its last rows under the
+  tab bar where no scroll reaches them: the account menu at 320×568, and the
+  signed-out Sign in menu's "Report a bug" at 375×667 (2026-12-09).
 
 
 ## A row whose only handler is `onClick` on an `<li>` cannot be used from a keyboard
@@ -2634,7 +2653,7 @@ shows up on a screen nobody was looking at.
 Known, deliberate, and none of them a defect on a screen today. Each is here so the next person finds the reasoning rather than the symptom.
 
 - **The page-level `pb-32`s are GONE, and the rule that replaced them is in the dock section above**: the layout footer carries the only bottom clearance. `app/favorites`, `app/playlists`, `app/npub/[npub]`, `app/privacy`, `app/error`, `app/downloads` and `app/queue` each had one, and `<HomePage>`, `app/not-found` and `app/amber-callback` each had a `min-h-screen` on top of `<body>`'s. Fixed 2026-09-22, on the user's report that a short page scrolled with nothing below the fold.
-- **`<ModalShell>`'s `clearsPlayer` branch is `pb-28`**, 112px, which measured a mini-bar that has since moved up by `--dock-b`. Cosmetic only — the overlay is `z-[60]` and covers the dock — but it is exactly the literal the dock section says must not exist.
+- **~~`<ModalShell>`'s `clearsPlayer` branch is `pb-28`~~ — CLOSED 2026-12-09.** It is a 7rem spacer under the card now, and a tall card spends it before it scrolls (the Modals section). The 7rem is still a literal, not `--dock-b`: it only places a card that fits, and the overlay covers the dock.
 - **~~`<UnderlineTabs>` and the favorites row declare `role="tablist"`/`role="tab"` without the keyboard contract~~ — CLOSED, and three of its four claims had already gone stale before it was.** The entry read: "no `aria-controls`, no `role="tabpanel"` on the panels, no roving `tabIndex`, no arrow keys." By the time it was acted on, the roving `tabIndex` and ←/→/Home/End were both in `<UnderlineTabs>` — the Keyboard transport section below says so in the same file, which is the contradiction that should have been the tell — and the favorites row had become a `<SelectMenu>`, so it carries no tab roles at all. **Only the panel association was genuinely missing**, and it is the one part the strip cannot do alone: the panel is the CALLER's markup. `tabPanelProps(idBase, active)` is exported from `underline-tabs.tsx` and both call sites — `<FullscreenPlayer>` and `<EpisodeDetailView>` — spread it on the element holding their panes, with `idBase` a required prop so a new call site cannot type-check its way back into the gap. One panel per strip, not one per tab: only one pane renders at a time from a chain of `{active === 'x' && …}` siblings, so there is one logical tabpanel whose contents swap and `aria-labelledby` names which tab is showing. No `tabIndex` on the panel — WAI-ARIA wants one only when the panel holds nothing focusable, and these hold links, seek rows and a transcript, so it would insert a tab stop ahead of all of them for a conformance box. **The lesson worth keeping is about the entry, not the code: an open item that is not re-read against the source goes stale in the direction of overstating the problem, and this one sat two paragraphs above its own refutation.**
 
 ## Keyboard transport

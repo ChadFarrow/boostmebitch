@@ -26,6 +26,8 @@ import { BunkerRestoreNotice } from '../bunker-restore-notice';
 import { MutesSyncNotice } from '../mutes-sync-notice';
 import { Avatar } from '../avatar';
 import { isNativeIos } from '@/lib/native/platform';
+import { useRoomAboveDock } from '../use-room-above-dock';
+import { ScrollCue, useScrollCue } from '../scroll-cue';
 
 // Surfaced inside AccountMenu when the NIP-46 bunker subscription has
 // gone stale (typically because iOS suspended the PWA's WebSocket while
@@ -403,31 +405,6 @@ export function AccountMenu({
   }, [overlay]);
   useEffect(() => { measureOverlayTop(); }, [measureOverlayTop, open]);
 
-  // The header form: the room between the panel's top and the dock, measured
-  // while open. The header is `sticky` and a stacking context of its own at
-  // z-20, under the dock's z-30, so the panel neither scrolls with the page
-  // nor paints over the dock: a panel taller than the room put its last rows
-  // (Report a bug, Sign out) under the tab bar at 320×568, where no scroll
-  // reaches them (e2e:accountmenu §8). So it caps itself and scrolls, as the
-  // `overlay` form does. The dock's top is the mini-bar's when something
-  // plays, else the tab bar's; both are measured, never a literal height.
-  const [headerRoom, setHeaderRoom] = useState<number | null>(null);
-  useEffect(() => {
-    if (overlay || !open) return;
-    const measure = () => {
-      const el = triggerRef.current;
-      if (!el) return;
-      const top = el.getBoundingClientRect().bottom + 8;
-      const dock = [...document.querySelectorAll<HTMLElement>('[data-mini-player], nav[aria-label="Main"]')]
-        .map((d) => d.getBoundingClientRect())
-        .filter((r) => r.height > 0)
-        .reduce((min, r) => Math.min(min, r.top), window.innerHeight);
-      setHeaderRoom(Math.max(160, Math.floor(dock - top - 8)));
-    };
-    measure();
-    window.addEventListener('resize', measure);
-    return () => window.removeEventListener('resize', measure);
-  }, [overlay, open]);
   const [signerStale, setSignerStale] = useState(false);
   // Subscribed ONCE here and passed down, like `signerStale` and for the same
   // reason: the banner's disabled Reconnect and the notice's sentence are two
@@ -451,6 +428,11 @@ export function AccountMenu({
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  // The header form: capped to the room above the dock, and it scrolls, as
+  // the `overlay` form does (components/use-room-above-dock.ts).
+  const headerRoom = useRoomAboveDock(triggerRef, !overlay && open);
+  // "More below" at the panel's foot while it scrolls (components/scroll-cue.tsx).
+  const cue = useScrollCue(menuRef, open);
   const close = useCallback(() => setOpen(false), []);
   useMenuKeys({ open, menuRef, triggerRef, close });
 
@@ -831,6 +813,7 @@ export function AccountMenu({
               )}
             </div>
           )}
+          <ScrollCue shown={cue.shown} bottom={cue.bottom} />
         </div>
       )}
 
