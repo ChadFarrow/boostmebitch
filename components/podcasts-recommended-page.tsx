@@ -304,6 +304,7 @@ export function PodcastsRecommendedPage() {
                       artwork={r.podcast.artwork}
                       title={r.podcast.title}
                       seed={r.guid}
+                      repairGuid={r.guid}
                       className="w-12 h-12 sm:w-14 sm:h-14 flex-shrink-0"
                     />
                     <span className="min-w-0 flex-1 block">
