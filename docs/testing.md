@@ -169,6 +169,10 @@ The guard covers Node's sockets only. A Chrome-driven script that publishes
 needs its own fence: `e2e:boostnote` and `e2e:mentionlinks` start Chrome
 resolving no host but this one.
 
+## A long run hits Chrome's 50-entry history cap: a click that pushes needs `userGesture: true`
+
+Chrome keeps 50 session-history entries, and when full it drops the oldest *skippable* entry first: one that added another entry with no user activation. `js('….click()')` (`Runtime.evaluate`) carries none, so late in a long run the list page behind a hand-off vanished from history, and "← back to podcasts" stepped back to `/privacy` (`e2e:layout` §4, measured 2026-12-08: it failed only with §1–3 before it). A click whose test then walks history back goes through `send('Runtime.evaluate', { userGesture: true, … })`, as a tap does.
+
 ## Every `e2e:*` script drives Chrome through `scripts/cdp.mjs` — never a copy
 
 Eleven scripts each carried their own Chrome-and-CDP boilerplate, and the copies

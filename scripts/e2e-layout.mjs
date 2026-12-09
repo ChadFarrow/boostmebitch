@@ -592,10 +592,15 @@ if (runs(4)) {
   await seed(GUEST_SIX);
   await go('/podcasts');
   await until(`!!document.querySelector('#fav-new-list li')`, 20000);
-  const opened = await js(`(() => {
+  // A tap carries user activation, and this click must too: Chrome keeps 50
+  // history entries, and when full it drops the oldest SKIPPABLE one first —
+  // an entry that added another with no activation. By this section the run
+  // is at 50, so a bare `.click()` lost /podcasts from history and "← back to
+  // podcasts" stepped back to /privacy (measured 2026-12-08, sections 1–4).
+  const opened = (await send('Runtime.evaluate', { userGesture: true, returnByValue: true, expression: `(() => {
     const li = [...document.querySelectorAll('#fav-new-list li')].find((x) => /Episode B/.test(x.textContent));
     const b = li && [...li.querySelectorAll('button')].find((x) => /Episode B/.test(x.textContent));
-    b?.click(); return !!b; })()`);
+    b?.click(); return !!b; })()` })).result?.result?.value;
   t.ok('open Episode B', opened);
   t.ok('...its page opens', await until(`location.pathname === '/podcasts/view' && !!${backTo('/^← back to episodes$/i')}`, 15000));
   await js(`${backTo('/^← back to episodes$/i')}?.click()`);
