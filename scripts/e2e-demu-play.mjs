@@ -34,12 +34,14 @@
 //   8. No horizontal overflow at 320 and 390 (phone emulation) and 1280. The
 //      cover is at least 24×24, the overlay stays inside the cover's border,
 //      and the app badge stays on top of the overlay.
-//   9. THE TOUCH SCREEN'S ▶ (UI review, 2026-12-08, finding 3), driven in
-//      sections 1, 2, 7 and 8: on a phone (`(hover: none)`) an idle album
-//      cover and an episode row that is not current carry a 20px ▶ badge in
-//      the art's bottom-left corner, unchanged by a held :hover; a mouse sees
-//      none; a cover that is not idle and the current row draw none (their
-//      overlay says it). A held :hover on a phone draws no scrim on a row that
+//   9. THE TOUCH SCREEN'S ▶ (UI review, 2026-12-08, finding 3; Chad picked
+//      the faint mark, Telegram 609), driven in sections 1, 2, 7 and 8: on a
+//      phone (`(hover: none)`) an idle album cover and an episode row that is
+//      not current carry a see-through ▶ in the MIDDLE of the art (an SVG at
+//      70% opacity, no box, no border), unchanged by a held :hover; a mouse
+//      sees none; a cover that is not idle and the current row draw none
+//      (their overlay says it). The 20px corner square before it "covers up
+//      the art" (Chad, Telegram 583). A held :hover on a phone draws no scrim on a row that
 //      is not current. Then /music at 320×568 with the player open: the first
 //      album row is whole above the mini player, the count shares the first
 //      week line, and the search box keeps its name (finding 2).
@@ -251,9 +253,10 @@ async function forceHover(title, on = true) {
 const press = (title) => js(`(() => { const b = ${coverOf(title)}; if (!b) return false; b.click(); return true; })()`);
 /**
  * The touch screen's ▶ on a cover (`[data-cover-play-badge]`) or an episode
- * row (`[data-row-play-badge]`): null when not rendered, else whether it is
- * drawn, its size, whether it sits in the art's bottom-left corner inside the
- * border, and its glyph.
+ * row (`[data-row-play-badge]`, both `<CoverPlayMark>`): null when not
+ * rendered, else whether it is drawn, its opacity, whether it draws no box
+ * (no background, no border: the art shows through), and whether its
+ * triangle is an SVG in the middle of the art, inside the border.
  */
 const badgeIn = (hostExpr, artSel, badgeSel) => js(`JSON.stringify((() => {
   const host = ${hostExpr};
@@ -261,17 +264,20 @@ const badgeIn = (hostExpr, artSel, badgeSel) => js(`JSON.stringify((() => {
   if (!s) return null;
   const c = getComputedStyle(s);
   if (c.display === 'none') return { shown: false };
-  const r = s.getBoundingClientRect();
+  const g = s.querySelector('svg');
   const art = host.querySelector('${artSel}').getBoundingClientRect();
+  const r = g ? g.getBoundingClientRect() : null;
+  const near = (a, b) => Math.abs(a - b) <= 1.5;
   return {
-    shown: Number(c.opacity) === 1 && c.visibility === 'visible',
-    w: Math.round(r.width), h: Math.round(r.height),
-    bottomLeft: r.left >= art.left + 0.5 && r.left - art.left <= 1.5 && r.bottom <= art.bottom - 0.5 && art.bottom - r.bottom <= 1.5,
-    glyph: s.textContent.trim(),
+    shown: c.visibility === 'visible',
+    opacity: Number(c.opacity),
+    noBox: c.backgroundColor === 'rgba(0, 0, 0, 0)' && parseFloat(c.borderTopWidth) === 0,
+    middle: !!r && near(r.left + r.width / 2, art.left + art.width / 2) && near(r.top + r.height / 2, art.top + art.height / 2),
+    inside: !!r && r.left >= art.left + 0.5 && r.right <= art.right - 0.5 && r.top >= art.top + 0.5 && r.bottom <= art.bottom - 0.5,
   };
 })())`).then((x) => (x ? JSON.parse(x) : null));
 const badge = (title) => badgeIn(coverOf(title), '.w-14', '[data-cover-play-badge]');
-const BADGE_ON = { shown: true, w: 20, h: 20, bottomLeft: true, glyph: '▶' };
+const BADGE_ON = { shown: true, opacity: 0.7, noBox: true, middle: true, inside: true };
 const episodeRow = (title) => `[...document.querySelectorAll('li')].find((li) => li.querySelector('[data-row-play-scrim]') && [...li.querySelectorAll('.font-display')].some((d) => d.textContent.trim() === ${JSON.stringify(title)}))`;
 const rowBadge = (title) => badgeIn(episodeRow(title), 'button.relative', '[data-row-play-badge]');
 /** Whether an episode row's scrim is drawn (opacity 1). */
@@ -339,7 +345,7 @@ t.equal('A: the cover is a sibling button and the row button keeps the text', st
 });
 t.equal('A: an idle cover draws no overlay and no bolt border', await look('E2E Album A'),
   { shown: false, hidden: true, glyph: 'bone', boltBorder: false });
-t.equal('A: with a mouse (`(hover: hover)`), an idle cover draws no ▶ badge', await badge('E2E Album A'), { shown: false });
+t.equal('A: with a mouse (`(hover: hover)`), an idle cover draws no ▶ mark', await badge('E2E Album A'), { shown: false });
 await forceHover('E2E Album A');
 await wait(400);
 t.equal('A: a mouse hover shows the overlay, a bolt ▶ and a bolt border', await look('E2E Album A'),
@@ -353,12 +359,12 @@ await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, devi
 await send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
 t.equal('the emulated phone matches (hover: none), as an iPhone does',
   await js(`matchMedia('(hover: none)').matches && !matchMedia('(hover: hover)').matches`), true);
-t.equal('A: on a phone, an idle cover shows a 20px ▶ badge in the art\'s bottom-left corner', await badge('E2E Album A'), BADGE_ON);
+t.equal('A: on a phone, an idle cover shows a see-through ▶ (70%, no box) in the middle of the art', await badge('E2E Album A'), BADGE_ON);
 await forceHover('E2E Album A');
 await wait(400);
 t.equal('A: on a phone, a held :hover draws no overlay and no bolt border', await look('E2E Album A'),
   { shown: false, hidden: true, glyph: 'bone', boltBorder: false });
-t.equal('A: …and leaves the ▶ badge as it was', await badge('E2E Album A'), BADGE_ON);
+t.equal('A: …and leaves the ▶ mark as it was', await badge('E2E Album A'), BADGE_ON);
 await forceHover('E2E Album A', false);
 await send('Emulation.setTouchEmulationEnabled', { enabled: false });
 await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
@@ -370,7 +376,7 @@ await press('E2E Album A');
 t.ok('A: track 0 plays', await plays('A-0'));
 t.equal('A: still on /demu', await js('location.pathname'), '/demu');
 t.equal('A: the cover offers Pause', await cover('E2E Album A'), { state: 'playing', label: 'Pause E2E Album A', busy: null, glyph: '❚❚' });
-t.equal('A: playing, the cover draws no ▶ badge (its overlay says it)', await badge('E2E Album A'), null);
+t.equal('A: playing, the cover draws no ▶ mark (its overlay says it)', await badge('E2E Album A'), null);
 t.equal('A: one feed request', feedAsks.A, 1);
 t.equal('A: playing, the overlay shows without hover, a bolt ❚❚ in a bolt border', await look('E2E Album A'),
   { shown: true, hidden: false, glyph: 'bolt', boltBorder: true });
@@ -444,15 +450,15 @@ console.log('\n7. The rest of the row still opens the album');
 await js(`(() => { const li = ${rowOf('E2E Album A')}; [...li.children].find((c) => c.tagName === 'BUTTON' && !c.dataset.coverPlay).click(); })()`);
 t.ok('A: the row opens the album page', await until(`location.pathname === '/' && document.body.textContent.includes('back to DeMu') && document.body.textContent.includes('A track 2')`, 20000));
 t.equal('C still plays under the open album', await track(), 'C-0');
-// The episode rows' ▶ badge. No row of A is current while C plays.
-t.equal('A track 1: with a mouse, no ▶ badge on the row', await rowBadge('A track 1'), { shown: false });
+// The episode rows' ▶ mark. No row of A is current while C plays.
+t.equal('A track 1: with a mouse, no ▶ mark on the row', await rowBadge('A track 1'), { shown: false });
 await phone();
 await wait(400);
-t.equal('A track 1: on a phone, a 20px ▶ badge in the art\'s bottom-left corner', await rowBadge('A track 1'), BADGE_ON);
+t.equal('A track 1: on a phone, a see-through ▶ (70%, no box) in the middle of the art', await rowBadge('A track 1'), BADGE_ON);
 await forceHoverOn(episodeRow('A track 1'));
 await wait(400);
 t.equal('A track 1: on a phone, a held :hover draws no scrim on a row that is not current', await scrimShown('A track 1'), false);
-t.equal('A track 1: …and leaves the badge as it was', await rowBadge('A track 1'), BADGE_ON);
+t.equal('A track 1: …and leaves the mark as it was', await rowBadge('A track 1'), BADGE_ON);
 await forceHover('', false);
 await desktop();
 await wait(400);
@@ -466,7 +472,7 @@ await js(`document.querySelector('header button.group')?.click()`);
 t.ok('the header ▶ plays A track 0', await plays('A-0'));
 await phone();
 await wait(400);
-t.equal('A track 0, now current: no ▶ badge on its row (the scrim says it)', await rowBadge('A track 0'), null);
+t.equal('A track 0, now current: no ▶ mark on its row (the scrim says it)', await rowBadge('A track 0'), null);
 t.equal('A track 0: …and its scrim shows', await scrimShown('A track 0'), true);
 await desktop();
 await wait(400);
@@ -500,14 +506,16 @@ for (const [width, height, mobile] of [[320, 700, true], [390, 844, true], [1280
       const ar = app.getBoundingClientRect();
       const top = document.elementFromPoint(ar.left + ar.width / 2, ar.top + ar.height / 2);
       const pb = li.querySelector('[data-cover-play-badge]');
-      const pr = pb && getComputedStyle(pb).display !== 'none' ? pb.getBoundingClientRect() : null;
+      // The mark's box fills the art (it is see-through); its TRIANGLE is what
+      // must sit inside the art and clear of the app badge.
+      const pr = pb && getComputedStyle(pb).display !== 'none' ? pb.querySelector('svg').getBoundingClientRect() : null;
       return {
         coverW: Math.round(cb.width), coverH: Math.round(cb.height),
         overlayInsideBorder: ov.left >= art.left + 0.5 && ov.right <= art.right - 0.5 && ov.top >= art.top + 0.5 && ov.bottom <= art.bottom - 0.5,
         appBadgeOnTop: !!top && app.contains(top),
         idle: li.querySelector('button[data-cover-play]').dataset.coverPlay === 'idle',
         playBadge: pr ? (pr.left >= art.left + 0.5 && pr.right <= art.right - 0.5 && pr.top >= art.top + 0.5 && pr.bottom <= art.bottom - 0.5 ? 'inside' : 'outside') : 'none',
-        badgesApart: pr ? (pr.top >= ar.bottom || pr.left >= ar.right) : true,
+        badgesApart: pr ? (pr.top >= ar.bottom || pr.left >= ar.right || pr.bottom <= ar.top || pr.right <= ar.left) : true,
       };
     });
     return { overflow: de.scrollWidth - de.clientWidth, rows };
@@ -516,7 +524,7 @@ for (const [width, height, mobile] of [[320, 700, true], [390, 844, true], [1280
   t.ok(`${width}px: every cover is at least 24×24`, m.rows.every((r) => r.coverW >= 24 && r.coverH >= 24), JSON.stringify(m.rows));
   t.ok(`${width}px: every overlay is inside its cover's border`, m.rows.every((r) => r.overlayInsideBorder), JSON.stringify(m.rows));
   t.ok(`${width}px: every app badge is on top of the overlay`, m.rows.every((r) => r.appBadgeOnTop), JSON.stringify(m.rows));
-  t.ok(`${width}px: ${mobile ? 'every idle cover has its ▶ badge inside the art, clear of the app badge, and no other cover has one' : 'no cover draws a ▶ badge'}`,
+  t.ok(`${width}px: ${mobile ? 'every idle cover has its ▶ mark inside the art, clear of the app badge, and no other cover has one' : 'no cover draws a ▶ mark'}`,
     m.rows.some((r) => r.idle) && m.rows.every((r) => (mobile && r.idle ? r.playBadge === 'inside' && r.badgesApart : r.playBadge === 'none')), JSON.stringify(m.rows));
 }
 await send('Emulation.setTouchEmulationEnabled', { enabled: false });
