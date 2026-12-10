@@ -19,6 +19,11 @@
 //     AND the stream with the player open, in both orders of the two restores
 //     (the show's `/api/by-guid` slow, then the item's `/api/feed` slow), and
 //     closing the player leaves the show page on the same address.
+//  5. A MOMENT LINK (`?podcast=&episode=&t=`) opened in the same tab within
+//     the refresh window plays THAT episode at that second, not the live
+//     stream the tab had: the live pick-up is for a refresh, and the link is
+//     the listener starting something else. It lost the race whenever the
+//     live item's feed answered first (found by e2e:music-hold, 2026-12-10).
 //
 // Fixtures for every `/api/*` request and the audio, and no relay: nothing
 // leaves this machine and nothing pays (the shows carry no value block).
@@ -34,6 +39,8 @@ const GUID_B = 'b1e2e2e0-0000-4000-8000-00000000000b';
 const FEED_A = 910801;
 const FEED_B = 910802;
 const FEED_C = 910803; // a row Podcast Index gave no podcastGuid
+const FEED_D = 910804; // an ordinary show, never live
+const GUID_D = 'b1e2e2e0-0000-4000-8000-00000000000d';
 
 function silentWav(seconds) {
   const rate = 8000;
@@ -61,6 +68,13 @@ const LIVE = [
   show(FEED_B, GUID_B, 'E2E Bravo Live'),
   { ...show(FEED_C, undefined, 'E2E Charlie Live'), verified: false },
 ];
+// Section 5's episode: an ordinary item with a file, never live.
+const EP_D = {
+  guid: 'liveurl-e2e-ep-d', title: 'E2E Delta episode one', description: 'An ordinary episode.',
+  enclosureUrl: `${APP}/api/e2e-audio.wav?f=${FEED_D}`, enclosureType: 'audio/wav', duration: 600,
+  datePublished: now - 86400, value: null, feedId: FEED_D, feedTitle: 'E2E Delta',
+  feedUrl: `https://feeds.example.invalid/${FEED_D}.xml`, podcastGuid: GUID_D,
+};
 const podcastOf = (item) => ({
   id: item.feedId, title: item.feedTitle, url: item.feedUrl, podcastGuid: item.podcastGuid,
   author: 'E2E', image: '', artwork: '', description: '', medium: 'podcast',
@@ -80,11 +94,11 @@ try {
   const answer = (u) => {
     if (u.pathname === '/api/live-shows') return { items: LIVE, unverifiedFeeds: 0, truncated: false };
     if (u.pathname === '/api/feed') {
-      const item = LIVE.find((x) => x.feedId === Number(u.searchParams.get('id')));
+      const item = [...LIVE, EP_D].find((x) => x.feedId === Number(u.searchParams.get('id')));
       return item ? { podcast: podcastOf(item), episodes: [item] } : {};
     }
     if (u.pathname === '/api/by-guid') {
-      const item = LIVE.find((x) => x.podcastGuid && x.podcastGuid === u.searchParams.get('guid'));
+      const item = [...LIVE, EP_D].find((x) => x.podcastGuid && x.podcastGuid === u.searchParams.get('guid'));
       return item ? { podcast: podcastOf(item) } : {};
     }
     if (u.pathname === '/api/live-status') {
@@ -229,6 +243,20 @@ try {
       c.ok('…closing the player shows the show page', await until(`!${playerUp} && ${onShowAfterReload('E2E Alpha Live')}`, 10000), await loc());
       c.equal('…on the same address', await loc(), `/?podcast=${GUID_A}`);
     }
+
+    // ── 5. A moment link in the same tab, inside the refresh window ──
+    // Alpha still plays, so leaving the page saves it for a refresh. The link's
+    // show resolves slowly, so the live item's feed answers first: the order
+    // in which the live stream used to win.
+    await until(audioPlaying, 10000);
+    delays['/api/by-guid'] = 2500;
+    await send('Page.navigate', { url: `${APP}/?podcast=${GUID_D}&episode=${encodeURIComponent(EP_D.guid)}&t=30` });
+    const onMoment = `(${miniHas(EP_D.title)} && [...document.querySelectorAll('audio')].some((m) => m.currentSrc.includes('f=${FEED_D}') && m.currentTime >= 29))`;
+    c.ok('a moment link opened after a live stream plays its own episode at its second', await until(onMoment, 30000),
+      await js(`JSON.stringify({ bar: document.querySelector(${JSON.stringify(MINI_BAR)})?.textContent.slice(0, 80), src: document.querySelector('audio')?.currentSrc })`));
+    await wait(3500); // past the slow answer
+    c.ok('…and the live stream never takes it back', await js(`${onMoment} && !${miniHas('live now')}`));
+    delete delays['/api/by-guid'];
   }
 
   // After a reload `showOrigin` is gone (the store is in memory), so the back

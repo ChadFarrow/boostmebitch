@@ -24,7 +24,7 @@ import { serverAnswers, useNextProbe } from './player/use-next-probe';
 import { useAndroidSessionKeeper } from './player/use-android-session-keeper';
 import { closePlayer, usePlayerHistory } from './player/use-player-history';
 import { fmt } from '@/lib/format';
-import { valueNotRead, artGateOpen, boostButtonTitle, boostGate, canPlayNativeHlsAudio, epKey, isHlsUrl, pickVideoAlternate, pipNeedsOwnButton, pipSupported, playableAhead, playsAsTracks, togglePip, advanceBeforeEnd, splitAtPosition, backgroundPausesVideo, inPictureInPicture } from '@/lib/util';
+import { valueNotRead, isMomentLink, artGateOpen, boostButtonTitle, boostGate, canPlayNativeHlsAudio, epKey, isHlsUrl, pickVideoAlternate, pipNeedsOwnButton, pipSupported, playableAhead, playsAsTracks, togglePip, advanceBeforeEnd, splitAtPosition, backgroundPausesVideo, inPictureInPicture } from '@/lib/util';
 import { useChapters, chapterUrlFor, chapterState, buildChapterNav } from '@/lib/chapters';
 import { useResolvedSplitsRead, splitArtAt, nowPlayingArt } from '@/lib/track-art';
 import { startStreamingEngine, stopStreamingEngine } from '@/lib/v4v/streaming';
@@ -581,7 +581,7 @@ export function Player() {
   const liveHoldSpentAt = useRef<number | null>(null);
   const liveHold = useRef<{ el: HTMLMediaElement; timer: ReturnType<typeof setInterval>; onHide: () => void } | null>(null);
   // Only for the mini-bar's line: a hold ends by itself, so it must not say
-  // "press play to retry" (`stallLine`).
+  // "press play" (`stallLine`).
   const [liveHolding, setLiveHolding] = useState(false);
   const endLiveHold = (playOn: boolean) => {
     const h = liveHold.current;
@@ -732,7 +732,7 @@ export function Player() {
    * still shuts, still cancels the in-flight chapter image, and the yielding
    * behaviour docs/ui.md measured is unchanged.
    *
-   * The buffering line and the "press play to retry" resume path hang off the
+   * The buffering line and the "press play" resume path hang off the
    * same claim, so they move with it: saying "buffering" over sound that is
    * running is the same error on a second surface.
    */
@@ -1881,13 +1881,18 @@ export function Player() {
   // player as it was. Ended, unreadable, or the listener already started
   // something: the ordinary reveal. Nothing is revealed while the feed is
   // asked, so no other item flashes in the mini-bar and only one stream plays.
+  //
+  // A MOMENT LINK beats it (`isMomentLink`): `?episode=…&t=90` opened in the
+  // same tab inside the window is the listener starting something else, not a
+  // refresh. <HomePage> plays the link only while nothing is current, so the
+  // live item, whose feed often answered first, used to win.
   useNowPlaying();
   useEffect(() => {
     const reveal = () => {
       useApp.getState().revealNowPlaying();
       useApp.getState().revealQueue();
     };
-    const live = storage.liveRefresh.get();
+    const live = isMomentLink(window.location.search) ? null : storage.liveRefresh.get();
     if (!live) { reveal(); return; }
     let cancelled = false;
     void loadEpisodeFromFeed(live.feedId, live.guid).then((r) => {
@@ -1999,7 +2004,10 @@ export function Player() {
   // A rebuffer hold (B) plays on by itself, so it asks the listener to wait
   // instead. Kept short: at 390 px the line shows about 23 characters, and
   // "resumes by itself" was cut to "resumes b…" (the review of #814).
-  const stallLine = liveHolding ? '⋯ buffering — wait' : '⋯ buffering — press play to retry';
+  // "press play", not the old "press play to retry": the play-source mark
+  // (#677) took 20 px of the line, and the long form was cut at 640 px as well
+  // as at 390 (218 px of text in a 211 px box, e2e:minibar, 2026-12-10).
+  const stallLine = liveHolding ? '⋯ buffering — wait' : '⋯ buffering — press play';
   const miniChapter = !miniStalled ? activeChapter?.title : undefined;
   // Below `sm:` the `N s behind` of <LiveEdge> folds into this line, the way
   // the buffering line does: at 390 px the row held `● LIVE 7 s behind
@@ -2327,7 +2335,7 @@ export function Player() {
             onEnded={() => { forgetRestoreBaseline(); setPlaying(false); setPlayerExpanded(false); }}
             // THIS IS WHERE A LIVE-STREAM RECONNECT BECOMES VISIBLE, and the
             // ordinary rebuffer must stay distinguishable from it. `stalled`
-            // alone is the mini-bar's "⋯ buffering — press play to retry"; only
+            // alone is the mini-bar's "⋯ buffering — press play"; only
             // a reconnect that is actually armed has a sentence parked in
             // `reconnectMsg`, so a normal buffer dip still says nothing about
             // the stream being unreachable.
