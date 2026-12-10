@@ -688,13 +688,15 @@ what a silent regression here looks like, and `npm run check:art` will not see
 it — that script pins `artWidth`/`artCandidates`/`artTypeVerdict`, which are
 pure functions that never touch sharp.
 
-**The residual advisory is `postcss` inside `node_modules/next/node_modules`.**
-It is Next's own bundled copy and only `next@16` — a breaking major — moves it.
-The top-level `postcss` this repo controls is current. The advisories are
-build-time source-map and stringifier issues against the CSS being compiled,
-which here is our own `app/globals.css` and Tailwind's output, not anything a
-feed or a visitor supplies. Left in place deliberately; revisit with the Next 16
-upgrade rather than forcing it.
+**`postcss` inside `next` is overridden, not forced.** `next@15.5.29` pins
+`postcss@8.4.31`, and only `next@16` — a breaking major — moves it. Since
+2026-12-10 `package.json` `overrides` (`next > postcss: "$postcss"`) gives Next the
+top-level `postcss` instead, with Next still on 15; the built CSS was
+byte-identical. The advisories were build-time source-map and stringifier issues
+against the CSS being compiled, which here is our own `app/globals.css` and
+Tailwind's output, not anything a feed or a visitor supplies. Remove the
+override with the Next 16 upgrade. The `ws` override beside it and the reasons:
+`docs/security.md` ("Known advisories").
 
 ## Community playlists database
 
