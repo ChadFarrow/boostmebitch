@@ -349,7 +349,9 @@ console.log('\n  the URI schemes a site note may carry (#877)');
 // consumes the character before each scheme, so after an allowed scheme the
 // next one starts on a colon it already ate (`https:javascript:`); it needs a
 // letter before every scheme character run, so `-javascript:` and
-// `1javascript:` pass; and it reads U+00A0 as a space, which a URL parser keeps.
+// `1javascript:` pass; it reads U+00A0, `\f` and `\v` as a space, which a URL
+// parser keeps; and it reads a tab or a CR as a break, which a URL parser
+// deletes (`java<TAB>script:` is `javascript:` to it).
 const NAIVE_ALLOWED = new Set(['http', 'https', 'nostr', 'lightning']);
 const NAIVE_SCHEME_RE = /(?:^|[^a-z0-9+.-])([a-z][a-z0-9+.-]*):(?=\S)/gi;
 const naiveForeign = (text) => {
@@ -382,6 +384,18 @@ const SCHEMES = [
   S('javascript: behind a dash', '-javascript:alert(1)', { want: 'javascript' }),
   S('javascript: behind a digit', '1javascript:alert(1)', { want: 'javascript' }),
   S('javascript: then a no-break space', 'javascript: alert(1)', { want: 'javascript' }),
+  S('javascript: then a tab (the URL parser deletes it)', 'javascript:\talert(1)//HTTPs://player.twitch.tv/abc', { want: 'javascript' }),
+  S('a tab before the colon', 'javascript\t:alert(1)', { want: 'javascript' }),
+  S('a tab inside the scheme', 'java\tscript:alert(1)', { want: 'javascript' }),
+  S('a CR inside the scheme and after the colon', 'java\rscript:\ralert(1)', { want: 'javascript' }),
+  S('a line break right before the colon', 'javascript\n:alert(1)', { want: 'javascript' }),
+  S('javascript: then a form feed', 'javascript:\falert(1)', { want: 'javascript' }),
+  S('javascript: then a vertical tab', 'javascript:\valert(1)', { want: 'javascript' }),
+  // A line break is a break everywhere else: a link on its own line after text.
+  S('a link on the line after text', 'great show\nhttps://example.com', { alsoNaive: true, want: null }),
+  S('a colon, a line break, a list', 'Tracks:\r\n1. Open Range', { alsoNaive: true, want: null }),
+  // Accepted (#877 review): only a client that keeps a line break INSIDE a link runs it.
+  S('javascript: then a line break (the accepted gap)', 'javascript:\nalert(1)', { alsoNaive: true, want: null }),
   // The accepted cost (#877): ordinary text with a colon and no space after it.
   S('a feed title with no space after its colon', 'Part1:Intro', { alsoNaive: true, want: 'part1' }),
   S('two emoji codes side by side', ':fire::rocket:', { alsoNaive: true, want: 'fire' }),
@@ -399,7 +413,8 @@ for (const v of SCHEMES) eq(`${v.label}: ${JSON.stringify(v.want)}`, foreignSche
   // Linear, for the same reason as the claim scan above: the route has no
   // login. A run of scheme characters with a colon at the end, and a run of
   // colons, are the two shapes a backtracking pattern takes the square of.
-  for (const [label, text] of [['letters before one colon', `${'a'.repeat(50_000)}:x`], ['colons', ':'.repeat(50_000) + 'x'], ['letter-colon pairs', 'a:'.repeat(25_000) + 'x']]) {
+  for (const [label, text] of [['letters before one colon', `${'a'.repeat(50_000)}:x`], ['colons', ':'.repeat(50_000) + 'x'], ['letter-colon pairs', 'a:'.repeat(25_000) + 'x'],
+    ['tabs before one colon', `${'\t'.repeat(50_000)}:x`], ['colon-tab pairs', ':\t'.repeat(25_000) + 'x'], ['line-break-colon pairs', '\n:'.repeat(25_000) + 'x']]) {
     const started = performance.now();
     foreignScheme(text);
     const ms = Math.round(performance.now() - started);

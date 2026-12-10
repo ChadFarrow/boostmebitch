@@ -166,15 +166,33 @@ export const SITE_NOTE_SCHEMES: readonly string[] = ['http', 'https', 'nostr', '
 // / "+" / "-" / "." )). Tested one character at a time, never as a regex over
 // the body: see `foreignScheme`.
 const SCHEME_CHAR = /^[a-z0-9+.-]$/i;
-// What may follow a colon for it to name no scheme. ASCII only, on purpose:
-// a URL parser keeps U+00A0 inside a URL, so `javascript:` + NBSP + `alert(1)`
-// is a working script URL that a "followed by a space" test over `\s` let by.
-const ASCII_SPACE = ' \t\n\r\f\v';
+// What a URL parser DELETES wherever it stands (WHATWG URL: "remove all ASCII
+// tab or newline from input"), so `java<TAB>script:` and `javascript:<TAB>…`
+// are `javascript:` to it. They are skipped here, never read as a break. LF is
+// deleted too, but this rule reads it as a break: see `foreignScheme`.
+const DELETED = '\t\r';
+// What may follow a colon (after any DELETED) for it to name no scheme: a space
+// or a line break, which every client splits a link at. Nothing else, on
+// purpose: a URL parser keeps U+00A0, `\f` and `\v` inside a URL, so
+// `javascript:` + NBSP + `alert(1)` is a working script URL that a "followed by
+// a space" test over `\s` let by.
+const BREAK = ' \n';
 
 /**
  * The first scheme in `text` that a site note may not carry, lower-cased, or
- * null when there is none. A scheme here is a colon with a non-space character
- * after it, read back over the scheme characters before it:
+ * null when there is none. A scheme here is a colon with something other than
+ * a space or a line break after it, read back over the scheme characters
+ * before it, as a URL parser reads it:
+ *
+ * - Tab and CR are skipped on both sides, because the parser deletes them:
+ *   `java<TAB>script:`, `javascript<TAB>:` and `javascript:<TAB>alert(1)` all
+ *   hold `javascript`. So is a line break right before the colon
+ *   (`javascript<LF>:alert(1)`).
+ * - A line break anywhere else ends the run, or `great show<LF>https://…`
+ *   would read as the scheme `showhttps`. The one shape that leaves open,
+ *   accepted (#877 review): `javascript:` + LF + `alert(1)` runs only in a
+ *   client that keeps a line break INSIDE a link it found, which then also
+ *   joins every line of every note into one link.
  *
  * - The WHOLE run counts: `xjavascript:` is the scheme `xjavascript`, refused
  *   as itself, and the `s` of `https:` never starts a scheme of its own.
@@ -186,26 +204,36 @@ const ASCII_SPACE = ' \t\n\r\f\v';
  *   cannot see that one: the first match ate the colon it needs.
  *
  * Known cost, accepted (#877): a colon with no space after it in ordinary text
- * is refused too — `Part1:Intro`, `Re:boost`, `:fire::rocket:`. Such a note
+ * is refused too — `Part1:Intro`, `Re:boost`, `:fire::rocket:`, and a word, a
+ * tab and a link (`word<TAB>https://…` reads as `wordhttps`). Such a note
  * goes out from a one-time key (`signSiteNote`, `'scheme'`), never lost, and
  * the screen says why.
  *
  * LINEAR, because the route that calls it has no login: one pass over the
- * colons, and each walk back stops at the first non-scheme character, which a
- * colon is, so no character is walked twice. No regex runs over the body (a
+ * colons; each walk back stops at a colon (no scheme character, never
+ * skipped), and each skip forward stops at the first character that is not
+ * DELETED, so no character is walked twice. No regex runs over the body (a
  * lookbehind would also throw at parse time in Safari before 16.4, and this
  * file loads in the browser).
  */
 export function foreignScheme(text: string): string | null {
   for (let colon = text.indexOf(':'); colon !== -1; colon = text.indexOf(':', colon + 1)) {
-    const next = text[colon + 1];
-    if (next === undefined || ASCII_SPACE.includes(next)) continue;
+    let after = colon + 1;
+    while (after < text.length && DELETED.includes(text[after]!)) after += 1;
+    const next = text[after];
+    if (next === undefined || BREAK.includes(next)) continue;
     let start = colon;
-    while (start > 0 && SCHEME_CHAR.test(text[start - 1]!)) start -= 1;
-    let letter = start;
-    while (letter < colon && !/^[a-z]$/i.test(text[letter]!)) letter += 1;
-    if (letter === colon) continue;
-    const scheme = text.slice(letter, colon).toLowerCase();
+    while (start > 0 && (DELETED.includes(text[start - 1]!) || text[start - 1] === '\n')) start -= 1;
+    while (start > 0 && (SCHEME_CHAR.test(text[start - 1]!) || DELETED.includes(text[start - 1]!))) start -= 1;
+    let run = '';
+    for (let i = start; i < colon; i += 1) {
+      const c = text[i]!;
+      if (SCHEME_CHAR.test(c)) run += c;
+    }
+    let letter = 0;
+    while (letter < run.length && !/^[a-z]$/i.test(run[letter]!)) letter += 1;
+    if (letter === run.length) continue;
+    const scheme = run.slice(letter).toLowerCase();
     if (!SITE_NOTE_SCHEMES.includes(scheme)) return scheme;
   }
   return null;
