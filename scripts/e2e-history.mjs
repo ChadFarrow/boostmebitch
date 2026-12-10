@@ -343,6 +343,28 @@ t.ok('…over the episode view, still there', await D.until(EPISODE_UP, 5000));
 t.equal('…on its URL, in this document', [await D.js('location.href'), await D.js(SAME_DOC)], [episodeUrl, true]);
 t.equal('…and the next back goes to the show, as before the player opened', await D.behind(), showUrl);
 
+// The open player is a modal dialog (HIG check 2026-12-10, finding 4;
+// components/player/use-player-dialog.ts): its role and name, focus inside it,
+// the page and the mini bar behind it inert, and Escape closes it by the same
+// step back, with focus on the mini bar's title again. The focus check is the
+// one that failed first: the opening commit is the slide-in's first frame,
+// still `visibility: hidden`, and focus() there did nothing, so focus stayed
+// on <body> where Tab walked the page behind.
+before = await D.count();
+await D.click(`document.querySelector('[aria-label^="Open fullscreen player"]')`);
+t.ok('opened again, for the dialog checks', await D.until(PLAYER_UP, 10000));
+await wait(600);
+const DIALOG_STATE = `(() => { const r = document.querySelector('[data-fullscreen-player]'); return [r?.getAttribute('role') ?? null, r?.getAttribute('aria-modal') ?? null, r?.getAttribute('aria-label') ?? null, !!r?.contains(document.activeElement), !!document.querySelector('main')?.closest('[inert]'), !!document.querySelector(${JSON.stringify(MINI_BAR)})?.closest('[inert]')]; })()`;
+t.equal('…a modal dialog named "Now playing", focus inside it, the page and the mini bar inert',
+  await D.js(DIALOG_STATE), ['dialog', 'true', 'Now playing', true, true, true]);
+for (const type of ['rawKeyDown', 'keyUp']) await D.send('Input.dispatchKeyEvent', { type, key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+t.ok('Escape closed it', await D.until(PLAYER_DOWN, 5000));
+t.equal('…by stepping back, onto the episode view', [await D.count(), await D.js('location.href')], [before, episodeUrl]);
+await wait(300);
+t.equal('…no dialog role while closed, nothing left inert, focus on the mini bar title',
+  [...(await D.js(DIALOG_STATE)).slice(0, 3), ...(await D.js(DIALOG_STATE)).slice(4), await D.js(`document.activeElement?.getAttribute('aria-label')?.startsWith('Open fullscreen player') ?? false`)],
+  [null, null, null, false, false, true]);
+
 // /favorites: the report's own page.
 await D.click(`document.querySelector('nav[aria-label="Main"] a[href="/favorites"]')`);
 t.ok('the Favorites tab → /favorites', await D.until(`location.pathname === '/favorites'`));
@@ -423,9 +445,9 @@ console.log('13. an open modal is a step: back closes it, and its own close step
 const BOWL = '2d418249-453a-5714-8abc-5b657570b641';
 const F = await tab(await browser.openTab('about:blank'));
 await wait(500);
-const DIALOGS = `document.querySelectorAll('[role="dialog"]').length`;
+const DIALOGS = `document.querySelectorAll('[role="dialog"]:not([data-fullscreen-player])').length`;
 const BOOST_BTN = `[...document.querySelectorAll('main button')].find((b) => b.textContent.trim() === 'BOOST')`;
-const IN_DIALOG = (re) => `[...(document.querySelector('[role="dialog"]')?.querySelectorAll('button') ?? [])].find((b) => ${re}.test(b.textContent.trim()) || ${re}.test(b.getAttribute('aria-label') ?? ''))`;
+const IN_DIALOG = (re) => `[...(document.querySelector('[role="dialog"]:not([data-fullscreen-player])')?.querySelectorAll('button') ?? [])].find((b) => ${re}.test(b.textContent.trim()) || ${re}.test(b.getAttribute('aria-label') ?? ''))`;
 const index = async (P) => (await P.send('Page.getNavigationHistory')).result.currentIndex;
 const escape = async (P) => {
   for (const type of ['rawKeyDown', 'keyUp']) {

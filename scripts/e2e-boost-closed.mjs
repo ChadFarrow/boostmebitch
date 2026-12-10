@@ -184,7 +184,7 @@ const MINI_BOOST = `[...document.querySelectorAll('${MINI_BAR} button.btn-bolt')
 const FULL_ROOT = `document.querySelector('button[aria-label="Close fullscreen player"]')?.closest('.z-50')`;
 const FULL_BOOST = `[...(${FULL_ROOT}?.querySelectorAll('button.btn-bolt') ?? [])].find((b) => /BOOST/.test(b.textContent))`;
 const fullOpen = `(() => { const c = document.querySelector('button[aria-label="Close fullscreen player"]'); return !!c && getComputedStyle(c).visibility === 'visible' && c.getBoundingClientRect().top >= 0 && c.getBoundingClientRect().top < innerHeight; })()`;
-const modalOpen = `!!document.querySelector('[role="dialog"][aria-modal="true"]')`;
+const modalOpen = `!!document.querySelector('[role="dialog"][aria-modal="true"]:not([data-fullscreen-player])')`;
 const openFull = async () => {
   await js(`document.querySelector('${MINI_BAR} button[aria-label^="Open fullscreen player"]').click()`);
   const ok = await until(fullOpen, 5000);

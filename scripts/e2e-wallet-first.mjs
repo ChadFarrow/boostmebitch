@@ -202,7 +202,7 @@ const FULL_ROOT = `document.querySelector('button[aria-label="Close fullscreen p
 const FULL_BOOST = `[...(${FULL_ROOT}?.querySelectorAll('button.btn-bolt') ?? [])].find((b) => /BOOST/.test(b.textContent))`;
 const fullOpen = `(() => { const c = document.querySelector('button[aria-label="Close fullscreen player"]'); return !!c && getComputedStyle(c).visibility === 'visible' && c.getBoundingClientRect().top >= 0 && c.getBoundingClientRect().top < innerHeight; })()`;
 
-const DIALOGS = `[...document.querySelectorAll('[role="dialog"][aria-modal="true"]')]`;
+const DIALOGS = `[...document.querySelectorAll('[role="dialog"][aria-modal="true"]:not([data-fullscreen-player])')]`;
 const dialogCount = () => js(`${DIALOGS}.length`);
 const WALLET_STAMP = '⚡ LIGHTNING WALLET';
 /** What is stacked, top last, and whether a tap in the middle of the screen lands in the top one. */

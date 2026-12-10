@@ -238,6 +238,10 @@ export function ModalShell({
     (e: React.KeyboardEvent) => {
       if (e.key === 'Escape' && dismissable) {
         e.stopPropagation();
+        // Handled: a document listener (the fullscreen player's Escape,
+        // `usePlayerDialog`) sees `defaultPrevented` and leaves the layer
+        // under this one open. stopPropagation stops React's bubbling only.
+        e.preventDefault();
         onClose();
         return;
       }
