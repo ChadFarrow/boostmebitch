@@ -208,7 +208,7 @@ function MethodRow({
   disabled?: boolean;
 }) {
   const subtitleId = useId();
-  const cls = 'w-full text-left border p-3 flex items-center gap-3 transition';
+  const cls = 'w-full text-left border px-3 py-2.5 flex items-center gap-3 transition';
   const live = 'border-bone/15 hover:border-nostr/50 hover:bg-bone/5';
   const inner = (
     <>
@@ -358,7 +358,7 @@ function ClaveConnectLink({ uri, returned, busy, sent, onTap }: {
       ? <span className="text-nostr animate-bolt">◆ Finishing sign-in…</span>
       : sent
         ? 'Approve in Clave, then come back — this page finishes on its own.'
-        : 'Sign in with the Clave app on this phone.';
+        : 'Use the Clave app on this phone.';
   // No `href` until the pairing exists: an anchor whose link is not yet live
   // is a tap that goes nowhere, and the Universal Link is the one mechanism
   // here that cannot be built inside the click.
@@ -1297,7 +1297,10 @@ export function SignInModal({
   return (
     <ModalShell onClose={handleClose} label="Sign in" className="w-full max-w-md" closeButton>
 
-        <div className="p-5 border-b border-bone/15">
+        {/* Phones get 16px where a desktop keeps 20: with the rows, the gaps
+            and the footer, that is what lets every method fit on an iPhone
+            with Brave's or Safari's toolbars showing (Chad, 2026-12-09). */}
+        <div className="p-4 sm:p-5 border-b border-bone/15">
           {view === 'google' ? (
             <>
               <div className="stamp text-bolt border-bolt/60 mb-2">◆ GOOGLE</div>
@@ -1342,7 +1345,7 @@ export function SignInModal({
         )}
 
         {view !== 'google' && (
-          <div className="p-5 flex flex-col gap-3">
+          <div className="p-4 sm:p-5 flex flex-col gap-2 sm:gap-3">
             {view === 'menu' && (
               <>
                 {/* THE PHONE'S OWN SIGNER IS INLINE AND EVERYTHING ELSE IS A ROW,
@@ -1515,7 +1518,7 @@ export function SignInModal({
                   <MethodRow
                     icon={<AppMark src="/primal-logo.png" />}
                     title="Primal"
-                    subtitle="Sign in with the Primal app on this phone."
+                    subtitle="Use the Primal app on this phone."
                     onClick={() => goto('primal')}
                   />
                 )}
@@ -1585,7 +1588,7 @@ export function SignInModal({
                     promised in one place and unmentioned in the other reads as
                     a promise withdrawn. Change one, change all three. */}
                 {googleConfigured && (
-                  <div className="border-t border-bone/15 pt-3">
+                  <div className="border-t border-bone/15 pt-2 sm:pt-3">
                     <MethodRow
                       icon={
                         <MethodTile tone="bg-bolt text-ink">
@@ -1887,7 +1890,7 @@ export function SignInModal({
           </div>
         )}
 
-      <div className="p-4 border-t border-bone/15 flex justify-end">
+      <div className="p-3 sm:p-4 border-t border-bone/15 flex justify-end">
         <button onClick={handleClose} className="btn-ghost">
           Cancel
         </button>

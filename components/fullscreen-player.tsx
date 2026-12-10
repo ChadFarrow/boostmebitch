@@ -62,13 +62,15 @@ const LivePlayedTracks = dynamic(
 );
 import type { Episode, Podcast, ValueTimeSplit } from '@/lib/types';
 import { parseStreamId, isLiveStreamId, liveHostShareUrl } from '@/lib/nostr';
-import { BoltIcon, PipIcon, FullscreenIcon, ExitFullscreenIcon } from './icons';
+import { BoltIcon, ChevronDownIcon, PipIcon, FullscreenIcon, ExitFullscreenIcon } from './icons';
 import {
   episodeContentsLabel,
+  splitsShownAt,
   hasValueRecipients,
   payableValue,
   boostGate,
   boostButtonTitle,
+  boostClosedLine,
   playsAsTracks,
   transcriptWord,
   showShareUrl,
@@ -207,7 +209,7 @@ import { SaveToPlaylistButton, SaveToPlaylistSheet, targetFromEpisode, type Save
 import { EpisodeLikeButton } from './episode-like-button';
 import { DownloadButton } from './download-button';
 import { PlaySource, type PlaySourceKind } from './player/play-source';
-import { ValueSplitRows } from './value-split-rows';
+import { SplitsRow } from './player/splits-row';
 import { TransportControls } from './transport-controls';
 import { SpeedButton, FastSpeedButton, SpeedSlider } from './player/speed-button';
 import { VideoToggle, videoToggleShows } from './video-toggle';
@@ -616,6 +618,7 @@ export function FullscreenPlayer({
   artOk,
   splitArt,
   splits,
+  splitsRead,
   pipAvailable,
   onPip,
   chapters,
@@ -670,6 +673,10 @@ export function FullscreenPlayer({
   /** The same windows `splitArt` was picked out of, in full — the episode's
    *  tracks, for the Tracks tab. One fetch, two readers, for the reason above. */
   splits: ValueTimeSplit[] | null;
+  /** The same read with its state kept (`useResolvedSplitsRead`): undefined
+   *  while it is out, null when it failed. The splits row needs the difference
+   *  (`splitsShownAt`); the third reader of the one fetch. */
+  splitsRead: ValueTimeSplit[] | null | undefined;
   pipAvailable: boolean;
   onPip: () => void;
   // Fetched once by <Player> and passed down (so it isn't fetched twice).
@@ -719,6 +726,9 @@ export function FullscreenPlayer({
   const [liveTab, setLiveTab] = useState<LiveTab>('chat');
   const [liveTabChannel, setLiveTabChannel] = useState<string | null>(null);
   const liveTabsId = useId();
+  // The closed BOOST's reason line (`boostClosedLine`), named by the button it
+  // explains.
+  const boostReasonId = useId();
   // How many songs this broadcast has played, so PLAYED is a tab only when it
   // has rows. The same log <LivePlayedTracks> reads.
   const livePlayedCount = useSyncExternalStore(
@@ -1140,7 +1150,7 @@ export function FullscreenPlayer({
   // this track's show. Widening the panel to playlists widened that too, so the
   // panel now asks.
   const trackList: TrackListTab | null = shuffleIdx >= 0 && shuffle ? {
-    label: `Shuffle (${shuffle.items.length})`,
+    label: `Shuffle ${shuffle.items.length}`,
     attrs: { 'data-shuffle-panel': '' },
     body: (
       <FollowList open={listsMounted} activeIndex={followShuffleIdx}>
@@ -1178,7 +1188,8 @@ export function FullscreenPlayer({
       </FollowList>
     ),
   } : followAlbumIdx >= 0 ? {
-    label: `Tracks (${episodeQueue.length})`,
+    // The count without brackets, as `episodeContentsLabel` writes it.
+    label: `Tracks ${episodeQueue.length}`,
     attrs: { 'data-track-panel': isPlaylist ? 'playlist' : 'album' },
     body: (
       <FollowList open={listsMounted} activeIndex={followAlbumIdx}>
@@ -1563,7 +1574,7 @@ export function FullscreenPlayer({
       <h1 className="font-display text-2xl lg:text-3xl leading-tight">{episode.title}</h1>
       <p className="text-sm text-muted mt-1.5">{podcast.title}</p>
       {authorLine(podcast.title, podcast.author) && (
-        <p className="text-xs text-muted/70 mt-0.5">{authorLine(podcast.title, podcast.author)}</p>
+        <p className="text-xs text-muted mt-0.5">{authorLine(podcast.title, podcast.author)}</p>
       )}
       {withErr && audioErr && (
         <p className="text-xs text-nostr mt-2 break-words">⚠ {audioErr}</p>
@@ -1585,23 +1596,26 @@ export function FullscreenPlayer({
       <StreamMeter className="-mt-1" />
 
       {/* Same hairline disclosure row as the episode page — one control
-          for one question, drawn the same way wherever it is asked. */}
+          for one question, drawn the same way wherever it is asked. It FOLLOWS
+          PLAYBACK: inside a <podcast:valueTimeSplit> window it lists the song
+          a boost pays and the show's share (`splitsShownAt`), and outside one
+          the show's block, as before. Gated on the show's block, as BOOST is:
+          with none, BOOST is closed and nothing streams. */}
       {hasValue && value && (
-        <div className="-mt-1 border-t border-bone/10">
-          <button
-            type="button"
-            onClick={() => setValueOpen((v) => !v)}
-            className="flex w-full items-center gap-2 h-11 text-xs text-muted hover:text-bone transition"
-            aria-expanded={valueOpen}
-          >
-            <BoltIcon className="w-3.5 h-3.5 text-bolt" />
-            <span>Splits to {value.recipients.length} recipient{value.recipients.length === 1 ? '' : 's'}</span>
-            <span aria-hidden className={`ml-auto transition-transform ${valueOpen ? 'rotate-180' : ''}`}>▾</span>
-          </button>
-          {valueOpen && (
-            <ValueSplitRows value={value} className="space-y-2 pb-3" />
-          )}
-        </div>
+        <SplitsRow
+          value={value}
+          showTitle={podcast.title}
+          shown={splitsShownAt({
+            windows: episode.valueTimeSplits,
+            resolved: splitsRead,
+            hostHasRecipients: hasValue,
+            positionSec,
+            askable: !!episode.feedId && !!episode.id,
+            live: episode.liveStatus === 'live',
+          })}
+          open={valueOpen}
+          onToggle={() => setValueOpen((v) => !v)}
+        />
       )}
       {/* WHILE THE BLOCK IS UNREAD THE ROW HOLDS ITS PLACE. A favorites
           shuffle track (and a playlist row) starts with no value block
@@ -1627,10 +1641,30 @@ export function FullscreenPlayer({
       disabled={!hasValue}
       className={`btn-bolt ${layout} disabled:opacity-40 disabled:cursor-not-allowed`}
       title={boostButtonTitle(boost, 'Episode')}
+      aria-describedby={boostClosedLine(boost, 'Episode') ? boostReasonId : undefined}
     >
       <BoltIcon /> BOOST
     </button>
   );
+  // WHY BOOST IS CLOSED, IN WORDS ON THE SCREEN (`boostClosedLine`). The title
+  // above is all there was, and a phone never shows a title: a dim BOOST read as
+  // "the wallet is not connected" (Chad, 2026-12-07, iPhone, a feed with no
+  // value block). Nothing for an open BOOST or a pending read, which keeps its
+  // own "Checking splits…" row below.
+  //
+  // INSIDE THE BOOST LINE (`controlsRef`), never in `valueBlock` under it: the
+  // cover takes the slack down to 12px under that line, so a row below it is
+  // under the fold on a phone. Inside, the slack measure counts it and the
+  // cover gives up its height, which is the trade docs/ui.md makes for BOOST.
+  const boostReason = (noun: 'Episode' | 'Stream', layout: string) => {
+    const line = boostClosedLine(boost, noun);
+    if (!line) return null;
+    return (
+      <p id={boostReasonId} data-boost-closed={boost.reason} className={`text-xs text-muted leading-snug ${layout}`}>
+        {line}
+      </p>
+    );
+  };
   // THE PAGE THE PAGER OPENS ON: PLAYER, the art first (Chad, 2026-11-24: "I
   // want the [art] to be the first thing people see … then they can swipe over
   // to the chat"). The pager remounts on a turn of the phone across 640px, so
@@ -1722,8 +1756,16 @@ export function FullscreenPlayer({
       )}
       <div className="flex items-center justify-between px-5 pt-4 pb-2 flex-shrink-0 border-b border-bone/10">
         <div className="flex items-center gap-3">
-          <button onClick={onClose} className={`btn-ghost px-2 py-1 text-xs lg:text-sm flex-shrink-0 ${BAR_CHIP_LG}`} aria-label="Back">
-            ← back
+          {/* ONE CLOSE, a ⌄ at the top left (UI review, 2026-12-08, finding 12).
+              ← BACK here and ✕ at the right both ran `onClose`, so the bar had
+              two exits that did the same thing, and a listener stopped to think
+              which one keeps the music playing. ⌄ says "put this away", the
+              mark Apple Music, Spotify and Apple Podcasts use. Its chip is the
+              bar's 26px shape (⋯ beside it on the right), and `.hit-44` gives
+              it a 44 x 44 target without making the bar taller. The label is
+              the one the e2e scripts and the ✕ used. */}
+          <button onClick={onClose} className={`btn-ghost hit-44 px-2 py-1 leading-none flex-shrink-0 ${BAR_CHIP_LG}`} aria-label="Close fullscreen player" title="Close">
+            <ChevronDownIcon className="w-4 h-4 lg:w-5 lg:h-5" />
           </button>
           {/* HIDDEN BELOW sm:, because the bar's right-hand cluster is now four
               controls wide — ⋯, ↓, the account chip and ✕ — and at 390px that
@@ -1733,9 +1775,9 @@ export function FullscreenPlayer({
               the one thing on this bar that says what is already obvious. */}
           <span className="hidden sm:inline text-[11px] lg:text-xs text-muted uppercase tracking-widest">Now Playing</span>
         </div>
-        {/* `flex-shrink-0`, here and on ← BACK, because neither may grow
-            taller. Signed out below ~400px this cluster holds ↓, SIGN IN ▾ and
-            ✕, and SIGN IN wrapped onto two lines and took the bar from 63px to
+        {/* `flex-shrink-0`, here and on the ⌄, because neither may grow
+            taller. Signed out below ~400px this cluster held ↓, SIGN IN ▾ and
+            ✕ (the ✕ is gone since the UI review of 2026-12-08), and SIGN IN wrapped onto two lines and took the bar from 63px to
             83px — 20px off the cover's reserve. The squeeze lands on NOW
             PLAYING instead, which folds onto two 16px lines and so stays inside
             the 38px the chips already set. Not `whitespace-nowrap`: that is
@@ -1752,7 +1794,7 @@ export function FullscreenPlayer({
               chips; see <AuthControl>. The balance box below opens the wallet
               when one is connected, and the boost modal this screen opens says
               "⚡ NO WALLET — CONNECT ONE" when there is none. So with both logins set this renders nothing
-              and the bar is ← BACK, ⋯ and ✕ — the account menu belongs to
+              and the bar is the ⌄ and ⋯ — the account menu belongs to
               <NostrAuth>, which these routes mount hidden. */}
           {/* THE SEVEN SECONDARY ACTIONS, one tap away instead of on the screen.
               The now-playing screen is for the show, the transport and BOOST;
@@ -1772,7 +1814,7 @@ export function FullscreenPlayer({
             // bar's height — what the cover measures against — is unchanged.
             // At EVERY width: desktop uses the phone's menu too, by request,
             // instead of the row of five tiles it had from lg: (docs/ui.md).
-            className={`btn-ghost px-2 py-1 text-base leading-none flex-shrink-0 ${BAR_CHIP_LG} ${
+            className={`btn-ghost hit-44 px-2 py-1 text-base leading-none flex-shrink-0 ${BAR_CHIP_LG} ${
               tiles.open ? 'border-bone bg-bone/5 text-bone' : ''
             }`}
             aria-haspopup="menu"
@@ -1806,9 +1848,6 @@ export function FullscreenPlayer({
               subscriptions, so it is mounted only while the screen is. */}
           {open && <NowPlayingAccountMenu className={BAR_CHIP_LG} />}
           <AuthControl overlay />
-          <button onClick={onClose} className={`btn-ghost px-2 py-1 text-base lg:text-lg leading-none ${BAR_CHIP_LG}`} aria-label="Close fullscreen player">
-            ✕
-          </button>
         </div>
       </div>
 
@@ -1845,8 +1884,10 @@ export function FullscreenPlayer({
           aria-label="Actions for this episode"
           // THREE COLUMNS, not `auto-fit`: five tiles in a four-wide grid put
           // STREAM alone on a second row beside three empty cells. 3 + 2 reads
-          // as a block. 224px is the width `useAnchoredMenu` is told about, so
-          // the panel cannot hang off the left of the screen.
+          // as a block. 224px is the width `useAnchoredMenu` is told about as
+          // its FIRST GUESS; it then measures the mounted panel (larger text
+          // widens a rem width), so the panel cannot hang off the left of the
+          // screen.
           //
           // CAPPED TO THE ROOM IT OPENS INTO, and it scrolls past that. A
           // `fixed` panel cannot be scrolled to by the page, and the speed
@@ -1911,6 +1952,9 @@ export function FullscreenPlayer({
                 <TransportControls size="lg" playOnly />
                 {boostButton('justify-self-end')}
               </div>
+              {/* Its own line under the bar's grid: BOOST's cell is ~108px at
+                  320, too narrow for a sentence beside it. */}
+              {boostReason('Episode', 'text-right')}
             </div>
           }
         />
@@ -1944,7 +1988,7 @@ export function FullscreenPlayer({
                   <p className="text-sm text-muted mt-1">{podcast.title}</p>
                 )}
                 {authorLine(podcast.title, podcast.author) && (
-                  <p className="text-xs text-muted/70 mt-0.5">{authorLine(podcast.title, podcast.author)}</p>
+                  <p className="text-xs text-muted mt-0.5">{authorLine(podcast.title, podcast.author)}</p>
                 )}
               </div>
               {/* Play/pause now lives on the video; prev/next aren't meaningful
@@ -1957,6 +2001,7 @@ export function FullscreenPlayer({
                   disabled={!hasValue}
                   className="btn-bolt flex-1 min-w-[7rem] disabled:opacity-40 disabled:cursor-not-allowed"
                   title={boostButtonTitle(boost, 'Stream')}
+                  aria-describedby={boostClosedLine(boost, 'Stream') ? boostReasonId : undefined}
                 >
                   <BoltIcon /> BOOST
                 </button>
@@ -1969,6 +2014,7 @@ export function FullscreenPlayer({
                     2026-12-05); the slider beside it from lg:. Stretched to
                     the row, so the square is as tall as SHARE. */}
                 <VolumeControl className="inline-flex self-stretch" />
+                {boostReason('Stream', 'basis-full')}
               </div>
             </div>
             <div className="flex-1 min-h-0">
@@ -2097,6 +2143,10 @@ export function FullscreenPlayer({
                 {/* With the IRC chat a live item has no skip buttons, so
                     BOOST shares the transport's line and the chat keeps it. */}
                 {boostButton(showIrc ? 'flex-1' : 'basis-full sm:basis-auto sm:flex-1')}
+                {/* A line of its own under BOOST, inside this measured block;
+                    `-mt-1` takes the row gap from 12px to 8px, so it reads as
+                    BOOST's caption, not as the next control. */}
+                {boostReason('Episode', 'basis-full -mt-1 text-center sm:text-right')}
               </div>
             </div>
 

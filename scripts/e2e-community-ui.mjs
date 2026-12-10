@@ -8,6 +8,9 @@
 //   NEXT_PUBLIC_COMMUNITY_FEED_ORIGIN=http://localhost:3123 npm run dev -- -p 3123
 // APP_URL overrides the server, on this machine only (scripts/local-target.mjs).
 //
+// The NO-DATABASE half (the switch on, no store: alpha until its COMMUNITY_DB_URL is set) is
+// a third run, against the same dev server command WITHOUT COMMUNITY_DB_URL:
+//   node scripts/e2e-community-ui.mjs --nodb
 // The switch-OFF half is a second run against a second server, in two commands:
 //   1. the same dev server command WITHOUT NEXT_PUBLIC_COMMUNITY_PLAYLISTS=on
 //   2. node scripts/e2e-community-ui.mjs --off
@@ -23,6 +26,7 @@ import { finalizeEvent, generateSecretKey, getPublicKey, nip19 } from 'nostr-too
 import { getToken } from 'nostr-tools/nip98';
 
 const OFF = process.argv.includes('--off'); // run against a dev server started WITHOUT the switch
+const NODB = process.argv.includes('--nodb'); // the switch ON, and no COMMUNITY_DB_URL (maker, /playlists, a ?playlist= link)
 const APP = localAppUrl('http://localhost:3123');
 await requireApp(APP, `Nothing is serving ${APP}. Start the dev server (see the top of this file).`);
 
@@ -34,6 +38,7 @@ const sk2 = generateSecretKey();
 const pk2 = getPublicKey(sk2);
 const npub2 = nip19.npubEncode(pk2);
 let cur = { sk, pk };
+let signCalls = 0; // every signEvent the fake signer was asked for
 // A fresh fake client address per run, so the 6-writes-a-minute limit never makes a run wait.
 let IP = `10.77.${Math.floor(Math.random() * 250)}.${Math.floor(Math.random() * 250) + 1}`;
 const published = []; // every event that reached the LOCAL relay
@@ -58,7 +63,7 @@ page.on(async (m) => {
   let out, err = null;
   try {
     if (fn === 'getPublicKey') out = cur.pk;
-    else if (fn === 'signEvent') out = finalizeEvent(args[0], cur.sk);
+    else if (fn === 'signEvent') { signCalls++; out = finalizeEvent(args[0], cur.sk); }
     else err = `no such method ${fn}`;
   } catch (e) { err = String(e?.message ?? e); }
   await js(`window.__bmbResolve(${JSON.stringify(rid)}, ${JSON.stringify({ out, err })})`);
@@ -152,13 +157,13 @@ if (OFF) {
   await js(`localStorage.setItem('bmb:fav_privacy:${npub}', 'public'); 1`);
   await go('/playlists');
   const section = (h) => `[...document.querySelectorAll('section')].find((s) => s.querySelector('h2')?.textContent === ${JSON.stringify(h)})`;
-  t.ok('the Community section is there', await waitFor(`${section('Community playlists')}`, 30000));
-  t.ok('the blurb', await js(`${section('Community playlists')}.innerText.includes('Made by listeners, sorted by the app each one was made on.')`));
+  t.ok('the Community section is there', await waitFor(`${section('Community music playlists')}`, 30000));
+  t.ok('the blurb', await js(`${section('Community music playlists')}.innerText.includes('Made by listeners, sorted by the app each one was made on.')`));
   // Off, nobody can make a playlist here: no group for this app, and no link to the maker (a 404).
   // The outside apps are COMMUNITY_PLAYLIST_APPS: v4vmusic.com, then podtunes.app (2026-12-08).
   t.equal('off: the outside apps\' groups only (v4vmusic.com, podtunes.app), and no group for this app',
-    await waitFor(`${section('Community playlists')}.querySelectorAll('[data-playlist-app]').length === 2`, 30000)
-      && await js(`[...${section('Community playlists')}.querySelectorAll('[data-playlist-app]')].map((g) => [g.dataset.playlistApp, g.querySelector('h3')?.textContent])`),
+    await waitFor(`${section('Community music playlists')}.querySelectorAll('[data-playlist-app]').length === 2`, 30000)
+      && await js(`[...${section('Community music playlists')}.querySelectorAll('[data-playlist-app]')].map((g) => [g.dataset.playlistApp, g.querySelector('h3')?.textContent])`),
     [['v4vmusic', 'Made on v4vmusic.com'], ['podtunes', 'Made on podtunes.app']]);
   t.equal('off: their make links, each in a new tab; none to /playlists/make',
     await js(`[...document.querySelectorAll('a[data-make-playlist]')].map((a) => [a.getAttribute('href'), a.target, a.rel])`),
@@ -184,15 +189,114 @@ if (OFF) {
   await exit(t.fails ? 1 : 0);
 }
 
-// ---- 1. home: the button, next to BROWSE PLAYLISTS ---------------------------
-console.log('--- 1. home: MAKE PLAYLIST next to BROWSE PLAYLISTS (390 x 844) ---');
+if (NODB) {
+  // Chad, 2026-12-08: alpha shows every screen, and a feature still missing its secret
+  // says so, never "0 playlists" or a failed save. The server's word is the list
+  // route's `configured: false`; the maker then signs and sends nothing.
+  console.log('--- NODB. switch on, no store: saving is off, said on the maker and on /playlists (390 x 844) ---');
+  const listRes = await fetch(`${APP}/api/community-playlists`).then((r) => r.json()).catch(() => null);
+  t.equal('the list route says it has no store', listRes, { playlists: [], configured: false });
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: `
+    (() => { window.__cpWrites = 0; const f = window.fetch; window.fetch = (u, i) => { if (String(u).includes('/api/community-playlists') && i?.method && i.method !== 'GET') window.__cpWrites++; return f(u, i); }; })();
+  ` });
+  const OFF_LINE = 'Saving playlists is off on this site for now. Your playlist stays on this device.';
+
+  // Signed in: a complete playlist, PUBLISH, and the signer is never asked.
+  await signedIn();
+  await js(`localStorage.setItem('bmb:fav_privacy:${npub}', 'public'); 1`);
+  await seed(draft(), labels);
+  await go('/playlists/make');
+  t.ok('signed in: the form shows the twelve songs', await waitFor(`document.querySelectorAll('[data-song-row]').length === 12`, 30000));
+  t.ok('the maker says saving is off, above the form', await waitFor(`/^Saving playlists is off on this site for now\\./.test(document.querySelector('[data-testid=saving-off]')?.innerText ?? '')`, 10000));
+  t.ok('a complete playlist: no reason line', await waitFor(`!document.querySelector('[data-testid=why-blocked]')`, 20000));
+  t.ok('PUBLISH answers with the off line', (await click(byText('PUBLISH'))) && await waitFor(`document.querySelector('[data-testid=refusals]')?.innerText === ${JSON.stringify(OFF_LINE)}`, 10000),
+    await js(`document.querySelector('[data-testid=refusals]')?.innerText ?? '(none)'`));
+  t.equal('...the signer was never asked', signCalls, 0);
+  t.equal('...and nothing was sent to the store', await js(`window.__cpWrites`), 0);
+  t.equal('...the playlist stays on this device', (await stored())?.draft.songs.length, 12);
+  t.ok('...no Published screen', await js(`!/published/i.test(document.querySelector('h1, h2')?.textContent ?? '')`));
+  t.ok('maker: no horizontal overflow', await overflowFree());
+
+  // Signed out: I DON'T HAVE NOSTR goes the same way, and sends nothing.
+  await js(`(() => { localStorage.clear(); return 1; })()`);
+  await seedGuest(draft(), labels);
+  await go('/playlists/make');
+  t.ok('signed out: the :guest draft comes back', await waitFor(`document.querySelectorAll('[data-song-row]').length === 12`, 30000));
+  t.ok('signed out: the off line shows too', await waitFor(`!!document.querySelector('[data-testid=saving-off]')`, 10000));
+  await waitFor(`document.querySelector('[data-start-choice]')`, 10000);
+  await click(`document.querySelector('[data-start-choice]')?.closest('[role=dialog]')?.querySelector('button[aria-label=Close]')`);
+  await waitFor(`!document.querySelector('[role=dialog]')`, 3000);
+  t.ok('PUBLISH with no choice made still asks first', (await click(byText('PUBLISH'))) && await waitFor(`document.querySelector('[data-start-choice]')`, 5000));
+  t.ok('I DON\'T HAVE NOSTR then answers with the off line',
+    (await click(`document.querySelector('[data-start-guest]')`))
+    && await waitFor(`document.querySelector('[data-testid=refusals]')?.innerText === ${JSON.stringify(OFF_LINE)}`, 10000),
+    await js(`document.querySelector('[data-testid=refusals]')?.innerText ?? '(none)'`));
+  t.equal('...and nothing was sent to the store', await js(`window.__cpWrites`), 0);
+
+  // /playlists: this app's group names itself, links the maker, and says saving is off, never "0 playlists".
+  await go('/playlists');
+  const here = `document.querySelector('[data-playlist-app="here"]')`;
+  t.ok('/playlists: the group for this app is there', await waitFor(`${here}`, 30000));
+  t.ok('...it says saving is off', await waitFor(`${here}?.querySelector('[data-testid=store-off]')?.innerText === 'Saving playlists is off on this site for now, so none show here.'`, 30000));
+  t.ok('...with no count and no "could not be loaded" line', await js(`!/\\d+ playlists?\\b/i.test(${here}.innerText) && !${here}.querySelector('[data-testid=store-down]')`), await js(`${here}.innerText`));
+  t.equal('...and its maker link', await js(`${here}.querySelector('a[data-make-playlist]')?.getAttribute('href')`), '/playlists/make');
+  t.ok('/playlists: no horizontal overflow', await overflowFree());
+
+  // A shared `?playlist=<guid>` link: a playlist this site hosts is found only
+  // through the store, so here it resolves nothing. One line says why, never a
+  // silent Home; a show's or an album's own link keeps its plain fall to Home.
+  const LINK_OFF = '[data-testid=playlist-link-off]';
+  const NO_SUCH = '00000000-0000-4000-8000-000000000845';
+  await go(`/?playlist=${NO_SUCH}`);
+  t.ok('?playlist=<guid>: the line says saving is off', await waitFor(`document.querySelector('${LINK_OFF}')?.innerText === 'Saving playlists is off on this site for now, so this playlist link opens nothing here.'`, 30000));
+  t.equal('...as a status line', await js(`document.querySelector('${LINK_OFF}')?.getAttribute('role')`), 'status');
+  t.ok('...and the page is Home, with its search', await js(`!!document.querySelector('h1') && /search/i.test(document.querySelector('h1').innerText)`));
+  t.ok('?playlist=<guid>: no horizontal overflow', await overflowFree());
+  await go(`/?album=${NO_SUCH}`);
+  await wait(6000);
+  t.ok('?album=<guid>: no saving-off line', await js(`!document.querySelector('${LINK_OFF}')`));
+  // A store answer that lands AFTER the visitor opened something must not bring
+  // the line back on the way home: hold the answer 12 s, open a show, go BACK.
+  const slow = await send('Page.addScriptToEvaluateOnNewDocument', { source: `
+    (() => { const f = window.fetch; window.fetch = (u, i) => String(u).includes('/api/community-playlists') && !(i?.method && i.method !== 'GET') ? new Promise((r) => setTimeout(r, 12000)).then(() => f(u, i)) : f(u, i); })();
+  ` });
+  const slowAt = Date.now();
+  await go(`/?playlist=${NO_SUCH}`);
+  await waitFor(`!!document.querySelector('input[type=search], main input[placeholder*="earch" i]')`, 30000);
+  await js(`(() => { const i = document.querySelector('input[type=search], main input[placeholder*="earch" i]'); const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set; set.call(i, 'bowl after bowl'); i.dispatchEvent(new Event('input', { bubbles: true })); i.form?.requestSubmit?.(); return 1; })()`);
+  await waitFor(`[...document.querySelectorAll('main button')].some((x) => /Bowl After Bowl/.test(x.innerText))`, 30000);
+  const openedEarly = await js(`(() => { const a = [...document.querySelectorAll('main button')].find((x) => /^B?\\s*Bowl After Bowl/.test(x.innerText.trim())); if (!a) return false; a.click(); return true; })()`);
+  t.ok('late store answer: a show opened before it landed', openedEarly && Date.now() - slowAt < 12000, `${Date.now() - slowAt} ms`);
+  await wait(Math.max(0, 14000 - (Date.now() - slowAt)));
+  await js(`[...document.querySelectorAll('button')].find((x) => /BACK/.test(x.innerText))?.click()`);
+  await wait(2500);
+  t.ok('late store answer: no saving-off line on the way home', await js(`!document.querySelector('${LINK_OFF}')`));
+  if (slow.result?.identifier) await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: slow.result.identifier });
+  // Podcast Index down is not this cause: a 5xx from /api/by-guid leaves no
+  // not-found answer, so the line stays away (last: the 5xx trips the breaker).
+  const down = await send('Page.addScriptToEvaluateOnNewDocument', { source: `
+    (() => { const f = window.fetch; window.fetch = (u, i) => String(u).includes('/api/by-guid') ? Promise.resolve(new Response('{}', { status: 503 })) : f(u, i); })();
+  ` });
+  await go(`/?playlist=${NO_SUCH}`);
+  await wait(6000);
+  t.ok('?playlist=<guid> with /api/by-guid down: no saving-off line', await js(`!document.querySelector('${LINK_OFF}')`));
+  if (down.result?.identifier) await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: down.result.identifier });
+
+  console.log(`\n${t.count - t.fails}/${t.count} passed`);
+  await exit(t.fails ? 1 : 0);
+}
+
+// ---- 1. the maker is on /playlists, not on Home -------------------------------
+// + MAKE PLAYLIST was Home's, beside BROWSE PLAYLISTS, until layout B (2026-12-08)
+// moved Playlists into the Music tab. /playlists already links the maker from
+// its "Made on" section (and from the empty "Your music playlists"), so Home's
+// button left with no copy.
+console.log('--- 1. the maker is on /playlists, and Home has no playlist buttons (390 x 844) ---');
+await go('/playlists');
+t.ok('/playlists links the maker', await waitFor(`!!document.querySelector('[data-playlist-app="here"] a[data-make-playlist]')`), 'not found');
+t.ok('/playlists: no horizontal overflow', await overflowFree());
 await go('/');
-t.ok('home shows + MAKE PLAYLIST', await waitFor(`document.body.innerText.includes('+ MAKE PLAYLIST')`), 'not found');
-const pair = await js(`(() => { const f = (t) => [...document.querySelectorAll('a')].find((a) => a.textContent.trim().endsWith(t))?.getBoundingClientRect();
-  const a = f('BROWSE PLAYLISTS'), b = f('+ MAKE PLAYLIST'); return a && b ? { sameRow: Math.abs(a.top - b.top) < 4, gap: b.left - a.right } : null; })()`);
-t.ok('both buttons on one row', pair?.sameRow === true, JSON.stringify(pair));
-t.ok('home: no horizontal overflow', await overflowFree());
-t.equal('home: both buttons at least 24 x 24', await tooSmall('section[aria-labelledby="home-playlists-heading"] a'), []);
+t.equal('home carries no playlist buttons now', await js(`document.body.innerText.includes('+ MAKE PLAYLIST') || document.body.innerText.includes('BROWSE PLAYLISTS')`), false);
 
 // ---- 2. signed out: the form works, and PUBLISH lists what is missing ---------
 // Chad, 2026-11-15: a press of PUBLISH with something missing opens a popup, and
@@ -310,7 +414,7 @@ await js(`(() => { localStorage.removeItem('bmb:npub'); localStorage.removeItem(
 await go('/playlists/make?id=00000000-0000-0000-0000-000000000000');
 t.ok('signed out on ?id= (a playlist that does not exist): the page says it could not load it',
   await waitFor(`document.querySelector('main')?.innerText.includes('We could not load that playlist.')`));
-t.ok('...with no form, and a way to make a new playlist', await js(`!document.querySelector('#pl-title') && !!${byText('+ MAKE A NEW PLAYLIST')}`));
+t.ok('...with no form, and a way to make a new playlist', await js(`!document.querySelector('#pl-title') && !!${byText('+ MAKE A NEW MUSIC PLAYLIST')}`));
 // (A playlist that EXISTS and is not this browser's says "only its maker can change it": scripts/e2e-guest-playlist.mjs.)
 
 // ---- 3. signed in: the saved draft comes back ----------------------------------
@@ -557,7 +661,7 @@ console.log('--- 7. publish, edit, save, delete ---');
 await click(byText('PUBLISH'));
 t.ok('a 201 shows the Published view', await waitFor(`document.querySelector('[data-testid=published]')`, 30000));
 const pub = await body();
-t.ok('with the track count', pub.includes('♫ PLAYLIST · 12 TRACKS'));
+t.ok('with the track count', pub.includes('♫ MUSIC PLAYLIST · 12 TRACKS'));
 for (const w of ['PLAY', 'EDIT', 'SHARE', 'COPY', 'Paste this address into any Podcasting 2.0 app to follow the playlist. It updates when you edit it.'])
   t.ok(`published: ${w}`, pub.includes(w), 'missing');
 const feedUrl = await js(`document.querySelector('#feed-address').value`);
@@ -605,7 +709,7 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
     };
   })();
 ` });
-const community = `[...document.querySelectorAll('section')].find((s) => s.querySelector('h2')?.textContent === 'Community playlists')`;
+const community = `[...document.querySelectorAll('section')].find((s) => s.querySelector('h2')?.textContent === 'Community music playlists')`;
 const comRows = `[...${community}.querySelectorAll('li')]`;
 const plGuid = (await (await fetch(`${APP}/api/community-playlists`)).json()).playlists.find((p) => p.id === id)?.podcastGuid;
 t.ok('the stored playlist has a podcastGuid', !!plGuid, String(plGuid));
@@ -646,7 +750,7 @@ t.ok('every playlist row prints a count, past the old 12', await waitFor(`(() =>
 t.ok('/playlists: no horizontal overflow', await overflowFree());
 t.equal('EDIT is at least 24 x 24', await tooSmall('a[data-edit-playlist]', 24, 24), []);
 t.equal('the row heart is at least 24 x 24', await tooSmall('li button[aria-label$="podcast"]', 24, 24), []);
-t.ok("ChadF's playlists still lists its own", await js(`!!document.querySelector('section h2') && [...document.querySelectorAll('section')].some((s) => s.querySelector('h2')?.textContent === "ChadF's playlists")`));
+t.ok("ChadF's playlists still lists its own", await js(`!!document.querySelector('section h2') && [...document.querySelectorAll('section')].some((s) => s.querySelector('h2')?.textContent === "ChadF's music playlists")`));
 // someone else sees the row and no EDIT
 cur = { sk: sk2, pk: pk2 };
 await js(`localStorage.setItem('bmb:npub', ${JSON.stringify(npub2)}); 1`);
@@ -661,14 +765,14 @@ await js(`localStorage.setItem('bmb:npub', ${JSON.stringify(npub)}); 1`);
 await js(`localStorage.setItem('__e2eStore', 'down'); 1`);
 await go('/playlists');
 t.ok('store down: the curated rows are still listed', await waitFor(`${community} && ${comRows}.length >= 1 && !/loading playlists/i.test(${community}.innerText)`, 40000));
-t.ok('store down: the line names the missing half, with a RETRY', await js(`${community}.innerText.includes("Playlists made on Boost Me Bitch couldn't be loaded just now.") && !![...${community}.querySelectorAll('[data-testid=store-down] button')].find((b) => b.textContent.includes('RETRY'))`));
+t.ok('store down: the line names the missing half, with a RETRY', await js(`${community}.innerText.includes("Music playlists made on Boost Me Bitch couldn't be loaded just now.") && !![...${community}.querySelectorAll('[data-testid=store-down] button')].find((b) => b.textContent.includes('RETRY'))`));
 t.ok('store down: the line is in this app\'s group, which prints no count', await js(`!!${group('here')}.querySelector('[data-testid=store-down]') && !/^\\d+ playlists?$/mi.test(${group('here')}.innerText)`));
 t.ok('store down: not folded into a count ("1 more")', await js(`!/\\d+ more couldn't be loaded/.test(${community}.innerText) && !/\\d+ of \\d+ playlists/i.test(${community}.innerText)`));
 t.ok('store down: no stored row, no EDIT', await js(`!${community}.innerText.includes('e2e community playlist') && !document.querySelector('a[data-edit-playlist]')`));
 // "Your playlists" asks the store for the owner's rows on its own: a failed read is
 // "couldn't load" with a RETRY, never "No playlists yet" (an empty claim).
 const yours = `document.querySelector('[data-your-playlists]')`;
-t.ok('store down: Your playlists says its read failed, with a RETRY, never "No playlists yet"', await waitFor(`!!${yours} && ${yours}.innerText.includes("couldn't load your published playlists") && [...${yours}.querySelectorAll('button')].some((b) => b.textContent.includes('RETRY')) && !${yours}.innerText.includes('No playlists yet')`, 20000));
+t.ok('store down: Your playlists says its read failed, with a RETRY, never "No music playlists yet"', await waitFor(`!!${yours} && ${yours}.innerText.includes("couldn't load your published music playlists") && [...${yours}.querySelectorAll('button')].some((b) => b.textContent.includes('RETRY')) && !${yours}.innerText.includes('No music playlists yet')`, 20000));
 // RETRY once the store answers again: the published row comes back, with its EDIT.
 await js(`localStorage.removeItem('__e2eStore'); 1`);
 await js(`[...${yours}.querySelectorAll('button')].find((b) => b.textContent.includes('RETRY')).click(); 1`);
@@ -687,8 +791,8 @@ await go('/playlists');
 await waitFor(`${community} && ${comRows}.some((l) => l.innerText.includes('e2e community playlist'))`, 30000);
 const favGuids = (k) => js(`Object.keys(JSON.parse(localStorage.getItem(${JSON.stringify(k + ':' + npub)}) || '{}'))`);
 const favEntry = (k, key) => js(`JSON.parse(localStorage.getItem(${JSON.stringify(k + ':' + npub)}) || '{}')[${JSON.stringify(key)}] ?? null`);
-t.ok('the row heart (podcast) renders for a stored playlist', await js(`!!${comRows}[0].querySelector('button[aria-label="Favorite podcast"]')`));
-await click(`${comRows}[0].querySelector('button[aria-label="Favorite podcast"]')`);
+t.ok('the row heart (playlist) renders for a stored playlist', await js(`!!${comRows}[0].querySelector('button[aria-label="Favorite playlist"]')`));
+await click(`${comRows}[0].querySelector('button[aria-label="Favorite playlist"]')`);
 t.ok('row heart: favorites[<playlist podcastGuid>] is set', await waitFor(`JSON.parse(localStorage.getItem('bmb:favorites:${npub}') || '{}')[${JSON.stringify(plGuid)}]`, 15000), JSON.stringify(await favGuids('bmb:favorites')));
 t.ok('the favorite is the playlist: its url and the musicL medium', await js(`(() => { const f = JSON.parse(localStorage.getItem('bmb:favorites:${npub}'))[${JSON.stringify(plGuid)}]; return f.url === ${JSON.stringify(feedUrl)} && /^musicl$/i.test(f.medium ?? ''); })()`), JSON.stringify(await favEntry('bmb:favorites', plGuid)));
 const waitPublished = async (needle) => { for (let i = 0; i < 40; i++) { const e = published.filter((x) => x.kind === 10333 && JSON.stringify(x.tags).includes(needle)).at(-1); if (e) return e; await wait(250); } return null; };
@@ -699,11 +803,16 @@ t.ok("its `i` tag sits in a run whose medium tag is musicL", iAt > 0 && favEvent
 // open the row: the track list plays, 12 rows, header heart is pressed
 await click(`${comRows}[0].querySelector(':scope > button')`);
 t.ok('opening the row shows its 12 tracks', await waitFor(`document.querySelectorAll('button[aria-label^="More actions for"]').length === 12`, 40000), String(await js(`document.querySelectorAll('button[aria-label^="More actions for"]').length`)));
-t.ok('the header heart is on the open playlist and is pressed', await js(`document.querySelectorAll('button[aria-label="Unfavorite podcast"]').length === 1`));
-await click(`document.querySelector('button[aria-label="Unfavorite podcast"]')`);
+// The header's ♡ is in its ⋯ menu since the 2026-12-05 trial (docs/ui.md,
+// "Episode detail view"); the menu stays open after the heart's press.
+const SHOW_MORE = `document.querySelector('button[aria-label="More for this show"]')`;
+t.ok('the header ⋯ opens', await click(SHOW_MORE) && await waitFor(`!!document.querySelector('[role=menu] button[aria-label="Unfavorite playlist"]')`, 10000));
+t.ok('the header heart is on the open playlist and is pressed', await js(`document.querySelectorAll('button[aria-label="Unfavorite playlist"]').length === 1`));
+await click(`document.querySelector('[role=menu] button[aria-label="Unfavorite playlist"]')`);
 t.ok('header heart off: the playlist favorite is gone', await waitFor(`!JSON.parse(localStorage.getItem('bmb:favorites:${npub}') || '{}')[${JSON.stringify(plGuid)}]`, 15000));
-await click(`document.querySelector('button[aria-label="Favorite podcast"]')`);
+await click(`document.querySelector('[role=menu] button[aria-label="Favorite playlist"]')`);
 t.ok('header heart on: favorites[<playlist podcastGuid>] is set again', await waitFor(`JSON.parse(localStorage.getItem('bmb:favorites:${npub}') || '{}')[${JSON.stringify(plGuid)}]`, 15000));
+await click(SHOW_MORE); // closes it, so the row menu below is the only one
 // a song's own heart, in its row menu
 t.ok('the row menu opens', await click(`document.querySelectorAll('button[aria-label^="More actions for"]')[0]`) && await waitFor(`document.querySelector('[role=menu] button[aria-label="Favorite episode"]')`, 10000));
 await click(`document.querySelector('[role=menu] button[aria-label="Favorite episode"]')`);
@@ -801,7 +910,7 @@ await wait(400);
 t.ok('DONE closes the sheet', await js(`!document.querySelector('[role=dialog]')`));
 t.equal('the maker shows twelve rows', await rows(), 12);
 await click(byText('PUBLISH'));
-t.ok('PUBLISH succeeds with those 12', await waitFor(`document.querySelector('[data-testid=published]')?.innerText.includes('♫ PLAYLIST · 12 TRACKS')`, 30000), await body());
+t.ok('PUBLISH succeeds with those 12', await waitFor(`document.querySelector('[data-testid=published]')?.innerText.includes('♫ MUSIC PLAYLIST · 12 TRACKS')`, 30000), await body());
 // empty favorites copy — from a user with NO list anywhere. Deleting only this
 // device's cache is not that any more: since #601 a load whose device state would
 // remove 9 of the 10 entries on the relay's list HOLDS ('mass-removal') and asks,
@@ -932,7 +1041,7 @@ await click(byText('DELETE'));
 t.ok('DELETE asks first', await waitFor(`document.querySelector('[role=dialog]')?.innerText.includes('Delete this playlist?')`));
 t.equal('and nothing is deleted yet', (await fetch(feedUrl)).status, 200);
 await click(`[...document.querySelectorAll('[role=dialog] button')].find((b) => b.textContent.trim() === 'DELETE')`);
-t.ok('confirmed: the page says it is gone', await waitFor(`document.body.innerText.includes('playlist deleted')`, 20000));
+t.ok('confirmed: the page says it is gone', await waitFor(`document.body.innerText.includes('music playlist deleted')`, 20000));
 t.equal('and the feed answers 410', (await fetch(feedUrl)).status, 410);
 t.equal('the edit slot is gone', await js(`localStorage.getItem(${JSON.stringify(editKey(id))})`), null);
 

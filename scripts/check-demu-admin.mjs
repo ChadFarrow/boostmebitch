@@ -11,9 +11,10 @@
 // box, puts a red X in the box to hide"), so those vectors went with it.
 import { readFileSync } from 'node:fs';
 import {
-  applyDemuHides, demuAdminList, demuAlbumKey, demuPlainText, demuTagGroup, withoutTrailingVersion, DEMU_TEXT_MAX,
+  applyDemuHides, demuAdminList, demuAlbumKey, demuPlainText, demuPlatformGroups, demuTagGroup, withoutTrailingVersion, DEMU_PLATFORM_APPS, DEMU_TEXT_MAX,
 } from '../lib/demu-admin.ts';
 import { DEMU_PLATFORM_GENERATORS, DEMU_TOOL_GENERATORS, generatorMatches } from '../lib/demu-generators.ts';
+import { demuAppOf, demuPlatformOf } from '../lib/demu.ts';
 import { importFreeProblems, explainImportFree } from './import-free.mjs';
 
 let failures = 0;
@@ -237,6 +238,42 @@ for (const path of ['lib/demu-admin.ts', 'lib/demu-generators.ts']) {
     explainImportFree(path, problems);
     failures++;
   } else ok(`${path} is import-free`);
+}
+
+// ── A hosting platform's tag group gets no tag box (New music tab) ───────────
+// The New music list keeps every host: on 2026-12-08 its Wavlake group held 808
+// of 1,000 albums, so one tag X there would hide most of /music. Album X's only.
+{
+  const groups = [
+    { key: 'wavlake', albums: [{ id: 1 }, { id: 2 }] },
+    { key: 'fountain', albums: [{ id: 3 }] },
+    { key: 'music side project', albums: [{ id: 4 }] },
+    { key: 'mixed', albums: [{ id: 5 }, { id: 6 }] },
+    { key: '', albums: [{ id: 7 }] },
+    { key: 'empty', albums: [] },
+    { key: 'epoch', albums: [{ id: 8 }] },
+    { key: 'unknown app', albums: [{ id: 9 }] },
+  ];
+  const appOf = new Map([[1, 'wavlake'], [2, 'wavlake'], [3, 'fountain'], [4, 'msp'], [5, 'wavlake'], [6, undefined], [7, 'podhome'], [8, 'epoch']]);
+  const got = [...demuPlatformGroups(groups, appOf)].sort();
+  if (same(got, ['epoch', 'fountain', 'wavlake'])) ok('platform groups: every album on Wavlake, Fountain, Podhome or Epoch; a mixed, blank, empty or unknown group keeps its box');
+  else fail('platform groups', got);
+
+  // DEMU_PLATFORM_APPS is the `app` side of lib/demu.ts's platform rule
+  // (`demuPlatformOf`): a feed that rule calls a platform must wear an app in the
+  // set, and a tool's feed must not. A new platform there fails here first.
+  const rows = [
+    { generator: 'Wavlake', url: 'https://wavlake.com/feed/music/x' },
+    { generator: 'Fountain', url: 'https://feeds.fountain.fm/x' },
+    { generator: 'Podhome', url: 'https://serve.podhome.fm/rss/x' },
+    { generator: '', url: 'https://epochradio.com/feeds/x.xml' },
+    { generator: 'Music Side Project Studio', url: 'https://example.com/x.xml' },
+    { generator: 'Sovereign Feeds', url: 'https://example.com/y.xml' },
+  ];
+  const drift = rows.filter((r) => (demuPlatformOf(r) !== null) !== DEMU_PLATFORM_APPS.has(demuAppOf(r.generator, r.url)))
+    .map((r) => [r.generator, demuPlatformOf(r), demuAppOf(r.generator, r.url)]);
+  if (drift.length === 0) ok('DEMU_PLATFORM_APPS agrees with demuPlatformOf: the 4 platforms in, the tools out');
+  else fail('DEMU_PLATFORM_APPS and demuPlatformOf disagree', drift);
 }
 
 if (failures) {
