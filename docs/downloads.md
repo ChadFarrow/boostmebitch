@@ -896,10 +896,12 @@ TRY AGAIN goes on from that page.
 
 The read is **module level**, like the download engine: leaving the page does
 not stop it, and a control that mounts again finds the list for its count and
-its STOP. It holds at most 4 playlists, and a list read more than 10 minutes ago
+its STOP. It holds at most 4 playlists, never dropping one whose downloads still
+run (its STOP would go with it), and a list read more than 10 minutes ago
 is read again on the next press (its curator may have changed it), unless its
 downloads still run. When the list on screen already holds every page, the
-control uses those rows and reads nothing.
+control uses those rows and reads nothing; when it loads its last page during a
+read, the read stops.
 
 ### Its tracks live in many feeds, and some cannot download
 
@@ -916,16 +918,18 @@ says what the press will not get:
 A video track is told by the type Podcast Index states (`audio/…` or
 `video/…`); with no type, by the file name (`isVideoEnclosure`). A live item or
 an HLS stream is left out by `isDownloadable`, as everywhere, and counted too.
-The question reads, for example: *"Download 152 tracks (480 MB+)? 3 state no
-size. 8 tracks are left out: 5 not in Podcast Index, 3 video. Keep the app open
+The question reads, for example: *"Download 152 tracks (480 MB+)? Podcast Index
+gives no size for 3 tracks. 8 tracks are left out: 5 not in Podcast Index, 3 video. Keep the app open
 until it is done."* The last sentence is NEW EPISODES' reason (a hidden page
 freezes; see "The background" below).
 
 **The playlist is the container, never the parent.** `downloadPlaylist` hands
-it to `download()` as the show, and `parentFeed` keeps it off every record whose
-track names another feed: each record carries the track's own `feedGuid`, no
-playlist title or art, and no medium. So `/downloads` shows each track under
-its own album, and a boost from there pays that album.
+`download()` NO show. With the playlist as the show, `parentFeed` would fall back
+to its guid for a track that states none, and record the playlist's guid, title,
+art and medium as facts about that track (the review of #882 found it). So each
+record carries the track's own `feedGuid` (or none), no playlist title or art,
+and no medium; `/downloads` shows each track under its own album, and a boost
+from there pays that album.
 
 ### Proof
 
@@ -940,7 +944,8 @@ unsized track and the three left out (not found, not asked, video); CANCEL
 spends nothing; a 90 MB quota refuses the 100 MB playlist before one request;
 STOP keeps what finished and requests nothing more; the rest fetches only what
 is not stored, one at a time, never the video; 6 records, each with its own
-album's guid and no medium; `/downloads` lists them under their albums; no
+album's guid (none for the track that states none, never the playlist's) and
+no medium; `/downloads` lists them under their albums; no
 overflow at 390 px or 1280 px; the question also opens inside the iOS app (the
 `window.Capacitor` stub of `e2e:iosapp`).
 

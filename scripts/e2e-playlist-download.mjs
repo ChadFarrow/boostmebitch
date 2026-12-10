@@ -71,7 +71,9 @@ const ROWS = [
   track(0), placeholder(1, 'not-found'), track(2),
   track(3, { enclosureUrl: media(3, 'mp4'), enclosureType: 'video/mp4', enclosureLength: 900_000_000 }),
   track(4, { enclosureLength: 0 }), track(5),
-  placeholder(6, 'could-not-ask'), track(7), track(8),
+  placeholder(6, 'could-not-ask'), track(7),
+  // States no `podcastGuid`: its record must not take the playlist's.
+  track(8, { podcastGuid: undefined }),
 ];
 const DOWNLOADABLE = [0, 2, 4, 5, 7, 8];
 const PAGE = 3;
@@ -238,7 +240,7 @@ section('1. Before the press: the count, and nothing spent');
   await open();
   const c = await control();
   t.ok('the button states the whole playlist\'s count (9), not the 3 rows loaded',
-    c.button === '↓ DOWNLOAD PLAYLIST 9', JSON.stringify(c));
+    c.button === '↓ DOWNLOAD PLAYLIST 9 TRACKS', JSON.stringify(c));
   t.ok('...and its name says the size comes before any download',
     /9 tracks/.test(c.label ?? '') && /size is stated before/.test(c.label ?? ''), c.label);
   t.ok('the button is at least 24×24 (WCAG 2.5.8)', c.w >= 24 && c.h >= 24, `${c.w}×${c.h}`);
@@ -283,7 +285,7 @@ section('3. The press reads the rest, one page at a time, then asks');
   const gap = pageAsks.length === 2 ? pageAsks[1][1] - pageAsks[0][1] : 0;
   t.ok('...with the rate-limit gap between them (≥ 2.5 s)', gap >= 2500, `${gap} ms`);
   t.ok('the question states the count and the size', /^Download 6 tracks \(100 MB\+\)\?/.test(c.ask ?? ''), c.ask);
-  t.ok('...says the unsized track', /1 state no size\./.test(c.ask ?? ''), c.ask);
+  t.ok('...says the unsized track', /Podcast Index gives no size for 1 track\./.test(c.ask ?? ''), c.ask);
   t.ok('...and how many are left out, and why',
     /3 tracks are left out: 1 not in Podcast Index, 1 could not be looked up, 1 video\./.test(c.ask ?? ''), c.ask);
   t.ok('...and that the app must stay open', /Keep the app open until it is done\./.test(c.ask ?? ''), c.ask);
@@ -363,7 +365,10 @@ section('6. The rest: one at a time, only what is missing, never the video');
   const rec = await stored();
   t.equal('6 records in BmbDownloadsDB', rec?.length, 6);
   t.ok('each record names the track\'s OWN album, never the playlist',
-    rec?.every((r) => r.feedGuid === r.guid.replace('e2e-pl-item-', 'e2e-album-') && r.feedTitle?.startsWith('Album ')), JSON.stringify(rec));
+    rec?.every((r) => (r.guid === 'e2e-pl-item-8' ? r.feedGuid == null : r.feedGuid === r.guid.replace('e2e-pl-item-', 'e2e-album-'))
+      && r.feedTitle?.startsWith('Album ')), JSON.stringify(rec));
+  t.ok('...also a track that states no guid: it gets none, not the playlist\'s',
+    rec?.some((r) => r.guid === 'e2e-pl-item-8') && !rec.some((r) => r.feedGuid === PLAYLIST_GUID), JSON.stringify(rec));
   t.ok('...and no record carries the playlist\'s medium', rec?.every((r) => r.feedMedium == null), JSON.stringify(rec));
 }
 

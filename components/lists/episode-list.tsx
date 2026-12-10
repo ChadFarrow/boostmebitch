@@ -924,7 +924,6 @@ export function EpisodeList({
               order). docs/downloads.md, "Downloading a playlist". */}
           <PlaylistDownload
             episodes={orderedEpisodes}
-            playlist={data.podcast}
             feedUrl={playlist.feedUrl}
             nextOffset={playlist.nextOffset}
             total={playlist.total}

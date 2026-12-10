@@ -611,13 +611,17 @@ export class DownloadManager {
 
   /**
    * Queue every track of a playlist that can download and is not on the device:
-   * `downloadAlbum` with the playlist's plan. `playlist` is the CONTAINER, and
-   * `download()` already keeps it from naming itself the parent of a track from
-   * another feed (`parentFeed`).
+   * `downloadAlbum` with the playlist's plan.
+   *
+   * **No show is handed to `download()`.** The playlist is the CONTAINER, never
+   * the parent of its tracks. `parentFeed` falls back to the show's guid for a
+   * track that states none, and on a playlist that fallback would record the
+   * playlist's guid, title, art and medium as facts about the track. With no
+   * show, such a track keeps no guid at all, and every other track keeps its own.
    */
-  async downloadPlaylist(episodes: Episode[], playlist: Podcast): Promise<'queued' | 'no-room' | 'nothing'> {
+  async downloadPlaylist(episodes: Episode[]): Promise<'queued' | 'no-room' | 'nothing'> {
     await this.hydrate();
-    return this.queuePlan(episodes, this.planPlaylist(episodes), playlist);
+    return this.queuePlan(episodes, this.planPlaylist(episodes), null);
   }
 
   private async queuePlan(

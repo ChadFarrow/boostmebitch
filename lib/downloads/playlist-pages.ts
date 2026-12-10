@@ -1,5 +1,6 @@
 import type { Episode } from '../types';
 import { loadPlaylistPage } from '../podcast-meta';
+import { downloadManager } from './download-manager';
 
 /**
  * Every page of a `musicL` playlist, read for DOWNLOAD PLAYLIST.
@@ -25,7 +26,11 @@ export const PLAYLIST_READ_GAP_MS = 3_000;
  */
 export const PLAYLIST_READ_FRESH_MS = 10 * 60_000;
 
-/** At most this many playlists are held; the oldest finished one goes first. */
+/**
+ * At most this many playlists are held; the oldest finished one goes first. A
+ * list whose downloads still run is never dropped: the control reads it for
+ * its progress and its STOP.
+ */
 const MAX_ENTRIES = 4;
 
 export type PlaylistRead =
@@ -129,7 +134,8 @@ async function walk(feedUrl: string, entry: Entry, run: number): Promise<void> {
 
 function trim(): void {
   while (entries.size > MAX_ENTRIES) {
-    const oldest = [...entries.entries()].find(([, e]) => e.read.status !== 'reading');
+    const oldest = [...entries.entries()].find(([, e]) => e.read.status !== 'reading'
+      && downloadManager.planPlaylist(e.read.tracks).active === 0);
     if (!oldest) return;
     entries.delete(oldest[0]);
   }

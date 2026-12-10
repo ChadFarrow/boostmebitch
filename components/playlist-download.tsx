@@ -1,6 +1,6 @@
 'use client';
-import { useState, useSyncExternalStore } from 'react';
-import type { Episode, Podcast } from '@/lib/types';
+import { useEffect, useState, useSyncExternalStore } from 'react';
+import type { Episode } from '@/lib/types';
 import { fmtBytes } from '@/lib/format';
 import { downloadManager } from '@/lib/downloads/download-manager';
 import type { PlaylistSkipped } from '@/lib/downloads/download-rules';
@@ -55,14 +55,12 @@ function skippedSentence(s: PlaylistSkipped): string | null {
  */
 export function PlaylistDownload({
   episodes,
-  playlist,
   feedUrl,
   nextOffset,
   total,
 }: {
   /** The rows loaded so far, in display order. */
   episodes: Episode[];
-  playlist: Podcast;
   feedUrl: string;
   /** The server's next page; null when the list holds every page. */
   nextOffset: number | null;
@@ -75,13 +73,18 @@ export function PlaylistDownload({
   // list is read, so the question opens by itself when the read ends.
   const [asked, setAsked] = useState(false);
   const [refused, setRefused] = useState<string | null>(null);
+  const complete = nextOffset == null;
+  // The list on screen loaded its last page while a read ran: the control now
+  // uses those rows, so the read only spends requests.
+  useEffect(() => {
+    if (complete && playlistRead(feedUrl)?.status === 'reading') forgetPlaylistRead(feedUrl);
+  }, [complete, feedUrl]);
 
   // Before the IndexedDB read lands, every track reads as not downloaded — the
   // album control's reason.
   if (!downloadManager.ready()) return null;
 
   const read = playlistRead(feedUrl);
-  const complete = nextOffset == null;
   // The list on screen when it holds every page (it is the freshest copy), else
   // a finished read of the rest.
   const tracks: Episode[] | null = complete ? episodes : read?.status === 'ready' ? read.tracks : null;
@@ -120,7 +123,7 @@ export function PlaylistDownload({
       <button type="button" className={BUTTON} aria-label={label} title={label} onClick={startRead}>
         <span aria-hidden>↓</span>
         DOWNLOAD PLAYLIST
-        <span className="tabular-nums opacity-70">{total.toLocaleString()}</span>
+        <span className="tabular-nums opacity-70">{total.toLocaleString()} {total === 1 ? 'TRACK' : 'TRACKS'}</span>
       </button>
     );
   }
@@ -183,12 +186,12 @@ export function PlaylistDownload({
   if (asked) {
     return (
       <span className="flex basis-full flex-wrap items-center gap-2">
-        <span className="basis-full text-xs text-bone">
+        <span role="status" className="basis-full text-xs text-bone">
           Download {plan.done > 0 ? `the ${tracksText} not on this device` : tracksText}
           {sizeText ? ` (${sizeText})` : ''}?
           {plan.unknownSize > 0 && (
             <span className="text-muted">
-              {' '}{plan.unknownSize === count ? 'Podcast Index states no size for them.' : `${plan.unknownSize.toLocaleString()} state no size.`}
+              {' '}{plan.unknownSize === count ? 'Podcast Index gives no size for them.' : `Podcast Index gives no size for ${tracksWord(plan.unknownSize)}.`}
             </span>
           )}
           {skipped && <span className="text-muted"> {skipped}</span>}
@@ -199,7 +202,7 @@ export function PlaylistDownload({
           className="btn-mini border-bone text-bone"
           onClick={async () => {
             setAsked(false);
-            const r = await downloadManager.downloadPlaylist(tracks, playlist);
+            const r = await downloadManager.downloadPlaylist(tracks);
             if (r === 'no-room') {
               setRefused(`Not enough space for this playlist${sizeText ? ` (${sizeText})` : ''} — remove a download to make room.`);
             }
