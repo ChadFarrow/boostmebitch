@@ -485,6 +485,78 @@ export function newEpisodesBatchPlan(rows: BatchRow[]): BatchPlan {
   return { ...plan, rows: order };
 }
 
+/**
+ * Is this enclosure a video file? The type Podcast Index states decides when it
+ * says `audio/…` or `video/…`; with no type (or another one), the file name
+ * does. An HLS manifest is not answered here: `isDownloadable` already refuses
+ * it.
+ */
+export function isVideoEnclosure(url: string | null | undefined, type?: string | null): boolean {
+  const t = (type ?? '').trim().toLowerCase();
+  if (t.startsWith('audio/')) return false;
+  if (t.startsWith('video/')) return true;
+  const key = downloadKey(url);
+  if (!key) return false;
+  try {
+    return /\.(mp4|m4v|mov|webm|mkv|ogv)$/i.test(new URL(key).pathname);
+  } catch {
+    return false;
+  }
+}
+
+/** One row of a `musicL` playlist, as DOWNLOAD PLAYLIST reads it. */
+export interface PlaylistRow extends AlbumTrack {
+  /** The enclosure's MIME type, when the record states one. */
+  type?: string | null;
+  /** `Episode.unresolved`: the playlist page could not resolve this row. */
+  unresolved?: string | null;
+}
+
+/** Why a playlist row is left out of DOWNLOAD PLAYLIST, counted per reason. */
+export interface PlaylistSkipped {
+  /** Podcast Index has no record of the track (or the row has no file). */
+  missing: number;
+  /** Podcast Index could not be asked when the page was read. */
+  unasked: number;
+  /** The track is a video file. This feature stores audio. */
+  video: number;
+  /** A live item or an HLS stream: `isDownloadable` refuses it. */
+  other: number;
+}
+
+export interface PlaylistPlan extends AlbumPlan {
+  skipped: PlaylistSkipped;
+}
+
+/**
+ * What DOWNLOAD PLAYLIST would fetch, what it would cost, and what it leaves
+ * out (Chad, 2026-12-10: "I should be able to download playlist also").
+ *
+ * **The cost is `albumPlan`'s, not a second sum**, so the album's four rules
+ * hold by the same code (a stored track costs nothing, one URL listed twice is
+ * one file, a live item or HLS manifest is out, a missing size is unknown and
+ * never zero). A playlist adds two kinds of row an album does not have, and the
+ * naive "every row with a file" is wrong about both:
+ *
+ * - **An unresolved row** (`Episode.unresolved`, an empty enclosure): Podcast
+ *   Index has no record of it, or could not be asked. It is left out and
+ *   COUNTED, so the question can say how many tracks the press will not get.
+ * - **A video track.** A playlist lists items from many feeds, and some are
+ *   video. A video file is many times the size of the song, and this feature
+ *   stores audio for listening, so it is left out and counted too.
+ */
+export function playlistPlan(rows: PlaylistRow[]): PlaylistPlan {
+  const skipped: PlaylistSkipped = { missing: 0, unasked: 0, video: 0, other: 0 };
+  const tracks = rows.map((r) => {
+    if (r.unresolved === 'could-not-ask') { skipped.unasked += 1; return { ...r, url: null }; }
+    if (r.unresolved || !r.url) { skipped.missing += 1; return { ...r, url: null }; }
+    if (isVideoEnclosure(r.url, r.type)) { skipped.video += 1; return { ...r, url: null }; }
+    if (!isDownloadable(r.url, r.liveStatus)) skipped.other += 1;
+    return r;
+  });
+  return { ...albumPlan(tracks), skipped };
+}
+
 /** What the press knows about ONE row at a step. */
 export interface BatchRowFacts {
   /** The feed answered with this episode (`loadEpisodeFromFeed`). */

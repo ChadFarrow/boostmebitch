@@ -1,7 +1,7 @@
 import { artCandidates, deletesAfterPlay } from '../util';
 import type { Episode, Podcast } from '../types';
-import { albumPlan, chaptersRequestUrl, downloadKey, isDownloadable, newEpisodesBatchPlan, transcriptRequestUrl } from './download-rules';
-import type { AlbumPlan, AlbumTrackState, BatchPlan } from './download-rules';
+import { albumPlan, chaptersRequestUrl, downloadKey, isDownloadable, newEpisodesBatchPlan, playlistPlan, transcriptRequestUrl } from './download-rules';
+import type { AlbumPlan, AlbumTrackState, BatchPlan, PlaylistPlan } from './download-rules';
 import * as cache from './downloads-cache';
 import * as db from './downloads-db';
 import type { DownloadRecord } from './downloads-db';
@@ -590,7 +590,41 @@ export class DownloadManager {
    */
   async downloadAlbum(episodes: Episode[], podcast?: Podcast | null): Promise<'queued' | 'no-room' | 'nothing'> {
     await this.hydrate();
-    const plan = this.planAlbum(episodes);
+    return this.queuePlan(episodes, this.planAlbum(episodes), podcast);
+  }
+
+  /**
+   * What DOWNLOAD PLAYLIST would fetch right now, what it would cost, and which
+   * rows it leaves out — `playlistPlan`, which takes its cost from `albumPlan`.
+   * The control renders it and `downloadPlaylist` asks it again at the press.
+   */
+  planPlaylist(episodes: Episode[]): PlaylistPlan {
+    return playlistPlan(episodes.map((e) => ({
+      url: e.enclosureUrl,
+      type: e.enclosureType,
+      unresolved: e.unresolved,
+      liveStatus: e.liveStatus,
+      bytes: e.enclosureLength,
+      state: this.albumTrackState(e),
+    })));
+  }
+
+  /**
+   * Queue every track of a playlist that can download and is not on the device:
+   * `downloadAlbum` with the playlist's plan. `playlist` is the CONTAINER, and
+   * `download()` already keeps it from naming itself the parent of a track from
+   * another feed (`parentFeed`).
+   */
+  async downloadPlaylist(episodes: Episode[], playlist: Podcast): Promise<'queued' | 'no-room' | 'nothing'> {
+    await this.hydrate();
+    return this.queuePlan(episodes, this.planPlaylist(episodes), playlist);
+  }
+
+  private async queuePlan(
+    episodes: Episode[],
+    plan: AlbumPlan,
+    podcast?: Podcast | null,
+  ): Promise<'queued' | 'no-room' | 'nothing'> {
     if (!plan.fetch.length) return 'nothing';
     if (plan.knownBytes > 0 && (await this.backend.hasRoomFor(plan.knownBytes)) === 'no') return 'no-room';
     // Not awaited: each resolves only when its own download does, and the

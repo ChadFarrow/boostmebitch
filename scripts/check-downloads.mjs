@@ -52,7 +52,7 @@
 // invent: the double redirect, the `.wav`, the query string that is part of the
 // signature.
 
-import { albumPlan, batchStep, groupDownloads, newEpisodesBatchPlan, chaptersRequestUrl, downloadFailureMessage, downloadKey, isDownloadable, proxiedAudioUrl, roomVerdict, transcriptRequestUrl } from '../lib/downloads/download-rules.ts';
+import { albumPlan, batchStep, groupDownloads, newEpisodesBatchPlan, playlistPlan, chaptersRequestUrl, downloadFailureMessage, downloadKey, isDownloadable, proxiedAudioUrl, roomVerdict, transcriptRequestUrl } from '../lib/downloads/download-rules.ts';
 import { deletesAfterPlay, downloadEpisodeId, isHlsUrl } from '../lib/util.ts';
 import { importFreeProblems, explainImportFree } from './import-free.mjs';
 import { replayVectors } from './replay-vectors.mjs';
@@ -123,6 +123,12 @@ function checkGroups(label, records, expected, { alsoNaive = false } = {}) {
 function checkBatch(label, rows, expected, { alsoNaive = false } = {}) {
   compare(label, newEpisodesBatchPlan(rows), expected);
   vectors.push({ label, kind: 'batch', args: [rows], alsoNaive });
+}
+
+/** A playlistPlan vector (DOWNLOAD PLAYLIST). The rows are the whole argument. */
+function checkPlaylist(label, rows, expected, { alsoNaive = false } = {}) {
+  compare(label, playlistPlan(rows), expected);
+  vectors.push({ label, kind: 'playlist', args: [rows], alsoNaive });
 }
 
 /** A batchStep vector (#793): the facts of one row, and the step it gets. */
@@ -675,6 +681,49 @@ section('DOWNLOAD + QUEUE ALL works on the rows it can finish, and charges only 
 }
 
 // ---------------------------------------------------------------------------
+section('DOWNLOAD PLAYLIST leaves out what cannot download, and says how many');
+// ---------------------------------------------------------------------------
+{
+  // Chad, 2026-12-10: "I should be able to download playlist also". A musicL
+  // playlist lists tracks from many feeds. Its cost is `albumPlan`'s, so the
+  // album's four rules hold by the same code; these vectors pin what is NEW: a
+  // row Podcast Index could not resolve and a video track are left out of the
+  // fetch AND the size, and each is counted so the question can say so.
+  const row = (url, bytes, extra = {}) => ({ url, bytes, state: 'none', ...extra });
+  const none = { missing: 0, unasked: 0, video: 0, other: 0 };
+
+  // Exempt: every row resolved, audio, sized, none on the device — the one
+  // list where "every row, and the sum of every size" is right.
+  checkPlaylist('three audio tracks: all three, and their sum',
+    [row(HGH, 162000000, { type: 'audio/mpeg' }), row(PODTRAC, 54000000), row(WAV, 88000000, { type: 'audio/wav' })],
+    { fetch: [0, 1, 2], knownBytes: 304000000, unknownSize: 0, done: 0, active: 0, total: 3, skipped: none },
+    { alsoNaive: true });
+
+  // `/api/playlist`'s placeholder row: an empty enclosure and `unresolved`.
+  checkPlaylist('an unresolved row is left out and counted, by its reason',
+    [row('', undefined, { unresolved: 'not-found' }), row('', undefined, { unresolved: 'could-not-ask' }), row(PODTRAC, 54000000)],
+    { fetch: [2], knownBytes: 54000000, unknownSize: 0, done: 0, active: 0, total: 1, skipped: { ...none, missing: 1, unasked: 1 } });
+
+  // A video file is many times the song's size, and the feature stores audio.
+  checkPlaylist('a video track is left out of the fetch and the size',
+    [row('https://cdn.ex.com/v/clip.mp4', 900000000, { type: 'video/mp4' }), row(PODTRAC, 54000000)],
+    { fetch: [1], knownBytes: 54000000, unknownSize: 0, done: 0, active: 0, total: 1, skipped: { ...none, video: 1 } });
+
+  // The type decides when it says audio or video; the file name only without one.
+  checkPlaylist('an .mp4 typed audio is a song; an untyped .mp4 is video',
+    [row('https://cdn.ex.com/a/song.mp4', 6000000, { type: 'audio/mp4' }), row('https://cdn.ex.com/v/clip.MP4?t=1', 90000000)],
+    { fetch: [0], knownBytes: 6000000, unknownSize: 0, done: 0, active: 0, total: 1, skipped: { ...none, video: 1 } });
+
+  checkPlaylist('a live item and an HLS manifest are counted as left out',
+    [row(LIVE_STREAM, 0, { liveStatus: 'live' }), row('https://ex.com/live/index.m3u8', 0), row(PODTRAC, 54000000)],
+    { fetch: [2], knownBytes: 54000000, unknownSize: 0, done: 0, active: 0, total: 1, skipped: { ...none, other: 2 } });
+
+  checkPlaylist('a stored track costs nothing; an unsized one is unknown',
+    [row(HGH, 162000000, { state: 'done' }), row(PODTRAC, 0), row(WAV, 88000000)],
+    { fetch: [1, 2], knownBytes: 88000000, unknownSize: 1, done: 1, active: 0, total: 3, skipped: none });
+}
+
+// ---------------------------------------------------------------------------
 section('DOWNLOAD + QUEUE ALL removes a row only when its episode is on the device AND queued');
 // ---------------------------------------------------------------------------
 {
@@ -768,6 +817,8 @@ section('Every vector above is replayed against the obvious wrong version');
   // What someone writes when "download + queue all" looks like a loop over the
   // list: every row, and the sum of every size.
   const naiveBatch = (rows) => ({ ...naiveAlbum(rows), rows: rows.map((_, i) => i) });
+  // ...and for a playlist: every row the page returned, and nothing left out.
+  const naivePlaylist = (rows) => ({ ...naiveAlbum(rows), skipped: { missing: 0, unasked: 0, video: 0, other: 0 } });
   // ...and what they write for one row: the three steps in order, the row
   // removed at the end, whatever happened on the way.
   const naiveStep = (f) => {
@@ -791,6 +842,7 @@ section('Every vector above is replayed against the obvious wrong version');
         case 'proxy': return JSON.stringify(real ? proxiedAudioUrl(...v.args) : naiveProxy(...v.args));
         case 'album': return JSON.stringify(real ? albumPlan(...v.args) : naiveAlbum(...v.args));
         case 'batch': return JSON.stringify(real ? newEpisodesBatchPlan(...v.args) : naiveBatch(...v.args));
+        case 'playlist': return JSON.stringify(real ? playlistPlan(...v.args) : naivePlaylist(...v.args));
         case 'step': return JSON.stringify(real ? batchStep(...v.args) : naiveStep(...v.args));
         case 'groups': return JSON.stringify(shape(real ? groupDownloads(...v.args) : naiveGroups(...v.args)));
         case 'idem': {
