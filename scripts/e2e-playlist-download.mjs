@@ -259,6 +259,7 @@ section('2. A page that fails: said, nothing downloaded, TRY AGAIN goes on');
   t.ok('the failure is a sentence with what was read', /Could not read the whole playlist \(6 of 9 tracks\)/.test(failed ?? ''), failed);
   t.ok('...and says nothing was downloaded', /Nothing was downloaded/.test(failed ?? ''), failed);
   t.equal('no enclosure was requested', requests.length, 0);
+  await shoot('playlist-download-failed-390');
   failOffset = null;
   const asksBefore = pageAsks.length;
   await press('/TRY AGAIN/');

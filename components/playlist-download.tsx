@@ -14,6 +14,9 @@ import {
   subscribePlaylistReads,
 } from '@/lib/downloads/playlist-pages';
 
+// Errors are `text-stop`, the theme token: `text-red-400` is about 2.6:1 on the
+// light theme's cream (favorites-new-episodes-batch.tsx).
+
 /** Bone, not `.btn-mini`'s muted text: that read as disabled on a real iPhone
  *  (the album shuffle's lesson). 44 px high, as the shuffle and repeat squares
  *  beside it. */
@@ -108,7 +111,7 @@ export function PlaylistDownload({
   if (!complete && read?.status === 'failed') {
     return (
       <span className="flex basis-full flex-wrap items-center gap-2">
-        <span role="alert" className="basis-full text-xs text-red-400">
+        <span role="alert" className="basis-full text-xs text-stop">
           Could not read the whole playlist ({read.tracks.length.toLocaleString()} of {tracksWord(read.total)}). Nothing was downloaded.
         </span>
         <button type="button" className="btn-mini border-bone text-bone" onClick={startRead}>TRY AGAIN</button>
@@ -137,7 +140,7 @@ export function PlaylistDownload({
     .map((e) => downloadManager.getEpisodeState(e))
     .filter((s) => s.status === 'error');
   const failure = failed.length > 0 && (
-    <p role="alert" className="basis-full text-[11px] leading-tight text-red-400">
+    <p role="alert" className="basis-full text-[11px] leading-tight text-stop">
       {tracksWord(failed.length)} could not download
       {failed[0].error ? `: ${failed[0].error}` : '.'}
     </p>
@@ -241,7 +244,7 @@ export function PlaylistDownload({
         {sizeText && <span className="tabular-nums opacity-70">{sizeText}</span>}
       </button>
       {refused && (
-        <p role="alert" className="basis-full text-[11px] leading-tight text-red-400">{refused}</p>
+        <p role="alert" className="basis-full text-[11px] leading-tight text-stop">{refused}</p>
       )}
       {failure}
     </span>
