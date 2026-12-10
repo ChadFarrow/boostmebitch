@@ -22,16 +22,31 @@
 // store, read the key bytes and the IV/ciphertext next to them, and decrypt
 // offline. A dumped profile or a stolen device backup is NOT covered.
 //
-// What IS covered, and is still worth having: same-origin script cannot call
-// exportKey on the handle, and there is no plaintext key sitting in
-// localStorage for a scrape to pick up. That's the best the web platform
-// offers without prompting for a passphrase on every load.
+// What IS covered: there is no plaintext key sitting in localStorage for a
+// scrape to pick up, and same-origin script cannot call exportKey or wrapKey
+// on the handle. That is ALL `extractable: false` buys — MDN: the property
+// "indicates whether or not the key may be extracted using
+// SubtleCrypto.exportKey() or SubtleCrypto.wrapKey()", and it says nothing
+// about USING the key.
 //
-// It also does not stop script executing on this origin from calling the
-// signer while it runs — which is why signer.ts publishes a plain API object
-// rather than the LocalSigner instance (an instance would expose the raw key
-// as window.nostr.sk, turning "use it while the tab is open" into "walk off
-// with it forever"). Reducing the remaining exposure is what a CSP is for.
+// What is NOT covered: script executing on this origin. It can open
+// `bmb-keys` itself, read the handle and `{ iv, ct }`, call
+// crypto.subtle.decrypt with that handle, and keep the nsec — and with it the
+// Spark wallet derived from it (lib/v4v/spark-derive.ts) and every backup the
+// key can decrypt. Walking off with the key forever is open to it, not only
+// using it while the tab is open. No change to the wrap key's usages can close
+// that: any key the app can decrypt with, injected script can decrypt with too.
+// Only a secret the user types each session (NIP-49 style) would. So the
+// defence is keeping script off the origin (a script-src CSP), and for anyone
+// holding a real balance, a NIP-07 extension or a NIP-46 bunker, which keeps
+// the key off this origin entirely. docs/feeds.md says the same of the guest
+// playlist key, and `e2e:guestplaylist` measures it there.
+//
+// signer.ts still publishes a plain API object rather than the LocalSigner
+// instance: an instance would expose the raw key as window.nostr.sk, handing
+// it to any script that merely reads window.nostr (Google's GIS script among
+// them) without that script knowing this store exists. That narrows who gets
+// the key for free; it does not stop a script written against this app.
 
 const DB_NAME = 'bmb-keys';
 const DB_VERSION = 1;

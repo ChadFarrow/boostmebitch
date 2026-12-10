@@ -39,6 +39,7 @@ if (problems.length) {
 const {
   STAMP_MAX_FEE_SATS, STAMP_TTL_SECS, stampSats, stampDue, quotedReceiptFits,
   STAMP_PAY_TIMEOUT_MS, STAMP_RECHECK_DELAYS_MS, STAMP_NOT_PAID, STAMP_UNCONFIRMED, STAMP_FAILURE_TEXT,
+  SITE_NOTE_SCHEMES, foreignScheme,
   encodeStamp, readStamp, splitSignBody, stampGate, signSiteNote,
   stampAddress, readPayRequest, stampCallbackUrl, readCallbackAnswer, readVerifyAnswer,
 } = await import('../lib/site-stamp.ts');
@@ -335,6 +336,78 @@ eq('a note with no readable amount is refused',
 }
 
 // ---------------------------------------------------------------------------
+console.log('\n  the URI schemes a site note may carry (#877)');
+
+// After the Primal worm of 2026-12-09 (a note carried
+// `javascript:...//HTTPs://player.twitch.tv/abc`, one client's unanchored embed
+// pattern took it for a player URL, and the script it ran drained wallets),
+// ReedBTC asked that the site key sign no body naming a scheme other than
+// http, https, nostr and lightning (boostmebitch #877). Before that rule the
+// route signed any of the vectors below that it now refuses.
+//
+// naive() is the regex his prototype used — the obvious first version. It
+// consumes the character before each scheme, so after an allowed scheme the
+// next one starts on a colon it already ate (`https:javascript:`); it needs a
+// letter before every scheme character run, so `-javascript:` and
+// `1javascript:` pass; and it reads U+00A0 as a space, which a URL parser keeps.
+const NAIVE_ALLOWED = new Set(['http', 'https', 'nostr', 'lightning']);
+const NAIVE_SCHEME_RE = /(?:^|[^a-z0-9+.-])([a-z][a-z0-9+.-]*):(?=\S)/gi;
+const naiveForeign = (text) => {
+  for (const m of text.matchAll(NAIVE_SCHEME_RE)) {
+    const scheme = m[1].toLowerCase();
+    if (!NAIVE_ALLOWED.has(scheme)) return scheme;
+  }
+  return null;
+};
+const S = (label, text, extra = {}) => ({ label, kind: 'scheme', args: [text], ...extra });
+const SCHEMES = [
+  // What a real note carries, and must keep carrying.
+  S('a real note as the modal writes it', noteOf(100).content, { alsoNaive: true, want: null }),
+  S('a typed https link', 'listen at https://homegrownhits.example/146 now', { alsoNaive: true, want: null }),
+  S('HTTP in capitals', 'HTTP://EXAMPLE.COM', { alsoNaive: true, want: null }),
+  S('a nostr mention and the quoted receipt', 'hi nostr:npub1abc\nnostr:nevent1qqs', { alsoNaive: true, want: null }),
+  S('a pasted lightning invoice', 'pay me lightning:lnbc10n1pjabc', { alsoNaive: true, want: null }),
+  S('the link line with an encoded urn guid', 'www.boostmebitch.com/?album=urn%3Auuid%3Aabc&episode=tag%3Ax.com%2C2010%3Ay', { alsoNaive: true, want: null }),
+  S('a time code', 'at 1:23:45 and 12:30', { alsoNaive: true, want: null }),
+  S('a colon followed by a space', 'Note: great show. Re: the intro', { alsoNaive: true, want: null }),
+  S('an emoji code with a space after it', 'loved it :fire: :rocket:', { alsoNaive: true, want: null }),
+  S('a colon at the end', 'my favourite part:', { alsoNaive: true, want: null }),
+  // What another client may RUN.
+  S('the Primal worm token', 'javascript:fetch(1)//HTTPs://player.twitch.tv/abc', { alsoNaive: true, want: 'javascript' }),
+  S('javascript in capitals', 'JAVASCRIPT:alert(1)', { alsoNaive: true, want: 'javascript' }),
+  S('a data: URL', 'x data:text/html,<script>', { alsoNaive: true, want: 'data' }),
+  S('a scheme glued to a word is that whole word', 'xjavascript:alert(1)', { alsoNaive: true, want: 'xjavascript' }),
+  S('mailto: is not on the list', 'write mailto:me@example.com', { alsoNaive: true, want: 'mailto' }),
+  S('javascript: after an allowed scheme', 'https:javascript:alert(1)', { want: 'javascript' }),
+  S('javascript: behind a dash', '-javascript:alert(1)', { want: 'javascript' }),
+  S('javascript: behind a digit', '1javascript:alert(1)', { want: 'javascript' }),
+  S('javascript: then a no-break space', 'javascript: alert(1)', { want: 'javascript' }),
+  // The accepted cost (#877): ordinary text with a colon and no space after it.
+  S('a feed title with no space after its colon', 'Part1:Intro', { alsoNaive: true, want: 'part1' }),
+  S('two emoji codes side by side', ':fire::rocket:', { alsoNaive: true, want: 'fire' }),
+];
+const invokeScheme = (which, v) => {
+  try { return JSON.stringify((which === 'real' ? foreignScheme : naiveForeign)(...v.args)); } catch (e) { return `threw ${e?.message ?? e}`; }
+};
+eq('the allowlist is http, https, nostr and lightning', [...SITE_NOTE_SCHEMES], ['http', 'https', 'nostr', 'lightning']);
+for (const v of SCHEMES) eq(`${v.label}: ${JSON.stringify(v.want)}`, foreignScheme(...v.args), v.want);
+{
+  const { proved } = replayVectors({ vectors: SCHEMES, invoke: invokeScheme, fail });
+  if (proved === 0) fail('the scheme replay proved nothing');
+}
+{
+  // Linear, for the same reason as the claim scan above: the route has no
+  // login. A run of scheme characters with a colon at the end, and a run of
+  // colons, are the two shapes a backtracking pattern takes the square of.
+  for (const [label, text] of [['letters before one colon', `${'a'.repeat(50_000)}:x`], ['colons', ':'.repeat(50_000) + 'x'], ['letter-colon pairs', 'a:'.repeat(25_000) + 'x']]) {
+    const started = performance.now();
+    foreignScheme(text);
+    const ms = Math.round(performance.now() - started);
+    eq(`a 50,000-character run of ${label} is read in under 100 ms (${ms} ms)`, ms < 100, true);
+  }
+}
+
+// ---------------------------------------------------------------------------
 console.log('\n  the quoted receipt: never more than the note states');
 
 // Fountain draws a boost's ⚡ figure from the receipt a note QUOTES, not from
@@ -609,7 +682,17 @@ for (const [label, answer] of [
   eq('a note whose text claims another amount: one-time "amount", nothing asked or paid',
     [s.signer, s.why, h.calls.length, h.paid.length], ['one-time', 'amount', 0, 0]);
 }
-eq('every failure has its text', Object.keys(STAMP_FAILURE_TEXT).sort(), ['amount', 'no-invoice', 'not-configured', 'not-signed', 'receipt', 'unconfirmed', 'wallet']);
+{
+  // A body the route would refuse for its scheme (validateBoostTemplate) costs
+  // nobody a request, an invoice or a payment either, and the note still goes
+  // out: the screen says the one-time key signed it, and why.
+  const h = harness();
+  const s = fresh(noteOf(100, { message: 'see javascript:alert(1)' }));
+  await signSiteNote(s, h.deps);
+  eq('a note naming a scheme off the list: one-time "scheme", nothing asked or paid',
+    [s.signer, s.why, h.calls.length, h.paid.length, h.oneTime.length], ['one-time', 'scheme', 0, 0, 1]);
+}
+eq('every failure has its text', Object.keys(STAMP_FAILURE_TEXT).sort(), ['amount', 'no-invoice', 'not-configured', 'not-signed', 'receipt', 'scheme', 'unconfirmed', 'wallet']);
 eq('no failure text names a fixed price', Object.values(STAMP_FAILURE_TEXT).some((t) => /1-sat|1 sat/.test(t)), false);
 eq('no failure text claims the sat stayed', Object.values(STAMP_FAILURE_TEXT).some((t) => /refund|not charged|still have|nothing was (paid|sent)/i.test(t)), false);
 

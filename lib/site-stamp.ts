@@ -138,6 +138,79 @@ export function quotedReceiptFits(
   return { ok: true };
 }
 
+// The URI schemes a site note may carry.
+
+/**
+ * The only URI schemes a note signed by the site's key may name (ReedBTC,
+ * boostmebitch #877, after the Primal worm of 2026-12-09). An ALLOWLIST, for
+ * the reason `safeUrlAttr` is one: a denylist of `javascript:`, `data:` and
+ * `vbscript:` is a list of the schemes somebody thought of.
+ *
+ * Why the site cares about text it never renders as a link: the Primal note
+ * carried `javascript:...//HTTPs://player.twitch.tv/abc`, an unanchored embed
+ * pattern in ONE client took it for a player URL, and the script it ran drained
+ * wallets. This app would not run such a token. Every other client a site note
+ * reaches is not this app, and the site's NIP-05-verified name would be on it.
+ *
+ * What a real note needs: `http(s)` for a link a person types, `nostr:` for a
+ * mention, the maker's npub and the quoted receipt (`nostr:nevent…`), and
+ * `lightning:` for an invoice or address a person pastes. The builder's own
+ * link line carries no scheme and percent-encodes the guids it embeds
+ * (`notePageLine`, `noteSiteLine`), so a `urn:uuid:` or `tag:` guid never
+ * reaches the body as a scheme. `i` tags carry schemes by design (NIP-73) and
+ * are not read here: this rule is about the BODY a client renders.
+ */
+export const SITE_NOTE_SCHEMES: readonly string[] = ['http', 'https', 'nostr', 'lightning'];
+
+// The characters a URI scheme is made of (RFC 3986 §3.1: ALPHA *( ALPHA / DIGIT
+// / "+" / "-" / "." )). Tested one character at a time, never as a regex over
+// the body: see `foreignScheme`.
+const SCHEME_CHAR = /^[a-z0-9+.-]$/i;
+// What may follow a colon for it to name no scheme. ASCII only, on purpose:
+// a URL parser keeps U+00A0 inside a URL, so `javascript:` + NBSP + `alert(1)`
+// is a working script URL that a "followed by a space" test over `\s` let by.
+const ASCII_SPACE = ' \t\n\r\f\v';
+
+/**
+ * The first scheme in `text` that a site note may not carry, lower-cased, or
+ * null when there is none. A scheme here is a colon with a non-space character
+ * after it, read back over the scheme characters before it:
+ *
+ * - The WHOLE run counts: `xjavascript:` is the scheme `xjavascript`, refused
+ *   as itself, and the `s` of `https:` never starts a scheme of its own.
+ * - The scheme starts at the run's first LETTER, as a URL parser reads one:
+ *   `-javascript:` and `1javascript:` hold `javascript`. A run with no letter
+ *   (`12:30`, `1:23:45`) is no scheme.
+ * - Every colon is read, so `https:javascript:alert(1)` is refused for its
+ *   second scheme. A regex that consumes the character before each scheme
+ *   cannot see that one: the first match ate the colon it needs.
+ *
+ * Known cost, accepted (#877): a colon with no space after it in ordinary text
+ * is refused too — `Part1:Intro`, `Re:boost`, `:fire::rocket:`. Such a note
+ * goes out from a one-time key (`signSiteNote`, `'scheme'`), never lost, and
+ * the screen says why.
+ *
+ * LINEAR, because the route that calls it has no login: one pass over the
+ * colons, and each walk back stops at the first non-scheme character, which a
+ * colon is, so no character is walked twice. No regex runs over the body (a
+ * lookbehind would also throw at parse time in Safari before 16.4, and this
+ * file loads in the browser).
+ */
+export function foreignScheme(text: string): string | null {
+  for (let colon = text.indexOf(':'); colon !== -1; colon = text.indexOf(':', colon + 1)) {
+    const next = text[colon + 1];
+    if (next === undefined || ASCII_SPACE.includes(next)) continue;
+    let start = colon;
+    while (start > 0 && SCHEME_CHAR.test(text[start - 1]!)) start -= 1;
+    let letter = start;
+    while (letter < colon && !/^[a-z]$/i.test(text[letter]!)) letter += 1;
+    if (letter === colon) continue;
+    const scheme = text.slice(letter, colon).toLowerCase();
+    if (!SITE_NOTE_SCHEMES.includes(scheme)) return scheme;
+  }
+  return null;
+}
+
 // The token.
 
 export interface StampClaims {
@@ -373,13 +446,14 @@ export interface NoteTemplate {
   content: string;
 }
 
-export type StampFailure = 'amount' | 'receipt' | 'not-configured' | 'no-invoice' | 'wallet' | 'unconfirmed' | 'not-signed';
+export type StampFailure = 'scheme' | 'amount' | 'receipt' | 'not-configured' | 'no-invoice' | 'wallet' | 'unconfirmed' | 'not-signed';
 
 /**
  * Why a note went out under a one-time key. None says the sats stayed in the
  * wallet: after a paid stamp whose signature failed, they did not.
  */
 export const STAMP_FAILURE_TEXT: Record<StampFailure, string> = {
+  scheme: 'the site signs only http, https, nostr and lightning links, and the note has another kind',
   amount: 'the note names a different amount than the boost',
   receipt: 'the receipt the note quotes does not match the boost',
   'not-configured': 'note stamps are not set up on this site',
@@ -456,6 +530,9 @@ export async function signSiteNote<E>(
   if (!state.stamp) {
     // The route prices the note the same way and refuses what this refuses, so
     // a note it would refuse costs nobody a request, an invoice or a payment.
+    // The scheme first, in the route's own order (validateBoostTemplate runs
+    // before stampDue there).
+    if (foreignScheme(template.content) !== null) return oneTime('scheme');
     const due = stampDue(template);
     if (!due.ok) return oneTime('amount');
     if (!quotedReceiptFits(template, state.receipt, null).ok) return oneTime('receipt');
