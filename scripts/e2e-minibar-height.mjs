@@ -173,16 +173,13 @@ for (const v of VIEWS) {
   t.equal(`${v.label}: the bar keeps ONE height through ⏭`, [...new Set(frames.map((f) => f.h))].length, 1);
   t.equal(`${v.label}: the bar keeps ONE top edge through ⏭`, [...new Set(frames.map((f) => f.top))].length, 1);
   t.ok(`${v.label}: the buffering readout is still shown while the next file loads`, frames.some((f) => f.said));
-  // Only where this fix moved the readout. KNOWN GAP below `sm:`: at 390px the
-  // phone line (unchanged since #357) needs 218px and gets 202px, so it reads
-  // "press play to re…" — a separate fault, measured 2026-11-14 and left for
-  // its own change rather than reworded here.
-  if (!v.m.mobile) {
-    t.ok(`${v.label}: …and it is not cut off`, !frames.some((f) => f.cut),
-      `text/box ${frames.find((f) => f.cut)?.fit}`);
-  } else {
-    console.log(`  note ${v.label}: readout text/box ${frames.find((f) => f.said)?.fit} (known gap, not asserted)`);
-  }
+  // At every width, the phone included. The phone line was a known gap from
+  // 2026-11-14 ("press play to re…", 218px in 202px), and the play-source mark
+  // (#677) then cut it at 640px too (218px in 211px): the readout is now the
+  // short "⋯ buffering — press play".
+  t.ok(`${v.label}: …and it is not cut off`, !frames.some((f) => f.cut),
+    `text/box ${frames.find((f) => f.cut)?.fit}`);
+  console.log(`  note ${v.label}: readout text/box ${frames.find((f) => f.said)?.fit}`);
 }
 
 t.equal('no uncaught page errors', pageErrors, []);

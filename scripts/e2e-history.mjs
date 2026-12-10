@@ -365,34 +365,36 @@ t.equal('…no dialog role while closed, nothing left inert, focus on the mini b
   [...(await D.js(DIALOG_STATE)).slice(0, 3), ...(await D.js(DIALOG_STATE)).slice(4), await D.js(`document.activeElement?.getAttribute('aria-label')?.startsWith('Open fullscreen player') ?? false`)],
   [null, null, null, false, false, true]);
 
-// /favorites: the report's own page.
-await D.click(`document.querySelector('nav[aria-label="Main"] a[href="/favorites"]')`);
-t.ok('the Favorites tab → /favorites', await D.until(`location.pathname === '/favorites'`));
+// A tab page under the player. The report came from /favorites, which the
+// dock no longer links since layout E (#797); Up Next (/listen) is a tab page
+// it does link, with the same history under it.
+await D.click(`document.querySelector('nav[aria-label="Main"] a[href="/listen"]')`);
+t.ok('the Up Next tab → /listen', await D.until(`location.pathname === '/listen'`));
 await wait(800);
-const favUrl = await D.js('location.href');
+const tabUrl = await D.js('location.href');
 before = await D.count();
 await D.click(`document.querySelector('[aria-label^="Open fullscreen player"]')`);
-t.ok('the fullscreen player opened over /favorites', await D.until(PLAYER_UP, 10000));
-t.equal('…and pushed one entry, on the same URL', [await D.count(), await D.js('location.href')], [before + 1, favUrl]);
+t.ok('the fullscreen player opened over /listen', await D.until(PLAYER_UP, 10000));
+t.equal('…and pushed one entry, on the same URL', [await D.count(), await D.js('location.href')], [before + 1, tabUrl]);
 await D.step(-1);
 t.ok('back → the player closed', await D.until(PLAYER_DOWN, 5000));
-t.equal('…on /favorites still, in this document', [await D.js('location.href'), await D.js(SAME_DOC)], [favUrl, true]);
-t.equal('…and the next back goes to the episode view, not to a copy of /favorites', await D.behind(), episodeUrl);
+t.equal('…on /listen still, in this document', [await D.js('location.href'), await D.js(SAME_DOC)], [tabUrl, true]);
+t.equal('…and the next back goes to the episode view, not to a copy of /listen', await D.behind(), episodeUrl);
 await D.step(1);
 t.ok('forward → the player again, the screen that entry was', await D.until(PLAYER_UP, 5000));
 // One close since the UI review of 2026-12-08: the ⌄ (← back and ✕ both ran
 // onClose). Pressed twice below, once after a forward and once after a reopen.
 t.ok('its ⌄ was there to press', await D.click(PLAYER_CONTROL('Close fullscreen player')));
 t.ok('⌄ closed it', await D.until(PLAYER_DOWN, 5000));
-t.equal('…by stepping back: no entry left behind for it', [await D.js('location.href'), await D.behind()], [favUrl, episodeUrl]);
+t.equal('…by stepping back: no entry left behind for it', [await D.js('location.href'), await D.behind()], [tabUrl, episodeUrl]);
 await D.click(`document.querySelector('[aria-label^="Open fullscreen player"]')`);
 t.ok('opened once more', await D.until(PLAYER_UP, 10000));
 t.equal('…pushing over the old forward entry, not beside it', await D.count(), before + 1);
 t.ok('its ✕ was there to press', await D.click(PLAYER_CONTROL('Close fullscreen player')));
 t.ok('✕ closed it', await D.until(PLAYER_DOWN, 5000));
-t.equal('…the same way', [await D.js('location.href'), await D.behind()], [favUrl, episodeUrl]);
+t.equal('…the same way', [await D.js('location.href'), await D.behind()], [tabUrl, episodeUrl]);
 await D.step(-1);
-t.ok('back from /favorites → the episode view, with the player still closed', await D.until(`location.pathname === new URL(${JSON.stringify(episodeUrl)}).pathname && ${EPISODE_UP} && ${PLAYER_DOWN}`, 10000));
+t.ok('back from /listen → the episode view, with the player still closed', await D.until(`location.pathname === new URL(${JSON.stringify(episodeUrl)}).pathname && ${EPISODE_UP} && ${PLAYER_DOWN}`, 10000));
 t.equal('…of this episode', await D.js('location.href'), episodeUrl);
 t.ok('no page load', await D.js(SAME_DOC));
 

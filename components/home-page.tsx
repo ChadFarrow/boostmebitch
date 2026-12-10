@@ -14,7 +14,7 @@ import { demuView } from '@/lib/demu-view';
 import { useApp } from '@/lib/store';
 import { guidAnsweredMissing, loadEpisodeFromFeed, loadFeed, loadPlaylistPage, resolvePodcastByGuid, piMaybeUp, tripPiBreaker } from '@/lib/podcast-meta';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { SEARCH_TYPES, isMusicMedium, isPlaylistMedium, linkedShowGuid, readPlaylistParam } from '@/lib/util';
+import { SEARCH_TYPES, isMusicMedium, isPlaylistMedium, linkStartSec, linkedShowGuid, readPlaylistParam } from '@/lib/util';
 import type { SearchType } from '@/lib/util';
 
 import { loadCollection } from '@/lib/playlist-collection';
@@ -342,17 +342,10 @@ export function HomePage({ tab }: { tab?: DetailTab } = {}) {
     const wantDiscussion = params.get('discussion') === '1';
     // ?t=<seconds> — a link to one moment, built by `showShareUrl` from a row of
     // <EpisodeContents>. Anything else drops it, and the link degrades to the
-    // plain episode link it otherwise is.
-    //
-    // The shape is tested BEFORE `Number`, not after, because `Number` accepts
-    // far more than any link this app emits — `showShareUrl` writes
-    // `String(Math.floor(n))`. It reads `0x64` as 100, `1e3` as 1000 and `''`
-    // as 0, so a `Number.isFinite` guard alone starts playback at a position
-    // nobody wrote, and a bare `?t=` autoplays from the beginning where an
-    // absent one correctly does nothing. The optional fraction stays because a
-    // hand-written `t=90.5` is a reasonable thing for a person to type.
-    const tRaw = params.get('t')?.trim() ?? '';
-    const startSec = /^\d+(\.\d+)?$/.test(tRaw) ? Number(tRaw) : null;
+    // plain episode link it otherwise is. `linkStartSec` says why the shape is
+    // tested before `Number`; <Player> reads a moment link through the same
+    // function, so a saved live stream yields to exactly these links.
+    const startSec = linkStartSec(params.get('t'));
     if (!guid && !feedId && !playlistParam) { setEntryResolved(true); setUrlSettled(true); return; }
     if (useApp.getState().selectedPodcast) { setEntryResolved(true); setUrlSettled(true); return; }
     // **Every write below has to be able to give up.**

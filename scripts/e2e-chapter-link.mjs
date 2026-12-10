@@ -269,8 +269,8 @@ const ax = async (selExpr) => {
 
 const openChapters = async () => {
   t.ok('the episode page shows a Chapters tab',
-    await until(`[...document.querySelectorAll('button')].some((b) => /^chapters \\(/i.test(b.textContent.trim()))`, 30000));
-  await js(`[...document.querySelectorAll('button')].find((b) => /^chapters \\(/i.test(b.textContent.trim())).click()`);
+    await until(`[...document.querySelectorAll('button')].some((b) => /^chapters\\s/i.test(b.textContent.trim()))`, 30000));
+  await js(`[...document.querySelectorAll('button')].find((b) => /^chapters\\s/i.test(b.textContent.trim())).click()`);
   t.ok('the chapter list renders', await until(`!!(${ROW(20)})`, 15000));
 };
 

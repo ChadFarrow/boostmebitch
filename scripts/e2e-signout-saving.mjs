@@ -420,9 +420,16 @@ if (want(6)) {
   // (c) The held signature never answers. A new sign-in, then a sign-out with
   // nothing of ITS session pending, is one press again.
   holdSign = false;
+  const signInAt = Date.now();
   await press(SIGN_IN);
   t.ok('A signs in again', await until2(async () => (await signedIn()) === A.npub));
-  await wait(5000); // what this sign-in starts has settled
+  // What this sign-in starts has settled: it republishes A's mute list (the
+  // unmute whose signature never came back), and while that save is in
+  // flight the question is honest. It landed about 5 s after the sign-in
+  // when this section ran alone and later after another section, so a fixed
+  // 5 s wait failed every full run (82/85) and passed every ONLY=6 run.
+  await until2(async () => published.some((e) => e.kind === 10000 && e.pubkey === A.pk && e.at >= signInAt), 20000);
+  await wait(1000);
   await js('window.__sawSaving = false; window.__signedOutAt = 0');
   const at = await press([openMenu, signOutBtn]);
   t.ok('the next sign-out is one press', await until2(async () => !(await signedIn()), 5000));
