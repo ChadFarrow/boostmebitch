@@ -1,8 +1,8 @@
 import { artCandidates, deletesAfterPlay } from '../util';
 import type { Episode, Podcast } from '../types';
 import type { NoSpaceSubject } from './download-rules';
-import { DOWNLOAD_GATE_TICK_MS, DownloadSlots, NOT_STARTED_NO_SPACE, albumPlan, blobMediaType, canContinue, dueOnOpen, openVerdict, orphanRuns, chaptersRequestUrl, downloadKey, isDownloadable, isQuotaError, newEpisodesBatchPlan, noSpaceMessage, partialEndVerdict, transcriptRequestUrl } from './download-rules';
-import type { AlbumPlan, AlbumTrackState, BatchPlan, PartialEnd } from './download-rules';
+import { DOWNLOAD_GATE_TICK_MS, DownloadSlots, NOT_STARTED_NO_SPACE, albumPlan, blobMediaType, canContinue, dueOnOpen, openVerdict, orphanRuns, chaptersRequestUrl, downloadKey, isDownloadable, isQuotaError, newEpisodesBatchPlan, noSpaceMessage, playlistPlan, partialEndVerdict, transcriptRequestUrl } from './download-rules';
+import type { AlbumPlan, AlbumTrackState, BatchPlan, PartialEnd, PlaylistPlan } from './download-rules';
 import * as cache from './downloads-cache';
 import { endOf } from './downloads-cache';
 import * as db from './downloads-db';
@@ -1071,7 +1071,47 @@ export class DownloadManager {
    */
   async downloadAlbum(episodes: Episode[], podcast?: Podcast | null): Promise<'queued' | 'no-room' | 'nothing'> {
     await this.hydrate();
-    const plan = this.planAlbum(episodes);
+    return this.queuePlan(episodes, this.planAlbum(episodes), podcast);
+  }
+
+  /**
+   * What DOWNLOAD PLAYLIST would fetch right now, what it would cost, and which
+   * rows it leaves out — `playlistPlan`, which takes its cost from `albumPlan`.
+   * The control renders it and `downloadPlaylist` asks it again at the press.
+   */
+  planPlaylist(episodes: Episode[]): PlaylistPlan {
+    return playlistPlan(episodes.map((e) => ({
+      url: e.enclosureUrl,
+      type: e.enclosureType,
+      unresolved: e.unresolved,
+      liveStatus: e.liveStatus,
+      // `planAlbum`'s cost: the rest of a file whose saved parts a press
+      // continues, never its whole size again.
+      ...this.trackCost(e),
+      state: this.albumTrackState(e),
+    })));
+  }
+
+  /**
+   * Queue every track of a playlist that can download and is not on the device:
+   * `downloadAlbum` with the playlist's plan.
+   *
+   * **No show is handed to `download()`.** The playlist is the CONTAINER, never
+   * the parent of its tracks. `parentFeed` falls back to the show's guid for a
+   * track that states none, and on a playlist that fallback would record the
+   * playlist's guid, title, art and medium as facts about the track. With no
+   * show, such a track keeps no guid at all, and every other track keeps its own.
+   */
+  async downloadPlaylist(episodes: Episode[]): Promise<'queued' | 'no-room' | 'nothing'> {
+    await this.hydrate();
+    return this.queuePlan(episodes, this.planPlaylist(episodes), null);
+  }
+
+  private async queuePlan(
+    episodes: Episode[],
+    plan: AlbumPlan,
+    podcast?: Podcast | null,
+  ): Promise<'queued' | 'no-room' | 'nothing'> {
     if (!plan.fetch.length) return 'nothing';
     if (plan.knownBytes > 0 && (await this.backend.hasRoomFor(plan.knownBytes)) === 'no') return 'no-room';
     // Not awaited: each resolves only when its own download does, and the

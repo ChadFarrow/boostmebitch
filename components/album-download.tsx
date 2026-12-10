@@ -26,11 +26,11 @@ import { NoSpaceLink } from './no-space-link';
  *   one-at-a-time queue as its own row's button, so nothing here can starve the
  *   episode playing right now.
  *
- * **Albums only — `music`, never a playlist and never a podcast.** An album is a
- * bounded, finished set that someone plausibly wants whole. A `musicL` playlist
- * is paged, so "the whole thing" is not known to this screen, and its tracks
- * live in other feeds. A podcast feed can be hundreds of episodes at ~160 MB
- * each, where "download everything" is a way to fill a phone.
+ * **Albums only — `music`, never a podcast.** An album is a bounded, finished
+ * set that someone plausibly wants whole. A podcast feed can be hundreds of
+ * episodes at ~160 MB each, where "download everything" is a way to fill a
+ * phone. A `musicL` playlist has its own control, `<PlaylistDownload>`, because
+ * it is paged and its tracks live in other feeds.
  *
  * **STOP is not CANCEL, and the two words stay apart.** CANCEL answers the
  * question and nothing has been spent. STOP halts downloads in progress and

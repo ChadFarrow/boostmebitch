@@ -35,6 +35,7 @@ import { LiveBadge } from '../live-badge';
 import { DeferredOnScroll } from '../deferred-on-scroll';
 import { ArtistFollowChip, FavHeart } from '../fav-heart';
 import { AlbumDownload } from '../album-download';
+import { PlaylistDownload } from '../playlist-download';
 import { AlbumShuffleButton } from '../album-shuffle-button';
 import { SaveAlbumButton } from '../community/save-to-playlist';
 import { PlaylistRepeatButton, PlaylistShuffleButton } from '../playlist-shuffle-button';
@@ -956,6 +957,14 @@ export function EpisodeList({
             total={playlist.total}
           />
           <PlaylistRepeatButton playlist={data.podcast} />
+          {/* After the two that play: DOWNLOAD only stores (the album row's
+              order). docs/downloads.md, "Downloading a playlist". */}
+          <PlaylistDownload
+            episodes={orderedEpisodes}
+            feedUrl={playlist.feedUrl}
+            nextOffset={playlist.nextOffset}
+            total={playlist.total}
+          />
         </div>
       )}
       <ul className="divide-y divide-bone/10">

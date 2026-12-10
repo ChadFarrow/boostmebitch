@@ -100,6 +100,7 @@
     "e2e:coverrepair": "node scripts/e2e-cover-repair.mjs",
     "e2e:minibar": "node scripts/e2e-minibar-height.mjs",
     "e2e:album": "node scripts/e2e-album.mjs",
+    "e2e:playlistdl": "node scripts/e2e-playlist-download.mjs",
     "e2e:streamdialog": "node scripts/e2e-stream-dialog.mjs",
     "e2e:actionsmenu": "node scripts/e2e-actions-menu.mjs",
     "e2e:seekhover": "node scripts/e2e-seekhover.mjs",
