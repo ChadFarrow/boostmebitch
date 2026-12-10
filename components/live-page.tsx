@@ -503,7 +503,7 @@ export function LivePage() {
                     type="button"
                     onClick={() => setRssTab(t.key)}
                     aria-pressed={on}
-                    className={`btn-ghost !px-2.5 !py-1 text-xs ${on ? '!border-nostr text-nostr' : 'text-muted'}`}
+                    className={`btn-ghost hit-44 !px-2.5 !py-1 text-xs ${on ? '!border-nostr text-nostr' : 'text-muted'}`}
                   >
                     <span aria-hidden className="mr-1">{t.icon}</span>
                     {/* The count at the chip's own colour, never faded: it is what the

@@ -901,6 +901,7 @@ export function EpisodeList({
           <Chip
             active={oldestFirst}
             onClick={toggleOrder}
+            className="hit-44"
             title={oldestFirst ? 'Show newest first' : 'Show oldest first'}
           >
             {oldestFirst ? '↑ oldest first' : '↓ newest first'}

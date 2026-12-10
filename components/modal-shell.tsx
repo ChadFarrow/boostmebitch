@@ -331,7 +331,7 @@ export function ModalShell({
           <button
             type="button"
             onClick={onClose}
-            className="absolute top-0 right-0 px-3 py-2 text-muted hover:text-bone text-lg z-10"
+            className="absolute top-0 right-0 min-w-11 px-3 py-2 text-right text-muted hover:text-bone text-lg z-10"
             aria-label="Close"
           >
             ×

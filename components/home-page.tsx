@@ -987,7 +987,7 @@ export function HomePage({ tab }: { tab?: DetailTab } = {}) {
             {backTarget ? (
               <Link
                 href={backTarget.path}
-                className="btn-ghost text-xs mb-3 w-fit"
+                className="btn-ghost hit-44 text-xs mb-3 w-fit"
                 aria-label="Back"
                 onClick={(e) => {
                   if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
@@ -999,7 +999,7 @@ export function HomePage({ tab }: { tab?: DetailTab } = {}) {
             ) : (
               <button
                 onClick={() => backOr(NO_SELECTION, () => setSelected(null))}
-                className="btn-ghost text-xs mb-3"
+                className="btn-ghost hit-44 text-xs mb-3"
                 aria-label="Back"
               >
                 ← back to results
