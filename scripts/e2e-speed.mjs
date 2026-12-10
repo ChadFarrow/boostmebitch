@@ -58,7 +58,7 @@ const finish = async () => {
 };
 const go = async (url) => { await send('Page.navigate', { url }); await wait(1500); };
 
-const PLAYABLE = 'li button[aria-label^="Play "]:not([disabled])';
+const PLAYABLE = 'li button[data-row-play][aria-label^="Play "]:not([disabled])';
 const playing = `(() => { const a = document.querySelector('audio'); return !!a && a.readyState >= 1 && !a.paused; })()`;
 const rateNow = () => js(`document.querySelector('audio')?.playbackRate ?? null`);
 const stored = () => js(`(() => { const o = {};

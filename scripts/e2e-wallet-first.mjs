@@ -191,10 +191,10 @@ async function go(path, seed = '') {
   await send('Page.navigate', { url: `${APP}${path}` });
 }
 const playFirst = async () => {
-  await until(`!!document.querySelector('li button[aria-label^="Play "]')`, 45000);
+  await until(`!!document.querySelector('li button[data-row-play][aria-label^="Play "]')`, 45000);
   await js(`[...document.querySelectorAll('li')]
-    .find((li) => li.querySelector('button[aria-label^="Play "]') && !/PENDING|LIVE/.test(li.innerText))
-    .querySelector('button[aria-label^="Play "]').click()`);
+    .find((li) => li.querySelector('button[data-row-play][aria-label^="Play "]') && !/PENDING|LIVE/.test(li.innerText))
+    .querySelector('button[data-row-play][aria-label^="Play "]').click()`);
   return until(`(() => { const a = document.querySelector('${MINI_BAR} audio'); return !!a && a.src.startsWith(${JSON.stringify(HOST)}) && !a.paused; })()`, 15000);
 };
 const MINI_BOOST = `[...document.querySelectorAll('${MINI_BAR} button.btn-bolt')].at(-1)`;

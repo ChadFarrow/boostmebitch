@@ -304,6 +304,14 @@ scripts were updated, and the gate found five more (`e2e:rsspay`, `e2e:nwcrelay`
 `e2e:communitynote` on the row class; `e2e:npmenu`, `e2e:signoutsaving` on the
 bar, found as the close button's `parentElement`).
 
+**Find an episode row's ▶ by `button[data-row-play]` plus the verb, never by the
+verb alone.** Since the HIG check of 2026-12-10 its name is `Play <title>`, and the
+first rewrite, `li button[aria-label^="Play "]`, also matched a live strip's `Play
+stream` row: `e2e:music-hold` started a live stream instead of the episode. The
+exact word `"Play"` now means the transport (mini bar, fullscreen) only. And a
+script that counts sheets skips the open fullscreen player, which is a dialog too:
+`[role="dialog"]:not([data-fullscreen-player])`.
+
 ## Chad's iPhone is not a stock iPhone: test UI with the accessibility settings on AND off
 
 Chad's iPhone runs Reduce Transparency and Reduce Motion, so what he sees can differ from what

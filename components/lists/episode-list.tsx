@@ -1128,8 +1128,11 @@ export function EpisodeList({
                 // The episode's title after the verb: a list of rows that all
                 // read "Play" gives a screen reader nothing to pick from
                 // (HIG check 2026-12-10, finding 5). The verb stays FIRST and
-                // is followed by one space, because the e2e scripts find a
-                // row's control with `li button[aria-label^="Play "]`.
+                // is followed by one space. The e2e scripts find a row's control
+                // by `data-row-play` AND the verb (`li button[data-row-play]
+                // [aria-label^="Play "]`): the verb alone also matched "Play
+                // stream" and "Play album" rows elsewhere on a page.
+                data-row-play
                 aria-label={`${isThisPlaying ? 'Pause' : playing ? 'Resume' : 'Play'} ${e.title}`}
               >
                 <PodcastCover

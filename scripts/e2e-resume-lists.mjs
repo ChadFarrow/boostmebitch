@@ -282,7 +282,7 @@ async function endTrack() {
 }
 async function rowPlay(title) {
   return js(`(() => { const li = [...document.querySelectorAll('ul > li')].find((x) => x.textContent.includes(${JSON.stringify(title)}));
-    const b = li?.querySelector('button[aria-label^="Play "]'); b?.click(); return !!b; })()`);
+    const b = li?.querySelector('button[data-row-play][aria-label^="Play "]'); b?.click(); return !!b; })()`);
 }
 async function openPanel() {
   await js(`document.querySelector('[aria-label^="Open fullscreen player"]')?.click()`);

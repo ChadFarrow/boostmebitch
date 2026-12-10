@@ -349,7 +349,7 @@ if (want(8)) {
   await seedSpeed('2');
   await go(`${APP}/?podcast=${LT}`);
   // By name, not by place: this show's first row is often its 24-hour live item.
-  const ROW = (i) => `[...document.querySelectorAll('li button[aria-label^="Play "]:not([disabled])')].find((b) => b.closest('li').innerText.includes('${i === 0 ? '111 - Lightning' : '110 - Lightning'}'))`;
+  const ROW = (i) => `[...document.querySelectorAll('li button[data-row-play][aria-label^="Play "]:not([disabled])')].find((b) => b.closest('li').innerText.includes('${i === 0 ? '111 - Lightning' : '110 - Lightning'}'))`;
   if (await until(`!!${ROW(1)} && !!${ROW(0)}`, 30000)) {
     await js(`${ROW(0)}.click()`);
     await until(`(() => { const a = ${A}; return !!a && a.readyState >= 1 && !a.paused; })()`, 60000);
@@ -392,8 +392,8 @@ if (want(9)) {
   console.log('\n9. An album track and a live item: 1×, and no control');
   await seedSpeed('2');
   await go(`${APP}/?podcast=${MUSIC}`);
-  if (await until(`!!document.querySelector('li button[aria-label^="Play "]:not([disabled])')`, 30000)) {
-    await js(`document.querySelector('li button[aria-label^="Play "]:not([disabled])').click()`);
+  if (await until(`!!document.querySelector('li button[data-row-play][aria-label^="Play "]:not([disabled])')`, 30000)) {
+    await js(`document.querySelector('li button[data-row-play][aria-label^="Play "]:not([disabled])').click()`);
     await until(`(() => { const a = ${A}; return !!a && a.readyState >= 1 && !a.paused; })()`, 60000);
     await wait(800);
     t.equal('an album track under a set 2× plays at 1×', await rate(), 1);
@@ -428,8 +428,8 @@ if (want(9)) {
   });
   await seedSpeed('2');
   await go(`${APP}/?podcast=${LT}`);
-  if (await until(`!!document.querySelector('li button[aria-label^="Play "]:not([disabled])')`, 30000)) {
-    await js(`document.querySelector('li button[aria-label^="Play "]:not([disabled])').click()`);
+  if (await until(`!!document.querySelector('li button[data-row-play][aria-label^="Play "]:not([disabled])')`, 30000)) {
+    await js(`document.querySelector('li button[data-row-play][aria-label^="Play "]:not([disabled])').click()`);
     await until(`(() => { const a = ${A}; return !!a && a.readyState >= 1 && !a.paused; })()`, 60000);
     await wait(1000);
     t.equal('a live item under a set 2× plays at 1×', await rate(), 1);
@@ -486,8 +486,8 @@ if (want(10)) {
   }
   await seedSpeed('2');
   await go(`${APP}/?podcast=${MUSIC}`);
-  if (await until(`!!document.querySelector('li button[aria-label^="Play "]:not([disabled])')`, 30000)) {
-    await js(`document.querySelector('li button[aria-label^="Play "]:not([disabled])').click()`);
+  if (await until(`!!document.querySelector('li button[data-row-play][aria-label^="Play "]:not([disabled])')`, 30000)) {
+    await js(`document.querySelector('li button[data-row-play][aria-label^="Play "]:not([disabled])').click()`);
     await until(`(() => { const a = ${A}; return !!a && a.readyState >= 1 && !a.paused; })()`, 60000);
     await js(`document.querySelector('button[aria-label^="Open fullscreen player"]')?.click()`);
     await until(`!!document.querySelector('${MORE}')`, 15000);
