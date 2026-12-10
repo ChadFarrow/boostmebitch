@@ -1868,9 +1868,11 @@ export function SignInModal({
                     <code className="text-[9px]">nsec1</code>. This app keeps it on this
                     phone, encrypted, and never sends it anywhere.
                   </p>
-                  {/* #877: encrypted at rest stops a copy of storage, not a
-                      script running in the app (lib/nostr/local-key-store.ts).
-                      Only the iOS app shows this view, so it names Clave. */}
+                  {/* #877: encrypted at rest stops a storage scrape (no plain
+                      copy to pick up), not a script running in the app, a
+                      dumped profile or a device backup
+                      (lib/nostr/local-key-store.ts). Only the iOS app shows
+                      this view, so it names Clave. */}
                   <p className="text-[11px] text-muted">
                     For a larger balance, <SignerLink name="Clave" /> is safer: it keeps
                     your key out of this app.
