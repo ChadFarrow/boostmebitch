@@ -1316,6 +1316,16 @@ export function SignInModal({
                 Google Drive, encrypted with a PIN only you know. You get a Lightning
                 wallet with it, ready to boost.
               </p>
+              {/* #877: the key and the wallet seed live in this browser, where
+                  any script that runs on the site can read them
+                  (lib/nostr/local-key-store.ts). Fine for boosting money; a
+                  signer app keeps the key off the site for more. Each name
+                  links where the app is got, as in the method rows. */}
+              <p className="text-[11px] text-muted mt-1.5">
+                For a larger balance, a signer app is safer: it keeps your key off
+                this site. <SignerLink name="Sidecar" /> on desktop, <SignerLink name="Clave" /> on
+                iPhone, <SignerLink name="Amber" /> on Android.
+              </p>
             </>
           ) : (
             <>
@@ -1857,6 +1867,15 @@ export function SignInModal({
                     Paste the private key that starts with{' '}
                     <code className="text-[9px]">nsec1</code>. This app keeps it on this
                     phone, encrypted, and never sends it anywhere.
+                  </p>
+                  {/* #877: encrypted at rest stops a storage scrape (no plain
+                      copy to pick up), not a script running in the app, a
+                      dumped profile or a device backup
+                      (lib/nostr/local-key-store.ts). Only the iOS app shows
+                      this view, so it names Clave. */}
+                  <p className="text-[11px] text-muted">
+                    For a larger balance, <SignerLink name="Clave" /> is safer: it keeps
+                    your key out of this app.
                   </p>
                   <p className="text-[11px] text-bolt/90">
                     Anyone who has this key is you, and a key cannot be changed. Keep a
