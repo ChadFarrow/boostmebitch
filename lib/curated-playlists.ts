@@ -76,7 +76,7 @@ export const MUSICL_PUBLISHER_URL =
 export const COMMUNITY_COLLECTION_URL = 'bmb:collection:community';
 
 /** What the Community collection is CALLED, wherever it is introduced. */
-export const COMMUNITY_COLLECTION_TITLE = 'Community playlists';
+export const COMMUNITY_COLLECTION_TITLE = 'Community music playlists';
 
 export const COMMUNITY_PLAYLIST_URLS: readonly string[] = [
   // "Christmas" — Sir Libre, 36 tracks. Moved here from the extras that used to
@@ -162,7 +162,7 @@ const PODTUNES_PLAYLIST_URLS: readonly string[] = [
  * ALSO in that list, as podtunes.app's are.
  *
  * A playlist here may also be a child of his publisher feed; `/playlists` then
- * shows it in this group only, never again in "ChadF's playlists" below.
+ * shows it in this group only, never again in "ChadF's music playlists" below.
  */
 const CHADF_PLAYLIST_URLS: readonly string[] = [
   'https://raw.githubusercontent.com/ChadFarrow/chadf-musicl-playlists/refs/heads/main/docs/nate-johnivan-playlist.xml',

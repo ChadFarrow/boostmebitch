@@ -21,7 +21,7 @@ import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 const APP = 'http://localhost:3000';
 const PLAYLIST = 'https://raw.githubusercontent.com/ChadFarrow/chadf-musicl-playlists/refs/heads/main/docs/HGH-music-playlist.xml';
 const STALE = 'STALE PAYEE FROM DISK';
-const BOOST_ROW = 'button[aria-label="Boost this track"]';
+const BOOST_ROW = 'button[aria-label^="Boost this track"]';
 
 await requireApp(APP, `Nothing is serving ${APP}. Start it with \`npm run build && npm run start\`.`);
 const t = checker();
@@ -61,8 +61,8 @@ const until = async (fn, ms = 30000) => {
 };
 const rowBoosts = () => js(`document.querySelectorAll('${BOOST_ROW}').length`);
 const pressRowBoost = (n) => js(`(() => {
-  const li = [...document.querySelectorAll('ul.divide-y > li')].filter((r) => r.querySelector('button.btn-bolt'))[${n}];
-  li.querySelector('button.btn-bolt').click();
+  const li = [...document.querySelectorAll('ul.divide-y > li')].filter((r) => r.querySelector('button.btn-bolt-soft'))[${n}];
+  li.querySelector('button.btn-bolt-soft').click();
   // The row's first text line is its ▶, so the title is the first line after it.
   return li.innerText.split('\\n').find((l) => l.trim() && l.trim() !== '▶');
 })()`);
@@ -140,7 +140,7 @@ section('5. A play writes the answer where BOOST reads it');
 {
   const n = asked.length;
   await js(`(() => {
-    const li = [...document.querySelectorAll('ul.divide-y > li')].filter((r) => r.querySelector('button.btn-bolt'))[3];
+    const li = [...document.querySelectorAll('ul.divide-y > li')].filter((r) => r.querySelector('button.btn-bolt-soft'))[3];
     li.querySelector('button').click();
   })()`);
   const open = await until(`() => document.querySelector('[aria-label="Send a boost"]') ? true : null`, 30000);
@@ -152,7 +152,7 @@ section('6. A feed that did not answer on play: BOOST says so, not "no value blo
 {
   stub = { read: false };
   await js(`(() => {
-    const li = [...document.querySelectorAll('ul.divide-y > li')].filter((r) => r.querySelector('button.btn-bolt'))[4];
+    const li = [...document.querySelectorAll('ul.divide-y > li')].filter((r) => r.querySelector('button.btn-bolt-soft'))[4];
     li.querySelector('button').click();
   })()`);
   const label = await until(`() => { const b = document.querySelector('[aria-label^="Could not read the value block for this episode"]'); return b ? b.getAttribute('aria-label') : null; }`, 20000);

@@ -34,7 +34,7 @@
 //
 // The browser comes from scripts/cdp.mjs: CHROME_PATH, else the usual install
 // paths; muted, on a free debug port, and closed on any exit.
-import { MINI_BAR, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { MINI_BAR, WEBLN_PRESENT, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 
 const APP = process.env.APP_URL ?? 'http://127.0.0.1:3000';
 const MOBILE = process.argv.includes('--mobile');
@@ -67,6 +67,9 @@ async function tab(page) {
   });
   await send('Page.enable');
   await send('Runtime.enable');
+  // A wallet is present, so BOOST opens its modal alone and pushes ONE entry:
+  // with none, the wallet modal opens over it (WEBLN_PRESENT, scripts/cdp.mjs).
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: WEBLN_PRESENT });
   // `--mobile`: a phone viewport through device emulation. A narrow window
   // is not one — Chrome lays the page out at its default width and crops.
   if (MOBILE) {
@@ -128,6 +131,11 @@ const A = await tab(browser.page);
  *  a render before the view does, and the episode view is a lazy chunk. */
 const backIs = (label) => `[...document.querySelectorAll('main button, main a')].some((b) => b.textContent.trim() === ${JSON.stringify(label)})`;
 const SHOW_UP = backIs('← back to results');
+// A show reached by a LINK — a document load of `/?podcast=…` — lands under its
+// tab since 2026-12-09 (`landingTabFor`, lib/tabs.ts), on `/podcasts/view`,
+// where the show's back control names the tab. Tabs B, D and F open that way;
+// A opens its show from Home's search, which keeps `/`.
+const SHOW_LINKED = backIs('← back to podcasts');
 const EPISODE_UP = backIs('← back to episodes');
 // A show is named by `?podcast=`, `?album=` or `?playlist=` (lib/util.ts `showLinkParam`).
 const BROWSE_UP = `!['podcast', 'album', 'playlist'].some((k) => new URLSearchParams(location.search).has(k)) && ![...document.querySelectorAll('main button, main a')].some((b) => b.textContent.trim().startsWith('← back'))`;
@@ -214,25 +222,31 @@ t.equal('…this show', (await A.view()).podcast, show);
 t.ok('no page load', await A.js(SAME_DOC));
 
 console.log('7. another route and back: each entry shows ITS view, not the last show in the store');
-// /playlists is reached from the browse view's BROWSE PLAYLISTS button only,
-// and it hands the playlist to `/` through the store and `router.push('/')`. So
+// /playlists is reached from the dock's Music tab and its switch (layout B,
+// 2026-12-08; Home's BROWSE PLAYLISTS button until then), and it hands the
+// playlist to `/` through the store and `router.push('/')`. So
 // the store holds the playlist when the steps back land on `/` again — the
 // case where the store and the entry disagree.
 await A.openFirstEpisode();
 await A.until(EPISODE_UP);
 const leftAt = await A.view();
 await A.click(`document.querySelector('main button[aria-label="Go to home"]')`);
-t.ok('the wordmark → browse, with BROWSE PLAYLISTS on offer',
-  await A.until(`${BROWSE_UP} && !!document.querySelector('main a[href="/playlists"]')`));
-await A.click(`document.querySelector('main a[href="/playlists"]')`);
+t.ok('the wordmark → browse, with the Music tab on offer',
+  await A.until(`${BROWSE_UP} && !!document.querySelector('nav[aria-label="Main"] a[href="/music"]')`));
+await A.click(`document.querySelector('nav[aria-label="Main"] a[href="/music"]')`);
+t.ok('the Music tab → New music, with Playlists in its switch',
+  await A.until(`location.pathname === '/music' && !!document.querySelector('nav[aria-label="Music"] a[href="/playlists"]')`, 30000));
+await A.click(`document.querySelector('nav[aria-label="Music"] a[href="/playlists"]')`);
 t.ok('the playlists page listed playlists', await A.until(`location.pathname === '/playlists' && document.querySelectorAll('main li > button').length > 0`, 30000));
 await A.click(`document.querySelector('main li > button')`);
-t.ok('a playlist opened on /, offering the way back to playlists',
-  await A.until(`location.pathname === '/' && ${backIs('← back to playlists')}`, 30000));
+t.ok('a playlist opened under the Music tab, offering the way back to playlists',
+  await A.until(`location.pathname === '/music/view' && ${backIs('← back to music playlists')}`, 30000));
 v = await A.view();
 t.ok('…and it is not the show left above', !!v.playlist || (!!v.podcast && v.podcast !== leftAt.podcast), JSON.stringify(v));
 await A.step(-1);
 t.ok('back → /playlists', await A.until(`location.pathname === '/playlists'`));
+await A.step(-1);
+t.ok('back → /music', await A.until(`location.pathname === '/music'`));
 await A.step(-1);
 t.ok('back → browse, not the playlist the store still holds', await A.until(`location.pathname === '/' && ${BROWSE_UP}`));
 await wait(1000);
@@ -257,13 +271,14 @@ await wait(500);
 const deepBase = await B.count();
 await B.send('Page.navigate', { url: `${APP}/?podcast=${show}&episode=${encodeURIComponent(episode)}&t=5` });
 t.ok('the deep link restored the episode view', await B.until(EPISODE_UP, 30000));
+t.equal('…under the Podcasts tab (an old link moves there)', await B.js('location.pathname'), '/podcasts/view');
 await wait(2000);
 v = await B.view();
 t.equal('…of this episode, and `t` is gone from the URL', [v.podcast, v.episode, v.t], [show, episode, null]);
 t.equal('the restore pushed nothing', await B.count(), deepBase + 1);
 t.equal('back leaves for the page before', await B.behind(), 'about:blank');
 await B.clickBack('← back to episodes');
-t.ok('"← back to episodes" with nothing behind → the show view', await B.until(SHOW_UP));
+t.ok('"← back to episodes" with nothing behind → the show view', await B.until(SHOW_LINKED));
 t.equal('…and pushes it', await B.count(), deepBase + 2);
 await B.step(-1);
 t.ok('back → the episode view', await B.until(EPISODE_UP));
@@ -305,7 +320,7 @@ const PLAYER_UP = `(() => { const x = document.querySelector('[aria-label="Close
 const PLAYER_DOWN = `!${PLAYER_UP}`;
 const PLAYER_CONTROL = (label) => `document.querySelector('[aria-label="Close fullscreen player"]')?.closest('div.fixed')?.querySelector('button[aria-label=${JSON.stringify(label)}]')`;
 await D.send('Page.navigate', { url: `${APP}/?podcast=${show}` });
-t.ok('a show link restored the show view', await D.until(SHOW_UP, 30000));
+t.ok('a show link restored the show view', await D.until(SHOW_LINKED, 30000));
 await D.js(MARK);
 const showUrl = await D.js('location.href');
 t.ok('an episode row was there to open', !!(await D.openFirstEpisode()));
@@ -315,7 +330,9 @@ t.ok('▶ PLAY was there to press', await D.click(`[...document.querySelectorAll
 t.ok('the mini-player came up', await D.until(`!!document.querySelector(${JSON.stringify(MINI_BAR)})`, 15000));
 await wait(800);
 
-// On `/` first: the entry it pushes must carry the view of the entry under it.
+// On the show's own page first (`/podcasts/view` since an old link moves under
+// its tab, the same `<HomePage>` views): the entry it pushes must carry the
+// view of the entry under it.
 let before = await D.count();
 await D.click(`document.querySelector('[aria-label^="Open fullscreen player"]')`);
 t.ok('the fullscreen player opened over the episode view', await D.until(PLAYER_UP, 10000));
@@ -326,32 +343,58 @@ t.ok('…over the episode view, still there', await D.until(EPISODE_UP, 5000));
 t.equal('…on its URL, in this document', [await D.js('location.href'), await D.js(SAME_DOC)], [episodeUrl, true]);
 t.equal('…and the next back goes to the show, as before the player opened', await D.behind(), showUrl);
 
-// /favorites: the report's own page.
-await D.click(`document.querySelector('nav[aria-label="Main"] a[href="/favorites"]')`);
-t.ok('the Favorites tab → /favorites', await D.until(`location.pathname === '/favorites'`));
-await wait(800);
-const favUrl = await D.js('location.href');
+// The open player is a modal dialog (HIG check 2026-12-10, finding 4;
+// components/player/use-player-dialog.ts): its role and name, focus inside it,
+// the page and the mini bar behind it inert, and Escape closes it by the same
+// step back, with focus on the mini bar's title again. The focus check is the
+// one that failed first: the opening commit is the slide-in's first frame,
+// still `visibility: hidden`, and focus() there did nothing, so focus stayed
+// on <body> where Tab walked the page behind.
 before = await D.count();
 await D.click(`document.querySelector('[aria-label^="Open fullscreen player"]')`);
-t.ok('the fullscreen player opened over /favorites', await D.until(PLAYER_UP, 10000));
-t.equal('…and pushed one entry, on the same URL', [await D.count(), await D.js('location.href')], [before + 1, favUrl]);
+t.ok('opened again, for the dialog checks', await D.until(PLAYER_UP, 10000));
+await wait(600);
+const DIALOG_STATE = `(() => { const r = document.querySelector('[data-fullscreen-player]'); return [r?.getAttribute('role') ?? null, r?.getAttribute('aria-modal') ?? null, r?.getAttribute('aria-label') ?? null, !!r?.contains(document.activeElement), !!document.querySelector('main')?.closest('[inert]'), !!document.querySelector(${JSON.stringify(MINI_BAR)})?.closest('[inert]')]; })()`;
+t.equal('…a modal dialog named "Now playing", focus inside it, the page and the mini bar inert',
+  await D.js(DIALOG_STATE), ['dialog', 'true', 'Now playing', true, true, true]);
+for (const type of ['rawKeyDown', 'keyUp']) await D.send('Input.dispatchKeyEvent', { type, key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+t.ok('Escape closed it', await D.until(PLAYER_DOWN, 5000));
+t.equal('…by stepping back, onto the episode view', [await D.count(), await D.js('location.href')], [before, episodeUrl]);
+await wait(300);
+t.equal('…no dialog role while closed, nothing left inert, focus on the mini bar title',
+  [...(await D.js(DIALOG_STATE)).slice(0, 3), ...(await D.js(DIALOG_STATE)).slice(4), await D.js(`document.activeElement?.getAttribute('aria-label')?.startsWith('Open fullscreen player') ?? false`)],
+  [null, null, null, false, false, true]);
+
+// A tab page under the player. The report came from /favorites, which the
+// dock no longer links since layout E (#797); Up Next (/listen) is a tab page
+// it does link, with the same history under it.
+await D.click(`document.querySelector('nav[aria-label="Main"] a[href="/listen"]')`);
+t.ok('the Up Next tab → /listen', await D.until(`location.pathname === '/listen'`));
+await wait(800);
+const tabUrl = await D.js('location.href');
+before = await D.count();
+await D.click(`document.querySelector('[aria-label^="Open fullscreen player"]')`);
+t.ok('the fullscreen player opened over /listen', await D.until(PLAYER_UP, 10000));
+t.equal('…and pushed one entry, on the same URL', [await D.count(), await D.js('location.href')], [before + 1, tabUrl]);
 await D.step(-1);
 t.ok('back → the player closed', await D.until(PLAYER_DOWN, 5000));
-t.equal('…on /favorites still, in this document', [await D.js('location.href'), await D.js(SAME_DOC)], [favUrl, true]);
-t.equal('…and the next back goes to the episode view, not to a copy of /favorites', await D.behind(), episodeUrl);
+t.equal('…on /listen still, in this document', [await D.js('location.href'), await D.js(SAME_DOC)], [tabUrl, true]);
+t.equal('…and the next back goes to the episode view, not to a copy of /listen', await D.behind(), episodeUrl);
 await D.step(1);
 t.ok('forward → the player again, the screen that entry was', await D.until(PLAYER_UP, 5000));
-t.ok('its ← back was there to press', await D.click(PLAYER_CONTROL('Back')));
-t.ok('← back closed it', await D.until(PLAYER_DOWN, 5000));
-t.equal('…by stepping back: no entry left behind for it', [await D.js('location.href'), await D.behind()], [favUrl, episodeUrl]);
+// One close since the UI review of 2026-12-08: the ⌄ (← back and ✕ both ran
+// onClose). Pressed twice below, once after a forward and once after a reopen.
+t.ok('its ⌄ was there to press', await D.click(PLAYER_CONTROL('Close fullscreen player')));
+t.ok('⌄ closed it', await D.until(PLAYER_DOWN, 5000));
+t.equal('…by stepping back: no entry left behind for it', [await D.js('location.href'), await D.behind()], [tabUrl, episodeUrl]);
 await D.click(`document.querySelector('[aria-label^="Open fullscreen player"]')`);
 t.ok('opened once more', await D.until(PLAYER_UP, 10000));
 t.equal('…pushing over the old forward entry, not beside it', await D.count(), before + 1);
 t.ok('its ✕ was there to press', await D.click(PLAYER_CONTROL('Close fullscreen player')));
 t.ok('✕ closed it', await D.until(PLAYER_DOWN, 5000));
-t.equal('…the same way', [await D.js('location.href'), await D.behind()], [favUrl, episodeUrl]);
+t.equal('…the same way', [await D.js('location.href'), await D.behind()], [tabUrl, episodeUrl]);
 await D.step(-1);
-t.ok('back from /favorites → the episode view, with the player still closed', await D.until(`location.pathname === '/' && ${EPISODE_UP} && ${PLAYER_DOWN}`, 10000));
+t.ok('back from /listen → the episode view, with the player still closed', await D.until(`location.pathname === new URL(${JSON.stringify(episodeUrl)}).pathname && ${EPISODE_UP} && ${PLAYER_DOWN}`, 10000));
 t.equal('…of this episode', await D.js('location.href'), episodeUrl);
 t.ok('no page load', await D.js(SAME_DOC));
 
@@ -370,14 +413,14 @@ t.ok('/demu listed albums', await E.until(`location.pathname === '/demu' && ${DE
 await E.js(MARK);
 const demuBase = await E.count();
 await E.click(DEMU_ROW);
-t.ok('an album opened on /, offering "← back to DeMu"', await E.until(`location.pathname === '/' && ${backIs('← back to DeMu')}`, 30000));
+t.ok('an album opened under the Music tab, offering "← back to DeMu"', await E.until(`location.pathname === '/music/view' && ${backIs('← back to DeMu')}`, 30000));
 t.equal('…and pushed one entry', await E.count(), demuBase + 1);
 await E.clickBack('← back to DeMu');
 t.ok('"← back to DeMu" → /demu', await E.until(`location.pathname === '/demu' && ${DEMU_LISTED}`, 15000));
 t.equal('…by stepping back: no entry added', await E.count(), demuBase + 1);
 t.equal('…so the back button now leaves for the page before /demu', await E.behind(), 'about:blank');
 await E.step(1);
-t.ok('forward → the album again', await E.until(`location.pathname === '/' && ${backIs('← back to DeMu')}`, 15000));
+t.ok('forward → the album again', await E.until(`location.pathname === '/music/view' && ${backIs('← back to DeMu')}`, 15000));
 await E.clickBack('← back to DeMu');
 t.ok('"← back to DeMu" after a step forward → /demu', await E.until(`location.pathname === '/demu'`, 15000));
 t.equal('…by stepping back again', [await E.count(), await E.behind()], [demuBase + 1, 'about:blank']);
@@ -388,9 +431,9 @@ t.ok('/playlists listed playlists', await E.until(`location.pathname === '/playl
 await E.js(MARK);
 const plBase = await E.count();
 await E.click(`document.querySelector('main li > button')`);
-t.ok('a playlist opened on /, offering "← back to playlists"', await E.until(`location.pathname === '/' && ${backIs('← back to playlists')}`, 30000));
-await E.clickBack('← back to playlists');
-t.ok('"← back to playlists" → /playlists', await E.until(`location.pathname === '/playlists'`, 15000));
+t.ok('a playlist opened under the Music tab, offering "← back to music playlists"', await E.until(`location.pathname === '/music/view' && ${backIs('← back to music playlists')}`, 30000));
+await E.clickBack('← back to music playlists');
+t.ok('"← back to music playlists" → /playlists', await E.until(`location.pathname === '/playlists'`, 15000));
 t.equal('…by stepping back: no entry added', await E.count(), plBase + 1);
 t.equal('…and the entry behind is the one before /playlists', await E.behind(), `${APP}/demu`);
 t.ok('no page load', await E.js(SAME_DOC));
@@ -404,9 +447,9 @@ console.log('13. an open modal is a step: back closes it, and its own close step
 const BOWL = '2d418249-453a-5714-8abc-5b657570b641';
 const F = await tab(await browser.openTab('about:blank'));
 await wait(500);
-const DIALOGS = `document.querySelectorAll('[role="dialog"]').length`;
+const DIALOGS = `document.querySelectorAll('[role="dialog"]:not([data-fullscreen-player])').length`;
 const BOOST_BTN = `[...document.querySelectorAll('main button')].find((b) => b.textContent.trim() === 'BOOST')`;
-const IN_DIALOG = (re) => `[...(document.querySelector('[role="dialog"]')?.querySelectorAll('button') ?? [])].find((b) => ${re}.test(b.textContent.trim()) || ${re}.test(b.getAttribute('aria-label') ?? ''))`;
+const IN_DIALOG = (re) => `[...(document.querySelector('[role="dialog"]:not([data-fullscreen-player])')?.querySelectorAll('button') ?? [])].find((b) => ${re}.test(b.textContent.trim()) || ${re}.test(b.getAttribute('aria-label') ?? ''))`;
 const index = async (P) => (await P.send('Page.getNavigationHistory')).result.currentIndex;
 const escape = async (P) => {
   for (const type of ['rawKeyDown', 'keyUp']) {
@@ -414,7 +457,7 @@ const escape = async (P) => {
   }
 };
 await F.send('Page.navigate', { url: `${APP}/?podcast=${BOWL}` });
-t.ok('a value show opened, with BOOST', await F.until(`${SHOW_UP} && !!${BOOST_BTN}`, 30000));
+t.ok('a value show opened, with BOOST', await F.until(`${SHOW_LINKED} && !!${BOOST_BTN}`, 30000));
 await F.js(MARK);
 await wait(800);
 const fUrl = await F.js('location.href');
@@ -428,7 +471,7 @@ await wait(300);
 t.equal('…and pushed one entry, on the same URL', [await F.count(), await F.js('location.href')], [fCount + 1, fUrl]);
 await F.step(-1);
 t.ok('back → the modal closed', await F.until(`${DIALOGS} === 0`, 5000));
-t.ok('…over the show view, still there', await F.until(SHOW_UP, 5000));
+t.ok('…over the show view, still there', await F.until(SHOW_LINKED, 5000));
 t.equal('…on its URL, in this document', [await F.js('location.href'), await F.js(SAME_DOC)], [fUrl, true]);
 t.equal('…and the next back goes where it went before the modal opened', await F.behind(), fBehind);
 
@@ -488,7 +531,7 @@ await wait(300);
 await F.step(-1);
 t.ok('back → the sign-in modal closed', await F.until(`${DIALOGS} === 0`, 5000));
 t.equal('…and the page behind it did not move', [await F.js('location.href'), await F.js(SAME_DOC)], [fUrl, true]);
-t.ok('…the show view still there', await F.until(SHOW_UP, 3000));
+t.ok('…the show view still there', await F.until(SHOW_LINKED, 3000));
 
 // Over the fullscreen player: its entry and the modal's stack. The player's
 // own BOOST opens the modal; back closes the modal and leaves the player up,
