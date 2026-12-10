@@ -5583,6 +5583,44 @@ export function downloadEpisodeId(r: {
 }
 
 /**
+ * Which feed a DOWNLOAD records as the item's own (`DownloadRecord.feedGuid`),
+ * and whether the show the press was handed is that feed — the test that lets
+ * its title, cover and medium onto the record (`DownloadManager`'s
+ * `parentFeed`). A money fact: `/downloads` rebuilds the episode with
+ * `podcastGuid: record.feedGuid`, and the player asks `/api/item-value` who the
+ * track pays with exactly that guid.
+ *
+ * **A LIST FEED IS NEVER THE PARENT OF WHAT IT LISTS.** A row's own DOWNLOAD
+ * (the `⋯` menu's tile, the fullscreen player's) hands `download()` the list's
+ * show, and on a `musicL` page that is the PLAYLIST. The guid fallback below is
+ * right for an album, whose rows Podcast Index often lists with no
+ * `podcastGuid`, and wrong for a playlist: a track naming none took the
+ * playlist's guid, title, cover and `musicl` as its own. Measured on production
+ * 2026-12-10: `/api/item-value` asked under a playlist's guid answers
+ * `{ read: true, value: null }` (the curator's channel block never stands in),
+ * so BOOST on `/downloads` read "Episode has no value block" and the ARTIST
+ * could not be paid. DOWNLOAD PLAYLIST (#882) avoided it by passing no show.
+ *
+ * Same two signals as `payableValue`, and as narrow: the MEDIUM refuses the
+ * container outright; the GUIDS refuse only when both are present and disagree.
+ * A track that names its own feed keeps it either way; one on a playlist that
+ * names none keeps NO guid, which `/downloads` handles: the player asks
+ * `/api/item-value` by the row's own `feedId`, and `groupDownloads` files the
+ * download under that id.
+ */
+export function downloadParentFeed(
+  episode: Pick<Episode, 'podcastGuid'>,
+  podcast: Pick<Podcast, 'podcastGuid' | 'medium'> | null | undefined,
+): { feedGuid: string | undefined; containerIsParent: boolean } {
+  const container = podcast && !isPlaylistMedium(podcast) ? podcast : null;
+  const feedGuid = episode.podcastGuid ?? container?.podcastGuid;
+  return {
+    feedGuid,
+    containerIsParent: !!container?.podcastGuid && container.podcastGuid === feedGuid,
+  };
+}
+
+/**
  * May "delete after playing" remove this download when it plays to the end?
  * Takes the record's `feedMedium`: the parent feed's medium as it was known
  * when the download was saved, `''` when that feed declared none.
