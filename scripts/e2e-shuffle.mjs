@@ -376,7 +376,8 @@ t.equal('no episode request: every record was cached', { get: seen.get, batch: s
 await until(`!(document.querySelector('audio')?.paused ?? true)`, 5000);
 t.equal('it plays', await paused(), false);
 let p = await panel();
-t.ok('the now-playing screen lists the shuffle, not an album', p.present && /^shuffle \(8\)$/.test(p.heading ?? ''), JSON.stringify(p));
+// A tab names its count with no brackets since #864 (UI review 6): `Shuffle 8`, `Tracks 40`.
+t.ok('the now-playing screen lists the shuffle, not an album', p.present && /^shuffle 8$/.test(p.heading ?? ''), JSON.stringify(p));
 const order = p.keys ?? [];
 t.equal('the shuffle is every single, once', order.slice().sort(), SINGLES.map((s) => s.itemGuid).sort());
 t.equal('the first row is what plays', nOf(order[0]), await srcN());
@@ -620,7 +621,7 @@ console.log('\n9. ⏮/⏭ walk past a track whose file is dead');
 console.log('\n10. The track list follows the playing row');
 {
   const SHUFFLE_UL = `document.querySelector('[data-shuffle-panel] ul')`;
-  const ALBUM_UL = `(() => { const p = document.querySelector('[data-track-panel="album"]'); return p && /^Tracks \\(${LONG}\\)$/.test(p.querySelector('[role=tab]')?.textContent.trim() ?? '') ? p.querySelector('[role=tabpanel] > ul') : null; })()`;
+  const ALBUM_UL = `(() => { const p = document.querySelector('[data-track-panel="album"]'); return p && /^Tracks ${LONG}$/.test(p.querySelector('[role=tab]')?.textContent.trim() ?? '') ? p.querySelector('[role=tabpanel] > ul') : null; })()`;
   // Where the playing row sits in its list's box, and whether anything ABOVE
   // the box scrolled: the sheet's own scroll row on a phone, or the page. Every
   // ancestor up to the fixed sheet opened at 0 and nobody touched it here, so a
@@ -886,7 +887,7 @@ const shufLit = async () => JSON.parse(await js(`JSON.stringify([...document.que
   .filter((li) => li.classList.contains('bg-bolt/10')).map((li) => (li.textContent.match(/Shuf track \\d/) ?? ['?'])[0]))`));
 const tapRow = (title) => js(`(() => { const li = [...document.querySelectorAll('ul > li')]
   .find((x) => x.textContent.includes(${JSON.stringify(title)}));
-  const b = li?.querySelector('button[aria-label="Play"]'); b?.click(); return !!b; })()`);
+  const b = li?.querySelector('button[data-row-play][aria-label^="Play "]'); b?.click(); return !!b; })()`);
 
 // A: where it is offered.
 t.ok('A: the album opens from its URL', await openByUrl(SHUF_ALBUM, 'Shuf track 5'));
@@ -909,7 +910,7 @@ t.equal('B: ⏭ is the shuffle\'s', await miniNext(), { label: 'Next in shuffle'
 t.equal('B: the playing track\'s row is lit', await shufLit(), [`Shuf track ${firstK}`]);
 t.equal('B: the cover offers the album in order, not a pause', await cover(), ALBUM_START);
 const bPanel = await panel();
-t.equal('B: the now-playing screen lists the shuffle', bPanel.heading, 'shuffle (5)');
+t.equal('B: the now-playing screen lists the shuffle', bPanel.heading, 'shuffle 5');
 t.equal('B: …every playable track once, and not the row with no file',
   [...(bPanel.keys ?? [])].sort(), PLAYABLE.map((e) => e.guid).sort());
 t.equal('B: …with the playing track marked', bPanel.active, guidOfK(firstK));
@@ -929,10 +930,14 @@ t.ok('B: the last track ending stops, and plays nothing more',
   await src());
 
 // C: the song already playing goes last, so a press always changes the song.
-t.ok('C: a row tap plays track 2 in order', await tapRow('Shuf track 2')
-  && await waitSrc((s) => /[?&]r12(=|%3D)2(\D|$)/.test(s)), await src());
+// Not the track B stopped on: that one is the current, paused item, so its row
+// reads `Resume …` and a tap resumes the shuffle instead of starting the album.
+// B's order is random, so a fixed track 2 hit that one run in five.
+const tapK = walked.at(-1) === 2 ? 3 : 2;
+t.ok(`C: a row tap plays track ${tapK} in order`, await tapRow(`Shuf track ${tapK}`)
+  && await waitSrc(new Function('s', `return /[?&]r12(=|%3D)${tapK}(\\D|$)/.test(s);`)), await src());
 t.equal('C: …as the album, not the shuffle', (await miniNext())?.label, 'Next track');
-let playingK = 2;
+let playingK = tapK;
 for (let round = 1; round <= 4; round += 1) {
   await pressAlbumShuffle();
   const was = playingK;
@@ -941,7 +946,7 @@ for (let round = 1; round <= 4; round += 1) {
   const p = await panel();
   t.ok(`C${round}: the press changes the song (was ${was}, now ${playingK})`, moved && playingK !== was, await src());
   t.equal(`C${round}: the song that was playing is the shuffle's last track`, p.keys?.at(-1), guidOfK(was));
-  t.equal(`C${round}: a new press is a whole new shuffle`, p.heading, 'shuffle (5)');
+  t.equal(`C${round}: a new press is a whole new shuffle`, p.heading, 'shuffle 5');
 }
 
 // D: the cover still plays the album in order, and that ends the shuffle.

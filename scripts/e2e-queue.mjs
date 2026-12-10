@@ -32,7 +32,7 @@
 // copied. NOTHING REACHES A PUBLIC RELAY.
 
 import { createRelay } from './local-relay.mjs';
-import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { MINI_BAR, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44, nip04 } from 'nostr-tools';
 
 const APP = process.env.APP_URL ?? 'http://localhost:3000';
@@ -371,12 +371,16 @@ section('7. A queued episode resumes where it was left, and finishing it forgets
   const key = item ? `${item.episode.podcastGuid || item.podcast.podcastGuid}::${item.episode.guid || `id:${item.episode.id}`}` : '';
   await js2(`(() => { localStorage.setItem('bmb:resume', JSON.stringify({ [${JSON.stringify(key)}]: { t: 600, d: 7200, at: Date.now() } })); return true; })()`);
 
-  // Reload: `revealQueue` puts the head in the player without playing it, and
-  // the source effect seeks to `positionSec` on `loadedmetadata`.
+  // Reload: `revealQueue` puts the head in the player without playing it, at
+  // `positionSec`. The ELEMENT is not seeked while it sits paused, on purpose
+  // since #636 (`armStartSeek`: an iPhone loses a seek made on a paused
+  // element and then reports the target): the seek bar says 10:00, and the
+  // seek lands when ▶ plays it. This section asserted the element itself at
+  // 10:00 before ▶, and was red from #636 on.
   await q2.send('Page.navigate', { url: `${APP}/listen` });
-  const seeked = await q2.until(`(() => { const a = document.querySelector('audio'); return !!a && a.readyState >= 1 && a.currentTime >= 599; })()`, 30000);
-  const at = await js2(`(() => { const a = document.querySelector('audio'); return a ? Math.round(a.currentTime) : null; })()`);
-  check('the revealed queue head sits at its saved 10:00, not 0:00', { seeked, at: at >= 599 && at < 620 }, { seeked: true, at: true });
+  const SEEK = `document.querySelector('input[type=range][aria-label="Seek"]')`;
+  const shown = await q2.until(`(() => { const r = ${SEEK}; return !!r && Math.round(Number(r.value)) === 600; })()`, 30000);
+  check('the revealed queue head shows its saved 10:00, not 0:00, and does not play', { shown, paused: await js2(`document.querySelector('audio')?.paused ?? null`) }, { shown: true, paused: true });
 
   // The revealed head is ACTIVE and PAUSED, the one state where the row's name
   // and its press disagreed: the label read `active` alone, so a screen reader
@@ -387,6 +391,12 @@ section('7. A queued episode resumes where it was left, and finishing it forgets
     return { paused: !!a && a.paused, verb: b ? b.getAttribute('aria-label').split(' ')[0] : null };
   })()`);
   check('the paused head row is named Resume, never Pause', headRow, { paused: true, verb: 'Resume' });
+
+  // ▶ starts it where it was left.
+  await js2(`(() => { const b = document.querySelector('${MINI_BAR} button[aria-label="Play"]'); b && b.click(); return !!b; })()`);
+  const landed = await q2.until(`(() => { const a = document.querySelector('audio'); return !!a && !a.paused && a.currentTime >= 599; })()`, 30000);
+  const at = await js2(`(() => { const a = document.querySelector('audio'); return a ? Math.round(a.currentTime) : null; })()`);
+  check('▶ plays the revealed head from its saved 10:00, not 0:00', { landed, at: at >= 599 && at < 620 }, { landed: true, at: true });
 
   // Finish it: the last item drains, and a finished episode keeps no place.
   await js2(`(() => { const a = document.querySelector('audio'); a.currentTime = Math.max(0, a.duration - 4); return true; })()`);
@@ -463,7 +473,7 @@ section('9. The play history: a minute of LISTENING puts an episode there, and B
   await q4.send('Page.navigate', { url: `${APP}/privacy` }); await wait(2000);
   await js4(`(() => { localStorage.clear(); localStorage.setItem('bmb:playback_rate', '5'); return 1; })()`);
   await q4.send('Page.navigate', { url: `${APP}/?podcast=${PC20}` }); await wait(14000);
-  const started = await js4(`(() => { const b = document.querySelector('li button[aria-label="Play"]'); b && b.click(); return !!b; })()`);
+  const started = await js4(`(() => { const b = document.querySelector('li button[data-row-play][aria-label^="Play "]'); b && b.click(); return !!b; })()`);
   const playing = await q4.until(`(() => { const a = document.querySelector('audio'); return !!a && a.readyState >= 1 && !a.paused && a.currentTime > 0; })()`, 30000);
   check('a talk episode plays', { started, playing }, { started: true, playing: true });
 

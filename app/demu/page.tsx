@@ -9,7 +9,7 @@ import { BRAND } from '@/lib/brand';
 // /favorites, so it can be bookmarked and left with the back button.
 // Design: docs/superpowers/specs/2026-11-15-demu-page-design.md.
 //
-// Same shell as /playlists: the header is pinned to `max-w-7xl px-4`, and a
+// Same shell as /playlists: the header is pinned to `max-w-7xl px-safe`, and a
 // narrower main would start the list at a different left edge.
 export const metadata: Metadata = {
   title: `DeMu — ${BRAND.displayName}`,
@@ -20,7 +20,7 @@ export default function Page() {
   return (
     <>
       <AppHeader />
-      <main className="max-w-7xl mx-auto px-4 pt-8">
+      <main className="max-w-7xl mx-auto px-safe pt-8">
         <MusicNav active="demu" />
         <DemuPage />
       </main>

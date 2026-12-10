@@ -171,7 +171,7 @@ resolving no host but this one.
 
 ## A long run hits Chrome's 50-entry history cap: a click that pushes needs `userGesture: true`
 
-Chrome keeps 50 session-history entries, and when full it drops the oldest *skippable* entry first: one that added another entry with no user activation. `js('….click()')` (`Runtime.evaluate`) carries none, so late in a long run the list page behind a hand-off vanished from history, and "← back to podcasts" stepped back to `/privacy` (`e2e:layout` §4, measured 2026-12-08: it failed only with §1–3 before it). A click whose test then walks history back goes through `send('Runtime.evaluate', { userGesture: true, … })`, as a tap does.
+Chrome keeps 50 session-history entries, and when full it drops the oldest *skippable* entry first: one that added another entry with no user activation. `js('….click()')` (`Runtime.evaluate`) carries none, so late in a long run the list page behind a hand-off vanished from history, and "← back to podcasts" stepped back to `/privacy` (`e2e:layout` §4, measured 2026-12-08: it failed only with §1–3 before it). A click whose test then walks history back goes through `send('Runtime.evaluate', { userGesture: true, … })`, as a tap does. **It came back on 2026-12-10**: a HIG check reused one tab for 14 scripts with `el.click()` and reported "two stacked sheets close a page too far" as an app bug; the wallet modal's second push had pruned the show's entry. So it is a check now: `scripts/cdp.mjs` gives every tab `tap(expr)` (the gesture click) and `historyRoom()`, and `e2e:walletfirst` §8 fails in a tab with no room instead of measuring the cap.
 
 ## Every `e2e:*` script drives Chrome through `scripts/cdp.mjs` — never a copy
 
@@ -304,6 +304,14 @@ scripts were updated, and the gate found five more (`e2e:rsspay`, `e2e:nwcrelay`
 `e2e:communitynote` on the row class; `e2e:npmenu`, `e2e:signoutsaving` on the
 bar, found as the close button's `parentElement`).
 
+**Find an episode row's ▶ by `button[data-row-play]` plus the verb, never by the
+verb alone.** Since the HIG check of 2026-12-10 its name is `Play <title>`, and the
+first rewrite, `li button[aria-label^="Play "]`, also matches `Play stream` (the live
+strip) and `Play album` (album results). The
+exact word `"Play"` now means the transport (mini bar, fullscreen) only. And a
+script that counts sheets skips the open fullscreen player, which is a dialog too:
+`[role="dialog"]:not([data-fullscreen-player])`.
+
 ## Chad's iPhone is not a stock iPhone: test UI with the accessibility settings on AND off
 
 Chad's iPhone runs Reduce Transparency and Reduce Motion, so what he sees can differ from what
@@ -337,6 +345,28 @@ Brave 1.98 TWA; streamed and downloaded; locked 12 s and 7 min; deep Doze;
 lock-screen ⏭; delete-after-play — all advanced, so the listener's report of the
 next queue item not playing with the screen locked is still open. The traps that
 cost those runs time are in the script's header.
+
+## Red in the Linux sandbox, green on the Mac mini (2026-12-10)
+
+The sandbox sweep of `main` (`c08ccad9`, 2026-12-10) left eight scripts red
+"with no Podcast Index error". Each one below ran on the Mac mini the same day,
+against `next start` with `.env.local` (or the dev server its header names),
+and passed. So a red run of one of these in the sandbox is NOT evidence about
+the app; rerun it on the Mac before you debug it. The sandbox cause is not
+confirmed for any of them.
+
+| Script | Sandbox | Mac mini |
+| --- | --- | --- |
+| `e2e:gifgrid` | `FAIL a tap on + Add a GIF opens the picker` (touch tap only; click and Enter pass), 3 of 3 runs | 108/108 |
+| `e2e:demuplay` | `FAIL A: a mouse hover shows the overlay…` (`shown:false`), 3 of 3 | 63/63 |
+| `e2e:opml` | the lookup never finishes, then the 300 s limit | 114/114 |
+| `e2e:boosttrack` | `FAIL the playlist rows render` (no PI key there), then a crash; the script now stops with that cause | 94/94 |
+| `e2e:playlistzap` | `FAIL the ZAP slot is in the row as soon as SHARE paints`, 3 of 3, also on the community dev server | 126/126 on `NEXT_PUBLIC_COMMUNITY_PLAYLISTS=on next dev` |
+| `e2e:livestart` | stopped by a 300 s limit inside its 100 s slow-link step | 50/50; it needs more than 300 s |
+
+Two were NOT sandbox-only, and were fixed: `e2e:keyboard` (the check was
+stale: an empty `/favorites` and `/listen` are honestly taller than 844 px)
+and `e2e:minibar` (the buffering readout was cut at 640 px on the Mac too).
 
 ## A branch "N commits ahead of `main`" is NOT unfinished work
 

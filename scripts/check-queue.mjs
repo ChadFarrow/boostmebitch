@@ -125,6 +125,8 @@ import {
   trimForQueue,
   readLiveRefresh,
   LIVE_REFRESH_WINDOW_MS,
+  linkStartSec,
+  isMomentLink,
   packPlayList,
   PLAY_LIST_CAP,
   playListOf,
@@ -1090,6 +1092,33 @@ section('The cover ▶ starts the list over: a playlist and an album');
 }
 
 // ---------------------------------------------------------------------------
+section('A moment link wins over the live pick-up (linkStartSec, isMomentLink)');
+// ---------------------------------------------------------------------------
+// The live pick-up below is for a REFRESH. A moment link (`?episode=…&t=90`)
+// opened in the same tab inside its 5 minutes is the listener starting
+// something else, and `<HomePage>` plays it only while nothing is current, so
+// the live item, read first, won and the link's episode never played (found by
+// e2e:music-hold, 2026-12-10; pinned end to end by e2e:liveurl section 5).
+// `<Player>` and `<HomePage>` read the second through ONE function, so the two
+// cannot disagree about what a moment link is.
+{
+  compare('t=90 is 90 s', linkStartSec('90'), 90);
+  compare('a hand-typed fraction stays', linkStartSec('90.5'), 90.5);
+  compare('spaces around it are fine', linkStartSec(' 90 '), 90);
+  compare('0 is a moment (the start)', linkStartSec('0'), 0);
+  compare('a bare t= is no moment (Number reads it as 0)', linkStartSec(''), null);
+  compare('no t is no moment', linkStartSec(null), null);
+  compare('hex is no moment (Number reads 0x64 as 100)', linkStartSec('0x64'), null);
+  compare('an exponent is no moment (Number reads 1e3 as 1000)', linkStartSec('1e3'), null);
+  compare('a negative is no moment', linkStartSec('-5'), null);
+  compare('an episode and a second: a moment link', isMomentLink('?podcast=g&episode=e1&t=30'), true);
+  compare('…on a detail route too, without the ?', isMomentLink('podcast=g&episode=e1&t=0'), true);
+  compare('an episode with no second: not one', isMomentLink('?podcast=g&episode=e1'), false);
+  compare('a second with no episode: not one', isMomentLink('?podcast=g&t=30'), false);
+  compare('a bad second: not one', isMomentLink('?podcast=g&episode=e1&t=1e3'), false);
+  compare('no query: not one', isMomentLink(''), false);
+}
+
 section('A refresh brings back the LIVE item in this tab (readLiveRefresh)');
 // ---------------------------------------------------------------------------
 // Chad, 2026-11-22: a refresh on a live stream "should pick back up", with the

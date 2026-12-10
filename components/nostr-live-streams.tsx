@@ -336,7 +336,7 @@ export function NostrLiveStreams() {
                 type="button"
                 onClick={() => setFilter(t.key)}
                 aria-pressed={on}
-                className={`btn-ghost !px-2.5 !py-1 text-xs ${on ? '!border-nostr text-nostr' : 'text-muted'}`}
+                className={`btn-ghost hit-44 !px-2.5 !py-1 text-xs ${on ? '!border-nostr text-nostr' : 'text-muted'}`}
               >
                 <span aria-hidden className="mr-1">{t.icon}</span>
                 {/* Full colour: see the RSS chips in live-page.tsx. */}

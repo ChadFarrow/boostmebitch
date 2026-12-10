@@ -901,6 +901,7 @@ export function EpisodeList({
           <Chip
             active={oldestFirst}
             onClick={toggleOrder}
+            className="hit-44"
             title={oldestFirst ? 'Show newest first' : 'Show oldest first'}
           >
             {oldestFirst ? '↑ oldest first' : '↓ newest first'}
@@ -1124,7 +1125,15 @@ export function EpisodeList({
                   : playing ? 'Resume'
                   : 'Play'
                 }
-                aria-label={isThisPlaying ? 'Pause' : playing ? 'Resume' : 'Play'}
+                // The episode's title after the verb: a list of rows that all
+                // read "Play" gives a screen reader nothing to pick from
+                // (HIG check 2026-12-10, finding 5). The verb stays FIRST and
+                // is followed by one space. The e2e scripts find a row's control
+                // by `data-row-play` AND the verb (`li button[data-row-play]
+                // [aria-label^="Play "]`): the verb alone also matches "Play
+                // stream" and "Play album" buttons elsewhere on a page.
+                data-row-play
+                aria-label={`${isThisPlaying ? 'Pause' : playing ? 'Resume' : 'Play'} ${e.title}`}
               >
                 <PodcastCover
                   image={e.image}

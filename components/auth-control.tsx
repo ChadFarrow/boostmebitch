@@ -168,7 +168,7 @@ export function AuthControl({ overlay = false }: { overlay?: boolean } = {}) {
               if (googleConfigured) preloadGis();
               setMenuOpen((o) => !o);
             }}
-            className={`${trigger} gap-1`}
+            className={`${trigger} gap-1${overlay ? '' : ' hit-44'}`}
             aria-haspopup="menu"
             aria-expanded={menuOpen}
           >

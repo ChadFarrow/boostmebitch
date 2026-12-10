@@ -24,7 +24,7 @@ import { serverAnswers, useNextProbe } from './player/use-next-probe';
 import { useAndroidSessionKeeper } from './player/use-android-session-keeper';
 import { closePlayer, usePlayerHistory } from './player/use-player-history';
 import { fmt } from '@/lib/format';
-import { valueNotRead, artGateOpen, boostButtonTitle, boostGate, canPlayNativeHlsAudio, epKey, isHlsUrl, pickVideoAlternate, pipNeedsOwnButton, pipSupported, playableAhead, playsAsTracks, togglePip, advanceBeforeEnd, splitAtPosition, backgroundPausesVideo, inPictureInPicture } from '@/lib/util';
+import { valueNotRead, isMomentLink, artGateOpen, boostButtonTitle, boostGate, canPlayNativeHlsAudio, epKey, isHlsUrl, pickVideoAlternate, pipNeedsOwnButton, pipSupported, playableAhead, playsAsTracks, togglePip, advanceBeforeEnd, splitAtPosition, backgroundPausesVideo, inPictureInPicture } from '@/lib/util';
 import { useChapters, chapterUrlFor, chapterState, buildChapterNav } from '@/lib/chapters';
 import { useResolvedSplitsRead, splitArtAt, nowPlayingArt } from '@/lib/track-art';
 import { startStreamingEngine, stopStreamingEngine } from '@/lib/v4v/streaming';
@@ -213,6 +213,13 @@ function positionIsReal(el: HTMLMediaElement): boolean {
   return el.readyState >= 1 && el.currentTime > 0;
 }
 
+// The query this tab LOADED with, read once when the module loads and so
+// before any effect can rewrite the address: <HomePage>'s view mirror calls
+// `replaceState` from its own mount effects, which run before <Player>'s (the
+// page renders ahead of <Player> in the layout). <Player> lives in the layout
+// and mounts once per load, so the load's query is the one it must judge.
+const LOAD_SEARCH = typeof window === 'undefined' ? '' : window.location.search;
+
 export function Player() {
   // Per-field selectors, not a bare `useApp()`. In zustand v5 a selector-less
   // call re-renders on EVERY store write; <Player> is mounted in the root
@@ -241,6 +248,9 @@ export function Player() {
   const musicHold = useApp((s) => s.musicHold);
   const audio = useRef<HTMLAudioElement | null>(null);
   const video = useRef<HTMLVideoElement | null>(null);
+  // The mini-bar title: focus comes back here when the fullscreen player
+  // closes (`usePlayerDialog`), the control that opened it.
+  const miniTitleRef = useRef<HTMLButtonElement | null>(null);
   const [duration, setDuration] = useState(0);
   // What the BOOST modal was opened for, taken at the press — null while it is
   // closed. NOT `current` alone, which moves on by itself: a list that plays as
@@ -578,7 +588,7 @@ export function Player() {
   const liveHoldSpentAt = useRef<number | null>(null);
   const liveHold = useRef<{ el: HTMLMediaElement; timer: ReturnType<typeof setInterval>; onHide: () => void } | null>(null);
   // Only for the mini-bar's line: a hold ends by itself, so it must not say
-  // "press play to retry" (`stallLine`).
+  // "press play" (`stallLine`).
   const [liveHolding, setLiveHolding] = useState(false);
   const endLiveHold = (playOn: boolean) => {
     const h = liveHold.current;
@@ -729,7 +739,7 @@ export function Player() {
    * still shuts, still cancels the in-flight chapter image, and the yielding
    * behaviour docs/ui.md measured is unchanged.
    *
-   * The buffering line and the "press play to retry" resume path hang off the
+   * The buffering line and the "press play" resume path hang off the
    * same claim, so they move with it: saying "buffering" over sound that is
    * running is the same error on a second surface.
    */
@@ -1878,13 +1888,18 @@ export function Player() {
   // player as it was. Ended, unreadable, or the listener already started
   // something: the ordinary reveal. Nothing is revealed while the feed is
   // asked, so no other item flashes in the mini-bar and only one stream plays.
+  //
+  // A MOMENT LINK beats it (`isMomentLink`): `?episode=…&t=90` opened in the
+  // same tab inside the window is the listener starting something else, not a
+  // refresh. <HomePage> plays the link only while nothing is current, so the
+  // live item, whose feed often answered first, used to win.
   useNowPlaying();
   useEffect(() => {
     const reveal = () => {
       useApp.getState().revealNowPlaying();
       useApp.getState().revealQueue();
     };
-    const live = storage.liveRefresh.get();
+    const live = isMomentLink(LOAD_SEARCH) ? null : storage.liveRefresh.get();
     if (!live) { reveal(); return; }
     let cancelled = false;
     void loadEpisodeFromFeed(live.feedId, live.guid).then((r) => {
@@ -1996,7 +2011,10 @@ export function Player() {
   // A rebuffer hold (B) plays on by itself, so it asks the listener to wait
   // instead. Kept short: at 390 px the line shows about 23 characters, and
   // "resumes by itself" was cut to "resumes b…" (the review of #814).
-  const stallLine = liveHolding ? '⋯ buffering — wait' : '⋯ buffering — press play to retry';
+  // "press play", not the old "press play to retry": the play-source mark
+  // (#677) took 20 px of the line, and the long form was cut at 640 px as well
+  // as at 390 (218 px of text in a 211 px box, e2e:minibar, 2026-12-10).
+  const stallLine = liveHolding ? '⋯ buffering — wait' : '⋯ buffering — press play';
   const miniChapter = !miniStalled ? activeChapter?.title : undefined;
   // Below `sm:` the `N s behind` of <LiveEdge> folds into this line, the way
   // the buffering line does: at 390 px the row held `● LIVE 7 s behind
@@ -2324,7 +2342,7 @@ export function Player() {
             onEnded={() => { forgetRestoreBaseline(); setPlaying(false); setPlayerExpanded(false); }}
             // THIS IS WHERE A LIVE-STREAM RECONNECT BECOMES VISIBLE, and the
             // ordinary rebuffer must stay distinguishable from it. `stalled`
-            // alone is the mini-bar's "⋯ buffering — press play to retry"; only
+            // alone is the mini-bar's "⋯ buffering — press play"; only
             // a reconnect that is actually armed has a sentence parked in
             // `reconnectMsg`, so a normal buffer dip still says nothing about
             // the stream being unreachable.
@@ -2480,7 +2498,7 @@ export function Player() {
         {/* Tighter padding and gap below sm:. At 390px the row has 358px to
             divide and every px of it is contested — art, title, seek bar and
             controls. gap-4 twice plus px-4 spent 64px of that on nothing. */}
-        <div className="max-w-7xl mx-auto px-3 sm:px-4 py-3 flex items-center gap-3 sm:gap-4">
+        <div className="max-w-7xl mx-auto px-safe [--px-floor:0.75rem] sm:[--px-floor:1rem] py-3 flex items-center gap-3 sm:gap-4">
           {isVideo ? (
             <div className="w-12 h-12 flex-shrink-0 bg-black overflow-hidden border border-bone/20">
               {videoNode && !playerExpanded && <OutPortal node={videoNode} />}
@@ -2528,6 +2546,7 @@ export function Player() {
             {/* `-my-1 py-1` grows the target past 24px (WCAG 2.5.8) without
                 moving the row: the margin gives back what the padding takes. */}
             <button
+              ref={miniTitleRef}
               type="button"
               className="block w-full -my-1 py-1 text-left text-sm font-display leading-tight truncate"
               aria-label={`Open fullscreen player: ${episode.title}`}
@@ -2708,6 +2727,7 @@ export function Player() {
         }
         onClose={closePlayer}
         onBoost={openBoost}
+        returnFocusRef={miniTitleRef}
       />
 
       {boostShown && (
