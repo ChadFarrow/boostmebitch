@@ -95,7 +95,7 @@ export function AppHeader({ onHome }: { onHome?: () => void }) {
       </span>
     </>
   );
-  const wordmarkClass = 'flex items-center gap-2 min-w-0 hover:opacity-80 transition';
+  const wordmarkClass = 'hit-44 flex items-center gap-2 min-w-0 hover:opacity-80 transition';
 
   // SOLID `bg-ink`, no `backdrop-blur` (Chad, 2026-12-05: "that should be solid
   // across the top"). It was `bg-ink/90 backdrop-blur`, and the page photo in
@@ -111,7 +111,7 @@ export function AppHeader({ onHome }: { onHome?: () => void }) {
           sub-pixel shortfall eats three characters, not a hair. Between two
           items this is worth 4px; the chip gives back the rest by shedding its
           word and count below sm:. Unchanged from sm: up. */}
-      <div className="max-w-7xl mx-auto px-4 py-4 flex items-center gap-1 sm:gap-4">
+      <div className="max-w-7xl mx-auto px-safe py-4 flex items-center gap-1 sm:gap-4">
         {/* A button on the home page, because "home" there means clearing the
             search and the selection in place — a <Link href="/"> would leave
             all of it standing.

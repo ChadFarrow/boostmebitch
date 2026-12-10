@@ -226,6 +226,7 @@ import { LiveEdge } from './player/live-edge';
 import { VolumeControl } from './player/volume-control';
 import { LiveChatPager, type LivePagerPage } from './player/live-chat-pager';
 import { useFollowActiveRow } from './player/use-follow-active-row';
+import { usePlayerDialog } from './player/use-player-dialog';
 import { IRC_GATEWAY_URL, ircChannelFor, ircGatewayOk } from '@/lib/irc/shows';
 import { livePlayedSnapshot, subscribeLivePlayed } from '@/lib/live-played';
 
@@ -630,6 +631,7 @@ export function FullscreenPlayer({
   songLyrics,
   onClose,
   onBoost,
+  returnFocusRef,
 }: {
   open: boolean;
   duration: number;
@@ -692,6 +694,8 @@ export function FullscreenPlayer({
   songLyrics: SongLyrics | null;
   onClose: () => void;
   onBoost: () => void;
+  /** Where focus goes when the player closes: the mini-bar title that opens it. See `usePlayerDialog`. */
+  returnFocusRef?: RefObject<HTMLElement | null>;
 }) {
   // Per-field selectors (see the note in player.tsx) — a bare useApp() here
   // re-renders the whole fullscreen surface on every unrelated store write.
@@ -823,6 +827,11 @@ export function FullscreenPlayer({
   // below for why the subtree is gated on this rather than on `open`.
   const [everOpened, setEverOpened] = useState(false);
   useEffect(() => { if (open) setEverOpened(true); }, [open]);
+
+  // A modal dialog while open: role, name, the page behind it inert, focus in
+  // and back out, Escape. See the hook.
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  usePlayerDialog({ open, ready: everOpened, rootRef: dialogRef, returnRef: returnFocusRef, onClose });
 
   // Collapsing the player while the stage is fullscreen would leave a top-layer
   // video covering the whole app with no way back — the overlay it belongs to is
@@ -1727,8 +1736,16 @@ export function FullscreenPlayer({
       // blame. `visibility` is in the transition list so the slide-out is still
       // seen: CSS keeps a visible→hidden transition visible for its whole
       // duration and flips at the end, while hidden→visible shows immediately.
-      className={`fixed inset-x-0 top-0 h-[100dvh] z-50 flex flex-col bg-ink transition-[transform,visibility] duration-300 ease-in-out ${open ? 'translate-y-0 visible' : 'translate-y-full invisible pointer-events-none'}`}
+      className={`fixed inset-x-0 top-0 h-[100dvh] z-50 flex flex-col bg-ink transition-[transform,visibility] duration-300 ease-in-out outline-none ${open ? 'translate-y-0 visible' : 'translate-y-full invisible pointer-events-none'}`}
       style={{ paddingTop: 'env(safe-area-inset-top)', paddingBottom: 'env(safe-area-inset-bottom)' }}
+      // The dialog while open: see `usePlayerDialog` for the role, the name,
+      // `tabIndex` (focus lands here) and `data-fullscreen-player`.
+      ref={dialogRef}
+      data-fullscreen-player
+      role={open ? 'dialog' : undefined}
+      aria-modal={open ? true : undefined}
+      aria-label={open ? 'Now playing' : undefined}
+      tabIndex={-1}
     >
       {/* MOUNT GATE. "Closed" here is a CSS transform, not an unmount, so this
           whole subtree used to be live whenever an episode was loaded — and it

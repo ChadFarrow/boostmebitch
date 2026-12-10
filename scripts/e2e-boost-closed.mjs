@@ -168,14 +168,14 @@ async function go(guid, nextMode = {}, seed = null) {
   await wait(800);
   await js(`(() => { localStorage.clear(); sessionStorage.clear(); ${seed ?? ''}; return 1; })()`);
   await send('Page.navigate', { url: `${APP}/?podcast=${guid}` });
-  return until(`!!document.querySelector('li button[aria-label="Play"]')`, 45000);
+  return until(`!!document.querySelector('li button[data-row-play][aria-label^="Play "]')`, 45000);
 }
 // The first ordinary episode: Bowl After Bowl lists its next LIVE show first,
 // and a pending live item does not play.
 const playFirst = async () => {
   await js(`[...document.querySelectorAll('li')]
-    .find((li) => li.querySelector('button[aria-label="Play"]') && !/PENDING|LIVE/.test(li.innerText))
-    .querySelector('button[aria-label="Play"]').click()`);
+    .find((li) => li.querySelector('button[data-row-play][aria-label^="Play "]') && !/PENDING|LIVE/.test(li.innerText))
+    .querySelector('button[data-row-play][aria-label^="Play "]').click()`);
   return until(`(() => { const a = document.querySelector('${MINI_BAR} audio'); return !!a && a.src.startsWith(${JSON.stringify(HOST)}) && !a.paused; })()`, 15000);
 };
 const MINI_BOOST = `[...document.querySelectorAll('${MINI_BAR} button.btn-bolt')].at(-1)`;
@@ -184,7 +184,7 @@ const MINI_BOOST = `[...document.querySelectorAll('${MINI_BAR} button.btn-bolt')
 const FULL_ROOT = `document.querySelector('button[aria-label="Close fullscreen player"]')?.closest('.z-50')`;
 const FULL_BOOST = `[...(${FULL_ROOT}?.querySelectorAll('button.btn-bolt') ?? [])].find((b) => /BOOST/.test(b.textContent))`;
 const fullOpen = `(() => { const c = document.querySelector('button[aria-label="Close fullscreen player"]'); return !!c && getComputedStyle(c).visibility === 'visible' && c.getBoundingClientRect().top >= 0 && c.getBoundingClientRect().top < innerHeight; })()`;
-const modalOpen = `!!document.querySelector('[role="dialog"][aria-modal="true"]')`;
+const modalOpen = `!!document.querySelector('[role="dialog"][aria-modal="true"]:not([data-fullscreen-player])')`;
 const openFull = async () => {
   await js(`document.querySelector('${MINI_BAR} button[aria-label^="Open fullscreen player"]').click()`);
   const ok = await until(fullOpen, 5000);

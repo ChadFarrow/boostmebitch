@@ -191,10 +191,10 @@ async function go(path, seed = '') {
   await send('Page.navigate', { url: `${APP}${path}` });
 }
 const playFirst = async () => {
-  await until(`!!document.querySelector('li button[aria-label="Play"]')`, 45000);
+  await until(`!!document.querySelector('li button[data-row-play][aria-label^="Play "]')`, 45000);
   await js(`[...document.querySelectorAll('li')]
-    .find((li) => li.querySelector('button[aria-label="Play"]') && !/PENDING|LIVE/.test(li.innerText))
-    .querySelector('button[aria-label="Play"]').click()`);
+    .find((li) => li.querySelector('button[data-row-play][aria-label^="Play "]') && !/PENDING|LIVE/.test(li.innerText))
+    .querySelector('button[data-row-play][aria-label^="Play "]').click()`);
   return until(`(() => { const a = document.querySelector('${MINI_BAR} audio'); return !!a && a.src.startsWith(${JSON.stringify(HOST)}) && !a.paused; })()`, 15000);
 };
 const MINI_BOOST = `[...document.querySelectorAll('${MINI_BAR} button.btn-bolt')].at(-1)`;
@@ -202,7 +202,7 @@ const FULL_ROOT = `document.querySelector('button[aria-label="Close fullscreen p
 const FULL_BOOST = `[...(${FULL_ROOT}?.querySelectorAll('button.btn-bolt') ?? [])].find((b) => /BOOST/.test(b.textContent))`;
 const fullOpen = `(() => { const c = document.querySelector('button[aria-label="Close fullscreen player"]'); return !!c && getComputedStyle(c).visibility === 'visible' && c.getBoundingClientRect().top >= 0 && c.getBoundingClientRect().top < innerHeight; })()`;
 
-const DIALOGS = `[...document.querySelectorAll('[role="dialog"][aria-modal="true"]')]`;
+const DIALOGS = `[...document.querySelectorAll('[role="dialog"][aria-modal="true"]:not([data-fullscreen-player])')]`;
 const dialogCount = () => js(`${DIALOGS}.length`);
 const WALLET_STAMP = '⚡ LIGHTNING WALLET';
 /** What is stacked, top last, and whether a tap in the middle of the screen lands in the top one. */

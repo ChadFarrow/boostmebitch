@@ -98,8 +98,8 @@ function helpers(page) {
   };
   const playShow = async (guid) => {
     await go(`${APP}/?podcast=${guid}`);
-    if (!await until(`!!document.querySelector('li button[aria-label="Play"]:not([disabled])')`, 30000)) return { rate: null, why: 'no playable row' };
-    return pressAndPlay(`(() => { const b = document.querySelector('li button[aria-label="Play"]:not([disabled])'); b?.click(); return !!b; })()`);
+    if (!await until(`!!document.querySelector('li button[data-row-play][aria-label^="Play "]:not([disabled])')`, 30000)) return { rate: null, why: 'no playable row' };
+    return pressAndPlay(`(() => { const b = document.querySelector('li button[data-row-play][aria-label^="Play "]:not([disabled])'); b?.click(); return !!b; })()`);
   };
   return { send, js, until, go, rateNow, srcNow, stored, chipTo, pressAndPlay, playShow, playing };
 }
@@ -132,11 +132,11 @@ if (want('1')) {
   t.equal('precondition: A=1.5, B=1, no global', s, { [`bmb:playback_rate:${SHOW_A}`]: '1.5', [`bmb:playback_rate:${SHOW_B}`]: '1' });
 
   await h.go(`${APP}/?playlist=${encodeURIComponent(LIST_URL)}`);
-  const rowsUp = await h.until(`document.querySelectorAll('li button[aria-label="Play"]').length > 3`, 60000);
+  const rowsUp = await h.until(`document.querySelectorAll('li button[data-row-play][aria-label^="Play "]').length > 3`, 60000);
   t.ok('the Small Group Shows playlist lists its rows', rowsUp);
   const row = (title) => `(() => {
-    const li = [...document.querySelectorAll('li')].find((x) => x.textContent.includes(${JSON.stringify(title)}) && x.querySelector('button[aria-label="Play"], button[aria-label="Resume"]'));
-    const b = li?.querySelector('button[aria-label="Play"], button[aria-label="Resume"]'); b?.click(); return !!b; })()`;
+    const li = [...document.querySelectorAll('li')].find((x) => x.textContent.includes(${JSON.stringify(title)}) && x.querySelector('button[data-row-play][aria-label^="Play "], button[data-row-play][aria-label^="Resume "]'));
+    const b = li?.querySelector('button[data-row-play][aria-label^="Play "], button[data-row-play][aria-label^="Resume "]'); b?.click(); return !!b; })()`;
 
   expectPlay('playlist row "Episode 465" (Bowl After Bowl)', await h.pressAndPlay(row('Episode 465')), 1.5);
   t.ok('chip: the row to 1.75×', await h.chipTo(1.75));
@@ -185,12 +185,12 @@ if (want('1b')) {
   await h.go(`${APP}/privacy`);
   await h.js(`(() => { localStorage.clear(); localStorage.setItem('bmb:playback_rate:${SHOW_A}', '1.5'); return true; })()`);
   await h.go(`${APP}/?playlist=${encodeURIComponent(LIST_URL)}`);
-  t.ok('the playlist lists its rows', await h.until(`document.querySelectorAll('li button[aria-label="Play"]').length > 3`, 60000));
+  t.ok('the playlist lists its rows', await h.until(`document.querySelectorAll('li button[data-row-play][aria-label^="Play "]').length > 3`, 60000));
   const rewritten = await h.js('window.__rewritten');
   t.ok('the container was given its podcastGuid', rewritten > 0, `rewritten ${rewritten}`);
   const row = (title) => `(() => {
-    const li = [...document.querySelectorAll('li')].find((x) => x.textContent.includes(${JSON.stringify(title)}) && x.querySelector('button[aria-label="Play"], button[aria-label="Resume"]'));
-    const b = li?.querySelector('button[aria-label="Play"], button[aria-label="Resume"]'); b?.click(); return !!b; })()`;
+    const li = [...document.querySelectorAll('li')].find((x) => x.textContent.includes(${JSON.stringify(title)}) && x.querySelector('button[data-row-play][aria-label^="Play "], button[data-row-play][aria-label^="Resume "]'));
+    const b = li?.querySelector('button[data-row-play][aria-label^="Play "], button[data-row-play][aria-label^="Resume "]'); b?.click(); return !!b; })()`;
   expectPlay('row "Episode 465" plays at Bowl After Bowl\'s 1.5×, not the global 1×', await h.pressAndPlay(row('Episode 465')), 1.5);
   t.ok('chip: the row to 2×', await h.chipTo(2));
   const s = await h.stored();
