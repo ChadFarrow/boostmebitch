@@ -33,8 +33,12 @@
 //      --load-extension, and that CDP call needs --remote-debugging-pipe). Its
 //      provider, injected as `<script src="chrome-extension://…">` the way
 //      NIP-07 and WebLN extensions inject `window.nostr` and `window.webln`,
-//      runs; a provider injected as an INLINE script does not. Chrome only:
-//      Firefox and Safari extensions were not measured.
+//      runs. A provider injected as an INLINE script does not run either way:
+//      Chrome holds an inline script that an MV3 content script inserts to the
+//      extension's own isolated-world policy, whatever the page's policy is
+//      (measured on main: the same refusal, logged against that policy). So
+//      this check pins Chrome, not us. Chrome only: Firefox and Safari
+//      extensions were not measured.
 //
 // The page reads public relays and Podcast Index through the app, as a
 // signed-out visitor does; nothing is signed or published, and Google's
@@ -288,7 +292,8 @@ console.log('--- 6. an extension provider (Chrome) ---');
     const r = await call('Runtime.evaluate', { expression: 'JSON.stringify({ src: window.__extSrc ?? 0, inline: window.__extInline ?? 0, nostr: typeof window.nostr })', returnByValue: true }, sessionId);
     const seen = JSON.parse(r.result?.result?.value ?? '{}');
     t.ok('a provider injected as <script src="chrome-extension://…"> runs, and window.nostr is there', seen.src === 1 && seen.nostr === 'object', JSON.stringify(seen));
-    t.equal('a provider injected as an inline script does not run', seen.inline, 0);
+    // Not a test of this policy: Chrome refuses it on main too (see the header).
+    t.equal("a provider injected as an inline script does not run (Chrome's own MV3 policy, on main too)", seen.inline, 0);
     await call('Browser.close');
   } finally {
     await new Promise((resolve) => { if (chrome.exitCode !== null) resolve(); else chrome.on('exit', resolve); setTimeout(resolve, 5000); });
