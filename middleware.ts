@@ -87,12 +87,15 @@ export const config = {
     {
       // HTML pages only. Not: API routes, Next's own files, the feed files,
       // .well-known, and any path whose last segment has a dot (sw.js,
-      // manifest.json, icons, robots.txt). A prefetch needs no nonce.
+      // manifest.json, icons, robots.txt). Those get next.config.mjs's
+      // header, whose `script-src 'none'` is what makes skipping them safe: a
+      // 404 there renders the whole app, and with no script policy it ran.
+      // The router's RSC prefetch is a payload, not a document, so it needs no
+      // nonce. A document prefetch (`Purpose: prefetch`) is NOT skipped: a
+      // browser that later shows that document would show it under
+      // `script-src 'none'`, a page that never hydrates.
       source: '/((?!api/|_next/|feeds/|\\.well-known/|[^?]*\\.[^/?]+$).*)',
-      missing: [
-        { type: 'header', key: 'next-router-prefetch' },
-        { type: 'header', key: 'purpose', value: 'prefetch' },
-      ],
+      missing: [{ type: 'header', key: 'next-router-prefetch' }],
     },
   ],
 };

@@ -164,10 +164,26 @@ const nextConfig = {
           },
           // The policy for every path that is NOT an HTML page of the app:
           // API routes, Next's files, feeds, /sw.js, .well-known. The pages
-          // get theirs from middleware.ts, which adds the script-src (a nonce
+          // get theirs from middleware.ts, which sets the script-src (a nonce
           // per request, 'strict-dynamic') and repeats these four directives,
           // and its header replaces this one, so a page carries ONE policy
-          // (`e2e:csp` reads the raw headers). Keep the four in step.
+          // (`e2e:csp` reads the raw headers on `next start`; on Vercel, one
+          // CSP line per page was read on the preview with curl). Keep the
+          // four in step.
+          //
+          // `script-src 'none'` HERE IS LOAD-BEARING. A missing path that the
+          // middleware skips (`/index.html`, `/x.png`, `/api/x`, `/feeds/x`)
+          // still renders app/not-found.tsx inside the root layout — the
+          // player, the dock, the wallet host — and its links are client
+          // transitions. Without a script-src here, one crafted link loaded the
+          // whole app with no script policy and kept the user in that document
+          // while they signed in and opened the wallet. With 'none' that 404
+          // runs no script, its links are plain navigations onto a page that
+          // has a nonce, and nothing that is not an HTML page needs script:
+          // JSON, images, RSS and RSC payloads ignore a document policy, and
+          // /sw.js calls no importScripts (`e2e:csp` checks it still
+          // registers). If the middleware's header ever stops replacing this
+          // one on pages, this line blocks every page: read the raw headers.
           //
           // The four cost nothing and close real injection vectors: base-uri
           // stops a <base> tag from repointing every relative URL, object-src
@@ -182,7 +198,7 @@ const nextConfig = {
           {
             key: 'Content-Security-Policy',
             value:
-              "base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'",
+              "script-src 'none'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'",
           },
         ],
       },

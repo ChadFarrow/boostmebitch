@@ -12,7 +12,8 @@
 //      'wasm-unsafe-eval', and no 'unsafe-inline' or 'unsafe-eval'; every
 //      <script> tag in the HTML carries that nonce. A path that is not a page
 //      (/sw.js, /manifest.json, /.well-known/nostr.json) keeps one policy,
-//      next.config.mjs's, with no script-src.
+//      next.config.mjs's, with script-src 'none'; so does a 404 the middleware
+//      skips (/index.html, /x.png, /api/nope, /feeds/nope, /.well-known/nope).
 //   2. Injection through a DOM sink, the way a hostile show note or note body
 //      would arrive — NOT through CDP, whose own evaluation ignores the page's
 //      CSP: an `<img onerror=…>` written with insertAdjacentHTML does not run,
@@ -28,6 +29,10 @@
 //      the sign-in menu loads Google Identity Services with no violation.
 //   5. A sweep of every page of the app: no `securitypolicyviolation` event,
 //      and the page hydrates (React's marker is on its controls).
+//   5b. A 404 the middleware skips renders the app shell but never hydrates,
+//      an injected handler there does not run, and its home link is a full
+//      navigation onto a page that has a nonce. On the first version of this
+//      branch it hydrated, ran the handler and stayed in the same document.
 //   6. A browser extension: a test extension written to a temp folder and
 //      loaded by CDP `Extensions.loadUnpacked` (branded Chrome ignores
 //      --load-extension, and that CDP call needs --remote-debugging-pipe). Its
@@ -64,6 +69,9 @@ const PAGES = [
   `/npub/${nip19.npubEncode(getPublicKey(generateSecretKey()))}`, '/no-such-page', // a throwaway npub
 ];
 const NOT_PAGES = ['/sw.js', '/manifest.json', '/.well-known/nostr.json'];
+// Missing paths the middleware skips. Each still renders app/not-found.tsx in
+// the root layout (the whole app shell), so each must run no script at all.
+const SKIPPED_404 = ['/index.html', '/x.png', '/api/nope', '/feeds/nope', '/.well-known/nope'];
 
 /** GET with the raw header list, so two CSP headers count as two. */
 function rawGet(path) {
@@ -103,8 +111,13 @@ for (const path of PAGES) {
 t.equal('a new nonce on every request', seenNonces.size, PAGES.length);
 for (const path of NOT_PAGES) {
   const r = await rawGet(path);
-  t.ok(`${path}: one policy, next.config.mjs's, with no script-src`, r.csp.length === 1 && !/script-src/.test(r.csp[0] ?? '') && /form-action 'self'/.test(r.csp[0] ?? ''),
+  t.ok(`${path}: one policy, next.config.mjs's, with script-src 'none'`, r.csp.length === 1 && scriptSrc(r.csp[0] ?? '').join(' ') === "'none'" && /form-action 'self'/.test(r.csp[0] ?? ''),
     JSON.stringify(r.csp));
+}
+for (const path of SKIPPED_404) {
+  const r = await rawGet(path);
+  t.ok(`${path}: a 404 the middleware skips carries one policy with script-src 'none'`, r.status === 404 && r.csp.length === 1 && scriptSrc(r.csp[0] ?? '').join(' ') === "'none'",
+    JSON.stringify({ status: r.status, csp: r.csp }));
 }
 
 // ---- the browser ------------------------------------------------------------------
@@ -239,6 +252,38 @@ for (const path of PAGES) {
   t.ok(`${path}: no violation, and React hydrated`, Array.isArray(v) && v.length === 0 && hydrated === true, JSON.stringify({ violations: v, hydrated }));
 }
 t.ok('no uncaught exception that names the policy', !errors.some((e) => /Content Security Policy|unsafe-eval|unsafe-inline/i.test(String(e))), JSON.stringify(errors.slice(0, 5)));
+
+// ---- 5b. a 404 the middleware skips --------------------------------------------------
+// The attack the fallback closes: a crafted link to a skipped path loads the
+// whole app shell, and its links are client transitions, so with no script
+// policy the user stayed in that document for the session. Under
+// `script-src 'none'` it never hydrates, injected markup runs nothing, and its
+// home link is a plain navigation onto a page that has a nonce.
+console.log("--- 5b. a 404 the middleware skips runs no script ---");
+for (const path of ['/index.html', '/api/nope']) {
+  await open(path);
+  const hydrated = await js(`[...document.querySelectorAll('button, a')].some((el) => Object.keys(el).some((k) => k.startsWith('__reactFiber$')))`);
+  await js(`(() => {
+    window.__pwned404 = 0;
+    document.body.insertAdjacentHTML('beforeend', '<img alt="" src="/__csp_probe_missing.png" onerror="window.__pwned404 = 1">');
+    return 1;
+  })()`);
+  await wait(1500);
+  const pwned = await js('window.__pwned404');
+  t.ok(`${path}: the app shell renders but never hydrates, and an injected handler does not run`, hydrated === false && pwned === 0, JSON.stringify({ hydrated, pwned }));
+}
+{
+  // Still on /api/nope: its home link must leave this document.
+  await js('window.__sameDocument = 1');
+  const clicked = await js(`(() => { const a = [...document.querySelectorAll('a')].find((x) => /back to home/i.test(x.textContent)); if (!a) return false; a.click(); return true; })()`);
+  await until(`location.pathname === '/' && document.readyState === 'complete'`, 30000);
+  await wait(2500);
+  const after = JSON.parse(await js(`JSON.stringify({
+    same: window.__sameDocument ?? 0,
+    hydrated: [...document.querySelectorAll('button, a')].some((el) => Object.keys(el).some((k) => k.startsWith('__reactFiber$'))),
+  })`));
+  t.ok("its home link is a full navigation onto a page with a nonce, where React hydrates", clicked && after.same === 0 && after.hydrated === true, JSON.stringify({ clicked, ...after }));
+}
 
 await browser.close();
 
