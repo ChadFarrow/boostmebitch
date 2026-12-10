@@ -241,6 +241,9 @@ export function Player() {
   const musicHold = useApp((s) => s.musicHold);
   const audio = useRef<HTMLAudioElement | null>(null);
   const video = useRef<HTMLVideoElement | null>(null);
+  // The mini-bar title: focus comes back here when the fullscreen player
+  // closes (`usePlayerDialog`), the control that opened it.
+  const miniTitleRef = useRef<HTMLButtonElement | null>(null);
   const [duration, setDuration] = useState(0);
   // What the BOOST modal was opened for, taken at the press — null while it is
   // closed. NOT `current` alone, which moves on by itself: a list that plays as
@@ -2480,7 +2483,7 @@ export function Player() {
         {/* Tighter padding and gap below sm:. At 390px the row has 358px to
             divide and every px of it is contested — art, title, seek bar and
             controls. gap-4 twice plus px-4 spent 64px of that on nothing. */}
-        <div className="max-w-7xl mx-auto px-3 sm:px-4 py-3 flex items-center gap-3 sm:gap-4">
+        <div className="max-w-7xl mx-auto px-safe [--px-floor:0.75rem] sm:[--px-floor:1rem] py-3 flex items-center gap-3 sm:gap-4">
           {isVideo ? (
             <div className="w-12 h-12 flex-shrink-0 bg-black overflow-hidden border border-bone/20">
               {videoNode && !playerExpanded && <OutPortal node={videoNode} />}
@@ -2528,6 +2531,7 @@ export function Player() {
             {/* `-my-1 py-1` grows the target past 24px (WCAG 2.5.8) without
                 moving the row: the margin gives back what the padding takes. */}
             <button
+              ref={miniTitleRef}
               type="button"
               className="block w-full -my-1 py-1 text-left text-sm font-display leading-tight truncate"
               aria-label={`Open fullscreen player: ${episode.title}`}
@@ -2708,6 +2712,7 @@ export function Player() {
         }
         onClose={closePlayer}
         onBoost={openBoost}
+        returnFocusRef={miniTitleRef}
       />
 
       {boostShown && (

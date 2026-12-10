@@ -865,7 +865,7 @@ export function HomePage({ tab }: { tab?: DetailTab } = {}) {
           the three words and their margin cost ~180px above every show and
           episode, and the search box below is the part still in use there. */}
       {!tab && (
-      <section className={`max-w-7xl mx-auto px-4 pt-10 pb-6 ${drilledIn ? 'lg:pt-6' : ''}`}>
+      <section className={`max-w-7xl mx-auto px-safe pt-10 pb-6 ${drilledIn ? 'lg:pt-6' : ''}`}>
         {/* An <h1>: this is the home page's one top-level heading, and every
             other route has one. The document outline started at level 2 here
             (with the wordmark a <button>), so a screen reader's heading list
@@ -948,7 +948,7 @@ export function HomePage({ tab }: { tab?: DetailTab } = {}) {
           2026-12-08: "We could close that gap between search and the Nostr
           feed"). */}
       {(drilledIn || showLeftRightLayout) && (
-      <section className={`max-w-7xl mx-auto px-4 ${tab ? 'pt-6' : 'pt-2'}`}>
+      <section className={`max-w-7xl mx-auto px-safe ${tab ? 'pt-6' : 'pt-2'}`}>
         {/* The sync notice sits in the hero on `/`; a detail route has none,
             and its hearts are on this page. */}
         {tab && (
@@ -987,7 +987,7 @@ export function HomePage({ tab }: { tab?: DetailTab } = {}) {
             {backTarget ? (
               <Link
                 href={backTarget.path}
-                className="btn-ghost text-xs mb-3 w-fit"
+                className="btn-ghost hit-44 text-xs mb-3 w-fit"
                 aria-label="Back"
                 onClick={(e) => {
                   if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
@@ -999,7 +999,7 @@ export function HomePage({ tab }: { tab?: DetailTab } = {}) {
             ) : (
               <button
                 onClick={() => backOr(NO_SELECTION, () => setSelected(null))}
-                className="btn-ghost text-xs mb-3"
+                className="btn-ghost hit-44 text-xs mb-3"
                 aria-label="Back"
               >
                 ← back to results
@@ -1131,7 +1131,7 @@ export function HomePage({ tab }: { tab?: DetailTab } = {}) {
           above the search (mt-8). Under results or an open episode it keeps
           pt-12. */}
       {!tab && entryResolved && !inDetailView && (
-        <section className={`max-w-7xl mx-auto px-4 ${drilledIn || showLeftRightLayout ? 'pt-12' : 'pt-2'}`}>
+        <section className={`max-w-7xl mx-auto px-safe ${drilledIn || showLeftRightLayout ? 'pt-12' : 'pt-2'}`}>
           <GlobalNostrFeed />
         </section>
       )}

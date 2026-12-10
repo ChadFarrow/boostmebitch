@@ -187,13 +187,13 @@ async function freshBrowser() {
     Storage.prototype.removeItem = function (k) { if (k === 'bmb:npub' && this === window.localStorage) window.__signedOutAt = Date.now(); return rm.call(this, k); };
     window.__sawSaving = false;
     new MutationObserver(() => {
-      if ([...document.querySelectorAll('[role="dialog"]')].some((d) => d.textContent.includes('Still saving'))) window.__sawSaving = true;
+      if ([...document.querySelectorAll('[role="dialog"]:not([data-fullscreen-player])')].some((d) => d.textContent.includes('Still saving'))) window.__sawSaving = true;
     }).observe(document, { childList: true, subtree: true });
   })();` });
 }
 
 // ---- the page --------------------------------------------------------------
-const TRIGGER = `[...document.querySelectorAll('button[aria-haspopup="menu"]')].find((b) => /^Account:/.test(b.getAttribute('aria-label') || '') && !b.closest('[role="dialog"]'))`;
+const TRIGGER = `[...document.querySelectorAll('button[aria-haspopup="menu"]')].find((b) => /^Account:/.test(b.getAttribute('aria-label') || '') && !b.closest('[role="dialog"]:not([data-fullscreen-player])'))`;
 // The account menu: "Sign out" on its first screen, "← Account" on the others.
 const MENU = `[...document.querySelectorAll('[role="menu"]')].find((m) => /sign out/i.test(m.innerText || '') || !!m.querySelector('[data-menu-back]'))`;
 const signedIn = () => js(`localStorage.getItem('bmb:npub')`);
@@ -213,13 +213,13 @@ const openMenu = `() => ${MENU} ? document.createElement('i') : ${TRIGGER}`;
 // "Muted accounts" screen, so this step presses "← Account" first and waits.
 const signOutBtn = `() => { const back = ${MENU}?.querySelector('[data-menu-back]'); if (back) { back.click(); return null; }
   return [...(${MENU}?.querySelectorAll('button') ?? [])].find((b) => /^sign out$/i.test(b.textContent.trim())); }`;
-const DIALOG = `[...document.querySelectorAll('[role="dialog"]')].find((d) => d.textContent.includes('Still saving'))`;
+const DIALOG = `[...document.querySelectorAll('[role="dialog"]:not([data-fullscreen-player])')].find((d) => d.textContent.includes('Still saving'))`;
 const dialogBtn = (label) => `() => [...(${DIALOG}?.querySelectorAll('button') ?? [])].find((b) => b.textContent.trim() === ${JSON.stringify(label)})`;
 const signInMenu = `() => [...document.querySelectorAll('button[aria-haspopup="menu"]')].find((b) => b.textContent.trim().startsWith('Sign in'))`;
 const nostrRow = `() => [...document.querySelectorAll('[role="menuitem"]')].find((b) => b.textContent.includes('Sign in with Nostr'))`;
 const extensionRow = `() => [...document.querySelectorAll('button')].find((b) => b.textContent.includes('Browser Extension'))`;
 const SIGN_IN = [signInMenu, nostrRow, extensionRow];
-const savingDialogs = () => js(`[...document.querySelectorAll('[role="dialog"]')].filter((d) => d.textContent.includes('Still saving')).length`);
+const savingDialogs = () => js(`[...document.querySelectorAll('[role="dialog"]:not([data-fullscreen-player])')].filter((d) => d.textContent.includes('Still saving')).length`);
 // The whole top row of the player: the ⌄ sits in its left cluster (UI review, 2026-12-08).
 const BAR = `document.querySelector('[aria-label="Close fullscreen player"]')?.parentElement?.parentElement`;
 const npTrigger = `() => ${BAR}?.querySelector('button[aria-haspopup="menu"][aria-label^="Account:"]')`;
@@ -468,7 +468,7 @@ if (want(8)) {
   await openPlayer();
   await press([npTrigger, npSignOut]);
   t.ok('the player\'s menu asks too', await until2(async () => (await savingDialogs()) === 2, 3000));
-  await press([`() => [...([...document.querySelectorAll('[role="dialog"]')].filter((d) => d.textContent.includes('Still saving')).at(-1)?.querySelectorAll('button') ?? [])].find((b) => b.textContent.trim() === 'Sign out anyway')`]);
+  await press([`() => [...([...document.querySelectorAll('[role="dialog"]:not([data-fullscreen-player])')].filter((d) => d.textContent.includes('Still saving')).at(-1)?.querySelectorAll('button') ?? [])].find((b) => b.textContent.trim() === 'Sign out anyway')`]);
   t.ok('A is signed out from the player', await until2(async () => !(await signedIn()), 3000));
   t.equal('the header\'s question for A closed with it', await savingDialogs(), 0);
   active = B;

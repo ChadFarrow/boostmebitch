@@ -315,10 +315,10 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
   };
 ` });
 const WALLET_BTN = `${BAR}?.querySelector('button[aria-label="Manage Lightning wallet"]')`;
-const DIALOG = `[...document.querySelectorAll('[role="dialog"]')].at(-1)`;
+const DIALOG = `[...document.querySelectorAll('[role="dialog"]:not([data-fullscreen-player])')].at(-1)`;
 // #617: a modal steps back off its history entry one task after it closes, and
 // a modal opened inside that moment is closed by the step. Wait it out.
-const NO_MODAL = `!document.querySelector('[role="dialog"]') && !(history.state?.bmbModals ?? []).length`;
+const NO_MODAL = `!document.querySelector('[role="dialog"]:not([data-fullscreen-player])') && !(history.state?.bmbModals ?? []).length`;
 const PLAYER_OPEN = `(() => { const x = document.querySelector('[aria-label="Close fullscreen player"]'); return !!x && getComputedStyle(x).visibility !== 'hidden'; })()`;
 await signedInPlayerOpen(async () => {
   await until(`!!document.querySelector('button[aria-label="Connect Lightning wallet"]')`, 15000);
@@ -329,7 +329,7 @@ await signedInPlayerOpen(async () => {
 });
 t.ok('the bar shows the balance as a wallet button', await until(`/2,169/.test(${WALLET_BTN}?.textContent ?? '')`, 15000), await js(`${BAR}?.textContent`));
 await js(`${WALLET_BTN}.click()`);
-t.ok('a press opens the wallet', await until(`!!document.querySelector('[role="dialog"]')`, 5000));
+t.ok('a press opens the wallet', await until(`!!document.querySelector('[role="dialog"]:not([data-fullscreen-player])')`, 5000));
 await wait(800); // past any history step: the modal must still be there
 const w = JSON.parse(await js(`JSON.stringify((() => { const d = ${DIALOG}; if (!d) return null; const r = d.getBoundingClientRect();
   const hit = document.elementFromPoint(r.left + r.width / 2, r.top + Math.min(60, r.height / 2));
