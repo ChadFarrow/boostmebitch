@@ -70,8 +70,10 @@ function helpers(page) {
   const playing = `(() => { const a = document.querySelector('audio'); return !!a && a.readyState >= 1 && !a.paused; })()`;
   const rateNow = () => js(`document.querySelector('audio')?.playbackRate ?? null`);
   const srcNow = () => js(`(() => { const a = document.querySelector('audio'); return a ? (a.currentSrc || a.src) : null; })()`);
+  // Sorted: `Object.keys(localStorage)` has no fixed order (Chrome gave the two
+  // show keys in either order), and `t.equal` compares JSON strings.
   const stored = () => js(`(() => { const o = {};
-    for (const k of Object.keys(localStorage)) if (k.startsWith('bmb:playback_rate')) o[k] = localStorage.getItem(k);
+    for (const k of Object.keys(localStorage).sort()) if (k.startsWith('bmb:playback_rate')) o[k] = localStorage.getItem(k);
     return o; })()`);
   /** Every `playing` the element fired for `src`, and the speed it played at. */
   const playedAt = async (src) => (await js(`window.__media.filter((m) => m.type === 'playing' && m.src === ${JSON.stringify(src)}).map((m) => m.rate)`)) ?? [];

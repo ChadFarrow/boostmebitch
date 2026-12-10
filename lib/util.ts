@@ -565,6 +565,33 @@ export function readLiveRefresh(raw: unknown, now: number): LiveRefresh | null {
   return { feedId: v.feedId, guid: v.guid, playing: v.playing === true, expanded: v.expanded === true, at: v.at };
 }
 
+/**
+ * The second a moment link's `?t=` names, or null. The shape is tested BEFORE
+ * `Number`, because `Number` accepts far more than any link this app writes
+ * (`showShareUrl` writes `String(Math.floor(n))`): it reads `0x64` as 100,
+ * `1e3` as 1000 and `''` as 0, so a bare `?t=` would autoplay from the start
+ * where an absent one does nothing. The optional fraction stays: a hand-typed
+ * `t=90.5` is a fair thing to write. Pinned by `check:queue`.
+ */
+export function linkStartSec(raw: string | null | undefined): number | null {
+  const t = raw?.trim() ?? '';
+  return /^\d+(\.\d+)?$/.test(t) ? Number(t) : null;
+}
+
+/**
+ * Whether a page load's query is a MOMENT LINK: an episode and a second, which
+ * `<HomePage>` plays from that second. A saved live record
+ * ({@link readLiveRefresh}) yields to it: the live pick-up is for a refresh,
+ * and a moment link opened in the same tab is the listener starting something
+ * else. It lost before, because `<HomePage>` plays only while nothing is
+ * current and the live item's feed often answered first. Pinned by
+ * `check:queue` and `e2e:liveurl` section 5.
+ */
+export function isMomentLink(search: string): boolean {
+  const p = new URLSearchParams(search);
+  return !!p.get('episode') && linkStartSec(p.get('t')) !== null;
+}
+
 export function trimForQueue(e: Episode): Episode {
   // `description` and `contentEncoded` are the two large fields and the two
   // the queue LIST never renders. Everything else — enclosure, art, duration,
