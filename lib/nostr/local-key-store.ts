@@ -39,8 +39,9 @@
 // Only a secret the user types each session (NIP-49 style) would. So the
 // defence is keeping script off the origin (a script-src CSP), and for anyone
 // holding a real balance, a NIP-07 extension or a NIP-46 bunker, which keeps
-// the key off this origin entirely. docs/feeds.md says the same of the guest
-// playlist key, and `e2e:guestplaylist` measures it there.
+// the key off this origin entirely. `e2e:keyatrest` measures this store;
+// docs/feeds.md says the same of the guest playlist key, and
+// `e2e:guestplaylist` measures it there.
 //
 // signer.ts still publishes a plain API object rather than the LocalSigner
 // instance: an instance would expose the raw key as window.nostr.sk, handing
