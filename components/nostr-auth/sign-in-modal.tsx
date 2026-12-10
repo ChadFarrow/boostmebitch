@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useFlash } from '@/lib/use-flash';
 import { ModalShell } from '../modal-shell';
 import dynamic from 'next/dynamic';
@@ -205,7 +205,9 @@ function MethodRow({
   href?: string;
   disabled?: boolean;
 }) {
-  const cls = 'w-full text-left border border-bone/15 p-3 flex items-center gap-3 transition hover:border-nostr/50 hover:bg-bone/5 disabled:opacity-40 disabled:hover:border-bone/15 disabled:hover:bg-transparent';
+  const subtitleId = useId();
+  const cls = 'w-full text-left border border-bone/15 p-3 flex items-center gap-3 transition';
+  const live = 'hover:border-nostr/50 hover:bg-bone/5';
   const inner = (
     <>
       {icon}
@@ -217,15 +219,66 @@ function MethodRow({
   );
   if (href) {
     return (
-      <a href={href} target="_self" rel="noopener" onClick={onClick} className={`${cls} no-underline`}>
+      <a href={href} target="_self" rel="noopener" onClick={onClick} className={`${cls} ${live} no-underline`}>
         {inner}
       </a>
     );
   }
+  // THE BUTTON HOLDS THE TITLE ONLY, AND ITS `::after` COVERS THE ROW. A
+  // subtitle may carry a <SignerLink>, and an `<a>` inside a `<button>` is
+  // invalid HTML: a screen reader drops it (a button's children are
+  // presentational), and a DISABLED button swallows the tap — which is the
+  // "No extension detected. Install … Sidecar" row, the one place a desktop
+  // user needs the link most. So the subtitle sits beside the button, its
+  // links lift above the overlay with `relative z-10`, and a tap on a link
+  // never reaches the button at all (it is a sibling, not an ancestor). The
+  // whole row still taps as one, and the focus ring is drawn on the overlay
+  // so it rings the row, not the title. The e2e scripts find a row by its
+  // button's text, which starts with the title as before.
   return (
-    <button onClick={onClick} disabled={disabled} className={cls}>
-      {inner}
-    </button>
+    <div className={`relative ${cls} ${disabled ? 'opacity-40' : live}`}>
+      {icon}
+      <span className="flex flex-col min-w-0 gap-0.5">
+        <button
+          type="button"
+          onClick={onClick}
+          disabled={disabled}
+          aria-describedby={subtitleId}
+          className="text-left text-sm leading-5 after:absolute after:inset-0 after:content-[''] focus-visible:outline-none focus-visible:after:outline focus-visible:after:outline-2 focus-visible:after:outline-offset-2 focus-visible:after:outline-bolt"
+        >
+          {title}
+        </button>
+        <span id={subtitleId} className="text-[11px] text-muted">{subtitle}</span>
+      </span>
+    </div>
+  );
+}
+
+/** Where a new user gets each signer this modal names. Checked for a 200 on
+ *  2026-12-10. Sidecar is a NIP-07 browser extension (desktop), Amber an
+ *  Android signer (NIP-46 and NIP-55), Clave an iOS NIP-46 signer. */
+const SIGNER_URLS = {
+  Sidecar: 'https://github.com/dmnyc/sidecar',
+  Amber: 'https://github.com/greenart7c3/Amber',
+  Clave: 'https://github.com/DocNR/clave',
+} as const;
+
+/** A signer's name inside a row's subtitle, as a link to where it is got.
+ *  Inline in the sentence, so WCAG 2.5.8 exempts it from the 24x24 floor and
+ *  `.btn-inline`'s underline is its affordance (ui.md). `relative z-10` lifts
+ *  it over <MethodRow>'s overlay; `stopPropagation` keeps the tap out of any
+ *  row handler a future edit might add on the container. */
+function SignerLink({ name }: { name: keyof typeof SIGNER_URLS }) {
+  return (
+    <a
+      href={SIGNER_URLS[name]}
+      target="_blank"
+      rel="noopener noreferrer"
+      onClick={(e) => e.stopPropagation()}
+      className="btn-inline relative z-10 hover:text-bone"
+    >
+      {name}
+    </a>
   );
 }
 
@@ -1439,8 +1492,8 @@ export function SignInModal({
                     icon={<MethodTile tone="bg-bone text-ink"><PuzzleIcon className="w-3.5 h-3.5" /></MethodTile>}
                     title="Browser Extension"
                     subtitle={hasExt
-                      ? 'Alby, nos2x, Sidecar — the fastest way in.'
-                      : 'No extension detected. Install Alby, nos2x or Sidecar, or use a signer below.'}
+                      ? <>Alby, nos2x, <SignerLink name="Sidecar" /> — the fastest way in.</>
+                      : <>No extension detected. Install Alby, nos2x or <SignerLink name="Sidecar" />, or use a signer below.</>}
                     onClick={onExtension}
                     disabled={!hasExt || extBusy}
                   />
@@ -1460,14 +1513,14 @@ export function SignInModal({
                   icon={<MethodTile tone="bg-bone text-ink"><QrIcon className="w-3.5 h-3.5" /></MethodTile>}
                   title="Scan a QR code"
                   subtitle={desktop
-                    ? 'Pair by scanning with Primal, Clave, nsec.app or Amber on your phone.'
+                    ? <>Pair by scanning with Primal, <SignerLink name="Clave" />, nsec.app or <SignerLink name="Amber" /> on your phone.</>
                     : 'Pair a signer on ANOTHER device by scanning.'}
                   onClick={() => goto('qr')}
                 />
                 <MethodRow
                   icon={<MethodTile tone="bg-nostr text-ink"><KeyIcon className="w-3.5 h-3.5" /></MethodTile>}
                   title="Bunker URI"
-                  subtitle="Paste a bunker:// URI from Clave, nsec.app or Amber in server mode."
+                  subtitle={<>Paste a bunker:// URI from <SignerLink name="Clave" />, nsec.app or <SignerLink name="Amber" /> in server mode.</>}
                   onClick={() => goto('bunker')}
                 />
                 {nativeIos && (
