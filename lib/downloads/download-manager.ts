@@ -1,4 +1,4 @@
-import { artCandidates, deletesAfterPlay } from '../util';
+import { artCandidates, deletesAfterPlay, downloadParentFeed } from '../util';
 import type { Episode, Podcast } from '../types';
 import type { NoSpaceSubject } from './download-rules';
 import { DOWNLOAD_GATE_TICK_MS, DownloadSlots, NOT_STARTED_NO_SPACE, albumPlan, blobMediaType, canContinue, dueOnOpen, openVerdict, orphanRuns, chaptersRequestUrl, downloadKey, isDownloadable, isQuotaError, newEpisodesBatchPlan, noSpaceMessage, playlistPlan, partialEndVerdict, transcriptRequestUrl } from './download-rules';
@@ -1481,16 +1481,21 @@ export class DownloadManager {
  * comment here already claimed the withholding; only the guid ever did it.
  * `<FavEpisodeHeart>` is the reference (`components/fav-heart.tsx`), and it
  * withholds `url`, `title`, `image` and `medium` on the same test.
+ *
+ * **AND THE GUID FALLBACK WAS WRONG ON A PLAYLIST.** A track that names no
+ * `podcastGuid` took the container's, so a row's own DOWNLOAD on a `musicL`
+ * page — the `⋯` menu's tile, the fullscreen player's — recorded the PLAYLIST
+ * as the track's feed, with its title, cover and medium, and a boost from
+ * `/downloads` then asked the playlist who the track pays (nobody). The rule is
+ * `downloadParentFeed` (`lib/util.ts`, pinned by `check:downloads`): a list
+ * medium is never the parent. It lives there, not here, because this module
+ * cannot load under the check scripts' plain Node.
  */
 function parentFeed(
   episode: Episode,
   podcast: Podcast | null,
 ): { feedGuid: string | undefined; containerIsParent: boolean } {
-  const feedGuid = episode.podcastGuid ?? podcast?.podcastGuid;
-  return {
-    feedGuid,
-    containerIsParent: !!podcast?.podcastGuid && podcast.podcastGuid === feedGuid,
-  };
+  return downloadParentFeed(episode, podcast);
 }
 
 /**
