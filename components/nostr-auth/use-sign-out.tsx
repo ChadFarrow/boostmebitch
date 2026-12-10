@@ -67,6 +67,7 @@ export function useSignOut(): [(opts?: SignOutOptions) => Promise<void>, ReactNo
   const setMutesSync = useApp((s) => s.setMutesSync);
   const setWalletRestoring = useApp((s) => s.setWalletRestoring);
   const setSparkRetiredFor = useApp((s) => s.setSparkRetiredFor);
+  const setSparkTagNote = useApp((s) => s.setSparkTagNote);
   const forgetPlayList = useApp((s) => s.forgetPlayList);
 
   async function signout(opts?: SignOutOptions) {
@@ -126,6 +127,7 @@ export function useSignOut(): [(opts?: SignOutOptions) => Promise<void>, ReactNo
     sparkDisconnect();
     setWalletRestoring(false);
     setSparkRetiredFor(null);
+    setSparkTagNote(null);
     // Anything queued belongs to the account going away — see flushSummaries.
     cancelQueuedSummaries();
     setIdentity(null);

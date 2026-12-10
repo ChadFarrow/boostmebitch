@@ -5,6 +5,7 @@ import { fmtBytes } from '@/lib/format';
 import { downloadManager } from '@/lib/downloads/download-manager';
 import type { PlaylistSkipped } from '@/lib/downloads/download-rules';
 import { useDownloadsVersion } from '@/lib/downloads/use-downloads';
+import { NoSpaceLink } from './no-space-link';
 import {
   PLAYLIST_READ_FRESH_MS,
   forgetPlaylistRead,
@@ -43,7 +44,7 @@ function skippedSentence(s: PlaylistSkipped): string | null {
  *
  * DOWNLOAD ALBUM's guards, unchanged: the count and the size before anything is
  * spent, a first press that only asks, STOP that keeps what finished, and each
- * track through the same one-at-a-time `download()` as its own row's button.
+ * track through the same `download()` and its gate as its own row's button.
  * Two things are new, because a playlist is not an album:
  *
  * - **It is paged.** The list on screen is often the first 50 rows, so when the
@@ -143,6 +144,8 @@ export function PlaylistDownload({
     <p role="alert" className="basis-full text-[11px] leading-tight text-stop">
       {tracksWord(failed.length)} could not download
       {failed[0].error ? `: ${failed[0].error}` : '.'}
+      {/* From the typed reason, never the words: the way to make room. */}
+      {failed[0].reason === 'no-space' && <> <NoSpaceLink /></>}
     </p>
   );
 
@@ -206,9 +209,9 @@ export function PlaylistDownload({
           onClick={async () => {
             setAsked(false);
             const r = await downloadManager.downloadPlaylist(tracks);
-            if (r === 'no-room') {
-              setRefused(`Not enough space for this playlist${sizeText ? ` (${sizeText})` : ''} — remove a download to make room.`);
-            }
+            // The same sentence, numbers and way out as every other refusal
+            // for space (`noSpaceMessage`), for the tracks this press fetches.
+            if (r === 'no-room') setRefused(await downloadManager.noSpaceText(plan.knownBytes, 'tracks'));
           }}
         >
           DOWNLOAD
@@ -244,7 +247,7 @@ export function PlaylistDownload({
         {sizeText && <span className="tabular-nums opacity-70">{sizeText}</span>}
       </button>
       {refused && (
-        <p role="alert" className="basis-full text-[11px] leading-tight text-stop">{refused}</p>
+        <p role="alert" className="basis-full text-[11px] leading-tight text-stop">{refused} <NoSpaceLink /></p>
       )}
       {failure}
     </span>

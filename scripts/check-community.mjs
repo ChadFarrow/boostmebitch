@@ -29,7 +29,7 @@ import { bech32 } from '@scure/base';
 import { generateSecretKey, finalizeEvent, getPublicKey, verifyEvent } from 'nostr-tools/pure';
 import { getToken, validateEventMethodTag } from 'nostr-tools/nip98';
 import { verifyNip98, adminPubkeys, authMessage } from '../lib/community/auth.ts';
-import { communityPlaylistToPodcast, fnvHash, playlistBoostContext, heardOnLines, curatedSourceFor, feedUrlKey, groupCommunityRows } from '../lib/util.ts';
+import { communityPlaylistToPodcast, fnvHash, playlistBoostContext, heardOnLines, curatedSourceFor, feedUrlKey, groupCommunityRows, withoutRows } from '../lib/util.ts';
 import { composeCover, noteSvg } from '../lib/community/cover-compose.ts';
 import sharp from 'sharp';
 import { BRANDS } from '../lib/brand.ts';
@@ -337,10 +337,27 @@ check('suffix junk -> null', communityIdFromFeedUrl(communityFeedUrl(id) + '?x=1
   check('apps: every app feed is a curated feed (the route reads only that list)',
     COMMUNITY_PLAYLIST_APPS.every((a) => a.urls.every((u) => keys.includes(feedUrlKey(u)))));
   check('apps: ids are distinct', new Set(COMMUNITY_PLAYLIST_APPS.map((a) => a.id)).size === COMMUNITY_PLAYLIST_APPS.length);
-  check('apps: every make link is https', COMMUNITY_PLAYLIST_APPS.every((a) => new URL(a.makeUrl).protocol === 'https:'));
-  check('apps: v4vmusic.com first, its make link is its playlists page',
-    COMMUNITY_PLAYLIST_APPS[0]?.id === 'v4vmusic' && COMMUNITY_PLAYLIST_APPS[0].name === 'v4vmusic.com'
-    && COMMUNITY_PLAYLIST_APPS[0].makeUrl === 'https://v4vmusic.com/playlists');
+  check('apps: every make link is https', COMMUNITY_PLAYLIST_APPS.every((a) => a.makeUrl === undefined || new URL(a.makeUrl).protocol === 'https:'));
+  // Chad, 2026-12-10: the Nate Johnivan playlist "at the top", in ChadF's own group,
+  // which has no app behind it and so no make link.
+  const NATE = 'https://raw.githubusercontent.com/ChadFarrow/chadf-musicl-playlists/refs/heads/main/docs/nate-johnivan-playlist.xml';
+  check('apps: ChadF\'s own group first, "Made by ChadF", no make link, and it holds the Nate playlist',
+    COMMUNITY_PLAYLIST_APPS[0]?.id === 'chadf' && COMMUNITY_PLAYLIST_APPS[0].heading === 'Made by ChadF'
+    && COMMUNITY_PLAYLIST_APPS[0].makeUrl === undefined
+    && appOf(feedUrlKey(NATE)).map((a) => a.id).join() === 'chadf');
+  check('apps: v4vmusic.com next, its make link is its playlists page',
+    COMMUNITY_PLAYLIST_APPS[1]?.id === 'v4vmusic' && COMMUNITY_PLAYLIST_APPS[1].name === 'v4vmusic.com'
+    && COMMUNITY_PLAYLIST_APPS[1].makeUrl === 'https://v4vmusic.com/playlists');
+  // A playlist the Community list names is not shown again in ChadF's section,
+  // though his publisher feed lists it (withoutRows); PI's own spelling still matches.
+  {
+    const rows = [{ id: 1, title: 'show', url: 'https://x.example/show.xml' }, { id: 2, title: 'nate', url: NATE.replace('https://', 'http://') + '/' }];
+    const out = withoutRows(rows, 3, COMMUNITY_PLAYLIST_URLS);
+    check('withoutRows: drops the Community row, matched by feedUrlKey, and lowers listed by one',
+      out.feeds.map((p) => p.title).join() === 'show' && out.listed === 2);
+    check('withoutRows: nothing named elsewhere, nothing changes', withoutRows(rows, 2, []).feeds.length === 2 && withoutRows(rows, 2, []).listed === 2);
+    check('withoutRows: listed never below the rows shown', withoutRows(rows, 0, COMMUNITY_PLAYLIST_URLS).listed === 1);
+  }
   // Feeds on another host are still v4vmusic.com playlists: grouped by app, never by host.
   check('apps: the cdn.kolomona.com and ericpp.github.io feeds are v4vmusic.com playlists',
     ['https://cdn.kolomona.com/podcasts/lightning-thrashes/playlists/001-to-060-lightning-thrashes-playlist.xml',
@@ -349,7 +366,7 @@ check('suffix junk -> null', communityIdFromFeedUrl(communityFeedUrl(id) + '?x=1
   // The podtunes.app charts head their own group, never "Made on v4vmusic.com":
   // a plain append to the curated list put them there.
   check('apps: the podtunes.app charts are podtunes.app playlists, after v4vmusic.com',
-    COMMUNITY_PLAYLIST_APPS[1]?.id === 'podtunes' && COMMUNITY_PLAYLIST_APPS[1].makeUrl === 'https://podtunes.app/playlists'
+    COMMUNITY_PLAYLIST_APPS[2]?.id === 'podtunes' && COMMUNITY_PLAYLIST_APPS[2].makeUrl === 'https://podtunes.app/playlists'
     && ['https://podtunes.app/api/public/charts/tracks.xml', 'https://podtunes.app/api/public/charts/singles.xml']
       .every((u) => appOf(feedUrlKey(u)).map((a) => a.id).join() === 'podtunes'));
 

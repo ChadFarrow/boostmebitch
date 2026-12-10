@@ -314,8 +314,10 @@ section('4. A playlist that cannot fit is refused WHOLE, before one request');
   await until(async () => (await control()).ask, 20000);
   await press('/^DOWNLOAD$/');
   const alert = await until(async () => (await control()).alert, 5000);
-  t.ok('the refusal names the playlist and its size',
-    (alert ?? '').includes('Not enough space for this playlist (100 MB+)'), alert);
+  // `noSpaceMessage`, the sentence every refusal for space uses, with the
+  // fake quota's numbers and the tracks this press fetches.
+  t.ok('the refusal is the shared no-space sentence, for these tracks',
+    /^No space: .*these tracks need/.test(alert ?? ''), alert);
   t.equal('...and not one enclosure was requested', requests.length, 0);
   await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: added.result?.identifier });
 }
@@ -344,7 +346,7 @@ section('5. DOWNLOAD, then STOP: what finished stays, nothing more is asked');
 }
 
 // ---------------------------------------------------------------------------
-section('6. The rest: one at a time, only what is missing, never the video');
+section('6. The rest: only what is missing, never two at once, never the video');
 // ---------------------------------------------------------------------------
 {
   const before = requests.length;

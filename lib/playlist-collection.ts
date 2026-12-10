@@ -2,7 +2,7 @@ import { piMaybeUp, tripPiBreaker } from '@/lib/podcast-meta';
 import type { Podcast } from '@/lib/types';
 import { communityPlaylistToPodcast, countBatches, piConfirmedMisses, readTrackCounts } from '@/lib/util';
 import { COMMUNITY_COLLECTION_URL, COMMUNITY_PLAYLIST_URLS, COMMUNITY_PLAYLISTS_ON } from '@/lib/curated-playlists';
-import { fetchCommunityPlaylists } from '@/lib/community/client';
+import { fetchCommunityPlaylistsState } from '@/lib/community/client';
 
 /**
  * The curated playlist collection: which feed it comes from, and how to read it.
@@ -81,6 +81,12 @@ export interface Collection {
    * that half is MISSING — said by name, never folded into `listed`.
    */
   storeDown?: boolean;
+  /**
+   * Community only: the server said it has NO store (`configured: false`: no
+   * `COMMUNITY_DB_URL` on this deploy). Not a failure, so never `storeDown`:
+   * `/playlists` says saving is off here instead of "0 playlists".
+   */
+  storeOff?: boolean;
   /**
    * Community only: how many of `feeds`, from the front, came from the store —
    * the playlists made on THIS app. `/playlists` groups the rows by the app they
@@ -161,12 +167,17 @@ export async function loadCollection(
  */
 async function loadCommunity(onStored?: (feeds: Podcast[]) => void): Promise<Collection | null> {
   const curated = [...new Set(COMMUNITY_PLAYLIST_URLS)];
-  const storeRead = COMMUNITY_PLAYLISTS_ON ? fetchCommunityPlaylists() : Promise.resolve([]);
-  void storeRead.then((l) => {
+  const storeRead = COMMUNITY_PLAYLISTS_ON
+    ? fetchCommunityPlaylistsState()
+    : Promise.resolve({ playlists: [], configured: true });
+  void storeRead.then((s) => {
+    const l = s?.playlists;
     if (l && l.length) onStored?.(l.map(communityPlaylistToPodcast));
   });
-  const [list, rest] = await Promise.all([storeRead, loadCurated()]);
+  const [state, rest] = await Promise.all([storeRead, loadCurated()]);
+  const list = state ? state.playlists : null;
   const storeDown = list === null;
+  const storeOff = state?.configured === false;
   const stored = (list ?? []).map(communityPlaylistToPodcast);
   const have = new Set(stored.map((p) => p.url));
   const dupes = curated.filter((u) => have.has(u)).length;
@@ -174,13 +185,14 @@ async function loadCommunity(onStored?: (feeds: Podcast[]) => void): Promise<Col
     // The curated half failed outright. With stored rows in hand the page can
     // still show them, with the curated ones counted as missing.
     if (!stored.length) return null;
-    return { feeds: stored, listed: stored.length + curated.length - dupes, couldNotAskPi: false, storeDown, stored: stored.length };
+    return { feeds: stored, listed: stored.length + curated.length - dupes, couldNotAskPi: false, storeDown, storeOff, stored: stored.length };
   }
   return {
     feeds: [...stored, ...rest.feeds.filter((f) => !have.has(f.url))],
     listed: stored.length + rest.listed - dupes,
     couldNotAskPi: rest.couldNotAskPi,
     storeDown,
+    storeOff,
     stored: stored.length,
   };
 }

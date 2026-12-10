@@ -183,11 +183,14 @@ body::before {
            active:translate-y-px;
     font-variant-emoji: text;
   }
-  /* "Active / current" variant of .btn-bolt — amber outline + faint wash +
-     amber text, transparent-ish so the amber reads on the dark page. Used for a
-     toggle whose ON state is the current item (e.g. the detail-view
-     PLAY→PAUSE/RESUME button): layering text-bolt over .btn's solid bg-bone gave
-     muddy amber-on-cream, unreadable in dark mode. */
+  /* The QUIET bolt button: amber outline + faint wash + amber text, so the
+     amber reads on the dark page without a fill. It is the BOOST that repeats
+     on every episode and track row (<EpisodeList>): a filled .btn-bolt on each
+     row put five to seven yellow blocks on one phone screen, and the show's own
+     BOOST and the player's could not stand out (UI review, 2026-12-08,
+     finding 4). The filled .btn-bolt stays for the ONE boost of an area. It was
+     first the "current" state of the episode page's PLAY, which is now the
+     player's filled white in every state. */
   .btn-bolt-soft {
     @apply inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-mono uppercase tracking-wider
            border border-bolt bg-bolt/10 text-bolt transition
@@ -250,6 +253,39 @@ body::before {
      not. */
   .btn-inline {
     @apply underline underline-offset-2;
+  }
+  /* A 44 x 44 TOUCH TARGET round a control that LOOKS smaller, with no change
+     to its look or to the layout. The ::after is centred on the control and
+     never smaller than it, so it only adds hit area where the control is under
+     44px on an axis (WCAG 2.5.8's floor is 24; Apple's is 44 pt, Material's 48
+     dp). For a control in a bar or a line whose height is a measured budget:
+     the fullscreen player's top bar, a stamp under a show's title (UI review,
+     2026-12-08, findings 11 and 12). Not for controls in a tight row: two
+     targets that overlap send a tap to the later one. Not on an element that
+     is itself `position: absolute` or `fixed`: it sets `position: relative`. */
+  .hit-44 {
+    position: relative;
+  }
+  .hit-44::after {
+    content: '';
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: max(100%, 44px);
+    height: max(100%, 44px);
+    transform: translate(-50%, -50%);
+  }
+  /* The side safe areas (HIG check 2026-12-10, finding 10). A phone held
+     sideways puts its notch and round corners over the first ~47px of one
+     side, and `viewportFit: 'cover'` (app/layout.tsx) lets the page draw
+     there, so a plain `px-4` put the wordmark, the list rows and the mini
+     bar's first control under the notch. In portrait both insets are 0 and
+     this IS `px-4`. `max()`, never a sum, as for the top inset. The floor is a
+     variable so the mini bar keeps its `px-3 sm:px-4`:
+     `px-safe [--px-floor:0.75rem] sm:[--px-floor:1rem]`. */
+  .px-safe {
+    padding-left: max(var(--px-floor, 1rem), env(safe-area-inset-left));
+    padding-right: max(var(--px-floor, 1rem), env(safe-area-inset-right));
   }
   /* A secondary action in a ROW OF PEERS: glyph over a one-word label, 52px
      tall, full width of its grid cell. The episode page's Fav / Share / Stream /

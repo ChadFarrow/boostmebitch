@@ -40,6 +40,19 @@ export const wait = (ms) => new Promise((r) => setTimeout(r, ms));
  *  five went red at once with nothing pointing at the cause. */
 export const MINI_BAR = '[data-mini-player]';
 
+/** A page script (for `Page.addScriptToEvaluateOnNewDocument`) that makes a
+ *  WebLN extension PRESENT and refuses every call. For a script whose subject is
+ *  NOT the wallet but which opens a boost modal: with no wallet at all, the
+ *  wallet modal opens over the boost modal (`useWalletFirst`, docs/wallets.md),
+ *  and focus, history and dialog counts change under the script. A present
+ *  extension is a wallet `pickRail()` pays with, so the boost modal opens alone,
+ *  and nothing can be paid: `enable` rejects before any payment, and nothing in
+ *  the app calls it without a press (its balance is read only once enabled). */
+export const WEBLN_PRESENT = `(() => {
+  const no = () => Promise.reject(new Error('e2e: this WebLN stub pays nothing'));
+  window.webln = { enable: no, getInfo: no, getBalance: no, sendPayment: no, keysend: no, makeInvoice: no };
+})();`;
+
 /** The header `app/api/bug-report/route.ts` answers with a parse and no issue. */
 export const BUG_REPORT_DRY_RUN_HEADER = 'X-Bug-Report-Dry-Run';
 
@@ -244,6 +257,21 @@ async function attach(b, target) {
     if (d) throw new Error(d.exception?.description ?? d.text ?? 'eval failed');
     return r.result?.result?.value;
   };
+  /**
+   * Click the element `expr` names WITH a user gesture, as a real tap. Use it
+   * for any click whose test then reads or walks the tab's history. Chrome
+   * keeps 50 entries per tab and, when full, drops the oldest entry the page
+   * pushed over with NO user activation — which a plain `js('….click()')` is —
+   * so a page under a modal's entry vanishes and a correct `go(-1)` lands a
+   * page too far (docs/testing.md, the 50-entry cap). False if no element.
+   */
+  const tap = async (expr) => (await send('Runtime.evaluate', {
+    expression: `(() => { const el = ${expr}; if (!el) return false; el.click(); return true; })()`,
+    returnByValue: true,
+    userGesture: true,
+  })).result?.result?.value === true;
+  /** How many entries the tab can still add before Chrome's 50-entry cap. */
+  const historyRoom = async () => 50 - ((await send('Page.getNavigationHistory')).result?.entries?.length ?? 0);
   const until = async (expression, ms = 20000, step = 250) => {
     for (let t = 0; t < ms; t += step) {
       if (await js(expression)) return true;
@@ -263,6 +291,8 @@ async function attach(b, target) {
     on: (fn) => { handlers.add(fn); return () => handlers.delete(fn); },
     js,
     jsOrThrow,
+    tap,
+    historyRoom,
     until,
     close: async () => {
       b.tabs.delete(tab);

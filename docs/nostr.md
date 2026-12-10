@@ -1047,7 +1047,15 @@ silent, so both report through one in-memory `favoritesSync` flag (`lib/store.ts
   Podcast Index resolution, which fails for unrelated reasons and must not be
   reported as a relay problem. It's wrapped so a throw lands on `'degraded'`,
   because the caller in `nostr-auth` swallows it and the status would otherwise
-  sit on `'loading'` forever.
+  sit on `'loading'` forever. **So `'ok'` does not mean the library is
+  resolved**: a reader that needs the resolved list (the New checks the app runs
+  when it opens) waits on `favoritesShowsResolved(npub)`, which starts nothing:
+  the running cycle's SHOW half, settled once the store holds the resolved
+  shows and on every way the cycle ends, never rejected. **Not the whole
+  cycle**: the saved tracks resolve after the shows (a batch, then one request
+  per item it did not answer), no New pass reads a track, and waiting for them
+  held the app's check until a tap on New ran it (2026-12-05;
+  `e2e:newopen` section 9 holds the tracks through the pass).
 - `syncFavorites` reports through the optional `onDegraded` on `SyncOptions`,
   injected in `syncOptionsFor` exactly like `onSynced` — the callback shape is
   what keeps `favorites.ts` free of React and browser globals. `onSynced` sets
@@ -1267,8 +1275,15 @@ pending it asks nothing, and sign-out stays one press.
   reaches the limit.)
 - **Sign out anyway** cancels nothing. A waiting mute publish still fires, is
   refused for the account that left, and stays saved on this device (the section
-  above). A waiting favorites or settings publish goes as it did before this
-  question existed: their owner checks are still "not yet".
+  above). A waiting favorites sync cycle reads the store when its timer fires,
+  and sign-out has emptied it, so the wholesale-delete refusal ("REFUSING to
+  publish", `lib/nostr/favorites.ts`) stops it, not the owner check. A publish
+  whose list is already built (a RESTORE waiting on its signature,
+  `e2e:restorecheck` §4) goes out if the signer answers with the old account's
+  key, and is refused (`publishFavoritesTags`' `owner`, `WrongSignerError`) if
+  it answers with any other. Favorites has no `signedIn()` check before the
+  signature, as mutes do. A waiting settings publish goes as it did before this
+  question existed: its owner check is still "not yet".
 - **× (or Escape, or the backdrop)** keeps the account signed in; the save goes
   on by itself.
 - **Each sign-out starts a new count** (`forgetPendingSaves`, Chad: "c"). A
@@ -1456,7 +1471,7 @@ re-sent, and the private mute survives. Neutering the predicate reproduces the
 user's exact sentence on the reload, which is how the assertion was proved to
 bite.
 
-Filtering is at render time (`<NoteCard>` early-returns null; feeds filter top-level + replies before mapping). It hides muted authors and, since 2026-11-26, muted words (see "Spam replies"). `bmb:muted:<npub>` is `MuteListState` JSON; `lib/storage.ts` auto-promotes the legacy `{ pubkeys, otherTags }` shape on read. Account menu surfaces a collapsible "Muted accounts (N)" with kind:0 lookups firing only while expanded.
+Filtering is at render time (`<NoteCard>` early-returns null; feeds filter top-level + replies before mapping). It hides muted authors and, since 2026-11-26, muted words (see "Spam replies"). `bmb:muted:<npub>` is `MuteListState` JSON; `lib/storage.ts` auto-promotes the legacy `{ pubkeys, otherTags }` shape on read. The account menu has a "Muted accounts" row with the count (only while the list has someone), and its screen lists them with an unmute each; the kind:0 lookups fire only while that screen is open (`<MutedAccountsSection>` mounts with it). Until 2026-12-05 it was a collapsible "Muted accounts (N)" in the menu's body.
 
 **A reconcile reads its local side AFTER the network round trip, never before it.** `hydrateMutes` took `storage.muted.get(npub)` as its first line and then awaited `fetchMutedPubkeys`, so every decision below was made against a snapshot taken up to ten seconds earlier — this hydration does not even *start* until the NIP-65 write set resolves (up to 4 s), then spends up to another 4 s on `fetchLatestEvent`, plus a NIP-04 decrypt. That window is not idle time: it is the user scrolling the feed the page has already painted, which is exactly when a spam account gets muted. A mute made in it was invisible to the reconcile, and both branches then wrote a state without it — to the store, so the note reappeared on screen a few seconds after being hidden, and to `bmb:muted:<npub>`, so it did not survive the reload either. The local-ahead branch also *republished* the loss, so the deletion propagated to the relays and to the user's other clients. Reported as "I keep muting this account but it keeps showing up", which is precisely what it does: the mute works, then a background promise undoes it. **Everything after the read is synchronous, so reading late closes the window rather than narrowing it** — a `setTimeout`-free tail is what makes that true, and a new `await` added below that line reopens the bug. `favorites-hydrator.ts` already reads its merge inputs (`localFavoriteEntries()`, `trustedBaseline()`) after its own await; mutes was the one that did not.
 
@@ -2655,7 +2670,7 @@ full npub is in the input directly above for anyone who wants to compare it.
 
 ### The playlists this npub made (with community playlists only)
 
-`<NpubPlaylists>` (`components/npub-playlists.tsx`) puts a **Playlists** section
+`<NpubPlaylists>` (`components/npub-playlists.tsx`) puts a **Music playlists** section
 first on the page: the community playlists the npub made in this app, read from
 `/api/community-playlists?owner=<hex>`. Chad asked for it on 2026-11-19 and asked
 that it ship with community playlists, so **it sits behind
@@ -2836,6 +2851,15 @@ So `MergeInput.append` exists, and it gates pass 2 and only pass 2 — **`append
 
 **The emission order changes in the private → public direction too**, and the suite does not catch it: entries arriving from the emptied half take the wire positions and anything this device adds is appended after them. Vector 17 asserts membership there, so `check:favsync` pins the order instead.
 
+
+## A server read of kind:10333 for Most favorited (`lib/most-favorited-server.ts`)
+
+The `/api/most-favorited` count (docs/feeds.md) is the only server code that reads favorites. It reads them and keeps totals; it writes nothing and stores no pubkey.
+
+- **Raw WebSockets, not `newPool()`.** nostr-tools 2.19.4 leaks a `MessagePort` per message in Node (below), and a count reads thousands of events, so `reqOnce` (`lib/relay-req.ts`) opens Node's global `WebSocket`, sends one REQ, and closes at EOSE, at the time cap or at a size cap. Each event is checked with `verifyEvent` from `nostr-tools/pure`, and for the kind it asked. `eose` is true only when the relay said so: a timeout, a CLOSED, a dropped socket or a cap is "did not answer", which is what lets a degraded count keep the last copy. `check:relayreq` drives the shipping function against a local relay that misbehaves on purpose (no EOSE, a flood, an oversized message, a forged event, another subscription, a CLOSED).
+- **Fixed relays only.** The relay lists are constants; a relay named in an event is never opened.
+- **relay.damus.io gets no User-Agent** (`NO_UA_RELAYS`): it refuses a WebSocket that sends one (measured 2026-11-29 for the Haven dashboard, again 2026-12-08). primal, purplepag.es, podtards and chadf.nostr1 accept `BRAND.userAgent`.
+- **The read index cannot do this**: `services/nostr-index` forbids kind 10333 (`FORBIDDEN_KINDS`) on purpose. Do not lift that for this count.
 
 ## An nevent relay hint must go through `withExtraRelays`, not into the shared pool
 
