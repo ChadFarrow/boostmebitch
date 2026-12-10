@@ -95,7 +95,8 @@ const PLAYLIST_REST_PAGE_LIMIT = 100;
 const PLAYLIST_FAST_PAGES = 4;
 /**
  * The wait between pages after the fast ones: the shuffle's and the download's
- * gap (3 s), so a very long list stays near 15 requests a minute and leaves the
+ * gap (3 s), so a very long list stays at most 20 requests a minute (the gap
+ * starts when a page lands, so a slow page makes it fewer) and leaves the
  * page room for its own requests.
  */
 const PLAYLIST_PAGE_GAP_MS = 3_000;
