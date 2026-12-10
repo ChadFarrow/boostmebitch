@@ -1130,8 +1130,8 @@ export function EpisodeList({
                 // (HIG check 2026-12-10, finding 5). The verb stays FIRST and
                 // is followed by one space. The e2e scripts find a row's control
                 // by `data-row-play` AND the verb (`li button[data-row-play]
-                // [aria-label^="Play "]`): the verb alone also matched "Play
-                // stream" and "Play album" rows elsewhere on a page.
+                // [aria-label^="Play "]`): the verb alone also matches "Play
+                // stream" and "Play album" buttons elsewhere on a page.
                 data-row-play
                 aria-label={`${isThisPlaying ? 'Pause' : playing ? 'Resume' : 'Play'} ${e.title}`}
               >

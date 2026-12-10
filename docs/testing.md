@@ -306,8 +306,8 @@ bar, found as the close button's `parentElement`).
 
 **Find an episode row's ▶ by `button[data-row-play]` plus the verb, never by the
 verb alone.** Since the HIG check of 2026-12-10 its name is `Play <title>`, and the
-first rewrite, `li button[aria-label^="Play "]`, also matched a live strip's `Play
-stream` row: `e2e:music-hold` started a live stream instead of the episode. The
+first rewrite, `li button[aria-label^="Play "]`, also matches `Play stream` (the live
+strip) and `Play album` (album results). The
 exact word `"Play"` now means the transport (mini bar, fullscreen) only. And a
 script that counts sheets skips the open fullscreen player, which is a dialog too:
 `[role="dialog"]:not([data-fullscreen-player])`.
