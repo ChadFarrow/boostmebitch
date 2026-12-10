@@ -213,6 +213,13 @@ function positionIsReal(el: HTMLMediaElement): boolean {
   return el.readyState >= 1 && el.currentTime > 0;
 }
 
+// The query this tab LOADED with, read once when the module loads and so
+// before any effect can rewrite the address: <HomePage>'s view mirror calls
+// `replaceState` from its own mount effects, which run before <Player>'s (the
+// page renders ahead of <Player> in the layout). <Player> lives in the layout
+// and mounts once per load, so the load's query is the one it must judge.
+const LOAD_SEARCH = typeof window === 'undefined' ? '' : window.location.search;
+
 export function Player() {
   // Per-field selectors, not a bare `useApp()`. In zustand v5 a selector-less
   // call re-renders on EVERY store write; <Player> is mounted in the root
@@ -1892,7 +1899,7 @@ export function Player() {
       useApp.getState().revealNowPlaying();
       useApp.getState().revealQueue();
     };
-    const live = isMomentLink(window.location.search) ? null : storage.liveRefresh.get();
+    const live = isMomentLink(LOAD_SEARCH) ? null : storage.liveRefresh.get();
     if (!live) { reveal(); return; }
     let cancelled = false;
     void loadEpisodeFromFeed(live.feedId, live.guid).then((r) => {
