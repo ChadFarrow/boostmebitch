@@ -27,7 +27,9 @@
 //
 //   npm run dev   (or `npm run build && npm run start`; any server on BMB_APP)
 //   BMB_APP=http://localhost:3000 npm run e2e:playlistall
-//   SHOTS=<dir> also saves a desktop and a phone screenshot there.
+//   SHOTS=<dir> also saves the review-gate shots there: playlist-desktop.png
+//   (1280×800), playlist-phone.png, playlist-question-phone.png and
+//   playlist-downloaded-phone.png, playlist-loading-phone.png (390×844, scale 3).
 
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -141,7 +143,7 @@ const LOAD_MORE = `[...document.querySelectorAll('button')].some((b) => /load mo
 const STATUS = `[...document.querySelectorAll('[role=status]')].some((el) => /loading tracks…/.test(el.textContent ?? ''))`;
 
 /** Open a playlist and wait for `want` rows; watches for a LOAD MORE button the whole time. */
-async function openAll(guid, want) {
+async function openAll(guid, want, statusShot = '') {
   asks.length = 0;
   maxInFlight = 0;
   const t0 = Date.now();
@@ -154,7 +156,13 @@ async function openAll(guid, want) {
     rows = (await js(ROWS)) ?? 0;
     if (rows > 0 && !firstRowsAt) firstRowsAt = Date.now();
     if (await js(LOAD_MORE)) sawButton = true;
-    if (await js(STATUS)) sawStatus = true;
+    if (await js(STATUS)) {
+      if (!sawStatus && statusShot) {
+        await js(`[...document.querySelectorAll('[role=status]')].find((el) => /loading tracks…/.test(el.textContent ?? ''))?.scrollIntoView({ block: 'center' })`);
+        await shot(statusShot);
+      }
+      sawStatus = true;
+    }
     if (rows >= want) break;
     await wait(50);
   }
@@ -168,7 +176,7 @@ async function shot(name) {
 }
 
 try {
-  await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+  await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
 
   // ----------------------------------------------------------------------------------
   section('1. A 161-row playlist lists every row with no press');
@@ -184,7 +192,8 @@ try {
   t.equal('one page at a time, never two at once', maxInFlight, 1);
   // From the first rows on screen, so the app's own start (slow on a dev server) is not counted.
   t.ok('every row within 4 s of the first rows (2 more pages of 600 ms)', a.ms - a.firstMs < 4_000, `${a.ms - a.firstMs} ms`);
-  await shot('desktop-playlist-all');
+  await js(`window.scrollTo(0, 0)`);
+  await shot('playlist-desktop');
 
   // ----------------------------------------------------------------------------------
   section('2. Scroll to the bottom, play, and ⏭ through the end of the list');
@@ -223,8 +232,8 @@ try {
 
   // ----------------------------------------------------------------------------------
   section('4. Phone (390×844): no overflow, DOWNLOAD PLAYLIST to the right of ⤮ and ↻');
-  await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
-  const c = await openAll(g160, 161);
+  await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
+  const c = await openAll(g160, 161, 'playlist-loading-phone');
   console.log(`     phone: all 161 rows ${c.ms} ms`);
   t.equal('all 161 rows are listed on the phone', c.rows, 161);
   await js(`window.scrollTo(0, 0)`);
@@ -249,7 +258,7 @@ try {
   t.ok('...to the right of ↻ REPEAT', g1 && g1.dlLeft >= g1.repRight, JSON.stringify(g1));
   t.ok('...on the same line (its top above the bottom of ↻)', g1 && g1.dlTop < g1.repBottom, JSON.stringify(g1));
   t.ok('...and inside the row', g1 && g1.dlRight <= g1.rowRight + 1, JSON.stringify(g1));
-  await shot('phone-download-row');
+  await shot('playlist-phone');
   await js(`[...document.querySelectorAll('[data-playlist-actions] button')].find((b) => /DOWNLOAD PLAYLIST/.test(b.textContent ?? ''))?.click()`);
   t.ok('the press asks the question', await until(`/Download \\d+ tracks/.test(document.querySelector('[data-playlist-actions]')?.textContent ?? '')`, 5000),
     (await js(`document.querySelector('[data-playlist-actions]')?.textContent`)) ?? '');
@@ -257,7 +266,7 @@ try {
   console.log(`     question: ${JSON.stringify(g2)}`);
   t.ok('the question sits to the right of ↻ too, on the same line', g2 && g2.dlLeft >= g2.repRight && g2.dlTop < g2.repBottom, JSON.stringify(g2));
   t.ok('no sideways overflow with the question open', await js(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`));
-  await shot('phone-download-question');
+  await shot('playlist-question-phone');
   await js(`[...document.querySelectorAll('[data-playlist-actions] button')].find((b) => b.textContent.trim() === 'CANCEL')?.click()`);
   t.ok('CANCEL puts DOWNLOAD PLAYLIST back', await until(`/DOWNLOAD PLAYLIST/.test(document.querySelector('[data-playlist-actions]')?.textContent ?? '')`, 5000));
 
@@ -276,7 +285,7 @@ try {
   t.ok('...to the right of ↻ REPEAT, on the same line', g3 && g3.dlLeft >= g3.repRight && g3.dlTop < g3.repBottom, JSON.stringify(g3));
   t.ok('no sideways overflow', await js(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`));
   t.equal('the press read no page: it used the rows the list had loaded', asks.length - asksBeforePress, 0);
-  await shot('phone-download-done');
+  await shot('playlist-downloaded-phone');
 } finally {
   await close();
 }
