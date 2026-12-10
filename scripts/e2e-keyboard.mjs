@@ -374,7 +374,10 @@ console.log(`    empty one 98px. The footer is the ONE clearance; this is what s
     await wait(300);
     const m = await js(`(() => {
       const de = document.documentElement;
-      const nav = document.querySelector('nav');
+      // The DOCK, by its name: a route can carry a nav of its own (the
+      // Library pages' <LibraryNav> on ui-batch), and the first <nav> is then
+      // that one, at the top of the page.
+      const nav = document.querySelector('nav[aria-label="Main"]');
       const link = document.querySelector('footer a');
       const main = document.querySelector('main');
       const footer = link ? link.closest('footer') : null;
