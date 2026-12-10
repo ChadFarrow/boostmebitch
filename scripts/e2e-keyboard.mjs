@@ -376,16 +376,47 @@ console.log(`    empty one 98px. The footer is the ONE clearance; this is what s
       const de = document.documentElement;
       const nav = document.querySelector('nav');
       const link = document.querySelector('footer a');
+      const main = document.querySelector('main');
+      const footer = link ? link.closest('footer') : null;
+      // The lowest box the route PAINTS: text, a control or a picture, or a
+      // box with its own border or background. A plain layout wrapper does not
+      // count, because a route-level clearance (a pb-32, a min-h-screen) is
+      // exactly a wrapper taller than what it paints.
+      const painted = (el, cs) =>
+        /^(IMG|SVG|INPUT|BUTTON|TEXTAREA|SELECT|VIDEO|CANVAS)$/i.test(el.tagName)
+        || [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim())
+        || cs.backgroundColor !== 'rgba(0, 0, 0, 0)' || cs.backgroundImage !== 'none'
+        || (parseFloat(cs.borderBottomWidth) > 0 && cs.borderBottomStyle !== 'none');
+      let contentBottom = 0;
+      for (const el of main ? main.querySelectorAll('*') : []) {
+        const r = el.getBoundingClientRect();
+        const cs = getComputedStyle(el);
+        if (r.height > 0 && cs.position !== 'fixed' && cs.visibility !== 'hidden' && painted(el, cs)) {
+          contentBottom = Math.max(contentBottom, r.bottom + scrollY);
+        }
+      }
+      const natural = contentBottom + (footer ? footer.getBoundingClientRect().height : 0);
       return {
-        over: de.scrollHeight - innerHeight,
+        // What the page scrolls BEYOND its own content plus the one footer
+        // clearance. An empty route whose content is honestly taller than the
+        // screen may scroll (the empty /favorites carries the OPML import card
+        // since #508, and the empty /listen its queue card: 151px and 55px over
+        // 844 here); it may not scroll one pixel further than that.
+        over: Math.round(de.scrollHeight - Math.max(innerHeight, natural)),
+        tall: Math.round(natural - innerHeight),
         // 404 included on purpose: it is short on every branch, and it carried
         // a min-h-screen of its own.
         missing: !!document.body.innerText.match(/Page not found|not found/i),
+        // Read at the END of the page: on a route that scrolls, the footer
+        // starts below the fold, and what matters is where it lands when the
+        // listener has scrolled down to it.
+        ...(scrollTo({ top: de.scrollHeight, behavior: 'instant' }), {}),
         linkBottom: link ? Math.round(link.getBoundingClientRect().bottom) : null,
         navTop: nav ? Math.round(nav.getBoundingClientRect().top) : null,
       };
     })()`);
-    check(`${path} fits the screen — nothing to scroll`, m.over <= 0, true);
+    if (m.tall > 0) console.log(`  note ${path}: its content and the footer are ${m.tall}px taller than the screen — it scrolls for an honest reason`);
+    check(`${path} scrolls no further than its content and the footer`, m.over <= 1, true);
     // The other half: the clearance that was removed must not have been doing
     // a job. The footer's own link is the lowest content on these routes.
     check(`${path} keeps its last content clear of the dock`,
