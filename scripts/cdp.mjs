@@ -257,6 +257,21 @@ async function attach(b, target) {
     if (d) throw new Error(d.exception?.description ?? d.text ?? 'eval failed');
     return r.result?.result?.value;
   };
+  /**
+   * Click the element `expr` names WITH a user gesture, as a real tap. Use it
+   * for any click whose test then reads or walks the tab's history. Chrome
+   * keeps 50 entries per tab and, when full, drops the oldest entry the page
+   * pushed over with NO user activation — which a plain `js('….click()')` is —
+   * so a page under a modal's entry vanishes and a correct `go(-1)` lands a
+   * page too far (docs/testing.md, the 50-entry cap). False if no element.
+   */
+  const tap = async (expr) => (await send('Runtime.evaluate', {
+    expression: `(() => { const el = ${expr}; if (!el) return false; el.click(); return true; })()`,
+    returnByValue: true,
+    userGesture: true,
+  })).result?.result?.value === true;
+  /** How many entries the tab can still add before Chrome's 50-entry cap. */
+  const historyRoom = async () => 50 - ((await send('Page.getNavigationHistory')).result?.entries?.length ?? 0);
   const until = async (expression, ms = 20000, step = 250) => {
     for (let t = 0; t < ms; t += step) {
       if (await js(expression)) return true;
@@ -276,6 +291,8 @@ async function attach(b, target) {
     on: (fn) => { handlers.add(fn); return () => handlers.delete(fn); },
     js,
     jsOrThrow,
+    tap,
+    historyRoom,
     until,
     close: async () => {
       b.tabs.delete(tab);

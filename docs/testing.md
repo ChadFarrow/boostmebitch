@@ -171,7 +171,7 @@ resolving no host but this one.
 
 ## A long run hits Chrome's 50-entry history cap: a click that pushes needs `userGesture: true`
 
-Chrome keeps 50 session-history entries, and when full it drops the oldest *skippable* entry first: one that added another entry with no user activation. `js('….click()')` (`Runtime.evaluate`) carries none, so late in a long run the list page behind a hand-off vanished from history, and "← back to podcasts" stepped back to `/privacy` (`e2e:layout` §4, measured 2026-12-08: it failed only with §1–3 before it). A click whose test then walks history back goes through `send('Runtime.evaluate', { userGesture: true, … })`, as a tap does.
+Chrome keeps 50 session-history entries, and when full it drops the oldest *skippable* entry first: one that added another entry with no user activation. `js('….click()')` (`Runtime.evaluate`) carries none, so late in a long run the list page behind a hand-off vanished from history, and "← back to podcasts" stepped back to `/privacy` (`e2e:layout` §4, measured 2026-12-08: it failed only with §1–3 before it). A click whose test then walks history back goes through `send('Runtime.evaluate', { userGesture: true, … })`, as a tap does. **It came back on 2026-12-10**: a HIG check reused one tab for 14 scripts with `el.click()` and reported "two stacked sheets close a page too far" as an app bug; the wallet modal's second push had pruned the show's entry. So it is a check now: `scripts/cdp.mjs` gives every tab `tap(expr)` (the gesture click) and `historyRoom()`, and `e2e:walletfirst` §8 fails in a tab with no room instead of measuring the cap.
 
 ## Every `e2e:*` script drives Chrome through `scripts/cdp.mjs` — never a copy
 
