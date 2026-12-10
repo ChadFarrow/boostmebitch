@@ -252,8 +252,16 @@ try {
     delays['/api/by-guid'] = 2500;
     await send('Page.navigate', { url: `${APP}/?podcast=${GUID_D}&episode=${encodeURIComponent(EP_D.guid)}&t=30` });
     const onMoment = `(${miniHas(EP_D.title)} && [...document.querySelectorAll('audio')].some((m) => m.currentSrc.includes('f=${FEED_D}') && m.currentTime >= 29))`;
+    // The phone tab can come back PARKED: the episode in the player at its
+    // second and paused, the element not yet seeked (a paused element is never
+    // seeked, #636). ▶ then plays it from there, as e2e:music-hold's `open()`
+    // does. What must never be in the player is the live stream.
+    const parked = `(${miniHas(EP_D.title)} && [...document.querySelectorAll('audio')].some((m) => m.currentSrc.includes('f=${FEED_D}') && m.paused && m.readyState >= 2))`;
+    if (!await until(onMoment, 8000) && await js(parked)) {
+      await js(`document.querySelector(${JSON.stringify(MINI_BAR)} + ' button[aria-label="Play"]')?.click()`);
+    }
     c.ok('a moment link opened after a live stream plays its own episode at its second', await until(onMoment, 30000),
-      await js(`JSON.stringify({ bar: document.querySelector(${JSON.stringify(MINI_BAR)})?.textContent.slice(0, 80), src: document.querySelector('audio')?.currentSrc })`));
+      await js(`JSON.stringify({ bar: document.querySelector(${JSON.stringify(MINI_BAR)})?.textContent.slice(0, 80), media: [...document.querySelectorAll('audio,video')].map((m) => ({ tag: m.tagName, src: m.currentSrc, t: Math.round(m.currentTime), paused: m.paused, rs: m.readyState })) })`));
     await wait(3500); // past the slow answer
     c.ok('…and the live stream never takes it back', await js(`${onMoment} && !${miniHas('live now')}`));
     delete delays['/api/by-guid'];
