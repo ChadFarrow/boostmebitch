@@ -13,7 +13,7 @@ export default function Page() {
   return (
     <>
       <AppHeader />
-      <main className="max-w-7xl mx-auto px-4 pt-8">
+      <main className="max-w-7xl mx-auto px-safe pt-8">
         <MusicNav active="foryou" />
         <MusicForYou />
       </main>

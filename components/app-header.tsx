@@ -111,7 +111,7 @@ export function AppHeader({ onHome }: { onHome?: () => void }) {
           sub-pixel shortfall eats three characters, not a hair. Between two
           items this is worth 4px; the chip gives back the rest by shedding its
           word and count below sm:. Unchanged from sm: up. */}
-      <div className="max-w-7xl mx-auto px-4 py-4 flex items-center gap-1 sm:gap-4">
+      <div className="max-w-7xl mx-auto px-safe py-4 flex items-center gap-1 sm:gap-4">
         {/* A button on the home page, because "home" there means clearing the
             search and the selection in place — a <Link href="/"> would leave
             all of it standing.
