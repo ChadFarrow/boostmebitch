@@ -214,6 +214,7 @@
     "e2e:moved": "node scripts/e2e-moved.mjs",
     "e2e:mentionlinks": "node scripts/e2e-mention-links.mjs",
     "e2e:newbatch": "node scripts/e2e-new-batch.mjs",
+    "e2e:rowdlparent": "node scripts/e2e-row-download-parent.mjs",
     "e2e:newmusic": "node scripts/e2e-new-music.mjs",
     "check:irc": "node --experimental-strip-types scripts/check-irc.mjs",
     "e2e:irc": "node --experimental-strip-types scripts/e2e-irc.mjs",

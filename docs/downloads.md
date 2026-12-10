@@ -385,6 +385,30 @@ Same rule and same reasoning as `<FavEpisodeHeart>`; read its comment in
 the item's own `podcastGuid` wins when present, and the container's is used only when
 the item states none.
 
+**"Only when the item states none" was itself the leak on a playlist** (found
+2026-12-10 by the agent that built DOWNLOAD PLAYLIST, #882). A row's own DOWNLOAD —
+the `⋯` menu's tile, the fullscreen player's — hands `download()` the list's show, and
+on a `musicL` page that is the PLAYLIST. A track that named no `podcastGuid` took the
+playlist's guid, and with the guids then agreeing, its title, cover and `musicl` too.
+`/downloads` filed it under the playlist, and its BOOST asked `/api/item-value` under
+the playlist's guid — which production answers `{ read: true, value: null }`, because
+a list feed's channel block is the curator's and never stands in — so the ARTIST could
+not be paid from `/downloads`. The curator was not paid either; the server's refusal
+held. **The rule is `downloadParentFeed` (`lib/util.ts`, `check:downloads`): a list
+medium is never the parent**, the same two signals as `payableValue`. Such a track now
+keeps no guid, and `/downloads` asks by the row's own `feedId`. It sits in `lib/util.ts`
+rather than in the manager, which plain Node cannot load. DOWNLOAD PLAYLIST passes no
+show at all, which the rule answers the same way.
+
+On the wire this case is rare: on 2026-12-10 all 67 playable rows of three live
+playlists named their album's guid. What the wire does carry is the playlist's own id
+as `feedId` on 66 of them — the playlist database's rows (`lib/playlist-db.ts` hands
+in the container's id) — so a record's `feedId` is not evidence of the track's feed.
+`npm run e2e:rowdlparent` drives all three paths: the `⋯` tile and the fullscreen tile
+on a guid-less track, the `⋯` tile on a database-shaped row that names its album, then
+`/downloads` and the boost modal (no wallet, SEND never pressed). Against the old rule
+it fails 14 of 44 checks.
+
 **StableKraft stores no value block at all**, so a track played from its Downloads
 page has no recipients and cannot be boosted correctly. This app stores `value` and
 `valueTimeSplits` with the record specifically to avoid that. The stored block is a

@@ -32,7 +32,10 @@
 // `albumPlan` and `groupDownloads` came later, and fail the same quiet way:
 // the first states a spend the press will not make, the second lumps every
 // download that names no show into one nameless entry. Each has its own
-// section below.
+// section below. So does `downloadParentFeed` (lib/util.ts), which decides the
+// feed a record calls the item's own: a playlist track that named none took
+// the PLAYLIST's guid, and a boost from /downloads then asked the playlist who
+// the track pays — nobody.
 //
 // So the decisions live in an import-free module and this script imports the
 // REAL one under `--experimental-strip-types`. A reimplemented copy here would
@@ -53,7 +56,7 @@
 // signature.
 
 import { albumPlan, batchStep, groupDownloads, newEpisodesBatchPlan, chaptersRequestUrl, downloadFailureMessage, downloadKey, isDownloadable, proxiedAudioUrl, roomVerdict, transcriptRequestUrl } from '../lib/downloads/download-rules.ts';
-import { deletesAfterPlay, downloadEpisodeId, isHlsUrl } from '../lib/util.ts';
+import { deletesAfterPlay, downloadEpisodeId, downloadParentFeed, isHlsUrl } from '../lib/util.ts';
 import { importFreeProblems, explainImportFree } from './import-free.mjs';
 import { replayVectors } from './replay-vectors.mjs';
 
@@ -425,6 +428,62 @@ section('A download plays back under the id it was LISTED under — a money fact
 }
 
 // ---------------------------------------------------------------------------
+section('A playlist is never the parent of the track it lists');
+// ---------------------------------------------------------------------------
+{
+  // Found by the agent that built DOWNLOAD PLAYLIST (#882): a row's own
+  // DOWNLOAD — the ⋯ menu's tile, the fullscreen player's — hands `download()`
+  // the list's show, and on a `musicL` page that is the playlist. The old rule
+  // (`naiveParent` below) took the playlist's guid for a track that names none,
+  // and called the playlist its parent, so its title, cover and `musicl` went
+  // onto the record too. `/downloads` rebuilds the episode with
+  // `podcastGuid: record.feedGuid`, so the payee is asked under that guid.
+  //
+  // The guids are the wire's. Lightning Thrashes 001–060
+  // (`/api/playlist` on production, 2026-12-10): the playlist is 287e27fa-…,
+  // id 7072339, medium `musicl`; its first track lives in album c73b1a23-….
+  // `/api/item-value` for that track under the PLAYLIST's guid answered
+  // `{ read: true, value: null }`; under the album's, three recipients.
+  // Homegrown Hits (ac746d09-…) is the ordinary feed whose rows name no guid.
+  const PLAYLIST = { podcastGuid: '287e27fa-adc5-4762-956f-0282bba5ed77', medium: 'musicl' };
+  const ALBUM = 'c73b1a23-1c28-5edb-94c3-10d1745d0877';
+  const HGH = 'ac746d09-7c3b-5bcd-b28a-f12d6456ca8f';
+  const check = (label, episode, podcast, expected, opts = {}) => {
+    compare(label, downloadParentFeed(episode, podcast), expected);
+    vectors.push({ label, kind: 'parent', args: [episode, podcast], alsoNaive: !!opts.alsoNaive });
+  };
+  // The bug.
+  check('a playlist track that names no feed keeps no guid, never the playlist\'s',
+    {}, PLAYLIST, { feedGuid: undefined, containerIsParent: false });
+  // Podcast Index spells the tag `musicL`; the RSS parsers lowercase it.
+  check('the medium test ignores case', {}, { ...PLAYLIST, medium: 'musicL' },
+    { feedGuid: undefined, containerIsParent: false });
+  check('every list medium refuses, not only musicl', {}, { ...PLAYLIST, medium: 'podcastL' },
+    { feedGuid: undefined, containerIsParent: false });
+  // `payableValue`'s rule: the medium refuses outright, so even an item that
+  // names the list feed itself keeps that guid without the list's title, cover
+  // and medium. Unknown medium keeps the file (`deletesAfterPlay`).
+  check('a list feed lends no title, cover or medium even to an item that names it',
+    { podcastGuid: PLAYLIST.podcastGuid }, PLAYLIST, { feedGuid: PLAYLIST.podcastGuid, containerIsParent: false });
+  // The must-still-work half — over-refusing loses a feed nobody can recover.
+  check('a playlist track that names its album keeps it', { podcastGuid: ALBUM }, PLAYLIST,
+    { feedGuid: ALBUM, containerIsParent: false }, { alsoNaive: true });
+  check('an album track with no guid still takes the album\'s, and the album is its parent',
+    {}, { podcastGuid: ALBUM, medium: 'music' }, { feedGuid: ALBUM, containerIsParent: true }, { alsoNaive: true });
+  check('a feed that declares no medium (the spec\'s podcast) still parents its episodes',
+    {}, { podcastGuid: HGH }, { feedGuid: HGH, containerIsParent: true }, { alsoNaive: true });
+  check('guids that disagree on an ordinary feed: the item\'s own, not the parent',
+    { podcastGuid: ALBUM }, { podcastGuid: HGH, medium: 'podcast' }, { feedGuid: ALBUM, containerIsParent: false }, { alsoNaive: true });
+  // DOWNLOAD PLAYLIST (#882) hands no show at all.
+  check('no show handed: the track\'s own guid, never a parent', { podcastGuid: ALBUM }, null,
+    { feedGuid: ALBUM, containerIsParent: false }, { alsoNaive: true });
+  check('no show and no guid: no feed', {}, null, { feedGuid: undefined, containerIsParent: false }, { alsoNaive: true });
+  // A playlist Podcast Index does not hold carries no guid (`previewPodcastFromChannel`).
+  check('a playlist with no guid has none to lend', {}, { medium: 'musicl' },
+    { feedGuid: undefined, containerIsParent: false }, { alsoNaive: true });
+}
+
+// ---------------------------------------------------------------------------
 section('Delete after playing keeps a file whose medium is not known');
 // ---------------------------------------------------------------------------
 {
@@ -738,6 +797,12 @@ section('Every vector above is replayed against the obvious wrong version');
   // What `dbRowToEpisode` shipped with in #389: "nothing keys off `id` except
   // React", so the feed id will do.
   const naiveEpisodeId = (r) => r.feedId ?? 0;
+  // The rule that shipped: the show's guid for a track that names none, and the
+  // show is the parent whenever the guids then agree — a playlist included.
+  const naiveParent = (episode, podcast) => {
+    const feedGuid = episode.podcastGuid ?? podcast?.podcastGuid;
+    return { feedGuid, containerIsParent: !!podcast?.podcastGuid && podcast.podcastGuid === feedGuid };
+  };
   // What someone writes when "podcast episodes only" looks like a medium test:
   // anything that is not music goes — including a medium nobody recorded.
   const naiveDelAfter = (m) => !['music', 'musicl'].includes(String(m ?? '').toLowerCase());
@@ -786,6 +851,7 @@ section('Every vector above is replayed against the obvious wrong version');
         case 'chapters': return JSON.stringify(real ? chaptersRequestUrl(...v.args) : naiveDoc(...v.args));
         case 'transcript': return JSON.stringify(real ? transcriptRequestUrl(...v.args) : naiveDoc(...v.args));
         case 'episodeId': return JSON.stringify(real ? downloadEpisodeId(...v.args) : naiveEpisodeId(...v.args));
+        case 'parent': return JSON.stringify(real ? downloadParentFeed(...v.args) : naiveParent(...v.args));
         case 'delAfter': return JSON.stringify(real ? deletesAfterPlay(...v.args) : naiveDelAfter(...v.args));
         case 'msg': return JSON.stringify(real ? downloadFailureMessage(...v.args) : naiveMsg(...v.args));
         case 'proxy': return JSON.stringify(real ? proxiedAudioUrl(...v.args) : naiveProxy(...v.args));
