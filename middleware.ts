@@ -33,8 +33,9 @@ import { NextResponse, type NextRequest } from 'next/server';
 //
 // The other four directives are the ones next.config.mjs sets for every path;
 // they are repeated here so a page carries ONE policy, not two. Paths this
-// middleware does not match (API routes, files, feeds) keep next.config.mjs's
-// header, which has no script-src: none of them is an HTML page of the app.
+// middleware does not match (API routes, files, feeds, and any 404 among them)
+// get next.config.mjs's header, whose `script-src 'none'` runs no script at
+// all: a 404 there still renders the app shell, so it must never hydrate.
 //
 // What this does NOT do: connect-src stays open (the app talks to any relay,
 // feed host and LNURL server by design), so script that does run can still
