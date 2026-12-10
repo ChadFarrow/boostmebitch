@@ -239,6 +239,7 @@
     "e2e:dlrestart": "node scripts/e2e-dl-restart.mjs",
     "e2e:dlmemory": "node scripts/e2e-download-memory.mjs",
     "e2e:dlprobe": "node scripts/e2e-download-memory-probe.mjs",
+    "e2e:rowdlparent": "node scripts/e2e-row-download-parent.mjs",
     "e2e:newmusic": "node scripts/e2e-new-music.mjs",
     "e2e:newopen": "node scripts/e2e-new-check-open.mjs",
     "e2e:topblur": "node scripts/e2e-top-blur.mjs",
