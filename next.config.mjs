@@ -162,29 +162,23 @@ const nextConfig = {
             key: 'Permissions-Policy',
             value: 'camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=(), bluetooth=(), midi=(), hid=()',
           },
-          // Deliberately NOT a script-src CSP. Two hard blockers, both
-          // structural rather than laziness:
-          //   1. The FOUC blocker in app/layout.tsx is an inline <script> that
-          //      must run before first paint, so script-src would need nonce
-          //      plumbing through the App Router — and 'unsafe-inline' instead
-          //      would defeat the point.
-          //   2. connect-src can't be constrained. The app connects to
-          //      arbitrary user-supplied relays (wss://*), arbitrary podcast
-          //      feed/chapter/transcript hosts, and arbitrary LNURL servers by
-          //      design. Without a connect-src allowlist, injected script can
-          //      still exfiltrate, so a script-src alone would read as more
-          //      protection than it delivers.
-          // What IS worth setting are the directives that cost nothing and
-          // close real injection vectors: base-uri stops a <base> tag from
-          // repointing every relative URL, object-src kills plugin embeds,
-          // frame-ancestors backs up X-Frame-Options for browsers that prefer
-          // CSP, and form-action stops an injected <form> posting somewhere
-          // else — the one exfiltration route that needs no script at all, and
-          // so the one directive that still bites despite connect-src being
-          // unconstrainable. This app has no cross-origin form submissions:
-          // every write goes through fetch to our own routes. This matters more
-          // now that the origin can hold a signing key (see
-          // lib/nostr/local-key-store.ts).
+          // The policy for every path that is NOT an HTML page of the app:
+          // API routes, Next's files, feeds, /sw.js, .well-known. The pages
+          // get theirs from middleware.ts, which adds the script-src (a nonce
+          // per request, 'strict-dynamic') and repeats these four directives,
+          // and its header replaces this one, so a page carries ONE policy
+          // (`e2e:csp` reads the raw headers). Keep the four in step.
+          //
+          // The four cost nothing and close real injection vectors: base-uri
+          // stops a <base> tag from repointing every relative URL, object-src
+          // kills plugin embeds, frame-ancestors backs up X-Frame-Options for
+          // browsers that prefer CSP, and form-action stops an injected <form>
+          // posting somewhere else — the one exfiltration route that needs no
+          // script at all. This app has no cross-origin form submissions:
+          // every write goes through fetch to our own routes. connect-src stays
+          // open on purpose (relays, feed hosts and LNURL servers are arbitrary
+          // by design), so the script-src is what keeps script that could read
+          // the signing key and the NWC string from running at all.
           {
             key: 'Content-Security-Policy',
             value:
