@@ -166,7 +166,7 @@ section('4. Both cache buckets exist under their exact names');
 // 10 looked for an h3 row and a `Download` button on it, found neither, and
 // failed 13 checks without a download ever starting — reading as a broken
 // downloads feature.
-const ROWS = `[...document.querySelectorAll('li')].filter((li) => li.querySelector('button[aria-label="Play"], button[aria-label="Pause"], button[aria-label^="More actions for "]'))`;
+const ROWS = `[...document.querySelectorAll('li')].filter((li) => li.querySelector('button[aria-label^="Play "], button[aria-label^="Pause "], button[aria-label^="More actions for "]'))`;
 const ROW_MENU = (i) => `${ROWS}[${i}]?.querySelector('button[aria-label^="More actions for "]')`;
 const OPEN_MENU = `document.querySelector('[role="menu"]')`;
 // The idle tile's name; "Download of … failed" also starts with "Download ".
@@ -538,8 +538,8 @@ if (process.env.E2E_DOWNLOADS_FULL === '1') {
     const moved = await js(`(() => {
       const dl = ${DOWNLOADED_ROW};
       const other = ${ROWS}.find((li) => li !== dl && !/LIVE|UPCOMING|PENDING/i.test(li.textContent || '')
-        && li.querySelector('button[aria-label="Play"]:not([disabled])'));
-      other?.querySelector('button[aria-label="Play"]').click();
+        && li.querySelector('button[aria-label^="Play "]:not([disabled])'));
+      other?.querySelector('button[aria-label^="Play "]').click();
       return !!other;
     })()`);
     check('another episode takes the player first', moved, true);

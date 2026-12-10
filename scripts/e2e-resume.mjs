@@ -79,7 +79,7 @@ const playing = `(() => { const a = document.querySelector('audio'); return a &&
  *  `pagehide` flush to muddy what a step measures). */
 const backToList = async () => {
   await js(`(() => { const b = [...document.querySelectorAll('button')].find(b => /back to episodes/i.test(b.textContent)); b && b.click(); return !!b; })()`);
-  await until(`document.querySelectorAll('li button[aria-label="Play"]').length > 1`);
+  await until(`document.querySelectorAll('li button[aria-label^="Play "]').length > 1`);
   await revealOwnRow();
 };
 /** The list opens at 10 rows and the show publishes weekly, so by 2026-11
@@ -99,7 +99,7 @@ let title = '';
  *  lists a pending live item first before each broadcast, and its Play is
  *  disabled ("Not started yet"): pressing it changed nothing, so every check
  *  after this one failed on whichever days the feed carried that item. */
-const PLAYABLE = 'button[aria-label="Play"]:not([disabled])';
+const PLAYABLE = 'button[aria-label^="Play "]:not([disabled])';
 const playOtherRow = () => js(`(() => {
   const li = [...document.querySelectorAll('li')].find(l => l.querySelector('${PLAYABLE}') && !l.textContent.includes(${JSON.stringify(title)}));
   if (!li) return false; li.querySelector('${PLAYABLE}').click(); return true; })()`);
@@ -438,8 +438,8 @@ await wait(600);
 
 console.log('\n8. A music track saves nothing');
 await go(`${APP}/?podcast=${MUSIC}`);
-await until(`!!document.querySelector('li button[aria-label="Play"]')`);
-await js(`document.querySelector('li button[aria-label="Play"]').click()`);
+await until(`!!document.querySelector('li button[aria-label^="Play "]')`);
+await js(`document.querySelector('li button[aria-label^="Play "]').click()`);
 check('the track starts playing', await until(playing), JSON.stringify(await audioState()));
 const md = (await audioState())?.d;
 await setTime(Math.min(60, Math.max(20, (md || 120) / 2)));

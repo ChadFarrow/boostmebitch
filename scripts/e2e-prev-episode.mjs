@@ -165,10 +165,10 @@ const timeNear = (lo, hi, ms = 4000) => until(`(() => { const a = document.query
 const pauseAudio = () => js(`(() => { const b = document.querySelector('button[aria-label="Pause"]'); b && b.click(); return !!b; })()`);
 
 /** The list's rows, top to bottom, as episode numbers. */
-const rowOrder = () => js(`[...document.querySelectorAll('li')].filter((l) => l.querySelector('button[aria-label="Play"]') && /Prev episode \\d/.test(l.textContent) && !l.closest('.z-50'))
+const rowOrder = () => js(`[...document.querySelectorAll('li')].filter((l) => l.querySelector('button[aria-label^="Play "]') && /Prev episode \\d/.test(l.textContent) && !l.closest('.z-50'))
   .map((l) => Number(/Prev episode (\\d)/.exec(l.textContent)[1]))`);
-const playRow = (k) => js(`(() => { const li = [...document.querySelectorAll('li')].find((l) => !l.closest('.z-50') && l.textContent.includes('Prev episode ${k}') && l.querySelector('button[aria-label="Play"]'));
-  if (!li) return false; li.querySelector('button[aria-label="Play"]').click(); return true; })()`);
+const playRow = (k) => js(`(() => { const li = [...document.querySelectorAll('li')].find((l) => !l.closest('.z-50') && l.textContent.includes('Prev episode ${k}') && l.querySelector('button[aria-label^="Play "]'));
+  if (!li) return false; li.querySelector('button[aria-label^="Play "]').click(); return true; })()`);
 async function openShow() {
   // From a clean profile: a reload restores the last episode into the player,
   // and its row then offers RESUME, not Play.
@@ -176,7 +176,7 @@ async function openShow() {
   await until(`document.readyState === 'complete'`, 20000);
   await js(`(() => { localStorage.clear(); sessionStorage.clear(); return true; })()`);
   await send('Page.navigate', { url: `${APP}/?podcast=${GUID}` });
-  return until(`[...document.querySelectorAll('li')].filter((l) => /Prev episode \\d/.test(l.textContent) && l.querySelector('button[aria-label="Play"]')).length === 3`, 30000);
+  return until(`[...document.querySelectorAll('li')].filter((l) => /Prev episode \\d/.test(l.textContent) && l.querySelector('button[aria-label^="Play "]')).length === 3`, 30000);
 }
 /** Start episode `k` from its row and wait for its chapters. */
 async function start(k) {

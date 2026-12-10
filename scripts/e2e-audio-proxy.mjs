@@ -90,7 +90,7 @@ await send('Network.emulateNetworkConditions', {
 });
 await send('Fetch.enable', { patterns: ENCLOSURE_PATTERNS });
 
-const ROWS = `[...document.querySelectorAll('li')].filter((li) => li.querySelector('button[aria-label="Play"], button[aria-label="Pause"], button[aria-label^="More actions for "]'))`;
+const ROWS = `[...document.querySelectorAll('li')].filter((li) => li.querySelector('button[aria-label^="Play "], button[aria-label^="Pause "], button[aria-label^="More actions for "]'))`;
 const OPEN_MENU = `document.querySelector('[role="menu"]')`;
 const MENU_TILE = `document.querySelector('[role="menu"] button[aria-label^="Download "], [role="menu"] button[aria-label^="Downloading "], [role="menu"] button[aria-label^="Remove the download"]')`;
 

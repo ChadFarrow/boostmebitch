@@ -463,7 +463,7 @@ section('9. The play history: a minute of LISTENING puts an episode there, and B
   await q4.send('Page.navigate', { url: `${APP}/privacy` }); await wait(2000);
   await js4(`(() => { localStorage.clear(); localStorage.setItem('bmb:playback_rate', '5'); return 1; })()`);
   await q4.send('Page.navigate', { url: `${APP}/?podcast=${PC20}` }); await wait(14000);
-  const started = await js4(`(() => { const b = document.querySelector('li button[aria-label="Play"]'); b && b.click(); return !!b; })()`);
+  const started = await js4(`(() => { const b = document.querySelector('li button[aria-label^="Play "]'); b && b.click(); return !!b; })()`);
   const playing = await q4.until(`(() => { const a = document.querySelector('audio'); return !!a && a.readyState >= 1 && !a.paused && a.currentTime > 0; })()`, 30000);
   check('a talk episode plays', { started, playing }, { started: true, playing: true });
 

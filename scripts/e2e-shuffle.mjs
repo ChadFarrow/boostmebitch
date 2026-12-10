@@ -886,7 +886,7 @@ const shufLit = async () => JSON.parse(await js(`JSON.stringify([...document.que
   .filter((li) => li.classList.contains('bg-bolt/10')).map((li) => (li.textContent.match(/Shuf track \\d/) ?? ['?'])[0]))`));
 const tapRow = (title) => js(`(() => { const li = [...document.querySelectorAll('ul > li')]
   .find((x) => x.textContent.includes(${JSON.stringify(title)}));
-  const b = li?.querySelector('button[aria-label="Play"]'); b?.click(); return !!b; })()`);
+  const b = li?.querySelector('button[aria-label^="Play "]'); b?.click(); return !!b; })()`);
 
 // A: where it is offered.
 t.ok('A: the album opens from its URL', await openByUrl(SHUF_ALBUM, 'Shuf track 5'));

@@ -176,7 +176,7 @@ t.ok('⏮ plays track 0 again', await playingSrc('/[?&]k=0(\\D|$)/'));
 // ---------------------------------------------------------------------------
 console.log('\n3. A podcast episode keeps its skip buttons');
 await openFeed(SHOW_GUID, 'Lock episode 1');
-await js(`[...document.querySelectorAll('ul > li')].find((li) => li.textContent.includes('Lock episode 0')).querySelector('button[aria-label="Play"]').click()`);
+await js(`[...document.querySelectorAll('ul > li')].find((li) => li.textContent.includes('Lock episode 0')).querySelector('button[aria-label^="Play "]').click()`);
 t.ok('the episode plays', await playingSrc('/[?&]p=0(\\D|$)/'));
 await wait(400);
 const h3 = pick(await handlers());

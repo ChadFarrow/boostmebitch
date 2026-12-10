@@ -168,14 +168,14 @@ async function go(guid, nextMode = {}, seed = null) {
   await wait(800);
   await js(`(() => { localStorage.clear(); sessionStorage.clear(); ${seed ?? ''}; return 1; })()`);
   await send('Page.navigate', { url: `${APP}/?podcast=${guid}` });
-  return until(`!!document.querySelector('li button[aria-label="Play"]')`, 45000);
+  return until(`!!document.querySelector('li button[aria-label^="Play "]')`, 45000);
 }
 // The first ordinary episode: Bowl After Bowl lists its next LIVE show first,
 // and a pending live item does not play.
 const playFirst = async () => {
   await js(`[...document.querySelectorAll('li')]
-    .find((li) => li.querySelector('button[aria-label="Play"]') && !/PENDING|LIVE/.test(li.innerText))
-    .querySelector('button[aria-label="Play"]').click()`);
+    .find((li) => li.querySelector('button[aria-label^="Play "]') && !/PENDING|LIVE/.test(li.innerText))
+    .querySelector('button[aria-label^="Play "]').click()`);
   return until(`(() => { const a = document.querySelector('${MINI_BAR} audio'); return !!a && a.src.startsWith(${JSON.stringify(HOST)}) && !a.paused; })()`, 15000);
 };
 const MINI_BOOST = `[...document.querySelectorAll('${MINI_BAR} button.btn-bolt')].at(-1)`;

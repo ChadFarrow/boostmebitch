@@ -1124,7 +1124,12 @@ export function EpisodeList({
                   : playing ? 'Resume'
                   : 'Play'
                 }
-                aria-label={isThisPlaying ? 'Pause' : playing ? 'Resume' : 'Play'}
+                // The episode's title after the verb: a list of rows that all
+                // read "Play" gives a screen reader nothing to pick from
+                // (HIG check 2026-12-10, finding 5). The verb stays FIRST and
+                // is followed by one space, because the e2e scripts find a
+                // row's control with `li button[aria-label^="Play "]`.
+                aria-label={`${isThisPlaying ? 'Pause' : playing ? 'Resume' : 'Play'} ${e.title}`}
               >
                 <PodcastCover
                   image={e.image}
