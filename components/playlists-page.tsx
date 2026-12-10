@@ -17,12 +17,13 @@ import {
   COMMUNITY_PLAYLISTS_ON,
   COMMUNITY_PLAYLIST_APPS,
   COMMUNITY_PLAYLIST_SOURCES,
+  COMMUNITY_PLAYLIST_URLS,
   communityIdFromFeedUrl,
 } from '@/lib/curated-playlists';
 import { useGuestKey } from '@/lib/community/use-guest-key';
 import { YourPlaylists } from '@/components/community/your-playlists';
 import { BRAND } from '@/lib/brand';
-import { curatedSourceFor, groupCommunityRows, isPlaylistMedium } from '@/lib/util';
+import { curatedSourceFor, groupCommunityRows, isPlaylistMedium, withoutRows } from '@/lib/util';
 import type { Podcast } from '@/lib/types';
 
 /** Read by `<HomePage>`'s back control — see `showOrigin` in lib/store.ts. */
@@ -143,10 +144,15 @@ export function PlaylistsPage() {
       patch(i, { loading: false, failed: true });
       return;
     }
+    // A playlist the Community list names shows there only, never again in
+    // ChadF's section, though his publisher feed lists it (Chad, 2026-12-10).
+    const shown = SECTIONS[i].url === MUSICL_PUBLISHER_URL
+      ? withoutRows(collection.feeds, collection.listed, COMMUNITY_PLAYLIST_URLS)
+      : { feeds: collection.feeds, listed: collection.listed };
     patch(i, {
       loading: false,
-      playlists: collection.feeds,
-      listed: collection.listed,
+      playlists: shown.feeds,
+      listed: shown.listed,
       noPi: collection.couldNotAskPi,
       storeDown: collection.storeDown === true,
       stored: collection.stored ?? 0,
@@ -389,8 +395,8 @@ export function PlaylistsPage() {
           const short = Math.max(0, listed - appRows.length);
           return (
             <div key={app.id} className="mt-6" data-playlist-app={app.id}>
-              <h3 className="font-display text-base">Made on {app.name}</h3>
-              <p className="text-xs text-muted">
+              <h3 className="font-display text-base">{app.heading ?? `Made on ${app.name}`}</h3>
+              {app.makeUrl && <p className="text-xs text-muted">
                 <a
                   href={app.makeUrl}
                   target="_blank"
@@ -401,7 +407,7 @@ export function PlaylistsPage() {
                 >
                   Make your own on {app.name} ↗
                 </a>
-              </p>
+              </p>}
               {/* No count over a group with no rows and a shortfall: "0 of 17"
                   above "17 more couldn't be loaded" says one thing twice. */}
               {(state.loading || (!state.failed && (appRows.length > 0 || short === 0))) && (

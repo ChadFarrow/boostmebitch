@@ -3099,6 +3099,30 @@ export function groupCommunityRows<A extends { readonly urls: readonly string[] 
 }
 
 /**
+ * A collection's rows without the ones whose feed `elsewhere` names, and its
+ * `listed` count lowered by the rows taken out.
+ *
+ * `/playlists` shows a playlist once: one that the Community list names (Chad,
+ * 2026-12-10: the Nate Johnivan playlist goes "at the top and not the music show
+ * ones I made at the bottom") is not shown again in "ChadF's playlists", though
+ * his publisher feed still lists it. Matched by `feedUrlKey`, as
+ * `groupCommunityRows` matches, because Podcast Index hands back its own spelling
+ * of a URL.
+ *
+ * Only rows that arrived are removed, so `listed` drops by those only: a child
+ * that did not resolve cannot be told apart from the others, and stays counted.
+ */
+export function withoutRows(
+  feeds: readonly Podcast[],
+  listed: number,
+  elsewhere: readonly string[],
+): { feeds: Podcast[]; listed: number } {
+  const keys = new Set(elsewhere.map(feedUrlKey).filter(Boolean));
+  const kept = feeds.filter((p) => !keys.has(feedUrlKey(p.url)));
+  return { feeds: kept, listed: Math.max(kept.length, listed - (feeds.length - kept.length)) };
+}
+
+/**
  * Whether Podcast Index stored a feed's URL with whitespace pasted into it.
  *
  * PI keeps a URL exactly as it was submitted, and its add form keeps pasted
