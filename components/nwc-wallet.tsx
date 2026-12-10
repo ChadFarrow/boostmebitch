@@ -898,6 +898,14 @@ export function NwcWallet({ mode, onConnected, onDisconnected, autoRestore = tru
       <div className="text-xs text-bone/70 leading-relaxed">
         Paste a nostr+walletconnect:// URI from any NWC-compatible wallet.
       </div>
+      {/* #877 (Chad, 2026-12-10: advice only, no storage change): the string
+          is a spending credential kept in this browser, so the limit that
+          holds is the one the WALLET enforces. <BudgetLine> reports it once
+          connected. */}
+      <div className="text-[11px] text-bolt/90 leading-relaxed">
+        Give this connection a budget in your wallet first (Alby Hub can), so
+        it can never spend more than you choose.
+      </div>
       <input
         className="input"
         placeholder="nostr+walletconnect://…"
