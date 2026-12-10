@@ -14,6 +14,13 @@
 // THE REQUEST. Chad, 2026-12-10: "I should be able to download playlist also on
 // boost me bitch".
 //
+// THE LIST'S OWN PAGES ARE HELD. Since 2026-12-10 the list loads every page by
+// itself as soon as it opens (`limit=100` after page 0), and the control then
+// uses those rows with no read (that path: `e2e:playlistall`, section 5). This
+// script tests the press in the first seconds, while the list still loads: each
+// list page request (`limit=100`) is left unanswered, so the list holds page 0
+// only, and the control's own read (`limit=50`) is answered.
+//
 // THE FIXTURE. A `musicL` playlist of 9 rows in three pages of 3 (the real page
 // is 50; the size does not matter to the wiring, the count of pages does). Six
 // rows can download: 5 state 20 MB each and 1 states no size, so the question
@@ -86,7 +93,8 @@ const { send, js, on } = page;
 
 const exceptions = [];
 const requests = [];       // enclosure requests, by track number, in the order paused
-const pageAsks = [];       // [offset, time] of every /api/playlist request after page 0
+const pageAsks = [];       // [offset, time] of every /api/playlist request after page 0, the list's own held ones aside
+const listAsks = [];       // offsets the LIST asked for itself (`limit=100`), held unanswered
 let failOffset = null;     // an offset /api/playlist answers 500 for
 let inFlight = 0;
 let maxInFlight = 0;
@@ -133,6 +141,11 @@ on((m) => {
         body: BODY,
       }).catch(() => {});
     }, HOLD_MS);
+    return;
+  }
+  if (u.pathname === '/api/playlist' && u.searchParams.get('limit') === '100') {
+    // The list's own next page: never answered, so the list stays at page 0.
+    listAsks.push(Number(u.searchParams.get('offset') ?? 0));
     return;
   }
   if (u.pathname.startsWith('/api/')) {
