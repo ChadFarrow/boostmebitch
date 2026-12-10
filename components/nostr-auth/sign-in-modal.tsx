@@ -201,13 +201,15 @@ function MethodRow({
   /** Renders an `<a>` instead of a `<button>`. ONE row component either way:
    *  Clave's control must be a real anchor with a live `href`, because a
    *  Universal Link opens the app only from a genuine tap on one, and a
-   *  second row component styled to match is how the two drift apart. */
+   *  second row component styled to match is how the two drift apart.
+   *  Its subtitle sits INSIDE the anchor, so it may carry no <SignerLink>:
+   *  that would put one link inside another. */
   href?: string;
   disabled?: boolean;
 }) {
   const subtitleId = useId();
-  const cls = 'w-full text-left border border-bone/15 p-3 flex items-center gap-3 transition';
-  const live = 'hover:border-nostr/50 hover:bg-bone/5';
+  const cls = 'w-full text-left border p-3 flex items-center gap-3 transition';
+  const live = 'border-bone/15 hover:border-nostr/50 hover:bg-bone/5';
   const inner = (
     <>
       {icon}
@@ -235,20 +237,27 @@ function MethodRow({
   // whole row still taps as one, and the focus ring is drawn on the overlay
   // so it rings the row, not the title. The e2e scripts find a row by its
   // button's text, which starts with the title as before.
+  //
+  // A DISABLED ROW IS DIMMED PART BY PART, NEVER WITH `opacity` ON THE ROW: a
+  // child cannot undo its parent's opacity, and the Sidecar link in the
+  // disabled extension row is the one control there that works — at 40% it
+  // read about 1.8:1 and looked dead. So the icon and the title take the
+  // opacity, the border and the subtitle's plain text take an alpha colour,
+  // and <SignerLink> sets its own full `text-muted`.
   return (
-    <div className={`relative ${cls} ${disabled ? 'opacity-40' : live}`}>
-      {icon}
+    <div className={`relative ${cls} ${disabled ? 'border-bone/5' : live}`}>
+      {disabled ? <span className="flex shrink-0 opacity-40">{icon}</span> : icon}
       <span className="flex flex-col min-w-0 gap-0.5">
         <button
           type="button"
           onClick={onClick}
           disabled={disabled}
           aria-describedby={subtitleId}
-          className="text-left text-sm leading-5 after:absolute after:inset-0 after:content-[''] focus-visible:outline-none focus-visible:after:outline focus-visible:after:outline-2 focus-visible:after:outline-offset-2 focus-visible:after:outline-bolt"
+          className="text-left text-sm leading-5 disabled:opacity-40 after:absolute after:inset-0 after:content-[''] focus-visible:outline-none focus-visible:after:outline focus-visible:after:outline-2 focus-visible:after:outline-offset-2 focus-visible:after:outline-bolt"
         >
           {title}
         </button>
-        <span id={subtitleId} className="text-[11px] text-muted">{subtitle}</span>
+        <span id={subtitleId} className={`text-[11px] ${disabled ? 'text-muted/40' : 'text-muted'}`}>{subtitle}</span>
       </span>
     </div>
   );
@@ -265,8 +274,9 @@ const SIGNER_URLS = {
 
 /** A signer's name inside a row's subtitle, as a link to where it is got.
  *  Inline in the sentence, so WCAG 2.5.8 exempts it from the 24x24 floor and
- *  `.btn-inline`'s underline is its affordance (ui.md). `relative z-10` lifts
- *  it over <MethodRow>'s overlay; `stopPropagation` keeps the tap out of any
+ *  `.btn-inline`'s underline is its affordance (ui.md). Its own `text-muted`
+ *  keeps it at full contrast inside a disabled row's dimmed sentence.
+ *  `relative z-10` lifts it over <MethodRow>'s overlay; `stopPropagation` keeps the tap out of any
  *  row handler a future edit might add on the container. */
 function SignerLink({ name }: { name: keyof typeof SIGNER_URLS }) {
   return (
@@ -275,7 +285,7 @@ function SignerLink({ name }: { name: keyof typeof SIGNER_URLS }) {
       target="_blank"
       rel="noopener noreferrer"
       onClick={(e) => e.stopPropagation()}
-      className="btn-inline relative z-10 hover:text-bone"
+      className="btn-inline relative z-10 text-muted hover:text-bone"
     >
       {name}
     </a>
