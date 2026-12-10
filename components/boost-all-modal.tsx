@@ -11,7 +11,7 @@ import { storage } from '@/lib/storage';
 import { activeNostr } from '@/lib/nostr/signer';
 import { useSharePicker } from './boost-modal/use-share-picker';
 import { loadValueSplits } from '@/lib/podcast-meta';
-import { boostAllLines, getErrorMessage, railAfterWalletChange, hasValueRecipients, payableValue, playlistBoostContext, redirectLegs, storedBoostLegs, randomId, targetWord } from '@/lib/util';
+import { boostAllLines, boostFeedId, getErrorMessage, railAfterWalletChange, hasValueRecipients, payableValue, playlistBoostContext, redirectLegs, storedBoostLegs, randomId, targetWord } from '@/lib/util';
 import { BRAND, noteBrandFor, resolveSenderName } from '@/lib/brand';
 import { COMMUNITY_FEED_ORIGIN, COMMUNITY_FEED_PATH } from '@/lib/curated-playlists';
 import { fireConfetti, playBoostSound, primeBoostSound } from '@/lib/format';
@@ -277,7 +277,7 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
         app_name: BRAND.wireName,
         app_version: '0.1.0',
         podcast: podcast.title,
-        feedID: podcast.id,
+        feedID: boostFeedId(podcast, episode),
         url: podcast.url,
         episode: episode.title,
         itemID: episode.id,
@@ -361,7 +361,7 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
           app_name: BRAND.wireName,
           app_version: '0.1.0',
           podcast: podcast.title,
-          feedID: podcast.id,
+          feedID: boostFeedId(podcast, episode),
           url: podcast.url,
           episode: episode.title,
           itemID: episode.id,
@@ -446,7 +446,7 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
       app_name: BRAND.wireName,
       app_version: '0.1.0',
       podcast: podcast.title,
-      feedID: podcast.id,
+      feedID: boostFeedId(podcast, episode),
       url: podcast.url,
       episode: episode.title,
       itemID: episode.id,
