@@ -134,6 +134,14 @@ export const COMMUNITY_PLAYLIST_URLS: readonly string[] = [
   'https://podtunes.app/api/public/charts/tracks.xml',
   // "podtunes Charts – Top 50 Singles" — 32 tracks on 2026-12-08.
   'https://podtunes.app/api/public/charts/singles.xml',
+  // "Nate Johnivan & Bands" — ChadF, 157 tracks (chadf-musicl-playlists #19,
+  // 2026-12-10). Chad, 2026-12-10: "I want that in my playlist section at the
+  // top and not the music show ones I made at the bottom". It is ALSO a child of
+  // his publisher feed (MUSICL_PUBLISHER_URL), and stays there; `/playlists`
+  // hides it from that section (`withoutRows`). Its group is ChadF's own
+  // (`CHADF_PLAYLIST_URLS`, below), never v4vmusic.com. Not in Podcast Index on
+  // the day it was added, so the row is an RSS preview until PI crawls it.
+  'https://raw.githubusercontent.com/ChadFarrow/chadf-musicl-playlists/refs/heads/main/docs/nate-johnivan-playlist.xml',
 ];
 
 /**
@@ -145,6 +153,19 @@ export const COMMUNITY_PLAYLIST_URLS: readonly string[] = [
 const PODTUNES_PLAYLIST_URLS: readonly string[] = [
   'https://podtunes.app/api/public/charts/tracks.xml',
   'https://podtunes.app/api/public/charts/singles.xml',
+];
+
+/**
+ * The entries of `COMMUNITY_PLAYLIST_URLS` that ChadF made himself, with his own
+ * tooling in chadf-musicl-playlists rather than on an outside app: their own
+ * group, first among the outside apps (Chad wants them "at the top"). Each one is
+ * ALSO in that list, as podtunes.app's are.
+ *
+ * A playlist here may also be a child of his publisher feed; `/playlists` then
+ * shows it in this group only, never again in "ChadF's music playlists" below.
+ */
+const CHADF_PLAYLIST_URLS: readonly string[] = [
+  'https://raw.githubusercontent.com/ChadFarrow/chadf-musicl-playlists/refs/heads/main/docs/nate-johnivan-playlist.xml',
 ];
 
 /**
@@ -187,11 +208,16 @@ export interface PlaylistApp {
   /** The app as it is written on screen, after "Made on". */
   readonly name: string;
   /**
+   * The group's heading when it is not "Made on <name>": a group of playlists
+   * made by hand rather than on an app (ChadF's own) names its maker instead.
+   */
+  readonly heading?: string;
+  /**
    * Where a listener makes a playlist on that app (https): its own make page when
    * it has one, else its home page (Chad: "if there's not, then just put a link
-   * for v4vmusic.com").
+   * for v4vmusic.com"). Absent for a group with no app behind it: no make link.
    */
-  readonly makeUrl: string;
+  readonly makeUrl?: string;
   /**
    * The curated feeds made on that app, or listed there with the feed kept on
    * another host. Every entry of `COMMUNITY_PLAYLIST_URLS` is in exactly one app
@@ -210,11 +236,21 @@ export interface PlaylistApp {
  *
  * **Another app:** add an entry with its own `urls`, add those URLs to
  * `COMMUNITY_PLAYLIST_URLS` (the route and the search roster read only that
- * list), and leave them out of v4vmusic.com's list, as podtunes.app's are. Keep
+ * list), and leave them out of v4vmusic.com's list, as podtunes.app's and
+ * ChadF's are. Keep
  * `COMMUNITY_PLAYLIST_URLS` an array of quoted strings:
  * `scripts/e2e-device-favorites.mjs` reads it as text, by position.
  */
 export const COMMUNITY_PLAYLIST_APPS: readonly PlaylistApp[] = [
+  {
+    // Not an app: the playlists ChadF made with his own tooling. First, because
+    // Chad wants them at the top (2026-12-10). No make link: there is nowhere a
+    // listener makes one.
+    id: 'chadf',
+    name: 'ChadF',
+    heading: 'Made by ChadF',
+    urls: CHADF_PLAYLIST_URLS,
+  },
   {
     id: 'v4vmusic',
     name: 'v4vmusic.com',
@@ -223,7 +259,7 @@ export const COMMUNITY_PLAYLIST_APPS: readonly PlaylistApp[] = [
     // nothing is written to v4vmusic.com). `/playlists/new`, `/create` and
     // `/my-playlists` all 404.
     makeUrl: 'https://v4vmusic.com/playlists',
-    urls: COMMUNITY_PLAYLIST_URLS.filter((u) => !PODTUNES_PLAYLIST_URLS.includes(u)),
+    urls: COMMUNITY_PLAYLIST_URLS.filter((u) => !PODTUNES_PLAYLIST_URLS.includes(u) && !CHADF_PLAYLIST_URLS.includes(u)),
   },
   {
     id: 'podtunes',
