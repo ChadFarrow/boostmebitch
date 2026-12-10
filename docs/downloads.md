@@ -1125,8 +1125,10 @@ make a playlist different, and the control is built around both.
 
 ### It is paged, so the press reads the rest first
 
-`/api/playlist` answers 50 rows a page, and the list on screen is often only
-the first page. Until the list holds every page, the button states the
+`/api/playlist` answers in pages. Since 2026-12-10 the list on screen loads
+every page by itself (docs/ui.md, "The listener must not run out of PAGE"), so
+by the press it usually holds them all and the control reads nothing; the read
+below is for a press in the first seconds, while the list still loads. Until the list holds every page, the button states the
 server's track count (`↓ DOWNLOAD PLAYLIST 160`), because the size is not known
 yet. The press then reads the pages the list has not loaded
 (`lib/downloads/playlist-pages.ts`), one every 3 s — the shuffle's gap, under

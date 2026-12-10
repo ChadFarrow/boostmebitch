@@ -22,6 +22,15 @@ import {
  *  (the album shuffle's lesson). 44 px high, as the shuffle and repeat squares
  *  beside it. */
 const BUTTON = 'btn-mini h-11 border-bone/60 text-bone';
+/**
+ * Every state of this control sits on the row of ⤮ SHUFFLE and ↻ REPEAT, to
+ * their right, and takes the rest of that row (Chad, 2026-12-10: "Can the
+ * download info just be to the right of that since there's empty space"). It
+ * goes to a line of its own only when less than 12rem is left, which a 390 px
+ * phone does not reach: the two 44 px squares leave about 230 px. Never
+ * `basis-full` on this outer box, which forced the line break before.
+ */
+const ROW = 'flex min-w-[12rem] flex-1 flex-wrap items-center gap-2';
 
 const tracksWord = (n: number) => (n === 1 ? '1 track' : `${n.toLocaleString()} tracks`);
 
@@ -100,7 +109,7 @@ export function PlaylistDownload({
 
   if (!complete && read?.status === 'reading') {
     return (
-      <span className="flex basis-full flex-wrap items-center gap-2">
+      <span className={ROW}>
         <span role="status" className="text-xs text-bone tabular-nums">
           Reading the playlist: {read.tracks.length.toLocaleString()} of {tracksWord(read.total)}…
         </span>
@@ -111,7 +120,7 @@ export function PlaylistDownload({
 
   if (!complete && read?.status === 'failed') {
     return (
-      <span className="flex basis-full flex-wrap items-center gap-2">
+      <span className={ROW}>
         <span role="alert" className="basis-full text-xs text-stop">
           Could not read the whole playlist ({read.tracks.length.toLocaleString()} of {tracksWord(read.total)}). Nothing was downloaded.
         </span>
@@ -151,7 +160,7 @@ export function PlaylistDownload({
 
   if (plan.total === 0) {
     return asked ? (
-      <span className="flex basis-full flex-wrap items-center gap-2">
+      <span className={ROW}>
         <span role="status" className="text-xs text-muted">No track of this playlist can download. {skipped}</span>
         <button type="button" className="btn-mini" onClick={() => setAsked(false)}>OK</button>
       </span>
@@ -160,7 +169,7 @@ export function PlaylistDownload({
 
   if (plan.done === plan.total) {
     return (
-      <span className="flex basis-full flex-wrap items-center gap-2 text-[11px] font-mono uppercase tracking-wider text-muted">
+      <span className={`${ROW} text-[11px] font-mono uppercase tracking-wider text-muted`}>
         ✓ All {plan.total.toLocaleString()} tracks downloaded
         {skipped && <span className="normal-case tracking-normal font-sans">{skipped}</span>}
       </span>
@@ -169,7 +178,7 @@ export function PlaylistDownload({
 
   if (plan.active > 0) {
     return (
-      <span className="flex basis-full flex-wrap items-center gap-2">
+      <span className={ROW}>
         <span aria-live="polite" className="text-[11px] font-mono uppercase tracking-wider text-bone/80 tabular-nums">
           <span aria-hidden className="animate-bolt">↓</span> Playlist: {plan.done.toLocaleString()} of {plan.total.toLocaleString()} downloaded
         </span>
@@ -191,7 +200,7 @@ export function PlaylistDownload({
 
   if (asked) {
     return (
-      <span className="flex basis-full flex-wrap items-center gap-2">
+      <span className={ROW}>
         <span role="status" className="basis-full text-xs text-bone">
           Download {plan.done > 0 ? `the ${tracksText} not on this device` : tracksText}
           {sizeText ? ` (${sizeText})` : ''}?
@@ -224,7 +233,7 @@ export function PlaylistDownload({
   const label = `Download ${plan.done > 0 ? `the ${tracksText} of this playlist not on this device` : `this playlist, ${tracksText}`}`
     + `${sizeText ? `, ${sizeText}` : ''}`;
   return (
-    <span className="inline-flex flex-wrap items-center gap-2">
+    <span className={ROW}>
       <button
         type="button"
         className={BUTTON}
