@@ -368,7 +368,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
           <div
             data-beta-tag
             data-site-stage={SITE_STAGE}
-            className="fixed right-0 top-1/2 -translate-y-1/2 z-[65] pointer-events-none [writing-mode:vertical-rl] bg-bone text-ink font-mono text-[10px] leading-none px-0.5 py-1.5 rounded-l"
+            className="fixed right-0 top-1/2 -translate-y-1/2 z-[65] pointer-events-none [writing-mode:vertical-rl] bg-bone text-ink font-mono text-[11px] leading-none px-0.5 py-1.5 rounded-l"
           >
             {SITE_STAGE.toUpperCase()}
           </div>

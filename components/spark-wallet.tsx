@@ -644,7 +644,7 @@ function ReadyPanel({ owner, onDisconnect, part, onSettingsValue }: {
                 bgColor="#f5f1e8"
               />
             </div>
-            <code className="block card p-2 text-[10px] leading-snug break-all select-all">
+            <code className="block card p-2 text-[11px] leading-snug break-all select-all">
               {invoice}
             </code>
             <div className="flex flex-wrap items-center gap-2">

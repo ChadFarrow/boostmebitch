@@ -90,7 +90,7 @@ export function AppHeader({ onHome }: { onHome?: () => void }) {
         className="hidden sm:block w-[34px] h-[34px] shrink-0"
       />
       <span className="font-display text-xl sm:text-2xl truncate">{BRAND.displayName}</span>
-      <span className="text-[10px] text-muted uppercase tracking-widest hidden sm:inline shrink-0">
+      <span className="text-[11px] text-muted uppercase tracking-widest hidden sm:inline shrink-0">
         podcasting 2.0
       </span>
     </>

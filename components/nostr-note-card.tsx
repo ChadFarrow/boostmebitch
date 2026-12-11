@@ -721,7 +721,7 @@ function NoteCardImpl({
 
         {composerMode && identity && (
           <div className="mt-2 border-t border-bone/15 pt-2">
-            <div className="text-[10px] uppercase tracking-widest text-muted mb-1">
+            <div className="text-[11px] uppercase tracking-widest text-muted mb-1">
               {composerMode === 'reply' ? 'replying' : 'quoting'} ↩ {name}
             </div>
             {/* The same picker the boost modals use, which is why it moved out

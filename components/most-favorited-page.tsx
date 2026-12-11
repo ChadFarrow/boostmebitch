@@ -146,7 +146,7 @@ export function MostFavoritedPage({ side, embedded }: { side: Side; embedded?: {
                   </span>
                   <span className="flex-shrink-0 flex flex-col items-end leading-none" aria-hidden>
                     <span data-most-favorited-count className="font-mono text-lg text-bolt">{r.count}</span>
-                    <span className="text-[10px] uppercase tracking-wider text-muted mt-1">people</span>
+                    <span className="text-[11px] uppercase tracking-wider text-muted mt-1">people</span>
                   </span>
                 </button>
               </li>

@@ -39,6 +39,7 @@ import { useStreamPanel } from './streaming-settings';
 import { UnderlineTabs, tabPanelProps } from './underline-tabs';
 import { PlayedButton, PlayedMark } from './lists/played-mark';
 import type { Episode, ValueBlock } from '@/lib/types';
+import { BackBand } from './back-band';
 
 function ValueSplitSection({ value }: { value: ValueBlock }) {
   const suggestedSats =
@@ -262,9 +263,11 @@ export function EpisodeDetailView() {
     <div>
       {/* `backOr`: a step back through the browser history when the entry
           behind is this show — see lib/view-history.ts. */}
-      <button onClick={() => backOr({ selectedEpisode: null }, closeEpisode)} className="btn-ghost text-xs mb-3">
-        ← back to episodes
-      </button>
+      <BackBand>
+        <button onClick={() => backOr({ selectedEpisode: null }, closeEpisode)} className="btn-ghost text-xs">
+          ← back to episodes
+        </button>
+      </BackBand>
 
       <section className="card p-4 space-y-5">
         {/* Cover beside the title, not above it. Centred at 192px the cover

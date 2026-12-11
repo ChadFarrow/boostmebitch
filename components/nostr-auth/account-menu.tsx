@@ -133,7 +133,7 @@ function BunkerHealthBanner({ stale, restoring }: { stale: boolean; restoring: b
           : <>Signer disconnected — your phone may have suspended the link to it.</>}
       </span>
       {refusal && (
-        <span className="text-[10px] text-muted leading-snug">
+        <span className="text-[11px] text-muted leading-snug">
           Sign out and pair it again. If it says the limit is reached, remove this
           site in your signer first.
         </span>
@@ -154,7 +154,7 @@ function BunkerHealthBanner({ stale, restoring }: { stale: boolean; restoring: b
         <button
           onClick={reconnect}
           disabled={busy || restoring}
-          className="btn-ghost text-[10px] py-1 px-2 disabled:opacity-30"
+          className="btn-ghost text-[11px] py-1 px-2 disabled:opacity-30"
         >
           {busy || restoring ? 'Reconnecting…' : 'Reconnect'}
         </button>
@@ -162,7 +162,7 @@ function BunkerHealthBanner({ stale, restoring }: { stale: boolean; restoring: b
       {/* Its OWN row, not the button's. Beside the button the inline slot was
           sized for three words and squeezed "Reconnect" to a character a line
           at 390px. */}
-      {err && <span className="text-[10px] text-nostr/80 leading-snug">{err}</span>}
+      {err && <span className="text-[11px] text-nostr/80 leading-snug">{err}</span>}
     </div>
   );
 }
@@ -190,13 +190,13 @@ function ListUnlockSection({ npub, on, onOff }: { npub: string; on: boolean; onO
     // submenu ... needs to reflect the same style").
     <div className="border-t border-bone/15 mt-4 pt-3 space-y-2">
       <div className="text-[11px] uppercase tracking-widest text-muted">Private lists</div>
-      <p className="text-[10px] text-muted leading-relaxed">
+      <p className="text-[11px] text-muted leading-relaxed">
         Your private favorites and mutes open automatically on this device.
       </p>
       <button
         type="button"
         onClick={() => { storage.listUnlock.set(npub, false); onOff(); }}
-        className="btn-ghost text-[10px] py-1 px-2"
+        className="btn-ghost text-[11px] py-1 px-2"
       >
         ask me again instead
       </button>
@@ -593,7 +593,7 @@ export function AccountMenu({
         <span className="hidden sm:inline truncate max-w-[160px] lg:max-w-[280px]">
           {name || shortNpub(identity.npub, 6)}
         </span>
-        <span className="opacity-40 group-hover:opacity-100 transition text-[10px]">
+        <span className="opacity-40 group-hover:opacity-100 transition text-[11px]">
           {open ? '▴' : '▾'}
         </span>
       </button>
@@ -652,11 +652,11 @@ export function AccountMenu({
                     2026-12-06: Lightning yellow, Nostr magenta). */}
                 <div data-menu-stamp className="stamp text-nostr border-nostr/60 mb-2">◆ NOSTR ACCOUNT</div>
                 <div className="text-sm">{name || 'Anon'}</div>
-                <div className="text-[10px] text-muted truncate">{shortNpub(identity.npub, 8)}</div>
+                <div className="text-[11px] text-muted truncate">{shortNpub(identity.npub, 8)}</div>
                 <div className="flex items-center gap-2 mt-2">
                   <button
                     onClick={() => { setEditing(true); setOpen(false); }}
-                    className="btn-ghost text-[10px] py-1 px-2"
+                    className="btn-ghost text-[11px] py-1 px-2"
                   >
                     edit profile
                   </button>
@@ -666,7 +666,7 @@ export function AccountMenu({
                       where the rest of their identity already is. */}
                   <button
                     onClick={() => goTo(`/npub/${identity.npub}`)}
-                    className="btn-ghost text-[10px] py-1 px-2"
+                    className="btn-ghost text-[11px] py-1 px-2"
                   >
                     my boosts
                   </button>
