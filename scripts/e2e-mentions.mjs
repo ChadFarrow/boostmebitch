@@ -551,6 +551,43 @@ console.log('\n--- 5b. A boost that paid a TRACK names it, in the body and the t
   };
   check('the route takes the plain note', routeTakes(plain), true);
   check('the route takes the worst case', routeTakes(worst), true);
+
+  // The body's URI schemes (#877): the site key signs only http, https, nostr
+  // and lightning. A typed `javascript:` token — the Primal worm's — is refused
+  // by the route's OWN rule (before #877 it signed this note), and the page
+  // asks the site nothing for it: the note goes out from a one-time key, and
+  // the screen says why. A guid that is itself a URI never trips it: the
+  // builder percent-encodes it into the link line, and `i` tags are not read.
+  const WORM = 'javascript:fetch(1)//HTTPs://player.twitch.tv/abc';
+  check('the plain fixture carries its message as its own block', plain.content.split('\n\n')[1], 'x');
+  const wormTemplate = { ...plain, content: plain.content.replace('\n\nx\n\n', `\n\n${WORM}\n\n`) };
+  check('the route refuses a body with a typed javascript: token', routeTakes(wormTemplate), 'the note holds a link type the site does not sign');
+  check('...and a bare mailto:', routeTakes({ ...plain, content: plain.content.replace('\n\nx\n\n', '\n\nmailto:me@example.com\n\n') }), 'the note holds a link type the site does not sign');
+  check('...but takes a typed https link, a nostr: mention and a lightning: invoice',
+    routeTakes({ ...plain, content: plain.content.replace('\n\nx\n\n', '\n\nhttps://example.com nostr:npub1abc lightning:lnbc1x\n\n') }), true);
+  {
+    let asked = 0;
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async () => { asked += 1; return { ok: false, status: 599, json: async () => ({}) }; };
+    let out = null;
+    try {
+      out = await publishBoostNoteViaSite({ ...base, boostagram: boostagram(`see ${WORM}`) }, { payStamp: async () => {}, state: {}, relays: [RELAY] });
+      oneTimeIds.push(out.note.id);
+    } catch {
+      oneTimeIds.push(null);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    check('a typed javascript: token: the page asks the site for no stamp', asked, 0);
+    check('...and the note goes out from a one-time key, saying why', [out?.signer, out?.why], ['one-time', 'scheme']);
+  }
+  const uriGuids = await capture({
+    ...base,
+    podcast: { ...podcast, podcastGuid: 'tag:example.com,2010:feed-1' },
+    episode: { ...episode, guid: 'urn:uuid:1f2e3d4c-0000-4000-8000-000000000042' },
+  });
+  check('guids that are URIs reach the link line encoded', uriGuids?.content.includes('tag%3Aexample.com%2C2010%3Afeed-1'), true);
+  check('...and the route takes the note', routeTakes(uriGuids), true);
   const hugeGuid = `https://example.com/${'h'.repeat(700)}`;
   const longItem = await capture({
     ...base, episode: { ...episode, guid: hugeGuid },

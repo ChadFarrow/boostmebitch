@@ -46,6 +46,9 @@
 //  12. Every relay refuses the note: RETRY NOTE posts it; still one stamp.
 //  13. The message says "boosted 5000 sats" over a 100-sat boost: the page asks
 //      for no stamp and pays none, and the note posts one-time with the reason.
+//  15. The message names `mailto:` (#877): the page asks for no stamp and pays
+//      none, and the note posts one-time with the reason. Section 1 also has
+//      both routes refuse the Primal worm's `javascript:` token (400).
 //  14. One leg fails: the quoted receipt is for less than the note, and the site
 //      still signs. Section 1 also refuses a note quoting a receipt for MORE
 //      (a free 1,000,000-sat site receipt under a 1-sat stamp), a quote with no
@@ -334,6 +337,17 @@ if (runs(1)) {
     const refused = await post('/api/nostr/site-stamp', { template: template({ content: 'not a boost note' }) });
     t.equal('a template the validator refuses → 400 from site-stamp', [refused?.status, refused?.body?.error], [400, 'not a boost note']);
     t.equal('...and no invoice was minted for it', stampAddr.minted.length, mintedBefore);
+    // #877: the body may name no URI scheme but http, https, nostr and
+    // lightning. Both routes refuse the Primal worm's token, and nobody pays.
+    const SCHEME_REFUSAL = 'the note holds a link type the site does not sign';
+    const worm = template({ message: 'javascript:fetch(1)//HTTPs://player.twitch.tv/abc' });
+    const wormStamp = await post('/api/nostr/site-stamp', { template: worm });
+    t.equal('a body with a javascript: token → 400 from site-stamp', [wormStamp?.status, wormStamp?.body?.error], [400, SCHEME_REFUSAL]);
+    const wormSign = await post('/api/nostr/site-sign', worm);
+    t.equal('...and from site-sign, stamp or not', [wormSign?.status, wormSign?.body?.error], [400, SCHEME_REFUSAL]);
+    t.equal('...and no invoice was minted for it', stampAddr.minted.length, mintedBefore);
+    const linked = await post('/api/nostr/site-stamp', { template: template({ message: 'https://example.com nostr:npub1abc lightning:lnbc1x' }) });
+    t.equal('a body with https, nostr and lightning links still gets its invoice', linked?.status, 200);
 
     // The price: 1% of the boost the note states, read by the SERVER.
     const big = await post('/api/nostr/site-stamp', { template: template({ sats: 1000 }) });
@@ -606,6 +620,16 @@ if (runs(13)) {
   section('13. the message claims another amount: no stamp, a one-time note');
   await oneTimeCase('message claims another amount', () => typeMessage('I boosted 5000 sats last week too'),
     'the note names a different amount than the boost',
+    async (m) => t.equal('...nothing was asked, minted or paid', since(m), { asks: 0, pays: 0, minted: 0 }));
+}
+
+if (runs(15)) {
+  // #877: a typed scheme the site does not sign would be refused by the route,
+  // so the page asks nothing, pays nothing, and says why. The boost has
+  // already settled, so the words must not read as a failed boost.
+  section('15. the message names a scheme the site does not sign: no stamp, a one-time note');
+  await oneTimeCase('message names mailto:', () => typeMessage('write me at mailto:me@example.com'),
+    'the site signs only http, https, nostr and lightning links, and the note has another kind',
     async (m) => t.equal('...nothing was asked, minted or paid', since(m), { asks: 0, pays: 0, minted: 0 }));
 }
 
