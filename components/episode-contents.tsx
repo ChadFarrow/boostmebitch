@@ -199,7 +199,7 @@ export function EpisodeContents({
                 url={shareUrlFor(row.startTime)}
                 title={`Copy link to this ${row.kind === 'chapter' ? 'chapter' : 'track'} at ${fmt(row.startTime)}`}
                 word=""
-                className="relative flex-shrink-0 px-2 py-1.5 text-muted hover:text-bolt transition text-[10px] uppercase tracking-wider"
+                className="relative flex-shrink-0 px-2 py-1.5 text-muted hover:text-bolt transition text-[11px] uppercase tracking-wider"
               />
             )}
             {/* Only a track row can offer this, and <FavTrackHeart> still

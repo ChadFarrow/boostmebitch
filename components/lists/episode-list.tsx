@@ -1064,7 +1064,7 @@ export function EpisodeList({
                   miles", which says what it is already — but the qualifier is
                   not worth branching on per feed. */}
               {playsHead && (
-                <li className="text-[10px] uppercase tracking-[0.18em] text-muted pt-4 pb-1 border-b-0 break-words">
+                <li className="text-[11px] uppercase tracking-[0.18em] text-muted pt-4 pb-1 border-b-0 break-words">
                   <span className="text-bone/70">{playsHead} {playsHead === 1 ? 'play' : 'plays'}</span>
                   {playsTracks != null && (
                     <> · {playsTracks} {playsTracks === 1 ? 'track' : 'tracks'}</>
@@ -1072,7 +1072,7 @@ export function EpisodeList({
                 </li>
               )}
               {groupHead && (
-                <li className="text-[10px] uppercase tracking-[0.18em] text-muted pt-4 pb-1 border-b-0 break-words">
+                <li className="text-[11px] uppercase tracking-[0.18em] text-muted pt-4 pb-1 border-b-0 break-words">
                   {playlist?.sourceShow && (
                     <span className="text-bone/70">{playlist.sourceShow} · </span>
                   )}
@@ -1080,12 +1080,12 @@ export function EpisodeList({
                 </li>
               )}
               {isFirstLive && (
-                <li className="text-[10px] uppercase tracking-[0.18em] text-muted pt-3 pb-1 border-b-0">
+                <li className="text-[11px] uppercase tracking-[0.18em] text-muted pt-3 pb-1 border-b-0">
                   Live &amp; upcoming
                 </li>
               )}
               {isFirstRegular && (
-                <li className="text-[10px] uppercase tracking-[0.18em] text-muted pt-4 pb-1 border-b-0">
+                <li className="text-[11px] uppercase tracking-[0.18em] text-muted pt-4 pb-1 border-b-0">
                   Episodes
                 </li>
               )}

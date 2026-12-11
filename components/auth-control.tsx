@@ -173,7 +173,7 @@ export function AuthControl({ overlay = false }: { overlay?: boolean } = {}) {
             aria-expanded={menuOpen}
           >
             <span>Sign in</span>
-            <span className="opacity-50 text-[10px]">{menuOpen ? '▴' : '▾'}</span>
+            <span className="opacity-50 text-[11px]">{menuOpen ? '▴' : '▾'}</span>
           </button>
           {menuOpen && (
             <div

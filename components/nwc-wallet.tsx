@@ -207,7 +207,7 @@ function ReceivePanel() {
               {/* `break-all` for the same reason the host line above has it:
                   a BOLT11 has no space to wrap at, and without it the modal's
                   scroll pane grows and the whole sheet scrolls sideways. */}
-              <code className="block card p-2 text-[10px] leading-snug break-all select-all">
+              <code className="block card p-2 text-[11px] leading-snug break-all select-all">
                 {inv.invoice}
               </code>
               <div className="flex flex-wrap items-center gap-3">

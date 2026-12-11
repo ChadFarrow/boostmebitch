@@ -393,7 +393,7 @@ function ClaveSchemeButton({ uri, label, onTap }: { uri: string | null; label: s
   return (
     <button
       onClick={() => { onTap(); openAppLink(claveOpenLink(uri)); }}
-      className="btn-ghost text-[10px] py-1 px-2"
+      className="btn-ghost text-[11px] py-1 px-2"
     >
       {label}
     </button>
@@ -1398,7 +1398,7 @@ export function SignInModal({
                     <button
                       onClick={onAmber}
                       disabled={amberBusy || amberNcBusy}
-                      className="btn-ghost text-[10px] py-1 px-2 self-start disabled:opacity-40"
+                      className="btn-ghost text-[11px] py-1 px-2 self-start disabled:opacity-40"
                     >
                       {amberBusy ? 'Connecting…' : 'Amber without a relay (nostrsigner link)'}
                     </button>
@@ -1411,7 +1411,7 @@ export function SignInModal({
                     <ClaveConnectLink uri={claveUri} returned={claveReturned} busy={claveBusy} sent={claveSent} onTap={onClaveTap} />
                     {claveAuthUrl && (
                       <div className="flex flex-col items-start gap-1 border border-nostr/40 bg-nostr/10 p-2">
-                        <span className="text-[10px] text-bone">
+                        <span className="text-[11px] text-bone">
                           Clave wants you to approve this connection.
                         </span>
                         <a
@@ -1662,26 +1662,26 @@ export function SignInModal({
                         />
                       </div>
                       {showUri && (
-                        <code className="block w-full bg-ink/40 p-2 text-[10px] leading-snug break-all select-all">
+                        <code className="block w-full bg-ink/40 p-2 text-[11px] leading-snug break-all select-all">
                           {genUri}
                         </code>
                       )}
                       <div className="flex flex-wrap items-center gap-2">
-                        <button onClick={copyGenUri} className="btn-ghost text-[10px] py-1 px-2">
+                        <button onClick={copyGenUri} className="btn-ghost text-[11px] py-1 px-2">
                           {copied ? 'Copied' : 'Copy link'}
                         </button>
                         <button
                           onClick={() => setShowUri((v) => !v)}
-                          className="btn-ghost text-[10px] py-1 px-2"
+                          className="btn-ghost text-[11px] py-1 px-2"
                         >
                           {showUri ? 'Hide link' : 'Show link'}
                         </button>
                         {!genBusy && genErr && (
-                          <button onClick={onGenerate} className="btn-bolt text-[10px] py-1 px-2">
+                          <button onClick={onGenerate} className="btn-bolt text-[11px] py-1 px-2">
                             Try again
                           </button>
                         )}
-                        <span className="text-[10px] text-muted">
+                        <span className="text-[11px] text-muted">
                           {genBusy ? 'Waiting for signer…' : ''}
                         </span>
                       </div>
@@ -1689,7 +1689,7 @@ export function SignInModal({
                   )}
                   {genAuthUrl && (
                     <div className="flex flex-col items-start gap-1 mt-1 border border-nostr/40 bg-nostr/10 p-2">
-                      <span className="text-[10px] text-bone">
+                      <span className="text-[11px] text-bone">
                         Your signer wants you to approve this connection.
                       </span>
                       <a
@@ -1700,13 +1700,13 @@ export function SignInModal({
                       >
                         ◆ Approve in signer
                       </a>
-                      <span className="text-[10px] text-muted">
+                      <span className="text-[11px] text-muted">
                         Keep this open while you approve.
                       </span>
                     </div>
                   )}
                   {genErr && (
-                    <span className="text-[10px] text-nostr/80">
+                    <span className="text-[11px] text-nostr/80">
                       {connectionDropped(genErr)
                         ? 'Connection dropped — approve in your signer then tap Try again.'
                         : genErr}
@@ -1774,8 +1774,8 @@ export function SignInModal({
                 {/* Paste a bunker:// URI the signer generated. */}
                 <div className="border border-bone/15 p-3 flex flex-col gap-2">
                   <p className="text-[11px] text-muted">
-                    Paste a <code className="text-[9px]">bunker://</code> URI (or{' '}
-                    <code className="text-[9px]">name@example.com</code>) from your
+                    Paste a <code className="text-[11px]">bunker://</code> URI (or{' '}
+                    <code className="text-[11px]">name@example.com</code>) from your
                     signer app — e.g. Clave on iOS, nsec.app, or Amber in server
                     mode.
                   </p>
@@ -1814,16 +1814,16 @@ export function SignInModal({
                     </button>
                   </div>
                   {clipErr && (
-                    <span className="text-[10px] text-nostr/80">{clipErr}</span>
+                    <span className="text-[11px] text-nostr/80">{clipErr}</span>
                   )}
                   {pasteBusy && (
-                    <span className="text-[10px] text-muted">
+                    <span className="text-[11px] text-muted">
                       Approve in your signer if prompted, then come back here.
                     </span>
                   )}
                   {pasteAuthUrl && (
                     <div className="flex flex-col items-start gap-1 mt-1 border border-nostr/40 bg-nostr/10 p-2">
-                      <span className="text-[10px] text-bone">
+                      <span className="text-[11px] text-bone">
                         Your signer wants you to approve this connection.
                       </span>
                       <a
@@ -1834,7 +1834,7 @@ export function SignInModal({
                       >
                         ◆ Approve in signer
                       </a>
-                      <span className="text-[10px] text-muted">
+                      <span className="text-[11px] text-muted">
                         Approve in your signer, then come back here. Keep this
                         open — closing it cancels the connection.
                       </span>
@@ -1842,7 +1842,7 @@ export function SignInModal({
                   )}
                   {pasteErr && (
                     <div className="flex flex-col items-start gap-1">
-                      <span className="text-[10px] text-nostr/80">
+                      <span className="text-[11px] text-nostr/80">
                         {connectionDropped(pasteErr)
                           ? 'Connection dropped — tap Connect again, then approve in your signer once more.'
                           : pasteErr}
@@ -1865,7 +1865,7 @@ export function SignInModal({
                 >
                   <p className="text-[11px] text-muted">
                     Paste the private key that starts with{' '}
-                    <code className="text-[9px]">nsec1</code>. This app keeps it on this
+                    <code className="text-[11px]">nsec1</code>. This app keeps it on this
                     phone, encrypted, and never sends it anywhere.
                   </p>
                   {/* #877: encrypted at rest stops a storage scrape (no plain
@@ -1902,7 +1902,7 @@ export function SignInModal({
                       {nsecBusy ? 'Signing in…' : 'Sign in'}
                     </button>
                   </div>
-                  {nsecErr && <span className="text-[10px] text-nostr/80">{nsecErr}</span>}
+                  {nsecErr && <span className="text-[11px] text-nostr/80">{nsecErr}</span>}
                 </form>
               </>
             )}

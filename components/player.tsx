@@ -2602,7 +2602,7 @@ export function Player() {
             ) : (
               <>
                 <div className="flex items-center gap-2 mt-1" onClick={(e) => e.stopPropagation()}>
-                  <span className="text-[10px] text-muted tabular-nums">{fmt(positionSec)}</span>
+                  <span className="text-[11px] text-muted tabular-nums">{fmt(positionSec)}</span>
                   <div className="relative flex-1 flex items-center">
                     <ChapterTicks chapters={chapters} duration={duration} />
                     <ChapterHoverTip chapters={chapters} duration={duration} />
@@ -2620,7 +2620,7 @@ export function Player() {
                       aria-valuetext={fmt(positionSec)}
                     />
                   </div>
-                  <span className="text-[10px] text-muted tabular-nums">{fmt(duration)}</span>
+                  <span className="text-[11px] text-muted tabular-nums">{fmt(duration)}</span>
                 </div>
                 {/* Same fold: below `sm:` the chapter is named on the one
                     secondary line above, without the time range that does not
@@ -2628,7 +2628,7 @@ export function Player() {
                 <ChapterLabel
                   chapter={activeChapter}
                   end={activeChapterEnd}
-                  className="hidden sm:block text-[10px] mt-0.5"
+                  className="hidden sm:block text-[11px] mt-0.5"
                 />
               </>
             )}

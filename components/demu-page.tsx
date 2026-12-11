@@ -272,7 +272,7 @@ export function DemuPage() {
           week line, as on New music (UI review, 2026-12-08, finding 2). The
           explainer and HOW THIS LIST IS MADE above stay: Chad asked for both. */}
       <label className="mt-3 sm:mt-6 block max-w-xl">
-        <span className="sr-only sm:not-sr-only sm:block text-[10px] uppercase tracking-[0.18em] text-muted sm:mb-1.5">Search DeMu</span>
+        <span className="sr-only sm:not-sr-only sm:block text-[11px] uppercase tracking-[0.18em] text-muted sm:mb-1.5">Search DeMu</span>
         <input
           className="input min-h-11"
           value={query}

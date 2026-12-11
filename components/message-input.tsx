@@ -543,7 +543,7 @@ export function MessageInput({
                 >
                   <Avatar pubkey={c.pubkey} picture={c.picture} name={c.name} className="h-6 w-6 shrink-0 rounded-full" />
                   <span className="truncate text-bone">{c.name}</span>
-                  <span className="ml-auto shrink-0 font-mono text-[10px] text-muted">
+                  <span className="ml-auto shrink-0 font-mono text-[11px] text-muted">
                     {c.source === 'feed' ? 'on this feed' : c.source === 'follow' ? 'you follow' : shortNpub(c.npub, 5)}
                   </span>
                 </button>

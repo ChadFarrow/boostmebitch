@@ -175,7 +175,7 @@ export function SelectMenu<T extends string>({
           {triggerText}
         </span>
         {current?.count === undefined ? null : <span className="opacity-60">{current.count}</span>}
-        <span className="text-[10px] opacity-40">{open ? '▴' : '▾'}</span>
+        <span className="text-[11px] opacity-40">{open ? '▴' : '▾'}</span>
       </button>
 
       {open && at && createPortal(

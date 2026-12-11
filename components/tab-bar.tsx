@@ -270,6 +270,13 @@ const TABS: Tab[] = [
  *
  *   mono 10px + tracking-wide (was)   widest 56px   min gap  8px @320   22px @390
  *   font-display 10px, no tracking    widest 52px   min gap 16px @320   30px @390
+ *   font-display 11px (2026-12-11)    widest 48px   min gap 24px @320   38px @390
+ *
+ * 11px, not 10, since the Apple HIG check of 2026-12-10 (finding 6; Chad,
+ * 2026-12-11: "6 yes"): no text in the app is under 11px. Layout B's labels
+ * are shorter than the nine-letter ones measured above, so the larger size
+ * still leaves the widest label (`Podcasts`) 24px clear of its neighbour at
+ * 320px (measured under CDP device emulation).
  *
  * `tracking-wide` goes with it: letter-spacing on a nine-character label is
  * width spent where there is least of it.
@@ -280,7 +287,7 @@ const TABS: Tab[] = [
  * put the narrowest tab under that floor at 320px.
  */
 const itemClass = (current: boolean) =>
-  `relative flex flex-col items-center justify-center gap-1 font-display text-[10px] transition lg:gap-1.5 lg:text-xs lg:[&_svg]:w-6 lg:[&_svg]:h-6 ${
+  `relative flex flex-col items-center justify-center gap-1 font-display text-[11px] transition lg:gap-1.5 lg:text-xs lg:[&_svg]:w-6 lg:[&_svg]:h-6 ${
     current
       ? 'text-bolt lg:before:absolute lg:before:left-0 lg:before:inset-y-3 lg:before:w-[3px] lg:before:bg-bolt'
       : 'text-muted hover:text-bone lg:hover:bg-bone/5'
@@ -376,7 +383,7 @@ export function TabBar() {
                   {count && (
                     <span
                       aria-hidden
-                      className="absolute -top-1.5 left-3 min-w-4 h-4 px-1 rounded-full bg-bolt text-ink font-mono text-[10px] leading-4 text-center"
+                      className="absolute -top-1.5 left-3 min-w-4 h-4 px-1 rounded-full bg-bolt text-ink font-mono text-[11px] leading-4 text-center"
                     >
                       {count}
                     </span>
