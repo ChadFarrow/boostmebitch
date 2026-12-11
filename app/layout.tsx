@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from 'next';
 import Image from 'next/image';
+import { headers } from 'next/headers';
 import { Bricolage_Grotesque, JetBrains_Mono } from 'next/font/google';
 import './globals.css';
 
@@ -196,6 +197,11 @@ export const viewport: Viewport = {
 // a dark flash on every navigation while React hydrates. Stays inline so it
 // runs before any CSS or JS bundle. The default (dark) needs no setup since
 // :root in globals.css holds the dark values.
+//
+// It carries the request's CSP nonce (middleware.ts): the script-src policy
+// runs no inline script without it. Reading `headers()` makes every page
+// render per request — the cost of a nonce, since a static page cannot carry
+// a new one. docs/security.md, "Response headers and CSP".
 const FOUC_BLOCKER = `
 try {
   if (localStorage.getItem('bmb:theme') === 'light') {
@@ -204,7 +210,8 @@ try {
 } catch (e) {}
 `;
 
-export default function RootLayout({ children }: { children: React.ReactNode }) {
+export default async function RootLayout({ children }: { children: React.ReactNode }) {
+  const nonce = (await headers()).get('x-nonce') ?? undefined;
   return (
     // The page background lives on <html> in globals.css (background:
     // rgb(var(--ink))), so there's no white flash before the hero image
@@ -235,7 +242,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             so paying it here is what makes the later fetch land in time.
             No request is sent and no cookie rides along. */}
         <link rel="preconnect" href="https://accounts.google.com" crossOrigin="" />
-        <script dangerouslySetInnerHTML={{ __html: FOUC_BLOCKER }} />
+        <script nonce={nonce} dangerouslySetInnerHTML={{ __html: FOUC_BLOCKER }} />
       </head>
       <body className="min-h-screen antialiased">
         {/* The iOS status-bar backdrop, and it is a legibility fix rather than
