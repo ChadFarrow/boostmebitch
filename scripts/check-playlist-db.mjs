@@ -60,33 +60,33 @@ const ROW = {
 const ID = -fnvHash(`${ROW.feedGuid}:${ROW.itemGuid}`);
 
 vec('a full row becomes an Episode', 'row',
-  [ROW, { id: ID, feedId: 7, playlistGroup: 'Cycles', playlistPlays: 24 }], {
+  [ROW, { id: ID, playlistGroup: 'Cycles', playlistPlays: 24 }], {
     id: ID, guid: ROW.itemGuid, title: 'Red-Nose Rendezvous', enclosureUrl: ROW.audioUrl,
-    feedId: 7, podcastGuid: ROW.feedGuid, duration: 264,
+    feedId: 0, podcastGuid: ROW.feedGuid, duration: 264,
     datePublished: Math.round(Date.parse(ROW.publishedAt) / 1000),
     playlistGroup: 'Cycles', playlistPlays: 24,
   }, { alsoNaive: true });
 vec('no audio url is not a playable row', 'row',
-  [{ ...ROW, audioUrl: '' }, { id: ID, feedId: 7 }], null);
+  [{ ...ROW, audioUrl: '' }, { id: ID }], null);
 vec('whitespace-only audio url is not a playable row', 'row',
-  [{ ...ROW, audioUrl: '   ' }, { id: ID, feedId: 7 }], null);
-vec('no item guid is not a row', 'row', [{ ...ROW, itemGuid: null }, { id: ID, feedId: 7 }], null);
+  [{ ...ROW, audioUrl: '   ' }, { id: ID }], null);
+vec('no item guid is not a row', 'row', [{ ...ROW, itemGuid: null }, { id: ID }], null);
 vec('a stray value column never reaches the row: the database names no payee', 'row',
-  [{ ...ROW, value: KEYSEND_SINGLE }, { id: ID, feedId: 7 }], {
+  [{ ...ROW, value: KEYSEND_SINGLE }, { id: ID }], {
     id: ID, guid: ROW.itemGuid, title: 'Red-Nose Rendezvous', enclosureUrl: ROW.audioUrl,
-    feedId: 7, podcastGuid: ROW.feedGuid, duration: 264,
+    feedId: 0, podcastGuid: ROW.feedGuid, duration: 264,
     datePublished: Math.round(Date.parse(ROW.publishedAt) / 1000),
   });
 vec('a null value column leaves NO value key, so the row reads as not read', 'row',
-  [{ ...ROW, value: null }, { id: ID, feedId: 7 }], {
+  [{ ...ROW, value: null }, { id: ID }], {
     id: ID, guid: ROW.itemGuid, title: 'Red-Nose Rendezvous', enclosureUrl: ROW.audioUrl,
-    feedId: 7, podcastGuid: ROW.feedGuid, duration: 264,
+    feedId: 0, podcastGuid: ROW.feedGuid, duration: 264,
     datePublished: Math.round(Date.parse(ROW.publishedAt) / 1000),
   });
 vec('a zero duration is omitted rather than rendered as 0:00', 'row',
-  [{ ...ROW, duration: 0, value: null }, { id: ID, feedId: 7 }], {
+  [{ ...ROW, duration: 0, value: null }, { id: ID }], {
     id: ID, guid: ROW.itemGuid, title: 'Red-Nose Rendezvous', enclosureUrl: ROW.audioUrl,
-    feedId: 7, podcastGuid: ROW.feedGuid,
+    feedId: 0, podcastGuid: ROW.feedGuid,
     datePublished: Math.round(Date.parse(ROW.publishedAt) / 1000),
   });
 // The accelerator must never answer with LESS than the call it replaces.
@@ -95,32 +95,32 @@ vec('a zero duration is omitted rather than rendered as 0:00', 'row',
 // the track owner mid-track, with every leg still reporting ✓.
 vec('a row with valueTimeSplits falls through to PI rather than losing them', 'row',
   [{ ...ROW, valueTimeSplits: [{ startTime: 8, remoteItem: { feedGuid: 'x', itemGuid: 'y' } }] },
-   { id: ID, feedId: 7 }], null);
+   { id: ID }], null);
 vec('a row with alternateEnclosures falls through too', 'row',
-  [{ ...ROW, alternateEnclosures: [{ type: 'audio/mpeg' }] }, { id: ID, feedId: 7 }], null);
+  [{ ...ROW, alternateEnclosures: [{ type: 'audio/mpeg' }] }, { id: ID }], null);
 vec('an EMPTY valueTimeSplits array is not a reason to refuse', 'row',
-  [{ ...ROW, valueTimeSplits: [], alternateEnclosures: [], value: null }, { id: ID, feedId: 7 }], {
+  [{ ...ROW, valueTimeSplits: [], alternateEnclosures: [], value: null }, { id: ID }], {
     id: ID, guid: ROW.itemGuid, title: 'Red-Nose Rendezvous', enclosureUrl: ROW.audioUrl,
-    feedId: 7, podcastGuid: ROW.feedGuid, duration: 264,
+    feedId: 0, podcastGuid: ROW.feedGuid, duration: 264,
     datePublished: Math.round(Date.parse(ROW.publishedAt) / 1000),
   });
 vec('chaptersUrl is carried — 381 rows have one', 'row',
-  [{ ...ROW, chaptersUrl: 'https://example.test/ch.json', value: null }, { id: ID, feedId: 7 }], {
+  [{ ...ROW, chaptersUrl: 'https://example.test/ch.json', value: null }, { id: ID }], {
     id: ID, guid: ROW.itemGuid, title: 'Red-Nose Rendezvous', enclosureUrl: ROW.audioUrl,
-    feedId: 7, podcastGuid: ROW.feedGuid, duration: 264,
+    feedId: 0, podcastGuid: ROW.feedGuid, duration: 264,
     datePublished: Math.round(Date.parse(ROW.publishedAt) / 1000),
     chaptersUrl: 'https://example.test/ch.json',
   });
 vec('a non-http chaptersUrl is dropped, never handed to the chapters proxy', 'row',
-  [{ ...ROW, chaptersUrl: 'javascript:alert(1)', value: null }, { id: ID, feedId: 7 }], {
+  [{ ...ROW, chaptersUrl: 'javascript:alert(1)', value: null }, { id: ID }], {
     id: ID, guid: ROW.itemGuid, title: 'Red-Nose Rendezvous', enclosureUrl: ROW.audioUrl,
-    feedId: 7, podcastGuid: ROW.feedGuid, duration: 264,
+    feedId: 0, podcastGuid: ROW.feedGuid, duration: 264,
     datePublished: Math.round(Date.parse(ROW.publishedAt) / 1000),
   });
 vec('a Date object publishedAt lands in SECONDS, not milliseconds', 'row',
-  [{ ...ROW, publishedAt: new Date('2025-11-23T08:24:25.000Z'), value: null }, { id: ID, feedId: 7 }], {
+  [{ ...ROW, publishedAt: new Date('2025-11-23T08:24:25.000Z'), value: null }, { id: ID }], {
     id: ID, guid: ROW.itemGuid, title: 'Red-Nose Rendezvous', enclosureUrl: ROW.audioUrl,
-    feedId: 7, podcastGuid: ROW.feedGuid, duration: 264,
+    feedId: 0, podcastGuid: ROW.feedGuid, duration: 264,
     datePublished: Math.round(Date.parse('2025-11-23T08:24:25.000Z') / 1000),
   });
 
@@ -136,14 +136,14 @@ vec('a Date object publishedAt lands in SECONDS, not milliseconds', 'row',
 const PUB_MS = Date.parse('2025-11-23T08:24:25.000Z');
 const PUB_S = Math.round(PUB_MS / 1000);
 vec('a numeric publishedAt ALREADY in seconds is left alone', 'row',
-  [{ ...ROW, publishedAt: PUB_S }, { id: ID, feedId: 7 }], {
+  [{ ...ROW, publishedAt: PUB_S }, { id: ID }], {
     id: ID, guid: ROW.itemGuid, title: 'Red-Nose Rendezvous', enclosureUrl: ROW.audioUrl,
-    feedId: 7, podcastGuid: ROW.feedGuid, duration: 264, datePublished: PUB_S,
+    feedId: 0, podcastGuid: ROW.feedGuid, duration: 264, datePublished: PUB_S,
   });
 vec('a numeric publishedAt in milliseconds is converted exactly once', 'row',
-  [{ ...ROW, publishedAt: PUB_MS }, { id: ID, feedId: 7 }], {
+  [{ ...ROW, publishedAt: PUB_MS }, { id: ID }], {
     id: ID, guid: ROW.itemGuid, title: 'Red-Nose Rendezvous', enclosureUrl: ROW.audioUrl,
-    feedId: 7, podcastGuid: ROW.feedGuid, duration: 264, datePublished: PUB_S,
+    feedId: 0, podcastGuid: ROW.feedGuid, duration: 264, datePublished: PUB_S,
   });
 
 // ── The refusal tests SHAPE, not "is this a non-empty array" ───────────────
@@ -156,19 +156,33 @@ vec('a numeric publishedAt in milliseconds is converted exactly once', 'row',
 // instead of the featured artist, with every leg reporting ✓.
 vec('valueTimeSplits as a JSON STRING still refuses the row', 'row',
   [{ ...ROW, valueTimeSplits: '[{"startTime":8,"remoteItem":{"feedGuid":"x"}}]' },
-   { id: ID, feedId: 7 }], null);
+   { id: ID }], null);
 vec('valueTimeSplits as an object map still refuses the row', 'row',
-  [{ ...ROW, valueTimeSplits: { 0: { startTime: 8 } } }, { id: ID, feedId: 7 }], null);
+  [{ ...ROW, valueTimeSplits: { 0: { startTime: 8 } } }, { id: ID }], null);
 vec('alternateEnclosures as a JSON string still refuses the row', 'row',
-  [{ ...ROW, alternateEnclosures: '[{"type":"audio/mpeg"}]' }, { id: ID, feedId: 7 }], null);
+  [{ ...ROW, alternateEnclosures: '[{"type":"audio/mpeg"}]' }, { id: ID }], null);
 
 // `ROW.image` is null, so no other vector reaches the image mapping at all.
 vec('a row image is carried onto the Episode', 'row',
-  [{ ...ROW, image: 'https://example.test/art.jpg' }, { id: ID, feedId: 7 }], {
+  [{ ...ROW, image: 'https://example.test/art.jpg' }, { id: ID }], {
     id: ID, guid: ROW.itemGuid, title: 'Red-Nose Rendezvous', enclosureUrl: ROW.audioUrl,
-    feedId: 7, podcastGuid: ROW.feedGuid, duration: 264, datePublished: PUB_S,
+    feedId: 0, podcastGuid: ROW.feedGuid, duration: 264, datePublished: PUB_S,
     image: 'https://example.test/art.jpg',
   });
+
+// ── Whose feed id a row carries ─────────────────────────────────────────────
+// The database has NO Podcast Index id for a track, and until 2026-12-10 the
+// route handed in the PLAYLIST's (`resolvePlaylistTracks(page, podcast.id)`),
+// which `dbRowToEpisode` stamped on the row as its own `feedId`. Measured on
+// production that day: 66 of the 67 rows of Lightning Thrashes 001–060 (id
+// 7072339, medium musicl) named the playlist as their feed, so SHOW on
+// `/downloads` opened the playlist and a boostagram from there or from the
+// queue named it in `feedID`. The call below is the one that shipped: a stray
+// `feedId` in the options must not reach the row. 0 is "not known".
+vec('a caller\'s container id never becomes the row\'s feed id', 'feedOf',
+  [ROW, { id: ID, feedId: 7072339, playlistGroup: 'Cycles' }], 0);
+vec('a row the caller gives no feed id carries 0, never undefined', 'feedOf',
+  [ROW, { id: ID }], 0);
 
 /**
  * The obvious implementation: trust the database, because the field names
@@ -178,13 +192,23 @@ vec('a row image is carried onto the Episode', 'row',
 const naive = {
   row: (row, opts) => ({
     id: opts.id, guid: row.itemGuid, title: row.title, enclosureUrl: row.audioUrl,
-    feedId: opts.feedId, podcastGuid: row.feedGuid, duration: row.duration,
+    // The feed id rule has its own kind (`feedOf`) and its own naive below, so
+    // this model keeps separating the vectors above on what each one tests.
+    feedId: 0, podcastGuid: row.feedGuid, duration: row.duration,
     datePublished: Math.round(Date.parse(row.publishedAt) / 1000),
     value: row.value, playlistGroup: opts.playlistGroup, playlistPlays: opts.playlistPlays,
     chaptersUrl: row.chaptersUrl,
   }),
+  // What shipped through 2026-12-10: the caller's `feedId`, whatever it named.
+  feedOf: (_row, opts) => opts.feedId,
 };
-const real = { row: dbRowToEpisode };
+const real = {
+  row: dbRowToEpisode,
+  feedOf: (row, opts) => {
+    const ep = dbRowToEpisode(row, opts);
+    return ep ? ep.feedId : 'no row';
+  },
+};
 
 const stable = (v) => {
   if (v === null || v === undefined) return String(v);

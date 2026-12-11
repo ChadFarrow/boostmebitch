@@ -60,16 +60,15 @@ export interface DbTrackRow {
  * through `/api/chapters` and validates for itself — 381 rows have one, and
  * dropping it would quietly cost those tracks their chapters.
  *
- * `id`, `feedId`, `playlistGroup` and `playlistPlays` are all supplied by the
- * caller. `feedId` is the container's synthetic id, which this module cannot
- * know; `id` is the shared row identity described below; and the two markers
+ * `id`, `playlistGroup` and `playlistPlays` are supplied by the caller. `id` is
+ * the shared row identity described below; and the two markers
  * come from the playlist's own `<podcast:txt>` tags rather than from the
  * database, so the heading a track appears under and the play count it shows
  * are always the ones the curator wrote.
  */
 export function dbRowToEpisode(
   row: DbTrackRow,
-  opts: { id: number; feedId: number; playlistGroup?: string; playlistPlays?: number },
+  opts: { id: number; playlistGroup?: string; playlistPlays?: number },
 ): Episode | null {
   const guid = typeof row.itemGuid === 'string' ? row.itemGuid : '';
   const enclosureUrl = typeof row.audioUrl === 'string' ? row.audioUrl.trim() : '';
@@ -92,7 +91,14 @@ export function dbRowToEpisode(
     guid,
     title,
     enclosureUrl,
-    feedId: opts.feedId,
+    // **0, "not known", and never the container's id.** The database has no
+    // Podcast Index id for a track (StableKraft's `Feed` table carries none),
+    // and until 2026-12-10 the caller passed the PLAYLIST's id here: 66 of 67
+    // rows on Lightning Thrashes then named the playlist as their own feed, so
+    // SHOW on `/downloads` opened the playlist and a boost from there or from
+    // the queue named it in `feedID`. A list feed's id is never the id of what
+    // it lists (`ownFeedId` in lib/util.ts, which also refuses those old rows).
+    feedId: 0,
   };
   if (typeof row.feedGuid === 'string' && row.feedGuid) ep.podcastGuid = row.feedGuid;
   if (typeof row.duration === 'number' && Number.isFinite(row.duration) && row.duration > 0) {
