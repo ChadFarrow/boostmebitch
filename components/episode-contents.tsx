@@ -131,7 +131,16 @@ export function EpisodeContents({
             }
             // `relative` is the containing block the seek button's `after:`
             // overlay stretches over — see the note on the button.
-            className={`relative flex items-center gap-1 rounded -mx-2 transition ${
+            //
+            // `-ml-2`, NOT `-mx-2`. The highlight bleeds 8px to the LEFT so the
+            // thumbnail lines up with the text above the list; a bleed to the
+            // right put every row 8px past the list's box, and in the
+            // fullscreen player's scrolling pane that was a horizontal scroll
+            // bar under the list, with + PLAYLIST and FAVORITE cut at the edge
+            // (Chad, 2026-12-11, desktop: the pane was 880px of content in
+            // 872px). A left overflow scrolls nothing, so only the right side
+            // had to go.
+            className={`relative flex items-center gap-1 rounded -ml-2 transition ${
               on ? 'bg-bolt/10 text-bolt' : 'text-bone/80 hover:bg-bone/5'
             }`}
           >
