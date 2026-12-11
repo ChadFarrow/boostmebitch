@@ -62,10 +62,7 @@ import { landAtTop } from '@/lib/land-at-top';
  * the strip's own hairline is the edge, as the header's is. The ink is a
  * `before:` layer as wide as the SCREEN, not the strip's box: a band only as
  * wide as `max-w-7xl` read as a black box floating on the hero photo at
- * 1440px. From `lg:` "the screen" is the screen right of the rail
- * (`100vw - --rail-w`, components/tab-bar.tsx): the strip is centred in that
- * space, so a full `100vw` band centred on it ran half a rail past the right
- * edge. The layer also reaches 32px UP, through the page's `pt-8` to the
+ * 1440px. The layer also reaches 32px UP, through the page's `pt-8` to the
  * header, so at the top of the page the header and the switch are one solid
  * block rather than two bars with a stripe of photo between them; pinned, that
  * 32px sits under the header. The strip itself keeps its width, so the label
@@ -150,7 +147,7 @@ export function SectionNav<Id extends string>({ label, pages, active, marks, pin
     </nav>
   );
   return pin ? (
-    <div className="sticky top-[var(--app-header-h)] z-10 mb-6 before:absolute before:-top-8 before:bottom-0 before:left-1/2 before:-z-10 before:w-[calc(100vw-var(--rail-w))] before:-translate-x-1/2 before:bg-ink">
+    <div className="sticky top-[var(--app-header-h)] z-10 mb-6 before:absolute before:-top-8 before:bottom-0 before:left-1/2 before:-z-10 before:w-screen before:-translate-x-1/2 before:bg-ink">
       {strip}
     </div>
   ) : (
