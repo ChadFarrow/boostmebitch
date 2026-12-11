@@ -270,6 +270,13 @@ const TABS: Tab[] = [
  *
  *   mono 10px + tracking-wide (was)   widest 56px   min gap  8px @320   22px @390
  *   font-display 10px, no tracking    widest 52px   min gap 16px @320   30px @390
+ *   font-display 11px (2026-12-11)    widest 48px   min gap 24px @320   38px @390
+ *
+ * 11px, not 10, since the Apple HIG check of 2026-12-10 (finding 6; Chad,
+ * 2026-12-11: "6 yes"): no text in the app is under 11px. Layout B's labels
+ * are shorter than the nine-letter ones measured above, so the larger size
+ * still leaves the widest label (`Podcasts`) 24px clear of its neighbour at
+ * 320px (measured under CDP device emulation).
  *
  * `tracking-wide` goes with it: letter-spacing on a nine-character label is
  * width spent where there is least of it.
@@ -279,10 +286,22 @@ const TABS: Tab[] = [
  * every tab over the 44px floor. Proportional columns would even the gaps and
  * put the narrowest tab under that floor at 320px.
  */
+/*
+ * THE CURRENT TAB IS NOT MARKED BY COLOUR ALONE (Apple HIG check 2026-12-10,
+ * finding 11; Chad, 2026-12-11: "11 fix"). Below `lg:` the current item draws
+ * a 3px bolt bar, 32px wide, centred on the TOP edge of its cell, the edge the
+ * bar meets the page; the rail from `lg:` draws its bar at the leading edge.
+ * Same mark, same weight, so the two read as one control. The phone bar is
+ * `max-lg:` so the two never apply at once. It is a `before:` layer, so the
+ * cell, the icon and the label do not move. Both bars paint `--bolt-fg`, the
+ * TEXT amber, not the `bolt` fill: a state mark needs 3:1 against its
+ * neighbour (WCAG 1.4.11), and the light fill is 2.06:1 on cream, the dark
+ * amber 5.6:1. In dark the two tokens are the same yellow.
+ */
 const itemClass = (current: boolean) =>
-  `relative flex flex-col items-center justify-center gap-1 font-display text-[10px] transition lg:gap-1.5 lg:text-xs lg:[&_svg]:w-6 lg:[&_svg]:h-6 ${
+  `relative flex flex-col items-center justify-center gap-1 font-display text-[11px] transition lg:gap-1.5 lg:text-xs lg:[&_svg]:w-6 lg:[&_svg]:h-6 ${
     current
-      ? 'text-bolt lg:before:absolute lg:before:left-0 lg:before:inset-y-3 lg:before:w-[3px] lg:before:bg-bolt'
+      ? 'text-bolt max-lg:before:absolute max-lg:before:top-0 max-lg:before:left-1/2 max-lg:before:-translate-x-1/2 max-lg:before:w-8 max-lg:before:h-[3px] max-lg:before:bg-[rgb(var(--bolt-fg))] lg:before:absolute lg:before:left-0 lg:before:inset-y-3 lg:before:w-[3px] lg:before:bg-[rgb(var(--bolt-fg))]'
       : 'text-muted hover:text-bone lg:hover:bg-bone/5'
   }`;
 
@@ -376,7 +395,7 @@ export function TabBar() {
                   {count && (
                     <span
                       aria-hidden
-                      className="absolute -top-1.5 left-3 min-w-4 h-4 px-1 rounded-full bg-bolt text-ink font-mono text-[10px] leading-4 text-center"
+                      className="absolute -top-1.5 left-3 min-w-4 h-4 px-1 rounded-full bg-bolt text-on-bolt font-mono text-[11px] leading-4 text-center"
                     >
                       {count}
                     </span>

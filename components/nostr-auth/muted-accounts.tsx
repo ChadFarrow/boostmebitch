@@ -85,7 +85,7 @@ export function MutedAccountsSection() {
                 pubkey={pk}
                 picture={profile?.picture}
                 name={profile?.display_name || profile?.name}
-                className="w-6 h-6 rounded-full border border-bone/20 flex-shrink-0 text-[10px]"
+                className="w-6 h-6 rounded-full border border-bone/20 flex-shrink-0 text-[11px]"
               />
               <span className="truncate flex-1" title={npub}>{name}</span>
               <button

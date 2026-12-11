@@ -25,6 +25,7 @@ import { NO_SELECTION, applyStoreView, backOr, currentEntryView, entryIsStamped,
 import type { HomeView } from '@/lib/view-history';
 import { DETAIL_PATHS, landingTabFor, savedSide, tabHref } from '@/lib/tabs';
 import type { DetailTab } from '@/lib/tabs';
+import { BackBand } from './back-band';
 
 /**
  * Where the show page's back control returns on a detail route when no page
@@ -941,7 +942,7 @@ export function HomePage({ tab }: { tab?: DetailTab } = {}) {
           2026-12-08: "We could close that gap between search and the Nostr
           feed"). */}
       {(drilledIn || showLeftRightLayout) && (
-      <section className={`max-w-7xl mx-auto px-safe ${tab ? 'pt-6' : 'pt-2'}`}>
+      <section className={`max-w-7xl mx-auto px-safe ${tab ? 'pt-6 [--band-reach:1.5rem]' : 'pt-2 [--band-reach:0.5rem]'}`}>
         {/* The sync notice sits in the hero on `/`; a detail route has none,
             and its hearts are on this page. */}
         {tab && (
@@ -976,28 +977,32 @@ export function HomePage({ tab }: { tab?: DetailTab } = {}) {
           // (`backOr`): pushed, the origin landed on top of the show, and the
           // browser's back button reopened the show just left. A modified click
           // (new tab, new window) stays the browser's.
+          //
+          // PINNED under the header while the list scrolls (`<BackBand>`).
           <div>
-            {backTarget ? (
-              <Link
-                href={backTarget.path}
-                className="btn-ghost hit-44 text-xs mb-3 w-fit"
-                aria-label="Back"
-                onClick={(e) => {
-                  if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-                  if (stepBackToOrigin(backTarget.path)) e.preventDefault();
-                }}
-              >
-                ← back to {backTarget.label}
-              </Link>
-            ) : (
-              <button
-                onClick={() => backOr(NO_SELECTION, () => setSelected(null))}
-                className="btn-ghost hit-44 text-xs mb-3"
-                aria-label="Back"
-              >
-                ← back to results
-              </button>
-            )}
+            <BackBand>
+              {backTarget ? (
+                <Link
+                  href={backTarget.path}
+                  className="btn-ghost hit-44 text-xs w-fit"
+                  aria-label="Back"
+                  onClick={(e) => {
+                    if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+                    if (stepBackToOrigin(backTarget.path)) e.preventDefault();
+                  }}
+                >
+                  ← back to {backTarget.label}
+                </Link>
+              ) : (
+                <button
+                  onClick={() => backOr(NO_SELECTION, () => setSelected(null))}
+                  className="btn-ghost hit-44 text-xs"
+                  aria-label="Back"
+                >
+                  ← back to results
+                </button>
+              )}
+            </BackBand>
             <section className="card p-4 min-h-[40vh]">
               <EpisodeList
                 feedId={selected!.id}

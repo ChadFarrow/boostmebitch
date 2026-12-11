@@ -434,7 +434,7 @@ function StreamCard({
             <span className="stamp shrink-0 whitespace-nowrap text-bolt border-bolt/60">UPCOMING</span>
           )}
           {stream.currentViewers != null && stream.currentViewers > 0 && (
-            <span className="text-[10px] text-muted font-mono">{stream.currentViewers} 👁</span>
+            <span className="text-[11px] text-muted font-mono">{stream.currentViewers} 👁</span>
           )}
         </>
       }
@@ -464,7 +464,7 @@ function StreamCard({
         stream.hashtags.length > 0 ? (
           <div className="flex flex-wrap gap-1 mt-1">
             {stream.hashtags.slice(0, 3).map((tag) => (
-              <span key={tag} className="text-[10px] text-muted font-mono bg-bone/5 px-1 rounded">
+              <span key={tag} className="text-[11px] text-muted font-mono bg-bone/5 px-1 rounded">
                 #{tag}
               </span>
             ))}
