@@ -36,7 +36,7 @@ Moved word for word from `CLAUDE.md` on 2026-11-29, so the files every session l
 | `check:gif` | `gif-first-frame.ts` — the block walk cutting an animated cover to frame one | attacker-chosen bytes |
 | `check:notelink` | `episodeLinkInNote` — which URL a note card unfurls to; a boost note's link line (`noteSiteLine`, `notePageLine`) and our card taking it back off (`withoutSiteDomainLine`) | an attacker's link under a real show's artwork; a cut guid or a card-drawing link in a note nobody can edit |
 | `check:zapreceipt` | `zapRequestTags`, `validateSummaryRequest` — the receipt the site signs | the site attests a stranger's payment |
-| `check:sitestamp` | `site-stamp.ts` — the stamp token, sign gate, 1% price | an unpaid note signed; RETRY NOTE pays twice |
+| `check:sitestamp` | `site-stamp.ts` — the stamp token, sign gate, 1% price, and `foreignScheme`, the URI schemes a site note may carry (#877) | an unpaid note signed; RETRY NOTE pays twice; a `javascript:` token signed under the site's name |
 | `check:cache` | `createBoundedCache` — the age, entry AND byte bounds | memory grows unbounded |
 | `check:fanout` | `probeThenBatch`, `PI_FANOUT` — the bounded PI fan-out | a rate-limited burst repeats on every load |
 | `check:playlistdb` | `dbRowToEpisode` — another app's DB row as a track we render, with no payee and no feed id (`feedOf`: a caller's container id never becomes the row's) | a mapped column type-checks and pays the wrong payee; a playlist track names the PLAYLIST as its own feed (SHOW opens it, `feedID` names it) |
