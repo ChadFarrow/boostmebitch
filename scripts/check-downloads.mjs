@@ -66,7 +66,7 @@
 // signature.
 
 import { DOWNLOAD_GATE_TICK_MS, MAX_DOWNLOAD_BYTES, MAX_RESTARTS, ORPHAN_RUN_MS, PARTIAL_KEEP_MS, PART_BYTES, PART_MAX_AGE_MS, blobMediaType, canContinue, dueOnOpen, heldPrefix, openVerdict, orphanRuns, partialEndVerdict, partsVerdict, restBytes, savedWords, MAX_EMPTY_PIECES, MAX_PIECES, PROXY_PIECE_MS, PROXY_START_HEADER, PROXY_TIME_LIMIT_MS, PROXY_TOTAL_HEADER, PROXY_VALIDATOR_HEADER, brokeOffMessage, brokenReadMessage, endPieceAt, endedLong, isQuotaError, noSpaceMessage, storeFailedMessage, parseResumeFrom, pieceMatches, pieceVerdict, resumeVerdict, sourceValidator, stoppedShortMessage, DownloadSlots, MAX_DOWNLOADS_AT_ONCE, SLOW_DOWNLOAD_BYTES_PER_SEC, SLOW_DOWNLOAD_WINDOW_MS, albumPlan, batchStep, groupDownloads, newEpisodesBatchPlan, playlistPlan, chaptersRequestUrl, downloadFailureMessage, downloadKey, isDownloadable, proxiedAudioUrl, roomVerdict, transcriptRequestUrl } from '../lib/downloads/download-rules.ts';
-import { deletesAfterPlay, downloadEpisodeId, downloadParentFeed, downloadSection, isHlsUrl } from '../lib/util.ts';
+import { boostFeedId, deletesAfterPlay, downloadEpisodeId, downloadFeedId, downloadParentFeed, downloadSection, favoriteIdsFor, isHlsUrl, ownFeedId, playlistRowId } from '../lib/util.ts';
 import { readFileSync } from 'node:fs';
 import { importFreeProblems, explainImportFree } from './import-free.mjs';
 import { replayVectors } from './replay-vectors.mjs';
@@ -541,6 +541,101 @@ section('A playlist is never the parent of the track it lists');
   // A playlist Podcast Index does not hold carries no guid (`previewPodcastFromChannel`).
   check('a playlist with no guid has none to lend', {}, { medium: 'musicl' },
     { feedGuid: undefined, containerIsParent: false }, { alsoNaive: true });
+}
+
+// ---------------------------------------------------------------------------
+section('A list feed\'s id is never the id of what it lists');
+// ---------------------------------------------------------------------------
+{
+  // Measured on production 2026-12-10: 66 of the 67 rows `/api/playlist` sent
+  // for Lightning Thrashes 001–060 (id 7072339, medium `musicl`) carried
+  // `feedId: 7072339`, the PLAYLIST's. The route stamped its own id on every
+  // row it built itself (the playlist database rows and the placeholders),
+  // because nothing there knows a track's Podcast Index id. Those rows reached
+  // downloads, the queue, play history and CDN-cached pages, so SHOW on
+  // `/downloads` opened the playlist and a boostagram from there or from the
+  // queue named it in `feedID`. The row ids below are `playlistRowId`, the id
+  // only that route builds; the 1 row Podcast Index resolved has its own.
+  const PL = { id: 7072339, podcastGuid: '287e27fa-adc5-4762-956f-0282bba5ed77', medium: 'musicl' };
+  const ALBUM = 'c73b1a23-1c28-5edb-94c3-10d1745d0877';
+  const ITEM = 'b1f0e9f3-1d0c-4c2e-9d65-3a4c1f9e7a01';
+  const DB_ROW = { id: playlistRowId(ALBUM, ITEM), guid: ITEM, podcastGuid: ALBUM, feedId: PL.id };
+  const PI_ROW = { id: 41872391, guid: ITEM, podcastGuid: ALBUM, feedId: 6589127 };
+  const own = (label, episode, container, expected, opts = {}) => {
+    compare(label, ownFeedId(episode, container), expected);
+    vectors.push({ label, kind: 'ownFeed', args: [episode, container], alsoNaive: !!opts.alsoNaive });
+  };
+  own('a playlist-database row that carries the playlist\'s id keeps none (the bug)', DB_ROW, PL, 0);
+  own('...and none with no container handed in (a queue entry, a cached page)', DB_ROW, undefined, 0);
+  own('a row that names the playlist\'s id on a playlist page keeps none, whatever its row id',
+    { ...PI_ROW, feedId: PL.id }, PL, 0);
+  own('a row naming a container\'s id under a DIFFERENT feed guid keeps none',
+    { ...PI_ROW, feedId: 920 }, { id: 920, podcastGuid: 'ac746d09-7c3b-5bcd-b28a-f12d6456ca8f', medium: 'music' }, 0);
+  own('an id that is no id is 0, never a guess', { ...PI_ROW, feedId: -1001 }, null, 0);
+  // The must-still-work half — over-refusing costs SHOW and `feedID` on every
+  // ordinary feed.
+  own('the row Podcast Index resolved keeps its own id on the playlist page', PI_ROW, PL, 6589127, { alsoNaive: true });
+  own('an album row keeps the album\'s id', PI_ROW, { id: 6589127, podcastGuid: ALBUM, medium: 'music' }, 6589127, { alsoNaive: true });
+  own('a row PI lists with no guid on an album keeps the album\'s id (a feed with no guid still parents)',
+    { id: 41872391, guid: ITEM, feedId: 6589127 }, { id: 6589127, podcastGuid: ALBUM, medium: 'music' }, 6589127, { alsoNaive: true });
+  own('a feed that declares neither guid nor medium still parents its episodes',
+    { id: 41872391, guid: ITEM, feedId: 6589127 }, { id: 6589127 }, 6589127, { alsoNaive: true });
+
+  // A DOWNLOAD record saved before the fix still names the playlist. Read-time
+  // fallback, no migration: every record keeps `episodeId` (#421).
+  const rec = { key: 'k', enclosureUrl: 'https://op3.dev/e/x.mp3', itemGuid: ITEM, feedGuid: ALBUM };
+  const dl = (label, r, expected, opts = {}) => {
+    compare(label, downloadFeedId(r), expected);
+    vectors.push({ label, kind: 'dlFeed', args: [r], alsoNaive: !!opts.alsoNaive });
+  };
+  dl('a download of a playlist-database row saved with the playlist\'s id reads as not known',
+    { ...rec, episodeId: DB_ROW.id, feedId: PL.id }, 0);
+  dl('a download saved after the fix carries no feed id and reads as not known',
+    { ...rec, episodeId: DB_ROW.id }, 0, { alsoNaive: true });
+  dl('a download of a Podcast Index row keeps its own feed id',
+    { ...rec, episodeId: PI_ROW.id, feedId: PI_ROW.feedId }, 6589127, { alsoNaive: true });
+
+  // The boostagram's `feedID`. On a playlist page the show IS the playlist on
+  // purpose (primary fields = where the listener was, remote_* = the track).
+  const bf = (label, podcast, episode, expected, opts = {}) => {
+    compare(label, boostFeedId(podcast, episode) ?? null, expected);
+    vectors.push({ label, kind: 'boostFeed', args: [podcast, episode], alsoNaive: !!opts.alsoNaive });
+  };
+  // `/downloads` rebuilds the show from the record (`dbRowToPodcast`); before
+  // the fix that was the playlist's id beside the album's guid and title.
+  bf('a show whose own id is not known sends no feedID, never 0', { id: 0, podcastGuid: ALBUM }, DB_ROW, null);
+  // A queue or history entry saved before the fix: `ownShowOf` built the album
+  // under the row's id, which was the playlist's.
+  bf('a show rebuilt from a legacy playlist row sends no feedID',
+    { id: PL.id, podcastGuid: ALBUM, title: 'Album', medium: 'music' }, DB_ROW, null);
+  bf('a boost from the playlist page names the playlist (listening context, by design)', PL, DB_ROW, 7072339, { alsoNaive: true });
+  bf('an album boost names the album', { id: 6589127, podcastGuid: ALBUM, medium: 'music' }, PI_ROW, 6589127, { alsoNaive: true });
+  bf('a show boost with no episode names the show', { id: 6589127, podcastGuid: ALBUM }, undefined, 6589127, { alsoNaive: true });
+  // A not-in-PI feed's synthetic id went out before this change and still does.
+  bf('a preview feed\'s synthetic id is unchanged', { id: -1001 }, { id: -5, guid: 'g', feedId: -1001 }, -1001, { alsoNaive: true });
+
+  // What a heart, a like and "+ PLAYLIST" publish. kind:10333 has no undo.
+  const fav = (label, episode, podcast, expected, opts = {}) => {
+    compare(label, favoriteIdsFor(episode, podcast), expected);
+    vectors.push({ label, kind: 'favIds', args: [episode, podcast], alsoNaive: !!opts.alsoNaive });
+  };
+  // The bug, Bug 1: a track that names no feed took the PLAYLIST's guid, the
+  // playlist was its "parent", and its URL, title, cover and musicl went too.
+  fav('a playlist track that names no feed has no heart, never the playlist\'s guid',
+    { id: 41872391, guid: ITEM, feedId: 6589127 }, PL, null);
+  fav('the same for podcastL', { id: 41872391, guid: ITEM, feedId: 6589127 }, { ...PL, medium: 'podcastL' }, null);
+  fav('a playlist-database row favorites its album, with no feed id rather than the playlist\'s',
+    DB_ROW, PL, { itemGuid: ITEM, feedGuid: ALBUM, feedId: undefined, containerIsParent: false });
+  // Must still work.
+  fav('a resolved playlist track favorites its own album and id', PI_ROW, PL,
+    { itemGuid: ITEM, feedGuid: ALBUM, feedId: 6589127, containerIsParent: false }, { alsoNaive: true });
+  fav('an album track with no guid takes the album\'s, and the album is its parent',
+    { id: 41872391, guid: ITEM, feedId: 6589127 }, { id: 6589127, podcastGuid: ALBUM, medium: 'music' },
+    { itemGuid: ITEM, feedGuid: ALBUM, feedId: 6589127, containerIsParent: true }, { alsoNaive: true });
+  fav('an empty podcastGuid is no guid: the album\'s is taken',
+    { id: 41872391, guid: ITEM, feedId: 6589127, podcastGuid: '' }, { id: 6589127, podcastGuid: ALBUM, medium: 'music' },
+    { itemGuid: ITEM, feedGuid: ALBUM, feedId: 6589127, containerIsParent: true }, { alsoNaive: true });
+  fav('no item guid, no heart', { id: 1, feedId: 6589127, podcastGuid: ALBUM }, null, null, { alsoNaive: true });
 }
 
 // ---------------------------------------------------------------------------
@@ -1515,6 +1610,23 @@ section('Every vector above is replayed against the obvious wrong version');
     const feedGuid = episode.podcastGuid ?? podcast?.podcastGuid;
     return { feedGuid, containerIsParent: !!podcast?.podcastGuid && podcast.podcastGuid === feedGuid };
   };
+  // What every caller read until 2026-12-10: the row's `feedId`, whoever
+  // stamped it — the downloads write, the heart's favorite, `ownShowOf`.
+  const naiveOwnFeed = (episode) => episode.feedId;
+  // `/downloads` read the record's id as stored (`dbRowToEpisode`/`dbRowToPodcast`).
+  const naiveDlFeed = (r) => r.feedId ?? 0;
+  // Every boostagram builder: `feedID: podcast.id`.
+  const naiveBoostFeed = (podcast) => podcast.id;
+  // `<FavEpisodeHeart>`, `targetFromEpisode` and `<EpisodeLikeButton>` until
+  // 2026-12-10: the container's guid for a track that names none, playlist or not.
+  const naiveFavIds = (episode, podcast) => {
+    const feedGuid = episode.podcastGuid || podcast?.podcastGuid;
+    if (!episode.guid || !feedGuid) return null;
+    return {
+      itemGuid: episode.guid, feedGuid, feedId: episode.feedId,
+      containerIsParent: !!podcast?.podcastGuid && podcast.podcastGuid === feedGuid,
+    };
+  };
   // What someone writes when "podcast episodes only" looks like a medium test:
   // anything that is not music goes — including a medium nobody recorded.
   const naiveDelAfter = (m) => !['music', 'musicl'].includes(String(m ?? '').toLowerCase());
@@ -1671,6 +1783,10 @@ section('Every vector above is replayed against the obvious wrong version');
         case 'transcript': return JSON.stringify(real ? transcriptRequestUrl(...v.args) : naiveDoc(...v.args));
         case 'episodeId': return JSON.stringify(real ? downloadEpisodeId(...v.args) : naiveEpisodeId(...v.args));
         case 'parent': return JSON.stringify(real ? downloadParentFeed(...v.args) : naiveParent(...v.args));
+        case 'ownFeed': return JSON.stringify(real ? ownFeedId(...v.args) : naiveOwnFeed(...v.args));
+        case 'dlFeed': return JSON.stringify(real ? downloadFeedId(...v.args) : naiveDlFeed(...v.args));
+        case 'boostFeed': return JSON.stringify((real ? boostFeedId(...v.args) : naiveBoostFeed(...v.args)) ?? null);
+        case 'favIds': return JSON.stringify(real ? favoriteIdsFor(...v.args) : naiveFavIds(...v.args));
         case 'delAfter': return JSON.stringify(real ? deletesAfterPlay(...v.args) : naiveDelAfter(...v.args));
         case 'section': return JSON.stringify(real ? downloadSection(...v.args) : naiveSection(...v.args));
         case 'msg': return JSON.stringify(real ? downloadFailureMessage(...v.args) : naiveMsg(...v.args));

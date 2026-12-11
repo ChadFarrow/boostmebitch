@@ -509,7 +509,10 @@ export function queueShowFor(episode: Episode, podcast: Podcast): Podcast {
  */
 export function ownShowOf(episode: Episode, podcast: Podcast): Podcast {
   return {
-    id: episode.feedId ?? podcast.id,
+    // The TRACK's own id, never the container's: `podcast.id` is the
+    // playlist's, and so was `episode.feedId` on every row the playlist route
+    // built itself until 2026-12-10 (`ownFeedId`). 0 = not known.
+    id: ownFeedId(episode, podcast),
     podcastGuid: episode.podcastGuid,
     title: episode.feedTitle ?? episode.title,
     image: episode.feedImage,
@@ -5795,6 +5798,31 @@ export function downloadEpisodeId(r: {
 }
 
 /**
+ * The Podcast Index id of the feed a DOWNLOAD's item lives in, or 0 when it is
+ * not known — what `/downloads` rebuilds the episode and its show with, so
+ * what SHOW opens and what a boost from there names in `feedID`.
+ *
+ * A read-time fallback, never a migration: a playlist track saved before
+ * 2026-12-10 stored the PLAYLIST's id (`ownFeedId` has the history), and its
+ * record still says so. Every download record keeps the id the row was listed
+ * under (`episodeId`, since #421), so `ownFeedId`'s row-id test finds those.
+ */
+export function downloadFeedId(r: {
+  episodeId?: number | null;
+  itemGuid?: string | null;
+  enclosureUrl: string;
+  feedId?: number | null;
+  feedGuid?: string | null;
+}): number {
+  return ownFeedId({
+    id: downloadEpisodeId(r),
+    guid: r.itemGuid || undefined,
+    podcastGuid: r.feedGuid || undefined,
+    feedId: r.feedId ?? 0,
+  });
+}
+
+/**
  * Which feed a DOWNLOAD records as the item's own (`DownloadRecord.feedGuid`),
  * and whether the show the press was handed is that feed — the test that lets
  * its title, cover and medium onto the record (`DownloadManager`'s
@@ -5819,6 +5847,10 @@ export function downloadEpisodeId(r: {
  * names none keeps NO guid, which `/downloads` handles: the player asks
  * `/api/item-value` by the row's own `feedId`, and `groupDownloads` files the
  * download under that id.
+ *
+ * The heart, "+ PLAYLIST" and the like button take their feed guid from this
+ * same rule, through `favoriteIdsFor` below: they had the same fallback, and
+ * the heart's kind:10333 has no undo.
  */
 export function downloadParentFeed(
   episode: Pick<Episode, 'podcastGuid'>,
@@ -5829,6 +5861,109 @@ export function downloadParentFeed(
   return {
     feedGuid,
     containerIsParent: !!container?.podcastGuid && container.podcastGuid === feedGuid,
+  };
+}
+
+/**
+ * The id `/api/playlist` gives a row it builds ITSELF: a row the playlist
+ * database answered (`lib/playlist-db.ts`) and a placeholder for a ref nothing
+ * resolved (the route's `placeholder`). One expression, so the two producers
+ * and `ownFeedId`'s test for their legacy rows cannot drift.
+ */
+export function playlistRowId(feedGuid: string, itemGuid: string): number {
+  return -fnvHash(`${feedGuid}:${itemGuid}`);
+}
+
+/** Did `/api/playlist` build this row itself (`playlistRowId`)? */
+function builtByPlaylistRoute(episode: Pick<Episode, 'id' | 'guid' | 'podcastGuid'>): boolean {
+  return !!episode.podcastGuid && !!episode.guid && episode.id === playlistRowId(episode.podcastGuid, episode.guid);
+}
+
+/**
+ * The Podcast Index id of the feed this item LIVES in, or 0 when it is not
+ * known ("0 = not known", as `episodeFromFavorite` and the downloads record
+ * read it). A money fact and a navigation fact: SHOW on `/downloads` opens
+ * this id, and a boostagram's `feedID` names it.
+ *
+ * **A LIST FEED'S ID IS NEVER THE ID OF WHAT IT LISTS.** Until 2026-12-10 the
+ * playlist route stamped the PLAYLIST's id on every row it built itself (66 of
+ * 67 rows on Lightning Thrashes): the playlist database has no Podcast Index
+ * id for a track, and the route passed its own. Those rows went into
+ * downloads, the queue, play history and CDN-cached pages, so three tests
+ * refuse the id here, each narrow:
+ *
+ *  - the row's `id` is `playlistRowId(podcastGuid, guid)`: only the route
+ *    builds that id, and every row it built carried the container's id;
+ *  - the container handed in is a playlist (`isPlaylistMedium`) and the row
+ *    names its id;
+ *  - the container names a different feed guid than the row and the row names
+ *    its id (the `payableValue` test: both guids present and disagreeing).
+ *
+ * A row on an album that Podcast Index lists with no `podcastGuid` keeps the
+ * album's id: a feed with no guid is still the parent of its own items.
+ */
+export function ownFeedId(
+  episode: Pick<Episode, 'id' | 'guid' | 'feedId' | 'podcastGuid'>,
+  container?: Pick<Podcast, 'id' | 'podcastGuid' | 'medium'> | null,
+): number {
+  const id = episode.feedId;
+  if (typeof id !== 'number' || !Number.isInteger(id) || id <= 0) return 0;
+  if (builtByPlaylistRoute(episode)) return 0;
+  if (container && id === container.id) {
+    if (isPlaylistMedium(container)) return 0;
+    if (container.podcastGuid && episode.podcastGuid && container.podcastGuid !== episode.podcastGuid) return 0;
+  }
+  return id;
+}
+
+/**
+ * A boostagram's `feedID`: the show's Podcast Index id, or ABSENT when it is
+ * not known. `feedID` is optional on the wire; a made-up one names another
+ * feed in a payment record the recipient keeps.
+ *
+ * `podcast` is the show the boost names, and on a playlist page that is the
+ * playlist ON PURPOSE: the primary fields name where the listener was and
+ * `remote_*` names the track (docs/money-boosts.md). This refuses two things
+ * only: an id of 0 (a `/downloads` row or a queued playlist track whose own id
+ * is not known), and a show REBUILT from a legacy playlist row (`ownShowOf`
+ * under the id that row carried, which was the playlist's — a queue or history
+ * entry saved before the fix).
+ */
+export function boostFeedId(
+  podcast: Pick<Podcast, 'id' | 'medium'>,
+  episode?: Pick<Episode, 'id' | 'guid' | 'feedId' | 'podcastGuid'> | null,
+): number | undefined {
+  if (!podcast.id || !Number.isFinite(podcast.id)) return undefined;
+  if (episode && !isPlaylistMedium(podcast) && podcast.id === episode.feedId && builtByPlaylistRoute(episode)) {
+    return undefined;
+  }
+  return podcast.id;
+}
+
+/**
+ * What a heart, a like or "+ PLAYLIST" names for this item: the item guid,
+ * the guid of the feed it lives in, its own Podcast Index id, and whether the
+ * container handed in is that feed (the test that lets the container's title,
+ * cover, URL and medium onto the favorite). Null when there is no feed guid to
+ * name: NO HEART, the rule for every item with no canonical identifier.
+ *
+ * The feed guid follows `downloadParentFeed`: on a playlist a track that names
+ * no feed of its own gets NO guid, never the playlist's. The kind:10333 this
+ * feeds is a shared event with no undo, so a guessed guid there is public and
+ * permanent. `||` on the item's guid: an empty `podcastGuid` is no guid.
+ */
+export function favoriteIdsFor(
+  episode: Pick<Episode, 'id' | 'guid' | 'feedId' | 'podcastGuid'>,
+  podcast: Pick<Podcast, 'id' | 'podcastGuid' | 'medium'> | null | undefined,
+): { itemGuid: string; feedGuid: string; feedId: number | undefined; containerIsParent: boolean } | null {
+  if (!episode.guid) return null;
+  const { feedGuid, containerIsParent } = downloadParentFeed({ podcastGuid: episode.podcastGuid || undefined }, podcast);
+  if (!feedGuid) return null;
+  return {
+    itemGuid: episode.guid,
+    feedGuid,
+    feedId: ownFeedId(episode, podcast) || undefined,
+    containerIsParent,
   };
 }
 

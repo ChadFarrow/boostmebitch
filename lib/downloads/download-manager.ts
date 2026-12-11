@@ -1,4 +1,4 @@
-import { artCandidates, deletesAfterPlay, downloadParentFeed } from '../util';
+import { artCandidates, deletesAfterPlay, downloadFeedId, downloadParentFeed, ownFeedId } from '../util';
 import type { Episode, Podcast } from '../types';
 import type { NoSpaceSubject } from './download-rules';
 import { DOWNLOAD_GATE_TICK_MS, DownloadSlots, NOT_STARTED_NO_SPACE, albumPlan, blobMediaType, canContinue, dueOnOpen, openVerdict, orphanRuns, chaptersRequestUrl, downloadKey, isDownloadable, isQuotaError, newEpisodesBatchPlan, noSpaceMessage, playlistPlan, partialEndVerdict, transcriptRequestUrl } from './download-rules';
@@ -1278,7 +1278,11 @@ export class DownloadManager {
     if (!viaGuid) return null;
     const rec = this.records.get(viaGuid);
     if (!rec) return null;
-    if (episode.feedId && rec.feedId && rec.feedId !== episode.feedId) return null;
+    // Both sides through the own-feed rule: a row or a record from before
+    // 2026-12-10 can carry the PLAYLIST's id, which says nothing about the item.
+    const epFeed = ownFeedId(episode);
+    const recFeed = downloadFeedId(rec);
+    if (epFeed && recFeed && recFeed !== epFeed) return null;
     if (episode.podcastGuid && rec.feedGuid && rec.feedGuid !== episode.podcastGuid) return null;
     return rec;
   }
@@ -1510,7 +1514,9 @@ function recordBase(key: string, episode: Episode, podcast: Podcast | null): Rec
     enclosureType: episode.enclosureType,
     itemGuid: episode.guid,
     feedGuid,
-    feedId: episode.feedId,
+    // The item's OWN feed id, never the playlist's: a list feed's id is never
+    // the id of what it lists (`ownFeedId`). Absent when not known.
+    feedId: ownFeedId(episode, podcast) || undefined,
     // The id it is listed under, so playback from disk keys the same splits and
     // the same boostagram `itemID` as playback from the feed.
     episodeId: episode.id,

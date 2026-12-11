@@ -13,6 +13,7 @@ import type { PartialRow } from '@/lib/downloads/downloads-parts';
 import { PodcastCover } from '@/components/podcast-cover';
 import { storage } from '@/lib/storage';
 import { downloadSection } from '@/lib/util';
+import { resolvePodcastByGuid } from '@/lib/podcast-meta';
 
 /**
  * The download library at `/downloads`.
@@ -82,8 +83,17 @@ export function DownloadsPage() {
 
   const covers = useDownloadCovers(rows);
 
-  function openShow(r: DownloadRecord) {
-    selectPodcast(dbRowToPodcast(r));
+  async function openShow(r: DownloadRecord) {
+    // A record whose own feed id is not known — a playlist track, whose row
+    // never carried one — opens its show by guid, as `/favorites` does. Never
+    // by the id such a record stored before 2026-12-10, which was the
+    // PLAYLIST's (`downloadFeedId`). Offline or unresolved, the record's own
+    // show goes up and `<EpisodeList>` says what it could not load.
+    const own = dbRowToPodcast(r);
+    const podcast = own.id > 0 || !r.feedGuid
+      ? own
+      : (await resolvePodcastByGuid(r.feedGuid).catch(() => null)) ?? own;
+    selectPodcast(podcast);
     // AFTER selectPodcast — that action clears `showOrigin`, so setting it first
     // would be undone without the caller knowing the field exists.
     setShowOrigin(DOWNLOADS_ORIGIN);
