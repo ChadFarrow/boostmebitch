@@ -303,7 +303,9 @@ export function DemuPage() {
           {sorted.length === 0 ? (
             <p className="text-muted text-sm py-4 px-1">No DeMu albums match “{q}”.</p>
           ) : (
-            <>
+            // `list-panel`: from `lg:` the rows sit on a solid panel, off the
+            // photo (globals.css, UI review finding 9).
+            <div className="list-panel">
               {groups.map((g, i) => (
                 <section key={g.key} className="mt-3 sm:mt-4">
                   <DateGroupHeading label={g.label} count={i === 0 && !q ? count(sorted.length) : null} />
@@ -311,7 +313,7 @@ export function DemuPage() {
                 </section>
               ))}
               <ShowMore remaining={remaining} onClick={more} noun="DeMu albums" innerRef={sentinel} />
-            </>
+            </div>
           )}
         </>
       )}

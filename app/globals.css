@@ -76,6 +76,21 @@
      44px floor with no per-item min-h. */
   --tabbar-h: 56px;
   --dock-b: calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px));
+  /* The rail: from `lg:` (1024px) <TabBar> is a column down the LEFT edge, not
+     a bar along the bottom (UI review 2026-12-08, finding 8: a laptop is the
+     Expanded size class, which takes a navigation rail or a sidebar, not a
+     bottom bar). `--rail-w` is its width, 0 below `lg:` so every reader is the
+     identity on a phone: the content wrapper's left padding (app/layout.tsx),
+     the mini-bar's `left` (<Player>), the pinned switch band's width
+     (<SectionNav>). From `lg:` the bottom bar is gone, so `--tabbar-h` is 0
+     there and `--dock-b` falls to the bottom safe-area inset alone: the
+     mini-bar sits on the bottom edge and the footer stops padding for a bar
+     that is not there. 80px: a 24px icon and a 12px label stacked, a
+     72px-tall cell, and room for "Podcasts" (52px at 12px) with air on both
+     sides. The rail pays `safe-area-inset-left` (iPad landscape), so the
+     width carries it too. Media query, not a class: these are variables read
+     by four files, and `lg:` is 1024px in Tailwind's default screens. */
+  --rail-w: 0px;
   /* How far DOWN the dock has to move to stay on the bottom of the screen:
      the on-screen keyboard's height while one is up, PLUS whatever iOS has
      left `visualViewport.offsetTop` holding — the layout viewport the dock is
@@ -87,6 +102,13 @@
      below is the only value there is. Anything new that anchors itself to the
      bottom of the viewport needs the same transform; see docs/ui.md. */
   --kb-inset: 0px;
+}
+
+@media (min-width: 1024px) {
+  :root {
+    --tabbar-h: 0px;
+    --rail-w: calc(80px + env(safe-area-inset-left, 0px));
+  }
 }
 
 :root[data-theme='light'] {
@@ -339,6 +361,29 @@ body::before {
   .input {
     @apply w-full bg-transparent border border-bone/30 px-3 py-2 font-mono text-sm
            placeholder:text-muted focus:border-bolt;
+  }
+  /* The panel behind a LIST on a laptop (UI review 2026-12-08, finding 9).
+     From `lg:` the right half of a two-column list sat over the busiest part of
+     hero.jpg — handwriting, a tape, a pink stamp — and the thin FAVORITE
+     outlines and the 12px dates went under it: WCAG 1.4.3 and 1.4.11 count the
+     real background, photo included. So the LIST block, and only it, gets a
+     solid ink panel; the page title, its line and the search box stay on the
+     photo, and so do the margins. It hugs the list, not the whole column, on
+     purpose: with the rail, a column-wide panel leaves (viewport - rail -
+     1280) / 2 of photo per side — 40px at 1440, none from 1024 to ~1360 — so a
+     full-height panel would take the art off most laptops. `margin-inline`
+     pulls it into the page's `px-4` gutter so the rows keep their x; the
+     padding gives the text the same 16px back. Below `lg:` nothing: phones
+     are unchanged, one column with nothing under its right half. */
+  @media (min-width: 1024px) {
+    .list-panel {
+      background-color: rgb(var(--ink) / 0.9);
+      margin-inline: -1rem;
+      padding: 1rem;
+    }
+    /* The panel's padding is the top gap; a first row's own `mt-*` on top of
+       it doubled the space over the first heading. */
+    .list-panel > :first-child { margin-top: 0; }
   }
   .card {
     @apply border border-bone/40 bg-ink/40;

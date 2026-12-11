@@ -301,7 +301,10 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           />
           <div className="absolute inset-0 bg-ink/75" />
         </div>
-        <div className="relative z-0">
+        {/* `pl-[var(--rail-w)]`: from `lg:` the dock is a rail down the left
+            edge (components/tab-bar.tsx), and the page sits beside it. 0px
+            below `lg:` (globals.css), so a phone is unchanged. */}
+        <div className="relative z-0 pl-[var(--rail-w)]">
           {/* Names an Android wrapper that is not ours, when one opened the
               site. A notice and never a gate — see lib/launcher.ts. */}
           <UnofficialAppNotice />
