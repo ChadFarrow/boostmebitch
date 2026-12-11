@@ -297,6 +297,18 @@ body::before {
     height: max(100%, 44px);
     transform: translate(-50%, -50%);
   }
+  /* The side safe areas (HIG check 2026-12-10, finding 10). A phone held
+     sideways puts its notch and round corners over the first ~47px of one
+     side, and `viewportFit: 'cover'` (app/layout.tsx) lets the page draw
+     there, so a plain `px-4` put the wordmark, the list rows and the mini
+     bar's first control under the notch. In portrait both insets are 0 and
+     this IS `px-4`. `max()`, never a sum, as for the top inset. The floor is a
+     variable so the mini bar keeps its `px-3 sm:px-4`:
+     `px-safe [--px-floor:0.75rem] sm:[--px-floor:1rem]`. */
+  .px-safe {
+    padding-left: max(var(--px-floor, 1rem), env(safe-area-inset-left));
+    padding-right: max(var(--px-floor, 1rem), env(safe-area-inset-right));
+  }
   /* A secondary action in a ROW OF PEERS: glyph over a one-word label, 52px
      tall, full width of its grid cell. The episode page's Fav / Share / Stream /
      Support / Discuss / More row is six of these. It exists because that row

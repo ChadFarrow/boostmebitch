@@ -1,8 +1,8 @@
-import { artCandidates, deletesAfterPlay } from '../util';
+import { artCandidates, deletesAfterPlay, downloadFeedId, downloadParentFeed, ownFeedId } from '../util';
 import type { Episode, Podcast } from '../types';
 import type { NoSpaceSubject } from './download-rules';
-import { DOWNLOAD_GATE_TICK_MS, DownloadSlots, NOT_STARTED_NO_SPACE, albumPlan, blobMediaType, canContinue, dueOnOpen, openVerdict, orphanRuns, chaptersRequestUrl, downloadKey, isDownloadable, isQuotaError, newEpisodesBatchPlan, noSpaceMessage, partialEndVerdict, transcriptRequestUrl } from './download-rules';
-import type { AlbumPlan, AlbumTrackState, BatchPlan, PartialEnd } from './download-rules';
+import { DOWNLOAD_GATE_TICK_MS, DownloadSlots, NOT_STARTED_NO_SPACE, albumPlan, blobMediaType, canContinue, dueOnOpen, openVerdict, orphanRuns, chaptersRequestUrl, downloadKey, isDownloadable, isQuotaError, newEpisodesBatchPlan, noSpaceMessage, playlistPlan, partialEndVerdict, transcriptRequestUrl } from './download-rules';
+import type { AlbumPlan, AlbumTrackState, BatchPlan, PartialEnd, PlaylistPlan } from './download-rules';
 import * as cache from './downloads-cache';
 import { endOf } from './downloads-cache';
 import * as db from './downloads-db';
@@ -1071,7 +1071,47 @@ export class DownloadManager {
    */
   async downloadAlbum(episodes: Episode[], podcast?: Podcast | null): Promise<'queued' | 'no-room' | 'nothing'> {
     await this.hydrate();
-    const plan = this.planAlbum(episodes);
+    return this.queuePlan(episodes, this.planAlbum(episodes), podcast);
+  }
+
+  /**
+   * What DOWNLOAD PLAYLIST would fetch right now, what it would cost, and which
+   * rows it leaves out — `playlistPlan`, which takes its cost from `albumPlan`.
+   * The control renders it and `downloadPlaylist` asks it again at the press.
+   */
+  planPlaylist(episodes: Episode[]): PlaylistPlan {
+    return playlistPlan(episodes.map((e) => ({
+      url: e.enclosureUrl,
+      type: e.enclosureType,
+      unresolved: e.unresolved,
+      liveStatus: e.liveStatus,
+      // `planAlbum`'s cost: the rest of a file whose saved parts a press
+      // continues, never its whole size again.
+      ...this.trackCost(e),
+      state: this.albumTrackState(e),
+    })));
+  }
+
+  /**
+   * Queue every track of a playlist that can download and is not on the device:
+   * `downloadAlbum` with the playlist's plan.
+   *
+   * **No show is handed to `download()`.** The playlist is the CONTAINER, never
+   * the parent of its tracks. `parentFeed` falls back to the show's guid for a
+   * track that states none, and on a playlist that fallback would record the
+   * playlist's guid, title, art and medium as facts about the track. With no
+   * show, such a track keeps no guid at all, and every other track keeps its own.
+   */
+  async downloadPlaylist(episodes: Episode[]): Promise<'queued' | 'no-room' | 'nothing'> {
+    await this.hydrate();
+    return this.queuePlan(episodes, this.planPlaylist(episodes), null);
+  }
+
+  private async queuePlan(
+    episodes: Episode[],
+    plan: AlbumPlan,
+    podcast?: Podcast | null,
+  ): Promise<'queued' | 'no-room' | 'nothing'> {
     if (!plan.fetch.length) return 'nothing';
     if (plan.knownBytes > 0 && (await this.backend.hasRoomFor(plan.knownBytes)) === 'no') return 'no-room';
     // Not awaited: each resolves only when its own download does, and the
@@ -1238,7 +1278,11 @@ export class DownloadManager {
     if (!viaGuid) return null;
     const rec = this.records.get(viaGuid);
     if (!rec) return null;
-    if (episode.feedId && rec.feedId && rec.feedId !== episode.feedId) return null;
+    // Both sides through the own-feed rule: a row or a record from before
+    // 2026-12-10 can carry the PLAYLIST's id, which says nothing about the item.
+    const epFeed = ownFeedId(episode);
+    const recFeed = downloadFeedId(rec);
+    if (epFeed && recFeed && recFeed !== epFeed) return null;
     if (episode.podcastGuid && rec.feedGuid && rec.feedGuid !== episode.podcastGuid) return null;
     return rec;
   }
@@ -1441,16 +1485,21 @@ export class DownloadManager {
  * comment here already claimed the withholding; only the guid ever did it.
  * `<FavEpisodeHeart>` is the reference (`components/fav-heart.tsx`), and it
  * withholds `url`, `title`, `image` and `medium` on the same test.
+ *
+ * **AND THE GUID FALLBACK WAS WRONG ON A PLAYLIST.** A track that names no
+ * `podcastGuid` took the container's, so a row's own DOWNLOAD on a `musicL`
+ * page — the `⋯` menu's tile, the fullscreen player's — recorded the PLAYLIST
+ * as the track's feed, with its title, cover and medium, and a boost from
+ * `/downloads` then asked the playlist who the track pays (nobody). The rule is
+ * `downloadParentFeed` (`lib/util.ts`, pinned by `check:downloads`): a list
+ * medium is never the parent. It lives there, not here, because this module
+ * cannot load under the check scripts' plain Node.
  */
 function parentFeed(
   episode: Episode,
   podcast: Podcast | null,
 ): { feedGuid: string | undefined; containerIsParent: boolean } {
-  const feedGuid = episode.podcastGuid ?? podcast?.podcastGuid;
-  return {
-    feedGuid,
-    containerIsParent: !!podcast?.podcastGuid && podcast.podcastGuid === feedGuid,
-  };
+  return downloadParentFeed(episode, podcast);
 }
 
 /**
@@ -1465,7 +1514,9 @@ function recordBase(key: string, episode: Episode, podcast: Podcast | null): Rec
     enclosureType: episode.enclosureType,
     itemGuid: episode.guid,
     feedGuid,
-    feedId: episode.feedId,
+    // The item's OWN feed id, never the playlist's: a list feed's id is never
+    // the id of what it lists (`ownFeedId`). Absent when not known.
+    feedId: ownFeedId(episode, podcast) || undefined,
     // The id it is listed under, so playback from disk keys the same splits and
     // the same boostagram `itemID` as playback from the feed.
     episodeId: episode.id,

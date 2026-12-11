@@ -95,6 +95,7 @@ function SearchTypeMenu({ type, onChange }: { type: SearchType; onChange: (t: Se
       onChange={onChange}
       label="Search type"
       className="mb-2 w-fit"
+      triggerClassName="hit-44"
     />
   );
 }

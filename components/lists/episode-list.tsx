@@ -12,7 +12,7 @@ import type { Episode, PlayGroup, Podcast, ValueBlock } from '@/lib/types';
 import type { PlaylistResponse } from '@/lib/podcast-meta';
 import { useApp } from '@/lib/store';
 import { fmtDate, fmtDuration, fmtLiveTime, scrollBehavior } from '@/lib/format';
-import { valueNotRead, authorLine, coverStartSeeks, firstPlayableTrack, hasValueRecipients, httpUrl, isMusicMedium, isPlayingRow, isPlaylistMedium, playingRowIndex, playlistCoverFallback, playsAsTracks, showShareUrl, showStorageKey, withAlternatesIfAbsent } from '@/lib/util';
+import { valueNotRead, authorLine, coverStartSeeks, firstPlayableTrack, hasValueRecipients, httpUrl, isMusicMedium, isPlayingRow, isPlaylistMedium, playlistCoverFallback, playsAsTracks, showShareUrl, showStorageKey, withAlternatesIfAbsent } from '@/lib/util';
 import { storage } from '@/lib/storage';
 import { Chip } from '@/components/chip';
 import { applyLiveStatuses } from '@/lib/live-status';
@@ -35,6 +35,7 @@ import { LiveBadge } from '../live-badge';
 import { DeferredOnScroll } from '../deferred-on-scroll';
 import { ArtistFollowChip, FavHeart } from '../fav-heart';
 import { AlbumDownload } from '../album-download';
+import { PlaylistDownload } from '../playlist-download';
 import { AlbumShuffleButton } from '../album-shuffle-button';
 import { SaveAlbumButton } from '../community/save-to-playlist';
 import { PlaylistRepeatButton, PlaylistShuffleButton } from '../playlist-shuffle-button';
@@ -76,20 +77,38 @@ const Podroll = dynamic(() => import('../podroll').then((m) => m.Podroll), { ssr
 const PAGE_SIZE = 50;
 
 /**
- * How close to the end of a loaded playlist the PLAYING track has to be before
- * the next page is fetched for it. See the effect that reads it.
+ * A playlist loads EVERY page as soon as it is open (Chad, 2026-12-10: "It's 160
+ * items but we can just load it once, when I go view the page"). Page 0 stays at
+ * `PLAYLIST_PAGE_SIZE` (50), so the first rows paint as fast as before and the
+ * `?playlist=` restore still shares its URL; the pages after it ask for this many
+ * rows, `/api/playlist`'s own `MAX_BATCH` ceiling, so a 300-track list is four
+ * requests rather than six.
  */
-const PLAYLIST_PREFETCH_RUNUP = 3;
+const PLAYLIST_REST_PAGE_LIMIT = 100;
 /**
- * How long the run-up prefetch waits before it asks again for a page that
- * FAILED, one entry per automatic retry; past the end, the LAST entry repeats
- * for as long as the playing row stays in the run-up. Full-code review
- * 2026-11-19: the effect bailed only on `loadingMore`, so a failure (which
- * clears it) re-armed the effect at once, and one bad page became a request per
- * render, against our Podcast Index quota. It never STOPS, though: a listener
- * with the phone down would end at the last loaded row, which is the silence
- * this prefetch exists to prevent (the same answer as the streaming split
- * retry: slow down, never give up).
+ * How many of those later pages are asked for back to back, with no wait. A
+ * page is one request against `/api/playlist`'s 30 a minute per IP (the PI
+ * lookups behind it run at `PI_FANOUT` on the server, one page at a time), so
+ * page 0 plus four pages shows 450 tracks at full speed, and any list longer
+ * than that waits `PLAYLIST_PAGE_GAP_MS` between pages.
+ */
+const PLAYLIST_FAST_PAGES = 4;
+/**
+ * The wait between pages after the fast ones: the shuffle's and the download's
+ * gap (3 s), so a very long list stays at most 20 requests a minute (the gap
+ * starts when a page lands, so a slow page makes it fewer) and leaves the
+ * page room for its own requests.
+ */
+const PLAYLIST_PAGE_GAP_MS = 3_000;
+/**
+ * How long the page loader waits before it asks again for a page that FAILED,
+ * one entry per automatic retry; past the end, the LAST entry repeats until the
+ * page lands. Full-code review 2026-11-19: the effect bailed only on
+ * `loadingMore`, so a failure (which clears it) re-armed the effect at once, and
+ * one bad page became a request per render, against our Podcast Index quota. It
+ * never STOPS, though: a listener with the phone down would end at the last
+ * loaded row (the same answer as the streaming split retry: slow down, never
+ * give up).
  */
 const PLAYLIST_PREFETCH_RETRY_MS = [5_000, 20_000, 60_000, 300_000] as const;
 
@@ -272,6 +291,9 @@ export function EpisodeList({
   // Automatic retries the run-up prefetch has spent on the current failure
   // (`PLAYLIST_PREFETCH_RETRY_MS`). Reset by a page that lands and by a new show.
   const prefetchRetriesRef = useRef(0);
+  // Pages after page 0 that have landed for the current show: the first
+  // `PLAYLIST_FAST_PAGES` of them are asked for with no wait.
+  const restPagesRef = useRef(0);
   const containerRef = useRef<HTMLDivElement | null>(null);
   // Consecutive-miss counters for the two-misses-before-ended rule in
   // applyLiveStatuses — keyed per feedId so a stale count from the previous
@@ -296,6 +318,7 @@ export function EpisodeList({
     setLoadingMore(false);
     setPageError(false);
     prefetchRetriesRef.current = 0;
+    restPagesRef.current = 0;
     liveMissesRef.current = {};
     // setLoading(false) matters on this branch: it returns before the fetch
     // below, so a `loading` left true by a PREVIOUS run was never cleared and
@@ -490,43 +513,40 @@ export function EpisodeList({
   }, [orderedEpisodes, data.podcast, queueComplete, setEpisodeQueue]);
 
   /**
-   * Fetch the next page of a playlist while the listener is still on this one.
+   * Load the REST of a playlist as soon as it is open — no LOAD MORE press.
    *
-   * **Auto-advance ends at the end of the QUEUE, and on a playlist the queue is
-   * a page rather than the list.** A feed hands over every episode at once, so
-   * "the last row" really is the last one; a `musicL` playlist is resolved a
-   * page at a time — one Podcast Index lookup per track — so without this,
-   * playback stops at track 50 of 300 with a LOAD MORE TRACKS button the
-   * listener cannot see, having put the phone down. That is the same silence
-   * the auto-advance fix exists to remove, arriving one page later.
+   * A `musicL` playlist is resolved a page at a time (one Podcast Index lookup
+   * per track, `/api/playlist`), so the page used to stop at 50 rows behind a
+   * button, and only the PLAYING track coming near the end fetched the next
+   * page. Chad opened a 160-track list and had to press it (2026-12-10). Now
+   * every page is fetched in turn while the list is on screen, and the rows
+   * fill in as each page lands: the first `PLAYLIST_FAST_PAGES` back to back,
+   * then one every `PLAYLIST_PAGE_GAP_MS`, under the route's 30 a minute per
+   * IP. Pages run one at a time, never in parallel, so the server's PI fan-out
+   * per moment is what one page always cost; the CDN `s-maxage` on each page
+   * makes the next viewer's copy free.
    *
-   * Hung off what is PLAYING, not off scrolling, and gated on the playing item
-   * being in this queue: a page is a real request against our Podcast Index
-   * quota, so it is spent for somebody who is listening through the list, never
-   * for a page sitting open in a background tab. Three rows of run-up is enough
-   * at any ordinary track length and small enough that a listener who stops
-   * early has cost nothing.
+   * It also keeps a listener from running out of PAGE: the queue is the loaded
+   * rows, and REPEAT waits for `queueComplete`.
    *
-   * `loadingMore` is what stops it repeating: it is set synchronously by
-   * `loadNextPage`, so the re-renders between the press and the response bail
-   * here, and once the page lands the run-up is 50 rows again.
+   * `loadingMore` is what stops it repeating: `loadNextPage` sets it
+   * synchronously, so the re-renders between the request and the response bail
+   * here.
    *
    * **A FAILED page is not retried at once.** A failure clears `loadingMore`
    * too, so with that gate alone the effect re-armed on the same render and
    * asked again, and again — a tight loop against a route that was already
-   * failing. `pageError` waits instead, `PLAYLIST_PREFETCH_RETRY_MS` apart,
-   * and then every 5 minutes while the playing row is in the run-up. ↻ RETRY
-   * still asks at once.
+   * failing. `pageError` waits instead, `PLAYLIST_PREFETCH_RETRY_MS` apart, and
+   * then every 5 minutes. ↻ RETRY still asks at once.
    */
   useEffect(() => {
     if (!playlist || playlist.nextOffset == null || loadingMore) return;
-    if (!current) return;
-    const idx = playingRowIndex(orderedEpisodes, current);
-    if (idx < 0 || orderedEpisodes.length - idx > PLAYLIST_PREFETCH_RUNUP) return;
-    if (!pageError) { loadNextPage(); return; }
-    const delay = PLAYLIST_PREFETCH_RETRY_MS[Math.min(prefetchRetriesRef.current, PLAYLIST_PREFETCH_RETRY_MS.length - 1)];
+    const delay = pageError
+      ? PLAYLIST_PREFETCH_RETRY_MS[Math.min(prefetchRetriesRef.current, PLAYLIST_PREFETCH_RETRY_MS.length - 1)]
+      : restPagesRef.current < PLAYLIST_FAST_PAGES ? 0 : PLAYLIST_PAGE_GAP_MS;
+    if (delay === 0) { loadNextPage(); return; }
     const timer = setTimeout(() => {
-      prefetchRetriesRef.current += 1;
+      if (pageError) prefetchRetriesRef.current += 1;
       loadNextPage();
     }, delay);
     return () => clearTimeout(timer);
@@ -534,7 +554,7 @@ export function EpisodeList({
     // listing it would run this effect every render for no gain. Everything it
     // reads is in the list below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [playlist, loadingMore, current, orderedEpisodes, pageError]);
+  }, [playlist, loadingMore, pageError]);
 
   function toggleOrder() {
     const next = !oldestFirst;
@@ -633,12 +653,13 @@ export function EpisodeList({
     const offset = playlist.nextOffset;
     setLoadingMore(true);
     setPageError(false);
-    loadPlaylistPage({ feedUrl: playlist.feedUrl, offset })
+    loadPlaylistPage({ feedUrl: playlist.feedUrl, offset, limit: PLAYLIST_REST_PAGE_LIMIT })
       .then((p) => {
         if (gen !== feedGenRef.current) return;
         const page = Array.isArray(p?.episodes) ? p.episodes : [];
         if (!p?.podcast) { setPageError(true); return; }
         prefetchRetriesRef.current = 0;
+        restPagesRef.current += 1;
         // An updater so `merged` is computed off the freshest `prev` rather
         // than off a closure captured at click time. It no longer writes the
         // queue from in here — that is derived from `data` — which also removes
@@ -901,6 +922,7 @@ export function EpisodeList({
           <Chip
             active={oldestFirst}
             onClick={toggleOrder}
+            className="hit-44"
             title={oldestFirst ? 'Show newest first' : 'Show oldest first'}
           >
             {oldestFirst ? '↑ oldest first' : '↓ newest first'}
@@ -955,6 +977,14 @@ export function EpisodeList({
             total={playlist.total}
           />
           <PlaylistRepeatButton playlist={data.podcast} />
+          {/* After the two that play: DOWNLOAD only stores (the album row's
+              order). docs/downloads.md, "Downloading a playlist". */}
+          <PlaylistDownload
+            episodes={orderedEpisodes}
+            feedUrl={playlist.feedUrl}
+            nextOffset={playlist.nextOffset}
+            total={playlist.total}
+          />
         </div>
       )}
       <ul className="divide-y divide-bone/10">
@@ -1124,7 +1154,15 @@ export function EpisodeList({
                   : playing ? 'Resume'
                   : 'Play'
                 }
-                aria-label={isThisPlaying ? 'Pause' : playing ? 'Resume' : 'Play'}
+                // The episode's title after the verb: a list of rows that all
+                // read "Play" gives a screen reader nothing to pick from
+                // (HIG check 2026-12-10, finding 5). The verb stays FIRST and
+                // is followed by one space. The e2e scripts find a row's control
+                // by `data-row-play` AND the verb (`li button[data-row-play]
+                // [aria-label^="Play "]`): the verb alone also matches "Play
+                // stream" and "Play album" buttons elsewhere on a page.
+                data-row-play
+                aria-label={`${isThisPlaying ? 'Pause' : playing ? 'Resume' : 'Play'} ${e.title}`}
               >
                 <PodcastCover
                   image={e.image}
@@ -1276,20 +1314,13 @@ export function EpisodeList({
         </p>
       )}
 
-      {/* Playlist paging. Unlike the button above, this one FETCHES: a musicL
-          feed's tracks are resolved a page at a time, one Podcast Index lookup
-          each. `nextOffset` is the server's answer and is never recomputed here. */}
-      {playlist && playlist.nextOffset != null && (
-        <button
-          type="button"
-          onClick={loadNextPage}
-          disabled={loadingMore}
-          className="btn-ghost w-full mt-3 disabled:opacity-60"
-        >
-          {loadingMore
-            ? 'loading tracks…'
-            : `Load more tracks (${playlist.total - data.episodes.length} of ${playlist.total} left)`}
-        </button>
+      {/* Playlist paging. The rest of the list loads by itself (the effect
+          above), so there is no button: one line says how far it has come.
+          `nextOffset` is the server's answer and is never recomputed here. */}
+      {playlist && playlist.nextOffset != null && !pageError && (
+        <p role="status" className="text-muted text-xs mt-3 text-center tabular-nums">
+          loading tracks… {data.episodes.length.toLocaleString()} of {playlist.total.toLocaleString()}
+        </p>
       )}
       {pageError && (
         <p className="text-sm mt-3 flex flex-wrap items-center justify-center gap-3">

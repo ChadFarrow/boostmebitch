@@ -21,6 +21,8 @@
 //   7. "Boost all N tracks" (`<BoostAllModal>`): the same stack, and its
 //      "⚡ NO WALLET — CONNECT ONE" button (was a sentence pointing at the
 //      header) opens the wallet again.
+//   8. The show page's BOOST, phone and desktop: × then CANCEL, Escape twice
+//      and back twice each leave the tab on the show's own history entry.
 //
 // NOTHING LEAVES THE MACHINE FOR MONEY OR FOR NOSTR. The wallet is a stub on
 // `local-relay.mjs`; `bmb:share_nostr` is seeded off and both site-signing
@@ -97,7 +99,7 @@ const URI = `nostr+walletconnect://${walletPub}?relay=ws://127.0.0.1:${relayPort
 
 // --- The browser --------------------------------------------------------------
 const { page } = await launchChrome({ name: `walletfirst-${process.env.CLAUDE_CODE_SESSION_ID ?? 'run'}`, autoplay: true });
-const { send, js, until, on } = page;
+const { send, js, until, on, tap, historyRoom } = page;
 const t = checker();
 const exceptions = [];
 const signingAsked = [];
@@ -189,10 +191,10 @@ async function go(path, seed = '') {
   await send('Page.navigate', { url: `${APP}${path}` });
 }
 const playFirst = async () => {
-  await until(`!!document.querySelector('li button[aria-label="Play"]')`, 45000);
+  await until(`!!document.querySelector('li button[data-row-play][aria-label^="Play "]')`, 45000);
   await js(`[...document.querySelectorAll('li')]
-    .find((li) => li.querySelector('button[aria-label="Play"]') && !/PENDING|LIVE/.test(li.innerText))
-    .querySelector('button[aria-label="Play"]').click()`);
+    .find((li) => li.querySelector('button[data-row-play][aria-label^="Play "]') && !/PENDING|LIVE/.test(li.innerText))
+    .querySelector('button[data-row-play][aria-label^="Play "]').click()`);
   return until(`(() => { const a = document.querySelector('${MINI_BAR} audio'); return !!a && a.src.startsWith(${JSON.stringify(HOST)}) && !a.paused; })()`, 15000);
 };
 const MINI_BOOST = `[...document.querySelectorAll('${MINI_BAR} button.btn-bolt')].at(-1)`;
@@ -200,7 +202,7 @@ const FULL_ROOT = `document.querySelector('button[aria-label="Close fullscreen p
 const FULL_BOOST = `[...(${FULL_ROOT}?.querySelectorAll('button.btn-bolt') ?? [])].find((b) => /BOOST/.test(b.textContent))`;
 const fullOpen = `(() => { const c = document.querySelector('button[aria-label="Close fullscreen player"]'); return !!c && getComputedStyle(c).visibility === 'visible' && c.getBoundingClientRect().top >= 0 && c.getBoundingClientRect().top < innerHeight; })()`;
 
-const DIALOGS = `[...document.querySelectorAll('[role="dialog"][aria-modal="true"]')]`;
+const DIALOGS = `[...document.querySelectorAll('[role="dialog"][aria-modal="true"]:not([data-fullscreen-player])')]`;
 const dialogCount = () => js(`${DIALOGS}.length`);
 const WALLET_STAMP = '⚡ LIGHTNING WALLET';
 /** What is stacked, top last, and whether a tap in the middle of the screen lands in the top one. */
@@ -399,7 +401,69 @@ stopReqWatch();
 t.ok('both close', await closeAll());
 
 // -----------------------------------------------------------------------------
-console.log('\n8. Nothing paid, nothing signed');
+console.log('\n8. Closing the two stacked sheets leaves the show where it was');
+// -----------------------------------------------------------------------------
+// The show page's BOOST, no wallet: the boost modal pushes one history entry and
+// the wallet modal a second (components/use-modal-history.ts). However the two
+// close — × then CANCEL, Escape twice, back twice — the tab must end on the show
+// page's own entry, with the same entry behind it.
+//
+// A HIG check on 2026-12-10 reported this path landing one or two PAGES too
+// far. It was the harness, not the app: that run reused one tab for 14 scripts
+// (Chrome caps a tab at 50 entries) and clicked with `el.click()`, which carries
+// no user activation. At the cap, Chrome prunes the oldest "skippable" entry to
+// make room, and an entry the page pushed over without activation is skippable
+// — so the wallet modal's push deleted the show's entry, and the app's correct
+// `go(-1)` landed on the page before it. So these clicks carry a user gesture
+// (`tap`, a real tap always does), and the check refuses to measure in a full
+// tab (`historyRoom`). docs/testing.md, the 50-entry cap.
+const pressEscape = async () => {
+  for (const type of ['rawKeyDown', 'keyUp']) await send('Input.dispatchKeyEvent', { type, key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+};
+const navHistory = async () => (await send('Page.getNavigationHistory')).result;
+const stepBack = async () => {
+  const h = await navHistory();
+  await send('Page.navigateToHistoryEntry', { entryId: h.entries[h.currentIndex - 1].id });
+};
+const where = async () => {
+  const h = await navHistory();
+  return { index: h.currentIndex, url: h.entries[h.currentIndex]?.url, behind: h.entries[h.currentIndex - 1]?.url ?? null, entries: h.entries.length };
+};
+const SHOW_BOOST = `[...document.querySelectorAll('main button')].find((b) => b.textContent.trim() === 'BOOST' && !b.disabled)`;
+const CANCEL = `[...(${DIALOGS}.at(-1)?.querySelectorAll('button') ?? [])].find((b) => /^cancel$/i.test(b.textContent.trim()))`;
+const WAYS = {
+  '× then CANCEL': [() => tap(`${DIALOGS}.at(-1)?.querySelector('button[aria-label="Close"]')`), () => tap(CANCEL)],
+  'Escape, Escape': [pressEscape, pressEscape],
+  'back, back': [stepBack, stepBack],
+};
+for (const [size, setSize] of [['390x844', phone], ['1280x800', desktop]]) {
+  await setSize();
+  await go(`/?podcast=${BOWL}`);
+  t.ok(`${size}: the show page offers BOOST`, await until(`!!(${SHOW_BOOST})`, 45000));
+  await wait(1500);
+  const base = await where();
+  t.ok(`${size}: the tab has room under Chrome's 50-entry cap (full, a click with no user activation prunes pages — docs/testing.md)`,
+    (await historyRoom()) >= 6, JSON.stringify(base));
+  for (const [way, [first, second]] of Object.entries(WAYS)) {
+    await tap(SHOW_BOOST);
+    t.ok(`${size}, ${way}: BOOST stacks the wallet over the boost modal`, await stackIs(['boost', 'wallet']), JSON.stringify(await stack()));
+    await wait(500);
+    t.equal(`${size}, ${way}: …two entries above the show`, (await where()).index, base.index + 2);
+    await first();
+    t.ok(`${size}, ${way}: the first close takes the wallet only`, await stackIs(['boost']), JSON.stringify(await stack()));
+    await wait(800);
+    await second();
+    t.ok(`${size}, ${way}: the second close takes the boost modal`, await stackIs([]), JSON.stringify(await stack()));
+    await wait(1200);
+    const now = await where();
+    t.equal(`${size}, ${way}: back on the show's own entry, the same entry behind it`,
+      [now.index, now.url, now.behind], [base.index, base.url, base.behind]);
+    t.ok(`${size}, ${way}: the show page is still up`, await until(`!!(${SHOW_BOOST})`, 5000));
+  }
+}
+
+// -----------------------------------------------------------------------------
+console.log('\n9. Nothing paid, nothing signed');
 // -----------------------------------------------------------------------------
 t.equal('the stub wallet got no pay request', wallet.payRequests, []);
 t.equal('no site-signing route was asked', signingAsked, []);

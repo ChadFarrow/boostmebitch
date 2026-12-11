@@ -42,7 +42,10 @@
 // `albumPlan` and `groupDownloads` came later, and fail the same quiet way:
 // the first states a spend the press will not make, the second lumps every
 // download that names no show into one nameless entry. Each has its own
-// section below.
+// section below. So does `downloadParentFeed` (lib/util.ts), which decides the
+// feed a record calls the item's own: a playlist track that named none took
+// the PLAYLIST's guid, and a boost from /downloads then asked the playlist who
+// the track pays — nobody.
 //
 // So the decisions live in an import-free module and this script imports the
 // REAL one under `--experimental-strip-types`. A reimplemented copy here would
@@ -62,8 +65,8 @@
 // invent: the double redirect, the `.wav`, the query string that is part of the
 // signature.
 
-import { DOWNLOAD_GATE_TICK_MS, MAX_DOWNLOAD_BYTES, MAX_RESTARTS, ORPHAN_RUN_MS, PARTIAL_KEEP_MS, PART_BYTES, PART_MAX_AGE_MS, blobMediaType, canContinue, dueOnOpen, heldPrefix, openVerdict, orphanRuns, partialEndVerdict, partsVerdict, restBytes, savedWords, MAX_EMPTY_PIECES, MAX_PIECES, PROXY_PIECE_MS, PROXY_START_HEADER, PROXY_TIME_LIMIT_MS, PROXY_TOTAL_HEADER, PROXY_VALIDATOR_HEADER, brokeOffMessage, brokenReadMessage, endPieceAt, endedLong, isQuotaError, noSpaceMessage, storeFailedMessage, parseResumeFrom, pieceMatches, pieceVerdict, resumeVerdict, sourceValidator, stoppedShortMessage, DownloadSlots, MAX_DOWNLOADS_AT_ONCE, SLOW_DOWNLOAD_BYTES_PER_SEC, SLOW_DOWNLOAD_WINDOW_MS, albumPlan, batchStep, groupDownloads, newEpisodesBatchPlan, chaptersRequestUrl, downloadFailureMessage, downloadKey, isDownloadable, proxiedAudioUrl, roomVerdict, transcriptRequestUrl } from '../lib/downloads/download-rules.ts';
-import { deletesAfterPlay, downloadEpisodeId, downloadSection, isHlsUrl } from '../lib/util.ts';
+import { DOWNLOAD_GATE_TICK_MS, MAX_DOWNLOAD_BYTES, MAX_RESTARTS, ORPHAN_RUN_MS, PARTIAL_KEEP_MS, PART_BYTES, PART_MAX_AGE_MS, blobMediaType, canContinue, dueOnOpen, heldPrefix, openVerdict, orphanRuns, partialEndVerdict, partsVerdict, restBytes, savedWords, MAX_EMPTY_PIECES, MAX_PIECES, PROXY_PIECE_MS, PROXY_START_HEADER, PROXY_TIME_LIMIT_MS, PROXY_TOTAL_HEADER, PROXY_VALIDATOR_HEADER, brokeOffMessage, brokenReadMessage, endPieceAt, endedLong, isQuotaError, noSpaceMessage, storeFailedMessage, parseResumeFrom, pieceMatches, pieceVerdict, resumeVerdict, sourceValidator, stoppedShortMessage, DownloadSlots, MAX_DOWNLOADS_AT_ONCE, SLOW_DOWNLOAD_BYTES_PER_SEC, SLOW_DOWNLOAD_WINDOW_MS, albumPlan, batchStep, groupDownloads, newEpisodesBatchPlan, playlistPlan, chaptersRequestUrl, downloadFailureMessage, downloadKey, isDownloadable, proxiedAudioUrl, roomVerdict, transcriptRequestUrl } from '../lib/downloads/download-rules.ts';
+import { boostFeedId, deletesAfterPlay, downloadEpisodeId, downloadFeedId, downloadParentFeed, downloadSection, favoriteIdsFor, isHlsUrl, ownFeedId, playlistRowId } from '../lib/util.ts';
 import { readFileSync } from 'node:fs';
 import { importFreeProblems, explainImportFree } from './import-free.mjs';
 import { replayVectors } from './replay-vectors.mjs';
@@ -177,6 +180,12 @@ const PIECE_FNS = {
 function checkPiece(label, fn, args, expected, { alsoNaive = false } = {}) {
   compare(label, PIECE_FNS[fn](...args), expected);
   vectors.push({ label, kind: 'piece', fn, args, alsoNaive });
+}
+
+/** A playlistPlan vector (DOWNLOAD PLAYLIST). The rows are the whole argument. */
+function checkPlaylist(label, rows, expected, { alsoNaive = false } = {}) {
+  compare(label, playlistPlan(rows), expected);
+  vectors.push({ label, kind: 'playlist', args: [rows], alsoNaive });
 }
 
 /** A batchStep vector (#793): the facts of one row, and the step it gets. */
@@ -476,6 +485,157 @@ section('A download plays back under the id it was LISTED under — a money fact
   // episode of every feed ONE id, sharing a split cache entry.
   check('an empty guid falls through to the enclosure URL', { ...ep149, itemGuid: '' }, -65730405);
   check('an id of 0 is not an id', { ...ep149, episodeId: 0 }, -397494413);
+}
+
+// ---------------------------------------------------------------------------
+section('A playlist is never the parent of the track it lists');
+// ---------------------------------------------------------------------------
+{
+  // Found by the agent that built DOWNLOAD PLAYLIST (#882): a row's own
+  // DOWNLOAD — the ⋯ menu's tile, the fullscreen player's — hands `download()`
+  // the list's show, and on a `musicL` page that is the playlist. The old rule
+  // (`naiveParent` below) took the playlist's guid for a track that names none,
+  // and called the playlist its parent, so its title, cover and `musicl` went
+  // onto the record too. `/downloads` rebuilds the episode with
+  // `podcastGuid: record.feedGuid`, so the payee is asked under that guid.
+  //
+  // The guids are the wire's. Lightning Thrashes 001–060
+  // (`/api/playlist` on production, 2026-12-10): the playlist is 287e27fa-…,
+  // id 7072339, medium `musicl`; its first track lives in album c73b1a23-….
+  // `/api/item-value` for that track under the PLAYLIST's guid answered
+  // `{ read: true, value: null }`; under the album's, three recipients.
+  // Homegrown Hits (ac746d09-…) is the ordinary feed whose rows name no guid.
+  const PLAYLIST = { podcastGuid: '287e27fa-adc5-4762-956f-0282bba5ed77', medium: 'musicl' };
+  const ALBUM = 'c73b1a23-1c28-5edb-94c3-10d1745d0877';
+  const HGH = 'ac746d09-7c3b-5bcd-b28a-f12d6456ca8f';
+  const check = (label, episode, podcast, expected, opts = {}) => {
+    compare(label, downloadParentFeed(episode, podcast), expected);
+    vectors.push({ label, kind: 'parent', args: [episode, podcast], alsoNaive: !!opts.alsoNaive });
+  };
+  // The bug.
+  check('a playlist track that names no feed keeps no guid, never the playlist\'s',
+    {}, PLAYLIST, { feedGuid: undefined, containerIsParent: false });
+  // Podcast Index spells the tag `musicL`; the RSS parsers lowercase it.
+  check('the medium test ignores case', {}, { ...PLAYLIST, medium: 'musicL' },
+    { feedGuid: undefined, containerIsParent: false });
+  check('every list medium refuses, not only musicl', {}, { ...PLAYLIST, medium: 'podcastL' },
+    { feedGuid: undefined, containerIsParent: false });
+  // `payableValue`'s rule: the medium refuses outright, so even an item that
+  // names the list feed itself keeps that guid without the list's title, cover
+  // and medium. Unknown medium keeps the file (`deletesAfterPlay`).
+  check('a list feed lends no title, cover or medium even to an item that names it',
+    { podcastGuid: PLAYLIST.podcastGuid }, PLAYLIST, { feedGuid: PLAYLIST.podcastGuid, containerIsParent: false });
+  // The must-still-work half — over-refusing loses a feed nobody can recover.
+  check('a playlist track that names its album keeps it', { podcastGuid: ALBUM }, PLAYLIST,
+    { feedGuid: ALBUM, containerIsParent: false }, { alsoNaive: true });
+  check('an album track with no guid still takes the album\'s, and the album is its parent',
+    {}, { podcastGuid: ALBUM, medium: 'music' }, { feedGuid: ALBUM, containerIsParent: true }, { alsoNaive: true });
+  check('a feed that declares no medium (the spec\'s podcast) still parents its episodes',
+    {}, { podcastGuid: HGH }, { feedGuid: HGH, containerIsParent: true }, { alsoNaive: true });
+  check('guids that disagree on an ordinary feed: the item\'s own, not the parent',
+    { podcastGuid: ALBUM }, { podcastGuid: HGH, medium: 'podcast' }, { feedGuid: ALBUM, containerIsParent: false }, { alsoNaive: true });
+  // DOWNLOAD PLAYLIST (#882) hands no show at all.
+  check('no show handed: the track\'s own guid, never a parent', { podcastGuid: ALBUM }, null,
+    { feedGuid: ALBUM, containerIsParent: false }, { alsoNaive: true });
+  check('no show and no guid: no feed', {}, null, { feedGuid: undefined, containerIsParent: false }, { alsoNaive: true });
+  // A playlist Podcast Index does not hold carries no guid (`previewPodcastFromChannel`).
+  check('a playlist with no guid has none to lend', {}, { medium: 'musicl' },
+    { feedGuid: undefined, containerIsParent: false }, { alsoNaive: true });
+}
+
+// ---------------------------------------------------------------------------
+section('A list feed\'s id is never the id of what it lists');
+// ---------------------------------------------------------------------------
+{
+  // Measured on production 2026-12-10: 66 of the 67 rows `/api/playlist` sent
+  // for Lightning Thrashes 001–060 (id 7072339, medium `musicl`) carried
+  // `feedId: 7072339`, the PLAYLIST's. The route stamped its own id on every
+  // row it built itself (the playlist database rows and the placeholders),
+  // because nothing there knows a track's Podcast Index id. Those rows reached
+  // downloads, the queue, play history and CDN-cached pages, so SHOW on
+  // `/downloads` opened the playlist and a boostagram from there or from the
+  // queue named it in `feedID`. The row ids below are `playlistRowId`, the id
+  // only that route builds; the 1 row Podcast Index resolved has its own.
+  const PL = { id: 7072339, podcastGuid: '287e27fa-adc5-4762-956f-0282bba5ed77', medium: 'musicl' };
+  const ALBUM = 'c73b1a23-1c28-5edb-94c3-10d1745d0877';
+  const ITEM = 'b1f0e9f3-1d0c-4c2e-9d65-3a4c1f9e7a01';
+  const DB_ROW = { id: playlistRowId(ALBUM, ITEM), guid: ITEM, podcastGuid: ALBUM, feedId: PL.id };
+  const PI_ROW = { id: 41872391, guid: ITEM, podcastGuid: ALBUM, feedId: 6589127 };
+  const own = (label, episode, container, expected, opts = {}) => {
+    compare(label, ownFeedId(episode, container), expected);
+    vectors.push({ label, kind: 'ownFeed', args: [episode, container], alsoNaive: !!opts.alsoNaive });
+  };
+  own('a playlist-database row that carries the playlist\'s id keeps none (the bug)', DB_ROW, PL, 0);
+  own('...and none with no container handed in (a queue entry, a cached page)', DB_ROW, undefined, 0);
+  own('a row that names the playlist\'s id on a playlist page keeps none, whatever its row id',
+    { ...PI_ROW, feedId: PL.id }, PL, 0);
+  own('a row naming a container\'s id under a DIFFERENT feed guid keeps none',
+    { ...PI_ROW, feedId: 920 }, { id: 920, podcastGuid: 'ac746d09-7c3b-5bcd-b28a-f12d6456ca8f', medium: 'music' }, 0);
+  own('an id that is no id is 0, never a guess', { ...PI_ROW, feedId: -1001 }, null, 0);
+  // The must-still-work half — over-refusing costs SHOW and `feedID` on every
+  // ordinary feed.
+  own('the row Podcast Index resolved keeps its own id on the playlist page', PI_ROW, PL, 6589127, { alsoNaive: true });
+  own('an album row keeps the album\'s id', PI_ROW, { id: 6589127, podcastGuid: ALBUM, medium: 'music' }, 6589127, { alsoNaive: true });
+  own('a row PI lists with no guid on an album keeps the album\'s id (a feed with no guid still parents)',
+    { id: 41872391, guid: ITEM, feedId: 6589127 }, { id: 6589127, podcastGuid: ALBUM, medium: 'music' }, 6589127, { alsoNaive: true });
+  own('a feed that declares neither guid nor medium still parents its episodes',
+    { id: 41872391, guid: ITEM, feedId: 6589127 }, { id: 6589127 }, 6589127, { alsoNaive: true });
+
+  // A DOWNLOAD record saved before the fix still names the playlist. Read-time
+  // fallback, no migration: every record keeps `episodeId` (#421).
+  const rec = { key: 'k', enclosureUrl: 'https://op3.dev/e/x.mp3', itemGuid: ITEM, feedGuid: ALBUM };
+  const dl = (label, r, expected, opts = {}) => {
+    compare(label, downloadFeedId(r), expected);
+    vectors.push({ label, kind: 'dlFeed', args: [r], alsoNaive: !!opts.alsoNaive });
+  };
+  dl('a download of a playlist-database row saved with the playlist\'s id reads as not known',
+    { ...rec, episodeId: DB_ROW.id, feedId: PL.id }, 0);
+  dl('a download saved after the fix carries no feed id and reads as not known',
+    { ...rec, episodeId: DB_ROW.id }, 0, { alsoNaive: true });
+  dl('a download of a Podcast Index row keeps its own feed id',
+    { ...rec, episodeId: PI_ROW.id, feedId: PI_ROW.feedId }, 6589127, { alsoNaive: true });
+
+  // The boostagram's `feedID`. On a playlist page the show IS the playlist on
+  // purpose (primary fields = where the listener was, remote_* = the track).
+  const bf = (label, podcast, episode, expected, opts = {}) => {
+    compare(label, boostFeedId(podcast, episode) ?? null, expected);
+    vectors.push({ label, kind: 'boostFeed', args: [podcast, episode], alsoNaive: !!opts.alsoNaive });
+  };
+  // `/downloads` rebuilds the show from the record (`dbRowToPodcast`); before
+  // the fix that was the playlist's id beside the album's guid and title.
+  bf('a show whose own id is not known sends no feedID, never 0', { id: 0, podcastGuid: ALBUM }, DB_ROW, null);
+  // A queue or history entry saved before the fix: `ownShowOf` built the album
+  // under the row's id, which was the playlist's.
+  bf('a show rebuilt from a legacy playlist row sends no feedID',
+    { id: PL.id, podcastGuid: ALBUM, title: 'Album', medium: 'music' }, DB_ROW, null);
+  bf('a boost from the playlist page names the playlist (listening context, by design)', PL, DB_ROW, 7072339, { alsoNaive: true });
+  bf('an album boost names the album', { id: 6589127, podcastGuid: ALBUM, medium: 'music' }, PI_ROW, 6589127, { alsoNaive: true });
+  bf('a show boost with no episode names the show', { id: 6589127, podcastGuid: ALBUM }, undefined, 6589127, { alsoNaive: true });
+  // A not-in-PI feed's synthetic id went out before this change and still does.
+  bf('a preview feed\'s synthetic id is unchanged', { id: -1001 }, { id: -5, guid: 'g', feedId: -1001 }, -1001, { alsoNaive: true });
+
+  // What a heart, a like and "+ PLAYLIST" publish. kind:10333 has no undo.
+  const fav = (label, episode, podcast, expected, opts = {}) => {
+    compare(label, favoriteIdsFor(episode, podcast), expected);
+    vectors.push({ label, kind: 'favIds', args: [episode, podcast], alsoNaive: !!opts.alsoNaive });
+  };
+  // The bug, Bug 1: a track that names no feed took the PLAYLIST's guid, the
+  // playlist was its "parent", and its URL, title, cover and musicl went too.
+  fav('a playlist track that names no feed has no heart, never the playlist\'s guid',
+    { id: 41872391, guid: ITEM, feedId: 6589127 }, PL, null);
+  fav('the same for podcastL', { id: 41872391, guid: ITEM, feedId: 6589127 }, { ...PL, medium: 'podcastL' }, null);
+  fav('a playlist-database row favorites its album, with no feed id rather than the playlist\'s',
+    DB_ROW, PL, { itemGuid: ITEM, feedGuid: ALBUM, feedId: undefined, containerIsParent: false });
+  // Must still work.
+  fav('a resolved playlist track favorites its own album and id', PI_ROW, PL,
+    { itemGuid: ITEM, feedGuid: ALBUM, feedId: 6589127, containerIsParent: false }, { alsoNaive: true });
+  fav('an album track with no guid takes the album\'s, and the album is its parent',
+    { id: 41872391, guid: ITEM, feedId: 6589127 }, { id: 6589127, podcastGuid: ALBUM, medium: 'music' },
+    { itemGuid: ITEM, feedGuid: ALBUM, feedId: 6589127, containerIsParent: true }, { alsoNaive: true });
+  fav('an empty podcastGuid is no guid: the album\'s is taken',
+    { id: 41872391, guid: ITEM, feedId: 6589127, podcastGuid: '' }, { id: 6589127, podcastGuid: ALBUM, medium: 'music' },
+    { itemGuid: ITEM, feedGuid: ALBUM, feedId: 6589127, containerIsParent: true }, { alsoNaive: true });
+  fav('no item guid, no heart', { id: 1, feedId: 6589127, podcastGuid: ALBUM }, null, null, { alsoNaive: true });
 }
 
 // ---------------------------------------------------------------------------
@@ -804,6 +964,49 @@ section('DOWNLOAD + QUEUE ALL works on the rows it can finish, and charges only 
     [row('g-hgh', HGH, 162000000), row(null, PODTRAC, 54000000), row('g-wav', WAV, 88000000)],
     { fetch: [0], knownBytes: 162000000, unknownSize: 0, done: 0, active: 0, total: 1, rows: [0], overRoom: 1, streams: [], left: [{ index: 1, why: 'unplayable' }] },
     { room: 1 });
+}
+
+// ---------------------------------------------------------------------------
+section('DOWNLOAD PLAYLIST leaves out what cannot download, and says how many');
+// ---------------------------------------------------------------------------
+{
+  // Chad, 2026-12-10: "I should be able to download playlist also". A musicL
+  // playlist lists tracks from many feeds. Its cost is `albumPlan`'s, so the
+  // album's four rules hold by the same code; these vectors pin what is NEW: a
+  // row Podcast Index could not resolve and a video track are left out of the
+  // fetch AND the size, and each is counted so the question can say so.
+  const row = (url, bytes, extra = {}) => ({ url, bytes, state: 'none', ...extra });
+  const none = { missing: 0, unasked: 0, video: 0, other: 0 };
+
+  // Exempt: every row resolved, audio, sized, none on the device — the one
+  // list where "every row, and the sum of every size" is right.
+  checkPlaylist('three audio tracks: all three, and their sum',
+    [row(HGH, 162000000, { type: 'audio/mpeg' }), row(PODTRAC, 54000000), row(WAV, 88000000, { type: 'audio/wav' })],
+    { fetch: [0, 1, 2], knownBytes: 304000000, unknownSize: 0, done: 0, active: 0, total: 3, skipped: none },
+    { alsoNaive: true });
+
+  // `/api/playlist`'s placeholder row: an empty enclosure and `unresolved`.
+  checkPlaylist('an unresolved row is left out and counted, by its reason',
+    [row('', undefined, { unresolved: 'not-found' }), row('', undefined, { unresolved: 'could-not-ask' }), row(PODTRAC, 54000000)],
+    { fetch: [2], knownBytes: 54000000, unknownSize: 0, done: 0, active: 0, total: 1, skipped: { ...none, missing: 1, unasked: 1 } });
+
+  // A video file is many times the song's size, and the feature stores audio.
+  checkPlaylist('a video track is left out of the fetch and the size',
+    [row('https://cdn.ex.com/v/clip.mp4', 900000000, { type: 'video/mp4' }), row(PODTRAC, 54000000)],
+    { fetch: [1], knownBytes: 54000000, unknownSize: 0, done: 0, active: 0, total: 1, skipped: { ...none, video: 1 } });
+
+  // The type decides when it says audio or video; the file name only without one.
+  checkPlaylist('an .mp4 typed audio is a song; an untyped .mp4 is video',
+    [row('https://cdn.ex.com/a/song.mp4', 6000000, { type: 'audio/mp4' }), row('https://cdn.ex.com/v/clip.MP4?t=1', 90000000)],
+    { fetch: [0], knownBytes: 6000000, unknownSize: 0, done: 0, active: 0, total: 1, skipped: { ...none, video: 1 } });
+
+  checkPlaylist('a live item and an HLS manifest are counted as left out',
+    [row(LIVE_STREAM, 0, { liveStatus: 'live' }), row('https://ex.com/live/index.m3u8', 0), row(PODTRAC, 54000000)],
+    { fetch: [2], knownBytes: 54000000, unknownSize: 0, done: 0, active: 0, total: 1, skipped: { ...none, other: 2 } });
+
+  checkPlaylist('a stored track costs nothing; an unsized one is unknown',
+    [row(HGH, 162000000, { state: 'done' }), row(PODTRAC, 0), row(WAV, 88000000)],
+    { fetch: [1, 2], knownBytes: 88000000, unknownSize: 1, done: 1, active: 0, total: 3, skipped: none });
 }
 
 // ---------------------------------------------------------------------------
@@ -1401,6 +1604,29 @@ section('Every vector above is replayed against the obvious wrong version');
   // What `dbRowToEpisode` shipped with in #389: "nothing keys off `id` except
   // React", so the feed id will do.
   const naiveEpisodeId = (r) => r.feedId ?? 0;
+  // The rule that shipped: the show's guid for a track that names none, and the
+  // show is the parent whenever the guids then agree — a playlist included.
+  const naiveParent = (episode, podcast) => {
+    const feedGuid = episode.podcastGuid ?? podcast?.podcastGuid;
+    return { feedGuid, containerIsParent: !!podcast?.podcastGuid && podcast.podcastGuid === feedGuid };
+  };
+  // What every caller read until 2026-12-10: the row's `feedId`, whoever
+  // stamped it — the downloads write, the heart's favorite, `ownShowOf`.
+  const naiveOwnFeed = (episode) => episode.feedId;
+  // `/downloads` read the record's id as stored (`dbRowToEpisode`/`dbRowToPodcast`).
+  const naiveDlFeed = (r) => r.feedId ?? 0;
+  // Every boostagram builder: `feedID: podcast.id`.
+  const naiveBoostFeed = (podcast) => podcast.id;
+  // `<FavEpisodeHeart>`, `targetFromEpisode` and `<EpisodeLikeButton>` until
+  // 2026-12-10: the container's guid for a track that names none, playlist or not.
+  const naiveFavIds = (episode, podcast) => {
+    const feedGuid = episode.podcastGuid || podcast?.podcastGuid;
+    if (!episode.guid || !feedGuid) return null;
+    return {
+      itemGuid: episode.guid, feedGuid, feedId: episode.feedId,
+      containerIsParent: !!podcast?.podcastGuid && podcast.podcastGuid === feedGuid,
+    };
+  };
   // What someone writes when "podcast episodes only" looks like a medium test:
   // anything that is not music goes — including a medium nobody recorded.
   const naiveDelAfter = (m) => !['music', 'musicl'].includes(String(m ?? '').toLowerCase());
@@ -1480,6 +1706,8 @@ section('Every vector above is replayed against the obvious wrong version');
   // What someone writes when "download + queue all" looks like a loop over the
   // list: every row, and the sum of every size.
   const naiveBatch = (rows) => ({ ...naiveAlbum(rows), rows: rows.map((_, i) => i), overRoom: 0, streams: [], left: [] });
+  // ...and for a playlist: every row the page returned, and nothing left out.
+  const naivePlaylist = (rows) => ({ ...naiveAlbum(rows), skipped: { missing: 0, unasked: 0, video: 0, other: 0 } });
   // ...and what they write for one row: the three steps in order, the row
   // removed at the end, whatever happened on the way.
   const naiveStep = (f) => {
@@ -1554,12 +1782,18 @@ section('Every vector above is replayed against the obvious wrong version');
         case 'chapters': return JSON.stringify(real ? chaptersRequestUrl(...v.args) : naiveDoc(...v.args));
         case 'transcript': return JSON.stringify(real ? transcriptRequestUrl(...v.args) : naiveDoc(...v.args));
         case 'episodeId': return JSON.stringify(real ? downloadEpisodeId(...v.args) : naiveEpisodeId(...v.args));
+        case 'parent': return JSON.stringify(real ? downloadParentFeed(...v.args) : naiveParent(...v.args));
+        case 'ownFeed': return JSON.stringify(real ? ownFeedId(...v.args) : naiveOwnFeed(...v.args));
+        case 'dlFeed': return JSON.stringify(real ? downloadFeedId(...v.args) : naiveDlFeed(...v.args));
+        case 'boostFeed': return JSON.stringify((real ? boostFeedId(...v.args) : naiveBoostFeed(...v.args)) ?? null);
+        case 'favIds': return JSON.stringify(real ? favoriteIdsFor(...v.args) : naiveFavIds(...v.args));
         case 'delAfter': return JSON.stringify(real ? deletesAfterPlay(...v.args) : naiveDelAfter(...v.args));
         case 'section': return JSON.stringify(real ? downloadSection(...v.args) : naiveSection(...v.args));
         case 'msg': return JSON.stringify(real ? downloadFailureMessage(...v.args) : naiveMsg(...v.args));
         case 'proxy': return JSON.stringify(real ? proxiedAudioUrl(...v.args) : naiveProxy(...v.args));
         case 'album': return JSON.stringify(real ? albumPlan(...v.args) : naiveAlbum(...v.args));
         case 'batch': return JSON.stringify(real ? newEpisodesBatchPlan(...v.args) : naiveBatch(...v.args));
+        case 'playlist': return JSON.stringify(real ? playlistPlan(...v.args) : naivePlaylist(...v.args));
         case 'step': return JSON.stringify(real ? batchStep(...v.args) : naiveStep(...v.args));
         // What the screen said before: the browser's own words.
         case 'broke': return JSON.stringify(real ? brokeOffMessage(...v.args) : 'network error');

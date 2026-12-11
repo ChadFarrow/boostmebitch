@@ -1,5 +1,5 @@
 import type { Episode, Podcast } from '../types';
-import { downloadEpisodeId } from '../util';
+import { downloadEpisodeId, downloadFeedId } from '../util';
 
 /**
  * The metadata half of a download. The bytes live in the Cache API
@@ -219,7 +219,10 @@ export async function clearAllRecords(): Promise<void> {
  *
  * `id` is NOT a React key here. `/api/value-splits`, the streaming split cache
  * and every boostagram's `itemID` read it, so it is the id the episode was
- * listed under — see `downloadEpisodeId`. `feedId` is only a Podcast Index hint.
+ * listed under — see `downloadEpisodeId`. `feedId` is only a Podcast Index hint,
+ * and it is read through `downloadFeedId`: a playlist track saved before
+ * 2026-12-10 stored the PLAYLIST's id, which must not open as its show or name
+ * the playlist in a boostagram's `feedID`.
  */
 export function dbRowToEpisode(r: DownloadRecord): Episode {
   return {
@@ -231,7 +234,7 @@ export function dbRowToEpisode(r: DownloadRecord): Episode {
     duration: r.duration,
     datePublished: r.datePublished,
     image: r.image,
-    feedId: r.feedId ?? 0,
+    feedId: downloadFeedId(r),
     feedTitle: r.feedTitle,
     feedImage: r.feedImage,
     podcastGuid: r.feedGuid,
@@ -248,7 +251,9 @@ export function dbRowToEpisode(r: DownloadRecord): Episode {
  */
 export function dbRowToPodcast(r: DownloadRecord): Podcast {
   return {
-    id: r.feedId ?? 0,
+    // 0 when the item's own feed id is not known (`downloadFeedId`): SHOW then
+    // opens the show by its guid (`<DownloadsPage>`'s `openShow`).
+    id: downloadFeedId(r),
     podcastGuid: r.feedGuid,
     title: r.feedTitle ?? r.title,
     image: r.feedImage,

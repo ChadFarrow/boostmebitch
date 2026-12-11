@@ -328,6 +328,13 @@ section('0. A musicL playlist, a track playing, its payee read on play');
 await send('Page.navigate', { url: `${APP}/?playlist=${encodeURIComponent(PLAYLIST)}` });
 const rows = await until(`() => document.querySelectorAll('${BOOST_ROW}').length`, 60000);
 t.ok('the playlist rows render', rows >= 4, `saw ${rows}`);
+if (!(rows >= 4)) {
+  // Every section below plays these rows, so going on only ends in a
+  // TypeError far from the cause (seen in the Linux sandbox, 2026-12-10).
+  console.log('\nstopped: the playlist never rendered. Its feed and tracks are read from the real network through');
+  console.log('Podcast Index, so the server needs PODCAST_INDEX_KEY and the machine needs the internet.');
+  await exit(1);
+}
 await js(`(() => {
   const li = [...document.querySelectorAll('ul.divide-y > li')].filter((r) => r.querySelector('button.btn-bolt-soft'))[0];
   li.querySelector('button').click();

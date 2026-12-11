@@ -41,6 +41,7 @@ a real account.
 | --- | --- |
 | `npm run relay` | ~40 lines of NIP-01 on `ws://127.0.0.1:7447`, in-memory, WITH replaceable-event semantics — the behaviour under test. Point the app at it with `localStorage.setItem('bmb:relays', …)`; that key replaces only the PUBLISH set. Feed reads and `PROFILE_RELAYS` still reach the public network, so this is **not** a hermetic offline mode. |
 | `npm run seed:relay -- <npub>` | Copies that account's real kind:10333 into it, strictly read-only against the public relays. An empty relay is the EASY state; the ones that have cost this repo data need a list with history in it. |
+| `npm run e2e:playlisttrackids` | A playlist track is known by its OWN feed (docs/downloads.md, "A list feed's id is never the id of what it lists"), at 390 x 844 `mobile: true`, every `/api/*` answered at the browser, a throwaway key on a local relay, a WebLN stand-in that records each keysend's TLV and pays nothing. Pins: a track that names no feed has no heart and no + PLAYLIST and nothing is published for it; a playlist-database row's heart names its album and stores no playlist id; its download stores no playlist id, and SHOW opens the album by guid (also on a record rewritten as the old code saved it); a boost from `/downloads` and from the queue omits `feedID` rather than naming the playlist (also on a legacy queue entry); a boost on the playlist page still names the playlist as context. Needs `NEXT_PUBLIC_COMMUNITY_PLAYLISTS=on` for + PLAYLIST. **Fixture feed guids must be UUID-shaped**: favorites file an item under its feed only when the guid parses (`bareFeedGuid`), so a made-up `e2e-album` publishes an orphan tag that names no feed. |
 | `npm run e2e:favorites` | The whole loop with no account involved: a throwaway key reached from the page over a CDP binding, so `window.nostr` is indistinguishable from an extension and the NIP-44 is real. `--headed` to watch it. |
 | `npm run e2e:favitemfirst` | The app reads a list holding an ITEM-FIRST tag (`['i', item, '', feed]`, the review's NIP-73 layout) from a local relay: the episode shows under its own album, the load publishes nothing, and an unfavorite beside it republishes the tag byte for byte, dated one second after a list from a device 60 s fast (`nextCreatedAt`). Throwaway key, local relay only. `SHOTS=<dir>` saves a screenshot. |
 | `npm run e2e:devfavs` | The device-only playlist favorite (`bmb:devfavs`, `lib/device-favorites.ts`), with the `/playlists` rows STUBBED over CDP `Fetch` so neither Podcast Index nor a feed host is asked: a guid-less playlist row has a heart that saves by feed URL and never into `bmb:favorites`; a not-in-PI feed that is no playlist has none; `/favorites` lists, counts, filters and removes it; a device entry moves to the real favorites (with its first `addedAt`) once the row renders a PI record; a guid-less row that is already a real favorite by URL shows filled and a press removes that favorite. Signed in against the local relay with a throwaway key: a device press publishes no kind:10333, the move publishes one naming only the PI guid. At 390 (CDP phone emulation) and 1280. |
@@ -171,7 +172,20 @@ resolving no host but this one.
 
 ## A long run hits Chrome's 50-entry history cap: a click that pushes needs `userGesture: true`
 
-Chrome keeps 50 session-history entries, and when full it drops the oldest *skippable* entry first: one that added another entry with no user activation. `js('….click()')` (`Runtime.evaluate`) carries none, so late in a long run the list page behind a hand-off vanished from history, and "← back to podcasts" stepped back to `/privacy` (`e2e:layout` §4, measured 2026-12-08: it failed only with §1–3 before it). A click whose test then walks history back goes through `send('Runtime.evaluate', { userGesture: true, … })`, as a tap does.
+Chrome keeps 50 session-history entries, and when full it drops the oldest *skippable* entry first: one that added another entry with no user activation. `js('….click()')` (`Runtime.evaluate`) carries none, so late in a long run the list page behind a hand-off vanished from history, and "← back to podcasts" stepped back to `/privacy` (`e2e:layout` §4, measured 2026-12-08: it failed only with §1–3 before it). A click whose test then walks history back goes through `send('Runtime.evaluate', { userGesture: true, … })`, as a tap does. **It came back on 2026-12-10**: a HIG check reused one tab for 14 scripts with `el.click()` and reported "two stacked sheets close a page too far" as an app bug; the wallet modal's second push had pruned the show's entry. So it is a check now: `scripts/cdp.mjs` gives every tab `tap(expr)` (the gesture click) and `historyRoom()`, and `e2e:walletfirst` §8 fails in a tab with no room instead of measuring the cap.
+
+## Two traps in a canned playlist (2026-12-10)
+
+- **A canned row needs an ABSOLUTE `https://` `enclosureUrl`.** With a relative
+  `/api/…` path the download plan counts no downloadable track, and DOWNLOAD
+  PLAYLIST renders nothing, with no error (`e2e:playlistall` lost a run to it).
+- **Wait for the ROW (`ul.divide-y > li`), never for body text.** After a reload
+  the mini player restores the last track's title before the list renders, so a
+  `body.innerText.includes('Track 2')` wait passes early and the row click finds
+  nothing (`e2e:playlistretry`, sections 3 and 4).
+- **A list's own pages are `limit=100`, a DOWNLOAD read's are `limit=50`.** Since
+  the list loads every page by itself, a script that tests the read holds the
+  `limit=100` requests unanswered (`e2e:playlistdl`).
 
 ## Every `e2e:*` script drives Chrome through `scripts/cdp.mjs` — never a copy
 
@@ -304,6 +318,14 @@ scripts were updated, and the gate found five more (`e2e:rsspay`, `e2e:nwcrelay`
 `e2e:communitynote` on the row class; `e2e:npmenu`, `e2e:signoutsaving` on the
 bar, found as the close button's `parentElement`).
 
+**Find an episode row's ▶ by `button[data-row-play]` plus the verb, never by the
+verb alone.** Since the HIG check of 2026-12-10 its name is `Play <title>`, and the
+first rewrite, `li button[aria-label^="Play "]`, also matches `Play stream` (the live
+strip) and `Play album` (album results). The
+exact word `"Play"` now means the transport (mini bar, fullscreen) only. And a
+script that counts sheets skips the open fullscreen player, which is a dialog too:
+`[role="dialog"]:not([data-fullscreen-player])`.
+
 ## Chad's iPhone is not a stock iPhone: test UI with the accessibility settings on AND off
 
 Chad's iPhone runs Reduce Transparency and Reduce Motion, so what he sees can differ from what
@@ -337,6 +359,28 @@ Brave 1.98 TWA; streamed and downloaded; locked 12 s and 7 min; deep Doze;
 lock-screen ⏭; delete-after-play — all advanced, so the listener's report of the
 next queue item not playing with the screen locked is still open. The traps that
 cost those runs time are in the script's header.
+
+## Red in the Linux sandbox, green on the Mac mini (2026-12-10)
+
+The sandbox sweep of `main` (`c08ccad9`, 2026-12-10) left eight scripts red
+"with no Podcast Index error". Each one below ran on the Mac mini the same day,
+against `next start` with `.env.local` (or the dev server its header names),
+and passed. So a red run of one of these in the sandbox is NOT evidence about
+the app; rerun it on the Mac before you debug it. The sandbox cause is not
+confirmed for any of them.
+
+| Script | Sandbox | Mac mini |
+| --- | --- | --- |
+| `e2e:gifgrid` | `FAIL a tap on + Add a GIF opens the picker` (touch tap only; click and Enter pass), 3 of 3 runs | 108/108 |
+| `e2e:demuplay` | `FAIL A: a mouse hover shows the overlay…` (`shown:false`), 3 of 3 | 63/63 |
+| `e2e:opml` | the lookup never finishes, then the 300 s limit | 114/114 |
+| `e2e:boosttrack` | `FAIL the playlist rows render` (no PI key there), then a crash; the script now stops with that cause | 94/94 |
+| `e2e:playlistzap` | `FAIL the ZAP slot is in the row as soon as SHARE paints`, 3 of 3, also on the community dev server | 126/126 on `NEXT_PUBLIC_COMMUNITY_PLAYLISTS=on next dev` |
+| `e2e:livestart` | stopped by a 300 s limit inside its 100 s slow-link step | 50/50; it needs more than 300 s |
+
+Two were NOT sandbox-only, and were fixed: `e2e:keyboard` (the check was
+stale: an empty `/favorites` and `/listen` are honestly taller than 844 px)
+and `e2e:minibar` (the buffering readout was cut at 640 px on the Mac too).
 
 ## A branch "N commits ahead of `main`" is NOT unfinished work
 

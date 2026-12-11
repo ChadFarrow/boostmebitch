@@ -520,6 +520,49 @@ Same rule and same reasoning as `<FavEpisodeHeart>`; read its comment in
 the item's own `podcastGuid` wins when present, and the container's is used only when
 the item states none.
 
+**"Only when the item states none" was itself the leak on a playlist** (found
+2026-12-10 by the agent that built DOWNLOAD PLAYLIST, #882). A row's own DOWNLOAD —
+the `⋯` menu's tile, the fullscreen player's — hands `download()` the list's show, and
+on a `musicL` page that is the PLAYLIST. A track that named no `podcastGuid` took the
+playlist's guid, and with the guids then agreeing, its title, cover and `musicl` too.
+`/downloads` filed it under the playlist, and its BOOST asked `/api/item-value` under
+the playlist's guid — which production answers `{ read: true, value: null }`, because
+a list feed's channel block is the curator's and never stands in — so the ARTIST could
+not be paid from `/downloads`. The curator was not paid either; the server's refusal
+held. **The rule is `downloadParentFeed` (`lib/util.ts`, `check:downloads`): a list
+medium is never the parent**, the same two signals as `payableValue`. Such a track now
+keeps no guid, and `/downloads` asks by the row's own `feedId`. It sits in `lib/util.ts`
+rather than in the manager, which plain Node cannot load. DOWNLOAD PLAYLIST passes no
+show at all, which the rule answers the same way.
+
+On the wire this case is rare: on 2026-12-10 all 67 playable rows of three live
+playlists named their album's guid. What the wire did carry was the playlist's own id
+as `feedId` on 66 of them — the playlist database's rows and the placeholders
+(`/api/playlist` handed in its own id) — so SHOW on `/downloads` opened the playlist,
+and a boost from `/downloads` or from the queue named the playlist in `feedID` beside
+the album's guid and title.
+`npm run e2e:rowdlparent` drives all three paths: the `⋯` tile and the fullscreen tile
+on a guid-less track, the `⋯` tile on a database-shaped row that names its album, then
+`/downloads` and the boost modal (no wallet, SEND never pressed). Against the old rule
+it fails 14 of 44 checks.
+
+**A list feed's id is never the id of what it lists** (fixed 2026-12-10). The route no
+longer stamps its id on a row it builds itself: `dbRowToEpisode` and the placeholder
+set `feedId: 0` ("not known"; StableKraft's `Feed` table has no Podcast Index id). The
+download writes `ownFeedId(episode, podcast)`, absent when not known. **A record saved
+before the fix still holds the playlist's id, and is never migrated**: `/downloads`
+reads every record through `downloadFeedId`, which drops the id of a row the playlist
+route built (its `episodeId` is `playlistRowId(feedGuid, itemGuid)`, an id nothing
+else makes; every record has `episodeId` since #421). With no id, SHOW opens the show
+by guid (`resolvePodcastByGuid`, as `/favorites` does), and the boostagram omits
+`feedID` (`boostFeedId`). `check:downloads`, `check:playlistdb` and `check:queue` pin
+the rules; `npm run e2e:playlisttrackids` drives the download, SHOW, the boost from
+`/downloads` and from the queue, each also on a record or queue entry rewritten as the
+old code saved it. Against the old code it fails 16 of 60 checks. **Read a stored
+`feedId` through `ownFeedId` / `downloadFeedId`, never bare**: #883's own e2e asserted
+the record kept "the id the row was listed under", which was the playlist's — a test
+that copies what the producer stamped pins the bug with it.
+
 **StableKraft stores no value block at all**, so a track played from its Downloads
 page has no recipients and cannot be boosted correctly. This app stores `value` and
 `valueTimeSplits` with the record specifically to avoid that. The stored block is a
@@ -1056,13 +1099,14 @@ two things and no more:
 - **Failures are counted and said**: *"2 tracks could not download: <the first
   track's own message>"*, and the same control retries them.
 
-### Why albums only
+### Why albums, and not a whole podcast
 
-- **A `musicL` playlist is paged**, so "the whole thing" is not known to the
-  screen that would offer it, and its tracks live in other feeds.
 - **A podcast feed can be hundreds of episodes** at ~160 MB each, where
   "download everything" is a way to fill a phone.
 - **An album of one track gets no control** — its row already has one.
+- A `musicL` playlist was on this list because it is paged and its tracks live
+  in other feeds. It has its own control now, built around both facts: see
+  "Downloading a playlist" below.
 
 The control waits for `downloadManager.ready()`: before the IndexedDB read lands,
 every track reads as not downloaded, so it would offer the whole album's size
@@ -1086,13 +1130,96 @@ and ends with 13 records in `BmbDownloadsDB`. Against one build with no
 album-wide room check, no question, and a pool in place of the queue, it fails
 14 of its 22 checks, those three directly.
 
+## Downloading a playlist
+
+**A `musicL` playlist offers DOWNLOAD PLAYLIST** (Chad, 2026-12-10: *"I should
+be able to download playlist also on boost me bitch"*). It is DOWNLOAD ALBUM's
+control with the album's guards unchanged: the count and the size before
+anything is spent, a first press that only asks, STOP that keeps what finished,
+one room check for the whole spend, and each track through the same
+`download()` and its gate (one at a time, two while the one running is slow) as
+its own row's ↓. It sits in the playlist's
+action row after ⤮ and ↻, because those play and this only stores. Two facts
+make a playlist different, and the control is built around both.
+
+### It is paged, so the press reads the rest first
+
+`/api/playlist` answers in pages. Since 2026-12-10 the list on screen loads
+every page by itself (docs/ui.md, "The listener must not run out of PAGE"), so
+by the press it usually holds them all and the control reads nothing; the read
+below is for a press in the first seconds, while the list still loads. Until the list holds every page, the button states the
+server's track count (`↓ DOWNLOAD PLAYLIST 160`), because the size is not known
+yet. The press then reads the pages the list has not loaded
+(`lib/downloads/playlist-pages.ts`), one every 3 s — the shuffle's gap, under
+the route's 30 a minute per IP — with *"Reading the playlist: 100 of 160
+tracks…"* and CANCEL on screen. **Nothing downloads during the read.** When the
+list is known, the question opens by itself. A page that fails says so (*"Could
+not read the whole playlist (100 of 160 tracks). Nothing was downloaded."*), and
+TRY AGAIN goes on from that page.
+
+The read is **module level**, like the download engine: leaving the page does
+not stop it, and a control that mounts again finds the list for its count and
+its STOP. It holds at most 4 playlists, never dropping one whose downloads still
+run (its STOP would go with it), and a list read more than 10 minutes ago
+is read again on the next press (its curator may have changed it), unless its
+downloads still run. When the list on screen already holds every page, the
+control uses those rows and reads nothing; when it loads its last page during a
+read, the read stops.
+
+### Its tracks live in many feeds, and some cannot download
+
+`playlistPlan` (`download-rules.ts`, pinned by `check:downloads`) takes its cost
+from `albumPlan`, so the album's four rules hold by the same code. It leaves out
+two kinds of row an album does not have, and **counts each**, so the question
+says what the press will not get:
+
+| The naive version… | …and why that is wrong |
+|---|---|
+| fetches every row the page returned | an unresolved row (`Episode.unresolved`: Podcast Index has no record, or could not be asked) has no file to fetch |
+| fetches and charges a video track | a video file is many times the song's size, and this feature stores audio for listening |
+
+A video track is told by the type Podcast Index states (`audio/…` or
+`video/…`); with no type, by the file name (`isVideoEnclosure`). A live item or
+an HLS stream is left out by `isDownloadable`, as everywhere, and counted too.
+The question reads, for example: *"Download 152 tracks (480 MB+)? Podcast Index
+gives no size for 3 tracks. 8 tracks are left out: 5 not in Podcast Index, 3 video. Keep the app open
+until it is done."* The last sentence is NEW EPISODES' reason (a hidden page
+freezes; see "The background" below).
+
+**The playlist is the container, never the parent.** `downloadPlaylist` hands
+`download()` NO show. With the playlist as the show, `parentFeed` would fall back
+to its guid for a track that states none, and record the playlist's guid, title,
+art and medium as facts about that track (the review of #882 found it). So each
+record carries the track's own `feedGuid` (or none), no playlist title or art,
+and no medium; `/downloads` shows each track under its own album, and a boost
+from there pays that album.
+
+### Proof
+
+`npm run check:downloads` replays the `playlistPlan` vectors against the naive
+version. `npm run e2e:playlistdl` drives a 9-row playlist in three pages, with
+every `/api/*` answer canned and every enclosure answered by CDP with a 4 KB
+silent WAV after 400 ms, so it needs no Podcast Index key. It checks: the button
+states the whole count before the press, and nothing is fetched; a failed page
+says so and TRY AGAIN asks only that page; the press reads the pages in order
+with the 3 s gap and then asks; the question states the count, the size, the
+unsized track and the three left out (not found, not asked, video); CANCEL
+spends nothing; a 90 MB quota refuses the 100 MB playlist before one request,
+with the shared no-space sentence;
+STOP keeps what finished and requests nothing more; the rest fetches only what
+is not stored, never two at once (the fake host is not slow), never the video; 6 records, each with its own
+album's guid (none for the track that states none, never the playlist's) and
+no medium; `/downloads` lists them under their albums; no
+overflow at 390 px or 1280 px; the question also opens inside the iOS app (the
+`window.Capacitor` stub of `e2e:iosapp`).
+
 ## Download + queue all (NEW EPISODES)
 
 **New › Episodes (Favorites › NEW EPISODES until layout E) offers one press for the whole list: download each
 episode, add it to the queue, then take its row off the list** (#793, from the
 installed Buddy app on Android: *"click a button that would automate the
 download, add to queue, and remove from list in that order for each episode"*).
-It is the second exception to "bulk download" below, approved by Chad on
+It is an exception to "bulk download" below, approved by Chad on
 2026-12-05, and it carries the album's two guards unchanged:
 
 **It is on two pages and takes only the rows its page paints** (PR 3b). The new
@@ -1744,11 +1871,12 @@ nothing. **Not measured on iOS** (Chad could not connect the iPhone on 2026-12-0
 
 - **Offline boosting and an offline payment queue.** The value block is stored so a
   boost works once the network is back; nothing is queued while it is not.
-- **Auto-download, and bulk download of anything but an album or the NEW
-  EPISODES list.** Both spend the listener's data without a screen in front of
-  them. DOWNLOAD ALBUM and DOWNLOAD + QUEUE ALL are the two exceptions, and they
-  are because they put that screen back: the total before the press, and a
-  question before the spend (above). A third needs both guards and Chad's yes.
+- **Auto-download, and bulk download of anything but an album, a playlist or
+  the NEW EPISODES list.** Both spend the listener's data without a screen in
+  front of them. DOWNLOAD ALBUM, DOWNLOAD PLAYLIST and DOWNLOAD + QUEUE ALL are
+  the three exceptions, and they are because they put that screen back: the
+  total before the press, and a question before the spend (above). A fourth
+  needs both guards and Chad's yes.
 - **Continuing a DIRECT download from its saved bytes.** (Not the playback
   position, which docs/ui.md calls "resume".) A direct download that the page lost
   starts again from 0 ("A download that outlives its page"): a host's own

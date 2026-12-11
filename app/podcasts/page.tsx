@@ -13,8 +13,8 @@ export default function Page() {
   return (
     <>
       <AppHeader />
-      {/* The same `max-w-7xl px-4` measure every route under this header uses. */}
-      <main className="max-w-7xl mx-auto px-4 pt-8">
+      {/* The same `max-w-7xl px-safe` measure every route under this header uses. */}
+      <main className="max-w-7xl mx-auto px-safe pt-8">
         <PodcastsNav active="foryou" />
         <PodcastsPage />
       </main>
