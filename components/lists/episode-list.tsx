@@ -704,12 +704,14 @@ export function EpisodeList({
   const remaining = orderedEpisodes.length - visibleEpisodes.length;
 
   return (
-    <div ref={containerRef}>
+    <div ref={containerRef} className="scroll-mt-[calc(var(--app-header-h)+var(--back-row-h))]">
       {/* NOT sticky on phones. Pinned, this header plus the app header held 282px
           of an 844px viewport — a third of the screen — and tracks scrolled
           underneath the album art, reading as three stacked layers fighting each
           other. It earns its keep on desktop, where it's ~156px of 900+ and the
           tracklist is long; on a phone it just eats the content.
+          It pins under `<BackBand>` (the pinned "← back to …", which pins
+          under the app header), so its `top` adds `--back-row-h`.
           `top-` MUST stay sm:-prefixed: `top` on a *relative* element offsets it
           rather than pinning it, so an unprefixed value would shove the whole
           header a header's-height down the page.
@@ -719,7 +721,7 @@ export function EpisodeList({
           SOLID `bg-ink` like <AppHeader>, which it pins under from sm:: the
           tracks that scroll under a 90% bar showed through it, blurred
           (2026-12-05). */}
-      <header className="relative sm:sticky sm:top-[var(--app-header-h)] z-10 bg-ink -mx-4 px-4 flex flex-wrap items-start gap-x-4 gap-y-3 pb-4 border-b border-bone/15">
+      <header className="relative sm:sticky sm:top-[calc(var(--app-header-h)+var(--back-row-h))] z-10 bg-ink -mx-4 px-4 flex flex-wrap items-start gap-x-4 gap-y-3 pb-4 border-b border-bone/15">
         {asTracks && firstPlayable ? (
           <button
             type="button"
