@@ -10,7 +10,7 @@ import type {
 import { BRAND } from '@/lib/brand';
 import { useApp } from '@/lib/store';
 import { favoritesMode, requestFavoritesSync } from '@/lib/nostr';
-import { targetWord } from '@/lib/util';
+import { favoriteIdsFor, targetWord } from '@/lib/util';
 import { communityIdFromFeedUrl } from '@/lib/curated-playlists';
 import { setArtistFollow, useArtistFollows } from '@/lib/use-artist-follows';
 import { deviceFeedKey, deviceHeartKey, dropDeviceFavorite, setDeviceFavorite, useDeviceFavorite } from '@/lib/device-favorites';
@@ -520,7 +520,7 @@ export function FavFeedRowHeart({
  * heart to find out.
  */
 export function canFavoriteEpisode(episode: Episode, podcast?: Podcast | null): boolean {
-  return !!episode.guid && !!(episode.podcastGuid || podcast?.podcastGuid);
+  return !!favoriteIdsFor(episode, podcast);
 }
 
 export function useEpisodeFavorited(episode: Episode): boolean {
@@ -540,8 +540,9 @@ export function FavEpisodeHeart({
   /** See the note on {@link FavHeart}. */
   nameTarget?: boolean;
 }) {
-  const itemGuid = episode.guid;
-  const feedGuid = episode.podcastGuid || podcast?.podcastGuid;
+  const ids = favoriteIdsFor(episode, podcast);
+  const itemGuid = ids?.itemGuid;
+  const feedGuid = ids?.feedGuid;
   /**
    * **The container feed is not always the item's parent.**
    *
@@ -561,8 +562,16 @@ export function FavEpisodeHeart({
    * It lives here rather than as a prop at the call site because a prop is
    * something a future surface can forget to pass, and the cost of forgetting
    * is silent and unrecoverable.
+   *
+   * **A list feed is never the parent, not even by fallback** (`favoriteIdsFor`,
+   * the rule `downloadParentFeed` and `payableValue` use). Until 2026-12-10 a
+   * track on a playlist that named no feed of its own took the PLAYLIST's guid
+   * here, and with it the playlist's URL, title, cover and `musicl`: a guessed
+   * item published to kind:10333 for good. Such a track now has no heart, and
+   * the favorite's `feedId` is the track's own (the route stamped the
+   * playlist's on 66 of 67 rows), so `/favorites` opens the album.
    */
-  const containerIsParent = !!podcast?.podcastGuid && podcast.podcastGuid === feedGuid;
+  const containerIsParent = !!ids?.containerIsParent;
   const isFav = useEpisodeFavorited(episode);
   const addFavoriteEpisode = useApp((s) => s.addFavoriteEpisode);
   const removeFavoriteEpisode = useApp((s) => s.removeFavoriteEpisode);
@@ -570,7 +579,7 @@ export function FavEpisodeHeart({
 
   // Same rule as <FavHeart>: no canonical identifier, no heart. An episode
   // needs both halves — the item guid to name it and the feed guid to find it.
-  if (!canFavoriteEpisode(episode, podcast) || !itemGuid || !feedGuid) return null;
+  if (!ids || !itemGuid || !feedGuid) return null;
 
   function toggle(e: React.MouseEvent) {
     e.stopPropagation();
@@ -581,7 +590,7 @@ export function FavEpisodeHeart({
       const fav: FavoriteEpisode = {
         itemGuid: itemGuid!,
         feedGuid: feedGuid!,
-        feedId: episode.feedId,
+        feedId: ids?.feedId,
         feedUrl: containerIsParent ? podcast?.url : undefined,
         title: episode.title,
         podcastTitle: episode.feedTitle || (containerIsParent ? podcast?.title : undefined),

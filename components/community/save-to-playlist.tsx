@@ -12,7 +12,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { useApp, isMusicItem } from '@/lib/store';
-import { isMusicMedium } from '@/lib/util';
+import { favoriteIdsFor, isMusicMedium } from '@/lib/util';
 import { storage, type PlaylistDraftSlot } from '@/lib/storage';
 import { ModalShell } from '@/components/modal-shell';
 import { COMMUNITY_PLAYLISTS_ON } from '@/lib/curated-playlists';
@@ -26,7 +26,6 @@ import {
 } from '@/lib/community/local-drafts';
 import { checkAlbum, whyNotPlayable, type CannotAdd, type SongKnown } from './song-check';
 import { CannotAddList, allRefused } from './cannot-add';
-import { canFavoriteEpisode } from '@/components/fav-heart';
 import type { Episode, Podcast, ValueTimeSplit } from '@/lib/types';
 
 /** The song a "+ PLAYLIST" saves: the TRACK's own feed, never a playlist that lists it. */
@@ -40,22 +39,25 @@ export interface SaveTarget {
 
 /**
  * The target for an episode row or the item in the player, or null when there is
- * no song to save. The feed guid is chosen as `<FavEpisodeHeart>` chooses it: the
- * episode's own `podcastGuid` first, because inside a `musicL` playlist the
- * container is not the track's parent and its guid would save the PLAYLIST.
+ * no song to save. The feed guid is chosen as `<FavEpisodeHeart>` chooses it
+ * (`favoriteIdsFor`): the episode's own `podcastGuid`, and the container's only
+ * when the container is not a list — inside a `musicL` playlist the container
+ * is never the track's parent, and its guid would save the PLAYLIST.
  * Music only (`isMusicItem`, which counts a playlist's tracks): a community
  * playlist is `musicL`, and the server refuses a song that is not music.
  */
 export function targetFromEpisode(episode: Episode, podcast?: Podcast | null): SaveTarget | null {
-  if (!podcast || !canFavoriteEpisode(episode, podcast)) return null;
+  if (!podcast) return null;
+  // The heart's own rule (`favoriteIdsFor`): on a playlist, a track that names
+  // no feed of its own has NO feed guid, never the playlist's.
+  const ids = favoriteIdsFor(episode, podcast);
+  if (!ids) return null;
   if (!isMusicItem({ episode, podcast })) return null;
-  const feedGuid = episode.podcastGuid || podcast.podcastGuid;
-  if (!episode.guid || !feedGuid) return null;
-  const containerIsParent = podcast.podcastGuid === feedGuid;
+  const { feedGuid, containerIsParent } = ids;
   const artist = episode.feedTitle || (containerIsParent ? podcast.title : undefined);
   const image = episode.image || episode.feedImage || (containerIsParent ? podcast.image : undefined);
   return {
-    feedGuid, itemGuid: episode.guid,
+    feedGuid, itemGuid: ids.itemGuid,
     label: { title: episode.title || 'Untitled', ...(artist ? { artist } : {}), ...(image ? { image } : {}) },
     ...(episode.enclosureUrl ? { enclosureUrl: episode.enclosureUrl } : {}),
   };
