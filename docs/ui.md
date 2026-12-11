@@ -2374,7 +2374,13 @@ Three consequences worth knowing:
 
 So `bg-ink`, `text-bone`, `border-bone/40`, `bg-ink/75`, `bg-ink/90` all work in both modes with no per-component class changes.
 
-**Single-token tradeoff for `bolt`.** `text-bolt` has ~30 callsites; `bg-bolt` is only `.btn-bolt` plus a couple of `bg-bolt/10` tints. One token serves both roles — light-mode `--bolt` is a vivid mid-amber recognizable as Lightning-yellow on the button AND visible as text on bone. Don't split it unless you're prepared to refactor every callsite.
+**`bolt` is two tokens: a FILL and TEXT** (Apple HIG check 2026-12-10, finding 7; Chad, 2026-12-11: *"7 fix that"*). It was one token until then, and the light theme's vivid amber `224 168 0` was **2.06:1** on cream as text (the dock's lit label, `⚡ 4 RECIPIENTS`, `PENDING`, `· ⚡ V4V`, the week line on Music › New) and **1.92:1** as the row BOOST's label on its own tint; cream on the amber BOOST fill was 2.06:1 too. Now:
+- `--bolt` is the fill: `bg-bolt`, `border-bolt`, the tab bars, `decoration-bolt`, the focus outline. It keeps the vivid amber in light (the earlier `191 138 0` read as muddy mustard *as a fill*).
+- `--bolt-fg` is text. `tailwind.config.ts` maps `text-bolt` — and no other utility — to it through `theme.extend.textColor`, so the ~180 `text-bolt` sites changed with no edit. Dark: the same yellow as the fill. Light: `133 94 0`, **5.6:1** on cream, 5.2:1 on a `bg-bolt/10` tint, 5.0:1 on a `bg-bone/5` card. `.show-notes a` reads it too.
+- `--on-bolt` (`text-on-bolt`) is text ON a bolt fill: `.btn-bolt`, `.btn`'s hover, the dock badge, the video toggle, the sign-in method tile. Near black in both themes (9.2:1 on the light amber): `text-ink` there is cream in the light theme.
+- `text-bolt/60`, `/80` and `/90` keep their dimming in the dark theme only; in the light theme one rule in `app/globals.css` gives them the full text amber (on cream they were 2.5:1, 3.7:1 and 4.55:1). `/40` is on icons only.
+
+**A new bolt TEXT uses `text-bolt`, and a new text ON a bolt fill uses `text-on-bolt`, never `text-ink`.** Measure both themes: the light-theme sweep in the HIG PR computed every element whose colour or background is a bolt shade.
 
 **FOUC blocker** lives inline in `<head>` in `app/layout.tsx` — reads `bmb:theme` synchronously and sets `data-theme="light"` before paint, with `<html suppressHydrationWarning>`. **Don't move it to a `useEffect`** or light-mode users get a dark flash on every navigation.
 

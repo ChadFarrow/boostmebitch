@@ -142,7 +142,7 @@ function AppMark({ src }: { src: string }) {
  * dropdown gives it, because a Google wordmark is a fetched bitmap under a
  * brand guideline, and the two menus offering the same thing under two marks
  * is the drift this tile exists to stop. It is a glyph, not an emoji, so it
- * takes the tile's `text-ink` like the SVGs do.
+ * takes the tile's `text-on-bolt` like the SVGs do.
  */
 function MethodTile({ tone, children }: { tone: string; children: React.ReactNode }) {
   return (
@@ -1548,7 +1548,7 @@ export function SignInModal({
                 />
                 {nativeIos && (
                   <MethodRow
-                    icon={<MethodTile tone="bg-bolt text-ink"><KeyIcon className="w-3.5 h-3.5" /></MethodTile>}
+                    icon={<MethodTile tone="bg-bolt text-on-bolt"><KeyIcon className="w-3.5 h-3.5" /></MethodTile>}
                     title="Paste your nsec"
                     subtitle="Sign in with your private key. It stays on this phone, and signing needs no other app."
                     onClick={() => goto('nsec')}
@@ -1601,7 +1601,7 @@ export function SignInModal({
                   <div className="border-t border-bone/15 pt-2 sm:pt-3">
                     <MethodRow
                       icon={
-                        <MethodTile tone="bg-bolt text-ink">
+                        <MethodTile tone="bg-bolt text-on-bolt">
                           <span className="text-[11px] leading-none">◉</span>
                         </MethodTile>
                       }

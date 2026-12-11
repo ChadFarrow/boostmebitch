@@ -31,6 +31,16 @@
   --ink:   10 10 8;
   --bone:  253 250 243;
   --bolt:  250 229 0;
+  /* `bolt` has two roles (Apple HIG check 2026-12-10, finding 7; Chad,
+     2026-12-11: "7 fix that"). `--bolt` is the FILL: .btn-bolt, a badge, the
+     tab bars, every border and tint. `--bolt-fg` is TEXT: tailwind.config.ts
+     maps `text-bolt` (and only text) to it. In the dark theme they are the
+     same yellow; the light theme needs a darker amber for text, because the
+     fill amber is 2.06:1 on cream. `--on-bolt` is text ON a bolt fill: near
+     black in both themes, because the light theme's `ink` is cream, and
+     cream on the amber fill was 2.06:1 too. */
+  --bolt-fg: 250 229 0;
+  --on-bolt: 10 10 8;
   --nostr: 255 45 146;
   --muted: 138 133 122;
   --line:  31 29 24;
@@ -114,7 +124,8 @@
 :root[data-theme='light'] {
   --ink:   253 250 243;       /* page bg flips to bone-cream */
   --bone:  10 10 8;           /* primary fg flips to near-black */
-  --bolt:  224 168 0;         /* vibrant amber-gold — readable on bone, still recognizably "Lightning yellow". The earlier #bf8a00 read as muddy mustard. text-bolt callsites (~30) and bg-bolt (.btn-bolt) share this single token; a vivid mid-amber is the best compromise without splitting into separate fg/bg tokens. */
+  --bolt:  224 168 0;         /* the FILL: vibrant amber-gold, still recognizably "Lightning yellow". The earlier #bf8a00 read as muddy mustard as a fill. Text no longer uses it: on cream it is 2.06:1 (HIG check 2026-12-10, finding 7). */
+  --bolt-fg: 133 94 0;        /* TEXT only (`text-bolt`): 5.6:1 on cream, 5.2:1 on a bg-bolt/10 tint, 5.0:1 on a bg-bone/5 card (WCAG 1.4.3 asks 4.5:1). Darker than the fill on purpose: a fill can be vivid, small text cannot. */
   --nostr: 197 20 117;        /* deeper magenta — same readability fix */
   --muted: 110 105 95;        /* darker neutral — fg-side reads on light */
   --line:  225 220 207;       /* light hairline */
@@ -130,6 +141,15 @@
   --nick-8: 122 62 200;
   --nick-9: 178 32 128;
   color-scheme: light;
+}
+
+/* The dimmed bolt TEXT (`text-bolt/60`, `/80`, `/90`) is a dark-theme idea: the
+   yellow there is bright enough to dim and still read (5.9:1 to 12.4:1). On
+   cream the same opacities fall to 2.5:1, 3.7:1 and 4.55:1, so in the light
+   theme they take the full text amber (HIG check 2026-12-10, finding 7). Text
+   utilities only; `/40` is on icons alone, and a fill keeps its tint. */
+:root[data-theme='light'] :is(.text-bolt\/60, .text-bolt\/80, .text-bolt\/90) {
+  color: rgb(var(--bolt-fg));
 }
 
 html, body {
@@ -187,10 +207,10 @@ body::before {
   }
   .btn-bolt {
     @apply inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-mono uppercase tracking-wider
-           border border-bolt bg-bolt text-ink transition
+           border border-bolt bg-bolt text-on-bolt transition
            active:translate-y-px;
     /* Force the ⚡ emoji to render as a monochrome glyph that inherits
-       text-ink, otherwise the yellow Apple/Win bolt is invisible on the
+       text-on-bolt, otherwise the yellow Apple/Win bolt is invisible on the
        yellow button background. */
     font-variant-emoji: text;
   }
@@ -347,7 +367,7 @@ body::before {
      Specificity is unchanged (`.btn-ghost:hover` either way), so a component's
      own `hover:` utility still wins over these. Pinned by `e2e:stickyhover`. */
   @media (hover: hover) {
-    .btn:hover { @apply bg-bolt border-bolt; }
+    .btn:hover { @apply bg-bolt border-bolt text-on-bolt; }
     .btn-ghost:hover { @apply border-bone bg-bone/5; }
     .btn-bolt:hover { @apply bg-bone border-bone; }
     .btn-nostr:hover { @apply bg-bone border-bone; }
@@ -476,7 +496,7 @@ input[type='range'].seek.seek-speed {
    notes container is overflow-x-clip — an unbroken one is clipped, not
    scrolled. Not break-all: an anchor whose label is ordinary prose must still
    wrap between words. */
-.show-notes a { @apply underline underline-offset-2 break-words; color: rgb(var(--bolt)); }
+.show-notes a { @apply underline underline-offset-2 break-words; color: rgb(var(--bolt-fg)); }
 .show-notes a:hover { opacity: 0.8; }
 .show-notes img { @apply max-w-full rounded my-2; }
 .show-notes pre { @apply rounded p-3 overflow-x-auto text-xs mb-3; background: rgb(var(--bone) / 0.05); }

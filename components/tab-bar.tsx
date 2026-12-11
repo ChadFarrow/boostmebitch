@@ -383,7 +383,7 @@ export function TabBar() {
                   {count && (
                     <span
                       aria-hidden
-                      className="absolute -top-1.5 left-3 min-w-4 h-4 px-1 rounded-full bg-bolt text-ink font-mono text-[11px] leading-4 text-center"
+                      className="absolute -top-1.5 left-3 min-w-4 h-4 px-1 rounded-full bg-bolt text-on-bolt font-mono text-[11px] leading-4 text-center"
                     >
                       {count}
                     </span>
