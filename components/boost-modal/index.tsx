@@ -24,6 +24,7 @@ import { gifWireUrl, type GifPick } from '@/lib/gifs/pick';
 import type { MentionNpub } from '@/lib/nostr/mention-tags';
 import type { Nip73Refs } from '@/lib/nostr';
 import { SenderName } from './sender-name';
+import { boostDraftKey, clearBoostDraft, readBoostDraft, saveBoostDraft } from './draft';
 import { useReplyAddress } from './use-reply-address';
 import { SplitsPreview, LightningStatus } from './splits-preview';
 import { UnconfirmedLegs } from './unconfirmed-legs';
@@ -225,16 +226,23 @@ export function BoostModal(props: Props) {
   // the owner's choice for a boost nobody has set (dd98f78), so a default is
   // opt-in and this surface's own — never boost-all's per-track number.
   const [sats, setSats] = useState(() => readAmountDefault('boost') ?? 0);
-  const [msg, setMsg] = useState('');
+  // A boostagram typed and not sent comes back when the sheet opens again for
+  // the same item, signed in as the same account (./draft.ts; HIG check,
+  // finding 3). Read once, at mount, from the PROPS: the item the sheet was
+  // opened for.
+  const draftKey = boostDraftKey(props.podcast.id, props.episode?.id);
+  const draftNpub = identity?.npub ?? null;
+  const [initialDraft] = useState(() => readBoostDraft(draftKey, draftNpub));
+  const [msg, setMsg] = useState(initialDraft?.msg ?? '');
   // People the sender @mentioned. Kept beside `msg` rather than inside it: the
   // text carries a readable "@alice" and this carries the identity, because the
   // same string becomes the boostagram TLV message and the LNURL comment, where
   // a 63-character npub would be truncated mid-bech32 with nothing reporting it.
-  const [mentions, setMentions] = useState<MentionNpub[]>([]);
+  const [mentions, setMentions] = useState<MentionNpub[]>(initialDraft?.mentions ?? []);
   // The picked GIF, from either source (`BRAND.gifSource`). Kept beside `msg`,
   // not inside it: the URL is appended at send time (`withGif`), so the box
   // shows only the user's words and the GIF can be removed without editing them.
-  const [gifPick, setGifPick] = useState<GifPick | null>(null);
+  const [gifPick, setGifPick] = useState<GifPick | null>(initialDraft?.gifPick ?? null);
   const gifUrl = gifPick ? gifWireUrl(gifPick) : null;
   // The GIF URL spends the same keysend budget the words do — see
   // BOOSTAGRAM_MAX for why that budget is 250 and not more.
@@ -296,6 +304,20 @@ export function BoostModal(props: Props) {
   const [sendErr, setSendErr] = useState<string | null>(null);
   const [hostErr, setHostErr] = useState<string | null>(null);
   const [paymentDone, setPaymentDone] = useState(false);
+
+  // The draft follows the box until a leg is PAID (./draft.ts). While a send is
+  // in flight it stays as it was at the press; a send that pays nobody, or
+  // lets go before its first leg, leaves it for the next try. `results` is
+  // sparse while legs settle, so each entry is checked for presence.
+  const paidSome = results.some((r) => !!r?.ok && r.sats > 0) || hostResults.some((r) => !!r?.ok && r.sats > 0);
+  useEffect(() => {
+    if (paidSome) {
+      clearBoostDraft(draftKey);
+      return;
+    }
+    if (sentView) return;
+    saveBoostDraft(draftKey, draftNpub, { msg, mentions, gifPick });
+  }, [draftKey, draftNpub, msg, mentions, gifPick, sentView, paidSome]);
   // The boost as sent — see SentBoost. A ref, not state: nothing renders from
   // it, and the retry mutates its results in place between awaits.
   const sentRef = useRef<SentBoost | null>(null);
