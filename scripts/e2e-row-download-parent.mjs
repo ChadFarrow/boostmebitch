@@ -215,7 +215,10 @@ function checkRecord(L, rec, want) {
   t.ok(`${L}: feedTitle is not the playlist's title`, rec.feedTitle !== PLAYLIST.title, `feedTitle ${rec.feedTitle}`);
   t.ok(`${L}: feedImage is not the playlist's cover`, rec.feedImage !== PLAYLIST.image, `feedImage ${rec.feedImage}`);
   t.equal(`${L}: feedMedium is unknown, not the playlist's musicl`, rec.feedMedium, null);
-  t.equal(`${L}: feedId is the one the row was listed under`, rec.feedId, TRACKS[L].feedId);
+  // Its OWN feed id: B's row carries the PLAYLIST's (the playlist-database
+  // shape), which is never the id of what a list lists, so B keeps none
+  // (`ownFeedId`, `npm run e2e:playlisttrackids`).
+  t.equal(`${L}: feedId is ${want.feedId ?? 'absent'}, never the playlist's`, rec.feedId, want.feedId ?? null);
   t.equal(`${L}: episodeId is the one the row was listed under`, rec.episodeId, TRACKS[L].id);
 }
 
@@ -234,10 +237,10 @@ for (const L of ['A', 'B']) {
   t.ok(`${L}: the download is stored`, await until(stored(L), 20000));
 }
 const fromMenu = await records();
-checkRecord('A', fromMenu?.A, { feedGuid: null });
+checkRecord('A', fromMenu?.A, { feedGuid: null, feedId: TRACKS.A.feedId });
 // The must-still-work half: a track that names its album keeps it, and the
 // playlist's facts stay off it, exactly as before.
-checkRecord('B', fromMenu?.B, { feedGuid: TRACKS.B.podcastGuid });
+checkRecord('B', fromMenu?.B, { feedGuid: TRACKS.B.podcastGuid, feedId: null });
 
 // ---------------------------------------------------------------------------
 section('2. The fullscreen player\'s DOWNLOAD, for a track played from the playlist');
@@ -259,7 +262,7 @@ t.ok('C: its ⋯ menu opens', await click('button[aria-label="More actions for t
   && await until(`!!document.querySelector('button[aria-label^="Download Track C Song "]')`, 10000));
 t.ok('C: its DOWNLOAD tile is pressed', await click('button[aria-label^="Download Track C Song "]'));
 t.ok('C: the download is stored', await until(stored('C'), 20000));
-checkRecord('C', (await records())?.C, { feedGuid: null });
+checkRecord('C', (await records())?.C, { feedGuid: null, feedId: TRACKS.C.feedId });
 
 // ---------------------------------------------------------------------------
 section('3. /downloads: the track is not filed under the playlist, and BOOST pays its artist');

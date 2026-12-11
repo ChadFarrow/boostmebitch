@@ -167,6 +167,12 @@ function checkShow(label, args, expected, { alsoNaive = false } = {}) {
   vectors.push({ label, kind: 'show', args, alsoNaive });
 }
 
+/** The id the recorded show carries: what SHOW opens and `feedID` names. */
+function checkShowId(label, args, expected, { alsoNaive = false } = {}) {
+  compare(label, queueShowFor(...args).id, expected);
+  vectors.push({ label, kind: 'showId', args, alsoNaive });
+}
+
 /** Which of the container's OWN facts survive onto the recorded show. */
 const CURATOR_FACTS = ['author', 'description', 'funding', 'itunesId', 'nostrNpubs', 'podroll'];
 const carriedFacts = (p) => CURATOR_FACTS.filter((k) => p[k] !== undefined);
@@ -278,6 +284,26 @@ checkShow('a playlist track records ITS OWN feed, not the curator\'s',
 checkShow('with no feedTitle it falls back to the track title, never the playlist\'s',
   [{ guid: 'e4', id: 4, feedId: 778, podcastGuid: 'other-guid', title: 'Just The Track' }, PLAYLIST],
   { guid: 'other-guid', title: 'Just The Track', value: false });
+
+// The recorded show's ID. `ownShowOf` took `episode.feedId ?? podcast.id`, and
+// until 2026-12-10 the playlist route stamped the PLAYLIST's id on every row
+// it built itself (66 of 67 on Lightning Thrashes, id 7072339): the album went
+// into the queue and history under the playlist's id, beside the album's guid
+// and title, so a boost from the player named the playlist in `feedID`. Such a
+// row's id is `-fnvHash(feedGuid:itemGuid)`, which only that route builds.
+const THRASHES = { id: 7072339, podcastGuid: '287e27fa-adc5-4762-956f-0282bba5ed77', title: 'Lightning Thrashes 001-060', medium: 'musicl' };
+const THRASH_ALBUM = 'c73b1a23-1c28-5edb-94c3-10d1745d0877';
+const THRASH_ITEM = 'b1f0e9f3-1d0c-4c2e-9d65-3a4c1f9e7a01';
+checkShowId('a playlist-database track queued from its playlist records no id, never the playlist\'s',
+  [{ guid: THRASH_ITEM, id: -fnvHash(`${THRASH_ALBUM}:${THRASH_ITEM}`), feedId: 7072339, podcastGuid: THRASH_ALBUM, title: 'Track' }, THRASHES], 0);
+checkShowId('a row naming the playlist\'s id under its own guid records no id, whatever its row id',
+  [{ guid: THRASH_ITEM, id: 41872391, feedId: 7072339, podcastGuid: THRASH_ALBUM, title: 'Track' }, THRASHES], 0);
+checkShowId('a row the fixed route built (feed id 0) records 0',
+  [{ guid: THRASH_ITEM, id: -fnvHash(`${THRASH_ALBUM}:${THRASH_ITEM}`), feedId: 0, podcastGuid: THRASH_ALBUM, title: 'Track' }, THRASHES], 0, { alsoNaive: true });
+checkShowId('a track Podcast Index resolved records its own album\'s id',
+  [{ guid: THRASH_ITEM, id: 41872391, feedId: 6589127, podcastGuid: THRASH_ALBUM, title: 'Track' }, THRASHES], 6589127, { alsoNaive: true });
+checkShowId('an album\'s own track records the album',
+  [{ guid: 'e1', id: 1, feedId: 100, podcastGuid: 'album-guid' }, ALBUM], 100, { alsoNaive: true });
 
 // The rewrite must drop EVERY fact about the curator, not just the ones the
 // Up Next row draws. `noteNpubs` p-tags `podcast.nostrNpubs` on the boost note
@@ -809,6 +835,11 @@ section('Every vector above is replayed against the obvious wrong version');
   // Also not an invention: the pass-through that shipped. Right whenever the
   // container really is the parent, wrong for every playlist track.
   const naiveShow = (_episode, podcast) => podcast;
+  // The id that shipped through 2026-12-10: the row's `feedId`, whoever stamped it.
+  const naiveShowId = (episode, podcast) => {
+    const parent = !podcast.podcastGuid || !episode.podcastGuid || podcast.podcastGuid === episode.podcastGuid;
+    return parent ? podcast.id : (episode.feedId ?? podcast.id);
+  };
   // What shipped with the container rule: the refusal cleared `medium`, so a
   // recorded show from another feed was never a track.
   const naivePlays = (episode, podcast) => {
@@ -883,6 +914,8 @@ section('Every vector above is replayed against the obvious wrong version');
           const p = real ? queueShowFor(...v.args) : naiveShow(...v.args);
           return JSON.stringify({ guid: p.podcastGuid, title: p.title, value: !!p.value });
         }
+        case 'showId':
+          return JSON.stringify(real ? queueShowFor(...v.args).id : naiveShowId(...v.args));
         case 'carried':
           return JSON.stringify(carriedFacts(real ? queueShowFor(...v.args) : naiveShow(...v.args)));
         case 'plays':

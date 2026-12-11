@@ -4,7 +4,7 @@ import { useRef, useState } from 'react';
 import type { Episode, Podcast } from '@/lib/types';
 import { useApp } from '@/lib/store';
 import { likeEpisode, likeFailureText, unlikeEpisode, useEpisodeLikes } from '@/lib/use-episode-likes';
-import { canFavoriteEpisode } from './fav-heart';
+import { favoriteIdsFor } from '@/lib/util';
 import { ThumbsUpIcon } from './icons';
 
 const compact = new Intl.NumberFormat('en', { notation: 'compact' });
@@ -42,16 +42,20 @@ const SIGNER_WAIT_MS = 5_000;
  * `order-last`, so in either tile grid it takes a row of its own at the end
  * rather than resizing a tile.
  *
- * The gate is `<FavEpisodeHeart>`'s: both guids or no tile. The feed guid is
- * the item's PARENT (`episode.podcastGuid` first), for the reason that
- * component gives — a playlist is not the show a track belongs to.
+ * The gate is `<FavEpisodeHeart>`'s (`favoriteIdsFor`): both guids or no tile.
+ * The feed guid is the item's PARENT (`episode.podcastGuid` first, a list
+ * container's never), for the reason that component gives — a playlist is not
+ * the show a track belongs to.
  *
  * `className` is `.tile`: this is only ever a peer in a tile row. → docs/nostr.md
  */
 export function EpisodeLikeButton({ episode, podcast }: { episode: Episode; podcast?: Podcast | null }) {
-  const itemGuid = episode.guid;
-  const feedGuid = episode.podcastGuid || podcast?.podcastGuid;
-  const likeable = canFavoriteEpisode(episode, podcast);
+  // The heart's rule (`favoriteIdsFor`): on a playlist, a track that names no
+  // feed of its own gets no feed guid and no like, never the playlist's guid.
+  const ids = favoriteIdsFor(episode, podcast);
+  const itemGuid = ids?.itemGuid;
+  const feedGuid = ids?.feedGuid;
+  const likeable = !!ids;
   const identity = useApp((s) => s.identity);
   const setSignInOpen = useApp((s) => s.setSignInOpen);
   const { tally, complete } = useEpisodeLikes(likeable ? itemGuid : undefined, feedGuid);

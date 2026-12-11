@@ -536,13 +536,32 @@ rather than in the manager, which plain Node cannot load. DOWNLOAD PLAYLIST pass
 show at all, which the rule answers the same way.
 
 On the wire this case is rare: on 2026-12-10 all 67 playable rows of three live
-playlists named their album's guid. What the wire does carry is the playlist's own id
-as `feedId` on 66 of them — the playlist database's rows (`lib/playlist-db.ts` hands
-in the container's id) — so a record's `feedId` is not evidence of the track's feed.
+playlists named their album's guid. What the wire did carry was the playlist's own id
+as `feedId` on 66 of them — the playlist database's rows and the placeholders
+(`/api/playlist` handed in its own id) — so SHOW on `/downloads` opened the playlist,
+and a boost from `/downloads` or from the queue named the playlist in `feedID` beside
+the album's guid and title.
 `npm run e2e:rowdlparent` drives all three paths: the `⋯` tile and the fullscreen tile
 on a guid-less track, the `⋯` tile on a database-shaped row that names its album, then
 `/downloads` and the boost modal (no wallet, SEND never pressed). Against the old rule
 it fails 14 of 44 checks.
+
+**A list feed's id is never the id of what it lists** (fixed 2026-12-10). The route no
+longer stamps its id on a row it builds itself: `dbRowToEpisode` and the placeholder
+set `feedId: 0` ("not known"; StableKraft's `Feed` table has no Podcast Index id). The
+download writes `ownFeedId(episode, podcast)`, absent when not known. **A record saved
+before the fix still holds the playlist's id, and is never migrated**: `/downloads`
+reads every record through `downloadFeedId`, which drops the id of a row the playlist
+route built (its `episodeId` is `playlistRowId(feedGuid, itemGuid)`, an id nothing
+else makes; every record has `episodeId` since #421). With no id, SHOW opens the show
+by guid (`resolvePodcastByGuid`, as `/favorites` does), and the boostagram omits
+`feedID` (`boostFeedId`). `check:downloads`, `check:playlistdb` and `check:queue` pin
+the rules; `npm run e2e:playlisttrackids` drives the download, SHOW, the boost from
+`/downloads` and from the queue, each also on a record or queue entry rewritten as the
+old code saved it. Against the old code it fails 16 of 60 checks. **Read a stored
+`feedId` through `ownFeedId` / `downloadFeedId`, never bare**: #883's own e2e asserted
+the record kept "the id the row was listed under", which was the playlist's — a test
+that copies what the producer stamped pins the bug with it.
 
 **StableKraft stores no value block at all**, so a track played from its Downloads
 page has no recipients and cannot be boosted correctly. This app stores `value` and
