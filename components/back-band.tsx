@@ -14,7 +14,7 @@ import type { ReactNode } from 'react';
  *
  * THE SAME BAND AS `<SectionNav>`'s. Sticky at `top: var(--app-header-h)`,
  * `z-10` (under the header's `z-20`, over the rows), SOLID `bg-ink` on a
- * `before:` layer as wide as the screen right of the rail, reaching UP through
+ * `before:` layer as wide as the screen, reaching UP through
  * the page's top padding (`--band-reach`, set by `<HomePage>`'s section to
  * its own `pt-6` or `pt-2`), so at the top of the page the header and the
  * band are one solid block. No view that renders this also pins a
@@ -32,7 +32,7 @@ export function BackBand({ children }: { children: ReactNode }) {
   return (
     <div
       data-back-band
-      className="sticky top-[var(--app-header-h)] z-10 flex h-[var(--back-row-h)] items-center before:absolute before:top-[calc(-1*var(--band-reach,0px))] before:bottom-0 before:left-1/2 before:-z-10 before:w-[calc(100vw-var(--rail-w))] before:-translate-x-1/2 before:bg-ink"
+      className="sticky top-[var(--app-header-h)] z-10 flex h-[var(--back-row-h)] items-center before:absolute before:top-[calc(-1*var(--band-reach,0px))] before:bottom-0 before:left-1/2 before:-z-10 before:w-screen before:-translate-x-1/2 before:bg-ink"
     >
       {children}
     </div>

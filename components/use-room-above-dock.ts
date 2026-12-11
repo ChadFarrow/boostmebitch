@@ -26,10 +26,7 @@ export function useRoomAboveDock(triggerRef: RefObject<HTMLElement | null>, acti
       const top = el.getBoundingClientRect().bottom + 8;
       const dock = [...document.querySelectorAll<HTMLElement>('[data-mini-player], nav[aria-label="Main"]')]
         .map((d) => d.getBoundingClientRect())
-        // Only what sits BELOW the trigger. From `lg:` the Main nav is a rail
-        // down the left edge (components/tab-bar.tsx) whose top is 0, and
-        // counting it capped every header dropdown at the 160px floor.
-        .filter((r) => r.height > 0 && r.top > top)
+        .filter((r) => r.height > 0)
         .reduce((min, r) => Math.min(min, r.top), window.innerHeight);
       setRoom(Math.max(160, Math.floor(dock - top - 8)));
     };
