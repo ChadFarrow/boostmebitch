@@ -24,7 +24,7 @@ import { gifWireUrl, type GifPick } from '@/lib/gifs/pick';
 import type { MentionNpub } from '@/lib/nostr/mention-tags';
 import type { Nip73Refs } from '@/lib/nostr';
 import { SenderName } from './sender-name';
-import { boostDraftKey, clearBoostDraft, readBoostDraft, saveBoostDraft } from './draft';
+import { boostDraftKey, clearBoostDraft, readBoostDraft, saveBoostDraft, type BoostDraft } from './draft';
 import { useReplyAddress } from './use-reply-address';
 import { SplitsPreview, LightningStatus } from './splits-preview';
 import { UnconfirmedLegs } from './unconfirmed-legs';
@@ -171,6 +171,23 @@ interface SentBoost {
    * the SAME note and never pays a second stamp.
    */
   siteNote: SiteNoteState<Event>;
+  /**
+   * The typed boostagram this boost carries, and the item and account it was
+   * kept under (./draft.ts). Every press that sends — SEND, RETRY, a one-leg
+   * RETRY — clears it, and `settleDraft` puts it back only while no leg is
+   * `ok` or `?`. On the boost, not in the component, because HIDE unmounts the
+   * sheet while the legs still go out.
+   */
+  draft: { key: string; npub: string | null; value: BoostDraft };
+}
+
+/** One rule for every send path: a leg that is `ok` or `?` (the wallet may have
+ *  paid it) means the text went out, so no copy stays to send twice; while
+ *  every leg failed with a definite answer, the text is offered again. */
+function settleDraft(sent: SentBoost) {
+  const out = [...sent.collected, ...sent.hostCollected].some((r) => r && (r.ok || r.indeterminate));
+  if (out) clearBoostDraft(sent.draft.key);
+  else saveBoostDraft(sent.draft.key, sent.draft.npub, sent.draft.value);
 }
 
 interface Props {
@@ -381,6 +398,9 @@ export function BoostModal(props: Props) {
       sent.collected = sent.collected.map((old, k) => (k === i ? next : old));
       setResults(sent.collected);
     }
+    // A check can turn the last `?` into a definite failure (the text is
+    // offered again) and a resend can pay (it goes).
+    settleDraft(sent);
     if (!next.ok) return;
     // The note may still be to come, and the check `go()` started may be minutes
     // old — as in `retryFailed`.
@@ -972,18 +992,16 @@ export function BoostModal(props: Props) {
       // rail touches the signer, so nothing it does can reach a leg.
       signerCheck: maySignAsSelf ? checkSignerLink() : null,
       siteNote: {},
+      draft: { key: draftKey, npub: draftNpub, value: { msg, mentions, gifPick } },
     };
     sentRef.current = sent;
     // The typed draft goes AT THE PRESS, here in the send path, not in a render
     // effect: HIDE (or a live hand-over) unmounts the sheet while the legs are
     // still going out, and this function runs on after it. A draft left behind
     // came back beside an armed SEND on the next open, so one tap paid every
-    // recipient again and posted a second note. It is put back below only if
-    // nothing went out (./draft.ts).
-    const pressDraftKey = draftKey;
-    const pressDraftNpub = draftNpub;
-    const pressDraft = { msg, mentions, gifPick };
-    clearBoostDraft(pressDraftKey);
+    // recipient again and posted a second note. `settleDraft` puts it back
+    // only if nothing went out (./draft.ts).
+    clearBoostDraft(sent.draft.key);
     // Before the first await, from the same render the legs were built from.
     setSentView({ episode, podcast, positionSec, liveTarget });
 
@@ -1045,17 +1063,14 @@ export function BoostModal(props: Props) {
           // Nothing was sent, so there is nothing to hold: the next press
           // follows the props and the on-air block again (#551).
           setSentView(null);
-          saveBoostDraft(pressDraftKey, pressDraftNpub, pressDraft);
+          settleDraft(sent);
           return;
         }
       }
     }
     startHost();
     await hostRun;
-    // A `?` leg counts as gone out: the wallet may have paid it.
-    if (![...sent.collected, ...sent.hostCollected].some((r) => r && (r.ok || r.indeterminate))) {
-      saveBoostDraft(pressDraftKey, pressDraftNpub, pressDraft);
-    }
+    settleDraft(sent);
 
     setPaymentDone(true);
     setRunning(false);
@@ -1086,6 +1101,9 @@ export function BoostModal(props: Props) {
     const hostIdx = sent.hostValue ? retryableLegs(sent.hostCollected) : [];
     if (primaryIdx.length === 0 && hostIdx.length === 0) return;
     primeBoostSound({ appIsPlaying: useApp.getState().isPlaying });
+    // A retry sends the same text: the draft goes at this press too, as in
+    // `go()`, because HIDE shows again and unmounts the sheet mid-retry.
+    clearBoostDraft(sent.draft.key);
     setSendErr(null);
     // Nothing paid the first time, so the note is still to come — and the check
     // `go()` started may be minutes old. A fresh one, for the same reason as
@@ -1135,6 +1153,7 @@ export function BoostModal(props: Props) {
       // and keeps its old result, still retryable.
       setSendErr(getErrorMessage(e, 'retry failed'));
     }
+    settleDraft(sent);
     setRunning(false);
     const finished = finishBoost(sent, { celebrate: paidAny(retried), rail });
     // A retried leg the wallet did not answer is a `?` like any other.
@@ -1495,6 +1514,10 @@ export function BoostModal(props: Props) {
                   // Inside the tap, like BOOST: the chime after a resend that
                   // pays plays past the gesture's activation window on iOS.
                   primeBoostSound({ appIsPlaying: useApp.getState().isPlaying });
+                  // The same text goes out again: no copy may wait for a
+                  // second press while this leg is in flight.
+                  const s = sentRef.current;
+                  if (s) clearBoostDraft(s.draft.key);
                   legChecks.resend(key);
                 }}
               />

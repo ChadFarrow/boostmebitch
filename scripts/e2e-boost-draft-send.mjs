@@ -18,6 +18,9 @@
 //   2. HIDE while a leg is still paying: the leg pays in the background, and
 //      the reopened sheet is EMPTY.
 //   3. A send that pays, with the sheet open: CLOSE, reopen, the sheet is empty.
+//   4. Every leg refused (the text is kept), then RETRY, then HIDE while the
+//      retried leg pays: the reopened sheet is EMPTY (review of #886, round 2:
+//      RETRY shows HIDE again, so the first fix had the same hole there).
 // Not pinned: a `?` leg (an NWC wallet that does not answer) — it counts as
 // gone out, by the same `r.ok || r.indeterminate` test as a paid leg.
 //
@@ -84,7 +87,9 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
     getInfo: async () => ({ node: { alias: 'e2e' }, methods: ['getInfo', 'getBalance', 'keysend'] }),
     getBalance: async () => ({ balance: 1000000 }),
     keysend: async (a) => {
-      if (window.__mode === 'fail') throw new Error('e2e: this wallet refuses');
+      // A refusal the app reads as "nothing was sent" (explainPaymentError's
+      // allowlist), so it offers RETRY on the leg — case 4 needs that.
+      if (window.__mode === 'fail') throw new Error('e2e: WebLN provider not found');
       await new Promise((r) => setTimeout(r, window.__mode === 'slow' ? 4000 : 300));
       window.__paid.push({ at: Date.now(), amount: a.amount });
       return { preimage: '00'.repeat(32) };
@@ -215,6 +220,26 @@ t.ok('...the leg pays', await until('window.__paid.length === 1', 15000));
 t.ok('...the sheet offers CLOSE', await closeAfterSend());
 await openSheet();
 t.equal('...the reopened sheet is empty', await textNow(), '');
+
+console.log('\n4. Refused, then RETRY, then HIDE while the retried leg pays: empty');
+t.ok('the episode page opens', await openPage());
+await js(`window.__mode = 'fail'`);
+await openSheet();
+await typeInto(TEXT, 'Retried draft');
+await typeInto(FIELD, '100');
+await pressSend();
+const RETRY = buttonIn(/^retry \d+ unsent$/i);
+t.ok('...every leg is refused and RETRY is offered', await until(`!!(${RETRY}) && !(${RETRY}).disabled`, 20000));
+t.equal('...nothing was paid', await js('window.__paid.length'), 0);
+await js(`window.__mode = 'slow'`);
+await js(`(${RETRY}).click()`);
+t.ok('...HIDE shows while the retried leg is out', await until(`!!(${buttonIn(/^hide$/i)})`, 10000));
+await js(`(${buttonIn(/^hide$/i)}).click()`);
+t.ok('...HIDE closes the sheet', await until(`!(${DIALOG})`, 5000));
+t.ok('...the retried leg still pays in the background', await until('window.__paid.length === 1', 15000));
+await wait(1500);
+await openSheet();
+t.equal('...the reopened sheet is EMPTY, not the sent text', await textNow(), '');
 
 t.equal('no uncaught page errors', exceptions, []);
 console.log(`\n${t.count - t.fails} of ${t.count} passed`);
