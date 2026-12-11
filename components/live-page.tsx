@@ -474,6 +474,9 @@ export function LivePage() {
             exactly — same level, same dot, same type — because the whole point
             of naming them by protocol is that the reader can see they are
             siblings rather than a list and a footnote. */}
+        {/* `list-panel`: from `lg:` both sections sit on one solid panel, off
+            the photo (globals.css, UI review finding 9). The title stays on it. */}
+        <div className="list-panel">
         {rssSpeaks && (
         <section className="mb-10">
           <div className="flex items-center gap-2 mb-3 flex-wrap">
@@ -589,6 +592,7 @@ export function LivePage() {
 
         <div className="pt-4">
           <NostrLiveStreams />
+        </div>
         </div>
       </main>
     </>
