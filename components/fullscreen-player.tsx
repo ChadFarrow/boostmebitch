@@ -496,14 +496,26 @@ function EpisodeInfoPanel({
       {active === 'contents' &&
         (hasContents ? (
           <Pane label="EpisodeContents">
-            <EpisodeContents
-              splits={splits}
-              chapters={chapters}
-              currentSec={currentSec}
-              onSeek={onSeek}
-              shareUrlFor={shareUrlFor}
-              fallbackImg={chapterFallbackImg}
-            />
+            {/* `pr-2`: each row bleeds its highlight 8px past BOTH sides of
+                its list (`-mx-2`). On the episode page that falls into the
+                page's own padding; here the list fills a scrolling pane, so
+                the right bleed was 8px of sideways scroll, a scroll bar under
+                CHAPTERS and + PLAYLIST / FAVORITE cut at the edge (Chad,
+                2026-12-11, desktop: 880px of content in 872px). Narrowing the
+                list by the bleed ends each row on the pane's edge. Not
+                `-ml-2` on the row: that cost the page list 8px too, and a
+                pinned title there wrapped. `npm run e2e:chapterlink` pins
+                both. */}
+            <div className="pr-2">
+              <EpisodeContents
+                splits={splits}
+                chapters={chapters}
+                currentSec={currentSec}
+                onSeek={onSeek}
+                shareUrlFor={shareUrlFor}
+                fallbackImg={chapterFallbackImg}
+              />
+            </div>
           </Pane>
         ) : (
           <p className="text-xs text-muted">Loading chapters…</p>

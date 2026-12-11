@@ -2628,7 +2628,7 @@ export function Player() {
                 <ChapterLabel
                   chapter={activeChapter}
                   end={activeChapterEnd}
-                  className="hidden sm:block text-[11px] mt-0.5"
+                  className="hidden sm:block text-[11px] leading-[15px] mt-0.5"
                 />
               </>
             )}

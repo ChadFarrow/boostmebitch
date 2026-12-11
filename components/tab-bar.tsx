@@ -293,12 +293,15 @@ const TABS: Tab[] = [
  * bar meets the page; the rail from `lg:` draws its bar at the leading edge.
  * Same mark, same weight, so the two read as one control. The phone bar is
  * `max-lg:` so the two never apply at once. It is a `before:` layer, so the
- * cell, the icon and the label do not move.
+ * cell, the icon and the label do not move. Both bars paint `--bolt-fg`, the
+ * TEXT amber, not the `bolt` fill: a state mark needs 3:1 against its
+ * neighbour (WCAG 1.4.11), and the light fill is 2.06:1 on cream, the dark
+ * amber 5.6:1. In dark the two tokens are the same yellow.
  */
 const itemClass = (current: boolean) =>
   `relative flex flex-col items-center justify-center gap-1 font-display text-[11px] transition lg:gap-1.5 lg:text-xs lg:[&_svg]:w-6 lg:[&_svg]:h-6 ${
     current
-      ? 'text-bolt max-lg:before:absolute max-lg:before:top-0 max-lg:before:left-1/2 max-lg:before:-translate-x-1/2 max-lg:before:w-8 max-lg:before:h-[3px] max-lg:before:bg-bolt lg:before:absolute lg:before:left-0 lg:before:inset-y-3 lg:before:w-[3px] lg:before:bg-bolt'
+      ? 'text-bolt max-lg:before:absolute max-lg:before:top-0 max-lg:before:left-1/2 max-lg:before:-translate-x-1/2 max-lg:before:w-8 max-lg:before:h-[3px] max-lg:before:bg-[rgb(var(--bolt-fg))] lg:before:absolute lg:before:left-0 lg:before:inset-y-3 lg:before:w-[3px] lg:before:bg-[rgb(var(--bolt-fg))]'
       : 'text-muted hover:text-bone lg:hover:bg-bone/5'
   }`;
 

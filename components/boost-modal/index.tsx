@@ -230,7 +230,13 @@ export function BoostModal(props: Props) {
   // the same item, signed in as the same account (./draft.ts; HIG check,
   // finding 3). Read once, at mount, from the PROPS: the item the sheet was
   // opened for.
-  const draftKey = boostDraftKey(props.podcast.id, props.episode?.id);
+  //
+  // After the press the key follows `sentView`, never the props: on a live
+  // show the props move with every song while the legs settle (#551), and a
+  // clear on the NEW item's key left the paid text under the old one, where
+  // the next open showed it ready to send twice. Before the press `podcast`
+  // and `episode` ARE the props.
+  const draftKey = boostDraftKey(podcast.id, episode?.id);
   const draftNpub = identity?.npub ?? null;
   const [initialDraft] = useState(() => readBoostDraft(draftKey, draftNpub));
   const [msg, setMsg] = useState(initialDraft?.msg ?? '');
@@ -305,12 +311,22 @@ export function BoostModal(props: Props) {
   const [hostErr, setHostErr] = useState<string | null>(null);
   const [paymentDone, setPaymentDone] = useState(false);
 
-  // The draft follows the box until a leg is PAID (./draft.ts). While a send is
-  // in flight it stays as it was at the press; a send that pays nobody, or
-  // lets go before its first leg, leaves it for the next try. `results` is
-  // sparse while legs settle, so each entry is checked for presence.
+  // The draft follows the box until the press. `go()` clears it there and puts
+  // it back only when no leg went out (./draft.ts); this effect stops saving
+  // once `sentView` is set, and clears again on a paid leg (a RETRY or a
+  // resend). `results` is sparse while legs settle, so each entry is checked
+  // for presence.
   const paidSome = results.some((r) => !!r?.ok && r.sats > 0) || hostResults.some((r) => !!r?.ok && r.sats > 0);
+  // ONE copy of the text at a time. When the key moves while the sheet is open
+  // (a live show's props change with the song before the press), the copy
+  // under the old key goes: else a later open of that item would offer text
+  // the person has since sent.
+  const lastDraftKey = useRef(draftKey);
   useEffect(() => {
+    if (lastDraftKey.current !== draftKey) {
+      clearBoostDraft(lastDraftKey.current);
+      lastDraftKey.current = draftKey;
+    }
     if (paidSome) {
       clearBoostDraft(draftKey);
       return;
@@ -958,6 +974,16 @@ export function BoostModal(props: Props) {
       siteNote: {},
     };
     sentRef.current = sent;
+    // The typed draft goes AT THE PRESS, here in the send path, not in a render
+    // effect: HIDE (or a live hand-over) unmounts the sheet while the legs are
+    // still going out, and this function runs on after it. A draft left behind
+    // came back beside an armed SEND on the next open, so one tap paid every
+    // recipient again and posted a second note. It is put back below only if
+    // nothing went out (./draft.ts).
+    const pressDraftKey = draftKey;
+    const pressDraftNpub = draftNpub;
+    const pressDraft = { msg, mentions, gifPick };
+    clearBoostDraft(pressDraftKey);
     // Before the first await, from the same render the legs were built from.
     setSentView({ episode, podcast, positionSec, liveTarget });
 
@@ -1019,12 +1045,17 @@ export function BoostModal(props: Props) {
           // Nothing was sent, so there is nothing to hold: the next press
           // follows the props and the on-air block again (#551).
           setSentView(null);
+          saveBoostDraft(pressDraftKey, pressDraftNpub, pressDraft);
           return;
         }
       }
     }
     startHost();
     await hostRun;
+    // A `?` leg counts as gone out: the wallet may have paid it.
+    if (![...sent.collected, ...sent.hostCollected].some((r) => r && (r.ok || r.indeterminate))) {
+      saveBoostDraft(pressDraftKey, pressDraftNpub, pressDraft);
+    }
 
     setPaymentDone(true);
     setRunning(false);

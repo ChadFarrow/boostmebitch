@@ -20,8 +20,15 @@ import type { GifPick } from '@/lib/gifs/pick';
  * - **The words, the mentions and the GIF together, or nothing.** A mention
  *   whose `@name` is not in the text is still tagged and notified
  *   (live-chat.tsx has the same rule), so the two never come back apart.
- * - **Deleted once any leg is PAID**, not at the press: a send that fails
- *   before its first leg, or pays nobody, leaves the words for the next try.
+ * - **Deleted AT THE PRESS, in the send path (`go()`), and put back only when
+ *   no leg went out**: a send that fails before its first leg, or whose every
+ *   leg failed with a definite answer. A `?` leg counts as gone out (the wallet
+ *   may have paid it). Not in a render effect: HIDE unmounts the sheet while
+ *   the legs still go out, and a draft left behind came back beside an armed
+ *   SEND, so one tap paid every recipient twice (review of #886).
+ * - **The key follows the item AS SENT** (`sentView`), never props that move
+ *   with a live show's songs, and a key that moves before the press takes its
+ *   copy with it: one copy of the text at a time.
  * - **Bounded:** the oldest of more than `MAX_DRAFTS` is dropped.
  */
 export interface BoostDraft {
