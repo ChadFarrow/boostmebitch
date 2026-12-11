@@ -15,7 +15,8 @@
 //
 //   --sections=3,8   runs only those sections (§8 still needs --offline).
 //   §10 is the Saved pages, §12 the pinned switches and a press that opens
-//   its page at the top, §13 the rail and the list panel from lg:.
+//   its page at the top, §13 the bottom bar at every width and the list
+//   panel from lg:.
 //
 // §8 NEEDS A PRODUCTION BUILD: <ServiceWorkerRegister> registers the worker
 // only when NODE_ENV is production, so on `npm run dev` there is nothing to go
@@ -42,7 +43,7 @@
 import http from 'node:http';
 import { WebSocketServer } from 'ws';
 import { generateSecretKey, getPublicKey, nip19 } from 'nostr-tools';
-import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { MINI_BAR, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 
 const APP = process.env.APP_URL ?? 'http://127.0.0.1:3000';
 const OFFLINE = process.argv.includes('--offline');
@@ -1337,60 +1338,105 @@ if (runs(12)) {
 
 // ---------------------------------------------------------------------------
 if (runs(13)) {
-  section('13. From lg: (1024px) the dock is a rail down the left edge, and a list sits on a panel');
+  section('13. The dock is the bottom bar at every width, and from lg: (1024px) a list sits on a panel');
   // ---------------------------------------------------------------------------
-  // UI review 2026-12-08, findings 8 and 9 (Chad, 2026-12-09: "yes build 8 and
-  // 9"). One <nav> restyled, never a second one: §1 still counts five links.
-  // Each check names what it catches:
-  // - the rail is not full height, or not on the left edge (a lost `lg:top-0`,
-  //   `lg:right-auto` or `--rail-w`);
-  // - the items are not one column, or a cell fell under 44 x 44 (HIG);
-  // - the page is not moved right of the rail (the layout's `--rail-w` padding);
-  // - the list panel is missing, or shows on a phone width;
-  // - a header menu measures the rail as dock and caps itself at 160px.
-  const RAIL = `(() => {
+  // Chad, 2026-12-11: "I think we'll just leave it at the bottom for
+  // everything." #869 made the dock a left rail from lg:; it was removed.
+  // UI review 2026-12-08, finding 9 (the list panel) stays. Each check names
+  // what it catches:
+  // - the bar is not on the bottom edge across the width (a rail or any `lg:`
+  //   layout came back), the cells are not one row, or the page is pushed
+  //   right (a left padding for a rail);
+  // - the current tab lost its 32 x 3 top bar at a width (HIG finding 11);
+  // - the mini-bar is not flush above the bar, or not as wide as the screen;
+  // - the pinned switch band's ink layer does not cover the screen edge to edge;
+  // - the last row of the list ends under the mini-bar;
+  // - the list panel is missing from lg:, or shows below it;
+  // - a header menu caps itself at the 160px floor.
+  const BAR = `(() => {
     const n = document.querySelector('nav[aria-label="Main"]');
     const r = n.getBoundingClientRect();
     const a = [...n.querySelectorAll('a')].map((x) => x.getBoundingClientRect());
     const head = document.querySelector('[aria-label="Go to home"]').closest('header').getBoundingClientRect();
     const d = document.documentElement;
     return {
-      nav: [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(innerHeight - r.bottom)],
+      nav: [Math.round(r.left), Math.round(innerHeight - r.bottom), Math.round(r.width) === d.clientWidth],
       columns: new Set(a.map((b) => Math.round(b.left))).size,
+      rows: new Set(a.map((b) => Math.round(b.top))).size,
       cellsAtLeast44: a.every((b) => b.width >= 44 && b.height >= 44),
       label: getComputedStyle(n.querySelector('a > span:nth-child(2)')).fontSize,
       headerLeft: Math.round(head.left),
       overflow: d.scrollWidth > d.clientWidth,
     };
   })()`;
+  const TOP_MARK = `(() => {
+    const a = document.querySelector('nav[aria-label="Main"] a[aria-current="page"]');
+    if (!a) return null;
+    const b = getComputedStyle(a, '::before');
+    return { tab: a.children[1].textContent, w: b.width, h: b.height, top: b.top, position: b.position };
+  })()`;
+  const MINI = `(() => {
+    const m = document.querySelector('${MINI_BAR}');
+    if (!m) return null;
+    const r = m.getBoundingClientRect();
+    // The cells' top, not the nav's: the mini-bar covers the bar's 1px
+    // hairline, as it always has on a phone.
+    const n = document.querySelector('nav[aria-label="Main"] a').getBoundingClientRect();
+    return { flushOnBar: Math.round(r.bottom) === Math.round(n.top), left: Math.round(r.left), fullWidth: Math.round(r.width) === document.documentElement.clientWidth };
+  })()`;
+  // The band's ink is a centred `before:` layer, so its box is computed from
+  // the band's centre and the layer's width.
+  const BAND = `(() => {
+    const band = document.querySelector('nav[aria-label="Music"]')?.closest('.sticky');
+    if (!band) return null;
+    const r = band.getBoundingClientRect();
+    const w = parseFloat(getComputedStyle(band, '::before').width);
+    const left = r.left + r.width / 2 - w / 2;
+    return [Math.round(left), Math.round(left + w) === innerWidth];
+  })()`;
+  const LAST_ROW_CLEAR = `(() => {
+    window.scrollTo(0, document.documentElement.scrollHeight);
+    const rows = document.querySelectorAll('.list-panel li');
+    const last = rows[rows.length - 1].getBoundingClientRect();
+    const top = Math.min(...[...document.querySelectorAll('${MINI_BAR}, nav[aria-label="Main"]')].map((e) => e.getBoundingClientRect().top));
+    return Math.round(last.bottom) <= Math.round(top);
+  })()`;
   const PANEL = `(() => { const p = document.querySelector('.list-panel'); return p ? getComputedStyle(p).backgroundColor : 'none'; })()`;
-  await seed({ ...GUEST_SIX });
-  for (const width of [1440, 1024]) {
-    await send('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: 1, mobile: false });
+  // Something in the player, so the mini-bar is up: the reload reopens it
+  // paused (`bmb:now_playing`). Its audio host resolves to nothing.
+  await seed({ ...GUEST_SIX, 'bmb:now_playing': { episode: row('A', 0), podcast: showOf('A') } });
+  for (const [width, height, mobile] of [[1920, 1000, false], [1440, 800, false], [1280, 800, false], [1024, 768, false], [390, 844, true]]) {
+    await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: mobile ? 3 : 1, mobile });
     await go('/music/most-favorited');
-    await until(`!!document.querySelector('.list-panel li')`, 15000);
-    t.equal(`${width}px: the five tabs are one column on the left edge, 80px wide and full height, each cell 44 x 44 or more, 12px labels; the page starts right of it and does not overflow`,
-      await js(RAIL), { nav: [0, 0, 80, 0], columns: 1, cellsAtLeast44: true, label: '12px', headerLeft: 80, overflow: false });
-    t.equal(`${width}px: the Top list sits on the ink panel at 90%`, await js(PANEL), 'rgba(10, 10, 8, 0.9)');
+    await until(`!!document.querySelector('.list-panel li') && !!document.querySelector('${MINI_BAR}')`, 15000);
+    t.equal(`${width}px: the five tabs are one row on the bottom edge, across the width, each cell 44 x 44 or more, 11px labels; the page starts at 0 and does not overflow`,
+      await js(BAR), { nav: [0, 0, true], columns: 5, rows: 1, cellsAtLeast44: true, label: '11px', headerLeft: 0, overflow: false });
+    t.equal(`${width}px: the current tab (Music) has the 32 x 3 bar on its top edge`, await js(TOP_MARK), { tab: 'Music', w: '32px', h: '3px', top: '0px', position: 'absolute' });
+    t.equal(`${width}px: the mini-bar sits flush on the bar, as wide as the screen`, await js(MINI), { flushOnBar: true, left: 0, fullWidth: true });
+    t.equal(`${width}px: the pinned Music switch's ink runs from the left edge to the right edge`, await js(BAND), [0, true]);
+    t.equal(`${width}px: ${width >= 1024 ? 'the Top list sits on the ink panel at 90%' : 'no panel under the list'}`, await js(PANEL), width >= 1024 ? 'rgba(10, 10, 8, 0.9)' : 'rgba(0, 0, 0, 0)');
+    t.ok(`${width}px: scrolled to the end, the last row ends above the mini-bar`, await js(LAST_ROW_CLEAR));
+    await js('(window.scrollTo(0, 0), true)');
+    await wait(250);
     // The header's Sign in menu caps its height at the room above the dock
-    // (`useRoomAboveDock`, #868). The rail's top is 0, and counting it capped
-    // the menu at the 160px floor: it must get the room down to the screen's
-    // bottom edge (no mini-bar here, nothing plays), and show every item.
-    await js(`[...document.querySelectorAll('header button')].find((b) => /sign in/i.test(b.textContent))?.click(); true`);
-    await until(`!!document.querySelector('header [role="menu"]')?.style.maxHeight`, 5000);
-    t.equal(`${width}px: the Sign in menu gets the room to the bottom edge, not the 160px floor, and does not scroll`, await js(`(() => {
-      const m = document.querySelector('header [role="menu"]');
-      const t = document.querySelector('header button[aria-haspopup="menu"]').getBoundingClientRect().bottom;
-      return [parseInt(m.style.maxHeight, 10) === Math.floor(innerHeight - (t + 8) - 8), m.scrollHeight <= m.clientHeight];
-    })()`), [true, true]);
-    await js(`document.querySelector('header button[aria-haspopup="menu"]').click(); true`);
+    // (`useRoomAboveDock`, #868): down to the mini-bar's top, never the 160px
+    // floor on a desktop screen.
+    if (!mobile) {
+      await js(`[...document.querySelectorAll('header button')].find((b) => /sign in/i.test(b.textContent))?.click(); true`);
+      await until(`!!document.querySelector('header [role="menu"]')?.style.maxHeight`, 5000);
+      t.equal(`${width}px: the Sign in menu gets the room down to the mini-bar, not the 160px floor`, await js(`(() => {
+        const m = document.querySelector('header [role="menu"]');
+        const t = document.querySelector('header button[aria-haspopup="menu"]').getBoundingClientRect().bottom;
+        const dock = document.querySelector('${MINI_BAR}').getBoundingClientRect().top;
+        return parseInt(m.style.maxHeight, 10) === Math.max(160, Math.floor(dock - (t + 8) - 8));
+      })()`), true);
+      await js(`document.querySelector('header button[aria-haspopup="menu"]').click(); true`);
+    }
   }
-  // One pixel under lg: the bottom bar, as on a phone, and no panel.
+  // One pixel under lg: no panel.
   await send('Emulation.setDeviceMetricsOverride', { width: 1023, height: 800, deviceScaleFactor: 1, mobile: false });
   await go('/music/most-favorited');
   await until(`!!document.querySelector('.list-panel li')`, 15000);
-  const under = await js(RAIL);
-  t.equal('1023px: the dock is the bottom bar across the width, five cells in a row; the page starts at 0', [under.nav[0], under.nav[3], under.columns, under.headerLeft], [0, 0, 5, 0]);
   t.equal('1023px: no panel under the list', await js(PANEL), 'rgba(0, 0, 0, 0)');
   await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
 }
