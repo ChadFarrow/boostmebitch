@@ -74,6 +74,8 @@ share as a link or a video/audiogram.
    with link-preview tags for Nostr clients, Telegram, Mastodon and X.
 5. A CLIPS tab on the episode page and in the player's info panel.
 6. My clips: edit, delete.
+7. A Clips page in the Podcasts tab: new clips by everyone and My clips (Chad, 2026-12-12: "saved
+   in the Podcast tab so you can see yours and others that people have made").
 
 **Next (second build):** a Clips lane in the search bar; clips on the show page; a "newest clips"
 list; the feed's own `<podcast:soundbite>` rows as "From the show" clips; a generated share card
@@ -293,7 +295,8 @@ Neon, which only Chad can run.
 
 1. ~~Was "so bought.Dave" isobot.dev?~~ Yes (Chad, 2026-12-12).
 2. ~~Reference or cut file?~~ Reference, played from the episode (Chad, 2026-12-12).
-3. Who may save a clip: Nostr account or guest key (default, like playlists) / Nostr only.
+3. ~~Who may save a clip?~~ Guest ok: a Nostr account or the browser's guest key (Chad, 2026-12-12:
+   "Guest ok. Anyone that's on the site can make them.").
 4. Do clips show on boostmebuddy.com when they reach it (user-written titles on the family site)?
    — default: no, Bitch only.
 5. Longest clip — default 5 minutes; default length when the sheet opens — 30 s.
