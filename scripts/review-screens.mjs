@@ -6,7 +6,7 @@
 //   node scripts/review-screens.mjs --url http://127.0.0.1:5123 \
 //     --out <job>/round-<N>/screens \
 //     'playlists|/playlists|One RSS tile right after SHARE on every row' \
-//     ['home|/|...' ...] [--target '<css selector>'] [--light]
+//     ['home|/|...' ...] [--target '<css selector>'] [--light] [--seed <file.json>]
 //
 // Each page is `name|path|what changed` (the third part is required: the
 // reviewers read it in notes.md). For each page it saves
@@ -17,6 +17,10 @@
 // and with --light also <name>-phone-light.png and <name>-desktop-light.png
 // (the app is dark unless `bmb:theme` is 'light'). `--target` scrolls the
 // first match into view before each shot and measures every match.
+// `--seed` names a JSON object of localStorage entries (a non-string value is
+// stored as JSON) written before any page script on every load — local data
+// for a page that is empty without it, such as /new. Use `:guest` keys: every
+// shot is signed out.
 //
 // notes.md gets, per page and width: the URL, what changed, scrollWidth
 // against clientWidth, the --target sizes, and every visible control smaller
@@ -48,6 +52,11 @@ const base = (opt('--url') ?? '').replace(/\/$/, '');
 const out = opt('--out');
 const target = opt('--target');
 const light = flag('--light');
+const seedFile = opt('--seed');
+const seed = seedFile ? JSON.parse(readFileSync(seedFile, 'utf8')) : null;
+const SEED_JS = seed
+  ? `const s = ${JSON.stringify(seed)}; for (const [k, v] of Object.entries(s)) localStorage.setItem(k, typeof v === 'string' ? v : JSON.stringify(v));`
+  : '';
 flag('--headed'); flag('--keep'); // read by launchChrome from process.argv
 const pages = argv.map((a) => {
   const [name, path, ...why] = a.split('|');
@@ -95,7 +104,7 @@ let failed = false;
 try {
   for (const p of pages) {
     sec = [`## ${p.name}`, '', `- URL: ${base}${p.path}`, `- What changed: ${p.why}`,
-      `- Shot signed out, ${light ? 'dark and light' : 'dark (the default theme)'}${target ? `, target \`${target}\`` : ''}`];
+      `- Shot signed out, ${light ? 'dark and light' : 'dark (the default theme)'}${target ? `, target \`${target}\`` : ''}${seed ? `, seeded: ${Object.keys(seed).join(', ')}` : ''}`];
     sections.set(p.name, sec);
     for (const theme of light ? ['dark', 'light'] : ['dark']) {
       for (const w of WIDTHS) {
@@ -105,7 +114,7 @@ try {
         // Before any page script: the theme the FOUC-blocker reads, and no
         // Next dev overlay over the page the reviewer judges.
         await tab.send('Page.addScriptToEvaluateOnNewDocument', { source: `
-          try { ${theme === 'light' ? "localStorage.setItem('bmb:theme', 'light')" : "localStorage.removeItem('bmb:theme')"}; } catch {}
+          try { ${theme === 'light' ? "localStorage.setItem('bmb:theme', 'light')" : "localStorage.removeItem('bmb:theme')"}; ${SEED_JS} } catch {}
           document.addEventListener('DOMContentLoaded', () => { const s = document.createElement('style');
             s.textContent = 'nextjs-portal { display: none !important; }'; document.head.appendChild(s); });` });
         const { key, ...metrics } = w;

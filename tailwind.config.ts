@@ -13,6 +13,8 @@ const config: Config = {
         ink: 'rgb(var(--ink) / <alpha-value>)',
         bone: 'rgb(var(--bone) / <alpha-value>)',
         bolt: 'rgb(var(--bolt) / <alpha-value>)',
+        // Text on a bolt FILL (.btn-bolt, a badge): near black in both themes.
+        'on-bolt': 'rgb(var(--on-bolt) / <alpha-value>)',
         nostr: 'rgb(var(--nostr) / <alpha-value>)',
         muted: 'rgb(var(--muted) / <alpha-value>)',
         line: 'rgb(var(--line) / <alpha-value>)',
@@ -20,6 +22,13 @@ const config: Config = {
         stop: 'rgb(var(--stop) / <alpha-value>)',
         // The IRC chat's nick colors, `text-nick-0` … `text-nick-9` (lib/irc/protocol.ts `nickColor`).
         nick: Object.fromEntries(Array.from({ length: 10 }, (_, i) => [i, `rgb(var(--nick-${i}) / <alpha-value>)`])),
+      },
+      // `text-bolt` reads the TEXT token, every other bolt utility (bg-,
+      // border-, decoration-, the before: bars) the FILL. The light theme's
+      // fill amber is 2.06:1 on cream, so text takes a darker amber there
+      // (app/globals.css, `--bolt-fg`); in the dark theme the two are equal.
+      textColor: {
+        bolt: 'rgb(var(--bolt-fg) / <alpha-value>)',
       },
       // The families come from next/font (app/layout.tsx), which self-hosts
       // them and exposes each as a CSS variable on <html>. Naming the family

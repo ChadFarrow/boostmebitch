@@ -175,7 +175,7 @@ export function SelectMenu<T extends string>({
           {triggerText}
         </span>
         {current?.count === undefined ? null : <span className="opacity-60">{current.count}</span>}
-        <span className="text-[10px] opacity-40">{open ? '▴' : '▾'}</span>
+        <span className="text-[11px] opacity-40">{open ? '▴' : '▾'}</span>
       </button>
 
       {open && at && createPortal(
@@ -187,6 +187,11 @@ export function SelectMenu<T extends string>({
           className="fixed z-40 card bg-ink p-1 shadow-xl max-h-[60vh] overflow-y-auto overscroll-contain"
           style={{ top: at.top, bottom: at.bottom, left: at.left, width: at.width }}
         >
+          {/* Each row is 44px tall (`min-h-11`), flush with the next (Apple
+              HIG check 2026-12-10, finding 9; Chad, 2026-12-11: "9 fix"). At
+              `py-2` they were 32px rows with no gap, so a `.hit-44` would only
+              have moved taps onto the neighbour row; a taller row is the one
+              fix. The six search types make the menu 72px taller. */}
           {options.map((o) => (
             <button
               key={o.id}
@@ -196,7 +201,7 @@ export function SelectMenu<T extends string>({
               disabled={o.disabled}
               title={o.title}
               onClick={() => { onChange(o.id); setOpen(false); }}
-              className={`flex w-full items-center gap-2 py-2 pr-2 text-left text-xs font-mono uppercase tracking-wider transition ${
+              className={`flex w-full min-h-11 items-center gap-2 py-2 pr-2 text-left text-xs font-mono uppercase tracking-wider transition ${
                 o.indent ? 'pl-7' : 'pl-2'
               } ${
                 o.disabled

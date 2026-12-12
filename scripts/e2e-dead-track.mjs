@@ -431,7 +431,7 @@ probeDead = false;
 
 // ---------------------------------------------------------------------------
 console.log('\n11. A downloaded song is never passed over, whatever its host answers');
-const ROWS = `[...document.querySelectorAll('li')].filter((li) => li.querySelector('button[aria-label="Play"], button[aria-label="Pause"], button[aria-label^="More actions for "]'))`;
+const ROWS = `[...document.querySelectorAll('li')].filter((li) => li.querySelector('button[data-row-play][aria-label^="Play "], button[data-row-play][aria-label^="Pause "], button[aria-label^="More actions for "]'))`;
 await openAlbum();
 const row2 = await js(`${ROWS}.findIndex((li) => li.textContent.includes('Dead test track 2'))`);
 await js(`${ROWS}[${row2}].querySelector('button[aria-label^="More actions for "]').click()`);
