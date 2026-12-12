@@ -14,6 +14,11 @@
 export const CLIP_MIN_SEC = 1;
 /** Longest clip, in seconds (PI Robot's cap; the soundbite tag recommends 15–120 s). */
 export const CLIP_MAX_SEC = 300;
+/**
+ * Latest time a clip may name, in seconds (about 115 days). Far past any episode; it keeps a
+ * hostile 1e9 out of `numeric(10,2)`, which would answer 500 instead of 400.
+ */
+export const CLIP_TIME_MAX_SEC = 10_000_000;
 /** The length a new clip starts with when the sheet opens. */
 export const CLIP_DEFAULT_SEC = 30;
 /** Longest title, in characters (code points). */
@@ -44,7 +49,11 @@ export interface ClipSnapshot {
   showArt?: string;
   /** Unix seconds. */
   pubDate?: number;
-  /** The transcript text of the clip's range at save time, when the episode had one. */
+  /**
+   * Not stored any more: the server keeps only what Podcast Index gives (a guest could
+   * otherwise put words in a real show's mouth), and the clip page reads the episode's live
+   * transcript. Kept so a row written before that still reads.
+   */
   transcript?: string;
 }
 
@@ -75,7 +84,9 @@ export interface StoredClip extends ClipDraft {
 export type ClipProblem =
   | 'feed-guid' | 'item-guid' | 'enclosure'
   | 'start' | 'end' | 'too-short' | 'too-long' | 'past-end'
-  | 'title-long' | 'title-secret' | 'name-secret' | 'visibility' | 'snapshot';
+  | 'title-long' | 'title-secret' | 'name-secret' | 'visibility' | 'snapshot'
+  /** The server: Podcast Index does not list this feed guid + item guid pair. */
+  | 'episode';
 
 /** The fields an owner may change after saving. */
 export type ClipPatch = Pick<ClipDraft, 'startSec' | 'endSec' | 'title' | 'visibility' | 'ownerName'>;
@@ -131,8 +142,8 @@ const posInt = (raw: unknown): number | undefined =>
  */
 export function clipTimeProblems(startSec: number, endSec: number, durationSec: number | null): ClipProblem[] {
   const out: ClipProblem[] = [];
-  if (!Number.isFinite(startSec) || startSec < 0) out.push('start');
-  if (!Number.isFinite(endSec) || endSec <= startSec) out.push('end');
+  if (!Number.isFinite(startSec) || startSec < 0 || startSec > CLIP_TIME_MAX_SEC) out.push('start');
+  if (!Number.isFinite(endSec) || endSec <= startSec || endSec > CLIP_TIME_MAX_SEC) out.push('end');
   if (!out.length) {
     const length = endSec - startSec;
     if (length < CLIP_MIN_SEC) out.push('too-short');
@@ -178,7 +189,7 @@ export function validateClipDraft(
   const enclosureUrl = mediaUrl(r.enclosureUrl);
   if (!enclosureUrl) problems.push('enclosure');
   const durationRaw = sec(r.durationSec);
-  const durationSec = Number.isFinite(durationRaw) && durationRaw > 0 ? durationRaw : null;
+  const durationSec = Number.isFinite(durationRaw) && durationRaw > 0 && durationRaw <= CLIP_TIME_MAX_SEC ? durationRaw : null;
   const startSec = sec(r.startSec);
   const endSec = sec(r.endSec);
   problems.push(...clipTimeProblems(startSec, endSec, durationSec));
@@ -264,6 +275,8 @@ export function clipProblemLine(p: ClipProblem): string {
     case 'enclosure':
     case 'snapshot':
       return 'This episode cannot be clipped.';
+    case 'episode':
+      return 'Podcast Index does not list this episode yet, so it cannot be clipped.';
   }
 }
 

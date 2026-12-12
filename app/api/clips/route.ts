@@ -2,7 +2,8 @@ import { NextResponse } from 'next/server';
 import { withErrorHandling, requireJsonBody, readCappedRequestJson, NO_STORE } from '@/lib/api-handler';
 import { rateLimit } from '@/lib/rate-limit';
 import { CLIPS_ON } from '@/lib/clips-flag';
-import { validateClipDraft, MAX_CLIP_BODY_BYTES, CLIP_GUID_MAX } from '@/lib/community/clip-rules';
+import { validateClipDraft, MAX_CLIP_BODY_BYTES, CLIP_GUID_MAX, type ClipDraft } from '@/lib/community/clip-rules';
+import { getEpisodeByGuid, getPodcastByGuid } from '@/lib/pi';
 import { textHoldsSecret } from '@/lib/nostr/npub-input';
 import { cleanText } from '@/lib/community/clean-text';
 import { authenticate, NOT_FOUND } from '@/lib/community/http';
@@ -48,6 +49,36 @@ export async function GET(req: Request) {
   }, 'could not list clips');
 }
 
+/**
+ * The draft as Podcast Index lists its episode: the enclosure, titles, art and date come from
+ * the index, never from the request (the Podcast Index ids too), and no transcript text is kept. A guest key costs nothing
+ * to make, so a client-written snapshot would let anyone publish a page on this origin that
+ * names a real show, quotes words it never said and plays another feed (PR #892 review).
+ * `'unlisted'` when the index does not list this feed guid + item guid pair; `'bad'` when what
+ * it lists fails the rules (no title, no http(s) enclosure).
+ */
+async function asIndexed(raw: unknown, d: ClipDraft): Promise<ClipDraft | 'unlisted' | 'bad'> {
+  const [episode, podcast] = await Promise.all([
+    getEpisodeByGuid(d.feedGuid, d.itemGuid),
+    getPodcastByGuid(d.feedGuid),
+  ]);
+  if (!episode) return 'unlisted';
+  const v = validateClipDraft({
+    ...(raw as object),
+    enclosureUrl: episode.enclosureUrl,
+    feedId: episode.feedId,
+    itemId: episode.id,
+    snapshot: {
+      episodeTitle: episode.title,
+      showTitle: podcast?.title ?? episode.feedTitle ?? '',
+      episodeArt: episode.image,
+      showArt: podcast?.image ?? episode.feedImage,
+      pubDate: episode.datePublished,
+    },
+  }, textHoldsSecret);
+  return v.ok ? v.draft : 'bad';
+}
+
 export async function POST(req: Request) {
   const limited = rateLimit(req, 'clips:write', 6);
   if (limited) return limited;
@@ -65,10 +96,14 @@ export async function POST(req: Request) {
     // A secret key in the title or name is refused here, before anything is stored.
     const v = validateClipDraft(raw.draft, textHoldsSecret);
     if (!v.ok) return NextResponse.json({ error: 'not saved', problems: v.problems }, { status: 400 });
+    // After the cheap checks, so a malformed draft never costs a Podcast Index call.
+    const d = await asIndexed(raw.draft, v.draft);
+    if (d === 'unlisted') return NextResponse.json({ error: 'not saved', problems: ['episode'] }, { status: 422 });
+    if (d === 'bad') return NextResponse.json({ error: 'not saved', problems: ['snapshot'] }, { status: 422 });
     const row = await createClip(auth.pubkey, {
-      ...v.draft,
-      title: cleanText(v.draft.title),
-      ownerName: cleanText(v.draft.ownerName),
+      ...d,
+      title: cleanText(d.title),
+      ownerName: cleanText(d.ownerName),
     });
     if (row === 'banned') return BANNED();
     return NextResponse.json({ id: row.id, url: `/clip/${row.id}`, clip: row }, { status: 201, headers: NO_STORE });

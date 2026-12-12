@@ -5,7 +5,8 @@ import { PodcastCover } from '@/components/podcast-cover';
 import { CopyLinkButton } from '@/components/copy-link-button';
 import { useApp, clearShowSelection } from '@/lib/store';
 import { resolveEpisodeByGuid, resolvePodcastByGuid } from '@/lib/podcast-meta';
-import { clipDisplayTitle, clipTimeLabel, type StoredClip } from '@/lib/community/clip-rules';
+import { useTranscript } from '@/lib/transcript';
+import { clipDisplayTitle, clipTimeLabel, transcriptOfRange, type StoredClip } from '@/lib/community/clip-rules';
 import type { Episode, Podcast } from '@/lib/types';
 
 /** Off by more than this, the episode's audio changed since the clip was made (an ad swap). */
@@ -49,9 +50,13 @@ export function ClipView({ clip }: { clip: StoredClip }) {
   useEffect(() => setShareUrl(`${location.origin}/clip/${clip.id}`), [clip.id]);
 
   const title = clipDisplayTitle(clip);
-  const { episodeTitle, showTitle, episodeArt, showArt, transcript } = clip.snapshot;
+  const { episodeTitle, showTitle, episodeArt, showArt } = clip.snapshot;
   const length = clipTimeLabel(clip.endSec - clip.startSec);
   const ready = resolved && resolved !== 'missing' ? resolved : null;
+  // The words come from the episode's own transcript, read now, never from the clip row: a
+  // stored quote was the maker's to write (docs/feeds.md, "Clips").
+  const { cues } = useTranscript(ready?.episode.transcriptUrl ?? '', ready?.episode.transcriptType);
+  const transcript = transcriptOfRange(cues, clip.startSec, clip.endSec);
 
   const onPlay = () => {
     if (!ready) return;
@@ -118,7 +123,7 @@ export function ClipView({ clip }: { clip: StoredClip }) {
       )}
 
       {transcript && (
-        <blockquote className="card p-4 text-sm leading-relaxed text-bone/90 whitespace-pre-line">
+        <blockquote className="card p-4 text-sm leading-relaxed text-bone/90 whitespace-pre-line" data-clip-transcript>
           {transcript}
         </blockquote>
       )}

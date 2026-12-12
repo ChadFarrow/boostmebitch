@@ -1,5 +1,5 @@
 'use client';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useApp } from '@/lib/store';
 import { useConfirm } from '@/components/confirm-dialog';
@@ -28,18 +28,23 @@ export function MyClipsPage() {
   const who: 'account' | 'guest' | 'none' | 'wait' = identity ? 'account' : guest === undefined ? 'wait' : guest ? 'guest' : 'none';
   const opts: SignOptions | undefined = who === 'guest' ? { signer: guestSigner } : undefined;
 
+  // Counts loads: an answer for an account (or guest) the page no longer shows is dropped,
+  // so a slow remote signer cannot paint the last account's clips after a switch.
+  const seq = useRef(0);
   const load = useCallback(async () => {
+    const n = ++seq.current;
     setError(null);
     try {
-      setClips(await fetchMyClips(who === 'guest' ? { signer: guestSigner } : undefined));
+      const got = await fetchMyClips(who === 'guest' ? { signer: guestSigner } : undefined);
+      if (n === seq.current) setClips(got);
     } catch (e) {
-      setError(clipErrorLine(e));
+      if (n === seq.current) setError(clipErrorLine(e));
     }
   }, [who]);
 
   useEffect(() => {
     if (who === 'account' || who === 'guest') void load();
-    else setClips(null);
+    else { seq.current++; setClips(null); }
   }, [who, identity?.pubkey, load]);
 
   const remove = async (c: StoredClip) => {

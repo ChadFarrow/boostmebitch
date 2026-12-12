@@ -25,7 +25,7 @@ type Props = { params: Promise<{ id: string }> };
 const load = cache(async (id: string): Promise<StoredClip | 'gone' | 'off' | null> => {
   if (!CLIPS_ON || !CLIP_ID_RE.test(id)) return null;
   if (!communityStoreConfigured()) return 'off';
-  return getClip(id);
+  return getClip(id, { hideBanned: true });
 });
 
 /** The episode file at the clip's range, as a W3C media fragment. */

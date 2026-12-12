@@ -10,6 +10,18 @@ const LANDED_SEC = 2;
 const HAVE_METADATA = 1;
 
 /**
+ * The disarm function, plus `retarget`: a seek ASKED FOR while the start is still
+ * pending (`requestSeek`: a transcript line, a chapter, a clip's PLAY) moves the target
+ * instead of assigning `currentTime` beside it. Chrome takes an assignment on an element
+ * with no metadata yet as a default start and fires no `seeking`, so this helper never
+ * learned of it and put the element back at the OLD start once it played: a clip played
+ * after a reload started at the saved place, 31 s from its start (measured 2026-12-12,
+ * e2e:clips). Retargeted, the asked-for place lands the iPhone-safe way, at `play`.
+ * Returns false when nothing is pending (landed or disarmed): the caller seeks itself.
+ */
+export type StartSeek = (() => void) & { retarget: (t: number) => boolean };
+
+/**
  * Put a NEW source at its start position — once it PLAYS, never before — and
  * check again until it has. `<Player>`'s audio AND video branches both call
  * this, once per source; the return value disarms it, and each branch's
@@ -50,18 +62,6 @@ const HAVE_METADATA = 1;
  * where it was sent (`to`), in whole seconds — the one witness a phone-only
  * fault leaves in a bug report.
  */
-/**
- * The disarm function, plus `retarget`: a seek ASKED FOR while the start is still
- * pending (`requestSeek`: a transcript line, a chapter, a clip's PLAY) moves the target
- * instead of assigning `currentTime` beside it. Chrome takes an assignment on an element
- * with no metadata yet as a default start and fires no `seeking`, so this helper never
- * learned of it and put the element back at the OLD start once it played: a clip played
- * after a reload started at the saved place, 31 s from its start (measured 2026-12-12,
- * e2e:clips). Retargeted, the asked-for place lands the iPhone-safe way, at `play`.
- * Returns false when nothing is pending (landed or disarmed): the caller seeks itself.
- */
-export type StartSeek = (() => void) & { retarget: (t: number) => boolean };
-
 export function armStartSeek(el: HTMLMediaElement, startAt: number, tag: 'a' | 'v'): StartSeek {
   let landed = !(startAt > 0);
   let ours = false;

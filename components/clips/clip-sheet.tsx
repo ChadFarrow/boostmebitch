@@ -10,7 +10,7 @@ import { ensureGuestKey, guestSigner, loadGuestKey } from '@/lib/community/guest
 import { clipErrorLine, publishClip } from '@/lib/community/clip-client';
 import {
   CLIP_DEFAULT_SEC, CLIP_TITLE_MAX, clipProblemLine, clipTimeLabel, clipTimeProblems, validateClipFields,
-  cueEnd, transcriptOfRange, type ClipDraft, type ClipProblem, type ClipVisibility,
+  cueEnd, type ClipDraft, type ClipProblem, type ClipVisibility,
 } from '@/lib/community/clip-rules';
 import { clipTargetFor } from '@/lib/clips';
 import { announceClipsChanged } from './episode-clips';
@@ -133,8 +133,9 @@ export function ClipSheet({
         ...(episode.image ? { episodeArt: episode.image } : {}),
         ...(podcast.image || episode.feedImage ? { showArt: podcast.image || episode.feedImage } : {}),
         ...(episode.datePublished ? { pubDate: episode.datePublished } : {}),
-        ...(cues?.length ? { transcript: transcriptOfRange(cues, start, end) } : {}),
       },
+      // No transcript: the server keeps only what Podcast Index lists, and the clip page reads
+      // the episode's own transcript (docs/feeds.md, "Clips").
     };
   };
 

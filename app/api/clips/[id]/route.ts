@@ -29,7 +29,7 @@ export async function GET(req: Request, ctx: Ctx) {
     const { id } = await ctx.params;
     if (!CLIP_ID_RE.test(id)) return NOT_FOUND();
     if (!communityStoreConfigured()) return NOT_CONFIGURED();
-    const clip = await getClip(id);
+    const clip = await getClip(id, { hideBanned: true });
     if (clip === null) return NOT_FOUND();
     if (clip === 'gone') return GONE();
     return NextResponse.json({ clip }, { headers: NO_STORE });

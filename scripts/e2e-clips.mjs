@@ -36,8 +36,10 @@
 // with scripts/community-schema.sql applied: it saves one clip. Never point it at the
 // real community database.
 import { MINI_BAR, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { localAppUrl } from './local-target.mjs';
 
-const APP = process.env.APP_URL ?? 'http://localhost:3123';
+// It writes a clip, so it refuses a non-local APP_URL (alpha's would land in the real DB).
+const APP = localAppUrl('http://localhost:3123');
 /** Bowl After Bowl 456: over two hours, a podcast with its own guids. */
 const POD = '2d418249-453a-5714-8abc-5b657570b641';
 const EPISODE_GUID = 'https://bowlafterbowl.com/episodes/episode-456/';

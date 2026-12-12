@@ -97,23 +97,36 @@ export async function createClip(owner: string, d: ClipDraft): Promise<StoredCli
   }
 }
 
-export async function getClip(id: string): Promise<StoredClip | 'gone' | null> {
-  const { rows } = await readQuery<Row & { deleted_at: Date | null }>(
-    `select ${COLS}, deleted_at from community_clips where id = $1`,
+/**
+ * One clip by id. `hideBanned` (the public reads: `/clip/<id>` and `GET /api/clips/<id>`)
+ * answers null for a banned owner's clip, so a ban takes down the links already shared, not
+ * only the lists. The owner's and the admin's writes read without it, so an admin can still
+ * delete a banned owner's clip.
+ */
+export async function getClip(id: string, o: { hideBanned?: boolean } = {}): Promise<StoredClip | 'gone' | null> {
+  const { rows } = await readQuery<Row & { deleted_at: Date | null; banned: boolean }>(
+    `select ${COLS}, deleted_at,
+            exists (select 1 from community_bans b where b.pubkey = owner_pubkey) as banned
+       from community_clips where id = $1`,
     [id],
   );
   const r = rows[0];
-  if (!r) return null;
+  if (!r || (o.hideBanned && r.banned)) return null;
   return r.deleted_at ? 'gone' : toClip(r);
 }
 
-/** The owner's SAVE. Null when the clip is gone or unknown. */
+/**
+ * The owner's SAVE. Null when the clip is gone or unknown, or the owner is banned: the ban
+ * test is inside the UPDATE, so a ban that lands after the route's own isBanned read still
+ * stops this write (as `updatePlaylist`).
+ */
 export async function updateClip(id: string, p: ClipPatch): Promise<StoredClip | null> {
   const { rows } = await db().query<Row>(
     `update community_clips
         set start_sec = $2, end_sec = $3, title = $4, visibility = $5, owner_name = $6,
             updated_at = greatest(date_trunc('milliseconds', now()), updated_at + interval '1 millisecond')
       where id = $1 and deleted_at is null
+        and not exists (select 1 from community_bans b where b.pubkey = community_clips.owner_pubkey)
       returning ${COLS}`,
     [id, p.startSec, p.endSec, p.title, p.visibility, p.ownerName],
   );

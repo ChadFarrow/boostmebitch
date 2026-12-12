@@ -80,6 +80,11 @@ check('patch past stored duration', P({ startSec: 590, endSec: 610, title: '', v
 check('patch nsec title', P({ startSec: 1, endSec: 2, title: nsec, visibility: 'public' }).problems?.includes('title-secret'));
 
 check('clipTimeProblems: valid', clipTimeProblems(0, 30, null).length === 0);
+// A hostile 1e9 overflows numeric(10,2) and answered 500; the cap answers 400 (PR #892 review).
+check('a start past CLIP_TIME_MAX_SEC is refused', clipTimeProblems(1e9, 1e9 + 30, null).includes('start'));
+check('an end past CLIP_TIME_MAX_SEC is refused', clipTimeProblems(9_999_990, 1e9, null).includes('end'));
+check('a huge duration reads as unknown', (() => { const r = V(base({ durationSec: 1e12 })); return r.ok && r.draft.durationSec === null; })());
+check('the server-only episode problem has a line', /Podcast Index/.test(clipProblemLine('episode')));
 check('label 0:54', clipTimeLabel(54) === '0:54');
 check('label 12:04', clipTimeLabel(724) === '12:04');
 check('label 1:02:03', clipTimeLabel(3723) === '1:02:03');
