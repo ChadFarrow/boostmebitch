@@ -86,3 +86,34 @@ create table if not exists demu_hides (
   hidden_at timestamptz not null default now(),
   primary key (kind, key)
 );
+
+-- Listener clips (lib/community/clip-store.ts, docs/feeds.md "Clips"). A clip is a REFERENCE:
+-- the episode's own feed and item guid, the enclosure it was made against, and a start and an
+-- end. No audio is stored. `/clip/<id>` is a permanent public address, so an id is never reused:
+-- a delete sets deleted_at and keeps the row.
+create table if not exists community_clips (
+  id text primary key,
+  owner_pubkey text not null,
+  owner_name text not null default '',
+  feed_guid text not null,
+  item_guid text not null,
+  feed_id bigint,
+  item_id bigint,
+  enclosure_url text not null,
+  duration_sec numeric(10,2),
+  start_sec numeric(10,2) not null,
+  end_sec numeric(10,2) not null,
+  title text not null default '',
+  visibility text not null default 'public',
+  snapshot jsonb not null,
+  created_at timestamptz not null default date_trunc('milliseconds', now()),
+  updated_at timestamptz not null default date_trunc('milliseconds', now()),
+  deleted_at timestamptz,
+  deleted_by text
+);
+create index if not exists community_clips_item_idx
+  on community_clips (item_guid, created_at desc) where deleted_at is null and visibility = 'public';
+create index if not exists community_clips_feed_idx
+  on community_clips (feed_guid, created_at desc) where deleted_at is null and visibility = 'public';
+create index if not exists community_clips_owner_idx
+  on community_clips (owner_pubkey, created_at desc) where deleted_at is null;

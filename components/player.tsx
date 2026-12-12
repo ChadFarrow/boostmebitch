@@ -13,8 +13,9 @@ import { dropRefusedPlaybackRate, isKnownGoneFile, isMusicItem, resolvePlaybackR
 import { markDeliberateSeek, seekedRecently } from '@/lib/resume-position';
 import { storage } from '@/lib/storage';
 import { useMediaSession } from './player/use-media-session';
+import { useClipStop } from './player/use-clip-stop';
 import { useResumePosition } from './player/use-resume-position';
-import { armStartSeek } from './player/start-seek';
+import { armStartSeek, type StartSeek } from './player/start-seek';
 import { usePlayHistory } from './player/use-play-history';
 import { useNowPlaying } from './player/use-now-playing';
 import { useShowSpeed } from './player/use-show-speed';
@@ -503,6 +504,10 @@ export function Player() {
    * stream (measured 2026-12-05, zap.stream), so there the try finds no
    * window and changes nothing: detected on `seekable`, never on the browser.
    */
+  /** Each element's pending start seek (`armStartSeek`), so a `requestSeek` made before
+   *  it lands retargets it rather than losing to it. Spent ones answer `false`. */
+  const startSeekA = useRef<StartSeek | null>(null);
+  const startSeekV = useRef<StartSeek | null>(null);
   const liveSeekArmed = useRef(false);
   const deepenNativeLiveStart = (el: HTMLMediaElement) => {
     if (!liveSeekArmed.current || !isLiveRef.current || !isHlsRef.current || hls.current) return;
@@ -912,6 +917,7 @@ export function Player() {
       // Why the seek waits for the element to play, and is checked more than
       // once: `armStartSeek`. The audio branch below arms the same helper.
       const doneSeeking = armStartSeek(el, startAt, 'v');
+      startSeekV.current = doneSeeking;
 
       // A plain progressive video (mp4/webm) — an alternateEnclosure rendition —
       // plays natively; only HLS needs hls.js. isHlsUrl(url) distinguishes them.
@@ -1222,7 +1228,9 @@ export function Player() {
       // ever a download's bytes (`localSrcRef`).
       setPlaySource({ key: playSourceKey(episode), kind: src.startsWith('blob:') ? 'local' : 'network' });
       el.src = src;
-      doneSeeking = armStartSeek(el, startAt, 'a');
+      const armed = armStartSeek(el, startAt, 'a');
+      startSeekA.current = armed;
+      doneSeeking = armed;
       if (isPlayingRef.current) {
         primePlaybackAudioSession();
         el.play().catch(pauseIfStillCurrent(el, epKey(episode)));
@@ -1443,7 +1451,9 @@ export function Player() {
     markDeliberateSeek(); // `requestSeek` only ever comes from a control.
     lastGoodPos.current = seekReq.t; // and the baseline moves with it — see `seekMedia`.
     restoreTries.current = 0;
-    el.currentTime = seekReq.t;
+    // A start seek still waiting for `play` takes the new place as its target (see
+    // `StartSeek`); otherwise the element seeks now.
+    if (!(isVideoRef.current ? startSeekV : startSeekA).current?.retarget(seekReq.t)) el.currentTime = seekReq.t;
     lastTick.current = Math.floor(seekReq.t);
     setPosition(seekReq.t);
   }, [seekReq]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -1839,6 +1849,7 @@ export function Player() {
 
   // Saves where each episode was left, so the next play() of it resumes there.
   // See ./player/use-resume-position and lib/resume-position.ts.
+  useClipStop({ audio, video, isVideoRef });
   useResumePosition({ audio, video, isVideoRef, pendingLocalSrc });
 
   // Plays each podcast at the speed last chosen for it. Subscribes before the

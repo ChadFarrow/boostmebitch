@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect } from 'react';
-import { useApp } from '@/lib/store';
+import { useApp, clipHolds } from '@/lib/store';
 import { canResume } from '@/lib/resume-position';
 import { epKey, listenStep, PLAY_HISTORY_LISTEN_SEC } from '@/lib/util';
 
@@ -43,6 +43,8 @@ export function usePlayHistory(): void {
       }
       // Both ticks playing: a position that moved while paused is a scrub.
       if (recorded || !s.current || !s.isPlaying || !prev.isPlaying) return;
+      // A clip is not a listen of the episode (docs/feeds.md, "Clips").
+      if (clipHolds(s.clip, s.current.episode)) return;
       if (s.positionSec === prev.positionSec) return;
       counted += listenStep(prev.positionSec, s.positionSec);
       if (counted < PLAY_HISTORY_LISTEN_SEC) return;

@@ -1,4 +1,5 @@
 'use client';
+import { CLIPS_ON } from '@/lib/clips-flag';
 import { useEffect, useRef, useState, useCallback, type ReactNode } from 'react';
 import { useMenuKeys } from '../use-menu-keys';
 import { usePathname, useRouter } from 'next/navigation';
@@ -713,6 +714,8 @@ export function AccountMenu({
                 />
                 <MenuRow id="fav-privacy" glyph="◐" label="Who can see them" value={favModeValue} onClick={openFavSettings} />
                 <MenuRow id="fav-tools" glyph="⇅" label="Backup, restore, OPML" onClick={openFavSettings} />
+                {/* Alpha only (NEXT_PUBLIC_CLIPS): the listener's own clips, link-only ones too. */}
+                {CLIPS_ON && <MenuRow id="my-clips" glyph="✂" label="My clips" onClick={() => goTo('/podcasts/clips')} />}
                 <p className="text-[11px] uppercase tracking-widest text-muted mt-3 mb-1">Account</p>
                 <MenuRow
                   id="posting"
