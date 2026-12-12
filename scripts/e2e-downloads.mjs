@@ -34,6 +34,7 @@
 // profile, so the new one exited and the assertions quietly attached to the OLD
 // browser's storage. Nothing can attach to a port this run did not choose.
 import { MINI_BAR, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { storedFiles } from './dl-storage.mjs';
 
 const APP = process.env.APP_URL ?? 'http://127.0.0.1:3000';
 
@@ -165,7 +166,7 @@ section('4. Both cache buckets exist under their exact names');
 // 10 looked for an h3 row and a `Download` button on it, found neither, and
 // failed 13 checks without a download ever starting — reading as a broken
 // downloads feature.
-const ROWS = `[...document.querySelectorAll('li')].filter((li) => li.querySelector('button[aria-label="Play"], button[aria-label="Pause"], button[aria-label^="More actions for "]'))`;
+const ROWS = `[...document.querySelectorAll('li')].filter((li) => li.querySelector('button[data-row-play][aria-label^="Play "], button[data-row-play][aria-label^="Pause "], button[aria-label^="More actions for "]'))`;
 const ROW_MENU = (i) => `${ROWS}[${i}]?.querySelector('button[aria-label^="More actions for "]')`;
 const OPEN_MENU = `document.querySelector('[role="menu"]')`;
 // The idle tile's name; "Download of … failed" also starts with "Download ".
@@ -256,12 +257,12 @@ if (process.env.E2E_DOWNLOADS_FULL === '1') {
     check('a row\'s ⋯ menu offers DOWNLOAD, and it starts', await downloadFirstOffered(), true);
     check('the row says it is downloaded', await waitDownloaded(), true);
     check('the button reached its downloaded state', await downloadedRowMenuSaysRemove(), true);
+    // The bytes are PARTS in IndexedDB since PR 3 of #821 (scripts/dl-storage.mjs
+    // reads either store, by name), so the count is of stored FILES.
+    const files = (await js(storedFiles({ hash: false })))?.files ?? [];
     record = await js(`
       (async () => {
-        const cache = await caches.open('bmb-downloads-v1');
-        const keys = (await cache.keys()).map(r => r.url);
-        const hit = keys.length ? await cache.match(keys[0]) : null;
-        const blob = hit ? await hit.blob() : null;
+        const files = ${JSON.stringify(files)};
         const recs = await new Promise((resolve) => {
           const req = indexedDB.open('BmbDownloadsDB');
           req.onsuccess = () => {
@@ -275,11 +276,12 @@ if (process.env.E2E_DOWNLOADS_FULL === '1') {
           // Reported, not just compared: a storage assertion that fails without
           // saying WHAT it saw sends the next reader guessing at whether the
           // record, the bytes or the key was the missing half.
-          cacheKeys: keys.length,
+          files: files.length,
+          store: files[0]?.store ?? null,
           records: recs.length,
-          keyIsEnclosureUrl: !!r && keys.includes(r.key),
-          bytesMatchRecord: !!blob && !!r && blob.size === r.sizeBytes,
-          type: blob?.type ?? null,
+          keyIsEnclosureUrl: !!r && files.some((f) => f.key === r.key),
+          bytesMatchRecord: !!files[0] && !!r && files[0].size === r.sizeBytes,
+          type: files[0]?.type ?? null,
           hasValue: !!r?.value,
           hasFeedGuid: !!r?.feedGuid,
           // The id it was LISTED under, never the feed id: see downloadEpisodeId.
@@ -290,8 +292,8 @@ if (process.env.E2E_DOWNLOADS_FULL === '1') {
     // The value block is the deliberate divergence from StableKraft, which
     // stores none — so a track played from its downloads page has no recipients
     // and cannot be boosted correctly.
-    check('stored under its enclosure URL, bytes match, value block kept', record, {
-      cacheKeys: 1, records: 1,
+    check('stored as parts under its enclosure URL, bytes match, value block kept', record, {
+      files: 1, store: 'parts', records: 1,
       keyIsEnclosureUrl: true, bytesMatchRecord: true, type: 'audio/mpeg', hasValue: true, hasFeedGuid: true,
       episodeIdKept: true,
     });
@@ -317,8 +319,13 @@ if (process.env.E2E_DOWNLOADS_FULL === '1') {
     check('audio.src is a blob: URL the decoder read', played, { isBlob: true, decoded: true });
 
     // iOS drops an origin's bytes without touching IndexedDB. This is that exact
-    // split state, produced deliberately.
-    await js(`(async () => { const c = await caches.open('bmb-downloads-v1'); for (const r of await c.keys()) await c.delete(r); return true; })()`);
+    // split state, produced deliberately: the record stays, its bytes go —
+    // wherever they were (the parts database closes the app's connection on
+    // `versionchange`, so the delete is not blocked).
+    await js(`(async () => {
+      const c = await caches.open('bmb-downloads-v1'); for (const r of await c.keys()) await c.delete(r);
+      await new Promise((r) => { const d = indexedDB.deleteDatabase('BmbDownloadPartsDB'); d.onsuccess = d.onerror = d.onblocked = () => r(); });
+      return true; })()`);
     await send('Page.navigate', { url: `${APP}/?podcast=${GUID}` });
     await wait(14000);
     await js(play);
@@ -368,8 +375,11 @@ section('8. /downloads and the dock, at a real phone viewport');
       };
     })()
   `);
-  check('five tabs, all clearing 24px, Downloads current, no overflow at 390px', page,
-    { heading: 'Downloads', tabs: 5, smallestTab: 56, current: 'Downloads', overflow: 0 });
+  // Since the Saved pages (2026-12-08) there is no Library tab: /downloads is
+  // reached from Music › Saved and Podcasts › Saved, and lights no tab; the
+  // page's own switch marks Downloaded (e2e:layout).
+  check('five tabs, all clearing 24px, no tab current, no overflow at 390px', page,
+    { heading: 'Downloads', tabs: 5, smallestTab: 56, current: null, overflow: 0 });
 
   // "Nothing downloaded yet" is a CLAIM about the listener's library, and it may
   // only be made once the read has answered — see `downloadManager.ready()`.
@@ -394,7 +404,8 @@ if (process.env.E2E_DOWNLOADS_FULL === '1') {
         return {
           rows: document.querySelectorAll('ul li').length,
           saysSize: /[0-9]+ (MB|GB)/.test(document.querySelector('h1')?.nextElementSibling?.textContent ?? ''),
-          saysDevice: [...document.querySelectorAll('p')].some(p => /used on this device/.test(p.textContent)),
+          // The quota is named as the browser's LIMIT, never as free space.
+          saysDevice: [...document.querySelectorAll('p')].some(p => /stored by this site\. This browser lets it keep up to .*the device can fill up first/.test(p.textContent)),
           // Eviction is expected on iOS rather than exceptional, so the page
           // says so before it happens.
           saysEviction: [...document.querySelectorAll('p')].some(p => /remove downloads to free space/.test(p.textContent)),
@@ -527,8 +538,8 @@ if (process.env.E2E_DOWNLOADS_FULL === '1') {
     const moved = await js(`(() => {
       const dl = ${DOWNLOADED_ROW};
       const other = ${ROWS}.find((li) => li !== dl && !/LIVE|UPCOMING|PENDING/i.test(li.textContent || '')
-        && li.querySelector('button[aria-label="Play"]:not([disabled])'));
-      other?.querySelector('button[aria-label="Play"]').click();
+        && li.querySelector('button[data-row-play][aria-label^="Play "]:not([disabled])'));
+      other?.querySelector('button[data-row-play][aria-label^="Play "]').click();
       return !!other;
     })()`);
     check('another episode takes the player first', moved, true);
@@ -701,22 +712,25 @@ section('11. The service worker: offline launch, and cleanup that spares downloa
   const freshShell = await js(`
     (async () => {
       await navigator.serviceWorker.ready;
-      let shell = false, downloads = false;
+      let shell = false, downloads = false, saved = false;
       for (const n of await caches.keys()) {
         if (!n.startsWith('bmb-sw-pages-')) continue;
         const c = await caches.open(n);
         if (await c.match('/')) shell = true;
         if (await c.match('/downloads')) downloads = true;
+        if (await c.match('/podcasts/saved')) saved = true;
       }
-      return { shell, downloads };
+      return { shell, downloads, saved };
     })()
   `);
   // Both, and `/downloads` for its own reason: it is the route whose purpose is
   // to work without a network, and a client-side tab change that loses its RSC
   // fetch falls back to a real navigation, which must land on that route's own
-  // document rather than on the shell.
-  check('a first load leaves both precached documents behind',
-    freshShell, { shell: true, downloads: true });
+  // document rather than on the shell. `/podcasts/saved` since the Saved pages
+  // (2026-12-08): it is where the Podcasts tab goes offline, with DOWNLOADED
+  // first (e2e:layout §8 checks the other precached documents).
+  check('a first load leaves the precached documents behind',
+    freshShell, { shell: true, downloads: true, saved: true });
 
   await send('Network.enable');
   // Empty the browser's own disk cache first, or this grades Chrome. Cutting
@@ -729,7 +743,9 @@ section('11. The service worker: offline launch, and cleanup that spares downloa
   const coldLaunch = await js(`
     (() => ({
       hasDock: !!document.querySelector('nav[aria-label="Main"]'),
-      reactMounted: !!document.querySelector('nav[aria-label="Main"] a[href="/downloads"]'),
+      // The dock's OFFLINE target: only a mounted app that read navigator.onLine
+      // points Podcasts at Saved (it was Library at /downloads until 2026-12-08).
+      reactMounted: !!document.querySelector('nav[aria-label="Main"] a[href="/podcasts/saved"]'),
     }))()
   `);
   check('...and that shell boots the app with the network cut',
@@ -753,21 +769,22 @@ section('11. The service worker: offline launch, and cleanup that spares downloa
           if (!(u.pathname === '/' && !u.search)) await c.delete(req);
         }
       }
-      // ...and drop the /downloads ROUTE CHUNK. Chrome prefetches every dock
-      // <Link> on the first load, so its chunk and payload are already in these
-      // caches and the tap works on them. A phone that never prefetched has
-      // neither, and then the tap needs a network nobody has.
+      // ...and drop the /podcasts/saved ROUTE CHUNK (the offline Podcasts
+      // tab's page; /downloads until the Library tab went). Chrome prefetches
+      // every dock <Link> on the first load, so its chunk and payload are
+      // already in these caches and the tap works on them. A phone that never
+      // prefetched has neither, and then the tap needs a network nobody has.
       for (const n of await caches.keys()) {
         if (!n.startsWith('bmb-sw-static-')) continue;
         const c = await caches.open(n);
         for (const req of await c.keys()) {
-          if (req.url.includes('/downloads/')) await c.delete(req);
+          if (req.url.includes('/podcasts/saved/')) await c.delete(req);
         }
       }
       return true;
     })()
   `);
-  await js(`document.querySelector('nav[aria-label="Main"] a[href="/downloads"]')?.click(); true`);
+  await js(`document.querySelector('nav[aria-label="Main"] a[href="/podcasts/saved"]')?.click(); true`);
   await wait(5000);
   const tabHop = await js(`
     (() => ({
@@ -781,8 +798,8 @@ section('11. The service worker: offline launch, and cleanup that spares downloa
   // report could not be reproduced on this machine. It is kept because the
   // invariant is real and a future change that breaks it on a warm profile too
   // should not pass silently.
-  check('the Downloads tab opens with the network cut',
-    tabHop, { path: '/downloads', heading: 'Downloads' });
+  check('the Podcasts tab opens Saved with the network cut',
+    tabHop, { path: '/podcasts/saved', heading: 'saved.' });
 
   await send('Page.navigate', { url: `${APP}/?podcast=never-cached-guid` });
   await wait(8000);
@@ -817,7 +834,9 @@ section('11. The service worker: offline launch, and cleanup that spares downloa
     (() => ({
       title: document.title.slice(0, 30),
       hasDock: !!document.querySelector('nav[aria-label="Main"]'),
-      reactMounted: !!document.querySelector('nav[aria-label="Main"] a[href="/downloads"]'),
+      // The dock's OFFLINE target: only a mounted app that read navigator.onLine
+      // points Podcasts at Saved (it was Library at /downloads until 2026-12-08).
+      reactMounted: !!document.querySelector('nav[aria-label="Main"] a[href="/podcasts/saved"]'),
     }))()
   `);
   check('the app still boots with the network cut, dock and all',
@@ -1073,7 +1092,7 @@ console.log(`\n13. A PANE THAT CANNOT LOAD COSTS THE PANE, NOT PLAYBACK`);
   const post = await p3.js(`(() => { const a = document.querySelector('audio');
     return { audio: a ? { t: a.currentTime, paused: a.paused } : null,
              bar: !!document.querySelector(${JSON.stringify(MINI_BAR)}),
-             expanded: !!document.querySelector('button[aria-label="Back"]'),
+             expanded: !!document.querySelector('button[aria-label="Close fullscreen player"]'),
              says: /could not load/i.test(document.body.innerText) }; })()`);
 
   check('a lazy pane chunk really did fail to load', caught.length > 0, true);
@@ -1283,6 +1302,271 @@ console.log(`\n15. DELETE AFTER PLAYING: OFF BY DEFAULT, PODCASTS ONLY, UNKNOWN 
   check('turning it OFF removes the key', await p5.js(`localStorage.getItem('bmb:dl_delete_played')`), null);
   check('no uncaught exceptions in the delete-after-playing browser', ex5, []);
   await p5.close();
+}
+
+// ---------------------------------------------------------------------------
+console.log(`\n16. A DOWNLOAD STORED AS PARTS: IT PLAYS, A BROKEN ONE STREAMS, EVERY DELETE TAKES ITS PARTS`);
+// ---------------------------------------------------------------------------
+// PR 2 of the plan in #821 (docs/downloads.md, "A download stored as parts").
+// The parts are seeded here by the browser's own IndexedDB API under the exact
+// names, as every section above seeds the Cache API — so the broken, refused
+// and orphaned shapes can be made on purpose (the writer, PR 3, is driven by
+// e2e:audiopieces, e2e:storagefull, e2e:slowdl and e2e:dlmemory):
+// `BmbDownloadPartsDB` v1, store `parts` keyed by [key, run, index].
+// The database itself must be the APP's: the sweep opens it 15 s after the
+// first good library read, and this section waits for that before it writes.
+{
+  const { page: p6 } = await launchChrome({ name: 'downloads-parts', autoplay: true, args: ['--window-size=1200,900'] });
+  const ex6 = [];
+  p6.on((m) => { if (m.method === 'Runtime.exceptionThrown') ex6.push(m.params.exceptionDetails?.exception?.description ?? ''); });
+  // The refused file's ENCLOSURE is served, through CDP, so its fallback can be
+  // seen to PLAY: a 120 s WAV, with byte ranges. Every other host stays unreachable.
+  const STREAM = (() => {
+    const n = 120 * 8000, b = Buffer.alloc(44 + n * 2);
+    b.write('RIFF', 0); b.writeUInt32LE(36 + n * 2, 4); b.write('WAVE', 8); b.write('fmt ', 12);
+    b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22); b.writeUInt32LE(8000, 24);
+    b.writeUInt32LE(16000, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34); b.write('data', 36); b.writeUInt32LE(n * 2, 40);
+    for (let i = 0; i < n; i++) b.writeInt16LE(((i * 53) % 1800) - 900, 44 + i * 2);
+    return b;
+  })();
+  p6.on((m) => {
+    if (m.method !== 'Fetch.requestPaused') return;
+    const range = /bytes=(\d+)-(\d*)/.exec(Object.entries(m.params.request.headers ?? {}).find(([k]) => k.toLowerCase() === 'range')?.[1] ?? '');
+    const s0 = range ? +range[1] : 0;
+    const e0 = range && range[2] ? Math.min(+range[2], STREAM.length - 1) : STREAM.length - 1;
+    const headers = [
+      { name: 'Content-Type', value: 'audio/wav' }, { name: 'Accept-Ranges', value: 'bytes' },
+      { name: 'Access-Control-Allow-Origin', value: '*' }, { name: 'Content-Length', value: String(e0 - s0 + 1) },
+      ...(range ? [{ name: 'Content-Range', value: `bytes ${s0}-${e0}/${STREAM.length}` }] : []),
+    ];
+    void p6.send('Fetch.fulfillRequest', {
+      requestId: m.params.requestId, responseCode: range ? 206 : 200, responseHeaders: headers,
+      body: STREAM.subarray(s0, e0 + 1).toString('base64'),
+    });
+  });
+  await p6.send('Page.enable'); await p6.send('Runtime.enable');
+  await p6.send('Fetch.enable', { patterns: [{ urlPattern: '*://example.invalid/parts-refused.wav*' }] });
+  await p6.send('Page.navigate', { url: `${APP}/downloads` });
+  await wait(3000);
+
+  const made = await p6.until(`indexedDB.databases().then((l) => l.some((d) => d.name === 'BmbDownloadPartsDB'))`, 30000, 500);
+  check('the app creates BmbDownloadPartsDB itself (the sweep, after the first good read)', made, true);
+  const partsSchema = await p6.js(`new Promise((resolve) => {
+    const r = indexedDB.open('BmbDownloadPartsDB');
+    r.onsuccess = () => {
+      const db = r.result;
+      const names = [...db.objectStoreNames].sort();
+      const shape = (n) => { if (!names.includes(n)) return null; const s = db.transaction(n).objectStore(n); return { keyPath: s.keyPath, indexes: [...s.indexNames] }; };
+      const out = { version: db.version, names, parts: shape('parts'), partials: shape('partials') };
+      db.close();
+      resolve(out);
+    };
+    r.onerror = () => resolve({ error: String(r.error) });
+  })`);
+  check('...at v1, two stores, the parts keyed by [key, run, index], no index anywhere', partsSchema, {
+    version: 1, names: ['partials', 'parts'],
+    parts: { keyPath: ['key', 'run', 'index'], indexes: [] },
+    partials: { keyPath: 'key', indexes: [] },
+  });
+
+  const OLD = { url: 'https://example.invalid/parts-old.wav', guid: 'e2e-parts-old', title: 'Parts Old Way', feed: 'e2e-parts-old-feed' };
+  const GOOD = { url: 'https://example.invalid/parts-good.wav', guid: 'e2e-parts-good', title: 'Parts Good', feed: 'e2e-parts-good-feed' };
+  const BROKEN = { url: 'https://example.invalid/parts-broken.wav', guid: 'e2e-parts-broken', title: 'Parts Broken', feed: 'e2e-parts-broken-feed' };
+  const REFUSED = { url: 'https://example.invalid/parts-refused.wav', guid: 'e2e-parts-refused', title: 'Parts Refused', feed: 'e2e-parts-refused-feed' };
+  const HOUR = 60 * 60 * 1000;
+  // Shared by the seed and the checks below: open by name, never through the app.
+  const IDB = `
+    const openDb = (name) => new Promise((res, rej) => { const r = indexedDB.open(name); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+    const all = (db, store, range) => new Promise((res, rej) => { const q = db.transaction(store).objectStore(store).getAll(range); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); });
+    const put = (db, store, rows) => new Promise((res, rej) => { const tx = db.transaction(store, 'readwrite'); for (const r of rows) tx.objectStore(store).put(r); tx.oncomplete = res; tx.onerror = () => rej(tx.error); });
+    const sum = async (blob) => { const b = new Uint8Array(await blob.arrayBuffer()); let h = 0; for (let i = 0; i < b.length; i++) h = (h * 31 + b[i]) >>> 0; return h; };
+  `;
+  const seeded = await p6.js(`(async () => {
+    ${IDB}
+    // A 60 s WAV whose samples are not all alike, so parts joined in the wrong
+    // order cannot sum to the same checksum.
+    const wav = (sec, rate = 8000) => {
+      const n = sec * rate, buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf);
+      const w = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+      w(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); w(8, 'WAVE'); w(12, 'fmt ');
+      v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+      v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true);
+      v.setUint16(34, 16, true); w(36, 'data'); v.setUint32(40, n * 2, true);
+      for (let i = 0; i < n; i++) v.setInt16(44 + i * 2, ((i * 37) % 2000) - 1000, true);
+      return new Blob([buf], { type: 'audio/wav' });
+    };
+    const cut = (blob, key, run, sizes, writtenAt) => {
+      const rows = []; let start = 0;
+      sizes.forEach((bytes, index) => { rows.push({ key, run, index, start, bytes, blob: blob.slice(start, start + bytes), writtenAt }); start += bytes; });
+      return rows;
+    };
+    const now = Date.now();
+    const file = wav(60);
+    const size = file.size;
+    const three = [400000, 400000, size - 800000];
+    const parts = await openDb('BmbDownloadPartsDB');
+    const recs = await openDb('BmbDownloadsDB');
+    const cache = await caches.open('bmb-downloads-v1');
+    // Stored under a HOSTILE host type, as the Cache path kept a direct
+    // download's raw content-type before #824: the reader must re-type it.
+    await cache.put(${JSON.stringify(OLD.url)}, new Response(file, { headers: { 'content-type': 'text/html' } }));
+    await put(parts, 'parts', [
+      ...cut(file, ${JSON.stringify(GOOD.url)}, 'run-good', three, now - 2 * ${HOUR}),
+      // Two orphan runs of the same file: one quiet for two hours, one written a moment ago.
+      ...cut(file, ${JSON.stringify(GOOD.url)}, 'run-old', [400000, 400000], now - 2 * ${HOUR}),
+      ...cut(file, ${JSON.stringify(GOOD.url)}, 'run-young', [400000], now),
+      // The middle part is missing.
+      ...cut(file, ${JSON.stringify(BROKEN.url)}, 'run-b', three, now).filter((p) => p.index !== 1),
+      // Whole, and not audio: the element refuses it.
+      ...cut(new Blob([new Uint8Array(size).fill(7)], { type: 'audio/wav' }), ${JSON.stringify(REFUSED.url)}, 'run-r', three, now),
+    ]);
+    await put(parts, 'partials', [{ key: 'https://example.invalid/parts-partial.wav', run: 'run-p' }]);
+    let t = 1;
+    const rec = (e, extra) => ({
+      key: e.url, enclosureUrl: e.url, enclosureType: 'audio/wav', sizeBytes: size,
+      createdAt: t++, itemGuid: e.guid, feedGuid: e.feed, feedId: 434300 + t,
+      episodeId: 930000000 + t, title: e.title, feedTitle: e.title + ' Show', duration: 60, feedMedium: '', ...extra,
+    });
+    await put(recs, 'downloads', [
+      rec(${JSON.stringify(OLD)}, {}),
+      rec(${JSON.stringify(GOOD)}, { store: 'parts', partsRun: 'run-good', storedType: 'audio/wav' }),
+      rec(${JSON.stringify(BROKEN)}, { store: 'parts', partsRun: 'run-b', storedType: 'audio/wav' }),
+      rec(${JSON.stringify(REFUSED)}, { store: 'parts', partsRun: 'run-r', storedType: 'audio/wav' }),
+    ]);
+    parts.close(); recs.close();
+    return { size, sum: await sum(file) };
+  })()`);
+  check('four downloads seeded: one the old way, three as parts', typeof seeded?.sum, 'number');
+
+  await p6.send('Page.navigate', { url: `${APP}/downloads` });
+  let loadedAt = Date.now();
+  await p6.until(`!!document.querySelector('button[aria-label="Play ${GOOD.title}"]')`, 15000);
+
+  const stored = (url) => p6.js(`(async () => {
+    ${IDB}
+    const recs = await openDb('BmbDownloadsDB');
+    const parts = await openDb('BmbDownloadPartsDB');
+    const rec = (await all(recs, 'downloads')).some((r) => r.key === ${JSON.stringify(url)});
+    const runs = [...new Set((await all(parts, 'parts', IDBKeyRange.bound([${JSON.stringify(url)}], [${JSON.stringify(url)}, []]))).map((p) => p.run + ':' + p.index))].sort();
+    recs.close(); parts.close();
+    return { rec, parts: runs };
+  })()`);
+  const press = (title) => p6.js(`(() => { const b = document.querySelector('button[aria-label="Play ${title}"]'); b && b.click(); return !!b; })()`);
+  const el = () => p6.js(`(() => { const a = document.querySelector('audio'); return a ? { src: a.src, blob: a.src.startsWith('blob:'), t: a.currentTime, d: a.duration, paused: a.paused, err: a.error ? a.error.code : null } : null; })()`);
+
+  check('the old-way download has a Play control', await press(OLD.title), true);
+  check('...and plays from local bytes, all 60 s of it',
+    await p6.until(`(() => { const a = document.querySelector('audio'); return !!a && a.src.startsWith('blob:') && !a.paused && a.duration > 59; })()`, 10000), true);
+  // The URL is this origin's: a stored `text/html` must never come back as one
+  // (`blobMediaType` in getObjectUrl); the feed's enclosure type replaces it.
+  check('...as the feed\'s audio type, never the stored text/html',
+    await p6.js(`fetch(document.querySelector('audio').src).then((r) => r.blob()).then((b) => b.type).catch((e) => String(e))`), 'audio/wav');
+
+  check('the parts download has a Play control', await press(GOOD.title), true);
+  check('...and plays from local bytes, all 60 s of it',
+    await p6.until(`(() => { const a = document.querySelector('audio'); return !!a && a.src.startsWith('blob:') && !a.paused && a.duration > 59 && a.currentTime < 30; })()`, 10000), true);
+  // One retry, LOGGED: twice (PR 2 and PR 3 of #821) this `fetch` of the
+  // playing blob: URL failed ("Failed to fetch") with another heavy Chrome
+  // running beside this one, while the element went on reading the same parts.
+  // 240 reads during deletes in one store did not fail (2026-12-06), so the
+  // sweep is not the cause. Alone it has never failed.
+  const readJoined = () => p6.js(`(async () => { ${IDB} try { const b = await (await fetch(document.querySelector('audio').src)).blob(); return { size: b.size, type: b.type, sum: await sum(b) }; } catch (e) { return { error: String(e), src: document.querySelector('audio')?.src }; } })()`);
+  let joined = await readJoined();
+  if (joined?.error) {
+    console.log(`  (the join read failed once and is retried: ${joined.error})`);
+    await wait(1000);
+    joined = await readJoined();
+  }
+  check('...its three parts join to the very file, in order, with the stored type', joined, { size: seeded?.size, type: 'audio/wav', sum: seeded?.sum });
+  // The last part starts at byte 800,000: (800000 - 44) / 16000 = 49.997 s.
+  await p6.js(`(() => { document.querySelector('audio').currentTime = 55; return true; })()`);
+  const inLast = await p6.until(`(() => { const a = document.querySelector('audio'); return a.currentTime > 56 && !a.paused && !a.error; })()`, 6000);
+  check('...and a seek into its LAST part plays on', inLast, true);
+
+  check('a parts download with a missing part has a Play control', await press(BROKEN.title), true);
+  await p6.until(`(() => { const a = document.querySelector('audio'); return !!a && a.src === ${JSON.stringify(BROKEN.url)}; })()`, 10000);
+  check('...streams instead (the enclosure, not a blob)', (await el())?.src, BROKEN.url);
+  await wait(500);
+  check('...and is forgotten: no record, no part left', await stored(BROKEN.url), { rec: false, parts: [] });
+
+  // On a FRESH page with an EMPTY player, at phone width: the fault below
+  // needs an element that holds no source when the press runs `play()`. So the
+  // page must not reopen the last episode (`bmb:now_playing`): it reopens the
+  // dead stream above, and a press after a dead item is refused at once, before
+  // the download's source attaches — an older fault of its own, not this one.
+  await p6.js(`(localStorage.removeItem('bmb:now_playing'), true)`);
+  await p6.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
+  await p6.send('Page.navigate', { url: `${APP}/downloads` });
+  loadedAt = Date.now();
+  await p6.until(`!!document.querySelector('button[aria-label="Play ${REFUSED.title}"]')`, 15000);
+  check('the player is empty before the press', await p6.js(`!document.querySelector('audio')`), true);
+  check('a parts download the element refuses has a Play control', await press(REFUSED.title), true);
+  const fellBack = await p6.until(`(() => { const a = document.querySelector('audio'); return !!a && a.src === ${JSON.stringify(REFUSED.url)}; })()`, 10000);
+  check('...streams instead, once refused', fellBack, true);
+  // The refused file's own play() calls are rejected AFTER the fallback parked
+  // the element. The one made before its bytes attached saw an empty element,
+  // and once read as current and paused the store: the stream sat at 0:00
+  // under ▶ (`pauseIfStillCurrent`).
+  const streams = await p6.until(`(() => { const a = document.querySelector('audio'); return !!a && a.src === ${JSON.stringify(REFUSED.url)} && !a.paused && a.currentTime > 1; })()`, 10000);
+  check('...and the stream PLAYS: the refused file\'s play() calls do not pause it', streams, true);
+  if (!streams) {
+    console.log('         element:', JSON.stringify(await el()));
+    console.log('         playback log, last 30 lines:');
+    for (const l of JSON.parse((await p6.js(`localStorage.getItem('bmb:plog:device') || '[]'`)) || '[]').slice(-30)) console.log('           ' + l);
+  }
+  await p6.js(`(() => { const a = document.querySelector('audio'); a && a.pause(); return true; })()`);
+  await p6.send('Emulation.clearDeviceMetricsOverride');
+  const plog = await p6.js(`localStorage.getItem('bmb:plog:device') || ''`);
+  check('...and the playback log says why (src.localfail)', /src\.localfail/.test(plog), true);
+  check('...and its download is KEPT for the next play', await stored(REFUSED.url), { rec: true, parts: ['run-r:0', 'run-r:1', 'run-r:2'] });
+
+  // The sweep runs once per page load, 15 s after its first good read.
+  await wait(Math.max(0, loadedAt + 18000 - Date.now()));
+  check('the sweep deleted the run quiet for two hours, and kept the young run and the live one',
+    await stored(GOOD.url), { rec: true, parts: ['run-good:0', 'run-good:1', 'run-good:2', 'run-young:0'] });
+
+  // Delete after playing takes the parts; the element that just played them
+  // still replays (docs/downloads.md, "The bytes go; the playing element does
+  // not notice" — measured here for IndexedDB Blobs).
+  await p6.js(`(() => { document.querySelector('button[role="switch"]').click(); return true; })()`);
+  await wait(300);
+  check('delete after playing is ON', await p6.js(`localStorage.getItem('bmb:dl_delete_played')`), '1');
+  await press(GOOD.title);
+  await p6.until(`(() => { const a = document.querySelector('audio'); return !!a && a.src.startsWith('blob:') && !a.paused && a.duration > 59; })()`, 10000);
+  await p6.js(`(() => { const a = document.querySelector('audio'); a.currentTime = a.duration - 2; return true; })()`);
+  check('the parts download plays to the end', await p6.until(`document.querySelector('audio').ended`, 10000), true);
+  await wait(1500);
+  check('...and its record and EVERY part go', await stored(GOOD.url), { rec: false, parts: [] });
+  const replay = await p6.js(`(async () => {
+    const a = document.querySelector('audio');
+    if (!a.src.startsWith('blob:')) return 'no blob';
+    a.currentTime = 0;
+    try { await a.play(); } catch (e) { return 'play: ' + e.name; }
+    await new Promise((r) => setTimeout(r, 2500));
+    return a.currentTime > 1 && !a.error ? 'replays' : 'stuck at ' + a.currentTime + ' err ' + (a.error && a.error.code);
+  })()`);
+  check('...and the element that played them still replays', replay, 'replays');
+  await p6.js(`(() => { document.querySelector('button[role="switch"]').click(); return true; })()`);
+  await wait(300);
+
+  // DELETE ALL: two presses. Every record, every part, every partials row.
+  await p6.send('Page.navigate', { url: `${APP}/downloads` });
+  await p6.until(`[...document.querySelectorAll('button')].some((x) => /DELETE ALL/.test(x.textContent || ''))`, 15000);
+  await p6.js(`[...document.querySelectorAll('button')].find((x) => /DELETE ALL/.test(x.textContent || ''))?.click(); true`);
+  await wait(400);
+  await p6.js(`[...document.querySelectorAll('button')].find((x) => /REALLY DELETE ALL/.test(x.textContent || ''))?.click(); true`);
+  await wait(2500);
+  const left = await p6.js(`(async () => {
+    ${IDB}
+    const recs = await openDb('BmbDownloadsDB');
+    const parts = await openDb('BmbDownloadPartsDB');
+    const out = { records: (await all(recs, 'downloads')).length, parts: (await all(parts, 'parts')).length, partials: (await all(parts, 'partials')).length };
+    recs.close(); parts.close();
+    return out;
+  })()`);
+  check('DELETE ALL empties the records, the parts and the partials', left, { records: 0, parts: 0, partials: 0 });
+  check('no uncaught exceptions in the parts browser', ex6, []);
+  await p6.close();
 }
 
 check('no uncaught exceptions overall', exceptions, []);

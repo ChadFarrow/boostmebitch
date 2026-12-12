@@ -17,7 +17,9 @@ import { raisesKeyboard } from '@/lib/keyboard-inset';
  *   - a focused control: a button, link, menu item, select or range input
  *     already uses Space/Enter/arrows for its own activation and a seek
  *     slider uses the arrows to scrub, so those keep their meaning;
- *   - an open dialog (`[role="dialog"]`): its focus trap owns the keyboard;
+ *   - an open dialog (`[role="dialog"]`): its focus trap owns the keyboard.
+ *     NOT the fullscreen player (`data-fullscreen-player`), which is a dialog
+ *     too while open (`usePlayerDialog`) and whose keys these ARE;
  *   - a modifier held: ⌘←, Ctrl+Space and friends are the browser's;
  *   - nothing loaded: with no `current` there is nothing to toggle.
  *
@@ -32,7 +34,7 @@ const SKIP_FORWARD_SEC = 30;
 export function focusOwnsKeys(el: Element | null): boolean {
   if (!el || el === document.body) return false;
   if (raisesKeyboard(el)) return true;
-  if (el.closest('[role="dialog"]')) return true;
+  if (el.closest('[role="dialog"]:not([data-fullscreen-player])')) return true;
   if (el instanceof HTMLInputElement) return true; // range, checkbox, radio — all key-driven
   if (el instanceof HTMLSelectElement || el instanceof HTMLButtonElement) return true;
   if (el instanceof HTMLAnchorElement && el.hasAttribute('href')) return true;
@@ -55,7 +57,7 @@ export function usePlayerHotkeys({
     if (!enabled) return;
     function onKey(e: KeyboardEvent) {
       if (e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented) return;
-      if (document.querySelector('[role="dialog"]')) return;
+      if (document.querySelector('[role="dialog"]:not([data-fullscreen-player])')) return;
       if (focusOwnsKeys(document.activeElement)) return;
       switch (e.key) {
         case ' ':
