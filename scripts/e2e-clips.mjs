@@ -70,6 +70,18 @@ await send('Page.addScriptToEvaluateOnNewDocument', {
 });
 await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
 
+// SHOTS_DIR=<dir>: also save phone screenshots of the sheet for a review-gate UI job
+// (docs/testing.md, "Review gate screenshots"): review-screens.mjs cannot open a sheet
+// that needs a playing episode.
+const SHOTS = process.env.SHOTS_DIR;
+const shot = async (name) => {
+  if (!SHOTS) return;
+  const { mkdirSync, writeFileSync } = await import('node:fs');
+  mkdirSync(SHOTS, { recursive: true });
+  const r = await send('Page.captureScreenshot', { format: 'png' });
+  const data = r.result?.data ?? r.data;
+  if (data) writeFileSync(`${SHOTS}/${name}-phone.png`, Buffer.from(data, 'base64'));
+};
 const tap = async (find) => {
   const at = await js(`(() => { const el = ${find}; if (!el) return null; el.scrollIntoView({ block: 'nearest' });
     const r = el.getBoundingClientRect(); return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) }; })()`);
@@ -161,6 +173,7 @@ t.equal('every control is at least 44 x 44', small, []);
 t.ok('no sideways scroll', await js(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`));
 const onScreen = await js(`(() => { const r = ${q('[data-clip-sheet]')}.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight + 1 && r.left >= 0 && r.right <= innerWidth + 1; })()`);
 t.ok('the sheet is wholly on the screen', onScreen);
+await shot('clip-sheet');
 
 // ---------------------------------------------------------------------------
 section('3. Refusals before any request');
@@ -177,6 +190,7 @@ await js(`(() => { const i = ${q('[data-clip-title]')}; const set = Object.getOw
 await wait(200);
 await tap(q('[data-clip-save]'));
 await wait(500);
+await shot('clip-sheet-refusal');
 t.ok('an nsec in the title is refused with words', /secret|key/i.test(await text('[data-clip-problems]')), await text('[data-clip-problems]'));
 t.equal('...and no request left', await js('window.__clipPosts'), 0);
 t.ok('...and the key is not echoed', !(await text('[data-clip-problems]')).includes('nsec1'));
@@ -212,10 +226,13 @@ section('6. A signed-out save asks, then saves with the browser key');
 // ---------------------------------------------------------------------------
 await tap(q('[data-clip-save]'));
 t.ok('SAVE asks "Do you have Nostr?"', await until(`!!document.querySelector('[data-start-choice]')`, 5000));
+await wait(300);
+await shot('clip-start-choice');
 t.ok('...in clip words', /The clip is tied to your Nostr account/.test(await text('[data-start-choice]')), await text('[data-start-choice]'));
 await tap(q('[data-start-guest]'));
 t.ok('I DON\'T HAVE NOSTR saves the clip', await until(`!!document.querySelector('[data-clip-saved]')`, 20000), await text('[data-clip-error]'));
 const url = await text('[data-clip-url]');
+await shot('clip-saved');
 t.ok('...and shows its link /clip/<id>', /\/clip\/[0-9a-z]{10}$/.test(url), url);
 await tap(q('[data-clip-copy]'));
 await wait(300);
