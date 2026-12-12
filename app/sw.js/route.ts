@@ -41,7 +41,17 @@ const OFFLINE_HTML = '<!doctype html><meta charset=utf-8>'
   + '<p>No connection, and this page was not saved.</p>';
 
 self.addEventListener('install', (event) => {
-  // TWO documents are precached, and no more.
+  // NINE documents are precached, and no more: '/', '/downloads',
+  // '/favorites', since the Saved pages (2026-12-08) '/music', '/podcasts',
+  // '/music/saved' and '/podcasts/saved', and since the tab detail routes
+  // (UI review finding 1, 2026-12-08) '/music/view' and '/podcasts/view'
+  // (the reasons are below).
+  //
+  // Each one is the SAME for every visitor, and must stay so: nothing under
+  // app/ reads a cookie or a request header for its HTML. A page that ever put
+  // per-user data in its server HTML would have that data kept here, in a cache
+  // every later visitor on the device is served offline — so a precached path
+  // stays a page whose HTML is the shell only.
   //
   // Everything else still fills from real traffic. This exists because the
   // FIRST load of a page is fetched BEFORE this worker controls it, so it never
@@ -66,8 +76,33 @@ self.addEventListener('install', (event) => {
     // Reported from an iPhone: the tab did not open in airplane mode and was
     // fine on wifi. It does not reproduce in headless Chrome, which prefetches
     // every dock <Link> on the first load and so always has what the tap needs.
+    //
+    // '/favorites' is here since layout E (2026-12-05) for the same reason one
+    // step removed. Downloads left the dock: the Library tab pointed at
+    // /favorites, and offline at /downloads (then libraryHref, lib/tabs.ts) — but
+    // offline means navigator.onLine === false, which a captive portal or
+    // Wi-Fi with no route out never says. Then the tap goes to /favorites, and
+    // without its own document it lands on the home shell, where the Library
+    // switch that leads to Downloaded does not exist. With it, Downloaded is one
+    // more tap.
+    //
+    // '/music/saved' and '/podcasts/saved' since the Library tab went (mockup B,
+    // 2026-12-08): offline, the Music and Podcasts tabs open them (tabHref),
+    // and their DOWNLOADED sections play from the device. '/music' and
+    // '/podcasts' for the captive-portal reason above: navigator.onLine says
+    // true, the tap goes to the tab's first page, and its own document carries
+    // the switch whose Saved is one more tap.
+    //
+    // '/music/view' and '/podcasts/view' since a show opened from a Music or a
+    // Podcasts page opens there (detailPathFor, lib/tabs.ts). Offline, a reload
+    // of a show, or a link to one, loads that route as a document: without its
+    // own document it landed on the home shell, hero and search above the show
+    // and Home lit. The bare path is the same shell for every visitor, and the
+    // page reads its ?album= or ?podcast= in the browser (the path step below).
+    // A TAP on a list is not served from here: the hand-off is a router push
+    // that the router's prefetch carries (useListHandoff, docs/ui.md).
     const staticCache = await caches.open(STATIC);
-    for (const path of ['/', '/downloads']) {
+    for (const path of ['/', '/downloads', '/favorites', '/music', '/podcasts', '/music/saved', '/podcasts/saved', '/music/view', '/podcasts/view']) {
       try {
         const res = await fetch(path);
         if (!res.ok) continue;
@@ -178,7 +213,16 @@ self.addEventListener('fetch', (event) => {
       // navigation that missed its exact URL falls back to the shell: the app
       // reads its own deep-link parameters off window.location on mount, so
       // '/?podcast=…' served the shell still lands where the reader meant.
+      //
+      // Before the shell, the same PATH with no query: a Saved page's ALL N
+      // link is '/music/saved?list=music&split=feeds', and its unknown-type
+      // line '/favorites?tab=~unknown'; neither matches the precached
+      // document exactly, and the home shell has neither page (code review of
+      // #852). Both pages read their query in the browser. By pathname, never with ignoreSearch: PAGES also
+      // holds RSC payloads ('?_rsc='), and one of those is not a document.
       if (request.mode === 'navigate') {
+        const page = url.search ? await caches.match(url.pathname) : undefined;
+        if (page) return page;
         const shell = await caches.match('/');
         if (shell) return shell;
         return new Response(OFFLINE_HTML, {

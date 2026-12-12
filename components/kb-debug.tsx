@@ -112,7 +112,7 @@ export function KbDebug() {
   return (
     <div
       aria-hidden
-      className="fixed left-0 right-0 z-[65] px-2 py-1 font-mono text-[10px] leading-tight text-bone bg-ink/90 border-b border-bolt/40 pointer-events-none"
+      className="fixed left-0 right-0 z-[65] px-2 py-1 font-mono text-[11px] leading-tight text-bone bg-ink/90 border-b border-bolt/40 pointer-events-none"
       style={{ top: 'env(safe-area-inset-top, 0px)' }}
     >
       <div>

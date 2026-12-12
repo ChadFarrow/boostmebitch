@@ -133,7 +133,8 @@ const ROW = `(b) => (b.closest('li') ?? b.parentElement?.parentElement ?? b).inn
 const rows = () => js(`JSON.stringify([...document.querySelectorAll('[aria-label^="Unfavorite"]')].map((b) => ({ label: b.getAttribute('aria-label'), text: (${ROW})(b) })))`).then(JSON.parse);
 const hearts = await rows();
 const episodeRow = hearts.find((r) => r.label === 'Unfavorite episode');
-const podcastRow = hearts.find((r) => r.label === 'Unfavorite podcast');
+// A feed heart names what it saves: "Unfavorite album" on an album.
+const podcastRow = hearts.find((r) => /^Unfavorite (podcast|album)$/.test(r.label));
 t.ok('the episode written item first is in the library, with a heart',
   /Grey.s Birthday/.test(episodeRow?.text ?? ''), JSON.stringify(hearts));
 t.ok('...under its own feed (Birdfeeder), not the album beside it',
@@ -151,7 +152,7 @@ if (process.env.SHOTS) {
 }
 
 console.log('\n--- 2 + 3. Unfavorite the feed: the item-first tag is kept, and the write is newer ---');
-const clicked = await js(`(() => { const b = [...document.querySelectorAll('[aria-label="Unfavorite podcast"]')].find((x) => /Finding Lavender/.test((${ROW})(x))); if (b) b.click(); return !!b; })()`);
+const clicked = await js(`(() => { const b = [...document.querySelectorAll('[aria-label="Unfavorite podcast"], [aria-label="Unfavorite album"]')].find((x) => /Finding Lavender/.test((${ROW})(x))); if (b) b.click(); return !!b; })()`);
 t.ok('the feed has an Unfavorite heart to press', clicked);
 await wait(15000);
 
