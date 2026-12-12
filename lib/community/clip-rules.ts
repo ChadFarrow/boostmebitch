@@ -84,7 +84,7 @@ export interface StoredClip extends ClipDraft {
 export type ClipProblem =
   | 'feed-guid' | 'item-guid' | 'enclosure'
   | 'start' | 'end' | 'too-short' | 'too-long' | 'past-end'
-  | 'title-long' | 'title-secret' | 'name-secret' | 'visibility' | 'snapshot'
+  | 'title-long' | 'title-secret' | 'name-secret' | 'link-gone' | 'snapshot'
   /** The server: Podcast Index does not list this feed guid + item guid pair. */
   | 'episode';
 
@@ -221,10 +221,13 @@ export function validateClipFields(
   if (title && holdsSecret(title)) problems.push('title-secret');
   const ownerName = clip(foldLine(r.ownerName), CLIP_NAME_MAX);
   if (ownerName && holdsSecret(ownerName)) problems.push('name-secret');
-  const visibility = r.visibility === 'public' || r.visibility === 'link' ? r.visibility : null;
-  if (!visibility) problems.push('visibility');
-  if (problems.length || !visibility) return { ok: false, problems };
-  return { ok: true, fields: { title, visibility, ownerName } };
+  // EVERY clip is public (Chad, 2026-12-12: "remove the selector from public / link only …
+  // Any clip that's made is saved to the site"). A request that still asks for link-only (a
+  // tab opened before the change) is REFUSED, never quietly published: that person chose
+  // "only people with the link", and a public list would show the title and their name.
+  if (r.visibility === 'link') problems.push('link-gone');
+  if (problems.length) return { ok: false, problems };
+  return { ok: true, fields: { title, visibility: 'public', ownerName } };
 }
 
 /** Validates an owner's SAVE: new times and fields, checked against the stored duration. */
@@ -269,7 +272,7 @@ export function clipProblemLine(p: ClipProblem): string {
     case 'title-long': return `The title is at most ${CLIP_TITLE_MAX} characters.`;
     case 'title-secret': return 'The title looks like a secret key. Remove it: a clip is public.';
     case 'name-secret': return 'The name looks like a secret key. Remove it: a clip is public.';
-    case 'visibility': return 'Pick who can see the clip.';
+    case 'link-gone': return 'Clips are always public now. Reload the page, then save again.';
     case 'feed-guid':
     case 'item-guid':
     case 'enclosure':

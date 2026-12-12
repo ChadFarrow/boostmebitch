@@ -29,7 +29,7 @@ type Confirm =
 const npubOf = (pubkey: string) => { try { return nip19.npubEncode(pubkey); } catch { return pubkey; } };
 
 /**
- * /admin › Clips (alpha only): every live clip, link-only ones and a banned maker's too,
+ * /admin › Clips (alpha only): every live clip, a banned maker's too,
  * newest first, with DELETE, BAN MAKER and UNBAN. The same rules as `<AdminPlaylists>`: no
  * text input anywhere (every target is a button on a row the server listed, so nothing
  * pasted can be an `nsec1…`), one signed GET per account, and the loaded list belongs to ONE
@@ -154,7 +154,6 @@ export function AdminClips() {
                     </p>
                     <p className="text-xs font-mono text-muted">
                       {clipTimeLabel(c.endSec - c.startSec)} · {timeAgo(Math.floor(Date.parse(c.createdAt) / 1000))}
-                      {c.visibility === 'link' ? ' · LINK ONLY' : ''}
                       {c.ownerBanned ? ' · MAKER BANNED' : ''}
                     </p>
                   </div>
