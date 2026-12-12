@@ -1,5 +1,6 @@
 'use client';
 import dynamic from 'next/dynamic';
+import { EpisodeClips, useEpisodeClips } from './clips/episode-clips';
 import { cloneElement, useEffect, useId, useState } from 'react';
 import { ActionsMenu } from './actions-menu';
 import { useApp } from '@/lib/store';
@@ -95,7 +96,7 @@ function EpisodeShareButton({ episode, podcast }: { episode: Episode; podcast: N
 // `contents` is ONE tab holding the tracks and the chapters interleaved — see
 // <EpisodeContents>. They were two tabs of near-identical rows that largely
 // named the same songs.
-type InfoTab = 'notes' | 'contents' | 'transcript' | 'boosts';
+type InfoTab = 'notes' | 'contents' | 'transcript' | 'clips' | 'boosts';
 
 export function EpisodeDetailView() {
   const selected = useApp((s) => s.selectedEpisode);
@@ -157,6 +158,9 @@ export function EpisodeDetailView() {
   // Where this episode was left, if the listener started it and did not finish.
   // `handlePlay` needs nothing for it: `play()` starts there by itself.
   const saved = useSavedPosition(episode, podcast);
+  // Listener clips of this episode (alpha only: `useEpisodeClips` asks nothing while
+  // NEXT_PUBLIC_CLIPS is off). A tab only when there is at least one.
+  const clips = useEpisodeClips(episode, podcast);
 
   // The ⋯ menu closes itself when the episode changes (`resetKey` below).
   useEffect(() => {
@@ -205,6 +209,7 @@ export function EpisodeDetailView() {
   if (hasShowNotes) infoTabs.push('notes');
   if (hasContents) infoTabs.push('contents');
   if (hasTranscript) infoTabs.push('transcript');
+  if (clips?.length) infoTabs.push('clips');
   if (hasBoosts) infoTabs.push('boosts');
   const showInfoTabs = infoTabs.length >= 2;
   const activeInfo: InfoTab =
@@ -222,6 +227,7 @@ export function EpisodeDetailView() {
     // at 390px and cut the tab off on a three-tab episode. A show with no
     // value block takes no boosts, so its notes are comments; the panel's
     // own heading names both.
+    : t === 'clips' ? 'Clips'
     : t === 'boosts' ? (hasValue ? 'Boosts' : 'Comments')
     // The fullscreen player's words for the same panel: ABOUT as a tab, and
     // "About this episode" standing alone. It was SHOW NOTES here, ABOUT
@@ -622,6 +628,10 @@ export function EpisodeDetailView() {
                 loading/empty state. min-height reserves the feed's area so its
                 short "searching relays…" first frame can't collapse the page
                 height and yank the scroll position up when you open this tab. */}
+            {activeInfo === 'clips' && clips?.length ? (
+              <EpisodeClips clips={clips} episode={episode} podcast={podcast} />
+            ) : null}
+
             {activeInfo === 'boosts' && episode.guid && (
               <div className="min-h-[70vh]">
                 <EpisodeNostrFeed

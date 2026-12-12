@@ -39,9 +39,10 @@ export async function deleteOwnClip(id: string, o?: SignOptions): Promise<void> 
   await answer(await signedFetch(`${CLIPS_PATH}/${id}`, 'DELETE', undefined, o));
 }
 
-/** Public clips of one episode (`itemGuid`) or one show (`feedGuid`). `null` = could not ask. */
-export async function fetchClips(q: { itemGuid: string } | { feedGuid: string }): Promise<StoredClip[] | null> {
-  const qs = 'itemGuid' in q ? `item=${encodeURIComponent(q.itemGuid)}` : `feed=${encodeURIComponent(q.feedGuid)}`;
+/** Public clips of one episode (`itemGuid`), one show (`feedGuid`) or everyone (`recent`). `null` = could not ask. */
+export async function fetchClips(q: { itemGuid: string } | { feedGuid: string } | { recent: true }): Promise<StoredClip[] | null> {
+  const qs = 'recent' in q ? 'recent=1'
+    : 'itemGuid' in q ? `item=${encodeURIComponent(q.itemGuid)}` : `feed=${encodeURIComponent(q.feedGuid)}`;
   try {
     const res = await fetch(`${CLIPS_PATH}?${qs}`, { cache: 'no-store' });
     if (!res.ok) return null;

@@ -104,6 +104,10 @@ check('item list has the public clip, not the link-only one', r.status === 200 &
 r = await call('GET', `/api/clips?feed=e2e-feed-${run}`);
 check('feed list has the public clip', r.status === 200 && (r.body?.clips ?? []).some((c) => c.id === id), show(r));
 
+r = await call('GET', '/api/clips?recent=1');
+const recentIds = (r.body?.clips ?? []).map((c) => c.id);
+check('recent list has the public clip, not the link-only one', r.status === 200 && recentIds.includes(id) && !recentIds.includes(linkId), show(r));
+
 r = await call('GET', '/api/clips');
 check('list with no item or feed → 400', r.status === 400, show(r));
 

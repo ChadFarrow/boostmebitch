@@ -135,13 +135,16 @@ export const MAX_CLIP_LIST = 100;
  * Live clips, newest first. By item or feed: PUBLIC only. By owner: every visibility (the
  * route serves that list only to a request the owner signed).
  */
-export async function listClips(q: { itemGuid?: string; feedGuid?: string; owner?: string; limit?: number }): Promise<StoredClip[]> {
+export async function listClips(q: { itemGuid?: string; feedGuid?: string; owner?: string; recent?: boolean; limit?: number }): Promise<StoredClip[]> {
   const limit = Math.max(1, Math.min(MAX_CLIP_LIST, q.limit ?? 50));
   let where: string;
   let value: string;
   if (q.owner) { where = 'owner_pubkey = $1'; value = q.owner; }
   else if (q.itemGuid) { where = `item_guid = $1 and visibility = 'public'`; value = q.itemGuid; }
   else if (q.feedGuid) { where = `feed_guid = $1 and visibility = 'public'`; value = q.feedGuid; }
+  // Every PUBLIC clip, newest first: the Podcasts tab's "New clips" (Chad, 2026-12-12).
+  // `$1 = $1` keeps one query shape; a link-only clip is never listed here.
+  else if (q.recent) { where = `$1 = $1 and visibility = 'public'`; value = 'recent'; }
   else return [];
   const { rows } = await readQuery<Row>(
     `select ${COLS} from community_clips

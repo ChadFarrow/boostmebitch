@@ -21,8 +21,11 @@
 //      HAVE NOSTR saves with the browser key, and the sheet shows /clip/<id>.
 //   7. /clip/<id> shows the title, the times and the og tags; PLAY CLIP plays from START
 //      and pauses at END; a press of play after that continues the episode.
-//   8. A music album has no ✂ CLIP.
-//   9. Nothing throws.
+//   8. The episode page's Clips tab lists the clip and its ▶ plays it; My clips lists
+//      the guest clip; Podcasts › Clips lists it under New clips and My clips, and DELETE
+//      (after a confirm) removes it from both, and its page says so.
+//   9. A music album has no ✂ CLIP.
+//  10. Nothing throws.
 // Not here: a signed-in save (a real signer), the transcript lines (BAB has none; the
 // range text is pinned through `transcriptOfRange` in check:clips), a real iPhone.
 //
@@ -242,6 +245,38 @@ await js(`(() => { const b = document.querySelector('button[aria-label="Play"]')
 t.ok('play after the end continues the episode past END', await until(`(() => { const a = document.querySelector('audio'); return a && !a.paused && a.currentTime > 721.7; })()`, 15000), JSON.stringify(await audio()));
 const wide = await js(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`);
 t.ok('the clip page has no sideways scroll', wide);
+
+// ---------------------------------------------------------------------------
+section('7b. The episode page has a Clips tab with the clip');
+// ---------------------------------------------------------------------------
+await send('Page.navigate', { url: `${APP}/?podcast=${POD}&episode=${encodeURIComponent(EPISODE_GUID)}` });
+const clipsTab = `[...document.querySelectorAll('[role=tab]')].find(b => b.textContent.trim() === 'Clips')`;
+t.ok('a Clips tab shows', await until(`!!(${clipsTab})`, 30000));
+await tap(clipsTab);
+t.ok('...holding the clip, linked to its page', await until(`!!document.querySelector('[data-episode-clips] a[href="/clip/${id}"]')`, 5000));
+await tap(q(`[data-clip-row-play="${id}"]`));
+t.ok('...and its ▶ plays the clip from START', await until(`(() => { const a = document.querySelector('audio'); return a && !a.paused && a.currentTime >= 688 && a.currentTime < 696; })()`, 30000), JSON.stringify(await audio()));
+await js(`(() => { document.querySelector('audio').pause(); return true; })()`);
+
+// ---------------------------------------------------------------------------
+section('7c. Podcasts › Clips: New clips and My clips list it; DELETE removes it');
+// ---------------------------------------------------------------------------
+await send('Page.navigate', { url: `${APP}/podcasts` });
+const clipsLink = `[...document.querySelectorAll('nav[aria-label="Podcasts"] a')].find(a => a.textContent.trim() === 'Clips')`;
+t.ok('the Podcasts switch has Clips', await until(`!!(${clipsLink})`, 20000));
+await tap(clipsLink);
+t.ok('...and it opens /podcasts/clips', await until(`location.pathname === '/podcasts/clips'`, 10000));
+t.ok('New clips lists the clip, linked to its page', await until(`!!document.querySelector('[data-recent-clip="${id}"][href="/clip/${id}"]')`, 20000), await text('[data-recent-clips]'));
+t.ok('My clips lists it too', await until(`!!document.querySelector('[data-my-clip="${id}"]')`, 20000), await text('[data-my-clips]'));
+t.ok('the page has no sideways scroll', await js(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`));
+await tap(q(`[data-my-clip="${id}"] [data-my-clip-delete]`));
+const del = `[...document.querySelectorAll('[role=dialog] button')].find(b => b.textContent.trim() === 'Delete clip')`;
+t.ok('DELETE asks first', await until(`!!(${del})`, 3000));
+await tap(del);
+t.ok('...and the row goes', await until(`!document.querySelector('[data-my-clip="${id}"]')`, 15000));
+t.ok('...from New clips too', await until(`!document.querySelector('[data-recent-clip="${id}"]')`, 15000));
+const gone = await (await fetch(`${APP}/clip/${id}`)).text();
+t.ok('the clip page now says it was deleted', /This clip was deleted/.test(gone));
 
 // ---------------------------------------------------------------------------
 section('8. Music has no ✂ CLIP');

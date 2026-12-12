@@ -1,5 +1,6 @@
 'use client';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import Link from 'next/link';
 import { ModalShell } from '@/components/modal-shell';
 import { useConfirm } from '@/components/confirm-dialog';
 import { StartChoice } from '@/components/community/start-choice';
@@ -12,6 +13,7 @@ import {
   cueEnd, transcriptOfRange, type ClipDraft, type ClipProblem, type ClipVisibility,
 } from '@/lib/community/clip-rules';
 import { clipTargetFor } from '@/lib/clips';
+import { announceClipsChanged } from './episode-clips';
 import type { TranscriptCue } from '@/lib/transcript';
 import type { Episode, Podcast } from '@/lib/types';
 
@@ -144,6 +146,7 @@ export function ClipSheet({
     try {
       const out = await publishClip(d, useGuest ? { signer: guestSigner } : undefined);
       setSaved({ id: out.id, url: `${location.origin}${out.url}` });
+      announceClipsChanged();
     } catch (e) {
       setError(clipErrorLine(e));
     } finally {
@@ -189,7 +192,7 @@ export function ClipSheet({
         </header>
 
         {saved ? (
-          <SavedView url={saved.url} />
+          <SavedView url={saved.url} onLeave={onClose} />
         ) : (
           <>
             <div className="px-4 pt-3 flex flex-col gap-3">
@@ -408,7 +411,7 @@ function TranscriptPick({
   );
 }
 
-function SavedView({ url }: { url: string }) {
+function SavedView({ url, onLeave }: { url: string; onLeave: () => void }) {
   const [copied, setCopied] = useState(false);
   const canShare = typeof navigator !== 'undefined' && typeof navigator.share === 'function';
   return (
@@ -430,6 +433,14 @@ function SavedView({ url }: { url: string }) {
           </button>
         )}
       </div>
+      {/* Leaves the player for the page: the sheet and the full player close first,
+          or they would cover it (no live page here, so no early-close race; see goTo). */}
+      <Link
+        href="/podcasts/clips"
+        onClick={() => { onLeave(); useApp.getState().setPlayerExpanded(false); }}
+        className="text-sm underline underline-offset-4 min-h-11 inline-flex items-center self-start" data-clip-mine>
+        See all my clips
+      </Link>
     </div>
   );
 }

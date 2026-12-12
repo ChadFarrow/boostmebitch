@@ -50,7 +50,19 @@ const HAVE_METADATA = 1;
  * where it was sent (`to`), in whole seconds — the one witness a phone-only
  * fault leaves in a bug report.
  */
-export function armStartSeek(el: HTMLMediaElement, startAt: number, tag: 'a' | 'v'): () => void {
+/**
+ * The disarm function, plus `retarget`: a seek ASKED FOR while the start is still
+ * pending (`requestSeek`: a transcript line, a chapter, a clip's PLAY) moves the target
+ * instead of assigning `currentTime` beside it. Chrome takes an assignment on an element
+ * with no metadata yet as a default start and fires no `seeking`, so this helper never
+ * learned of it and put the element back at the OLD start once it played: a clip played
+ * after a reload started at the saved place, 31 s from its start (measured 2026-12-12,
+ * e2e:clips). Retargeted, the asked-for place lands the iPhone-safe way, at `play`.
+ * Returns false when nothing is pending (landed or disarmed): the caller seeks itself.
+ */
+export type StartSeek = (() => void) & { retarget: (t: number) => boolean };
+
+export function armStartSeek(el: HTMLMediaElement, startAt: number, tag: 'a' | 'v'): StartSeek {
   let landed = !(startAt > 0);
   let ours = false;
   const done = () => {
@@ -76,5 +88,15 @@ export function armStartSeek(el: HTMLMediaElement, startAt: number, tag: 'a' | '
     for (const ev of SEEK_EVENTS) el.addEventListener(ev, seekToStart);
     el.addEventListener('seeking', onSeeking);
   }
-  return done;
+  const retarget = (t: number) => {
+    if (landed || !(t > 0)) return false;
+    startAt = t;
+    // Already playing with a timeline: no `play` is coming to apply it, so apply it now.
+    if (!el.paused && el.readyState >= HAVE_METADATA) {
+      ours = true;
+      el.currentTime = t;
+    }
+    return true;
+  };
+  return Object.assign(done, { retarget });
 }
