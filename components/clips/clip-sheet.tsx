@@ -405,8 +405,10 @@ function TranscriptPick({
       <div className="px-4 pt-2 flex items-center gap-2">
         <div className="relative flex-1">
           {/* 16px text: iOS Safari zooms the page into a smaller field on focus. */}
+          {/* Not type="search": WebKit paints its own cancel control on one, beside the × below
+              (components/search-bar.tsx says the same). */}
           <input
-            type="search"
+            type="text"
             className="input w-full min-h-11 text-base pr-11"
             placeholder="Search the transcript"
             aria-label="Search the transcript"
