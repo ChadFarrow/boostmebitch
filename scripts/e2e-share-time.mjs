@@ -30,6 +30,8 @@
 //   7. With STREAMING SATS on, a link parks at its second even where autoplay
 //      is allowed: a link names the show, so it must never start the meter —
 //      the visitor's ▶ does.
+//   8. A visitor who leaves the linked show while its episode loads gets
+//      nothing played: the link only plays under the show it names.
 //
 // Everything the page asks for is answered here — the show, its episodes, a
 // silent WAV — so nothing reaches Podcast Index.
@@ -77,6 +79,8 @@ const pageErrors = [];
 const consoleErrors = [];
 // Holds the feed read this long, so a link resolves late (step 3).
 let holdFeedMs = 0;
+// Holds only the EPISODE read (`/api/feed`), after the show has resolved (step 8).
+let holdEpisodeReadMs = 0;
 const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64');
 function answer(u) {
   const p = u.pathname;
@@ -141,6 +145,7 @@ async function browser(name, { autoplay }) {
         return;
       }
       if (holdFeedMs && (u.pathname === '/api/feed' || u.pathname === '/api/by-guid')) await wait(holdFeedMs);
+      if (holdEpisodeReadMs && u.pathname === '/api/feed') await wait(holdEpisodeReadMs);
       await send('Fetch.fulfillRequest', {
         requestId, responseCode: 200,
         responseHeaders: [{ name: 'content-type', value: 'application/json' }],
@@ -314,6 +319,24 @@ async function shareTiles(page, v) {
   await js(`document.querySelector('${MINI_BAR} button[aria-label="Play"]').click()`);
   t.ok('▶ plays from 15:00', await until(`(() => { const a = document.querySelector('audio'); return a && !a.paused && a.currentTime >= 900 && a.currentTime < 915; })()`, 10000), JSON.stringify(await audio(js)));
   await js(`document.querySelector('${MINI_BAR} button[aria-label="Pause"]')?.click(); localStorage.removeItem('bmb:stream_on'); localStorage.removeItem('bmb:stream_rate'); true`);
+
+  console.log('\n8. The visitor leaves the linked show while its episode loads: the link plays nothing');
+  // EP2 is in the player (from 7), paused. The link names EP1; its show
+  // resolves at once and its episode read is held 4 s. Inside that window the
+  // visitor presses "Go to home", which clears the selection. An episode
+  // paired with whatever is selected then would make ▶ pay the wrong show.
+  holdEpisodeReadMs = 4000;
+  await send('Page.navigate', { url: link(EP1, 600) });
+  // The show resolves at once (`/api/by-guid` is not held); 1.5 s is well
+  // inside the 4 s hold on the episode read.
+  await wait(1500);
+  t.ok('the linked show is selected (its title is on the page)', await js(`document.body.innerText.includes(${JSON.stringify(SHOW.title)})`));
+  await js(`document.querySelector('[aria-label="Go to home"]').click()`);
+  await wait(5500);
+  const a8 = await audio(js);
+  t.ok('EP1 was not put in the player', !a8 || a8.src !== 'e2e-audio-1.wav', JSON.stringify(a8));
+  t.ok('…and nothing plays', !a8 || a8.paused, JSON.stringify(a8));
+  holdEpisodeReadMs = 0;
 
   await A.close();
 }

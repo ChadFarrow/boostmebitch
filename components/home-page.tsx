@@ -366,8 +366,19 @@ export function HomePage() {
       // paying on open. It parks there instead, as a blocked autoplay does,
       // and the visitor's ▶ is the press that starts the meter (security
       // review of #898; `e2e:sharetime` step 7).
-      if (startSec !== null && !useApp.getState().isPlaying) {
-        const pod = useApp.getState().selectedPodcast ?? loaded.podcast;
+      //
+      // **And only under the LINKED show.** `pod` is the selection because
+      // `syncSelectedPodcast` just enriched it — but the visitor can open
+      // another show (or go back to browse) while `loadEpisodeFromFeed` runs,
+      // and pairing the linked episode with THAT show makes ▶ pay the wrong
+      // value block (security review of #898, round 2). A selection that is
+      // not the linked show means the visitor moved on: play nothing.
+      const sel = useApp.getState().selectedPodcast;
+      const linked = loaded.podcast;
+      const sameShow = !!sel && !!linked && (sel.id === linked.id
+        || (!!sel.podcastGuid && sel.podcastGuid === linked.podcastGuid));
+      if (startSec !== null && sameShow && !useApp.getState().isPlaying) {
+        const pod = sel;
         if (pod) {
           if (resolveStreamPlan(pod).ratePerMin > 0) useApp.getState().cue(ep, pod, startSec);
           else useApp.getState().play(ep, pod, startSec);
