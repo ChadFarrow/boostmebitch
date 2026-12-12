@@ -4,6 +4,7 @@ import { ClipSheet } from './clips/clip-sheet';
 import { EpisodeClips, useEpisodeClips } from './clips/episode-clips';
 import dynamic from 'next/dynamic';
 import { CopyLinkButton } from './copy-link-button';
+import { ShareAtTimeButton } from './share-at-time-button';
 import { createPortal } from 'react-dom';
 import { useAnchoredMenu } from './use-anchored-menu';
 import { cloneElement, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
@@ -624,6 +625,9 @@ function ShareTargets({ podcast, episode }: { podcast: Podcast; episode: Episode
         word={itemWord}
         className="tile"
       />
+      {/* The same link, starting at the second the player is at: `[↗ AT 30:00]`
+          (Chad, 2026-12-12). Absent at 0:00, on a live item, with no guid. */}
+      <ShareAtTimeButton podcast={podcast} episode={episode} />
     </>
   );
 }
