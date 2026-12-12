@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { PodcastCover } from '@/components/podcast-cover';
 import { CopyLinkButton } from '@/components/copy-link-button';
@@ -8,6 +8,7 @@ import { resolveEpisodeByGuid, resolvePodcastByGuid } from '@/lib/podcast-meta';
 import { useTranscript } from '@/lib/transcript';
 import { clipDisplayTitle, clipTimeLabel, transcriptOfRange, type StoredClip } from '@/lib/community/clip-rules';
 import type { Episode, Podcast } from '@/lib/types';
+import { ClipMaker, useClipMakers } from './clip-maker';
 
 /** Off by more than this, the episode's audio changed since the clip was made (an ad swap). */
 const DURATION_DRIFT_SEC = 2;
@@ -46,6 +47,7 @@ export function ClipView({ clip }: { clip: StoredClip }) {
   const togglePlay = useApp((s) => s.togglePlay);
   const playing = useApp((s) => s.clip?.id === clip.id && !s.clip.ended && s.isPlaying);
   const loaded = useApp((s) => s.clip?.id === clip.id);
+  const makers = useClipMakers(useMemo(() => [clip.ownerPubkey], [clip.ownerPubkey]));
   const [shareUrl, setShareUrl] = useState<string | null>(null);
   useEffect(() => setShareUrl(`${location.origin}/clip/${clip.id}`), [clip.id]);
 
@@ -82,7 +84,9 @@ export function ClipView({ clip }: { clip: StoredClip }) {
           </p>
           <p className="text-xs text-muted font-mono">
             {clipTimeLabel(clip.startSec)}–{clipTimeLabel(clip.endSec)} · {length}
-            {clip.ownerName ? <> · made by {clip.ownerName}</> : null}
+          </p>
+          <p className="text-sm text-muted break-words" data-clip-credit>
+            <ClipMaker clip={clip} profiles={makers} link />
           </p>
         </div>
       </div>

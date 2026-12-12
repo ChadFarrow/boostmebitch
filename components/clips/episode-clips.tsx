@@ -6,6 +6,7 @@ import { clipTargetFor } from '@/lib/clips';
 import { fetchClips } from '@/lib/community/clip-client';
 import { clipDisplayTitle, clipTimeLabel, type StoredClip } from '@/lib/community/clip-rules';
 import type { Episode, Podcast } from '@/lib/types';
+import { ClipMakerSuffix, useClipMakers } from './clip-maker';
 
 /** Fired after a clip is saved or deleted, so an open CLIPS tab reads its list again. */
 export const CLIPS_CHANGED = 'bmb:clips-changed';
@@ -42,6 +43,7 @@ export function useEpisodeClips(episode: Episode | null | undefined, podcast: Po
 export function EpisodeClips({ clips, episode, podcast }: { clips: StoredClip[]; episode: Episode; podcast: Podcast }) {
   const playClip = useApp((s) => s.playClip);
   const playingId = useApp((s) => (s.clip && !s.clip.ended && s.isPlaying ? s.clip.id : null));
+  const makers = useClipMakers(useMemo(() => clips.map((c) => c.ownerPubkey), [clips]));
   return (
     <ul className="flex flex-col divide-y divide-bone/10" data-episode-clips>
       {clips.map((c) => {
@@ -66,7 +68,7 @@ export function EpisodeClips({ clips, episode, podcast }: { clips: StoredClip[];
               <span className="text-sm text-bone break-words">{title}</span>
               <span className="text-xs text-muted font-mono">
                 {clipTimeLabel(c.startSec)}–{clipTimeLabel(c.endSec)} · {clipTimeLabel(c.endSec - c.startSec)}
-                {c.ownerName ? <> · {c.ownerName}</> : null}
+                <ClipMakerSuffix clip={c} profiles={makers} />
               </span>
             </Link>
           </li>
