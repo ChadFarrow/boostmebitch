@@ -1,4 +1,6 @@
 'use client';
+import { ClipTile } from './clips/clip-tile';
+import { ClipSheet } from './clips/clip-sheet';
 import dynamic from 'next/dynamic';
 import { CopyLinkButton } from './copy-link-button';
 import { createPortal } from 'react-dom';
@@ -828,6 +830,7 @@ export function FullscreenPlayer({
   const tiles = useAnchoredMenu({ roomBelow: 200, menuWidth: 224 });
   // The song "+ PLAYLIST" was pressed for; its sheet renders outside the ⋯ menu.
   const [saveTarget, setSaveTarget] = useState<SaveTarget | null>(null);
+  const [clipOpen, setClipOpen] = useState(false);
 
   // The boxes the cover's size is measured against, plus the cover itself.
   // See the effect below the `everOpened` latch.
@@ -1133,6 +1136,10 @@ export function FullscreenPlayer({
           item or an HLS stream. */}
       <DownloadButton episode={episode} podcast={podcast} size="tile" />
       <ShareTargets podcast={podcast} episode={episode} />
+      {/* ✂ CLIP (alpha only, NEXT_PUBLIC_CLIPS): a podcast episode with its own
+          guids. Renders nothing otherwise (`clipTargetFor`). Its sheet is
+          mounted below, outside this menu, as "+ PLAYLIST"'s is. */}
+      <ClipTile episode={episode} podcast={podcast} onOpen={() => { tiles.setOpen(false); setClipOpen(true); }} />
       {streamButton && cloneElement(
         streamButton,
         { className: 'tile' },
@@ -1946,6 +1953,17 @@ export function FullscreenPlayer({
       {/* "+ PLAYLIST"'s sheet lives OUT here, as STREAM's dialog does: the ⋯
           menu closes on an outside click, and the sheet is outside it. */}
       {saveTarget && <SaveToPlaylistSheet target={saveTarget} onClose={() => setSaveTarget(null)} />}
+      {clipOpen && (
+        <ClipSheet
+          episode={episode}
+          podcast={podcast}
+          duration={duration}
+          cues={transcriptCues}
+          onSeek={onSeek}
+          onSkip={onSkip}
+          onClose={() => setClipOpen(false)}
+        />
+      )}
 
       {/* BELOW sm:, A LIVE SHOW WITH THE IRC CHAT IS PAGES YOU FLICK — PLAYER ·
           CHAT · PLAYED · ABOUT — with ▶/❚❚, the LIVE state and BOOST pinned

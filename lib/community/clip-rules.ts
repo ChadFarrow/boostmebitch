@@ -278,3 +278,30 @@ export function clipIdFrom(bytes: Uint8Array): string | null {
   }
   return null;
 }
+
+/** A transcript cue as the clip rules read it (structurally `TranscriptCue`). */
+export interface ClipCue {
+  startTime: number;
+  endTime?: number;
+  text: string;
+}
+
+/** Where cue `i` ends: its own end, else the next cue's start, else 5 s on. */
+export function cueEnd(cues: readonly ClipCue[], i: number): number {
+  return cues[i].endTime ?? cues[i + 1]?.startTime ?? cues[i].startTime + 5;
+}
+
+/**
+ * The transcript text of [startSec, endSec): every cue that overlaps it, in order, one
+ * space between, capped at `CLIP_TRANSCRIPT_MAX`. A cue with no end runs to the next
+ * cue's start, so a cue that began before the clip and runs into it is in.
+ */
+export function transcriptOfRange(cues: readonly ClipCue[] | null | undefined, startSec: number, endSec: number): string {
+  if (!cues?.length) return '';
+  const out: string[] = [];
+  for (let i = 0; i < cues.length; i++) {
+    const c = cues[i];
+    if (cueEnd(cues, i) > startSec && c.startTime < endSec) out.push(c.text.trim());
+  }
+  return out.join(' ').replace(/\s+/g, ' ').trim().slice(0, CLIP_TRANSCRIPT_MAX);
+}

@@ -23,17 +23,32 @@ export function useClipStop({
 }): void {
   useEffect(() => {
     const SLACK = 1.5;
+    // THE CLIP IS ARMED ONLY ONCE THE PLAYHEAD IS INSIDE IT. `playClip` sets the clip
+    // and asks for a seek, and the element keeps firing `timeupdate` at its OLD place
+    // until the seek lands: read as "the listener left the clip", that cleared every
+    // clip of the episode already playing before it started (measured, e2e:clips).
+    // A seek that never lands lets go after WAIT_MS, so a stuck clip cannot hold
+    // the resume place forever.
+    const WAIT_MS = 10_000;
+    let armedKey = '';
+    let waitingKey = '';
+    let waitingSince = 0;
     const onTime = (e: Event) => {
       const el = e.target as HTMLMediaElement;
       if (el !== (isVideoRef.current ? video.current : audio.current)) return;
       const s = useApp.getState();
       const clip = s.clip;
       if (!clip || !clipHolds(clip, s.current?.episode)) return;
+      const key = `${clip.id}:${clip.key}:${clip.startSec}:${clip.endSec}`;
       const t = el.currentTime;
-      if (t < clip.startSec - SLACK || t > clip.endSec + SLACK) {
-        s.setClip(null);
+      const inside = t >= clip.startSec - SLACK && t <= clip.endSec + SLACK;
+      if (!inside) {
+        if (armedKey === key) { s.setClip(null); return; }
+        if (waitingKey !== key) { waitingKey = key; waitingSince = Date.now(); }
+        else if (Date.now() - waitingSince > WAIT_MS) s.setClip(null);
         return;
       }
+      armedKey = key;
       if (!clip.ended && t >= clip.endSec - 0.05) {
         el.pause();
         s.setClip({ ...clip, ended: true });

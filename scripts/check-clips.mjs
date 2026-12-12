@@ -4,6 +4,7 @@
 import {
   validateClipDraft, validateClipPatch, clipTimeProblems, clipTimeLabel, clipDisplayTitle,
   clipProblemLine, clipIdFrom, foldLine, CLIP_ID_RE, CLIP_MAX_SEC, CLIP_TITLE_MAX,
+  transcriptOfRange, cueEnd,
 } from '../lib/community/clip-rules.ts';
 import { CLIPS_ON } from '../lib/clips-flag.ts';
 import { textHoldsSecret } from '../lib/nostr/npub-input.ts';
@@ -92,6 +93,20 @@ check('id from bytes matches the id rule', typeof id === 'string' && CLIP_ID_RE.
 check('id skips bytes >= 252', clipIdFrom(new Uint8Array([252, 253, 254, 255, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9])) === '0123456789');
 check('too few usable bytes gives null', clipIdFrom(new Uint8Array([255, 255, 1])) === null);
 check('id rule refuses upper case and length', !CLIP_ID_RE.test('ABCDEFGHIJ') && !CLIP_ID_RE.test('abc'));
+
+// transcriptOfRange: the snapshot's words are the cues that OVERLAP the clip.
+const cues = [
+  { startTime: 0, endTime: 4, text: 'one' },
+  { startTime: 4, text: ' two  words ' },      // no end: runs to the next start (9)
+  { startTime: 9, endTime: 12, text: 'three' },
+  { startTime: 20, text: 'four' },              // last, no end: 5 s
+];
+check('cueEnd: own end, next start, else +5', cueEnd(cues, 0) === 4 && cueEnd(cues, 1) === 9 && cueEnd(cues, 3) === 25);
+check('range takes overlapping cues in order', transcriptOfRange(cues, 5, 10) === 'two words three');
+check('a cue that began before the clip is in', transcriptOfRange(cues, 8, 8.5) === 'two words');
+check('a cue ending exactly at start is out', transcriptOfRange(cues, 4, 5) === 'two words');
+check('no cues gives empty', transcriptOfRange(null, 0, 10) === '' && transcriptOfRange([], 0, 10) === '');
+check('capped at CLIP_TRANSCRIPT_MAX', transcriptOfRange([{ startTime: 0, endTime: 9, text: 'x'.repeat(5000) }], 0, 5).length === 2000);
 
 if (failed) {
   console.error(`check:clips — ${failed} failed`);
