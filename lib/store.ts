@@ -23,6 +23,23 @@ import { downloadManager } from './downloads/download-manager';
 /** Which view the sign-in modal opens on. See `signInIntent` below. */
 export type SignInIntent = 'default' | 'google';
 
+/** A listener clip in play — see `AppState.clip`. */
+export interface ClipPlay {
+  id: string;
+  startSec: number;
+  endSec: number;
+  title: string;
+  /** `epKey` of the episode the clip belongs to. */
+  key: string;
+  /** True once `<Player>` paused at `endSec`. */
+  ended: boolean;
+}
+
+/** True when `clip` is playing over `episode` (it holds the resume position and history). */
+export function clipHolds(clip: ClipPlay | null, episode: Episode | undefined): boolean {
+  return !!clip && !!episode && clip.key === epKey(episode);
+}
+
 /** See `favoritesSync` below. */
 export type FavoritesSyncStatus = 'idle' | 'loading' | 'ok' | 'degraded' | 'off';
 
@@ -66,6 +83,18 @@ interface AppState {
    */
   playPreview: (episode: Episode, podcast: Podcast) => void;
   previewKey: string | null;
+  /**
+   * A listener clip playing (docs/feeds.md, "Clips"). `key` is the `epKey` of the episode it
+   * belongs to; it acts only while that episode is `current`. `<Player>` pauses at `endSec`
+   * (`useClipStop`) and marks it `ended`; the next PLAY clears it and the episode plays on.
+   * While it holds, the resume position and the play history are not written, so playing a
+   * clip never moves the listener's place in the episode. `play`, `cue`, `playPreview` and
+   * `restoreLive` clear it.
+   */
+  clip: ClipPlay | null;
+  /** Play a clip: the episode at `startSec`, stopping at `endSec`. */
+  playClip: (episode: Episode, podcast: Podcast, c: Omit<ClipPlay, 'key' | 'ended'>) => void;
+  setClip: (c: ClipPlay | null) => void;
   /** `play` without starting playback — the item is loaded, paused, at its
    *  saved place. For a surface that opens the now-playing screen on an item
    *  (a HISTORY row) without making the press an autoplay. */
@@ -1083,6 +1112,27 @@ export const useApp = create<AppState>((set, get) => ({
   keptQueue: null,
 
   previewKey: null,
+  clip: null,
+  playClip: (episode, podcast, c) => {
+    const st = get();
+    const clip: ClipPlay = { ...c, key: epKey(episode), ended: false };
+    // The same episode already loaded: seek it, so the element and its buffer stay.
+    if (st.current && epKey(st.current.episode) === clip.key) {
+      set({ clip, isPlaying: true, previewKey: null });
+      st.requestSeek(c.startSec);
+      return;
+    }
+    set({
+      current: { episode, podcast },
+      isPlaying: true,
+      positionSec: c.startSec,
+      videoMode: false,
+      shuffle: null,
+      previewKey: null,
+      clip,
+    });
+  },
+  setClip: (c) => set({ clip: c }),
   // `play` and `cue` END a shuffle: they are how the listener picks something
   // else, and a list left behind would wake up the day one of its tracks plays
   // again. The shuffle's own moves set `current` directly and never call these.
@@ -1094,6 +1144,7 @@ export const useApp = create<AppState>((set, get) => ({
       videoMode: false,
       shuffle: null,
       previewKey: null,
+      clip: null,
     }),
   // A preview is a choice made outside the shuffle, so it ends it, as `play` does.
   playPreview: (episode, podcast) =>
@@ -1104,10 +1155,12 @@ export const useApp = create<AppState>((set, get) => ({
       videoMode: false,
       previewKey: epKey(episode),
       shuffle: null,
+      clip: null,
     }),
   cue: (episode, podcast) =>
     set({
       previewKey: null,
+      clip: null,
       current: { episode, podcast },
       isPlaying: false,
       positionSec: savedStartSec(episode, podcast),
@@ -1123,6 +1176,7 @@ export const useApp = create<AppState>((set, get) => ({
       videoMode: false,
       shuffle: null,
       previewKey: null,
+      clip: null,
       playerExpanded: o.expanded,
       autoResumeKey: o.playing ? epKey(episode) : null,
       liveResumeBlocked: null,
