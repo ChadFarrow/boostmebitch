@@ -75,32 +75,32 @@ export function ExportKeySection() {
 
       {!nsec ? (
         <>
-          <p className="text-[10px] text-muted leading-relaxed">
+          <p className="text-[11px] text-muted leading-relaxed">
             Your nsec is this identity. Paste it into Damus, Amethyst, Primal or any
             other Nostr app to sign in as the same person. Anyone who has it is you —
             there is no way to change it.
           </p>
-          <button onClick={() => void reveal()} disabled={busy} className="btn-ghost text-[10px] py-1 px-2">
+          <button onClick={() => void reveal()} disabled={busy} className="btn-ghost text-[11px] py-1 px-2">
             {busy ? 'Reading…' : 'Show my private key'}
           </button>
         </>
       ) : (
         <>
-          <div className="text-[10px] text-bolt/90">
+          <div className="text-[11px] text-bolt/90">
             Save this somewhere only you can reach. Don&apos;t paste it into a website.
           </div>
           <code className="block card p-3 text-[11px] leading-relaxed break-all select-all">
             {nsec}
           </code>
           <div className="flex gap-2">
-            <button onClick={() => void copy()} className="btn-ghost text-[10px] py-1 px-2">
+            <button onClick={() => void copy()} className="btn-ghost text-[11px] py-1 px-2">
               {copied ? 'Copied ✓' : 'Copy'}
             </button>
-            <button onClick={() => setNsec(null)} className="btn-ghost text-[10px] py-1 px-2">
+            <button onClick={() => setNsec(null)} className="btn-ghost text-[11px] py-1 px-2">
               Hide
             </button>
           </div>
-          <p className="text-[10px] text-muted leading-relaxed">
+          <p className="text-[11px] text-muted leading-relaxed">
             Your Lightning balance does not travel with this key — other apps derive
             their own wallet from it. Move sats out of the wallet here before relying
             on another app.
@@ -108,7 +108,7 @@ export function ExportKeySection() {
         </>
       )}
 
-      {err && <div className="text-[10px] text-nostr">{err}</div>}
+      {err && <div className="text-[11px] text-nostr">{err}</div>}
     </div>
   );
 }

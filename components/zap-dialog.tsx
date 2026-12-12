@@ -22,6 +22,7 @@ import { resolvePublishRelays, shortNpub } from '@/lib/nostr';
 import type { Nip73Refs } from '@/lib/nostr/zap-request';
 import { sendZap, NwcIndeterminateError } from '@/lib/v4v/zap';
 import { DefaultAmountControl, MIN_BOOST_SATS, readAmountDefault } from './boost-modal/amount-input';
+import { useWalletFirst } from './boost-modal/use-wallet-first';
 import { useApp } from '@/lib/store';
 import { fireZapBolt, playBoostSound, preloadZapBolt, primeBoostSound } from '@/lib/format';
 import { getErrorMessage } from '@/lib/util';
@@ -85,6 +86,8 @@ export function ZapDialog({
   // portal that does the escaping.
 
   const canZap = !!(recipient.lud16 || recipient.lud06);
+  // No wallet: the wallet modal opens on top, once, when there is someone to pay.
+  useWalletFirst(canZap);
 
   async function onZap() {
     if (!canZap || amount < MIN_BOOST_SATS) return;

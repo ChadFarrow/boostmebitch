@@ -12,13 +12,13 @@ import type { Episode, PlayGroup, Podcast, ValueBlock } from '@/lib/types';
 import type { PlaylistResponse } from '@/lib/podcast-meta';
 import { useApp } from '@/lib/store';
 import { fmtDate, fmtDuration, fmtLiveTime, scrollBehavior } from '@/lib/format';
-import { valueNotRead, authorLine, coverStartSeeks, firstPlayableTrack, hasValueRecipients, httpUrl, isMusicMedium, isPlayingRow, isPlaylistMedium, playingRowIndex, playlistCoverFallback, playsAsTracks, showShareUrl, showStorageKey, withAlternatesIfAbsent } from '@/lib/util';
+import { valueNotRead, authorLine, coverStartSeeks, firstPlayableTrack, hasValueRecipients, httpUrl, isMusicMedium, isPlayingRow, isPlaylistMedium, playlistCoverFallback, playsAsTracks, showShareUrl, showStorageKey, withAlternatesIfAbsent } from '@/lib/util';
 import { storage } from '@/lib/storage';
 import { Chip } from '@/components/chip';
 import { applyLiveStatuses } from '@/lib/live-status';
 import { loadFeed, loadItemValue, loadPlaylistPage } from '@/lib/podcast-meta';
 import { useLiveStatusPoll } from '@/lib/use-live-status-poll';
-import { PlaylistZapButton } from './playlist-zap';
+import { PlaylistZapButton, playlistMaker } from './playlist-zap';
 // DEFERRED. It is already rendered conditionally at the site below, so its code
 // was in the bundle for a modal most readers never open — `dynamic()` makes the
 // download match that condition. `.then((m) => m.BoostModal)` because it is a
@@ -35,6 +35,7 @@ import { LiveBadge } from '../live-badge';
 import { DeferredOnScroll } from '../deferred-on-scroll';
 import { ArtistFollowChip, FavHeart } from '../fav-heart';
 import { AlbumDownload } from '../album-download';
+import { PlaylistDownload } from '../playlist-download';
 import { AlbumShuffleButton } from '../album-shuffle-button';
 import { SaveAlbumButton } from '../community/save-to-playlist';
 import { PlaylistRepeatButton, PlaylistShuffleButton } from '../playlist-shuffle-button';
@@ -43,6 +44,8 @@ import { useStreamPanel } from '../streaming-settings';
 import { ResumeLeft } from './resume-left';
 import { PlayedMark } from './played-mark';
 import { EpisodeRowMarks, EpisodeRowMenu } from './episode-row-menu';
+import { CoverPlayMark } from './cover-play-mark';
+import { ActionsMenu } from '../actions-menu';
 
 /**
  * The two surfaces below the list, deferred in BYTES as well as on screen.
@@ -74,20 +77,38 @@ const Podroll = dynamic(() => import('../podroll').then((m) => m.Podroll), { ssr
 const PAGE_SIZE = 50;
 
 /**
- * How close to the end of a loaded playlist the PLAYING track has to be before
- * the next page is fetched for it. See the effect that reads it.
+ * A playlist loads EVERY page as soon as it is open (Chad, 2026-12-10: "It's 160
+ * items but we can just load it once, when I go view the page"). Page 0 stays at
+ * `PLAYLIST_PAGE_SIZE` (50), so the first rows paint as fast as before and the
+ * `?playlist=` restore still shares its URL; the pages after it ask for this many
+ * rows, `/api/playlist`'s own `MAX_BATCH` ceiling, so a 300-track list is four
+ * requests rather than six.
  */
-const PLAYLIST_PREFETCH_RUNUP = 3;
+const PLAYLIST_REST_PAGE_LIMIT = 100;
 /**
- * How long the run-up prefetch waits before it asks again for a page that
- * FAILED, one entry per automatic retry; past the end, the LAST entry repeats
- * for as long as the playing row stays in the run-up. Full-code review
- * 2026-11-19: the effect bailed only on `loadingMore`, so a failure (which
- * clears it) re-armed the effect at once, and one bad page became a request per
- * render, against our Podcast Index quota. It never STOPS, though: a listener
- * with the phone down would end at the last loaded row, which is the silence
- * this prefetch exists to prevent (the same answer as the streaming split
- * retry: slow down, never give up).
+ * How many of those later pages are asked for back to back, with no wait. A
+ * page is one request against `/api/playlist`'s 30 a minute per IP (the PI
+ * lookups behind it run at `PI_FANOUT` on the server, one page at a time), so
+ * page 0 plus four pages shows 450 tracks at full speed, and any list longer
+ * than that waits `PLAYLIST_PAGE_GAP_MS` between pages.
+ */
+const PLAYLIST_FAST_PAGES = 4;
+/**
+ * The wait between pages after the fast ones: the shuffle's and the download's
+ * gap (3 s), so a very long list stays at most 20 requests a minute (the gap
+ * starts when a page lands, so a slow page makes it fewer) and leaves the
+ * page room for its own requests.
+ */
+const PLAYLIST_PAGE_GAP_MS = 3_000;
+/**
+ * How long the page loader waits before it asks again for a page that FAILED,
+ * one entry per automatic retry; past the end, the LAST entry repeats until the
+ * page lands. Full-code review 2026-11-19: the effect bailed only on
+ * `loadingMore`, so a failure (which clears it) re-armed the effect at once, and
+ * one bad page became a request per render, against our Podcast Index quota. It
+ * never STOPS, though: a listener with the phone down would end at the last
+ * loaded row (the same answer as the streaming split retry: slow down, never
+ * give up).
  */
 const PLAYLIST_PREFETCH_RETRY_MS = [5_000, 20_000, 60_000, 300_000] as const;
 
@@ -195,10 +216,16 @@ function ValueBlockDetails({ value }: { value: ValueBlock }) {
 
 type RowValueState = 'reading' | 'none' | 'unread';
 
-function rowBoostLabel(state: RowValueState | undefined): string {
+/**
+ * The row BOOST's name. It says TRACK on an album or a playlist and EPISODE on
+ * a show (a podcast's row read "Boost this track": UI review, 2026-12-08), and
+ * it carries the row's title, so each row's BOOST has its own name and none is
+ * the episode page's "Boost this episode".
+ */
+function rowBoostLabel(state: RowValueState | undefined, asTracks: boolean, title: string): string {
   if (state === 'reading') return 'Checking for a value block…';
   if (state === 'unread') return 'Could not read the value block — press to try again';
-  return 'Boost this track';
+  return `Boost this ${asTracks ? 'track' : 'episode'}: ${title}`;
 }
 
 export function EpisodeList({
@@ -264,6 +291,9 @@ export function EpisodeList({
   // Automatic retries the run-up prefetch has spent on the current failure
   // (`PLAYLIST_PREFETCH_RETRY_MS`). Reset by a page that lands and by a new show.
   const prefetchRetriesRef = useRef(0);
+  // Pages after page 0 that have landed for the current show: the first
+  // `PLAYLIST_FAST_PAGES` of them are asked for with no wait.
+  const restPagesRef = useRef(0);
   const containerRef = useRef<HTMLDivElement | null>(null);
   // Consecutive-miss counters for the two-misses-before-ended rule in
   // applyLiveStatuses — keyed per feedId so a stale count from the previous
@@ -288,6 +318,7 @@ export function EpisodeList({
     setLoadingMore(false);
     setPageError(false);
     prefetchRetriesRef.current = 0;
+    restPagesRef.current = 0;
     liveMissesRef.current = {};
     // setLoading(false) matters on this branch: it returns before the fetch
     // below, so a `loading` left true by a PREVIOUS run was never cleared and
@@ -482,43 +513,40 @@ export function EpisodeList({
   }, [orderedEpisodes, data.podcast, queueComplete, setEpisodeQueue]);
 
   /**
-   * Fetch the next page of a playlist while the listener is still on this one.
+   * Load the REST of a playlist as soon as it is open — no LOAD MORE press.
    *
-   * **Auto-advance ends at the end of the QUEUE, and on a playlist the queue is
-   * a page rather than the list.** A feed hands over every episode at once, so
-   * "the last row" really is the last one; a `musicL` playlist is resolved a
-   * page at a time — one Podcast Index lookup per track — so without this,
-   * playback stops at track 50 of 300 with a LOAD MORE TRACKS button the
-   * listener cannot see, having put the phone down. That is the same silence
-   * the auto-advance fix exists to remove, arriving one page later.
+   * A `musicL` playlist is resolved a page at a time (one Podcast Index lookup
+   * per track, `/api/playlist`), so the page used to stop at 50 rows behind a
+   * button, and only the PLAYING track coming near the end fetched the next
+   * page. Chad opened a 160-track list and had to press it (2026-12-10). Now
+   * every page is fetched in turn while the list is on screen, and the rows
+   * fill in as each page lands: the first `PLAYLIST_FAST_PAGES` back to back,
+   * then one every `PLAYLIST_PAGE_GAP_MS`, under the route's 30 a minute per
+   * IP. Pages run one at a time, never in parallel, so the server's PI fan-out
+   * per moment is what one page always cost; the CDN `s-maxage` on each page
+   * makes the next viewer's copy free.
    *
-   * Hung off what is PLAYING, not off scrolling, and gated on the playing item
-   * being in this queue: a page is a real request against our Podcast Index
-   * quota, so it is spent for somebody who is listening through the list, never
-   * for a page sitting open in a background tab. Three rows of run-up is enough
-   * at any ordinary track length and small enough that a listener who stops
-   * early has cost nothing.
+   * It also keeps a listener from running out of PAGE: the queue is the loaded
+   * rows, and REPEAT waits for `queueComplete`.
    *
-   * `loadingMore` is what stops it repeating: it is set synchronously by
-   * `loadNextPage`, so the re-renders between the press and the response bail
-   * here, and once the page lands the run-up is 50 rows again.
+   * `loadingMore` is what stops it repeating: `loadNextPage` sets it
+   * synchronously, so the re-renders between the request and the response bail
+   * here.
    *
    * **A FAILED page is not retried at once.** A failure clears `loadingMore`
    * too, so with that gate alone the effect re-armed on the same render and
    * asked again, and again — a tight loop against a route that was already
-   * failing. `pageError` waits instead, `PLAYLIST_PREFETCH_RETRY_MS` apart,
-   * and then every 5 minutes while the playing row is in the run-up. ↻ RETRY
-   * still asks at once.
+   * failing. `pageError` waits instead, `PLAYLIST_PREFETCH_RETRY_MS` apart, and
+   * then every 5 minutes. ↻ RETRY still asks at once.
    */
   useEffect(() => {
     if (!playlist || playlist.nextOffset == null || loadingMore) return;
-    if (!current) return;
-    const idx = playingRowIndex(orderedEpisodes, current);
-    if (idx < 0 || orderedEpisodes.length - idx > PLAYLIST_PREFETCH_RUNUP) return;
-    if (!pageError) { loadNextPage(); return; }
-    const delay = PLAYLIST_PREFETCH_RETRY_MS[Math.min(prefetchRetriesRef.current, PLAYLIST_PREFETCH_RETRY_MS.length - 1)];
+    const delay = pageError
+      ? PLAYLIST_PREFETCH_RETRY_MS[Math.min(prefetchRetriesRef.current, PLAYLIST_PREFETCH_RETRY_MS.length - 1)]
+      : restPagesRef.current < PLAYLIST_FAST_PAGES ? 0 : PLAYLIST_PAGE_GAP_MS;
+    if (delay === 0) { loadNextPage(); return; }
     const timer = setTimeout(() => {
-      prefetchRetriesRef.current += 1;
+      if (pageError) prefetchRetriesRef.current += 1;
       loadNextPage();
     }, delay);
     return () => clearTimeout(timer);
@@ -526,7 +554,7 @@ export function EpisodeList({
     // listing it would run this effect every render for no gain. Everything it
     // reads is in the list below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [playlist, loadingMore, current, orderedEpisodes, pageError]);
+  }, [playlist, loadingMore, pageError]);
 
   function toggleOrder() {
     const next = !oldestFirst;
@@ -564,6 +592,8 @@ export function EpisodeList({
   if (!data.podcast) return <div ref={containerRef} className="text-muted text-sm py-8">not found</div>;
 
   const showHasValue = hasValueRecipients(data.podcast.value);
+  // The header's pay action: BOOST, or a hosted playlist's ZAP (see the cluster).
+  const showPays = showHasValue || !!playlistMaker(data.podcast);
 
   // A playlist row reaches the page with no payee, because only its own album feed
   // names one and a page spans dozens of them (app/api/playlist/route.ts). The
@@ -623,12 +653,13 @@ export function EpisodeList({
     const offset = playlist.nextOffset;
     setLoadingMore(true);
     setPageError(false);
-    loadPlaylistPage({ feedUrl: playlist.feedUrl, offset })
+    loadPlaylistPage({ feedUrl: playlist.feedUrl, offset, limit: PLAYLIST_REST_PAGE_LIMIT })
       .then((p) => {
         if (gen !== feedGenRef.current) return;
         const page = Array.isArray(p?.episodes) ? p.episodes : [];
         if (!p?.podcast) { setPageError(true); return; }
         prefetchRetriesRef.current = 0;
+        restPagesRef.current += 1;
         // An updater so `merged` is computed off the freshest `prev` rather
         // than off a closure captured at click time. It no longer writes the
         // queue from in here — that is derived from `data` — which also removes
@@ -673,19 +704,24 @@ export function EpisodeList({
   const remaining = orderedEpisodes.length - visibleEpisodes.length;
 
   return (
-    <div ref={containerRef}>
+    <div ref={containerRef} className="scroll-mt-[calc(var(--app-header-h)+var(--back-row-h))]">
       {/* NOT sticky on phones. Pinned, this header plus the app header held 282px
           of an 844px viewport — a third of the screen — and tracks scrolled
           underneath the album art, reading as three stacked layers fighting each
           other. It earns its keep on desktop, where it's ~156px of 900+ and the
           tracklist is long; on a phone it just eats the content.
+          It pins under `<BackBand>` (the pinned "← back to …", which pins
+          under the app header), so its `top` adds `--back-row-h`.
           `top-` MUST stay sm:-prefixed: `top` on a *relative* element offsets it
           rather than pinning it, so an unprefixed value would shove the whole
           header a header's-height down the page.
           `gap-x-4` keeps the original 16px cover-to-text gap; `gap-y-3`
           reproduces the `mt-3` that came OFF the action cluster when it was
-          hoisted out of the text column below. */}
-      <header className="relative sm:sticky sm:top-[var(--app-header-h)] z-10 bg-ink/90 backdrop-blur -mx-4 px-4 flex flex-wrap items-start gap-x-4 gap-y-3 pb-4 border-b border-bone/15">
+          hoisted out of the text column below.
+          SOLID `bg-ink` like <AppHeader>, which it pins under from sm:: the
+          tracks that scroll under a 90% bar showed through it, blurred
+          (2026-12-05). */}
+      <header className="relative sm:sticky sm:top-[calc(var(--app-header-h)+var(--back-row-h))] z-10 bg-ink -mx-4 px-4 flex flex-wrap items-start gap-x-4 gap-y-3 pb-4 border-b border-bone/15">
         {asTracks && firstPlayable ? (
           <button
             type="button"
@@ -771,7 +807,10 @@ export function EpisodeList({
                 <button
                   type="button"
                   onClick={() => setValueOpen((v) => !v)}
-                  className="stamp text-bolt border-bolt/60 hover:bg-bolt/10 transition cursor-pointer"
+                  // `min-h-6`: 24px (WCAG 2.5.8); it was 21 (UI review, 2026-12-08).
+                  // Not 44: on an album it sits 8px under ♡ ARTIST and 12px over
+                  // BOOST, so a larger hit area would take a strip of each.
+                  className="stamp min-h-6 text-bolt border-bolt/60 hover:bg-bolt/10 transition cursor-pointer"
                   aria-expanded={valueOpen}
                   title={valueOpen ? 'Hide split details' : 'Show split details'}
                 >
@@ -789,59 +828,79 @@ export function EpisodeList({
             it claims the header's whole width at every breakpoint (the header
             is `flex-wrap` for exactly this).
 
-            ONE PRIMARY, THEN A ROW OF PEERS — the same shape as the episode
-            page and the fullscreen player. This was five controls at three
-            sizes (.btn-bolt, .btn-ghost btn-compact, and whatever
-            `useStreamPanel` hands back) wrapping unpredictably at 390px, with
-            BOOST — the one that moves money — sitting last and looking like
-            the others.
+            ONE PRIMARY AND ONE ⋯, the same shape as the episode page. This was
+            five controls at three sizes wrapping unpredictably at 390px, with
+            BOOST — the one that moves money — sitting last and looking like the
+            others; then a full-width BOOST over a row of up to five `.tile`s,
+            and the rule here was that all of them stay and none hides behind a
+            menu. On 2026-12-05 Chad asked to try the episode page with only
+            PLAY and BOOST in sight and every other action behind the ⋯ ("to
+            see if that simplified version looks better"), and this header
+            follows it so the two pages read as one design. A TRIAL on ui-batch
+            (docs/ui.md); the tile row is in git history.
 
-            ALL FIVE STAY AND NONE HIDES BEHIND A MENU. docs/ui.md says so and
-            the reason has not changed: this is the show's whole action set and
-            there is no rare member of it to demote. The tiles are what makes
-            that affordable — four equal cells scan as one row where four
-            unequal chips scanned as a pile. */}
+            The first column holds the page's PAY action: BOOST on a value show,
+            or ZAP on a playlist this site hosts (its feed has no value block,
+            so never both). ZAP stays OUT of the menu for a second reason: it
+            renders its zap dialog inside its own tile, and a tile in the menu
+            unmounts with the menu, so a press inside that dialog would close it
+            mid-payment (`ActionsMenu`). With neither, the cluster is the ⋯
+            alone, and it sits BESIDE the title instead of under it: a row
+            that held only the ⋯ cost the header 56px for one button
+            (measured at 390px, 2026-12-05). `playlistMaker` is the ZAP's own
+            gate, read the same way. ZAP can still come to NOTHING after the
+            profile read (no address, or the maker is the viewer: Chad on his
+            own playlists), and then the empty column hides and the cluster
+            shrinks to the ⋯ by CSS (`:has`), the same place as with neither. */}
         {/* From lg: the cluster stops being `basis-full` and sits BESIDE the
             title, 26rem wide. The header is sticky from sm:, so its height is
-            screen the tracklist cannot use: stacked, it was an 80px cover plus
-            a full-width BOOST and a tile row (~200px) above every scroll. Side
-            by side it is about the height of the cover, even at 112px. */}
-        <div className="basis-full lg:basis-[26rem] lg:flex-none lg:self-center flex flex-col gap-2">
-          {showHasValue && (
-            <button
-              onClick={() => { boostPressRef.current++; setShowBoostOpen(true); }}
-              className="btn-bolt h-11 w-full"
-              title="Boost the show"
-            >
-              <BoltIcon /> BOOST
-            </button>
-          )}
-          {/* auto-fit at 56px: SUPPORT and STREAM are each conditional, so the
-              row is two to four tiles wide and every tile takes an equal share
-              of whatever that is. */}
-          <div className="grid grid-cols-[repeat(auto-fit,minmax(56px,1fr))] gap-2">
-            <FavHeart podcast={data.podcast} size="tile" />
-            <ShareButton podcast={data.podcast} />
-            <CopyRssButton podcast={data.podcast} />
-            {/* ⚡ ZAP the maker of a playlist this site hosts; nothing on any
-                other show (`playlistMaker`). Its feed has no value block
-                and no funding (`buildPlaylistFeedXml`), so no BOOST above and
-                no SUPPORT or STREAM here: FAV / SHARE / RSS / ZAP, four
-                tiles on one row, measured at 390px by `npm run e2e:playlistzap`. */}
-            <PlaylistZapButton podcast={data.podcast} />
-            <SupportButton podcast={data.podcast} />
-            {/* `cloneElement` to restyle rather than a prop on
-                `useStreamPanel`: the hook lives in streaming-settings.tsx, a
-                money-path file, and this is a class name. The button's
-                handler, aria-expanded and title are untouched. Same move the
-                episode page makes, for the same reason. */}
-            {streamButton && cloneElement(
-              streamButton,
-              { className: 'tile' },
-              <span aria-hidden className="text-lg leading-none">≋</span>,
-              'STREAM',
+            screen the tracklist cannot use. */}
+        <div className={showPays
+          ? 'basis-full lg:basis-[26rem] lg:flex-none lg:self-center grid grid-cols-[minmax(0,1fr)_3rem] gap-2 has-[>div:empty]:basis-auto has-[>div:empty]:flex-none has-[>div:empty]:grid-cols-[3rem] lg:has-[>div:empty]:basis-auto'
+          : 'flex-none'}
+        >
+          {showPays && (<div className="min-w-0 flex flex-col gap-2 empty:hidden">
+            {showHasValue && (
+              <button
+                onClick={() => { boostPressRef.current++; setShowBoostOpen(true); }}
+                className="btn-bolt h-11 w-full"
+                title="Boost the show"
+              >
+                <BoltIcon /> BOOST
+              </button>
             )}
-          </div>
+            {/* ⚡ ZAP the maker of a playlist this site hosts; nothing on any
+                other show (`playlistMaker`). */}
+            <PlaylistZapButton podcast={data.podcast} />
+          </div>)}
+          {/* Not "More actions for …" nor "Actions for …": those prefixes name
+              an episode ROW's ⋯ and its menu, and the e2e scripts find rows by
+              them. */}
+          <ActionsMenu
+            label="More for this show"
+            menuLabel="This show's actions"
+            resetKey={data.podcast.id}
+            tiles={(
+              <>
+                <FavHeart podcast={data.podcast} size="tile" />
+                <ShareButton podcast={data.podcast} />
+                <CopyRssButton podcast={data.podcast} />
+                <SupportButton podcast={data.podcast} />
+                {/* `cloneElement` to restyle rather than a prop on
+                    `useStreamPanel`: the hook lives in streaming-settings.tsx, a
+                    money-path file, and this is a class name. The button's
+                    handler, aria-expanded and title are untouched. Same move the
+                    episode page makes, for the same reason. Its dialog is
+                    `{streamDialog}` below, outside the menu. */}
+                {streamButton && cloneElement(
+                  streamButton,
+                  { className: 'tile' },
+                  <span aria-hidden className="text-lg leading-none">≋</span>,
+                  'STREAM',
+                )}
+              </>
+            )}
+          />
         </div>
       </header>
       {/* Portalled by <ModalShell>; rendered bare, see `useStreamPanel`. */}
@@ -853,9 +912,9 @@ export function EpisodeList({
           is on.
 
           ABOVE the list rather than in the header cluster above it: that row is
-          the show's five actions and is already measured tight at 390px, and
-          docs/ui.md says all five stay and none collapse into a menu — a sixth
-          control there means re-measuring the whole cluster.
+          the show's actions (BOOST or ZAP and the ⋯ menu since the 2026-12-05
+          trial), and the order is a way to read the LIST, not something to do
+          with the show.
 
           Hidden on a playlist (its pages are fetched, so there is no full list
           to reverse) and on a list too short to have an order at all, which is
@@ -865,6 +924,7 @@ export function EpisodeList({
           <Chip
             active={oldestFirst}
             onClick={toggleOrder}
+            className="hit-44"
             title={oldestFirst ? 'Show newest first' : 'Show oldest first'}
           >
             {oldestFirst ? '↑ oldest first' : '↓ newest first'}
@@ -919,6 +979,14 @@ export function EpisodeList({
             total={playlist.total}
           />
           <PlaylistRepeatButton playlist={data.podcast} />
+          {/* After the two that play: DOWNLOAD only stores (the album row's
+              order). docs/downloads.md, "Downloading a playlist". */}
+          <PlaylistDownload
+            episodes={orderedEpisodes}
+            feedUrl={playlist.feedUrl}
+            nextOffset={playlist.nextOffset}
+            total={playlist.total}
+          />
         </div>
       )}
       <ul className="divide-y divide-bone/10">
@@ -998,7 +1066,7 @@ export function EpisodeList({
                   miles", which says what it is already — but the qualifier is
                   not worth branching on per feed. */}
               {playsHead && (
-                <li className="text-[10px] uppercase tracking-[0.18em] text-muted pt-4 pb-1 border-b-0 break-words">
+                <li className="text-[11px] uppercase tracking-[0.18em] text-muted pt-4 pb-1 border-b-0 break-words">
                   <span className="text-bone/70">{playsHead} {playsHead === 1 ? 'play' : 'plays'}</span>
                   {playsTracks != null && (
                     <> · {playsTracks} {playsTracks === 1 ? 'track' : 'tracks'}</>
@@ -1006,7 +1074,7 @@ export function EpisodeList({
                 </li>
               )}
               {groupHead && (
-                <li className="text-[10px] uppercase tracking-[0.18em] text-muted pt-4 pb-1 border-b-0 break-words">
+                <li className="text-[11px] uppercase tracking-[0.18em] text-muted pt-4 pb-1 border-b-0 break-words">
                   {playlist?.sourceShow && (
                     <span className="text-bone/70">{playlist.sourceShow} · </span>
                   )}
@@ -1014,12 +1082,12 @@ export function EpisodeList({
                 </li>
               )}
               {isFirstLive && (
-                <li className="text-[10px] uppercase tracking-[0.18em] text-muted pt-3 pb-1 border-b-0">
+                <li className="text-[11px] uppercase tracking-[0.18em] text-muted pt-3 pb-1 border-b-0">
                   Live &amp; upcoming
                 </li>
               )}
               {isFirstRegular && (
-                <li className="text-[10px] uppercase tracking-[0.18em] text-muted pt-4 pb-1 border-b-0">
+                <li className="text-[11px] uppercase tracking-[0.18em] text-muted pt-4 pb-1 border-b-0">
                   Episodes
                 </li>
               )}
@@ -1088,26 +1156,43 @@ export function EpisodeList({
                   : playing ? 'Resume'
                   : 'Play'
                 }
-                aria-label={isThisPlaying ? 'Pause' : playing ? 'Resume' : 'Play'}
+                // The episode's title after the verb: a list of rows that all
+                // read "Play" gives a screen reader nothing to pick from
+                // (HIG check 2026-12-10, finding 5). The verb stays FIRST and
+                // is followed by one space. The e2e scripts find a row's control
+                // by `data-row-play` AND the verb (`li button[data-row-play]
+                // [aria-label^="Play "]`): the verb alone also matches "Play
+                // stream" and "Play album" buttons elsewhere on a page.
+                data-row-play
+                aria-label={`${isThisPlaying ? 'Pause' : playing ? 'Resume' : 'Play'} ${e.title}`}
               >
                 <PodcastCover
                   image={e.image}
                   artwork={e.feedImage || data.podcast?.artwork}
                   title={e.title}
                   seed={e.guid ?? String(e.id)}
-                  className="w-full h-full border border-bone/40 group-hover:border-bolt text-base"
+                  className="w-full h-full border border-bone/40 [@media(hover:hover)]:group-hover:border-bolt text-base"
                 />
+                {/* The touch screen's faint ▶ on a row that is not the
+                    current one (`<CoverPlayMark>`, the album cover's mark).
+                    Before the scrim, so the current row's scrim covers it. */}
+                {e.liveStatus !== 'pending' && !playing && <CoverPlayMark kind="row" />}
                 {/* The SCRIM follows identity and the GLYPH follows the
                     transport, which is why this differs from the album header
                     above. Gating the scrim on `isThisPlaying` too would fade
                     the control out the moment the listener paused — no visible
-                    way back, on the one row they are most likely to press. */}
+                    way back, on the one row they are most likely to press.
+                    The hover reveal is `(hover: hover)` only, as on
+                    `<PodcastRow>`'s cover: iOS holds `:hover` on the last row
+                    tapped, and a held scrim on a row that is not current read
+                    as "this one plays". A phone has the badge above. */}
                 {e.liveStatus !== 'pending' && (
                   <div
+                    data-row-play-scrim
                     className={`absolute inset-0 grid place-items-center bg-ink/55 transition pointer-events-none ${
                       playing
                         ? 'opacity-100 text-bolt'
-                        : 'opacity-0 group-hover:opacity-100 text-bone group-hover:text-bolt'
+                        : 'opacity-0 [@media(hover:hover)]:group-hover:opacity-100 text-bone [@media(hover:hover)]:group-hover:text-bolt'
                     }`}
                   >
                     {isThisPlaying ? '❚❚' : '▶'}
@@ -1175,7 +1260,7 @@ export function EpisodeList({
                       <span className="text-nostr">💬 discussion</span>
                     ) : null}
                     {e.valueTimeSplits?.length ? (
-                      <span className="text-bolt">⚡ {e.valueTimeSplits.length} tracks</span>
+                      <span className="text-bolt">⚡ {e.valueTimeSplits.length} {e.valueTimeSplits.length === 1 ? 'track' : 'tracks'}</span>
                     ) : null}
                   </div>
                 ) : null}
@@ -1194,9 +1279,12 @@ export function EpisodeList({
                   type="button"
                   onClick={(ev) => { ev.stopPropagation(); void boostRow(e); }}
                   disabled={rowValue[e.id] === 'reading'}
-                  className="btn-bolt btn-compact self-center flex-shrink-0 min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0"
-                  title={rowBoostLabel(rowValue[e.id])}
-                  aria-label={rowBoostLabel(rowValue[e.id])}
+                  // The quiet .btn-bolt-soft, not the filled .btn-bolt: this
+                  // BOOST repeats on every row, and the show's BOOST and the
+                  // player's are the filled ones (UI review, 2026-12-08).
+                  className="btn-bolt-soft btn-compact self-center flex-shrink-0 min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0"
+                  title={rowBoostLabel(rowValue[e.id], asTracks, e.title)}
+                  aria-label={rowBoostLabel(rowValue[e.id], asTracks, e.title)}
                 >
                   <BoltIcon />
                   <span className="hidden sm:inline">BOOST</span>
@@ -1228,20 +1316,13 @@ export function EpisodeList({
         </p>
       )}
 
-      {/* Playlist paging. Unlike the button above, this one FETCHES: a musicL
-          feed's tracks are resolved a page at a time, one Podcast Index lookup
-          each. `nextOffset` is the server's answer and is never recomputed here. */}
-      {playlist && playlist.nextOffset != null && (
-        <button
-          type="button"
-          onClick={loadNextPage}
-          disabled={loadingMore}
-          className="btn-ghost w-full mt-3 disabled:opacity-60"
-        >
-          {loadingMore
-            ? 'loading tracks…'
-            : `Load more tracks (${playlist.total - data.episodes.length} of ${playlist.total} left)`}
-        </button>
+      {/* Playlist paging. The rest of the list loads by itself (the effect
+          above), so there is no button: one line says how far it has come.
+          `nextOffset` is the server's answer and is never recomputed here. */}
+      {playlist && playlist.nextOffset != null && !pageError && (
+        <p role="status" className="text-muted text-xs mt-3 text-center tabular-nums">
+          loading tracks… {data.episodes.length.toLocaleString()} of {playlist.total.toLocaleString()}
+        </p>
       )}
       {pageError && (
         <p className="text-sm mt-3 flex flex-wrap items-center justify-center gap-3">

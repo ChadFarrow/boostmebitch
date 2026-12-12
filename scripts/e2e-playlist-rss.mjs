@@ -13,9 +13,11 @@
 //
 //   - NO playlist writes its feed address out anywhere on the page: no
 //     `[data-feed-address]`, no element whose text holds the URL, no link to it;
-//   - ONE RSS tile, in the row right after SHARE, on every playlist medium and
-//     host — a GitHub-hosted musicL list, a list this site hosts, and a
-//     third-party list with no Podcast Index guid, where it is the ONLY tile;
+//   - ONE RSS tile, right after SHARE, on every playlist medium and host — a
+//     GitHub-hosted musicL list, a list this site hosts, and a third-party list
+//     with no Podcast Index guid. Since Chad's trial of 2026-12-05 the tiles
+//     are in the header's ⋯ menu (docs/ui.md, "Episode detail view"), so the
+//     row read here is the menu's grid, and the header itself holds none;
 //   - it copies exactly the feed URL, says COPIED, and wears the RSS mark, not
 //     the share mark (two equal marks read as two SHARE buttons);
 //   - SHARE copies this site's page of the playlist, never the feed: the guid
@@ -24,8 +26,9 @@
 //   - a playlist with no feed URL, or a `javascript:` one, gets NO tile and no
 //     empty cell; an album gets none;
 //   - at 390 x 844 (CDP device emulation, mobile: true) and at 1280 x 900: no
-//     horizontal overflow, every tile at least 24 x 24, the row on one line —
-//     with a value block and a funding link too, the widest row a playlist has.
+//     horizontal overflow, every tile at least 24 x 24, the menu wholly on
+//     screen — with a value block and a funding link too, the most tiles a
+//     playlist has.
 //
 // Every `/api/*` request is answered at the browser from a canned body, so this
 // needs no Podcast Index key, no database and no network. The clipboard is a
@@ -188,18 +191,30 @@ await send('Page.enable');
 const MOBILE = { width: 390, height: 844, deviceScaleFactor: 3, mobile: true };
 const DESKTOP = { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false };
 
-/** The tile row: the grid that holds SHARE or RSS, read cell by cell. */
+const SHOW_MORE = 'button[aria-label="More for this show"]';
+
+/** Open the header's ⋯ and wait for its menu. */
+const openShowMenu = async () => {
+  await js(`(() => { const b = document.querySelector(${JSON.stringify(SHOW_MORE)}); if (b && b.getAttribute('aria-expanded') !== 'true') b.click(); return 1; })()`);
+  return until(`!!document.querySelector('[role="menu"] .tile')`, 5000);
+};
+
+/** The tiles: the ⋯ menu's grid, read cell by cell, and the panel's box. */
 const readRow = () => js(`(() => {
-  const h2 = document.querySelector('main h2');
-  const header = h2?.closest('header');
-  const grid = header && [...header.querySelectorAll('div.grid')].find((g) => g.querySelector('.tile'));
-  if (!grid) return { cells: [] };
+  const menu = document.querySelector('[role="menu"]');
+  const grid = menu && [...menu.querySelectorAll('div.grid')].find((g) => g.querySelector('.tile'));
+  if (!grid) return { cells: [], panel: null };
   const cells = [...grid.children].map((c) => {
     const r = c.getBoundingClientRect();
     return { word: c.innerText.trim().split(/\\s+/).pop(), w: Math.round(r.width), h: Math.round(r.height), top: Math.round(r.top) };
   });
-  return { cells };
+  const b = menu.getBoundingClientRect();
+  const panel = { left: Math.round(b.left), top: Math.round(b.top), right: Math.round(b.right), bottom: Math.round(b.bottom), vw: innerWidth, vh: innerHeight };
+  return { cells, panel };
 })()`);
+
+/** Tiles left in the header itself: none, since the 2026-12-05 trial. */
+const headerTiles = () => js(`(() => { const h = document.querySelector('main h2')?.closest('header'); return h ? [...h.querySelectorAll('.tile')].map((x) => x.innerText.trim()) : null; })()`);
 
 const addressWrittenOut = (url) => js(`(() => {
   const u = ${JSON.stringify(url)};
@@ -229,12 +244,15 @@ for (const [label, metrics] of [['390 x 844, mobile', MOBILE], ['1280 x 900', DE
     if (!t.ok(`${p.key}: the playlist opens`, await openPlaylist(p))) continue;
     // Let the late tiles (the heart, STREAM) settle before the row is read.
     await wait(1500);
+    t.equal(`${p.key}: the header holds no tile`, await headerTiles(), []);
+    t.ok(`${p.key}: the header's ⋯ opens its menu`, await openShowMenu());
+    await wait(300);
     const row = await readRow();
     const words = row.cells.map((c) => c.word);
     t.equal(`${p.key}: the row is ${p.want.join(' / ')}`, words, p.want);
     t.ok(`${p.key}: no empty cell in the row`, row.cells.every((c) => c.w > 0 && c.h > 0 && c.word), JSON.stringify(row.cells));
     t.ok(`${p.key}: every tile is at least 24 x 24`, row.cells.every((c) => c.w >= 24 && c.h >= 24), JSON.stringify(row.cells));
-    t.equal(`${p.key}: the row is on one line`, new Set(row.cells.map((c) => c.top)).size, 1);
+    t.ok(`${p.key}: the menu is wholly on screen`, !!row.panel && row.panel.left >= 0 && row.panel.top >= 0 && row.panel.right <= row.panel.vw && row.panel.bottom <= row.panel.vh, JSON.stringify(row.panel));
     t.equal(`${p.key}: no horizontal overflow`, await overflow(), 0);
     t.equal(`${p.key}: the feed address is not written out`, await addressWrittenOut(p.feedUrl), '');
     t.equal(`${p.key}: exactly one RSS control`, await js(`document.querySelectorAll(${JSON.stringify(RSS_TILE)}).length`), p.want.includes('RSS') ? 1 : 0);
@@ -249,7 +267,7 @@ for (const [label, metrics] of [['390 x 844, mobile', MOBILE], ['1280 x 900', DE
     t.ok(`${p.key}: RSS follows ${before ?? 'nothing'}`, before ? words[at - 1] === before : at === 0, JSON.stringify(words));
     t.ok(`${p.key}: the RSS tile wears its own mark, not the share mark`, await js(`(() => {
       const rss = document.querySelector(${JSON.stringify(RSS_TILE)})?.querySelector('svg')?.innerHTML;
-      const share = [...document.querySelectorAll('main .tile')].find((x) => /SHARE/.test(x.textContent))?.querySelector('svg')?.innerHTML;
+      const share = [...document.querySelectorAll('[role="menu"] .tile')].find((x) => /SHARE/.test(x.textContent))?.querySelector('svg')?.innerHTML;
       return !!rss && rss !== share; })()`));
     await js(`window.__copied = undefined; document.querySelector(${JSON.stringify(RSS_TILE)}).click(); 1`);
     await until(`window.__copied !== undefined`, 3000);
