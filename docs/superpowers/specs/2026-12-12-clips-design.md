@@ -24,8 +24,8 @@ Prior art Chad named:
   nice"). Each box has a ▶ that previews from there. "Remove end time" clears the end. Under them:
   the scrubber and −10 / −1 / ▶ / +1 / +30, the speed, How To and FAQ.
 - **A live-show clipper that lets you edit clips later** ("so bought.Dave" in the dictation).
-  Probably isobot.dev (cottongin's IRC bot that saves short moments of a live show with a
-  transcript). **Unconfirmed: Chad to answer.**
+  It is isobot.dev (Chad, 2026-12-12: "yes it was isobot"): cottongin's IRC bot that saves
+  short moments of a live show with a transcript and a direct mp3 link. A "later" item here.
 
 ## What the research found
 
@@ -114,7 +114,8 @@ one-to-one onto a Nostr event later (C) with NIP-73 ids. Its two costs and how t
   `#t=<start>,<end>`) and a Twitter `player` card that points at `/clip/<id>/embed`, so clients
   that support an inline player get one. Everywhere else the card opens the BMB page.
 
-Chad's words "host those on boost me bitch" could also mean B. **Open decision 2.**
+**Chad chose A (2026-12-12): "The clips are played from the actual episode and not a separate
+thing that we host."**
 
 **Where the clip sheet lives:** a full-height sheet over the fullscreen player (`<ModalShell>`)
 that drives the ONE `<audio>` element `<Player>` already owns (chosen), or a second audio element
@@ -274,14 +275,14 @@ public). The search box gets the same refusal.
 
 ## Alpha only
 
-Clips must not reach beta or `www`. Today `alpha` holds the tree of ONE branch (`ui-batch`), and
-beta = `main` + `ui-batch`. Two ways (Open decision for bob/Chad):
-
-1. **A switch:** `NEXT_PUBLIC_CLIPS=on` set on Vercel for the branch `alpha` only; the work merges
-   into `ui-batch` through the gate like any UI change and is dormant on beta and www.
-2. **A branch:** `alpha` follows a `clips` branch (= `ui-batch` + clips) instead of `ui-batch`; the
-   standing alpha step in `docs/ops.md` and `CLAUDE.md` changes to "merge `ui-batch` into `clips`,
-   then write `alpha` from `clips`".
+Clips must not reach beta or `www`. `alpha` holds the tree of ONE branch (`ui-batch`), and
+beta = `main` + `ui-batch`. **Chad chose a switch (2026-12-12: "switch")**:
+`NEXT_PUBLIC_CLIPS=on` is set on Vercel for the branch `alpha` only (Preview, gitBranch `alpha`).
+The work merges into `ui-batch` through the gate like any UI change and is dormant on beta and
+www: with the switch off, ✂ CLIP, the CLIPS tab and My clips render nothing, and every
+`/api/clips` route and `/clip/<id>` answer 404 (the `NEXT_PUBLIC_COMMUNITY_PLAYLISTS` pattern).
+The rejected way was a `clips` branch that alpha follows: it changes the alpha step every agent
+runs, and one agent on the old step drops clips from alpha with no error.
 
 **Storage on alpha:** `COMMUNITY_DB_URL` is not on alpha yet (Chad's To do). It is the ONE real
 database, so a clip saved on alpha is real data. Development and tests use the local Postgres
@@ -290,8 +291,8 @@ Neon, which only Chad can run.
 
 ## Open decisions (one at a time to Chad; the build uses the default)
 
-1. Was "so bought.Dave" isobot.dev? — default: treat as isobot, a "later" item.
-2. A clip is a reference (default) or a cut audio file on BMB.
+1. ~~Was "so bought.Dave" isobot.dev?~~ Yes (Chad, 2026-12-12).
+2. ~~Reference or cut file?~~ Reference, played from the episode (Chad, 2026-12-12).
 3. Who may save a clip: Nostr account or guest key (default, like playlists) / Nostr only.
 4. Do clips show on boostmebuddy.com when they reach it (user-written titles on the family site)?
    — default: no, Bitch only.

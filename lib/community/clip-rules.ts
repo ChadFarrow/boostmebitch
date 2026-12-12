@@ -1,0 +1,280 @@
+// The pure rules of a listener clip (docs/superpowers/specs/2026-12-12-clips-design.md).
+//
+// A CLIP IS A REFERENCE, NOT AUDIO (Chad, 2026-12-12: "The clips are played from the actual
+// episode and not a separate thing that we host"). A row names the episode by its OWN feed
+// GUID and item GUID, the enclosure it was made against, and a start and an end; playback
+// seeks the episode's own audio. Nothing here or in the routes stores or serves audio bytes.
+//
+// IMPORT-FREE: scripts/check-clips.mjs loads this file under `--experimental-strip-types`,
+// and the routes, the store and the clip sheet all validate through the SAME function, so
+// what the sheet allows is what the server stores. `holdsSecret` is handed in (the routes
+// and the sheet pass `textHoldsSecret`), for the same reason `validatePlaylistDraft` takes it.
+
+/** Shortest clip, in seconds. */
+export const CLIP_MIN_SEC = 1;
+/** Longest clip, in seconds (PI Robot's cap; the soundbite tag recommends 15–120 s). */
+export const CLIP_MAX_SEC = 300;
+/** The length a new clip starts with when the sheet opens. */
+export const CLIP_DEFAULT_SEC = 30;
+/** Longest title, in characters (code points). */
+export const CLIP_TITLE_MAX = 100;
+/** Longest maker name, in characters. */
+export const CLIP_NAME_MAX = 80;
+/** Longest stored transcript excerpt of the clip's range. */
+export const CLIP_TRANSCRIPT_MAX = 2000;
+/** Longest stored title in the snapshot (episode or show). */
+export const CLIP_SNAPSHOT_TEXT_MAX = 300;
+/** Longest URL kept (enclosure, art). */
+export const CLIP_URL_MAX = 2048;
+/** Longest guid kept. */
+export const CLIP_GUID_MAX = 512;
+/** The request body cap of a clip write. */
+export const MAX_CLIP_BODY_BYTES = 16_384;
+/** A clip id: 10 characters of [0-9a-z], made on the server. `/clip/<id>` is permanent. */
+export const CLIP_ID_RE = /^[0-9a-z]{10}$/;
+export const CLIP_ID_LEN = 10;
+
+export type ClipVisibility = 'public' | 'link';
+
+/** What the clip page shows even after the episode leaves its feed. */
+export interface ClipSnapshot {
+  episodeTitle: string;
+  showTitle: string;
+  episodeArt?: string;
+  showArt?: string;
+  /** Unix seconds. */
+  pubDate?: number;
+  /** The transcript text of the clip's range at save time, when the episode had one. */
+  transcript?: string;
+}
+
+export interface ClipDraft {
+  feedGuid: string;
+  itemGuid: string;
+  /** Podcast Index ids, for lookups only — never the clip's identity. */
+  feedId?: number;
+  itemId?: number;
+  enclosureUrl: string;
+  /** The episode's duration at save time; null when the player did not know it. */
+  durationSec: number | null;
+  startSec: number;
+  endSec: number;
+  title: string;
+  visibility: ClipVisibility;
+  ownerName: string;
+  snapshot: ClipSnapshot;
+}
+
+export interface StoredClip extends ClipDraft {
+  id: string;
+  ownerPubkey: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type ClipProblem =
+  | 'feed-guid' | 'item-guid' | 'enclosure'
+  | 'start' | 'end' | 'too-short' | 'too-long' | 'past-end'
+  | 'title-long' | 'title-secret' | 'name-secret' | 'visibility' | 'snapshot';
+
+/** The fields an owner may change after saving. */
+export type ClipPatch = Pick<ClipDraft, 'startSec' | 'endSec' | 'title' | 'visibility' | 'ownerName'>;
+
+const len = (s: string) => [...s].length;
+const clip = (s: string, n: number) => [...s].slice(0, n).join('');
+
+/** One line: control characters become spaces, runs of white space one space, ends trimmed. */
+export function foldLine(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw.replace(/[\u0000-\u001F\u007F-\u009F]/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+/** An `https:` URL of sane length, else undefined. Never `http:`, never another scheme. */
+function httpsUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string' || raw.length > CLIP_URL_MAX) return undefined;
+  try {
+    const u = new URL(raw.trim());
+    return u.protocol === 'https:' && !u.username && !u.password ? u.toString() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** An `http:` or `https:` URL (an enclosure may still be plain http). */
+function mediaUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string' || raw.length > CLIP_URL_MAX) return undefined;
+  try {
+    const u = new URL(raw.trim());
+    return (u.protocol === 'https:' || u.protocol === 'http:') && !u.username && !u.password
+      ? u.toString() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const guid = (raw: unknown): string => {
+  const g = foldLine(raw);
+  return g && len(g) <= CLIP_GUID_MAX ? g : '';
+};
+
+/** Seconds to two decimals; NaN for anything that is not a finite number. */
+const sec = (raw: unknown): number =>
+  typeof raw === 'number' && Number.isFinite(raw) ? Math.round(raw * 100) / 100 : NaN;
+
+const posInt = (raw: unknown): number | undefined =>
+  typeof raw === 'number' && Number.isSafeInteger(raw) && raw > 0 ? raw : undefined;
+
+/**
+ * Checks the times of a clip. `durationSec` null or 0 means the player did not know the
+ * length yet (metadata not loaded): the end-of-episode check is skipped then, the cap
+ * still holds. The end may sit up to 1 s past the duration (a floored position).
+ */
+export function clipTimeProblems(startSec: number, endSec: number, durationSec: number | null): ClipProblem[] {
+  const out: ClipProblem[] = [];
+  if (!Number.isFinite(startSec) || startSec < 0) out.push('start');
+  if (!Number.isFinite(endSec) || endSec <= startSec) out.push('end');
+  if (!out.length) {
+    const length = endSec - startSec;
+    if (length < CLIP_MIN_SEC) out.push('too-short');
+    if (length > CLIP_MAX_SEC) out.push('too-long');
+    if (durationSec && durationSec > 0 && endSec > durationSec + 1) out.push('past-end');
+  }
+  return out;
+}
+
+function cleanSnapshot(raw: unknown): ClipSnapshot | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  const episodeTitle = clip(foldLine(r.episodeTitle), CLIP_SNAPSHOT_TEXT_MAX);
+  const showTitle = clip(foldLine(r.showTitle), CLIP_SNAPSHOT_TEXT_MAX);
+  if (!episodeTitle) return null;
+  const out: ClipSnapshot = { episodeTitle, showTitle };
+  const episodeArt = httpsUrl(r.episodeArt);
+  if (episodeArt) out.episodeArt = episodeArt;
+  const showArt = httpsUrl(r.showArt);
+  if (showArt) out.showArt = showArt;
+  const pubDate = posInt(r.pubDate);
+  if (pubDate) out.pubDate = pubDate;
+  const transcript = clip(foldLine(r.transcript), CLIP_TRANSCRIPT_MAX);
+  if (transcript) out.transcript = transcript;
+  return out;
+}
+
+/**
+ * Validates a clip draft from the network or the sheet. Every string is folded to one line
+ * and cut to its cap; art links must be `https:`. A title or name that holds what looks like
+ * a secret key is refused, never stored: a public clip page would publish it.
+ */
+export function validateClipDraft(
+  raw: unknown,
+  holdsSecret: (text: string) => boolean,
+): { ok: true; draft: ClipDraft } | { ok: false; problems: ClipProblem[] } {
+  const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const problems: ClipProblem[] = [];
+  const feedGuid = guid(r.feedGuid);
+  if (!feedGuid) problems.push('feed-guid');
+  const itemGuid = guid(r.itemGuid);
+  if (!itemGuid) problems.push('item-guid');
+  const enclosureUrl = mediaUrl(r.enclosureUrl);
+  if (!enclosureUrl) problems.push('enclosure');
+  const durationRaw = sec(r.durationSec);
+  const durationSec = Number.isFinite(durationRaw) && durationRaw > 0 ? durationRaw : null;
+  const startSec = sec(r.startSec);
+  const endSec = sec(r.endSec);
+  problems.push(...clipTimeProblems(startSec, endSec, durationSec));
+  const patch = validateClipFields(r, holdsSecret);
+  if (!patch.ok) problems.push(...patch.problems);
+  const snapshot = cleanSnapshot(r.snapshot);
+  if (!snapshot) problems.push('snapshot');
+  if (problems.length || !patch.ok || !snapshot || !enclosureUrl) return { ok: false, problems };
+  const draft: ClipDraft = {
+    feedGuid, itemGuid, enclosureUrl, durationSec, startSec, endSec,
+    title: patch.fields.title, visibility: patch.fields.visibility, ownerName: patch.fields.ownerName,
+    snapshot,
+  };
+  const feedId = posInt(r.feedId);
+  if (feedId) draft.feedId = feedId;
+  const itemId = posInt(r.itemId);
+  if (itemId) draft.itemId = itemId;
+  return { ok: true, draft };
+}
+
+/** The title, visibility and name rules alone (a SAVE of an existing clip uses them too). */
+export function validateClipFields(
+  r: Record<string, unknown>,
+  holdsSecret: (text: string) => boolean,
+): { ok: true; fields: { title: string; visibility: ClipVisibility; ownerName: string } } | { ok: false; problems: ClipProblem[] } {
+  const problems: ClipProblem[] = [];
+  const title = foldLine(r.title);
+  if (len(title) > CLIP_TITLE_MAX) problems.push('title-long');
+  if (title && holdsSecret(title)) problems.push('title-secret');
+  const ownerName = clip(foldLine(r.ownerName), CLIP_NAME_MAX);
+  if (ownerName && holdsSecret(ownerName)) problems.push('name-secret');
+  const visibility = r.visibility === 'public' || r.visibility === 'link' ? r.visibility : null;
+  if (!visibility) problems.push('visibility');
+  if (problems.length || !visibility) return { ok: false, problems };
+  return { ok: true, fields: { title, visibility, ownerName } };
+}
+
+/** Validates an owner's SAVE: new times and fields, checked against the stored duration. */
+export function validateClipPatch(
+  raw: unknown,
+  durationSec: number | null,
+  holdsSecret: (text: string) => boolean,
+): { ok: true; patch: ClipPatch } | { ok: false; problems: ClipProblem[] } {
+  const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const startSec = sec(r.startSec);
+  const endSec = sec(r.endSec);
+  const problems = clipTimeProblems(startSec, endSec, durationSec);
+  const f = validateClipFields(r, holdsSecret);
+  if (!f.ok) problems.push(...f.problems);
+  if (problems.length || !f.ok) return { ok: false, problems };
+  return { ok: true, patch: { startSec, endSec, ...f.fields } };
+}
+
+/** `0:54`, `12:04`, `1:02:03`. */
+export function clipTimeLabel(totalSec: number): string {
+  const t = Math.max(0, Math.floor(totalSec));
+  const h = Math.floor(t / 3600);
+  const m = Math.floor((t % 3600) / 60);
+  const s = t % 60;
+  const ss = String(s).padStart(2, '0');
+  return h ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;
+}
+
+/** The name a clip shows: its title, else "(Clip) <episode title>". */
+export function clipDisplayTitle(c: { title: string; snapshot: Pick<ClipSnapshot, 'episodeTitle'> }): string {
+  return c.title || `(Clip) ${c.snapshot.episodeTitle}`;
+}
+
+/** The one line a problem shows in the sheet. */
+export function clipProblemLine(p: ClipProblem): string {
+  switch (p) {
+    case 'start': return 'The start must be a time in the episode.';
+    case 'end': return 'The end must come after the start.';
+    case 'too-short': return `A clip is at least ${CLIP_MIN_SEC} second long.`;
+    case 'too-long': return `A clip is at most ${CLIP_MAX_SEC / 60} minutes long.`;
+    case 'past-end': return 'The end is past the end of the episode.';
+    case 'title-long': return `The title is at most ${CLIP_TITLE_MAX} characters.`;
+    case 'title-secret': return 'The title looks like a secret key. Remove it: a clip is public.';
+    case 'name-secret': return 'The name looks like a secret key. Remove it: a clip is public.';
+    case 'visibility': return 'Pick who can see the clip.';
+    case 'feed-guid':
+    case 'item-guid':
+    case 'enclosure':
+    case 'snapshot':
+      return 'This episode cannot be clipped.';
+  }
+}
+
+/** Lower-case base-36 id from random bytes (rejection sampling keeps it uniform). */
+export function clipIdFrom(bytes: Uint8Array): string | null {
+  const abc = '0123456789abcdefghijklmnopqrstuvwxyz';
+  let out = '';
+  for (const b of bytes) {
+    if (b >= 252) continue; // 252 = 7 * 36: keeps every letter equally likely
+    out += abc[b % 36];
+    if (out.length === CLIP_ID_LEN) return out;
+  }
+  return null;
+}
