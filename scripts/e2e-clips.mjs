@@ -20,6 +20,10 @@
 //   5. Cancel with changes asks first: Keep editing keeps the sheet, Discard closes it.
 //   6. Signed out with no key, SAVE asks "Do you have Nostr?" in clip words; I DON'T
 //      HAVE NOSTR saves with the browser key, and the sheet shows /clip/<id>.
+//   6b. Signed out, the sheet asks for an optional name (16px, 44 high) and says it is
+//      not verified; the clip page, the Clips tab and New clips show "Clipped by <name>
+//      (not verified)"; a maker key WITH a kind:0 shows the profile's name instead, linked
+//      to /npub/<npub> (that profile is put in the app's own kind:0 cache).
 //   7. /clip/<id> shows the title, the times and the og tags; PLAY CLIP plays from START
 //      and pauses at END; a press of play after that continues the episode.
 //   8. The episode page's Clips tab lists the clip and its ▶ plays it; My clips lists
@@ -245,6 +249,13 @@ t.ok('Keep editing keeps the sheet and the title', await js(`${q('[data-clip-tit
 // ---------------------------------------------------------------------------
 section('6. A signed-out save asks, then saves with the browser key');
 // ---------------------------------------------------------------------------
+// A guest's credit is typed (Chad, 2026-12-12: "or just type their name in so they get credit").
+const nameBox = await js(`(() => { const i = document.querySelector('[data-clip-name]'); if (!i) return null; const r = i.getBoundingClientRect(); return { h: r.height, font: parseFloat(getComputedStyle(i).fontSize) }; })()`);
+t.ok('signed out, the sheet asks for an optional name', !!nameBox);
+t.ok('...in a field at least 44 high with 16px text (no iOS zoom)', nameBox && nameBox.h >= 44 && nameBox.font >= 16, JSON.stringify(nameBox));
+await js(`(() => { const i = document.querySelector('[data-clip-name]'); const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+  set.call(i, 'e2e maker'); i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+t.ok('...and says it is not verified', /not verified/.test(await text('[data-clip-sheet]')));
 await tap(q('[data-clip-save]'));
 t.ok('SAVE asks "Do you have Nostr?"', await until(`!!document.querySelector('[data-start-choice]')`, 5000));
 await wait(300);
@@ -283,6 +294,22 @@ await js(`(() => { const b = document.querySelector('button[aria-label="Play"]')
 t.ok('play after the end continues the episode past END', await until(`(() => { const a = document.querySelector('audio'); return a && !a.paused && a.currentTime > 721.7; })()`, 15000), JSON.stringify(await audio()));
 const wide = await js(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`);
 t.ok('the clip page has no sideways scroll', wide);
+// The guest key has no kind:0, so the typed name shows, marked.
+t.ok('the page credits the typed name, marked not verified', await until(`(document.querySelector('[data-clip-maker="typed"]')?.innerText ?? '').trim() === 'Clipped by e2e maker (not verified)'`, 30000), await text('[data-clip-credit]'));
+t.ok('...with no profile link', await js(`!document.querySelector('[data-clip-maker-link]')`));
+t.ok('...the typed name sits in a <bdi> (a right-to-left override cannot turn "(not verified)" backwards)', await js(`document.querySelector('[data-clip-maker="typed"] bdi')?.textContent === 'e2e maker'`));
+// A key WITH a profile: the profile's name, linked to the person's page, never the typed one.
+// The profile comes from the app's own kind:0 cache (fetchProfilesFor reads it before any relay).
+const owner = (await (await fetch(`${APP}/api/clips/${id}`)).json()).clip.ownerPubkey;
+await js(`(() => { localStorage.setItem('bmb:profile4:' + ${JSON.stringify(owner)}, JSON.stringify({ t: Date.now(), v: { name: 'Cached Alice' } })); return true; })()`);
+await send('Page.navigate', { url: `${APP}/clip/${id}` });
+await until(`!!document.querySelector('[data-clip-page] h1')`, 30000); // a dev navigation can be slow
+t.ok('with a kind:0, the page credits the profile name', await until(`(document.querySelector('[data-clip-maker="nostr"]')?.innerText ?? '').trim() === 'Clipped by Cached Alice'`, 30000), await text('[data-clip-credit]'));
+const ml = await js(`(() => { const a = document.querySelector('[data-clip-maker-link]'); if (!a) return null; const r = a.getBoundingClientRect(); return { href: a.getAttribute('href'), w: r.width, h: r.height }; })()`);
+t.ok('...linked to /npub/<npub>', ml && /^\/npub\/npub1[0-9a-z]{58}$/.test(ml.href), JSON.stringify(ml));
+t.ok('...a link at least 24 x 24', ml && ml.w >= 24 && ml.h >= 24, JSON.stringify(ml));
+await shot('clip-page-credit');
+await js(`(() => { localStorage.removeItem('bmb:profile4:' + ${JSON.stringify(owner)}); return true; })()`);
 
 // ---------------------------------------------------------------------------
 section('7b. The episode page has a Clips tab with the clip');
@@ -292,6 +319,7 @@ const clipsTab = `[...document.querySelectorAll('[role=tab]')].find(b => b.textC
 t.ok('a Clips tab shows', await until(`!!(${clipsTab})`, 30000));
 await tap(clipsTab);
 t.ok('...holding the clip, linked to its page', await until(`!!document.querySelector('[data-episode-clips] a[href="/clip/${id}"]')`, 5000));
+t.ok('...with its credit', await until(`/Clipped by e2e maker \\(not verified\\)/.test(document.querySelector('[data-episode-clips] a[href="/clip/${id}"]')?.innerText ?? '')`, 30000), await text('[data-episode-clips]'));
 await tap(q(`[data-clip-row-play="${id}"]`));
 t.ok('...and its ▶ plays the clip from START', await until(`(() => { const a = document.querySelector('audio'); return a && !a.paused && a.currentTime >= 688 && a.currentTime < 696; })()`, 30000), JSON.stringify(await audio()));
 await js(`(() => { document.querySelector('audio').pause(); return true; })()`);
@@ -305,6 +333,8 @@ t.ok('the Podcasts switch has Clips', await until(`!!(${clipsLink})`, 20000));
 await tap(clipsLink);
 t.ok('...and it opens /podcasts/clips', await until(`location.pathname === '/podcasts/clips'`, 10000));
 t.ok('New clips lists the clip, linked to its page', await until(`!!document.querySelector('[data-recent-clip="${id}"][href="/clip/${id}"]')`, 20000), await text('[data-recent-clips]'));
+t.ok('...with its credit', await until(`/Clipped by e2e maker \\(not verified\\)/.test(document.querySelector('[data-recent-clip="${id}"]')?.innerText ?? '')`, 30000), await text('[data-recent-clips]'));
+t.ok('...the whole credit is on the screen, "(not verified)" too (never cut off)', await js(`(() => { const m = document.querySelector('[data-recent-clip="${id}"] [data-clip-maker]'); if (!m) return false; const r = m.getBoundingClientRect(), row = m.closest('a').getBoundingClientRect(); return r.right <= row.right + 1 && r.width > 0; })()`));
 t.ok('My clips lists it too', await until(`!!document.querySelector('[data-my-clip="${id}"]')`, 20000), await text('[data-my-clips]'));
 t.ok('My clips no longer mentions link-only clips', !/link-only/i.test(await text('[data-my-clips]')));
 await shot('podcasts-clips');

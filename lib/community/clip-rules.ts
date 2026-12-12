@@ -230,6 +230,32 @@ export function validateClipFields(
   return { ok: true, fields: { title, visibility: 'public', ownerName } };
 }
 
+/** The "Clipped by" credit of a clip. */
+export interface MakerCredit {
+  name: string;
+  /** True only when the name is the maker key's own kind:0 profile. */
+  verified: boolean;
+}
+
+/**
+ * Who made a clip (Chad, 2026-12-12: "if they're signed in with Nostr, they can use that to
+ * claim it, or just type their name in so they get credit"). The server cannot tell a guest
+ * key from an account key, and `ownerName` is whatever the saving browser sent: a guest can
+ * type any name. So the credit is VERIFIED only when the clip's own signing key has a kind:0
+ * profile with a name, and that profile's name is the one shown (never `ownerName`, which
+ * could say "Chad" over a stranger's key). With no such profile, a typed name is shown as
+ * not verified; with neither, no credit. `profile` is what the relays gave for `ownerPubkey`.
+ */
+export function makerCredit(
+  profile: { name?: string; display_name?: string } | null | undefined,
+  ownerName: string,
+): MakerCredit | null {
+  const own = clip(foldLine(profile?.display_name) || foldLine(profile?.name), CLIP_NAME_MAX);
+  if (own) return { name: own, verified: true };
+  const typed = clip(foldLine(ownerName), CLIP_NAME_MAX);
+  return typed ? { name: typed, verified: false } : null;
+}
+
 /** Validates an owner's SAVE: new times and fields, checked against the stored duration. */
 export function validateClipPatch(
   raw: unknown,
