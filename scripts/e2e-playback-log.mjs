@@ -104,7 +104,7 @@ section('1b. The first play into an EMPTY player is watched');
 // missing here while every other section still passes.
 await js(`(() => { localStorage.clear(); return 1; })()`);
 await send('Page.navigate', { url: `${APP}/?podcast=${PC20}` });
-await page.until(`!!document.querySelector('li button[aria-label="Play"]') && !document.querySelector('audio')`, 30000);
+await page.until(`!!document.querySelector('li button[data-row-play][aria-label^="Play "]') && !document.querySelector('audio')`, 30000);
 // Give the download library time to hydrate. A tap before it lands takes the
 // source effect's async branch, and that branch can resolve within microtasks
 // — before the element has settled the srcless play() the play/pause effect
@@ -112,7 +112,7 @@ await page.until(`!!document.querySelector('li button[aria-label="Play"]') && !d
 // Measured here 2026-10-31; a player bug of its own, not this log's, and not
 // this section's subject.
 await wait(4000);
-await js(`document.querySelector('li button[aria-label="Play"]').click(), 1`);
+await js(`document.querySelector('li button[data-row-play][aria-label^="Play "]').click(), 1`);
 await page.until(`JSON.parse(localStorage.getItem(${JSON.stringify(LOG_KEY)}) || '[]').some((l) => / play\.ok el=a$/.test(l))`, 30000);
 const firstPlay = codes(await lines()).filter((c) => /^(src|play\.call)/.test(c)).map((c) => c.split(' ').slice(0, 2).join(' '));
 t.equal('src, then the play() it started', firstPlay.slice(0, 2), ['src el=a', 'play.call el=a']);

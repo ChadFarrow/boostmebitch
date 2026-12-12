@@ -3,6 +3,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSy
 import { createPortal } from 'react-dom';
 import { lockScroll } from '@/lib/scroll-lock';
 import { useModalHistory } from './use-modal-history';
+import { ScrollCue, useScrollCue } from './scroll-cue';
 
 /**
  * The one overlay every modal in this app renders through.
@@ -112,6 +113,15 @@ export interface ModalShellProps {
    * Leave room at the bottom for the fixed mini-player bar so a centred card
    * doesn't sit on top of it. Default on; `<SignInModal>` and `<WalletModal>`
    * were the two that had drifted without it.
+   *
+   * IT IS THE FIRST ROOM A TALL CARD TAKES BACK. The room is a spacer under
+   * the card that shrinks before the card does, so a card that fits sits
+   * exactly where it did, and a card taller than the screen grows over the
+   * dimmed player instead of scrolling. It was fixed padding (`pb-28`), and on
+   * an iPhone in Brave the sign-in card stopped 112px above the toolbar with
+   * "Continue with Google" cut in half under its edge (Chad, 2026-12-09). The
+   * player under the backdrop cannot be pressed anyway: the overlay is
+   * `z-[60]` and covers it.
    */
   clearsPlayer?: boolean;
 }
@@ -153,6 +163,10 @@ export function ModalShell({
   }, [mounted]);
 
   useModalHistory(mounted, onClose, dismissable);
+
+  // The "more" cue at the card's foot (components/scroll-cue.tsx): a card
+  // that ends exactly at a row border reads as all there is.
+  const cue = useScrollCue(cardRef, mounted);
 
   // Move focus into the dialog once it exists. Prefer the first focusable
   // control; fall back to the card itself (which carries tabIndex={-1}) so
@@ -224,6 +238,10 @@ export function ModalShell({
     (e: React.KeyboardEvent) => {
       if (e.key === 'Escape' && dismissable) {
         e.stopPropagation();
+        // Handled: a document listener (the fullscreen player's Escape,
+        // `usePlayerDialog`) sees `defaultPrevented` and leaves the layer
+        // under this one open. stopPropagation stops React's bubbling only.
+        e.preventDefault();
         onClose();
         return;
       }
@@ -272,11 +290,15 @@ export function ModalShell({
     // device with no inset, and summing would push the card down a further
     // notch's worth on the phones that do have one, for nothing.
     //
-    // The bottom follows the same rule only when the mini-player is NOT being
-    // cleared — `pb-28` is 112px and already covers the home indicator, so that
-    // branch is unchanged.
+    // The bottom follows the same rule. The room `clearsPlayer` keeps for the
+    // mini-player is NOT padding: it is the `::after` spacer, a flex item under
+    // the card with a shrink factor of 999, so it gives up its height before
+    // the card gives up any. Its height is 7rem minus the bottom padding, so
+    // a card that fits is centred exactly where the old `pb-28` (7rem) put it,
+    // and a tall card spends the spacer first. A pseudo-element, not a child,
+    // so a press on it still has the overlay as its target and closes.
     <div
-      className={`fixed inset-x-0 top-0 h-[100dvh] ${OVERLAY_Z} bg-ink/85 backdrop-blur-sm flex items-center justify-center p-4 pt-[max(1rem,env(safe-area-inset-top))] ${clearsPlayer ? 'pb-28' : 'pb-[max(1rem,env(safe-area-inset-bottom))]'}`}
+      className={`fixed inset-x-0 top-0 h-[100dvh] ${OVERLAY_Z} bg-ink/85 backdrop-blur-sm flex flex-col items-center justify-center p-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] ${clearsPlayer ? "after:content-[''] after:block after:shrink-[999] after:h-[calc(7rem-max(1rem,env(safe-area-inset-bottom)))]" : ''}`}
       // A backdrop click closes, but only when the press STARTED on the
       // backdrop. Without the target check, dragging to select text inside the
       // card and releasing outside it would close the modal mid-sentence.
@@ -313,13 +335,14 @@ export function ModalShell({
           <button
             type="button"
             onClick={onClose}
-            className="absolute top-0 right-0 px-3 py-2 text-muted hover:text-bone text-lg z-10"
+            className="absolute top-0 right-0 min-w-11 px-3 py-2 text-right text-muted hover:text-bone text-lg z-10"
             aria-label="Close"
           >
             ×
           </button>
         )}
         {children}
+        <ScrollCue shown={cue.shown} bottom={cue.bottom} />
       </div>
     </div>,
     document.body,
