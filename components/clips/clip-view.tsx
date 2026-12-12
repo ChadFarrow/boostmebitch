@@ -9,6 +9,7 @@ import { useTranscript } from '@/lib/transcript';
 import { clipDisplayTitle, clipTimeLabel, transcriptOfRange, type StoredClip } from '@/lib/community/clip-rules';
 import type { Episode, Podcast } from '@/lib/types';
 import { ClipMaker, useClipMakers } from './clip-maker';
+import { ClipZap } from './clip-zap';
 
 /** Off by more than this, the episode's audio changed since the clip was made (an ad swap). */
 const DURATION_DRIFT_SEC = 2;
@@ -113,6 +114,10 @@ export function ClipView({ clip }: { clip: StoredClip }) {
           </button>
         )}
         <CopyLinkButton url={shareUrl} title="Copy link to this clip" className="btn-ghost min-h-11" />
+        {/* Last in the row, so its late arrival (the maker's kind:0 is read first)
+            moves none of the buttons before it. docs/money-boosts.md, "A clip
+            maker's ZAP". */}
+        <ClipZap clip={clip} profiles={makers} />
       </div>
 
       {resolved === 'missing' && (
