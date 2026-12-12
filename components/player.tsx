@@ -13,6 +13,7 @@ import { dropRefusedPlaybackRate, isKnownGoneFile, isMusicItem, resolvePlaybackR
 import { markDeliberateSeek, seekedRecently } from '@/lib/resume-position';
 import { storage } from '@/lib/storage';
 import { useMediaSession } from './player/use-media-session';
+import { useClipStop } from './player/use-clip-stop';
 import { useResumePosition } from './player/use-resume-position';
 import { armStartSeek } from './player/start-seek';
 import { usePlayHistory } from './player/use-play-history';
@@ -1839,6 +1840,7 @@ export function Player() {
 
   // Saves where each episode was left, so the next play() of it resumes there.
   // See ./player/use-resume-position and lib/resume-position.ts.
+  useClipStop({ audio, video, isVideoRef });
   useResumePosition({ audio, video, isVideoRef, pendingLocalSrc });
 
   // Plays each podcast at the speed last chosen for it. Subscribes before the

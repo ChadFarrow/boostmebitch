@@ -1,0 +1,72 @@
+import { NextResponse } from 'next/server';
+import { withErrorHandling, requireJsonBody, readCappedRequestJson, NO_STORE } from '@/lib/api-handler';
+import { rateLimit } from '@/lib/rate-limit';
+import { CLIPS_ON } from '@/lib/clips-flag';
+import { validateClipDraft, MAX_CLIP_BODY_BYTES, CLIP_GUID_MAX } from '@/lib/community/clip-rules';
+import { textHoldsSecret } from '@/lib/nostr/npub-input';
+import { cleanText } from '@/lib/community/clean-text';
+import { authenticate, NOT_FOUND } from '@/lib/community/http';
+import { communityStoreConfigured, isBanned } from '@/lib/community/store';
+import { createClip, listClips } from '@/lib/community/clip-store';
+
+// Listener clips (docs/feeds.md, "Clips"). Alpha only: every route answers 404 unless
+// NEXT_PUBLIC_CLIPS=on (lib/clips-flag.ts). Writes are NIP-98 signed by a Nostr account or
+// the browser's guest key, exactly as the playlist maker's.
+
+export const runtime = 'nodejs';
+
+const NOT_CONFIGURED = () => NextResponse.json({ error: 'clips are not configured' }, { status: 503 });
+const BANNED = () => NextResponse.json({ error: 'This account cannot save clips.' }, { status: 403 });
+
+/**
+ * `?item=<item guid>` or `?feed=<feed guid>`: the public clips, newest first.
+ * `?mine=1`: every clip of the account that SIGNED this GET (NIP-98), link-only ones too.
+ * Never cached: a list is read back right after a save or a delete.
+ */
+export async function GET(req: Request) {
+  const limited = rateLimit(req, 'clips:list', 60);
+  if (limited) return limited;
+  if (!CLIPS_ON) return NOT_FOUND();
+  return withErrorHandling(async () => {
+    if (!communityStoreConfigured()) return NextResponse.json({ clips: [], configured: false }, { headers: NO_STORE });
+    const p = new URL(req.url).searchParams;
+    if (p.get('mine') === '1') {
+      const auth = await authenticate(req, null);
+      if (!auth.ok) return auth.response;
+      return NextResponse.json({ clips: await listClips({ owner: auth.pubkey, limit: 100 }) }, { headers: NO_STORE });
+    }
+    const item = p.get('item');
+    const feed = p.get('feed');
+    const guid = item ?? feed;
+    if (!guid || guid.length > CLIP_GUID_MAX) return NextResponse.json({ error: 'item or feed required' }, { status: 400 });
+    const clips = await listClips(item ? { itemGuid: item } : { feedGuid: guid });
+    return NextResponse.json({ clips }, { headers: NO_STORE });
+  }, 'could not list clips');
+}
+
+export async function POST(req: Request) {
+  const limited = rateLimit(req, 'clips:write', 6);
+  if (limited) return limited;
+  if (!CLIPS_ON) return NOT_FOUND();
+  const notJson = requireJsonBody(req);
+  if (notJson) return notJson;
+  return withErrorHandling(async () => {
+    if (!communityStoreConfigured()) return NOT_CONFIGURED();
+    const parsed = await readCappedRequestJson(req, MAX_CLIP_BODY_BYTES);
+    if (!parsed.ok) return parsed.response;
+    const auth = await authenticate(req, parsed.body);
+    if (!auth.ok) return auth.response;
+    if (await isBanned(auth.pubkey)) return BANNED();
+    const raw = (parsed.body && typeof parsed.body === 'object' ? parsed.body : {}) as { draft?: unknown };
+    // A secret key in the title or name is refused here, before anything is stored.
+    const v = validateClipDraft(raw.draft, textHoldsSecret);
+    if (!v.ok) return NextResponse.json({ error: 'not saved', problems: v.problems }, { status: 400 });
+    const row = await createClip(auth.pubkey, {
+      ...v.draft,
+      title: cleanText(v.draft.title),
+      ownerName: cleanText(v.draft.ownerName),
+    });
+    if (row === 'banned') return BANNED();
+    return NextResponse.json({ id: row.id, url: `/clip/${row.id}`, clip: row }, { status: 201, headers: NO_STORE });
+  }, 'could not save the clip');
+}

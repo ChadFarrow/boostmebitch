@@ -1,0 +1,154 @@
+import { communityPool, readQuery } from './store';
+import { clipIdFrom, type ClipDraft, type ClipPatch, type ClipSnapshot, type StoredClip } from './clip-rules';
+
+// SERVER-ONLY. Listener clips in the community database (table `community_clips`,
+// scripts/community-schema.sql). Same pool and the same read retry as the playlists
+// (lib/community/store.ts): a read tries twice, a write once.
+//
+// A delete never removes the row: `/clip/<id>` is a permanent public address, so a deleted
+// clip answers 410 and its id is never handed out again.
+
+interface Row {
+  id: string;
+  owner_pubkey: string;
+  owner_name: string;
+  feed_guid: string;
+  item_guid: string;
+  feed_id: string | null;
+  item_id: string | null;
+  enclosure_url: string;
+  duration_sec: string | null;
+  start_sec: string;
+  end_sec: string;
+  title: string;
+  visibility: string;
+  snapshot: unknown;
+  created_at: Date;
+  updated_at: Date;
+}
+
+const COLS =
+  'id, owner_pubkey, owner_name, feed_guid, item_guid, feed_id, item_id, enclosure_url, duration_sec, '
+  + 'start_sec, end_sec, title, visibility, snapshot, created_at, updated_at';
+
+function db() {
+  const p = communityPool();
+  if (!p) throw new Error('community store is not configured');
+  return p;
+}
+
+const num = (v: string | null): number | null => (v === null ? null : Number(v));
+
+function toClip(r: Row): StoredClip {
+  const c: StoredClip = {
+    id: r.id,
+    ownerPubkey: r.owner_pubkey,
+    ownerName: r.owner_name,
+    feedGuid: r.feed_guid,
+    itemGuid: r.item_guid,
+    enclosureUrl: r.enclosure_url,
+    durationSec: num(r.duration_sec),
+    startSec: Number(r.start_sec),
+    endSec: Number(r.end_sec),
+    title: r.title,
+    visibility: r.visibility === 'link' ? 'link' : 'public',
+    snapshot: (r.snapshot && typeof r.snapshot === 'object' ? r.snapshot : { episodeTitle: '', showTitle: '' }) as ClipSnapshot,
+    createdAt: r.created_at.toISOString(),
+    updatedAt: r.updated_at.toISOString(),
+  };
+  const feedId = num(r.feed_id);
+  if (feedId) c.feedId = feedId;
+  const itemId = num(r.item_id);
+  if (itemId) c.itemId = itemId;
+  return c;
+}
+
+function newClipId(): string {
+  for (;;) {
+    const id = clipIdFrom(crypto.getRandomValues(new Uint8Array(32)));
+    if (id) return id;
+  }
+}
+
+const UNIQUE_VIOLATION = '23505';
+
+/** `'banned'` when the owner is banned at the moment of the write (the test is inside the INSERT). */
+export async function createClip(owner: string, d: ClipDraft): Promise<StoredClip | 'banned'> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const { rows } = await db().query<Row>(
+        `insert into community_clips
+           (id, owner_pubkey, owner_name, feed_guid, item_guid, feed_id, item_id, enclosure_url,
+            duration_sec, start_sec, end_sec, title, visibility, snapshot)
+         select $1, $2::text, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb
+          where not exists (select 1 from community_bans where pubkey = $2::text)
+         returning ${COLS}`,
+        [
+          newClipId(), owner, d.ownerName, d.feedGuid, d.itemGuid, d.feedId ?? null, d.itemId ?? null,
+          d.enclosureUrl, d.durationSec, d.startSec, d.endSec, d.title, d.visibility, JSON.stringify(d.snapshot),
+        ],
+      );
+      return rows[0] ? toClip(rows[0]) : 'banned';
+    } catch (e) {
+      // A random 10-character id colliding is ~1 in 3.6e15; one retry is plenty.
+      if (attempt === 0 && (e as { code?: string })?.code === UNIQUE_VIOLATION) continue;
+      throw e;
+    }
+  }
+}
+
+export async function getClip(id: string): Promise<StoredClip | 'gone' | null> {
+  const { rows } = await readQuery<Row & { deleted_at: Date | null }>(
+    `select ${COLS}, deleted_at from community_clips where id = $1`,
+    [id],
+  );
+  const r = rows[0];
+  if (!r) return null;
+  return r.deleted_at ? 'gone' : toClip(r);
+}
+
+/** The owner's SAVE. Null when the clip is gone or unknown. */
+export async function updateClip(id: string, p: ClipPatch): Promise<StoredClip | null> {
+  const { rows } = await db().query<Row>(
+    `update community_clips
+        set start_sec = $2, end_sec = $3, title = $4, visibility = $5, owner_name = $6,
+            updated_at = greatest(date_trunc('milliseconds', now()), updated_at + interval '1 millisecond')
+      where id = $1 and deleted_at is null
+      returning ${COLS}`,
+    [id, p.startSec, p.endSec, p.title, p.visibility, p.ownerName],
+  );
+  return rows[0] ? toClip(rows[0]) : null;
+}
+
+/** `by` is `'owner'` or the admin's pubkey. False when there was nothing live to delete. */
+export async function deleteClip(id: string, by: 'owner' | string): Promise<boolean> {
+  const { rowCount } = await db().query(
+    `update community_clips set deleted_at = now(), deleted_by = $2 where id = $1 and deleted_at is null`,
+    [id, by],
+  );
+  return (rowCount ?? 0) > 0;
+}
+
+export const MAX_CLIP_LIST = 100;
+
+/**
+ * Live clips, newest first. By item or feed: PUBLIC only. By owner: every visibility (the
+ * route serves that list only to a request the owner signed).
+ */
+export async function listClips(q: { itemGuid?: string; feedGuid?: string; owner?: string; limit?: number }): Promise<StoredClip[]> {
+  const limit = Math.max(1, Math.min(MAX_CLIP_LIST, q.limit ?? 50));
+  let where: string;
+  let value: string;
+  if (q.owner) { where = 'owner_pubkey = $1'; value = q.owner; }
+  else if (q.itemGuid) { where = `item_guid = $1 and visibility = 'public'`; value = q.itemGuid; }
+  else if (q.feedGuid) { where = `feed_guid = $1 and visibility = 'public'`; value = q.feedGuid; }
+  else return [];
+  const { rows } = await readQuery<Row>(
+    `select ${COLS} from community_clips
+      where ${where} and deleted_at is null
+        and owner_pubkey not in (select pubkey from community_bans)
+      order by created_at desc limit $2`,
+    [value, limit],
+  );
+  return rows.map(toClip);
+}

@@ -1,0 +1,85 @@
+import { NextResponse } from 'next/server';
+import { withErrorHandling, requireJsonBody, readCappedRequestJson, NO_STORE } from '@/lib/api-handler';
+import { rateLimit } from '@/lib/rate-limit';
+import { CLIPS_ON } from '@/lib/clips-flag';
+import { validateClipPatch, MAX_CLIP_BODY_BYTES, CLIP_ID_RE } from '@/lib/community/clip-rules';
+import { textHoldsSecret } from '@/lib/nostr/npub-input';
+import { cleanText } from '@/lib/community/clean-text';
+import { adminPubkeys } from '@/lib/community/auth';
+import { authenticate, NOT_FOUND } from '@/lib/community/http';
+import { communityStoreConfigured, isBanned } from '@/lib/community/store';
+import { deleteClip, getClip, updateClip } from '@/lib/community/clip-store';
+
+// One clip: read (anyone, link-only included — the id is the secret of a link-only clip),
+// SAVE (its owner), DELETE (its owner or an admin). docs/feeds.md, "Clips".
+
+export const runtime = 'nodejs';
+
+type Ctx = { params: Promise<{ id: string }> };
+
+const NOT_CONFIGURED = () => NextResponse.json({ error: 'clips are not configured' }, { status: 503 });
+const GONE = () => NextResponse.json({ error: 'deleted' }, { status: 410, headers: NO_STORE });
+const FORBIDDEN = () => NextResponse.json({ error: 'Only the person who made this clip can change it.' }, { status: 403 });
+
+export async function GET(req: Request, ctx: Ctx) {
+  const limited = rateLimit(req, 'clips:read', 120);
+  if (limited) return limited;
+  if (!CLIPS_ON) return NOT_FOUND();
+  return withErrorHandling(async () => {
+    const { id } = await ctx.params;
+    if (!CLIP_ID_RE.test(id)) return NOT_FOUND();
+    if (!communityStoreConfigured()) return NOT_CONFIGURED();
+    const clip = await getClip(id);
+    if (clip === null) return NOT_FOUND();
+    if (clip === 'gone') return GONE();
+    return NextResponse.json({ clip }, { headers: NO_STORE });
+  }, 'could not read the clip');
+}
+
+export async function PUT(req: Request, ctx: Ctx) {
+  const limited = rateLimit(req, 'clips:write', 6);
+  if (limited) return limited;
+  if (!CLIPS_ON) return NOT_FOUND();
+  const notJson = requireJsonBody(req);
+  if (notJson) return notJson;
+  return withErrorHandling(async () => {
+    const { id } = await ctx.params;
+    if (!CLIP_ID_RE.test(id)) return NOT_FOUND();
+    if (!communityStoreConfigured()) return NOT_CONFIGURED();
+    const parsed = await readCappedRequestJson(req, MAX_CLIP_BODY_BYTES);
+    if (!parsed.ok) return parsed.response;
+    const auth = await authenticate(req, parsed.body);
+    if (!auth.ok) return auth.response;
+    const cur = await getClip(id);
+    if (cur === null) return NOT_FOUND();
+    if (cur === 'gone') return GONE();
+    if (cur.ownerPubkey !== auth.pubkey) return FORBIDDEN();
+    if (await isBanned(auth.pubkey)) return NextResponse.json({ error: 'This account cannot save clips.' }, { status: 403 });
+    const raw = (parsed.body && typeof parsed.body === 'object' ? parsed.body : {}) as { patch?: unknown };
+    const v = validateClipPatch(raw.patch, cur.durationSec, textHoldsSecret);
+    if (!v.ok) return NextResponse.json({ error: 'not saved', problems: v.problems }, { status: 400 });
+    const out = await updateClip(id, { ...v.patch, title: cleanText(v.patch.title), ownerName: cleanText(v.patch.ownerName) });
+    if (!out) return GONE();
+    return NextResponse.json({ clip: out }, { headers: NO_STORE });
+  }, 'could not save the clip');
+}
+
+export async function DELETE(req: Request, ctx: Ctx) {
+  const limited = rateLimit(req, 'clips:delete', 20);
+  if (limited) return limited;
+  if (!CLIPS_ON) return NOT_FOUND();
+  return withErrorHandling(async () => {
+    const { id } = await ctx.params;
+    if (!CLIP_ID_RE.test(id)) return NOT_FOUND();
+    if (!communityStoreConfigured()) return NOT_CONFIGURED();
+    const auth = await authenticate(req, null);
+    if (!auth.ok) return auth.response;
+    const cur = await getClip(id);
+    if (cur === null) return NOT_FOUND();
+    if (cur === 'gone') return GONE();
+    const isOwner = cur.ownerPubkey === auth.pubkey;
+    if (!isOwner && !adminPubkeys().has(auth.pubkey)) return FORBIDDEN();
+    await deleteClip(id, isOwner ? 'owner' : auth.pubkey);
+    return NextResponse.json({ deleted: true }, { headers: NO_STORE });
+  }, 'could not delete the clip');
+}
