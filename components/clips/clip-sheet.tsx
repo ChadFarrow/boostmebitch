@@ -5,6 +5,7 @@ import { ModalShell } from '@/components/modal-shell';
 import { useConfirm } from '@/components/confirm-dialog';
 import { StartChoice } from '@/components/community/start-choice';
 import { useApp } from '@/lib/store';
+import { centerInScrollBox, scrollBehavior } from '@/lib/format';
 import { textHoldsSecret } from '@/lib/nostr/npub-input';
 import { ensureGuestKey, guestSigner, loadGuestKey } from '@/lib/community/guest-key';
 import { clipErrorLine, publishClip } from '@/lib/community/clip-client';
@@ -214,7 +215,6 @@ export function ClipSheet({
                 <TimeBox
                   label="START" value={start} flash={flash === 'start'}
                   onSet={() => setStartAt(now())}
-                  onNudge={(d) => setStartAt(start + d)}
                   onPreview={() => preview(start, end)}
                   previewLabel="Play the clip"
                   attr="start"
@@ -222,7 +222,6 @@ export function ClipSheet({
                 <TimeBox
                   label="END" value={end} flash={flash === 'end'}
                   onSet={() => setEndAt(now())}
-                  onNudge={(d) => setEndAt(end + d)}
                   onPreview={() => preview(Math.max(start, end - 3), end)}
                   previewLabel="Play the last 3 seconds"
                   attr="end"
@@ -230,8 +229,6 @@ export function ClipSheet({
               </div>
               <p className="text-xs text-muted">Tap START or END to set it to the time playing now.</p>
               <p className="text-sm font-mono" data-clip-length>Length {clipTimeLabel(length)}</p>
-              {/* Every clip is public (Chad, 2026-12-12), so SAVE publishes: say so before the press. */}
-              <p className="text-xs text-muted" data-clip-public>Saved clips are public: they show on the episode and in Podcasts › Clips.</p>
               {(tried || problems.some((p) => p !== 'end' && p !== 'too-short')) && problems.length > 0 && (
                 <ul className="text-sm text-bone" role="alert" data-clip-problems>
                   {[...new Set(problems.map(clipProblemLine))].map((l) => <li key={l}>{l}</li>)}
@@ -307,20 +304,22 @@ export function ClipSheet({
   );
 }
 
+/** START or END: the label and the time (a tap sets it to the time playing now) and ▶. No
+ *  ±1s buttons in the box (Chad, 2026-12-12: they took too much room): fine-tune with the
+ *  sheet's own −1 / +1 skip buttons, then tap the box again. */
 function TimeBox({
-  label, value, flash, onSet, onNudge, onPreview, previewLabel, attr,
+  label, value, flash, onSet, onPreview, previewLabel, attr,
 }: {
   label: string;
   value: number;
   flash: boolean;
   onSet: () => void;
-  onNudge: (d: number) => void;
   onPreview: () => void;
   previewLabel: string;
   attr: 'start' | 'end';
 }) {
   return (
-    <div className={`card p-2 flex flex-col gap-1 transition-colors ${flash ? 'border-bolt' : ''}`} data-clip-box={attr}>
+    <div className={`card p-1 transition-colors ${flash ? 'border-bolt' : ''}`} data-clip-box={attr}>
       <div className="flex items-stretch gap-1">
         <button
           type="button"
@@ -333,10 +332,6 @@ function TimeBox({
           <span className="block font-mono text-lg" data-clip-value={attr}>{clipTimeLabel(value)}</span>
         </button>
         <button type="button" className="btn-inline min-h-11 min-w-11" onClick={onPreview} aria-label={previewLabel} data-clip-preview={attr}>▶</button>
-      </div>
-      <div className="flex justify-between">
-        <button type="button" className="btn-inline min-h-11 min-w-11 font-mono text-sm" onClick={() => onNudge(-1)} aria-label={`${label} one second earlier`}>−1s</button>
-        <button type="button" className="btn-inline min-h-11 min-w-11 font-mono text-sm" onClick={() => onNudge(1)} aria-label={`${label} one second later`}>+1s</button>
       </div>
     </div>
   );
@@ -355,23 +350,99 @@ function TranscriptPick({
   onSetEnd: (i: number) => void;
 }) {
   const box = useRef<HTMLOListElement | null>(null);
-  // Opens with the clip's start in view; after that the listener scrolls.
+  // Search (Chad, 2026-12-12): case-insensitive, on the cues already loaded, so it sends
+  // nothing. A search shows only the matching lines; each keeps its index, so SET START /
+  // SET END and the clip highlight work on it as on the full list.
+  const [query, setQuery] = useState('');
+  const q = query.trim().toLowerCase();
+  const rows = useMemo(() => {
+    const all = cues.map((c, i) => ({ c, i }));
+    return q ? all.filter(({ c }) => c.text.toLowerCase().includes(q) || (c.speaker?.toLowerCase().includes(q) ?? false)) : all;
+  }, [cues, q]);
+  // Clearing the search brings back the line that was picked (else the clip's start).
+  const searched = useRef(false);
+  useEffect(() => {
+    if (q) { searched.current = true; return; }
+    if (!searched.current) return;
+    searched.current = false;
+    const ol = box.current;
+    if (!ol) return;
+    const i = picked ?? cues.findIndex((c, k) => cueEnd(cues, k) > start);
+    const li = ol.querySelector(`[data-clip-cue="${i}"]`)?.parentElement;
+    if (li) centerInScrollBox(ol, li, 'auto');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [q]);
+  // Opens with the clip's start in view.
   useEffect(() => {
     const ol = box.current;
     if (!ol) return;
     const i = cues.findIndex((c, k) => cueEnd(cues, k) > start);
-    const li = i >= 0 ? ol.children[i] as HTMLElement | undefined : undefined;
-    if (li) ol.scrollTop = Math.max(0, li.offsetTop - ol.offsetTop - 48);
+    const li = i >= 0 ? ol.querySelector(`[data-clip-cue="${i}"]`)?.parentElement : null;
+    if (li) centerInScrollBox(ol, li, 'auto');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  // Rolls with playback (Chad, 2026-12-12: "I'd like the transcript to roll along with it so
+  // you can kind of see if you have that part included or not"): the line playing now is kept
+  // in the middle. It holds still while a search is on, while a line's SET START / SET END is
+  // open, and for 4 s after the listener's own scroll, so it never pulls a line from under a
+  // thumb. Only `box` scrolls (centerInScrollBox), never the sheet or the page.
+  const nowIdx = useMemo(
+    () => cues.findIndex((c, k) => positionSec >= c.startTime && positionSec < cueEnd(cues, k)),
+    [cues, positionSec],
+  );
+  const heldUntil = useRef(0);
+  const hold = () => { heldUntil.current = Date.now() + 4000; };
+  useEffect(() => {
+    if (q || picked !== null || nowIdx < 0 || Date.now() < heldUntil.current) return;
+    const ol = box.current;
+    const li = ol?.querySelector(`[data-clip-cue="${nowIdx}"]`)?.parentElement;
+    if (ol && li) centerInScrollBox(ol, li, scrollBehavior());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nowIdx]);
   return (
     <div className="flex-1 min-h-0 flex flex-col mt-2 border-t border-bone/10">
       <p className="px-4 pt-2 text-[11px] uppercase tracking-widest text-muted">Transcript · tap a line</p>
-      <ol ref={box} className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-2 pb-2" data-clip-transcript>
-        {cues.map((c, i) => {
+      <div className="px-4 pt-2 flex items-center gap-2">
+        <div className="relative flex-1">
+          {/* 16px text: iOS Safari zooms the page into a smaller field on focus. */}
+          <input
+            type="search"
+            className="input w-full min-h-11 text-base pr-11"
+            placeholder="Search the transcript"
+            aria-label="Search the transcript"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Escape' && query) { e.stopPropagation(); setQuery(''); } }}
+            enterKeyHint="search"
+            data-clip-search
+          />
+          {query && (
+            <button
+              type="button"
+              className="absolute right-0 top-1/2 -translate-y-1/2 min-h-11 min-w-11 flex items-center justify-center text-muted"
+              onClick={() => setQuery('')}
+              aria-label="Clear the search"
+              data-clip-search-clear
+            >
+              ×
+            </button>
+          )}
+        </div>
+        {q && <span className="text-xs text-muted tabular-nums shrink-0" aria-live="polite" data-clip-search-count>{rows.length} {rows.length === 1 ? 'line' : 'lines'}</span>}
+      </div>
+      <ol
+        ref={box}
+        className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-2 pb-2"
+        onTouchStart={hold}
+        onWheel={hold}
+        onPointerDown={hold}
+        data-clip-transcript
+      >
+        {q && rows.length === 0 && <li className="px-2 py-3 text-sm text-muted">No line says “{query.trim()}”.</li>}
+        {rows.map(({ c, i }) => {
           const e = cueEnd(cues, i);
           const inClip = e > start && c.startTime < end;
-          const now = positionSec >= c.startTime && positionSec < e;
+          const now = i === nowIdx;
           return (
             <li key={i} className={`rounded ${inClip ? 'bg-bolt/15' : ''}`}>
               <button
@@ -381,7 +452,7 @@ function TranscriptPick({
                 aria-expanded={picked === i}
                 data-clip-cue={i}
               >
-                <span className="font-mono text-xs text-muted mr-2">{clipTimeLabel(c.startTime)}</span>
+                <span className="font-mono text-xs text-muted mr-2" data-clip-cue-time>{clipTimeLabel(c.startTime)}</span>
                 {c.text}
               </button>
               {picked === i && (

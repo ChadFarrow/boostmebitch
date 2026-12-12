@@ -10,7 +10,8 @@
 // WHAT IT PINS, at 390 x 844 (CDP device emulation, mobile):
 //   1. A podcast episode's ⋯ menu holds ✂ CLIP; a press closes the menu and opens the
 //      sheet AT THE TIME PLAYING (START = now, END = now + 30 s).
-//   2. A tap on START or END sets it to the time playing now; ±1s nudges; the length
+//   2. A tap on START or END sets it to the time playing now; no ±1s in the boxes (the
+//      sheet's −1 skip, then a tap, fine-tunes); the length
 //      follows. Every control of the sheet is at least 44 x 44; no sideways scroll.
 //   3. A clip over 5 minutes and an nsec in the title are refused on the page, with
 //      words, before any request.
@@ -43,6 +44,9 @@ const APP = localAppUrl('http://localhost:3123');
 /** Bowl After Bowl 456: over two hours, a podcast with its own guids. */
 const POD = '2d418249-453a-5714-8abc-5b657570b641';
 const EPISODE_GUID = 'https://bowlafterbowl.com/episodes/episode-456/';
+/** Chad and Reed (candr) 017, which has a transcript. */
+const CANDR = '7c6f7875-2b73-491e-b32c-e2c8d6e91d53';
+const CANDR_017 = '7140a3ca-8d28-43f3-8255-016e1e8e2a85';
 /** A Wavlake single — `medium=music`. */
 const MUSIC = '225fa8a9-abc4-53ec-a133-2d3f10f1486e';
 
@@ -158,7 +162,7 @@ t.ok('the sheet\'s ❚❚ pauses', await until(`document.querySelector('audio')?
 t.equal('the length reads 0:30', await text('[data-clip-length]'), 'Length 0:30');
 
 // ---------------------------------------------------------------------------
-section('2. A tap on START / END sets it to now; ±1s; sizes');
+section('2. A tap on START / END sets it to now; −1 then a tap; sizes');
 // ---------------------------------------------------------------------------
 await seekSheet(700);
 await tap(q('[data-clip-set=end]'));
@@ -168,9 +172,18 @@ await seekSheet(690);
 await tap(q('[data-clip-set=start]'));
 await wait(200);
 t.equal('a tap on START sets it to now', await text('[data-clip-value=start]'), label(690));
-await tap(`[...document.querySelectorAll('[data-clip-box=start] button')].find(b => b.textContent.trim() === '−1s')`);
+// The boxes hold the label, the time and ▶ only (Chad, 2026-12-12: the ±1s took too much room).
+t.equal('each box has two buttons (the time, ▶), no ±1s', await js(`[...document.querySelectorAll('[data-clip-box]')].map(b => b.querySelectorAll('button').length)`), [2, 2]);
+// Paused, so the clock stays where −1 puts it (it is a playing episode otherwise).
+if (!(await audio()).paused) { await tap(q('[data-clip-toggle]')); await until(`document.querySelector('audio').paused`, 5000); }
+await seekSheet(690);
+// A DOM click: in dev the Next "1 Issue" pill sits over the bottom-left −10 / −1 buttons.
+await js(`${q('[data-clip-sheet] button[aria-label="Back 1 seconds"]')}.click(); 1`);
+// The sheet's own clock reads the store, which follows the element at 1 Hz: wait for it.
+await until(`(${q('[data-clip-now]')}?.innerText ?? '').trim() === ${JSON.stringify(label(689))}`, 10000);
+await tap(q('[data-clip-set=start]'));
 await wait(200);
-t.equal('−1s moves START one second earlier', await text('[data-clip-value=start]'), label(689));
+t.equal('−1 below, then a tap on START, sets START one second earlier', await text('[data-clip-value=start]'), label(689));
 t.equal('the length follows', await text('[data-clip-length]'), 'Length 0:11');
 const small = await js(`(() => [...document.querySelectorAll('[data-clip-sheet] button, [data-clip-sheet] select')]
   .filter(b => b.offsetParent).map(b => { const r = b.getBoundingClientRect(); return { t: (b.getAttribute('aria-label') || b.textContent).trim().slice(0, 30), w: Math.round(r.width), h: Math.round(r.height) }; })
@@ -180,7 +193,6 @@ t.ok('no sideways scroll', await js(`document.documentElement.scrollWidth <= doc
 const onScreen = await js(`(() => { const r = ${q('[data-clip-sheet]')}.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight + 1 && r.left >= 0 && r.right <= innerWidth + 1; })()`);
 t.ok('the sheet is wholly on the screen', onScreen);
 // Every clip is public (Chad, 2026-12-12): no Public / Link only choice in the sheet.
-t.equal('the sheet says a saved clip is public', await text('[data-clip-public]'), 'Saved clips are public: they show on the episode and in Podcasts › Clips.');
 t.ok('the sheet has no Public / Link only choice', await js(`!document.querySelector('[data-clip-sheet] select') && !/Link only/i.test(${q('[data-clip-sheet]')}.innerText)`));
 await shot('clip-sheet');
 
@@ -305,6 +317,59 @@ t.ok('...and the row goes', await until(`!document.querySelector('[data-my-clip=
 t.ok('...from New clips too', await until(`!document.querySelector('[data-recent-clip="${id}"]')`, 15000));
 const gone = await (await fetch(`${APP}/clip/${id}`)).text();
 t.ok('the clip page now says it was deleted', /This clip was deleted/.test(gone));
+
+// ---------------------------------------------------------------------------
+section('7d. The transcript search (candr 017, which has a transcript)');
+// ---------------------------------------------------------------------------
+// Chad, 2026-12-12: "Would we be able to add a search box for the transcripts?"
+await send('Page.navigate', { url: `${APP}/?podcast=${CANDR}&episode=${encodeURIComponent(CANDR_017)}` });
+if (await until(`!!(${playBtn})`, 30000)) {
+  await tap(playBtn);
+  await until(`(() => { const a = document.querySelector('audio'); return a && a.readyState >= 2; })()`, 30000);
+  await wait(1500);
+  const b4 = await js(`(() => { const d = ${q(MINI_BAR)}; const r = d.getBoundingClientRect(); return { x: Math.round(r.x + r.width * 0.45), y: Math.round(r.y + 22) }; })()`);
+  for (const type of ['mousePressed', 'mouseReleased']) await send('Input.dispatchMouseEvent', { type, x: b4.x, y: b4.y, button: 'left', clickCount: 1 });
+  await wait(1200);
+  await openSheet();
+  const cues = '[data-clip-transcript] [data-clip-cue]';
+  t.ok('the sheet lists the transcript', await until(`document.querySelectorAll(${JSON.stringify(cues)}).length > 20`, 30000));
+  const all = await js(`document.querySelectorAll(${JSON.stringify(cues)}).length`);
+  // A word from one line, so the test needs no fixed text of the episode.
+  const word = await js(`(() => { const b = document.querySelectorAll(${JSON.stringify(cues)})[12]; const w = b.innerText.replace(/^[\d:]+\s*/, '').split(/[^A-Za-z]+/).filter(x => x.length >= 6); return w.sort((a, b) => b.length - a.length)[0] ?? ''; })()`);
+  const typeSearch = (v) => js(`(() => { const i = ${q('[data-clip-search]')}; Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, ${JSON.stringify(v)}); i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+  await typeSearch(word);
+  await wait(300);
+  const shown = await js(`[...document.querySelectorAll(${JSON.stringify(cues)})].map(b => b.innerText.toLowerCase())`);
+  t.ok(`a search for "${word}" shows only the lines that say it`, shown.length >= 1 && shown.length < all && shown.every(x => x.includes(word.toLowerCase())), `${shown.length} of ${all}`);
+  t.equal('...and says how many', await text('[data-clip-search-count]'), `${shown.length} ${shown.length === 1 ? 'line' : 'lines'}`);
+  const field = await js(`(() => { const r = ${q('[data-clip-search]')}.getBoundingClientRect(); return { h: Math.round(r.height), font: parseFloat(getComputedStyle(${q('[data-clip-search]')}).fontSize) }; })()`);
+  t.ok('the search field is 44 px tall or more, with 16 px text (no iOS zoom)', field.h >= 44 && field.font >= 16, JSON.stringify(field));
+  await shot('clip-transcript-search');
+  const first = `document.querySelector(${JSON.stringify(cues)})`;
+  const firstTime = (await js(`${first}.querySelector('[data-clip-cue-time]').innerText`)).trim();
+  await tap(first);
+  await until(`!!document.querySelector('[data-clip-cue-start]')`, 3000);
+  await tap(q('[data-clip-cue-start]'));
+  await wait(300);
+  t.equal('SET START on a found line sets START to its time', await text('[data-clip-value=start]'), firstTime);
+  await typeSearch('zzqx no such words');
+  await wait(300);
+  t.ok('a search with no match says so', /No line says/.test(await text('[data-clip-transcript]')));
+  await tap(q('[data-clip-search-clear]'));
+  await wait(300);
+  t.equal('clearing the search shows every line again', await js(`document.querySelectorAll(${JSON.stringify(cues)}).length`), all);
+  // It rolls with playback: a seek far down the episode brings that line into the box.
+  await wait(4500); // past the 4 s hold of the taps above, inside the list
+  const far = Math.min(all - 1, 150);
+  const farAt = toSec((await js(`document.querySelector('[data-clip-cue="${far}"] [data-clip-cue-time]').innerText`)).trim());
+  await seekSheet(farAt + 0.5);
+  await wait(1500);
+  const inView = await js(`(() => { const ol = document.querySelector('[data-clip-transcript]'); const b = ol.getBoundingClientRect(); const r = document.querySelector('[data-clip-cue="${far}"]').getBoundingClientRect(); return r.top >= b.top - 1 && r.bottom <= b.bottom + 1; })()`);
+  t.ok('the transcript rolls to the line playing now', inView);
+  t.ok('...marked as playing', await js(`document.querySelector('[data-clip-cue="${far}"]').classList.contains('text-bolt')`));
+} else {
+  t.fail('the candr episode loads', 'no PLAY button');
+}
 
 // ---------------------------------------------------------------------------
 section('8. Music has no ✂ CLIP');

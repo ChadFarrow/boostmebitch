@@ -164,7 +164,8 @@ It renders nothing when the item cannot be clipped (see "What can be clipped").
 - **It opens at the current time.** START = the position when ✂ was pressed (whole seconds);
   END = START + 30 s (Open decision: default length). Playback keeps going; nothing jumps.
 - **Tap a box to set it to now**, the Podverse flow Chad likes. The box flashes its new value.
-  −1s / +1s nudge it. ▶ on START plays START → END and stops; ▶ on END plays the last 3 s and stops.
+  −1s / +1s nudge it (removed 2026-12-12, Chad: "It takes up too much room"; a box is now the label, the
+  time and ▶, and the sheet's −1 / +1 skip, then a tap, fine-tunes). ▶ on START plays START → END and stops; ▶ on END plays the last 3 s and stops.
 - **Transcript:** the lines follow playback like the Transcript tab (`TranscriptPanel`). A tap
   on a line selects it and shows two buttons on it, SET START and SET END; SET END uses the
   line's end time. Lines inside the clip are shaded. A search box over the transcript is a second
