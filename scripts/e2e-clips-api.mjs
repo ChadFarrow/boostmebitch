@@ -100,10 +100,12 @@ const id = r.body?.id;
 check('owner POST → 201 with an id and /clip/<id>', r.status === 201 && /^[0-9a-z]{10}$/.test(id ?? '') && r.body?.url === `/clip/${id}`, show(r));
 
 // Every clip is public (Chad, 2026-12-12): a request that still asks for link-only (a tab opened
-// before the change) saves, as a public clip.
+// before the change) is refused with a reload line, never quietly published.
 r = await call('POST', '/api/clips', { sk: owner, body: { draft: draft({ visibility: 'link', title: 'asked for link only' }) } });
+check('a link-only POST → 400 link-gone, nothing saved', r.status === 400 && r.body?.problems?.includes('link-gone') && !r.body?.id, show(r));
+r = await call('POST', '/api/clips', { sk: owner, body: { draft: draft({ visibility: undefined, title: 'second clip' }) } });
 const linkId = r.body?.id;
-check('a link-only POST → 201', r.status === 201 && !!linkId, show(r));
+check('a POST with no visibility → 201', r.status === 201 && !!linkId, show(r));
 
 r = await call('GET', `/api/clips/${id}`);
 check('GET one → the stored fields', r.status === 200 && r.body?.clip?.startSec === 61 && r.body?.clip?.endSec === 95.5

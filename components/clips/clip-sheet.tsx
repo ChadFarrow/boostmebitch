@@ -230,6 +230,8 @@ export function ClipSheet({
               </div>
               <p className="text-xs text-muted">Tap START or END to set it to the time playing now.</p>
               <p className="text-sm font-mono" data-clip-length>Length {clipTimeLabel(length)}</p>
+              {/* Every clip is public (Chad, 2026-12-12), so SAVE publishes: say so before the press. */}
+              <p className="text-xs text-muted" data-clip-public>Saved clips are public: they show on the episode and in Podcasts › Clips.</p>
               {(tried || problems.some((p) => p !== 'end' && p !== 'too-short')) && problems.length > 0 && (
                 <ul className="text-sm text-bone" role="alert" data-clip-problems>
                   {[...new Set(problems.map(clipProblemLine))].map((l) => <li key={l}>{l}</li>)}

@@ -228,6 +228,21 @@ await tap(rowBtn(c1, 'UNBAN MAKER'));
 await t.ok('UNBAN MAKER clears the mark', await until(`!(${row(c1)}?.innerText ?? '').includes('MAKER BANNED') && !!${rowBtn(c1, 'BAN MAKER')}`, 15000));
 
 if (SHOTS) {
+  // The account menu's "My clips" row (its ScissorsIcon), signed in, at phone width.
+  // Mark the "What's new" note seen first (it covers a first visit), then open the menu.
+  const { readFileSync } = await import('node:fs');
+  const WHATS_NEW_ID = /id: '([^']+)'/.exec(readFileSync(new URL('../lib/whats-new.ts', import.meta.url), 'utf8'))?.[1] ?? '';
+  await js(`(() => { localStorage.setItem('bmb:whats_new', ${JSON.stringify(WHATS_NEW_ID)}); return 1; })()`);
+  await send('Page.navigate', { url: `${APP}/podcasts/clips` });
+  const acct = `document.querySelector('button[aria-label^="Account"]')`;
+  await until(`!!${acct}`, 20000);
+  await wait(1000);
+  for (let i = 0; i < 3 && !(await js(`!!document.querySelector('[data-menu-row="my-clips"]')`)); i++) {
+    await tap(acct);
+    await until(`!!document.querySelector('[data-menu-row="my-clips"]')`, 3000);
+  }
+  await wait(400);
+  await shot('account-menu-phone');
   await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
   await send('Page.navigate', { url: `${APP}/admin#clips` });
   await until(`!!${row(c1)}`, 30000);

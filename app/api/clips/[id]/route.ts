@@ -10,7 +10,7 @@ import { authenticate, NOT_FOUND } from '@/lib/community/http';
 import { communityStoreConfigured, isBanned } from '@/lib/community/store';
 import { deleteClip, getClip, updateClip } from '@/lib/community/clip-store';
 
-// One clip: read (anyone, link-only included — the id is the secret of a link-only clip),
+// One clip: read (anyone; a 'link' row saved before every clip was public opens by its id too),
 // SAVE (its owner), DELETE (its owner or an admin). docs/feeds.md, "Clips".
 
 export const runtime = 'nodejs';

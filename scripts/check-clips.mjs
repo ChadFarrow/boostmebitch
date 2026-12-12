@@ -60,8 +60,9 @@ const nsec = nsecEncode(generateSecretKey());
 check('nsec in title refused', has(V(base({ title: 'my key ' + nsec })), 'title-secret'));
 check('nsec in name refused', has(V(base({ ownerName: nsec })), 'name-secret'));
 check('NWC string in title refused', has(V(base({ title: 'nostr+walletconnect://abc?secret=1' })), 'title-secret'));
-// Every clip is public (Chad, 2026-12-12): the sent visibility is ignored, never refused.
-check('a link-only request saves as public', V(base({ visibility: 'link' })).draft?.visibility === 'public');
+// Every clip is public (Chad, 2026-12-12). A request that still asks for link-only (a tab from
+// before the change) is refused with a reload line, never quietly published.
+check('a link-only request is refused (link-gone)', has(V(base({ visibility: 'link' })), 'link-gone'));
 check('any other visibility saves as public', V(base({ visibility: 'private' })).draft?.visibility === 'public');
 check('no visibility saves as public', V(base({ visibility: undefined })).draft?.visibility === 'public');
 check('empty title is allowed', V(base({ title: '' })).ok);
@@ -77,7 +78,8 @@ check('garbage input fails, does not throw', !V(null).ok && !V('x').ok && !V([])
 check('every problem has a line', probs(V({})).every((p) => typeof clipProblemLine(p) === 'string' && clipProblemLine(p).length > 0));
 
 const P = (raw, d = 600) => validateClipPatch(raw, d, textHoldsSecret);
-check('patch ok, and a link-only patch makes the clip public', P({ startSec: 1, endSec: 20, title: 'x', visibility: 'link', ownerName: '' }).patch?.visibility === 'public');
+check('patch ok, stored public', P({ startSec: 1, endSec: 20, title: 'x', visibility: 'public', ownerName: '' }).patch?.visibility === 'public');
+check('a link-only patch is refused (link-gone)', P({ startSec: 1, endSec: 20, title: 'x', visibility: 'link', ownerName: '' }).problems?.includes('link-gone'));
 check('patch past stored duration', P({ startSec: 590, endSec: 610, title: '', visibility: 'public' }).problems?.includes('past-end'));
 check('patch nsec title', P({ startSec: 1, endSec: 2, title: nsec, visibility: 'public' }).problems?.includes('title-secret'));
 

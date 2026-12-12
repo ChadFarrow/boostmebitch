@@ -72,8 +72,8 @@ export function MyClipsPage() {
       <h2 className="font-display text-2xl mb-1">My clips</h2>
       <p className="text-sm text-muted mb-4">
         {who === 'guest'
-          ? 'The clips saved in this browser without Nostr. Link-only clips show here too.'
-          : 'The clips you saved. Link-only clips show here too.'}
+          ? 'The clips saved in this browser without Nostr.'
+          : 'The clips you saved.'}
       </p>
       {who === 'none' && (
         <div className="flex flex-col items-start gap-3">

@@ -22,7 +22,7 @@ const BANNED = () => NextResponse.json({ error: 'This account cannot save clips.
 /**
  * `?item=<item guid>` or `?feed=<feed guid>`: the public clips, newest first.
  * `?recent=1`: every public clip, newest first (the Podcasts tab's "New clips").
- * `?mine=1`: every clip of the account that SIGNED this GET (NIP-98), link-only ones too.
+ * `?mine=1`: every clip of the account that SIGNED this GET (NIP-98).
  * Never cached: a list is read back right after a save or a delete.
  */
 export async function GET(req: Request) {

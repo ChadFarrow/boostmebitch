@@ -180,6 +180,7 @@ t.ok('no sideways scroll', await js(`document.documentElement.scrollWidth <= doc
 const onScreen = await js(`(() => { const r = ${q('[data-clip-sheet]')}.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight + 1 && r.left >= 0 && r.right <= innerWidth + 1; })()`);
 t.ok('the sheet is wholly on the screen', onScreen);
 // Every clip is public (Chad, 2026-12-12): no Public / Link only choice in the sheet.
+t.equal('the sheet says a saved clip is public', await text('[data-clip-public]'), 'Saved clips are public: they show on the episode and in Podcasts › Clips.');
 t.ok('the sheet has no Public / Link only choice', await js(`!document.querySelector('[data-clip-sheet] select') && !/Link only/i.test(${q('[data-clip-sheet]')}.innerText)`));
 await shot('clip-sheet');
 
@@ -293,6 +294,8 @@ await tap(clipsLink);
 t.ok('...and it opens /podcasts/clips', await until(`location.pathname === '/podcasts/clips'`, 10000));
 t.ok('New clips lists the clip, linked to its page', await until(`!!document.querySelector('[data-recent-clip="${id}"][href="/clip/${id}"]')`, 20000), await text('[data-recent-clips]'));
 t.ok('My clips lists it too', await until(`!!document.querySelector('[data-my-clip="${id}"]')`, 20000), await text('[data-my-clips]'));
+t.ok('My clips no longer mentions link-only clips', !/link-only/i.test(await text('[data-my-clips]')));
+await shot('podcasts-clips');
 t.ok('the page has no sideways scroll', await js(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`));
 await tap(q(`[data-my-clip="${id}"] [data-my-clip-delete]`));
 const del = `[...document.querySelectorAll('[role=dialog] button')].find(b => b.textContent.trim() === 'Delete clip')`;
@@ -322,6 +325,26 @@ if (await until(`!!(${playAlbum})`, 30000)) {
   t.ok('a music track\'s ⋯ menu has no ✂ CLIP', await js(`!!document.querySelector('[role=menu]') && !document.querySelector('[data-clip-tile]')`));
 } else {
   t.fail('the music album loads', 'no Play album button');
+}
+
+// SHOTS_DIR: the player's ⋯ menu at desktop width, with ✂ CLIP.
+if (SHOTS) {
+  await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+  await send('Page.navigate', { url: `${APP}/?podcast=${POD}&episode=${encodeURIComponent(EPISODE_GUID)}` });
+  if (await until(`!!(${playBtn})`, 30000)) {
+    await tap(playBtn);
+    await wait(2500);
+    const b3 = await js(`(() => { const d = ${q(MINI_BAR)}; if (!d) return null; const r = d.getBoundingClientRect(); return { x: Math.round(r.x + r.width * 0.45), y: Math.round(r.y + 22) }; })()`);
+    if (b3) for (const type of ['mousePressed', 'mouseReleased']) await send('Input.dispatchMouseEvent', { type, x: b3.x, y: b3.y, button: 'left', clickCount: 1 });
+    await wait(1200);
+    await tap(`document.querySelector('button[aria-label="More actions for this episode"]')`);
+    await until(`!!document.querySelector('[data-clip-tile]')`, 10000);
+    await wait(500);
+    const { writeFileSync } = await import('node:fs');
+    const r = await send('Page.captureScreenshot', { format: 'png' });
+    const data = r.result?.data ?? r.data;
+    if (data) writeFileSync(`${SHOTS}/clip-row-desktop.png`, Buffer.from(data, 'base64'));
+  }
 }
 
 t.equal('nothing threw', exceptions, []);
