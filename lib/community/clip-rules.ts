@@ -84,7 +84,7 @@ export interface StoredClip extends ClipDraft {
 export type ClipProblem =
   | 'feed-guid' | 'item-guid' | 'enclosure'
   | 'start' | 'end' | 'too-short' | 'too-long' | 'past-end'
-  | 'title-long' | 'title-secret' | 'name-secret' | 'visibility' | 'snapshot'
+  | 'title-long' | 'title-secret' | 'name-secret' | 'snapshot'
   /** The server: Podcast Index does not list this feed guid + item guid pair. */
   | 'episode';
 
@@ -221,10 +221,11 @@ export function validateClipFields(
   if (title && holdsSecret(title)) problems.push('title-secret');
   const ownerName = clip(foldLine(r.ownerName), CLIP_NAME_MAX);
   if (ownerName && holdsSecret(ownerName)) problems.push('name-secret');
-  const visibility = r.visibility === 'public' || r.visibility === 'link' ? r.visibility : null;
-  if (!visibility) problems.push('visibility');
-  if (problems.length || !visibility) return { ok: false, problems };
-  return { ok: true, fields: { title, visibility, ownerName } };
+  // EVERY clip is public (Chad, 2026-12-12: "remove the selector from public / link only …
+  // Any clip that's made is saved to the site"). The sent value is ignored, so a tab opened
+  // before the change, which still sends 'link', saves a public clip instead of failing.
+  if (problems.length) return { ok: false, problems };
+  return { ok: true, fields: { title, visibility: 'public', ownerName } };
 }
 
 /** Validates an owner's SAVE: new times and fields, checked against the stored duration. */
@@ -269,7 +270,6 @@ export function clipProblemLine(p: ClipProblem): string {
     case 'title-long': return `The title is at most ${CLIP_TITLE_MAX} characters.`;
     case 'title-secret': return 'The title looks like a secret key. Remove it: a clip is public.';
     case 'name-secret': return 'The name looks like a secret key. Remove it: a clip is public.';
-    case 'visibility': return 'Pick who can see the clip.';
     case 'feed-guid':
     case 'item-guid':
     case 'enclosure':

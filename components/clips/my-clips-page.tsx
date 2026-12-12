@@ -100,7 +100,6 @@ export function MyClipsPage() {
                 <span className="text-xs text-muted">
                   <span className="font-mono">{clipTimeLabel(c.startSec)}–{clipTimeLabel(c.endSec)}</span>
                   {' · '}{c.snapshot.showTitle || c.snapshot.episodeTitle}
-                  {c.visibility === 'link' ? ' · Link only' : ''}
                 </span>
               </Link>
               <button

@@ -6,8 +6,8 @@
 // WHAT IT PINS, at 390 x 844 (CDP device emulation, mobile):
 //   1. A non-admin on /admin#clips reads "This account is not an admin." and no DELETE.
 //   2. The admin sees a Clips tab right after Playlists, and the seeded clips, newest first:
-//      the title, the episode, the maker's short npub, the length, LINK ONLY on a link-only
-//      clip, and OPEN linked to /clip/<id>. No sideways scroll; every control >= 24 x 24.
+//      the title, the episode, the maker's short npub, the length, no LINK ONLY mark (every
+//      clip is public since 2026-12-12), and OPEN linked to /clip/<id>. No sideways scroll; every control >= 24 x 24.
 //   3. DELETE asks first; CANCEL keeps the row; DELETE removes it, the note says so, and
 //      its link answers 410.
 //   4. BAN MAKER asks with three choices; BAN AND DELETE ALL removes every row of that
@@ -152,7 +152,7 @@ if (OFF) {
 console.log(`\n/admin › Clips against ${APP}`);
 const makerA = newKey(), makerB = newKey(), makerC = newKey();
 const seeded = [];
-for (const [sk, title, vis] of [[makerA, 'admin-e2e A1', 'public'], [makerA, 'admin-e2e A2 link', 'link'], [makerB, 'admin-e2e B1', 'public'], [makerC, 'admin-e2e C1', 'public']]) {
+for (const [sk, title, vis] of [[makerA, 'admin-e2e A1', 'public'], [makerA, 'admin-e2e A2', 'public'], [makerB, 'admin-e2e B1', 'public'], [makerC, 'admin-e2e C1', 'public']]) {
   const r = await call('POST', '/api/clips', sk, { draft: draft(title, vis) });
   seeded.push(r.body?.id);
   await wait(1100); // distinct created_at, so the order is known
@@ -176,9 +176,9 @@ await t.ok('the URL hash opened the Clips tab', await js(`[...document.querySele
 const order = await js(`[...document.querySelectorAll('[data-admin-clip]')].map((e) => e.getAttribute('data-admin-clip'))`);
 await t.ok('newest first (C1, B1, A2, A1)', [c1, b1, a2, a1].every((id, i, l) => i === 0 || order.indexOf(l[i - 1]) < order.indexOf(id)), order.join(','));
 const a2Text = await js(`${row(a2)}.innerText`);
-await t.ok('a row: title, the episode from Podcast Index, a short npub, 0:30, LINK ONLY',
-  a2Text.includes('admin-e2e A2 link') && /Episode 456/i.test(a2Text) && a2Text.includes('npub1') && a2Text.includes('0:30') && a2Text.includes('LINK ONLY'), a2Text);
-await t.ok('a public clip has no LINK ONLY', !(await js(`${row(a1)}.innerText`)).includes('LINK ONLY'));
+await t.ok('a row: title, the episode from Podcast Index, a short npub, 0:30',
+  a2Text.includes('admin-e2e A2') && /Episode 456/i.test(a2Text) && a2Text.includes('npub1') && a2Text.includes('0:30'), a2Text);
+await t.ok('no row says LINK ONLY (every clip is public)', !(await js(`document.querySelector('main')?.innerText ?? ''`)).includes('LINK ONLY'));
 t.equal('OPEN links to the clip page', await js(`${row(a1)}.querySelector('a[data-admin-clip-open]')?.getAttribute('href')`), `/clip/${a1}`);
 await t.ok('no sideways scroll', await js(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`));
 t.equal('every control at least 24 x 24', await js(`[...document.querySelectorAll('main button, main a')].filter((e) => { const r = e.getBoundingClientRect(); return r.width && (r.width < 24 || r.height < 24); }).map((e) => e.textContent.trim())`), []);

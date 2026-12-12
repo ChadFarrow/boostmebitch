@@ -1,5 +1,6 @@
 'use client';
 import { clipTargetFor } from '@/lib/clips';
+import { ScissorsIcon } from '@/components/icons';
 import type { Episode, Podcast } from '@/lib/types';
 
 /**
@@ -19,7 +20,7 @@ export function ClipTile({ episode, podcast, onOpen }: { episode: Episode; podca
       title="Make a clip of this episode"
       data-clip-tile
     >
-      <span aria-hidden className="text-lg leading-none">✂</span>
+      <ScissorsIcon />
       CLIP
     </button>
   );

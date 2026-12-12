@@ -154,7 +154,6 @@ export function AdminClips() {
                     </p>
                     <p className="text-xs font-mono text-muted">
                       {clipTimeLabel(c.endSec - c.startSec)} · {timeAgo(Math.floor(Date.parse(c.createdAt) / 1000))}
-                      {c.visibility === 'link' ? ' · LINK ONLY' : ''}
                       {c.ownerBanned ? ' · MAKER BANNED' : ''}
                     </p>
                   </div>

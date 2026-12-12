@@ -117,6 +117,10 @@ const seekSheet = async (s) => {
 async function openSheet() {
   await tap(`document.querySelector('button[aria-label="More actions for this episode"]')`);
   await until(`!!document.querySelector('[data-clip-tile]')`, 5000);
+  // The tile draws scissors as an SVG, not the thin ✂ text glyph (Chad, 2026-12-12: "The
+  // scissors are kind of hard to see"); `.tile svg` sizes it 18 x 18.
+  t.ok('✂ CLIP shows an 18 x 18 scissors icon', await js(`(() => { const r = document.querySelector('[data-clip-tile] svg')?.getBoundingClientRect(); return !!r && Math.round(r.width) === 18 && Math.round(r.height) === 18; })()`));
+  await shot('clip-menu');
   await tap(q('[data-clip-tile]'));
   return until(`!!document.querySelector('[data-clip-sheet]')`, 5000);
 }
@@ -175,6 +179,8 @@ t.equal('every control is at least 44 x 44', small, []);
 t.ok('no sideways scroll', await js(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`));
 const onScreen = await js(`(() => { const r = ${q('[data-clip-sheet]')}.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight + 1 && r.left >= 0 && r.right <= innerWidth + 1; })()`);
 t.ok('the sheet is wholly on the screen', onScreen);
+// Every clip is public (Chad, 2026-12-12): no Public / Link only choice in the sheet.
+t.ok('the sheet has no Public / Link only choice', await js(`!document.querySelector('[data-clip-sheet] select') && !/Link only/i.test(${q('[data-clip-sheet]')}.innerText)`));
 await shot('clip-sheet');
 
 // ---------------------------------------------------------------------------
