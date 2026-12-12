@@ -17,15 +17,16 @@ code"*; and 2026-12-11, after a desktop signer asked him to sign a kind:3369
 from a background tab of www: *"stop the 3369/33369 events for now"*). **The one
 switch is `STREAM_RECEIPTS_OFFERED` in `lib/storage.ts`**
 (`NEXT_PUBLIC_STREAM_RECEIPTS=1` at build time; set on no deploy). A build
-without it shows no switch, signs and publishes neither kind, and clears a
-stored opt-in once per page load. The payments do not read these accessors: a
+without it shows no switch and signs and publishes neither kind. It KEEPS a
+stored opt-in (`bmb:stream_receipts`, `bmb:stream_summaries`) and does not read
+it (Chad, 2026-12-12: *"keep the stored choices, remove the clean-up"*; #829 had
+removed them once per page load). The payments do not read these accessors: a
 settle pays, debits and writes its boostagram and `action` exactly as before.
 The park reached `main` only on 2026-12-11 (#888: the same gate, the switch still
-drawn, the stored opt-ins kept). The code below is unchanged and comes back with
-that variable; `RECEIPTS=1 npm run e2e:accountmenu` and `e2e:walletscreens` test
-it against such a dev server, and `npm run e2e:receiptspaused` drives a streaming
-settle in both builds (its §6 expects `main`'s kept opt-ins, so here it is red
-until Chad picks keep or clear).
+drawn). The code below is unchanged and comes back with that variable;
+`RECEIPTS=1 npm run e2e:accountmenu` and `e2e:walletscreens` test it against such
+a dev server, and `npm run e2e:receiptspaused` drives a streaming settle in both
+builds.
 
 **This app emits `3369` and `33369`** (when not parked). The ephemeral ticker `23369` is
 specified and not implemented; nothing here publishes or reads it.
