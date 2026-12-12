@@ -202,7 +202,11 @@ async function shareTiles(page, v) {
     const { result } = await send('Page.captureScreenshot', { format: 'png' });
     (await import('node:fs')).writeFileSync(`${SHOTS}/episode-page-${v.m.width}.png`, Buffer.from(result.data, 'base64'));
   }
+  // The time ticks while the episode plays, so it must not sit in the live
+  // region: a screen reader would read it every second (review of #898).
+  t.equal(`${L}: the tile's live region is empty before a press`, await js(`(${TILE}).querySelector('[role="status"]').textContent`), '');
   await js(`(${TILE}).click()`);
+  t.ok(`${L}: …and says COPIED after it`, await until(`(${TILE}).querySelector('[role="status"]').textContent === 'COPIED'`, 2000));
   t.equal(`${L}: the page tile copies the EP1 link at ${sec}`, params(await copied()), { podcast: GUID, episode: EP1.guid, t: String(sec) });
   t.ok(`${L}: it flashes COPIED`, await until(`(${TILE})?.textContent.includes('COPIED')`, 2000));
 

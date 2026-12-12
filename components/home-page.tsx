@@ -271,7 +271,7 @@ export function HomePage() {
     // visitor who opens `/?podcast=…&episode=…&t=90` and taps FAVORITES before
     // the resolve lands gets the deep link applied anyway, on a page that is no
     // longer showing it. The `t=` branch is the one that shows: its
-    // `!current` guard is still true on a cold load, so the app STARTS PLAYING
+    // `!isPlaying` guard is still true on a load, so the app STARTS PLAYING
     // by itself while the reader is somewhere else. `selectedPodcast` is set
     // too, so a later plain link to `/` reopens that show instead of home.
     //
