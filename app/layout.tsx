@@ -39,6 +39,7 @@ import { Player } from '@/components/player';
 import { TabBar } from '@/components/tab-bar';
 import { NewCheckOnOpen } from '@/components/new-check-on-open';
 import { TopBlurGuard } from '@/components/top-blur-guard';
+import { WhatsNew } from '@/components/whats-new';
 import { WalletModalHost } from '@/components/wallet-modal-host';
 import { FavoritesPrivacyPrompt } from '@/components/favorites-privacy';
 import { FavoritesSettingsHost } from '@/components/favorites-settings';
@@ -356,6 +357,10 @@ export default async function RootLayout({ children }: { children: React.ReactNo
         {/* Renders nothing: runs the New checks when the app opens and when it
             comes back, so the New tab's number is current on every route. */}
         <NewCheckOnOpen />
+        {/* The "What's new" note (lib/whats-new.ts): once per entry, to a
+            returning visitor, never over another dialog. Portals to
+            document.body through <ModalShell>, so it adds no layout here. */}
+        <WhatsNew />
         {/* The beta and alpha sites only (`SITE_STAGE`): an installed app has no
             address bar to say which site this is. On the screen edge and not in <AppHeader>, which has a
             38px height limit and no spare width at 390px. `z-[65]` keeps it in
