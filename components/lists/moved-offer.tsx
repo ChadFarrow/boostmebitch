@@ -141,7 +141,7 @@ export function MovedOffer({
           {!carried && (
             <button
               type="button"
-              className="btn-ghost text-[10px] py-1 px-2 min-h-[28px]"
+              className="btn-ghost text-[11px] py-1 px-2 min-h-[28px]"
               onClick={remove}
               aria-label={`Remove this favorite — ${answer.service} closed and no copy was found`}
             >
@@ -213,7 +213,7 @@ export function MovedOffer({
           {!carried && (
             <button
               type="button"
-              className="btn-ghost text-[10px] py-1 px-2 min-h-[28px]"
+              className="btn-ghost text-[11px] py-1 px-2 min-h-[28px]"
               disabled={busy}
               onClick={() => replace(c)}
               aria-label={`Replace with ${c.podcast.title} on ${hostLabel(c.podcast.url)}`}

@@ -13,8 +13,9 @@ import { dropRefusedPlaybackRate, isKnownGoneFile, isMusicItem, resolvePlaybackR
 import { markDeliberateSeek, seekedRecently } from '@/lib/resume-position';
 import { storage } from '@/lib/storage';
 import { useMediaSession } from './player/use-media-session';
+import { useClipStop } from './player/use-clip-stop';
 import { useResumePosition } from './player/use-resume-position';
-import { armStartSeek } from './player/start-seek';
+import { armStartSeek, type StartSeek } from './player/start-seek';
 import { usePlayHistory } from './player/use-play-history';
 import { useNowPlaying } from './player/use-now-playing';
 import { useShowSpeed } from './player/use-show-speed';
@@ -24,9 +25,9 @@ import { serverAnswers, useNextProbe } from './player/use-next-probe';
 import { useAndroidSessionKeeper } from './player/use-android-session-keeper';
 import { closePlayer, usePlayerHistory } from './player/use-player-history';
 import { fmt } from '@/lib/format';
-import { valueNotRead, artGateOpen, boostButtonTitle, boostGate, canPlayNativeHlsAudio, epKey, isHlsUrl, pickVideoAlternate, pipNeedsOwnButton, pipSupported, playableAhead, playsAsTracks, togglePip, advanceBeforeEnd, splitAtPosition, backgroundPausesVideo, inPictureInPicture } from '@/lib/util';
+import { valueNotRead, isMomentLink, artGateOpen, boostButtonTitle, boostGate, canPlayNativeHlsAudio, epKey, isHlsUrl, pickVideoAlternate, pipNeedsOwnButton, pipSupported, playableAhead, playsAsTracks, togglePip, advanceBeforeEnd, splitAtPosition, backgroundPausesVideo, inPictureInPicture } from '@/lib/util';
 import { useChapters, chapterUrlFor, chapterState, buildChapterNav } from '@/lib/chapters';
-import { useResolvedSplits, splitArtAt, nowPlayingArt } from '@/lib/track-art';
+import { useResolvedSplitsRead, splitArtAt, nowPlayingArt } from '@/lib/track-art';
 import { startStreamingEngine, stopStreamingEngine } from '@/lib/v4v/streaming';
 import { startLiveValueWatcher, stopLiveValueWatcher } from '@/lib/v4v/live-value';
 import { downloadManager } from '@/lib/downloads/download-manager';
@@ -160,7 +161,17 @@ function playOrPark(el: HTMLMediaElement, park: () => void): void {
  *   A newer load plays by itself and a `pause()` has already paused, so an
  *   abort is never a reason to pause the store.
  *
- * The last two predate the skip: a tap on another track after a dead one
+ * - A `NotSupportedError` for a call made on an element with NO source. A
+ *   download's bytes attach asynchronously, so the play effect's `play()` can
+ *   run first, on an empty element; the refusal it gets is about the source
+ *   attached after it, and `attach`'s own `play()` reports on that source. It
+ *   paused the stream that a refused parts file falls back to (`localFailedKey`):
+ *   the fallback parks the element (`src` empty again), so the empty-source call
+ *   read as current. Measured 2026-12-06: `src.localfail`, two
+ *   `play.err name=NotSupportedError`, `want playing=0`, the stream at 0:00
+ *   under ▶.
+ *
+ * The middle two predate the skip: a tap on another track after a dead one
  * loaded it paused. A refusal for the item and source on screen —
  * `NotAllowedError`, `NotSupportedError` — still pauses, as before.
  */
@@ -168,6 +179,7 @@ function pauseIfStillCurrent(el: HTMLMediaElement, key: string | null): (e: unkn
   const src = el.src;
   return (e: unknown) => {
     if (e instanceof DOMException && e.name === 'AbortError') return;
+    if (!src && e instanceof DOMException && e.name === 'NotSupportedError') return;
     if (el.src !== src) return;
     const now = useApp.getState().current;
     if (key && now && epKey(now.episode) !== key) return;
@@ -202,6 +214,13 @@ function positionIsReal(el: HTMLMediaElement): boolean {
   return el.readyState >= 1 && el.currentTime > 0;
 }
 
+// The query this tab LOADED with, read once when the module loads and so
+// before any effect can rewrite the address: <HomePage>'s view mirror calls
+// `replaceState` from its own mount effects, which run before <Player>'s (the
+// page renders ahead of <Player> in the layout). <Player> lives in the layout
+// and mounts once per load, so the load's query is the one it must judge.
+const LOAD_SEARCH = typeof window === 'undefined' ? '' : window.location.search;
+
 export function Player() {
   // Per-field selectors, not a bare `useApp()`. In zustand v5 a selector-less
   // call re-renders on EVERY store write; <Player> is mounted in the root
@@ -230,6 +249,9 @@ export function Player() {
   const musicHold = useApp((s) => s.musicHold);
   const audio = useRef<HTMLAudioElement | null>(null);
   const video = useRef<HTMLVideoElement | null>(null);
+  // The mini-bar title: focus comes back here when the fullscreen player
+  // closes (`usePlayerDialog`), the control that opened it.
+  const miniTitleRef = useRef<HTMLButtonElement | null>(null);
   const [duration, setDuration] = useState(0);
   // What the BOOST modal was opened for, taken at the press — null while it is
   // closed. NOT `current` alone, which moves on by itself: a list that plays as
@@ -338,6 +360,17 @@ export function Player() {
    * and bumps the nonce; that is the one path here, and it fires once per url.
    */
   const nativeHlsFailedUrl = useRef<string | null>(null);
+  /**
+   * The episode (`epKey`) whose downloaded file, stored as PARTS, the element
+   * refused: its next source is the network. `onMediaError` sets it and bumps
+   * `reloadNonce`, once per episode; the source effect then streams, and clears
+   * it when another episode attaches. The record is kept — a refusal can be
+   * one-off (WPE answered error 4 on a first play now and then, on the Cache
+   * path too, docs/downloads.md "What a download costs in memory") — so the next
+   * play of the episode tries its file again. A download stored the old way
+   * (one Cache API entry) shows the error as before.
+   */
+  const localFailedKey = useRef<string | null>(null);
   /**
    * The reverse hand-off, desktop Chromium only (`hlsJsFirst`): a live stream
    * hls.js could not load AT ALL goes back to Chrome's own player. hls.js
@@ -471,6 +504,10 @@ export function Player() {
    * stream (measured 2026-12-05, zap.stream), so there the try finds no
    * window and changes nothing: detected on `seekable`, never on the browser.
    */
+  /** Each element's pending start seek (`armStartSeek`), so a `requestSeek` made before
+   *  it lands retargets it rather than losing to it. Spent ones answer `false`. */
+  const startSeekA = useRef<StartSeek | null>(null);
+  const startSeekV = useRef<StartSeek | null>(null);
   const liveSeekArmed = useRef(false);
   const deepenNativeLiveStart = (el: HTMLMediaElement) => {
     if (!liveSeekArmed.current || !isLiveRef.current || !isHlsRef.current || hls.current) return;
@@ -556,7 +593,7 @@ export function Player() {
   const liveHoldSpentAt = useRef<number | null>(null);
   const liveHold = useRef<{ el: HTMLMediaElement; timer: ReturnType<typeof setInterval>; onHide: () => void } | null>(null);
   // Only for the mini-bar's line: a hold ends by itself, so it must not say
-  // "press play to retry" (`stallLine`).
+  // "press play" (`stallLine`).
   const [liveHolding, setLiveHolding] = useState(false);
   const endLiveHold = (playOn: boolean) => {
     const h = liveHold.current;
@@ -707,7 +744,7 @@ export function Player() {
    * still shuts, still cancels the in-flight chapter image, and the yielding
    * behaviour docs/ui.md measured is unchanged.
    *
-   * The buffering line and the "press play to retry" resume path hang off the
+   * The buffering line and the "press play" resume path hang off the
    * same claim, so they move with it: saying "buffering" over sound that is
    * running is the same error on a second surface.
    */
@@ -880,6 +917,7 @@ export function Player() {
       // Why the seek waits for the element to play, and is checked more than
       // once: `armStartSeek`. The audio branch below arms the same helper.
       const doneSeeking = armStartSeek(el, startAt, 'v');
+      startSeekV.current = doneSeeking;
 
       // A plain progressive video (mp4/webm) — an alternateEnclosure rendition —
       // plays natively; only HLS needs hls.js. isHlsUrl(url) distinguishes them.
@@ -1190,7 +1228,9 @@ export function Player() {
       // ever a download's bytes (`localSrcRef`).
       setPlaySource({ key: playSourceKey(episode), kind: src.startsWith('blob:') ? 'local' : 'network' });
       el.src = src;
-      doneSeeking = armStartSeek(el, startAt, 'a');
+      const armed = armStartSeek(el, startAt, 'a');
+      startSeekA.current = armed;
+      doneSeeking = armed;
       if (isPlayingRef.current) {
         primePlaybackAudioSession();
         el.play().catch(pauseIfStillCurrent(el, epKey(episode)));
@@ -1220,8 +1260,12 @@ export function Player() {
      * `useState` AFTER playback began would re-run the effect, repoint `el.src`
      * and restart the episode from zero.
      */
-    // A live stream is never downloaded, so it never waits on hydration.
-    const localKey = isHlsUrl(episode.enclosureUrl) ? null : downloadManager.localKeyFor(episode);
+    // A live stream is never downloaded, so it never waits on hydration. A
+    // parts download the element just refused streams this once
+    // (`localFailedKey`); any other episode clears the mark.
+    const localFailed = localFailedKey.current === epKey(episode);
+    if (!localFailed) localFailedKey.current = null;
+    const localKey = isHlsUrl(episode.enclosureUrl) || localFailed ? null : downloadManager.localKeyFor(episode);
     if (localKey === null) {
       attach(episode.enclosureUrl);
     } else {
@@ -1407,7 +1451,9 @@ export function Player() {
     markDeliberateSeek(); // `requestSeek` only ever comes from a control.
     lastGoodPos.current = seekReq.t; // and the baseline moves with it — see `seekMedia`.
     restoreTries.current = 0;
-    el.currentTime = seekReq.t;
+    // A start seek still waiting for `play` takes the new place as its target (see
+    // `StartSeek`); otherwise the element seeks now.
+    if (!(isVideoRef.current ? startSeekV : startSeekA).current?.retarget(seekReq.t)) el.currentTime = seekReq.t;
     lastTick.current = Math.floor(seekReq.t);
     setPosition(seekReq.t);
   }, [seekReq]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -1679,7 +1725,11 @@ export function Player() {
   // Two surfaces read the one fetch: the art below (the cover of whatever is
   // playing this second — the pre-recorded twin of the live block) and the
   // fullscreen player's Tracks list, which is the same windows enumerated.
-  const splits = useResolvedSplits(current?.episode);
+  // `splitsRead` keeps the read's state (undefined while out, null when it
+  // failed) for the splits row (`splitsShownAt`); everything else reads the
+  // plain list, exactly as `useResolvedSplits` returns it.
+  const splitsRead = useResolvedSplitsRead(current?.episode);
+  const splits = splitsRead ?? null;
   const splitArt = splitArtAt(splits, positionSec);
 
   // THE SONG'S LYRICS, inside a show. The window playing this second (the same
@@ -1799,6 +1849,7 @@ export function Player() {
 
   // Saves where each episode was left, so the next play() of it resumes there.
   // See ./player/use-resume-position and lib/resume-position.ts.
+  useClipStop({ audio, video, isVideoRef });
   useResumePosition({ audio, video, isVideoRef, pendingLocalSrc });
 
   // Plays each podcast at the speed last chosen for it. Subscribes before the
@@ -1848,13 +1899,18 @@ export function Player() {
   // player as it was. Ended, unreadable, or the listener already started
   // something: the ordinary reveal. Nothing is revealed while the feed is
   // asked, so no other item flashes in the mini-bar and only one stream plays.
+  //
+  // A MOMENT LINK beats it (`isMomentLink`): `?episode=…&t=90` opened in the
+  // same tab inside the window is the listener starting something else, not a
+  // refresh. <HomePage> plays the link only while nothing is current, so the
+  // live item, whose feed often answered first, used to win.
   useNowPlaying();
   useEffect(() => {
     const reveal = () => {
       useApp.getState().revealNowPlaying();
       useApp.getState().revealQueue();
     };
-    const live = storage.liveRefresh.get();
+    const live = isMomentLink(LOAD_SEARCH) ? null : storage.liveRefresh.get();
     if (!live) { reveal(); return; }
     let cancelled = false;
     void loadEpisodeFromFeed(live.feedId, live.guid).then((r) => {
@@ -1878,6 +1934,9 @@ export function Player() {
   // because the modal's render below was gated on this surface's answer.
   const boost = boostGate(episode, podcast);
   const hasValue = boost.hasValue;
+  // BOOST is closed and will stay closed until something changes: no payee in
+  // the feed, or a read that failed. Not a read still in flight (`'pending'`).
+  const boostShut = !hasValue && boost.reason !== 'pending';
   const isLive = episode.liveStatus === 'live';
   // No mark on a live item: ● LIVE already says it comes over the network, and
   // it can never be a download (`isDownloadable` refuses every liveItem).
@@ -1963,7 +2022,10 @@ export function Player() {
   // A rebuffer hold (B) plays on by itself, so it asks the listener to wait
   // instead. Kept short: at 390 px the line shows about 23 characters, and
   // "resumes by itself" was cut to "resumes b…" (the review of #814).
-  const stallLine = liveHolding ? '⋯ buffering — wait' : '⋯ buffering — press play to retry';
+  // "press play", not the old "press play to retry": the play-source mark
+  // (#677) took 20 px of the line, and the long form was cut at 640 px as well
+  // as at 390 (218 px of text in a 211 px box, e2e:minibar, 2026-12-10).
+  const stallLine = liveHolding ? '⋯ buffering — wait' : '⋯ buffering — press play';
   const miniChapter = !miniStalled ? activeChapter?.title : undefined;
   // Below `sm:` the `N s behind` of <LiveEdge> folds into this line, the way
   // the buffering line does: at 390 px the row held `● LIVE 7 s behind
@@ -2157,6 +2219,23 @@ export function Player() {
   }
 
   function onMediaError(code: number | undefined) {
+    // A downloaded file stored as PARTS that the element refused: stream the
+    // episode instead, once (`localFailedKey`). Parked inside the error event
+    // for the reason the HLS hand-off below gives. Before the dead-item skip:
+    // a refused LOCAL file says nothing about the host's file.
+    const el = audio.current;
+    if (
+      !isVideoRef.current && el && localSrcRef.current && el.src === localSrcRef.current
+      && localFailedKey.current !== epKey(episode) && downloadManager.storedAsParts(episode)
+    ) {
+      localFailedKey.current = epKey(episode);
+      logPlayback('src.localfail', { el: 'a', err: code ?? 0, item: playbackItemId(episode) });
+      el.removeAttribute('src');
+      el.load();
+      setAudioErr(null);
+      setReloadNonce((n) => n + 1);
+      return;
+    }
     // A native-HLS refusal is not the end of the road — retry the same url
     // through hls.js first. `hls.current` is null exactly when the native branch
     // owns the element, and the url guard makes this fire once, so a genuinely
@@ -2274,7 +2353,7 @@ export function Player() {
             onEnded={() => { forgetRestoreBaseline(); setPlaying(false); setPlayerExpanded(false); }}
             // THIS IS WHERE A LIVE-STREAM RECONNECT BECOMES VISIBLE, and the
             // ordinary rebuffer must stay distinguishable from it. `stalled`
-            // alone is the mini-bar's "⋯ buffering — press play to retry"; only
+            // alone is the mini-bar's "⋯ buffering — press play"; only
             // a reconnect that is actually armed has a sentence parked in
             // `reconnectMsg`, so a normal buffer dip still says nothing about
             // the stream being unreachable.
@@ -2430,7 +2509,7 @@ export function Player() {
         {/* Tighter padding and gap below sm:. At 390px the row has 358px to
             divide and every px of it is contested — art, title, seek bar and
             controls. gap-4 twice plus px-4 spent 64px of that on nothing. */}
-        <div className="max-w-7xl mx-auto px-3 sm:px-4 py-3 flex items-center gap-3 sm:gap-4">
+        <div className="max-w-7xl mx-auto px-safe [--px-floor:0.75rem] sm:[--px-floor:1rem] py-3 flex items-center gap-3 sm:gap-4">
           {isVideo ? (
             <div className="w-12 h-12 flex-shrink-0 bg-black overflow-hidden border border-bone/20">
               {videoNode && !playerExpanded && <OutPortal node={videoNode} />}
@@ -2478,6 +2557,7 @@ export function Player() {
             {/* `-my-1 py-1` grows the target past 24px (WCAG 2.5.8) without
                 moving the row: the margin gives back what the padding takes. */}
             <button
+              ref={miniTitleRef}
               type="button"
               className="block w-full -my-1 py-1 text-left text-sm font-display leading-tight truncate"
               aria-label={`Open fullscreen player: ${episode.title}`}
@@ -2529,7 +2609,7 @@ export function Player() {
             ) : (
               <>
                 <div className="flex items-center gap-2 mt-1" onClick={(e) => e.stopPropagation()}>
-                  <span className="text-[10px] text-muted tabular-nums">{fmt(positionSec)}</span>
+                  <span className="text-[11px] text-muted tabular-nums">{fmt(positionSec)}</span>
                   <div className="relative flex-1 flex items-center">
                     <ChapterTicks chapters={chapters} duration={duration} />
                     <ChapterHoverTip chapters={chapters} duration={duration} />
@@ -2547,7 +2627,7 @@ export function Player() {
                       aria-valuetext={fmt(positionSec)}
                     />
                   </div>
-                  <span className="text-[10px] text-muted tabular-nums">{fmt(duration)}</span>
+                  <span className="text-[11px] text-muted tabular-nums">{fmt(duration)}</span>
                 </div>
                 {/* Same fold: below `sm:` the chapter is named on the one
                     secondary line above, without the time range that does not
@@ -2555,7 +2635,7 @@ export function Player() {
                 <ChapterLabel
                   chapter={activeChapter}
                   end={activeChapterEnd}
-                  className="hidden sm:block text-[10px] mt-0.5"
+                  className="hidden sm:block text-[11px] leading-[15px] mt-0.5"
                 />
               </>
             )}
@@ -2603,11 +2683,20 @@ export function Player() {
                 track rows make — the word cost 104px of a 358px row and the
                 bolt already says "boost" everywhere else in this app. The
                 aria-label is REQUIRED, not decorative: `title` is not an
-                accessible name, so without it the mobile button is unlabelled. */}
+                accessible name, so without it the mobile button is unlabelled.
+
+                A CLOSED BOOST OPENS THE PLAYER, which says why in words
+                (`boostClosedLine`). This bar has no room for a sentence and a
+                phone never shows the title, so a disabled bolt here said
+                nothing, and a tap on it did nothing (Chad, 2026-12-07). Only a
+                read still in flight stays disabled: it answers within seconds.
+                `openBoost` is never reached without a payee — the modal
+                asserts `value!`. */}
             <button
-              onClick={openBoost}
-              disabled={!hasValue}
-              className="btn-bolt btn-compact flex-shrink-0 min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 disabled:opacity-40 disabled:cursor-not-allowed"
+              onClick={boostShut ? () => setPlayerExpanded(true) : openBoost}
+              disabled={!hasValue && !boostShut}
+              data-boost-shut={boostShut ? boost.reason : undefined}
+              className={`btn-bolt btn-compact flex-shrink-0 min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 disabled:opacity-40 disabled:cursor-not-allowed ${boostShut ? 'opacity-40' : ''}`}
               title={boostButtonTitle(boost, 'Episode')}
               aria-label={boostButtonTitle(boost, 'Episode')}
             >
@@ -2633,6 +2722,7 @@ export function Player() {
         artOk={artUsable}
         splitArt={splitArt}
         splits={splits}
+        splitsRead={splitsRead}
         pipAvailable={stagePipOk}
         onPip={requestPip}
         chapters={chapters}
@@ -2648,6 +2738,7 @@ export function Player() {
         }
         onClose={closePlayer}
         onBoost={openBoost}
+        returnFocusRef={miniTitleRef}
       />
 
       {boostShown && (

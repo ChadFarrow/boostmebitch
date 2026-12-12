@@ -1,0 +1,120 @@
+// Pins the listener-clip rules (lib/community/clip-rules.ts) and the clips switch
+// (lib/clips-flag.ts): validateClipDraft and validateClipPatch with the REAL secret-key test,
+// the time rules, the labels and the id maker. Imports the real modules.
+import {
+  validateClipDraft, validateClipPatch, clipTimeProblems, clipTimeLabel, clipDisplayTitle,
+  clipProblemLine, clipIdFrom, foldLine, CLIP_ID_RE, CLIP_MAX_SEC, CLIP_TITLE_MAX,
+  transcriptOfRange, cueEnd,
+} from '../lib/community/clip-rules.ts';
+import { CLIPS_ON } from '../lib/clips-flag.ts';
+import { textHoldsSecret } from '../lib/nostr/npub-input.ts';
+import { nsecEncode } from 'nostr-tools/nip19';
+import { generateSecretKey } from 'nostr-tools/pure';
+import { importFreeProblems, explainImportFree } from './import-free.mjs';
+
+let failed = 0;
+const fail = (m) => { console.error('  ✗ ' + m); failed++; };
+const ok = (m) => console.log('  ok   ' + m);
+const check = (name, cond) => (cond ? ok(name) : fail(name));
+
+for (const f of ['lib/community/clip-rules.ts', 'lib/clips-flag.ts']) {
+  const p = importFreeProblems(f);
+  if (p.length) { explainImportFree(f, p); failed++; } else ok(f + ' import-free');
+}
+
+check('switch is off without NEXT_PUBLIC_CLIPS=on', CLIPS_ON === (process.env.NEXT_PUBLIC_CLIPS === 'on'));
+
+const base = (o = {}) => ({
+  feedGuid: 'feed-guid-1', itemGuid: 'item-guid-1', enclosureUrl: 'https://cdn.example/ep.mp3',
+  durationSec: 3600, startSec: 120, endSec: 174, title: 'A good bit', visibility: 'public', ownerName: 'Chad',
+  snapshot: { episodeTitle: 'Ep 1', showTitle: 'Show', episodeArt: 'https://cdn.example/a.jpg' },
+  ...o,
+});
+const V = (raw) => validateClipDraft(raw, textHoldsSecret);
+const probs = (r) => (r.ok ? [] : r.problems);
+const has = (r, p) => probs(r).includes(p);
+
+let r = V(base());
+check('a valid draft passes', r.ok && r.draft.startSec === 120 && r.draft.endSec === 174);
+check('times round to 0.01 s', V(base({ startSec: 1.23456, endSec: 9.87654 })).draft?.startSec === 1.23);
+check('missing feed guid', has(V(base({ feedGuid: '' })), 'feed-guid'));
+check('missing item guid', has(V(base({ itemGuid: '  ' })), 'item-guid'));
+check('enclosure must be http(s)', has(V(base({ enclosureUrl: 'javascript:alert(1)' })), 'enclosure'));
+check('plain http enclosure is kept', V(base({ enclosureUrl: 'http://cdn.example/ep.mp3' })).ok);
+check('negative start', has(V(base({ startSec: -1 })), 'start'));
+check('NaN start', has(V(base({ startSec: Number.NaN })), 'start'));
+check('string start', has(V(base({ startSec: '12' })), 'start'));
+check('end before start', has(V(base({ endSec: 100 })), 'end'));
+check('end equal to start', has(V(base({ endSec: 120 })), 'end'));
+check('0.5 s is too short', has(V(base({ startSec: 10, endSec: 10.5 })), 'too-short'));
+check('301 s is too long', has(V(base({ startSec: 0, endSec: CLIP_MAX_SEC + 1 })), 'too-long'));
+check('300 s is fine', V(base({ startSec: 0, endSec: CLIP_MAX_SEC })).ok);
+check('end past duration', has(V(base({ durationSec: 150, startSec: 100, endSec: 160 })), 'past-end'));
+check('end 1 s past duration is fine', V(base({ durationSec: 150, startSec: 100, endSec: 151 })).ok);
+check('unknown duration: no past-end, cap holds',
+  V(base({ durationSec: null, startSec: 5000, endSec: 5120 })).ok
+  && has(V(base({ durationSec: 0, startSec: 0, endSec: 400 })), 'too-long'));
+check('101-char title', has(V(base({ title: 'x'.repeat(CLIP_TITLE_MAX + 1) })), 'title-long'));
+check('100-char title is fine', V(base({ title: 'x'.repeat(CLIP_TITLE_MAX) })).ok);
+const nsec = nsecEncode(generateSecretKey());
+check('nsec in title refused', has(V(base({ title: 'my key ' + nsec })), 'title-secret'));
+check('nsec in name refused', has(V(base({ ownerName: nsec })), 'name-secret'));
+check('NWC string in title refused', has(V(base({ title: 'nostr+walletconnect://abc?secret=1' })), 'title-secret'));
+check('private is not a visibility', has(V(base({ visibility: 'private' })), 'visibility'));
+check('link visibility ok', V(base({ visibility: 'link' })).draft?.visibility === 'link');
+check('empty title is allowed', V(base({ title: '' })).ok);
+check('title folds to one line', V(base({ title: ' a\nb\t c ' })).draft?.title === 'a b c');
+check('no snapshot', has(V(base({ snapshot: null })), 'snapshot'));
+check('snapshot needs an episode title', has(V(base({ snapshot: { episodeTitle: '', showTitle: 'S' } })), 'snapshot'));
+r = V(base({ snapshot: { episodeTitle: 'E', showTitle: 'S', episodeArt: 'http://x/a.jpg', showArt: 'javascript:x', transcript: 't'.repeat(5000) } }));
+check('snapshot art must be https', r.ok && r.draft.snapshot.episodeArt === undefined && r.draft.snapshot.showArt === undefined);
+check('snapshot transcript is capped at 2000', r.ok && [...r.draft.snapshot.transcript].length === 2000);
+check('feed/item ids kept only as positive integers',
+  V(base({ feedId: 123, itemId: -4 })).draft?.feedId === 123 && V(base({ itemId: -4 })).draft?.itemId === undefined);
+check('garbage input fails, does not throw', !V(null).ok && !V('x').ok && !V([]).ok);
+check('every problem has a line', probs(V({})).every((p) => typeof clipProblemLine(p) === 'string' && clipProblemLine(p).length > 0));
+
+const P = (raw, d = 600) => validateClipPatch(raw, d, textHoldsSecret);
+check('patch ok', P({ startSec: 1, endSec: 20, title: 'x', visibility: 'link', ownerName: '' }).ok);
+check('patch past stored duration', P({ startSec: 590, endSec: 610, title: '', visibility: 'public' }).problems?.includes('past-end'));
+check('patch nsec title', P({ startSec: 1, endSec: 2, title: nsec, visibility: 'public' }).problems?.includes('title-secret'));
+
+check('clipTimeProblems: valid', clipTimeProblems(0, 30, null).length === 0);
+// A hostile 1e9 overflows numeric(10,2) and answered 500; the cap answers 400 (PR #892 review).
+check('a start past CLIP_TIME_MAX_SEC is refused', clipTimeProblems(1e9, 1e9 + 30, null).includes('start'));
+check('an end past CLIP_TIME_MAX_SEC is refused', clipTimeProblems(9_999_990, 1e9, null).includes('end'));
+check('a huge duration reads as unknown', (() => { const r = V(base({ durationSec: 1e12 })); return r.ok && r.draft.durationSec === null; })());
+check('the server-only episode problem has a line', /Podcast Index/.test(clipProblemLine('episode')));
+check('label 0:54', clipTimeLabel(54) === '0:54');
+check('label 12:04', clipTimeLabel(724) === '12:04');
+check('label 1:02:03', clipTimeLabel(3723) === '1:02:03');
+check('label floors and clamps', clipTimeLabel(59.9) === '0:59' && clipTimeLabel(-5) === '0:00');
+check('display title', clipDisplayTitle({ title: 'T', snapshot: { episodeTitle: 'E' } }) === 'T'
+  && clipDisplayTitle({ title: '', snapshot: { episodeTitle: 'E' } }) === '(Clip) E');
+check('foldLine', foldLine(' a \u0007 b ') === 'a b' && foldLine(5) === '');
+
+const id = clipIdFrom(new Uint8Array(32).map((_, i) => i * 7));
+check('id from bytes matches the id rule', typeof id === 'string' && CLIP_ID_RE.test(id));
+check('id skips bytes >= 252', clipIdFrom(new Uint8Array([252, 253, 254, 255, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9])) === '0123456789');
+check('too few usable bytes gives null', clipIdFrom(new Uint8Array([255, 255, 1])) === null);
+check('id rule refuses upper case and length', !CLIP_ID_RE.test('ABCDEFGHIJ') && !CLIP_ID_RE.test('abc'));
+
+// transcriptOfRange: the snapshot's words are the cues that OVERLAP the clip.
+const cues = [
+  { startTime: 0, endTime: 4, text: 'one' },
+  { startTime: 4, text: ' two  words ' },      // no end: runs to the next start (9)
+  { startTime: 9, endTime: 12, text: 'three' },
+  { startTime: 20, text: 'four' },              // last, no end: 5 s
+];
+check('cueEnd: own end, next start, else +5', cueEnd(cues, 0) === 4 && cueEnd(cues, 1) === 9 && cueEnd(cues, 3) === 25);
+check('range takes overlapping cues in order', transcriptOfRange(cues, 5, 10) === 'two words three');
+check('a cue that began before the clip is in', transcriptOfRange(cues, 8, 8.5) === 'two words');
+check('a cue ending exactly at start is out', transcriptOfRange(cues, 4, 5) === 'two words');
+check('no cues gives empty', transcriptOfRange(null, 0, 10) === '' && transcriptOfRange([], 0, 10) === '');
+check('capped at CLIP_TRANSCRIPT_MAX', transcriptOfRange([{ startTime: 0, endTime: 9, text: 'x'.repeat(5000) }], 0, 5).length === 2000);
+
+if (failed) {
+  console.error(`check:clips — ${failed} failed`);
+  process.exit(1);
+}
+console.log('check:clips — all ok');

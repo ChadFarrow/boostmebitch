@@ -23,6 +23,23 @@ import { downloadManager } from './downloads/download-manager';
 /** Which view the sign-in modal opens on. See `signInIntent` below. */
 export type SignInIntent = 'default' | 'google';
 
+/** A listener clip in play — see `AppState.clip`. */
+export interface ClipPlay {
+  id: string;
+  startSec: number;
+  endSec: number;
+  title: string;
+  /** `epKey` of the episode the clip belongs to. */
+  key: string;
+  /** True once `<Player>` paused at `endSec`. */
+  ended: boolean;
+}
+
+/** True when `clip` is playing over `episode` (it holds the resume position and history). */
+export function clipHolds(clip: ClipPlay | null, episode: Episode | undefined): boolean {
+  return !!clip && !!episode && clip.key === epKey(episode);
+}
+
 /** See `favoritesSync` below. */
 export type FavoritesSyncStatus = 'idle' | 'loading' | 'ok' | 'degraded' | 'off';
 
@@ -66,6 +83,18 @@ interface AppState {
    */
   playPreview: (episode: Episode, podcast: Podcast) => void;
   previewKey: string | null;
+  /**
+   * A listener clip playing (docs/feeds.md, "Clips"). `key` is the `epKey` of the episode it
+   * belongs to; it acts only while that episode is `current`. `<Player>` pauses at `endSec`
+   * (`useClipStop`) and marks it `ended`; the next PLAY clears it and the episode plays on.
+   * While it holds, the resume position and the play history are not written, so playing a
+   * clip never moves the listener's place in the episode. `play`, `cue`, `playPreview` and
+   * `restoreLive` clear it.
+   */
+  clip: ClipPlay | null;
+  /** Play a clip: the episode at `startSec`, stopping at `endSec`. */
+  playClip: (episode: Episode, podcast: Podcast, c: Omit<ClipPlay, 'key' | 'ended'>) => void;
+  setClip: (c: ClipPlay | null) => void;
   /** `play` without starting playback — the item is loaded, paused, at its
    *  saved place. For a surface that opens the now-playing screen on an item
    *  (a HISTORY row) without making the press an autoplay. */
@@ -438,9 +467,19 @@ interface AppState {
    * nothing was withheld. A guard that silently withholds must say so.
    */
   sparkRetiredFor: string | null;
+  /**
+   * A press meant to mark the Spark backup on Nostr and the mark did not land
+   * (#736, `markSparkBackup` in lib/spark-backup-tag.ts): `retire` — Spark was
+   * turned off or replaced, but the backup still reads as in use, so OnlyBoosts
+   * or another device may open it; `reopen` — Restore from Nostr opened a
+   * retired backup, which still reads as turned off elsewhere. The wallet
+   * window says so. Keyed by npub; null when there is nothing to say.
+   */
+  sparkTagNote: { npub: string; kind: 'retire' | 'reopen' } | null;
   setWalletRestoring: (b: boolean) => void;
   setWalletBackupWithheld: (b: boolean) => void;
   setSparkRetiredFor: (npub: string | null) => void;
+  setSparkTagNote: (note: { npub: string; kind: 'retire' | 'reopen' } | null) => void;
 
   // The podcast currently shown in the detail view. Lifted into the store so
   // surfaces outside `app/page.tsx` (e.g. a podcast-name link in a Nostr note
@@ -609,6 +648,20 @@ interface AppState {
   favPrivacyPrompt: boolean;
   setFavPrivacyPrompt: (open: boolean) => void;
 
+  /**
+   * The "Your favorites" window is open (components/favorites-settings.tsx):
+   * who can see the list, BACKUP, CHECK PRIVATE FAVORITES, RESTORE and OPML.
+   *
+   * Lifted for the reason `walletOpen` is, and one more: the account menu that
+   * opens it is a dropdown that closes on any press outside it, and these
+   * controls publish the shared kind:10333 event from dialogs of their own. A
+   * dialog that is the menu's child is unmounted mid-publish by the press that
+   * lands in it. Mounted once in app/layout.tsx, the window outlives the menu,
+   * the fullscreen player and the page under it.
+   */
+  favSettings: boolean;
+  setFavSettings: (open: boolean) => void;
+
   // NIP-51 kind:10000 mute list, hydrated on login from the user's relay
   // event. Filter is applied at render time in NoteCard and feed surfaces.
   mutedPubkeys: Set<string>;
@@ -624,6 +677,14 @@ interface AppState {
   /** Writes the switch through and then reads it BACK, so the control shows
    *  what persisted (or what `safeSet`'s memory mirror holds this visit). */
   setHideSpam: (hide: boolean) => void;
+  /** The top-right menu's "New count on the tab" switch (`storage.newBadgeOff`,
+   *  inverted). True: the New tab shows how many new episodes and albums wait,
+   *  and the app checks for them when it opens (`<NewCheckOnOpen>`). False: no
+   *  number and no check on open; New still checks when it opens. ON by default
+   *  (Chad, 2026-12-05). `<TabBar>` and `<NewCheckOnOpen>` select it. */
+  newBadge: boolean;
+  /** Writes the switch through and reads it back, as `setHideSpam`. */
+  setNewBadge: (on: boolean) => void;
   isMuted: (pubkey: string | undefined) => boolean;
   mutePubkey: (pubkey: string) => void;
   unmutePubkey: (pubkey: string) => void;
@@ -1051,6 +1112,27 @@ export const useApp = create<AppState>((set, get) => ({
   keptQueue: null,
 
   previewKey: null,
+  clip: null,
+  playClip: (episode, podcast, c) => {
+    const st = get();
+    const clip: ClipPlay = { ...c, key: epKey(episode), ended: false };
+    // The same episode already loaded: seek it, so the element and its buffer stay.
+    if (st.current && epKey(st.current.episode) === clip.key) {
+      set({ clip, isPlaying: true, previewKey: null });
+      st.requestSeek(c.startSec);
+      return;
+    }
+    set({
+      current: { episode, podcast },
+      isPlaying: true,
+      positionSec: c.startSec,
+      videoMode: false,
+      shuffle: null,
+      previewKey: null,
+      clip,
+    });
+  },
+  setClip: (c) => set({ clip: c }),
   // `play` and `cue` END a shuffle: they are how the listener picks something
   // else, and a list left behind would wake up the day one of its tracks plays
   // again. The shuffle's own moves set `current` directly and never call these.
@@ -1062,6 +1144,7 @@ export const useApp = create<AppState>((set, get) => ({
       videoMode: false,
       shuffle: null,
       previewKey: null,
+      clip: null,
     }),
   // A preview is a choice made outside the shuffle, so it ends it, as `play` does.
   playPreview: (episode, podcast) =>
@@ -1072,10 +1155,12 @@ export const useApp = create<AppState>((set, get) => ({
       videoMode: false,
       previewKey: epKey(episode),
       shuffle: null,
+      clip: null,
     }),
   cue: (episode, podcast) =>
     set({
       previewKey: null,
+      clip: null,
       current: { episode, podcast },
       isPlaying: false,
       positionSec: savedStartSec(episode, podcast),
@@ -1091,6 +1176,7 @@ export const useApp = create<AppState>((set, get) => ({
       videoMode: false,
       shuffle: null,
       previewKey: null,
+      clip: null,
       playerExpanded: o.expanded,
       autoResumeKey: o.playing ? epKey(episode) : null,
       liveResumeBlocked: null,
@@ -1433,6 +1519,8 @@ export const useApp = create<AppState>((set, get) => ({
   setWalletBackupWithheld: (b) => set({ walletBackupWithheld: b }),
   sparkRetiredFor: null,
   setSparkRetiredFor: (npub) => set({ sparkRetiredFor: npub }),
+  sparkTagNote: null,
+  setSparkTagNote: (note) => set({ sparkTagNote: note }),
 
   selectedPodcast: null,
   // Leaving the detail view (or switching shows) also drops any open
@@ -1554,6 +1642,8 @@ export const useApp = create<AppState>((set, get) => ({
 
   favPrivacyPrompt: false,
   setFavPrivacyPrompt: (open) => set({ favPrivacyPrompt: open }),
+  favSettings: false,
+  setFavSettings: (open) => set({ favSettings: open }),
 
   // Hydrate from the guest cache; once the user signs in, hydrateMutes
   // replaces this with their NIP-51 set reconciled against the relay event.
@@ -1563,6 +1653,11 @@ export const useApp = create<AppState>((set, get) => ({
   setHideSpam: (hide) => {
     storage.spamFold.set(!hide);
     set({ hideSpam: !storage.spamFold.get() });
+  },
+  newBadge: !storage.newBadgeOff.get(),
+  setNewBadge: (on) => {
+    storage.newBadgeOff.set(!on);
+    set({ newBadge: !storage.newBadgeOff.get() });
   },
   isMuted: (pubkey) => !!pubkey && get().mutedPubkeys.has(pubkey),
   mutePubkey: (pubkey) => set((s) => {

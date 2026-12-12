@@ -92,11 +92,11 @@ export function BunkerApprovalNotice({ className = '' }: { className?: string })
         finishes on its own.
       </span>
       {what && (
-        <span className="text-[10px] text-muted">Request: {what}</span>
+        <span className="text-[11px] text-muted">Request: {what}</span>
       )}
       <button
         onClick={cancelBunkerApprovalWait}
-        className="btn-ghost text-[10px] py-1 px-2 self-start"
+        className="btn-ghost text-[11px] py-1 px-2 self-start"
       >
         Stop waiting
       </button>

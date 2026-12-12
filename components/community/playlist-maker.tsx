@@ -17,7 +17,7 @@ import {
   type ArtRefusal, type CommunityPlaylistSummary, type DraftProblem, type PlaylistDraft, type PlaylistSong,
 } from '@/lib/community/rules';
 import {
-  NoSignerError, SignFailedError, SignTimeoutError, deleteOwnPlaylist, fetchCommunityPlaylists, fetchPlaylist, publishPlaylist, savePlaylist,
+  NoSignerError, SignFailedError, SignTimeoutError, communityStoreOff, deleteOwnPlaylist, fetchCommunityPlaylists, fetchPlaylist, publishPlaylist, savePlaylist,
   type CommunitySigner,
 } from '@/lib/community/client';
 import { ensureGuestKey, guestSigner, loadGuestKey, type GuestKeyInfo } from '@/lib/community/guest-key';
@@ -108,6 +108,9 @@ const hasWork = (d: PlaylistDraft) => !!(d.title.trim() || d.description.trim() 
 
 /** The form's owner while signed out. Never an npub, so it cannot match one. */
 const GUEST = ':guest';
+
+/** What PUBLISH and SAVE say where the deploy has no store (`storeOff`). The draft is on disk already. */
+const SAVING_OFF = 'Saving playlists is off on this site for now. Your playlist stays on this device.';
 
 const ICON_BTN = 'inline-flex h-8 w-8 items-center justify-center border border-bone/30 text-bone/80 hover:border-bone/60 hover:text-bone disabled:opacity-30';
 
@@ -217,6 +220,17 @@ export function PlaylistMaker() {
   // slot on disk covers a sign-in that leaves the page (Amber); this copy covers a
   // write the disk refused, which the slot alone would lose.
   const guestWork = useRef<PlaylistDraftCache | null>(null);
+  // The server said this deploy has no store (alpha until its COMMUNITY_DB_URL is
+  // set): the form works, PUBLISH and SAVE keep the playlist on this device and
+  // say so, and nothing is signed or sent. Asked once, at run time, never from a
+  // build-time value; a failed ask leaves saving on, so the server stays the one
+  // that refuses (`communityStoreOff`).
+  const [storeOff, setStoreOff] = useState(false);
+  useEffect(() => {
+    let live = true;
+    void communityStoreOff().then((off) => { if (live && off) setStoreOff(true); });
+    return () => { live = false; };
+  }, []);
 
   const npub = identity?.npub ?? null;
   const pubkey = identity?.pubkey ?? null;
@@ -563,6 +577,7 @@ export function PlaylistMaker() {
   const submit = useCallback(async () => {
     const v = validatePlaylistDraft(draft, textHoldsSecret);
     if (!v.ok) return;
+    if (storeOff) { setNote(SAVING_OFF); return; }
     setBusy(true); setNote(null); setRefusals([]); setLateAdds(0);
     try {
       // Who signs: the playlist's owner when editing; a NEW playlist goes out under
@@ -642,6 +657,7 @@ export function PlaylistMaker() {
         storage.playlistDraft.clear(slot, editingId ?? undefined);
         setDirty(false); setDeleted('gone');
       } else if (res.status === 401) setNote(as === 'guest' ? 'The check of this browser\'s key was refused. Try again.' : 'Your sign-in was refused. Sign in again.');
+      else if (res.status === 503 && body?.error === 'playlists are not configured') { setStoreOff(true); setNote(SAVING_OFF); }
       else if (res.status === 403 || res.status === 503) setNote(body?.error ? `The server said: ${body.error}.` : 'The server refused this.');
       else if (res.status === 429) setNote('Too many changes. Wait a minute and try again.');
       else setNote('Could not save the playlist. Try again.');
@@ -650,7 +666,7 @@ export function PlaylistMaker() {
     } finally {
       setBusy(false);
     }
-  }, [draft, labels, identity, pubkey, slot, signAs, editingId, localDraft, expectedUpdatedAt, failure, makeGuestKey]);
+  }, [draft, labels, identity, pubkey, slot, signAs, editingId, localDraft, expectedUpdatedAt, failure, makeGuestKey, storeOff]);
 
   // PUBLISH is never disabled for what is missing: a disabled button answers a
   // press with nothing (Chad, 2026-11-15). A press opens the list of what is
@@ -682,7 +698,7 @@ export function PlaylistMaker() {
   if (!identity && restoring) {
     return (
       <section>
-        <h1 className="headline text-3xl sm:text-4xl">new playlist</h1>
+        <h1 className="headline text-3xl sm:text-4xl">new music playlist</h1>
         <p className="mt-3 text-sm text-muted" role="status">Signing in…</p>
       </section>
     );
@@ -692,7 +708,7 @@ export function PlaylistMaker() {
   if (!identity && editNeedsSignIn) {
     return (
       <section>
-        <h1 className="headline text-3xl sm:text-4xl">edit playlist</h1>
+        <h1 className="headline text-3xl sm:text-4xl">edit music playlist</h1>
         <p className="mt-3 max-w-xl text-sm leading-relaxed text-bone/80" data-testid="not-yours">
           Only the person who made this playlist can change it. Open it in the browser where you made it, or sign in with the Nostr account that made it.
         </p>
@@ -704,7 +720,7 @@ export function PlaylistMaker() {
   if (!ready) {
     return (
       <section>
-        <h1 className="headline text-3xl sm:text-4xl">new playlist</h1>
+        <h1 className="headline text-3xl sm:text-4xl">new music playlist</h1>
         <p className="mt-3 text-sm text-muted" role="status">Loading…</p>
       </section>
     );
@@ -713,11 +729,11 @@ export function PlaylistMaker() {
   if (deleted) {
     return (
       <section>
-        <h1 className="headline text-3xl sm:text-4xl">playlist deleted</h1>
+        <h1 className="headline text-3xl sm:text-4xl">music playlist deleted</h1>
         <p className="mt-3 text-sm text-bone/80">
           {deleted === 'gone' ? 'This playlist was deleted.' : 'The playlist is gone.'} Its feed address no longer works.
         </p>
-        <Link href="/playlists" className="btn-ghost btn-compact mt-4 inline-flex">♫ BROWSE PLAYLISTS</Link>
+        <Link href="/playlists" className="btn-ghost btn-compact mt-4 inline-flex">♫ BROWSE MUSIC PLAYLISTS</Link>
       </section>
     );
   }
@@ -751,9 +767,9 @@ export function PlaylistMaker() {
   if (loadError) {
     return (
       <section>
-        <h1 className="headline text-3xl sm:text-4xl">edit playlist</h1>
+        <h1 className="headline text-3xl sm:text-4xl">edit music playlist</h1>
         <p role="alert" className="mt-3 text-sm text-bone/80">{loadError}</p>
-        <Link href="/playlists/make" className="btn-ghost btn-compact mt-4 inline-flex">+ MAKE A NEW PLAYLIST</Link>
+        <Link href="/playlists/make" className="btn-ghost btn-compact mt-4 inline-flex">+ MAKE A NEW MUSIC PLAYLIST</Link>
       </section>
     );
   }
@@ -765,8 +781,13 @@ export function PlaylistMaker() {
 
   return (
     <section aria-labelledby="maker-heading">
-      <h1 id="maker-heading" className="headline text-3xl sm:text-4xl">{editingId ? 'edit playlist' : 'new playlist'}</h1>
+      <h1 id="maker-heading" className="headline text-3xl sm:text-4xl">{editingId ? 'edit music playlist' : 'new music playlist'}</h1>
       {carryNote && <p role="status" className="mt-3 max-w-xl text-xs text-bone/80" data-carry-note>{carryNote}</p>}
+      {storeOff && (
+        <p role="status" className="mt-3 max-w-xl text-xs text-bone/80" data-testid="saving-off">
+          Saving playlists is off on this site for now. You can make one here, and it stays on this device.
+        </p>
+      )}
 
       <div className="mt-4 h-32 w-32 border border-bone/30 bg-ink/40" aria-hidden data-testid="cover-preview">
         {art ? (
