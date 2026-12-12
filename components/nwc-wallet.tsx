@@ -23,6 +23,7 @@ import {
 } from '@/lib/nostr';
 import { activeNostr } from '@/lib/nostr/signer';
 import { useApp } from '@/lib/store';
+import { RailBalance } from './wallet-balance';
 import { storage } from '@/lib/storage';
 
 /**
@@ -206,7 +207,7 @@ function ReceivePanel() {
               {/* `break-all` for the same reason the host line above has it:
                   a BOLT11 has no space to wrap at, and without it the modal's
                   scroll pane grows and the whole sheet scrolls sideways. */}
-              <code className="block card p-2 text-[10px] leading-snug break-all select-all">
+              <code className="block card p-2 text-[11px] leading-snug break-all select-all">
                 {inv.invoice}
               </code>
               <div className="flex flex-wrap items-center gap-3">
@@ -240,6 +241,23 @@ interface Props {
    * put a connection string in an approval sheet. The manual button stays.
    */
   autoRestore?: boolean;
+  /**
+   * Which half of the connected card shows (`mode="card"` only). The wallet
+   * modal mounts the card ONCE and hides a half rather than unmounting it: the
+   * card holds the top-up invoice, the one-time "Connection restored" notice
+   * (cleared on unmount) and the read of the backup on Nostr. `main` is what the
+   * first screen shows: the balance, every warning and Top up. `settings` is the
+   * connection, the backup and Disconnect. `none` hides both.
+   */
+  part?: 'main' | 'settings' | 'none';
+  /**
+   * The Wallet settings row's value, sent up from the card because only the card
+   * holds the backup read (and `wallet-modal.tsx` may not import this file
+   * statically, see `lib/v4v/nwc-state.ts`). `✓` only when `<BackupStatus>`
+   * itself says the backup is this connection; a mark when it warns, or when a
+   * backup this device did not make is on Nostr. Null while nothing is known.
+   */
+  onSettingsValue?: (value: { text: string; warn: boolean } | null) => void;
 }
 
 // Opt-in checkbox to encrypt + back up the NWC connection string to Nostr.
@@ -312,11 +330,11 @@ function BackupToggle({ checked, disabled, canBackup, canRemove, signedIn, signe
  * event than this device's own, which is a relay that missed our publish
  * rather than another writer.
  */
-function BackupStatus({ head, written, canRepair }: {
-  head: NwcBackupHead;
-  written: { id: string; createdAt: number } | null;
-  canRepair: boolean;
-}) {
+function backupStatus(
+  head: NwcBackupHead,
+  written: { id: string; createdAt: number } | null,
+  canRepair: boolean,
+): { text: string; ok: boolean } | null {
   const repair = canRepair ? ' Tap Back up again to save this connection instead.' : '';
   let text: string | null = null;
   let ok = false;
@@ -335,8 +353,17 @@ function BackupStatus({ head, written, canRepair }: {
       text = `The backup on Nostr is a different connection, saved ${timeAgo(head.createdAt)} — probably from another device.${repair}`;
     }
   }
-  if (!text) return null;
-  return <div className={`text-[11px] break-words ${ok ? 'text-muted' : 'text-bolt/80'}`}>{text}</div>;
+  return text ? { text, ok } : null;
+}
+
+function BackupStatus({ head, written, canRepair }: {
+  head: NwcBackupHead;
+  written: { id: string; createdAt: number } | null;
+  canRepair: boolean;
+}) {
+  const status = backupStatus(head, written, canRepair);
+  if (!status) return null;
+  return <div className={`text-[11px] break-words ${status.ok ? 'text-muted' : 'text-bolt/80'}`}>{status.text}</div>;
 }
 
 // One quiet backup auto-check per account per page load. The login-time
@@ -347,7 +374,7 @@ function BackupStatus({ head, written, canRepair }: {
 const autoCheckedNpubs = new Set<string>();
 
 
-export function NwcWallet({ mode, onConnected, onDisconnected, autoRestore = true }: Props) {
+export function NwcWallet({ mode, onConnected, onDisconnected, autoRestore = true, part = 'main', onSettingsValue }: Props) {
   const [, setTick] = useState(0);
   const [draft, setDraft] = useState('');
   const [err, setErr] = useState<string | null>(null);
@@ -512,6 +539,20 @@ export function NwcWallet({ mode, onConnected, onDisconnected, autoRestore = tru
       .catch(() => {});
     return () => { cancelled = true; };
   }, [cardOpen, identity]);
+
+  // The Wallet settings row's value (see `onSettingsValue`). Derived from the
+  // same `backupStatus` the settings screen prints, so the row cannot say ✓
+  // over a warning. Silent until the head read answers.
+  const flagOn = mode === 'card' && !!identity && storage.nwcBackup.get(identity.npub);
+  const status = flagOn && identity ? backupStatus(head, storage.nwcBackup.written(identity.npub), canBackup) : null;
+  const settingsText = status?.ok ? 'backed up ✓'
+    : status || (mode === 'card' && !!identity && !flagOn && head.state === 'present') ? '⚠ check the backup'
+    : null;
+  useEffect(() => {
+    if (!onSettingsValue) return;
+    onSettingsValue(settingsText ? { text: settingsText, warn: !status?.ok } : null);
+  }, [settingsText]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => () => onSettingsValue?.(null), []); // eslint-disable-line react-hooks/exhaustive-deps
 
   /**
    * Replace this device's connection with the one backed up on Nostr.
@@ -758,84 +799,93 @@ export function NwcWallet({ mode, onConnected, onDisconnected, autoRestore = tru
 
     return (
       <div className="space-y-2">
-        {showRestoredNotice && (
-          <div className="text-[11px] text-bolt border border-bolt/40 bg-bolt/10 px-2 py-1.5">
-            ✓ Connection restored from your Nostr backup
-          </div>
-        )}
-        {/* `break-all`, because this is the wallet's 64-hex pubkey and has no
-            space to wrap at. Without it the line is ~600px of monospace on a
-            390px screen: the modal's scroll pane grows to fit and the whole
-            sheet scrolls sideways, with the title and the Disconnect button
-            parked off the left edge. `truncate` is the wrong fix — the tail of
-            the key is how you tell two connections apart. */}
-        {host && <div className="text-[11px] text-muted break-all">{host}</div>}
-        <BudgetLine budget={budget} knowsBudgets={methods !== null && methods.includes('get_budget')} />
-        {methods !== null && !canPayInvoice && (
-          <div className="text-[11px] text-nostr/80 border border-nostr/30 bg-nostr/5 px-2 py-1.5">
-            ⚠ This wallet does not support sending payments via NWC. Boosts will fail. Try Alby or Mutiny.
-          </div>
-        )}
-        {methods !== null && canPayInvoice && !canKeysend && (
-          <div className="text-[11px] text-bolt/80">
-            ⚠ Keysend not supported — node-pubkey recipients (most podcast splits) will fail. Try Alby or Mutiny.
-          </div>
-        )}
-        {ephemeral && (
-          <div className="text-[11px] text-bolt/80">
-            Storage is restricted — you&apos;ll need to paste this URI again after a reload.
-          </div>
-        )}
-        <BackupToggle
-          checked={cardBackup}
-          disabled={busy || (cardBackup ? !canRemoveBackup : !canBackup)}
-          canBackup={canBackup}
-          canRemove={canRemoveBackup}
-          signedIn={!!identity}
-          signerPending={signerPending}
-          amber={isAmberActive()}
-          onToggle={toggleBackup}
-        />
-        {cardBackup && identity && (
-          <BackupStatus head={head} written={storage.nwcBackup.written(identity.npub)} canRepair={canBackup} />
-        )}
-        {/* No flag, and a backup IS on Nostr: this device neither wrote nor
-            restored it, so it is almost certainly running its own connection
-            — an old one kept across sign-in. Say so, and offer the switch. */}
-        {!cardBackup && identity && head.state === 'present' && (
-          <div className="text-[11px] text-bolt/80 break-words space-y-1.5">
-            <div>
-              This device uses its own connection. The backup on Nostr (saved {timeAgo(head.createdAt)}) was
-              not made or restored here, so it is probably a different connection. Ticking the box above
-              replaces that backup with this connection.
+        {/* The first screen: the balance, every warning, Top up. `hidden`, not a
+            display class: a `flex` or `block` here would win over the attribute
+            and show the half anyway. */}
+        <div hidden={part !== 'main'} className="space-y-2" data-card-part="main">
+          {showRestoredNotice && (
+            <div className="text-[11px] text-bolt border border-bolt/40 bg-bolt/10 px-2 py-1.5">
+              ✓ Connection restored from your Nostr backup
             </div>
-            {canBackup && (
-              <button onClick={useBackupInstead} disabled={busy} className="btn-mini disabled:opacity-40">
-                ↩ Use the backup instead
-              </button>
-            )}
-          </div>
-        )}
-        {note && <div className="text-[11px] text-bolt break-words">{note}</div>}
-        {err && <div className="text-[11px] text-nostr/80 break-words">{err}</div>}
-        {canMakeInvoice && <ReceivePanel />}
-        <div className="flex flex-wrap items-center gap-3">
-          <button
-            onClick={disconnect}
-            disabled={busy}
-            className="btn-mini disabled:opacity-40"
-          >
-            {busy ? 'Working…' : 'Disconnect'}
-          </button>
-          {cardBackup && canBackup && (
+          )}
+          <RailBalance rail="nwc" />
+          <BudgetLine budget={budget} knowsBudgets={methods !== null && methods.includes('get_budget')} />
+          {methods !== null && !canPayInvoice && (
+            <div className="text-[11px] text-nostr/80 border border-nostr/30 bg-nostr/5 px-2 py-1.5">
+              ⚠ This wallet does not support sending payments via NWC. Boosts will fail. Try Alby or Mutiny.
+            </div>
+          )}
+          {methods !== null && canPayInvoice && !canKeysend && (
+            <div className="text-[11px] text-bolt/80">
+              ⚠ Keysend not supported — node-pubkey recipients (most podcast splits) will fail. Try Alby or Mutiny.
+            </div>
+          )}
+          {ephemeral && (
+            <div className="text-[11px] text-bolt/80">
+              Storage is restricted — you&apos;ll need to paste this URI again after a reload.
+            </div>
+          )}
+          {canMakeInvoice && <ReceivePanel />}
+        </div>
+        {/* Wallet settings: the connection, the backup, Disconnect. */}
+        <div hidden={part !== 'settings'} className="space-y-2" data-card-part="settings">
+          {/* `break-all`, because this is the wallet's 64-hex pubkey and has no
+              space to wrap at. Without it the line is ~600px of monospace on a
+              390px screen: the modal's scroll pane grows to fit and the whole
+              sheet scrolls sideways, with the title and the Disconnect button
+              parked off the left edge. `truncate` is the wrong fix — the tail of
+              the key is how you tell two connections apart. */}
+          {host && <div className="text-[11px] text-muted break-all">{host}</div>}
+          <BackupToggle
+            checked={cardBackup}
+            disabled={busy || (cardBackup ? !canRemoveBackup : !canBackup)}
+            canBackup={canBackup}
+            canRemove={canRemoveBackup}
+            signedIn={!!identity}
+            signerPending={signerPending}
+            amber={isAmberActive()}
+            onToggle={toggleBackup}
+          />
+          {cardBackup && identity && (
+            <BackupStatus head={head} written={storage.nwcBackup.written(identity.npub)} canRepair={canBackup} />
+          )}
+          {/* No flag, and a backup IS on Nostr: this device neither wrote nor
+              restored it, so it is almost certainly running its own connection
+              — an old one kept across sign-in. Say so, and offer the switch. */}
+          {!cardBackup && identity && head.state === 'present' && (
+            <div className="text-[11px] text-bolt/80 break-words space-y-1.5">
+              <div>
+                This device uses its own connection. The backup on Nostr (saved {timeAgo(head.createdAt)}) was
+                not made or restored here, so it is probably a different connection. Ticking the box above
+                replaces that backup with this connection.
+              </div>
+              {canBackup && (
+                <button onClick={useBackupInstead} disabled={busy} className="btn-mini disabled:opacity-40">
+                  ↩ Use the backup instead
+                </button>
+              )}
+            </div>
+          )}
+          {note && <div className="text-[11px] text-bolt break-words">{note}</div>}
+          {err && <div className="text-[11px] text-nostr/80 break-words">{err}</div>}
+          <div className="flex flex-wrap items-center gap-3">
             <button
-              onClick={republishBackup}
+              onClick={disconnect}
               disabled={busy}
               className="btn-mini disabled:opacity-40"
             >
-              ↻ Back up again
+              {busy ? 'Working…' : 'Disconnect'}
             </button>
-          )}
+            {cardBackup && canBackup && (
+              <button
+                onClick={republishBackup}
+                disabled={busy}
+                className="btn-mini disabled:opacity-40"
+              >
+                ↻ Back up again
+              </button>
+            )}
+          </div>
         </div>
       </div>
     );
@@ -847,6 +897,14 @@ export function NwcWallet({ mode, onConnected, onDisconnected, autoRestore = tru
     <div className="space-y-2">
       <div className="text-xs text-bone/70 leading-relaxed">
         Paste a nostr+walletconnect:// URI from any NWC-compatible wallet.
+      </div>
+      {/* #877 (Chad, 2026-12-10: advice only, no storage change): the string
+          is a spending credential kept in this browser, so the limit that
+          holds is the one the WALLET enforces. <BudgetLine> reports it once
+          connected. */}
+      <div className="text-[11px] text-bolt/90 leading-relaxed">
+        Give this connection a budget in your wallet first (Alby Hub can), so
+        it can never spend more than you choose.
       </div>
       <input
         className="input"

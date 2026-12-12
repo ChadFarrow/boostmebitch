@@ -48,7 +48,7 @@ export function ListenPage() {
     // queue sat in the left half with the right half empty.
     <div className="max-w-3xl lg:max-w-none">
       <div>
-        <h1 className="headline text-3xl sm:text-5xl">listen<span className="text-bolt">.</span></h1>
+        <h1 className="headline text-3xl sm:text-5xl">up next<span className="text-bolt">.</span></h1>
         <p className="text-muted text-sm mt-2">
           What plays next, and what you already heard — so you can go back and boost it.
           Kept on this device.
@@ -95,7 +95,7 @@ function EmptyQueue() {
           opened a show, emptied their queue and pressed this lands on `/`
           re-opened to that show, with the URL mirror rewriting the bar. */}
       <Link href="/" onClick={clearShowSelection} className="btn-ghost btn-compact mt-4 inline-flex">
-        ← FIND SOMETHING TO PLAY
+        FIND SOMETHING TO PLAY →
       </Link>
     </div>
   );
@@ -113,7 +113,7 @@ function EmptyHistory() {
         on this device only.
       </p>
       <Link href="/" onClick={clearShowSelection} className="btn-ghost btn-compact mt-4 inline-flex">
-        ← FIND SOMETHING TO PLAY
+        FIND SOMETHING TO PLAY →
       </Link>
     </div>
   );

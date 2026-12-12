@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useFlash } from '@/lib/use-flash';
 import { ModalShell } from '../modal-shell';
 import dynamic from 'next/dynamic';
@@ -142,7 +142,7 @@ function AppMark({ src }: { src: string }) {
  * dropdown gives it, because a Google wordmark is a fetched bitmap under a
  * brand guideline, and the two menus offering the same thing under two marks
  * is the drift this tile exists to stop. It is a glyph, not an emoji, so it
- * takes the tile's `text-ink` like the SVGs do.
+ * takes the tile's `text-on-bolt` like the SVGs do.
  */
 function MethodTile({ tone, children }: { tone: string; children: React.ReactNode }) {
   return (
@@ -201,11 +201,15 @@ function MethodRow({
   /** Renders an `<a>` instead of a `<button>`. ONE row component either way:
    *  Clave's control must be a real anchor with a live `href`, because a
    *  Universal Link opens the app only from a genuine tap on one, and a
-   *  second row component styled to match is how the two drift apart. */
+   *  second row component styled to match is how the two drift apart.
+   *  Its subtitle sits INSIDE the anchor, so it may carry no <SignerLink>:
+   *  that would put one link inside another. */
   href?: string;
   disabled?: boolean;
 }) {
-  const cls = 'w-full text-left border border-bone/15 p-3 flex items-center gap-3 transition hover:border-nostr/50 hover:bg-bone/5 disabled:opacity-40 disabled:hover:border-bone/15 disabled:hover:bg-transparent';
+  const subtitleId = useId();
+  const cls = 'w-full text-left border px-3 py-2.5 flex items-center gap-3 transition';
+  const live = 'border-bone/15 hover:border-nostr/50 hover:bg-bone/5';
   const inner = (
     <>
       {icon}
@@ -217,15 +221,74 @@ function MethodRow({
   );
   if (href) {
     return (
-      <a href={href} target="_self" rel="noopener" onClick={onClick} className={`${cls} no-underline`}>
+      <a href={href} target="_self" rel="noopener" onClick={onClick} className={`${cls} ${live} no-underline`}>
         {inner}
       </a>
     );
   }
+  // THE BUTTON HOLDS THE TITLE ONLY, AND ITS `::after` COVERS THE ROW. A
+  // subtitle may carry a <SignerLink>, and an `<a>` inside a `<button>` is
+  // invalid HTML: a screen reader drops it (a button's children are
+  // presentational), and a DISABLED button swallows the tap — which is the
+  // "No extension detected. Install … Sidecar" row, the one place a desktop
+  // user needs the link most. So the subtitle sits beside the button, its
+  // links lift above the overlay with `relative z-10`, and a tap on a link
+  // never reaches the button at all (it is a sibling, not an ancestor). The
+  // whole row still taps as one, and the focus ring is drawn on the overlay
+  // so it rings the row, not the title. The e2e scripts find a row by its
+  // button's text, which starts with the title as before.
+  //
+  // A DISABLED ROW IS DIMMED PART BY PART, NEVER WITH `opacity` ON THE ROW: a
+  // child cannot undo its parent's opacity, and the Sidecar link in the
+  // disabled extension row is the one control there that works — at 40% it
+  // read about 1.8:1 and looked dead. So the icon and the title take the
+  // opacity, the border and the subtitle's plain text take an alpha colour,
+  // and <SignerLink> sets its own full `text-muted`.
   return (
-    <button onClick={onClick} disabled={disabled} className={cls}>
-      {inner}
-    </button>
+    <div className={`relative ${cls} ${disabled ? 'border-bone/5' : live}`}>
+      {disabled ? <span className="flex shrink-0 opacity-40">{icon}</span> : icon}
+      <span className="flex flex-col min-w-0 gap-0.5">
+        <button
+          type="button"
+          onClick={onClick}
+          disabled={disabled}
+          aria-describedby={subtitleId}
+          className="text-left text-sm leading-5 disabled:opacity-40 after:absolute after:inset-0 after:content-[''] focus-visible:outline-none focus-visible:after:outline focus-visible:after:outline-2 focus-visible:after:outline-offset-2 focus-visible:after:outline-bolt"
+        >
+          {title}
+        </button>
+        <span id={subtitleId} className={`text-[11px] ${disabled ? 'text-muted/40' : 'text-muted'}`}>{subtitle}</span>
+      </span>
+    </div>
+  );
+}
+
+/** Where a new user gets each signer this modal names. Checked for a 200 on
+ *  2026-12-10. Sidecar is a NIP-07 browser extension (desktop), Amber an
+ *  Android signer (NIP-46 and NIP-55), Clave an iOS NIP-46 signer. */
+const SIGNER_URLS = {
+  Sidecar: 'https://github.com/dmnyc/sidecar',
+  Amber: 'https://github.com/greenart7c3/Amber',
+  Clave: 'https://github.com/DocNR/clave',
+} as const;
+
+/** A signer's name inside a row's subtitle, as a link to where it is got.
+ *  Inline in the sentence, so WCAG 2.5.8 exempts it from the 24x24 floor and
+ *  `.btn-inline`'s underline is its affordance (ui.md). Its own `text-muted`
+ *  keeps it at full contrast inside a disabled row's dimmed sentence.
+ *  `relative z-10` lifts it over <MethodRow>'s overlay; `stopPropagation` keeps the tap out of any
+ *  row handler a future edit might add on the container. */
+function SignerLink({ name }: { name: keyof typeof SIGNER_URLS }) {
+  return (
+    <a
+      href={SIGNER_URLS[name]}
+      target="_blank"
+      rel="noopener noreferrer"
+      onClick={(e) => e.stopPropagation()}
+      className="btn-inline relative z-10 text-muted hover:text-bone"
+    >
+      {name}
+    </a>
   );
 }
 
@@ -295,7 +358,7 @@ function ClaveConnectLink({ uri, returned, busy, sent, onTap }: {
       ? <span className="text-nostr animate-bolt">◆ Finishing sign-in…</span>
       : sent
         ? 'Approve in Clave, then come back — this page finishes on its own.'
-        : 'Sign in with the Clave app on this phone.';
+        : 'Use the Clave app on this phone.';
   // No `href` until the pairing exists: an anchor whose link is not yet live
   // is a tap that goes nowhere, and the Universal Link is the one mechanism
   // here that cannot be built inside the click.
@@ -330,7 +393,7 @@ function ClaveSchemeButton({ uri, label, onTap }: { uri: string | null; label: s
   return (
     <button
       onClick={() => { onTap(); openAppLink(claveOpenLink(uri)); }}
-      className="btn-ghost text-[10px] py-1 px-2"
+      className="btn-ghost text-[11px] py-1 px-2"
     >
       {label}
     </button>
@@ -1234,7 +1297,10 @@ export function SignInModal({
   return (
     <ModalShell onClose={handleClose} label="Sign in" className="w-full max-w-md" closeButton>
 
-        <div className="p-5 border-b border-bone/15">
+        {/* Phones get 16px where a desktop keeps 20: with the rows, the gaps
+            and the footer, that is what lets every method fit on an iPhone
+            with Brave's or Safari's toolbars showing (Chad, 2026-12-09). */}
+        <div className="p-4 sm:p-5 border-b border-bone/15">
           {view === 'google' ? (
             <>
               <div className="stamp text-bolt border-bolt/60 mb-2">◆ GOOGLE</div>
@@ -1249,6 +1315,16 @@ export function SignInModal({
                 New to Nostr? This creates a key for you and backs it up to your own
                 Google Drive, encrypted with a PIN only you know. You get a Lightning
                 wallet with it, ready to boost.
+              </p>
+              {/* #877: the key and the wallet seed live in this browser, where
+                  any script that runs on the site can read them
+                  (lib/nostr/local-key-store.ts). Fine for boosting money; a
+                  signer app keeps the key off the site for more. Each name
+                  links where the app is got, as in the method rows. */}
+              <p className="text-[11px] text-muted mt-1.5">
+                For a larger balance, a signer app is safer: it keeps your key off
+                this site. <SignerLink name="Sidecar" /> on desktop, <SignerLink name="Clave" /> on
+                iPhone, <SignerLink name="Amber" /> on Android.
               </p>
             </>
           ) : (
@@ -1279,7 +1355,7 @@ export function SignInModal({
         )}
 
         {view !== 'google' && (
-          <div className="p-5 flex flex-col gap-3">
+          <div className="p-4 sm:p-5 flex flex-col gap-2 sm:gap-3">
             {view === 'menu' && (
               <>
                 {/* THE PHONE'S OWN SIGNER IS INLINE AND EVERYTHING ELSE IS A ROW,
@@ -1322,7 +1398,7 @@ export function SignInModal({
                     <button
                       onClick={onAmber}
                       disabled={amberBusy || amberNcBusy}
-                      className="btn-ghost text-[10px] py-1 px-2 self-start disabled:opacity-40"
+                      className="btn-ghost text-[11px] py-1 px-2 self-start disabled:opacity-40"
                     >
                       {amberBusy ? 'Connecting…' : 'Amber without a relay (nostrsigner link)'}
                     </button>
@@ -1335,7 +1411,7 @@ export function SignInModal({
                     <ClaveConnectLink uri={claveUri} returned={claveReturned} busy={claveBusy} sent={claveSent} onTap={onClaveTap} />
                     {claveAuthUrl && (
                       <div className="flex flex-col items-start gap-1 border border-nostr/40 bg-nostr/10 p-2">
-                        <span className="text-[10px] text-bone">
+                        <span className="text-[11px] text-bone">
                           Clave wants you to approve this connection.
                         </span>
                         <a
@@ -1439,8 +1515,8 @@ export function SignInModal({
                     icon={<MethodTile tone="bg-bone text-ink"><PuzzleIcon className="w-3.5 h-3.5" /></MethodTile>}
                     title="Browser Extension"
                     subtitle={hasExt
-                      ? 'Alby, nos2x, Sidecar — the fastest way in.'
-                      : 'No extension detected. Install Alby, nos2x or Sidecar, or use a signer below.'}
+                      ? <>Alby, nos2x, <SignerLink name="Sidecar" /> — the fastest way in.</>
+                      : <>No extension detected. Install Alby, nos2x or <SignerLink name="Sidecar" />, or use a signer below.</>}
                     onClick={onExtension}
                     disabled={!hasExt || extBusy}
                   />
@@ -1452,7 +1528,7 @@ export function SignInModal({
                   <MethodRow
                     icon={<AppMark src="/primal-logo.png" />}
                     title="Primal"
-                    subtitle="Sign in with the Primal app on this phone."
+                    subtitle="Use the Primal app on this phone."
                     onClick={() => goto('primal')}
                   />
                 )}
@@ -1460,19 +1536,19 @@ export function SignInModal({
                   icon={<MethodTile tone="bg-bone text-ink"><QrIcon className="w-3.5 h-3.5" /></MethodTile>}
                   title="Scan a QR code"
                   subtitle={desktop
-                    ? 'Pair by scanning with Primal, Clave, nsec.app or Amber on your phone.'
+                    ? <>Pair by scanning with Primal, <SignerLink name="Clave" />, nsec.app or <SignerLink name="Amber" /> on your phone.</>
                     : 'Pair a signer on ANOTHER device by scanning.'}
                   onClick={() => goto('qr')}
                 />
                 <MethodRow
                   icon={<MethodTile tone="bg-nostr text-ink"><KeyIcon className="w-3.5 h-3.5" /></MethodTile>}
                   title="Bunker URI"
-                  subtitle="Paste a bunker:// URI from Clave, nsec.app or Amber in server mode."
+                  subtitle={<>Paste a bunker:// URI from <SignerLink name="Clave" />, nsec.app or <SignerLink name="Amber" /> in server mode.</>}
                   onClick={() => goto('bunker')}
                 />
                 {nativeIos && (
                   <MethodRow
-                    icon={<MethodTile tone="bg-bolt text-ink"><KeyIcon className="w-3.5 h-3.5" /></MethodTile>}
+                    icon={<MethodTile tone="bg-bolt text-on-bolt"><KeyIcon className="w-3.5 h-3.5" /></MethodTile>}
                     title="Paste your nsec"
                     subtitle="Sign in with your private key. It stays on this phone, and signing needs no other app."
                     onClick={() => goto('nsec')}
@@ -1522,10 +1598,10 @@ export function SignInModal({
                     promised in one place and unmentioned in the other reads as
                     a promise withdrawn. Change one, change all three. */}
                 {googleConfigured && (
-                  <div className="border-t border-bone/15 pt-3">
+                  <div className="border-t border-bone/15 pt-2 sm:pt-3">
                     <MethodRow
                       icon={
-                        <MethodTile tone="bg-bolt text-ink">
+                        <MethodTile tone="bg-bolt text-on-bolt">
                           <span className="text-[11px] leading-none">◉</span>
                         </MethodTile>
                       }
@@ -1586,26 +1662,26 @@ export function SignInModal({
                         />
                       </div>
                       {showUri && (
-                        <code className="block w-full bg-ink/40 p-2 text-[10px] leading-snug break-all select-all">
+                        <code className="block w-full bg-ink/40 p-2 text-[11px] leading-snug break-all select-all">
                           {genUri}
                         </code>
                       )}
                       <div className="flex flex-wrap items-center gap-2">
-                        <button onClick={copyGenUri} className="btn-ghost text-[10px] py-1 px-2">
+                        <button onClick={copyGenUri} className="btn-ghost text-[11px] py-1 px-2">
                           {copied ? 'Copied' : 'Copy link'}
                         </button>
                         <button
                           onClick={() => setShowUri((v) => !v)}
-                          className="btn-ghost text-[10px] py-1 px-2"
+                          className="btn-ghost text-[11px] py-1 px-2"
                         >
                           {showUri ? 'Hide link' : 'Show link'}
                         </button>
                         {!genBusy && genErr && (
-                          <button onClick={onGenerate} className="btn-bolt text-[10px] py-1 px-2">
+                          <button onClick={onGenerate} className="btn-bolt text-[11px] py-1 px-2">
                             Try again
                           </button>
                         )}
-                        <span className="text-[10px] text-muted">
+                        <span className="text-[11px] text-muted">
                           {genBusy ? 'Waiting for signer…' : ''}
                         </span>
                       </div>
@@ -1613,7 +1689,7 @@ export function SignInModal({
                   )}
                   {genAuthUrl && (
                     <div className="flex flex-col items-start gap-1 mt-1 border border-nostr/40 bg-nostr/10 p-2">
-                      <span className="text-[10px] text-bone">
+                      <span className="text-[11px] text-bone">
                         Your signer wants you to approve this connection.
                       </span>
                       <a
@@ -1624,13 +1700,13 @@ export function SignInModal({
                       >
                         ◆ Approve in signer
                       </a>
-                      <span className="text-[10px] text-muted">
+                      <span className="text-[11px] text-muted">
                         Keep this open while you approve.
                       </span>
                     </div>
                   )}
                   {genErr && (
-                    <span className="text-[10px] text-nostr/80">
+                    <span className="text-[11px] text-nostr/80">
                       {connectionDropped(genErr)
                         ? 'Connection dropped — approve in your signer then tap Try again.'
                         : genErr}
@@ -1698,8 +1774,8 @@ export function SignInModal({
                 {/* Paste a bunker:// URI the signer generated. */}
                 <div className="border border-bone/15 p-3 flex flex-col gap-2">
                   <p className="text-[11px] text-muted">
-                    Paste a <code className="text-[9px]">bunker://</code> URI (or{' '}
-                    <code className="text-[9px]">name@example.com</code>) from your
+                    Paste a <code className="text-[11px]">bunker://</code> URI (or{' '}
+                    <code className="text-[11px]">name@example.com</code>) from your
                     signer app — e.g. Clave on iOS, nsec.app, or Amber in server
                     mode.
                   </p>
@@ -1738,16 +1814,16 @@ export function SignInModal({
                     </button>
                   </div>
                   {clipErr && (
-                    <span className="text-[10px] text-nostr/80">{clipErr}</span>
+                    <span className="text-[11px] text-nostr/80">{clipErr}</span>
                   )}
                   {pasteBusy && (
-                    <span className="text-[10px] text-muted">
+                    <span className="text-[11px] text-muted">
                       Approve in your signer if prompted, then come back here.
                     </span>
                   )}
                   {pasteAuthUrl && (
                     <div className="flex flex-col items-start gap-1 mt-1 border border-nostr/40 bg-nostr/10 p-2">
-                      <span className="text-[10px] text-bone">
+                      <span className="text-[11px] text-bone">
                         Your signer wants you to approve this connection.
                       </span>
                       <a
@@ -1758,7 +1834,7 @@ export function SignInModal({
                       >
                         ◆ Approve in signer
                       </a>
-                      <span className="text-[10px] text-muted">
+                      <span className="text-[11px] text-muted">
                         Approve in your signer, then come back here. Keep this
                         open — closing it cancels the connection.
                       </span>
@@ -1766,7 +1842,7 @@ export function SignInModal({
                   )}
                   {pasteErr && (
                     <div className="flex flex-col items-start gap-1">
-                      <span className="text-[10px] text-nostr/80">
+                      <span className="text-[11px] text-nostr/80">
                         {connectionDropped(pasteErr)
                           ? 'Connection dropped — tap Connect again, then approve in your signer once more.'
                           : pasteErr}
@@ -1789,8 +1865,17 @@ export function SignInModal({
                 >
                   <p className="text-[11px] text-muted">
                     Paste the private key that starts with{' '}
-                    <code className="text-[9px]">nsec1</code>. This app keeps it on this
+                    <code className="text-[11px]">nsec1</code>. This app keeps it on this
                     phone, encrypted, and never sends it anywhere.
+                  </p>
+                  {/* #877: encrypted at rest stops a storage scrape (no plain
+                      copy to pick up), not a script running in the app, a
+                      dumped profile or a device backup
+                      (lib/nostr/local-key-store.ts). Only the iOS app shows
+                      this view, so it names Clave. */}
+                  <p className="text-[11px] text-muted">
+                    For a larger balance, <SignerLink name="Clave" /> is safer: it keeps
+                    your key out of this app.
                   </p>
                   <p className="text-[11px] text-bolt/90">
                     Anyone who has this key is you, and a key cannot be changed. Keep a
@@ -1817,14 +1902,14 @@ export function SignInModal({
                       {nsecBusy ? 'Signing in…' : 'Sign in'}
                     </button>
                   </div>
-                  {nsecErr && <span className="text-[10px] text-nostr/80">{nsecErr}</span>}
+                  {nsecErr && <span className="text-[11px] text-nostr/80">{nsecErr}</span>}
                 </form>
               </>
             )}
           </div>
         )}
 
-      <div className="p-4 border-t border-bone/15 flex justify-end">
+      <div className="p-3 sm:p-4 border-t border-bone/15 flex justify-end">
         <button onClick={handleClose} className="btn-ghost">
           Cancel
         </button>

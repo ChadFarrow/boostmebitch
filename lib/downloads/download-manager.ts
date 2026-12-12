@@ -1,10 +1,14 @@
 import { artCandidates, deletesAfterPlay, downloadFeedId, downloadParentFeed, ownFeedId } from '../util';
 import type { Episode, Podcast } from '../types';
-import { albumPlan, chaptersRequestUrl, downloadKey, isDownloadable, newEpisodesBatchPlan, transcriptRequestUrl } from './download-rules';
-import type { AlbumPlan, AlbumTrackState, BatchPlan } from './download-rules';
+import type { NoSpaceSubject } from './download-rules';
+import { DOWNLOAD_GATE_TICK_MS, DownloadSlots, NOT_STARTED_NO_SPACE, albumPlan, blobMediaType, canContinue, dueOnOpen, openVerdict, orphanRuns, chaptersRequestUrl, downloadKey, isDownloadable, isQuotaError, newEpisodesBatchPlan, noSpaceMessage, playlistPlan, partialEndVerdict, transcriptRequestUrl } from './download-rules';
+import type { AlbumPlan, AlbumTrackState, BatchPlan, PartialEnd, PlaylistPlan } from './download-rules';
 import * as cache from './downloads-cache';
+import { endOf } from './downloads-cache';
 import * as db from './downloads-db';
+import * as parts from './downloads-parts';
 import type { DownloadRecord } from './downloads-db';
+import type { PartialRow, RecordBase } from './downloads-parts';
 import { resolveEpisodeByGuid, warmEpisodeCache } from '../podcast-meta';
 
 /**
@@ -20,16 +24,56 @@ import { resolveEpisodeByGuid, warmEpisodeCache } from '../podcast-meta';
  * connection too thin to stream on, and on that connection three parallel
  * downloads starve the episode the listener is currently playing — turning the
  * fix into the symptom. A queue, not a pool.
+ *
+ * UNLESS THE ONE RUNNING IS SLOW — then ONE more starts beside it, never a third
+ * (`DownloadSlots` in download-rules.ts, where `check:downloads` drives it with
+ * a fake clock). Chad, 2026-12-05: DOWNLOAD + QUEUE ALL took 14 of 34 episodes
+ * and then sat behind one self-hosted show at 94 KB/s, its 222 MB file at 10-15%
+ * with twenty episodes waiting — *"let's apply that fix where we just start
+ * moving on to the next one also."* A download that brings in under 200 KB/s for
+ * a whole 30 s window is slow; the next waiter then starts beside it. The slow
+ * one keeps going and is never stopped or restarted. When it ends or speeds up,
+ * the queue is one at a time again: what started beside it is judged on its own
+ * window. The reasoning for each number is on its constant.
+ *
+ * What the exception costs, stated plainly: on a link that is ITSELF below
+ * 200 KB/s, every download is slow, so after 30 s two run at once — one more
+ * than the rule above allows, never three. That is the price of the fix Chad
+ * approved; nothing here tries to tell a slow host from a slow link. Each holds
+ * at most one part in memory (`PART_BYTES`) — two files at once only in a
+ * browser that cannot keep a Blob in IndexedDB (`partsStoreMode`).
+ *
+ * A DOWNLOAD SURVIVES THE PAGE (PR 4 of #821). Chad, 2026-12-06: "A reload, a
+ * reloaded app. When open backup should pick back up these downloads." Each one
+ * writes a `partials` row when it is QUEUED, so on the next open every download
+ * that was waiting or running starts again by itself, in the order pressed,
+ * through this same queue (`reopen`) — and a proxied one continues from its
+ * saved parts. Each run holds its slot and then the Web Lock `bmb-dl:<key>`,
+ * so two tabs never download one file at once: the second gives its slot back,
+ * waits, and then finds the record (`inTurn`). A browser with no Web Locks
+ * starts nothing by itself (`openVerdict`'s `paused`). What each end keeps is
+ * `partialEndVerdict`.
  */
 
-export type DownloadStatus = 'idle' | 'queued' | 'downloading' | 'downloaded' | 'error';
+/**
+ * `paused`: a download that was waiting or running when the page went away, in
+ * a browser with no Web Locks, where nothing starts by itself (`openVerdict`). A
+ * press continues it. Every other browser restarts it instead.
+ */
+export type DownloadStatus = 'idle' | 'queued' | 'downloading' | 'downloaded' | 'error' | 'paused';
 
 export interface DownloadState {
   status: DownloadStatus;
-  /** 0..1 while downloading, when the host sent a `Content-Length`. */
+  /** 0..1 while downloading, when the host sent a `Content-Length` — and the
+   *  saved share while one that came back waits for its turn. */
   fraction: number | null;
   /** Written to be shown to a person, not logged. */
   error?: string;
+  /** Why it failed, where a surface or the batch must ACT on it: the device
+   *  would not store it. Read this, never the words of `error`. */
+  reason?: 'no-space';
+  /** Bytes saved as parts that a press continues from (`error`, `paused`). */
+  saved?: { bytes: number; total: number | null };
 }
 
 const IDLE: DownloadState = { status: 'idle', fraction: null };
@@ -58,10 +102,22 @@ export interface DownloadsBackend {
   deleteDocs: typeof cache.deleteDocs;
   requestPersistence: typeof cache.requestPersistence;
   hasRoomFor: typeof cache.hasRoomFor;
+  estimateUsage: typeof cache.estimateUsage;
   putRecord: typeof db.putRecord;
   getAllRecords: typeof db.getAllRecords;
   deleteRecord: typeof db.deleteRecord;
   clearAllRecords: typeof db.clearAllRecords;
+  getRecord: typeof db.getRecord;
+  getPartsObjectUrl: typeof parts.getPartsObjectUrl;
+  deleteParts: typeof parts.deleteParts;
+  deleteRun: typeof parts.deleteRun;
+  clearAllParts: typeof parts.clearAllParts;
+  listPartRows: typeof parts.listPartRows;
+  queuePartial: typeof parts.queuePartial;
+  putPartial: typeof parts.putPartial;
+  getPartial: typeof parts.getPartial;
+  listPartials: typeof parts.listPartials;
+  deletePartial: typeof parts.deletePartial;
 }
 
 const realBackend: DownloadsBackend = {
@@ -76,11 +132,29 @@ const realBackend: DownloadsBackend = {
   deleteDocs: cache.deleteDocs,
   requestPersistence: cache.requestPersistence,
   hasRoomFor: cache.hasRoomFor,
+  estimateUsage: cache.estimateUsage,
   putRecord: db.putRecord,
   getAllRecords: db.getAllRecords,
   deleteRecord: db.deleteRecord,
   clearAllRecords: db.clearAllRecords,
+  getRecord: db.getRecord,
+  getPartsObjectUrl: parts.getPartsObjectUrl,
+  deleteParts: parts.deleteParts,
+  deleteRun: parts.deleteRun,
+  clearAllParts: parts.clearAllParts,
+  listPartRows: parts.listPartRows,
+  queuePartial: parts.queuePartial,
+  putPartial: parts.putPartial,
+  getPartial: parts.getPartial,
+  listPartials: parts.listPartials,
+  deletePartial: parts.deletePartial,
 };
+
+/**
+ * How long after the first good library read the parts sweep runs: off the
+ * path of the first play, and once per page load.
+ */
+const PARTS_SWEEP_DELAY_MS = 15_000;
 
 /**
  * How long after a FAILED library read the manager reads again, one entry per
@@ -100,6 +174,9 @@ export class DownloadManager {
   private byItemGuid = new Map<string, string>();
   private states = new Map<string, DownloadState>();
   private controllers = new Map<string, AbortController>();
+  /** Downloads that were WAITING when one before them was refused for space:
+   *  aborted unstarted, and shown as refused rather than cancelled. */
+  private refusedForSpace = new Set<string>();
   /**
    * The promise of each download queued or running, by key. A second
    * `download()` of the same file returns THIS, so it resolves when the bytes
@@ -117,12 +194,36 @@ export class DownloadManager {
   private readFailed = false;
   private readRetries = 0;
   private readRetryTimer: ReturnType<typeof setTimeout> | null = null;
-  private queue: Array<() => void> = [];
-  private busy = false;
+  /** Who may download now: one at a time, or two while every one running is
+   *  slow. See the header, and `DownloadSlots`. */
+  private slots = new DownloadSlots();
+  /** A download waiting for its slot, by key: called when the gate starts it. */
+  private waiters = new Map<string, () => void>();
+  /** Asks the gate again while anything runs: a stalled download delivers no
+   *  chunk, so no chunk can be what notices it is slow. */
+  private gateTimer: ReturnType<typeof setInterval> | null = null;
+  /** DOWNLOAD + QUEUE ALL waiting to go on to its next row (`whenSlowBeside`). */
+  private roomWaiters = new Set<() => void>();
   private persistenceAsked = false;
+  private partsSwept = false;
+  /**
+   * The `partials` rows this tab knows, by key: read once on open (`reopen`),
+   * then kept by its own downloads — queued, each part, each end. "Not
+   * finished" on `/downloads`, the saved bytes, and what a press continues from.
+   */
+  private partials = new Map<string, PartialRow>();
+  private reopened = false;
 
   constructor(backend: DownloadsBackend = realBackend) {
     this.backend = backend;
+    // A page Chrome froze (Android, about a minute after it is hidden) and then
+    // resumed brought in no bytes while it slept, which says nothing about any
+    // host. NOT a long gap between ticks: a hidden tab's timers are slowed to
+    // one a minute, so every gap would look like a freeze — and switching tabs
+    // must not stop the queue or its slow-host rule.
+    if (typeof document !== 'undefined') {
+      document.addEventListener('resume', () => this.slots.restartWindows(Date.now()));
+    }
   }
 
   // --- the useSyncExternalStore surface -------------------------------------
@@ -199,8 +300,129 @@ export class DownloadManager {
       this.hydrating = null;
       this.bump();
       if (ok) void this.upgradeLegacyIds();
+      if (ok) void this.reopen();
+      if (ok) this.scheduleSweep();
     })();
     return this.hydrating;
+  }
+
+  /**
+   * Once per page load, after a GOOD library read: delete the parts of every
+   * run that no record names and that has been quiet for an hour
+   * (`orphanRuns`) — a download the page lost in the middle (a crash, a tab the
+   * phone closed), or the losing run of two tabs that downloaded one file.
+   *
+   * The records are read FRESH from disk here, never taken from memory: another
+   * tab may have finished a download since this one hydrated, and its run is
+   * named only by a record this tab has not seen. After a failed read nothing
+   * runs, because every run would look unnamed. A failure deletes nothing and
+   * is not retried until the next load.
+   */
+  private scheduleSweep(): void {
+    if (this.partsSwept || typeof window === 'undefined') return;
+    this.partsSwept = true;
+    setTimeout(() => { void this.sweepParts(); }, PARTS_SWEEP_DELAY_MS);
+  }
+
+  private async sweepParts(): Promise<void> {
+    try {
+      const rows = await this.backend.listPartRows();
+      if (!rows.length) return;
+      // A run is live while a record OR a `partials` row names it: the saved
+      // parts of a download that waits for RETRY, or for the next open, are
+      // not orphans. A row that cannot be read deletes nothing (the throw).
+      const live = [
+        ...(await this.backend.getAllRecords()).map((r) => r.partsRun),
+        ...(await this.backend.listPartials()).map((r) => r.run),
+      ].filter((run): run is string => typeof run === 'string');
+      for (const o of orphanRuns(rows, live, Date.now())) {
+        // This tab's own download of the file writes a part at least every
+        // PART_MAX_AGE_MS, so `orphanRuns` already spares it; the check is
+        // cheap and does not rest on the clock.
+        if (this.controllers.has(o.key)) continue;
+        await this.backend.deleteRun(o.key, o.run);
+      }
+    } catch {
+      // A parts database that will not open, or a read that fails: delete nothing.
+    }
+  }
+
+  /**
+   * Once per page load, after a GOOD library read: the downloads the page lost.
+   *
+   * Every `partials` row is a download that was queued and has not ended. A row
+   * that was waiting or running, or failed on the connection, starts again NOW,
+   * by itself, in the order pressed (`dueOnOpen`), through `enqueue` — the same
+   * queue, room check and refusals as a press. Nothing else spends data. A
+   * failure that waits for RETRY shows its sentence and its saved bytes; with no
+   * Web Locks nothing starts and the row waits for a tap (`paused`); a row
+   * untouched for `PARTIAL_KEEP_MS` goes with its parts (`openVerdict`).
+   *
+   * Once per load and never in a loop: a restart that fails on the connection
+   * waits for the NEXT open. A row whose record exists is the page going away
+   * between the record's write and the row's delete: only the row goes (and a
+   * run the record does not name).
+   */
+  private async reopen(): Promise<void> {
+    if (this.reopened || typeof window === 'undefined') return;
+    this.reopened = true;
+    let rows: PartialRow[];
+    try {
+      rows = await this.backend.listPartials();
+    } catch {
+      return; // A parts database that will not open: nothing to bring back.
+    }
+    const now = Date.now();
+    const locks = hasWebLocks();
+    const kept: PartialRow[] = [];
+    for (const row of rows) {
+      if (!row || typeof row.key !== 'string' || !row.record?.enclosureUrl) continue;
+      // Disk is a second parse site: the rule RETRY applies (`resume`) applies
+      // here too, so a rule made stricter later is not bypassed by a saved row.
+      if (!isDownloadable(row.record.enclosureUrl)) {
+        await this.backend.deleteParts(row.key).catch(() => {});
+        continue;
+      }
+      // Pressed again while this read was on its way: the press owns it now.
+      if (this.inflight.has(row.key)) continue;
+      const record = this.records.get(row.key);
+      if (record) {
+        await this.backend.deletePartial(row.key).catch(() => {});
+        if (row.run && row.run !== record.partsRun) await this.backend.deleteRun(row.key, row.run).catch(() => {});
+        continue;
+      }
+      if (openVerdict(row, now, locks) === 'expired') {
+        await this.backend.deleteParts(row.key).catch(() => {});
+        continue;
+      }
+      kept.push(row);
+    }
+    for (const row of kept) {
+      this.partials.set(row.key, row);
+      const verdict = openVerdict(row, now, locks);
+      if (verdict === 'failed') {
+        this.states.set(row.key, {
+          status: 'error', fraction: null,
+          error: row.error || 'Download failed — tap to retry.',
+          ...(row.reason === 'no-space' ? { reason: 'no-space' as const } : {}),
+          ...savedState(row),
+        });
+      } else if (verdict === 'paused') {
+        this.states.set(row.key, { status: 'paused', fraction: savedFraction(row), ...savedState(row) });
+      }
+    }
+    this.bump();
+    for (const key of dueOnOpen(kept, now, locks)) {
+      const row = this.partials.get(key);
+      if (!row || this.inflight.has(key) || this.records.has(key)) continue;
+      // Counted BEFORE it starts, so a page that closes again mid-file still
+      // counts this open (`MAX_RESTARTS`). Each `enqueue` asks for its slot
+      // before any await, so this await does not change the order.
+      const counted: PartialRow = { ...row, restarts: (row.restarts ?? 0) + 1 };
+      this.partials.set(key, counted);
+      await this.backend.putPartial(counted).catch(() => {});
+      if (!this.inflight.has(key) && !this.records.has(key)) void this.enqueue(key, counted.record, true);
+    }
   }
 
   /**
@@ -331,10 +553,24 @@ export class DownloadManager {
     return this.records.get(key)?.sizeBytes ?? null;
   }
 
+  /** What the library holds: every stored file, and the saved parts of every
+   *  download not finished — the browser counts both. */
   totalBytes(): number {
     let total = 0;
     for (const r of this.records.values()) total += r.sizeBytes || 0;
+    for (const p of this.partials.values()) total += p.heldBytes || 0;
     return total;
+  }
+
+  /**
+   * The downloads that were queued and have not ended — waiting, running,
+   * failed or paused — oldest press first: "Not finished" on `/downloads`. A
+   * row's live state is `getState(row.key)`.
+   */
+  listUnfinished(): PartialRow[] {
+    return [...this.partials.values()]
+      .filter((p) => !this.records.has(p.key))
+      .sort((a, b) => a.queuedAt - b.queuedAt);
   }
 
   // --- writing ---------------------------------------------------------------
@@ -354,117 +590,321 @@ export class DownloadManager {
     const key = this.storedKeyFor(episode);
     if (!key) return false;
     if (this.records.has(key)) return true;
-    /**
-     * ALREADY QUEUED OR RUNNING: wait for THAT download, never start a second.
-     *
-     * This answered `true` at once, which read as "stored" to a caller that
-     * awaits it. DOWNLOAD + QUEUE ALL (#793) does: it removes a row only once
-     * the episode is on the device, so a row whose own ↓ was pressed first
-     * would have left the list with its bytes still arriving — or never
-     * arriving, if that download then failed.
-     */
+    return this.enqueue(key, recordBase(key, episode, podcast ?? null), false);
+  }
+
+  /**
+   * RETRY on a "Not finished" row of `/downloads`, which holds no episode: the
+   * row's own record, from its saved bytes where it can. The same queue as a
+   * press.
+   */
+  async resume(key: string): Promise<boolean> {
+    await this.hydrate();
+    if (this.records.has(key)) return true;
+    const row = this.partials.get(key);
+    if (this.readFailed || !row || !isDownloadable(row.record.enclosureUrl)) return false;
+    return this.enqueue(key, row.record, false);
+  }
+
+  /**
+   * ONE download per key in flight: a second press, a restart and DOWNLOAD
+   * ALBUM all get the promise of the one already queued or running.
+   *
+   * It answered `true` at once once, which read as "stored" to a caller that
+   * awaits it. DOWNLOAD + QUEUE ALL (#793) does: it removes a row only once the
+   * episode is on the device, so a row whose own ↓ was pressed first would have
+   * left the list with its bytes still arriving — or never arriving, if that
+   * download then failed.
+   */
+  private enqueue(key: string, base: RecordBase, restart: boolean): Promise<boolean> {
     const pending = this.inflight.get(key);
     if (pending) return pending;
-    const run = this.fetchInto(key, episode, podcast ?? null);
+    const run = this.fetchInto(key, base, restart);
     this.inflight.set(key, run);
-    try {
-      return await run;
-    } finally {
-      if (this.inflight.get(key) === run) this.inflight.delete(key);
-    }
+    const done = () => { if (this.inflight.get(key) === run) this.inflight.delete(key); };
+    run.then(done, done);
+    return run;
   }
 
-  private async fetchInto(key: string, episode: Episode, podcast: Podcast | null): Promise<boolean> {
-    // Created BEFORE the queue slot is acquired, so cancelling something that is
-    // still waiting is honoured and never issues a fetch.
+  private async fetchInto(key: string, base: RecordBase, restart: boolean): Promise<boolean> {
+    // Created BEFORE the queue slot is asked for, so cancelling something that
+    // is still waiting is honoured and never issues a fetch.
     const controller = new AbortController();
+    const { signal } = controller;
     this.controllers.set(key, controller);
-    this.setState(key, { status: 'queued', fraction: null });
-
-    // Only a download that GOT the slot gives it back. A cancel while waiting
-    // leaves the line without one (`acquire`), and a release then would hand
-    // the running download's slot to the next waiter: two at once.
-    let acquired = false;
+    this.setState(key, { status: 'queued', fraction: savedFraction(this.partials.get(key)) });
+    // THE PLACE IN LINE IS TAKEN HERE, BEFORE ANY AWAIT. The awaits that follow
+    // (the row's write, the lock, two reads) do not finish in the order they
+    // began: asked after them, three downloads restarted on open began A, C, B
+    // (`e2e:dlrestart` section 1, 2026-12-06). `inTurn` reads the rejection of a
+    // cancel while waiting.
+    const turn = this.acquire(key, signal);
+    turn.catch(() => {});
+    // The row, before the first byte: a reload while this waits brings it back.
+    await this.writeQueued(key, base, restart);
     try {
-      await this.acquire(controller.signal);
-      acquired = true;
-      if (controller.signal.aborted) throw abortError();
-      this.setState(key, { status: 'downloading', fraction: null });
-      await this.run(key, episode, podcast, controller.signal);
-      return true;
+      return await this.inTurn(key, signal, turn, () => this.runHeld(key, base, restart, signal));
     } catch (e) {
-      if (isAbort(e)) {
-        // The user cancelled. Not an error state — back to idle, so the button
-        // reads as something they can press again.
-        this.setState(key, null);
+      // Only the wait for ANOTHER TAB's lock ends here (`inTurn` and `runHeld`
+      // settle every other end). The row and its parts are that tab's: nothing
+      // is deleted.
+      if (this.refusedForSpace.has(key)) {
+        this.setState(key, { status: 'error', fraction: null, error: NOT_STARTED_NO_SPACE, reason: 'no-space' });
         return false;
       }
-      this.setState(key, { status: 'error', fraction: null, error: messageFor(e) });
+      if (!isAbort(e)) this.setState(key, { status: 'error', fraction: null, error: messageFor(e) });
+      else {
+        // Cancelled while the other tab works on it: this tab forgets the row
+        // (no "Not finished" ghost here), and the disk keeps it for that tab.
+        this.partials.delete(key);
+        this.setState(key, null);
+      }
       return false;
     } finally {
+      this.refusedForSpace.delete(key);
       this.controllers.delete(key);
-      if (acquired) this.release();
     }
   }
 
-  private async run(
-    key: string,
-    episode: Episode,
-    podcast: Podcast | null,
-    signal: AbortSignal,
-  ): Promise<void> {
-    const sizeBytes = await this.backend.downloadBytes(key, {
-      sourceUrl: episode.enclosureUrl,
-      enclosureType: episode.enclosureType,
+  /**
+   * The download, with its slot and its lock held (`inTurn`). Never throws:
+   * every end is settled here, while no other tab can start this file
+   * (`settle`), and before `inTurn` gives the slot to the next download.
+   */
+  private async runHeld(key: string, base: RecordBase, restart: boolean, signal: AbortSignal): Promise<boolean> {
+    try {
+      // Another tab may have finished this file while this one waited for its
+      // lock: its record is on disk, and the bytes are not fetched again.
+      const onDisk = await this.backend.getRecord(key).catch(() => null);
+      if (onDisk) {
+        this.remember(onDisk);
+        this.partials.delete(key);
+        await this.backend.deletePartial(key).catch(() => {});
+        this.setState(key, null);
+        return true;
+      }
+      // The row as it is NOW: another tab may have saved more of it, or
+      // cancelled it. A restart goes on only while its row does; a press writes
+      // its row again.
+      const row = await this.backend.getPartial(key).catch(() => undefined);
+      if (row) this.partials.set(key, row);
+      else if (row === null && restart) {
+        this.partials.delete(key);
+        this.setState(key, null);
+        return false;
+      } else if (row === null) await this.writeQueued(key, base, false);
+      if (signal.aborted) throw abortError();
+      this.setState(key, { status: 'downloading', fraction: savedFraction(this.partials.get(key)) });
+      await this.run(key, base, signal);
+      return true;
+    } catch (e) {
+      // AWAITED, so the slot goes to the next download only once this one is
+      // settled: `inTurn` gives it back when this returns, and the next waiter
+      // started before a no-space refusal could refuse it (`refuseWaiting`).
+      return await this.settle(key, e, signal);
+    }
+  }
+
+  /**
+   * A download that did not end stored: the row and the saved parts by its end
+   * (`partialEndVerdict`), and the state a surface reads.
+   */
+  private async settle(key: string, e: unknown, signal: AbortSignal): Promise<false> {
+    const end = endOf(e, signal);
+    if (end === 'cancel') {
+      if (this.refusedForSpace.delete(key)) {
+        // Refused unstarted, for the room the one before it could not get.
+        const kept = await this.settleRow(key, 'no-space', NOT_STARTED_NO_SPACE, 'no-space');
+        this.setState(key, { status: 'error', fraction: null, error: NOT_STARTED_NO_SPACE, reason: 'no-space', ...savedState(kept) });
+        return false;
+      }
+      // The user cancelled: nothing is kept, and nothing starts again. Not an
+      // error state — back to idle, so the button reads as something they can
+      // press again.
+      this.partials.delete(key);
+      await this.backend.deleteParts(key).catch(() => {});
+      this.setState(key, null);
+      return false;
+    }
+    const noSpace = end === 'no-space';
+    // Before any await: every download still waiting is refused unstarted now,
+    // while this one still holds its slot.
+    if (noSpace) this.refuseWaiting(key);
+    const error = messageFor(e);
+    const kept = await this.settleRow(key, end, error, noSpace ? 'no-space' : undefined);
+    this.setState(key, { status: 'error', fraction: null, error, ...(noSpace ? { reason: 'no-space' as const } : {}), ...savedState(kept) });
+    return false;
+  }
+
+  /**
+   * Apply `partialEndVerdict` to this download's row: delete the saved parts
+   * a retry cannot use, and delete the row or keep it as failed. Returns the
+   * row it kept. `downloadBytes` already deleted its own run when it kept
+   * nothing (and told `partials`); this is the same rule, for a row it never
+   * saw (refused before a byte, a memory-mode download, a run from a reload).
+   */
+  private async settleRow(key: string, end: PartialEnd, error: string, reason?: 'no-space'): Promise<PartialRow | null> {
+    const row = this.partials.get(key);
+    if (!row) return null;
+    const verdict = partialEndVerdict(end, canContinue(row));
+    if (!verdict.keepParts && row.run) await this.backend.deleteRun(key, row.run).catch(() => {});
+    if (!verdict.keepRow) {
+      this.partials.delete(key);
+      await this.backend.deletePartial(key).catch(() => {});
+      return null;
+    }
+    const next: PartialRow = {
+      ...row, state: 'failed', end, error, reason, updatedAt: Date.now(),
+      ...(verdict.keepParts ? {} : { run: undefined, heldBytes: 0 }),
+    };
+    this.partials.set(key, next);
+    await this.backend.putPartial(next).catch(() => {});
+    return next;
+  }
+
+  /** The `'queued'` row (`queuePartial`), best effort: with no row on disk the
+   *  download still runs; only a reload would not bring it back. A press starts
+   *  the restart count again (`restarts: 0`); a restart keeps it. */
+  private async writeQueued(key: string, base: RecordBase, restart: boolean): Promise<void> {
+    const now = Date.now();
+    const fresh: PartialRow = {
+      key, record: base, state: 'queued', queuedAt: now, updatedAt: now, heldBytes: 0,
+      ...(restart ? {} : { restarts: 0 }),
+    };
+    try {
+      this.partials.set(key, await this.backend.queuePartial(fresh));
+    } catch {
+      if (!this.partials.has(key)) this.partials.set(key, fresh);
+    }
+  }
+
+  /**
+   * Run `fn` holding this download's SLOT and the Web Lock `bmb-dl:<key>`,
+   * which every tab of this origin holds while it downloads that file.
+   *
+   * The slot comes first (`turn`, asked before any await), so downloads start
+   * in the order pressed. Then the lock, `ifAvailable`: free in all but one
+   * case. Held, another tab downloads this file, so this one GIVES ITS SLOT
+   * BACK — the next download goes — and waits for the lock (shown queued), then
+   * asks for a slot again and finds that tab's record (`runHeld`), or its saved
+   * parts if that tab was closed. `signal` drops either wait. With no Web Locks,
+   * or a lock manager that refuses before it runs `fn`, `fn` runs at once: no
+   * worse than before locks.
+   *
+   * It gives back only a slot it got (a release by a waiter would hand the
+   * running download's slot to the next one: two at once), and only once `fn`
+   * has settled.
+   */
+  private async inTurn(key: string, signal: AbortSignal, turn: Promise<void>, fn: () => Promise<boolean>): Promise<boolean> {
+    let holding = false;
+    try {
+      try {
+        await turn;
+        holding = true;
+      } catch (e) {
+        // Cancelled, or refused for space, while it waited for its slot.
+        return await this.settleIfFree(key, e, signal);
+      }
+      if (!hasWebLocks()) return await fn();
+      const name = `bmb-dl:${key}`;
+      let ran = false;
+      let free: { done: boolean } | null;
+      try {
+        free = await navigator.locks.request(name, { ifAvailable: true }, async (lock) => {
+          if (!lock) return null;
+          ran = true;
+          return { done: await fn() };
+        });
+      } catch (e) {
+        if (ran) throw e;
+        return await fn();
+      }
+      if (free) return free.done;
+      // Another tab downloads this file. The slot goes to the next download
+      // while this one waits for that tab.
+      this.release(key);
+      holding = false;
+      return await navigator.locks.request(name, { signal }, async () => {
+        try {
+          await this.acquire(key, signal);
+          holding = true;
+        } catch (e) {
+          return this.settle(key, e, signal);
+        }
+        return fn();
+      });
+    } finally {
+      if (holding) this.release(key);
+    }
+  }
+
+  /**
+   * `settle` for a download that ended before it held its lock: cancelled, or
+   * refused for space, while it waited for its slot. Every delete of a download
+   * happens inside its lock, so it takes the lock when it is free. Held, another
+   * tab downloads this file, and the row and its parts are that tab's: this tab
+   * only forgets it.
+   */
+  private async settleIfFree(key: string, e: unknown, signal: AbortSignal): Promise<false> {
+    if (!hasWebLocks()) return this.settle(key, e, signal);
+    let settled: false | null;
+    try {
+      settled = await navigator.locks.request(`bmb-dl:${key}`, { ifAvailable: true }, (lock) => (lock ? this.settle(key, e, signal) : null));
+    } catch {
+      return this.settle(key, e, signal); // a lock manager that refuses: as with no locks
+    }
+    if (settled === false) return false;
+    const refused = this.refusedForSpace.delete(key);
+    this.partials.delete(key);
+    this.setState(key, refused ? { status: 'error', fraction: null, error: NOT_STARTED_NO_SPACE, reason: 'no-space' } : null);
+    return false;
+  }
+
+  private async run(key: string, base: RecordBase, signal: AbortSignal): Promise<void> {
+    const stored = await this.backend.downloadBytes(key, {
+      sourceUrl: base.enclosureUrl,
+      enclosureType: base.enclosureType,
       // The feed's own `<enclosure length>`, which is a HINT: absent or plainly
       // wrong on plenty of feeds. It buys a room check BEFORE the request goes
       // out; `downloadBytes` re-runs it against the length the response states
       // (`statedDownloadBytes`) when the headers arrive, still ahead of the body.
-      expectedBytes: episode.enclosureLength ?? null,
+      expectedBytes: base.enclosureLength ?? null,
       signal,
       onProgress: (p) => this.setState(key, { status: 'downloading', fraction: p.fraction }),
+      // The slow-host meter. Every chunk, and nothing but a number: no render.
+      onBytes: (n) => this.slots.bytes(key, n, Date.now()),
+      // The row to continue from, and to keep up to date with every part.
+      partial: this.partials.get(key) ?? null,
+      onPartial: (row) => { this.partials.set(key, row); },
     });
 
-    const { feedGuid, containerIsParent } = parentFeed(episode, podcast);
     const record: DownloadRecord = {
-      key,
-      enclosureUrl: episode.enclosureUrl,
-      enclosureType: episode.enclosureType,
-      sizeBytes,
+      ...base,
+      sizeBytes: stored.sizeBytes,
       createdAt: Date.now(),
-      itemGuid: episode.guid,
-      feedGuid,
-      // The item's OWN feed id, never the playlist's: a list feed's id is never
-      // the id of what it lists (`ownFeedId`). Absent when not known.
-      feedId: ownFeedId(episode, podcast) || undefined,
-      // The id it is listed under, so playback from disk keys the same splits and
-      // the same boostagram `itemID` as playback from the feed.
-      episodeId: episode.id,
-      title: episode.title,
-      // The container's title and art are withheld unless it really is the
-      // parent — see `parentFeed`. `episode.*` first either way.
-      feedTitle: episode.feedTitle ?? (containerIsParent ? podcast?.title : undefined),
-      image: episode.image,
-      feedImage: episode.feedImage
-        ?? (containerIsParent ? podcast?.image ?? podcast?.artwork : undefined),
-      // Same rule: a playlist's medium is not its track's. Unknown stays
-      // absent, and "delete after playing" keeps an unknown file.
-      feedMedium: containerIsParent && podcast ? podcast.medium ?? '' : undefined,
-      duration: episode.duration,
-      datePublished: episode.datePublished,
-      enclosureLength: episode.enclosureLength,
-      chaptersUrl: episode.chaptersUrl,
-      transcriptUrl: episode.transcriptUrl,
-      transcriptType: episode.transcriptType,
+      // Where the bytes are: parts in IndexedDB, or (absent) one Cache API entry.
+      ...(stored.store === 'parts' ? { store: 'parts' as const, partsRun: stored.partsRun, storedType: stored.storedType } : {}),
     };
 
     try {
       await this.backend.putRecord(record);
     } catch (e) {
-      await this.backend.deleteBytes(key).catch(() => {});
+      // Only THIS run's bytes: another run of the same file (another tab's) is
+      // not this failure's to delete.
+      await (stored.store === 'parts' && stored.partsRun
+        ? this.backend.deleteRun(key, stored.partsRun)
+        : this.backend.deleteBytes(key)
+      ).catch(() => {});
+      // The record is the second store, and it can be the one refused.
+      if (isQuotaError((e as { name?: unknown } | null)?.name)) {
+        throw new cache.DownloadRefused(noSpaceMessage(await this.backend.estimateUsage().catch(() => null), stored.sizeBytes), 'no-space');
+      }
       throw e;
     }
     this.remember(record);
+    // The record names the parts now: only the row goes.
+    this.partials.delete(key);
+    await this.backend.deletePartial(key).catch(() => {});
     this.setState(key, null);
 
     if (signal.aborted || !this.records.has(key)) return;
@@ -473,9 +913,10 @@ export class DownloadManager {
     // the audio is already stored and the record already written, so a failure
     // here cannot turn a successful download into a failed one. They are also
     // small — kilobytes against a hundred-odd megabytes — which is why they are
-    // taken unconditionally rather than behind a setting.
+    // taken unconditionally rather than behind a setting. From the RECORD: a
+    // restart on open has no episode, only what the press decided.
     const docs = await Promise.all(
-      [chaptersRequestUrl(episode.chaptersUrl), transcriptRequestUrl(episode.transcriptUrl, episode.transcriptType)]
+      [chaptersRequestUrl(record.chaptersUrl), transcriptRequestUrl(record.transcriptUrl, record.transcriptType)]
         .filter((u): u is string => !!u)
         .map((u) => this.backend.cacheDoc(u)),
     );
@@ -490,13 +931,11 @@ export class DownloadManager {
     //
     // It MUST be the `/api/art` copy, which is same-origin: a cross-origin image
     // fetch yields an opaque response, and an opaque response can never become a
-    // blob URL — it would store bytes that read back empty. `artCandidates`
-    // puts the proxied URLs first and the raw ones behind them, so the raw tail
-    // is skipped here rather than cached uselessly.
-    // EVERY proxied candidate, in order, not just the first. `artCandidates`
-    // puts the proxied URLs ahead of the raw ones; the raw tail is dropped here
-    // because a cross-origin image fetch is opaque and would store bytes that
-    // read back empty.
+    // blob URL — it would store bytes that read back empty. EVERY proxied
+    // candidate, in order, not just the first: `artCandidates` puts the proxied
+    // URLs ahead of the raw ones, and the raw tail is dropped here because a
+    // cross-origin image fetch is opaque and would store bytes that read back
+    // empty.
     const proxied = artCandidates(record.image, record.feedImage, 640)
       .filter((u) => u.startsWith('/api/art'));
     if (proxied.length) void this.backend.downloadImage(key, proxied);
@@ -510,6 +949,27 @@ export class DownloadManager {
 
   async cancel(key: string): Promise<void> {
     this.controllers.get(key)?.abort();
+  }
+
+  /**
+   * The device refused to store `failedKey`: every download still WAITING for
+   * its turn would spend its whole file to be refused the same way, so each is
+   * refused now, unstarted (`NOT_STARTED_NO_SPACE`). One already running goes
+   * on: it may be smaller, or a delete may make room before it ends. A press
+   * after this — RETRY, a ↓ — starts as any press does: nothing is blocked.
+   */
+  private refuseWaiting(failedKey: string) {
+    for (const [k, controller] of this.controllers) {
+      if (k === failedKey || this.states.get(k)?.status !== 'queued') continue;
+      this.refusedForSpace.add(k);
+      controller.abort();
+    }
+  }
+
+  /** The no-space sentence for `bytes` with this browser's numbers, for a
+   *  refusal made before anything is fetched (DOWNLOAD + QUEUE ALL). */
+  async noSpaceText(bytes: number | null | undefined, subject: NoSpaceSubject = 'episode'): Promise<string> {
+    return noSpaceMessage(await this.backend.estimateUsage().catch(() => null), bytes, subject);
   }
 
   // --- albums ----------------------------------------------------------------
@@ -529,9 +989,21 @@ export class DownloadManager {
     return albumPlan(episodes.map((e) => ({
       url: e.enclosureUrl,
       liveStatus: e.liveStatus,
-      bytes: e.enclosureLength,
+      ...this.trackCost(e),
       state: this.albumTrackState(e),
     })));
+  }
+
+  /**
+   * What a press on this episode would fetch: the whole file, or — when saved
+   * parts can be continued — the rest of the total the host stated (`held`,
+   * `albumPlan`).
+   */
+  private trackCost(e: Episode): { bytes: number | undefined; held: number } {
+    const key = this.storedKeyFor(e);
+    const row = key ? this.partials.get(key) : undefined;
+    if (row && canContinue(row)) return { bytes: row.total ?? e.enclosureLength, held: row.heldBytes };
+    return { bytes: e.enclosureLength, held: 0 };
   }
 
   /**
@@ -540,14 +1012,19 @@ export class DownloadManager {
    * `albumPlan`. The control renders it and the press asks it again, as the
    * album control does.
    */
-  planNewEpisodes(episodes: Episode[]): BatchPlan {
+  planNewEpisodes(
+    episodes: Episode[],
+    room: number = Infinity,
+    queued: (e: Episode) => boolean = () => false,
+  ): BatchPlan {
     return newEpisodesBatchPlan(episodes.map((e) => ({
       guid: e.guid,
       url: e.enclosureUrl,
       liveStatus: e.liveStatus,
-      bytes: e.enclosureLength,
+      ...this.trackCost(e),
       state: this.albumTrackState(e),
-    })));
+      queued: queued(e),
+    })), room);
   }
 
   /**
@@ -564,6 +1041,8 @@ export class DownloadManager {
     return this.getEpisodeState(episode).status === 'downloaded';
   }
 
+  /** A download that came back on open is queued or downloading: `active`. A
+   *  failed or paused one is `none`, charged at the rest (`trackCost`). */
   private albumTrackState(episode: Episode): AlbumTrackState {
     const status = this.getEpisodeState(episode).status;
     if (status === 'downloaded') return 'done';
@@ -592,11 +1071,52 @@ export class DownloadManager {
    */
   async downloadAlbum(episodes: Episode[], podcast?: Podcast | null): Promise<'queued' | 'no-room' | 'nothing'> {
     await this.hydrate();
-    const plan = this.planAlbum(episodes);
+    return this.queuePlan(episodes, this.planAlbum(episodes), podcast);
+  }
+
+  /**
+   * What DOWNLOAD PLAYLIST would fetch right now, what it would cost, and which
+   * rows it leaves out — `playlistPlan`, which takes its cost from `albumPlan`.
+   * The control renders it and `downloadPlaylist` asks it again at the press.
+   */
+  planPlaylist(episodes: Episode[]): PlaylistPlan {
+    return playlistPlan(episodes.map((e) => ({
+      url: e.enclosureUrl,
+      type: e.enclosureType,
+      unresolved: e.unresolved,
+      liveStatus: e.liveStatus,
+      // `planAlbum`'s cost: the rest of a file whose saved parts a press
+      // continues, never its whole size again.
+      ...this.trackCost(e),
+      state: this.albumTrackState(e),
+    })));
+  }
+
+  /**
+   * Queue every track of a playlist that can download and is not on the device:
+   * `downloadAlbum` with the playlist's plan.
+   *
+   * **No show is handed to `download()`.** The playlist is the CONTAINER, never
+   * the parent of its tracks. `parentFeed` falls back to the show's guid for a
+   * track that states none, and on a playlist that fallback would record the
+   * playlist's guid, title, art and medium as facts about the track. With no
+   * show, such a track keeps no guid at all, and every other track keeps its own.
+   */
+  async downloadPlaylist(episodes: Episode[]): Promise<'queued' | 'no-room' | 'nothing'> {
+    await this.hydrate();
+    return this.queuePlan(episodes, this.planPlaylist(episodes), null);
+  }
+
+  private async queuePlan(
+    episodes: Episode[],
+    plan: AlbumPlan,
+    podcast?: Podcast | null,
+  ): Promise<'queued' | 'no-room' | 'nothing'> {
     if (!plan.fetch.length) return 'nothing';
     if (plan.knownBytes > 0 && (await this.backend.hasRoomFor(plan.knownBytes)) === 'no') return 'no-room';
     // Not awaited: each resolves only when its own download does, and the
-    // queue — not this loop — is what keeps them one at a time.
+    // gate — not this loop — is what keeps them one at a time (two while the
+    // one running is slow).
     for (const i of plan.fetch) void this.download(episodes[i], podcast);
     return 'queued';
   }
@@ -621,18 +1141,45 @@ export class DownloadManager {
     // Read BEFORE forgetting — `forget` is what drops the record holding them.
     const docKeys = this.records.get(key)?.docKeys ?? [];
     this.forget(key);
+    // A "Not finished" row too: its saved parts go with `deleteParts`.
+    this.partials.delete(key);
     this.setState(key, null);
-    await Promise.all([
+    // INSIDE THE FILE'S LOCK, like a download's own ends. Outside it, DELETE of
+    // a "Not finished" row while another tab wrote that file was lost: the
+    // writer wrote its row and its record anyway, and the whole file stayed
+    // (`e2e:dlrestart` 3b, 2026-12-06); on a file of more parts, the parts
+    // written before it go from under the record (#825 review). A WAITING
+    // lock: this tab's own download, aborted above, gives it back once it has
+    // settled; another tab's, once that download ends — and then its file goes
+    // too, because DELETE was pressed.
+    await this.underLock(key, () => Promise.all([
       this.backend.deleteRecord(key).catch(() => {}),
       this.backend.deleteBytes(key).catch(() => {}),
+      this.backend.deleteParts(key).catch(() => {}),
       this.backend.deleteImage(key).catch(() => {}),
       // Not ref-counted. Two episodes sharing a chapters URL is not a thing
       // feeds do, and the cost of being wrong is one re-fetch of a few
       // kilobytes — where ref-counting would be a second bookkeeping structure
       // to keep in step with the first.
       this.backend.deleteDocs(docKeys).catch(() => {}),
-    ]);
+    ]));
     this.bump();
+  }
+
+  /** `fn` holding the file's Web Lock, waiting for it; at once with no Web
+   *  Locks or a lock manager that refuses before it runs `fn`. */
+  private async underLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    if (!hasWebLocks()) return fn();
+    let ran = false;
+    try {
+      return await navigator.locks.request(`bmb-dl:${key}`, () => {
+        ran = true;
+        return fn();
+      });
+    } catch (e) {
+      if (ran) throw e;
+      return fn();
+    }
   }
 
   /**
@@ -654,19 +1201,37 @@ export class DownloadManager {
    * same reason as `deletableAfterPlay`: the show `/downloads` rebuilds has no
    * medium. `speedKeyFor` (lib/store.ts) asks it.
    */
+  /**
+   * Is this episode's download stored as parts? `<Player>` asks it when a local
+   * source fails to play: a parts download then streams instead, once
+   * (`src.localfail`), and an old one shows the error as before.
+   */
+  storedAsParts(episode: Episode | null | undefined): boolean {
+    if (!episode || !this.hydrated) return false;
+    return this.recordFor(episode)?.store === 'parts';
+  }
+
   feedMediumFor(episode: Episode | null | undefined): string | undefined {
     if (!episode || !this.hydrated) return undefined;
     return this.recordFor(episode)?.feedMedium || undefined;
   }
 
+  /**
+   * DELETE ALL. Not under the files' locks: it clears every store at once, and
+   * it cannot know which files another tab is writing. Such a file then reads as
+   * evicted in that tab (`forgetEvicted`: its record names parts that are gone),
+   * so no wrong byte plays, and a press downloads it again.
+   */
   async clearAll(): Promise<void> {
     for (const c of this.controllers.values()) c.abort();
     this.records.clear();
     this.byItemGuid.clear();
     this.states.clear();
+    this.partials.clear();
     await Promise.all([
       this.backend.clearAllRecords().catch(() => {}),
       this.backend.clearAllBytes().catch(() => {}),
+      this.backend.clearAllParts().catch(() => {}),
     ]);
     this.bump();
   }
@@ -677,9 +1242,17 @@ export class DownloadManager {
    * bug. Forget it and let the caller stream.
    */
   async forgetEvicted(key: string): Promise<void> {
+    const run = this.records.get(key)?.partsRun;
     this.forget(key);
     this.states.delete(key);
-    await this.backend.deleteRecord(key).catch(() => {});
+    await Promise.all([
+      this.backend.deleteRecord(key).catch(() => {}),
+      // A parts download whose parts are not the whole file is evicted too:
+      // what is left of ITS run can never play, so it goes with the record.
+      // Only its run — another tab may be writing a new run of the same file
+      // right now, and the sweep takes any run nobody finishes.
+      run ? this.backend.deleteRun(key, run).catch(() => {}) : Promise.resolve(),
+    ]);
     this.bump();
   }
 
@@ -746,10 +1319,21 @@ export class DownloadManager {
    * **The caller owns revoking the URL.**
    */
   async objectUrlFor(key: string): Promise<string | null> {
+    const record = this.records.get(key);
     let url: string | null;
     try {
-      url = await this.backend.getObjectUrl(key);
+      // A record says where its bytes are: parts in IndexedDB, or (no `store`)
+      // one Cache API entry, as every download before parts.
+      url = record?.store === 'parts'
+        ? (record.partsRun
+          // Filtered again here: a record is data on disk, whoever wrote it.
+          ? await this.backend.getPartsObjectUrl(key, record.partsRun, record.sizeBytes, blobMediaType(record.storedType, record.enclosureType))
+          : null)
+        // Filtered too: an entry from before #824 keeps its host's raw type.
+        : await this.backend.getObjectUrl(key, record?.enclosureType);
     } catch {
+      // The store could not be READ (a parts database that will not open). That
+      // is not an eviction: stream, and keep the record for the next play.
       return null;
     }
     if (url) return url;
@@ -770,7 +1354,7 @@ export class DownloadManager {
     return record ? this.objectUrlFor(record.key) : null;
   }
 
-  // --- the one-at-a-time queue ----------------------------------------------
+  // --- the queue: one at a time, two while the one running is slow ---------
 
   /**
    * A waiter that is CANCELLED leaves the line at once and rejects with an
@@ -778,32 +1362,79 @@ export class DownloadManager {
    * cancel behind a long download did nothing for minutes: the row read
    * "queued", a second ↓ was told a download was already on its way, and
    * DOWNLOAD + QUEUE ALL's STOP (#793) waited for somebody else's episode.
+   *
+   * The KEY is the gate's name for this download. `download()` already lets one
+   * download per key into flight (`inflight`), so it is never in the gate twice.
    */
-  private acquire(signal: AbortSignal): Promise<void> {
+  private acquire(key: string, signal: AbortSignal): Promise<void> {
     if (signal.aborted) return Promise.reject(abortError());
-    if (!this.busy) {
-      this.busy = true;
-      return Promise.resolve();
-    }
     return new Promise((resolve, reject) => {
       const onAbort = () => {
-        const i = this.queue.indexOf(waiter);
-        if (i >= 0) this.queue.splice(i, 1);
+        // Already started: the download itself sees the abort, and its
+        // `finally` gives the slot back. Only a waiter leaves the line here.
+        if (!this.waiters.delete(key)) return;
+        this.startAll(this.slots.leave(key, Date.now()));
         reject(abortError());
       };
-      const waiter = () => {
+      this.waiters.set(key, () => {
         signal.removeEventListener('abort', onAbort);
         resolve();
-      };
+      });
       signal.addEventListener('abort', onAbort, { once: true });
-      this.queue.push(waiter);
+      this.startAll(this.slots.ask(key, Date.now()));
     });
   }
 
-  private release() {
-    const next = this.queue.shift();
-    if (next) next();
-    else this.busy = false;
+  private release(key: string) {
+    this.startAll(this.slots.leave(key, Date.now()));
+  }
+
+  /** Start what the gate let in, then keep its timer running while anything
+   *  runs — and stop it when nothing does. */
+  private startAll(keys: string[]) {
+    for (const k of keys) {
+      const start = this.waiters.get(k);
+      this.waiters.delete(k);
+      start?.();
+    }
+    if (this.slots.active > 0 && !this.gateTimer) {
+      this.gateTimer = setInterval(() => this.startAll(this.slots.tick(Date.now())), DOWNLOAD_GATE_TICK_MS);
+    } else if (this.slots.active === 0 && this.gateTimer) {
+      clearInterval(this.gateTimer);
+      this.gateTimer = null;
+    }
+    this.wakeRoomWaiters();
+  }
+
+  /**
+   * Resolves when the download filed under `key` RUNS, is SLOW, and one more
+   * would start at once beside it. DOWNLOAD + QUEUE ALL races its row's
+   * download against this, so a slow row no longer holds the rest of the list:
+   * the run goes on to the next row, and the slow one finishes on its own.
+   *
+   * `signal` drops the wait, and the promise then resolves too — the caller
+   * reads its own signal to tell the two apart.
+   */
+  whenSlowBeside(key: string, signal: AbortSignal): Promise<void> {
+    return new Promise((resolve) => {
+      const done = () => {
+        this.roomWaiters.delete(check);
+        signal.removeEventListener('abort', done);
+        resolve();
+      };
+      const check = () => {
+        const now = Date.now();
+        if (this.slots.isSlow(key, now) && this.slots.roomBeside(now)) done();
+      };
+      if (signal.aborted) { resolve(); return; }
+      this.roomWaiters.add(check);
+      signal.addEventListener('abort', done, { once: true });
+      check();
+    });
+  }
+
+  private wakeRoomWaiters() {
+    for (const check of [...this.roomWaiters]) check();
   }
 
   /**
@@ -869,6 +1500,61 @@ function parentFeed(
   podcast: Podcast | null,
 ): { feedGuid: string | undefined; containerIsParent: boolean } {
   return downloadParentFeed(episode, podcast);
+}
+
+/**
+ * What the record of this download will say, decided at the press (`RecordBase`):
+ * a restart on open writes exactly this, with no episode and no container.
+ */
+function recordBase(key: string, episode: Episode, podcast: Podcast | null): RecordBase {
+  const { feedGuid, containerIsParent } = parentFeed(episode, podcast);
+  return {
+    key,
+    enclosureUrl: episode.enclosureUrl,
+    enclosureType: episode.enclosureType,
+    itemGuid: episode.guid,
+    feedGuid,
+    // The item's OWN feed id, never the playlist's: a list feed's id is never
+    // the id of what it lists (`ownFeedId`). Absent when not known.
+    feedId: ownFeedId(episode, podcast) || undefined,
+    // The id it is listed under, so playback from disk keys the same splits and
+    // the same boostagram `itemID` as playback from the feed.
+    episodeId: episode.id,
+    title: episode.title,
+    // The container's title and art are withheld unless it really is the
+    // parent — see `parentFeed`. `episode.*` first either way.
+    feedTitle: episode.feedTitle ?? (containerIsParent ? podcast?.title : undefined),
+    image: episode.image,
+    feedImage: episode.feedImage
+      ?? (containerIsParent ? podcast?.image ?? podcast?.artwork : undefined),
+    // Same rule: a playlist's medium is not its track's. Unknown stays
+    // absent, and "delete after playing" keeps an unknown file.
+    feedMedium: containerIsParent && podcast ? podcast.medium ?? '' : undefined,
+    duration: episode.duration,
+    datePublished: episode.datePublished,
+    enclosureLength: episode.enclosureLength,
+    chaptersUrl: episode.chaptersUrl,
+    transcriptUrl: episode.transcriptUrl,
+    transcriptType: episode.transcriptType,
+  };
+}
+
+/** Web Locks: Safari 15.4+, Chrome 69+, Firefox 96+, and a secure context only
+ *  (none over plain `http://`, so a phone test at a LAN address has none). */
+function hasWebLocks(): boolean {
+  return typeof navigator !== 'undefined' && typeof navigator.locks?.request === 'function';
+}
+
+/** The saved share of a row's file, for the fill of one that waits to go on —
+ *  only when it goes on from there: a direct download starts again from 0. */
+function savedFraction(row: PartialRow | null | undefined): number | null {
+  if (!row || !canContinue(row)) return null;
+  return Math.min(1, row.heldBytes / (row.total as number));
+}
+
+/** `{ saved }` for a state, when a press would continue from saved parts. */
+function savedState(row: PartialRow | null | undefined): { saved?: DownloadState['saved'] } {
+  return row && canContinue(row) ? { saved: { bytes: row.heldBytes, total: row.total ?? null } } : {};
 }
 
 function abortError(): DOMException {
