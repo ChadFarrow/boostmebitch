@@ -132,6 +132,7 @@
     "e2e:mentions": "node --experimental-strip-types scripts/e2e-mentions.mjs",
     "e2e:readtrust": "node --experimental-strip-types scripts/e2e-read-trust.mjs",
     "e2e:vpsummary": "node --experimental-strip-types scripts/e2e-vp-summary.mjs",
+    "e2e:receiptspaused": "node scripts/e2e-receipts-paused.mjs",
     "e2e:playlist": "node scripts/e2e-playlist.mjs",
     "e2e:playlistrss": "node scripts/e2e-playlist-rss.mjs",
     "e2e:playlisttrackids": "node --experimental-strip-types scripts/e2e-playlist-track-ids.mjs",
