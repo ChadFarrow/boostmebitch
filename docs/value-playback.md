@@ -11,7 +11,24 @@ ticker, ephemeral) and **33369** (running totals, addressable). All three
 reference content with NIP-73 `i`/`k` tags, so one `#i` filter finds every event
 for a feed, an episode or a track regardless of which kind produced it.
 
-**This app emits `3369` and `33369`.** The ephemeral ticker `23369` is
+**PAUSED: this app publishes NEITHER kind** (Chad, 2026-12-06: *"I don't
+think that's something we need to work on now"*; *"just remove it from the UI
+and stuff, but definitely keep the code"*; and 2026-12-11, after a desktop
+signer asked him to sign a kind:3369 from a background tab of www: *"stop the
+3369/33369 events for now"*). **The one switch is `STREAM_RECEIPTS_OFFERED` in
+`lib/storage.ts`** (`NEXT_PUBLIC_STREAM_RECEIPTS=1` at build time; set on no
+deploy). While it is off, `storage.streamReceipts.get()` and
+`storage.streamSummaries.get()` answer false, and every publish path reads them
+first, so nothing is signed or published, also in a browser that stored
+`bmb:stream_receipts`/`bmb:stream_summaries` = `'1'` before. The stored values are
+kept. The payments do not read these accessors: a settle pays, debits and
+writes its boostagram and `action` exactly as before. The switches are hidden
+in `ui-batch` (#829, `<StreamReceipts>` renders nothing); `main` still draws
+them until that batch merges, and there they read OFF. The code and the
+spec below are unchanged; `npm run e2e:receiptspaused` proves both states (a
+build with the variable is its positive control).
+
+**When not paused, this app emits `3369` and `33369`.** The ephemeral ticker `23369` is
 specified and not implemented; nothing here publishes or reads it.
 `npm run probe:kinds` covers all three, so the relay answer is on hand if it is
 added later.
