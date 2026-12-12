@@ -5,6 +5,7 @@ import { ModalShell } from '@/components/modal-shell';
 import { useConfirm } from '@/components/confirm-dialog';
 import { StartChoice } from '@/components/community/start-choice';
 import { useApp } from '@/lib/store';
+import { SkipBackIcon, SkipForwardIcon } from '@/components/icons';
 import { centerInScrollBox, scrollBehavior } from '@/lib/format';
 import { textHoldsSecret } from '@/lib/nostr/npub-input';
 import { ensureGuestKey, guestSigner, loadGuestKey } from '@/lib/community/guest-key';
@@ -181,7 +182,7 @@ export function ClipSheet({
       label="Make a clip"
       dismissable={!saving}
       clearsPlayer={false}
-      className="w-full max-w-lg h-full sm:h-[min(52rem,100%)] max-h-full flex flex-col overflow-hidden"
+      className="w-full max-w-lg lg:max-w-5xl h-full sm:h-[min(52rem,100%)] lg:h-[min(42rem,100%)] max-h-full flex flex-col overflow-hidden"
     >
       <div className="flex flex-col h-full min-h-0" data-clip-sheet>
         <header className="flex items-center justify-between gap-2 border-b border-bone/10 px-2 py-1">
@@ -201,8 +202,11 @@ export function ClipSheet({
         {saved ? (
           <SavedView url={saved.url} onLeave={onClose} />
         ) : (
-          <>
-            <div className="px-4 pt-3 flex flex-col gap-3">
+          // Phone: one column (form, transcript, player). Desktop (lg:, Chad 2026-12-12: "does
+          // it need to be that narrow?"): the form and the player on the left, the transcript
+          // the full height on the right. The grid places them; the DOM order stays the phone's.
+          <div className="flex-1 min-h-0 flex flex-col lg:grid lg:grid-cols-[minmax(0,24rem)_minmax(0,1fr)] lg:grid-rows-[auto_auto_minmax(0,1fr)]">
+            <div className="px-4 pt-3 pb-1 flex flex-col gap-3 lg:col-start-1 lg:row-start-1 lg:pb-2">
               <p className="text-xs text-muted truncate">{episode.title}{podcast.title ? ` · ${podcast.title}` : ''}</p>
               <label className="flex flex-col gap-1">
                 <span className="sr-only">Clip title</span>
@@ -253,8 +257,10 @@ export function ClipSheet({
                   attr="end"
                 />
               </div>
-              <p className="text-xs text-muted">Tap START or END to set it to the time playing now.</p>
-              <p className="text-sm font-mono" data-clip-length>Length {clipTimeLabel(length)}</p>
+              <div className="flex flex-col gap-1">
+                <p className="text-sm font-mono" data-clip-length>Length {clipTimeLabel(length)}</p>
+                <p className="text-xs text-muted">Tap START or END to set it to the time playing now.</p>
+              </div>
               {(tried || problems.some((p) => p !== 'end' && p !== 'too-short')) && problems.length > 0 && (
                 <ul className="text-sm text-bone" role="alert" data-clip-problems>
                   {[...new Set(problems.map(clipProblemLine))].map((l) => <li key={l}>{l}</li>)}
@@ -275,10 +281,10 @@ export function ClipSheet({
                 onSetEnd={(i) => { setEndAt(Math.ceil(cueEnd(cues, i))); setPicked(null); }}
               />
             ) : (
-              <div className="flex-1 min-h-0" />
+              <div className="flex-1 min-h-0 lg:hidden" />
             )}
 
-            <footer className="border-t border-bone/10 px-4 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+            <footer className="border-t border-bone/10 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] lg:col-start-1 lg:row-start-2 lg:border-t-0 lg:pt-1">
               {knownDuration && (
                 <input
                   type="range"
@@ -296,19 +302,20 @@ export function ClipSheet({
                 <span data-clip-now>{clipTimeLabel(positionSec)}</span>
                 <span>{knownDuration ? clipTimeLabel(knownDuration) : ''}</span>
               </div>
-              <div className="flex items-center justify-between mt-1">
-                {[-10, -1].map((d) => (
-                  <button key={d} type="button" className="btn-inline min-h-11 min-w-11 font-mono" onClick={() => onSkip(d)} aria-label={`Back ${-d} seconds`}>{d}</button>
-                ))}
-                <button type="button" className="btn-bolt rounded-full min-h-12 min-w-12" onClick={togglePlay} aria-label={isPlaying ? 'Pause' : 'Play'} data-clip-toggle>
+              {/* One centred group in the player's own look (transport-controls.tsx): square
+                  buttons, the skip icons for 10 and 30, the bone ▶. Spread edge to edge with
+                  a round yellow ▶ it read as out of place (Chad, 2026-12-12). */}
+              <div className="flex items-center justify-center gap-2 mt-2">
+                <button type="button" className="btn-ghost !p-0 w-11 h-11" onClick={() => onSkip(-10)} aria-label="Back 10 seconds"><SkipBackIcon seconds={10} className="w-5 h-5" /></button>
+                <button type="button" className="btn-ghost !p-0 w-11 h-11 normal-case" onClick={() => onSkip(-1)} aria-label="Back 1 seconds">−1</button>
+                <button type="button" className="btn !p-0 w-14 h-14 text-2xl mx-2" onClick={togglePlay} aria-label={isPlaying ? 'Pause' : 'Play'} data-clip-toggle>
                   {isPlaying ? '❚❚' : '▶'}
                 </button>
-                {[1, 30].map((d) => (
-                  <button key={d} type="button" className="btn-inline min-h-11 min-w-11 font-mono" onClick={() => onSkip(d)} aria-label={`Forward ${d} seconds`}>+{d}</button>
-                ))}
+                <button type="button" className="btn-ghost !p-0 w-11 h-11 normal-case" onClick={() => onSkip(1)} aria-label="Forward 1 seconds">+1</button>
+                <button type="button" className="btn-ghost !p-0 w-11 h-11" onClick={() => onSkip(30)} aria-label="Forward 30 seconds"><SkipForwardIcon seconds={30} className="w-5 h-5" /></button>
               </div>
             </footer>
-          </>
+          </div>
         )}
       </div>
       {choice && (
@@ -357,7 +364,7 @@ function TimeBox({
           <span className="block text-[11px] uppercase tracking-widest text-muted">{label}</span>
           <span className="block font-mono text-lg" data-clip-value={attr}>{clipTimeLabel(value)}</span>
         </button>
-        <button type="button" className="btn-inline min-h-11 min-w-11" onClick={onPreview} aria-label={previewLabel} data-clip-preview={attr}>▶</button>
+        <button type="button" className="min-h-11 min-w-11 flex items-center justify-center text-bone/80 hover:text-bone rounded active:bg-bone/10" onClick={onPreview} aria-label={previewLabel} data-clip-preview={attr}>▶</button>
       </div>
     </div>
   );
@@ -426,9 +433,11 @@ function TranscriptPick({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [nowIdx]);
   return (
-    <div className="flex-1 min-h-0 flex flex-col mt-2 border-t border-bone/10">
-      <p className="px-4 pt-2 text-[11px] uppercase tracking-widest text-muted">Transcript · tap a line</p>
-      <div className="px-4 pt-2 flex items-center gap-2">
+    <div className="flex-1 min-h-0 flex flex-col mt-2 border-t border-bone/10 lg:mt-0 lg:border-t-0 lg:border-l lg:col-start-2 lg:row-start-1 lg:row-span-3">
+      <p className="px-4 pt-3 text-[11px] uppercase tracking-widest text-muted">Transcript · tap a line</p>
+      {/* The search sits apart from the lines (Chad, 2026-12-12: it "looks like it's kind of
+          sitting right on top of the transcript"): space under it, and a rule above the list. */}
+      <div className="px-4 pt-2 pb-3 flex items-center gap-2">
         <div className="relative flex-1">
           {/* 16px text: iOS Safari zooms the page into a smaller field on focus. */}
           {/* Not type="search": WebKit paints its own cancel control on one, beside the × below
@@ -460,7 +469,7 @@ function TranscriptPick({
       </div>
       <ol
         ref={box}
-        className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-2 pb-2"
+        className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-2 pt-2 pb-2 border-t border-bone/10"
         onTouchStart={hold}
         onWheel={hold}
         onPointerDown={hold}
@@ -472,10 +481,10 @@ function TranscriptPick({
           const inClip = e > start && c.startTime < end;
           const now = i === nowIdx;
           return (
-            <li key={i} className={`rounded ${inClip ? 'bg-bolt/15' : ''}`}>
+            <li key={i} className={`border-l-2 ${inClip ? 'border-bolt bg-bolt/10' : 'border-transparent'}`} data-clip-in={inClip ? '' : undefined}>
               <button
                 type="button"
-                className={`w-full text-left px-2 py-2 min-h-11 text-sm leading-snug ${now ? 'text-bolt' : 'text-bone/90'}`}
+                className={`w-full text-left px-2 py-2 min-h-11 lg:min-h-0 lg:py-1.5 text-sm leading-snug ${now ? 'text-bolt' : 'text-bone/90'}`}
                 onClick={() => onPick(picked === i ? null : i)}
                 aria-expanded={picked === i}
                 data-clip-cue={i}
