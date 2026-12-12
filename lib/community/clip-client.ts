@@ -66,7 +66,7 @@ export async function fetchClip(id: string): Promise<StoredClip | 'gone' | null>
 }
 
 /**
- * Every clip of the signer (link-only ones too). A signed GET: the NIP-98 token names the
+ * Every clip of the signer. A signed GET: the NIP-98 token names the
  * URL WITHOUT its query string (the server compares `authUrl`, which drops it), so this
  * signs the bare path and sends `?mine=1` beside it — `signedFetch` signs the full path.
  */

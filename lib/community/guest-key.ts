@@ -10,7 +10,7 @@
 // That is all. It is NEVER the app's identity: nothing signs a note, a favorite or
 // a boost with it, nothing reads relays under it, and it is not in `window.nostr`.
 // So a leak costs this: someone else can edit or delete these playlists and clips,
-// and read this browser's link-only clips.
+// and read this browser's own clips.
 //
 // THE KEY HAS NO STRING FORM. It is made, encrypted and used as bytes (`Uint8Array`).
 // It is never hex-encoded, never `nsec`-encoded, never put in a URL, a log line, an

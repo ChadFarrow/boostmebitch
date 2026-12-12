@@ -10,7 +10,7 @@ import { ensureGuestKey, guestSigner, loadGuestKey } from '@/lib/community/guest
 import { clipErrorLine, publishClip } from '@/lib/community/clip-client';
 import {
   CLIP_DEFAULT_SEC, CLIP_TITLE_MAX, clipProblemLine, clipTimeLabel, clipTimeProblems, validateClipFields,
-  cueEnd, type ClipDraft, type ClipProblem, type ClipVisibility,
+  cueEnd, type ClipDraft, type ClipProblem,
 } from '@/lib/community/clip-rules';
 import { clipTargetFor } from '@/lib/clips';
 import { announceClipsChanged } from './episode-clips';
@@ -63,7 +63,6 @@ export function ClipSheet({
   const [start, setStart] = useState(initial.start);
   const [end, setEnd] = useState(initial.end);
   const [title, setTitle] = useState('');
-  const [visibility, setVisibility] = useState<ClipVisibility>('public');
   const [tried, setTried] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -77,10 +76,10 @@ export function ClipSheet({
 
   const problems: ClipProblem[] = useMemo(() => {
     const out = clipTimeProblems(start, end, knownDuration);
-    const f = validateClipFields({ title, visibility, ownerName: '' }, textHoldsSecret);
+    const f = validateClipFields({ title, ownerName: '' }, textHoldsSecret);
     if (!f.ok) out.push(...f.problems);
     return out;
-  }, [start, end, knownDuration, title, visibility]);
+  }, [start, end, knownDuration, title]);
 
   // A preview started here holds the player at its end; closing the sheet lets go of it.
   useEffect(() => () => {
@@ -125,7 +124,7 @@ export function ClipSheet({
       startSec: start,
       endSec: end,
       title: title.trim(),
-      visibility,
+      visibility: 'public',
       ownerName: identity?.profile?.name?.trim().slice(0, 80) ?? '',
       snapshot: {
         episodeTitle: episode.title,
@@ -210,21 +209,6 @@ export function ClipSheet({
                   data-clip-title
                 />
               </label>
-              <div className="flex items-center gap-3">
-                <select
-                  className="input text-base w-auto min-h-11"
-                  value={visibility}
-                  onChange={(e) => setVisibility(e.target.value === 'link' ? 'link' : 'public')}
-                  aria-label="Who can find this clip"
-                  data-clip-visibility
-                >
-                  <option value="public">Public</option>
-                  <option value="link">Link only</option>
-                </select>
-                <span className="text-xs text-muted">
-                  {visibility === 'public' ? 'Shows on the episode. Anyone can find it.' : 'Only people with the link can open it.'}
-                </span>
-              </div>
 
               <div className="grid grid-cols-2 gap-3">
                 <TimeBox
@@ -246,6 +230,8 @@ export function ClipSheet({
               </div>
               <p className="text-xs text-muted">Tap START or END to set it to the time playing now.</p>
               <p className="text-sm font-mono" data-clip-length>Length {clipTimeLabel(length)}</p>
+              {/* Every clip is public (Chad, 2026-12-12), so SAVE publishes: say so before the press. */}
+              <p className="text-xs text-muted" data-clip-public>Saved clips are public: they show on the episode and in Podcasts › Clips.</p>
               {(tried || problems.some((p) => p !== 'end' && p !== 'too-short')) && problems.length > 0 && (
                 <ul className="text-sm text-bone" role="alert" data-clip-problems>
                   {[...new Set(problems.map(clipProblemLine))].map((l) => <li key={l}>{l}</li>)}
