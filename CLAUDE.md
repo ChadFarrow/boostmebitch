@@ -74,7 +74,7 @@ npm run dev / build / start / lint
 
 **A change to what a community playlist FEED contains goes to `main`, never to a branch that is only on beta.** Production serves every published feed and beta answers a feed URL with a `301` to it, so a feed change on a beta-only branch reaches no app. → [`docs/feeds.md`](docs/feeds.md)
 
-**After your PR merges into `main`, rebuild beta: `npm run beta -- rebuild`, then the plain `git push origin beta` it prints** (a fast-forward, no box), beside the `ui-batch`/`alpha` step. Beta is `main` plus only the PRs Chad picks, never `ui-batch` (Chad, 2026-12-07); a listed branch that no longer merges is left out and named, so tell Chad. → [`docs/ops.md`](docs/ops.md) ("The beta site")
+**After your PR merges into `main` or `ui-batch`, rebuild beta: `npm run beta -- rebuild`, then the plain `git push origin beta` it prints** (a fast-forward, no box), after the `ui-batch`/`alpha` step. Beta is `main` plus the branches Chad picks, `ui-batch` too since 2026-12-12; a listed branch that no longer merges is left out and named, so tell Chad. → [`docs/ops.md`](docs/ops.md) ("The beta site")
 
 **Re-landing a REVERTED feature: compute what the revert touched — the conflict list will not.** A merge conflicts only where BOTH sides changed a file, so a revert's deletions land unopposed, on a green build. → [`docs/ops.md`](docs/ops.md)
 
