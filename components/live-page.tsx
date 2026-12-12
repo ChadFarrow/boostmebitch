@@ -14,7 +14,7 @@ import { AppHeader } from '@/components/app-header';
 import { CopyLinkButton } from '@/components/copy-link-button';
 import { FavHeart } from '@/components/fav-heart';
 import { LiveBadge } from '@/components/live-badge';
-import { LiveCard, LIVE_GRID } from '@/components/live-card';
+import { LiveCard, LIVE_ACTION, LIVE_GRID, LIVE_PLAY } from '@/components/live-card';
 
 /**
  * `/live` — everything on air, from both of this app's live sources.
@@ -449,8 +449,9 @@ export function LivePage() {
       {/* No bottom padding: the layout footer is the one clearance for the
           mini-player and the dock — see docs/ui.md's dock section. A second
           one here made /live scroll with nothing on air. */}
-      <main className="max-w-7xl mx-auto px-4 pt-8">
-        <h1 className="headline text-2xl sm:text-3xl mb-1">live now</h1>
+      <main className="max-w-7xl mx-auto px-safe pt-8">
+        {/* The tab's word and the yellow dot, as on every other tab. */}
+        <h1 className="headline text-2xl sm:text-3xl mb-1">live<span className="text-bolt">.</span></h1>
         <p className="text-muted text-sm mb-8">
           Podcast shows broadcasting right now, and live streams on Nostr.
         </p>
@@ -473,6 +474,9 @@ export function LivePage() {
             exactly — same level, same dot, same type — because the whole point
             of naming them by protocol is that the reader can see they are
             siblings rather than a list and a footnote. */}
+        {/* `list-panel`: from `lg:` both sections sit on one solid panel, off
+            the photo (globals.css, UI review finding 9). The title stays on it. */}
+        <div className="list-panel">
         {rssSpeaks && (
         <section className="mb-10">
           <div className="flex items-center gap-2 mb-3 flex-wrap">
@@ -502,10 +506,13 @@ export function LivePage() {
                     type="button"
                     onClick={() => setRssTab(t.key)}
                     aria-pressed={on}
-                    className={`btn-ghost !px-2.5 !py-1 text-xs ${on ? '!border-nostr text-nostr' : 'text-muted'}`}
+                    className={`btn-ghost hit-44 !px-2.5 !py-1 text-xs ${on ? '!border-nostr text-nostr' : 'text-muted'}`}
                   >
                     <span aria-hidden className="mr-1">{t.icon}</span>
-                    {t.label} <span className="opacity-60">{count}</span>
+                    {/* The count at the chip's own colour, never faded: it is what the
+                        chip is for ("how many are live?"), and at 60% it
+                        measured 2.6:1 (UI review, 2026-12-08). */}
+                    {t.label} <span>{count}</span>
                   </button>
                 );
               })}
@@ -585,6 +592,7 @@ export function LivePage() {
 
         <div className="pt-4">
           <NostrLiveStreams />
+        </div>
         </div>
       </main>
     </>
@@ -763,7 +771,7 @@ function ShowCard({ show }: { show: LiveShow }) {
             type="button"
             onClick={playAndOpen}
             disabled={!playable}
-            className="btn-mini disabled:opacity-60 disabled:cursor-not-allowed"
+            className={LIVE_PLAY}
             title={pending ? 'Not started yet' : undefined}
           >
             {isCurrent && isPlaying ? '❚❚ PLAYING' : '▶ PLAY'}
@@ -776,7 +784,7 @@ function ShowCard({ show }: { show: LiveShow }) {
           <CopyLinkButton
             url={showShareUrl({ podcastGuid: show.podcastGuid })}
             title="Copy link to this show"
-            className="btn-mini"
+            className={LIVE_ACTION}
           />
           {boostable && <span className="stamp text-bolt border-bolt/60">V4V</span>}
         </>
