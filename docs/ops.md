@@ -527,23 +527,32 @@ That file exists only on `beta`.
 **Three sites, three jobs (Chad, 2026-12-07):** `www` (`main`) is the live
 site, and a major site change goes straight to `main`; alpha (`ui-batch`) is for
 really crazy experiments; beta is for things people can check out that Chad is
-not sure are needed yet. **So beta is `main` plus only the PRs Chad picks to show
-people, never `ui-batch`** (Chad dropped it from the list on 2026-12-07; alpha has
-it). **Beta follows `main`**: after every merge into `main`, the agent that merged
-rebuilds it (Chad, 2026-12-07: "an agent makes beta rebuild from main after each
-merge, like alpha").
+not sure are needed yet. **So beta is `main` plus the branches Chad picks to show
+people.** On 2026-12-07 Chad dropped `ui-batch` from the list; **on 2026-12-12 he
+put it back** ("Can we move the alpha changes over to beta?"), so beta now shows
+the alpha changes too. **Beta follows `main`, and `ui-batch` while it is listed**:
+after every merge into `main` or into `ui-batch`, the agent that merged rebuilds it
+(Chad, 2026-12-07: "an agent makes beta rebuild from main after each merge, like
+alpha").
+
+**`ui-batch` stays listed only while a PR with head `ui-batch` is open** (now the
+batch PR into `main`). The script finds a branch's PR by its head, and a branch
+whose PRs are all merged leaves the list. So when Chad merges the batch PR, the
+next rebuild removes `ui-batch` from the list (its code is then on `main`). When
+the next batch PR into `main` is open, add it again: `npm run beta -- add ui-batch`.
 
 ```bash
 npm run beta -- list
 npm run beta -- add 512 507 505     # a PR number or a branch name
 npm run beta -- drop 505
-npm run beta -- rebuild             # after each merge into main (CLAUDE.md), or when a listed branch moved
+npm run beta -- rebuild             # after each merge into main or ui-batch (CLAUDE.md), or when a listed branch moved
 git push origin beta                # the plain push each command prints
 npm run beta:test                   # the script against real git, no network
 ```
 
-**After your PR merges into `main`, rebuild beta.** Beside the standing step for
-`ui-batch` (merge `main` into it, then push the new `alpha` commit), run
+**After your PR merges into `main` or into `ui-batch`, rebuild beta.** After the
+standing step for `ui-batch` (merge `main` into it, then push the new `alpha`
+commit), so the rebuild takes the new `origin/ui-batch`, run
 `npm run beta -- rebuild` and the `git push origin beta` it prints, each as its own
 command. It is a plain fast-forward, the same method as `alpha`, so the push guard
 shows no box (Chad's exception for `beta`, 2026-11-17) and Chad has no step. If git
