@@ -676,24 +676,21 @@ stuff"). It follows **`ui-batch`** since 2026-12-06. The domain is bound to
   `NOSTR_INDEX_URL`, `NOSTR_INDEX_KEY`, `NEXT_PUBLIC_IRC_GATEWAY_URL`,
   `PODPING_ENDPOINT_URL`, `PLAYLIST_DB_URL` and `PLAYLIST_DB_CA` (2026-12-08;
   the last two from `.env.local`, see vibe-kit `secrets-map.md`).
+- **`COMMUNITY_DB_URL` is on alpha since 2026-12-12** (type sensitive, so
+  Vercel could not give beta's copy back: Chad pasted it from the Neon console
+  with `~/Vibe/agent-dispatcher/handoffs/alpha-community-db-url.sh`, hidden
+  input, and an agent rebuilt `alpha`). Saving playlists and clips works there;
+  checked with one clip on a candr episode, saved and deleted by its owner
+  (`/api/clips?recent=1` lost its `configured: false`, `/api/clips/admin` went
+  from 503 to 401). **It is the ONE real database** that `www` and beta serve
+  (Chad's yes, 2026-12-08), so a playlist or clip made on alpha is real data and
+  an unfinished maker on alpha writes it: test a publish on the local Postgres
+  (`docs/testing.md`), never on alpha; a one-off check on alpha deletes what it
+  made (a clip delete keeps its row, so `/clip/<id>` answers 410). Podcast Index
+  and podping notices never leave alpha (`piNotifyBase` and `podpingEndpoint`
+  allow production and the branch `beta` only). A new value needs a new `alpha`
+  commit, as every server value does.
 - **Not on alpha yet, each a line in Chad's To do note:**
-  - `COMMUNITY_DB_URL`: the playlist maker opens, and PUBLISH and `/playlists`
-    say "Saving playlists is off on this site for now" (the list route's
-    `configured: false`; nothing is signed or sent). It is type sensitive, so
-    Vercel cannot give beta's copy back: Chad pastes it from the Neon console
-    with `~/Vibe/agent-dispatcher/handoffs/alpha-community-db-url.sh` (hidden
-    input), then an agent rebuilds `alpha`. **It is the ONE real database**
-    that `www` and beta serve (Chad's yes, 2026-12-08), so a playlist made on
-    alpha is real data and an unfinished maker on alpha writes it: test a
-    publish on the local Postgres (`docs/testing.md`), never on alpha. Podcast
-    Index and podping notices never leave alpha (`piNotifyBase` and
-    `podpingEndpoint` allow production and the branch `beta` only). Until it is
-    set, alpha also has no known-live list (`lib/live-feeds.ts`), so `/live` can
-    miss a show `www` lists (2026-12-08: `www` had Shock Rock! live, alpha did
-    not), and a shared `?playlist=<guid>` link to a playlist this site hosts
-    opens Home with the line "Saving playlists is off on this site for now, so
-    this playlist link opens nothing here." (`/api/by-guid` finds those only
-    through the store).
   - `GITHUB_BUG_TOKEN` (sensitive): a report says reports are not set up.
   - Google sign-in: `https://alpha.boostmebitch.com` is not an authorized
     JavaScript origin of the OAuth client (Google Cloud console).
