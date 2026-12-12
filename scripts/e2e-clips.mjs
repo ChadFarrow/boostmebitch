@@ -297,6 +297,7 @@ t.ok('the clip page has no sideways scroll', wide);
 // The guest key has no kind:0, so the typed name shows, marked.
 t.ok('the page credits the typed name, marked not verified', await until(`(document.querySelector('[data-clip-maker="typed"]')?.innerText ?? '').trim() === 'Clipped by e2e maker (not verified)'`, 30000), await text('[data-clip-credit]'));
 t.ok('...with no profile link', await js(`!document.querySelector('[data-clip-maker-link]')`));
+t.ok('...the typed name sits in a <bdi> (a right-to-left override cannot turn "(not verified)" backwards)', await js(`document.querySelector('[data-clip-maker="typed"] bdi')?.textContent === 'e2e maker'`));
 // A key WITH a profile: the profile's name, linked to the person's page, never the typed one.
 // The profile comes from the app's own kind:0 cache (fetchProfilesFor reads it before any relay).
 const owner = (await (await fetch(`${APP}/api/clips/${id}`)).json()).clip.ownerPubkey;

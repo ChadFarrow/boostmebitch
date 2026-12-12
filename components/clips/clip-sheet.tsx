@@ -218,7 +218,7 @@ export function ClipSheet({
               </label>
               {identity ? (
                 <p className="text-xs text-muted break-words" data-clip-by>
-                  Clipped by <span className="text-bone">{myName || 'your Nostr profile'}</span>
+                  Clipped by <bdi className="text-bone">{myName || 'your Nostr profile'}</bdi>
                 </p>
               ) : (
                 <label className="flex flex-col gap-1">

@@ -42,14 +42,16 @@ export function ClipMaker({ clip, profiles, link = false }: {
   const credit = makerCredit(profiles.get(clip.ownerPubkey), clip.ownerName);
   if (!credit) return null;
   if (!credit.verified) {
-    return <span data-clip-maker="typed">Clipped by {credit.name} <span className="text-muted">(not verified)</span></span>;
+    // <bdi>: a typed name is the guest's own text, and a right-to-left override in it
+    // (U+202E) would otherwise run on and turn "(not verified)" backwards.
+    return <span data-clip-maker="typed">Clipped by <bdi>{credit.name}</bdi> <span className="text-muted">(not verified)</span></span>;
   }
-  if (!link || !HEX64.test(clip.ownerPubkey)) return <span data-clip-maker="nostr">Clipped by {credit.name}</span>;
+  if (!link || !HEX64.test(clip.ownerPubkey)) return <span data-clip-maker="nostr">Clipped by <bdi>{credit.name}</bdi></span>;
   return (
     <span data-clip-maker="nostr">
       Clipped by{' '}
       <Link href={`/npub/${nip19.npubEncode(clip.ownerPubkey)}`} className="inline-block py-1 underline underline-offset-2 text-bone" data-clip-maker-link>
-        {credit.name}
+        <bdi>{credit.name}</bdi>
       </Link>
     </span>
   );
