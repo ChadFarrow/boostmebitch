@@ -81,6 +81,11 @@ const vectors = [
   // NOT FROM THE WIRE: the host half of the Podhome rule, and look-alike hosts.
   { label: 'a feed on podhome.fm under another generator', args: [{ id: 3, generator: 'Something Else', url: 'https://serve.podhome.fm/rss/x' }], expect: false },
   { label: 'a look-alike host is not epochradio.com', args: [{ id: 4, generator: '', url: 'https://notepochradio.com/feed/x' }], expect: true, alsoNaive: true },
+  // Epoch's NEW address (Chad, 2026-12-12): epochradio.com/feed/… answers 301 to
+  // feeds.epochmusic.xyz/…. Wire: PI 8150406 and 8149954, on prod /demu that day.
+  { label: 'DJ Momma TEST on feeds.epochmusic.xyz, blank generator (8150406)', args: [{ id: 8150406, generator: '', url: 'https://feeds.epochmusic.xyz/julie-costello.xml' }], expect: false },
+  { label: 'Ainsley Costello on feeds.epochmusic.xyz, blank generator (8149954)', args: [{ id: 8149954, generator: '', url: 'https://feeds.epochmusic.xyz/ainsleycostello.xml' }], expect: false },
+  { label: 'a look-alike host is not epochmusic.xyz', args: [{ id: 5, generator: '', url: 'https://notepochmusic.xyz/x.xml' }], expect: true, alsoNaive: true },
   // NOT FROM THE WIRE — a contract vector. PI always sends `generator`, as ""
   // when the feed has none (Cartieradio above), and `buildPodcast` keeps it.
   // An ABSENT field therefore means the wiring broke (a refactor, a slimmer
@@ -137,6 +142,13 @@ replayVectors({ vectors, invoke: call, fail });
     { label: 'podhome.fm.example.com is not Podhome', args: [{ generator: 'Sovereign Feeds', url: 'https://podhome.fm.example.com/a.xml' }], expect: null },
     { label: 'a path that names epochradio.com is not Epoch Radio', args: [{ generator: '', url: 'https://artist.example/mirror/epochradio.com/feed.xml' }], expect: null },
     { label: '"Podhomer" is not the Podhome generator', args: [{ generator: 'Podhomer 2', url: 'https://example.com/a.xml' }], expect: null, alsoNaive: true },
+    // Epoch's new address (Chad, 2026-12-12). Wire: PI 8150406; the rest are decoys.
+    { label: 'Epoch: blank generator on feeds.epochmusic.xyz (8150406)', args: [{ generator: '', url: 'https://feeds.epochmusic.xyz/julie-costello.xml' }], expect: 'Epoch Radio' },
+    { label: 'Epoch: the bare epochmusic.xyz host, any case', args: [{ generator: '', url: 'https://EpochMusic.XYZ/x.xml' }], expect: 'Epoch Radio' },
+    { label: 'Epoch: a named generator on epochmusic.xyz is still Epoch', args: [{ generator: 'Sovereign Feeds', url: 'https://feeds.epochmusic.xyz/x.xml' }], expect: 'Epoch Radio' },
+    { label: 'notepochmusic.xyz is not Epoch', args: [{ generator: '', url: 'https://notepochmusic.xyz/x.xml' }], expect: null, alsoNaive: true },
+    { label: 'epochmusic.xyz.example.org is not Epoch', args: [{ generator: '', url: 'https://epochmusic.xyz.example.org/x.xml' }], expect: null, alsoNaive: true },
+    { label: 'a path that names epochmusic.xyz is not Epoch', args: [{ generator: '', url: 'https://artist.example/mirror/feeds.epochmusic.xyz/x.xml' }], expect: null, alsoNaive: true },
   ];
   const callPlatform = (impl, v) => {
     try { return JSON.stringify(impl === 'real' ? demuPlatformOf(v.args[0]) : naivePlatform(v.args[0])); } catch (e) { return `threw ${(e && e.message) || e}`; }
@@ -672,6 +684,8 @@ console.log('\nPodhome and Epoch Radio off /demu:');
     { id: 2, podcastGuid: 'g2', title: 'same album, newer, on Epoch', generator: '', url: 'https://epochradio.com/feed/same', newestItemPubdate: 7 },
     { id: 3, podcastGuid: 'G2', title: 'same album, older, self-hosted', generator: 'Sovereign Feeds', url: 'https://artist.example/feed.xml', newestItemPubdate: 6 },
     { id: 4, podcastGuid: 'g4', title: 'look-alike', generator: '', url: 'https://notepochradio.com/feed/x', newestItemPubdate: 5 },
+    // Wire (PI, 2026-12-12): Epoch's new address, on prod /demu that day.
+    { id: 8150406, podcastGuid: '00e6483f-4dbf-47c0-870e-3a50a95c257a', title: 'DJ Momma TEST ONLY DO NOT USE', generator: '', url: 'https://feeds.epochmusic.xyz/julie-costello.xml', newestItemPubdate: 4 },
   ], () => null).map((a) => a.id);
   if (JSON.stringify(rows) !== JSON.stringify([3, 4])) fail(`demuRosterRows kept ${JSON.stringify(rows)}`);
   else ok('the roster drops Podhome and Epoch Radio before one row per guid: the self-hosted record of a shared guid stays; a look-alike host stays');
@@ -1006,6 +1020,28 @@ console.log('\nThe app badge:');
     ['', 'not a url', 'self'],
     ['', undefined, 'self'],
     ['MSP 2.0 - Music Side Project Studio', 'https://headstarts.uk/x.xml', 'msp'],
+    // Epoch's new address (Chad, 2026-12-12): the same host rule.
+    ['', 'https://feeds.epochmusic.xyz/julie-costello.xml', 'epoch'],
+    ['Sovereign Feeds', 'https://feeds.epochmusic.xyz/x.xml', 'epoch'],
+    ['', 'https://notepochmusic.xyz/x.xml', 'self'],
+    ['', 'https://epochmusic.xyz.evil.example/x.xml', 'self'],
+    // A BLANK generator on a host one tool owns names that tool (`DEMU_HOST_APPS`,
+    // Chad, 2026-12-12: "if it doesn't have a generator tag, I guess we look up the
+    // URL where it's hosted"). Wire: PI 7942467 held a blank generator on 2026-12-12
+    // while its live feed said <generator>IndieSats</generator>.
+    ['', 'https://indiesats.com/api/feed?npub=npub18rs8naesjjhc3zmk4quuuktjrlu3l04d4ehfaev40syfctvcpydsnd97wc', 'indiesats'],
+    [undefined, 'https://IndieSats.com/api/feed?npub=x', 'indiesats'],
+    ['  ', 'https://www.indiesats.com/api/feed?npub=x', 'indiesats'],
+    // A generator, when there is one, wins over the host.
+    ['Sovereign Feeds', 'https://indiesats.com/api/feed?npub=x', 'sovereign'],
+    ['Bobcat Feeder v1.00', 'https://indiesats.com/api/feed?npub=x', 'self'],
+    // Look-alikes are not the host.
+    ['', 'https://notindiesats.com/api/feed', 'self'],
+    ['', 'https://indiesats.com.evil.example/api/feed', 'self'],
+    ['', 'https://example.com/indiesats.com/feed.xml', 'self'],
+    // A hosting company is never a tool (Chad, 2026-12-01): a blank generator there is the emu.
+    ['', 'https://feed.justcast.com/shows/x/audioposts.rss', 'self'],
+    ['', 'https://feeds.podcastindex.org/Album-TourconVII.xml', 'self'],
   ];
   for (const [gen, url, want] of hostVectors) {
     const got = demuAppOf(gen, url);
