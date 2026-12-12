@@ -99,9 +99,13 @@ r = await call('POST', '/api/clips', { sk: owner, body: { draft: draft() } });
 const id = r.body?.id;
 check('owner POST → 201 with an id and /clip/<id>', r.status === 201 && /^[0-9a-z]{10}$/.test(id ?? '') && r.body?.url === `/clip/${id}`, show(r));
 
-r = await call('POST', '/api/clips', { sk: owner, body: { draft: draft({ visibility: 'link', title: 'link only' }) } });
+// Every clip is public (Chad, 2026-12-12): a request that still asks for link-only (a tab opened
+// before the change) is refused with a reload line, never quietly published.
+r = await call('POST', '/api/clips', { sk: owner, body: { draft: draft({ visibility: 'link', title: 'asked for link only' }) } });
+check('a link-only POST → 410 with the reload line, nothing saved', r.status === 410 && /Reload the page/.test(r.body?.error ?? '') && !r.body?.id, show(r));
+r = await call('POST', '/api/clips', { sk: owner, body: { draft: draft({ visibility: undefined, title: 'second clip' }) } });
 const linkId = r.body?.id;
-check('link-only POST → 201', r.status === 201 && !!linkId, show(r));
+check('a POST with no visibility → 201', r.status === 201 && !!linkId, show(r));
 
 r = await call('GET', `/api/clips/${id}`);
 check('GET one → the stored fields', r.status === 200 && r.body?.clip?.startSec === 61 && r.body?.clip?.endSec === 95.5
@@ -117,18 +121,18 @@ check('GET one → the stored fields', r.status === 200 && r.body?.clip?.startSe
 check('GET one is never cached', (r.headers?.get('cache-control') ?? '').includes('no-store'));
 
 r = await call('GET', `/api/clips/${linkId}`);
-check('a link-only clip opens by its id', r.status === 200 && r.body?.clip?.visibility === 'link', show(r));
+check('...and the clip is stored public', r.status === 200 && r.body?.clip?.visibility === 'public', show(r));
 
 r = await call('GET', `/api/clips?item=${encodeURIComponent(ITEM)}`);
 const ids = (r.body?.clips ?? []).map((c) => c.id);
-check('item list has the public clip, not the link-only one', r.status === 200 && ids.includes(id) && !ids.includes(linkId), show(r));
+check('item list has both clips', r.status === 200 && ids.includes(id) && ids.includes(linkId), show(r));
 
 r = await call('GET', `/api/clips?feed=${FEED}`);
 check('feed list has the public clip', r.status === 200 && (r.body?.clips ?? []).some((c) => c.id === id), show(r));
 
 r = await call('GET', '/api/clips?recent=1');
 const recentIds = (r.body?.clips ?? []).map((c) => c.id);
-check('recent list has the public clip, not the link-only one', r.status === 200 && recentIds.includes(id) && !recentIds.includes(linkId), show(r));
+check('recent list has both clips', r.status === 200 && recentIds.includes(id) && recentIds.includes(linkId), show(r));
 
 r = await call('GET', '/api/clips');
 check('list with no item or feed → 400', r.status === 400, show(r));
@@ -140,7 +144,7 @@ r = await call('GET', '/api/clips?mine=1');
 check('unsigned mine → 401', r.status === 401, show(r));
 r = await call('GET', '/api/clips?mine=1', { sk: owner });
 const mine = (r.body?.clips ?? []).map((c) => c.id);
-check('signed mine lists both, link-only too', r.status === 200 && mine.includes(id) && mine.includes(linkId), show(r));
+check('signed mine lists both', r.status === 200 && mine.includes(id) && mine.includes(linkId), show(r));
 r = await call('GET', '/api/clips?mine=1', { sk: stranger });
 check('a stranger\'s mine is empty', r.status === 200 && (r.body?.clips ?? []).length === 0, show(r));
 
@@ -197,7 +201,7 @@ check('admin list by a non-admin → 403', r.status === 403, show(r));
 r = await call('POST', '/api/clips/admin', { sk: owner, body: { action: 'delete', id: 'abcdefghij' } });
 check('admin action by a non-admin → 403', r.status === 403, show(r));
 const maker = newKey();
-r = await call('POST', '/api/clips', { sk: maker, body: { draft: draft({ visibility: 'link', title: 'admin a' }) } });
+r = await call('POST', '/api/clips', { sk: maker, body: { draft: draft({ title: 'admin a' }) } });
 const adA = r.body?.id;
 r = await call('POST', '/api/clips', { sk: maker, body: { draft: draft({ title: 'admin b' }) } });
 const adB = r.body?.id;
@@ -208,7 +212,7 @@ r = await call('GET', '/api/clips/admin', { sk: ADMIN_SK });
 {
   const rows = r.body?.clips ?? [];
   const a = rows.find((c) => c.id === adA);
-  check('the admin list has a link-only clip, not banned', r.status === 200 && !!a && a.visibility === 'link' && a.ownerBanned === false, show(r));
+  check('the admin list has the clip, public, not banned', r.status === 200 && !!a && a.visibility === 'public' && a.ownerBanned === false, show(r));
   check('the admin list is newest first', rows.findIndex((c) => c.id === adC) < rows.findIndex((c) => c.id === adA), show(r));
   check('the admin list leaves deleted clips out', !rows.some((c) => c.id === id), show(r));
   check('the admin list is never cached', (r.headers?.get('cache-control') ?? '').includes('no-store'));

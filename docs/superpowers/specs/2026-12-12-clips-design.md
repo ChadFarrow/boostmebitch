@@ -304,7 +304,9 @@ Neon, which only Chad can run.
    (`boostmebitch` and `boostmebuddy`), and check the Buddy words then: clip titles are user-written
    text on the family site, so decide with Chad whether Buddy needs a word filter or its own list.
 5. Longest clip — default 5 minutes; default length when the sheet opens — 30 s.
-6. Visibility choices — default Public and Link only (no Private).
+6. ~~Visibility choices — default Public and Link only (no Private).~~ Public only (Chad, 2026-12-12:
+   "remove the selector from public / link only. Just remove that whole thing. Any clip that's made
+   is saved to the site"). The sheet has no choice, and the server stores every clip as public.
 
 ## Builder notes
 

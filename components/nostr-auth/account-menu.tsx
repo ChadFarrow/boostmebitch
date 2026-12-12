@@ -15,7 +15,7 @@ import { ThemeMenuRow } from '../theme-toggle';
 import { SpamMenuRow } from '../spam-toggle';
 import { NewBadgeMenuRow } from '../new-badge-toggle';
 import { MenuRowFrame, RowChevron } from '../menu-row';
-import { BugIcon, SignOutIcon } from '../icons';
+import { BugIcon, ScissorsIcon, SignOutIcon } from '../icons';
 import { ShareNostrPicker } from '../boost-modal/share-nostr-picker';
 import { useSharePicker } from '../boost-modal/use-share-picker';
 import { StreamReceipts, receiptsWithheld } from '../streaming-settings';
@@ -715,7 +715,7 @@ export function AccountMenu({
                 <MenuRow id="fav-privacy" glyph="◐" label="Who can see them" value={favModeValue} onClick={openFavSettings} />
                 <MenuRow id="fav-tools" glyph="⇅" label="Backup, restore, OPML" onClick={openFavSettings} />
                 {/* Alpha only (NEXT_PUBLIC_CLIPS): the listener's own clips, link-only ones too. */}
-                {CLIPS_ON && <MenuRow id="my-clips" glyph="✂" label="My clips" onClick={() => goTo('/podcasts/clips')} />}
+                {CLIPS_ON && <MenuRow id="my-clips" glyph={<ScissorsIcon />} label="My clips" onClick={() => goTo('/podcasts/clips')} />}
                 <p className="text-[11px] uppercase tracking-widest text-muted mt-3 mb-1">Account</p>
                 <MenuRow
                   id="posting"

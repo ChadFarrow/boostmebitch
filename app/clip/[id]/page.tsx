@@ -48,7 +48,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   return {
     title: `${title} — ${BRAND.displayName}`,
     description,
-    // A link-only clip is for the people its link reaches, not for search engines.
+    // A 'link' row (saved before every clip was public, 2026-12-12) stays out of search engines.
     ...(clip.visibility === 'link' ? { robots: { index: false, follow: false } } : {}),
     openGraph: {
       type: 'music.song',

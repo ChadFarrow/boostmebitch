@@ -156,7 +156,7 @@ export async function listClips(q: { itemGuid?: string; feedGuid?: string; owner
   else if (q.itemGuid) { where = `item_guid = $1 and visibility = 'public'`; value = q.itemGuid; }
   else if (q.feedGuid) { where = `feed_guid = $1 and visibility = 'public'`; value = q.feedGuid; }
   // Every PUBLIC clip, newest first: the Podcasts tab's "New clips" (Chad, 2026-12-12).
-  // `$1 = $1` keeps one query shape; a link-only clip is never listed here.
+  // `$1 = $1` keeps one query shape; a 'link' row from before 2026-12-12 is never listed here.
   else if (q.recent) { where = `$1 = $1 and visibility = 'public'`; value = 'recent'; }
   else return [];
   const { rows } = await readQuery<Row>(
@@ -170,7 +170,7 @@ export async function listClips(q: { itemGuid?: string; feedGuid?: string; owner
 }
 
 /**
- * `/admin` › Clips: every LIVE clip, newest first, link-only ones and a banned owner's
+ * `/admin` › Clips: every LIVE clip, newest first, old 'link' rows and a banned owner's
  * too (an admin must reach a clip to delete it). Only `GET /api/clips/admin` calls this,
  * for a request an admin signed.
  */

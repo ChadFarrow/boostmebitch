@@ -31,7 +31,7 @@ function pubkeyOf(raw: unknown): string | null {
   }
 }
 
-/** Every live clip (link-only and a banned owner's too), newest first; each says if its owner is banned. */
+/** Every live clip (a banned owner's too), newest first; each says if its owner is banned. */
 export async function GET(req: Request) {
   const limited = rateLimit(req, 'clips:admin', 30);
   if (limited) return limited;
