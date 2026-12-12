@@ -149,8 +149,10 @@ export function AdminClips() {
                       {c.snapshot.episodeTitle}{c.snapshot.showTitle ? ` · ${c.snapshot.showTitle}` : ''}
                     </p>
                     <p className="mt-1 text-xs font-mono text-muted break-all">
-                      {shortNpub(npubOf(c.ownerPubkey))}{names.get(c.ownerPubkey) ? ` · ${names.get(c.ownerPubkey)}` : ''}
-                      {c.ownerName ? ` · says “${c.ownerName}”` : ''}
+                      {/* <bdi>: both names are a stranger's text, and a right-to-left
+                          override in one would run on over the rest of the line. */}
+                      {shortNpub(npubOf(c.ownerPubkey))}{names.get(c.ownerPubkey) ? <> · <bdi>{names.get(c.ownerPubkey)}</bdi></> : null}
+                      {c.ownerName ? <> · says “<bdi>{c.ownerName}</bdi>”</> : null}
                     </p>
                     <p className="text-xs font-mono text-muted">
                       {clipTimeLabel(c.endSec - c.startSec)} · {timeAgo(Math.floor(Date.parse(c.createdAt) / 1000))}
