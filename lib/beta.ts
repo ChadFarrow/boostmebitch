@@ -1,24 +1,41 @@
-// Whether this build is the beta site, `beta.boostmebitch.com`.
+// Whether this build is the beta site, `beta.boostmebitch.com`, or the alpha
+// site, `alpha.boostmebitch.com`.
+//
+// The three stages (Chad, 2026-12-06): alpha is what Chad is testing now, beta
+// is the public release of new things, the main site is what is good enough.
 //
 // A build flag and not a brand. `lib/brand.ts` names what a deploy IS on the
 // wire and on other people's screens: `BRAND.domain` reaches a NIP-05, the
-// keysend route and every boost note, and beta must say exactly what the main
-// site says there. So this flag changes three things a tester sees, and nothing
-// a recipient reads: the tag in `app/layout.tsx`, `noindex`, and the bug report.
+// keysend route and every boost note, and beta and alpha must say exactly what
+// the main site says there. So this flag changes three things a tester sees,
+// and nothing a recipient reads: the tag in `app/layout.tsx`, `noindex`, and
+// the bug report.
 //
-// `process.env.NEXT_PUBLIC_BETA` IS WRITTEN OUT LITERALLY, ONCE, for the reason
-// `lib/brand.ts` gives: Next.js inlines the exact member expression at build
-// time and cannot follow a variable. Only the exact value `1` turns it on, so a
-// stray value in a dashboard leaves the main behaviour in place.
+// `process.env.NEXT_PUBLIC_BETA` and `process.env.NEXT_PUBLIC_ALPHA` ARE WRITTEN
+// OUT LITERALLY, ONCE EACH, for the reason `lib/brand.ts` gives: Next.js inlines
+// the exact member expression at build time and cannot follow a variable. Only
+// the exact value `1` turns one on, so a stray value in a dashboard leaves the
+// main behaviour in place.
 //
-// See docs/ops.md, "The beta site".
+// See docs/ops.md, "The beta site" and "The alpha site".
 
 export const IS_BETA: boolean = process.env.NEXT_PUBLIC_BETA === '1';
+export const IS_ALPHA: boolean = process.env.NEXT_PUBLIC_ALPHA === '1';
+
+export type SiteStage = 'alpha' | 'beta';
+
+/**
+ * The stage this build is, or `null` for the main site. Alpha wins when a
+ * build has both flags: it is the less finished one, and a tag that says less
+ * than the truth is the mistake that costs a tester something.
+ */
+export const SITE_STAGE: SiteStage | null = IS_ALPHA ? 'alpha' : IS_BETA ? 'beta' : null;
 
 /**
  * The bug report's `site` value. `BRAND.domain` alone makes a report from beta
- * read as a report from the main site, and the issue is all the owner gets.
+ * or alpha read as a report from the main site, and the issue is all the owner
+ * gets.
  */
-export function reportSite(domain: string, beta: boolean = IS_BETA): string {
-  return beta ? `beta.${domain}` : domain;
+export function reportSite(domain: string, stage: SiteStage | null = SITE_STAGE): string {
+  return stage ? `${stage}.${domain}` : domain;
 }

@@ -1,12 +1,16 @@
 // BROWSER-ONLY. The random key that lets someone with no Nostr account make a
 // community playlist and edit it again later, in the same browser (Chad,
-// 2026-11-19: "if we do a random key for the user and save it, I'm fine with that").
+// 2026-11-19: "if we do a random key for the user and save it, I'm fine with that"),
+// and, since 2026-12-12, a listener clip (Chad: "Guest ok. Anyone that's on the site
+// can make them.").
 //
 // WHAT THE KEY IS FOR, AND WHAT IT IS NOT. It signs the NIP-98 request that
-// publishes, saves or deletes a playlist, and the Blossom upload of its cover.
+// publishes, saves or deletes a playlist, the Blossom upload of its cover, the
+// request that saves or deletes a clip, and the signed GET of "My clips".
 // That is all. It is NEVER the app's identity: nothing signs a note, a favorite or
 // a boost with it, nothing reads relays under it, and it is not in `window.nostr`.
-// So a leak costs one thing: someone else can edit or delete these playlists.
+// So a leak costs this: someone else can edit or delete these playlists and clips,
+// and read this browser's link-only clips.
 //
 // THE KEY HAS NO STRING FORM. It is made, encrypted and used as bytes (`Uint8Array`).
 // It is never hex-encoded, never `nsec`-encoded, never put in a URL, a log line, an
