@@ -189,6 +189,7 @@ const KEYS = {
   zapDefault: 'bmb:zap_default',            // the note card's zap dialog
   deleteAfterPlay: 'bmb:dl_delete_played', // '1' when a podcast episode's download is deleted once it plays to the end; absent = keep (the default). A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
   newBadgeOff: 'bmb:new_badge_off', // '1' when the top-right menu's "New count on the tab" switch is OFF on this device: the New tab shows no number, and the app does not run the New checks when it opens (New's own check still runs when New opens). Absent = ON (the default, Chad 2026-12-05). A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES, as bmb:spam_fold.
+  whatsNew: 'bmb:whats_new', // the id of the newest "What's new" entry (lib/whats-new.ts) this device has seen and closed, or stamped on a first visit. DEVICE-wide, not per-npub: the note is about the app, not an account. A READ MARKER, not a cache — deliberately absent from EVICTABLE_PREFIXES: evicting it shows the note again.
   spamFold: 'bmb:spam_fold', // '1' when the "Hide likely spam" switch is OFF on this device, so a reply the spam rule marks is folded behind "N replies hidden as likely spam · SHOW"; absent = hidden, no fold (the default, Chad 2026-11-29). A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
   gifMotion: 'bmb:gif_motion', // '1' when the GIF picker plays its GIFs although Reduce Motion is on (its "Play anyway"); absent = still pictures under Reduce Motion (the default). A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
   resume: 'bmb:resume',               // Record<resumeKey, ResumeEntry> — where each unfinished podcast episode was left, capped at RESUME_CAP newest. DEVICE-wide, not per-npub. Not a cache: nothing can rebuild it, so deliberately absent from EVICTABLE_PREFIXES.
@@ -1793,6 +1794,23 @@ export const storage = {
       return true;
     },
   },
+  /** The id of the newest "What's new" entry this device has seen
+   *  (`lib/whats-new.ts`, `<WhatsNew>`). Null when absent: a first visit, or a
+   *  device from before the note existed — `hasPastUse` tells the two apart.
+   *  `set` returns whether it reached disk. See docs/storage.md. */
+  whatsNew: {
+    get: (): string | null => safeGet(KEYS.whatsNew),
+    set: (id: string): boolean => safeSet(KEYS.whatsNew, id),
+  },
+  /** Whether this device used the app before: true when storage holds any
+   *  `bmb:*` key that is a setting or a record, not a cache or the
+   *  diagnostic log (`EVICTABLE_PREFIXES`), and not `bmb:whats_new` itself.
+   *  A first visit writes only caches in its first seconds (measured
+   *  2026-12-12: `bmb:plog:device`, `bmb:feed:global`, `bmb:pmeta:*`,
+   *  `bmb:epmeta:*`, `bmb:profile4:*`), so a cache key proves nothing about a
+   *  PAST visit. Used by the "What's new" note only. */
+  hasPastUse: (): boolean =>
+    rawKeys().some((k) => k.startsWith('bmb:') && k !== KEYS.whatsNew && !isEvictableKey(k)),
   /** The top-right menu's "Hide likely spam" switch, stored INVERTED: `true`
    *  means the switch is OFF and a reply the spam rule marks is folded behind
    *  "N replies hidden as likely spam · SHOW" (`<NoteCard>`). Absent = hidden,
