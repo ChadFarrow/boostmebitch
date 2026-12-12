@@ -173,6 +173,8 @@ export interface DemuAdminGroup {
   albums: DemuAdminAlbum[];
   /** Chad X'd this tag group. */
   hidden: boolean;
+  /** Every album of the group is on a hosting platform (`demuPlatformGroups`): no tag box. */
+  platform?: true;
 }
 
 /** A saved X that names no album on the list now (Chad can still take it off). */
@@ -248,4 +250,32 @@ export function demuAdminList(
   const albumKeys = new Set(list.flatMap((g) => g.albums.map((a) => a.key)));
   const orphans = saved.filter((s) => (s.kind === 'tag' ? !tagKeys.has(s.key) : !albumKeys.has(s.key)));
   return { groups: list, shown: seen.size - hidden, hidden, orphans };
+}
+
+/**
+ * The `app` values of a hosting platform (`DemuApp` in lib/demu.ts): Wavlake,
+ * Fountain, Podhome and Epoch Radio. /demu drops their feeds; the New music list
+ * keeps them (Chad, 2026-12-08: "every host").
+ */
+export const DEMU_PLATFORM_APPS: ReadonlySet<string> = new Set(['wavlake', 'fountain', 'podhome', 'epoch']);
+
+/**
+ * The tag groups that get NO tag box: every album in the group is on a hosting
+ * platform. On the New music list the Wavlake group held 808 of 1,000 albums and
+ * Fountain 98 (measured 2026-12-08), so one tag click there would hide most of
+ * /music, and on /demu as well for any tool its X shares. Chad's rule is "red X
+ * removes spam only", and a whole host is not spam: its albums still take album
+ * X's one by one. The route refuses such a tag X too, so the box is not the only
+ * guard. A group with no albums, or one album off a platform, keeps its box.
+ */
+export function demuPlatformGroups(
+  groups: readonly { key: string; albums: readonly { id: number }[] }[],
+  appOf: ReadonlyMap<number, string | undefined>,
+): Set<string> {
+  const out = new Set<string>();
+  for (const g of groups) {
+    if (!g.key || g.albums.length === 0) continue;
+    if (g.albums.every((a) => DEMU_PLATFORM_APPS.has(appOf.get(a.id) ?? ''))) out.add(g.key);
+  }
+  return out;
 }

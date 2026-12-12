@@ -83,7 +83,7 @@ export function SplitsPreview({
                     elided keysend pubkey. Skipped when the feed used the address
                     as the name, which would otherwise print it twice. */}
                 {name !== r.address && (
-                  <span className="block pl-3.5 text-[10px] text-muted font-mono truncate" title={r.address}>
+                  <span className="block pl-3.5 text-[11px] text-muted font-mono truncate" title={r.address}>
                     {addr}
                   </span>
                 )}

@@ -81,7 +81,7 @@ export function EpisodeRowMenu({
         }}
         // BOOST's height beside it — 44px below sm:, `.btn-bolt`'s 38px from
         // sm: — and narrower than it, because this is the lesser control.
-        className={`inline-flex items-center justify-center w-9 min-h-[44px] sm:min-h-[38px] flex-shrink-0 border transition ${
+        className={`hit-44 inline-flex items-center justify-center w-9 min-h-[44px] sm:min-h-[38px] flex-shrink-0 border transition ${
           open ? 'border-bone bg-bone/5 text-bone' : 'border-bone/40 text-bone/70 hover:border-bone hover:text-bone'
         } ${className}`}
         aria-haspopup="menu"
