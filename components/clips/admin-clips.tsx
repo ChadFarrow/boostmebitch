@@ -33,8 +33,9 @@ const npubOf = (pubkey: string) => { try { return nip19.npubEncode(pubkey); } ca
  * newest first, with DELETE, BAN MAKER and UNBAN. The same rules as `<AdminPlaylists>`: no
  * text input anywhere (every target is a button on a row the server listed, so nothing
  * pasted can be an `nsec1…`), one signed GET per account, and the loaded list belongs to ONE
- * account. The ban list is the community one, so a ban here also stops that person's
- * playlists; UNBAN of someone banned elsewhere is on /admin › Banned.
+ * account. The ban list is the community one: a ban here also stops that person's NEW
+ * playlists (published ones stay up: a ban hides clips, not playlists); UNBAN of someone
+ * banned elsewhere is on /admin › Banned.
  */
 export function AdminClips() {
   const identity = useApp((s) => s.identity);
@@ -194,7 +195,7 @@ export function AdminClips() {
           <div className="p-5">
             <h2 className="font-display text-xl break-words">Ban {confirm.who}?</h2>
             <p className="mt-1 text-xs font-mono text-muted break-all">{shortNpub(npubOf(confirm.pubkey))}</p>
-            <p className="mt-2 text-sm text-bone/80">Their clips and playlists stop showing, and they cannot save new ones. Also delete all their clips?</p>
+            <p className="mt-2 text-sm text-bone/80">Their clips stop showing, and they cannot save new clips or playlists. Playlists they already published stay up (delete those on the Playlists tab). Also delete all their clips?</p>
             <div className="mt-4 flex flex-wrap gap-2">
               <button type="button" className="btn-bolt btn-compact" disabled={busy}
                 onClick={() => void act({ action: 'ban', pubkey: confirm.pubkey, deleteAll: true },

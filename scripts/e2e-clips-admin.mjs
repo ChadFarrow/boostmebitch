@@ -203,6 +203,8 @@ t.equal('...and its link answers 410', (await call('GET', `/api/clips/${b1}`)).s
 // 4. BAN AND DELETE ALL
 await tap(rowBtn(a1, 'BAN MAKER'));
 await t.ok('BAN MAKER asks with three choices', await until(`!!(${inDialog('BAN AND DELETE ALL')}) && !!(${inDialog('BAN ONLY')}) && !!(${inDialog('CANCEL')})`, 3000));
+await t.ok('...and says a ban leaves published playlists up (it hides clips only)',
+  await js(`(document.querySelector('[role=dialog]')?.innerText ?? '').includes('Playlists they already published stay up')`));
 await shot('admin-clips-ban-phone');
 await tap(inDialog('BAN AND DELETE ALL'));
 await t.ok('every row of that maker goes', await until(`!${row(a1)} && !${row(a2)}`, 15000));

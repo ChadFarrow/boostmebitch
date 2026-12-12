@@ -6,13 +6,13 @@ import { CLIPS_ON } from '@/lib/clips-flag';
 import { CLIP_ID_RE } from '@/lib/community/clip-rules';
 import { adminPubkeys } from '@/lib/community/auth';
 import { authenticate, NOT_FOUND } from '@/lib/community/http';
-import { banPubkey, communityStoreConfigured, listBans, unbanPubkey } from '@/lib/community/store';
+import { banPubkey, communityStoreConfigured, unbanPubkey } from '@/lib/community/store';
 import { adminListClips, deleteClip, deleteClipsByOwner } from '@/lib/community/clip-store';
 
 // /admin › Clips (docs/feeds.md, "Clips"). Alpha only, like every clip route: 404 unless
 // NEXT_PUBLIC_CLIPS=on. Every request is NIP-98 signed by a pubkey in ADMIN_NPUBS. The ban
-// list is the community one (`community_bans`): a ban here also stops the maker's playlists,
-// and a ban in /admin › Playlists stops their clips.
+// list is the community one (`community_bans`): a ban here also stops the maker's NEW
+// playlists (published ones stay up), and a ban in /admin › Playlists hides their clips.
 
 export const runtime = 'nodejs';
 
@@ -31,7 +31,7 @@ function pubkeyOf(raw: unknown): string | null {
   }
 }
 
-/** Every live clip (link-only and a banned owner's too), newest first, and the bans. */
+/** Every live clip (link-only and a banned owner's too), newest first; each says if its owner is banned. */
 export async function GET(req: Request) {
   const limited = rateLimit(req, 'clips:admin', 30);
   if (limited) return limited;
@@ -41,8 +41,7 @@ export async function GET(req: Request) {
     const auth = await authenticate(req, null);
     if (!auth.ok) return auth.response;
     if (!adminPubkeys().has(auth.pubkey)) return forbidden();
-    const [clips, bans] = await Promise.all([adminListClips(200), listBans()]);
-    return NextResponse.json({ clips, bans }, { headers: NO_STORE });
+    return NextResponse.json({ clips: await adminListClips(200) }, { headers: NO_STORE });
   }, 'could not read the admin list');
 }
 
