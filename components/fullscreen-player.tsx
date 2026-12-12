@@ -1,4 +1,7 @@
 'use client';
+import { ClipTile } from './clips/clip-tile';
+import { ClipSheet } from './clips/clip-sheet';
+import { EpisodeClips, useEpisodeClips } from './clips/episode-clips';
 import dynamic from 'next/dynamic';
 import { CopyLinkButton } from './copy-link-button';
 import { createPortal } from 'react-dom';
@@ -253,7 +256,7 @@ const BAR_CHIP_LG = 'lg:h-[38px] lg:px-3';
 //
 // `tracks` is the list of the album, playlist or shuffle this TRACK plays in,
 // first in the strip when there is one (`trackList` in <FullscreenPlayer>).
-type InfoTab = 'tracks' | 'about' | 'contents' | 'transcript' | 'lyrics';
+type InfoTab = 'tracks' | 'about' | 'contents' | 'transcript' | 'clips' | 'lyrics';
 
 /** See `songLyrics` on <FullscreenPlayer>. `title` is the song's, for the tab. */
 export interface SongLyrics {
@@ -330,6 +333,7 @@ function EpisodeInfoPanel({
   currentSec,
   shareUrlFor,
   chapterFallbackImg,
+  clipsPanel,
 }: {
   description: string;
   /** Resolved `<podcast:valueTimeSplit>` windows — the tracks this episode
@@ -361,6 +365,10 @@ function EpisodeInfoPanel({
   shareUrlFor?: (startSec: number) => string | null;
   // The episode's own art, for chapters that ship no `img` of their own.
   chapterFallbackImg?: string;
+  /** The CLIPS tab's panel, built at the render site (where `episode`/`podcast` are
+   *  in scope, as `shareUrlFor`), or null for no tab: alpha only, and only when the
+   *  episode has a public clip. */
+  clipsPanel?: ReactNode;
 }) {
   // NULL UNTIL THE LISTENER PICKS ONE, and then `tabs[0]` shows: TRACKS on a
   // track with a list, ABOUT on an episode with notes. It was `'about'`, which
@@ -395,6 +403,7 @@ function EpisodeInfoPanel({
   if (hasDescription) tabs.push('about');
   if (hasContents) tabs.push('contents');
   if (hasTranscript) tabs.push('transcript');
+  if (clipsPanel) tabs.push('clips');
   if (hasSongLyrics) tabs.push('lyrics');
 
   // WITH A TRACK LIST THE STRIP SHOWS EVEN ALONE. Lyrics join after their fetch
@@ -447,6 +456,7 @@ function EpisodeInfoPanel({
     t === 'tracks' ? trackList?.label ?? 'Tracks'
     : t === 'contents' ? contentsLabel
     : t === 'transcript' ? transcriptLabel
+    : t === 'clips' ? 'Clips'
     : t === 'lyrics' ? 'Lyrics'
     : 'About this episode';
 
@@ -532,6 +542,8 @@ function EpisodeInfoPanel({
           />
         </Pane>
       )}
+
+      {active === 'clips' && clipsPanel ? <Pane label="EpisodeClips">{clipsPanel}</Pane> : null}
 
       {active === 'lyrics' && songLyrics && (
         <Pane label="TranscriptPanel">
@@ -828,6 +840,9 @@ export function FullscreenPlayer({
   const tiles = useAnchoredMenu({ roomBelow: 200, menuWidth: 224 });
   // The song "+ PLAYLIST" was pressed for; its sheet renders outside the ⋯ menu.
   const [saveTarget, setSaveTarget] = useState<SaveTarget | null>(null);
+  const [clipOpen, setClipOpen] = useState(false);
+  // Public clips of what is playing (alpha only; nothing is asked while the switch is off).
+  const clips = useEpisodeClips(current?.episode, current?.podcast);
 
   // The boxes the cover's size is measured against, plus the cover itself.
   // See the effect below the `everOpened` latch.
@@ -1133,6 +1148,10 @@ export function FullscreenPlayer({
           item or an HLS stream. */}
       <DownloadButton episode={episode} podcast={podcast} size="tile" />
       <ShareTargets podcast={podcast} episode={episode} />
+      {/* ✂ CLIP (alpha only, NEXT_PUBLIC_CLIPS): a podcast episode with its own
+          guids. Renders nothing otherwise (`clipTargetFor`). Its sheet is
+          mounted below, outside this menu, as "+ PLAYLIST"'s is. */}
+      <ClipTile episode={episode} podcast={podcast} onOpen={() => { tiles.setOpen(false); setClipOpen(true); }} />
       {streamButton && cloneElement(
         streamButton,
         { className: 'tile' },
@@ -1310,6 +1329,7 @@ export function FullscreenPlayer({
         // `||` not `??`, plus artwork — see the same prop in
         // <ChaptersList> (episode-detail-view.tsx) for why.
         chapterFallbackImg={episode.image || podcast.image || podcast.artwork}
+        clipsPanel={clips?.length ? <EpisodeClips clips={clips} episode={episode} podcast={podcast} /> : null}
       />
 
       {episode.socialInteract?.length ? (
@@ -1322,7 +1342,7 @@ export function FullscreenPlayer({
   // `trackList` too: the TRACKS tab lives inside <EpisodeInfoPanel> now, so a
   // track list with no notes is still something behind ABOUT.
   const aboutHasContent = !!description || !!splits?.length || !!transcriptCues?.length
-    || !!trackList
+    || !!trackList || !!clips?.length
     || !!episode.socialInteract?.length || (hasTranscriptUrl && transcriptLoading);
   const liveTabs: { id: LiveTab; label: string }[] = [
     { id: 'chat', label: 'Chat' },
@@ -1946,6 +1966,17 @@ export function FullscreenPlayer({
       {/* "+ PLAYLIST"'s sheet lives OUT here, as STREAM's dialog does: the ⋯
           menu closes on an outside click, and the sheet is outside it. */}
       {saveTarget && <SaveToPlaylistSheet target={saveTarget} onClose={() => setSaveTarget(null)} />}
+      {clipOpen && (
+        <ClipSheet
+          episode={episode}
+          podcast={podcast}
+          duration={duration}
+          cues={transcriptCues}
+          onSeek={onSeek}
+          onSkip={onSkip}
+          onClose={() => setClipOpen(false)}
+        />
+      )}
 
       {/* BELOW sm:, A LIVE SHOW WITH THE IRC CHAT IS PAGES YOU FLICK — PLAYER ·
           CHAT · PLAYED · ABOUT — with ▶/❚❚, the LIVE state and BOOST pinned
