@@ -2,13 +2,18 @@ import { NextResponse } from 'next/server';
 import { withErrorHandling, requireJsonBody, readCappedRequestJson, NO_STORE } from '@/lib/api-handler';
 import { rateLimit } from '@/lib/rate-limit';
 import { CLIPS_ON } from '@/lib/clips-flag';
-import { validateClipPatch, MAX_CLIP_BODY_BYTES, CLIP_ID_RE } from '@/lib/community/clip-rules';
+import { clipProblemLine, validateClipPatch, MAX_CLIP_BODY_BYTES, CLIP_ID_RE } from '@/lib/community/clip-rules';
 import { textHoldsSecret } from '@/lib/nostr/npub-input';
 import { cleanText } from '@/lib/community/clean-text';
 import { adminPubkeys } from '@/lib/community/auth';
 import { authenticate, NOT_FOUND } from '@/lib/community/http';
 import { communityStoreConfigured, isBanned } from '@/lib/community/store';
 import { deleteClip, getClip, updateClip } from '@/lib/community/clip-store';
+
+/** A request that still asks for link-only (a tab from before every clip was public). 410 with the
+ *  line in `error`, no `problems`: a tab that old has no line for 'link-gone' and shows nothing for
+ *  it, but it shows the `error` of a 403 or 410 as it is (clipErrorLine). */
+const LINK_GONE = () => NextResponse.json({ error: clipProblemLine('link-gone') }, { status: 410 });
 
 // One clip: read (anyone; a 'link' row saved before every clip was public opens by its id too),
 // SAVE (its owner), DELETE (its owner or an admin). docs/feeds.md, "Clips".
@@ -57,6 +62,7 @@ export async function PUT(req: Request, ctx: Ctx) {
     if (await isBanned(auth.pubkey)) return NextResponse.json({ error: 'This account cannot save clips.' }, { status: 403 });
     const raw = (parsed.body && typeof parsed.body === 'object' ? parsed.body : {}) as { patch?: unknown };
     const v = validateClipPatch(raw.patch, cur.durationSec, textHoldsSecret);
+    if (!v.ok && v.problems.includes('link-gone')) return LINK_GONE();
     if (!v.ok) return NextResponse.json({ error: 'not saved', problems: v.problems }, { status: 400 });
     const out = await updateClip(id, { ...v.patch, title: cleanText(v.patch.title), ownerName: cleanText(v.patch.ownerName) });
     if (!out) return GONE();

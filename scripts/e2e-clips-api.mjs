@@ -102,7 +102,7 @@ check('owner POST → 201 with an id and /clip/<id>', r.status === 201 && /^[0-9
 // Every clip is public (Chad, 2026-12-12): a request that still asks for link-only (a tab opened
 // before the change) is refused with a reload line, never quietly published.
 r = await call('POST', '/api/clips', { sk: owner, body: { draft: draft({ visibility: 'link', title: 'asked for link only' }) } });
-check('a link-only POST → 400 link-gone, nothing saved', r.status === 400 && r.body?.problems?.includes('link-gone') && !r.body?.id, show(r));
+check('a link-only POST → 410 with the reload line, nothing saved', r.status === 410 && /Reload the page/.test(r.body?.error ?? '') && !r.body?.id, show(r));
 r = await call('POST', '/api/clips', { sk: owner, body: { draft: draft({ visibility: undefined, title: 'second clip' }) } });
 const linkId = r.body?.id;
 check('a POST with no visibility → 201', r.status === 201 && !!linkId, show(r));
