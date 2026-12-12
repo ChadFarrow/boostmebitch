@@ -438,9 +438,19 @@ interface AppState {
    * nothing was withheld. A guard that silently withholds must say so.
    */
   sparkRetiredFor: string | null;
+  /**
+   * A press meant to mark the Spark backup on Nostr and the mark did not land
+   * (#736, `markSparkBackup` in lib/spark-backup-tag.ts): `retire` — Spark was
+   * turned off or replaced, but the backup still reads as in use, so OnlyBoosts
+   * or another device may open it; `reopen` — Restore from Nostr opened a
+   * retired backup, which still reads as turned off elsewhere. The wallet
+   * window says so. Keyed by npub; null when there is nothing to say.
+   */
+  sparkTagNote: { npub: string; kind: 'retire' | 'reopen' } | null;
   setWalletRestoring: (b: boolean) => void;
   setWalletBackupWithheld: (b: boolean) => void;
   setSparkRetiredFor: (npub: string | null) => void;
+  setSparkTagNote: (note: { npub: string; kind: 'retire' | 'reopen' } | null) => void;
 
   // The podcast currently shown in the detail view. Lifted into the store so
   // surfaces outside `app/page.tsx` (e.g. a podcast-name link in a Nostr note
@@ -609,6 +619,20 @@ interface AppState {
   favPrivacyPrompt: boolean;
   setFavPrivacyPrompt: (open: boolean) => void;
 
+  /**
+   * The "Your favorites" window is open (components/favorites-settings.tsx):
+   * who can see the list, BACKUP, CHECK PRIVATE FAVORITES, RESTORE and OPML.
+   *
+   * Lifted for the reason `walletOpen` is, and one more: the account menu that
+   * opens it is a dropdown that closes on any press outside it, and these
+   * controls publish the shared kind:10333 event from dialogs of their own. A
+   * dialog that is the menu's child is unmounted mid-publish by the press that
+   * lands in it. Mounted once in app/layout.tsx, the window outlives the menu,
+   * the fullscreen player and the page under it.
+   */
+  favSettings: boolean;
+  setFavSettings: (open: boolean) => void;
+
   // NIP-51 kind:10000 mute list, hydrated on login from the user's relay
   // event. Filter is applied at render time in NoteCard and feed surfaces.
   mutedPubkeys: Set<string>;
@@ -624,6 +648,14 @@ interface AppState {
   /** Writes the switch through and then reads it BACK, so the control shows
    *  what persisted (or what `safeSet`'s memory mirror holds this visit). */
   setHideSpam: (hide: boolean) => void;
+  /** The top-right menu's "New count on the tab" switch (`storage.newBadgeOff`,
+   *  inverted). True: the New tab shows how many new episodes and albums wait,
+   *  and the app checks for them when it opens (`<NewCheckOnOpen>`). False: no
+   *  number and no check on open; New still checks when it opens. ON by default
+   *  (Chad, 2026-12-05). `<TabBar>` and `<NewCheckOnOpen>` select it. */
+  newBadge: boolean;
+  /** Writes the switch through and reads it back, as `setHideSpam`. */
+  setNewBadge: (on: boolean) => void;
   isMuted: (pubkey: string | undefined) => boolean;
   mutePubkey: (pubkey: string) => void;
   unmutePubkey: (pubkey: string) => void;
@@ -1433,6 +1465,8 @@ export const useApp = create<AppState>((set, get) => ({
   setWalletBackupWithheld: (b) => set({ walletBackupWithheld: b }),
   sparkRetiredFor: null,
   setSparkRetiredFor: (npub) => set({ sparkRetiredFor: npub }),
+  sparkTagNote: null,
+  setSparkTagNote: (note) => set({ sparkTagNote: note }),
 
   selectedPodcast: null,
   // Leaving the detail view (or switching shows) also drops any open
@@ -1554,6 +1588,8 @@ export const useApp = create<AppState>((set, get) => ({
 
   favPrivacyPrompt: false,
   setFavPrivacyPrompt: (open) => set({ favPrivacyPrompt: open }),
+  favSettings: false,
+  setFavSettings: (open) => set({ favSettings: open }),
 
   // Hydrate from the guest cache; once the user signs in, hydrateMutes
   // replaces this with their NIP-51 set reconciled against the relay event.
@@ -1563,6 +1599,11 @@ export const useApp = create<AppState>((set, get) => ({
   setHideSpam: (hide) => {
     storage.spamFold.set(!hide);
     set({ hideSpam: !storage.spamFold.get() });
+  },
+  newBadge: !storage.newBadgeOff.get(),
+  setNewBadge: (on) => {
+    storage.newBadgeOff.set(!on);
+    set({ newBadge: !storage.newBadgeOff.get() });
   },
   isMuted: (pubkey) => !!pubkey && get().mutedPubkeys.has(pubkey),
   mutePubkey: (pubkey) => set((s) => {

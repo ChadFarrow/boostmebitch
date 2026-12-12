@@ -197,7 +197,7 @@ export function TransportControls({
     : `btn w-10 h-10 ${sideShow} items-center justify-center flex-shrink-0`;
   const playBtn = size === 'lg'
     ? 'btn text-2xl w-14 h-14 flex items-center justify-center flex-shrink-0'
-    : 'btn w-10 h-10 flex items-center justify-center flex-shrink-0';
+    : 'btn w-10 h-10 flex items-center justify-center flex-shrink-0 hit-44';
   // Skip is a hide-not-a-drop like ⏮/⏭ — the mini-bar is itself a button that
   // opens the fullscreen player, which carries all five — but it comes back at
   // `lg:`, NOT at `sm:` with the others, and that is measured rather than

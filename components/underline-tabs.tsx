@@ -20,8 +20,14 @@
  *
  * 44px tall (`h-11`): the old pills were 32px, under the 44px touch floor the
  * rest of the app holds and only just over WCAG's 24px minimum. Width stays
- * content-sized with `px-3.5`, so a long `Chapters (14)` label still fits four
- * tabs on a 390px screen with room to swipe.
+ * content-sized. Below `sm:` it is `px-1.5` and `tracking-wider` (from `sm:`,
+ * `px-3.5` and `tracking-widest`): at 390px the episode page's ABOUT ·
+ * CHAPTERS 16 · TRANSCRIPT · BOOSTS then fit the 324px strip, where BOOSTS,
+ * the app's own social proof, sat wholly off the screen (UI review,
+ * 2026-12-08: 398px of tabs). `px-1.5`, not `px-2`: an episode with no value
+ * block calls the last tab COMMENTS, and with 10 chapters or more that needed
+ * 329px at `px-2`. Measured at `px-1.5`: 313px, and 321px with 100 chapters
+ * or more. At 320px the strip still scrolls.
  *
  * `overscroll-x-contain` stays — see the rail in podroll.tsx: a swipe past the
  * end of this row must not chain to the document or become a back-swipe. It
@@ -127,7 +133,7 @@ export function UnderlineTabs<T extends string>({
             aria-selected={on}
             tabIndex={on ? 0 : -1}
             onClick={() => onChange(t.id)}
-            className={`relative shrink-0 whitespace-nowrap h-11 px-3.5 text-xs font-semibold uppercase tracking-widest transition ${
+            className={`relative shrink-0 whitespace-nowrap h-11 px-1.5 sm:px-3.5 text-xs font-semibold uppercase tracking-wider sm:tracking-widest transition ${
               on ? 'text-bone' : 'text-muted hover:text-bone'
             }`}
           >
@@ -144,7 +150,7 @@ export function UnderlineTabs<T extends string>({
                 At `bottom-0` the bar sits on the hairline instead of over it —
                 a 2px bolt stroke above a 1px border-bone/15 line, which is the
                 same stroke to look at and no overflow at all. */}
-            {on && <span aria-hidden className="absolute left-3.5 right-3.5 bottom-0 h-0.5 bg-bolt" />}
+            {on && <span aria-hidden className="absolute left-1.5 right-1.5 sm:left-3.5 sm:right-3.5 bottom-0 h-0.5 bg-bolt" />}
           </button>
         );
       })}

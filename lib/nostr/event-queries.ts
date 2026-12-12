@@ -150,12 +150,16 @@ async function perRelayRead(
   maxWait: number,
   graceMs: number,
   onEvent: (e: Event) => boolean,
-): Promise<{ reached: number; answered: number }> {
+): Promise<{ reached: number; answered: number; answeredRelays: string[] }> {
   try {
-    return await new Promise<{ reached: number; answered: number }>((resolve) => {
+    return await new Promise<{ reached: number; answered: number; answeredRelays: string[] }>((resolve) => {
       let settled = false;
       let reached = 0;
       let answered = 0;
+      // The URLs behind `answered`, in the caller's spelling. Additive: only a
+      // caller that WRITES back to where it read needs them (the Spark backup's
+      // restamp, #736), and every other caller ignores them.
+      const answeredRelays: string[] = [];
       // Relays not yet in a terminal state (connect-failed, answered, or closed
       // on us). Hitting zero means there is nothing left to wait for.
       let outstanding = relays.length;
@@ -174,7 +178,7 @@ async function perRelayRead(
         // at the deadline, by our own hand: a relay that took the socket and
         // the REQ and never answered read as one that was never there, and
         // the read beside it as trustworthy (e2e:readtrust, 2026-11-26).
-        const counts = { reached, answered };
+        const counts = { reached, answered, answeredRelays: [...answeredRelays] };
         for (const sub of subs) {
           try { sub.close(); } catch { /* already closed / never opened */ }
         }
@@ -223,7 +227,7 @@ async function perRelayRead(
                     }
                   },
                   oneose() {
-                    terminal(() => { answered += 1; });
+                    terminal(() => { answered += 1; answeredRelays.push(url); });
                   },
                   onclose() {
                     // Closed before answering. We learned nothing from it, so
@@ -246,7 +250,7 @@ async function perRelayRead(
       }
     });
   } catch {
-    return { reached: 0, answered: 0 };
+    return { reached: 0, answered: 0, answeredRelays: [] };
   }
 }
 
@@ -255,6 +259,14 @@ export interface DetailedCollect {
   events: Event[];
   reached: number;
   answered: number;
+  /**
+   * The relays that sent a real EOSE inside the window — the ones whose whole
+   * answer is in `events`. A caller that publishes over what it read (a
+   * replaceable event it restamps) writes ONLY here: a relay that did not
+   * answer may hold a newer version this read never saw, and a write there
+   * would replace it.
+   */
+  answeredRelays: string[];
   /**
    * Every relay we reached actually answered, so this is the WHOLE set those
    * relays hold — not merely "some arrived".
@@ -298,7 +310,7 @@ export async function collectEventsDetailed(
 ): Promise<DetailedCollect> {
   return withPool(relays, async (pool) => {
     const byId = new Map<string, Event>();
-    const { reached, answered } = await perRelayRead(
+    const { reached, answered, answeredRelays } = await perRelayRead(
       pool,
       relays,
       filter,
@@ -314,6 +326,7 @@ export async function collectEventsDetailed(
       events: Array.from(byId.values()),
       reached,
       answered,
+      answeredRelays,
       complete: readIsTrustworthy({ eventInHand: false, reached, answered }),
     };
   });

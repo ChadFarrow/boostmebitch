@@ -1,8 +1,7 @@
 'use client';
 import dynamic from 'next/dynamic';
 import { cloneElement, useEffect, useId, useState } from 'react';
-import { useAnchoredMenu } from './use-anchored-menu';
-import { createPortal } from 'react-dom';
+import { ActionsMenu } from './actions-menu';
 import { useApp } from '@/lib/store';
 import { backOr } from '@/lib/view-history';
 import { fmt, fmtDate, fmtDuration } from '@/lib/format';
@@ -40,6 +39,7 @@ import { useStreamPanel } from './streaming-settings';
 import { UnderlineTabs, tabPanelProps } from './underline-tabs';
 import { PlayedButton, PlayedMark } from './lists/played-mark';
 import type { Episode, ValueBlock } from '@/lib/types';
+import { BackBand } from './back-band';
 
 function ValueSplitSection({ value }: { value: ValueBlock }) {
   const suggestedSats =
@@ -121,16 +121,6 @@ export function EpisodeDetailView() {
   const [boostFor, setBoostFor] = useState<Episode | null>(null);
   const [boostAllFor, setBoostAllFor] = useState<Episode | null>(null);
   const [valueOpen, setValueOpen] = useState(false);
-  // The MORE tile's menu — the two actions that are real but rare (boost every
-  // track at once, open the episode's own web page). Portalled, placed, and
-  // dismissed by `useAnchoredMenu`; read its note before changing any of that.
-  const {
-    open: moreOpen,
-    setOpen: setMoreOpen,
-    triggerRef: moreBtnRef,
-    menuRef: moreMenuRef,
-    at: moreAt,
-  } = useAnchoredMenu();
   // Above the early return below, so hook order stays stable.
   const { button: streamButton, dialog: streamDialog } = useStreamPanel(
     podcast,
@@ -168,15 +158,10 @@ export function EpisodeDetailView() {
   // `handlePlay` needs nothing for it: `play()` starts there by itself.
   const saved = useSavedPosition(episode, podcast);
 
+  // The ⋯ menu closes itself when the episode changes (`resetKey` below).
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'instant' });
-    // A menu belongs to the episode it was opened on. Closing it here is the
-    // belt to `useAnchoredMenu`'s outside-click brace: the next episode may
-    // have no MORE tile at all, and an open menu with no trigger is not
-    // something the user can dismiss. `setMoreOpen` is a state setter, so
-    // listing it re-runs nothing.
-    setMoreOpen(false);
-  }, [episode?.id, setMoreOpen]);
+  }, [episode?.id]);
 
   if (!episode || !podcast) return null;
 
@@ -238,7 +223,10 @@ export function EpisodeDetailView() {
     // value block takes no boosts, so its notes are comments; the panel's
     // own heading names both.
     : t === 'boosts' ? (hasValue ? 'Boosts' : 'Comments')
-    : 'Show notes';
+    // The fullscreen player's words for the same panel: ABOUT as a tab, and
+    // "About this episode" standing alone. It was SHOW NOTES here, ABOUT
+    // there (UI review, 2026-12-08), and the shorter tab helps the strip fit.
+    : `About this ${targetWord('item', podcast).toLowerCase()}`;
 
   // COMMENT: the Comments tab, scrolled to its box with the cursor in it. The
   // box needs the episode guid to tag, which is also what gates the tab.
@@ -275,9 +263,11 @@ export function EpisodeDetailView() {
     <div>
       {/* `backOr`: a step back through the browser history when the entry
           behind is this show — see lib/view-history.ts. */}
-      <button onClick={() => backOr({ selectedEpisode: null }, closeEpisode)} className="btn-ghost text-xs mb-3">
-        ← back to episodes
-      </button>
+      <BackBand>
+        <button onClick={() => backOr({ selectedEpisode: null }, closeEpisode)} className="btn-ghost text-xs">
+          ← back to episodes
+        </button>
+      </BackBand>
 
       <section className="card p-4 space-y-5">
         {/* Cover beside the title, not above it. Centred at 192px the cover
@@ -308,14 +298,16 @@ export function EpisodeDetailView() {
                 that this line acts: a phone has no hover (docs/ui.md, "What
                 makes a control look like a control"). `py-1` makes the
                 target 24px at text-xs (WCAG 2.5.8); it replaces `mt-1`, so the
-                name sits where it did. The accessible name keeps the visible
+                name sits where it did. `.hit-44` makes the touch target 44px
+                tall without moving anything: the title above and the date
+                line below are not controls (UI review, 2026-12-08). The accessible name keeps the visible
                 text and adds the noun, e.g. "Open album that lasts forever".
                 No title, no button: an empty one is a focus stop with no name. */}
             {podcast.title ? (
               <button
                 type="button"
                 onClick={() => backOr({ selectedEpisode: null }, closeEpisode)}
-                className="btn-inline block max-w-full text-left break-words py-1 text-xs sm:text-sm text-muted [@media(hover:hover)]:hover:text-bone"
+                className="btn-inline hit-44 block max-w-full text-left break-words py-1 text-xs sm:text-sm text-muted [@media(hover:hover)]:hover:text-bone"
                 aria-label={`Open ${targetWord('feed', podcast).toLowerCase()} ${podcast.title}`}
               >
                 {podcast.title}
@@ -333,27 +325,38 @@ export function EpisodeDetailView() {
           </div>
         </div>
 
-        {/* TWO primaries, then ONE row of peers.
+        {/* THE PRIMARIES AND ONE ⋯. Every other action is in the menu.
 
-            This was eight buttons in a wrapping row at four different sizes
-            (.btn, .btn-ghost text-xs, .btn-ghost text-[11px], .stamp) — PLAY,
-            FAVORITE, SHARE, SUPPORT, STREAM, BOOST, DISCUSSION and "Boost 12
-            tracks" all competing as equals, and on a 390px screen BOOST wrapped
-            to a line of its own. The page has two actions that matter: play
-            it, and pay for it. Those are 44px and full width. Everything else
-            is a `.tile` — glyph over word, one size — and the two rare ones
-            (boost every track, open the episode page) live behind MORE rather
-            than as a fifth and sixth peer.
+            This was eight buttons in a wrapping row at four sizes, then two
+            44px primaries over a row of up to nine `.tile`s, with the two rare
+            actions behind a MORE tile. On 2026-12-05 Chad asked to try the page
+            with only PLAY and BOOST in sight: "let's see what just a play and
+            boost button looks like, and then put queue, favorite, like,
+            download and everything else behind the 3 dots, to see if that
+            simplified version looks better". The episode, its notes, its
+            chapters and its transcript are the page; the ⋯ is the same shape
+            as the fullscreen player's, which he named as the model. A TRIAL on
+            ui-batch (docs/ui.md); the tile row is in git history.
 
             BOOST is gated on `hasValue` exactly as before; without a value
-            block PLAY takes both columns. The FAB that used to float BOOST
-            over the page while nothing was playing is gone: BOOST is a primary
-            up here now, and the mini-bar carries its own once playback starts. */}
-        <div className="grid grid-cols-2 gap-2">
+            block COMMENT takes its column, and with neither PLAY runs up to
+            the ⋯. The FAB that used to float BOOST over the page is gone: BOOST
+            is a primary up here, and the mini-bar carries its own once playback
+            starts. */}
+        <div
+          className={hasValue || canComment
+            ? 'grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_3rem] gap-2'
+            : 'grid grid-cols-[minmax(0,1fr)_3rem] gap-2'}
+        >
           <button
             type="button"
             onClick={handlePlay}
-            className={`h-11 w-full ${isThisPlaying ? 'btn-bolt-soft' : 'btn'} ${hasValue || canComment ? '' : 'col-span-2'}`}
+            // The player's filled white in every state, PLAY, RESUME and
+            // PAUSE: one look for Play across the app (UI review, 2026-12-08,
+            // finding 5). It was `.btn-bolt-soft`, a yellow outline, while this
+            // episode was the current one, which made BOOST beside it the
+            // stronger of the two. The word already says the state.
+            className="btn h-11 w-full"
             aria-label={isThisPlaying && isPlaying ? 'Pause' : isThisPlaying ? 'Resume' : saved ? `Resume at ${fmt(saved.t)}` : 'Play'}
           >
             {isThisPlaying && isPlaying ? '❚❚ PAUSE' : isThisPlaying ? '▶ RESUME' : saved ? `▶ RESUME ${fmt(saved.t)}` : '▶ PLAY'}
@@ -369,12 +372,11 @@ export function EpisodeDetailView() {
             </button>
           )}
           {/* A show with no value block takes no boosts, so COMMENT is the
-              second primary — the column BOOST holds on a value show, which
-              PLAY otherwise spanned. On a value show there is NO comment
-              control up here at all: BOOST is the response that show asks
-              for, and a free COMMENT beside it competes with the payment. The
-              Boosts tab drops its comment box on a value show for the same
-              reason (`commentable`). */}
+              second primary — the column BOOST holds on a value show. On a
+              value show there is NO comment control up here at all: BOOST is
+              the response that show asks for, and a free COMMENT beside it
+              competes with the payment. The Boosts tab drops its comment box on
+              a value show for the same reason (`commentable`). */}
           {!hasValue && canComment && (
             <button
               type="button"
@@ -385,125 +387,108 @@ export function EpisodeDetailView() {
               <span aria-hidden>💬</span> COMMENT
             </button>
           )}
-        </div>
-        {/* auto-fit at 56px: SUPPORT, STREAM and DISCUSS are each conditional,
-            so the row is three to six tiles wide and every tile takes an equal
-            share of whatever that is. */}
-        <div className="grid grid-cols-[repeat(auto-fit,minmax(56px,1fr))] gap-2">
-          {/* First in the row, because it is the closest sibling of the PLAY
-              primary directly above: both answer "when do I hear this". It is
-              deliberately NOT behind the MORE menu — that menu is where the two
-              rare actions live, and queueing is the feature. */}
-          <QueueButton episode={episode} podcast={podcast} size="tile" />
-          <FavEpisodeHeart episode={episode} podcast={podcast} size="tile" />
-          {/* Beside the heart and never merged with it: ♡ is a FAVORITE in
-              this app's synced list, 👍 is a public kind:17 other apps count. */}
-          <EpisodeLikeButton episode={episode} podcast={podcast} />
-          <DownloadButton episode={episode} podcast={podcast} size="tile" />
-          <PlayedButton episode={episode} podcast={podcast} />
-          <EpisodeShareButton episode={episode} podcast={podcast} />
-          {/* Streaming is a SHOW-scoped setting, so this edits the same keys as
-              the show header's STREAM — it's here because this is the page a
-              listener is on when they decide to play something, and sending
-              them back to the show header to turn streaming on for what
-              they're about to hear is a detour with no reason behind it.
-              SUPPORT below is show-scoped from an episode page for the same
-              reason.
-              `cloneElement` to restyle rather than a prop on `useStreamPanel`:
-              the hook lives in streaming-settings.tsx, a money-path file, and
-              this is a class name. The button's handler, aria-expanded and
-              title are untouched. */}
-          {streamButton && cloneElement(
-            streamButton,
-            { className: 'tile' },
-            <span aria-hidden className="text-lg leading-none">≋</span>,
-            'STREAM',
-          )}
-          {/* <podcast:funding>: this episode's own link when its <item> names
-              one, else the show's. Both were checked by `httpUrl` at parse. */}
-          {(() => {
-            const link = episode.funding?.[0]?.url ? episode.funding[0] : podcast.funding?.[0];
-            // Again here: a history or queue episode comes back from disk.
-            const url = httpUrl(link?.url);
-            return link && url ? (
-              <a
-                href={url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="tile"
-                title={link.message || 'Support this show'}
-              >
-                <CoinIcon /> SUPPORT
-              </a>
-            ) : null;
-          })()}
-          {episode.socialInteract?.length ? (
-            <button
-              type="button"
-              onClick={() => openDiscussion(episode)}
-              className="tile hover:border-nostr/70 hover:text-nostr"
-              aria-label="Open episode discussion"
-            >
-              <span aria-hidden className="text-lg leading-none">💬</span> DISCUSS
-            </button>
-          ) : null}
-          {(episode.valueTimeSplits?.length || episodePageUrl) ? (
-            <>
-              <button
-                ref={moreBtnRef}
-                type="button"
-                onClick={() => setMoreOpen((v) => !v)}
-                className={`tile ${moreOpen ? 'border-bone bg-bone/5' : ''}`}
-                aria-haspopup="menu"
-                aria-expanded={moreOpen}
-                aria-label="More actions"
-              >
-                <span aria-hidden className="text-lg leading-none">⋯</span> MORE
-              </button>
-              {/* Portalled and `fixed` — see the state above for why an
-                  in-place z-index cannot clear the dock. z-40 in the ROOT
-                  stacking context, so it is over <TabBar> and the mini-bar
-                  (z-30) and still under <ModalShell> (z-[60]) and the iOS
-                  status strip (z-[70]). */}
-              {moreOpen && moreAt && createPortal(
-                <div
-                  ref={moreMenuRef}
-                  role="menu"
-                  className="fixed w-64 max-w-[calc(100vw-1rem)] card bg-ink p-1 z-40 shadow-xl"
-                  style={{ top: moreAt.top, bottom: moreAt.bottom, right: moreAt.right }}
-                >
-                  {episode.valueTimeSplits?.length ? (
-                    <button
-                      role="menuitem"
-                      type="button"
-                      onClick={() => { setMoreOpen(false); setBoostAllFor(episode); }}
-                      className="w-full text-left px-3 h-11 hover:bg-bone/5 transition flex items-center gap-2 text-sm"
-                    >
-                      <span className="text-bolt">⚡</span>
-                      <span>Boost all {episode.valueTimeSplits.length} tracks</span>
-                    </button>
-                  ) : null}
-                  {/* `link` is raw feed text, and React does NOT block a
-                      `javascript:` href — it only warns in dev. `httpUrl` is the
-                      same allowlist the show-notes sanitizer applies. */}
-                  {episodePageUrl ? (
+          {/* "More actions" is the MORE tile's old name, kept so the e2e
+              scripts that open the menu for "Boost all N tracks" still find it. */}
+          <ActionsMenu
+            label="More actions"
+            menuLabel="This episode's actions"
+            resetKey={episode.id}
+            tiles={(close) => (
+              <>
+                {/* QUEUE first, the closest sibling of PLAY: both answer "when
+                    do I hear this". It was kept OUT of the menu while the menu
+                    held only the rare actions ("queueing is the feature");
+                    Chad's 2026-12-05 trial puts every action here, QUEUE first. */}
+                <QueueButton episode={episode} podcast={podcast} size="tile" />
+                <FavEpisodeHeart episode={episode} podcast={podcast} size="tile" />
+                {/* Beside the heart and never merged with it: ♡ is a FAVORITE in
+                    this app's synced list, 👍 is a public kind:17 other apps count. */}
+                <EpisodeLikeButton episode={episode} podcast={podcast} />
+                <DownloadButton episode={episode} podcast={podcast} size="tile" />
+                <PlayedButton episode={episode} podcast={podcast} />
+                <EpisodeShareButton episode={episode} podcast={podcast} />
+                {/* Streaming is a SHOW-scoped setting, so this edits the same
+                    keys as the show header's STREAM — it's here because this is
+                    the page a listener is on when they decide to play something.
+                    SUPPORT below is show-scoped from an episode page for the
+                    same reason.
+                    `cloneElement` to restyle rather than a prop on
+                    `useStreamPanel`: the hook lives in streaming-settings.tsx, a
+                    money-path file, and this is a class name. Its DIALOG is
+                    rendered by this page (`streamDialog`), not by the tile, so
+                    the menu closes on the press (`ActionsMenu`, it opens a
+                    dialog) and the dialog stays. */}
+                {streamButton && cloneElement(
+                  streamButton,
+                  { className: 'tile' },
+                  <span aria-hidden className="text-lg leading-none">≋</span>,
+                  'STREAM',
+                )}
+                {/* <podcast:funding>: this episode's own link when its <item>
+                    names one, else the show's. Both were checked by `httpUrl`
+                    at parse. */}
+                {(() => {
+                  const link = episode.funding?.[0]?.url ? episode.funding[0] : podcast.funding?.[0];
+                  // Again here: a history or queue episode comes back from disk.
+                  const url = httpUrl(link?.url);
+                  return link && url ? (
                     <a
-                      role="menuitem"
-                      href={episodePageUrl}
+                      href={url}
                       target="_blank"
                       rel="noopener noreferrer"
-                      onClick={() => setMoreOpen(false)}
-                      className="w-full text-left px-3 h-11 hover:bg-bone/5 transition flex items-center gap-2 text-sm"
+                      className="tile"
+                      title={link.message || 'Support this show'}
                     >
-                      <span className="text-muted">↗</span>
-                      <span>Open episode page</span>
+                      <CoinIcon /> SUPPORT
                     </a>
-                  ) : null}
-                </div>,
-                document.body,
-              )}
-            </>
-          ) : null}
+                  ) : null;
+                })()}
+                {episode.socialInteract?.length ? (
+                  <button
+                    type="button"
+                    onClick={() => { close(); openDiscussion(episode); }}
+                    className="tile hover:border-nostr/70 hover:text-nostr"
+                    aria-label="Open episode discussion"
+                  >
+                    <span aria-hidden className="text-lg leading-none">💬</span> DISCUSS
+                  </button>
+                ) : null}
+              </>
+            )}
+            // The two rare actions keep their sentence: "Boost all 15 tracks"
+            // does not fit a tile's one word.
+            rows={(episode.valueTimeSplits?.length || episodePageUrl) ? (close) => (
+              <>
+                {episode.valueTimeSplits?.length ? (
+                  <button
+                    role="menuitem"
+                    type="button"
+                    onClick={() => { close(); setBoostAllFor(episode); }}
+                    className="w-full text-left px-3 h-11 hover:bg-bone/5 transition flex items-center gap-2 text-sm"
+                  >
+                    <span className="text-bolt">⚡</span>
+                    <span>Boost all {episode.valueTimeSplits.length} tracks</span>
+                  </button>
+                ) : null}
+                {/* `link` is raw feed text, and React does NOT block a
+                    `javascript:` href — it only warns in dev. `httpUrl` is the
+                    same allowlist the show-notes sanitizer applies. */}
+                {episodePageUrl ? (
+                  <a
+                    role="menuitem"
+                    href={episodePageUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={close}
+                    className="w-full text-left px-3 h-11 hover:bg-bone/5 transition flex items-center gap-2 text-sm"
+                  >
+                    <span className="text-muted">↗</span>
+                    <span>Open episode page</span>
+                  </a>
+                ) : null}
+              </>
+            ) : undefined}
+          />
         </div>
 
         {/* Value split — a hairline disclosure row, not a stamp. The stamp was
@@ -549,7 +534,7 @@ export function EpisodeDetailView() {
               // <UnderlineTabs> for why it is an underline and not a pill.
               <UnderlineTabs
                 className="mb-4"
-                tabs={infoTabs.map((t) => ({ id: t, label: infoLabel(t) }))}
+                tabs={infoTabs.map((t) => ({ id: t, label: t === 'notes' ? 'About' : infoLabel(t) }))}
                 active={activeInfo}
                 onChange={setInfoTab}
                 idBase={infoTabsId}
