@@ -297,8 +297,12 @@ Neon, which only Chad can run.
 2. ~~Reference or cut file?~~ Reference, played from the episode (Chad, 2026-12-12).
 3. ~~Who may save a clip?~~ Guest ok: a Nostr account or the browser's guest key (Chad, 2026-12-12:
    "Guest ok. Anyone that's on the site can make them.").
-4. Do clips show on boostmebuddy.com when they reach it (user-written titles on the family site)?
-   — default: no, Bitch only.
+4. ~~Do clips show on boostmebuddy.com?~~ Not now; yes when clips reach `main` (Chad, 2026-12-12:
+   "Keep this on boost me bitch for now, but the clips will be a boost me, buddy feature when it
+   makes it to the main site"). During alpha the switch is set only on the `boostmebitch` project,
+   so Buddy has none. **When clips go to `main`, set `NEXT_PUBLIC_CLIPS=on` on BOTH Vercel projects**
+   (`boostmebitch` and `boostmebuddy`), and check the Buddy words then: clip titles are user-written
+   text on the family site, so decide with Chad whether Buddy needs a word filter or its own list.
 5. Longest clip — default 5 minutes; default length when the sheet opens — 30 s.
 6. Visibility choices — default Public and Link only (no Private).
 

@@ -67,6 +67,7 @@ if (process.argv.includes('--off')) {
   for (const [m, p, body] of [
     ['GET', `/api/clips?item=x`], ['POST', '/api/clips', { draft: draft() }],
     ['GET', '/api/clips/abcdefghij'], ['PUT', '/api/clips/abcdefghij', { patch: {} }], ['DELETE', '/api/clips/abcdefghij'],
+    ['GET', '/api/clips/admin'], ['POST', '/api/clips/admin', { action: 'delete', id: 'abcdefghij' }],
   ]) {
     const r = await call(m, p, { sk, body });
     check(`${m} ${p} → 404 with the switch off`, r.status === 404, show(r));
@@ -187,6 +188,50 @@ check('a deleted clip leaves the list', r.status === 200 && !(r.body?.clips ?? [
 
 r = await call('DELETE', `/api/clips/${linkId}`, { sk: ADMIN_SK });
 check('admin DELETE → 200', r.status === 200, show(r));
+
+// ── /admin › Clips: /api/clips/admin ─────────────────────────────────────────
+r = await call('GET', '/api/clips/admin');
+check('admin list unsigned → 401', r.status === 401, show(r));
+r = await call('GET', '/api/clips/admin', { sk: owner });
+check('admin list by a non-admin → 403', r.status === 403, show(r));
+r = await call('POST', '/api/clips/admin', { sk: owner, body: { action: 'delete', id: 'abcdefghij' } });
+check('admin action by a non-admin → 403', r.status === 403, show(r));
+const maker = newKey();
+r = await call('POST', '/api/clips', { sk: maker, body: { draft: draft({ visibility: 'link', title: 'admin a' }) } });
+const adA = r.body?.id;
+r = await call('POST', '/api/clips', { sk: maker, body: { draft: draft({ title: 'admin b' }) } });
+const adB = r.body?.id;
+r = await call('POST', '/api/clips', { sk: stranger, body: { draft: draft({ title: 'admin c' }) } });
+const adC = r.body?.id;
+check('three clips seeded for the admin run', !!adA && !!adB && !!adC, show(r));
+r = await call('GET', '/api/clips/admin', { sk: ADMIN_SK });
+{
+  const rows = r.body?.clips ?? [];
+  const a = rows.find((c) => c.id === adA);
+  check('the admin list has a link-only clip, not banned', r.status === 200 && !!a && a.visibility === 'link' && a.ownerBanned === false, show(r));
+  check('the admin list is newest first', rows.findIndex((c) => c.id === adC) < rows.findIndex((c) => c.id === adA), show(r));
+  check('the admin list leaves deleted clips out', !rows.some((c) => c.id === id), show(r));
+  check('the admin list is never cached', (r.headers?.get('cache-control') ?? '').includes('no-store'));
+}
+r = await call('POST', '/api/clips/admin', { sk: ADMIN_SK, body: { action: 'delete', id: 'NOT-AN-ID' } });
+check('admin delete of a malformed id → 400', r.status === 400, show(r));
+r = await call('POST', '/api/clips/admin', { sk: ADMIN_SK, body: { action: 'ban', pubkey: 'nsec1notakey' } });
+check('admin ban of a non-pubkey → 400', r.status === 400, show(r));
+r = await call('POST', '/api/clips/admin', { sk: ADMIN_SK, body: { action: 'delete', id: adC } });
+check('admin delete → deleted 1', r.status === 200 && r.body?.deleted === 1, show(r));
+r = await call('GET', `/api/clips/${adC}`);
+check('the admin-deleted clip → 410', r.status === 410, show(r));
+r = await call('POST', '/api/clips/admin', { sk: ADMIN_SK, body: { action: 'ban', pubkey: npubEncode(getPublicKey(maker)), deleteAll: true } });
+check('admin BAN AND DELETE ALL (by npub) → deleted 2', r.status === 200 && r.body?.deleted === 2, show(r));
+r = await call('GET', `/api/clips/${adB}`);
+// Banned AND deleted: the ban answers first (getClip's hideBanned), so 404, never 200.
+check('the banned maker\'s clip is gone (404)', r.status === 404, show(r));
+r = await call('GET', '/api/clips/admin', { sk: ADMIN_SK });
+check('the admin list leaves the maker\'s deleted clips out', r.status === 200 && !(r.body?.clips ?? []).some((c) => c.id === adA || c.id === adB), show(r));
+r = await call('POST', '/api/clips', { sk: maker, body: { draft: draft({ title: 'after ban' }) } });
+check('the banned maker cannot save → 403', r.status === 403, show(r));
+r = await call('POST', '/api/clips/admin', { sk: ADMIN_SK, body: { action: 'unban', pubkey: getPublicKey(maker) } });
+check('admin unban → 200', r.status === 200 && r.body?.ok === true, show(r));
 
 // A page cannot answer 410 in the app router; it says so in its text and is noindex.
 const page = await fetch(`${APP}/clip/${id}`, { headers: { 'x-real-ip': nextIp() } });
