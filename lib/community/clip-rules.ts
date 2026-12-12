@@ -256,6 +256,38 @@ export function makerCredit(
   return typed ? { name: typed, verified: false } : null;
 }
 
+const HEX64 = /^[0-9a-f]{64}$/;
+const lnText = (v: unknown): boolean => typeof v === 'string' && v.trim() !== '';
+
+/**
+ * Whether the clip page shows ⚡ ZAP for its maker (Chad, 2026-12-12: "if they have a Nostr
+ * account on the main site, when someone is playing the clip back, let's go ahead and add a zap
+ * button"). All of these, or no button:
+ *  - the credit is VERIFIED (`makerCredit`): the maker KEY's own kind:0 names it. A typed name
+ *    gets no ZAP, and a guest key has no kind:0 (nothing in this app publishes one for it);
+ *  - that kind:0 names a Lightning address (`lud16` or `lud06`). It LIGHTS the button and never
+ *    names the payee: the press reads the relays again (docs/money-boosts.md, "A clip maker's
+ *    ZAP");
+ *  - the viewer is not the maker: neither their account nor the guest key this browser holds.
+ *    `guestKnown` false (that key is still being read) shows nothing, so the button does not
+ *    flash on the maker's own page.
+ * Never lit by a degraded read, unlike the playlist tile: most clips are made with a guest key,
+ * so "could not read" would put ZAP beside a typed name.
+ */
+export function clipZapShown(args: {
+  ownerPubkey: string;
+  ownerName: string;
+  profile: { name?: string; display_name?: string; lud16?: string; lud06?: string } | null | undefined;
+  viewerPubkey: string | null | undefined;
+  guestPubkey: string | null | undefined;
+  guestKnown: boolean;
+}): boolean {
+  if (!HEX64.test(args.ownerPubkey) || !args.guestKnown) return false;
+  if (args.viewerPubkey === args.ownerPubkey || args.guestPubkey === args.ownerPubkey) return false;
+  if (!makerCredit(args.profile, args.ownerName)?.verified) return false;
+  return lnText(args.profile?.lud16) || lnText(args.profile?.lud06);
+}
+
 /** Validates an owner's SAVE: new times and fields, checked against the stored duration. */
 export function validateClipPatch(
   raw: unknown,
