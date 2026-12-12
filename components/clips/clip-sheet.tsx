@@ -10,7 +10,7 @@ import { textHoldsSecret } from '@/lib/nostr/npub-input';
 import { ensureGuestKey, guestSigner, loadGuestKey } from '@/lib/community/guest-key';
 import { clipErrorLine, publishClip } from '@/lib/community/clip-client';
 import {
-  CLIP_DEFAULT_SEC, CLIP_TITLE_MAX, clipProblemLine, clipTimeLabel, clipTimeProblems, validateClipFields,
+  CLIP_DEFAULT_SEC, CLIP_NAME_MAX, CLIP_TITLE_MAX, clipProblemLine, clipTimeLabel, clipTimeProblems, validateClipFields,
   cueEnd, type ClipDraft, type ClipProblem,
 } from '@/lib/community/clip-rules';
 import { clipTargetFor } from '@/lib/clips';
@@ -64,6 +64,8 @@ export function ClipSheet({
   const [start, setStart] = useState(initial.start);
   const [end, setEnd] = useState(initial.end);
   const [title, setTitle] = useState('');
+  // A guest's credit: typed, optional, shown on the clip as not verified (makerCredit).
+  const [guestName, setGuestName] = useState('');
   const [tried, setTried] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -73,14 +75,14 @@ export function ClipSheet({
   const [flash, setFlash] = useState<'start' | 'end' | null>(null);
   const [confirm, confirmElement] = useConfirm();
 
-  const dirty = !saved && (start !== initial.start || end !== initial.end || title.trim() !== '');
+  const dirty = !saved && (start !== initial.start || end !== initial.end || title.trim() !== '' || guestName.trim() !== '');
 
   const problems: ClipProblem[] = useMemo(() => {
     const out = clipTimeProblems(start, end, knownDuration);
-    const f = validateClipFields({ title, ownerName: '' }, textHoldsSecret);
+    const f = validateClipFields({ title, ownerName: identity ? '' : guestName }, textHoldsSecret);
     if (!f.ok) out.push(...f.problems);
     return out;
-  }, [start, end, knownDuration, title]);
+  }, [start, end, knownDuration, title, guestName, identity]);
 
   // A preview started here holds the player at its end; closing the sheet lets go of it.
   useEffect(() => () => {
@@ -105,6 +107,10 @@ export function ClipSheet({
     onClose();
   };
 
+  // The signed-in maker's own profile name: the clip page shows the profile it reads from the
+  // relays anyway, so this is only the fallback for a key whose kind:0 cannot be read.
+  const myName = (identity?.profile?.display_name?.trim() || identity?.profile?.name?.trim() || '').slice(0, 80);
+
   const now = () => Math.floor(useApp.getState().positionSec);
   const setStartAt = (t: number) => { setStart(Math.max(0, t)); setFlash('start'); };
   const setEndAt = (t: number) => {
@@ -126,7 +132,7 @@ export function ClipSheet({
       endSec: end,
       title: title.trim(),
       visibility: 'public',
-      ownerName: identity?.profile?.name?.trim().slice(0, 80) ?? '',
+      ownerName: identity ? myName : guestName.trim(),
       snapshot: {
         episodeTitle: episode.title,
         showTitle: podcast.title ?? '',
@@ -210,6 +216,26 @@ export function ClipSheet({
                   data-clip-title
                 />
               </label>
+              {identity ? (
+                <p className="text-xs text-muted break-words" data-clip-by>
+                  Clipped by <bdi className="text-bone">{myName || 'your Nostr profile'}</bdi>
+                </p>
+              ) : (
+                <label className="flex flex-col gap-1">
+                  <span className="sr-only">Your name, optional</span>
+                  <input
+                    className="input min-h-11 text-base"
+                    placeholder="Your name (optional)"
+                    value={guestName}
+                    maxLength={CLIP_NAME_MAX + 20}
+                    onChange={(e) => setGuestName(e.target.value)}
+                    autoComplete="nickname"
+                    enterKeyHint="done"
+                    data-clip-name
+                  />
+                  <span className="text-xs text-muted">Shows as “Clipped by …”, not verified.</span>
+                </label>
+              )}
 
               <div className="grid grid-cols-2 gap-3">
                 <TimeBox

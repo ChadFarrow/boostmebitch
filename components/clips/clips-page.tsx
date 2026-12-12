@@ -1,11 +1,12 @@
 'use client';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { PodcastCover } from '@/components/podcast-cover';
 import { fetchClips } from '@/lib/community/clip-client';
 import { clipDisplayTitle, clipTimeLabel, type StoredClip } from '@/lib/community/clip-rules';
 import { CLIPS_CHANGED } from './episode-clips';
 import { MyClipsPage } from './my-clips-page';
+import { ClipMaker, useClipMakers } from './clip-maker';
 
 /**
  * The Podcasts tab's Clips page: NEW CLIPS, every public clip newest first, then MY
@@ -21,6 +22,7 @@ export function ClipsPage() {
     window.addEventListener(CLIPS_CHANGED, read);
     return () => { live = false; window.removeEventListener(CLIPS_CHANGED, read); };
   }, []);
+  const makers = useClipMakers(useMemo(() => (Array.isArray(recent) ? recent.map((c) => c.ownerPubkey) : []), [recent]));
   return (
     <div className="max-w-2xl flex flex-col gap-10 pt-6">
       <section data-recent-clips>
@@ -47,7 +49,11 @@ export function ClipsPage() {
                     <span className="text-xs text-muted truncate">
                       {c.snapshot.showTitle || c.snapshot.episodeTitle}
                       {' · '}<span className="font-mono">{clipTimeLabel(c.endSec - c.startSec)}</span>
-                      {c.ownerName ? <> · {c.ownerName}</> : null}
+                    </span>
+                    {/* Its own line, never in the truncated one above: a cut line would drop
+                        "(not verified)" and leave a typed name looking real. */}
+                    <span className="text-xs text-muted break-words">
+                      <ClipMaker clip={c} profiles={makers} />
                     </span>
                   </span>
                 </Link>

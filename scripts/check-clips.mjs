@@ -4,7 +4,7 @@
 import {
   validateClipDraft, validateClipPatch, clipTimeProblems, clipTimeLabel, clipDisplayTitle,
   clipProblemLine, clipIdFrom, foldLine, CLIP_ID_RE, CLIP_MAX_SEC, CLIP_TITLE_MAX,
-  transcriptOfRange, cueEnd,
+  transcriptOfRange, cueEnd, makerCredit,
 } from '../lib/community/clip-rules.ts';
 import { CLIPS_ON } from '../lib/clips-flag.ts';
 import { textHoldsSecret } from '../lib/nostr/npub-input.ts';
@@ -116,6 +116,20 @@ check('a cue that began before the clip is in', transcriptOfRange(cues, 8, 8.5) 
 check('a cue ending exactly at start is out', transcriptOfRange(cues, 4, 5) === 'two words');
 check('no cues gives empty', transcriptOfRange(null, 0, 10) === '' && transcriptOfRange([], 0, 10) === '');
 check('capped at CLIP_TRANSCRIPT_MAX', transcriptOfRange([{ startTime: 0, endTime: 9, text: 'x'.repeat(5000) }], 0, 5).length === 2000);
+
+// The "Clipped by" credit: the key's own profile wins over the typed name, a typed name alone
+// is NOT verified, and a profile with no name falls back to the typed one.
+{
+  const mc = (p, n) => JSON.stringify(makerCredit(p, n));
+  check('credit: profile name is verified', mc({ name: 'alice' }, '') === '{"name":"alice","verified":true}');
+  check('credit: display_name beats name', mc({ name: 'a', display_name: 'Alice A' }, '') === '{"name":"Alice A","verified":true}');
+  check('credit: the profile wins over a typed name (no "Chad" over a stranger\'s key)', mc({ name: 'bob' }, 'Chad') === '{"name":"bob","verified":true}');
+  check('credit: a typed name alone is not verified', mc(null, ' Chad ') === '{"name":"Chad","verified":false}');
+  check('credit: a profile with only spaces falls back to the typed name', mc({ name: '  ' }, 'Reed') === '{"name":"Reed","verified":false}');
+  check('credit: neither gives no credit', makerCredit(undefined, '') === null);
+  check('credit: a long profile name is cut', makerCredit({ name: 'x'.repeat(200) }, '').name.length === 80);
+  check('credit: a non-string name is ignored', mc({ name: 42 }, '') === 'null');
+}
 
 if (failed) {
   console.error(`check:clips — ${failed} failed`);
