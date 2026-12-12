@@ -302,7 +302,8 @@ t.ok('...with no profile link', await js(`!document.querySelector('[data-clip-ma
 const owner = (await (await fetch(`${APP}/api/clips/${id}`)).json()).clip.ownerPubkey;
 await js(`(() => { localStorage.setItem('bmb:profile4:' + ${JSON.stringify(owner)}, JSON.stringify({ t: Date.now(), v: { name: 'Cached Alice' } })); return true; })()`);
 await send('Page.navigate', { url: `${APP}/clip/${id}` });
-t.ok('with a kind:0, the page credits the profile name', await until(`(document.querySelector('[data-clip-maker="nostr"]')?.innerText ?? '').trim() === 'Clipped by Cached Alice'`, 20000), await text('[data-clip-credit]'));
+await until(`!!document.querySelector('[data-clip-page] h1')`, 30000); // a dev navigation can be slow
+t.ok('with a kind:0, the page credits the profile name', await until(`(document.querySelector('[data-clip-maker="nostr"]')?.innerText ?? '').trim() === 'Clipped by Cached Alice'`, 30000), await text('[data-clip-credit]'));
 const ml = await js(`(() => { const a = document.querySelector('[data-clip-maker-link]'); if (!a) return null; const r = a.getBoundingClientRect(); return { href: a.getAttribute('href'), w: r.width, h: r.height }; })()`);
 t.ok('...linked to /npub/<npub>', ml && /^\/npub\/npub1[0-9a-z]{58}$/.test(ml.href), JSON.stringify(ml));
 t.ok('...a link at least 24 x 24', ml && ml.w >= 24 && ml.h >= 24, JSON.stringify(ml));
@@ -332,6 +333,7 @@ await tap(clipsLink);
 t.ok('...and it opens /podcasts/clips', await until(`location.pathname === '/podcasts/clips'`, 10000));
 t.ok('New clips lists the clip, linked to its page', await until(`!!document.querySelector('[data-recent-clip="${id}"][href="/clip/${id}"]')`, 20000), await text('[data-recent-clips]'));
 t.ok('...with its credit', await until(`/Clipped by e2e maker \\(not verified\\)/.test(document.querySelector('[data-recent-clip="${id}"]')?.innerText ?? '')`, 30000), await text('[data-recent-clips]'));
+t.ok('...the whole credit is on the screen, "(not verified)" too (never cut off)', await js(`(() => { const m = document.querySelector('[data-recent-clip="${id}"] [data-clip-maker]'); if (!m) return false; const r = m.getBoundingClientRect(), row = m.closest('a').getBoundingClientRect(); return r.right <= row.right + 1 && r.width > 0; })()`));
 t.ok('My clips lists it too', await until(`!!document.querySelector('[data-my-clip="${id}"]')`, 20000), await text('[data-my-clips]'));
 t.ok('My clips no longer mentions link-only clips', !/link-only/i.test(await text('[data-my-clips]')));
 await shot('podcasts-clips');

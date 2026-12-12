@@ -6,7 +6,7 @@ import { fetchClips } from '@/lib/community/clip-client';
 import { clipDisplayTitle, clipTimeLabel, type StoredClip } from '@/lib/community/clip-rules';
 import { CLIPS_CHANGED } from './episode-clips';
 import { MyClipsPage } from './my-clips-page';
-import { ClipMakerSuffix, useClipMakers } from './clip-maker';
+import { ClipMaker, useClipMakers } from './clip-maker';
 
 /**
  * The Podcasts tab's Clips page: NEW CLIPS, every public clip newest first, then MY
@@ -49,7 +49,11 @@ export function ClipsPage() {
                     <span className="text-xs text-muted truncate">
                       {c.snapshot.showTitle || c.snapshot.episodeTitle}
                       {' · '}<span className="font-mono">{clipTimeLabel(c.endSec - c.startSec)}</span>
-                      <ClipMakerSuffix clip={c} profiles={makers} />
+                    </span>
+                    {/* Its own line, never in the truncated one above: a cut line would drop
+                        "(not verified)" and leave a typed name looking real. */}
+                    <span className="text-xs text-muted break-words">
+                      <ClipMaker clip={c} profiles={makers} />
                     </span>
                   </span>
                 </Link>
