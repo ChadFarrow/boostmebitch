@@ -27,6 +27,9 @@
 //      episode page offers the same tile while that episode is the one playing,
 //      and not while another one plays. Desktop 1280 and a 390 phone (CDP
 //      device emulation).
+//   7. With STREAMING SATS on, a link parks at its second even where autoplay
+//      is allowed: a link names the show, so it must never start the meter —
+//      the visitor's ▶ does.
 //
 // Everything the page asks for is answered here — the show, its episodes, a
 // silent WAV — so nothing reaches Podcast Index.
@@ -293,6 +296,24 @@ async function shareTiles(page, v) {
   t.ok('the episode page is still open', await js(onEpisodePage(EP2)));
 
   for (const v of VIEWS) await shareTiles(A.page, v);
+
+  console.log('\n7. Streaming sats ON: a link parks at its second and never starts the meter by itself');
+  // Autoplay is ALLOWED in this browser, so a parked item here is the guard,
+  // not the browser. Global switch on at 10 sats/min (`bmb:stream_on`,
+  // `bmb:stream_rate`); a link names the show, so it must not start spending.
+  await send('Emulation.setDeviceMetricsOverride', VIEWS[0].m);
+  await send('Emulation.setTouchEmulationEnabled', { enabled: false, maxTouchPoints: 0 });
+  await js(`localStorage.setItem('bmb:stream_on', '1'); localStorage.setItem('bmb:stream_rate', '10'); true`);
+  await send('Page.navigate', { url: link(EP2, 900) });
+  t.ok('EP2 is in the player', await until(`(() => { const a = document.querySelector('audio'); return !!(a && a.src.endsWith('e2e-audio-2.wav')); })()`, 20000), JSON.stringify(await audio(js)));
+  await wait(3000);
+  const a7 = await audio(js);
+  t.ok('…paused: the link did not autoplay', a7 && a7.paused, JSON.stringify(a7));
+  t.equal('the transport shows Play', await transport(js), 'Play');
+  t.ok('the mini-bar shows 15:00', (await barText(js)).includes('15:00'), await barText(js));
+  await js(`document.querySelector('${MINI_BAR} button[aria-label="Play"]').click()`);
+  t.ok('▶ plays from 15:00', await until(`(() => { const a = document.querySelector('audio'); return a && !a.paused && a.currentTime >= 900 && a.currentTime < 915; })()`, 10000), JSON.stringify(await audio(js)));
+  await js(`document.querySelector('${MINI_BAR} button[aria-label="Pause"]')?.click(); localStorage.removeItem('bmb:stream_on'); localStorage.removeItem('bmb:stream_rate'); true`);
 
   await A.close();
 }

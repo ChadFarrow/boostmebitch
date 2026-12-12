@@ -23,6 +23,7 @@ import type { Podcast } from '@/lib/types';
 import { NO_SELECTION, applyStoreView, backOr, currentEntryView, stepBackToOrigin, syncEntry, viewForEntry } from '@/lib/view-history';
 import type { HomeView } from '@/lib/view-history';
 import { EmuIcon, PlaylistIcon } from '@/components/icons';
+import { resolveStreamPlan } from '@/lib/v4v/streaming';
 
 /**
  * The three heavy surfaces this page can show but usually does not, split out
@@ -356,9 +357,21 @@ export function HomePage() {
       // STARTED while the link loaded (▶ on that revealed item, a live stream
       // `restoreLive` brought back playing) is a choice, and it stays.
       // StrictMode's double mount is settled by `cancelled`, not by this.
+      //
+      // **A link never starts SPENDING.** While streaming sats is on for this
+      // show (`resolveStreamPlan(...).ratePerMin > 0`, the per-show override
+      // or the global rate), playback pays the show's value block on a timer
+      // with no confirmation — and the show is whatever the link names, so
+      // anyone can post a link to a feed that pays them and have it start
+      // paying on open. It parks there instead, as a blocked autoplay does,
+      // and the visitor's ▶ is the press that starts the meter (security
+      // review of #898; `e2e:sharetime` step 7).
       if (startSec !== null && !useApp.getState().isPlaying) {
         const pod = useApp.getState().selectedPodcast ?? loaded.podcast;
-        if (pod) useApp.getState().play(ep, pod, startSec);
+        if (pod) {
+          if (resolveStreamPlan(pod).ratePerMin > 0) useApp.getState().cue(ep, pod, startSec);
+          else useApp.getState().play(ep, pod, startSec);
+        }
       }
     })().finally(() => { if (!cancelled) setUrlSettled(true); });
     return () => { cancelled = true; };
