@@ -183,7 +183,7 @@ t.equal('each box has two buttons (the time, ▶), no ±1s', await js(`[...docum
 if (!(await audio()).paused) { await tap(q('[data-clip-toggle]')); await until(`document.querySelector('audio').paused`, 5000); }
 await seekSheet(690);
 // A DOM click: in dev the Next "1 Issue" pill sits over the bottom-left −10 / −1 buttons.
-await js(`${q('[data-clip-sheet] button[aria-label="Back 1 seconds"]')}.click(); 1`);
+await js(`${q('[data-clip-sheet] button[aria-label="Back 1 second"]')}.click(); 1`);
 // The sheet's own clock reads the store, which follows the element at 1 Hz: wait for it.
 await until(`(${q('[data-clip-now]')}?.innerText ?? '').trim() === ${JSON.stringify(label(689))}`, 10000);
 await tap(q('[data-clip-set=start]'));
@@ -200,6 +200,14 @@ t.ok('the sheet is wholly on the screen', onScreen);
 // Every clip is public (Chad, 2026-12-12): no Public / Link only choice in the sheet.
 t.ok('the sheet has no Public / Link only choice', await js(`!document.querySelector('[data-clip-sheet] select') && !/Link only/i.test(${q('[data-clip-sheet]')}.innerText)`));
 await shot('clip-sheet');
+// BAB 456 has no transcript: on desktop the sheet stays one narrow column (PR #902 review:
+// the two-column grid drew a 1024 px sheet with an empty right half).
+await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+await wait(800);
+const narrow = await js(`(() => { const s = ${q('[data-clip-sheet]')}; return { w: Math.round(s.getBoundingClientRect().width), grid: getComputedStyle(s.firstElementChild.nextElementSibling ?? s).display }; })()`);
+t.ok('desktop with no transcript: the sheet stays narrow (512 px or less), no grid', narrow.w <= 512 && narrow.grid !== 'grid', JSON.stringify(narrow));
+await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
+await wait(800);
 
 // ---------------------------------------------------------------------------
 section('3. Refusals before any request');
@@ -404,6 +412,29 @@ if (await until(`!!(${playBtn})`, 30000)) {
   const inView = await js(`(() => { const ol = document.querySelector('[data-clip-transcript]'); const b = ol.getBoundingClientRect(); const r = document.querySelector('[data-clip-cue="${far}"]').getBoundingClientRect(); return r.top >= b.top - 1 && r.bottom <= b.bottom + 1; })()`);
   t.ok('the transcript rolls to the line playing now', inView);
   t.ok('...marked as playing', await js(`document.querySelector('[data-clip-cue="${far}"]').classList.contains('text-bolt')`));
+  // The player row is one centred group (Chad, 2026-12-12: spread edge to edge it looked
+  // "kind of out of place"): equal space left and right of it, every button 44 px or more.
+  const row = await js(`(() => { const bs = [...document.querySelectorAll('[data-clip-sheet] footer button')]; const f = document.querySelector('[data-clip-sheet] footer').getBoundingClientRect();
+    const l = bs[0].getBoundingClientRect().left - f.left, r = f.right - bs[bs.length - 1].getBoundingClientRect().right;
+    return { n: bs.length, small: bs.filter(b => { const x = b.getBoundingClientRect(); return x.width < 44 || x.height < 44; }).length, l: Math.round(l), r: Math.round(r) }; })()`);
+  t.ok('the player row is centred, 5 buttons of 44 px or more', row.n === 5 && row.small === 0 && Math.abs(row.l - row.r) <= 2, JSON.stringify(row));
+  // Desktop (Chad, 2026-12-12: "for desktop, does it need to be that narrow?"): a wide sheet,
+  // the form and the player on the left, the transcript the full height on the right.
+  await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+  await wait(800);
+  const wide = await js(`(() => { const r = (s) => document.querySelector(s).getBoundingClientRect();
+    const sheet = r('[data-clip-sheet]'), form = r('[data-clip-box=start]'), list = r('[data-clip-transcript]'), foot = r('[data-clip-sheet] footer');
+    return { w: Math.round(sheet.width), right: list.left >= form.right, under: foot.top >= form.bottom && foot.right <= list.left + 1,
+      tall: list.bottom - list.top > sheet.height * 0.6, inside: sheet.left >= 0 && sheet.right <= innerWidth && sheet.bottom <= innerHeight,
+      sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth }; })()`);
+  t.ok('desktop: the sheet is 900 px wide or more, the transcript beside the form, the player under it', wide.w >= 900 && wide.right && wide.under && wide.tall && wide.inside && wide.sw === wide.cw, JSON.stringify(wide));
+  if (SHOTS) {
+    const { writeFileSync } = await import('node:fs');
+    const r = await send('Page.captureScreenshot', { format: 'png' });
+    writeFileSync(`${SHOTS}/clip-sheet-desktop.png`, Buffer.from(r.result?.data ?? r.data, 'base64'));
+  }
+  await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
+  await wait(800);
 } else {
   t.fail('the candr episode loads', 'no PLAY button');
 }
