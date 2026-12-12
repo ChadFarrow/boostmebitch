@@ -31,7 +31,8 @@ import {
   STREAM_RATE_MAX_PER_MIN,
 } from './v4v/stream-ledger';
 import { coerceProfileMetadata } from './nostr/profile-metadata';
-import { parseSparkMark, type SparkDeviceMark } from './nostr/spark-backup-state';
+import { parsePodrollCache, type PodrollCache } from './podroll-recs';
+import { formatSparkBackupRecord, parseSparkBackupRecord, parseSparkMark, type SparkBackupRecord, type SparkDeviceMark } from './nostr/spark-backup-state';
 import { isPlaybackLogLine, PLAYBACK_LOG_CAP } from './playback-log-line';
 import { createObservable } from './pubsub';
 import { readHoldSnapshot, holdSnapshotFresh, MAX_SAVED_ROWS, type IrcHoldSnapshot } from './irc/protocol';
@@ -112,10 +113,11 @@ const KEYS = {
   sectionCollapsed: 'bmb:sect_collapsed', // string[] of COLLAPSED section keys: <FeedSection>'s 'npub:sent' / 'npub:recv', and <NpubPlaylists>' 'npub:playlists'. Same sense and same reasoning as favCollapsed below — a section this device has never seen must default to VISIBLE. A device SETTING, not a cache: deliberately absent from EVICTABLE_PREFIXES.
   playlistDraftPrefix: 'bmb:playlist_draft', // + ':<npub>' (new playlist), ':<npub>:<id>' (editing that playlist), ':<npub>:new-<id>' (a further unpublished draft, started from the player's "+ PLAYLIST") and ':guest' (a new playlist made signed out, MOVED to the account at sign-in) — the community-playlist maker's unsent draft, with the song labels. A user's unsent WORK, so a setting: deliberately absent from EVICTABLE_PREFIXES.
   favView: 'bmb:fav_view',            // JSON {tab,sort,split} — the /favorites control row. A device SETTING, not a cache: deliberately absent from EVICTABLE_PREFIXES. (Replaced 'bmb:fav_panel_open', which described a home-page panel that no longer exists; stale values there are inert.)
-  newMarksPrefix: 'bmb:newmarks',     // + ':<npub>' — `{ checkedAt, marks: { [podcastGuid]: datePublished }, rows, uncovered, failed }`: the "new episodes" list on /favorites AND what this device has already shown you of it. The rows are the persisted thing and the marks describe them — holding the rows in React state alone made the CHECK consume the list rather than the reader. Seconds, because that is the unit Podcast Index's `since` takes back. A user-facing READ MARKER, not a cache — nothing on any wire records what this device showed somebody — so deliberately absent from EVICTABLE_PREFIXES, same class as bmb:listen_queue and bmb:ep_order. Evicting it does not cost a refetch, it re-announces a week of episodes as new. Pruned to the current favorites on every write (lib/util.ts `pruneMarks`).
+  newMarksPrefix: 'bmb:newmarks',     // + ':<npub>' — `{ checkedAt, marks: { [podcastGuid]: datePublished }, rows, uncovered, failed }`: the "new episodes" list on /podcasts (/new in layout E, /favorites before it) AND what this device has already shown you of it. The rows are the persisted thing and the marks describe them — holding the rows in React state alone made the CHECK consume the list rather than the reader. Seconds, because that is the unit Podcast Index's `since` takes back. A user-facing READ MARKER, not a cache — nothing on any wire records what this device showed somebody — so deliberately absent from EVICTABLE_PREFIXES, same class as bmb:listen_queue and bmb:ep_order. Evicting it does not cost a refetch, it re-announces a week of episodes as new. Pruned to the current favorites on every write (lib/util.ts `pruneMarks`).
   artistFollowsPrefix: 'bmb:artists', // + ':<npub>' — `{ [feedGuid]: { feedGuid, feedUrl, title, addedAt } }`: artists followed with ♡ ARTIST on an album page, for NEW MUSIC. ON THIS DEVICE ONLY and on purpose: never on the shared kind:10333 list until cross-app artist favorites are decided (owner, 2026-11-15) — see `ArtistFollow` in lib/new-music.ts. A user DECISION, not a cache, so deliberately absent from EVICTABLE_PREFIXES.
   deviceFavoritesPrefix: 'bmb:devfavs', // + ':<npub>' — `{ [feedUrlKey]: { feedUrl, title, author, image, medium, addedAt } }`: playlists favorited ON THIS DEVICE (until PI lists them) because Podcast Index does not hold them, so no guid can go on the shared kind:10333 list (Chad, 2026-11-29). Moved to the real favorites by `<FavHeart>` once PI answers with a record — see `DeviceFavorite` in lib/types.ts. A user DECISION, not a cache, so deliberately absent from EVICTABLE_PREFIXES.
-  newMusicPrefix: 'bmb:newmusic',     // + ':<npub>' — `{ checkedAt, seen: { [publisherGuid]: albumKey[] }, checked, rows, dismissed, uncovered, makers }`: the "new music" list on /favorites (new albums from favorited PUBLISHER feeds) AND which albums this device has seen each artist list. `makers` names the publisher feeds that list only playlists — a playlist maker's, never an artist's (lib/new-music.ts `splitListing`). A user-facing READ MARKER like bmb:newmarks, not a cache, so deliberately absent from EVICTABLE_PREFIXES: evicting it makes every artist a first look again and drops the list the reader has not read. Pruned to the current publisher favorites on every pass (lib/new-music.ts `pruneNewMusic`).
+  newMusicPrefix: 'bmb:newmusic',     // + ':<npub>' — `{ checkedAt, seen: { [publisherGuid]: albumKey[] }, checked, rows, dismissed, uncovered, makers }`: the "new music" list on /music/for-you (/new in layout E, /favorites before it) (new albums from favorited PUBLISHER feeds) AND which albums this device has seen each artist list. `makers` names the publisher feeds that list only playlists — a playlist maker's, never an artist's (lib/new-music.ts `splitListing`). A user-facing READ MARKER like bmb:newmarks, not a cache, so deliberately absent from EVICTABLE_PREFIXES: evicting it makes every artist a first look again and drops the list the reader has not read. Pruned to the current publisher favorites on every pass (lib/new-music.ts `pruneNewMusic`).
+  newSeenPrefix: 'bmb:new_seen',      // + ':<npub>' — `{ episodes: epKey[], music: albumKey[] }`: the New rows this device has SHOWN — episodes on /podcasts, music on /music/for-you (one page, /new, in layout E) — so each tab's number counts only the rows that came after the last look (Chad, 2026-12-07: "When I click the new tab can the notification clear?"). The halves are the two RECORDS, not the two pages: since PR 3b For you also paints the new tracks of saved albums, which are bmb:newmarks rows, so their marks sit in `episodes` with Podcasts' (a mark lives with the record that stores its row). Each page writes only the rows it paints, while it is open, against EVERY stored key of each half (lib/tabs.ts `nextSeenRecord`), and only the keys of rows still stored (lib/tabs.ts `nextNewSeen`), so the two row caps bound it. Its own key, not a field of bmb:newmarks or bmb:newmusic: a pass read-modify-writes those, and a pass that started before the visit would write the marks away. A READ MARKER like those two, so deliberately absent from EVICTABLE_PREFIXES: evicting it puts the number back over rows the reader has already looked at.
   listenQueuePrefix: 'bmb:listen_queue', // + ':<npub>' — the "Up Next" cross-show listen queue. An ORDERED ARRAY, never a keyed object: the order IS the data. A user DECISION, not a network-regenerable cache — deliberately absent from EVICTABLE_PREFIXES, same class as bmb:ep_order and bmb:list_unlock. Items are trimmed at ENQUEUE (lib/util.ts `trimForQueue`) and capped at LISTEN_QUEUE_CAP. No migration from any global key: there has never been one.
   favoritesPrefix: 'bmb:favorites',
   favoriteEpisodesPrefix: 'bmb:favepisodes', // + ':<npub>' — favorited episodes, keyed by item guid
@@ -126,6 +128,7 @@ const KEYS = {
   podcastMetaPrefix: 'bmb:pmeta',     // /api/by-guid result, keyed by guid
   episodeMetaPrefix: 'bmb:epmeta',    // /api/episode-by-guid result, keyed by '<feedGuid>:<itemGuid>'
   feedNotesPrefix: 'bmb:feed',        // last DiscoveredNote[] per feed surface
+  podrollRecsPrefix: 'bmb:podrecs',   // + ':<npub>' — `{ v: 1, sources: { [savedShowGuid]: { at, items: PodrollRef[] } } }`: Podcasts › Recommended's copy of each saved show's <podcast:podroll>, read by /api/podrolls (lib/podroll-recs.ts). A CACHE, so it is in EVICTABLE_PREFIXES: evicting it costs one feed read per saved show on the next visit, nothing else. One entry per SHOW with its own date, so the daily refresh and a new favorite read only the shows that need it. A show that could not be read is never written (unread is not empty).
   socialThreadPrefix: 'bmb:social',   // last DiscoveredNote[] per podcast:socialInteract URI
   playbackLogPrefix: 'bmb:plog',      // string[] — the last PLAYBACK_LOG_CAP lines of lib/playback-log.ts, one key (`bmb:plog:device`). DEVICE-wide. A DIAGNOSTIC, so it is the FIRST namespace EVICTABLE_PREFIXES drops: losing it costs a bug report some detail and nothing else.
   boostsPrefix: 'bmb:boosts',         // sent-boost log, keyed by npub or 'guest'
@@ -142,6 +145,7 @@ const KEYS = {
   favPrivatePlainPrefix: 'bmb:fav_private_plain', // + ':<npub>' — `{ content, plaintext }`: the private half of this account's kind:10333 as this device last opened or wrote it. Reused only for a `content` byte-identical to the one on the wire, so an unchanged list asks the signer nothing on the next load. A CACHE: evicting it costs one decrypt, so it is in EVICTABLE_PREFIXES.
   sparkOptOutPrefix: 'bmb:spark:opted_out', // + ':<npub>' — set when THAT account explicitly disconnects Spark or replaces a CONNECTED Spark with another rail; suppresses auto-restore on its next login. Never set when Spark wasn't connected (connecting NWC/WebLN on a Spark-less device must not block a later restore). Cleared by every Spark connect path. The account's BACKUP now carries the same word as `["status","retired"]` (#736), and the newer of the two wins — see `sparkMarkAtPrefix` and lib/nostr/spark-backup-state.ts.
   sparkMarkAtPrefix: 'bmb:spark:mark_at', // + ':<npub>' — WHEN `bmb:spark:opted_out:<npub>` was last written (ms), so the sign-in can tell whether the backup's retired tag or this device's mark is newer (#736). A separate key so the mark itself stays '1'/'0' and a build from before this rule still reads it. Absent = a mark written before the time was kept; see `markTime` in lib/nostr/spark-backup-state.ts for what that is worth. Not a cache: deliberately absent from EVICTABLE_PREFIXES.
+  sparkBackupPrefix: 'bmb:spark:backup', // + ':<npub>' — `<eventId>:<sha256 of content>` of the Spark backup this device's wallet came from or wrote. Never the content. It is how a disconnect knows the backup on the relays is THIS wallet before it tags it retired: a wallet replaced elsewhere since is not ours to retire (#736). Not a cache: deliberately absent from EVICTABLE_PREFIXES.
   // NOTE: the bare `bmb:spark:opted_out` (no npub suffix) is a DEAD key from
   // the pre-per-npub code. It is deliberately never read or written — see the
   // long note in sparkOptOut.get. It still sits in the localStorage of anyone
@@ -184,6 +188,8 @@ const KEYS = {
   boostAllDefault: 'bmb:boost_all_default', // boost-all, PER TRACK
   zapDefault: 'bmb:zap_default',            // the note card's zap dialog
   deleteAfterPlay: 'bmb:dl_delete_played', // '1' when a podcast episode's download is deleted once it plays to the end; absent = keep (the default). A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
+  newBadgeOff: 'bmb:new_badge_off', // '1' when the top-right menu's "New count on the tab" switch is OFF on this device: the New tab shows no number, and the app does not run the New checks when it opens (New's own check still runs when New opens). Absent = ON (the default, Chad 2026-12-05). A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES, as bmb:spam_fold.
+  whatsNew: 'bmb:whats_new', // the id of the newest "What's new" entry (lib/whats-new.ts) this device has seen and closed, or stamped on a first visit. DEVICE-wide, not per-npub: the note is about the app, not an account. A READ MARKER, not a cache — deliberately absent from EVICTABLE_PREFIXES: evicting it shows the note again.
   spamFold: 'bmb:spam_fold', // '1' when the "Hide likely spam" switch is OFF on this device, so a reply the spam rule marks is folded behind "N replies hidden as likely spam · SHOW"; absent = hidden, no fold (the default, Chad 2026-11-29). A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
   gifMotion: 'bmb:gif_motion', // '1' when the GIF picker plays its GIFs although Reduce Motion is on (its "Play anyway"); absent = still pictures under Reduce Motion (the default). A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
   resume: 'bmb:resume',               // Record<resumeKey, ResumeEntry> — where each unfinished podcast episode was left, capped at RESUME_CAP newest. DEVICE-wide, not per-npub. Not a cache: nothing can rebuild it, so deliberately absent from EVICTABLE_PREFIXES.
@@ -240,6 +246,14 @@ export interface AmberParkedResult {
   /** The raw string Amber returned. NOT validated here. */
   value: string;
   ts: number;
+}
+
+/** `bmb:new_seen:<npub>` — the keys of the New rows this device has shown on
+ *  /podcasts (`epKey`, NEW EPISODES) and /music/for-you (`rowKey`, NEW MUSIC). Two lists, because
+ *  an episode guid is free text from a feed and could spell an album key. */
+export interface NewSeen {
+  episodes: string[];
+  music: string[];
 }
 
 export type RailPref = 'nwc' | 'spark' | 'webln';
@@ -386,6 +400,13 @@ function coerceArtistFollows(raw: unknown): Record<string, ArtistFollow> {
   return out;
 }
 const artistFollowsChanged = createObservable();
+/** The two NEW lists — the New tab's badge counts them (`lib/use-new-counts.ts`). Notified
+ *  from the setters, so every writer is covered: a check pass, ✕, CLEAR, and the
+ *  DOWNLOAD + QUEUE ALL run in `lib/new-episodes-batch.ts`. */
+const newEpisodeMarksChanged = createObservable();
+const newMusicChanged = createObservable();
+/** `bmb:new_seen` — notified from its setter, so a tab's number goes the moment its page marks the rows seen. */
+const newSeenChanged = createObservable();
 
 /** Playlists favorited on this device until PI lists them. Read and written per ENTRY, like
  *  the artist follows: one bad entry must not drop the rest. Keyed by
@@ -490,6 +511,8 @@ const EVICTABLE_PREFIXES = [
   KEYS.playbackLogPrefix,
   KEYS.socialThreadPrefix,
   KEYS.feedNotesPrefix,
+  // One feed read per saved show to rebuild, so after the note caches.
+  KEYS.podrollRecsPrefix,
   KEYS.profilePrefix,
   KEYS.podcastMetaPrefix,
   KEYS.episodeMetaPrefix,
@@ -890,16 +913,19 @@ function collapsedKeys(key: string) {
  * from a background tab of www: "stop the 3369/33369 events for now").
  *
  * `NEXT_PUBLIC_STREAM_RECEIPTS=1` at BUILD time brings the feature back as it
- * was. Written as the literal `process.env.NEXT_PUBLIC_…` so Next inlines it
- * into the browser bundle. This is the ONE switch: nothing else needs to change.
+ * was: the switches in "Posting to Nostr" and the wallet's Streaming screen,
+ * and the publishing behind them. Written as the literal
+ * `process.env.NEXT_PUBLIC_…` so Next inlines it into the browser bundle.
+ * This is the ONE switch: nothing else needs to change.
  *
  * While parked, `streamReceipts.get()` and `streamSummaries.get()` answer
  * `false`. Every publish path reads them first (the receipt and the summary
  * queue in `lib/v4v/streaming.ts`, the summary flush in
  * `lib/nostr/value-playback.ts`), so nothing is signed or published, also for a
- * listener who opted in before the park. The stored opt-ins (`bmb:stream_receipts`,
- * `bmb:stream_summaries`) are kept as they are; only the reads ignore them.
- * The streaming payments themselves do not read these accessors.
+ * listener who opted in before the park. The stored opt-ins
+ * (`bmb:stream_receipts`, `bmb:stream_summaries`) are KEPT as they are; only the
+ * reads ignore them (Chad, 2026-12-12: "keep the stored choices, remove the
+ * clean-up"). A build that offers the feature again reads them back as stored.
  */
 export const STREAM_RECEIPTS_OFFERED: boolean = process.env.NEXT_PUBLIC_STREAM_RECEIPTS === '1';
 
@@ -1189,6 +1215,21 @@ export const storage = {
     clear: (npub: string | null | undefined) => writeSparkMark(npub, { out: false, at: Date.now() }),
     /** Record the BACKUP's word as this device's, at the backup's own time. */
     adopt: (npub: string | null | undefined, mark: SparkDeviceMark) => writeSparkMark(npub, mark),
+  },
+
+  /**
+   * Which Spark backup this device's wallet came from or wrote (#736): its
+   * event id and the SHA-256 of its content, never the content. A disconnect
+   * tags the backup retired only when the backup on the relays is this one
+   * (`sparkRestampVerdict`), so a wallet the user replaced on another device or
+   * in OnlyBoosts since is never retired from here.
+   */
+  sparkBackup: {
+    get: (npub: string | null | undefined): SparkBackupRecord | null =>
+      parseSparkBackupRecord(safeGet(identityKey(KEYS.sparkBackupPrefix, npub))),
+    set: (npub: string | null | undefined, rec: SparkBackupRecord) =>
+      safeSet(identityKey(KEYS.sparkBackupPrefix, npub), formatSparkBackupRecord(rec)),
+    clear: (npub: string | null | undefined) => safeRemove(identityKey(KEYS.sparkBackupPrefix, npub)),
   },
 
   /** Per-npub opt-in flag: '1' when the user wants their NWC connection
@@ -1739,6 +1780,37 @@ export const storage = {
     },
   },
 
+  /** The top-right menu's "New count on the tab" switch, stored INVERTED:
+   *  `true` means the switch is OFF — the New tab shows no number and the app
+   *  does not check for new episodes and albums when it opens (`<NewCheckOnOpen>`).
+   *  Absent = on (the default, Chad 2026-12-05); on removes the key. Read
+   *  through the store's `newBadge`. Returns whether it reached disk. See
+   *  docs/storage.md. */
+  newBadgeOff: {
+    get: (): boolean => safeGet(KEYS.newBadgeOff) === '1',
+    set: (v: boolean): boolean => {
+      if (v) return safeSet(KEYS.newBadgeOff, '1');
+      safeRemove(KEYS.newBadgeOff);
+      return true;
+    },
+  },
+  /** The id of the newest "What's new" entry this device has seen
+   *  (`lib/whats-new.ts`, `<WhatsNew>`). Null when absent: a first visit, or a
+   *  device from before the note existed — `hasPastUse` tells the two apart.
+   *  `set` returns whether it reached disk. See docs/storage.md. */
+  whatsNew: {
+    get: (): string | null => safeGet(KEYS.whatsNew),
+    set: (id: string): boolean => safeSet(KEYS.whatsNew, id),
+  },
+  /** Whether this device used the app before: true when storage holds any
+   *  `bmb:*` key that is a setting or a record, not a cache or the
+   *  diagnostic log (`EVICTABLE_PREFIXES`), and not `bmb:whats_new` itself.
+   *  A first visit writes only caches in its first seconds (measured
+   *  2026-12-12: `bmb:plog:device`, `bmb:feed:global`, `bmb:pmeta:*`,
+   *  `bmb:epmeta:*`, `bmb:profile4:*`), so a cache key proves nothing about a
+   *  PAST visit. Used by the "What's new" note only. */
+  hasPastUse: (): boolean =>
+    rawKeys().some((k) => k.startsWith('bmb:') && k !== KEYS.whatsNew && !isEvictableKey(k)),
   /** The top-right menu's "Hide likely spam" switch, stored INVERTED: `true`
    *  means the switch is OFF and a reply the spam rule marks is folded behind
    *  "N replies hidden as likely spam · SHOW" (`<NoteCard>`). Absent = hidden,
@@ -2614,8 +2686,8 @@ export const storage = {
      *  session and are gone on the next load, so the same episodes come back
      *  announced as new. That presents as the feature being broken, never as a
      *  storage fault — the same contract `favorites` and `listenQueue` carry. */
-    set: (npub: string | null | undefined, v: NewEpisodeMarks): boolean =>
-      safeSet(
+    set: (npub: string | null | undefined, v: NewEpisodeMarks): boolean => {
+      const ok = safeSet(
         identityKey(KEYS.newMarksPrefix, npub),
         // TRIMMED here rather than at the caller, so every writer gets it.
         // `description` on a Podcast Index record is routinely a kilobyte of
@@ -2625,7 +2697,30 @@ export const storage = {
         JSON.stringify(
           v.rows ? { ...v, rows: v.rows.slice(0, FAV_NEW_CAP).map(trimForQueue) } : v,
         ),
-      ),
+      );
+      newEpisodeMarksChanged.notify();
+      return ok;
+    },
+    subscribe: (fn: () => void) => newEpisodeMarksChanged.subscribe(fn),
+  },
+
+  /**
+   * Podcasts › Recommended's podroll copy, per account (`bmb:podrecs`). Read
+   * through `parsePodrollCache`, which checks it as it checks an answer: a bad
+   * entry is dropped, never trusted. `set` returns whether it reached disk.
+   */
+  podrollRecs: {
+    get: (npub: string | null | undefined): PodrollCache | null => {
+      const raw = safeGet(identityKey(KEYS.podrollRecsPrefix, npub));
+      if (!raw) return null;
+      try {
+        return parsePodrollCache(JSON.parse(raw));
+      } catch {
+        return null;
+      }
+    },
+    set: (npub: string | null | undefined, v: PodrollCache): boolean =>
+      safeSet(identityKey(KEYS.podrollRecsPrefix, npub), JSON.stringify(v)),
   },
 
   /**
@@ -2686,15 +2781,54 @@ export const storage = {
      *  artist's whole listing then counts as a first look again. Rows are
      *  written through `coerceNewMusicRow`, so a full `Podcast` handed in
      *  (description, value block, podroll) never reaches this key. */
-    set: (npub: string | null | undefined, v: NewMusicRecord): boolean =>
-      safeSet(
+    set: (npub: string | null | undefined, v: NewMusicRecord): boolean => {
+      const ok = safeSet(
         identityKey(KEYS.newMusicPrefix, npub),
         JSON.stringify({
           ...v,
           rows: v.rows.slice(0, NEW_MUSIC_CAP).map(coerceNewMusicRow).filter(Boolean),
           dismissed: v.dismissed ? capKeys(v.dismissed, NEW_MUSIC_DISMISSED_CAP) : undefined,
         }),
-      ),
+      );
+      newMusicChanged.notify();
+      return ok;
+    },
+    subscribe: (fn: () => void) => newMusicChanged.subscribe(fn),
+  },
+
+  /**
+   * The New rows this device has SHOWN on /podcasts and /music/for-you — see `bmb:new_seen` in KEYS.
+   * The New tab's number is the painted rows less these (`lib/use-new-counts.ts`).
+   * Read per entry and capped at the row caps, so a tampered value cannot grow
+   * past what the lists can hold; a bad value reads as nothing seen, which
+   * shows the number again and loses nothing.
+   */
+  newSeen: {
+    get: (npub: string | null | undefined): NewSeen => {
+      const empty: NewSeen = { episodes: [], music: [] };
+      const raw = safeGet(identityKey(KEYS.newSeenPrefix, npub));
+      if (!raw) return empty;
+      try {
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return empty;
+        const keys = (v: unknown, cap: number) =>
+          Array.isArray(v) ? v.filter((k): k is string => typeof k === 'string' && k.length > 0).slice(-cap) : [];
+        return { episodes: keys(parsed.episodes, FAV_NEW_CAP), music: keys(parsed.music, NEW_MUSIC_CAP) };
+      } catch {
+        return empty;
+      }
+    },
+    /** Returns whether the value reached disk. A mark held only in memory
+     *  brings the number back on the next load, over rows already looked at. */
+    set: (npub: string | null | undefined, v: NewSeen): boolean => {
+      const ok = safeSet(
+        identityKey(KEYS.newSeenPrefix, npub),
+        JSON.stringify({ episodes: v.episodes.slice(-FAV_NEW_CAP), music: v.music.slice(-NEW_MUSIC_CAP) }),
+      );
+      newSeenChanged.notify();
+      return ok;
+    },
+    subscribe: (fn: () => void) => newSeenChanged.subscribe(fn),
   },
 
   /** Artists followed on THIS device (♡ ARTIST) — see `bmb:artists` in KEYS.

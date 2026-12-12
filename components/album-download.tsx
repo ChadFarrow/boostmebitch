@@ -4,6 +4,7 @@ import type { Episode, Podcast } from '@/lib/types';
 import { fmtBytes } from '@/lib/format';
 import { downloadManager } from '@/lib/downloads/download-manager';
 import { useDownloadsVersion } from '@/lib/downloads/use-downloads';
+import { NoSpaceLink } from './no-space-link';
 
 /**
  * DOWNLOAD ALBUM: every track of a music album in one decision.
@@ -25,11 +26,11 @@ import { useDownloadsVersion } from '@/lib/downloads/use-downloads';
  *   one-at-a-time queue as its own row's button, so nothing here can starve the
  *   episode playing right now.
  *
- * **Albums only — `music`, never a playlist and never a podcast.** An album is a
- * bounded, finished set that someone plausibly wants whole. A `musicL` playlist
- * is paged, so "the whole thing" is not known to this screen, and its tracks
- * live in other feeds. A podcast feed can be hundreds of episodes at ~160 MB
- * each, where "download everything" is a way to fill a phone.
+ * **Albums only — `music`, never a podcast.** An album is a bounded, finished
+ * set that someone plausibly wants whole. A podcast feed can be hundreds of
+ * episodes at ~160 MB each, where "download everything" is a way to fill a
+ * phone. A `musicL` playlist has its own control, `<PlaylistDownload>`, because
+ * it is paged and its tracks live in other feeds.
  *
  * **STOP is not CANCEL, and the two words stay apart.** CANCEL answers the
  * question and nothing has been spent. STOP halts downloads in progress and
@@ -66,9 +67,11 @@ export function AlbumDownload({ episodes, podcast }: { episodes: Episode[]; podc
     .filter((s) => s.status === 'error');
 
   const failure = failed.length > 0 && (
-    <p role="alert" className="basis-full text-[11px] leading-tight text-red-400">
+    <p role="alert" className="basis-full text-[11px] leading-tight text-stop">
       {failed.length === 1 ? '1 track' : `${failed.length} tracks`} could not download
       {failed[0].error ? `: ${failed[0].error}` : '.'}
+      {/* From the typed reason, never the words: the way to make room. */}
+      {failed[0].reason === 'no-space' && <> <NoSpaceLink /></>}
     </p>
   );
 
@@ -125,9 +128,9 @@ export function AlbumDownload({ episodes, podcast }: { episodes: Episode[]; podc
           onClick={async () => {
             setConfirming(false);
             const r = await downloadManager.downloadAlbum(episodes, podcast);
-            if (r === 'no-room') {
-              setRefused(`Not enough space for this album${sizeText ? ` (${sizeText})` : ''} — remove a download to make room.`);
-            }
+            // The same sentence, numbers and way out as every other refusal
+            // for space (`noSpaceMessage`), for the tracks this press fetches.
+            if (r === 'no-room') setRefused(await downloadManager.noSpaceText(plan.knownBytes, 'tracks'));
           }}
         >
           DOWNLOAD
@@ -157,7 +160,7 @@ export function AlbumDownload({ episodes, podcast }: { episodes: Episode[]; podc
         {sizeText && <span className="tabular-nums opacity-70">{sizeText}</span>}
       </button>
       {refused && (
-        <p role="alert" className="basis-full text-[11px] leading-tight text-red-400">{refused}</p>
+        <p role="alert" className="basis-full text-[11px] leading-tight text-stop">{refused} <NoSpaceLink /></p>
       )}
       {failure}
     </span>

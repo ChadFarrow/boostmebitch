@@ -630,7 +630,14 @@ console.log('\n--- 5. A REAL NIP-46 bunker: after "ask me again instead", no col
   await pressLoad();
   await wait(1500);
   check('while the signer is asked, the button waits', await loadButton(), waiting);
-  check('...and the way back is in the same open menu', /ask me again instead/i.test(await accountMenuText() ?? ''), true);
+  // The way back ("ask me again instead") is one row down since the menu
+  // cleanup: the "Keys & private lists" row shows in this same open menu, and
+  // its value says the lists now open by themselves (e2e:accountmenu §5
+  // presses it). The row only, so the notice above stays on screen.
+  check('...and the way back is in the same open menu', await js(`(() => {
+    const m = [...document.querySelectorAll('[role="menu"]')].find((el) => /sign out/i.test(el.innerText || ''));
+    return m?.querySelector('[data-menu-row="keys"] [data-row-value]')?.textContent ?? null;
+  })()`), 'Private lists open by themselves');
   check('...and the signer was asked once', decryptsSeen(), 1);
   await js(`[...document.querySelectorAll('button[aria-haspopup="menu"]')].find((b) => /^Account:/.test(b.getAttribute('aria-label') || '')).click()`);
   await wait(300);

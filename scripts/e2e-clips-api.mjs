@@ -1,0 +1,197 @@
+// e2e for the listener-clip API (/api/clips), over HTTP only (imports nothing from the app).
+//
+// Needs a dev server started with, on the command line (never in .env.local):
+//   COMMUNITY_DB_URL=postgres://postgres:test@localhost:54329/postgres
+//   ADMIN_NPUBS=<ADMIN_NPUB printed below> NEXT_PUBLIC_CLIPS=on NEXT_PUBLIC_COMMUNITY_PLAYLISTS=on \
+//   npm run dev -- -p 3123
+// (the playlists switch for its admin route, which the ban case uses; the PI key from
+// .env.local, because every saved clip is checked against Podcast Index)
+// and the schema applied (`COMMUNITY_DB_URL=… npm run community:schema`). APP_URL overrides
+// the server, on this machine only (scripts/local-target.mjs). It signs NIP-98 headers the
+// way the browser does. Prints `ok`/`FAIL` lines; exits non-zero on any FAIL. Clips it makes
+// are deleted (a delete keeps the row: `/clip/<id>` must answer 410 forever).
+// `--off` runs only the switch-OFF half: start the server WITHOUT NEXT_PUBLIC_CLIPS=on.
+import { randomBytes } from 'node:crypto';
+import { finalizeEvent } from 'nostr-tools/pure';
+import { getToken } from 'nostr-tools/nip98';
+import { npubEncode, nsecEncode } from 'nostr-tools/nip19';
+import { getPublicKey } from 'nostr-tools/pure';
+import { localAppUrl } from './local-target.mjs';
+
+const APP = localAppUrl('http://localhost:3123');
+// TEST-ONLY admin key (the same public, valueless key as e2e:communityapi).
+const ADMIN_SK = Uint8Array.from(Buffer.from('07'.repeat(32), 'hex'));
+
+let fails = 0;
+const check = (label, cond, detail = '') => {
+  console.log(`  ${cond ? 'ok  ' : 'FAIL'} ${label}`);
+  if (!cond) { fails++; if (detail) console.log(`         ${detail}`); }
+  return !!cond;
+};
+const show = (r) => `status ${r.status} body ${JSON.stringify(r.body)}`;
+const newKey = () => Uint8Array.from(randomBytes(32));
+let sent = 0;
+// A fresh second octet per run: the limits are per IP for a minute, so a rerun inside that
+// minute on the same addresses read 429 for every write.
+const IP_RUN = 20 + (randomBytes(1)[0] % 200);
+const nextIp = () => `10.${IP_RUN}.${Math.floor(sent++ / 5) % 250}.${Math.floor(sent / 1250) + 1}`;
+
+async function call(method, path, { sk, body } = {}) {
+  const h = { 'x-real-ip': nextIp() };
+  if (body !== undefined) h['content-type'] = 'application/json';
+  if (sk) h.authorization = await getToken(`${APP}${path.split('?')[0]}`, method, (e) => finalizeEvent(e, sk), true, body);
+  let res;
+  try {
+    res = await fetch(`${APP}${path}`, { method, headers: h, body: body === undefined ? undefined : JSON.stringify(body) });
+  } catch (e) {
+    return { status: 0, body: { error: String(e) } };
+  }
+  return { status: res.status, body: await res.json().catch(() => null), headers: res.headers };
+}
+
+// A real episode: the server checks every saved clip against Podcast Index (Bowl After Bowl 456),
+// so the dev server needs the PI key. The snapshot and enclosure here are a SPOOF on purpose:
+// what the server stores must be Podcast Index's, never these.
+const FEED = '2d418249-453a-5714-8abc-5b657570b641';
+const ITEM = 'https://bowlafterbowl.com/episodes/episode-456/';
+const draft = (o = {}) => ({
+  feedGuid: FEED, itemGuid: ITEM, enclosureUrl: 'https://cdn.example.com/other-show.mp3',
+  durationSec: 3600, startSec: 61, endSec: 95.5, title: 'e2e clip', visibility: 'public', ownerName: 'e2e',
+  snapshot: { episodeTitle: 'Words the show never said', showTitle: 'Not this show', transcript: 'a made-up quote' },
+  ...o,
+});
+
+if (process.argv.includes('--off')) {
+  console.log(`switch OFF half against ${APP}`);
+  const sk = newKey();
+  for (const [m, p, body] of [
+    ['GET', `/api/clips?item=x`], ['POST', '/api/clips', { draft: draft() }],
+    ['GET', '/api/clips/abcdefghij'], ['PUT', '/api/clips/abcdefghij', { patch: {} }], ['DELETE', '/api/clips/abcdefghij'],
+  ]) {
+    const r = await call(m, p, { sk, body });
+    check(`${m} ${p} → 404 with the switch off`, r.status === 404, show(r));
+  }
+  const page = await fetch(`${APP}/clip/abcdefghij`, { headers: { 'x-real-ip': nextIp() } });
+  check('/clip/<id> → 404 with the switch off', page.status === 404, `status ${page.status}`);
+  console.log(fails ? `${fails} FAILED` : 'all ok');
+  process.exit(fails ? 1 : 0);
+}
+
+console.log(`clips API against ${APP}; ADMIN_NPUB=${npubEncode(getPublicKey(ADMIN_SK))}`);
+const owner = newKey();
+const stranger = newKey();
+
+let r = await call('POST', '/api/clips', { body: { draft: draft() } });
+check('unsigned POST → 401', r.status === 401, show(r));
+
+r = await call('POST', '/api/clips', { sk: owner, body: { draft: draft({ endSec: 40 }) } });
+check('end before start → 400 end', r.status === 400 && r.body?.problems?.includes('end'), show(r));
+
+r = await call('POST', '/api/clips', { sk: owner, body: { draft: draft({ title: 'look ' + nsecEncode(newKey()) }) } });
+check('nsec in title → 400 title-secret, not echoed', r.status === 400 && r.body?.problems?.includes('title-secret')
+  && !JSON.stringify(r.body).includes('nsec1'), show(r));
+
+r = await call('POST', '/api/clips', { sk: owner, body: { draft: draft({ itemGuid: `e2e-unlisted-${Date.now()}` }) } });
+check('an episode Podcast Index does not list → 422 episode', r.status === 422 && r.body?.problems?.includes('episode'), show(r));
+
+r = await call('POST', '/api/clips', { sk: owner, body: { draft: draft() } });
+const id = r.body?.id;
+check('owner POST → 201 with an id and /clip/<id>', r.status === 201 && /^[0-9a-z]{10}$/.test(id ?? '') && r.body?.url === `/clip/${id}`, show(r));
+
+r = await call('POST', '/api/clips', { sk: owner, body: { draft: draft({ visibility: 'link', title: 'link only' }) } });
+const linkId = r.body?.id;
+check('link-only POST → 201', r.status === 201 && !!linkId, show(r));
+
+r = await call('GET', `/api/clips/${id}`);
+check('GET one → the stored fields', r.status === 200 && r.body?.clip?.startSec === 61 && r.body?.clip?.endSec === 95.5
+  && r.body?.clip?.feedGuid === FEED, show(r));
+{
+  const c = r.body?.clip ?? {};
+  check('the stored titles are Podcast Index\'s, not the request\'s', /456/.test(c.snapshot?.episodeTitle ?? '')
+    && /Bowl After Bowl/i.test(c.snapshot?.showTitle ?? '') && !JSON.stringify(c).includes('never said'), show(r));
+  check('the stored enclosure is Podcast Index\'s', !!c.enclosureUrl && !c.enclosureUrl.includes('other-show'), c.enclosureUrl);
+  check('no transcript text is stored', !!c.id && !c.snapshot?.transcript && !JSON.stringify(c).includes('made-up quote'), show(r));
+  check('the Podcast Index ids come from the index', Number.isSafeInteger(c.feedId) && Number.isSafeInteger(c.itemId), show(r));
+}
+check('GET one is never cached', (r.headers?.get('cache-control') ?? '').includes('no-store'));
+
+r = await call('GET', `/api/clips/${linkId}`);
+check('a link-only clip opens by its id', r.status === 200 && r.body?.clip?.visibility === 'link', show(r));
+
+r = await call('GET', `/api/clips?item=${encodeURIComponent(ITEM)}`);
+const ids = (r.body?.clips ?? []).map((c) => c.id);
+check('item list has the public clip, not the link-only one', r.status === 200 && ids.includes(id) && !ids.includes(linkId), show(r));
+
+r = await call('GET', `/api/clips?feed=${FEED}`);
+check('feed list has the public clip', r.status === 200 && (r.body?.clips ?? []).some((c) => c.id === id), show(r));
+
+r = await call('GET', '/api/clips?recent=1');
+const recentIds = (r.body?.clips ?? []).map((c) => c.id);
+check('recent list has the public clip, not the link-only one', r.status === 200 && recentIds.includes(id) && !recentIds.includes(linkId), show(r));
+
+r = await call('GET', '/api/clips');
+check('list with no item or feed → 400', r.status === 400, show(r));
+
+r = await call('POST', '/api/clips', { sk: owner, body: { draft: draft({ startSec: 1e9, endSec: 1e9 + 30 }) } });
+check('a start past the time cap → 400, not 500', r.status === 400 && r.body?.problems?.includes('start'), show(r));
+
+r = await call('GET', '/api/clips?mine=1');
+check('unsigned mine → 401', r.status === 401, show(r));
+r = await call('GET', '/api/clips?mine=1', { sk: owner });
+const mine = (r.body?.clips ?? []).map((c) => c.id);
+check('signed mine lists both, link-only too', r.status === 200 && mine.includes(id) && mine.includes(linkId), show(r));
+r = await call('GET', '/api/clips?mine=1', { sk: stranger });
+check('a stranger\'s mine is empty', r.status === 200 && (r.body?.clips ?? []).length === 0, show(r));
+
+const patch = { startSec: 62, endSec: 90, title: 'renamed', visibility: 'public', ownerName: 'e2e' };
+r = await call('PUT', `/api/clips/${id}`, { sk: stranger, body: { patch } });
+check('stranger PUT → 403', r.status === 403, show(r));
+r = await call('PUT', `/api/clips/${id}`, { sk: owner, body: { patch: { ...patch, endSec: 3700 } } });
+check('owner PUT past the stored duration → 400 past-end', r.status === 400 && r.body?.problems?.includes('past-end'), show(r));
+r = await call('PUT', `/api/clips/${id}`, { sk: owner, body: { patch } });
+check('owner PUT → 200 with the new title and times', r.status === 200 && r.body?.clip?.title === 'renamed' && r.body?.clip?.startSec === 62, show(r));
+
+// A ban takes down the links already shared, not only the lists.
+r = await call('POST', '/api/community-playlists/admin', { sk: ADMIN_SK, body: { action: 'ban', pubkey: getPublicKey(owner) } });
+check('admin ban → 200', r.status === 200 && r.body?.ok === true, show(r));
+r = await call('GET', `/api/clips/${id}`);
+check('a banned owner\'s clip → 404 by its id', r.status === 404, show(r));
+{
+  const banned = await fetch(`${APP}/clip/${id}`, { headers: { 'x-real-ip': nextIp() } });
+  check('a banned owner\'s /clip/<id> page → 404', banned.status === 404, `status ${banned.status}`);
+}
+r = await call('GET', '/api/clips?recent=1');
+check('a banned owner\'s clip leaves the lists', !(r.body?.clips ?? []).some((c) => c.id === id), show(r));
+r = await call('PUT', `/api/clips/${id}`, { sk: owner, body: { patch } });
+check('a banned owner cannot edit → 403', r.status === 403, show(r));
+r = await call('POST', '/api/community-playlists/admin', { sk: ADMIN_SK, body: { action: 'unban', pubkey: getPublicKey(owner) } });
+check('admin unban → 200', r.status === 200 && r.body?.ok === true, show(r));
+r = await call('GET', `/api/clips/${id}`);
+check('after the unban the link works again', r.status === 200, show(r));
+
+r = await call('GET', '/api/clips/ABCDEFGHIJ');
+check('a malformed id → 404', r.status === 404, show(r));
+r = await call('GET', '/api/clips/zzzzzzzzzz');
+check('an unknown id → 404', r.status === 404, show(r));
+
+r = await call('DELETE', `/api/clips/${id}`, { sk: stranger });
+check('stranger DELETE → 403', r.status === 403, show(r));
+r = await call('DELETE', `/api/clips/${id}`, { sk: owner });
+check('owner DELETE → 200', r.status === 200 && r.body?.deleted === true, show(r));
+r = await call('GET', `/api/clips/${id}`);
+check('a deleted clip → 410', r.status === 410, show(r));
+r = await call('PUT', `/api/clips/${id}`, { sk: owner, body: { patch } });
+check('PUT on a deleted clip → 410', r.status === 410, show(r));
+r = await call('GET', `/api/clips?item=${encodeURIComponent(ITEM)}`);
+check('a deleted clip leaves the list', r.status === 200 && !(r.body?.clips ?? []).some((c) => c.id === id), show(r));
+
+r = await call('DELETE', `/api/clips/${linkId}`, { sk: ADMIN_SK });
+check('admin DELETE → 200', r.status === 200, show(r));
+
+// A page cannot answer 410 in the app router; it says so in its text and is noindex.
+const page = await fetch(`${APP}/clip/${id}`, { headers: { 'x-real-ip': nextIp() } });
+const html = await page.text();
+check('/clip/<deleted id> page says it was deleted, noindex', html.includes('This clip was deleted') && /noindex/.test(html), `status ${page.status}`);
+
+console.log(fails ? `${fails} FAILED` : 'all ok');
+process.exit(fails ? 1 : 0);

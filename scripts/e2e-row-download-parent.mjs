@@ -296,7 +296,9 @@ if (await js(`(${boostTitle}) === 'Send a boost'`)) {
   await js(`[...document.querySelectorAll('button[title="Send a boost"]')][0].click(); 1`);
   // The split shows once there is an amount. No wallet is connected (the modal
   // says NO WALLET) and SEND is never pressed, so nothing can be paid.
-  t.ok('A: the boost modal opens with no wallet', await until(`([...document.querySelectorAll('[role="dialog"]')].pop()?.innerText ?? '').includes('NO WALLET')`, 10000));
+  // On ui-batch the wallet sheet opens over the modal when there is none
+  // (`use-wallet-first`), so the modal's NO WALLET button is read off the page.
+  t.ok('A: the boost modal opens with no wallet', await until(`document.body.innerText.includes('NO WALLET')`, 10000));
   await js(`(() => {
     const input = [...document.querySelectorAll('[role="dialog"] input')].find((i) => i.inputMode === 'numeric' || i.type === 'number');
     if (!input) return false;

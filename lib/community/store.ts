@@ -61,7 +61,7 @@ const CONNECT_FAILED = /connection timeout|Connection terminated unexpectedly|EC
  * the /playlists list and the guid lookup all read through this, and each of
  * them otherwise failed on the first request to a new instance.
  */
-async function readQuery<R extends QueryResultRow>(text: string, values?: unknown[]): Promise<QueryResult<R>> {
+export async function readQuery<R extends QueryResultRow>(text: string, values?: unknown[]): Promise<QueryResult<R>> {
   try {
     return await db().query<R>(text, values);
   } catch (e) {

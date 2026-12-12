@@ -23,6 +23,7 @@ import type { Episode, Podcast } from '@/lib/types';
 import { episodeLinkInNote, landingLinksInNote, getErrorMessage, noteNamesClient, withoutSiteDomainLine } from '@/lib/util';
 import { BRANDS } from '@/lib/brand';
 import { extractImages, removeUrl, renderNostrText, timeAgo } from '@/lib/format';
+import { isShowRoute } from '@/lib/tabs';
 import { Avatar } from './avatar';
 import { PodcastCover } from './podcast-cover';
 import { FollowButton } from './follow-button';
@@ -307,12 +308,14 @@ function NoteCardImpl({
   function openShow(p: Podcast) {
     selectPodcast(p);
     // `selectedPodcast` is read by <HomePage>, and <HomePage> renders at `/`
-    // only. This card also renders on /npub/<npub>, where setting the store
+    // and on the two detail routes (`isShowRoute`, lib/tabs.ts: a show page
+    // under Music or Podcasts carries this card too, and opens the show in
+    // place there, as `/` does). This card also renders on /npub/<npub>, where setting the store
     // changes nothing you can see — the tap scrolled to the top and did
     // otherwise NOTHING, with no error to notice. The selection is already in
     // the (in-memory) store and survives a client-side navigation, so go to the
     // view that reads it.
-    if (pathname !== '/') {
+    if (!isShowRoute(pathname)) {
       // Record where we're leaving from, AFTER selectPodcast (which clears it),
       // so the show page's back control offers a return here instead of "back
       // to results" — a results list a visitor who arrived on /npub/<npub> has
@@ -469,7 +472,8 @@ function NoteCardImpl({
             href={`https://njump.me/${encodeURIComponent(note.npub)}`}
             target="_blank"
             rel="noopener noreferrer"
-            className="font-display text-sm text-bone hover:text-bolt truncate"
+            // `py-0.5`: a 24px target (WCAG 2.5.8), it was 20 (UI review, 2026-12-08).
+            className="font-display text-sm text-bone hover:text-bolt truncate py-0.5"
             title={note.npub}
           >
             {name}
@@ -554,13 +558,17 @@ function NoteCardImpl({
 
         {images.length > 0 && (
           <div className="mt-2 flex flex-col gap-2">
-            {images.map((src) => (
+            {images.map((src, i) => (
               <a
                 key={src}
                 href={src}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="block"
+                // The image inside is `alt=""` (decoration: the note's text says
+                // what it is), so without a name a screen reader read only the
+                // address (WCAG 2.4.4, UI review, 2026-12-08).
+                aria-label={images.length > 1 ? `Open picture ${i + 1} of ${images.length} in a new tab` : 'Open picture in a new tab'}
               >
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
@@ -642,7 +650,11 @@ function NoteCardImpl({
           />
         ) : null}
 
-        <div className="flex items-center gap-3 mt-2 text-[11px] flex-wrap">
+        {/* Every action here is at least 24px tall (WCAG 2.5.8): at 11px they
+            were 17px, so "view on nostr →" and each signed-in action fell under
+            the floor (UI review, 2026-12-08, finding 11). The row was already
+            8px clear of the card above it; it grows 7px. */}
+        <div className="flex items-center gap-3 mt-2 text-[11px] flex-wrap [&>a]:inline-flex [&>a]:items-center [&>a]:min-h-6 [&>button]:inline-flex [&>button]:items-center [&>button]:min-h-6">
           {identity ? (
             <>
               <button
@@ -709,7 +721,7 @@ function NoteCardImpl({
 
         {composerMode && identity && (
           <div className="mt-2 border-t border-bone/15 pt-2">
-            <div className="text-[10px] uppercase tracking-widest text-muted mb-1">
+            <div className="text-[11px] uppercase tracking-widest text-muted mb-1">
               {composerMode === 'reply' ? 'replying' : 'quoting'} ↩ {name}
             </div>
             {/* The same picker the boost modals use, which is why it moved out

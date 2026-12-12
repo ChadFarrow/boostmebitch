@@ -44,6 +44,7 @@ export function StartChoice({
   onSignIn,
   onNoNostr,
   onClose,
+  thing = 'playlist',
 }: {
   when: StartChoiceFor;
   onSignIn: () => void;
@@ -53,10 +54,16 @@ export function StartChoice({
    */
   onNoNostr: () => Promise<boolean>;
   onClose: () => void;
+  /** What is being made: the words name it. A clip and a playlist share the one guest key. */
+  thing?: 'playlist' | 'clip';
 }) {
+  // The playlist words are pinned by e2e:guestplaylist; a clip gets its own.
+  const thing_ = thing === 'clip' ? 'clip' : 'playlist';
   const [making, setMaking] = useState(false);
   const [failed, setFailed] = useState(false);
-  const later = when === 'publish'
+  const later = thing === 'clip'
+    ? 'Close this to keep editing. Nothing is saved until you choose.'
+    : when === 'publish'
     ? 'Close this to keep building. Nothing is published until you choose.'
     : when === 'upload'
       ? 'Close this to keep building. The picture is uploaded after you choose.'
@@ -66,7 +73,7 @@ export function StartChoice({
       <div className="p-5" data-start-choice={when}>
         <h2 className="pr-8 font-display text-xl">Do you have Nostr?</h2>
         <p className="mt-2 text-sm text-bone">
-          The playlist is tied to your Nostr account, so you can edit the playlist on any device.
+          The {thing_} is tied to your Nostr account, so you can edit the {thing_} on any device.
         </p>
         <button type="button" className="btn-bolt btn-compact mt-3" disabled={making} onClick={onSignIn} data-start-signin>
           SIGN IN WITH NOSTR
@@ -75,7 +82,7 @@ export function StartChoice({
         <div className="mt-5 border-t border-bone/15 pt-4" data-start-no-nostr>
           <p className="font-mono text-xs uppercase tracking-wider text-muted">No Nostr account?</p>
           <p className="mt-1 text-xs text-bone/70">
-            The playlist is tied to this device, so you can edit the playlist only in this browser.
+            The {thing_} is tied to this device, so you can edit the {thing_} only in this browser.
           </p>
           <button type="button" className="btn-ghost btn-compact mt-2" disabled={making} data-start-guest
             onClick={async () => {

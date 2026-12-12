@@ -5,7 +5,7 @@
 //
 // Two surfaces, one vocabulary, one file:
 //
-//   <FavoritesPrivacyControl>  the segmented control on /favorites
+//   <FavoritesPrivacyControl>  the mode menu in the "Your favorites" window
 //   <FavoritesPrivacyModal>    the first-favorite question, and every
 //                              confirmation for a switch
 //
@@ -32,6 +32,7 @@ import {
   type FavoritesCycleOutcome,
   type FavoritesPrivacy,
 } from '@/lib/nostr';
+import { useReportFavoritesBusy } from './favorites-busy';
 
 // ---------------------------------------------------------------------------
 // Vocabulary
@@ -39,7 +40,9 @@ import {
 
 const MODES: FavoritesPrivacy[] = ['public', 'private', 'off'];
 
-const LABEL: Record<FavoritesPrivacy, string> = {
+// Exported for the account menu's "Posting to Nostr" screen, whose Favorites
+// row shows the current mode in the same words as the control.
+export const LABEL: Record<FavoritesPrivacy, string> = {
   public: 'Public',
   private: 'Private',
   off: 'Not on Nostr',
@@ -145,17 +148,20 @@ export function useFavoritesMode(): { mode: FavoritesPrivacy | null; mounted: bo
 }
 
 /**
- * The control on /favorites.
+ * The control in the "Your favorites" window (components/favorites-settings.tsx).
  *
  * Renders nothing signed out: favorites are already local-only then, so all
  * three options describe the same behaviour and offering a choice between them
  * would be a lie.
  */
-export function FavoritesPrivacyControl({ trailing }: { trailing?: React.ReactNode }) {
+export function FavoritesPrivacyControl() {
   const identity = useApp((s) => s.identity);
   const { mode, mounted } = useFavoritesMode();
   const [pending, setPending] = useState<FavoritesPrivacy | null>(null);
   const gated = mounted && !privateFavoritesEnabled();
+  // The switch dialog is this control's child, so the window around it must
+  // not close while it is up — see components/favorites-busy.ts.
+  useReportFavoritesBusy('privacy-dialog', pending !== null);
 
   if (!identity || !mounted) return null;
 
@@ -207,17 +213,6 @@ export function FavoritesPrivacyControl({ trailing }: { trailing?: React.ReactNo
           label="Favorites are"
           className="shrink-0"
         />
-        {/* `<RelayTools>` from the page. It is passed IN rather than rendered
-            beside this component because the two belong to one question — where
-            this list lives, and getting a copy of it out or back — and the
-            controls read as unrelated the moment a blank row separates them.
-            They are all `.btn-mini`, so the row is one family; it wraps to a
-            second line on the narrowest phones and still reads as one cluster.
-
-            It rides this component's null gate, which is a small change and the
-            right one: both need an identity, and the tools alone were
-            appearing for one frame before the mode resolved. */}
-        {trailing}
         <p className="w-full text-[11px] text-muted">
           {current
             ? describe(current)

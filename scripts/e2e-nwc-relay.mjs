@@ -259,7 +259,7 @@ section('6. The boost modal: the notice, Check again, and a payment never retrie
 {
   // Past the swap's rate limit, so each press below can really dial.
   await wait(5200);
-  await js(`document.querySelector('ul.divide-y > li button.btn-bolt')?.click()`);
+  await js(`document.querySelector('ul.divide-y > li button.btn-bolt-soft')?.click()`);
   const opened = await until(`() => !!document.querySelector('[role="dialog"]')`, 20000);
   t.ok('the modal opens', opened);
   t.ok('it says the relay cannot be reached', await until(`() => document.querySelector('[role="dialog"]')?.innerText.includes(${JSON.stringify(NOTICE)})`, 15000));
@@ -298,7 +298,10 @@ section('7. Disconnect and paste again: the old workaround still works');
   await until(`() => !document.querySelector('[role="dialog"]')`, 5000);
   await js(`document.querySelector('button[aria-label="Manage Lightning wallet"]')?.click()`);
   await until(`() => !!document.querySelector('[role="dialog"]')`, 5000);
-  await until(`() => [...document.querySelectorAll('[role="dialog"] button')].some((b) => /disconnect/i.test(b.innerText))`, 8000);
+  // Disconnect is on the Wallet settings screen, one row of the first screen.
+  await until(`() => !!document.querySelector('[role="dialog"] [data-wallet-row="settings"]')`, 8000);
+  await js(`document.querySelector('[role="dialog"] [data-wallet-row="settings"]')?.click()`);
+  await until(`() => [...document.querySelectorAll('[role="dialog"] button')].some((b) => /disconnect/i.test(b.innerText) && b.getClientRects().length > 0)`, 8000);
   t.ok('Disconnect is on screen', await pressDialogButton(/disconnect/i));
   t.ok('it removes the stored connection', await until(`() => localStorage.getItem('bmb:nwc_uri') === null`, 5000));
 
