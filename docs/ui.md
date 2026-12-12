@@ -2695,3 +2695,14 @@ Known, deliberate, and none of them a defect on a screen today. Each is here so 
 
 **`window.confirm()` is gone.** `<ConfirmDialog>` / `useConfirm()` (`components/confirm-dialog.tsx`) sits on `<ModalShell>`, so a confirmation has the focus trap, `aria-modal`, Escape and the shared scroll lock like every other modal — and it names the action on its button ("Overwrite backup"), never "OK". The four sites were the two Spark seed overwrites, the local-key sign-out and a mute; a native dialog is unstyleable, is suppressed outright once the browser's "prevent additional dialogs" box is ticked, and is unreliable inside the installed app. Cancel is the first focusable, so a stray Enter cannot confirm an erase.
 
+
+## The What's new note
+
+A small card that tells a RETURNING visitor what changed (Chad, 2026-12-12: "when someone comes back at first some kind of meaningful change we made maybe have a little what's new pop-up ... nothing too detailed"). The entries and the rule are in `lib/whats-new.ts` (import-free, pinned by `check:whatsnew`); the card is `components/whats-new.tsx`, mounted once in `app/layout.tsx`.
+
+- **To announce a change, add ONE entry at the TOP of `WHATS_NEW`** with a new `id`: a title and two to four plain lines. Never reuse or rename an id: a changed id shows the entry again on every device. Only the newest entry ever shows; a device three entries behind sees one card, not three.
+- **No brand name in an entry.** Both deploys show the same words (`check:whatsnew` refuses either name).
+- **A first visit shows nothing.** With no stored id and no past use (`storage.hasPastUse()`: a `bmb:*` key that is not a cache), the newest id is stored silently, so a new visitor sees only the NEXT entry. A returning visitor with no stored id (they used the app before the note existed) sees the newest. An id this build does not know (beta runs ahead of production) shows nothing and is kept. **A visitor who only ever browsed has nothing but caches, so they count as new**: accepted, the new layout is all new to them anyway.
+- **It stores its id when it CLOSES**, on every close path (Got it, Escape, a backdrop tap, Back), so a reload before closing shows it again.
+- **It waits 1.5 s, and never opens over another dialog** (`[role="dialog"][aria-modal="true"]`, minus the closed fullscreen player): a sign-in return or a deep link's own modal goes first. It looks again each second for a minute, then waits for the next load. It never opens on `/amber-callback`, `/admin` or `/privacy`.
+- **No stage gate.** It ships with whatever branch carries its entry, so the first entry (the new tabs) reaches production when `ui-batch` merges to `main`. Each origin keeps its own storage: a device that never opened beta has no past THERE, so it sees nothing on beta.
