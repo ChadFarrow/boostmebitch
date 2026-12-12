@@ -168,3 +168,29 @@ export async function listClips(q: { itemGuid?: string; feedGuid?: string; owner
   );
   return rows.map(toClip);
 }
+
+/**
+ * `/admin` › Clips: every LIVE clip, newest first, link-only ones and a banned owner's
+ * too (an admin must reach a clip to delete it). Only `GET /api/clips/admin` calls this,
+ * for a request an admin signed.
+ */
+export async function adminListClips(limit = 200): Promise<(StoredClip & { ownerBanned: boolean })[]> {
+  const { rows } = await readQuery<Row & { banned: boolean }>(
+    `select ${COLS},
+            exists (select 1 from community_bans b where b.pubkey = owner_pubkey) as banned
+       from community_clips
+      where deleted_at is null
+      order by created_at desc limit $1`,
+    [Math.max(1, Math.min(500, limit))],
+  );
+  return rows.map((r) => ({ ...toClip(r), ownerBanned: r.banned }));
+}
+
+/** An admin's BAN AND DELETE ALL: soft-deletes every live clip of `owner`. Returns how many. */
+export async function deleteClipsByOwner(owner: string, by: string): Promise<number> {
+  const { rowCount } = await db().query(
+    `update community_clips set deleted_at = now(), deleted_by = $2 where owner_pubkey = $1 and deleted_at is null`,
+    [owner, by],
+  );
+  return rowCount ?? 0;
+}
