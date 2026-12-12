@@ -17,6 +17,10 @@
 // always get removed" — no exception, also for a feed Homegrown Hits plays
 // (`demuPlatformOf`). Podhome and Epoch Radio are hosting platforms, not a
 // user's own site; Epoch Radio's feeds carry no generator, so its HOST finds them.
+// Epoch has two hosts: epochradio.com, and since about 2026-12 feeds.epochmusic.xyz
+// (epochradio.com/feed/… answers 301 there; Chad, 2026-12-12, saw two of the new
+// address's feeds on /demu: "if music comes through and it doesn't have a
+// generator tag, I guess we look up the URL where it's hosted").
 //
 // **Why the generator and never the host (for Wavlake).** Measured against Podcast Index's
 // 8,671 music feeds: every feed on wavlake.com carries the Wavlake generator,
@@ -87,15 +91,19 @@ export type DemuGenMark = 'tool' | 'platform' | 'check';
  * - **Podhome:** generator "Podhome …" (all 25 of PI's serve.podhome.fm music
  *   feeds say `Podhome (https://www.podhome.fm)`, 2026-12-01), or a feed on
  *   podhome.fm under any generator.
- * - **Epoch Radio:** a feed on epochradio.com. HOST ONLY: its 131 feeds carry no
- *   generator (PI sends `""`), so no name can find them.
+ * - **Epoch Radio:** a feed on epochradio.com or epochmusic.xyz (`isEpochRadioFeed`).
+ *   HOST ONLY: its 131 feeds carry no generator (PI sends `""`), so no name can find
+ *   them. epochmusic.xyz is the same platform at its new address:
+ *   `epochradio.com/feed/abi-muir-anxious-in-a-good-way` answers 301 to
+ *   `feeds.epochmusic.xyz/abi-muir.xml` (2026-12-12), and the feeds there carry no
+ *   generator either (`julie-costello.xml`, `ainsleycostello.xml`, `abi-muir.xml`).
  */
 export function demuPlatformOf(row: DemuRow): DemuPlatform | null {
   const g = (row.generator ?? '').trim();
   if (/wavlake/i.test(g)) return 'Wavlake';
   if (isFountainFeed(row)) return 'Fountain';
   if (/^podhome\b/i.test(g) || onHost(row.url, 'podhome.fm')) return 'Podhome';
-  if (onHost(row.url, 'epochradio.com')) return 'Epoch Radio';
+  if (isEpochRadioFeed(row.url)) return 'Epoch Radio';
   return null;
 }
 
@@ -251,21 +259,42 @@ export function isMspClassicGenerator(generator: string | undefined): boolean {
   return (generator ?? '').trim().toLowerCase() === 'music side project studio';
 }
 
-/** A feed on epochradio.com: the host or a subdomain of it, never a substring. */
+/**
+ * Epoch's feed hosts: its old address and, since about 2026-12, its new one
+ * (`epochradio.com/feed/…` answers 301 to `feeds.epochmusic.xyz/…`).
+ */
+const EPOCH_HOSTS: readonly string[] = ['epochradio.com', 'epochmusic.xyz'];
+
+/** A feed on an Epoch host (`EPOCH_HOSTS`): the host or a subdomain of it, never a substring. */
 export function isEpochRadioFeed(url: string | undefined): boolean {
-  let host = '';
-  try {
-    host = new URL(url ?? '').hostname.toLowerCase();
-  } catch {
-    return false;
-  }
-  return host === 'epochradio.com' || host.endsWith('.epochradio.com');
+  return EPOCH_HOSTS.some((domain) => onHost(url, domain));
 }
 
 /**
- * Which badge a feed gets. A TOOL is matched by its `generator` NAME, never by host:
- * Sovereign Feeds writes feeds that live on the artists' own sites. The one host
- * match is Epoch Radio (Chad, 2026-11-30: "give it a epoch radio badge"): its
+ * The badge of a feed with NO generator, read from the host where a tool keeps the
+ * feeds it makes (Chad, 2026-12-12: "if music comes through and it doesn't have a
+ * generator tag, I guess we look up the URL where it's hosted"). A generator, when
+ * there is one, always wins: this is read only for a blank one. Only a host that
+ * ONE tool owns and that we checked is here. Never a hosting company (JustCast,
+ * Blubrry, FeedBurner, Podcast Index: Chad, 2026-12-01, they show the emu), and
+ * never shared storage.
+ *
+ * - **indiesats.com** — IndieSats makes a feed from a Nostr key and serves it at
+ *   `indiesats.com/api/feed?npub=…`. On 2026-12-12 PI held a blank generator for
+ *   7942467 while the live feed said `<generator>IndieSats</generator>`.
+ *
+ * Epoch is not here: `isEpochRadioFeed` wins over every generator (see `demuAppOf`).
+ */
+const DEMU_HOST_APPS: readonly { domain: string; app: DemuApp }[] = [
+  { domain: 'indiesats.com', app: 'indiesats' },
+];
+
+/**
+ * Which badge a feed gets. A TOOL is matched by its `generator` NAME first:
+ * Sovereign Feeds writes feeds that live on the artists' own sites, so a host
+ * cannot name it. A host names a tool only when the generator is BLANK
+ * (`DEMU_HOST_APPS`, after every name test). The one host match that wins over a
+ * name is Epoch Radio (Chad, 2026-11-30: "give it a epoch radio badge"): its
  * feeds carry a blank `generator`, so no name can find them, and they read as
  * "Self-hosted". The host wins over a named tool. It is a badge only; since
  * 2026-12-01 the roster drops every Epoch Radio and Podhome feed before a badge
@@ -304,6 +333,10 @@ export function demuAppOf(generator: string | undefined, url?: string): DemuApp 
   if (/^blubrry powerpress\b/i.test(g)) return 'powerpress';
   if (/^indiesats\b/i.test(g)) return 'indiesats';
   if (/^(toraif[oō]su|peertube)(\s|-|$)/i.test(g)) return 'peertube';
+  if (!g) {
+    const byHost = DEMU_HOST_APPS.find((h) => onHost(url, h.domain));
+    if (byHost) return byHost.app;
+  }
   return 'self';
 }
 
