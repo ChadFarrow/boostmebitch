@@ -4,7 +4,7 @@
 import {
   validateClipDraft, validateClipPatch, clipTimeProblems, clipTimeLabel, clipDisplayTitle,
   clipProblemLine, clipIdFrom, foldLine, CLIP_ID_RE, CLIP_MAX_SEC, CLIP_TITLE_MAX,
-  transcriptOfRange, cueEnd, makerCredit,
+  transcriptOfRange, cueEnd, makerCredit, clipZapShown,
 } from '../lib/community/clip-rules.ts';
 import { CLIPS_ON } from '../lib/clips-flag.ts';
 import { textHoldsSecret } from '../lib/nostr/npub-input.ts';
@@ -129,6 +129,28 @@ check('capped at CLIP_TRANSCRIPT_MAX', transcriptOfRange([{ startTime: 0, endTim
   check('credit: neither gives no credit', makerCredit(undefined, '') === null);
   check('credit: a long profile name is cut', makerCredit({ name: 'x'.repeat(200) }, '').name.length === 80);
   check('credit: a non-string name is ignored', mc({ name: 42 }, '') === 'null');
+}
+
+// ⚡ ZAP on the clip page (docs/money-boosts.md, "A clip maker's ZAP"): only beside a VERIFIED
+// credit whose kind:0 names a Lightning address, and never on the viewer's own clip.
+{
+  const OWNER = 'a'.repeat(64);
+  const z = (o = {}) => clipZapShown({
+    ownerPubkey: OWNER, ownerName: '', profile: { name: 'alice', lud16: 'alice@example.com' },
+    viewerPubkey: 'b'.repeat(64), guestPubkey: 'c'.repeat(64), guestKnown: true, ...o,
+  });
+  check('zap: a named kind:0 with a lud16 shows ZAP', z() === true);
+  check('zap: a lud06 is enough', z({ profile: { name: 'alice', lud06: 'LNURL1DP68GURN8GHJ7' } }) === true);
+  check('zap: signed out (no viewer key) still shows it (the press opens sign-in)', z({ viewerPubkey: null }) === true);
+  check('zap: a typed name alone gets none (no kind:0)', z({ profile: null, ownerName: 'Chad' }) === false);
+  check('zap: a kind:0 with no address gets none', z({ profile: { name: 'alice' } }) === false);
+  check('zap: an address of spaces is no address', z({ profile: { name: 'alice', lud16: '  ' } }) === false);
+  check('zap: a non-string address is no address', z({ profile: { name: 'alice', lud16: 42 } }) === false);
+  check('zap: a kind:0 with an address but no name gets none (the credit is the typed name)', z({ profile: { lud16: 'x@example.com' }, ownerName: 'Chad' }) === false);
+  check('zap: none on the viewer\'s own clip (account)', z({ viewerPubkey: OWNER }) === false);
+  check('zap: none on the clip this browser\'s guest key made', z({ guestPubkey: OWNER }) === false);
+  check('zap: none while the guest key is still read', z({ guestKnown: false }) === false);
+  check('zap: none for an owner that is not a 64-hex key', z({ ownerPubkey: 'A'.repeat(64) }) === false && z({ ownerPubkey: 'a'.repeat(63) }) === false);
 }
 
 if (failed) {

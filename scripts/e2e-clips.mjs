@@ -23,7 +23,8 @@
 //   6b. Signed out, the sheet asks for an optional name (16px, 44 high) and says it is
 //      not verified; the clip page, the Clips tab and New clips show "Clipped by <name>
 //      (not verified)"; a maker key WITH a kind:0 shows the profile's name instead, linked
-//      to /npub/<npub> (that profile is put in the app's own kind:0 cache).
+//      to /npub/<npub> (that profile is put in the app's own kind:0 cache). No ⚡ ZAP for the
+//      typed name, nor on the clip this browser's guest key made (e2e:clipzap has the rest).
 //   7. /clip/<id> shows the title, the times and the og tags; PLAY CLIP plays from START
 //      and pauses at END; a press of play after that continues the episode.
 //   8. The episode page's Clips tab lists the clip and its ▶ plays it; My clips lists
@@ -298,16 +299,22 @@ t.ok('the clip page has no sideways scroll', wide);
 t.ok('the page credits the typed name, marked not verified', await until(`(document.querySelector('[data-clip-maker="typed"]')?.innerText ?? '').trim() === 'Clipped by e2e maker (not verified)'`, 30000), await text('[data-clip-credit]'));
 t.ok('...with no profile link', await js(`!document.querySelector('[data-clip-maker-link]')`));
 t.ok('...the typed name sits in a <bdi> (a right-to-left override cannot turn "(not verified)" backwards)', await js(`document.querySelector('[data-clip-maker="typed"] bdi')?.textContent === 'e2e maker'`));
+// ⚡ ZAP is for a verified credit only (docs/money-boosts.md, "A clip maker's ZAP"): none here.
+t.ok('...and no ZAP beside a typed name', await js(`!document.querySelector('[data-clip-zap]')`));
 // A key WITH a profile: the profile's name, linked to the person's page, never the typed one.
 // The profile comes from the app's own kind:0 cache (fetchProfilesFor reads it before any relay).
 const owner = (await (await fetch(`${APP}/api/clips/${id}`)).json()).clip.ownerPubkey;
-await js(`(() => { localStorage.setItem('bmb:profile4:' + ${JSON.stringify(owner)}, JSON.stringify({ t: Date.now(), v: { name: 'Cached Alice' } })); return true; })()`);
+// With a Lightning address, so ZAP would light for anyone else: this browser holds the guest
+// key that made the clip, so it is the maker's own page and shows none.
+await js(`(() => { localStorage.setItem('bmb:profile4:' + ${JSON.stringify(owner)}, JSON.stringify({ t: Date.now(), v: { name: 'Cached Alice', lud16: 'alice@example.com' } })); return true; })()`);
 await send('Page.navigate', { url: `${APP}/clip/${id}` });
 await until(`!!document.querySelector('[data-clip-page] h1')`, 30000); // a dev navigation can be slow
 t.ok('with a kind:0, the page credits the profile name', await until(`(document.querySelector('[data-clip-maker="nostr"]')?.innerText ?? '').trim() === 'Clipped by Cached Alice'`, 30000), await text('[data-clip-credit]'));
 const ml = await js(`(() => { const a = document.querySelector('[data-clip-maker-link]'); if (!a) return null; const r = a.getBoundingClientRect(); return { href: a.getAttribute('href'), w: r.width, h: r.height }; })()`);
 t.ok('...linked to /npub/<npub>', ml && /^\/npub\/npub1[0-9a-z]{58}$/.test(ml.href), JSON.stringify(ml));
 t.ok('...a link at least 24 x 24', ml && ml.w >= 24 && ml.h >= 24, JSON.stringify(ml));
+await wait(2000); // the guest key is an IndexedDB read
+t.ok('...and no ZAP on the clip this browser\'s guest key made (its own page)', await js(`!document.querySelector('[data-clip-zap]')`));
 await shot('clip-page-credit');
 await js(`(() => { localStorage.removeItem('bmb:profile4:' + ${JSON.stringify(owner)}); return true; })()`);
 
