@@ -54,7 +54,8 @@
 // PARKED RECEIPTS (Chad, 2026-12-06: "just remove it from the UI and stuff, but
 // definitely keep the code"): the receipts and totals switches show only in an app
 // built with NEXT_PUBLIC_STREAM_RECEIPTS=1. By default sections 2 and 6 check that
-// they are gone and that an opt-in stored before the park is cleared. RECEIPTS=1
+// they are gone and that an opt-in stored before the park is KEPT, unread (Chad,
+// 2026-12-12: "keep the stored choices"). RECEIPTS=1
 // runs the receipts checks of 2 and 6 against a dev server started with that variable.
 //
 // A throwaway key behind `window.nostr` and an in-memory relay, as e2e:npmenu
@@ -268,13 +269,15 @@ await pressAt(inMenu('[data-spam-setting]')); // back to on
 console.log('\n2. Posting to Nostr');
 if (!RECEIPTS) {
   // PARKED (Chad, 2026-12-06): a listener who opted in before the park. The
-  // stored choice must not survive it, and the row must not claim a record.
+  // stored choice is kept (Chad, 2026-12-12) but not read: the row must not
+  // claim a record.
   await closeMenu();
   await signedIn({ extra: { 'bmb:stream_receipts': '1', 'bmb:stream_summaries': '1' } });
   await openMenu();
   t.equal('parked: the Posting row says only the boost choice', await rowValue('posting'), 'Boosts: my feed');
-  t.ok('parked: the stored opt-in is cleared',
-    await until(`localStorage.getItem('bmb:stream_receipts') === null && localStorage.getItem('bmb:stream_summaries') === null`, 3000));
+  await wait(1000);
+  t.ok('parked: the stored opt-in is kept',
+    await js(`localStorage.getItem('bmb:stream_receipts') === '1' && localStorage.getItem('bmb:stream_summaries') === '1'`));
 }
 await pressAt(inMenu('[data-menu-row="posting"]'));
 t.ok('the screen opens with its title', await until(`!!${inMenu('[data-menu-screen="posting"]')} && /Posting to Nostr/.test(${MENU}.querySelector('h4')?.textContent ?? '')`, 3000));
@@ -475,12 +478,12 @@ if (RECEIPTS) {
   await closeWallet();
 } else {
   // PARKED (Chad, 2026-12-06): the Streaming screen has no receipts switch, and
-  // an opt-in stored before the park is gone once the app loads.
+  // an opt-in stored before the park is kept, unread (Chad, 2026-12-12).
   await signedIn({ extra: { 'bmb:stream_receipts': '1', 'bmb:stream_summaries': '1' } });
   t.ok('a WebLN stand-in connects', await connectWebln());
   t.ok('parked, signed in: the Streaming screen opens', await walletStreamingScreen());
   t.ok('…with no receipts switch', await js(`!(${walletReceipts})`));
-  t.ok('…and the stored opt-in is gone', await js(`localStorage.getItem('bmb:stream_receipts') === null && localStorage.getItem('bmb:stream_summaries') === null`));
+  t.ok('…and the stored opt-in is kept', await js(`localStorage.getItem('bmb:stream_receipts') === '1' && localStorage.getItem('bmb:stream_summaries') === '1'`));
   await closeWallet();
   await send('Page.navigate', { url: `${APP}/privacy` });
   await until('document.readyState === "complete"');
@@ -490,7 +493,7 @@ if (RECEIPTS) {
   await connectWebln();
   t.ok('parked, signed out: the Streaming screen opens', await walletStreamingScreen());
   t.ok('…with no receipts switch', await js(`!(${walletReceipts})`));
-  t.ok('…and the stored opt-in is gone', await js(`localStorage.getItem('bmb:stream_receipts') === null`));
+  t.ok('…and the stored opt-in is kept', await js(`localStorage.getItem('bmb:stream_receipts') === '1'`));
   await closeWallet();
 }
 

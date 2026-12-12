@@ -921,9 +921,10 @@ function collapsedKeys(key: string) {
  * `false`. Every publish path reads them first (the receipt and the summary
  * queue in `lib/v4v/streaming.ts`, the summary flush in
  * `lib/nostr/value-playback.ts`), so nothing is signed or published, also for a
- * listener who opted in before the park. The stored opt-ins are removed once
- * per page load (the end of this file), so a listener is not opted in silently
- * when the feature comes back.
+ * listener who opted in before the park. The stored opt-ins
+ * (`bmb:stream_receipts`, `bmb:stream_summaries`) are KEPT as they are; only the
+ * reads ignore them (Chad, 2026-12-12: "keep the stored choices, remove the
+ * clean-up"). A build that offers the feature again reads them back as stored.
  */
 export const STREAM_RECEIPTS_OFFERED: boolean = process.env.NEXT_PUBLIC_STREAM_RECEIPTS === '1';
 
@@ -3333,12 +3334,3 @@ export const storage = {
     },
   },
 };
-
-// The park's clean-up (see STREAM_RECEIPTS_OFFERED): an opt-in stored before the
-// streaming receipts were parked is forgotten, so it cannot turn publishing back on
-// by itself in a later build that offers them. Once per page load; nothing on the
-// server (safeRemove does nothing outside a browser).
-if (!STREAM_RECEIPTS_OFFERED) {
-  safeRemove(KEYS.streamReceipts);
-  safeRemove(KEYS.streamSummaries);
-}
