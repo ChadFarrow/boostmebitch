@@ -184,7 +184,7 @@ Invariants 0–12 (the live-stream payee, the `valueTimeSplit` two-leg boost, Li
 
 ## Streaming sats — money invariants
 
-Off by default, and it spends money unattended, on a timer, with no confirmation step. Its invariants (debit before await, serialized settles, `streamAction` per leg, what a failed settle may claim, kind:3369 and kind:33369, `streamingMayPublish()`) moved word for word to [`docs/claude-reference/streaming-invariants.md`](docs/claude-reference/streaming-invariants.md). **Read it before you change `lib/v4v/streaming.ts`, `stream-ledger.ts`, `components/streaming-settings.tsx`, or the value-playback emitters.**
+Off by default, and it spends money unattended, on a timer, with no confirmation step. Its invariants (debit before await, serialized settles, `streamAction` per leg, what a failed settle may claim, kind:3369/33369 (paused), `streamingMayPublish()`) moved word for word to [`docs/claude-reference/streaming-invariants.md`](docs/claude-reference/streaming-invariants.md). **Read it before you change `lib/v4v/streaming.ts`, `stream-ledger.ts`, `components/streaming-settings.tsx`, or the value-playback emitters.**
 
 - **`crypto.randomUUID` is SECURE-CONTEXT-ONLY — use `randomId()` (`lib/util.ts`) anywhere a throw isn't already caught.** Over `http://<LAN-IP>` (how this app is tested on a phone) a bare call throws, and `openContext` runs from the bare `setInterval(tick)` callback — an unattended payer that silently does not exist. `randomId` is **never for anything where unpredictability is a security property**.
 
