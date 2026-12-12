@@ -345,10 +345,18 @@ export function HomePage() {
       // <Player> having already flipped `isPlaying` false, so the transport
       // never claims to be playing over silence.
       //
-      // The `current` check is the guard every other restore in this effect
-      // makes: it settles the StrictMode double-mount, and it stops a replay
-      // from yanking playback the visitor has already started.
-      if (startSec !== null && !useApp.getState().current) {
+      // **The guard is "nothing is PLAYING", not "nothing is in the player".**
+      // It was `!current`, and that dropped `t` on every device that had ever
+      // played anything: `<Player>`'s mount effect reveals `bmb:now_playing`
+      // (or the queue's head) PAUSED, synchronously, while this effect is
+      // still on its two network reads — so the link opened the episode page
+      // and left the old item in the mini-bar at its own place (2026-12-12,
+      // `e2e:sharetime` step 2). A revealed item is a suggestion nobody acted
+      // on; the link is an explicit request, so it wins. Sound the visitor
+      // STARTED while the link loaded (▶ on that revealed item, a live stream
+      // `restoreLive` brought back playing) is a choice, and it stays.
+      // StrictMode's double mount is settled by `cancelled`, not by this.
+      if (startSec !== null && !useApp.getState().isPlaying) {
         const pod = useApp.getState().selectedPodcast ?? loaded.podcast;
         if (pod) useApp.getState().play(ep, pod, startSec);
       }

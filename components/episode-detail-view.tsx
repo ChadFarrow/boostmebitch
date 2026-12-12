@@ -19,6 +19,7 @@ import { TranscriptPanel } from './transcript-ui';
 import { useNotesFollows } from './notes-follows';
 import { LinkedText } from './linked-text';
 import { CopyLinkButton } from './copy-link-button';
+import { ShareAtTimeButton } from './share-at-time-button';
 import { BoltIcon, CoinIcon } from './icons';
 import { PodcastCover } from './podcast-cover';
 import { FavEpisodeHeart } from './fav-heart';
@@ -402,6 +403,10 @@ export function EpisodeDetailView() {
           <DownloadButton episode={episode} podcast={podcast} size="tile" />
           <PlayedButton episode={episode} podcast={podcast} />
           <EpisodeShareButton episode={episode} podcast={podcast} />
+          {/* While THIS episode is the one in the player: a link that starts
+              it at the player's second (Chad, 2026-12-12). Nothing otherwise —
+              the player's place belongs to whatever it is playing. */}
+          <ShareAtTimeButton podcast={podcast} episode={episode} />
           {/* Streaming is a SHOW-scoped setting, so this edits the same keys as
               the show header's STREAM — it's here because this is the page a
               listener is on when they decide to play something, and sending
