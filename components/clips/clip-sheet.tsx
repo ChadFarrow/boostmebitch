@@ -171,6 +171,11 @@ export function ClipSheet({
   };
 
   if (!target) return null;
+  // Two columns on desktop only when there is a transcript for the right one (PR #902
+  // review: a transcript-less episode drew a 1024 px sheet with an empty half). The saved
+  // view is one short card, so it keeps the narrow sheet too.
+  const wide = !saved && !!cues?.length;
+  const lg = (c: string) => (wide ? ` ${c}` : '');
   const length = end > start ? end - start : 0;
   const shade = knownDuration
     ? `linear-gradient(to right, transparent ${(start / knownDuration) * 100}%, rgb(var(--bolt) / 0.35) ${(start / knownDuration) * 100}%, rgb(var(--bolt) / 0.35) ${(Math.min(end, knownDuration) / knownDuration) * 100}%, transparent ${(Math.min(end, knownDuration) / knownDuration) * 100}%)`
@@ -182,7 +187,7 @@ export function ClipSheet({
       label="Make a clip"
       dismissable={!saving}
       clearsPlayer={false}
-      className="w-full max-w-lg lg:max-w-5xl h-full sm:h-[min(52rem,100%)] lg:h-[min(42rem,100%)] max-h-full flex flex-col overflow-hidden"
+      className={`w-full max-w-lg h-full sm:h-[min(52rem,100%)] max-h-full flex flex-col overflow-hidden${lg('lg:max-w-5xl lg:h-[min(42rem,100%)]')}`}
     >
       <div className="flex flex-col h-full min-h-0" data-clip-sheet>
         <header className="flex items-center justify-between gap-2 border-b border-bone/10 px-2 py-1">
@@ -205,8 +210,8 @@ export function ClipSheet({
           // Phone: one column (form, transcript, player). Desktop (lg:, Chad 2026-12-12: "does
           // it need to be that narrow?"): the form and the player on the left, the transcript
           // the full height on the right. The grid places them; the DOM order stays the phone's.
-          <div className="flex-1 min-h-0 flex flex-col lg:grid lg:grid-cols-[minmax(0,24rem)_minmax(0,1fr)] lg:grid-rows-[auto_auto_minmax(0,1fr)]">
-            <div className="px-4 pt-3 pb-1 flex flex-col gap-3 lg:col-start-1 lg:row-start-1 lg:pb-2">
+          <div className={`flex-1 min-h-0 flex flex-col${lg('lg:grid lg:grid-cols-[minmax(0,24rem)_minmax(0,1fr)] lg:grid-rows-[auto_auto_minmax(0,1fr)]')}`}>
+            <div className={`px-4 pt-3 pb-1 flex flex-col gap-3${lg('lg:col-start-1 lg:row-start-1 lg:pb-2')}`}>
               <p className="text-xs text-muted truncate">{episode.title}{podcast.title ? ` · ${podcast.title}` : ''}</p>
               <label className="flex flex-col gap-1">
                 <span className="sr-only">Clip title</span>
@@ -281,10 +286,10 @@ export function ClipSheet({
                 onSetEnd={(i) => { setEndAt(Math.ceil(cueEnd(cues, i))); setPicked(null); }}
               />
             ) : (
-              <div className="flex-1 min-h-0 lg:hidden" />
+              <div className="flex-1 min-h-0" />
             )}
 
-            <footer className="border-t border-bone/10 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] lg:col-start-1 lg:row-start-2 lg:border-t-0 lg:pt-1">
+            <footer className={`border-t border-bone/10 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]${lg('lg:col-start-1 lg:row-start-2 lg:border-t-0 lg:pt-1')}`}>
               {knownDuration && (
                 <input
                   type="range"
@@ -307,11 +312,11 @@ export function ClipSheet({
                   a round yellow ▶ it read as out of place (Chad, 2026-12-12). */}
               <div className="flex items-center justify-center gap-2 mt-2">
                 <button type="button" className="btn-ghost !p-0 w-11 h-11" onClick={() => onSkip(-10)} aria-label="Back 10 seconds"><SkipBackIcon seconds={10} className="w-5 h-5" /></button>
-                <button type="button" className="btn-ghost !p-0 w-11 h-11 normal-case" onClick={() => onSkip(-1)} aria-label="Back 1 seconds">−1</button>
+                <button type="button" className="btn-ghost !p-0 w-11 h-11 normal-case" onClick={() => onSkip(-1)} aria-label="Back 1 second">−1</button>
                 <button type="button" className="btn !p-0 w-14 h-14 text-2xl mx-2" onClick={togglePlay} aria-label={isPlaying ? 'Pause' : 'Play'} data-clip-toggle>
                   {isPlaying ? '❚❚' : '▶'}
                 </button>
-                <button type="button" className="btn-ghost !p-0 w-11 h-11 normal-case" onClick={() => onSkip(1)} aria-label="Forward 1 seconds">+1</button>
+                <button type="button" className="btn-ghost !p-0 w-11 h-11 normal-case" onClick={() => onSkip(1)} aria-label="Forward 1 second">+1</button>
                 <button type="button" className="btn-ghost !p-0 w-11 h-11" onClick={() => onSkip(30)} aria-label="Forward 30 seconds"><SkipForwardIcon seconds={30} className="w-5 h-5" /></button>
               </div>
             </footer>

@@ -183,7 +183,7 @@ t.equal('each box has two buttons (the time, ▶), no ±1s', await js(`[...docum
 if (!(await audio()).paused) { await tap(q('[data-clip-toggle]')); await until(`document.querySelector('audio').paused`, 5000); }
 await seekSheet(690);
 // A DOM click: in dev the Next "1 Issue" pill sits over the bottom-left −10 / −1 buttons.
-await js(`${q('[data-clip-sheet] button[aria-label="Back 1 seconds"]')}.click(); 1`);
+await js(`${q('[data-clip-sheet] button[aria-label="Back 1 second"]')}.click(); 1`);
 // The sheet's own clock reads the store, which follows the element at 1 Hz: wait for it.
 await until(`(${q('[data-clip-now]')}?.innerText ?? '').trim() === ${JSON.stringify(label(689))}`, 10000);
 await tap(q('[data-clip-set=start]'));
@@ -200,6 +200,14 @@ t.ok('the sheet is wholly on the screen', onScreen);
 // Every clip is public (Chad, 2026-12-12): no Public / Link only choice in the sheet.
 t.ok('the sheet has no Public / Link only choice', await js(`!document.querySelector('[data-clip-sheet] select') && !/Link only/i.test(${q('[data-clip-sheet]')}.innerText)`));
 await shot('clip-sheet');
+// BAB 456 has no transcript: on desktop the sheet stays one narrow column (PR #902 review:
+// the two-column grid drew a 1024 px sheet with an empty right half).
+await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+await wait(800);
+const narrow = await js(`(() => { const s = ${q('[data-clip-sheet]')}; return { w: Math.round(s.getBoundingClientRect().width), grid: getComputedStyle(s.firstElementChild.nextElementSibling ?? s).display }; })()`);
+t.ok('desktop with no transcript: the sheet stays narrow (512 px or less), no grid', narrow.w <= 512 && narrow.grid !== 'grid', JSON.stringify(narrow));
+await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
+await wait(800);
 
 // ---------------------------------------------------------------------------
 section('3. Refusals before any request');
