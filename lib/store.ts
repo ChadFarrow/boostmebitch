@@ -68,8 +68,9 @@ interface AppState {
   previewKey: string | null;
   /** `play` without starting playback — the item is loaded, paused, at its
    *  saved place. For a surface that opens the now-playing screen on an item
-   *  (a HISTORY row) without making the press an autoplay. */
-  cue: (episode: Episode, podcast: Podcast) => void;
+   *  (a HISTORY row) without making the press an autoplay. `startSec`, as
+   *  `play` takes it: a `?t=` link that may not autoplay parks at its second. */
+  cue: (episode: Episode, podcast: Podcast, startSec?: number) => void;
   /**
    * A refresh picks a LIVE item back up (docs/ui.md): the item as its feed
    * reads it now, at the live edge, playing if it played before the refresh,
@@ -1073,12 +1074,12 @@ export const useApp = create<AppState>((set, get) => ({
       previewKey: epKey(episode),
       shuffle: null,
     }),
-  cue: (episode, podcast) =>
+  cue: (episode, podcast, startSec) =>
     set({
       previewKey: null,
       current: { episode, podcast },
       isPlaying: false,
-      positionSec: savedStartSec(episode, podcast),
+      positionSec: startSec ?? savedStartSec(episode, podcast),
       videoMode: false,
       shuffle: null,
     }),

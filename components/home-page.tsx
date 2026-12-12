@@ -23,6 +23,7 @@ import type { Podcast } from '@/lib/types';
 import { NO_SELECTION, applyStoreView, backOr, currentEntryView, stepBackToOrigin, syncEntry, viewForEntry } from '@/lib/view-history';
 import type { HomeView } from '@/lib/view-history';
 import { EmuIcon, PlaylistIcon } from '@/components/icons';
+import { resolveStreamPlan } from '@/lib/v4v/streaming';
 
 /**
  * The three heavy surfaces this page can show but usually does not, split out
@@ -271,7 +272,7 @@ export function HomePage() {
     // visitor who opens `/?podcast=…&episode=…&t=90` and taps FAVORITES before
     // the resolve lands gets the deep link applied anyway, on a page that is no
     // longer showing it. The `t=` branch is the one that shows: its
-    // `!current` guard is still true on a cold load, so the app STARTS PLAYING
+    // `!isPlaying` guard is still true on a load, so the app STARTS PLAYING
     // by itself while the reader is somewhere else. `selectedPodcast` is set
     // too, so a later plain link to `/` reopens that show instead of home.
     //
@@ -345,12 +346,43 @@ export function HomePage() {
       // <Player> having already flipped `isPlaying` false, so the transport
       // never claims to be playing over silence.
       //
-      // The `current` check is the guard every other restore in this effect
-      // makes: it settles the StrictMode double-mount, and it stops a replay
-      // from yanking playback the visitor has already started.
-      if (startSec !== null && !useApp.getState().current) {
-        const pod = useApp.getState().selectedPodcast ?? loaded.podcast;
-        if (pod) useApp.getState().play(ep, pod, startSec);
+      // **The guard is "nothing is PLAYING", not "nothing is in the player".**
+      // It was `!current`, and that dropped `t` on every device that had ever
+      // played anything: `<Player>`'s mount effect reveals `bmb:now_playing`
+      // (or the queue's head) PAUSED, synchronously, while this effect is
+      // still on its two network reads — so the link opened the episode page
+      // and left the old item in the mini-bar at its own place (2026-12-12,
+      // `e2e:sharetime` step 2). A revealed item is a suggestion nobody acted
+      // on; the link is an explicit request, so it wins. Sound the visitor
+      // STARTED while the link loaded (▶ on that revealed item, a live stream
+      // `restoreLive` brought back playing) is a choice, and it stays.
+      // StrictMode's double mount is settled by `cancelled`, not by this.
+      //
+      // **A link never starts SPENDING.** While streaming sats is on for this
+      // show (`resolveStreamPlan(...).ratePerMin > 0`, the per-show override
+      // or the global rate), playback pays the show's value block on a timer
+      // with no confirmation — and the show is whatever the link names, so
+      // anyone can post a link to a feed that pays them and have it start
+      // paying on open. It parks there instead, as a blocked autoplay does,
+      // and the visitor's ▶ is the press that starts the meter (security
+      // review of #898; `e2e:sharetime` step 7).
+      //
+      // **And only under the LINKED show.** `pod` is the selection because
+      // `syncSelectedPodcast` just enriched it — but the visitor can open
+      // another show (or go back to browse) while `loadEpisodeFromFeed` runs,
+      // and pairing the linked episode with THAT show makes ▶ pay the wrong
+      // value block (security review of #898, round 2). A selection that is
+      // not the linked show means the visitor moved on: play nothing.
+      const sel = useApp.getState().selectedPodcast;
+      const linked = loaded.podcast;
+      const sameShow = !!sel && !!linked && (sel.id === linked.id
+        || (!!sel.podcastGuid && sel.podcastGuid === linked.podcastGuid));
+      if (startSec !== null && sameShow && !useApp.getState().isPlaying) {
+        const pod = sel;
+        if (pod) {
+          if (resolveStreamPlan(pod).ratePerMin > 0) useApp.getState().cue(ep, pod, startSec);
+          else useApp.getState().play(ep, pod, startSec);
+        }
       }
     })().finally(() => { if (!cancelled) setUrlSettled(true); });
     return () => { cancelled = true; };

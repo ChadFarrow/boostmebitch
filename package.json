@@ -179,6 +179,7 @@
     "e2e:boostdefault": "node scripts/e2e-boost-default.mjs",
     "e2e:boosttrack": "node scripts/e2e-boost-track-change.mjs",
     "e2e:npmenu": "node scripts/e2e-nowplaying-menu.mjs",
+    "e2e:sharetime": "node scripts/e2e-share-time.mjs",
     "e2e:livecatchup": "node --experimental-strip-types scripts/e2e-live-catch-up.mjs",
     "e2e:livestart": "node --experimental-strip-types scripts/e2e-live-start.mjs",
     "e2e:nativehls": "node scripts/e2e-native-hls-fallback.mjs",
