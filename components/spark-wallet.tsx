@@ -26,9 +26,15 @@ import {
   type SparkFailure,
 } from '@/lib/v4v/spark';
 import {
+  decryptSparkBackup,
   fetchEncryptedMnemonicDetailed,
+  forgetSparkBackup,
   publishEncryptedMnemonic,
+  readSparkBackup,
+  recordSparkBackup,
 } from '@/lib/nostr';
+import { isRetiredBackup } from '@/lib/nostr/spark-backup-state';
+import { markSparkBackup } from '@/lib/spark-backup-tag';
 import { backupOverwriteVerdict, type BackupOverwrite } from '@/lib/nostr/read-trust';
 import { getErrorMessage, sparkFailureCause } from '@/lib/util';
 
@@ -80,13 +86,22 @@ interface Props {
    *  before the window closes (a pasted seed whose backup reached no relay). */
   onConnected?: (opts?: { keepOpen?: boolean }) => void;
   onDisconnected?: () => void;
+  /** Which half of the connected card shows, as on `<NwcWallet>`: the wallet
+   *  modal mounts the card once and hides a half, so a top-up invoice and the
+   *  balance read survive a visit to Wallet settings. */
+  part?: 'main' | 'settings' | 'none';
+  /** The Wallet settings row's value, as on `<NwcWallet>`: "⚠ check the
+   *  backup" while this wallet has no backup on Nostr (`UnbackedWallet`), so
+   *  the row that leads to Disconnect says it too. Null otherwise. */
+  onSettingsValue?: (value: { text: string; warn: boolean } | null) => void;
 }
 
-export function SparkWallet({ mode, onConnected, onDisconnected }: Props) {
+export function SparkWallet({ mode, onConnected, onDisconnected, part = 'main', onSettingsValue }: Props) {
   const identity = useApp((s) => s.identity);
   // This page load found the account's backup retired and left it down (#736).
   const retiredHere = useApp((s) => !!identity && s.sparkRetiredFor === identity.npub);
   const setSparkRetiredFor = useApp((s) => s.setSparkRetiredFor);
+  const setSparkTagNote = useApp((s) => s.setSparkTagNote);
   const [internalMode, setInternalMode] = useState<InternalMode>('idle');
   const [draftMnemonic, setDraftMnemonic] = useState<string | null>(null);
   const [confirmed, setConfirmed] = useState(false);
@@ -161,12 +176,16 @@ export function SparkWallet({ mode, onConnected, onDisconnected }: Props) {
     setInternalMode('busy'); setErr(null);
     try {
       storage.sparkOptOut.clear(identity?.npub);
+      // A new seed: whatever backup this device recorded is not its own. The
+      // publish records the new one once a relay holds it (#736).
+      forgetSparkBackup(identity.npub);
       await publishEncryptedMnemonic(identity, draftMnemonic);
       await sparkInitFromMnemonic({ mnemonic: draftMnemonic, ownerPubkey: identity.pubkey });
       setDraftMnemonic(null);
       setConfirmed(false);
       setInternalMode('idle');
       setSparkRetiredFor(null);
+      setSparkTagNote(null);
       onConnected?.();
     } catch (e) {
       // A failed init is already on screen as <SparkFailureNotice>; say it once.
@@ -188,8 +207,11 @@ export function SparkWallet({ mode, onConnected, onDisconnected }: Props) {
     setInternalMode('restoring');
     try {
       storage.sparkOptOut.clear(identity?.npub);
-      const { mnemonic: m, trustworthy } = await fetchEncryptedMnemonicDetailed(identity, 'user-initiated');
-      if (!m) {
+      // The event and the seed both: the event is what this device records as
+      // its wallet's backup, and what says whether it was retired (#736).
+      const { event, trustworthy } = await readSparkBackup(identity);
+      const m = await decryptSparkBackup(identity, event, 'user-initiated');
+      if (!m || !event) {
         // An empty read is "no backup" only when the relays reliably answered.
         setErr(
           trustworthy
@@ -202,6 +224,15 @@ export function SparkWallet({ mode, onConnected, onDisconnected }: Props) {
       await sparkInitFromMnemonic({ mnemonic: m, ownerPubkey: identity.pubkey });
       setInternalMode('idle');
       setSparkRetiredFor(null);
+      setSparkTagNote(null);
+      // The wallet is open from exactly this event, so it is this device's
+      // backup. A retired one is turned back on for everyone: OnlyBoosts and
+      // the other devices then open it again, as this press asked (#736). Not
+      // waited for: on a phone signer the signature is a prompt.
+      if (sparkSeedIsActive(m)) {
+        recordSparkBackup(identity.npub, event);
+        if (isRetiredBackup(event)) void markSparkBackup(identity, false);
+      }
       onConnected?.();
     } catch (e) {
       setErr(sparkFailureIs(e) ? null : getErrorMessage(e, 'failed to restore wallet'));
@@ -231,6 +262,10 @@ export function SparkWallet({ mode, onConnected, onDisconnected }: Props) {
       }
       storage.sparkOptOut.clear(identity?.npub);
       setUnbacked(null);
+      // A pasted seed has no backup until the publish below lands, and that
+      // publish records it. Until then no backup on Nostr is this wallet's, so
+      // a Disconnect must not retire the one this device recorded before (#736).
+      forgetSparkBackup(identity.npub);
       await sparkInitFromMnemonic({ mnemonic: trimmed, ownerPubkey: identity.pubkey });
       // Back up so silent auto-restore works on the next load. Non-fatal: the
       // wallet is already up and the user holds the seed they just pasted, so
@@ -252,6 +287,7 @@ export function SparkWallet({ mode, onConnected, onDisconnected }: Props) {
       setPasteSeed('');
       setInternalMode('idle');
       setSparkRetiredFor(null);
+      setSparkTagNote(null);
       if (backedUp) {
         onConnected?.();
       } else {
@@ -269,12 +305,16 @@ export function SparkWallet({ mode, onConnected, onDisconnected }: Props) {
     await sparkDisconnect();
     storage.sparkOptOut.set(identity?.npub);
     storage.walletBalance.clear(identity?.npub);
+    // Turned off here, so turned off on Nostr too: the backup gains the
+    // retired tag, and OnlyBoosts and the other devices leave it down (#736).
+    // Not waited for — the mark on this device is already written.
+    if (identity) void markSparkBackup(identity, true);
     onDisconnected?.();
   }
 
   if (mode === 'card') {
     if (!hasSpark()) return null;
-    return <ReadyPanel owner={owner} onDisconnect={disconnect} />;
+    return <ReadyPanel owner={owner} onDisconnect={disconnect} part={part} onSettingsValue={onSettingsValue} />;
   }
 
   // mode === 'form'
@@ -325,7 +365,8 @@ export function SparkWallet({ mode, onConnected, onDisconnected }: Props) {
           Your saved Spark wallet was turned off, here or in another app such
           as OnlyBoosts, so it did not open by itself. Tap{' '}
           <strong className="text-bone">Restore from Nostr</strong> below to
-          open it again on this device.
+          open it again. That also turns it back on for OnlyBoosts and your
+          other devices.
         </div>
       )}
       <div className="text-xs text-bone/70 leading-relaxed">
@@ -378,9 +419,19 @@ export function SparkWallet({ mode, onConnected, onDisconnected }: Props) {
   );
 }
 
-function ReadyPanel({ owner, onDisconnect }: { owner: string | null; onDisconnect: () => void }) {
+function ReadyPanel({ owner, onDisconnect, part, onSettingsValue }: {
+  owner: string | null;
+  onDisconnect: () => void;
+  part: 'main' | 'settings' | 'none';
+  onSettingsValue?: (value: { text: string; warn: boolean } | null) => void;
+}) {
   const identity = useApp((s) => s.identity);
   const unbackedWallet = useUnbackedWallet(identity?.npub);
+  const unbackedNow = !!unbackedWallet;
+  useEffect(() => {
+    onSettingsValue?.(unbackedNow ? { text: '⚠ check the backup', warn: true } : null);
+  }, [unbackedNow]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => () => onSettingsValue?.(null), []); // eslint-disable-line react-hooks/exhaustive-deps
   const [backupBusy, setBackupBusy] = useState(false);
   const [backupErr, setBackupErr] = useState<string | null>(null);
   const [backupSaved, setBackupSaved] = useState(false);
@@ -479,114 +530,133 @@ function ReadyPanel({ owner, onDisconnect }: { owner: string | null; onDisconnec
     setShowReceive(false);
   }
 
+  // A receive in progress: Disconnect waits until it is done or cancelled, as
+  // it always has (the old card drew it beside Receive, which the panel hides).
+  const receiving = showReceive || !!invoice;
   return (
     <div className="space-y-2 text-[11px]">
-      <div className="flex items-baseline gap-3">
-        <span className="text-muted">Spark{owner ? ` · ${owner.slice(0, 8)}…` : ''}</span>
-      </div>
-      <div className="flex items-baseline gap-2">
-        <span className="text-bone text-base font-mono">
-          {balance == null ? '—' : balance.toLocaleString()}
-        </span>
-        <span className="text-muted">sats</span>
-        <button
-          onClick={refresh}
-          disabled={refreshing}
-          className="text-muted hover:text-bolt ml-2 min-h-6 min-w-6 disabled:opacity-30"
-          title="Re-read balance from the SDK"
-          // The glyph is the content, and content outranks `title` in the
-          // accessible-name algorithm — so the name was "↻".
-          aria-label="Refresh balance"
-        >
-          {refreshing ? '…' : '↻'}
-        </button>
-      </div>
-
-      {/* See `UnbackedWallet`. It states the COST (this wallet is gone after
-          a reload) rather than the mechanism, and never shows the seed. */}
-      {unbackedWallet && (
-        <div role="status" className="card border-bolt/40 p-3 space-y-2 break-words">
+      {/* Wallet settings. `hidden`, never a display class (see <NwcWallet>). */}
+      <div hidden={part !== 'settings'} className="space-y-2" data-card-part="settings">
+        <div className="text-muted">Spark{owner ? ` · ${owner.slice(0, 8)}…` : ''}</div>
+        {/* The "no backup" warning is on the first screen, with Back up
+            again. Disconnect is here, so it is said here too: a Disconnect
+            now loses this wallet unless the user kept the seed. */}
+        {unbackedWallet && (
           <p className="text-bolt">
-            This wallet has no backup on Nostr: the backup reached none of your relays.
+            This wallet has no backup on Nostr. Keep the seed phrase you pasted before you
+            disconnect, or press Back up again on the first screen.
           </p>
-          <p className="text-muted">
-            After a reload, this app opens the wallet in your Nostr backup, or none, and not
-            this one. Keep the seed phrase you pasted.
-          </p>
-          <button onClick={backUpAgain} disabled={backupBusy} className="btn-bolt disabled:opacity-40">
-            {backupBusy ? 'Backing up…' : 'Back up again'}
-          </button>
-          {backupErr && <div className="text-nostr/80">The backup failed again: {backupErr}</div>}
-        </div>
-      )}
-      {backupSaved && !unbackedWallet && (
-        <div className="text-muted">✓ Backed up to Nostr.</div>
-      )}
-
-      {!showReceive && !invoice && (
-        <div className="flex flex-wrap items-center gap-2">
-          <button onClick={() => setShowReceive(true)} className="btn-ghost">Receive</button>
+        )}
+        {receiving ? (
+          <p className="text-muted">Receive is open on the first screen. Press cancel or done there to disconnect.</p>
+        ) : (
           <button onClick={onDisconnect} className="btn-mini">Disconnect</button>
+        )}
+      </div>
+      <div hidden={part !== 'main'} className="space-y-2" data-card-part="main">
+        <div className="flex items-baseline gap-2">
+          <span className="text-bone text-base font-mono">
+            {balance == null ? '—' : balance.toLocaleString()}
+          </span>
+          <span className="text-muted">sats</span>
+          <button
+            onClick={refresh}
+            disabled={refreshing}
+            className="text-muted hover:text-bolt ml-2 min-h-6 min-w-6 disabled:opacity-30"
+            title="Re-read balance from the SDK"
+            // The glyph is the content, and content outranks `title` in the
+            // accessible-name algorithm — so the name was "↻".
+            aria-label="Refresh balance"
+          >
+            {refreshing ? '…' : '↻'}
+          </button>
         </div>
-      )}
 
-      {showReceive && !invoice && (
-        <div className="space-y-2">
-          <div className="text-muted">
-            Pay this invoice from any Lightning wallet to fund your Spark wallet.
-            Leave amount blank for a zero-amount invoice (sender chooses).
-          </div>
-          <div className="flex gap-2">
-            <input
-              className="input"
-              type="number"
-              inputMode="numeric"
-              min={1}
-              placeholder="amount in sats (optional)"
-              aria-label="Amount in sats (optional)"
-              value={amountSats}
-              onChange={(e) => setAmountSats(e.target.value)}
-            />
-            <button
-              onClick={generate}
-              disabled={generating}
-              className="btn-bolt disabled:opacity-30"
-            >
-              {generating ? 'Generating…' : 'Generate'}
+        {/* See `UnbackedWallet`. It states the COST (this wallet is gone after
+            a reload) rather than the mechanism, and never shows the seed. */}
+        {unbackedWallet && (
+          <div role="status" className="card border-bolt/40 p-3 space-y-2 break-words">
+            <p className="text-bolt">
+              This wallet has no backup on Nostr: the backup reached none of your relays.
+            </p>
+            <p className="text-muted">
+              After a reload, this app opens the wallet in your Nostr backup, or none, and not
+              this one. Keep the seed phrase you pasted.
+            </p>
+            <button onClick={backUpAgain} disabled={backupBusy} className="btn-bolt disabled:opacity-40">
+              {backupBusy ? 'Backing up…' : 'Back up again'}
             </button>
+            {backupErr && <div className="text-nostr/80">The backup failed again: {backupErr}</div>}
           </div>
-          <button onClick={() => setShowReceive(false)} className="btn-mini">cancel</button>
-        </div>
-      )}
+        )}
+        {backupSaved && !unbackedWallet && (
+          <div className="text-muted">✓ Backed up to Nostr.</div>
+        )}
 
-      {invoice && (
-        <div className="space-y-2">
-          <div className="text-muted">
-            Scan with another Lightning wallet, or copy the BOLT11 below.
-            Balance updates the moment Spark claims the deposit.
-            {feeSats != null && feeSats > 0 ? ` Network fee: ${feeSats.toLocaleString()} sats.` : ''}
-          </div>
-          <div className="flex justify-center bg-bone p-3">
-            <QRCodeSVG
-              value={`lightning:${invoice}`}
-              size={200}
-              level="M"
-              fgColor="#0a0a08"
-              bgColor="#f5f1e8"
-            />
-          </div>
-          <code className="block card p-2 text-[10px] leading-snug break-all select-all">
-            {invoice}
-          </code>
+        {!showReceive && !invoice && (
           <div className="flex flex-wrap items-center gap-2">
-            <button onClick={copy} className="btn-ghost">{copied ? 'Copied' : 'Copy'}</button>
-            <button onClick={clearInvoice} className="btn-mini">done</button>
+            <button onClick={() => setShowReceive(true)} className="btn-ghost">Receive</button>
           </div>
-        </div>
-      )}
+        )}
 
-      <SparkFailureNotice op="balance" />
-      {err && <div className="text-nostr/80">{err}</div>}
+        {showReceive && !invoice && (
+          <div className="space-y-2">
+            <div className="text-muted">
+              Pay this invoice from any Lightning wallet to fund your Spark wallet.
+              Leave amount blank for a zero-amount invoice (sender chooses).
+            </div>
+            <div className="flex gap-2">
+              <input
+                className="input"
+                type="number"
+                inputMode="numeric"
+                min={1}
+                placeholder="amount in sats (optional)"
+                aria-label="Amount in sats (optional)"
+                value={amountSats}
+                onChange={(e) => setAmountSats(e.target.value)}
+              />
+              <button
+                onClick={generate}
+                disabled={generating}
+                className="btn-bolt disabled:opacity-30"
+              >
+                {generating ? 'Generating…' : 'Generate'}
+              </button>
+            </div>
+            <button onClick={() => setShowReceive(false)} className="btn-mini">cancel</button>
+          </div>
+        )}
+
+        {invoice && (
+          <div className="space-y-2">
+            <div className="text-muted">
+              Scan with another Lightning wallet, or copy the BOLT11 below.
+              Balance updates the moment Spark claims the deposit.
+              {feeSats != null && feeSats > 0 ? ` Network fee: ${feeSats.toLocaleString()} sats.` : ''}
+            </div>
+            <div className="flex justify-center bg-bone p-3">
+              <QRCodeSVG
+                value={`lightning:${invoice}`}
+                size={200}
+                level="M"
+                fgColor="#0a0a08"
+                bgColor="#f5f1e8"
+              />
+            </div>
+            <code className="block card p-2 text-[11px] leading-snug break-all select-all">
+              {invoice}
+            </code>
+            <div className="flex flex-wrap items-center gap-2">
+              <button onClick={copy} className="btn-ghost">{copied ? 'Copied' : 'Copy'}</button>
+              <button onClick={clearInvoice} className="btn-mini">done</button>
+            </div>
+          </div>
+        )}
+
+        <SparkFailureNotice op="balance" />
+        {err && <div className="text-nostr/80">{err}</div>}
+      </div>
     </div>
   );
 }

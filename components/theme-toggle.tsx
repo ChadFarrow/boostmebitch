@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { storage, type ThemeMode } from '@/lib/storage';
 import { MoonIcon, SunIcon } from './icons';
+import { MenuRowFrame, type MenuLook } from './menu-row';
 
 // Pub/sub mirrors the shape of subscribeNwc / subscribeSpark so other
 // components can react to theme flips without prop-drilling. The current
@@ -100,7 +101,10 @@ export function ThemeToggle() {
 }
 
 /**
- * The full-width menu row, for `<AuthControl>`'s signed-out sign-in dropdown.
+ * The full-width menu row, for `<AuthControl>`'s signed-out sign-in dropdown
+ * and `<AccountMenu>`'s rows (since the menu cleanup; it was a compact
+ * "light mode" chip in that menu's footer, `ThemeMenuLink`, until the footer
+ * became rows too).
  *
  * Matches that menu's item geometry exactly, including the `w-4` centred glyph
  * column — ◆ / ◉ / ⚡ have different advance widths, so a row that skips it
@@ -112,8 +116,20 @@ export function ThemeToggle() {
  * signed in — the same reason the tab bar's Favorites tab is not gated on
  * `identity`.
  */
-export function ThemeMenuRow({ onDone }: { onDone?: () => void }) {
+export function ThemeMenuRow({ onDone, look = 'dropdown' }: { onDone?: () => void; look?: MenuLook }) {
   const { goingLight, toggle } = useThemeMode();
+  if (look === 'account') {
+    return (
+      <MenuRowFrame
+        id="theme"
+        role="menuitem"
+        onClick={() => { toggle(); onDone?.(); }}
+        glyph={goingLight ? <SunIcon className="w-4 h-4" /> : <MoonIcon className="w-4 h-4" />}
+        label={goingLight ? 'Light mode' : 'Dark mode'}
+        value={goingLight ? 'Switch to the bone palette' : 'Switch back to the dark palette'}
+      />
+    );
+  }
   return (
     <button
       role="menuitem"
@@ -130,32 +146,6 @@ export function ThemeMenuRow({ onDone }: { onDone?: () => void }) {
           {goingLight ? 'Switch to the bone palette' : 'Switch back to the dark palette'}
         </span>
       </span>
-    </button>
-  );
-}
-
-/**
- * The compact text form, for `<AccountMenu>`'s footer beside "sign out".
- *
- * Deliberately not the row above: that footer is a strip of small muted text
- * links, and a full-width two-line row there would read as the menu's primary
- * action rather than as its least consequential one.
- */
-export function ThemeMenuLink() {
-  const { goingLight, toggle } = useThemeMode();
-  return (
-    <button
-      type="button"
-      onClick={toggle}
-      // `.btn-mini` carries the 27px touch target this used to spell out as a
-      // bare `py-1.5` — and, more to the point, the BORDER. Bare muted text
-      // was indistinguishable from the muted prose it sits among, and the
-      // colour it changed to on hover is a signal a phone never receives.
-      // The icon is w-3.5 (14px) and never sets the height.
-      className="btn-mini"
-    >
-      {goingLight ? <SunIcon className="w-3.5 h-3.5" /> : <MoonIcon className="w-3.5 h-3.5" />}
-      {goingLight ? 'light mode' : 'dark mode'}
     </button>
   );
 }

@@ -15,14 +15,14 @@
  *   its word, every row at least 24px tall, the menu inside the viewport;
  * - the closed button, once per type: it carries the same glyph as the row, its
  *   accessible name is the word alone, and its height does not move;
- * - the home page's BROWSE PLAYLISTS / BROWSE DEMU, a search result's PLAYLIST stamp,
- *   /demu's title and its "Self-hosted" badge: the same SVG as the menu's row for that type;
+ * - a search result's PLAYLIST stamp, /demu's title and its "Self-hosted" badge: the
+ *   same SVG as the menu's row for that type;
  * - NPUB's key in the box's left slot (centred on the input), and on the "look it
  *   up" chip an npub typed under ALL offers. That search is answered INSIDE the
  *   browser (CDP Fetch), so the npub never reaches the dev server or Podcast Index;
- * - where BROWSE DEMU stands (Chad, 2026-12-03: "why is demu in playlist?"): one button,
- *   under the search box and outside the Playlists section, above the dock without a
- *   scroll, and gone while a search is on screen;
+ * - that Home carries no BROWSE DEMU and no BROWSE PLAYLISTS: layout B (2026-12-08)
+ *   moved both into the Music tab, and Home is the search and the Nostr feed. Until
+ *   then this script held where BROWSE DEMU stood and that it carried the DEMU glyph;
  * - no horizontal overflow on the phone.
  *
  * The browser resolves no host but this machine, so nothing it runs reaches a
@@ -126,24 +126,9 @@ async function round(label) {
   await go('/');
   t.ok(`${label}: the type button renders`, await until(`!!document.querySelector('${TRIGGER}')`, 20000));
 
-  // The two buttons first: they hide once anything is searched.
-  await until(`!!document.querySelector('a[href="/demu"].btn-ghost')`, 15000);
-  const hero = await jsOrThrow(`(() => ['/playlists', '/demu'].map((h) => {
-    const a = document.querySelector('a[href="' + h + '"].btn-ghost');
-    if (!a) return null;
-    const svg = a.querySelector('svg');
-    return { svg: svg ? svg.innerHTML : null, h: a.getBoundingClientRect().height, text: a.textContent.trim(),
-      sameColour: svg ? getComputedStyle(svg).color === getComputedStyle(a).color : false };
-  }))()`);
-  const place = await jsOrThrow(`(() => {
-    const links = [...document.querySelectorAll('main a[href="/demu"].btn-ghost')];
-    const section = document.querySelector('section[aria-labelledby="home-playlists-heading"]');
-    const box = (el) => { const r = el.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, left: r.left }; };
-    return { count: links.length, section: !!section, inSection: !!section && links.some((a) => section.contains(a)),
-      demu: box(links[0]), input: box(document.querySelector('main input.input')),
-      headingTop: document.querySelector('#home-playlists-heading').getBoundingClientRect().top,
-      dockTop: document.querySelector('nav[aria-label="Main"]').getBoundingClientRect().top, scrollY };
-  })()`);
+  // Layout B: the two discovery buttons left Home for the Music tab.
+  t.equal(`${label}: no BROWSE DEMU and no BROWSE PLAYLISTS on Home`,
+    await js(`document.querySelectorAll('main a[href="/demu"].btn-ghost, main a[href="/playlists"].btn-ghost').length`), 0);
 
   await openMenu();
   const rows = await readRows();
@@ -209,24 +194,6 @@ async function round(label) {
   const allSlot = await slot();
   t.equal(`${label}: ALL — the left icon is the plain ⌕ again`, allSlot.text, '⌕');
 
-  t.ok(`${label}: BROWSE PLAYLISTS carries the PLAYLISTS glyph`, hero[0]?.svg && hero[0].svg === rows[4].svg, JSON.stringify(hero[0]?.text));
-  t.ok(`${label}: BROWSE DEMU carries the DEMU glyph`, hero[1]?.svg && hero[1].svg === rows[2].svg, JSON.stringify(hero[1]?.text));
-  t.ok(`${label}: the two home page buttons are one height`, hero[0] && hero[1] && Math.abs(hero[0].h - hero[1].h) < 0.5);
-  t.ok(`${label}: each button's glyph is the colour of its words`, hero.every((h) => h?.sameColour));
-  t.equal(`${label}: one BROWSE DEMU on the page`, place.count, 1);
-  t.ok(`${label}: BROWSE DEMU is not in the Playlists section`, place.section && !place.inSection);
-  t.ok(`${label}: BROWSE DEMU is 8–16px under the search box, on its left edge`,
-    place.demu.top - place.input.bottom >= 8 && place.demu.top - place.input.bottom <= 16 && Math.abs(place.demu.left - place.input.left) < 1, JSON.stringify(place));
-  t.ok(`${label}: BROWSE DEMU stands before the Playlists heading`, place.demu.bottom < place.headingTop, JSON.stringify(place));
-  t.ok(`${label}: BROWSE DEMU is above the dock without a scroll`, place.scrollY === 0 && place.demu.bottom < place.dockTop, JSON.stringify(place));
-  if (label.startsWith('phone')) {
-    const r = await jsOrThrow(`(() => { const a = document.querySelector('a[href="/playlists"].btn-ghost').parentElement.getBoundingClientRect();
-      return { x: a.left - 8, y: a.top - 8, width: a.width + 16, height: a.height + 16 }; })()`);
-    await shot('phone-playlists-row', r);
-    const d = await jsOrThrow(`(() => { const i = document.querySelector('main input.input').getBoundingClientRect(), a = document.querySelector('a[href="/demu"].btn-ghost').getBoundingClientRect();
-      return { x: i.left - 8, y: i.top - 8, width: i.width + 16, height: a.bottom - i.top + 16 }; })()`);
-    await shot('phone-demu-button', d);
-  }
 }
 
 await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 2, mobile: false });
@@ -238,6 +205,16 @@ await round('phone 390×844');
 console.log('\n  the PLAYLIST stamp and the /demu badge (phone)');
 await go('/');
 await until(`!!document.querySelector('${TRIGGER}')`, 20000);
+// Warm the playlist roster first. A cold roster answers its first search with
+// no playlist lane BY DESIGN (`ROSTER_COLD_WAIT_MS`, lib/pi.ts: "a lane that is
+// missing once"), and under `next dev` every route compile re-evaluates
+// lib/pi.ts, so the pages this run opened left it cold: the one search below
+// then showed "0 PLAYLISTS" with nothing wrong in the stamp it is here to check.
+for (let i = 0; i < 10; i++) {
+  const n = await js(`fetch('/api/search?q=music&type=playlist').then((r) => r.json()).then((d) => d.feeds?.length ?? 0, () => 0)`);
+  if (n > 0) break;
+  await wait(2000);
+}
 // Typed too soon after the load, the text lands before React has taken the
 // input over, and no search runs from it.
 await wait(1500);
@@ -246,7 +223,6 @@ await jsOrThrow(`(() => { const i = document.querySelector('input.input');
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, 'music');
   i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
 const stampSeen = await until(`[...document.querySelectorAll('.stamp')].some((s) => s.textContent.trim() === 'PLAYLIST')`, 30000);
-t.ok('a search on screen hides BROWSE DEMU', await js(`!document.querySelector('main a[href="/demu"].btn-ghost')`));
 if (stampSeen) {
   const stamp = await jsOrThrow(`(() => { const s = [...document.querySelectorAll('.stamp')].find((x) => x.textContent.trim() === 'PLAYLIST');
     const svg = s.querySelector('svg'); const r = s.getBoundingClientRect();

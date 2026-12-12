@@ -2,6 +2,7 @@
 import { useApp } from '@/lib/store';
 import { backOr } from '@/lib/view-history';
 import { EpisodeSocialThread } from './episode-social-thread';
+import { BackBand } from './back-band';
 
 /**
  * Full-page discussion screen for an episode's podcast:socialInteract thread.
@@ -19,9 +20,11 @@ export function DiscussionView() {
     <div>
       {/* `backOr`: a step back through the browser history when the entry
           behind is the view this returns to — see lib/view-history.ts. */}
-      <button onClick={() => backOr({ discussionEpisode: null }, closeDiscussion)} className="btn-ghost text-xs mb-3">
-        {hasEpisodeDetail ? '← back to episode' : '← back to episodes'}
-      </button>
+      <BackBand>
+        <button onClick={() => backOr({ discussionEpisode: null }, closeDiscussion)} className="btn-ghost text-xs">
+          {hasEpisodeDetail ? '← back to episode' : '← back to episodes'}
+        </button>
+      </BackBand>
       <section className="card p-4">
         <h2 className="font-display text-lg mb-3 truncate">
           <span className="text-nostr">💬</span> Discussion

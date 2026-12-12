@@ -595,8 +595,9 @@ else. It shows a `BETA` tag on the screen edge, because an installed app has no
 address bar; it sets `noindex`, because Vercel adds no `X-Robots-Tag` to a preview
 on a custom domain; and it makes the bug report's `site` say
 `beta.boostmebitch.com`. It does NOT change `BRAND.domain`, which a NIP-05 and
-every boost note read. `npm run e2e:beta` drives all three at phone size, in both
-modes, and never files a report.
+every boost note read. `npm run e2e:beta` drives all three at phone size, in each
+mode (`BETA_EXPECT=on`, `alpha` for the alpha site below, `off`), and never files
+a report.
 
 **Its variables are scoped to the branch `beta`**, so PR previews do not get them.
 The Preview environment already holds the rest.
@@ -612,6 +613,101 @@ The Preview environment already holds the rest.
 
 The `boostmebuddy` project also builds `beta` as an ordinary preview, as it does
 every branch. That preview has no domain, and it is harmless.
+
+## The alpha site
+
+**Three stages (Chad, 2026-12-06):** alpha is what Chad is testing now
+("drastic changes"), beta is the public release of new things, the main site is
+what is good enough. `alpha.boostmebitch.com` is the address of the first stage,
+so a test branch no longer needs a new preview address each time.
+
+**The branch `alpha` holds the CODE of one branch, the branch under test, in a
+commit of its own.** No list, no script (Chad: "I don't know if I need this much
+stuff"). It follows **`ui-batch`** since 2026-12-06. The domain is bound to
+`alpha`, so the address never changes when the work does.
+
+- **Vercel builds nothing for a commit it built before (measured 2026-12-06).**
+  `alpha` pushed at `ui-batch`'s own commit got no deployment; the same tree in a
+  new commit built in about a minute. So `alpha` never holds another branch's
+  commit: each update is a NEW commit whose tree is the source's tree.
+- **After a merge into the branch that `alpha` follows**, write that commit and
+  push it. Its first parent is the old `alpha`, so the push is a fast-forward;
+  `alpha` is not a release branch to the push guard, so there is no box. Not
+  `git merge`: a merge can conflict, and after `ui-batch` is made again from
+  `main` it can keep old lines with no message (see "Re-landing a reverted
+  feature" below). This writes the source's tree exactly:
+  ```bash
+  git fetch origin
+  C=$(git commit-tree 'origin/ui-batch^{tree}' -p origin/alpha -p origin/ui-batch \
+      -m "alpha: ui-batch at $(git rev-parse --short origin/ui-batch)")
+  git branch -f alpha "$C"                 # never while `alpha` is checked out
+  git push origin alpha
+  git diff --quiet origin/alpha origin/ui-batch && echo same
+  ```
+  The last line is the check before you say a build is Ready: `alpha` holds the
+  code under test, not an older copy.
+- **To follow another branch** (a new test, or a new `ui-batch` after a batch
+  merged into `main`), use the same lines with that branch's name. The push is
+  still a fast-forward. Then change the branch name in this section and in
+  `CLAUDE.md`.
+- **`NEXT_PUBLIC_ALPHA=1`** (`lib/beta.ts`, `SITE_STAGE`) marks the build as
+  `NEXT_PUBLIC_BETA=1` marks beta: an `ALPHA` tag, `noindex`, and
+  `alpha.boostmebitch.com` as the bug report's `site`. It is set on the
+  `boostmebitch` project, Preview, **scoped to the branch `alpha` only**, and it
+  must exist before an `alpha` build: Next inlines it. `BETA_EXPECT=alpha npm run
+  e2e:beta` checks a build.
+- **Alpha shows every screen `www` has (Chad, 2026-12-08: "add all the UI
+  items to the site so I can see them. I don't really need that to work right
+  now").** So it has every setting an agent can copy, and a feature still
+  missing its secret says it is off, never a 404, a crash or an empty spot.
+  Each is on the `boostmebitch` project, Preview, **scoped to the branch
+  `alpha`**, copied by pipe from beta's record or the source of truth (compared
+  by hash, never printed), and needs a new `alpha` build after a change:
+  `NEXT_PUBLIC_COMMUNITY_PLAYLISTS`, `ADMIN_NPUBS`, `COMMUNITY_FEEDS`,
+  `NOSTR_INDEX_URL`, `NOSTR_INDEX_KEY`, `NEXT_PUBLIC_IRC_GATEWAY_URL`,
+  `PODPING_ENDPOINT_URL`, `PLAYLIST_DB_URL` and `PLAYLIST_DB_CA` (2026-12-08;
+  the last two from `.env.local`, see vibe-kit `secrets-map.md`).
+- **Not on alpha yet, each a line in Chad's To do note:**
+  - `COMMUNITY_DB_URL`: the playlist maker opens, and PUBLISH and `/playlists`
+    say "Saving playlists is off on this site for now" (the list route's
+    `configured: false`; nothing is signed or sent). It is type sensitive, so
+    Vercel cannot give beta's copy back: Chad pastes it from the Neon console
+    with `~/Vibe/agent-dispatcher/handoffs/alpha-community-db-url.sh` (hidden
+    input), then an agent rebuilds `alpha`. **It is the ONE real database**
+    that `www` and beta serve (Chad's yes, 2026-12-08), so a playlist made on
+    alpha is real data and an unfinished maker on alpha writes it: test a
+    publish on the local Postgres (`docs/testing.md`), never on alpha. Podcast
+    Index and podping notices never leave alpha (`piNotifyBase` and
+    `podpingEndpoint` allow production and the branch `beta` only). Until it is
+    set, alpha also has no known-live list (`lib/live-feeds.ts`), so `/live` can
+    miss a show `www` lists (2026-12-08: `www` had Shock Rock! live, alpha did
+    not), and a shared `?playlist=<guid>` link to a playlist this site hosts
+    opens Home with the line "Saving playlists is off on this site for now, so
+    this playlist link opens nothing here." (`/api/by-guid` finds those only
+    through the store).
+  - `GITHUB_BUG_TOKEN` (sensitive): a report says reports are not set up.
+  - Google sign-in: `https://alpha.boostmebitch.com` is not an authorized
+    JavaScript origin of the OAuth client (Google Cloud console).
+  - The IRC chat: the gateway's `[allowed_origins]` (thelounge-candr
+    `gateway/config.conf`) does not name alpha, so the socket is refused.
+- **Off on alpha on purpose:** `COMMUNITY_PI_NOTIFY` and `PODPING_BEARER_TOKEN`
+  (a Podcast Index add or a podping is public and permanent). Same relays, same
+  `SITE_NOSTR_SK`, real sats, as beta.
+- **Buddy's cross-brand CORS list names alpha** (#846, Chad's yes, 2026-12-08):
+  `lib/cross-brand-cors.ts` lists www, beta and alpha, and only Buddy's production
+  deploy serves it, so a boost note in Buddy's words on alpha gets Buddy's stamp and
+  site key, as on www. Buddy's real key thereby signs notes that alpha's unfinished
+  code builds; that is the trade Chad accepted. Measured after the merge: Buddy's
+  three signing routes answer alpha's preflight with its origin, and a page on
+  alpha reads their 400 answers.
+- **Chad's one step:** the DNS record at Namecheap: type A, host `alpha`, value
+  `76.76.21.21`, as beta's. Boost Me Bitch only; Buddy has no alpha.
+- **Retiring alpha, in this order:** first merge into `main` the removal of the
+  origin from `lib/cross-brand-cors.ts` (with its `check:brand` vector and the alpha
+  mentions in `docs/security.md` and `docs/nostr.md`), and wait until Buddy's
+  production deploy of it is live. Then remove the Vercel domain and the DNS record
+  together. A record left behind lets another party claim the host, and a listed
+  origin would then read Buddy's signing routes from it.
 
 ## Re-landing a reverted feature: the merge will not tell you what it dropped
 
@@ -704,9 +800,9 @@ override with the Next 16 upgrade. The `ws` override beside it and the reasons:
 
 | Variable | Use |
 |---|---|
-| `COMMUNITY_DB_URL` | Postgres connection string. Unset: the list route answers `{ playlists: [] }` and the other routes answer 503 `playlists are not configured` |
+| `COMMUNITY_DB_URL` | Postgres connection string. Unset: the list route answers `{ playlists: [], configured: false }` and the other routes answer 503 `playlists are not configured`; with the switch on, the maker and `/playlists` then say "Saving playlists is off on this site for now" and the maker signs and sends nothing (`communityStoreOff`, `e2e:communityui --nodb`) |
 | `COMMUNITY_DB_CA` | Optional root CA (PEM, or one line with `\n`) for a TLS server. Unset: the URL decides, so a local non-TLS Postgres works |
-| `ADMIN_NPUBS` | npubs (comma or space separated) that may use `/api/community-playlists/admin` and `/api/demu/admin`. With the playlists switch OFF, a valid npub here is also what makes `/admin` exist, with its DeMu tab alone (`adminPageOn`, `lib/admin-gate.ts`); unset there, `/admin` and `/api/demu/admin` are a 404. The page reads it at BUILD time, the routes per request |
+| `ADMIN_NPUBS` | npubs (comma or space separated) that may use `/api/community-playlists/admin` and the red X routes (`/api/demu/admin`, `/api/new-music/admin`, `/api/most-favorited/admin`). With the playlists switch OFF, a valid npub here is also what makes `/admin` exist, with its red X tabs alone (`adminPageOn`, `lib/admin-gate.ts`); unset there, `/admin` and those routes are a 404. The page reads it at BUILD time, the routes per request |
 | `NEXT_PUBLIC_COMMUNITY_PLAYLISTS` | `on` turns every community-playlist route and surface on; anything else answers 404, except the reads `COMMUNITY_FEEDS` keeps |
 | `COMMUNITY_FEEDS` | Server only. `on` keeps a published playlist working with the feature off: its feed and cover (`/feeds/playlists/*`), playing it from its feed URL, and finding it by guid. The maker, the list, search, admin and every write stay 404 |
 | `NEXT_PUBLIC_COMMUNITY_FEED_ORIGIN` | Origin of the public feed URLs. Default `https://www.boostmebuddy.com`; local tests set `http://localhost:3123` |
