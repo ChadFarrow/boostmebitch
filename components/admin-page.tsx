@@ -8,8 +8,10 @@ import { UnderlineTabs, tabPanelProps, type UnderlineTab } from '@/components/un
 import { AdminPlaylists, type AdminPlaylistsView } from '@/components/community/admin-playlists';
 import { AdminHidesList } from '@/components/admin-demu-generators';
 import { AdminTopHides } from '@/components/admin-top-hides';
+import { AdminClips } from '@/components/clips/admin-clips';
+import { CLIPS_ON } from '@/lib/clips-flag';
 
-export type AdminTab = AdminPlaylistsView | 'demu' | 'new-music' | 'top';
+export type AdminTab = AdminPlaylistsView | 'demu' | 'new-music' | 'top' | 'clips';
 
 const ALL_TABS: UnderlineTab<AdminTab>[] = [
   { id: 'playlists', label: 'Playlists' },
@@ -24,10 +26,15 @@ const X_TABS: readonly AdminTab[] = ['demu', 'new-music', 'top'];
 const isXTab = (t: AdminTab): t is 'demu' | 'new-music' | 'top' => X_TABS.includes(t);
 /** Where the playlists switch is off (production): the red X lists only. */
 const DEMU_ONLY = ALL_TABS.filter((t) => isXTab(t.id));
+/** Listener clips (alpha only, `NEXT_PUBLIC_CLIPS=on`): a Clips tab right after Playlists. */
+const CLIPS_TAB: UnderlineTab<AdminTab> = { id: 'clips', label: 'Clips' };
+const withClips = (tabs: UnderlineTab<AdminTab>[]) => (CLIPS_ON ? [tabs[0]!, CLIPS_TAB, ...tabs.slice(1)] : tabs);
+const PLAYLISTS_TABS = withClips(ALL_TABS);
+const X_ONLY_TABS = withClips(DEMU_ONLY);
 
 /** The reads behind the tabs: Playlists, Banned and Not in PI share ONE signed GET; each red X list has its own. */
-type Source = 'playlists' | 'demu' | 'new-music' | 'top';
-const sourceOf = (t: AdminTab): Source => (isXTab(t) ? t : 'playlists');
+type Source = 'playlists' | 'demu' | 'new-music' | 'top' | 'clips';
+const sourceOf = (t: AdminTab): Source => (isXTab(t) || t === 'clips' ? t : 'playlists');
 
 /** The tab a URL hash names, if this page has it; else the first tab. */
 function tabOf(hash: string, tabs: UnderlineTab<AdminTab>[]): AdminTab {
@@ -43,7 +50,7 @@ function tabOf(hash: string, tabs: UnderlineTab<AdminTab>[]): AdminTab {
  * - **Which tabs.** `playlistsOn` (the playlists switch, read by the server page)
  *   gives all five; with it off (production) DeMu and New music are the only
  *   tabs (the two red X lists, one set of X's), and a hash naming another tab
- *   opens DeMu.
+ *   opens DeMu. With the clips switch on (alpha), a Clips tab follows the first.
  * - **The tab is in the URL hash** (`#demu`), written with `replaceState`: a reload
  *   opens the same tab, the back button leaves the page in one step, and switching
  *   tabs adds no history entries.
@@ -56,7 +63,7 @@ function tabOf(hash: string, tabs: UnderlineTab<AdminTab>[]): AdminTab {
  *   tabs are the whole page, so it cannot leave SIGN IN to the playlists section.
  */
 export function AdminPage({ playlistsOn }: { playlistsOn: boolean }) {
-  const tabs = playlistsOn ? ALL_TABS : DEMU_ONLY;
+  const tabs = playlistsOn ? PLAYLISTS_TABS : X_ONLY_TABS;
   const idBase = useId();
   const identity = useApp((s) => s.identity);
   const setSignInOpen = useApp((s) => s.setSignInOpen);
@@ -105,7 +112,12 @@ export function AdminPage({ playlistsOn }: { playlistsOn: boolean }) {
       <>
         {opened.has('playlists') && playlistsOn && (
           <div hidden={sourceOf(active) !== 'playlists'}>
-            <AdminPlaylists view={isXTab(active) ? 'playlists' : active} />
+            <AdminPlaylists view={isXTab(active) || active === 'clips' ? 'playlists' : active} />
+          </div>
+        )}
+        {opened.has('clips') && CLIPS_ON && (
+          <div hidden={active !== 'clips'}>
+            <AdminClips />
           </div>
         )}
         {opened.has('demu') && (
