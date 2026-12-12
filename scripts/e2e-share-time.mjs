@@ -210,6 +210,8 @@ async function shareTiles(page, v) {
   await js(`document.querySelector('${MINI_BAR}').click()`);
   const MORE = `document.querySelector('button[aria-label="More actions for this episode"]')`;
   t.ok(`${L}: the player opens`, await until(`!!(${MORE}) && (${MORE}).getBoundingClientRect().width > 0`, 5000));
+  // Past the slide-up, so the menu is measured (and shot) where it stays.
+  await wait(800);
   const MTILE = `document.querySelector('[role="menu"] button[title^="Copy link that starts this episode at "]')`;
   await js(`(${MORE}).click()`);
   t.ok(`${L}: the ⋯ menu offers AT ${mmss}`, await until(`(() => { const b = ${MTILE}; return !!b && b.closest('[role="menu"]') !== null && /AT ${mmss}|COPIED/.test(b.textContent); })()`, 5000),
