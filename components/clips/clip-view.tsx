@@ -88,7 +88,13 @@ export function ClipView({ clip }: { clip: StoredClip }) {
   };
   const onFull = () => {
     if (!ready) return;
-    useApp.getState().play(ready.episode, ready.podcast, 0);
+    // `play` sets the place only for an item it loads: with this episode already in the
+    // player (the clip played first, or a reload brought it back at its saved place), the
+    // element keeps its time. So the start also goes through `requestSeek`, the store's
+    // seek, which moves a loaded element or retargets one still waiting to start.
+    const app = useApp.getState();
+    app.play(ready.episode, ready.podcast, 0);
+    app.requestSeek(0);
     void openPage(true);
   };
   // The episode and show names link to their pages (Chad, 2026-12-12: "a link on those

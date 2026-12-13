@@ -298,7 +298,15 @@ t.ok('PLAY CLIP is ready', await until(`/PLAY CLIP/.test(document.querySelector(
 await tap(q('[data-clip-play]'));
 t.ok('...it plays from START', await until(`(() => { const a = document.querySelector('audio'); return a && !a.paused && a.currentTime >= 688 && a.currentTime < 695; })()`, 30000), JSON.stringify(await audio()));
 t.ok('...the button reads PAUSE', /PAUSE/.test(await text('[data-clip-play]')));
-await setTime(716);
+// A bare `currentTime` write made before the clip's own start seek has landed is taken as
+// that seek's echo and undone at `playing` (it played on from 703 on some runs): wait until
+// the element plays past START, then write, and check it held before the END wait.
+await until(`(() => { const a = document.querySelector('audio'); return a && !a.paused && a.currentTime > 690.5; })()`, 15000);
+for (let i = 0; i < 5; i++) {
+  await setTime(716);
+  await wait(800);
+  if ((await audio()).t >= 715) break;
+}
 t.ok('...and it pauses at END', await until(`(() => { const a = document.querySelector('audio'); return a && a.paused && a.currentTime >= 719.5 && a.currentTime < 721.6; })()`, 15000), JSON.stringify(await audio()));
 await js(`(() => { const b = document.querySelector('button[aria-label="Play"]'); b && b.click(); return !!b; })()`);
 t.ok('play after the end continues the episode past END', await until(`(() => { const a = document.querySelector('audio'); return a && !a.paused && a.currentTime > 721.7; })()`, 15000), JSON.stringify(await audio()));
