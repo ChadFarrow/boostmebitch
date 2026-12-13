@@ -376,8 +376,9 @@ production side by side — same show, same `/npub` page, same favorites list.
 branches Vercel builds" below). Get one with a rule on that branch only: add
 `"<branch>": true` to `vercel.json`'s `git.deploymentEnabled`, scope the two
 variables to that branch, and take the line out before it merges. Not
-`vercel deploy` from a checkout: the repo has no `.vercelignore`, so it can
-upload the untracked `.env.local`, which holds `SITE_NOSTR_SK`.
+`vercel deploy` from a checkout: the repo has no `.vercelignore`, so it
+uploads every untracked file the CLI does not skip by default (it skips
+`.env.local`, but not a plain `.env` or other local files).
 
 *Check:* the feeds paint in well under a second, and the favorites list is
 **identical** to production. A list that differs is a stop, not a rounding
@@ -561,7 +562,8 @@ faster build saves nothing. Nov 13 - Dec 12 was 2,776 builds (about $26), and
   again (or `boostmebitch` would stop building them).
 - **A preview by hand**: a `"<branch>": true` line in `vercel.json` on that
   branch only, taken out before it merges. Never `vercel deploy` from a
-  checkout: with no `.vercelignore` it can upload the untracked `.env.local`. Google sign-in still does not work on a `*.vercel.app` preview.
+  checkout: with no `.vercelignore` it uploads untracked files such as a plain
+  `.env`. Google sign-in still does not work on a `*.vercel.app` preview.
 - **Undo**: in `vercel.json`, delete the `"**": false` line (and the three `true`
   lines with it), and empty the Ignored Build Step of `boostmebuddy`. Every branch
   then builds in both projects again, as before 2026-12-13. Keep the workflow: it
