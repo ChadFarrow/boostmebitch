@@ -341,14 +341,26 @@ export async function publishFavoritesTags(
    * relays discard while answering `OK` (`nextCreatedAt`).
    */
   readCreatedAt: number,
+  /**
+   * Hex pubkey of the account whose list this is. REQUIRED: kind:10333 is
+   * replaceable and carries the whole list, so a signature by another key
+   * REPLACES that account's list, with no undo. An extension or a remote
+   * signer can change accounts by itself while it is asked, and the app cannot
+   * see that before the answer. `signAndPublish` compares the signature's
+   * pubkey and publishes nothing on a mismatch (`WrongSignerError`, #785).
+   */
+  owner: string,
 ): Promise<PublishedNote> {
+  // `signAndPublish` skips the comparison for a falsy owner, so an empty string
+  // would switch the guard off without a type error.
+  if (!owner) throw new Error('[favorites] no owner pubkey for this publish — nothing published');
   const template: EventTemplate = {
     kind: FAVORITES_KIND,
     created_at: nextCreatedAt(Date.now() / 1000, readCreatedAt),
     tags,
     content,
   };
-  return assertPublished(await signAndPublish(template, relays), 'favorites');
+  return assertPublished(await signAndPublish(template, relays, { owner }), 'favorites');
 }
 
 export interface SyncOptions {
@@ -786,7 +798,11 @@ export async function syncFavorites(opts: SyncOptions): Promise<PublishedNote | 
       ? await encryptPrivateHalf(opts.pubkey, plan.privateTags)
       : null;
     const content = encrypted ? encrypted.content : plan.content;
-    const published = await publishFavoritesTags(plan.tags, content, opts.relays, read.updatedAt);
+    // A refusal by `owner` (WrongSignerError) rethrows below like a signer's
+    // "no": `onSynced` does not run, so the baseline still lacks the change and
+    // this account's next cycle publishes it under its own key, as #785 keeps
+    // a mute change.
+    const published = await publishFavoritesTags(plan.tags, content, opts.relays, read.updatedAt, opts.pubkey);
     // This line is why `assertPublished` exists: the baseline is a promise that
     // `local` will keep asserting these ids, and it may only be made about an
     // event that actually landed.
