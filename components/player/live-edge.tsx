@@ -55,7 +55,7 @@ export function LiveEdge({
   /** TAP TO RESUME may take two lines when its row is narrow. */
   wrapResume?: boolean;
 }) {
-  const text = variant === 'mini' ? 'text-[10px]' : 'text-xs';
+  const text = variant === 'mini' ? 'text-[11px]' : 'text-xs';
   return (
     <div data-live-edge={variant} className={`flex items-center gap-2 ${className}`}>
       <LiveBadge status="live" />

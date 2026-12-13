@@ -52,7 +52,7 @@ export function VideoToggle({ className = 'inline-flex' }: { className?: string 
 
   const seg = (on: boolean) =>
     `px-3 py-1.5 text-xs font-semibold uppercase tracking-widest rounded-full transition ${
-      on ? 'bg-bolt text-ink shadow-sm' : 'text-bone/70 hover:text-bone'
+      on ? 'bg-bolt text-on-bolt shadow-sm' : 'text-bone/70 hover:text-bone'
     }`;
 
   return (
