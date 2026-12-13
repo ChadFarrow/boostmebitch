@@ -233,8 +233,8 @@ export function PodcastsRecommendedPage() {
     <div className="max-w-3xl lg:max-w-none" data-recommended-page>
       <h1 className="headline text-3xl sm:text-5xl">recommended<span className="text-bolt">.</span></h1>
       <p className="text-muted text-sm mt-2">
-        <PhoneShort phone="Shows your saved shows recommend.">
-          The shows that your saved podcasts recommend in the podroll of their feeds. Shows you saved are not listed. Read again once a day, on this device.
+        <PhoneShort phone="Recommended by your saved shows.">
+          Shows to try, from the podrolls of the podcasts you saved. Shows you already saved are left out.
         </PhoneShort>
       </p>
       {/* Self-hiding unless signed in AND degraded: the reason, and its retry.
