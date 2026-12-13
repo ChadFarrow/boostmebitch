@@ -536,7 +536,7 @@ faster build saves nothing. Nov 13 - Dec 12 was 2,776 builds (about $26), and
 | Project | Builds | How |
 |---|---|---|
 | `boostmebitch` | `main` (www), `alpha`, `beta` | `vercel.json` `git.deploymentEnabled`: `"**": false`, then `true` for the three |
-| `boostmebuddy` | `main` (www) only | the same `vercel.json`, plus the project's Ignored Build Step (Settings, Git): `[ "$VERCEL_ENV" != "production" ]`, which exits 0 (skip) on every build that is not production; production is `main` |
+| `boostmebuddy` | `main` (www) only | the same `vercel.json`, plus the project's Ignored Build Step (Settings, Git): `echo "ignore-step ref=$VERCEL_GIT_COMMIT_REF env=$VERCEL_ENV"; [ "$VERCEL_GIT_COMMIT_REF" = "alpha" ] \|\| [ "$VERCEL_GIT_COMMIT_REF" = "beta" ]`, which exits 0 (skip) on `alpha` and `beta` only |
 
 - **A branch that `deploymentEnabled` turns off gets no Vercel deployment and
   no Vercel status at all**, so a PR shows only the Actions checks of
@@ -550,6 +550,15 @@ faster build saves nothing. Nov 13 - Dec 12 was 2,776 builds (about $26), and
   the status `Vercel – boostmebuddy` as `success`, "Canceled by Ignored Build
   Step", so it never blocks a merge. A branch off in `deploymentEnabled` costs
   nothing.
+- **The Ignored Build Step skips only on a POSITIVE match, so it fails open.**
+  The first version, `[ "$VERCEL_ENV" != "production" ]`, canceled the
+  production build of `main` (55047565, 2026-12-13, "Canceled by Ignored Build
+  Step", empty build log; cause not found), so www.boostmebuddy.com missed that
+  merge until a production deploy by API. A later production build logged
+  `ref=main env=production` with the current command. A missing or odd variable
+  now builds, never skips: never write this step as "skip unless production".
+  After a change to it, check that the next `main` merge is READY on
+  `boostmebuddy`, not CANCELED.
 - **When several rules match, any `true` wins** (Vercel's rule), so `"**": false`
   cannot switch off `main`. `"**"`, not `"*"`: a branch name with a `/` matches
   `**` only.
