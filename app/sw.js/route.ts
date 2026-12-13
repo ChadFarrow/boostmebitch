@@ -141,6 +141,11 @@ self.addEventListener('activate', (event) => {
     // event.preloadResponse. Without it a launch of the installed app waited
     // for the worker to start before the request even left. Absent in an older
     // browser, and then the fetch below simply asks the network itself.
+    //
+    // It is a setting of the REGISTRATION, not of this file: it stays on in
+    // every installed copy after a later worker stops using preloadResponse,
+    // and then every navigation is fetched twice. A worker that drops the
+    // preload must call navigationPreload.disable() here instead.
     try {
       if (self.registration.navigationPreload) await self.registration.navigationPreload.enable();
     } catch (e) {
@@ -207,7 +212,26 @@ async function put(cacheName, request, copy) {
 self.addEventListener('fetch', (event) => {
   const request = event.request;
   const url = new URL(request.url);
-  if (!cacheable(request, url)) return; // straight to the network, as before
+  if (!cacheable(request, url)) {
+    // A NAVIGATION is preloaded whatever its path (see activate), so one this
+    // worker leaves alone — a document under /api/, an image opened as a page —
+    // would be asked for twice: once by the preload, once by the browser.
+    // It takes the preload instead, and is still never cached. Like every
+    // navigation here it never rejects (below).
+    if (request.mode === 'navigate') {
+      event.respondWith((async () => {
+        try {
+          return (await event.preloadResponse) || await fetch(request);
+        } catch (err) {
+          return new Response(OFFLINE_HTML, {
+            status: 503,
+            headers: { 'Content-Type': 'text/html; charset=utf-8' },
+          });
+        }
+      })());
+    }
+    return; // everything else straight to the network, as before
+  }
 
   // /_next/static/* is CONTENT-HASHED, so a given URL's bytes never change and
   // a cached copy cannot go stale. Cache-first here is what makes the rule

@@ -24,6 +24,8 @@
 //      the dock's full prefetch already holds it. Against the old code each
 //      tap sent one.
 //   3. The real `aria-current` lands on the tab and the mark is gone.
+//   4. Press a tab, then the open page's own tab before the first page lands:
+//      no mark stays on the first (the second press replaces the first).
 // The Home tab is pressed last, from another page; on `/` it is a view change
 // and never navigates (`onHomeTab`). Check 2 does not apply to it, and that is
 // Next's, not ours: the first load of `/` seeds the router cache with an
@@ -55,7 +57,10 @@ const rsc = [];
 tab.on((m) => {
   if (m.method !== 'Network.requestWillBeSent') return;
   const u = new URL(m.params.request.url);
-  if (u.origin === ORIGIN && u.searchParams.has('_rsc')) rsc.push({ path: u.pathname, prefetch: m.params.request.headers['Next-Router-Prefetch'] === '1' || m.params.request.headers['next-router-prefetch'] === '1', at: Date.now() });
+  // Every RSC request is counted, a prefetch included: Next 15 sends no
+  // `Next-Router-Prefetch` header on a FULL prefetch, so the two cannot be told
+  // apart here, and check 2 does not need to.
+  if (u.origin === ORIGIN && u.searchParams.has('_rsc')) rsc.push({ path: u.pathname, at: Date.now() });
 });
 
 await send('Page.navigate', { url: `${APP}/` });
@@ -106,12 +111,46 @@ for (const target of order) {
   const landed = await until(`location.pathname === ${JSON.stringify(target)} && document.querySelector('nav[aria-label="Main"] a[aria-current="page"]')?.getAttribute('href') === ${JSON.stringify(target)}`, 15000, 50);
   t.ok(`${target}: the page opened and its tab is current`, landed);
   if (!home) {
-    const fetched = rsc.slice(before).filter((r) => r.path === target && !r.prefetch);
+    const fetched = rsc.slice(before).filter((r) => r.path === target);
     t.ok(`${target}: no _rsc request for the page after the tap (it came from the prefetch)`, fetched.length === 0, JSON.stringify(fetched));
   }
   const stale = await js(`document.querySelectorAll('nav[aria-label="Main"] a[data-pressed]').length`);
   t.equal(`${target}: no tab still carries the press mark`, stale, 0);
   await wait(1000);
+}
+
+// 4. A press on the open page's tab after an unfinished press (the reader who
+//    thinks the first tap missed) leaves only the real tab lit. Every RSC
+//    request is held and the worker bypassed, so no prefetch lands and the
+//    first press stays unfinished, as on a cold function.
+{
+  await send('Network.setBypassServiceWorker', { bypass: true });
+  const held = [];
+  const offHeld = tab.on((m) => { if (m.method === 'Fetch.requestPaused') held.push(m.params.requestId); });
+  await send('Fetch.enable', { patterns: [{ urlPattern: '*_rsc=*' }] });
+  await send('Page.navigate', { url: `${APP}/listen` });
+  await until(`location.pathname === '/listen' && (() => { const a = document.querySelector('nav[aria-label="Main"] a'); return !!a && Object.keys(a).some((k) => k.startsWith('__reactProps')); })()`, 30000, 100);
+  await wait(1000);
+  const centre = (path) => js(`(() => { const r = document.querySelector('nav[aria-label="Main"] a[href="${path}"]').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+  const press = async (p) => {
+    await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [p] });
+    await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  };
+  const dock = () => js(`[...document.querySelectorAll('nav[aria-label="Main"] a')].map((a) => a.getAttribute('href') + (a.hasAttribute('data-pressed') ? '[pressed]' : '') + (a.getAttribute('aria-current') ? '[current]' : '')).join(' ')`);
+  await press(await centre('/music'));
+  await wait(300);
+  const first = await dock();
+  t.ok('a press whose page has not arrived marks its tab', first?.includes('/music[pressed]') && first?.includes('/listen[current]'), first);
+  await press(await centre('/listen'));
+  await wait(300);
+  const second = await dock();
+  t.equal('...then a press on the open page\'s tab leaves no mark on the first one', second?.includes('[pressed]'), false);
+  for (const id of held) await send('Fetch.continueRequest', { requestId: id }).catch(() => {});
+  await send('Fetch.disable');
+  offHeld();
+  await wait(1500);
+  const after = await dock();
+  t.ok('...and once the held requests finish, Up Next is the one lit tab', after?.includes('/listen[current]') && !after?.includes('[pressed]'), `${after} at ${await js('location.pathname')}`);
 }
 
 await b.close();

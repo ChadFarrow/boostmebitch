@@ -123,6 +123,10 @@ export function SectionNav<Id extends string>({ label, pages, active, marks, pin
               // route is dynamic since the CSP nonce, and the default prefetch
               // of a dynamic route leaves the press waiting for the server.
               // Each page here is a shell whose lists load in the browser.
+              // A full prefetch RUNS THE PAGE'S SERVER RENDER for every link
+              // on screen, so a page added to any switch must stay a shell:
+              // no Podcast Index read, no database, nothing per visitor on
+              // the server (docs/ui.md, the dock section).
               prefetch
               onClick={(e) => landAtTop(e, p.href)}
               aria-current={on ? 'page' : undefined}

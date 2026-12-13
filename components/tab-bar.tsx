@@ -407,7 +407,15 @@ export function TabBar() {
                   // opens a new tab or window, or one that goes nowhere, moves
                   // no mark.
                   if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-                  if (href !== pathname) setPressed({ id: tab.id, from: pathname });
+                  // A press on the open page's own tab still navigates (Next
+                  // replaces the earlier, unfinished one), but the pathname
+                  // never changes, so the effect would not drop an earlier
+                  // mark: press Music, then Up Next again on /listen before
+                  // Music lands, and Music stayed lit over Up Next. That
+                  // second press is what a reader who thinks the first one
+                  // missed does. Home on `/` prevents its navigation above,
+                  // so the earlier press goes on and keeps its mark.
+                  setPressed(href !== pathname ? { id: tab.id, from: pathname } : null);
                 }}
                 aria-current={current ? 'page' : undefined}
                 data-pressed={lit === tab.id && !current ? '' : undefined}
