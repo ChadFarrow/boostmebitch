@@ -2534,9 +2534,11 @@ its own entry for one.
   reaches Next.js as a restore, and a restore DISCARDS a navigation still in
   flight (`app-router-instance.js`). Let the route change unmount the modal —
   then the current entry is the new route's and no step is taken — as
-  `<AccountMenu>` already does for the player (`collapseOnArrival`). No modal does
-  this today; the sign-in modal's signer links leave the page or the app, not
-  the route.
+  `<AccountMenu>` already does for the player (`collapseOnArrival`). The clip
+  sheet's "See all my clips" broke this rule once (2026-12-13: closed first, the
+  press ended on the page under the player); it now pushes, then closes the sheet
+  and the player on arrival (`SavedView`'s `toMyClips`), pinned by `e2e:clips` 6.
+  The sign-in modal's signer links leave the page or the app, not the route.
 
 **Known gaps, accepted:** a forward step onto the entry of a closed modal shows
 the page under it, unchanged (its state is gone, so it cannot reopen the way the

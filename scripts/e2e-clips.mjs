@@ -20,7 +20,8 @@
 //   5. Cancel with changes asks first: Keep editing keeps the sheet, Discard closes it.
 //   6. Signed out with no key, SAVE asks "Do you have Nostr?" in clip words; I DON'T
 //      HAVE NOSTR saves with the browser key, and the sheet shows /clip/<id>. "See all my
-//      clips" lands on /podcasts/clips and stays, with the sheet and the player closed.
+//      clips" lands on /podcasts/clips and stays, with the sheet and the player closed; Done
+//      closes a saved sheet (7d saves a second clip for it).
 //   6b. Signed out, the sheet asks for an optional name (16px, 44 high) and says it is
 //      not verified; the clip page, the Clips tab and New clips show "Clipped by <name>
 //      (not verified)"; a maker key WITH a kind:0 shows the profile's name instead, linked
@@ -471,6 +472,23 @@ if (await until(`!!(${playBtn})`, 30000)) {
   }
   await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
   await wait(800);
+  // Done closes the saved sheet (section 6 leaves by "See all my clips" instead): a short
+  // clip from two lines, saved with this browser's guest key from section 6.
+  await tap(`document.querySelector('[data-clip-cue="${far}"]')`);
+  await until(`!!document.querySelector('[data-clip-cue-start]')`, 3000);
+  await tap(q('[data-clip-cue-start]'));
+  await wait(300);
+  await tap(`document.querySelector('[data-clip-cue="${far + 2}"]')`);
+  await until(`!!document.querySelector('[data-clip-cue-end]')`, 3000);
+  await tap(q('[data-clip-cue-end]'));
+  await wait(300);
+  await js(`(() => { const i = ${q('[data-clip-title]')}; Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, 'e2e done check'); i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+  await tap(q('[data-clip-save]'));
+  if (await until(`!!document.querySelector('[data-start-guest]') || !!document.querySelector('[data-clip-saved]')`, 10000) && await js(`!!document.querySelector('[data-start-guest]')`)) await tap(q('[data-start-guest]'));
+  t.ok('a second clip saves', await until(`!!document.querySelector('[data-clip-saved]')`, 20000), await text('[data-clip-error]'));
+  await tap(q('[data-clip-done]'));
+  await wait(500);
+  t.ok('Done closes the sheet', await js(`!document.querySelector('[data-clip-sheet]')`));
 } else {
   t.fail('the candr episode loads', 'no PLAY button');
 }
