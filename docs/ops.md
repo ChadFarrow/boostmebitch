@@ -529,7 +529,7 @@ alpha and beta sites now?", then option "3"). Each Vercel build is billed at the
 2-minute minimum on the plan's standard 4-vCPU machine, 8 CPU minutes, though it
 takes 50-80 s, so only the NUMBER of builds costs money; a smaller machine or a
 faster build saves nothing. Nov 13 - Dec 12 was 2,776 builds (about $26), and
-76% of them were branches nobody opens.
+76% of them were branches nobody opens; the cut takes about 72% off the bill.
 
 | Project | Builds | How |
 |---|---|---|
@@ -541,6 +541,13 @@ faster build saves nothing. Nov 13 - Dec 12 was 2,776 builds (about $26), and
   `.github/workflows/build.yml`: `next build` of both brands, with no secret.
   That workflow must run on every `pull_request`, to `main` and to `ui-batch`:
   the push guard keeps the box for a PR with no check while `main` has checks.
+- **The Ignored Build Step is the dearer tool, so it covers only what
+  `vercel.json` cannot**: Buddy's `alpha` and `beta` (one file serves both
+  projects). Measured 2026-12-13 on a probe branch: a skipped build still starts
+  a container and is billed 1 minute (4 CPU minutes, half a build), and it posts
+  the status `Vercel – boostmebuddy` as `success`, "Canceled by Ignored Build
+  Step", so it never blocks a merge. A branch off in `deploymentEnabled` costs
+  nothing.
 - **When several rules match, any `true` wins** (Vercel's rule), so `"**": false`
   cannot switch off `main`. `"**"`, not `"*"`: a branch name with a `/` matches
   `**` only.
