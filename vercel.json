@@ -2,7 +2,10 @@
   "framework": "nextjs",
   "git": {
     "deploymentEnabled": {
-      "playlists": false
+      "**": false,
+      "main": true,
+      "alpha": true,
+      "beta": true
     }
   },
   "crons": [
