@@ -1,10 +1,12 @@
 'use client';
 import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { PodcastCover } from '@/components/podcast-cover';
 import { CopyLinkButton } from '@/components/copy-link-button';
 import { useApp, clearShowSelection } from '@/lib/store';
-import { resolveEpisodeByGuid, resolvePodcastByGuid } from '@/lib/podcast-meta';
+import { showShareUrl } from '@/lib/util';
+import { loadEpisodeFromFeed, resolveEpisodeByGuid, resolvePodcastByGuid } from '@/lib/podcast-meta';
 import { useTranscript } from '@/lib/transcript';
 import { clipDisplayTitle, clipTimeLabel, transcriptOfRange, type StoredClip } from '@/lib/community/clip-rules';
 import type { Episode, Podcast } from '@/lib/types';
@@ -44,7 +46,6 @@ export function clipDrifted(clip: Pick<StoredClip, 'durationSec'>, episode: Epis
 export function ClipView({ clip }: { clip: StoredClip }) {
   const resolved = useClipEpisode(clip);
   const playClip = useApp((s) => s.playClip);
-  const play = useApp((s) => s.play);
   const togglePlay = useApp((s) => s.togglePlay);
   const playing = useApp((s) => s.clip?.id === clip.id && !s.clip.ended && s.isPlaying);
   const loaded = useApp((s) => s.clip?.id === clip.id);
@@ -60,6 +61,46 @@ export function ClipView({ clip }: { clip: StoredClip }) {
   // stored quote was the maker's to write (docs/feeds.md, "Clips").
   const { cues } = useTranscript(ready?.episode.transcriptUrl ?? '', ready?.episode.transcriptType);
   const transcript = transcriptOfRange(cues, clip.startSec, clip.endSec);
+
+  const router = useRouter();
+  /**
+   * Opens the show page, or with `withEpisode` the episode page. PLAY FULL EPISODE (Chad,
+   * 2026-12-12: "it should start that episode from the beginning ... and takes you to that
+   * episode's page") plays from 0:00 first, not from the clip's start (`play` with no time
+   * would pick up a saved place). The page opens the way <NostrNoteCard> opens a boosted episode: the show goes up first and the page moves
+   * to `/` (a new page that opens a show sets the store, never `?podcast=`), the back
+   * control returns here (`showOrigin`, set AFTER `selectPodcast`, which clears it), and
+   * the feed's own Episode is opened when it arrives, unless another show was picked.
+   */
+  const openPage = async (withEpisode: boolean) => {
+    if (!ready) return;
+    const { podcast } = ready;
+    const app = useApp.getState();
+    app.selectPodcast(podcast);
+    app.setShowOrigin({ path: `/clip/${clip.id}`, label: 'clip' });
+    router.push('/');
+    window.scrollTo({ top: 0 });
+    if (!withEpisode || !(podcast.id > 0)) return;
+    const loaded = await loadEpisodeFromFeed(podcast.id, clip.itemGuid).catch(() => null);
+    if (!loaded || useApp.getState().selectedPodcast?.id !== podcast.id) return;
+    useApp.getState().syncSelectedPodcast(loaded.podcast);
+    if (loaded.episode) useApp.getState().openEpisode(loaded.episode);
+  };
+  const onFull = () => {
+    if (!ready) return;
+    useApp.getState().play(ready.episode, ready.podcast, 0);
+    void openPage(true);
+  };
+  // The episode and show names link to their pages (Chad, 2026-12-12: "a link on those
+  // clip pages back to the main show"). A real href (`showShareUrl`, the site root), so a
+  // new tab or a long press works too; a plain click takes the store path of `openPage`.
+  const pageLink = (withEpisode: boolean) => (e: React.MouseEvent<HTMLAnchorElement>) => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0 || !ready) return;
+    e.preventDefault();
+    void openPage(withEpisode);
+  };
+  const showHref = ready ? showShareUrl(ready.podcast) : null;
+  const episodeHref = ready ? showShareUrl(ready.podcast, clip.itemGuid) : null;
 
   const onPlay = () => {
     if (!ready) return;
@@ -81,7 +122,12 @@ export function ClipView({ clip }: { clip: StoredClip }) {
           <p className="text-[11px] uppercase tracking-widest text-muted">✂ Clip</p>
           <h1 className="font-display text-xl sm:text-2xl leading-tight break-words">{title}</h1>
           <p className="text-sm text-muted break-words">
-            {episodeTitle}{showTitle ? <> · {showTitle}</> : null}
+            {episodeHref
+              ? <a href={episodeHref} onClick={pageLink(true)} className="underline underline-offset-2 hover:text-bone" data-clip-episode-link>{episodeTitle}</a>
+              : episodeTitle}
+            {showTitle ? <> · {showHref
+              ? <a href={showHref} onClick={pageLink(false)} className="underline underline-offset-2 hover:text-bone" data-clip-show-link>{showTitle}</a>
+              : showTitle}</> : null}
           </p>
           <p className="text-xs text-muted font-mono">
             {clipTimeLabel(clip.startSec)}–{clipTimeLabel(clip.endSec)} · {length}
@@ -107,7 +153,7 @@ export function ClipView({ clip }: { clip: StoredClip }) {
           <button
             type="button"
             className="btn-ghost min-h-11"
-            onClick={() => play(ready.episode, ready.podcast, clip.startSec)}
+            onClick={onFull}
             data-clip-full
           >
             PLAY FULL EPISODE

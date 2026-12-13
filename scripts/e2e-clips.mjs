@@ -285,6 +285,7 @@ t.ok('Done closes the sheet', await js(`!document.querySelector('[data-clip-shee
 // ---------------------------------------------------------------------------
 section('7. The clip page plays the clip');
 // ---------------------------------------------------------------------------
+const clipsTab = `[...document.querySelectorAll('[role=tab]')].find(b => b.textContent.trim() === 'Clips')`;
 const id = url.split('/clip/')[1];
 const html = await (await fetch(`${APP}/clip/${id}`)).text();
 t.ok('og:title is the clip title', /<meta property="og:title" content="e2e clip — the best bit"/.test(html));
@@ -325,12 +326,30 @@ await wait(2000); // the guest key is an IndexedDB read
 t.ok('...and no ZAP on the clip this browser\'s guest key made (its own page)', await js(`!document.querySelector('[data-clip-zap]')`));
 await shot('clip-page-credit');
 await js(`(() => { localStorage.removeItem('bmb:profile4:' + ${JSON.stringify(owner)}); return true; })()`);
+// PLAY FULL EPISODE (Chad, 2026-12-12): from 0:00, not the clip's start, and onto the
+// episode's own page (its Clips tab is the episode page's mark), with a way back here.
+await send('Page.navigate', { url: `${APP}/clip/${id}` });
+t.ok('PLAY FULL EPISODE shows', await until(`!!document.querySelector('[data-clip-full]')`, 30000));
+await tap(q('[data-clip-full]'));
+t.ok('...it plays the episode from the beginning', await until(`(() => { const a = document.querySelector('audio'); return a && !a.paused && a.currentTime < 10; })()`, 30000), JSON.stringify(await audio()));
+t.ok('...and opens the episode page', await until(`location.pathname !== '/clip/${id}' && !!(${clipsTab})`, 30000), await js('location.href'));
+// The episode page steps back to its show, and the show page back to the clip (showOrigin).
+const backEp = `[...document.querySelectorAll('main button')].find(b => /back to episodes/i.test(b.textContent))`;
+t.ok('...whose ← back to episodes shows the show', await until(`!!(${backEp})`, 10000) && await tap(backEp));
+t.ok('...and the show page offers ← back to clip', await until(`/back to clip/i.test(document.querySelector('main')?.innerText ?? '')`, 10000));
+await js(`(() => { document.querySelector('audio').pause(); return true; })()`);
+// The show name links to the show page (Chad, 2026-12-12: "a link on those clip pages back
+// to the main show"), with a real href for a new tab.
+await send('Page.navigate', { url: `${APP}/clip/${id}` });
+t.ok('the show name is a link', await until(`!!document.querySelector('[data-clip-show-link]') && !!document.querySelector('[data-clip-episode-link]')`, 30000));
+t.ok('...with a real href to the show', await js(`/[?&]podcast=${POD}/.test(document.querySelector('[data-clip-show-link]').getAttribute('href'))`));
+await tap(q('[data-clip-show-link]'));
+t.ok('...that opens the show page', await until(`location.pathname !== '/clip/${id}' && /back to clip/i.test(document.querySelector('main')?.innerText ?? '')`, 30000), await js('location.href'));
 
 // ---------------------------------------------------------------------------
 section('7b. The episode page has a Clips tab with the clip');
 // ---------------------------------------------------------------------------
 await send('Page.navigate', { url: `${APP}/?podcast=${POD}&episode=${encodeURIComponent(EPISODE_GUID)}` });
-const clipsTab = `[...document.querySelectorAll('[role=tab]')].find(b => b.textContent.trim() === 'Clips')`;
 t.ok('a Clips tab shows', await until(`!!(${clipsTab})`, 30000));
 await tap(clipsTab);
 t.ok('...holding the clip, linked to its page', await until(`!!document.querySelector('[data-episode-clips] a[href="/clip/${id}"]')`, 5000));
