@@ -41,8 +41,8 @@
 //   APP_URL=http://localhost:3123 npm run e2e:clips               # --headed to watch
 //
 // It needs the network (Podcast Index through the app's routes) and a LOCAL Postgres
-// with scripts/community-schema.sql applied: it saves one clip. Never point it at the
-// real community database.
+// with scripts/community-schema.sql applied: it saves two clips and deletes both. Never
+// point it at the real community database.
 import { MINI_BAR, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { localAppUrl } from './local-target.mjs';
 
@@ -391,6 +391,10 @@ t.ok('My clips lists it too', await until(`!!document.querySelector('[data-my-cl
 t.ok('My clips no longer mentions link-only clips', !/link-only/i.test(await text('[data-my-clips]')));
 await shot('podcasts-clips');
 t.ok('the page has no sideways scroll', await js(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`));
+// Centred first: `tap` scrolls to the NEAREST edge, and a row at the bottom edge sits under
+// the dock, which then takes the tap (a longer New clips list put it there).
+const centre = (sel) => js(`(() => { ${q(sel)}?.scrollIntoView({ block: 'center' }); return true; })()`);
+await centre(`[data-my-clip="${id}"] [data-my-clip-delete]`);
 await tap(q(`[data-my-clip="${id}"] [data-my-clip-delete]`));
 const del = `[...document.querySelectorAll('[role=dialog] button')].find(b => b.textContent.trim() === 'Delete clip')`;
 t.ok('DELETE asks first', await until(`!!(${del})`, 3000));
@@ -486,9 +490,18 @@ if (await until(`!!(${playBtn})`, 30000)) {
   await tap(q('[data-clip-save]'));
   if (await until(`!!document.querySelector('[data-start-guest]') || !!document.querySelector('[data-clip-saved]')`, 10000) && await js(`!!document.querySelector('[data-start-guest]')`)) await tap(q('[data-start-guest]'));
   t.ok('a second clip saves', await until(`!!document.querySelector('[data-clip-saved]')`, 20000), await text('[data-clip-error]'));
+  const id2 = (await text('[data-clip-url]')).split('/clip/')[1];
   await tap(q('[data-clip-done]'));
   await wait(500);
   t.ok('Done closes the sheet', await js(`!document.querySelector('[data-clip-sheet]')`));
+  // Delete it as 7c does, so a run leaves no clip behind.
+  await send('Page.navigate', { url: `${APP}/podcasts/clips` });
+  t.ok('My clips lists the second clip', await until(`!!document.querySelector('[data-my-clip="${id2}"]')`, 20000), await text('[data-my-clips]'));
+  await centre(`[data-my-clip="${id2}"] [data-my-clip-delete]`);
+  await tap(q(`[data-my-clip="${id2}"] [data-my-clip-delete]`));
+  await until(`!!(${del})`, 3000);
+  await tap(del);
+  t.ok('...and DELETE removes it', await until(`!document.querySelector('[data-my-clip="${id2}"]')`, 15000));
 } else {
   t.fail('the candr episode loads', 'no PLAY button');
 }
