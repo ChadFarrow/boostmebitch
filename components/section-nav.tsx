@@ -119,6 +119,11 @@ export function SectionNav<Id extends string>({ label, pages, active, marks, pin
             {i > 0 && <span aria-hidden="true" data-switch-sep className="shrink-0 self-center h-3 w-px bg-bone/25" />}
             <Link
               href={p.href}
+              // A FULL prefetch, as the dock's (`<TabBar>` says why): every
+              // route is dynamic since the CSP nonce, and the default prefetch
+              // of a dynamic route leaves the press waiting for the server.
+              // Each page here is a shell whose lists load in the browser.
+              prefetch
               onClick={(e) => landAtTop(e, p.href)}
               aria-current={on ? 'page' : undefined}
               className={`relative shrink-0 flex items-center h-11 ${look.link} text-xs font-semibold uppercase whitespace-nowrap transition ${

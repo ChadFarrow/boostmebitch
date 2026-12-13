@@ -1,5 +1,5 @@
 'use client';
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { startKeyboardInsetSync } from '@/lib/keyboard-inset';
@@ -333,6 +333,35 @@ export function TabBar() {
   // already restored, and clamped, the scroll.
   useListPlace();
 
+  /**
+   * THE PRESS LIGHTS ITS TAB AT ONCE, BEFORE THE PAGE ARRIVES (Chad,
+   * 2026-12-13, on the alpha and beta PWAs: "when I switch tabs, it seems to
+   * take a little bit for it to even register that I hit the button").
+   *
+   * Every page renders per request since the CSP nonce (#880: the root layout
+   * reads `headers()`), so a client navigation waits for a server render, and
+   * `usePathname` — which is what lights a tab — moves only when it lands.
+   * Measured under iPhone emulation, 4× CPU, Wi-Fi: 230–830 ms with a warm
+   * function, and over a second and a half when the function was cold.
+   * Nothing on screen changed in that time, so the tap read as missed.
+   *
+   * `pressed` is the tab the reader pressed, drawn with the CURRENT look
+   * (the bolt bar and colour) from the click — the finger's lift, one frame
+   * on a phone — until the route changes. Not on `pointerdown`: a press that
+   * slides off and lifts elsewhere sends no click, and its mark would stay.
+   * `aria-current` stays on the real page: the mark is a promise of where the
+   * press goes, not a claim about where the reader is.
+   *
+   * It counts only on the pathname it was pressed from (`from`), so the first
+   * render on the new route already draws the real tab, and the effect then
+   * drops it: kept, it would light again on a later return to that path. A
+   * press on the page already open, or Home's in-place view change
+   * (`onHomeTab`), never sets it, since no route change would clear it.
+   */
+  const [pressed, setPressed] = useState<{ id: TabId; from: string } | null>(null);
+  useEffect(() => setPressed(null), [pathname]);
+  const lit = pressed && pressed.from === pathname ? pressed.id : active;
+
   return (
     <>
       {/* Renders nothing without `?kbdebug=1`. Mounted here because this is the
@@ -355,6 +384,16 @@ export function TabBar() {
               <Link
                 key={tab.id}
                 href={href}
+                // A FULL prefetch, not Next's default. Every route is dynamic
+                // since the CSP nonce (#880), and the default prefetch of a
+                // dynamic route stops at the first loading boundary, so a tap
+                // still waited for the server. The five dock pages are shells
+                // whose content loads in the browser, so their payloads are
+                // small and the same for every visitor; with them in the
+                // router cache a tap opens its page with no request. Next
+                // keeps a full prefetch for its static stale time (5 min) and
+                // fetches it again on the next press when it is older.
+                prefetch
                 // The home tab is the one that must clear the selection — see
                 // the header comment. Harmless elsewhere but not needed: the
                 // other routes read the store as a handoff, not a filter.
@@ -363,9 +402,16 @@ export function TabBar() {
                 onClick={(e) => {
                   if (tab.href === '/') onHomeTab(e);
                   landAtTop(e, href);
+                  // After `onHomeTab`, which prevents the navigation on `/`.
+                  // The same plain-press test `landAtTop` uses: a press that
+                  // opens a new tab or window, or one that goes nowhere, moves
+                  // no mark.
+                  if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+                  if (href !== pathname) setPressed({ id: tab.id, from: pathname });
                 }}
                 aria-current={current ? 'page' : undefined}
-                className={itemClass(current)}
+                data-pressed={lit === tab.id && !current ? '' : undefined}
+                className={itemClass(lit === tab.id)}
               >
                 {/* The badge rides the icon's corner, so the label row keeps one
                     height on every tab. It is hidden from the accessibility

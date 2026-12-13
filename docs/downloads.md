@@ -840,6 +840,22 @@ that has a connection, and the precached copy is only ever reached when the
 fetch rejects. It cannot go stale across a deploy either, because `PAGES` carries the
 build id: a new worker precaches its own `/` and `activate` deletes the old one.
 
+**A document takes the NAVIGATION PRELOAD, and no cache write sits in front of a
+response** (2026-12-13, a slow launch of the installed app on alpha and beta).
+`activate` enables `registration.navigationPreload`, so the browser starts a
+document's request at the same time as it boots the worker, and the fetch
+handler takes `event.preloadResponse` for a navigation; a browser without it
+gives `undefined`, and the handler fetches as before. A rejected preload is a
+failed fetch: the catch and its fallbacks below are unchanged. The cache write
+(`keep`) runs in `event.waitUntil` beside the response: awaiting it made the
+page wait for `Cache.put` to read a whole copy of the body. **`keep` takes its
+tests and its `clone()` synchronously, before the response goes to the page**:
+a clone taken after the page starts to read throws, the write's catch swallows
+it, and nothing is cached again, silently. It clones only a response it will
+write: an unread copy holds the whole body in memory. Documents and RSC payloads
+carry `no-store` since the nonce (#880), so they are never written; the cache
+that matters is `/_next/static/`.
+
 **A NAVIGATION MAY NEVER REJECT INSIDE `respondWith`.** This is the rule that
 error screen taught, and it is worth stating separately from the fix. Rejecting
 does not hand the navigation back to the browser's own offline page — it

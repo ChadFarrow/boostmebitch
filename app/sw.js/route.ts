@@ -136,6 +136,16 @@ self.addEventListener('activate', (event) => {
         .filter((n) => n.startsWith('bmb-sw-') && !MINE.includes(n))
         .map((n) => caches.delete(n)),
     );
+    // NAVIGATION PRELOAD: the browser starts a document's request at once,
+    // in parallel with booting this worker, and hands it over as
+    // event.preloadResponse. Without it a launch of the installed app waited
+    // for the worker to start before the request even left. Absent in an older
+    // browser, and then the fetch below simply asks the network itself.
+    try {
+      if (self.registration.navigationPreload) await self.registration.navigationPreload.enable();
+    } catch (e) {
+      // Never fail an activation on an optimisation.
+    }
     await self.clients.claim();
   })());
 });
@@ -153,7 +163,17 @@ function cacheable(request, url) {
   return true;
 }
 
-async function putIfOk(cacheName, request, response) {
+// The cache write runs BESIDE the response, never before it. Awaiting it made
+// the page wait until Cache.put had read the whole body of a copy, which
+// costs the stream: an image or a chunk reached the page only once it was
+// complete. waitUntil keeps the worker alive until the write ends.
+//
+// The tests and the copy are taken HERE, synchronously, before the response is
+// handed to the page: once the page reads the body a clone throws, and the
+// write's catch would swallow it, so nothing would be cached again and nothing
+// would say so. Only a response that will be written is cloned: an unread
+// copy holds the whole body in memory.
+function keep(event, cacheName, request, response) {
   // A cached 404 or 502 outlives the outage that produced it. An opaque or
   // cross-origin response cannot be read back usefully either.
   if (!response || !response.ok || response.type !== 'basic') return;
@@ -162,13 +182,23 @@ async function putIfOk(cacheName, request, response) {
   // asks with a Range header, the boost sound included. A partial body is not
   // the resource anyway.
   if (response.status === 206 || request.headers.has('range')) return;
-  // THE CACHE WRITE MUST NEVER FAIL THE RESPONSE. The caller awaits this before
-  // returning a response the network already delivered, so a throw here (a full
-  // quota once downloads have used it, a private-mode refusal) turned a good
-  // answer into a rejection: a chunk failed to load while online.
+  let copy;
+  try {
+    copy = response.clone();
+  } catch (e) {
+    return;
+  }
+  event.waitUntil(put(cacheName, request, copy));
+}
+
+async function put(cacheName, request, copy) {
+  // THE CACHE WRITE MUST NEVER FAIL THE RESPONSE. A throw here (a full quota
+  // once downloads have used it, a private-mode refusal) once turned a good
+  // answer into a rejection: a chunk failed to load while online. The write
+  // no longer sits in front of the response, and it still swallows its error.
   try {
     const cache = await caches.open(cacheName);
-    await cache.put(request, response.clone());
+    await cache.put(request, copy);
   } catch (e) {
     // Not caching is always a safe answer; failing the fetch is not.
   }
@@ -187,7 +217,7 @@ self.addEventListener('fetch', (event) => {
       const hit = await caches.match(request);
       if (hit) return hit;
       const res = await fetch(request);
-      await putIfOk(STATIC, request, res);
+      keep(event, STATIC, request, res);
       return res;
     })());
     return;
@@ -199,8 +229,12 @@ self.addEventListener('fetch', (event) => {
   // online — which is the failure the old public/sw.js comment warned about.
   event.respondWith((async () => {
     try {
-      const res = await fetch(request);
-      await putIfOk(PAGES, request, res);
+      // A navigation takes the preload the browser already started (see
+      // activate). It rejects when the network does, which lands in the catch
+      // below like a failed fetch. undefined (no preload) asks the network.
+      const preloaded = request.mode === 'navigate' ? await event.preloadResponse : undefined;
+      const res = preloaded || await fetch(request);
+      keep(event, PAGES, request, res);
       return res;
     } catch (err) {
       const hit = await caches.match(request);
