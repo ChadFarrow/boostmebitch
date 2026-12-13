@@ -372,6 +372,11 @@ re-walking from the top.
 **5. Vercel PREVIEW only.** Set `NOSTR_INDEX_URL` and `NOSTR_INDEX_KEY` on a
 preview deployment, never production first. Compare the preview against
 production side by side — same show, same `/npub` page, same favorites list.
+**A pushed branch no longer gets a preview by itself** (since 2026-12-13, "Which
+branches Vercel builds" below). Get one by hand: `vercel deploy` from the
+checkout (no `--prod`), with the two variables scoped to Preview, or add the
+branch as `"<branch>": true` to `vercel.json`'s `git.deploymentEnabled` on that
+branch only, and take the line out before it merges.
 
 *Check:* the feeds paint in well under a second, and the favorites list is
 **identical** to production. A list that differs is a stop, not a rounding
@@ -516,6 +521,44 @@ spent from, so nothing on Vercel can move money.
   reloads, and its note posts from nobody — which is why this waits. Unset it
   to go back.
 
+## Which branches Vercel builds
+
+**Since 2026-12-13 Vercel builds three branches, and every PR is built by GitHub
+Actions instead** (Chad, 2026-12-13: "Do I even need Preview builds since I have
+alpha and beta sites now?", then option "3"). Each Vercel build is billed at the
+2-minute minimum on the plan's standard 4-vCPU machine, 8 CPU minutes, though it
+takes 50-80 s, so only the NUMBER of builds costs money; a smaller machine or a
+faster build saves nothing. Nov 13 - Dec 12 was 2,776 builds (about $26), and
+76% of them were branches nobody opens.
+
+| Project | Builds | How |
+|---|---|---|
+| `boostmebitch` | `main` (www), `alpha`, `beta` | `vercel.json` `git.deploymentEnabled`: `"**": false`, then `true` for the three |
+| `boostmebuddy` | `main` (www) only | the same `vercel.json`, plus the project's Ignored Build Step (Settings, Git): `[ "$VERCEL_ENV" != "production" ]`, which exits 0 (skip) on every build that is not production; production is `main` |
+
+- **A branch that `deploymentEnabled` turns off gets no Vercel deployment and
+  no Vercel status at all**, so a PR shows only the Actions checks of
+  `.github/workflows/build.yml`: `next build` of both brands, with no secret.
+  That workflow must run on every `pull_request`, to `main` and to `ui-batch`:
+  the push guard keeps the box for a PR with no check while `main` has checks.
+- **When several rules match, any `true` wins** (Vercel's rule), so `"**": false`
+  cannot switch off `main`. `"**"`, not `"*"`: a branch name with a `/` matches
+  `**` only.
+- **The rule is read from the PUSHED commit's `vercel.json`.** A branch made
+  before this change still builds until it has `main` merged in; `ui-batch`
+  stops once the standing `main` merge reaches it. `alpha` keeps building
+  whatever tree it holds, because it is named.
+- **Never add `ignoreCommand` to `vercel.json`**: it overrides the project
+  setting of BOTH projects, and `boostmebuddy` would build `alpha` and `beta`
+  again (or `boostmebitch` would stop building them).
+- **A preview by hand**: `vercel deploy` (no `--prod`) from the checkout, or a
+  `"<branch>": true` line in `vercel.json` on that branch only, taken out before
+  it merges. Google sign-in still does not work on a `*.vercel.app` preview.
+- **Undo**: in `vercel.json`, delete the `"**": false` line (and the three `true`
+  lines with it), and empty the Ignored Build Step of `boostmebuddy`. Every branch
+  then builds in both projects again, as before 2026-12-13. Keep the workflow: it
+  costs nothing.
+
 ## The beta site
 
 `beta.boostmebitch.com` is a domain on the `boostmebitch` Vercel project, bound
@@ -585,7 +628,8 @@ that branch again conflicts with its own change on `main`.
   before a push starts from the old list, and each command warns, naming what local
   `beta` holds.
 - **Each rebuild is a new commit, so Vercel builds beta after every merge into
-  `main`**, on the `boostmebitch` project and as a plain preview on `boostmebuddy`.
+  `main`**, on the `boostmebitch` project only (`boostmebuddy` skips it: "Which
+  branches Vercel builds").
 
 **Beta protects the code, not the data.** It uses the same relays, the same
 `SITE_NOSTR_SK` and real sats. Favorites (kind:10333) and the kind:30078 wallet
@@ -619,8 +663,8 @@ The Preview environment already holds the rest.
 | `COMMUNITY_DB_URL`, `NEXT_PUBLIC_COMMUNITY_PLAYLISTS`, `ADMIN_NPUBS` (and `COMMUNITY_DB_CA`) | community playlists on the REAL store, the one production reads; see "Community playlists database" below |
 | `NEXT_PUBLIC_IRC_GATEWAY_URL` | the IRC chat beside an opted-in live show (`docs/irc.md`), set on beta since 2026-11-21 and on Production of both projects since 2026-11-26; the chat leaves beta with #646 (Chad, 2026-11-27). The gateway's `wss://` address on Chad's box (thelounge-candr). Unset or not `wss://`: no chat anywhere. `NEXT_PUBLIC_`, so a change needs a rebuild, and each origin that serves it (both brands' sites and beta) must be in the gateway's `[allowed_origins]` |
 
-The `boostmebuddy` project also builds `beta` as an ordinary preview, as it does
-every branch. That preview has no domain, and it is harmless.
+The `boostmebuddy` project does not build `beta` (since 2026-12-13): its Ignored
+Build Step skips every branch but `main`.
 
 ## Re-landing a reverted feature: the merge will not tell you what it dropped
 

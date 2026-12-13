@@ -1,0 +1,60 @@
+# The build check of every PR: `next build` of both brands, boostmebitch
+# (NEXT_PUBLIC_BRAND unset) and boostmebuddy (NEXT_PUBLIC_BRAND=buddy).
+#
+# WHY HERE AND NOT ON VERCEL. Until 2026-12-13 Vercel built every pushed branch
+# in both projects, and those preview builds were the PR's build check. That was
+# about 76% of the Vercel build bill (Nov 13 - Dec 12: 2,776 builds, each billed
+# at the 2-minute minimum on 4 vCPU = 8 CPU minutes). Chad chose to move the
+# check here (2026-12-13, "3"): the repo is public, so these runs cost nothing.
+# `vercel.json` (`git.deploymentEnabled`) now lets Vercel build only `main`,
+# `alpha` and `beta`, and the `boostmebuddy` project's Ignored Build Step skips
+# all but `main`. docs/ops.md, "Which branches Vercel builds".
+#
+# WHO READS IT. checks.sh runs no `next build`; this is the build check the
+# review gate leaves to CI. The push guard (vibe-kit guard-push) lets an agent
+# merge its own PR only when every check of the PR has passed, and a PR with no
+# check at all keeps the box while `main` has checks. So this must run on EVERY
+# pull_request, to `main` and to `ui-batch` alike: no `branches:` filter.
+#
+# No secret and no environment variable of the deploys: the build must pass
+# without them, as `next build` on a laptop does. A route that needs a key reads
+# it at request time.
+
+name: Build
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: next build (${{ matrix.brand }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - brand: boostmebitch
+            env_brand: ''
+          - brand: boostmebuddy
+            env_brand: buddy
+    env:
+      NEXT_TELEMETRY_DISABLED: '1'
+      NEXT_PUBLIC_BRAND: ${{ matrix.env_brand }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build

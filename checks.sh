@@ -32,8 +32,10 @@
 # What it leaves out (each is named again in the PR that added this file):
 #   - `next build`: next/font/google fetches the two fonts at build time, it
 #     takes minutes and ~500 MB of .next, and it collides with a dev server in
-#     the same folder. Vercel builds BOTH brands on every PR as a check, and the
-#     merge waits for those checks (rule 7, `gh pr checks --watch`).
+#     the same folder. The GitHub Actions workflow .github/workflows/build.yml
+#     builds BOTH brands on every PR as a check (since 2026-12-13; before, the
+#     Vercel preview builds did), and the merge waits for those checks (rule 7,
+#     `gh pr checks --watch`). Vercel builds only main, alpha and beta now.
 #   - every e2e:* script: each needs a running app and Chrome, most need Podcast
 #     Index or public relays, and several sign or publish. They stay the
 #     builder's rule 10 test, recorded in the job's notes.md.
