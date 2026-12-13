@@ -89,7 +89,9 @@ export function armStartSeek(el: HTMLMediaElement, startAt: number, tag: 'a' | '
     el.addEventListener('seeking', onSeeking);
   }
   const retarget = (t: number) => {
-    if (landed || !(t > 0)) return false;
+    // 0 is a target too (a clip page's PLAY FULL EPISODE): refusing it sent the caller to
+    // the bare assignment above, and the old start won at `play` (2026-12-12, e2e:clips 7).
+    if (landed || !(t >= 0)) return false;
     startAt = t;
     // Already playing with a timeline: no `play` is coming to apply it, so apply it now.
     if (!el.paused && el.readyState >= HAVE_METADATA) {
