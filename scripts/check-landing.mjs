@@ -1,8 +1,15 @@
-// `check:navclose` — no press both NAVIGATES and CLOSES an overlay that owns a
-// browser-history entry. Such a press lands on the wrong page.
+// `check:landing` — a press that goes to a page LANDS there. Two causes, two
+// halves:
 //
-//   npm run check:navclose
-//   node scripts/check-nav-close.mjs --root <dir>   # scan another tree (a `git archive`)
+//   1. no press both NAVIGATES and CLOSES an overlay that owns a browser-history
+//      entry (such a press lands on the wrong page);
+//   2. every in-app address the source spells out (a `<Link>`/`<a>` href, a
+//      `router.push/replace`, a `location` write; a `${…}` counts as one
+//      segment) names a page or route the app has (`app/**/page.tsx`,
+//      `route.ts`, a `public/` file) — else the press lands on the 404 page.
+//
+//   npm run check:landing
+//   node scripts/check-landing.mjs --root <dir>   # scan another tree (a `git archive`)
 //
 // THE FAILURE IT WAS WRITTEN AGAINST (twice):
 //
@@ -24,7 +31,7 @@
 // `e2e:links` is the browser half: it presses every link on the app's pages and
 // reads where it lands.
 //
-// What the analyzer (scripts/nav-close.mjs) reads: every function in app/,
+// What the analyzer (scripts/nav-landing.mjs) reads: every function in app/,
 // components/ and lib/, path by path (`if`/`return` fork and end a path, a
 // same-file helper is inlined, a nested callback/effect/timer is NOT entered:
 // it runs later). A path that holds a navigation (`router.push/replace`,
@@ -43,7 +50,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { analyzeSource, analyzeTree } from './nav-close.mjs';
+import { HOLE, analyzeSource, analyzeTree, literalTargets, matcherFor, routeMatcher } from './nav-landing.mjs';
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..');
 const rootArg = process.argv.indexOf('--root');
@@ -193,6 +200,71 @@ function Sheet({ onLeave }) {
     find: [['<Link href="/playlists">', 'onLeave()']],
   },
   {
+    name: 'the shortest #904: a <Link onClick={onClose}> that hands the press straight to a prop',
+    inModal: true,
+    src: `
+function Sheet({ onClose }) {
+  return <Link href="/podcasts/clips" onClick={onClose}>See all my clips</Link>;
+}`,
+    find: [['<Link href="/podcasts/clips">', 'onClose']],
+  },
+  {
+    name: 'the same through props: <Link onClick={props.onLeave}>',
+    inModal: true,
+    src: `
+function Sheet(props) {
+  return <Link href="/favorites" onClick={props.onLeave}>Favorites</Link>;
+}`,
+    find: [['<Link href="/favorites">', 'props.onLeave']],
+  },
+  {
+    name: "a closer with no close-like name: what the file's own <ModalShell onClose> calls (admin-clips, playlist-maker)",
+    inModal: true,
+    src: `
+function Admin() {
+  const router = useRouter();
+  const [confirm, setConfirm] = useState(null);
+  return (
+    <>
+      <button onClick={() => setConfirm(c)}>DELETE</button>
+      {confirm && (
+        <ModalShell onClose={() => setConfirm(null)} label="Delete this clip">
+          <button onClick={() => { setConfirm(null); router.push('/podcasts/clips'); }}>Done</button>
+        </ModalShell>
+      )}
+    </>
+  );
+}`,
+    find: [["router.push('/podcasts/clips')", 'setConfirm(null)']],
+  },
+  {
+    name: 'a local helper named close… whose body the analyzer cannot see into still counts by its name',
+    inModal: true,
+    src: `
+function Sheet() {
+  const router = useRouter();
+  const closeSheet = () => { store.getState().sheet.hide(); };
+  return <button onClick={() => { closeSheet(); router.push('/live'); }}>Live</button>;
+}`,
+    find: [["router.push('/live')", 'closeSheet()']],
+  },
+  {
+    name: "must still pass: the ModalShell's setter OPENING it (another argument) is not its close",
+    inModal: true,
+    src: `
+function Admin() {
+  const router = useRouter();
+  const [confirm, setConfirm] = useState(null);
+  return (
+    <>
+      <button onClick={() => { setConfirm(c); router.push('/x'); }}>open</button>
+      {confirm && <ModalShell onClose={() => setConfirm(null)} label="x">x</ModalShell>}
+    </>
+  );
+}`,
+    find: [],
+  },
+  {
     name: 'must still pass: the close runs later (a timer, a promise), not in the press',
     inModal: true,
     src: `
@@ -271,7 +343,7 @@ const ALLOWED = [
 for (const [file, name] of [['components/modal-shell.tsx', 'ModalShell'], ['lib/store.ts', 'setPlayerExpanded']]) {
   const p = join(ROOT, file);
   if (!existsSync(p) || !readFileSync(p, 'utf8').includes(name)) {
-    fail(`${file} no longer defines ${name}`, 'scripts/nav-close.mjs reads that name: update it, or this check finds nothing');
+    fail(`${file} no longer defines ${name}`, 'scripts/nav-landing.mjs reads that name: update it, or this check finds nothing');
   }
 }
 
@@ -298,8 +370,52 @@ for (const a of ALLOWED) {
     n ? 'a new site has the same text: read it, then fix it or raise the count with a reason' : 'remove the stale entry');
 }
 
+// ---------------------------------------------------------------------------
+// 2. Targets: each literal address names a page the app has.
+// ---------------------------------------------------------------------------
+
+const routes = routeMatcher(ROOT);
+if (routes.count < 20) fail(`only ${routes.count} pages and routes under ${ROOT}/app`, 'the route table broke');
+
+// Read from the source, as the scan reads it, against a fixed table (the tree's
+// own pages change; these vectors must not).
+const FIXED = matcherFor(['', 'favorites', 'demu', 'demu/about', 'npub/[npub]', 'privacy', 'playlists/make']
+  .map((r) => r.split('/').filter(Boolean)), ['/manifest.json']);
+const T = (src) => literalTargets(`function X() { const router = useRouter(); return (<>${src}</>); }`).map((x) => x.target);
+const TARGET_VECTORS = [
+  { src: '<Link href="/favorites">Favorites</Link>', lands: true, why: 'a page' },
+  { src: '<Link href="/favourites">Favorites</Link>', lands: false, why: 'a spelling the app does not have' },
+  { src: '<Link href="/demu/about">How</Link>', lands: true, why: 'a nested page' },
+  { src: '<Link href="/demu/abuot">How</Link>', lands: false, why: 'a typo one level down' },
+  { src: '<Link href={`/npub/${npub}`}>me</Link>', lands: true, why: 'a ${…} fills a [npub] segment' },
+  { src: '<Link href={`/npub/${npub}/boosts`}>me</Link>', lands: false, why: 'one segment past the page' },
+  { src: '<a href="/privacy?from=menu">Privacy</a>', lands: true, why: 'the query is not the page' },
+  { src: "<button onClick={() => router.push('/playlists/make')}>+</button>", lands: true, why: 'router.push' },
+  { src: "<button onClick={() => router.push('/playlist/make')}>+</button>", lands: false, why: 'router.push to no page' },
+  { src: '<Link href="/manifest.json">m</Link>', lands: true, why: 'a public/ file' },
+];
+for (const v of TARGET_VECTORS) {
+  const ts = T(v.src);
+  if (ts.length !== 1) { fail(`target vector read ${ts.length} targets: ${v.src}`); continue; }
+  if (FIXED.matches(ts[0]) !== v.lands) fail(`target ${ts[0].replaceAll(HOLE, '${…}')} (${v.why})`, `expected ${v.lands ? 'a page' : 'no page'}`);
+}
+
+/** Literal targets with no page that are right anyway: `{ file, target, why }`. */
+const ALLOWED_TARGETS = [];
+
+let targets = 0;
+for (const f of tree.sources) {
+  for (const x of literalTargets(readFileSync(join(ROOT, f), 'utf8'), f)) {
+    targets++;
+    if (routes.matches(x.target) || ALLOWED_TARGETS.some((a) => a.file === x.file && a.target === x.target)) continue;
+    fail(`${x.file}:${x.line} ${x.how} ${x.target.replaceAll(HOLE, '${…}')} names no page`,
+      'no app/**/page.tsx, route.ts or public/ file answers it, so the press lands on the 404 page');
+  }
+}
+
 if (failures) {
-  console.error(`check:navclose: ${failures} failure(s)`);
+  console.error(`check:landing: ${failures} failure(s)`);
   process.exit(1);
 }
-console.log(`check:navclose: ${VECTORS.length} vectors, ${tree.files} files (${tree.modalFiles.length} inside a modal), ${tree.findings.length} allowed finding(s) — ok`);
+console.log(`check:landing: ${VECTORS.length + TARGET_VECTORS.length} vectors, ${tree.files} files (${tree.modalFiles.length} inside a modal), `
+  + `${tree.findings.length} allowed close finding(s), ${targets} literal targets on ${routes.count} pages and routes — ok`);

@@ -294,7 +294,7 @@ worktree root:
    round's typecheck on a route that no longer exists. A typecheck error that names
    `.next/types/` is that, not your code.
 
-## Where a press lands: `check:navclose` and `e2e:links`
+## Where a press lands: `check:landing` and `e2e:links`
 
 A link or button that goes to a page must END on that page — not on `/`, not on
 the 404 page, not back where it started. #904 shipped a "See all my clips" that
@@ -303,11 +303,14 @@ press, and the sheet's step back off its history entry discarded the push. The
 href was right and every check was green (the account menu's "my boosts" had
 shipped the same fault, 117cb8ad). Two pins, one per half:
 
-- **`npm run check:navclose`** — part of `npm run check`, so `checks.sh` and the
-  review gate run it (under 1 s, no network). It reads the source for the cause:
-  a navigation and a close of a `<ModalShell>` or the full player on one path
-  through a handler. Navigate first, close on arrival (docs/ui.md). A finding
-  that is not a bug goes in its `ALLOWED` list with the reason.
+- **`npm run check:landing`** — part of `npm run check`, so `checks.sh` and the
+  review gate run it (under 1 s, no network). It reads the source for two
+  causes: a navigation and a close of a `<ModalShell>` or the full player on one
+  path through a handler (navigate first, close on arrival: docs/ui.md), and a
+  literal target (`href`, `router.push`, `location`; a `${…}` is one segment)
+  that no `app/**/page.tsx`, `route.ts` or `public/` file answers. A finding that
+  is not a bug goes in its `ALLOWED` or `ALLOWED_TARGETS` list with the reason.
+  It cannot see a target built at run time, or a close it cannot name.
 - **`npm run e2e:links`** — any cause. It starts at `/`, follows the pages two
   levels deep, and presses every visible same-origin `a[href]` (a real touch on a
   390 × 844 phone; `--desktop` for 1280 × 800), each from a fresh load, then
@@ -322,6 +325,7 @@ shipped the same fault, 117cb8ad). Two pins, one per half:
 **A control the crawl cannot reach** — it exists only after a flow (a saved
 clip, a signed-in menu, the full player) or it is a button — **gets a step in
 that flow's own e2e that presses it and reads `location.pathname`**, as
-`e2e:clips` 6 does for "See all my clips" and `e2e:npmenu` for "my boosts". A new
+`e2e:npmenu` does for "my boosts" (and `e2e:clips` 6, on `ui-batch`, for "See all
+my clips"). A new
 control that navigates is not tested until something has pressed it and read
 the address.

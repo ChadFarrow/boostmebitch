@@ -1,8 +1,11 @@
-// The analyzer behind `check:navclose` (scripts/check-nav-close.mjs): it finds
-// every press that NAVIGATES and, on the same path through its handler, CLOSES
-// an overlay that owns a browser-history entry. Such a press lands on the wrong
-// page. The check script holds the reasoning, the vectors and the allowlist;
-// this file only reads source.
+// The analyzer behind `check:landing` (scripts/check-landing.mjs). It reads
+// source for the two ways a press lands on the wrong page:
+// - `analyzeSource`/`analyzeTree`: a press that NAVIGATES and, on the same path
+//   through its handler, CLOSES an overlay that owns a browser-history entry;
+// - `literalTargets` + `routeMatcher` (foot of the file): an address the source
+//   spells out that no page answers.
+// The check script holds the reasoning, the vectors and the allowlists; this
+// file only reads source.
 //
 // Two overlays own an entry (docs/ui.md):
 // - every `<ModalShell>` (components/use-modal-history.ts): its close steps
@@ -67,6 +70,36 @@ export function analyzeSource(text, { file = 'x.tsx', inModal = undefined } = {}
       && calleeName(n.initializer.expression) === 'useRouter' && ts.isIdentifier(n.name)) routers.add(n.name.text);
     ts.forEachChild(n, scan);
   })(sf);
+
+  // What this file's own `<ModalShell onClose={…}>` calls: `setConfirm(null)`
+  // closes a modal whose setter has no close-like name. Kept with its arguments,
+  // so `setConfirm(c)` — the same setter OPENING it — is not a close.
+  const fileClosers = [];
+  (function scan(n) {
+    if ((ts.isJsxSelfClosingElement(n) || ts.isJsxOpeningElement(n)) && n.tagName.getText(sf) === 'ModalShell') {
+      const a = n.attributes.properties.find((p) => ts.isJsxAttribute(p) && p.name.getText(sf) === 'onClose');
+      const x = a?.initializer && ts.isJsxExpression(a.initializer) ? a.initializer.expression : null;
+      if (x && (ts.isArrowFunction(x) || ts.isFunctionExpression(x))) {
+        (function calls(c) {
+          if (ts.isCallExpression(c)) {
+            const nm = calleeName(c.expression);
+            if (nm) fileClosers.push({ name: nm, args: c.arguments.map((g) => g.getText(sf)).join(',') });
+          }
+          ts.forEachChild(c, calls);
+        })(x.body);
+      } else if (x) {
+        const nm = calleeName(x);
+        if (nm) fileClosers.push({ name: nm, args: null });
+      }
+    }
+    ts.forEachChild(n, scan);
+  })(sf);
+
+  /** Whether a call of `name` with these argument texts closes a modal. */
+  const closesModal = (name, args) => modal && !!name && (
+    CLOSE_NAME.test(name)
+    || (OPEN_SETTER.test(name) && args[0] === 'false')
+    || fileClosers.some((c) => c.name === name && (c.args === null || c.args === args.join(','))));
 
   const line = (n) => sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
   const ev = (kind, node, label) => ({ kind, pos: node.getStart(sf), line: line(node), text: label ?? node.getText(sf).replace(/\s+/g, ' ').slice(0, 80) });
@@ -161,16 +194,21 @@ export function analyzeSource(text, { file = 'x.tsx', inModal = undefined } = {}
           && /(^|\.)location$/.test(callee.expression.getText(sf))) add(ev('nav', n));
         else if (name === 'setPlayerExpanded' && isFalse(n.arguments[0])) add(ev('closePlayer', n));
         else if (name === 'preventDefault') add(ev('prevent', n));
-        else if (ts.isIdentifier(callee) && depth < MAX_INLINE) {
-          const fn = resolveLocal(name, n);
-          if (fn && !stack.includes(fn)) {
-            const inner = fnPaths(fn, depth + 1, [...stack, fn]);
-            if (inner.some((p) => p.ev.length)) paths = then(paths, inner.map((p) => ({ ev: p.ev, done: false })));
-            return;
+        else {
+          // A same-file function is walked; one whose walk finds nothing (it closes
+          // through a store, say) still counts by its name.
+          let inlined = false;
+          if (ts.isIdentifier(callee) && depth < MAX_INLINE) {
+            const fn = resolveLocal(name, n);
+            if (fn && !stack.includes(fn)) {
+              const inner = fnPaths(fn, depth + 1, [...stack, fn]);
+              if (inner.some((p) => p.ev.length)) {
+                paths = then(paths, inner.map((p) => ({ ev: p.ev, done: false })));
+                inlined = true;
+              }
+            }
           }
-          if (modal && (CLOSE_NAME.test(name) || (OPEN_SETTER.test(name) && isFalse(n.arguments[0])))) add(ev('closeModal', n));
-        } else if (modal && name && (CLOSE_NAME.test(name) || (OPEN_SETTER.test(name) && isFalse(n.arguments[0])))) {
-          add(ev('closeModal', n));
+          if (!inlined && closesModal(name, n.arguments.map((g) => g.getText(sf)))) add(ev('closeModal', n));
         }
         return;
       }
@@ -210,11 +248,14 @@ export function analyzeSource(text, { file = 'x.tsx', inModal = undefined } = {}
       let fn = null;
       if (init && (ts.isArrowFunction(init) || ts.isFunctionExpression(init))) fn = init;
       else if (init && ts.isIdentifier(init)) fn = resolveLocal(init.text, init);
+      const hrefAttr = n.attributes.properties.find((a) => ts.isJsxAttribute(a) && a.name.getText(sf) === 'href');
+      const linkNav = ev('nav', n, `<Link href=${hrefAttr?.initializer ? hrefAttr.initializer.getText(sf) : '?'}>`);
       if (fn) {
-        const hrefAttr = n.attributes.properties.find((a) => ts.isJsxAttribute(a) && a.name.getText(sf) === 'href');
-        const linkNav = ev('nav', n, `<Link href=${hrefAttr?.initializer ? hrefAttr.initializer.getText(sf) : '?'}>`);
         const paths = fnPaths(fn, 0, [fn]).map((p) => (p.ev.some((e) => e.kind === 'prevent') ? p : { ev: [...p.ev, linkNav], done: p.done }));
         report('Link onClick', paths);
+      } else if (init && (ts.isIdentifier(init) || ts.isPropertyAccessExpression(init)) && closesModal(calleeName(init), [])) {
+        // `onClick={onClose}`: the press IS the close, and the Link pushes after it.
+        report('Link onClick', [{ ev: [ev('closeModal', init), linkNav], done: false }]);
       }
     }
     if (isFn(n)) report(fnLabel(n), fnPaths(n, 0, [n]));
@@ -335,5 +376,123 @@ export function analyzeTree(root) {
     const { findings: fs } = analyzeSource(readFileSync(f, 'utf8'), { file: rel, inModal: scope.has(f) });
     findings.push(...fs);
   }
-  return { files: files.length, modalFiles: [...scope].map((f) => relative(root, f).split(sep).join('/')).sort(), findings };
+  return {
+    files: files.length,
+    sources: files.map((f) => relative(root, f).split(sep).join('/')),
+    modalFiles: [...scope].map((f) => relative(root, f).split(sep).join('/')).sort(),
+    findings,
+  };
+}
+
+// ---- literal targets -------------------------------------------------------------
+
+/** Stands for a `${…}` in a template target. */
+export const HOLE = '\u0000';
+
+/** The text of a string the source spells out, or a same-file `const X = '…'`. */
+function literalText(sf, expr) {
+  if (!expr) return null;
+  if (ts.isJsxExpression(expr)) return literalText(sf, expr.expression);
+  if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr)) return expr.text;
+  // `/clip/${id}`: each `${…}` becomes HOLE, which matches one segment.
+  if (ts.isTemplateExpression(expr)) return expr.head.text + expr.templateSpans.map((s) => HOLE + s.literal.text).join('');
+  if (ts.isIdentifier(expr)) {
+    let found = null;
+    (function scan(n) {
+      if (found !== null) return;
+      if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.name.text === expr.text && n.initializer
+        && (ts.isStringLiteral(n.initializer) || ts.isNoSubstitutionTemplateLiteral(n.initializer))
+        && n.parent && (n.parent.flags & ts.NodeFlags.Const)) found = n.initializer.text;
+      else ts.forEachChild(n, scan);
+    })(sf);
+    return found;
+  }
+  return null;
+}
+
+/**
+ * Every in-app address the source names literally: a `<Link href>` or `<a href>`,
+ * a `router.push/replace(…)`, `location.assign/replace(…)` or `location.href = …`.
+ * Returns `{ file, line, target, how }`; only targets that start with one `/`.
+ */
+export function literalTargets(text, file = 'x.tsx') {
+  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const out = [];
+  const line = (n) => sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
+  const keep = (t, node, how) => { if (typeof t === 'string' && /^\/(?!\/)/.test(t)) out.push({ file, line: line(node), target: t, how }); };
+  (function visit(n) {
+    if ((ts.isJsxSelfClosingElement(n) || ts.isJsxOpeningElement(n)) && ['Link', 'a'].includes(n.tagName.getText(sf))) {
+      const h = n.attributes.properties.find((a) => ts.isJsxAttribute(a) && a.name.getText(sf) === 'href');
+      if (h?.initializer) keep(literalText(sf, h.initializer), n, `<${n.tagName.getText(sf)} href>`);
+    }
+    if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression)) {
+      const m = n.expression.name.text;
+      const obj = n.expression.expression.getText(sf);
+      if ((m === 'push' || m === 'replace') && /(^|\.)router$/i.test(obj)) keep(literalText(sf, n.arguments[0]), n, `${obj}.${m}`);
+      if ((m === 'assign' || m === 'replace') && /(^|\.)location$/.test(obj)) keep(literalText(sf, n.arguments[0]), n, `location.${m}`);
+    }
+    if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken
+      && /^(window\.|document\.)?location(\.href)?$/.test(n.left.getText(sf)) && n.left.getText(sf) !== 'location') {
+      keep(literalText(sf, n.right), n, 'location.href =');
+    }
+    ts.forEachChild(n, visit);
+  })(sf);
+  return out;
+}
+
+/**
+ * The addresses the app answers: each `app/**​/page.tsx` and `route.ts` folder
+ * (a `[x]` segment matches one segment, `[...x]`/`[[...x]]` the rest, a `(group)`
+ * folder adds none), and each file in `public/`. Returns a matcher.
+ */
+export function routeMatcher(root) {
+  const routes = [];
+  const appDir = join(root, 'app');
+  (function walk(d, segs) {
+    for (const name of readdirSync(d)) {
+      const p = join(d, name);
+      if (statSync(p).isDirectory()) {
+        if (name.startsWith('_') || name.startsWith('@')) continue;
+        walk(p, /^\(.*\)$/.test(name) ? segs : [...segs, name]);
+      } else if (/^(page|route)\.(tsx|ts|jsx|js)$/.test(name)) routes.push(segs);
+    }
+  })(appDir, []);
+  const publicFiles = new Set();
+  const pub = join(root, 'public');
+  if (existsSync(pub)) {
+    (function walk(d, rel) {
+      for (const name of readdirSync(d)) {
+        const p = join(d, name);
+        if (statSync(p).isDirectory()) walk(p, `${rel}/${name}`);
+        else publicFiles.add(`${rel}/${name}`);
+      }
+    })(pub, '');
+  }
+  return matcherFor(routes, publicFiles);
+}
+
+/** The matcher for a route list (`[['npub', '[npub]'], …]`) and public file paths. */
+export function matcherFor(routes, publicFiles) {
+  publicFiles = new Set(publicFiles);
+  const matchSegs = (route, parts) => {
+    for (let i = 0; i < route.length; i++) {
+      const r = route[i];
+      if (/^\[\[\.\.\..+\]\]$/.test(r)) return true;
+      if (/^\[\.\.\..+\]$/.test(r)) return parts.length > i;
+      if (i >= parts.length) return false;
+      if (/^\[.+\]$/.test(r) || parts[i] === HOLE) continue;
+      if (parts[i].includes(HOLE)) return false;
+      if (decodeURIComponent(r) !== decodeURIComponent(parts[i])) return false;
+    }
+    return route.length === parts.length;
+  };
+  return {
+    count: routes.length,
+    matches(target) {
+      const path = target.split(/[?#]/)[0];
+      if (publicFiles.has(path)) return true;
+      const parts = path.split('/').filter(Boolean);
+      return routes.some((r) => matchSegs(r, parts));
+    },
+  };
 }

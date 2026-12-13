@@ -18,7 +18,7 @@
 // close steps back off its history entry, which discarded the push. Nothing
 // failed: the link's `href` was right, the page existed, and no test pressed it.
 // The same fault had shipped once before (the account menu's "my boosts",
-// 117cb8ad). `check:navclose` finds that pattern in the source; this script is
+// 117cb8ad). `check:landing` finds that pattern in the source; this script is
 // the other half, for any cause: it presses the links and reads the address.
 //
 // How:
@@ -47,7 +47,7 @@
 // What it does not reach: a control that exists only after a flow (a saved clip,
 // a signed-in menu, the full player). Those need their own e2e step that
 // presses the control and reads the address, as `e2e:clips` 6 does — and
-// `check:navclose` covers their handlers in the source. Buttons are never
+// `check:landing` covers their handlers in the source. Buttons are never
 // pressed here: on this app a button can pay, publish, delete or sign out.
 
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';

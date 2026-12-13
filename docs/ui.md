@@ -2337,8 +2337,9 @@ its own entry for one.
 - **Tokens are per page load**, like the player's: an entry from before a reload
   is left alone.
 - **A press that leaves the page is pinned twice** (Chad, 2026-12-13, after #904):
-  `check:navclose` (in `checks.sh`) refuses a handler that navigates and closes a
-  `<ModalShell>` or the full player on one path — the rule below — and `e2e:links`
+  `check:landing` (in `checks.sh`) refuses a handler that navigates and closes a
+  `<ModalShell>` or the full player on one path — the rule below — and a literal
+  target no page answers; `e2e:links`
   presses every link on the app's pages and reads where it lands
   (docs/testing.md, "Where a press lands").
 - **Never close a modal and `router.push` in one handler.** The close's step back
