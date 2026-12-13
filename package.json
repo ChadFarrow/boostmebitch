@@ -85,6 +85,7 @@
     "check:claudemd": "node scripts/check-claudemd.mjs",
     "check:landing": "node scripts/check-landing.mjs",
     "e2e:links": "node scripts/e2e-links.mjs",
+    "e2e:docktap": "node scripts/e2e-dock-tap.mjs",
     "probe:live": "node --experimental-strip-types scripts/probe-live-item.mjs",
     "probe:liveroster": "node --experimental-strip-types --env-file-if-exists=.env.local scripts/probe-live-roster.mjs",
     "probe:npubs": "node --experimental-strip-types scripts/probe-npubs.mjs",

@@ -14,6 +14,8 @@ import { CLIPS_ON } from '@/lib/clips-flag';
  * (the shows, episodes and podcast downloads you keep). The drawing and its
  * rules are `<SectionNav>`.
  */
+// Every page here is prefetched IN FULL (`<SectionNav>`), its server render
+// included, so each must stay a shell whose data loads in the browser.
 const ALL_PAGES = [
   { id: 'foryou', href: '/podcasts', label: 'For you' },
   { id: 'top', href: '/podcasts/most-favorited', label: 'Top' },
