@@ -6,7 +6,7 @@ import { BRAND } from '@/lib/brand';
 
 export const metadata: Metadata = {
   title: `Recommended podcasts — ${BRAND.displayName}`,
-  description: 'The shows that your saved podcasts recommend in their podroll.',
+  description: 'Shows to try, recommended by the podcasts you saved.',
 };
 
 export default function Page() {
