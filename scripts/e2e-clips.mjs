@@ -19,7 +19,9 @@
 //      clip's playback writes no resume place.
 //   5. Cancel with changes asks first: Keep editing keeps the sheet, Discard closes it.
 //   6. Signed out with no key, SAVE asks "Do you have Nostr?" in clip words; I DON'T
-//      HAVE NOSTR saves with the browser key, and the sheet shows /clip/<id>.
+//      HAVE NOSTR saves with the browser key, and the sheet shows /clip/<id>. "See all my
+//      clips" lands on /podcasts/clips and stays, with the sheet and the player closed; Done
+//      closes a saved sheet (7d saves a second clip for it).
 //   6b. Signed out, the sheet asks for an optional name (16px, 44 high) and says it is
 //      not verified; the clip page, the Clips tab and New clips show "Clipped by <name>
 //      (not verified)"; a maker key WITH a kind:0 shows the profile's name instead, linked
@@ -39,8 +41,8 @@
 //   APP_URL=http://localhost:3123 npm run e2e:clips               # --headed to watch
 //
 // It needs the network (Podcast Index through the app's routes) and a LOCAL Postgres
-// with scripts/community-schema.sql applied: it saves one clip. Never point it at the
-// real community database.
+// with scripts/community-schema.sql applied: it saves two clips and deletes both. Never
+// point it at the real community database.
 import { MINI_BAR, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { localAppUrl } from './local-target.mjs';
 
@@ -278,9 +280,17 @@ t.ok('...and shows its link /clip/<id>', /\/clip\/[0-9a-z]{10}$/.test(url), url)
 await tap(q('[data-clip-copy]'));
 await wait(300);
 t.equal('COPY LINK copies it', await js('window.__copied'), url);
-await tap(q('[data-clip-done]'));
-await wait(500);
-t.ok('Done closes the sheet', await js(`!document.querySelector('[data-clip-sheet]')`));
+// "See all my clips" goes to the page, THEN closes the sheet and the player. Closing first
+// stepped back off the sheet's history entry, and that step undid the push: on a phone the
+// press ended on the page under the player (Chad, 2026-12-13: "went back to the home page").
+await tap(q('[data-clip-mine]'));
+t.ok('See all my clips opens /podcasts/clips', await until(`location.pathname === '/podcasts/clips'`, 15000), await js('location.pathname'));
+await wait(2500);
+t.ok('...and stays there (no step back undid it)', await js(`location.pathname === '/podcasts/clips'`), await js('location.pathname'));
+t.ok('...with the sheet closed', await js(`!document.querySelector('[data-clip-sheet]')`));
+// The full player stays mounted when closed: `invisible` + `translate-y-full`.
+t.ok('...and the full player closed', await js(`document.querySelector('[data-fullscreen-player]')?.classList.contains('invisible') === true`));
+t.ok('...and My clips lists the new clip', await until(`[...document.querySelectorAll('a[href^="/clip/"]')].some(a => a.getAttribute('href') === ${JSON.stringify(new URL(url).pathname)})`, 20000));
 
 // ---------------------------------------------------------------------------
 section('7. The clip page plays the clip');
@@ -381,6 +391,10 @@ t.ok('My clips lists it too', await until(`!!document.querySelector('[data-my-cl
 t.ok('My clips no longer mentions link-only clips', !/link-only/i.test(await text('[data-my-clips]')));
 await shot('podcasts-clips');
 t.ok('the page has no sideways scroll', await js(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`));
+// Centred first: `tap` scrolls to the NEAREST edge, and a row at the bottom edge sits under
+// the dock, which then takes the tap (a longer New clips list put it there).
+const centre = (sel) => js(`(() => { ${q(sel)}?.scrollIntoView({ block: 'center' }); return true; })()`);
+await centre(`[data-my-clip="${id}"] [data-my-clip-delete]`);
 await tap(q(`[data-my-clip="${id}"] [data-my-clip-delete]`));
 const del = `[...document.querySelectorAll('[role=dialog] button')].find(b => b.textContent.trim() === 'Delete clip')`;
 t.ok('DELETE asks first', await until(`!!(${del})`, 3000));
@@ -462,6 +476,32 @@ if (await until(`!!(${playBtn})`, 30000)) {
   }
   await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
   await wait(800);
+  // Done closes the saved sheet (section 6 leaves by "See all my clips" instead): a short
+  // clip from two lines, saved with this browser's guest key from section 6.
+  await tap(`document.querySelector('[data-clip-cue="${far}"]')`);
+  await until(`!!document.querySelector('[data-clip-cue-start]')`, 3000);
+  await tap(q('[data-clip-cue-start]'));
+  await wait(300);
+  await tap(`document.querySelector('[data-clip-cue="${far + 2}"]')`);
+  await until(`!!document.querySelector('[data-clip-cue-end]')`, 3000);
+  await tap(q('[data-clip-cue-end]'));
+  await wait(300);
+  await js(`(() => { const i = ${q('[data-clip-title]')}; Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, 'e2e done check'); i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+  await tap(q('[data-clip-save]'));
+  if (await until(`!!document.querySelector('[data-start-guest]') || !!document.querySelector('[data-clip-saved]')`, 10000) && await js(`!!document.querySelector('[data-start-guest]')`)) await tap(q('[data-start-guest]'));
+  t.ok('a second clip saves', await until(`!!document.querySelector('[data-clip-saved]')`, 20000), await text('[data-clip-error]'));
+  const id2 = (await text('[data-clip-url]')).split('/clip/')[1];
+  await tap(q('[data-clip-done]'));
+  await wait(500);
+  t.ok('Done closes the sheet', await js(`!document.querySelector('[data-clip-sheet]')`));
+  // Delete it as 7c does, so a run leaves no clip behind.
+  await send('Page.navigate', { url: `${APP}/podcasts/clips` });
+  t.ok('My clips lists the second clip', await until(`!!document.querySelector('[data-my-clip="${id2}"]')`, 20000), await text('[data-my-clips]'));
+  await centre(`[data-my-clip="${id2}"] [data-my-clip-delete]`);
+  await tap(q(`[data-my-clip="${id2}"] [data-my-clip-delete]`));
+  await until(`!!(${del})`, 3000);
+  await tap(del);
+  t.ok('...and DELETE removes it', await until(`!document.querySelector('[data-my-clip="${id2}"]')`, 15000));
 } else {
   t.fail('the candr episode loads', 'no PLAY button');
 }
