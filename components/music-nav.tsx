@@ -14,6 +14,8 @@ import { SectionNav } from './section-nav';
  * Library tab", the same day). The order is the mockups Chad picked. The
  * drawing and its rules are `<SectionNav>`.
  */
+// Every page here is prefetched IN FULL (`<SectionNav>`), its server render
+// included, so each must stay a shell whose data loads in the browser.
 const PAGES = [
   { id: 'foryou', href: '/music/for-you', label: 'For you' },
   { id: 'new', href: '/music', label: 'New' },
