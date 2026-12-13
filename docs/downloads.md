@@ -856,6 +856,15 @@ write: an unread copy holds the whole body in memory. Documents and RSC payloads
 carry `no-store` since the nonce (#880), so they are never written; the cache
 that matters is `/_next/static/`.
 
+**Navigation preload is a setting of the REGISTRATION, and it outlives the code
+that turned it on.** Every installed copy keeps it after a later worker stops
+reading `preloadResponse` — a revert of this change included — and from then on
+the browser sends each navigation twice: the preload, and the worker's own
+fetch. **A worker that drops the preload must call
+`self.registration.navigationPreload.disable()` in its `activate`**, for as long
+as an old install can still update to it. A navigation the worker does not
+cache (`/api/*`) takes the preload too, so it is not asked for twice either.
+
 **A NAVIGATION MAY NEVER REJECT INSIDE `respondWith`.** This is the rule that
 error screen taught, and it is worth stating separately from the fix. Rejecting
 does not hand the navigation back to the browser's own offline page — it
