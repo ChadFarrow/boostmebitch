@@ -86,7 +86,7 @@ const IrcRow = memo(function IrcRow({ row: r }: { row: Row }) {
     <div data-irc-row className="text-sm min-w-0">
       {r.action ? (
         <span className="text-bone/90 break-words whitespace-pre-wrap italic">
-          <span className="text-[10px] text-muted font-mono mr-1.5" title={new Date(r.time * 1000).toLocaleString()}>
+          <span className="text-[11px] text-muted font-mono mr-1.5" title={new Date(r.time * 1000).toLocaleString()}>
             {fmtClock(r.time)}
           </span>
           * <span className={`font-display font-bold not-italic ${nameColor(r.from, false)}`}>{r.from}</span> <LinkedText text={r.text} />
@@ -94,7 +94,7 @@ const IrcRow = memo(function IrcRow({ row: r }: { row: Row }) {
       ) : (
         <>
           <span data-irc-from className={`text-sm font-display font-bold mr-1.5 ${nameColor(r.from, r.self)}`}>{r.from}</span>
-          <span className="text-[10px] text-muted font-mono mr-1.5" title={new Date(r.time * 1000).toLocaleString()}>
+          <span className="text-[11px] text-muted font-mono mr-1.5" title={new Date(r.time * 1000).toLocaleString()}>
             {fmtClock(r.time)}
           </span>
           <span className="text-bone/90 break-words whitespace-pre-wrap"><LinkedText text={r.text} /></span>

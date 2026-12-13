@@ -123,3 +123,19 @@ export function LiveCard({
  * being true three months from now.
  */
 export const LIVE_GRID = 'grid gap-3 sm:grid-cols-2 xl:grid-cols-3';
+
+/**
+ * The action row's two shapes, for both cards (RSS and Nostr).
+ *
+ * PLAY is the player's own filled white `.btn`, the look Play has in the mini
+ * bar, the fullscreen player and on the episode page: one look for one action
+ * across the app (UI review, 2026-12-08, finding 5). It was an outlined
+ * `.btn-mini` here, the same shape as SHARE beside it.
+ *
+ * Below `sm:` every control in the row is 44px tall, the height the `sm` heart
+ * already has there (`<FavHeart>`), so the row has one height: PLAY and SHARE
+ * were 27px beside a 44px heart. From `sm:` they keep the 27px chip size.
+ */
+export const LIVE_PLAY =
+  'btn px-2.5 py-1 text-[11px] min-h-[44px] sm:min-h-0 disabled:opacity-60 disabled:cursor-not-allowed';
+export const LIVE_ACTION = 'btn-mini min-h-[44px] sm:min-h-0';
