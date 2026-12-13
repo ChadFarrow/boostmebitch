@@ -87,8 +87,16 @@ function matches(filter, e) {
  * with `OK false` and that message, the way an operator's write policy reads
  * on the wire, while REQs keep answering. A read that works beside a write
  * that does not is the shape of a refused publish (e2e:favrefusal).
+ *
+ * `reqDelay` (opt-in, default 0): milliseconds before a REQ is answered, its
+ * stored events and EOSE together. `Infinity` never answers at all: a relay
+ * that takes the socket and the REQ and then says nothing, which a read must
+ * count as reached and unanswered. EVENTs are taken at once either way. A
+ * slow relay beside a fast one is how a test tells a read that waits for every
+ * relay from one that stops a grace period after the first event
+ * (e2e:sparkretired).
  */
-export function createRelay({ port = 7447, host = '127.0.0.1', onEvent, onReq, log = console.log, verbose = false, capAt = null, refuse = null } = {}) {
+export function createRelay({ port = 7447, host = '127.0.0.1', onEvent, onReq, log = console.log, verbose = false, capAt = null, refuse = null, reqDelay = 0 } = {}) {
   /** id -> event */
   const events = new Map();
   const say = log ?? (() => {});
@@ -160,18 +168,9 @@ export function createRelay({ port = 7447, host = '127.0.0.1', onEvent, onReq, l
       if (verb === 'REQ') {
         const sub = msg[1];
         const filters = msg.slice(2);
-        const all = [...events.values()]
-          .filter((e) => filters.some((f) => matches(f, e)))
-          .sort((a, b) => b.created_at - a.created_at);
-        const limits = filters.map((f) => (Number.isInteger(f.limit) ? f.limit : Infinity));
-        const hits = capAt == null ? all : all.slice(0, Math.min(capAt, Math.max(...limits)));
-        for (const e of hits) ws.send(JSON.stringify(['EVENT', sub, e]));
-        ws.send(JSON.stringify(['EOSE', sub]));
-        // Registered AFTER the stored hits and the EOSE, so the subscription
-        // carries on receiving whatever arrives next.
-        subs.get(ws)?.set(sub, filters);
-        onReq?.(filters, hits);
-        say(`  REQ    ${JSON.stringify(filters.map((f) => ({ kinds: f.kinds, authors: f.authors?.map((a) => a.slice(0, 8)) })))} -> ${hits.length}`);
+        if (reqDelay === Infinity) { say(`  REQ    (silent: never answered)`); return; }
+        if (reqDelay > 0) { setTimeout(() => answerReq(ws, sub, filters), reqDelay); return; }
+        answerReq(ws, sub, filters);
         return;
       }
 
@@ -181,6 +180,22 @@ export function createRelay({ port = 7447, host = '127.0.0.1', onEvent, onReq, l
       }
     });
   });
+
+  function answerReq(ws, sub, filters) {
+    if (ws.readyState !== ws.OPEN) return;
+    const all = [...events.values()]
+      .filter((e) => filters.some((f) => matches(f, e)))
+      .sort((a, b) => b.created_at - a.created_at);
+    const limits = filters.map((f) => (Number.isInteger(f.limit) ? f.limit : Infinity));
+    const hits = capAt == null ? all : all.slice(0, Math.min(capAt, Math.max(...limits)));
+    for (const e of hits) ws.send(JSON.stringify(['EVENT', sub, e]));
+    ws.send(JSON.stringify(['EOSE', sub]));
+    // Registered AFTER the stored hits and the EOSE, so the subscription
+    // carries on receiving whatever arrives next.
+    subs.get(ws)?.set(sub, filters);
+    onReq?.(filters, hits);
+    say(`  REQ    ${JSON.stringify(filters.map((f) => ({ kinds: f.kinds, authors: f.authors?.map((a) => a.slice(0, 8)) })))} -> ${hits.length}`);
+  }
 
   const ready = new Promise((resolve, reject) => {
     wss.once('listening', () => resolve(wss.address().port));

@@ -510,10 +510,10 @@ async function boostSong(feedUrl, title, shareAs, { buddy = 'nocors', relays = [
   await js(`localStorage.setItem('__e2eBuddy', ${JSON.stringify(buddy)}); 1`);
   await go(`/?playlist=${encodeURIComponent(feedUrl)}`);
   const row = `[...document.querySelectorAll('ul.divide-y > li')].find((li) => li.innerText.includes(${JSON.stringify(title)}))`;
-  const listed = await until(`${row}?.querySelector('button.btn-bolt')`, 60000);
+  const listed = await until(`${row}?.querySelector('button.btn-bolt-soft')`, 60000);
   t.ok(`the row "${title}" has a BOOST button`, listed);
   if (!listed) return false;
-  await js(`${row}.querySelector('button.btn-bolt').click()`);
+  await js(`${row}.querySelector('button.btn-bolt-soft').click()`);
   t.ok('the boost modal opens', await until(`document.querySelector('[role="dialog"]')`, 20000));
   await js(`(() => {
     const i = document.querySelector('[role="dialog"] input[inputmode="numeric"]');
