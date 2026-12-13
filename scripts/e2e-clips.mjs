@@ -19,7 +19,8 @@
 //      clip's playback writes no resume place.
 //   5. Cancel with changes asks first: Keep editing keeps the sheet, Discard closes it.
 //   6. Signed out with no key, SAVE asks "Do you have Nostr?" in clip words; I DON'T
-//      HAVE NOSTR saves with the browser key, and the sheet shows /clip/<id>.
+//      HAVE NOSTR saves with the browser key, and the sheet shows /clip/<id>. "See all my
+//      clips" lands on /podcasts/clips and stays, with the sheet and the player closed.
 //   6b. Signed out, the sheet asks for an optional name (16px, 44 high) and says it is
 //      not verified; the clip page, the Clips tab and New clips show "Clipped by <name>
 //      (not verified)"; a maker key WITH a kind:0 shows the profile's name instead, linked
@@ -278,9 +279,17 @@ t.ok('...and shows its link /clip/<id>', /\/clip\/[0-9a-z]{10}$/.test(url), url)
 await tap(q('[data-clip-copy]'));
 await wait(300);
 t.equal('COPY LINK copies it', await js('window.__copied'), url);
-await tap(q('[data-clip-done]'));
-await wait(500);
-t.ok('Done closes the sheet', await js(`!document.querySelector('[data-clip-sheet]')`));
+// "See all my clips" goes to the page, THEN closes the sheet and the player. Closing first
+// stepped back off the sheet's history entry, and that step undid the push: on a phone the
+// press ended on the page under the player (Chad, 2026-12-13: "went back to the home page").
+await tap(q('[data-clip-mine]'));
+t.ok('See all my clips opens /podcasts/clips', await until(`location.pathname === '/podcasts/clips'`, 15000), await js('location.pathname'));
+await wait(2500);
+t.ok('...and stays there (no step back undid it)', await js(`location.pathname === '/podcasts/clips'`), await js('location.pathname'));
+t.ok('...with the sheet closed', await js(`!document.querySelector('[data-clip-sheet]')`));
+// The full player stays mounted when closed: `invisible` + `translate-y-full`.
+t.ok('...and the full player closed', await js(`document.querySelector('[data-fullscreen-player]')?.classList.contains('invisible') === true`));
+t.ok('...and My clips lists the new clip', await until(`[...document.querySelectorAll('a[href^="/clip/"]')].some(a => a.getAttribute('href') === ${JSON.stringify(new URL(url).pathname)})`, 20000));
 
 // ---------------------------------------------------------------------------
 section('7. The clip page plays the clip');

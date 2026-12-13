@@ -1,6 +1,7 @@
 'use client';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
+import { usePathname, useRouter } from 'next/navigation';
 import { ModalShell } from '@/components/modal-shell';
 import { useConfirm } from '@/components/confirm-dialog';
 import { StartChoice } from '@/components/community/start-choice';
@@ -511,8 +512,33 @@ function TranscriptPick({
   );
 }
 
+const MY_CLIPS = '/podcasts/clips';
+
 function SavedView({ url, onLeave }: { url: string; onLeave: () => void }) {
   const [copied, setCopied] = useState(false);
+  const router = useRouter();
+  const pathname = usePathname();
+  // "See all my clips" goes to the page FIRST and closes the sheet and the full player
+  // once the address is there. Closed first, the sheet's history entry was stepped back
+  // off (components/use-modal-history.ts, rule 3) before the push landed, and that step
+  // undid the push: on a phone the press ended on the page under the player (Chad,
+  // 2026-12-13; `e2e:clips` 6). After the push the current entry is no longer the
+  // sheet's, so its close takes no step. The account menu's `goTo` does the same.
+  const leaveOnArrival = useRef(false);
+  const leave = () => { onLeave(); useApp.getState().setPlayerExpanded(false); };
+  useEffect(() => {
+    if (leaveOnArrival.current && pathname === MY_CLIPS) {
+      leaveOnArrival.current = false;
+      leave();
+    }
+  }); // every render: `leave` reads the current `onLeave`
+  const toMyClips = (e: React.MouseEvent<HTMLAnchorElement>) => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+    e.preventDefault();
+    if (pathname === MY_CLIPS) { leave(); return; }
+    leaveOnArrival.current = true;
+    router.push(MY_CLIPS);
+  };
   const canShare = typeof navigator !== 'undefined' && typeof navigator.share === 'function';
   return (
     <div className="p-5 flex flex-col gap-4" data-clip-saved>
@@ -533,11 +559,11 @@ function SavedView({ url, onLeave }: { url: string; onLeave: () => void }) {
           </button>
         )}
       </div>
-      {/* Leaves the player for the page: the sheet and the full player close first,
-          or they would cover it (no live page here, so no early-close race; see goTo). */}
+      {/* Leaves the player for the page: the sheet and the full player close on arrival
+          (toMyClips), or they would cover it. */}
       <Link
-        href="/podcasts/clips"
-        onClick={() => { onLeave(); useApp.getState().setPlayerExpanded(false); }}
+        href={MY_CLIPS}
+        onClick={toMyClips}
         className="text-sm underline underline-offset-4 min-h-11 inline-flex items-center self-start" data-clip-mine>
         See all my clips
       </Link>
