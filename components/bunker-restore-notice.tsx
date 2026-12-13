@@ -86,7 +86,7 @@ export function BunkerRestoreNotice({ className = '' }: { className?: string }) 
       <span className="text-[11px] text-bone leading-snug">
         ◆ {probing ? 'Checking the link to your signer' : 'Reconnecting to your signer'}… ({secs}s)
       </span>
-      <span className="text-[10px] text-muted leading-snug">
+      <span className="text-[11px] text-muted leading-snug">
         {probing
           ? 'Your signer still works while this runs.'
           : 'Anything that needs your signature will fail until this finishes.'}
