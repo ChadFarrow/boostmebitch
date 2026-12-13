@@ -107,12 +107,14 @@ export {
   publishBoostNoteViaSite,
   noteNpubs,
   receiptRefUrls,
+  siteLandingUrl,
 } from './boost-notes';
 export { STAMP_FAILURE_TEXT, type SiteNoteState, type StampFailure } from '../site-stamp';
 
 export {
   type PublishedNote,
   SignStoppedError,
+  WrongSignerError,
 } from './publish';
 
 export {
@@ -177,6 +179,10 @@ export {
   readSparkBackup,
   decryptSparkBackup,
   publishEncryptedMnemonic,
+  restampSparkBackup,
+  recordSparkBackup,
+  forgetSparkBackup,
+  type SparkRestampOutcome,
   fetchEncryptedNwc,
   fetchEncryptedNwcDetailed,
   publishEncryptedNwc,
@@ -193,7 +199,7 @@ export {
   recordFavoritesPrivacy,
 } from './settings-backup';
 
-export { favoriteFromPodcast, hydrateFavorites, keepFavoritesOnRelays, startFavoritesReadRetry } from './favorites-hydrator';
+export { favoriteFromPodcast, favoritesShowsResolved, hydrateFavorites, keepFavoritesOnRelays, startFavoritesReadRetry } from './favorites-hydrator';
 
 export {
   MUTES_KIND,

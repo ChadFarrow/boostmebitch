@@ -322,6 +322,52 @@ export function resolvePodcastByGuid(guid: string): Promise<Podcast | null> {
 }
 
 /**
+ * Ask Podcast Index for a feed's record NOW, past both caches: for a cover
+ * whose stored address is dead (`lib/cover-repair.ts`, the only caller).
+ *
+ * WHY NOT `resolvePodcastByGuid` OR THE BATCH: the record a row drew from is
+ * the stale one. `bmb:pmeta` keeps a record 7 days, and `/api/by-guid/batch`
+ * answers from the read index, which keeps PI's record a week too
+ * (`INDEX_PI_TTL_HOURS`). Measured 2026-12-08 on Bowl After Bowl, whose
+ * publisher moved the cover that day: the batch still gave the old podbean
+ * address (403 from its origin), the single route gave the new one. So this
+ * asks the single route, which reads Podcast Index itself.
+ *
+ * What it may record follows `resolveVia`: a record is cached in both tiers
+ * (it REPLACES the stale one, so the next load starts fresh); a not-found, a
+ * 408/429, a 5xx or a failed fetch records NOTHING — the stale record is still
+ * the best this device has, and an outage is not an answer. A 5xx does not
+ * trip the breaker: a cover repair is optional, as `warmPodcastCache` is, and
+ * must not switch metadata off for the tab. It does respect an open breaker.
+ */
+export async function refreshPodcastByGuid(guid: string): Promise<Podcast | null> {
+  if (!guid || !piMaybeUp()) return null;
+  try {
+    const r = await fetch(`/api/by-guid?guid=${encodeURIComponent(guid)}`);
+    if (!r.ok) return null;
+    const { podcast } = (await r.json()) as { podcast?: Podcast | null };
+    if (!podcast) return null;
+    podcastMem.set(guid, podcast);
+    capMem(podcastMem);
+    storage.podcastMeta.set(guid, podcast);
+    return podcast;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * True only when `/api/by-guid` ANSWERED that it holds nothing for this guid:
+ * the negative entry `resolveVia` writes for a not-found. A 429, a 5xx, a
+ * network error or an open breaker writes none, so each reads false. A caller
+ * that names a CAUSE for a miss must not name one for a failure to ask (Home's
+ * "saving is off" line for a `?playlist=` link, #847).
+ */
+export function guidAnsweredMissing(guid: string): boolean {
+  return podcastMem.has(guid) && podcastMem.get(guid) === null;
+}
+
+/**
  * Resolve by RSS feed URL. Used as the podroll fallback when a
  * `<podcast:remoteItem>`'s feedGuid isn't indexed by Podcast Index but the
  * entry carries a feedUrl hint — the same PI-coverage gap that forced the RSS
