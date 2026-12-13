@@ -101,6 +101,7 @@ npm run dev / build / start / lint
 - A playlist header writes its raw feed address (`<FeedAddress>`) instead of one RSS tile after SHARE: #674 on beta, #717 on main. Pins: `check:playlistrss`, `e2e:playlistrss`.
 - A `?` in a payload handed to Amber kills the signing: NWC backups (cd467c5f), then every boost note (#308). Pins: `check:amber`, `check:ambersafe`.
 - A sign-in or a hydrate replaces a favorites list with a near-empty one: 920491fd, 286d8357, #601. Pins: `check:favsync`, `e2e:favorites`, `e2e:signin-favorites`.
+- A press that navigates and closes a modal or the full player lands on the wrong page: "my boosts" (117cb8ad), "See all my clips" (#904). Pins: `check:navclose`, `e2e:links`.
 
 ## Server vs client boundary (don't cross it)
 
