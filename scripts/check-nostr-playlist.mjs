@@ -45,6 +45,11 @@
 //  15. `nostrDraftFits` (the maker's check BEFORE the signer is asked) says
 //      exactly what a built event's `overBudget` says, at the song count where
 //      a real playlist stops fitting, with and without the feed pointer.
+//  16. The moderators: the shipped constant holds only hex keys; a production
+//      build never takes the test list, a dev server does; junk is dropped.
+//  17. A scan keeps only each address's newest version, drops a tombstone, a
+//      version under the maker's kind 5 and one the reader refuses, and sorts
+//      newest first; an older version never comes back as a second row.
 //
 // Nothing here uses the network.
 
@@ -55,6 +60,7 @@ import {
   parsePlaylistEvent, newestPlaylistEvent, deletedByKind5, playlistAddress, nextCreatedAt,
   parseModeration, moderationHides, moderationTagsAfter,
   relayHintAllowed, foldLine, encodeBase, decodeBase, nostrDraftFits, nostrDraftFrom,
+  PLAYLIST_MODERATOR_PUBKEYS, moderatorsFrom, playlistsFromScan,
 } from '../lib/nostr/playlist-event.ts';
 import { textHoldsSecret } from '../lib/nostr/npub-input.ts';
 import { httpUrl, boostagramFeedUrl, isNostrPlaylistRef } from '../lib/util.ts';
@@ -304,6 +310,36 @@ console.log('\n15. the size check before the signer');
     equal(`${n} songs with a feed pointer: agrees`, nostrDraftFits(draftOf(n), CLIENT, FEED), built(n, FEED));
   }
   check('the last song that fits stops fitting with a long feed pointer added', !nostrDraftFits(draftOf(edge), CLIENT, 'https://x.example/' + 'p'.repeat(2000)));
+}
+
+console.log('\n16. the moderators');
+{
+  const T = 'e'.repeat(64);
+  check('the shipped constant holds only hex pubkeys', PLAYLIST_MODERATOR_PUBKEYS.every((k) => /^[0-9a-f]{64}$/.test(k)));
+  equal('a production build ignores the test list', moderatorsFrom([], T, 'production'), []);
+  equal('a dev server takes it', moderatorsFrom([], T, 'development'), [T]);
+  equal('an unset NODE_ENV takes it (the scripts)', moderatorsFrom([], T, undefined), [T]);
+  equal('junk and an npub are dropped, upper case folds', moderatorsFrom([], `npub1xyz, nope ,${T.toUpperCase()}`, 'development'), [T]);
+  equal('the constant always counts, once', moderatorsFrom([T], T, 'development'), [T]);
+  equal('a bad constant entry is dropped', moderatorsFrom(['xyz', T], undefined, 'production'), [T]);
+}
+
+console.log('\n17. a relay scan');
+{
+  const songs = (n) => Array.from({ length: n }, (_, i) => ['i', `podcast:guid:${F}`, `podcast:item:guid:s${i}`]);
+  const at = (pubkey, d, created_at, title, extra = [], id = String(created_at % 10).repeat(64)) =>
+    ev([['d', d], ['title', title], ...songs(2), ...extra], { pubkey, created_at, id });
+  const scan = playlistsFromScan([
+    at(PK, 'a', 100, 'A old'), at(PK, 'a', 200, 'A new'),
+    at(PK, 'b', 300, 'B'), at(PK, 'b', 400, '', [['deleted', '1']]),
+    at(PK2, 'c', 150, 'C'),
+    at(PK2, 'e', 120, `E ${nsecEncode(generateSecretKey())}`),
+    at(PK2, 'f', 50, 'F'),
+  ], [{ kind: 5, pubkey: PK2, created_at: 160, tags: [['a', playlistAddress(PK2, 'c')]] },
+      { kind: 5, pubkey: PK, created_at: 999, tags: [['a', playlistAddress(PK2, 'f')]] }], deps);
+  equal('newest per address, tombstone, kind 5 and a secret dropped; newest first', scan.map((p) => p.title), ['A new', 'F']);
+  equal("another key's kind 5 deletes nothing", scan.some((p) => p.d === 'f'), true);
+  equal('an empty scan is empty', playlistsFromScan([], [], deps), []);
 }
 
 console.log(failed ? `\n${failed} FAILED` : '\nall nostr playlist checks passed');

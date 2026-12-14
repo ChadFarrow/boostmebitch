@@ -54,6 +54,27 @@ export const PLAYLIST_MODERATION_KIND = 30078;
 export const PLAYLIST_MODERATION_D = 'boostmebitch:playlist-moderation';
 /** Buddy reads this one TOO, so it can hide more than BMB does. */
 export const BUDDY_PLAYLIST_MODERATION_D = 'boostmebuddy:playlist-moderation';
+/**
+ * The npubs (as hex) whose moderation event this site reads. PUBLIC by nature (an
+ * npub is public); `ADMIN_NPUBS` is server-only, so the browser cannot read it.
+ * EMPTY until Chad names his npub: with none, nothing is hidden and "Everyone"
+ * and Featured do not show (spec, "Moderation without the database").
+ */
+export const PLAYLIST_MODERATOR_PUBKEYS: readonly string[] = [];
+
+/**
+ * The moderators in effect: the constant, plus a test list that a DEV server may
+ * name (`NEXT_PUBLIC_PLAYLIST_MODERATORS_TEST`, comma separated hex), never a
+ * production build: a test key must not moderate a live site.
+ */
+export function moderatorsFrom(constant: readonly string[], testList: string | undefined, nodeEnv: string | undefined): string[] {
+  const out = new Set(constant.filter((k) => /^[0-9a-f]{64}$/.test(k)));
+  if (nodeEnv !== 'production' && testList) {
+    for (const k of testList.split(',')) { const h = k.trim().toLowerCase(); if (/^[0-9a-f]{64}$/.test(h)) out.add(h); }
+  }
+  return [...out];
+}
+
 /** The marker on an `a` tag that puts the playlist in Featured: `['a', addr, '', 'featured']`. */
 export const FEATURED_MARKER = 'featured';
 
@@ -389,6 +410,34 @@ export function newerThan(a: { created_at: number; id: string }, b: { created_at
 }
 
 /** The newest version among events of ONE address (the caller filtered by author and `d`). */
+/**
+ * A relay scan's playlists: per address, the NEWEST version only (an older one is
+ * what the maker replaced, whatever it says), parsed by the reader's rules; a
+ * tombstone, a version the maker's kind 5 covers, and a version the reader
+ * refuses are left out. Newest first.
+ */
+export function playlistsFromScan(
+  events: PlaylistEventShape[],
+  kind5s: { kind: number; pubkey: string; created_at: number; tags: string[][] }[],
+  deps: ReadDeps,
+): ParsedNostrPlaylist[] {
+  const byAddress = new Map<string, PlaylistEventShape>();
+  for (const e of events) {
+    if (!e || e.kind !== NOSTR_PLAYLIST_KIND || !Array.isArray(e.tags) || typeof e.pubkey !== 'string') continue;
+    const d = firstValue(e.tags, 'd');
+    if (!d) continue;
+    const k = playlistAddress(e.pubkey, d);
+    if (newerThan(e, byAddress.get(k) ?? null)) byAddress.set(k, e);
+  }
+  const out: ParsedNostrPlaylist[] = [];
+  for (const [address, e] of byAddress) {
+    const pl = parsePlaylistEvent(e, deps);
+    if (!pl || pl.deleted || deletedByKind5(e, address, kind5s)) continue;
+    out.push(pl);
+  }
+  return out.sort((a, b) => b.createdAt - a.createdAt || (a.id < b.id ? -1 : 1));
+}
+
 export function newestPlaylistEvent<T extends { created_at: number; id: string }>(events: T[]): T | null {
   let best: T | null = null;
   for (const e of events) if (newerThan(e, best)) best = e;

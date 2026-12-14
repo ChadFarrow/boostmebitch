@@ -22,7 +22,7 @@ import { collectEventsDetailed } from './event-queries';
 import { QUERY_MAX_WAIT_MS } from './pool';
 import { assertPublished, publishSignedEvent, signAndPublish } from './publish';
 import type { NostrIdentity } from './auth';
-import { clientTag } from '../brand';
+import { BRAND, clientTag } from '../brand';
 import { randomId } from '../util';
 import type { PlaylistDraft } from '../community/rules';
 import {
@@ -32,6 +32,17 @@ import {
   deletedByKind5,
   newestPlaylistEvent,
   nextCreatedAt,
+  moderatorsFrom,
+  moderationHides,
+  moderationTagsAfter,
+  parseModeration,
+  playlistsFromScan,
+  BUDDY_PLAYLIST_MODERATION_D,
+  PLAYLIST_MODERATION_D,
+  PLAYLIST_MODERATION_KIND,
+  PLAYLIST_MODERATOR_PUBKEYS,
+  type ModerationAction,
+  type PlaylistModeration,
   nostrDraftFrom,
   nostrDraftFits as leafDraftFits,
   overBudget,
@@ -225,9 +236,9 @@ export function nostrDraftFits(draft: PlaylistDraft, feed: string | null = null)
 function nowSec(): number { return Math.floor(Date.now() / 1000); }
 
 async function send(template: PlaylistTemplate | { kind: number; created_at: number; tags: string[][]; content: string },
-  identity: NostrIdentity, also: string[], signal?: AbortSignal): Promise<Event> {
+  identity: NostrIdentity, also: string[], signal?: AbortSignal, what = 'music playlist'): Promise<Event> {
   const relays = sanitizeRelays([...resolvePublishRelays(identity), ...also]).slice(0, 20);
-  const note = assertPublished(await signAndPublish(template, relays, { owner: identity.pubkey, signal }), 'music playlist');
+  const note = assertPublished(await signAndPublish(template, relays, { owner: identity.pubkey, signal }), what);
   return note.event;
 }
 
@@ -390,7 +401,14 @@ export async function loadNostrPlaylistPage(source: { feedUrl: string; offset?: 
   if (r.state === 'deleted') return { error: 'This playlist was deleted' };
   if (r.state === 'missing') return { error: 'This playlist was not found on the relays' };
   if (r.state === 'unreadable') return { error: 'The relays did not answer. Try again.' };
-  const { playlist } = r;
+  // A hide on this site (spec, "Moderation without the database"). A hide list
+  // that cannot be read shows the playlist: the link was shared on purpose, and
+  // withholding it on a flaky relay reads as "gone" (plan, Task 4 ruling).
+  const mod = await readModeration();
+  if (mod.state === 'ok' && moderationHides(mod.mod, r.playlist.address, r.playlist.pubkey)) {
+    return { error: 'This playlist is hidden on this site' };
+  }
+  const playlist = await maskForBrand(r.playlist);
   const podcast = nostrPlaylistPodcast(playlist, source.feedUrl.trim());
   const offset = Math.max(0, Math.floor(source.offset ?? 0));
   const limit = Math.min(100, Math.max(1, Math.floor(source.limit ?? PAGE)));
@@ -418,4 +436,183 @@ export async function loadNostrPlaylistPage(source: { feedUrl: string; offset?: 
     else { notFound += 1; episodes.push(placeholder(s.feedGuid, s.itemGuid, 'not-found')); }
   }
   return { podcast, episodes, total, offset, nextOffset, notFound, couldNotAsk, sourceShow: null };
+}
+
+// ---- Buddy's words ---------------------------------------------------------------
+//
+// The RSS route masks profanity when it STORES a Buddy playlist; a Nostr playlist
+// has no store, so Buddy masks when it SHOWS one (spec, "Brand differences"). Only
+// the display mapping: the cached read (`fetchNostrPlaylist`) stays raw, because
+// the maker's edit form reads it and a SAVE would publish the asterisks.
+
+/** The playlist as this brand shows it: on Buddy, its words masked. */
+export async function maskForBrand(pl: ParsedNostrPlaylist): Promise<ParsedNostrPlaylist> {
+  if (BRAND.id !== 'buddy') return pl;
+  const { cleanText } = await import('../community/clean-text');
+  return { ...pl, title: cleanText(pl.title), description: cleanText(pl.description), maker: cleanText(pl.maker) };
+}
+
+// ---- moderation ------------------------------------------------------------------
+//
+// A read filter, signed by a moderator's own key on /admin (D4); the site key and
+// the server sign nothing. One kind 30078 per moderator and `d`; a reader unions
+// them. Buddy also reads its own `d`, so it can hide more than BMB.
+
+/** The moderators this build reads (hex): the public constant, plus a dev server's test list. */
+export function playlistModerators(): string[] {
+  return moderatorsFrom(PLAYLIST_MODERATOR_PUBKEYS, process.env.NEXT_PUBLIC_PLAYLIST_MODERATORS_TEST, process.env.NODE_ENV);
+}
+
+/** The moderation `d` tags this brand reads, and the one its /admin writes. */
+function moderationReadD(): string[] {
+  return BRAND.id === 'buddy' ? [PLAYLIST_MODERATION_D, BUDDY_PLAYLIST_MODERATION_D] : [PLAYLIST_MODERATION_D];
+}
+function moderationWriteD(): string {
+  return BRAND.id === 'buddy' ? BUDDY_PLAYLIST_MODERATION_D : PLAYLIST_MODERATION_D;
+}
+
+export type ModerationRead =
+  | { state: 'ok'; mod: PlaylistModeration }
+  /** Not every relay answered: a hide may be missing, so nothing that needs the list shows. */
+  | { state: 'degraded' }
+  /** This build has no moderator: nothing is hidden, and "Everyone" does not show. */
+  | { state: 'none' };
+
+/** The relays a moderation event is read from and written beside. */
+async function moderationRelays(mods: string[]): Promise<string[]> {
+  const lists = await Promise.all(mods.map((m) => fetchRelayList(m).catch(() => null)));
+  const extra = lists.flatMap((l) => (l?.write ?? []).filter((u) => relayHintAllowed(u)));
+  return sanitizeRelays([...DEFAULT_RELAYS, ...extra]).slice(0, MAX_READ_RELAYS);
+}
+
+const MOD_TTL_MS = 60_000;
+let modRead: { at: number; p: Promise<ModerationRead> } | null = null;
+
+/**
+ * The union of the moderators' lists. `ok` only when every relay reached
+ * answered (zero reached is not an answer); an absent event on a whole read is
+ * an empty list. With no moderator it asks no relay at all.
+ */
+export function readModeration(opts: { fresh?: boolean } = {}): Promise<ModerationRead> {
+  if (!NOSTR_PLAYLISTS_ON) return Promise.resolve({ state: 'none' });
+  const mods = playlistModerators();
+  if (!mods.length) return Promise.resolve({ state: 'none' });
+  if (!opts.fresh && modRead && Date.now() - modRead.at < MOD_TTL_MS) return modRead.p;
+  const run = (async (): Promise<ModerationRead> => {
+    const relays = await moderationRelays(mods);
+    const r = await collectEventsDetailed(relays,
+      { kinds: [PLAYLIST_MODERATION_KIND], authors: mods, '#d': moderationReadD() }, QUERY_MAX_WAIT_MS);
+    if (!r.complete) return { state: 'degraded' };
+    // parseModeration checks each event's own pubkey and `d`, not only the filter.
+    return { state: 'ok', mod: parseModeration(r.events, mods, moderationReadD()) };
+  })().catch((): ModerationRead => ({ state: 'degraded' }));
+  modRead = { at: Date.now(), p: run };
+  void run.then((m) => { if (m.state === 'degraded' && modRead?.p === run) modRead = null; });
+  return run;
+}
+
+/** The moderator's own list could not be read whole: nothing was changed. */
+export class ModerationUnreadableError extends Error {
+  constructor() { super('Could not read the current list. Nothing was changed.'); this.name = 'ModerationUnreadableError'; }
+}
+export class NotModeratorError extends Error {
+  constructor() { super('This account is not a moderator on this site.'); this.name = 'NotModeratorError'; }
+}
+
+/**
+ * One change to the signed-in moderator's OWN list: read it whole, merge the
+ * change, publish a newer version (favorites rules: never on a degraded read,
+ * `owner`, `assertPublished`, `created_at` after the version read).
+ */
+export async function moderatePlaylist(action: ModerationAction, identity: NostrIdentity, signal?: AbortSignal): Promise<void> {
+  if (!playlistModerators().includes(identity.pubkey)) throw new NotModeratorError();
+  const d = moderationWriteD();
+  const relays = await moderationRelays([identity.pubkey]);
+  const r = await collectEventsDetailed(relays, { kinds: [PLAYLIST_MODERATION_KIND], authors: [identity.pubkey], '#d': [d] },
+    QUERY_MAX_WAIT_MS, { pubkey: identity.pubkey, kinds: [PLAYLIST_MODERATION_KIND], dTag: d });
+  if (!r.complete) throw new ModerationUnreadableError();
+  const mine = r.events.filter((e) => e.pubkey === identity.pubkey && e.tags.some((t) => t[0] === 'd' && t[1] === d));
+  const prev = newestPlaylistEvent(mine);
+  const kept = (prev?.tags ?? []).filter((t) => t[0] !== 'd' && t[0] !== 'client');
+  const tags = [['d', d], ...moderationTagsAfter(kept, action), clientTag()];
+  await send({ kind: PLAYLIST_MODERATION_KIND, created_at: nextCreatedAt(nowSec(), prev?.created_at ?? 0), tags, content: '' },
+    identity, r.answeredRelays, signal, 'moderation list');
+  modRead = null;
+}
+
+// ---- scans: /playlists with no database -------------------------------------------
+
+/** A scanned playlist as a row shows it (on Buddy, masked). */
+export interface NostrPlaylistRow {
+  playlist: ParsedNostrPlaylist;
+  naddr: string;
+  podcast: Podcast;
+}
+
+/** Authors per REQ, and the most a scan of "People you follow" asks about. */
+const AUTHORS_PER_REQ = 250;
+const MAX_FOLLOW_AUTHORS = 1000;
+const ADDRESSES_PER_REQ = 100;
+
+/**
+ * Kind 30333 playlists on the scan relays, newest first, with the makers' kind 5
+ * deletes asked in batched `#a` REQs. `complete` is false when any relay reached
+ * left a REQ unanswered: the list may then be short, and nothing may say "none".
+ * The Nostr copy of an RSS playlist (it carries `r`) is left out: the RSS row is
+ * how /playlists lists it (docs/feeds.md).
+ */
+export async function scanNostrPlaylists(opts: { authors?: string[]; limit?: number; relays?: string[] } = {}):
+  Promise<{ rows: NostrPlaylistRow[]; complete: boolean }> {
+  if (!NOSTR_PLAYLISTS_ON) return { rows: [], complete: true };
+  const relays = sanitizeRelays([...(opts.relays ?? []), ...DEFAULT_RELAYS]).slice(0, MAX_READ_RELAYS);
+  const limit = Math.min(500, Math.max(1, opts.limit ?? 200));
+  const authorSets: (string[] | undefined)[] = [];
+  if (opts.authors) {
+    const all = [...new Set(opts.authors)].slice(0, MAX_FOLLOW_AUTHORS);
+    if (!all.length) return { rows: [], complete: true };
+    for (let i = 0; i < all.length; i += AUTHORS_PER_REQ) authorSets.push(all.slice(i, i + AUTHORS_PER_REQ));
+  } else authorSets.push(undefined);
+  const reads = await Promise.all(authorSets.map((authors) =>
+    collectEventsDetailed(relays, { kinds: [NOSTR_PLAYLIST_KIND], ...(authors ? { authors } : {}), limit }, QUERY_MAX_WAIT_MS)));
+  const events = reads.flatMap((x) => x.events);
+  let complete = reads.every((x) => x.complete);
+  const addresses = [...new Set(events.map((e) => {
+    const d = e.tags.find((t) => t[0] === 'd')?.[1];
+    return d ? playlistAddress(e.pubkey, d) : null;
+  }).filter((a): a is string => !!a))];
+  const delReads = await Promise.all(Array.from({ length: Math.ceil(addresses.length / ADDRESSES_PER_REQ) }, (_, i) =>
+    collectEventsDetailed(relays, { kinds: [5], '#a': addresses.slice(i * ADDRESSES_PER_REQ, (i + 1) * ADDRESSES_PER_REQ) }, QUERY_MAX_WAIT_MS)));
+  if (!delReads.every((x) => x.complete)) complete = false;
+  const parsed = playlistsFromScan(events, delReads.flatMap((x) => x.events), READ_DEPS).filter((pl) => !pl.feed);
+  const rows = await Promise.all(parsed.map(async (pl) => {
+    const naddr = encodePlaylistNaddr(pl.pubkey, pl.d);
+    const shown = await maskForBrand(pl);
+    return { playlist: pl, naddr, podcast: nostrPlaylistPodcast(shown, naddr) };
+  }));
+  return { rows, complete };
+}
+
+/** The playlists at these addresses (Featured), each read as a direct link is. */
+export async function readNostrPlaylists(addresses: string[]): Promise<{ rows: NostrPlaylistRow[]; complete: boolean }> {
+  const out: NostrPlaylistRow[] = [];
+  let complete = true;
+  await Promise.all(addresses.slice(0, 20).map(async (a) => {
+    const [, pubkey, ...rest] = a.split(':');
+    const d = rest.join(':');
+    if (!pubkey || !d) return;
+    const naddr = encodePlaylistNaddr(pubkey, d);
+    const r = await fetchNostrPlaylist(naddr);
+    if (r.state === 'unreadable') { complete = false; return; }
+    if (r.state !== 'found') return;
+    const shown = await maskForBrand(r.playlist);
+    out.push({ playlist: r.playlist, naddr, podcast: nostrPlaylistPodcast(shown, naddr) });
+  }));
+  const order = new Map(addresses.map((a, i) => [a, i]));
+  out.sort((x, y) => (order.get(x.playlist.address) ?? 0) - (order.get(y.playlist.address) ?? 0));
+  return { rows: out, complete };
+}
+
+/** True when this site hides the row (its maker banned, or the playlist hidden). */
+export function moderationHidesRow(mod: PlaylistModeration, row: NostrPlaylistRow): boolean {
+  return moderationHides(mod, row.playlist.address, row.playlist.pubkey);
 }
