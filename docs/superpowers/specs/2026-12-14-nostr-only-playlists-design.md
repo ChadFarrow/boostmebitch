@@ -82,8 +82,8 @@ The kind decides who else can read the playlist. Facts checked 2026-12-14:
 
 | | A. A new addressable kind in the PC20-Nostr spec (recommended) | B. Reuse 34139 with `i` tags | C. NIP-51 bookmark set (30003) with `i` tags |
 |---|---|---|---|
-| Who reads it | BMB and Buddy now; OnlyBoosts and StableKraft can, from the same spec as favorites | Every 34139 reader (MSP, zaptrax, nodecast) | Every NIP-51 client |
-| What they show | Nothing (unknown kind; the `alt` tag gives a line of text) | An **empty playlist**: they read `a` tags only, and ours has none | The playlist inside the maker's own bookmark lists, with tags they cannot play |
+| Who reads it | BMB and Buddy now; OnlyBoosts and StableKraft can, from the same spec as favorites | Every 34139 reader: zaptrax reads it; nodecast probably (not checked). MSP writes 34139 and never reads it | Every NIP-51 client |
+| What they show | Nothing (unknown kind; the `alt` tag gives a line of text) | An **empty playlist**: zaptrax's `parseNostrMusicPlaylist` (`src/hooks/useNostrMusicTracks.ts`) accepts any event with `d`, `title` and `alt`, and takes tracks from `a` tags only, so ours lists with 0 tracks (read from the code, not run) | The playlist inside the maker's own bookmark lists, with tags they cannot play |
 | Risk | No reader outside the PC20 apps until one adopts it | Pollutes their apps; their `d` = podcast guid convention collides with ours | Another client that edits the set can drop the `i` tags; mixes with real bookmarks |
 | Relay `drops.basspistol.org` (music kinds only) | Probably refused (not measured) | Accepted | Probably refused |
 | Spec work | A section in PC20-Nostr beside favorites, then a registry PR | A PR to the 34139 definition to allow `i` tags | A NIP-51 change, or a stretch of it |
@@ -158,24 +158,45 @@ Measured 2026-12-14 (an event built locally, nothing signed or sent):
 average item guid is 36.6 characters, but some reach 418, and 500 songs of 80-character guids make
 an 82 KB event.)
 
-Three ceilings sit near 64 KB:
+The ceilings:
 
-1. **A bunker signer cannot sign more.** NIP-44 v2 plaintext stops at 65,535 bytes
-   (`docs/signers.md`), and the `sign_event` request carries the event JSON with its quotes escaped.
-   Clave, Sidecar and Amber over NIP-46 fail above it.
-2. **strfry's default event size is 65,536 bytes.** damus and primal run strfry. Their NIP-11
-   documents say `max_message_length` 1,000,000, which is the WebSocket frame, not the event cap, and
-   NIP-11 does not state the event cap. `drops.basspistol.org` says 131,072. `nos.lol` answered no
-   NIP-11 document. `purplepag.es` says `max_event_tags` 2000.
+1. **strfry's default event cap is 65,536 bytes** (`maxEventSize` in `hoytech/strfry`'s
+   `strfry.conf`, read 2026-12-14; also `maxNumTags` 2000 and `maxTagValSize` 1024). damus, primal,
+   `drops.basspistol.org` and `relay.powr.build` run strfry. Their NIP-11 documents state only the
+   WebSocket frame (`max_message_length`: 1,000,000 on damus and primal, 131,072 on basspistol and
+   powr), not the event cap, so whether they kept the default is not known without a publish.
+   `nos.lol` and `relay.nostrconnect.com` sent no NIP-11 document. `purplepag.es` states
+   `max_event_tags` 2000. **So a playlist of more than about 1,990 songs fails on a default strfry by
+   tag count alone.**
+2. **A bunker signer is the tightest path.** Clave, Sidecar and Amber over NIP-46 get the event as a
+   kind 24133 request on a signer relay (`relay.nostrconnect.com`, `relay.powr.build`). The request
+   is the `sign_event` JSON, NIP-44 padded (to the next 8 KB step at this size, and NIP-44 stops at
+   65,535 bytes of plaintext, `docs/signers.md`), then base64, which adds a third. Computed
+   2026-12-14 (not sent):
+
+   | Songs | Event JSON | `sign_event` plaintext | Padded | Kind 24133 event |
+   |---|---|---|---|---|
+   | 250 | 30.0 KB | 32.1 KB | 32,768 | about 44 KB |
+   | 320 | 38.2 KB | 40.9 KB | 40,960 | about 55 KB |
+   | 330 | 39.4 KB | 42.2 KB | 49,152 | about 66 KB: **over strfry's default** |
+   | 500 | 59.5 KB | 63.6 KB | 65,536 | about 88 KB |
+
+   The signed reply comes back the same way and is about 200 bytes larger. So on a signer relay
+   with strfry's default cap, the largest playlist a bunker can sign is about **310 songs**.
 3. **Amber over NIP-55 passes the event in an intent.** The largest event that survives that path is
    not measured.
 
 **So the v1 rule is a byte budget:** the maker measures the unsigned event before it asks for a
-signature and refuses PUBLISH above **60,000 bytes**, with a message that names the song count that
-fits. With normal guids that is about 450–500 songs, close to `MAX_SONGS` (500) today. A Nostr-only
-playlist **cannot hold Chad's long playlists** (1,000–2,100 songs) in one event. A playlist made of
-several linked events is possible later; it is left out of v1 because every part is a separate
-signature and a separate thing to keep in step.
+signature and refuses PUBLISH above **37,000 bytes**, about **300 songs** with normal guids, with a
+message that names the song count that fits. One budget for every signer, so a playlist made with a
+browser extension can still be edited later from a phone with Clave. It is below `MAX_SONGS` (500)
+of the RSS maker. **The budget goes up only after the build measures it** against a default strfry
+and a real bunker round trip (test plan). A browser extension or a local key could carry about
+60,000 bytes (about 500 songs), if Chad wants a larger budget for those paths only.
+
+A Nostr-only playlist **cannot hold Chad's long playlists** (1,000–2,100 songs) in one event. A
+playlist made of several linked events is possible later; it is left out of v1 because every part is
+a separate signature and a separate thing to keep in step.
 
 ## Relays
 
@@ -198,8 +219,8 @@ Three sources, merged and de-duplicated by address:
 1. **Yours:** `{kinds:[K], authors:[you]}`, plus this browser's guest key. Shown in "Your playlists".
 2. **People you follow:** `{kinds:[K], authors:<your follows>}` in chunks, when signed in.
 3. **Everyone:** `{kinds:[K], limit:200}` on the scan relays, newest first, **after** the moderation
-   event below is read. A relay answers at most 500 events (`max_limit` 500 on all four relays that
-   state it), so "everyone" is the newest few hundred, not every playlist ever made.
+   event below is read. A relay answers at most 500 events (`max_limit` 500 on every relay that
+   states it: damus, primal, fountain, basspistol, purplepag.es, powr), so "everyone" is the newest few hundred, not every playlist ever made.
 
 Plus **Featured:** the `a` tags of the admin-signed moderation event (below), so Chad can put a
 playlist on the page by hand.
@@ -225,9 +246,13 @@ only, and the index as a later speed step if the scan is slow or too short.
 - **Delete = two events.** First a **tombstone**: a new version at the same address with no `i`
   tags, a `["deleted", "1"]` tag and an empty title. Every relay keeps only the newest version of an
   address, so a relay that ignores NIP-09 still serves the tombstone. Then a **NIP-09 kind 5** with
-  the `a` address. A reader shows "This playlist was deleted" for a tombstone and treats a kind 5
-  from the same author as the same. The page never says the playlist is erased from every relay;
-  it says a delete was sent, as MSP does.
+  the `a` address. A relay that honours NIP-09 then drops the tombstone too, and a relay that missed
+  both still serves the old live version. So **every read of one playlist also asks
+  `{kinds:[5], authors:[maker], '#a':[address]}`** on the same relays, and the reader shows "This
+  playlist was deleted" when the newest version is a tombstone, or when a kind 5 from the maker is
+  at least as new as the newest version it found. A scan for `/playlists` does the same check for
+  the playlists it shows. The page never says the playlist is erased from every relay; it says a
+  delete was sent, as MSP does.
 
 ## The guest key (no Nostr account)
 
@@ -251,12 +276,24 @@ list covers BMB's own pages.
 There is no row to delete, so moderation is a **read filter**:
 
 - **One moderation event**, kind 30078 (NIP-78 app data), `d` `boostmebitch:playlist-moderation`,
-  signed by an admin npub (`ADMIN_NPUBS`) with that admin's own signer on `/admin`. Tags: `p` for a
-  banned maker (all their playlists hide), `a` for one hidden playlist, and `a` with a `featured`
-  marker for the Featured row. The site key and the server sign nothing.
+  signed by an admin npub with that admin's own signer on `/admin`. Tags: `p` for a banned maker
+  (all their playlists hide), `a` for one hidden playlist, and `a` with a `featured` marker for the
+  Featured row. The site key and the server sign nothing.
+- **The browser must know whose event to read.** `ADMIN_NPUBS` is a server variable, so the
+  moderator npubs become a public constant (an npub is public), and a reader takes the event only
+  from those keys.
+- **It is a whole-list replaceable event, so the favorites rules apply to it**: read the newest,
+  merge the change, publish, never on a degraded read, `assertPublished`, `owner` on
+  `signAndPublish`, and a `created_at` after the version read. With two moderators, each signs their
+  own event, and a reader unions them, so one moderator cannot overwrite the other's list.
 - **Buddy reads a second event** (`d` `boostmebuddy:playlist-moderation`) as well as the first, so
   Buddy can hide more than BMB. Buddy also masks profanity in titles, descriptions and maker names
   when it renders them (the masking the RSS route does at write time moves to read time).
+- **"Everyone" is an open scan with a deny list only.** A new playlist by anyone shows until a
+  moderator hides it. On BMB that matches the RSS list today, where any maker shows until banned.
+  Buddy is the family-friendly site, so **Decision D5 (Chad):** does Buddy show "Everyone", or only
+  Featured, Yours and People you follow? Recommended: **only those three on Buddy**; a direct link
+  still opens any playlist that is not hidden.
 - **A reader shows "Everyone" and "Featured" only after the moderation event is read.** If it cannot
   be read, those two rows say so and offer RETRY ("a guard that silently withholds must say so");
   "Yours" and "People you follow" still show.
@@ -278,8 +315,11 @@ when the event is read:
   (`MAX_PLAYLIST_REFS`), each `i` tag parsed by the favorites parser and `songIdsFit`, unknown tags
   ignored.
 - **The writer refuses a secret before it signs.** A published event cannot be called back.
-- **A title or description with a `?` is a signer hazard** (`check:ambersafe`): the payload goes
-  through the same Amber-safe text rule as a boost note before it is signed.
+- **A `?` anywhere in the event is an Amber hazard** (`check:ambersafe`), not only in the title:
+  some item guids are permalink URLs (the longest measured is 418 characters), and a guid cannot be
+  rewritten. So the whole event JSON goes through `escapeJsonForAmber`
+  (`lib/nostr/amber-safe-text.ts`) before it is handed to Amber, as a boost note does; the signed
+  bytes stay plain JSON.
 - **Song checks run in the browser before PUBLISH**, as today (`whyNotPlayable`, `checkAlbum`,
   `MIN_SONGS`). The server's `verifySongs` has no write to guard, so it goes.
 
@@ -338,13 +378,15 @@ No event goes to a public relay, from any key. Chad's account is never used.
 
 - **Pure checks** (new `check:*`): both song tag forms read; tag order kept; hostile tags refused
   (secret in text, `javascript:` image, 5001 `i` tags, an `i` tag of the wrong length); byte budget
-  at 59,999 and 60,001; tombstone read as deleted; moderation filter (`p`, `a`, featured); newest
+  at 36,999 and 37,001 bytes; tombstone read as deleted; moderation filter (`p`, `a`, featured); newest
   version wins and ties go to the lowest id.
 - **Local relay** (`npm run relay`) with throwaway keys: publish, read back, edit, a stale SAVE
   refused, delete (tombstone and kind 5), a relay that holds an old version gets the newest, three
   read states (found, not found, could not read with a relay that never answers).
 - **strfry with its default config** in the sandbox (Docker, `--memory 2g --cpus 1`): an event just
-  over 65,536 bytes is refused, so the 60,000-byte budget is proved against the real relay software.
+  over 65,536 bytes and one with 2001 tags are refused, and a kind 24133 request for a 37,000-byte
+  playlist passes. Then a real NIP-46 round trip against a local bunker on that relay at the budget,
+  so the budget is proved, not computed.
 - **Public relays: NIP-11 reads only**, never a write.
 - **Browser e2e** (headless Chrome, muted, CDP): make a playlist as a guest and signed in, open its
   `?playlist=naddr1…` link in a fresh profile, play two rows, the ZAP tile against a stubbed LNURL
@@ -361,6 +403,7 @@ No event goes to a public relay, from any key. Chad's account is never used.
 | D2 | May the Railway read index cache kind `K` for `/playlists` and search? | Not in v1 |
 | D3 | May a guest (no Nostr account) make a Nostr-only playlist, which nobody can remove if the key is lost? | Yes, with a plain warning |
 | D4 | Who signs the moderation event: an admin npub, or the site key | Admin npub |
+| D5 | Does Buddy show "Everyone" (an open scan with a deny list), or only Featured, Yours and follows? | Only those three on Buddy |
 
 Dependency, not decided here: **the song tag form** follows the favorites decision (PC20-Nostr #59 and
 Chad's separate yes on writing the episode-first form).
@@ -368,10 +411,13 @@ Chad's separate yes on writing the episode-first form).
 ## Calls made in this design (Chad may overrule)
 
 - Addressable event with a random UUID `d`; songs as favorites-form `i` tags, no title hint.
-- A 60,000-byte budget instead of a song count; no multi-event playlists in v1.
+- A 37,000-byte budget (about 300 songs) for every signer, set by the bunker path; no multi-event
+  playlists in v1.
 - No `zap` split on the event; ZAP the maker by NIP-57 from kind:0.
 - Delete is a tombstone plus NIP-09.
-- Moderation is a read filter from a kind 30078 event; "Everyone" waits for it.
+- Moderation is a read filter from a kind 30078 event per moderator; "Everyone" waits for it.
+- A boost note heard on a Nostr playlist wears the active brand (no hosted feed origin).
+- Every read of one playlist also asks for the maker's kind 5 by `#a`.
 - The heart is device-only in v1.
 - The browser draws the cover; the share card does one bounded server read and stores nothing.
 - Behind `NEXT_PUBLIC_NOSTR_PLAYLISTS`, alpha first, RSS stays the default.
