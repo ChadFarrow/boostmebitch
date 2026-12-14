@@ -57,10 +57,14 @@ export const BUDDY_PLAYLIST_MODERATION_D = 'boostmebuddy:playlist-moderation';
 /**
  * The npubs (as hex) whose moderation event this site reads. PUBLIC by nature (an
  * npub is public); `ADMIN_NPUBS` is server-only, so the browser cannot read it.
- * EMPTY until Chad names his npub: with none, nothing is hidden and "Everyone"
- * and Featured do not show (spec, "Moderation without the database").
+ * Chad alone, as `ADMIN_NPUBS` on both sites (Chad, 2026-12-01: "admin is just
+ * me"): npub177fz5zkm87jdmf0we2nz7mm7uc2e7l64uzqrv6rvdrsg8qkrg7yqx0aaq7. With an
+ * empty list nothing is hidden and "Everyone" and Featured do not show (spec,
+ * "Moderation without the database").
  */
-export const PLAYLIST_MODERATOR_PUBKEYS: readonly string[] = [];
+export const PLAYLIST_MODERATOR_PUBKEYS: readonly string[] = [
+  'f7922a0adb3fa4dda5eecaa62f6f7ee6159f7f55e08036686c68e08382c34788', // npub177fz5zkm…x0aaq7
+];
 
 /**
  * The moderators in effect: the constant, plus a test list that a DEV server may

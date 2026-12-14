@@ -8,7 +8,7 @@
 //   NEXT_PUBLIC_NOSTR_PLAYLISTS=on NEXT_PUBLIC_COMMUNITY_PLAYLISTS=on \
 //   NEXT_PUBLIC_PLAYLIST_MODERATORS_TEST=<hex> npx next dev -p 3127
 //   APP_URL=http://localhost:3127 npm run e2e:nostrmod
-//   --nomod:  the same server WITHOUT NEXT_PUBLIC_PLAYLIST_MODERATORS_TEST.
+//   --shipped: the same server WITHOUT NEXT_PUBLIC_PLAYLIST_MODERATORS_TEST.
 //   --buddy:  the default server plus NEXT_PUBLIC_BRAND=buddy.
 //
 // What it pins, at 1280 x 800 and 390 x 844 `mobile: true` (the default run):
@@ -20,8 +20,11 @@
 //   publishes the moderator's list with the `p`, and every playlist of that maker
 //   leaves /playlists; UNBAN brings them back; with the relay silent, HIDE says
 //   nothing was changed and publishes nothing; a non-moderator sees no controls.
-//   --nomod: Everyone says it waits for a moderator, and no relay is asked for a
-//   moderation event. --buddy: the row and the player mask a rude title; the
+//   --shipped: the shipped moderator (Chad's key) is the only one read: the test
+//   moderator's hide and feature count for nothing, so Everyone lists all four and
+//   the hidden link opens, and the moderation REQ names Chad's key alone. (The
+//   no-moderator state is pinned in check:nostrplaylist section 16.)
+//   --buddy: the row and the player mask a rude title; the
 //   maker's edit form keeps the raw words.
 //
 // NOTHING reaches a public relay: every page WebSocket goes to a relay on this
@@ -42,17 +45,19 @@ const modSk = createHash('sha256').update('bmb e2e:nostrmod throwaway moderator'
 const modPk = getPublicKey(modSk);
 if (process.argv.includes('--print-moderator')) { console.log(modPk); process.exit(0); }
 
-const NOMOD = process.argv.includes('--nomod');
+const SHIPPED = process.argv.includes('--shipped');
+const CHAD = 'f7922a0adb3fa4dda5eecaa62f6f7ee6159f7f55e08036686c68e08382c34788';
 const BUDDY = process.argv.includes('--buddy');
 const APP = localAppUrl('http://localhost:3127');
 await requireApp(APP, `Nothing is serving ${APP}. Start the dev server (see the top of this file).`);
 
 let mute = false;
 const reqKinds = [];
+const modAuthors = [];
 const relay = createRelay({
   port: 0, log: null,
   reqDelay: () => (mute ? Infinity : 0),
-  onReq: (filters) => { for (const f of filters) reqKinds.push(...(f.kinds ?? [])); },
+  onReq: (filters) => { for (const f of filters) { reqKinds.push(...(f.kinds ?? [])); if (f.kinds?.includes(MOD_KIND)) modAuthors.push(...(f.authors ?? [])); } },
 });
 const LIVE = `ws://127.0.0.1:${await relay.ready}`;
 const all = () => [...relay.events.values()];
@@ -261,15 +266,17 @@ async function moderator(label) {
   t.ok(`${label}: and A1 is not hidden`, !(await js(`document.querySelector('[data-admin-nostr-row=a1]').innerText.includes('HIDDEN')`)));
 }
 
-async function noModerator() {
+async function shippedModerator() {
   await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
   await as(null);
-  reqKinds.length = 0;
+  modAuthors.length = 0;
   await go('/playlists');
-  t.ok('nomod: Everyone waits for a moderator, and says so', await waitFor(`document.querySelector('[data-nostr-everyone=no-moderator]')`, 30000));
+  t.ok('shipped: Everyone loads', await waitFor(`${EVERYONE_DONE} && document.querySelectorAll('[data-nostr-row=everyone] li').length > 0`, 40000));
+  t.ok('shipped: Featured settles', await waitFor(`${SECTION}?.dataset.featured === 'done'`, 40000));
+  t.equal("shipped: the test moderator's hide and feature count for nothing", (await titlesIn('everyone')).sort(), ['E2E Mod A1', 'E2E Mod A2', 'E2E Mod B1', 'E2E Mod B2']);
+  t.equal('shipped: the moderation REQ names Chad alone', [...new Set(modAuthors)], [CHAD]);
   await go(`/?playlist=${naddr(pkA, 'a2')}`);
-  t.ok('nomod: a link opens (nothing is hidden)', await waitFor(`document.querySelectorAll('li button[data-row-play]').length === 12`, 40000));
-  t.ok('nomod: no relay was asked for a moderation event', !reqKinds.includes(MOD_KIND));
+  t.ok('shipped: the test-hidden link opens', await waitFor(`document.querySelectorAll('li button[data-row-play]').length === 12`, 40000));
 }
 
 async function buddy() {
@@ -288,7 +295,7 @@ async function buddy() {
   t.ok("buddy: the maker's edit form keeps the raw words", await waitFor(`document.getElementById('pl-title')?.value === ${JSON.stringify(RUDE)}`, 30000));
 }
 
-if (NOMOD) await noModerator();
+if (SHIPPED) await shippedModerator();
 else if (BUDDY) await buddy();
 else {
   for (const [label, metrics] of [

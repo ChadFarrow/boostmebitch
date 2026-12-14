@@ -590,9 +590,9 @@ relay. The design is `docs/superpowers/specs/2026-12-14-nostr-only-playlists-des
   `boostmebuddy:playlist-moderation`, and writes it), with `p` = a banned maker, `a` = a hidden
   playlist, `['a', addr, '', 'featured']` = featured. A reader unions every moderator's list and
   checks each event's own pubkey. `readModeration` is `ok` only when every relay reached answered;
-  Featured and Everyone wait for it, and a list that cannot be read says so with RETRY. **With no
-  moderator (`PLAYLIST_MODERATOR_PUBKEYS` empty) it asks no relay**, and Everyone says it waits for
-  one. A change is read-merge-publish on the moderator's own list and refuses on an incomplete read
+  Featured and Everyone wait for it, and a list that cannot be read says so with RETRY. **`PLAYLIST_MODERATOR_PUBKEYS` is Chad's
+  key alone** (as `ADMIN_NPUBS`; Chad, 2026-12-01: "admin is just me"). With an empty list it asks
+  no relay, and Everyone says it waits for a moderator. A change is read-merge-publish on the moderator's own list and refuses on an incomplete read
   ("Nothing was changed"). A hidden playlist's link says "hidden on this site"; a degraded read
   shows it (the link was shared on purpose). `NEXT_PUBLIC_PLAYLIST_MODERATORS_TEST` adds test keys
   on a dev server only (`moderatorsFrom` ignores it when `NODE_ENV` is `production`).
@@ -600,7 +600,7 @@ relay. The design is `docs/superpowers/specs/2026-12-14-nostr-only-playlists-des
   with `cleanText`): rows, the player header. The cached read (`fetchNostrPlaylist`) stays raw, so
   the maker's edit form never publishes the asterisks.
 - Pins: `check:nostrplaylist`, `e2e:nostrplaylist` (and `-- --off`), `e2e:nostrmaker` (and
-  `-- --both`, `-- --off`), `e2e:nostrmod` (and `-- --nomod`, `-- --buddy`).
+  `-- --both`, `-- --off`), `e2e:nostrmod` (and `-- --shipped`, `-- --buddy`).
 
 ## Clips — listener clips of a podcast episode (alpha only)
 

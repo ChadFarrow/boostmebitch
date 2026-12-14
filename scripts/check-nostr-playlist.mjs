@@ -316,6 +316,10 @@ console.log('\n16. the moderators');
 {
   const T = 'e'.repeat(64);
   check('the shipped constant holds only hex pubkeys', PLAYLIST_MODERATOR_PUBKEYS.every((k) => /^[0-9a-f]{64}$/.test(k)));
+  // Chad's npub alone (npub177fz5zkm87jdmf0we2nz7mm7uc2e7l64uzqrv6rvdrsg8qkrg7yqx0aaq7), as ADMIN_NPUBS.
+  equal('the shipped moderator is Chad alone', [...PLAYLIST_MODERATOR_PUBKEYS], ['f7922a0adb3fa4dda5eecaa62f6f7ee6159f7f55e08036686c68e08382c34788']);
+  equal('a production build reads the constant only', moderatorsFrom(PLAYLIST_MODERATOR_PUBKEYS, T, 'production'), ['f7922a0adb3fa4dda5eecaa62f6f7ee6159f7f55e08036686c68e08382c34788']);
+  equal('an empty constant and no test list: no moderator', moderatorsFrom([], undefined, 'production'), []);
   equal('a production build ignores the test list', moderatorsFrom([], T, 'production'), []);
   equal('a dev server takes it', moderatorsFrom([], T, 'development'), [T]);
   equal('an unset NODE_ENV takes it (the scripts)', moderatorsFrom([], T, undefined), [T]);
