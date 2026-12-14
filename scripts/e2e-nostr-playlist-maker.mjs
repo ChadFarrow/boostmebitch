@@ -33,6 +33,7 @@ import { createRelay } from './local-relay.mjs';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { localAppUrl, localDbUrl } from './local-target.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19 } from 'nostr-tools';
+import { readFileSync } from 'node:fs';
 
 const BOTH = process.argv.includes('--both');
 const OFF = process.argv.includes('--off');
@@ -120,9 +121,12 @@ const shot = async (name, label) => {
   writeFileSync(`${process.env.SHOTS}/${name}-${label.startsWith('phone') ? 'phone' : 'desktop'}.png`, Buffer.from(result.data, 'base64'));
 };
 const KEY = `bmb:playlist_draft:${npub}`;
+// The newest What's new entry, marked seen, so its box does not cover the shots.
+const WHATS_NEW_ID = /id: '([^']+)'/.exec(readFileSync(new URL('../lib/whats-new.ts', import.meta.url), 'utf8'))?.[1] ?? '';
 // Signed in with the throwaway key and a draft of the twelve songs; publishes go to LIVE only.
 const boot = (draft, { signedOut = false } = {}) => js(`(() => { localStorage.clear();
   localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify([LIVE]))});
+  localStorage.setItem('bmb:whats_new', ${JSON.stringify(WHATS_NEW_ID)});
   ${signedOut ? `localStorage.setItem('e2e:signed-out', '1');` : `localStorage.setItem('bmb:npub', ${JSON.stringify(npub)}); localStorage.setItem('bmb:signer', 'nip07');`}
   ${draft ? `localStorage.setItem(${JSON.stringify(signedOut ? 'bmb:playlist_draft:guest' : KEY)}, ${JSON.stringify(JSON.stringify(draft))});` : ''}
   return 1; })()`);
@@ -165,6 +169,7 @@ async function nostrOnly(label) {
   await press();
   t.ok(`${label}: NOSTR ONLY publishes`, await waitFor(`document.querySelector('[data-testid=nostr-published]')`, 30000));
   await shot('nostr-published', label);
+  t.ok(`${label}: the page's relay sockets all went to the local relay`, (await js(`window.__relayAsked.length`)) > 0);
   t.ok(`${label}: the published screen fits`, await overflowFree());
   const mine = ofKind(KIND, pk);
   t.equal(`${label}: one new kind 30333 on the relay`, mine.length - before, 1);
@@ -249,14 +254,15 @@ async function bothForms(label) {
   await go('/playlists/make');
   t.ok(`${label}: the form loads`, await waitFor(CHOICE, 15000));
   await press();
-  t.ok(`${label}: PUBLISH stores the row`, await waitFor(`location.search.includes('id=') || document.body.innerText.includes('published')`, 30000));
+  t.ok(`${label}: PUBLISH stores the row`, await waitFor(`!!document.getElementById('published-heading')`, 30000));
   t.ok(`${label}: and sends the Nostr copy`, await waitFor(`document.querySelector('[data-testid=nostr-copy]')?.dataset.state === 'copy-sent'`, 30000));
   await shot('both-published', label);
+  t.ok(`${label}: the page's relay sockets all went to the local relay`, (await js(`window.__relayAsked.length`)) > 0);
   const copy = newestOf(ofKind(KIND, pk).filter((e) => tag(e, 'title') === `E2E Both ${label}`));
   t.ok(`${label}: one kind 30333 with the title`, !!copy);
   const id = tag(copy, 'd');
   t.ok(`${label}: its d is a stored playlist id`, /^[0-9a-f-]{36}$/.test(id ?? ''));
-  const stored = await fetch(`${APP}/api/playlists/${id}`).then((r) => r.json()).catch(() => null);
+  const stored = await fetch(`${APP}/api/community-playlists/${id}`).then((r) => r.json()).catch(() => null);
   t.equal(`${label}: the row with that id exists`, stored?.playlist?.title, `E2E Both ${label}`);
   t.ok(`${label}: r points at its feed`, (tag(copy, 'r') ?? '').includes(id));
   t.equal(`${label}: the copy holds the stored songs`, copy.tags.filter((x) => x[0] === 'i').length, stored?.playlist?.songs?.length);
@@ -290,7 +296,7 @@ async function bothForms(label) {
   if (await waitFor(`[...document.querySelectorAll('[role=dialog] button')].some((b) => /DON.T HAVE NOSTR/i.test(b.textContent))`, 8000)) {
     await js(`(() => { [...document.querySelectorAll('[role=dialog] button')].find((b) => /DON.T HAVE NOSTR/i.test(b.textContent)).click(); return 1; })()`);
   }
-  t.ok(`${label}: the guest playlist is stored`, await waitFor(`document.body.innerText.toLowerCase().includes('published')`, 30000));
+  t.ok(`${label}: the guest playlist is stored`, await waitFor(`!!document.getElementById('published-heading')`, 30000));
   await wait(3000);
   t.equal(`${label}: and no kind 30333 went out`, ofKind(KIND).length, n);
 }
@@ -303,7 +309,7 @@ async function switchOff() {
   await wait(1500);
   t.ok('off: no PUBLISH AS choice', !(await js(`!!${CHOICE}`)));
   await press();
-  t.ok('off: the RSS playlist is stored', await waitFor(`location.search.includes('id=') || document.body.innerText.includes('published')`, 30000));
+  t.ok('off: the RSS playlist is stored', await waitFor(`!!document.getElementById('published-heading')`, 30000));
   await wait(3000);
   t.ok('off: no kind 30333 was signed', !signed.includes(KIND));
   t.ok('off: no Nostr copy line', !(await js(`!!document.querySelector('[data-testid=nostr-copy]')`)));
@@ -323,10 +329,6 @@ if (OFF) {
   }
 }
 
-// The shim sends every non-dev WebSocket to LIVE; each one it saw is listed, so a page
-// that opened none would make this vacuous.
-const asked = (await js(`window.__relayAsked ?? []`)) ?? [];
-t.ok('the page opened relay sockets, and each went to the local relay', asked.length > 0);
 t.ok('the signer signed for the throwaway key only', all().filter((e) => e.kind === KIND || e.kind === 5).every((e) => e.pubkey === pk || e.tags.some((x) => x[1] === 'OtherApp')));
 relay.close();
 console.log(`\n${t.fails ? `${t.fails} of ${t.count} FAILED` : `all ${t.count} passed`}`);
