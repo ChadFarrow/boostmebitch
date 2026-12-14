@@ -1,6 +1,7 @@
 # Nostr-only playlists — a playlist that lives only on relays
 
-Design, 2026-12-14. **Not built. Chad reads this and decides.** Nothing here changes the RSS
+Design, 2026-12-14. **Not built.** Chad answered the five design decisions on 2026-12-14
+(D1–D5 below); what is still open before a build is listed at the end. Nothing here changes the RSS
 community playlists of `docs/feeds.md` ("Community playlists"): they stay as they are, and this is a
 second way beside them.
 
@@ -20,7 +21,8 @@ apps do not see it, and that is accepted for now.
 
 ## Goals
 
-- A listener makes, edits and deletes a playlist that exists only as a Nostr event.
+- A listener **signed in with Nostr** makes, edits and deletes a playlist that exists only as a
+  Nostr event. A visitor with no Nostr account keeps the RSS way (D3).
 - Anyone opens it by a link, plays it, boosts its songs and zaps its maker, on both brands.
 - `/playlists` and search show these playlists beside the RSS ones, with no database.
 - The song tag is the same form the favorites list (kind 10333) ends with, so one parser reads both.
@@ -80,7 +82,7 @@ The kind decides who else can read the playlist. Facts checked 2026-12-14:
 - **The favorites list** is kind 10333 in the PC20-Nostr spec, with NIP-73 `i` tags, and is not yet
   registered (it waits for PC20-Nostr #59).
 
-| | A. A new addressable kind in the PC20-Nostr spec (recommended) | B. Reuse 34139 with `i` tags | C. NIP-51 bookmark set (30003) with `i` tags |
+| | A. A new addressable kind in the PC20-Nostr spec (**chosen**) | B. Reuse 34139 with `i` tags | C. NIP-51 bookmark set (30003) with `i` tags |
 |---|---|---|---|
 | Who reads it | BMB and Buddy now; OnlyBoosts and StableKraft can, from the same spec as favorites | Every 34139 reader: zaptrax reads it; nodecast probably (not checked). MSP writes 34139 and never reads it | Every NIP-51 client |
 | What they show | Nothing (unknown kind; the `alt` tag gives a line of text) | An **empty playlist**: zaptrax's `parseNostrMusicPlaylist` (`src/hooks/useNostrMusicTracks.ts`) accepts any event with `d`, `title` and `alt`, and takes tracks from `a` tags only, so ours lists with 0 tracks (read from the code, not run) | The playlist inside the maker's own bookmark lists, with tags they cannot play |
@@ -88,13 +90,31 @@ The kind decides who else can read the playlist. Facts checked 2026-12-14:
 | Relay `drops.basspistol.org` (music kinds only) | Probably refused (not measured) | Accepted | Probably refused |
 | Spec work | A section in PC20-Nostr beside favorites, then a registry PR | A PR to the 34139 definition to allow `i` tags | A NIP-51 change, or a stretch of it |
 
-**Recommendation: A.** It is the only choice that shows no other app a broken playlist, and it puts
-the playlist under the same spec, the same tag form and the same readers as favorites. Its cost is
-reach: today only the PC20 apps would read it. The number is picked in the PC20-Nostr PR; `30333`
-is free in the registry on 2026-12-14 and sits beside `10333`. This spec calls it `K` below.
+**D1, decided (Chad, 2026-12-14): A**, a new kind in the PC20 spec, beside favorites. It is the
+only choice that shows no other app a broken playlist, and it puts the playlist under the same spec,
+the same tag form and the same readers as favorites. Its cost is reach: today only the PC20 apps
+read it. This spec calls the kind `K` below.
 
-**Decision D1 (Chad):** kind A, B or C. Everything below assumes A; B changes only the kind number
-and adds `t` tags, and C changes the kind and the `d` space.
+### What the PC20-Nostr spec PR needs
+
+The kind is defined in `ChadFarrow/PC20-Nostr` before any app writes it, as favorites was. The PR
+holds:
+
+1. **The kind number.** Chad picks it in that PR; it is not the builder's choice, because it goes
+   into the public registry. `30333` is free in `nostr-protocol/registry-of-kinds` on 2026-12-14 and
+   sits beside `10333`; the registry and the NIPs README are read again on the day of the PR.
+2. **The event:** addressable (`d` is a random id, never a podcast guid), the tags of "The event"
+   below, and that tag order is the playlist order.
+3. **The song tag:** the same `i` form as a favorites episode entry, by reference to the favorites
+   text, so one rule covers both. Readers accept both forms; writers use the form the favorites spec
+   says apps write (PC20-Nostr #59, below).
+4. **No payee in the event:** no `zap` or value tag; a song pays its own value block.
+5. **Versions and delete:** the newest version wins (ties: lowest id), `created_at` after the
+   version read, the tombstone version, and the kind 5 read.
+6. **Relays and size:** publish to the author's NIP-65 write relays, and the size note (a bunker
+   signer and a default strfry relay cap a playlist near 300 songs).
+7. **Test vectors** in the conformance suite, as favorites has.
+8. **After it merges:** a `registry-of-kinds` PR for the kind, the same step that waits for 10333.
 
 ## The event
 
@@ -202,7 +222,7 @@ a separate signature and a separate thing to keep in step.
 
 - **Publish** to `resolvePublishRelays()` (the maker's NIP-65 write relays unioned with
   `DEFAULT_RELAYS`), through `signAndPublish` with its `owner`, and record nothing until
-  `assertPublished` passes. A guest key has no NIP-65 list, so it publishes to `DEFAULT_RELAYS`.
+  `assertPublished` passes.
 - **Read one playlist** from the `naddr`'s relay hints, the maker's NIP-65 write relays (kind 10002
   from `PROFILE_RELAYS`), and `DEFAULT_RELAYS`. Take the newest event (ties: lowest id, as the
   favorites spec says). When a relay holds an older version, send it the newest one as it is (no new
@@ -216,11 +236,12 @@ a separate signature and a separate thing to keep in step.
 
 Three sources, merged and de-duplicated by address:
 
-1. **Yours:** `{kinds:[K], authors:[you]}`, plus this browser's guest key. Shown in "Your playlists".
+1. **Yours:** `{kinds:[K], authors:[you]}`. Shown in "Your playlists".
 2. **People you follow:** `{kinds:[K], authors:<your follows>}` in chunks, when signed in.
 3. **Everyone:** `{kinds:[K], limit:200}` on the scan relays, newest first, **after** the moderation
    event below is read. A relay answers at most 500 events (`max_limit` 500 on every relay that
-   states it: damus, primal, fountain, basspistol, purplepag.es, powr), so "everyone" is the newest few hundred, not every playlist ever made.
+   states it: damus, primal, fountain, basspistol, purplepag.es, powr), so "everyone" is the newest
+   few hundred, not every playlist ever made. Both brands show this row (D5).
 
 Plus **Featured:** the `a` tags of the admin-signed moderation event (below), so Chad can put a
 playlist on the page by hand.
@@ -229,11 +250,9 @@ playlist on the page by hand.
 with the same typo tolerance as the RSS lanes. NIP-50 search is not assumed (few relays support it).
 A link pasted into search (`naddr1…` or a BMB link that holds one) opens the playlist.
 
-**Decision D2 (Chad):** may the existing read index (`services/nostr-index`, on Railway) also
-subscribe to kind `K`, so `/playlists` and search answer in one request and see more than the
-newest few hundred? It is one shared cache, never the authority: a playlist the index missed is
-still found on the relays, and a deleted one is still deleted. Recommended: **not in v1**; relays
-only, and the index as a later speed step if the scan is slow or too short.
+**D2, decided (Chad, 2026-12-14): relays only in v1.** The read index (`services/nostr-index`, on
+Railway) does not subscribe to kind `K`. It may come later as a speed step, if the scan is slow or
+sees too few playlists; it would be a shared cache, never the authority.
 
 ## Edit and delete
 
@@ -254,22 +273,13 @@ only, and the index as a later speed step if the scan is slow or too short.
   the playlists it shows. The page never says the playlist is erased from every relay; it says a
   delete was sent, as MSP does.
 
-## The guest key (no Nostr account)
+## No guest key in v1 (D3)
 
-Today the guest key (`lib/community/guest-key.ts`) signs only the NIP-98 write and the Blossom
-upload, and the server holds the playlist. Here it must **sign the playlist event itself**, so a
-guest's playlist is a public Nostr event by a key with no profile. All the key-handling rules of
-today stay (bytes only, wrapped in IndexedDB, one key per site, never `window.nostr`). What changes:
-
-- **A lost key freezes the playlist for everyone.** Today an admin can still delete a guest playlist
-  from the DB. Here no one can edit or delete it: the event stays on the relays. BMB and Buddy can
-  still **hide** it with the moderation event, but other apps that read kind `K` still see it.
-- The guest's npub becomes a public author on Nostr, and each site makes a different one.
-
-**Decision D3 (Chad):** allow guests to make Nostr-only playlists? Recommended: **yes**, with the
-start choice saying the playlist cannot be changed or removed if this browser forgets it. Chad's
-2026-11-19 rule ("worst case … they can just remake their playlist") covers the maker; the hide
-list covers BMB's own pages.
+**D3, decided (Chad, 2026-12-14): a Nostr-only playlist needs a Nostr account.** A visitor with no
+account keeps the RSS way, with the guest key of today (`docs/feeds.md`, "Making a playlist without a
+Nostr account"), unchanged. The maker offers **Nostr only** only to a signed-in account. The reason
+it is left out: a guest key would have to sign a public event, and if the browser lost the key,
+nobody could edit or delete that playlist, Chad included.
 
 ## Moderation without the database
 
@@ -289,20 +299,19 @@ There is no row to delete, so moderation is a **read filter**:
 - **Buddy reads a second event** (`d` `boostmebuddy:playlist-moderation`) as well as the first, so
   Buddy can hide more than BMB. Buddy also masks profanity in titles, descriptions and maker names
   when it renders them (the masking the RSS route does at write time moves to read time).
-- **"Everyone" is an open scan with a deny list only.** A new playlist by anyone shows until a
-  moderator hides it. On BMB that matches the RSS list today, where any maker shows until banned.
-  Buddy is the family-friendly site, so **Decision D5 (Chad):** does Buddy show "Everyone", or only
-  Featured, Yours and People you follow? Recommended: **only those three on Buddy**; a direct link
-  still opens any playlist that is not hidden.
+- **"Everyone" is an open scan with a deny list.** A new playlist by anyone shows until a moderator
+  hides it, as on the RSS list today, where any maker shows until banned. **D5, decided (Chad,
+  2026-12-14): Buddy shows "Everyone" too**, with the deny list and the profanity masking at read
+  time.
 - **A reader shows "Everyone" and "Featured" only after the moderation event is read.** If it cannot
   be read, those two rows say so and offer RETRY ("a guard that silently withholds must say so");
   "Yours" and "People you follow" still show.
 - A direct link to a hidden playlist opens a "This playlist is hidden on this site" screen, not the
   playlist.
 
-**Decision D4 (Chad):** who signs the moderation event: the admin's own npub (recommended: no new
-secret on Vercel, and it already gates `/admin`), or the per-brand site key (`SITE_NOSTR_SK`, which
-would need a signing route)?
+**D4, decided (Chad, 2026-12-14): an admin npub signs the moderation event**, with that admin's own
+signer on `/admin`. No new secret goes on Vercel, and the site key (`SITE_NOSTR_SK`) signs nothing
+here.
 
 ## Hostile input moves to the reader
 
@@ -359,16 +368,14 @@ when the event is read:
 - Both brands read and write the same kind and the same events; a playlist made on one plays on the
   other. The `client` tag says which site made it.
 - Buddy reads its extra moderation event and masks words at render time (above).
-- Each site keeps its own guest key, as today, so a guest playlist is editable only on the site
-  that made it.
 - `BRAND` names only the `client` tag and the share origin. The `d` tag and the moderation `d` tags
   are fixed strings, not per brand, except the Buddy moderation event, which exists only for Buddy.
 
 ## Launch
 
 - Behind a new switch, `NEXT_PUBLIC_NOSTR_PLAYLISTS=on`, on alpha first. The maker gets a choice at
-  PUBLISH: **RSS feed** (today's way, the default) or **Nostr only**. Changing the default is Chad's
-  call after alpha.
+  PUBLISH: **RSS feed** (today's way, the default) or **Nostr only**, the second only when signed in
+  with Nostr (D3). Changing the default is Chad's call after alpha.
 - The pure parts (build the event, parse it, the byte budget, the tombstone, the moderation filter)
   go in one import-free module with a `check:*` script and vectors, as `check:community` does today.
 
@@ -388,25 +395,36 @@ No event goes to a public relay, from any key. Chad's account is never used.
   playlist passes. Then a real NIP-46 round trip against a local bunker on that relay at the budget,
   so the budget is proved, not computed.
 - **Public relays: NIP-11 reads only**, never a write.
-- **Browser e2e** (headless Chrome, muted, CDP): make a playlist as a guest and signed in, open its
+- **Browser e2e** (headless Chrome, muted, CDP): make a playlist signed in with a throwaway key;
+  signed out, the maker offers no Nostr-only choice and the guest RSS path is unchanged; open its
   `?playlist=naddr1…` link in a fresh profile, play two rows, the ZAP tile against a stubbed LNURL
   endpoint (no sats move), `/playlists` with the three sources and a hidden playlist, Buddy masking,
   phone layout under device emulation.
 - **Signers:** the bunker path at the byte budget against a local bunker. Amber over NIP-55 with a
   large event and a `?` in the title, and Clave, are real-phone tests only when Chad asks.
 
-## Open decisions for Chad
+## Chad's decisions (2026-12-14, on Telegram)
 
-| | Decision | Recommended |
+| | Decision | Answer |
 |---|---|---|
-| D1 | The kind: a new PC20 kind (A), reuse 34139 (B), or a NIP-51 set (C) | A |
-| D2 | May the Railway read index cache kind `K` for `/playlists` and search? | Not in v1 |
-| D3 | May a guest (no Nostr account) make a Nostr-only playlist, which nobody can remove if the key is lost? | Yes, with a plain warning |
-| D4 | Who signs the moderation event: an admin npub, or the site key | Admin npub |
-| D5 | Does Buddy show "Everyone" (an open scan with a deny list), or only Featured, Yours and follows? | Only those three on Buddy |
+| D1 | The kind | A new kind in the PC20 spec, beside favorites |
+| D2 | The Railway read index for `/playlists` and search | Not in v1: relays only; maybe later |
+| D3 | Nostr-only playlists for a visitor with no Nostr account | No: they need a Nostr account; guests keep the RSS way |
+| D4 | Who signs the moderation event | An admin npub |
+| D5 | Does Buddy show "Everyone"? | Yes, with the deny list and profanity masking at read time |
 
-Dependency, not decided here: **the song tag form** follows the favorites decision (PC20-Nostr #59 and
-Chad's separate yes on writing the episode-first form).
+## Before a build can start
+
+1. **The favorites song form** (PC20-Nostr #59): the playlist writes the `i` form that favorites
+   writes. Chad's separate yes on the episode-first form decides which form that is on the day the
+   build ships. The reader takes both forms either way, so a build can start before that yes only
+   if it writes the form favorites writes then (show-first today).
+2. **The PC20-Nostr spec PR for kind `K`** (the list above), with **the kind number, which Chad
+   picks**. It follows #59, because it refers to the favorites song tag.
+3. **The moderator npubs** as a public constant: which admin npubs sign the moderation event (today
+   `ADMIN_NPUBS` holds them only on the server).
+4. **A larger size budget** is not needed to start; the 37,000-byte budget holds until the build
+   measures the bunker path.
 
 ## Calls made in this design (Chad may overrule)
 
@@ -424,9 +442,9 @@ Chad's separate yes on writing the episode-first form).
 
 ## Left to the builder
 
-- The kind number, after D1 and the PC20-Nostr PR.
+- Nothing about the kind: its number comes from the PC20-Nostr PR.
 - How the `Podcast` object for a Nostr playlist gets an id that never collides with a Podcast Index
   id, and how `<HomePage>`'s URL mirror handles `?playlist=naddr1…`.
 - Where the new module lives (`lib/nostr/` for relay reads, an import-free leaf for the pure parts),
   keeping `lib/storage.ts` under `lib/nostr/` (`check:amber`).
-- The words on the start choice and the PUBLISH choice, short, in the style of today's start choice.
+- The words of the PUBLISH choice, short, in the style of today's start choice.
