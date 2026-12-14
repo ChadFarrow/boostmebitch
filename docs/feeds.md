@@ -560,7 +560,27 @@ relay. The design is `docs/superpowers/specs/2026-12-14-nostr-only-playlists-des
 - **A boostagram's `url` is an RSS address to every receiver, so a Nostr playlist sends none**
   (`boostagramFeedUrl`, `lib/util.ts`; docs/money-boosts.md). Whose value block pays a row is
   unchanged: the song's own.
-- Pins: `check:nostrplaylist`, `e2e:nostrplaylist` (and `-- --off`).
+- **Writes (`lib/nostr/playlists.ts`) go only through `signAndPublish` + `assertPublished`, to
+  `resolvePublishRelays`.** The maker offers NOSTR ONLY to a signed-in account (never the guest key).
+  Its SAVE re-reads the address first (`saveNostrPlaylist`): a read where any relay stayed silent
+  refuses (`PlaylistUnreadableError`, nothing signed), and a newest version other than the one the
+  form was loaded from refuses with that version named (`PlaylistChangedError`); the form keeps the
+  edits and a second SAVE replaces it. A draft past the event budget is refused before the signer
+  is asked (`nostrDraftFits`). DELETE is a tombstone (`['deleted','1']`) then a kind 5 naming the
+  address. An edit's draft slot is `nostr-<d>` (a slot holds no `:`); its base is
+  `nostr:<created_at>:<id>` in `expectedUpdatedAt`.
+- **An account's RSS playlist also goes to Nostr** (Chad, 2026-12-14: "Any new ones do both and
+  when a user changes a current one it now goes to Nostr also"). After the row is saved, the maker
+  sends a copy (`mirrorPlaylist`): `d` = the row's id, `['r', <feed URL>]` points at the feed, and
+  the text is what the server STORED (masked on Buddy), never the form. **The row is the source of
+  truth**: each SAVE replaces the copy, and a change made to the copy in another app is
+  overwritten (the edit form says so). The copy runs in its own try and never turns a saved
+  playlist into an error: it says "The Nostr copy was not sent" with RETRY. Past the event budget
+  there is no copy, and an older copy is deleted, with a plain line. The RSS DELETE also deletes
+  the copy when one is on the relays. **A guest-key playlist gets no copy** (Chad, 2026-12-14:
+  "Keep rss only").
+- Pins: `check:nostrplaylist`, `e2e:nostrplaylist` (and `-- --off`), `e2e:nostrmaker` (and
+  `-- --both`, `-- --off`).
 
 ## Clips — listener clips of a podcast episode (alpha only)
 

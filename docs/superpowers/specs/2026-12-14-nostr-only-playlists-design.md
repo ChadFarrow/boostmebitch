@@ -1,9 +1,10 @@
 # Nostr-only playlists — a playlist that lives only on relays
 
-Design, 2026-12-14. **Not built.** Chad answered the five design decisions on 2026-12-14
-(D1–D5 below); what is still open before a build is listed at the end. Nothing here changes the RSS
-community playlists of `docs/feeds.md` ("Community playlists"): they stay as they are, and this is a
-second way beside them.
+Design, 2026-12-14. Chad answered the five design decisions on 2026-12-14 (D1–D5 below); what is
+still open before a build is listed at the end. **Scope change, same day (D6, below): a playlist an
+ACCOUNT makes in the BMB maker is now published in BOTH forms**, the hosted RSS feed of
+`docs/feeds.md` ("Community playlists") and a Nostr event, and an existing RSS playlist gets its
+Nostr copy when its maker next SAVEs it. The Nostr-only choice stays.
 
 ## Intent
 
@@ -30,7 +31,8 @@ apps do not see it, and that is accepted for now.
 ## Non-goals
 
 - RSS podcast apps and Podcast Index seeing these playlists (Chad: "fine for now").
-- Moving an existing RSS community playlist to Nostr, or the reverse. A later option.
+- Turning a Nostr-only playlist into an RSS one, or the reverse. (An RSS playlist does get a Nostr
+  COPY, D6; the RSS row stays.)
 - Native Nostr audio (kind 36787 tracks). Every song is an RSS song, named by its guids.
 - A private playlist. Every playlist event is public.
 
@@ -113,6 +115,10 @@ holds:
    version read, the tombstone version, and the kind 5 read.
 6. **Relays and size:** publish to the author's NIP-65 write relays, and the size note (a bunker
    signer and a default strfry relay cap a playlist near 300 songs).
+6a. **The feed pointer (D6):** an optional `["r", "<https feed URL>"]` says the same playlist is
+   also an RSS feed at that address. A reader may open the feed instead; it is never a song. The
+   event stays the full playlist on its own (the `i` tags are all there), so a reader that ignores
+   `r` loses nothing.
 7. **Test vectors** in the conformance suite, as favorites has.
 8. **After it merges:** a `registry-of-kinds` PR for the kind, the same step that waits for 10333.
 
@@ -273,6 +279,36 @@ sees too few playlists; it would be a shared cache, never the authority.
   the playlists it shows. The page never says the playlist is erased from every relay; it says a
   delete was sent, as MSP does.
 
+## Both forms: the Nostr copy of an RSS playlist (D6)
+
+**D6, decided (Chad, 2026-12-14): "Any new ones do both and when a user changes a current one it
+now goes to Nostr also".** Chad wants real playlists in both forms, so other apps have them to test
+against.
+
+- **Who:** a signed-in account, with the switch on. The maker's PUBLISH AS choice is "RSS feed and
+  Nostr" (picked first) or "Nostr only". **A guest key stays RSS only, with no Nostr copy** (Chad,
+  2026-12-14, when asked about the guest key: "Keep rss only").
+- **When:** after the RSS row is saved (PUBLISH, and every SAVE of an existing RSS playlist), the
+  maker signs and sends the copy. It runs in its own try: a copy that fails never turns a saved
+  playlist into an error. The maker says "Saved. The Nostr copy was not sent", with the reason and
+  RETRY. A SAVE therefore asks the signer twice (the NIP-98 write, then the event).
+- **What:** `d` is the row's id, so one RSS playlist has one address forever. `["r", <feed URL>]`
+  points at the feed (6a above). The text and songs are what the server STORED (on Buddy, masked
+  at write time), read back after the save, never the form, so the two forms say the same thing.
+  The copy is signed by the account that owns the row; a row whose owner is another key gets none.
+- **Source of truth: the RSS row.** Each BMB SAVE replaces the copy. A change made to the copy in
+  another Nostr app is overwritten at the next BMB SAVE, and the edit form says so ("A change made to
+  that copy in another app is replaced"). BMB never reads the copy back into the row.
+- **Too large:** a playlist past the event budget (about 300 songs) stays RSS only, and the maker says
+  so in a plain line. If an older copy exists (the playlist grew), it is deleted (tombstone + kind 5)
+  so no stale half-list stays on the relays.
+- **Delete:** the RSS DELETE also deletes the copy (tombstone + kind 5), when a copy is on the
+  relays. `/admin` DELETE and BAN act on the row only; the copy then outlives them until moderation
+  (below) hides it. That gap closes with the moderation slice.
+- **Listing:** `/playlists` shows the RSS row; a scan that finds the copy collapses it into that row
+  only when the event's author is the row's owner (else anyone could shadow a row by reusing its id
+  as `d`).
+
 ## No guest key in v1 (D3)
 
 **D3, decided (Chad, 2026-12-14): a Nostr-only playlist needs a Nostr account.** A visitor with no
@@ -412,6 +448,7 @@ No event goes to a public relay, from any key. Chad's account is never used.
 | D3 | Nostr-only playlists for a visitor with no Nostr account | No: they need a Nostr account; guests keep the RSS way |
 | D4 | Who signs the moderation event | An admin npub |
 | D5 | Does Buddy show "Everyone"? | Yes, with the deny list and profanity masking at read time |
+| D6 | An account's maker playlists | Both forms: RSS and a Nostr copy at each PUBLISH and SAVE; Nostr only stays a choice; a guest key stays RSS only |
 
 ## Before a build can start
 
@@ -439,6 +476,9 @@ No event goes to a public relay, from any key. Chad's account is never used.
 - The heart is device-only in v1.
 - The browser draws the cover; the share card does one bounded server read and stores nothing.
 - Behind `NEXT_PUBLIC_NOSTR_PLAYLISTS`, alpha first, RSS stays the default.
+- The Nostr copy (D6): the RSS row is the source of truth and each SAVE overwrites the copy; `d` = the
+  row's id; an `r` tag points at the feed; built from the stored row; too large = RSS only, an old
+  copy deleted; `/playlists` collapses a copy into its row only when the authors match.
 
 ## Left to the builder
 
