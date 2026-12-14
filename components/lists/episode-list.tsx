@@ -12,7 +12,7 @@ import type { Episode, PlayGroup, Podcast, ValueBlock } from '@/lib/types';
 import type { PlaylistResponse } from '@/lib/podcast-meta';
 import { useApp } from '@/lib/store';
 import { fmtDate, fmtDuration, fmtLiveTime, scrollBehavior } from '@/lib/format';
-import { valueNotRead, authorLine, coverStartSeeks, firstPlayableTrack, hasValueRecipients, httpUrl, isMusicMedium, isPlayingRow, isPlaylistMedium, playlistCoverFallback, playsAsTracks, showShareUrl, showStorageKey, withAlternatesIfAbsent } from '@/lib/util';
+import { valueNotRead, authorLine, coverStartSeeks, firstPlayableTrack, hasValueRecipients, httpUrl, isMusicMedium, isNostrPlaylistRef, isPlayingRow, isPlaylistMedium, playlistCoverFallback, playsAsTracks, showShareUrl, showStorageKey, withAlternatesIfAbsent } from '@/lib/util';
 import { storage } from '@/lib/storage';
 import { Chip } from '@/components/chip';
 import { applyLiveStatuses } from '@/lib/live-status';
@@ -795,14 +795,20 @@ export function EpisodeList({
               — which collides at 326px. */}
           {(data.podcast.isPreview || data.podcast.value) && (
             <div className="flex flex-wrap items-center gap-2 mt-2">
-              {data.podcast.isPreview && (
+              {data.podcast.isPreview && (isNostrPlaylistRef(data.podcast.url) ? (
+                // A Nostr-only playlist has no feed at all (lib/nostr/playlists.ts),
+                // so "not in PI · preview" would read as a feed still on its way.
+                <span className="stamp text-nostr border-nostr/40" title="This playlist lives only on Nostr relays. It has no RSS feed.">
+                  NOSTR ONLY
+                </span>
+              ) : (
                 <span
                   className="stamp text-muted border-muted/40"
                   title="This feed isn't in Podcast Index — parsed directly from RSS for preview"
                 >
                   NOT IN PI · PREVIEW
                 </span>
-              )}
+              ))}
               {data.podcast.value && (
                 <button
                   type="button"

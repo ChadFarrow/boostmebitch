@@ -121,6 +121,14 @@ const open = async (d, relayTarget = LIVE) => {
   await js(`(() => { localStorage.clear(); localStorage.setItem('e2e:relay', ${JSON.stringify(relayTarget)}); return 1; })()`);
   await send('Page.navigate', { url: `${APP}/?playlist=${naddr(d)}` });
 };
+// SHOTS=<dir> saves each state as <page>-<desktop|phone>.png (the review gate's screens).
+const shot = async (name, label) => {
+  if (!process.env.SHOTS) return;
+  const { mkdirSync, writeFileSync } = await import('node:fs');
+  mkdirSync(process.env.SHOTS, { recursive: true });
+  const { result } = await send('Page.captureScreenshot', { format: 'png' });
+  writeFileSync(`${process.env.SHOTS}/${name}-${label.startsWith('phone') ? 'phone' : 'desktop'}.png`, Buffer.from(result.data, 'base64'));
+};
 const overflowFree = () => js(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`);
 
 if (OFF) {
@@ -139,7 +147,7 @@ if (OFF) {
 
 for (const [label, metrics] of [
   ['desktop 1280', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false }],
-  ['phone 390', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true }],
+  ['phone 390', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true }],
 ]) {
   console.log(`\n--- ${label} ---`);
   await send('Emulation.setDeviceMetricsOverride', metrics);
@@ -152,7 +160,9 @@ for (const [label, metrics] of [
   t.ok(`${label}: the last song (episode-first tag) too`, await js(`document.body.innerText.includes(${JSON.stringify(real[11].title)})`));
   t.ok(`${label}: the URL keeps the naddr`, (await js(`location.search`)).includes(`playlist=${naddr(A)}`), await js(`location.search`));
   t.ok(`${label}: no RSS address is offered`, !(await js(`[...document.querySelectorAll('button,a')].some((b) => /^RSS$/.test(b.textContent.trim()) && !b.disabled)`)));
+  t.ok(`${label}: stamped NOSTR ONLY, not NOT IN PI · PREVIEW`, await js(`[...document.querySelectorAll('.stamp')].some((e) => e.textContent.trim() === 'NOSTR ONLY') && !document.body.innerText.includes('PREVIEW')`));
   t.ok(`${label}: no sideways scroll`, await overflowFree());
+  await shot('playlist', label);
   for (const k of [0, 1]) {
     await js(`(() => { ${ROWS}[${k}].click(); return 1; })()`);
     t.ok(`${label}: row ${k + 1} plays`, await waitFor(`document.querySelector(${JSON.stringify(MINI_BAR)})?.innerText.includes(${JSON.stringify(real[k].title)})`, 15000));
@@ -168,6 +178,7 @@ for (const [label, metrics] of [
     await open(d);
     t.ok(`${label}: ${name} says so`, await waitFor(`${NOTE}?.innerText.includes(${JSON.stringify(want)})`, 20000), await js(`${NOTE}?.innerText ?? '(no line)'`));
     t.ok(`${label}: ${name}: no RETRY`, !(await js(`!!${NOTE}?.querySelector('button')`)));
+    if (d === B) await shot('deleted-link', label);
   }
 
   await open(A, SILENT);
@@ -175,6 +186,7 @@ for (const [label, metrics] of [
   t.ok(`${label}: ...never "not found"`, !(await js(`${NOTE}?.innerText.includes('not found')`)));
   t.ok(`${label}: ...with RETRY`, await js(`!!${NOTE}?.querySelector('button')`));
   t.ok(`${label}: the line fits`, await overflowFree());
+  await shot('relays-silent', label);
 
   const asked = await js(`window.__relayAsked`);
   t.ok(`${label}: every relay socket was redirected to this machine`, Array.isArray(asked));
