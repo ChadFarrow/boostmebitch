@@ -26,7 +26,7 @@ import { isNewDraftSlot, moveGuestNewDrafts, nostrDraftSlot, withLabels, type Dr
 import { NOSTR_PLAYLISTS_ON } from '@/lib/nostr-playlists-flag';
 import { decodeBase, encodeBase } from '@/lib/nostr/playlist-event';
 import { ArtUploadError, fetchBlossomServers, uploadPlaylistArt, type ArtUploadFailure } from '@/lib/community/blossom';
-import { COMMUNITY_PLAYLISTS_ON, communityFeedUrl } from '@/lib/curated-playlists';
+import { COMMUNITY_PLAYLISTS_ON, communityFeedUrl, communityIdFromFeedUrl } from '@/lib/curated-playlists';
 import { textHoldsSecret } from '@/lib/nostr/npub-input';
 import { PlaylistPublished } from './playlist-published';
 import { AddSongsSheet } from './add-songs-sheet';
@@ -406,6 +406,15 @@ export function PlaylistMaker() {
           setFormOwner(owner);
           return;
         }
+        if (r.playlist.feed) {
+          // The Nostr copy of an RSS playlist: its source is the stored row
+          // (docs/feeds.md, "Nostr-only playlists"), so it is edited there.
+          const own = communityIdFromFeedUrl(r.playlist.feed);
+          if (own === ptr.d) { window.location.replace(`/playlists/make?id=${encodeURIComponent(own)}`); return; }
+          setLoadError('This playlist is the copy of an RSS feed. Edit it where its feed is made.');
+          setFormOwner(owner);
+          return;
+        }
         setNostrEdit({ naddr: naddrParam, d: ptr.d });
         const base = encodeBase(r.event.created_at, r.event.id);
         const cached = storage.playlistDraft.get(npub, nostrDraftSlot(ptr.d));
@@ -701,8 +710,9 @@ export function PlaylistMaker() {
     const v = validatePlaylistDraft(draft, textHoldsSecret);
     if (!v.ok || !identity || !NOSTR_PLAYLISTS_ON) return;
     setBusy(true); setNote(null); setRefusals([]); setLateAdds(0);
-    const m = await import('@/lib/nostr/playlists');
+    let m: typeof import('@/lib/nostr/playlists') | null = null;
     try {
+      m = await import('@/lib/nostr/playlists');
       // Before the signer is asked: a playlist past one event's size is refused here.
       if (!m.nostrDraftFits(v.draft)) {
         setNote(nostrEdit
@@ -717,10 +727,10 @@ export function PlaylistMaker() {
       if (nostrEdit) {
         const b = decodeBase(expectedUpdatedAt);
         if (!b) { setNote('We could not tell which version you edited. Reload the page and try again.'); return; }
-        base = (await m.saveNostrPlaylist(nostrEdit.naddr, v.draft, b, identity)).base;
+        base = (await m.saveNostrPlaylist(nostrEdit.naddr, v.draft, b, identity, AbortSignal.timeout(MIRROR_WAIT_MS))).base;
         ({ naddr, d } = nostrEdit);
       } else {
-        ({ naddr, d, base } = await m.publishNostrPlaylist(v.draft, identity));
+        ({ naddr, d, base } = await m.publishNostrPlaylist(v.draft, identity, AbortSignal.timeout(MIRROR_WAIT_MS)));
       }
       const baseText = encodeBase(base.createdAt, base.id);
       // Songs "+ PLAYLIST" added while the signer had it are in neither the event nor,
@@ -745,7 +755,9 @@ export function PlaylistMaker() {
       window.history.replaceState(null, '', `/playlists/make?naddr=${naddr}`);
       setNostrPublished({ naddr, title: v.draft.title, tracks: v.draft.songs.length });
     } catch (e) {
-      if (e instanceof m.PlaylistChangedError) {
+      if (!m) setNote('Nothing was saved. This page could not load a part it needs. Reload it and try again.');
+      else if (e instanceof m.PlaylistIsCopyError) setNote('This playlist is the copy of an RSS feed. Edit it where its feed is made.');
+      else if (e instanceof m.PlaylistChangedError) {
         // The maker's form stays; the base moves to the newer version, named, so a
         // second SAVE replaces it knowingly (the RSS maker's 409 does the same).
         setExpectedUpdatedAt(encodeBase(e.newer.createdAt, e.newer.id));
@@ -871,7 +883,7 @@ export function PlaylistMaker() {
       setConfirmDelete(false); setBusy(true); setNote(null);
       try {
         const m = await import('@/lib/nostr/playlists');
-        await m.deleteNostrAddress(nostrEdit.d, identity);
+        await m.deleteNostrAddress(nostrEdit.d, identity, AbortSignal.timeout(MIRROR_WAIT_MS));
         storage.playlistDraft.clear(slot, nostrDraftSlot(nostrEdit.d)); setDirty(false); setDeleted('deleted');
       } catch (e) {
         setNote(`The delete was not sent. ${nostrWhy(e)} Try again.`);

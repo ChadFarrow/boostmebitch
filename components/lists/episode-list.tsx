@@ -798,9 +798,15 @@ export function EpisodeList({
               {data.podcast.isPreview && (isNostrPlaylistRef(data.podcast.url) ? (
                 // A Nostr-only playlist has no feed at all (lib/nostr/playlists.ts),
                 // so "not in PI · preview" would read as a feed still on its way.
-                <span className="stamp text-nostr border-nostr/40" title="This playlist lives only on Nostr relays. It has no RSS feed.">
-                  NOSTR ONLY
-                </span>
+                data.podcast.nostrCopyOf ? (
+                  <span className="stamp text-nostr border-nostr/40" title="The Nostr copy of a playlist that also has an RSS feed.">
+                    NOSTR COPY
+                  </span>
+                ) : (
+                  <span className="stamp text-nostr border-nostr/40" title="This playlist lives only on Nostr relays. It has no RSS feed.">
+                    NOSTR ONLY
+                  </span>
+                )
               ) : (
                 <span
                   className="stamp text-muted border-muted/40"

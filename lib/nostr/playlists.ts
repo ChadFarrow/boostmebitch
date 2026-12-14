@@ -32,11 +32,12 @@ import {
   deletedByKind5,
   newestPlaylistEvent,
   nextCreatedAt,
+  nostrDraftFrom,
+  nostrDraftFits as leafDraftFits,
   overBudget,
   parsePlaylistEvent,
   playlistAddress,
   relayHintAllowed,
-  type NostrPlaylistDraft,
   type ParsedNostrPlaylist,
   type PlaylistTemplate,
   type ReadDeps,
@@ -202,27 +203,23 @@ export class PlaylistGoneError extends Error {
   constructor() { super('This playlist is no longer on the relays.'); this.name = 'PlaylistGoneError'; }
 }
 
+/**
+ * The newest version is the Nostr copy of an RSS playlist (it carries `r`):
+ * its source is the stored row, so a Nostr-only SAVE would drop the feed
+ * pointer and fork the two. The maker edits the row instead (`?id=`).
+ */
+export class PlaylistIsCopyError extends Error {
+  constructor(readonly feed: string) { super('This playlist is the Nostr copy of an RSS playlist.'); this.name = 'PlaylistIsCopyError'; }
+}
+
 /** A new address's `d`: a random UUID (any unique string would do; the address is pubkey + d). */
 function newD(): string {
   try { return crypto.randomUUID(); } catch { return randomId(); }
 }
 
-/** The leaf's draft from what the maker validated (`validatePlaylistDraft`). */
-export function nostrDraftFrom(d: string, draft: PlaylistDraft, feed: string | null = null): NostrPlaylistDraft {
-  return {
-    d,
-    title: draft.title,
-    description: draft.description,
-    image: draft.artUrl,
-    maker: draft.ownerName,
-    songs: draft.songs.map((x) => ({ feedGuid: x.feedGuid, itemGuid: x.itemGuid })),
-    feed,
-  };
-}
-
-/** True when `draft` fits one event, as `publishNostrPlaylist` would build it. */
+/** True when `draft` fits one event, as `publishNostrPlaylist` would build it (pinned in the leaf). */
 export function nostrDraftFits(draft: PlaylistDraft, feed: string | null = null): boolean {
-  return !overBudget(buildPlaylistTemplate(nostrDraftFrom('00000000-0000-0000-0000-000000000000', draft, feed), 1, clientTag()));
+  return leafDraftFits(draft, clientTag(), feed);
 }
 
 function nowSec(): number { return Math.floor(Date.now() / 1000); }
@@ -275,6 +272,7 @@ export async function saveNostrPlaylist(naddr: string, draft: PlaylistDraft, bas
   const r = await fetchNostrPlaylist(naddr, { fresh: true });
   if (r.state === 'unreadable') throw new PlaylistUnreadableError();
   if (r.state !== 'found') throw new PlaylistGoneError();
+  if (r.playlist.feed) throw new PlaylistIsCopyError(r.playlist.feed);
   if (r.event.id !== base.id) throw new PlaylistChangedError(r.playlist, base);
   const ev = await send(template, identity, r.answered, signal);
   remember(p.address, found(ev, r.answered));
@@ -362,6 +360,7 @@ export function nostrPlaylistPodcast(pl: ParsedNostrPlaylist, naddr: string): Po
     medium: 'musicL',
     isPreview: true,
     nostrNpubs: [{ npub: nip19.npubEncode(pl.pubkey), pubkey: pl.pubkey }],
+    ...(pl.feed ? { nostrCopyOf: pl.feed } : {}),
   } as Podcast;
 }
 

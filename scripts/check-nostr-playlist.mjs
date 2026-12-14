@@ -42,6 +42,9 @@
 //      (`boostagramFeedUrl`), and `isNostrPlaylistRef` takes an naddr only.
 //  14. A playlist in BOTH forms points at its RSS feed with one `r` tag, which
 //      is never read as a song; a `javascript:` pointer is dropped.
+//  15. `nostrDraftFits` (the maker's check BEFORE the signer is asked) says
+//      exactly what a built event's `overBudget` says, at the song count where
+//      a real playlist stops fitting, with and without the feed pointer.
 //
 // Nothing here uses the network.
 
@@ -51,7 +54,7 @@ import {
   songFromTag, songsFromTags, buildPlaylistTemplate, buildTombstoneTemplate, playlistTemplateBytes, overBudget,
   parsePlaylistEvent, newestPlaylistEvent, deletedByKind5, playlistAddress, nextCreatedAt,
   parseModeration, moderationHides, moderationTagsAfter,
-  relayHintAllowed, foldLine, encodeBase, decodeBase,
+  relayHintAllowed, foldLine, encodeBase, decodeBase, nostrDraftFits, nostrDraftFrom,
 } from '../lib/nostr/playlist-event.ts';
 import { textHoldsSecret } from '../lib/nostr/npub-input.ts';
 import { httpUrl, boostagramFeedUrl, isNostrPlaylistRef } from '../lib/util.ts';
@@ -284,6 +287,24 @@ check('an naddr is a Nostr playlist ref', isNostrPlaylistRef(NADDR));
 check('an npub is not', !isNostrPlaylistRef('npub1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq'));
 check('a feed url is not', !isNostrPlaylistRef('https://example.com/naddr1qqqqqqqqqqqqqqqqqqqqqqqq'));
 check('a short naddr is not', !isNostrPlaylistRef('naddr1qq'));
+
+console.log('\n15. the size check before the signer');
+{
+  const CLIENT = ['client', 'BoostMeBitch'];
+  // Real guid lengths: a 36-character feed guid and a 36-character item guid.
+  const uuidAt = (n, salt) => `${salt}${String(n).padStart(7, '0')}-0000-4000-8000-000000000000`.slice(-36);
+  const draftOf = (n) => ({ title: 'Long', description: 'D', artUrl: null, ownerName: 'M',
+    songs: Array.from({ length: n }, (_, i) => ({ feedGuid: uuidAt(i, 'a'), itemGuid: uuidAt(i, 'b') })) });
+  const built = (n, feed = null) => !overBudget(buildPlaylistTemplate(nostrDraftFrom('00000000-0000-0000-0000-000000000000', draftOf(n), feed), 1_765_700_000, CLIENT));
+  let edge = 0;
+  while (built(edge + 1)) edge += 1;
+  check(`a real playlist stops fitting between 250 and 400 songs (here after ${edge})`, edge >= 250 && edge < 400);
+  for (const n of [MIN_SONGS, edge - 1, edge, edge + 1, 500]) {
+    equal(`${n} songs: the check agrees with the built event`, nostrDraftFits(draftOf(n), CLIENT), built(n));
+    equal(`${n} songs with a feed pointer: agrees`, nostrDraftFits(draftOf(n), CLIENT, FEED), built(n, FEED));
+  }
+  check('the last song that fits stops fitting with a long feed pointer added', !nostrDraftFits(draftOf(edge), CLIENT, 'https://x.example/' + 'p'.repeat(2000)));
+}
 
 console.log(failed ? `\n${failed} FAILED` : '\nall nostr playlist checks passed');
 process.exit(failed ? 1 : 0);

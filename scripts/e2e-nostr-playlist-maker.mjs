@@ -216,9 +216,23 @@ async function nostrOnly(label) {
   t.ok(`${label}: a second SAVE replaces it`, await waitFor(`document.querySelector('[data-testid=nostr-published]')`, 30000));
   t.equal(`${label}: the newest version is the edit`, tag(newestOf(ofKind(KIND, pk).filter((e) => tag(e, 'd') === d)), 'title'), `E2E Nostr Only ${label} v3`);
 
-  // Relays that do not answer: SAVE refused, nothing written.
+  // An unsaved edit is kept in the slot `nostr-<d>`, listed on /playlists, and its
+  // OPEN link goes back to the edit by its naddr with the edit restored.
   await go(`/playlists/make?naddr=${naddrOf(d)}`);
   await waitFor(`document.getElementById('pl-title')?.value === ${JSON.stringify(`E2E Nostr Only ${label} v3`)}`);
+  await setTitle(`E2E Nostr Only ${label} unsaved`);
+  t.ok(`${label}: an unsaved edit is kept in the nostr-<d> slot`,
+    await waitFor(`(JSON.parse(localStorage.getItem(${JSON.stringify(`${KEY}:nostr-${d}`)}) || 'null')?.draft?.title) === ${JSON.stringify(`E2E Nostr Only ${label} unsaved`)}`, 5000));
+  await go('/playlists');
+  const DRAFT_LINK = `[...document.querySelectorAll('[data-local-drafts] a')].find((a) => a.getAttribute('href')?.includes('naddr='))`;
+  t.ok(`${label}: /playlists lists it under On this device`, await waitFor(DRAFT_LINK, 20000));
+  t.equal(`${label}: its OPEN link is the edit by naddr`, await js(`${DRAFT_LINK}?.getAttribute('href')`), `/playlists/make?naddr=${naddrOf(d)}`);
+  await js(`(() => { ${DRAFT_LINK}.click(); return 1; })()`);
+  t.ok(`${label}: OPEN restores the unsaved edit`, await waitFor(`document.getElementById('pl-title')?.value === ${JSON.stringify(`E2E Nostr Only ${label} unsaved`)}`, 20000));
+
+  // Relays that do not answer: SAVE refused, nothing written.
+  await go(`/playlists/make?naddr=${naddrOf(d)}`);
+  await waitFor(`document.getElementById('pl-title')?.value?.startsWith(${JSON.stringify(`E2E Nostr Only ${label}`)})`);
   await setTitle(`E2E Nostr Only ${label} never`);
   mute = true;
   const n0 = ofKind(KIND, pk).length;
@@ -266,6 +280,14 @@ async function bothForms(label) {
   t.equal(`${label}: the row with that id exists`, stored?.playlist?.title, `E2E Both ${label}`);
   t.ok(`${label}: r points at its feed`, (tag(copy, 'r') ?? '').includes(id));
   t.equal(`${label}: the copy holds the stored songs`, copy.tags.filter((x) => x[0] === 'i').length, stored?.playlist?.songs?.length);
+
+  // The copy is not edited as a Nostr-only playlist: its naddr goes to the row's edit.
+  await go(`/playlists/make?naddr=${naddrOf(id)}`);
+  t.ok(`${label}: the copy's naddr edit goes to the RSS edit (?id=)`, await waitFor(`location.search === ${JSON.stringify(`?id=${id}`)}`, 30000));
+  // Opened by its naddr, it plays and is stamped NOSTR COPY, not NOSTR ONLY.
+  await go(`/?playlist=${naddrOf(id)}`);
+  t.ok(`${label}: the copy opens by its naddr`, await waitFor(`document.querySelectorAll('li button[data-row-play]').length === 12`, 40000));
+  t.ok(`${label}: stamped NOSTR COPY`, await js(`document.body.innerText.includes('NOSTR COPY') && !document.body.innerText.includes('NOSTR ONLY')`));
 
   // SAVE replaces the copy.
   await go(`/playlists/make?id=${id}`);

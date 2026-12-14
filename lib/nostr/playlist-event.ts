@@ -239,6 +239,40 @@ export function overBudget(t: PlaylistTemplate): boolean {
 }
 
 /**
+ * What the maker validated (`validatePlaylistDraft`'s draft, lib/community/rules.ts),
+ * by shape: this leaf imports nothing.
+ */
+export interface MakerDraftLike {
+  title: string;
+  description: string;
+  artUrl: string | null;
+  ownerName: string;
+  songs: ReadonlyArray<{ feedGuid: string; itemGuid: string }>;
+}
+
+/** The leaf's draft from the maker's, at address `d`, with the RSS feed it mirrors (if any). */
+export function nostrDraftFrom(d: string, draft: MakerDraftLike, feed: string | null = null): NostrPlaylistDraft {
+  return {
+    d,
+    title: draft.title,
+    description: draft.description,
+    image: draft.artUrl || null,
+    maker: draft.ownerName,
+    songs: draft.songs.map((x) => ({ feedGuid: x.feedGuid, itemGuid: x.itemGuid })),
+    feed,
+  };
+}
+
+/**
+ * True when `draft` fits one event, as a publish would build it: the check that
+ * runs BEFORE the signer is asked. A 36-character `d` is the size every address
+ * this app writes has (a UUID), and `created_at` is a 10-digit time.
+ */
+export function nostrDraftFits(draft: MakerDraftLike, client: string[], feed: string | null = null): boolean {
+  return !overBudget(buildPlaylistTemplate(nostrDraftFrom('00000000-0000-0000-0000-000000000000', draft, feed), 1_765_700_000, client));
+}
+
+/**
  * A `created_at` for a new version: now, but always after the version it
  * replaces, so a device whose clock is slow still writes the NEWER version.
  */
