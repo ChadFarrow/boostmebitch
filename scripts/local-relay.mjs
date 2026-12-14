@@ -62,7 +62,7 @@ function matches(filter, e) {
 }
 
 /**
- * Start the relay. Returns `{ events, close, ready }` — `events` is the live
+ * Start the relay. Returns `{ events, close, kill, ready }` — `events` is the live
  * id→event map, so a caller can seed it directly instead of dialling itself,
  * and `ready` resolves with the port actually bound. Pass `port: 0` for a free
  * one, which is what every e2e script does: a fixed port is one another run
@@ -207,7 +207,10 @@ export function createRelay({ port = 7447, host = '127.0.0.1', onEvent, onReq, l
   // the same `error` event would also crash the process before anyone awaits it.
   wss.on('error', () => {});
 
-  return { events, close: () => wss.close(), ready };
+  // `close` stops new connections only: `ws` keeps every open socket alive.
+  // `kill` also ends those, so a page then reaches no relay at all.
+  const kill = () => { for (const c of wss.clients) c.terminate(); wss.close(); };
+  return { events, close: () => wss.close(), kill, ready };
 }
 
 // --- CLI ---------------------------------------------------------------------

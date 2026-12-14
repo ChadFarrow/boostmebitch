@@ -82,6 +82,10 @@ const addr = (pk, d) => `${KIND}:${pk}:${d}`;
 const naddr = (pk, d) => nip19.naddrEncode({ kind: KIND, pubkey: pk, identifier: d });
 const modEvent = (tags, ago) => put(finalizeEvent({ kind: MOD_KIND, created_at: now - ago, content: '', tags: [['d', MOD_D], ...tags] }, modSk));
 modEvent([['a', addr(pkA, 'a2')], ['a', addr(pkB, 'b1'), '', 'featured']], 500);
+// Buddy's own list hides B2: Buddy reads it, BMB must not.
+put(finalizeEvent({ kind: MOD_KIND, created_at: now - 400, content: '', tags: [['d', 'boostmebuddy:playlist-moderation'], ['a', addr(pkB, 'b2')]] }, modSk));
+// Maker A follows B (People you follow).
+put(finalizeEvent({ kind: 3, created_at: now - 600, content: '', tags: [['p', pkB]] }, skA));
 // A list signed by a key that is not a moderator: counts for nothing.
 put(finalizeEvent({ kind: MOD_KIND, created_at: now - 10, content: '', tags: [['d', MOD_D], ['p', pkA]] }, generateSecretKey()));
 
@@ -162,7 +166,7 @@ async function signedOut(label) {
   t.ok(`${label}: Everyone loads`, await waitFor(`${EVERYONE_DONE} && document.querySelectorAll('[data-nostr-row=everyone] li').length > 0`, 40000));
   t.ok(`${label}: Featured holds the featured playlist`, await waitFor(`document.querySelector('[data-nostr-row=featured] li')`, 20000));
   t.equal(`${label}: Featured`, await titlesIn('featured'), ['E2E Mod B1']);
-  t.equal(`${label}: Everyone: the rest, minus the hidden one and the copy`, (await titlesIn('everyone')).sort(), ['E2E Mod A1', 'E2E Mod B2']);
+  t.equal(`${label}: Everyone: the rest, minus the hidden one and the copy (BMB ignores Buddy's hide)`, (await titlesIn('everyone')).sort(), ['E2E Mod A1', 'E2E Mod B2']);
   t.ok(`${label}: no Yours row signed out`, !(await js(`!!document.querySelector('[data-nostr-row=yours]')`)));
   t.ok(`${label}: no overflow`, await overflowFree());
   await shot('nostr-playlists', label);
@@ -194,6 +198,9 @@ async function maker(label) {
   t.equal(`${label}: EDIT goes to the edit by naddr`,
     await js(`[...document.querySelectorAll('[data-nostr-row=yours] a[data-edit-playlist]')].map((a) => a.getAttribute('href')).sort()`),
     [`/playlists/make?naddr=${naddr(pkA, 'a1')}`, `/playlists/make?naddr=${naddr(pkA, 'a2')}`].sort());
+  t.ok(`${label}: People you follow loads`, await waitFor(`document.querySelectorAll('[data-nostr-row=follows] li').length > 0`, 40000));
+  t.equal(`${label}: People you follow holds B2 (B1 is in Featured, shown once)`, await titlesIn('follows'), ['E2E Mod B2']);
+  await waitFor(`${EVERYONE_DONE}`, 40000);
   t.equal(`${label}: a playlist shows once: A1 is not in Everyone too`, (await titlesIn('everyone')).includes('E2E Mod A1'), false);
 }
 
@@ -225,9 +232,9 @@ async function moderator(label) {
   await as(null);
   await go('/playlists');
   await waitFor(`${EVERYONE_DONE} && document.querySelectorAll('[data-nostr-row=everyone] li').length > 0`, 40000);
-  await wait(1500);
+  t.ok(`${label}: Featured settles`, await waitFor(`${SECTION}?.dataset.featured === 'done'`, 40000));
   t.equal(`${label}: after the ban, Everyone holds only A1`, await titlesIn('everyone'), ['E2E Mod A1']);
-  t.equal(`${label}: and Featured is gone`, await js(`!!document.querySelector('[data-nostr-row=featured]')`), false);
+  t.equal(`${label}: and Featured is gone (its maker is banned)`, await js(`!!document.querySelector('[data-nostr-row=featured]')`), false);
 
   await as(modSk);
   await go('/admin#nostr');
@@ -243,6 +250,15 @@ async function moderator(label) {
     await waitFor(`document.querySelector('[data-testid=nostr-admin-note]')?.innerText.includes('Nothing was changed')`, 40000));
   mute = false;
   t.equal(`${label}: nothing was published`, modList().id, n0);
+
+  // No relay reached at all (closed): still nothing changes. Zero reached is not an answer.
+  await go('/admin#nostr');
+  await waitFor(`document.querySelector('[data-admin-nostr-row=a1] [data-act=hide]')`, 40000);
+  relay.kill();
+  await js(`(() => { document.querySelector('[data-admin-nostr-row=a1] [data-act=hide]').click(); return 1; })()`);
+  t.ok(`${label}: with the relay closed, HIDE changes nothing and says so`,
+    await waitFor(`document.querySelector('[data-testid=nostr-admin-note]')?.innerText.includes('Nothing was changed')`, 60000));
+  t.ok(`${label}: and A1 is not hidden`, !(await js(`document.querySelector('[data-admin-nostr-row=a1]').innerText.includes('HIDDEN')`)));
 }
 
 async function noModerator() {
@@ -263,6 +279,7 @@ async function buddy() {
   t.ok('buddy: Everyone loads', await waitFor(`${EVERYONE_DONE} && document.querySelectorAll('[data-nostr-row=everyone] li').length > 0`, 40000));
   const text = await js(`document.querySelector('[data-nostr-playlists]').innerText`);
   t.ok('buddy: the row masks the rude word', text.includes('E2E **** mix') && !text.includes('shit'));
+  t.equal("buddy: Everyone also obeys Buddy's own hide (B2 gone)", (await titlesIn('everyone')).sort(), ['E2E **** mix']);
   await go(`/?playlist=${naddr(pkA, 'a1')}`);
   await waitFor(`document.querySelectorAll('li button[data-row-play]').length === 12`, 40000);
   t.ok('buddy: the player header masks it', !(await js(`document.body.innerText.includes('shit')`)));
@@ -288,6 +305,6 @@ else {
   await moderator('phone 390');
 }
 
-relay.close();
+try { relay.close(); } catch { /* closed by the moderator run */ }
 console.log(`\n${t.fails ? `${t.fails} of ${t.count} FAILED` : `all ${t.count} passed`}`);
 await exit(t.fails ? 1 : 0);

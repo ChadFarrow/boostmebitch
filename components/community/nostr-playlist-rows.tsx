@@ -164,7 +164,7 @@ export function NostrPlaylistRows({ onOpen }: { onOpen: (p: Podcast) => void }) 
   }
 
   return (
-    <section className="mt-8" data-nostr-playlists>
+    <section className="mt-8" data-nostr-playlists data-featured={parts.featured?.state ?? 'none'}>
       <h2 className="font-display text-lg">Music playlists on Nostr</h2>
       <p className="mt-1 max-w-xl text-xs leading-relaxed text-muted">
         Playlists that live only on Nostr relays. They have no RSS feed.
