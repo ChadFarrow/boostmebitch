@@ -56,7 +56,6 @@ const relay = createRelay({
 });
 const LIVE = `ws://127.0.0.1:${await relay.ready}`;
 const all = () => [...relay.events.values()];
-const tag = (e, n) => e?.tags.find((t) => t[0] === n)?.[1];
 
 // ---- songs and seed playlists -----------------------------------------------------
 const SONG_SOURCE = 'https://v4vmusic.com/playlist/334bb12d-1f72-4c0e-88e1-266bd1e2dff9.xml';

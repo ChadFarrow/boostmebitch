@@ -579,8 +579,28 @@ relay. The design is `docs/superpowers/specs/2026-12-14-nostr-only-playlists-des
   there is no copy, and an older copy is deleted, with a plain line. The RSS DELETE also deletes
   the copy when one is on the relays. **A guest-key playlist gets no copy** (Chad, 2026-12-14:
   "Keep rss only").
+- **`/playlists` lists them from the relays (`<NostrPlaylistRows>`), with no database**: Featured,
+  Yours (EDIT by naddr), People you follow (the kind 3), Everyone; each address once, in that
+  order. `scanNostrPlaylists` keeps the newest version per address, asks the makers' kind 5 in
+  batched `#a` REQs, and leaves out a copy (it carries `r`: its RSS row lists it). A scan that a
+  relay left unanswered says the list can be short, with RETRY, and never "none". The find box
+  filters the titles and makers those rows returned (no relay search); a pasted naddr offers OPEN.
+- **Moderation is a read filter, signed by a moderator's own key on `/admin › Nostr playlists`**:
+  one kind 30078 per moderator at `d` `boostmebitch:playlist-moderation` (Buddy also reads
+  `boostmebuddy:playlist-moderation`, and writes it), with `p` = a banned maker, `a` = a hidden
+  playlist, `['a', addr, '', 'featured']` = featured. A reader unions every moderator's list and
+  checks each event's own pubkey. `readModeration` is `ok` only when every relay reached answered;
+  Featured and Everyone wait for it, and a list that cannot be read says so with RETRY. **With no
+  moderator (`PLAYLIST_MODERATOR_PUBKEYS` empty) it asks no relay**, and Everyone says it waits for
+  one. A change is read-merge-publish on the moderator's own list and refuses on an incomplete read
+  ("Nothing was changed"). A hidden playlist's link says "hidden on this site"; a degraded read
+  shows it (the link was shared on purpose). `NEXT_PUBLIC_PLAYLIST_MODERATORS_TEST` adds test keys
+  on a dev server only (`moderatorsFrom` ignores it when `NODE_ENV` is `production`).
+- **Buddy masks a Nostr playlist when it SHOWS one** (`maskForBrand`: title, description, maker,
+  with `cleanText`): rows, the player header. The cached read (`fetchNostrPlaylist`) stays raw, so
+  the maker's edit form never publishes the asterisks.
 - Pins: `check:nostrplaylist`, `e2e:nostrplaylist` (and `-- --off`), `e2e:nostrmaker` (and
-  `-- --both`, `-- --off`).
+  `-- --both`, `-- --off`), `e2e:nostrmod` (and `-- --nomod`, `-- --buddy`).
 
 ## Clips — listener clips of a podcast episode (alpha only)
 
