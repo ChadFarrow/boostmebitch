@@ -94,7 +94,8 @@ function matches(filter, e) {
  * count as reached and unanswered. EVENTs are taken at once either way. A
  * slow relay beside a fast one is how a test tells a read that waits for every
  * relay from one that stops a grace period after the first event
- * (e2e:sparkretired).
+ * (e2e:sparkretired). A FUNCTION is asked at each REQ, so a test can make the
+ * relay go silent mid-run and come back (e2e:nostrmaker).
  */
 export function createRelay({ port = 7447, host = '127.0.0.1', onEvent, onReq, log = console.log, verbose = false, capAt = null, refuse = null, reqDelay = 0 } = {}) {
   /** id -> event */
@@ -168,8 +169,9 @@ export function createRelay({ port = 7447, host = '127.0.0.1', onEvent, onReq, l
       if (verb === 'REQ') {
         const sub = msg[1];
         const filters = msg.slice(2);
-        if (reqDelay === Infinity) { say(`  REQ    (silent: never answered)`); return; }
-        if (reqDelay > 0) { setTimeout(() => answerReq(ws, sub, filters), reqDelay); return; }
+        const delay = typeof reqDelay === 'function' ? reqDelay() : reqDelay;
+        if (delay === Infinity) { say(`  REQ    (silent: never answered)`); return; }
+        if (delay > 0) { setTimeout(() => answerReq(ws, sub, filters), delay); return; }
         answerReq(ws, sub, filters);
         return;
       }

@@ -40,6 +40,8 @@
 //      playlist nobody can read.
 //  13. A boostagram never carries an naddr as its feed `url`
 //      (`boostagramFeedUrl`), and `isNostrPlaylistRef` takes an naddr only.
+//  14. A playlist in BOTH forms points at its RSS feed with one `r` tag, which
+//      is never read as a song; a `javascript:` pointer is dropped.
 //
 // Nothing here uses the network.
 
@@ -260,6 +262,18 @@ agrees('every cap at once', { title: 'T'.repeat(120), description: 'D'.repeat(10
 agrees('multi-byte text at the caps', { title: 'é'.repeat(120), description: '🎵'.repeat(500), ownerName: 'ñ'.repeat(64), songs: songsAt(MIN_SONGS) });
 agrees('1000 emoji in the description', { title: '🎵'.repeat(120), description: '🎵'.repeat(1000), ownerName: '🎵'.repeat(64), songs: songsAt(MIN_SONGS) });
 agrees('no art, no name', { title: 'x', description: '', ownerName: '', songs: songsAt(MIN_SONGS) });
+
+console.log('\n14. the RSS pointer of a playlist in both forms');
+const FEED = 'https://boostmebitch.com/api/community-playlists/123e4567-e89b-12d3-a456-426614174000/feed.xml';
+const both = buildPlaylistTemplate({ d: '123e4567-e89b-12d3-a456-426614174000', title: 'Both', description: '', image: null, maker: '',
+  songs: [{ feedGuid: 'f', itemGuid: 'i' }], feed: FEED }, 1, ['client', 'X']);
+equal('the mirror writes one r tag', both.tags.filter((t) => t[0] === 'r'), [['r', FEED]]);
+equal('and reads it back', parsePlaylistEvent({ ...both, pubkey: 'a'.repeat(64), id: 'b'.repeat(64) }, deps)?.feed, FEED);
+equal('the r tag is no song', parsePlaylistEvent({ ...both, pubkey: 'a'.repeat(64), id: 'b'.repeat(64) }, deps)?.songs.length, 1);
+equal('a javascript: r is dropped', parsePlaylistEvent({ ...both, tags: [...both.tags.filter((t) => t[0] !== 'r'), ['r', 'javascript:alert(1)']],
+  pubkey: 'a'.repeat(64), id: 'b'.repeat(64) }, deps)?.feed, null);
+equal('a Nostr-only playlist writes none', buildPlaylistTemplate({ d: 'x', title: 'N', description: '', image: null, maker: '',
+  songs: [] }, 1, ['client', 'X']).tags.filter((t) => t[0] === 'r'), []);
 
 console.log('\n13. boostagram url and the naddr test');
 const NADDR = 'naddr1qvzqqqr4gupzqmjxss3dld622uu8q25gywum9qtg4w4cv4064jmg20xsac2aam5nqq8kzcm0daskc6t4wvhxjmcnl3gch';

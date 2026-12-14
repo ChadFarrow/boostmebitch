@@ -74,6 +74,11 @@ export interface NostrPlaylistDraft {
   /** The MADE BY name the maker typed (empty: none). */
   maker: string;
   songs: NostrPlaylistSong[];
+  /**
+   * The hosted RSS feed this event mirrors (`['r', <url>]`), for a playlist
+   * that exists in both forms. Absent on a Nostr-only playlist.
+   */
+  feed?: string | null;
 }
 
 /** The shape nostr-tools signs. Declared here so this leaf imports nothing. */
@@ -107,6 +112,12 @@ export interface ParsedNostrPlaylist {
   deleted: boolean;
   /** The `client` tag's app name, when there is one. */
   client: string | null;
+  /**
+   * The RSS feed the maker says this event mirrors (the first `r` tag), or null.
+   * A CLAIM by whoever signed it: only a feed whose owner is this pubkey may be
+   * treated as the same playlist.
+   */
+  feed: string | null;
 }
 
 /** What `parsePlaylistEvent` needs from modules this leaf may not import. */
@@ -196,6 +207,7 @@ export function buildPlaylistTemplate(draft: NostrPlaylistDraft, createdAt: numb
   if (draft.image) tags.push(['image', draft.image]);
   const maker = draft.maker.trim();
   if (maker) tags.push(['maker', maker]);
+  if (draft.feed) tags.push(['r', draft.feed]);
   for (const s of draft.songs) tags.push(songTag(s));
   tags.push(client);
   tags.push(['alt', `Music playlist: ${title}`]);
@@ -294,6 +306,11 @@ export function decodeBase(s: string | null | undefined): { createdAt: number; i
  * image that is not http(s) or is past its cap is DROPPED, not refused.
  * The signature is the pool's job (nostr-tools verifies every event it delivers).
  */
+function feedOf(raw: string | undefined, deps: ReadDeps): string | null {
+  const href = raw && raw.length <= MAX_NOSTR_IMAGE ? deps.httpUrl(raw) : null;
+  return href && href.length <= MAX_NOSTR_IMAGE ? href : null;
+}
+
 export function parsePlaylistEvent(ev: PlaylistEventShape, deps: ReadDeps): ParsedNostrPlaylist | null {
   if (!ev || ev.kind !== NOSTR_PLAYLIST_KIND || !Array.isArray(ev.tags)) return null;
   if (typeof ev.pubkey !== 'string' || typeof ev.id !== 'string') return null;
@@ -326,6 +343,7 @@ export function parsePlaylistEvent(ev: PlaylistEventShape, deps: ReadDeps): Pars
     songs: deleted ? [] : songsFromTags(ev.tags, deps.songFits),
     deleted,
     client: firstValue(ev.tags, 'client') ?? null,
+    feed: feedOf(firstValue(ev.tags, 'r'), deps),
   };
 }
 
