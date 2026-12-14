@@ -536,6 +536,32 @@ StableKraft runs a nightly GitHub Actions job that re-fetches every playlist and
 
 **A playlist's own RSS address is copied by the RSS tile beside SHARE** (`CopyRssButton`, in `components/lists/episode-list.tsx`; Chad, 2026-11-18: "i need to show the rss link for the v4vmusic music playlist"). For every playlist medium, on any host, in Podcast Index or not, on every deploy: it is what a listener takes to another app. Until 2026-12-04 a v4vmusic or kolomona playlist had no SHARE link here (no Podcast Index guid), so the tile was the only way to hand it on. From 2026-11-18 the address was also written out under the title with its own COPY (`<FeedAddress>`), and on beta a second RSS tile copied the same string for hosted playlists; on 2026-11-25 Chad asked for one control, the tile, on every playlist. The URL goes through `httpUrl`, because a `?playlist=` link supplies the string. Two pins: `check:playlistrss` reads the source with no server (every read of a playlist's feed URL in `components/lists/` is listed, and the tile's only gate is the medium), so `checks.sh` catches it; `e2e:playlistrss` drives the rendered page.
 
+## Nostr-only playlists (kind 30333, alpha)
+
+A playlist made on BMB that lives ONLY on relays: no database row, no feed route, no Podcast Index
+entry, no RSS app sees it (accepted). Behind `NEXT_PUBLIC_NOSTR_PLAYLISTS=on`; **off means the deploy
+neither reads nor writes the kind**, so a `?playlist=naddr1…` link falls back to browse and asks no
+relay. The design is `docs/superpowers/specs/2026-12-14-nostr-only-playlists-design.md`.
+
+- **The wire format and every read rule are one import-free leaf, `lib/nostr/playlist-event.ts`,
+  pinned by `check:nostrplaylist`.** Any app can publish the kind, so the reader re-does every
+  write-time check: a secret in the text refuses the playlist, a non-http image is dropped, at most
+  `MAX_PLAYLIST_REFS` (5000) `i` tags are read, a pair the batch route would refuse
+  (`songIdsFit`) is dropped before the request so no row is forever `could-not-ask`.
+- **A Nostr playlist is a `Podcast` whose `url` is its `naddr1…`** (`nostrPlaylistPodcast`, a
+  negative id, `isPreview`, no `podcastGuid`, no `value`). `loadPlaylistPage` branches on the
+  prefix (`isNostrPlaylistRef`) and builds the page in the browser through
+  `/api/episode-by-guid/batch`, in `/api/playlist`'s own response shape, so `<EpisodeList>`, the
+  `?playlist=` restore, shuffle and downloads take it unchanged. `readPlaylistParam` reads an naddr
+  as a `feedUrl`, never as a guid (which would go to Podcast Index).
+- **A link that opens nothing says why** (`data-testid=nostr-playlist-link` on `/`): deleted, not
+  on the relays, or the relays did not answer, with RETRY. Only a read where every relay answered
+  may say "not found" (`collectEventsDetailed.complete`).
+- **A boostagram's `url` is an RSS address to every receiver, so a Nostr playlist sends none**
+  (`boostagramFeedUrl`, `lib/util.ts`; docs/money-boosts.md). Whose value block pays a row is
+  unchanged: the song's own.
+- Pins: `check:nostrplaylist`, `e2e:nostrplaylist` (and `-- --off`).
+
 ## Clips — listener clips of a podcast episode (alpha only)
 
 Chad, 2026-12-12: a Podverse-style clipper. The design is `docs/superpowers/specs/2026-12-12-clips-design.md`; the screens are in docs/ui.md, "Clips".

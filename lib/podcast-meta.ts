@@ -21,7 +21,7 @@
 
 import { storage } from './storage';
 import type { Episode, ItemPayment, MovedAnswer, PlayGroup, Podcast, ValueTimeSplit } from './types';
-import { isPlaylistMedium } from './util';
+import { isNostrPlaylistRef, isPlaylistMedium } from './util';
 import { closedService, itemOnClosedHost } from './moved-feeds';
 
 /**
@@ -839,6 +839,15 @@ export const PLAYLIST_PAGE_SIZE = 50;
 export function loadPlaylistPage(
   source: { feedUrl: string; offset?: number; limit?: number },
 ): Promise<PlaylistResponse> {
+  // A Nostr-only playlist (`?playlist=naddr1…`) has no feed for `/api/playlist`
+  // to read: its page is built in the browser from the relays
+  // (lib/nostr/playlists.ts). Loaded on demand, so no page that never opens one
+  // pays for the relay code, and behind NEXT_PUBLIC_NOSTR_PLAYLISTS inside.
+  if (isNostrPlaylistRef(source.feedUrl)) {
+    return import('./nostr/playlists')
+      .then((m) => m.loadNostrPlaylistPage(source))
+      .catch((): PlaylistResponse => ({ error: 'The relays did not answer. Try again.' }));
+  }
   const params = new URLSearchParams({ url: source.feedUrl });
   if (source.offset) params.set('offset', String(source.offset));
   // ALWAYS written, and written HERE rather than at the call sites. `/api/feed`
