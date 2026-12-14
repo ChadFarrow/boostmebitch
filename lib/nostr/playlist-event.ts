@@ -235,6 +235,58 @@ export function nextCreatedAt(nowSec: number, base: number | null): number {
 }
 
 /**
+ * One line of text: every run of control characters (a newline, CR, NEL, the
+ * Unicode line and paragraph separators) becomes one space, then trimmed.
+ */
+export function foldLine(s: string): string {
+  return s.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').trim();
+}
+
+/**
+ * Whether a relay hint may be opened. An naddr is made by anyone, and its hints
+ * make every visitor's browser open a socket to them, so a hint that names this
+ * machine or the visitor's own network is refused: a loopback, private,
+ * link-local or CGNAT IP literal, `localhost`, `*.localhost`, `*.local`. It
+ * judges the host STRING only (no DNS), so a public name that resolves to a
+ * private address still passes; the browser's own rules are the rest.
+ */
+export function relayHintAllowed(url: string): boolean {
+  let host: string;
+  try { host = new URL(url).hostname.toLowerCase().replace(/\.$/, ''); } catch { return false; }
+  if (!host) return false;
+  if (host === 'localhost' || host.endsWith('.localhost') || host === 'local' || host.endsWith('.local')) return false;
+  if (host.startsWith('[')) {
+    const h = host.slice(1, -1);
+    return !(h === '::1' || h === '::' || /^f[cd]/.test(h) || /^fe[89ab]/.test(h) || h.startsWith('::ffff:'));
+  }
+  const m = /^(\d+)\.(\d+)\.\d+\.\d+$/.exec(host);
+  if (m) {
+    const a = Number(m[1]);
+    const b = Number(m[2]);
+    if (a === 0 || a === 10 || a === 127) return false;
+    if (a === 172 && b >= 16 && b <= 31) return false;
+    if (a === 192 && b === 168) return false;
+    if (a === 169 && b === 254) return false;
+    if (a === 100 && b >= 64 && b <= 127) return false;
+  }
+  return true;
+}
+
+/**
+ * The version an edit was made against, kept in a draft's `expectedUpdatedAt`
+ * (a string field the RSS maker fills with an ISO time): `nostr:<created_at>:<id>`.
+ * Anything else is no base.
+ */
+export function encodeBase(createdAt: number, id: string): string {
+  return `nostr:${createdAt}:${id}`;
+}
+
+export function decodeBase(s: string | null | undefined): { createdAt: number; id: string } | null {
+  const m = typeof s === 'string' ? /^nostr:(\d{1,12}):([0-9a-f]{64})$/.exec(s) : null;
+  return m ? { createdAt: Number(m[1]), id: m[2] } : null;
+}
+
+/**
  * A signed event as a playlist a reader may show, or null to refuse it whole:
  * the wrong kind, no `d` (or one past `MAX_NOSTR_D`), a title, description or
  * maker name past its cap, or a secret key or NWC string anywhere in that text
@@ -247,10 +299,15 @@ export function parsePlaylistEvent(ev: PlaylistEventShape, deps: ReadDeps): Pars
   if (typeof ev.pubkey !== 'string' || typeof ev.id !== 'string') return null;
   const d = firstValue(ev.tags, 'd');
   if (!d || d.length > MAX_NOSTR_D) return null;
-  const title = (firstValue(ev.tags, 'title') ?? '').trim();
+  // One-line fields are folded: a newline in a title reached a boost note's
+  // "Heard on" line as a line of its own.
+  const title = foldLine(firstValue(ev.tags, 'title') ?? '');
   const description = (firstValue(ev.tags, 'description') ?? '').trim();
-  const maker = (firstValue(ev.tags, 'maker') ?? '').trim();
-  if (title.length > MAX_NOSTR_TITLE || description.length > MAX_NOSTR_DESCRIPTION || maker.length > MAX_NOSTR_MAKER) return null;
+  const maker = foldLine(firstValue(ev.tags, 'maker') ?? '');
+  // Code points, as the maker counts them (`len` in lib/community/rules.ts): in
+  // UTF-16 units 1000 emoji were a description the maker sent and no reader took.
+  const cp = (x: string) => [...x].length;
+  if (cp(title) > MAX_NOSTR_TITLE || cp(description) > MAX_NOSTR_DESCRIPTION || cp(maker) > MAX_NOSTR_MAKER) return null;
   if (deps.holdsSecret(title) || deps.holdsSecret(description) || deps.holdsSecret(maker)) return null;
   const rawImage = firstValue(ev.tags, 'image');
   const href = rawImage && rawImage.length <= MAX_NOSTR_IMAGE ? deps.httpUrl(rawImage) : null;

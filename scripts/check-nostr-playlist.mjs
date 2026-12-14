@@ -27,6 +27,19 @@
 //      version ignored; two moderators unioned; Buddy's second `d`; a hidden or
 //      banned playlist never featured; `moderationTagsAfter` keeps unknown tags.
 //   8. The switch reads exactly `on`.
+//   9. Relay hints: a loopback, private, link-local, `localhost` or `.local`
+//      host is refused (an naddr is attacker-made, and a hint makes every
+//      visitor's browser open a socket to it); a public host is kept.
+//  10. `foldLine`: a newline or other control character in a title or maker
+//      name becomes one space, so it cannot break a boost note's line.
+//  11. The base a draft keeps (`nostr:<created_at>:<id>`) round-trips; junk
+//      and an RSS `updatedAt` read as no base.
+//  12. Writer and reader agree: every draft the maker's `validatePlaylistDraft`
+//      accepts, at each of its caps, parses back from `buildPlaylistTemplate`
+//      with the same text and songs. A cap that drifts on one side publishes a
+//      playlist nobody can read.
+//  13. A boostagram never carries an naddr as its feed `url`
+//      (`boostagramFeedUrl`), and `isNostrPlaylistRef` takes an naddr only.
 //
 // Nothing here uses the network.
 
@@ -36,10 +49,11 @@ import {
   songFromTag, songsFromTags, buildPlaylistTemplate, buildTombstoneTemplate, playlistTemplateBytes, overBudget,
   parsePlaylistEvent, newestPlaylistEvent, deletedByKind5, playlistAddress, nextCreatedAt,
   parseModeration, moderationHides, moderationTagsAfter,
+  relayHintAllowed, foldLine, encodeBase, decodeBase,
 } from '../lib/nostr/playlist-event.ts';
 import { textHoldsSecret } from '../lib/nostr/npub-input.ts';
-import { httpUrl } from '../lib/util.ts';
-import { songIdsFit } from '../lib/community/rules.ts';
+import { httpUrl, boostagramFeedUrl, isNostrPlaylistRef } from '../lib/util.ts';
+import { songIdsFit, validatePlaylistDraft, MIN_SONGS } from '../lib/community/rules.ts';
 import { importFreeProblems, explainImportFree } from './import-free.mjs';
 import { nsecEncode } from 'nostr-tools/nip19';
 import { generateSecretKey } from 'nostr-tools/pure';
@@ -202,6 +216,60 @@ equal('on', flag('on'), 'true');
 equal('ON is off', flag('ON'), 'false');
 equal('1 is off', flag('1'), 'false');
 equal('empty is off', flag(''), 'false');
+
+console.log('\n9. relay hints');
+for (const u of ['wss://127.0.0.1', 'wss://127.4.5.6:7000', 'wss://10.0.0.8', 'wss://172.16.0.1', 'wss://172.31.255.255',
+  'wss://192.168.0.243', 'wss://169.254.1.1', 'wss://0.0.0.0', 'wss://[::1]', 'wss://[fd00::1]', 'wss://[fe80::1]',
+  'wss://localhost', 'wss://LOCALHOST:4433', 'wss://a.localhost', 'wss://box.local', 'wss://Box.Local.', 'not a url']) {
+  check(`refused: ${u}`, !relayHintAllowed(u));
+}
+for (const u of ['wss://relay.damus.io', 'wss://172.32.0.1', 'wss://10.example.com', 'wss://local.example.com', 'wss://8.8.8.8']) {
+  check(`kept: ${u}`, relayHintAllowed(u));
+}
+
+console.log('\n10. foldLine');
+equal('newline', foldLine('a\nb'), 'a b');
+equal('line separator', foldLine('a b'), 'a b');
+equal('NEL and CR', foldLine(' a\r\n\u0085b '), 'a b');
+equal('plain text kept', foldLine('Brunch · 2026'), 'Brunch · 2026');
+const folded = parsePlaylistEvent({ kind: NOSTR_PLAYLIST_KIND, pubkey: 'a'.repeat(64), id: 'b'.repeat(64), created_at: 1,
+  tags: [['d', 'x'], ['title', 'one\ntwo'], ['maker', 'me you']], content: '' }, deps);
+equal('the reader folds title and maker', [folded?.title, folded?.maker], ['one two', 'me you']);
+
+console.log('\n11. the base');
+const bid = 'c'.repeat(64);
+equal('round trip', decodeBase(encodeBase(1765700000, bid)), { createdAt: 1765700000, id: bid });
+for (const junk of [null, '', '2026-12-14T10:00:00.000Z', 'nostr:x:' + bid, 'nostr:1:short', 'nostr:-1:' + bid]) {
+  equal(`no base from ${j(junk)}`, decodeBase(junk), null);
+}
+
+console.log('\n12. writer and reader agree');
+const guidF = 'f'.repeat(36);
+const songsAt = (n) => Array.from({ length: n }, (_, i) => ({ feedGuid: guidF, itemGuid: `item-${i}` }));
+const agrees = (name, raw) => {
+  const v = validatePlaylistDraft(raw, textHoldsSecret);
+  if (!v.ok) { fail(`${name}: the maker refused it ${j(v.problems)}`); return; }
+  const tpl = buildPlaylistTemplate({ d: 'dd', title: v.draft.title, description: v.draft.description, image: v.draft.artUrl,
+    maker: v.draft.ownerName, songs: v.draft.songs.map((x) => ({ feedGuid: x.feedGuid, itemGuid: x.itemGuid })) }, 1, ['client', 'X']);
+  const back = parsePlaylistEvent({ ...tpl, pubkey: 'a'.repeat(64), id: 'b'.repeat(64) }, deps);
+  equal(name, back && [back.title, back.description, back.maker, back.image, back.songs.length],
+    [v.draft.title, v.draft.description, v.draft.ownerName, v.draft.artUrl, v.draft.songs.length]);
+};
+agrees('every cap at once', { title: 'T'.repeat(120), description: 'D'.repeat(1000), ownerName: 'N'.repeat(64),
+  artUrl: 'https://a.example/' + 'p'.repeat(2048 - 'https://a.example/'.length), songs: songsAt(MIN_SONGS) });
+agrees('multi-byte text at the caps', { title: 'é'.repeat(120), description: '🎵'.repeat(500), ownerName: 'ñ'.repeat(64), songs: songsAt(MIN_SONGS) });
+agrees('1000 emoji in the description', { title: '🎵'.repeat(120), description: '🎵'.repeat(1000), ownerName: '🎵'.repeat(64), songs: songsAt(MIN_SONGS) });
+agrees('no art, no name', { title: 'x', description: '', ownerName: '', songs: songsAt(MIN_SONGS) });
+
+console.log('\n13. boostagram url and the naddr test');
+const NADDR = 'naddr1qvzqqqr4gupzqmjxss3dld622uu8q25gywum9qtg4w4cv4064jmg20xsac2aam5nqq8kzcm0daskc6t4wvhxjmcnl3gch';
+equal('an naddr is no feed url', boostagramFeedUrl({ url: NADDR }), undefined);
+equal('an https feed is itself', boostagramFeedUrl({ url: 'https://feeds.example/x.xml' }), 'https://feeds.example/x.xml');
+equal('no url stays none', boostagramFeedUrl({}), undefined);
+check('an naddr is a Nostr playlist ref', isNostrPlaylistRef(NADDR));
+check('an npub is not', !isNostrPlaylistRef('npub1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq'));
+check('a feed url is not', !isNostrPlaylistRef('https://example.com/naddr1qqqqqqqqqqqqqqqqqqqqqqqq'));
+check('a short naddr is not', !isNostrPlaylistRef('naddr1qq'));
 
 console.log(failed ? `\n${failed} FAILED` : '\nall nostr playlist checks passed');
 process.exit(failed ? 1 : 0);

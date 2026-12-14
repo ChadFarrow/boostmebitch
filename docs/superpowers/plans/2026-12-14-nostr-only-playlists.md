@@ -44,7 +44,7 @@ CDP e2e on `scripts/local-relay.mjs`.
 4. A third-party kind 30333 with an `nsec` in its title: never rendered (Task 1 vector).
 5. An edit SAVE after another device saved: refused with the newer version shown (Task 3).
 
-## Slices (one PR each, each to `ui-batch`, each from fresh `origin/ui-batch`)
+## Slices (slice 1 = #912; slices 2 and 3 on the same branch, no merge: Chad, 2026-12-14 17:50Z)
 
 ### Task 1 — the pure leaf and its check (slice 1)
 
@@ -102,18 +102,107 @@ browse; a silent relay reads as unreadable; switch-off server asks no relay.
 
 ### Task 3 — maker publish, edit, delete (slice 2)
 
-`components/community/playlist-maker.tsx` gets a PUBLISH choice (RSS feed default / Nostr only,
-signed in only). `lib/nostr/playlists.ts` gains `publishNostrPlaylist`, `saveNostrPlaylist(base)`
-(re-read with `collectEventsDetailed`, refuse "This playlist was changed somewhere else"),
-`deleteNostrPlaylist` (tombstone + kind 5). Edit route `/playlists/make?naddr=…`; drafts keyed by
-address. e2e: publish, read back, edit, stale SAVE refused, delete, signed-out shows no choice.
+Chad, 2026-12-14 17:50Z: build slices 2 and 3 with NO merge. They go on the #912 branch
+(`nostr-playlists`, draft + `hold`); `c27b4a47` is the slice 1 tip. `git merge origin/ui-batch`
+to follow the base, never a rebase.
+
+**Files:** `lib/nostr/playlist-event.ts`, `lib/nostr/playlists.ts`,
+`components/community/playlist-maker.tsx`, `components/community/local-drafts-list.tsx`,
+`lib/community/local-drafts.ts`, `scripts/check-nostr-playlist.mjs`,
+`scripts/e2e-nostr-playlist-maker.mjs` (`npm run e2e:nostrmaker`), `docs/feeds.md`, `docs/testing.md`,
+`.env.example`, `docs/ops.md`.
+
+**Interfaces (produced):**
+- leaf: `relayHintAllowed(url: string): boolean` (false for loopback, private and link-local IP
+  literals, `localhost`, `*.localhost`, `*.local`; it judges the host string only, no DNS);
+  `foldLine(s: string): string` (control characters to one space, trimmed) applied to `title`
+  and `maker` at parse time; `encodeBase(createdAt, id)` / `decodeBase(s)` for the
+  `nostr:<created_at>:<id>` string kept in `PlaylistDraftCache.expectedUpdatedAt`.
+- `lib/nostr/playlists.ts`: `NostrBase { createdAt; id }`; `PlaylistChangedError { newer: ParsedNostrPlaylist; base }`,
+  `PlaylistUnreadableError`, `PlaylistTooLargeError`, `PlaylistGoneError`;
+  `publishNostrPlaylist(draft: PlaylistDraft, identity) → { naddr, d, address, base }`;
+  `saveNostrPlaylist(naddr, draft, base, identity) → { base }`;
+  `deleteNostrPlaylist(naddr, identity) → void`. `found` reads also carry `answered: string[]`.
+- `lib/community/local-drafts.ts`: `nostrDraftSlot(d) = 'nostr-' + d`, `nostrDraftD(slot)`.
+
+**Steps:**
+- [ ] check vectors first (RED): `relayHintAllowed` (127.0.0.1, 10.x, 172.16–31.x, 192.168.x,
+  169.254.x, `[::1]`, `[fd00::1]`, `[fe80::1]`, `localhost`, `a.localhost`, `box.local` refused;
+  `relay.damus.io`, `172.32.0.1`, `10.example.com` kept); `foldLine` on `\n`, `\u2028`, `\u0085`;
+  base round trip and junk; **writer/reader agreement**: every draft `validatePlaylistDraft`
+  accepts at its caps (title 120, description 1000, name 64, art 2048) parses back through
+  `parsePlaylistEvent(buildPlaylistTemplate(...))` with the same text and songs; `boostagramFeedUrl`
+  (naddr → undefined, https → itself, undefined → undefined) and `isNostrPlaylistRef` vectors.
+- [ ] leaf + `decodePlaylistNaddr` + the NIP-65 extra relays use `relayHintAllowed`; GREEN.
+- [ ] Rebroadcast only when BOTH relay reads were `complete` (security note 2).
+- [ ] Writer functions. SAVE and DELETE re-read with `fetchNostrPlaylist(naddr, { fresh: true })`;
+  `unreadable` refuses ("The relays did not answer. Nothing was saved."); a newest id that is not
+  the base refuses with `PlaylistChangedError`. `overBudget` runs before the signer. Every write is
+  `signAndPublish(..., { owner })` + `assertPublished`, to `resolvePublishRelays` ∪ the relays
+  that answered the read. DELETE: tombstone (assert), then kind 5 `['a', address], ['k','30333']`
+  with `created_at` ≥ the tombstone's (assert). After a write the `reads` entry is replaced.
+- [ ] Maker: a choice "RSS feed" (default) / "Nostr only" beside PUBLISH, shown only to a
+  signed-in account on a NEW playlist with the switch on; never for a guest key. Branch BEFORE
+  `submit()` (`submitNostr`). `?naddr=` loads the RAW text (never masked) for its maker only;
+  others get "Only the person who made this playlist can edit it." Draft slot `nostr-<d>`; its
+  `expectedUpdatedAt` holds the base. Published: a line with OPEN (`/?playlist=<naddr>`) and
+  COPY LINK. DELETE says "A delete was sent to the relays", never "erased".
+- [ ] Drafts list: a `nostr-` slot opens `/playlists/make?naddr=`; "+ PLAYLIST" skips it (as it
+  skips every edit slot today).
+- [ ] e2e:nostrmaker at 1280 and 390 mobile, local relay, throwaway NIP-07 key over a CDP binding:
+  signed out shows no choice; publish Nostr only → the relay holds one kind 30333 with show-first
+  `i` tags and our `client`; `/?playlist=` plays it; edit + SAVE → newer version; a second
+  version written behind the form → SAVE refused with the newer title named, edits kept; a silent
+  relay → SAVE refused, nothing written; DELETE → tombstone + kind 5, link says deleted; an
+  over-budget draft → refused before any signer call. No UPLOAD, no BOOST.
+- [ ] Docs: `docs/feeds.md` section gets the writer; `.env.example` + `docs/ops.md` name
+  `NEXT_PUBLIC_NOSTR_PLAYLISTS`. checks.sh, then the review gate (no merge after it).
+
+**Rulings:**
+- Stale SAVE keeps the user's edits and names the newer version (title, song count) instead of
+  replacing the form: the RSS maker's 409 does the same, and replacing the form loses work. Cost
+  if wrong: the maker must press SAVE again knowingly to overwrite.
+- DELETE does not refuse on a changed base: the maker asked to delete whatever version is newest.
 
 ### Task 4 — discovery and moderation (slice 3)
 
-`/playlists`: Featured, Yours, People you follow, Everyone (after the moderation read; RETRY when
-degraded), search over titles and maker names, naddr paste in search. `/admin` tab "Nostr
-playlists": hide / unhide / ban / feature, signed by the admin's own signer, read-merge-publish.
-Buddy masks profanity at render. Hidden direct link → "This playlist is hidden on this site".
+**Files:** `lib/nostr/playlist-event.ts` (moderator list), `lib/nostr/playlists.ts` (scans,
+moderation read/write), `components/playlists-page.tsx` + a new
+`components/community/nostr-playlist-rows.tsx`, `components/admin-page.tsx` + a new
+`components/community/admin-nostr-playlists.tsx`, `components/home-page.tsx` (hidden link),
+`scripts/check-nostr-playlist.mjs`, `scripts/e2e-nostr-playlist-mod.mjs` (`npm run e2e:nostrmod`).
+
+**Interfaces (produced):** `PLAYLIST_MODERATOR_PUBKEYS: readonly string[]` (hex; EMPTY until Chad
+confirms his npub); `playlistModerators()` = the constant, or `NEXT_PUBLIC_PLAYLIST_MODERATORS_TEST`
+only when `NODE_ENV !== 'production'` (pinned by a subprocess vector); `readModeration() →
+{ state: 'ok', mod } | { state: 'degraded' } | { state: 'none' }` (`none` = no moderator set);
+`scanNostrPlaylists({ authors? , limit }) → { items: NostrPlaylistSummary[], complete }` with the
+kind 5 check; `moderatePlaylist(action, identity)` (read-merge-publish, refuses on a degraded read).
+
+**Steps:**
+- [ ] vectors: moderators empty in production even with the test variable set; a moderation event
+  from a non-moderator ignored; union of two moderators; `moderationTagsAfter` round trips.
+- [ ] Buddy masking: `cleanText` at the one display mapping (`nostrPlaylistPodcast` and the row
+  summaries), Buddy only, loaded by dynamic import; the maker's `?naddr=` keeps the raw text.
+- [ ] `/playlists`: a Nostr block with Featured, Yours, People you follow, Everyone. Everyone and
+  Featured wait for the moderation read; degraded → "We could not read the hide list. Try again."
+  + RETRY; no moderator set → "Everyone shows once this site has a moderator." Search filters the
+  block's titles and maker names; a pasted `naddr1…` opens the playlist.
+- [ ] Direct link: hidden or banned → "This playlist is hidden on this site". The maker's own
+  `?naddr=` edit is never blocked by a hide.
+- [ ] `/admin` tab "Nostr playlists" for a moderator account only: HIDE / UNHIDE / FEATURE /
+  UNFEATURE per playlist, BAN / UNBAN per maker; read-merge-publish with `owner`; a degraded read
+  refuses ("Could not read the current list. Nothing was changed.").
+- [ ] e2e:nostrmod (local relay, throwaway moderator via the test variable on `next dev`): hide →
+  gone from Everyone and the link says hidden; feature → in Featured; ban → every playlist of that
+  maker gone; a silent relay makes HIDE refuse and publish nothing; Buddy masking (a Buddy dev
+  server) shows asterisks, the edit form shows the raw text.
+
+**Rulings:**
+- A degraded moderation read on a DIRECT link shows the playlist: the link was shared on purpose,
+  and withholding it on a flaky relay reads as "gone". Everyone and Featured still withhold.
+  Cost if wrong: a hidden playlist shows by its link while the hide list cannot be read.
+- With no moderator set, Everyone is withheld and says why; Featured is empty.
 
 ### Task 5 — zap, heart, share card (slice 4)
 
