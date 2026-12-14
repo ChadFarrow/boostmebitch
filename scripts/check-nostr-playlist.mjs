@@ -1,0 +1,207 @@
+// Nostr-only playlists: the wire format and what a reader trusts of it
+// (lib/nostr/playlist-event.ts, lib/nostr-playlists-flag.ts, both import-free).
+//
+// Usage:
+//   npm run check:nostrplaylist
+//
+// WHY. A Nostr-only playlist has no database row and no write route: any app or
+// script can publish kind 30333, so every check a route made at write time is
+// made again at READ time, by this module. A reader that trusts the event
+// renders a pasted nsec, a `javascript:` cover, or walks a million tags.
+//
+// WHAT IT PINS:
+//   1. Both song tag forms read (show-first, episode-first), order kept, repeats
+//      dropped, a legacy or wrong-length tag ignored. A naive parser that reads
+//      position 1 alone takes the episode-first item guid for a FEED guid.
+//   2. The cap of 5000 `i` tags read, counted over tags that do not parse too.
+//   3. Hostile text: a secret in the title, description or maker refuses the
+//      playlist whole; a `javascript:` or over-long image is dropped; a title
+//      past 120 refuses it.
+//   4. The byte budget at 36,999 / 37,000 / 37,001 bytes, and that a ~300-song
+//      playlist of real-length guids fits while ~330 does not.
+//   5. The tombstone reads as deleted with no songs; a kind 5 at least as new
+//      deletes, an older one does not, nor another author's.
+//   6. Newest wins, a tie goes to the LOWEST id, and `nextCreatedAt` is after
+//      the base even on a slow clock.
+//   7. Moderation: `p`, `a`, featured; a non-moderator's event and an older
+//      version ignored; two moderators unioned; Buddy's second `d`; a hidden or
+//      banned playlist never featured; `moderationTagsAfter` keeps unknown tags.
+//   8. The switch reads exactly `on`.
+//
+// Nothing here uses the network.
+
+import {
+  NOSTR_PLAYLIST_KIND, NOSTR_PLAYLIST_MAX_BYTES, MAX_PLAYLIST_REFS, PLAYLIST_MODERATION_KIND,
+  PLAYLIST_MODERATION_D, BUDDY_PLAYLIST_MODERATION_D,
+  songFromTag, songsFromTags, buildPlaylistTemplate, buildTombstoneTemplate, playlistTemplateBytes, overBudget,
+  parsePlaylistEvent, newestPlaylistEvent, deletedByKind5, playlistAddress, nextCreatedAt,
+  parseModeration, moderationHides, moderationTagsAfter,
+} from '../lib/nostr/playlist-event.ts';
+import { textHoldsSecret } from '../lib/nostr/npub-input.ts';
+import { httpUrl } from '../lib/util.ts';
+import { songIdsFit } from '../lib/community/rules.ts';
+import { importFreeProblems, explainImportFree } from './import-free.mjs';
+import { nsecEncode } from 'nostr-tools/nip19';
+import { generateSecretKey } from 'nostr-tools/pure';
+import { spawnSync } from 'node:child_process';
+
+let failed = 0;
+const fail = (m) => { console.error('  ✗ ' + m); failed++; };
+const ok = (m) => console.log('  ok   ' + m);
+const j = (v) => JSON.stringify(v);
+const equal = (name, got, want) => (j(got) === j(want) ? ok(name) : fail(`${name}\n      got  ${j(got)}\n      want ${j(want)}`));
+const check = (name, cond) => (cond ? ok(name) : fail(name));
+
+for (const f of ['lib/nostr/playlist-event.ts', 'lib/nostr-playlists-flag.ts']) {
+  const p = importFreeProblems(f);
+  if (p.length) { explainImportFree(f, p); failed++; } else ok(f + ' import-free');
+}
+
+const deps = { holdsSecret: textHoldsSecret, httpUrl, songFits: songIdsFit };
+const PK = 'a'.repeat(64);
+const PK2 = 'b'.repeat(64);
+const F = '917393e3-1b1e-5cef-ace4-edaa54e1f810';
+const G = 'a3c1d2e4-0000-4000-8000-000000000002';
+const CLIENT = ['client', 'BoostMeBitch'];
+const ev = (tags, over = {}) => ({ kind: NOSTR_PLAYLIST_KIND, created_at: 1000, tags, content: '', id: '1'.repeat(64), pubkey: PK, ...over });
+const base = (extra = []) => [['d', 'uuid-1'], ['title', 'Brunch'], ...extra];
+
+console.log('\n1. song tags');
+equal('show-first read', songFromTag(['i', `podcast:guid:${F}`, 'podcast:item:guid:x1']), { feedGuid: F, itemGuid: 'x1' });
+equal('episode-first read', songFromTag(['i', 'podcast:item:guid:x1', '', `podcast:guid:${F}`]), { feedGuid: F, itemGuid: 'x1' });
+equal('episode-first with a hint in position 2', songFromTag(['i', 'podcast:item:guid:x1', 'https://x.test/e', `podcast:guid:${F}`]), { feedGuid: F, itemGuid: 'x1' });
+equal('legacy 2-element item tag names no feed', songFromTag(['i', 'podcast:item:guid:x1']), null);
+equal('a feed favorite is no song', songFromTag(['i', `podcast:guid:${F}`]), null);
+equal('episode-first with no feed', songFromTag(['i', 'podcast:item:guid:x1', '']), null);
+equal('a publisher tag is no song', songFromTag(['i', 'podcast:publisher:guid:p', 'podcast:item:guid:x']), null);
+equal('an empty item guid', songFromTag(['i', `podcast:guid:${F}`, 'podcast:item:guid:']), null);
+// naive(): position 1 is the feed, position 2 the item, whatever their kind.
+const naive = (t) => ({ feedGuid: t[1].replace(/^podcast:(item:)?guid:/, ''), itemGuid: (t[2] ?? '').replace(/^podcast:item:guid:/, '') });
+check('naive() misreads episode-first (the vector can fail)', j(naive(['i', 'podcast:item:guid:x1', '', `podcast:guid:${F}`])) !== j({ feedGuid: F, itemGuid: 'x1' }));
+const mixed = [
+  ['i', `podcast:guid:${F}`, 'podcast:item:guid:a'],
+  ['t', 'music'],
+  ['i', 'podcast:item:guid:b', '', `podcast:guid:${G}`],
+  ['i', `podcast:guid:${F}`, 'podcast:item:guid:a'],
+  ['i', `podcast:guid:${F}`, 'podcast:item:guid:c'],
+];
+equal('tag order kept, repeat keeps its first place', songsFromTags(mixed, songIdsFit).map((s) => s.itemGuid), ['a', 'b', 'c']);
+equal('a guid that does not fit is dropped', songsFromTags([['i', `podcast:guid:${F}`, `podcast:item:guid:${'x'.repeat(5000)}`]], songIdsFit), []);
+
+console.log('\n2. the cap on i tags');
+const many = (n, junk = 0) => [
+  ...Array.from({ length: junk }, () => ['i', 'nonsense']),
+  ...Array.from({ length: n }, (_, k) => ['i', `podcast:guid:${F}`, `podcast:item:guid:s${k}`]),
+];
+equal('5001 song tags read as 5000', songsFromTags(many(MAX_PLAYLIST_REFS + 1), songIdsFit).length, 5000);
+equal('junk tags count against the cap', songsFromTags(many(10, MAX_PLAYLIST_REFS), songIdsFit).length, 0);
+
+console.log('\n3. hostile text');
+const nsec = nsecEncode(generateSecretKey());
+const good = parsePlaylistEvent(ev(base([['description', 'Sunday'], ['image', 'https://img.test/a.png'], ['maker', 'Chad'], ...mixed, CLIENT])), deps);
+equal('a good event parses', good && { a: good.address, t: good.title, i: good.image, m: good.maker, n: good.songs.length, c: good.client, del: good.deleted },
+  { a: `30333:${PK}:uuid-1`, t: 'Brunch', i: 'https://img.test/a.png', m: 'Chad', n: 3, c: 'BoostMeBitch', del: false });
+equal('nsec in title refused', parsePlaylistEvent(ev([['d', 'x'], ['title', `mix ${nsec}`]]), deps), null);
+equal('nsec in description refused', parsePlaylistEvent(ev(base([['description', `key=${nsec}`]])), deps), null);
+equal('NWC string in maker refused', parsePlaylistEvent(ev(base([['maker', 'nostr+walletconnect://abc']])), deps), null);
+equal('javascript: image dropped, playlist kept', parsePlaylistEvent(ev(base([['image', 'javascript:alert(1)']])), deps)?.image, null);
+equal('image past 2048 dropped', parsePlaylistEvent(ev(base([['image', `https://img.test/${'a'.repeat(2048)}`]])), deps)?.image, null);
+equal('title of 120 kept', parsePlaylistEvent(ev([['d', 'x'], ['title', 't'.repeat(120)]]), deps)?.title.length, 120);
+equal('title of 121 refused', parsePlaylistEvent(ev([['d', 'x'], ['title', 't'.repeat(121)]]), deps), null);
+equal('no d refused', parsePlaylistEvent(ev([['title', 'x']]), deps), null);
+equal('d past 100 refused', parsePlaylistEvent(ev([['d', 'd'.repeat(101)], ['title', 'x']]), deps), null);
+equal('wrong kind refused', parsePlaylistEvent(ev(base(), { kind: 30078 }), deps), null);
+
+console.log('\n4. the byte budget');
+const draft = (songs, title = 'Budget') => ({ d: '0b9f6a52-6d55-4d0b-9a3f-3a2b8f1c0e11', title, description: '', image: null, maker: '', songs });
+// Real-length guids: feed UUIDs and item guids of the measured average length (36.6).
+const real = (n) => Array.from({ length: n }, (_, k) => ({ feedGuid: F, itemGuid: `${k}`.padStart(37, 'e') }));
+const tpl = (n, title) => buildPlaylistTemplate(draft(real(n), title), 1765700000, CLIENT);
+check('~300 songs fit', !overBudget(tpl(300)));
+check('~330 songs do not', overBudget(tpl(330)));
+// Pad the title to land exactly on the edge.
+const at = (bytes) => {
+  const t0 = tpl(250, '');
+  const pad = bytes - playlistTemplateBytes(t0) - 2 * 1; // the title appears twice (title + alt)
+  const half = Math.floor(pad / 2);
+  const t = tpl(250, 'x'.repeat(half));
+  const missing = bytes - playlistTemplateBytes(t);
+  // One more song-tag character settles an odd byte: lengthen the last item guid.
+  if (missing) t.tags[t.tags.length - 3][2] += 'y'.repeat(missing);
+  return t;
+};
+for (const [n, over] of [[36999, false], [37000, false], [37001, true]]) {
+  const t = at(n);
+  equal(`${n} bytes measured`, playlistTemplateBytes(t), n);
+  equal(`${n} bytes over budget: ${over}`, overBudget(t), over);
+}
+equal('the budget is 37,000', NOSTR_PLAYLIST_MAX_BYTES, 37000);
+equal('bytes are UTF-8, not UTF-16 units', playlistTemplateBytes({ kind: 1, created_at: 0, tags: [['title', 'é']], content: '' }),
+  JSON.stringify({ kind: 1, created_at: 0, tags: [['title', 'é']], content: '' }).length + 1);
+const built = buildPlaylistTemplate({ d: 'u', title: ' T ', description: '', image: null, maker: '', songs: [{ feedGuid: F, itemGuid: 'a' }] }, 5, CLIENT);
+equal('the writer emits show-first, no empty tags, client then alt',
+  built.tags, [['d', 'u'], ['title', 'T'], ['i', `podcast:guid:${F}`, 'podcast:item:guid:a'], CLIENT, ['alt', 'Music playlist: T']]);
+equal('a built event reads back to the same songs', parsePlaylistEvent({ ...built, id: 'f'.repeat(64), pubkey: PK }, deps)?.songs, [{ feedGuid: F, itemGuid: 'a' }]);
+
+console.log('\n5. delete');
+const tomb = parsePlaylistEvent({ ...buildTombstoneTemplate('uuid-1', 2000, CLIENT), id: '2'.repeat(64), pubkey: PK }, deps);
+equal('tombstone reads as deleted, no songs', tomb && { del: tomb.deleted, n: tomb.songs.length, a: tomb.address }, { del: true, n: 0, a: `30333:${PK}:uuid-1` });
+equal('a deleted tag with songs still has none', parsePlaylistEvent(ev(base([['deleted', '1'], ...mixed])), deps)?.songs.length, 0);
+const addr = playlistAddress(PK, 'uuid-1');
+const k5 = (created_at, pubkey = PK, a = addr) => ({ kind: 5, pubkey, created_at, tags: [['a', a]] });
+check('kind 5 as new deletes', deletedByKind5({ pubkey: PK, created_at: 1000 }, addr, [k5(1000)]));
+check('kind 5 newer deletes', deletedByKind5({ pubkey: PK, created_at: 1000 }, addr, [k5(1500)]));
+check('kind 5 older does not', !deletedByKind5({ pubkey: PK, created_at: 1000 }, addr, [k5(999)]));
+check("another author's kind 5 does not", !deletedByKind5({ pubkey: PK, created_at: 1000 }, addr, [k5(1500, PK2)]));
+check('a kind 5 for another address does not', !deletedByKind5({ pubkey: PK, created_at: 1000 }, addr, [k5(1500, PK, playlistAddress(PK, 'other'))]));
+
+console.log('\n6. newest wins');
+const e = (created_at, id) => ({ created_at, id });
+equal('later created_at wins', newestPlaylistEvent([e(1, 'a'), e(3, 'b'), e(2, 'c')])?.id, 'b');
+equal('tie goes to the lowest id', newestPlaylistEvent([e(3, 'c'), e(3, 'a'), e(3, 'b')])?.id, 'a');
+equal('none', newestPlaylistEvent([]), null);
+equal('a slow clock still writes after the base', nextCreatedAt(100, 200), 201);
+equal('a base equal to now moves on', nextCreatedAt(200, 200), 201);
+equal('no base: now', nextCreatedAt(100, null), 100);
+
+console.log('\n7. moderation');
+const MOD = 'c'.repeat(64);
+const MOD2 = 'd'.repeat(64);
+const A1 = playlistAddress(PK, 'one');
+const A2 = playlistAddress(PK2, 'two');
+const A3 = playlistAddress(PK2, 'three');
+const mod = (pubkey, tags, created_at = 10, d = PLAYLIST_MODERATION_D, id = '9'.repeat(64)) => ({ kind: PLAYLIST_MODERATION_KIND, pubkey, created_at, id, content: '', tags: [['d', d], ...tags] });
+const D = [PLAYLIST_MODERATION_D];
+const m1 = parseModeration([mod(MOD, [['p', PK], ['a', A2], ['a', A3, '', 'featured'], ['x', 'unknown']])], [MOD], D);
+equal('p bans, a hides, featured lists', { b: [...m1.banned], h: [...m1.hidden], f: m1.featured }, { b: [PK], h: [A2], f: [A3] });
+check('a banned maker hides every playlist', moderationHides(m1, A1, PK));
+check('a hidden address hides', moderationHides(m1, A2, PK2));
+check('a featured, unhidden address shows', !moderationHides(m1, A3, PK2));
+equal("a non-moderator's event counts for nothing", [...parseModeration([mod(PK2, [['p', PK]])], [MOD], D).banned], []);
+equal('an older version of one moderator is ignored',
+  [...parseModeration([mod(MOD, [['p', PK]], 10), mod(MOD, [], 20, PLAYLIST_MODERATION_D, '8'.repeat(64))], [MOD], D).banned], []);
+equal('two moderators union', [...parseModeration([mod(MOD, [['p', PK]]), mod(MOD2, [['p', PK2]])], [MOD, MOD2], D).banned].sort(), [PK, PK2].sort());
+equal("BMB does not read Buddy's list", [...parseModeration([mod(MOD, [['a', A2]], 10, BUDDY_PLAYLIST_MODERATION_D)], [MOD], D).hidden], []);
+equal("Buddy reads both", [...parseModeration([mod(MOD, [['a', A2]], 10, BUDDY_PLAYLIST_MODERATION_D), mod(MOD, [['a', A3]], 10, PLAYLIST_MODERATION_D, '7'.repeat(64))], [MOD], [PLAYLIST_MODERATION_D, BUDDY_PLAYLIST_MODERATION_D]).hidden].sort(), [A2, A3].sort());
+equal('a hidden playlist is never featured', parseModeration([mod(MOD, [['a', A3], ['a', A3, '', 'featured']])], [MOD], D).featured, []);
+equal("a banned maker's playlist is never featured", parseModeration([mod(MOD, [['p', PK2], ['a', A3, '', 'featured']])], [MOD], D).featured, []);
+equal('a malformed p or a is ignored', [...parseModeration([mod(MOD, [['p', 'npub1nothex'], ['a', '1:x:y']])], [MOD], D).banned], []);
+const t0 = [['d', PLAYLIST_MODERATION_D], ['x', 'kept']];
+const t1 = moderationTagsAfter(moderationTagsAfter(moderationTagsAfter(t0, { op: 'ban', pubkey: PK }), { op: 'hide', address: A2 }), { op: 'feature', address: A3 });
+equal('changes append, unknown tags kept', t1, [...t0, ['p', PK], ['a', A2], ['a', A3, '', 'featured']]);
+equal('a repeat adds nothing', moderationTagsAfter(t1, { op: 'ban', pubkey: PK }), t1);
+equal('unfeature leaves a hide alone', moderationTagsAfter([...t1, ['a', A3]], { op: 'unfeature', address: A3 }), [...t0, ['p', PK], ['a', A2], ['a', A3]]);
+equal('unhide leaves a feature alone', moderationTagsAfter(t1, { op: 'unhide', address: A3 }), t1);
+equal('unban removes', moderationTagsAfter(t1, { op: 'unban', pubkey: PK }), [...t0, ['a', A2], ['a', A3, '', 'featured']]);
+
+console.log('\n8. the switch');
+const flag = (v) => spawnSync(process.execPath, ['--experimental-strip-types', '--no-warnings', '-e',
+  "import('./lib/nostr-playlists-flag.ts').then((m) => process.stdout.write(String(m.NOSTR_PLAYLISTS_ON)))"],
+{ env: { ...process.env, NEXT_PUBLIC_NOSTR_PLAYLISTS: v }, encoding: 'utf8' }).stdout;
+equal('on', flag('on'), 'true');
+equal('ON is off', flag('ON'), 'false');
+equal('1 is off', flag('1'), 'false');
+equal('empty is off', flag(''), 'false');
+
+console.log(failed ? `\n${failed} FAILED` : '\nall nostr playlist checks passed');
+process.exit(failed ? 1 : 0);
