@@ -1617,6 +1617,29 @@ Then each surface's own tail (`|| episode.image || podcast.image`), which is why
 
 Unresolved windows are ordinary, not an error — PI hasn't crawled every album feed — and they simply fall through to the chapter/episode art, i.e. exactly the behavior before this existed.
 
+### The splits row follows the payment target too
+
+**The row under BOOST on the now-playing screen names who a boost pressed THIS SECOND pays, and it changes as playback enters and leaves each `<podcast:valueTimeSplit>` window, with no tap** (`<SplitsRow>`, `components/player/splits-row.tsx`). Chad, 2026-12-07, iPhone, alpha, The OnlyBoosts Social Hour Ep. 003 at 34:41: the player said "streaming … to Under the Ice" and the row said "Splits to 1 recipient", the show's. Inside a window the row reads `Splits: <song>`, and open it lists `<song> gets 99%` over the song's block, then `<show> gets 1%` over the show's: two lists, each with its own authored weights and `fee` stamps. Never one merged list, and never weights scaled by the share: that prints numbers no feed wrote. Outside a window it is the row it always was.
+
+**What it shows is `splitsShownAt` (`lib/util.ts`, `check:vts`), and that is the boost modal's rule, copied**: the raw window in `episode.valueTimeSplits` must cover the second with `positionSec > 0`, the same `splitAtPosition` over the RESOLVED list picks the split, a split with no recipients pays the show, and the shares are `splitTrackAndHost`'s clamp and fold (0% shows the show; no show recipients gives the song all). `useActiveSplit` freezes at open and is a hook, so it cannot share the function; change one and change the other. Live items keep the old row: their song comes from the watcher, not a window.
+
+**It needs the read's state, not the plain list.** `useResolvedSplits` returns `null` both while `/api/value-splits` is out and when it failed, so `<Player>` calls `useResolvedSplitsRead` (`undefined` / `null` / list) and passes it as `splitsRead`; every other reader keeps the plain list. Inside a window, "not read yet" draws "Checking splits…" and lists nobody (a boost pressed then pays the song once the modal has the list), and "could not read" lists the show with a line saying the song's split could not be read (the modal asks again when it opens). **An episode with no `feedId` or `id` is never asked** — `useActiveSplit` goes idle and the boost pays the show — yet the read hook answers `null`, the FAILED state, there too; so `splitsShownAt` takes a required `askable` and answers `unresolved`, or the row would promise a re-ask nothing makes. The button is the same `h-11` element in every state, so a window starting changes words, never height.
+
+**The stream does not read windows the same way** (`loadSplits`, `lib/v4v/streaming.ts`): it keeps only RESOLVED windows, keyed by `trackBucket`, so a song with two windows keeps one, and an overlap whose first window is unresolved streams to the later song while a boost pays the show. On Ep. 003 (ten windows, ten songs, no overlap) the two agree. Not changed here: that file is the unattended payer.
+
+Pinned by `npm run e2e:splitsrow` (real feed, audio and splits; stub WebLN; Send never pressed): six stops at 393×852 with safe-area insets and at 1440, BOOST's preview cards read at each and compared name for name with the row, play across Country Gin's end into Under the Ice (song → show → song, one element, 44px throughout), and the read held, then failed. Not driven: an iPhone.
+
+### The BOOST sheet heads itself with the song it pays
+
+**When most of a boost goes to a track playing inside a show, the sheet's HEADER names that track — its cover, title, artist, the episode and show it plays in, and each share in percent and sats ("<title> by <artist> gets 91% · 909 sat"; only the name gives way to "…" on a phone) — above the wallet and the amount** (`<BoostTargetHeader>`, `components/boost-modal/boost-target.tsx`). Chad, 2026-12-15: a listener boosted 999 sats during the live Behind the SchƎmƎs S02E52 while its intro song played; 909 went to the artist, as the block said, and the listener believed they had boosted the show. The sheet's heading was the EPISODE title and the track sat in an 11px line under the form. Outside a window, or at 0%, the header is the one it always was: a boost to the show alone has one party, so a bar there would only say 100%, and its recipients stay in the cards under the form, which carry each leg's result.
+
+- **It renders what the payment uses, never a second lookup.** `trackSplit` is `useActiveSplit`'s frozen split or the live target, the percent is `trackSharePct` (`lib/util.ts`, `check:vts`), the one function `splitsShownAt` prints too, and the sats are `primarySats`/`hostSats` of the legs `go()` sends. `sentView` freezes it after the press like the rest of the sheet (#551), so a live block that changes mid-send does not rewrite who was paid.
+- **"Song" needs evidence.** The noun comes from the live block's `type` (socket path only), else the remote feed's `medium` (`music` is a song, `podcast` an episode), else "track"; and a live block with no `remoteItem` item guid that is not `type: music`, or that `liveNoteSplit` drops (a host segment, the show's own block), gets no noun at all: "Boost what is on air". A promo with inline recipients is not a song.
+- **The artist is display only** (`useTrackArtist`, `components/boost-modal/track-artist.ts`): the split's own artist, else the live played row, else `/api/remote-item`. It never gates Send; the line keeps its height while it loads.
+- **The 1.5 s auto-close after a paid boost stays**, though the HIG asks for a result the person closes: `e2e:boosttrack` pins it.
+
+Pinned by `npm run e2e:splitsrow` (on demand: the header at each stop, held and failed reads) and `npm run e2e:boosttrack` section 5 (live: the report's 999 sats at 91% as 909 and 90, a host segment not called a song, the header held mid-send).
+
 ### Artwork must never outrank the audio
 
 `<Player>` keeps an `artOk` gate, and both art surfaces — the mini-bar thumbnail and the fullscreen hero — compose their image through `nowPlayingArt(…)` (`lib/track-art.ts`, gated) rather than reading `activeChapter.img` directly. A gate applied to one surface only is no gate at all: either fetch alone is enough to starve the enclosure.
@@ -2269,10 +2292,48 @@ dialog semantics or a focus trap at all. Pass `dismissable={false}` while a
 payment is in flight — Escape and backdrop-click must not take the per-leg
 results off screen while legs are still settling. **Pass `closeButton` for the
 ×**, never a hand-drawn one: six modals drew their own and two had drifted under
-the 24×24 floor (an ~11px-wide glyph with no padding). The shell's is a 35×44
-box (wide × tall) in the corner, the card's first child — so initial focus lands on it — and
+the 24×24 floor (an ~11px-wide glyph with no padding). The shell's is the card's
+first child, so it is the first stop of Tab, and
 it is deliberately NOT gated on `dismissable`: that flag stops an accidental
 exit, and the × is a deliberate one every payment modal kept live mid-send.
+
+**The × sits on the content's edge, not in the card's corner** (Chad, iPhone,
+beta, 2026-12-15: "The x is off center"). It is a 44x44 box (Apple's tap
+target) whose right edge, and its glyph's (`justify-end`), are on the right edge
+of the rows, and whose centre is on the first row's: `right: --modal-pad`,
+`top: --modal-pad - 9px`, with `--modal-pad` 1.25rem for the usual `p-5` sheet.
+A sheet whose rows sit at `p-4` sets `[--modal-pad:1rem]` on the card (zap,
+save to playlist). In the corner (`top-0 right-0`) it sat
+20px right of the rows and 11px above the BOOST badge. A long badge on that row
+keeps `mr-5` free for the glyph (`boost-target.tsx`): it fits one line down to
+360px and wraps at 320 instead of running under the ×; a title on the ×'s row
+whose length the user or a maker sets keeps `pr-8` (the "Ban {who}?" confirms in
+`admin-playlists.tsx`). Its keyboard ring goes
+round the glyph (the global ring's colour, width and offset, on the span), not
+the box: round the box it was a 44px square with the × in its right corner.
+
+**The × takes the first focus only after a KEY press** (Chad, iPhone,
+2026-12-15, twice). It was the first focusable control, so the shell focused it
+on every open. iOS Safari paints `:focus-visible` on a script focus that follows
+a tap (a tap focuses no button), so every BOOST sheet opened with the bolt ring
+on the ×. **Headless Chrome does not paint the ring after a click, so no
+screenshot here showed it.** #917 gave the first focus to the card (`tabIndex
+{-1}`, no outline) unless the OPENER matched `:focus-visible`, and that test
+failed on the iPhone the same day: a tap does not focus the opener either, so
+the "opener" is whatever already held focus, and `<FullscreenPlayer>` focuses
+its own root by script (`usePlayerDialog`), which iOS then matches as
+`:focus-visible`. Every BOOST tapped from the player still read as a keyboard
+open. **Never infer the input from `:focus-visible` on another element.** The
+shell now records the last real input event (`lastInput`: keydown against
+pointerdown / touchstart / mousedown, capture phase, installed at module load):
+a key press puts focus on the ×, anything else on the card. Escape and the Tab
+trap still work from the card, and one Tab reaches the ×. Shift+Tab from the
+card wraps to the last control, or it left the dialog. To see the iPhone's case
+in Chrome: hold focus on a `:focus-visible` control, then press the opener with
+its `mousedown` default prevented (Safari does not focus a tapped button).
+Pinned by `npm run e2e:modalclose` (the BOOST sheet at 390x844 and 1280x800,
+every open a real CDP press, since a script `.click()` sends no input event;
+8 of 36 checks fail on #917, 538137b6).
 
 **Initial focus goes to the first control, UNLESS a control in the card already
 has it.** React's `autoFocus` focuses during the commit, before the shell's

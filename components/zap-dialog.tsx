@@ -142,7 +142,7 @@ export function ZapDialog({
     <ModalShell
       onClose={onClose}
       label={`Zap ${zapTarget}`}
-      className="p-4 max-w-sm w-full"
+      className="p-4 [--modal-pad:1rem] max-w-sm w-full"
       dismissable={state !== 'busy'}
       closeButton
     >

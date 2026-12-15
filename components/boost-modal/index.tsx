@@ -8,7 +8,7 @@ import { sendBoost, pickRail, paidAny, payStampInvoice, SLOW_LEG_MS, type BoostR
 import { publishBoostNote, publishBoostNoteViaSite, resolvePublishRelays, recordLastRail, publishLiveChat, isLiveStreamId, noteNpubs, mintSummaryReceipt, receiptRefUrls, checkSignerLink, SignStoppedError, STAMP_FAILURE_TEXT, type QuotedZapReceipt, type SignerCheck, type SiteNoteState } from '@/lib/nostr';
 import { storage } from '@/lib/storage';
 import { useSharePicker } from './use-share-picker';
-import { boostFeedId, getErrorMessage, railAfterWalletChange, hasValueRecipients, itemFeedGuid, payableLeg, payableValue, playlistBoostContext, playsAsTracks, redirectLegs, retryableLegs, storedBoostLegs, randomId, unreachableWalletRelay } from '@/lib/util';
+import { boostFeedId, getErrorMessage, railAfterWalletChange, hasValueRecipients, itemFeedGuid, payableLeg, payableValue, playlistBoostContext, playsAsTracks, redirectLegs, retryableLegs, storedBoostLegs, randomId, trackSharePct, unreachableWalletRelay } from '@/lib/util';
 import { BRAND, noteBrandFor, resolveSenderName, type Brand } from '@/lib/brand';
 import { COMMUNITY_FEED_ORIGIN, COMMUNITY_FEED_PATH } from '@/lib/curated-playlists';
 import { fireConfetti, playBoostSound, primeBoostSound } from '@/lib/format';
@@ -28,10 +28,12 @@ import { SplitsPreview, LightningStatus } from './splits-preview';
 import { UnconfirmedLegs } from './unconfirmed-legs';
 import { useUnconfirmedLegs, type LegKey } from './use-unconfirmed-legs';
 import { DroppedPayees } from './dropped-payees';
-import { NowPayingRow, splitTargetLabel, useLiveTarget } from '../live-now-playing';
+import { splitTargetLabel, useLiveTarget } from '../live-now-playing';
+import { BoostTargetHeader, targetNoun, type BoostTargetInfo } from './boost-target';
+import { noteTrackArtist, useTrackArtist } from './track-artist';
 import { useActiveSplit } from './use-active-split';
 import type { LiveTarget } from '@/lib/v4v/live-value';
-import { fetchRemoteItemParent, isNotPlayed, livePlayedKey, livePlayedSnapshot } from '@/lib/live-played';
+import { fetchRemoteItemParent, isNotPlayed } from '@/lib/live-played';
 import { PublishStatus, signerCheckMessage, type PublishState } from './publish-status';
 import { ShareNostrPicker } from './share-nostr-picker';
 import { activeNostr } from '@/lib/nostr/signer';
@@ -77,26 +79,6 @@ function liveNoteSplit(
   if (!episodeGuid || t?.guid !== episodeGuid || !t.split?.value?.recipients?.length) return null;
   if (isNotPlayed({ ...t, showFeedGuid }, t.split)) return null;
   return t.split;
-}
-
-/**
- * Who made the track, for the note's `🎵` line — display only. Podcast Index
- * carries `author` on the FEED record, so neither a resolved window nor a live
- * block has it; the played list may already have asked, and otherwise this
- * asks `/api/remote-item`. Started when the boost is sent, so it runs while the
- * wallet pays; undefined on any miss.
- */
-async function noteTrackArtist(split: ValueTimeSplit, t: LiveTarget | null): Promise<string | undefined> {
-  if (split.artist) return split.artist;
-  if (t?.split === split) {
-    const key = livePlayedKey(t);
-    const row = livePlayedSnapshot(t.guid).find((p) => p.key === key);
-    if (row?.split.artist) return row.split.artist;
-  }
-  const feedGuid = split.remoteItem?.feedGuid;
-  const itemGuid = split.remoteItem?.itemGuid;
-  if (!feedGuid || !itemGuid) return undefined;
-  return (await fetchRemoteItemParent(feedGuid, itemGuid))?.artist;
 }
 
 /**
@@ -543,6 +525,32 @@ export function BoostModal(props: Props) {
   // target is not, so a tap landing here would pay the show while the modal was
   // a moment away from promising the artist.
   const resolvingSplit = !liveSplit && active.state === 'loading';
+
+  // WHO this boost pays, for the header — display only, from the same
+  // `trackSplit`, `primaryLeg` and `hostLeg` the legs go out with (./boost-target).
+  // A block is NAMED as a track only on evidence: a remote item guid, or a live
+  // block typed `music`; and on air, only one the boost note itself would name
+  // (`liveNoteSplit`, which drops host segments and the show's own block).
+  const trackArtist = useTrackArtist(trackSplit, liveTarget);
+  const trackPct = trackSplit ? trackSharePct(trackSplit.remotePercentage, hostRecipients.length > 0) : 0;
+  const blockType = liveSplit ? liveTarget?.blockType : undefined;
+  const named = !!trackSplit
+    && (!!trackSplit.remoteItem?.itemGuid || blockType === 'music')
+    && (!liveSplit || !!liveNoteSplit(liveTarget, episode?.guid, podcast.podcastGuid));
+  const target: BoostTargetInfo | null = trackSplit && trackPct > 0
+    ? {
+        split: trackSplit,
+        label: splitTargetLabel(trackSplit),
+        noun: targetNoun(trackSplit, named, blockType),
+        live: !!liveSplit,
+        artist: trackArtist,
+        artistPending: !trackArtist && !!trackSplit.remoteItem?.feedGuid && !!trackSplit.remoteItem?.itemGuid,
+        trackPct,
+        trackSats: sats > 0 && primaryLeg.payable ? primarySats : null,
+        hostSats: sats > 0 && showsHostLeg ? hostSats : null,
+        follows: !!liveSplit && !sentView,
+      }
+    : null;
 
   // Legs the Retry button may pay again. Read off the rendered results, which
   // mirror `sentRef.current` after every settle; `retryableLegs` is the one
@@ -1232,21 +1240,46 @@ export function BoostModal(props: Props) {
     // can't jitter the content width when the scrollbar pops in.
     <ModalShell
       onClose={onClose}
-      label={episode?.title ?? podcast.title}
+      label={target ? `Boost ${target.label}` : episode?.title ?? podcast.title}
       className="w-full max-w-xl [scrollbar-gutter:stable]"
       dismissable={!running && !legChecks.resending}
       closeButton
     >
 
+        {/* WHO this boost pays comes first. When it pays a track the show is
+            playing, the heading is the track (./boost-target): the sheet used
+            to head itself with the episode and name the track in a small row
+            under the form, and a listener paid a song while sure they had
+            boosted the show (2026-12-15). */}
         <div className="p-5 border-b border-bone/15">
-          <div className="stamp text-bolt border-bolt/60 mb-2">
-            {isShowBoost ? '⚡ BOOST SHOW' : '⚡ BOOST'}
-          </div>
-          <h3 className="font-display text-2xl leading-tight">
-            {episode?.title ?? podcast.title}
-          </h3>
-          {episode && (
-            <p className="text-xs text-muted mt-1">{podcast.title} · @ {Math.floor(positionSec)}s</p>
+          {target ? (
+            <BoostTargetHeader target={target} episodeTitle={episode?.title} showTitle={podcast.title} />
+          ) : (
+            <>
+              <div className="stamp text-bolt border-bolt/60 mb-2">
+                {isShowBoost ? '⚡ BOOST SHOW' : '⚡ BOOST'}
+              </div>
+              <h3 className="font-display text-2xl leading-tight">
+                {episode?.title ?? podcast.title}
+              </h3>
+              {episode && (
+                <p className="text-xs text-muted mt-1">{podcast.title} · @ {Math.floor(positionSec)}s</p>
+              )}
+              {/* Here and not under the form: they say who this boost pays. */}
+              {resolvingSplit && (
+                <p className="text-xs text-muted mt-2" role="status">
+                  ♪ A track is playing here — checking who this boost pays…
+                </p>
+              )}
+              {/* An unresolvable remote item is ordinary, not an error: Podcast
+                  Index hasn't crawled every album feed. Say that the show is
+                  being paid rather than leaving the user to assume the artist was. */}
+              {!liveSplit && active.state === 'unresolved' && (
+                <p className="text-xs text-muted mt-2">
+                  ♪ Couldn&rsquo;t look up the track playing here, so this boost pays {podcast.title}.
+                </p>
+              )}
+            </>
           )}
         </div>
 
@@ -1332,38 +1365,6 @@ export function BoostModal(props: Props) {
             noteNoun="A public note"
             brand={noteBrand}
           />
-          {/* The redirect, said out loud. A boost that silently pays someone
-              other than the act the user is listening to is the failure this
-              feature exists to prevent, and the modal is the last place to
-              catch it — so the target is named on the screen with the button
-              on it, with the share the show keeps. One row for both sources:
-              the badge says whether the target moves under the user (a live
-              block) or is fixed by the feed (a window). */}
-          {trackSplit && (
-            <NowPayingRow
-              badge={liveSplit ? '● LIVE' : '♪ TRACK'}
-              image={trackSplit.image}
-              label={splitTargetLabel(trackSplit)}
-              detail={
-                showsHostLeg
-                  ? `${primarySats} sat · ${hostSats} sat to ${podcast.title}`
-                  : `${primarySats} sat`
-              }
-            />
-          )}
-          {resolvingSplit && (
-            <div className="text-[11px] text-muted">
-              ♪ A track is playing — finding who to pay…
-            </div>
-          )}
-          {/* An unresolvable remote item is ordinary, not an error: Podcast
-              Index hasn't crawled every album feed. Say that the show is being
-              paid rather than leaving the user to assume the artist was. */}
-          {!liveSplit && active.state === 'unresolved' && (
-            <div className="text-[11px] text-muted">
-              ♪ Couldn&rsquo;t look up the track playing here — boosting {podcast.title} instead.
-            </div>
-          )}
           {/* Gated on the trimmed list, not on `payable`: an unpayable leg has
               no rows, and an empty card reads as a load that never finished.
               <DroppedPayees> below says what happened instead.

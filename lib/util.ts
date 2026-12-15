@@ -5064,6 +5064,105 @@ export function redirectLegs(args: {
 }
 
 /**
+ * What the now-playing screen's splits row says at one second of playback.
+ *
+ * - `show`       — no `<podcast:valueTimeSplit>` window is paying anyone else
+ *                  this second: the row lists the show's own block, as before.
+ * - `pending`    — a window covers this second and the resolved list is not in
+ *                  hand yet. The row holds its place; it never lists the show's
+ *                  recipients as the answer, because a boost pressed now pays
+ *                  the song once the list lands.
+ * - `unread`     — a window covers this second and the list could not be read.
+ *                  The boost modal asks again when it opens, so the row cannot
+ *                  say who that boost will pay; it lists the show and says so.
+ * - `unresolved` — the list was read and this window names nobody (Podcast
+ *                  Index has not crawled every album feed), or the episode has
+ *                  no ids to ask with (`askable`). A boost pays the show, so
+ *                  the row lists the show and says why.
+ * - `track`      — the song's block takes `trackPct` of a boost and the show's
+ *                  keeps `hostPct`; the row lists both, each under its share.
+ */
+export type SplitsShown =
+  | { kind: 'show' }
+  | { kind: 'pending' }
+  | { kind: 'unread' }
+  | { kind: 'unresolved' }
+  | { kind: 'track'; split: ValueTimeSplit; trackPct: number; hostPct: number };
+
+/**
+ * Who a boost pressed at `positionSec` pays, as the splits row shows it. Chad
+ * asked for the row to "change as the VTS changes" (2026-12-07), so it is asked
+ * on every second of playback and never frozen.
+ *
+ * **It is the boost modal's rule, copied, and it must stay that rule.** The row
+ * exists to say who the money goes to, so a row that disagrees with the payment
+ * is worse than no row. `useActiveSplit` (`components/boost-modal/`) decides the
+ * TRACK: the window must cover the second in `episode.valueTimeSplits` (the
+ * windows as the feed wrote them), with `positionSec > 0`, and then the same
+ * `splitAtPosition` over the RESOLVED list picks the split, which pays the song
+ * only when `hasValueRecipients`. `splitTrackAndHost` decides the SHARES: a
+ * non-finite `remotePercentage` is 100, a finite one is clamped to 0–100, and
+ * with no show recipients the song takes it all. A 0% window pays the show
+ * only, so the row shows the show. That hook freezes at open and is not a pure
+ * function, so it cannot share this; `check:vts` pins this one instead, with
+ * the windows of a real episode.
+ *
+ * `resolved` is three states on purpose: `undefined` while the read is still
+ * out, `null` when it failed, a list when it answered. `useResolvedSplits`
+ * returns `null` for the first two, and a row that took a read in flight for a
+ * failure would list the show for a moment each time an episode starts.
+ *
+ * `askable` is whether the episode can be asked at all: `useActiveSplit` asks
+ * `/api/value-splits` only with a `feedId` AND an `id`, and without them pays
+ * the show without asking. The read hook answers `null` there too, which is
+ * the FAILED state, and the row's "BOOST checks again" would then be a promise
+ * nothing keeps. So it is required, and a window nobody can ask is
+ * `unresolved`: the show, and why.
+ *
+ * `live` is a live item, whose "song" comes from the live-value watcher and not
+ * from a window (a live item has no timeline). The row keeps its old view
+ * there; this answers only for a recorded episode.
+ */
+export function splitsShownAt(args: {
+  windows: readonly { startTime: number; duration: number }[] | null | undefined;
+  resolved: readonly ValueTimeSplit[] | null | undefined;
+  hostHasRecipients: boolean;
+  positionSec: number;
+  askable: boolean;
+  live?: boolean;
+}): SplitsShown {
+  const { positionSec } = args;
+  if (args.live || !(positionSec > 0)) return { kind: 'show' };
+  if (!splitAtPosition(args.windows, positionSec)) return { kind: 'show' };
+  if (!args.askable) return { kind: 'unresolved' };
+  if (args.resolved === undefined) return { kind: 'pending' };
+  if (args.resolved === null) return { kind: 'unread' };
+  const split = splitAtPosition(args.resolved, positionSec);
+  if (!split || !hasValueRecipients(split.value)) return { kind: 'unresolved' };
+  const pct = trackSharePct(split.remotePercentage, args.hostHasRecipients);
+  if (pct <= 0) return { kind: 'show' };
+  return { kind: 'track', split, trackPct: pct, hostPct: 100 - pct };
+}
+
+/**
+ * The share of a boost, in percent, that a redirect sends to the track: the
+ * number the splits row prints and the boost sheet's header prints. One
+ * function, so the two surfaces a listener reads before paying cannot print
+ * two different numbers for one song (2026-12-15: a live boost sent 909 of 999
+ * sats to the song on air, and the listener thought they had boosted the show).
+ *
+ * `splitTrackAndHost`'s terms, as a percentage and not in sats: a non-finite
+ * `remotePercentage` is the whole redirect (the spec default), a finite one is
+ * clamped to 0–100, and with no show recipients the track takes it all, since
+ * nobody is left to take the rest. Display only: the legs are sized by
+ * `splitTrackAndHost`, never by this.
+ */
+export function trackSharePct(remotePercentage: number | undefined, hostHasRecipients: boolean): number {
+  if (!hostHasRecipients) return 100;
+  return Number.isFinite(remotePercentage) ? Math.min(100, Math.max(0, remotePercentage!)) : 100;
+}
+
+/**
  * What a boost note says about the TRACK a boost paid — its title and artist,
  * which `boostSentence` puts in the note's one sentence, and the track's NIP-73
  * identifiers — or `null` when it says nothing.

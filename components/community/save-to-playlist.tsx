@@ -506,7 +506,7 @@ export function SaveToPlaylistSheet({ target, onClose, onLate }: {
       onKeyDown={(e) => e.stopPropagation()}
       onPointerDown={(e) => e.stopPropagation()}
     >
-    <ModalShell onClose={onClose} label="Save to playlist" className="w-full max-w-md" closeButton clearsPlayer={false}>
+    <ModalShell onClose={onClose} label="Save to playlist" className="w-full max-w-md [--modal-pad:1rem]" closeButton clearsPlayer={false}>
       <div className="px-4 pt-4 pb-5">
         <h2 className="font-display text-xl">Save to playlist</h2>
         {'songs' in target ? (
