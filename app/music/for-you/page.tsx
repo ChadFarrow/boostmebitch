@@ -5,8 +5,8 @@ import { MusicForYou } from '@/components/new-lists';
 import { BRAND } from '@/lib/brand';
 
 export const metadata: Metadata = {
-  title: `Music for you — ${BRAND.displayName}`,
-  description: 'New albums from the artists you follow.',
+  title: `Music you follow — ${BRAND.displayName}`,
+  description: 'New albums from the artists you follow, and new tracks on the albums you saved.',
 };
 
 export default function Page() {

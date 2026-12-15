@@ -65,7 +65,7 @@ const PODCASTS_HOW = 'Favorite a show, and its new episodes show up here.';
 const FOR_YOU_HOW = 'Favorite an album, and its new tracks show up here. Follow an artist with ♡ ARTIST, and its new albums do too.';
 
 const PODCASTS_ORIGIN: ShowOrigin = { path: '/podcasts', label: 'podcasts' };
-const FOR_YOU_ORIGIN: ShowOrigin = { path: '/music/for-you', label: 'for you' };
+const FOR_YOU_ORIGIN: ShowOrigin = { path: '/music/for-you', label: 'following' };
 
 /** The state table above, for one page. */
 function useNewListState(page: NewPage) {
@@ -156,8 +156,9 @@ export function PodcastsPage() {
   const noShow = !state.feeds && !state.unresolvedShows && !state.checking && !state.degraded;
   return (
     <NewListFrame
-      // The switch's word, as on Music › For you (UI review, 2026-12-08).
-      title="for you"
+      // The switch's word, as on Music › Following (UI review, 2026-12-08;
+      // "For you" until 2026-12-14).
+      title="following"
       intro="New episodes from the shows you favorited. Kept on this device."
       phone="New episodes of your saved shows."
       how={PODCASTS_HOW}
@@ -183,7 +184,7 @@ export function MusicForYou() {
   const { openFeed, openNewEpisode } = useListHandoff(FOR_YOU_ORIGIN);
   return (
     <NewListFrame
-      title="for you"
+      title="following"
       intro="New tracks on the albums you saved, and new albums from the artists you follow. Kept on this device."
       phone="New from the music you saved."
       how={FOR_YOU_HOW}

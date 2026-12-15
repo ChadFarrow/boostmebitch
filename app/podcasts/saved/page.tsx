@@ -5,7 +5,7 @@ import { SavedPage } from '@/components/saved-page';
 import { BRAND } from '@/lib/brand';
 
 export const metadata: Metadata = {
-  title: `Saved podcasts — ${BRAND.displayName}`,
+  title: `Podcast library — ${BRAND.displayName}`,
   description: 'The shows and episodes you favorited, and the episodes on this device.',
 };
 
