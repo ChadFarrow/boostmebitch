@@ -73,7 +73,10 @@ const state = () => js(`(() => {
   if (!card || !x) return null;
   const a = document.activeElement;
   const r = x.getBoundingClientRect(), c = card.getBoundingClientRect();
-  const cs = getComputedStyle(x), ccs = getComputedStyle(card);
+  // The ring is drawn round the glyph span, not the 44px box.
+  const ringEl = x.querySelector('[data-modal-close-glyph]') ?? x;
+  const cs = getComputedStyle(ringEl), ccs = getComputedStyle(card);
+  const rr = ringEl.getBoundingClientRect();
   const ow = cs.outlineStyle === 'none' ? 0 : parseFloat(cs.outlineWidth) || 0;
   const off = parseFloat(cs.outlineOffset) || 0;
   const reach = off + ow; // how far the ring reaches outside the box
@@ -85,8 +88,8 @@ const state = () => js(`(() => {
     active: a === card ? 'card' : a === x ? 'x' : card.contains(a) ? 'inside' : 'outside',
     xFocusVisible: x.matches(':focus-visible'),
     ring: ow > 0,
-    ringInside: r.top - reach >= clip.top - 0.5 && r.right + reach <= clip.right + 0.5
-      && r.bottom + reach <= clip.bottom + 0.5 && r.left - reach >= clip.left - 0.5,
+    ringInside: rr.top - reach >= clip.top - 0.5 && rr.right + reach <= clip.right + 0.5
+      && rr.bottom + reach <= clip.bottom + 0.5 && rr.left - reach >= clip.left - 0.5,
     w: Math.round(r.width), h: Math.round(r.height),
   };
 })()`);
@@ -141,7 +144,8 @@ const geometry = () => js(`(() => {
   const n = (v) => Math.round(v * 10) / 10;
   return {
     w: n(r.width), h: n(r.height),
-    boxRight: n(r.right - contentRight), glyphRight: n(g.right - contentRight),
+    // The glyph's own box, inside the span's padding (the padding is where its ring goes).
+    boxRight: n(r.right - contentRight), glyphRight: n(g.right - parseFloat(getComputedStyle(glyph).paddingRight) - contentRight),
     centre: badge ? n(r.top + r.height / 2 - (badge.top + badge.height / 2)) : null,
   };
 })()`);

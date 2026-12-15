@@ -2306,8 +2306,9 @@ A sheet whose rows sit at `p-4` sets `[--modal-pad:1rem]` on the card (zap,
 save to playlist, sign in below `sm:`). In the corner (`top-0 right-0`) it sat
 20px right of the rows and 11px above the BOOST badge. A long badge on that row
 keeps `mr-5` free for the glyph (`boost-target.tsx`): it fits one line down to
-360px and wraps at 320 instead of running under the ×. Its ring is the global
-one again, 2px outside the box: the box no longer touches the card's clip edge.
+360px and wraps at 320 instead of running under the ×. Its keyboard ring goes
+round the glyph (the global ring's colour, width and offset, on the span), not
+the box: round the box it was a 44px square with the × in its right corner.
 
 **The × takes the first focus only after a KEY press** (Chad, iPhone,
 2026-12-15, twice). It was the first focusable control, so the shell focused it
