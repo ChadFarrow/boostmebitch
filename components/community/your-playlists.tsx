@@ -10,6 +10,12 @@
 // out of the Community section: that list is the newest 200, so an older
 // playlist of the visitor's would be missing here. The rows stay in Community
 // too, whose count line is a claim about that whole collection.
+//
+// Under the store's rows, the CURATED feeds that name the signed-in key as their
+// maker (`curated`, from the page: `<podcast:txt purpose="npub">`, read with the
+// track counts). Chad, 2026-12-14: the Nate Johnivan playlist, made by a script
+// in chadf-musicl-playlists rather than in this maker, is his, and belongs here.
+// No EDIT on them: their feed is made elsewhere.
 
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
@@ -19,7 +25,7 @@ import { useGuestKey } from '@/lib/community/use-guest-key';
 import { fetchCommunityPlaylists } from '@/lib/community/client';
 import type { CommunityPlaylistSummary } from '@/lib/community/rules';
 import { communityIdFromFeedUrl } from '@/lib/curated-playlists';
-import { communityPlaylistToPodcast } from '@/lib/util';
+import { communityPlaylistToPodcast, feedUrlKey } from '@/lib/util';
 import type { Podcast } from '@/lib/types';
 import { LocalDraftsList } from './local-drafts-list';
 
@@ -29,7 +35,20 @@ type Published =
   | { state: 'failed' }
   | { state: 'ok'; rows: CommunityPlaylistSummary[] };
 
-export function YourPlaylists({ onOpen }: { onOpen: (p: Podcast) => void }) {
+export function YourPlaylists({
+  onOpen,
+  curated = [],
+  curatedCounts = {},
+  curatedPending = false,
+}: {
+  onOpen: (p: Podcast) => void;
+  /** Curated rows whose feed names the signed-in key as its maker. */
+  curated?: readonly Podcast[];
+  /** Their track counts, by feed URL (the page's `counts`). */
+  curatedCounts?: Readonly<Record<string, number>>;
+  /** A curated row of the visitor's may still arrive: hold "No music playlists yet". */
+  curatedPending?: boolean;
+}) {
   const identity = useApp((s) => s.identity);
   const pubkey = identity?.pubkey ?? null;
   // The guest key's public half, read only: this page never makes one.
@@ -62,11 +81,16 @@ export function YourPlaylists({ onOpen }: { onOpen: (p: Podcast) => void }) {
   const onDraftRows = useCallback((n: number) => setDrafts(n), []);
 
   const rows = published.state === 'ok' ? published.rows : [];
-  const feeds = rows.map(communityPlaylistToPodcast);
-  const counts = new Map(rows.map((r) => [r.feedUrl, r.songCount]));
+  const stored = rows.map(communityPlaylistToPodcast);
+  // One row per feed: a curated feed the store also holds stays the store's row.
+  const storedKeys = new Set(stored.map((p) => feedUrlKey(p.url)));
+  const mine = curated.filter((p) => !storedKeys.has(feedUrlKey(p.url)));
+  const feeds = [...stored, ...mine];
+  const counts = new Map<string, number>(rows.map((r) => [r.feedUrl, r.songCount]));
+  for (const p of mine) if (p.url && curatedCounts[p.url] !== undefined) counts.set(p.url, curatedCounts[p.url]);
   // "Nothing yet" only once every read has answered: loading is not empty.
-  const settled = published.state === 'ok' || published.state === 'none';
-  const empty = settled && !rows.length && drafts === 0;
+  const settled = (published.state === 'ok' || published.state === 'none') && !curatedPending;
+  const empty = settled && !feeds.length && drafts === 0;
 
   return (
     <section className="mt-8" data-your-playlists>
@@ -90,7 +114,7 @@ export function YourPlaylists({ onOpen }: { onOpen: (p: Podcast) => void }) {
             feeds={feeds}
             selected={null}
             onSelect={onOpen}
-            // Rows from our own store: Podcast Index was not asked about them here.
+            // Rows from our own store, and curated rows: Podcast Index was not asked about them here.
             piUnasked
             action={(p) => {
               const id = communityIdFromFeedUrl(p.url);

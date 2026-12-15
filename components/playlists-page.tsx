@@ -27,7 +27,7 @@ import { YourPlaylists } from '@/components/community/your-playlists';
 import { NostrPlaylistRows } from '@/components/community/nostr-playlist-rows';
 import { NOSTR_PLAYLISTS_ON } from '@/lib/nostr-playlists-flag';
 import { BRAND } from '@/lib/brand';
-import { curatedSourceFor, groupCommunityRows, isPlaylistMedium } from '@/lib/util';
+import { curatedSourceFor, feedUrlKey, groupCommunityRows, isPlaylistMedium } from '@/lib/util';
 import type { Podcast } from '@/lib/types';
 
 /** Read by `<HomePage>`'s back control — see `showOrigin` in lib/store.ts. */
@@ -129,6 +129,15 @@ export function PlaylistsPage() {
    * not learn.
    */
   const [counts, setCounts] = useState<Record<string, number>>({});
+  /**
+   * feed URL -> the keys its `<podcast:txt purpose="npub">` names as its maker,
+   * from the same `/api/playlist-counts` answers as `counts`. A curated row that
+   * names the signed-in key is listed under "Your music playlists" too (Chad,
+   * 2026-12-14: the Nate Johnivan playlist, made by a script, is his).
+   */
+  const [makers, setMakers] = useState<Record<string, string[]>>({});
+  /** Count requests still out: "Your music playlists" says "none yet" only after them. */
+  const [countsOut, setCountsOut] = useState(0);
   const selectPodcast = useApp((s) => s.selectPodcast);
   const setShowOrigin = useApp((s) => s.setShowOrigin);
   const identity = useApp((s) => s.identity);
@@ -223,9 +232,12 @@ export function PlaylistsPage() {
       const fresh = urls.filter((u) => !asked.has(u));
       if (!fresh.length) return;
       for (const u of fresh) asked.add(u);
+      setCountsOut((n) => n + 1);
       void playlistTrackCounts(fresh).then((got) => {
-        if (!aliveRef.current || !Object.keys(got).length) return;
-        setCounts((prev) => ({ ...prev, ...got }));
+        if (!aliveRef.current) return;
+        setCountsOut((n) => n - 1);
+        if (Object.keys(got.counts).length) setCounts((prev) => ({ ...prev, ...got.counts }));
+        if (Object.keys(got.makers).length) setMakers((prev) => ({ ...prev, ...got.makers }));
       });
     });
   }, [countKey]);
@@ -243,6 +255,32 @@ export function PlaylistsPage() {
    * changes. Keyed by id, never by row, so the same playlist listed again under
    * the curated section (ChadF's publisher feed names some of them) gets the same stamp.
    */
+  /**
+   * The curated rows whose feed names the SIGNED-IN key as its maker (`makers`),
+   * once each by `feedUrlKey`. Only the account, never the guest key: a feed
+   * names a person's npub, and a browser key is nobody's. They stay in their own
+   * section too, as the store's rows stay in Community.
+   */
+  const pubkey = identity?.pubkey ?? null;
+  const curatedMine = useMemo(() => {
+    if (!pubkey) return [];
+    const seen = new Set<string>();
+    const out: Podcast[] = [];
+    for (const s of sections) {
+      for (const p of s.playlists ?? []) {
+        const key = feedUrlKey(p.url);
+        if (!p.url || !key || seen.has(key) || communityIdFromFeedUrl(p.url)) continue;
+        // Own keys only: a row URL such as `constructor` must not read Object.prototype.
+        if (!Object.hasOwn(makers, p.url) || !makers[p.url].includes(pubkey)) continue;
+        seen.add(key);
+        out.push(p);
+      }
+    }
+    return out;
+  }, [sections, makers, pubkey]);
+  // Signed in, a curated row of the visitor's may still arrive: a section or a count request is out.
+  const curatedPending = !!pubkey && (sections.some((s) => s.loading) || countsOut > 0);
+
   const communityState = sections[SECTIONS.findIndex((x) => x.url === COMMUNITY_COLLECTION_URL)];
   const [notInPi, setNotInPi] = useState<ReadonlySet<string>>(() => new Set());
   const ownKey = useMemo(
@@ -484,7 +522,9 @@ export function PlaylistsPage() {
 
       {/* The visitor's own playlists FIRST, then Community, then the curated list (Chad,
           2026-11-25). Nothing while the maker is off: nobody can have made one. */}
-      {COMMUNITY_PLAYLISTS_ON && <YourPlaylists onOpen={openPlaylist} />}
+      {COMMUNITY_PLAYLISTS_ON && (
+        <YourPlaylists onOpen={openPlaylist} curated={curatedMine} curatedCounts={counts} curatedPending={curatedPending} />
+      )}
 
       {/* Nostr-only playlists (kind 30333), read from the relays. Nothing while the
           switch is off: the deploy neither reads nor writes the kind. */}
