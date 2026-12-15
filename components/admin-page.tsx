@@ -10,8 +10,10 @@ import { AdminHidesList } from '@/components/admin-demu-generators';
 import { AdminTopHides } from '@/components/admin-top-hides';
 import { AdminClips } from '@/components/clips/admin-clips';
 import { CLIPS_ON } from '@/lib/clips-flag';
+import { AdminNostrPlaylists } from '@/components/community/admin-nostr-playlists';
+import { NOSTR_PLAYLISTS_ON } from '@/lib/nostr-playlists-flag';
 
-export type AdminTab = AdminPlaylistsView | 'demu' | 'new-music' | 'top' | 'clips';
+export type AdminTab = AdminPlaylistsView | 'demu' | 'new-music' | 'top' | 'clips' | 'nostr';
 
 const ALL_TABS: UnderlineTab<AdminTab>[] = [
   { id: 'playlists', label: 'Playlists' },
@@ -29,12 +31,14 @@ const DEMU_ONLY = ALL_TABS.filter((t) => isXTab(t.id));
 /** Listener clips (alpha only, `NEXT_PUBLIC_CLIPS=on`): a Clips tab right after Playlists. */
 const CLIPS_TAB: UnderlineTab<AdminTab> = { id: 'clips', label: 'Clips' };
 const withClips = (tabs: UnderlineTab<AdminTab>[]) => (CLIPS_ON ? [tabs[0]!, CLIPS_TAB, ...tabs.slice(1)] : tabs);
-const PLAYLISTS_TABS = withClips(ALL_TABS);
+/** Nostr-only playlists (`NEXT_PUBLIC_NOSTR_PLAYLISTS=on`): their moderation list, last. */
+const NOSTR_TAB: UnderlineTab<AdminTab> = { id: 'nostr', label: 'Nostr playlists' };
+const PLAYLISTS_TABS = NOSTR_PLAYLISTS_ON ? [...withClips(ALL_TABS), NOSTR_TAB] : withClips(ALL_TABS);
 const X_ONLY_TABS = withClips(DEMU_ONLY);
 
 /** The reads behind the tabs: Playlists, Banned and Not in PI share ONE signed GET; each red X list has its own. */
-type Source = 'playlists' | 'demu' | 'new-music' | 'top' | 'clips';
-const sourceOf = (t: AdminTab): Source => (isXTab(t) || t === 'clips' ? t : 'playlists');
+type Source = 'playlists' | 'demu' | 'new-music' | 'top' | 'clips' | 'nostr';
+const sourceOf = (t: AdminTab): Source => (isXTab(t) || t === 'clips' || t === 'nostr' ? t : 'playlists');
 
 /** The tab a URL hash names, if this page has it; else the first tab. */
 function tabOf(hash: string, tabs: UnderlineTab<AdminTab>[]): AdminTab {
@@ -112,12 +116,17 @@ export function AdminPage({ playlistsOn }: { playlistsOn: boolean }) {
       <>
         {opened.has('playlists') && playlistsOn && (
           <div hidden={sourceOf(active) !== 'playlists'}>
-            <AdminPlaylists view={isXTab(active) || active === 'clips' ? 'playlists' : active} />
+            <AdminPlaylists view={isXTab(active) || active === 'clips' || active === 'nostr' ? 'playlists' : active} />
           </div>
         )}
         {opened.has('clips') && CLIPS_ON && (
           <div hidden={active !== 'clips'}>
             <AdminClips />
+          </div>
+        )}
+        {opened.has('nostr') && NOSTR_PLAYLISTS_ON && playlistsOn && (
+          <div hidden={active !== 'nostr'}>
+            <AdminNostrPlaylists />
           </div>
         )}
         {opened.has('demu') && (

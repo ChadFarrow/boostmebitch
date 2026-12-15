@@ -136,7 +136,19 @@ export function readPlaylistParam(
 ): { guid: string; feedUrl?: undefined } | { feedUrl: string; guid?: undefined } | null {
   const v = value?.trim();
   if (!v) return null;
-  return /^https?:\/\//i.test(v) ? { feedUrl: v } : { guid: v };
+  // A Nostr-only playlist (kind 30333) is named by its `naddr1…`, read as a
+  // `feedUrl` so `loadPlaylistPage` takes it (lib/nostr/playlists.ts); as a
+  // `guid` it would go to Podcast Index, which has never heard of it.
+  return /^https?:\/\//i.test(v) || isNostrPlaylistRef(v) ? { feedUrl: v } : { guid: v };
+}
+
+/**
+ * True for a value that names a Nostr-only playlist (an `naddr1…`) rather than a
+ * feed URL or a guid. A prefix test only: the decode, and the check that the
+ * naddr is of the playlist kind, are `decodePlaylistNaddr`'s.
+ */
+export function isNostrPlaylistRef(value: string | null | undefined): boolean {
+  return typeof value === 'string' && /^naddr1[02-9ac-hj-np-z]{20,}$/.test(value.trim());
 }
 
 /**
@@ -5689,7 +5701,9 @@ export function showShareUrl(
   if (typeof window === 'undefined') return null;
   const podcastGuid = show?.podcastGuid;
   if (!podcastGuid) {
-    const feedUrl = show && !episodeGuid && isPlaylistMedium(show) ? httpUrl(show.url) : null;
+    // A Nostr-only playlist is shared by its naddr, which is its `url`.
+    const naddr = show && !episodeGuid && isPlaylistMedium(show) && isNostrPlaylistRef(show.url) ? show.url!.trim() : null;
+    const feedUrl = naddr ?? (show && !episodeGuid && isPlaylistMedium(show) ? httpUrl(show.url) : null);
     if (!feedUrl) return null;
     const url = new URL('/', window.location.origin);
     url.searchParams.set('playlist', feedUrl);
@@ -5890,6 +5904,17 @@ export function ownFeedId(
     if (container.podcastGuid && episode.podcastGuid && container.podcastGuid !== episode.podcastGuid) return 0;
   }
   return id;
+}
+
+/**
+ * The boostagram's `url`: the feed the boost was heard on. A Nostr-only
+ * playlist has NO feed — its `url` is an `naddr1…` (lib/nostr/playlists.ts) —
+ * so it sends none: the field is an RSS address to every receiver that reads
+ * it (Helipad, the aggregators), and an naddr there is a string no feed reader
+ * can open. Every boostagram builder reads the field through this.
+ */
+export function boostagramFeedUrl(podcast: Pick<Podcast, 'url'>): string | undefined {
+  return isNostrPlaylistRef(podcast.url) ? undefined : podcast.url;
 }
 
 /**

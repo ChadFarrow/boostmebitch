@@ -46,7 +46,7 @@ import { createBoundedCache } from '@/lib/bounded-cache';
 // resolveSenderName lives in lib/brand.ts, NOT in the boost modal that owns the
 // "From" field — importing it from `components/` here would invert the v4v
 // swap-out boundary and pull a 'use client' React module into the engine.
-import { boostFeedId, getErrorMessage, hasValueRecipients, payableValue, splitAtPosition, showStorageKey, randomId, streamAction } from '@/lib/util';
+import { boostagramFeedUrl, boostFeedId, getErrorMessage, hasValueRecipients, payableValue, splitAtPosition, showStorageKey, randomId, streamAction } from '@/lib/util';
 import { BRAND, resolveSenderName } from '@/lib/brand';
 import { isLiveStreamId } from '@/lib/nostr/live-streams';
 import { canSignUnattended } from '@/lib/nostr/signer';
@@ -941,7 +941,7 @@ function buildBoostagram(
     app_version: '0.1.0',
     podcast: podcast.title,
     feedID: boostFeedId(podcast, episode),
-    url: podcast.url,
+    url: boostagramFeedUrl(podcast),
     ts: Math.max(0, Math.floor(atPositionSec)),
     value_msat_total: sats * 1000,
     action: actionFor(c, bucket),

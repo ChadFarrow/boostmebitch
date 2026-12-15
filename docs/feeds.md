@@ -536,6 +536,80 @@ StableKraft runs a nightly GitHub Actions job that re-fetches every playlist and
 
 **A playlist's own RSS address is copied by the RSS tile beside SHARE** (`CopyRssButton`, in `components/lists/episode-list.tsx`; Chad, 2026-11-18: "i need to show the rss link for the v4vmusic music playlist"). For every playlist medium, on any host, in Podcast Index or not, on every deploy: it is what a listener takes to another app. Until 2026-12-04 a v4vmusic or kolomona playlist had no SHARE link here (no Podcast Index guid), so the tile was the only way to hand it on. From 2026-11-18 the address was also written out under the title with its own COPY (`<FeedAddress>`), and on beta a second RSS tile copied the same string for hosted playlists; on 2026-11-25 Chad asked for one control, the tile, on every playlist. The URL goes through `httpUrl`, because a `?playlist=` link supplies the string. Two pins: `check:playlistrss` reads the source with no server (every read of a playlist's feed URL in `components/lists/` is listed, and the tile's only gate is the medium), so `checks.sh` catches it; `e2e:playlistrss` drives the rendered page.
 
+## Nostr-only playlists (kind 30333, alpha)
+
+A playlist made on BMB that lives ONLY on relays: no database row, no feed route, no Podcast Index
+entry, no RSS app sees it (accepted). Behind `NEXT_PUBLIC_NOSTR_PLAYLISTS=on`; **off means the deploy
+neither reads nor writes the kind**, so a `?playlist=naddr1…` link falls back to browse and asks no
+relay. The design is `docs/superpowers/specs/2026-12-14-nostr-only-playlists-design.md`.
+
+- **The wire format and every read rule are one import-free leaf, `lib/nostr/playlist-event.ts`,
+  pinned by `check:nostrplaylist`.** Any app can publish the kind, so the reader re-does every
+  write-time check: a secret in the text refuses the playlist, a non-http image is dropped, at most
+  `MAX_PLAYLIST_REFS` (5000) `i` tags are read, a pair the batch route would refuse
+  (`songIdsFit`) is dropped before the request so no row is forever `could-not-ask`.
+- **A Nostr playlist is a `Podcast` whose `url` is its `naddr1…`** (`nostrPlaylistPodcast`, a
+  negative id, `isPreview`, no `podcastGuid`, no `value`). `loadPlaylistPage` branches on the
+  prefix (`isNostrPlaylistRef`) and builds the page in the browser through
+  `/api/episode-by-guid/batch`, in `/api/playlist`'s own response shape, so `<EpisodeList>`, the
+  `?playlist=` restore, shuffle and downloads take it unchanged. `readPlaylistParam` reads an naddr
+  as a `feedUrl`, never as a guid (which would go to Podcast Index).
+- **A link that opens nothing says why** (`data-testid=nostr-playlist-link` on `/`): deleted, not
+  on the relays, or the relays did not answer, with RETRY. Only a read where every relay answered
+  may say "not found" (`collectEventsDetailed.complete`).
+- **A boostagram's `url` is an RSS address to every receiver, so a Nostr playlist sends none**
+  (`boostagramFeedUrl`, `lib/util.ts`; docs/money-boosts.md). Whose value block pays a row is
+  unchanged: the song's own.
+- **Writes (`lib/nostr/playlists.ts`) go only through `signAndPublish` + `assertPublished`, to
+  `resolvePublishRelays`.** The maker offers NOSTR ONLY to a signed-in account (never the guest key).
+  **On a deploy with no store (`storeOff`) a new playlist cannot get a feed, so the choice is not
+  shown and PUBLISH goes to Nostr only**, and the note says so: "stays on this device" there was
+  false, and the default "RSS feed and Nostr" was refused at PUBLISH (pinned in `e2e:nostrmaker`).
+  Its SAVE re-reads the address first (`saveNostrPlaylist`): a read where any relay stayed silent
+  refuses (`PlaylistUnreadableError`, nothing signed), and a newest version other than the one the
+  form was loaded from refuses with that version named (`PlaylistChangedError`); the form keeps the
+  edits and a second SAVE replaces it. A draft past the event budget is refused before the signer
+  is asked (`nostrDraftFits`). DELETE is a tombstone (`['deleted','1']`) then a kind 5 naming the
+  address. An edit's draft slot is `nostr-<d>` (a slot holds no `:`); its base is
+  `nostr:<created_at>:<id>` in `expectedUpdatedAt`.
+- **An account's RSS playlist also goes to Nostr** (Chad, 2026-12-14: "Any new ones do both and
+  when a user changes a current one it now goes to Nostr also"). After the row is saved, the maker
+  sends a copy (`mirrorPlaylist`): `d` = the row's id, `['r', <feed URL>]` points at the feed, and
+  the text is what the server STORED (masked on Buddy), never the form. **The row is the source of
+  truth**: each SAVE replaces the copy, and a change made to the copy in another app is
+  overwritten (the edit form says so). The copy runs in its own try and never turns a saved
+  playlist into an error: it says "The Nostr copy was not sent" with RETRY. Past the event budget
+  there is no copy, and an older copy is deleted, with a plain line. The RSS DELETE also deletes
+  the copy when one is on the relays. **A guest-key playlist gets no copy** (Chad, 2026-12-14:
+  "Keep rss only").
+- **A copy's naddr link opens its FEED, never the copy's own songs** (`loadNostrPlaylistPage`; a
+  moderator's hide of the copy's address still applies first). The row is the authority, so an
+  admin DELETE or ban that closes the feed closes the copy's link too; without this the link kept
+  playing a deleted or banned playlist (security review of #912). Pinned in `e2e:nostrmod`.
+- **`/playlists` lists them from the relays (`<NostrPlaylistRows>`), with no database**: Featured,
+  Yours (EDIT by naddr), People you follow (the kind 3), Everyone; each address once, in that
+  order. People you follow loads before the moderation list and drops a hidden playlist or a
+  banned maker once that list reads `ok`; Yours keeps the maker's own. `scanNostrPlaylists` keeps the newest version per address, asks the makers' kind 5 in
+  batched `#a` REQs, and leaves out a copy (it carries `r`: its RSS row lists it). A scan that a
+  relay left unanswered says the list can be short, with RETRY, and never "none". The find box
+  filters the titles and makers those rows returned (no relay search); a pasted naddr offers OPEN.
+- **Moderation is a read filter, signed by a moderator's own key on `/admin › Nostr playlists`**:
+  one kind 30078 per moderator at `d` `boostmebitch:playlist-moderation` (Buddy also reads
+  `boostmebuddy:playlist-moderation`, and writes it), with `p` = a banned maker, `a` = a hidden
+  playlist, `['a', addr, '', 'featured']` = featured. A reader unions every moderator's list and
+  checks each event's own pubkey. `readModeration` is `ok` only when every relay reached answered;
+  Featured and Everyone wait for it, and a list that cannot be read says so with RETRY. **`PLAYLIST_MODERATOR_PUBKEYS` is Chad's
+  key alone** (as `ADMIN_NPUBS`; Chad, 2026-12-01: "admin is just me"). With an empty list it asks
+  no relay, and Everyone says it waits for a moderator. A change is read-merge-publish on the moderator's own list and refuses on an incomplete read
+  ("Nothing was changed"). A hidden playlist's link says "hidden on this site"; a degraded read
+  shows it (the link was shared on purpose). `NEXT_PUBLIC_PLAYLIST_MODERATORS_TEST` adds test keys
+  on a dev server only (`moderatorsFrom` ignores it when `NODE_ENV` is `production`).
+- **Buddy masks a Nostr playlist when it SHOWS one** (`maskForBrand`: title, description, maker,
+  with `cleanText`): rows, the player header. The cached read (`fetchNostrPlaylist`) stays raw, so
+  the maker's edit form never publishes the asterisks.
+- Pins: `check:nostrplaylist`, `e2e:nostrplaylist` (and `-- --off`), `e2e:nostrmaker` (and
+  `-- --both`, `-- --off`), `e2e:nostrmod` (and `-- --shipped`, `-- --buddy`).
+
 ## Clips — listener clips of a podcast episode (alpha only)
 
 Chad, 2026-12-12: a Podverse-style clipper. The design is `docs/superpowers/specs/2026-12-12-clips-design.md`; the screens are in docs/ui.md, "Clips".
