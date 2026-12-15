@@ -8,7 +8,8 @@ import { sendBoost, pickRail, paidAny, payStampInvoice, SLOW_LEG_MS, type BoostR
 import { publishBoostNote, publishBoostNoteViaSite, resolvePublishRelays, recordLastRail, publishLiveChat, isLiveStreamId, noteNpubs, mintSummaryReceipt, receiptRefUrls, checkSignerLink, SignStoppedError, STAMP_FAILURE_TEXT, type QuotedZapReceipt, type SignerCheck, type SiteNoteState } from '@/lib/nostr';
 import { storage } from '@/lib/storage';
 import { useSharePicker } from './use-share-picker';
-import { boostFeedId, getErrorMessage, railAfterWalletChange, hasValueRecipients, itemFeedGuid, payableLeg, payableValue, playlistBoostContext, playsAsTracks, redirectLegs, retryableLegs, storedBoostLegs, randomId, unreachableWalletRelay } from '@/lib/util';
+import { useWalletFirst } from './use-wallet-first';
+import { boostagramFeedUrl, boostFeedId, getErrorMessage, railAfterWalletChange, hasValueRecipients, itemFeedGuid, payableLeg, payableValue, playlistBoostContext, playsAsTracks, redirectLegs, retryableLegs, storedBoostLegs, randomId, trackSharePct, unreachableWalletRelay } from '@/lib/util';
 import { BRAND, noteBrandFor, resolveSenderName, type Brand } from '@/lib/brand';
 import { COMMUNITY_FEED_ORIGIN, COMMUNITY_FEED_PATH } from '@/lib/curated-playlists';
 import { fireConfetti, playBoostSound, primeBoostSound } from '@/lib/format';
@@ -23,15 +24,18 @@ import { gifWireUrl, type GifPick } from '@/lib/gifs/pick';
 import type { MentionNpub } from '@/lib/nostr/mention-tags';
 import type { Nip73Refs } from '@/lib/nostr';
 import { SenderName } from './sender-name';
+import { boostDraftKey, clearBoostDraft, readBoostDraft, saveBoostDraft, type BoostDraft } from './draft';
 import { useReplyAddress } from './use-reply-address';
 import { SplitsPreview, LightningStatus } from './splits-preview';
 import { UnconfirmedLegs } from './unconfirmed-legs';
 import { useUnconfirmedLegs, type LegKey } from './use-unconfirmed-legs';
 import { DroppedPayees } from './dropped-payees';
-import { NowPayingRow, splitTargetLabel, useLiveTarget } from '../live-now-playing';
+import { splitTargetLabel, useLiveTarget } from '../live-now-playing';
+import { BoostTargetHeader, targetNoun, type BoostTargetInfo } from './boost-target';
+import { noteTrackArtist, useTrackArtist } from './track-artist';
 import { useActiveSplit } from './use-active-split';
 import type { LiveTarget } from '@/lib/v4v/live-value';
-import { fetchRemoteItemParent, isNotPlayed, livePlayedKey, livePlayedSnapshot } from '@/lib/live-played';
+import { fetchRemoteItemParent, isNotPlayed } from '@/lib/live-played';
 import { PublishStatus, signerCheckMessage, type PublishState } from './publish-status';
 import { ShareNostrPicker } from './share-nostr-picker';
 import { activeNostr } from '@/lib/nostr/signer';
@@ -77,26 +81,6 @@ function liveNoteSplit(
   if (!episodeGuid || t?.guid !== episodeGuid || !t.split?.value?.recipients?.length) return null;
   if (isNotPlayed({ ...t, showFeedGuid }, t.split)) return null;
   return t.split;
-}
-
-/**
- * Who made the track, for the note's `🎵` line — display only. Podcast Index
- * carries `author` on the FEED record, so neither a resolved window nor a live
- * block has it; the played list may already have asked, and otherwise this
- * asks `/api/remote-item`. Started when the boost is sent, so it runs while the
- * wallet pays; undefined on any miss.
- */
-async function noteTrackArtist(split: ValueTimeSplit, t: LiveTarget | null): Promise<string | undefined> {
-  if (split.artist) return split.artist;
-  if (t?.split === split) {
-    const key = livePlayedKey(t);
-    const row = livePlayedSnapshot(t.guid).find((p) => p.key === key);
-    if (row?.split.artist) return row.split.artist;
-  }
-  const feedGuid = split.remoteItem?.feedGuid;
-  const itemGuid = split.remoteItem?.itemGuid;
-  if (!feedGuid || !itemGuid) return undefined;
-  return (await fetchRemoteItemParent(feedGuid, itemGuid))?.artist;
 }
 
 /**
@@ -169,6 +153,23 @@ interface SentBoost {
    * the SAME note and never pays a second stamp.
    */
   siteNote: SiteNoteState<Event>;
+  /**
+   * The typed boostagram this boost carries, and the item and account it was
+   * kept under (./draft.ts). Every press that sends — SEND, RETRY, a one-leg
+   * RETRY — clears it, and `settleDraft` puts it back only while no leg is
+   * `ok` or `?`. On the boost, not in the component, because HIDE unmounts the
+   * sheet while the legs still go out.
+   */
+  draft: { key: string; npub: string | null; value: BoostDraft };
+}
+
+/** One rule for every send path: a leg that is `ok` or `?` (the wallet may have
+ *  paid it) means the text went out, so no copy stays to send twice; while
+ *  every leg failed with a definite answer, the text is offered again. */
+function settleDraft(sent: SentBoost) {
+  const out = [...sent.collected, ...sent.hostCollected].some((r) => r && (r.ok || r.indeterminate));
+  if (out) clearBoostDraft(sent.draft.key);
+  else saveBoostDraft(sent.draft.key, sent.draft.npub, sent.draft.value);
 }
 
 interface Props {
@@ -224,16 +225,29 @@ export function BoostModal(props: Props) {
   // the owner's choice for a boost nobody has set (dd98f78), so a default is
   // opt-in and this surface's own — never boost-all's per-track number.
   const [sats, setSats] = useState(() => readAmountDefault('boost') ?? 0);
-  const [msg, setMsg] = useState('');
+  // A boostagram typed and not sent comes back when the sheet opens again for
+  // the same item, signed in as the same account (./draft.ts; HIG check,
+  // finding 3). Read once, at mount, from the PROPS: the item the sheet was
+  // opened for.
+  //
+  // After the press the key follows `sentView`, never the props: on a live
+  // show the props move with every song while the legs settle (#551), and a
+  // clear on the NEW item's key left the paid text under the old one, where
+  // the next open showed it ready to send twice. Before the press `podcast`
+  // and `episode` ARE the props.
+  const draftKey = boostDraftKey(podcast.id, episode?.id);
+  const draftNpub = identity?.npub ?? null;
+  const [initialDraft] = useState(() => readBoostDraft(draftKey, draftNpub));
+  const [msg, setMsg] = useState(initialDraft?.msg ?? '');
   // People the sender @mentioned. Kept beside `msg` rather than inside it: the
   // text carries a readable "@alice" and this carries the identity, because the
   // same string becomes the boostagram TLV message and the LNURL comment, where
   // a 63-character npub would be truncated mid-bech32 with nothing reporting it.
-  const [mentions, setMentions] = useState<MentionNpub[]>([]);
+  const [mentions, setMentions] = useState<MentionNpub[]>(initialDraft?.mentions ?? []);
   // The picked GIF, from either source (`BRAND.gifSource`). Kept beside `msg`,
   // not inside it: the URL is appended at send time (`withGif`), so the box
   // shows only the user's words and the GIF can be removed without editing them.
-  const [gifPick, setGifPick] = useState<GifPick | null>(null);
+  const [gifPick, setGifPick] = useState<GifPick | null>(initialDraft?.gifPick ?? null);
   const gifUrl = gifPick ? gifWireUrl(gifPick) : null;
   // The GIF URL spends the same keysend budget the words do — see
   // BOOSTAGRAM_MAX for why that budget is 250 and not more.
@@ -246,6 +260,8 @@ export function BoostModal(props: Props) {
   const [name, setName] = useState('');
   const setWalletOpen = useApp((s) => s.setWalletOpen);
   const [rail, setRail] = useState<Rail | null>(null);
+  // No wallet: the wallet modal opens on top, once (see the hook).
+  useWalletFirst();
   // ONE balance read for the whole modal, feeding both the footer balance and
   // the relay notice under the picker — see <BoostModalBalance>.
   const wallet = useWalletBalance(rail);
@@ -293,6 +309,30 @@ export function BoostModal(props: Props) {
   const [sendErr, setSendErr] = useState<string | null>(null);
   const [hostErr, setHostErr] = useState<string | null>(null);
   const [paymentDone, setPaymentDone] = useState(false);
+
+  // The draft follows the box until the press. `go()` clears it there and puts
+  // it back only when no leg went out (./draft.ts); this effect stops saving
+  // once `sentView` is set, and clears again on a paid leg (a RETRY or a
+  // resend). `results` is sparse while legs settle, so each entry is checked
+  // for presence.
+  const paidSome = results.some((r) => !!r?.ok && r.sats > 0) || hostResults.some((r) => !!r?.ok && r.sats > 0);
+  // ONE copy of the text at a time. When the key moves while the sheet is open
+  // (a live show's props change with the song before the press), the copy
+  // under the old key goes: else a later open of that item would offer text
+  // the person has since sent.
+  const lastDraftKey = useRef(draftKey);
+  useEffect(() => {
+    if (lastDraftKey.current !== draftKey) {
+      clearBoostDraft(lastDraftKey.current);
+      lastDraftKey.current = draftKey;
+    }
+    if (paidSome) {
+      clearBoostDraft(draftKey);
+      return;
+    }
+    if (sentView) return;
+    saveBoostDraft(draftKey, draftNpub, { msg, mentions, gifPick });
+  }, [draftKey, draftNpub, msg, mentions, gifPick, sentView, paidSome]);
   // The boost as sent — see SentBoost. A ref, not state: nothing renders from
   // it, and the retry mutates its results in place between awaits.
   const sentRef = useRef<SentBoost | null>(null);
@@ -340,6 +380,9 @@ export function BoostModal(props: Props) {
       sent.collected = sent.collected.map((old, k) => (k === i ? next : old));
       setResults(sent.collected);
     }
+    // A check can turn the last `?` into a definite failure (the text is
+    // offered again) and a resend can pay (it goes).
+    settleDraft(sent);
     if (!next.ok) return;
     // The note may still be to come, and the check `go()` started may be minutes
     // old — as in `retryFailed`.
@@ -543,6 +586,32 @@ export function BoostModal(props: Props) {
   // target is not, so a tap landing here would pay the show while the modal was
   // a moment away from promising the artist.
   const resolvingSplit = !liveSplit && active.state === 'loading';
+
+  // WHO this boost pays, for the header — display only, from the same
+  // `trackSplit`, `primaryLeg` and `hostLeg` the legs go out with (./boost-target).
+  // A block is NAMED as a track only on evidence: a remote item guid, or a live
+  // block typed `music`; and on air, only one the boost note itself would name
+  // (`liveNoteSplit`, which drops host segments and the show's own block).
+  const trackArtist = useTrackArtist(trackSplit, liveTarget);
+  const trackPct = trackSplit ? trackSharePct(trackSplit.remotePercentage, hostRecipients.length > 0) : 0;
+  const blockType = liveSplit ? liveTarget?.blockType : undefined;
+  const named = !!trackSplit
+    && (!!trackSplit.remoteItem?.itemGuid || blockType === 'music')
+    && (!liveSplit || !!liveNoteSplit(liveTarget, episode?.guid, podcast.podcastGuid));
+  const target: BoostTargetInfo | null = trackSplit && trackPct > 0
+    ? {
+        split: trackSplit,
+        label: splitTargetLabel(trackSplit),
+        noun: targetNoun(trackSplit, named, blockType),
+        live: !!liveSplit,
+        artist: trackArtist,
+        artistPending: !trackArtist && !!trackSplit.remoteItem?.feedGuid && !!trackSplit.remoteItem?.itemGuid,
+        trackPct,
+        trackSats: sats > 0 && primaryLeg.payable ? primarySats : null,
+        hostSats: sats > 0 && showsHostLeg ? hostSats : null,
+        follows: !!liveSplit && !sentView,
+      }
+    : null;
 
   // Legs the Retry button may pay again. Read off the rendered results, which
   // mirror `sentRef.current` after every settle; `retryableLegs` is the one
@@ -818,7 +887,7 @@ export function BoostModal(props: Props) {
       app_version: '0.1.0',
       podcast: podcast.title,
       feedID: boostFeedId(podcast, episode),
-      url: podcast.url,
+      url: boostagramFeedUrl(podcast),
       ts: episode ? Math.floor(positionSec) : 0,
       value_msat_total: sats * 1000,
       message: boostMsg || undefined,
@@ -931,8 +1000,16 @@ export function BoostModal(props: Props) {
       // rail touches the signer, so nothing it does can reach a leg.
       signerCheck: maySignAsSelf ? checkSignerLink() : null,
       siteNote: {},
+      draft: { key: draftKey, npub: draftNpub, value: { msg, mentions, gifPick } },
     };
     sentRef.current = sent;
+    // The typed draft goes AT THE PRESS, here in the send path, not in a render
+    // effect: HIDE (or a live hand-over) unmounts the sheet while the legs are
+    // still going out, and this function runs on after it. A draft left behind
+    // came back beside an armed SEND on the next open, so one tap paid every
+    // recipient again and posted a second note. `settleDraft` puts it back
+    // only if nothing went out (./draft.ts).
+    clearBoostDraft(sent.draft.key);
     // Before the first await, from the same render the legs were built from.
     setSentView({ episode, podcast, positionSec, liveTarget });
 
@@ -994,12 +1071,14 @@ export function BoostModal(props: Props) {
           // Nothing was sent, so there is nothing to hold: the next press
           // follows the props and the on-air block again (#551).
           setSentView(null);
+          settleDraft(sent);
           return;
         }
       }
     }
     startHost();
     await hostRun;
+    settleDraft(sent);
 
     setPaymentDone(true);
     setRunning(false);
@@ -1030,6 +1109,9 @@ export function BoostModal(props: Props) {
     const hostIdx = sent.hostValue ? retryableLegs(sent.hostCollected) : [];
     if (primaryIdx.length === 0 && hostIdx.length === 0) return;
     primeBoostSound({ appIsPlaying: useApp.getState().isPlaying });
+    // A retry sends the same text: the draft goes at this press too, as in
+    // `go()`, because HIDE shows again and unmounts the sheet mid-retry.
+    clearBoostDraft(sent.draft.key);
     setSendErr(null);
     // Nothing paid the first time, so the note is still to come — and the check
     // `go()` started may be minutes old. A fresh one, for the same reason as
@@ -1079,6 +1161,7 @@ export function BoostModal(props: Props) {
       // and keeps its old result, still retryable.
       setSendErr(getErrorMessage(e, 'retry failed'));
     }
+    settleDraft(sent);
     setRunning(false);
     const finished = finishBoost(sent, { celebrate: paidAny(retried), rail });
     // A retried leg the wallet did not answer is a `?` like any other.
@@ -1232,21 +1315,46 @@ export function BoostModal(props: Props) {
     // can't jitter the content width when the scrollbar pops in.
     <ModalShell
       onClose={onClose}
-      label={episode?.title ?? podcast.title}
+      label={target ? `Boost ${target.label}` : episode?.title ?? podcast.title}
       className="w-full max-w-xl [scrollbar-gutter:stable]"
       dismissable={!running && !legChecks.resending}
       closeButton
     >
 
+        {/* WHO this boost pays comes first. When it pays a track the show is
+            playing, the heading is the track (./boost-target): the sheet used
+            to head itself with the episode and name the track in a small row
+            under the form, and a listener paid a song while sure they had
+            boosted the show (2026-12-15). */}
         <div className="p-5 border-b border-bone/15">
-          <div className="stamp text-bolt border-bolt/60 mb-2">
-            {isShowBoost ? '⚡ BOOST SHOW' : '⚡ BOOST'}
-          </div>
-          <h3 className="font-display text-2xl leading-tight">
-            {episode?.title ?? podcast.title}
-          </h3>
-          {episode && (
-            <p className="text-xs text-muted mt-1">{podcast.title} · @ {Math.floor(positionSec)}s</p>
+          {target ? (
+            <BoostTargetHeader target={target} episodeTitle={episode?.title} showTitle={podcast.title} />
+          ) : (
+            <>
+              <div className="stamp text-bolt border-bolt/60 mb-2">
+                {isShowBoost ? '⚡ BOOST SHOW' : '⚡ BOOST'}
+              </div>
+              <h3 className="font-display text-2xl leading-tight">
+                {episode?.title ?? podcast.title}
+              </h3>
+              {episode && (
+                <p className="text-xs text-muted mt-1">{podcast.title} · @ {Math.floor(positionSec)}s</p>
+              )}
+              {/* Here and not under the form: they say who this boost pays. */}
+              {resolvingSplit && (
+                <p className="text-xs text-muted mt-2" role="status">
+                  ♪ A track is playing here — checking who this boost pays…
+                </p>
+              )}
+              {/* An unresolvable remote item is ordinary, not an error: Podcast
+                  Index hasn't crawled every album feed. Say that the show is
+                  being paid rather than leaving the user to assume the artist was. */}
+              {!liveSplit && active.state === 'unresolved' && (
+                <p className="text-xs text-muted mt-2">
+                  ♪ Couldn&rsquo;t look up the track playing here, so this boost pays {podcast.title}.
+                </p>
+              )}
+            </>
           )}
         </div>
 
@@ -1332,38 +1440,6 @@ export function BoostModal(props: Props) {
             noteNoun="A public note"
             brand={noteBrand}
           />
-          {/* The redirect, said out loud. A boost that silently pays someone
-              other than the act the user is listening to is the failure this
-              feature exists to prevent, and the modal is the last place to
-              catch it — so the target is named on the screen with the button
-              on it, with the share the show keeps. One row for both sources:
-              the badge says whether the target moves under the user (a live
-              block) or is fixed by the feed (a window). */}
-          {trackSplit && (
-            <NowPayingRow
-              badge={liveSplit ? '● LIVE' : '♪ TRACK'}
-              image={trackSplit.image}
-              label={splitTargetLabel(trackSplit)}
-              detail={
-                showsHostLeg
-                  ? `${primarySats} sat · ${hostSats} sat to ${podcast.title}`
-                  : `${primarySats} sat`
-              }
-            />
-          )}
-          {resolvingSplit && (
-            <div className="text-[11px] text-muted">
-              ♪ A track is playing — finding who to pay…
-            </div>
-          )}
-          {/* An unresolvable remote item is ordinary, not an error: Podcast
-              Index hasn't crawled every album feed. Say that the show is being
-              paid rather than leaving the user to assume the artist was. */}
-          {!liveSplit && active.state === 'unresolved' && (
-            <div className="text-[11px] text-muted">
-              ♪ Couldn&rsquo;t look up the track playing here — boosting {podcast.title} instead.
-            </div>
-          )}
           {/* Gated on the trimmed list, not on `payable`: an unpayable leg has
               no rows, and an empty card reads as a load that never finished.
               <DroppedPayees> below says what happened instead.
@@ -1439,6 +1515,10 @@ export function BoostModal(props: Props) {
                   // Inside the tap, like BOOST: the chime after a resend that
                   // pays plays past the gesture's activation window on iOS.
                   primeBoostSound({ appIsPlaying: useApp.getState().isPlaying });
+                  // The same text goes out again: no copy may wait for a
+                  // second press while this leg is in flight.
+                  const s = sentRef.current;
+                  if (s) clearBoostDraft(s.draft.key);
                   legChecks.resend(key);
                 }}
               />

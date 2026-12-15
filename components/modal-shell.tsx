@@ -3,6 +3,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSy
 import { createPortal } from 'react-dom';
 import { lockScroll } from '@/lib/scroll-lock';
 import { useModalHistory } from './use-modal-history';
+import { ScrollCue, useScrollCue } from './scroll-cue';
 
 /**
  * The one overlay every modal in this app renders through.
@@ -104,14 +105,26 @@ export interface ModalShellProps {
    * every modal that had its own kept it live during a send; the running send
    * reports its own results.
    *
-   * It is the card's first child, so it is where initial focus lands, as the
-   * hand-drawn ones were.
+   * It is the card's first child, so it is the first stop of Tab. Initial
+   * focus lands on it only when the dialog was opened from the keyboard; a
+   * pointer or touch open focuses the card, or iOS draws the focus ring round
+   * the × on every open (see the initial focus effect). Its ring is drawn
+   * inside the button, because the card clips anything outside it.
    */
   closeButton?: boolean;
   /**
    * Leave room at the bottom for the fixed mini-player bar so a centred card
    * doesn't sit on top of it. Default on; `<SignInModal>` and `<WalletModal>`
    * were the two that had drifted without it.
+   *
+   * IT IS THE FIRST ROOM A TALL CARD TAKES BACK. The room is a spacer under
+   * the card that shrinks before the card does, so a card that fits sits
+   * exactly where it did, and a card taller than the screen grows over the
+   * dimmed player instead of scrolling. It was fixed padding (`pb-28`), and on
+   * an iPhone in Brave the sign-in card stopped 112px above the toolbar with
+   * "Continue with Google" cut in half under its edge (Chad, 2026-12-09). The
+   * player under the backdrop cannot be pressed anyway: the overlay is
+   * `z-[60]` and covers it.
    */
   clearsPlayer?: boolean;
 }
@@ -124,6 +137,17 @@ export interface ModalShellProps {
 // inside that event, so the GIF picker's search box got a caret and no keyboard
 // (Chad, 2026-11-21: "yes, open the keyboard on the phone too"). A caller that
 // opens with `flushSync` now commits the whole card inside its click handler.
+// `:focus-visible` is unknown to Safari before 15.4, where `matches` throws a
+// SyntaxError, and a throw in the initial focus effect would take the modal
+// down. Unknown means "not from the keyboard": focus goes to the card.
+function matchesFocusVisible(el: Element): boolean {
+  try {
+    return el.matches(':focus-visible');
+  } catch {
+    return false;
+  }
+}
+
 const noSubscribe = () => () => {};
 function useIsClient(): boolean {
   return useSyncExternalStore(noSubscribe, () => true, () => false);
@@ -154,6 +178,10 @@ export function ModalShell({
 
   useModalHistory(mounted, onClose, dismissable);
 
+  // The "more" cue at the card's foot (components/scroll-cue.tsx): a card
+  // that ends exactly at a row border reads as all there is.
+  const cue = useScrollCue(cardRef, mounted);
+
   // Move focus into the dialog once it exists. Prefer the first focusable
   // control; fall back to the card itself (which carries tabIndex={-1}) so
   // focus is at least inside the trap rather than left on the trigger behind it.
@@ -169,12 +197,26 @@ export function ModalShell({
     if (!mounted) return;
     const card = cardRef.current;
     if (!card) return;
+    // NOT ON THE SHELL'S OWN ×, unless the dialog was opened from the
+    // keyboard. The × is the card's first child, so the default put focus on
+    // it, and iOS Safari paints `:focus-visible` on a script focus that follows
+    // a tap (a tap focuses no button, so nothing tells WebKit a pointer was
+    // used). Every open of the BOOST sheet on an iPhone drew the bolt ring round
+    // the × (Chad, 2026-12-15: "the x in the upper right needs fixed").
+    // Headless Chrome does not paint it after a click, which is why no
+    // screenshot here ever showed it. The card holds focus instead (it is
+    // `tabIndex={-1}` and draws no outline), so Escape and the Tab trap still
+    // have focus inside the dialog, and one Tab reaches the ×. An opener that
+    // matched `:focus-visible` was reached by the keyboard, so that user keeps
+    // focus on the × and sees its ring.
     const held = document.activeElement;
     if (!(held && held !== card && card.contains(held))) {
       const first = card.querySelector<HTMLElement>(FOCUSABLE);
-      (first ?? card).focus({ preventScroll: true });
+      const keyboardOpen = !!returnFocus?.isConnected && matchesFocusVisible(returnFocus);
+      const skipX = first?.hasAttribute('data-modal-close') && !keyboardOpen;
+      (first && !skipX ? first : card).focus({ preventScroll: true });
     }
-  }, [mounted]);
+  }, [mounted, returnFocus]);
 
   // Hand focus back when the dialog closes. The "was focus inside us" test is
   // made in a LAYOUT cleanup: React runs it BEFORE it takes the card out, and a
@@ -224,6 +266,10 @@ export function ModalShell({
     (e: React.KeyboardEvent) => {
       if (e.key === 'Escape' && dismissable) {
         e.stopPropagation();
+        // Handled: a document listener (the fullscreen player's Escape,
+        // `usePlayerDialog`) sees `defaultPrevented` and leaves the layer
+        // under this one open. stopPropagation stops React's bubbling only.
+        e.preventDefault();
         onClose();
         return;
       }
@@ -239,7 +285,9 @@ export function ModalShell({
       }
       const first = items[0]!;
       const last = items[items.length - 1]!;
-      if (e.shiftKey && document.activeElement === first) {
+      // The card itself holds focus after a pointer open (see the initial
+      // focus effect): Shift+Tab from it would leave the dialog for the page.
+      if (e.shiftKey && (document.activeElement === first || document.activeElement === card)) {
         e.preventDefault();
         last.focus();
       } else if (!e.shiftKey && document.activeElement === last) {
@@ -272,11 +320,15 @@ export function ModalShell({
     // device with no inset, and summing would push the card down a further
     // notch's worth on the phones that do have one, for nothing.
     //
-    // The bottom follows the same rule only when the mini-player is NOT being
-    // cleared — `pb-28` is 112px and already covers the home indicator, so that
-    // branch is unchanged.
+    // The bottom follows the same rule. The room `clearsPlayer` keeps for the
+    // mini-player is NOT padding: it is the `::after` spacer, a flex item under
+    // the card with a shrink factor of 999, so it gives up its height before
+    // the card gives up any. Its height is 7rem minus the bottom padding, so
+    // a card that fits is centred exactly where the old `pb-28` (7rem) put it,
+    // and a tall card spends the spacer first. A pseudo-element, not a child,
+    // so a press on it still has the overlay as its target and closes.
     <div
-      className={`fixed inset-x-0 top-0 h-[100dvh] ${OVERLAY_Z} bg-ink/85 backdrop-blur-sm flex items-center justify-center p-4 pt-[max(1rem,env(safe-area-inset-top))] ${clearsPlayer ? 'pb-28' : 'pb-[max(1rem,env(safe-area-inset-bottom))]'}`}
+      className={`fixed inset-x-0 top-0 h-[100dvh] ${OVERLAY_Z} bg-ink/85 backdrop-blur-sm flex flex-col items-center justify-center p-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] ${clearsPlayer ? "after:content-[''] after:block after:shrink-[999] after:h-[calc(7rem-max(1rem,env(safe-area-inset-bottom)))]" : ''}`}
       // A backdrop click closes, but only when the press STARTED on the
       // backdrop. Without the target check, dragging to select text inside the
       // card and releasing outside it would close the modal mid-sentence.
@@ -310,16 +362,22 @@ export function ModalShell({
         className={`card bg-ink relative max-h-full overflow-y-auto overscroll-contain outline-none ${className}`}
       >
         {closeButton && (
+          // The ring is drawn INSIDE the button (a negative offset). The global
+          // `:focus-visible` ring sits 2px outside, and at `top-0 right-0` the
+          // card's `overflow-y-auto` cut its top and right sides off: what was
+          // left was a bolt "L" hanging off the corner.
           <button
             type="button"
             onClick={onClose}
-            className="absolute top-0 right-0 px-3 py-2 text-muted hover:text-bone text-lg z-10"
+            data-modal-close=""
+            className="absolute top-0 right-0 min-w-11 px-3 py-2 text-right text-muted hover:text-bone text-lg z-10 focus-visible:outline-offset-[-4px]"
             aria-label="Close"
           >
             ×
           </button>
         )}
         {children}
+        <ScrollCue shown={cue.shown} bottom={cue.bottom} />
       </div>
     </div>,
     document.body,
