@@ -392,19 +392,26 @@ export function ModalShell({
           // padding box, which ends before a `scrollbar-gutter`, so the gutter
           // needs no term here.
           //
-          // The focus ring is the global one, 2px outside the box. The box
-          // starts `--modal-pad` - 9px down, so the ring clears the card's
-          // clip edge with room to spare (#917 drew it inside, when the box
-          // touched the edge). It shows for the keyboard only: see the initial
-          // focus effect and `lastInput`.
+          // The focus ring goes round the GLYPH, not the box: round the box it
+          // was a 44px square with the × in its right corner. The glyph span
+          // carries the global ring's colour, width and 2px offset, with 4px
+          // of padding the `-mr-1` gives back, so the ink stays on the edge.
+          // It shows for the keyboard only: see the initial focus effect and
+          // `lastInput`.
           <button
             type="button"
             onClick={onClose}
             data-modal-close=""
-            className="absolute right-[var(--modal-pad,1.25rem)] top-[calc(var(--modal-pad,1.25rem)-9px)] w-11 h-11 flex items-center justify-end text-muted hover:text-bone text-lg leading-none z-10"
+            className="group absolute right-[var(--modal-pad,1.25rem)] top-[calc(var(--modal-pad,1.25rem)-9px)] w-11 h-11 flex items-center justify-end text-muted hover:text-bone text-lg leading-none z-10 focus-visible:outline-none"
             aria-label="Close"
           >
-            <span aria-hidden data-modal-close-glyph="">×</span>
+            <span
+              aria-hidden
+              data-modal-close-glyph=""
+              className="px-1 -mr-1 py-0.5 group-focus-visible:outline group-focus-visible:outline-2 group-focus-visible:outline-offset-2 group-focus-visible:outline-bolt"
+            >
+              ×
+            </span>
           </button>
         )}
         {children}
