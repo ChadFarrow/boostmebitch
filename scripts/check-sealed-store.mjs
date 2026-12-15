@@ -37,7 +37,7 @@ const check = (name, cond) => (cond ? ok(name) : fail(name));
 
 // ── the fake IndexedDB ──────────────────────────────────────────────────────
 function fakeIdb() {
-  const db = { records: new Map(), opts: { failOpen: false, failGet: false, failPut: false, slowGet: 0 } };
+  const db = { records: new Map(), chain: Promise.resolve(), opts: { failOpen: false, failGet: false, failPut: false, slowGet: 0 } };
   const later = (fn, ms = 0) => setTimeout(fn, ms);
   const clone = (v) => structuredClone(v);
   const api = {
@@ -50,21 +50,31 @@ function fakeIdb() {
           createObjectStore() {},
           close() {},
           transaction(_name, mode) {
+            // As real IndexedDB does: transactions on one store run one after
+            // another in the order they were created, and the requests of one
+            // transaction run in the order they were made. Without this the
+            // fake races where a browser cannot, and the two-tab test below
+            // would blame the code for the fake.
             const tx = {};
+            const prev = db.chain;
+            let finished;
+            db.chain = new Promise((r) => { finished = r; });
+            let seq = prev;
             let pending = 0;
             let aborted = false;
-            const settle = () => { if (--pending === 0 && !aborted) later(() => tx.oncomplete?.()); };
+            const settle = () => { if (--pending === 0 && !aborted) later(() => { finished(); tx.oncomplete?.(); }); };
             const request = (fn, ms = 0) => {
               const r = {};
               pending++;
-              later(() => {
-                if (aborted) return;
+              seq = seq.then(() => new Promise((done) => later(() => {
+                if (aborted) { done(); return; }
                 try { r.result = fn(); } catch (e) {
-                  aborted = true; r.error = e; r.onerror?.(); tx.error = e; tx.onerror?.(); tx.onabort?.(); return;
+                  aborted = true; finished(); r.error = e; r.onerror?.(); tx.error = e; tx.onerror?.(); tx.onabort?.(); done(); return;
                 }
                 r.onsuccess?.();
                 settle();
-              }, ms);
+                done();
+              }, ms)));
               return r;
             };
             tx.objectStore = () => ({
@@ -182,16 +192,22 @@ console.log('\na read that fails');
 // ── 4. two tabs on an empty store each need a wrap key ──────────────────────
 console.log('\ntwo tabs mint a wrap key at once');
 {
-  // Two module instances have two queues and Node has no Web Locks, so this is
-  // the race the single-transaction get-or-put closes. The old get-then-put let
-  // both tabs find no key, both mint one, and the second put orphaned the first
-  // tab's ciphertext.
+  // Two module instances have two queues. Node 24 has Web Locks, which would
+  // serialise them as a browser does — but a tab still on an older build takes
+  // no lock, and `navigator.locks` is secure-context only. So the lock is taken
+  // away here, and this is the race the single-transaction get-or-put closes:
+  // the old get-then-put let both tabs find no key, both mint one, and the
+  // second put orphaned the first tab's ciphertext.
+  const realNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  Object.defineProperty(globalThis, 'navigator', { value: {}, configurable: true, writable: true });
   const f = fakeIdb();
   globalThis.indexedDB = f.indexedDB;
   f.state.opts.slowGet = 5; // both tabs read "no key" before either writes
   const [a, b] = [await loadStore(), await loadStore()];
   const [pa, pb] = await Promise.all([a.sealPut('nwc-uri', NWC), b.sealPut('bunker-sk', SK)]);
   f.state.opts.slowGet = 0;
+  if (realNavigator) Object.defineProperty(globalThis, 'navigator', realNavigator);
+  else delete globalThis.navigator;
   check('both writes landed', pa && pb);
   const c = await loadStore();
   const [ra, rb] = [await c.sealRead('nwc-uri'), await c.sealRead('bunker-sk')];

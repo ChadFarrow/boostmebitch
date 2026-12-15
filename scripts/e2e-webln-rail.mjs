@@ -273,7 +273,7 @@ if (section(2, 'WebLN picked in THIS page load pays, and keeps paying until a re
 if (section(3, 'ONLY the extension, after a reload: a boost still pays through WebLN')) {
   for (const [tag, store] of [['pref webln', { 'bmb:rail_pref': 'webln' }], ['no pref', {}]]) {
     t.ok(`${tag}: the episode page opens with the stand-in only`, await open(store));
-    t.ok(`${tag}: no NWC connection is stored`, !(await js(`localStorage.getItem('bmb:nwc_uri')`)));
+    t.ok(`${tag}: no NWC connection is stored`, !(await js(`localStorage.getItem('bmb:nwc_id') ?? localStorage.getItem('bmb:nwc_uri')`)));
     t.ok(`${tag}: the boost modal opens`, await openBoost());
     t.equal(`${tag}: one rail, so no picker`, await offeredRails(), []);
     const mark = nwcPaid.length;

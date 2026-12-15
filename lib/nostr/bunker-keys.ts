@@ -94,6 +94,9 @@ if (typeof window !== 'undefined') void bunkerKeysReady();
  *  pairing is unusable), or `error` (a read that failed; keep the session). */
 export async function readBunkerClientSk(): Promise<{ kind: 'value'; sk: string } | { kind: 'absent' } | { kind: 'error' }> {
   await bunkerKeysReady();
+  // A tab still on an older build pairs again and writes its key in the plain
+  // record: that key is the newer one, so it moves in and wins.
+  if (storage.bunker.legacyClientSk()) await migrateBunker();
   let v = bunkerSkSlot.peek();
   if (v === null) {
     const st = await bunkerSkSlot.load(true);
