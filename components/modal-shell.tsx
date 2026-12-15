@@ -3,6 +3,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSy
 import { createPortal } from 'react-dom';
 import { lockScroll } from '@/lib/scroll-lock';
 import { useModalHistory } from './use-modal-history';
+import { ScrollCue, useScrollCue } from './scroll-cue';
 
 /**
  * The one overlay every modal in this app renders through.
@@ -96,22 +97,34 @@ export interface ModalShellProps {
    *
    * One button, because six modals each drew their own and two of them had
    * drifted under WCAG 2.5.8's 24×24 floor (an ~11px-wide glyph with no
-   * padding). The padding IS the tap target: `px-3 py-2` at `top-0 right-0`
-   * is a 35×44 box (wide × tall) with the glyph 12px in and 8px down.
+   * padding). It is a 44x44 box whose right edge is on the content's right
+   * edge (`--modal-pad`, default 1.25rem for `p-5`), centred on the first row;
+   * the reasons are at the button.
    *
    * **Not gated on `dismissable`.** That flag stops an ACCIDENTAL exit — a
    * stray Escape or backdrop tap mid-payment. The × is a deliberate one, and
    * every modal that had its own kept it live during a send; the running send
    * reports its own results.
    *
-   * It is the card's first child, so it is where initial focus lands, as the
-   * hand-drawn ones were.
+   * It is the card's first child, so it is the first stop of Tab. Initial
+   * focus lands on it only when the dialog was opened from the keyboard; a
+   * pointer or touch open focuses the card, or iOS draws the focus ring round
+   * the × on every open (see the initial focus effect and `lastInput`).
    */
   closeButton?: boolean;
   /**
    * Leave room at the bottom for the fixed mini-player bar so a centred card
    * doesn't sit on top of it. Default on; `<SignInModal>` and `<WalletModal>`
    * were the two that had drifted without it.
+   *
+   * IT IS THE FIRST ROOM A TALL CARD TAKES BACK. The room is a spacer under
+   * the card that shrinks before the card does, so a card that fits sits
+   * exactly where it did, and a card taller than the screen grows over the
+   * dimmed player instead of scrolling. It was fixed padding (`pb-28`), and on
+   * an iPhone in Brave the sign-in card stopped 112px above the toolbar with
+   * "Continue with Google" cut in half under its edge (Chad, 2026-12-09). The
+   * player under the backdrop cannot be pressed anyway: the overlay is
+   * `z-[60]` and covers it.
    */
   clearsPlayer?: boolean;
 }
@@ -124,6 +137,33 @@ export interface ModalShellProps {
 // inside that event, so the GIF picker's search box got a caret and no keyboard
 // (Chad, 2026-11-21: "yes, open the keyboard on the phone too"). A caller that
 // opens with `flushSync` now commits the whole card inside its click handler.
+// HOW THE LAST PRESS WAS MADE, from real input events: a keydown says
+// keyboard, a pointerdown / touchstart / mousedown says pointer. The initial
+// focus effect reads it to tell a keyboard open from a tap.
+//
+// It used to ask whether the OPENER matched `:focus-visible`, and on an iPhone
+// that answer is wrong. A tap focuses no button in Safari, so the "opener" is
+// whatever already held focus, and `<FullscreenPlayer>` puts focus on its own
+// root by script when it opens (`usePlayerDialog`). iOS matches
+// `:focus-visible` on a script focus that follows a tap, so every BOOST tapped
+// from the player read as a keyboard open, and the × took focus and its bolt
+// ring (Chad, beta, 2026-12-15: "The x is off center", the day after #917).
+// Measured in Chrome by holding focus on a `:focus-visible` control and
+// tapping BOOST with its `mousedown` default prevented, as Safari does.
+//
+// Installed when this module loads, in capture phase, so the press that opens
+// a modal is recorded before any modal mounts. `null` (no press yet: an open
+// from script, such as a sign-in callback) counts as a pointer: focus goes to
+// the card, which draws nothing, and one Tab reaches the ×.
+let lastInput: 'keyboard' | 'pointer' | null = null;
+if (typeof window !== 'undefined') {
+  const opts = { capture: true, passive: true } as const;
+  window.addEventListener('keydown', () => { lastInput = 'keyboard'; }, opts);
+  for (const type of ['pointerdown', 'touchstart', 'mousedown'] as const) {
+    window.addEventListener(type, () => { lastInput = 'pointer'; }, opts);
+  }
+}
+
 const noSubscribe = () => () => {};
 function useIsClient(): boolean {
   return useSyncExternalStore(noSubscribe, () => true, () => false);
@@ -154,6 +194,10 @@ export function ModalShell({
 
   useModalHistory(mounted, onClose, dismissable);
 
+  // The "more" cue at the card's foot (components/scroll-cue.tsx): a card
+  // that ends exactly at a row border reads as all there is.
+  const cue = useScrollCue(cardRef, mounted);
+
   // Move focus into the dialog once it exists. Prefer the first focusable
   // control; fall back to the card itself (which carries tabIndex={-1}) so
   // focus is at least inside the trap rather than left on the trigger behind it.
@@ -169,10 +213,22 @@ export function ModalShell({
     if (!mounted) return;
     const card = cardRef.current;
     if (!card) return;
+    // NOT ON THE SHELL'S OWN ×, unless the dialog was opened from the
+    // keyboard. The × is the card's first child, so the default put focus on
+    // it, and iOS Safari paints `:focus-visible` on a script focus that follows
+    // a tap (a tap focuses no button, so nothing tells WebKit a pointer was
+    // used). Every open of the BOOST sheet on an iPhone drew the bolt ring round
+    // the × (Chad, 2026-12-15: "the x in the upper right needs fixed").
+    // Headless Chrome does not paint it after a click, which is why no
+    // screenshot here ever showed it. The card holds focus instead (it is
+    // `tabIndex={-1}` and draws no outline), so Escape and the Tab trap still
+    // have focus inside the dialog, and one Tab reaches the ×. A dialog opened
+    // by a key press (`lastInput`, above) puts focus on the ×, with its ring.
     const held = document.activeElement;
     if (!(held && held !== card && card.contains(held))) {
       const first = card.querySelector<HTMLElement>(FOCUSABLE);
-      (first ?? card).focus({ preventScroll: true });
+      const skipX = first?.hasAttribute('data-modal-close') && lastInput !== 'keyboard';
+      (first && !skipX ? first : card).focus({ preventScroll: true });
     }
   }, [mounted]);
 
@@ -224,6 +280,10 @@ export function ModalShell({
     (e: React.KeyboardEvent) => {
       if (e.key === 'Escape' && dismissable) {
         e.stopPropagation();
+        // Handled: a document listener (the fullscreen player's Escape,
+        // `usePlayerDialog`) sees `defaultPrevented` and leaves the layer
+        // under this one open. stopPropagation stops React's bubbling only.
+        e.preventDefault();
         onClose();
         return;
       }
@@ -239,7 +299,9 @@ export function ModalShell({
       }
       const first = items[0]!;
       const last = items[items.length - 1]!;
-      if (e.shiftKey && document.activeElement === first) {
+      // The card itself holds focus after a pointer open (see the initial
+      // focus effect): Shift+Tab from it would leave the dialog for the page.
+      if (e.shiftKey && (document.activeElement === first || document.activeElement === card)) {
         e.preventDefault();
         last.focus();
       } else if (!e.shiftKey && document.activeElement === last) {
@@ -272,11 +334,15 @@ export function ModalShell({
     // device with no inset, and summing would push the card down a further
     // notch's worth on the phones that do have one, for nothing.
     //
-    // The bottom follows the same rule only when the mini-player is NOT being
-    // cleared — `pb-28` is 112px and already covers the home indicator, so that
-    // branch is unchanged.
+    // The bottom follows the same rule. The room `clearsPlayer` keeps for the
+    // mini-player is NOT padding: it is the `::after` spacer, a flex item under
+    // the card with a shrink factor of 999, so it gives up its height before
+    // the card gives up any. Its height is 7rem minus the bottom padding, so
+    // a card that fits is centred exactly where the old `pb-28` (7rem) put it,
+    // and a tall card spends the spacer first. A pseudo-element, not a child,
+    // so a press on it still has the overlay as its target and closes.
     <div
-      className={`fixed inset-x-0 top-0 h-[100dvh] ${OVERLAY_Z} bg-ink/85 backdrop-blur-sm flex items-center justify-center p-4 pt-[max(1rem,env(safe-area-inset-top))] ${clearsPlayer ? 'pb-28' : 'pb-[max(1rem,env(safe-area-inset-bottom))]'}`}
+      className={`fixed inset-x-0 top-0 h-[100dvh] ${OVERLAY_Z} bg-ink/85 backdrop-blur-sm flex flex-col items-center justify-center p-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] ${clearsPlayer ? "after:content-[''] after:block after:shrink-[999] after:h-[calc(7rem-max(1rem,env(safe-area-inset-bottom)))]" : ''}`}
       // A backdrop click closes, but only when the press STARTED on the
       // backdrop. Without the target check, dragging to select text inside the
       // card and releasing outside it would close the modal mid-sentence.
@@ -310,16 +376,46 @@ export function ModalShell({
         className={`card bg-ink relative max-h-full overflow-y-auto overscroll-contain outline-none ${className}`}
       >
         {closeButton && (
+          // ON THE CONTENT'S EDGE, NOT IN THE CARD'S CORNER. The box is 44x44
+          // (Apple's tap target); its right edge sits at `--modal-pad` from
+          // the card's padding edge, which is where every row of a `p-5` sheet
+          // ends, and the glyph is pushed to that edge (`justify-end`), so the
+          // × ends where the split rows and the inputs end. Its centre is
+          // `--modal-pad` + 13px down: the middle of the first row, a `.stamp`
+          // badge (22.5px, 2px down in its line) or a `text-xl` title.
+          // At `top-0 right-0` it sat 20px right of the rows and 11px above
+          // the badge, jammed into the card's corner (Chad, iPhone, beta,
+          // 2026-12-15: "The x is off center").
+          //
+          // A sheet whose rows sit at another inset says so on the card:
+          // `[--modal-pad:1rem]` for `p-4`. `absolute` measures from the
+          // padding box, which ends before a `scrollbar-gutter`, so the gutter
+          // needs no term here.
+          //
+          // The focus ring goes round the GLYPH, not the box: round the box it
+          // was a 44px square with the × in its right corner. The glyph span
+          // carries the global ring's colour, width and 2px offset, with 4px
+          // of padding the `-mr-1` gives back, so the ink stays on the edge.
+          // It shows for the keyboard only: see the initial focus effect and
+          // `lastInput`.
           <button
             type="button"
             onClick={onClose}
-            className="absolute top-0 right-0 px-3 py-2 text-muted hover:text-bone text-lg z-10"
+            data-modal-close=""
+            className="group absolute right-[var(--modal-pad,1.25rem)] top-[calc(var(--modal-pad,1.25rem)-9px)] w-11 h-11 flex items-center justify-end text-muted hover:text-bone text-lg leading-none z-10 focus-visible:outline-none"
             aria-label="Close"
           >
-            ×
+            <span
+              aria-hidden
+              data-modal-close-glyph=""
+              className="px-1 -mr-1 py-0.5 group-focus-visible:outline group-focus-visible:outline-2 group-focus-visible:outline-offset-2 group-focus-visible:outline-bolt"
+            >
+              ×
+            </span>
           </button>
         )}
         {children}
+        <ScrollCue shown={cue.shown} bottom={cue.bottom} />
       </div>
     </div>,
     document.body,
