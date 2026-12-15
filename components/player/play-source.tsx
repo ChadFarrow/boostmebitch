@@ -53,7 +53,7 @@ export function PlaySource({ kind, variant }: { kind: PlaySourceKind | null; var
       aria-label={LABEL[kind]}
       title={LABEL[kind]}
       data-play-source={kind}
-      className={`inline-flex items-center gap-1 font-mono text-[10px] uppercase tracking-wider whitespace-nowrap ${tone}`}
+      className={`inline-flex items-center gap-1 font-mono text-[11px] uppercase tracking-wider whitespace-nowrap ${tone}`}
     >
       {kind === 'local' ? <SavedIcon /> : <CloudIcon />}
       {WORD[kind]}

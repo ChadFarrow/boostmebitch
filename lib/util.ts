@@ -1,7 +1,7 @@
 import type {
   Podcast, ValueBlock, ValueRecipient, Episode, AlternateEnclosure,
   BoostResult, StoredBoostLeg, ChapterEntry, ValueTimeSplit, LiveShow,
-  QueueItem, HistoryItem, StoredBoost, FavoriteEpisode,
+  QueueItem, HistoryItem, StoredBoost, FavoriteEpisode, NewEpisodeMarks,
 } from './types';
 import type { CommunityPlaylistSummary } from './community/rules';
 
@@ -136,7 +136,19 @@ export function readPlaylistParam(
 ): { guid: string; feedUrl?: undefined } | { feedUrl: string; guid?: undefined } | null {
   const v = value?.trim();
   if (!v) return null;
-  return /^https?:\/\//i.test(v) ? { feedUrl: v } : { guid: v };
+  // A Nostr-only playlist (kind 30333) is named by its `naddr1…`, read as a
+  // `feedUrl` so `loadPlaylistPage` takes it (lib/nostr/playlists.ts); as a
+  // `guid` it would go to Podcast Index, which has never heard of it.
+  return /^https?:\/\//i.test(v) || isNostrPlaylistRef(v) ? { feedUrl: v } : { guid: v };
+}
+
+/**
+ * True for a value that names a Nostr-only playlist (an `naddr1…`) rather than a
+ * feed URL or a guid. A prefix test only: the decode, and the check that the
+ * naddr is of the playlist kind, are `decodePlaylistNaddr`'s.
+ */
+export function isNostrPlaylistRef(value: string | null | undefined): boolean {
+  return typeof value === 'string' && /^naddr1[02-9ac-hj-np-z]{20,}$/.test(value.trim());
 }
 
 /**
@@ -215,6 +227,29 @@ export function readTrackCounts(body: unknown, asked: readonly string[]): Record
     if (!Object.prototype.hasOwnProperty.call(counts, u)) continue;
     const n = (counts as Record<string, unknown>)[u];
     if (typeof n === 'number' && Number.isSafeInteger(n) && n >= 0) out[u] = n;
+  }
+  return out;
+}
+
+/**
+ * The `makers` of a `/api/playlist-counts` answer: feed URL -> the hex pubkeys
+ * its `<podcast:txt purpose="npub">` names (`parseFeedMakers`).
+ *
+ * Only keys the client ASKED about, only lower-case 64-hex pubkeys, at most four
+ * a feed: anything else is dropped, never guessed. `/playlists` compares them to
+ * the signed-in key, and a match lists the feed under "Your music playlists"
+ * (Chad, 2026-12-14). An absent URL is "names no maker, or could not read it".
+ */
+export function readPlaylistMakers(body: unknown, asked: readonly string[]): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  const makers = (body as { makers?: unknown } | null)?.makers;
+  if (!makers || typeof makers !== 'object' || Array.isArray(makers)) return out;
+  for (const u of asked) {
+    if (!Object.prototype.hasOwnProperty.call(makers, u)) continue;
+    const list = (makers as Record<string, unknown>)[u];
+    if (!Array.isArray(list)) continue;
+    const keys = [...new Set(list.filter((k): k is string => typeof k === 'string' && /^[0-9a-f]{64}$/.test(k)))].slice(0, 4);
+    if (keys.length) out[u] = keys;
   }
   return out;
 }
@@ -566,6 +601,33 @@ export function readLiveRefresh(raw: unknown, now: number): LiveRefresh | null {
   const age = now - v.at;
   if (age < 0 || age > LIVE_REFRESH_WINDOW_MS) return null;
   return { feedId: v.feedId, guid: v.guid, playing: v.playing === true, expanded: v.expanded === true, at: v.at };
+}
+
+/**
+ * The second a moment link's `?t=` names, or null. The shape is tested BEFORE
+ * `Number`, because `Number` accepts far more than any link this app writes
+ * (`showShareUrl` writes `String(Math.floor(n))`): it reads `0x64` as 100,
+ * `1e3` as 1000 and `''` as 0, so a bare `?t=` would autoplay from the start
+ * where an absent one does nothing. The optional fraction stays: a hand-typed
+ * `t=90.5` is a fair thing to write. Pinned by `check:queue`.
+ */
+export function linkStartSec(raw: string | null | undefined): number | null {
+  const t = raw?.trim() ?? '';
+  return /^\d+(\.\d+)?$/.test(t) ? Number(t) : null;
+}
+
+/**
+ * Whether a page load's query is a MOMENT LINK: an episode and a second, which
+ * `<HomePage>` plays from that second. A saved live record
+ * ({@link readLiveRefresh}) yields to it: the live pick-up is for a refresh,
+ * and a moment link opened in the same tab is the listener starting something
+ * else. It lost before, because `<HomePage>` plays only while nothing is
+ * current and the live item's feed often answered first. Pinned by
+ * `check:queue` and `e2e:liveurl` section 5.
+ */
+export function isMomentLink(search: string): boolean {
+  const p = new URLSearchParams(search);
+  return !!p.get('episode') && linkStartSec(p.get('t')) !== null;
 }
 
 export function trimForQueue(e: Episode): Episode {
@@ -1781,6 +1843,51 @@ export function pruneNewRows(
 ): Episode[] {
   const live = new Set(liveFeedIds);
   return rows.filter((e) => live.has(e.feedId));
+}
+
+/**
+ * Whether NEW EPISODES has a show to ask about: a favorite with a Podcast Index
+ * feed id. A favorite whose `id` is still 0 has none, so the section hides
+ * without one (a heading over an empty list would be a claim no request was
+ * made to earn) — and the badge counts nothing then. Pinned by `check:tabs`.
+ */
+export function newEpisodesAskable(favorites: Readonly<Record<string, { id: number }>>): boolean {
+  return Object.values(favorites).some((f) => f.id > 0);
+}
+
+/**
+ * How many NEW EPISODES rows the list paints: the stored rows, less any the
+ * reader dismissed — and none while the section hides (`newEpisodesAskable`).
+ * The New tab's badge reads it (`lib/use-new-counts.ts`).
+ *
+ * `dismissed` is checked as well as `rows` because ✕ and CLEAR write both, and
+ * a check pass that started before the press can write the row back — the
+ * section hides it with the same key, so the badge must too, or it says 1 over
+ * an empty list. The hidden section is the same rule: its rows stay on disk
+ * until a full pass prunes them, and no pass runs while it hides, so a count of
+ * the disk would sit on the dock with no row and no control to clear it.
+ * Pinned by `check:tabs`.
+ */
+export function countNewEpisodeRows(
+  record: Pick<NewEpisodeMarks, 'rows' | 'dismissed'>,
+  favorites: Readonly<Record<string, { id: number }>>,
+): number {
+  return paintedNewEpisodeKeys(record, favorites).length;
+}
+
+/**
+ * The `epKey` of each NEW EPISODES row the list paints — the rows
+ * `countNewEpisodeRows` counts, by the same rule. The New tab's number counts
+ * the ones New has not shown yet (`unseenNewCount`, lib/tabs.ts), and New marks
+ * them seen while it is open. Pinned by `check:tabs`.
+ */
+export function paintedNewEpisodeKeys(
+  record: Pick<NewEpisodeMarks, 'rows' | 'dismissed'>,
+  favorites: Readonly<Record<string, { id: number }>>,
+): string[] {
+  if (!newEpisodesAskable(favorites)) return [];
+  const gone = new Set(record.dismissed ?? []);
+  return (record.rows ?? []).map(epKey).filter((k) => !gone.has(k));
 }
 
 /**
@@ -3433,6 +3540,35 @@ export function boostButtonTitle(gate: BoostGate, noun: 'Episode' | 'Stream'): s
 }
 
 /**
+ * The one short line a CLOSED BOOST shows on screen, or null while BOOST is open
+ * or the value block is still being read (`'pending'` has its own "Checking
+ * splits…" row, and it turns into one of the other three within seconds).
+ *
+ * `title` is not enough. A phone has no hover, so a dimmed BOOST with only a
+ * title said nothing at all: reported 2026-12-07 from an iPhone on a feed with no
+ * `<podcast:value>` tag ("why is this boost button not active?"), and read as a
+ * wallet or signer fault. Neither one gates BOOST — only the value block does —
+ * so the line names the value block and nothing else.
+ *
+ * "In this feed" on purpose: Podcast Index can hold a block of its own for a feed
+ * whose RSS names nobody, and another app may offer BOOST from it. This app pays
+ * only who the RSS names (CLAUDE.md, boost invariant 3), so the line says where
+ * it looked.
+ */
+export function boostClosedLine(gate: BoostGate, noun: 'Episode' | 'Stream'): string | null {
+  switch (gate.reason) {
+    // ONE line at 375px (47 characters of `text-xs` mono in a 343px pane):
+    // the first wording wrapped to two at 390, and every line here is cover
+    // the screen gives up.
+    case 'none': return noun === 'Stream'
+      ? 'No value block for this stream: nobody to pay.'
+      : 'No value block in this feed: nobody to pay.';
+    case 'unread': return 'Could not read the value block. Reload.';
+    default: return null;
+  }
+}
+
+/**
  * Whether a recipient pays over LNURL rather than keysend.
  *
  * `type` alone is not the answer, because an address containing an `@` is a
@@ -4840,7 +4976,7 @@ export function mergeEpisodeContents(
  * them. A pure music episode publishing windows and no chapters still says
  * `Tracks`, which is the only case where that word describes the whole list.
  *
- * **The count is never the merged row count.** `Chapters (31)` on 14 songs and
+ * **The count is never the merged row count.** `Chapters 31` on 14 songs and
  * 17 talk breaks claims 31 chapters; the label and the number have to name the
  * same thing or the number is worse than absent.
  *
@@ -4853,9 +4989,12 @@ export function episodeContentsLabel(
   chapters: readonly ChapterEntry[] | null | undefined,
 ): string {
   const chapterCount = chapters?.length ?? 0;
+  // No brackets round the count (`CHAPTERS 16`): two characters a tab, and
+  // with ABOUT they let the episode page's four tabs fit a 390px phone
+  // (UI review, 2026-12-08; <UnderlineTabs>).
   return chapterCount
-    ? `Chapters (${chapterCount})`
-    : `Tracks (${splits?.length ?? 0})`;
+    ? `Chapters ${chapterCount}`
+    : `Tracks ${splits?.length ?? 0}`;
 }
 
 /**
@@ -5600,7 +5739,9 @@ export function showShareUrl(
   if (typeof window === 'undefined') return null;
   const podcastGuid = show?.podcastGuid;
   if (!podcastGuid) {
-    const feedUrl = show && !episodeGuid && isPlaylistMedium(show) ? httpUrl(show.url) : null;
+    // A Nostr-only playlist is shared by its naddr, which is its `url`.
+    const naddr = show && !episodeGuid && isPlaylistMedium(show) && isNostrPlaylistRef(show.url) ? show.url!.trim() : null;
+    const feedUrl = naddr ?? (show && !episodeGuid && isPlaylistMedium(show) ? httpUrl(show.url) : null);
     if (!feedUrl) return null;
     const url = new URL('/', window.location.origin);
     url.searchParams.set('playlist', feedUrl);
@@ -5804,6 +5945,17 @@ export function ownFeedId(
 }
 
 /**
+ * The boostagram's `url`: the feed the boost was heard on. A Nostr-only
+ * playlist has NO feed — its `url` is an `naddr1…` (lib/nostr/playlists.ts) —
+ * so it sends none: the field is an RSS address to every receiver that reads
+ * it (Helipad, the aggregators), and an naddr there is a string no feed reader
+ * can open. Every boostagram builder reads the field through this.
+ */
+export function boostagramFeedUrl(podcast: Pick<Podcast, 'url'>): string | undefined {
+  return isNostrPlaylistRef(podcast.url) ? undefined : podcast.url;
+}
+
+/**
  * A boostagram's `feedID`: the show's Podcast Index id, or ABSENT when it is
  * not known. `feedID` is optional on the wire; a made-up one names another
  * feed in a payment record the recipient keeps.
@@ -5869,6 +6021,22 @@ export function favoriteIdsFor(
 export function deletesAfterPlay(feedMedium: string | null | undefined): boolean {
   if (typeof feedMedium !== 'string') return false;
   return !playsAsTracks({ medium: feedMedium || undefined });
+}
+
+export type DownloadSection = 'podcasts' | 'music';
+
+/**
+ * Which section of `/downloads` a download is listed in. Takes the record's
+ * `feedMedium`, as `deletesAfterPlay` does.
+ *
+ * Asked for by Chad, 2026-12-06: music is downloaded to keep, a podcast episode
+ * to hear once, so the page lists them apart and "delete after playing" sits in
+ * Podcasts. **The section IS that switch's boundary, so it is defined from
+ * it**: a row under Podcasts is one the switch may remove, a row under Music one
+ * it never does. An unknown medium is therefore MUSIC — the side that keeps.
+ */
+export function downloadSection(feedMedium: string | null | undefined): DownloadSection {
+  return deletesAfterPlay(feedMedium) ? 'podcasts' : 'music';
 }
 
 /**
