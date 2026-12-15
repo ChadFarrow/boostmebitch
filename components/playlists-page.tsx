@@ -270,7 +270,8 @@ export function PlaylistsPage() {
       for (const p of s.playlists ?? []) {
         const key = feedUrlKey(p.url);
         if (!p.url || !key || seen.has(key) || communityIdFromFeedUrl(p.url)) continue;
-        if (!makers[p.url]?.includes(pubkey)) continue;
+        // Own keys only: a row URL such as `constructor` must not read Object.prototype.
+        if (!Object.hasOwn(makers, p.url) || !makers[p.url].includes(pubkey)) continue;
         seen.add(key);
         out.push(p);
       }
