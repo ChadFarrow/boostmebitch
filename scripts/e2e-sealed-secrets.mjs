@@ -188,6 +188,15 @@ async function openPickerNwc() {
   await until(`[...${TOP}.querySelectorAll('button')].some((b) => /^\\s*⚡ NWC/.test(b.textContent ?? ''))`, 10000);
   await js(`[...${TOP}.querySelectorAll('button')].find((b) => /^\\s*⚡ NWC/.test(b.textContent ?? '')).click(), 1`);
 }
+/** The screen with Disconnect: the card itself, or (in the two-screen card on
+ *  ui-batch) its Wallet settings row. */
+async function openDisconnectScreen() {
+  await js(`document.querySelector('button[aria-label="Manage Lightning wallet"]').click(), 1`);
+  const disc = `[...(${TOP}?.querySelectorAll('button') ?? [])].some((b) => /^\\s*Disconnect\\s*$/.test(b.textContent ?? '') && b.getClientRects().length > 0)`;
+  await until(`${disc} || !!${TOP}?.querySelector('[data-wallet-row="settings"]')`, 10000);
+  if (!(await js(disc))) await press('[data-wallet-row="settings"]');
+  return until(disc, 8000);
+}
 /** Layout and touch targets of the top dialog at the current viewport. */
 const layout = () => js(`JSON.stringify((() => {
   const d = document.documentElement;
@@ -230,10 +239,7 @@ t.ok('the reloaded page reached the wallet with the sealed string', await (async
 })(), `requests from this connection: ${beforeReload} → ${askedBy(A)}`);
 t.equal('still nothing in the clear after the reload', leaks(await plainStorage(), A), []);
 if (MOBILE) {
-  await js(`document.querySelector('button[aria-label="Manage Lightning wallet"]').click(), 1`);
-  await until(`!!${TOP}?.querySelector('[data-wallet-row="settings"]')`, 10000);
-  await press('[data-wallet-row="settings"]');
-  await until(`[...${TOP}.querySelectorAll('button')].some((b) => /^\\s*Disconnect\\s*$/.test(b.textContent ?? ''))`, 8000);
+  await openDisconnectScreen();
   const l = await layout();
   t.equal('mobile: the settings screen does not scroll sideways', l.overflow, 0);
   t.equal('mobile: every control on it is at least 24×24', l.small, []);
@@ -307,10 +313,7 @@ await openPickerNwc();
 await pasteConnection(A.uri);
 await until(`document.querySelectorAll('[role="dialog"]').length === 0`, 20000);
 await connected();
-await js(`document.querySelector('button[aria-label="Manage Lightning wallet"]').click(), 1`);
-await until(`!!${TOP}?.querySelector('[data-wallet-row="settings"]')`, 10000);
-await press('[data-wallet-row="settings"]');
-await until(`[...${TOP}.querySelectorAll('button')].some((b) => /^\\s*Disconnect\\s*$/.test(b.textContent ?? ''))`, 8000);
+await openDisconnectScreen();
 t.ok('the line under Disconnect names the wallet as the place to stop it',
   await js(`/To stop this connection everywhere, delete it in your wallet \\(Alby Hub: Connections\\)\\./.test(${TOP}.innerText)`));
 t.ok('Disconnect is pressed', await pressText('/^\\s*Disconnect\\s*$/'));
