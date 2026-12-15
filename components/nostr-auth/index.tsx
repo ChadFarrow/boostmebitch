@@ -30,7 +30,7 @@ import {
   type NostrIdentity,
 } from '@/lib/nostr';
 import { hasSpark, sparkAvailable, sparkDisconnect, sparkInitFromMnemonic, sparkSeedIsActive } from '@/lib/v4v/spark';
-import { hasNwc, saveNwcUri, clearNwcUri } from '@/lib/v4v/nwc-state';
+import { hasNwc, saveNwcUri, clearNwcUri, nwcStateReady } from '@/lib/v4v/nwc-state';
 import { isWeblnEnabled } from '@/lib/v4v/webln';
 import { remoteStateOf, sparkSignInVerdict } from '@/lib/nostr/spark-backup-state';
 import { useApp } from '@/lib/store';
@@ -103,6 +103,14 @@ export function NostrAuth() {
   }
 
   async function doLoadProfile(id: NostrIdentity) {
+    // The NWC string is sealed in IndexedDB (lib/v4v/nwc-state.ts) and read
+    // after the page loads. `hasNwc()` is right from the first tick, but a
+    // connection whose sealed copy turns out to be gone (a write that never
+    // landed) is dropped only by that read — and the restore below must see
+    // the dropped state, or this device keeps "a wallet" it cannot pay with
+    // and never restores the backup. Milliseconds; never the network.
+    await nwcStateReady();
+
     // Fast-path NWC restore: if the user just signed out + back in on the same
     // tab, the URI was stashed in sessionStorage at sign-out. Read it back now,
     // before any relay queries, while the signer extension is freshly active.
@@ -393,7 +401,9 @@ export function NostrAuth() {
       : Promise.resolve();
     // NWC backup: restore the encrypted connection string if this device has
     // no NWC URI yet.
-    const nwcPromise = decryptOk && !hasNwc()
+    // Not for an account whose Disconnect still owes the backup's delete
+    // (`nwcBackupOwed`): that backup is the connection the user removed.
+    const nwcPromise = decryptOk && !hasNwc() && !storage.nwcBackupOwed.get(id.npub)
       ? fetchEncryptedNwcDetailed(enriched, 'unattended')
           .then(({ uri, event }) => {
             // `event` too, so the card can later tell this device's backup

@@ -408,7 +408,7 @@ t.ok('the window stays open, and the card says the wallet has no backup', shownA
 t.ok('...on the connected card (a balance is shown beside it)', (await settledBalance()) != null);
 const held = backupOnRelay();
 t.ok('the relay still holds the step-3 seed, not this one', !!held && nip44.v2.decrypt(held.content, convo) === PASTED_SEED);
-t.ok('the NWC connection was still cleared', (await js(`localStorage.getItem('bmb:nwc_uri')`)) === null);
+t.ok('the NWC connection was still cleared', (await js(`localStorage.getItem('bmb:nwc_id') ?? localStorage.getItem('bmb:nwc_uri')`)) === null);
 const seedWords = FRESH_SEED.split(' ');
 // Three words in a row is a seed fragment, not a sentence; `innerText` does
 // not include a field's value, so the fields are read too.

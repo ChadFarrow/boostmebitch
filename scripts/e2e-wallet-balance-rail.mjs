@@ -159,7 +159,7 @@ await clickButton('/switch wallet/i');
 t.ok('the picker lists WebLN', await until(`[...(${TOP}?.querySelectorAll('button') ?? [])].some((b) => /webln/i.test(b.textContent ?? ''))`, 10000));
 await clickButton('/webln/i');
 t.ok('connecting WebLN closed the modal', await until(`document.querySelectorAll('[role="dialog"]').length === 0`, 10000), `dialogs: ${await dialogs()}`);
-t.ok('...and NWC is disconnected', await until(`!localStorage.getItem('bmb:nwc_uri')`, 5000));
+t.ok('...and NWC is disconnected', await until(`!localStorage.getItem('bmb:nwc_id') && !localStorage.getItem('bmb:nwc_uri')`, 5000));
 await wait(3000);
 const afterSwitch = await cached();
 t.ok(`the cache never names WebLN with NWC's ${SHOWN}`, !(afterSwitch?.rail === 'webln' && afterSwitch?.balance === SATS), JSON.stringify(afterSwitch));
