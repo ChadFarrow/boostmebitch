@@ -20,13 +20,12 @@ import {
   COMMUNITY_PLAYLISTS_ON,
   COMMUNITY_PLAYLIST_APPS,
   COMMUNITY_PLAYLIST_SOURCES,
-  COMMUNITY_PLAYLIST_URLS,
   communityIdFromFeedUrl,
 } from '@/lib/curated-playlists';
 import { useGuestKey } from '@/lib/community/use-guest-key';
 import { YourPlaylists } from '@/components/community/your-playlists';
 import { BRAND } from '@/lib/brand';
-import { curatedSourceFor, groupCommunityRows, isPlaylistMedium, withoutRows } from '@/lib/util';
+import { curatedSourceFor, groupCommunityRows, isPlaylistMedium } from '@/lib/util';
 import type { Podcast } from '@/lib/types';
 
 /** Read by `<HomePage>`'s back control — see `showOrigin` in lib/store.ts. */
@@ -44,7 +43,7 @@ const PLAYLISTS_ORIGIN = { path: '/playlists', label: 'music playlists' };
  * module's own header records from when one file held two copies of the fetch.
  */
 const SECTIONS: readonly { url: string; heading: string; blurb: string }[] = [
-  // Community first, ChadF's music-show playlists below it (Chad, 2026-11-15).
+  // Community first, the curated music-show playlists below it (Chad, 2026-11-15).
   {
     url: COMMUNITY_COLLECTION_URL,
     heading: COMMUNITY_COLLECTION_TITLE,
@@ -56,8 +55,12 @@ const SECTIONS: readonly { url: string; heading: string; blurb: string }[] = [
   },
   {
     url: MUSICL_PUBLISHER_URL,
-    heading: "ChadF's music playlists",
-    blurb: 'Published as a Podcasting 2.0 publisher feed, so this list updates itself.',
+    // Named for what it holds, never for its curator: "ChadF's music playlists"
+    // read as a personal section of the owner's that every visitor sees (Chad,
+    // 2026-12-14). The visitor's OWN playlists are "Your music playlists" at the
+    // top; the credit for this list is in the blurb.
+    heading: 'Curated music playlists',
+    blurb: 'Songs played on Podcasting 2.0 music shows, a playlist per show, plus a few more. Picked by ChadF, and the list updates itself.',
   },
 ];
 
@@ -149,15 +152,10 @@ export function PlaylistsPage() {
       patch(i, { loading: false, failed: true });
       return;
     }
-    // A playlist the Community list names shows there only, never again in
-    // ChadF's section, though his publisher feed lists it (Chad, 2026-12-10).
-    const shown = SECTIONS[i].url === MUSICL_PUBLISHER_URL
-      ? withoutRows(collection.feeds, collection.listed, COMMUNITY_PLAYLIST_URLS)
-      : { feeds: collection.feeds, listed: collection.listed };
     patch(i, {
       loading: false,
-      playlists: shown.feeds,
-      listed: shown.listed,
+      playlists: collection.feeds,
+      listed: collection.listed,
       noPi: collection.couldNotAskPi,
       storeDown: collection.storeDown === true,
       storeOff: collection.storeOff === true,
@@ -241,7 +239,7 @@ export function PlaylistsPage() {
    * claim and only the first answer below may make it. ONE batch request for all
    * of them (`playlistsNotInPi`), asked again only when the set of stored rows
    * changes. Keyed by id, never by row, so the same playlist listed again under
-   * ChadF's playlists (his publisher feed names some of them) gets the same stamp.
+   * the curated section (ChadF's publisher feed names some of them) gets the same stamp.
    */
   const communityState = sections[SECTIONS.findIndex((x) => x.url === COMMUNITY_COLLECTION_URL)];
   const [notInPi, setNotInPi] = useState<ReadonlySet<string>>(() => new Set());
@@ -412,8 +410,8 @@ export function PlaylistsPage() {
           const short = Math.max(0, listed - appRows.length);
           return (
             <div key={app.id} className="mt-6" data-playlist-app={app.id}>
-              <h3 className="font-display text-base">{app.heading ?? `Made on ${app.name}`}</h3>
-              {app.makeUrl && <p className="text-xs text-muted">
+              <h3 className="font-display text-base">Made on {app.name}</h3>
+              <p className="text-xs text-muted">
                 <a
                   href={app.makeUrl}
                   target="_blank"
@@ -424,7 +422,7 @@ export function PlaylistsPage() {
                 >
                   Make your own on {app.name} ↗
                 </a>
-              </p>}
+              </p>
               {/* No count over a group with no rows and a shortfall: "0 of 17"
                   above "17 more couldn't be loaded" says one thing twice. */}
               {(state.loading || (!state.failed && (appRows.length > 0 || short === 0))) && (
@@ -482,7 +480,7 @@ export function PlaylistsPage() {
         </PhoneShort>
       </p>
 
-      {/* The visitor's own playlists FIRST, then Community, then ChadF's (Chad,
+      {/* The visitor's own playlists FIRST, then Community, then the curated list (Chad,
           2026-11-25). Nothing while the maker is off: nobody can have made one. */}
       {COMMUNITY_PLAYLISTS_ON && <YourPlaylists onOpen={openPlaylist} />}
 
