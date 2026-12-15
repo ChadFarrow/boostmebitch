@@ -75,7 +75,14 @@ function answer(u) {
     if (g === PUB.podcastGuid) return { status: 200, body: { podcast: PUB } };
     return { status: 404, body: { error: 'not found' } };
   }
-  if (u.pathname === '/api/by-guid/batch') return { status: 200, body: { podcasts: {} } };
+  if (u.pathname === '/api/by-guid/batch') {
+    // The heart's prefetch: the same answers, in the batch door's three-state form.
+    const podcasts = {};
+    for (const g of (q.get('guids') ?? '').split(',').filter(Boolean)) {
+      podcasts[g] = g === ALBUM.podcastGuid ? ALBUM : g === PUB.podcastGuid ? PUB : null;
+    }
+    return { status: 200, body: { podcasts } };
+  }
   if (u.pathname === '/api/item-value') return { status: 200, body: { read: true, value: null, valueTimeSplits: [] } };
   if (u.pathname === '/api/live-shows') return { status: 200, body: { items: [], unverifiedFeeds: 0, truncated: false } };
   if (u.pathname === '/api/feed') return { status: 404, body: { error: 'not found' } };
@@ -134,7 +141,7 @@ async function heartFromMenu(L, albumGuid) {
   if (!opened) return { opened };
   let read = false;
   for (let i = 0; i < 50 && !read; i++) {
-    read = asked.some((a) => a.startsWith('/api/by-guid?') && a.includes(encodeURIComponent(albumGuid)));
+    read = asked.some((a) => /^\/api\/by-guid(\/batch)?\?/.test(a) && a.includes(encodeURIComponent(albumGuid)));
     if (!read) await wait(100);
   }
   await wait(400); // the answer lands in the cache
@@ -156,7 +163,7 @@ for (const vp of [
   const ready = await until(`document.body.innerText.includes('Medium Track P')`, 90000);
   t.ok('the playlist lists its three tracks', ready);
   t.equal('nothing asks for an album before a menu opens',
-    asked.filter((a) => a.startsWith('/api/by-guid?')).length, 0);
+    asked.filter((a) => /^\/api\/by-guid(\/batch)?\?/.test(a)).length, 0);
 
   const m = await heartFromMenu('M', ALBUM.podcastGuid);
   t.ok('opening the menu reads the album record', m.read);
@@ -173,7 +180,7 @@ for (const vp of [
   const rows = Object.values(await saved());
   t.ok('no row carries the playlist\'s medium', rows.every((r) => (r.medium ?? '').toLowerCase() !== 'musicl'));
   t.equal('one album read per album, no more',
-    [ALBUM.podcastGuid, UNKNOWN, PUB.podcastGuid].map((g) => asked.filter((a) => a.startsWith('/api/by-guid?') && a.includes(g)).length),
+    [ALBUM.podcastGuid, UNKNOWN, PUB.podcastGuid].map((g) => asked.filter((a) => /^\/api\/by-guid(\/batch)?\?/.test(a) && a.includes(g)).length),
     [1, 1, 1]);
   t.equal('no horizontal overflow', await js(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`), true);
 }
@@ -322,7 +329,7 @@ section('3. On the wire: one new heart changes only its own entry');
   const title = TRACKS.M.title;
   await p3.js(`document.querySelector('button[aria-label="More actions for ${title}"]').click(), 1`);
   await p3.until(`!!document.querySelector('[role="menu"] button[aria-label="Favorite episode"]')`, 5000);
-  for (let i = 0; i < 50 && !asked.some((a) => a.startsWith('/api/by-guid?') && a.includes(ALBUM.podcastGuid)); i++) await wait(100);
+  for (let i = 0; i < 50 && !asked.some((a) => /^\/api\/by-guid(\/batch)?\?/.test(a) && a.includes(ALBUM.podcastGuid)); i++) await wait(100);
   await wait(400);
   await p3.js(`document.querySelector('[role="menu"] button[aria-label="Favorite episode"]').click(), 1`);
   for (let i = 0; i < 60 && published.length === before; i++) await wait(250);

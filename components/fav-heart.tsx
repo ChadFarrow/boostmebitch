@@ -11,7 +11,7 @@ import { BRAND } from '@/lib/brand';
 import { useApp } from '@/lib/store';
 import { favoritesMode, requestFavoritesSync } from '@/lib/nostr';
 import { favoriteIdsFor, isPlaylistMedium, itemFavoriteMedium, targetWord, trackFavoriteMedium } from '@/lib/util';
-import { cachedPodcastByGuid, resolvePodcastByGuid } from '@/lib/podcast-meta';
+import { cachedPodcastByGuid, warmPodcastCache } from '@/lib/podcast-meta';
 import { looksLikeFeedGuid } from '@/lib/nostr/favorites-list';
 import { communityIdFromFeedUrl } from '@/lib/curated-playlists';
 import { setArtistFollow, useArtistFollows } from '@/lib/use-artist-follows';
@@ -596,14 +596,18 @@ export function FavEpisodeHeart({
    * hold it, no medium) saves no medium, as before.
    *
    * Only on a list container, so a show or album page (the parent itself)
-   * asks for nothing. One `/api/by-guid` per album, then the 7-day cache.
+   * asks for nothing. One `/api/by-guid/batch` of one guid per album, then the
+   * 7-day cache.
    */
   const prefetchGuid = !containerIsParent && !isFav && podcast && isPlaylistMedium(podcast)
     && feedGuid && looksLikeFeedGuid(feedGuid) ? feedGuid : null;
   useEffect(() => {
     if (!prefetchGuid || parentReads.has(prefetchGuid) || cachedPodcastByGuid(prefetchGuid) !== undefined) return;
     parentReads.add(prefetchGuid);
-    void resolvePodcastByGuid(prefetchGuid).finally(() => parentReads.delete(prefetchGuid));
+    // The batch door, not `resolvePodcastByGuid`: a warm-up never trips the
+    // tab-wide PI breaker on a 5xx (`warmPodcastCache` says why), and it
+    // caches the same three-state answer the press reads.
+    void warmPodcastCache([prefetchGuid]).finally(() => parentReads.delete(prefetchGuid));
   }, [prefetchGuid]);
 
   // Same rule as <FavHeart>: no canonical identifier, no heart. An episode
