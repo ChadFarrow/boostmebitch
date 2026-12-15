@@ -134,7 +134,11 @@ const modalHeader = () => js(`(() => {
     target: h?.dataset.boostTarget ?? null,
     stamp: (h ?? top)?.querySelector('.stamp')?.innerText.trim() ?? null,
     h3: d.querySelector('h3')?.innerText.trim() ?? null,
+    artist: h?.querySelector('[data-boost-artist]')?.innerText.trim() ?? null,
     shares: h ? [...h.querySelectorAll('[data-boost-shares] li')].map((li) => li.innerText.replace(/\\s+/g, ' ').trim()) : [],
+    // One line each, nothing pushed past the card: a long name ends in "…".
+    sharesFit: h ? [...h.querySelectorAll('[data-boost-shares] li')].every((li) =>
+      li.scrollWidth <= li.clientWidth && li.getBoundingClientRect().height < 2 * parseFloat(getComputedStyle(li).lineHeight)) : null,
     text: top?.innerText ?? '',
     aboveAmount: !!top && !!field && top.getBoundingClientRect().bottom <= field.getBoundingClientRect().top,
     sendDisabled: [...d.querySelectorAll('button')].find((b) => /^send /i.test(b.innerText.trim()))?.disabled ?? null,
@@ -258,8 +262,12 @@ async function pass(name, metrics, insets) {
       t.equal(`${name} @${s.t}: the header names the song`, [head?.target, head?.h3], ['song', s.song]);
       t.ok(`${name} @${s.t}: the header says the boost goes to the song playing now`,
         /BOOST THE SONG PLAYING NOW/i.test(head?.stamp ?? ''), head?.stamp);
-      t.equal(`${name} @${s.t}: the header's shares are the row's, with the sats of 100`, head?.shares,
-        ['This song gets 99% 99 sat', `${SHOW_TITLE} gets 1% 1 sat`]);
+      // The share line names the song as the header does: "<title> by <artist>"
+      // once the artist is known (Chad, 2026-12-15), the title alone before.
+      const by = /^by (.+)$/.exec(head?.artist ?? '')?.[1];
+      t.equal(`${name} @${s.t}: the header's shares are the row's, with the sats of 100, the song named`, head?.shares,
+        [`${s.song}${by ? ` by ${by}` : ''} gets 99% 99 sat`, `${SHOW_TITLE} gets 1% 1 sat`]);
+      t.ok(`${name} @${s.t}: each share is one line inside the card`, head?.sharesFit, JSON.stringify(head?.shares));
     } else {
       t.equal(`${name} @${s.t}: no song in the header`, head?.target, null);
       t.equal(`${name} @${s.t}: the header is the plain BOOST`, head?.stamp, '⚡ BOOST');

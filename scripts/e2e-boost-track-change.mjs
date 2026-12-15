@@ -35,7 +35,7 @@
 //
 // AND WHAT THE SHEET SAYS BEFORE THE PRESS (2026-12-15). Section 5 replays a
 // live boost of 999 sats during a song at 91%: the sheet's header must name the
-// song, its cover and artist, "This song gets 91% 909 sat" and the show's 9% and
+// song, its cover and artist, "<song> by <artist> gets 91% 909 sat" and the show's 9% and
 // 90 sats, follow the air until Send and hold the paid song after it, and never
 // call a host segment a song; the legs must be the sats it named. The cover is a
 // real image read through `/api/art`; the artist is a stubbed `/api/remote-item`.
@@ -646,7 +646,7 @@ section('5. A live show: the sheet heads itself with the song on air, its share 
   t.ok('the header sits above the amount', h?.aboveAmount);
   t.equal('the dialog is named for the song', h?.label, 'Boost E2E report song');
   h = await header();
-  t.equal('the song gets 91%, 909 of the 999 sats', h?.shares?.[0], 'This song gets 91% 909 sat');
+  t.equal('the song, by name, gets 91%, 909 of the 999 sats', h?.shares?.[0], 'E2E report song by E2E artist gets 91% 909 sat');
   t.ok('the show gets 9%, the other 90 sats', /gets 9% 90 sat$/.test(h?.shares?.[1] ?? ''), JSON.stringify(h?.shares));
   t.ok('it says the target follows the air until Send', /comes on air before you send/.test(h?.text ?? ''), h?.text);
   await shoot('live-song');

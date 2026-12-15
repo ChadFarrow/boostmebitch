@@ -58,7 +58,8 @@ export interface BoostTargetInfo {
  * the block said, and the listener — who had read "BOOST · S02E52" — asked the
  * artist to forward them to the show. So when a boost pays a track, the heading
  * IS the track: its cover, its title, who made it, where it is playing, and the
- * share each side gets, in the splits row's own words ("<x> gets N%").
+ * share each side gets, in the splits row's own words ("<x> gets N%"), the
+ * track named in its own line as "<title> by <artist>" (Chad, 2026-12-15).
  *
  * Everything here is derived from the legs the sheet pays (`primaryLeg`,
  * `hostLeg`) and the rendered target (which follows `sentView` after the
@@ -119,25 +120,9 @@ export function BoostTargetHeader({
           <span className="bg-bolt" style={{ width: `${trackPct}%` }} />
         </div>
         <ul className="mt-2 text-xs space-y-1">
-          <li className="flex items-baseline gap-2">
-            <span aria-hidden className="w-2 h-2 rounded-full bg-bolt shrink-0" />
-            <span className="min-w-0 flex-1 break-words">
-              <span className="text-bone">{noun ? `This ${noun}` : label}</span> gets {pct(trackPct)}
-            </span>
-            {target.trackSats !== null && (
-              <span className="tabular-nums text-bone shrink-0">{target.trackSats} sat</span>
-            )}
-          </li>
+          <ShareRow dot="bg-bolt" name={by ? `${label} by ${by}` : label} pct={trackPct} sats={target.trackSats} />
           {hostPct > 0 && (
-            <li className="flex items-baseline gap-2">
-              <span aria-hidden className="w-2 h-2 rounded-full bg-bone/40 shrink-0" />
-              <span className="min-w-0 flex-1 break-words">
-                <span className="text-bone">{showTitle}</span> gets {pct(hostPct)}
-              </span>
-              {target.hostSats !== null && (
-                <span className="tabular-nums text-bone shrink-0">{target.hostSats} sat</span>
-              )}
-            </li>
+            <ShareRow dot="bg-bone/40" name={showTitle} pct={hostPct} sats={target.hostSats} />
           )}
         </ul>
         {target.follows && (
@@ -149,5 +134,23 @@ export function BoostTargetHeader({
         )}
       </div>
     </div>
+  );
+}
+
+/**
+ * One share: who, "gets N%", and the sats. Only the name gives way on a narrow
+ * phone — it ends in "…" on one line (the whole name is in `title`, and in the
+ * header above it) — so the percent and the sats are never the part cut off.
+ */
+function ShareRow({ dot, name, pct: share, sats }: { dot: string; name: string; pct: number; sats: number | null }) {
+  return (
+    <li className="flex items-baseline gap-2">
+      <span aria-hidden className={`w-2 h-2 rounded-full shrink-0 ${dot}`} />
+      <span className="min-w-0 flex-1 flex items-baseline">
+        <span className="text-bone truncate" title={name}>{name}</span>
+        <span className="shrink-0 whitespace-pre"> gets {pct(share)}</span>
+      </span>
+      {sats !== null && <span className="tabular-nums text-bone shrink-0">{sats} sat</span>}
+    </li>
   );
 }
