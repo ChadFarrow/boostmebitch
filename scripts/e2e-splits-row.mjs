@@ -208,6 +208,18 @@ async function closeBoost() {
 }
 
 // ---- one pass per width ----------------------------------------------------
+// SHOTS=<dir>: the review gate's screenshots (the reviewers open no browser),
+// the first time each kind of stop is open in the player and in BOOST.
+const shotTaken = new Set();
+async function shot(name, label) {
+  if (!process.env.SHOTS || shotTaken.has(`${name}|${label}`)) return;
+  shotTaken.add(`${name}|${label}`);
+  const { writeFileSync } = await import('node:fs');
+  const s = await send('Page.captureScreenshot', { format: 'png' });
+  const file = `${name.split(' ')[0]}-${label}.png`;
+  writeFileSync(`${process.env.SHOTS}/${file}`, Buffer.from((s.result ?? s).data, 'base64'));
+}
+
 async function pass(name, metrics, insets) {
   section(`== ${name} ==`);
   await send('Emulation.setDeviceMetricsOverride', metrics);
@@ -250,7 +262,11 @@ async function pass(name, metrics, insets) {
       t.equal(`${name} @${s.t}: the show's rows`, groups?.[1]?.names, SHOW_NAMES);
       if (s.fee) t.ok(`${name} @${s.t}: a fee recipient keeps its fee stamp`, groups?.[0]?.fees?.some((f) => /^fee$/i.test(f)), JSON.stringify(groups));
     }
+    if (process.env.SHOTS) { await js(`${ROW}?.scrollIntoView({ block: 'center' })`); await wait(200); }
+    await shot(name, `player-row-${s.kind}`);
     if (!(await openBoost())) { t.fail(`${name} @${s.t}: BOOST opened with a preview`); continue; }
+    await wait(300);
+    await shot(name, `boost-sheet-${s.kind}`);
     const cards = await modalCards();
     const rowNames = groups?.map((g) => g.names);
     t.equal(`${name} @${s.t}: BOOST pays exactly the row's names, in its order`, cards?.map((c) => c.names), rowNames);
