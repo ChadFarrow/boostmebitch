@@ -62,7 +62,7 @@ function matches(filter, e) {
 }
 
 /**
- * Start the relay. Returns `{ events, close, ready }` — `events` is the live
+ * Start the relay. Returns `{ events, close, kill, ready }` — `events` is the live
  * id→event map, so a caller can seed it directly instead of dialling itself,
  * and `ready` resolves with the port actually bound. Pass `port: 0` for a free
  * one, which is what every e2e script does: a fixed port is one another run
@@ -94,7 +94,8 @@ function matches(filter, e) {
  * count as reached and unanswered. EVENTs are taken at once either way. A
  * slow relay beside a fast one is how a test tells a read that waits for every
  * relay from one that stops a grace period after the first event
- * (e2e:sparkretired).
+ * (e2e:sparkretired). A FUNCTION is asked at each REQ, so a test can make the
+ * relay go silent mid-run and come back (e2e:nostrmaker).
  */
 export function createRelay({ port = 7447, host = '127.0.0.1', onEvent, onReq, log = console.log, verbose = false, capAt = null, refuse = null, reqDelay = 0 } = {}) {
   /** id -> event */
@@ -168,8 +169,9 @@ export function createRelay({ port = 7447, host = '127.0.0.1', onEvent, onReq, l
       if (verb === 'REQ') {
         const sub = msg[1];
         const filters = msg.slice(2);
-        if (reqDelay === Infinity) { say(`  REQ    (silent: never answered)`); return; }
-        if (reqDelay > 0) { setTimeout(() => answerReq(ws, sub, filters), reqDelay); return; }
+        const delay = typeof reqDelay === 'function' ? reqDelay() : reqDelay;
+        if (delay === Infinity) { say(`  REQ    (silent: never answered)`); return; }
+        if (delay > 0) { setTimeout(() => answerReq(ws, sub, filters), delay); return; }
         answerReq(ws, sub, filters);
         return;
       }
@@ -205,7 +207,10 @@ export function createRelay({ port = 7447, host = '127.0.0.1', onEvent, onReq, l
   // the same `error` event would also crash the process before anyone awaits it.
   wss.on('error', () => {});
 
-  return { events, close: () => wss.close(), ready };
+  // `close` stops new connections only: `ws` keeps every open socket alive.
+  // `kill` also ends those, so a page then reaches no relay at all.
+  const kill = () => { for (const c of wss.clients) c.terminate(); wss.close(); };
+  return { events, close: () => wss.close(), kill, ready };
 }
 
 // --- CLI ---------------------------------------------------------------------

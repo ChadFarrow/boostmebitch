@@ -9,7 +9,7 @@ import { publishBoostNote, publishBoostNoteViaSite, resolvePublishRelays, record
 import { storage } from '@/lib/storage';
 import { useSharePicker } from './use-share-picker';
 import { useWalletFirst } from './use-wallet-first';
-import { boostFeedId, getErrorMessage, railAfterWalletChange, hasValueRecipients, itemFeedGuid, payableLeg, payableValue, playlistBoostContext, playsAsTracks, redirectLegs, retryableLegs, storedBoostLegs, randomId, unreachableWalletRelay } from '@/lib/util';
+import { boostagramFeedUrl, boostFeedId, getErrorMessage, railAfterWalletChange, hasValueRecipients, itemFeedGuid, payableLeg, payableValue, playlistBoostContext, playsAsTracks, redirectLegs, retryableLegs, storedBoostLegs, randomId, unreachableWalletRelay } from '@/lib/util';
 import { BRAND, noteBrandFor, resolveSenderName, type Brand } from '@/lib/brand';
 import { COMMUNITY_FEED_ORIGIN, COMMUNITY_FEED_PATH } from '@/lib/curated-playlists';
 import { fireConfetti, playBoostSound, primeBoostSound } from '@/lib/format';
@@ -879,7 +879,7 @@ export function BoostModal(props: Props) {
       app_version: '0.1.0',
       podcast: podcast.title,
       feedID: boostFeedId(podcast, episode),
-      url: podcast.url,
+      url: boostagramFeedUrl(podcast),
       ts: episode ? Math.floor(positionSec) : 0,
       value_msat_total: sats * 1000,
       message: boostMsg || undefined,
