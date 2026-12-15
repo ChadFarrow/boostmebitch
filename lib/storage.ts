@@ -98,8 +98,9 @@ const playlistDraftChanged = createObservable();
 const KEYS = {
   npub: 'bmb:npub',
   signer: 'bmb:signer',               // 'amber' | 'bunker' | 'local' when a polyfill signer is active; absent = NIP-07 extension or none
-  nwcUri: 'bmb:nwc_uri',
-  nwcMethods: 'bmb:nwc_methods',      // { uri, methods } — NIP-47 capability list for the CURRENT connection; uri-keyed so a switched wallet invalidates it
+  nwcUri: 'bmb:nwc_uri',              // LEGACY: the NWC connection string in plaintext, as builds before 2026-12-15 kept it. Read only to migrate it into the sealed `bmb-keys` record `nwc-uri` (lib/v4v/nwc-state.ts), then deleted. Never written.
+  nwcId: 'bmb:nwc_id',                // SHA-256 (hex) of the connected NWC string, never the string. The synchronous, cross-tab "a wallet is connected, and it is THIS one" that `hasNwc()` reads; the string itself is sealed in IndexedDB (lib/nostr/local-key-store.ts).
+  nwcMethods: 'bmb:nwc_methods',      // { id, methods } — NIP-47 capability list for the CURRENT connection, tagged with the connection's `bmb:nwc_id` so a switched wallet invalidates it. Held `{ uri, methods }` before 2026-12-15, a second plaintext copy of the string: migrated on load.
   relays: 'bmb:relays',
   senderNamePrefix: 'bmb:sender_name', // + ':<npub>' — the boost modal's "From". Per-npub because it's an identity-linked display name, not a device setting.
   ircNickPrefix: 'bmb:irc_nick', // + ':<npub>' — the IRC chat's nick (docs/irc.md). Per-npub for the same reason as sender_name.
@@ -131,10 +132,11 @@ const KEYS = {
   boostsPrefix: 'bmb:boosts',         // sent-boost log, keyed by npub or 'guest'
   profilePrefix: 'bmb:profile4',      // kind:0 metadata, keyed by pubkey (hex). Bumped on each PROFILE_RELAYS expansion — and here, to flush negative-cache entries poisoned by a relay-stall bug — so stale misses don't pin missing profiles for the miss TTL.
   mutedPrefix: 'bmb:muted',           // NIP-51 kind:10000 mute list cache, keyed by npub or 'guest'
-  bunker: 'bmb:bunker',               // NIP-46 bunker session: { uri, clientSk } — single value (one bunker connection at a time)
-  ncPending: 'bmb:nc_pending',        // the nostrconnect:// pairing we are WAITING on: { uri, clientSk, ts, parked? }. Survives a navigation away, so an app-switch that reloads the tab can resume instead of orphaning the pairing. Ephemeral by TTL; no user key, same class of secret as bmb:bunker's clientSk.
+  bunker: 'bmb:bunker',               // NIP-46 bunker session: { uri } — single value (one bunker connection at a time). The client key is sealed in `bmb-keys` (`bunker-sk`); a `clientSk` field here is a pre-2026-12-15 record, migrated on load (lib/nostr/bunker-keys.ts).
+  ncPending: 'bmb:nc_pending',        // the nostrconnect:// pairing we are WAITING on: { uri, ts, parked? }. Survives a navigation away, so an app-switch that reloads the tab can resume instead of orphaning the pairing. Ephemeral by TTL. Its client key is sealed in `bmb-keys` (`nc-sk`), as bmb:bunker's is; a `clientSk` field here is legacy, migrated on load.
   railPref: 'bmb:rail_pref',          // user's preferred boost rail; absent = follow pickRail() priority. 'nwc' | 'spark' | 'webln'.
   walletBalancePrefix: 'bmb:wallet_balance', // last-known balance + rail per npub, used to paint the header chip instantly while the SDK / NWC client reconnects on page load
+  nwcBackupOwedPrefix: 'bmb:nwc_backup_owed', // per-npub '1' while a Disconnect still owes the tombstone of this account's NWC backup: the local connection is gone, the backup on Nostr is not (no signer, or the delete failed). Stops every automatic restore of that backup until the delete lands or the user restores it by hand. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES.
   nwcBackupPrefix: 'bmb:nwc_backup',  // per-npub `<eventId>@<created_at>` (or legacy '1') when the user opted in to backing up their NWC connection string to Nostr (kind:30078, boostmebitch:wallet:nwc)
   followsPrefix: 'bmb:follows',       // per-npub last-known-good kind:3 follow set (hex[]) — a nuke-guard signal, see lib/nostr/follows.ts
   writeRelaysPrefix: 'bmb:wrelays',   // + ':<npub>' — that account's NIP-65 (kind:10002) WRITE relays, cached so the next load can read the shared lists from the same relays it publishes them to. NOT evictable: losing it re-opens the read-narrower-than-write window, see lib/nostr/relays.ts.
@@ -930,25 +932,38 @@ export const storage = {
 
   /** NIP-46 bunker session. `uri` is the original bunker:// (or the
    *  nostrconnect:// we generated, in which case parsing back to a
-   *  BunkerPointer is done from the URI on reload); `clientSk` is the
-   *  hex-encoded client secret key used to encrypt the DM transport with
-   *  the bunker. Persisting clientSk lets us reconnect across reloads
-   *  without the bunker treating us as a brand-new client. */
+   *  BunkerPointer is done from the URI on reload). The hex client secret key
+   *  that encrypts the DM transport with the bunker is NOT here: it is sealed
+   *  in IndexedDB (`lib/nostr/bunker-keys.ts`), because with it a thief talks
+   *  to the user's bunker as this app. The URI stays here, synchronous,
+   *  because the restore and the link check key on it before any await. */
   bunker: {
-    get: (): { uri: string; clientSk: string } | null => {
+    get: (): { uri: string } | null => {
       const raw = safeGet(KEYS.bunker);
       if (!raw) return null;
       try {
         const parsed = JSON.parse(raw);
         if (!parsed || typeof parsed !== 'object') return null;
-        if (typeof parsed.uri !== 'string' || typeof parsed.clientSk !== 'string') return null;
-        return { uri: parsed.uri, clientSk: parsed.clientSk };
+        if (typeof parsed.uri !== 'string') return null;
+        return { uri: parsed.uri };
       } catch {
         return null;
       }
     },
-    set: (v: { uri: string; clientSk: string }) =>
-      safeSet(KEYS.bunker, JSON.stringify(v)),
+    set: (v: { uri: string }) =>
+      safeSet(KEYS.bunker, JSON.stringify({ uri: v.uri })),
+    /** The plaintext `clientSk` of a record a build before 2026-12-15 wrote,
+     *  for the migration only. */
+    legacyClientSk: (): string | null => {
+      const raw = safeGet(KEYS.bunker);
+      if (!raw) return null;
+      try {
+        const parsed = JSON.parse(raw);
+        return parsed && typeof parsed.clientSk === 'string' ? parsed.clientSk : null;
+      } catch {
+        return null;
+      }
+    },
     clear: () => safeRemove(KEYS.bunker),
   },
 
@@ -982,41 +997,72 @@ export const storage = {
     // `parked`: the user CLOSED the sign-in sheet on this pairing. The key is
     // kept for the next try (the signer may already hold a row for it), but a
     // parked pairing is not one to land the sheet on — `hasPendingNostrConnect`.
-    get: (): { uri: string; clientSk: string; ts: number; parked?: true } | null => {
+    //
+    // The client key is NOT in this record: it is sealed (`nc-sk`,
+    // lib/nostr/bunker-keys.ts). `legacyClientSk` reads one a build before
+    // 2026-12-15 wrote, for the migration only.
+    get: (): { uri: string; ts: number; parked?: true } | null => {
       const raw = safeGet(KEYS.ncPending);
       if (!raw) return null;
       try {
         const parsed = JSON.parse(raw);
         if (!parsed || typeof parsed !== 'object') return null;
-        if (typeof parsed.uri !== 'string' || typeof parsed.clientSk !== 'string') return null;
+        if (typeof parsed.uri !== 'string') return null;
         if (typeof parsed.ts !== 'number' || !Number.isFinite(parsed.ts)) return null;
         if (!parsed.uri.startsWith('nostrconnect://')) return null;
-        const v: { uri: string; clientSk: string; ts: number; parked?: true } =
-          { uri: parsed.uri, clientSk: parsed.clientSk, ts: parsed.ts };
+        const v: { uri: string; ts: number; parked?: true } = { uri: parsed.uri, ts: parsed.ts };
         if (parsed.parked === true) v.parked = true;
         return v;
       } catch {
         return null;
       }
     },
-    set: (v: { uri: string; clientSk: string; ts: number; parked?: true }) =>
-      safeSet(KEYS.ncPending, JSON.stringify(v)),
+    set: (v: { uri: string; ts: number; parked?: true }) => {
+      const out: { uri: string; ts: number; parked?: true } = { uri: v.uri, ts: v.ts };
+      if (v.parked) out.parked = true;
+      return safeSet(KEYS.ncPending, JSON.stringify(out));
+    },
+    legacyClientSk: (): string | null => {
+      const raw = safeGet(KEYS.ncPending);
+      if (!raw) return null;
+      try {
+        const parsed = JSON.parse(raw);
+        return parsed && typeof parsed.clientSk === 'string' ? parsed.clientSk : null;
+      } catch {
+        return null;
+      }
+    },
     clear: () => safeRemove(KEYS.ncPending),
   },
 
-  nwcUri: {
-    // The memory-mirror fallback that used to live here by hand is now in
-    // `safeSet`/`safeGet` for every key: a URI "saved" to nowhere bounced the
-    // wallet modal back to the connect form with no recovery path, and the
-    // same swallowed write breaks every other setting the same way.
+  /**
+   * The NWC connection string IN PLAINTEXT, where builds before 2026-12-15
+   * kept it. Read once per load to migrate it into the sealed `bmb-keys`
+   * record (lib/v4v/nwc-state.ts), then deleted. There is no `set`: nothing may
+   * write the string here again. The string lives in IndexedDB now, and
+   * `nwcId` below is what synchronous code reads.
+   */
+  nwcLegacyUri: {
     get: () => safeGet(KEYS.nwcUri),
-    set: (v: string) => { safeSet(KEYS.nwcUri, v); },
     clear: () => safeRemove(KEYS.nwcUri),
-    has: () => safeGet(KEYS.nwcUri) !== null,
-    /** True if the URI is only held in memory — i.e. the localStorage write
-     *  failed and the user will lose it on reload. Used to show a soft
-     *  "won't persist across reloads" hint. */
-    isEphemeral: () => isMemoryOnly(KEYS.nwcUri),
+  },
+
+  /**
+   * SHA-256 (hex) of the connected NWC string: present exactly while a wallet
+   * is connected. Synchronous and shared by every tab, so `hasNwc()` answers on
+   * the first render after a reload and a Disconnect in one tab reaches the
+   * others at once — neither of which an IndexedDB read can do. A hash of a
+   * string with a 256-bit secret in it gives that secret away to nobody.
+   */
+  nwcId: {
+    get: () => safeGet(KEYS.nwcId),
+    set: (v: string) => safeSet(KEYS.nwcId, v),
+    clear: () => safeRemove(KEYS.nwcId),
+    /** True when the localStorage write failed and the id is held in memory. */
+    isEphemeral: () => isMemoryOnly(KEYS.nwcId),
+    /** The storage key, for a `storage` event listener in another tab. */
+    key: KEYS.nwcId,
+    legacyKey: KEYS.nwcUri,
   },
 
   /**
@@ -1030,7 +1076,23 @@ export const storage = {
    * decision would cost a get_info round trip mid-payment on every reload.
    */
   nwcMethods: {
-    get: (): { uri: string; methods: string[] } | null => {
+    get: (): { id: string; methods: string[] } | null => {
+      const raw = safeGet(KEYS.nwcMethods);
+      if (!raw) return null;
+      try {
+        const v = JSON.parse(raw);
+        if (typeof v?.id !== 'string' || !Array.isArray(v?.methods)) return null;
+        return { id: v.id, methods: v.methods.filter((m: unknown) => typeof m === 'string') };
+      } catch {
+        return null;
+      }
+    },
+    set: (v: { id: string; methods: string[] }) =>
+      safeSet(KEYS.nwcMethods, JSON.stringify({ id: v.id, methods: v.methods })),
+    /** A record in the pre-2026-12-15 shape `{ uri, methods }`, which carried
+     *  a second plaintext copy of the connection string. For the migration
+     *  only (lib/v4v/nwc-state.ts), which rewrites it keyed by the id. */
+    legacy: (): { uri: string; methods: string[] } | null => {
       const raw = safeGet(KEYS.nwcMethods);
       if (!raw) return null;
       try {
@@ -1041,8 +1103,6 @@ export const storage = {
         return null;
       }
     },
-    set: (v: { uri: string; methods: string[] }) =>
-      safeSet(KEYS.nwcMethods, JSON.stringify(v)),
     clear: () => safeRemove(KEYS.nwcMethods),
   },
 
@@ -1224,6 +1284,22 @@ export const storage = {
       ),
     clear: (npub: string | null | undefined) =>
       safeRemove(identityKey(KEYS.nwcBackupPrefix, npub)),
+  },
+
+  /**
+   * A Disconnect that could not remove the account's NWC backup from Nostr
+   * (no signer yet, or the delete failed). Disconnect now ALWAYS clears this
+   * device's copy (security review 2026-12-15, L1: a user who wants the
+   * credential off a device must be able to remove it), so this mark is what
+   * keeps the backup from bringing the connection straight back: every
+   * automatic restore skips an account that owes the delete, and the connect
+   * form offers the delete again. Cleared when it lands, or when the user
+   * restores the backup by hand.
+   */
+  nwcBackupOwed: {
+    get: (npub: string | null | undefined) => safeGet(identityKey(KEYS.nwcBackupOwedPrefix, npub)) === '1',
+    set: (npub: string | null | undefined) => safeSet(identityKey(KEYS.nwcBackupOwedPrefix, npub), '1'),
+    clear: (npub: string | null | undefined) => safeRemove(identityKey(KEYS.nwcBackupOwedPrefix, npub)),
   },
 
   /**

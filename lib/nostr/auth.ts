@@ -22,6 +22,7 @@ import {
   closeStaleBunkerTransport,
 } from './signer';
 import { clearKey, getKey, putKey } from './local-key-store';
+import { clearBunkerSession, saveBunkerSession } from './bunker-keys';
 import {
   bunkerBusy,
   bunkerRefusal,
@@ -177,7 +178,7 @@ function finalizeBunkerLogin(adapter: BunkerAdapter): NostrIdentity {
   // nostrconnect://). For restore-on-reload we need a bunker:// pointer,
   // so build one from the underlying signer's BunkerPointer if needed.
   const persistUri = bunkerUriForRestore(adapter);
-  storage.bunker.set({ uri: persistUri, clientSk: adapter.clientSkHex });
+  saveBunkerSession(persistUri, adapter.clientSkHex);
   activateBunkerSigner(adapter);
   // A paste sign-in leaves a parked nostrconnect pairing behind; the
   // nostrconnect path has already cleared its own (`startNostrConnect`).
@@ -762,7 +763,7 @@ export function clearBunkerSigner({ revoke = false }: { revoke?: boolean } = {})
   // be the very reload a nostrconnect pairing has to survive.
   if (revoke) { revokeBunkerSession(); discardPendingNostrConnect(); }
   else deactivateBunkerSigner();
-  storage.bunker.clear();
+  clearBunkerSession();
   // THE HEALTH FLAG GOES WITH THE SESSION IT DESCRIBES. It is module state, and
   // `<AccountMenu>` renders "Signer disconnected" (and the signer's quoted
   // refusal) off it alone, so a flag left up here outlived the sign-out and sat
