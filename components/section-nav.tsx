@@ -35,7 +35,7 @@ import { landAtTop } from '@/lib/land-at-top';
  * Pro Max phones (measured). So a strip of six or more steps one size down:
  * `px-1` and `tracking-wide` below 360, `px-1.5` and `tracking-wider` from 360,
  * `px-2` and `tracking-widest` from 430, and `px-3.5` only from 480. A strip of
- * five or fewer keeps the steps above, so Podcasts and Library do not change.
+ * five or fewer keeps the steps above (until 2026-12-14: LONGER MUSIC WORDS).
  * `e2e:layout` section 7 measures 430 and 440 too.
  *
  * LONGER MUSIC WORDS (2026-12-14). Chad renamed For you to Following and
@@ -48,7 +48,13 @@ import { landAtTop } from '@/lib/land-at-top';
  * `px-3.5` only from 520. The room left (CDP, "New · DeMu · Playlists · Top ·
  * Library · Following"): 4px at 320, 12px at 360, 8px at 390, 3px at 430,
  * 21px at 520. A longer label on that strip does not fit at 320 or 430: find
- * a shorter word before a smaller size.
+ * a shorter word before a smaller size. The same words made Podcasts with
+ * Clips (alpha, five pages: "Top · Recommended · Library · Clips ·
+ * Following") run 49px past at 320 and 40px at 430 on the normal look (it
+ * already ran 18px past at 320 with the old words), so the dense look now
+ * starts at FIVE pages: room 13px at 320, 21 at 360 and 390, 20 at 430, 50
+ * at 520. Podcasts without Clips (four) and Library (two) keep the normal
+ * look.
  *
  * A DIVIDER BETWEEN LINKS. The dense padding leaves about one word space
  * between two labels, and "For you" has a space of its own, so on a phone the
@@ -124,7 +130,7 @@ export function SectionNav<Id extends string>({ label, pages, active, marks, pin
     >
       {pages.map((p, i) => {
         const on = p.id === active;
-        const look = pages.length >= 6 ? LOOK.dense : LOOK.normal;
+        const look = pages.length >= 5 ? LOOK.dense : LOOK.normal;
         const mark = marks?.[p.id] ?? null;
         return (
           <Fragment key={p.id}>
