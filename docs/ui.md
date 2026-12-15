@@ -2481,30 +2481,45 @@ dialog semantics or a focus trap at all. Pass `dismissable={false}` while a
 payment is in flight — Escape and backdrop-click must not take the per-leg
 results off screen while legs are still settling. **Pass `closeButton` for the
 ×**, never a hand-drawn one: six modals drew their own and two had drifted under
-the 24×24 floor (an ~11px-wide glyph with no padding). The shell's is a 35×44
-box (wide × tall) in the corner, the card's first child, so it is the first stop
-of Tab, and
+the 24×24 floor (an ~11px-wide glyph with no padding). The shell's is the card's
+first child, so it is the first stop of Tab, and
 it is deliberately NOT gated on `dismissable`: that flag stops an accidental
 exit, and the × is a deliberate one every payment modal kept live mid-send.
 
-**The × does not take the first focus after a tap or a click, and its ring is
-drawn INSIDE it** (Chad, iPhone, alpha, 2026-12-15: "the x in the upper right
-needs fixed"). It was the first focusable control, so the shell focused it on
-every open. iOS Safari paints `:focus-visible` on a script focus that follows a
-tap (a tap focuses no button), so every BOOST sheet opened with the bolt ring on
-the ×, and the global ring sits 2px OUTSIDE the box while the card's
-`overflow-y-auto` clips at its edge: what showed was a bolt "L" hanging off the
-corner. **Headless Chrome does not paint the ring after a click, so no
-screenshot here showed it**; open the dialog with Enter on its trigger to see
-what the iPhone sees. Now the card itself (`tabIndex={-1}`, no outline) takes
-the first focus when the first control is the shell's × (`data-modal-close`),
-so Escape and the Tab trap still work and one Tab reaches the ×. A dialog opened
-from the keyboard (its trigger matched `:focus-visible`) still starts on the ×.
-Shift+Tab from the card wraps to the last control, or it left the dialog. The
-×'s ring is `focus-visible:outline-offset-[-4px]`, so no edge of it is cut. A
-control at the edge of a scrolling card needs its ring inside too, for the same
-reason as `.hit-44` (ui-conventions.md). Pinned by `npm run e2e:modalclose` (the
-BOOST sheet at 390x844 and 1280x800; 10 of 24 checks fail on the code before).
+**The × sits on the content's edge, not in the card's corner** (Chad, iPhone,
+beta, 2026-12-15: "The x is off center"). It is a 44x44 box (Apple's tap
+target) whose right edge, and its glyph's (`justify-end`), are on the right edge
+of the rows, and whose centre is on the first row's: `right: --modal-pad`,
+`top: --modal-pad - 9px`, with `--modal-pad` 1.25rem for the usual `p-5` sheet.
+A sheet whose rows sit at `p-4` sets `[--modal-pad:1rem]` on the card (zap,
+save to playlist, sign in below `sm:`). In the corner (`top-0 right-0`) it sat
+20px right of the rows and 11px above the BOOST badge. A long badge on that row
+keeps `mr-5` free for the glyph (`boost-target.tsx`): it fits one line down to
+360px and wraps at 320 instead of running under the ×. Its ring is the global
+one again, 2px outside the box: the box no longer touches the card's clip edge.
+
+**The × takes the first focus only after a KEY press** (Chad, iPhone,
+2026-12-15, twice). It was the first focusable control, so the shell focused it
+on every open. iOS Safari paints `:focus-visible` on a script focus that follows
+a tap (a tap focuses no button), so every BOOST sheet opened with the bolt ring
+on the ×. **Headless Chrome does not paint the ring after a click, so no
+screenshot here showed it.** #917 gave the first focus to the card (`tabIndex
+{-1}`, no outline) unless the OPENER matched `:focus-visible`, and that test
+failed on the iPhone the same day: a tap does not focus the opener either, so
+the "opener" is whatever already held focus, and `<FullscreenPlayer>` focuses
+its own root by script (`usePlayerDialog`), which iOS then matches as
+`:focus-visible`. Every BOOST tapped from the player still read as a keyboard
+open. **Never infer the input from `:focus-visible` on another element.** The
+shell now records the last real input event (`lastInput`: keydown against
+pointerdown / touchstart / mousedown, capture phase, installed at module load):
+a key press puts focus on the ×, anything else on the card. Escape and the Tab
+trap still work from the card, and one Tab reaches the ×. Shift+Tab from the
+card wraps to the last control, or it left the dialog. To see the iPhone's case
+in Chrome: hold focus on a `:focus-visible` control, then press the opener with
+its `mousedown` default prevented (Safari does not focus a tapped button).
+Pinned by `npm run e2e:modalclose` (the BOOST sheet at 390x844 and 1280x800,
+every open a real CDP press, since a script `.click()` sends no input event;
+8 of 36 checks fail on #917, 538137b6).
 
 **Initial focus goes to the first control, UNLESS a control in the card already
 has it.** React's `autoFocus` focuses during the commit, before the shell's

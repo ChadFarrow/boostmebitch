@@ -97,8 +97,9 @@ export interface ModalShellProps {
    *
    * One button, because six modals each drew their own and two of them had
    * drifted under WCAG 2.5.8's 24×24 floor (an ~11px-wide glyph with no
-   * padding). The padding IS the tap target: `px-3 py-2` at `top-0 right-0`
-   * is a 35×44 box (wide × tall) with the glyph 12px in and 8px down.
+   * padding). It is a 44x44 box whose right edge is on the content's right
+   * edge (`--modal-pad`, default 1.25rem for `p-5`), centred on the first row;
+   * the reasons are at the button.
    *
    * **Not gated on `dismissable`.** That flag stops an ACCIDENTAL exit — a
    * stray Escape or backdrop tap mid-payment. The × is a deliberate one, and
@@ -108,8 +109,7 @@ export interface ModalShellProps {
    * It is the card's first child, so it is the first stop of Tab. Initial
    * focus lands on it only when the dialog was opened from the keyboard; a
    * pointer or touch open focuses the card, or iOS draws the focus ring round
-   * the × on every open (see the initial focus effect). Its ring is drawn
-   * inside the button, because the card clips anything outside it.
+   * the × on every open (see the initial focus effect and `lastInput`).
    */
   closeButton?: boolean;
   /**
@@ -137,14 +137,30 @@ export interface ModalShellProps {
 // inside that event, so the GIF picker's search box got a caret and no keyboard
 // (Chad, 2026-11-21: "yes, open the keyboard on the phone too"). A caller that
 // opens with `flushSync` now commits the whole card inside its click handler.
-// `:focus-visible` is unknown to Safari before 15.4, where `matches` throws a
-// SyntaxError, and a throw in the initial focus effect would take the modal
-// down. Unknown means "not from the keyboard": focus goes to the card.
-function matchesFocusVisible(el: Element): boolean {
-  try {
-    return el.matches(':focus-visible');
-  } catch {
-    return false;
+// HOW THE LAST PRESS WAS MADE, from real input events: a keydown says
+// keyboard, a pointerdown / touchstart / mousedown says pointer. The initial
+// focus effect reads it to tell a keyboard open from a tap.
+//
+// It used to ask whether the OPENER matched `:focus-visible`, and on an iPhone
+// that answer is wrong. A tap focuses no button in Safari, so the "opener" is
+// whatever already held focus, and `<FullscreenPlayer>` puts focus on its own
+// root by script when it opens (`usePlayerDialog`). iOS matches
+// `:focus-visible` on a script focus that follows a tap, so every BOOST tapped
+// from the player read as a keyboard open, and the × took focus and its bolt
+// ring (Chad, beta, 2026-12-15: "The x is off center", the day after #917).
+// Measured in Chrome by holding focus on a `:focus-visible` control and
+// tapping BOOST with its `mousedown` default prevented, as Safari does.
+//
+// Installed when this module loads, in capture phase, so the press that opens
+// a modal is recorded before any modal mounts. `null` (no press yet: an open
+// from script, such as a sign-in callback) counts as a pointer: focus goes to
+// the card, which draws nothing, and one Tab reaches the ×.
+let lastInput: 'keyboard' | 'pointer' | null = null;
+if (typeof window !== 'undefined') {
+  const opts = { capture: true, passive: true } as const;
+  window.addEventListener('keydown', () => { lastInput = 'keyboard'; }, opts);
+  for (const type of ['pointerdown', 'touchstart', 'mousedown'] as const) {
+    window.addEventListener(type, () => { lastInput = 'pointer'; }, opts);
   }
 }
 
@@ -206,17 +222,15 @@ export function ModalShell({
     // Headless Chrome does not paint it after a click, which is why no
     // screenshot here ever showed it. The card holds focus instead (it is
     // `tabIndex={-1}` and draws no outline), so Escape and the Tab trap still
-    // have focus inside the dialog, and one Tab reaches the ×. An opener that
-    // matched `:focus-visible` was reached by the keyboard, so that user keeps
-    // focus on the × and sees its ring.
+    // have focus inside the dialog, and one Tab reaches the ×. A dialog opened
+    // by a key press (`lastInput`, above) puts focus on the ×, with its ring.
     const held = document.activeElement;
     if (!(held && held !== card && card.contains(held))) {
       const first = card.querySelector<HTMLElement>(FOCUSABLE);
-      const keyboardOpen = !!returnFocus?.isConnected && matchesFocusVisible(returnFocus);
-      const skipX = first?.hasAttribute('data-modal-close') && !keyboardOpen;
+      const skipX = first?.hasAttribute('data-modal-close') && lastInput !== 'keyboard';
       (first && !skipX ? first : card).focus({ preventScroll: true });
     }
-  }, [mounted, returnFocus]);
+  }, [mounted]);
 
   // Hand focus back when the dialog closes. The "was focus inside us" test is
   // made in a LAYOUT cleanup: React runs it BEFORE it takes the card out, and a
@@ -362,18 +376,35 @@ export function ModalShell({
         className={`card bg-ink relative max-h-full overflow-y-auto overscroll-contain outline-none ${className}`}
       >
         {closeButton && (
-          // The ring is drawn INSIDE the button (a negative offset). The global
-          // `:focus-visible` ring sits 2px outside, and at `top-0 right-0` the
-          // card's `overflow-y-auto` cut its top and right sides off: what was
-          // left was a bolt "L" hanging off the corner.
+          // ON THE CONTENT'S EDGE, NOT IN THE CARD'S CORNER. The box is 44x44
+          // (Apple's tap target); its right edge sits at `--modal-pad` from
+          // the card's padding edge, which is where every row of a `p-5` sheet
+          // ends, and the glyph is pushed to that edge (`justify-end`), so the
+          // × ends where the split rows and the inputs end. Its centre is
+          // `--modal-pad` + 13px down: the middle of the first row, a `.stamp`
+          // badge (22.5px, 2px down in its line) or a `text-xl` title.
+          // At `top-0 right-0` it sat 20px right of the rows and 11px above
+          // the badge, jammed into the card's corner (Chad, iPhone, beta,
+          // 2026-12-15: "The x is off center").
+          //
+          // A sheet whose rows sit at another inset says so on the card:
+          // `[--modal-pad:1rem]` for `p-4`. `absolute` measures from the
+          // padding box, which ends before a `scrollbar-gutter`, so the gutter
+          // needs no term here.
+          //
+          // The focus ring is the global one, 2px outside the box. The box
+          // starts `--modal-pad` - 9px down, so the ring clears the card's
+          // clip edge with room to spare (#917 drew it inside, when the box
+          // touched the edge). It shows for the keyboard only: see the initial
+          // focus effect and `lastInput`.
           <button
             type="button"
             onClick={onClose}
             data-modal-close=""
-            className="absolute top-0 right-0 min-w-11 px-3 py-2 text-right text-muted hover:text-bone text-lg z-10 focus-visible:outline-offset-[-4px]"
+            className="absolute right-[var(--modal-pad,1.25rem)] top-[calc(var(--modal-pad,1.25rem)-9px)] w-11 h-11 flex items-center justify-end text-muted hover:text-bone text-lg leading-none z-10"
             aria-label="Close"
           >
-            ×
+            <span aria-hidden data-modal-close-glyph="">×</span>
           </button>
         )}
         {children}
