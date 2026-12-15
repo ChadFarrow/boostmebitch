@@ -85,7 +85,10 @@ export function BoostTargetHeader({
   const where = [episodeTitle, showTitle].filter(Boolean).join(' · ');
   return (
     <div data-boost-target={noun ?? 'block'}>
-      <div className="stamp text-bolt border-bolt/60 mb-3">{stamp}</div>
+      {/* `mr-5`: the shell's × sits on this row, its glyph at the content's
+          right edge. The longest badge fits on one line at 360px with this
+          room kept; at 320 it wraps instead of running under the ×. */}
+      <div className="stamp text-bolt border-bolt/60 mb-3 mr-5">{stamp}</div>
       {/* `flex-wrap` + the text's `basis-40`: at a large text size the words
           move under the cover instead of breaking mid-word beside it, and
           `min-w-0` lets them shrink to the card once they are on their own. */}
