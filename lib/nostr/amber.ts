@@ -624,7 +624,9 @@ export function isLikelyIOS(): boolean {
   if (/iPhone|iPad|iPod/i.test(ua)) return true;
   if (/Macintosh/i.test(ua) && (navigator.maxTouchPoints ?? 0) > 1) return true;
   return false;
-}/**
+}
+
+/**
  * Overwrite the system clipboard once a DECRYPT answer has been read from it
  * (security review 2026-12-15, M3). Amber returns every decrypt through the
  * clipboard, and "Restore from Nostr" decrypts an NWC connection string or a
@@ -645,5 +647,3 @@ function wipeClipboardAnswer(answer: string): void {
       .catch(() => { /* no permission or no focus: nothing more to do */ });
   } catch { /* best effort */ }
 }
-
-

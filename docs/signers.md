@@ -295,7 +295,9 @@ use, and a tab that survives the app switch keeps the subscription the ack is
 addressed to, which is the whole game.
 
 **2. Make the pairing survive a tab that dies anyway.** `storage.ncPending`
-persists `{ uri, clientSk, ts }` for ten minutes, and `ensureNostrConnectMemo`
+persists `{ uri, ts }` for ten minutes, with the `clientSk` sealed in IndexedDB
+(`nc-sk`, `lib/nostr/bunker-keys.ts`, since 2026-12-15) and preloaded at module
+load, and `ensureNostrConnectMemo`
 restores it rather than minting a new pairing. It does **not** recover the
 missed ack — it recovers the ability to *ask again*: the same client key means
 the signer recognises an already-approved client and re-acks without a second

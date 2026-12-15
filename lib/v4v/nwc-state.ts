@@ -282,6 +282,15 @@ export function migrateLegacyNwc(): Promise<void> {
 function hydrateNwc(): Promise<void> {
   const id = nwcConnectionId();
   if (!id) return Promise.resolve();
+  // A plain copy still on disk is one the migration could not prove sealed (a
+  // full or refused store): it is the truth, and a sealed read that answers
+  // `absent` must not disconnect a wallet the next load migrates again.
+  const legacy = storage.nwcLegacyUri.get();
+  if (legacy && nwcIdOf(legacy) === id) {
+    if (nwcSlot.peek() !== legacy) nwcSlot.hold(legacy);
+    notifyNwc();
+    return Promise.resolve();
+  }
   return nwcSlot.load(true).then((state) => {
     if (nwcConnectionId() !== id) return; // changed while we read
     const v = nwcSlot.peek();
