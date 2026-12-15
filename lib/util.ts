@@ -5139,12 +5139,27 @@ export function splitsShownAt(args: {
   if (args.resolved === null) return { kind: 'unread' };
   const split = splitAtPosition(args.resolved, positionSec);
   if (!split || !hasValueRecipients(split.value)) return { kind: 'unresolved' };
-  const raw = split.remotePercentage;
-  const pct = !args.hostHasRecipients
-    ? 100
-    : Number.isFinite(raw) ? Math.min(100, Math.max(0, raw!)) : 100;
+  const pct = trackSharePct(split.remotePercentage, args.hostHasRecipients);
   if (pct <= 0) return { kind: 'show' };
   return { kind: 'track', split, trackPct: pct, hostPct: 100 - pct };
+}
+
+/**
+ * The share of a boost, in percent, that a redirect sends to the track: the
+ * number the splits row prints and the boost sheet's header prints. One
+ * function, so the two surfaces a listener reads before paying cannot print
+ * two different numbers for one song (2026-12-15: a live boost sent 909 of 999
+ * sats to the song on air, and the listener thought they had boosted the show).
+ *
+ * `splitTrackAndHost`'s terms, as a percentage and not in sats: a non-finite
+ * `remotePercentage` is the whole redirect (the spec default), a finite one is
+ * clamped to 0–100, and with no show recipients the track takes it all, since
+ * nobody is left to take the rest. Display only: the legs are sized by
+ * `splitTrackAndHost`, never by this.
+ */
+export function trackSharePct(remotePercentage: number | undefined, hostHasRecipients: boolean): number {
+  if (!hostHasRecipients) return 100;
+  return Number.isFinite(remotePercentage) ? Math.min(100, Math.max(0, remotePercentage!)) : 100;
 }
 
 /**

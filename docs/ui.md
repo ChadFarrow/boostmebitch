@@ -1629,6 +1629,17 @@ Unresolved windows are ordinary, not an error — PI hasn't crawled every album 
 
 Pinned by `npm run e2e:splitsrow` (real feed, audio and splits; stub WebLN; Send never pressed): six stops at 393×852 with safe-area insets and at 1440, BOOST's preview cards read at each and compared name for name with the row, play across Country Gin's end into Under the Ice (song → show → song, one element, 44px throughout), and the read held, then failed. Not driven: an iPhone.
 
+### The BOOST sheet heads itself with the song it pays
+
+**When most of a boost goes to a track playing inside a show, the sheet's HEADER names that track — its cover, title, artist, the episode and show it plays in, and each share in percent and sats ("<title> by <artist> gets 91% · 909 sat"; only the name gives way to "…" on a phone) — above the wallet and the amount** (`<BoostTargetHeader>`, `components/boost-modal/boost-target.tsx`). Chad, 2026-12-15: a listener boosted 999 sats during the live Behind the SchƎmƎs S02E52 while its intro song played; 909 went to the artist, as the block said, and the listener believed they had boosted the show. The sheet's heading was the EPISODE title and the track sat in an 11px line under the form. Outside a window, or at 0%, the header is the one it always was: a boost to the show alone has one party, so a bar there would only say 100%, and its recipients stay in the cards under the form, which carry each leg's result.
+
+- **It renders what the payment uses, never a second lookup.** `trackSplit` is `useActiveSplit`'s frozen split or the live target, the percent is `trackSharePct` (`lib/util.ts`, `check:vts`), the one function `splitsShownAt` prints too, and the sats are `primarySats`/`hostSats` of the legs `go()` sends. `sentView` freezes it after the press like the rest of the sheet (#551), so a live block that changes mid-send does not rewrite who was paid.
+- **"Song" needs evidence.** The noun comes from the live block's `type` (socket path only), else the remote feed's `medium` (`music` is a song, `podcast` an episode), else "track"; and a live block with no `remoteItem` item guid that is not `type: music`, or that `liveNoteSplit` drops (a host segment, the show's own block), gets no noun at all: "Boost what is on air". A promo with inline recipients is not a song.
+- **The artist is display only** (`useTrackArtist`, `components/boost-modal/track-artist.ts`): the split's own artist, else the live played row, else `/api/remote-item`. It never gates Send; the line keeps its height while it loads.
+- **The 1.5 s auto-close after a paid boost stays**, though the HIG asks for a result the person closes: `e2e:boosttrack` pins it.
+
+Pinned by `npm run e2e:splitsrow` (on demand: the header at each stop, held and failed reads) and `npm run e2e:boosttrack` section 5 (live: the report's 999 sats at 91% as 909 and 90, a host segment not called a song, the header held mid-send).
+
 ### Artwork must never outrank the audio
 
 `<Player>` keeps an `artOk` gate, and both art surfaces — the mini-bar thumbnail and the fullscreen hero — compose their image through `nowPlayingArt(…)` (`lib/track-art.ts`, gated) rather than reading `activeChapter.img` directly. A gate applied to one surface only is no gate at all: either fetch alone is enough to starve the enclosure.
