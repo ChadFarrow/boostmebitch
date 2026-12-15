@@ -24,7 +24,7 @@
 // which keeps the session and offers RECONNECT. Read as "no session", it would
 // sign the user out and throw the pointer away (`BunkerRestoreResult`).
 import { storage } from '../storage';
-import { createSealedSlot } from '../sealed-slot';
+import { createSealedSlot, migrateLegacySecret } from '../sealed-slot';
 import { sealDelete, sealedStoreAvailable, sealPut, sealRead } from './local-key-store';
 
 const bunkerSkSlot = createSealedSlot({
@@ -44,34 +44,31 @@ const HEX64 = /^[0-9a-f]{64}$/i;
 /**
  * Move a plaintext `clientSk` an earlier build left in `bmb:bunker` or
  * `bmb:nc_pending` into the sealed store, then rewrite the record without it —
- * only once the sealed copy has been read back. A browser that cannot seal (no
- * IndexedDB; no WebCrypto over `http://<LAN-IP>`) keeps the plaintext record as
- * it is and uses it from memory: the user must not have to pair again.
+ * only once the sealed copy has been read back (`migrateLegacySecret`). A
+ * browser that cannot seal keeps the plaintext record and uses it from memory:
+ * the user must not have to pair again.
  */
-async function migrateOne(
-  slot: ReturnType<typeof createSealedSlot>,
-  legacySk: () => string | null,
-  rewrite: () => void,
-): Promise<void> {
-  const sk = legacySk();
-  if (!sk) return;
-  if (!sealedStoreAvailable()) { slot.hold(sk); return; }
-  const proven = await slot.adopt(sk);
-  // Only the record we sealed: a newer write may have replaced it meanwhile.
-  if (proven && legacySk() === sk) rewrite();
-}
-
-function migrateBunker(): Promise<void> {
-  return migrateOne(bunkerSkSlot, storage.bunker.legacyClientSk, () => {
-    const cur = storage.bunker.get();
-    if (cur) storage.bunker.set(cur);
+function migrateBunker(): Promise<unknown> {
+  return migrateLegacySecret({
+    slot: bunkerSkSlot,
+    legacy: storage.bunker.legacyClientSk,
+    dropLegacy: () => {
+      const cur = storage.bunker.get();
+      if (cur) storage.bunker.set(cur);
+    },
+    canSeal: sealedStoreAvailable(),
   });
 }
 
-function migrateNcPending(): Promise<void> {
-  return migrateOne(ncSkSlot, storage.ncPending.legacyClientSk, () => {
-    const cur = storage.ncPending.get();
-    if (cur) storage.ncPending.set(cur);
+function migrateNcPending(): Promise<unknown> {
+  return migrateLegacySecret({
+    slot: ncSkSlot,
+    legacy: storage.ncPending.legacyClientSk,
+    dropLegacy: () => {
+      const cur = storage.ncPending.get();
+      if (cur) storage.ncPending.set(cur);
+    },
+    canSeal: sealedStoreAvailable(),
   });
 }
 

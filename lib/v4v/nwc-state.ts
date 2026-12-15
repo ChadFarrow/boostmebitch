@@ -47,7 +47,7 @@ import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { storage } from '../storage';
 import { createObservable } from '../pubsub';
 import { answerIsForConnectedWallet } from '../util';
-import { createSealedSlot } from '../sealed-slot';
+import { createSealedSlot, migrateLegacySecret, sealedIdVerdict } from '../sealed-slot';
 import { sealDelete, sealedStoreAvailable, sealPut, sealRead } from '../nostr/local-key-store';
 
 // Components reading hasNwc() during render need to refresh when an outside
@@ -259,17 +259,15 @@ export function migrateLegacyNwc(): Promise<void> {
   if (!legacy) return Promise.resolve();
   const id = nwcIdOf(legacy);
   const changed = nwcConnectionId() !== id || nwcSlot.peek() !== legacy;
+  // The id first, so `hasNwc()` names this wallet from the first tick.
   storage.nwcId.set(id);
-  if (!sealedStoreAvailable()) {
-    // Held in this tab from the plain copy, which stays on disk.
-    nwcSlot.hold(legacy);
-    if (changed) { cachedNwcMethods = null; clientHooks?.reset(); notifyNwc(); }
-    return Promise.resolve();
-  }
-  const done = nwcSlot.adopt(legacy).then((proven) => {
-    // Delete the plain copy only if it is still the one we sealed.
-    if (proven && storage.nwcLegacyUri.get() === legacy) storage.nwcLegacyUri.clear();
-  });
+  const done = migrateLegacySecret({
+    slot: nwcSlot,
+    legacy: storage.nwcLegacyUri.get,
+    dropLegacy: storage.nwcLegacyUri.clear,
+    canSeal: sealedStoreAvailable(),
+  }).then(() => {});
+  // `set`/`hold` inside it put the string in this tab synchronously.
   if (changed) { cachedNwcMethods = null; clientHooks?.reset(); notifyNwc(); }
   return done;
 }
@@ -291,12 +289,12 @@ function hydrateNwc(): Promise<void> {
     // not land after a wallet swap: the string the id names is gone, and the
     // one on disk belongs to a wallet the user replaced. Both cases leave
     // nothing to pay with, so the wallet is disconnected and says so.
-    const stale = state === 'value' && v !== null && nwcIdOf(v) !== id;
-    if (state === 'absent' || stale) {
+    const verdict = sealedIdVerdict(state, v === null ? null : nwcIdOf(v) === id);
+    if (verdict !== 'keep') {
       storage.nwcId.clear();
       storage.nwcMethods.clear();
       cachedNwcMethods = null;
-      if (stale) void nwcSlot.clear();
+      if (verdict === 'drop-stale') void nwcSlot.clear();
     }
     notifyNwc();
   });

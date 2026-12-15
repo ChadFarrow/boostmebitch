@@ -151,3 +151,48 @@ export function createSealedSlot(api: SealApi): SealedSlot {
     },
   };
 }
+
+/**
+ * Move one value an earlier build left in plaintext into its sealed slot.
+ *
+ * - `none`: nothing in the legacy place.
+ * - `held`: this browser cannot seal (no IndexedDB; no WebCrypto over
+ *   `http://<LAN-IP>`). The plain copy STAYS on disk and is used from memory,
+ *   as before — the user must not have to reconnect or pair again.
+ * - `moved`: sealed, read back, equal — and only then the plain copy dropped.
+ * - `kept`: the seal did not land or did not read back, or an older build
+ *   wrote a new plain value meanwhile. The plain copy stays for the next load.
+ *
+ * A legacy value always wins over a sealed one: only an older build writes
+ * the plain place, so it is the newer of the two.
+ */
+export async function migrateLegacySecret(opts: {
+  slot: SealedSlot;
+  legacy: () => string | null;
+  dropLegacy: () => void;
+  canSeal: boolean;
+}): Promise<'none' | 'held' | 'moved' | 'kept'> {
+  const v = opts.legacy();
+  if (!v) return 'none';
+  if (!opts.canSeal) { opts.slot.hold(v); return 'held'; }
+  const proven = await opts.slot.adopt(v);
+  if (proven && opts.legacy() === v) { opts.dropLegacy(); return 'moved'; }
+  return 'kept';
+}
+
+/**
+ * What the page-load read means for a connection whose synchronous id says it
+ * is connected (`bmb:nwc_id`). `keep`: the string is there, or the read FAILED
+ * (it may be there — never disconnect on a slow disk). `drop`: proven absent,
+ * or the sealed string is another wallet's (a write that never landed after a
+ * swap): nothing left can pay, so the connection goes, and a `stale` string
+ * with it.
+ */
+export function sealedIdVerdict(
+  state: SlotState,
+  valueMatchesId: boolean | null,
+): 'keep' | 'drop' | 'drop-stale' {
+  if (state === 'absent') return 'drop';
+  if (state === 'value' && valueMatchesId === false) return 'drop-stale';
+  return 'keep';
+}
