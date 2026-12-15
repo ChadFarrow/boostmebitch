@@ -114,7 +114,7 @@ export function FollowButton({ pubkey, className = '' }: { pubkey: string; class
           from — a disabled control with no visible reason is the shape
           CLAUDE.md calls indistinguishable from a broken one. */}
       {failure && (
-        <span className="basis-full text-[10px] text-nostr/80 leading-snug">{failure.text}</span>
+        <span className="basis-full text-[11px] text-nostr/80 leading-snug">{failure.text}</span>
       )}
     </>
   );

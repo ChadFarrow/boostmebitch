@@ -464,8 +464,8 @@ if (rowThere) {
 
   console.log('\n10. iOS app — sign out names the nsec, erases the key, and stays signed out');
   await js(`(() => { document.querySelector(${JSON.stringify(ACCOUNT)}).click(); return 1; })()`);
-  await page.until(`[...document.querySelectorAll('button')].some((b) => b.textContent.trim() === 'sign out')`, 5000);
-  await js(`(() => { [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'sign out').click(); return 1; })()`);
+  await page.until(`[...document.querySelectorAll('button')].some((b) => b.textContent.trim().toLowerCase() === 'sign out')`, 5000);
+  await js(`(() => { [...document.querySelectorAll('button')].find((b) => b.textContent.trim().toLowerCase() === 'sign out').click(); return 1; })()`);
   await page.until(`[...document.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Sign out and erase')`, 5000);
   const warning = await js(`[...document.querySelectorAll('[role="dialog"], [role="alertdialog"]')].map((d) => d.innerText).join(' ')`);
   t.ok('the warning says only the same nsec gets back in, and does not mention Google', /nsec/.test(warning) && !/Google/.test(warning), warning.slice(0, 300));
@@ -500,6 +500,9 @@ await nwcConnected();
 await load();
 await openWallet();
 t.ok('iOS app: the connected card has no Switch wallet (its picker would have one row)', (await nwcFormAlone()).open && !(await dialogHasButton('Switch wallet')));
+// Disconnect is on the Wallet settings screen, one row of the first screen.
+await js(`(() => { document.querySelector('[role="dialog"] [data-wallet-row="settings"]')?.click(); return 1; })()`);
+t.ok('iOS app: Disconnect is on the Wallet settings screen', await page.until(`[...document.querySelectorAll('[role="dialog"] button')].some((b) => b.textContent.trim() === 'Disconnect' && b.getClientRects().length > 0)`, 5000));
 await js(`(() => { [...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent.trim() === 'Disconnect').click(); return 1; })()`);
 const toForm = await page.until(`!!document.querySelector('[role="dialog"] ' + ${JSON.stringify(NWC_FIELD)})`, 5000);
 f = await nwcFormAlone();

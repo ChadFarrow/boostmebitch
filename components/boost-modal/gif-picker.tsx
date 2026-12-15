@@ -204,7 +204,7 @@ export function GifPicker({
             >
               × Remove GIF
             </button>
-            <span className="text-[10px] text-muted">
+            <span className="text-[11px] text-muted">
               <Attribution source={pick.src} />
             </span>
           </div>
@@ -366,7 +366,7 @@ export function GifPicker({
         </div>
         </>
       )}
-      <div className="mt-2 text-right text-[10px] text-muted">
+      <div className="mt-2 text-right text-[11px] text-muted">
         <Attribution source={source} />
       </div>
       </ModalShell>
