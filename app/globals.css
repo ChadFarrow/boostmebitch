@@ -15,7 +15,10 @@
    click paints no ring, a Tab does — WCAG 2.4.11 wants the ring, not the
    click. The bolt yellow at 2px on a 2px offset clears both themes' surfaces.
    A `.seek` thumb and <ModalShell>'s programmatically focused card keep the
-   rule too; neither matches `:focus-visible` on a click. */
+   rule too; neither matches `:focus-visible` on a click. The ring sits
+   OUTSIDE the box, so a control at the edge of a scrolling card draws it
+   inside instead (a negative offset, as <ModalShell>'s ×), or the card cuts
+   it off. */
 @layer base {
   :focus-visible {
     outline: 2px solid rgb(var(--bolt));

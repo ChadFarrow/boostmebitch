@@ -105,8 +105,11 @@ export interface ModalShellProps {
    * every modal that had its own kept it live during a send; the running send
    * reports its own results.
    *
-   * It is the card's first child, so it is where initial focus lands, as the
-   * hand-drawn ones were.
+   * It is the card's first child, so it is the first stop of Tab. Initial
+   * focus lands on it only when the dialog was opened from the keyboard; a
+   * pointer or touch open focuses the card, or iOS draws the focus ring round
+   * the × on every open (see the initial focus effect). Its ring is drawn
+   * inside the button, because the card clips anything outside it.
    */
   closeButton?: boolean;
   /**
@@ -183,12 +186,27 @@ export function ModalShell({
     if (!mounted) return;
     const card = cardRef.current;
     if (!card) return;
+    //
+    // AND NOT ON THE SHELL'S OWN ×, unless the dialog was opened from the
+    // keyboard. The × is the card's first child, so the default put focus on
+    // it, and iOS Safari paints `:focus-visible` on a script focus that follows
+    // a tap (a tap focuses no button, so nothing tells WebKit a pointer was
+    // used). Every open of the BOOST sheet on an iPhone drew the bolt ring round
+    // the × (Chad, 2026-12-15: "the x in the upper right needs fixed").
+    // Headless Chrome does not paint it after a click, which is why no
+    // screenshot here ever showed it. The card holds focus instead (it is
+    // `tabIndex={-1}` and draws no outline), so Escape and the Tab trap still
+    // have focus inside the dialog, and one Tab reaches the ×. An opener that
+    // matched `:focus-visible` was reached by the keyboard, so that user keeps
+    // focus on the × and sees its ring.
     const held = document.activeElement;
     if (!(held && held !== card && card.contains(held))) {
       const first = card.querySelector<HTMLElement>(FOCUSABLE);
-      (first ?? card).focus({ preventScroll: true });
+      const keyboardOpen = !!returnFocus?.isConnected && returnFocus.matches(':focus-visible');
+      const skipX = first?.hasAttribute('data-modal-close') && !keyboardOpen;
+      (first && !skipX ? first : card).focus({ preventScroll: true });
     }
-  }, [mounted]);
+  }, [mounted, returnFocus]);
 
   // Hand focus back when the dialog closes. The "was focus inside us" test is
   // made in a LAYOUT cleanup: React runs it BEFORE it takes the card out, and a
@@ -257,7 +275,9 @@ export function ModalShell({
       }
       const first = items[0]!;
       const last = items[items.length - 1]!;
-      if (e.shiftKey && document.activeElement === first) {
+      // The card itself holds focus after a pointer open (see the initial
+      // focus effect): Shift+Tab from it would leave the dialog for the page.
+      if (e.shiftKey && (document.activeElement === first || document.activeElement === card)) {
         e.preventDefault();
         last.focus();
       } else if (!e.shiftKey && document.activeElement === last) {
@@ -332,10 +352,15 @@ export function ModalShell({
         className={`card bg-ink relative max-h-full overflow-y-auto overscroll-contain outline-none ${className}`}
       >
         {closeButton && (
+          // The ring is drawn INSIDE the button (a negative offset). The global
+          // `:focus-visible` ring sits 2px outside, and at `top-0 right-0` the
+          // card's `overflow-y-auto` cut its top and right sides off: what was
+          // left was a bolt "L" hanging off the corner.
           <button
             type="button"
             onClick={onClose}
-            className="absolute top-0 right-0 min-w-11 px-3 py-2 text-right text-muted hover:text-bone text-lg z-10"
+            data-modal-close=""
+            className="absolute top-0 right-0 min-w-11 px-3 py-2 text-right text-muted hover:text-bone text-lg z-10 focus-visible:outline-offset-[-4px]"
             aria-label="Close"
           >
             ×

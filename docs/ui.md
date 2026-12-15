@@ -2482,9 +2482,28 @@ payment is in flight — Escape and backdrop-click must not take the per-leg
 results off screen while legs are still settling. **Pass `closeButton` for the
 ×**, never a hand-drawn one: six modals drew their own and two had drifted under
 the 24×24 floor (an ~11px-wide glyph with no padding). The shell's is a 35×44
-box (wide × tall) in the corner, the card's first child — so initial focus lands on it — and
+box (wide × tall) in the corner, the card's first child, so it is the first stop
+of Tab, and
 it is deliberately NOT gated on `dismissable`: that flag stops an accidental
 exit, and the × is a deliberate one every payment modal kept live mid-send.
+
+**The × does not take the first focus after a tap or a click, and its ring is
+drawn INSIDE it** (Chad, iPhone, alpha, 2026-12-15: "the x in the upper right
+needs fixed"). It was the first focusable control, so the shell focused it on
+every open. iOS Safari paints `:focus-visible` on a script focus that follows a
+tap (a tap focuses no button), so every BOOST sheet opened with the bolt ring on
+the ×, and the global ring sits 2px OUTSIDE the box while the card's
+`overflow-y-auto` clips at its edge: what showed was a bolt "L" hanging off the
+corner. **Headless Chrome does not paint the ring after a click, so no
+screenshot here showed it**; open the dialog with Enter on its trigger to see
+what the iPhone sees. Now the card itself (`tabIndex={-1}`, no outline) takes
+the first focus when the first control is the shell's × (`data-modal-close`),
+so Escape and the Tab trap still work and one Tab reaches the ×. A dialog opened
+from the keyboard (its trigger matched `:focus-visible`) still starts on the ×.
+Shift+Tab from the card wraps to the last control, or it left the dialog. The
+×'s ring is `focus-visible:outline-offset-[-4px]`, so no edge of it is cut. A
+control at the edge of a scrolling card needs its ring inside too, for the same
+reason as `.hit-44` (ui-conventions.md).
 
 **Initial focus goes to the first control, UNLESS a control in the card already
 has it.** React's `autoFocus` focuses during the commit, before the shell's
