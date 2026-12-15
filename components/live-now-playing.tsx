@@ -1,7 +1,6 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { PodcastCover } from './podcast-cover';
 import { liveTargetSnapshot, subscribeLiveTarget } from '@/lib/v4v/live-value';
 import type { ValueBlock } from '@/lib/types';
 
@@ -53,46 +52,4 @@ export function splitTargetLabel(
   return split.title
     || split.value?.recipients?.find((r) => r.name)?.name
     || fallback;
-}
-
-/**
- * One "payment is going HERE, not to the show" row.
- *
- * Shared by the live path and the valueTimeSplit path because they are making
- * the same promise on the same screen and must not phrase it two ways. The
- * badge is what differs: a live show's target moves under the user, a
- * valueTimeSplit's is fixed by the feed, and those are different things to know
- * while deciding whether to press the button.
- */
-export function NowPayingRow({
-  badge,
-  image,
-  label,
-  detail,
-  className,
-}: {
-  badge: string;
-  image?: string;
-  label: string;
-  detail?: string;
-  className?: string;
-}) {
-  return (
-    <div className={`flex items-center gap-2 text-[11px] text-muted ${className ?? ''}`}>
-      {/* The block's own cover. This is the surface where a wrong target costs
-          the most — the user is about to press BOOST — and art is recognised
-          faster than a title is read. <PodcastCover>, not next/image: the host
-          is whatever the block names, which is any domain at all, and this is
-          the /api/art path every other cover takes — with the raw URL behind
-          it. Low priority, because it sits beside a stream that is playing. */}
-      {image && (
-        <PodcastCover image={image} title={label} w={160} lowPriority className="w-8 h-8 rounded shrink-0" />
-      )}
-      <span>
-        <span className="text-bolt">{badge}</span>{' '}
-        paying <span className="text-bone">{label}</span>
-        {detail ? ` · ${detail}` : ''}
-      </span>
-    </div>
-  );
 }
