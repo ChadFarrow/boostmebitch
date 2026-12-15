@@ -232,6 +232,29 @@ export function readTrackCounts(body: unknown, asked: readonly string[]): Record
 }
 
 /**
+ * The `makers` of a `/api/playlist-counts` answer: feed URL -> the hex pubkeys
+ * its `<podcast:txt purpose="npub">` names (`parseFeedMakers`).
+ *
+ * Only keys the client ASKED about, only lower-case 64-hex pubkeys, at most four
+ * a feed: anything else is dropped, never guessed. `/playlists` compares them to
+ * the signed-in key, and a match lists the feed under "Your music playlists"
+ * (Chad, 2026-12-14). An absent URL is "names no maker, or could not read it".
+ */
+export function readPlaylistMakers(body: unknown, asked: readonly string[]): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  const makers = (body as { makers?: unknown } | null)?.makers;
+  if (!makers || typeof makers !== 'object' || Array.isArray(makers)) return out;
+  for (const u of asked) {
+    if (!Object.prototype.hasOwnProperty.call(makers, u)) continue;
+    const list = (makers as Record<string, unknown>)[u];
+    if (!Array.isArray(list)) continue;
+    const keys = [...new Set(list.filter((k): k is string => typeof k === 'string' && /^[0-9a-f]{64}$/.test(k)))].slice(0, 4);
+    if (keys.length) out[u] = keys;
+  }
+  return out;
+}
+
+/**
  * The show guid a link names: `?podcast=<guid>`, else `?album=<guid>`, else
  * `?playlist=<guid>`. `get` reads one query parameter, so the client's
  * `URLSearchParams` and the server's `searchParams` record share one rule. The

@@ -1,6 +1,6 @@
 import { piMaybeUp, tripPiBreaker } from '@/lib/podcast-meta';
 import type { Podcast } from '@/lib/types';
-import { communityPlaylistToPodcast, countBatches, piConfirmedMisses, readTrackCounts } from '@/lib/util';
+import { communityPlaylistToPodcast, countBatches, piConfirmedMisses, readPlaylistMakers, readTrackCounts } from '@/lib/util';
 import { COMMUNITY_COLLECTION_URL, COMMUNITY_PLAYLIST_URLS, COMMUNITY_PLAYLISTS_ON } from '@/lib/curated-playlists';
 import { fetchCommunityPlaylistsState } from '@/lib/community/client';
 
@@ -247,20 +247,26 @@ async function loadCurated(): Promise<Collection | null> {
  */
 export async function playlistTrackCounts(
   feedUrls: readonly (string | undefined)[],
-): Promise<Record<string, number>> {
-  const out: Record<string, number> = {};
+): Promise<{ counts: Record<string, number>; makers: Record<string, string[]> }> {
+  const counts: Record<string, number> = {};
+  // The keys each feed names as its maker (`readPlaylistMakers`), read from the
+  // same answer: "Your music playlists" lists a curated feed that names the
+  // signed-in key.
+  const makers: Record<string, string[]> = {};
   for (const batch of countBatches(feedUrls)) {
     try {
       const q = new URLSearchParams();
       for (const u of batch) q.append('url', u);
       const res = await fetch(`/api/playlist-counts?${q}`);
       if (!res.ok) continue;
-      Object.assign(out, readTrackCounts(await res.json(), batch));
+      const body = await res.json();
+      Object.assign(counts, readTrackCounts(body, batch));
+      Object.assign(makers, readPlaylistMakers(body, batch));
     } catch {
       /* this batch's rows keep no count */
     }
   }
-  return out;
+  return { counts, makers };
 }
 
 /** The most guids one `/api/by-guid/batch` request takes (`MAX_BATCH` in `lib/pi-batch.ts`). */
