@@ -24,6 +24,8 @@ import {
 } from '@/lib/curated-playlists';
 import { useGuestKey } from '@/lib/community/use-guest-key';
 import { YourPlaylists } from '@/components/community/your-playlists';
+import { NostrPlaylistRows } from '@/components/community/nostr-playlist-rows';
+import { NOSTR_PLAYLISTS_ON } from '@/lib/nostr-playlists-flag';
 import { BRAND } from '@/lib/brand';
 import { curatedSourceFor, groupCommunityRows, isPlaylistMedium } from '@/lib/util';
 import type { Podcast } from '@/lib/types';
@@ -483,6 +485,10 @@ export function PlaylistsPage() {
       {/* The visitor's own playlists FIRST, then Community, then the curated list (Chad,
           2026-11-25). Nothing while the maker is off: nobody can have made one. */}
       {COMMUNITY_PLAYLISTS_ON && <YourPlaylists onOpen={openPlaylist} />}
+
+      {/* Nostr-only playlists (kind 30333), read from the relays. Nothing while the
+          switch is off: the deploy neither reads nor writes the kind. */}
+      {NOSTR_PLAYLISTS_ON && <NostrPlaylistRows onOpen={openPlaylist} />}
 
       {SECTIONS.map((section, i) => {
         const state = sections[i];

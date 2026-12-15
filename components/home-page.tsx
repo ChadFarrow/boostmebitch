@@ -14,11 +14,12 @@ import { demuView } from '@/lib/demu-view';
 import { useApp } from '@/lib/store';
 import { guidAnsweredMissing, loadEpisodeFromFeed, loadFeed, loadPlaylistPage, resolvePodcastByGuid, piMaybeUp, tripPiBreaker } from '@/lib/podcast-meta';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { SEARCH_TYPES, isMusicMedium, isPlaylistMedium, linkStartSec, linkedShowGuid, readPlaylistParam } from '@/lib/util';
+import { SEARCH_TYPES, isMusicMedium, isNostrPlaylistRef, isPlaylistMedium, linkStartSec, linkedShowGuid, readPlaylistParam } from '@/lib/util';
 import type { SearchType } from '@/lib/util';
 
 import { loadCollection } from '@/lib/playlist-collection';
 import { COMMUNITY_PLAYLISTS_ON, communityIdFromFeedUrl } from '@/lib/curated-playlists';
+import { NOSTR_PLAYLISTS_ON } from '@/lib/nostr-playlists-flag';
 import { communityStoreOff } from '@/lib/community/client';
 import type { Podcast } from '@/lib/types';
 import { NO_SELECTION, applyStoreView, backOr, currentEntryView, entryIsStamped, stepBackToOrigin, syncEntry, viewForEntry } from '@/lib/view-history';
@@ -203,6 +204,10 @@ export function HomePage({ tab }: { tab?: DetailTab } = {}) {
    * 429 is not this cause (`guidAnsweredMissing`).
    */
   const [playlistLinkOff, setPlaylistLinkOff] = useState(false);
+  // A `?playlist=naddr1…` (a Nostr-only playlist) that opened nothing, and why:
+  // deleted, not on the relays, or the relays did not answer (`retry`). A link
+  // that falls back to browse with no word reads as a broken site.
+  const [nostrLinkNote, setNostrLinkNote] = useState<{ text: string; retry: boolean } | null>(null);
   // Set once the visitor opens anything: a store answer that lands after that
   // must not bring the line back on the way home.
   const playlistLinkSpent = useRef(false);
@@ -385,7 +390,11 @@ export function HomePage({ tab }: { tab?: DetailTab } = {}) {
           // collapse them — what does is the route's own `max-age=60`, which
           // makes the second a browser cache hit. A token `limit=1` would have
           // been a third distinct cache key answering nobody.
-          podcast = (await loadPlaylistPage({ feedUrl: playlistParam })).podcast ?? null;
+          const page = await loadPlaylistPage({ feedUrl: playlistParam });
+          podcast = page.podcast ?? null;
+          if (!podcast && isNostrPlaylistRef(playlistParam) && NOSTR_PLAYLISTS_ON && !cancelled) {
+            setNostrLinkNote({ text: page.error ?? 'This playlist could not be opened.', retry: /did not answer/.test(page.error ?? '') });
+          }
         } catch { /* fall back to browse */ }
       } else if (guid) {
         podcast = await resolvePodcastByGuid(guid);
@@ -930,6 +939,14 @@ export function HomePage({ tab }: { tab?: DetailTab } = {}) {
         {playlistLinkOff && !drilledIn && (
           <p role="status" data-testid="playlist-link-off" className="mt-4 max-w-xl border border-line px-3 py-2 text-sm leading-relaxed text-bone">
             Saving playlists is off on this site for now, so this playlist link opens nothing here.
+          </p>
+        )}
+        {nostrLinkNote && !drilledIn && (
+          <p role="status" data-testid="nostr-playlist-link" className="mt-4 max-w-xl border border-line px-3 py-2 text-sm leading-relaxed text-bone flex flex-wrap items-center gap-3">
+            <span>{nostrLinkNote.text}</span>
+            {nostrLinkNote.retry && (
+              <button type="button" className="btn-ghost btn-compact" onClick={() => window.location.reload()}>↻ RETRY</button>
+            )}
           </p>
         )}
         <div className={`mt-8 max-w-xl ${drilledIn ? 'lg:mt-0' : ''}`}>

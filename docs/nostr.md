@@ -1200,6 +1200,18 @@ already correct; cleared for consistency. `resetFollows()` is explicit because
 stale `ok: true` gates the kind:3 publish path.)
 
 
+## Nostr-only playlists (kind 30333) — a reader that trusts nothing
+
+`lib/nostr/playlists.ts` reads one playlist from its naddr's relay hints (`wss://` only, at most
+four, through `sanitizeRelays`: an naddr is attacker-chosen), `DEFAULT_RELAYS`, and the maker's
+NIP-65 write relays, asked at the same time as the first read so a playlist on the defaults costs
+one round. The maker's kind 5 for the address (`#a`) is asked on the same relays: a tombstone, or a
+kind 5 at least as new as the newest version, reads as deleted. The newest version wins
+(`newestPlaylistEvent`, lowest id on a tie). Two versions seen means a relay holds an old one, and
+the tab sends it the newest once (`publishSignedEvent` to the relays that answered). A read is kept
+a minute; `unreadable` never is. The rules of the format are the import-free leaf
+`lib/nostr/playlist-event.ts` (`check:nostrplaylist`); the page half is in docs/feeds.md.
+
 ## Mutes (NIP-51 kind:10000)
 
 🚫 on a `<NoteCard>` mutes that author. Interoperates with Damus/Amethyst/Coracle. `MuteListState` (`lib/nostr/mutes.ts`) carries parallel **public** p-tags (event tags) and **private** p-tags (an encrypted JSON tag-array in `event.content`). New mutes go private (Damus default); when the private half cannot be opened, the read path parks the raw ciphertext in `unreadablePrivateContent` and the publish path passes it through verbatim — **we never destroy private mutes set in another client** — while new mutes degrade to public p-tags. Non-`p` tags (`e`, `t`, `word`) are preserved verbatim too.
