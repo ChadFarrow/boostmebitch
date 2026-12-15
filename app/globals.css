@@ -17,8 +17,7 @@
    A `.seek` thumb and <ModalShell>'s programmatically focused card keep the
    rule too; neither matches `:focus-visible` on a click. The ring sits
    OUTSIDE the box, so a control at the edge of a scrolling card draws it
-   inside instead (a negative offset, as <ModalShell>'s ×), or the card cuts
-   it off. */
+   inside instead (a negative offset), or the card cuts it off. */
 @layer base {
   :focus-visible {
     outline: 2px solid rgb(var(--bolt));

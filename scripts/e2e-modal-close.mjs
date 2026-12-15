@@ -12,7 +12,7 @@
 // of a clicked open shows nothing wrong. What this pins instead is where focus
 // goes and where the ring would be drawn, at 390x844 (CDP `mobile: true`,
 // touch) and 1280x800:
-//   1. A pointer open (`.click()` with nothing focused, as an iPhone tap
+//   1. A pointer open (a real press with nothing focused, as an iPhone tap
 //      leaves it): focus is on the card itself, not on the ×.
 //   2. One Tab: focus on the ×, `:focus-visible`, and its whole ring (computed
 //      outline width and offset) inside the card's padding box, which is
@@ -22,8 +22,24 @@
 //   5. A keyboard open (Tab to BOOST, Enter): focus on the ×, `:focus-visible`,
 //      and its whole ring inside the card. This is the open that draws, in
 //      Chrome, the clipped "L" the iPhone showed.
-// On the commit before the fix (ui-batch 026f1c5f) 1, 2, 4 and 5 fail (14 of 24
-// pass): focus sat on the ×, so Tab left it, and Tab never got back to BOOST.
+//   6. THE IPHONE PATH (Chad, beta, 2026-12-15: "The x is off center", the
+//      day after the fix for 1-5). A tap focuses no button in Safari, so the
+//      control that already held focus stays the "opener"; the fullscreen
+//      player puts focus on its root by script, and iOS matches
+//      `:focus-visible` there. Emulated: focus held on a `:focus-visible`
+//      control, then a real tap on BOOST with its `mousedown` default
+//      prevented. Focus must go to the card. The shell used to read the
+//      opener's `:focus-visible` and put focus, and the ring, on the ×.
+//   7. Where the × sits: a 44x44 box whose right edge, and the glyph's, are
+//      on the content's right edge, and whose centre is on the badge row's.
+//      It sat in the card's corner, 20px right of the rows and 11px above the
+//      badge.
+// On the commit before the first fix (ui-batch 026f1c5f) 1, 2, 4 and 5 fail
+// (14 of 24 pass): focus sat on the ×, so Tab left it, and Tab never got back
+// to BOOST. On 538137b6 (#917) 6 and 7 fail.
+//
+// Every open here is a real CDP mouse press: the shell tells a keyboard open
+// from a tap by the last input event, and a script `.click()` sends none.
 //
 // Signed out. A WebLN stand-in is present so BOOST opens its own sheet, not the
 // wallet modal; nothing is ever sent (SEND is never pressed). Needs Podcast
@@ -94,8 +110,16 @@ async function openEpisode() {
   await until('document.readyState === "complete"');
   return until(`!!${BOOST}`, 60000);
 }
+/** A real press at the centre of `expr`, as a tap or a mouse click. */
+async function press(expr) {
+  const p = await js(`(() => { const b = ${expr}; b.scrollIntoView({ block: 'center' }); const r = b.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+  for (const type of ['mousePressed', 'mouseReleased']) {
+    await send('Input.dispatchMouseEvent', { type, x: p.x, y: p.y, button: 'left', clickCount: 1 });
+  }
+}
 async function pointerOpen() {
-  await js(`document.activeElement?.blur?.(); ${BOOST}.click()`);
+  await js('document.activeElement?.blur?.()');
+  await press(BOOST);
   const open = await until(`!!(${X})`, 15000);
   await wait(300);
   return open;
@@ -104,6 +128,23 @@ async function closeByEscape() {
   await key('Escape');
   return until(`!${CARD}`, 5000);
 }
+
+/** The ×'s box and glyph against the first content block's right edge and badge. */
+const geometry = () => js(`(() => {
+  const card = ${CARD}, x = ${X};
+  if (!card || !x) return null;
+  const glyph = x.querySelector('[data-modal-close-glyph]') ?? x;
+  const blk = x.nextElementSibling, bs = getComputedStyle(blk), br = blk.getBoundingClientRect();
+  const contentRight = br.right - parseFloat(bs.paddingRight) - parseFloat(bs.borderRightWidth);
+  const badge = blk.querySelector('.stamp')?.getBoundingClientRect();
+  const r = x.getBoundingClientRect(), g = glyph.getBoundingClientRect();
+  const n = (v) => Math.round(v * 10) / 10;
+  return {
+    w: n(r.width), h: n(r.height),
+    boxRight: n(r.right - contentRight), glyphRight: n(g.right - contentRight),
+    centre: badge ? n(r.top + r.height / 2 - (badge.top + badge.height / 2)) : null,
+  };
+})()`);
 
 for (const [name, metrics] of [
   ['390x844 phone', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true }],
@@ -147,6 +188,26 @@ for (const [name, metrics] of [
   s = await state();
   t.equal('5. a keyboard open puts focus on the ×, with its ring', [s?.active, s?.xFocusVisible, s?.ring], ['x', true, true]);
   t.ok('5. …and the whole ring is inside the card (not cut to an "L")', s?.ringInside, JSON.stringify(s));
+  await closeByEscape();
+
+  // 6. The iPhone path: a tap that leaves a `:focus-visible` control holding focus.
+  await js('document.activeElement?.blur?.()');
+  await key('Tab');
+  const held = await js('document.activeElement?.matches(":focus-visible") && document.activeElement !== document.body');
+  t.ok('6. a Tab leaves a control holding focus with :focus-visible', held);
+  await js(`${BOOST}.addEventListener('mousedown', (e) => e.preventDefault(), { once: true })`);
+  await press(BOOST);
+  await until(`!!(${X})`, 15000);
+  await wait(300);
+  s = await state();
+  t.equal('6. a tap that moves no focus (Safari) still puts focus on the card, not the ×', [s?.active, s?.xFocusVisible], ['card', false]);
+
+  // 7. Where the × sits.
+  const g = await geometry();
+  t.ok('7. the × is a 44x44 box', g && g.w === 44 && g.h === 44, JSON.stringify(g));
+  t.ok('7. …its right edge is on the content\'s right edge (within 1px)', g && Math.abs(g.boxRight) <= 1, JSON.stringify(g));
+  t.ok('7. …and so is the glyph\'s', g && Math.abs(g.glyphRight) <= 1, JSON.stringify(g));
+  t.ok('7. …and its centre is on the badge row\'s (within 1.5px)', g && g.centre !== null && Math.abs(g.centre) <= 1.5, JSON.stringify(g));
   await closeByEscape();
 }
 
