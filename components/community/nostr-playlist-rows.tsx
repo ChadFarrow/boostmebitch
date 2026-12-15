@@ -24,6 +24,7 @@ import type { Podcast } from '@/lib/types';
 import { isNostrPlaylistRef } from '@/lib/util';
 import { looksLikeSecretKey } from '@/lib/nostr/npub-input';
 import type { ModerationRead, NostrPlaylistRow } from '@/lib/nostr/playlists';
+import { moderationHides } from '@/lib/nostr/playlist-event';
 
 type Part = { state: 'loading' } | { state: 'done'; rows: NostrPlaylistRow[]; complete: boolean } | { state: 'failed' };
 
@@ -102,13 +103,18 @@ export function NostrPlaylistRows({ onOpen }: { onOpen: (p: Podcast) => void }) 
       if (!p || p.state !== 'done') continue;
       for (const r of p.rows) {
         if (seen.has(r.playlist.address)) continue;
+        // People you follow loads before the moderation list; once that list is read,
+        // a hidden playlist or a banned maker leaves it as it leaves Everyone. Yours keeps
+        // the maker's own (its link still says "hidden on this site").
+        if (k === 'follows' && mod !== 'loading' && mod.state === 'ok'
+          && moderationHides(mod.mod, r.playlist.address, r.playlist.pubkey)) continue;
         seen.add(r.playlist.address);
         if (q && !`${r.podcast.title} ${r.podcast.author ?? ''}`.toLowerCase().includes(q)) continue;
         out[k].push(r);
       }
     }
     return out;
-  }, [parts, find]);
+  }, [parts, find, mod]);
 
   const pasted = naddrIn(find);
   const secret = looksLikeSecretKey(find.trim());

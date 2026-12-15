@@ -228,7 +228,8 @@ export function PlaylistMaker() {
   const [lateAdd, setLateAdd] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [deleted, setDeleted] = useState<'deleted' | 'gone' | null>(null);
+  // 'nostr-gone': a Nostr playlist opened by its link was deleted (it had no feed address).
+  const [deleted, setDeleted] = useState<'deleted' | 'gone' | 'nostr-gone' | null>(null);
   // Nostr, with the switch on (lib/nostr-playlists-flag.ts). `nostrEdit`: the Nostr-only
   // playlist on screen (`?naddr=`). `target`: what a NEW playlist of an ACCOUNT publishes
   // as (Chad, 2026-12-14: new ones do both; a guest key stays RSS only, his D3 answer).
@@ -402,7 +403,7 @@ export function PlaylistMaker() {
         if (ptr.pubkey !== pubkey) { setLoadError('Only the person who made this playlist can edit it.'); setFormOwner(owner); return; }
         const r = await m.fetchNostrPlaylist(naddrParam, { fresh: true });
         if (!live) return;
-        if (r.state === 'deleted') { setDeleted('gone'); setFormOwner(owner); return; }
+        if (r.state === 'deleted') { setDeleted('nostr-gone'); setFormOwner(owner); return; }
         if (r.state !== 'found') {
           setLoadError(r.state === 'unreadable' ? 'The relays did not answer. Reload the page to try again.' : 'We could not find that playlist on the relays.');
           setFormOwner(owner);
@@ -965,7 +966,9 @@ export function PlaylistMaker() {
       <section>
         <h1 className="headline text-3xl sm:text-4xl">music playlist deleted</h1>
         <p className="mt-3 text-sm text-bone/80">
-          {nostrEdit
+          {deleted === 'nostr-gone'
+            ? 'This playlist was deleted on the relays. Its link opens nothing now.'
+            : nostrEdit
             ? 'A delete was sent to the relays. An app that already loaded this playlist can show it for a while.'
             : <>{deleted === 'gone' ? 'This playlist was deleted.' : 'The playlist is gone.'} Its feed address no longer works.</>}
         </p>

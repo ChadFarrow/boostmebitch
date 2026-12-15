@@ -408,6 +408,14 @@ export async function loadNostrPlaylistPage(source: { feedUrl: string; offset?: 
   if (mod.state === 'ok' && moderationHides(mod.mod, r.playlist.address, r.playlist.pubkey)) {
     return { error: 'This playlist is hidden on this site' };
   }
+  // The Nostr copy of an RSS playlist (`['r', <feed>]`) opens through that feed: the
+  // stored row is the authority, so an admin delete or ban that closes the feed closes
+  // this link too, and the songs are what the feed lists now (security review, #912).
+  // Opening any feed by URL is what `?playlist=<feed URL>` already does.
+  if (r.playlist.feed) {
+    const { loadPlaylistPage } = await import('../podcast-meta');
+    return loadPlaylistPage({ ...source, feedUrl: r.playlist.feed });
+  }
   const playlist = await maskForBrand(r.playlist);
   const podcast = nostrPlaylistPodcast(playlist, source.feedUrl.trim());
   const offset = Math.max(0, Math.floor(source.offset ?? 0));

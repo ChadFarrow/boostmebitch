@@ -260,6 +260,11 @@ async function nostrOnly(label) {
   t.ok(`${label}: and a kind 5 names the address`, ofKind(5, pk).some((e) => e.tags.some((x) => x[0] === 'a' && x[1] === `${KIND}:${pk}:${d}`)));
   await go(`/?playlist=${naddrOf(d)}`);
   t.ok(`${label}: the link says deleted`, await waitFor(`document.querySelector('[data-testid=nostr-playlist-link]')?.innerText.includes('deleted')`, 30000));
+  // The maker's own deleted page: a Nostr playlist has no feed address to "stop working".
+  await go(`/playlists/make?naddr=${naddrOf(d)}`);
+  t.ok(`${label}: the maker's deleted page says so in Nostr words`,
+    await waitFor(`document.body.innerText.includes('music playlist deleted') && /relays/.test(document.body.innerText)`, 30000)
+    && !(await js(`document.body.innerText.includes('feed address')`)));
   // Over budget is pinned by check:nostrplaylist (nostrDraftFits): a browser draft of 300+
   // songs that all resolve is not something this run can build.
 }

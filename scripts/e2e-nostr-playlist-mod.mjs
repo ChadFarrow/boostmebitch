@@ -82,7 +82,8 @@ playlist(skA, 'a1', BUDDY ? RUDE : 'E2E Mod A1', [], 100);
 playlist(skA, 'a2', 'E2E Mod A2', [], 200);
 playlist(skB, 'b1', 'E2E Mod B1', [], 300);
 playlist(skB, 'b2', 'E2E Mod B2', [], 400);
-playlist(skA, 'c1', 'E2E Mod Copy', [['r', 'http://localhost:3127/feeds/playlists/c1.xml']], 50);
+const COPY_FEED = 'http://localhost:3127/feeds/playlists/c1.xml';
+playlist(skA, 'c1', 'E2E Mod Copy', [['r', COPY_FEED]], 50);
 const addr = (pk, d) => `${KIND}:${pk}:${d}`;
 const naddr = (pk, d) => nip19.naddrEncode({ kind: KIND, pubkey: pk, identifier: d });
 const modEvent = (tags, ago) => put(finalizeEvent({ kind: MOD_KIND, created_at: now - ago, content: '', tags: [['d', MOD_D], ...tags] }, modSk));
@@ -193,6 +194,14 @@ async function signedOut(label) {
   t.ok(`${label}: the hidden playlist's link says so`,
     await waitFor(`document.querySelector('[data-testid=nostr-playlist-link]')?.innerText.includes('hidden on this site')`, 30000));
   await shot('nostr-hidden-link', label);
+
+  // The Nostr copy of an RSS playlist opens through its feed: the row is the authority,
+  // so an admin delete or ban that closes the feed closes the copy's link too.
+  await go(`/?playlist=${naddr(pkA, 'c1')}`);
+  t.ok(`${label}: a copy's link asks for its feed`,
+    await waitFor(`performance.getEntriesByType('resource').some((e) => e.name.includes('/api/playlist?url=' + encodeURIComponent(${JSON.stringify(COPY_FEED)})))`, 30000));
+  await wait(3000);
+  t.equal(`${label}: and never plays the copy's own songs (its feed does not answer here)`, await js(`document.querySelectorAll('li button[data-row-play]').length`), 0);
 }
 
 async function maker(label) {
@@ -240,6 +249,12 @@ async function moderator(label) {
   t.ok(`${label}: Featured settles`, await waitFor(`${SECTION}?.dataset.featured === 'done'`, 40000));
   t.equal(`${label}: after the ban, Everyone holds only A1`, await titlesIn('everyone'), ['E2E Mod A1']);
   t.equal(`${label}: and Featured is gone (its maker is banned)`, await js(`!!document.querySelector('[data-nostr-row=featured]')`), false);
+  // People you follow loads before the list, and drops the banned maker once it is read.
+  await as(skA);
+  await go('/playlists');
+  await waitFor(`${EVERYONE_DONE}`, 40000);
+  t.ok(`${label}: People you follow drops the banned maker`,
+    await waitFor(`document.querySelector('[data-nostr-row=follows]') && ![...document.querySelectorAll('[data-nostr-row=follows] li')].some((li) => li.innerText.includes('E2E Mod B'))`, 40000));
 
   await as(modSk);
   await go('/admin#nostr');

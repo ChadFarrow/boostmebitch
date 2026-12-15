@@ -582,9 +582,14 @@ relay. The design is `docs/superpowers/specs/2026-12-14-nostr-only-playlists-des
   there is no copy, and an older copy is deleted, with a plain line. The RSS DELETE also deletes
   the copy when one is on the relays. **A guest-key playlist gets no copy** (Chad, 2026-12-14:
   "Keep rss only").
+- **A copy's naddr link opens its FEED, never the copy's own songs** (`loadNostrPlaylistPage`; a
+  moderator's hide of the copy's address still applies first). The row is the authority, so an
+  admin DELETE or ban that closes the feed closes the copy's link too; without this the link kept
+  playing a deleted or banned playlist (security review of #912). Pinned in `e2e:nostrmod`.
 - **`/playlists` lists them from the relays (`<NostrPlaylistRows>`), with no database**: Featured,
   Yours (EDIT by naddr), People you follow (the kind 3), Everyone; each address once, in that
-  order. `scanNostrPlaylists` keeps the newest version per address, asks the makers' kind 5 in
+  order. People you follow loads before the moderation list and drops a hidden playlist or a
+  banned maker once that list reads `ok`; Yours keeps the maker's own. `scanNostrPlaylists` keeps the newest version per address, asks the makers' kind 5 in
   batched `#a` REQs, and leaves out a copy (it carries `r`: its RSS row lists it). A scan that a
   relay left unanswered says the list can be short, with RETRY, and never "none". The find box
   filters the titles and makers those rows returned (no relay search); a pasted naddr offers OPEN.

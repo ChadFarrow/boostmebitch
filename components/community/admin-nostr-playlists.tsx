@@ -131,16 +131,19 @@ export function AdminNostrPlaylists() {
                       </p>
                     )}
                   </div>
-                  <Link href={`/?playlist=${r.naddr}`} className="btn-mini">OPEN</Link>
+                  <Link href={`/?playlist=${r.naddr}`} className="btn-mini" aria-label={`Open ${r.podcast.title}`}>OPEN</Link>
                   <button type="button" className="btn-mini" disabled={!!busy} data-act={hidden ? 'unhide' : 'hide'}
+                    aria-label={`${hidden ? 'Unhide' : 'Hide'} ${r.podcast.title}`}
                     onClick={() => void act({ op: hidden ? 'unhide' : 'hide', address: pl.address }, `${k}:h`)}>
                     {busy === `${k}:h` ? '…' : hidden ? 'UNHIDE' : 'HIDE'}
                   </button>
                   <button type="button" className="btn-mini" disabled={!!busy || hidden || banned} data-act={featured ? 'unfeature' : 'feature'}
+                    aria-label={`${featured ? 'Unfeature' : 'Feature'} ${r.podcast.title}`}
                     onClick={() => void act({ op: featured ? 'unfeature' : 'feature', address: pl.address }, `${k}:f`)}>
                     {busy === `${k}:f` ? '…' : featured ? 'UNFEATURE' : 'FEATURE'}
                   </button>
                   <button type="button" className="btn-mini" disabled={!!busy} data-act={banned ? 'unban' : 'ban'}
+                    aria-label={`${banned ? 'Unban' : 'Ban'} the maker of ${r.podcast.title}`}
                     onClick={() => void act({ op: banned ? 'unban' : 'ban', pubkey: pl.pubkey }, `${k}:b`)}>
                     {busy === `${k}:b` ? '…' : banned ? 'UNBAN MAKER' : 'BAN MAKER'}
                   </button>
