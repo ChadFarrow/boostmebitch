@@ -15,8 +15,8 @@
 //
 // What it pins:
 //   default, at 1280 x 800 and 390 x 844 `mobile: true`:
-//     signed out, no PUBLISH AS choice; signed in, the choice with "RSS feed and Nostr" picked;
-//     NOSTR ONLY publishes ONE kind 30333 under the maker's key, show-first `i` tags in order, our
+//     signed out, no PUBLISH AS choice; signed in on this no-store server, no choice either: the
+//     note says PUBLISH sends it to Nostr only (never "stays on this device"), and PUBLISH ONE kind 30333 under the maker's key, show-first `i` tags in order, our
 //     `client`, no `r`; OPEN plays it; an edit SAVE writes a later version; a version written
 //     behind the form refuses SAVE, names it and keeps the edits, and a second SAVE replaces it;
 //     relays that do not answer refuse SAVE and nothing is written; DELETE sends a tombstone and a kind 5, and the link
@@ -142,7 +142,6 @@ const NOTE = `document.querySelector('[data-testid=refusals]')?.innerText ?? ''`
 const setTitle = (v) => js(`(() => { const el = document.getElementById('pl-title');
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, ${JSON.stringify(v)});
   el.dispatchEvent(new Event('input', { bubbles: true })); return 1; })()`);
-const pick = (v) => js(`(() => { document.querySelector('input[name=publish-as][value=${v}]').click(); return 1; })()`);
 const press = () => js(`(() => { document.querySelector('[data-publish]').click(); return 1; })()`);
 const naddrOf = (d) => nip19.naddrEncode({ kind: KIND, pubkey: pk, identifier: d });
 
@@ -155,17 +154,20 @@ async function nostrOnly(label) {
   await wait(800);
   t.ok(`${label}: signed out, no PUBLISH AS choice`, !(await js(`!!${CHOICE}`)));
 
-  // Signed in: the choice, both picked.
+  // Signed in, on this run's deploy with no store (no COMMUNITY_DB_URL; --both has the
+  // choice): no RSS feed can be made, so there is no choice, the note says PUBLISH goes
+  // to Nostr only (never "stays on this device"), and PUBLISH with no pick publishes.
   const before = ofKind(KIND, pk).length;
   await fresh(draftOf(`E2E Nostr Only ${label}`));
   await go('/playlists/make');
   t.ok(`${label}: signed in, the form loads`, await waitFor(FORM));
-  t.ok(`${label}: the PUBLISH AS choice shows`, await waitFor(CHOICE, 8000));
-  t.ok(`${label}: "RSS feed and Nostr" is picked first`, await js(`document.querySelector('input[name=publish-as][value=both]').checked`));
+  t.ok(`${label}: this run has no store (run --both for the choice)`, await waitFor(`document.querySelector('[data-testid=saving-off]')`, 8000));
+  t.ok(`${label}: with no store the note says Nostr only`,
+    await waitFor(`/Nostr only/.test(document.querySelector('[data-testid=saving-off]')?.innerText ?? '') && !/stays on this device/.test(document.querySelector('[data-testid=saving-off]').innerText)`, 4000));
+  t.ok(`${label}: with no store, no PUBLISH AS choice (RSS cannot be made)`, !(await js(`!!${CHOICE}`)));
   t.ok(`${label}: the form fits`, await overflowFree());
   await shot('maker-choice', label);
 
-  await pick('nostr');
   await press();
   t.ok(`${label}: NOSTR ONLY publishes`, await waitFor(`document.querySelector('[data-testid=nostr-published]')`, 30000));
   await shot('nostr-published', label);
@@ -267,6 +269,8 @@ async function bothForms(label) {
   await fresh(draftOf(`E2E Both ${label}`));
   await go('/playlists/make');
   t.ok(`${label}: the form loads`, await waitFor(CHOICE, 15000));
+  t.ok(`${label}: "RSS feed and Nostr" is picked first`, await js(`document.querySelector('input[name=publish-as][value=both]').checked`));
+  t.ok(`${label}: with a store, no saving-off note`, !(await js(`!!document.querySelector('[data-testid=saving-off]')`)));
   await press();
   t.ok(`${label}: PUBLISH stores the row`, await waitFor(`!!document.getElementById('published-heading')`, 30000));
   t.ok(`${label}: and sends the Nostr copy`, await waitFor(`document.querySelector('[data-testid=nostr-copy]')?.dataset.state === 'copy-sent'`, 30000));

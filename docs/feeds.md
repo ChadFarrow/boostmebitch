@@ -562,6 +562,9 @@ relay. The design is `docs/superpowers/specs/2026-12-14-nostr-only-playlists-des
   unchanged: the song's own.
 - **Writes (`lib/nostr/playlists.ts`) go only through `signAndPublish` + `assertPublished`, to
   `resolvePublishRelays`.** The maker offers NOSTR ONLY to a signed-in account (never the guest key).
+  **On a deploy with no store (`storeOff`) a new playlist cannot get a feed, so the choice is not
+  shown and PUBLISH goes to Nostr only**, and the note says so: "stays on this device" there was
+  false, and the default "RSS feed and Nostr" was refused at PUBLISH (pinned in `e2e:nostrmaker`).
   Its SAVE re-reads the address first (`saveNostrPlaylist`): a read where any relay stayed silent
   refuses (`PlaylistUnreadableError`, nothing signed), and a newest version other than the one the
   form was loaded from refuses with that version named (`PlaylistChangedError`); the form keeps the

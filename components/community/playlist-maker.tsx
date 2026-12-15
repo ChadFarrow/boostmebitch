@@ -113,6 +113,8 @@ const GUEST = ':guest';
 
 /** What PUBLISH and SAVE say where the deploy has no store (`storeOff`). The draft is on disk already. */
 const SAVING_OFF = 'Saving playlists is off on this site for now. Your playlist stays on this device.';
+/** The same, where a signed-in maker can still publish a NEW playlist to Nostr (no store needed). */
+const SAVING_OFF_NOSTR = 'RSS playlists are off on this site for now. PUBLISH sends this playlist to Nostr only.';
 
 /** How long the Nostr copy waits for the signer before it says so (a hung extension never answers). */
 const MIRROR_WAIT_MS = 120_000;
@@ -855,7 +857,10 @@ export function PlaylistMaker() {
         storage.playlistDraft.clear(slot, editingId ?? undefined);
         setDirty(false); setDeleted('gone');
       } else if (res.status === 401) setNote(as === 'guest' ? 'The check of this browser\'s key was refused. Try again.' : 'Your sign-in was refused. Sign in again.');
-      else if (res.status === 503 && body?.error === 'playlists are not configured') { setStoreOff(true); setNote(SAVING_OFF); }
+      else if (res.status === 503 && body?.error === 'playlists are not configured') {
+        setStoreOff(true);
+        setNote(NOSTR_PLAYLISTS_ON && identity && !editingId ? SAVING_OFF_NOSTR : SAVING_OFF);
+      }
       else if (res.status === 403 || res.status === 503) setNote(body?.error ? `The server said: ${body.error}.` : 'The server refused this.');
       else if (res.status === 429) setNote('Too many changes. Wait a minute and try again.');
       else setNote('Could not save the playlist. Try again.');
@@ -874,7 +879,8 @@ export function PlaylistMaker() {
     // Signed out with no choice made: ask first. Nothing goes out under a browser key
     // that nobody chose (<StartChoice>).
     if (needsChoice) { setStartFor('publish'); return; }
-    if (NOSTR_PLAYLISTS_ON && identity && (nostrEdit || (!editingId && target === 'nostr'))) { void submitNostr(); return; }
+    // With no store a new playlist cannot get a feed, so it goes to Nostr only (no choice shown).
+    if (NOSTR_PLAYLISTS_ON && identity && (nostrEdit || (!editingId && (target === 'nostr' || storeOff)))) { void submitNostr(); return; }
     void submit();
   };
 
@@ -1044,9 +1050,12 @@ export function PlaylistMaker() {
     <section aria-labelledby="maker-heading">
       <h1 id="maker-heading" className="headline text-3xl sm:text-4xl">{editingId || nostrEdit ? 'edit music playlist' : 'new music playlist'}</h1>
       {carryNote && <p role="status" className="mt-3 max-w-xl text-xs text-bone/80" data-carry-note>{carryNote}</p>}
-      {storeOff && (
+      {/* A Nostr edit needs no store: it says nothing here. */}
+      {storeOff && !nostrEdit && (
         <p role="status" className="mt-3 max-w-xl text-xs text-bone/80" data-testid="saving-off">
-          Saving playlists is off on this site for now. You can make one here, and it stays on this device.
+          {NOSTR_PLAYLISTS_ON && identity && !editingId
+            ? SAVING_OFF_NOSTR
+            : 'Saving playlists is off on this site for now. You can make one here, and it stays on this device.'}
         </p>
       )}
 
@@ -1168,7 +1177,7 @@ export function PlaylistMaker() {
 
       {/* In normal flow, not pinned: a bar pinned to the dock sits under the mini-player. */}
       <div className="mt-6 max-w-xl border-t border-bone/15 py-3">
-        {NOSTR_PLAYLISTS_ON && identity && !editingId && !nostrEdit && (
+        {NOSTR_PLAYLISTS_ON && identity && !editingId && !nostrEdit && !storeOff && (
           <fieldset className="mb-3" data-testid="publish-as">
             <legend className="text-[11px] uppercase tracking-widest text-muted">Publish as</legend>
             {([
