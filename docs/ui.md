@@ -2495,7 +2495,9 @@ A sheet whose rows sit at `p-4` sets `[--modal-pad:1rem]` on the card (zap,
 save to playlist, sign in below `sm:`). In the corner (`top-0 right-0`) it sat
 20px right of the rows and 11px above the BOOST badge. A long badge on that row
 keeps `mr-5` free for the glyph (`boost-target.tsx`): it fits one line down to
-360px and wraps at 320 instead of running under the ×. Its keyboard ring goes
+360px and wraps at 320 instead of running under the ×; a title on the ×'s row
+whose length the user or a maker sets keeps `pr-8` (the "Ban {who}?" confirms in
+`admin-playlists.tsx` and `admin-clips.tsx`). Its keyboard ring goes
 round the glyph (the global ring's colour, width and offset, on the span), not
 the box: round the box it was a 44px square with the × in its right corner.
 
