@@ -4151,6 +4151,24 @@ export function railWhenUnnamed(
 }
 
 /**
+ * A wallet's or relay's own error text, safe to put on screen and in the
+ * console beside an NWC connection string the user pasted (security review
+ * 2026-12-15, L7). Every copy of the string `uri` is cut out, then every
+ * 64-hex run (the connection's secret, on its own or in a URL), then anything
+ * that still starts like a connection string. Bounded, since a wallet can say
+ * anything at any length. The SDK's own parse failure never reaches this:
+ * `nwcValidate` answers that one in fixed words.
+ */
+export function withoutNwcSecret(text: string, uri: string): string {
+  let out = String(text);
+  const u = uri.trim();
+  if (u.length >= 8) out = out.split(u).join('…');
+  out = out.replace(/[0-9a-f]{64}/gi, '…');
+  out = out.replace(/nostr\+walletconnect:\S*/gi, '…');
+  return out.length > 300 ? `${out.slice(0, 300)}…` : out;
+}
+
+/**
  * Does a NIP-47 answer belong to the wallet that is connected NOW?
  *
  * A `get_info` is asked on one connection string and answered later. The user

@@ -318,6 +318,7 @@ async function invokeAmber(opts: InvokeOptions): Promise<string> {
       if (!raw) return reject(new Error('Amber returned no result'));
       lastAccepted = { answer: answerFingerprint(raw), request: thisRequest };
       console.info('[amber] ✓', opts.type, 'len=', raw.length);
+      if (opts.type === 'nip44_decrypt' || opts.type === 'nip04_decrypt') wipeClipboardAnswer(raw);
       resolve(raw);
     };
 
@@ -623,4 +624,26 @@ export function isLikelyIOS(): boolean {
   if (/iPhone|iPad|iPod/i.test(ua)) return true;
   if (/Macintosh/i.test(ua) && (navigator.maxTouchPoints ?? 0) > 1) return true;
   return false;
+}/**
+ * Overwrite the system clipboard once a DECRYPT answer has been read from it
+ * (security review 2026-12-15, M3). Amber returns every decrypt through the
+ * clipboard, and "Restore from Nostr" decrypts an NWC connection string or a
+ * Spark seed, which then stayed there for the next app to read. Best effort:
+ * a keyboard's clipboard HISTORY keeps its own copy, which only the user can
+ * clear (the wallet card says so after an Amber restore).
+ *
+ * Only while the clipboard still holds THIS answer. Amber writes the next
+ * request's answer to the same clipboard, and a blind write landing after it
+ * would erase it and strand that request.
+ */
+function wipeClipboardAnswer(answer: string): void {
+  try {
+    const cb = typeof navigator !== 'undefined' ? navigator.clipboard : undefined;
+    if (!cb?.readText || !cb.writeText) return;
+    void cb.readText()
+      .then((now) => (now.trim() === answer.trim() ? cb.writeText(' ') : undefined))
+      .catch(() => { /* no permission or no focus: nothing more to do */ });
+  } catch { /* best effort */ }
 }
+
+

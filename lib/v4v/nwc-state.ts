@@ -21,9 +21,34 @@
 // capability prefetch simply waits for the first boost, which fetches it
 // anyway (`railCanKeysend`). The order inside each writer is unchanged:
 // write → dispose → notify → prefetch.
+//
+// WHERE THE STRING LIVES (security review 2026-12-15, after Fountain's NWC
+// leak; Chad: "Fix"). The connection string is a spending credential, and it
+// sat in plaintext localStorage — twice, the second copy inside
+// `bmb:nwc_methods`. It is now sealed in the `bmb-keys` IndexedDB store under
+// the same non-extractable AES-GCM key as the nsec (`nwc-uri`,
+// lib/nostr/local-key-store.ts), and localStorage keeps only its SHA-256,
+// `bmb:nwc_id`. The split is what keeps the synchronous callers right:
+//   - `hasNwc()` reads the id, so it answers on the first render after a
+//     reload, before IndexedDB has. A cache alone would read "no wallet" for
+//     that window, and `doLoadProfile` would restore the Nostr backup over the
+//     connection this device holds, `pickRail()` would pay from another rail,
+//     and `useWalletFirst` would stack the connect form.
+//   - `loadNwcUri()` returns the string only once it is read AND its hash is
+//     the id, so another tab's Disconnect (which clears the id) stops this tab
+//     paying at once, with no IndexedDB round trip.
+//   - `readNwcUri()` is the async form: everything that dials awaits it.
+// A string held in an earlier build's plaintext key is migrated on load
+// (`migrateLegacyNwc`), and the plain copy goes only once the sealed copy has
+// been read back. Same limit as the nsec: a script written against this app can
+// still decrypt it (local-key-store.ts says how far the seal goes).
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { storage } from '../storage';
 import { createObservable } from '../pubsub';
 import { answerIsForConnectedWallet } from '../util';
+import { createSealedSlot } from '../sealed-slot';
+import { sealDelete, sealedStoreAvailable, sealPut, sealRead } from '../nostr/local-key-store';
 
 // Components reading hasNwc() during render need to refresh when an outside
 // actor flips the connect state — most commonly the wallet modal showing the
@@ -32,8 +57,58 @@ import { answerIsForConnectedWallet } from '../util';
 const { subscribe: subscribeNwc, notify: notifyNwc } = createObservable();
 export { subscribeNwc, notifyNwc };
 
-export const hasNwc = () => storage.nwcUri.has();
-export const loadNwcUri = () => storage.nwcUri.get();
+/** The id localStorage keeps for a connection string: its SHA-256, hex. */
+let lastIdOf: { uri: string; id: string } | null = null;
+export function nwcIdOf(uri: string): string {
+  if (lastIdOf?.uri === uri) return lastIdOf.id;
+  const id = bytesToHex(sha256(utf8ToBytes(uri)));
+  lastIdOf = { uri, id };
+  return id;
+}
+
+const nwcSlot = createSealedSlot({
+  put: (v) => sealPut('nwc-uri', v),
+  read: () => sealRead('nwc-uri'),
+  remove: () => sealDelete('nwc-uri'),
+});
+
+/** The connected wallet's id (`bmb:nwc_id`), or null when none is connected. */
+export const nwcConnectionId = (): string | null => storage.nwcId.get();
+export const hasNwc = () => nwcConnectionId() !== null;
+/**
+ * The connected string, or null when none is connected OR it is not read yet
+ * (the first moments of a page load, or a read that failed). Synchronous, for
+ * render and for code that cannot wait; anything that dials uses `readNwcUri`.
+ */
+export const loadNwcUri = (): string | null => {
+  const id = nwcConnectionId();
+  const v = nwcSlot.peek();
+  return id && v && nwcIdOf(v) === id ? v : null;
+};
+
+/**
+ * The connected string, read from the sealed store when this tab does not hold
+ * it yet (a page load still reading, or another tab connected a new wallet).
+ * Null when no wallet is connected or the string cannot be read.
+ */
+export async function readNwcUri(): Promise<string | null> {
+  const held = loadNwcUri();
+  if (held) return held;
+  if (!nwcConnectionId()) return null;
+  await nwcSlot.load(true);
+  return loadNwcUri();
+}
+
+/** True when a wallet is connected but its string cannot be read on this
+ *  device (the sealed record failed to read). The card says so, and a payment
+ *  fails with words instead of "No NWC URI configured". */
+export const nwcUnreadable = (): boolean =>
+  hasNwc() && loadNwcUri() === null && nwcSlot.state() === 'error';
+
+/** True when the connection will not survive a reload: the sealed write did
+ *  not land (no IndexedDB, or `http://<LAN-IP>`, which has no WebCrypto), or
+ *  the id is held in memory only. Shown as a soft hint on the card. */
+export const nwcIsEphemeral = (): boolean => nwcSlot.isEphemeral() || storage.nwcId.isEphemeral();
 
 // Cached methods list from the last successful get_info call. Populated by
 // nwcValidate (at connect time) and nwcFetchCapabilities (lazy on card mount).
@@ -55,15 +130,17 @@ let cachedNwcMethods: string[] | null = null;
  * could never be re-probed for the life of that URI.
  */
 export function setNwcMethods(methods: string[], uri?: string): string[] {
-  const target = uri ?? loadNwcUri();
+  // Tagged with the connection's id, never the string: this record was the
+  // second plaintext copy of the credential until 2026-12-15.
+  const target = uri ? nwcIdOf(uri) : nwcConnectionId();
   // The in-memory list belongs to the CONNECTED wallet only. `nwcValidate`
   // passes a candidate that is not saved yet, and a candidate that is then
   // cancelled left its methods here for the wallet still connected, so
   // `railCanKeysend` answered for the wrong wallet until a reload. The
-  // persisted record below is tagged with its URI, which is what lets a
+  // persisted record below is tagged with its id, which is what lets a
   // candidate that IS saved find its list.
-  if (answerIsForConnectedWallet(target, loadNwcUri())) cachedNwcMethods = methods;
-  if (target && methods.length) storage.nwcMethods.set({ uri: target, methods });
+  if (answerIsForConnectedWallet(target, nwcConnectionId())) cachedNwcMethods = methods;
+  if (target && methods.length) storage.nwcMethods.set({ id: target, methods });
   return methods;
 }
 
@@ -83,8 +160,8 @@ export function setNwcMethods(methods: string[], uri?: string): string[] {
 export const nwcGetMethods = (): string[] | null => {
   if (cachedNwcMethods?.length) return cachedNwcMethods;
   const rec = storage.nwcMethods.get();
-  const uri = loadNwcUri();
-  if (!rec || !uri || rec.uri !== uri || !rec.methods.length) return null;
+  const id = nwcConnectionId();
+  if (!rec || !id || rec.id !== id || !rec.methods.length) return null;
   cachedNwcMethods = rec.methods;
   return cachedNwcMethods;
 };
@@ -108,8 +185,15 @@ export function registerNwcClientHooks(hooks: NwcClientHooks): void {
 // fire-and-forget: a failure just defers the question to the first boost. The
 // guard makes it a no-op on the paste path, where nwcValidate already
 // recorded the methods for this URI.
-export const saveNwcUri = (uri: string) => {
-  storage.nwcUri.set(uri);
+//
+// Returns whether the string reached the sealed store. Everything this tab
+// reads is in place when it returns, so a caller that does not care (a
+// restore) need not wait; `connect()` waits, to tell the user when a reload
+// will lose it.
+export const saveNwcUri = (uri: string): Promise<boolean> => {
+  const persisted = nwcSlot.set(uri);
+  storage.nwcId.set(nwcIdOf(uri));
+  storage.nwcLegacyUri.clear();
   cachedNwcMethods = null;
   // Drop any socket held against the previous wallet. `acquire` also catches a
   // URI change, but only on the next call — this makes it immediate, and a
@@ -118,10 +202,13 @@ export const saveNwcUri = (uri: string) => {
   clientHooks?.reset();
   notifyNwc();
   if (!nwcGetMethods()) clientHooks?.prefetchCapabilities();
+  return persisted;
 };
 
 export const clearNwcUri = () => {
-  storage.nwcUri.clear();
+  storage.nwcId.clear();
+  storage.nwcLegacyUri.clear();
+  void nwcSlot.clear();
   storage.nwcMethods.clear();
   cachedNwcMethods = null;
   // MUST be explicit here, not left to `acquire`: with no URI stored, `acquire`
@@ -146,4 +233,102 @@ export function wasNwcRestored(npub: string | undefined): boolean {
 }
 export function clearNwcRestored(): void {
   restoredFromBackupNpub = null;
+}
+
+/**
+ * Move what an earlier build left in plaintext into the sealed store, and
+ * delete the plaintext only once the sealed copy is proven.
+ *
+ * - `bmb:nwc_methods` in the old `{ uri, methods }` shape is rewritten keyed by
+ *   the id. Synchronous; needs no IndexedDB.
+ * - `bmb:nwc_uri` (the string itself): the id and this tab's copy are set at
+ *   once, so every reader is right from the first tick, then the string is
+ *   sealed, read back and compared, and only then deleted. A legacy string
+ *   always wins over a sealed one: only an older build writes it, so it is the
+ *   newer of the two. When this browser cannot seal (no IndexedDB, or no
+ *   WebCrypto over `http://<LAN-IP>`) the plain copy stays where it is and is
+ *   used as before: the user must not have to reconnect.
+ */
+export function migrateLegacyNwc(): Promise<void> {
+  const oldMethods = storage.nwcMethods.legacy();
+  if (oldMethods) {
+    if (oldMethods.methods.length) storage.nwcMethods.set({ id: nwcIdOf(oldMethods.uri), methods: oldMethods.methods });
+    else storage.nwcMethods.clear();
+  }
+  const legacy = storage.nwcLegacyUri.get();
+  if (!legacy) return Promise.resolve();
+  const id = nwcIdOf(legacy);
+  const changed = nwcConnectionId() !== id || nwcSlot.peek() !== legacy;
+  storage.nwcId.set(id);
+  if (!sealedStoreAvailable()) {
+    // Held in this tab from the plain copy, which stays on disk.
+    nwcSlot.hold(legacy);
+    if (changed) { cachedNwcMethods = null; clientHooks?.reset(); notifyNwc(); }
+    return Promise.resolve();
+  }
+  const done = nwcSlot.adopt(legacy).then((proven) => {
+    // Delete the plain copy only if it is still the one we sealed.
+    if (proven && storage.nwcLegacyUri.get() === legacy) storage.nwcLegacyUri.clear();
+  });
+  if (changed) { cachedNwcMethods = null; clientHooks?.reset(); notifyNwc(); }
+  return done;
+}
+
+/**
+ * The page-load read. A wallet whose id is here but whose sealed record is
+ * PROVEN absent (a reload after a write that never reached disk, or a record
+ * an old build's sign-out orphaned) is disconnected: there is nothing left to
+ * pay with. A read that FAILED keeps the id — the string may be there — and
+ * `nwcUnreadable()` says so.
+ */
+function hydrateNwc(): Promise<void> {
+  const id = nwcConnectionId();
+  if (!id) return Promise.resolve();
+  return nwcSlot.load(true).then((state) => {
+    if (nwcConnectionId() !== id) return; // changed while we read
+    const v = nwcSlot.peek();
+    // A sealed string for ANOTHER wallet than the id names is a write that did
+    // not land after a wallet swap: the string the id names is gone, and the
+    // one on disk belongs to a wallet the user replaced. Both cases leave
+    // nothing to pay with, so the wallet is disconnected and says so.
+    const stale = state === 'value' && v !== null && nwcIdOf(v) !== id;
+    if (state === 'absent' || stale) {
+      storage.nwcId.clear();
+      storage.nwcMethods.clear();
+      cachedNwcMethods = null;
+      if (stale) void nwcSlot.clear();
+    }
+    notifyNwc();
+  });
+}
+
+let nwcReady: Promise<void> | null = null;
+/** Resolves once this page load's migration and first read have settled. */
+export function nwcStateReady(): Promise<void> {
+  if (nwcReady) return nwcReady;
+  if (typeof window === 'undefined') return Promise.resolve();
+  nwcReady = migrateLegacyNwc().then(hydrateNwc).catch(() => {});
+  return nwcReady;
+}
+
+if (typeof window !== 'undefined') {
+  void nwcStateReady();
+  // ANOTHER TAB CONNECTED, SWITCHED OR DISCONNECTED. `hasNwc()` and
+  // `loadNwcUri()` read the id live, so a disconnect is seen at once; a new
+  // wallet's string is read here. A `storage` event fires only in the OTHER
+  // tabs of this origin.
+  window.addEventListener('storage', (e) => {
+    if (e.key === storage.nwcId.legacyKey && e.newValue) {
+      // A tab still on an older build wrote the string in plaintext.
+      void migrateLegacyNwc();
+      return;
+    }
+    if (e.key !== storage.nwcId.key && e.key !== null) return;
+    cachedNwcMethods = null;
+    clientHooks?.reset();
+    if (nwcConnectionId()) {
+      void nwcSlot.load(true).then(() => notifyNwc());
+    }
+    notifyNwc();
+  });
 }
