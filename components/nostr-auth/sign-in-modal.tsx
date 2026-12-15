@@ -1295,7 +1295,7 @@ export function SignInModal({
 
 
   return (
-    <ModalShell onClose={handleClose} label="Sign in" className="w-full max-w-md" closeButton>
+    <ModalShell onClose={handleClose} label="Sign in" className="w-full max-w-md [--modal-pad:1rem] sm:[--modal-pad:1.25rem]" closeButton>
 
         {/* Phones get 16px where a desktop keeps 20: with the rows, the gaps
             and the footer, that is what lets every method fit on an iPhone

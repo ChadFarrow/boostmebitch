@@ -194,7 +194,7 @@ export function AdminClips() {
       {confirm?.kind === 'ban' && (
         <ModalShell onClose={() => setConfirm(null)} label="Ban this maker" className="w-full max-w-sm" closeButton>
           <div className="p-5">
-            <h2 className="font-display text-xl break-words">Ban {confirm.who}?</h2>
+            <h2 className="font-display text-xl break-words pr-8">Ban {confirm.who}?</h2>
             <p className="mt-1 text-xs font-mono text-muted break-all">{shortNpub(npubOf(confirm.pubkey))}</p>
             <p className="mt-2 text-sm text-bone/80">Their clips stop showing, and they cannot save new clips or playlists. Playlists they already published stay up (delete those on the Playlists tab). Also delete all their clips?</p>
             <div className="mt-4 flex flex-wrap gap-2">
