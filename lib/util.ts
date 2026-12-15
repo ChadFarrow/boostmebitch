@@ -4670,7 +4670,8 @@ export function musicHoldLeadSec(setRate: number): number {
  * **`feedMedium`, never `remoteItem.medium`.** That field is empty on every marker
  * and looks like the place. It is the host's own declaration: `<FavTrackHeart>`
  * publishes it to a list other apps read, and `actionFor` labels a streaming
- * payment with it, so a lookup written there changes both.
+ * payment with it, so a lookup written there changes both. The heart reads this
+ * field only as a fallback, through `trackFavoriteMedium`.
  *
  * Never drops or reorders: callers read this list positionally, and
  * `splitAtPosition` walks it to decide who a boost pays.
@@ -5870,6 +5871,44 @@ export function favoriteIdsFor(
     feedId: ownFeedId(episode, podcast) || undefined,
     containerIsParent,
   };
+}
+
+/**
+ * The parent-feed `<podcast:medium>` a NEW item favorite may record, or
+ * undefined. An item's medium is its parent feed's (Podcasting 2.0 has no
+ * per-item one), and an item never lives in a `publisher` feed or a list feed
+ * (`isPlaylistMedium`): those only point at other feeds. So such a value is
+ * about some other feed, never about this item, and it is dropped rather than
+ * published to kind:10333, which has no undo. Absent stays absent: it is
+ * "medium unknown", never a default.
+ */
+export function itemFavoriteMedium(parentMedium: string | null | undefined): string | undefined {
+  if (!parentMedium) return undefined;
+  const m = parentMedium.toLowerCase();
+  if (m === 'publisher' || LIST_MEDIUMS.has(m)) return undefined;
+  return parentMedium;
+}
+
+/**
+ * The medium `<FavTrackHeart>` records for one time-split track: the host's
+ * `remoteItem.medium` first, as always, and when the host wrote none (every
+ * measured marker), the remote feed's OWN medium from its Podcast Index record
+ * (`feedMedium`, `withFeedMediums`). Both are the feed's declaration, never this
+ * app's guess.
+ *
+ * **`feedMedium` belongs to `remoteItem.feedGuid`, and only to it.** It was
+ * looked up under that guid. When resolution moved the favorite to another feed
+ * (`parentFeedGuid`, the publisher walk), the lookup describes the PUBLISHER, so
+ * it is not used. `null` there means no heart at all, so no medium either.
+ */
+export function trackFavoriteMedium(
+  split: Pick<ValueTimeSplit, 'remoteItem' | 'feedMedium' | 'parentFeedGuid'>,
+): string | undefined {
+  const declared = itemFavoriteMedium(split.remoteItem?.medium);
+  if (declared) return declared;
+  if (split.parentFeedGuid === null) return undefined;
+  const sameFeed = split.parentFeedGuid === undefined || split.parentFeedGuid === split.remoteItem?.feedGuid;
+  return sameFeed ? itemFavoriteMedium(split.feedMedium) : undefined;
 }
 
 /**

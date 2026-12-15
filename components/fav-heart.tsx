@@ -10,7 +10,9 @@ import type {
 import { BRAND } from '@/lib/brand';
 import { useApp } from '@/lib/store';
 import { favoritesMode, requestFavoritesSync } from '@/lib/nostr';
-import { favoriteIdsFor, targetWord } from '@/lib/util';
+import { favoriteIdsFor, isPlaylistMedium, itemFavoriteMedium, targetWord, trackFavoriteMedium } from '@/lib/util';
+import { cachedPodcastByGuid, resolvePodcastByGuid } from '@/lib/podcast-meta';
+import { looksLikeFeedGuid } from '@/lib/nostr/favorites-list';
 import { communityIdFromFeedUrl } from '@/lib/curated-playlists';
 import { setArtistFollow, useArtistFollows } from '@/lib/use-artist-follows';
 import { deviceFeedKey, deviceHeartKey, dropDeviceFavorite, setDeviceFavorite, useDeviceFavorite } from '@/lib/device-favorites';
@@ -528,6 +530,11 @@ export function useEpisodeFavorited(episode: Episode): boolean {
   return useApp((s) => !!itemGuid && !!s.favoriteEpisodes[itemGuid]);
 }
 
+/** Album reads in flight from `<FavEpisodeHeart>`'s prefetch, so a remount (or
+ *  a second heart for the same album) does not ask twice before the cache has
+ *  the answer. */
+const parentReads = new Set<string>();
+
 export function FavEpisodeHeart({
   episode,
   podcast,
@@ -577,6 +584,28 @@ export function FavEpisodeHeart({
   const removeFavoriteEpisode = useApp((s) => s.removeFavoriteEpisode);
   const identity = useApp((s) => s.identity);
 
+  /**
+   * **A track on a PLAYLIST: fetch its album's record before the press.** The
+   * playlist cannot give the track a medium (it is not the parent), and the
+   * row carries none, so a heart pressed here saved no medium: the song sat
+   * under MEDIUM UNKNOWN and SHUFFLE skipped it (Chad, 2026-11-26; display
+   * fixed by `useParentFeeds`). This reads the album's Podcast Index record
+   * into the cache once, so the press below can take its medium SYNCHRONOUSLY.
+   * The press never waits and never patches a saved row afterwards: a late
+   * patch is a second write to kind:10333. A miss (not cached yet, PI does not
+   * hold it, no medium) saves no medium, as before.
+   *
+   * Only on a list container, so a show or album page (the parent itself)
+   * asks for nothing. One `/api/by-guid` per album, then the 7-day cache.
+   */
+  const prefetchGuid = !containerIsParent && !isFav && podcast && isPlaylistMedium(podcast)
+    && feedGuid && looksLikeFeedGuid(feedGuid) ? feedGuid : null;
+  useEffect(() => {
+    if (!prefetchGuid || parentReads.has(prefetchGuid) || cachedPodcastByGuid(prefetchGuid) !== undefined) return;
+    parentReads.add(prefetchGuid);
+    void resolvePodcastByGuid(prefetchGuid).finally(() => parentReads.delete(prefetchGuid));
+  }, [prefetchGuid]);
+
   // Same rule as <FavHeart>: no canonical identifier, no heart. An episode
   // needs both halves — the item guid to name it and the feed guid to find it.
   if (!ids || !itemGuid || !feedGuid) return null;
@@ -598,10 +627,15 @@ export function FavEpisodeHeart({
           || (containerIsParent ? podcast?.image : undefined),
         enclosureUrl: episode.enclosureUrl,
         datePublished: episode.datePublished,
-        // The PARENT FEED's medium — Podcasting 2.0 has no per-item one. Only
-        // readable off `podcast` when that feed really is the parent; see
-        // `containerIsParent` above.
-        medium: containerIsParent ? declaredMedium(podcast) : undefined,
+        // The PARENT FEED's medium — Podcasting 2.0 has no per-item one. Read
+        // off `podcast` only when that feed really is the parent (see
+        // `containerIsParent` above), else off the parent's own Podcast Index
+        // record when it is already cached (the prefetch above). Never fetched
+        // here, and never a list or publisher medium (`itemFavoriteMedium`).
+        medium: itemFavoriteMedium(
+          (containerIsParent ? declaredMedium(podcast) : undefined)
+            ?? declaredMedium(cachedPodcastByGuid(feedGuid!)),
+        ),
         addedAt: Date.now(),
       };
       addFavoriteEpisode(fav);
@@ -666,11 +700,13 @@ export function FavEpisodeHeart({
  * user cannot open in this app or any other, on a list with no undo, so it is
  * the same refusal `<FavEpisodeHeart>` makes for an episode with no parent feed.
  *
- * `medium` is `remoteItem.medium` and nothing else. That is the host's feed
- * declaring what it pointed at, which is a declaration; this app's own guess
- * that a track in a music show must be `music` is not, and a guess published to
- * a list other apps read is one no other app will ever correct. Same rule
- * `declaredMedium` applies above.
+ * `medium` is `remoteItem.medium`, the host's feed declaring what it pointed
+ * at, and when the host wrote none (every marker measured), the remote feed's
+ * OWN `<podcast:medium>` from its Podcast Index record (`feedMedium`), but only
+ * while the favorite names that same feed (`trackFavoriteMedium`, `lib/util.ts`).
+ * Both are declarations. This app's own guess that a track in a music show must
+ * be `music` is not, and a guess published to a list other apps read is one no
+ * other app will ever correct. Same rule `declaredMedium` applies above.
  */
 export function FavTrackHeart({
   split,
@@ -713,7 +749,8 @@ export function FavTrackHeart({
         title: split.title,
         podcastTitle: split.feedTitle,
         image: split.image,
-        medium: split.remoteItem?.medium,
+        // The host's declaration, else the remote feed's own (see above).
+        medium: trackFavoriteMedium(split),
         addedAt: Date.now(),
       };
       addFavoriteEpisode(fav);

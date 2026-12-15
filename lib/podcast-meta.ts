@@ -317,6 +317,26 @@ function chunked<T>(items: T[], size: number): T[][] {
   return out;
 }
 
+/**
+ * The cached record for one feed guid, read SYNCHRONOUSLY: memory, then
+ * `bmb:pmeta` (promoted into memory, as `resolveVia` does). `undefined` means
+ * "not cached", `null` means "asked, and Podcast Index had none". It never
+ * fetches.
+ *
+ * It exists for a heart press (`<FavEpisodeHeart>`), which must add the
+ * favorite inside the press: the parent feed's medium goes on a NEW favorite
+ * only when it is already here, never by patching the row after an await.
+ */
+export function cachedPodcastByGuid(guid: string): Podcast | null | undefined {
+  if (podcastMem.has(guid)) return podcastMem.get(guid) ?? null;
+  const cached = storage.podcastMeta.get(guid);
+  // Not a closed-host record: see `resolveVia`.
+  if (!cached || closedService(cached.url)) return undefined;
+  podcastMem.set(guid, cached);
+  capMem(podcastMem);
+  return cached;
+}
+
 export function resolvePodcastByGuid(guid: string): Promise<Podcast | null> {
   return resolveVia(guid, `guid=${encodeURIComponent(guid)}`);
 }
