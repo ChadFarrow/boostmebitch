@@ -5,6 +5,8 @@
  *
  *   splitAtPosition   — which <podcast:valueTimeSplit> window covers this second
  *   splitTrackAndHost — how the amount divides between the track and the show
+ *   trackSharePct     — the track's percent that the splits row and the BOOST
+ *                       sheet's header print, which must match those sats
  *   payableSplit      — who a leg can actually pay once it is that small
  *   mergeEpisodeContents — which rows of the one contents list may carry a heart
  *   streamAction      — 'auto' for a leg paying a song, 'stream' for the show
@@ -55,6 +57,7 @@ import {
   inMusicHold, mergeEpisodeContents, musicHoldLeadSec, musicHoldSpans, payableLeg, payableSplit,
   redirectLegs, splitAtPosition, splitSats, splitTrackAndHost, streamAction, boostNoteTrack,
   withFeedMediums, boostSentence, itemFeedGuid, boostAllLines, noteNamesClient, splitsShownAt,
+  trackSharePct,
 } from '../lib/util.ts';
 import { replayVectors } from './replay-vectors.mjs';
 
@@ -1408,6 +1411,42 @@ replayVectors({
   invoke: (which, v) => JSON.stringify((which === 'real' ? splitsShownAt : naiveShown)(v.args)),
   fail: failHold,
 });
+
+// ── trackSharePct — the percent the boost sheet's header and the splits row print ──
+// Both surfaces name the song a boost pays and its share BEFORE the press (the
+// 2026-12-15 report: a live boost sent 909 of 999 sats to the song on air, and
+// the listener thought they had boosted the show). They read one function, and
+// it must agree with `splitTrackAndHost`, which sizes the legs. `remotePercentage`
+// arrives as the feed wrote it, through `Number(...)`: Behind the SchƎmƎs S02E51
+// (feed 150842) writes `remotePercentage="95"` on its 100.294 s window, The
+// OnlyBoosts Social Hour Ep. 003 writes 99, and a value that is not a number
+// parses to NaN.
+const SHARE_VECTORS = [
+  { label: 'BTS S02E51, 95 with show recipients → 95', alsoNaive: true, args: [95, true], expect: 95 },
+  { label: 'OB3, 99 with show recipients → 99', alsoNaive: true, args: [99, true], expect: 99 },
+  { label: 'no remotePercentage → the whole redirect, 100', alsoNaive: true, args: [undefined, true], expect: 100 },
+  { label: '0 → 0: the show keeps it all', alsoNaive: true, args: [0, true], expect: 0 },
+  { label: 'NaN (an unparsable attribute) → 100, never NaN%', args: [NaN, true], expect: 100 },
+  { label: '150 → clamped to 100', args: [150, true], expect: 100 },
+  { label: '-5 → clamped to 0', args: [-5, true], expect: 0 },
+  { label: '95 but the show has no recipients → the track takes it all, 100', args: [95, false], expect: 100 },
+];
+const naiveShare = (p) => p ?? 100;
+console.log('\ntrackSharePct — the share the header and the splits row print');
+for (const v of SHARE_VECTORS) check(v.label, trackSharePct(...v.args), v.expect);
+replayVectors({
+  vectors: SHARE_VECTORS,
+  invoke: (which, v) => String(which === 'real' ? trackSharePct(...v.args) : naiveShare(v.args[0])),
+  fail: failHold,
+});
+// The printed share and the paid sats are one rule: for every vector, the track
+// leg `splitTrackAndHost` sizes is the floor of that share of the amount.
+for (const v of SHARE_VECTORS) {
+  for (const total of [100, 999, 1000]) {
+    const { trackSats } = splitTrackAndHost({ totalSats: total, remotePercentage: v.args[0], hostRecipientCount: v.args[1] ? 3 : 0 });
+    check(`${v.label} — ${total} sats: the leg is the printed share`, trackSats, Math.floor((total * trackSharePct(...v.args)) / 100));
+  }
+}
 
 if (failures) {
   console.error(`\n${failures} check(s) failed`);

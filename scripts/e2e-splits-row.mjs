@@ -124,6 +124,23 @@ const modalCards = () => js(`(() => {
   }));
 })()`);
 
+/** The BOOST sheet's header: who it says the boost pays, before the press. */
+const modalHeader = () => js(`(() => {
+  const d = ${BOOST_DIALOG}; if (!d) return null;
+  const h = d.querySelector('[data-boost-target]');
+  const top = d.querySelector('h3')?.closest('div.p-5');
+  const field = d.querySelector('input[inputmode="numeric"]');
+  return {
+    target: h?.dataset.boostTarget ?? null,
+    stamp: (h ?? top)?.querySelector('.stamp')?.innerText.trim() ?? null,
+    h3: d.querySelector('h3')?.innerText.trim() ?? null,
+    shares: h ? [...h.querySelectorAll('[data-boost-shares] li')].map((li) => li.innerText.replace(/\\s+/g, ' ').trim()) : [],
+    text: top?.innerText ?? '',
+    aboveAmount: !!top && !!field && top.getBoundingClientRect().bottom <= field.getBoundingClientRect().top,
+    sendDisabled: [...d.querySelectorAll('button')].find((b) => /^send /i.test(b.innerText.trim()))?.disabled ?? null,
+  };
+})()`);
+
 async function seek(sec) {
   const done = await js(`(() => {
     const el = ${visible('input[aria-label="Seek"]')}; if (!el) return false;
@@ -233,6 +250,20 @@ async function pass(name, metrics, insets) {
     const cards = await modalCards();
     const rowNames = groups?.map((g) => g.names);
     t.equal(`${name} @${s.t}: BOOST pays exactly the row's names, in its order`, cards?.map((c) => c.names), rowNames);
+    // The sheet heads itself with WHO the boost pays (2026-12-15), and its share
+    // is the row's share: one function prints both (`trackSharePct`).
+    const head = await modalHeader();
+    t.ok(`${name} @${s.t}: the sheet's header is above the amount`, head?.aboveAmount, JSON.stringify(head));
+    if (s.kind === 'track') {
+      t.equal(`${name} @${s.t}: the header names the song`, [head?.target, head?.h3], ['song', s.song]);
+      t.ok(`${name} @${s.t}: the header says the boost goes to the song playing now`,
+        /BOOST THE SONG PLAYING NOW/i.test(head?.stamp ?? ''), head?.stamp);
+      t.equal(`${name} @${s.t}: the header's shares are the row's, with the sats of 100`, head?.shares,
+        ['This song gets 99% 99 sat', `${SHOW_TITLE} gets 1% 1 sat`]);
+    } else {
+      t.equal(`${name} @${s.t}: no song in the header`, head?.target, null);
+      t.equal(`${name} @${s.t}: the header is the plain BOOST`, head?.stamp, '⚡ BOOST');
+    }
     if (s.kind === 'track') {
       t.ok(`${name} @${s.t}: BOOST's cards are the song, then the show`,
         cards?.length === 2
@@ -293,9 +324,20 @@ try {
   t.equal('held: 44px tall', st?.h, 44);
   await setOpen(true);
   t.equal('held: no rows listed as the answer', await js(`${ROW}.querySelectorAll('li').length`), 0);
+  // The sheet opened now cannot know whom it pays yet: it says so at its top,
+  // and Send waits (the money gate of `useActiveSplit`).
+  t.ok('held: BOOST opens', await openBoost());
+  let head = await modalHeader();
+  t.ok('held: the header says it is checking who the boost pays',
+    /checking who this boost pays/i.test(head?.text ?? '') && head?.target === null, JSON.stringify(head));
+  t.equal('held: Send waits', head?.sendDisabled, true);
   splitsMode = 'pass';
   for (const id of held.splice(0)) await send('Fetch.continueRequest', { requestId: id }).catch(() => {});
   t.ok('released: the row turns into the song', await until(`${ROW}?.dataset.splitsRow === 'track'`, 20000));
+  t.ok('released: the header turns into the song',
+    await until(`(${BOOST_DIALOG})?.querySelector('[data-boost-target="song"] h3')?.innerText.trim() === 'Under the Ice'`, 20000),
+    JSON.stringify(await modalHeader()));
+  t.ok('released: BOOST closed', await closeBoost());
 
   splitsMode = 'fail';
   await openPlayer();
@@ -308,6 +350,11 @@ try {
   const g = await rowGroups();
   t.equal('failed: the show\'s rows', g?.[0]?.names, SHOW_NAMES);
   t.ok('failed: it says the song\'s split could not be read', /could not read this song/i.test(g?.[0]?.note ?? ''), JSON.stringify(g));
+  t.ok('failed: BOOST opens', await openBoost());
+  head = await modalHeader();
+  t.ok('failed: the header says the show is paid, and why',
+    head?.target === null && head.text.includes(`this boost pays ${SHOW_TITLE}`), JSON.stringify(head));
+  t.ok('failed: BOOST closed', await closeBoost());
   splitsMode = 'pass';
 
   await pass('desktop 1440×900', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });

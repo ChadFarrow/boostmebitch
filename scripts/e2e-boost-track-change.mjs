@@ -33,6 +33,13 @@
 // audio is a local tone (`ffmpeg`), and `/api/live-value` is stubbed so the test
 // decides which song is on air; `bmbLive().poll()` makes the watcher read it now.
 //
+// AND WHAT THE SHEET SAYS BEFORE THE PRESS (2026-12-15). Section 5 replays a
+// live boost of 999 sats during a song at 91%: the sheet's header must name the
+// song, its cover and artist, "This song gets 91% 909 sat" and the show's 9% and
+// 90 sats, follow the air until Send and hold the paid song after it, and never
+// call a host segment a song; the legs must be the sats it named. The cover is a
+// real image read through `/api/art`; the artist is a stubbed `/api/remote-item`.
+//
 // NOTHING HERE LEAVES THE MACHINE FOR MONEY OR FOR NOSTR. The wallet is a stub on
 // `local-relay.mjs`, every payee is a `type="node"` keysend through it, the note is
 // off (`bmb:share_nostr` = '0') and both signing routes are blocked — the script
@@ -46,7 +53,7 @@
 
 import http from 'node:http';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip44 } from 'nostr-tools';
@@ -193,7 +200,28 @@ const song = (n) => ({
   remoteItem: { feedGuid: `e2e-feed-song-${n}`, itemGuid: `e2e-item-song-${n}` },
   value: { type: 'lightning', method: 'keysend', recipients: [{ name: `E2E song ${n} payee`, address: songPayee(n).address, type: 'node', split: 100 }] },
 });
-const onAir = { n: 1, polls: 0 };
+const onAir = { n: 1, polls: 0, split: null };
+// Section 5: the 2026-12-15 report. A live show played a song as its intro; its
+// block sent 91% of a 999-sat boost to the song (909 sats) and 9% to the show
+// (90), as the block said, while the listener believed they boosted the show.
+const REPORT_SONG = {
+  startTime: 0,
+  duration: 0,
+  remotePercentage: 91,
+  title: 'E2E report song',
+  feedMedium: 'music',
+  image: 'https://behindthesch3m3s.com/wp-content/uploads/2024/01/75fb429c915ce139.jpeg',
+  remoteItem: { feedGuid: 'e2e-feed-report', itemGuid: 'e2e-item-report' },
+  value: { type: 'lightning', method: 'keysend', recipients: [{ name: 'E2E report payee', address: payeeFor(47).address, type: 'node', split: 100 }] },
+};
+// A host segment on air: payees, but no item and no type, so not a song.
+const PROMO = {
+  startTime: 0,
+  duration: 0,
+  remotePercentage: 100,
+  title: 'E2E promo',
+  value: { type: 'lightning', method: 'keysend', recipients: [{ name: 'E2E promo payee', address: payeeFor(48).address, type: 'node', split: 100 }] },
+};
 
 await send('Fetch.enable', {
   patterns: [
@@ -203,6 +231,7 @@ await send('Fetch.enable', {
     { urlPattern: '*/api/feed?*', requestStage: 'Response' },
     { urlPattern: '*/api/live-status?*', requestStage: 'Request' },
     { urlPattern: '*/api/live-value?*', requestStage: 'Request' },
+    { urlPattern: '*/api/remote-item?*', requestStage: 'Request' },
   ],
 });
 const fulfillJson = (requestId, data, code = 200, headers = [{ name: 'content-type', value: 'application/json' }]) =>
@@ -217,7 +246,13 @@ on(async (m) => {
     }
     if (request.url.includes('/api/live-value')) {
       onAir.polls += 1;
-      await fulfillJson(requestId, { split: song(onAir.n), signal: 'remote-item', value: SHOW_BLOCK, liveStatus: 'live' });
+      await fulfillJson(requestId, { split: onAir.split ?? song(onAir.n), signal: 'remote-item', value: SHOW_BLOCK, liveStatus: 'live' });
+      return;
+    }
+    if (request.url.includes('/api/remote-item')) {
+      // Who made the song on air, for the sheet's header (display only).
+      const item = new URL(request.url).searchParams.get('itemGuid');
+      await fulfillJson(requestId, item === REPORT_SONG.remoteItem.itemGuid ? { artist: 'E2E artist' } : {});
       return;
     }
     if (request.url.includes('/api/feed')) {
@@ -253,11 +288,15 @@ on(async (m) => {
   }
 });
 await send('Page.enable');
+// The "What's new" card is a dialog too, and a seeded wallet makes this a
+// returning visitor, so it would open over the page: mark the newest entry seen.
+const WHATS_NEW_ID = /id: '([^']+)'/.exec(readFileSync(new URL('../lib/whats-new.ts', import.meta.url), 'utf8'))?.[1] ?? '';
 await send('Page.addScriptToEvaluateOnNewDocument', {
   source: `try { if (location.protocol === 'http:' && !localStorage.getItem('e2e-seeded')) {
     localStorage.setItem('e2e-seeded', '1');
     localStorage.setItem('bmb:nwc_uri', ${JSON.stringify(URI)});
     localStorage.setItem('bmb:share_nostr', '0');
+    localStorage.setItem('bmb:whats_new', ${JSON.stringify(WHATS_NEW_ID)});
   } } catch {}`,
 });
 
@@ -555,7 +594,91 @@ section('4. A live show: the modal follows the song on air until Send, then keep
   t.ok('a paid boost still closes itself', !!(await until(`() => !document.querySelector('[role="dialog"]')`, 8000)));
 }
 
-section('5. Nothing left the machine');
+section('5. A live show: the sheet heads itself with the song on air, its share and its sats');
+{
+  const putOnAir = async (split) => {
+    onAir.split = split;
+    const before = onAir.polls;
+    await js(`window.bmbLive?.().poll()`);
+    return untilNode(() => onAir.polls > before, 10000);
+  };
+  /** The sheet's header: who it says this boost pays. */
+  const header = () => js(`(() => {
+    const d = document.querySelector('[role="dialog"]:not([data-fullscreen-player])'); if (!d) return null;
+    const h = d.querySelector('[data-boost-target]');
+    const field = d.querySelector('input[inputmode="numeric"]');
+    return h && {
+      target: h.dataset.boostTarget,
+      stamp: h.querySelector('.stamp')?.innerText.trim(),
+      h3: h.querySelector('h3')?.innerText.trim(),
+      artist: h.querySelector('[data-boost-artist]')?.innerText.trim() ?? null,
+      art: !!h.querySelector('img'),
+      shares: [...h.querySelectorAll('[data-boost-shares] li')].map((li) => li.innerText.replace(/\\s+/g, ' ').trim()),
+      text: h.innerText,
+      aboveAmount: !!field && h.getBoundingClientRect().bottom <= field.getBoundingClientRect().top,
+      label: document.getElementById(d.getAttribute('aria-labelledby') ?? '')?.textContent ?? null,
+    };
+  })()`);
+  // SHOTS=<dir>: the review gate's screenshots of the live header (the reviewers
+  // open no browser, and a live block needs the stubs above). 390 × 844 at 3×
+  // with the iPhone's insets, and 1280 × 800; the size goes back after.
+  const shoot = async (name) => {
+    if (!process.env.SHOTS) return;
+    for (const [w, m] of [['phone', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true }],
+      ['desktop', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false }]]) {
+      await send('Emulation.setDeviceMetricsOverride', m);
+      await send('Emulation.setSafeAreaInsetsOverride', { insets: w === 'phone' ? { top: 59, left: 0, bottom: 34, right: 0 } : {} }).catch(() => {});
+      await wait(800);
+      const s = await send('Page.captureScreenshot', { format: 'png' });
+      writeFileSync(join(process.env.SHOTS, `${name}-${w}.png`), Buffer.from((s.result ?? s).data, 'base64'));
+    }
+    await send('Emulation.clearDeviceMetricsOverride');
+    await send('Emulation.setSafeAreaInsetsOverride', { insets: {} }).catch(() => {});
+  };
+  t.ok('the report\'s song comes on air', await putOnAir(REPORT_SONG));
+  t.ok('the modal opens from the player', await openPlayerBoost());
+  await setAmount(999);
+  t.ok('the header names the song on air', !!(await until(`() => document.querySelector('[data-boost-target="song"] h3')?.innerText.trim() === 'E2E report song'`, 15000)), JSON.stringify(await header()));
+  let h = await header();
+  t.ok('the stamp says the boost goes to the song on air', /LIVE · BOOST THE SONG ON AIR/.test(h?.stamp ?? ''), h?.stamp);
+  t.ok('with the song\'s cover', h?.art);
+  t.ok('and who made it', !!(await until(`() => document.querySelector('[data-boost-artist]')?.innerText.trim() === 'by E2E artist'`, 10000)), JSON.stringify(await header()));
+  t.ok('the header sits above the amount', h?.aboveAmount);
+  t.equal('the dialog is named for the song', h?.label, 'Boost E2E report song');
+  h = await header();
+  t.equal('the song gets 91%, 909 of the 999 sats', h?.shares?.[0], 'This song gets 91% 909 sat');
+  t.ok('the show gets 9%, the other 90 sats', /gets 9% 90 sat$/.test(h?.shares?.[1] ?? ''), JSON.stringify(h?.shares));
+  t.ok('it says the target follows the air until Send', /comes on air before you send/.test(h?.text ?? ''), h?.text);
+  await shoot('live-song');
+
+  t.ok('a host segment comes on air', await putOnAir(PROMO));
+  t.ok('the header follows it', !!(await until(`() => document.querySelector('[data-boost-target] h3')?.innerText.trim() === 'E2E promo'`, 10000)));
+  h = await header();
+  t.equal('a segment is not called a song or a track', [h?.target, /SONG|TRACK/.test(h?.stamp ?? '')], ['block', false]);
+  t.ok('it still names who it pays', /LIVE · BOOST WHAT IS ON AIR/.test(h?.stamp ?? '') && h?.shares?.[0] === 'E2E promo gets 100% 999 sat', JSON.stringify(h));
+  await shoot('live-segment');
+
+  t.ok('the song comes back on air', await putOnAir(REPORT_SONG));
+  await until(`() => document.querySelector('[data-boost-target="song"] h3')?.innerText.trim() === 'E2E report song'`, 10000);
+  wallet.hold = true;
+  const before = wallet.pays.length;
+  t.ok('Send is pressed', await pressDialogButton('/send 999 sat/i'));
+  t.ok('the song\'s leg reaches the wallet', await untilNode(() => wallet.held.length === 1, 15000));
+  t.ok('mid-send, the promo comes on air', await putOnAir(PROMO));
+  await wait(1500);
+  h = await header();
+  t.equal('the header keeps the song being paid', [h?.target, h?.h3], ['song', 'E2E report song']);
+  t.equal('and no longer says it follows the air', /comes on air before you send/.test(h?.text ?? ''), false);
+  releaseWallet();
+  t.ok('both legs settle', !!(await until(`() => document.querySelector('[role="dialog"]')?.innerText.toLowerCase().includes('lightning: 2/2 sent')`, 15000)));
+  const legs = wallet.pays.slice(before).map(decodePay);
+  t.equal('the legs are the sats the header named: 909 to the song, 90 to the show',
+    legs.map((l) => [l.pubkey, l.sats]), [[payeeFor(47).address, 909], [payeeFor(90).address, 90]]);
+  t.ok('a paid boost still closes itself', !!(await until(`() => !document.querySelector('[role="dialog"]:not([data-fullscreen-player])')`, 8000)));
+  onAir.split = null;
+}
+
+section('6. Nothing left the machine');
 t.equal('no signing route was asked', signingAsked, []);
 t.ok('every leg went to a stub payee', wallet.pays.every((p) => /^02(\d\d)\1{31}$/.test(decodePay(p).pubkey ?? '')), JSON.stringify(wallet.pays.map((p) => decodePay(p).pubkey)));
 
