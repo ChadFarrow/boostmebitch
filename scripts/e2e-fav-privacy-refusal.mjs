@@ -137,12 +137,27 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
 ` });
 
 const t = checker();
-const DIALOG = `document.querySelector('[role="dialog"]')`;
+// THE MODE CONTROL LIVES IN THE "YOUR FAVORITES" WINDOW (components/
+// favorites-settings.tsx, since PR 4), which /favorites opens from its header
+// button. The window is a `role="dialog"` too, so DIALOG is the topmost dialog
+// that is NOT the window: the switch dialog and the first-favorite question.
+const DIALOG = `[...document.querySelectorAll('[role="dialog"]')].filter((d) => !d.querySelector('[data-fav-settings]')).at(-1)`;
+const SETTINGS = `document.querySelector('[data-fav-settings]')`;
+async function openSettings() {
+  if (await js(`!!${SETTINGS}`)) return true;
+  await until(`!!document.querySelector('[data-fav-settings-open]')`, 30000);
+  await js(`(() => { document.querySelector('[data-fav-settings-open]')?.click(); return 1; })()`);
+  return until(`!!${SETTINGS}`, 5000);
+}
+async function closeSettings() {
+  await js(`(() => { ${SETTINGS}?.closest('[role="dialog"]')?.querySelector('button[aria-label^="Close"]')?.click(); return 1; })()`);
+  return until(`!${SETTINGS}`, 5000);
+}
 const dialogState = () => js(`(() => { const d = ${DIALOG}; if (!d) return null;
   return JSON.stringify({ heading: d.querySelector('h3')?.textContent.trim() ?? '', alert: d.querySelector('[role="alert"]')?.textContent.trim() ?? '' }); })()`)
   .then((s) => (s ? JSON.parse(s) : null));
 const pressInDialog = (label) => js(`(() => { const d = ${DIALOG}; const b = d && [...d.querySelectorAll('button')].find((x) => x.textContent.trim() === ${JSON.stringify(label)}); if (b) b.click(); return !!b; })()`);
-const modeControlSays = () => js(`(() => { const t = document.querySelector('button[aria-haspopup="menu"][aria-label^="Favorites are"]'); return t ? t.getAttribute('aria-label') : null; })()`);
+const modeControlSays = async () => (await openSettings(), js(`(() => { const t = document.querySelector('button[aria-haspopup="menu"][aria-label^="Favorites are"]'); return t ? t.getAttribute('aria-label') : null; })()`));
 const storedMode = () => js(`localStorage.getItem('bmb:fav_privacy:' + ${JSON.stringify(npub)})`);
 const overflow = () => js(`document.documentElement.scrollWidth - document.documentElement.clientWidth`);
 // Press a dialog button and wait for the app's answer: the dialog gone, or an
@@ -200,6 +215,7 @@ t.equal('the control shows Public', await modeControlSays(), 'Favorites are: Pub
 console.log('\n--- 1. a switch to Private whose publish is REFUSED stays open and says why ---');
 refusing = true;
 const beforeRefused = latest();
+await openSettings();
 await js(`(() => { const t = document.querySelector('button[aria-haspopup="menu"][aria-label^="Favorites are"]'); if (t) t.click(); return 1; })()`);
 await until(`!![...document.querySelectorAll('[role="menuitemradio"]')].find((x) => x.textContent.trim() === 'Private')`, 5000);
 await js(`(() => { const b = [...document.querySelectorAll('[role="menuitemradio"]')].find((x) => x.textContent.trim() === 'Private'); if (b && !b.disabled) b.click(); return 1; })()`);
@@ -239,6 +255,7 @@ t.equal('the list now STATES its mode', moved?.tags.find((x) => x[0] === 'visibi
 // ---------------------------------------------------------------------------
 console.log('\n--- 2b. the reverse, refused: a switch to Public keeps the private list and the setting ---');
 refusing = true;
+await openSettings();
 await js(`(() => { const t = document.querySelector('button[aria-haspopup="menu"][aria-label^="Favorites are"]'); if (t) t.click(); return 1; })()`);
 await until(`!![...document.querySelectorAll('[role="menuitemradio"]')].find((x) => x.textContent.trim() === 'Public')`, 5000);
 await js(`(() => { const b = [...document.querySelectorAll('[role="menuitemradio"]')].find((x) => x.textContent.trim() === 'Public'); if (b && !b.disabled) b.click(); return 1; })()`);
@@ -257,6 +274,7 @@ refusing = false;
 console.log('\n--- 2c. a signer that throws the bunker timeout: plain words, not the library sentence ---');
 signThrows = 'Bunker sign_event kind:10333 timed out after 30000ms';
 const beforeThrow = latest();
+await openSettings();
 await js(`(() => { const t = document.querySelector('button[aria-haspopup="menu"][aria-label^="Favorites are"]'); if (t) t.click(); return 1; })()`);
 await until(`!![...document.querySelectorAll('[role="menuitemradio"]')].find((x) => x.textContent.trim() === 'Public')`, 5000);
 await js(`(() => { const b = [...document.querySelectorAll('[role="menuitemradio"]')].find((x) => x.textContent.trim() === 'Public'); if (b && !b.disabled) b.click(); return 1; })()`);
@@ -275,6 +293,7 @@ t.ok('Cancel closes it', await pressInDialog('Cancel') && await until(`!${DIALOG
 // ---------------------------------------------------------------------------
 console.log('\n--- 2d. the same signer on a withdraw: the outer catch, in plain words ---');
 const beforeWithdraw = latest();
+await openSettings();
 await js(`(() => { const t = document.querySelector('button[aria-haspopup="menu"][aria-label^="Favorites are"]'); if (t) t.click(); return 1; })()`);
 await until(`!![...document.querySelectorAll('[role="menuitemradio"]')].find((x) => x.textContent.trim() === 'Not on Nostr')`, 5000);
 await js(`(() => { const b = [...document.querySelectorAll('[role="menuitemradio"]')].find((x) => x.textContent.trim() === 'Not on Nostr'); if (b && !b.disabled) b.click(); return 1; })()`);
@@ -328,8 +347,16 @@ t.equal('the relay now holds the two-half list', latest()?.id, both.id);
 // (and runs the same against a build where they failed).
 await seedDevice();
 await send('Page.navigate', { url: `${APP}/favorites` });
+await openSettings();
 t.ok('the control shows Not set', await until(`(document.querySelector('button[aria-haspopup="menu"][aria-label^="Favorites are"]')?.getAttribute('aria-label') ?? '') === 'Favorites are: Not set'`, 30000), await modeControlSays());
-// A heart tap is what asks the question.
+// A heart tap is what asks the question — on the page, so the window closes first.
+t.ok('the window closes', await closeSettings());
+// Not Private, and the event has an encrypted half: the page says so in one
+// line, because the tool that shows it is in the window, closed by default.
+t.ok('the page names the encrypted half', await until(`/also has an encrypted half/.test(document.querySelector('[data-fav-private-half]')?.textContent ?? '')`, 30000));
+await js(`document.querySelector('[data-fav-private-half] button').click()`);
+t.ok('...and its button opens the window', await until(`!!document.querySelector('[data-fav-settings]')`, 5000));
+t.ok('the window closes again', await closeSettings());
 const HEART = `[...document.querySelectorAll('button[aria-pressed]')].find((b) => /favorite|♥|♡/i.test((b.getAttribute('aria-label') ?? '') + b.textContent))`;
 t.ok('a favorite heart is on the page', await until(`!!(${HEART})`, 30000));
 // The question is suppressed while the read is in flight; the ambiguous read

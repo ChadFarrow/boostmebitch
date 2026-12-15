@@ -31,6 +31,16 @@
   --ink:   10 10 8;
   --bone:  253 250 243;
   --bolt:  250 229 0;
+  /* `bolt` has two roles (Apple HIG check 2026-12-10, finding 7; Chad,
+     2026-12-11: "7 fix that"). `--bolt` is the FILL: .btn-bolt, a badge, the
+     tab bars, every border and tint. `--bolt-fg` is TEXT: tailwind.config.ts
+     maps `text-bolt` (and only text) to it. In the dark theme they are the
+     same yellow; the light theme needs a darker amber for text, because the
+     fill amber is 2.06:1 on cream. `--on-bolt` is text ON a bolt fill: near
+     black in both themes, because the light theme's `ink` is cream, and
+     cream on the amber fill was 2.06:1 too. */
+  --bolt-fg: 250 229 0;
+  --on-bolt: 10 10 8;
   --nostr: 255 45 146;
   --muted: 138 133 122;
   --line:  31 29 24;
@@ -62,6 +72,11 @@
      was 69px against a "~36px" guess for the middle term, and a wrapping
      wordmark then hid the whole show header behind this one. */
   --app-header-h: calc(71px + env(safe-area-inset-top, 0px));
+  /* The pinned "← back to …" band of a show, episode or discussion view
+     (components/back-band.tsx): a 34px .btn-ghost with 9px above and below.
+     rem, so it grows with the text. <EpisodeList>'s show header pins under
+     it from sm:, so the two read this one number. */
+  --back-row-h: 3.25rem;
   /* The dock: <TabBar> (components/tab-bar.tsx) at the bottom of every route,
      with <Player>'s mini-bar sitting on top of it. `--tabbar-h` is the bar's
      own height; `--dock-b` is that plus the bottom safe-area inset, and it is
@@ -71,7 +86,7 @@
      adding it was a visible gap on notched phones. The exceptions are the two
      full-viewport overlays, <ModalShell> and <FullscreenPlayer>, which cover
      the bar rather than sitting above it and pay the inset themselves.
-     56px: a 20px icon, a 10px label, 4px between, centred — and, more to the
+     56px: a 20px icon, an 11px label, 4px between, centred — and, more to the
      point, a tap target a fifth of the screen wide and 56 tall clears the
      44px floor with no per-item min-h. */
   --tabbar-h: 56px;
@@ -92,7 +107,8 @@
 :root[data-theme='light'] {
   --ink:   253 250 243;       /* page bg flips to bone-cream */
   --bone:  10 10 8;           /* primary fg flips to near-black */
-  --bolt:  224 168 0;         /* vibrant amber-gold — readable on bone, still recognizably "Lightning yellow". The earlier #bf8a00 read as muddy mustard. text-bolt callsites (~30) and bg-bolt (.btn-bolt) share this single token; a vivid mid-amber is the best compromise without splitting into separate fg/bg tokens. */
+  --bolt:  224 168 0;         /* the FILL: vibrant amber-gold, still recognizably "Lightning yellow". The earlier #bf8a00 read as muddy mustard as a fill. Text no longer uses it: on cream it is 2.06:1 (HIG check 2026-12-10, finding 7). */
+  --bolt-fg: 133 94 0;        /* TEXT only (`text-bolt`): 5.6:1 on cream, 5.2:1 on a bg-bolt/10 tint, 5.0:1 on a bg-bone/5 card (WCAG 1.4.3 asks 4.5:1). Darker than the fill on purpose: a fill can be vivid, small text cannot. */
   --nostr: 197 20 117;        /* deeper magenta — same readability fix */
   --muted: 110 105 95;        /* darker neutral — fg-side reads on light */
   --line:  225 220 207;       /* light hairline */
@@ -108,6 +124,15 @@
   --nick-8: 122 62 200;
   --nick-9: 178 32 128;
   color-scheme: light;
+}
+
+/* The dimmed bolt TEXT (`text-bolt/60`, `/80`, `/90`) is a dark-theme idea: the
+   yellow there is bright enough to dim and still read (5.9:1 to 12.4:1). On
+   cream the same opacities fall to 2.5:1, 3.7:1 and 4.55:1, so in the light
+   theme they take the full text amber (HIG check 2026-12-10, finding 7). Text
+   utilities only; `/40` is on icons alone, and a fill keeps its tint. */
+:root[data-theme='light'] :is(.text-bolt\/60, .text-bolt\/80, .text-bolt\/90) {
+  color: rgb(var(--bolt-fg));
 }
 
 html, body {
@@ -151,7 +176,7 @@ body::before {
 
 @layer components {
   .stamp {
-    @apply inline-flex items-center gap-1.5 px-2 py-0.5 text-[10px] uppercase tracking-[0.18em] font-mono border border-bone/30;
+    @apply inline-flex items-center gap-1.5 px-2 py-0.5 text-[11px] uppercase tracking-[0.18em] font-mono border border-bone/30;
   }
   .btn {
     @apply inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-mono uppercase tracking-wider
@@ -165,10 +190,10 @@ body::before {
   }
   .btn-bolt {
     @apply inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-mono uppercase tracking-wider
-           border border-bolt bg-bolt text-ink transition
+           border border-bolt bg-bolt text-on-bolt transition
            active:translate-y-px;
     /* Force the ⚡ emoji to render as a monochrome glyph that inherits
-       text-ink, otherwise the yellow Apple/Win bolt is invisible on the
+       text-on-bolt, otherwise the yellow Apple/Win bolt is invisible on the
        yellow button background. */
     font-variant-emoji: text;
   }
@@ -183,11 +208,14 @@ body::before {
            active:translate-y-px;
     font-variant-emoji: text;
   }
-  /* "Active / current" variant of .btn-bolt — amber outline + faint wash +
-     amber text, transparent-ish so the amber reads on the dark page. Used for a
-     toggle whose ON state is the current item (e.g. the detail-view
-     PLAY→PAUSE/RESUME button): layering text-bolt over .btn's solid bg-bone gave
-     muddy amber-on-cream, unreadable in dark mode. */
+  /* The QUIET bolt button: amber outline + faint wash + amber text, so the
+     amber reads on the dark page without a fill. It is the BOOST that repeats
+     on every episode and track row (<EpisodeList>): a filled .btn-bolt on each
+     row put five to seven yellow blocks on one phone screen, and the show's own
+     BOOST and the player's could not stand out (UI review, 2026-12-08,
+     finding 4). The filled .btn-bolt stays for the ONE boost of an area. It was
+     first the "current" state of the episode page's PLAY, which is now the
+     player's filled white in every state. */
   .btn-bolt-soft {
     @apply inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-mono uppercase tracking-wider
            border border-bolt bg-bolt/10 text-bolt transition
@@ -251,6 +279,39 @@ body::before {
   .btn-inline {
     @apply underline underline-offset-2;
   }
+  /* A 44 x 44 TOUCH TARGET round a control that LOOKS smaller, with no change
+     to its look or to the layout. The ::after is centred on the control and
+     never smaller than it, so it only adds hit area where the control is under
+     44px on an axis (WCAG 2.5.8's floor is 24; Apple's is 44 pt, Material's 48
+     dp). For a control in a bar or a line whose height is a measured budget:
+     the fullscreen player's top bar, a stamp under a show's title (UI review,
+     2026-12-08, findings 11 and 12). Not for controls in a tight row: two
+     targets that overlap send a tap to the later one. Not on an element that
+     is itself `position: absolute` or `fixed`: it sets `position: relative`. */
+  .hit-44 {
+    position: relative;
+  }
+  .hit-44::after {
+    content: '';
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: max(100%, 44px);
+    height: max(100%, 44px);
+    transform: translate(-50%, -50%);
+  }
+  /* The side safe areas (HIG check 2026-12-10, finding 10). A phone held
+     sideways puts its notch and round corners over the first ~47px of one
+     side, and `viewportFit: 'cover'` (app/layout.tsx) lets the page draw
+     there, so a plain `px-4` put the wordmark, the list rows and the mini
+     bar's first control under the notch. In portrait both insets are 0 and
+     this IS `px-4`. `max()`, never a sum, as for the top inset. The floor is a
+     variable so the mini bar keeps its `px-3 sm:px-4`:
+     `px-safe [--px-floor:0.75rem] sm:[--px-floor:1rem]`. */
+  .px-safe {
+    padding-left: max(var(--px-floor, 1rem), env(safe-area-inset-left));
+    padding-right: max(var(--px-floor, 1rem), env(safe-area-inset-right));
+  }
   /* A secondary action in a ROW OF PEERS: glyph over a one-word label, 52px
      tall, full width of its grid cell. The episode page's Fav / Share / Stream /
      Support / Discuss / More row is six of these. It exists because that row
@@ -262,14 +323,14 @@ body::before {
      COPIED flash still come from the components that own them. */
   .tile {
     @apply flex flex-col items-center justify-center gap-1 h-[52px] w-full px-1
-           text-[10px] font-mono uppercase tracking-wider leading-none
+           text-[11px] font-mono uppercase tracking-wider leading-none
            border border-bone/40 text-bone transition
            active:translate-y-px;
   }
   .tile svg { @apply w-[18px] h-[18px]; }
   /* Inline follow toggle injected after an npub in show notes (components/notes-follows.ts). */
   .npub-follow-btn {
-    @apply ml-2 align-middle inline-flex items-center text-[10px] font-mono font-semibold uppercase tracking-wider
+    @apply ml-2 align-middle inline-flex items-center text-[11px] font-mono font-semibold uppercase tracking-wider
            px-1.5 py-0.5 rounded border border-bolt/50 text-bolt whitespace-nowrap
            transition;
   }
@@ -289,7 +350,7 @@ body::before {
      Specificity is unchanged (`.btn-ghost:hover` either way), so a component's
      own `hover:` utility still wins over these. Pinned by `e2e:stickyhover`. */
   @media (hover: hover) {
-    .btn:hover { @apply bg-bolt border-bolt; }
+    .btn:hover { @apply bg-bolt border-bolt text-on-bolt; }
     .btn-ghost:hover { @apply border-bone bg-bone/5; }
     .btn-bolt:hover { @apply bg-bone border-bone; }
     .btn-nostr:hover { @apply bg-bone border-bone; }
@@ -303,6 +364,29 @@ body::before {
   .input {
     @apply w-full bg-transparent border border-bone/30 px-3 py-2 font-mono text-sm
            placeholder:text-muted focus:border-bolt;
+  }
+  /* The panel behind a LIST on a laptop (UI review 2026-12-08, finding 9).
+     From `lg:` the right half of a two-column list sat over the busiest part of
+     hero.jpg — handwriting, a tape, a pink stamp — and the thin FAVORITE
+     outlines and the 12px dates went under it: WCAG 1.4.3 and 1.4.11 count the
+     real background, photo included. So the LIST block, and only it, gets a
+     solid ink panel; the page title, its line and the search box stay on the
+     photo, and so do the margins. It hugs the list, not the whole column, on
+     purpose: a column-wide panel leaves (viewport - 1280) / 2 of photo per
+     side — 80px at 1440, none from 1024 to 1280 — so a full-height panel
+     would take the art off most laptops. `margin-inline`
+     pulls it into the page's `px-4` gutter so the rows keep their x; the
+     padding gives the text the same 16px back. Below `lg:` nothing: phones
+     are unchanged, one column with nothing under its right half. */
+  @media (min-width: 1024px) {
+    .list-panel {
+      background-color: rgb(var(--ink) / 0.9);
+      margin-inline: -1rem;
+      padding: 1rem;
+    }
+    /* The panel's padding is the top gap; a first row's own `mt-*` on top of
+       it doubled the space over the first heading. */
+    .list-panel > :first-child { margin-top: 0; }
   }
   .card {
     @apply border border-bone/40 bg-ink/40;
@@ -395,7 +479,7 @@ input[type='range'].seek.seek-speed {
    notes container is overflow-x-clip — an unbroken one is clipped, not
    scrolled. Not break-all: an anchor whose label is ordinary prose must still
    wrap between words. */
-.show-notes a { @apply underline underline-offset-2 break-words; color: rgb(var(--bolt)); }
+.show-notes a { @apply underline underline-offset-2 break-words; color: rgb(var(--bolt-fg)); }
 .show-notes a:hover { opacity: 0.8; }
 .show-notes img { @apply max-w-full rounded my-2; }
 .show-notes pre { @apply rounded p-3 overflow-x-auto text-xs mb-3; background: rgb(var(--bone) / 0.05); }
