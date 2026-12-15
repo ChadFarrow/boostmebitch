@@ -137,6 +137,17 @@ export interface ModalShellProps {
 // inside that event, so the GIF picker's search box got a caret and no keyboard
 // (Chad, 2026-11-21: "yes, open the keyboard on the phone too"). A caller that
 // opens with `flushSync` now commits the whole card inside its click handler.
+// `:focus-visible` is unknown to Safari before 15.4, where `matches` throws a
+// SyntaxError, and a throw in the initial focus effect would take the modal
+// down. Unknown means "not from the keyboard": focus goes to the card.
+function matchesFocusVisible(el: Element): boolean {
+  try {
+    return el.matches(':focus-visible');
+  } catch {
+    return false;
+  }
+}
+
 const noSubscribe = () => () => {};
 function useIsClient(): boolean {
   return useSyncExternalStore(noSubscribe, () => true, () => false);
@@ -201,7 +212,7 @@ export function ModalShell({
     const held = document.activeElement;
     if (!(held && held !== card && card.contains(held))) {
       const first = card.querySelector<HTMLElement>(FOCUSABLE);
-      const keyboardOpen = !!returnFocus?.isConnected && returnFocus.matches(':focus-visible');
+      const keyboardOpen = !!returnFocus?.isConnected && matchesFocusVisible(returnFocus);
       const skipX = first?.hasAttribute('data-modal-close') && !keyboardOpen;
       (first && !skipX ? first : card).focus({ preventScroll: true });
     }
