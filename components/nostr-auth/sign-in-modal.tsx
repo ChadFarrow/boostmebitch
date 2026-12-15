@@ -1232,7 +1232,7 @@ export function SignInModal({
 
 
   return (
-    <ModalShell onClose={handleClose} label="Sign in" className="w-full max-w-md [--modal-pad:1rem] sm:[--modal-pad:1.25rem]" closeButton>
+    <ModalShell onClose={handleClose} label="Sign in" className="w-full max-w-md" closeButton>
 
         <div className="p-5 border-b border-bone/15">
           {view === 'google' ? (

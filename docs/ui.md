@@ -2303,7 +2303,7 @@ target) whose right edge, and its glyph's (`justify-end`), are on the right edge
 of the rows, and whose centre is on the first row's: `right: --modal-pad`,
 `top: --modal-pad - 9px`, with `--modal-pad` 1.25rem for the usual `p-5` sheet.
 A sheet whose rows sit at `p-4` sets `[--modal-pad:1rem]` on the card (zap,
-save to playlist, sign in below `sm:`). In the corner (`top-0 right-0`) it sat
+save to playlist). In the corner (`top-0 right-0`) it sat
 20px right of the rows and 11px above the BOOST badge. A long badge on that row
 keeps `mr-5` free for the glyph (`boost-target.tsx`): it fits one line down to
 360px and wraps at 320 instead of running under the ×; a title on the ×'s row
