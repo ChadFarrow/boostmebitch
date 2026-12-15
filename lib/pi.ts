@@ -8,6 +8,7 @@ import {
   decodeXmlEntities,
   channelSlice,
   parseFeedNpubs,
+  parseFeedMakers,
   parsePlaylistRemoteItems,
   parsePlaylistSourceFeed,
   type PlaylistItemRef,
@@ -3173,6 +3174,8 @@ export interface PlaylistChannel {
   refs: PlaylistItemRef[];
   /** `<podcast:txt purpose="source-feed">` — see `parsePlaylistSourceFeed`. */
   sourceFeedUrl?: string;
+  /** The maker's pubkeys (hex), from `<podcast:txt purpose="npub">` — see `parseFeedMakers`. */
+  makers?: string[];
 }
 
 /**
@@ -3209,6 +3212,7 @@ export async function getPlaylistChannel(rssUrl: string): Promise<PlaylistChanne
     podcast,
     refs: parsePlaylistRemoteItems(channelXml),
     sourceFeedUrl: parsePlaylistSourceFeed(channelXml),
+    makers: parseFeedMakers(channelXml),
   };
 }
 
