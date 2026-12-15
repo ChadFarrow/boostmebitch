@@ -38,6 +38,18 @@ import { landAtTop } from '@/lib/land-at-top';
  * five or fewer keeps the steps above, so Podcasts and Library do not change.
  * `e2e:layout` section 7 measures 430 and 440 too.
  *
+ * LONGER MUSIC WORDS (2026-12-14). Chad renamed For you to Following and
+ * Saved to Library ("For you" and "New" both read as "new for me"), 7
+ * characters more on the six-page strip, which then ran 28px past the strip
+ * at 320, 22px at 360 and 19px at 480 (measured). So the dense steps moved:
+ * 11px type and no added letter-spacing below 360 (11px is the app's
+ * smallest size, docs/ui.md), `px-1` and `tracking-wide` from 360, `px-1.5`
+ * and `tracking-wider` from 390, `px-2` and `tracking-widest` from 430, and
+ * `px-3.5` only from 520. The room left (CDP, "New · DeMu · Playlists · Top ·
+ * Library · Following"): 4px at 320, 12px at 360, 8px at 390, 3px at 430,
+ * 21px at 520. A longer label on that strip does not fit at 320 or 430: find
+ * a shorter word before a smaller size.
+ *
  * A DIVIDER BETWEEN LINKS. The dense padding leaves about one word space
  * between two labels, and "For you" has a space of its own, so on a phone the
  * Music row read as one line of words: "FOR YOU NEW TOP DEMU PLAYLISTS SAVED"
@@ -85,14 +97,14 @@ import { landAtTop } from '@/lib/land-at-top';
 /** The two looks: the padding, the dot's inset and the bar's inset step together. */
 const LOOK = {
   normal: {
-    link: 'px-1.5 min-[360px]:px-2 min-[430px]:px-3.5 tracking-wider min-[360px]:tracking-widest',
+    link: 'text-xs px-1.5 min-[360px]:px-2 min-[430px]:px-3.5 tracking-wider min-[360px]:tracking-widest',
     dot: 'right-0 min-[360px]:right-0.5 min-[430px]:right-1.5',
     bar: 'left-1.5 right-1.5 min-[360px]:left-2 min-[360px]:right-2 min-[430px]:left-3.5 min-[430px]:right-3.5',
   },
   dense: {
-    link: 'px-1 min-[360px]:px-1.5 min-[430px]:px-2 min-[480px]:px-3.5 tracking-wide min-[360px]:tracking-wider min-[430px]:tracking-widest',
-    dot: 'right-0 min-[430px]:right-0.5 min-[480px]:right-1.5',
-    bar: 'left-1 right-1 min-[360px]:left-1.5 min-[360px]:right-1.5 min-[430px]:left-2 min-[430px]:right-2 min-[480px]:left-3.5 min-[480px]:right-3.5',
+    link: 'text-[11px] min-[360px]:text-xs px-1 min-[390px]:px-1.5 min-[430px]:px-2 min-[520px]:px-3.5 tracking-normal min-[360px]:tracking-wide min-[390px]:tracking-wider min-[430px]:tracking-widest',
+    dot: 'right-0 min-[430px]:right-0.5 min-[520px]:right-1.5',
+    bar: 'left-1 right-1 min-[390px]:left-1.5 min-[390px]:right-1.5 min-[430px]:left-2 min-[430px]:right-2 min-[520px]:left-3.5 min-[520px]:right-3.5',
   },
 } as const;
 
@@ -130,7 +142,7 @@ export function SectionNav<Id extends string>({ label, pages, active, marks, pin
               prefetch
               onClick={(e) => landAtTop(e, p.href)}
               aria-current={on ? 'page' : undefined}
-              className={`relative shrink-0 flex items-center h-11 ${look.link} text-xs font-semibold uppercase whitespace-nowrap transition ${
+              className={`relative shrink-0 flex items-center h-11 ${look.link} font-semibold uppercase whitespace-nowrap transition ${
                 on ? 'text-bone' : 'text-muted hover:text-bone'
               }`}
             >

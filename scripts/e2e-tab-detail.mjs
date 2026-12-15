@@ -296,8 +296,8 @@ await js(`document.querySelector('nav[aria-label="Main"] a[href="/podcasts"]').c
 t.ok('the lit Podcasts tab → /podcasts', await until(`location.pathname === '/podcasts'`, 15000));
 await wait(800);
 t.equal('...at the top, Podcasts lit', [await js('Math.round(scrollY)'), await lit()], [0, 'Podcasts']);
-t.equal('...its first page, For you, current in the switch',
-  await js(`document.querySelector('nav[aria-label="Podcasts"] a[aria-current="page"]')?.textContent.trim() ?? null`), 'For you');
+t.equal('...its landing page, Following, current in the switch',
+  await js(`document.querySelector('nav[aria-label="Podcasts"] a[aria-current="page"]')?.textContent.trim() ?? null`), 'Following');
 // The show was handed over by Top, so Top's place is remembered; a PUSH to Top
 // (the switch's own link) still opens it at the top.
 await js(`[...document.querySelectorAll('nav[aria-label="Podcasts"] a')].find((a) => a.textContent.trim() === 'Top').click(); true`);

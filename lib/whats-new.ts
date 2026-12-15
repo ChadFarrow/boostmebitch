@@ -34,8 +34,8 @@ export const WHATS_NEW: readonly WhatsNewEntry[] = [
     title: 'A new look',
     lines: [
       'New tabs at the bottom: Home, Music, Podcasts, Live and Up Next.',
-      'Music and Podcasts each have For you, Top and Saved.',
-      'For you shows what is new from the albums and shows you saved.',
+      'Music and Podcasts each have Following, Top and Library.',
+      'Following shows what is new from the artists, albums and shows you follow.',
       'We build this in the open. Find a problem? Report a bug in the account menu.',
     ],
   },
