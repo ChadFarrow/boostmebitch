@@ -341,6 +341,8 @@ console.log('\nthe id beside a sealed string');
   check('a read that FAILED keeps the connection (never disconnect on a slow disk)', sealedIdVerdict('error', null) === 'keep');
   check('a string proven absent drops the connection', sealedIdVerdict('absent', null) === 'drop');
   check('another wallet\'s string drops the connection and the stale string', sealedIdVerdict('value', false) === 'drop-stale');
+  check('a browser that cannot seal drops an id with no string in memory (it points at nothing)', sealedIdVerdict('error', null, false) === 'drop');
+  check('…but keeps one whose string this tab holds', sealedIdVerdict('value', true, false) === 'keep');
 }
 
 console.log(failed ? `\n${failed} FAILED` : '\nall sealed-store checks passed');

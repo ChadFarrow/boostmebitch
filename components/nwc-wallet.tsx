@@ -701,9 +701,11 @@ export function NwcWallet({ mode, onConnected, onDisconnected, autoRestore = tru
     setErr(null);
     setNote(null);
     try {
-      await removeBackupIfOurs(identity);
+      const done = await removeBackupIfOurs(identity);
       storage.nwcBackupOwed.clear(identity.npub);
-      setNote('✓ The backup on Nostr is removed.');
+      setNote(done === 'removed'
+        ? '✓ The backup on Nostr is removed.'
+        : 'The backup on Nostr is now another device’s connection, so it stays.');
     } catch (e) {
       setErr(`Couldn’t remove the Nostr backup: ${getErrorMessage(e, 'unknown error')}. Try again.`);
     } finally {

@@ -289,7 +289,7 @@ function hydrateNwc(): Promise<void> {
     // not land after a wallet swap: the string the id names is gone, and the
     // one on disk belongs to a wallet the user replaced. Both cases leave
     // nothing to pay with, so the wallet is disconnected and says so.
-    const verdict = sealedIdVerdict(state, v === null ? null : nwcIdOf(v) === id);
+    const verdict = sealedIdVerdict(state, v === null ? null : nwcIdOf(v) === id, sealedStoreAvailable());
     if (verdict !== 'keep') {
       storage.nwcId.clear();
       storage.nwcMethods.clear();

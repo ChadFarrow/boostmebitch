@@ -187,12 +187,19 @@ export async function migrateLegacySecret(opts: {
  * or the sealed string is another wallet's (a write that never landed after a
  * swap): nothing left can pay, so the connection goes, and a `stale` string
  * with it.
+ *
+ * `canSeal` false (no IndexedDB; no WebCrypto over `http://<LAN-IP>`): there is
+ * no sealed copy for a later read to find, so an id with no string in this
+ * tab's memory points at nothing. Kept, it reads as a connected wallet that
+ * cannot pay, and it blocks the restore from the Nostr backup for good.
  */
 export function sealedIdVerdict(
   state: SlotState,
   valueMatchesId: boolean | null,
+  canSeal = true,
 ): 'keep' | 'drop' | 'drop-stale' {
   if (state === 'absent') return 'drop';
   if (state === 'value' && valueMatchesId === false) return 'drop-stale';
+  if (state === 'error' && !canSeal) return 'drop';
   return 'keep';
 }

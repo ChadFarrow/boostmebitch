@@ -101,7 +101,9 @@ export async function readBunkerClientSk(): Promise<{ kind: 'value'; sk: string 
   if (v === null) {
     const st = await bunkerSkSlot.load(true);
     v = bunkerSkSlot.peek();
-    if (v === null) return st === 'error' ? { kind: 'error' } : { kind: 'absent' };
+    // Where nothing can be sealed (no IndexedDB; `http://<LAN-IP>`), a key that
+    // is not in memory was never on disk: the session is gone, not unreachable.
+    if (v === null) return st === 'error' && sealedStoreAvailable() ? { kind: 'error' } : { kind: 'absent' };
   }
   return HEX64.test(v) ? { kind: 'value', sk: v } : { kind: 'absent' };
 }

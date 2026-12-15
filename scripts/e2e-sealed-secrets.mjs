@@ -27,6 +27,14 @@
 //   5. Disconnect shows where to stop the connection for good (L1), clears the
 //      id and deletes the sealed record and, with nothing else sealed, the key.
 //   6. A malformed string is refused in fixed words that do not repeat it (L7).
+//   7. Signed in with the backup on, a Disconnect whose tombstone the relay
+//      refuses still clears this device; the account OWES the delete, so a
+//      reload with the backup readable again restores nothing, and the form's
+//      Remove the backup writes the tombstone.
+//   8. A browser with no IndexedDB (as `http://<LAN-IP>` has no WebCrypto): a
+//      new connection is memory-only and says so, a reload leaves no dangling
+//      "connected" wallet, and a plain value an older build wrote is used, not
+//      deleted.
 //
 // The restore of a migrated bunker session through a real NIP-46 round trip is
 // `e2e:bunkerrestore`, which seeds the plain record.
@@ -35,7 +43,7 @@
 // machine, and Chrome resolves no host but this one. No payment is made.
 
 import { createHash } from 'node:crypto';
-import { finalizeEvent, generateSecretKey, getPublicKey, nip44 } from 'nostr-tools';
+import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44 } from 'nostr-tools';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { createRelay } from './local-relay.mjs';
 import { localAppUrl } from './local-target.mjs';
@@ -47,7 +55,14 @@ const t = checker();
 const hex = (b) => Buffer.from(b).toString('hex');
 const sha = (s) => createHash('sha256').update(s).digest('hex');
 
-const relay = createRelay({ port: 0, log: null });
+// Section 7 turns this on: the relay answers the NWC backup's tombstone (an
+// empty kind:30078) with OK false, the shape of a delete that did not happen.
+let refuseTombstone = false;
+const relay = createRelay({
+  port: 0,
+  log: null,
+  refuse: (e) => (refuseTombstone && e.kind === 30078 && e.content === '' ? 'blocked: e2e refuses the tombstone' : null),
+});
 const PORT = await relay.ready;
 const RELAY = `ws://127.0.0.1:${PORT}`;
 
@@ -352,6 +367,119 @@ const fixed = await until(`/That connection string is not valid\./.test(${TOP}?.
 const shown2 = await js(`${TOP}?.innerText ?? ''`);
 t.ok('an unparseable string gets the fixed sentence', fixed, shown2.slice(-300));
 t.ok('…which repeats neither the secret nor the string', !shown2.includes(BAD_SECRET) && !shown2.includes('a'.repeat(64)));
+
+// ---- 7. L1 signed in: a tombstone that fails leaves the backup OWED ---------
+console.log('\n--- 7. signed in: a Disconnect that cannot delete the backup still clears this device ---');
+const userSk = generateSecretKey();
+const npub = nip19.npubEncode(getPublicKey(userSk));
+const backups = () => [...relay.events.values()]
+  .filter((e) => e.kind === 30078 && e.tags.some((tg) => tg[0] === 'd' && tg[1] === 'boostmebitch:wallet:nwc'))
+  .sort((a, b) => b.created_at - a.created_at);
+await resetOrigin();
+// Only the iOS app offers a pasted nsec (e2e:keyatrest does the same).
+const { result: { identifier: iosStub } } = await send('Page.addScriptToEvaluateOnNewDocument', { source: `window.Capacitor = { getPlatform: () => 'ios', isNativePlatform: () => true };` });
+await load('/');
+const pressSteps = (steps, ms = 12000) => js(`(async () => {
+  const end = Date.now() + ${ms};
+  for (const find of [${steps.join(',')}]) {
+    let el = null;
+    while (!(el = find()) && Date.now() < end) await new Promise((r) => setTimeout(r, 20));
+    if (!el) return 'missing: ' + find.toString().slice(0, 120);
+    el.click();
+  }
+  return 'ok';
+})()`);
+const signInMenu = `() => [...document.querySelectorAll('button[aria-haspopup="menu"]')].find((b) => b.textContent.trim().startsWith('Sign in'))`;
+await until(`!!(${signInMenu})()`, 45000);
+await wait(2500); // a press before React is ready goes nowhere
+t.equal('the sign-in menu reaches the nsec field', await pressSteps([
+  signInMenu,
+  `() => [...document.querySelectorAll('[role="menuitem"]')].find((b) => b.textContent.includes('Sign in with Nostr'))`,
+  `() => [...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent.includes('Paste your nsec'))`,
+]), 'ok');
+await until(`!!document.querySelector('input[aria-label="nsec"]')`, 8000);
+await js(`(() => { const el = document.querySelector('input[aria-label="nsec"]');
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, ${JSON.stringify(nip19.nsecEncode(userSk))});
+  el.dispatchEvent(new Event('input', { bubbles: true })); return 1; })()`);
+await pressSteps([`() => [...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent.trim() === 'Sign in')`]);
+t.ok('signed in with a throwaway key', await until(`localStorage.getItem('bmb:npub') === ${JSON.stringify(npub)}`, 15000));
+await until(`document.querySelectorAll('[role="dialog"]').length === 0`, 15000);
+await wait(2000);
+await until(`!!document.querySelector('button[aria-label="Connect Lightning wallet"]')`, 20000);
+await js(`document.querySelector('button[aria-label="Connect Lightning wallet"]').click(), 1`);
+await until(`${TOP} !== undefined`, 10000);
+// Inside the iOS app the picker has one row (NWC), so the window opens on the form.
+const nwcRow = `[...(${TOP}?.querySelectorAll('button') ?? [])].find((b) => /^\\s*⚡ NWC/.test(b.textContent ?? ''))`;
+await until(`!!${TOP}?.querySelector('input[aria-label^="NWC connection string"]') || !!${nwcRow}`, 15000);
+if (!(await js(`!!${TOP}?.querySelector('input[aria-label^="NWC connection string"]')`))) await js(`${nwcRow}.click(), 1`);
+await until(`!!${TOP}?.querySelector('input[type="checkbox"]:not([disabled])')`, 15000);
+await js(`${TOP}.querySelector('input[type="checkbox"]').click(), 1`);
+t.ok('the backup box is ticked', await js(`${TOP}.querySelector('input[type="checkbox"]').checked`));
+await pasteConnection(A.uri);
+t.ok('the backup reached the relay', await (async () => {
+  const end = Date.now() + 20000;
+  while (Date.now() < end) { if (backups()[0]?.content) return true; await wait(200); }
+  return false;
+})());
+await until(`document.querySelectorAll('[role="dialog"]').length === 0`, 20000);
+await wait(1200); // the tombstone must be a newer second than the backup
+refuseTombstone = true;
+t.ok('the Disconnect screen opens', await openDisconnectScreen());
+await pressText('/^\\s*Disconnect\\s*$/');
+t.ok('a refused tombstone still clears this device', await until(`localStorage.getItem('bmb:nwc_id') === null`, 20000));
+t.equal('…and marks the account as owing the delete', await js(`localStorage.getItem('bmb:nwc_backup_owed:${npub}')`) !== null, true);
+t.ok('the backup is still on the relay', !!backups()[0]?.content);
+t.ok('the form says so and offers Remove the backup', await until(`/backup on Nostr is still there/.test(${TOP}?.innerText ?? '') && [...${TOP}.querySelectorAll('button')].some((b) => /Remove the backup/.test(b.textContent ?? ''))`, 10000),
+  await js(`${TOP}?.innerText?.slice(0, 400) ?? ''`));
+refuseTombstone = false;
+// The backup is readable again: without the mark, sign-in's restore and the
+// form's own would both put the connection back.
+await load('/');
+await until(`localStorage.getItem('bmb:signer') === 'local'`, 15000);
+await wait(8000);
+t.equal('a reload restores nothing from the owed backup', await js(`localStorage.getItem('bmb:nwc_id')`), null);
+await until(`!!document.querySelector('button[aria-label="Connect Lightning wallet"]')`, 20000);
+await js(`document.querySelector('button[aria-label="Connect Lightning wallet"]').click(), 1`);
+await until(`${TOP} !== undefined`, 10000);
+if (!(await js(`/backup on Nostr is still there/.test(${TOP}?.innerText ?? '')`))) {
+  await js(`[...(${TOP}?.querySelectorAll('button') ?? [])].find((b) => /^\\s*⚡ NWC/.test(b.textContent ?? ''))?.click(), 1`);
+}
+await wait(3000);
+t.equal('nor does opening the form', await js(`localStorage.getItem('bmb:nwc_id')`), null);
+t.ok('Remove the backup is pressed', await pressText('/Remove the backup/'));
+t.ok('the tombstone reaches the relay', await (async () => {
+  const end = Date.now() + 20000;
+  while (Date.now() < end) { if (backups()[0] && backups()[0].content === '') return true; await wait(200); }
+  return false;
+})());
+t.ok('the mark is cleared and the form says the backup is removed', await until(`localStorage.getItem('bmb:nwc_backup_owed:${npub}') === null && /backup on Nostr is removed/.test(${TOP}?.innerText ?? '')`, 10000));
+await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: iosStub });
+
+// ---- 8. a browser that cannot seal ------------------------------------------
+console.log('\n--- 8. no IndexedDB: memory-only, and no dangling wallet after a reload ---');
+await resetOrigin();
+const { result: { identifier: noIdb } } = await send('Page.addScriptToEvaluateOnNewDocument', { source: `Object.defineProperty(window, 'indexedDB', { value: undefined, configurable: true });` });
+await load('/');
+t.equal('this page has no IndexedDB', await js(`typeof indexedDB`), 'undefined');
+await openPickerNwc();
+await pasteConnection(A.uri);
+t.ok('the connection works for this page', await until(`document.querySelectorAll('[role="dialog"]').length === 0`, 20000) && await connected());
+t.equal('nothing in the clear', leaks(await plainStorage(), A), []);
+t.ok('the card says a reload needs a new paste', await openDisconnectScreen() && await js(`/paste this URI again after a reload/.test(${TOP}.innerText)`));
+await load('/');
+await wait(5000);
+t.equal('after a reload no wallet is left that cannot pay', [await js(`localStorage.getItem('bmb:nwc_id')`), await js(`!!document.querySelector('button[aria-label="Manage Lightning wallet"]')`)], [null, false]);
+await js(`localStorage.setItem('bmb:nwc_uri', ${JSON.stringify(A.uri)}), 1`);
+const beforeHeld = askedBy(A);
+await load('/');
+t.ok('a plain value an older build wrote is used', await connected());
+t.ok('…and the wallet answers it', await (async () => {
+  const end = Date.now() + 20000;
+  while (Date.now() < end) { if (askedBy(A) > beforeHeld) return true; await wait(200); }
+  return false;
+})());
+t.equal('…and it is not deleted, because nothing could replace it', await js(`localStorage.getItem('bmb:nwc_uri')`), A.uri);
+await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: noIdb });
 
 t.equal('the stub wallet was asked for no payment', asked.filter(([, m]) => /^pay_/.test(m)), []);
 
