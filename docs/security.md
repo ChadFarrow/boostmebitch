@@ -285,6 +285,14 @@ our server when somebody pastes a link to it, but nothing there stores it, and
 the browser still keeps those feeds back from the lookup. A link's list is at an
 address its owner chose to publish, which a file is not.
 
+**`/api/podrolls` (Podcasts › Recommended, 2026-12-08) is a fifth read, and it
+takes no URL at all.** The caller sends feed GUIDs; Podcast Index gives the feed
+address on the server, so a caller can aim it only at an address a feed in Podcast
+Index already names. What a successful rebind would buy is narrow: whether the
+body's head looks like RSS (`<rss` or `<channel`), and the GUIDs and http(s)
+addresses of a `<podcast:podroll>` block in it (`cleanPodroll`: UUIDs only, 50 at
+most). It reads at most 512 KB, stops at the first `<item`, and gives up at 8 s.
+
 ## Rules CLAUDE.md states in one clause: the rest of the reasoning
 
 - **An `nsec` in a box whose text leaves the device.** The refusal is rendered, never silent, because the retype is as dangerous as the first paste. The boxes that send text to a third party are the search box (`parseNpubInput` returns `null` for a secret key and for junk, so `fetch('/api/search?q=<nsec>')` reached our server logs and then Podcast Index) and the GIF search (GIPHY, nostr.build).
