@@ -61,8 +61,8 @@ import type { DeviceFavorite, FavoriteEpisode, FavoritePodcast, Podcast } from '
 export type SavedSide = 'music' | 'podcasts';
 
 const ORIGIN = {
-  music: { path: '/music/saved', label: 'saved' },
-  podcasts: { path: '/podcasts/saved', label: 'saved' },
+  music: { path: '/music/saved', label: 'library' },
+  podcasts: { path: '/podcasts/saved', label: 'library' },
 } as const;
 
 /** Tiles drawn per feed section: 4 on a phone (one row), 8 from `lg`. */
@@ -220,7 +220,7 @@ function SavedOverview({ side }: { side: SavedSide }) {
 
   return (
     <div data-saved-page={side}>
-      <h1 className="headline text-3xl sm:text-5xl">saved<span className="text-bolt">.</span></h1>
+      <h1 className="headline text-3xl sm:text-5xl">library<span className="text-bolt">.</span></h1>
       <p className="text-muted text-sm mt-2">
         <PhoneShort phone="Your favorites and downloads.">
           {side === 'music'
@@ -292,16 +292,16 @@ function SectionBody({ section, parents, onOpenFeed, onOpenItem, all = false }: 
     : <ItemRows rows={items} parents={parents} onOpen={onOpenItem} all={all} />;
 }
 
-/** "← saved", above a whole list: the same look as the `ALL N →` that opened it. */
+/** "← library", above a whole list: the same look as the `ALL N →` that opened it. */
 function BackToSaved({ side }: { side: SavedSide }) {
   return (
     <Link
       href={ORIGIN[side].path}
       data-saved-back
-      aria-label={side === 'music' ? 'Back to Music › Saved' : 'Back to Podcasts › Saved'}
+      aria-label={side === 'music' ? 'Back to Music › Library' : 'Back to Podcasts › Library'}
       className="inline-flex min-h-6 items-center font-mono text-xs uppercase tracking-widest text-bolt hover:underline"
     >
-      ← saved
+      ← library
     </Link>
   );
 }
@@ -366,7 +366,7 @@ function SavedListPage({ side, list }: { side: SavedSide; list: { kind: 'feeds' 
     // client render) stayed "none" on a direct load.
     <div data-saved-page={side} data-saved-list={drawn ? `${section.medium}|${section.kind}` : 'none'} data-saved-count={drawn ? count : undefined}>
       <BackToSaved side={side} />
-      <h1 className="headline text-3xl sm:text-5xl mt-3">{heading ?? 'saved'}<span className="text-bolt">.</span></h1>
+      <h1 className="headline text-3xl sm:text-5xl mt-3">{heading ?? 'library'}<span className="text-bolt">.</span></h1>
       {/* In every state, as on the Saved page: a degraded read (relays down,
           a private half not opened) must say so over "Nothing saved here
           now.", not only over a drawn list. */}
@@ -384,7 +384,7 @@ function SavedListPage({ side, list }: { side: SavedSide; list: { kind: 'feeds' 
         <div className="card p-6 mt-6">
           <p className="font-display text-xl">Nothing saved here now.</p>
           <p className="text-muted text-sm mt-2">
-            <Link href={ORIGIN[side].path} className="underline underline-offset-2 hover:text-bone">Saved</Link> lists what you favorited.
+            <Link href={ORIGIN[side].path} className="underline underline-offset-2 hover:text-bone">Library</Link> lists what you favorited.
           </p>
         </div>
       )}

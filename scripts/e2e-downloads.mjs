@@ -798,8 +798,8 @@ section('11. The service worker: offline launch, and cleanup that spares downloa
   // report could not be reproduced on this machine. It is kept because the
   // invariant is real and a future change that breaks it on a warm profile too
   // should not pass silently.
-  check('the Podcasts tab opens Saved with the network cut',
-    tabHop, { path: '/podcasts/saved', heading: 'saved.' });
+  check('the Podcasts tab opens Library with the network cut',
+    tabHop, { path: '/podcasts/saved', heading: 'library.' });
 
   await send('Page.navigate', { url: `${APP}/?podcast=never-cached-guid` });
   await wait(8000);

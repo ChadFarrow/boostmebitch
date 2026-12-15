@@ -5,7 +5,7 @@ import { PodcastsNav } from '@/components/podcasts-nav';
 import { BRAND } from '@/lib/brand';
 
 export const metadata: Metadata = {
-  title: `Podcasts — ${BRAND.displayName}`,
+  title: `Podcasts you follow — ${BRAND.displayName}`,
   description: 'New episodes from the shows you favorited.',
 };
 
