@@ -186,8 +186,7 @@ export function ModalShell({
     if (!mounted) return;
     const card = cardRef.current;
     if (!card) return;
-    //
-    // AND NOT ON THE SHELL'S OWN ×, unless the dialog was opened from the
+    // NOT ON THE SHELL'S OWN ×, unless the dialog was opened from the
     // keyboard. The × is the card's first child, so the default put focus on
     // it, and iOS Safari paints `:focus-visible` on a script focus that follows
     // a tap (a tap focuses no button, so nothing tells WebKit a pointer was

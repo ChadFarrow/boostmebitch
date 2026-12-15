@@ -2503,7 +2503,8 @@ from the keyboard (its trigger matched `:focus-visible`) still starts on the ×.
 Shift+Tab from the card wraps to the last control, or it left the dialog. The
 ×'s ring is `focus-visible:outline-offset-[-4px]`, so no edge of it is cut. A
 control at the edge of a scrolling card needs its ring inside too, for the same
-reason as `.hit-44` (ui-conventions.md).
+reason as `.hit-44` (ui-conventions.md). Pinned by `npm run e2e:modalclose` (the
+BOOST sheet at 390x844 and 1280x800; 10 of 24 checks fail on the code before).
 
 **Initial focus goes to the first control, UNLESS a control in the card already
 has it.** React's `autoFocus` focuses during the commit, before the shell's
