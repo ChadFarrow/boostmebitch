@@ -16,6 +16,19 @@ import { randomId } from '@/lib/util';
 /** What a song shows as in the maker's rows, before any fetch. */
 export type SongLabel = PlaylistDraftCache['labels'][string];
 
+/**
+ * The draft slot of an edit of a Nostr-only playlist (kind 30333): `nostr-<d>`.
+ * A slot may hold no `:` (`playlistDraft.list` skips one), so the address
+ * `30333:<pubkey>:<d>` cannot be the key; the slot already sits under the
+ * maker's npub, so `d` alone names the address. Never a UUID alone: a bare UUID
+ * slot is an RSS playlist's id.
+ */
+export const NOSTR_DRAFT_PREFIX = 'nostr-';
+export function nostrDraftSlot(d: string): string { return NOSTR_DRAFT_PREFIX + d; }
+export function nostrDraftD(slot: string | null | undefined): string | null {
+  return slot && slot.startsWith(NOSTR_DRAFT_PREFIX) && slot.length > NOSTR_DRAFT_PREFIX.length ? slot.slice(NOSTR_DRAFT_PREFIX.length) : null;
+}
+
 /** `new-<id>`: a further unpublished draft. The maker opens one at `?draft=<slot>`. */
 export function isNewDraftSlot(slot: string | null | undefined): slot is `new-${string}` {
   return !!slot && slot.startsWith(NEW_DRAFT_PREFIX) && slot.length > NEW_DRAFT_PREFIX.length

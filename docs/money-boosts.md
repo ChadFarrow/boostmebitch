@@ -29,6 +29,15 @@ A Podcasting 2.0 PLAYLIST is that case. Its rows are `<podcast:remoteItem>` refe
 
 Where a playlist row's real block comes from is the other half, and it is server-side: see *Whose value block pays a playlist row* in [`feeds.md`](feeds.md).
 
+## A boostagram's `url` is an RSS address (`boostagramFeedUrl`)
+
+Every boostagram builder writes `url` through `boostagramFeedUrl(podcast)` (`lib/util.ts`): the
+container's feed URL, or nothing for a Nostr-only playlist, whose `url` is an `naddr1…` (docs/feeds.md,
+"Nostr-only playlists"). Receivers (Helipad, the aggregators) read the field as a feed to open, so an
+naddr there is a string no feed reader can use. Five builders: the boost modal, the three in
+`boost-all-modal.tsx`, and the streaming payer. Nothing else about the payment changes: the row pays
+its own value block (`payableValue`), and the container has no value block to fall back to.
+
 ## A `fee` is inside the split, not on top of it — and why 45 renders as 44.6%
 
 Reported as a bug: a boost modal read `ChadF 44.6%`, `ChadF test node 44.6%`, `boostr 9.9%`, `fee Podcastindex.org 1%`. The decimals look like a rounding fault in our arithmetic. They are a fact about the feed.
