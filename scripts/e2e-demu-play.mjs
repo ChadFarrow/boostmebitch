@@ -34,6 +34,17 @@
 //   8. No horizontal overflow at 320 and 390 (phone emulation) and 1280. The
 //      cover is at least 24×24, the overlay stays inside the cover's border,
 //      and the app badge stays on top of the overlay.
+//   9. THE TOUCH SCREEN'S ▶ (UI review, 2026-12-08, finding 3; Chad picked
+//      the faint mark, Telegram 609), driven in sections 1, 2, 7 and 8: on a
+//      phone (`(hover: none)`) an idle album cover and an episode row that is
+//      not current carry a see-through ▶ in the MIDDLE of the art (an SVG at
+//      70% opacity, no box, no border), unchanged by a held :hover; a mouse
+//      sees none; a cover that is not idle and the current row draw none
+//      (their overlay says it). The 20px corner square before it "covers up
+//      the art" (Chad, Telegram 583). A held :hover on a phone draws no scrim on a row that
+//      is not current. Then /music at 320×568 with the player open: the first
+//      album row is whole above the mini player, the count shares the first
+//      week line, and the search box keeps its name (finding 2).
 //
 // Signed out: no key, so nothing reaches a relay. The roster, the feeds, the
 // audio and the player's value lookups are answered here; anything else goes
@@ -140,6 +151,11 @@ page.on(async (m) => {
       await fulfillJson(requestId, { albums: [...ALBUMS.map((a) => a.row), TALK], answered: true, fetchedAt: Date.now() });
       return;
     }
+    // /music (New music) lists the same albums, for section 9.
+    if (u.pathname === '/api/new-music') {
+      await fulfillJson(requestId, { albums: ALBUMS.map((a) => a.row), answered: true, fetchedAt: Date.now() });
+      return;
+    }
     // Ranges answered, because section 3 seeks to a track's end.
     if (u.pathname === '/api/e2e-audio.wav') {
       const range = Object.entries(request.headers).find(([k]) => k.toLowerCase() === 'range')?.[1];
@@ -235,6 +251,57 @@ async function forceHover(title, on = true) {
   return true;
 }
 const press = (title) => js(`(() => { const b = ${coverOf(title)}; if (!b) return false; b.click(); return true; })()`);
+/**
+ * The touch screen's ▶ on a cover (`[data-cover-play-badge]`) or an episode
+ * row (`[data-row-play-badge]`, both `<CoverPlayMark>`): null when not
+ * rendered, else whether it is drawn, its opacity, whether it draws no box
+ * (no background, no border: the art shows through), and whether its
+ * triangle is an SVG in the middle of the art, inside the border.
+ */
+const badgeIn = (hostExpr, artSel, badgeSel) => js(`JSON.stringify((() => {
+  const host = ${hostExpr};
+  const s = host?.querySelector('${badgeSel}');
+  if (!s) return null;
+  const c = getComputedStyle(s);
+  if (c.display === 'none') return { shown: false };
+  const g = s.querySelector('svg');
+  const art = host.querySelector('${artSel}').getBoundingClientRect();
+  const r = g ? g.getBoundingClientRect() : null;
+  const near = (a, b) => Math.abs(a - b) <= 1.5;
+  return {
+    shown: c.visibility === 'visible',
+    opacity: Number(c.opacity),
+    noBox: c.backgroundColor === 'rgba(0, 0, 0, 0)' && parseFloat(c.borderTopWidth) === 0,
+    middle: !!r && near(r.left + r.width / 2, art.left + art.width / 2) && near(r.top + r.height / 2, art.top + art.height / 2),
+    inside: !!r && r.left >= art.left + 0.5 && r.right <= art.right - 0.5 && r.top >= art.top + 0.5 && r.bottom <= art.bottom - 0.5,
+  };
+})())`).then((x) => (x ? JSON.parse(x) : null));
+const badge = (title) => badgeIn(coverOf(title), '.w-14', '[data-cover-play-badge]');
+const BADGE_ON = { shown: true, opacity: 0.7, noBox: true, middle: true, inside: true };
+const episodeRow = (title) => `[...document.querySelectorAll('li')].find((li) => li.querySelector('[data-row-play-scrim]') && [...li.querySelectorAll('.font-display')].some((d) => d.textContent.trim() === ${JSON.stringify(title)}))`;
+const rowBadge = (title) => badgeIn(episodeRow(title), 'button.relative', '[data-row-play-badge]');
+/** Whether an episode row's scrim is drawn (opacity 1). */
+const scrimShown = (title) => js(`(() => { const s = ${episodeRow(title)}?.querySelector('[data-row-play-scrim]'); return s ? Number(getComputedStyle(s).opacity) === 1 : null; })()`);
+/** Hold :hover on any element, as `forceHover` does on a cover. */
+async function forceHoverOn(expr) {
+  const marked = await js(`(() => { const el = ${expr}; if (!el) return false; el.setAttribute('data-e2e-hover', ''); return true; })()`);
+  if (!marked) return false;
+  const root = (await send('DOM.getDocument', { depth: 0 })).result?.root;
+  const nodeId = root && (await send('DOM.querySelector', { nodeId: root.nodeId, selector: '[data-e2e-hover]' })).result?.nodeId;
+  await js(`document.querySelector('[data-e2e-hover]')?.removeAttribute('data-e2e-hover')`);
+  if (!nodeId) return false;
+  heldNode = nodeId;
+  await send('CSS.forcePseudoState', { nodeId, forcedPseudoClasses: ['hover'] });
+  return true;
+}
+const phone = async (width = 390, height = 844) => {
+  await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 3, mobile: true });
+  await send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+};
+const desktop = async () => {
+  await send('Emulation.setTouchEmulationEnabled', { enabled: false });
+  await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+};
 const stateIs = (title, state, ms = 8000) => until(`${coverOf(title)}?.dataset.coverPlay === ${JSON.stringify(state)}`, ms);
 const src = () => js(`document.querySelector('audio')?.currentSrc ?? ''`);
 const track = async () => (await src()).match(/[?&]demu=([A-Z]-\d+)/)?.[1] ?? null;
@@ -278,6 +345,7 @@ t.equal('A: the cover is a sibling button and the row button keeps the text', st
 });
 t.equal('A: an idle cover draws no overlay and no bolt border', await look('E2E Album A'),
   { shown: false, hidden: true, glyph: 'bone', boltBorder: false });
+t.equal('A: with a mouse (`(hover: hover)`), an idle cover draws no ▶ mark', await badge('E2E Album A'), { shown: false });
 await forceHover('E2E Album A');
 await wait(400);
 t.equal('A: a mouse hover shows the overlay, a bolt ▶ and a bolt border', await look('E2E Album A'),
@@ -291,10 +359,12 @@ await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, devi
 await send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
 t.equal('the emulated phone matches (hover: none), as an iPhone does',
   await js(`matchMedia('(hover: none)').matches && !matchMedia('(hover: hover)').matches`), true);
+t.equal('A: on a phone, an idle cover shows a see-through ▶ (70%, no box) in the middle of the art', await badge('E2E Album A'), BADGE_ON);
 await forceHover('E2E Album A');
 await wait(400);
 t.equal('A: on a phone, a held :hover draws no overlay and no bolt border', await look('E2E Album A'),
   { shown: false, hidden: true, glyph: 'bone', boltBorder: false });
+t.equal('A: …and leaves the ▶ mark as it was', await badge('E2E Album A'), BADGE_ON);
 await forceHover('E2E Album A', false);
 await send('Emulation.setTouchEmulationEnabled', { enabled: false });
 await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
@@ -306,6 +376,7 @@ await press('E2E Album A');
 t.ok('A: track 0 plays', await plays('A-0'));
 t.equal('A: still on /demu', await js('location.pathname'), '/demu');
 t.equal('A: the cover offers Pause', await cover('E2E Album A'), { state: 'playing', label: 'Pause E2E Album A', busy: null, glyph: '❚❚' });
+t.equal('A: playing, the cover draws no ▶ mark (its overlay says it)', await badge('E2E Album A'), null);
 t.equal('A: one feed request', feedAsks.A, 1);
 t.equal('A: playing, the overlay shows without hover, a bolt ❚❚ in a bolt border', await look('E2E Album A'),
   { shown: true, hidden: false, glyph: 'bolt', boltBorder: true });
@@ -377,12 +448,34 @@ t.equal('C: the cover offers Pause', (await cover('E2E Album C'))?.state, 'playi
 // ---------------------------------------------------------------------------
 console.log('\n7. The rest of the row still opens the album');
 await js(`(() => { const li = ${rowOf('E2E Album A')}; [...li.children].find((c) => c.tagName === 'BUTTON' && !c.dataset.coverPlay).click(); })()`);
-t.ok('A: the row opens the album page', await until(`location.pathname === '/' && document.body.textContent.includes('back to DeMu') && document.body.textContent.includes('A track 2')`, 20000));
+t.ok('A: the row opens the album page', await until(`location.pathname === '/music/view' && document.body.textContent.includes('back to DeMu') && document.body.textContent.includes('A track 2')`, 20000));
 t.equal('C still plays under the open album', await track(), 'C-0');
+// The episode rows' ▶ mark. No row of A is current while C plays.
+t.equal('A track 1: with a mouse, no ▶ mark on the row', await rowBadge('A track 1'), { shown: false });
+await phone();
+await wait(400);
+t.equal('A track 1: on a phone, a see-through ▶ (70%, no box) in the middle of the art', await rowBadge('A track 1'), BADGE_ON);
+await forceHoverOn(episodeRow('A track 1'));
+await wait(400);
+t.equal('A track 1: on a phone, a held :hover draws no scrim on a row that is not current', await scrimShown('A track 1'), false);
+t.equal('A track 1: …and leaves the mark as it was', await rowBadge('A track 1'), BADGE_ON);
+await forceHover('', false);
+await desktop();
+await wait(400);
+await forceHoverOn(episodeRow('A track 1'));
+await wait(400);
+t.equal('A track 1: a mouse hover draws the scrim', await scrimShown('A track 1'), true);
+await forceHover('', false);
 const header = () => js(`document.querySelector('header button.group')?.getAttribute('aria-label') ?? null`);
 t.equal('the album header offers the album from the start', await header(), 'Play album from the start');
 await js(`document.querySelector('header button.group')?.click()`);
 t.ok('the header ▶ plays A track 0', await plays('A-0'));
+await phone();
+await wait(400);
+t.equal('A track 0, now current: no ▶ mark on its row (the scrim says it)', await rowBadge('A track 0'), null);
+t.equal('A track 0: …and its scrim shows', await scrimShown('A track 0'), true);
+await desktop();
+await wait(400);
 // The header always starts the album over (Chad, 2026-11-22: "album-over:
 // yes"); the list covers on /demu keep their pause, checked below.
 await wait(500);
@@ -397,6 +490,8 @@ t.equal('A: …with its overlay and bolt border', await look('E2E Album A'),
 console.log('\n8. Layout');
 for (const [width, height, mobile] of [[320, 700, true], [390, 844, true], [1280, 900, false]]) {
   await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: mobile ? 3 : 1, mobile });
+  // Touch with the phone sizes, so they match `(hover: none)` as a phone does.
+  await send('Emulation.setTouchEmulationEnabled', { enabled: mobile, maxTouchPoints: mobile ? 5 : 1 });
   await wait(400);
   const m = JSON.parse(await js(`JSON.stringify((() => {
     const de = document.documentElement;
@@ -410,10 +505,17 @@ for (const [width, height, mobile] of [[320, 700, true], [390, 844, true], [1280
       const app = li.querySelector('[data-demu-app]');
       const ar = app.getBoundingClientRect();
       const top = document.elementFromPoint(ar.left + ar.width / 2, ar.top + ar.height / 2);
+      const pb = li.querySelector('[data-cover-play-badge]');
+      // The mark's box fills the art (it is see-through); its TRIANGLE is what
+      // must sit inside the art and clear of the app badge.
+      const pr = pb && getComputedStyle(pb).display !== 'none' ? pb.querySelector('svg').getBoundingClientRect() : null;
       return {
         coverW: Math.round(cb.width), coverH: Math.round(cb.height),
         overlayInsideBorder: ov.left >= art.left + 0.5 && ov.right <= art.right - 0.5 && ov.top >= art.top + 0.5 && ov.bottom <= art.bottom - 0.5,
         appBadgeOnTop: !!top && app.contains(top),
+        idle: li.querySelector('button[data-cover-play]').dataset.coverPlay === 'idle',
+        playBadge: pr ? (pr.left >= art.left + 0.5 && pr.right <= art.right - 0.5 && pr.top >= art.top + 0.5 && pr.bottom <= art.bottom - 0.5 ? 'inside' : 'outside') : 'none',
+        badgesApart: pr ? (pr.top >= ar.bottom || pr.left >= ar.right || pr.bottom <= ar.top || pr.right <= ar.left) : true,
       };
     });
     return { overflow: de.scrollWidth - de.clientWidth, rows };
@@ -422,7 +524,43 @@ for (const [width, height, mobile] of [[320, 700, true], [390, 844, true], [1280
   t.ok(`${width}px: every cover is at least 24×24`, m.rows.every((r) => r.coverW >= 24 && r.coverH >= 24), JSON.stringify(m.rows));
   t.ok(`${width}px: every overlay is inside its cover's border`, m.rows.every((r) => r.overlayInsideBorder), JSON.stringify(m.rows));
   t.ok(`${width}px: every app badge is on top of the overlay`, m.rows.every((r) => r.appBadgeOnTop), JSON.stringify(m.rows));
+  t.ok(`${width}px: ${mobile ? 'every idle cover has its ▶ mark inside the art, clear of the app badge, and no other cover has one' : 'no cover draws a ▶ mark'}`,
+    m.rows.some((r) => r.idle) && m.rows.every((r) => (mobile && r.idle ? r.playBadge === 'inside' && r.badgesApart : r.playBadge === 'none')), JSON.stringify(m.rows));
 }
+await send('Emulation.setTouchEmulationEnabled', { enabled: false });
+await send('Emulation.clearDeviceMetricsOverride');
+
+// ---------------------------------------------------------------------------
+// The review measured 0 albums on screen here: the first row started at y 439
+// under a mini player whose top was at 417 (UI review, 2026-12-08, finding 2).
+console.log('\n9. /music at 320×568 with the player open');
+await phone(320, 568);
+await send('Page.navigate', { url: `${APP}/music` });
+t.ok('/music lists the fixture albums', await until(`!!${coverOf('E2E Album B')}`, 60000));
+await press('E2E Album B');
+t.ok('B plays, and the mini player shows', await plays('B-0') && await until(`(document.querySelector('${MINI_BAR}')?.getBoundingClientRect().height ?? 0) > 0`, 5000));
+await js('window.scrollTo(0, 0)');
+await wait(600);
+const top9 = JSON.parse(await js(`JSON.stringify((() => {
+  const first = [...document.querySelectorAll('main li')].find((li) => li.querySelector('button[data-cover-play]'));
+  const mini = document.querySelector('${MINI_BAR}').getBoundingClientRect();
+  const head = document.querySelector('[data-list-count]')?.parentElement;
+  const h2 = head?.querySelector('h2')?.getBoundingClientRect();
+  const count = document.querySelector('[data-list-count]')?.getBoundingClientRect();
+  const label = document.querySelector('main label');
+  const input = label?.querySelector('input');
+  const span = label?.querySelector('span');
+  return {
+    firstRowWholeAboveMini: first.getBoundingClientRect().bottom <= mini.top + 0.5,
+    countOnWeekLine: !!h2 && !!count && Math.abs(count.top - h2.top) < 2,
+    labelHidden: !!span && span.getBoundingClientRect().width <= 1,
+    inputNamed: !!input && label.textContent.includes('Search new music'),
+    overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  };
+})())`));
+t.equal('320×568, player open: the first album row is whole above the mini player, the count is on the week line, the label is screen-reader only and still names the box',
+  top9, { firstRowWholeAboveMini: true, countOnWeekLine: true, labelHidden: true, inputNamed: true, overflow: 0 });
+await desktop();
 await send('Emulation.clearDeviceMetricsOverride');
 
 // ---------------------------------------------------------------------------
