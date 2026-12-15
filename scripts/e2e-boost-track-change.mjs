@@ -290,7 +290,11 @@ on(async (m) => {
 await send('Page.enable');
 // The "What's new" card is a dialog too, and a seeded wallet makes this a
 // returning visitor, so it would open over the page: mark the newest entry seen.
-const WHATS_NEW_ID = /id: '([^']+)'/.exec(readFileSync(new URL('../lib/whats-new.ts', import.meta.url), 'utf8'))?.[1] ?? '';
+// A build without the card (no lib/whats-new.ts) seeds an empty id.
+let WHATS_NEW_ID = '';
+try {
+  WHATS_NEW_ID = /id: '([^']+)'/.exec(readFileSync(new URL('../lib/whats-new.ts', import.meta.url), 'utf8'))?.[1] ?? '';
+} catch { /* no card in this build */ }
 await send('Page.addScriptToEvaluateOnNewDocument', {
   source: `try { if (location.protocol === 'http:' && !localStorage.getItem('e2e-seeded')) {
     localStorage.setItem('e2e-seeded', '1');
