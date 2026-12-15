@@ -17,20 +17,22 @@ import { bytesToHex } from '@noble/hashes/utils.js';
 // The budget arithmetic lives in `lib/util.ts` so `npm run check:nwcbudget`
 // can load the shipping functions under plain Node — this module imports the
 // SDK (and, through nwc-state, `../storage`) and cannot be loaded that way.
-import { answerIsForConnectedWallet, parseNwcBudget, spendableSats, unreachableWalletRelay, type NwcBudget } from '../util';
+import { answerIsForConnectedWallet, parseNwcBudget, spendableSats, unreachableWalletRelay, withoutNwcSecret, type NwcBudget } from '../util';
 import type { LegVerdict } from './nwc-errors';
 import { createLeasePool, type Lease } from './lease';
 import {
   hasNwc,
   loadNwcUri,
+  nwcConnectionId,
   nwcGetMethods,
+  readNwcUri,
   registerNwcClientHooks,
   setNwcMethods,
 } from './nwc-state';
 
 // Re-exported so the sites that load this module still find the state half
 // under one import.
-export { subscribeNwc, hasNwc, loadNwcUri, saveNwcUri, clearNwcUri, nwcGetMethods } from './nwc-state';
+export { subscribeNwc, hasNwc, loadNwcUri, readNwcUri, saveNwcUri, clearNwcUri, nwcGetMethods } from './nwc-state';
 
 // The NIP-47 error classification lives in `nwc-errors.ts` so it can load under
 // plain Node and be pinned by `npm run check:nwcerror` — this module imports
@@ -71,12 +73,12 @@ export async function nwcFetchCapabilities(): Promise<string[]> {
   // The wallet this question is ASKED of. The answer can arrive after the user
   // connected another one; it is then the old wallet's list and is dropped
   // (`answerIsForConnectedWallet`).
-  const askedOf = loadNwcUri();
+  const askedOf = nwcConnectionId();
   try {
     // A read, so a retry is safe — see `withNwcClient`.
     const info = await withNwcClient((c) => c.getInfo(), { retry: true });
-    if (!answerIsForConnectedWallet(askedOf, loadNwcUri())) return nwcGetMethods() ?? [];
-    return setNwcMethods(info.methods ?? [], askedOf ?? undefined);
+    if (!askedOf || !answerIsForConnectedWallet(askedOf, nwcConnectionId())) return nwcGetMethods() ?? [];
+    return setNwcMethods(info.methods ?? []);
   } catch {
     return nwcGetMethods() ?? [];
   }
@@ -152,9 +154,19 @@ export function disposeNwcClient() {
   pool.dispose();
 }
 
+/**
+ * A lease on the client for the connected wallet. Synchronous, so the callers
+ * keep their ordering; each one first awaits `readNwcUri()`, because the string
+ * is sealed in IndexedDB (nwc-state.ts): on a page load it may not be read yet,
+ * and another tab may have just connected a wallet this tab has not read.
+ */
 function acquire(): Lease<nwc.NWCClient> {
   const uri = loadNwcUri();
-  if (!uri) throw new Error('No NWC URI configured');
+  if (!uri) {
+    throw new Error(hasNwc()
+      ? 'The wallet connection saved on this device could not be read. Reload the page; if it stays, connect the wallet again.'
+      : 'No NWC URI configured');
+  }
   return pool.acquire(uri);
 }
 
@@ -206,6 +218,7 @@ async function withNwcClient<T>(
   fn: (c: nwc.NWCClient) => Promise<T>,
   opts: { retry?: boolean } = {},
 ): Promise<T> {
+  await readNwcUri();
   const lease = acquire();
   try {
     return await fn(lease.value);
@@ -236,11 +249,17 @@ async function withNwcClient<T>(
  * failure. Does not save the URI.
  */
 export async function nwcValidate(uri: string): Promise<string | null> {
+  // The answer goes on screen and into the console, so it never carries the
+  // string itself (security review 2026-12-15, L7).
+  const said = (e: unknown, fallback: string) =>
+    withoutNwcSecret(e instanceof Error ? e.message : fallback, uri);
   let c: nwc.NWCClient;
   try {
     c = new nwc.NWCClient({ nostrWalletConnectUrl: uri });
-  } catch (e) {
-    return e instanceof Error ? e.message : 'invalid URI';
+  } catch {
+    // FIXED WORDS: the SDK parses with `new URL(...)`, and an engine may quote
+    // its input — the whole connection string — in that error.
+    return 'That connection string is not valid.';
   }
   // 20s cap per attempt — NIP-47 relays can take a few seconds for the
   // first round-trip, especially over flaky LTE; shorter would false-
@@ -269,10 +288,8 @@ export async function nwcValidate(uri: string): Promise<string | null> {
         return null;
       } catch (balErr) {
         return balErr instanceof Error
-          ? balErr.message
-          : infoErr instanceof Error
-            ? infoErr.message
-            : 'wallet did not respond';
+          ? said(balErr, 'wallet did not respond')
+          : said(infoErr, 'wallet did not respond');
       }
     }
   } finally {
@@ -335,7 +352,8 @@ let budgetUnsupportedFor: string | null = null;
  * which inputs collapse to null, and is pinned by `npm run check:nwcbudget`.
  */
 export async function nwcGetBudget(): Promise<NwcBudget | null> {
-  const uri = loadNwcUri();
+  // The verdict is kept per CONNECTION, by its id, never by the string.
+  const uri = nwcConnectionId();
   if (!uri) return null;
   if (budgetUnsupportedFor === uri) return null;
   // When the method list is known and lacks `get_budget`, skip the round trip
@@ -458,6 +476,12 @@ const notificationSubs = new Set<NotificationSub>();
 
 /** Put `sub` on the current client, leaving whichever one it was on. */
 async function attachNotifications(sub: NotificationSub): Promise<void> {
+  // Read the sealed string BEFORE the detach, so everything from the detach to
+  // the new `sub.detach` stays synchronous, as it was: two attaches of one sub
+  // (a client swap during a page load) then still hand off in order instead of
+  // both subscribing. A sub unsubscribed during the read is not attached.
+  await readNwcUri().catch(() => null);
+  if (!notificationSubs.has(sub)) return;
   sub.detach();
   try {
     const held = acquire();

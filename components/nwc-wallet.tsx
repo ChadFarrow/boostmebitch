@@ -8,14 +8,16 @@ import dynamic from 'next/dynamic';
 // user pays boosts from.
 const QRCodeSVG = dynamic(() => import('qrcode.react').then((m) => m.QRCodeSVG), { ssr: false });
 import {
-  hasNwc, saveNwcUri, clearNwcUri, loadNwcUri, nwcValidate,
+  hasNwc, saveNwcUri, clearNwcUri, loadNwcUri, readNwcUri, nwcValidate,
   nwcFetchCapabilities, nwcGetMethods, nwcGetBudget, nwcMakeInvoice,
   subscribeNwcNotifications, type NwcBudget, type NwcInvoice,
 } from '@/lib/v4v/nwc';
 import { BRAND } from '@/lib/brand';
 import { getErrorMessage } from '@/lib/util';
 import { timeAgo } from '@/lib/format';
-import { markNwcRestored, wasNwcRestored, clearNwcRestored } from '@/lib/v4v/nwc-state';
+import {
+  markNwcRestored, wasNwcRestored, clearNwcRestored, nwcIsEphemeral, nwcUnreadable, subscribeNwc,
+} from '@/lib/v4v/nwc-state';
 import {
   publishEncryptedNwc, deleteEncryptedNwc, fetchEncryptedNwcDetailed,
   getNip44, isAmberActive, subscribeSigner,
@@ -412,6 +414,13 @@ export function NwcWallet({ mode, onConnected, onDisconnected, autoRestore = tru
   function bump() { setTick((t) => t + 1); }
 
   useEffect(() => subscribeSigner(bump), []);
+  // The connection string is read from the sealed store after the page
+  // loads (lib/v4v/nwc-state.ts), and another tab can connect or disconnect:
+  // the card's host line and warnings are read during render.
+  useEffect(() => subscribeNwc(bump), []);
+
+  // A Disconnect that could not remove the backup on Nostr (`nwcBackupOwed`).
+  const backupOwed = !!identity && storage.nwcBackupOwed.get(identity.npub);
 
   // Record the event a publish or a restore produced, so this device knows
   // WHICH backup it wrote — see `storage.nwcBackup.written`.
@@ -448,6 +457,9 @@ export function NwcWallet({ mode, onConnected, onDisconnected, autoRestore = tru
   useEffect(() => {
     if (mode !== 'form' || hasNwc() || !autoRestore) return;
     if (!identity || getNip44() === null) return;
+    // This account disconnected and still owes the backup's delete: restoring
+    // it here would bring back the connection the user just removed.
+    if (storage.nwcBackupOwed.get(identity.npub)) return;
     if (autoCheckedNpubs.has(identity.npub)) return;
     autoCheckedNpubs.add(identity.npub);
     let cancelled = false;
@@ -619,6 +631,8 @@ export function NwcWallet({ mode, onConnected, onDisconnected, autoRestore = tru
       }
       saveNwcUri(uri);
       storage.nwcBackup.set(identity.npub, event ?? undefined);
+      // Restored by hand: the user wants this backup after all.
+      storage.nwcBackupOwed.clear(identity.npub);
       markNwcRestored(identity.npub);
       bump();
       onConnected?.();
@@ -643,18 +657,22 @@ export function NwcWallet({ mode, onConnected, onDisconnected, autoRestore = tru
       let probeError: string | null;
       try {
         probeError = await nwcValidate(uri);
-      } catch (e) {
-        const msg = getErrorMessage(e, String(e));
-        console.error('[nwc] probe threw unexpectedly:', e);
-        setErr(`Probe failed: ${msg}`);
+      } catch {
+        // FIXED WORDS, never the error (security review 2026-12-15, L7): the
+        // SDK parses the string with `new URL(...)`, and an engine may quote
+        // its input in the message — the connection string, secret and all.
+        console.error('[nwc] probe threw unexpectedly');
+        setErr('Couldn’t check that connection. Try again.');
         return;
       }
       if (probeError) {
+        // `nwcValidate` answers in fixed words for a string it cannot parse and
+        // strips the string from a wallet's or relay's own message.
         console.warn('[nwc] probe rejected:', probeError);
         setErr(`Couldn't reach the wallet: ${probeError}`);
         return;
       }
-      saveNwcUri(uri);
+      await saveNwcUri(uri);
       if (!hasNwc()) {
         setErr('Couldn’t persist the URI. Try reloading the page and pasting again.');
         return;
@@ -665,6 +683,8 @@ export function NwcWallet({ mode, onConnected, onDisconnected, autoRestore = tru
         try {
           const note = await publishEncryptedNwc(identity, uri);
           recordBackup(identity.npub, note.event);
+          // The old backup a Disconnect could not delete is now replaced.
+          storage.nwcBackupOwed.clear(identity.npub);
         } catch (e) {
           setErr(`Connected, but Nostr backup failed: ${getErrorMessage(e, 'unknown error')}`);
         }
@@ -678,36 +698,33 @@ export function NwcWallet({ mode, onConnected, onDisconnected, autoRestore = tru
   }
 
   async function disconnect() {
-    // Tombstone the Nostr backup (if any) FIRST and await it. A fire-and-
-    // forget delete that fails would leave the encrypted credential on relays,
-    // and the next login (no local URI) would auto-restore the very connection
-    // the user just disconnected. On failure we keep the local connection so
-    // the user can retry rather than silently resurrecting it later.
+    // Tombstone the Nostr backup (if any) FIRST and await it, so a delete that
+    // works is done before the connection goes. A delete that CANNOT be made
+    // (no signer yet) or that fails no longer keeps the connection: a user who
+    // wants the credential off this device must be able to remove it (security
+    // review 2026-12-15, L1). The account is marked as owing the delete
+    // instead (`nwcBackupOwed`), which stops every automatic restore of that
+    // backup — the reason the old code kept the connection — and the connect
+    // form offers the delete again.
+    let owed = false;
     if (identity && storage.nwcBackup.get(identity.npub)) {
-      // No signer at all — a bunker still connecting, most often — means the
-      // tombstone cannot be signed. Keep the connection and say so, exactly as
-      // a failed tombstone does below: clearing it here would leave the
-      // encrypted connection on the relays to be restored at the next sign-in.
       if (!canRemoveBackup) {
+        owed = true;
+      } else {
+        setBusy(true);
+        setErr(null);
         setNote(null);
-        setErr(
-          signerPending
-            ? 'Your signer is still connecting, so the backup on Nostr can’t be removed yet. Tap Disconnect again once it connects.'
-            : 'No signer is available to remove the backup on Nostr, so this connection stays. Sign in again, then tap Disconnect.',
-        );
-        return;
-      }
-      setBusy(true);
-      setErr(null);
-      setNote(null);
-      try {
-        await removeBackupIfOurs(identity);
-      } catch (e) {
-        setErr(`Couldn’t remove the Nostr backup: ${getErrorMessage(e, 'unknown error')}. Tap Disconnect again to retry.`);
+        try {
+          await removeBackupIfOurs(identity);
+        } catch {
+          owed = true;
+        }
         setBusy(false);
-        return;
       }
-      setBusy(false);
+    }
+    if (identity) {
+      if (owed) storage.nwcBackupOwed.set(identity.npub);
+      else storage.nwcBackupOwed.clear(identity.npub);
     }
     clearNwcUri();
     storage.walletBalance.clear(identity?.npub);
@@ -716,6 +733,25 @@ export function NwcWallet({ mode, onConnected, onDisconnected, autoRestore = tru
     if (identity) storage.nwcSessionUri.clear(identity.npub);
     bump();
     onDisconnected?.();
+  }
+
+  /** The connect form's retry of a backup delete that Disconnect owed. */
+  async function removeOwedBackup() {
+    if (!identity || busy || !canRemoveBackup) return;
+    setBusy(true);
+    setErr(null);
+    setNote(null);
+    try {
+      const done = await removeBackupIfOurs(identity);
+      storage.nwcBackupOwed.clear(identity.npub);
+      setNote(done === 'removed'
+        ? '✓ The backup on Nostr is removed.'
+        : 'The backup on Nostr is now another device’s connection, so it stays.');
+    } catch (e) {
+      setErr(`Couldn’t remove the Nostr backup: ${getErrorMessage(e, 'unknown error')}. Try again.`);
+    } finally {
+      setBusy(false);
+    }
   }
 
   /**
@@ -739,7 +775,7 @@ export function NwcWallet({ mode, onConnected, onDisconnected, autoRestore = tru
    */
   async function republishBackup() {
     if (!canBackup || !identity || busy) return;
-    const uri = loadNwcUri();
+    const uri = await readNwcUri();
     if (!uri) return;
     setBusy(true);
     setErr(null);
@@ -758,7 +794,7 @@ export function NwcWallet({ mode, onConnected, onDisconnected, autoRestore = tru
   async function toggleBackup(next: boolean) {
     if (!identity || busy) return;
     if (next ? !canBackup : !canRemoveBackup) return;
-    const uri = loadNwcUri();
+    const uri = next ? await readNwcUri() : null;
     if (next && !uri) return;
     setBusy(true);
     setErr(null);
@@ -784,7 +820,8 @@ export function NwcWallet({ mode, onConnected, onDisconnected, autoRestore = tru
     const uri = loadNwcUri() ?? '';
     let host = '';
     try { host = new URL(uri.replace('nostr+walletconnect://', 'https://')).host; } catch {}
-    const ephemeral = storage.nwcUri.isEphemeral();
+    const ephemeral = nwcIsEphemeral();
+    const unreadable = nwcUnreadable();
     // Authoritative, live backup state for the connected account.
     const cardBackup = !!identity && storage.nwcBackup.get(identity.npub);
 
@@ -806,6 +843,21 @@ export function NwcWallet({ mode, onConnected, onDisconnected, autoRestore = tru
           {showRestoredNotice && (
             <div className="text-[11px] text-bolt border border-bolt/40 bg-bolt/10 px-2 py-1.5">
               ✓ Connection restored from your Nostr backup
+              {/* Amber hands a decrypt back through the system clipboard, so
+                  the connection string passed through it. The app overwrites
+                  the clipboard after the read (lib/nostr/amber.ts), but a
+                  keyboard's clipboard HISTORY keeps its own copy (security
+                  review 2026-12-15, M3). */}
+              {isAmberActive() && (
+                <span className="block mt-1 text-bolt/80">
+                  Amber passed it through your clipboard. Clear your keyboard&apos;s clipboard history.
+                </span>
+              )}
+            </div>
+          )}
+          {unreadable && (
+            <div className="text-[11px] text-nostr/80 border border-nostr/30 bg-nostr/5 px-2 py-1.5">
+              ⚠ The connection saved on this device could not be read. Reload the page; if this stays, disconnect and connect the wallet again.
             </div>
           )}
           <RailBalance rail="nwc" />
@@ -820,7 +872,7 @@ export function NwcWallet({ mode, onConnected, onDisconnected, autoRestore = tru
               ⚠ Keysend not supported — node-pubkey recipients (most podcast splits) will fail. Try Alby or Mutiny.
             </div>
           )}
-          {ephemeral && (
+          {ephemeral && !unreadable && (
             <div className="text-[11px] text-bolt/80">
               Storage is restricted — you&apos;ll need to paste this URI again after a reload.
             </div>
@@ -886,6 +938,12 @@ export function NwcWallet({ mode, onConnected, onDisconnected, autoRestore = tru
               </button>
             )}
           </div>
+          {/* Disconnect forgets the connection on THIS device. The wallet still
+              honours it until it is revoked there (security review 2026-12-15,
+              L1). */}
+          <div className="text-[11px] text-muted leading-relaxed">
+            To stop this connection everywhere, delete it in your wallet (Alby Hub: Connections).
+          </div>
         </div>
       </div>
     );
@@ -898,10 +956,32 @@ export function NwcWallet({ mode, onConnected, onDisconnected, autoRestore = tru
       <div className="text-xs text-bone/70 leading-relaxed">
         Paste a nostr+walletconnect:// URI from any NWC-compatible wallet.
       </div>
-      {/* #877 (Chad, 2026-12-10: advice only, no storage change): the string
-          is a spending credential kept in this browser, so the limit that
-          holds is the one the WALLET enforces. <BudgetLine> reports it once
-          connected. */}
+      {/* A Disconnect that could not delete the backup (`nwcBackupOwed`): the
+          connection is gone from this device, the backup is not, and nothing
+          restores it by itself while this is on screen. */}
+      {backupOwed && (
+        <div className="text-[11px] text-bolt/90 border border-bolt/40 bg-bolt/10 px-2 py-1.5 space-y-1.5 break-words">
+          <div>
+            The wallet is disconnected here, but its backup on Nostr is still there.
+            {canRemoveBackup
+              ? ' Remove it, or a later restore could bring this connection back.'
+              : signerPending
+                ? ' Remove it once your signer connects.'
+                : ' Sign in again to remove it.'}
+          </div>
+          {canRemoveBackup && (
+            <button onClick={removeOwedBackup} disabled={busy} className="btn-mini disabled:opacity-40">
+              {busy ? 'Working…' : 'Remove the backup'}
+            </button>
+          )}
+        </div>
+      )}
+      {note && <div className="text-[11px] text-bolt break-words">{note}</div>}
+      {/* #877 (Chad, 2026-12-10), still true after the storage change of
+          2026-12-15: the string is sealed in IndexedDB now (nwc-state.ts), but
+          a script written against this app can still decrypt it, so the limit
+          that holds is the one the WALLET enforces. <BudgetLine> reports it
+          once connected. */}
       <div className="text-[11px] text-bolt/90 leading-relaxed">
         Give this connection a budget in your wallet first (Alby Hub can), so
         it can never spend more than you choose.

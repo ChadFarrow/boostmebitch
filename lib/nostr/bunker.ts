@@ -17,11 +17,14 @@
 // the rest of the app — which already reads `window.nostr.signEvent` /
 // `window.nostr.nip04.encrypt` — doesn't care which backend is active.
 //
-// Persisted state (lib/storage.ts:storage.bunker):
+// Persisted state:
 //   - uri:       the original bunker:// or nostrconnect:// URI
+//                (lib/storage.ts:storage.bunker, localStorage)
 //   - clientSk:  hex-encoded client secret key. Persisting this is what
 //                lets a refresh keep the same logical client identity, so
-//                the bunker doesn't re-auth on every page load.
+//                the bunker doesn't re-auth on every page load. SEALED in
+//                IndexedDB since 2026-12-15 (lib/nostr/bunker-keys.ts), never
+//                in localStorage: with it a thief is this app to the bunker.
 
 import {
   BunkerSigner,
@@ -40,6 +43,14 @@ import { normalizeURL } from 'nostr-tools/utils';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js';
 import { newPool } from './pool';
 import { storage } from '../storage';
+import {
+  bunkerKeysReady,
+  clearBunkerSession,
+  clearPendingPairing,
+  pendingClientSk,
+  readBunkerClientSk,
+  savePendingPairing,
+} from './bunker-keys';
 import { BRAND } from '../brand';
 import { CLAVE_RELAY } from './clave';
 import {
@@ -1468,7 +1479,7 @@ export function clearPendingBunkerAttempts(): void {
   pendingClientSks.clear();
   nostrconnectMemo = null;
   const saved = sweepExpiredNostrConnect();
-  if (saved) storage.ncPending.set({ uri: saved.uri, clientSk: saved.clientSk, ts: saved.ts, parked: true });
+  if (saved) savePendingPairing({ uri: saved.uri, ts: saved.ts, parked: true });
   // Nothing shadows that memo any more. There used to be a Clave handoff record
   // beside it — which URI had already been handed to the app — because the
   // header row launched Clave itself and the modal had to know not to launch it
@@ -1481,7 +1492,7 @@ export function clearPendingBunkerAttempts(): void {
  *  that is now done, or a session the user has ended. */
 export function discardPendingNostrConnect(): void {
   nostrconnectMemo = null;
-  storage.ncPending.clear();
+  clearPendingPairing();
 }
 
 /**
@@ -1595,10 +1606,11 @@ function sweepExpiredNostrConnect(): ReturnType<typeof storage.ncPending.get> {
   const saved = storage.ncPending.get();
   if (!saved) return null;
   if (Date.now() - saved.ts < NC_PENDING_TTL_MS) return saved;
-  storage.ncPending.clear();
+  clearPendingPairing();
   return null;
 }
-if (typeof window !== 'undefined') sweepExpiredNostrConnect();
+// After the sealed key's migration, so an expired pairing's key goes with it.
+if (typeof window !== 'undefined') void bunkerKeysReady().then(() => { sweepExpiredNostrConnect(); });
 
 function ensureNostrConnectMemo(): { uri: string; clientSk: Uint8Array; secret: string } {
   if (nostrconnectMemo) return nostrconnectMemo;
@@ -1609,11 +1621,15 @@ function ensureNostrConnectMemo(): { uri: string; clientSk: Uint8Array; secret: 
   // recognise an already-approved client and re-ack without a second approval;
   // minting a fresh one here would make that recovery impossible.
   const saved = sweepExpiredNostrConnect();
-  if (saved) {
+  // The key is sealed and was preloaded at module load (bunker-keys.ts). Not
+  // read yet, or unreadable: this pairing cannot be resumed, so a new one is
+  // made (the cost is a second row in the signer's list, never a wrong key).
+  const savedSk = saved ? pendingClientSk() : null;
+  if (saved && savedSk) {
     try {
       const restored = {
         uri: saved.uri,
-        clientSk: hexToBytes(saved.clientSk),
+        clientSk: hexToBytes(savedSk),
         // The secret only matters for verifying the ack we already missed; the
         // URI carries the one the signer will echo, so an empty value here is
         // never compared against anything.
@@ -1621,10 +1637,10 @@ function ensureNostrConnectMemo(): { uri: string; clientSk: Uint8Array; secret: 
       };
       nostrconnectMemo = restored;
       // In use again, so no longer parked: a reload from here resumes it.
-      if (saved.parked) storage.ncPending.set({ uri: saved.uri, clientSk: saved.clientSk, ts: saved.ts });
+      if (saved.parked) savePendingPairing({ uri: saved.uri, ts: saved.ts });
       return restored;
     } catch {
-      storage.ncPending.clear();
+      clearPendingPairing();
     }
   }
   const clientSk = generateSecretKey();
@@ -1686,7 +1702,7 @@ function ensureNostrConnectMemo(): { uri: string; clientSk: Uint8Array; secret: 
     image: `${origin}${BRAND.iconDir}/icon-192.png`,
   });
   nostrconnectMemo = { uri, clientSk, secret };
-  storage.ncPending.set({ uri, clientSk: bytesToHex(clientSk), ts: Date.now() });
+  savePendingPairing({ uri, ts: Date.now() }, bytesToHex(clientSk));
   return nostrconnectMemo;
 }
 
@@ -1758,7 +1774,7 @@ export function startNostrConnect(
       throw e;
     }
     nostrconnectMemo = null;
-    storage.ncPending.clear();
+    clearPendingPairing();
     succeeded = true;
     return {
       inner: signer,
@@ -1811,6 +1827,15 @@ export function startNostrConnect(
 export async function restoreBunkerFromStorage(): Promise<BunkerAdapter | null> {
   const cached = storage.bunker.get();
   if (!cached) return null;
+  // The client key is sealed (bunker-keys.ts). A read that FAILED throws, so
+  // the caller reports `unreachable` and keeps the session and its pointer; a
+  // key PROVEN absent means the pairing can never be used again.
+  const sk = await readBunkerClientSk();
+  if (sk.kind === 'error') throw new Error('The signer session saved on this device could not be read.');
+  if (sk.kind === 'absent') {
+    clearBunkerSession();
+    return null;
+  }
   let pointer: BunkerPointer | null = null;
   try {
     pointer = await parseBunkerInput(cached.uri);
@@ -1820,10 +1845,10 @@ export async function restoreBunkerFromStorage(): Promise<BunkerAdapter | null> 
   if (!pointer) {
     // Likely a nostrconnect:// URI we couldn't restore; clear so the user
     // can reconnect manually.
-    storage.bunker.clear();
+    clearBunkerSession();
     return null;
   }
-  const clientSk = hexToBytes(cached.clientSk);
+  const clientSk = hexToBytes(sk.sk);
   const bp = pointer;
   // Same ownership and same teardown as `connectBunker`'s attempt above — and
   // this is the one the Reconnect button actually calls.
@@ -1860,7 +1885,7 @@ export async function restoreBunkerFromStorage(): Promise<BunkerAdapter | null> 
     pubkey: conn.pubkey,
     nostrApi: adaptToWindowNostr(conn.inner),
     uri: cached.uri,
-    clientSkHex: cached.clientSk,
+    clientSkHex: sk.sk,
   };
 }
 
