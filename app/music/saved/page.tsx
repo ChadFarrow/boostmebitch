@@ -5,7 +5,7 @@ import { SavedPage } from '@/components/saved-page';
 import { BRAND } from '@/lib/brand';
 
 export const metadata: Metadata = {
-  title: `Saved music — ${BRAND.displayName}`,
+  title: `Music library — ${BRAND.displayName}`,
   description: 'The albums, singles, playlists and artists you favorited, and the music on this device.',
 };
 

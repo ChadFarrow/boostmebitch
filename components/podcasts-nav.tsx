@@ -8,20 +8,34 @@ import { CLIPS_ON } from '@/lib/clips-flag';
 
 /**
  * The Podcasts switch — one row over the pages the Podcasts tab owns (mockup B
- * "no Library tab", Chad, 2026-12-08): For you (new episodes of the shows you
- * favorited — the tab lands here), Top (the shows the most people favorited),
- * Recommended (the shows that the podrolls of your saved shows list) and Saved
- * (the shows, episodes and podcast downloads you keep). The drawing and its
- * rules are `<SectionNav>`.
+ * "no Library tab", Chad, 2026-12-08). What each page shows:
+ *
+ * - Top: the shows the most people favorited.
+ * - Recommended: the shows that the podrolls of the reader's saved shows list.
+ * - Library (`/podcasts/saved`): the shows, episodes and podcast downloads the
+ *   reader keeps.
+ * - Clips (alpha only): the listener clips.
+ * - Following (`/podcasts`, the tab lands here): new episodes of the shows the
+ *   reader favorited.
+ *
+ * The order is Chad's (2026-12-14), and Music's: the lists everyone sees, then
+ * the reader's own, with Following last on both bars, though it is the page
+ * this tab opens.
+ *
+ * The words (2026-12-14) are the Music switch's (`<MusicNav>` says why): "For
+ * you" read like "Recommended" (both "picked for me"), so it became Following,
+ * the same word as Music's list of what is new from what you follow. "Saved"
+ * is Library, as on Music. The ids and the addresses did not change. The
+ * drawing and its rules are `<SectionNav>`.
  */
 // Every page here is prefetched IN FULL (`<SectionNav>`), its server render
 // included, so each must stay a shell whose data loads in the browser.
 const ALL_PAGES = [
-  { id: 'foryou', href: '/podcasts', label: 'For you' },
   { id: 'top', href: '/podcasts/most-favorited', label: 'Top' },
   { id: 'recommended', href: '/podcasts/recommended', label: 'Recommended' },
-  { id: 'saved', href: '/podcasts/saved', label: 'Saved' },
+  { id: 'saved', href: '/podcasts/saved', label: 'Library' },
   { id: 'clips', href: '/podcasts/clips', label: 'Clips' },
+  { id: 'foryou', href: '/podcasts', label: 'Following' },
 ] as const;
 
 export type PodcastsPage = (typeof ALL_PAGES)[number]['id'];
@@ -29,9 +43,10 @@ export type PodcastsPage = (typeof ALL_PAGES)[number]['id'];
 const PAGES = CLIPS_ON ? ALL_PAGES : ALL_PAGES.filter((p) => p.id !== 'clips');
 
 /**
- * For you carries the Podcasts tab's number as a dot (`marks`), as `<MusicNav>`
- * does for its For you: on Saved the number points back at the page it belongs
- * to. Never on For you while it is open — that page clears it as it opens.
+ * Following carries the Podcasts tab's number as a dot (`marks`), as
+ * `<MusicNav>` does for its Following: on Library the number points back at
+ * the page it belongs to. Never on Following while it is open — that page
+ * clears it as it opens.
  */
 export function PodcastsNav({ active }: { active: PodcastsPage }) {
   const { unseenEpisodes } = useNewCounts();
