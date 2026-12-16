@@ -73,11 +73,19 @@ await send('Page.enable');
 await send('Runtime.enable');
 
 // Every route a leg or a note could reach on the server: answered 503, counted.
+// `/api/value-splits` joins the list only in the BOOST ALL section, and is
+// passed on after `splitsDelay` ms, never answered here.
 const blocked = [];
-await send('Fetch.enable', { patterns: ['*/api/nostr/site-*', '*/api/lnurl*', '*/api/lightning/*']
-  .map((urlPattern) => ({ urlPattern, requestStage: 'Request' })) });
+const MONEY_ROUTES = ['*/api/nostr/site-*', '*/api/lnurl*', '*/api/lightning/*'];
+let splitsDelay = 0;
+await send('Fetch.enable', { patterns: MONEY_ROUTES.map((urlPattern) => ({ urlPattern, requestStage: 'Request' })) });
 page.on(async (m) => {
   if (m.method !== 'Fetch.requestPaused') return;
+  if (m.params.request.url.includes('/api/value-splits')) {
+    await wait(splitsDelay);
+    await send('Fetch.continueRequest', { requestId: m.params.requestId }).catch(() => {});
+    return;
+  }
   blocked.push(m.params.request.url.replace(/^https?:\/\/[^/]+/, '').split('?')[0]);
   await send('Fetch.fulfillRequest', { requestId: m.params.requestId, responseCode: 503, body: '' }).catch(() => {});
 });
@@ -122,15 +130,16 @@ const rectOf = async (expr) => {
     return JSON.stringify({ x: r.left, y: r.top, w: r.width, h: r.height, cx: r.left + r.width / 2, cy: r.top + r.height / 2 }); })()`);
   return s ? JSON.parse(s) : null;
 };
-/** The opener's box once it stops moving: the mini bar slides in, and a tap
- *  aimed at where it was a moment ago misses it. */
-const settled = async (expr) => {
-  let last = null;
-  for (let i = 0; i < 20; i++) {
+/** The opener's box once it has not moved for `stillMs`: the mini bar slides
+ *  in, and a tap aimed at where it was a moment ago misses it. */
+const settled = async (expr, stillMs = 250) => {
+  let last = null; let since = Date.now();
+  const end = Date.now() + 20000;
+  while (Date.now() < end) {
     const r = await rectOf(expr);
-    if (r && last && Math.abs(r.x - last.x) < 0.5 && Math.abs(r.y - last.y) < 0.5) return r;
-    last = r;
-    await wait(250);
+    const same = !!r && !!last && Math.abs(r.x - last.x) < 0.5 && Math.abs(r.y - last.y) < 0.5;
+    if (!same) { last = r; since = Date.now(); } else if (Date.now() - since >= stillMs) return r;
+    await wait(100);
   }
   return last;
 };
@@ -278,6 +287,10 @@ await secondTap('episode page', EPISODE, 'as-it-appears');
 await js(`document.querySelector('button[aria-label="Play"], button[aria-label^="Resume"]')?.click()`);
 const MINI = topmost('[data-mini-player] button.btn-bolt');
 t.ok('the mini bar shows its BOOST', await until(`!!(${MINI})`, 60000));
+// It rises 10 px a few seconds after it shows (y 719 to 709 at 390 x 844). At
+// the lower place the second tap of a double tap can land on the sheet's
+// backdrop, below the card, and close the sheet: the case then proves nothing.
+await settled(MINI, 3000);
 await secondTap('mini bar', MINI, 'double');
 await secondTap('mini bar', MINI, 'as-it-appears');
 
@@ -293,7 +306,9 @@ await deliberate('fullscreen', FULL);
 // are read, so the guard counts from that button's first frame, and the tap
 // here lands ON it the moment it exists. The opener is a row of the episode
 // page's ⋯ menu (an episode with track splits), so a double tap on the opener
-// is not this sheet's hazard.
+// is not this sheet's hazard. The splits are read 2 s late here, as on a slow
+// phone, so BOOST N TRACKS shows long after the sheet: counted from the sheet,
+// the guard would let it appear armed (measured: the run then pays).
 section('BOOST ALL at 390 x 844');
 const PAY_ALL = buttonIn(/^boost \d+ tracks$/i);
 const MORE = `document.querySelector('button[aria-label="More actions"]')`;
@@ -306,24 +321,32 @@ await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, devi
 await load(EPISODE_URL);
 t.ok('the episode offers ⋯ More actions', await until(`!!(${MORE})`, 60000));
 t.ok('the ⋯ menu offers BOOST ALL', await openMenu());
+await send('Network.enable');
+await send('Network.setCacheDisabled', { cacheDisabled: true });
+await send('Fetch.enable', { patterns: [...MONEY_ROUTES, '*/api/value-splits*'].map((urlPattern) => ({ urlPattern, requestStage: 'Request' })) });
+splitsDelay = 2000;
 {
   const before = await money();
   const item = await settled(ALL_ITEM);
   if (!item) throw new Error('BOOST ALL: the ⋯ menu row is not on screen');
   await send('Emulation.setCPUThrottlingRate', { rate: 4 });
   await tap(item.cx, item.cy);
+  await until(`!!(${DIALOG})`, 60000, 5);
+  const sheetAt = Date.now();
   // The tap on BOOST N TRACKS as soon as it is in the DOM.
   const appeared = await until(`!!(${PAY_ALL})`, 60000, 5);
+  const late = Date.now() - sheetAt;
   const at = await rectOf(PAY_ALL);
   if (at) await tap(at.cx, at.cy);
   await send('Emulation.setCPUThrottlingRate', { rate: 1 });
   await wait(1500);
   const after = await money();
-  t.ok(`BOOST ALL, a tap on BOOST N TRACKS as it appears: the sheet is open and NOTHING was paid (button ${fmt(at)})`,
-    appeared && !!(await js(`!!(${DIALOG})`)) && after.asked === before.asked && after.server === before.server,
-    JSON.stringify({ appeared, before, after, server: blocked.slice(before.server) }));
+  t.ok(`BOOST ALL, a tap on BOOST N TRACKS as it appears, ${late} ms after the sheet: the sheet is open and NOTHING was paid (button ${fmt(at)})`,
+    appeared && late > 700 && !!(await js(`!!(${DIALOG})`)) && after.asked === before.asked && after.server === before.server,
+    JSON.stringify({ appeared, late, before, after, server: blocked.slice(before.server) }));
   t.ok('BOOST ALL: closes', await closeSheet());
 }
+splitsDelay = 0;
 {
   t.ok('the ⋯ menu offers BOOST ALL again', await openMenu());
   const before = await money();
