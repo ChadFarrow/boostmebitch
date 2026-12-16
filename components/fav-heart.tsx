@@ -530,10 +530,33 @@ export function useEpisodeFavorited(episode: Episode): boolean {
   return useApp((s) => !!itemGuid && !!s.favoriteEpisodes[itemGuid]);
 }
 
-/** Album reads in flight from `<FavEpisodeHeart>`'s prefetch, so a remount (or
- *  a second heart for the same album) does not ask twice before the cache has
- *  the answer. */
+/**
+ * `<FavEpisodeHeart>`'s album prefetch, COALESCED: every heart that mounts in
+ * the same 50 ms adds its album here, and one `warmPodcastCache` call (one
+ * batch request per 100 guids) reads them all. The batch route is limited to
+ * 30 requests a minute per IP and favorites hydration needs it too, so one
+ * request per heart would let a page of note cards spend that budget.
+ * `parentReads` holds every guid queued or in flight, so a remount (or a
+ * second heart for the same album) does not ask twice before the cache has
+ * the answer.
+ */
 const parentReads = new Set<string>();
+let parentQueue: string[] = [];
+let parentTimer: ReturnType<typeof setTimeout> | null = null;
+function prefetchParent(guid: string): void {
+  if (parentReads.has(guid) || cachedPodcastByGuid(guid) !== undefined) return;
+  parentReads.add(guid);
+  parentQueue.push(guid);
+  parentTimer ??= setTimeout(() => {
+    const guids = parentQueue;
+    parentQueue = [];
+    parentTimer = null;
+    // The batch door, not `resolvePodcastByGuid`: a warm-up never trips the
+    // tab-wide PI breaker on a 5xx (`warmPodcastCache` says why), and it
+    // caches the same three-state answer the press reads.
+    void warmPodcastCache(guids).finally(() => { for (const g of guids) parentReads.delete(g); });
+  }, 50);
+}
 
 export function FavEpisodeHeart({
   episode,
@@ -596,18 +619,13 @@ export function FavEpisodeHeart({
    * hold it, no medium) saves no medium, as before.
    *
    * Only on a list container, so a show or album page (the parent itself)
-   * asks for nothing. One `/api/by-guid/batch` of one guid per album, then the
-   * 7-day cache.
+   * asks for nothing. Hearts that mount together share one `/api/by-guid/batch`
+   * request (`prefetchParent`), then the 7-day cache.
    */
   const prefetchGuid = !containerIsParent && !isFav && podcast && isPlaylistMedium(podcast)
     && feedGuid && looksLikeFeedGuid(feedGuid) ? feedGuid : null;
   useEffect(() => {
-    if (!prefetchGuid || parentReads.has(prefetchGuid) || cachedPodcastByGuid(prefetchGuid) !== undefined) return;
-    parentReads.add(prefetchGuid);
-    // The batch door, not `resolvePodcastByGuid`: a warm-up never trips the
-    // tab-wide PI breaker on a 5xx (`warmPodcastCache` says why), and it
-    // caches the same three-state answer the press reads.
-    void warmPodcastCache([prefetchGuid]).finally(() => parentReads.delete(prefetchGuid));
+    if (prefetchGuid) prefetchParent(prefetchGuid);
   }, [prefetchGuid]);
 
   // Same rule as <FavHeart>: no canonical identifier, no heart. An episode
