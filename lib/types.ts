@@ -67,8 +67,9 @@ export interface ValueTimeSplit {
   /**
    * The remote feed's own `medium`, from its Podcast Index record. Absent when the
    * lookup missed, failed or was never made. Not `remoteItem.medium`, which is what
-   * the HOST declared and which public favorites and streaming labels read; see
-   * `withFeedMediums`. **Nothing may pay by it.**
+   * the HOST declared and which streaming labels read; see `withFeedMediums`. A
+   * track favorite falls back to it only when the host declared none
+   * (`trackFavoriteMedium`). **Nothing may pay by it.**
    */
   feedMedium?: string;
   /**
