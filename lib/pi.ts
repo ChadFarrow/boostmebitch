@@ -1810,7 +1810,7 @@ const liveXmlCache = createBoundedCache<string>({
  * capped readers (past `LIVE_SCAN_MAX_BYTES`, or the request's own timeout).
  *
  * Fills the matching cache, so the next live read inside the window is a hit.
- * Shared by the request path (`fetchLiveFeedXml`) and the 15-minute check
+ * Shared by the request path (`fetchLiveFeedXml`) and the 2-hourly check
  * (`checkLiveFeed`), so the cron and the three live routes agree on a large feed.
  */
 async function readLiveFeedBody(
