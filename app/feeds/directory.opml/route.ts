@@ -1,0 +1,61 @@
+import { NextResponse } from 'next/server';
+import { rateLimit } from '@/lib/rate-limit';
+import { COMMUNITY_FEED_ORIGIN, COMMUNITY_FEEDS_ON, communityFeedUrl } from '@/lib/curated-playlists';
+import { communityStoreConfigured, listPlaylistFeedRows } from '@/lib/community/store';
+import { outsideDirectory } from '@/lib/community/directory';
+import { authUrl } from '@/lib/community/http';
+import { withErrorHandling } from '@/lib/api-handler';
+import { communityDirectoryHeaders } from '@/lib/community/feed-cdn';
+import { buildDirectoryOpml, madeOnGroupTitle } from '@/lib/opml';
+import { BRANDS } from '@/lib/brand';
+
+export const runtime = 'nodejs';
+// The outside half reads up to a few dozen feeds on a cold build.
+export const maxDuration = 60;
+
+// List B: /feeds/directory.opml, every playlist /playlists shows, one group per source
+// (Chad, 2026-12-16; the address https://www.boostmebuddy.com/feeds/directory.opml is
+// permanent): the playlists made here (the store, as list A), one group per app in
+// COMMUNITY_PLAYLIST_APPS, then each playlist of ChadF's publisher feed under "Curated
+// music playlists". Nostr-only playlists have no feed, so no OPML file can list them.
+// The same switch, rate limit and single address as list A.
+
+// No Cache-Control on a 404: only a 200 is cached.
+const notFound = () => new NextResponse('not found', {
+  status: 404, headers: { 'content-type': 'text/plain; charset=utf-8' },
+});
+
+export async function GET(req: Request) {
+  // First line, as on every route: the limit holds whether the feature is on or off.
+  const limited = rateLimit(req, 'community-directory-opml', 30);
+  if (limited) return limited;
+  if (!COMMUNITY_FEEDS_ON) return notFound();
+  // One address, on COMMUNITY_FEED_ORIGIN, with no query, as list A: any other host and
+  // any query answer 301 to the bare path there, before any read. A query is a separate
+  // CDN key, so `?n=<random>` would read the store and every outside feed each time.
+  const here = new URL(authUrl(req));
+  if (here.origin !== new URL(COMMUNITY_FEED_ORIGIN).origin || new URL(req.url).search !== '') {
+    return NextResponse.redirect(`${COMMUNITY_FEED_ORIGIN}${here.pathname}`, 301);
+  }
+  return withErrorHandling(async () => {
+    // Both halves at once. The store half is a FULL read (list A's), never cached here:
+    // a write's CDN drop must reach it at once. A store error is a 500, never a file
+    // that leaves this site's own playlists out.
+    const [rows, outside] = await Promise.all([
+      communityStoreConfigured() ? listPlaylistFeedRows() : Promise.resolve([]),
+      outsideDirectory(),
+    ]);
+    const { xml } = buildDirectoryOpml(
+      [
+        // Always Buddy, the brand of the feed address, as list A and each feed's <generator>.
+        {
+          title: madeOnGroupTitle(BRANDS.buddy.displayName),
+          entries: rows.map((p) => ({ feedUrl: communityFeedUrl(p.id), title: p.title })),
+        },
+        ...outside.groups,
+      ],
+      { siteName: BRANDS.buddy.displayName, created: new Date() },
+    );
+    return new NextResponse(xml, { headers: communityDirectoryHeaders(outside.degraded) });
+  }, 'could not build the playlist directory');
+}

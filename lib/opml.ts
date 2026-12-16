@@ -284,16 +284,26 @@ export function buildOpml(
   shows: readonly OpmlShow[],
   head: { title: string; created: Date },
 ): { xml: string; written: number } {
-  const lines: string[] = [];
   const seen = new Set<string>();
-  for (const show of shows) {
-    const url = show.url ? opmlFeedUrl(show.url) : null;
-    if (!url || seen.has(url)) continue;
-    seen.add(url);
-    const title = xmlAttr(show.title?.replace(/\s+/g, ' ').trim() || url);
-    lines.push(`    <outline type="rss" text="${title}" title="${title}" xmlUrl="${xmlAttr(url)}"/>`);
-  }
-  const xml = [
+  const lines = shows.map((show) => feedOutline(show, '    ', seen)).filter((l): l is string => l !== null);
+  return { xml: opmlDocument(head, lines), written: lines.length };
+}
+
+/**
+ * One `<outline type="rss">` line, or null for an entry with no usable address or one
+ * already in `seen` (which it then records). The one place an outline is written, so the
+ * flat export and the grouped directory escape alike.
+ */
+function feedOutline(show: OpmlShow, indent: string, seen: Set<string>): string | null {
+  const url = show.url ? opmlFeedUrl(show.url) : null;
+  if (!url || seen.has(url)) return null;
+  seen.add(url);
+  const title = xmlAttr(show.title?.replace(/\s+/g, ' ').trim() || url);
+  return `${indent}<outline type="rss" text="${title}" title="${title}" xmlUrl="${xmlAttr(url)}"/>`;
+}
+
+function opmlDocument(head: { title: string; created: Date }, body: readonly string[]): string {
+  return [
     '<?xml version="1.0" encoding="UTF-8"?>',
     '<opml version="2.0">',
     '  <head>',
@@ -301,12 +311,11 @@ export function buildOpml(
     `    <dateCreated>${head.created.toUTCString()}</dateCreated>`,
     '  </head>',
     '  <body>',
-    ...lines,
+    ...body,
     '  </body>',
     '</opml>',
     '',
   ].join('\n');
-  return { xml, written: lines.length };
 }
 
 /** The public path of list A: every playlist this site hosts (`app/feeds/playlists.opml`). */
@@ -335,6 +344,84 @@ export function buildPlaylistsOpml(
     playlists.map((p) => ({ url: p.feedUrl, title: p.title })),
     { title: `${head.siteName} playlists`, created: head.created },
   );
+}
+
+/** The public path of list B: every playlist `/playlists` shows (`app/feeds/directory.opml`). */
+export const DIRECTORY_OPML_PATH = '/feeds/directory.opml';
+
+/**
+ * The group of ChadF's publisher feed in list B. Named for what it holds, never for its
+ * curator, as `/playlists` names it (#913). Each playlist of the feed is its own entry
+ * under it, never the publisher feed itself (Chad, 2026-12-16).
+ */
+export const CURATED_GROUP_TITLE = 'Curated music playlists';
+
+/** The group of an app's playlists: `Made on <app>`, as `/playlists` heads it. */
+export function madeOnGroupTitle(app: string): string {
+  return `Made on ${app}`;
+}
+
+/** One group of list B: a source, and its playlists in order. */
+export interface DirectoryGroup {
+  title: string;
+  entries: readonly HostedPlaylistEntry[];
+}
+
+/**
+ * What one read of a curated feed gave: its HTTP status and channel title, or null
+ * when it could not be read at all (a timeout, a refused address, a body past the cap).
+ */
+export type FeedHeadRead = { status: number; title?: string } | null;
+
+/** Statuses that say "ask again later", never something about the feed. */
+const COULD_NOT_ASK = new Set([408, 429]);
+
+/**
+ * What list B does with one curated feed, given its read:
+ *
+ * - **410: the entry drops out** (Chad, 2026-12-16: "A feed that answers 410 drops
+ *   out"). A 410 is the owner saying the feed is gone for good.
+ * - **200: listed, under its channel title** (its address when it has none).
+ * - **Anything else is kept, under its address.** Only a 410 is an answer about the
+ *   feed. A timeout, a 5xx, a 408 or a 429 is an answer about this one read, so the
+ *   entry stays and `degraded` is true: the caller must not keep that file for long,
+ *   or one bad minute of a host becomes a day without its title. Another 4xx (a 404)
+ *   keeps the entry and is not degraded: asking again soon will not change it.
+ */
+export function directoryEntry(url: string, read: FeedHeadRead): { entry: HostedPlaylistEntry | null; degraded: boolean } {
+  if (read && read.status === 410) return { entry: null, degraded: false };
+  if (read && read.status === 200) {
+    const title = read.title?.replace(/\s+/g, ' ').trim();
+    return { entry: { feedUrl: url, title: title || url }, degraded: false };
+  }
+  const transient = !read || read.status >= 500 || COULD_NOT_ASK.has(read.status);
+  return { entry: { feedUrl: url, title: url }, degraded: transient };
+}
+
+/**
+ * List B, `/feeds/directory.opml`: one folder outline per source, in the order given,
+ * each holding its playlists as `<outline type="rss">`. Every group is written, also an
+ * empty one, so a reader sees every source this site lists. A feed address appears once
+ * in the whole file: a repeat in a later group is left out.
+ */
+export function buildDirectoryOpml(
+  groups: readonly DirectoryGroup[],
+  head: { siteName: string; created: Date },
+): { xml: string; written: number } {
+  const seen = new Set<string>();
+  const body: string[] = [];
+  let written = 0;
+  for (const g of groups) {
+    const lines = g.entries
+      .map((e) => feedOutline({ url: e.feedUrl, title: e.title }, '      ', seen))
+      .filter((l): l is string => l !== null);
+    written += lines.length;
+    const name = xmlAttr(g.title.replace(/\s+/g, ' ').trim());
+    body.push(lines.length
+      ? [`    <outline text="${name}" title="${name}">`, ...lines, '    </outline>'].join('\n')
+      : `    <outline text="${name}" title="${name}"/>`);
+  }
+  return { xml: opmlDocument({ title: `${head.siteName} playlist directory`, created: head.created }, body), written };
 }
 
 /**

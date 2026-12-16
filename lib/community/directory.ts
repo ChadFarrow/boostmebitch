@@ -1,0 +1,145 @@
+import { safeFetch } from '../safe-fetch';
+import { readBytesUpTo, readCappedText } from '../capped-body';
+import { serverUserAgent } from '../user-agent';
+import { channelSlice, decodeXmlEntities, extractText, findTags, readAttr } from '../feed-xml';
+import { mapLimit } from '../util';
+import { COMMUNITY_PLAYLIST_APPS, MUSICL_PUBLISHER_URL } from '../curated-playlists';
+import {
+  CURATED_GROUP_TITLE, directoryEntry, madeOnGroupTitle,
+  type DirectoryGroup, type FeedHeadRead, type HostedPlaylistEntry,
+} from '../opml';
+
+// SERVER-ONLY. The outside half of list B (`/feeds/directory.opml`): one group per app in
+// COMMUNITY_PLAYLIST_APPS, then each playlist of ChadF's publisher feed under "Curated
+// music playlists" (Chad, 2026-12-16). The store's own playlists are the route's half:
+// they change on a write, and the write's CDN drop must reach them at once.
+//
+// Each feed is read once, from its own host, through `safeFetch`, and only its head
+// (`FEED_HEAD_BYTES`): the status decides whether it stays (`directoryEntry`: a 410
+// drops out), the channel title names it. No Podcast Index call: the file needs a title and an address, and the
+// feed is the authority for both.
+//
+// THE RESULT IS KEPT PER INSTANCE for 5 minutes (1 minute when a read failed), so the
+// CDN's misses do not each read every feed again. Concurrent requests share one build.
+
+/** How many feeds are read at once. */
+const DIRECTORY_FANOUT = 6;
+/** One feed read: a slow host must not hold the whole file. */
+const FEED_READ_MS = 8_000;
+/**
+ * How much of a playlist feed is read: its channel title sits before the first item, so
+ * the head is enough, and a feed of a thousand songs (several MB) is never read whole.
+ * A bigger read that failed past a cap would mark the file degraded on every build.
+ */
+const FEED_HEAD_BYTES = 256 * 1024;
+/** The publisher feed is read whole (its remoteItems are the list); this is its cap. */
+const PUBLISHER_MAX_BYTES = 4 * 1024 * 1024;
+/**
+ * The most playlists the publisher feed may add. The feed is ChadF's own, but a fan-out
+ * that a feed's length decides must have a bound (docs/claude-reference/read-rules.md).
+ */
+export const MAX_CURATED_ENTRIES = 300;
+
+const MEMO_FRESH_MS = 5 * 60_000;
+const MEMO_DEGRADED_MS = 60_000;
+
+/** The outside groups, and whether any read failed in a way that may pass. */
+export interface OutsideDirectory {
+  groups: DirectoryGroup[];
+  degraded: boolean;
+}
+
+/** One feed's status and channel title, or null when it could not be read at all. */
+async function readFeedHead(url: string): Promise<FeedHeadRead> {
+  try {
+    const res = await safeFetch(url, {
+      headers: { 'User-Agent': serverUserAgent() },
+      signal: AbortSignal.timeout(FEED_READ_MS),
+    });
+    if (res.status !== 200) {
+      await res.body?.cancel().catch(() => {});
+      return { status: res.status };
+    }
+    const { bytes } = await readBytesUpTo(res, FEED_HEAD_BYTES);
+    const head = new TextDecoder().decode(bytes);
+    return { status: 200, title: extractText(channelSlice(head), 'title') };
+  } catch {
+    return null;
+  }
+}
+
+/** The playlist feeds ChadF's publisher feed lists, or null when it could not be read. */
+async function curatedUrls(): Promise<string[] | null> {
+  try {
+    const res = await safeFetch(MUSICL_PUBLISHER_URL, {
+      headers: { 'User-Agent': serverUserAgent() },
+      signal: AbortSignal.timeout(FEED_READ_MS),
+    });
+    if (res.status !== 200) {
+      await res.body?.cancel().catch(() => {});
+      return null;
+    }
+    const xml = await readCappedText(res, PUBLISHER_MAX_BYTES);
+    const urls: string[] = [];
+    // `readAttr`, never a bare regex: an `x-feedUrl` decoy must not win (check:feedxml).
+    for (const { attrs } of findTags(xml, 'podcast:remoteItem', { max: MAX_CURATED_ENTRIES })) {
+      const raw = readAttr(attrs, 'feedUrl');
+      if (raw) urls.push(decodeXmlEntities(raw).trim());
+    }
+    return urls;
+  } catch {
+    return null;
+  }
+}
+
+async function readEntries(urls: readonly string[]): Promise<{ entries: HostedPlaylistEntry[]; degraded: boolean }> {
+  const reads = await mapLimit([...urls], DIRECTORY_FANOUT, (u) => readFeedHead(u));
+  let degraded = false;
+  const entries: HostedPlaylistEntry[] = [];
+  urls.forEach((u, i) => {
+    const r = directoryEntry(u, reads[i] ?? null);
+    if (r.degraded) degraded = true;
+    if (r.entry) entries.push(r.entry);
+  });
+  return { entries, degraded };
+}
+
+async function buildOutside(): Promise<OutsideDirectory> {
+  const groups: DirectoryGroup[] = [];
+  let degraded = false;
+  for (const app of COMMUNITY_PLAYLIST_APPS) {
+    const r = await readEntries(app.urls);
+    degraded ||= r.degraded;
+    groups.push({ title: madeOnGroupTitle(app.name), entries: r.entries });
+  }
+  const curated = await curatedUrls();
+  if (curated === null) {
+    // The publisher feed could not be read: the group is written empty, and the file is
+    // degraded, so it is kept a minute, not an hour.
+    degraded = true;
+    groups.push({ title: CURATED_GROUP_TITLE, entries: [] });
+  } else {
+    const r = await readEntries(curated);
+    degraded ||= r.degraded;
+    groups.push({ title: CURATED_GROUP_TITLE, entries: r.entries });
+  }
+  return { groups, degraded };
+}
+
+let memo: { at: number; value: OutsideDirectory } | null = null;
+let inFlight: Promise<OutsideDirectory> | null = null;
+
+/** The outside groups of list B, from this instance's copy while it is fresh. Never throws. */
+export async function outsideDirectory(): Promise<OutsideDirectory> {
+  const now = Date.now();
+  if (memo && now - memo.at < (memo.value.degraded ? MEMO_DEGRADED_MS : MEMO_FRESH_MS)) return memo.value;
+  if (!inFlight) {
+    inFlight = buildOutside()
+      .then((value) => {
+        memo = { at: Date.now(), value };
+        return value;
+      })
+      .finally(() => { inFlight = null; });
+  }
+  return inFlight;
+}
