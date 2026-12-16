@@ -309,6 +309,34 @@ export function buildOpml(
   return { xml, written: lines.length };
 }
 
+/** The public path of list A: every playlist this site hosts (`app/feeds/playlists.opml`). */
+export const PLAYLISTS_OPML_PATH = '/feeds/playlists.opml';
+
+/** One hosted playlist for list A: its feed address and title. */
+export interface HostedPlaylistEntry {
+  feedUrl: string;
+  title: string;
+}
+
+/**
+ * List A, `/feeds/playlists.opml`: every published playlist of this site, one
+ * `<outline type="rss">` each, in the order given (the route gives newest first).
+ * The head title is `<site> playlists`; the caller names the site, because this
+ * module may not import the brand.
+ *
+ * It is `buildOpml`, so the escaping, the repeat test and the address allowlist are
+ * the export's own. A playlist with no title keeps its feed address as its name.
+ */
+export function buildPlaylistsOpml(
+  playlists: readonly HostedPlaylistEntry[],
+  head: { siteName: string; created: Date },
+): { xml: string; written: number } {
+  return buildOpml(
+    playlists.map((p) => ({ url: p.feedUrl, title: p.title })),
+    { title: `${head.siteName} playlists`, created: head.created },
+  );
+}
+
 /**
  * A value made safe inside a double-quoted XML attribute or a text node.
  *

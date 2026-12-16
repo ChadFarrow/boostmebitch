@@ -41,6 +41,16 @@ export const COMMUNITY_FEED_HEADERS = {
   'Vercel-Cache-Tag': COMMUNITY_FEEDS_CDN_TAG,
 } as const;
 
+/**
+ * The headers of an OPML list's 200 (`/feeds/playlists.opml`): the feed headers with the
+ * OPML content type. The SAME tag, so the drop that every write already runs removes the
+ * list too: a new or deleted playlist changes it, and no write route has to know it exists.
+ */
+export const COMMUNITY_OPML_HEADERS = {
+  ...COMMUNITY_FEED_HEADERS,
+  'content-type': 'text/x-opml; charset=utf-8',
+} as const;
+
 /** The path of the drop route, on the feed origin. */
 export const COMMUNITY_FEEDS_DROP_PATH = '/api/community-feeds/drop';
 
