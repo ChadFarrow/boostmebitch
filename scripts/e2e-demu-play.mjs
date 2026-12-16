@@ -547,14 +547,16 @@ const top9 = JSON.parse(await js(`JSON.stringify((() => {
   const head = document.querySelector('[data-list-count]')?.parentElement;
   const h2 = head?.querySelector('h2')?.getBoundingClientRect();
   const count = document.querySelector('[data-list-count]')?.getBoundingClientRect();
-  const label = document.querySelector('main label');
-  const input = label?.querySelector('input');
-  const span = label?.querySelector('span');
+  // The label names the box by \`htmlFor\` (no longer wraps it: the × beside
+  // the input is a button, components/search-clear.tsx).
+  const input = document.getElementById('new-music-search');
+  const label = input?.labels?.[0];
+  const span = label;
   return {
     firstRowWholeAboveMini: first.getBoundingClientRect().bottom <= mini.top + 0.5,
     countOnWeekLine: !!h2 && !!count && Math.abs(count.top - h2.top) < 2,
     labelHidden: !!span && span.getBoundingClientRect().width <= 1,
-    inputNamed: !!input && label.textContent.includes('Search new music'),
+    inputNamed: !!input && !!label?.textContent.includes('Search new music'),
     overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
   };
 })())`));

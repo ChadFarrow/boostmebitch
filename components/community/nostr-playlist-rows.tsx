@@ -15,7 +15,7 @@
 // - The find box filters the titles and maker names these rows returned (no
 //   relay search, few relays support NIP-50); a pasted naddr link opens it.
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useApp } from '@/lib/store';
@@ -25,6 +25,7 @@ import { isNostrPlaylistRef } from '@/lib/util';
 import { looksLikeSecretKey } from '@/lib/nostr/npub-input';
 import type { ModerationRead, NostrPlaylistRow } from '@/lib/nostr/playlists';
 import { moderationHides } from '@/lib/nostr/playlist-event';
+import { SearchClear, SEARCH_CLEAR_PAD } from '@/components/search-clear';
 
 type Part = { state: 'loading' } | { state: 'done'; rows: NostrPlaylistRow[]; complete: boolean } | { state: 'failed' };
 
@@ -49,6 +50,7 @@ export function NostrPlaylistRows({ onOpen }: { onOpen: (p: Podcast) => void }) 
   const [mod, setMod] = useState<ModerationRead | 'loading'>('loading');
   const [parts, setParts] = useState<Record<Key, Part | null>>({ featured: null, yours: null, follows: null, everyone: null });
   const [find, setFind] = useState('');
+  const findRef = useRef<HTMLInputElement>(null);
   const [reload, setReload] = useState(0);
 
   const set = useCallback((k: Key, p: Part | null) => setParts((cur) => ({ ...cur, [k]: p })), []);
@@ -175,18 +177,23 @@ export function NostrPlaylistRows({ onOpen }: { onOpen: (p: Podcast) => void }) 
       <p className="mt-1 max-w-xl text-xs leading-relaxed text-muted">
         Playlists that live only on Nostr relays. They have no RSS feed.
       </p>
-      <label className="mt-3 block max-w-xl">
-        <span className="sr-only">Find a Nostr playlist, or paste its link</span>
+      {/* Not a <label> round the box, and not type="search": `<SearchClear>` is
+          the one ×, and a label may hold only the control it names. */}
+      <div className="relative mt-3 max-w-xl">
         <input
-          className="input w-full"
-          type="search"
+          ref={findRef}
+          className={`input w-full ${SEARCH_CLEAR_PAD}`}
+          type="text"
+          enterKeyHint="search"
           value={find}
           onChange={(e) => setFind(e.target.value)}
           placeholder="Find, or paste a link"
+          aria-label="Find a Nostr playlist, or paste its link"
           autoComplete="off"
           data-nostr-find
         />
-      </label>
+        <SearchClear value={find} onClear={() => setFind('')} inputRef={findRef} />
+      </div>
       {secret && (
         <p role="alert" className="mt-2 max-w-xl text-xs text-bone/80">
           That is a secret key. Do not paste it anywhere. Nothing was sent.

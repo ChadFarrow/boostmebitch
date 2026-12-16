@@ -418,7 +418,7 @@ if (BRAND_ID !== 'buddy') {
   let maxAttached = 0;
   for (let i = 0; i < 10; i++) {
     await js(`(() => {
-      const el = document.querySelector('input[type="search"]');
+      const el = document.querySelector('[data-gif-search]');
       const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
       set.call(el, 'search ${'x'.repeat(i + 2)}');
       el.dispatchEvent(new Event('input', { bubbles: true }));
@@ -511,7 +511,7 @@ if (BRAND_ID !== 'buddy') {
 
 /** Type into the search box the way React hears it. */
 const typeQuery = (value) => js(`(() => {
-  const el = document.querySelector('input[type="search"]');
+  const el = document.querySelector('[data-gif-search]');
   const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
   window.__typedAt = performance.now();
   set.call(el, ${JSON.stringify(value)});
@@ -621,7 +621,7 @@ if (BRAND_ID !== 'bmb') {
   await closePicker();
   nbStub.slow[''] = 1500;
   await clickButton('/add a gif/i');
-  await until(`!!document.querySelector('input[type="search"]')`, 5000);
+  await until(`!!document.querySelector('[data-gif-search]')`, 5000);
   await typeQuery('a');
   t.ok('one letter typed during the first load: the browse list still arrives', await until(
     `document.querySelectorAll('[data-gif-key]').length > 10`, 4000), await dialogText());
@@ -712,7 +712,7 @@ if (BRAND_ID !== 'bmb') {
   section('2f. Desktop: the cursor is in the search box at once, by mouse and by keyboard');
   await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
   await send('Emulation.setEmulatedMedia', { features: [{ name: 'hover', value: 'hover' }, { name: 'pointer', value: 'fine' }] });
-  const SEARCH_FOCUSED = `document.activeElement?.matches?.('[role="dialog"] input[type="search"]') === true`;
+  const SEARCH_FOCUSED = `document.activeElement?.matches?.('[role="dialog"] [data-gif-search]') === true`;
   const focusedName = () => js(`(() => { const a = document.activeElement;
     return a ? a.tagName.toLowerCase() + (a.getAttribute('type') ? '[' + a.getAttribute('type') + ']' : '') + ' ' + (a.innerText ?? '').trim().slice(0, 20) : null; })()`);
   const KEYS = {
@@ -734,7 +734,7 @@ if (BRAND_ID !== 'bmb') {
       await send('Input.dispatchKeyEvent', { type: 'keyUp', key: ch });
     }
   };
-  const boxValue = () => js(`document.querySelector('[role="dialog"] input[type="search"]')?.value ?? null`);
+  const boxValue = () => js(`document.querySelector('[role="dialog"] [data-gif-search]')?.value ?? null`);
   /** A real mouse click on the first enabled button whose text matches. */
   const mouseClick = async (re) => {
     const at = await js(`(() => {
@@ -835,7 +835,7 @@ if (BRAND_ID !== 'bmb') {
     window.__atClickEnd = [];
     window.addEventListener('click', () => {
       const a = document.activeElement;
-      window.__atClickEnd.push(a?.matches?.('input[type="search"]') ? 'search' : (a?.tagName ?? 'none') + ' ' + (a?.innerText ?? '').trim().slice(0, 20));
+      window.__atClickEnd.push(a?.matches?.('[data-gif-search]') ? 'search' : (a?.tagName ?? 'none') + ' ' + (a?.innerText ?? '').trim().slice(0, 20));
     });
   })()`);
   t.ok('a tap on + Add a GIF opens the picker', await tap(ADD_GIF) && await until(pickerOpen, 5000));

@@ -441,7 +441,7 @@ if (await until(`!!(${playBtn})`, 30000)) {
   await typeSearch('zzqx no such words');
   await wait(300);
   t.ok('a search with no match says so', /No line says/.test(await text('[data-clip-transcript]')));
-  await tap(q('[data-clip-search-clear]'));
+  await tap(q('[data-clip-search] ~ [data-search-clear]'));
   await wait(300);
   t.equal('clearing the search shows every line again', await js(`document.querySelectorAll(${JSON.stringify(cues)}).length`), all);
   // It rolls with playback: a seek far down the episode brings that line into the box.

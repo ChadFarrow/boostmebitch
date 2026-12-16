@@ -10,6 +10,7 @@ Moved word for word from `CLAUDE.md` on 2026-11-29, so the files every session l
 | --- | --- |
 | `<ValueSplitRows>` (`components/value-split-rows.tsx`) for a read-only value split (`<SplitsPreview>` stays separate: it carries live per-leg status) | inlining rows in each surface |
 | `<TransportControls size>` | re-inlining ⏮/play/⏭ |
+| `<SearchClear>` + `SEARCH_CLEAR_PAD` (`components/search-clear.tsx`) for the × of EVERY search or filter box: far right inside the box, 44px wide, shown only with text, focus kept in the box (Chad, 2026-12-16: *"All boxes should have an X to clear them that's in the search box to the far right"*). The box is `type="text"` + `enterKeyHint="search"`, and the button never sits inside a `<label>` (name the box with `htmlFor` or `aria-label`); a test finds a box by its own `data-*` hook, not by `type=search` | a hand-rolled × (three sizes shipped: 24px, 24px, 44px), or `type="search"`, whose browser × sits beside ours (`app/globals.css` hides it anyway) |
 | `<CopyLinkButton url title>` — the caller builds the URL (a live stream shares as `/live/<npub>`); `word` defaults to the ACTION (`SHARE`) and takes the TARGET (`targetWord`) only where two share a cluster | a hand-rolled clipboard write + COPIED flash |
 | `useWalletChange` (`lib/use-wallet-change.ts`; `railPref` is opt-in) | a hand-rolled subscribe/unsubscribe-all effect |
 | `createBoundedCache` (`lib/bounded-cache.ts`; keep separate *instances*) | a hand-rolled module cache — past TTL an entry stopped being *served*, never *deleted* |
