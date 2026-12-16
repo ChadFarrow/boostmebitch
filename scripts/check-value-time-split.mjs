@@ -57,7 +57,7 @@ import {
   inMusicHold, mergeEpisodeContents, musicHoldLeadSec, musicHoldSpans, payableLeg, payableSplit,
   redirectLegs, splitAtPosition, splitSats, splitTrackAndHost, streamAction, boostNoteTrack,
   withFeedMediums, boostSentence, itemFeedGuid, boostAllLines, noteNamesClient, splitsShownAt,
-  trackSharePct,
+  trackSharePct, itemFavoriteMedium, trackFavoriteMedium,
 } from '../lib/util.ts';
 import { replayVectors } from './replay-vectors.mjs';
 
@@ -1309,6 +1309,64 @@ console.log('\nwithFeedMediums — every vector replayed against filling remoteI
 replayVectors({
   vectors: MEDIUM_VECTORS,
   invoke: (which, v) => runMedium(which === 'real' ? realMedium : naiveMedium, v),
+  fail: failHold,
+});
+
+// ── trackFavoriteMedium / itemFavoriteMedium — the medium a NEW heart saves ──
+// The bug (Chad, 2026-11-26, roadmap "Favorites with no medium"): a song
+// hearted from a time-split track list saved no medium when the host wrote none
+// on `remoteItem` (none of 3,461 measured markers has one), so it sat under
+// MEDIUM UNKNOWN and SHUFFLE skipped it. The split already carries the remote
+// feed's own medium (`feedMedium`, above). kind:10333 has no undo, so the other
+// half matters as much: a medium that describes ANOTHER feed (a publisher, a
+// playlist) must never be written onto a track.
+console.log('\ntrackFavoriteMedium — the medium a new track heart saves');
+const FAV_ALBUM = '33d1729a-d124-5880-8f99-5ac4df73de73';
+const FAV_ITEM = 'aa047faf-4872-42a7-93cc-4e9b9712a25c';
+const FAV_PUB = '11111111-2222-4333-8444-555555555555';
+const FAV_MEDIUM_VECTORS = [
+  { label: 'a publisher feed is never an item\'s parent', kind: 'item', args: 'publisher', expect: null },
+  { label: 'a list feed is never an item\'s parent', kind: 'item', args: 'musicL', expect: null },
+  { label: 'any case of a list medium', kind: 'item', args: 'PODCASTL', expect: null },
+  { label: 'music stays music', kind: 'item', args: 'music', expect: 'music', alsoNaive: true },
+  { label: 'podcast stays podcast', kind: 'item', args: 'podcast', expect: 'podcast', alsoNaive: true },
+  { label: 'absent stays absent, never a default', kind: 'item', args: undefined, expect: null, alsoNaive: true },
+  { label: 'no host medium: the remote feed\'s own medium is saved', kind: 'track',
+    args: { remoteItem: { feedGuid: FAV_ALBUM, itemGuid: FAV_ITEM }, feedMedium: 'music' }, expect: 'music' },
+  { label: 'the same when resolution confirmed the same feed', kind: 'track',
+    args: { remoteItem: { feedGuid: FAV_ALBUM, itemGuid: FAV_ITEM }, feedMedium: 'music', parentFeedGuid: FAV_ALBUM }, expect: 'music' },
+  { label: 'after a publisher walk the lookup describes the PUBLISHER: nothing is saved', kind: 'track',
+    args: { remoteItem: { feedGuid: FAV_PUB, itemGuid: FAV_ITEM }, feedMedium: 'publisher', parentFeedGuid: FAV_ALBUM }, expect: null, alsoNaive: true },
+  { label: 'after a publisher walk even a non-publisher lookup is the wrong feed\'s', kind: 'track',
+    args: { remoteItem: { feedGuid: FAV_PUB, itemGuid: FAV_ITEM }, feedMedium: 'music', parentFeedGuid: FAV_ALBUM }, expect: null, alsoNaive: true },
+  { label: 'a host that declared publisher on the track is not saved', kind: 'track',
+    args: { remoteItem: { feedGuid: FAV_PUB, itemGuid: FAV_ITEM, medium: 'publisher' }, parentFeedGuid: FAV_ALBUM }, expect: null },
+  { label: 'an unresolvable parent (null) saves nothing', kind: 'track',
+    args: { remoteItem: { feedGuid: FAV_PUB, itemGuid: FAV_ITEM }, feedMedium: 'music', parentFeedGuid: null }, expect: null, alsoNaive: true },
+  // Must still work: the host's declaration wins, exactly as before.
+  { label: 'the host\'s declaration wins over the lookup', kind: 'track',
+    args: { remoteItem: { feedGuid: FAV_ALBUM, itemGuid: FAV_ITEM, medium: 'music' }, feedMedium: 'podcast' }, expect: 'music', alsoNaive: true },
+  { label: 'no host medium and no lookup: unknown', kind: 'track',
+    args: { remoteItem: { feedGuid: FAV_ALBUM, itemGuid: FAV_ITEM } }, expect: null, alsoNaive: true },
+];
+const realFavMedium = {
+  item: (m) => itemFavoriteMedium(m) ?? null,
+  track: (split) => trackFavoriteMedium(split) ?? null,
+};
+// What the hearts did before: copy the value as it came, and read the host's
+// `remoteItem.medium` only.
+const naiveFavMedium = {
+  item: (m) => m || null,
+  track: (split) => split.remoteItem?.medium ?? null,
+};
+const runFavMedium = (impl, v) => {
+  try { return JSON.stringify(impl[v.kind](v.args)); } catch (e) { return `threw ${e.message}`; }
+};
+for (const v of FAV_MEDIUM_VECTORS) check(v.label, JSON.parse(runFavMedium(realFavMedium, v)), v.expect);
+console.log('\ntrackFavoriteMedium — every vector replayed against the old hearts');
+replayVectors({
+  vectors: FAV_MEDIUM_VECTORS,
+  invoke: (which, v) => runFavMedium(which === 'real' ? realFavMedium : naiveFavMedium, v),
   fail: failHold,
 });
 

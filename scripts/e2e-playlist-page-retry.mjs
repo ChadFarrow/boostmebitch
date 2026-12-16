@@ -2,8 +2,9 @@
 // loaded rows, driven in a real browser against canned `/api/*` answers.
 //
 // THE BUG (full-code review 2026-11-19, components/lists/episode-list.tsx:462).
-// `<EpisodeList>` prefetches a `musicL` playlist's next page once the playing row
-// is within three of the end. That effect bailed only on `loadingMore`, and a
+// `<EpisodeList>` prefetched a `musicL` playlist's next page once the playing row
+// was within three of the end (since 2026-12-10 it loads every page as soon as
+// the list opens, through the same retry gate). That effect bailed only on `loadingMore`, and a
 // FAILED page clears `loadingMore` too, so the effect re-armed on the same render
 // and asked again — a request per round trip, for as long as the route kept
 // failing, against our Podcast Index quota.
@@ -106,7 +107,9 @@ async function openAndPlayLast() {
   page2Asks.length = 0;
   await send('Page.navigate', { url: `${APP}/?podcast=${GUID}` });
   await until(`document.readyState === 'complete'`, 30000);
-  const listed = await until(`document.body.innerText.includes('Track 2')`, 30000);
+  // The ROW, not the body text: after a reload the mini player restores the
+  // last track ("Track 2") before the list has rendered a row.
+  const listed = await until(`[...document.querySelectorAll('ul.divide-y > li')].some((el) => el.textContent.includes('Track 2'))`, 30000);
   const clicked = await js(`(() => {
     const row = [...document.querySelectorAll('ul.divide-y > li')].find((el) => el.textContent.includes('Track 2'));
     if (!row) return false;
