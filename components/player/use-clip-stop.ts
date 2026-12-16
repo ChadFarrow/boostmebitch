@@ -1,0 +1,70 @@
+'use client';
+import { useEffect, type RefObject } from 'react';
+import { useApp, clipHolds } from '@/lib/store';
+
+/**
+ * Stops a listener clip at its end (docs/feeds.md, "Clips"). Listens to the media
+ * elements' own `timeupdate` (about 4 a second), not the 1 Hz store copy, so the pause
+ * lands within a quarter second of `endSec`.
+ *
+ * - At `endSec` it pauses once and marks the clip `ended`. The clip stays set, so the
+ *   resume position keeps its pre-clip value through that pause.
+ * - The next PLAY after the end clears the clip and the episode plays on (Podverse does
+ *   the same): KEEP LISTENING is a plain play.
+ * - A seek well outside the clip (the scrubber, a chapter) clears it: the listener left
+ *   the clip, and a pause later at its old end would be a surprise.
+ */
+export function useClipStop({
+  audio, video, isVideoRef,
+}: {
+  audio: RefObject<HTMLAudioElement | null>;
+  video: RefObject<HTMLVideoElement | null>;
+  isVideoRef: RefObject<boolean>;
+}): void {
+  useEffect(() => {
+    const SLACK = 1.5;
+    // THE CLIP IS ARMED ONLY ONCE THE PLAYHEAD IS INSIDE IT. `playClip` sets the clip
+    // and asks for a seek, and the element keeps firing `timeupdate` at its OLD place
+    // until the seek lands: read as "the listener left the clip", that cleared every
+    // clip of the episode already playing before it started (measured, e2e:clips).
+    // A seek that never lands lets go after WAIT_MS, so a stuck clip cannot hold
+    // the resume place forever.
+    const WAIT_MS = 10_000;
+    let armedKey = '';
+    let waitingKey = '';
+    let waitingSince = 0;
+    const onTime = (e: Event) => {
+      const el = e.target as HTMLMediaElement;
+      if (el !== (isVideoRef.current ? video.current : audio.current)) return;
+      const s = useApp.getState();
+      const clip = s.clip;
+      if (!clip || !clipHolds(clip, s.current?.episode)) return;
+      const key = `${clip.id}:${clip.key}:${clip.startSec}:${clip.endSec}`;
+      const t = el.currentTime;
+      const inside = t >= clip.startSec - SLACK && t <= clip.endSec + SLACK;
+      if (!inside) {
+        if (armedKey === key) { s.setClip(null); return; }
+        if (waitingKey !== key) { waitingKey = key; waitingSince = Date.now(); }
+        else if (Date.now() - waitingSince > WAIT_MS) s.setClip(null);
+        return;
+      }
+      armedKey = key;
+      if (!clip.ended && t >= clip.endSec - 0.05) {
+        el.pause();
+        s.setClip({ ...clip, ended: true });
+        s.setPlaying(false);
+      }
+    };
+    // Media events do not bubble, but a CAPTURE listener on the document sees them, and
+    // it also sees the <video>, which mounts later in a portal.
+    document.addEventListener('timeupdate', onTime, true);
+    // PLAY after the end: the clip is over and the episode plays on.
+    const unsubscribe = useApp.subscribe((s, prev) => {
+      if (s.isPlaying && !prev.isPlaying && s.clip?.ended) s.setClip(null);
+    });
+    return () => {
+      document.removeEventListener('timeupdate', onTime, true);
+      unsubscribe();
+    };
+  }, [audio, video, isVideoRef]);
+}
