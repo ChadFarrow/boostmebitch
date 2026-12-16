@@ -787,6 +787,8 @@ that was not already permitted.**
 | `/api/chapters` | `s-maxage=3600` | `max-age=3600, s-maxage=3600` | Keyed by the URL the feed names; a music show's chapters JSON is a row and an image URL per track, re-fetched on every episode open. |
 | `/api/transcript` | `s-maxage=3600` | `max-age=3600, s-maxage=3600` | Same, and the largest of the per-episode documents. |
 
+`/api/btc-usd` (the dollar figure after a streaming rate, display only) answers `public, s-maxage=300, stale-while-revalidate=600` and keeps its own copy for 5 minutes, so mempool.space hears from each instance at most every 5 minutes; a failure is a `no-store` 503 and the browser shows no figure. See [`streaming.md`](streaming.md).
+
 The one field on a feed that goes stale inside a minute is a live item's status,
 and it is not read from this cache at all: `/api/live-status` polls at
 `max-age=10` and `applyLiveStatuses` patches the rows in place.

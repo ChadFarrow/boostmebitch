@@ -11,6 +11,8 @@ import {
 } from '@/lib/v4v/streaming';
 import { STREAM_AMOUNT_MAX_SATS, STREAM_AMOUNT_MIN_SATS, STREAM_RATE_MAX_PER_MIN } from '@/lib/v4v/stream-ledger';
 import { canSignUnattended } from '@/lib/nostr/signer';
+import { parseRateDraft, streamUsdLabel } from '@/lib/stream-cost';
+import { useBtcUsd } from '@/lib/btc-usd-client';
 import { useApp } from '@/lib/store';
 import { ModalShell } from './modal-shell';
 
@@ -126,40 +128,26 @@ function StreamSwitch({
  * carries the same floor for the same reason.**
  */
 function RateField({
-  value,
+  draft,
   mode,
+  onDraft,
   onCommit,
   onModeChange,
   dimmed = false,
+  disabled = false,
 }: {
-  value: number;
+  draft: string;
   mode: StreamMode;
-  onCommit: (n: number) => void;
+  onDraft: (text: string) => void;
+  onCommit: () => void;
   onModeChange: (m: StreamMode) => void;
   dimmed?: boolean;
+  disabled?: boolean;
 }) {
-  const [draft, setDraft] = useState(String(value));
-  const max = mode === 'track' ? STREAM_AMOUNT_MAX_SATS : STREAM_RATE_MAX_PER_MIN;
-  const min = mode === 'track' ? STREAM_AMOUNT_MIN_SATS : 1;
-
-  // Another surface (the other scope's control, a second wallet-modal open) can
-  // change this underneath us; re-sync when it does. `mode` is a dep because
-  // flipping the unit swaps in an entirely different remembered number.
-  useEffect(() => setDraft(String(value)), [value, mode]);
-
-  function commit() {
-    const n = Number(draft);
-    // An empty or junk field reverts rather than being read as an amount — this
-    // number is paid with no prompt.
-    if (!draft || !Number.isFinite(n) || n < 1) {
-      setDraft(String(value));
-      return;
-    }
-    const clamped = Math.min(max, Math.max(min, Math.floor(n)));
-    setDraft(String(clamped));
-    onCommit(clamped);
-  }
-
+  // The typed text lives in <StreamRate>, not here: the line under the control
+  // and the dollar figure read it as you type. Held here, they read the STORED
+  // number until blur, so the field said 25 over "Streams 10 sats/min" (Chad's
+  // beta screenshot, 2026-12-16).
   return (
     <span className={`inline-flex items-center gap-1.5 ${dimmed ? 'opacity-60' : ''}`}>
       <input
@@ -169,8 +157,9 @@ function RateField({
         aria-label={mode === 'track' ? 'Sats per track' : 'Sats per minute'}
         className="input !py-1 !px-2 !w-20 sm:!w-16 min-h-[44px] sm:min-h-0 text-[16px] sm:text-xs text-right tabular-nums"
         value={draft}
-        onChange={(e) => setDraft(e.target.value.replace(/\D/g, ''))}
-        onBlur={commit}
+        disabled={disabled}
+        onChange={(e) => onDraft(e.target.value.replace(/\D/g, ''))}
+        onBlur={onCommit}
         onKeyDown={(e) => {
           if (e.key === 'Enter') e.currentTarget.blur();
         }}
@@ -180,6 +169,7 @@ function RateField({
         aria-label="Streaming unit"
         className="input !py-1 !pl-2 !pr-6 !w-auto min-h-[44px] sm:min-h-0 text-[16px] sm:text-xs"
         value={mode}
+        disabled={disabled}
         onChange={(e) => onModeChange(e.target.value as StreamMode)}
       >
         <option value="rate">minute</option>
@@ -451,7 +441,9 @@ function StreamReceiptsSwitches({ recheck, tone = 'bolt' }: StreamReceiptsProps)
  *
  * The rate field stays live while the switch is off, on purpose: that is what
  * makes "turning it off didn't lose my number" visible, and it lets a user set
- * a rate before committing to it.
+ * a rate before committing to it. The one exception is a show that FOLLOWS the
+ * default: there the number and unit are the default's, read-only, and store
+ * nothing; the switch gives the show its own setting.
  */
 export function StreamRate({
   podcast,
@@ -511,18 +503,67 @@ export function StreamRate({
   // The number the field shows follows the unit — two separate remembered
   // values, so flipping back and forth never loses either.
   const amount = s.mode === 'track' ? s.amount : rate;
+  const min = s.mode === 'track' ? STREAM_AMOUNT_MIN_SATS : 1;
+  const max = s.mode === 'track' ? STREAM_AMOUNT_MAX_SATS : STREAM_RATE_MAX_PER_MIN;
+
+  // The field's text. Another surface (the other scope's control, a second
+  // wallet-modal open) can change the stored number underneath us; re-sync
+  // when it does. `mode` is a dep because flipping the unit swaps in an
+  // entirely different remembered number.
+  const [draft, setDraft] = useState(String(amount));
+  // `following` too: USE DEFAULT can be pressed with a typed number still in
+  // the field (a tap that does not blur it), and the default's amount can be
+  // the same number, so `amount` alone would not reset the text.
+  useEffect(() => setDraft(String(amount)), [amount, s.mode, following]);
+
+  // What a commit WOULD store, through the same parse and clamp the commit
+  // uses — so the line and the dollar figure say what the blur will write.
+  // Junk or empty text previews the stored number, because that is what a
+  // commit reverts to.
+  const typed = parseRateDraft(draft, min, max);
+  const shown = typed ?? amount;
+
+  function commit() {
+    // Following, the field is the DEFAULT's and read-only: nothing it holds is
+    // this show's. Stored, it would be a per-show rate or amount the engine
+    // pays under a line that says "Follows your default".
+    if (following) {
+      setDraft(String(amount));
+      return;
+    }
+    if (typed === null) {
+      // An empty or junk field reverts rather than being read as an amount —
+      // this number is paid with no prompt.
+      setDraft(String(amount));
+      return;
+    }
+    setDraft(String(typed));
+    if (typed !== amount) setRate(typed);
+  }
+
+  // Closing the dialog with the text still in the field (×, Escape, the
+  // backdrop, Back) unmounts it with no blur. The line said "Streams 25" the
+  // whole time, so keep that promise: store it.
+  const commitRef = useRef(commit);
+  commitRef.current = commit;
+  useEffect(() => () => commitRef.current(), []);
 
   const description = streamRateDescription({
     perShow: !!showKey,
     following,
     on,
     mode: s.mode,
-    rate,
-    amount: s.amount,
+    rate: s.mode === 'rate' ? shown : rate,
+    amount: s.mode === 'track' ? shown : s.amount,
     globalOn: s.globalOn,
     globalRate: s.globalRate,
     showsOn: s.showsOn,
   });
+
+  // The dollar figure after the unit: for the number in the field, in the
+  // field's unit, whatever the switch says — the cost of THIS setting.
+  const usdPerBtc = useBtcUsd(true);
+  const usd = streamUsdLabel(s.mode, shown, usdPerBtc);
 
   // A show that is explicitly OFF looks identical to one that is merely off,
   // yet it is the one state the global switch cannot undo — so it reads as
@@ -551,12 +592,28 @@ export function StreamRate({
         )}
         <StreamSwitch on={on} onChange={setOn} dimmed={following} />
         <RateField
-          value={amount}
+          draft={draft}
           mode={s.mode}
-          onCommit={setRate}
+          onDraft={setDraft}
+          onCommit={commit}
           onModeChange={setMode}
           dimmed={following}
+          // Following, the number and the unit are the DEFAULT's, shown so
+          // the user sees what this show does. Editable, a typed number had
+          // nowhere honest to go: a bare per-show rate hid behind "Follows
+          // your default", and an override pinned the show ON past a later
+          // global OFF from one keystroke. The switch is the way to give a
+          // show its own setting.
+          disabled={following}
         />
+        {usd && (
+          <span
+            className={`text-[11px] text-muted tabular-nums whitespace-nowrap ${following ? 'opacity-60' : ''}`}
+            data-stream-usd
+          >
+            {usd}
+          </span>
+        )}
       </div>
       {s.ephemeral && (
         <p className="text-[11px] text-bolt/80 mt-2">
@@ -645,7 +702,10 @@ export function useStreamPanel(podcast: Podcast | null | undefined, enabled: boo
         <h3 className="font-display text-xl leading-tight break-words">{podcast.title}</h3>
       </div>
       <div className="p-5">
-        <StreamRate podcast={podcast} onDone={close} />
+        {/* Keyed by the show: a dialog that stays open while the show
+            changes remounts, so a typed number is stored to the show it was
+            typed for (the close-flush in <StreamRate> runs on unmount). */}
+        <StreamRate key={streamShowKey(podcast)} podcast={podcast} onDone={close} />
       </div>
     </ModalShell>
   ) : null;
@@ -702,6 +762,19 @@ export function StreamMeter({ className = '' }: { className?: string }) {
   // is always mounted, just translated off-screen, so this component is too.)
   useEffect(() => subscribeStreaming(() => setStatus(streamingStatus())), []);
 
+  // The rate's cost in dollars, after the rate (Castamatic's "= USD 0.6/h").
+  // Asked for only while something streams, so a listener with streaming off
+  // makes no price request.
+  const live = status.active && status.ratePerMin > 0;
+  const usdPerBtc = useBtcUsd(live);
+  const usd = live
+    ? streamUsdLabel(
+        status.mode,
+        status.mode === 'track' ? status.amountPerTrack : status.ratePerMin,
+        usdPerBtc,
+      )
+    : null;
+
   if (!status.active && !status.lastError) return null;
 
   const mins = Math.ceil(status.msUntilSettle / 60_000);
@@ -726,6 +799,7 @@ export function StreamMeter({ className = '' }: { className?: string }) {
             ? `≋ streaming ${amountLabel}`
             : `≋ streaming paused · ${amountLabel}`}
       </span>
+      {usd && <span className="text-muted tabular-nums" data-stream-usd> {usd}</span>}
       {/* Track mode with nothing to pay for. The rate path always accrues, so a
           rising number is its own proof it's working; this mode can sit at zero
           forever on a show with no per-track splits, and silence there reads as
@@ -807,6 +881,11 @@ export function StreamMeter({ className = '' }: { className?: string }) {
 export function StreamPulse() {
   const [s, setS] = useState(streamingStatus);
   useEffect(() => subscribeStreaming(() => setS(streamingStatus())), []);
+  const live = s.active && s.ratePerMin > 0;
+  const usdPerBtc = useBtcUsd(live);
+  const usd = live
+    ? streamUsdLabel(s.mode, s.mode === 'track' ? s.amountPerTrack : s.ratePerMin, usdPerBtc)
+    : null;
 
   // Costs a streaming-off user nothing at all.
   if (!s.active && !s.stopped && !s.lastError) return null;
@@ -834,7 +913,11 @@ export function StreamPulse() {
     <span
       className={`text-[11px] text-bolt shrink-0 tabular-nums ${s.settling ? 'animate-bolt' : ''}`}
       title={
-        `Streaming ${s.ratePerMin} sats/min · ${s.accruedSats} accrued`
+        (s.mode === 'track'
+          ? `Streaming ${s.amountPerTrack.toLocaleString()} sats/track`
+          : `Streaming ${s.ratePerMin} sats/min`)
+        + (usd ? ` ${usd}` : '')
+        + ` · ${s.accruedSats} accrued`
         + (s.currentTrack ? ` · to ${s.currentTrack}` : '')
         + (s.settling ? ' · sending…' : '')
       }
