@@ -265,6 +265,30 @@ async function followingCase(defaultOn) {
   await wait(200);
   t.equal('...typing there changes nothing', [(await view()).field, await showKeys()], ['10', []]);
 }
+// A typed number still in the field when USE DEFAULT is pressed, with no blur
+// (an iOS tap may not blur), then a close with no blur either. Per track, with
+// the DEFAULT also per track at the same amount, so after USE DEFAULT the unit
+// and the number in force are unchanged and nothing else resets the text.
+await setUnit('track');
+await wait(300);
+await typeInto('100');
+await key('Enter', 'Enter', 13);
+await wait(200);
+await closeDialog();
+await js(`localStorage.setItem('bmb:stream_mode', 'track')`);
+await send('Page.navigate', { url: `${APP}/?podcast=${ALBUM_GUID}` });
+await openShowDialog();
+t.equal('the show per track at 100, the default per track at 100', [(await view()).unit, (await view()).field], ['track', '100']);
+await typeInto('500');
+await js(`[...${TOP}.querySelectorAll('button')].find((b) => b.textContent.trim().toUpperCase() === 'USE DEFAULT').click()`);
+await wait(300);
+t.equal('USE DEFAULT pressed with 500 still in the field: the field shows the default\'s 100', (await view()).field, '100');
+await js(`${TOP}.querySelector('button[aria-label="Close"]').click()`);
+t.ok('...the × closes it with no blur', await until(noDialog, 5000));
+t.equal('...and NOTHING is stored for the show: no per-show amount under "Follows your default"', await showKeys(), []);
+await js(`localStorage.removeItem('bmb:stream_mode')`);
+await send('Page.navigate', { url: `${APP}/?podcast=${ALBUM_GUID}` });
+await openShowDialog();
 await followingCase(false);
 await shot('stream-show-following-phone');
 await desktop();

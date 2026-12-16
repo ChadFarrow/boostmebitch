@@ -509,7 +509,10 @@ export function StreamRate({
   // when it does. `mode` is a dep because flipping the unit swaps in an
   // entirely different remembered number.
   const [draft, setDraft] = useState(String(amount));
-  useEffect(() => setDraft(String(amount)), [amount, s.mode]);
+  // `following` too: USE DEFAULT can be pressed with a typed number still in
+  // the field (a tap that does not blur it), and the default's amount can be
+  // the same number, so `amount` alone would not reset the text.
+  useEffect(() => setDraft(String(amount)), [amount, s.mode, following]);
 
   // What a commit WOULD store, through the same parse and clamp the commit
   // uses — so the line and the dollar figure say what the blur will write.
@@ -519,6 +522,13 @@ export function StreamRate({
   const shown = typed ?? amount;
 
   function commit() {
+    // Following, the field is the DEFAULT's and read-only: nothing it holds is
+    // this show's. Stored, it would be a per-show rate or amount the engine
+    // pays under a line that says "Follows your default".
+    if (following) {
+      setDraft(String(amount));
+      return;
+    }
     if (typed === null) {
       // An empty or junk field reverts rather than being read as an amount —
       // this number is paid with no prompt.
