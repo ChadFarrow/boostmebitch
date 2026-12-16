@@ -22,6 +22,7 @@ import type { DemuAlbum } from '@/lib/demu';
 import { newMusicView } from '@/lib/new-music-view';
 import type { Podcast } from '@/lib/types';
 import { EmuIcon } from './icons';
+import { SearchClear, SEARCH_CLEAR_PAD } from '@/components/search-clear';
 
 const NEW_MUSIC_ORIGIN = { path: '/music', label: 'new music' };
 
@@ -40,6 +41,7 @@ function trackLabel(n: number | undefined): string {
 export function NewMusicPage() {
   const [load, setLoad] = useState<Load>({ status: 'loading' });
   const [query, setQuery] = useState(newMusicView.query);
+  const searchRef = useRef<HTMLInputElement>(null);
   const selectPodcast = useApp((s) => s.selectPodcast);
   const setShowOrigin = useApp((s) => s.setShowOrigin);
   const router = useRouter();
@@ -169,17 +171,25 @@ export function NewMusicPage() {
           reason: #864's 13px row text made a row 85px tall, and at 320 x 568
           with the player open the first row then cleared the mini player by
           1px; 12px gaps give it 9. */}
-      <label className="mt-3 sm:mt-6 block max-w-xl">
+      {/* A div, not a <label> round the box: the × (`<SearchClear>`) is a
+          button, and a label may hold only the one control it names. */}
+      <div className="mt-3 sm:mt-6 max-w-xl">
         {/* 12px, not 10: the smallest size here (UI review, 2026-12-08, finding 15). */}
-        <span className="sr-only sm:not-sr-only sm:block text-xs uppercase tracking-[0.18em] text-muted sm:mb-1.5">Search new music</span>
-        <input
-          className="input min-h-11"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="artist, album or single…"
-          enterKeyHint="search"
-        />
-      </label>
+        <label htmlFor="new-music-search" className="sr-only sm:not-sr-only sm:block text-xs uppercase tracking-[0.18em] text-muted sm:mb-1.5">Search new music</label>
+        <div className="relative">
+          <input
+            id="new-music-search"
+            ref={searchRef}
+            type="text"
+            className={`input min-h-11 ${SEARCH_CLEAR_PAD}`}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="artist, album or single…"
+            enterKeyHint="search"
+          />
+          <SearchClear value={query} onClear={() => setQuery('')} inputRef={searchRef} />
+        </div>
+      </div>
 
       {load.status === 'loading' && (
         <p className="text-xs uppercase tracking-widest text-muted mt-4 px-1">loading new music…</p>

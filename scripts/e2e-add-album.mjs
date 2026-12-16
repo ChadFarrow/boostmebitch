@@ -469,10 +469,10 @@ try {
     if (!await A.until(`!!document.querySelector('[data-songs-panel]')`, 30000)) throw new Error('the maker never opened');
     await wait(800); await escape(A);
     await A.js(`([...document.querySelectorAll('main button')].find((x) => x.textContent.trim() === '+ ADD SONGS').click(), 1)`);
-    await A.until(`!!${SHEET}?.querySelector('input[type=search]')`, 10000);
+    await A.until(`!!${SHEET}?.querySelector('[data-add-songs-search]')`, 10000);
   };
   const search = async (term) => {
-    await A.js(`(() => { const i = ${SHEET}.querySelector('input[type=search]'); i.focus(); i.select(); return 1; })()`);
+    await A.js(`(() => { const i = ${SHEET}.querySelector('[data-add-songs-search]'); i.focus(); i.select(); return 1; })()`);
     await A.send('Input.insertText', { text: term });
     await A.until(`document.querySelectorAll('[data-add-album]').length > 0`, 10000);
     await wait(600);
