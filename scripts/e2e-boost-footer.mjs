@@ -12,13 +12,16 @@
 // nor shrink, so the extra button pushed SEND past the edge. A test that only
 // swaps the label passes on the broken footer.
 //
-// WHAT IT PINS, at 320, 360, 390 and 430 wide (mobile: true), with a balance
-// of 123,456,789 sats:
-//   - idle: CANCEL + balance + SEND 100 SAT, SEND 100000 SAT, and "min N sats";
+// WHAT IT PINS, at 320, 360, 390, 414 and 430 wide (mobile: true), with a
+// balance of 123,456,789 sats (WebLN shows none before its first press):
+//   - idle: CANCEL + SEND 100 SAT, SEND 100000 SAT, and "min N sats";
 //   - running: HIDE + CANCEL + balance + SENDING…;
 //   - stopping: HIDE + CANCELLING… + balance + SENDING…;
 //   - done with unsent legs: CLOSE + RETRY N UNSENT;
-//   - retrying: HIDE + CANCEL + RETRYING….
+//   - retrying: HIDE + CANCEL + RETRYING…;
+//   - idle again with a 13,784-sat balance showing: CANCEL + balance + SEND
+//     100 SAT, and from 390 px on ONE line — the wrap is for the states that
+//     cannot fit, never the idle footer (Chad, iPhone, beta, 2026-12-16).
 // In each: no element of the sheet scrolls sideways, the page does not either,
 // every footer control lies inside the footer and the screen, is at least
 // 24×24 (WCAG 2.5.8), and its label sits on ONE line.
@@ -43,7 +46,13 @@ const APP = process.env.APP_URL ?? 'http://127.0.0.1:3000';
 const SHOW = 'fafd2bfc-98ac-5010-9fcb-7403abfd420a'; // Two For Tunestr — node payees only
 const ITEM = 'f7cb78c5-c90b-4ace-a6a3-4b6ef01f9d9b'; // Open Range
 const EPISODE_URL = `${APP}/?podcast=${SHOW}&episode=${encodeURIComponent(ITEM)}`;
-const SIZES = [[320, 568], [360, 740], [390, 844], [430, 932]];
+const SIZES = [[320, 568], [360, 740], [390, 844], [414, 896], [430, 932]];
+// From this width the idle footer — CANCEL, a 5-digit balance, ⚡ SEND 100 SAT —
+// must sit on ONE line. It wrapped at 390 and at Chad's 414 (iPhone, beta,
+// 2026-12-16: "The cancel, your sat balance, and the boost button are all on
+// different lines now"). Below it the wrap is the fallback, and only the
+// on-screen checks apply.
+const ONE_LINE_FROM = 390;
 // The newest "What's new" entry, marked seen, or its dialog (ui-batch) opens
 // over the page and takes the [role="dialog"] this script reads. main has none.
 const WHATS_NEW = new URL('../lib/whats-new.ts', import.meta.url);
@@ -92,7 +101,7 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
     enable: async () => {},
     isEnabled: async () => true,
     getInfo: async () => ({ node: { alias: 'e2e' }, methods: ['getInfo', 'getBalance', 'keysend'] }),
-    getBalance: async () => ({ balance: 123456789 }),
+    getBalance: async () => ({ balance: window.__balance ?? 123456789 }),
     keysend: () => { window.__asked++; return new Promise((_, reject) => window.__pending.push(reject)); },
     sendPayment: async () => { throw new Error('WebLN provider not found'); },
     makeInvoice: async () => { throw new Error('WebLN provider not found'); },
@@ -211,6 +220,36 @@ for (const [width, height] of SIZES) {
   await measure(`${width}px retrying`, 'hide.*cancel.*retrying');
   await js('window.__failAll()');
   await until(`!/retrying/i.test(${FOOTER}?.innerText ?? '')`, 20000);
+
+  // IDLE WITH THE BALANCE SHOWING, which is how a phone with a wallet opens
+  // the sheet. WebLN reads a balance only once `enable()` has run, and that
+  // happened at the press above, so the sheet opened again on this page shows
+  // it. A realistic balance this time: 123,456,789 never fits one line.
+  // The retry's legs go out one after another, so fail each one the wallet
+  // is handed until none is left, then CLOSE.
+  for (let i = 0; i < 60 && (await js(`/retrying/i.test(${FOOTER}?.innerText ?? '')`)); i++) {
+    await js('window.__failAll()');
+    await wait(250);
+  }
+  await press(buttonIn(/^close$/i));
+  t.ok(`${width}px: the sheet closes`, await until(`!(${DIALOG})`, 10000));
+  await js('window.__balance = 13784');
+  t.ok(`${width}px: the sheet opens again`, await openBoost());
+  t.ok(`${width}px: the idle footer shows the balance`, await until(`/13,784/.test(${FOOTER}?.innerText ?? '')`, 15000));
+  await type('100');
+  await measure(`${width}px idle with a balance`, 'cancel.*13,784.*send 100 sat');
+  const tops = JSON.parse(await js(`JSON.stringify([...(${FOOTER}?.querySelectorAll('button, span.tabular-nums') ?? [])]
+    .filter((el) => el.getClientRects().length).map((el) => { const r = el.getBoundingClientRect(); return [el.textContent.trim(), Math.round(r.top + r.height / 2)]; }))`));
+  const oneLine = tops.length === 3 && /^cancel$/i.test(tops[0][0]) && /13,784/.test(tops[1][0])
+    && /^send 100 sats?$/i.test(tops[2][0]) && tops.every(([, y]) => Math.abs(y - tops[0][1]) <= 2);
+  if (width >= ONE_LINE_FROM) {
+    t.ok(`${width}px idle: CANCEL, the balance and SEND share one line`, oneLine, JSON.stringify(tops));
+  } else {
+    console.log(`         ${width}px idle: ${oneLine ? 'one line' : 'wraps (allowed below ' + ONE_LINE_FROM + ' px)'} ${JSON.stringify(tops)}`);
+  }
+  await press(buttonIn(/^cancel$/i));
+  await until(`!(${DIALOG})`, 10000);
+  await js('delete window.__balance');
 }
 await send('Emulation.clearDeviceMetricsOverride');
 
