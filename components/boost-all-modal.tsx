@@ -10,8 +10,9 @@ import type { Event } from 'nostr-tools';
 import { storage } from '@/lib/storage';
 import { activeNostr } from '@/lib/nostr/signer';
 import { useSharePicker } from './boost-modal/use-share-picker';
+import { useWalletFirst } from './boost-modal/use-wallet-first';
 import { loadValueSplits } from '@/lib/podcast-meta';
-import { boostAllLines, boostFeedId, getErrorMessage, railAfterWalletChange, hasValueRecipients, payableValue, playlistBoostContext, redirectLegs, storedBoostLegs, randomId, targetWord } from '@/lib/util';
+import { boostAllLines, boostagramFeedUrl, boostFeedId, getErrorMessage, railAfterWalletChange, hasValueRecipients, payableValue, playlistBoostContext, redirectLegs, storedBoostLegs, randomId, targetWord } from '@/lib/util';
 import { BRAND, noteBrandFor, resolveSenderName } from '@/lib/brand';
 import { COMMUNITY_FEED_ORIGIN, COMMUNITY_FEED_PATH } from '@/lib/curated-playlists';
 import { fireConfetti, playBoostSound, primeBoostSound } from '@/lib/format';
@@ -65,6 +66,7 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
 
   const identity = useApp((s) => s.identity);
   const bumpBoosts = useApp((s) => s.bumpBoosts);
+  const setWalletOpen = useApp((s) => s.setWalletOpen);
   // PER TRACK, so it reads its OWN default ('boostAll'), never the single
   // boost's: this number is multiplied by the track count at send time.
   const [sats, setSats] = useState(() => readAmountDefault('boostAll') ?? 100);
@@ -80,6 +82,8 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
   const msgTooLong = msgOver > 0;
   const [name, setName] = useState('');
   const [rail, setRail] = useState<Rail | null>(null);
+  // No wallet: the wallet modal opens on top, once (see the hook).
+  useWalletFirst();
   // ONE balance read for the whole modal, feeding both this footer's balance and
   // the relay notice under the picker — see <BoostModalBalance>.
   const wallet = useWalletBalance(rail);
@@ -290,7 +294,7 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
         app_version: '0.1.0',
         podcast: podcast.title,
         feedID: boostFeedId(podcast, episode),
-        url: podcast.url,
+        url: boostagramFeedUrl(podcast),
         episode: episode.title,
         itemID: episode.id,
         episode_guid: episode.guid,
@@ -374,7 +378,7 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
           app_version: '0.1.0',
           podcast: podcast.title,
           feedID: boostFeedId(podcast, episode),
-          url: podcast.url,
+          url: boostagramFeedUrl(podcast),
           episode: episode.title,
           itemID: episode.id,
           episode_guid: episode.guid,
@@ -459,7 +463,7 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
       app_version: '0.1.0',
       podcast: podcast.title,
       feedID: boostFeedId(podcast, episode),
-      url: podcast.url,
+      url: boostagramFeedUrl(podcast),
       episode: episode.title,
       itemID: episode.id,
       episode_guid: episode.guid,
@@ -631,10 +635,19 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
 
         <div className="p-5 space-y-4">
 
+          {/* The same control as <BoostModal>'s, for the same reason: the
+              instruction it replaces pointed at "⚡ Connect wallet (top right)",
+              a control in <AppHeader>, which the fullscreen player covers and
+              several routes do not render. `useWalletFirst` has already opened
+              the wallet once; this is the way back after a dismissal. */}
           {!rail && (
-            <div className="text-[11px] text-nostr/80">
-              No wallet connected — connect one with ⚡ Connect wallet (top right).
-            </div>
+            <button
+              type="button"
+              onClick={() => setWalletOpen(true)}
+              className="btn-mini w-full justify-center border-nostr/60 text-nostr hover:border-nostr hover:text-nostr"
+            >
+              ⚡ NO WALLET — CONNECT ONE
+            </button>
           )}
 
           <RailPicker rail={rail} onChange={setRail} />

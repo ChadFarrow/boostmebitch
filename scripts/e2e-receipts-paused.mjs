@@ -319,7 +319,8 @@ if (t.ok('the header offers "Manage Lightning wallet"', await until(`!!(${MANAGE
   await js(`(${MANAGE}).click()`);
   await until(`!!document.querySelector('[role="dialog"]')`, 10000);
   // On a wallet with screens (ui-batch), the streaming settings are one row away.
-  await js(`(() => { const b = [...document.querySelectorAll('[role="dialog"] button')].find((x) => /^streaming/i.test(x.textContent.trim())); b?.click(); return 1; })()`);
+  // The row's text starts with its "≋" mark, so find it by data-wallet-row first.
+  await js(`(() => { const b = document.querySelector('[role="dialog"] [data-wallet-row="streaming"]') ?? [...document.querySelectorAll('[role="dialog"] button')].find((x) => /^≋?\\s*streaming/i.test(x.textContent.trim())); b?.click(); return 1; })()`);
   await wait(800);
   const sw = await js(`(() => { const s = ${RECEIPTS_SWITCH}; return s ? s.getAttribute('aria-checked') : 'absent'; })()`);
   if (sw === 'absent') t.pass('the receipts switch is not drawn (the ui-batch hide, #829)');

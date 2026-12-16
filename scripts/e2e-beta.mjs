@@ -8,6 +8,10 @@
 //
 //   APP_URL=https://beta.boostmebitch.com BETA_EXPECT=on npm run e2e:beta
 //
+//   NEXT_PUBLIC_ALPHA=1 npm run build && npm start    # the alpha site's marker
+//   BETA_EXPECT=alpha npm run e2e:beta
+//   APP_URL=https://alpha.boostmebitch.com BETA_EXPECT=alpha npm run e2e:beta
+//
 // `BETA_EXPECT` has no default on purpose: a script that guessed the mode would
 // pass against the wrong build and prove nothing.
 //
@@ -22,10 +26,13 @@ import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 
 const APP = process.env.APP_URL ?? 'http://localhost:3000';
 const EXPECT = process.env.BETA_EXPECT;
-if (EXPECT !== 'on' && EXPECT !== 'off') {
-  console.error('Set BETA_EXPECT=on or BETA_EXPECT=off, to match the build under test.');
+if (EXPECT !== 'on' && EXPECT !== 'off' && EXPECT !== 'alpha') {
+  console.error('Set BETA_EXPECT=on, BETA_EXPECT=alpha or BETA_EXPECT=off, to match the build under test.');
   process.exit(2);
 }
+// `on` is the beta site, `alpha` the alpha site (docs/ops.md): the same marker
+// with its own word. `off` is every other build.
+const STAGE = EXPECT === 'on' ? 'beta' : EXPECT === 'alpha' ? 'alpha' : null;
 await requireApp(`${APP}/privacy`, `Nothing is serving ${APP}. Start it in another terminal, as the header says.`);
 
 const DOMAIN = 'boostmebitch.com';
@@ -109,7 +116,7 @@ async function sendReport() {
   })()`);
   t.equal('the report modal opens', opened, true);
   if (opened !== true) return null;
-  if (EXPECT === 'on') {
+  if (STAGE) {
     const open = await tagState();
     t.ok('the tag still shows with the modal open', open?.inViewport && open.zIndex > 60, JSON.stringify(open));
   }
@@ -131,8 +138,8 @@ const tag = await tagState();
 const overflow = await js(`document.documentElement.scrollWidth - document.documentElement.clientWidth`);
 t.ok('no sideways scroll', overflow <= 0, `scrollWidth is ${overflow}px over clientWidth`);
 
-if (EXPECT === 'on') {
-  t.equal('the tag says BETA', tag?.text, 'BETA');
+if (STAGE) {
+  t.equal(`the tag says ${STAGE.toUpperCase()}`, tag?.text, STAGE.toUpperCase());
   t.equal('it blocks no touch: pointer-events', tag?.pointerEvents, 'none');
   t.equal('it blocks no touch: a hit test goes through it', tag?.hit, false);
   t.ok('it stays below the iOS status strip', tag?.zIndex < 70, `z-index ${tag?.zIndex}`);
@@ -153,13 +160,13 @@ if (EXPECT === 'on') {
 for (const path of PAGES) {
   await go(path);
   const content = await robots();
-  if (EXPECT === 'on') t.ok(`${path} has noindex`, /noindex/.test(content ?? ''), `robots: ${content}`);
+  if (STAGE) t.ok(`${path} has noindex`, /noindex/.test(content ?? ''), `robots: ${content}`);
   else t.ok(`${path} has no noindex`, !/noindex/.test(content ?? ''), `robots: ${content}`);
 }
 
 await go('/');
 const report = await sendReport();
-t.equal('the report names this site', report?.info?.site, EXPECT === 'on' ? `beta.${DOMAIN}` : DOMAIN);
+t.equal('the report names this site', report?.info?.site, STAGE ? `${STAGE}.${DOMAIN}` : DOMAIN);
 t.equal('no request reached /api/bug-report', reportRequests, []);
 
 console.log(t.fails ? `\nSMOKE FAILED (${t.fails} of ${t.count})` : `\nSMOKE OK (${t.count})`);
