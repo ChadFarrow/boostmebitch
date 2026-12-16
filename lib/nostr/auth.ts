@@ -178,7 +178,7 @@ function finalizeBunkerLogin(adapter: BunkerAdapter): NostrIdentity {
   // nostrconnect://). For restore-on-reload we need a bunker:// pointer,
   // so build one from the underlying signer's BunkerPointer if needed.
   const persistUri = bunkerUriForRestore(adapter);
-  const sessionSaved = saveBunkerSession(persistUri, adapter.clientSkHex);
+  const sessionSaved = saveBunkerSession(persistUri, adapter.clientSkHex, adapter.pubkey);
   activateBunkerSigner(adapter);
   if (adapter.uri.startsWith('nostrconnect://')) {
     // THE PAIRING IS DROPPED ONLY ONCE THE SESSION'S KEY IS ON DISK. The two

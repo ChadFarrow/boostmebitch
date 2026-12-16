@@ -635,6 +635,26 @@ Each attempt keeps `BUNKER_CALL_TIMEOUT_MS`, so the only added behaviour is the
 re-issue, and only on an approval-pending answer; a terminal refusal still
 throws on the first response. Without it, sign-in does not stall — it fails.
 
+**The restore asks `get_public_key` only for a record that does not name the
+user's key (2026-12-16).** A sign-in writes the pubkey the signer answered into
+`bmb:bunker` beside the URI (`saveBunkerSession`), and `restoreBunkerFromStorage`
+then sends `connect` alone: one answer from the signer, not two. On Clave each
+request is a push the phone must wake for, and the reports that asked for this
+(#922, #923) were restores that got no answer in 30 s. The key cannot change
+under one session, and nothing ever compared the restore's answer with the
+identity on the page (`bmb:npub` sets that), so the skip removes no check. A
+record from an earlier build has no pubkey: its first restore asks, then writes
+the answer back, only into the record it asked for, still as it was read, and
+never over a plaintext `clientSk` an older tab wrote meanwhile (`set` would drop
+it before the migration moves it). **The record's key counts only when it is the
+`bmb:npub` key**: a mismatch (a second copy that drifted) is treated as no key,
+so the restore asks, as `restoreLocalSigner` refuses the same mismatch. The
+adapter answers `window.nostr.getPublicKey()` from the same known key, so the
+question does not come back on the first caller instead — which makes it **no
+liveness check**: use `ping`. Pinned by `npm run e2e:bunkeroneanswer`: a
+stand-in signer that never answers `get_public_key` signs in on a reload, and a
+record naming another key asks.
+
 The signatures afterwards fail too, and that half is unchanged: the boost note,
 the favorites publish, the mute publish, each on the first approval, each
 looking like a signer that refused.
