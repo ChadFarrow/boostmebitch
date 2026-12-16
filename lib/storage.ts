@@ -135,7 +135,7 @@ const KEYS = {
   boostsPrefix: 'bmb:boosts',         // sent-boost log, keyed by npub or 'guest'
   profilePrefix: 'bmb:profile4',      // kind:0 metadata, keyed by pubkey (hex). Bumped on each PROFILE_RELAYS expansion — and here, to flush negative-cache entries poisoned by a relay-stall bug — so stale misses don't pin missing profiles for the miss TTL.
   mutedPrefix: 'bmb:muted',           // NIP-51 kind:10000 mute list cache, keyed by npub or 'guest'
-  bunker: 'bmb:bunker',               // NIP-46 bunker session: { uri } — single value (one bunker connection at a time). The client key is sealed in `bmb-keys` (`bunker-sk`); a `clientSk` field here is a pre-2026-12-15 record, migrated on load (lib/nostr/bunker-keys.ts).
+  bunker: 'bmb:bunker',               // NIP-46 bunker session: { uri, pubkey? } — single value (one bunker connection at a time). The client key is sealed in `bmb-keys` (`bunker-sk`); a `clientSk` field here is a pre-2026-12-15 record, migrated on load (lib/nostr/bunker-keys.ts).
   ncPending: 'bmb:nc_pending',        // the nostrconnect:// pairing we are WAITING on: { uri, ts, parked? }. Survives a navigation away, so an app-switch that reloads the tab can resume instead of orphaning the pairing. Ephemeral by TTL. Its client key is sealed in `bmb-keys` (`nc-sk`), as bmb:bunker's is; a `clientSk` field here is legacy, migrated on load.
   railPref: 'bmb:rail_pref',          // user's preferred boost rail; absent = follow pickRail() priority. 'nwc' | 'spark' | 'webln'.
   walletBalancePrefix: 'bmb:wallet_balance', // last-known balance + rail per npub, used to paint the header chip instantly while the SDK / NWC client reconnects on page load
@@ -962,22 +962,33 @@ export const storage = {
    *  that encrypts the DM transport with the bunker is NOT here: it is sealed
    *  in IndexedDB (`lib/nostr/bunker-keys.ts`), because with it a thief talks
    *  to the user's bunker as this app. The URI stays here, synchronous,
-   *  because the restore and the link check key on it before any await. */
+   *  because the restore and the link check key on it before any await.
+   *
+   *  `pubkey` is the user's hex pubkey the signer named when this session was
+   *  made, so the restore asks the signer ONE question (`connect`) instead of
+   *  two (`get_public_key` too): on Clave each one is a push the phone must
+   *  answer. It is only as trusted as `uri` beside it, and nothing compares it
+   *  with `bmb:npub` (the restore never did). A record from before 2026-12-16
+   *  has none; its first restore asks and writes it back. */
   bunker: {
-    get: (): { uri: string } | null => {
+    get: (): { uri: string; pubkey?: string } | null => {
       const raw = safeGet(KEYS.bunker);
       if (!raw) return null;
       try {
         const parsed = JSON.parse(raw);
         if (!parsed || typeof parsed !== 'object') return null;
         if (typeof parsed.uri !== 'string') return null;
-        return { uri: parsed.uri };
+        // A malformed pubkey is no pubkey: the restore then asks the signer.
+        return typeof parsed.pubkey === 'string' && /^[0-9a-f]{64}$/.test(parsed.pubkey)
+          ? { uri: parsed.uri, pubkey: parsed.pubkey }
+          : { uri: parsed.uri };
       } catch {
         return null;
       }
     },
-    set: (v: { uri: string }) =>
-      safeSet(KEYS.bunker, JSON.stringify({ uri: v.uri })),
+    set: (v: { uri: string; pubkey?: string }) =>
+      // Lower case: a signer may answer in upper case, and `get` reads lower only.
+      safeSet(KEYS.bunker, JSON.stringify(v.pubkey ? { uri: v.uri, pubkey: v.pubkey.toLowerCase() } : { uri: v.uri })),
     /** The plaintext `clientSk` of a record a build before 2026-12-15 wrote,
      *  for the migration only. */
     legacyClientSk: (): string | null => {
