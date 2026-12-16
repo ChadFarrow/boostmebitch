@@ -2,6 +2,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, Fragment } from 'react';
 import { centerInScrollBox, fmt, scrollBehavior } from '@/lib/format';
 import type { TranscriptCue } from '@/lib/transcript';
+import { SearchClear, SEARCH_CLEAR_PAD } from '@/components/search-clear';
 
 // Split `text` on case-insensitive occurrences of `query`, wrapping matches in a
 // tinted <mark>. indexOf-based (no regex) so any query — including chars like
@@ -57,6 +58,7 @@ export function TranscriptPanel({
   const boxRef = useRef<HTMLDivElement>(null);
   const activeRef = useRef<HTMLElement>(null);
   const [query, setQuery] = useState('');
+  const searchRef = useRef<HTMLInputElement>(null);
   // Both parents re-render on every `positionSec` tick and pass a fresh
   // `onSeek` each time, so the rows are a memoized child fed a STABLE seek
   // callback. Without that a 1,000-cue transcript re-ran `highlight` and
@@ -123,7 +125,10 @@ export function TranscriptPanel({
       <div className="flex items-center gap-2 mb-2">
         <div className="relative flex-1">
           <input
-            className="input w-full text-xs py-1 pr-8"
+            ref={searchRef}
+            type="text"
+            enterKeyHint="search"
+            className={`input w-full text-xs py-1 ${SEARCH_CLEAR_PAD}`}
             placeholder={`Search ${noun}…`}
             aria-label={`Search ${noun}`}
             value={query}
@@ -132,16 +137,7 @@ export function TranscriptPanel({
               if (e.key === 'Escape') setQuery('');
             }}
           />
-          {query && (
-            <button
-              type="button"
-              onClick={() => setQuery('')}
-              aria-label={`Clear ${noun} search`}
-              className="absolute right-1 top-1/2 -translate-y-1/2 flex h-6 w-6 min-h-6 min-w-6 items-center justify-center rounded-full text-muted hover:bg-line hover:text-bone"
-            >
-              ×
-            </button>
-          )}
+          <SearchClear value={query} onClear={() => setQuery('')} inputRef={searchRef} label={`Clear ${noun} search`} />
         </div>
         {q && (
           <span className="text-[11px] text-muted tabular-nums flex-shrink-0">
