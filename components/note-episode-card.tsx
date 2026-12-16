@@ -191,7 +191,7 @@ export function NoteEpisodeCard({
         />
         <div className="min-w-0 flex-1">
           {/* `min-h-[24px]` is WCAG 2.5.8 and it is here because this control
-              failed it. At `text-[10px]` the line box is 15px, so the button
+              failed it. At `text-[11px]` the line box is 15px, so the button
               looked finished and was 9px short — the violation a review cannot
               see, because nothing about the rendering is wrong. Measured at
               390px under CDP device emulation; a narrow window would have
@@ -205,14 +205,14 @@ export function NoteEpisodeCard({
             <button
               type="button"
               onClick={(e) => { e.stopPropagation(); onOpenShow(); }}
-              className="flex items-center min-h-[24px] text-left text-[10px] tracking-wider uppercase text-muted hover:text-bolt max-w-full"
+              className="flex items-center min-h-[24px] text-left text-[11px] tracking-wider uppercase text-muted hover:text-bolt max-w-full"
               title={podcast.title}
             >
               <span className="truncate">{podcast.title}</span>
             </button>
           ) : podcast.author ? (
             <div
-              className="flex items-center min-h-[24px] text-[10px] tracking-wider uppercase text-muted max-w-full"
+              className="flex items-center min-h-[24px] text-[11px] tracking-wider uppercase text-muted max-w-full"
               title={podcast.author}
             >
               <span className="truncate">{podcast.author}</span>

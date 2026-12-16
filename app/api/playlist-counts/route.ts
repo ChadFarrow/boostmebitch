@@ -9,7 +9,15 @@ import { readPlaylistChannel } from '@/lib/community/channel';
  * The track count of up to `PLAYLIST_COUNT_MAX` playlists in ONE request.
  *
  *   GET /api/playlist-counts?url=<feedUrl>&url=<feedUrl>…
- *     → { counts: { [feedUrl]: number } }
+ *     → { counts: { [feedUrl]: number }, makers: { [feedUrl]: hexPubkey[] } }
+ *
+ * `makers` names, for a feed read from RSS, the keys its `<podcast:txt
+ * purpose="npub">` claims as its maker (`parseFeedMakers`); a feed that names
+ * none has no key. `/playlists` lists a curated feed that names the signed-in
+ * key under "Your music playlists" (Chad, 2026-12-14). It rides on this read
+ * because the route already reads every row's channel, so it costs no request.
+ * Never for a playlist this site hosts: "Your music playlists" reads those from
+ * the store by owner.
  *
  * `/playlists` prints "N tracks" under each row. It used to ask `/api/playlist`
  * once per row, past the last ref, and capped that at 12 rows, because every
@@ -67,10 +75,12 @@ export async function GET(req: Request) {
 
   return withErrorHandling(async () => {
     const counts: Record<string, number> = {};
+    const makers: Record<string, string[]> = {};
     await mapLimit(urls, FEED_FANOUT, async (url) => {
       try {
         const channel = await readPlaylistChannel(url);
         if (channel) counts[url] = channel.refs.length;
+        if (channel?.makers?.length) makers[url] = channel.makers;
       } catch {
         // A store or fetch failure for one feed costs that row its count only.
       }
@@ -79,6 +89,6 @@ export async function GET(req: Request) {
     const headers = !complete
       ? NO_STORE
       : urls.some((u) => communityIdFromFeedUrl(u)) ? COMMUNITY_COUNTS_CACHE : COUNTS_CACHE;
-    return NextResponse.json({ counts }, { headers });
+    return NextResponse.json({ counts, makers }, { headers });
   }, 'playlist count failed');
 }

@@ -16,8 +16,10 @@ import type { Episode } from '@/lib/types';
 export function LiveBadge({ status }: { status: NonNullable<Episode['liveStatus']> }) {
   if (status === 'live') {
     return (
-      <span className="stamp shrink-0 whitespace-nowrap text-nostr border-nostr/60 bg-nostr/10 animate-bolt">
-        ● LIVE
+      // The DOT pulses, never the word: on the whole stamp the pulse took
+      // "LIVE" down to about 1.8:1 at its faint moment (UI review, 2026-12-08).
+      <span className="stamp shrink-0 whitespace-nowrap text-nostr border-nostr/60 bg-nostr/10">
+        <span aria-hidden className="animate-bolt">●</span> LIVE
       </span>
     );
   }
