@@ -497,6 +497,10 @@ export function StreamRate({
     else storage.streaming.setRate(n);
   }
   function setMode(m: StreamMode) {
+    // Same rule as the number: a unit picked while following is this show's
+    // own. A bare per-show unit changed what the engine pays (it reads the
+    // show's unit first) under a line that still said "Follows your default".
+    if (following) storage.streaming.setShowOn(showKey!, s.globalOn);
     if (showKey) storage.streaming.setShowMode(showKey, m);
     else storage.streaming.setMode(m);
   }

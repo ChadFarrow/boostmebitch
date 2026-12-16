@@ -219,12 +219,21 @@ t.equal('...and the blur puts 25 back', (await view()).field, '25');
 await typeInto('99999');
 v = await view();
 t.equal('99999 previews the 10,000 ceiling', [v.line?.match(/Streams ([\d,]+)/)?.[1], v.usd], ['10,000', label('rate', 10000)]);
+const showRate = async () => Object.entries(JSON.parse(await stored())).find(([k]) => /^bmb:stream_rate:/.test(k))?.[1] ?? null;
+// With the focus STILL in the field: no blur runs before the dialog goes, so
+// only the unmount can store what the line promised.
 await typeInto('30');
-await closeDialog();
+t.equal('typed 30, focus still in the field: nothing stored yet', await showRate(), '25');
+await key('Escape', 'Escape', 27);
+t.ok('Escape with the focus in the field closes the dialog', await until(noDialog, 5000));
+t.equal('...and 30 is stored, as the line promised', await showRate(), '30');
 await openShowDialog();
-v = await view();
-t.equal('typed 30 then Escape: the reopened control says 30, as the line promised', v.field, '30');
-t.ok('...and 30 is stored', Object.entries(JSON.parse(await stored())).some(([k, x]) => /^bmb:stream_rate:/.test(k) && x === '30'), await stored());
+t.equal('...and the reopened control says 30', (await view()).field, '30');
+await typeInto('31');
+await js(`history.back()`);
+t.ok('Back with the focus in the field closes the dialog', await until(noDialog, 5000));
+t.equal('...and 31 is stored', await showRate(), '31');
+await openShowDialog();
 
 // ---------------------------------------------------------------------------
 section('5. Following the default: a typed number becomes this show\'s own');
@@ -247,6 +256,25 @@ const s5 = JSON.parse(await stored());
 t.ok('...stored as an override that keeps the default\'s OFF (nothing turned on)',
   Object.entries(s5).some(([k, x]) => /^bmb:stream_on:/.test(k) && x === '0')
   && Object.entries(s5).some(([k, x]) => /^bmb:stream_rate:/.test(k) && x === '40'), JSON.stringify(s5));
+
+section('   ...and a unit picked while following is this show\'s own too');
+await tap(`[...${TOP}.querySelectorAll('button')].find((b) => b.textContent.trim().toUpperCase() === 'USE DEFAULT')`);
+await wait(300);
+t.ok('USE DEFAULT again: following', /Follows your default/.test((await view())?.line ?? ''));
+await setUnit('track');
+await wait(300);
+v = await view();
+console.log(`  ${JSON.stringify(v)}`);
+t.ok('track picked while following: the line no longer claims "Follows your default"', !/Follows your default/.test(v.line ?? ''), v.line);
+const s5b = JSON.parse(await stored());
+t.ok('...it is an override with the default\'s OFF and the unit track',
+  Object.entries(s5b).some(([k, x]) => /^bmb:stream_on:/.test(k) && x === '0')
+  && Object.entries(s5b).some(([k, x]) => /^bmb:stream_mode:/.test(k) && x === 'track'), JSON.stringify(s5b));
+await setUnit('rate');
+await wait(300);
+// USE DEFAULT cleared the 40 with every other show key, so the override
+// starts from the default's number.
+t.equal('back to minute: the default\'s 10, which USE DEFAULT put back', (await view()).field, '10');
 await closeDialog();
 
 // ---------------------------------------------------------------------------
@@ -314,7 +342,7 @@ await wait(2000);
 v = await view();
 console.log(`  ${JSON.stringify(v)}`);
 t.equal('no dollar figure', v.usd, null);
-t.ok('...the rest of the control still works', v.field === '40' && /Never streams/.test(v.line ?? ''), JSON.stringify(v));
+t.ok('...the rest of the control still works (the show inherits the default 25 set in section 6)', v.field === '25' && /Never streams/.test(v.line ?? ''), JSON.stringify(v));
 await send('Fetch.disable');
 await closeDialog();
 
