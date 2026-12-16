@@ -12,6 +12,7 @@
 //  - 205 live rows all reach the file (more than `listPlaylists`' 200), newest first;
 //  - a deleted row is not in it, and a delete made after the first read is gone from the next;
 //  - a title with `&`, quotes and `<` reads back as written;
+//  - each entry carries its row's stored feed GUID as `podcast:guid`;
 //  - the 200 carries the OPML type, a reader `max-age=0` and the feeds' CDN tag;
 //  - another host (`x-forwarded-host`) and any query answer 301 to the bare path on the feed origin.
 //  - list B: the store's rows in the first group, then one group per COMMUNITY_PLAYLIST_APPS
@@ -86,6 +87,9 @@ try {
   check('newest first', order[0] === feedUrl(tricky) && order[1] === feedUrl(ids[COUNT - 1]) && order.at(-1) === feedUrl(ids[0]));
   check('a title with & " < reads back as written',
     ours.find((o) => o.xmlUrl === feedUrl(tricky))?.title === `${MARK} Rock & Roll "Live" <2026>`);
+  const { rows: stored } = await db.query('select id, podcast_guid from community_playlists where id = any($1::uuid[]) and deleted_at is null', [made]);
+  check("every entry carries its row's stored feed GUID",
+    stored.length === COUNT + 1 && stored.every((r) => xml.includes(`xmlUrl="${feedUrl(r.id)}" podcast:guid="${r.podcast_guid}"`)));
   check('every address is a feed on the feed origin', ours.every((o) => o.xmlUrl.startsWith(`${APP}/feeds/playlists/`) && /\/[0-9a-f-]{36}\.xml$/.test(o.xmlUrl)));
 
   // A delete after the read: the next read leaves it out (no CDN in dev; on Vercel the

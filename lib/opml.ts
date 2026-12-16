@@ -269,6 +269,21 @@ export function sortOpmlAnswers<P extends OpmlAnswer>(
 export interface OpmlShow {
   url?: string;
   title?: string;
+  /** The feed's `<podcast:guid>`, when known: written as a `podcast:guid` attribute. */
+  guid?: string;
+}
+
+/** The Podcasting 2.0 namespace. OPML 2.0 lets a file add an attribute only from a declared one. */
+const PODCAST_NS = 'https://podcastindex.org/namespace/1.0';
+
+/**
+ * A feed GUID as a list writes it: lower case (two spellings of one GUID are one GUID,
+ * PC20-Nostr `pc20-playlists.md`), printable ASCII, at most 100 characters. Anything
+ * else is null and the attribute is left out: a reader then knows the feed by its address.
+ */
+export function opmlFeedGuid(guid: string | null | undefined): string | null {
+  const g = (guid ?? '').trim().toLowerCase();
+  return /^[!-~]{1,100}$/.test(g) ? g : null;
 }
 
 /**
@@ -299,13 +314,19 @@ function feedOutline(show: OpmlShow, indent: string, seen: Set<string>): string 
   if (!url || seen.has(url)) return null;
   seen.add(url);
   const title = xmlAttr(show.title?.replace(/\s+/g, ' ').trim() || url);
-  return `${indent}<outline type="rss" text="${title}" title="${title}" xmlUrl="${xmlAttr(url)}"/>`;
+  const guid = opmlFeedGuid(show.guid);
+  return `${indent}<outline type="rss" text="${title}" title="${title}" xmlUrl="${xmlAttr(url)}"${guid ? `${GUID_ATTR}${xmlAttr(guid)}"` : ''}/>`;
 }
 
+/** The GUID attribute's opening. Every `"` in a value is escaped, so only `feedOutline` can write it. */
+const GUID_ATTR = ' podcast:guid="';
+
 function opmlDocument(head: { title: string; created: Date }, body: readonly string[]): string {
+  // The namespace is declared only in a file that uses it, so a favorites export is unchanged.
+  const named = body.some((l) => l.includes(GUID_ATTR));
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
-    '<opml version="2.0">',
+    named ? `<opml version="2.0" xmlns:podcast="${PODCAST_NS}">` : '<opml version="2.0">',
     '  <head>',
     `    <title>${xmlAttr(head.title)}</title>`,
     `    <dateCreated>${head.created.toUTCString()}</dateCreated>`,
@@ -321,10 +342,11 @@ function opmlDocument(head: { title: string; created: Date }, body: readonly str
 /** The public path of list A: every playlist this site hosts (`app/feeds/playlists.opml`). */
 export const PLAYLISTS_OPML_PATH = '/feeds/playlists.opml';
 
-/** One hosted playlist for list A: its feed address and title. */
+/** One playlist of a list: its feed address, its title, and its feed's GUID when known. */
 export interface HostedPlaylistEntry {
   feedUrl: string;
   title: string;
+  guid?: string;
 }
 
 /**
@@ -335,13 +357,15 @@ export interface HostedPlaylistEntry {
  *
  * It is `buildOpml`, so the escaping, the repeat test and the address allowlist are
  * the export's own. A playlist with no title keeps its feed address as its name.
+ * Each outline carries its feed's GUID (`podcast:guid`), so Music Index can match an
+ * entry with the feed, and with its Nostr pointer, without reading the feed.
  */
 export function buildPlaylistsOpml(
   playlists: readonly HostedPlaylistEntry[],
   head: { siteName: string; created: Date },
 ): { xml: string; written: number } {
   return buildOpml(
-    playlists.map((p) => ({ url: p.feedUrl, title: p.title })),
+    playlists.map((p) => ({ url: p.feedUrl, title: p.title, guid: p.guid })),
     { title: `${head.siteName} playlists`, created: head.created },
   );
 }
@@ -369,10 +393,11 @@ export interface DirectoryGroup {
 
 /**
  * One read of a feed's head: its status (and channel title on a 200); `refused` when the
- * address can never be read from here (`safeFetch` refused it: a private or unresolvable
- * host, a non-http scheme, a redirect loop); null when the read failed and may pass.
+ * address can never be read from here (`safeFetch` refused it: a private host, a name
+ * that does not exist, a non-http scheme, a redirect loop); null when the read failed and
+ * may pass (a DNS server that did not answer is one of these).
  */
-export type FeedHeadRead = { status: number; title?: string } | { refused: true } | null;
+export type FeedHeadRead = { status: number; title?: string; guid?: string } | { refused: true } | null;
 
 /**
  * The longest channel title list B writes, in characters. The store caps its own titles
@@ -380,6 +405,16 @@ export type FeedHeadRead = { status: number; title?: string } | { refused: true 
  * the file past Vercel's 4.5 MB response limit.
  */
 export const DIRECTORY_TITLE_MAX = 200;
+
+/**
+ * Did a name lookup fail in a way that may pass? `cause` is the DNS error `safeFetch` keeps
+ * on its "unresolvable host" refusal. ENOTFOUND and ENODATA are answers: there is no such
+ * name. Any other code (EAI_AGAIN, ETIMEOUT, ESERVFAIL) is a DNS server that did not answer.
+ */
+export function dnsMayPass(cause: unknown): boolean {
+  const code = typeof cause === 'object' && cause !== null && 'code' in cause ? (cause as { code: unknown }).code : undefined;
+  return typeof code === 'string' && code !== 'ENOTFOUND' && code !== 'ENODATA';
+}
 
 /** Statuses that say "ask again later", never something about the feed. */
 const COULD_NOT_ASK = new Set([408, 429]);
@@ -397,13 +432,14 @@ const COULD_NOT_ASK = new Set([408, 429]);
  *   and a `refused` address keep the entry and are not degraded: asking again soon
  *   will not change them, and a degraded file is rebuilt every minute.
  * - A title is cut at `DIRECTORY_TITLE_MAX` characters.
+ * - A 200 also gives the channel's GUID, written as `podcast:guid` (`opmlFeedGuid`).
  */
 export function directoryEntry(url: string, read: FeedHeadRead): { entry: HostedPlaylistEntry | null; degraded: boolean } {
   if (read && 'refused' in read) return { entry: { feedUrl: url, title: url }, degraded: false };
   if (read && read.status === 410) return { entry: null, degraded: false };
   if (read && read.status === 200) {
     const title = Array.from(read.title?.replace(/\s+/g, ' ').trim() ?? '').slice(0, DIRECTORY_TITLE_MAX).join('').trim();
-    return { entry: { feedUrl: url, title: title || url }, degraded: false };
+    return { entry: { feedUrl: url, title: title || url, ...(read.guid ? { guid: read.guid } : {}) }, degraded: false };
   }
   const transient = !read || read.status >= 500 || COULD_NOT_ASK.has(read.status);
   return { entry: { feedUrl: url, title: url }, degraded: transient };
@@ -424,7 +460,7 @@ export function buildDirectoryOpml(
   let written = 0;
   for (const g of groups) {
     const lines = g.entries
-      .map((e) => feedOutline({ url: e.feedUrl, title: e.title }, '      ', seen))
+      .map((e) => feedOutline({ url: e.feedUrl, title: e.title, guid: e.guid }, '      ', seen))
       .filter((l): l is string => l !== null);
     written += lines.length;
     const name = xmlAttr(g.title.replace(/\s+/g, ' ').trim());

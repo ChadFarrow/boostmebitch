@@ -5,7 +5,7 @@ import { channelSlice, decodeXmlEntities, extractText, findTags, readAttr } from
 import { mapLimit } from '../util';
 import { COMMUNITY_PLAYLIST_APPS, MUSICL_PUBLISHER_URL } from '../curated-playlists';
 import {
-  CURATED_GROUP_TITLE, directoryEntry, madeOnGroupTitle,
+  CURATED_GROUP_TITLE, directoryEntry, dnsMayPass, madeOnGroupTitle,
   type DirectoryGroup, type FeedHeadRead, type HostedPlaylistEntry,
 } from '../opml';
 
@@ -16,7 +16,7 @@ import {
 //
 // Each feed is read once, from its own host, through `safeFetch`, and only its head
 // (`FEED_HEAD_BYTES`): the status decides whether it stays (`directoryEntry`: a 410
-// drops out), the channel title names it. No Podcast Index call: the file needs a title and an address, and the
+// drops out), the channel title names it, and its `<podcast:guid>` goes on the entry. No Podcast Index call: the file needs a title, a GUID and an address, and the
 // feed is the authority for both.
 //
 // THE RESULT IS KEPT PER INSTANCE for 5 minutes (1 minute when a read failed), so the
@@ -64,10 +64,15 @@ function readTimeout(deadline: number): number | null {
   return left < MIN_READ_MS ? null : Math.min(FEED_READ_MS, left);
 }
 
-/** `safeFetch` refuses an address that can never be read from here with this prefix. */
-const isRefusal = (e: unknown) => e instanceof Error && e.message.startsWith('unsafe fetch url');
+/**
+ * `safeFetch` refuses an address that can never be read from here with this prefix. A
+ * host that did not resolve has it too, but only "no such name" is for good: a DNS server
+ * that did not answer (`dnsMayPass`) is one bad minute, and counted as a refusal it kept a
+ * file of bare addresses on the CDN for an hour.
+ */
+const isRefusal = (e: unknown) => e instanceof Error && e.message.startsWith('unsafe fetch url') && !dnsMayPass(e.cause);
 
-/** One feed's status and channel title; `refused`; or null when the read failed (or was not made). */
+/** One feed's status, channel title and GUID; `refused`; or null when the read failed (or was not made). */
 async function readFeedHead(url: string, deadline: number): Promise<FeedHeadRead> {
   const ms = readTimeout(deadline);
   if (ms === null) return null;
@@ -82,7 +87,8 @@ async function readFeedHead(url: string, deadline: number): Promise<FeedHeadRead
     }
     const { bytes } = await readBytesUpTo(res, FEED_HEAD_BYTES);
     const head = new TextDecoder().decode(bytes);
-    return { status: 200, title: extractText(channelSlice(head), 'title') };
+    const channel = channelSlice(head);
+    return { status: 200, title: extractText(channel, 'title'), guid: extractText(channel, 'podcast:guid') };
   } catch (e) {
     return isRefusal(e) ? { refused: true } : null;
   }

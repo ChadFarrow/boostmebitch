@@ -51,7 +51,7 @@ export async function GET(req: Request) {
         // Always Buddy, the brand of the feed address, as list A and each feed's <generator>.
         {
           title: madeOnGroupTitle(BRANDS.buddy.displayName),
-          entries: rows.map((p) => ({ feedUrl: communityFeedUrl(p.id), title: p.title })),
+          entries: rows.map((p) => ({ feedUrl: communityFeedUrl(p.id), title: p.title, guid: p.podcastGuid })),
         },
         ...outside.groups,
       ],

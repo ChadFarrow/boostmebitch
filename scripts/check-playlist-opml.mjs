@@ -30,7 +30,7 @@ import { readFileSync } from 'node:fs';
 import { parseOpml } from '../lib/feed-xml.ts';
 import {
   buildDirectoryOpml, buildPlaylistsOpml, CURATED_GROUP_TITLE, DIRECTORY_OPML_PATH, DIRECTORY_TITLE_MAX, directoryEntry,
-  madeOnGroupTitle, PLAYLISTS_OPML_PATH,
+  dnsMayPass, madeOnGroupTitle, PLAYLISTS_OPML_PATH,
 } from '../lib/opml.ts';
 import { COMMUNITY_PLAYLIST_APPS } from '../lib/curated-playlists.ts';
 import { importFreeProblems, explainImportFree } from './import-free.mjs';
@@ -68,6 +68,25 @@ const CREATED = new Date('2026-12-16T12:00:00Z');
     && (xml.match(/<outline type="rss" /g) ?? []).length === 3);
   check('builder: OPML 2.0 with a dateCreated', xml.includes('<opml version="2.0">')
     && xml.includes(`<dateCreated>${CREATED.toUTCString()}</dateCreated>`));
+}
+
+// ── The builder: the feed GUID ────────────────────────────────────────────────
+{
+  const G = '5d2f8b61-0c7a-5e93-b4d1-8a6e2f0c9b37';
+  const head = { siteName: 'Boost Me Buddy', created: CREATED };
+  const { xml } = buildPlaylistsOpml([
+    { feedUrl: feed(A), title: 'one', guid: G.toUpperCase() },
+    { feedUrl: feed(B), title: 'two' },
+    { feedUrl: feed(C), title: 'three', guid: 'not a "guid"' },
+  ], head);
+  check('guid: written as podcast:guid, in lower case', xml.includes(`xmlUrl="${feed(A)}" podcast:guid="${G}"/>`), xml);
+  check('guid: an entry with none, or with junk, has no attribute', (xml.match(/podcast:guid=/g) ?? []).length === 1
+    && xml.includes(`xmlUrl="${feed(B)}"/>`) && xml.includes(`xmlUrl="${feed(C)}"/>`));
+  check('guid: its namespace is declared (an undeclared prefix is not well-formed XML)',
+    xml.includes('<opml version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0">'));
+  check('guid: the file still reads back whole', parseOpml(xml)?.length === 3);
+  check('guid: a file with none declares no namespace (the favorites export)',
+    buildPlaylistsOpml([{ feedUrl: feed(A), title: 'one' }], head).xml.includes('<opml version="2.0">'));
 }
 
 // ── The builder: no store, no list is still a valid file ──────────────────────
@@ -113,6 +132,7 @@ const CREATED = new Date('2026-12-16T12:00:00Z');
       body.includes('listPlaylistFeedRows(') && !/listPlaylists\(/.test(src));
     check('route: a 200 carries COMMUNITY_OPML_HEADERS (the CDN copy every write drops)',
       body.includes('headers: COMMUNITY_OPML_HEADERS'));
+    check("route: each entry carries the row's STORED feed GUID", body.includes('guid: p.podcastGuid'));
     check('route: built with buildPlaylistsOpml', body.includes('buildPlaylistsOpml('));
   }
 }
@@ -189,6 +209,26 @@ const CREATED = new Date('2026-12-16T12:00:00Z');
   }
 }
 
+// ── List B: the feed GUID, and a DNS server that did not answer ───────────────
+{
+  const U = 'https://example.com/p.xml';
+  const G = '5d2f8b61-0c7a-5e93-b4d1-8a6e2f0c9b37';
+  const e = directoryEntry(U, { status: 200, title: 'T', guid: G.toUpperCase() }).entry;
+  const { xml } = buildDirectoryOpml([{ title: 'Made on X', entries: [e] }], { siteName: 'Boost Me Buddy', created: CREATED });
+  check("directory: an entry carries its feed's GUID, lower case, with the namespace declared",
+    xml.includes(`xmlUrl="${U}" podcast:guid="${G}"/>`) && xml.includes('xmlns:podcast='), xml);
+  const title = directoryEntry(U, { status: 200, title: 'x" podcast:guid="y' }).entry;
+  const trick = buildDirectoryOpml([{ title: 'Made on X', entries: [title] }], { siteName: 'B', created: CREATED }).xml;
+  check('directory: a title cannot write the attribute', !trick.includes(' podcast:guid="') && !trick.includes('xmlns:podcast='));
+  const codes = ['EAI_AGAIN', 'ETIMEOUT', 'ESERVFAIL', 'ENOTFOUND', 'ENODATA'].map((code) => dnsMayPass(Object.assign(new Error('dns'), { code })));
+  check('dns: a server that did not answer may pass; "no such name" may not',
+    JSON.stringify(codes) === JSON.stringify([true, true, true, false, false]), JSON.stringify(codes));
+  check('dns: a refusal with no DNS cause (a private host) may not pass', !dnsMayPass(undefined) && !dnsMayPass(new Error('x')));
+  const guard = readFileSync('lib/safe-fetch.ts', 'utf8');
+  check('dns: safeFetch keeps the DNS error as the cause of its refusal',
+    /\(unresolvable host\): \$\{host\}`, \{ cause: e \}\)/.test(guard));
+}
+
 // ── List B: the route and the outside reads, a source scan ────────────────────
 {
   const routePath = `app${DIRECTORY_OPML_PATH}/route.ts`;
@@ -208,6 +248,7 @@ const CREATED = new Date('2026-12-16T12:00:00Z');
     check('directory route: any query answers 301 to the bare path',
       /new URL\(req\.url\)\.search !== ''/.test(body)
       && /NextResponse\.redirect\(`\$\{COMMUNITY_FEED_ORIGIN\}\$\{here\.pathname\}`, 301\)/.test(body));
+    check("directory route: each hosted entry carries the row's stored GUID", body.includes('guid: p.podcastGuid'));
     check("directory route: the store half is list A's full read", body.includes('listPlaylistFeedRows(') && !/listPlaylists\(/.test(src));
     check('directory route: the hosted group comes first, then the outside groups',
       at('madeOnGroupTitle(BRANDS.buddy.displayName)') > 0 && at('madeOnGroupTitle(BRANDS.buddy.displayName)') < at('...outside.groups'));
@@ -230,6 +271,8 @@ const CREATED = new Date('2026-12-16T12:00:00Z');
     budget > 0 && maxDur > 0 && budget + 10_000 <= maxDur);
   check('outside: every read takes its timeout from the budget', (dir.match(/readTimeout\(deadline\)/g) ?? []).length === 2
     && !/AbortSignal\.timeout\(FEED_READ_MS\)/.test(dir));
+  check('outside: a DNS failure that may pass is not a refusal', /startsWith\('unsafe fetch url'\) && !dnsMayPass\(e\.cause\)/.test(dir));
+  check("outside: the GUID is the feed's own, read off its channel", dir.includes("guid: extractText(channel, 'podcast:guid')"));
   check('outside: a safeFetch refusal is `refused`, not a failed read', /isRefusal\(e\) \? \{ refused: true \} : null/.test(dir));
   check('the apps the file groups are the ones /playlists groups', COMMUNITY_PLAYLIST_APPS.length >= 2
     && COMMUNITY_PLAYLIST_APPS.every((a) => madeOnGroupTitle(a.name) === `Made on ${a.name}`));
