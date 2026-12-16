@@ -376,8 +376,9 @@ export function useMediaSession({
     // then the logo. A 429, a 408 or a thrown fetch records nothing: those say
     // nothing about the picture, and a working cover must not be demoted by
     // our own rate limit. It is a `fetch`, not an `Image`, because only a
-    // fetch shows the status; the service worker passes a status through and
-    // rethrows a network failure (app/sw.js). The probe is our own origin's
+    // fetch shows the status. The service worker leaves a non-navigation
+    // /api/ request alone (`cacheable`, app/sw.js), so the probe sees the
+    // route's own answer, or a rejection offline. The probe is our own origin's
     // /api/art copy (tens of KB), never the enclosure's host, and a picture
     // with a verdict is not probed again. So the logo is now also the step
     // after pictures that were all refused.

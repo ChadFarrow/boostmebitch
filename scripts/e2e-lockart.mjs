@@ -187,9 +187,9 @@ page.on(async (m) => {
 await send('Page.enable');
 await send('Runtime.enable');
 await send('Network.enable');
-// Past the service worker (a production build registers one), so every
-// /api/* request reaches the stubs above. The worker passes an HTTP status
-// through unchanged, so the page sees the same answers through it.
+// Past the service worker (a production build registers one). It leaves a
+// non-navigation /api/ request alone anyway (`cacheable`, app/sw.js); the
+// bypass only makes sure every /api/* request reaches the stubs above.
 await send('Network.setBypassServiceWorker', { bypass: true });
 
 /** What the OS holds now: the title and every artwork entry. */
