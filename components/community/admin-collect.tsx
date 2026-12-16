@@ -48,6 +48,16 @@ const STATE_TEXT: Partial<Record<CollectFind['state'], string>> = {
   declined: 'Hidden by you',
 };
 
+/** "3 playlists found: 1 shown, 1 waiting for you, 1 hidden." Rows no source names now are counted apart. */
+function countLine(finds: readonly CollectFind[]): string {
+  const live = finds.filter((f) => !f.orphan);
+  const n = (p: (f: CollectFind) => boolean) => live.filter(p).length;
+  const orphans = finds.length - live.length;
+  return `${plural(live.length, 'playlist', 'playlists')} found: ${n((f) => f.state === 'show')} shown, `
+    + `${n((f) => NEEDS_YOU.has(f.state))} waiting for you, ${n((f) => f.state === 'declined')} hidden.`
+    + (orphans ? ` ${plural(orphans, 'hidden feed', 'hidden feeds')} no source names now.` : '');
+}
+
 const stateText = (f: CollectFind) => (f.orphan ? 'No source names it now. Hidden by you' : STATE_TEXT[f.state]);
 const NEEDS_YOU: ReadonlySet<CollectFind['state']> = new Set(['pending', 'contested']);
 
@@ -100,10 +110,10 @@ export function AdminCollect() {
       if (list) setLoaded({ pubkey: pk, load: { s: 'ok', list } });
       else if (r.status === 403) setLoaded({ pubkey: pk, load: { s: 'forbidden' } });
       else if (r.status === 404) setSaveError('That feed is not on the found list now. Press LOAD AGAIN.');
-      else if (r.status === 503) setSaveError('No database is set up here, so the word was not saved.');
-      else setSaveError('Could not save the word. Nothing changed.');
+      else if (r.status === 503) setSaveError('No database is set up here, so your choice was not saved.');
+      else setSaveError('Could not save your choice. Nothing changed.');
     } catch (e) {
-      setSaveError(signError(e, 'Could not save the word. Nothing changed.'));
+      setSaveError(signError(e, 'Could not save your choice. Nothing changed.'));
     } finally {
       setSaving(null);
     }
@@ -132,15 +142,16 @@ export function AdminCollect() {
       {load.s === 'ok' && (
         <>
           <p className="mt-3 text-sm text-muted" role="status" data-testid="admin-collect-count">
-            {plural(load.list.finds.length, 'playlist', 'playlists')} found:{' '}
-            {load.list.finds.filter((f) => f.state === 'show').length} shown,{' '}
-            {load.list.finds.filter((f) => NEEDS_YOU.has(f.state)).length} waiting for you.
+            {countLine(load.list.finds)}
           </p>
           {load.list.degraded && (
             <p className="mt-2 text-sm text-bone/80" role="status">A source did not answer, so this list may be short.</p>
           )}
           {!load.list.store && (
-            <p className="mt-2 text-sm text-bone/80" role="status">No database is set up here, so a word cannot be saved.</p>
+            <p className="mt-2 text-sm text-bone/80" role="status">No database is set up here, so a choice cannot be saved.</p>
+          )}
+          {saving !== null && (
+            <p className="mt-2 text-sm text-muted" role="status" data-testid="admin-collect-saving">Saving… Your signer may ask first.</p>
           )}
           {saveError && (
             <div className="mt-2 flex flex-wrap items-center gap-3">

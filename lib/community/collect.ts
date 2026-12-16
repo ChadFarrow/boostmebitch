@@ -12,8 +12,8 @@ import { PLAYLIST_FEED_MAX_BYTES, PLAYLIST_FEED_TIMEOUT_MS, readPlaylistFeed, re
 import { communityStoreConfigured, findPlaylistByGuid } from './store';
 import { readCollectDecisions, type CollectDecisionRow } from './collect-decisions';
 import {
-  COLLECT_APP_LISTS, anyCollectOn, capCandidates, collectState, collectSwitches, contestedGuids, isOwnFeedUrl,
-  podpingCandidates, pointerSourceApp,
+  COLLECT_APP_LISTS, COLLECT_CAPS, anyCollectOn, capCandidates, collectOrder, collectState, collectSwitches, contestedGuids,
+  isOwnFeedUrl, plainTitle, podpingCandidates, pointerSourceApp, saneCreatedAt,
   type CollectCandidate, type CollectDecision, type CollectFeedAnswer, type CollectPointerTrust,
   type CollectSource, type CollectState, type CollectSwitches, type PodpingRowLike,
 } from './collect-rules';
@@ -33,13 +33,16 @@ import {
 // relays are fixed addresses, and an app's list is read through `safeFetch` too.
 //
 // BOUNDED. A pointer can name any URL, and anyone can publish thousands: candidates are
-// deduplicated and capped per host, per signer and in all BEFORE any read
-// (`capCandidates`), the reads run `COLLECT_FANOUT` at a time, and a whole run stops
-// starting reads at `RUN_BUDGET_MS`. A verdict is kept `VERDICT_MS` per instance.
+// deduplicated and capped per host, per signer, per source and in all BEFORE any read
+// (`capCandidates`, `COLLECT_CAPS`), in `collectOrder` (an admin's yes first, so a flood
+// cannot evict it), the reads run `COLLECT_FANOUT` at a time, and a whole run stops
+// starting reads at `RUN_BUDGET_MS`. A verdict is kept `VERDICT_MS` per instance (the
+// store's GUID answer with it: a GUID our store gains later refuses the feed within that).
+// A signed time outside the clock (`saneCreatedAt`) drops its own event only.
 //
 // DEGRADED means "what is missing may pass": a source that did not answer, a relay whose
-// window was full or whose delete read did not finish, a read the budget did not reach,
-// a store lookup that failed, or a throw. A failed store lookup is never a pass: the
+// window was full or whose delete read did not finish, a cap that dropped a candidate, a
+// read the budget did not reach, a store lookup that failed, or a throw. A failed store lookup is never a pass: the
 // feed is `unreadable` (lib/playlist-trust.ts's own lookup fails open, so this module
 // asks the store itself, before the trust rule). Nothing here throws to a caller.
 //
@@ -67,8 +70,6 @@ const RELAY_LIMITS: ReqLimits = { waitMs: 8_000, maxEvents: 1_000, maxBytes: 4 *
 /** Events asked of one relay per kind. */
 const RELAY_ASK = 1_000;
 
-/** Candidates read per run, and per host and per signer. */
-const CAPS = { total: 150, perHost: 20, perKey: 10 } as const;
 /** Entries one app list may name. */
 const LIST_MAX_ENTRIES = 300;
 /** Podping finds kept per run. */
@@ -141,8 +142,7 @@ async function readAppList(list: { app: string; url: string }, foundAt: string):
     const out: CollectCandidate[] = [];
     const add = (raw: string | undefined, title: string | undefined) => {
       if (!raw || out.length >= LIST_MAX_ENTRIES) return;
-      const t = title ? decodeXmlEntities(title).trim().slice(0, 200) : '';
-      out.push({ feedUrl: decodeXmlEntities(raw).trim(), source: 'list', sourceApp: list.app, foundAt, title: t || null });
+      out.push({ feedUrl: decodeXmlEntities(raw).trim(), source: 'list', sourceApp: list.app, foundAt, title: plainTitle(title ? decodeXmlEntities(title) : null) });
     };
     // OPML: every outline with an xmlUrl. `readAttr`, never a bare regex (check:feedxml).
     for (const { attrs } of findTags(xml, 'outline', { max: LIST_MAX_ENTRIES })) {
@@ -176,9 +176,12 @@ async function readPointers(relays: readonly string[]): Promise<{ cands: Collect
     || (r.lists.events.length > 0 && (!r.deletes.eose || r.deletes.events.length >= RELAY_ASK)));
   const events = new Map<string, (typeof runs)[number]['lists']['events'][number]>();
   const kind5s = new Map<string, (typeof runs)[number]['deletes']['events'][number]>();
+  // A signed `created_at` is any number its signer likes: one far outside the clock would
+  // throw in `toISOString`, or win every newest-wins compare. It costs only its own event.
+  const nowMs = Date.now();
   for (const r of runs) {
-    for (const e of r.lists.events) events.set(e.id, e);
-    for (const e of r.deletes.events) kind5s.set(e.id, e);
+    for (const e of r.lists.events) if (saneCreatedAt(e.created_at, nowMs)) events.set(e.id, e);
+    for (const e of r.deletes.events) if (saneCreatedAt(e.created_at, nowMs)) kind5s.set(e.id, e);
   }
   const deletes = [...kind5s.values()];
   const out: CollectCandidate[] = [];
@@ -191,7 +194,7 @@ async function readPointers(relays: readonly string[]): Promise<{ cands: Collect
       source: 'pointer',
       sourceApp: pointerSourceApp(ev.tags),
       foundAt: new Date(ev.created_at * 1000).toISOString(),
-      title: c.title.slice(0, 200) || null,
+      title: plainTitle(c.title),
       pubkey: ev.pubkey,
       feedGuid: c.feedGuid,
     });
@@ -303,14 +306,16 @@ export async function collectScan(config: CollectConfig, decisions: readonly Col
   // A podping find with a yes stays a candidate after it leaves the viewer's window.
   const approved: CollectCandidate[] = s.podping
     ? decisions.filter((d) => d.source === 'podping' && d.decision === 'yes').map((d) => ({
-      feedUrl: d.feedUrl, source: 'podping', sourceApp: 'podping', foundAt: d.foundAt ?? d.decidedAt, title: d.title || null,
+      feedUrl: d.feedUrl, source: 'podping', sourceApp: 'podping', foundAt: d.foundAt ?? d.decidedAt, title: plainTitle(d.title),
     }))
     : [];
-  const candidates = capCandidates(
-    [...lists.flatMap((l) => l ?? []), ...(pointers ?? []), ...approved, ...(podpings ?? [])],
-    CAPS,
+  const { kept: candidates, capped } = capCandidates(
+    collectOrder({ approved, lists: lists.flatMap((l) => l ?? []), pointers: pointers ?? [], podpings: podpings ?? [] }),
+    COLLECT_CAPS,
     excluded,
   );
+  // A capped find may be a real one: the answer must say it may be short.
+  if (capped > 0) degraded = true;
   const checked = await mapLimit(candidates, COLLECT_FANOUT, async (c) => {
     if (deadline - Date.now() < PLAYLIST_FEED_TIMEOUT_MS + 1_000) return null;
     try {

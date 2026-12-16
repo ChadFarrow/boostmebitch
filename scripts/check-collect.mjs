@@ -14,7 +14,8 @@
 
 import { readFileSync } from 'node:fs';
 import {
-  COLLECT_APP_LISTS, COLLECT_DECISIONS_SCHEMA, anyCollectOn, capCandidates, collectState, collectSwitches,
+  COLLECT_APP_LISTS, COLLECT_CAPS, COLLECT_DECISIONS_SCHEMA, anyCollectOn, capCandidates, collectOrder, collectState, collectSwitches,
+  plainTitle, saneCreatedAt, saneTime,
   collectableUrl, contestedGuids, isOwnFeedUrl, podpingCandidates, pointerSourceApp,
 } from '../lib/community/collect-rules.ts';
 import { classifyPlaylist, newestVersions, playlistDeleted, pointerTrust } from '../lib/playlist-pointer.ts';
@@ -79,17 +80,51 @@ eq('an admin no hides a trusted pointer', pt('trusted', { decision: 'no' }), 'de
 
 console.log('capCandidates: before any read');
 const c = (feedUrl, extra = {}) => ({ feedUrl, source: 'list', sourceApp: 'a', foundAt: '2026-12-16T00:00:00.000Z', title: null, ...extra });
-const caps = { total: 5, perHost: 2, perKey: 2 };
+const caps = { total: 5, perHost: 2, perKey: 2, perSource: { list: 5, pointer: 5, podping: 5 } };
+const capKept = (...a) => capCandidates(...a).kept;
 const none = () => false;
-eq('http, junk and long URLs are dropped', capCandidates([c('http://a.example/f'), c('not a url'), c(`https://a.example/${'x'.repeat(2100)}`), c('https://a.example/ok')], caps, none).map((x) => x.feedUrl), ['https://a.example/ok']);
-eq('a repeated URL is read once', capCandidates([c('https://a.example/1'), c('https://a.example/1')], caps, none).length, 1);
-eq('an excluded URL is dropped', capCandidates([c('https://a.example/1'), c('https://b.example/2')], caps, (u) => u.includes('a.example')).map((x) => x.feedUrl), ['https://b.example/2']);
-eq('at most perHost per host, case-blind', capCandidates([c('https://A.example/1'), c('https://a.example/2'), c('https://a.example/3'), c('https://b.example/1')], caps, none).map((x) => x.feedUrl), ['https://A.example/1', 'https://a.example/2', 'https://b.example/1']);
-eq('at most total in all', capCandidates(['a', 'b', 'c', 'd', 'e', 'f', 'g'].map((h) => c(`https://${h}.example/f`)), caps, none).length, 5);
+eq('http, junk and long URLs are dropped', capKept([c('http://a.example/f'), c('not a url'), c(`https://a.example/${'x'.repeat(2100)}`), c('https://a.example/ok')], caps, none).map((x) => x.feedUrl), ['https://a.example/ok']);
+eq('a repeated URL is read once', capKept([c('https://a.example/1'), c('https://a.example/1')], caps, none).length, 1);
+eq('an excluded URL is dropped', capKept([c('https://a.example/1'), c('https://b.example/2')], caps, (u) => u.includes('a.example')).map((x) => x.feedUrl), ['https://b.example/2']);
+eq('at most perHost per host, case-blind', capKept([c('https://A.example/1'), c('https://a.example/2'), c('https://a.example/3'), c('https://b.example/1')], caps, none).map((x) => x.feedUrl), ['https://A.example/1', 'https://a.example/2', 'https://b.example/1']);
+eq('at most total in all', capKept(['a', 'b', 'c', 'd', 'e', 'f', 'g'].map((h) => c(`https://${h}.example/f`)), caps, none).length, 5);
 const k = (feedUrl, pubkey) => c(feedUrl, { source: 'pointer', pubkey });
-eq('at most perKey per signer', capCandidates([k('https://a.example/1', 'x'), k('https://b.example/1', 'x'), k('https://c.example/1', 'x'), k('https://d.example/1', 'y')], caps, none).map((x) => x.feedUrl), ['https://a.example/1', 'https://b.example/1', 'https://d.example/1']);
-eq("a stranger's pointer to a feed does not take the maker's place", capCandidates([k('https://a.example/1', 'stranger'), k('https://a.example/1', 'maker')], caps, none).map((x) => x.pubkey), ['stranger', 'maker']);
-eq('one signer pointing twice at one feed is read once', capCandidates([k('https://a.example/1', 'x'), k('https://a.example/1', 'x')], caps, none).length, 1);
+eq('at most perKey per signer', capKept([k('https://a.example/1', 'x'), k('https://b.example/1', 'x'), k('https://c.example/1', 'x'), k('https://d.example/1', 'y')], caps, none).map((x) => x.feedUrl), ['https://a.example/1', 'https://b.example/1', 'https://d.example/1']);
+eq("a stranger's pointer to a feed does not take the maker's place", capKept([k('https://a.example/1', 'stranger'), k('https://a.example/1', 'maker')], caps, none).map((x) => x.pubkey), ['stranger', 'maker']);
+eq('one signer pointing twice at one feed is read once', capKept([k('https://a.example/1', 'x'), k('https://a.example/1', 'x')], caps, none).length, 1);
+eq('at most perSource per source', capKept([c('https://a.example/1'), c('https://b.example/1'), c('https://c.example/1', { source: 'podping' })], { ...caps, perSource: { list: 1, pointer: 5, podping: 5 } }, none).map((x) => x.feedUrl), ['https://a.example/1', 'https://c.example/1']);
+eq('capped counts what a cap dropped, not a repeat, a bad URL or an excluded one',
+  capCandidates([c('https://a.example/1'), c('https://a.example/1'), c('http://x.example/1'), c('https://ex.example/1'), c('https://a.example/2'), c('https://a.example/3')], caps, (u) => u.includes('ex.example')).capped, 1);
+eq('a full run counts the rest as capped', capCandidates(['a', 'b', 'c', 'd', 'e', 'f', 'g'].map((h) => c(`https://${h}.example/f`)), caps, none).capped, 2);
+
+console.log('collectOrder and COLLECT_CAPS: a flood cannot evict what an admin said yes to');
+{
+  const flood = Array.from({ length: 300 }, (_, i) => c(`https://h${i}.example/p.xml`, { source: 'pointer', pubkey: `key${i}` }));
+  const approved = [c('https://yes.example/a.xml', { source: 'podping' })];
+  const lists = [c('https://app.example/l.xml')];
+  const newPodpings = Array.from({ length: 5 }, (_, i) => c(`https://pp${i}.example/f.xml`, { source: 'podping' }));
+  const order = collectOrder({ approved, lists, pointers: flood, podpings: newPodpings });
+  eq('the order is approved, lists, pointers, podpings', [order[0].feedUrl, order[1].feedUrl, order[2].source, order.at(-1).source], ['https://yes.example/a.xml', 'https://app.example/l.xml', 'pointer', 'podping']);
+  const { kept, capped } = capCandidates(order, COLLECT_CAPS, none);
+  eq('300 pointers from 300 keys keep the approved find, the list and every new podping find',
+    [kept.some((x) => x.feedUrl === 'https://yes.example/a.xml'), kept.some((x) => x.feedUrl === 'https://app.example/l.xml'), kept.filter((x) => x.source === 'podping').length],
+    [true, true, 6]);
+  eq('and the pointers stop at their source cap, counted as capped', [kept.filter((x) => x.source === 'pointer').length, capped], [COLLECT_CAPS.perSource.pointer, 300 - COLLECT_CAPS.perSource.pointer]);
+  eq('the source caps fit in the total', COLLECT_CAPS.perSource.list + COLLECT_CAPS.perSource.pointer + COLLECT_CAPS.perSource.podping <= COLLECT_CAPS.total, true);
+}
+
+console.log('saneTime, saneCreatedAt, plainTitle: what a signer or a source may write');
+{
+  const NOW = Date.UTC(2026, 11, 16);
+  eq('now and the past are sane', [saneTime(NOW, NOW), saneTime(0, NOW), saneCreatedAt(Math.floor(NOW / 1000) - 60, NOW)], [true, true, true]);
+  eq('a day ahead is the limit', [saneTime(NOW + 86_400_000, NOW), saneTime(NOW + 86_400_001, NOW)], [true, false]);
+  eq('created_at 1e13 (year 318857) and 1e16 (toISOString throws) are refused', [saneCreatedAt(1e13, NOW), saneCreatedAt(1e16, NOW)], [false, false]);
+  eq('a negative, a fraction, NaN or a string is refused', [saneCreatedAt(-1, NOW), saneCreatedAt(1.5, NOW), saneTime(NaN, NOW), saneCreatedAt('1700000000', NOW)], [false, false, false, false]);
+  eq('plainTitle strips bidi, format and control characters', plainTitle('My\u202eLIST\u200b \u0007mix\u2066'), 'MyLIST mix');
+  eq('plainTitle: empty after stripping, or not a string, is null', [plainTitle('\u202e \u200f'), plainTitle(42), plainTitle(undefined)], [null, null, null]);
+  eq('plainTitle cuts at 200', plainTitle('x'.repeat(300))?.length, 200);
+  eq('a podping row stamped in year 10000 is skipped', podpingCandidates([{ ts: '+010000-01-01T00:00:00Z', medium: 'musicL', iris: ['https://a.example/f.xml'] }], 5, NOW).length, 0);
+}
 
 console.log('podpingCandidates: the musicL feeds of podping rows');
 const row = (ts, medium, iris, feed = null) => ({ ts, medium, iris, feed });
@@ -124,6 +159,7 @@ eq('a control character is stripped, and the name is cut at 64', pointerSourceAp
 eq('no client tag is nostr', pointerSourceApp([['d', 'x']]), 'nostr');
 eq('an empty client tag is nostr', pointerSourceApp([['client', '\u0007']]), 'nostr');
 eq('collectableUrl takes https only', [collectableUrl('https://a.example/'), collectableUrl('http://a.example/'), collectableUrl(42)], [true, false, false]);
+eq('collectableUrl refuses a bidi character, a space or any non-ASCII', [collectableUrl('https://a.example/\u202elmx.xml'), collectableUrl('https://a.example/a b.xml'), collectableUrl('https://ex\u00e4mple.com/f.xml'), collectableUrl('https://a.example/%E2%80%AE.xml')], [false, false, false, true]);
 
 console.log('the switches and the app lists');
 eq('each switch is on for the exact value on', collectSwitches({ COMMUNITY_COLLECT_LISTS: 'on', COMMUNITY_COLLECT_POINTERS: 'ON', COMMUNITY_COLLECT_PODPING: '1' }), { lists: true, pointers: false, podping: false });

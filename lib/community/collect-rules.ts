@@ -121,7 +121,9 @@ export interface CollectCandidate {
 
 /** An `https` URL of at most 2048 characters: the only kind a found feed may be. */
 export function collectableUrl(url: unknown): url is string {
-  if (typeof url !== 'string' || url.length > 2048) return false;
+  // Printable ASCII only: a bidi or control character (or any non-ASCII) lets one URL on
+  // /admin look like another. A feed URL in the wild is percent-encoded ASCII.
+  if (typeof url !== 'string' || url.length > 2048 || /[^\x21-\x7e]/.test(url)) return false;
   try {
     return new URL(url).protocol === 'https:';
   } catch {
@@ -147,6 +149,34 @@ export function isOwnFeedUrl(url: string, feedOrigin: string): boolean {
   }
 }
 
+/** Format and bidi characters a title must not carry onto /admin (DeMu's `demuPlainText` set, plus C1). */
+const UNSAFE_TEXT = /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g;
+
+/** A source's title as /admin may show it: no control, format or bidi character, at most 200; '' is null. */
+export function plainTitle(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const t = raw.replace(UNSAFE_TEXT, '').trim().slice(0, 200);
+  return t || null;
+}
+
+/** A day of clock skew: a signed time further ahead is refused (it would win every newest-wins compare). */
+const AHEAD_MS = 86_400_000;
+
+/**
+ * True for a time a source may stamp a find with: a finite millisecond count, not before
+ * 1970 and not more than a day ahead of `nowMs`. A signed event's `created_at` is any
+ * number its signer likes: `new Date(1e16).toISOString()` THROWS, and a year 10000 date
+ * prints as `+010000-…`, which a timestamp column may refuse.
+ */
+export function saneTime(ms: unknown, nowMs: number): ms is number {
+  return typeof ms === 'number' && Number.isFinite(ms) && ms >= 0 && ms <= nowMs + AHEAD_MS;
+}
+
+/** `saneTime` for a Nostr `created_at` (seconds, an integer). */
+export function saneCreatedAt(createdAt: unknown, nowMs: number): createdAt is number {
+  return Number.isSafeInteger(createdAt) && saneTime((createdAt as number) * 1000, nowMs);
+}
+
 export interface CandidateCaps {
   /** Candidates kept in all. */
   total: number;
@@ -154,38 +184,70 @@ export interface CandidateCaps {
   perHost: number;
   /** Candidates kept for one signer (pointers): one key cannot fill the run. */
   perKey: number;
+  /** Candidates kept per source: one source (a flood of pointers) cannot fill the run. */
+  perSource: Readonly<Record<CollectSource, number>>;
 }
+
+/** The collector's caps (lib/community/collect.ts). The source caps add up to `total`, so no source evicts another. */
+export const COLLECT_CAPS: CandidateCaps = {
+  total: 150,
+  perHost: 20,
+  perKey: 10,
+  perSource: { list: 50, pointer: 60, podping: 40 },
+};
 
 /**
  * The candidates worth a feed read, in order: an `https` URL, not excluded, the first of
  * each URL (of each URL and signer, for a pointer), at most `perHost` per host, `perKey`
- * per signer and `total` in all. A pointer names any URL it likes, and each read costs up
- * to 8 s and 4 MB, so this runs BEFORE any read. A pointer is kept per signer because
- * anyone can point at a real feed: a stranger's newer pointer to it must not take the
- * maker's place.
+ * per signer, `perSource` per source and `total` in all. A pointer names any URL it
+ * likes, and each read costs up to 8 s and 4 MB, so this runs BEFORE any read. A pointer
+ * is kept per signer because anyone can point at a real feed: a stranger's newer pointer
+ * to it must not take the maker's place. `capped` counts what a CAP dropped (not a
+ * repeat, a bad URL or an excluded one): the caller marks the run degraded, because a
+ * capped find may be a real one.
  */
 export function capCandidates(
   cands: readonly CollectCandidate[],
   caps: CandidateCaps,
   excluded: (url: string) => boolean,
-): CollectCandidate[] {
-  const out: CollectCandidate[] = [];
+): { kept: CollectCandidate[]; capped: number } {
+  const kept: CollectCandidate[] = [];
+  let capped = 0;
   const seen = new Set<string>();
+  const count = (m: Map<string, number>, k: string) => m.get(k) ?? 0;
   const hosts = new Map<string, number>();
   const keys = new Map<string, number>();
+  const sources = new Map<string, number>();
   for (const c of cands) {
-    if (out.length >= caps.total) break;
     const id = c.pubkey ? `${c.feedUrl} ${c.pubkey}` : c.feedUrl;
     if (!collectableUrl(c.feedUrl) || seen.has(id) || excluded(c.feedUrl)) continue;
-    const host = new URL(c.feedUrl).hostname.toLowerCase();
-    if ((hosts.get(host) ?? 0) >= caps.perHost) continue;
-    if (c.pubkey && (keys.get(c.pubkey) ?? 0) >= caps.perKey) continue;
     seen.add(id);
-    hosts.set(host, (hosts.get(host) ?? 0) + 1);
-    if (c.pubkey) keys.set(c.pubkey, (keys.get(c.pubkey) ?? 0) + 1);
-    out.push(c);
+    const host = new URL(c.feedUrl).hostname.toLowerCase();
+    if (kept.length >= caps.total || count(hosts, host) >= caps.perHost
+      || (c.pubkey && count(keys, c.pubkey) >= caps.perKey) || count(sources, c.source) >= caps.perSource[c.source]) {
+      capped++;
+      continue;
+    }
+    hosts.set(host, count(hosts, host) + 1);
+    if (c.pubkey) keys.set(c.pubkey, count(keys, c.pubkey) + 1);
+    sources.set(c.source, count(sources, c.source) + 1);
+    kept.push(c);
   }
-  return out;
+  return { kept, capped };
+}
+
+/**
+ * The order candidates are capped in: what an admin said yes to first (a flood cannot
+ * evict it), then the apps' lists, then pointers (anyone can publish thousands), then
+ * new podping finds.
+ */
+export function collectOrder(g: {
+  approved: readonly CollectCandidate[];
+  lists: readonly CollectCandidate[];
+  pointers: readonly CollectCandidate[];
+  podpings: readonly CollectCandidate[];
+}): CollectCandidate[] {
+  return [...g.approved, ...g.lists, ...g.pointers, ...g.podpings];
 }
 
 /** One row of the podping viewer's `/api/podpings` (ChadFarrow/msp-podping-service). */
@@ -204,20 +266,21 @@ export interface PodpingRowLike {
  * viewer's `feed` object is null for a feed that PI does not hold, and those are the new
  * feeds, so the declared medium is read too. Each `iris` entry counts, not only `feed`.
  */
-export function podpingCandidates(rows: readonly PodpingRowLike[], max: number): CollectCandidate[] {
+export function podpingCandidates(rows: readonly PodpingRowLike[], max: number, nowMs: number = Date.now()): CollectCandidate[] {
   const out: CollectCandidate[] = [];
   const seen = new Set<string>();
   const sorted = [...rows].sort((a, b) => String(b.ts ?? '').localeCompare(String(a.ts ?? '')));
   for (const r of sorted) {
     const feed = r.feed && typeof r.feed === 'object' ? r.feed : null;
     if (r.medium !== 'musicL' && feed?.medium !== 'musicL') continue;
-    const at = typeof r.ts === 'string' && Number.isFinite(Date.parse(r.ts)) ? new Date(Date.parse(r.ts)).toISOString() : null;
+    const ms = typeof r.ts === 'string' ? Date.parse(r.ts) : NaN;
+    const at = saneTime(ms, nowMs) ? new Date(ms).toISOString() : null;
     if (!at || !Array.isArray(r.iris)) continue;
     for (const iri of r.iris) {
       if (out.length >= max) return out;
       if (!collectableUrl(iri) || seen.has(iri)) continue;
       seen.add(iri);
-      const title = feed?.iri === iri && typeof feed.title === 'string' && feed.title.trim() ? feed.title.trim().slice(0, 200) : null;
+      const title = feed?.iri === iri ? plainTitle(feed.title) : null;
       out.push({ feedUrl: iri, source: 'podping', sourceApp: 'podping', foundAt: at, title });
     }
   }

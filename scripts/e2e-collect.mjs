@@ -13,7 +13,8 @@
 //    show; a curated or own feed is never read; a feed that claims a stored GUID is
 //    refused; the maker's pointer shows and a stranger's pointer to the same feed does
 //    not take its place; a pointer from a key the feed does not name is refused; a
-//    deleted pointer and a songs event do not show; two outside feeds that claim one GUID
+//    deleted pointer, a songs event, a pointer with created_at 1e13 and a podping row
+//    stamped in year 10000 do not show (and cost only themselves); two outside feeds that claim one GUID
 //    both wait, and a yes picks one; a podping find waits for a yes, a yes shows it at
 //    once, a no hides any source; a hidden find that no source names stays listed so its
 //    HIDE can come off; every viewer request names itself; with every switch off, nothing
@@ -86,9 +87,10 @@ async function wiring() {
   const stranger = generateSecretKey();
   const deleter = generateSecretKey();
   const claimer = generateSecretKey();
+  const farFuture = generateSecretKey();
   const pkOf = (sk) => getPublicKey(sk);
   const G = (n) => `e2e-collect-${n}-${Date.now()}`;
-  const guids = { good: G('good'), pub: G('pub'), ptr: G('ptr'), wrongKey: G('wrong'), del: G('del'), pp: G('pp'), songs: G('songs'), contest: G('contest') };
+  const guids = { future: G('future'), good: G('good'), pub: G('pub'), ptr: G('ptr'), wrongKey: G('wrong'), del: G('del'), pp: G('pp'), songs: G('songs'), contest: G('contest') };
   const OWN = `https://www.boostmebuddy.com/feeds/playlists/${crypto.randomUUID()}.xml`;
   const CURATED = COMMUNITY_PLAYLIST_URLS[0];
   const url = {
@@ -107,6 +109,8 @@ async function wiring() {
     cA: 'https://example.com/e2e/f/contest-a.xml',
     cB: 'https://example.net/e2e/f/contest-b.xml',
     orphan: 'https://example.com/e2e/f/no-longer-found.xml',
+    future: 'https://example.net/e2e/f/far-future.xml',
+    ppFuture: 'https://example.org/e2e/f/pp-year-10000.xml',
     del: 'https://example.net/e2e/f/del.xml',
     pp: 'https://example.org/e2e/f/pp.xml',
     ppPodcast: 'https://example.org/e2e/f/pp-podcast.xml',
@@ -136,6 +140,8 @@ async function wiring() {
     [url.ptr]: rss({ guid: guids.ptr, keys: [pkOf(maker)] }),
     [url.wrongKey]: rss({ guid: guids.wrongKey, keys: [pkOf(maker)] }),
     [url.cA]: rss({ guid: guids.contest }),
+    [url.future]: rss({ guid: guids.future, keys: [pkOf(farFuture)] }),
+    [url.ppFuture]: rss({ guid: G('pp-future') }),
     [url.cB]: rss({ guid: guids.contest, keys: [pkOf(claimer)] }),
     [url.del]: rss({ guid: guids.del, keys: [pkOf(deleter)] }),
     [url.pp]: rss({ guid: guids.pp }),
@@ -148,6 +154,7 @@ async function wiring() {
     { ts: new Date(now - 60_000).toISOString(), medium: 'musicL', iris: [url.pp], feed: null },
     { ts: new Date(now - 120_000).toISOString(), medium: 'musicL', iris: [url.ppPodcast], feed: null },
     { ts: new Date(now - 180_000).toISOString(), medium: 'podcast', iris: ['https://example.org/e2e/f/a-podcast.xml'], feed: null },
+    { ts: '+010000-01-01T00:00:00Z', medium: 'musicL', iris: [url.ppFuture], feed: null },
   ];
 
   const asked = [];
@@ -185,6 +192,8 @@ async function wiring() {
   put(stranger, pointer('s1', 'A stranger', url.ptr, guids.ptr), sec - 10);
   put(stranger, pointer('s2', 'Wrong key', url.wrongKey, guids.wrongKey), sec - 15);
   put(claimer, pointer('c1', 'Claims A', url.cB, guids.contest), sec - 25);
+  // created_at 1e13 (year 318857): `new Date(1e16)` would throw and drop every pointer.
+  put(farFuture, pointer('f1', 'Far future', url.future, guids.future), 1e13);
   put(deleter, pointer('x1', 'Deleted', url.del, guids.del), sec - 50);
   put(deleter, [['a', `30333:${pkOf(deleter)}:x1`], ['k', '30333']], sec - 40, 5);
   put(maker, pointer('m2', 'Our own feed', OWN, G('own')), sec - 45);
@@ -223,6 +232,8 @@ async function wiring() {
     t.equal('wiring: a deleted pointer does not show', state(url.del), 'absent');
     t.ok('wiring: a deleted pointer is never read', !asked.includes(url.del));
     t.equal('wiring: a songs event is not a pointer', finds.some((f) => f.feedGuid === guids.songs), false);
+    t.equal('wiring: a pointer with created_at 1e13 is dropped alone, and is never read', [state(url.future), asked.includes(url.future)], ['absent', false]);
+    t.equal('wiring: a podping row stamped in year 10000 is skipped', [state(url.ppFuture), asked.includes(url.ppFuture)], ['absent', false]);
     t.equal('wiring: two outside feeds that claim one GUID both wait', [state(url.cA), state(url.cB)], ['contested', 'contested']);
     t.equal('wiring: a podping find waits for a yes', state(url.pp), 'pending');
     t.equal('wiring: a podping podcast feed is refused', state(url.ppPodcast), 'refused');
@@ -452,6 +463,8 @@ for (const [label, metrics] of [
   t.equal(`${label}: a HIDE that no source names stays listed, with SHOW only`,
     await js(`(() => { const r = ${ROW(OLD_FIND)}; return r ? [r.dataset.state, r.textContent.includes('No source names it now'), !!r.querySelector('[data-collect-show]'), !!r.querySelector('[data-collect-hide]')] : null; })()`),
     ['declined', true, true, false]);
+  t.equal(`${label}: the count line counts that row apart`, await js(`document.querySelector('[data-testid="admin-collect-count"]')?.textContent.trim()`),
+    '1 playlist found: 0 shown, 1 waiting for you, 0 hidden. 1 hidden feed no source names now.');
   await shot('found-pending', label);
   t.ok(`${label}: no sideways scroll`, await js(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`));
   const sizes = await js(`[...${ROW(REAL_MUSICL)}.querySelectorAll('button')].map((b) => { const r = b.getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; })`);
