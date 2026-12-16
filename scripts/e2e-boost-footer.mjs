@@ -37,12 +37,17 @@
 // It needs the network on the SERVER side: the episode comes from Podcast
 // Index through the app's routes.
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { existsSync, readFileSync } from 'node:fs';
 
 const APP = process.env.APP_URL ?? 'http://127.0.0.1:3000';
 const SHOW = 'fafd2bfc-98ac-5010-9fcb-7403abfd420a'; // Two For Tunestr — node payees only
 const ITEM = 'f7cb78c5-c90b-4ace-a6a3-4b6ef01f9d9b'; // Open Range
 const EPISODE_URL = `${APP}/?podcast=${SHOW}&episode=${encodeURIComponent(ITEM)}`;
 const SIZES = [[320, 568], [360, 740], [390, 844], [430, 932]];
+// The newest "What's new" entry, marked seen, or its dialog (ui-batch) opens
+// over the page and takes the [role="dialog"] this script reads. main has none.
+const WHATS_NEW = new URL('../lib/whats-new.ts', import.meta.url);
+const WHATS_NEW_ID = existsSync(WHATS_NEW) ? (/id: '([^']+)'/.exec(readFileSync(WHATS_NEW, 'utf8'))?.[1] ?? '') : '';
 
 await requireApp(`${APP}/privacy`, `Nothing is serving ${APP}. Start a server and pass APP_URL.`);
 
@@ -93,19 +98,27 @@ const DIALOG = `document.querySelector('[role="dialog"]')`;
 const FIELD = `${DIALOG}?.querySelector('input[inputmode="numeric"], input[type="number"]')`;
 const buttonIn = (re) =>
   `[...(${DIALOG}?.querySelectorAll('button') ?? [])].find((b) => ${re}.test(b.textContent.trim()))`;
-const FOOTER = `[...(${DIALOG}?.querySelectorAll('div') ?? [])].find((d) => d.classList.contains('sticky') && d.classList.contains('bottom-0'))`;
+// The sticky row that holds CANCEL / HIDE / CLOSE. Not the first sticky
+// bottom-0 box: on ui-batch the sheet's "MORE ▾" cue is one too.
+const FOOTER = `[...(${DIALOG}?.querySelectorAll('div') ?? [])].find((d) => d.classList.contains('sticky') && d.classList.contains('bottom-0') && d.querySelector(':scope > button.btn-ghost, :scope > div > button.btn-ghost'))`;
 
 async function openEpisode() {
   await send('Page.navigate', { url: `${APP}/privacy` });
   await until('document.readyState === "complete"');
-  await js(`localStorage.clear(); localStorage.setItem('bmb:rail_pref', 'webln');`);
+  await js(`localStorage.clear(); localStorage.setItem('bmb:rail_pref', 'webln');
+    if (${JSON.stringify(WHATS_NEW_ID)}) localStorage.setItem('bmb:whats_new', ${JSON.stringify(WHATS_NEW_ID)});`);
   await send('Page.navigate', { url: EPISODE_URL });
   await until('document.readyState === "complete"');
   return until(`!!document.querySelector('button[aria-label="Boost this episode"]')`, 60000);
 }
 async function openBoost() {
   await js(`document.querySelector('button[aria-label="Boost this episode"]')?.click()`);
-  return until(`!!(${FIELD})`, 15000);
+  // 45 s: on a cold dev server the sheet's first compile alone took over 15.
+  const ok = await until(`!!(${FIELD})`, 45000);
+  if (!ok) {
+    console.log('         open dialogs:', await js(`JSON.stringify([...document.querySelectorAll('[role="dialog"]')].map((d) => d.innerText.replace(/\\s+/g, ' ').slice(0, 160)))`));
+  }
+  return ok;
 }
 async function type(text) {
   await js(`(() => { const f = ${FIELD}; f.blur(); f.focus(); f.select(); return 1; })()`);
