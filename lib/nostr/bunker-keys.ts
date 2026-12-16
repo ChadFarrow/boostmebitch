@@ -108,10 +108,14 @@ export async function readBunkerClientSk(): Promise<{ kind: 'value'; sk: string 
   return HEX64.test(v) ? { kind: 'value', sk: v } : { kind: 'absent' };
 }
 
-/** Persist a bunker session: the URI in localStorage, the client key sealed. */
-export function saveBunkerSession(uri: string, clientSkHex: string): void {
+/**
+ * Persist a bunker session: the URI in localStorage, the client key sealed.
+ * Resolves once the sealed write has settled (true when it reached disk); the
+ * key is in memory, and signs, from the first tick either way.
+ */
+export function saveBunkerSession(uri: string, clientSkHex: string): Promise<boolean> {
   storage.bunker.set({ uri });
-  void bunkerSkSlot.set(clientSkHex);
+  return bunkerSkSlot.set(clientSkHex);
 }
 
 export function clearBunkerSession(): void {

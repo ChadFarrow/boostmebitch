@@ -319,7 +319,8 @@ both now pinned by `e2e:claveentries` 7c:
   to resume". Clave's approval was then for a key the page had dropped, and the
   sheet waited for an ack that could never come. A cold WebKit can take seconds
   to open IndexedDB. Every prepare that does not navigate now awaits
-  `nostrConnectReady()` first, bounded at 2.5 s; a tap that launches a signer
+  `nostrConnectReady()` first, bounded at 8 s (the row reads "Preparing
+  connection…" meanwhile); a tap that launches a signer
   app does not wait, because it must keep its user activation.
 - **A URI beside another pairing's key was resumed as one.** `localStorage`
   takes the new URI at once; the sealed put of its key may never land (the page
@@ -328,6 +329,12 @@ both now pinned by `e2e:claveentries` 7c:
   record's whole ten minutes. `ensureNostrConnectMemo` now resumes only when
   `getPublicKey(key)` is the pubkey the URI names; otherwise it drops both and
   mints.
+- **The ack that lands as the page dies lost the pairing AND the session.**
+  Success cleared the pairing record from localStorage at once, and the session
+  key's sealed put came later. A reload between them (measured in WebKit: an
+  approval, then a reload within the same second) kept neither, so the user
+  was signed out with nothing to resume. `finalizeBunkerLogin` now drops this
+  pairing's record only once `saveBunkerSession`'s sealed write settles.
 
 What still does not survive: an IndexedDB that fails or hangs for the whole
 pairing. The key is then in memory only, so a reload in that state mints a new

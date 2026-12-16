@@ -1619,9 +1619,13 @@ function nostrConnectClientPk(uri: string): string | null {
 }
 
 // How long a pairing screen waits for the sealed key of a stored pairing
-// before it gives up on resuming it. The read takes milliseconds; this bounds
-// an IndexedDB that hangs, after which a new pairing is the honest fallback.
-const NC_KEY_WAIT_MS = 2_500;
+// before it gives up on resuming it. The read takes milliseconds. A cold
+// WebKit can take seconds per IndexedDB open, and the preload reads the bunker
+// key and then this one through one queue, each open bounded at 5 s
+// (OPEN_TIMEOUT_MS, local-key-store.ts): 8 s covers one slow open beside a
+// fast one. Past it the store has failed, and a new pairing is the honest
+// fallback. (2.5 s lost the WebKit probe's 3 s-per-open case.)
+const NC_KEY_WAIT_MS = 8_000;
 
 /**
  * Resolves once a stored pairing's client key is readable, so a screen that
@@ -1816,8 +1820,10 @@ export function startNostrConnect(
       try { pool.destroy(); } catch { /* ignore */ }
       throw e;
     }
+    // The memo goes now; the stored pairing stays until the session's key is
+    // sealed (`finalizeBunkerLogin`), so a page that dies in between can
+    // still resume it.
     nostrconnectMemo = null;
-    clearPendingPairing();
     succeeded = true;
     return {
       inner: signer,
