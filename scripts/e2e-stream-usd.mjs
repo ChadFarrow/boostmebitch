@@ -241,46 +241,48 @@ t.equal('...and 31 is stored', await showRate(), '31');
 await openShowDialog();
 
 // ---------------------------------------------------------------------------
-section('5. Following the default: a typed number becomes this show\'s own');
+section('5. Following the default: the number and the unit are the default\'s, read-only');
 // ---------------------------------------------------------------------------
-await tap(`[...${TOP}.querySelectorAll('button')].find((b) => b.textContent.trim().toUpperCase() === 'USE DEFAULT')`);
+// Editable there, a typed number either hid as a bare per-show rate behind
+// "Follows your default", or (as an override) pinned the show ON past a later
+// global OFF from one keystroke. The switch gives a show its own setting.
+const showKeys = async () => Object.keys(JSON.parse(await stored())).filter((k) => /^bmb:stream_[a-z]+:/.test(k));
+const locked = () => js(`(() => { const f = ${FIELD}, u = ${UNIT}; return !!f && !!u && f.disabled && u.disabled; })()`);
+async function followingCase(defaultOn) {
+  const word = defaultOn ? 'ON' : 'OFF';
+  await tap(`[...${TOP}.querySelectorAll('button')].find((b) => b.textContent.trim().toUpperCase() === 'USE DEFAULT')`);
+  await wait(300);
+  v = await view();
+  console.log(`  ${JSON.stringify(v)}`);
+  t.ok(`default ${word}, USE DEFAULT: the field and the unit cannot be edited`, await locked());
+  t.ok(`...the line says "Follows your default"`, /^Follows your default/.test(v.line ?? ''), v.line);
+  t.ok(`...${defaultOn ? 'and names the default\'s 10 sats/min' : 'streaming off'}`,
+    defaultOn ? /10 sats\/min/.test(v.line ?? '') : /streaming off/.test(v.line ?? ''), v.line);
+  t.equal('...the field shows the default\'s 10, with its cost', [v.field, v.usd], ['10', label('rate', 10)]);
+  t.equal('...and no per-show key is stored', await showKeys(), []);
+  await js(`(() => { const f = ${FIELD}; f.focus(); })()`);
+  await send('Input.insertText', { text: '7' });
+  await wait(200);
+  t.equal('...typing there changes nothing', [(await view()).field, await showKeys()], ['10', []]);
+}
+await followingCase(false);
+await shot('stream-show-following-phone');
+await desktop();
+await wait(500);
+await shot('stream-show-following-desktop');
+await phone();
 await wait(300);
-v = await view();
-t.ok('USE DEFAULT: back to the default 10', v.field === '10' && /Follows your default/.test(v.line ?? ''), JSON.stringify(v));
-await typeInto('40');
-v = await view();
-console.log(`  ${JSON.stringify(v)}`);
-t.ok('typed 40 with the default OFF: the line previews this show pinned off at 40, not "Follows your default"',
-  !/Follows your default/.test(v.line ?? '') && /Never streams this show/.test(v.line ?? ''), v.line);
-t.equal('...cost for 40', v.usd, label('rate', 40));
-await key('Enter', 'Enter', 13);
-await wait(300);
-v = await view();
-t.equal('...after the blur the field keeps 40 and the line agrees', [v.field, /Never streams this show/.test(v.line ?? '')], ['40', true]);
-const s5 = JSON.parse(await stored());
-t.ok('...stored as an override that keeps the default\'s OFF (nothing turned on)',
-  Object.entries(s5).some(([k, x]) => /^bmb:stream_on:/.test(k) && x === '0')
-  && Object.entries(s5).some(([k, x]) => /^bmb:stream_rate:/.test(k) && x === '40'), JSON.stringify(s5));
-
-section('   ...and a unit picked while following is this show\'s own too');
-await tap(`[...${TOP}.querySelectorAll('button')].find((b) => b.textContent.trim().toUpperCase() === 'USE DEFAULT')`);
-await wait(300);
-t.ok('USE DEFAULT again: following', /Follows your default/.test((await view())?.line ?? ''));
-await setUnit('track');
-await wait(300);
-v = await view();
-console.log(`  ${JSON.stringify(v)}`);
-t.ok('track picked while following: the line no longer claims "Follows your default"', !/Follows your default/.test(v.line ?? ''), v.line);
-const s5b = JSON.parse(await stored());
-t.ok('...it is an override with the default\'s OFF and the unit track',
-  Object.entries(s5b).some(([k, x]) => /^bmb:stream_on:/.test(k) && x === '0')
-  && Object.entries(s5b).some(([k, x]) => /^bmb:stream_mode:/.test(k) && x === 'track'), JSON.stringify(s5b));
-await setUnit('rate');
-await wait(300);
-// USE DEFAULT cleared the 40 with every other show key, so the override
-// starts from the default's number.
-t.equal('back to minute: the default\'s 10, which USE DEFAULT put back', (await view()).field, '10');
 await closeDialog();
+// The default ON, written the way the wallet's switch writes it, then a reload
+// so the page reads it.
+await js(`localStorage.setItem('bmb:stream_on', '1')`);
+await send('Page.navigate', { url: `${APP}/?podcast=${ALBUM_GUID}` });
+await openShowDialog();
+await followingCase(true);
+await closeDialog();
+await js(`localStorage.removeItem('bmb:stream_on')`);
+await send('Page.navigate', { url: `${APP}/?podcast=${ALBUM_GUID}` });
+await until(() => js(`!!(${SHOW_MORE})`), 30000);
 
 // ---------------------------------------------------------------------------
 section('6. The global default, in the wallet: the same figure');
@@ -347,7 +349,7 @@ await wait(2000);
 v = await view();
 console.log(`  ${JSON.stringify(v)}`);
 t.equal('no dollar figure', v.usd, null);
-t.ok('...the rest of the control still works (the show inherits the default 25 set in section 6)', v.field === '25' && /Never streams/.test(v.line ?? ''), JSON.stringify(v));
+t.ok('...the rest of the control still works (the show follows the default 25 set in section 6)', v.field === '25' && /^Follows your default/.test(v.line ?? ''), JSON.stringify(v));
 await send('Fetch.disable');
 await closeDialog();
 
@@ -360,9 +362,12 @@ section('8. The player: the active rate carries the same short figure');
 // failed price ask of section 7 is not what this tab remembers.
 await send('Page.navigate', { url: `${APP}/?podcast=${ALBUM_GUID}` });
 await openShowDialog();
+// Following, the switch is how the show gets its own setting: ON seeds the
+// default's 25, which the field then shows, editable.
+await tap(`${TOP}.querySelector('button[role="switch"][aria-checked="false"]')`);
+await wait(300);
 await typeInto('25');
 await key('Enter', 'Enter', 13);
-await tap(`${TOP}.querySelector('button[role="switch"][aria-checked="false"]')`);
 await wait(300);
 t.ok('this show streams at 25', /Streams 25 sats\/min/.test((await view())?.line ?? ''), (await view())?.line);
 await closeDialog();

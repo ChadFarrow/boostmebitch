@@ -134,6 +134,7 @@ function RateField({
   onCommit,
   onModeChange,
   dimmed = false,
+  disabled = false,
 }: {
   draft: string;
   mode: StreamMode;
@@ -141,6 +142,7 @@ function RateField({
   onCommit: () => void;
   onModeChange: (m: StreamMode) => void;
   dimmed?: boolean;
+  disabled?: boolean;
 }) {
   // The typed text lives in <StreamRate>, not here: the line under the control
   // and the dollar figure read it as you type. Held here, they read the STORED
@@ -155,6 +157,7 @@ function RateField({
         aria-label={mode === 'track' ? 'Sats per track' : 'Sats per minute'}
         className="input !py-1 !px-2 !w-20 sm:!w-16 min-h-[44px] sm:min-h-0 text-[16px] sm:text-xs text-right tabular-nums"
         value={draft}
+        disabled={disabled}
         onChange={(e) => onDraft(e.target.value.replace(/\D/g, ''))}
         onBlur={onCommit}
         onKeyDown={(e) => {
@@ -166,6 +169,7 @@ function RateField({
         aria-label="Streaming unit"
         className="input !py-1 !pl-2 !pr-6 !w-auto min-h-[44px] sm:min-h-0 text-[16px] sm:text-xs"
         value={mode}
+        disabled={disabled}
         onChange={(e) => onModeChange(e.target.value as StreamMode)}
       >
         <option value="rate">minute</option>
@@ -482,12 +486,6 @@ export function StreamRate({
     else storage.streaming.setOn(v);
   }
   function setRate(n: number) {
-    // Following the default, the field shows the INHERITED number. A number
-    // typed there is this show's own, so it becomes an override that keeps
-    // the inherited on/off. Written as a bare per-show rate it stayed hidden:
-    // the field kept the typed number, the line still said "Follows your
-    // default: 10", and the stored 25 waited for the next ON.
-    if (following) storage.streaming.setShowOn(showKey!, s.globalOn);
     if (s.mode === 'track') {
       if (showKey) storage.streaming.setShowAmount(showKey, n);
       else storage.streaming.setAmount(n);
@@ -497,10 +495,6 @@ export function StreamRate({
     else storage.streaming.setRate(n);
   }
   function setMode(m: StreamMode) {
-    // Same rule as the number: a unit picked while following is this show's
-    // own. A bare per-show unit changed what the engine pays (it reads the
-    // show's unit first) under a line that still said "Follows your default".
-    if (following) storage.streaming.setShowOn(showKey!, s.globalOn);
     if (showKey) storage.streaming.setShowMode(showKey, m);
     else storage.streaming.setMode(m);
   }
@@ -522,7 +516,6 @@ export function StreamRate({
   // Junk or empty text previews the stored number, because that is what a
   // commit reverts to.
   const typed = parseRateDraft(draft, min, max);
-  const pending = typed !== null && typed !== amount;
   const shown = typed ?? amount;
 
   function commit() {
@@ -543,13 +536,10 @@ export function StreamRate({
   commitRef.current = commit;
   useEffect(() => () => commitRef.current(), []);
 
-  // A typed number while following previews the override the commit makes.
-  const previewFollowing = following && !pending;
-  const previewOn = following && pending ? s.globalOn : on;
   const description = streamRateDescription({
     perShow: !!showKey,
-    following: previewFollowing,
-    on: previewOn,
+    following,
+    on,
     mode: s.mode,
     rate: s.mode === 'rate' ? shown : rate,
     amount: s.mode === 'track' ? shown : s.amount,
@@ -568,7 +558,7 @@ export function StreamRate({
   // "streaming is off here" when it actually means "this show is pinned off
   // forever". Colour it as the standing exception it is, and label the escape
   // hatch, since [Use default] is the only way out and nothing said so.
-  const pinnedOff = !!showKey && !previewFollowing && !previewOn;
+  const pinnedOff = !!showKey && !following && !on;
 
   return (
     <div>
@@ -595,11 +585,18 @@ export function StreamRate({
           onDraft={setDraft}
           onCommit={commit}
           onModeChange={setMode}
-          dimmed={previewFollowing}
+          dimmed={following}
+          // Following, the number and the unit are the DEFAULT's, shown so
+          // the user sees what this show does. Editable, a typed number had
+          // nowhere honest to go: a bare per-show rate hid behind "Follows
+          // your default", and an override pinned the show ON past a later
+          // global OFF from one keystroke. The switch is the way to give a
+          // show its own setting.
+          disabled={following}
         />
         {usd && (
           <span
-            className={`text-[11px] text-muted tabular-nums whitespace-nowrap ${previewFollowing ? 'opacity-60' : ''}`}
+            className={`text-[11px] text-muted tabular-nums whitespace-nowrap ${following ? 'opacity-60' : ''}`}
             data-stream-usd
           >
             {usd}
@@ -693,7 +690,10 @@ export function useStreamPanel(podcast: Podcast | null | undefined, enabled: boo
         <h3 className="font-display text-xl leading-tight break-words">{podcast.title}</h3>
       </div>
       <div className="p-5">
-        <StreamRate podcast={podcast} onDone={close} />
+        {/* Keyed by the show: a dialog that stays open while the show
+            changes remounts, so a typed number is stored to the show it was
+            typed for (the close-flush in <StreamRate> runs on unmount). */}
+        <StreamRate key={streamShowKey(podcast)} podcast={podcast} onDone={close} />
       </div>
     </ModalShell>
   ) : null;

@@ -26,7 +26,32 @@ const MAX_BYTES = 4096;
 /** This instance's copy; the CDN copy (`s-maxage`) is the one most visits hit. */
 const REUSE_MS = 5 * 60 * 1000;
 
+/** After a failed ask, answer 503 without asking again for this long. */
+const FAIL_HOLD_MS = 60 * 1000;
+
 let last: { usd: number; at: number } | null = null;
+let failedAt = 0;
+let inFlight: Promise<boolean> | null = null;
+
+const unavailable = () =>
+  NextResponse.json({ error: 'price unavailable' }, { status: 503, headers: NO_STORE });
+
+/** One upstream ask at a time per instance; true when `last` is now fresh. */
+async function askUpstream(): Promise<boolean> {
+  const res = await fetch(UPSTREAM, {
+    headers: { accept: 'application/json', 'User-Agent': BRAND.userAgent },
+    signal: AbortSignal.timeout(5000),
+    cache: 'no-store',
+    redirect: 'error',
+  });
+  const usd = res.ok ? parseBtcUsd(await readCappedJson(res, MAX_BYTES)) : null;
+  if (usd === null) {
+    if (!res.ok) await res.body?.cancel().catch(() => {});
+    return false;
+  }
+  last = { usd, at: Date.now() };
+  return true;
+}
 
 export async function GET(req: Request) {
   const limited = rateLimit(req, 'btc-usd', 30);
@@ -34,17 +59,16 @@ export async function GET(req: Request) {
   return withErrorHandling(async () => {
     const now = Date.now();
     if (!last || now - last.at > REUSE_MS) {
-      const res = await fetch(UPSTREAM, {
-        headers: { accept: 'application/json', 'User-Agent': BRAND.userAgent },
-        signal: AbortSignal.timeout(5000),
-        cache: 'no-store',
-      });
-      const usd = res.ok ? parseBtcUsd(await readCappedJson(res, MAX_BYTES)) : null;
-      if (usd === null) {
-        if (!res.ok) await res.body?.cancel().catch(() => {});
-        return NextResponse.json({ error: 'price unavailable' }, { status: 503, headers: NO_STORE });
+      // A down upstream is asked at most once a minute per instance, and
+      // requests that arrive together share one ask.
+      if (now - failedAt < FAIL_HOLD_MS) return unavailable();
+      inFlight ??= askUpstream()
+        .catch(() => false)
+        .finally(() => { inFlight = null; });
+      if (!(await inFlight)) {
+        failedAt = Date.now();
+        return unavailable();
       }
-      last = { usd, at: now };
     }
     return NextResponse.json(last, {
       headers: { 'Cache-Control': 'public, s-maxage=300, stale-while-revalidate=600' },
