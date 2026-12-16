@@ -75,7 +75,7 @@ export async function GET(req: Request, ctx: { params: Promise<{ file: string }>
         generator: `${BRANDS.buddy.displayName} (${BRANDS.buddy.origin})`,
       });
       // THE CDN KEEPS A COPY, AND EVERY WRITE DROPS IT FIRST (lib/community/feed-cdn.ts).
-      // Readers still get `no-cache`. A SAVE sends a podping, a Podcast Index ping and the
+      // Readers still revalidate every time (`max-age=0, must-revalidate`). A SAVE sends a podping, a Podcast Index ping and the
       // GitHub copy request right after it lands, so its route asks this deploy to drop
       // the copy BEFORE it sends any of them; without the drop those readers got the feed
       // from before the SAVE (docs/feeds.md, "The CDN copy of a feed"). A cached read

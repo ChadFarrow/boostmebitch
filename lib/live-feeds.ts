@@ -1,7 +1,7 @@
 // SERVER-ONLY. The known-live list: every feed seen carrying a
 // `<podcast:liveItem>`, kept in the `live_feeds` table of the community
-// database (scripts/community-schema.sql) and checked every hour by
-// `/api/cron/live-feeds` (vercel.json). Hourly, not every 15 minutes, since
+// database (scripts/community-schema.sql) and checked every 2 hours by
+// `/api/cron/live-feeds` (vercel.json). Every 2 hours, not every 15 minutes, since
 // 2026-12-16: the database is a Neon compute that sleeps 5 minutes after its last
 // query, and a 15-minute check alone kept it awake a third of the time (each wake
 // costs ~5.4 minutes of compute; the free month is 100 CU-hours).
@@ -32,7 +32,7 @@
 //
 // AN ACCELERATOR, NEVER AN AUTHORITY. Unset, unreachable, slow, or the table
 // not made yet: the route gives the answer it gave before this existed, never
-// fewer rows. Only the hourly check writes.
+// fewer rows. Only the 2-hourly check writes.
 //
 // WHO JOINS. Only public sources: Podcast Index's live list, live podpings, and
 // the hand list below. Never a visitor's favorites — a favorite can be private,
@@ -167,7 +167,7 @@ const READ_CACHE_MS = 60_000;
  * reads as none).
  */
 const KNOWN_SHARED_KEY = 'live-feeds:known:v1';
-const KNOWN_SHARED_TTL_S = 75 * 60;
+const KNOWN_SHARED_TTL_S = 135 * 60;
 
 /**
  * After a read that FAILED (an error, never the route's own wait), how long an
@@ -362,7 +362,7 @@ interface Row {
 }
 
 /**
- * One run of the hourly check. Called by `/api/cron/live-feeds` only.
+ * One run of the 2-hourly check. Called by `/api/cron/live-feeds` only.
  *
  *  1. CLAIM the run with one atomic UPDATE, so the two Vercel projects firing
  *     in the same minute, or a stranger's GET, make one run per `RUN_GAP`.
@@ -398,8 +398,8 @@ export async function runLiveFeedsCheck(now = Date.now()): Promise<LiveFeedsRun>
   if (!claim.rowCount) {
     // The other project's cron won this minute's claim, and its run keeps the compute
     // awake right now. Refresh THIS project's copy of the list while that costs no wake
-    // (the Runtime Cache is per project). It may be the list from before that run: an
-    // hour old at most, and the list is an accelerator, never an authority.
+    // (the Runtime Cache is per project). It may be the list from before that run (one
+    // run, 2 hours, behind): the list is an accelerator, never an authority.
     await writeSharedCopy(pool, rt);
     return { status: 'too-soon' };
   }

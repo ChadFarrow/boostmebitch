@@ -28,13 +28,15 @@ import { COMMUNITY_FEED_ORIGIN } from '../curated-playlists';
 export const COMMUNITY_FEEDS_CDN_TAG = 'community-feeds';
 
 /**
- * The headers of a feed's 200. Readers still get `no-cache` (they revalidate every time,
- * as before); only Vercel's CDN keeps a copy (`Vercel-CDN-Cache-Control` is read by Vercel
+ * The headers of a feed's 200. Readers get `max-age=0, must-revalidate` (they revalidate every
+ * time, as before). Not `no-cache`: Vercel's docs do not say that a CDN copy survives
+ * `no-cache` beside `Vercel-CDN-Cache-Control`, and a copy that is never kept saves no
+ * wake. Only Vercel's CDN keeps a copy (`Vercel-CDN-Cache-Control` is read by Vercel
  * alone and never sent on), for a day at most, so a lost drop costs a day, not forever.
  */
 export const COMMUNITY_FEED_HEADERS = {
   'content-type': 'application/rss+xml; charset=utf-8',
-  'cache-control': 'no-cache',
+  'cache-control': 'max-age=0, must-revalidate',
   'Vercel-CDN-Cache-Control': 'max-age=86400',
   'Vercel-Cache-Tag': COMMUNITY_FEEDS_CDN_TAG,
 } as const;
