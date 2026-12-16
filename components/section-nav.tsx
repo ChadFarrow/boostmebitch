@@ -54,7 +54,9 @@ import { landAtTop } from '@/lib/land-at-top';
  * already ran 18px past at 320 with the old words), so the dense look now
  * starts at FIVE pages: room 13px at 320, 21 at 360 and 390, 20 at 430, 50
  * at 520. Podcasts without Clips (four) and Library (two) keep the normal
- * look.
+ * look. The rooms above were measured in the 2026-12-14 order; the 2026-12-15
+ * order (Library last on both bars, `<MusicNav>`, THE ORDER) has the same
+ * labels, and every label still measured whole from 320 to 1280.
  *
  * A DIVIDER BETWEEN LINKS. The dense padding leaves about one word space
  * between two labels, and "For you" has a space of its own, so on a phone the

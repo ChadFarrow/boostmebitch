@@ -22,6 +22,7 @@ import {
   useCollapsedGroups, CollapsibleHeading,
 } from '@/components/lists/grouping';
 import type { FavoriteEpisode, FavoritePodcast } from '@/lib/types';
+import { SearchClear, SEARCH_CLEAR_PAD } from '@/components/search-clear';
 
 /**
  * The favorites library at `/favorites`.
@@ -87,6 +88,7 @@ export function FavoritesPage() {
 
   const [view, setView] = useState(() => storage.favView.get());
   const [q, setQ] = useState('');
+  const filterRef = useRef<HTMLInputElement>(null);
   // Write through on every change: these are device settings, and a favorites
   // page you left filtered to music should still be filtered to music.
   function update(patch: Partial<typeof view>) {
@@ -572,7 +574,7 @@ export function FavoritesPage() {
               A quick button lands HERE, under the pinned row: 60px is that
               row's 52px plus the page's own 8px of air. Landing on the first
               heading instead would hide the menu that names the filter. */}
-          <div ref={controlsRef} className="flex items-center gap-2 scroll-mt-[calc(var(--app-header-h)+60px)]">
+          <div ref={controlsRef} data-fav-controls className="flex items-center gap-2 scroll-mt-[calc(var(--app-header-h)+60px)]">
             {/* One menu naming the current one of up to sixteen (medium, half)
                 states. See `filterOptions` above for what is in it, and
                 `<SelectMenu>` for why it is a menu rather than the strip of
@@ -591,13 +593,19 @@ export function FavoritesPage() {
               // secondary; this row is the one people actually use.
               triggerClassName="h-11 px-3"
             />
-            <input
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-              placeholder="filter by title, show or artist…"
-              aria-label="Filter favorites"
-              className="input h-11 min-w-0 flex-1"
-            />
+            <div className="relative min-w-0 flex-1">
+              <input
+                ref={filterRef}
+                type="text"
+                value={q}
+                onChange={(e) => setQ(e.target.value)}
+                placeholder="filter by title, show or artist…"
+                aria-label="Filter favorites"
+                enterKeyHint="search"
+                className={`input h-11 ${SEARCH_CLEAR_PAD}`}
+              />
+              <SearchClear value={q} onClear={() => setQ('')} inputRef={filterRef} label="Clear the filter" />
+            </div>
             {/* One toggle, not two chips: the sort has exactly two states
                 and the label names the one you are in. */}
             <button

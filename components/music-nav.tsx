@@ -17,10 +17,16 @@ import { SectionNav } from './section-nav';
  * - DeMu: the new DeMu albums.
  * - Playlists: the music playlists.
  * - Top: what the most people favorited.
- * - Library (`/music/saved`): what the reader favorited or downloaded.
  * - Following (`/music/for-you`): what is new from the reader's OWN music —
  *   new albums from the artists they follow, new tracks on the albums they
  *   saved. Not the master list.
+ * - Library (`/music/saved`): what the reader favorited or downloaded.
+ *
+ * THE ORDER (Chad, 2026-12-15: "library should be the very far right item in
+ * both"; "can we try to have the tabs that are similar in kind of the same
+ * order?"): Music's own pages first, then the three pages Music and Podcasts
+ * share in ONE order on both bars, Top · Following · Library, so Library is
+ * always the last link. `<PodcastsNav>` keeps the same tail; change both.
  *
  * The words (2026-12-14): "For you" and "New" both read as "new for me", and
  * Chad could not tell the two apart ("new is new music and not necessarily
@@ -38,8 +44,8 @@ const PAGES = [
   { id: 'demu', href: '/demu', label: 'DeMu' },
   { id: 'playlists', href: '/playlists', label: 'Playlists' },
   { id: 'top', href: '/music/most-favorited', label: 'Top' },
-  { id: 'saved', href: '/music/saved', label: 'Library' },
   { id: 'foryou', href: '/music/for-you', label: 'Following' },
+  { id: 'saved', href: '/music/saved', label: 'Library' },
 ] as const;
 
 export type MusicPage = (typeof PAGES)[number]['id'];
