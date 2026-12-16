@@ -599,6 +599,56 @@ export function newMusicWindow(albums: readonly DemuAlbum[], nowSec: number, n: 
 }
 
 /**
+ * The New music list with the DeMu roster folded in (Chad, 2026-12-16: "Why does DeMu
+ * have newer music than the new tab?"). New's own dates are the newest track's, and
+ * that hid three kinds of album that DeMu shows at the top:
+ *
+ * - a feed Podcast Index has not dated yet (`newestItemPubdate` 0): it sorted last and
+ *   fell out of the window (Heart Fires Burn, 8159102);
+ * - a new album whose tracks carry an older date (Bent Reality, Dec 1, seen Dec 15);
+ * - an old album that got a new track (Strange Love, `newTracks`).
+ *
+ * So an album on both takes DeMu's `seenAt` and `newTracks`, matched by PI id, else by
+ * guid (New keeps one row per guid, DeMu one per set of tracks). An album only on DeMu
+ * JOINS: DeMu's rules (a value block, the same spam list) are New's rules plus the
+ * self-hosted one, so it belongs on New too. Then newest first, at most `max`.
+ * `added` names the albums that joined, for their generator texts (the tag X's).
+ */
+export function newMusicWithDemu(
+  albums: readonly DemuAlbum[],
+  demu: readonly DemuAlbum[],
+  nowSec: number,
+  max: number,
+): { albums: DemuAlbum[]; added: number[] } {
+  if (!demu.length) return { albums: sortDemuAlbums(albums, nowSec).slice(0, max), added: [] };
+  const byId = new Map<number, DemuAlbum>();
+  const byGuid = new Map<string, DemuAlbum>();
+  for (const d of demu) {
+    byId.set(d.id, d);
+    const g = d.podcastGuid?.toLowerCase();
+    if (g && !byGuid.has(g)) byGuid.set(g, d);
+  }
+  const used = new Set<number>();
+  const out = albums.map((a) => {
+    const d = byId.get(a.id) ?? (a.podcastGuid ? byGuid.get(a.podcastGuid.toLowerCase()) : undefined);
+    if (!d) return a;
+    used.add(d.id);
+    if (typeof d.seenAt !== 'number') return a;
+    return { ...a, seenAt: d.seenAt, ...(typeof d.newTracks === 'number' ? { newTracks: d.newTracks } : {}) };
+  });
+  const have = new Set(albums.flatMap((a) => (a.podcastGuid ? [a.podcastGuid.toLowerCase()] : [])));
+  for (const d of demu) {
+    if (used.has(d.id)) continue;
+    const g = d.podcastGuid?.toLowerCase();
+    if (g && have.has(g)) continue;
+    out.push(d);
+  }
+  const kept = sortDemuAlbums(out, nowSec).slice(0, max);
+  const own = new Set(albums.map((a) => a.id));
+  return { albums: kept, added: kept.flatMap((a) => (own.has(a.id) ? [] : [a.id])) };
+}
+
+/**
  * What one `/api/new-music` request does (`getNewMusicRoster` in `lib/pi.ts`).
  * `builtAt` is null while this instance holds no list: there is no saved copy,
  * so every instance is cold after a deploy. A COLD request inside `retryMs` of a
