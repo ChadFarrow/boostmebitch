@@ -22,6 +22,7 @@ import {
   claveUniversalLink,
   looksLikeBunkerInput,
   nostrConnectUri,
+  nostrConnectReady,
   hasPendingNostrConnect,
   CLAVE_APP_STORE_URL,
   primalConnectUrl,
@@ -523,6 +524,8 @@ export function SignInModal({
   const primalSettled = useRef(false);
   // THE ONE LIVE LISTENER ON THIS PAGE'S PAIRING. See startPairing below.
   const liveAttempt = useRef<{ abandon: () => void } | null>(null);
+  // Set by `handleClose`: the sheet is going away.
+  const closedRef = useRef(false);
   // Paste bunker:// flow.
   const [pasteValue, setPasteValue] = useState('');
   const [nsecValue, setNsecValue] = useState('');
@@ -691,6 +694,12 @@ export function SignInModal({
     setPrimalBusy(true);
     setPrimalErr(null);
     try {
+      // The prepare only (it never navigates): a tap that launches Primal
+      // keeps its user activation and does not wait.
+      if (!launch) {
+        await nostrConnectReady();
+        if (!isCurrent() || closedRef.current) return;
+      }
       const { uri, ready } = startPairing((url) => setGenAuthUrl(url));
       setPrimalUri(uri);
       if (launch) {
@@ -762,6 +771,10 @@ export function SignInModal({
     setClaveBusy(true);
     setClaveErr(null);
     try {
+      // Resume, not replace, a pairing a closed app left behind: its sealed
+      // key is read after the page loads (`nostrConnectReady`).
+      await nostrConnectReady();
+      if (!isCurrent() || closedRef.current) return;
       const { uri, ready } = startPairing((url) => setClaveAuthUrl(url));
       // BOTH a ref and a state, and they answer different questions. The ref is
       // read synchronously inside this function on the next attempt; the state
@@ -903,6 +916,9 @@ export function SignInModal({
     // same URI on retry, so the QR the user already scanned stays valid.
     clearCopied();
     try {
+      // Same as prepareClave: resume the stored pairing once its key is read.
+      await nostrConnectReady();
+      if (!isCurrent() || closedRef.current) return;
       const { uri, ready } = startPairing((url) => setGenAuthUrl(url));
       setGenUri(uri);
       const id = await ready;
@@ -1223,6 +1239,9 @@ export function SignInModal({
     // minutes later — against the per-host socket limit the next attempt needs.
     liveAttempt.current?.abandon();
     liveAttempt.current = null;
+    // A prepare still waiting for the stored pairing's key must not open a
+    // listener after this (`nostrConnectReady`).
+    closedRef.current = true;
     clearPendingBunkerAttempts();
     onClose();
   }

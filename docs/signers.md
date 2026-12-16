@@ -308,6 +308,31 @@ Verified under an iPhone UA: the pairing persists while waiting, survives a
 full reload byte-identically, and the modal picks the handshake back up on its
 own without re-launching the app.
 
+**Since the key is sealed, the URI and the key are two writes, and only the
+first is synchronous (2026-12-15, after #919).** Two ways that broke a resume,
+both on the reload path (an app closed or killed while the user is in Clave),
+both now pinned by `e2e:claveentries` 7c:
+
+- **A sheet opened before the sealed read lands minted a new pairing.** The
+  key is read from IndexedDB after the page loads, so `pendingClientSk()` is
+  `null` for that moment, and `ensureNostrConnectMemo` read `null` as "nothing
+  to resume". Clave's approval was then for a key the page had dropped, and the
+  sheet waited for an ack that could never come. A cold WebKit can take seconds
+  to open IndexedDB. Every prepare that does not navigate now awaits
+  `nostrConnectReady()` first, bounded at 2.5 s; a tap that launches a signer
+  app does not wait, because it must keep its user activation.
+- **A URI beside another pairing's key was resumed as one.** `localStorage`
+  takes the new URI at once; the sealed put of its key may never land (the page
+  died). The next load paired the new URI with the OLD key, handed Clave that
+  URI and listened on the other pubkey, so every approval was lost for the
+  record's whole ten minutes. `ensureNostrConnectMemo` now resumes only when
+  `getPublicKey(key)` is the pubkey the URI names; otherwise it drops both and
+  mints.
+
+What still does not survive: an IndexedDB that fails or hangs for the whole
+pairing. The key is then in memory only, so a reload in that state mints a new
+pairing. Keeping a plaintext copy for that case is the owner's decision.
+
 **Closing the sheet keeps the key too (2026-11-29).** Clave saves its connection
 row BEFORE it sends the ack (`runSingleConnect`) and stops re-sending after
 ~15 s, so a user who approved, came back to a page that missed the ack and

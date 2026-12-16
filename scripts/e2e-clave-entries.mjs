@@ -210,6 +210,26 @@ const ROUTE = `(() => {
   }, true);
 })();`;
 
+// `localStorage['e2e:idb'] = 'slow:<ms>'` delays every IndexedDB open on the
+// NEXT page load: the sealed store (`bmb-keys`) of a cold WebKit, which can
+// take seconds. Read once per document, so a test sets it, then reloads.
+const IDB_FAULT = `(() => {
+  const mode = localStorage.getItem('e2e:idb');
+  if (!mode || !mode.startsWith('slow:')) return;
+  const ms = Number(mode.slice(5)) || 0;
+  const realOpen = IDBFactory.prototype.open;
+  const desc = Object.getOwnPropertyDescriptor(IDBRequest.prototype, 'onsuccess');
+  IDBFactory.prototype.open = function (...args) {
+    const req = realOpen.apply(this, args);
+    Object.defineProperty(req, 'onsuccess', {
+      configurable: true,
+      set(fn) { desc.set.call(req, fn ? (e) => setTimeout(() => fn.call(req, e), ms) : null); },
+      get() { return desc.get.call(req); },
+    });
+    return req;
+  };
+})();`;
+
 async function phone(name) {
   const b = await launchChrome({
     name,
@@ -223,6 +243,7 @@ async function phone(name) {
   await p.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
   await p.send('Network.setUserAgentOverride', { userAgent: IPHONE_UA, platform: 'iPhone' });
   await p.send('Page.addScriptToEvaluateOnNewDocument', { source: ROUTE });
+  await p.send('Page.addScriptToEvaluateOnNewDocument', { source: IDB_FAULT });
   p.exceptions = [];
   p.on((m) => {
     if (m.method === 'Runtime.exceptionThrown') {
@@ -568,6 +589,95 @@ section('7b. Clave approves while the sheet is closed: reopening it finishes the
     t.ok('sign out pressed', await h2.signOut());
     await p2.until(`localStorage.getItem('bmb:npub') === null`, 10000);
     await wait(1500);
+  }
+}
+
+// ---------------------------------------------------------------------------
+section('7c. iOS reloads the page while the user is in Clave: the pairing is RESUMED, never replaced');
+{
+  // Session B is signed out (7b). The user taps the Clave row, approves in
+  // Clave, and comes back to a page iOS RELOADED meanwhile: module state is
+  // gone, and the pairing's client key exists only where it was persisted —
+  // since #919, SEALED in IndexedDB, read after the page loads. The page must
+  // listen on the key Clave approved, or Clave's ack reaches nobody and the
+  // sheet waits for an approval that never comes.
+  //
+  // `slow sealed store` is the case #919 broke: a cold WebKit can take seconds
+  // to open IndexedDB, and a sheet opened first minted a NEW key beside the one
+  // Clave had just approved (fixed by `nostrConnectReady`).
+  const pkOf = (uri) => new URL(uri).hostname.toLowerCase();
+  const signedInJs = `localStorage.getItem('bmb:npub') === ${JSON.stringify(userNpub)} && !!window.nostr`;
+  const setIdb = (mode) => p2.js(`(() => { ${mode ? `localStorage.setItem('e2e:idb', ${JSON.stringify(mode)})` : `localStorage.removeItem('e2e:idb')`}; return 1; })()`);
+  /** The reload iOS did, then the user reopening the sheet AT ONCE. */
+  async function backAfterReload(idb) {
+    await setIdb(idb);
+    await p2.send('Page.navigate', { url: `${APP}/` });
+    await p2.until('document.readyState === "complete"', 30000);
+    if (!(await p2.until(signedInJs, 300))) await h2.openClave();
+    return p2.until(signedInJs, 20000);
+  }
+  async function signOutB(signedIn) {
+    await setIdb(null);
+    if (signedIn) {
+      t.ok('  sign out pressed', await h2.signOut());
+      await p2.until(`localStorage.getItem('bmb:npub') === null`, 10000);
+      await wait(1500);
+    } else {
+      await h2.closeModal();
+    }
+  }
+  for (const [label, gapMs, idb] of [['at once', 0, null], ['after 2 s', 2000, null], ['slow sealed store', 0, 'slow:2000']]) {
+    clave.setMode('answer');
+    await h2.load('/');
+    const before = clave.rows.size;
+    const t0 = Date.now();
+    const uri1 = await h2.openClave();
+    t.ok(`${label}: the Clave row is ready`, !!uri1);
+    await h2.tapClave();
+    if (gapMs) await wait(gapMs);
+    clave.approve(uri1);
+    const signedIn = await backAfterReload(idb);
+    t.ok(`${label}: signed in from Clave's approval, with no second one`, signedIn);
+    const keys = clave.clientsSince(t0);
+    t.ok(`${label}: only the approved client key reached Clave`,
+      !!uri1 && keys.length === 1 && keys[0] === pkOf(uri1), JSON.stringify(keys));
+    t.equal(`${label}: one row for this pairing`, clave.rows.size, before + 1);
+    await signOutB(signedIn);
+  }
+
+  // A pairing record whose URI is not its sealed key's. The URI is written to
+  // localStorage at once and the key is sealed after; a page that dies between
+  // them (the app closed while the user is in Clave) leaves the NEW URI beside
+  // the OLD key. Resumed as one, the sheet hands Clave that URI and listens on
+  // the other key: every approval is lost, for the record's whole 10 min TTL.
+  // Built here directly: a parked pairing seals key K, then the record is
+  // pointed at a URI of another key.
+  {
+    clave.setMode('answer');
+    await h2.load('/');
+    const uriK = await h2.openClave();
+    t.ok('mismatch: the Clave row is ready', !!uriK);
+    await h2.closeModal(); // parks the pairing; its key stays sealed
+    await wait(800);
+    const otherPk = getPublicKey(generateSecretKey());
+    const uriX = uriK ? uriK.replace(/^nostrconnect:\/\/[0-9a-f]{64}/i, `nostrconnect://${otherPk}`) : null;
+    await p2.js(`(() => { localStorage.setItem('bmb:nc_pending', JSON.stringify({ uri: ${JSON.stringify(uriX)}, ts: Date.now() })); return 1; })()`);
+    await h2.load('/');
+    const before = clave.rows.size;
+    const t0 = Date.now();
+    const uri2 = await h2.openClave();
+    t.ok('mismatch: the sheet does not offer the URI of a key it does not hold', !!uri2 && pkOf(uri2) !== otherPk,
+      uri2 ? `offers ${pkOf(uri2).slice(0, 8)}…, the record named ${otherPk.slice(0, 8)}…` : 'no Clave row');
+    if (uri2) {
+      await h2.tapClave();
+      clave.approve(uri2);
+    }
+    const signedIn = await p2.until(signedInJs, 20000);
+    t.ok('mismatch: signed in from that approval', signedIn);
+    t.ok('mismatch: only the approved client key reached Clave',
+      !!uri2 && clave.clientsSince(t0).every((k) => k === pkOf(uri2)), JSON.stringify(clave.clientsSince(t0)));
+    t.equal('mismatch: one new row', clave.rows.size, before + 1);
+    await signOutB(signedIn);
   }
 }
 
