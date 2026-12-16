@@ -614,7 +614,7 @@ relay. The design is `docs/superpowers/specs/2026-12-14-nostr-only-playlists-des
 
 ### The pointer form (PC20-Nostr `pc20-playlists.md`, behind `NEXT_PUBLIC_NOSTR_PLAYLIST_POINTERS`)
 
-The spec is PC20-Nostr#60 (open; BMB built against `a09686e1`). A **pointer** names the playlist an
+The spec is PC20-Nostr#60 (open; BMB built against `cc992c7`). A **pointer** names the playlist an
 RSS feed IS: `d`, `title`, `image`, `['r', <https feed>]`, `['i', 'podcast:guid:<G>']` (exactly two
 elements), no song tags, so it has no size limit. **The switch is `NOSTR_PLAYLIST_POINTERS_ON`
 (`lib/nostr-playlists-flag.ts`), OFF on every deploy until Chad turns it on, and independent of
@@ -627,7 +627,7 @@ and with it off alpha sends the full copy exactly as before.
   `pointerTrust`, `pointersForGuid`. `scripts/fixtures/playlists-adapter.mjs` runs the spec's
   vectors against it (`check:playlistconformance`, reported, never gating).
 - **The trust rule reads the feed's CHANNEL only** (`playlistFeedFacts`, `lib/feed-xml.ts`): the keys
-  in `<podcast:txt purpose="npub|nostr">`, `<podcast:guid>`, `<podcast:medium>`, compared exactly.
+  in `<podcast:txt purpose="npub|nostr">`, `<podcast:guid>` (compared in ANY case) and `<podcast:medium>` (exactly `musicL`).
   Never `parseFeedNpubs`: it reads `<podcast:person>` and item-level txt, so a playlist that
   features an artist would answer for the artist's key. A 410 is deleted (also with no delete
   event); a timeout, a 404, a 5xx or a body that is not RSS is unreadable, never refused.
@@ -637,6 +637,11 @@ and with it off alpha sends the full copy exactly as before.
   the feed route gives (404 no row, 410 deleted, else the maker's key, the STORED guid, `musicL`).
   **A GUID the store knows is a claim**: only the pointer whose `r` is that row's feed counts, and
   any other is refused before a fetch.
+- **Every compare, lookup and map of a playlist GUID goes through `playlistGuidKey`** (lower case;
+  Chad, 2026-12-16), the store's question included, and the writer writes the `i` tag in lower
+  case (a relay matches `#i` exactly). One exact compare left is a hole: with the store asked for
+  the GUID as spelled, a stranger's feed that copied a stored playlist's GUID in CAPITALS was
+  trusted as a new playlist (found in review, 2026-12-16).
 - **A verdict is never kept in the browser's HTTP cache** (`max-age=0, s-maxage=60`): with
   `max-age=60` a reader that had seen `trusted` still saw it right after the maker's DELETE, and
   the 410 never reached it (found by `e2e:nostrpointer`). The tab's own memo is a minute.

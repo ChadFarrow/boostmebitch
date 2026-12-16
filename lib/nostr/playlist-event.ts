@@ -267,9 +267,16 @@ export interface PointerDraft {
   image: string | null;
   /** The feed URL (`r`). */
   feedUrl: string;
-  /** The feed's `<podcast:guid>` (`["i","podcast:guid:<G>"]`), as the store saved it. */
+  /** The feed's `<podcast:guid>`, as the store saved it. `pointerGuidId` writes it. */
   feedGuid: string;
 }
+
+/**
+ * A pointer's GUID identifier, in LOWER CASE whatever the caller holds (spec, "Who
+ * writes"): a relay matches `#i` exactly, so a GUID in capitals is a playlist that a
+ * lookup never finds.
+ */
+const pointerGuidId = (feedGuid: string) => `${SHOW_PREFIX}${feedGuid.toLowerCase()}`;
 
 /**
  * The pointer form of a playlist hosted as RSS (the `NOSTR_PLAYLIST_POINTERS_ON`
@@ -282,7 +289,7 @@ export function buildPointerTemplate(p: PointerDraft, createdAt: number, client:
   const tags: string[][] = [['d', p.d], ['title', title]];
   if (p.image) tags.push(['image', p.image]);
   tags.push(['r', p.feedUrl]);
-  tags.push(['i', `${SHOW_PREFIX}${p.feedGuid}`]);
+  tags.push(['i', pointerGuidId(p.feedGuid)]);
   tags.push(client);
   tags.push(['alt', `Music playlist: ${title}`]);
   return { kind: NOSTR_PLAYLIST_KIND, created_at: createdAt, tags, content: '' };
@@ -302,7 +309,7 @@ export function pointerIsCurrent(newest: { tags: string[][] } | null, p: Pointer
   if (firstValue(tags, 'r') !== p.feedUrl) return false;
   if (firstValue(tags, 'title') !== foldLine(p.title)) return false;
   const guids = tags.filter((t) => t[0] === 'i' && t.length === 2);
-  if (guids.length !== 1 || guids[0][1] !== `${SHOW_PREFIX}${p.feedGuid}`) return false;
+  if (guids.length !== 1 || guids[0][1] !== pointerGuidId(p.feedGuid)) return false;
   return !tags.some((t) => t[0] === 'i' && t.length > 2);
 }
 

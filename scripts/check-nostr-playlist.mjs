@@ -72,6 +72,7 @@
 //
 // Nothing here uses the network.
 
+import { readFileSync } from 'node:fs';
 import {
   NOSTR_PLAYLIST_KIND, NOSTR_PLAYLIST_MAX_BYTES, MAX_PLAYLIST_REFS, PLAYLIST_MODERATION_KIND,
   PLAYLIST_MODERATION_D, BUDDY_PLAYLIST_MODERATION_D,
@@ -398,6 +399,11 @@ console.log('\n18. the pointer reader');
   const theirs = P([['d', 'q'], ['title', 'Copy'], ['r', 'https://evil.example/f.xml'], ['i', `podcast:guid:${G}`]], { pubkey: PK2, id: '9'.repeat(64) });
   equal('known feed URL: the pointer with that r only', pointersForGuid([mine, theirs], G, R).map((e) => e.pubkey), [PK]);
   equal('unknown: every pointer with the GUID', pointersForGuid([mine, theirs], G, null).length, 2);
+  equal('the GUID in capitals finds the same pointers', pointersForGuid([mine, theirs], G.toUpperCase(), null).length, 2);
+  check('the fixture GUID has letters, so the case vectors can fail', G !== G.toUpperCase());
+  // The store is asked by GUID before any feed is read: that question must be case-blind too.
+  check('the store is asked for the lower-case GUID', readFileSync(new URL('../lib/playlist-trust.ts', import.meta.url), 'utf8')
+    .includes('findPlaylistByGuid(playlistGuidKey(feedGuid))'));
 }
 
 console.log('\n19. a feed\'s facts, channel only');
@@ -424,7 +430,11 @@ console.log('\n20. the trust rule');
   equal('trusted', pointerTrust(pointer, { status: 200, facts }), 'trusted');
   equal('wrong key', pointerTrust(pointer, { status: 200, facts: { ...facts, keys: [PK2] } }), 'refused');
   equal('wrong GUID', pointerTrust(pointer, { status: 200, facts: { ...facts, guid: F } }), 'refused');
-  equal('GUID in upper case', pointerTrust(pointer, { status: 200, facts: { ...facts, guid: G.toUpperCase() } }), 'refused');
+  // Chad, 2026-12-16 (PC20-Nostr vector 10): the GUID in any case, the medium exactly.
+  // This vector said `refused` before that decision.
+  equal('GUID in upper case in the feed', pointerTrust(pointer, { status: 200, facts: { ...facts, guid: G.toUpperCase() } }), 'trusted');
+  equal('GUID in upper case in the pointer', pointerTrust({ ...pointer, feedGuid: G.toUpperCase() }, { status: 200, facts }), 'trusted');
+  equal('a feed with no GUID', pointerTrust(pointer, { status: 200, facts: { ...facts, guid: null } }), 'refused');
   equal('medium music', pointerTrust(pointer, { status: 200, facts: { ...facts, medium: 'music' } }), 'refused');
   equal('medium MusicL', pointerTrust(pointer, { status: 200, facts: { ...facts, medium: 'MusicL' } }), 'refused');
   equal('no GUID on the pointer', pointerTrust({ pubkey: PK, feedGuid: null }, { status: 200, facts }), 'refused');
@@ -460,6 +470,10 @@ console.log('\n21. the pointer writer');
   equal('it reads back as a pointer', classifyPlaylist({ ...t, pubkey: PK, id: '1'.repeat(64) }).form, 'pointer');
   check('it fits at any playlist length: no song tag', !t.tags.some((x) => x[0] === 'i' && x.length > 2));
   check('an unchanged pointer is current', pointerIsCurrent(t, draft));
+  const up = { ...draft, feedGuid: G.toUpperCase() };
+  equal('the GUID is written in lower case', buildPointerTemplate(up, 1, CLIENT).tags.find((x) => x[0] === 'i'), ['i', `podcast:guid:${G}`]);
+  check('a pointer whose GUID is in capitals is not current: the next SAVE replaces it', !pointerIsCurrent(
+    { tags: t.tags.map((x) => (x[0] === 'i' ? ['i', `podcast:guid:${G.toUpperCase()}`] : x)) }, draft));
   check('a new title is not', !pointerIsCurrent(t, { ...draft, title: 'Other' }));
   check('a new GUID is not', !pointerIsCurrent(t, { ...draft, feedGuid: F }));
   check('the old full copy (songs and r, no GUID tag) is not', !pointerIsCurrent(

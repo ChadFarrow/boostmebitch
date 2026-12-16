@@ -59,7 +59,7 @@ npm run dev / build / start / lint
 
 **No test runner, no formatter.** Checks are `npm run typecheck` (`tsc --noEmit`, strict), `npm run lint` (ESLint 9, `eslint.config.mjs`), and `next build`. Path alias `@/*` → repo root.
 
-**The `check:*` scripts are this repo's tests: treat a failure as a stop, and read a script's header before you edit the module it pins. If a vector fails, fix the code — never edit the vector to match.** What each script pins, and the rules for writing one, moved word for word to [`docs/claude-reference/check-scripts.md`](docs/claude-reference/check-scripts.md). **Read it before you add or change a `check:*` script, a module one pins, or an import in a leaf module.** `check:claudemd` fails when a script is missing from that table, or a `docs/` file from this one.
+**The `check:*` scripts are this repo's tests: treat a failure as a stop, and read a script's header before you edit the module it pins. If a vector fails, fix the code — never edit the vector to match.** What each script pins, and the rules for writing one, are in [`docs/claude-reference/check-scripts.md`](docs/claude-reference/check-scripts.md). **Read it before you add or change a `check:*` script, a module one pins, or an import in a leaf module.** `check:claudemd` fails when a script is missing from that table, or a `docs/` file from this one.
 
 **They are PURE-FUNCTION pins, and the wiring BETWEEN them is where this repo's bugs live.** No `check:*` sees a cycle that never decrypts, a planner answering "nothing changed" about a half it could not read, or a hydrator recording a baseline for a publish it refused: all three shipped on one branch and were found only by driving the real app against a real signer and relay — `npm run e2e:favorites`. Reach for it when a change spans modules.
 
@@ -154,21 +154,21 @@ Each of these has cost something real, and you can break it from a file that loo
 ### Signers and secrets
 
 - **`nostr-tools` is pinned to exact `2.19.4` — do NOT bump it or relax the caret.** `2.20.0+` breaks `nostrconnect://` login (2.25.2 included), so its leaked-socket fix is ours (`lib/nostr/relay-socket.ts`): **build a pool with `newPool()`, never `new SimplePool()`**. A bump must re-run `verify:yield` (2.19.4 leaks a `MessagePort` per message in Node, `src/node-yield.ts`), and **that fix must not be ported to the browser** (React's scheduler reads `MessageChannel`; the `setTimeout` fallback clamps the drain, #313). → [`docs/signers.md`](docs/signers.md)
-- **The other signer rules** (Amber's disk records, a `?` in a signer's plaintext, a decrypt's `purpose`, `unattendedDecryptOk()`, a bunker's rejection, `nostrApi`, `withDecryptTimeout`) moved word for word to [`docs/claude-reference/signer-rules.md`](docs/claude-reference/signer-rules.md). **Read it before you change code that signs, decrypts, or stores what a signer returns.**
+- **The other signer rules** (Amber's disk records, a `?` in a signer's plaintext, a decrypt's `purpose`, `unattendedDecryptOk()`, a bunker's rejection, `nostrApi`, `withDecryptTimeout`) are in [`docs/claude-reference/signer-rules.md`](docs/claude-reference/signer-rules.md). **Read it before you change code that signs, decrypts, or stores what a signer returns.**
 
 ### Publishing to relays
 
-Moved word for word to [`docs/claude-reference/relay-publishing.md`](docs/claude-reference/relay-publishing.md): kind:3 and kind:0 writes, `assertPublished`, the mute list's cipher, an absence you did not observe, a silent relay. **Read it before you change code that publishes or reads a Nostr event, or a relay list.**
+They are in [`docs/claude-reference/relay-publishing.md`](docs/claude-reference/relay-publishing.md): kind:3 and kind:0 writes, `assertPublished`, the mute list's cipher, an absence you did not observe, a silent relay. **Read it before you change code that publishes or reads a Nostr event, or a relay list.**
 
 ### Favorites (kind:10333) — a shared event with no undo
 
-One replaceable event, many writer apps, no undo: a wrong publish deletes another app's data. Its rules, the feed-guid deploy order and `check:conformance` at 29/3 moved word for word to [`docs/claude-reference/favorites-rules.md`](docs/claude-reference/favorites-rules.md). **Read it before you touch favorites in any file: `lib/nostr/favorites-*.ts`, the store's `favorites`/`favoriteEpisodes`, a heart, sign-in or hydration, the privacy dialog.**
+One replaceable event, many writer apps, no undo: a wrong publish deletes another app's data. Its rules, the feed-guid deploy order and `check:conformance` at 29/3 are in [`docs/claude-reference/favorites-rules.md`](docs/claude-reference/favorites-rules.md). **Read it before you touch favorites in any file: `lib/nostr/favorites-*.ts`, the store's `favorites`/`favoriteEpisodes`, a heart, sign-in or hydration, the privacy dialog.**
 
 - **A guard that silently withholds must say so.** The degraded-read branch kept local state, published nothing, announced nothing, read as "your favorites are gone", and nearly got reverted for causing the bug it prevented. A new "we couldn't verify this, so we're doing nothing" path needs a user-visible state, not a `console.warn` (`favoritesSync`, `<FavoritesSyncNotice>`), **and it must RETRY itself** — on a phone the radio is late, not broken: `startFavoritesReadRetry` retries only the reasonless degradation (`favoritesReadRetryable`).
 
 ### Reads, routes and the read index
 
-- **The read rules** (an accelerator is never an authority, an empty library is a claim, a playlist is any `*L` medium, the batch door, `/api/feed` only from `loadFeed`, the read index's raw PI record, a fan-out bounded by `mapLimit`) moved word for word to [`docs/claude-reference/read-rules.md`](docs/claude-reference/read-rules.md). **Read it before you change an API route, a Podcast Index or read-index read, `lib/playlist-db*.ts`, or code that resolves a list.**
+- **The read rules** (an accelerator is never an authority, an empty library is a claim, a playlist is any `*L` medium, the batch door, `/api/feed` only from `loadFeed`, the read index's raw PI record, a fan-out bounded by `mapLimit`) are in [`docs/claude-reference/read-rules.md`](docs/claude-reference/read-rules.md). **Read it before you change an API route, a Podcast Index or read-index read, `lib/playlist-db*.ts`, or code that resolves a list.**
 - **New API route starts with `rateLimit(req, '<route>', N)`** and sets `Cache-Control` on **200 responses only**. Returns `{ error }` via `getErrorMessage(e, fallback)`.
 
 ### Storage and module graph
@@ -180,11 +180,11 @@ One replaceable event, many writer apps, no undo: a wrong publish deletes anothe
 
 ## Boost flow invariants
 
-Invariants 0–12 (the live-stream payee, the `valueTimeSplit` two-leg boost, Lightning before Nostr, only RSS names a payee, `splitSats`, TLV `7629169`, payment order, an unanswered wallet did not fail, never a zap) and the anonymity rules moved word for word to [`docs/claude-reference/boost-invariants.md`](docs/claude-reference/boost-invariants.md). **Read it before you change anything that pays, builds a boostagram or a boost note, offers a BOOST, or reads a payee: `components/boost-modal/`, `boost-all-modal.tsx`, `lib/v4v/`, the money helpers in `lib/util.ts`, `lib/pi.ts`, `app/api/feed/`, `lib/playlist-db*.ts`.**
+Invariants 0–12 (the live-stream payee, the `valueTimeSplit` two-leg boost, Lightning before Nostr, only RSS names a payee, `splitSats`, TLV `7629169`, payment order, an unanswered wallet did not fail, never a zap) and the anonymity rules are in [`docs/claude-reference/boost-invariants.md`](docs/claude-reference/boost-invariants.md). **Read it before you change anything that pays, builds a boostagram or a boost note, offers a BOOST, or reads a payee: `components/boost-modal/`, `boost-all-modal.tsx`, `lib/v4v/`, the money helpers in `lib/util.ts`, `lib/pi.ts`, `app/api/feed/`, `lib/playlist-db*.ts`.**
 
 ## Streaming sats — money invariants
 
-Off by default, and it spends money unattended, on a timer, with no confirmation step. Its invariants (debit before await, serialized settles, `streamAction` per leg, what a failed settle may claim, kind:3369/33369 (paused), `streamingMayPublish()`) moved word for word to [`docs/claude-reference/streaming-invariants.md`](docs/claude-reference/streaming-invariants.md). **Read it before you change `lib/v4v/streaming.ts`, `stream-ledger.ts`, `components/streaming-settings.tsx`, or the value-playback emitters.**
+Off by default, and it spends money unattended, on a timer, with no confirmation step. Its invariants (debit before await, serialized settles, `streamAction` per leg, what a failed settle may claim, kind:3369/33369 (paused), `streamingMayPublish()`) are in [`docs/claude-reference/streaming-invariants.md`](docs/claude-reference/streaming-invariants.md). **Read it before you change `lib/v4v/streaming.ts`, `stream-ledger.ts`, `components/streaming-settings.tsx`, or the value-playback emitters.**
 
 - **`crypto.randomUUID` is SECURE-CONTEXT-ONLY — use `randomId()` (`lib/util.ts`) anywhere a throw isn't already caught.** Over `http://<LAN-IP>` (how this app is tested on a phone) a bare call throws, and `openContext` runs from the bare `setInterval(tick)` callback — an unattended payer that silently does not exist. `randomId` is **never for anything where unpredictability is a security property**.
 
@@ -229,6 +229,6 @@ Reusable element classes — `.card`, `.btn`, `.btn-bolt`, `.btn-ghost`, `.btn-m
 
 ## Conventions worth keeping
 
-One place per thing: a second copy drifts. The use-this-not-that table and the component rules (`recipientOrder` returns indices, the `lists.tsx` barrel, `NoteCard`, the 38px `<AppHeader>`, opening a show from a new page, `showShareUrl`, per-track controls, how a control looks, the 24×24 minimum) moved word for word to [`docs/claude-reference/ui-conventions.md`](docs/claude-reference/ui-conventions.md). **Read it before you add or change a component, a page, or a shared helper.**
+One place per thing: a second copy drifts. The use-this-not-that table and the component rules (`recipientOrder` returns indices, the `lists.tsx` barrel, `NoteCard`, the 38px `<AppHeader>`, opening a show from a new page, `showShareUrl`, per-track controls, how a control looks, the 24×24 minimum) are in [`docs/claude-reference/ui-conventions.md`](docs/claude-reference/ui-conventions.md). **Read it before you add or change a component, a page, or a shared helper.**
 
 - **File issues with the matching `.github/ISSUE_TEMPLATE/` form: its label, one `### <label>` per field.**
