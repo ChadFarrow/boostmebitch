@@ -122,28 +122,38 @@ export function claveUniversalLink(uri: string): string {
 }
 
 /**
- * Clave's custom scheme — THE ESCAPE HATCH, and it is the escape precisely
- * because the primary is a Universal Link.
+ * The escape hatch: a custom scheme, and it is the escape precisely because the
+ * primary is a Universal Link.
  *
  * A Universal Link can be switched off by the user without their realising it:
  * one tap on the "clave.casa" breadcrumb in Safari's top-right and iOS opens
  * the web page for that domain from then on, permanently, with no UI to undo it
- * and **nothing on the page able to detect it**. The custom scheme is
- * unaffected, which makes it the only cure for the one failure the primary
- * cannot report.
+ * and **nothing on the page able to detect it**. A custom scheme is unaffected,
+ * which makes it the only cure for the one failure the primary cannot report.
  *
  * Unlike a Universal Link it DOES work from a scripted `a.click()`, so this one
  * goes through `openAppLink`. Two costs keep it second: Safari shows an "Open
- * in Clave?" confirmation sheet, and its own failure mode is silence — an
+ * in …?" confirmation sheet, and its own failure mode is silence — an
  * unregistered scheme does nothing observable, which is what the sign-in
  * modal's timed hint is for.
  *
- * The shape is Clave's, verified against its reference web client
- * (DocNR/clave-casa, `src/lib/connect-inbound.ts` and the unit tests beside
- * it), not invented here. `encodeURIComponent` is required and not cosmetic:
- * the nostrconnect URI carries its own `?relay=…&secret=…` query, so an
- * unencoded value would be parsed as parameters of the `clave://` URL and the
- * pairing would arrive truncated at the first `?`.
+ * IT IS THE BARE `nostrconnect://` URI, NOT `clave://connect?uri=` (2026-12-16).
+ * Clave's App Store build is still 1.0 (build 102, June 2026), and its
+ * `DeeplinkRouter` answers every `clave://` URL with `.ignore` — "Reserved
+ * namespace — no handlers yet" (DocNR/clave, tag `v1.0.0`,
+ * `Shared/DeeplinkRouter.swift`). `clave://connect?uri=` arrived in build 106
+ * (DocNR/clave #93, 2026-09-03), which only TestFlight ever shipped. So on the
+ * App Store build this button opened Clave, and Clave showed nothing: the
+ * escape was dead for everyone not on TestFlight. Every Clave build registers
+ * `nostrconnect` and routes it to the same approval sheet as the Universal
+ * Link, so the URI goes as it is, with no wrapper to encode.
+ *
+ * The cost, and why it is still the right trade: on iOS another installed app
+ * can claim `nostrconnect://` too (the Primal row dispatches exactly this, see
+ * `lib/nostr/primal.ts`), and iOS then picks one. Safari's "Open in …?" sheet
+ * names the app it picked, and any NIP-46 signer that answers completes the
+ * same pairing. Go back to `clave://connect?uri=` (encoded, `encodeURIComponent`)
+ * once Clave's App Store build routes it.
  *
  * THIS IS A HANDOFF, NOT A SIGNING CHANNEL — and so is the link above. There is
  * no callback URL, no return scheme and no pasteboard answer; nothing comes
@@ -152,5 +162,5 @@ export function claveUniversalLink(uri: string): string {
  * machinery `lib/nostr/amber.ts` carries for Android.
  */
 export function claveOpenLink(uri: string): string {
-  return `clave://connect?uri=${encodeURIComponent(uri)}`;
+  return uri;
 }

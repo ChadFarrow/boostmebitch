@@ -37,8 +37,15 @@
 import { createRelay } from './local-relay.mjs';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44 } from 'nostr-tools';
+import { readFileSync } from 'node:fs';
 
 const APP = process.env.APP_URL ?? 'http://127.0.0.1:3000';
+// The newest "What's new" entry (lib/whats-new.ts), marked as seen on every
+// fresh profile: the note opens as a dialog on a first visit, and the sign-in
+// sheet never opens behind it. A tree without the note has no file: '' then.
+const WHATS_NEW_ID = (() => {
+  try { return /id: '([^']+)'/.exec(readFileSync(new URL('../lib/whats-new.ts', import.meta.url), 'utf8'))?.[1] ?? ''; } catch { return ''; }
+})();
 await requireApp(`${APP}/privacy`,
   `Nothing is serving ${APP}. Start it with \`npm run build && npx next start -p <port>\` and pass APP_URL.`);
 const SLOW = process.env.E2E_SLOW === '1';
@@ -203,10 +210,13 @@ const ROUTE = `(() => {
   // A tap on the Clave anchor must run the page's own onClick (it marks the
   // pairing as handed over) WITHOUT leaving for clave.casa, which this machine
   // cannot reach. Capture runs before React's root listener; preventDefault
-  // stops only the navigation.
+  // stops only the navigation. The escape button's scripted click (openAppLink)
+  // lands here too, so each link handed to an app is recorded.
   window.addEventListener('click', (e) => {
-    const a = e.target && e.target.closest && e.target.closest('a[href^="https://clave.casa/"], a[href^="clave://"]');
-    if (a) e.preventDefault();
+    const a = e.target && e.target.closest && e.target.closest('a[href^="https://clave.casa/"], a[href^="clave://"], a[href^="nostrconnect:"]');
+    if (!a) return;
+    e.preventDefault();
+    (window.__e2eAppLinks = window.__e2eAppLinks || []).push(a.getAttribute('href'));
   }, true);
 })();`;
 
@@ -265,7 +275,7 @@ const H = (p) => {
     load,
     async fresh() {
       await load('/privacy');
-      await js(`(() => { localStorage.clear(); sessionStorage.clear(); localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify([LOCAL]))}); return 1; })()`);
+      await js(`(() => { localStorage.clear(); sessionStorage.clear(); localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify([LOCAL]))}); if (${JSON.stringify(WHATS_NEW_ID)}) localStorage.setItem('bmb:whats_new', ${JSON.stringify(WHATS_NEW_ID)}); return 1; })()`);
     },
     signedIn: () => js(`localStorage.getItem('bmb:npub') === ${JSON.stringify(userNpub)} && !!window.nostr`),
     /** Open the sign-in modal and return the URI behind the Clave anchor. */
@@ -824,6 +834,25 @@ if (SLOW) {
 }
 
 // ---------------------------------------------------------------------------
+section('7d. Nothing opened: the escape button hands over the bare nostrconnect:// URI');
+{
+  // Clave's App Store build (1.0, build 102) answers every clave:// URL with
+  // `.ignore` ("Reserved namespace — no handlers yet"); only TestFlight builds
+  // since 106 route clave://connect. Every build routes nostrconnect://. So the
+  // escape under "Still nothing?" must dispatch the pairing URI itself.
+  await h2.load('/');
+  const uri1 = await h2.openClave();
+  t.ok('escape: the Clave row is ready', !!uri1);
+  await h2.tapClave();
+  const escapeJs = `[...document.querySelectorAll('[role="dialog"] button')].find((x) => /Open the Clave app directly/i.test(x.innerText || ''))`;
+  t.ok('escape: the button shows once nothing came back', await p2.until(`!!${escapeJs}`, 15000));
+  await p2.js(`(() => { window.__e2eAppLinks = []; const b = ${escapeJs}; b && b.click(); return 1; })()`);
+  const sent = await p2.js(`(window.__e2eAppLinks || []).slice(-1)[0] ?? null`);
+  t.ok('escape: it dispatches the pairing URI itself, the scheme every Clave build routes',
+    !!uri1 && sent === uri1, sent ? `${sent.slice(0, 48)}…` : 'nothing dispatched');
+  t.ok('escape: the modal closes', await h2.closeModal());
+}
+
 section('Page health');
 t.equal('no page exceptions (A)', p1.exceptions, []);
 t.equal('no page exceptions (B)', p2.exceptions, []);
