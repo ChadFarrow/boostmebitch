@@ -11,7 +11,7 @@
   "crons": [
     {
       "path": "/api/cron/live-feeds",
-      "schedule": "*/15 * * * *"
+      "schedule": "0 */2 * * *"
     }
   ]
 }
