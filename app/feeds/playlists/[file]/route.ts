@@ -8,13 +8,15 @@ import { buildCover } from '@/lib/community/cover';
 import { communityStoreConfigured, getPlaylist } from '@/lib/community/store';
 import { UUID_RE, authUrl } from '@/lib/community/http';
 import { withErrorHandling } from '@/lib/api-handler';
+import { COMMUNITY_FEED_HEADERS } from '@/lib/community/feed-cdn';
 import { BRAND, BRANDS } from '@/lib/brand';
 import { nip19 } from 'nostr-tools';
 
 export const runtime = 'nodejs';
 
 // The public feed and cover of a community playlist: /feeds/playlists/<uuid>.xml and .jpg.
-// The store is the authority; these answers are built from it on every cold read.
+// The store is the authority; these answers are built from it on every cold read, and
+// the CDN keeps the feed's 200 until a write drops it (lib/community/feed-cdn.ts).
 
 // No Cache-Control on a 404 or 410: only a 200 is cached.
 const text = (status: number) => new NextResponse(status === 410 ? 'gone' : 'not found', {
@@ -72,19 +74,13 @@ export async function GET(req: Request, ctx: { params: Promise<{ file: string }>
         // apps. Always Buddy, the brand of the feed address (Chad, 2026-11-13).
         generator: `${BRANDS.buddy.displayName} (${BRANDS.buddy.origin})`,
       });
-      // NO SHARED CACHE: every read is built from the row, so the feed an app reads
-      // after a SAVE or a delete is the new one at once. A SAVE sends a podping, a
-      // Podcast Index ping and the GitHub copy request right after it lands, and with
-      // `s-maxage=60, stale-while-revalidate=600` the CDN answered those readers with
-      // the feed from before the SAVE. No purge can fix that from the maker: the feed
-      // origin is a different Vercel project, and a cache tag is purged only inside
-      // the project that cached it (docs/feeds.md, "The feed route").
-      return new NextResponse(xml, {
-        headers: {
-          'content-type': 'application/rss+xml; charset=utf-8',
-          'cache-control': 'no-cache',
-        },
-      });
+      // THE CDN KEEPS A COPY, AND EVERY WRITE DROPS IT FIRST (lib/community/feed-cdn.ts).
+      // Readers still get `no-cache`. A SAVE sends a podping, a Podcast Index ping and the
+      // GitHub copy request right after it lands, so its route asks this deploy to drop
+      // the copy BEFORE it sends any of them; without the drop those readers got the feed
+      // from before the SAVE (docs/feeds.md, "The CDN copy of a feed"). A cached read
+      // never reaches this line, so the log line above counts only cold reads.
+      return new NextResponse(xml, { headers: COMMUNITY_FEED_HEADERS });
     }
     // Only the exact current address (`?v=<current>`, nothing else) reaches the
     // expensive path. Any other query — an old version a podcast app cached with an

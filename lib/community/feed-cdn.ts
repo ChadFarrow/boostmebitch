@@ -1,0 +1,74 @@
+import { BRAND } from '../brand';
+import { COMMUNITY_FEED_ORIGIN } from '../curated-playlists';
+
+// SERVER-ONLY. The CDN copy of the community feeds (/feeds/playlists/<uuid>.xml and
+// /feeds/publishers/<npub>.xml), and the drop that every write runs BEFORE it announces
+// itself (docs/feeds.md, "The CDN copy of a feed").
+//
+// WHY THERE IS A COPY. Every feed read used to be a database read, and the database is a
+// Neon compute that sleeps 5 minutes after its last query. Two podcast-app pollers read
+// one playlist feed every 15 minutes, about 3 minutes apart, so the compute almost never
+// slept: 2026-12-16, 83% awake, and the free month's 100 CU-hours 81% used by the 16th.
+// With this copy a feed read reaches the function (and the database) only after a write,
+// after a deploy, or once a day per CDN region.
+//
+// WHY THE DROP MAKES THE COPY SAFE. A SAVE or a delete announces itself at once (the
+// Podcast Index ping, the podping, the GitHub copy request), and the readers it wakes must
+// get the feed it wrote. A Vercel cache tag can be dropped only from inside the project
+// that cached it: the production `boostmebuddy` project, the feed origin. A write runs on
+// any of the four deploys, so it asks the feed origin to drop its own copy
+// (`/api/community-feeds/drop`), and it waits for that answer before any announcement.
+//
+// ONE TAG FOR EVERY FEED. Writes are a few a day, and one tag cannot miss a feed a write
+// changed: the owner's publisher feed, a ban that deleted several playlists. The cost of a
+// drop is one cold read per feed that is read again, most of them while the write itself
+// still keeps the compute awake.
+
+/** The `Vercel-Cache-Tag` on every community feed answer. */
+export const COMMUNITY_FEEDS_CDN_TAG = 'community-feeds';
+
+/**
+ * The headers of a feed's 200. Readers still get `no-cache` (they revalidate every time,
+ * as before); only Vercel's CDN keeps a copy (`Vercel-CDN-Cache-Control` is read by Vercel
+ * alone and never sent on), for a day at most, so a lost drop costs a day, not forever.
+ */
+export const COMMUNITY_FEED_HEADERS = {
+  'content-type': 'application/rss+xml; charset=utf-8',
+  'cache-control': 'no-cache',
+  'Vercel-CDN-Cache-Control': 'max-age=86400',
+  'Vercel-Cache-Tag': COMMUNITY_FEEDS_CDN_TAG,
+} as const;
+
+/** The path of the drop route, on the feed origin. */
+export const COMMUNITY_FEEDS_DROP_PATH = '/api/community-feeds/drop';
+
+/** How long one drop request may take before the write goes on without it. */
+const DROP_WAIT_MS = 4_000;
+
+/**
+ * Ask the feed origin to drop its CDN copy of every community feed. Call it AFTER the
+ * database write and BEFORE `notifyPodcastIndexAfter` / `requestPlaylistArchiveAfter`.
+ * One retry; never throws. `false` means the copy may be stale for up to a day, and the
+ * log says so.
+ */
+export async function dropCommunityFeedCopies(): Promise<boolean> {
+  const url = `${COMMUNITY_FEED_ORIGIN}${COMMUNITY_FEEDS_DROP_PATH}`;
+  let last = '';
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'User-Agent': BRAND.userAgent },
+        cache: 'no-store',
+        redirect: 'manual',
+        signal: AbortSignal.timeout(DROP_WAIT_MS),
+      });
+      if (res.status === 204) return true;
+      last = `answered ${res.status}`;
+    } catch (e) {
+      last = e instanceof Error ? e.message : 'error';
+    }
+  }
+  console.warn(`[community-feed] CDN drop failed (${last}): a feed may read as before this write for up to a day`);
+  return false;
+}

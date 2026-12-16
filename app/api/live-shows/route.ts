@@ -164,7 +164,7 @@ const SEEN_MAX = 60;
 
 /**
  * How many feeds the known-live list may add (`lib/live-feeds.ts`, checked
- * every 15 minutes). Server state like the remembered set, identical for every
+ * every hour). Server state like the remembered set, identical for every
  * caller, so it does not make the answer personal. Its feeds carry a URL, so
  * they skip the Podcast Index stage like the remembered ones. On 2026-11-25
  * about 15 show feeds carried a live item and most were on the roster already.
@@ -420,7 +420,7 @@ export async function GET(req: Request) {
       .filter((f) => !f.alwaysOn && !seen.has(f.id))
       .slice(0, MAX_REMEMBERED_FEEDS);
     for (const f of remembered) seen.add(f.id);
-    // The known-live list: shows the 15-minute check found carrying a live or
+    // The known-live list: shows the hourly check found carrying a live or
     // pending item. This is the source that finds a schedule Podcast Index no
     // longer lists, for every visitor, on every instance. Read last because
     // every earlier source is fresher about what it names.

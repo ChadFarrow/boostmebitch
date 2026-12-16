@@ -11,6 +11,7 @@ import { checkArt, verifySongs } from '@/lib/community/checks';
 import { authenticate, summaryOf, NOT_FOUND, NOT_CONFIGURED, BANNED } from '@/lib/community/http';
 import { notifyPodcastIndexAfter } from '@/lib/community/pi-notify';
 import { requestPlaylistArchiveAfter } from '@/lib/community/archive-notify';
+import { dropCommunityFeedCopies } from '@/lib/community/feed-cdn';
 import { communityStoreConfigured, createPlaylist, isBanned, listPlaylists, setMakerLn } from '@/lib/community/store';
 
 export const runtime = 'nodejs';
@@ -98,6 +99,9 @@ export async function POST(req: Request) {
     // never throws, so a saved playlist never answers 500 (store.ts).
     const makerLn = cleanMakerLn(raw.makerLn, textHoldsSecret);
     if (makerLn !== undefined) await setMakerLn(row.id, makerLn);
+    // The feed origin drops its CDN copy BEFORE anything announces this write
+    // (lib/community/feed-cdn.ts): the readers a ping wakes must get the new feed.
+    await dropCommunityFeedCopies();
     notifyPodcastIndexAfter(row.id, 'publish');
     requestPlaylistArchiveAfter();
     return NextResponse.json({ id: row.id, feedUrl: communityFeedUrl(row.id) }, { status: 201, headers: NO_STORE });
