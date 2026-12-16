@@ -62,7 +62,7 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
 const phone = (width = 390) =>
   send('Emulation.setDeviceMetricsOverride', { width, height: 844, deviceScaleFactor: 3, mobile: true });
 const desktop = () =>
-  send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+  send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
 await phone();
 
 const until = async (fn, ms) => {
@@ -163,7 +163,7 @@ console.log(`  ${JSON.stringify(v)}`);
 t.equal('typed "25": the field says 25', v.field, '25');
 t.equal('...the line says 25, not the stored 10', v.line?.match(/Streams ([\d,]+) sats\/min/)?.[1], '25');
 t.equal('...the cost is for 25', v.usd, label('rate', 25));
-await shot('phone-typing-25');
+await shot('stream-show-typing-phone');
 const keyNow = JSON.parse(await stored());
 t.ok('...and nothing is stored until the blur', !Object.values(keyNow).includes('25'), JSON.stringify(keyNow));
 await key('Enter', 'Enter', 13);
@@ -181,7 +181,12 @@ for (const w of [390, 320]) {
 }
 await phone();
 await wait(300);
-await shot('phone-show-25');
+await shot('stream-show-phone');
+await desktop();
+await wait(500);
+await shot('stream-show-desktop');
+await phone();
+await wait(300);
 
 // ---------------------------------------------------------------------------
 section('3. The unit: per track shows the cost of one payment, never an hour');
@@ -317,10 +322,10 @@ for (const w of [390, 320]) {
 }
 await phone();
 await wait(300);
-await shot('phone-global-25');
+await shot('stream-global-phone');
 await desktop();
 await wait(500);
-await shot('desktop-global-25');
+await shot('stream-global-desktop');
 v = await view();
 t.equal('desktop: the same figure', v.usd, label('rate', 25));
 await phone();
@@ -378,7 +383,16 @@ const m = await until(meter, 15000);
 console.log(`  meter: ${m}`);
 t.ok('...and the full player\'s meter says the same after the rate', (m ?? '').includes(`25 sats/min ${label('rate', 25)}`), m);
 await wait(800);
-await shot('phone-player-meter');
+await js(`document.querySelector('[data-stream-usd]')?.scrollIntoView({ block: 'center' })`);
+await wait(300);
+await shot('player-meter-phone');
+await desktop();
+await wait(800);
+await js(`document.querySelector('[data-stream-usd]')?.scrollIntoView({ block: 'center' })`);
+await wait(300);
+await shot('player-meter-desktop');
+t.equal('desktop player: the same figure', await until(meter, 5000).then((x) => (x ?? '').includes(`25 sats/min ${label('rate', 25)}`)), true);
+await phone();
 await js(`document.querySelectorAll('audio,video').forEach((a) => a.pause())`);
 
 t.equal('no uncaught exceptions', exceptions, []);
