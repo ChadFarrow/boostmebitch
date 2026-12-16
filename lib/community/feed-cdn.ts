@@ -67,6 +67,8 @@ export async function dropCommunityFeedCopies(): Promise<boolean> {
       });
       if (res.status === 204) return true;
       last = `answered ${res.status}`;
+      await res.body?.cancel().catch(() => {}); // the answer is not read; free its socket
+      if (res.status === 429) break; // a retry at once would get the same 429
     } catch (e) {
       last = e instanceof Error ? e.message : 'error';
     }
