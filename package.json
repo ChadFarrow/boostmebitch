@@ -212,6 +212,7 @@
     "e2e:boostdraft": "node scripts/e2e-boost-draft.mjs",
     "e2e:boostdraftsend": "node scripts/e2e-boost-draft-send.mjs",
     "e2e:boostfooter": "node scripts/e2e-boost-footer.mjs",
+    "e2e:boosttap": "node scripts/e2e-boost-tap.mjs",
     "e2e:boosttrack": "node scripts/e2e-boost-track-change.mjs",
     "e2e:splitsrow": "node scripts/e2e-splits-row.mjs",
     "e2e:npmenu": "node scripts/e2e-nowplaying-menu.mjs",
