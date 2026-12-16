@@ -13,9 +13,13 @@
 //    show; a curated or own feed is never read; a feed that claims a stored GUID is
 //    refused; the maker's pointer shows and a stranger's pointer to the same feed does
 //    not take its place; a pointer from a key the feed does not name is refused; a
-//    deleted pointer and a songs event do not show; a podping find waits for a yes, a yes shows it at once, a no
-//    hides any source; every viewer request names itself; with every switch off,
-//    nothing is asked.
+//    deleted pointer and a songs event do not show; two outside feeds that claim one GUID
+//    both wait, and a yes picks one; a podping find waits for a yes, a yes shows it at
+//    once, a no hides any source; a hidden find that no source names stays listed so its
+//    HIDE can come off; every viewer request names itself; with every switch off, nothing
+//    is asked. The DEGRADED paths: a dead relay and a viewer that answers 500 make the
+//    run degraded, and a child process on a dead database (`--db-down`) shows nothing:
+//    the GUID lookup fails closed and the seam answers empty and degraded.
 //
 // 2. The app (default run): the Found tab and its route, against a podping viewer STUB
 //    on 127.0.0.1 (the viewer is operator config, read with a plain fetch). The stub
@@ -81,9 +85,10 @@ async function wiring() {
   const maker = generateSecretKey();
   const stranger = generateSecretKey();
   const deleter = generateSecretKey();
+  const claimer = generateSecretKey();
   const pkOf = (sk) => getPublicKey(sk);
   const G = (n) => `e2e-collect-${n}-${Date.now()}`;
-  const guids = { good: G('good'), pub: G('pub'), ptr: G('ptr'), wrongKey: G('wrong'), del: G('del'), pp: G('pp'), songs: G('songs') };
+  const guids = { good: G('good'), pub: G('pub'), ptr: G('ptr'), wrongKey: G('wrong'), del: G('del'), pp: G('pp'), songs: G('songs'), contest: G('contest') };
   const OWN = `https://www.boostmebuddy.com/feeds/playlists/${crypto.randomUUID()}.xml`;
   const CURATED = COMMUNITY_PLAYLIST_URLS[0];
   const url = {
@@ -99,6 +104,9 @@ async function wiring() {
     album: 'https://example.org/e2e/f/album.xml',
     ptr: 'https://example.net/e2e/f/ptr.xml',
     wrongKey: 'https://example.net/e2e/f/wrong-key.xml',
+    cA: 'https://example.com/e2e/f/contest-a.xml',
+    cB: 'https://example.net/e2e/f/contest-b.xml',
+    orphan: 'https://example.com/e2e/f/no-longer-found.xml',
     del: 'https://example.net/e2e/f/del.xml',
     pp: 'https://example.org/e2e/f/pp.xml',
     ppPodcast: 'https://example.org/e2e/f/pp-podcast.xml',
@@ -113,6 +121,7 @@ async function wiring() {
     <outline text="Plain http" xmlUrl="${url.plain}"/>
     <outline text="Curated" xmlUrl="${CURATED}"/>
     <outline text="Ours" xmlUrl="${OWN}"/>
+    <outline text="Contest A" xmlUrl="${url.cA}"/>
   </body></opml>
   <rss xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel>
     <podcast:remoteItem medium="musicL" feedUrl="${url.pub}" title="From a publisher feed"/>
@@ -126,11 +135,14 @@ async function wiring() {
     [url.album]: rss({ guid: G('album'), medium: 'music' }),
     [url.ptr]: rss({ guid: guids.ptr, keys: [pkOf(maker)] }),
     [url.wrongKey]: rss({ guid: guids.wrongKey, keys: [pkOf(maker)] }),
+    [url.cA]: rss({ guid: guids.contest }),
+    [url.cB]: rss({ guid: guids.contest, keys: [pkOf(claimer)] }),
     [url.del]: rss({ guid: guids.del, keys: [pkOf(deleter)] }),
     [url.pp]: rss({ guid: guids.pp }),
     [url.ppPodcast]: rss({ guid: G('ppp'), medium: 'podcast' }),
   };
   const VIEWER = 'http://viewer.e2e.test';
+  const VIEWER_500 = 'http://viewer-500.e2e.test';
   const now = Date.now();
   const podpingRows = [
     { ts: new Date(now - 60_000).toISOString(), medium: 'musicL', iris: [url.pp], feed: null },
@@ -144,6 +156,7 @@ async function wiring() {
   globalThis.fetch = async (input, init) => {
     const u = String(input);
     asked.push(u);
+    if (u.startsWith(VIEWER_500)) return new Response('down', { status: 500 });
     if (u.startsWith(VIEWER)) {
       viewerUa.add(new Headers(init?.headers).get('user-agent'));
       if (u === `${VIEWER}/api/config`) return Response.json({ mspAccount: 'e2e.msp' });
@@ -171,6 +184,7 @@ async function wiring() {
   put(maker, pointer('m1', 'The maker', url.ptr, guids.ptr), sec - 60);
   put(stranger, pointer('s1', 'A stranger', url.ptr, guids.ptr), sec - 10);
   put(stranger, pointer('s2', 'Wrong key', url.wrongKey, guids.wrongKey), sec - 15);
+  put(claimer, pointer('c1', 'Claims A', url.cB, guids.contest), sec - 25);
   put(deleter, pointer('x1', 'Deleted', url.del, guids.del), sec - 50);
   put(deleter, [['a', `30333:${pkOf(deleter)}:x1`], ['k', '30333']], sec - 40, 5);
   put(maker, pointer('m2', 'Our own feed', OWN, G('own')), sec - 45);
@@ -209,6 +223,7 @@ async function wiring() {
     t.equal('wiring: a deleted pointer does not show', state(url.del), 'absent');
     t.ok('wiring: a deleted pointer is never read', !asked.includes(url.del));
     t.equal('wiring: a songs event is not a pointer', finds.some((f) => f.feedGuid === guids.songs), false);
+    t.equal('wiring: two outside feeds that claim one GUID both wait', [state(url.cA), state(url.cB)], ['contested', 'contested']);
     t.equal('wiring: a podping find waits for a yes', state(url.pp), 'pending');
     t.equal('wiring: a podping podcast feed is refused', state(url.ppPodcast), 'refused');
     t.equal('wiring: a podping row of another medium is not read', asked.includes('https://example.org/e2e/f/a-podcast.xml'), false);
@@ -231,19 +246,71 @@ async function wiring() {
     await decisions.setCollectDecision({ feedUrl: url.good, source: 'list', title: null, foundAt: null }, 'no', ADMIN_PK);
     shown = await seam();
     t.ok('seam: a no hides a list feed', !shown.some((p) => p.feedUrl === url.good));
+    await decisions.setCollectDecision({ feedUrl: url.cA, source: 'list', title: null, foundAt: null }, 'yes', ADMIN_PK);
+    shown = await seam();
+    t.equal('seam: a yes picks one of two feeds that claim one GUID', shown.filter((p) => p.feedGuid === guids.contest).map((p) => p.feedUrl), [url.cA]);
+    await decisions.setCollectDecision({ feedUrl: url.orphan, source: 'pointer', title: 'Old', foundAt: null }, 'no', ADMIN_PK);
     const admin = await collect.collectAdminList(config(ALL));
-    t.equal('admin list: shown, waiting and declined, nothing else', admin.finds.map((f) => [f.feedUrl, f.state]).sort(),
-      [[url.good, 'declined'], [url.pub, 'show'], [url.ptr, 'show'], [url.pp, 'show']].sort());
+    t.equal('admin list: shown, waiting, contested and declined, nothing else', admin.finds.map((f) => [f.feedUrl, f.state, f.orphan]).sort(),
+      [[url.good, 'declined', false], [url.pub, 'show', false], [url.ptr, 'show', false], [url.pp, 'show', false],
+        [url.cA, 'show', false], [url.cB, 'contested', false], [url.orphan, 'declined', true]].sort());
+
+    // The degraded paths: a source that does not answer never passes as "nothing there".
+    const dead = await collect.collectScan({ ...config({ lists: false, pointers: true, podping: false }), relays: [RELAY, 'ws://127.0.0.1:9'] }, []);
+    t.equal('degraded: a dead relay makes the run degraded, and the live relay still answers', [dead.degraded, dead.finds.some((f) => f.candidate.feedUrl === url.ptr)], [true, true]);
+    const v500 = await collect.collectScan({ ...config({ lists: false, pointers: false, podping: true }), viewerUrl: VIEWER_500 }, []);
+    t.equal('degraded: a viewer that answers 500 makes the run degraded with no finds', [v500.degraded, v500.finds.length], [true, 0]);
   } finally {
     globalThis.fetch = real;
     await decisions.setCollectDecision({ feedUrl: url.pp, source: 'podping', title: null, foundAt: null }, null, ADMIN_PK).catch(() => {});
-    await decisions.setCollectDecision({ feedUrl: url.good, source: 'list', title: null, foundAt: null }, null, ADMIN_PK).catch(() => {});
+    for (const u of [url.good, url.cA, url.orphan]) {
+      await decisions.setCollectDecision({ feedUrl: u, source: 'list', title: null, foundAt: null }, null, ADMIN_PK).catch(() => {});
+    }
     await store.deletePlaylist(stored.id, 'owner').catch(() => {});
     relay.close?.();
   }
 }
 
-if (!OFF) await wiring();
+// ---- the dead database, in a child process (the pool is made once per process) --------
+
+async function dbDown() {
+  const collect = await import('../lib/community/collect.ts');
+  const LIST = 'https://example.com/e2e/apps/db-down.opml';
+  const FEED = 'https://example.com/e2e/f/db-down.xml';
+  globalThis.fetch = async (input) => {
+    const u = String(input);
+    if (u === LIST) return new Response(`<opml version="2.0"><body><outline text="x" xmlUrl="${FEED}"/></body></opml>`, { status: 200 });
+    if (u === FEED) return new Response(rss({ guid: `e2e-collect-db-down-${Date.now()}` }), { status: 200 });
+    return new Response('no', { status: 404 });
+  };
+  const config = { switches: { lists: true, pointers: false, podping: false }, lists: [{ app: 'E2E', url: LIST }], relays: [], viewerUrl: null };
+  const scan = await collect.collectScan(config, []);
+  const seam = await collect.collectedPlaylists(config);
+  console.log(`RESULT ${JSON.stringify({ degraded: scan.degraded, states: collect.judge(scan, []).map((f) => f.state), seam })}`);
+}
+
+if (process.argv.includes('--db-down')) {
+  await dbDown();
+  process.exit(0);
+}
+
+async function dbDownChild() {
+  const { spawnSync } = await import('node:child_process');
+  const r = spawnSync(process.execPath, ['--experimental-strip-types', '--no-warnings', new URL(import.meta.url).pathname, '--db-down'], {
+    env: { ...process.env, COMMUNITY_DB_URL: 'postgres://postgres@127.0.0.1:9/postgres' },
+    encoding: 'utf8',
+    timeout: 60_000,
+  });
+  const line = (r.stdout ?? '').split('\n').find((l) => l.startsWith('RESULT '));
+  const got = line ? JSON.parse(line.slice(7)) : null;
+  t.equal('dead database: the GUID lookup fails closed (unreadable, degraded)', got && [got.degraded, got.states], [true, ['unreadable']]);
+  t.equal('dead database: the seam shows nothing and says degraded', got?.seam, { playlists: [], degraded: true });
+}
+
+if (!OFF) {
+  await wiring();
+  await dbDownChild();
+}
 if (WIRING) {
   console.log(`\n${t.fails ? `${t.fails} of ${t.count} FAILED` : `all ${t.count} passed`}`);
   await exit(t.fails ? 1 : 0);
@@ -297,11 +364,12 @@ const viewer = createServer((req, res) => {
 });
 await new Promise((r) => viewer.listen(VIEWER_PORT, '127.0.0.1', r));
 
-// No earlier word on the real feed: the run starts from "waits for you".
-{
-  const decisions = await import('../lib/community/collect-decisions.ts');
-  await decisions.setCollectDecision({ feedUrl: REAL_MUSICL, source: 'podping', title: null, foundAt: null }, null, ADMIN_PK).catch(() => {});
-}
+// No earlier word on the real feed: the run starts from "waits for you". One HIDE on a
+// feed no source names: it must stay listed, so it can come off.
+const OLD_FIND = 'https://example.com/e2e/collect/an-old-find.xml';
+const decisionsMod = await import('../lib/community/collect-decisions.ts');
+await decisionsMod.setCollectDecision({ feedUrl: REAL_MUSICL, source: 'podping', title: null, foundAt: null }, null, ADMIN_PK).catch(() => {});
+await decisionsMod.setCollectDecision({ feedUrl: OLD_FIND, source: 'pointer', title: 'An old find', foundAt: '2026-12-01T00:00:00Z' }, 'no', ADMIN_PK);
 
 const other = generateSecretKey();
 let signer = ADMIN_SK;
@@ -381,6 +449,9 @@ for (const [label, metrics] of [
   t.equal(`${label}: the real musicL feed waits for you`, await js(`${ROW(REAL_MUSICL)}?.dataset.state ?? null`), 'pending');
   t.equal(`${label}: the podcast feed and the private addresses are not listed`,
     await js(`[${JSON.stringify(REAL_PODCAST)}, ${JSON.stringify(LOOP)}, ${JSON.stringify(PRIVATE)}].filter((u) => document.querySelector('[data-collect-row="' + u + '"]')).length`), 0);
+  t.equal(`${label}: a HIDE that no source names stays listed, with SHOW only`,
+    await js(`(() => { const r = ${ROW(OLD_FIND)}; return r ? [r.dataset.state, r.textContent.includes('No source names it now'), !!r.querySelector('[data-collect-show]'), !!r.querySelector('[data-collect-hide]')] : null; })()`),
+    ['declined', true, true, false]);
   await shot('found-pending', label);
   t.ok(`${label}: no sideways scroll`, await js(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`));
   const sizes = await js(`[...${ROW(REAL_MUSICL)}.querySelectorAll('button')].map((b) => { const r = b.getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; })`);
@@ -402,11 +473,18 @@ for (const [label, metrics] of [
   t.ok(`${label}: a non-admin is told so`, await waitFor(`document.querySelector('[data-testid="admin-collect"]')?.textContent.includes('not an admin')`));
 }
 
+t.equal('route: the HIDE no source names comes off', (await signedReq('POST', ADMIN_SK, { feedUrl: OLD_FIND, decision: null })).status, 200);
+t.ok('route: then it is no longer listed', !(await (await signedReq('GET', ADMIN_SK)).json()).finds?.some((f) => f.feedUrl === OLD_FIND));
 t.equal('route: a word on a feed not on the list is a 404', (await signedReq('POST', ADMIN_SK, { feedUrl: 'https://example.com/not-found.xml', decision: 'yes' })).status, 404);
 t.equal('route: a bad word is a 400', (await signedReq('POST', ADMIN_SK, { feedUrl: REAL_MUSICL, decision: 'maybe' })).status, 400);
 t.equal('route: an unsigned word is a 401', (await fetch(ROUTE, { method: 'POST', headers: { 'content-type': 'application/json', 'x-real-ip': IP }, body: '{}' })).status, 401);
 t.equal('route: a non-admin is a 403', (await signedReq('GET', other)).status, 403);
-t.ok('viewer: every request named itself', viewerAsked.length > 0 && viewerAsked.every((l) => l.endsWith(BRAND.userAgent)));
+// The server keeps a run 10 minutes, so a second run in that time asks the viewer
+// nothing; the wiring part pins the User-Agent on every viewer request in any case.
+if (viewerAsked.length) {
+  t.ok('viewer: every request named itself', viewerAsked.every((l) => l.endsWith(BRAND.userAgent)),
+    JSON.stringify(viewerAsked.filter((l) => !l.endsWith(BRAND.userAgent)).slice(0, 5)));
+} else console.log('  (viewer: not asked: the server kept its last run)');
 
 await new Promise((r) => viewer.close(r));
 console.log(`\n${t.fails ? `${t.fails} of ${t.count} FAILED` : `all ${t.count} passed`}`);

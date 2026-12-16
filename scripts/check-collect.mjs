@@ -15,7 +15,7 @@
 import { readFileSync } from 'node:fs';
 import {
   COLLECT_APP_LISTS, COLLECT_DECISIONS_SCHEMA, anyCollectOn, capCandidates, collectState, collectSwitches,
-  collectableUrl, isOwnFeedUrl, podpingCandidates, pointerSourceApp,
+  collectableUrl, contestedGuids, isOwnFeedUrl, podpingCandidates, pointerSourceApp,
 } from '../lib/community/collect-rules.ts';
 import { classifyPlaylist, newestVersions, playlistDeleted, pointerTrust } from '../lib/playlist-pointer.ts';
 import { playlistFeedFacts } from '../lib/feed-xml.ts';
@@ -45,6 +45,20 @@ eq('an admin no hides a good feed', st({ decision: 'no' }), 'declined');
 eq('an admin no hides a gone feed too', st({ decision: 'no', answer: { status: 410, facts: null } }), 'declined');
 eq('a GUID the store holds under another feed is refused', st({ storeUrlForGuid: 'https://www.boostmebuddy.com/feeds/playlists/x.xml' }), 'refused');
 eq('a GUID the store holds under this same feed shows', st({ storeUrlForGuid: F }), 'show');
+eq('a store that could not be asked is unreadable, never a pass', st({ storeLookupFailed: true }), 'unreadable');
+eq('a failed store lookup does not undo a no', st({ storeLookupFailed: true, decision: 'no' }), 'declined');
+
+console.log('collectState: two outside feeds claim one GUID');
+eq('a contested feed waits for a yes', st({ contested: true }), 'contested');
+eq('a yes picks it', st({ contested: true, decision: 'yes' }), 'show');
+eq('a no hides it', st({ contested: true, decision: 'no' }), 'declined');
+eq('a contested podping find with a yes shows', st({ source: 'podping', contested: true, decision: 'yes' }), 'show');
+eq('a contest does not rescue a refused feed', st({ contested: true, answer: { status: 200, facts: { keys: [], guid: 'g', medium: 'podcast' } } }), 'refused');
+eq('a contested pointer waits too', st({ source: 'pointer', answer: null, pointerTrust: 'trusted', contested: true }), 'contested');
+const cg = (finds) => [...contestedGuids(finds)].sort();
+eq('two URLs with one GUID contest it', cg([{ feedUrl: 'https://a.example/1', feedGuid: 'g' }, { feedUrl: 'https://b.example/1', feedGuid: 'g' }, { feedUrl: 'https://c.example/1', feedGuid: 'h' }]), ['g']);
+eq('one URL from two sources is one claim', cg([{ feedUrl: 'https://a.example/1', feedGuid: 'g' }, { feedUrl: 'https://a.example/1', feedGuid: 'g' }]), []);
+eq('no GUID contests nothing', cg([{ feedUrl: 'https://a.example/1', feedGuid: null }, { feedUrl: 'https://b.example/1', feedGuid: null }]), []);
 
 console.log('collectState: a podping find waits for a yes');
 eq('a good podping find is pending', st({ source: 'podping' }), 'pending');

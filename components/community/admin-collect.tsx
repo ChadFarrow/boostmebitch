@@ -44,8 +44,12 @@ const SOURCE_NAME: Record<CollectFind['source'], string> = {
 const STATE_TEXT: Partial<Record<CollectFind['state'], string>> = {
   show: 'Shown',
   pending: 'Waits for you',
+  contested: 'Another feed claims its GUID: SHOW picks this one',
   declined: 'Hidden by you',
 };
+
+const stateText = (f: CollectFind) => (f.orphan ? 'No source names it now. Hidden by you' : STATE_TEXT[f.state]);
+const NEEDS_YOU: ReadonlySet<CollectFind['state']> = new Set(['pending', 'contested']);
 
 /**
  * /admin, Found tab: the playlists that the collector found (lib/community/collect.ts),
@@ -110,8 +114,9 @@ export function AdminCollect() {
       <h2 id="admin-collect-head" className="sr-only">Found playlists</h2>
       <p className="max-w-xl text-sm leading-relaxed text-bone/80">
         Playlists that other apps make, found in app lists, Nostr pointers and podpings. A
-        podping find shows only after you press SHOW. HIDE takes any find off. Each click
-        saves at once, and your signer asks each time.
+        podping find shows only after you press SHOW, and so does a feed whose GUID another
+        feed also claims. HIDE takes any find off. Each click saves at once, and your signer
+        asks each time.
       </p>
 
       {load.s === 'loading' && (
@@ -129,7 +134,7 @@ export function AdminCollect() {
           <p className="mt-3 text-sm text-muted" role="status" data-testid="admin-collect-count">
             {plural(load.list.finds.length, 'playlist', 'playlists')} found:{' '}
             {load.list.finds.filter((f) => f.state === 'show').length} shown,{' '}
-            {load.list.finds.filter((f) => f.state === 'pending').length} waiting for you.
+            {load.list.finds.filter((f) => NEEDS_YOU.has(f.state)).length} waiting for you.
           </p>
           {load.list.degraded && (
             <p className="mt-2 text-sm text-bone/80" role="status">A source did not answer, so this list may be short.</p>
@@ -160,9 +165,9 @@ export function AdminCollect() {
                       <p className="break-all text-sm">{f.feedUrl}</p>
                     )}
                     <p className="text-xs text-muted">
-                      From {SOURCE_NAME[f.source]}{f.source === 'podping' ? '' : ` (${f.sourceApp})`}, found {f.foundAt.slice(0, 10)}.{' '}
-                      <span className={f.state === 'pending' ? 'text-bolt' : f.state === 'declined' ? 'text-stop' : 'text-bone/80'}>
-                        {STATE_TEXT[f.state]}
+                      From {SOURCE_NAME[f.source]}{f.source === 'podping' || f.orphan ? '' : ` (${f.sourceApp})`}, found {f.foundAt.slice(0, 10)}.{' '}
+                      <span className={NEEDS_YOU.has(f.state) ? 'text-bolt' : f.state === 'declined' ? 'text-stop' : 'text-bone/80'}>
+                        {stateText(f)}
                       </span>
                     </p>
                   </div>

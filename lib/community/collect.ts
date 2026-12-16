@@ -12,7 +12,7 @@ import { PLAYLIST_FEED_MAX_BYTES, PLAYLIST_FEED_TIMEOUT_MS, readPlaylistFeed, re
 import { communityStoreConfigured, findPlaylistByGuid } from './store';
 import { readCollectDecisions, type CollectDecisionRow } from './collect-decisions';
 import {
-  COLLECT_APP_LISTS, anyCollectOn, capCandidates, collectState, collectSwitches, isOwnFeedUrl,
+  COLLECT_APP_LISTS, anyCollectOn, capCandidates, collectState, collectSwitches, contestedGuids, isOwnFeedUrl,
   podpingCandidates, pointerSourceApp,
   type CollectCandidate, type CollectDecision, type CollectFeedAnswer, type CollectPointerTrust,
   type CollectSource, type CollectState, type CollectSwitches, type PodpingRowLike,
@@ -35,8 +35,17 @@ import {
 // BOUNDED. A pointer can name any URL, and anyone can publish thousands: candidates are
 // deduplicated and capped per host, per signer and in all BEFORE any read
 // (`capCandidates`), the reads run `COLLECT_FANOUT` at a time, and a whole run stops
-// starting reads at `RUN_BUDGET_MS`. A read the budget did not reach marks the run
-// degraded. A verdict is kept `VERDICT_MS` per instance.
+// starting reads at `RUN_BUDGET_MS`. A verdict is kept `VERDICT_MS` per instance.
+//
+// DEGRADED means "what is missing may pass": a source that did not answer, a relay whose
+// window was full or whose delete read did not finish, a read the budget did not reach,
+// a store lookup that failed, or a throw. A failed store lookup is never a pass: the
+// feed is `unreadable` (lib/playlist-trust.ts's own lookup fails open, so this module
+// asks the store itself, before the trust rule). Nothing here throws to a caller.
+//
+// CONTESTED GUIDS. Two outside feeds that claim one GUID both stay off until an admin
+// says yes to one (`contestedGuids`): an attacker's own feed can carry another app's
+// GUID and pass the trust rule.
 //
 // A RUN IS KEPT PER INSTANCE (`SCAN_FRESH_MS`, `SCAN_DEGRADED_MS`): a reader never
 // starts a scan per visit. The admin words are NOT part of it: `collectedPlaylists`
@@ -101,6 +110,7 @@ interface CheckedFind {
   answer: CollectFeedAnswer;
   pointerTrust: CollectPointerTrust | null;
   storeUrlForGuid: string | null;
+  storeLookupFailed: boolean;
   /** The feed's GUID: the pointer's verified claim, or the feed's channel GUID. */
   feedGuid: string | null;
 }
@@ -148,8 +158,12 @@ async function readAppList(list: { app: string; url: string }, foundAt: string):
   }
 }
 
-/** Every pointer on the relays, newest version per address, deletes applied; null when no relay answered. */
-async function readPointers(relays: readonly string[]): Promise<CollectCandidate[] | null> {
+/**
+ * Every pointer on the relays, newest version per address, deletes applied; null when
+ * no relay answered. `degraded` when a relay that answered may have held back a pointer
+ * (its window was full) or a delete (its delete read did not finish).
+ */
+async function readPointers(relays: readonly string[]): Promise<{ cands: CollectCandidate[]; degraded: boolean } | null> {
   const runs = await Promise.all(relays.map(async (u) => {
     const [lists, deletes] = await Promise.all([
       reqOnce(u, { kinds: [PLAYLIST_KIND], limit: RELAY_ASK }, PLAYLIST_KIND, { limits: RELAY_LIMITS, headers: relayHeaders(u) }),
@@ -158,6 +172,8 @@ async function readPointers(relays: readonly string[]): Promise<CollectCandidate
     return { lists, deletes };
   }));
   if (!runs.some((r) => r.lists.eose)) return null;
+  const degraded = runs.some((r) => !r.lists.eose || r.lists.events.length >= RELAY_ASK
+    || (r.lists.events.length > 0 && (!r.deletes.eose || r.deletes.events.length >= RELAY_ASK)));
   const events = new Map<string, (typeof runs)[number]['lists']['events'][number]>();
   const kind5s = new Map<string, (typeof runs)[number]['deletes']['events'][number]>();
   for (const r of runs) {
@@ -180,7 +196,7 @@ async function readPointers(relays: readonly string[]): Promise<CollectCandidate
       feedGuid: c.feedGuid,
     });
   }
-  return out;
+  return { cands: out, degraded };
 }
 
 /** One GET of the podping viewer (operator config): JSON, or null. */
@@ -227,14 +243,14 @@ async function readPodpings(base: string): Promise<CollectCandidate[] | null> {
 
 const verdicts = createBoundedCache<Omit<CheckedFind, 'candidate'>>({ maxAgeMs: VERDICT_MS, maxEntries: 1_000 });
 
-/** The feed URL under which the store holds `guid`, or null. */
-async function storeUrlFor(guid: string | null): Promise<string | null> {
-  if (!guid || !communityStoreConfigured()) return null;
+/** The feed URL under which the store holds `guid` (null: none), or `failed` when it could not be asked. */
+async function storeUrlFor(guid: string | null): Promise<{ url: string | null; failed: boolean }> {
+  if (!guid || !communityStoreConfigured()) return { url: null, failed: false };
   try {
     const row = await findPlaylistByGuid(guid);
-    return row ? communityFeedUrl(row.id) : null;
+    return { url: row ? communityFeedUrl(row.id) : null, failed: false };
   } catch {
-    return null;
+    return { url: null, failed: true };
   }
 }
 
@@ -244,15 +260,23 @@ async function check(c: CollectCandidate): Promise<Omit<CheckedFind, 'candidate'
   if (hit) return hit.value;
   let v: Omit<CheckedFind, 'candidate'>;
   if (c.source === 'pointer') {
-    // The trust rule, with this app's GUID claims, is lib/playlist-trust.ts's own.
-    const t = c.pubkey ? await trustPlaylistPointer({ pubkey: c.pubkey, feedUrl: c.feedUrl, feedGuid: c.feedGuid ?? null }) : 'refused';
-    v = { answer: null, pointerTrust: t, storeUrlForGuid: null, feedGuid: c.feedGuid ?? null };
+    const guid = c.feedGuid ?? null;
+    // The store's claim first, asked here so a failed lookup is never a pass; then the trust rule.
+    const store = await storeUrlFor(guid);
+    const claimed = store.url !== null && store.url !== c.feedUrl;
+    const t: CollectPointerTrust | null = store.failed ? null
+      : claimed || !c.pubkey ? 'refused'
+      : await trustPlaylistPointer({ pubkey: c.pubkey, feedUrl: c.feedUrl, feedGuid: guid });
+    v = { answer: null, pointerTrust: t, storeUrlForGuid: store.url, storeLookupFailed: store.failed, feedGuid: guid };
   } else {
     const answer = await readPlaylistFeed(c.feedUrl);
     const guid = answer?.facts?.guid ?? null;
-    v = { answer, pointerTrust: null, storeUrlForGuid: await storeUrlFor(guid), feedGuid: guid };
+    const store = await storeUrlFor(guid);
+    v = { answer, pointerTrust: null, storeUrlForGuid: store.url, storeLookupFailed: store.failed, feedGuid: guid };
   }
-  const unreadable = c.source === 'pointer' ? v.pointerTrust === 'unreadable' : !v.answer || (v.answer.status !== 200 && v.answer.status !== 410);
+  // Only a verdict the feed and the store gave is kept: "could not ask" is asked again next run.
+  const unreadable = v.storeLookupFailed
+    || (c.source === 'pointer' ? v.pointerTrust === 'unreadable' : !v.answer || (v.answer.status !== 200 && v.answer.status !== 410));
   if (!unreadable) verdicts.set(key, v, Date.now());
   return v;
 }
@@ -270,11 +294,12 @@ export async function collectScan(config: CollectConfig, decisions: readonly Col
   const s = config.switches;
   let degraded = false;
   const lists = s.lists ? await Promise.all(config.lists.map((l) => readAppList(l, now))) : [];
-  const [pointers, podpings] = await Promise.all([
-    s.pointers ? readPointers(config.relays) : Promise.resolve([]),
+  const [pointerRun, podpings] = await Promise.all([
+    s.pointers ? readPointers(config.relays).catch(() => null) : Promise.resolve({ cands: [], degraded: false }),
     s.podping && config.viewerUrl ? readPodpings(config.viewerUrl) : Promise.resolve(s.podping ? null : []),
   ]);
-  if (lists.some((l) => l === null) || pointers === null || podpings === null) degraded = true;
+  const pointers = pointerRun?.cands ?? null;
+  if (lists.some((l) => l === null) || pointerRun === null || pointerRun.degraded || podpings === null) degraded = true;
   // A podping find with a yes stays a candidate after it leaves the viewer's window.
   const approved: CollectCandidate[] = s.podping
     ? decisions.filter((d) => d.source === 'podping' && d.decision === 'yes').map((d) => ({
@@ -288,10 +313,15 @@ export async function collectScan(config: CollectConfig, decisions: readonly Col
   );
   const checked = await mapLimit(candidates, COLLECT_FANOUT, async (c) => {
     if (deadline - Date.now() < PLAYLIST_FEED_TIMEOUT_MS + 1_000) return null;
-    return { candidate: c, ...(await check(c)) };
+    try {
+      return { candidate: c, ...(await check(c)) };
+    } catch {
+      return null;
+    }
   });
-  if (checked.some((x) => x === null)) degraded = true;
-  return { finds: checked.filter((x): x is CheckedFind => x !== null), degraded };
+  const finds = checked.filter((x): x is CheckedFind => x !== null);
+  if (finds.length < checked.length || finds.some((f) => f.storeLookupFailed)) degraded = true;
+  return { finds, degraded };
 }
 
 /** One found feed with its verdict, as /admin shows it. */
@@ -304,21 +334,31 @@ export interface CollectFind {
   title: string | null;
   state: CollectState;
   decision: CollectDecision | null;
+  /** A hidden find that no source names now: listed so its HIDE can come off. */
+  orphan: boolean;
 }
+
+/** States that pass every check but the admin's word. */
+const PASSING: ReadonlySet<CollectState> = new Set(['show', 'pending']);
 
 /** The scan's finds with the admin words applied, one per feed URL (the first source wins). */
 export function judge(scan: CollectScan, decisions: readonly CollectDecisionRow[]): CollectFind[] {
   const words = new Map(decisions.map((d) => [d.feedUrl, d.decision]));
+  const stateOf = (f: CheckedFind, contested: boolean, decision: CollectDecision | null) => collectState({
+    source: f.candidate.source, answer: f.answer, pointerTrust: f.pointerTrust, storeUrlForGuid: f.storeUrlForGuid,
+    storeLookupFailed: f.storeLookupFailed, contested, feedUrl: f.candidate.feedUrl, decision,
+  });
+  // Pass 1, with no word: which finds pass every check, so their GUID claims count.
+  const contested = contestedGuids(scan.finds
+    .filter((f) => PASSING.has(stateOf(f, false, null)))
+    .map((f) => ({ feedUrl: f.candidate.feedUrl, feedGuid: f.feedGuid })));
   const out: CollectFind[] = [];
   const shown = new Set<string>();
   for (const f of scan.finds) {
     const c = f.candidate;
     const decision = words.get(c.feedUrl) ?? null;
-    const state = collectState({
-      source: c.source, answer: f.answer, pointerTrust: f.pointerTrust,
-      storeUrlForGuid: f.storeUrlForGuid, feedUrl: c.feedUrl, decision,
-    });
-    out.push({ feedUrl: c.feedUrl, feedGuid: f.feedGuid, source: c.source, sourceApp: c.sourceApp, foundAt: c.foundAt, title: c.title, state, decision });
+    const state = stateOf(f, !!f.feedGuid && contested.has(f.feedGuid), decision);
+    out.push({ feedUrl: c.feedUrl, feedGuid: f.feedGuid, source: c.source, sourceApp: c.sourceApp, foundAt: c.foundAt, title: c.title, state, decision, orphan: false });
     if (state === 'show') shown.add(c.feedUrl);
   }
   // A feed that one source shows is not also listed as another source's leftover.
@@ -343,6 +383,7 @@ async function cachedScan(config: CollectConfig, decisions: readonly CollectDeci
   if (memo && memo.key === key && now - memo.at < (memo.value.degraded ? SCAN_DEGRADED_MS : SCAN_FRESH_MS)) return memo.value;
   if (inFlight?.key !== key) {
     const run = collectScan(config, decisions)
+      .catch((): CollectScan => ({ finds: [], degraded: true }))
       .then((value) => {
         memo = { key, at: Date.now(), value };
         return value;
@@ -371,28 +412,38 @@ export interface CollectedPlaylist {
  */
 export async function collectedPlaylists(config: CollectConfig = defaultCollectConfig()): Promise<{ playlists: CollectedPlaylist[]; degraded: boolean }> {
   if (!anyCollectOn(config.switches)) return { playlists: [], degraded: false };
-  let decisions: CollectDecisionRow[];
   try {
-    decisions = await readCollectDecisions();
+    const decisions = await readCollectDecisions();
+    const scan = await cachedScan(config, decisions);
+    const playlists = judge(scan, decisions)
+      .filter((f): f is CollectFind & { feedGuid: string } => f.state === 'show' && !!f.feedGuid)
+      .map(({ feedUrl, feedGuid, source, sourceApp, foundAt, title }) => ({ feedUrl, feedGuid, source, sourceApp, foundAt, title }));
+    return { playlists, degraded: scan.degraded };
   } catch {
+    // The words could not be read (or anything else threw): a no must never be skipped.
     return { playlists: [], degraded: true };
   }
-  const scan = await cachedScan(config, decisions);
-  const playlists = judge(scan, decisions)
-    .filter((f): f is CollectFind & { feedGuid: string } => f.state === 'show' && !!f.feedGuid)
-    .map(({ feedUrl, feedGuid, source, sourceApp, foundAt, title }) => ({ feedUrl, feedGuid, source, sourceApp, foundAt, title }));
-  return { playlists, degraded: scan.degraded };
 }
 
 /** The states /admin lists: a find it can show, hide or let through. */
-const ADMIN_STATES: ReadonlySet<CollectState> = new Set(['show', 'pending', 'declined']);
+const ADMIN_STATES: ReadonlySet<CollectState> = new Set(['show', 'pending', 'contested', 'declined']);
 
 /**
- * Every find /admin can act on: shown, waiting for a yes, or declined. THROWS when the
+ * Every find /admin can act on: shown, waiting for a yes, contested, or declined, then
+ * each HIDE that no source names now (`orphan`), so it can come off. THROWS when the
  * admin words cannot be read: /admin must say so, never draw a word it did not read.
  */
 export async function collectAdminList(config: CollectConfig = defaultCollectConfig()): Promise<{ finds: CollectFind[]; degraded: boolean }> {
   const decisions = await readCollectDecisions();
   const scan = await cachedScan(config, decisions);
-  return { finds: judge(scan, decisions).filter((f) => ADMIN_STATES.has(f.state)), degraded: scan.degraded };
+  const finds = judge(scan, decisions).filter((f) => ADMIN_STATES.has(f.state));
+  const listed = new Set(finds.map((f) => f.feedUrl));
+  for (const d of decisions) {
+    if (d.decision !== 'no' || listed.has(d.feedUrl)) continue;
+    finds.push({
+      feedUrl: d.feedUrl, feedGuid: null, source: d.source, sourceApp: d.source, foundAt: d.foundAt ?? d.decidedAt,
+      title: d.title || null, state: 'declined', decision: 'no', orphan: true,
+    });
+  }
+  return { finds, degraded: scan.degraded };
 }

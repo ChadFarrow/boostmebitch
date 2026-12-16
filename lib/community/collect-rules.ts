@@ -25,13 +25,16 @@ export type CollectSource = 'list' | 'pointer' | 'podping';
  * The verdict on one found feed.
  * - `show`: it is in the collected list.
  * - `pending`: a podping find that passes every check and waits for a yes in /admin.
+ * - `contested`: it passes every check, but another found feed (another URL) claims
+ *   the same GUID; neither shows until an admin says yes to one (`contestedGuids`).
  * - `declined`: an admin said no.
  * - `refused`: the feed answered, but it is not a musicL playlist with a GUID, its key
- *   does not match (a pointer), or its GUID belongs to another feed.
- * - `unreadable`: it did not answer (time limit, size limit, a refused address, a 5xx).
+ *   does not match (a pointer), or our store holds its GUID under another feed URL.
+ * - `unreadable`: it did not answer (time limit, size limit, a refused address, a 5xx),
+ *   or the store could not be asked about its GUID (fail closed).
  * - `gone`: it answered 410.
  */
-export type CollectState = 'show' | 'pending' | 'declined' | 'refused' | 'unreadable' | 'gone';
+export type CollectState = 'show' | 'pending' | 'contested' | 'declined' | 'refused' | 'unreadable' | 'gone';
 
 /** What the feed said, as lib/playlist-trust.ts `readPlaylistFeed` answers. */
 export type CollectFeedAnswer = {
@@ -51,11 +54,12 @@ export interface CollectStateInput {
   answer: CollectFeedAnswer;
   /** A pointer's verdict from the trust rule; unused for the other sources. */
   pointerTrust?: CollectPointerTrust | null;
-  /**
-   * The feed URL under which this app's store holds the feed's GUID, or null when the
-   * store does not know the GUID (or could not be asked).
-   */
+  /** The feed URL under which this app's store holds the feed's GUID, or null when it holds none. */
   storeUrlForGuid: string | null;
+  /** The store could not be asked about the GUID: never a pass (`unreadable`). */
+  storeLookupFailed?: boolean;
+  /** Another found feed claims the same GUID (`contestedGuids`). */
+  contested?: boolean;
   feedUrl: string;
   decision: CollectDecision | null;
 }
@@ -63,6 +67,7 @@ export interface CollectStateInput {
 /** The verdict on one found feed (see `CollectState`). */
 export function collectState(i: CollectStateInput): CollectState {
   if (i.decision === 'no') return 'declined';
+  if (i.storeLookupFailed) return 'unreadable';
   if (i.source === 'pointer') {
     const t = i.pointerTrust ?? 'unreadable';
     if (t === 'deleted') return 'gone';
@@ -75,8 +80,27 @@ export function collectState(i: CollectStateInput): CollectState {
     if (a.facts.medium !== 'musicL' || !a.facts.guid) return 'refused';
   }
   if (i.storeUrlForGuid !== null && i.storeUrlForGuid !== i.feedUrl) return 'refused';
+  if (i.contested && i.decision !== 'yes') return 'contested';
   if (i.source === 'podping' && i.decision !== 'yes') return 'pending';
   return 'show';
+}
+
+/**
+ * The GUIDs that two or more found feeds (different URLs) claim. Our store's claim is
+ * `storeUrlForGuid`'s; this is the claim BETWEEN outside feeds: an attacker's own feed
+ * can name the attacker's key, carry another app's playlist GUID and pass the trust
+ * rule, so a GUID with two URLs shows neither until an admin picks (a yes). Pass the
+ * finds that pass every other check; one URL from two sources is one claim.
+ */
+export function contestedGuids(finds: readonly { feedUrl: string; feedGuid: string | null }[]): Set<string> {
+  const urls = new Map<string, Set<string>>();
+  for (const f of finds) {
+    if (!f.feedGuid) continue;
+    const set = urls.get(f.feedGuid) ?? new Set<string>();
+    set.add(f.feedUrl);
+    urls.set(f.feedGuid, set);
+  }
+  return new Set([...urls].filter(([, set]) => set.size > 1).map(([guid]) => guid));
 }
 
 /** One feed a source named, before the feed is read. */
