@@ -10,7 +10,7 @@ function AmberManualPaste({ onSubmit }: { onSubmit: (value: string) => boolean }
     return (
       <button
         onClick={() => setOpen(true)}
-        className="btn-inline text-[10px] text-muted hover:text-nostr mt-1"
+        className="btn-inline text-[11px] text-muted hover:text-nostr mt-1"
       >
         Amber didn&apos;t come back? Paste manually
       </button>
@@ -42,12 +42,12 @@ function AmberManualPaste({ onSubmit }: { onSubmit: (value: string) => boolean }
             if (!ok) setHint('Could not match a pending request.');
             else { setValue(''); setHint(null); }
           }}
-          className="btn-ghost text-[10px] py-1 px-2"
+          className="btn-ghost text-[11px] py-1 px-2"
         >
           submit
         </button>
       </div>
-      {hint && <span className="text-[10px] text-nostr/80">{hint}</span>}
+      {hint && <span className="text-[11px] text-nostr/80">{hint}</span>}
     </div>
   );
 }
@@ -105,15 +105,15 @@ export function AmberCompletion({ onSubmit }: { onSubmit: (value: string) => boo
           (the user backs out of Amber, or the result reaches the installed app
           instead of this tab), which is why the tap-to-finish line survives as
           the `returned` branch and the manual paste stays below it. */}
-      <span className="text-[10px] text-muted text-right">
+      <span className="text-[11px] text-muted text-right">
         {returned
           ? "If sign-in didn't complete, tap below."
           : 'Approve in Amber. The app reloads when it comes back.'}
       </span>
-      <button onClick={readClipboard} className="btn-ghost text-[10px] py-1 px-2">
+      <button onClick={readClipboard} className="btn-ghost text-[11px] py-1 px-2">
         ◆ Read clipboard manually
       </button>
-      {readErr && <span className="text-[10px] text-nostr/80 text-right">{readErr}</span>}
+      {readErr && <span className="text-[11px] text-nostr/80 text-right">{readErr}</span>}
       <AmberManualPaste onSubmit={onSubmit} />
     </div>
   );

@@ -2,11 +2,13 @@
 
 // The NIP-57 zap dialog: one amount, one optional comment, one Send.
 //
-// Shared by two surfaces that zap a PERSON, never a value block:
+// Shared by three surfaces that zap a PERSON, never a value block:
 //   - ⚡ zap on a Nostr note (`components/nostr-note-card.tsx`), which zaps the
 //     note's author and names the note (`eventId`);
 //   - ⚡ ZAP on a community playlist (`components/lists/maker-zap.tsx`),
-//     which zaps the playlist's maker and names the playlist (`refs`).
+//     which zaps the playlist's maker and names the playlist (`refs`);
+//   - ⚡ ZAP on a clip page (`components/clips/clip-zap.tsx`), which zaps the
+//     clip's maker and names the clip's episode (`refs`).
 // It moved here out of the note card on 2026-11-25 so the second surface did
 // not grow a second copy of the indeterminate-wallet handling below. The note
 // card's behaviour is unchanged: the same field, presets, default and Send.
@@ -16,12 +18,13 @@
 // invariant 12): no boostagram, no value block, no keysend. docs/money-boosts.md,
 // "A playlist maker's ZAP".
 
-import { useId, useState } from 'react';
+import { useId, useState, type ReactNode } from 'react';
 import { ModalShell } from './modal-shell';
 import { resolvePublishRelays, shortNpub } from '@/lib/nostr';
 import type { Nip73Refs } from '@/lib/nostr/zap-request';
 import { sendZap, NwcIndeterminateError } from '@/lib/v4v/zap';
 import { DefaultAmountControl, MIN_BOOST_SATS, readAmountDefault } from './boost-modal/amount-input';
+import { useWalletFirst } from './boost-modal/use-wallet-first';
 import { useApp } from '@/lib/store';
 import { fireZapBolt, playBoostSound, preloadZapBolt, primeBoostSound } from '@/lib/format';
 import { getErrorMessage } from '@/lib/util';
@@ -56,8 +59,11 @@ export function ZapDialog({
   eventId?: string;
   /** What the zap is for, as NIP-73 refs on the kind:9734. */
   refs?: Nip73Refs;
-  /** One line under the title: what the zap is for and where it goes. */
-  subtitle?: string;
+  /**
+   * One line under the title: what the zap is for and where it goes. A node, so
+   * a caller can put text a stranger wrote (a clip's title) in a `<bdi>`.
+   */
+  subtitle?: ReactNode;
   /** Shown instead of the form when `recipient` has no lud16/lud06. */
   noAddressText?: string;
   /**
@@ -85,6 +91,8 @@ export function ZapDialog({
   // portal that does the escaping.
 
   const canZap = !!(recipient.lud16 || recipient.lud06);
+  // No wallet: the wallet modal opens on top, once, when there is someone to pay.
+  useWalletFirst(canZap);
 
   async function onZap() {
     if (!canZap || amount < MIN_BOOST_SATS) return;

@@ -469,10 +469,10 @@ try {
     if (!await A.until(`!!document.querySelector('[data-songs-panel]')`, 30000)) throw new Error('the maker never opened');
     await wait(800); await escape(A);
     await A.js(`([...document.querySelectorAll('main button')].find((x) => x.textContent.trim() === '+ ADD SONGS').click(), 1)`);
-    await A.until(`!!${SHEET}?.querySelector('input[type=search]')`, 10000);
+    await A.until(`!!${SHEET}?.querySelector('[data-add-songs-search]')`, 10000);
   };
   const search = async (term) => {
-    await A.js(`(() => { const i = ${SHEET}.querySelector('input[type=search]'); i.focus(); i.select(); return 1; })()`);
+    await A.js(`(() => { const i = ${SHEET}.querySelector('[data-add-songs-search]'); i.focus(); i.select(); return 1; })()`);
     await A.send('Input.insertText', { text: term });
     await A.until(`document.querySelectorAll('[data-add-album]').length > 0`, 10000);
     await wait(600);
@@ -649,8 +649,8 @@ try {
   await D.js(`([...${SHEET}.querySelectorAll('button')].find((x) => x.textContent === 'CREATE').click(), 1)`);
   await wait(300);
   await D.js(`(document.querySelector('header [aria-haspopup="menu"]').click(), 1)`);
-  t.ok('signed out during the check', await D.until(`[...document.querySelectorAll('button')].some((x) => x.textContent.trim() === 'sign out')`, 5000)
-    && await D.js(`([...document.querySelectorAll('button')].find((x) => x.textContent.trim() === 'sign out').click(), true)`)
+  t.ok('signed out during the check', await D.until(`[...document.querySelectorAll('button')].some((x) => x.textContent.trim().toLowerCase() === 'sign out')`, 5000)
+    && await D.js(`([...document.querySelectorAll('button')].find((x) => x.textContent.trim().toLowerCase() === 'sign out').click(), true)`)
     && await D.until(`!localStorage.getItem('bmb:npub')`, 5000));
   t.ok('CREATE is refused, in words', await D.until(`/Not added: the account changed\\. Press CREATE again\\./.test(document.body.innerText)`, 20000), await text(D));
   t.equal('and no draft was made', await draftsNow(), before);
