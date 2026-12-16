@@ -524,7 +524,7 @@ export function SignInModal({
   const primalSettled = useRef(false);
   // THE ONE LIVE LISTENER ON THIS PAGE'S PAIRING. See startPairing below.
   const liveAttempt = useRef<{ abandon: () => void } | null>(null);
-  // Set by `handleClose`: the sheet is going away.
+  // Set by `handleClose` and on unmount: the sheet is going away.
   const closedRef = useRef(false);
   // Paste bunker:// flow.
   const [pasteValue, setPasteValue] = useState('');
@@ -1181,6 +1181,23 @@ export function SignInModal({
   // the user gives up and closes.
   useEffect(() => () => {
     if (claveSlowTimer.current) clearTimeout(claveSlowTimer.current);
+  }, []);
+
+  // The sheet can also go away WITHOUT `handleClose`: a sign-in that succeeds
+  // (here, or by another path) flips the store's `signInOpen`. A prepare still
+  // waiting on `nostrConnectReady()` would then open a listener on a pairing
+  // nobody watches, and since the pairing record now outlives the ack until
+  // the session key is sealed, that listener could take a replayed ack and
+  // finish a sign-in a second time. Unmounting is a close for this purpose.
+  // `abandon` is a no-op on the attempt that won. Reset on mount, so a dev
+  // re-mount (React strict mode) does not leave the sheet closed for good.
+  useEffect(() => {
+    closedRef.current = false;
+    return () => {
+      closedRef.current = true;
+      liveAttempt.current?.abandon();
+      liveAttempt.current = null;
+    };
   }, []);
 
   /**
