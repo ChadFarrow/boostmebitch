@@ -336,12 +336,19 @@ const setAmount = (n) => js(`(() => {
   i.dispatchEvent(new Event('input', { bubbles: true }));
   return true;
 })()`);
-const pressDialogButton = (re) => js(`(() => {
-  const b = [...(document.querySelector('[role="dialog"]')?.querySelectorAll('button') ?? [])].find((x) => ${re}.test(x.innerText) && !x.disabled);
-  if (!b) return false;
-  b.click();
-  return true;
-})()`);
+// Waits for the button to be ENABLED first: SEND is disarmed for PAY_ARM_MS
+// after the sheet first paints (lib/use-pay-arm.ts), and a press made in that
+// window is the tap guard working, not the press this script means to make.
+const pressDialogButton = async (re) => {
+  const find = `[...(document.querySelector('[role="dialog"]')?.querySelectorAll('button') ?? [])].find((x) => ${re}.test(x.innerText) && !x.disabled)`;
+  if (!(await until(`() => !!(${find})`, 5000))) return false;
+  return js(`(() => {
+    const b = ${find};
+    if (!b) return false;
+    b.click();
+    return true;
+  })()`);
+};
 /** The listener's ⏭ on the mini-bar. The modal is open over it; a click still lands. */
 const pressNext = () => js(`(() => {
   const b = document.querySelector('${MINI_BAR} button[aria-label="Next track"]');

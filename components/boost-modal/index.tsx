@@ -1,5 +1,6 @@
 'use client';
 import { useWalletChange } from '@/lib/use-wallet-change';
+import { usePayArm } from '@/lib/use-pay-arm';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ModalShell } from '../modal-shell';
 import type { Episode, Podcast, Boostagram, StoredBoost, ValueBlock, ValueRecipient, ValueTimeSplit } from '@/lib/types';
@@ -225,6 +226,13 @@ export function BoostModal(props: Props) {
   // the owner's choice for a boost nobody has set (dd98f78), so a default is
   // opt-in and this surface's own — never boost-all's per-track number.
   const [sats, setSats] = useState(() => readAmountDefault('boost') ?? 0);
+  // SEND is disarmed for PAY_ARM_MS after the sheet first paints. With a
+  // saved default and a wallet, SEND is live the moment the sheet opens, and on
+  // a phone it can sit exactly where the BOOST that opened it was (a track
+  // row's, the fullscreen player's): the next tap of the same finger paid
+  // (Chad, iPhone, 2026-12-16). Checked twice — `disabled` on the button and
+  // `allows(event)` in `go()` — see lib/use-pay-arm.ts.
+  const sendArm = usePayArm();
   // A boostagram typed and not sent comes back when the sheet opens again for
   // the same item, signed in as the same account (./draft.ts; HIG check,
   // finding 3). Read once, at mount, from the PROPS: the item the sheet was
@@ -841,7 +849,11 @@ export function BoostModal(props: Props) {
     }
   }
 
-  async function go() {
+  async function go(press?: { timeStamp?: number }) {
+    // A tap made before SEND armed — a double tap, or the second tap of the
+    // finger that opened the sheet — pays nothing, even if it is dispatched
+    // after the button re-enabled (lib/use-pay-arm.ts).
+    if (!sendArm.allows(press)) return;
     if (!rail) return;
     // Unlock the success sound NOW, inside the tap — the actual play() fires
     // after the async payment, past the gesture's activation window on mobile.
@@ -1549,8 +1561,27 @@ export function BoostModal(props: Props) {
             not the cause: "sending…" is SHORTER than "Send 100 sat". Now the
             right group drops to a second line, still at the right; at 320 px a
             label used to break over three lines instead. Pinned by
-            `npm run e2e:boostfooter`, every footer state at 320–430 px. */}
-        <div className="flex flex-wrap justify-between items-center gap-3 p-5 border-t border-bone/15 sticky bottom-0 bg-ink">
+            `npm run e2e:boostfooter`, every footer state at 320–430 px.
+
+            The wrap is the FALLBACK, not the idle layout. CANCEL, the balance
+            and ⚡ SEND 100 SAT missed one line by about 5 px on Chad's 393 px
+            iPhone, so the idle footer broke in two (Chad, beta, 2026-12-16:
+            "The cancel, your sat balance, and the boost button are all on
+            different lines now"; "Still not a fan of the cancel and boost
+            button lay out"). Below `sm:` the buttons are `btn-compact` and
+            the gaps `gap-2`, which gives back about 34 px.
+
+            And the BALANCE is what yields, never SEND. The right group takes
+            the rest of the row (`basis-0 grow`: it drops to a line of its own
+            only when even SEND alone does not fit beside CANCEL), and inside it
+            `flex-row-reverse flex-wrap-reverse` keeps SEND at the right and
+            puts what does not fit beside it ON A LINE ABOVE it. At 390 px a
+            7-digit balance, or ⚡ SEND 10000 SAT, did not fit and dropped the
+            whole group under CANCEL, the layout Chad turned down. `order-*`
+            puts them back in reading order on screen; the DOM keeps the
+            balance first for a screen reader. Outer `items-end`: when the
+            balance sits above SEND, CANCEL lines up with SEND, not between. */}
+        <div className="flex flex-wrap justify-between items-end gap-2 sm:gap-3 p-5 border-t border-bone/15 sticky bottom-0 bg-ink">
           {/* While the legs go out, two controls with two meanings. "Cancel"
               alone used to close the panel and let every leg go out behind it
               — the word promised a stop the button never made (Chad,
@@ -1559,19 +1590,23 @@ export function BoostModal(props: Props) {
               can call back a leg the wallet already has, and the line under
               them says so. */}
           {running ? (
-            <div className="flex items-center gap-3">
-              <button onClick={onClose} className="btn-ghost whitespace-nowrap">Hide</button>
-              <button onClick={cancelSend} disabled={stopping} className="btn-ghost whitespace-nowrap disabled:opacity-40">
+            <div className="flex items-center gap-2 sm:gap-3">
+              <button onClick={onClose} className="btn-ghost btn-compact whitespace-nowrap">Hide</button>
+              <button onClick={cancelSend} disabled={stopping} className="btn-ghost btn-compact whitespace-nowrap disabled:opacity-40">
                 {stopping ? 'Cancelling…' : 'Cancel'}
               </button>
             </div>
           ) : (
-            <button onClick={onClose} className="btn-ghost whitespace-nowrap">{paymentDone ? 'Close' : 'Cancel'}</button>
+            <button onClick={onClose} className="btn-ghost btn-compact whitespace-nowrap">{paymentDone ? 'Close' : 'Cancel'}</button>
           )}
-          <div className="ml-auto flex flex-wrap justify-end items-center gap-3">
-            {!paymentDone && rail && <BoostModalBalance amountSats={sats} wallet={wallet} />}
+          <div className="basis-0 grow flex flex-row-reverse flex-wrap-reverse items-center gap-2 sm:gap-3">
+            {/* `empty:hidden`: the balance renders nothing until the wallet
+                answers, and an empty item would still take a gap. */}
+            {!paymentDone && rail && (
+              <span className="order-3 flex empty:hidden"><BoostModalBalance amountSats={sats} wallet={wallet} /></span>
+            )}
             {!paymentDone && sats < MIN_BOOST_SATS && (
-              <span className="text-[11px] text-muted whitespace-nowrap">min {MIN_BOOST_SATS} sats</span>
+              <span className="order-2 text-[11px] text-muted whitespace-nowrap">min {MIN_BOOST_SATS} sats</span>
             )}
             {!paymentDone && (
               <button
@@ -1583,8 +1618,11 @@ export function BoostModal(props: Props) {
                 // `nothingPayable` is its own gate: the amount clears the
                 // minimum and a rail is connected, so every other condition
                 // here reads as ready while there is nobody the block can pay.
-                disabled={running || !rail || sats < MIN_BOOST_SATS || resolvingSplit || nothingPayable || msgTooLong}
-                className="btn-bolt whitespace-nowrap disabled:opacity-40"
+                // `!sendArm.armed` is the tap guard: for PAY_ARM_MS after the
+                // sheet first paints, a tap here is the same finger that opened
+                // it, not a decision to pay (lib/use-pay-arm.ts).
+                disabled={!sendArm.armed || running || !rail || sats < MIN_BOOST_SATS || resolvingSplit || nothingPayable || msgTooLong}
+                className="order-1 btn-bolt btn-compact whitespace-nowrap disabled:opacity-40"
               >
                 <BoltIcon />
                 {running ? 'sending…' : `Send ${sats} sat`}
@@ -1594,7 +1632,7 @@ export function BoostModal(props: Props) {
               <button
                 onClick={retryFailed}
                 disabled={running || !rail}
-                className="btn-bolt whitespace-nowrap disabled:opacity-40"
+                className="order-1 btn-bolt btn-compact whitespace-nowrap disabled:opacity-40"
               >
                 <BoltIcon />
                 {running ? 'retrying…' : `Retry ${retryCount} unsent`}
