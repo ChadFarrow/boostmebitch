@@ -612,6 +612,48 @@ relay. The design is `docs/superpowers/specs/2026-12-14-nostr-only-playlists-des
 - Pins: `check:nostrplaylist`, `e2e:nostrplaylist` (and `-- --off`), `e2e:nostrmaker` (and
   `-- --both`, `-- --off`), `e2e:nostrmod` (and `-- --shipped`, `-- --buddy`).
 
+### The pointer form (PC20-Nostr `pc20-playlists.md`, behind `NEXT_PUBLIC_NOSTR_PLAYLIST_POINTERS`)
+
+The spec is PC20-Nostr#60 (open; BMB built against `a09686e1`). A **pointer** names the playlist an
+RSS feed IS: `d`, `title`, `image`, `['r', <https feed>]`, `['i', 'podcast:guid:<G>']` (exactly two
+elements), no song tags, so it has no size limit. **The switch is `NOSTR_PLAYLIST_POINTERS_ON`
+(`lib/nostr-playlists-flag.ts`), OFF on every deploy until Chad turns it on, and independent of
+`NEXT_PUBLIC_NOSTR_PLAYLISTS`**: www and beta can send pointers with the Nostr-only playlists off,
+and with it off alpha sends the full copy exactly as before.
+
+- **The reader is one isomorphic import-free leaf, `lib/playlist-pointer.ts`, byte-identical on
+  `main` and `ui-batch`** (the collector on main reads pointers too): `classifyPlaylist` in the
+  spec's order (tombstone, pointer, songs, refused), `newestVersions`, `playlistDeleted`,
+  `pointerTrust`, `pointersForGuid`. `scripts/fixtures/playlists-adapter.mjs` runs the spec's
+  vectors against it (`check:playlistconformance`, reported, never gating).
+- **The trust rule reads the feed's CHANNEL only** (`playlistFeedFacts`, `lib/feed-xml.ts`): the keys
+  in `<podcast:txt purpose="npub|nostr">`, `<podcast:guid>`, `<podcast:medium>`, compared exactly.
+  Never `parseFeedNpubs`: it reads `<podcast:person>` and item-level txt, so a playlist that
+  features an artist would answer for the artist's key. A 410 is deleted (also with no delete
+  event); a timeout, a 404, a 5xx or a body that is not RSS is unreadable, never refused.
+- **The feed is read on the server** (`lib/playlist-trust.ts`, `/api/nostr/playlist-trust`, rate
+  limited, 404 with the switch off): `r` is attacker-made, so only an https URL, only through
+  `safeFetch`, 8 s, 4 MB. A feed of this app's own origin is read from the store with the answer
+  the feed route gives (404 no row, 410 deleted, else the maker's key, the STORED guid, `musicL`).
+  **A GUID the store knows is a claim**: only the pointer whose `r` is that row's feed counts, and
+  any other is refused before a fetch.
+- **A verdict is never kept in the browser's HTTP cache** (`max-age=0, s-maxage=60`): with
+  `max-age=60` a reader that had seen `trusted` still saw it right after the maker's DELETE, and
+  the 410 never reached it (found by `e2e:nostrpointer`). The tab's own memo is a minute.
+- **Writer: after an account's PUBLISH or SAVE, the maker sends a pointer, not the copy**
+  (`pointPlaylist`): the text and cover the server STORED, the stored `podcast_guid`, `d` = the
+  row id. The PUT route answers `changed` (`sameFeedContent`, `lib/community/rules.ts`); a SAVE that
+  changed nothing sends nothing when the relays already hold this pointer. A new version is later
+  than the newest the writer read for the address, a kind 5 included (`writeBase`), also against a
+  version ahead of the clock. It replaces an old full copy at the same address. DELETE sends the
+  tombstone and the kind 5 with `['k','30333']` under either switch.
+- **Opening a pointer's naddr (both switches on) asks the trust route first**: trusted opens the
+  feed; refused says "does not match its feed"; deleted and unreadable say so. **A full copy made
+  before the switch (songs and `r`, no GUID tag) is refused as a pointer** until its maker's next
+  SAVE replaces it (the spec's open point on the alpha copy).
+- Pins: `check:nostrplaylist` sections 18 to 23, `check:playlistconformance`, `e2e:nostrpointer`
+  (and `-- --pointers-only`, `-- --off`).
+
 ## Clips — listener clips of a podcast episode (alpha only)
 
 Chad, 2026-12-12: a Podverse-style clipper. The design is `docs/superpowers/specs/2026-12-12-clips-design.md`; the screens are in docs/ui.md, "Clips".
