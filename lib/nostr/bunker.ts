@@ -35,6 +35,7 @@ import {
 import {
   generateSecretKey,
   getPublicKey,
+  nip19,
   type Event,
   type EventTemplate,
   type SimplePool,
@@ -1193,7 +1194,8 @@ export interface BunkerAdapter {
    * it is destroyed outright, which would take the shared connections with it.
    */
   pool: SimplePool;
-  /** Stable across calls — fetched once via inner.getPublicKey(). */
+  /** The user's key. A sign-in asks the signer once (inner.getPublicKey()); a
+   *  restore reads it from the session record when the record names it. */
   pubkey: string;
   /** The window.nostr-shaped surface we polyfill. */
   nostrApi: NonNullable<Window['nostr']>;
@@ -1230,11 +1232,13 @@ export function closeBunkerSigner(inner: BunkerSigner): void {
 }
 
 /**
- * Wrap a connected BunkerSigner in the Window['nostr'] shape. Every call goes
- * through trackBunkerCall so timeouts / errors flip the stale flag for the
- * reconnect UI, and four of the six also go through withApprovalWait so a
- * signer that queues the request for its user is asked again rather than
- * reported as having refused.
+ * Wrap a connected BunkerSigner in the Window['nostr'] shape. Every call that
+ * goes to the signer goes through trackBunkerCall so timeouts / errors flip the
+ * stale flag for the reconnect UI, and three of those five also go through
+ * withApprovalWait so a signer that queues the request for its user is asked
+ * again rather than reported as having refused. `getPublicKey` goes to no one:
+ * it answers the key the adapter was built with (below), so it is NOT a
+ * liveness check — use `ping` (`pingBunkerAdapter`) for that.
  *
  * THE TWO DECRYPTS ARE DELIBERATELY LEFT OUT, and this is the inconsistency a
  * future reader will try to tidy away. Both of them already run inside a 10 s
@@ -1257,8 +1261,15 @@ export function closeBunkerSigner(inner: BunkerSigner): void {
  * bare — so the wait is reachable there. Re-issuing an encrypt produces a fresh
  * nonce, which is harmless because only one attempt ever returns and nothing in
  * this app compares ciphertexts.
+ *
+ * `pubkey` is the user's key, already known when the adapter is built: asked
+ * of the signer on a sign-in, read from the session record on a restore. So
+ * `getPublicKey` answers from it and never goes to the wire. On a sign-in that
+ * changes nothing (nostr-tools caches its first answer); on a restore it is
+ * what keeps the one `get_public_key` the restore skipped from being sent on
+ * the first `window.nostr.getPublicKey()` instead.
  */
-function adaptToWindowNostr(signer: BunkerSigner): NonNullable<Window['nostr']> {
+function adaptToWindowNostr(signer: BunkerSigner, pubkey: string): NonNullable<Window['nostr']> {
   /**
    * The liveness probe every call on THIS session hands to `trackBunkerCall`.
    *
@@ -1302,7 +1313,7 @@ function adaptToWindowNostr(signer: BunkerSigner): NonNullable<Window['nostr']> 
     return run();
   };
   return {
-    getPublicKey: () => withApprovalWait(() => signer.getPublicKey(), 'get_public_key', { probe, superseded }),
+    getPublicKey: () => Promise.resolve(pubkey),
     // The params are the ones nostr-tools itself builds for this method —
     // `sendRequest('sign_event', [JSON.stringify(event)])` — so the measurement
     // is of the real payload rather than of a shape that resembles it.
@@ -1450,7 +1461,7 @@ export async function connectBunkerFromUri(
     inner: conn.inner,
     pool: conn.pool,
     pubkey: conn.pubkey,
-    nostrApi: adaptToWindowNostr(conn.inner),
+    nostrApi: adaptToWindowNostr(conn.inner, conn.pubkey),
     uri: cleaned,
     clientSkHex: bytesToHex(sk),
   };
@@ -1829,7 +1840,7 @@ export function startNostrConnect(
       inner: signer,
       pool,
       pubkey,
-      nostrApi: adaptToWindowNostr(signer),
+      nostrApi: adaptToWindowNostr(signer, pubkey),
       uri,
       clientSkHex: bytesToHex(clientSk),
     };
@@ -1899,6 +1910,20 @@ export async function restoreBunkerFromStorage(): Promise<BunkerAdapter | null> 
   }
   const clientSk = hexToBytes(sk.sk);
   const bp = pointer;
+  // ONE QUESTION, NOT TWO, when the record names the user's key (Chad,
+  // 2026-12-16: "1-step"). Each request is a push Clave must wake for and
+  // answer, and the user's pubkey cannot change under one session: the signer
+  // named it when the session was made, and it was written down then
+  // (`saveBunkerSession`). Nothing compared this answer with the identity on
+  // the page (`bmb:npub`) before, so skipping it removes no check. A record
+  // from before 2026-12-16 has no pubkey: it asks, and the answer is written
+  // back below, so only its first restore costs two.
+  //
+  // ONLY WHEN IT IS THE SIGNED-IN USER'S KEY. The record is a second copy of
+  // the key `bmb:npub` already holds; when the two disagree, neither is trusted
+  // and the signer is asked, as the local-key restore refuses the same
+  // mismatch (`restoreLocalSigner`).
+  const knownPubkey = cached.pubkey && nip19.npubEncode(cached.pubkey) === storage.npub.get() ? cached.pubkey : null;
   // Same ownership and same teardown as `connectBunker`'s attempt above — and
   // this is the one the Reconnect button actually calls.
   async function attempt(timeoutMs: number): Promise<{ inner: BunkerSigner; pubkey: string; pool: SimplePool }> {
@@ -1912,7 +1937,7 @@ export async function restoreBunkerFromStorage(): Promise<BunkerAdapter | null> 
       // been asked for yet into `'unreachable'` — the app then says "no answer
       // from your signer" about a signer that answered.
       await withApprovalWait(() => withTimeout(s.connect(), timeoutMs, 'reconnect'), 'reconnect');
-      const pk = await withApprovalWait(() => s.getPublicKey(), 'get_public_key');
+      const pk = knownPubkey ?? await withApprovalWait(() => s.getPublicKey(), 'get_public_key');
       return { inner: s, pubkey: pk, pool };
     } catch (e) {
       try { await s.close(); } catch { /* ignore */ }
@@ -1928,11 +1953,21 @@ export async function restoreBunkerFromStorage(): Promise<BunkerAdapter | null> 
     await new Promise<void>(r => setTimeout(r, 1_000));
     conn = await attempt(BUNKER_RECONNECT_TIMEOUT_MS);
   }
+  // Write the answer back for the next restore — only into the record it was
+  // asked for, still as it was read: a pairing or a sign-in made during the
+  // restore (up to 90 s) is not this one. And never over a plaintext `clientSk`
+  // a tab on an older build wrote meanwhile: `set` writes `{ uri, pubkey }`
+  // only, so it would drop that newer key before the migration moves it.
+  const now = storage.bunker.get();
+  if (knownPubkey === null && now?.uri === cached.uri && now.pubkey === cached.pubkey
+    && storage.bunker.legacyClientSk() === null) {
+    storage.bunker.set({ uri: cached.uri, pubkey: conn.pubkey });
+  }
   return {
     inner: conn.inner,
     pool: conn.pool,
     pubkey: conn.pubkey,
-    nostrApi: adaptToWindowNostr(conn.inner),
+    nostrApi: adaptToWindowNostr(conn.inner, conn.pubkey),
     uri: cached.uri,
     clientSkHex: sk.sk,
   };
