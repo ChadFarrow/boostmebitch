@@ -21,7 +21,7 @@
 
 import { storage } from './storage';
 import type { Episode, ItemPayment, MovedAnswer, PlayGroup, Podcast, ValueTimeSplit } from './types';
-import { isPlaylistMedium } from './util';
+import { isNostrPlaylistRef, isPlaylistMedium } from './util';
 import { closedService, itemOnClosedHost } from './moved-feeds';
 
 /**
@@ -317,8 +317,74 @@ function chunked<T>(items: T[], size: number): T[][] {
   return out;
 }
 
+/**
+ * The cached record for one feed guid, read SYNCHRONOUSLY: memory, then
+ * `bmb:pmeta` (promoted into memory, as `resolveVia` does). `undefined` means
+ * "not cached", `null` means "asked, and Podcast Index had none". It never
+ * fetches.
+ *
+ * It exists for a heart press (`<FavEpisodeHeart>`), which must add the
+ * favorite inside the press: the parent feed's medium goes on a NEW favorite
+ * only when it is already here, never by patching the row after an await.
+ */
+export function cachedPodcastByGuid(guid: string): Podcast | null | undefined {
+  if (podcastMem.has(guid)) return podcastMem.get(guid) ?? null;
+  const cached = storage.podcastMeta.get(guid);
+  // Not a closed-host record: see `resolveVia`.
+  if (!cached || closedService(cached.url)) return undefined;
+  podcastMem.set(guid, cached);
+  capMem(podcastMem);
+  return cached;
+}
+
 export function resolvePodcastByGuid(guid: string): Promise<Podcast | null> {
   return resolveVia(guid, `guid=${encodeURIComponent(guid)}`);
+}
+
+/**
+ * Ask Podcast Index for a feed's record NOW, past both caches: for a cover
+ * whose stored address is dead (`lib/cover-repair.ts`, the only caller).
+ *
+ * WHY NOT `resolvePodcastByGuid` OR THE BATCH: the record a row drew from is
+ * the stale one. `bmb:pmeta` keeps a record 7 days, and `/api/by-guid/batch`
+ * answers from the read index, which keeps PI's record a week too
+ * (`INDEX_PI_TTL_HOURS`). Measured 2026-12-08 on Bowl After Bowl, whose
+ * publisher moved the cover that day: the batch still gave the old podbean
+ * address (403 from its origin), the single route gave the new one. So this
+ * asks the single route, which reads Podcast Index itself.
+ *
+ * What it may record follows `resolveVia`: a record is cached in both tiers
+ * (it REPLACES the stale one, so the next load starts fresh); a not-found, a
+ * 408/429, a 5xx or a failed fetch records NOTHING — the stale record is still
+ * the best this device has, and an outage is not an answer. A 5xx does not
+ * trip the breaker: a cover repair is optional, as `warmPodcastCache` is, and
+ * must not switch metadata off for the tab. It does respect an open breaker.
+ */
+export async function refreshPodcastByGuid(guid: string): Promise<Podcast | null> {
+  if (!guid || !piMaybeUp()) return null;
+  try {
+    const r = await fetch(`/api/by-guid?guid=${encodeURIComponent(guid)}`);
+    if (!r.ok) return null;
+    const { podcast } = (await r.json()) as { podcast?: Podcast | null };
+    if (!podcast) return null;
+    podcastMem.set(guid, podcast);
+    capMem(podcastMem);
+    storage.podcastMeta.set(guid, podcast);
+    return podcast;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * True only when `/api/by-guid` ANSWERED that it holds nothing for this guid:
+ * the negative entry `resolveVia` writes for a not-found. A 429, a 5xx, a
+ * network error or an open breaker writes none, so each reads false. A caller
+ * that names a CAUSE for a miss must not name one for a failure to ask (Home's
+ * "saving is off" line for a `?playlist=` link, #847).
+ */
+export function guidAnsweredMissing(guid: string): boolean {
+  return podcastMem.has(guid) && podcastMem.get(guid) === null;
 }
 
 /**
@@ -793,6 +859,15 @@ export const PLAYLIST_PAGE_SIZE = 50;
 export function loadPlaylistPage(
   source: { feedUrl: string; offset?: number; limit?: number },
 ): Promise<PlaylistResponse> {
+  // A Nostr-only playlist (`?playlist=naddr1…`) has no feed for `/api/playlist`
+  // to read: its page is built in the browser from the relays
+  // (lib/nostr/playlists.ts). Loaded on demand, so no page that never opens one
+  // pays for the relay code, and behind NEXT_PUBLIC_NOSTR_PLAYLISTS inside.
+  if (isNostrPlaylistRef(source.feedUrl)) {
+    return import('./nostr/playlists')
+      .then((m) => m.loadNostrPlaylistPage(source))
+      .catch((): PlaylistResponse => ({ error: 'The relays did not answer. Try again.' }));
+  }
   const params = new URLSearchParams({ url: source.feedUrl });
   if (source.offset) params.set('offset', String(source.offset));
   // ALWAYS written, and written HERE rather than at the call sites. `/api/feed`

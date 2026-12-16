@@ -27,7 +27,11 @@
 //     seeks, and share still copies without seeking;
 //   - the keyboard: Tab goes seek button → link → share, the row shows a focus
 //     ring, the seek button is still named "time title", the link is named, and
-//     the player line's mark stays the aria-hidden twin of its linked title.
+//     the player line's mark stays the aria-hidden twin of its linked title;
+//   - the fullscreen player's CHAPTERS pane: no row ends past the pane, and
+//     the pane does not scroll sideways (2026-12-11, the `-mx-2` row bleed);
+//   - the mark never goes alone onto a new line (its no-break space and the
+//     mark share one `whitespace-nowrap` span).
 //
 // Everything the page asks for is answered here — the show, the episode, the
 // chapters, a silent WAV — so nothing reaches Podcast Index. The chapter links
@@ -269,8 +273,8 @@ const ax = async (selExpr) => {
 
 const openChapters = async () => {
   t.ok('the episode page shows a Chapters tab',
-    await until(`[...document.querySelectorAll('button')].some((b) => /^chapters \\(/i.test(b.textContent.trim()))`, 30000));
-  await js(`[...document.querySelectorAll('button')].find((b) => /^chapters \\(/i.test(b.textContent.trim())).click()`);
+    await until(`[...document.querySelectorAll('button')].some((b) => /^chapters\\s/i.test(b.textContent.trim()))`, 30000));
+  await js(`[...document.querySelectorAll('button')].find((b) => /^chapters\\s/i.test(b.textContent.trim())).click()`);
   t.ok('the chapter list renders', await until(`!!(${ROW(20)})`, 15000));
 };
 
@@ -334,6 +338,13 @@ for (const v of VIEWS) {
   // happened" is the player's state not changing, not the player being absent.
   const playerState = () => js(`(() => { const a = document.querySelector('audio'); return a && a.src ? { t: Math.round(a.currentTime), paused: a.paused } : null; })()`);
   const idle = await playerState();
+  // WHERE THE PLAYER IS, not where the element is. The reload left the episode
+  // paused and not yet played, and on such an element a seek waits for ▶
+  // (`moveHead` in components/player.tsx: an iPhone loses a seek made on it),
+  // so the element stays at 0 while the seek bar shows the chapter. The bar is
+  // the place ▶ starts from (e2e:resume 2c proves that it does).
+  const PLACE = `(() => { const i = document.querySelector('${MINI_BAR} input[type="range"]'); return i ? Number(i.value) : null; })()`;
+  const placeTime = async () => { const v = await js(PLACE); return v === null ? null : Math.round(v); };
   let r = await js(ROW(20));
   await tap(r.mark.left + r.mark.width / 2, r.mark.top + r.mark.height / 2);
   t.equal(`${L}: a ${touch ? 'tap' : 'click'} on chapter 20s mark opens its link in a new tab`, await waitForTab(20), LINK(20));
@@ -344,17 +355,17 @@ for (const v of VIEWS) {
   r = await js(ROW(20));
   await tap(r.last.left + 10, r.last.top + r.last.height / 2);
   t.ok(`${L}: a ${touch ? 'tap' : 'click'} on chapter 20s TITLE seeks there`,
-    await until(`(() => { const a = document.querySelector('audio'); return !!a && a.currentTime >= 19.5 && a.currentTime < 25; })()`, 15000),
-    `audio at ${await audioTime()}`);
+    await until(`(() => { const v = ${PLACE}; return v !== null && v >= 19.5 && v < 25; })()`, 15000),
+    `player at ${await placeTime()}`);
   await pause();
   await wait(400);
-  const at20 = await audioTime();
+  const at20 = await placeTime();
 
   r = await js(ROW(80));
   await tap(r.mark.left + r.mark.width / 2, r.mark.top + r.mark.height / 2);
   t.equal(`${L}: chapter 80s mark opens its link`, await waitForTab(80), LINK(80));
   await wait(600);
-  t.equal(`${L}: …and the position does not move (still ${at20}s)`, await audioTime(), at20);
+  t.equal(`${L}: …and the position does not move (still ${at20}s)`, await placeTime(), at20);
   await closeOpened();
 
   r = await js(ROW(60));
@@ -362,28 +373,28 @@ for (const v of VIEWS) {
   if (r.share.left - r.last.right > 16) {
     await tap(emptyX, r.li.top + r.li.height / 2);
     t.ok(`${L}: a ${touch ? 'tap' : 'click'} on the EMPTY part of chapter 60s row seeks there`,
-      await until(`(() => { const a = document.querySelector('audio'); return !!a && Math.round(a.currentTime) >= 60 && a.currentTime < 65; })()`, 8000),
-      `audio at ${await audioTime()}`);
+      await until(`(() => { const v = ${PLACE}; return v !== null && Math.round(v) >= 60 && v < 65; })()`, 8000),
+      `player at ${await placeTime()}`);
   } else {
     console.log(`  note ${L}: chapter 60s title fills its row, so it has no empty part to click`);
     await tap(r.last.left + 5, r.last.top + r.last.height / 2);
-    await until(`(() => { const a = document.querySelector('audio'); return !!a && Math.round(a.currentTime) >= 60; })()`, 8000);
+    await until(`(() => { const v = ${PLACE}; return v !== null && Math.round(v) >= 60; })()`, 8000);
   }
   await pause();
   await wait(400);
-  const at60 = await audioTime();
+  const at60 = await placeTime();
 
   r = await js(ROW(40));
   await tap(r.share.left + r.share.width / 2, r.share.top + r.share.height / 2);
   t.ok(`${L}: chapter 40s share button still answers a ${touch ? 'tap' : 'click'}`,
     await until(`(() => { const li = [...document.querySelectorAll('ul.text-xs > li')].filter((li) => !li.closest('.z-50')).find((li) => li.querySelector('a[href="${LINK(40)}"]')); return /COPIED|COPY FAILED/.test(li.querySelector('button[title^="Copy link"]').textContent); })()`, 4000));
-  t.equal(`${L}: …and does not seek (still ${at60}s)`, await audioTime(), at60);
+  t.equal(`${L}: …and does not seek (still ${at60}s)`, await placeTime(), at60);
 
   r = await js(ROW(100));
   await tap(r.thumb.left + r.thumb.width / 2, r.thumb.top + r.thumb.height / 2);
   t.ok(`${L}: a ${touch ? 'tap' : 'click'} on chapter 100s thumbnail seeks there`,
-    await until(`(() => { const a = document.querySelector('audio'); return !!a && Math.round(a.currentTime) >= 100; })()`, 8000),
-    `audio at ${await audioTime()}`);
+    await until(`(() => { const v = ${PLACE}; return v !== null && Math.round(v) >= 100; })()`, 8000),
+    `player at ${await placeTime()}`);
   await pause();
 
   if (!touch) {
@@ -486,6 +497,29 @@ for (const v of VIEWS) {
   await closeOpened();
   const ov = await js(`document.documentElement.scrollWidth - document.documentElement.clientWidth`);
   t.ok(`${L}: no sideways page scroll with the fullscreen player open (${ov}px)`, ov <= 0);
+
+  // The fullscreen player's CHAPTERS pane: no row may end past the pane.
+  // Each row was `-mx-2`, 8px wider than the list on the right, so in the
+  // pane (`overflow-y-auto`, which makes `overflow-x` auto too) a long list
+  // got a horizontal scroll bar and + PLAYLIST / FAVORITE were cut at the
+  // edge (Chad, 2026-12-11, desktop, Homegrown Hits 162: 880px of content in
+  // 872px). The list now sits in a `pr-2` box in the fullscreen player, so a
+  // row ends on the pane's edge. The row-vs-pane test fails without it at
+  // every width, with or without a vertical bar.
+  await js(`(() => { [...document.querySelectorAll('[data-fullscreen-player] [role=tab]')].find((b) => /CHAPTERS/i.test(b.textContent))?.click(); return 1; })()`);
+  await until(`[...document.querySelectorAll('[data-fullscreen-player] ul')].some((u) => u.querySelector('li button[title^="Jump to"]'))`, 8000);
+  await wait(400);
+  const pane = await js(`(() => {
+    const ul = [...document.querySelectorAll('[data-fullscreen-player] ul')].find((u) => u.querySelector('li button[title^="Jump to"]'));
+    if (!ul) return null;
+    let sc = ul.parentElement;
+    while (sc && !/(auto|scroll)/.test(getComputedStyle(sc).overflowX + getComputedStyle(sc).overflowY)) sc = sc.parentElement;
+    const edge = sc ? sc.getBoundingClientRect().left + sc.clientLeft + sc.clientWidth : ul.getBoundingClientRect().right;
+    const past = [...ul.children].map((li) => li.getBoundingClientRect().right - edge).filter((d) => d > 0.5).map((d) => Math.round(d));
+    return { rows: ul.children.length, past, sw: sc?.scrollWidth ?? -1, cw: sc?.clientWidth ?? -1 };
+  })()`);
+  t.ok(`${L}: the fullscreen CHAPTERS list draws its ${pane?.rows} rows, none past the pane's right edge`, !!pane && pane.rows === CHAPTERS.length && pane.past.length === 0, JSON.stringify(pane));
+  t.ok(`${L}: …and its pane does not scroll sideways (${pane?.sw} in ${pane?.cw})`, !!pane && pane.cw > 0 && pane.sw <= pane.cw, JSON.stringify(pane));
 
   if (process.env.SHOTS) {
     await js(`(() => { document.querySelector('.z-50 button[aria-label*="lose" i], .z-50 button[aria-label*="ollapse" i]')?.click(); return 1; })()`);

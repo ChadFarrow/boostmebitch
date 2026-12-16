@@ -62,7 +62,7 @@ import { createRelay } from './local-relay.mjs';
 
 const APP = process.env.APP_URL ?? 'http://127.0.0.1:3000';
 const PLAYLIST = 'https://raw.githubusercontent.com/ChadFarrow/chadf-musicl-playlists/refs/heads/main/docs/HGH-music-playlist.xml';
-const BOOST_ROW = 'button[aria-label="Boost this track"]';
+const BOOST_ROW = 'button[aria-label^="Boost this track"]';
 const PLAYER_BOOST = '[aria-label="Send a boost"]';
 const BOOSTAGRAM_TLV = 7629169;
 /** Homegrown Hits, whose one rewritten item plays as the live show. */
@@ -290,11 +290,7 @@ on(async (m) => {
 await send('Page.enable');
 // The "What's new" card is a dialog too, and a seeded wallet makes this a
 // returning visitor, so it would open over the page: mark the newest entry seen.
-// A build without the card (no lib/whats-new.ts) seeds an empty id.
-let WHATS_NEW_ID = '';
-try {
-  WHATS_NEW_ID = /id: '([^']+)'/.exec(readFileSync(new URL('../lib/whats-new.ts', import.meta.url), 'utf8'))?.[1] ?? '';
-} catch { /* no card in this build */ }
+const WHATS_NEW_ID = /id: '([^']+)'/.exec(readFileSync(new URL('../lib/whats-new.ts', import.meta.url), 'utf8'))?.[1] ?? '';
 await send('Page.addScriptToEvaluateOnNewDocument', {
   source: `try { if (location.protocol === 'http:' && !localStorage.getItem('e2e-seeded')) {
     localStorage.setItem('e2e-seeded', '1');
@@ -371,8 +367,15 @@ section('0. A musicL playlist, a track playing, its payee read on play');
 await send('Page.navigate', { url: `${APP}/?playlist=${encodeURIComponent(PLAYLIST)}` });
 const rows = await until(`() => document.querySelectorAll('${BOOST_ROW}').length`, 60000);
 t.ok('the playlist rows render', rows >= 4, `saw ${rows}`);
+if (!(rows >= 4)) {
+  // Every section below plays these rows, so going on only ends in a
+  // TypeError far from the cause (seen in the Linux sandbox, 2026-12-10).
+  console.log('\nstopped: the playlist never rendered. Its feed and tracks are read from the real network through');
+  console.log('Podcast Index, so the server needs PODCAST_INDEX_KEY and the machine needs the internet.');
+  await exit(1);
+}
 await js(`(() => {
-  const li = [...document.querySelectorAll('ul.divide-y > li')].filter((r) => r.querySelector('button.btn-bolt'))[0];
+  const li = [...document.querySelectorAll('ul.divide-y > li')].filter((r) => r.querySelector('button.btn-bolt-soft'))[0];
   li.querySelector('button').click();
 })()`);
 t.ok('the player\'s BOOST is live once the track\'s payee is read',
