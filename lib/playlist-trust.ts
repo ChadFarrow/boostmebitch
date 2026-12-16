@@ -9,7 +9,9 @@
 // `r` IS HOSTILE INPUT. Anyone can sign a pointer whose `r` names any URL, so a
 // feed is read only through `safeFetch` (no loopback, private, link-local or
 // metadata address, every redirect hop checked again), with a time limit and a
-// byte cap, and only an `https` URL is read at all.
+// byte cap, and only an `https` URL is read at all: a redirect to plain `http`
+// makes the feed unreadable, because a body that crossed the network in clear
+// text can name any key.
 //
 // A feed THIS APP serves (`<origin>/feeds/playlists/<uuid>.xml`) is read from the
 // store instead, with the answer the feed route gives for it: 404 for no row, 410
@@ -44,10 +46,16 @@ export function readableFeedUrl(url: string): boolean {
 /** One read of the network, behind every guard above. Null: it never answered. */
 async function networkFetch(url: string): Promise<{ status: number; body: string } | null> {
   try {
+    const hops: { status: number; to: string }[] = [];
     const res = await safeFetch(url, {
       headers: { 'User-Agent': serverUserAgent(), Accept: 'application/rss+xml, application/xml, text/xml' },
       signal: AbortSignal.timeout(PLAYLIST_FEED_TIMEOUT_MS),
-    });
+    }, hops);
+    // `safeFetch` follows an `http` hop; its answer is not one a trust rule can read.
+    if (hops.some((h) => !readableFeedUrl(h.to))) {
+      await res.body?.cancel().catch(() => {});
+      return null;
+    }
     // Only a 200 has a body worth reading; every other status is the answer itself.
     if (res.status !== 200) {
       await res.body?.cancel().catch(() => {});

@@ -25,7 +25,9 @@
 //     also after a version ahead of the clock. The pointer's naddr opens the playlist (the
 //     trust route says trusted). A pointer that another key signs for the same feed, and one
 //     that claims the GUID from another feed, are not shown. The trust route refuses an http
-//     feed, answers a private address as unreadable, and stays out of the page's way. DELETE
+//     feed, answers a private address as unreadable, and stays out of the page's way; a feed
+//     whose redirect goes to plain http is unreadable (the shipping module, `fetch` stubbed,
+//     DNS lookups only). DELETE
 //     sends a tombstone and a kind 5 with ["k","30333"]; then a pointer to the deleted feed
 //     (a 410) reads as deleted, with no delete event of its own. No sideways scroll.
 //   --pointers-only: no PUBLISH AS choice, the note says PUBLISH tells Nostr apps, PUBLISH
@@ -34,7 +36,7 @@
 //   --network: one live playlist from www.boostmebitch.com's list (GETs only), its feed read
 //     through the trust route's own fetch: the maker's key is trusted, a throwaway key and
 //     another GUID are refused; a private and a link-local address answer unreadable at once
-//     (the guard, not the 8 s timeout).
+//     (the guard, not the 8 s timeout); the http-redirect case as in the default run.
 //
 // NOTHING reaches a public relay: every page WebSocket goes to a relay on this machine,
 // the keys are throwaway, and the run fails if the signer signed for any other key.
@@ -44,6 +46,11 @@ import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { localAppUrl, localDbUrl } from './local-target.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19 } from 'nostr-tools';
 import { readFileSync } from 'node:fs';
+import { register } from 'node:module';
+import { BRAND } from '../lib/brand.ts';
+
+// For `hopCases`: it imports the shipping lib/playlist-trust.ts, whose imports are extensionless.
+register('./e2e-resolve-hook.mjs', import.meta.url);
 
 const ONLY = process.argv.includes('--pointers-only');
 const OFF = process.argv.includes('--off');
@@ -70,8 +77,33 @@ async function guardCases(label) {
   }
 }
 
+// A redirect to plain `http`: the trust rule reads no answer that crossed in clear text.
+// The SHIPPING lib/playlist-trust.ts with `fetch` stubbed. `safeFetch` still resolves each
+// host, so this sends DNS lookups only, no request: https to https is trusted, https to
+// http is unreadable.
+async function hopCases(label) {
+  const { trustPlaylistPointer } = await import('../lib/playlist-trust.ts');
+  const key = getPublicKey(generateSecretKey());
+  const guid = crypto.randomUUID();
+  const feed = `<?xml version="1.0"?><rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>t</title><podcast:guid>${guid}</podcast:guid><podcast:medium>musicL</podcast:medium><podcast:txt purpose="npub">${nip19.npubEncode(key)}</podcast:txt></channel></rss>`;
+  const from = 'https://example.com/feed.xml';
+  const real = globalThis.fetch;
+  const ask = async (to) => {
+    globalThis.fetch = async (url) => String(url) === from
+      ? new Response(null, { status: 302, headers: { location: to } })
+      : new Response(feed, { status: 200, headers: { 'content-type': 'application/rss+xml' } });
+    try {
+      return await trustPlaylistPointer({ pubkey: key, feedUrl: from, feedGuid: guid });
+    } finally {
+      globalThis.fetch = real;
+    }
+  };
+  t.equal(`${label}: a redirect to https is followed`, await ask('https://example.org/feed.xml'), 'trusted');
+  t.equal(`${label}: a redirect to plain http is unreadable`, await ask('http://example.org/feed.xml'), 'unreadable');
+}
+
 if (NETWORK) {
-  const list = await fetch('https://www.boostmebitch.com/api/community-playlists', { signal: AbortSignal.timeout(20000) }).then((r) => r.json()).catch(() => null);
+  const list = await fetch('https://www.boostmebitch.com/api/community-playlists', { headers: { 'User-Agent': BRAND.userAgent }, signal: AbortSignal.timeout(20000) }).then((r) => r.json()).catch(() => null);
   const pl = (list?.playlists ?? [])[0];
   if (!pl?.feedUrl || !pl?.ownerNpub || !pl?.podcastGuid) { console.error('no live playlist to read'); await exit(2); }
   const owner = nip19.decode(pl.ownerNpub).data;
@@ -81,6 +113,7 @@ if (NETWORK) {
   t.equal('network: a throwaway key is refused', (await trustOf({ url: pl.feedUrl, pubkey: getPublicKey(generateSecretKey()), guid: pl.podcastGuid })).verdict, 'refused');
   t.equal('network: another GUID is refused', (await trustOf({ url: pl.feedUrl, pubkey: owner, guid: '00000000-0000-4000-8000-000000000000' })).verdict, 'refused');
   await guardCases('network');
+  await hopCases('network');
   console.log(`\n${t.fails ? `${t.fails} of ${t.count} FAILED` : `all ${t.count} passed`}`);
   await exit(t.fails ? 1 : 0);
 }
@@ -269,6 +302,7 @@ async function run(label) {
   t.equal(`${label}: trust: a loopback feed is never fetched`, (await trustOf({ url: `https://127.0.0.1:${new URL(APP).port}/feeds/x.xml`, pubkey: pk, guid: 'g-1' })).verdict, 'unreadable');
   t.equal(`${label}: trust: a private feed is never fetched`, (await trustOf({ url: 'https://10.1.2.3/feed.xml', pubkey: pk, guid: 'g-2' })).verdict, 'unreadable');
   await guardCases(label);
+  await hopCases(label);
   t.equal(`${label}: trust: no row for an own-origin feed is a 404, unreadable`,
     (await trustOf({ url: 'https://www.boostmebuddy.com/feeds/playlists/00000000-0000-4000-8000-000000000000.xml', pubkey: pk, guid: 'g-3' })).verdict, 'unreadable');
 
