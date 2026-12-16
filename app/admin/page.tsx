@@ -4,6 +4,7 @@ import { AppHeader } from '@/components/app-header';
 import { AdminPage } from '@/components/admin-page';
 import { COMMUNITY_PLAYLISTS_ON } from '@/lib/curated-playlists';
 import { adminPageOn } from '@/lib/admin-gate';
+import { anyCollectOn, collectSwitches } from '@/lib/community/collect-rules';
 import { BRAND } from '@/lib/brand';
 
 // Tabs: Playlists, DeMu, Banned, Not in PI (Chad, 2026-12-01: "Can I just have tabs
@@ -21,7 +22,7 @@ export default function Page() {
     <>
       <AppHeader />
       <main className="max-w-7xl mx-auto px-4 pt-8">
-        <AdminPage playlistsOn={COMMUNITY_PLAYLISTS_ON} />
+        <AdminPage playlistsOn={COMMUNITY_PLAYLISTS_ON} collectOn={anyCollectOn(collectSwitches(process.env))} />
       </main>
     </>
   );

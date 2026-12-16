@@ -285,6 +285,8 @@ our server when somebody pastes a link to it, but nothing there stores it, and
 the browser still keeps those feeds back from the lookup. A link's list is at an
 address its owner chose to publish, which a file is not.
 
+**The playlist collector reads feeds in BULK, from URLs strangers chose** (`lib/community/collect.ts`; docs/feeds.md, "Collected playlists"). An app's published list, a kind 30333 pointer on a public relay and a podping can each name any URL, and anyone can publish thousands. So the collector reads nothing but through `readPlaylistFeed` / `trustPlaylistPointer` (lib/playlist-trust.ts: `safeFetch`, https only, a redirect to plain http is unreadable, 8 s, 4 MB), and it caps BEFORE the first read: https only, 2048 characters, 20 per host, 10 per signer, 150 per run, 6 at a time, a 40 s budget. Nothing from a feed body leaves the server but its verdict, its GUID and the title the source gave; `/admin` shows the URL as text, never as a link. The podping viewer and the relays are fixed addresses (operator config and a constant), never a URL a source names.
+
 ## Rules CLAUDE.md states in one clause: the rest of the reasoning
 
 - **An `nsec` in a box whose text leaves the device.** The refusal is rendered, never silent, because the retype is as dangerous as the first paste. The boxes that send text to a third party are the search box (`parseNpubInput` returns `null` for a secret key and for junk, so `fetch('/api/search?q=<nsec>')` reached our server logs and then Podcast Index) and the GIF search (GIPHY, nostr.build).

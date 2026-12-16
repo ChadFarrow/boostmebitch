@@ -1,14 +1,15 @@
 'use client';
 
-import { useCallback, useEffect, useId, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useMemo, useState, type ReactNode } from 'react';
 import { useApp } from '@/lib/store';
 import { storage } from '@/lib/storage';
 import { replaceHash } from '@/lib/view-history';
 import { UnderlineTabs, tabPanelProps, type UnderlineTab } from '@/components/underline-tabs';
 import { AdminPlaylists, type AdminPlaylistsView } from '@/components/community/admin-playlists';
 import { AdminDemuGenerators } from '@/components/admin-demu-generators';
+import { AdminCollect } from '@/components/community/admin-collect';
 
-export type AdminTab = AdminPlaylistsView | 'demu';
+export type AdminTab = AdminPlaylistsView | 'demu' | 'found';
 
 const ALL_TABS: UnderlineTab<AdminTab>[] = [
   { id: 'playlists', label: 'Playlists' },
@@ -17,10 +18,12 @@ const ALL_TABS: UnderlineTab<AdminTab>[] = [
   { id: 'not-in-pi', label: 'Not in PI' },
 ];
 const DEMU_ONLY = ALL_TABS.filter((t) => t.id === 'demu');
+/** The collector's finds (lib/community/collect.ts): only while a collect switch is on. */
+const FOUND_TAB: UnderlineTab<AdminTab> = { id: 'found', label: 'Found' };
 
-/** The two reads behind the tabs: Playlists, Banned and Not in PI share ONE signed GET. */
-type Source = 'playlists' | 'demu';
-const sourceOf = (t: AdminTab): Source => (t === 'demu' ? 'demu' : 'playlists');
+/** The reads behind the tabs: Playlists, Banned and Not in PI share ONE signed GET. */
+type Source = 'playlists' | 'demu' | 'found';
+const sourceOf = (t: AdminTab): Source => (t === 'demu' || t === 'found' ? t : 'playlists');
 
 /** The tab a URL hash names, if this page has it; else the first tab. */
 function tabOf(hash: string, tabs: UnderlineTab<AdminTab>[]): AdminTab {
@@ -35,7 +38,8 @@ function tabOf(hash: string, tabs: UnderlineTab<AdminTab>[]): AdminTab {
  *
  * - **Which tabs.** `playlistsOn` (the playlists switch, read by the server page)
  *   gives all four; with it off (production) the DeMu tab is the only one, and a
- *   hash naming another tab opens DeMu.
+ *   hash naming another tab opens DeMu. `collectOn` (a COMMUNITY_COLLECT_* switch)
+ *   adds Found, the collector's finds, last.
  * - **The tab is in the URL hash** (`#demu`), written with `replaceState`: a reload
  *   opens the same tab, the back button leaves the page in one step, and switching
  *   tabs adds no history entries.
@@ -46,8 +50,8 @@ function tabOf(hash: string, tabs: UnderlineTab<AdminTab>[]): AdminTab {
  * - **Signing in is here**, above every section: on production the DeMu tab is
  *   the whole page, so it cannot leave SIGN IN to the playlists section.
  */
-export function AdminPage({ playlistsOn }: { playlistsOn: boolean }) {
-  const tabs = playlistsOn ? ALL_TABS : DEMU_ONLY;
+export function AdminPage({ playlistsOn, collectOn = false }: { playlistsOn: boolean; collectOn?: boolean }) {
+  const tabs = useMemo(() => [...(playlistsOn ? ALL_TABS : DEMU_ONLY), ...(collectOn ? [FOUND_TAB] : [])], [playlistsOn, collectOn]);
   const idBase = useId();
   const identity = useApp((s) => s.identity);
   const setSignInOpen = useApp((s) => s.setSignInOpen);
@@ -96,12 +100,17 @@ export function AdminPage({ playlistsOn }: { playlistsOn: boolean }) {
       <>
         {opened.has('playlists') && playlistsOn && (
           <div hidden={sourceOf(active) !== 'playlists'}>
-            <AdminPlaylists view={active === 'demu' ? 'playlists' : active} />
+            <AdminPlaylists view={active === 'demu' || active === 'found' ? 'playlists' : active} />
           </div>
         )}
         {opened.has('demu') && (
           <div hidden={active !== 'demu'}>
             <AdminDemuGenerators />
+          </div>
+        )}
+        {opened.has('found') && collectOn && (
+          <div hidden={active !== 'found'}>
+            <AdminCollect />
           </div>
         )}
       </>

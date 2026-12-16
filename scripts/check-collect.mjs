@@ -1,0 +1,166 @@
+// Pins lib/community/collect-rules.ts, the rules of the playlist collector
+// (lib/community/collect.ts; docs/feeds.md, "Collected playlists"): which found feed
+// shows, which waits for /admin, which drops out; the caps that run before any feed
+// read; which podping rows name a musicL feed; the switches; and the table text, which
+// must equal its copy in scripts/community-schema.sql.
+//
+// It also pins what the collector takes from the shared pointer leaf
+// (lib/playlist-pointer.ts) and from `playlistFeedFacts` (lib/feed-xml.ts): on main no
+// other GATING check reads them (check:playlistconformance is reported only).
+//
+// It imports the SHIPPING modules under `node --experimental-strip-types`, so each must
+// stay import-free (scripts/import-free.mjs). The wiring (the sources, the reads, the
+// admin route) is e2e:collect's.
+
+import { readFileSync } from 'node:fs';
+import {
+  COLLECT_APP_LISTS, COLLECT_DECISIONS_SCHEMA, anyCollectOn, capCandidates, collectState, collectSwitches,
+  collectableUrl, isOwnFeedUrl, podpingCandidates, pointerSourceApp,
+} from '../lib/community/collect-rules.ts';
+import { classifyPlaylist, newestVersions, playlistDeleted, pointerTrust } from '../lib/playlist-pointer.ts';
+import { playlistFeedFacts } from '../lib/feed-xml.ts';
+import { importFreeProblems, explainImportFree } from './import-free.mjs';
+
+let failures = 0;
+let count = 0;
+const ok = (msg) => { count++; console.log(`  ok   ${msg}`); };
+const fail = (msg, got) => { count++; failures++; console.log(`  FAIL ${msg}${got === undefined ? '' : `: got ${JSON.stringify(got)}`}`); };
+const eq = (msg, got, want) => (JSON.stringify(got) === JSON.stringify(want) ? ok(msg) : fail(`${msg} (want ${JSON.stringify(want)})`, got));
+
+const F = 'https://example.com/playlist.xml';
+const good = { status: 200, facts: { keys: ['k'], guid: 'g-1', medium: 'musicL' } };
+const st = (over) => collectState({ source: 'list', answer: good, storeUrlForGuid: null, feedUrl: F, decision: null, ...over });
+
+console.log('collectState: an app list or a podping find, by its feed');
+eq('a musicL feed with a GUID shows', st({}), 'show');
+eq('no answer is unreadable', st({ answer: null }), 'unreadable');
+eq('410 is gone', st({ answer: { status: 410, facts: null } }), 'gone');
+eq('404 is unreadable, never gone', st({ answer: { status: 404, facts: null } }), 'unreadable');
+eq('500 is unreadable', st({ answer: { status: 500, facts: null } }), 'unreadable');
+eq('200 that is not RSS is unreadable', st({ answer: { status: 200, facts: null } }), 'unreadable');
+eq('a podcast medium is refused', st({ answer: { status: 200, facts: { keys: [], guid: 'g-1', medium: 'podcast' } } }), 'refused');
+eq('a medium of another case is refused (exact compare)', st({ answer: { status: 200, facts: { keys: [], guid: 'g-1', medium: 'musicl' } } }), 'refused');
+eq('no GUID is refused', st({ answer: { status: 200, facts: { keys: [], guid: null, medium: 'musicL' } } }), 'refused');
+eq('an admin no hides a good feed', st({ decision: 'no' }), 'declined');
+eq('an admin no hides a gone feed too', st({ decision: 'no', answer: { status: 410, facts: null } }), 'declined');
+eq('a GUID the store holds under another feed is refused', st({ storeUrlForGuid: 'https://www.boostmebuddy.com/feeds/playlists/x.xml' }), 'refused');
+eq('a GUID the store holds under this same feed shows', st({ storeUrlForGuid: F }), 'show');
+
+console.log('collectState: a podping find waits for a yes');
+eq('a good podping find is pending', st({ source: 'podping' }), 'pending');
+eq('a yes shows it', st({ source: 'podping', decision: 'yes' }), 'show');
+eq('a yes does not show a 410', st({ source: 'podping', decision: 'yes', answer: { status: 410, facts: null } }), 'gone');
+eq('a yes does not show a podcast', st({ source: 'podping', decision: 'yes', answer: { status: 200, facts: { keys: [], guid: 'g', medium: 'podcast' } } }), 'refused');
+eq('a yes does not pass a GUID claim', st({ source: 'podping', decision: 'yes', storeUrlForGuid: 'https://x.example/f.xml' }), 'refused');
+eq('an unreadable podping find is not pending', st({ source: 'podping', answer: null }), 'unreadable');
+
+console.log('collectState: a pointer, by the trust rule');
+const pt = (pointerTrust, over = {}) => st({ source: 'pointer', answer: null, pointerTrust, ...over });
+eq('trusted shows, with no wait', pt('trusted'), 'show');
+eq('refused is refused', pt('refused'), 'refused');
+eq('unreadable is unreadable', pt('unreadable'), 'unreadable');
+eq('deleted is gone', pt('deleted'), 'gone');
+eq('no verdict is unreadable', pt(undefined), 'unreadable');
+eq('an admin no hides a trusted pointer', pt('trusted', { decision: 'no' }), 'declined');
+
+console.log('capCandidates: before any read');
+const c = (feedUrl, extra = {}) => ({ feedUrl, source: 'list', sourceApp: 'a', foundAt: '2026-12-16T00:00:00.000Z', title: null, ...extra });
+const caps = { total: 5, perHost: 2, perKey: 2 };
+const none = () => false;
+eq('http, junk and long URLs are dropped', capCandidates([c('http://a.example/f'), c('not a url'), c(`https://a.example/${'x'.repeat(2100)}`), c('https://a.example/ok')], caps, none).map((x) => x.feedUrl), ['https://a.example/ok']);
+eq('a repeated URL is read once', capCandidates([c('https://a.example/1'), c('https://a.example/1')], caps, none).length, 1);
+eq('an excluded URL is dropped', capCandidates([c('https://a.example/1'), c('https://b.example/2')], caps, (u) => u.includes('a.example')).map((x) => x.feedUrl), ['https://b.example/2']);
+eq('at most perHost per host, case-blind', capCandidates([c('https://A.example/1'), c('https://a.example/2'), c('https://a.example/3'), c('https://b.example/1')], caps, none).map((x) => x.feedUrl), ['https://A.example/1', 'https://a.example/2', 'https://b.example/1']);
+eq('at most total in all', capCandidates(['a', 'b', 'c', 'd', 'e', 'f', 'g'].map((h) => c(`https://${h}.example/f`)), caps, none).length, 5);
+const k = (feedUrl, pubkey) => c(feedUrl, { source: 'pointer', pubkey });
+eq('at most perKey per signer', capCandidates([k('https://a.example/1', 'x'), k('https://b.example/1', 'x'), k('https://c.example/1', 'x'), k('https://d.example/1', 'y')], caps, none).map((x) => x.feedUrl), ['https://a.example/1', 'https://b.example/1', 'https://d.example/1']);
+eq("a stranger's pointer to a feed does not take the maker's place", capCandidates([k('https://a.example/1', 'stranger'), k('https://a.example/1', 'maker')], caps, none).map((x) => x.pubkey), ['stranger', 'maker']);
+eq('one signer pointing twice at one feed is read once', capCandidates([k('https://a.example/1', 'x'), k('https://a.example/1', 'x')], caps, none).length, 1);
+
+console.log('podpingCandidates: the musicL feeds of podping rows');
+const row = (ts, medium, iris, feed = null) => ({ ts, medium, iris, feed });
+const got = podpingCandidates([
+  row('2026-12-16T10:00:00Z', 'music', ['https://m.example/album.xml']),
+  row('2026-12-16T11:00:00Z', 'musicL', ['https://p.example/new.xml', 'http://p.example/plain.xml', 'https://p.example/two.xml']),
+  row('2026-12-16T09:00:00Z', 'podcast', ['https://pi.example/known.xml'], { iri: 'https://pi.example/known.xml', medium: 'musicL', title: ' Known list ' }),
+  row('2026-12-16T12:00:00Z', 'musicL', ['https://p.example/new.xml']),
+  row('not a time', 'musicL', ['https://p.example/bad-ts.xml']),
+  row('2026-12-16T08:00:00Z', 'musicL', 'https://p.example/not-an-array.xml'),
+], 10);
+eq('declared musicL (no PI record), and PI musicL, newest first, each once, https only',
+  got.map((x) => [x.feedUrl, x.foundAt, x.title]),
+  [
+    ['https://p.example/new.xml', '2026-12-16T12:00:00.000Z', null],
+    ['https://p.example/two.xml', '2026-12-16T11:00:00.000Z', null],
+    ['https://pi.example/known.xml', '2026-12-16T09:00:00.000Z', 'Known list'],
+  ]);
+eq('every find says it came from a podping', [...new Set(got.map((x) => `${x.source}/${x.sourceApp}`))], ['podping/podping']);
+eq('max caps the finds', podpingCandidates([row('2026-12-16T11:00:00Z', 'musicL', ['https://a.example/1', 'https://a.example/2', 'https://a.example/3'])], 2).length, 2);
+
+console.log('isOwnFeedUrl, pointerSourceApp, collectableUrl');
+const ORIGIN = 'https://www.boostmebuddy.com';
+eq('a Buddy playlist feed is ours', isOwnFeedUrl('https://www.boostmebuddy.com/feeds/playlists/x.xml', ORIGIN), true);
+eq('a BMB-host playlist feed is ours too', isOwnFeedUrl('https://boostmebitch.com/feeds/playlists/x.xml', ORIGIN), true);
+eq('a publisher feed is ours', isOwnFeedUrl('https://www.boostmebitch.com/feeds/publishers/npub1x.xml', ORIGIN), true);
+eq('a page on our host is not a feed', isOwnFeedUrl('https://www.boostmebuddy.com/playlists', ORIGIN), false);
+eq('a test feed origin counts', isOwnFeedUrl('https://feeds.test.example/feeds/playlists/x.xml', 'https://feeds.test.example'), true);
+eq('another host is not ours', isOwnFeedUrl('https://v4vmusic.com/feeds/x.xml', ORIGIN), false);
+eq('a client tag names the app', pointerSourceApp([['d', 'x'], ['client', 'Podtunes']]), 'Podtunes');
+eq('a control character is stripped, and the name is cut at 64', pointerSourceApp([['client', `A\u0000B${'c'.repeat(80)}`]]).length, 64);
+eq('no client tag is nostr', pointerSourceApp([['d', 'x']]), 'nostr');
+eq('an empty client tag is nostr', pointerSourceApp([['client', '\u0007']]), 'nostr');
+eq('collectableUrl takes https only', [collectableUrl('https://a.example/'), collectableUrl('http://a.example/'), collectableUrl(42)], [true, false, false]);
+
+console.log('the switches and the app lists');
+eq('each switch is on for the exact value on', collectSwitches({ COMMUNITY_COLLECT_LISTS: 'on', COMMUNITY_COLLECT_POINTERS: 'ON', COMMUNITY_COLLECT_PODPING: '1' }), { lists: true, pointers: false, podping: false });
+eq('unset is off', collectSwitches({}), { lists: false, pointers: false, podping: false });
+eq('anyCollectOn', [anyCollectOn({ lists: false, pointers: false, podping: false }), anyCollectOn({ lists: false, pointers: false, podping: true })], [false, true]);
+eq('every app list is an https URL', COLLECT_APP_LISTS.every((l) => collectableUrl(l.url) && typeof l.app === 'string' && l.app.length > 0), true);
+
+console.log('the pointer leaf, as the collector reads it');
+{
+  const PK = 'a'.repeat(64);
+  const ev = (tags, over = {}) => ({ kind: 30333, pubkey: PK, created_at: 100, id: '1'.repeat(64), tags, ...over });
+  const ptr = [['d', 'x'], ['title', 'T'], ['r', 'https://a.example/f.xml'], ['i', 'podcast:guid:g-1']];
+  const c = classifyPlaylist(ev(ptr));
+  eq('a pointer: its form, feed URL and GUID', [c.form, c.feedUrl, c.feedGuid, c.songs.length], ['pointer', 'https://a.example/f.xml', 'g-1', 0]);
+  eq('an http r is not a pointer', classifyPlaylist(ev([['d', 'x'], ['title', 'T'], ['r', 'http://a.example/f.xml'], ['i', 'podcast:guid:g-1']])).form, 'refused');
+  eq('a songs event is not a pointer', classifyPlaylist(ev([['d', 'x'], ['title', 'S'], ['i', 'podcast:guid:g-1', 'podcast:item:guid:i-1']])).form, 'songs');
+  eq('a tombstone is deleted', playlistDeleted(ev([['d', 'x'], ['title', ''], ['deleted', '1']]), []), true);
+  const del = (pubkey, at) => ({ kind: 5, pubkey, created_at: at, tags: [['a', `30333:${PK}:x`], ['k', '30333']] });
+  eq("the author's kind 5, as new or newer, deletes", [playlistDeleted(ev(ptr), [del(PK, 100)]), playlistDeleted(ev(ptr), [del(PK, 99)])], [true, false]);
+  eq("another key's kind 5 deletes nothing", playlistDeleted(ev(ptr), [del('b'.repeat(64), 200)]), false);
+  eq('the newest version of an address wins', newestVersions([ev(ptr, { created_at: 1, id: '2'.repeat(64) }), ev(ptr, { created_at: 5, id: '3'.repeat(64) })]).map((e) => e.created_at), [5]);
+  const facts = (keys, guid = 'g-1', medium = 'musicL') => ({ status: 200, facts: { keys, guid, medium } });
+  eq('trust: the feed names the key, the GUID and musicL', pointerTrust({ pubkey: PK, feedGuid: 'g-1' }, facts([PK])), 'trusted');
+  eq('trust: a key the feed does not name is refused', pointerTrust({ pubkey: PK, feedGuid: 'g-1' }, facts(['b'.repeat(64)])), 'refused');
+  eq('trust: another GUID is refused', pointerTrust({ pubkey: PK, feedGuid: 'g-2' }, facts([PK])), 'refused');
+  eq('trust: 410 is deleted, 404 and no answer are unreadable', [pointerTrust({ pubkey: PK, feedGuid: 'g-1' }, { status: 410, facts: null }), pointerTrust({ pubkey: PK, feedGuid: 'g-1' }, { status: 404, facts: null }), pointerTrust({ pubkey: PK, feedGuid: 'g-1' }, null)], ['deleted', 'unreadable', 'unreadable']);
+  // The NIP-19 example key, and its hex.
+  const npub = 'npub10elfcs4fr0l0r8af98jlmgdh9c8tcxjvz9qkw038js35mp4dma8qzvjptg';
+  const hex = '7e7e9c42a91bfef19fa929e5fda1b72e0ebc1a4c1141673e2794234d86addf4e';
+  const xml = (chan, item = '') => `<?xml version="1.0"?><rss xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel>${chan}${item}</channel></rss>`;
+  const f = playlistFeedFacts(xml(`<podcast:guid>g-1</podcast:guid><podcast:medium>musicL</podcast:medium><podcast:txt purpose="npub">${npub}</podcast:txt>`));
+  eq('playlistFeedFacts reads the channel GUID, medium and npub key (hex)', [f?.guid, f?.medium, f?.keys], ['g-1', 'musicL', [hex]]);
+  eq('playlistFeedFacts ignores a key named only inside an item', playlistFeedFacts(xml('<podcast:guid>g-1</podcast:guid>', `<item><podcast:txt purpose="npub">${npub}</podcast:txt></item>`))?.keys, []);
+  eq('a body that is not RSS has no facts', playlistFeedFacts('<html>no</html>'), null);
+}
+
+console.log('the table text');
+{
+  const norm = (s) => s.replace(/--[^\n]*/g, '').replace(/\s+/g, ' ').trim();
+  const sql = readFileSync(new URL('./community-schema.sql', import.meta.url), 'utf8');
+  if (norm(sql).includes(norm(COLLECT_DECISIONS_SCHEMA))) ok('COLLECT_DECISIONS_SCHEMA and scripts/community-schema.sql are the same text');
+  else fail('scripts/community-schema.sql does not carry COLLECT_DECISIONS_SCHEMA word for word');
+}
+
+for (const path of ['lib/community/collect-rules.ts', 'lib/playlist-pointer.ts']) {
+  const problems = importFreeProblems(path);
+  if (problems.length) {
+    explainImportFree(path, problems);
+    failures++;
+  } else ok(`${path} is import-free`);
+}
+
+console.log(`\n${failures ? `${failures} of ${count} FAILED` : `all ${count} passed`}`);
+process.exit(failures ? 1 : 0);

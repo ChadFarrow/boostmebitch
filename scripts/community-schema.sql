@@ -86,3 +86,17 @@ create table if not exists demu_hides (
   hidden_at timestamptz not null default now(),
   primary key (kind, key)
 );
+
+-- The admin words on found playlists (lib/community/collect.ts, /admin's Found tab):
+-- a yes shows a podping find, a no hides a find of any source. The first word makes
+-- this itself (COLLECT_DECISIONS_SCHEMA in lib/community/collect-rules.ts, the same text,
+-- pinned by check:collect); this copy is for a manual run.
+create table if not exists playlist_collect_decisions (
+  feed_url text primary key check (char_length(feed_url) between 1 and 2048),
+  decision text not null check (decision in ('yes', 'no')),
+  source text not null check (source in ('list', 'pointer', 'podping')),
+  title text not null default '',
+  found_at timestamptz,
+  decided_by text not null,
+  decided_at timestamptz not null default now()
+);
