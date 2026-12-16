@@ -212,16 +212,21 @@ export function useMediaSession({
   }, [nowArt, episodeId]);
   const settledArt = lockArt.epId === episodeId ? lockArt.url : undefined;
   // Whether the brand logo may go out now, for an item with no art of its own
-  // (the metadata effect below). Not while live art is on screen, and not
-  // before the first settle of an item that can BRING live art — chapters,
+  // (the metadata effect below). Not before the first settle of an item that
+  // can BRING live art, or that shows some already — chapters,
   // value-time-split tracks, a live show's blocks — because that art arrives
   // after the item starts (the chapters JSON is a fetch of its own), and the
   // logo would go out first and be swapped 3 s later. Measured in
   // `e2e:lockart` section 5: without the wait the OS got logo, then nothing,
   // then the chapter. An item that can bring none gets the logo at once.
+  //
+  // Once the item has settled, the logo stays until new art has settled too:
+  // a first chapter with no art and a later one with art go logo -> chapter
+  // art, never logo -> nothing -> chapter art. While the new art settles,
+  // `settledArt` is still undefined, so this is the step that keeps the logo.
   const ep = current?.episode;
   const mayBringLiveArt = !!(ep?.chaptersUrl || ep?.valueTimeSplits?.length || ep?.liveStatus);
-  const logoOk = !nowArt && (!mayBringLiveArt || lockArt.epId === episodeId);
+  const logoOk = lockArt.epId === episodeId || (!nowArt && !mayBringLiveArt);
 
   // The current item's DOWNLOADED cover (a blob: URL, or null), and whether the
   // browser believes it has a network. Together they decide the one case the
@@ -304,7 +309,8 @@ export function useMediaSession({
     //     come, so the first picture the OS gets is the real one. The effect
     //     reads a boolean, not `nowArt`, so a chapter change does not rebuild
     //     the metadata. Chapters that load later than the 3 s settle still
-    //     show the logo first, then the chapter art.
+    //     show the logo first, then the chapter art. After the first settle
+    //     the logo holds until new art has settled, so no gap opens.
     //
     // ONLINE, an art URL that /api/art cannot serve still shows nothing: there
     // is no error event for an artwork fetch, and a second entry would cost

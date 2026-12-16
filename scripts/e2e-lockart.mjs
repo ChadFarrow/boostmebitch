@@ -29,6 +29,8 @@
 //      is never handed over while that art settles (no 3 s logo flash).
 //   6. An episode with chapters that carry NO art: the logo, once the wait for
 //      chapter art is over — the wait must not hold it back for good.
+//   7. A first chapter with no art and a later one with art: logo, then the
+//      chapter art, with NO empty artwork between them (approver, PR #935).
 
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 
@@ -67,8 +69,9 @@ const EPISODES = [0, 1].map((k) => ({
   title: `Art episode ${k}`, image: IMG(`ep${k}`), duration: 30, enclosureUrl: `${APP}/api/e2e-audio.wav?p=${k}`,
   datePublished: 1700000000 + k,
 }));
-// Episode 0's chapters carry art; episode 1's carry none.
-const CHAP_EPISODES = [0, 1].map((k) => ({
+// Episode 0's chapters carry art; episode 1's carry none; episode 2's first
+// chapter has none and its second, at 5 s, has some.
+const CHAP_EPISODES = [0, 1, 2].map((k) => ({
   id: 9500 + k, guid: `b0a50000-0000-4000-8000-00000000030${k}`, podcastGuid: CHAP_GUID, feedId: CHAP.id,
   title: `Chapter episode ${k}`, duration: 30, enclosureUrl: `${APP}/api/e2e-audio.wav?c=${k}`,
   chaptersUrl: `https://chapters.example.invalid/lockart-${k}.json`, datePublished: 1700000000 + k,
@@ -106,8 +109,10 @@ function answer(u) {
   if (u.pathname === '/api/by-guid') return { podcast: which };
   if (u.pathname === '/api/feed') return { podcast: which, episodes: items };
   if (u.pathname === '/api/chapters') {
-    const bare = (q.get('url') ?? '').includes('lockart-1');
-    return { chapters: bare ? CHAPTERS.map(({ img, ...c }) => c) : CHAPTERS };
+    const url = q.get('url') ?? '';
+    if (url.includes('lockart-2')) return { chapters: [{ startTime: 0, title: 'Bare opening' }, { startTime: 5, title: 'Pictured', img: IMG('later') }] };
+    const bare = url.includes('lockart-1');
+    return { chapters: bare ? CHAPTERS.map(({ img: _img, ...c }) => c) : CHAPTERS };
   }
   if (u.pathname === '/api/live-shows') return { items: [], unverifiedFeeds: 0, truncated: false };
   return {};
@@ -248,6 +253,19 @@ await playRow('Chapter episode 1', true);
 t.ok('the episode plays', await playingSrc('/[?&]c=1(\\D|$)/'));
 const m6 = await metaFor('Chapter episode 1', isLogo, 10000);
 t.ok('one entry, the logo', oneEntry(m6) && isLogo(m6.art[0]), JSON.stringify(m6));
+
+// ---------------------------------------------------------------------------
+console.log('\n7. A bare first chapter, then one with art: logo, then the art, no gap');
+const logFrom7 = Number(await js('window.__mdLog.length'));
+await playRow('Chapter episode 2', true);
+t.ok('the episode plays', await playingSrc('/[?&]c=2(\\D|$)/'));
+const m7a = await metaFor('Chapter episode 2', isLogo, 10000);
+t.ok('first the logo', oneEntry(m7a) && isLogo(m7a.art[0]), JSON.stringify(m7a));
+const m7b = await metaFor('Chapter episode 2', isProxied('later'), 15000);
+t.ok('then the 5 s chapter art, proxied', oneEntry(m7b) && isProxied('later')(m7b.art[0]), JSON.stringify(m7b));
+const sets7 = JSON.parse(await js(`JSON.stringify(window.__mdLog.slice(${logFrom7}))`)).filter((x) => x && x.title === 'Chapter episode 2');
+const firstLogo = sets7.findIndex((x) => x.art.length === 1 && new URL(x.art[0]).pathname === LOGO);
+t.ok('no empty artwork after the logo went out', firstLogo >= 0 && sets7.slice(firstLogo).every((x) => x.art.length === 1), JSON.stringify(sets7));
 
 t.equal('no uncaught page errors', pageErrors, []);
 console.log(`\n${t.count - t.fails} of ${t.count} passed`);

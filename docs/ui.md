@@ -2180,7 +2180,9 @@ fallback for a picture that fails online. Two edges, both in `use-media-session.
   (a `chaptersUrl`, `valueTimeSplits`, a live show) gets the logo only after the
   first 3 s settle, because the chapters JSON is its own fetch: without the wait
   the OS got the logo, then nothing, then the chapter. An item that can bring
-  none gets the logo at once.
+  none gets the logo at once. After that first settle the logo holds until new
+  art has settled, so a bare first chapter and a pictured second go logo, then
+  chapter art, with no blank between (`e2e:lockart` §7).
 
 Pinned by `npm run e2e:lockart` (both brands: `E2E_BRAND=buddy` against a
 `NEXT_PUBLIC_BRAND=buddy` server), which records every metadata the page sets.
