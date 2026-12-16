@@ -164,7 +164,9 @@ const READ_CACHE_MS = 60_000;
  * it. Its life is one check period and a little more, so an instance that keeps reading
  * does not wake the database between two runs. Versioned: a change of `KnownLiveFeed`
  * needs a new key, or an instance reads the old shape (it is checked, and a bad copy
- * reads as none).
+ * reads as none). One key for every environment of the project, on purpose: production,
+ * alpha and beta read the same database, so they hold the same list (unlike the DeMu
+ * copy, whose list depends on the build).
  */
 const KNOWN_SHARED_KEY = 'live-feeds:known:v1';
 const KNOWN_SHARED_TTL_S = 135 * 60;
