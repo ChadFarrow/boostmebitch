@@ -3,8 +3,8 @@ import { withErrorHandling, NO_STORE } from '@/lib/api-handler';
 import { rateLimit } from '@/lib/rate-limit';
 import { runLiveFeedsCheck } from '@/lib/live-feeds';
 
-// The hourly check of the known-live list (lib/live-feeds.ts), called by
-// Vercel Cron (vercel.json, `0 * * * *`; every 15 minutes until 2026-12-16, when
+// The 2-hourly check of the known-live list (lib/live-feeds.ts), called by
+// Vercel Cron (vercel.json, `0 */2 * * *`; every 15 minutes until 2026-12-16, when
 // it alone kept the Neon compute awake a third of the time). Both Vercel projects build from
 // this repo, so both fire it; the run's atomic claim in the database makes the
 // two one run, and a stranger's GET can at most move a run up — it changes no

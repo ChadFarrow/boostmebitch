@@ -321,12 +321,12 @@ for (const ext of ['xml', 'jpg?v=1']) {
     r.status === 301 && r.headers.get('location') === `${APP}/feeds/playlists/${id}.${ext}` && !r.headers.get('cache-control'),
     `${r.status} ${r.headers.get('location')} ${r.headers.get('cache-control')}`);
 }
-// Who keeps this answer? Readers and any cache but Vercel's must keep none: `no-cache`,
+// Who keeps this answer? Readers and any cache but Vercel's must keep none: `max-age=0, must-revalidate`,
 // no `s-maxage`, no CDN-Cache-Control. Vercel's CDN keeps a day's copy, TAGGED, because
 // every write drops the tag before it announces itself (lib/community/feed-cdn.ts,
 // docs/feeds.md "The CDN copy of a feed"). A local server has no CDN, so the headers are
 // the only thing a test here can read: a copy without the tag could never be dropped.
-const readerCacheOk = (h) => h.get('cache-control') === 'no-cache'
+const readerCacheOk = (h) => h.get('cache-control') === 'max-age=0, must-revalidate'
   && !/(^|[,\s])s-maxage=/i.test(h.get('cache-control') ?? '') && !h.has('cdn-cache-control');
 const vercelCopyDroppable = (h) => /^max-age=\d+$/.test(h.get('vercel-cdn-cache-control') ?? '')
   && (h.get('vercel-cache-tag') ?? '').split(',').map((t) => t.trim()).includes('community-feeds');
@@ -338,7 +338,7 @@ const vercelCopyDroppable = (h) => /^max-age=\d+$/.test(h.get('vercel-cdn-cache-
 }
 const feedRes = await fetch(`${APP}/feeds/playlists/${id}.xml`);
 const feedXml = await feedRes.text();
-check('GET feed .xml -> 200 rss+xml, no-cache for readers, and only a TAGGED Vercel copy (a write drops it)',
+check('GET feed .xml -> 200 rss+xml, max-age=0 for readers, and only a TAGGED Vercel copy (a write drops it)',
   feedRes.status === 200 && /^application\/rss\+xml; charset=utf-8$/i.test(feedRes.headers.get('content-type') ?? '')
   && readerCacheOk(feedRes.headers) && vercelCopyDroppable(feedRes.headers),
   `${feedRes.status} ${feedRes.headers.get('content-type')} ${feedRes.headers.get('cache-control')} ${feedRes.headers.get('vercel-cdn-cache-control')} ${feedRes.headers.get('vercel-cache-tag')}`);
@@ -376,7 +376,7 @@ const pubRes = await fetch(pubUrl);
 const pubXml = await pubRes.text();
 const pubGuid = (pubXml.match(/<podcast:guid>([^<]+)<\/podcast:guid>/) ?? [])[1] ?? '';
 const pubItems = pubXml.match(/<podcast:remoteItem [^>]*\/>/g) ?? [];
-check('publisher feed -> 200 rss+xml, medium publisher, a guid, no-cache for readers and only a tagged Vercel copy',
+check('publisher feed -> 200 rss+xml, medium publisher, a guid, max-age=0 for readers and only a tagged Vercel copy',
   pubRes.status === 200 && /^application\/rss\+xml; charset=utf-8$/i.test(pubRes.headers.get('content-type') ?? '')
   && pubXml.includes('<podcast:medium>publisher</podcast:medium>') && /^[0-9a-f-]{36}$/.test(pubGuid)
   && readerCacheOk(pubRes.headers) && vercelCopyDroppable(pubRes.headers),
@@ -485,7 +485,7 @@ check('a PUT keeps a stored song\'s feedUrl, not the client\'s made-up one',
   // header checks above and the server's `[community-feed] CDN copy dropped` line show.)
   const r = await fetch(`${APP}/feeds/playlists/${id}.xml`);
   const t = ((await r.text()).match(/<title>([^<]*)<\/title>/) ?? [])[1];
-  check('the feed read right after the SAVE is the saved one (<title>second</title>), readers no-cache, copy tagged',
+  check('the feed read right after the SAVE is the saved one (<title>second</title>), readers max-age=0, copy tagged',
     r.status === 200 && t === 'second' && readerCacheOk(r.headers) && vercelCopyDroppable(r.headers),
     `${r.status} ${t} ${r.headers.get('cache-control')}`);
 }
