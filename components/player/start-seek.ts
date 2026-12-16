@@ -132,6 +132,9 @@ export function armStartSeek(el: HTMLMediaElement, startAt: number, tag: 'a' | '
     }
     return true;
   };
-  const target = () => (disposed || landed ? null : startAt);
+  // Null while the element plays with a timeline: `currentTime` is then the truth (a
+  // seek made while playing reads its target at once), and a pending start that lands
+  // inside the buffer may fire no `canplay`/`playing` to mark it landed (review of #931).
+  const target = () => (disposed || landed || (!el.paused && el.readyState >= HAVE_METADATA) ? null : startAt);
   return Object.assign(dispose, { retarget, target });
 }
