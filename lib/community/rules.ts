@@ -528,8 +528,11 @@ export const PODPING_REASON = 'update';
 
 /** What `podpingEndpoint` reads. It never sees the token: only whether one is set. */
 export interface PodpingEnv {
-  /** `COMMUNITY_PI_NOTIFY`: the one switch for every public notice a playlist write sends. */
-  notify: string | undefined;
+  /**
+   * `COMMUNITY_PODPING`: the podping's OWN switch (Chad, 2026-12-16), apart from
+   * `COMMUNITY_PI_NOTIFY`, which no longer turns the podping on or off.
+   */
+  podping: string | undefined;
   /** `PODPING_ENDPOINT_URL`: Chad's msp-podping-service pusher. */
   endpoint: string | undefined;
   /** Is `PODPING_BEARER_TOKEN` set? (The value is read only where the request is made.) */
@@ -544,7 +547,8 @@ export interface PodpingEnv {
  * A podping is written to the Hive blockchain, so it is public and permanent, and
  * the request carries a bearer token. So, in the same order as `piNotifyBase`:
  *
- * - `COMMUNITY_PI_NOTIFY=on` (one switch turns every public notice off), and
+ * - `COMMUNITY_PODPING=on`, its own switch (Chad, 2026-12-16: the podping on beta first,
+ *   then production, while the Podcast Index notice stays off), and
  * - the endpoint and the token are both set, and
  * - the endpoint is `https:` with no userinfo (the token rides in a header), and
  * - the feed origin is `https://www.boostmebuddy.com`, and
@@ -556,7 +560,7 @@ export interface PodpingEnv {
  * null, NEVER sent as written.
  */
 export function podpingEndpoint(env: PodpingEnv): string | null {
-  if (env.notify !== 'on' || !env.endpoint || !env.hasToken) return null;
+  if (env.podping !== 'on' || !env.endpoint || !env.hasToken) return null;
   let u: URL;
   try {
     u = new URL(env.endpoint);
@@ -670,6 +674,21 @@ export function piNoticeAllowed(f: PiNoticeFacts): PiNoticeVerdict {
   if (first && f.ownerFirstToday >= PI_NOTICE_OWNER_DAILY) return { send: false, reason: 'owner-cap' };
   if (first && f.allFirstToday >= PI_NOTICE_GLOBAL_DAILY) return { send: false, reason: 'global-cap' };
   return { send: true, first };
+}
+
+/**
+ * May a publish or SAVE send its podping? The same guards as the Podcast Index notice
+ * (`piNoticeAllowed`), on the podping's OWN state (`podping_at`, `podping_first_at`), so
+ * the two switches never move each other's throttle or caps: not banned, `MIN_SONGS`
+ * songs, one podping per feed per `PI_NOTICE_THROTTLE_MS` (10 minutes, Chad, 2026-12-16),
+ * and a FIRST podping counts against `PI_NOTICE_OWNER_DAILY` and `PI_NOTICE_GLOBAL_DAILY`.
+ * A podping is public and permanent (Hive), so a maker must not be able to use this site
+ * to podping junk any more than to submit it. `inIndex` means nothing to a podping.
+ *
+ * A DELETE's podping does not ask: a delete happens once, and the apps must read the 410.
+ */
+export function podpingAllowed(f: Omit<PiNoticeFacts, 'inIndex'>): PiNoticeVerdict {
+  return piNoticeAllowed({ ...f, inIndex: false });
 }
 
 /**

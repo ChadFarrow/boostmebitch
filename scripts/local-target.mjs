@@ -6,8 +6,9 @@
 //   const APP = localAppUrl('http://localhost:3123'); // APP_URL, else the fallback
 //   const DB_URL = localDbUrl();                       // COMMUNITY_DB_URL, or undefined
 //
-// WHY IT EXISTS. Since 2026-11-22 beta runs with COMMUNITY_PI_NOTIFY=on and the
-// two PODPING_* values, so every playlist beta publishes, saves or deletes goes to
+// WHY IT EXISTS. Since 2026-11-22 beta can run with COMMUNITY_PI_NOTIFY=on and
+// COMMUNITY_PODPING=on (the podping's own switch since 2026-12-16) with the two
+// PODPING_* values, so every playlist beta publishes, saves or deletes can go to
 // Podcast Index (hub/pubnotify) and to Hive (a podping). Both are
 // public and permanent: Podcast Index has no delete. The SERVER decides that
 // (`piNotifyBase`, `podpingEndpoint` in lib/community/rules.ts), and a laptop's dev

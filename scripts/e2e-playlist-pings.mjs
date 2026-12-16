@@ -8,7 +8,9 @@
 //     read-key lookup (`podcasts/byguid`, then `podcasts/byfeedurl`) whose id is stored.
 //     On a delete: one `hub/pubnotify` and the podping. Never `add/byfeedurl`.
 //   - lib/community/podping-notify.ts: one podping (medium musicL) through the
-//     msp-podping-service pusher, with each notice.
+//     msp-podping-service pusher, on its OWN switch, COMMUNITY_PODPING (2026-12-16), with
+//     its own rules and state (`podpingAllowed`, `podping_at`): one per feed per 10
+//     minutes, the first under the same caps. A delete's podping asks no rules.
 // A refused write sends none of them.
 //
 // NOTHING REACHES GITHUB, PODCAST INDEX OR HIVE. One stub on 127.0.0.1 plays all
@@ -22,6 +24,7 @@
 //   NEXT_PUBLIC_COMMUNITY_PLAYLISTS=on NEXT_PUBLIC_COMMUNITY_FEED_ORIGIN=http://localhost:3123 \
 //   GITHUB_ARCHIVE_TOKEN=test-archive-token PLAYLIST_ARCHIVE_API=http://127.0.0.1:48555 \
 //   COMMUNITY_PI_NOTIFY=on PI_NOTIFY_API=http://127.0.0.1:48555 PI_NOTIFY_SETTLE_MS=1000 \
+//   COMMUNITY_PODPING=on \
 //   PODPING_ENDPOINT_URL=http://127.0.0.1:48555/podping PODPING_BEARER_TOKEN=test-podping-token \
 //   npm run dev -- -p 3123
 //   COMMUNITY_DB_URL=postgres://… STUB_URL=http://127.0.0.1:48555 node scripts/e2e-playlist-pings.mjs
@@ -42,11 +45,14 @@
 // Publish, edit and delete send nothing.
 //
 // `--pi-switch-off`: restart the server as in the main run but WITHOUT
-// COMMUNITY_PI_NOTIFY. A publish then sends the GitHub ping and no PI call and no
-// podping (one switch covers both).
+// COMMUNITY_PI_NOTIFY (COMMUNITY_PODPING and the PODPING_* variables stay): Chad's
+// first step (the podping on, the Podcast Index notice off). A publish sends the GitHub
+// ping and the podping and NO Podcast Index call; a second SAVE inside 10 minutes sends
+// no podping; a delete sends its podping (no rules). Needs the server's COMMUNITY_DB_URL.
 //
-// `--no-podping`: restart the server as in the main run but WITHOUT the two
-// PODPING_* variables. The Podcast Index calls go as usual and no podping is sent.
+// `--no-podping`: restart the server as in the main run but WITHOUT COMMUNITY_PODPING
+// (the PODPING_* variables stay). The Podcast Index calls go as usual and no podping is
+// sent: COMMUNITY_PI_NOTIFY no longer turns the podping on.
 //
 // Same NIP-98 signing and per-5-requests x-real-ip as e2e-community-api.mjs, and
 // the same test-only admin key (07…07). It deletes what it makes.
@@ -303,18 +309,53 @@ async function run() {
   await clear();
   const finish = () => { console.log(`${count - fails}/${count} passed`); process.exit(fails ? 1 : 0); };
 
-  if (QUIET || PI_OFF) {
-    const name = QUIET ? 'quiet server' : 'PI switch off';
+  if (PI_OFF) {
+    // The podping alone: its own switch, its own 10 minutes, and no Podcast Index call.
+    const name = 'PI switch off, podping on';
     const c = await call('POST', PLAYLISTS, { sk: owner, body: { draft: draft() } });
     check(`${name}: publish -> 201`, c.status === 201, JSON.stringify(c));
-    await expectCalls(`${name}: publish`, { gh: QUIET ? 0 : 1, ping: 0 });
+    const pid = c.body?.id;
+    const pfeed = feedOf(pid);
+    await expectCalls(`${name}: publish`, { gh: 1, ping: 0, pp: 1, feeds: [pfeed], fed: { status: 200, title: 'e2e playlist pings' } });
+    let at = (await call('GET', `${PLAYLISTS}/${pid}`)).body?.playlist?.updatedAt;
+    const e = await call('PUT', `${PLAYLISTS}/${pid}`, { sk: owner, body: { draft: draft({ title: 'e2e playlist pings 2' }), expectedUpdatedAt: at } });
+    check(`${name}: a second SAVE inside 10 minutes -> 200`, e.status === 200, JSON.stringify(e).slice(0, 300));
+    await expectCalls(`${name}: a second SAVE inside 10 minutes sends no podping`, { gh: 1, ping: 0, pp: 0 });
+    if (DB_URL) {
+      const { default: pg } = await import('pg');
+      const pdb = new pg.Client({ connectionString: DB_URL });
+      await pdb.connect();
+      const row = (await pdb.query('select pi_notified_at, pi_first_notified_at, podping_at, podping_first_at from community_playlists where id = $1', [pid])).rows[0];
+      check(`${name}: the podping stamped its own columns and no notice column`,
+        !!row?.podping_at && !!row?.podping_first_at && row?.pi_notified_at === null && row?.pi_first_notified_at === null, JSON.stringify(row));
+      await pdb.query(`update community_playlists set podping_at = podping_at - interval '11 minutes' where id = $1`, [pid]);
+      await pdb.end();
+      at = e.body?.playlist?.updatedAt;
+      const e2 = await call('PUT', `${PLAYLISTS}/${pid}`, { sk: owner, body: { draft: draft({ title: 'e2e playlist pings 3' }), expectedUpdatedAt: at } });
+      check(`${name}: a SAVE after the 10 minutes -> 200`, e2.status === 200);
+      await expectCalls(`${name}: a SAVE after the 10 minutes sends one podping`, { gh: 1, ping: 0, pp: 1, feeds: [pfeed], fed: { status: 200, title: 'e2e playlist pings 3' } });
+    } else {
+      check(`${name}: COMMUNITY_DB_URL is set (it checks the columns and moves the time back)`, false);
+    }
+    // A delete right after a SAVE: its podping goes (no rules), so apps read the 410.
+    const d = await call('DELETE', `${PLAYLISTS}/${pid}`, { sk: owner });
+    check(`${name}: delete -> 200`, d.status === 200, JSON.stringify(d));
+    await expectCalls(`${name}: a delete inside the 10 minutes still sends its podping`, { gh: 1, ping: 0, pp: 1, feeds: [pfeed], fed: { status: 410 } });
+    finish();
+  }
+
+  if (QUIET) {
+    const name = 'quiet server';
+    const c = await call('POST', PLAYLISTS, { sk: owner, body: { draft: draft() } });
+    check(`${name}: publish -> 201`, c.status === 201, JSON.stringify(c));
+    await expectCalls(`${name}: publish`, { gh: 0, ping: 0 });
     const at = (await call('GET', `${PLAYLISTS}/${c.body?.id}`)).body?.playlist?.updatedAt;
     const e = await call('PUT', `${PLAYLISTS}/${c.body?.id}`, { sk: owner, body: { draft: draft({ title: 'e2e playlist pings 2' }), expectedUpdatedAt: at } });
     check(`${name}: edit -> 200`, e.status === 200, JSON.stringify(e).slice(0, 300));
-    await expectCalls(`${name}: edit`, { gh: QUIET ? 0 : 1, ping: 0 });
+    await expectCalls(`${name}: edit`, { gh: 0, ping: 0 });
     const d = await call('DELETE', `${PLAYLISTS}/${c.body?.id}`, { sk: owner });
     check(`${name}: delete -> 200`, d.status === 200, JSON.stringify(d));
-    await expectCalls(`${name}: delete`, { gh: QUIET ? 0 : 1, ping: 0 });
+    await expectCalls(`${name}: delete`, { gh: 0, ping: 0 });
     finish();
   }
 
@@ -326,11 +367,15 @@ async function run() {
   const db = new pg.Client({ connectionString: DB_URL });
   await db.connect();
   // Earlier runs' first notices would count against today's caps: move them a day back.
-  await db.query(`update community_playlists set pi_first_notified_at = pi_first_notified_at - interval '2 days'
-                   where pi_first_notified_at > now() - interval '1 day'`);
+  const dayBack = () => db.query(`update community_playlists
+       set pi_first_notified_at = case when pi_first_notified_at > now() - interval '1 day' then pi_first_notified_at - interval '2 days' else pi_first_notified_at end,
+           podping_first_at = case when podping_first_at > now() - interval '1 day' then podping_first_at - interval '2 days' else podping_first_at end
+     where pi_first_notified_at > now() - interval '1 day' or podping_first_at > now() - interval '1 day'`);
+  await dayBack();
   await db.query('delete from community_playlists where title = $1', [SYNTHETIC]);
-  /** Move the last notice past the 10-minute window, as if the maker came back later. */
-  const later = (id) => db.query(`update community_playlists set pi_notified_at = pi_notified_at - interval '11 minutes' where id = $1`, [id]);
+  /** Move the last notice AND the last podping past the 10-minute window, as if the maker came back later. */
+  const later = (id) => db.query(`update community_playlists set pi_notified_at = pi_notified_at - interval '11 minutes',
+                                    podping_at = podping_at - interval '11 minutes' where id = $1`, [id]);
   const piRow = async (id) => (await db.query(
     'select pi_feed_id, pi_notified_at, pi_first_notified_at from community_playlists where id = $1', [id])).rows[0] ?? null;
   /** `n` deleted rows whose first notice was a moment ago, owned by `pubkey` (or by strangers). */
@@ -338,8 +383,10 @@ async function run() {
     for (let i = 0; i < n; i++) {
       const id = randomUUID();
       await db.query(
-        `insert into community_playlists (id, owner_pubkey, title, songs, podcast_guid, deleted_at, deleted_by, pi_notified_at, pi_first_notified_at)
-         values ($1, $2, $3, '[]'::jsonb, $4, now(), 'e2e', now() - interval '1 hour', now() - interval '1 hour')`,
+        `insert into community_playlists (id, owner_pubkey, title, songs, podcast_guid, deleted_at, deleted_by,
+                                          pi_notified_at, pi_first_notified_at, podping_at, podping_first_at)
+         values ($1, $2, $3, '[]'::jsonb, $4, now(), 'e2e', now() - interval '1 hour', now() - interval '1 hour',
+                 now() - interval '1 hour', now() - interval '1 hour')`,
         [id, pubkey ?? randomBytes(32).toString('hex'), SYNTHETIC, randomUUID()]);
     }
   };
@@ -375,6 +422,10 @@ async function run() {
   check('the lookups ask byguid with the feed guid, then byfeedurl', looks.map((e) => e.path).join() === [PI_BYGUID, PI_BYURL].join() && /^[0-9a-f-]{36}$/.test(guid ?? ''), JSON.stringify(looks));
   let row = await piRow(id);
   check('the store records the first notice, and no PI id', !!row?.pi_first_notified_at && !!row?.pi_notified_at && row?.pi_feed_id === null, JSON.stringify(row));
+  if (!PP_OFF) {
+    const pr = (await db.query('select podping_at, podping_first_at from community_playlists where id = $1', [id])).rows[0];
+    check('the podping kept its own state (podping_at, podping_first_at)', !!pr?.podping_at && !!pr?.podping_first_at, JSON.stringify(pr));
+  }
   let updatedAt = (await call('GET', `${PLAYLISTS}/${id}`)).body?.playlist?.updatedAt;
 
   const edit = async (title) => {
@@ -494,7 +545,10 @@ async function run() {
   await expectCalls('a SAVE at the owner cap of a feed told before', { gh: 1, ping: 2, look: 2, feeds: [fb], fed: { status: 200, title: 'e2e playlist pings B2' } });
 
   // The global cap: 30 first notices today over all makers stop a stranger's first one.
-  const today = Number((await db.query(`select count(*) from community_playlists where pi_first_notified_at > now() - interval '1 day'`)).rows[0].count);
+  // Both counts: the notice and the podping each keep their own first times.
+  const today = Number((await db.query(`select greatest(
+      (select count(*) from community_playlists where pi_first_notified_at > now() - interval '1 day'),
+      (select count(*) from community_playlists where podping_first_at > now() - interval '1 day')) as count`)).rows[0].count);
   await fillCap(Math.max(0, 30 - today));
   const stranger = Uint8Array.from(randomBytes(32));
   const g = await call('POST', PLAYLISTS, { sk: stranger, body: { draft: draft({ title: 'e2e playlist pings global cap' }) } });
@@ -542,9 +596,8 @@ async function run() {
   const gDel = await call('DELETE', `${PLAYLISTS}/${g.body.id}`, { sk: stranger });
   check('the stranger deletes the global-cap playlist -> 200', gDel.status === 200);
   await expectCalls('that delete', { gh: 1, ping: 1, pp: PP_OFF ? 0 : 1, feeds: [feedOf(g.body.id)], fed: { status: 410 } });
-  // This run's first notices leave today's count, so the next run starts from zero.
-  await db.query(`update community_playlists set pi_first_notified_at = pi_first_notified_at - interval '2 days'
-                   where pi_first_notified_at > now() - interval '1 day'`);
+  // This run's first notices and podpings leave today's count, so the next run starts from zero.
+  await dayBack();
 
   await finishDb();
 }
