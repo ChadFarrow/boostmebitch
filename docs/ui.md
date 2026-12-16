@@ -2155,6 +2155,23 @@ exists to prevent. What it gives up is cosmetic and off-app: if `/api/art`
 cannot serve the picture, the lock screen shows none. `sizes` is stamped on the
 proxied entry only, because that is the one whose dimensions we asked for.
 
+**Since 2026-12-16 the page catches that failure itself (PROBED, `lockArtVerdict`
+in `use-media-session.ts`).** Found on Chad's iPhone with Bowl After Bowl episode
+472: its first chapter's image is on podbean, which answers 403, so `/api/art`
+answered 502, and after the 3 s settle that dead chapter URL outranked the episode
+cover, which works. The island stayed blank until chapter two. The page now
+`fetch`es the one `/api/art` copy it hands the OS; a REFUSAL (400, 415, 502) marks
+the URL as refused for 10 minutes and the next picture goes out instead (chapter,
+episode, show, then the logo). Still ONE entry. **A 429, a 408 or a thrown fetch
+records nothing**: those are about us or the network, never about the picture, and
+the first version, an `Image` whose `onerror` could not tell them apart, let our
+own rate limit demote a working cover to the logo until a reload (`e2e:lockart`
+§10 fails on it). The refusal expires because `/api/art` answers the same 502 for
+a host that refuses and for one that timed out once. The probe is only ever our own
+`/api/art` copy (tens of KB, our origin, not the enclosure's host), never a raw
+third-party URL, and the verdict map is capped at 200. Pinned by `e2e:lockart`
+§8, §9 and §10.
+
 **Offline, the one entry is the DOWNLOADED cover instead** (`nowPlayingCover`,
 a `blob:` URL), when the current item has one. Found on a Pixel 6 in airplane
 mode on 2026-09-21: a download played from local bytes, both in-app covers fell
@@ -2172,7 +2189,8 @@ up and answers nothing still leaves the lock screen blank, as before.
 show up in the island at the top of my iPhone?"*). On an iPhone the app is a web
 app, so the Dynamic Island shows this same artwork. It is the LAST step and never
 a second entry: song, episode, show and chapter art all still win, so it is no
-fallback for a picture that fails online. Two edges, both in `use-media-session.ts`:
+fallback for a working picture: it goes out only when there is none, or when
+every picture failed (PROBED, above). Two edges, both in `use-media-session.ts`:
 - **Offline with no downloaded cover, the logo replaces the proxied entry**, which
   nothing answers then. Whether the OS can load the logo offline is its own
   cache's business (unmeasured on a phone); it is no worse than the blank before.
