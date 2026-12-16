@@ -288,15 +288,15 @@ export function ProfileEditor({
                   onChange={(e) => setDraft((d) => ({ ...d, [f.key]: e.target.value }))}
                 />
                 {f.key === 'picture' && picInvalid ? (
-                  <span className="text-[10px] text-nostr">
+                  <span className="text-[11px] text-nostr">
                     Must be an image link starting with https://
                   </span>
                 ) : f.key === 'lud16' && ludInvalid ? (
-                  <span className="text-[10px] text-nostr">
+                  <span className="text-[11px] text-nostr">
                     Must look like you@example.com — a name, an @, and a domain.
                   </span>
                 ) : (
-                  f.hint && <span className="text-[10px] text-muted">{f.hint}</span>
+                  f.hint && <span className="text-[11px] text-muted">{f.hint}</span>
                 )}
               </label>
             ))}
