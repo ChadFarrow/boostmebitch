@@ -371,7 +371,19 @@ export interface DirectoryGroup {
  * What one read of a curated feed gave: its HTTP status and channel title, or null
  * when it could not be read at all (a timeout, a refused address, a body past the cap).
  */
-export type FeedHeadRead = { status: number; title?: string } | null;
+/**
+ * One read of a feed's head: its status (and channel title on a 200); `refused` when the
+ * address can never be read from here (`safeFetch` refused it: a private or unresolvable
+ * host, a non-http scheme, a redirect loop); null when the read failed and may pass.
+ */
+export type FeedHeadRead = { status: number; title?: string } | { refused: true } | null;
+
+/**
+ * The longest channel title list B writes, in characters. The store caps its own titles
+ * at 120; an outside feed names itself, so one feed with a megabyte title must not push
+ * the file past Vercel's 4.5 MB response limit.
+ */
+export const DIRECTORY_TITLE_MAX = 200;
 
 /** Statuses that say "ask again later", never something about the feed. */
 const COULD_NOT_ASK = new Set([408, 429]);
@@ -386,12 +398,15 @@ const COULD_NOT_ASK = new Set([408, 429]);
  *   feed. A timeout, a 5xx, a 408 or a 429 is an answer about this one read, so the
  *   entry stays and `degraded` is true: the caller must not keep that file for long,
  *   or one bad minute of a host becomes a day without its title. Another 4xx (a 404)
- *   keeps the entry and is not degraded: asking again soon will not change it.
+ *   and a `refused` address keep the entry and are not degraded: asking again soon
+ *   will not change them, and a degraded file is rebuilt every minute.
+ * - A title is cut at `DIRECTORY_TITLE_MAX` characters.
  */
 export function directoryEntry(url: string, read: FeedHeadRead): { entry: HostedPlaylistEntry | null; degraded: boolean } {
+  if (read && 'refused' in read) return { entry: { feedUrl: url, title: url }, degraded: false };
   if (read && read.status === 410) return { entry: null, degraded: false };
   if (read && read.status === 200) {
-    const title = read.title?.replace(/\s+/g, ' ').trim();
+    const title = Array.from(read.title?.replace(/\s+/g, ' ').trim() ?? '').slice(0, DIRECTORY_TITLE_MAX).join('').trim();
     return { entry: { feedUrl: url, title: title || url }, degraded: false };
   }
   const transient = !read || read.status >= 500 || COULD_NOT_ASK.has(read.status);

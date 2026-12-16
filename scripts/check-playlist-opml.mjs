@@ -29,7 +29,7 @@
 import { readFileSync } from 'node:fs';
 import { parseOpml } from '../lib/feed-xml.ts';
 import {
-  buildDirectoryOpml, buildPlaylistsOpml, CURATED_GROUP_TITLE, DIRECTORY_OPML_PATH, directoryEntry,
+  buildDirectoryOpml, buildPlaylistsOpml, CURATED_GROUP_TITLE, DIRECTORY_OPML_PATH, DIRECTORY_TITLE_MAX, directoryEntry,
   madeOnGroupTitle, PLAYLISTS_OPML_PATH,
 } from '../lib/opml.ts';
 import { COMMUNITY_PLAYLIST_APPS } from '../lib/curated-playlists.ts';
@@ -177,6 +177,9 @@ const CREATED = new Date('2026-12-16T12:00:00Z');
     ['a 429 keeps it, degraded', { status: 429 }, U, true],
     ['a 408 keeps it, degraded', { status: 408 }, U, true],
     ['a 404 keeps it, not degraded (only a 410 drops a feed)', { status: 404 }, U, false],
+    // A refused address never reads: degraded would rebuild the file every minute, for good.
+    ['an address safeFetch refuses keeps it, not degraded', { refused: true }, U, false],
+    ['a title is cut at DIRECTORY_TITLE_MAX characters', { status: 200, title: 'ü'.repeat(DIRECTORY_TITLE_MAX * 50) }, 'ü'.repeat(DIRECTORY_TITLE_MAX), false],
   ];
   for (const [name, read, title, degraded] of vec) {
     const r = directoryEntry(U, read);
@@ -221,6 +224,13 @@ const CREATED = new Date('2026-12-16T12:00:00Z');
     && !/\.text\(\)|\.json\(\)|\.arrayBuffer\(\)/.test(dir));
   check('outside: the publisher feed adds at most MAX_CURATED_ENTRIES', /findTags\([^)]*\{ max: MAX_CURATED_ENTRIES \}\)/.test(dir));
   check('outside: an entry is kept or dropped only by directoryEntry', /directoryEntry\(/.test(dir));
+  const budget = Number(/const BUILD_BUDGET_MS = ([\d_]+);/.exec(dir)?.[1]?.replace(/_/g, ''));
+  const maxDur = Number(/export const maxDuration = (\d+);/.exec(src)?.[1]) * 1000;
+  check(`outside: one build has a budget (${budget} ms) well under the route's maxDuration (${maxDur} ms)`,
+    budget > 0 && maxDur > 0 && budget + 10_000 <= maxDur);
+  check('outside: every read takes its timeout from the budget', (dir.match(/readTimeout\(deadline\)/g) ?? []).length === 2
+    && !/AbortSignal\.timeout\(FEED_READ_MS\)/.test(dir));
+  check('outside: a safeFetch refusal is `refused`, not a failed read', /isRefusal\(e\) \? \{ refused: true \} : null/.test(dir));
   check('the apps the file groups are the ones /playlists groups', COMMUNITY_PLAYLIST_APPS.length >= 2
     && COMMUNITY_PLAYLIST_APPS.every((a) => madeOnGroupTitle(a.name) === `Made on ${a.name}`));
   const cdn = readFileSync('lib/community/feed-cdn.ts', 'utf8');

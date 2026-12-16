@@ -10,7 +10,8 @@ import { buildDirectoryOpml, madeOnGroupTitle } from '@/lib/opml';
 import { BRANDS } from '@/lib/brand';
 
 export const runtime = 'nodejs';
-// The outside half reads up to a few dozen feeds on a cold build.
+// The outside half reads a few hundred feed heads on a cold build, inside its own 40 s
+// budget (BUILD_BUDGET_MS in lib/community/directory.ts), so the store read has room.
 export const maxDuration = 60;
 
 // List B: /feeds/directory.opml, every playlist /playlists shows, one group per source

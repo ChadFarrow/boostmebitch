@@ -21,6 +21,10 @@ import {
 //
 // THE RESULT IS KEPT PER INSTANCE for 5 minutes (1 minute when a read failed), so the
 // CDN's misses do not each read every feed again. Concurrent requests share one build.
+//
+// ONE BUILD HAS A BUDGET (`BUILD_BUDGET_MS`), under the route's `maxDuration`: hung hosts
+// at 8 s each, six at a time, over 300 feeds would take minutes. A read that the budget
+// does not reach is not made; its entry stays under its address, and the file is degraded.
 
 /** How many feeds are read at once. */
 const DIRECTORY_FANOUT = 6;
@@ -40,6 +44,11 @@ const PUBLISHER_MAX_BYTES = 4 * 1024 * 1024;
  */
 export const MAX_CURATED_ENTRIES = 300;
 
+/** The whole outside build, all reads included; the route's `maxDuration` is 60 s. */
+const BUILD_BUDGET_MS = 40_000;
+/** A read with less time than this left is not started. */
+const MIN_READ_MS = 1_000;
+
 const MEMO_FRESH_MS = 5 * 60_000;
 const MEMO_DEGRADED_MS = 60_000;
 
@@ -49,12 +58,23 @@ export interface OutsideDirectory {
   degraded: boolean;
 }
 
-/** One feed's status and channel title, or null when it could not be read at all. */
-async function readFeedHead(url: string): Promise<FeedHeadRead> {
+/** The time a read may take before `deadline`, or null when too little is left to start one. */
+function readTimeout(deadline: number): number | null {
+  const left = deadline - Date.now();
+  return left < MIN_READ_MS ? null : Math.min(FEED_READ_MS, left);
+}
+
+/** `safeFetch` refuses an address that can never be read from here with this prefix. */
+const isRefusal = (e: unknown) => e instanceof Error && e.message.startsWith('unsafe fetch url');
+
+/** One feed's status and channel title; `refused`; or null when the read failed (or was not made). */
+async function readFeedHead(url: string, deadline: number): Promise<FeedHeadRead> {
+  const ms = readTimeout(deadline);
+  if (ms === null) return null;
   try {
     const res = await safeFetch(url, {
       headers: { 'User-Agent': serverUserAgent() },
-      signal: AbortSignal.timeout(FEED_READ_MS),
+      signal: AbortSignal.timeout(ms),
     });
     if (res.status !== 200) {
       await res.body?.cancel().catch(() => {});
@@ -63,17 +83,19 @@ async function readFeedHead(url: string): Promise<FeedHeadRead> {
     const { bytes } = await readBytesUpTo(res, FEED_HEAD_BYTES);
     const head = new TextDecoder().decode(bytes);
     return { status: 200, title: extractText(channelSlice(head), 'title') };
-  } catch {
-    return null;
+  } catch (e) {
+    return isRefusal(e) ? { refused: true } : null;
   }
 }
 
 /** The playlist feeds ChadF's publisher feed lists, or null when it could not be read. */
-async function curatedUrls(): Promise<string[] | null> {
+async function curatedUrls(deadline: number): Promise<string[] | null> {
+  const ms = readTimeout(deadline);
+  if (ms === null) return null;
   try {
     const res = await safeFetch(MUSICL_PUBLISHER_URL, {
       headers: { 'User-Agent': serverUserAgent() },
-      signal: AbortSignal.timeout(FEED_READ_MS),
+      signal: AbortSignal.timeout(ms),
     });
     if (res.status !== 200) {
       await res.body?.cancel().catch(() => {});
@@ -92,8 +114,8 @@ async function curatedUrls(): Promise<string[] | null> {
   }
 }
 
-async function readEntries(urls: readonly string[]): Promise<{ entries: HostedPlaylistEntry[]; degraded: boolean }> {
-  const reads = await mapLimit([...urls], DIRECTORY_FANOUT, (u) => readFeedHead(u));
+async function readEntries(urls: readonly string[], deadline: number): Promise<{ entries: HostedPlaylistEntry[]; degraded: boolean }> {
+  const reads = await mapLimit([...urls], DIRECTORY_FANOUT, (u) => readFeedHead(u, deadline));
   let degraded = false;
   const entries: HostedPlaylistEntry[] = [];
   urls.forEach((u, i) => {
@@ -105,21 +127,22 @@ async function readEntries(urls: readonly string[]): Promise<{ entries: HostedPl
 }
 
 async function buildOutside(): Promise<OutsideDirectory> {
+  const deadline = Date.now() + BUILD_BUDGET_MS;
   const groups: DirectoryGroup[] = [];
   let degraded = false;
   for (const app of COMMUNITY_PLAYLIST_APPS) {
-    const r = await readEntries(app.urls);
+    const r = await readEntries(app.urls, deadline);
     degraded ||= r.degraded;
     groups.push({ title: madeOnGroupTitle(app.name), entries: r.entries });
   }
-  const curated = await curatedUrls();
+  const curated = await curatedUrls(deadline);
   if (curated === null) {
     // The publisher feed could not be read: the group is written empty, and the file is
     // degraded, so it is kept a minute, not an hour.
     degraded = true;
     groups.push({ title: CURATED_GROUP_TITLE, entries: [] });
   } else {
-    const r = await readEntries(curated);
+    const r = await readEntries(curated, deadline);
     degraded ||= r.degraded;
     groups.push({ title: CURATED_GROUP_TITLE, entries: r.entries });
   }
