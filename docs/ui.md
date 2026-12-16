@@ -2159,12 +2159,18 @@ proxied entry only, because that is the one whose dimensions we asked for.
 in `use-media-session.ts`).** Found on Chad's iPhone with Bowl After Bowl episode
 472: its first chapter's image is on podbean, which answers 403, so `/api/art`
 answered 502, and after the 3 s settle that dead chapter URL outranked the episode
-cover, which works. The island stayed blank until chapter two. The page now loads
-the one `/api/art` copy it hands the OS, once per page load; a failure marks the
-URL as failed and the next picture goes out instead (chapter, episode, show, then
-the logo). Still ONE entry. The probe is only ever our own `/api/art` copy (tens
-of KB, our origin, not the enclosure's host), never a raw third-party URL, and the
-verdict map is capped at 200. Pinned by `e2e:lockart` §8 and §9.
+cover, which works. The island stayed blank until chapter two. The page now
+`fetch`es the one `/api/art` copy it hands the OS; a REFUSAL (400, 415, 502) marks
+the URL as refused for 10 minutes and the next picture goes out instead (chapter,
+episode, show, then the logo). Still ONE entry. **A 429, a 408 or a thrown fetch
+records nothing**: those are about us or the network, never about the picture, and
+the first version, an `Image` whose `onerror` could not tell them apart, let our
+own rate limit demote a working cover to the logo until a reload (`e2e:lockart`
+§10 fails on it). The refusal expires because `/api/art` answers the same 502 for
+a host that refuses and for one that timed out once. The probe is only ever our own
+`/api/art` copy (tens of KB, our origin, not the enclosure's host), never a raw
+third-party URL, and the verdict map is capped at 200. Pinned by `e2e:lockart`
+§8, §9 and §10.
 
 **Offline, the one entry is the DOWNLOADED cover instead** (`nowPlayingCover`,
 a `blob:` URL), when the current item has one. Found on a Pixel 6 in airplane
