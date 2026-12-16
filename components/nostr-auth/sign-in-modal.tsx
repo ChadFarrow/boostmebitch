@@ -321,7 +321,7 @@ function ClaveConnectLink({ uri, returned, busy, sent, onTap }: {
  * A Universal Link can be switched off by the user without their realising
  * it: one tap on the "clave.casa" breadcrumb in Safari's top-right and iOS
  * opens the web page for that domain from then on, permanently, with no UI to
- * undo it and nothing on the page able to detect it. `clave://` is unaffected,
+ * undo it and nothing on the page able to detect it. A custom scheme is unaffected,
  * which makes this the only cure for the one failure the primary cannot
  * report. It is a scripted click, which is fine — a custom scheme, unlike a
  * Universal Link, is dispatched from one.
@@ -447,7 +447,7 @@ export function SignInModal({
   const amberNcAttempt = useRef(0);
   const amberNcSettled = useRef(false);
   // Clave flow (iOS). NIP-46 over a `nostrconnect://` URI handed to the app by
-  // its own `clave://connect?uri=` scheme — the same shape as the Android Amber
+  // a custom scheme (`claveOpenLink`: the bare `nostrconnect://` URI) — the same shape as the Android Amber
   // button above, and for the same reason: on the phone that is displaying it,
   // a QR code is not an option.
   //
