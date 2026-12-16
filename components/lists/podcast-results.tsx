@@ -11,6 +11,7 @@ import { carriesV4V, isPlaylistMedium, playlistCoverFallback } from '@/lib/util'
 import { PodcastCover } from '../podcast-cover';
 import { FavHeart } from '../fav-heart';
 import { PlaylistIcon } from '../icons';
+import { CoverPlayMark } from './cover-play-mark';
 
 /**
  * A cover that is its own control — see `<PodcastRow>`'s `coverPlay`. Built by
@@ -153,6 +154,10 @@ export function PodcastRow({
           holds ? 'border-bolt' : coverPlay ? 'border-bone/20 [@media(hover:hover)]:group-hover/cover:border-bolt' : 'border-bone/20'
         }`}
       />
+      {/* The touch screen's faint ▶ over an idle cover (`<CoverPlayMark>`).
+          Before the overlay in the DOM, so a press dims it with the art; the
+          app badge (top-left) stays on top of both. */}
+      {coverPlay?.state === 'idle' ? <CoverPlayMark kind="cover" /> : null}
       {coverPlay ? (
         // The overlay sits INSIDE the cover's border (`inset-px`), so the bolt
         // border of the current album is not dimmed by it. An idle cover's
@@ -243,8 +248,10 @@ export function PodcastRow({
           {/* The AUTHOR truncates, never the meta: every `meta` is a short
               label (a track count), and at 390px "Kolomona Myer AKA Sir Libre"
               pushed "615 tracks" under the ellipsis. `\u00a0` because a flex
-              item drops the leading space of its own line. */}
-          <div className="text-xs text-muted flex min-w-0">
+              item drops the leading space of its own line. 13px on a phone,
+              12 from `sm:` (UI review, 2026-12-08, finding 15: the artist and
+              the date are what a listener scans a list for). */}
+          <div className="text-[13px] sm:text-xs text-muted flex min-w-0">
             <span className="truncate min-w-0">{podcast.author}</span>
             {meta ? (
               <span className="shrink-0 whitespace-nowrap">
@@ -253,7 +260,7 @@ export function PodcastRow({
               </span>
             ) : null}
           </div>
-          {detail ? <div className="text-xs text-muted whitespace-nowrap mt-0.5">{detail}</div> : null}
+          {detail ? <div className="text-[13px] sm:text-xs text-muted whitespace-nowrap mt-0.5">{detail}</div> : null}
         </div>
       </button>
       {/* `self-center`, and it is not cosmetic: a bare flex child inherits
