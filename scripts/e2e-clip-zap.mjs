@@ -256,6 +256,14 @@ const CREDIT = `document.querySelector('[data-clip-credit]')`;
 const DIALOG_NAMES = `[...document.querySelectorAll('[role=dialog]')].map((d) => document.getElementById(d.getAttribute('aria-labelledby'))?.textContent ?? '')`;
 const zapDialog = `[...document.querySelectorAll('[role=dialog]')].find((d) => (document.getElementById(d.getAttribute('aria-labelledby'))?.textContent ?? '').startsWith('Zap '))`;
 const SEND = `[...(${zapDialog}?.querySelectorAll('button') ?? [])].find((b) => /^Send /.test(b.textContent.trim()))`;
+// Send is off for 0.7 s after it first shows (the tap guard, lib/use-pay-arm.ts): a
+// press made sooner is dropped and pays nothing, so every press here waits for it to arm,
+// as a reader does. e2e:playlistzap pins the guard itself.
+const pressSend = async () => {
+  if (!(await waitFor(`!!(${SEND}) && !(${SEND}).disabled`, 5000))) return false;
+  await js(`(${SEND}).click()`);
+  return true;
+};
 const overflowFree = () => js(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`);
 const SHOTS = process.env.SHOTS_DIR;
 const shot = async (name) => {
@@ -325,7 +333,7 @@ t.ok('the comment field says "great clip"', await js(`${zapDialog}.querySelector
 t.ok('the dialog fits at 390 px', await overflowFree());
 await shot('clip-zap-dialog-phone');
 await setValue(`${zapDialog}.querySelector('input[type=text]')`, 'great clip, thanks');
-await js(`(${SEND}).click()`);
+t.ok('Send arms and is pressed', await pressSend());
 t.ok('the dialog says it zapped', await waitFor(`/zapped 100 sats/i.test(${zapDialog}?.innerText ?? '')`, 15000), await js(`${zapDialog}?.innerText`));
 t.ok('the dialog then closes', await waitFor(`!${zapDialog}`, 8000));
 
@@ -360,7 +368,7 @@ await setup({ as: viewer });
 t.ok('the clip opens', await open(C.noZaps));
 t.ok('ZAP shows (the address exists)', await waitFor(TILE, 30000));
 t.ok('the dialog opens with Send', (await clickTile()) && await waitFor(SEND, 15000));
-await js(`(${SEND}).click()`);
+t.ok('Send arms and is pressed', await pressSend());
 t.ok('the dialog says the provider does not support zaps', await waitFor(`/does not support Nostr zaps/.test(${zapDialog}?.innerText ?? '')`, 10000), await js(`${zapDialog}?.innerText`));
 t.equal('no invoice was requested', callbacks.length, 0);
 t.equal('the wallet was not asked', await js(`window.__paid.length`), 0);
@@ -378,7 +386,7 @@ await waitFor(`!${zapDialog}`, 5000);
 const newer = profile(maker, { name: 'e2eclipmaker', display_name: MAKER_NAME, lud16: `${MAKER_LN_2}@${STUB}` }, now);
 t.ok('after the maker changes it, the next press names the NEW address', (await clickTile())
   && await waitFor(`(${zapDialog}?.innerText ?? '').includes('to ${MAKER_LN_2}@${STUB}.')`, 15000), await js(`${zapDialog}?.innerText`));
-await js(`(${SEND}).click()`);
+t.ok('Send arms and is pressed', await pressSend());
 t.ok('...and zaps it', await waitFor(`/zapped 100 sats/i.test(${zapDialog}?.innerText ?? '')`, 15000), await js(`${zapDialog}?.innerText`));
 t.equal('...to the new lnurl', lastZapRequest().tags?.filter((x) => x[0] === 'lnurl').map((x) => x[1]), [lnurlOf(MAKER_LN_2)]);
 await waitFor(`!${zapDialog}`, 8000);
@@ -428,7 +436,7 @@ await cacheProfile(maker, { name: 'e2eclipmaker', display_name: MAKER_NAME, lud1
 t.ok('a stale cached address, live relays: the clip opens', await open(C.maker));
 t.ok('...ZAP opens the form once the read lands', (await waitFor(TILE, 8000)) && (await clickTile()) && await waitFor(SEND, 15000));
 t.ok('...naming the relays\' address', (await js(`${zapDialog}.innerText`)).includes(`to ${MAKER_LN}@${STUB}.`), await js(`${zapDialog}?.innerText`));
-await js(`(${SEND}).click()`);
+t.ok('Send arms and is pressed', await pressSend());
 t.ok('...it zaps', await waitFor(`/zapped 100 sats/i.test(${zapDialog}?.innerText ?? '')`, 15000), await js(`${zapDialog}?.innerText`));
 t.equal('...to the address the RELAYS hold, never the cached one', lastZapRequest().tags?.filter((x) => x[0] === 'lnurl').map((x) => x[1]), [lnurlOf(MAKER_LN)]);
 await waitFor(`!${zapDialog}`, 8000);

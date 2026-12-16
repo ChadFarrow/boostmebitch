@@ -28,6 +28,7 @@ import { useWalletFirst } from './boost-modal/use-wallet-first';
 import { useApp } from '@/lib/store';
 import { fireZapBolt, playBoostSound, preloadZapBolt, primeBoostSound } from '@/lib/format';
 import { getErrorMessage } from '@/lib/util';
+import { usePayArm, PAY_ARM_MS } from '@/lib/use-pay-arm';
 
 type ZapState = 'idle' | 'busy' | 'done' | 'error';
 
@@ -93,8 +94,18 @@ export function ZapDialog({
   const canZap = !!(recipient.lud16 || recipient.lud06);
   // No wallet: the wallet modal opens on top, once, when there is someone to pay.
   useWalletFirst(canZap);
+  // The tap guard (lib/use-pay-arm.ts): Send is off for 0.7 s after it first
+  // shows. This dialog opens payable (the saved zap default, else 100), and
+  // its Send is where the opener's finger may still be. Counted from Send's
+  // first frame (`canZap`), not the dialog's: the playlist ZAP and the clip ZAP
+  // open it before the maker's address is read, and Send appears when the
+  // address does.
+  const sendArm = usePayArm(PAY_ARM_MS, canZap);
 
-  async function onZap() {
+  async function onZap(press?: { timeStamp?: number }) {
+    // A tap inside the guard's window pays nothing, even one the browser
+    // queued past the button's re-enable.
+    if (!sendArm.allows(press)) return;
     if (!canZap || amount < MIN_BOOST_SATS) return;
     // Before the first await, inside the tap: iOS plays the success ping only
     // from an element unlocked during the gesture, and the ping comes seconds
@@ -210,7 +221,7 @@ export function ZapDialog({
             )}
             <button
               onClick={onZap}
-              disabled={state === 'busy' || state === 'done' || unanswered || amount < MIN_BOOST_SATS}
+              disabled={!sendArm.armed || state === 'busy' || state === 'done' || unanswered || amount < MIN_BOOST_SATS}
               className="btn-bolt w-full"
               data-zap-done={state === 'done' ? '' : undefined}
             >

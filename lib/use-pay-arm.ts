@@ -4,14 +4,25 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 /**
  * How long a sheet's pay button stays disarmed after the sheet first paints.
  *
- * THE BUG IT STOPS. A saved default amount and a connected wallet open the
- * BOOST sheet with SEND already live, and SEND sits at the bottom right of the
- * card — on a phone, where a track row's BOOST, or the fullscreen player's,
- * can be. One tap opened the sheet and the next tap of the same finger paid
- * (Chad, iPhone, 2026-12-16: "I accidentally clicked boost without filling
- * anything out"). At 390 x 844 the album page's second row BOOST lies inside
- * SEND, and rows scroll, so no footer layout keeps SEND away from every opener.
- * The guard is time, not place.
+ * THE BUG IT STOPS. A sheet that OPENS PAYABLE — an amount already in the
+ * field and a wallet connected — puts a live pay button under the finger that
+ * opened it. The saved default amount made the single BOOST sheet one of them
+ * (Chad, 2026-12-16: "This wasn't an issue until I added the default amount
+ * b/c before you had to enter an amount to be able to send a boost"). Its SEND
+ * sits at the bottom right of the card — on a phone, where a track row's
+ * BOOST, or the fullscreen player's, can be. One tap opened the sheet and the
+ * next tap of the same finger paid (Chad, iPhone, 2026-12-16: "I accidentally
+ * clicked boost without filling anything out"). At 390 x 844 the album page's
+ * second row BOOST lies inside SEND, and rows scroll, so no footer layout
+ * keeps SEND away from every opener. The guard is time, not place, and the
+ * default amount stays.
+ *
+ * EVERY SHEET THAT PAYS uses it (Chad, 2026-12-16: "Like the delay idea"):
+ * the single BOOST sheet, BOOST ALL (which opens at 100 sats per track with
+ * no saved default at all) and the zap dialog (a note's ⚡, a community
+ * playlist's ZAP through `MakerZap`, and a clip maker's ZAP through
+ * `ClipZap`) — the only callers of
+ * `sendBoost` and `sendZap` in `components/`. A new pay sheet uses it too.
  *
  * WHY 700 MS. A double tap's second touch comes within about 300 ms, and a
  * second tap that "lands as the sheet opens" is the same finger a moment
@@ -34,6 +45,13 @@ export const PAY_ARM_MS = 700;
 /**
  * `armed` turns true PAY_ARM_MS after the first frame the caller paints in
  * (or after the mount, in a page that is not visible).
+ *
+ * `active` false holds it disarmed and starts no clock; the clock starts at
+ * the first frame after it turns true. For a sheet whose pay button appears
+ * LATER than the sheet, so the window counts from the button, not from a sheet
+ * that has been open for seconds: BOOST ALL renders BOOST N TRACKS only once
+ * the splits are read, and the playlist ZAP opens the zap dialog before the
+ * maker's Lightning address is read, its Send appearing when the address does.
  * Until then the pay button renders `disabled`, so a stray tap is dropped by
  * the browser and the button shows it is not ready yet.
  *
@@ -45,7 +63,7 @@ export const PAY_ARM_MS = 700;
  * far from the frame time and passes: this check may fail open, never shut,
  * because a SEND that never fires is the other way to break a payment.
  */
-export function usePayArm(ms: number = PAY_ARM_MS): {
+export function usePayArm(ms: number = PAY_ARM_MS, active: boolean = true): {
   armed: boolean;
   allows: (event?: { timeStamp?: number } | null) => boolean;
 } {
@@ -53,6 +71,11 @@ export function usePayArm(ms: number = PAY_ARM_MS): {
   const shownAt = useRef<number | null>(null);
 
   useEffect(() => {
+    if (!active) {
+      shownAt.current = null;
+      setArmed(false);
+      return;
+    }
     let timer: ReturnType<typeof setTimeout> | undefined;
     const start = (at: number) => {
       shownAt.current = at;
@@ -71,7 +94,7 @@ export function usePayArm(ms: number = PAY_ARM_MS): {
       cancelAnimationFrame(frame);
       if (timer !== undefined) clearTimeout(timer);
     };
-  }, [ms]);
+  }, [ms, active]);
 
   const allows = useCallback((event?: { timeStamp?: number } | null) => {
     if (!armed || shownAt.current === null) return false;
