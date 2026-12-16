@@ -35,6 +35,7 @@ import {
 import {
   generateSecretKey,
   getPublicKey,
+  nip19,
   type Event,
   type EventTemplate,
   type SimplePool,
@@ -1193,7 +1194,8 @@ export interface BunkerAdapter {
    * it is destroyed outright, which would take the shared connections with it.
    */
   pool: SimplePool;
-  /** Stable across calls — fetched once via inner.getPublicKey(). */
+  /** The user's key. A sign-in asks the signer once (inner.getPublicKey()); a
+   *  restore reads it from the session record when the record names it. */
   pubkey: string;
   /** The window.nostr-shaped surface we polyfill. */
   nostrApi: NonNullable<Window['nostr']>;
@@ -1230,11 +1232,13 @@ export function closeBunkerSigner(inner: BunkerSigner): void {
 }
 
 /**
- * Wrap a connected BunkerSigner in the Window['nostr'] shape. Every call goes
- * through trackBunkerCall so timeouts / errors flip the stale flag for the
- * reconnect UI, and four of the six also go through withApprovalWait so a
- * signer that queues the request for its user is asked again rather than
- * reported as having refused.
+ * Wrap a connected BunkerSigner in the Window['nostr'] shape. Every call that
+ * goes to the signer goes through trackBunkerCall so timeouts / errors flip the
+ * stale flag for the reconnect UI, and three of those five also go through
+ * withApprovalWait so a signer that queues the request for its user is asked
+ * again rather than reported as having refused. `getPublicKey` goes to no one:
+ * it answers the key the adapter was built with (below), so it is NOT a
+ * liveness check — use `ping` (`pingBunkerAdapter`) for that.
  *
  * THE TWO DECRYPTS ARE DELIBERATELY LEFT OUT, and this is the inconsistency a
  * future reader will try to tidy away. Both of them already run inside a 10 s
@@ -1914,7 +1918,12 @@ export async function restoreBunkerFromStorage(): Promise<BunkerAdapter | null> 
   // the page (`bmb:npub`) before, so skipping it removes no check. A record
   // from before 2026-12-16 has no pubkey: it asks, and the answer is written
   // back below, so only its first restore costs two.
-  const knownPubkey = cached.pubkey ?? null;
+  //
+  // ONLY WHEN IT IS THE SIGNED-IN USER'S KEY. The record is a second copy of
+  // the key `bmb:npub` already holds; when the two disagree, neither is trusted
+  // and the signer is asked, as the local-key restore refuses the same
+  // mismatch (`restoreLocalSigner`).
+  const knownPubkey = cached.pubkey && nip19.npubEncode(cached.pubkey) === storage.npub.get() ? cached.pubkey : null;
   // Same ownership and same teardown as `connectBunker`'s attempt above — and
   // this is the one the Reconnect button actually calls.
   async function attempt(timeoutMs: number): Promise<{ inner: BunkerSigner; pubkey: string; pool: SimplePool }> {
@@ -1945,8 +1954,13 @@ export async function restoreBunkerFromStorage(): Promise<BunkerAdapter | null> 
     conn = await attempt(BUNKER_RECONNECT_TIMEOUT_MS);
   }
   // Write the answer back for the next restore — only into the record it was
-  // asked for: a pairing made meanwhile is not this one.
-  if (knownPubkey === null && storage.bunker.get()?.uri === cached.uri) {
+  // asked for, still as it was read: a pairing or a sign-in made during the
+  // restore (up to 90 s) is not this one. And never over a plaintext `clientSk`
+  // a tab on an older build wrote meanwhile: `set` writes `{ uri, pubkey }`
+  // only, so it would drop that newer key before the migration moves it.
+  const now = storage.bunker.get();
+  if (knownPubkey === null && now?.uri === cached.uri && now.pubkey === cached.pubkey
+    && storage.bunker.legacyClientSk() === null) {
     storage.bunker.set({ uri: cached.uri, pubkey: conn.pubkey });
   }
   return {

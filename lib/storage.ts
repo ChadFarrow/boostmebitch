@@ -961,7 +961,8 @@ export const storage = {
       }
     },
     set: (v: { uri: string; pubkey?: string }) =>
-      safeSet(KEYS.bunker, JSON.stringify(v.pubkey ? { uri: v.uri, pubkey: v.pubkey } : { uri: v.uri })),
+      // Lower case: a signer may answer in upper case, and `get` reads lower only.
+      safeSet(KEYS.bunker, JSON.stringify(v.pubkey ? { uri: v.uri, pubkey: v.pubkey.toLowerCase() } : { uri: v.uri })),
     /** The plaintext `clientSk` of a record a build before 2026-12-15 wrote,
      *  for the migration only. */
     legacyClientSk: (): string | null => {

@@ -26,6 +26,8 @@
 //   3. A record from an earlier build (no pubkey) asks once and is rewritten
 //      with the answer; the next reload asks nothing.
 //   4. A malformed pubkey counts as none: it asks, and the record is repaired.
+//   5. A well-formed pubkey that is not the signed-in user's (`bmb:npub`) counts
+//      as none too: it asks, answers the signer's key, and repairs the record.
 //
 // NOTHING REACHES A PUBLIC RELAY: every host but this machine resolves to
 // nothing, and every key is generated per run.
@@ -188,6 +190,18 @@ seen.length = 0;
 await load('/');
 t.ok('signed in', await until(restored, 20000), JSON.stringify(seen));
 t.equal('it asked get_public_key once', count('get_public_key'), 1);
+t.ok('the record is repaired', await until(`JSON.parse(localStorage.getItem('bmb:bunker') ?? 'null')?.pubkey === ${JSON.stringify(userPk)}`, 5000));
+
+// ---- 5. a pubkey that is not the signed-in user's ----------------------------
+console.log('\n5. a pubkey that is not the signed-in user\'s counts as none');
+deafToPubkey = false;
+const otherPk = getPublicKey(generateSecretKey());
+await js(`localStorage.setItem('bmb:bunker', ${JSON.stringify(JSON.stringify({ uri: r1?.uri ?? BUNKER_URI, pubkey: otherPk }))}), 1`);
+seen.length = 0;
+await load('/');
+t.ok('signed in', await until(restored, 20000), JSON.stringify(seen));
+t.equal('it asked get_public_key once', count('get_public_key'), 1);
+t.equal('window.nostr.getPublicKey() answers the signer\'s key, not the record\'s', await js(`window.nostr ? window.nostr.getPublicKey() : null`), userPk);
 t.ok('the record is repaired', await until(`JSON.parse(localStorage.getItem('bmb:bunker') ?? 'null')?.pubkey === ${JSON.stringify(userPk)}`, 5000));
 
 console.log(t.fails === 0 ? '\nAll one-answer checks passed.\n' : `\n${t.fails} FAILED\n`);
