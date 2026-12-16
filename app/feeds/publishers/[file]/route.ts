@@ -7,6 +7,7 @@ import { buildPublisherFeedXml, communityFeedGuid } from '@/lib/community/feed-d
 import { communityStoreConfigured, listPlaylists } from '@/lib/community/store';
 import { authUrl } from '@/lib/community/http';
 import { withErrorHandling } from '@/lib/api-handler';
+import { COMMUNITY_FEED_HEADERS } from '@/lib/community/feed-cdn';
 import { BRANDS } from '@/lib/brand';
 import { nip19 } from 'nostr-tools';
 
@@ -15,7 +16,8 @@ export const runtime = 'nodejs';
 // A maker's publisher feed: /feeds/publishers/<npub>.xml. It lists every playlist the
 // maker published (`<podcast:medium>publisher`), and each playlist names it back in
 // `<podcast:publisher>` (app/feeds/playlists). Same switch, limit, single address and
-// caching as the playlist feed beside it. Built from the store on every cold read.
+// caching as the playlist feed beside it. Built from the store on every cold read; the CDN
+// keeps the 200 until a write drops it (lib/community/feed-cdn.ts).
 
 // No Cache-Control on a 404: only a 200 is cached.
 const notFound = () => new NextResponse('not found', {
@@ -72,13 +74,9 @@ export async function GET(req: Request, ctx: { params: Promise<{ file: string }>
         generator: `${BRANDS.buddy.displayName} (${BRANDS.buddy.origin})`,
       },
     );
-    // No shared cache, as the playlist feed: a SAVE that renames a playlist changes
-    // this list too, and an app must not read the old one (playlists/[file]/route.ts).
-    return new NextResponse(xml, {
-      headers: {
-        'content-type': 'application/rss+xml; charset=utf-8',
-        'cache-control': 'no-cache',
-      },
-    });
+    // The CDN copy and its drop, as the playlist feed: a SAVE that renames a playlist
+    // changes this list too, and the same drop (one tag for every feed) removes it
+    // before the SAVE announces itself (lib/community/feed-cdn.ts).
+    return new NextResponse(xml, { headers: COMMUNITY_FEED_HEADERS });
   }, 'could not build the publisher feed');
 }

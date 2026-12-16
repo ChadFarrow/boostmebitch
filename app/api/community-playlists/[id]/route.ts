@@ -4,6 +4,7 @@ import { rateLimit } from '@/lib/rate-limit';
 import { COMMUNITY_PLAYLISTS_ON } from '@/lib/curated-playlists';
 import { notifyPodcastIndexAfter } from '@/lib/community/pi-notify';
 import { requestPlaylistArchiveAfter } from '@/lib/community/archive-notify';
+import { dropCommunityFeedCopies } from '@/lib/community/feed-cdn';
 import {
   cleanMakerLn, validatePlaylistDraft, withIndexFeedUrls, MAX_PLAYLIST_BODY_BYTES, type DraftProblem, type ArtRefusal, type PlaylistSong,
 } from '@/lib/community/rules';
@@ -116,6 +117,9 @@ export async function PUT(req: Request, ctx: Ctx) {
     // The ZAP tile's hint (rules.ts, `cleanMakerLn`): absent leaves it as it was.
     const makerLn = cleanMakerLn((raw as { makerLn?: unknown }).makerLn, textHoldsSecret);
     if (makerLn !== undefined) await setMakerLn(id, makerLn);
+    // The feed origin drops its CDN copy BEFORE anything announces this write
+    // (lib/community/feed-cdn.ts): the readers a ping wakes must get the new feed.
+    await dropCommunityFeedCopies();
     // `publish`: a SAVE announces the feed again, at most once in 10 minutes
     // (`piNoticeAllowed`), so a playlist made before the switch is announced too.
     notifyPodcastIndexAfter(id, 'publish');
@@ -140,6 +144,9 @@ export async function DELETE(req: Request, ctx: Ctx) {
     const isOwner = cur.ownerPubkey === auth.pubkey;
     if (!isOwner && !adminPubkeys().has(auth.pubkey)) return forbidden();
     await deletePlaylist(id, isOwner ? 'owner' : auth.pubkey);
+    // The feed origin drops its CDN copy BEFORE anything announces this write
+    // (lib/community/feed-cdn.ts): the readers a ping wakes must get the new feed.
+    await dropCommunityFeedCopies();
     notifyPodcastIndexAfter(id, 'gone');
     requestPlaylistArchiveAfter();
     return NextResponse.json({ deleted: true }, { headers: NO_STORE });

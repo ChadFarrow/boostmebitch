@@ -321,21 +321,34 @@ for (const ext of ['xml', 'jpg?v=1']) {
     r.status === 301 && r.headers.get('location') === `${APP}/feeds/playlists/${id}.${ext}` && !r.headers.get('cache-control'),
     `${r.status} ${r.headers.get('location')} ${r.headers.get('cache-control')}`);
 }
-// Would Vercel's CDN keep this answer? It caches a function's answer only when the answer
-// asks for a shared cache: `s-maxage` in Cache-Control, or a CDN-Cache-Control /
-// Vercel-CDN-Cache-Control header. A local server has no CDN, so the headers are the
-// only thing a test here can read: a feed that reads fresh locally could still be cached.
-const sharedCache = (h) => /(^|[,\s])s-maxage=/i.test(h.get('cache-control') ?? '')
-  || h.has('cdn-cache-control') || h.has('vercel-cdn-cache-control');
-// The check can fail: the header the feeds sent before (60 s, plus 600 s of stale) is a kept one.
-check('sharedCache() flags the old feed header as kept by the CDN',
-  sharedCache(new Headers({ 'cache-control': 'public, max-age=60, s-maxage=60, stale-while-revalidate=600' })));
+// Who keeps this answer? Readers and any cache but Vercel's must keep none: `max-age=0, must-revalidate`,
+// no `s-maxage`, no CDN-Cache-Control. Vercel's CDN keeps a day's copy, TAGGED, because
+// every write drops the tag before it announces itself (lib/community/feed-cdn.ts,
+// docs/feeds.md "The CDN copy of a feed"). A local server has no CDN, so the headers are
+// the only thing a test here can read: a copy without the tag could never be dropped.
+const readerCacheOk = (h) => h.get('cache-control') === 'max-age=0, must-revalidate'
+  && !/(^|[,\s])s-maxage=/i.test(h.get('cache-control') ?? '') && !h.has('cdn-cache-control');
+const vercelCopyDroppable = (h) => /^max-age=\d+$/.test(h.get('vercel-cdn-cache-control') ?? '')
+  && (h.get('vercel-cache-tag') ?? '').split(',').map((t) => t.trim()).includes('community-feeds');
+// The checks can fail: the header the feeds sent before 2026-11-19 (60 s shared, no tag) fails both.
+{
+  const old = new Headers({ 'cache-control': 'public, max-age=60, s-maxage=60, stale-while-revalidate=600' });
+  check('the old feed header fails both checks (shared for readers, and no tag to drop)',
+    !readerCacheOk(old) && !vercelCopyDroppable(old));
+}
 const feedRes = await fetch(`${APP}/feeds/playlists/${id}.xml`);
 const feedXml = await feedRes.text();
-check('GET feed .xml -> 200 rss+xml, no-cache, and no shared cache (the CDN keeps no copy for a SAVE to outlive)',
+check('GET feed .xml -> 200 rss+xml, max-age=0 for readers, and only a TAGGED Vercel copy (a write drops it)',
   feedRes.status === 200 && /^application\/rss\+xml; charset=utf-8$/i.test(feedRes.headers.get('content-type') ?? '')
-  && feedRes.headers.get('cache-control') === 'no-cache' && !sharedCache(feedRes.headers),
-  `${feedRes.status} ${feedRes.headers.get('content-type')} ${feedRes.headers.get('cache-control')}`);
+  && readerCacheOk(feedRes.headers) && vercelCopyDroppable(feedRes.headers),
+  `${feedRes.status} ${feedRes.headers.get('content-type')} ${feedRes.headers.get('cache-control')} ${feedRes.headers.get('vercel-cdn-cache-control')} ${feedRes.headers.get('vercel-cache-tag')}`);
+{
+  // The drop every write calls on the feed origin: no input, no answer body. A local server
+  // has no CDN, so 204 here proves the route answers; on Vercel it also drops the tag.
+  const drop = await fetch(`${APP}/api/community-feeds/drop`, { method: 'POST', headers: { 'x-real-ip': nextIp() } });
+  check('POST /api/community-feeds/drop -> 204, no-store', drop.status === 204 && drop.headers.get('cache-control') === 'no-store',
+    `${drop.status} ${drop.headers.get('cache-control')}`);
+}
 check('feed has 12 song remoteItems, the owner npub and medium musicL',
   (feedXml.match(/<podcast:remoteItem [^>]*itemGuid=/g) ?? []).length === 12 && feedXml.includes(npubEncode(ownerPub))
   && feedXml.includes('<podcast:medium>musicL'), feedXml.slice(0, 300));
@@ -363,10 +376,10 @@ const pubRes = await fetch(pubUrl);
 const pubXml = await pubRes.text();
 const pubGuid = (pubXml.match(/<podcast:guid>([^<]+)<\/podcast:guid>/) ?? [])[1] ?? '';
 const pubItems = pubXml.match(/<podcast:remoteItem [^>]*\/>/g) ?? [];
-check('publisher feed -> 200 rss+xml, medium publisher, a guid, no-cache and no shared cache',
+check('publisher feed -> 200 rss+xml, medium publisher, a guid, max-age=0 for readers and only a tagged Vercel copy',
   pubRes.status === 200 && /^application\/rss\+xml; charset=utf-8$/i.test(pubRes.headers.get('content-type') ?? '')
   && pubXml.includes('<podcast:medium>publisher</podcast:medium>') && /^[0-9a-f-]{36}$/.test(pubGuid)
-  && pubRes.headers.get('cache-control') === 'no-cache' && !sharedCache(pubRes.headers),
+  && readerCacheOk(pubRes.headers) && vercelCopyDroppable(pubRes.headers),
   `${pubRes.status} ${pubRes.headers.get('cache-control')} ${pubXml.slice(0, 300)}`);
 check('publisher feed lists the owner\'s one playlist, medium="musicL", with its guid and feed URL',
   pubItems.length === 1 && pubItems[0].includes('medium="musicL"') && pubItems[0].includes('rel="curator"')
@@ -467,12 +480,14 @@ check('a PUT keeps a stored song\'s feedUrl, not the client\'s made-up one',
   put1.body?.playlist?.songs?.[1]?.feedUrl === storedFeedUrl1, JSON.stringify(put1.body?.playlist?.songs?.[1]));
 {
   // The SAVE is what a podping and a Podcast Index ping announce, so the feed read right
-  // after it must be the new one. (Locally this is a read of the row; the no-shared-cache
-  // checks above are what keep it true behind Vercel's CDN.)
+  // after it must be the new one. (Locally this is a read of the row; behind Vercel's CDN
+  // it is true because the SAVE dropped the tagged copy before it answered, which the
+  // header checks above and the server's `[community-feed] CDN copy dropped` line show.)
   const r = await fetch(`${APP}/feeds/playlists/${id}.xml`);
   const t = ((await r.text()).match(/<title>([^<]*)<\/title>/) ?? [])[1];
-  check('the feed read right after the SAVE is the saved one (<title>second</title>), with no shared cache',
-    r.status === 200 && t === 'second' && !sharedCache(r.headers), `${r.status} ${t} ${r.headers.get('cache-control')}`);
+  check('the feed read right after the SAVE is the saved one (<title>second</title>), readers max-age=0, copy tagged',
+    r.status === 200 && t === 'second' && readerCacheOk(r.headers) && vercelCopyDroppable(r.headers),
+    `${r.status} ${t} ${r.headers.get('cache-control')}`);
 }
 const nsecPut = await call('PUT', `${PLAYLISTS}/${id}`, {
   sk: owner, body: { draft: draft({ title: 'second', description: `paste: ${NSEC}` }), expectedUpdatedAt: put1.body?.playlist?.updatedAt },
