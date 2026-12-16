@@ -95,6 +95,7 @@ function SearchTypeMenu({ type, onChange }: { type: SearchType; onChange: (t: Se
       onChange={onChange}
       label="Search type"
       className="mb-2 w-fit"
+      triggerClassName="hit-44"
     />
   );
 }
@@ -384,7 +385,7 @@ export function SearchBar({ onResults, onLoading, onQueryChange, type, onTypeCha
             pubkey={npubHit.pubkey}
             picture={npubProfile?.picture}
             name={npubName}
-            className="h-7 w-7 shrink-0 rounded-full border border-bone/20 text-[10px]"
+            className="h-7 w-7 shrink-0 rounded-full border border-bone/20 text-[11px]"
           />
           {/* One line: the profile name, or the short npub until one resolves.
               The npub is deliberately NOT kept alongside a resolved name — a

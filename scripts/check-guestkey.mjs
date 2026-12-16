@@ -264,11 +264,15 @@ console.log('\nwho may import it');
   });
   const importers = ['lib', 'components', 'app'].flatMap(walk)
     .filter((p) => /from ['"][^'"]*\/guest-key['"]/.test(readFileSync(p, 'utf8')) && !p.endsWith('guest-key.ts'));
+  // The clip sheet and My clips sign clip writes and the `mine` read with the same key
+  // (Chad, 2026-12-12: "Guest ok. Anyone that's on the site can make them."). Both use
+  // only what the maker uses — loadGuestKey, ensureGuestKey, guestSigner — never the bytes.
   const allowed = new Set([
     'lib/community/use-guest-key.ts', 'components/community/playlist-maker.tsx',
+    'components/clips/clip-sheet.tsx', 'components/clips/my-clips-page.tsx',
   ]);
   const stray = importers.filter((p) => !allowed.has(p));
-  check('only the hook and the maker import guest-key', stray.length === 0 && importers.length > 0);
+  check('only the hook, the maker and the two clip surfaces import guest-key', stray.length === 0 && importers.length > 0);
   if (stray.length) console.error('    stray: ' + stray.join(', '));
   const reachNostr = ['lib/nostr', 'components/nostr-auth'].flatMap(walk).filter((p) => /guest-key|guestSigner|signAsGuest/.test(readFileSync(p, 'utf8')));
   check('nothing under lib/nostr or components/nostr-auth names the guest key (it is never the identity)', reachNostr.length === 0);

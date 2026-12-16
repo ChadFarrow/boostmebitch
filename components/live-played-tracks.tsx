@@ -146,7 +146,7 @@ export function LivePlayedTracks({
                       so without this line the list names four songs and nobody
                       who made them. It is absent whenever the lookup missed,
                       and then the line is exactly what it was before. */}
-                  <span className="block truncate text-[10px] text-muted">
+                  <span className="block truncate text-[11px] text-muted">
                     {p.split.artist && `${p.split.artist} · `}
                     {on ? '● on air now' : fmtClock(Math.floor(p.atMs / 1000))}
                   </span>
