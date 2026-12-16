@@ -21,6 +21,47 @@ const LOCK_ART_SETTLE_MS = 3000;
  */
 const LOGO_ART = { src: `${BRAND.iconDir}/icon-512.png`, sizes: '512x512', type: 'image/png' };
 
+/**
+ * What the page found when it asked /api/art for a lock-screen picture itself
+ * (PROBED, in the metadata effect): `'ok'`, `'pending'`, or the time it was
+ * REFUSED. The effect skips a refused picture, so a dead chapter image no
+ * longer blanks the lock screen over a cover that works. Bounded: one entry
+ * per picture shown, the oldest dropped first.
+ */
+type LockArtVerdict = 'ok' | 'pending' | { refusedAt: number };
+const lockArtVerdict = new Map<string, LockArtVerdict>();
+const LOCK_ART_VERDICT_CAP = 200;
+/**
+ * A refusal is not forever. /api/art answers the same 502 for a host that
+ * refuses (podbean's 403) and for one that timed out once, so a refused
+ * picture is tried again after this long — on the next metadata change.
+ */
+const LOCK_ART_RETRY_MS = 10 * 60_000;
+/**
+ * The answers that say something about the PICTURE: a bad URL (400), a
+ * document instead of an image (415), an upstream refusal or a failed decode
+ * (502). A 429 or a 408 is about US, never about the data (CLAUDE.md,
+ * `COULD_NOT_ASK`), and a thrown fetch is the network: those record nothing.
+ */
+const LOCK_ART_REFUSED = new Set([400, 415, 502]);
+function rememberLockArt(src: string, v: LockArtVerdict | null): void {
+  lockArtVerdict.delete(src);
+  if (v === null) return;
+  if (lockArtVerdict.size >= LOCK_ART_VERDICT_CAP) {
+    const oldest = lockArtVerdict.keys().next().value;
+    if (oldest !== undefined) lockArtVerdict.delete(oldest);
+  }
+  lockArtVerdict.set(src, v);
+}
+function lockArtRefused(src: string): boolean {
+  const v = lockArtVerdict.get(src);
+  return typeof v === 'object' && Date.now() - v.refusedAt < LOCK_ART_RETRY_MS;
+}
+/** The one URL the OS gets for a picture: its /api/art copy at 1024, else the picture itself. */
+function lockSrcFor(raw: string): string {
+  return artCandidates(raw, null, 1024).find((u) => u !== raw) ?? raw;
+}
+
 interface Args {
   /** The active item, or null when nothing is loaded. */
   current: { episode: Episode; podcast: Podcast } | null;
@@ -232,6 +273,9 @@ export function useMediaSession({
   // browser believes it has a network. Together they decide the one case the
   // proxied entry below cannot serve — see the OFFLINE note in the effect.
   const localCover = useApp((s) => s.nowPlayingCover);
+  // Bumped when a lock-screen picture fails to load, so the metadata effect
+  // runs again and hands over the next picture (PROBED, below).
+  const [lockArtFailed, setLockArtFailed] = useState(0);
   const [online, setOnline] = useState(() => typeof navigator === 'undefined' || navigator.onLine);
   useEffect(() => {
     const on = () => setOnline(true);
@@ -252,7 +296,12 @@ export function useMediaSession({
     if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
     if (!current) { navigator.mediaSession.metadata = null; return; }
     const { episode, podcast } = current;
-    const art = settledArt || episode.image || podcast.image || podcast.artwork;
+    // The first picture in this order that has not FAILED to load (PROBED,
+    // below): the settled chapter or track art, the episode's, the show's.
+    let art: string | undefined;
+    for (const raw of [settledArt, episode.image, podcast.image, podcast.artwork]) {
+      if (raw && !lockArtRefused(lockSrcFor(raw))) { art = raw; break; }
+    }
     // THE PROXIED COPY, and this is the half the settle timer could not fix.
     // Holding still stopped a run of skips issuing one fetch per chapter; it
     // did nothing about the SIZE of the one fetch that is issued. Measured on
@@ -274,6 +323,8 @@ export function useMediaSession({
     // costs the whole file every time, which is the harm the tail exists to
     // prevent. The failure it gives up is cosmetic and off-app: if /api/art
     // cannot serve the picture, the lock screen shows none.
+    // (Since 2026-12-16 the page catches that failure itself and moves on to
+    // the next picture: PROBED, below. Still one entry.)
     const proxied = art ? artCandidates(art, null, 1024).find((u) => u !== art) : undefined;
     // OFFLINE, THE DOWNLOADED COVER — and only offline. Found on a Pixel 6 in
     // airplane mode, 2026-09-21: a download played from local bytes, both
@@ -297,7 +348,7 @@ export function useMediaSession({
     // shows this same artwork, and an item with no art left it empty. It is
     // the LAST step and never sits beside another entry, so the one-entry rule
     // above holds: song, episode, show and chapter art all still win, and the
-    // logo is no fallback for a picture that fails. It is our own file, 14 KB,
+    // logo comes only after every picture failed (PROBED). Our own file, 14 KB,
     // off the enclosure's connection.
     //
     // One place it shows although the item HAS art, and one place it waits:
@@ -312,9 +363,25 @@ export function useMediaSession({
     //     show the logo first, then the chapter art. After the first settle
     //     the logo holds until new art has settled, so no gap opens.
     //
-    // ONLINE, an art URL that /api/art cannot serve still shows nothing: there
-    // is no error event for an artwork fetch, and a second entry would cost
-    // the whole original every time (above).
+    // PROBED: ONLINE, A PICTURE THAT /api/art CANNOT SERVE IS SKIPPED. Found on
+    // Chad's iPhone, 2026-12-16, Bowl After Bowl episode 472: its first
+    // chapter's image is on a podbean host that answers 403, so /api/art
+    // answered 502, and after the 3 s settle that chapter URL outranked the
+    // episode cover, which works. The island stayed blank until chapter two.
+    // An artwork fetch has no error event, and a second entry costs the whole
+    // original every time (above), so the PAGE loads the one picture it hands
+    // over: if /api/art REFUSES it (`LOCK_ART_REFUSED`), the URL is remembered
+    // as refused for `LOCK_ART_RETRY_MS`, this effect runs again, and the next
+    // picture in the order goes out instead — the episode's, then the show's,
+    // then the logo. A 429, a 408 or a thrown fetch records nothing: those say
+    // nothing about the picture, and a working cover must not be demoted by
+    // our own rate limit. It is a `fetch`, not an `Image`, because only a
+    // fetch shows the status. The service worker leaves a non-navigation
+    // /api/ request alone (`cacheable`, app/sw.js), so the probe sees the
+    // route's own answer, or a rejection offline. The probe is our own origin's
+    // /api/art copy (tens of KB), never the enclosure's host, and a picture
+    // with a verdict is not probed again. So the logo is now also the step
+    // after pictures that were all refused.
     let entry: MediaImage | undefined;
     if (!online) entry = localCover ? { src: localCover } : LOGO_ART;
     else if (proxied) entry = { src: proxied, sizes: '1024x1024' };
@@ -329,5 +396,25 @@ export function useMediaSession({
       // size nobody measured turns a guess into a claim the OS picks by.
       artwork: entry ? [entry] : undefined,
     });
-  }, [episodeId, settledArt, localCover, online, logoOk]); // eslint-disable-line react-hooks/exhaustive-deps
+    // The probe. Only the /api/art copy, online, with no verdict yet: never
+    // the logo or a downloaded blob: cover (our own), and never a raw
+    // third-party URL — that would fetch the whole original, the harm above.
+    const probe = online && proxied && entry?.src === proxied ? proxied : undefined;
+    const known = probe ? lockArtVerdict.get(probe) : undefined;
+    if (probe && (known === undefined || (typeof known === 'object' && !lockArtRefused(probe)))) {
+      rememberLockArt(probe, 'pending');
+      fetch(probe).then(
+        (res) => {
+          // The body is not needed: the answer is the status.
+          res.body?.cancel().catch(() => {});
+          if (res.ok) rememberLockArt(probe, 'ok');
+          else if (LOCK_ART_REFUSED.has(res.status)) {
+            rememberLockArt(probe, { refusedAt: Date.now() });
+            setLockArtFailed((n) => n + 1);
+          } else rememberLockArt(probe, null);
+        },
+        () => rememberLockArt(probe, null),
+      );
+    }
+  }, [episodeId, settledArt, localCover, online, logoOk, lockArtFailed]); // eslint-disable-line react-hooks/exhaustive-deps
 }
