@@ -425,6 +425,18 @@ export async function claimPodping(id: string, prev: Date | null, at: Date): Pro
   return (rowCount ?? 0) > 0;
 }
 
+/**
+ * Did this playlist ever get a podping? Read for a DELETE's podping, so the row may be
+ * deleted already. Throws when the columns are missing (the caller sends nothing).
+ */
+export async function podpingSentBefore(id: string): Promise<boolean> {
+  const { rows } = await readQuery<{ sent: boolean }>(
+    'select podping_first_at is not null as sent from community_playlists where id = $1',
+    [id],
+  );
+  return rows[0]?.sent === true;
+}
+
 /** Store the Podcast Index feed id a lookup found. */
 export async function setPiFeedId(id: string, piFeedId: number): Promise<void> {
   await db().query(

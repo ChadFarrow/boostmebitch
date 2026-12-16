@@ -10,7 +10,8 @@ import {
 } from './rules';
 import { podpingTarget, sendPodpings } from './podping-notify';
 import {
-  claimPiNotice, claimPodping, isMissingColumn, listPiStates, readPiNoticeRow, readPodpingRow, setPiFeedId, type PiState,
+  claimPiNotice, claimPodping, isMissingColumn, listPiStates, podpingSentBefore, readPiNoticeRow, readPodpingRow,
+  setPiFeedId, type PiState,
 } from './store';
 
 // SERVER-ONLY. Tells Podcast Index about a community playlist feed, so people can
@@ -20,9 +21,9 @@ import {
 // to know"), and with NO write key (Chad: "msp does not have write access and
 // never has").
 //
-// A NOTICE IS PUBLIC AND MAY BE PERMANENT: Podcast Index has no delete, and the
-// podping is written to Hive. So it is OFF unless `piNotifyBase` (lib/community/
-// rules.ts, pinned by check:community) says yes: `COMMUNITY_PI_NOTIFY=on`, the real
+// A NOTICE IS PUBLIC AND MAY BE PERMANENT: Podcast Index has no delete. So it is OFF
+// unless `piNotifyBase` (lib/community/rules.ts, pinned by check:community) says yes:
+// `COMMUNITY_PI_NOTIFY=on` (the notice only: the podping has its own switch), the real
 // feed origin, and Vercel production or the `beta` branch. A test's `PI_NOTIFY_API`
 // may name only a loopback stub.
 //
@@ -41,7 +42,9 @@ import {
 // same feeds, its own gate (`podpingTarget`), its own rules on its own columns
 // (`podpingAllowed`, `podping_at`, `podping_first_at`): a podping never stamps a notice
 // column, and a notice never stamps a podping one. With only the podping on, no Podcast
-// Index call is made at all. A delete's podping does not ask the rules.
+// Index call is made at all. A delete's podping does not ask the rules, but goes only
+// for a feed that had a podping before (`podping_first_at`): a feed no app was told
+// about needs no 410 news, and a create-then-delete loop must not send podpings.
 //
 // `add/byfeedurl` is NOT sent: it needs a key with PI's write permission, every
 // key Chad has is read-only, and it answered 401 on every call (docs/feeds.md).
@@ -286,9 +289,27 @@ async function podpingPublish(id: string, ping: string): Promise<void> {
   await sendPodpings(ping, [feedUrl]);
 }
 
-/** A delete's podping: no rules, a delete happens once and the apps must read the 410. */
+/**
+ * A delete's podping: no throttle and no caps (a delete happens once, and the apps
+ * must read the 410), but only for a feed that had a podping before. Without the
+ * podping columns, or when they cannot be read, nothing goes (fail closed).
+ */
 async function podpingGone(id: string, ping: string): Promise<void> {
-  await sendPodpings(ping, [communityFeedUrl(id)]);
+  const feedUrl = communityFeedUrl(id);
+  let sent: boolean;
+  try {
+    sent = await podpingSentBefore(id);
+  } catch (e) {
+    console.warn(PP_LOG, isMissingColumn(e)
+      ? 'no podping: the podping_* columns are missing, run `npm run community:schema`:'
+      : `no podping: could not read its state (${why(e)}):`, feedUrl);
+    return;
+  }
+  if (!sent) {
+    console.log(PP_LOG, 'no podping (it never had one):', feedUrl);
+    return;
+  }
+  await sendPodpings(ping, [feedUrl]);
 }
 
 /**

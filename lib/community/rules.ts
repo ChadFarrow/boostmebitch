@@ -607,7 +607,7 @@ export function podpingRequestUrl(endpoint: string, feedUrl: string): string | n
  */
 export const PI_ADD_FORM = 'https://podcastindex.org/add';
 
-/** One notice (keyless `hub/pubnotify` + podping) per feed in this window. */
+/** One notice (two keyless `hub/pubnotify`) per feed in this window; one podping too (`podpingAllowed`). */
 export const PI_NOTICE_THROTTLE_MS = 10 * 60_000;
 /** At most this many of ONE owner's playlists get their FIRST notice in a day. */
 export const PI_NOTICE_OWNER_DAILY = 5;
@@ -641,9 +641,9 @@ export type PiNoticeRefusal = 'unknown' | 'banned' | 'too-few-songs' | 'throttle
 export type PiNoticeVerdict = { send: true; first: boolean } | { send: false; reason: PiNoticeRefusal };
 
 /**
- * May a publish or SAVE send its notice (one keyless `hub/pubnotify`, its second
- * one, and one podping)? A notice can add the feed to Podcast Index for good (PI has
- * no delete) and writes a public podping to Hive, and it needs no key, so a maker
+ * May a publish or SAVE send its notice (one keyless `hub/pubnotify` and its second
+ * one)? A notice can add the feed to Podcast Index for good (PI has no delete), and it
+ * needs no key, so a maker
  * could otherwise use this site to put junk feeds there. So:
  *
  * - not when the owner is banned, nor with fewer than `MIN_SONGS` songs;
@@ -686,6 +686,7 @@ export function piNoticeAllowed(f: PiNoticeFacts): PiNoticeVerdict {
  * to podping junk any more than to submit it. `inIndex` means nothing to a podping.
  *
  * A DELETE's podping does not ask: a delete happens once, and the apps must read the 410.
+ * It goes only for a feed that had a podping before (`podping_first_at`, pi-notify.ts).
  */
 export function podpingAllowed(f: Omit<PiNoticeFacts, 'inIndex'>): PiNoticeVerdict {
   return piNoticeAllowed({ ...f, inIndex: false });

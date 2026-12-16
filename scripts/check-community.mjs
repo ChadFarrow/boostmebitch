@@ -1060,6 +1060,8 @@ check('escapeXml', escapeXml(`&<>"'`) === '&amp;&lt;&gt;&quot;&apos;');
     !!podping && /sendPodpings/.test(podping) && !/pubnotify|claimPiNotice|readPiNoticeRow|lookupPiFeedId|setPiFeedId/.test(podping));
   check('podping split: a publish podping asks podpingAllowed and claims podping_at', /podpingAllowed\(/.test(fn('podpingPublish')) && /claimPodping\(/.test(fn('podpingPublish')));
   check('podping split: a delete podping asks no rules (the apps must read the 410)', !/podpingAllowed|claimPodping/.test(fn('podpingGone')));
+  check('podping split: a delete podping goes only for a feed that had one, and fails closed',
+    /podpingSentBefore\(/.test(fn('podpingGone')) && /if \(!sent\)/.test(fn('podpingGone')) && /catch \(e\)[\s\S]*?return;/.test(fn('podpingGone')));
   const store = readFileSync(new URL('../lib/community/store.ts', import.meta.url), 'utf8');
   const claim = /export async function claimPodping[\s\S]*?\n\}/.exec(store)?.[0] ?? '';
   check('podping state: the claim moves podping_at only if it still holds the value read (one podping per race)',

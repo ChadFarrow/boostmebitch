@@ -228,7 +228,9 @@ async function run() {
    * `{ status, title }`, `title` a string or `{ [feedUrl]: title }`. The write must have
    * LANDED before anything announces it: a reader the ping wakes gets the new feed.
    */
-  const expectCalls = async (label, { gh, ping, look = 0, pp = PP_OFF ? 0 : (ping ? Math.max(1, ping - 1) : 0), feeds, fed, waitMs = 4000 }) => {
+  // `ppFeeds`: the feeds that get a podping, when not all of `feeds` do (a delete sends one
+  // only for a feed that had a podping before).
+  const expectCalls = async (label, { gh, ping, look = 0, pp = PP_OFF ? 0 : (ping ? Math.max(1, ping - 1) : 0), feeds, ppFeeds = feeds, fed, waitMs = 4000 }) => {
     const total = gh + ping + look + pp;
     let log = [];
     for (const end = Date.now() + waitMs; Date.now() < end;) {
@@ -266,7 +268,7 @@ async function run() {
     }
     if (pp) {
       const pps = by(PODPING);
-      if (feeds) check(`${label}: a podping for each feed, and for no other`, pps.length === feeds.length && feeds.every((f) => pps.some((e) => e.url === f)), JSON.stringify(pps.map((e) => e.url)));
+      if (ppFeeds) check(`${label}: a podping for each feed, and for no other`, pps.length === ppFeeds.length && ppFeeds.every((f) => pps.some((e) => e.url === f)), JSON.stringify(pps.map((e) => e.url)));
       check(`${label}: every podping is musicL, update, four parameters, a GET with the Bearer token`,
         pps.every((e) => e.method === 'GET' && e.medium === 'musicL' && e.reason === 'update' && e.detailed === 'true' && e.params === 4 && e.bearerOk && !!e.ua), JSON.stringify(pps));
       check(`${label}: the token is in no URL`, pps.every((e) => e.tokenInUrl === false));
@@ -589,13 +591,16 @@ async function run() {
   const banAll = await call('POST', `${PLAYLISTS}/admin`, { sk: ADMIN_SK, body: { action: 'ban', pubkey: otherPub, deleteAll: true } });
   check('ban and delete all -> deleted 3', banAll.body?.deleted === 3, JSON.stringify(banAll));
   const fcap = feedOf(capped.body.id);
-  await expectCalls('a ban that deletes three playlists', { gh: 1, ping: 3, pp: PP_OFF ? 0 : 3, feeds: [fb, fc, fcap], fed: { status: 410 } });
+  // The owner-capped playlist never had a podping, so its delete sends none.
+  await expectCalls('a ban that deletes three playlists (a podping only for the two that had one)',
+    { gh: 1, ping: 3, pp: PP_OFF ? 0 : 2, feeds: [fb, fc, fcap], ppFeeds: [fb, fc], fed: { status: 410 } });
   const unban = await call('POST', `${PLAYLISTS}/admin`, { sk: ADMIN_SK, body: { action: 'unban', pubkey: otherPub } });
   check('unban -> ok', unban.body?.ok === true, JSON.stringify(unban));
   await expectCalls('an unban', { gh: 0, ping: 0 });
   const gDel = await call('DELETE', `${PLAYLISTS}/${g.body.id}`, { sk: stranger });
   check('the stranger deletes the global-cap playlist -> 200', gDel.status === 200);
-  await expectCalls('that delete', { gh: 1, ping: 1, pp: PP_OFF ? 0 : 1, feeds: [feedOf(g.body.id)], fed: { status: 410 } });
+  // Over the global cap it never had a podping either: its delete sends none.
+  await expectCalls('that delete (no podping: it never had one)', { gh: 1, ping: 1, pp: 0, feeds: [feedOf(g.body.id)], fed: { status: 410 } });
   // This run's first notices and podpings leave today's count, so the next run starts from zero.
   await dayBack();
 
