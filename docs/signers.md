@@ -308,6 +308,47 @@ Verified under an iPhone UA: the pairing persists while waiting, survives a
 full reload byte-identically, and the modal picks the handshake back up on its
 own without re-launching the app.
 
+**Since the key is sealed, the URI and the key are two writes, and only the
+first is synchronous (2026-12-15, after #919).** Three ways that broke a resume,
+all on the reload path (an app closed or killed while the user is in Clave),
+all now pinned by `e2e:claveentries` 7c:
+
+- **A sheet opened before the sealed read lands minted a new pairing.** The
+  key is read from IndexedDB after the page loads, so `pendingClientSk()` is
+  `null` for that moment, and `ensureNostrConnectMemo` read `null` as "nothing
+  to resume". Clave's approval was then for a key the page had dropped, and the
+  sheet waited for an ack that could never come. A cold WebKit can take seconds
+  to open IndexedDB. Every prepare that does not navigate now awaits
+  `nostrConnectReady()` first, bounded at 8 s (the row reads "Preparing
+  connection…" meanwhile). Primal's tap, which launches the app from script,
+  does not wait, because it must keep its user activation. The Clave row's tap
+  re-runs `prepareClave`, which waits like the rest, but its hand-off is the
+  anchor's own `href`, which needs no script and so loses nothing by the wait.
+- **A URI beside another pairing's key was resumed as one.** `localStorage`
+  takes the new URI at once; the sealed put of its key may never land (the page
+  died). The next load paired the new URI with the OLD key, handed Clave that
+  URI and listened on the other pubkey, so every approval was lost for the
+  record's whole ten minutes. `ensureNostrConnectMemo` now resumes only when
+  `getPublicKey(key)` is the pubkey the URI names; otherwise it drops both and
+  mints.
+- **The ack that lands as the page dies lost the pairing AND the session.**
+  Success cleared the pairing record from localStorage at once, and the session
+  key's sealed put came later. A reload between them (measured in WebKit: an
+  approval, then a reload within the same second) kept neither, so the user
+  was signed out with nothing to resume. `finalizeBunkerLogin` now drops this
+  pairing's record only once `saveBunkerSession`'s sealed write settles.
+
+What still does not survive: an IndexedDB that fails or hangs for the whole
+pairing. The key is then in memory only, so a reload in that state mints a new
+pairing. Keeping a plaintext copy for that case is the owner's decision. Nor
+does a sign-out whose sealed delete of `bunker-sk` dies with the page, when the
+NEXT session's sealed put dies too: the restore then pairs the new session's
+URI with the old session's key (the persisted `bunker://` URI names the signer,
+not the client, so nothing can bind them), and the account reads "signer
+disconnected" until a sign-out. `e2e:claveentries` 7c tripped on exactly this
+between two of its own cases; its sign-out helper now waits for the key to
+leave the disk.
+
 **Closing the sheet keeps the key too (2026-11-29).** Clave saves its connection
 row BEFORE it sends the ack (`runSingleConnect`) and stops re-sending after
 ~15 s, so a user who approved, came back to a page that missed the ack and
