@@ -1,7 +1,16 @@
 // SERVER-ONLY. The known-live list: every feed seen carrying a
 // `<podcast:liveItem>`, kept in the `live_feeds` table of the community
-// database (scripts/community-schema.sql) and checked every 15 minutes by
-// `/api/cron/live-feeds` (vercel.json).
+// database (scripts/community-schema.sql) and checked every hour by
+// `/api/cron/live-feeds` (vercel.json). Hourly, not every 15 minutes, since
+// 2026-12-16: the database is a Neon compute that sleeps 5 minutes after its last
+// query, and a 15-minute check alone kept it awake a third of the time (each wake
+// costs ~5.4 minutes of compute; the free month is 100 CU-hours).
+//
+// HOW THE PAGE READS IT WITHOUT WAKING THE DATABASE. The list changes only when the
+// check runs, so the check writes it into the Vercel Runtime Cache, shared by every
+// instance of the project in a region (`KNOWN_SHARED_KEY`, `KNOWN_SHARED_TTL_S`), and
+// the route reads that copy. The database is read only when no copy is there: the
+// other project (whose cron lost the claim), another region, or a copy that expired.
 //
 // WHY IT EXISTS. Chad, 2026-11-25: "can we check for known rss live shows on a
 // schedule?" `/api/live-shows` finds a schedule only in a feed something told it
@@ -22,7 +31,7 @@
 //
 // AN ACCELERATOR, NEVER AN AUTHORITY. Unset, unreachable, slow, or the table
 // not made yet: the route gives the answer it gave before this existed, never
-// fewer rows. Only the 15-minute check writes.
+// fewer rows. Only the hourly check writes.
 //
 // WHO JOINS. Only public sources: Podcast Index's live list, live podpings, and
 // the hand list below. Never a visitor's favorites — a favorite can be private,
@@ -35,6 +44,7 @@ import { communityPool } from './community/store';
 import { checkLiveFeed, getGlobalLiveItemsDetailed, getPodcast } from './pi';
 import { fetchPodpingLiveFeeds } from './podping-live';
 import { createBoundedCache } from './bounded-cache';
+import { vercelRuntime, type VercelRuntime } from './vercel-runtime';
 import { httpUrl, liveFeedExpired, liveFeedVerdict, mapLimit, FEED_FANOUT, PI_FANOUT } from './util';
 
 /** A feed on the list, as `/api/live-shows` reads it. */
@@ -144,8 +154,19 @@ const CONNECT_FAILED = /connection timeout|Connection terminated unexpectedly|EC
  */
 const READ_WAIT_MS = 2_000;
 
-/** How long an instance reuses the list it read. The check writes every 15 min. */
+/** How long an instance reuses the list it read, before it asks the shared copy again. */
 const READ_CACHE_MS = 60_000;
+
+/**
+ * The shared copy of the list in the Vercel Runtime Cache (per project and region). The
+ * check writes it after each run; a route that finds none reads the database and writes
+ * it. Its life is one check period and a little more, so an instance that keeps reading
+ * does not wake the database between two runs. Versioned: a change of `KnownLiveFeed`
+ * needs a new key, or an instance reads the old shape (it is checked, and a bad copy
+ * reads as none).
+ */
+const KNOWN_SHARED_KEY = 'live-feeds:known:v1';
+const KNOWN_SHARED_TTL_S = 75 * 60;
 
 /**
  * After a read that FAILED (an error, never the route's own wait), how long an
@@ -232,6 +253,36 @@ async function queryList(pool: Pool): Promise<ListAnswer> {
   return feeds;
 }
 
+/** A copy from the shared cache, checked like the rows it came from; `null` = no usable copy. */
+function coerceKnownList(v: unknown): ListAnswer | null {
+  if (v === 'no-table') return 'no-table';
+  if (!Array.isArray(v)) return null;
+  const feeds: KnownLiveFeed[] = [];
+  for (const r of v) {
+    if (typeof r !== 'object' || r === null) return null;
+    const f = r as Record<string, unknown>;
+    const url = httpUrl(typeof f.url === 'string' ? f.url : undefined);
+    if (typeof f.id !== 'number' || !Number.isInteger(f.id) || f.id <= 0 || !url) return null;
+    if (typeof f.alwaysOn !== 'boolean' || typeof f.hasLive !== 'boolean' || typeof f.hasPending !== 'boolean') return null;
+    const text = (x: unknown) => (typeof x === 'string' ? x : undefined);
+    feeds.push({
+      id: f.id, url,
+      podcastGuid: text(f.podcastGuid), title: text(f.title), image: text(f.image),
+      alwaysOn: f.alwaysOn, hasLive: f.hasLive, hasPending: f.hasPending,
+    });
+  }
+  return feeds;
+}
+
+/** The shared copy when there is one, else the database (and the copy is written). */
+async function readListShared(pool: Pool, rt: VercelRuntime): Promise<ListAnswer> {
+  const copy = coerceKnownList(await rt.read(KNOWN_SHARED_KEY));
+  if (copy) return copy;
+  const v = await queryList(pool);
+  await rt.write(KNOWN_SHARED_KEY, v, KNOWN_SHARED_TTL_S);
+  return v;
+}
+
 /**
  * The feeds on the list that the route may read: stations, and feeds whose last
  * check found a live or pending item, less those that failed their last reads.
@@ -251,7 +302,8 @@ export async function readKnownLiveFeeds(
   if (hit) return answer(hit.value);
   if (!inflight && now - lastFailAt < FAIL_BACKOFF_MS) return { status: 'failed', feeds: [] };
   if (!inflight) {
-    inflight = queryList(pool)
+    // Taken here, inside the request: the runtime context belongs to it.
+    inflight = readListShared(pool, vercelRuntime(true))
       .then(
         (v) => { readCache.set('known', v, Date.now()); return v; },
         (e) => {
@@ -300,7 +352,7 @@ interface Row {
 }
 
 /**
- * One run of the 15-minute check. Called by `/api/cron/live-feeds` only.
+ * One run of the hourly check. Called by `/api/cron/live-feeds` only.
  *
  *  1. CLAIM the run with one atomic UPDATE, so the two Vercel projects firing
  *     in the same minute, or a stranger's GET, make one run per `RUN_GAP`.
@@ -318,6 +370,8 @@ interface Row {
 export async function runLiveFeedsCheck(now = Date.now()): Promise<LiveFeedsRun> {
   const pool = communityPool();
   if (!pool) return { status: 'off' };
+  // Taken here, inside the cron's request: the runtime context belongs to it.
+  const rt = vercelRuntime(true);
   const claimRun = () => pool.query(
     `update live_feeds_runs set last_run = now()
       where id = 1 and last_run < now() - interval '${RUN_GAP}'
@@ -366,6 +420,15 @@ export async function runLiveFeedsCheck(now = Date.now()): Promise<LiveFeedsRun>
     if (!gone) continue;
     const del = await pool.query(`delete from live_feeds where feed_id = $1 and source <> 'hand'`, [r.feed_id]);
     expired += del.rowCount ?? 0;
+  }
+
+  // The page's copy of the list, written while this run still keeps the compute
+  // awake, so the route reads it without waking the database (`KNOWN_SHARED_KEY`).
+  // A failed write costs the page one database read, nothing else.
+  try {
+    await rt.write(KNOWN_SHARED_KEY, await queryList(pool), KNOWN_SHARED_TTL_S);
+  } catch (e) {
+    console.warn('[live-feeds] shared copy not written:', e instanceof Error ? e.message : 'error');
   }
 
   const count = await pool.query<{ n: string; readable: string }>(

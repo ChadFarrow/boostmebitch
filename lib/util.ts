@@ -2576,7 +2576,7 @@ export function liveFeedExpired(
 /**
  * Which known-live feeds `/api/live-shows` reads on top of its other sources.
  *
- * The list is what the 15-minute check (lib/live-feeds.ts) found carrying a
+ * The list is what the hourly check (lib/live-feeds.ts) found carrying a
  * live or pending item. It names feeds, never rows: each one is read from its
  * own RSS like every other source, so a payee and an on-air flag always come
  * from the publisher's feed of this minute, not a stored copy. Stations are not

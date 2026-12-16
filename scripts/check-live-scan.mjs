@@ -2,7 +2,7 @@
 // (lib/capped-body.ts) and `liveReadDocument` (lib/feed-xml.ts), the two halves
 // `readLiveFeedBody` in lib/pi.ts composes for `/api/live-shows`,
 // `/api/live-status`, `/api/live-value`, the show page's live items and the
-// 15-minute known-live check.
+// hourly known-live check.
 //
 // THE FAILURE THIS IS WRITTEN AGAINST. Measured 2026-11-25 on Chad's iPhone:
 // `/live` showed three LIVE cards, all UNCHECKED, two of them "Global Voice

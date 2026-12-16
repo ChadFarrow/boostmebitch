@@ -29,8 +29,11 @@ export interface VercelRuntime {
   /** The stored value, or `null`: nothing stored, too slow, failed, or not on Vercel. */
   read(key: string): Promise<unknown>;
   write(key: string, value: unknown, ttlSeconds: number): Promise<void>;
-  /** Drop every CDN answer sent with this `Vercel-Cache-Tag`. */
-  dropCdn(tag: string): Promise<void>;
+  /**
+   * Drop every CDN answer sent with this `Vercel-Cache-Tag`. `off`: no CDN here (not on
+   * Vercel, or a read-only runtime), so there is nothing to drop; `failed`: the drop threw.
+   */
+  dropCdn(tag: string): Promise<'dropped' | 'off' | 'failed'>;
 }
 
 const hash = (key: string) => createHash('sha256').update(key).digest('hex').slice(0, 32);
@@ -80,11 +83,13 @@ export function vercelRuntime(mayWrite: boolean): VercelRuntime {
       }
     },
     async dropCdn(tag) {
-      if (!purge || !mayWrite) return;
+      if (!purge || !mayWrite) return 'off';
       try {
         await purge.dangerouslyDeleteByTag(tag);
+        return 'dropped';
       } catch (e) {
         warn('CDN drop', e);
+        return 'failed';
       }
     },
   };

@@ -281,7 +281,7 @@ for (const v of PLAN_VECTORS) {
   }
 }
 
-// ── The known-live list (lib/live-feeds.ts): what the 15-minute check keeps ──
+// ── The known-live list (lib/live-feeds.ts): what the hourly check keeps ──
 //
 // Chad, 2026-11-25: "can we check for known rss live shows on a schedule?" — so
 // a show Podcast Index stops listing still reaches every visitor's Upcoming.
