@@ -38,8 +38,14 @@
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { createRelay } from './local-relay.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip04, nip19, nip44 } from 'nostr-tools';
+import { existsSync, readFileSync } from 'node:fs';
 
 const APP = process.env.APP_URL ?? 'http://127.0.0.1:3000';
+// The newest "What's new" entry, marked seen, or its dialog (ui-batch) opens
+// over the page and takes the presses. main has none.
+const WHATS_NEW = new URL('../lib/whats-new.ts', import.meta.url);
+const WHATS_NEW_ID = existsSync(WHATS_NEW) ? (/id: '([^']+)'/.exec(readFileSync(WHATS_NEW, 'utf8'))?.[1] ?? '') : '';
+const SEEN = `if (${JSON.stringify(WHATS_NEW_ID)}) localStorage.setItem('bmb:whats_new', ${JSON.stringify(WHATS_NEW_ID)});`;
 const SHOW = 'fafd2bfc-98ac-5010-9fcb-7403abfd420a'; // Two For Tunestr — value block AND track splits
 const ITEM = 'f7cb78c5-c90b-4ace-a6a3-4b6ef01f9d9b'; // Open Range
 const EPISODE_URL = `${APP}/?podcast=${SHOW}&episode=${encodeURIComponent(ITEM)}`;
@@ -115,7 +121,7 @@ async function press(expr) {
 async function openEpisode(extra = '') {
   await send('Page.navigate', { url: `${APP}/privacy` });
   await until('document.readyState === "complete"');
-  await js(`localStorage.clear(); ${extra}`);
+  await js(`localStorage.clear(); ${SEEN} ${extra}`);
   await send('Page.navigate', { url: EPISODE_URL });
   await until('document.readyState === "complete"');
   return until(`!!document.querySelector('button[aria-label="Boost this episode"]')`, 60000);
@@ -306,7 +312,7 @@ const ZAP_BUTTON = `[...document.querySelectorAll('article')].find((a) => a.inne
 async function openFeed(extra = '') {
   await send('Page.navigate', { url: `${APP}/privacy` });
   await until('document.readyState === "complete"');
-  await js(`localStorage.clear();
+  await js(`localStorage.clear(); ${SEEN}
     localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify([`ws://127.0.0.1:${PORT}`]))});
     localStorage.setItem('bmb:npub', ${JSON.stringify(npub)});
     localStorage.setItem('bmb:signer', 'nip07');

@@ -23,6 +23,11 @@
 //      Nothing is asked of the wallet and no leg reaches the server.
 //   3. A deliberate tap on SEND once it is armed DOES pay, so a dead SEND
 //      fails this script too.
+//   4. BOOST ALL (the album's ⋯ menu), which opens payable with no saved
+//      default at all: a tap on BOOST N TRACKS the moment it exists pays
+//      nothing, and a deliberate tap on it armed pays. The zap dialog's guard
+//      is pinned in `npm run e2e:playlistzap` (its harness signs and serves
+//      LNURL), on the playlist ZAP and a note's ⚡ zap.
 //
 // NOTHING IS PAID OR PUBLISHED. The wallet is a WebLN stand-in whose keysend
 // and sendPayment never answer until the script fails them. `/api/lnurl`,
@@ -117,6 +122,18 @@ const rectOf = async (expr) => {
     return JSON.stringify({ x: r.left, y: r.top, w: r.width, h: r.height, cx: r.left + r.width / 2, cy: r.top + r.height / 2 }); })()`);
   return s ? JSON.parse(s) : null;
 };
+/** The opener's box once it stops moving: the mini bar slides in, and a tap
+ *  aimed at where it was a moment ago misses it. */
+const settled = async (expr) => {
+  let last = null;
+  for (let i = 0; i < 20; i++) {
+    const r = await rectOf(expr);
+    if (r && last && Math.abs(r.x - last.x) < 0.5 && Math.abs(r.y - last.y) < 0.5) return r;
+    last = r;
+    await wait(250);
+  }
+  return last;
+};
 const inside = (p, r) => !!p && !!r && p.cx >= r.x && p.cx <= r.x + r.w && p.cy >= r.y && p.cy <= r.y + r.h;
 const fmt = (r) => r ? `x ${Math.round(r.x)}-${Math.round(r.x + r.w)}, y ${Math.round(r.y)}-${Math.round(r.y + r.h)}` : 'none';
 const tap = (x, y) => send('Input.synthesizeTapGesture', { x, y, duration: 50, tapCount: 1, gestureSourceType: 'touch' });
@@ -151,7 +168,7 @@ async function closeSheet() {
  * landed on the sheet's backdrop and closed it again proves nothing.
  */
 async function secondTap(label, opener, mode) {
-  const o = await rectOf(opener);
+  const o = await settled(opener);
   if (!o) return t.fail(`${label}: the opener is on screen`);
   const before = await money();
   await send('Emulation.setCPUThrottlingRate', { rate: 4 });
@@ -179,7 +196,7 @@ async function secondTap(label, opener, mode) {
 
 /** A deliberate tap once SEND is armed pays: the guard must not kill SEND. */
 async function deliberate(label, opener) {
-  const o = await rectOf(opener);
+  const o = await settled(opener);
   if (!o) return t.fail(`${label}: the opener is on screen`);
   const before = await money();
   await tap(o.cx, o.cy);
@@ -270,6 +287,60 @@ t.ok('the fullscreen player shows its BOOST', await until(`!!(${FULL}) && !docum
 await secondTap('fullscreen', FULL, 'double');
 await secondTap('fullscreen', FULL, 'as-it-appears');
 await deliberate('fullscreen', FULL);
+
+// ---- 3. BOOST ALL: opens payable with no default at all --------------------
+// 100 sats per track, every track. Its pay button renders only once the splits
+// are read, so the guard counts from that button's first frame, and the tap
+// here lands ON it the moment it exists. The opener is a row of the episode
+// page's ⋯ menu (an episode with track splits), so a double tap on the opener
+// is not this sheet's hazard.
+section('BOOST ALL at 390 x 844');
+const PAY_ALL = buttonIn(/^boost \d+ tracks$/i);
+const MORE = `document.querySelector('button[aria-label="More actions"]')`;
+const ALL_ITEM = `[...document.querySelectorAll('[role="menuitem"]')].find((b) => /boost all \\d+ tracks/i.test(b.textContent))`;
+async function openMenu() {
+  await js(`(${MORE})?.click()`);
+  return until(`!!(${ALL_ITEM})`, 10000);
+}
+await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
+await load(EPISODE_URL);
+t.ok('the episode offers ⋯ More actions', await until(`!!(${MORE})`, 60000));
+t.ok('the ⋯ menu offers BOOST ALL', await openMenu());
+{
+  const before = await money();
+  const item = await settled(ALL_ITEM);
+  if (!item) throw new Error('BOOST ALL: the ⋯ menu row is not on screen');
+  await send('Emulation.setCPUThrottlingRate', { rate: 4 });
+  await tap(item.cx, item.cy);
+  // The tap on BOOST N TRACKS as soon as it is in the DOM.
+  const appeared = await until(`!!(${PAY_ALL})`, 60000, 5);
+  const at = await rectOf(PAY_ALL);
+  if (at) await tap(at.cx, at.cy);
+  await send('Emulation.setCPUThrottlingRate', { rate: 1 });
+  await wait(1500);
+  const after = await money();
+  t.ok(`BOOST ALL, a tap on BOOST N TRACKS as it appears: the sheet is open and NOTHING was paid (button ${fmt(at)})`,
+    appeared && !!(await js(`!!(${DIALOG})`)) && after.asked === before.asked && after.server === before.server,
+    JSON.stringify({ appeared, before, after, server: blocked.slice(before.server) }));
+  t.ok('BOOST ALL: closes', await closeSheet());
+}
+{
+  t.ok('the ⋯ menu offers BOOST ALL again', await openMenu());
+  const before = await money();
+  await js(`(${ALL_ITEM})?.click()`);
+  t.ok('BOOST ALL: BOOST N TRACKS arms', await until(`!!(${PAY_ALL}) && !(${PAY_ALL}).disabled`, 60000));
+  await wait(150);
+  const s = await rectOf(PAY_ALL);
+  await tap(s.cx, s.cy);
+  let paid = false;
+  for (let i = 0; i < 80 && !paid; i++) {
+    const now = await money();
+    paid = now.asked > before.asked || now.server > before.server;
+    if (!paid) await wait(250);
+  }
+  t.ok('BOOST ALL: a deliberate tap on the armed button pays', paid);
+  await closeSheet();
+}
 
 section('Page health');
 t.equal('no page exceptions', exceptions, []);

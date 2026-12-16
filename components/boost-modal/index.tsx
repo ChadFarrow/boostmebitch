@@ -236,8 +236,9 @@ export function BoostModal(props: Props) {
   const [name, setName] = useState('');
   const setWalletOpen = useApp((s) => s.setWalletOpen);
   const [rail, setRail] = useState<Rail | null>(null);
-  // ONE balance read for the whole modal, feeding both the footer balance and
-  // the relay notice under the picker — see <BoostModalBalance>.
+  // ONE balance read for the whole modal, feeding both the balance on the
+  // "Amount to send" line and the relay notice under the picker — see
+  // <BoostModalBalance>.
   const wallet = useWalletBalance(rail);
 
   // Sparse while a send is in flight — legs settle biggest-share-first, not in
@@ -1331,8 +1332,8 @@ export function BoostModal(props: Props) {
             {rail ? '⚡ WALLET' : '⚡ NO WALLET — CONNECT ONE'}
           </button>
           {/* Above the amount deliberately: which wallet pays is the decision
-              the sticky-footer balance is reporting on, so it has to be
-              answerable before the user reads that number. */}
+              the balance on the "Amount to send" line reports on, so it has
+              to be answerable before the user reads that number. */}
           <RailPicker rail={rail} onChange={setRail} />
           {/* Not while legs are moving: the per-leg results are the answer
               then. After a failed send it stays, because a Retry is the next
@@ -1342,7 +1343,21 @@ export function BoostModal(props: Props) {
               are derived from `sats` at render time, while go() pays from the
               closure it captured at the tap — so an edit mid-send repaints the
               rows with figures that differ from the sats going out. */}
-          <AmountInput sats={sats} onChange={setSats} disabled={running} defaultKind="boost" />
+          {/* The balance sits on the field's label line, at the right, in ONE
+              place that never moves (Chad, 2026-12-16: "Could we move the
+              balance somewhere else so it doesn't need to be moved? The amount
+              is important to see so you know how much you have when sending a
+              boost"; "what if we move the balance next to 'amount to send'").
+              It used to share the footer with CANCEL and SEND and had to move
+              aside for them; the footer is buttons only now. Not in the
+              header: the header scrolls away with the sheet. */}
+          <AmountInput
+            sats={sats}
+            onChange={setSats}
+            disabled={running}
+            defaultKind="boost"
+            aside={!paymentDone && rail ? <BoostModalBalance amountSats={sats} wallet={wallet} /> : null}
+          />
           <MessageInput
             value={msg}
             onChange={setMsg}
@@ -1475,34 +1490,23 @@ export function BoostModal(props: Props) {
           <PublishStatus state={pubState} />
         </div>
 
-        {/* `flex-wrap` on BOTH rows, `ml-auto` on the right one, `whitespace-nowrap`
-            on every button. The press turns one CANCEL into HIDE + CANCEL, and a
-            row that could neither wrap nor shrink pushed ⚡ SENDING off the
-            sheet at every phone width (Chad, iPhone, 2026-12-15) — the label is
-            not the cause: "sending…" is SHORTER than "Send 100 sat". Now the
-            right group drops to a second line, still at the right; at 320 px a
-            label used to break over three lines instead. Pinned by
-            `npm run e2e:boostfooter`, every footer state at 320–430 px.
+        {/* BUTTONS ONLY: CANCEL and SEND, and HIDE while the legs go out. The
+            balance and the "min N sats" chip used to sit here too and kept
+            pushing the row onto two lines on a phone (Chad, iPhone, beta,
+            2026-12-16: "The cancel, your sat balance, and the boost button
+            are all on different lines now"). The balance is on the "Amount to
+            send" line now, and the minimum is the field's own hint, in colour
+            while the amount is under it.
 
-            The wrap is the FALLBACK, not the idle layout. CANCEL, the balance
-            and ⚡ SEND 100 SAT missed one line by about 5 px on Chad's 393 px
-            iPhone, so the idle footer broke in two (Chad, beta, 2026-12-16:
-            "The cancel, your sat balance, and the boost button are all on
-            different lines now"; "Still not a fan of the cancel and boost
-            button lay out"). Below `sm:` the buttons are `btn-compact` and
-            the gaps `gap-2`, which gives back about 34 px.
-
-            And the BALANCE is what yields, never SEND. The right group takes
-            the rest of the row (`basis-0 grow`: it drops to a line of its own
-            only when even SEND alone does not fit beside CANCEL), and inside it
-            `flex-row-reverse flex-wrap-reverse` keeps SEND at the right and
-            puts what does not fit beside it ON A LINE ABOVE it. At 390 px a
-            7-digit balance, or ⚡ SEND 10000 SAT, did not fit and dropped the
-            whole group under CANCEL, the layout Chad turned down. `order-*`
-            puts them back in reading order on screen; the DOM keeps the
-            balance first for a screen reader. Outer `items-end`: when the
-            balance sits above SEND, CANCEL lines up with SEND, not between. */}
-        <div className="flex flex-wrap justify-between items-end gap-2 sm:gap-3 p-5 border-t border-bone/15 sticky bottom-0 bg-ink">
+            `flex-wrap` and `ml-auto` on the right group, `whitespace-nowrap`
+            on every button: the press turns one CANCEL into HIDE + CANCEL, and
+            a row that could neither wrap nor shrink pushed ⚡ SENDING off the
+            sheet (Chad, iPhone, 2026-12-15). Below `sm:` the buttons are
+            `btn-compact` and the gaps `gap-2`, so HIDE + CANCEL + SENDING…
+            fit one line from 360 px; at 320 SENDING drops to a second line,
+            still at the right. Pinned by `npm run e2e:boostfooter`, every
+            footer state at 320–430 px. */}
+        <div className="flex flex-wrap items-center gap-2 sm:gap-3 p-5 border-t border-bone/15 sticky bottom-0 bg-ink">
           {/* While the legs go out, two controls with two meanings. "Cancel"
               alone used to close the panel and let every leg go out behind it
               — the word promised a stop the button never made (Chad,
@@ -1520,15 +1524,7 @@ export function BoostModal(props: Props) {
           ) : (
             <button onClick={onClose} className="btn-ghost btn-compact whitespace-nowrap">{paymentDone ? 'Close' : 'Cancel'}</button>
           )}
-          <div className="basis-0 grow flex flex-row-reverse flex-wrap-reverse items-center gap-2 sm:gap-3">
-            {/* `empty:hidden`: the balance renders nothing until the wallet
-                answers, and an empty item would still take a gap. */}
-            {!paymentDone && rail && (
-              <span className="order-3 flex empty:hidden"><BoostModalBalance amountSats={sats} wallet={wallet} /></span>
-            )}
-            {!paymentDone && sats < MIN_BOOST_SATS && (
-              <span className="order-2 text-[11px] text-muted whitespace-nowrap">min {MIN_BOOST_SATS} sats</span>
-            )}
+          <div className="ml-auto flex items-center gap-2 sm:gap-3">
             {!paymentDone && (
               <button
                 onClick={go}
@@ -1543,7 +1539,7 @@ export function BoostModal(props: Props) {
                 // sheet first paints, a tap here is the same finger that opened
                 // it, not a decision to pay (lib/use-pay-arm.ts).
                 disabled={!sendArm.armed || running || !rail || sats < MIN_BOOST_SATS || resolvingSplit || nothingPayable || msgTooLong}
-                className="order-1 btn-bolt btn-compact whitespace-nowrap disabled:opacity-40"
+                className="btn-bolt btn-compact whitespace-nowrap disabled:opacity-40"
               >
                 <BoltIcon />
                 {running ? 'sending…' : `Send ${sats} sat`}
@@ -1553,7 +1549,7 @@ export function BoostModal(props: Props) {
               <button
                 onClick={retryFailed}
                 disabled={running || !rail}
-                className="order-1 btn-bolt btn-compact whitespace-nowrap disabled:opacity-40"
+                className="btn-bolt btn-compact whitespace-nowrap disabled:opacity-40"
               >
                 <BoltIcon />
                 {running ? 'retrying…' : `Retry ${retryCount} unsent`}
