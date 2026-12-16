@@ -9,8 +9,9 @@
 // HOW THE PAGE READS IT WITHOUT WAKING THE DATABASE. The list changes only when the
 // check runs, so the check writes it into the Vercel Runtime Cache, shared by every
 // instance of the project in a region (`KNOWN_SHARED_KEY`, `KNOWN_SHARED_TTL_S`), and
-// the route reads that copy. The database is read only when no copy is there: the
-// other project (whose cron lost the claim), another region, or a copy that expired.
+// the route reads that copy. Both projects' crons write it (the one that loses the
+// run's claim writes while the winner keeps the compute awake), so the database is
+// read only when no copy is there: another region, a failed write, an expired copy.
 //
 // WHY IT EXISTS. Chad, 2026-11-25: "can we check for known rss live shows on a
 // schedule?" `/api/live-shows` finds a schedule only in a feed something told it
@@ -283,6 +284,15 @@ async function readListShared(pool: Pool, rt: VercelRuntime): Promise<ListAnswer
   return v;
 }
 
+/** The cron's write of the shared copy. Never throws: a failure costs the page one database read. */
+async function writeSharedCopy(pool: Pool, rt: VercelRuntime): Promise<void> {
+  try {
+    await rt.write(KNOWN_SHARED_KEY, await queryList(pool), KNOWN_SHARED_TTL_S);
+  } catch (e) {
+    console.warn('[live-feeds] shared copy not written:', e instanceof Error ? e.message : 'error');
+  }
+}
+
 /**
  * The feeds on the list that the route may read: stations, and feeds whose last
  * check found a live or pending item, less those that failed their last reads.
@@ -385,7 +395,14 @@ export async function runLiveFeedsCheck(now = Date.now()): Promise<LiveFeedsRun>
     await ensureLiveFeedsSchema(pool);
     claim = await claimRun();
   }
-  if (!claim.rowCount) return { status: 'too-soon' };
+  if (!claim.rowCount) {
+    // The other project's cron won this minute's claim, and its run keeps the compute
+    // awake right now. Refresh THIS project's copy of the list while that costs no wake
+    // (the Runtime Cache is per project). It may be the list from before that run: an
+    // hour old at most, and the list is an accelerator, never an authority.
+    await writeSharedCopy(pool, rt);
+    return { status: 'too-soon' };
+  }
 
   for (const f of HAND_LIVE_FEEDS) {
     await pool.query(
@@ -425,11 +442,7 @@ export async function runLiveFeedsCheck(now = Date.now()): Promise<LiveFeedsRun>
   // The page's copy of the list, written while this run still keeps the compute
   // awake, so the route reads it without waking the database (`KNOWN_SHARED_KEY`).
   // A failed write costs the page one database read, nothing else.
-  try {
-    await rt.write(KNOWN_SHARED_KEY, await queryList(pool), KNOWN_SHARED_TTL_S);
-  } catch (e) {
-    console.warn('[live-feeds] shared copy not written:', e instanceof Error ? e.message : 'error');
-  }
+  await writeSharedCopy(pool, rt);
 
   const count = await pool.query<{ n: string; readable: string }>(
     `select count(*) as n,
