@@ -441,7 +441,9 @@ function StreamReceiptsSwitches({ recheck, tone = 'bolt' }: StreamReceiptsProps)
  *
  * The rate field stays live while the switch is off, on purpose: that is what
  * makes "turning it off didn't lose my number" visible, and it lets a user set
- * a rate before committing to it.
+ * a rate before committing to it. The one exception is a show that FOLLOWS the
+ * default: there the number and unit are the default's, read-only, and store
+ * nothing; the switch gives the show its own setting.
  */
 export function StreamRate({
   podcast,
