@@ -8,65 +8,19 @@ import { useEffect, useState } from 'react';
 import dynamic from 'next/dynamic';
 import type { FeedNpub, Podcast } from '@/lib/types';
 import { useApp } from '@/lib/store';
-import { fetchProfileDetailed, receiptRefUrls } from '@/lib/nostr';
+import { receiptRefUrls } from '@/lib/nostr';
 import { noteBrandFor } from '@/lib/brand';
 import { COMMUNITY_FEED_ORIGIN } from '@/lib/curated-playlists';
 import { useGuestKey } from '@/lib/community/use-guest-key';
 import { storage } from '@/lib/storage';
-import type { ProfileMetadata } from '@/lib/nostr/profile-metadata';
 import { BoltIcon } from '../icons';
 import { ZapTilePending } from './zap-tile-pending';
+// The maker's kind:0 read, shared with the clip page's ZAP (one copy).
+import { hintOf, readMaker, type MakerHint, type MakerRead } from './maker-read';
 
 // DEFERRED, as `<BoostModal>` is in episode-list.tsx: most readers never open
 // it, and it pulls in the payment rails.
 const ZapDialog = dynamic(() => import('../zap-dialog').then((m) => m.ZapDialog), { ssr: false });
-
-type MakerRead =
-  | { state: 'reading' }
-  /** The kind:0 names a Lightning address. */
-  | { state: 'found'; name?: string; lud16?: string; lud06?: string }
-  /** The relays answered, and the newest kind:0 (if any) names no address. */
-  | { state: 'none'; name?: string }
-  /** Nothing to believe: no profile in hand and the read was degraded. */
-  | { state: 'unread' };
-
-/**
- * A HINT that the maker can be zapped: the name and whether a Lightning address
- * is there. It LIGHTS the tile and nothing more — it never names the payee. The
- * device's cached kind:0 gives one at once; else the first kind:0 a relay sends.
- * Measured on beta 2026-11-25: purplepag.es answered at 1.0 s and 2.9 s, while
- * the settled read waited on relays that never connected (damus, nos.lol) or
- * never answered (primal) until 2.6 s and 4.5 s — on a desktop line; a phone
- * waits longer (Chad: "It just takes a minute to light up").
- */
-type MakerHint = { name?: string; zappable: boolean };
-
-function hintOf(p: ProfileMetadata | null | undefined): MakerHint | null {
-  if (!p) return null;
-  return {
-    name: p.display_name?.trim() || p.name?.trim() || undefined,
-    zappable: !!(p.lud16?.trim() || p.lud06?.trim()),
-  };
-}
-
-async function readMaker(pubkey: string, onHint?: (h: MakerHint) => void): Promise<MakerRead> {
-  try {
-    // `fetchProfileDetailed`, never `fetchProfile`: "this maker has no address"
-    // is a claim on screen, and a bare null is also what a dead relay set gives.
-    const { profile, trustworthy } = await fetchProfileDetailed(
-      pubkey,
-      undefined,
-      onHint ? (p) => { const h = hintOf(p); if (h) onHint(h); } : undefined,
-    );
-    const name = profile?.display_name?.trim() || profile?.name?.trim() || undefined;
-    const lud16 = profile?.lud16?.trim() || undefined;
-    const lud06 = profile?.lud06?.trim() || undefined;
-    if (lud16 || lud06) return { state: 'found', name, lud16, lud06 };
-    return trustworthy ? { state: 'none', name } : { state: 'unread' };
-  } catch {
-    return { state: 'unread' };
-  }
-}
 
 export function MakerZap({ podcast, maker }: { podcast: Podcast; maker: FeedNpub }) {
   const identity = useApp((s) => s.identity);

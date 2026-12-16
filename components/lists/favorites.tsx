@@ -233,7 +233,7 @@ function PagedList<T>({
  */
 function CarriedNote() {
   return (
-    <div className="text-[10px] font-mono uppercase tracking-wider text-muted/70">
+    <div className="text-[11px] font-mono uppercase tracking-wider text-muted/70">
       saved in another app
     </div>
   );
