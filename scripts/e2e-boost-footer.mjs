@@ -12,17 +12,31 @@
 // nor shrink, so the extra button pushed SEND past the edge. A test that only
 // swaps the label passes on the broken footer.
 //
-// WHAT IT PINS, at 320, 360, 390 and 430 wide (mobile: true), with a balance
-// of 123,456,789 sats:
-//   - idle: CANCEL + balance + SEND 100 SAT, SEND 100000 SAT, and "min N sats";
-//   - running: HIDE + CANCEL + balance + SENDING…;
-//   - stopping: HIDE + CANCELLING… + balance + SENDING…;
-//   - done with unsent legs: CLOSE + RETRY N UNSENT;
-//   - retrying: HIDE + CANCEL + RETRYING….
-// In each: no element of the sheet scrolls sideways, the page does not either,
-// every footer control lies inside the footer and the screen, is at least
-// 24×24 (WCAG 2.5.8), and its label sits on ONE line.
+// THE BALANCE HAS ONE FIXED PLACE (Chad, iPhone, beta, 2026-12-16). It shared
+// the footer with CANCEL and SEND, and the row broke in two ("The cancel, your
+// sat balance, and the boost button are all on different lines now"); making
+// it yield to SEND was turned down too ("Could we move the balance somewhere
+// else so it doesn't need to be moved?"; "what if we move the balance next to
+// 'amount to send' … above the box where you enter the amount"). So it is on
+// the field's label line, and the footer is buttons only.
 //
+// WHAT IT PINS, at 320, 360, 390, 414 and 430 wide (mobile: true):
+//   - every footer state: idle under the minimum, idle at SEND 100000 and 100
+//     SAT, running (HIDE + CANCEL + SENDING…), stopping (HIDE + CANCELLING…),
+//     done with unsent legs (CLOSE + RETRY N UNSENT), retrying. In each: no
+//     element of the sheet scrolls sideways, the page does not either, every
+//     footer control lies inside the footer and the screen, is at least 24×24
+//     (WCAG 2.5.8), its label sits on ONE line, and the footer holds BUTTONS
+//     ONLY — no balance, no "min N sats" (the field's hint says the minimum,
+//     in colour while the amount is under it);
+//   - the sheet opened again with a balance of 13,784, 1,319,800 and
+//     123,456,789 sats (WebLN reads none before its first press, so the first
+//     open has none): the balance is on the "Amount to send" line and nowhere
+//     in the footer, on one line inside the sheet, BESIDE the label from 360
+//     px; the field is where it was with NO balance (the balance arrives after
+//     the wallet answers, and the field must not move under a finger), also
+//     at SEND 100000 SAT and while sending; and from 360 px CANCEL and SEND
+//     share one line, at SEND 100 and 100000 SAT.
 // NOTHING IS PAID OR PUBLISHED. The wallet is a WebLN stand-in whose keysend
 // NEVER ANSWERS until the script rejects it with "WebLN provider not found"
 // (a cause `explainPaymentError` proves sent nothing, so RETRY is offered).
@@ -43,7 +57,11 @@ const APP = process.env.APP_URL ?? 'http://127.0.0.1:3000';
 const SHOW = 'fafd2bfc-98ac-5010-9fcb-7403abfd420a'; // Two For Tunestr — node payees only
 const ITEM = 'f7cb78c5-c90b-4ace-a6a3-4b6ef01f9d9b'; // Open Range
 const EPISODE_URL = `${APP}/?podcast=${SHOW}&episode=${encodeURIComponent(ITEM)}`;
-const SIZES = [[320, 568], [360, 740], [390, 844], [430, 932]];
+const SIZES = [[320, 568], [360, 740], [390, 844], [414, 896], [430, 932]];
+// From this width CANCEL and the widest SEND (100000 sats) share one line, and
+// the balance sits BESIDE the "Amount to send" label even at 123,456,789. At
+// 320 the row and the label line may wrap; only the on-screen checks apply.
+const ONE_LINE_FROM = 360;
 // The newest "What's new" entry, marked seen, or its dialog (ui-batch) opens
 // over the page and takes the [role="dialog"] this script reads. main has none.
 const WHATS_NEW = new URL('../lib/whats-new.ts', import.meta.url);
@@ -92,7 +110,7 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
     enable: async () => {},
     isEnabled: async () => true,
     getInfo: async () => ({ node: { alias: 'e2e' }, methods: ['getInfo', 'getBalance', 'keysend'] }),
-    getBalance: async () => ({ balance: 123456789 }),
+    getBalance: async () => ({ balance: window.__balance ?? 123456789 }),
     keysend: () => { window.__asked++; return new Promise((_, reject) => window.__pending.push(reject)); },
     sendPayment: async () => { throw new Error('WebLN provider not found'); },
     makeInvoice: async () => { throw new Error('WebLN provider not found'); },
@@ -107,6 +125,11 @@ const buttonIn = (re) =>
 // The sticky row that holds CANCEL / HIDE / CLOSE. Not the first sticky
 // bottom-0 box: on ui-batch the sheet's "MORE ▾" cue is one too.
 const FOOTER = `[...(${DIALOG}?.querySelectorAll('div') ?? [])].find((d) => d.classList.contains('sticky') && d.classList.contains('bottom-0') && d.querySelector(':scope > button.btn-ghost, :scope > div > button.btn-ghost'))`;
+
+// The field's label line (`<AmountInput>`'s first row) and the balance on it.
+const AMOUNT_LINE = `${FIELD}?.previousElementSibling`;
+const BALANCE = `${AMOUNT_LINE}?.querySelector('span.tabular-nums')`;
+const fieldTop = () => js(`(() => { const f = ${FIELD}; return f ? Math.round(f.getBoundingClientRect().top * 10) / 10 : null; })()`);
 
 async function openEpisode() {
   await send('Page.navigate', { url: `${APP}/privacy` });
@@ -171,10 +194,49 @@ async function measure(label, expectText) {
   })()`));
   if (m.missing) return t.fail(`${label}: the sheet and its footer are open`);
   if (expectText) t.ok(`${label}: the footer shows ${expectText}`, new RegExp(expectText, 'i').test(m.text), m.text);
+  const notButtons = m.controls.filter((c) => !c.button);
+  t.ok(`${label}: the footer holds buttons only — no balance, no "min" chip`, notButtons.length === 0 && !/min \d+ sats|⚡\s*[\d,]+/i.test(m.text), JSON.stringify({ text: m.text, notButtons }));
   t.ok(`${label}: nothing scrolls sideways (page ${m.page}, sheet ${m.sheet})`, m.page <= 0 && m.sheet <= 0, m.sheetEl);
   const bad = m.controls.filter((c) => !c.inFooter || !c.onScreen || !c.oneLine || (c.button && (c.w < 24 || c.h < 24)));
   t.ok(`${label}: every footer control is inside the sheet, on one line, 24×24+ [${m.controls.map((c) => c.text).join(' | ')}]`,
     m.controls.length > 0 && bad.length === 0, JSON.stringify({ footerW: m.footerW, bad }));
+}
+
+/** CANCEL and SEND on one line. Asserted from ONE_LINE_FROM; logged below it. */
+async function cancelAndSend(width, label) {
+  const b = JSON.parse(await js(`JSON.stringify((() => {
+    const box = (el) => { if (!el) return null; const r = el.getBoundingClientRect(); return { l: Math.round(r.left), r: Math.round(r.right), cy: Math.round(r.top + r.height / 2) }; };
+    return { cancel: box(${buttonIn(/^cancel$/i)}), send: box(${buttonIn(/^send \d+ sats?$/i)}) };
+  })())`));
+  const together = !!b.cancel && !!b.send && Math.abs(b.cancel.cy - b.send.cy) <= 2 && b.cancel.r < b.send.l;
+  if (width >= ONE_LINE_FROM) t.ok(`${label}: CANCEL and SEND share one line`, together, JSON.stringify(b));
+  else console.log(`         ${label}: ${together ? 'CANCEL and SEND on one line' : 'SEND under CANCEL (allowed below ' + ONE_LINE_FROM + ' px)'} ${JSON.stringify(b)}`);
+}
+
+/** The balance's one place: on the "Amount to send" line, never in the footer,
+ *  on one line inside the sheet, beside the label from ONE_LINE_FROM, and the
+ *  field exactly where it was with no balance at all. */
+async function balancePlace(width, label, digits, top0) {
+  const b = JSON.parse(await js(`JSON.stringify((() => {
+    const d = ${DIALOG}; const bal = ${BALANCE}; const lab = ${AMOUNT_LINE}?.querySelector('label'); const f = ${FIELD};
+    const box = (el) => { if (!el) return null; const r = el.getBoundingClientRect(); return { l: r.left, r: r.right, t: r.top, h: r.height, cy: r.top + r.height / 2 }; };
+    return { dialog: box(d), bal: box(bal), balText: bal?.textContent ?? '', label: box(lab), field: box(f),
+      lh: bal ? parseFloat(getComputedStyle(bal).lineHeight) || 16 : 16, footer: (${FOOTER})?.innerText ?? '' };
+  })())`));
+  const round = (o) => o && Object.fromEntries(Object.entries(o).map(([k, v]) => [k, Math.round(v)]));
+  const shown = { bal: round(b.bal), label: round(b.label), field: round(b.field), top0 };
+  t.ok(`${label}: the balance (${digits}) is on the "Amount to send" line`, b.balText.includes(digits), b.balText);
+  t.ok(`${label}: and nowhere in the footer`, !b.footer.includes(digits), b.footer);
+  t.ok(`${label}: on one line, inside the sheet`, !!b.bal && !!b.dialog && b.bal.h <= b.lh * 1.5
+    && b.bal.l >= b.dialog.l - 0.5 && b.bal.r <= b.dialog.r + 0.5, JSON.stringify(shown));
+  const beside = !!b.bal && !!b.label && Math.abs(b.bal.cy - b.label.cy) <= 3 && b.bal.l >= b.label.r;
+  const still = !!b.field && Math.abs(b.field.t - top0) <= 0.5;
+  if (width >= ONE_LINE_FROM) {
+    t.ok(`${label}: beside the label, at the right`, beside, JSON.stringify(shown));
+    t.ok(`${label}: the field has not moved (top ${shown.field?.t} vs ${top0} with no balance)`, still, JSON.stringify(shown));
+  } else {
+    console.log(`         ${label}: ${beside ? 'beside the label' : 'under the label (allowed below ' + ONE_LINE_FROM + ' px)'}; field ${still ? 'still' : 'moved'} ${JSON.stringify(shown)}`);
+  }
 }
 
 for (const [width, height] of SIZES) {
@@ -182,20 +244,33 @@ for (const [width, height] of SIZES) {
   await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 3, mobile: true });
   t.ok(`${width}px: the episode offers BOOST`, await openEpisode());
   t.ok(`${width}px: the sheet opens`, await openBoost());
-  await until(`/123,456,789/.test(${FOOTER}?.innerText ?? '')`, 15000);
+  // The first open has NO balance: WebLN reads one only after `enable()`,
+  // which the press below makes. Where the field sits now is where it must
+  // stay once a balance arrives.
+  t.ok(`${width}px: the first open shows no balance yet`, !(await js(`!!(${BALANCE})`)));
+  await type('100');
+  const top0 = await fieldTop();
 
   await type('1');
-  await measure(`${width}px idle, under the minimum`, 'min \\d+ sats');
+  await measure(`${width}px idle, under the minimum`, 'cancel.*send 1 sat');
+  t.ok(`${width}px: under the minimum, the field's hint says so in colour`,
+    await js(`!!document.getElementById(${FIELD}?.getAttribute('aria-describedby') ?? '')?.classList.contains('text-nostr')`));
   await type('100000');
   await measure(`${width}px idle, 100000`, 'send 100000 sat');
   await type('100');
   await measure(`${width}px idle, 100`, 'send 100 sat');
+  t.ok(`${width}px: at 100 the hint is plain again`,
+    await js(`!!document.getElementById(${FIELD}?.getAttribute('aria-describedby') ?? '')?.classList.contains('text-muted')`));
 
   await until(`!!(${buttonIn(/^send 100 sats?$/i)}) && !(${buttonIn(/^send 100 sats?$/i)}).disabled`, 20000);
   await press(buttonIn(/^send 100 sats?$/i));
   t.ok(`${width}px: the press goes to the wallet, which holds it`,
     await until(`window.__asked > 0 && /sending/i.test(${FOOTER}?.innerText ?? '')`, 20000));
   await measure(`${width}px running`, 'hide.*cancel.*sending');
+  // The press ran `enable()`, so a balance may arrive now, mid-send.
+  await wait(1500);
+  t.ok(`${width}px running: the field has not moved`, Math.abs((await fieldTop()) - top0) <= 0.5 || width < ONE_LINE_FROM,
+    JSON.stringify({ now: await fieldTop(), top0 }));
 
   await press(buttonIn(/^cancel$/i));
   await until(`/cancelling/i.test(${FOOTER}?.innerText ?? '')`, 5000);
@@ -209,8 +284,53 @@ for (const [width, height] of SIZES) {
   await press(buttonIn(/^retry \d+ unsent$/i));
   await until(`/retrying/i.test(${FOOTER}?.innerText ?? '')`, 20000);
   await measure(`${width}px retrying`, 'hide.*cancel.*retrying');
-  await js('window.__failAll()');
-  await until(`!/retrying/i.test(${FOOTER}?.innerText ?? '')`, 20000);
+  // The retry's legs go out one after another, so fail each one the wallet
+  // is handed until none is left, then CLOSE.
+  for (let i = 0; i < 60 && (await js(`/retrying/i.test(${FOOTER}?.innerText ?? '')`)); i++) {
+    await js('window.__failAll()');
+    await wait(250);
+  }
+  await press(buttonIn(/^close$/i));
+  t.ok(`${width}px: the sheet closes`, await until(`!(${DIALOG})`, 10000));
+
+  // OPENED AGAIN WITH A BALANCE, which is how a phone with a wallet opens the
+  // sheet: a 5-digit one (Chad's 06:25 screenshot had ⚡13,198), a 7-digit
+  // one, and one that never fitted the old footer at all.
+  for (const [balance, digits] of [[13784, '13,784'], [1319800, '1,319,800'], [123456789, '123,456,789']]) {
+    await js(`window.__balance = ${balance}`);
+    t.ok(`${width}px: the sheet opens with a ${digits}-sat balance`, await openBoost());
+    t.ok(`${width}px: the balance arrives on the "Amount to send" line`, await until(`(${BALANCE})?.textContent.includes(${JSON.stringify(digits)})`, 15000));
+    await type('100');
+    await measure(`${width}px idle, ${digits}, 100`, '^cancel.*send 100 sat$');
+    await cancelAndSend(width, `${width}px idle, ${digits}, 100`);
+    await balancePlace(width, `${width}px idle, ${digits}, 100`, digits, top0);
+    await type('100000');
+    await measure(`${width}px idle, ${digits}, 100000`, '^cancel.*send 100000 sat$');
+    await cancelAndSend(width, `${width}px idle, ${digits}, 100000`);
+    await balancePlace(width, `${width}px idle, ${digits}, 100000`, digits, top0);
+    await press(buttonIn(/^cancel$/i));
+    t.ok(`${width}px: the sheet closes`, await until(`!(${DIALOG})`, 10000));
+  }
+
+  // While sending, with the balance showing: still on its line, the field
+  // still where it was.
+  await js('window.__balance = 13784');
+  t.ok(`${width}px: the sheet opens to send with a balance`, await openBoost());
+  await until(`(${BALANCE})?.textContent.includes('13,784')`, 15000);
+  await type('100');
+  await until(`!!(${buttonIn(/^send 100 sats?$/i)}) && !(${buttonIn(/^send 100 sats?$/i)}).disabled`, 20000);
+  await press(buttonIn(/^send 100 sats?$/i));
+  await until(`/sending/i.test(${FOOTER}?.innerText ?? '')`, 20000);
+  await measure(`${width}px running, with a balance`, '^hide.*cancel.*sending');
+  await balancePlace(width, `${width}px running, 13,784`, '13,784', top0);
+  await press(buttonIn(/^cancel$/i));
+  for (let i = 0; i < 60 && (await js(`!!(${DIALOG}) && !${buttonIn(/^close$/i)}`)); i++) {
+    await js('window.__failAll()');
+    await wait(250);
+  }
+  await press(buttonIn(/^close$/i));
+  await until(`!(${DIALOG})`, 10000);
+  await js('delete window.__balance');
 }
 await send('Emulation.clearDeviceMetricsOverride');
 

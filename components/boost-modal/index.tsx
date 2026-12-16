@@ -1,5 +1,6 @@
 'use client';
 import { useWalletChange } from '@/lib/use-wallet-change';
+import { usePayArm } from '@/lib/use-pay-arm';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ModalShell } from '../modal-shell';
 import type { Episode, Podcast, Boostagram, StoredBoost, ValueBlock, ValueRecipient, ValueTimeSplit } from '@/lib/types';
@@ -206,6 +207,13 @@ export function BoostModal(props: Props) {
   // the owner's choice for a boost nobody has set (dd98f78), so a default is
   // opt-in and this surface's own — never boost-all's per-track number.
   const [sats, setSats] = useState(() => readAmountDefault('boost') ?? 0);
+  // SEND is disarmed for PAY_ARM_MS after the sheet first paints. With a
+  // saved default and a wallet, SEND is live the moment the sheet opens, and on
+  // a phone it can sit exactly where the BOOST that opened it was (a track
+  // row's, the fullscreen player's): the next tap of the same finger paid
+  // (Chad, iPhone, 2026-12-16). Checked twice — `disabled` on the button and
+  // `allows(event)` in `go()` — see lib/use-pay-arm.ts.
+  const sendArm = usePayArm();
   const [msg, setMsg] = useState('');
   // People the sender @mentioned. Kept beside `msg` rather than inside it: the
   // text carries a readable "@alice" and this carries the identity, because the
@@ -228,8 +236,9 @@ export function BoostModal(props: Props) {
   const [name, setName] = useState('');
   const setWalletOpen = useApp((s) => s.setWalletOpen);
   const [rail, setRail] = useState<Rail | null>(null);
-  // ONE balance read for the whole modal, feeding both the footer balance and
-  // the relay notice under the picker — see <BoostModalBalance>.
+  // ONE balance read for the whole modal, feeding both the balance on the
+  // "Amount to send" line and the relay notice under the picker — see
+  // <BoostModalBalance>.
   const wallet = useWalletBalance(rail);
 
   // Sparse while a send is in flight — legs settle biggest-share-first, not in
@@ -780,7 +789,11 @@ export function BoostModal(props: Props) {
     }
   }
 
-  async function go() {
+  async function go(press?: { timeStamp?: number }) {
+    // A tap made before SEND armed — a double tap, or the second tap of the
+    // finger that opened the sheet — pays nothing, even if it is dispatched
+    // after the button re-enabled (lib/use-pay-arm.ts).
+    if (!sendArm.allows(press)) return;
     if (!rail) return;
     // Unlock the success sound NOW, inside the tap — the actual play() fires
     // after the async payment, past the gesture's activation window on mobile.
@@ -1319,8 +1332,8 @@ export function BoostModal(props: Props) {
             {rail ? '⚡ WALLET' : '⚡ NO WALLET — CONNECT ONE'}
           </button>
           {/* Above the amount deliberately: which wallet pays is the decision
-              the sticky-footer balance is reporting on, so it has to be
-              answerable before the user reads that number. */}
+              the balance on the "Amount to send" line reports on, so it has
+              to be answerable before the user reads that number. */}
           <RailPicker rail={rail} onChange={setRail} />
           {/* Not while legs are moving: the per-leg results are the answer
               then. After a failed send it stays, because a Retry is the next
@@ -1330,7 +1343,21 @@ export function BoostModal(props: Props) {
               are derived from `sats` at render time, while go() pays from the
               closure it captured at the tap — so an edit mid-send repaints the
               rows with figures that differ from the sats going out. */}
-          <AmountInput sats={sats} onChange={setSats} disabled={running} defaultKind="boost" />
+          {/* The balance sits on the field's label line, at the right, in ONE
+              place that never moves (Chad, 2026-12-16: "Could we move the
+              balance somewhere else so it doesn't need to be moved? The amount
+              is important to see so you know how much you have when sending a
+              boost"; "what if we move the balance next to 'amount to send'").
+              It used to share the footer with CANCEL and SEND and had to move
+              aside for them; the footer is buttons only now. Not in the
+              header: the header scrolls away with the sheet. */}
+          <AmountInput
+            sats={sats}
+            onChange={setSats}
+            disabled={running}
+            defaultKind="boost"
+            aside={!paymentDone && rail ? <BoostModalBalance amountSats={sats} wallet={wallet} /> : null}
+          />
           <MessageInput
             value={msg}
             onChange={setMsg}
@@ -1463,15 +1490,23 @@ export function BoostModal(props: Props) {
           <PublishStatus state={pubState} />
         </div>
 
-        {/* `flex-wrap` on BOTH rows, `ml-auto` on the right one, `whitespace-nowrap`
-            on every button. The press turns one CANCEL into HIDE + CANCEL, and a
-            row that could neither wrap nor shrink pushed ⚡ SENDING off the
-            sheet at every phone width (Chad, iPhone, 2026-12-15) — the label is
-            not the cause: "sending…" is SHORTER than "Send 100 sat". Now the
-            right group drops to a second line, still at the right; at 320 px a
-            label used to break over three lines instead. Pinned by
-            `npm run e2e:boostfooter`, every footer state at 320–430 px. */}
-        <div className="flex flex-wrap justify-between items-center gap-3 p-5 border-t border-bone/15 sticky bottom-0 bg-ink">
+        {/* BUTTONS ONLY: CANCEL and SEND, and HIDE while the legs go out. The
+            balance and the "min N sats" chip used to sit here too and kept
+            pushing the row onto two lines on a phone (Chad, iPhone, beta,
+            2026-12-16: "The cancel, your sat balance, and the boost button
+            are all on different lines now"). The balance is on the "Amount to
+            send" line now, and the minimum is the field's own hint, in colour
+            while the amount is under it.
+
+            `flex-wrap` and `ml-auto` on the right group, `whitespace-nowrap`
+            on every button: the press turns one CANCEL into HIDE + CANCEL, and
+            a row that could neither wrap nor shrink pushed ⚡ SENDING off the
+            sheet (Chad, iPhone, 2026-12-15). Below `sm:` the buttons are
+            `btn-compact` and the gaps `gap-2`, so HIDE + CANCEL + SENDING…
+            fit one line from 360 px; at 320 SENDING drops to a second line,
+            still at the right. Pinned by `npm run e2e:boostfooter`, every
+            footer state at 320–430 px. */}
+        <div className="flex flex-wrap items-center gap-2 sm:gap-3 p-5 border-t border-bone/15 sticky bottom-0 bg-ink">
           {/* While the legs go out, two controls with two meanings. "Cancel"
               alone used to close the panel and let every leg go out behind it
               — the word promised a stop the button never made (Chad,
@@ -1480,20 +1515,16 @@ export function BoostModal(props: Props) {
               can call back a leg the wallet already has, and the line under
               them says so. */}
           {running ? (
-            <div className="flex items-center gap-3">
-              <button onClick={onClose} className="btn-ghost whitespace-nowrap">Hide</button>
-              <button onClick={cancelSend} disabled={stopping} className="btn-ghost whitespace-nowrap disabled:opacity-40">
+            <div className="flex items-center gap-2 sm:gap-3">
+              <button onClick={onClose} className="btn-ghost btn-compact whitespace-nowrap">Hide</button>
+              <button onClick={cancelSend} disabled={stopping} className="btn-ghost btn-compact whitespace-nowrap disabled:opacity-40">
                 {stopping ? 'Cancelling…' : 'Cancel'}
               </button>
             </div>
           ) : (
-            <button onClick={onClose} className="btn-ghost whitespace-nowrap">{paymentDone ? 'Close' : 'Cancel'}</button>
+            <button onClick={onClose} className="btn-ghost btn-compact whitespace-nowrap">{paymentDone ? 'Close' : 'Cancel'}</button>
           )}
-          <div className="ml-auto flex flex-wrap justify-end items-center gap-3">
-            {!paymentDone && rail && <BoostModalBalance amountSats={sats} wallet={wallet} />}
-            {!paymentDone && sats < MIN_BOOST_SATS && (
-              <span className="text-[11px] text-muted whitespace-nowrap">min {MIN_BOOST_SATS} sats</span>
-            )}
+          <div className="ml-auto flex items-center gap-2 sm:gap-3">
             {!paymentDone && (
               <button
                 onClick={go}
@@ -1504,8 +1535,11 @@ export function BoostModal(props: Props) {
                 // `nothingPayable` is its own gate: the amount clears the
                 // minimum and a rail is connected, so every other condition
                 // here reads as ready while there is nobody the block can pay.
-                disabled={running || !rail || sats < MIN_BOOST_SATS || resolvingSplit || nothingPayable || msgTooLong}
-                className="btn-bolt whitespace-nowrap disabled:opacity-40"
+                // `!sendArm.armed` is the tap guard: for PAY_ARM_MS after the
+                // sheet first paints, a tap here is the same finger that opened
+                // it, not a decision to pay (lib/use-pay-arm.ts).
+                disabled={!sendArm.armed || running || !rail || sats < MIN_BOOST_SATS || resolvingSplit || nothingPayable || msgTooLong}
+                className="btn-bolt btn-compact whitespace-nowrap disabled:opacity-40"
               >
                 <BoltIcon />
                 {running ? 'sending…' : `Send ${sats} sat`}
@@ -1515,7 +1549,7 @@ export function BoostModal(props: Props) {
               <button
                 onClick={retryFailed}
                 disabled={running || !rail}
-                className="btn-bolt whitespace-nowrap disabled:opacity-40"
+                className="btn-bolt btn-compact whitespace-nowrap disabled:opacity-40"
               >
                 <BoltIcon />
                 {running ? 'retrying…' : `Retry ${retryCount} unsent`}

@@ -31,6 +31,7 @@ import { RailPicker, availableRails } from './rail-picker';
 import { DroppedPayees } from './boost-modal/dropped-payees';
 import { BoostModalBalance, WalletRelayNotice, useWalletBalance } from './wallet-balance';
 import { LegStatusGlyph } from './leg-status-glyph';
+import { usePayArm, PAY_ARM_MS } from '@/lib/use-pay-arm';
 
 interface Props {
   podcast: Podcast;
@@ -79,13 +80,21 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
   const msgTooLong = msgOver > 0;
   const [name, setName] = useState('');
   const [rail, setRail] = useState<Rail | null>(null);
-  // ONE balance read for the whole modal, feeding both the footer balance and
+  // ONE balance read for the whole modal, feeding both this footer's balance and
   // the relay notice under the picker — see <BoostModalBalance>.
   const wallet = useWalletBalance(rail);
 
   const [splits, setSplits] = useState<ValueTimeSplit[]>([]);
   const [totalSplits, setTotalSplits] = useState(0);
   const [loadState, setLoadState] = useState<'loading' | 'ready' | 'error'>('loading');
+  // The tap guard of the single sheet (lib/use-pay-arm.ts): BOOST N TRACKS is
+  // off for 0.7 s after it first shows, so a tap that opened the sheet cannot
+  // also pay. This sheet opens payable with no saved default at all (100 sats
+  // per track), and it pays every track. Counted from the BUTTON's first frame,
+  // not the sheet's: it renders only once the splits are read, which can take
+  // longer than the guard, and a button that appeared already armed would take
+  // a tap that was aimed at the sheet's place a moment before.
+  const sendArm = usePayArm(PAY_ARM_MS, loadState === 'ready' && splits.length > 0);
 
   const [running, setRunning] = useState(false);
   const [done, setDone] = useState(false);
@@ -223,7 +232,10 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
     hostRecipients: hostValue?.recipients ?? [],
   })), [splits, sats, hostValue]);
 
-  async function go() {
+  async function go(press?: { timeStamp?: number }) {
+    // A tap inside the guard's window, even one the browser queued past the
+    // button's re-enable, pays nothing (lib/use-pay-arm.ts).
+    if (!sendArm.allows(press)) return;
     if (!rail || !splits.length) return;
     // Unlock the success sound NOW, inside the tap — the actual play() fires
     // after the async per-track payments, past the gesture window on mobile.
@@ -835,7 +847,7 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
                 )}
                 <button
                   onClick={go}
-                  disabled={running || !rail || sats < MIN_BOOST_SATS || splits.length === 0 || msgTooLong}
+                  disabled={!sendArm.armed || running || !rail || sats < MIN_BOOST_SATS || splits.length === 0 || msgTooLong}
                   className="btn-bolt disabled:opacity-40"
                 >
                   <BoltIcon />
