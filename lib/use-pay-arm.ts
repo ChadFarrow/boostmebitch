@@ -19,11 +19,21 @@ import { useCallback, useEffect, useRef, useState } from 'react';
  * this to find SEND. Counted from the sheet's first frame, not from the tap
  * that opened it: the sheet is a `dynamic()` chunk, and on a slow phone the
  * tap and the sheet can be a second apart.
+ *
+ * A HIDDEN PAGE DRAWS NO FRAMES. There a frame-only clock leaves SEND
+ * disabled until the page shows again, or for good in a page that never does
+ * (headless Chrome after a freeze reports `hidden` and runs no rAF at all:
+ * e2e:unconfirmed found it). So a sheet that mounts in a page that is not
+ * `visible` starts the clock at the mount, and the first frame, when it
+ * comes, starts it again. A VISIBLE page never uses the mount time: a main
+ * thread blocked between the mount and the first paint would arm SEND before
+ * the sheet is on screen, which is the bug this stops.
  */
 export const PAY_ARM_MS = 700;
 
 /**
- * `armed` turns true PAY_ARM_MS after the first frame the caller paints in.
+ * `armed` turns true PAY_ARM_MS after the first frame the caller paints in
+ * (or after the mount, in a page that is not visible).
  * Until then the pay button renders `disabled`, so a stray tap is dropped by
  * the browser and the button shows it is not ready yet.
  *
@@ -44,12 +54,19 @@ export function usePayArm(ms: number = PAY_ARM_MS): {
 
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
-    // The frame this callback runs in is the first one that shows the sheet:
-    // its timestamp is the moment a finger could first see SEND.
-    const frame = requestAnimationFrame((ts) => {
-      shownAt.current = ts;
+    const start = (at: number) => {
+      shownAt.current = at;
+      if (timer !== undefined) clearTimeout(timer);
       timer = setTimeout(() => setArmed(true), ms);
-    });
+    };
+    // Only a page that is not visible starts from the mount: it draws no
+    // frame to start from (see PAY_ARM_MS).
+    if (document.visibilityState !== 'visible') start(performance.now());
+    // The frame this callback runs in is the first one that shows the sheet:
+    // its timestamp is the moment a finger could first see SEND. If it comes
+    // after `armed` (the page was hidden), `allows` still holds a press until
+    // `ms` after this frame.
+    const frame = requestAnimationFrame(start);
     return () => {
       cancelAnimationFrame(frame);
       if (timer !== undefined) clearTimeout(timer);

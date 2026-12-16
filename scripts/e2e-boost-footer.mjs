@@ -21,7 +21,10 @@
 //   - retrying: HIDE + CANCEL + RETRYING…;
 //   - idle again with a 13,784-sat balance showing: CANCEL + balance + SEND
 //     100 SAT, and from 390 px on ONE line — the wrap is for the states that
-//     cannot fit, never the idle footer (Chad, iPhone, beta, 2026-12-16).
+//     cannot fit, never the idle footer (Chad, iPhone, beta, 2026-12-16);
+//   - idle with SEND 100000 SAT, with that balance and with 1,319,800: from
+//     360 px CANCEL and SEND stay on ONE line, and the balance, when it does
+//     not fit between them, goes on a line ABOVE SEND, never below it.
 // In each: no element of the sheet scrolls sideways, the page does not either,
 // every footer control lies inside the footer and the screen, is at least
 // 24×24 (WCAG 2.5.8), and its label sits on ONE line.
@@ -48,11 +51,15 @@ const ITEM = 'f7cb78c5-c90b-4ace-a6a3-4b6ef01f9d9b'; // Open Range
 const EPISODE_URL = `${APP}/?podcast=${SHOW}&episode=${encodeURIComponent(ITEM)}`;
 const SIZES = [[320, 568], [360, 740], [390, 844], [414, 896], [430, 932]];
 // From this width the idle footer — CANCEL, a 5-digit balance, ⚡ SEND 100 SAT —
-// must sit on ONE line. It wrapped at 390 and at Chad's 414 (iPhone, beta,
-// 2026-12-16: "The cancel, your sat balance, and the boost button are all on
-// different lines now"). Below it the wrap is the fallback, and only the
+// must sit on ONE line. It wrapped on Chad's 393 px iPhone (beta, 2026-12-16:
+// "The cancel, your sat balance, and the boost button are all on different
+// lines now"). Below it the wrap is the fallback, and only the
 // on-screen checks apply.
 const ONE_LINE_FROM = 390;
+// From this width CANCEL and the widest SEND (100000 sats) fit one line, so
+// they never part: when the row is short, the BALANCE yields. At 390 a 7-digit
+// balance, or SEND 10000 SAT, used to drop balance and SEND under CANCEL.
+const CANCEL_SEND_FROM = 360;
 // The newest "What's new" entry, marked seen, or its dialog (ui-batch) opens
 // over the page and takes the [role="dialog"] this script reads. main has none.
 const WHATS_NEW = new URL('../lib/whats-new.ts', import.meta.url);
@@ -186,6 +193,27 @@ async function measure(label, expectText) {
     m.controls.length > 0 && bad.length === 0, JSON.stringify({ footerW: m.footerW, bad }));
 }
 
+/** CANCEL and SEND on one line, and the balance between them or on a line
+ *  above SEND. Asserted from CANCEL_SEND_FROM; logged below it. */
+async function cancelAndSend(width, label) {
+  const b = JSON.parse(await js(`JSON.stringify((() => {
+    const box = (el) => { if (!el) return null; const r = el.getBoundingClientRect(); return { t: Math.round(r.top), b: Math.round(r.bottom), l: Math.round(r.left), r: Math.round(r.right), cy: Math.round(r.top + r.height / 2) }; };
+    return { cancel: box(${buttonIn(/^cancel$/i)}), send: box(${buttonIn(/^send \d+ sats?$/i)}), bal: box(${FOOTER}?.querySelector('span.tabular-nums')) };
+  })())`));
+  const { cancel, send: sendBox, bal } = b;
+  const together = !!cancel && !!sendBox && Math.abs(cancel.cy - sendBox.cy) <= 2;
+  const sameLine = !!bal && !!sendBox && Math.abs(bal.cy - sendBox.cy) <= 2;
+  const balanceOk = !!bal && !!sendBox && !!cancel && (sameLine
+    ? bal.l >= cancel.r && bal.r <= sendBox.l
+    : bal.b <= sendBox.t && bal.r <= sendBox.r);
+  if (width >= CANCEL_SEND_FROM) {
+    t.ok(`${label}: CANCEL and SEND share one line`, together, JSON.stringify(b));
+    t.ok(`${label}: the balance sits between them, or on a line above SEND (${sameLine ? 'between' : 'above'})`, balanceOk, JSON.stringify(b));
+  } else {
+    console.log(`         ${label}: ${together ? 'CANCEL and SEND on one line' : 'SEND under CANCEL (allowed below ' + CANCEL_SEND_FROM + ' px)'} ${JSON.stringify(b)}`);
+  }
+}
+
 for (const [width, height] of SIZES) {
   section(`${width} x ${height}`);
   await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 3, mobile: true });
@@ -247,6 +275,23 @@ for (const [width, height] of SIZES) {
   } else {
     console.log(`         ${width}px idle: ${oneLine ? 'one line' : 'wraps (allowed below ' + ONE_LINE_FROM + ' px)'} ${JSON.stringify(tops)}`);
   }
+  await type('100000');
+  await measure(`${width}px idle with a balance, 100000`, 'cancel.*13,784.*send 100000 sat');
+  await cancelAndSend(width, `${width}px idle, 100000, a 5-digit balance`);
+  await press(buttonIn(/^cancel$/i));
+  t.ok(`${width}px: the sheet closes`, await until(`!(${DIALOG})`, 10000));
+
+  // A 7-digit balance: at 390 px it did not fit beside SEND 100 SAT either,
+  // and dropped balance and SEND under CANCEL.
+  await js('window.__balance = 1319800');
+  t.ok(`${width}px: the sheet opens with a 7-digit balance`, await openBoost());
+  t.ok(`${width}px: the idle footer shows it`, await until(`/1,319,800/.test(${FOOTER}?.innerText ?? '')`, 15000));
+  await type('100');
+  await measure(`${width}px idle, 7-digit balance, 100`, 'cancel.*1,319,800.*send 100 sat');
+  await cancelAndSend(width, `${width}px idle, 100, a 7-digit balance`);
+  await type('100000');
+  await measure(`${width}px idle, 7-digit balance, 100000`, 'cancel.*1,319,800.*send 100000 sat');
+  await cancelAndSend(width, `${width}px idle, 100000, a 7-digit balance`);
   await press(buttonIn(/^cancel$/i));
   await until(`!(${DIALOG})`, 10000);
   await js('delete window.__balance');
