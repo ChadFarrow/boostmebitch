@@ -42,6 +42,7 @@ export {
   clearPendingBunkerAttempts,
   looksLikeBunkerInput,
   nostrConnectUri,
+  nostrConnectReady,
   hasPendingNostrConnect,
   type BunkerApprovalStage,
   type BunkerRestoreStage,
