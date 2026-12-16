@@ -26,7 +26,7 @@ import {
   hasValueBlock, demuValueGaps, keepWithValue, keepForDemu, mspFeedGuids, confirmValueMissing,
   demuAppOf, DEMU_APPS, DEMU_HOST_ICONS, DEMU_HOUSE_APPS, demuHostIcon, demuBreakdown, demuSiteOf, withCoverFallback, saysTest, demuCopyCandidates, demuCopiesToHide,
   demuDeltaPick, demuRowFromPiFeed, demuDeltaMerge, DEMU_DELTA_EVERY_MS, DEMU_DELTA_WINDOW_MS, DEMU_DELTA_MAX_LOOKUPS,
-  newMusicRows, newMusicWindow, NEW_MUSIC_NEEDS_VALUE, NEW_MUSIC_MAX, NEW_MUSIC_WINDOW, newMusicStep,
+  newMusicRows, newMusicWindow, NEW_MUSIC_NEEDS_VALUE, NEW_MUSIC_MAX, NEW_MUSIC_WINDOW, newMusicStep, newMusicWithDemu,
 } from '../lib/demu.ts';
 import { DEMU_HIDE_LIST, DEMU_HIDE_AUTHORS } from '../lib/demu-hide-list.ts';
 import { DEMU_HOLIDAYS, thanksgivingDay, easterSunday, laborDay, demuHolidayOn, demuHolidayFor } from '../lib/demu-holiday.ts';
@@ -1519,6 +1519,43 @@ for (const kind of ['group', 'age', 'date', 'sort', 'query', 'roster']) {
   ], now, 2).map((a) => a.id);
   if (JSON.stringify(win) !== JSON.stringify([2, 3])) fail(`newMusicWindow gave ${JSON.stringify(win)}, want [2,3]`);
   else ok('newMusicWindow keeps the newest n, newest first');
+  // New music folds in the DeMu roster (Chad, 2026-12-16: "Why does DeMu have newer
+  // music than the new tab?"). Live, 0 of 1,000 New rows carried a DeMu date, so DeMu's
+  // top three were missing or low on New: an album PI had not dated (Heart Fires Burn),
+  // a new album with older track dates (Bent Reality), an old album with a new track
+  // (Strange Love). The shapes below are those three, cut to the fields the order reads.
+  {
+    const DAY = 86_400, NOW = 1_800_000_000;
+    const newList = [
+      { id: 10, podcastGuid: 'g10', title: 'Recycler', medium: 'music', newestItemPubdate: NOW - 5 * DAY },
+      { id: 11, podcastGuid: 'g11', title: 'Bent Reality', medium: 'music', newestItemPubdate: NOW - 15 * DAY },
+      { id: 12, podcastGuid: 'g12', title: 'Strange Love', medium: 'music', newestItemPubdate: NOW - 200 * DAY },
+      { id: 13, podcastGuid: 'g13', title: 'Old', medium: 'music', newestItemPubdate: NOW - 300 * DAY },
+      { id: 14, podcastGuid: 'G14', title: 'Same guid, other id', medium: 'music', newestItemPubdate: NOW - 6 * DAY },
+    ];
+    const demuList = [
+      { id: 20, podcastGuid: 'g20', title: 'Heart Fires Burn', medium: 'music', seenAt: NOW - DAY / 2, app: 'self' },
+      { id: 11, podcastGuid: 'g11', title: 'Bent Reality', medium: 'music', newestItemPubdate: NOW - 15 * DAY, seenAt: NOW - 1 * DAY },
+      { id: 12, podcastGuid: 'g12', title: 'Strange Love', medium: 'music', newestItemPubdate: NOW - 200 * DAY, seenAt: NOW - 4 * DAY, newTracks: 1 },
+      { id: 99, podcastGuid: 'g14', title: 'Same guid, other id', medium: 'music', newestItemPubdate: NOW - 6 * DAY, seenAt: NOW - 2 * DAY },
+      { id: 30, podcastGuid: 'g30', title: 'Old DeMu album', medium: 'music', newestItemPubdate: NOW - 400 * DAY },
+    ];
+    const got = newMusicWithDemu(newList, demuList, NOW, 6);
+    const ids = got.albums.map((a) => a.id);
+    const want = [20, 11, 14, 12, 10, 13];
+    if (JSON.stringify(ids) !== JSON.stringify(want)) fail(`newMusicWithDemu order ${JSON.stringify(ids)}, want ${JSON.stringify(want)}`);
+    else ok('newMusicWithDemu: an undated DeMu album joins on top, DeMu dates place Bent Reality and Strange Love, the cap holds');
+    const sl = got.albums.find((a) => a.id === 12);
+    if (sl?.seenAt !== NOW - 4 * DAY || sl?.newTracks !== 1) fail(`newMusicWithDemu lost Strange Love's seenAt/newTracks: ${JSON.stringify(sl)}`);
+    else ok('newMusicWithDemu: an album on both takes seenAt and newTracks');
+    if (got.albums.some((a) => a.id === 99)) fail('newMusicWithDemu added a second row for a guid New already lists');
+    else ok('newMusicWithDemu: one row per guid (New keeps its own id)');
+    if (JSON.stringify(got.added) !== JSON.stringify([20])) fail(`newMusicWithDemu added ${JSON.stringify(got.added)}, want [20]`);
+    else ok('newMusicWithDemu names the albums that joined, for their tag texts');
+    const plain = newMusicWithDemu(newList, [], NOW, 3).albums.map((a) => a.id);
+    if (JSON.stringify(plain) !== JSON.stringify([10, 14, 11])) fail(`newMusicWithDemu with no DeMu: ${JSON.stringify(plain)}`);
+    else ok('newMusicWithDemu with no DeMu list: New by its own dates, capped');
+  }
   if (NEW_MUSIC_NEEDS_VALUE !== true || NEW_MUSIC_MAX !== 1000 || NEW_MUSIC_WINDOW !== 1500) {
     fail(`New music constants: needsValue ${NEW_MUSIC_NEEDS_VALUE}, max ${NEW_MUSIC_MAX}, window ${NEW_MUSIC_WINDOW}`);
   } else ok('New music: value block required, 1,000 albums, window 1,500');

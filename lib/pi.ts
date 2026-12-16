@@ -36,7 +36,7 @@ import { fnvHash, httpUrl, compareEpisodeOrder, listedTrackGuids, splitOnBareUrl
 import { createBoundedCache } from './bounded-cache';
 import { serverUserAgent } from './user-agent';
 import { closedService, movedCandidates, permanentMoveTarget, pickLiveTwin, pickMovedEntry, type RedirectHop } from './moved-feeds';
-import { DEMU_DELTA_EVERY_MS, DEMU_DELTA_WINDOW_MS, demuCopiesToHide, demuCopyCandidates, demuDeltaMerge, demuDeltaPick, demuItemValueGaps, demuPlatformOf, demuRosterFromPi, demuRowFromPiFeed, demuValueGaps, hasValueBlock, isDemuFeed, keepForDemu, looseName, NEW_MUSIC_MAX, NEW_MUSIC_NEEDS_VALUE, NEW_MUSIC_WINDOW, newMusicRows, newMusicStep, newMusicWindow, withCoverFallback, withGenMarks } from './demu';
+import { DEMU_DELTA_EVERY_MS, DEMU_DELTA_WINDOW_MS, demuCopiesToHide, demuCopyCandidates, demuDeltaMerge, demuDeltaPick, demuItemValueGaps, demuPlatformOf, demuRosterFromPi, demuRowFromPiFeed, demuValueGaps, hasValueBlock, isDemuFeed, keepForDemu, looseName, NEW_MUSIC_MAX, NEW_MUSIC_NEEDS_VALUE, NEW_MUSIC_WINDOW, newMusicRows, newMusicStep, newMusicWindow, newMusicWithDemu, withCoverFallback, withGenMarks } from './demu';
 import { DEMU_CLOCK_FEEDS, DEMU_CLOCK_ROWS, demuClock, demuDatesInHand, demuKnownIn, demuKnownKey, demuKnownOut, demuNewness, demuOlderRecords } from './demu-new';
 import type { DemuClockPoint, DemuTrackRow } from './demu-new';
 import { demuGenMark } from './demu-generators';
@@ -1133,13 +1133,8 @@ async function refreshNewMusic(): Promise<NewMusicRoster | null> {
       console.warn('[pi] New music refresh read no music feeds; not cached');
       return null;
     }
-    // The DeMu date where this instance has it: when DeMu first SAW an album, which a
-    // back-dated release does not hide. Every other album goes by its newest track.
-    const seen = new Map((demuNow()?.albums ?? []).map((a) => [a.id, a]));
-    const all = newMusicRows(rows as PiMusicRow[], closedService).map((a) => {
-      const d = seen.get(a.id);
-      return d?.seenAt ? { ...a, seenAt: d.seenAt, ...(d.newTracks ? { newTracks: d.newTracks } : {}) } : a;
-    });
+    // Each album by its newest track. DeMu's dates join at serve time (`newMusicServed`).
+    const all = newMusicRows(rows as PiMusicRow[], closedService);
     const at = Date.now();
     const win = newMusicWindow(all, Math.floor(at / 1000), NEW_MUSIC_WINDOW);
     let kept: DemuAlbum[];
@@ -1178,6 +1173,50 @@ async function refreshNewMusic(): Promise<NewMusicRoster | null> {
   }
 }
 
+/** How long one instance keeps what it read of DeMu's saved copy. */
+const NEW_MUSIC_DEMU_READ_MS = 60_000;
+let newMusicDemuRead: { at: number; roster: DemuRoster | null } | null = null;
+let newMusicServedMemo: { built: NewMusicRoster; demu: DemuRoster | null; out: NewMusicRoster } | null = null;
+
+/**
+ * The DeMu roster New music folds in: this instance's, else the saved copy (read only, and
+ * at most once a minute). On Vercel `/api/new-music` and `/api/demu` are separate
+ * functions, so the memory is almost always empty there: measured 2026-12-16, 0 of 1,000
+ * New rows carried a DeMu date. A failed read is `null`, and New is served without it.
+ */
+async function demuForNewMusic(): Promise<DemuRoster | null> {
+  const mem = demuNow();
+  if (mem) return mem;
+  const now = Date.now();
+  if (newMusicDemuRead && now - newMusicDemuRead.at < NEW_MUSIC_DEMU_READ_MS) return newMusicDemuRead.roster;
+  let roster: DemuRoster | null = null;
+  try {
+    roster = await readDemuCopy(vercelRuntime(false));
+  } catch (e) {
+    console.warn('[pi] New music could not read the DeMu copy:', e instanceof Error ? e.message : e);
+  }
+  newMusicDemuRead = { at: now, roster };
+  return roster;
+}
+
+/**
+ * What `/api/new-music` serves: the built list with DeMu's dates and DeMu's newer albums
+ * (`newMusicWithDemu`, lib/demu.ts). At serve time, not at build time, so an album the
+ * DeMu new-feed check found shows on New without waiting for New's 3-hour rebuild.
+ */
+async function newMusicServed(built: NewMusicRoster): Promise<NewMusicRoster> {
+  const demu = await demuForNewMusic();
+  const memo = newMusicServedMemo;
+  if (memo && memo.built === built && memo.demu === demu) return memo.out;
+  if (!demu) return built;
+  const { albums, added } = newMusicWithDemu(built.albums, demu.albums, Math.floor(Date.now() / 1000), NEW_MUSIC_MAX);
+  const texts = new Map(built.texts);
+  for (const id of added) texts.set(id, demu.texts.get(id) ?? '');
+  const out: NewMusicRoster = { albums, texts, builtAt: built.builtAt };
+  newMusicServedMemo = { built, demu, out };
+  return out;
+}
+
 function rebuildNewMusic(): Promise<NewMusicRoster | null> {
   newMusicInFlight ??= refreshNewMusic().finally(() => { newMusicInFlight = null; });
   return newMusicInFlight;
@@ -1208,7 +1247,8 @@ export async function getNewMusicRoster(): Promise<{
       const rebuild = rebuildNewMusic();
       runAfter(async () => { newMusicFailedAt = (await rebuild) ? 0 : Date.now(); });
     }
-    return { albums: cur.albums, texts: cur.texts, answered: true, fetchedAt: cur.builtAt };
+    const served = await newMusicServed(cur);
+    return { albums: served.albums, texts: served.texts, answered: true, fetchedAt: cur.builtAt };
   }
   // Cold, and a rebuild failed inside the retry minute: no new one (`newMusicStep`).
   if (step === 'refuse') return { albums: [], texts: new Map(), answered: false, fetchedAt: null };
@@ -1222,9 +1262,9 @@ export async function getNewMusicRoster(): Promise<{
     rebuild,
     new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), NEW_MUSIC_COLD_WAIT_MS); }),
   ]).finally(() => { if (timer) clearTimeout(timer); });
-  return built
-    ? { albums: built.albums, texts: built.texts, answered: true, fetchedAt: built.builtAt }
-    : { albums: [], texts: new Map(), answered: false, fetchedAt: null };
+  if (!built) return { albums: [], texts: new Map(), answered: false, fetchedAt: null };
+  const served = await newMusicServed(built);
+  return { albums: served.albums, texts: served.texts, answered: true, fetchedAt: built.builtAt };
 }
 
 export async function getPodcast(feedId: number): Promise<Podcast | null> {
