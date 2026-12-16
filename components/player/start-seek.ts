@@ -10,16 +10,28 @@ const LANDED_SEC = 2;
 const HAVE_METADATA = 1;
 
 /**
- * The disarm function, plus `retarget`: a seek ASKED FOR while the start is still
- * pending (`requestSeek`: a transcript line, a chapter, a clip's PLAY) moves the target
- * instead of assigning `currentTime` beside it. Chrome takes an assignment on an element
- * with no metadata yet as a default start and fires no `seeking`, so this helper never
- * learned of it and put the element back at the OLD start once it played: a clip played
- * after a reload started at the saved place, 31 s from its start (measured 2026-12-12,
- * e2e:clips). Retargeted, the asked-for place lands the iPhone-safe way, at `play`.
- * Returns false when nothing is pending (landed or disarmed): the caller seeks itself.
+ * The disarm function, plus `retarget`: a seek ASKED FOR while this source cannot
+ * take one (a chapter ⏮/⏭, the seek bar, ±15/30, the lock screen, `requestSeek`)
+ * moves the target instead of assigning `currentTime` on a paused element.
+ *
+ * Two cases, one rule: the place lands the iPhone-safe way, at `play`.
+ * - The start is still pending. Chrome takes an assignment on an element with no
+ *   metadata yet as a default start and fires no `seeking`, so this helper never
+ *   learned of it and put the element back at the OLD start once it played: a clip
+ *   played after a reload started at the saved place, 31 s from its start (measured
+ *   2026-12-12, e2e:clips).
+ * - The start has landed, or there never was one (`startAt` 0), but the element is
+ *   PAUSED and this source has not played yet (iOS loads no media until play, so
+ *   there is nothing to seek in). An iPhone loses that assignment (the header below): after a reopen, ⏭ chapter on the paused episode
+ *   moved the bar to 34:26 and ▶ started the sound at 0:00 (Chad, iPhone, beta,
+ *   2026-12-15). `retarget` arms the helper again with the new target.
+ *
+ * Returns false when the element can take the seek itself (it plays, or this source
+ * played before), or once disarmed: then the caller assigns `currentTime`.
+ * `target()` is the place a pending seek will go to, else null: `skipBy` counts
+ * from it, because `currentTime` has not moved yet.
  */
-export type StartSeek = (() => void) & { retarget: (t: number) => boolean };
+export type StartSeek = (() => void) & { retarget: (t: number) => boolean; target: () => number | null };
 
 /**
  * Put a NEW source at its start position — once it PLAYS, never before — and
@@ -65,6 +77,14 @@ export type StartSeek = (() => void) & { retarget: (t: number) => boolean };
 export function armStartSeek(el: HTMLMediaElement, startAt: number, tag: 'a' | 'v'): StartSeek {
   let landed = !(startAt > 0);
   let ours = false;
+  // Whether this source has played, and whether the caller disarmed the helper.
+  let played = false;
+  let disposed = false;
+  const onPlay = () => { played = true; };
+  const arm = () => {
+    for (const ev of SEEK_EVENTS) el.addEventListener(ev, seekToStart);
+    el.addEventListener('seeking', onSeeking);
+  };
   const done = () => {
     landed = true;
     for (const ev of SEEK_EVENTS) el.removeEventListener(ev, seekToStart);
@@ -84,14 +104,26 @@ export function armStartSeek(el: HTMLMediaElement, startAt: number, tag: 'a' | '
     if (ours) { ours = false; return; }
     done();
   }
-  if (!landed) {
-    for (const ev of SEEK_EVENTS) el.addEventListener(ev, seekToStart);
-    el.addEventListener('seeking', onSeeking);
-  }
+  if (!landed) arm();
+  el.addEventListener('play', onPlay);
+  const dispose = () => {
+    disposed = true;
+    el.removeEventListener('play', onPlay);
+    done();
+  };
   const retarget = (t: number) => {
     // 0 is a target too (a clip page's PLAY FULL EPISODE): refusing it sent the caller to
-    // the bare assignment above, and the old start won at `play` (2026-12-12, e2e:clips 7).
-    if (landed || !(t >= 0)) return false;
+    // the bare assignment, and the old start won at `play` (2026-12-12, e2e:clips 7).
+    if (disposed || !(t >= 0)) return false;
+    if (landed) {
+      // Playing, or paused after it played: the element seeks the plain way. Not a
+      // `readyState` test: Chrome drops below HAVE_FUTURE_DATA after every paused
+      // seek, and a second press then waited for ▶ (e2e:prevepisode 4, 2026-12-15).
+      if (!el.paused || played) return false;
+      landed = false;
+      ours = false;
+      arm();
+    }
     startAt = t;
     // Already playing with a timeline: no `play` is coming to apply it, so apply it now.
     if (!el.paused && el.readyState >= HAVE_METADATA) {
@@ -100,5 +132,6 @@ export function armStartSeek(el: HTMLMediaElement, startAt: number, tag: 'a' | '
     }
     return true;
   };
-  return Object.assign(done, { retarget });
+  const target = () => (disposed || landed ? null : startAt);
+  return Object.assign(dispose, { retarget, target });
 }
