@@ -941,9 +941,10 @@ export const storage = {
    *  `pubkey` is the user's hex pubkey the signer named when this session was
    *  made, so the restore asks the signer ONE question (`connect`) instead of
    *  two (`get_public_key` too): on Clave each one is a push the phone must
-   *  answer. It is only as trusted as `uri` beside it, and nothing compares it
-   *  with `bmb:npub` (the restore never did). A record from before 2026-12-16
-   *  has none; its first restore asks and writes it back. */
+   *  answer. It is only as trusted as `uri` beside it, and the restore uses it
+   *  only when it is the `bmb:npub` key (`restoreBunkerFromStorage`): a
+   *  mismatch counts as none, so the restore asks. A record from before
+   *  2026-12-16 has none; its first restore asks and writes it back. */
   bunker: {
     get: (): { uri: string; pubkey?: string } | null => {
       const raw = safeGet(KEYS.bunker);
