@@ -334,6 +334,13 @@ for (const v of VIEWS) {
   // happened" is the player's state not changing, not the player being absent.
   const playerState = () => js(`(() => { const a = document.querySelector('audio'); return a && a.src ? { t: Math.round(a.currentTime), paused: a.paused } : null; })()`);
   const idle = await playerState();
+  // WHERE THE PLAYER IS, not where the element is. The reload left the episode
+  // paused and not yet played, and on such an element a seek waits for ▶
+  // (`moveHead` in components/player.tsx: an iPhone loses a seek made on it),
+  // so the element stays at 0 while the seek bar shows the chapter. The bar is
+  // the place ▶ starts from (e2e:resume 2c proves that it does).
+  const PLACE = `(() => { const i = document.querySelector('${MINI_BAR} input[type="range"]'); return i ? Number(i.value) : null; })()`;
+  const placeTime = async () => { const v = await js(PLACE); return v === null ? null : Math.round(v); };
   let r = await js(ROW(20));
   await tap(r.mark.left + r.mark.width / 2, r.mark.top + r.mark.height / 2);
   t.equal(`${L}: a ${touch ? 'tap' : 'click'} on chapter 20s mark opens its link in a new tab`, await waitForTab(20), LINK(20));
@@ -344,17 +351,17 @@ for (const v of VIEWS) {
   r = await js(ROW(20));
   await tap(r.last.left + 10, r.last.top + r.last.height / 2);
   t.ok(`${L}: a ${touch ? 'tap' : 'click'} on chapter 20s TITLE seeks there`,
-    await until(`(() => { const a = document.querySelector('audio'); return !!a && a.currentTime >= 19.5 && a.currentTime < 25; })()`, 15000),
-    `audio at ${await audioTime()}`);
+    await until(`(() => { const v = ${PLACE}; return v !== null && v >= 19.5 && v < 25; })()`, 15000),
+    `player at ${await placeTime()}`);
   await pause();
   await wait(400);
-  const at20 = await audioTime();
+  const at20 = await placeTime();
 
   r = await js(ROW(80));
   await tap(r.mark.left + r.mark.width / 2, r.mark.top + r.mark.height / 2);
   t.equal(`${L}: chapter 80s mark opens its link`, await waitForTab(80), LINK(80));
   await wait(600);
-  t.equal(`${L}: …and the position does not move (still ${at20}s)`, await audioTime(), at20);
+  t.equal(`${L}: …and the position does not move (still ${at20}s)`, await placeTime(), at20);
   await closeOpened();
 
   r = await js(ROW(60));
@@ -362,28 +369,28 @@ for (const v of VIEWS) {
   if (r.share.left - r.last.right > 16) {
     await tap(emptyX, r.li.top + r.li.height / 2);
     t.ok(`${L}: a ${touch ? 'tap' : 'click'} on the EMPTY part of chapter 60s row seeks there`,
-      await until(`(() => { const a = document.querySelector('audio'); return !!a && Math.round(a.currentTime) >= 60 && a.currentTime < 65; })()`, 8000),
-      `audio at ${await audioTime()}`);
+      await until(`(() => { const v = ${PLACE}; return v !== null && Math.round(v) >= 60 && v < 65; })()`, 8000),
+      `player at ${await placeTime()}`);
   } else {
     console.log(`  note ${L}: chapter 60s title fills its row, so it has no empty part to click`);
     await tap(r.last.left + 5, r.last.top + r.last.height / 2);
-    await until(`(() => { const a = document.querySelector('audio'); return !!a && Math.round(a.currentTime) >= 60; })()`, 8000);
+    await until(`(() => { const v = ${PLACE}; return v !== null && Math.round(v) >= 60; })()`, 8000);
   }
   await pause();
   await wait(400);
-  const at60 = await audioTime();
+  const at60 = await placeTime();
 
   r = await js(ROW(40));
   await tap(r.share.left + r.share.width / 2, r.share.top + r.share.height / 2);
   t.ok(`${L}: chapter 40s share button still answers a ${touch ? 'tap' : 'click'}`,
     await until(`(() => { const li = [...document.querySelectorAll('ul.text-xs > li')].filter((li) => !li.closest('.z-50')).find((li) => li.querySelector('a[href="${LINK(40)}"]')); return /COPIED|COPY FAILED/.test(li.querySelector('button[title^="Copy link"]').textContent); })()`, 4000));
-  t.equal(`${L}: …and does not seek (still ${at60}s)`, await audioTime(), at60);
+  t.equal(`${L}: …and does not seek (still ${at60}s)`, await placeTime(), at60);
 
   r = await js(ROW(100));
   await tap(r.thumb.left + r.thumb.width / 2, r.thumb.top + r.thumb.height / 2);
   t.ok(`${L}: a ${touch ? 'tap' : 'click'} on chapter 100s thumbnail seeks there`,
-    await until(`(() => { const a = document.querySelector('audio'); return !!a && Math.round(a.currentTime) >= 100; })()`, 8000),
-    `audio at ${await audioTime()}`);
+    await until(`(() => { const v = ${PLACE}; return v !== null && Math.round(v) >= 100; })()`, 8000),
+    `player at ${await placeTime()}`);
   await pause();
 
   if (!touch) {

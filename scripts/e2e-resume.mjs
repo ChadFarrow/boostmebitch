@@ -220,6 +220,60 @@ for (const mode of ['paused', 'once']) {
     a && bar !== null && Math.abs(bar - a.t) < 2, `bar: ${bar}, element: ${a?.t}`);
 }
 
+console.log('\n2c. On the reopened, PAUSED episode, ⏭ chapter moves the place, and ▶ starts THERE — with a saved place and without one');
+// Reported from an iPhone on beta, 2026-12-15: an episode back in the player
+// after a reopen, chapter skips while paused, then ▶ — and the sound started
+// at 0:00 under a bar that read 34:26. The start seek of 2b was never the
+// only seek of a paused element: `seekMedia` (the seek bar and the chapter
+// ⏮/⏭), `skipBy`, the lock screen's `seekto` and `requestSeek` all wrote
+// `currentTime` on it at once, which is the seek an iPhone loses (2b). Two
+// passes, because the start seek is armed only for a saved place: without
+// one (`startAt` 0) there is nothing pending to take the new target, and the
+// seek must still wait for ▶. The 'paused' stub loses every seek made while
+// the <audio> is paused; Chrome keeps them, so only the stub can see this.
+const visible = (sel) => `[...document.querySelectorAll('${sel}')].find(b => b.offsetParent && !b.disabled)`;
+const dropSaved = `(() => { const m = JSON.parse(localStorage.getItem('bmb:resume') || '{}');
+  for (const k of Object.keys(m)) if (k.endsWith(${JSON.stringify(EP_KEY)})) delete m[k];
+  localStorage.setItem('bmb:resume', JSON.stringify(m)); })();`;
+for (const withSaved of [true, false]) {
+  const tag = withSaved ? 'saved place' : 'no saved place';
+  await pause();
+  await wait(800);
+  const ids = [(await send('Page.addScriptToEvaluateOnNewDocument', { source: loseStartSeeks('paused') })).result.identifier];
+  if (!withSaved) ids.push((await send('Page.addScriptToEvaluateOnNewDocument', { source: dropSaved })).result.identifier);
+  await go(`${APP}/?podcast=${POD}&episode=${encodeURIComponent(EPISODE_GUID)}`);
+  await until(`!!${playButton}`);
+  await wait(2000);
+  const startBar = await js(seekAt);
+  await js(`document.querySelector('${MINI_BAR}').click()`);
+  const nextChapter = visible('button[aria-label="Next chapter"]');
+  const found = await until(`!!${nextChapter}`, 20000);
+  for (let i = 0; i < 2 && found; i++) {
+    await js(`${nextChapter}.click()`);
+    await wait(500);
+  }
+  const target = await js(seekAt);
+  const before = await audioState();
+  check(`${tag}: ⏭ moved the bar while the episode sat paused`, found && target !== null && target > (startBar ?? 0) + 1,
+    `bar ${startBar} → ${target}, element ${JSON.stringify(before)}`);
+  await js(`${visible('button[aria-label="Play"]')}.click()`);
+  await until(playing);
+  await wait(4000);
+  const a = await audioState();
+  const bar = await js(seekAt);
+  const lost = await js(`window.__stubOn ? window.__lost : null`);
+  await js(`(() => { window.__stopLosing(); return true; })()`);
+  for (const identifier of ids) await send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+  check(`${tag}: no seek was made while the element was paused`,
+    !!lost && lost.paused.length === 0, JSON.stringify(lost?.paused));
+  check(`${tag}: ▶ started at the chapter (${target}), not at the old place`,
+    target !== null && a && a.t >= target - 1 && a.t < target + 15, JSON.stringify(a));
+  check(`${tag}: the bar shows the element's place`,
+    a && bar !== null && Math.abs(bar - a.t) < 2, `bar: ${bar}, element: ${a?.t}`);
+  await js(`document.querySelector('[aria-label="Close fullscreen player"]')?.click()`);
+  await wait(800);
+}
+
 console.log('\n3. Start another episode — the outgoing one is flushed from the store');
 await setTime(600);
 await wait(2500);
