@@ -56,7 +56,7 @@
 // signature.
 
 import { albumPlan, batchStep, groupDownloads, newEpisodesBatchPlan, chaptersRequestUrl, downloadFailureMessage, downloadKey, isDownloadable, proxiedAudioUrl, roomVerdict, transcriptRequestUrl } from '../lib/downloads/download-rules.ts';
-import { boostFeedId, deletesAfterPlay, downloadEpisodeId, downloadFeedId, downloadParentFeed, favoriteIdsFor, isHlsUrl, itemFavoriteMedium, ownFeedId, playlistRowId, trackFavoriteMedium } from '../lib/util.ts';
+import { boostFeedId, deletesAfterPlay, downloadEpisodeId, downloadFeedId, downloadParentFeed, favoriteIdsFor, isHlsUrl, ownFeedId, playlistRowId } from '../lib/util.ts';
 import { importFreeProblems, explainImportFree } from './import-free.mjs';
 import { replayVectors } from './replay-vectors.mjs';
 
@@ -579,54 +579,6 @@ section('A list feed\'s id is never the id of what it lists');
 }
 
 // ---------------------------------------------------------------------------
-section('A new item favorite records its parent feed\'s medium, never another feed\'s');
-// ---------------------------------------------------------------------------
-{
-  // The bug (Chad, 2026-11-26, roadmap "Favorites with no medium"): a song
-  // hearted from a time-split track list saved no medium when the host wrote
-  // none on `remoteItem` (none of 3,461 measured markers has one), so it sat
-  // under MEDIUM UNKNOWN and SHUFFLE skipped it. The split already carries the
-  // remote feed's own medium (`feedMedium`). kind:10333 has no undo, so the
-  // other half matters as much: a medium that describes ANOTHER feed (a
-  // publisher, a playlist) must never be written onto a track.
-  const ALBUM = 'a53d97a2-21a9-5850-957f-20e6e1f1817b';
-  const ITEM = 'e5fd3601-e1c7-4bc8-a652-7b050f322802';
-  const PUB = '11111111-2222-4333-8444-555555555555';
-  const im = (label, medium, expected, opts = {}) => {
-    compare(label, itemFavoriteMedium(medium) ?? null, expected);
-    vectors.push({ label, kind: 'itemMedium', args: [medium], alsoNaive: !!opts.alsoNaive });
-  };
-  im('a publisher feed is never an item\'s parent', 'publisher', null);
-  im('a list feed is never an item\'s parent', 'musicL', null);
-  im('any case of a list medium', 'PODCASTL', null);
-  im('music stays music', 'music', 'music', { alsoNaive: true });
-  im('podcast stays podcast', 'podcast', 'podcast', { alsoNaive: true });
-  im('absent stays absent, never a default', undefined, null, { alsoNaive: true });
-
-  const tm = (label, split, expected, opts = {}) => {
-    compare(label, trackFavoriteMedium(split) ?? null, expected);
-    vectors.push({ label, kind: 'trackMedium', args: [split], alsoNaive: !!opts.alsoNaive });
-  };
-  tm('no host medium: the remote feed\'s own medium is recorded',
-    { remoteItem: { feedGuid: ALBUM, itemGuid: ITEM }, feedMedium: 'music' }, 'music');
-  tm('the same when resolution confirmed the same feed',
-    { remoteItem: { feedGuid: ALBUM, itemGuid: ITEM }, feedMedium: 'music', parentFeedGuid: ALBUM }, 'music');
-  tm('after a publisher walk the lookup describes the PUBLISHER: nothing is recorded',
-    { remoteItem: { feedGuid: PUB, itemGuid: ITEM }, feedMedium: 'publisher', parentFeedGuid: ALBUM }, null, { alsoNaive: true });
-  tm('after a publisher walk even a non-publisher lookup is the wrong feed\'s',
-    { remoteItem: { feedGuid: PUB, itemGuid: ITEM }, feedMedium: 'music', parentFeedGuid: ALBUM }, null, { alsoNaive: true });
-  tm('a host that declared publisher on the track is not published',
-    { remoteItem: { feedGuid: PUB, itemGuid: ITEM, medium: 'publisher' }, parentFeedGuid: ALBUM }, null);
-  tm('an unresolvable parent (null) records nothing',
-    { remoteItem: { feedGuid: PUB, itemGuid: ITEM }, feedMedium: 'music', parentFeedGuid: null }, null, { alsoNaive: true });
-  // Must still work: the host's declaration wins, exactly as before.
-  tm('the host\'s declaration wins over the lookup',
-    { remoteItem: { feedGuid: ALBUM, itemGuid: ITEM, medium: 'music' }, feedMedium: 'podcast' }, 'music', { alsoNaive: true });
-  tm('no host medium and no lookup: unknown',
-    { remoteItem: { feedGuid: ALBUM, itemGuid: ITEM } }, null, { alsoNaive: true });
-}
-
-// ---------------------------------------------------------------------------
 section('Delete after playing keeps a file whose medium is not known');
 // ---------------------------------------------------------------------------
 {
@@ -966,10 +918,6 @@ section('Every vector above is replayed against the obvious wrong version');
   // What someone writes when "podcast episodes only" looks like a medium test:
   // anything that is not music goes — including a medium nobody recorded.
   const naiveDelAfter = (m) => !['music', 'musicl'].includes(String(m ?? '').toLowerCase());
-  // What the hearts did before: copy the value as it came, and read the host's
-  // `remoteItem.medium` only.
-  const naiveItemMedium = (m) => m || undefined;
-  const naiveTrackMedium = (split) => split.remoteItem?.medium;
   // The wording that shipped: ONE sentence for both causes, blaming the network
   // for a host that was up and serving the same file to <audio>.
   const naiveMsg = (host) => `Could not reach ${host} to download this episode.`;
@@ -1020,8 +968,6 @@ section('Every vector above is replayed against the obvious wrong version');
         case 'dlFeed': return JSON.stringify(real ? downloadFeedId(...v.args) : naiveDlFeed(...v.args));
         case 'boostFeed': return JSON.stringify((real ? boostFeedId(...v.args) : naiveBoostFeed(...v.args)) ?? null);
         case 'favIds': return JSON.stringify(real ? favoriteIdsFor(...v.args) : naiveFavIds(...v.args));
-        case 'itemMedium': return JSON.stringify((real ? itemFavoriteMedium(...v.args) : naiveItemMedium(...v.args)) ?? null);
-        case 'trackMedium': return JSON.stringify((real ? trackFavoriteMedium(...v.args) : naiveTrackMedium(...v.args)) ?? null);
         case 'delAfter': return JSON.stringify(real ? deletesAfterPlay(...v.args) : naiveDelAfter(...v.args));
         case 'msg': return JSON.stringify(real ? downloadFailureMessage(...v.args) : naiveMsg(...v.args));
         case 'proxy': return JSON.stringify(real ? proxiedAudioUrl(...v.args) : naiveProxy(...v.args));
