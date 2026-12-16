@@ -198,12 +198,18 @@ async function readPlaylist(p: NostrPlaylistPointer): Promise<NostrPlaylistRead>
   const events = [...a.events, ...b.events];
   const kind5s = [...a.kind5s, ...b.kind5s];
   const newest = newestPlaylistEvent(events);
-  if (!newest) return a.complete && b.complete ? { state: 'missing' } : { state: 'unreadable' };
   // The newest time this address has, a kind 5 included: a writer's next version
-  // must come after it, or a reader takes the address as still deleted.
-  const at = Math.max(newest.created_at, ...kind5s
+  // must come after it, or a reader takes the address as still deleted. Counted
+  // before the "none" answer: a relay that honours NIP-09 drops the deleted
+  // versions and keeps only the kind 5.
+  const deletes = kind5s
     .filter((e) => e.pubkey === p.pubkey && e.tags.some((t) => t[0] === 'a' && t[1] === p.address))
-    .map((e) => e.created_at));
+    .map((e) => e.created_at);
+  if (!newest) {
+    if (!(a.complete && b.complete)) return { state: 'unreadable' };
+    return deletes.length ? { state: 'missing', at: Math.max(...deletes) } : { state: 'missing' };
+  }
+  const at = Math.max(newest.created_at, ...deletes);
   const playlist = parsePlaylistEvent(newest, READ_DEPS);
   // A version the reader refuses (a secret in its text, a title past its cap) is
   // not shown, and is not "deleted" either: to this reader there is none.

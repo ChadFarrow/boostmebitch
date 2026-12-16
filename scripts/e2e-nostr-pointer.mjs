@@ -12,6 +12,10 @@
 //   Pointers only (--pointers-only): the same server WITHOUT NEXT_PUBLIC_NOSTR_PLAYLISTS=on.
 //   Switch off (--off): the same server WITHOUT NEXT_PUBLIC_NOSTR_PLAYLIST_POINTERS=on (and
 //     `npm run e2e:nostrmaker -- --both` against it: the full copy, as before this switch).
+//   The network read (--network): a server with the pointer switch and NO COMMUNITY_DB_URL,
+//     so even a feed of this app's origin is fetched through `safeFetch`:
+//     NEXT_PUBLIC_NOSTR_PLAYLIST_POINTERS=on npx next dev -p 3141
+//     APP_URL=http://localhost:3141 npm run e2e:nostrpointer -- --network
 //
 // What it pins:
 //   default, at 1280 x 800 and 390 x 844 `mobile: true`:
@@ -27,6 +31,10 @@
 //   --pointers-only: no PUBLISH AS choice, the note says PUBLISH tells Nostr apps, PUBLISH
 //     sends the pointer, an unchanged SAVE signs nothing, DELETE sends tombstone + kind 5.
 //   --off: the trust route answers 404.
+//   --network: one live playlist from www.boostmebitch.com's list (GETs only), its feed read
+//     through the trust route's own fetch: the maker's key is trusted, a throwaway key and
+//     another GUID are refused; a private and a link-local address answer unreadable at once
+//     (the guard, not the 8 s timeout).
 //
 // NOTHING reaches a public relay: every page WebSocket goes to a relay on this machine,
 // the keys are throwaway, and the run fails if the signer signed for any other key.
@@ -39,8 +47,9 @@ import { readFileSync } from 'node:fs';
 
 const ONLY = process.argv.includes('--pointers-only');
 const OFF = process.argv.includes('--off');
+const NETWORK = process.argv.includes('--network');
 const APP = localAppUrl('http://localhost:3141');
-localDbUrl();
+if (!NETWORK) localDbUrl();
 await requireApp(APP, `Nothing is serving ${APP}. Start the dev server (see the top of this file).`);
 const KIND = 30333;
 const t = checker();
@@ -50,6 +59,31 @@ const trustOf = async (q) => {
   const res = await fetch(`${APP}/api/nostr/playlist-trust?${new URLSearchParams(q)}`, { headers: { 'x-real-ip': IP } });
   return { status: res.status, verdict: (await res.json().catch(() => ({}))).verdict };
 };
+
+// A private or link-local feed: the guard refuses it before a socket opens. Without the
+// guard both would wait out the 8 s timeout, so the time tells the two apart.
+async function guardCases(label) {
+  for (const url of ['https://10.1.2.3/feed.xml', 'https://169.254.169.254/latest/feed.xml']) {
+    const t0 = Date.now();
+    const r = await trustOf({ url, pubkey: 'a'.repeat(64), guid: `g-${Date.now()}` });
+    t.ok(`${label}: ${new URL(url).hostname} is unreadable at once (${Date.now() - t0} ms)`, r.verdict === 'unreadable' && Date.now() - t0 < 3000);
+  }
+}
+
+if (NETWORK) {
+  const list = await fetch('https://www.boostmebitch.com/api/community-playlists', { signal: AbortSignal.timeout(20000) }).then((r) => r.json()).catch(() => null);
+  const pl = (list?.playlists ?? [])[0];
+  if (!pl?.feedUrl || !pl?.ownerNpub || !pl?.podcastGuid) { console.error('no live playlist to read'); await exit(2); }
+  const owner = nip19.decode(pl.ownerNpub).data;
+  const t0 = Date.now();
+  t.equal('network: the maker\'s key is trusted', (await trustOf({ url: pl.feedUrl, pubkey: owner, guid: pl.podcastGuid })).verdict, 'trusted');
+  console.log(`  (the feed read took ${Date.now() - t0} ms)`);
+  t.equal('network: a throwaway key is refused', (await trustOf({ url: pl.feedUrl, pubkey: getPublicKey(generateSecretKey()), guid: pl.podcastGuid })).verdict, 'refused');
+  t.equal('network: another GUID is refused', (await trustOf({ url: pl.feedUrl, pubkey: owner, guid: '00000000-0000-4000-8000-000000000000' })).verdict, 'refused');
+  await guardCases('network');
+  console.log(`\n${t.fails ? `${t.fails} of ${t.count} FAILED` : `all ${t.count} passed`}`);
+  await exit(t.fails ? 1 : 0);
+}
 
 if (OFF) {
   const r = await trustOf({ url: 'https://www.boostmebuddy.com/feeds/playlists/x.xml', pubkey: 'a'.repeat(64), guid: 'g' });
@@ -234,6 +268,7 @@ async function run(label) {
   t.equal(`${label}: trust: an http feed is a 400`, (await trustOf({ url: feedUrl.replace('https:', 'http:'), pubkey: pk, guid })).status, 400);
   t.equal(`${label}: trust: a loopback feed is never fetched`, (await trustOf({ url: `https://127.0.0.1:${new URL(APP).port}/feeds/x.xml`, pubkey: pk, guid: 'g-1' })).verdict, 'unreadable');
   t.equal(`${label}: trust: a private feed is never fetched`, (await trustOf({ url: 'https://10.1.2.3/feed.xml', pubkey: pk, guid: 'g-2' })).verdict, 'unreadable');
+  await guardCases(label);
   t.equal(`${label}: trust: no row for an own-origin feed is a 404, unreadable`,
     (await trustOf({ url: 'https://www.boostmebuddy.com/feeds/playlists/00000000-0000-4000-8000-000000000000.xml', pubkey: pk, guid: 'g-3' })).verdict, 'unreadable');
 

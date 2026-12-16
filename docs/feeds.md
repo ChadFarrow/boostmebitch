@@ -651,8 +651,11 @@ and with it off alpha sends the full copy exactly as before.
   feed; refused says "does not match its feed"; deleted and unreadable say so. **A full copy made
   before the switch (songs and `r`, no GUID tag) is refused as a pointer** until its maker's next
   SAVE replaces it (the spec's open point on the alpha copy).
+- **A writer's next version comes after every time the address has, a kind 5 included, also when
+  no version survives** (`readPlaylist`'s `at`): a relay that honours NIP-09 drops the deleted
+  versions and keeps only the kind 5, and a pointer at or before it reads as deleted.
 - Pins: `check:nostrplaylist` sections 18 to 23, `check:playlistconformance`, `e2e:nostrpointer`
-  (and `-- --pointers-only`, `-- --off`).
+  (and `-- --pointers-only`, `-- --off`, `-- --network`).
 
 ## Clips — listener clips of a podcast episode (alpha only)
 

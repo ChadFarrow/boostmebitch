@@ -41,10 +41,8 @@ export function readableFeedUrl(url: string): boolean {
   }
 }
 
-/** How the feed is read: the network, behind every guard above. Swapped by the checks only. */
-export type FeedFetch = (url: string) => Promise<{ status: number; body: string } | null>;
-
-const networkFetch: FeedFetch = async (url) => {
+/** One read of the network, behind every guard above. Null: it never answered. */
+async function networkFetch(url: string): Promise<{ status: number; body: string } | null> {
   try {
     const res = await safeFetch(url, {
       headers: { 'User-Agent': serverUserAgent(), Accept: 'application/rss+xml, application/xml, text/xml' },
@@ -60,14 +58,13 @@ const networkFetch: FeedFetch = async (url) => {
     // A refused address, a timeout, a body past the cap, a network error: it never answered.
     return null;
   }
-};
+}
 
 /**
  * What the feed at `url` says, as `pointerTrust` reads it. A feed this app serves
  * comes from the store (see the header); any other `https` feed from the network.
- * `fetchFeed` is for the checks; production passes nothing.
  */
-export async function readPlaylistFeed(url: string, fetchFeed: FeedFetch = networkFetch): Promise<PlaylistFeedAnswer> {
+export async function readPlaylistFeed(url: string): Promise<PlaylistFeedAnswer> {
   if (!readableFeedUrl(url)) return null;
   const ownId = communityIdFromFeedUrl(url);
   if (ownId && communityStoreConfigured()) {
@@ -80,7 +77,7 @@ export async function readPlaylistFeed(url: string, fetchFeed: FeedFetch = netwo
       return null;
     }
   }
-  const got = await fetchFeed(url);
+  const got = await networkFetch(url);
   if (!got) return null;
   return { status: got.status, facts: got.status === 200 ? playlistFeedFacts(got.body) : null };
 }
@@ -109,10 +106,9 @@ async function storeClaimRefused(feedUrl: string, feedGuid: string): Promise<boo
  */
 export async function trustPlaylistPointer(
   pointer: { pubkey: string; feedUrl: string; feedGuid: string | null },
-  fetchFeed?: FeedFetch,
 ): Promise<PointerTrust> {
   if (!readableFeedUrl(pointer.feedUrl) || !pointer.feedGuid) return 'refused';
   if (await storeClaimRefused(pointer.feedUrl, pointer.feedGuid)) return 'refused';
-  const answer = await readPlaylistFeed(pointer.feedUrl, fetchFeed);
+  const answer = await readPlaylistFeed(pointer.feedUrl);
   return pointerTrust({ pubkey: pointer.pubkey, feedGuid: pointer.feedGuid }, answer);
 }
