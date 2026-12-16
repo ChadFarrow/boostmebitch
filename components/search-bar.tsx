@@ -12,6 +12,7 @@ import { SEARCH_TYPES, parseSearchType } from '@/lib/util';
 import type { SearchType } from '@/lib/util';
 import { Avatar } from './avatar';
 import { Chip } from './chip';
+import { SearchClear, SEARCH_CLEAR_PAD } from '@/components/search-clear';
 
 /**
  * What produced the results, travelling WITH them.
@@ -95,6 +96,7 @@ function SearchTypeMenu({ type, onChange }: { type: SearchType; onChange: (t: Se
       onChange={onChange}
       label="Search type"
       className="mb-2 w-fit"
+      triggerClassName="hit-44"
     />
   );
 }
@@ -331,13 +333,14 @@ export function SearchBar({ onResults, onLoading, onQueryChange, type, onTypeCha
         </span>
         <input
           ref={inputRef}
-          className="input pl-8 pr-8"
+          className={`input pl-8 ${SEARCH_CLEAR_PAD}`}
           value={q}
           onChange={(e) => edit(e.target.value)}
           onKeyDown={(e) => { if (e.key === 'Enter' && npubHit) { e.preventDefault(); openBoosts(); } }}
           placeholder={active.placeholder}
           // Not `type="search"`: WebKit paints its own cancel control on one,
-          // beside the clear button below. The keyboard hint is the useful half.
+          // beside the clear button below (`<SearchClear>`, the app's one ×).
+          // The keyboard hint is the useful half.
           enterKeyHint="search"
           // The placeholder verbatim, not `Search ${noun}`. An aria-label
           // REPLACES the placeholder as the accessible name, so a shorter one
@@ -346,16 +349,7 @@ export function SearchBar({ onResults, onLoading, onQueryChange, type, onTypeCha
           // the explainer row saying otherwise.
           aria-label={active.placeholder}
         />
-        {q && (
-          <button
-            type="button"
-            onClick={() => edit('')}
-            aria-label="Clear search"
-            className="absolute right-1 top-1/2 -translate-y-1/2 flex h-6 w-6 min-h-6 min-w-6 items-center justify-center rounded-full text-muted hover:bg-line hover:text-bone"
-          >
-            ×
-          </button>
-        )}
+        <SearchClear value={q} onClear={() => edit('')} inputRef={inputRef} />
       </div>
       {/* Sits where the npub suggestion sits, and says what was NOT done. A
           guard that silently withholds is indistinguishable from a broken box —
@@ -384,7 +378,7 @@ export function SearchBar({ onResults, onLoading, onQueryChange, type, onTypeCha
             pubkey={npubHit.pubkey}
             picture={npubProfile?.picture}
             name={npubName}
-            className="h-7 w-7 shrink-0 rounded-full border border-bone/20 text-[10px]"
+            className="h-7 w-7 shrink-0 rounded-full border border-bone/20 text-[11px]"
           />
           {/* One line: the profile name, or the short npub until one resolves.
               The npub is deliberately NOT kept alongside a resolved name — a
