@@ -11,7 +11,7 @@
 //    words. It pins: an app list (OPML and publisher forms) adds its musicL feeds; a
 //    podcast feed, a 410, a loopback address, an http redirect and an http URL do not
 //    show; a curated or own feed is never read; a feed that claims a stored GUID is
-//    refused; the maker's pointer shows and a stranger's pointer to the same feed does
+//    refused, also in capitals; the maker's pointer shows and a stranger's pointer to the same feed does
 //    not take its place; a pointer from a key the feed does not name is refused; a
 //    deleted pointer, a songs event, a pointer with created_at 1e13 and a podping row
 //    stamped in year 10000 do not show (and cost only themselves); two outside feeds that claim one GUID
@@ -100,6 +100,8 @@ async function wiring() {
     gone: 'https://example.com/e2e/f/gone.xml',
     hop: 'https://example.com/e2e/f/hop.xml',
     claim: 'https://example.com/e2e/f/claim.xml',
+    claimUp: 'https://example.com/e2e/f/claim-capitals.xml',
+    ptrClaimUp: 'https://example.net/e2e/f/ptr-claim-capitals.xml',
     loop: 'https://127.0.0.1/e2e/f/loop.xml',
     plain: 'http://example.com/e2e/f/plain.xml',
     pub: 'https://example.org/e2e/f/pub.xml',
@@ -121,6 +123,7 @@ async function wiring() {
     <outline text="Gone" xmlUrl="${url.gone}"/>
     <outline text="Hop" xmlUrl="${url.hop}"/>
     <outline text="Claims a stored GUID" xmlUrl="${url.claim}"/>
+    <outline text="Claims it in capitals" xmlUrl="${url.claimUp}"/>
     <outline text="Loopback" xmlUrl="${url.loop}"/>
     <outline text="Plain http" xmlUrl="${url.plain}"/>
     <outline text="Curated" xmlUrl="${CURATED}"/>
@@ -135,6 +138,9 @@ async function wiring() {
     [url.good]: rss({ guid: guids.good }),
     [url.podcast]: rss({ guid: G('podcast'), medium: 'podcast' }),
     [url.claim]: rss({ guid: stored.podcastGuid }),
+    // Two spellings of one GUID are one GUID (Chad, 2026-12-16). Before that these two showed.
+    [url.claimUp]: rss({ guid: stored.podcastGuid.toUpperCase() }),
+    [url.ptrClaimUp]: rss({ guid: stored.podcastGuid.toUpperCase(), keys: [pkOf(claimer)] }),
     [url.pub]: rss({ guid: guids.pub }),
     [url.album]: rss({ guid: G('album'), medium: 'music' }),
     [url.ptr]: rss({ guid: guids.ptr, keys: [pkOf(maker)] }),
@@ -142,7 +148,7 @@ async function wiring() {
     [url.cA]: rss({ guid: guids.contest }),
     [url.future]: rss({ guid: guids.future, keys: [pkOf(farFuture)] }),
     [url.ppFuture]: rss({ guid: G('pp-future') }),
-    [url.cB]: rss({ guid: guids.contest, keys: [pkOf(claimer)] }),
+    [url.cB]: rss({ guid: guids.contest.toUpperCase(), keys: [pkOf(claimer)] }),
     [url.del]: rss({ guid: guids.del, keys: [pkOf(deleter)] }),
     [url.pp]: rss({ guid: guids.pp }),
     [url.ppPodcast]: rss({ guid: G('ppp'), medium: 'podcast' }),
@@ -191,7 +197,8 @@ async function wiring() {
   put(maker, pointer('m1', 'The maker', url.ptr, guids.ptr), sec - 60);
   put(stranger, pointer('s1', 'A stranger', url.ptr, guids.ptr), sec - 10);
   put(stranger, pointer('s2', 'Wrong key', url.wrongKey, guids.wrongKey), sec - 15);
-  put(claimer, pointer('c1', 'Claims A', url.cB, guids.contest), sec - 25);
+  put(claimer, pointer('c1', 'Claims A, in capitals', url.cB, guids.contest.toUpperCase()), sec - 25);
+  put(claimer, pointer('c2', 'Claims a stored GUID in capitals', url.ptrClaimUp, stored.podcastGuid.toUpperCase()), sec - 26);
   // created_at 1e13 (year 318857): `new Date(1e16)` would throw and drop every pointer.
   put(farFuture, pointer('f1', 'Far future', url.future, guids.future), 1e13);
   put(deleter, pointer('x1', 'Deleted', url.del, guids.del), sec - 50);
@@ -221,6 +228,7 @@ async function wiring() {
     t.equal('wiring: a 410 is gone', state(url.gone), 'gone');
     t.equal('wiring: a redirect to plain http is unreadable', state(url.hop), 'unreadable');
     t.equal('wiring: a feed that claims a stored GUID is refused', state(url.claim), 'refused');
+    t.equal('wiring: so is one that claims it in capitals, from a list and from a pointer', [state(url.claimUp), state(url.ptrClaimUp)], ['refused', 'refused']);
     t.equal('wiring: a loopback feed is unreadable', state(url.loop), 'unreadable');
     t.ok('wiring: the loopback feed was never requested', !asked.includes(url.loop));
     t.equal('wiring: an http URL is never a candidate', state(url.plain), 'absent');

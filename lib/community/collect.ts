@@ -7,7 +7,7 @@ import { mapLimit } from '../util';
 import { createBoundedCache } from '../bounded-cache';
 import { COMMUNITY_FEED_ORIGIN, COMMUNITY_PLAYLIST_URLS, communityFeedUrl } from '../curated-playlists';
 import { reqOnce, type ReqLimits } from '../relay-req';
-import { PLAYLIST_KIND, classifyPlaylist, newestVersions, playlistDeleted } from '../playlist-pointer';
+import { PLAYLIST_KIND, classifyPlaylist, newestVersions, playlistDeleted, playlistGuidKey } from '../playlist-pointer';
 import { PLAYLIST_FEED_MAX_BYTES, PLAYLIST_FEED_TIMEOUT_MS, readPlaylistFeed, readableFeedUrl, trustPlaylistPointer } from '../playlist-trust';
 import { communityStoreConfigured, findPlaylistByGuid } from './store';
 import { readCollectDecisions, type CollectDecisionRow } from './collect-decisions';
@@ -48,7 +48,7 @@ import {
 //
 // CONTESTED GUIDS. Two outside feeds that claim one GUID both stay off until an admin
 // says yes to one (`contestedGuids`): an attacker's own feed can carry another app's
-// GUID and pass the trust rule.
+// GUID and pass the trust rule. A GUID is compared in lower case everywhere (`guidKeyOf`).
 //
 // A RUN IS KEPT PER INSTANCE (`SCAN_FRESH_MS`, `SCAN_DEGRADED_MS`): a reader never
 // starts a scan per visit. The admin words are NOT part of it: `collectedPlaylists`
@@ -112,7 +112,7 @@ interface CheckedFind {
   pointerTrust: CollectPointerTrust | null;
   storeUrlForGuid: string | null;
   storeLookupFailed: boolean;
-  /** The feed's GUID: the pointer's verified claim, or the feed's channel GUID. */
+  /** The feed's GUID in lower case (`guidKeyOf`): the pointer's verified claim, or the feed's channel GUID. */
   feedGuid: string | null;
 }
 
@@ -246,6 +246,13 @@ async function readPodpings(base: string): Promise<CollectCandidate[] | null> {
 
 const verdicts = createBoundedCache<Omit<CheckedFind, 'candidate'>>({ maxAgeMs: VERDICT_MS, maxEntries: 1_000 });
 
+/**
+ * A find's GUID as every later step compares it: the store's question, the contest and the
+ * answer. Lower case, once, here: a copy of a stored GUID in capitals asked the store for a
+ * GUID it does not hold, and showed as a new playlist.
+ */
+const guidKeyOf = (guid: string | null | undefined): string | null => (guid ? playlistGuidKey(guid) : null);
+
 /** The feed URL under which the store holds `guid` (null: none), or `failed` when it could not be asked. */
 async function storeUrlFor(guid: string | null): Promise<{ url: string | null; failed: boolean }> {
   if (!guid || !communityStoreConfigured()) return { url: null, failed: false };
@@ -263,7 +270,7 @@ async function check(c: CollectCandidate): Promise<Omit<CheckedFind, 'candidate'
   if (hit) return hit.value;
   let v: Omit<CheckedFind, 'candidate'>;
   if (c.source === 'pointer') {
-    const guid = c.feedGuid ?? null;
+    const guid = guidKeyOf(c.feedGuid);
     // The store's claim first, asked here so a failed lookup is never a pass; then the trust rule.
     const store = await storeUrlFor(guid);
     const claimed = store.url !== null && store.url !== c.feedUrl;
@@ -273,7 +280,7 @@ async function check(c: CollectCandidate): Promise<Omit<CheckedFind, 'candidate'
     v = { answer: null, pointerTrust: t, storeUrlForGuid: store.url, storeLookupFailed: store.failed, feedGuid: guid };
   } else {
     const answer = await readPlaylistFeed(c.feedUrl);
-    const guid = answer?.facts?.guid ?? null;
+    const guid = guidKeyOf(answer?.facts?.guid);
     const store = await storeUrlFor(guid);
     v = { answer, pointerTrust: null, storeUrlForGuid: store.url, storeLookupFailed: store.failed, feedGuid: guid };
   }

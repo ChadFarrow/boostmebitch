@@ -26,7 +26,7 @@ import { playlistFeedFacts } from './feed-xml';
 import { serverUserAgent } from './user-agent';
 import { communityFeedUrl, communityIdFromFeedUrl } from './curated-playlists';
 import { communityStoreConfigured, findPlaylistByGuid, getPlaylist } from './community/store';
-import { pointerTrust, type PlaylistFeedAnswer, type PointerTrust } from './playlist-pointer';
+import { playlistGuidKey, pointerTrust, type PlaylistFeedAnswer, type PointerTrust } from './playlist-pointer';
 
 /** How long one feed read may take, from the connect to the last byte. */
 export const PLAYLIST_FEED_TIMEOUT_MS = 8000;
@@ -95,12 +95,13 @@ export async function readPlaylistFeed(url: string): Promise<PlaylistFeedAnswer>
  * a feed that names their own key and the GUID of a playlist this app stores, and
  * pass all three checks. So when the store knows the GUID, only the pointer whose
  * `r` is that playlist's own feed URL counts; any other is refused before a fetch.
- * False when the store does not know the GUID (or cannot be asked): the checks decide.
+ * Asked in lower case, the only case the store writes (`communityFeedGuid`): a copy of
+ * the GUID in capitals is the same claim. False when the store does not know the GUID (or cannot be asked): the checks decide.
  */
 async function storeClaimRefused(feedUrl: string, feedGuid: string): Promise<boolean> {
   if (!communityStoreConfigured()) return false;
   try {
-    const row = await findPlaylistByGuid(feedGuid);
+    const row = await findPlaylistByGuid(playlistGuidKey(feedGuid));
     return !!row && communityFeedUrl(row.id) !== feedUrl;
   } catch {
     return false;

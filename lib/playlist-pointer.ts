@@ -27,6 +27,17 @@ export const PLAYLIST_KIND = 30333;
 const SHOW = 'podcast:guid:';
 const ITEM = 'podcast:item:guid:';
 
+/**
+ * A playlist GUID as a key: two spellings that differ only in case are ONE GUID (spec,
+ * "Trust"; Chad, 2026-12-16). Every compare, lookup and map of a playlist GUID goes
+ * through this, the store's included: with one exact compare left, a copy of a stored
+ * playlist's GUID in capitals passed for a new playlist. The medium has no such rule:
+ * it is the fixed word `musicL`.
+ */
+export function playlistGuidKey(guid: string): string {
+  return guid.toLowerCase();
+}
+
 /** The fields of a signed event this module reads. The signature is checked before. */
 export interface PlaylistEventLike {
   kind: number;
@@ -48,7 +59,7 @@ export interface ClassifiedPlaylist {
   songs: { feedGuid: string; itemGuid: string }[];
   /** A pointer's `r`: the https URL of the `musicL` feed that IS the playlist. */
   feedUrl: string | null;
-  /** A pointer's `["i","podcast:guid:<G>"]`, without the prefix; null when it has none. */
+  /** A pointer's `["i","podcast:guid:<G>"]` as it spells it, without the prefix; null when it has none. */
   feedGuid: string | null;
 }
 
@@ -178,8 +189,9 @@ export type PointerTrust = 'trusted' | 'refused' | 'unreadable' | 'deleted';
 
 /**
  * A pointer checked against its feed (spec, "Trust"). Three checks, all on the
- * feed's channel, and all exact: the feed names the event's pubkey, its
- * `<podcast:guid>` equals the pointer's `i` GUID, and its medium is `musicL`.
+ * feed's channel: the feed names the event's pubkey, its `<podcast:guid>` equals
+ * the pointer's `i` GUID in any case (`playlistGuidKey`), and its medium is exactly
+ * `musicL`.
  * Only a 410 is a delete; a timeout, a 404, a 5xx or a body that is not a feed is
  * `unreadable`, which a reader keeps apart from `refused` (it shows nothing new
  * and keeps what it last trusted). A non-pointer is refused.
@@ -193,7 +205,7 @@ export function pointerTrust(
   if (answer.status !== 200 || !answer.facts) return 'unreadable';
   const f = answer.facts;
   if (!f.keys.includes(pointer.pubkey)) return 'refused';
-  if (!pointer.feedGuid || f.guid !== pointer.feedGuid) return 'refused';
+  if (!pointer.feedGuid || !f.guid || playlistGuidKey(f.guid) !== playlistGuidKey(pointer.feedGuid)) return 'refused';
   if (f.medium !== 'musicL') return 'refused';
   return 'trusted';
 }
@@ -206,15 +218,16 @@ export function eventTrust(ev: PlaylistEventLike, answer: PlaylistFeedAnswer): P
 }
 
 /**
- * The pointers among `events` that name playlist GUID `guid` (spec, "A GUID is a
+ * The pointers among `events` that name playlist GUID `guid`, in any case (spec, "A GUID is a
  * claim"). A songs event that holds a song of that feed is not one, though a
  * `#i` filter returns it. With `knownFeedUrl`, only a pointer whose `r` is that
  * URL: an attacker's own feed can claim a victim's GUID and still pass trust.
  */
 export function pointersForGuid<T extends PlaylistEventLike>(events: readonly T[], guid: string, knownFeedUrl: string | null = null): T[] {
+  const key = playlistGuidKey(guid);
   return events.filter((e) => {
     const c = classifyPlaylist(e);
-    if (c.form !== 'pointer' || c.feedGuid !== guid) return false;
+    if (c.form !== 'pointer' || !c.feedGuid || playlistGuidKey(c.feedGuid) !== key) return false;
     return knownFeedUrl === null || c.feedUrl === knownFeedUrl;
   });
 }

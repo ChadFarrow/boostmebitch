@@ -12,7 +12,7 @@
 // is absent: the spec is PC20-Nostr#60, open on its branch `spec/playlists-30333`,
 // so a checkout of the spec's `main` has no playlist vectors yet.
 //
-// MEASURED AGAINST PC20-Nostr@a09686e1 (2026-12-16, 9 vectors): 9 pass. A red
+// MEASURED AGAINST PC20-Nostr@cc992c7 (2026-12-16, 10 vectors): 10 pass. A red
 // against a later spec revision is the spec moving (a PR there, then a commit
 // here); a red against this one is a regression.
 

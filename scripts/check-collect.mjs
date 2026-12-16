@@ -59,6 +59,7 @@ eq('a contested pointer waits too', st({ source: 'pointer', answer: null, pointe
 const cg = (finds) => [...contestedGuids(finds)].sort();
 eq('two URLs with one GUID contest it', cg([{ feedUrl: 'https://a.example/1', feedGuid: 'g' }, { feedUrl: 'https://b.example/1', feedGuid: 'g' }, { feedUrl: 'https://c.example/1', feedGuid: 'h' }]), ['g']);
 eq('one URL from two sources is one claim', cg([{ feedUrl: 'https://a.example/1', feedGuid: 'g' }, { feedUrl: 'https://a.example/1', feedGuid: 'g' }]), []);
+eq('one GUID in two spellings is contested, held in lower case', cg([{ feedUrl: 'https://a.example/1', feedGuid: 'ab-1' }, { feedUrl: 'https://b.example/1', feedGuid: 'AB-1' }]), ['ab-1']);
 eq('no GUID contests nothing', cg([{ feedUrl: 'https://a.example/1', feedGuid: null }, { feedUrl: 'https://b.example/1', feedGuid: null }]), []);
 
 console.log('collectState: a podping find waits for a yes');
@@ -184,6 +185,7 @@ console.log('the pointer leaf, as the collector reads it');
   const facts = (keys, guid = 'g-1', medium = 'musicL') => ({ status: 200, facts: { keys, guid, medium } });
   eq('trust: the feed names the key, the GUID and musicL', pointerTrust({ pubkey: PK, feedGuid: 'g-1' }, facts([PK])), 'trusted');
   eq('trust: a key the feed does not name is refused', pointerTrust({ pubkey: PK, feedGuid: 'g-1' }, facts(['b'.repeat(64)])), 'refused');
+  eq('trust: the GUID in any case, the medium exactly', [pointerTrust({ pubkey: PK, feedGuid: 'G-1' }, facts([PK])), pointerTrust({ pubkey: PK, feedGuid: 'g-1' }, facts([PK], 'G-1')), pointerTrust({ pubkey: PK, feedGuid: 'g-1' }, facts([PK], 'g-1', 'MUSICL'))], ['trusted', 'trusted', 'refused']);
   eq('trust: another GUID is refused', pointerTrust({ pubkey: PK, feedGuid: 'g-2' }, facts([PK])), 'refused');
   eq('trust: 410 is deleted, 404 and no answer are unreadable', [pointerTrust({ pubkey: PK, feedGuid: 'g-1' }, { status: 410, facts: null }), pointerTrust({ pubkey: PK, feedGuid: 'g-1' }, { status: 404, facts: null }), pointerTrust({ pubkey: PK, feedGuid: 'g-1' }, null)], ['deleted', 'unreadable', 'unreadable']);
   // The NIP-19 example key, and its hex.

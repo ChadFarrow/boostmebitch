@@ -661,8 +661,8 @@ const MAX_TRUST_KEYS = 16;
  * `<podcast:liveItem>` names one episode's guest, and `<podcast:person npub>`
  * names a participant, never the feed. `parseFeedNpubs` reads both of those
  * places, so it is the WRONG reader here: a playlist that features an artist
- * would answer for the artist's key. Every value is compared exactly by the
- * caller, so nothing is lower-cased.
+ * would answer for the artist's key. Every value is answered as the feed
+ * spells it; the caller compares the GUID in any case and the medium exactly.
  */
 export function playlistFeedFacts(xml: string): { keys: string[]; guid: string | null; medium: string | null } | null {
   if (!/<rss[\s>]/.test(xml)) return null;

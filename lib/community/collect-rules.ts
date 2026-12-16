@@ -90,15 +90,18 @@ export function collectState(i: CollectStateInput): CollectState {
  * `storeUrlForGuid`'s; this is the claim BETWEEN outside feeds: an attacker's own feed
  * can name the attacker's key, carry another app's playlist GUID and pass the trust
  * rule, so a GUID with two URLs shows neither until an admin picks (a yes). Pass the
- * finds that pass every other check; one URL from two sources is one claim.
+ * finds that pass every other check; one URL from two sources is one claim. Two
+ * spellings that differ only in case are one GUID (Chad, 2026-12-16), and the set
+ * holds each in lower case: ask it with a lower-case GUID.
  */
 export function contestedGuids(finds: readonly { feedUrl: string; feedGuid: string | null }[]): Set<string> {
   const urls = new Map<string, Set<string>>();
   for (const f of finds) {
     if (!f.feedGuid) continue;
-    const set = urls.get(f.feedGuid) ?? new Set<string>();
+    const key = f.feedGuid.toLowerCase();
+    const set = urls.get(key) ?? new Set<string>();
     set.add(f.feedUrl);
-    urls.set(f.feedGuid, set);
+    urls.set(key, set);
   }
   return new Set([...urls].filter(([, set]) => set.size > 1).map(([guid]) => guid));
 }
