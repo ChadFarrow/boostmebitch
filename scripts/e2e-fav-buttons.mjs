@@ -77,7 +77,7 @@ page.on((m) => {
 
 const t = checker();
 
-const CONTROLS = `document.querySelector('[aria-label="Filter favorites"]').parentElement`;
+const CONTROLS = `document.querySelector('[data-fav-controls]')`;
 const ROW = `document.querySelector('[role="group"][aria-label="Go to section"]')`;
 const button = (word) =>
   `[...${ROW}.querySelectorAll('button')].find((b) => b.textContent.trim().toLowerCase() === ${JSON.stringify(word)})`;
@@ -106,7 +106,7 @@ const stored = (key) => js(`localStorage.getItem(${JSON.stringify(key)})`);
 const view = async () => { const v = JSON.parse(await stored('bmb:fav_view')); return `${v.tab}|${v.split}`; };
 const press = async (word) => { await js(`${button(word)}.click()`); await wait(250); };
 const top = (expr) => js(`Math.round(${expr}.getBoundingClientRect().top)`);
-const trigger = () => js(`document.querySelector('[aria-label="Filter favorites"]').parentElement.querySelector('button').textContent.trim().toLowerCase()`);
+const trigger = () => js(`document.querySelector('[data-fav-controls]').querySelector('button').textContent.trim().toLowerCase()`);
 
 async function measure(name, width, height = 844, mobile = true) {
   await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: mobile ? 3 : 1, mobile });
@@ -244,18 +244,18 @@ t.equal('the choice survives a reload, as a device setting', await pressed(), ['
 // ---------------------------------------------------------------------------
 console.log('\n5. The menu and the buttons are one state');
 await press('episodes'); // back to all
-await js(`document.querySelector('[aria-label="Filter favorites"]').parentElement.querySelector('button').click()`);
+await js(`document.querySelector('[data-fav-controls]').querySelector('button').click()`);
 await wait(200);
 await js(`[...document.querySelectorAll('[role="menuitemradio"]')].find((b) => /albums/i.test(b.textContent)).click()`);
 await wait(200);
 t.equal('the menu lights the button', await pressed(), ['albums']);
-await js(`document.querySelector('[aria-label="Filter favorites"]').parentElement.querySelector('button').click()`);
+await js(`document.querySelector('[data-fav-controls]').querySelector('button').click()`);
 await wait(200);
 await js(`[...document.querySelectorAll('[role="menuitemradio"]')].find((b) => /^\\s*✓?\\s*music/i.test(b.textContent)).click()`);
 await wait(200);
 t.equal('both halves of music light nothing', await pressed(), []);
 t.equal('both halves of music keep both sections', await headings(), ['albums — 60', 'singles — 30']);
-await js(`document.querySelector('[aria-label="Filter favorites"]').parentElement.querySelector('button').click()`);
+await js(`document.querySelector('[data-fav-controls]').querySelector('button').click()`);
 await wait(200);
 await js(`[...document.querySelectorAll('[role="menuitemradio"]')].find((b) => /medium unknown/i.test(b.textContent)).click()`);
 await wait(200);

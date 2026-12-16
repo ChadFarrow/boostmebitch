@@ -295,6 +295,70 @@ export async function readPrefixThenScan(
   return { bytes: joinBytes(kept), truncated, needleAfterKept: found };
 }
 
+/**
+ * Read until `needle` appears (ASCII case-insensitive), then stop the transfer.
+ * For Podcasts › Recommended (`lib/podroll-server.ts`): the podroll sits in a
+ * feed's channel head, before the first `<item>`, so reading past it would
+ * download a whole feed (some are past 10 MB) for a few hundred bytes of XML.
+ *
+ * Three answers the caller must keep apart: `found` (the needle is in `bytes`,
+ * so everything before it was read), the body ENDED first (`found: false,
+ * truncated: false`: the whole document, which has no needle), and the CAP came
+ * first (`found: false, truncated: true`: the head was longer than we read, so
+ * nothing about it is known). `bytes` ends with the chunk that held the needle,
+ * or at the cap.
+ *
+ * Never throws for size: past `maxBytes` it stops and says so, like
+ * `readBytesUpTo`. The reader is always cancelled, which is what ends the
+ * transfer.
+ */
+export async function readUntil(
+  res: CappableBody,
+  maxBytes: number,
+  needle: string,
+): Promise<{ bytes: Uint8Array; found: boolean; truncated: boolean }> {
+  const pat = asciiLowerBytes(needle);
+  if (!pat.length) {
+    await res.body?.cancel().catch(() => {});
+    throw new Error('readUntil: empty needle');
+  }
+  if (!res.body) {
+    const all = new Uint8Array(await res.arrayBuffer());
+    const truncated = all.byteLength > maxBytes;
+    const bytes = truncated ? all.subarray(0, maxBytes) : all;
+    return { bytes, found: indexOfAsciiCi(bytes, pat) !== -1, truncated };
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  let found = false;
+  let truncated = false;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const room = maxBytes - total;
+      const piece = value.byteLength > room ? value.subarray(0, room) : value;
+      // The window is the last `pat.length - 1` bytes already kept plus this
+      // piece, so a needle split across two chunks is still whole.
+      const window = joinBytes([tailOf(chunks, pat.length - 1), piece]);
+      chunks.push(piece);
+      total += piece.byteLength;
+      if (indexOfAsciiCi(window, pat) !== -1) {
+        found = true;
+        break;
+      }
+      if (value.byteLength >= room) {
+        truncated = true;
+        break;
+      }
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+  return { bytes: joinBytes(chunks), found, truncated };
+}
+
 function asciiLowerBytes(s: string): Uint8Array {
   const out = new Uint8Array(s.length);
   for (let i = 0; i < s.length; i++) {

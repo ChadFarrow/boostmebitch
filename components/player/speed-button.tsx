@@ -236,7 +236,7 @@ export function SpeedSlider() {
             >
               <span data-speed-tick="" className={`w-px ${major ? 'h-3 bg-bone/80' : 'h-2 bg-bone/60'}`} />
               {major && (
-                <span className="font-mono text-[10px] leading-none tabular-nums text-muted">{r}×</span>
+                <span className="font-mono text-[11px] leading-none tabular-nums text-muted">{r}×</span>
               )}
             </span>
           );
