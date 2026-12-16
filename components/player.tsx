@@ -14,7 +14,7 @@ import { markDeliberateSeek, seekedRecently } from '@/lib/resume-position';
 import { storage } from '@/lib/storage';
 import { useMediaSession } from './player/use-media-session';
 import { useResumePosition } from './player/use-resume-position';
-import { armStartSeek } from './player/start-seek';
+import { armStartSeek, type StartSeek } from './player/start-seek';
 import { usePlayHistory } from './player/use-play-history';
 import { useNowPlaying } from './player/use-now-playing';
 import { useShowSpeed } from './player/use-show-speed';
@@ -471,6 +471,22 @@ export function Player() {
    * stream (measured 2026-12-05, zap.stream), so there the try finds no
    * window and changes nothing: detected on `seekable`, never on the browser.
    */
+  /** Each element's start seek (`armStartSeek`), so a seek asked for while the element
+   *  cannot take one moves its target rather than being lost (`moveHead`). */
+  const startSeekA = useRef<StartSeek | null>(null);
+  const startSeekV = useRef<StartSeek | null>(null);
+  /**
+   * Every control seek goes through here — the seek bar and chapter ⏮/⏭ (`seekMedia`),
+   * ±15/30 (`skipBy`), the lock screen's `seekto` and `requestSeek` — never a bare
+   * `currentTime =`. On a PAUSED element that has not played this source yet, an iPhone
+   * loses the assignment and then reports it as done: after a reopen,
+   * ⏭ chapter moved the bar to 34:26 and ▶ played the sound from 0:00 (Chad, iPhone,
+   * beta, 2026-12-15). Such a seek becomes the source's start seek, which lands at
+   * `play` (`StartSeek.retarget`).
+   */
+  const moveHead = (el: HTMLMediaElement, t: number) => {
+    if (!(el === video.current ? startSeekV : startSeekA).current?.retarget(t)) el.currentTime = t;
+  };
   const liveSeekArmed = useRef(false);
   const deepenNativeLiveStart = (el: HTMLMediaElement) => {
     if (!liveSeekArmed.current || !isLiveRef.current || !isHlsRef.current || hls.current) return;
@@ -880,6 +896,7 @@ export function Player() {
       // Why the seek waits for the element to play, and is checked more than
       // once: `armStartSeek`. The audio branch below arms the same helper.
       const doneSeeking = armStartSeek(el, startAt, 'v');
+      startSeekV.current = doneSeeking;
 
       // A plain progressive video (mp4/webm) — an alternateEnclosure rendition —
       // plays natively; only HLS needs hls.js. isHlsUrl(url) distinguishes them.
@@ -1190,7 +1207,9 @@ export function Player() {
       // ever a download's bytes (`localSrcRef`).
       setPlaySource({ key: playSourceKey(episode), kind: src.startsWith('blob:') ? 'local' : 'network' });
       el.src = src;
-      doneSeeking = armStartSeek(el, startAt, 'a');
+      const armed = armStartSeek(el, startAt, 'a');
+      startSeekA.current = armed;
+      doneSeeking = armed;
       if (isPlayingRef.current) {
         primePlaybackAudioSession();
         el.play().catch(pauseIfStillCurrent(el, epKey(episode)));
@@ -1407,7 +1426,7 @@ export function Player() {
     markDeliberateSeek(); // `requestSeek` only ever comes from a control.
     lastGoodPos.current = seekReq.t; // and the baseline moves with it — see `seekMedia`.
     restoreTries.current = 0;
-    el.currentTime = seekReq.t;
+    moveHead(el, seekReq.t); // a paused element that cannot take it seeks at ▶ (`moveHead`)
     lastTick.current = Math.floor(seekReq.t);
     setPosition(seekReq.t);
   }, [seekReq]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -1581,9 +1600,11 @@ export function Player() {
     const el = isVideoRef.current ? video.current : audio.current;
     if (!el) return;
     const dur = el.duration;
-    const target = el.currentTime + deltaSec;
+    // A seek still waiting for ▶ (`moveHead`) has not moved `currentTime`: count from it.
+    const base = (el === video.current ? startSeekV : startSeekA).current?.target() ?? el.currentTime;
+    const target = base + deltaSec;
     const clamped = Math.max(0, Number.isFinite(dur) ? Math.min(target, dur) : target);
-    el.currentTime = clamped;
+    moveHead(el, clamped);
     // As in `seekMedia`, and on the same terms: hardening, not a demonstrated
     // fix. The press knows where it is going; nothing should have to observe it.
     lastGoodPos.current = clamped;
@@ -1604,7 +1625,7 @@ export function Player() {
     lastGoodPos.current = t;
     restoreTries.current = 0;
     const el = isVideoRef.current ? video.current : audio.current;
-    if (el) el.currentTime = t;
+    if (el) moveHead(el, t);
     lastTick.current = Math.floor(t);
     setPosition(t);
   }, [setPosition]);
@@ -1927,7 +1948,7 @@ export function Player() {
     lastGoodPos.current = v;
     restoreTries.current = 0;
     const el = isVideoRef.current ? video.current : audio.current;
-    if (el) el.currentTime = v;
+    if (el) moveHead(el, v);
     lastTick.current = Math.floor(v);
     setPosition(v);
   }
