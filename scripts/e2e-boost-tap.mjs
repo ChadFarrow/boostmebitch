@@ -12,11 +12,15 @@
 // WHAT IT PINS, with real touch input (Input.synthesizeTapGesture, never
 // el.click()) and the CPU slowed 4x, so a tap can queue behind the render:
 //   1. The hazard is real: a row BOOST is scrolled under SEND, and the script
-//      fails if it is not (a test whose opener misses SEND passes on the bug).
-//   2. A double tap 150 ms apart, and a second tap the moment the sheet
-//      exists, on each opener: the album row, the episode page's BOOST, the
-//      mini bar's BOOST and the fullscreen player's BOOST. Nothing is asked of
-//      the wallet and no leg reaches the server.
+//      fails if it is not — unless fixed chrome (the dock) covers SEND's spot,
+//      so that no row can be there; then it says what covers it. On ui-batch
+//      the sheet's SEND sits 96 px lower, under the dock's line.
+//   2. On each opener (the album row, the episode page's BOOST, the mini bar's
+//      BOOST and the fullscreen player's BOOST): a double tap 150 ms apart at
+//      the opener, and a tap ON SEND the moment the sheet exists — the finger
+//      that lands a little lower. That second case does not depend on where
+//      the opener is, so the script fails on an unguarded SEND in any layout.
+//      Nothing is asked of the wallet and no leg reaches the server.
 //   3. A deliberate tap on SEND once it is armed DOES pay, so a dead SEND
 //      fails this script too.
 //
@@ -154,17 +158,20 @@ async function secondTap(label, opener, mode) {
   await tap(o.cx, o.cy);
   if (mode === 'double') {
     await wait(150);
+    await tap(o.cx, o.cy);
   } else {
-    // As soon as the sheet is in the DOM, before it has painted for long.
-    await until(`!!(${DIALOG})`, 60000, 5);
+    // As soon as SEND is in the DOM, before the sheet has painted for long:
+    // a tap ON SEND, wherever the layout put it.
+    await until(`!!(${SEND})`, 60000, 5);
+    const at = await rectOf(SEND);
+    await tap(at?.cx ?? o.cx, at?.cy ?? o.cy);
   }
-  await tap(o.cx, o.cy);
   await send('Emulation.setCPUThrottlingRate', { rate: 1 });
   const open = await until(`!!(${DIALOG})`, 60000);
   await wait(1500);
   const after = await money();
   const s = await rectOf(SEND);
-  t.ok(`${label}, ${mode === 'double' ? 'a double tap 150 ms apart' : 'a second tap as the sheet appears'}: the sheet is open and NOTHING was paid (opener ${fmt(o)}, Send ${fmt(s)})`,
+  t.ok(`${label}, ${mode === 'double' ? 'a double tap 150 ms apart' : 'a tap on SEND as the sheet appears'}: the sheet is open and NOTHING was paid (opener ${fmt(o)}, Send ${fmt(s)})`,
     open && after.asked === before.asked && after.server === before.server,
     JSON.stringify({ open, before, after, server: blocked.slice(before.server) }));
   t.ok(`${label}: closes`, await closeSheet());
@@ -195,18 +202,18 @@ async function deliberate(label, opener) {
 
 // ---- 1. The album row: the opener that lies under SEND ------------------------
 // The row BOOST whose centre is nearest `p`: after the scroll below, the one under SEND.
-const rowNear = (p) => `[...document.querySelectorAll('button[aria-label="Boost this track"]')]
+const rowNear = (p) => `[...document.querySelectorAll('button[aria-label^="Boost this track"]')]
   .filter((b) => b.getClientRects().length)
   .map((b) => { const r = b.getBoundingClientRect(); return [Math.hypot(r.left + r.width / 2 - ${p.cx}, r.top + r.height / 2 - ${p.cy}), b]; })
   .sort((a, b) => a[0] - b[0])[0]?.[1]`;
-const FIRST_ROW = `document.querySelector('button[aria-label="Boost this track"]')`;
+const FIRST_ROW = `document.querySelector('button[aria-label^="Boost this track"]')`;
 for (const [width, height] of ROW_SIZES) {
   section(`Album row BOOST at ${width} x ${height}`);
   await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 3, mobile: true });
   await send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
   await load(`${APP}/?album=${ALBUM}`);
   t.ok(`${width}px: the album lists its tracks, each with a BOOST`,
-    await until(`document.querySelectorAll('button[aria-label="Boost this track"]').length >= 3`, 60000));
+    await until(`document.querySelectorAll('button[aria-label^="Boost this track"]').length >= 3`, 60000));
   await wait(1000);
 
   // Where SEND sits, from one ordinary open (it also warms the sheet's chunk).
@@ -216,13 +223,26 @@ for (const [width, height] of ROW_SIZES) {
   await closeSheet();
 
   // Scroll a row's BOOST under SEND's centre — where Chad's finger was.
-  await js(`(() => { const rows = [...document.querySelectorAll('button[aria-label="Boost this track"]')];
+  await js(`(() => { const rows = [...document.querySelectorAll('button[aria-label^="Boost this track"]')];
     const b = rows[1] ?? rows[0]; const r = b.getBoundingClientRect();
     window.scrollBy(0, (r.top + r.height / 2) - ${sendBox.cy}); })()`);
   await wait(800);
   const ROW = rowNear(sendBox);
   const row = await rectOf(ROW);
-  t.ok(`${width}px: the hazard is real — a row's BOOST (${fmt(row)}) lies under SEND (${fmt(sendBox)})`, inside(row, sendBox));
+  if (inside(row, sendBox)) {
+    t.ok(`${width}px: the hazard is real — a row's BOOST (${fmt(row)}) lies under SEND (${fmt(sendBox)})`, true);
+  } else {
+    // No row there. Only fixed chrome over SEND's spot may excuse it: then no
+    // row CAN be under SEND, and the tap on SEND below still pins the guard.
+    const cover = await js(`(() => {
+      for (let el = document.elementFromPoint(${sendBox.cx}, ${sendBox.cy}); el && el !== document.body; el = el.parentElement) {
+        if (getComputedStyle(el).position === 'fixed') return el.tagName.toLowerCase() + '.' + String(el.className).trim().split(/\\s+/).slice(0, 4).join('.');
+      }
+      return null;
+    })()`);
+    if (cover) console.log(`         ${width}px: no row can lie under SEND (${fmt(sendBox)}): fixed ${cover} covers that spot; nearest row ${fmt(row)}`);
+    else t.ok(`${width}px: the hazard is real — a row's BOOST (${fmt(row)}) lies under SEND (${fmt(sendBox)})`, false);
+  }
 
   await secondTap(`${width}px row`, ROW, 'double');
   await secondTap(`${width}px row`, ROW, 'as-it-appears');
