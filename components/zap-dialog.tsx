@@ -97,8 +97,9 @@ export function ZapDialog({
   // The tap guard (lib/use-pay-arm.ts): Send is off for 0.7 s after it first
   // shows. This dialog opens payable (the saved zap default, else 100), and
   // its Send is where the opener's finger may still be. Counted from Send's
-  // first frame (`canZap`), not the dialog's: the playlist ZAP opens it before
-  // the maker's address is read, and Send appears when the address does.
+  // first frame (`canZap`), not the dialog's: the playlist ZAP and the clip ZAP
+  // open it before the maker's address is read, and Send appears when the
+  // address does.
   const sendArm = usePayArm(PAY_ARM_MS, canZap);
 
   async function onZap(press?: { timeStamp?: number }) {
