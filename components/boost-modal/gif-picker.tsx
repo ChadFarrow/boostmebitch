@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import type { GifResult } from '@/lib/giphy';
 import { giphyTile, gifPreviewUrl, nbTile, type GifPick, type GifTile } from '@/lib/gifs/pick';
@@ -11,6 +11,7 @@ import { prefersReducedMotion } from '@/lib/format';
 import { GifGrid } from './gif-grid';
 import { looksLikeSecretKey } from '@/lib/nostr/npub-input';
 import { ModalShell } from '@/components/modal-shell';
+import { SearchClear, SEARCH_CLEAR_PAD } from '@/components/search-clear';
 
 /** How long a keystroke waits before the GIF source is asked. */
 // 250, the low end of nostr.build's 250–350 range (Chad, 2026-11-14: "a little slow").
@@ -126,6 +127,7 @@ export function GifPicker({
 }) {
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState('');
+  const searchRef = useRef<HTMLInputElement>(null);
   const [state, setState] = useState<SearchState>({ kind: 'idle' });
   const [scrollBox, setScrollBox] = useState<HTMLDivElement | null>(null);
   // A `play()` refused with NotAllowedError (iOS Low Power Mode): stills for
@@ -262,20 +264,27 @@ export function GifPicker({
           Close
         </button>
       </div>
-      <input
-        id={inputId}
-        className="input mt-2"
-        type="search"
-        value={q}
-        maxLength={50}
-        onChange={(e) => onQuery(e.target.value)}
-        placeholder={source === 'giphy' ? 'search GIPHY…' : 'search GIFs…'}
-        autoComplete="off"
-        // `<ModalShell>` keeps a focus `autoFocus` gave; it used to move it to
-        // the first control, Close, so the cursor was never in the box.
-        autoFocus
-        disabled={disabled}
-      />
+      {/* Not type="search": `<SearchClear>` is the one ×. */}
+      <div className="relative mt-2">
+        <input
+          id={inputId}
+          ref={searchRef}
+          data-gif-search
+          className={`input ${SEARCH_CLEAR_PAD}`}
+          type="text"
+          enterKeyHint="search"
+          value={q}
+          maxLength={50}
+          onChange={(e) => onQuery(e.target.value)}
+          placeholder={source === 'giphy' ? 'search GIPHY…' : 'search GIFs…'}
+          autoComplete="off"
+          // `<ModalShell>` keeps a focus `autoFocus` gave; it used to move it to
+          // the first control, Close, so the cursor was never in the box.
+          autoFocus
+          disabled={disabled}
+        />
+        <SearchClear value={q} onClear={() => onQuery('')} inputRef={searchRef} disabled={disabled} />
+      </div>
       {notASearch && !secretHit && (
         <p className="mt-1.5 text-xs text-muted" role="status">Keep typing to search.</p>
       )}

@@ -522,7 +522,7 @@ t.equal('the sheet preview buttons are at least 24 x 24', await tooSmall('[role=
 await click(previewBtn(`Pause ${real[2].title}`, '[role=dialog]'));
 await click(`[...document.querySelectorAll('[role=dialog] [role=tab]')].find((b) => b.textContent.trim() === 'SEARCH')`);
 const q = (real[3].feedTitle || real[3].title).slice(0, 40);
-await setValue('[role=dialog] input[type=search]', q);
+await setValue('[role=dialog] [data-add-songs-search]', q);
 t.ok('SEARCH: an album is listed', await waitFor(`document.querySelector('[role=dialog] [data-album-row]')`, 40000));
 await click(`document.querySelector('[role=dialog] [data-album-row]')`);
 t.ok('SEARCH: the album lists tracks with preview buttons', await waitFor(`document.querySelector('[role=dialog] [aria-label="Songs in this album"] [data-song-preview]')`, 40000));
@@ -862,16 +862,16 @@ t.ok('the header reads 0 in sheet playlist', await waitFor(`document.querySelect
 t.ok('the line says both ways in', (await js(`document.querySelector('[role=dialog]').innerText`)).includes('Open an album to pick songs, or press + ADD ALL for the whole album.'));
 // a pasted secret key is refused and never fetched
 await js(`window.__searchCalls = 0; const f = window.fetch; window.fetch = (...a) => { if (String(a[0]).includes('/api/search')) window.__searchCalls++; return f(...a); }; 1`);
-await setValue('[role=dialog] input[type=search]', 'nsec1' + 'q'.repeat(58));
+await setValue('[role=dialog] [data-add-songs-search]', 'nsec1' + 'q'.repeat(58));
 await wait(700);
 t.ok('an nsec is refused in words', await js(`!!document.querySelector('[data-testid=search-secret]')`));
 t.equal('and no search request left', await js(`window.__searchCalls`), 0);
 await js(`window.__fetch429 = true; if (!window.__origFetch) { window.__origFetch = window.fetch; window.fetch = (...a) => (window.__fetch429 && String(a[0]).includes('/api/search') ? Promise.resolve(new Response('{}', { status: 429 })) : window.__origFetch(...a)); } 1`);
-await setValue('[role=dialog] input[type=search]', 'bitcoin');
+await setValue('[role=dialog] [data-add-songs-search]', 'bitcoin');
 t.ok('a 429 says the search failed, not that nothing matched', await waitFor(`document.querySelector('[role=dialog]').innerText.includes('Search failed. Try again.') && !document.querySelector('[role=dialog]').innerText.includes('No albums found')`, 10000));
 await js(`window.__fetch429 = false; 1`);
-await setValue('[role=dialog] input[type=search]', '');
-await setValue('[role=dialog] input[type=search]', 'bitcoin');
+await setValue('[role=dialog] [data-add-songs-search]', '');
+await setValue('[role=dialog] [data-add-songs-search]', 'bitcoin');
 t.ok('SEARCH lists albums', await waitFor(`document.querySelectorAll('[data-album-row]').length > 0`, 30000));
 t.equal('the secret message is gone', await js(`!!document.querySelector('[data-testid=search-secret]')`), false);
 t.ok('the sheet: no horizontal overflow', await overflowFree() && await js(`(() => { const c = document.querySelector('[role=dialog]'); return c.scrollWidth <= c.clientWidth; })()`));

@@ -27,6 +27,7 @@ import { demuNewLabel, demuOrderSec } from '@/lib/demu';
 import type { Podcast } from '@/lib/types';
 import { EmuIcon } from './icons';
 import { HolidayEmuIcon } from './demu-costumes';
+import { SearchClear, SEARCH_CLEAR_PAD } from '@/components/search-clear';
 
 const DEMU_ORIGIN = { path: '/demu', label: 'DeMu' };
 
@@ -66,6 +67,7 @@ export function DemuPage() {
   // Restored from where the listener left off (or from the DEMU search that
   // linked here) — see lib/demu-view.ts.
   const [query, setQuery] = useState(demuView.query);
+  const searchRef = useRef<HTMLInputElement>(null);
   const selectPodcast = useApp((s) => s.selectPodcast);
   const setShowOrigin = useApp((s) => s.setShowOrigin);
   const router = useRouter();
@@ -271,16 +273,24 @@ export function DemuPage() {
       {/* Below `sm:` the label is `sr-only` and the count sits on the first
           week line, as on New music (UI review, 2026-12-08, finding 2). The
           explainer and HOW THIS LIST IS MADE above stay: Chad asked for both. */}
-      <label className="mt-3 sm:mt-6 block max-w-xl">
-        <span className="sr-only sm:not-sr-only sm:block text-[11px] uppercase tracking-[0.18em] text-muted sm:mb-1.5">Search DeMu</span>
-        <input
-          className="input min-h-11"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="artist, album or single…"
-          enterKeyHint="search"
-        />
-      </label>
+      {/* A div, not a <label> round the box: the × (`<SearchClear>`) is a
+          button, and a label may hold only the one control it names. */}
+      <div className="mt-3 sm:mt-6 max-w-xl">
+        <label htmlFor="demu-search" className="sr-only sm:not-sr-only sm:block text-[11px] uppercase tracking-[0.18em] text-muted sm:mb-1.5">Search DeMu</label>
+        <div className="relative">
+          <input
+            id="demu-search"
+            ref={searchRef}
+            type="text"
+            className={`input min-h-11 ${SEARCH_CLEAR_PAD}`}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="artist, album or single…"
+            enterKeyHint="search"
+          />
+          <SearchClear value={query} onClear={() => setQuery('')} inputRef={searchRef} />
+        </div>
+      </div>
 
       {load.status === 'loading' && (
         <p className="text-[11px] uppercase tracking-widest text-muted mt-4 px-1">loading DeMu…</p>
