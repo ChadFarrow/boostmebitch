@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useApp } from '@/lib/store';
 import { artCandidates, playsAsTracks } from '@/lib/util';
 import { logPlayback } from '@/lib/playback-log';
+import { BRAND } from '@/lib/brand';
 import type { Episode, Podcast } from '@/lib/types';
 
 /**
@@ -11,6 +12,14 @@ import type { Episode, Podcast } from '@/lib/types';
  * told about it. See the settle effect below for why this exists at all.
  */
 const LOCK_ART_SETTLE_MS = 3000;
+
+/**
+ * The brand's own logo, the lock screen's picture when the item has none to
+ * give. Square, 512 px, PNG, served by this app from `public/` — the same file
+ * the web manifest names, so the size is measured, not guessed. Per brand
+ * (`BRAND.iconDir`): Buddy's lock screen shows Buddy's face.
+ */
+const LOGO_ART = { src: `${BRAND.iconDir}/icon-512.png`, sizes: '512x512', type: 'image/png' };
 
 interface Args {
   /** The active item, or null when nothing is loaded. */
@@ -202,6 +211,22 @@ export function useMediaSession({
     return () => clearTimeout(t);
   }, [nowArt, episodeId]);
   const settledArt = lockArt.epId === episodeId ? lockArt.url : undefined;
+  // Whether the brand logo may go out now, for an item with no art of its own
+  // (the metadata effect below). Not before the first settle of an item that
+  // can BRING live art, or that shows some already — chapters,
+  // value-time-split tracks, a live show's blocks — because that art arrives
+  // after the item starts (the chapters JSON is a fetch of its own), and the
+  // logo would go out first and be swapped 3 s later. Measured in
+  // `e2e:lockart` section 5: without the wait the OS got logo, then nothing,
+  // then the chapter. An item that can bring none gets the logo at once.
+  //
+  // Once the item has settled, the logo stays until new art has settled too:
+  // a first chapter with no art and a later one with art go logo -> chapter
+  // art, never logo -> nothing -> chapter art. While the new art settles,
+  // `settledArt` is still undefined, so this is the step that keeps the logo.
+  const ep = current?.episode;
+  const mayBringLiveArt = !!(ep?.chaptersUrl || ep?.valueTimeSplits?.length || ep?.liveStatus);
+  const logoOk = lockArt.epId === episodeId || (!nowArt && !mayBringLiveArt);
 
   // The current item's DOWNLOADED cover (a blob: URL, or null), and whether the
   // browser believes it has a network. Together they decide the one case the
@@ -265,16 +290,44 @@ export function useMediaSession({
     // <Player> revokes it in an effect cleanup, React runs every cleanup of a
     // commit before any new effect, and a revoked blob: loads nothing (the same
     // measurement: 4 keys).
-    const offlineCover = !online && localCover ? localCover : undefined;
-    const lockSrc = offlineCover ?? proxied ?? art;
+    //
+    // THE BRAND LOGO, when there is no picture to give (Chad, 2026-12-16: "Can
+    // we have the Boost Me Bitch logo show up in the island at the top of my
+    // iPhone?"). On an iPhone this app is a web app, so the Dynamic Island
+    // shows this same artwork, and an item with no art left it empty. It is
+    // the LAST step and never sits beside another entry, so the one-entry rule
+    // above holds: song, episode, show and chapter art all still win, and the
+    // logo is no fallback for a picture that fails. It is our own file, 14 KB,
+    // off the enclosure's connection.
+    //
+    // One place it shows although the item HAS art, and one place it waits:
+    //   - OFFLINE with no downloaded cover. The proxied entry is an /api/art
+    //     URL nothing answers then (the Pixel measurement above: no bitmap),
+    //     so the logo goes out instead. Whether the OS can load the logo
+    //     offline is its own cache's business; it is no worse than nothing.
+    //   - It WAITS (`logoOk`, above) while chapter or track art may still
+    //     come, so the first picture the OS gets is the real one. The effect
+    //     reads a boolean, not `nowArt`, so a chapter change does not rebuild
+    //     the metadata. Chapters that load later than the 3 s settle still
+    //     show the logo first, then the chapter art. After the first settle
+    //     the logo holds until new art has settled, so no gap opens.
+    //
+    // ONLINE, an art URL that /api/art cannot serve still shows nothing: there
+    // is no error event for an artwork fetch, and a second entry would cost
+    // the whole original every time (above).
+    let entry: MediaImage | undefined;
+    if (!online) entry = localCover ? { src: localCover } : LOGO_ART;
+    else if (proxied) entry = { src: proxied, sizes: '1024x1024' };
+    else if (art) entry = { src: art };
+    else if (logoOk) entry = LOGO_ART;
     navigator.mediaSession.metadata = new MediaMetadata({
       title: episode.title,
       artist: podcast.title,
       album: podcast.title,
-      // `sizes` only when it IS the proxied copy: that is the one whose
-      // dimensions we asked for. Stamping a third-party URL with a size nobody
-      // measured turns a guess into a claim the OS picks by.
-      artwork: lockSrc ? [!offlineCover && proxied ? { src: lockSrc, sizes: '1024x1024' } : { src: lockSrc }] : undefined,
+      // `sizes` only when it IS the proxied copy (or our own logo): that is the
+      // one whose dimensions we asked for. Stamping a third-party URL with a
+      // size nobody measured turns a guess into a claim the OS picks by.
+      artwork: entry ? [entry] : undefined,
     });
-  }, [episodeId, settledArt, localCover, online]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [episodeId, settledArt, localCover, online, logoOk]); // eslint-disable-line react-hooks/exhaustive-deps
 }
