@@ -368,10 +368,6 @@ export interface DirectoryGroup {
 }
 
 /**
- * What one read of a curated feed gave: its HTTP status and channel title, or null
- * when it could not be read at all (a timeout, a refused address, a body past the cap).
- */
-/**
  * One read of a feed's head: its status (and channel title on a 200); `refused` when the
  * address can never be read from here (`safeFetch` refused it: a private or unresolvable
  * host, a non-http scheme, a redirect loop); null when the read failed and may pass.
