@@ -19,6 +19,7 @@ import { clipTargetFor } from '@/lib/clips';
 import { announceClipsChanged } from './episode-clips';
 import type { TranscriptCue } from '@/lib/transcript';
 import type { Episode, Podcast } from '@/lib/types';
+import { SearchClear, SEARCH_CLEAR_PAD } from '@/components/search-clear';
 
 /**
  * "Make a clip" (docs/ui.md, "Clips"; the spec's sketch in
@@ -393,6 +394,7 @@ function TranscriptPick({
   // nothing. A search shows only the matching lines; each keeps its index, so SET START /
   // SET END and the clip highlight work on it as on the full list.
   const [query, setQuery] = useState('');
+  const searchRef = useRef<HTMLInputElement>(null);
   const q = query.trim().toLowerCase();
   const rows = useMemo(() => {
     const all = cues.map((c, i) => ({ c, i }));
@@ -449,8 +451,9 @@ function TranscriptPick({
           {/* Not type="search": WebKit paints its own cancel control on one, beside the × below
               (components/search-bar.tsx says the same). */}
           <input
+            ref={searchRef}
             type="text"
-            className="input w-full min-h-11 text-base pr-11"
+            className={`input w-full min-h-11 text-base ${SEARCH_CLEAR_PAD}`}
             placeholder="Search the transcript"
             aria-label="Search the transcript"
             value={query}
@@ -459,17 +462,7 @@ function TranscriptPick({
             enterKeyHint="search"
             data-clip-search
           />
-          {query && (
-            <button
-              type="button"
-              className="absolute right-0 top-1/2 -translate-y-1/2 min-h-11 min-w-11 flex items-center justify-center text-muted"
-              onClick={() => setQuery('')}
-              aria-label="Clear the search"
-              data-clip-search-clear
-            >
-              ×
-            </button>
-          )}
+          <SearchClear value={query} onClear={() => setQuery('')} inputRef={searchRef} label="Clear the search" />
         </div>
         {q && <span className="text-xs text-muted tabular-nums shrink-0" aria-live="polite" data-clip-search-count>{rows.length} {rows.length === 1 ? 'line' : 'lines'}</span>}
       </div>

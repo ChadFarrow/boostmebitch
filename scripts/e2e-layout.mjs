@@ -700,7 +700,7 @@ if (runs(6)) {
   // page marked current, the new lists left behind on /favorites, and Home
   // keeping the links that moved to the Music tab.
   await seed(GUEST_SIX);
-  const MUSIC = [['New', '/music'], ['DeMu', '/demu'], ['Playlists', '/playlists'], ['Top', '/music/most-favorited'], ['Library', '/music/saved'], ['Following', '/music/for-you']];
+  const MUSIC = [['New', '/music'], ['DeMu', '/demu'], ['Playlists', '/playlists'], ['Top', '/music/most-favorited'], ['Following', '/music/for-you'], ['Library', '/music/saved']];
   for (const [path, want] of [['/music', 'New'], ['/demu', 'DeMu'], ['/playlists', 'Playlists'], ['/music/most-favorited', 'Top'], ['/music/saved', 'Library'], ['/music/for-you', 'Following']]) {
     await go(path);
     t.equal(`${path}: the Music switch, with ${want} current`, [await switchLinks('Music'), await musicCurrent()], [MUSIC, want]);
@@ -708,7 +708,7 @@ if (runs(6)) {
   for (const [path, want] of [['/podcasts/most-favorited', 'Top'], ['/podcasts/recommended', 'Recommended'], ['/podcasts/saved', 'Library'], ['/podcasts', 'Following']]) {
     await go(path);
     t.equal(`${path}: the Podcasts switch, with ${want} current`, [await switchLinks('Podcasts'), await podcastsCurrent()],
-      [[['Top', '/podcasts/most-favorited'], ['Recommended', '/podcasts/recommended'], ['Library', '/podcasts/saved'], ['Following', '/podcasts']], want]);
+      [[['Recommended', '/podcasts/recommended'], ['Top', '/podcasts/most-favorited'], ['Following', '/podcasts'], ['Library', '/podcasts/saved']], want]);
   }
   for (const [path, want] of [['/favorites', 'Favorites'], ['/downloads', 'Downloaded']]) {
     await go(path);

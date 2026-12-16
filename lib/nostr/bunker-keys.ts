@@ -109,12 +109,13 @@ export async function readBunkerClientSk(): Promise<{ kind: 'value'; sk: string 
 }
 
 /**
- * Persist a bunker session: the URI in localStorage, the client key sealed.
- * Resolves once the sealed write has settled (true when it reached disk); the
- * key is in memory, and signs, from the first tick either way.
+ * Persist a bunker session: the URI and the user's pubkey in localStorage, the
+ * client key sealed. Resolves once the sealed write has settled (true when it
+ * reached disk); the key is in memory, and signs, from the first tick either
+ * way. The pubkey lets the next restore skip `get_public_key` (storage.ts).
  */
-export function saveBunkerSession(uri: string, clientSkHex: string): Promise<boolean> {
-  storage.bunker.set({ uri });
+export function saveBunkerSession(uri: string, clientSkHex: string, pubkey: string): Promise<boolean> {
+  storage.bunker.set({ uri, pubkey });
   return bunkerSkSlot.set(clientSkHex);
 }
 

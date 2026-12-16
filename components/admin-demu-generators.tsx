@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '@/lib/store';
 import { NoSignerError, SignTimeoutError, signedFetch } from '@/lib/community/client';
 import type { DemuAdminList, DemuHideKind } from '@/lib/demu-admin';
+import { SearchClear, SEARCH_CLEAR_PAD } from '@/components/search-clear';
 
 /**
  * The two red X lists of /admin. Both save into the SAME X's (`demu_hides`), and
@@ -244,6 +245,7 @@ function DemuList({ page, testid, list, saving, saveError, onToggle, onReload }:
   // sent anywhere. The New music list holds 1,000 albums, 808 of them in one
   // group, so a spam album seen on /music is found by its title, not by scrolling.
   const [q, setQ] = useState('');
+  const filterRef = useRef<HTMLInputElement>(null);
   const needle = q.trim().toLowerCase();
   const groups = useMemo(() => {
     if (!needle) return list.groups;
@@ -259,17 +261,22 @@ function DemuList({ page, testid, list, saving, saveError, onToggle, onReload }:
         {plural(list.shown + list.hidden, 'album', 'albums')}: {list.shown} on {page}, {list.hidden} hidden by an X.
         {' '}{plural(list.groups.length, 'tag', 'tags')}.
       </p>
-      <label className="mt-3 block max-w-xl">
-        <span className="sr-only">Filter by album, artist or tag</span>
+      {/* Not a <label> round the box, and not type="search": `<SearchClear>`
+          is the one ×, and a label may hold only the control it names. */}
+      <div className="relative mt-3 max-w-xl">
         <input
-          type="search"
-          className="input w-full"
+          ref={filterRef}
+          type="text"
+          enterKeyHint="search"
+          className={`input w-full ${SEARCH_CLEAR_PAD}`}
           placeholder="filter by album, artist or tag"
+          aria-label="Filter by album, artist or tag"
           value={q}
           onChange={(e) => setQ(e.target.value)}
           data-testid={`${testid}-filter`}
         />
-      </label>
+        <SearchClear value={q} onClear={() => setQ('')} inputRef={filterRef} label="Clear the filter" />
+      </div>
       {needle && (
         <p className="mt-2 text-sm text-muted" role="status" data-testid={`${testid}-matches`}>
           {matches === 0 ? 'No album matches.' : `${plural(matches, 'album matches', 'albums match')}, opened below.`}
