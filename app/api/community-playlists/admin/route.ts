@@ -5,6 +5,7 @@ import { rateLimit } from '@/lib/rate-limit';
 import { COMMUNITY_PLAYLISTS_ON } from '@/lib/curated-playlists';
 import { adminPiStates, notifyPodcastIndexAfter } from '@/lib/community/pi-notify';
 import { requestPlaylistArchiveAfter } from '@/lib/community/archive-notify';
+import { dropCommunityFeedCopies } from '@/lib/community/feed-cdn';
 import { adminPubkeys } from '@/lib/community/auth';
 import { authenticate, summaryOf, NOT_FOUND, NOT_CONFIGURED, UUID_RE } from '@/lib/community/http';
 import {
@@ -81,6 +82,9 @@ export async function POST(req: Request) {
       await banPubkey(pubkey, auth.pubkey);
       const deletedIds = b.deleteAll === true ? await deletePlaylistsByOwner(pubkey, auth.pubkey) : [];
       if (deletedIds.length > 0) {
+        // The feed origin drops its CDN copy BEFORE anything announces this write
+        // (lib/community/feed-cdn.ts): the readers a ping wakes must get the new feed.
+        await dropCommunityFeedCopies();
         notifyPodcastIndexAfter(deletedIds, 'gone');
         requestPlaylistArchiveAfter();
       }
@@ -92,6 +96,9 @@ export async function POST(req: Request) {
       }
       const done = await deletePlaylist(b.id, auth.pubkey);
       if (done) {
+        // The feed origin drops its CDN copy BEFORE anything announces this write
+        // (lib/community/feed-cdn.ts): the readers a ping wakes must get the new feed.
+        await dropCommunityFeedCopies();
         notifyPodcastIndexAfter(b.id, 'gone');
         requestPlaylistArchiveAfter();
       }
