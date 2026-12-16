@@ -1463,7 +1463,15 @@ export function BoostModal(props: Props) {
           <PublishStatus state={pubState} />
         </div>
 
-        <div className="flex justify-between items-center gap-3 p-5 border-t border-bone/15 sticky bottom-0 bg-ink">
+        {/* `flex-wrap` on BOTH rows, `ml-auto` on the right one, `whitespace-nowrap`
+            on every button. The press turns one CANCEL into HIDE + CANCEL, and a
+            row that could neither wrap nor shrink pushed ⚡ SENDING off the
+            sheet at every phone width (Chad, iPhone, 2026-12-15) — the label is
+            not the cause: "sending…" is SHORTER than "Send 100 sat". Now the
+            right group drops to a second line, still at the right; at 320 px a
+            label used to break over three lines instead. Pinned by
+            `npm run e2e:boostfooter`, every footer state at 320–430 px. */}
+        <div className="flex flex-wrap justify-between items-center gap-3 p-5 border-t border-bone/15 sticky bottom-0 bg-ink">
           {/* While the legs go out, two controls with two meanings. "Cancel"
               alone used to close the panel and let every leg go out behind it
               — the word promised a stop the button never made (Chad,
@@ -1473,18 +1481,18 @@ export function BoostModal(props: Props) {
               them says so. */}
           {running ? (
             <div className="flex items-center gap-3">
-              <button onClick={onClose} className="btn-ghost">Hide</button>
-              <button onClick={cancelSend} disabled={stopping} className="btn-ghost disabled:opacity-40">
+              <button onClick={onClose} className="btn-ghost whitespace-nowrap">Hide</button>
+              <button onClick={cancelSend} disabled={stopping} className="btn-ghost whitespace-nowrap disabled:opacity-40">
                 {stopping ? 'Cancelling…' : 'Cancel'}
               </button>
             </div>
           ) : (
-            <button onClick={onClose} className="btn-ghost">{paymentDone ? 'Close' : 'Cancel'}</button>
+            <button onClick={onClose} className="btn-ghost whitespace-nowrap">{paymentDone ? 'Close' : 'Cancel'}</button>
           )}
-          <div className="flex items-center gap-3">
+          <div className="ml-auto flex flex-wrap justify-end items-center gap-3">
             {!paymentDone && rail && <BoostModalBalance amountSats={sats} wallet={wallet} />}
             {!paymentDone && sats < MIN_BOOST_SATS && (
-              <span className="text-[11px] text-muted">min {MIN_BOOST_SATS} sats</span>
+              <span className="text-[11px] text-muted whitespace-nowrap">min {MIN_BOOST_SATS} sats</span>
             )}
             {!paymentDone && (
               <button
@@ -1497,7 +1505,7 @@ export function BoostModal(props: Props) {
                 // minimum and a rail is connected, so every other condition
                 // here reads as ready while there is nobody the block can pay.
                 disabled={running || !rail || sats < MIN_BOOST_SATS || resolvingSplit || nothingPayable || msgTooLong}
-                className="btn-bolt disabled:opacity-40"
+                className="btn-bolt whitespace-nowrap disabled:opacity-40"
               >
                 <BoltIcon />
                 {running ? 'sending…' : `Send ${sats} sat`}
@@ -1507,7 +1515,7 @@ export function BoostModal(props: Props) {
               <button
                 onClick={retryFailed}
                 disabled={running || !rail}
-                className="btn-bolt disabled:opacity-40"
+                className="btn-bolt whitespace-nowrap disabled:opacity-40"
               >
                 <BoltIcon />
                 {running ? 'retrying…' : `Retry ${retryCount} unsent`}
