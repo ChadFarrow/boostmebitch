@@ -97,6 +97,9 @@ const CREATED = new Date('2026-12-16T12:00:00Z');
     check('route: any other host answers 301 to the feed origin, before the store is read',
       /NextResponse\.redirect\(`\$\{COMMUNITY_FEED_ORIGIN\}/.test(body) && /,\s*301\)/.test(body)
       && at('301') < at('listPlaylistFeedRows('));
+    check('route: any query answers 301 to the bare path (a query would skip the CDN copy)',
+      /new URL\(req\.url\)\.search !== ''/.test(body)
+      && /NextResponse\.redirect\(`\$\{COMMUNITY_FEED_ORIGIN\}\$\{here\.pathname\}`, 301\)/.test(body));
     check('route: the list is the FULL read, never listPlaylists (200 rows)',
       body.includes('listPlaylistFeedRows(') && !/listPlaylists\(/.test(src));
     check('route: a 200 carries COMMUNITY_OPML_HEADERS (the CDN copy every write drops)',

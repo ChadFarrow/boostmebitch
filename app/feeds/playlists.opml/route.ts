@@ -26,11 +26,13 @@ export async function GET(req: Request) {
   const limited = rateLimit(req, 'community-playlists-opml', 60);
   if (limited) return limited;
   if (!COMMUNITY_FEEDS_ON) return notFound();
-  // One address, on COMMUNITY_FEED_ORIGIN, as for a feed: any other host (beta, the
-  // bitch site, a deployment URL) answers 301 there, before any database read.
+  // One address, on COMMUNITY_FEED_ORIGIN, with no query: any other host (beta, the
+  // bitch site, a deployment URL) and any query answer 301 to the bare path there,
+  // before any database read. The file takes no parameter, and a query is a separate
+  // CDN key: `?n=<random>` would skip the copy and read the whole table every time.
   const here = new URL(authUrl(req));
-  if (here.origin !== new URL(COMMUNITY_FEED_ORIGIN).origin) {
-    return NextResponse.redirect(`${COMMUNITY_FEED_ORIGIN}${here.pathname}${new URL(req.url).search}`, 301);
+  if (here.origin !== new URL(COMMUNITY_FEED_ORIGIN).origin || new URL(req.url).search !== '') {
+    return NextResponse.redirect(`${COMMUNITY_FEED_ORIGIN}${here.pathname}`, 301);
   }
   if (!communityStoreConfigured()) return notFound();
   return withErrorHandling(async () => {

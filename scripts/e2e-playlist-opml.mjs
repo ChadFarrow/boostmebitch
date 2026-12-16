@@ -13,7 +13,7 @@
 //  - a deleted row is not in it, and a delete made after the first read is gone from the next;
 //  - a title with `&`, quotes and `<` reads back as written;
 //  - the 200 carries the OPML type, a reader `max-age=0` and the feeds' CDN tag;
-//  - another host (`x-forwarded-host`) answers 301 to the feed origin, with no body read.
+//  - another host (`x-forwarded-host`) and any query answer 301 to the bare path on the feed origin.
 // It deletes every row it made, also on a failure.
 
 import pg from 'pg';
@@ -89,11 +89,16 @@ try {
   check('a playlist deleted since the last read is gone from the next', !again.some((o) => o.xmlUrl === feedUrl(ids[COUNT - 1]))
     && again.filter((o) => o.title.startsWith(MARK)).length === COUNT);
 
-  // One address: any other host answers 301 to the same path on the feed origin.
+  // One address: any other host answers 301 to the bare path on the feed origin.
   const moved = await fetch(`${OPML}?x=1`, { redirect: 'manual', headers: { 'x-forwarded-host': 'beta.boostmebitch.com' } });
   check('another host answers 301', moved.status === 301, String(moved.status));
-  check('to the same path and query on the feed origin', moved.headers.get('location') === `${OPML}?x=1`, moved.headers.get('location') ?? '(none)');
+  check('to the bare path on the feed origin', moved.headers.get('location') === OPML, moved.headers.get('location') ?? '(none)');
   check('a 301 carries no Cache-Control', !moved.headers.get('cache-control'), moved.headers.get('cache-control') ?? '');
+  // And any query on the feed origin: a query is a separate CDN key, so `?n=<random>`
+  // would read the whole table on every request.
+  const busted = await fetch(`${OPML}?n=${Date.now()}`, { redirect: 'manual' });
+  check('a query on the feed origin answers 301 to the bare path',
+    busted.status === 301 && busted.headers.get('location') === OPML, `${busted.status} ${busted.headers.get('location')}`);
 } finally {
   await db.query('delete from community_playlists where id = any($1::uuid[])', [made]);
   await db.end();
