@@ -67,10 +67,16 @@ page.on((m) => {
 await send('Page.enable');
 await send('Runtime.enable');
 
-// No site-signed note can go out, whatever the modal decides.
-await send('Fetch.enable', { patterns: [{ urlPattern: '*/api/nostr/site-*', requestStage: 'Request' }] });
+// No site-signed note can go out, whatever the modal decides. And no leg may
+// reach a Lightning address through the server: if the feed ever names one,
+// `/api/lnurl` would ask its provider for an invoice and `/api/lightning/boostbox`
+// would store a boost record. Both answer 503 here, and every request is counted.
+const blocked = [];
+await send('Fetch.enable', { patterns: ['*/api/nostr/site-*', '*/api/lnurl*', '*/api/lightning/*']
+  .map((urlPattern) => ({ urlPattern, requestStage: 'Request' })) });
 page.on(async (m) => {
   if (m.method !== 'Fetch.requestPaused') return;
+  blocked.push(m.params.request.url.replace(/^https?:\/\/[^/]+/, '').split('?')[0]);
   await send('Fetch.fulfillRequest', { requestId: m.params.requestId, responseCode: 503, body: '' }).catch(() => {});
 });
 
@@ -210,6 +216,9 @@ await send('Emulation.clearDeviceMetricsOverride');
 
 section('Page health');
 t.equal('no page exceptions', exceptions, []);
+// Every leg is a keysend to the stand-in. A request here means the feed now
+// names a payee this script did not expect: read it before trusting the run.
+t.equal('no leg asked the server for an invoice, a boost record or a site note', blocked, []);
 
 console.log(`\n${t.count - t.fails}/${t.count} passed`);
 await exit(t.fails ? 1 : 0);
