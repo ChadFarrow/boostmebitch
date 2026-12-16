@@ -2,11 +2,13 @@
 
 // The NIP-57 zap dialog: one amount, one optional comment, one Send.
 //
-// Shared by two surfaces that zap a PERSON, never a value block:
+// Shared by three surfaces that zap a PERSON, never a value block:
 //   - ⚡ zap on a Nostr note (`components/nostr-note-card.tsx`), which zaps the
 //     note's author and names the note (`eventId`);
 //   - ⚡ ZAP on a community playlist (`components/lists/maker-zap.tsx`),
-//     which zaps the playlist's maker and names the playlist (`refs`).
+//     which zaps the playlist's maker and names the playlist (`refs`);
+//   - ⚡ ZAP on a clip page (`components/clips/clip-zap.tsx`), which zaps the
+//     clip's maker and names the clip's episode (`refs`).
 // It moved here out of the note card on 2026-11-25 so the second surface did
 // not grow a second copy of the indeterminate-wallet handling below. The note
 // card's behaviour is unchanged: the same field, presets, default and Send.
@@ -16,15 +18,17 @@
 // invariant 12): no boostagram, no value block, no keysend. docs/money-boosts.md,
 // "A playlist maker's ZAP".
 
-import { useId, useState } from 'react';
+import { useId, useState, type ReactNode } from 'react';
 import { ModalShell } from './modal-shell';
 import { resolvePublishRelays, shortNpub } from '@/lib/nostr';
 import type { Nip73Refs } from '@/lib/nostr/zap-request';
 import { sendZap, NwcIndeterminateError } from '@/lib/v4v/zap';
 import { DefaultAmountControl, MIN_BOOST_SATS, readAmountDefault } from './boost-modal/amount-input';
+import { useWalletFirst } from './boost-modal/use-wallet-first';
 import { useApp } from '@/lib/store';
 import { fireZapBolt, playBoostSound, preloadZapBolt, primeBoostSound } from '@/lib/format';
 import { getErrorMessage } from '@/lib/util';
+import { usePayArm, PAY_ARM_MS } from '@/lib/use-pay-arm';
 
 type ZapState = 'idle' | 'busy' | 'done' | 'error';
 
@@ -56,8 +60,11 @@ export function ZapDialog({
   eventId?: string;
   /** What the zap is for, as NIP-73 refs on the kind:9734. */
   refs?: Nip73Refs;
-  /** One line under the title: what the zap is for and where it goes. */
-  subtitle?: string;
+  /**
+   * One line under the title: what the zap is for and where it goes. A node, so
+   * a caller can put text a stranger wrote (a clip's title) in a `<bdi>`.
+   */
+  subtitle?: ReactNode;
   /** Shown instead of the form when `recipient` has no lud16/lud06. */
   noAddressText?: string;
   /**
@@ -85,8 +92,20 @@ export function ZapDialog({
   // portal that does the escaping.
 
   const canZap = !!(recipient.lud16 || recipient.lud06);
+  // No wallet: the wallet modal opens on top, once, when there is someone to pay.
+  useWalletFirst(canZap);
+  // The tap guard (lib/use-pay-arm.ts): Send is off for 0.7 s after it first
+  // shows. This dialog opens payable (the saved zap default, else 100), and
+  // its Send is where the opener's finger may still be. Counted from Send's
+  // first frame (`canZap`), not the dialog's: the playlist ZAP and the clip ZAP
+  // open it before the maker's address is read, and Send appears when the
+  // address does.
+  const sendArm = usePayArm(PAY_ARM_MS, canZap);
 
-  async function onZap() {
+  async function onZap(press?: { timeStamp?: number }) {
+    // A tap inside the guard's window pays nothing, even one the browser
+    // queued past the button's re-enable.
+    if (!sendArm.allows(press)) return;
     if (!canZap || amount < MIN_BOOST_SATS) return;
     // Before the first await, inside the tap: iOS plays the success ping only
     // from an element unlocked during the gesture, and the ping comes seconds
@@ -202,7 +221,7 @@ export function ZapDialog({
             )}
             <button
               onClick={onZap}
-              disabled={state === 'busy' || state === 'done' || unanswered || amount < MIN_BOOST_SATS}
+              disabled={!sendArm.armed || state === 'busy' || state === 'done' || unanswered || amount < MIN_BOOST_SATS}
               className="btn-bolt w-full"
               data-zap-done={state === 'done' ? '' : undefined}
             >

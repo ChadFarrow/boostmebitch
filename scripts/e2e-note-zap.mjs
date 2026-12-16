@@ -195,6 +195,9 @@ const zapOnce = async (label, author, note, expectLnurl) => {
   t.ok('⚡ zap opens the dialog', (await js(`(() => { ${ZAP_ACTION}.click(); return 1; })()`)) && await waitFor(zapDialog, 8000));
   const sendBtn = `[...(${zapDialog}?.querySelectorAll('button') ?? [])].find((b) => b.textContent.trim() === 'Send 100 sats')`;
   t.ok('the dialog offers Send 100 sats', await waitFor(sendBtn, 8000), await js(`${zapDialog}?.innerText`));
+  // Send is off for 0.7 s after it shows (the tap guard, lib/use-pay-arm.ts):
+  // a press waits for it to arm, as a reader does.
+  t.ok('Send arms', await waitFor(`${sendBtn} && !${sendBtn}.disabled`, 5000));
   await js(`${sendBtn}?.click()`);
   const done = await waitFor(`!${zapDialog} || /zapped/.test(${zapDialog}.innerText) || ${zapDialog}.querySelector('.text-red-400')`, 15000);
   const error = await js(`${zapDialog}?.querySelector('.text-red-400')?.textContent ?? null`);

@@ -21,7 +21,7 @@ import { localAppUrl } from './local-target.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, verifyEvent } from 'nostr-tools';
 import { bech32 } from '@scure/base';
 import { randomUUID } from 'node:crypto';
-import { WebSocketServer } from 'ws';
+import { WebSocket, WebSocketServer } from 'ws';
 
 const OFF = process.argv.includes('--off');
 const APP = localAppUrl('http://localhost:3125');
@@ -50,6 +50,23 @@ const DEAD = 'ws://127.0.0.1:9'; // discard port: refused at once, so the read i
 const silent = new WebSocketServer({ host: '127.0.0.1', port: 0 });
 await new Promise((r) => silent.on('listening', r));
 const SILENT = `ws://127.0.0.1:${silent.address().port}`;
+// The LIVE relay, answering 2 s late: the zap dialog opens on a cached hint, and
+// its Send appears only when the read lands, long after the dialog. The tap
+// guard must count from Send's first frame, not the dialog's (`usePayArm`'s
+// `active`, lib/use-pay-arm.ts); counted from the dialog, Send would appear armed.
+const slow = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+await new Promise((r) => slow.on('listening', r));
+slow.on('connection', (client) => {
+  const up = new WebSocket(LIVE);
+  const queued = [];
+  up.on('open', () => { for (const m of queued.splice(0)) up.send(m); });
+  client.on('message', (m) => (up.readyState === WebSocket.OPEN ? up.send(m.toString()) : queued.push(m.toString())));
+  up.on('message', (m) => setTimeout(() => { if (client.readyState === WebSocket.OPEN) client.send(m.toString()); }, 2000));
+  client.on('close', () => up.close());
+  up.on('close', () => client.close());
+  client.on('error', () => {}); up.on('error', () => {});
+});
+const SLOW = `ws://127.0.0.1:${slow.address().port}`;
 const now = Math.floor(Date.now() / 1000);
 const profile = (k, content) => {
   const e = finalizeEvent({ kind: 0, created_at: now - 60, tags: [], content: JSON.stringify(content) }, k.sk);
@@ -213,10 +230,41 @@ const waitFor = async (expr, ms = 20000) => {
 };
 const TILE = `document.querySelector('[data-playlist-zap]')`;
 const PENDING = `document.querySelector('[data-playlist-zap-pending]')`;
-const HEADER_READY = `[...document.querySelectorAll('main button, main a')].some((b) => b.classList.contains('tile') && /SHARE/.test(b.textContent))`;
+// Since Chad's trial of 2026-12-05 the header is ZAP (or BOOST) and a ⋯, and
+// FAV / SHARE / RSS are in the ⋯ menu (docs/ui.md, "Episode detail view").
+// ZAP stays out of the menu: it renders its zap dialog inside its own tile.
+const SHOW_MORE = `document.querySelector('button[aria-label="More for this show"]')`;
+const HEADER_READY = `!!${SHOW_MORE}`;
+const setMenu = async (want) => {
+  await js(`(() => { const b = ${SHOW_MORE}; if (b && (b.getAttribute('aria-expanded') === 'true') !== ${want}) b.click(); return 1; })()`);
+  return waitFor(want ? `!!document.querySelector('[role=menu] .tile')` : `!document.querySelector('[role=menu]')`, 5000);
+};
 const DIALOG_NAMES = `[...document.querySelectorAll('[role=dialog]')].map((d) => document.getElementById(d.getAttribute('aria-labelledby'))?.textContent ?? '')`;
 const zapDialog = `[...document.querySelectorAll('[role=dialog]')].find((d) => (document.getElementById(d.getAttribute('aria-labelledby'))?.textContent ?? '').startsWith('Zap '))`;
 const overflowFree = () => js(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`);
+// The dialog's Send. It is off for 0.7 s after it first shows (the tap guard,
+// lib/use-pay-arm.ts), so a press here waits for it to arm, as a reader does.
+const ZAP_SEND = `[...(${zapDialog}?.querySelectorAll('button') ?? [])].find((b) => /^Send \\d+ sats$/.test(b.textContent.trim()))`;
+const pressSendArmed = async () => {
+  const armed = await waitFor(`!!(${ZAP_SEND}) && !(${ZAP_SEND}).disabled`, 5000);
+  await js(`(${ZAP_SEND})?.click()`);
+  return armed;
+};
+/**
+ * Before the opening press: press Send in the FIRST frame it exists, as a
+ * second tap of the opening finger would. `window.__earlySend` records what
+ * that press met. The guard must drop it, so nothing may be requested or paid.
+ */
+const armEarlyPress = () => js(`(() => {
+  window.__earlySend = null; const t0 = performance.now(); let dialogAt = null;
+  const look = () => {
+    if (dialogAt === null && ${zapDialog}) dialogAt = performance.now();
+    const b = ${ZAP_SEND};
+    if (b) { window.__earlySend = { disabled: b.disabled, ms: Math.round(performance.now() - t0), sinceDialog: Math.round(performance.now() - (dialogAt ?? t0)) }; b.click(); return; }
+    if (performance.now() - t0 < 30000) requestAnimationFrame(look);
+  };
+  requestAnimationFrame(look); return 1;
+})()`);
 // SHOTS=<dir> saves the header, the dialog and the zap's bolt as PNGs, for a look by eye.
 const shot = async (name) => {
   if (!process.env.SHOTS) return;
@@ -245,13 +293,18 @@ const open = async (pl) => {
 // "No tile" is only a claim once the read has had its time.
 // The pending tile goes too: a place held for a zap that cannot happen is a lie.
 const noTileAfterRead = async () => { await wait(6000); return js(`!${TILE} && !${PENDING}`); };
-// Where SHARE sits IN THE DOCUMENT, to prove the row did not reflow when ZAP arrived.
+// With no tile, the ⋯ must not keep a row of its own under the title: the
+// empty pay column hides and the cluster shrinks to the ⋯ beside the title
+// (`:has` in the show header, 2026-12-05).
+const moreBesideTitle = () => js(`(() => { const m = ${SHOW_MORE}, h = document.querySelector('header h2'); if (!m || !h) return false;
+  const a = m.getBoundingClientRect(), b = h.getBoundingClientRect(); return a.top < b.bottom && a.left > b.left; })()`);
+// Where the ⋯ sits IN THE DOCUMENT, to prove the row did not reflow when ZAP arrived.
 // Document coordinates, never the viewport's: below 1024 px the episode list
 // scrolls itself into view with a SMOOTH scroll when a show opens
 // (components/lists/episode-list.tsx), so on a slow first load SHARE could paint
 // mid-scroll and a viewport reading moved with the scroll (5 px and 40 px up,
 // once each in about ten runs) while the row itself never moved.
-const shareRect = () => js(`(() => { const b = [...document.querySelectorAll('main .tile')].find((x) => /SHARE/.test(x.textContent)); if (!b) return null; const r = b.getBoundingClientRect(); return [Math.round(r.left + window.scrollX), Math.round(r.top + window.scrollY), Math.round(r.width)]; })()`);
+const moreRect = () => js(`(() => { const b = ${SHOW_MORE}; if (!b) return null; const r = b.getBoundingClientRect(); return [Math.round(r.left + window.scrollX), Math.round(r.top + window.scrollY), Math.round(r.width)]; })()`);
 const clickTile = () => js(`(() => { const b = ${TILE}; if (b) b.click(); return !!b; })()`);
 const setValue = (sel, v) => js(`(() => { const el = ${sel};
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, ${JSON.stringify(v)});
@@ -264,7 +317,7 @@ if (OFF) {
   await setup({ as: viewer });
   t.ok('the hosted playlist opens', await open(A));
   t.ok('no ZAP tile with the switch off', await noTileAfterRead());
-  t.ok('the RSS tile is there with the switch off (every deploy)', await js(`!!document.querySelector(${JSON.stringify(RSS_TILE)})`));
+  t.ok('the RSS tile is there with the switch off (every deploy)', await setMenu(true) && await js(`!!document.querySelector(${JSON.stringify(RSS_TILE)})`));
   t.equal('no LNURL request', callbacks.length, 0);
   console.log(`\n${t.count - t.fails}/${t.count} passed`);
   relay.close();
@@ -279,32 +332,48 @@ await setup({ as: viewer });
 t.ok('the hosted playlist opens', await open(A));
 // No reflow: the ZAP slot is in the row the moment SHARE is (Chad, 2026-11-25:
 // the row painted three tiles and jumped to four "after a bit").
-t.ok('the ZAP slot is in the row as soon as SHARE paints', await js(`!!(${TILE} || ${PENDING})`));
-const shareFirst = await shareRect();
+t.ok('the ZAP slot is in the row as soon as the ⋯ paints', await js(`!!(${TILE} || ${PENDING})`));
+const shareFirst = await moreRect();
 t.ok('the ZAP tile appears once the maker\'s kind:0 is read', await waitFor(TILE, 20000));
 t.ok('...the held place is gone', await js(`!${PENDING}`));
-t.equal('...and SHARE did not move when it arrived', await shareRect(), shareFirst);
+t.equal('...and the ⋯ did not move when it arrived', await moreRect(), shareFirst);
+// The header row: ZAP beside the ⋯, on one line.
+const head = await js(`(() => { const z = ${TILE}, m = ${SHOW_MORE}; if (!z || !m) return null; const a = z.getBoundingClientRect(), b = m.getBoundingClientRect();
+  return { zap: [Math.round(a.top), Math.round(a.width), Math.round(a.height)], more: [Math.round(b.top), Math.round(b.width), Math.round(b.height)], leftOf: a.right <= b.left }; })()`);
+t.ok('the header is ZAP then ⋯, on one line, each at least 24 x 24', head && head.leftOf && head.zap[0] === head.more[0] && head.zap[1] >= 24 && head.zap[2] >= 24 && head.more[1] >= 24 && head.more[2] >= 24, JSON.stringify(head));
+t.ok('the ⋯ opens the menu', await setMenu(true));
 // Two different marks: with one, SHARE and RSS read as two SHARE buttons.
 t.ok('the RSS tile has its own mark, not the share mark', await js(`(() => {
-  const tiles = [...document.querySelectorAll('main .tile')];
+  const tiles = [...document.querySelectorAll('[role=menu] .tile')];
   const share = tiles.find((x) => /SHARE/.test(x.textContent))?.querySelector('svg')?.innerHTML;
   const rss = document.querySelector(${JSON.stringify(RSS_TILE)})?.querySelector('svg')?.innerHTML;
   return !!share && !!rss && share !== rss; })()`));
 t.equal('the tile says ZAP', await js(`${TILE}.innerText.trim()`), 'ZAP');
-const row = await js(`(() => { const z = ${TILE}; const cells = [...z.parentElement.children].filter((c) => c.getBoundingClientRect().width > 0);
+const row = await js(`(() => { const z = document.querySelector('[role=menu] .tile'); const cells = [...z.parentElement.children].filter((c) => c.getBoundingClientRect().width > 0);
   return { labels: cells.map((c) => c.innerText.trim()), tops: [...new Set(cells.map((c) => Math.round(c.getBoundingClientRect().top)))], w: Math.round(z.getBoundingClientRect().width), h: Math.round(z.getBoundingClientRect().height) }; })()`);
 // The RSS tile is on every playlist, on beta and off it, and the address is not
 // written out under the title (Chad, 2026-11-25: one control, beside SHARE).
 const words = (row?.labels ?? []).map((l) => l.split(/\s+/).pop());
-t.equal('the row is FAV / SHARE / RSS / ZAP', words, ['FAV', 'SHARE', 'RSS', 'ZAP']);
-t.equal('all four tiles on ONE row at 390 px', row?.tops.length, 1);
+t.equal('the menu is FAV / SHARE / RSS', words, ['FAV', 'SHARE', 'RSS']);
+t.equal('all three tiles on ONE row at 390 px', row?.tops.length, 1);
 t.ok('no RSS address written out under the title', await js(`!document.querySelector('[data-feed-address]')`));
 t.ok('the tile is at least 24 x 24', row && row.w >= 24 && row.h >= 24, JSON.stringify(row));
 t.ok('no horizontal overflow at 390 px', await overflowFree());
 console.log(`      row: ${JSON.stringify(row)}`);
 await shot('1-header');
+t.ok('the ⋯ closes the menu again', await setMenu(false));
 
+// The tap guard (Chad, 2026-12-16: "Like the delay idea"): the dialog opens
+// payable at 100, and a press on Send the moment it shows must pay nothing.
+await armEarlyPress();
 t.ok('a press opens the zap dialog', (await clickTile()) && await waitFor(zapDialog, 8000));
+t.ok('a press on Send the moment it shows was made', await waitFor(`window.__earlySend`, 8000));
+await wait(1500);
+t.ok('...it met a Send that is not armed yet', (await js(`window.__earlySend?.disabled`)) === true, JSON.stringify(await js(`window.__earlySend`)));
+t.ok('...and it requested no invoice and paid nothing',
+  callbacks.length === 0 && (await js(`window.__paid.length`)) === 0 && !(await js(`/zapped/i.test(${zapDialog}?.innerText ?? '')`)),
+  JSON.stringify({ callbacks: callbacks.length, paid: await js(`window.__paid`) }));
+t.ok('Send arms within a second', await waitFor(`!!(${ZAP_SEND}) && !(${ZAP_SEND}).disabled`, 2000));
 t.equal('the dialog names the maker from the kind:0', await js(`${DIALOG_NAMES}.find((n) => n.startsWith('Zap '))`), `Zap ${MAKER_NAME}`);
 const sub = await js(`${zapDialog}.innerText`);
 t.ok('it says which playlist and which address', sub.includes(`For the playlist “Zap Test Brunch”, to ${MAKER_LN}@zap-stub.test.`), sub);
@@ -316,7 +385,7 @@ await shot('2-dialog');
 t.ok('the result regions are rendered before Send (an empty alert, an empty status)', await js(`(() => { const a = ${zapDialog}.querySelector('[role=alert][data-zap-alert]'); const st = ${zapDialog}.querySelector('[role=status][data-zap-status]'); return !!a && !!st && a.textContent === '' && st.textContent === ''; })()`));
 await setValue(`${zapDialog}.querySelector('input[type=text]')`, 'thanks for the brunch');
 t.ok('Send names the amount', await js(`[...${zapDialog}.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Send 100 sats')`));
-await js(`[...${zapDialog}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Send 100 sats').click()`);
+t.ok('a deliberate press on the armed Send', await pressSendArmed());
 t.ok('the dialog says it zapped', await waitFor(`/zapped 100 sats/i.test(${zapDialog}?.innerText ?? '')`, 15000), await js(`${zapDialog}?.innerText`));
 t.equal('...and its status region says so to a screen reader', await js(`${zapDialog}?.querySelector('[role=status][data-zap-status]')?.textContent ?? null`), 'Zapped 100 sats.');
 t.ok('...and the lightning bolt strikes', await waitFor(`window.__bolts === 1`, 5000), String(await js(`window.__bolts`)));
@@ -365,7 +434,7 @@ await setup({ as: viewer });
 t.ok('the playlist opens', await open(NOZAPS));
 t.ok('the tile appears (the address exists)', await waitFor(TILE, 20000));
 t.ok('the dialog opens', (await clickTile()) && await waitFor(zapDialog, 8000));
-await js(`[...${zapDialog}.querySelectorAll('button')].find((b) => /^Send /.test(b.textContent.trim())).click()`);
+t.ok('Send arms, and is pressed', await pressSendArmed());
 t.ok('the dialog says the provider does not support zaps', await waitFor(`/does not support Nostr zaps/.test(${zapDialog}?.innerText ?? '')`, 10000), await js(`${zapDialog}?.innerText`));
 t.ok('...inside the alert region, so a screen reader hears it', await js(`/does not support Nostr zaps/.test(${zapDialog}?.querySelector('[role=alert][data-zap-alert]')?.textContent ?? '')`));
 t.equal('no invoice was requested', callbacks.length, 0);
@@ -380,18 +449,20 @@ console.log('--- 3. no tile: no address, no profile, the maker is the viewer, a 
 await setup({ as: viewer });
 t.ok('a maker whose kind:0 has no address: opens', await open(NOADDR));
 t.ok('...and shows no tile', await noTileAfterRead());
+t.ok('...and the ⋯ sits beside the title, not on a row of its own', await moreBesideTitle());
 await setup({ as: viewer });
 t.ok('a maker with no kind:0 (a guest key): opens', await open(NOPROFILE));
 t.ok('...and shows no tile', await noTileAfterRead());
 await setup({ as: maker });
 t.ok('the maker opens their own playlist', await open(A));
 t.ok('...and sees no tile', await noTileAfterRead());
+t.ok('...and the ⋯ sits beside the title', await moreBesideTitle());
 await setup({ as: viewer });
 t.ok('a third-party feed naming the same npub: opens', await open(THIRD));
 t.ok('...and shows no tile (the payee guard)', await noTileAfterRead());
 // Must still work: a playlist this site does NOT host (a v4vmusic feed, say) keeps
 // the RSS tile, which is now its only way to its feed address.
-t.ok('...but keeps the RSS tile', await js(`!!document.querySelector(${JSON.stringify(RSS_TILE)})`));
+t.ok('...but keeps the RSS tile', await setMenu(true) && await js(`!!document.querySelector(${JSON.stringify(RSS_TILE)})`));
 t.ok('...and writes no RSS address under the title', await js(`!document.querySelector('[data-feed-address]')`));
 await setup({ as: viewer });
 t.ok('a hosted playlist naming TWO keys: opens', await open(TWO));
@@ -413,9 +484,9 @@ await setup({ as: viewer, relayTarget: DEAD });
 t.ok('the playlist opens with every relay down', await open(UNREAD));
 // The slow read is where the held place shows: dimmed, disabled, in the row.
 t.ok('while the relays say nothing, the ZAP place is held, disabled', await js(`!!${PENDING} && ${PENDING}.disabled && !${TILE}`));
-const shareSlow = await shareRect();
+const shareSlow = await moreRect();
 t.ok('the tile shows (an unread profile is not "no address")', await waitFor(TILE, 30000));
-t.equal('...and SHARE did not move when it arrived', await shareRect(), shareSlow);
+t.equal('...and the ⋯ did not move when it arrived', await moreRect(), shareSlow);
 t.ok('a press reads again and opens the dialog', (await clickTile()) && await waitFor(zapDialog, 30000));
 const unreadText = await js(`${zapDialog}.innerText`);
 t.ok('the dialog says it could not read the profile', /Could not read the maker's Nostr profile/.test(unreadText), unreadText);
@@ -439,12 +510,19 @@ await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-m
 await send('Page.navigate', { url: `${APP}/npub/${maker.npub}` });
 const ZAP_ACTION = `document.querySelector('article button[aria-label=Zap]')`;
 t.ok('the maker\'s boost note shows, with ⚡ zap', await waitFor(ZAP_ACTION, 45000));
+// The same guard on the note card's zap: a press on Send the moment it shows pays nothing.
+await armEarlyPress();
 t.ok('⚡ zap opens the dialog', (await js(`(() => { ${ZAP_ACTION}.click(); return 1; })()`)) && await waitFor(zapDialog, 8000));
+t.ok('a press on Send the moment it shows was made', await waitFor(`window.__earlySend`, 8000));
+await wait(1500);
+t.ok('...it met a Send that is not armed yet, and nothing was requested or paid',
+  (await js(`window.__earlySend?.disabled`)) === true && callbacks.length === 0 && (await js(`window.__paid.length`)) === 0,
+  JSON.stringify({ early: await js(`window.__earlySend`), callbacks: callbacks.length }));
 t.equal('it names the note\'s author', await js(`${DIALOG_NAMES}.find((n) => n.startsWith('Zap '))`), `Zap ${MAKER_NAME}`);
 const noteDialog = await js(`${zapDialog}.innerText`);
 t.ok('no playlist line on a note zap', !noteDialog.includes('For the playlist'), noteDialog);
 t.ok('the note zap\'s placeholder is unchanged', await js(`${zapDialog}.querySelector('input[type=text]').placeholder === 'great post'`));
-await js(`[...${zapDialog}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Send 100 sats').click()`);
+t.ok('a deliberate press on the armed Send', await pressSendArmed());
 t.ok('the note zap says it zapped', await waitFor(`/zapped 100 sats/i.test(${zapDialog}?.innerText ?? '')`, 15000), await js(`${zapDialog}?.innerText`));
 t.ok('...with the bolt, under reduced motion too', await waitFor(`window.__bolts === 1`, 5000));
 t.equal('...by opacity alone: no scale, no turn', await js(`window.__boltMoves`), false);
@@ -484,11 +562,21 @@ t.ok('...and no Send', await js(`![...${zapDialog}.querySelectorAll('button')].s
 await closeDialog();
 t.equal('no invoice was requested on a hint alone', callbacks.length, 0);
 
-await setup({ as: viewer });
+await setup({ as: viewer, relayTarget: SLOW });
 await cacheProfile(maker, { name: 'e2emaker', display_name: MAKER_NAME, lud16: `stale-name@${STUB}` });
-t.ok('a stale cached address, live relays: the playlist opens', await open(A));
-t.ok('...ZAP opens the form once the read lands', (await waitFor(TILE, 3000)) && (await clickTile()) && await waitFor(`[...(${zapDialog}?.querySelectorAll('button') ?? [])].some((b) => /^Send /.test(b.textContent.trim()))`, 15000));
-await js(`[...${zapDialog}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Send 100 sats').click()`);
+t.ok('a stale cached address, relays that answer 2 s late: the playlist opens', await open(A));
+t.ok('...the cached profile lights ZAP', await waitFor(TILE, 3000));
+await armEarlyPress();
+t.ok('...ZAP opens the form once the read lands', (await clickTile()) && await waitFor(`[...(${zapDialog}?.querySelectorAll('button') ?? [])].some((b) => /^Send /.test(b.textContent.trim()))`, 15000));
+t.ok('...a press on Send in the first frame it showed was made', await waitFor(`window.__earlySend`, 5000));
+await wait(1500);
+{
+  const early = await js(`window.__earlySend`);
+  t.ok(`...Send showed ${early?.sinceDialog} ms after the dialog (more than the guard's 700), and the press met it NOT armed: the guard counts from Send`,
+    early?.disabled === true && early.sinceDialog > 700 && callbacks.length === 0 && (await js(`window.__paid.length`)) === 0,
+    JSON.stringify({ early, callbacks: callbacks.length }));
+}
+t.ok('...a deliberate press on the armed Send', await pressSendArmed());
 t.ok('...it zaps', await waitFor(`/zapped 100 sats/i.test(${zapDialog}?.innerText ?? '')`, 15000), await js(`${zapDialog}?.innerText`));
 const hz = JSON.parse(new URL(callbacks[0] ?? `https://${STUB}/none`).searchParams.get('nostr') ?? '{}');
 t.equal('...to the address the RELAYS hold, never the cached one', (hz.tags ?? []).filter((x) => x[0] === 'lnurl').map((x) => x[1]), [lnurl]);
@@ -523,5 +611,6 @@ t.ok('...the settled read takes the tile away', await noTileAfterRead());
 
 console.log(`\n${t.count - t.fails}/${t.count} passed`);
 silent.close();
+slow.close();
 relay.close();
 await exit(t.fails ? 1 : 0);

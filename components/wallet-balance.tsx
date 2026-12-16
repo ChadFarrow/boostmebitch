@@ -3,8 +3,9 @@
 // Shared wallet-balance hook + display components. Used by:
 //   - <WalletBalanceChip> inside the AccountMenu trigger button (always-on
 //     glance at the top corner)
-//   - <BoostModalBalance> inside the boost modal footer (with insufficient-
-//     funds coloring when balance < amount-being-sent)
+//   - <BoostModalBalance> on the single boost sheet's "Amount to send" line,
+//     and in <BoostAllModal>'s footer (with insufficient-funds coloring when
+//     balance < amount-being-sent)
 //
 // Priority is NWC > Spark in `useWalletBalance` so the displayed balance
 // reflects whichever rail actually pays per `pickRail()` in lib/v4v/boost.ts
@@ -451,7 +452,9 @@ export function WalletBalanceBox({ className = '' }: { className?: string }) {
 export type WalletBalanceState = ReturnType<typeof useWalletBalance>;
 
 /**
- * Balance display for the boost modal footer. Shows the user-selected rail's
+ * Balance display for the boost modals: the single sheet's "Amount to send"
+ * line (a fixed place above the field, not the footer, where it had to move
+ * aside for SEND: Chad, 2026-12-16) and <BoostAllModal>'s footer. Shows the user-selected rail's
  * balance (so it tracks the boost-modal picker, not the global priority
  * order), switching to nostr-magenta when `amountSats > balance`. Hidden when
  * no rail is connected (the modal already surfaces a "no wallet connected"
@@ -486,7 +489,10 @@ export function BoostModalBalance({
         ? `${balance.toLocaleString()} sats spendable on ${railName} \u2014 ${budgetTitle(budget)}`
         : `${balance.toLocaleString()} sats available on ${railName}`}
     >
-      <span className={insufficient ? 'text-nostr' : 'text-bolt'}>⚡</span>
+      {/* The title is no name for a screen reader, and beside "Amount to
+          send" a bare number could read as the amount. */}
+      <span className="sr-only">Wallet balance: </span>
+      <span className={insufficient ? 'text-nostr' : 'text-bolt'} aria-hidden="true">⚡</span>
       {balance.toLocaleString()}
       {/* The modal has room for the word, so it says it rather than wearing
           the chip's `≤` — a symbol beside a spelt-out caveat is noise. */}
@@ -521,5 +527,44 @@ export function WalletRelayNotice({ wallet }: { wallet: WalletBalanceState }) {
         Check again
       </button>
     </p>
+  );
+}
+
+/**
+ * The balance at the top of the wallet modal's first screen, for the NWC and
+ * WebLN cards (Spark's `<ReadyPanel>` keeps its own, so a Spark wallet shows ONE
+ * number). One `useWalletBalance` call for the modal: it renders inside the rail
+ * card, which is mounted once per modal open and only hidden on the other
+ * screens, so it reads on open and on `payment_sent` while the modal is open,
+ * and never after it closes.
+ *
+ * It keeps the two rules the other surfaces keep. A number the connection's
+ * budget caps wears `≤` and says so; and while the wallet relay is unreachable
+ * it shows `<WalletRelayNotice>` INSTEAD of the number, which would be the
+ * cached one and read as a wallet that works.
+ */
+export function RailBalance({ rail }: { rail: 'nwc' | 'webln' }) {
+  const wallet = useWalletBalance(rail);
+  if (wallet.unreachable) return <WalletRelayNotice wallet={wallet} />;
+  if (wallet.rail === null || wallet.balance === null) return null;
+  const formatted = wallet.balance.toLocaleString();
+  return (
+    <div className="flex items-baseline gap-2" data-wallet-balance>
+      <span
+        className="font-display text-3xl leading-none tabular-nums"
+        title={wallet.budget ? `${formatted} sats spendable — ${budgetTitle(wallet.budget)}` : undefined}
+      >
+        {wallet.budget ? '≤' : ''}{formatted}
+      </span>
+      <span className="text-[11px] text-muted">{wallet.budget ? 'sats spendable' : 'sats'}</span>
+      <button
+        type="button"
+        onClick={wallet.recheck}
+        className="ml-auto btn-mini"
+        aria-label="Refresh balance"
+      >
+        ↻
+      </button>
+    </div>
   );
 }

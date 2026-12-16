@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useState, type ReactNode } from 'react';
 import { storage, subscribeAmountDefaults, type AmountDefaultKind } from '@/lib/storage';
 
 export const MIN_BOOST_SATS = 100;
@@ -109,12 +109,17 @@ export function AmountInput({
   // Which surface's default this field saves and opens with. Absent = no
   // SET AS DEFAULT control. See <DefaultAmountControl>.
   defaultKind,
+  // Shown at the right of the label line, above the field: the single boost
+  // sheet puts the wallet balance here. A node, so this field imports no
+  // wallet code (<BoostAllModal> shares it).
+  aside,
 }: {
   sats: number;
   onChange: (n: number) => void;
   label?: string;
   disabled?: boolean;
   defaultKind?: AmountDefaultKind;
+  aside?: ReactNode;
 }) {
   const [raw, setRaw] = useState(sats > 0 ? String(sats) : '');
   // htmlFor/id, not a bare sibling <label>. The label was unassociated, so the
@@ -129,9 +134,21 @@ export function AmountInput({
 
   return (
     <div>
-      <label htmlFor={id} className="text-[11px] uppercase tracking-widest text-muted">
-        {label}
-      </label>
+      {/* The label line keeps one height with or without `aside`: the balance
+          arrives after the wallet answers, and a line that grew then would
+          move the field under a finger that is about to type in it. Both are
+          11 px text with one line height. From 390 px they share one line
+          with any balance, also NWC's "budget" word (123,456,789 budget is
+          123 px); from 360 px a 9-digit balance fits without the word
+          (`e2e:boostfooter`). `flex-wrap` is the narrow fallback: at 360 a
+          7-digit balance with "budget", at 320 a 7-digit one, takes a second
+          line, and the field moves down once, when the balance arrives. */}
+      <div className="flex flex-wrap items-baseline justify-between gap-x-3">
+        <label htmlFor={id} className="text-[11px] uppercase tracking-widest text-muted">
+          {label}
+        </label>
+        {aside}
+      </div>
       <input
         id={id}
         // aria-describedby so the minimum is announced with the field. It's the
@@ -157,7 +174,13 @@ export function AmountInput({
         }}
       />
       <div className="flex items-center justify-between gap-3 mt-1.5">
-        <p id={hintId} className="text-[11px] text-muted">minimum {MIN_BOOST_SATS} sats</p>
+        {/* In colour while the field holds a number under the minimum: it is
+            why SEND is off. The single sheet's footer used to repeat it as a
+            "min N sats" chip beside SEND; the footer now holds the buttons
+            only (docs/money-boosts.md). */}
+        <p id={hintId} className={`text-[11px] ${raw && Number(raw) < MIN_BOOST_SATS ? 'text-nostr' : 'text-muted'}`}>
+          minimum {MIN_BOOST_SATS} sats
+        </p>
         {defaultKind && (
           <DefaultAmountControl kind={defaultKind} typed={raw ? Number(raw) : 0} disabled={disabled} />
         )}

@@ -1,5 +1,6 @@
 'use client';
 import { useWalletChange } from '@/lib/use-wallet-change';
+import { usePayArm } from '@/lib/use-pay-arm';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ModalShell } from '../modal-shell';
 import type { Episode, Podcast, Boostagram, StoredBoost, ValueBlock, ValueRecipient, ValueTimeSplit } from '@/lib/types';
@@ -8,7 +9,8 @@ import { sendBoost, pickRail, paidAny, payStampInvoice, SLOW_LEG_MS, type BoostR
 import { publishBoostNote, publishBoostNoteViaSite, resolvePublishRelays, recordLastRail, publishLiveChat, isLiveStreamId, noteNpubs, mintSummaryReceipt, receiptRefUrls, checkSignerLink, SignStoppedError, STAMP_FAILURE_TEXT, type QuotedZapReceipt, type SignerCheck, type SiteNoteState } from '@/lib/nostr';
 import { storage } from '@/lib/storage';
 import { useSharePicker } from './use-share-picker';
-import { boostFeedId, getErrorMessage, railAfterWalletChange, hasValueRecipients, itemFeedGuid, payableLeg, payableValue, playlistBoostContext, playsAsTracks, redirectLegs, retryableLegs, storedBoostLegs, randomId, trackSharePct, unreachableWalletRelay } from '@/lib/util';
+import { useWalletFirst } from './use-wallet-first';
+import { boostagramFeedUrl, boostFeedId, getErrorMessage, railAfterWalletChange, hasValueRecipients, itemFeedGuid, payableLeg, payableValue, playlistBoostContext, playsAsTracks, redirectLegs, retryableLegs, storedBoostLegs, randomId, trackSharePct, unreachableWalletRelay } from '@/lib/util';
 import { BRAND, noteBrandFor, resolveSenderName, type Brand } from '@/lib/brand';
 import { COMMUNITY_FEED_ORIGIN, COMMUNITY_FEED_PATH } from '@/lib/curated-playlists';
 import { fireConfetti, playBoostSound, primeBoostSound } from '@/lib/format';
@@ -23,6 +25,7 @@ import { gifWireUrl, type GifPick } from '@/lib/gifs/pick';
 import type { MentionNpub } from '@/lib/nostr/mention-tags';
 import type { Nip73Refs } from '@/lib/nostr';
 import { SenderName } from './sender-name';
+import { boostDraftKey, clearBoostDraft, readBoostDraft, saveBoostDraft, type BoostDraft } from './draft';
 import { useReplyAddress } from './use-reply-address';
 import { SplitsPreview, LightningStatus } from './splits-preview';
 import { UnconfirmedLegs } from './unconfirmed-legs';
@@ -151,6 +154,23 @@ interface SentBoost {
    * the SAME note and never pays a second stamp.
    */
   siteNote: SiteNoteState<Event>;
+  /**
+   * The typed boostagram this boost carries, and the item and account it was
+   * kept under (./draft.ts). Every press that sends — SEND, RETRY, a one-leg
+   * RETRY — clears it, and `settleDraft` puts it back only while no leg is
+   * `ok` or `?`. On the boost, not in the component, because HIDE unmounts the
+   * sheet while the legs still go out.
+   */
+  draft: { key: string; npub: string | null; value: BoostDraft };
+}
+
+/** One rule for every send path: a leg that is `ok` or `?` (the wallet may have
+ *  paid it) means the text went out, so no copy stays to send twice; while
+ *  every leg failed with a definite answer, the text is offered again. */
+function settleDraft(sent: SentBoost) {
+  const out = [...sent.collected, ...sent.hostCollected].some((r) => r && (r.ok || r.indeterminate));
+  if (out) clearBoostDraft(sent.draft.key);
+  else saveBoostDraft(sent.draft.key, sent.draft.npub, sent.draft.value);
 }
 
 interface Props {
@@ -206,16 +226,36 @@ export function BoostModal(props: Props) {
   // the owner's choice for a boost nobody has set (dd98f78), so a default is
   // opt-in and this surface's own — never boost-all's per-track number.
   const [sats, setSats] = useState(() => readAmountDefault('boost') ?? 0);
-  const [msg, setMsg] = useState('');
+  // SEND is disarmed for PAY_ARM_MS after the sheet first paints. With a
+  // saved default and a wallet, SEND is live the moment the sheet opens, and on
+  // a phone it can sit exactly where the BOOST that opened it was (a track
+  // row's, the fullscreen player's): the next tap of the same finger paid
+  // (Chad, iPhone, 2026-12-16). Checked twice — `disabled` on the button and
+  // `allows(event)` in `go()` — see lib/use-pay-arm.ts.
+  const sendArm = usePayArm();
+  // A boostagram typed and not sent comes back when the sheet opens again for
+  // the same item, signed in as the same account (./draft.ts; HIG check,
+  // finding 3). Read once, at mount, from the PROPS: the item the sheet was
+  // opened for.
+  //
+  // After the press the key follows `sentView`, never the props: on a live
+  // show the props move with every song while the legs settle (#551), and a
+  // clear on the NEW item's key left the paid text under the old one, where
+  // the next open showed it ready to send twice. Before the press `podcast`
+  // and `episode` ARE the props.
+  const draftKey = boostDraftKey(podcast.id, episode?.id);
+  const draftNpub = identity?.npub ?? null;
+  const [initialDraft] = useState(() => readBoostDraft(draftKey, draftNpub));
+  const [msg, setMsg] = useState(initialDraft?.msg ?? '');
   // People the sender @mentioned. Kept beside `msg` rather than inside it: the
   // text carries a readable "@alice" and this carries the identity, because the
   // same string becomes the boostagram TLV message and the LNURL comment, where
   // a 63-character npub would be truncated mid-bech32 with nothing reporting it.
-  const [mentions, setMentions] = useState<MentionNpub[]>([]);
+  const [mentions, setMentions] = useState<MentionNpub[]>(initialDraft?.mentions ?? []);
   // The picked GIF, from either source (`BRAND.gifSource`). Kept beside `msg`,
   // not inside it: the URL is appended at send time (`withGif`), so the box
   // shows only the user's words and the GIF can be removed without editing them.
-  const [gifPick, setGifPick] = useState<GifPick | null>(null);
+  const [gifPick, setGifPick] = useState<GifPick | null>(initialDraft?.gifPick ?? null);
   const gifUrl = gifPick ? gifWireUrl(gifPick) : null;
   // The GIF URL spends the same keysend budget the words do — see
   // BOOSTAGRAM_MAX for why that budget is 250 and not more.
@@ -228,8 +268,11 @@ export function BoostModal(props: Props) {
   const [name, setName] = useState('');
   const setWalletOpen = useApp((s) => s.setWalletOpen);
   const [rail, setRail] = useState<Rail | null>(null);
-  // ONE balance read for the whole modal, feeding both the footer balance and
-  // the relay notice under the picker — see <BoostModalBalance>.
+  // No wallet: the wallet modal opens on top, once (see the hook).
+  useWalletFirst();
+  // ONE balance read for the whole modal, feeding both the balance on the
+  // "Amount to send" line and the relay notice under the picker — see
+  // <BoostModalBalance>.
   const wallet = useWalletBalance(rail);
 
   // Sparse while a send is in flight — legs settle biggest-share-first, not in
@@ -275,6 +318,30 @@ export function BoostModal(props: Props) {
   const [sendErr, setSendErr] = useState<string | null>(null);
   const [hostErr, setHostErr] = useState<string | null>(null);
   const [paymentDone, setPaymentDone] = useState(false);
+
+  // The draft follows the box until the press. `go()` clears it there and puts
+  // it back only when no leg went out (./draft.ts); this effect stops saving
+  // once `sentView` is set, and clears again on a paid leg (a RETRY or a
+  // resend). `results` is sparse while legs settle, so each entry is checked
+  // for presence.
+  const paidSome = results.some((r) => !!r?.ok && r.sats > 0) || hostResults.some((r) => !!r?.ok && r.sats > 0);
+  // ONE copy of the text at a time. When the key moves while the sheet is open
+  // (a live show's props change with the song before the press), the copy
+  // under the old key goes: else a later open of that item would offer text
+  // the person has since sent.
+  const lastDraftKey = useRef(draftKey);
+  useEffect(() => {
+    if (lastDraftKey.current !== draftKey) {
+      clearBoostDraft(lastDraftKey.current);
+      lastDraftKey.current = draftKey;
+    }
+    if (paidSome) {
+      clearBoostDraft(draftKey);
+      return;
+    }
+    if (sentView) return;
+    saveBoostDraft(draftKey, draftNpub, { msg, mentions, gifPick });
+  }, [draftKey, draftNpub, msg, mentions, gifPick, sentView, paidSome]);
   // The boost as sent — see SentBoost. A ref, not state: nothing renders from
   // it, and the retry mutates its results in place between awaits.
   const sentRef = useRef<SentBoost | null>(null);
@@ -322,6 +389,9 @@ export function BoostModal(props: Props) {
       sent.collected = sent.collected.map((old, k) => (k === i ? next : old));
       setResults(sent.collected);
     }
+    // A check can turn the last `?` into a definite failure (the text is
+    // offered again) and a resend can pay (it goes).
+    settleDraft(sent);
     if (!next.ok) return;
     // The note may still be to come, and the check `go()` started may be minutes
     // old — as in `retryFailed`.
@@ -780,7 +850,11 @@ export function BoostModal(props: Props) {
     }
   }
 
-  async function go() {
+  async function go(press?: { timeStamp?: number }) {
+    // A tap made before SEND armed — a double tap, or the second tap of the
+    // finger that opened the sheet — pays nothing, even if it is dispatched
+    // after the button re-enabled (lib/use-pay-arm.ts).
+    if (!sendArm.allows(press)) return;
     if (!rail) return;
     // Unlock the success sound NOW, inside the tap — the actual play() fires
     // after the async payment, past the gesture's activation window on mobile.
@@ -826,7 +900,7 @@ export function BoostModal(props: Props) {
       app_version: '0.1.0',
       podcast: podcast.title,
       feedID: boostFeedId(podcast, episode),
-      url: podcast.url,
+      url: boostagramFeedUrl(podcast),
       ts: episode ? Math.floor(positionSec) : 0,
       value_msat_total: sats * 1000,
       message: boostMsg || undefined,
@@ -939,8 +1013,16 @@ export function BoostModal(props: Props) {
       // rail touches the signer, so nothing it does can reach a leg.
       signerCheck: maySignAsSelf ? checkSignerLink() : null,
       siteNote: {},
+      draft: { key: draftKey, npub: draftNpub, value: { msg, mentions, gifPick } },
     };
     sentRef.current = sent;
+    // The typed draft goes AT THE PRESS, here in the send path, not in a render
+    // effect: HIDE (or a live hand-over) unmounts the sheet while the legs are
+    // still going out, and this function runs on after it. A draft left behind
+    // came back beside an armed SEND on the next open, so one tap paid every
+    // recipient again and posted a second note. `settleDraft` puts it back
+    // only if nothing went out (./draft.ts).
+    clearBoostDraft(sent.draft.key);
     // Before the first await, from the same render the legs were built from.
     setSentView({ episode, podcast, positionSec, liveTarget });
 
@@ -1002,12 +1084,14 @@ export function BoostModal(props: Props) {
           // Nothing was sent, so there is nothing to hold: the next press
           // follows the props and the on-air block again (#551).
           setSentView(null);
+          settleDraft(sent);
           return;
         }
       }
     }
     startHost();
     await hostRun;
+    settleDraft(sent);
 
     setPaymentDone(true);
     setRunning(false);
@@ -1038,6 +1122,9 @@ export function BoostModal(props: Props) {
     const hostIdx = sent.hostValue ? retryableLegs(sent.hostCollected) : [];
     if (primaryIdx.length === 0 && hostIdx.length === 0) return;
     primeBoostSound({ appIsPlaying: useApp.getState().isPlaying });
+    // A retry sends the same text: the draft goes at this press too, as in
+    // `go()`, because HIDE shows again and unmounts the sheet mid-retry.
+    clearBoostDraft(sent.draft.key);
     setSendErr(null);
     // Nothing paid the first time, so the note is still to come — and the check
     // `go()` started may be minutes old. A fresh one, for the same reason as
@@ -1087,6 +1174,7 @@ export function BoostModal(props: Props) {
       // and keeps its old result, still retryable.
       setSendErr(getErrorMessage(e, 'retry failed'));
     }
+    settleDraft(sent);
     setRunning(false);
     const finished = finishBoost(sent, { celebrate: paidAny(retried), rail });
     // A retried leg the wallet did not answer is a `?` like any other.
@@ -1319,8 +1407,8 @@ export function BoostModal(props: Props) {
             {rail ? '⚡ WALLET' : '⚡ NO WALLET — CONNECT ONE'}
           </button>
           {/* Above the amount deliberately: which wallet pays is the decision
-              the sticky-footer balance is reporting on, so it has to be
-              answerable before the user reads that number. */}
+              the balance on the "Amount to send" line reports on, so it has
+              to be answerable before the user reads that number. */}
           <RailPicker rail={rail} onChange={setRail} />
           {/* Not while legs are moving: the per-leg results are the answer
               then. After a failed send it stays, because a Retry is the next
@@ -1330,7 +1418,21 @@ export function BoostModal(props: Props) {
               are derived from `sats` at render time, while go() pays from the
               closure it captured at the tap — so an edit mid-send repaints the
               rows with figures that differ from the sats going out. */}
-          <AmountInput sats={sats} onChange={setSats} disabled={running} defaultKind="boost" />
+          {/* The balance sits on the field's label line, at the right, in ONE
+              place that never moves (Chad, 2026-12-16: "Could we move the
+              balance somewhere else so it doesn't need to be moved? The amount
+              is important to see so you know how much you have when sending a
+              boost"; "what if we move the balance next to 'amount to send'").
+              It used to share the footer with CANCEL and SEND and had to move
+              aside for them; the footer is buttons only now. Not in the
+              header: the header scrolls away with the sheet. */}
+          <AmountInput
+            sats={sats}
+            onChange={setSats}
+            disabled={running}
+            defaultKind="boost"
+            aside={!paymentDone && rail ? <BoostModalBalance amountSats={sats} wallet={wallet} /> : null}
+          />
           <MessageInput
             value={msg}
             onChange={setMsg}
@@ -1440,6 +1542,10 @@ export function BoostModal(props: Props) {
                   // Inside the tap, like BOOST: the chime after a resend that
                   // pays plays past the gesture's activation window on iOS.
                   primeBoostSound({ appIsPlaying: useApp.getState().isPlaying });
+                  // The same text goes out again: no copy may wait for a
+                  // second press while this leg is in flight.
+                  const s = sentRef.current;
+                  if (s) clearBoostDraft(s.draft.key);
                   legChecks.resend(key);
                 }}
               />
@@ -1463,15 +1569,23 @@ export function BoostModal(props: Props) {
           <PublishStatus state={pubState} />
         </div>
 
-        {/* `flex-wrap` on BOTH rows, `ml-auto` on the right one, `whitespace-nowrap`
-            on every button. The press turns one CANCEL into HIDE + CANCEL, and a
-            row that could neither wrap nor shrink pushed ⚡ SENDING off the
-            sheet at every phone width (Chad, iPhone, 2026-12-15) — the label is
-            not the cause: "sending…" is SHORTER than "Send 100 sat". Now the
-            right group drops to a second line, still at the right; at 320 px a
-            label used to break over three lines instead. Pinned by
-            `npm run e2e:boostfooter`, every footer state at 320–430 px. */}
-        <div className="flex flex-wrap justify-between items-center gap-3 p-5 border-t border-bone/15 sticky bottom-0 bg-ink">
+        {/* BUTTONS ONLY: CANCEL and SEND, and HIDE while the legs go out. The
+            balance and the "min N sats" chip used to sit here too and kept
+            pushing the row onto two lines on a phone (Chad, iPhone, beta,
+            2026-12-16: "The cancel, your sat balance, and the boost button
+            are all on different lines now"). The balance is on the "Amount to
+            send" line now, and the minimum is the field's own hint, in colour
+            while the amount is under it.
+
+            `flex-wrap` and `ml-auto` on the right group, `whitespace-nowrap`
+            on every button: the press turns one CANCEL into HIDE + CANCEL, and
+            a row that could neither wrap nor shrink pushed ⚡ SENDING off the
+            sheet (Chad, iPhone, 2026-12-15). Below `sm:` the buttons are
+            `btn-compact` and the gaps `gap-2`, so HIDE + CANCEL + SENDING…
+            fit one line from 360 px; at 320 SENDING drops to a second line,
+            still at the right. Pinned by `npm run e2e:boostfooter`, every
+            footer state at 320–430 px. */}
+        <div className="flex flex-wrap items-center gap-2 sm:gap-3 p-5 border-t border-bone/15 sticky bottom-0 bg-ink">
           {/* While the legs go out, two controls with two meanings. "Cancel"
               alone used to close the panel and let every leg go out behind it
               — the word promised a stop the button never made (Chad,
@@ -1480,20 +1594,16 @@ export function BoostModal(props: Props) {
               can call back a leg the wallet already has, and the line under
               them says so. */}
           {running ? (
-            <div className="flex items-center gap-3">
-              <button onClick={onClose} className="btn-ghost whitespace-nowrap">Hide</button>
-              <button onClick={cancelSend} disabled={stopping} className="btn-ghost whitespace-nowrap disabled:opacity-40">
+            <div className="flex items-center gap-2 sm:gap-3">
+              <button onClick={onClose} className="btn-ghost btn-compact whitespace-nowrap">Hide</button>
+              <button onClick={cancelSend} disabled={stopping} className="btn-ghost btn-compact whitespace-nowrap disabled:opacity-40">
                 {stopping ? 'Cancelling…' : 'Cancel'}
               </button>
             </div>
           ) : (
-            <button onClick={onClose} className="btn-ghost whitespace-nowrap">{paymentDone ? 'Close' : 'Cancel'}</button>
+            <button onClick={onClose} className="btn-ghost btn-compact whitespace-nowrap">{paymentDone ? 'Close' : 'Cancel'}</button>
           )}
-          <div className="ml-auto flex flex-wrap justify-end items-center gap-3">
-            {!paymentDone && rail && <BoostModalBalance amountSats={sats} wallet={wallet} />}
-            {!paymentDone && sats < MIN_BOOST_SATS && (
-              <span className="text-[11px] text-muted whitespace-nowrap">min {MIN_BOOST_SATS} sats</span>
-            )}
+          <div className="ml-auto flex items-center gap-2 sm:gap-3">
             {!paymentDone && (
               <button
                 onClick={go}
@@ -1504,8 +1614,11 @@ export function BoostModal(props: Props) {
                 // `nothingPayable` is its own gate: the amount clears the
                 // minimum and a rail is connected, so every other condition
                 // here reads as ready while there is nobody the block can pay.
-                disabled={running || !rail || sats < MIN_BOOST_SATS || resolvingSplit || nothingPayable || msgTooLong}
-                className="btn-bolt whitespace-nowrap disabled:opacity-40"
+                // `!sendArm.armed` is the tap guard: for PAY_ARM_MS after the
+                // sheet first paints, a tap here is the same finger that opened
+                // it, not a decision to pay (lib/use-pay-arm.ts).
+                disabled={!sendArm.armed || running || !rail || sats < MIN_BOOST_SATS || resolvingSplit || nothingPayable || msgTooLong}
+                className="btn-bolt btn-compact whitespace-nowrap disabled:opacity-40"
               >
                 <BoltIcon />
                 {running ? 'sending…' : `Send ${sats} sat`}
@@ -1515,7 +1628,7 @@ export function BoostModal(props: Props) {
               <button
                 onClick={retryFailed}
                 disabled={running || !rail}
-                className="btn-bolt whitespace-nowrap disabled:opacity-40"
+                className="btn-bolt btn-compact whitespace-nowrap disabled:opacity-40"
               >
                 <BoltIcon />
                 {running ? 'retrying…' : `Retry ${retryCount} unsent`}

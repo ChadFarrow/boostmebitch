@@ -10,8 +10,9 @@ import type { Event } from 'nostr-tools';
 import { storage } from '@/lib/storage';
 import { activeNostr } from '@/lib/nostr/signer';
 import { useSharePicker } from './boost-modal/use-share-picker';
+import { useWalletFirst } from './boost-modal/use-wallet-first';
 import { loadValueSplits } from '@/lib/podcast-meta';
-import { boostAllLines, boostFeedId, getErrorMessage, railAfterWalletChange, hasValueRecipients, payableValue, playlistBoostContext, redirectLegs, storedBoostLegs, randomId, targetWord } from '@/lib/util';
+import { boostAllLines, boostagramFeedUrl, boostFeedId, getErrorMessage, railAfterWalletChange, hasValueRecipients, payableValue, playlistBoostContext, redirectLegs, storedBoostLegs, randomId, targetWord } from '@/lib/util';
 import { BRAND, noteBrandFor, resolveSenderName } from '@/lib/brand';
 import { COMMUNITY_FEED_ORIGIN, COMMUNITY_FEED_PATH } from '@/lib/curated-playlists';
 import { fireConfetti, playBoostSound, primeBoostSound } from '@/lib/format';
@@ -31,6 +32,7 @@ import { RailPicker, availableRails } from './rail-picker';
 import { DroppedPayees } from './boost-modal/dropped-payees';
 import { BoostModalBalance, WalletRelayNotice, useWalletBalance } from './wallet-balance';
 import { LegStatusGlyph } from './leg-status-glyph';
+import { usePayArm, PAY_ARM_MS } from '@/lib/use-pay-arm';
 
 interface Props {
   podcast: Podcast;
@@ -64,6 +66,7 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
 
   const identity = useApp((s) => s.identity);
   const bumpBoosts = useApp((s) => s.bumpBoosts);
+  const setWalletOpen = useApp((s) => s.setWalletOpen);
   // PER TRACK, so it reads its OWN default ('boostAll'), never the single
   // boost's: this number is multiplied by the track count at send time.
   const [sats, setSats] = useState(() => readAmountDefault('boostAll') ?? 100);
@@ -79,13 +82,23 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
   const msgTooLong = msgOver > 0;
   const [name, setName] = useState('');
   const [rail, setRail] = useState<Rail | null>(null);
-  // ONE balance read for the whole modal, feeding both the footer balance and
+  // No wallet: the wallet modal opens on top, once (see the hook).
+  useWalletFirst();
+  // ONE balance read for the whole modal, feeding both this footer's balance and
   // the relay notice under the picker — see <BoostModalBalance>.
   const wallet = useWalletBalance(rail);
 
   const [splits, setSplits] = useState<ValueTimeSplit[]>([]);
   const [totalSplits, setTotalSplits] = useState(0);
   const [loadState, setLoadState] = useState<'loading' | 'ready' | 'error'>('loading');
+  // The tap guard of the single sheet (lib/use-pay-arm.ts): BOOST N TRACKS is
+  // off for 0.7 s after it first shows, so a tap that opened the sheet cannot
+  // also pay. This sheet opens payable with no saved default at all (100 sats
+  // per track), and it pays every track. Counted from the BUTTON's first frame,
+  // not the sheet's: it renders only once the splits are read, which can take
+  // longer than the guard, and a button that appeared already armed would take
+  // a tap that was aimed at the sheet's place a moment before.
+  const sendArm = usePayArm(PAY_ARM_MS, loadState === 'ready' && splits.length > 0);
 
   const [running, setRunning] = useState(false);
   const [done, setDone] = useState(false);
@@ -223,7 +236,10 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
     hostRecipients: hostValue?.recipients ?? [],
   })), [splits, sats, hostValue]);
 
-  async function go() {
+  async function go(press?: { timeStamp?: number }) {
+    // A tap inside the guard's window, even one the browser queued past the
+    // button's re-enable, pays nothing (lib/use-pay-arm.ts).
+    if (!sendArm.allows(press)) return;
     if (!rail || !splits.length) return;
     // Unlock the success sound NOW, inside the tap — the actual play() fires
     // after the async per-track payments, past the gesture window on mobile.
@@ -278,7 +294,7 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
         app_version: '0.1.0',
         podcast: podcast.title,
         feedID: boostFeedId(podcast, episode),
-        url: podcast.url,
+        url: boostagramFeedUrl(podcast),
         episode: episode.title,
         itemID: episode.id,
         episode_guid: episode.guid,
@@ -362,7 +378,7 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
           app_version: '0.1.0',
           podcast: podcast.title,
           feedID: boostFeedId(podcast, episode),
-          url: podcast.url,
+          url: boostagramFeedUrl(podcast),
           episode: episode.title,
           itemID: episode.id,
           episode_guid: episode.guid,
@@ -447,7 +463,7 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
       app_version: '0.1.0',
       podcast: podcast.title,
       feedID: boostFeedId(podcast, episode),
-      url: podcast.url,
+      url: boostagramFeedUrl(podcast),
       episode: episode.title,
       itemID: episode.id,
       episode_guid: episode.guid,
@@ -619,10 +635,19 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
 
         <div className="p-5 space-y-4">
 
+          {/* The same control as <BoostModal>'s, for the same reason: the
+              instruction it replaces pointed at "⚡ Connect wallet (top right)",
+              a control in <AppHeader>, which the fullscreen player covers and
+              several routes do not render. `useWalletFirst` has already opened
+              the wallet once; this is the way back after a dismissal. */}
           {!rail && (
-            <div className="text-[11px] text-nostr/80">
-              No wallet connected — connect one with ⚡ Connect wallet (top right).
-            </div>
+            <button
+              type="button"
+              onClick={() => setWalletOpen(true)}
+              className="btn-mini w-full justify-center border-nostr/60 text-nostr hover:border-nostr hover:text-nostr"
+            >
+              ⚡ NO WALLET — CONNECT ONE
+            </button>
           )}
 
           <RailPicker rail={rail} onChange={setRail} />
@@ -835,7 +860,7 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
                 )}
                 <button
                   onClick={go}
-                  disabled={running || !rail || sats < MIN_BOOST_SATS || splits.length === 0 || msgTooLong}
+                  disabled={!sendArm.armed || running || !rail || sats < MIN_BOOST_SATS || splits.length === 0 || msgTooLong}
                   className="btn-bolt disabled:opacity-40"
                 >
                   <BoltIcon />
