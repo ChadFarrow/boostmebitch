@@ -181,20 +181,20 @@ export async function listPlaylists(o: { limit: number; owner?: string }): Promi
   return rows.map(toStored);
 }
 
-/** One live playlist as `/feeds/playlists.opml` lists it: its id and title. */
-export interface PlaylistFeedRow { id: string; title: string }
+/** One live playlist as `/feeds/playlists.opml` lists it: its id, title and feed GUID. */
+export interface PlaylistFeedRow { id: string; title: string; podcastGuid: string }
 
 /**
  * EVERY live playlist, newest first, for the public OPML list (`/feeds/playlists.opml`).
  * No limit, unlike `listPlaylists` (200): the file says it lists every published
- * playlist, and a cap would drop the oldest ones from it with no sign. Two narrow
+ * playlist, and a cap would drop the oldest ones from it with no sign. Three narrow
  * columns, never `songs`, so a long list stays a small read.
  */
 export async function listPlaylistFeedRows(): Promise<PlaylistFeedRow[]> {
-  const { rows } = await readQuery<PlaylistFeedRow>(
-    'select id, title from community_playlists where deleted_at is null order by created_at desc, id',
+  const { rows } = await readQuery<{ id: string; title: string; podcast_guid: string }>(
+    'select id, title, podcast_guid from community_playlists where deleted_at is null order by created_at desc, id',
   );
-  return rows.map((r) => ({ id: r.id, title: r.title }));
+  return rows.map((r) => ({ id: r.id, title: r.title, podcastGuid: r.podcast_guid }));
 }
 
 export async function findPlaylistByGuid(podcastGuid: string): Promise<StoredRow | null> {

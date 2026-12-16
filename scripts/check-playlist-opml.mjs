@@ -61,6 +61,25 @@ const CREATED = new Date('2026-12-16T12:00:00Z');
     && xml.includes(`<dateCreated>${CREATED.toUTCString()}</dateCreated>`));
 }
 
+// ── The builder: the feed GUID ────────────────────────────────────────────────
+{
+  const G = '5d2f8b61-0c7a-5e93-b4d1-8a6e2f0c9b37';
+  const head = { siteName: 'Boost Me Buddy', created: CREATED };
+  const { xml } = buildPlaylistsOpml([
+    { feedUrl: feed(A), title: 'one', guid: G.toUpperCase() },
+    { feedUrl: feed(B), title: 'two' },
+    { feedUrl: feed(C), title: 'three', guid: 'not a "guid"' },
+  ], head);
+  check('guid: written as podcast:guid, in lower case', xml.includes(`xmlUrl="${feed(A)}" podcast:guid="${G}"/>`), xml);
+  check('guid: an entry with none, or with junk, has no attribute', (xml.match(/podcast:guid=/g) ?? []).length === 1
+    && xml.includes(`xmlUrl="${feed(B)}"/>`) && xml.includes(`xmlUrl="${feed(C)}"/>`));
+  check('guid: its namespace is declared (an undeclared prefix is not well-formed XML)',
+    xml.includes('<opml version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0">'));
+  check('guid: the file still reads back whole', parseOpml(xml)?.length === 3);
+  check('guid: a file with none declares no namespace (the favorites export)',
+    buildPlaylistsOpml([{ feedUrl: feed(A), title: 'one' }], head).xml.includes('<opml version="2.0">'));
+}
+
 // ── The builder: no store, no list is still a valid file ──────────────────────
 {
   const { xml, written } = buildPlaylistsOpml([], { siteName: 'Boost Me Buddy', created: CREATED });
@@ -104,6 +123,7 @@ const CREATED = new Date('2026-12-16T12:00:00Z');
       body.includes('listPlaylistFeedRows(') && !/listPlaylists\(/.test(src));
     check('route: a 200 carries COMMUNITY_OPML_HEADERS (the CDN copy every write drops)',
       body.includes('headers: COMMUNITY_OPML_HEADERS'));
+    check("route: each entry carries the row's STORED feed GUID", body.includes('guid: p.podcastGuid'));
     check('route: built with buildPlaylistsOpml', body.includes('buildPlaylistsOpml('));
   }
 }

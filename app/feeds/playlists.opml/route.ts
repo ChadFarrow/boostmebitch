@@ -39,7 +39,7 @@ export async function GET(req: Request) {
     // A FULL read, never `listPlaylists` (it stops at 200): the file lists every playlist.
     const rows = await listPlaylistFeedRows();
     const { xml } = buildPlaylistsOpml(
-      rows.map((p) => ({ feedUrl: communityFeedUrl(p.id), title: p.title })),
+      rows.map((p) => ({ feedUrl: communityFeedUrl(p.id), title: p.title, guid: p.podcastGuid })),
       // Always Buddy, the brand of the feed address, as each feed's <generator> is.
       { siteName: BRANDS.buddy.displayName, created: new Date() },
     );
