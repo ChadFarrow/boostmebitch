@@ -1612,6 +1612,44 @@ function sweepExpiredNostrConnect(): ReturnType<typeof storage.ncPending.get> {
 // After the sealed key's migration, so an expired pairing's key goes with it.
 if (typeof window !== 'undefined') void bunkerKeysReady().then(() => { sweepExpiredNostrConnect(); });
 
+/** The client pubkey a `nostrconnect://` URI names (its host), lower-case. */
+function nostrConnectClientPk(uri: string): string | null {
+  const m = /^nostrconnect:\/\/([0-9a-f]{64})(?:[/?]|$)/i.exec(uri);
+  return m ? m[1].toLowerCase() : null;
+}
+
+// How long a pairing screen waits for the sealed key of a stored pairing
+// before it gives up on resuming it. The read takes milliseconds. A cold
+// WebKit can take seconds per IndexedDB open, and the preload reads the bunker
+// key and then this one through one queue, each open bounded at 5 s
+// (OPEN_TIMEOUT_MS, local-key-store.ts): 8 s covers one slow open beside a
+// fast one. Past it the store has failed, and a new pairing is the honest
+// fallback. (2.5 s lost the WebKit probe's 3 s-per-open case.)
+const NC_KEY_WAIT_MS = 8_000;
+
+/**
+ * Resolves once a stored pairing's client key is readable, so a screen that
+ * prepares a pairing RESUMES the one the signer may already have approved
+ * instead of minting a new one beside it. Before 2026-12-15 the key sat in the
+ * same localStorage record as the URI and was there synchronously; it is
+ * sealed now (bunker-keys.ts), and its read lands after the page loads. A sheet
+ * opened first — an app reopened after the user approved in Clave — minted a
+ * new pairing, so Clave's approval was for a key the page had already dropped.
+ *
+ * Immediate when there is nothing to resume. Never rejects; time-limited.
+ * Only for a prepare that does not navigate: a tap that launches a signer app
+ * must keep its user activation and does not wait.
+ */
+export function nostrConnectReady(): Promise<void> {
+  if (typeof window === 'undefined' || nostrconnectMemo || !storage.ncPending.get() || pendingClientSk()) {
+    return Promise.resolve();
+  }
+  return new Promise<void>((resolve) => {
+    const t = setTimeout(resolve, NC_KEY_WAIT_MS);
+    void bunkerKeysReady().then(() => { clearTimeout(t); resolve(); });
+  });
+}
+
 function ensureNostrConnectMemo(): { uri: string; clientSk: Uint8Array; secret: string } {
   if (nostrconnectMemo) return nostrconnectMemo;
   // RESUME A PAIRING THIS TAB HAS LOST. Module state dies with the document,
@@ -1627,9 +1665,18 @@ function ensureNostrConnectMemo(): { uri: string; clientSk: Uint8Array; secret: 
   const savedSk = saved ? pendingClientSk() : null;
   if (saved && savedSk) {
     try {
+      const sk = hexToBytes(savedSk);
+      // THE KEY MUST BE THIS URI'S KEY. The URI is in localStorage and the key
+      // is sealed in IndexedDB: two writes, and only the first is synchronous.
+      // A page that dies before its sealed write lands (an app closed while the
+      // user is in Clave) leaves the NEW pairing's URI beside an OLDER pairing's
+      // key. Resumed as one, the sheet hands Clave that URI and listens on the
+      // other key's pubkey: Clave's approval reaches nobody, on every try, for
+      // the whole TTL. A mismatch is a pairing that cannot be resumed (#919).
+      if (getPublicKey(sk) !== nostrConnectClientPk(saved.uri)) throw new Error('pairing key does not match its URI');
       const restored = {
         uri: saved.uri,
-        clientSk: hexToBytes(savedSk),
+        clientSk: sk,
         // The secret only matters for verifying the ack we already missed; the
         // URI carries the one the signer will echo, so an empty value here is
         // never compared against anything.
@@ -1773,8 +1820,10 @@ export function startNostrConnect(
       try { pool.destroy(); } catch { /* ignore */ }
       throw e;
     }
+    // The memo goes now; the stored pairing stays until the session's key is
+    // sealed (`finalizeBunkerLogin`), so a page that dies in between can
+    // still resume it.
     nostrconnectMemo = null;
-    clearPendingPairing();
     succeeded = true;
     return {
       inner: signer,
