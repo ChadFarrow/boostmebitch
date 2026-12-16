@@ -2102,7 +2102,7 @@ The three surfaces that paint the now-playing art, and what each takes:
 |---|---|---|---|
 | The now-playing bar's tile (`<Player>`) | 48px | proxied, `w=160` | 48 CSS px at a phone's 3× is 144 |
 | `<FullscreenPlayer>`'s big cover | ~350px | the ORIGINAL, while `open && artOk` | this is where a picture is worth looking at |
-| The OS lock screen (`MediaMetadata`) | the phone's | proxied, `w=1024` — offline, the downloaded cover | no element, no `onError`, and it cannot animate anyway |
+| The OS lock screen (`MediaMetadata`) | the phone's | proxied, `w=1024` — offline, the downloaded cover — no art at all, the brand logo | no element, no `onError`, and it cannot animate anyway |
 
 **A GIF over the 12 MB ceiling is cut, not refused (2026-11-13, #553).** The route read every body with `readCappedBytes`, which throws as soon as `Content-Length` says more than `MAX_ART_BYTES` — so Baia Silko (Single), whose cover on mmmusic.show is a **23,981,650-byte animated GIF**, answered 502 "decode failed" before a byte was decoded. The lock screen lists ONE entry, so it showed no picture; every in-app tile fell back to the raw 24 MB file. Frame one of that GIF ends at byte **110,262**. A response labelled `image/gif` now goes through `readGifFrameOne` (`app/api/art/route.ts`), which scans the prefix at doubling sizes (64 KB, 128 KB, …) and stops the moment `firstFrameEnd` (`lib/gif-first-frame.ts`, pinned by `check:gif`) finds the frame's end — never more than 12 MB, and fast enough for the upstream fetch's 10 s budget, which covers the body too. Measured: **73,440 bytes of WebP in 0.76 s** at `w=1024`. A file the walk does not recognize, or one that ends mid-frame, is decoded whole if it fit under the ceiling; with no frame inside 12 MB it is still a 502 and the ladder's raw tail. `/api/og/boost.png` cuts with the same `firstGifFrame`. Pinned by `npm run e2e:artgif`, whose fixtures are real public files because `safeFetch` refuses a private address.
 
@@ -2166,6 +2166,24 @@ offline, and it outranks chapter art only offline**: online the proxied copy is
 `w=1024` against the stored `w=640`, and chapter art is never downloaded. The
 switch is `navigator.onLine` plus its two events, so a network that claims to be
 up and answers nothing still leaves the lock screen blank, as before.
+
+**With no art at all, the one entry is the BRAND LOGO** (`${BRAND.iconDir}/icon-512.png`,
+512×512 PNG, our own file; 2026-12-16, Chad: *"Can we have the Boost Me Bitch logo
+show up in the island at the top of my iPhone?"*). On an iPhone the app is a web
+app, so the Dynamic Island shows this same artwork. It is the LAST step and never
+a second entry: song, episode, show and chapter art all still win, so it is no
+fallback for a picture that fails online. Two edges, both in `use-media-session.ts`:
+- **Offline with no downloaded cover, the logo replaces the proxied entry**, which
+  nothing answers then. Whether the OS can load the logo offline is its own
+  cache's business (unmeasured on a phone); it is no worse than the blank before.
+- **It waits for live art (`logoOk`).** An item that can bring art after it starts
+  (a `chaptersUrl`, `valueTimeSplits`, a live show) gets the logo only after the
+  first 3 s settle, because the chapters JSON is its own fetch: without the wait
+  the OS got the logo, then nothing, then the chapter. An item that can bring
+  none gets the logo at once.
+
+Pinned by `npm run e2e:lockart` (both brands: `E2E_BRAND=buddy` against a
+`NEXT_PUBLIC_BRAND=buddy` server), which records every metadata the page sets.
 
 All three surfaces are pinned by `npm run e2e:artbytes`, which drives that
 episode in a real browser and asserts on **wire bytes per surface** — the lock
