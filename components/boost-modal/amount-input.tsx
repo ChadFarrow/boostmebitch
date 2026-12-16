@@ -137,10 +137,12 @@ export function AmountInput({
       {/* The label line keeps one height with or without `aside`: the balance
           arrives after the wallet answers, and a line that grew then would
           move the field under a finger that is about to type in it. Both are
-          11 px text with one line height, and from 360 px they share one line
-          with a balance up to 123,456,789 (`e2e:boostfooter`). `flex-wrap` is
-          the 320 px fallback: there a 7-digit balance takes a second line and
-          the field moves down once, when the balance arrives. */}
+          11 px text with one line height. From 390 px they share one line
+          with any balance, also NWC's "budget" word (123,456,789 budget is
+          123 px); from 360 px a 9-digit balance fits without the word
+          (`e2e:boostfooter`). `flex-wrap` is the narrow fallback: at 360 a
+          7-digit balance with "budget", at 320 a 7-digit one, takes a second
+          line, and the field moves down once, when the balance arrives. */}
       <div className="flex flex-wrap items-baseline justify-between gap-x-3">
         <label htmlFor={id} className="text-[11px] uppercase tracking-widest text-muted">
           {label}

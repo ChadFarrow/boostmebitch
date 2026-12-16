@@ -80,7 +80,7 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
   const msgTooLong = msgOver > 0;
   const [name, setName] = useState('');
   const [rail, setRail] = useState<Rail | null>(null);
-  // ONE balance read for the whole modal, feeding both the footer balance and
+  // ONE balance read for the whole modal, feeding both this footer's balance and
   // the relay notice under the picker — see <BoostModalBalance>.
   const wallet = useWalletBalance(rail);
 

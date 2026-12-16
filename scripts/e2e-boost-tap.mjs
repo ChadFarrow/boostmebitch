@@ -193,12 +193,28 @@ async function secondTap(label, opener, mode) {
     await tap(at?.cx ?? o.cx, at?.cy ?? o.cy);
   }
   await send('Emulation.setCPUThrottlingRate', { rate: 1 });
-  const open = await until(`!!(${DIALOG})`, 60000);
+  let open = await until(`!!(${DIALOG})`, 15000);
   await wait(1500);
   const after = await money();
+  const paidNothing = after.asked === before.asked && after.server === before.server;
+  open = open && !!(await js(`!!(${DIALOG})`));
+  if (!open && mode === 'double' && paidNothing) {
+    // The sheet had painted before the second tap, and the opener lies below
+    // the card (the mini bar's BOOST): that tap met the backdrop and closed
+    // the sheet. Prove it, then say so: the case proves nothing about SEND
+    // here, and the tap ON SEND below is the one that pins the guard.
+    await js(`(${opener})?.click()`);
+    await until(`!!(${SEND})`, 60000);
+    await wait(400);
+    const backdrop = await js(`(() => { const el = document.elementFromPoint(${o.cx}, ${o.cy}); const d = ${DIALOG}; return !!el && !!d && !d.contains(el) && getComputedStyle(el).position === 'fixed'; })()`);
+    t.ok(`${label}, a double tap 150 ms apart: nothing was paid, and the second tap closed the sheet from its backdrop (the opener ${fmt(o)} lies outside the card)`,
+      backdrop, JSON.stringify({ before, after }));
+    t.ok(`${label}: closes`, await closeSheet());
+    return;
+  }
   const s = await rectOf(SEND);
   t.ok(`${label}, ${mode === 'double' ? 'a double tap 150 ms apart' : 'a tap on SEND as the sheet appears'}: the sheet is open and NOTHING was paid (opener ${fmt(o)}, Send ${fmt(s)})`,
-    open && after.asked === before.asked && after.server === before.server,
+    open && paidNothing,
     JSON.stringify({ open, before, after, server: blocked.slice(before.server) }));
   t.ok(`${label}: closes`, await closeSheet());
 }
@@ -287,9 +303,9 @@ await secondTap('episode page', EPISODE, 'as-it-appears');
 await js(`document.querySelector('button[aria-label="Play"], button[aria-label^="Resume"]')?.click()`);
 const MINI = topmost('[data-mini-player] button.btn-bolt');
 t.ok('the mini bar shows its BOOST', await until(`!!(${MINI})`, 60000));
-// It rises 10 px a few seconds after it shows (y 719 to 709 at 390 x 844). At
-// the lower place the second tap of a double tap can land on the sheet's
-// backdrop, below the card, and close the sheet: the case then proves nothing.
+// It rises about 10 px a few seconds after it shows. Its BOOST lies below the
+// sheet's card at both heights, so a double tap's second tap closes the sheet
+// from its backdrop whenever the sheet painted first (secondTap says so).
 await settled(MINI, 3000);
 await secondTap('mini bar', MINI, 'double');
 await secondTap('mini bar', MINI, 'as-it-appears');
