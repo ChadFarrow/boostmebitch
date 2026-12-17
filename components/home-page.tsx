@@ -25,6 +25,9 @@ import type { Podcast } from '@/lib/types';
 import { NO_SELECTION, applyStoreView, backOr, currentEntryView, entryIsStamped, stepBackToOrigin, syncEntry, viewForEntry } from '@/lib/view-history';
 import type { HomeView } from '@/lib/view-history';
 import { DETAIL_PATHS, landingTabFor, savedSide, tabHref } from '@/lib/tabs';
+import { CLIPS_ON } from '@/lib/clips-flag';
+import { DeferredOnScroll } from '@/components/deferred-on-scroll';
+import { HomeClips } from '@/components/clips/home-clips';
 import type { DetailTab } from '@/lib/tabs';
 import { BackBand } from './back-band';
 
@@ -1179,6 +1182,14 @@ export function HomePage({ tab }: { tab?: DetailTab } = {}) {
           pt-12. */}
       {!tab && entryResolved && !inDetailView && (
         <section className={`max-w-7xl mx-auto px-safe ${drilledIn || showLeftRightLayout ? 'pt-12' : 'pt-2'}`}>
+          {/* Alpha only (NEXT_PUBLIC_CLIPS): the five newest listener clips, above
+              the boosts. Mounted on scroll, as the feed below it, and nothing
+              while there is no clip. */}
+          {CLIPS_ON && (
+            <DeferredOnScroll>
+              <HomeClips />
+            </DeferredOnScroll>
+          )}
           <GlobalNostrFeed />
         </section>
       )}
