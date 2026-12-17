@@ -385,16 +385,18 @@ export function cueEnd(cues: readonly ClipCue[], i: number): number {
 }
 
 /**
- * The transcript text of [startSec, endSec): every cue that overlaps it, in order, one
- * space between, capped at `CLIP_TRANSCRIPT_MAX`. A cue with no end runs to the next
- * cue's start, so a cue that began before the clip and runs into it is in.
+ * The transcript LINES of [startSec, endSec): every cue that overlaps it, whole and in
+ * order. A cue with no end runs to the next cue's start (measured in the FULL list), so a
+ * cue that began before the clip and runs into it is in. Never capped and never cut: the
+ * clip page shows them as lines that follow playback (Chad, 2026-12-17: "can it follow the
+ * transcript when it plays?"), and a 2,000-character cut ended a fast talker's 186 s clip
+ * mid-word. `CLIP_TRANSCRIPT_MAX` caps only a STORED snapshot excerpt (`coerceSnapshot`).
  */
-export function transcriptOfRange(cues: readonly ClipCue[] | null | undefined, startSec: number, endSec: number): string {
-  if (!cues?.length) return '';
-  const out: string[] = [];
+export function cuesOfRange<C extends ClipCue>(cues: readonly C[] | null | undefined, startSec: number, endSec: number): C[] {
+  if (!cues?.length) return [];
+  const out: C[] = [];
   for (let i = 0; i < cues.length; i++) {
-    const c = cues[i];
-    if (cueEnd(cues, i) > startSec && c.startTime < endSec) out.push(c.text.trim());
+    if (cueEnd(cues, i) > startSec && cues[i].startTime < endSec) out.push(cues[i]);
   }
-  return out.join(' ').replace(/\s+/g, ' ').trim().slice(0, CLIP_TRANSCRIPT_MAX);
+  return out;
 }
