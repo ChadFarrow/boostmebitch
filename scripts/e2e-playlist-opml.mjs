@@ -84,7 +84,7 @@ try {
   const { rows: stored } = await db.query('select id, podcast_guid from community_playlists where id = any($1::uuid[]) and deleted_at is null', [made]);
   check("every entry carries its row's stored feed GUID",
     stored.length === COUNT + 1 && stored.every((r) => xml.includes(`xmlUrl="${feedUrl(r.id)}" podcast:guid="${r.podcast_guid}"`)));
-  check('every address is a feed on the feed origin', ours.every((o) => /^http:\/\/localhost:3123\/feeds\/playlists\/[0-9a-f-]{36}\.xml$/.test(o.xmlUrl)));
+  check('every address is a feed on the feed origin', ours.every((o) => o.xmlUrl.startsWith(`${APP}/feeds/playlists/`) && /\/[0-9a-f-]{36}\.xml$/.test(o.xmlUrl)));
 
   // A delete after the read: the next read leaves it out (no CDN in dev; on Vercel the
   // write's drop removes the copy first, which check:feeddrop pins).
