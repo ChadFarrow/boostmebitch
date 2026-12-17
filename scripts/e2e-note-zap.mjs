@@ -28,7 +28,9 @@
 //   4. No wallet picked (the extension is present, but nobody pressed WebLN):
 //      the dialog says "⚡ NO WALLET — CONNECT ONE" and Send stays off. That
 //      button opens the wallet modal, its WebLN row picks the extension, and
-//      Send arms. Nothing is asked for an invoice.
+//      Send arms. Nothing is asked for an invoice. The button is at least 24x24
+//      (WCAG 2.5.8) and the page does not overflow at 390 px. E2E_SHOTS=<dir>
+//      also saves the dialog at phone and desktop width, dark and light.
 //
 // NO SATS MOVE AND NOTHING REACHES A PUBLIC RELAY OR LNURL SERVER:
 //   - every relay socket the page opens is redirected to a LOCAL relay, which
@@ -44,6 +46,7 @@ import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { localAppUrl } from './local-target.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, verifyEvent } from 'nostr-tools';
 import { bech32 } from '@scure/base';
+import { mkdirSync, writeFileSync } from 'node:fs';
 
 const APP = localAppUrl('http://127.0.0.1:3000');
 await requireApp(APP, `Nothing is serving ${APP}. Start the dev server (see the top of this file).`);
@@ -241,6 +244,26 @@ console.log('--- 4. no wallet picked: Send stays off, and the dialog leads to th
   t.ok('the dialog says NO WALLET — CONNECT ONE', await waitFor(noWallet, 8000), await js(`${zapDialog}?.innerText`));
   await wait(1200);
   t.ok('Send stays off', await js(`!!${sendBtn} && ${sendBtn}.disabled`), await js(`${zapDialog}?.innerText`));
+  const box = JSON.parse(await js(`(() => { const r = ${noWallet}.getBoundingClientRect(); return JSON.stringify({ w: Math.round(r.width), h: Math.round(r.height) }); })()`));
+  t.ok('the NO WALLET button is at least 24x24 (WCAG 2.5.8)', box.w >= 24 && box.h >= 24, JSON.stringify(box));
+  const fit = JSON.parse(await js(`JSON.stringify({ scroll: document.documentElement.scrollWidth, client: document.documentElement.clientWidth })`));
+  t.ok('the page does not overflow at 390 px', fit.scroll <= fit.client, JSON.stringify(fit));
+  if (process.env.E2E_SHOTS) {
+    const dir = process.env.E2E_SHOTS;
+    mkdirSync(dir, { recursive: true });
+    for (const theme of ['dark', 'light']) {
+      await js(`(() => { if (${JSON.stringify(theme)} === 'light') document.documentElement.setAttribute('data-theme', 'light'); else document.documentElement.removeAttribute('data-theme'); return 1; })()`);
+      for (const [name, width, height, mobile] of [['phone', 390, 844, true], ['desktop', 1280, 800, false]]) {
+        await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: mobile ? 3 : 1, mobile });
+        await wait(500);
+        const { data } = (await send('Page.captureScreenshot', { format: 'png' })).result;
+        writeFileSync(`${dir}/zap-no-wallet-${name}${theme === 'light' ? '-light' : ''}.png`, Buffer.from(data, 'base64'));
+      }
+    }
+    await js(`(() => { document.documentElement.removeAttribute('data-theme'); return 1; })()`);
+    await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+    await wait(300);
+  }
   await js(`${noWallet}.click()`);
   const TOP = `[...document.querySelectorAll('[role=dialog]')].at(-1)`;
   t.ok('the button opens the wallet modal over the dialog', await waitFor(`document.querySelectorAll('[role=dialog]').length === 2`, 8000));
