@@ -287,6 +287,14 @@ address its owner chose to publish, which a file is not.
 
 **The playlist collector reads feeds in BULK, from URLs strangers chose** (`lib/community/collect.ts`; docs/feeds.md, "Collected playlists"). An app's published list, a kind 30333 pointer on a public relay and a podping can each name any URL, and anyone can publish thousands. So the collector reads nothing but through `readPlaylistFeed` / `trustPlaylistPointer` (lib/playlist-trust.ts: `safeFetch`, https only, a redirect to plain http is unreadable, 8 s, 4 MB), and it caps BEFORE the first read: https only, 2048 characters, 20 per host, 10 per signer, 150 per run, 6 at a time, a 40 s budget. Nothing from a feed body leaves the server but its verdict, its GUID and the title the source gave; `/admin` shows the URL as text, never as a link. The podping viewer and the relays are fixed addresses (operator config and a constant), never a URL a source names. A feed that claims a GUID our store holds under another URL is refused (in any case: capitals got past an exact compare once, in review), the store lookup fails closed, and two outside feeds that claim one GUID show neither until an admin picks one (a feed can name its own key and pass the trust rule with a stolen GUID).
 
+**`/api/podrolls` (Podcasts › Recommended, 2026-12-08) is a fifth read, and it
+takes no URL at all.** The caller sends feed GUIDs; Podcast Index gives the feed
+address on the server, so a caller can aim it only at an address a feed in Podcast
+Index already names. What a successful rebind would buy is narrow: whether the
+body's head looks like RSS (`<rss` or `<channel`), and the GUIDs and http(s)
+addresses of a `<podcast:podroll>` block in it (`cleanPodroll`: UUIDs only, 50 at
+most). It reads at most 512 KB, stops at the first `<item`, and gives up at 8 s.
+
 ## Rules CLAUDE.md states in one clause: the rest of the reasoning
 
 - **An `nsec` in a box whose text leaves the device.** The refusal is rendered, never silent, because the retype is as dangerous as the first paste. The boxes that send text to a third party are the search box (`parseNpubInput` returns `null` for a secret key and for junk, so `fetch('/api/search?q=<nsec>')` reached our server logs and then Podcast Index) and the GIF search (GIPHY, nostr.build).

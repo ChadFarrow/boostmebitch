@@ -574,8 +574,11 @@ function hostOf(url: string): string {
 }
 
 /**
- * The import for a library that already HAS shows: one quiet line under the
- * list, and a small box when it is pressed.
+ * The import for a library that already HAS shows: one quiet line, and a small
+ * box when it is pressed. Since PR 4 it sits in the "Your favorites" window
+ * (components/favorites-settings.tsx), under that window's "OPML" heading, so
+ * it draws no rule or margin of its own; the paragraphs below were written
+ * when it sat under the list on /favorites, and the scrolling still holds.
  *
  * Rarely pressed, so it is a line of text, not a row of buttons: the controls
  * above the library are judged on how fast they get the reader to a favorite.
@@ -610,7 +613,7 @@ export function OpmlLibraryImport({ importer }: { importer: OpmlImporter }) {
   const clearOfDock = { scrollMarginBottom: 'calc(var(--dock-b) + 1rem)' };
 
   return (
-    <div className="mt-6 border-t border-line pt-3" data-opml-library="">
+    <div data-opml-library="">
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}

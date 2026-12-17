@@ -21,7 +21,7 @@ export default function Page() {
   return (
     <>
       <AppHeader />
-      <main className="max-w-7xl mx-auto px-4 pt-8">
+      <main className="max-w-7xl mx-auto px-safe pt-8">
         <AdminPage playlistsOn={COMMUNITY_PLAYLISTS_ON} collectOn={anyCollectOn(collectSwitches(process.env))} />
       </main>
     </>
