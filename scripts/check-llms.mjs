@@ -17,13 +17,15 @@
 //      one `check:landing` uses). A `<placeholder>` counts as one dynamic
 //      segment, so `/npub/<npub>` needs `app/npub/[npub]/`;
 //   2. every query parameter it names (`?podcast=`, `&episode=`, `&t=`, …) is
-//      still read, as a quoted name, by the code that restores a link:
-//      lib/util.ts (`linkedShowGuid`) or components/home-page.tsx.
+//      still read as `get('<name>')` by the code that restores a link:
+//      lib/util.ts (`linkedShowGuid`) or components/home-page.tsx;
+//   3. the two live-stream relays it copies by hand are still in
+//      lib/nostr/live-streams.ts.
 //
-// What it does NOT check: the prose (the Nostr kinds, the relays, the agent
-// rules). The relays are imported from lib/nostr/relays.ts, so they cannot go
-// stale; the kinds and rules are covered by the CLAUDE.md rule that a change to
-// them updates llms.txt in the same PR.
+// What it does NOT check: the prose (the Nostr kinds and the agent rules). The
+// other relays are imported from lib/nostr/relays.ts. The kinds and rules are
+// covered by the CLAUDE.md rule that a change to them updates llms.txt in the
+// same PR.
 
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -71,8 +73,14 @@ const readers = READERS.map((f) => readFileSync(join(ROOT, f), 'utf8')).join('\n
 const params = namedParams(text);
 ok(`found the link parameters (${params.join(', ')})`, params.length >= 6);
 for (const name of params) {
-  ok(`?${name}= is still read (${READERS.join(' or ')})`, readers.includes(`'${name}'`));
+  ok(`?${name}= is still read as get('${name}') (${READERS.join(' or ')})`, readers.includes(`get('${name}')`));
 }
+
+const liveSrc = readFileSync(join(ROOT, 'lib/nostr/live-streams.ts'), 'utf8');
+const extra = /LIVE_EXTRA_RELAYS = \[([^\]]*)\]/.exec(text);
+const extraRelays = extra ? [...extra[1].matchAll(/'([^']+)'/g)].map((m) => m[1]) : [];
+ok(`found LIVE_EXTRA_RELAYS (${extraRelays.length})`, extraRelays.length > 0);
+for (const r of extraRelays) ok(`${r} is still a live-stream relay`, liveSrc.includes(`'${r}'`));
 
 console.log(failed ? `\n${failed} FAILED` : '\nall passed');
 process.exit(failed ? 1 : 0);

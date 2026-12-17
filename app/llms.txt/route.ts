@@ -18,6 +18,11 @@ import { DEFAULT_RELAYS, PROFILE_RELAYS } from '@/lib/nostr/relays';
  * later is not in this file until someone adds it here. No `/api/*` route is
  * listed: they serve this app's own pages and are not a public API.
  *
+ * **Kept current by `check:llms`** (scripts/check-llms.mjs): every address and
+ * link parameter named below must still exist in the app. The kinds, relays and
+ * rules have no check; CLAUDE.md's rule is that a change to them updates this
+ * file in the same PR.
+ *
  * `force-static`: every input is fixed at build time (`NEXT_PUBLIC_BRAND`, the
  * feed origin, the community-feeds switch), so the body is built once and the
  * CDN serves it; no request reaches a function, so no `rateLimit` is needed.
@@ -98,8 +103,8 @@ ${feeds}
 
 ## Rules for AI agents
 
-- **Never ask for, read, store or type a private key** (\`nsec\`), a seed phrase, or a wallet connection string (\`nostr+walletconnect://\`). The app's own inputs refuse an \`nsec\`.
-- **Sign with the person's own signer:** a NIP-07 browser extension or a NIP-46 remote signer (bunker). The person approves each signature there.
+- **Never ask for, read, store or type a private key** (\`nsec\`), a seed phrase, or a wallet connection string (\`nostr+walletconnect://\`).
+- **Sign with the person's own signer:** a NIP-07 browser extension or a NIP-46 remote signer (bunker). The signer, not the agent, holds the key.
 - **Never send a boost, zap, keysend or any other payment** unless the person approves that payment, inside a limit that they set. Do not turn on streaming sats for a person: it pays on a timer, with no prompt.
 - **Do not publish to Nostr for a person without their OK.** kind:3, kind:10000 and kind:10333 are replaceable lists: a wrong write replaces the whole list, and relays keep no history.
 - **The \`/api/*\` routes are not a public API.** They serve this site's own pages, they are rate-limited per IP, and they change without notice. Read the RSS feed or the Podcast Index API instead.
