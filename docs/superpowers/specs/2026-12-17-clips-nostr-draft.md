@@ -81,7 +81,7 @@ or if it's even an issue"); at 22:14 he decided the rule above. The button is bu
 code is.
 
 - **One constant: `CLIP_LINK_ORIGIN` (`lib/clip-links.ts`) = `BRANDS.buddy.origin`**, never
-  `BRAND.origin`, never a literal, never `window.location`. `clipNoteUrl(id)` builds the link. The
+  `BRAND.origin`, never a literal, never `window.location`. `clipPublicUrl(id)` builds the link (the clip page's `og:url` uses it too). The
   `www` form: the apex redirects.
 - **Every URL in the event uses it**: the content link, the `r` tag and both `i`-tag URL hints
   (this draft's choice, see "Tags"). One origin per event, as a boost note for a song from a
@@ -111,7 +111,7 @@ rule covers all of its URLs.
 - `["t","clip"]` — find all clips with `{"kinds":[1],"#t":["clip"]}`. Never `boostagram`, `value4value` or `amount`.
 - `["start","754"]`, `["end","812"]` — seconds into the episode, decimal string (`"754.5"` is valid), end > start, at most 300 s apart.
   Plain tags, never a `#t=` fragment inside the `i` value: it breaks every exact `#i` match.
-- `["r","https://www.boostmebuddy.com/clip/<id>"]` — `clipNoteUrl(id)`, on `CLIP_LINK_ORIGIN` from both sites (the link rule, above); never an alpha or local URL in a signed event.
+- `["r","https://www.boostmebuddy.com/clip/<id>"]` — `clipPublicUrl(id)`, on `CLIP_LINK_ORIGIN` from both sites (the link rule, above); never an alpha or local URL in a signed event.
 - `["title","<clip title>"]` — folded to one line, max 100 chars (`CLIP_TITLE_MAX`).
 - `["client","BoostMeBitch"]` — from `clientTag()`, per brand, never a literal.
 - `["alt","Podcast clip: <title>, 12:34-13:32 of <episode>, <show>"]` — NIP-31.

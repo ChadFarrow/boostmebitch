@@ -25,6 +25,8 @@
 //      button). No sideways scroll.
 //   2. At 1280 x 800: the same, the button row on one line.
 // With `--bmb`: no `[data-clip-open-other]` once the row has drawn, at both widths.
+// On BOTH builds: the server-rendered `og:url` is https://www.boostmebuddy.com/clip/<id>, the
+// clip's public address (Chad's link rule), never the serving site's own origin.
 // Not here: a tap that opens the Boost Me Bitch Android app (needs a phone).
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { localAppUrl } from './local-target.mjs';
@@ -40,6 +42,8 @@ await requireApp(`${APP}/privacy`,
 
 /** The original site's origin, the one the link must name. */
 const BITCH = 'https://www.boostmebitch.com';
+/** The clip's public origin (`CLIP_LINK_ORIGIN`), on every build. */
+const BUDDY = 'https://www.boostmebuddy.com';
 /** Chad and Reed (candr) 017: a podcast episode with its own guids. */
 const FEED = '7c6f7875-2b73-491e-b32c-e2c8d6e91d53';
 const ITEM = '7140a3ca-8d28-43f3-8255-016e1e8e2a85';
@@ -147,6 +151,8 @@ for (const [name, metrics] of widths) {
   console.log(`--- ${BMB ? 'default build' : 'Buddy build'}, ${metrics.width} x ${metrics.height} ---`);
   await send('Emulation.setDeviceMetricsOverride', metrics);
   t.ok('the clip page opens and its row draws', await open());
+  t.equal('og:url is the clip\'s public Buddy address', await js(`document.querySelector('meta[property="og:url"]')?.content ?? null`), `${BUDDY}/clip/${ID}`);
+  t.equal('...and there is no canonical tag', await js(`document.querySelectorAll('link[rel=canonical]').length`), 0);
   if (BMB) {
     await wait(1500);
     t.ok('no OPEN IN link on the default build', await js(`!${LINK}`));

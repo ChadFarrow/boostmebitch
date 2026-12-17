@@ -16,9 +16,9 @@
 import { BRAND, BRANDS, type Brand } from './brand';
 
 /**
- * The origin of the clip link a clip NOTE prints (content and `r`), on either deploy.
- * Not `BRAND.origin`: a note made on boostmebitch.com links to boostmebuddy.com too.
- * Not used by any code yet (no clip note is built); the spec names it.
+ * The origin of a clip's PUBLIC address, on either deploy: the clip page's `og:url`, and
+ * the link a clip note will print (content and `r`; no clip note is built yet). Not
+ * `BRAND.origin`: a clip made on boostmebitch.com is shared as a boostmebuddy.com address too.
  */
 export const CLIP_LINK_ORIGIN: string = BRANDS.buddy.origin;
 
@@ -27,8 +27,8 @@ export function clipPageUrl(id: string, origin: string): string {
   return `${origin}/clip/${encodeURIComponent(id)}`;
 }
 
-/** The clip link a clip note prints: always on `CLIP_LINK_ORIGIN`. */
-export function clipNoteUrl(id: string): string {
+/** A clip's public address: always on `CLIP_LINK_ORIGIN`. */
+export function clipPublicUrl(id: string): string {
   return clipPageUrl(id, CLIP_LINK_ORIGIN);
 }
 
