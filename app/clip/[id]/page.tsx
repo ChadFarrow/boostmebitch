@@ -5,6 +5,7 @@ import { AppHeader } from '@/components/app-header';
 import { ClipView, ClipGone, ClipsOff } from '@/components/clips/clip-view';
 import { CLIPS_ON } from '@/lib/clips-flag';
 import { BRAND } from '@/lib/brand';
+import { clipPublicUrl } from '@/lib/clip-links';
 import { CLIP_ID_RE, clipDisplayTitle, clipTimeLabel, type StoredClip } from '@/lib/community/clip-rules';
 import { communityStoreConfigured } from '@/lib/community/store';
 import { getClip } from '@/lib/community/clip-store';
@@ -54,7 +55,10 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
       type: 'music.song',
       title,
       description,
-      url: `/clip/${clip.id}`,
+      // The clip's PUBLIC address, on the Buddy origin from both sites (Chad's link rule,
+      // 2026-12-17: clips are public-facing; lib/clip-links.ts). Never relative: a relative
+      // URL resolves against `metadataBase` (BRAND.origin), the site that served the page.
+      url: clipPublicUrl(clip.id),
       ...(image ? { images: [{ url: image }] } : {}),
       audio: [{ url: audioAt(clip) }],
     },
