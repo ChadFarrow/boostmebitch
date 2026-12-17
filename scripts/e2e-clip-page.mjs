@@ -23,7 +23,8 @@
 //      than 2,000 characters, so no cut); the box scrolls, the page does not grow past it.
 //      ▶ PLAY CLIP: one line is `aria-current`, it moves on as the clip plays, it stays inside
 //      the box, and the page's own scroll does not move. No sideways scroll.
-//   2. The hearts, signed out (390): one quiet row under the words with ♡ EPISODE and ♡ SHOW
+//   2. The hearts, signed out (390): ♡ EPISODE and ♡ SHOW in the header, under the names they
+//      save and above the button row (Chad: "the favorites need to be at the top"),
 //      (words visible on a phone), each at least 24 x 24; a press marks it, a reload keeps it,
 //      and /favorites lists the episode (saved on this device only).
 //   3. The hearts, signed in with a throwaway key on a local relay that holds a kind:10333
@@ -151,8 +152,8 @@ async function browser(name, relayUrl, signer) {
 
 const ROWS = `document.querySelectorAll('[data-clip-transcript] li')`;
 const ACTIVE = `document.querySelector('[data-clip-transcript] li[aria-current="true"]')`;
-const SECONDARY = `document.querySelector('[data-clip-secondary]')`;
-const heart = (label) => `[...(${SECONDARY}?.querySelectorAll('button') ?? [])].find((b) => /^(Un)?[Ff]avorite ${label}$/.test(b.getAttribute('aria-label') ?? ''))`;
+const FAVS = `document.querySelector('[data-clip-favs]')`;
+const heart = (label) => `[...(${FAVS}?.querySelectorAll('button') ?? [])].find((b) => /^(Un)?[Ff]avorite ${label}$/.test(b.getAttribute('aria-label') ?? ''))`;
 const overflowFree = (page) => page.js(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`);
 
 // ---- 1 + 2. signed out ---------------------------------------------------------------
@@ -197,14 +198,15 @@ const overflowFree = (page) => page.js(`document.documentElement.scrollWidth <= 
   await send('Emulation.setDeviceMetricsOverride', PHONE);
   await send('Page.navigate', { url: `${APP}/clip/${ID}` });
   t.ok('the hearts show once the episode resolves', await waitFor(`${heart('episode')} && ${heart('podcast')}`, 60000));
-  const row = await js(`(() => { const s = ${SECONDARY}; const hs = [...s.querySelectorAll('button')];
+  const row = await js(`(() => { const s = ${FAVS}; const hs = [...s.querySelectorAll('button')];
     const t = document.querySelector('[data-clip-transcript]');
     return { words: hs.map((b) => b.innerText.replace(/\\s+/g, ' ').trim()), sizes: hs.map((b) => { const r = b.getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; }),
       tops: [...new Set(hs.map((b) => Math.round(b.getBoundingClientRect().top)))].length,
-      afterWords: !t || t.getBoundingClientRect().bottom <= s.getBoundingClientRect().top }; })()`);
-  t.equal('one quiet row: ♡ EPISODE and ♡ SHOW, words visible on a phone', row.words, ['♡ EPISODE', '♡ SHOW']);
+      top: (() => { const names = document.querySelector('[data-clip-episode-link]'); const play = document.querySelector('[data-clip-play]');
+        return !!names && names.getBoundingClientRect().bottom <= s.getBoundingClientRect().top && s.getBoundingClientRect().bottom <= play.getBoundingClientRect().top; })() }; })()`);
+  t.equal('♡ EPISODE and ♡ SHOW, words visible on a phone', row.words, ['♡ EPISODE', '♡ SHOW']);
   t.ok('...each at least 24 x 24', row.sizes.every(([w, h]) => w >= 24 && h >= 24), JSON.stringify(row.sizes));
-  t.ok('...on one line, under the words', row.tops === 1 && row.afterWords, JSON.stringify(row));
+  t.ok('...on one line, at the top: under the names, above the button row', row.tops === 1 && row.top, JSON.stringify(row));
   t.ok('no sideways scroll at 390 px', await overflowFree(page));
   await js(`(${heart('episode')}).click(), 1`);
   t.ok('a press marks the episode heart', await waitFor(`${heart('episode')}?.getAttribute('aria-pressed') === 'true'`, 5000));

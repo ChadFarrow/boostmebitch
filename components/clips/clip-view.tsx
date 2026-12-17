@@ -141,6 +141,20 @@ export function ClipView({ clip }: { clip: StoredClip }) {
               ? <a href={showHref} onClick={pageLink(false)} className="underline underline-offset-2 hover:text-bone" data-clip-show-link>{showTitle}</a>
               : showTitle}</> : null}
           </p>
+          {/* ♡ EPISODE ♡ SHOW beside the names they save (Chad, 2026-12-17: "I think the
+              favorites need to be at the top and not the bottom"), small and quiet ("new
+              buttons small, no second button row"): size 'quiet' is text with no box and
+              keeps its word ('sm' drops it below 640 px, and two bare ♡ would not say which
+              is which). The app's own hearts, as on the episode and show pages: signed out
+              they save on this device, signed in they go through the favorites cycle
+              (docs/claude-reference/favorites-rules.md); ids from the RESOLVED episode and
+              show, never the clip row. The row keeps its height before the episode resolves,
+              so nothing under it moves when the hearts arrive. `-ml-1` lines the glyph up
+              with the text above (the control has px-1). */}
+          <div className="-ml-1 flex flex-wrap gap-x-3 min-h-11 sm:min-h-6" data-clip-favs>
+            {ready && <FavEpisodeHeart episode={ready.episode} podcast={ready.podcast} size="quiet" nameTarget />}
+            {ready && <FavHeart podcast={ready.podcast} size="quiet" nameTarget />}
+          </div>
           <p className="text-xs text-muted font-mono">
             {clipTimeLabel(clip.startSec)}–{clipTimeLabel(clip.endSec)} · {length}
           </p>
@@ -195,35 +209,19 @@ export function ClipView({ clip }: { clip: StoredClip }) {
         </section>
       )}
 
-      {/* SECONDARY, one quiet row (Chad, 2026-12-17: "add some features to the clip pages but
-          also keep them simple"): the clip, its player and its words come first. The app's
-          own hearts, the same as the episode and show pages: signed out they save on this
-          device, signed in they go through the favorites cycle (docs/claude-reference/
-          favorites-rules.md). Each takes its ids from the RESOLVED episode and show, never
-          from the clip row. Then, on the Buddy build only, the same clip on Boost Me Bitch
-          (lib/clip-links.ts; Chad, "Clip link 1": a clip's public link is the Buddy address,
-          so a Boost Me Bitch listener can land here signed out, with no wallet). */}
-      {(ready || otherBrand) && (
-        <div className="flex flex-wrap items-center gap-2" data-clip-secondary>
-          {/* First, so the hearts (they wait for the episode) never push it. */}
-          {otherBrand && (
-            <a
-              href={otherBrand.href}
-              className="inline-flex items-center min-h-11 sm:min-h-6 px-1 text-xs text-muted underline underline-offset-2 hover:text-bone"
-              data-clip-open-other
-            >
-              Open in {otherBrand.name}
-            </a>
-          )}
-          {/* 'md', not 'sm': 'sm' drops the word below 640 px, and two bare ♡ side by side
-              would not say which saves the episode and which the show. One group, so on a
-              390 px Buddy page the pair wraps together under the link, never one heart alone. */}
-          {ready && (
-            <span className="inline-flex gap-2">
-              <FavEpisodeHeart episode={ready.episode} podcast={ready.podcast} size="md" nameTarget />
-              <FavHeart podcast={ready.podcast} size="md" nameTarget />
-            </span>
-          )}
+      {/* Buddy build only (lib/clip-links.ts; Chad, 2026-12-17, "Clip link 1"): by Chad's link
+          rule a clip's public link is the Buddy address, so a Boost Me Bitch listener can land
+          here signed out, with no wallet. A small text link under the words, never in the
+          button row (⚡ ZAP stays its last button; "keep them simple"). */}
+      {otherBrand && (
+        <div className="flex" data-clip-secondary>
+          <a
+            href={otherBrand.href}
+            className="inline-flex items-center min-h-11 sm:min-h-6 px-1 text-xs text-muted underline underline-offset-2 hover:text-bone"
+            data-clip-open-other
+          >
+            Open in {otherBrand.name}
+          </a>
         </div>
       )}
     </article>
