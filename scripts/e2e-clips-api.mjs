@@ -141,7 +141,9 @@ check('feed list has the public clip', r.status === 200 && (r.body?.clips ?? [])
 // The episode and show lists are read on every page open, so the CDN keeps them 15 minutes
 // (each uncached read wakes the database: docs/ops.md); `fresh` (the tab that just saved) skips it.
 check('the item and feed lists are CDN-cached 15 min, never in the browser',
-  /s-maxage=900/.test(r.headers?.get('cache-control') ?? '') && /max-age=0/.test(r.headers?.get('cache-control') ?? ''), r.headers?.get('cache-control'));
+  /s-maxage=900/.test(r.headers?.get('cache-control') ?? '') && /(^|[ ,])max-age=0/.test(r.headers?.get('cache-control') ?? ''), r.headers?.get('cache-control'));
+check('...with a stale tail of at most 60 s (a delete must leave the lists in ~16 min)',
+  Number(/stale-while-revalidate=(\d+)/.exec(r.headers?.get('cache-control') ?? '')?.[1] ?? 'NaN') <= 60, r.headers?.get('cache-control'));
 r = await call('GET', `/api/clips?item=${encodeURIComponent(ITEM)}&fresh=1`);
 check('...with fresh: never cached, and the same clips', (r.headers?.get('cache-control') ?? '').includes('no-store')
   && (r.body?.clips ?? []).some((c) => c.id === id), r.headers?.get('cache-control'));
