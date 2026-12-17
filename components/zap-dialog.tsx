@@ -234,7 +234,10 @@ export function ZapDialog({
             <button
               onClick={onZap}
               disabled={!sendArm.armed || noWallet || state === 'busy' || state === 'done' || unanswered || amount < MIN_BOOST_SATS}
-              className="btn-bolt w-full"
+              // Dimmed only for "no wallet": that off state lasts until a pick,
+              // so it must look off. The tap guard, "paying…" and "✓ zapped"
+              // keep the full colour, as before.
+              className={`btn-bolt w-full${noWallet ? ' opacity-40' : ''}`}
               data-zap-done={state === 'done' ? '' : undefined}
             >
               {state === 'busy' ? 'paying…' : state === 'done' ? `✓ zapped ${amount} sats ⚡` : unanswered ? 'check your wallet' : `Send ${amount} sats`}

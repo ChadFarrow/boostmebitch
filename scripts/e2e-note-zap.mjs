@@ -244,6 +244,8 @@ console.log('--- 4. no wallet picked: Send stays off, and the dialog leads to th
   t.ok('the dialog says NO WALLET — CONNECT ONE', await waitFor(noWallet, 8000), await js(`${zapDialog}?.innerText`));
   await wait(1200);
   t.ok('Send stays off', await js(`!!${sendBtn} && ${sendBtn}.disabled`), await js(`${zapDialog}?.innerText`));
+  const dim = Number(await js(`getComputedStyle(${sendBtn}).opacity`));
+  t.ok('...and looks off (dimmed), not like a live button', dim < 0.6, `opacity ${dim}`);
   const box = JSON.parse(await js(`(() => { const r = ${noWallet}.getBoundingClientRect(); return JSON.stringify({ w: Math.round(r.width), h: Math.round(r.height) }); })()`));
   t.ok('the NO WALLET button is at least 24x24 (WCAG 2.5.8)', box.w >= 24 && box.h >= 24, JSON.stringify(box));
   const fit = JSON.parse(await js(`JSON.stringify({ scroll: document.documentElement.scrollWidth, client: document.documentElement.clientWidth })`));
@@ -274,6 +276,9 @@ console.log('--- 4. no wallet picked: Send stays off, and the dialog leads to th
   t.equal('the row stored the pick', await js(`localStorage.getItem('bmb:webln_picked')`), 'balance');
   t.ok('the NO WALLET button is gone', !(await js(`!!${noWallet}`)));
   t.ok('Send arms', await waitFor(`${sendBtn} && !${sendBtn}.disabled`, 5000));
+  // .btn-bolt has `transition`: the opacity fades back over 150 ms.
+  t.ok('...in full colour again', await waitFor(`getComputedStyle(${sendBtn}).opacity === '1'`, 2000),
+    `opacity ${await js(`getComputedStyle(${sendBtn}).opacity`)}`);
   t.equal('nothing asked for an invoice', callbacks.length - before, 0);
   await js(`localStorage.removeItem('e2e:unpicked'); 1`);
 }
