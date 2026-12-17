@@ -177,6 +177,7 @@
     "e2e:modalclose": "node scripts/e2e-modal-close.mjs",
     "e2e:walletrail": "node scripts/e2e-wallet-balance-rail.mjs",
     "e2e:weblnrail": "node scripts/e2e-webln-rail.mjs",
+    "e2e:weblnprompt": "node scripts/e2e-webln-balance-prompt.mjs",
     "e2e:explorerzaps": "node scripts/e2e-explorer-zaps.mjs",
     "e2e:feedbuttons": "node scripts/e2e-feed-note-buttons.mjs",
     "e2e:albumpanel": "node scripts/e2e-album-panel-owner.mjs",

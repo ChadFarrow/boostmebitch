@@ -14,7 +14,33 @@ export function hasWebln(): boolean {
 // so subsequent re-mounts (e.g. opening the wallet modal again) don't lose it
 // within a session. localStorage isn't useful here: the actual permission
 // lives in the extension and can be revoked there independently.
+//
+// `enable()` ANSWERING DOES NOT MAKE THE OTHER METHODS SILENT. The Alby
+// extension asks per method: `getBalance` has a permission of its own ("Allow
+// this website to execute: getBalance"), asked again on every call unless the
+// person ticks "remember". So `weblnEnabled` says the extension can PAY, never
+// that the page may read its balance; that is `balanceWanted`, below.
 let weblnEnabled = false;
+
+// The person PICKED WebLN by a press in this page load: its row or "Enable for
+// this site" in the wallet modal (`weblnEnable`), or WebLN in a boost modal's
+// "Pay via" (`weblnPicked`). Only then may the page ask for the balance. A
+// payment does NOT set it: with ONLY the extension in the browser, a boost, a
+// note zap or a streaming settle pays through it on presence alone
+// (`railWhenUnnamed`'s last line), and that turned the balance reads on for a
+// visitor who never chose it. Reported live 2026-12-17 on boostmebuddy.com,
+// signed out: "the boost buddy keeps prompting for my wallet balance when i'm
+// not logged in". A refused read clears it (`readBalance`), and only the next
+// pick sets it again, so a "no" is never asked again by focus, a payment or a
+// timer. Module memory, like `weblnEnabled`: a reload forgets both.
+let balanceWanted = false;
+// Bumped by every pick, so a refusal that lands after a NEWER pick does not
+// undo that pick.
+let pickGen = 0;
+// The one balance read in flight. Every surface that shows the balance (the
+// header chip, a boost modal, the fullscreen player's box) asks at the same
+// moments, and each ask was a box of its own.
+let balanceRead: Promise<number | null> | null = null;
 const { subscribe: subscribeWebln, notify } = createObservable();
 export { subscribeWebln };
 
@@ -70,13 +96,35 @@ export class WeblnNotAttemptedError extends Error {
   }
 }
 
-/** Public alias for the gated enable so the wallet sub-card can drive state. */
+/**
+ * The wallet modal's WebLN row and its "Enable for this site": the person PICKED
+ * WebLN, so this enables it AND lets the page read its balance. Call it only
+ * from a press. A payment enables through `ensureWebln` and never through this.
+ */
 export async function weblnEnable(): Promise<void> {
-  await ensureWebln();
+  const gen = weblnPicked();
+  try {
+    await ensureWebln();
+  } catch (e) {
+    if (gen === pickGen) balanceWanted = false;
+    throw e;
+  }
+}
+
+/**
+ * WebLN pressed in a boost modal's "Pay via" (`components/rail-picker.tsx`): the
+ * person chose it, so its balance may be read once a payment has enabled it.
+ * Asks the extension nothing itself. Also clears an earlier refusal: this press
+ * is the person acting again. Returns the pick's number (`pickGen`).
+ */
+export function weblnPicked(): number {
+  balanceWanted = true;
+  return ++pickGen;
 }
 
 /** Clear the per-session enabled flag and notify subscribers. Called when switching away from WebLN. */
 export function weblnDisable(): void {
+  balanceWanted = false;
   if (weblnEnabled) {
     weblnEnabled = false;
     notify();
@@ -84,31 +132,49 @@ export function weblnDisable(): void {
 }
 
 /**
- * Fetch balance in sats. Returns null when:
- *   - the user hasn't enabled WebLN this session (so we don't prompt them
- *     just to read a balance the chip would otherwise hide anyway),
- *   - the wallet doesn't implement getBalance (Alby does; some don't),
- *   - the call throws.
+ * Fetch balance in sats. Returns null, and asks the extension NOTHING, when:
+ *   - WebLN is not enabled in this page load (no `enable()` has answered),
+ *   - the person has not picked WebLN in this page load (`balanceWanted`), or
+ *     the extension refused a read since their last pick.
+ * Also null when the wallet doesn't implement getBalance (Alby does; some
+ * don't) or the call throws — and a throw is taken as a refusal.
+ *
+ * Every call made while a read is in flight gets that read, so the chip, a
+ * boost modal and the player's box asking together make ONE ask. It never
+ * calls `enable()` again: enabled means it answered in this page load, and a
+ * second call is one more box if the person revoked the site in the extension.
  *
  * WebLN spec: `{ balance, currency? }`. Default currency is 'sats'; we also
  * handle 'msat' / 'btc' defensively because the spec leaves the unit free
  * and not every provider sets it consistently.
  */
-export async function weblnGetBalance(): Promise<number | null> {
-  if (!weblnEnabled) return null;
+export function weblnGetBalance(): Promise<number | null> {
+  if (!weblnEnabled || !balanceWanted) return Promise.resolve(null);
+  if (!balanceRead) {
+    balanceRead = readBalance(pickGen).finally(() => { balanceRead = null; });
+  }
+  return balanceRead;
+}
+
+async function readBalance(gen: number): Promise<number | null> {
+  const wl = typeof window !== 'undefined' ? window.webln : undefined;
+  const fn = (wl as { getBalance?: () => Promise<{ balance: number; currency?: string }> } | undefined)?.getBalance;
+  if (!wl || typeof fn !== 'function') return null;
+  let res: { balance: number; currency?: string };
   try {
-    const wl = await ensureWebln();
-    const fn = (wl as { getBalance?: () => Promise<{ balance: number; currency?: string }> }).getBalance;
-    if (typeof fn !== 'function') return null;
-    const res = await fn.call(wl);
-    if (!res || typeof res.balance !== 'number' || !Number.isFinite(res.balance)) return null;
-    const cur = (res.currency ?? 'sats').toLowerCase();
-    if (cur === 'msat' || cur === 'msats') return Math.floor(res.balance / 1000);
-    if (cur === 'btc') return Math.floor(res.balance * 100_000_000);
-    return Math.floor(res.balance);
+    res = await fn.call(wl);
   } catch {
+    // WebLN has no error codes, so "the person said no", "closed the box" and
+    // "the wallet is locked" all land here. Each is the extension refusing,
+    // and asking again unprompted is the box coming back: stop until a pick.
+    if (gen === pickGen) balanceWanted = false;
     return null;
   }
+  if (!res || typeof res.balance !== 'number' || !Number.isFinite(res.balance)) return null;
+  const cur = (res.currency ?? 'sats').toLowerCase();
+  if (cur === 'msat' || cur === 'msats') return Math.floor(res.balance / 1000);
+  if (cur === 'btc') return Math.floor(res.balance * 100_000_000);
+  return Math.floor(res.balance);
 }
 
 export async function weblnPayInvoice(invoice: string): Promise<string> {

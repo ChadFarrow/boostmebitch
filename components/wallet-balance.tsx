@@ -66,11 +66,12 @@ const PLACEHOLDER_BUDGET: NwcBudget = { usedSats: 0, totalSats: 0, remainingSats
  * `railOverride` to force a specific rail (e.g. the boost modal passes its
  * picker selection so the displayed balance matches the rail that will pay).
  * When omitted, follows the user's rail pref when that rail is connected,
- * else NWC > Spark > WebLN (WebLN only counted as "ready" once the user has
- * explicitly enabled it via the wallet sub-card, since fetching balance
- * otherwise would prompt them). Mirrors pickRail() in lib/v4v/boost.ts, except
- * its last fallback: an extension that is present but not enabled still pays
- * when it is the only wallet, and the chip shows nothing for it.
+ * else NWC > Spark > WebLN (WebLN only counted as "ready" once it is enabled in
+ * this page load, and its balance is read only after the person PICKED it —
+ * `weblnGetBalance` answers null otherwise, because a read can be a box in the
+ * extension). Mirrors pickRail() in lib/v4v/boost.ts, except its last
+ * fallback: an extension that is present but not enabled still pays when it is
+ * the only wallet, and the chip shows nothing for it.
  *
  * `balance` is what the rail can SEND, which on NWC is the smaller of the
  * wallet's balance and the connection's remaining budget. `budget` is non-null
@@ -258,18 +259,20 @@ export function useWalletBalance(
         window.removeEventListener('focus', onFocus);
       });
     } else {
-      // WebLN: no notifications API. Refresh on tab return + every webln
-      // event we emit (post-payment notify, enable transitions).
+      // WebLN: no notifications API, and NO tab-return refresh. A read can be a
+      // box in the extension (Alby asks per method, so `getBalance` asks again
+      // on every call unless the person ticked "remember"), and that box is a
+      // window of its own: closing it gave focus back to this page, which
+      // scheduled the next read, which opened the next box, whatever the person
+      // answered (reported 2026-12-17: "keeps prompting for my wallet balance").
+      // So a WebLN read follows a press only: this mount, and the events webln.ts
+      // emits (an enable, a payment this app made). The cost: a deposit made
+      // outside the app shows at the next of those, not on tab return.
+      // `weblnGetBalance` itself refuses to ask unless the person picked WebLN.
+      // Pinned by `npm run e2e:weblnprompt`.
       refresh();
       const unsubWebln = subscribeWebln(scheduleRefresh);
-      const onFocus = () => { if (document.visibilityState === 'visible') scheduleRefresh(); };
-      document.addEventListener('visibilitychange', onFocus);
-      window.addEventListener('focus', onFocus);
-      cleanups.push(() => {
-        unsubWebln();
-        document.removeEventListener('visibilitychange', onFocus);
-        window.removeEventListener('focus', onFocus);
-      });
+      cleanups.push(unsubWebln);
     }
 
     return () => {
