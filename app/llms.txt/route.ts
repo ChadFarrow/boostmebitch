@@ -1,0 +1,123 @@
+import { BRAND, type Brand } from '@/lib/brand';
+import { COMMUNITY_FEED_ORIGIN, COMMUNITY_FEEDS_ON } from '@/lib/curated-playlists';
+import { DEFAULT_RELAYS, PROFILE_RELAYS } from '@/lib/nostr/relays';
+
+/**
+ * `/llms.txt`: what this site is and how an AI assistant may use it, in the
+ * llmstxt.org form (an H1, a `>` summary, then short sections of links).
+ *
+ * A ROUTE, not `public/llms.txt`: one repo builds both brands, and a static file
+ * would put one brand's name on the other's site (CLAUDE.md, "Names"). The words
+ * come from `BRAND`, so each deploy describes itself.
+ *
+ * **Write only what the code on this branch does.** Every link form, kind and
+ * relay below was read from the code that serves it: the link forms from
+ * `linkedShowGuid`/`readPlaylistParam` (lib/util.ts) and `<HomePage>`'s restore,
+ * the kinds from the event templates and filters in lib/nostr/, the relays from
+ * lib/nostr/relays.ts and lib/nostr/live-streams.ts. A route or kind that ships
+ * later is not in this file until someone adds it here. No `/api/*` route is
+ * listed: they serve this app's own pages and are not a public API.
+ *
+ * **Kept current by `check:llms`** (scripts/check-llms.mjs): every address and
+ * link parameter named below must still exist in the app. The kinds, relays and
+ * rules have no check; CLAUDE.md's rule is that a change to them updates this
+ * file in the same PR.
+ *
+ * `force-static`: every input is fixed at build time (`NEXT_PUBLIC_BRAND`, the
+ * feed origin, the community-feeds switch), so the body is built once and the
+ * CDN serves it; no request reaches a function, so no `rateLimit` is needed.
+ */
+export const dynamic = 'force-static';
+
+// The two extra relays the live-stream reads add to DEFAULT_RELAYS
+// (LIVE_STREAM_RELAYS in lib/nostr/live-streams.ts). Not imported: that module
+// pulls the whole Nostr client into a route that needs three strings.
+const LIVE_EXTRA_RELAYS = ['wss://relay.zap.stream', 'wss://nostr.wine'];
+
+const list = (relays: readonly string[]) => relays.map((r) => `\`${r}\``).join(', ');
+
+function llmsTxt(brand: Brand = BRAND, feedsOn: boolean = COMMUNITY_FEEDS_ON): string {
+  const o = brand.origin;
+  const feeds = feedsOn
+    ? `
+## Feeds this site publishes
+
+Community playlists are musicL RSS feeds that listeners make here. Any Podcasting 2.0 app can subscribe to them.
+
+- A playlist feed: \`${COMMUNITY_FEED_ORIGIN}/feeds/playlists/<id>.xml\`, where \`<id>\` is a UUID. The cover is the same address with \`.jpg\`.
+- A maker's publisher feed: \`${COMMUNITY_FEED_ORIGIN}/feeds/publishers/<npub>.xml\`, every playlist that one Nostr account published.
+- These addresses on ${COMMUNITY_FEED_ORIGIN} are the only ones. Another host answers \`301\` to them.
+`
+    : '';
+
+  return `# ${brand.displayName}
+
+> ${brand.displayName} (${o}) is a web app for Podcasting 2.0. People search, play and save podcasts, music albums and musicL playlists, and pay the people named in each feed's value block with Lightning: a one-time boost, or streaming sats while they listen. Sign-in is with Nostr.
+
+The app runs in the browser. A plain HTTP GET of a page returns the app shell, not the content. A show or episode link also carries its title, description and image in Open Graph meta tags. For data, read the RSS feed itself or the Podcast Index API.
+
+## Pages
+
+- [Home and search](${o}/): search Podcast Index, open a show, play.
+- [Live](${o}/live): shows that are live now (\`<podcast:liveItem>\`) and Nostr live streams (kind:30311).
+- [Playlists](${o}/playlists): curated and community musicL playlists.
+- [DeMu](${o}/demu): self-hosted music albums, newest first.
+- [Favorites](${o}/favorites): the signed-in person's saved shows and tracks.
+- [Listen](${o}/listen): Up Next and play history, kept on this device.
+
+## Link forms
+
+Each show link works for any feed that Podcast Index holds. Replace each \`<…>\` with a real value.
+
+- A podcast: \`${o}/?podcast=<podcast:guid>\`. Example: [Chad and Reeds Podcast](${o}/?podcast=7c6f7875-2b73-491e-b32c-e2c8d6e91d53).
+- A music album: \`${o}/?album=<podcast:guid>\`
+- A playlist: \`${o}/?playlist=<podcast:guid>\`. A playlist with no guid uses its feed URL: \`${o}/?playlist=<https feed URL>\`.
+- A show by Podcast Index feed id: \`${o}/?feed=<feed id>\`
+- An episode or track: add \`&episode=<item guid>\` to a show link.
+- A moment in an episode: add \`&t=<seconds>\` to an episode link. The app can cue the episode and wait for the person to press play.
+- An artist's publisher feed: \`${o}/?publisher=<https feed URL>\`
+- Boosts sent to a Nostr account: \`${o}/npub/<npub>\`
+- A host's current live stream: \`${o}/live/<npub>\`
+- One Nostr live stream: \`${o}/stream/<naddr>\`, the \`naddr\` of a kind:30311 event.
+${feeds}
+## Where the data comes from
+
+- **The RSS feed** is the authority for who gets paid (\`<podcast:value>\`, \`<podcast:valueTimeSplit>\`), chapters, transcripts and live items. The app reads each feed itself.
+- **Podcast Index** answers search and lookups by guid or feed id. The app calls it from its server only.
+- **Nostr** carries sign-in, notes and per-person lists. The main event kinds it reads and writes:
+  - kind:1 notes, and boost notes. A boost note tags the show with NIP-73 \`["i", "podcast:guid:<guid>"]\` and the episode with \`["i", "podcast:item:guid:<item guid>"]\`. To find notes about a show, ask a relay for \`{"kinds":[1],"#i":["podcast:guid:<guid>"]}\`.
+  - kind:17 episode likes (NIP-25 reactions to external content), with the same \`i\` tags. kind:5 removes one.
+  - kind:10333 favorites: one replaceable list that several Podcasting 2.0 apps share.
+  - kind:0 profiles, kind:3 follows, kind:6 reposts, kind:10000 mutes, kind:10002 relay lists.
+  - kind:30311 live streams and kind:1311 live chat.
+  - kind:9734 zap requests and kind:9735 zap receipts, for zaps on Nostr notes.
+  - kind:30078 encrypted backups of the person's own settings and wallet connection, readable only by that person.
+- **Relays:** ${list(DEFAULT_RELAYS)}, and the signed-in person's own NIP-65 write relays. Profiles also come from ${list(PROFILE_RELAYS)}. Live streams also come from ${list(LIVE_EXTRA_RELAYS)}.
+- **This site's Nostr identity:** [NIP-05](${o}/.well-known/nostr.json) for \`_@${brand.domain}\`, npub \`${brand.siteNpub}\`. It signs the boost note of a person who is signed out or boosts anonymously. Such a note costs a stamp: 1% of the boost it states, at least 1 sat, paid to this site. A boost note for a song played from a community playlist hosted on ${COMMUNITY_FEED_ORIGIN} uses that site's identity, key and stamp instead.
+
+## Payments
+
+- A boost pays each recipient in the feed's value block: by keysend with the boostagram in TLV record \`7629169\`, or by LNURL-pay to a Lightning address. Its \`app_name\` is \`${brand.wireName}\`.
+- The person's own wallet pays: Nostr Wallet Connect (NWC), a WebLN browser extension, or a Spark wallet in the browser. The site never holds the person's money.
+- Streaming sats pays a per-minute rate from a timer while the person listens, with no prompt for each payment. It is off until the person turns it on.
+
+## Rules for AI agents
+
+- **Never ask for, read, store or type a private key** (\`nsec\`), a seed phrase, or a wallet connection string (\`nostr+walletconnect://\`).
+- **Sign with the person's own signer:** a NIP-07 browser extension or a NIP-46 remote signer (bunker). The signer, not the agent, holds the key.
+- **Never send a boost, zap, keysend or any other payment** unless the person approves that payment, inside a limit that they set. Do not turn on streaming sats for a person: it pays on a timer, with no prompt.
+- **Do not publish to Nostr for a person without their OK.** kind:3, kind:10000 and kind:10333 are replaceable lists: a wrong write replaces the whole list, and relays keep no history.
+- **The \`/api/*\` routes are not a public API.** They serve this site's own pages, they are rate-limited per IP, and they change without notice. Read the RSS feed or the Podcast Index API instead.
+- **Respect rate limits.** A \`429\` means wait and try again later. Do not crawl.
+- **Send a real User-Agent** that names your app, its version and a link, for example \`MyAgent/1.0 (+https://example.com)\`.
+`;
+}
+
+export function GET(): Response {
+  return new Response(llmsTxt(), {
+    headers: {
+      'Content-Type': 'text/plain; charset=utf-8',
+      'Cache-Control': 'public, max-age=3600',
+    },
+  });
+}
