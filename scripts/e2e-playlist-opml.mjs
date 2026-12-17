@@ -123,8 +123,9 @@ try {
   for (const line of dxml.split('\n')) {
     const f = /^ {4}<outline text="([^"]*)" title="[^"]*"(\/?)>$/.exec(line);
     if (f) { folders.push({ title: f[1], urls: [] }); continue; }
-    const r = /^ {6}<outline type="rss" text="([^"]*)" title="[^"]*" xmlUrl="([^"]*)"\/>$/.exec(line);
-    if (r && folders.length) folders.at(-1).urls.push({ title: r[1], url: r[2].replace(/&amp;/g, '&') });
+    // `podcast:guid` is there when the source gave a feed GUID (lib/opml.ts, `directoryEntry`).
+    const r = /^ {6}<outline type="rss" text="([^"]*)" title="[^"]*" xmlUrl="([^"]*)"(?: podcast:guid="([^"]*)")?\/>$/.exec(line);
+    if (r && folders.length) folders.at(-1).urls.push({ title: r[1], url: r[2].replace(/&amp;/g, '&'), guid: r[3] ?? '' });
   }
   const want = ['Made on Boost Me Buddy', ...COMMUNITY_PLAYLIST_APPS.map((a) => `Made on ${a.name}`), 'Curated music playlists'];
   check('directory: one group per source, in order (hosted, each app, curated)',
@@ -132,6 +133,8 @@ try {
   const hosted = folders[0]?.urls ?? [];
   check(`directory: the hosted group lists the ${COUNT} live test rows (full read)`,
     hosted.filter((o) => o.title.startsWith(MARK)).length === COUNT, String(hosted.filter((o) => o.title.startsWith(MARK)).length));
+  check(`directory: each hosted test row carries its feed GUID`,
+    hosted.filter((o) => o.title.startsWith(MARK)).every((o) => /^[0-9a-f-]{36}$/.test(o.guid)));
   check('directory: a deleted row is not listed', !all.some((o) => o.xmlUrl === feedUrl(deleted) || o.xmlUrl === feedUrl(ids[COUNT - 1])));
   COMMUNITY_PLAYLIST_APPS.forEach((app, i) => {
     const g = folders[i + 1]?.urls ?? [];
