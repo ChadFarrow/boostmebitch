@@ -1,7 +1,7 @@
 'use client';
 import { useEffect, useMemo, useState } from 'react';
 import { clipFeedGuidFor, clipTargetFor } from '@/lib/clips';
-import { fetchClips } from '@/lib/community/clip-client';
+import { fetchClips, markClipsChanged } from '@/lib/community/clip-client';
 import type { StoredClip } from '@/lib/community/clip-rules';
 import type { Episode, Podcast } from '@/lib/types';
 import { useClipMakers } from './clip-maker';
@@ -10,6 +10,8 @@ import { ClipRow, resolveClipEpisode } from './clip-row';
 /** Fired after a clip is saved or deleted, so an open CLIPS tab reads its list again. */
 export const CLIPS_CHANGED = 'bmb:clips-changed';
 export function announceClipsChanged(): void {
+  // Before the event: the lists it wakes must skip the CDN copy (`fetchClips`).
+  markClipsChanged();
   if (typeof window !== 'undefined') window.dispatchEvent(new Event(CLIPS_CHANGED));
 }
 
