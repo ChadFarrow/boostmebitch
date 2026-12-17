@@ -28,6 +28,7 @@ import {
   readCappedJson,
   readBytesUpTo,
   readPrefixThenScan,
+  readUntil,
   MAX_BODY_BYTES,
 } from '../lib/capped-body.ts';
 import { importFreeProblems, explainImportFree } from './import-free.mjs';
@@ -254,6 +255,39 @@ else console.log(`  (the pre-fix early throw fails all ${EARLY.length} — vecto
   const short = await outcome(readCappedBytes(body([bytes(5)], { 'content-length': '5' }), 50));
   if (short === 5) ok('a declared length within the cap still reads the body');
   else fail(`a declared length within the cap: got ${JSON.stringify(short)}`);
+}
+
+// ── readUntil: a feed's channel head, and not one byte of its items ──────────
+// Podcasts › Recommended reads only the part of each saved show's RSS before
+// the first <item> (the podroll lives there). It must STOP at the needle (a
+// 10 MB feed costs its head), find a needle split across two chunks, match
+// case-insensitively, and say `found: false` at the cap, so the caller can tell
+// "the head was longer than we read" (unread) from "no podroll" (read).
+{
+  const dec = (r) => new TextDecoder().decode(r.bytes);
+  const r1 = await readUntil(body([enc.encode('<rss><channel>ab'), enc.encode('c<ite'), enc.encode('m>x</item>'), enc.encode('MORE')]), 1000, '<item');
+  if (r1.found && !r1.truncated && dec(r1).includes('abc<ite') && !dec(r1).includes('MORE')) ok('readUntil finds a needle split across chunks and stops there');
+  else fail(`readUntil split needle: ${JSON.stringify({ found: r1.found, truncated: r1.truncated, text: dec(r1) })}`);
+  const r2 = await readUntil(body([enc.encode('head <ITEM>')]), 1000, '<item');
+  if (r2.found) ok('readUntil matches case-insensitively');
+  else fail('readUntil missed an upper-case needle');
+  const r3 = await readUntil(body([bytes(6), bytes(6)]), 10, '<item');
+  if (!r3.found && r3.truncated && r3.bytes.byteLength === 10) ok('readUntil stops at the cap: not found, truncated');
+  else fail(`readUntil at the cap: ${JSON.stringify({ found: r3.found, truncated: r3.truncated, n: r3.bytes.byteLength })}`);
+  const r4 = await readUntil(body([enc.encode('<rss>short, no items</rss>')]), 1000, '<item');
+  if (!r4.found && !r4.truncated && dec(r4) === '<rss>short, no items</rss>') ok('readUntil returns a short body whole: not found, not truncated');
+  else fail(`readUntil short body: ${JSON.stringify({ found: r4.found, truncated: r4.truncated })}`);
+  const { res, seen } = endless();
+  const r5 = await readUntil(res, 4096, '<item');
+  if (!r5.found && r5.truncated && seen.cancelled) ok('readUntil cancels an endless stream at the cap');
+  else fail(`readUntil endless: ${JSON.stringify({ found: r5.found, truncated: r5.truncated, cancelled: seen.cancelled })}`);
+  const r6 = await readUntil(bodyless(25), 10, '<item');
+  if (!r6.found && r6.truncated && r6.bytes.byteLength === 10) ok('readUntil slices a null body to the cap');
+  else fail(`readUntil null body: ${JSON.stringify({ found: r6.found, truncated: r6.truncated, n: r6.bytes.byteLength })}`);
+  let threw = false;
+  try { await readUntil(body([bytes(3)]), 10, ''); } catch { threw = true; }
+  if (threw) ok('readUntil refuses an empty needle');
+  else fail('readUntil took an empty needle');
 }
 
 if (failed) {
