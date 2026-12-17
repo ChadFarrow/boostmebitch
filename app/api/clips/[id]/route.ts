@@ -14,6 +14,10 @@ import { deleteClip, getClip, updateClip } from '@/lib/community/clip-store';
  *  line in `error`, no `problems`: a tab that old has no line for 'link-gone' and shows nothing for
  *  it, but it shows the `error` of a 403 or 410 as it is (clipErrorLine). */
 const LINK_GONE = () => NextResponse.json({ error: clipProblemLine('link-gone') }, { status: 410 });
+/** A save with no title (Chad, 2026-12-16: "for clips in alpha require a title"). 403 with the
+ *  line in `error` and no `problems`, as LINK_GONE: a tab opened before the rule has no line for
+ *  'title-empty' and would show a blank error, but it shows a 403's `error` as it is. */
+const TITLE_NEEDED = () => NextResponse.json({ error: clipProblemLine('title-empty') }, { status: 403 });
 
 // One clip: read (anyone; a 'link' row saved before every clip was public opens by its id too),
 // SAVE (its owner), DELETE (its owner or an admin). docs/feeds.md, "Clips".
@@ -63,6 +67,7 @@ export async function PUT(req: Request, ctx: Ctx) {
     const raw = (parsed.body && typeof parsed.body === 'object' ? parsed.body : {}) as { patch?: unknown };
     const v = validateClipPatch(raw.patch, cur.durationSec, textHoldsSecret);
     if (!v.ok && v.problems.includes('link-gone')) return LINK_GONE();
+    if (!v.ok && v.problems.includes('title-empty')) return TITLE_NEEDED();
     if (!v.ok) return NextResponse.json({ error: 'not saved', problems: v.problems }, { status: 400 });
     const out = await updateClip(id, { ...v.patch, title: cleanText(v.patch.title), ownerName: cleanText(v.patch.ownerName) });
     if (!out) return GONE();
