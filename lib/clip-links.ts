@@ -1,0 +1,43 @@
+// The two addresses of a listener clip's page, `/clip/<id>`, in ONE place.
+//
+// THE LINK RULE (Chad, 2026-12-17: "we use buddy for playlist and clips since these are more
+// public facing compared to just a share link or boost"): playlists and clips use the BUDDY
+// origin, whichever site made them; a share link and a boost note stay on the site that made
+// them. So the link a clip note on Nostr prints, its "final listed link", is the Buddy
+// address from both sites, as the community playlists' feeds are (`COMMUNITY_FEED_ORIGIN`,
+// lib/curated-playlists.ts). The Buddy clip page then offers "Open in Boost Me Bitch"
+// ("Clip link 1"), for a listener whose wallet and sign-in are on the other site. No clip
+// note is built yet: docs/superpowers/specs/2026-12-17-clips-nostr-draft.md.
+//
+// Both origins come from `BRANDS` (lib/brand.ts), never a literal: the table is the one
+// place a brand's origin is written, and its `www` form is the one that does not redirect.
+// The button on both builds is pinned by `npm run e2e:clipbrand`.
+
+import { BRAND, BRANDS, type Brand } from './brand';
+
+/**
+ * The origin of the clip link a clip NOTE prints (content and `r`), on either deploy.
+ * Not `BRAND.origin`: a note made on boostmebitch.com links to boostmebuddy.com too.
+ * Not used by any code yet (no clip note is built); the spec names it.
+ */
+export const CLIP_LINK_ORIGIN: string = BRANDS.buddy.origin;
+
+/** `<origin>/clip/<id>`. The path is a permanent public contract (app/clip/[id]/page.tsx). */
+export function clipPageUrl(id: string, origin: string): string {
+  return `${origin}/clip/${encodeURIComponent(id)}`;
+}
+
+/** The clip link a clip note prints: always on `CLIP_LINK_ORIGIN`. */
+export function clipNoteUrl(id: string): string {
+  return clipPageUrl(id, CLIP_LINK_ORIGIN);
+}
+
+/**
+ * "Open in Boost Me Bitch" on the clip page: the same clip on the original site, shown on
+ * the Buddy build ONLY (on boostmebitch.com it would link to the page you are on). `null`
+ * on every other build. `active` is a parameter, as in `noteBrandFor`.
+ */
+export function openInOtherBrand(id: string, active: Brand = BRAND): { href: string; name: string } | null {
+  if (active.id !== 'buddy') return null;
+  return { href: clipPageUrl(id, BRANDS.bmb.origin), name: BRANDS.bmb.displayName };
+}
