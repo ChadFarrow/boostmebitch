@@ -69,8 +69,8 @@ public facing compared to just a share link or boost".
 Chad, 2026-12-17 (Telegram, 22:02-22:10, "Clip link 1"): the link at the end of a clip note, the
 "final listed link", is the BUDDY address, **from both sites**:
 `https://www.boostmebuddy.com/clip/<id>`, as the community playlists' feeds are on the Buddy
-origin from both sites (`COMMUNITY_FEED_ORIGIN`, `lib/curated-playlists.ts`). The reason: one
-address for every clip, and the family-friendly one is safe for every reader to open. What a Boost
+origin from both sites (`COMMUNITY_FEED_ORIGIN`, `lib/curated-playlists.ts`). Chad's reason is the
+rule above: a clip, like a playlist, is public-facing. What a Boost
 Me Bitch user gets from it: the clip plays, but on Buddy they are not signed in, have no wallet and
 see the Buddy look; and a Buddy link tapped inside the Bitch Android app opens the browser. So the
 Buddy clip page has an **OPEN IN BOOST ME BITCH** button to `https://www.boostmebitch.com/clip/<id>`
