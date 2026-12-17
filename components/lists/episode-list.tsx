@@ -43,6 +43,8 @@ import { ValueSplitRows } from '../value-split-rows';
 import { useStreamPanel } from '../streaming-settings';
 import { ResumeLeft } from './resume-left';
 import { PlayedMark } from './played-mark';
+import { useShowClips } from '../clips/episode-clips';
+import { ShowClips, EpisodeClipMark, clipCountsByItem } from '../clips/show-clips';
 import { EpisodeRowMarks, EpisodeRowMenu } from './episode-row-menu';
 import { CoverPlayMark } from './cover-play-mark';
 import { ActionsMenu } from '../actions-menu';
@@ -566,6 +568,11 @@ export function EpisodeList({
     // exists to bound.
     setVisibleCount(10);
   }
+
+  // The show's listener clips (alpha only): ONE list for the Clips section and the
+  // rows' ✂ marks. Music and playlists ask nothing (`clipFeedGuidFor`).
+  const showClips = useShowClips(data.podcast);
+  const clipCounts = useMemo(() => clipCountsByItem(showClips), [showClips]);
 
   if (!feedId) {
     return (
@@ -1259,6 +1266,7 @@ export function EpisodeList({
                   {e.duration && <span className="whitespace-nowrap">· {fmtDuration(e.duration)}</span>}
                   {data.podcast && <ResumeLeft episode={e} podcast={data.podcast} />}
                   {data.podcast && <PlayedMark episode={e} podcast={data.podcast} />}
+                  {e.guid ? <EpisodeClipMark count={clipCounts.get(e.guid) ?? 0} /> : null}
                   {e.value && <span className="text-bolt whitespace-nowrap">· ⚡ V4V</span>}
                   {/* The state of what the `⋯` menu holds, at every width. */}
                   <EpisodeRowMarks episode={e} />
@@ -1364,6 +1372,10 @@ export function EpisodeList({
           </button>
         </p>
       )}
+
+      {showClips?.length ? (
+        <ShowClips clips={showClips} podcast={data.podcast} episodes={data.episodes} />
+      ) : null}
 
       {/* No placeholder: <Podroll> renders its own skeleton while resolving and
           nothing at all if no entry resolves, so a placeholder heading here

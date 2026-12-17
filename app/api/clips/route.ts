@@ -28,10 +28,24 @@ const LINK_GONE = () => NextResponse.json({ error: clipProblemLine('link-gone') 
 const TITLE_NEEDED = () => NextResponse.json({ error: clipProblemLine('title-empty') }, { status: 403 });
 
 /**
- * `?item=<item guid>` or `?feed=<feed guid>`: the public clips, newest first.
- * `?recent=1`: every public clip, newest first (the Podcasts tab's "New clips").
- * `?mine=1`: every clip of the account that SIGNED this GET (NIP-98).
- * Never cached: a list is read back right after a save or a delete.
+ * An episode's and a show's lists are read on every episode page, show page and full player
+ * that opens, and every uncached read wakes the community database, whose cost is counted in
+ * WAKES (docs/ops.md, "The compute's monthly allowance": a reader per request is cached for
+ * longer than the 5 minutes the compute stays up). So the CDN answers them for 15 minutes:
+ * another listener's new clip, a delete or a ban reaches these lists up to ~16 minutes late
+ * (15, plus at most 1 of `stale-while-revalidate`). Keep that tail SHORT: a long one let a
+ * quiet show page serve a deleted clip's title and maker for over an hour (PR #950 review).
+ * No write drops the copy; `/clip/<id>` itself answers 404/410 at once.
+ * The tab that saved or deleted asks with `fresh` and sees its own change at once. The browser
+ * keeps no copy (`max-age=0`), so it never holds a list past the CDN's. Only a 200 is cached.
+ */
+const LIST_CACHE = { 'Cache-Control': 'public, max-age=0, s-maxage=900, stale-while-revalidate=60' } as const;
+
+/**
+ * `?item=<item guid>` or `?feed=<feed guid>`: the public clips, newest first, CACHED
+ * (`LIST_CACHE`); with `&fresh=<anything>`, not cached.
+ * `?recent=1`: every public clip, newest first (the Podcasts tab's "New clips"), never cached.
+ * `?mine=1`: every clip of the account that SIGNED this GET (NIP-98), never cached.
  */
 export async function GET(req: Request) {
   const limited = rateLimit(req, 'clips:list', 60);
@@ -53,7 +67,8 @@ export async function GET(req: Request) {
     const guid = item ?? feed;
     if (!guid || guid.length > CLIP_GUID_MAX) return NextResponse.json({ error: 'item or feed required' }, { status: 400 });
     const clips = await listClips(item ? { itemGuid: item } : { feedGuid: guid });
-    return NextResponse.json({ clips }, { headers: NO_STORE });
+    // A `fresh` read (this tab just saved or deleted a clip: `fetchClips`) skips the copy.
+    return NextResponse.json({ clips }, { headers: p.has('fresh') ? NO_STORE : LIST_CACHE });
   }, 'could not list clips');
 }
 

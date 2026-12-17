@@ -12,6 +12,7 @@ import { fetchProfilesFor } from '@/lib/nostr';
 import { shortNpub } from '@/lib/nostr/profile-metadata';
 import { NoSignerError, SignTimeoutError, signedFetch } from '@/lib/community/client';
 import { clipDisplayTitle, clipTimeLabel, type StoredClip } from '@/lib/community/clip-rules';
+import { announceClipsChanged } from './episode-clips';
 
 const ADMIN_PATH = '/api/clips/admin';
 
@@ -93,6 +94,8 @@ export function AdminClips() {
     try {
       const r = await signedFetch(ADMIN_PATH, 'POST', body);
       const j = r.ok ? ((await r.json().catch(() => ({}))) as { deleted?: number }) : null;
+      // An admin delete or ban changes the public lists too: this tab reads them fresh.
+      if (j) announceClipsChanged();
       // The server may have acted before it failed: show what is there now.
       const fresh = await read();
       if (fresh.s === 'ok') setLoad(fresh);
