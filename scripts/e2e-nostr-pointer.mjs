@@ -27,7 +27,8 @@
 //     that claims the GUID from another feed, are not shown. The trust route refuses an http
 //     feed, answers a private address as unreadable, and stays out of the page's way; a feed
 //     whose redirect goes to plain http is unreadable (the shipping module, `fetch` stubbed,
-//     DNS lookups only). DELETE
+//     DNS lookups only), and so is any pointer while the store does not answer (a child
+//     process on a dead database: the GUID claim fails closed). DELETE
 //     sends a tombstone and a kind 5 with ["k","30333"]; then a pointer to the deleted feed
 //     (a 410) reads as deleted, with no delete event of its own. No sideways scroll.
 //   --pointers-only: no PUBLISH AS choice, the note says PUBLISH tells Nostr apps, PUBLISH
@@ -51,6 +52,23 @@ import { BRAND } from '../lib/brand.ts';
 
 // For `hopCases`: it imports the shipping lib/playlist-trust.ts, whose imports are extensionless.
 register('./e2e-resolve-hook.mjs', import.meta.url);
+
+/** A feed that passes every check for `key` and `guid`: their npub, their GUID, `musicL`. */
+const trustFeed = (key, guid) => `<?xml version="1.0"?><rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>t</title><podcast:guid>${guid}</podcast:guid><podcast:medium>musicL</podcast:medium><podcast:txt purpose="npub">${nip19.npubEncode(key)}</podcast:txt></channel></rss>`;
+
+// The dead database, in a child process (the pool is made once per process): the SHIPPING
+// lib/playlist-trust.ts with a store configured that never answers, and `fetch` stubbed
+// with a feed that passes every other check. The store claim fails CLOSED, so the verdict
+// is `unreadable`, never `trusted` (Chad, 2026-12-17). DNS lookups only, no request.
+if (process.argv.includes('--db-down')) {
+  const { trustPlaylistPointer } = await import('../lib/playlist-trust.ts');
+  const key = getPublicKey(generateSecretKey());
+  const guid = crypto.randomUUID();
+  globalThis.fetch = async () => new Response(trustFeed(key, guid), { status: 200, headers: { 'content-type': 'application/rss+xml' } });
+  const verdict = await trustPlaylistPointer({ pubkey: key, feedUrl: 'https://example.com/feed.xml', feedGuid: guid });
+  console.log(`RESULT ${JSON.stringify({ verdict })}`);
+  process.exit(0);
+}
 
 const ONLY = process.argv.includes('--pointers-only');
 const OFF = process.argv.includes('--off');
@@ -85,7 +103,7 @@ async function hopCases(label) {
   const { trustPlaylistPointer } = await import('../lib/playlist-trust.ts');
   const key = getPublicKey(generateSecretKey());
   const guid = crypto.randomUUID();
-  const feed = `<?xml version="1.0"?><rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>t</title><podcast:guid>${guid}</podcast:guid><podcast:medium>musicL</podcast:medium><podcast:txt purpose="npub">${nip19.npubEncode(key)}</podcast:txt></channel></rss>`;
+  const feed = trustFeed(key, guid);
   const from = 'https://example.com/feed.xml';
   const real = globalThis.fetch;
   const ask = async (to) => {
@@ -100,6 +118,18 @@ async function hopCases(label) {
   };
   t.equal(`${label}: a redirect to https is followed`, await ask('https://example.org/feed.xml'), 'trusted');
   t.equal(`${label}: a redirect to plain http is unreadable`, await ask('http://example.org/feed.xml'), 'unreadable');
+}
+
+/** The `--db-down` child above, judged here. */
+async function dbDownCase(label) {
+  const { spawnSync } = await import('node:child_process');
+  const r = spawnSync(process.execPath, ['--experimental-strip-types', '--no-warnings', new URL(import.meta.url).pathname, '--db-down'], {
+    env: { ...process.env, COMMUNITY_DB_URL: 'postgres://postgres@127.0.0.1:9/postgres' },
+    encoding: 'utf8',
+    timeout: 60_000,
+  });
+  const line = (r.stdout ?? '').split('\n').find((l) => l.startsWith('RESULT '));
+  t.equal(`${label}: a store that does not answer makes the pointer unreadable, never trusted`, line ? JSON.parse(line.slice(7)).verdict : r.stderr.slice(0, 200), 'unreadable');
 }
 
 if (NETWORK) {
@@ -303,6 +333,7 @@ async function run(label) {
   t.equal(`${label}: trust: a private feed is never fetched`, (await trustOf({ url: 'https://10.1.2.3/feed.xml', pubkey: pk, guid: 'g-2' })).verdict, 'unreadable');
   await guardCases(label);
   await hopCases(label);
+  await dbDownCase(label);
   t.equal(`${label}: trust: no row for an own-origin feed is a 404, unreadable`,
     (await trustOf({ url: 'https://www.boostmebuddy.com/feeds/playlists/00000000-0000-4000-8000-000000000000.xml', pubkey: pk, guid: 'g-3' })).verdict, 'unreadable');
 

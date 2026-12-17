@@ -96,15 +96,20 @@ export async function readPlaylistFeed(url: string): Promise<PlaylistFeedAnswer>
  * pass all three checks. So when the store knows the GUID, only the pointer whose
  * `r` is that playlist's own feed URL counts; any other is refused before a fetch.
  * Asked in lower case, the only case the store writes (`communityFeedGuid`): a copy of
- * the GUID in capitals is the same claim. False when the store does not know the GUID (or cannot be asked): the checks decide.
+ * the GUID in capitals is the same claim.
+ *
+ * It FAILS CLOSED (Chad, 2026-12-17): a store that is configured and did not answer
+ * makes the pointer `unreadable` ("could not ask"), never a pass, or a copy of our feed
+ * would be trusted while the database is down. Null when no store is configured or the
+ * store does not hold the GUID under another feed: the checks decide.
  */
-async function storeClaimRefused(feedUrl: string, feedGuid: string): Promise<boolean> {
-  if (!communityStoreConfigured()) return false;
+async function storeClaim(feedUrl: string, feedGuid: string): Promise<'refused' | 'unreadable' | null> {
+  if (!communityStoreConfigured()) return null;
   try {
     const row = await findPlaylistByGuid(playlistGuidKey(feedGuid));
-    return !!row && communityFeedUrl(row.id) !== feedUrl;
+    return row && communityFeedUrl(row.id) !== feedUrl ? 'refused' : null;
   } catch {
-    return false;
+    return 'unreadable';
   }
 }
 
@@ -117,7 +122,8 @@ export async function trustPlaylistPointer(
   pointer: { pubkey: string; feedUrl: string; feedGuid: string | null },
 ): Promise<PointerTrust> {
   if (!readableFeedUrl(pointer.feedUrl) || !pointer.feedGuid) return 'refused';
-  if (await storeClaimRefused(pointer.feedUrl, pointer.feedGuid)) return 'refused';
+  const claim = await storeClaim(pointer.feedUrl, pointer.feedGuid);
+  if (claim) return claim;
   const answer = await readPlaylistFeed(pointer.feedUrl);
   return pointerTrust({ pubkey: pointer.pubkey, feedGuid: pointer.feedGuid }, answer);
 }

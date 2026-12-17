@@ -636,7 +636,9 @@ and with it off alpha sends the full copy exactly as before.
   `safeFetch`, 8 s, 4 MB. A feed of this app's own origin is read from the store with the answer
   the feed route gives (404 no row, 410 deleted, else the maker's key, the STORED guid, `musicL`).
   **A GUID the store knows is a claim**: only the pointer whose `r` is that row's feed counts, and
-  any other is refused before a fetch.
+  any other is refused before a fetch. **A store that does not answer makes the pointer unreadable, never a pass**
+  (Chad, 2026-12-17): the check first read a database error as "GUID not known", so while the
+  database was down a stranger's copy of our feed was trusted (found in review).
 - **Every compare, lookup and map of a playlist GUID goes through `playlistGuidKey`** (lower case;
   Chad, 2026-12-16), the store's question included, and the writer writes the `i` tag in lower
   case (a relay matches `#i` exactly). One exact compare left is a hole: with the store asked for
