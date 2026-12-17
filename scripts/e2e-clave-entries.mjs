@@ -37,8 +37,15 @@
 import { createRelay } from './local-relay.mjs';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44 } from 'nostr-tools';
+import { readFileSync } from 'node:fs';
 
 const APP = process.env.APP_URL ?? 'http://127.0.0.1:3000';
+// The newest "What's new" entry (lib/whats-new.ts), marked as seen on every
+// fresh profile: the note opens as a dialog on a first visit, and the sign-in
+// sheet never opens behind it. A tree without the note has no file: '' then.
+const WHATS_NEW_ID = (() => {
+  try { return /id: '([^']+)'/.exec(readFileSync(new URL('../lib/whats-new.ts', import.meta.url), 'utf8'))?.[1] ?? ''; } catch { return ''; }
+})();
 await requireApp(`${APP}/privacy`,
   `Nothing is serving ${APP}. Start it with \`npm run build && npx next start -p <port>\` and pass APP_URL.`);
 const SLOW = process.env.E2E_SLOW === '1';
@@ -268,7 +275,7 @@ const H = (p) => {
     load,
     async fresh() {
       await load('/privacy');
-      await js(`(() => { localStorage.clear(); sessionStorage.clear(); localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify([LOCAL]))}); return 1; })()`);
+      await js(`(() => { localStorage.clear(); sessionStorage.clear(); localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify([LOCAL]))}); if (${JSON.stringify(WHATS_NEW_ID)}) localStorage.setItem('bmb:whats_new', ${JSON.stringify(WHATS_NEW_ID)}); return 1; })()`);
     },
     signedIn: () => js(`localStorage.getItem('bmb:npub') === ${JSON.stringify(userNpub)} && !!window.nostr`),
     /** Open the sign-in modal and return the URI behind the Clave anchor. */

@@ -17,13 +17,24 @@
 // boostmebitch app data, not a portable Cashu wallet.
 
 import { FEED_QUERY_MAX_WAIT_MS } from './pool';
-import { assertPublished, signAndPublish, type PublishedNote } from './publish';
-import { fetchLatestEventDetailed } from './event-queries';
+import { assertPublished, publishSignedEvent, signAndPublish, type PublishedNote } from './publish';
+import { collectEventsDetailed, fetchLatestEventDetailed } from './event-queries';
 import { backupReadRelays, resolvePublishRelays } from './relays';
-import { requireNip44, decryptWithTimeout, type DecryptPurpose } from './signer';
+import { activeNostr, requireNip44, decryptWithTimeout, type DecryptPurpose } from './signer';
 import { encodeAmberSafe, decodeAmberSafe } from './amber-safe-text';
+import { signedEventMatchesTemplate } from './amber-callback-url';
+import {
+  newestBackup,
+  restampCreatedAt,
+  restampTags,
+  sparkRestampVerdict,
+  type SparkRestampVerdict,
+} from './spark-backup-state';
+import { storage } from '../storage';
 import type { NostrIdentity } from './auth';
 import type { Event } from 'nostr-tools';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 
 export const WALLET_BACKUP_KIND = 30078;
 /**
@@ -169,7 +180,7 @@ export async function publishEncryptedMnemonic(
 ): Promise<PublishedNote> {
   const ciphertext = await requireNip44().encrypt(identity.pubkey, mnemonic);
 
-  return assertPublished(
+  const note = assertPublished(
     await signAndPublish(
       {
         kind: WALLET_BACKUP_KIND,
@@ -181,6 +192,156 @@ export async function publishEncryptedMnemonic(
     ),
     'spark wallet backup',
   );
+  // Every writer puts the seed it publishes live (or already has): record the
+  // backup as this device's, so a later Disconnect may tag it (#736). Here,
+  // after the assert, for the same four-writers reason as the assert.
+  recordSparkBackup(identity.npub, note.event);
+  return note;
+}
+
+// ── The backup's "retired" tag (#736) ────────────────────────────────────
+// OnlyBoosts opens the same wallet and both apps follow one rule: retiring
+// the wallet republishes the backup's OWN content with ["status","retired"],
+// and reopening it republishes it without. The rule and its pure halves live
+// in ./spark-backup-state.ts; this is the half that reads, signs and writes.
+
+/** SHA-256 of a backup's content, hex. Names the ciphertext, never the seed. */
+export function sparkBackupFingerprint(content: string): string {
+  return bytesToHex(sha256(utf8ToBytes(content)));
+}
+
+/**
+ * Remember `event` as the backup this device's wallet came from or wrote.
+ * Call it only after a CONFIRMED publish, or after the wallet opened from
+ * exactly this event: the record is what lets a Disconnect tag the backup, so
+ * a record naming another wallet's backup would retire that one.
+ */
+export function recordSparkBackup(npub: string, event: Pick<Event, 'id' | 'content'>): void {
+  if (!event.content) return;
+  storage.sparkBackup.set(npub, { id: event.id, fp: sparkBackupFingerprint(event.content) });
+}
+
+/** Forget it: a different seed is about to go live with no backup yet. */
+export function forgetSparkBackup(npub: string): void {
+  storage.sparkBackup.clear(npub);
+}
+
+/**
+ * What `restampSparkBackup` did. The verdicts are `sparkRestampVerdict`'s;
+ * the rest:
+ *  - `unread`  — the read was not complete (a relay we reached never
+ *                answered), so the newest backup is not known. Nothing written.
+ *  - `stale`   — the press this ran for was overtaken (a later press changed
+ *                this device's mark, or the account changed). Nothing written.
+ *  - `unsent`  — the signer refused or never answered, signed something other
+ *                than what it was asked (another account, kind, tag or time),
+ *                or no relay took the event. Nothing of ours landed, so the
+ *                wallet window says so.
+ *  - `stamped` — the backup now says what the press meant.
+ */
+export type SparkRestampOutcome = Exclude<SparkRestampVerdict, 'stamp'> | 'unread' | 'stale' | 'unsent' | 'stamped';
+
+// One restamp at a time. Disconnect then Restore in quick succession would
+// otherwise race two publishes at one coordinate, and the later created_at
+// wins whichever press came last.
+let restampChain: Promise<unknown> = Promise.resolve();
+// A NIP-07 extension that goes away does not reject, it hangs, and the chain
+// above would then hold every later press behind it. A signature that arrives
+// after this is dropped, never published.
+const RESTAMP_SIGN_WAIT_MS = 120_000;
+
+/**
+ * Republish the Spark backup with the retired tag set (`retired: true`) or
+ * cleared, keeping its content byte for byte. Only from a press (Disconnect,
+ * a Spark replaced with another wallet, Restore from Nostr): nothing at
+ * sign-in calls this, because nothing unattended signs a publish.
+ *
+ * The coordinate is REPLACEABLE and the backup may be the only copy of a
+ * funded seed, so every step below refuses rather than guesses:
+ *
+ *  - A FRESH read, with no grace exit (`collectEventsDetailed`), across the
+ *    whole backup read set, and it must be complete. `readSparkBackup`'s
+ *    first-event grace can return an old backup while a slow relay holds a
+ *    newer one of another seed; this restamp is newer than what it read, so
+ *    it would replace that one. Never restamp an event handed in.
+ *  - Only this device's backup (`sparkRestampVerdict` against the record).
+ *  - The mark is read again just before signing: a later press wins.
+ *  - Signed, then checked to be THIS account's signature and session, then
+ *    published. The read takes seconds, and a signer that changed accounts
+ *    meanwhile would otherwise publish one account's ciphertext at another's
+ *    coordinate.
+ *  - Published only to the relays that are both in this account's publish set
+ *    and answered the read. A relay that did not answer may hold a newer
+ *    backup; a write there would replace it.
+ */
+export function restampSparkBackup(identity: NostrIdentity, retired: boolean): Promise<SparkRestampOutcome> {
+  const run = restampChain.then(() => restampOnce(identity, retired));
+  restampChain = run.catch(() => {});
+  return run;
+}
+
+async function restampOnce(identity: NostrIdentity, retired: boolean): Promise<SparkRestampOutcome> {
+  const read = await collectEventsDetailed(
+    backupReadRelays(identity),
+    { kinds: [WALLET_BACKUP_KIND], authors: [identity.pubkey], '#d': [WALLET_BACKUP_D_TAG] },
+    FEED_QUERY_MAX_WAIT_MS,
+    { pubkey: identity.pubkey, kinds: [WALLET_BACKUP_KIND], dTag: WALLET_BACKUP_D_TAG },
+  );
+  if (!read.complete) return 'unread';
+  const event = newestBackup(read.events);
+  const verdict = sparkRestampVerdict(
+    event,
+    event?.content ? sparkBackupFingerprint(event.content) : null,
+    storage.sparkBackup.get(identity.npub),
+    retired,
+  );
+  if (verdict !== 'stamp' || !event) return verdict === 'stamp' ? 'absent' : verdict;
+
+  const stillMeant = () =>
+    storage.npub.get() === identity.npub && !!storage.sparkOptOut.mark(identity.npub)?.out === retired;
+  if (!stillMeant()) return 'stale';
+  const answered = new Set(read.answeredRelays);
+  const targets = resolvePublishRelays(identity).filter((r) => answered.has(r));
+  if (targets.length === 0) return 'unread';
+
+  const nostr = activeNostr();
+  if (!nostr) return 'unsent';
+  const template = {
+    kind: WALLET_BACKUP_KIND,
+    created_at: restampCreatedAt(event.created_at, Date.now() / 1000),
+    tags: restampTags(event.tags, WALLET_BACKUP_D_TAG, retired),
+    content: event.content,
+  };
+  let signed: Event;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    signed = await Promise.race([
+      nostr.signEvent(template),
+      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('signer did not answer')), RESTAMP_SIGN_WAIT_MS); }),
+    ]);
+  } catch {
+    return 'unsent';
+  } finally {
+    clearTimeout(timer);
+  }
+  // A later press, or another session, overtook this one while the signer
+  // was open: that one speaks for itself.
+  if (!stillMeant()) return 'stale';
+  // What was signed must be what was asked, for EVERY signer (Amber checks
+  // this itself; NIP-07, bunker and local do not): another kind or d tag is
+  // another coordinate, a dropped status tag is a mark that silently did not
+  // happen, and another created_at may no longer be newer than what was read.
+  // Refused as `unsent`, never `stale`: the mark did not land and nothing else
+  // will say so, so the wallet window must.
+  if (
+    signed.pubkey !== identity.pubkey
+    || !signedEventMatchesTemplate(signed, template)
+    || signed.created_at !== template.created_at
+  ) return 'unsent';
+  const note = await publishSignedEvent(signed, targets);
+  if (note.acceptedRelays.length === 0) return 'unsent';
+  recordSparkBackup(identity.npub, signed);
+  return 'stamped';
 }
 
 // ── NWC connection backup ──────────────────────────────────────────────

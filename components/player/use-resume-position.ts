@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, type RefObject } from 'react';
-import { useApp } from '@/lib/store';
+import { useApp, clipHolds, type ClipPlay } from '@/lib/store';
 import { forgetPosition, recordPosition } from '@/lib/resume-position';
 import type { Episode, Podcast } from '@/lib/types';
 
@@ -50,7 +50,10 @@ export function useResumePosition({ audio, video, isVideoRef, pendingLocalSrc }:
 
     // An element that reached its end means the episode was finished, even
     // when no duration was ever known to put `t` in the finished tail.
-    const write = (item: Item, t: number) => {
+    // A clip in play holds the place: playing a clip never moves where the listener
+    // was in the episode (docs/feeds.md, "Clips").
+    const write = (item: Item, t: number, clip: ClipPlay | null = useApp.getState().clip) => {
+      if (clipHolds(clip, item.episode)) return;
       const el = media();
       if (el?.ended) forgetPosition(item.episode, item.podcast);
       else recordPosition(item.episode, item.podcast, t, el?.duration);
@@ -59,7 +62,7 @@ export function useResumePosition({ audio, video, isVideoRef, pendingLocalSrc }:
 
     const unsubscribe = useApp.subscribe((s, prev) => {
       if (s.current?.episode.id !== prev.current?.episode.id) {
-        if (prev.current) write(prev.current, prev.positionSec);
+        if (prev.current) write(prev.current, prev.positionSec, prev.clip);
         // The new episode's start IS its saved point; nothing to write yet.
         lastWritten = s.positionSec;
         return;
