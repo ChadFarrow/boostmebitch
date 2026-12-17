@@ -52,6 +52,7 @@
 
 import { finalizeEvent, generateSecretKey, getPublicKey, nip44 } from 'nostr-tools';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { createRelay } from './local-relay.mjs';
 
 const APP = process.env.APP_URL ?? process.env.BMB_APP ?? 'http://127.0.0.1:3000';
@@ -313,6 +314,26 @@ if (section(3, 'ONLY the extension, never picked: no wallet until a press picks 
     t.ok(`${tag}: SEND stays off`, await js(`!!(${SEND}) && (${SEND}).disabled`), await why());
     t.equal(`${tag}: the extension was asked nothing`, (await weblnRecord()).calls, []);
     t.equal(`${tag}: no pick was stored`, await pick(), null);
+  }
+  // E2E_SHOTS=<dir> saves the NO WALLET boost modal at phone and desktop
+  // width, dark and light (the review gate's screenshots).
+  if (process.env.E2E_SHOTS) {
+    const dir = process.env.E2E_SHOTS;
+    mkdirSync(dir, { recursive: true });
+    for (const theme of ['dark', 'light']) {
+      await js(`(() => { if (${JSON.stringify(theme)} === 'light') document.documentElement.setAttribute('data-theme', 'light'); else document.documentElement.removeAttribute('data-theme'); return 1; })()`);
+      for (const [name, width, height, mobile] of [['phone', 390, 844, true], ['desktop', 1280, 800, false]]) {
+        await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: mobile ? 3 : 1, mobile });
+        await wait(500);
+        await js(`(${NO_WALLET})?.scrollIntoView({ block: 'center' })`);
+        await wait(300);
+        const { data } = (await send('Page.captureScreenshot', { format: 'png' })).result;
+        writeFileSync(`${dir}/boost-no-wallet-${name}${theme === 'light' ? '-light' : ''}.png`, Buffer.from(data, 'base64'));
+        if (mobile) console.log(`  shot  phone: ${await js(`JSON.stringify({ scroll: document.documentElement.scrollWidth, client: document.documentElement.clientWidth, button: (() => { const r = (${NO_WALLET}).getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; })() })`)}`);
+      }
+    }
+    await js(`(() => { document.documentElement.removeAttribute('data-theme'); return 1; })()`);
+    await send('Emulation.clearDeviceMetricsOverride');
   }
   // The modal of the last pass ('old pref webln') is still open: pick WebLN from it.
   await js(`(${NO_WALLET}).click()`);
