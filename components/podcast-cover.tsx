@@ -1,6 +1,7 @@
 'use client';
-import { memo, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { artCandidates, DEFAULT_ART_WIDTH, type ArtWidth } from '@/lib/util';
+import { repairCover, useRepairedCover } from '@/lib/cover-repair';
 
 // Renders the podcast's artwork with a deterministic colored-initial
 // fallback when every candidate URL is missing, blocked, or 404s. Mirrors
@@ -31,6 +32,7 @@ function PodcastCoverImpl({
   fallbackSrc,
   preferOriginal,
   hold,
+  repairGuid,
 }: {
   image?: string | null;
   artwork?: string | null;
@@ -159,6 +161,16 @@ function PodcastCoverImpl({
    * covers. A list tile is a new row per item and has nothing to hold.
    */
   hold?: boolean;
+  /**
+   * The podcast:guid of the FEED this cover belongs to, on a surface whose
+   * address may be stale: Top, Saved and Recommended rows.
+   *
+   * When every network candidate has failed, the cover asks once for the
+   * feed's current record (`repairCover`, lib/cover-repair.ts) and draws its
+   * cover as one more rung, proxied then raw, before `fallbackSrc` and the
+   * letter tile. A string, so the memo below still compares it by value.
+   */
+  repairGuid?: string;
 }) {
   // Proxied copies first, then the ORIGINAL third-party URLs behind them.
   //
@@ -173,10 +185,15 @@ function PodcastCoverImpl({
   // `preferOriginal` swaps the two halves for the one surface that wants the
   // published file rather than a still tile of it. The other half stays behind
   // it either way, which is what makes both orders safe.
+  const net = useMemo(() => artCandidates(image, artwork, w, { preferOriginal }), [image, artwork, w, preferOriginal]);
+  // The feed's CURRENT cover, once a `repairGuid` row's addresses all failed.
+  // After every stored address (they win while they load), before the grid
+  // and the device's copy; an address already tried is not added twice.
+  const repaired = useRepairedCover(repairGuid);
   const candidates = useMemo(() => {
-    const net = artCandidates(image, artwork, w, { preferOriginal });
-    return [...net, ...(fallbackSrc ? [fallbackSrc] : []), ...(localSrc ? [localSrc] : [])];
-  }, [image, artwork, w, localSrc, fallbackSrc, preferOriginal]);
+    const fresh = repaired ? artCandidates(repaired, null, w).filter((u) => !net.includes(u)) : [];
+    return [...net, ...fresh, ...(fallbackSrc ? [fallbackSrc] : []), ...(localSrc ? [localSrc] : [])];
+  }, [net, repaired, w, localSrc, fallbackSrc]);
   // The ladder records which URLs FAILED, never a position in the list.
   //
   // It was an index, reset to 0 by a passive effect on mount and whenever the
@@ -199,6 +216,12 @@ function PodcastCoverImpl({
   // `hold` only: the last URL whose picture finished loading here.
   const [shown, setShown] = useState<string | null>(null);
   const current = candidates.find((u) => !failed.has(u));
+  // Every stored address failed: a dead file, not a missing one (a row with no
+  // address asks nothing). `repairCover` asks once per guid, never offline.
+  const netDead = net.length > 0 && net.every((u) => failed.has(u));
+  useEffect(() => {
+    if (repairGuid && netDead) repairCover(repairGuid);
+  }, [repairGuid, netDead]);
   // `hold` only: the URL current at the LATEST render. A decode that finishes
   // after the track changed back must not take the box (see `onLoad` below).
   const latest = useRef<string | undefined>(undefined);
@@ -315,7 +338,7 @@ function PodcastCoverImpl({
  * inputs had not changed.
  *
  * `image`, `artwork`, `localSrc`, `title`, `seed`, `className`, `w`, `fit`,
- * `lowPriority`, `preferOriginal` and `hold` are all strings, numbers or booleans, so the default shallow
+ * `lowPriority`, `preferOriginal`, `hold` and `repairGuid` are all strings, numbers or booleans, so the default shallow
  * comparison is exactly right here — there is no object or callback prop for a
  * caller to hand over a fresh reference of by accident, which is the usual way a
  * `memo` becomes decoration. A new prop has to keep that true.

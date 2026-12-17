@@ -74,6 +74,7 @@ const LISTED_READS = [
   [HEADER, "feedUrl: podcast.url ?? '',", 1, 'a playlist page request'],
   [HEADER, 'if (!episodes.length && isPlaylistMedium(d.podcast) && d.podcast.url) {', 1, 'the first playlist page load'],
   [HEADER, 'const p = await loadPlaylistPage({ feedUrl: d.podcast.url });', 1, 'the first playlist page load'],
+  [HEADER, '{data.podcast.isPreview && (isNostrPlaylistRef(data.podcast.url) ? (', 1, 'the NOSTR ONLY stamp: a prefix test, nothing of the URL is rendered'],
   ['components/lists/moved-offer.tsx', 'const host = hostLabel(c.podcast.url);', 1, 'a moved feed: the HOST only'],
   ['components/lists/moved-offer.tsx', '{c.podcast.title} — {c.podcast.author} · {hostLabel(c.podcast.url)}', 1, 'a moved feed: the HOST only'],
   ['components/lists/moved-offer.tsx', 'aria-label={`Replace with ${c.podcast.title} on ${hostLabel(c.podcast.url)}`}', 1, 'a moved feed: the HOST only'],

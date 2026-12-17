@@ -390,11 +390,16 @@ if (section(6, 'Only the extension, enabled by a fallback BOOST, then WebLN pick
   t.ok('"Switch wallet" is offered', await clickButton('/switch wallet/i'));
   t.ok('the picker lists WebLN', await until(`[...(${TOP}?.querySelectorAll('button') ?? [])].some((b) => /webln/i.test(b.textContent ?? ''))`, 10000));
   await clickButton('/webln/i');
-  t.ok('the press shows the WebLN card again', await until(`/webln enabled for this site/i.test(${TOP}?.innerText ?? '')`, 10000), await why());
+  // The card names itself on one screen (main) or shows its balance there
+  // (ui-batch's <RailBalance>, which keeps "enabled for this site" on settings).
+  t.ok('the press shows the WebLN card again', await until(`/webln enabled for this site/i.test(${TOP}?.innerText ?? '') || !!${TOP}?.querySelector('[data-card-part="main"]')`, 10000), await why());
   await closeDialogs();
   t.ok('the chip shows the WebLN balance', await until(`!!document.querySelector('[title="${WEBLN_CHIP}"]')`, 15000),
     await js(`[...document.querySelectorAll('[title*=" sats ("]')].map((e) => e.title).join(' | ')`));
-  t.equal('the press read the balance once', await settle(), 1);
+  const read = await settle();
+  // One read per surface at most, as in section 3: the header chip, and on
+  // ui-batch the wallet modal's own balance, which mounts with the card.
+  t.ok('the press read the balance (one read per surface at most)', read >= 1 && read <= 2, `asked ${read}`);
   t.equal('tab and window switches ask nothing more', await cycles(), 0);
 }
 

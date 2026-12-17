@@ -36,8 +36,8 @@
 // URL, and a genuinely repeated pair (that feed writes 1770 entries of which
 // 1217 are distinct). Real wire data carries the shapes nobody invents — a
 // UUID-gated item parser would look correct forever against synthetic vectors.
-import { parsePlaylistRemoteItems, parsePublisherMediums, channelSlice, MAX_PLAYLIST_REFS, parseItemEnclosure } from '../lib/feed-xml.ts';
-import { isPlaylistMedium, playsAsTracks, playlistCoverFallback, PLAYLIST_COVER_STYLE, filterPlaylistsByQuery, nearPlaylistsByQuery, matchPlaylistsByQuery, editDistanceWithin, rankPlaylistsFirst, rankPublishersFirst, piRecordIsBlank, mergeRssOverPi, payableValue, feedItemValue, feedEnclosure, valueNotRead, boostGate, withoutStoredValue, carriesV4V, PLAYLIST_MEDIUMS, SEARCH_TYPES, parseSearchType, matchesSearchType, mergeSearchLanes, curatedNotListed, feedUrlKey, piConfirmedMisses, readsEpisodeDocs, readsTranscript, transcriptWord, feedUrlsMatchBarWhitespace, countRequestUrls, countBatches, readTrackCounts, PLAYLIST_COUNT_MAX } from '../lib/util.ts';
+import { parsePlaylistRemoteItems, parsePublisherMediums, channelSlice, MAX_PLAYLIST_REFS, parseItemEnclosure, parseFeedMakers } from '../lib/feed-xml.ts';
+import { isPlaylistMedium, playsAsTracks, playlistCoverFallback, PLAYLIST_COVER_STYLE, filterPlaylistsByQuery, nearPlaylistsByQuery, matchPlaylistsByQuery, editDistanceWithin, rankPlaylistsFirst, rankPublishersFirst, piRecordIsBlank, mergeRssOverPi, payableValue, feedItemValue, feedEnclosure, valueNotRead, boostGate, withoutStoredValue, carriesV4V, PLAYLIST_MEDIUMS, SEARCH_TYPES, parseSearchType, matchesSearchType, mergeSearchLanes, curatedNotListed, feedUrlKey, piConfirmedMisses, readsEpisodeDocs, readsTranscript, transcriptWord, feedUrlsMatchBarWhitespace, countRequestUrls, countBatches, readTrackCounts, readPlaylistMakers, PLAYLIST_COUNT_MAX } from '../lib/util.ts';
 import { readFileSync } from 'node:fs';
 import { replayVectors } from './replay-vectors.mjs';
 
@@ -1954,6 +1954,39 @@ console.log('\nA track reads its own transcript: its lyrics (Chad, 2026-11-26)')
   const takes = sent.every((b) => JSON.stringify(countRequestUrls(b)) === JSON.stringify(b));
   if (takes && sent.length === 3) ok('every batch the page sends, the route accepts unchanged (63 rows, 3 batches)');
   else fail(`a batch the page sends is refused or changed by the route: ${JSON.stringify(sent.map((b) => b.length))}`);
+}
+
+// ── "Your music playlists" lists a curated feed that names YOUR key ───────────
+//
+// Chad, 2026-12-14: the Nate Johnivan playlist was made by a script in
+// chadf-musicl-playlists, not in this maker, so "Your music playlists" (which
+// reads the store by owner) never showed it. The feed now carries
+// <podcast:txt purpose="npub">, and /api/playlist-counts returns each feed's
+// maker keys. `parseFeedMakers` reads the claim; `readPlaylistMakers` is what the
+// page keeps of the answer. A <podcast:person npub> is a participant (an artist),
+// never the maker: a playlist that features somebody is not theirs.
+{
+  console.log('\n"Your music playlists": the maker a curated feed names');
+  // FROM THE WIRE: Chad's npub as the Nate feed writes it (chadf-musicl-playlists #24).
+  const CHAD_NPUB = 'npub177fz5zkm87jdmf0we2nz7mm7uc2e7l64uzqrv6rvdrsg8qkrg7yqx0aaq7';
+  const CHAD_HEX = 'f7922a0adb3fa4dda5eecaa62f6f7ee6159f7f55e08036686c68e08382c34788';
+  const NATE = 'https://raw.githubusercontent.com/ChadFarrow/chadf-musicl-playlists/refs/heads/main/docs/nate-johnivan-playlist.xml';
+  const ARTIST = 'npub19jk28ettkq82g8t0q00lrypcv2ycvnjq2nvwl3gzssykgar5yg8qf2y26y'; // a key made for this check
+  const chan = (inner) => `<channel><podcast:medium>musicL</podcast:medium>${inner}<podcast:remoteItem feedGuid="a" itemGuid="b"/></channel>`;
+  const same = (label, got, want) => (JSON.stringify(got) === JSON.stringify(want) ? ok(label) : fail(`${label}\n          got  ${JSON.stringify(got)}\n          want ${JSON.stringify(want)}`));
+  const hex = parseFeedMakers(chan(`<podcast:txt purpose="npub">${CHAD_NPUB}</podcast:txt>`));
+  same('the Nate feed\'s txt npub is its maker, as hex', hex, [CHAD_HEX]);
+  same('purpose="nostr" is the other spelling', parseFeedMakers(chan(`<podcast:txt purpose="nostr">${CHAD_NPUB}</podcast:txt>`)), [CHAD_HEX]);
+  same('a podcast:person npub is NOT a maker', parseFeedMakers(chan(`<podcast:person npub="${ARTIST}">Artist</podcast:person>`)), undefined);
+  same('an episode marker is not a maker', parseFeedMakers(chan('<podcast:txt purpose="episode">Death by Lions - OMG</podcast:txt>')), undefined);
+  same('a truncated npub names nobody', parseFeedMakers(chan(`<podcast:txt purpose="npub">${CHAD_NPUB.slice(0, 40)}</podcast:txt>`)), undefined);
+  same('the same key twice is one maker', parseFeedMakers(chan(`<podcast:txt purpose="npub">${CHAD_NPUB}</podcast:txt><podcast:txt purpose="nostr">${CHAD_NPUB}</podcast:txt>`)), [CHAD_HEX]);
+  same('the page keeps a maker it asked about', readPlaylistMakers({ makers: { [NATE]: [CHAD_HEX] } }, [NATE]), { [NATE]: [CHAD_HEX] });
+  same('the page drops a feed it did not ask about', readPlaylistMakers({ makers: { [NATE]: [CHAD_HEX] } }, []), {});
+  same('the page drops a key that is not 64 lower-case hex (an npub, upper case)', readPlaylistMakers({ makers: { [NATE]: [CHAD_NPUB, CHAD_HEX.toUpperCase(), 42] } }, [NATE]), {});
+  same('the page keeps at most four keys a feed', readPlaylistMakers({ makers: { [NATE]: ['1', '2', '3', '4', '5'].map((d) => d.repeat(64)) } }, [NATE])[NATE].length, 4);
+  same('an answer with no makers keeps nothing (an older deploy of the route)', readPlaylistMakers({ counts: { [NATE]: 160 } }, [NATE]), {});
+  same('an empty body keeps nothing', readPlaylistMakers(null, [NATE]), {});
 }
 
 if (failures) {
