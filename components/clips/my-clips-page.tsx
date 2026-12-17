@@ -128,7 +128,7 @@ export function MyClipsPage() {
                     checked={!!c.hideName}
                     disabled={busy === c.id}
                     onChange={() => void toggleName(c)}
-                    aria-label={`Hide my name on ${clipDisplayTitle(c)}`}
+                    aria-label={`Hide name: ${clipDisplayTitle(c)}`}
                     data-my-clip-hide-name
                   />
                   <span aria-hidden="true">Hide name</span>
