@@ -742,6 +742,27 @@ function personNpubs(xml: string): FeedNpub[] {
 }
 
 /**
+ * The pubkeys (hex) a playlist feed names as its MAKER: `<podcast:txt
+ * purpose="npub|nostr">` only, never `<podcast:person>`.
+ *
+ * `/playlists` lists a curated feed that names the signed-in key under "Your
+ * music playlists" (Chad, 2026-12-14: the Nate Johnivan playlist, made by a
+ * script in chadf-musicl-playlists, is his). The txt tag is the feed's claim
+ * about ITSELF, and BMB's own playlist feeds write it for their maker
+ * (`lib/community/feed-doc.ts`). A `<podcast:person>` names a participant (an
+ * artist, a guest), and a playlist that FEATURES somebody is not theirs.
+ */
+export function parseFeedMakers(xml: string): string[] | undefined {
+  const out: string[] = [];
+  for (const n of txtNpubs(xml)) {
+    if (out.includes(n.pubkey)) continue;
+    out.push(n.pubkey);
+    if (out.length >= MAX_FEED_NPUBS) break;
+  }
+  return out.length ? out : undefined;
+}
+
+/**
  * Every Nostr identity this slice of feed declares, from both conventions,
  * deduped by pubkey and capped.
  *

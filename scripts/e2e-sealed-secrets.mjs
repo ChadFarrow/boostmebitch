@@ -205,12 +205,18 @@ async function openPickerNwc() {
 }
 /** The screen with Disconnect: the card itself, or (in the two-screen card on
  *  ui-batch) its Wallet settings row. */
-async function openDisconnectScreen() {
+const discShown = `[...(${TOP}?.querySelectorAll('button') ?? [])].some((b) => /^\\s*Disconnect\\s*$/.test(b.textContent ?? '') && b.getClientRects().length > 0)`;
+/** Open the connected card on its FIRST screen: the only screen of main's
+ *  one-screen card, the balance-and-warnings screen of ui-batch's two-screen
+ *  one (where the Disconnect screen hides it). */
+async function openWalletCard() {
   await js(`document.querySelector('button[aria-label="Manage Lightning wallet"]').click(), 1`);
-  const disc = `[...(${TOP}?.querySelectorAll('button') ?? [])].some((b) => /^\\s*Disconnect\\s*$/.test(b.textContent ?? '') && b.getClientRects().length > 0)`;
-  await until(`${disc} || !!${TOP}?.querySelector('[data-wallet-row="settings"]')`, 10000);
-  if (!(await js(disc))) await press('[data-wallet-row="settings"]');
-  return until(disc, 8000);
+  return until(`${discShown} || !!${TOP}?.querySelector('[data-wallet-row="settings"]')`, 10000);
+}
+async function openDisconnectScreen() {
+  await openWalletCard();
+  if (!(await js(discShown))) await press('[data-wallet-row="settings"]');
+  return until(discShown, 8000);
 }
 /** Layout and touch targets of the top dialog at the current viewport. */
 const layout = () => js(`JSON.stringify((() => {
@@ -465,7 +471,7 @@ await openPickerNwc();
 await pasteConnection(A.uri);
 t.ok('the connection works for this page', await until(`document.querySelectorAll('[role="dialog"]').length === 0`, 20000) && await connected());
 t.equal('nothing in the clear', leaks(await plainStorage(), A), []);
-t.ok('the card says a reload needs a new paste', await openDisconnectScreen() && await js(`/paste this URI again after a reload/.test(${TOP}.innerText)`));
+t.ok('the card says a reload needs a new paste', await openWalletCard() && await until(`/paste this URI again after a reload/.test(${TOP}.innerText)`, 5000));
 await load('/');
 await wait(5000);
 t.equal('after a reload no wallet is left that cannot pay', [await js(`localStorage.getItem('bmb:nwc_id')`), await js(`!!document.querySelector('button[aria-label="Manage Lightning wallet"]')`)], [null, false]);
