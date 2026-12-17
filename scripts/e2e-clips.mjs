@@ -13,8 +13,10 @@
 //   2. A tap on START or END sets it to the time playing now; no ±1s in the boxes (the
 //      sheet's −1 skip, then a tap, fine-tunes); the length
 //      follows. Every control of the sheet is at least 44 x 44; no sideways scroll.
-//   3. A clip over 5 minutes and an nsec in the title are refused on the page, with
-//      words, before any request.
+//   3. A clip over 5 minutes, NO TITLE (empty or spaces only; Chad, 2026-12-16: "for clips
+//      in alpha require a title"), a title over 100 characters and an nsec in the title are
+//      refused on the page, with words, before any request. The title rule is quiet until
+//      the first SAVE; that SAVE focuses the field and marks it aria-invalid.
 //   4. ▶ beside END plays the last 3 seconds and the player PAUSES at END, and the
 //      clip's playback writes no resume place.
 //   5. Cancel with changes asks first: Keep editing keeps the sheet, Discard closes it.
@@ -218,9 +220,32 @@ await seekSheet(1100);
 await tap(q('[data-clip-set=end]'));
 await wait(200);
 t.ok('a clip over 5 minutes says so', /5 minutes|shorter/i.test(await text('[data-clip-problems]')), await text('[data-clip-problems]'));
+t.ok('...and says nothing of the title before SAVE', !/title/i.test(await text('[data-clip-problems]')), await text('[data-clip-problems]'));
+t.ok('the title field says it is required', await js(`${q('[data-clip-title]')}.placeholder === 'Clip title (required)' && ${q('[data-clip-title]')}.getAttribute('aria-required') === 'true'`));
 await seekSheet(720);
 await tap(q('[data-clip-set=end]'));
 await wait(200);
+t.ok('good times and no title: no line before SAVE', await js(`!document.querySelector('[data-clip-problems]')`), await text('[data-clip-problems]'));
+const setTitle = (v) => js(`(() => { const i = ${q('[data-clip-title]')}; Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, ${JSON.stringify(v)}); i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+await js(`document.activeElement?.blur?.()`);
+await tap(q('[data-clip-save]'));
+await wait(400);
+await shot('clip-sheet-no-title');
+t.ok('SAVE with no title says "Give the clip a title."', /Give the clip a title\./.test(await text('[data-clip-problems]')), await text('[data-clip-problems]'));
+t.ok('...the title field has the focus and is aria-invalid', await js(`document.activeElement === ${q('[data-clip-title]')} && ${q('[data-clip-title]')}.getAttribute('aria-invalid') === 'true'`));
+t.equal('...and no request left', await js('window.__clipPosts'), 0);
+t.ok('...and no "Do you have Nostr?" question', await js(`!document.querySelector('[data-start-guest]')`));
+await setTitle('    ');
+await wait(150);
+await tap(q('[data-clip-save]'));
+await wait(300);
+t.ok('a title of spaces only is refused the same way', /Give the clip a title\./.test(await text('[data-clip-problems]')), await text('[data-clip-problems]'));
+t.equal('...and no request left', await js('window.__clipPosts'), 0);
+await setTitle('x'.repeat(110));
+await wait(150);
+t.ok('a 110-character title says the cap', /at most 100 characters/.test(await text('[data-clip-problems]')), await text('[data-clip-problems]'));
+t.ok('...and no longer asks for a title', !/Give the clip a title/.test(await text('[data-clip-problems]')), await text('[data-clip-problems]'));
+t.ok('...and the sheet does not scroll sideways', await js(`(() => { const s = ${q('[data-clip-sheet]')}; return s.scrollWidth <= s.clientWidth && document.documentElement.scrollWidth <= document.documentElement.clientWidth; })()`));
 await js(`(() => { const i = ${q('[data-clip-title]')}; const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
   set.call(i, 'nsec1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq'); i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
 await wait(200);

@@ -22,6 +22,10 @@ const BANNED = () => NextResponse.json({ error: 'This account cannot save clips.
  *  line in `error`, no `problems`: a tab that old has no line for 'link-gone' and shows nothing for
  *  it, but it shows the `error` of a 403 or 410 as it is (clipErrorLine). */
 const LINK_GONE = () => NextResponse.json({ error: clipProblemLine('link-gone') }, { status: 410 });
+/** A save with no title (Chad, 2026-12-16: "for clips in alpha require a title"). 403 with the
+ *  line in `error` and no `problems`, as LINK_GONE: a tab opened before the rule has no line for
+ *  'title-empty' and would show a blank error, but it shows a 403's `error` as it is. */
+const TITLE_NEEDED = () => NextResponse.json({ error: clipProblemLine('title-empty') }, { status: 403 });
 
 /**
  * `?item=<item guid>` or `?feed=<feed guid>`: the public clips, newest first.
@@ -100,6 +104,7 @@ export async function POST(req: Request) {
     // A secret key in the title or name is refused here, before anything is stored.
     const v = validateClipDraft(raw.draft, textHoldsSecret);
     if (!v.ok && v.problems.includes('link-gone')) return LINK_GONE();
+    if (!v.ok && v.problems.includes('title-empty')) return TITLE_NEEDED();
     if (!v.ok) return NextResponse.json({ error: 'not saved', problems: v.problems }, { status: 400 });
     // After the cheap checks, so a malformed draft never costs a Podcast Index call.
     const d = await asIndexed(raw.draft, v.draft);
