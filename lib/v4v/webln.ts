@@ -201,8 +201,17 @@ export function weblnDisable(): void {
  * handle 'msat' / 'btc' defensively because the spec leaves the unit free
  * and not every provider sets it consistently.
  */
+/**
+ * The page may read the WebLN balance now: enabled in this page load and
+ * picked with reads allowed. Also what decides whether a CACHED WebLN number
+ * may show: after a reload none shows until the first payment or pick press.
+ */
+export function weblnMayReadBalance(): boolean {
+  return weblnEnabled && storage.weblnPick.get() === 'balance';
+}
+
 export function weblnGetBalance(): Promise<number | null> {
-  if (!weblnEnabled || storage.weblnPick.get() !== 'balance') return Promise.resolve(null);
+  if (!weblnMayReadBalance()) return Promise.resolve(null);
   if (!balanceRead) {
     balanceRead = readBalance(pickGen).finally(() => { balanceRead = null; });
   }

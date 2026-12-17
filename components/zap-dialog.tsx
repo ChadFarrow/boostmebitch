@@ -26,6 +26,8 @@ import { useApp } from '@/lib/store';
 import { fireZapBolt, playBoostSound, preloadZapBolt, primeBoostSound } from '@/lib/format';
 import { getErrorMessage } from '@/lib/util';
 import { usePayArm, PAY_ARM_MS } from '@/lib/use-pay-arm';
+import { pickRail } from '@/lib/v4v/boost';
+import { useWalletChange } from '@/lib/use-wallet-change';
 
 type ZapState = 'idle' | 'busy' | 'done' | 'error';
 
@@ -86,6 +88,15 @@ export function ZapDialog({
   // portal that does the escaping.
 
   const canZap = !!(recipient.lud16 || recipient.lud06);
+  // The wallet that will pay, as `sendZap` will pick it. None: the person has
+  // not picked one (a present WebLN extension is no wallet until they do, Chad
+  // 2026-12-17), so Send stays off and the boost modal's button opens the
+  // wallet modal instead of a Send that can only fail. Re-read on every wallet
+  // change, so a wallet connected over this dialog turns Send on.
+  const setWalletOpen = useApp((s) => s.setWalletOpen);
+  const [, setWalletTick] = useState(0);
+  useWalletChange(() => setWalletTick((t) => t + 1), { railPref: true });
+  const noWallet = pickRail() === null;
   // The tap guard (lib/use-pay-arm.ts): Send is off for 0.7 s after it first
   // shows. This dialog opens payable (the saved zap default, else 100), and
   // its Send is where the opener's finger may still be. Counted from Send's
@@ -210,9 +221,19 @@ export function ZapDialog({
             {amount < MIN_BOOST_SATS && (
               <p className="text-[11px] text-muted mb-2">minimum {MIN_BOOST_SATS} sats</p>
             )}
+            {noWallet && state !== 'done' && (
+              <button
+                type="button"
+                onClick={() => setWalletOpen(true)}
+                className="btn-mini w-full justify-center mb-2 border-nostr/60 text-nostr hover:border-nostr hover:text-nostr"
+                data-zap-no-wallet
+              >
+                ⚡ NO WALLET — CONNECT ONE
+              </button>
+            )}
             <button
               onClick={onZap}
-              disabled={!sendArm.armed || state === 'busy' || state === 'done' || unanswered || amount < MIN_BOOST_SATS}
+              disabled={!sendArm.armed || noWallet || state === 'busy' || state === 'done' || unanswered || amount < MIN_BOOST_SATS}
               className="btn-bolt w-full"
               data-zap-done={state === 'done' ? '' : undefined}
             >

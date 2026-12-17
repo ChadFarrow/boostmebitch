@@ -6,7 +6,7 @@ import { useState, useSyncExternalStore } from 'react';
 import { ModalShell } from './modal-shell';
 import { hasNwc } from '@/lib/v4v/nwc-state';
 import { hasSpark, sparkAvailable, sparkLastFailure, subscribeSparkFailure } from '@/lib/v4v/spark';
-import { hasWebln, isWeblnEnabled, weblnEnable, weblnPicked } from '@/lib/v4v/webln';
+import { hasWebln, isWeblnChosen, weblnEnable, weblnPicked } from '@/lib/v4v/webln';
 import { clearOtherWallets } from '@/lib/v4v/wallets';
 import { recordLastRail } from '@/lib/nostr';
 import { useApp } from '@/lib/store';
@@ -68,20 +68,20 @@ function firstView(): WalletView {
 }
 
 function railConnected(rail: Rail): boolean {
-  return rail === 'nwc' ? hasNwc() : rail === 'spark' ? hasSpark() : isWeblnEnabled();
+  return rail === 'nwc' ? hasNwc() : rail === 'spark' ? hasSpark() : isWeblnChosen();
 }
 
-// Mirrors pickRail() (rail pref first, then NWC > Spark > WebLN priority),
-// which gates a `webln` pref on isWeblnEnabled too (`railWhenUnnamed`,
-// lib/util.ts): "active" means enabled in this page load, not merely that the
-// extension exists. The one difference is pickRail()'s last fallback, which
-// pays from a present-but-not-enabled extension when it is the only wallet.
+// Mirrors pickRail() exactly (rail pref first, then NWC > Spark > WebLN
+// priority, `railWhenUnnamed`, lib/util.ts): WebLN is "connected" only when
+// the person picked it on this device (`isWeblnChosen()`), never because the
+// extension exists. The pick outlives a reload; `enable()` waits for a press
+// or the first payment.
 function getActiveRail(): Rail | null {
   const pref = storage.railPref.get();
   if (pref && railConnected(pref)) return pref;
   if (hasNwc()) return 'nwc';
   if (hasSpark()) return 'spark';
-  if (isWeblnEnabled()) return 'webln';
+  if (isWeblnChosen()) return 'webln';
   return null;
 }
 
