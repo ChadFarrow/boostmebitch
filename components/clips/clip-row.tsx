@@ -87,7 +87,7 @@ export function ClipRow({
       <div className="flex items-center gap-3">
         <button
           type="button"
-          className="btn-ghost min-h-11 min-w-11 shrink-0"
+          className="btn-ghost min-h-11 w-11 px-0 shrink-0"
           aria-label={`Play clip ${title}`}
           aria-pressed={on}
           aria-busy={state === 'busy'}

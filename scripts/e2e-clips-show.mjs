@@ -161,6 +161,8 @@ await tap(q(`[data-show-clips] [data-clip-row-play="${newest}"]`));
 t.ok('it plays from START', await until(`(() => { const a = document.querySelector('audio'); return a && !a.paused && a.currentTime >= ${newestStart - 0.5} && a.currentTime < ${newestStart + 6}; })()`, 30000),
   JSON.stringify(await audio()));
 t.ok('...the row says ❚❚ (aria-pressed)', await until(`${q(`[data-clip-row-play="${newest}"]`)}?.getAttribute('aria-pressed') === 'true'`, 5000));
+const pausedSize = await size(q(`[data-clip-row-play="${newest}"]`));
+t.ok('...and ❚❚ is as wide as ▶ (the row does not shift)', pausedSize && playSize && pausedSize[0] === playSize[0], JSON.stringify([playSize, pausedSize]));
 t.ok('...and it pauses at END', await until(`(() => { const a = document.querySelector('audio'); return a && a.paused && a.currentTime >= ${newestStart + 7.5} && a.currentTime < ${newestStart + 9.6}; })()`, 20000),
   JSON.stringify(await audio()));
 
