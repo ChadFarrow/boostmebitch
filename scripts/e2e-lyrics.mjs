@@ -251,8 +251,8 @@ await playAndExpand(`${APP}/?podcast=${ALBUM}`, 'MoeFactz', 'MoeFactz');
   const shown = await until(async () => (await panel()).tabs?.includes('Lyrics'), 20000);
   const p = await panel();
   t.ok('a tab named "Lyrics" (not "Transcript")', !!shown && !p.tabs.includes('Transcript'), JSON.stringify(p.tabs));
-  t.equal('ONE strip in the tracks area: TRACKS (19) · ABOUT · LYRICS', JSON.stringify({ n: p.tablists, tabs: p.trackTabs }), JSON.stringify({ n: 1, tabs: ['Tracks (19)', 'About', 'Lyrics'] }));
-  t.equal('it opens on the track list', p.selected, 'Tracks (19)');
+  t.equal('ONE strip in the tracks area: TRACKS (19) · ABOUT · LYRICS', JSON.stringify({ n: p.tablists, tabs: p.trackTabs }), JSON.stringify({ n: 1, tabs: ['Tracks 19', 'About', 'Lyrics'] }));
+  t.equal('it opens on the track list', p.selected, 'Tracks 19');
   t.ok('the list shows, on the playing row', !!p.playingRow?.inView && p.playingRow.index === 0, JSON.stringify(p.playingRow));
   listTopWithLyrics = p.listTop;
   await press(`${FS_SELECTOR} [role=tab]`, /^Lyrics$/);
@@ -276,7 +276,7 @@ await playAndExpand(`${APP}/?podcast=${ALBUM}`, 'Incogneetus', 'Incogneetus');
   await wait(4000);
   const p = await panel();
   t.ok('no "Lyrics" tab, label or loading line anywhere in the player', !p.anyLyricsWord && !p.tabs.includes('Lyrics') && !p.labels.length, JSON.stringify(p));
-  t.equal('the strip is TRACKS (19) · ABOUT', JSON.stringify(p.trackTabs), JSON.stringify(['Tracks (19)', 'About']));
+  t.equal('the strip is TRACKS (19) · ABOUT', JSON.stringify(p.trackTabs), JSON.stringify(['Tracks 19', 'About']));
   // The strip shows even with one tab, so a song with lyrics and one without
   // put the list at the same height (`showTabs` in <EpisodeInfoPanel>).
   t.ok('the list sits where it sat for a track with lyrics', p.listTop != null && p.listTop === listTopWithLyrics, JSON.stringify({ now: p.listTop, withLyrics: listTopWithLyrics }));
@@ -410,7 +410,7 @@ await playAndExpand(`${APP}/?podcast=${ALBUM}`, 'Check Your Pockets', 'Check You
   await press(`${FS_SELECTOR} [role=tab]`, /^Lyrics$/);
   await wait(600);
   t.equal('LYRICS shows', (await panel()).selected, 'Lyrics');
-  await press(`${FS_SELECTOR} [role=tab]`, /^Tracks \(19\)$/);
+  await press(`${FS_SELECTOR} [role=tab]`, /^Tracks 19$/);
   await wait(600);
   const back = await panel();
   t.ok('back on TRACKS, row 16 is in view again', !!back.playingRow?.inView && back.playingRow.index === 15 && back.playingRow.scrollTop > 0, JSON.stringify(back.playingRow));
@@ -421,17 +421,17 @@ await playAndExpand(`${APP}/?podcast=${ALBUM}`, 'Boostagrams', 'Boostagrams');
   const onTitle = (title) => until(() => js(`document.querySelector(${JSON.stringify(FS_SELECTOR)})?.querySelector('h1')?.textContent.trim() === ${JSON.stringify(title)}`), 20000);
   await until(async () => (await panel()).tabs?.includes('Lyrics'), 20000);
   const withLyrics = await panel();
-  t.equal('Boostagrams (no notes): the strip is TRACKS (19) · LYRICS', JSON.stringify(withLyrics.trackTabs), JSON.stringify(['Tracks (19)', 'Lyrics']));
+  t.equal('Boostagrams (no notes): the strip is TRACKS (19) · LYRICS', JSON.stringify(withLyrics.trackTabs), JSON.stringify(['Tracks 19', 'Lyrics']));
   await press(`${FS_SELECTOR} [role=tab]`, /^Lyrics$/);
   await wait(600);
   t.equal('Boostagrams: LYRICS picked', (await panel()).selected, 'Lyrics');
   t.ok('⏭ to "How Bout You?"', await next() && !!(await onTitle('How Bout You?')), '');
   await wait(3000);
   const none = await panel();
-  t.ok('a song with no lyrics shows TRACKS, and no Lyrics tab', none.selected === 'Tracks (19)' && !none.tabs.includes('Lyrics'), JSON.stringify(none));
+  t.ok('a song with no lyrics shows TRACKS, and no Lyrics tab', none.selected === 'Tracks 19' && !none.tabs.includes('Lyrics'), JSON.stringify(none));
   // No notes and no lyrics: TRACKS is the only tab, and its strip still shows,
   // so the list does not move up 36px under the listener on this song.
-  t.ok('…with TRACKS alone the strip stays and the list does not move', JSON.stringify(none.trackTabs) === JSON.stringify(['Tracks (19)']) && none.listTop != null && none.listTop === withLyrics.listTop, JSON.stringify({ tabs: none.trackTabs, now: none.listTop, before: withLyrics.listTop }));
+  t.ok('…with TRACKS alone the strip stays and the list does not move', JSON.stringify(none.trackTabs) === JSON.stringify(['Tracks 19']) && none.listTop != null && none.listTop === withLyrics.listTop, JSON.stringify({ tabs: none.trackTabs, now: none.listTop, before: withLyrics.listTop }));
   t.ok('⏭ to "To be in Nashville"', await next() && !!(await onTitle('To be in Nashville')), '');
   const kept = await until(async () => { const p = await panel(); return p.selected === 'Lyrics' ? p : null; }, 20000);
   t.ok('the next song with lyrics opens on LYRICS again: the pick is kept', !!kept && kept.rows > 5, JSON.stringify(kept ?? await panel()));

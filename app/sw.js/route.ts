@@ -41,7 +41,17 @@ const OFFLINE_HTML = '<!doctype html><meta charset=utf-8>'
   + '<p>No connection, and this page was not saved.</p>';
 
 self.addEventListener('install', (event) => {
-  // TWO documents are precached, and no more.
+  // NINE documents are precached, and no more: '/', '/downloads',
+  // '/favorites', since the Saved pages (2026-12-08) '/music', '/podcasts',
+  // '/music/saved' and '/podcasts/saved', and since the tab detail routes
+  // (UI review finding 1, 2026-12-08) '/music/view' and '/podcasts/view'
+  // (the reasons are below).
+  //
+  // Each one is the SAME for every visitor, and must stay so: nothing under
+  // app/ reads a cookie or a request header for its HTML. A page that ever put
+  // per-user data in its server HTML would have that data kept here, in a cache
+  // every later visitor on the device is served offline — so a precached path
+  // stays a page whose HTML is the shell only.
   //
   // Everything else still fills from real traffic. This exists because the
   // FIRST load of a page is fetched BEFORE this worker controls it, so it never
@@ -66,8 +76,33 @@ self.addEventListener('install', (event) => {
     // Reported from an iPhone: the tab did not open in airplane mode and was
     // fine on wifi. It does not reproduce in headless Chrome, which prefetches
     // every dock <Link> on the first load and so always has what the tap needs.
+    //
+    // '/favorites' is here since layout E (2026-12-05) for the same reason one
+    // step removed. Downloads left the dock: the Library tab pointed at
+    // /favorites, and offline at /downloads (then libraryHref, lib/tabs.ts) — but
+    // offline means navigator.onLine === false, which a captive portal or
+    // Wi-Fi with no route out never says. Then the tap goes to /favorites, and
+    // without its own document it lands on the home shell, where the Library
+    // switch that leads to Downloaded does not exist. With it, Downloaded is one
+    // more tap.
+    //
+    // '/music/saved' and '/podcasts/saved' since the Library tab went (mockup B,
+    // 2026-12-08): offline, the Music and Podcasts tabs open them (tabHref),
+    // and their DOWNLOADED sections play from the device. '/music' and
+    // '/podcasts' for the captive-portal reason above: navigator.onLine says
+    // true, the tap goes to the tab's first page, and its own document carries
+    // the switch whose Saved is one more tap.
+    //
+    // '/music/view' and '/podcasts/view' since a show opened from a Music or a
+    // Podcasts page opens there (detailPathFor, lib/tabs.ts). Offline, a reload
+    // of a show, or a link to one, loads that route as a document: without its
+    // own document it landed on the home shell, hero and search above the show
+    // and Home lit. The bare path is the same shell for every visitor, and the
+    // page reads its ?album= or ?podcast= in the browser (the path step below).
+    // A TAP on a list is not served from here: the hand-off is a router push
+    // that the router's prefetch carries (useListHandoff, docs/ui.md).
     const staticCache = await caches.open(STATIC);
-    for (const path of ['/', '/downloads']) {
+    for (const path of ['/', '/downloads', '/favorites', '/music', '/podcasts', '/music/saved', '/podcasts/saved', '/music/view', '/podcasts/view']) {
       try {
         const res = await fetch(path);
         if (!res.ok) continue;
@@ -101,6 +136,21 @@ self.addEventListener('activate', (event) => {
         .filter((n) => n.startsWith('bmb-sw-') && !MINE.includes(n))
         .map((n) => caches.delete(n)),
     );
+    // NAVIGATION PRELOAD: the browser starts a document's request at once,
+    // in parallel with booting this worker, and hands it over as
+    // event.preloadResponse. Without it a launch of the installed app waited
+    // for the worker to start before the request even left. Absent in an older
+    // browser, and then the fetch below simply asks the network itself.
+    //
+    // It is a setting of the REGISTRATION, not of this file: it stays on in
+    // every installed copy after a later worker stops using preloadResponse,
+    // and then every navigation is fetched twice. A worker that drops the
+    // preload must call navigationPreload.disable() here instead.
+    try {
+      if (self.registration.navigationPreload) await self.registration.navigationPreload.enable();
+    } catch (e) {
+      // Never fail an activation on an optimisation.
+    }
     await self.clients.claim();
   })());
 });
@@ -118,7 +168,17 @@ function cacheable(request, url) {
   return true;
 }
 
-async function putIfOk(cacheName, request, response) {
+// The cache write runs BESIDE the response, never before it. Awaiting it made
+// the page wait until Cache.put had read the whole body of a copy, which
+// costs the stream: an image or a chunk reached the page only once it was
+// complete. waitUntil keeps the worker alive until the write ends.
+//
+// The tests and the copy are taken HERE, synchronously, before the response is
+// handed to the page: once the page reads the body a clone throws, and the
+// write's catch would swallow it, so nothing would be cached again and nothing
+// would say so. Only a response that will be written is cloned: an unread
+// copy holds the whole body in memory.
+function keep(event, cacheName, request, response) {
   // A cached 404 or 502 outlives the outage that produced it. An opaque or
   // cross-origin response cannot be read back usefully either.
   if (!response || !response.ok || response.type !== 'basic') return;
@@ -127,13 +187,23 @@ async function putIfOk(cacheName, request, response) {
   // asks with a Range header, the boost sound included. A partial body is not
   // the resource anyway.
   if (response.status === 206 || request.headers.has('range')) return;
-  // THE CACHE WRITE MUST NEVER FAIL THE RESPONSE. The caller awaits this before
-  // returning a response the network already delivered, so a throw here (a full
-  // quota once downloads have used it, a private-mode refusal) turned a good
-  // answer into a rejection: a chunk failed to load while online.
+  let copy;
+  try {
+    copy = response.clone();
+  } catch (e) {
+    return;
+  }
+  event.waitUntil(put(cacheName, request, copy));
+}
+
+async function put(cacheName, request, copy) {
+  // THE CACHE WRITE MUST NEVER FAIL THE RESPONSE. A throw here (a full quota
+  // once downloads have used it, a private-mode refusal) once turned a good
+  // answer into a rejection: a chunk failed to load while online. The write
+  // no longer sits in front of the response, and it still swallows its error.
   try {
     const cache = await caches.open(cacheName);
-    await cache.put(request, response.clone());
+    await cache.put(request, copy);
   } catch (e) {
     // Not caching is always a safe answer; failing the fetch is not.
   }
@@ -142,7 +212,26 @@ async function putIfOk(cacheName, request, response) {
 self.addEventListener('fetch', (event) => {
   const request = event.request;
   const url = new URL(request.url);
-  if (!cacheable(request, url)) return; // straight to the network, as before
+  if (!cacheable(request, url)) {
+    // A NAVIGATION is preloaded whatever its path (see activate), so one this
+    // worker leaves alone — a document under /api/, an image opened as a page —
+    // would be asked for twice: once by the preload, once by the browser.
+    // It takes the preload instead, and is still never cached. Like every
+    // navigation here it never rejects (below).
+    if (request.mode === 'navigate') {
+      event.respondWith((async () => {
+        try {
+          return (await event.preloadResponse) || await fetch(request);
+        } catch (err) {
+          return new Response(OFFLINE_HTML, {
+            status: 503,
+            headers: { 'Content-Type': 'text/html; charset=utf-8' },
+          });
+        }
+      })());
+    }
+    return; // everything else straight to the network, as before
+  }
 
   // /_next/static/* is CONTENT-HASHED, so a given URL's bytes never change and
   // a cached copy cannot go stale. Cache-first here is what makes the rule
@@ -152,7 +241,7 @@ self.addEventListener('fetch', (event) => {
       const hit = await caches.match(request);
       if (hit) return hit;
       const res = await fetch(request);
-      await putIfOk(STATIC, request, res);
+      keep(event, STATIC, request, res);
       return res;
     })());
     return;
@@ -164,8 +253,12 @@ self.addEventListener('fetch', (event) => {
   // online — which is the failure the old public/sw.js comment warned about.
   event.respondWith((async () => {
     try {
-      const res = await fetch(request);
-      await putIfOk(PAGES, request, res);
+      // A navigation takes the preload the browser already started (see
+      // activate). It rejects when the network does, which lands in the catch
+      // below like a failed fetch. undefined (no preload) asks the network.
+      const preloaded = request.mode === 'navigate' ? await event.preloadResponse : undefined;
+      const res = preloaded || await fetch(request);
+      keep(event, PAGES, request, res);
       return res;
     } catch (err) {
       const hit = await caches.match(request);
@@ -178,7 +271,16 @@ self.addEventListener('fetch', (event) => {
       // navigation that missed its exact URL falls back to the shell: the app
       // reads its own deep-link parameters off window.location on mount, so
       // '/?podcast=…' served the shell still lands where the reader meant.
+      //
+      // Before the shell, the same PATH with no query: a Saved page's ALL N
+      // link is '/music/saved?list=music&split=feeds', and its unknown-type
+      // line '/favorites?tab=~unknown'; neither matches the precached
+      // document exactly, and the home shell has neither page (code review of
+      // #852). Both pages read their query in the browser. By pathname, never with ignoreSearch: PAGES also
+      // holds RSC payloads ('?_rsc='), and one of those is not a document.
       if (request.mode === 'navigate') {
+        const page = url.search ? await caches.match(url.pathname) : undefined;
+        if (page) return page;
         const shell = await caches.match('/');
         if (shell) return shell;
         return new Response(OFFLINE_HTML, {
