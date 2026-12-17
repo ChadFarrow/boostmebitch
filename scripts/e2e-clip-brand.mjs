@@ -1,4 +1,4 @@
-// e2e for OPEN IN BOOST ME BITCH on a clip page (components/clips/clip-view.tsx,
+// e2e for "Open in Boost Me Bitch" on a clip page (components/clips/clip-view.tsx,
 // lib/clip-links.ts), in a real browser at 390 x 844 under CDP device emulation
 // (mobile: true), then at 1280 x 800. docs/ui.md, "Clips".
 //
@@ -19,11 +19,13 @@
 // NIP-98-signed POST with a throwaway key, and deleted at the end by that key.
 //
 // WHAT IT PINS (Buddy):
-//   1. At 390 x 844: one link reading "OPEN IN BOOST ME BITCH", its href exactly
+//   1. At 390 x 844: one link reading "Open in Boost Me Bitch", its href exactly
 //      https://www.boostmebitch.com/clip/<id>, no target (same tab), 44 high and at least
-//      24 wide, on its own line UNDER the button row (not in it: ⚡ ZAP stays the row's last
-//      button). No sideways scroll.
-//   2. At 1280 x 800: the same, the button row on one line.
+//      24 wide, FIRST in the quiet secondary row (`data-clip-secondary`, with the hearts)
+//      UNDER the button row, not in it (⚡ ZAP stays the row's last button; Chad, 2026-12-17:
+//      "keep them simple"). No sideways scroll.
+//   2. At 1280 x 800: the same but at least 24 high (a pointer screen), the button row on
+//      one line.
 // With `--bmb`: no `[data-clip-open-other]` once the row has drawn, at both widths.
 // On BOTH builds: the server-rendered `og:url` is https://www.boostmebuddy.com/clip/<id>, the
 // clip's public address (Chad's link rule), never the serving site's own origin.
@@ -138,6 +140,7 @@ const rowFacts = () => js(`(() => {
   const rowBottom = Math.max(...cells.map((c) => c.getBoundingClientRect().bottom));
   return { text: a.innerText.trim(), href: a.getAttribute('href'), target: a.getAttribute('target'),
     w: Math.round(r.width), h: Math.round(r.height), inRow: cells.includes(a), under: r.top >= rowBottom,
+    first: !!a.parentElement?.hasAttribute('data-clip-secondary') && a.parentElement.firstElementChild === a,
     left: Math.round(r.left) === Math.round(play.getBoundingClientRect().left),
     tops: [...new Set(cells.map((c) => Math.round(c.getBoundingClientRect().top)))],
     labels: cells.map((c) => c.innerText.trim()) };
@@ -159,11 +162,12 @@ for (const [name, metrics] of widths) {
   } else {
     const f = await rowFacts();
     t.ok('the OPEN IN link shows', !!f);
-    t.equal('...reading OPEN IN BOOST ME BITCH', f?.text, 'OPEN IN BOOST ME BITCH');
+    t.equal('...reading Open in Boost Me Bitch', f?.text, 'Open in Boost Me Bitch');
     t.equal('...to the same clip on the original site', f?.href, `${BITCH}/clip/${ID}`);
     t.equal('...in the same tab', f?.target, null);
-    t.ok('...44 high and at least 24 wide', f && f.h >= 44 && f.w >= 24, JSON.stringify(f));
-    t.ok('...on its own line under the button row, at its left edge', f && !f.inRow && f.under && f.left, JSON.stringify(f));
+    const minH = metrics.mobile ? 44 : 24;
+    t.ok(`...${minH} high and at least 24 wide`, f && f.h >= minH && f.w >= 24, JSON.stringify(f));
+    t.ok('...first in the secondary row, under the button row, at its left edge', f && !f.inRow && f.first && f.under && f.left, JSON.stringify(f));
     if (metrics.width >= 1280) t.equal('the button row is on one line', f?.tops.length, 1);
     console.log(`      row: ${JSON.stringify(f?.labels)}`);
   }

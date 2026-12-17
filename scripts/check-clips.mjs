@@ -4,7 +4,7 @@
 import {
   validateClipDraft, validateClipPatch, clipTimeProblems, clipTimeLabel, clipDisplayTitle,
   clipProblemLine, clipIdFrom, foldLine, CLIP_ID_RE, CLIP_MAX_SEC, CLIP_TITLE_MAX,
-  transcriptOfRange, cueEnd, makerCredit, clipZapShown,
+  cuesOfRange, cueEnd, makerCredit, clipZapShown,
 } from '../lib/community/clip-rules.ts';
 import { CLIPS_ON } from '../lib/clips-flag.ts';
 import { textHoldsSecret } from '../lib/nostr/npub-input.ts';
@@ -117,7 +117,8 @@ check('id skips bytes >= 252', clipIdFrom(new Uint8Array([252, 253, 254, 255, 0,
 check('too few usable bytes gives null', clipIdFrom(new Uint8Array([255, 255, 1])) === null);
 check('id rule refuses upper case and length', !CLIP_ID_RE.test('ABCDEFGHIJ') && !CLIP_ID_RE.test('abc'));
 
-// transcriptOfRange: the snapshot's words are the cues that OVERLAP the clip.
+// cuesOfRange: the clip page's lines are the cues that OVERLAP the clip, whole.
+const words = (cs) => cs.map((c) => c.text.trim()).join(' ');
 const cues = [
   { startTime: 0, endTime: 4, text: 'one' },
   { startTime: 4, text: ' two  words ' },      // no end: runs to the next start (9)
@@ -125,11 +126,14 @@ const cues = [
   { startTime: 20, text: 'four' },              // last, no end: 5 s
 ];
 check('cueEnd: own end, next start, else +5', cueEnd(cues, 0) === 4 && cueEnd(cues, 1) === 9 && cueEnd(cues, 3) === 25);
-check('range takes overlapping cues in order', transcriptOfRange(cues, 5, 10) === 'two words three');
-check('a cue that began before the clip is in', transcriptOfRange(cues, 8, 8.5) === 'two words');
-check('a cue ending exactly at start is out', transcriptOfRange(cues, 4, 5) === 'two words');
-check('no cues gives empty', transcriptOfRange(null, 0, 10) === '' && transcriptOfRange([], 0, 10) === '');
-check('capped at CLIP_TRANSCRIPT_MAX', transcriptOfRange([{ startTime: 0, endTime: 9, text: 'x'.repeat(5000) }], 0, 5).length === 2000);
+check('range takes overlapping cues in order', words(cuesOfRange(cues, 5, 10)) === 'two  words three');
+check('a cue that began before the clip is in', words(cuesOfRange(cues, 8, 8.5)) === 'two  words');
+check('a cue ending exactly at start is out', words(cuesOfRange(cues, 4, 5)) === 'two  words');
+check('a cue starting exactly at the end is out', words(cuesOfRange(cues, 12, 20)) === '');
+check('no cues gives none', cuesOfRange(null, 0, 10).length === 0 && cuesOfRange([], 0, 10).length === 0);
+check('the cue objects come back as they are (speaker, times)', cuesOfRange([{ startTime: 0, endTime: 9, text: 'a', speaker: 'S' }], 0, 5)[0].speaker === 'S');
+// Never capped, never cut mid-word (a 186 s clip ran past 2,000 characters and ended "as it t").
+check('NOT capped: a 5,000-character range comes back whole', words(cuesOfRange([{ startTime: 0, endTime: 9, text: 'x'.repeat(5000) }], 0, 5)).length === 5000);
 
 // The "Clipped by" credit: the key's own profile wins over the typed name, a typed name alone
 // is NOT verified, and a profile with no name falls back to the typed one.

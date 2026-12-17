@@ -1,5 +1,5 @@
 // BROWSER-SIDE clip helpers that need the app's types (docs/feeds.md, "Clips"). The pure
-// rules, `transcriptOfRange` and `cueEnd` too, are in lib/community/clip-rules.ts.
+// rules, `cuesOfRange` and `cueEnd` too, are in lib/community/clip-rules.ts.
 import { CLIPS_ON } from './clips-flag';
 import { canResume } from './resume-position';
 import { favoriteIdsFor, playsAsTracks, isPlaylistMedium } from './util';
