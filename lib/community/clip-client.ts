@@ -35,6 +35,11 @@ export async function saveClip(id: string, patch: ClipPatch, o?: SignOptions): P
   return (await answer<{ clip: StoredClip }>(await signedFetch(`${CLIPS_PATH}/${id}`, 'PUT', { patch }, o))).clip;
 }
 
+/** The owner's "hide my name" switch alone (`PUT { hideName }`): no other field changes. */
+export async function setClipNameHidden(id: string, hide: boolean, o?: SignOptions): Promise<StoredClip> {
+  return (await answer<{ clip: StoredClip }>(await signedFetch(`${CLIPS_PATH}/${id}`, 'PUT', { hideName: hide }, o))).clip;
+}
+
 export async function deleteOwnClip(id: string, o?: SignOptions): Promise<void> {
   await answer(await signedFetch(`${CLIPS_PATH}/${id}`, 'DELETE', undefined, o));
 }
