@@ -84,7 +84,7 @@ export interface StoredClip extends ClipDraft {
 export type ClipProblem =
   | 'feed-guid' | 'item-guid' | 'enclosure'
   | 'start' | 'end' | 'too-short' | 'too-long' | 'past-end'
-  | 'title-long' | 'title-secret' | 'name-secret' | 'link-gone' | 'snapshot'
+  | 'title-empty' | 'title-long' | 'title-secret' | 'name-secret' | 'link-gone' | 'snapshot'
   /** The server: Podcast Index does not list this feed guid + item guid pair. */
   | 'episode';
 
@@ -92,6 +92,17 @@ export type ClipProblem =
 export type ClipPatch = Pick<ClipDraft, 'startSec' | 'endSec' | 'title' | 'visibility' | 'ownerName'>;
 
 const len = (s: string) => [...s].length;
+/** A letter, digit, punctuation mark or symbol (an emoji is a symbol): what a reader can see. */
+const VISIBLE_RE = /[\p{L}\p{N}\p{P}\p{S}]/u;
+
+/**
+ * Whether a folded title has a character a reader can see. Spaces fold away in `foldLine`,
+ * but a zero-width space or joiner (U+200B, U+200D) is not white space there, so a title of
+ * those alone would pass a plain emptiness test and show as nothing on the clip page.
+ */
+export function clipTitleShows(title: string): boolean {
+  return VISIBLE_RE.test(title);
+}
 const clip = (s: string, n: number) => [...s].slice(0, n).join('');
 
 /** One line: control characters become spaces, runs of white space one space, ends trimmed. */
@@ -217,6 +228,10 @@ export function validateClipFields(
 ): { ok: true; fields: { title: string; visibility: ClipVisibility; ownerName: string } } | { ok: false; problems: ClipProblem[] } {
   const problems: ClipProblem[] = [];
   const title = foldLine(r.title);
+  // EVERY NEW SAVE NEEDS A TITLE (Chad, 2026-12-16: "for clips in alpha require a title").
+  // The sheet, POST and PUT all read this one rule, so an old tab that still sends "" is
+  // refused too. A row saved before keeps its empty title; `clipDisplayTitle` names it.
+  if (!clipTitleShows(title)) problems.push('title-empty');
   if (len(title) > CLIP_TITLE_MAX) problems.push('title-long');
   if (title && holdsSecret(title)) problems.push('title-secret');
   const ownerName = clip(foldLine(r.ownerName), CLIP_NAME_MAX);
@@ -314,9 +329,12 @@ export function clipTimeLabel(totalSec: number): string {
   return h ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;
 }
 
-/** The name a clip shows: its title, else "(Clip) <episode title>". */
+/**
+ * The name a clip shows: its title, else "(Clip) <episode title>". A title is required since
+ * 2026-12-16 (`title-empty`); the fallback stays for the rows saved before, which keep "".
+ */
 export function clipDisplayTitle(c: { title: string; snapshot: Pick<ClipSnapshot, 'episodeTitle'> }): string {
-  return c.title || `(Clip) ${c.snapshot.episodeTitle}`;
+  return clipTitleShows(c.title) ? c.title : `(Clip) ${c.snapshot.episodeTitle}`;
 }
 
 /** The one line a problem shows in the sheet. */
@@ -327,6 +345,7 @@ export function clipProblemLine(p: ClipProblem): string {
     case 'too-short': return `A clip is at least ${CLIP_MIN_SEC} second long.`;
     case 'too-long': return `A clip is at most ${CLIP_MAX_SEC / 60} minutes long.`;
     case 'past-end': return 'The end is past the end of the episode.';
+    case 'title-empty': return 'Give the clip a title.';
     case 'title-long': return `The title is at most ${CLIP_TITLE_MAX} characters.`;
     case 'title-secret': return 'The title looks like a secret key. Remove it: a clip is public.';
     case 'name-secret': return 'The name looks like a secret key. Remove it: a clip is public.';
