@@ -6,7 +6,7 @@
 
 import type { Boostagram, ValueBlock, ValueRecipient, BoostResult, NwcLegCheck } from '@/lib/types';
 import { hasNwc, nwcGetMethods } from './nwc-state';
-import { hasWebln, isWeblnEnabled, weblnKeysend, weblnPayInvoice, WeblnNotAttemptedError } from './webln';
+import { isWeblnChosen, weblnKeysend, weblnPayInvoice, WeblnNotAttemptedError } from './webln';
 import { hasSpark, sparkPayInvoice } from './spark';
 import { fetchLnInvoice } from './lnaddr';
 import {
@@ -114,7 +114,7 @@ export async function payStampInvoice(rail: Rail, bolt11: string, sats: number):
 /** The rail that pays when the caller names none — the rule is `railWhenUnnamed`'s. */
 export function pickRail(): Rail | null {
   return railWhenUnnamed(storage.railPref.get(), {
-    nwc: hasNwc(), spark: hasSpark(), weblnEnabled: isWeblnEnabled(), weblnPresent: hasWebln(),
+    nwc: hasNwc(), spark: hasSpark(), weblnChosen: isWeblnChosen(),
   });
 }
 
