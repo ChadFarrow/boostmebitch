@@ -65,7 +65,17 @@ check('NWC string in title refused', has(V(base({ title: 'nostr+walletconnect://
 check('a link-only request is refused (link-gone)', has(V(base({ visibility: 'link' })), 'link-gone'));
 check('any other visibility saves as public', V(base({ visibility: 'private' })).draft?.visibility === 'public');
 check('no visibility saves as public', V(base({ visibility: undefined })).draft?.visibility === 'public');
-check('empty title is allowed', V(base({ title: '' })).ok);
+// A title is required since 2026-12-16 (Chad: "for clips in alpha require a title"): empty,
+// spaces only, control characters only, zero-width characters only, missing and non-string.
+check('empty title is refused (title-empty)', has(V(base({ title: '' })), 'title-empty'));
+check('spaces-only title is refused', has(V(base({ title: '   ' })), 'title-empty'));
+check('a title of tabs and new lines is refused', has(V(base({ title: '\n\t \r' })), 'title-empty'));
+check('a zero-width-only title is refused', has(V(base({ title: '\u200B\u200D\uFEFF' })), 'title-empty'));
+check('a missing title is refused', has(V(base({ title: undefined })), 'title-empty'));
+check('a non-string title is refused', has(V(base({ title: 42 })), 'title-empty') && has(V(base({ title: ['a'] })), 'title-empty'));
+check('a one-character title is fine', V(base({ title: 'a' })).ok);
+check('an emoji-only title is fine', V(base({ title: '🔥' })).ok);
+check('a title with spaces around is trimmed', V(base({ title: '  hi  ' })).draft?.title === 'hi');
 check('title folds to one line', V(base({ title: ' a\nb\t c ' })).draft?.title === 'a b c');
 check('no snapshot', has(V(base({ snapshot: null })), 'snapshot'));
 check('snapshot needs an episode title', has(V(base({ snapshot: { episodeTitle: '', showTitle: 'S' } })), 'snapshot'));
@@ -80,7 +90,9 @@ check('every problem has a line', probs(V({})).every((p) => typeof clipProblemLi
 const P = (raw, d = 600) => validateClipPatch(raw, d, textHoldsSecret);
 check('patch ok, stored public', P({ startSec: 1, endSec: 20, title: 'x', visibility: 'public', ownerName: '' }).patch?.visibility === 'public');
 check('a link-only patch is refused (link-gone)', P({ startSec: 1, endSec: 20, title: 'x', visibility: 'link', ownerName: '' }).problems?.includes('link-gone'));
-check('patch past stored duration', P({ startSec: 590, endSec: 610, title: '', visibility: 'public' }).problems?.includes('past-end'));
+check('patch past stored duration', P({ startSec: 590, endSec: 610, title: 'x', visibility: 'public' }).problems?.includes('past-end'));
+check('patch with an empty title is refused', P({ startSec: 1, endSec: 20, title: '', visibility: 'public' }).problems?.includes('title-empty'));
+check('patch with a spaces-only title is refused', P({ startSec: 1, endSec: 20, title: '  ', visibility: 'public' }).problems?.includes('title-empty'));
 check('patch nsec title', P({ startSec: 1, endSec: 2, title: nsec, visibility: 'public' }).problems?.includes('title-secret'));
 
 check('clipTimeProblems: valid', clipTimeProblems(0, 30, null).length === 0);
@@ -94,7 +106,9 @@ check('label 12:04', clipTimeLabel(724) === '12:04');
 check('label 1:02:03', clipTimeLabel(3723) === '1:02:03');
 check('label floors and clamps', clipTimeLabel(59.9) === '0:59' && clipTimeLabel(-5) === '0:00');
 check('display title', clipDisplayTitle({ title: 'T', snapshot: { episodeTitle: 'E' } }) === 'T'
-  && clipDisplayTitle({ title: '', snapshot: { episodeTitle: 'E' } }) === '(Clip) E');
+  && clipDisplayTitle({ title: '', snapshot: { episodeTitle: 'E' } }) === '(Clip) E'
+  // A row saved before titles were required keeps its title; a zero-width one shows the fallback.
+  && clipDisplayTitle({ title: '\u200B', snapshot: { episodeTitle: 'E' } }) === '(Clip) E');
 check('foldLine', foldLine(' a \u0007 b ') === 'a b' && foldLine(5) === '');
 
 const id = clipIdFrom(new Uint8Array(32).map((_, i) => i * 7));
