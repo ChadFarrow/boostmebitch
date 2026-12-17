@@ -47,6 +47,7 @@
     "e2e:clipsshow": "node scripts/e2e-clips-show.mjs",
     "e2e:clipsadmin": "node scripts/e2e-clips-admin.mjs",
     "e2e:clipzap": "node scripts/e2e-clip-zap.mjs",
+    "e2e:clipbrand": "node scripts/e2e-clip-brand.mjs",
     "e2e:communitynote": "node --experimental-strip-types scripts/e2e-community-note.mjs",
     "e2e:communityui": "node scripts/e2e-community-ui.mjs",
     "e2e:savetoplaylist": "node scripts/e2e-save-to-playlist.mjs",
