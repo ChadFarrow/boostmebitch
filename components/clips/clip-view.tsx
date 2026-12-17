@@ -7,8 +7,10 @@ import { CopyLinkButton } from '@/components/copy-link-button';
 import { useApp, clearShowSelection } from '@/lib/store';
 import { showShareUrl } from '@/lib/util';
 import { loadEpisodeFromFeed, resolveEpisodeByGuid, resolvePodcastByGuid } from '@/lib/podcast-meta';
-import { useTranscript } from '@/lib/transcript';
-import { clipDisplayTitle, clipTimeLabel, transcriptOfRange, type StoredClip } from '@/lib/community/clip-rules';
+import { transcriptIndexAt, useTranscript, type TranscriptCue } from '@/lib/transcript';
+import { TranscriptPanel } from '@/components/transcript-ui';
+import { FavEpisodeHeart, FavHeart } from '@/components/fav-heart';
+import { clipDisplayTitle, clipTimeLabel, cuesOfRange, type StoredClip } from '@/lib/community/clip-rules';
 import { openInOtherBrand } from '@/lib/clip-links';
 import type { Episode, Podcast } from '@/lib/types';
 import { ClipMaker, useClipMakers } from './clip-maker';
@@ -61,9 +63,10 @@ export function ClipView({ clip }: { clip: StoredClip }) {
   const length = clipTimeLabel(clip.endSec - clip.startSec);
   const ready = resolved && resolved !== 'missing' ? resolved : null;
   // The words come from the episode's own transcript, read now, never from the clip row: a
-  // stored quote was the maker's to write (docs/feeds.md, "Clips").
-  const { cues } = useTranscript(ready?.episode.transcriptUrl ?? '', ready?.episode.transcriptType);
-  const transcript = transcriptOfRange(cues, clip.startSec, clip.endSec);
+  // stored quote was the maker's to write (docs/feeds.md, "Clips"). Every line of the
+  // clip's range, whole (never cut at a length), as lines that follow playback.
+  const { cues, loading: cuesLoading } = useTranscript(ready?.episode.transcriptUrl ?? '', ready?.episode.transcriptType);
+  const rangeCues = useMemo(() => cuesOfRange(cues, clip.startSec, clip.endSec), [cues, clip.startSec, clip.endSec]);
 
   const router = useRouter();
   /**
@@ -175,24 +178,6 @@ export function ClipView({ clip }: { clip: StoredClip }) {
         <ClipZap clip={clip} profiles={makers} />
       </div>
 
-      {/* Buddy build only (lib/clip-links.ts; Chad, 2026-12-17, "Clip link 1"): by Chad's link
-          rule a clip note links to the Buddy address from both sites, so a Boost Me Bitch
-          listener can land here signed out, with no wallet, and open the same clip where their
-          account is. The other brand's name on the family site is Chad's decision. Its own
-          line, under the row: the row is full at 672 px, and ⚡ ZAP stays the row's last
-          button. A plain link, same tab. */}
-      {otherBrand && (
-        <div className="flex">
-          <a
-            href={otherBrand.href}
-            className="btn-ghost min-h-11 inline-flex items-center"
-            data-clip-open-other
-          >
-            OPEN IN {otherBrand.name.toUpperCase()}
-          </a>
-        </div>
-      )}
-
       {resolved === 'missing' && (
         <p className="text-sm text-muted" role="status">
           This episode could not be found right now, so the clip cannot play. Try again later.
@@ -204,13 +189,63 @@ export function ClipView({ clip }: { clip: StoredClip }) {
         </p>
       )}
 
-      {transcript && (
-        <blockquote className="card p-4 text-sm leading-relaxed text-bone/90 whitespace-pre-line" data-clip-transcript>
-          {transcript}
-        </blockquote>
+      {ready && (rangeCues.length > 0 || cuesLoading) && (
+        <section className="card p-4" data-clip-transcript aria-label="Transcript of the clip">
+          <ClipTranscript cues={rangeCues} loading={cuesLoading} episodeId={ready.episode.id} startSec={clip.startSec} endSec={clip.endSec} />
+        </section>
+      )}
+
+      {/* SECONDARY, one quiet row (Chad, 2026-12-17: "add some features to the clip pages but
+          also keep them simple"): the clip, its player and its words come first. The app's
+          own hearts, the same as the episode and show pages: signed out they save on this
+          device, signed in they go through the favorites cycle (docs/claude-reference/
+          favorites-rules.md). Each takes its ids from the RESOLVED episode and show, never
+          from the clip row. Then, on the Buddy build only, the same clip on Boost Me Bitch
+          (lib/clip-links.ts; Chad, "Clip link 1": a clip's public link is the Buddy address,
+          so a Boost Me Bitch listener can land here signed out, with no wallet). */}
+      {(ready || otherBrand) && (
+        <div className="flex flex-wrap items-center gap-2" data-clip-secondary>
+          {/* First, so the hearts (they wait for the episode) never push it. */}
+          {otherBrand && (
+            <a
+              href={otherBrand.href}
+              className="inline-flex items-center min-h-11 sm:min-h-6 px-1 text-xs text-muted underline underline-offset-2 hover:text-bone"
+              data-clip-open-other
+            >
+              Open in {otherBrand.name}
+            </a>
+          )}
+          {/* 'md', not 'sm': 'sm' drops the word below 640 px, and two bare ♡ side by side
+              would not say which saves the episode and which the show. One group, so on a
+              390 px Buddy page the pair wraps together under the link, never one heart alone. */}
+          {ready && (
+            <span className="inline-flex gap-2">
+              <FavEpisodeHeart episode={ready.episode} podcast={ready.podcast} size="md" nameTarget />
+              <FavHeart podcast={ready.podcast} size="md" nameTarget />
+            </span>
+          )}
+        </div>
       )}
     </article>
   );
+}
+
+/**
+ * The clip's lines, following playback: the line at the playhead is marked and kept in view
+ * inside the box (`<TranscriptPanel>`, the episode transcript's own panel), only while THIS
+ * episode plays inside the clip's range. Its own component, so the position tick re-renders
+ * these lines and not the page.
+ */
+function ClipTranscript({ cues, loading, episodeId, startSec, endSec }: {
+  cues: TranscriptCue[];
+  loading: boolean;
+  episodeId: number;
+  startSec: number;
+  endSec: number;
+}) {
+  const at = useApp((s) => (s.current?.episode.id === episodeId ? s.positionSec : null));
+  const activeIdx = at !== null && at >= startSec && at < endSec ? transcriptIndexAt(cues, at) : -1;
+  return <TranscriptPanel cues={cues} activeIdx={activeIdx} loading={loading} search={false} />;
 }
 
 export function ClipGone() {
