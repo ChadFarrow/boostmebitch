@@ -23,13 +23,14 @@ interface Row {
   title: string;
   visibility: string;
   snapshot: unknown;
+  hide_name: boolean | null;
   created_at: Date;
   updated_at: Date;
 }
 
 const COLS =
   'id, owner_pubkey, owner_name, feed_guid, item_guid, feed_id, item_id, enclosure_url, duration_sec, '
-  + 'start_sec, end_sec, title, visibility, snapshot, created_at, updated_at';
+  + 'start_sec, end_sec, title, visibility, snapshot, hide_name, created_at, updated_at';
 
 function db() {
   const p = communityPool();
@@ -53,6 +54,7 @@ function toClip(r: Row): StoredClip {
     title: r.title,
     visibility: r.visibility === 'link' ? 'link' : 'public',
     snapshot: (r.snapshot && typeof r.snapshot === 'object' ? r.snapshot : { episodeTitle: '', showTitle: '' }) as ClipSnapshot,
+    hideName: r.hide_name === true,
     createdAt: r.created_at.toISOString(),
     updatedAt: r.updated_at.toISOString(),
   };
@@ -79,13 +81,14 @@ export async function createClip(owner: string, d: ClipDraft): Promise<StoredCli
       const { rows } = await db().query<Row>(
         `insert into community_clips
            (id, owner_pubkey, owner_name, feed_guid, item_guid, feed_id, item_id, enclosure_url,
-            duration_sec, start_sec, end_sec, title, visibility, snapshot)
-         select $1, $2::text, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb
+            duration_sec, start_sec, end_sec, title, visibility, snapshot, hide_name)
+         select $1, $2::text, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb, $15
           where not exists (select 1 from community_bans where pubkey = $2::text)
          returning ${COLS}`,
         [
           newClipId(), owner, d.ownerName, d.feedGuid, d.itemGuid, d.feedId ?? null, d.itemId ?? null,
           d.enclosureUrl, d.durationSec, d.startSec, d.endSec, d.title, d.visibility, JSON.stringify(d.snapshot),
+          d.hideName === true,
         ],
       );
       return rows[0] ? toClip(rows[0]) : 'banned';
@@ -124,11 +127,30 @@ export async function updateClip(id: string, p: ClipPatch): Promise<StoredClip |
   const { rows } = await db().query<Row>(
     `update community_clips
         set start_sec = $2, end_sec = $3, title = $4, visibility = $5, owner_name = $6,
+            hide_name = coalesce($7, hide_name),
             updated_at = greatest(date_trunc('milliseconds', now()), updated_at + interval '1 millisecond')
       where id = $1 and deleted_at is null
         and not exists (select 1 from community_bans b where b.pubkey = community_clips.owner_pubkey)
       returning ${COLS}`,
-    [id, p.startSec, p.endSec, p.title, p.visibility, p.ownerName],
+    [id, p.startSec, p.endSec, p.title, p.visibility, p.ownerName, p.hideName ?? null],
+  );
+  return rows[0] ? toClip(rows[0]) : null;
+}
+
+/**
+ * The owner's "hide my name" switch alone (My clips): changes nothing else, so a row saved
+ * before a rule (an empty title, a 'link' row) can still be switched without a full SAVE that
+ * `validateClipPatch` would refuse. Null as `updateClip`, the ban test inside the UPDATE too.
+ */
+export async function setClipHideName(id: string, hide: boolean): Promise<StoredClip | null> {
+  const { rows } = await db().query<Row>(
+    `update community_clips
+        set hide_name = $2,
+            updated_at = greatest(date_trunc('milliseconds', now()), updated_at + interval '1 millisecond')
+      where id = $1 and deleted_at is null
+        and not exists (select 1 from community_bans b where b.pubkey = community_clips.owner_pubkey)
+      returning ${COLS}`,
+    [id, hide],
   );
   return rows[0] ? toClip(rows[0]) : null;
 }

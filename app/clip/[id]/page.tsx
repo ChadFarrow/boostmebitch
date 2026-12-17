@@ -6,7 +6,7 @@ import { ClipView, ClipGone, ClipsOff } from '@/components/clips/clip-view';
 import { CLIPS_ON } from '@/lib/clips-flag';
 import { BRAND } from '@/lib/brand';
 import { clipPublicUrl } from '@/lib/clip-links';
-import { CLIP_ID_RE, clipDisplayTitle, clipTimeLabel, type StoredClip } from '@/lib/community/clip-rules';
+import { CLIP_ID_RE, clipDisplayTitle, clipTimeLabel, publicClip, type StoredClip } from '@/lib/community/clip-rules';
 import { communityStoreConfigured } from '@/lib/community/store';
 import { getClip } from '@/lib/community/clip-store';
 
@@ -26,7 +26,10 @@ type Props = { params: Promise<{ id: string }> };
 const load = cache(async (id: string): Promise<StoredClip | 'gone' | 'off' | null> => {
   if (!CLIPS_ON || !CLIP_ID_RE.test(id)) return null;
   if (!communityStoreConfigured()) return 'off';
-  return getClip(id, { hideBanned: true });
+  // A public page: the props reach the HTML, so a "hide my name" clip loses its name and
+  // owner key HERE, before the metadata or the view sees it (publicClip).
+  const c = await getClip(id, { hideBanned: true });
+  return c && c !== 'gone' ? publicClip(c) : c;
 });
 
 /** The episode file at the clip's range, as a W3C media fragment. */

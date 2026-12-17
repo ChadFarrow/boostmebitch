@@ -39,6 +39,9 @@ boosts. A Python collector does, and writes D1 and static JSON.
 endSec (1-300 s long, stored `numeric(10,2)`), title (required since #949), visibility
 `public | link`, ownerPubkey (a Nostr account or the browser guest key), id = 10 chars `[0-9a-z]`.
 The owner can edit start, end, title and visibility (`ClipPatch`). A delete keeps the row.
+**"Hide my name"** (`hideName`, Chad 2026-12-17): the public reads blank the name and the
+owner key (`publicClip`). **A hidden clip gets no note under the maker's key**: a signed note would
+name the key that the switch hides. The site key, or no note, are the only options for it.
 
 ## Event kind: three options
 

@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { withErrorHandling, requireJsonBody, readCappedRequestJson, NO_STORE } from '@/lib/api-handler';
 import { rateLimit } from '@/lib/rate-limit';
 import { CLIPS_ON } from '@/lib/clips-flag';
-import { clipProblemLine, validateClipDraft, MAX_CLIP_BODY_BYTES, CLIP_GUID_MAX, type ClipDraft } from '@/lib/community/clip-rules';
+import { clipProblemLine, publicClip, validateClipDraft, MAX_CLIP_BODY_BYTES, CLIP_GUID_MAX, type ClipDraft } from '@/lib/community/clip-rules';
 import { getEpisodeByGuid, getPodcastByGuid } from '@/lib/pi';
 import { textHoldsSecret } from '@/lib/nostr/npub-input';
 import { cleanText } from '@/lib/community/clean-text';
@@ -52,6 +52,7 @@ const HOME_CLIPS = 5;
  * `?recent=1&home=1`: the five newest, CACHED (`LIST_CACHE`; `&fresh=` too), for Home's row.
  * `?recent=1`: every public clip, newest first (the Podcasts tab's "New clips"), never cached.
  * `?mine=1`: every clip of the account that SIGNED this GET (NIP-98), never cached.
+ * Every list but `mine` goes through `publicClip`: a "hide my name" clip has no name and no owner key.
  */
 export async function GET(req: Request) {
   const limited = rateLimit(req, 'clips:list', 60);
@@ -66,16 +67,16 @@ export async function GET(req: Request) {
       return NextResponse.json({ clips: await listClips({ owner: auth.pubkey, limit: 100 }) }, { headers: NO_STORE });
     }
     if (p.get('recent') === '1' && p.get('home') === '1') {
-      return NextResponse.json({ clips: await listClips({ recent: true, limit: HOME_CLIPS }) }, { headers: p.has('fresh') ? NO_STORE : LIST_CACHE });
+      return NextResponse.json({ clips: (await listClips({ recent: true, limit: HOME_CLIPS })).map(publicClip) }, { headers: p.has('fresh') ? NO_STORE : LIST_CACHE });
     }
     if (p.get('recent') === '1') {
-      return NextResponse.json({ clips: await listClips({ recent: true, limit: 50 }) }, { headers: NO_STORE });
+      return NextResponse.json({ clips: (await listClips({ recent: true, limit: 50 })).map(publicClip) }, { headers: NO_STORE });
     }
     const item = p.get('item');
     const feed = p.get('feed');
     const guid = item ?? feed;
     if (!guid || guid.length > CLIP_GUID_MAX) return NextResponse.json({ error: 'item or feed required' }, { status: 400 });
-    const clips = await listClips(item ? { itemGuid: item } : { feedGuid: guid });
+    const clips = (await listClips(item ? { itemGuid: item } : { feedGuid: guid })).map(publicClip);
     // A `fresh` read (this tab just saved or deleted a clip: `fetchClips`) skips the copy.
     return NextResponse.json({ clips }, { headers: p.has('fresh') ? NO_STORE : LIST_CACHE });
   }, 'could not list clips');
