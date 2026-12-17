@@ -20,7 +20,8 @@
 //    HIDE can come off; every viewer request names itself; with every switch off, nothing
 //    is asked. The DEGRADED paths: a dead relay and a viewer that answers 500 make the
 //    run degraded, and a child process on a dead database (`--db-down`) shows nothing:
-//    the GUID lookup fails closed and the seam answers empty and degraded.
+//    the GUID lookup fails closed and the seam answers empty and degraded, and the trust
+//    rule alone (lib/playlist-trust.ts) answers unreadable for a feed it would trust.
 //
 // 2. The app (default run): the Found tab and its route, against a podping viewer STUB
 //    on 127.0.0.1 (the viewer is operator config, read with a plain fetch). The stub
@@ -305,7 +306,18 @@ async function dbDown() {
   const config = { switches: { lists: true, pointers: false, podping: false }, lists: [{ app: 'E2E', url: LIST }], relays: [], viewerUrl: null };
   const scan = await collect.collectScan(config, []);
   const seam = await collect.collectedPlaylists(config);
-  console.log(`RESULT ${JSON.stringify({ degraded: scan.degraded, states: collect.judge(scan, []).map((f) => f.state), seam })}`);
+  // The shipping trust rule alone, on a feed that passes every other check: its own GUID
+  // lookup fails closed too (Chad, 2026-12-17), so a dead store never makes it a pass.
+  const { trustPlaylistPointer } = await import('../lib/playlist-trust.ts');
+  const key = getPublicKey(generateSecretKey());
+  const tGuid = `e2e-collect-db-down-trust-${Date.now()}`;
+  const TRUST = 'https://example.com/e2e/f/db-down-trust.xml';
+  const listFetch = globalThis.fetch;
+  globalThis.fetch = async (input) => String(input) === TRUST
+    ? new Response(rss({ guid: tGuid, keys: [key] }), { status: 200 })
+    : listFetch(input);
+  const trust = await trustPlaylistPointer({ pubkey: key, feedUrl: TRUST, feedGuid: tGuid });
+  console.log(`RESULT ${JSON.stringify({ degraded: scan.degraded, states: collect.judge(scan, []).map((f) => f.state), seam, trust })}`);
 }
 
 if (process.argv.includes('--db-down')) {
@@ -324,6 +336,7 @@ async function dbDownChild() {
   const got = line ? JSON.parse(line.slice(7)) : null;
   t.equal('dead database: the GUID lookup fails closed (unreadable, degraded)', got && [got.degraded, got.states], [true, ['unreadable']]);
   t.equal('dead database: the seam shows nothing and says degraded', got?.seam, { playlists: [], degraded: true });
+  t.equal('dead database: the trust rule\'s own GUID lookup fails closed (unreadable)', got?.trust, 'unreadable');
 }
 
 if (!OFF) {

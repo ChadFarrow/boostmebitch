@@ -43,8 +43,9 @@ import {
 // DEGRADED means "what is missing may pass": a source that did not answer, a relay whose
 // window was full or whose delete read did not finish, a cap that dropped a candidate, a
 // read the budget did not reach, a store lookup that failed, or a throw. A failed store lookup is never a pass: the
-// feed is `unreadable` (lib/playlist-trust.ts's own lookup fails open, so this module
-// asks the store itself, before the trust rule). Nothing here throws to a caller.
+// feed is `unreadable`. lib/playlist-trust.ts's own lookup fails closed too (Chad,
+// 2026-12-17), but this module asks the store itself, before the trust rule, so a failed
+// lookup also marks the scan degraded. Nothing here throws to a caller.
 //
 // CONTESTED GUIDS. Two outside feeds that claim one GUID both stay off until an admin
 // says yes to one (`contestedGuids`): an attacker's own feed can carry another app's
