@@ -21,7 +21,7 @@
 // WHAT IT PINS (Buddy):
 //   1. At 390 x 844: one link reading "Open in Boost Me Bitch", its href exactly
 //      https://www.boostmebitch.com/clip/<id>, no target (same tab), 44 high and at least
-//      24 wide, FIRST in the quiet secondary row (`data-clip-secondary`, with the hearts)
+//      24 wide, alone in its small row under the words (`data-clip-secondary`),
 //      UNDER the button row, not in it (⚡ ZAP stays the row's last button; Chad, 2026-12-17:
 //      "keep them simple"). No sideways scroll.
 //   2. At 1280 x 800: the same but at least 24 high (a pointer screen), the button row on

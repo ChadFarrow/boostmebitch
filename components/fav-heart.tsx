@@ -33,7 +33,13 @@ import { deviceFeedKey, deviceHeartKey, dropDeviceFavorite, setDeviceFavorite, u
 // glyph over word, 52px, full width of its grid cell — with the heart's own
 // ON colours layered on. The word is always shown at this size; the tile is
 // as wide as its neighbours whatever it says.
-type Size = 'sm' | 'md' | 'tile';
+//
+// 'quiet' is a text control with no box, for a secondary row that must not read
+// as a second row of buttons (the clip page; Chad, 2026-12-17: "add some features
+// to the clip pages but also keep them simple"). Small type, muted until ON, the
+// word kept at every width (two bare ♡ would not say which is which), and a
+// 44px touch height on a phone (24 on a pointer screen) from min-h, not padding.
+type Size = 'sm' | 'md' | 'tile' | 'quiet';
 
 // `flex-shrink-0` is in the BASE string on purpose — a fixed-size control should
 // not squash. The mobile fix is making it SMALL (the 'sm' chip drops its word
@@ -45,6 +51,11 @@ type Size = 'sm' | 'md' | 'tile';
 function heartClasses(isFav: boolean, size: Size) {
   if (size === 'tile') {
     return `tile ${isFav ? 'border-nostr text-nostr hover:border-nostr hover:bg-nostr/10' : 'hover:border-nostr/70 hover:text-nostr'}`;
+  }
+  if (size === 'quiet') {
+    return `inline-flex items-center gap-1 px-1 font-mono uppercase tracking-wider text-xs leading-none min-h-11 sm:min-h-6 flex-shrink-0 transition active:translate-y-px ${
+      isFav ? 'text-nostr' : 'text-muted hover:text-nostr'
+    }`;
   }
   return `inline-flex items-center justify-center font-mono uppercase tracking-wider border transition active:translate-y-px flex-shrink-0 ${
     size === 'md'
@@ -121,7 +132,7 @@ function HeartButton({
           fixed macOS and let the shift straight back in somewhere else. */}
       <span
         className={`inline-block w-[0.9em] text-center ${
-          size === 'sm' ? 'text-base leading-none' : 'text-lg leading-none'
+          size === 'sm' || size === 'quiet' ? 'text-base leading-none' : 'text-lg leading-none'
         }`}
       >
         {isFav ? '♥' : '♡'}
