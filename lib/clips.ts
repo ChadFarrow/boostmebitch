@@ -23,6 +23,18 @@ export interface ClipTarget {
  * - its OWN feed guid and item guid, by `favoriteIdsFor` — a container's ids never stand in
  *   for the item's (CLAUDE.md, "A container feed is not always the parent").
  */
+/**
+ * The feed guid whose clips a SHOW page lists, or null when that show lists none: the
+ * switch off, music, a playlist (its rows are other feeds' items, so their clips are not
+ * this feed's), or no `podcast:guid`. The show-level twin of `clipTargetFor`: a show
+ * that can hold no clip asks nothing.
+ */
+export function clipFeedGuidFor(podcast: Pick<Podcast, 'podcastGuid' | 'medium'> | null | undefined): string | null {
+  if (!CLIPS_ON || !podcast?.podcastGuid) return null;
+  if (playsAsTracks(podcast) || isPlaylistMedium(podcast)) return null;
+  return podcast.podcastGuid;
+}
+
 export function clipTargetFor(episode: Episode, podcast: Podcast): ClipTarget | null {
   if (!CLIPS_ON) return null;
   if (playsAsTracks(podcast) || isPlaylistMedium(podcast)) return null;

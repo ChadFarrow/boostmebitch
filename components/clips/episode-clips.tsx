@@ -1,12 +1,11 @@
 'use client';
 import { useEffect, useMemo, useState } from 'react';
-import Link from 'next/link';
-import { useApp } from '@/lib/store';
-import { clipTargetFor } from '@/lib/clips';
+import { clipFeedGuidFor, clipTargetFor } from '@/lib/clips';
 import { fetchClips } from '@/lib/community/clip-client';
-import { clipDisplayTitle, clipTimeLabel, type StoredClip } from '@/lib/community/clip-rules';
+import type { StoredClip } from '@/lib/community/clip-rules';
 import type { Episode, Podcast } from '@/lib/types';
-import { ClipMakerSuffix, useClipMakers } from './clip-maker';
+import { useClipMakers } from './clip-maker';
+import { ClipRow, resolveClipEpisode } from './clip-row';
 
 /** Fired after a clip is saved or deleted, so an open CLIPS tab reads its list again. */
 export const CLIPS_CHANGED = 'bmb:clips-changed';
@@ -39,41 +38,42 @@ export function useEpisodeClips(episode: Episode | null | undefined, podcast: Po
   return itemGuid && state?.guid === itemGuid ? state.clips : null;
 }
 
+/**
+ * The PUBLIC clips of one SHOW, newest first (`GET /api/clips?feed=`, at most 50): the show
+ * page's Clips section and the ✂ marks on its episode rows read this ONE list, never a
+ * request per row. `null` while it asks, when it could not ask, or when the show holds no
+ * clips (`clipFeedGuidFor`: music, playlists and the switch off ask nothing).
+ */
+export function useShowClips(podcast: Pick<Podcast, 'podcastGuid' | 'medium'> | null | undefined): StoredClip[] | null {
+  const feedGuid = clipFeedGuidFor(podcast);
+  const [state, setState] = useState<{ guid: string; clips: StoredClip[] | null } | null>(null);
+  useEffect(() => {
+    if (!feedGuid) return;
+    let live = true;
+    const read = () => {
+      void fetchClips({ feedGuid }).then((clips) => { if (live) setState({ guid: feedGuid, clips }); });
+    };
+    read();
+    window.addEventListener(CLIPS_CHANGED, read);
+    return () => { live = false; window.removeEventListener(CLIPS_CHANGED, read); };
+  }, [feedGuid]);
+  return feedGuid && state?.guid === feedGuid ? state.clips : null;
+}
+
 /** The CLIPS tab's panel: one row per clip, ▶ plays it in place, the title opens its page. */
 export function EpisodeClips({ clips, episode, podcast }: { clips: StoredClip[]; episode: Episode; podcast: Podcast }) {
-  const playClip = useApp((s) => s.playClip);
-  const playingId = useApp((s) => (s.clip && !s.clip.ended && s.isPlaying ? s.clip.id : null));
   const makers = useClipMakers(useMemo(() => clips.map((c) => c.ownerPubkey), [clips]));
   return (
     <ul className="flex flex-col divide-y divide-bone/10" data-episode-clips>
-      {clips.map((c) => {
-        const title = clipDisplayTitle(c);
-        const on = playingId === c.id;
-        return (
-          <li key={c.id} className="flex items-center gap-3 py-2">
-            <button
-              type="button"
-              className="btn-ghost min-h-11 min-w-11 shrink-0"
-              aria-label={on ? `Pause ${title}` : `Play clip ${title}`}
-              aria-pressed={on}
-              onClick={() => {
-                if (on) { useApp.getState().togglePlay(); return; }
-                playClip(episode, podcast, { id: c.id, startSec: c.startSec, endSec: c.endSec, title });
-              }}
-              data-clip-row-play={c.id}
-            >
-              {on ? '❚❚' : '▶'}
-            </button>
-            <Link href={`/clip/${c.id}`} className="min-w-0 flex-1 min-h-11 flex flex-col justify-center">
-              <span className="text-sm text-bone break-words">{title}</span>
-              <span className="text-xs text-muted font-mono">
-                {clipTimeLabel(c.startSec)}–{clipTimeLabel(c.endSec)} · {clipTimeLabel(c.endSec - c.startSec)}
-                <ClipMakerSuffix clip={c} profiles={makers} />
-              </span>
-            </Link>
-          </li>
-        );
-      })}
+      {clips.map((c) => (
+        <ClipRow
+          key={c.id}
+          clip={c}
+          makers={makers}
+          where="episode"
+          resolve={() => resolveClipEpisode(c, { podcast, episodes: [episode] })}
+        />
+      ))}
     </ul>
   );
 }
