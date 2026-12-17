@@ -112,14 +112,19 @@ export async function weblnEnable(): Promise<void> {
 }
 
 /**
- * WebLN pressed in a boost modal's "Pay via" (`components/rail-picker.tsx`): the
- * person chose it, so its balance may be read once a payment has enabled it.
- * Asks the extension nothing itself. Also clears an earlier refusal: this press
- * is the person acting again. Returns the pick's number (`pickGen`).
+ * WebLN pressed in a boost modal's "Pay via" (`components/rail-picker.tsx`), or
+ * its row under the wallet modal's "Switch wallet" when it is already enabled:
+ * the person chose it, so its balance may be read once a payment has enabled
+ * it. Asks the extension nothing itself. Also clears an earlier refusal: this
+ * press is the person acting again. When WebLN is ALREADY enabled it notifies,
+ * so a surface showing WebLN reads the balance now rather than at the next
+ * payment: nothing else would move it. Returns the pick's number (`pickGen`).
  */
 export function weblnPicked(): number {
   balanceWanted = true;
-  return ++pickGen;
+  const gen = ++pickGen;
+  if (weblnEnabled) notify();
+  return gen;
 }
 
 /** Clear the per-session enabled flag and notify subscribers. Called when switching away from WebLN. */

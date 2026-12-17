@@ -261,10 +261,12 @@ export function useWalletBalance(
     } else {
       // WebLN: no notifications API, and NO tab-return refresh. A read can be a
       // box in the extension (Alby asks per method, so `getBalance` asks again
-      // on every call unless the person ticked "remember"), and that box is a
-      // window of its own: closing it gave focus back to this page, which
-      // scheduled the next read, which opened the next box, whatever the person
-      // answered (reported 2026-12-17: "keeps prompting for my wallet balance").
+      // on every call unless the person ticked "remember"), and that box opens
+      // as a window of its own, so closing it can give focus back to this page,
+      // which scheduled the next read, which opened the next box, whatever the
+      // person answered (reported 2026-12-17: "keeps prompting for my wallet
+      // balance"; the focus return is modelled in the e2e, not measured with the
+      // real extension).
       // So a WebLN read follows a press only: this mount, and the events webln.ts
       // emits (an enable, a payment this app made). The cost: a deposit made
       // outside the app shows at the next of those, not on tab return.

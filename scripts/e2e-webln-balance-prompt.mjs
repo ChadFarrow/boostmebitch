@@ -12,19 +12,22 @@
 //      without ever picking it (`railWhenUnnamed`'s last line takes the
 //      extension on presence), so one BOOST, one note zap or one streaming
 //      settle was enough.
-//   2. The reads ran again on every `focus` and `visibilitychange`, and Alby's
-//      box is a window of its own: closing it gives focus back to the page,
-//      which scheduled the next read, which opened the next box. A refusal did
-//      not stop it, and neither did "allow" without "remember": the person met
-//      the box again after every answer.
+//   2. The reads ran again on every `focus` and `visibilitychange`. Alby's box
+//      opens as a window of its own, so closing it can give focus back to the
+//      page, which scheduled the next read, which opened the next box. A refusal
+//      did not stop it, and neither did "allow" without "remember". (The focus
+//      return is MODELLED here, by the stand-in below; it was not measured with
+//      the real extension. The fix does not depend on it: no WebLN read follows
+//      focus at all now.)
 //
 // The belief behind both: "once `enable()` has answered, the extension's other
 // methods are silent". They are not; Alby asks per method (getBalance has its
 // own permission), and a box the page did not ask for is the bug.
 //
 // THE RULE NOW (docs/wallets.md, "Wallet balance display"): the balance is read
-// only after the person PICKED WebLN (the wallet modal's WebLN row or "Enable
-// for this site", or WebLN in a boost modal's "Pay via"), never on focus or
+// only after the person PICKED WebLN (the wallet modal's WebLN row, also under
+// "Switch wallet", or "Enable for this site", or WebLN in a boost modal's "Pay
+// via"), never on focus or
 // visibility, one read at a time however many surfaces ask, and never again
 // after the extension refuses one, until the person picks WebLN again.
 //
@@ -44,6 +47,14 @@
 //      not after a payment), until the person picks WebLN again: one more ask.
 //   5. Signed in (a throwaway key, a local relay), WebLN picked: the balance
 //      shows, tab hide/show asks nothing, a payment reads it once more.
+//   6. Only the extension, enabled by a fallback BOOST (no balance), then the
+//      person picks WebLN under "Switch wallet" (the row of an already enabled
+//      rail): that press is a pick, so the balance shows, once.
+//
+// NOT DRIVEN: the real extension (headless Chrome runs none), streaming settles
+// (they pay through the same `ensureWebln` and read no balance unless the person
+// picked WebLN), and a slow multi-leg boost: the stand-in answers a leg in 40 ms,
+// so the hook's 1.2 s debounce folds the legs into one read.
 //
 // NOTHING LEAVES THE MACHINE. Chrome resolves no host but the app's and
 // loopback (`--host-resolver-rules`), the WebLN stand-in moves nothing, "Don't
@@ -368,6 +379,23 @@ if (section(5, 'Signed in (a throwaway key, a local relay), WebLN picked: the ba
   const after = await settle();
   t.ok('a payment reads the balance again', after > asked && after <= asked + 2, `asked ${asked}, then ${after}`);
   t.ok('the chip still shows the balance', await chipShown());
+}
+
+// ------------------------------------------------------------------------------------
+if (section(6, 'Only the extension, enabled by a fallback BOOST, then WebLN picked under "Switch wallet": the balance shows')) {
+  t.ok('the episode page opens with the stand-in', await open({ 'e2e:webln': 'quiet' }));
+  t.ok('a boost pays through the extension (the fallback)', await boost(), await why());
+  t.equal('the fallback payment read no balance', await settle(), 0);
+  t.ok('the wallet modal opens on WebLN', await openWallet());
+  t.ok('"Switch wallet" is offered', await clickButton('/switch wallet/i'));
+  t.ok('the picker lists WebLN', await until(`[...(${TOP}?.querySelectorAll('button') ?? [])].some((b) => /webln/i.test(b.textContent ?? ''))`, 10000));
+  await clickButton('/webln/i');
+  t.ok('the press shows the WebLN card again', await until(`/webln enabled for this site/i.test(${TOP}?.innerText ?? '')`, 10000), await why());
+  await closeDialogs();
+  t.ok('the chip shows the WebLN balance', await until(`!!document.querySelector('[title="${WEBLN_CHIP}"]')`, 15000),
+    await js(`[...document.querySelectorAll('[title*=" sats ("]')].map((e) => e.title).join(' | ')`));
+  t.equal('the press read the balance once', await settle(), 1);
+  t.equal('tab and window switches ask nothing more', await cycles(), 0);
 }
 
 // ------------------------------------------------------------------------------------
