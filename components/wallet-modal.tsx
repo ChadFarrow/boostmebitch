@@ -6,7 +6,7 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, typ
 import { ModalShell } from './modal-shell';
 import { hasNwc } from '@/lib/v4v/nwc-state';
 import { hasSpark, sparkAvailable, sparkLastFailure, subscribeSparkFailure } from '@/lib/v4v/spark';
-import { hasWebln, isWeblnEnabled, weblnEnable } from '@/lib/v4v/webln';
+import { hasWebln, isWeblnEnabled, weblnEnable, weblnPicked } from '@/lib/v4v/webln';
 import { clearOtherWallets } from '@/lib/v4v/wallets';
 import { recordLastRail } from '@/lib/nostr';
 import { markSparkBackup } from '@/lib/spark-backup-tag';
@@ -175,6 +175,10 @@ export function WalletModal({ onClose }: Props) {
   // disconnects the others (clearOtherWallets in handleConnected).
   function handlePickerClick(rail: Rail, switching: boolean) {
     if (switching && railConnected(rail)) {
+      // A press on the WebLN row is a pick even when WebLN is already enabled
+      // (a fallback payment enables it without one), so its balance may be
+      // read from now on (`weblnPicked`, lib/v4v/webln.ts).
+      if (rail === 'webln') weblnPicked();
       recordLastRail(rail, identity);
       setView({ kind: 'connected' });
       return;

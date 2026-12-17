@@ -1,7 +1,7 @@
 'use client';
 import { hasNwc } from '@/lib/v4v/nwc-state';
 import { hasSpark } from '@/lib/v4v/spark';
-import { hasWebln } from '@/lib/v4v/webln';
+import { hasWebln, weblnPicked } from '@/lib/v4v/webln';
 import type { Rail } from '@/lib/v4v/boost';
 
 // Shared by BoostModal and BoostAllModal. It lived only in BoostAllModal, and
@@ -64,7 +64,11 @@ export function RailPicker({
         {rails.map((r) => (
           <button
             key={r}
-            onClick={() => onChange(r)}
+            // A press on WebLN is the person choosing it, which is what lets
+            // the page read its balance once the payment has enabled it
+            // (`weblnPicked`, lib/v4v/webln.ts). Paying from it without this
+            // press — the only wallet present — reads nothing.
+            onClick={() => { if (r === 'webln') weblnPicked(); onChange(r); }}
             aria-pressed={rail === r}
             title={RAIL_DESCRIPTIONS[r]}
             className={`btn-ghost !px-3 text-xs ${rail === r ? '!border-bolt text-bolt' : ''}`}
