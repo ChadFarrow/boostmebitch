@@ -5,7 +5,7 @@ import { useApp } from '@/lib/store';
 import { useConfirm } from '@/components/confirm-dialog';
 import { useGuestKey } from '@/lib/community/use-guest-key';
 import { guestSigner } from '@/lib/community/guest-key';
-import { clipErrorLine, deleteOwnClip, fetchMyClips } from '@/lib/community/clip-client';
+import { clipErrorLine, deleteOwnClip, fetchMyClips, markClipsChanged, setClipNameHidden } from '@/lib/community/clip-client';
 import { clipDisplayTitle, clipTimeLabel, type StoredClip } from '@/lib/community/clip-rules';
 import type { SignOptions } from '@/lib/community/client';
 import { announceClipsChanged } from './episode-clips';
@@ -67,6 +67,23 @@ export function MyClipsPage() {
     }
   };
 
+  // "Hide my name" (Chad, 2026-12-17): the owner turns it on or off later, here. Only for a
+  // Nostr account: a guest's clip shows no name unless one was typed.
+  const toggleName = async (c: StoredClip) => {
+    setBusy(c.id);
+    setError(null);
+    try {
+      const out = await setClipNameHidden(c.id, !c.hideName, opts);
+      setClips((l) => l?.map((x) => (x.id === c.id ? out : x)) ?? null);
+      markClipsChanged();
+      announceClipsChanged();
+    } catch (e) {
+      setError(clipErrorLine(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
   return (
     <section data-my-clips>
       <h2 className="font-display text-2xl mb-1">My clips</h2>
@@ -100,8 +117,23 @@ export function MyClipsPage() {
                 <span className="text-xs text-muted">
                   <span className="font-mono">{clipTimeLabel(c.startSec)}–{clipTimeLabel(c.endSec)}</span>
                   {' · '}{c.snapshot.showTitle || c.snapshot.episodeTitle}
+                  {c.hideName ? <> · <span data-my-clip-hidden>name hidden</span></> : null}
                 </span>
               </Link>
+              {who === 'account' && (
+                <label className="flex items-center gap-1.5 text-xs text-muted cursor-pointer min-h-11 shrink-0">
+                  <input
+                    type="checkbox"
+                    className="accent-bolt"
+                    checked={!!c.hideName}
+                    disabled={busy === c.id}
+                    onChange={() => void toggleName(c)}
+                    aria-label={`Hide my name on ${clipDisplayTitle(c)}`}
+                    data-my-clip-hide-name
+                  />
+                  <span aria-hidden="true">Hide name</span>
+                </label>
+              )}
               <button
                 type="button"
                 className="btn-ghost min-h-11 shrink-0"
