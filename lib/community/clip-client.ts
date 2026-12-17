@@ -41,8 +41,9 @@ export async function deleteOwnClip(id: string, o?: SignOptions): Promise<void> 
 
 /** Public clips of one episode (`itemGuid`), one show (`feedGuid`) or everyone (`recent`). `null` = could not ask. */
 /** How long after this tab saved or deleted a clip its episode and show lists skip the CDN
- *  copy: the copy's own life (`LIST_CACHE`, app/api/clips/route.ts, 15 minutes). */
-const FRESH_MS = 15 * 60_000;
+ *  copy. LONGER than the copy's whole life (`LIST_CACHE`, app/api/clips/route.ts: 15 minutes
+ *  plus a 60 s stale tail), or a deleted clip comes back in its owner's own tab for the gap. */
+const FRESH_MS = 20 * 60_000;
 let freshUntil = 0;
 /** This tab changed a clip: read the cached lists fresh for a while, so its own change shows. */
 export function markClipsChanged(): void {
