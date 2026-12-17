@@ -65,7 +65,7 @@ export function EpisodeClipMark({ count }: { count: number }) {
   if (!count) return null;
   const label = `${count} ${count === 1 ? 'clip' : 'clips'}`;
   return (
-    <span className="whitespace-nowrap inline-flex items-center gap-1 text-bone/80" data-episode-clip-mark={count}>
+    <span className="whitespace-nowrap inline-flex items-center gap-1 text-bone/80" data-episode-clip-mark={count} title={label}>
       ·<ScissorsIcon className="w-3 h-3" />
       <span aria-hidden>{count}</span>
       <span className="sr-only">{label}</span>

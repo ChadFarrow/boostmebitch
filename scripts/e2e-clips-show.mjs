@@ -10,6 +10,8 @@
 //      The section's ▶ and SHOW MORE are at least 44 x 44; no sideways scroll at either width.
 //   2. ▶ on a show-section row plays THAT clip from its START and the player pauses at END.
 //   3. ▶ on a Podcasts › Clips row (no episode in hand: one lookup at the press) plays it.
+//   3b. Home's "New clips" row (Chad's pick, 2026-12-17): the five newest, ALL CLIPS to
+//      Podcasts › Clips, ▶ plays, the list is CDN-cached (s-maxage=900).
 //   4. A music album asks for no clips (`/api/clips?feed=` never sent) and shows no section.
 //   5. Nothing throws.
 // Not here: a real iPhone (a tap, then a lookup, then play: the store plays from an effect in
@@ -150,6 +152,7 @@ const marks = await js(`[...document.querySelectorAll('[data-episode-clip-mark]'
 t.equal('one episode row carries "✂ 6"', marks, ['6']);
 t.ok('the mark reads "6 clips" to a screen reader', await js(`/6 clips/.test(${q('[data-episode-clip-mark]')}?.textContent ?? '')`));
 t.ok('the mark is no control', await js(`!${q('[data-episode-clip-mark]')}.closest('[data-episode-clip-mark] button, [data-episode-clip-mark] a')`));
+t.equal('...and has a hover title for a mouse', await js(`${q('[data-episode-clip-mark]')}?.getAttribute('title') ?? null`), '6 clips');
 
 // ---------------------------------------------------------------------------
 section('2. ▶ on a show row plays that clip, and the player pauses at END');
@@ -187,6 +190,39 @@ t.ok('it plays from START (300 s)', await until(`(() => { const a = document.que
 t.ok('...and it pauses at END', await until(`(() => { const a = document.querySelector('audio'); return a && a.paused && a.currentTime >= 307.5 && a.currentTime < 309.6; })()`, 20000),
   JSON.stringify(await audio()));
 t.ok('...the clip page link is still a link', await js(`${q(`[data-clip-row-link="${oldest}"]`)}?.getAttribute('href') === '/clip/${oldest}'`));
+
+// ---------------------------------------------------------------------------
+section('3b. Home: a "New clips" row, five rows, ALL CLIPS, ▶ plays, a cached list');
+// ---------------------------------------------------------------------------
+await pause();
+await send('Page.navigate', { url: `${APP}/` });
+await until(`document.readyState === 'complete'`, 20000);
+await js(`(() => { window.scrollTo(0, document.body.scrollHeight); return true; })()`);
+t.ok('Home shows the New clips row', await until(`!!${q('[data-home-clips]')}`, 30000));
+await js(`(() => { ${q('[data-home-clips]')}.scrollIntoView({ block: 'start' }); return true; })()`);
+await wait(600);
+t.equal('five rows, newest first', await js(`[...document.querySelectorAll('[data-home-clips] [data-clip-row]')].map(li => li.getAttribute('data-clip-row'))`),
+  ids.slice().reverse().slice(0, 5));
+t.equal('ALL CLIPS opens Podcasts › Clips', await js(`${q('[data-home-clips-all]')}?.getAttribute('href')`), '/podcasts/clips');
+const allLink = await size(q('[data-home-clips-all]'));
+t.ok('ALL CLIPS is at least 44 high', allLink && allLink[1] >= 44, JSON.stringify(allLink));
+t.ok('no sideways scroll at 390', await noSideways());
+await shot('home-clips-phone');
+const homeCache = await js(`fetch('/api/clips?recent=1&home=1').then(r => r.headers.get('cache-control'))`);
+t.ok('the Home list is CDN-cached (s-maxage=900)', /s-maxage=900/.test(homeCache ?? ''), homeCache);
+const homeFresh = await js(`fetch('/api/clips?recent=1&home=1&fresh=1').then(r => r.headers.get('cache-control'))`);
+t.ok('...and &fresh= reads it uncached (the tab that changed a clip)', /no-store/.test(homeFresh ?? ''), homeFresh);
+await tap(q(`[data-home-clips] [data-clip-row-play="${ids[2]}"]`));
+t.ok('▶ plays that clip from START (420 s)', await until(`(() => { const a = document.querySelector('audio'); return a && !a.paused && a.currentTime >= 419.5 && a.currentTime < 426; })()`, 30000),
+  JSON.stringify(await audio()));
+await pause();
+await desk();
+await wait(600);
+await js(`(() => { ${q('[data-home-clips]')}?.scrollIntoView({ block: 'center' }); return true; })()`);
+await wait(500);
+t.ok('no sideways scroll at 1280', await noSideways());
+await shot('home-clips-desktop');
+await phone();
 
 // ---------------------------------------------------------------------------
 section('4. A music album asks for no clips');

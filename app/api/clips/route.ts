@@ -41,9 +41,15 @@ const TITLE_NEEDED = () => NextResponse.json({ error: clipProblemLine('title-emp
  */
 const LIST_CACHE = { 'Cache-Control': 'public, max-age=0, s-maxage=900, stale-while-revalidate=60' } as const;
 
+/** Home's "New clips" row: the five newest, CACHED as the episode and show lists
+ *  (`LIST_CACHE`): Home is the page everyone opens. A new clip, a delete or a ban reaches it
+ *  up to ~16 minutes late; the tab that made the change reads it with `&fresh=`. */
+const HOME_CLIPS = 5;
+
 /**
  * `?item=<item guid>` or `?feed=<feed guid>`: the public clips, newest first, CACHED
  * (`LIST_CACHE`); with `&fresh=<anything>`, not cached.
+ * `?recent=1&home=1`: the five newest, CACHED (`LIST_CACHE`; `&fresh=` too), for Home's row.
  * `?recent=1`: every public clip, newest first (the Podcasts tab's "New clips"), never cached.
  * `?mine=1`: every clip of the account that SIGNED this GET (NIP-98), never cached.
  */
@@ -58,6 +64,9 @@ export async function GET(req: Request) {
       const auth = await authenticate(req, null);
       if (!auth.ok) return auth.response;
       return NextResponse.json({ clips: await listClips({ owner: auth.pubkey, limit: 100 }) }, { headers: NO_STORE });
+    }
+    if (p.get('recent') === '1' && p.get('home') === '1') {
+      return NextResponse.json({ clips: await listClips({ recent: true, limit: HOME_CLIPS }) }, { headers: p.has('fresh') ? NO_STORE : LIST_CACHE });
     }
     if (p.get('recent') === '1') {
       return NextResponse.json({ clips: await listClips({ recent: true, limit: 50 }) }, { headers: NO_STORE });
