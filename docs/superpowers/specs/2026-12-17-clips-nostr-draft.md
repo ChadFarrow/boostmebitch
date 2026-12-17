@@ -1,6 +1,6 @@
 # Clip notes on Nostr — draft
 
-`draft` — 2026-12-17, plan only. No code, no event sent. Chad decides the open questions.
+`draft` — 2026-12-17, plan only. No event code, no event sent. Chad decides the open questions.
 
 ## Goal
 
@@ -51,25 +51,74 @@ The owner can edit start, end, title and visibility (`ClipPatch`). A delete keep
    Con: clients draw it as quoted text; a clip of audio with a time range is not what they expect.
 
 **Pick: option 1, kind 1.** Chad asked for "a link back to the site that made the clip", as
-boost notes do. The page `/clip/<id>` is the source of truth, so a later edit shows there. The
+boost notes do (since 2026-12-17 that link is the Buddy clip page from both sites: see
+"The link rule" below). The page `/clip/<id>` is the source of truth, so a later edit shows there. The
 tags keep the times of the moment of posting. Option 2 can come later, beside it, if apps want to play clips from tags.
+
+## The link rule: public-facing things use the Buddy origin
+
+**The rule (Chad, 2026-12-17, 22:14):** "we use buddy for playlist and clips since these are more
+public facing compared to just a share link or boost".
+
+- **Playlists and clips are public-facing: their address is on the Buddy origin
+  (`https://www.boostmebuddy.com`), whichever site made them.** Playlists already are
+  (`COMMUNITY_FEED_ORIGIN`, `lib/curated-playlists.ts`); a clip note's link is too.
+- **A share link and a boost note stay on the site that made them** (`location.origin` for a share
+  link, `BRAND.origin` / `noteBrandFor` for a boost note). They are not changed.
+
+Chad, 2026-12-17 (Telegram, 22:02-22:10, "Clip link 1"): the link at the end of a clip note, the
+"final listed link", is the BUDDY address, **from both sites**:
+`https://www.boostmebuddy.com/clip/<id>`, as the community playlists' feeds are on the Buddy
+origin from both sites (`COMMUNITY_FEED_ORIGIN`, `lib/curated-playlists.ts`). The reason: one
+address for every clip, and the family-friendly one is safe for every reader to open. What a Boost
+Me Bitch user gets from it: the clip plays, but on Buddy they are not signed in, have no wallet and
+see the Buddy look; and a Buddy link tapped inside the Bitch Android app opens the browser. So the
+Buddy clip page has an **OPEN IN BOOST ME BITCH** button to `https://www.boostmebitch.com/clip/<id>`
+(built: `components/clips/clip-view.tsx`, Buddy build only).
+
+At 22:12 Chad was not yet sure ("I'm still not sure how to handle bitch and buddy links for stuff,
+or if it's even an issue"); at 22:14 he decided the rule above. The button is built; no clip note
+code is.
+
+- **One constant: `CLIP_LINK_ORIGIN` (`lib/clip-links.ts`) = `BRANDS.buddy.origin`**, never
+  `BRAND.origin`, never a literal, never `window.location`. `clipNoteUrl(id)` builds the link. The
+  `www` form: the apex redirects.
+- **Every URL in the event uses it**: the content link, the `r` tag and both `i`-tag URL hints
+  (this draft's choice, see "Tags"). One origin per event, as a boost note for a song from a
+  playlist BMB hosts is all Buddy on either deploy (`noteBrandFor`, `lib/brand.ts`).
+- **The `client` tag and the "via" line stay per deploy** (`clientTag()`): they say which app made
+  the clip, which is a different fact from where its page is. Chad decided the link only.
+- **Preconditions before the first clip note (facts, not answers):**
+  1. The Buddy deploy must serve `/clip/<id>`: `NEXT_PUBLIC_CLIPS=on` on the `boostmebuddy`
+     project, and the clips on `main`. Both deploys read ONE community database (docs/ops.md,
+     "There is one database, and it is real"), so a clip made on boostmebitch.com is on the Buddy
+     page too, with no copy.
+  2. A test deploy (alpha, beta, a local server) must never sign a PRODUCTION Buddy link to a clip
+     that exists only in its own store: the same hazard `noteBrandFor` guards for a test store's
+     playlist. Alpha reads the real database today (docs/ops.md), a local server does not.
 
 ## Tags
 
-- `["i","podcast:guid:<feedGuid>","https://boostmebitch.com/?podcast=<feedGuid>"]` — the item's own feed, first.
-- `["i","podcast:item:guid:<itemGuid>","<episode page URL>"]` — one pair only (OnlyBoosts takes the last).
+**`i`-tag URL hints (this draft's choice): the Buddy origin, the same `CLIP_LINK_ORIGIN` as the
+link**, through `siteLandingUrl(feedGuid, itemGuid, CLIP_LINK_ORIGIN)` (`lib/nostr/boost-notes.ts`).
+Reason: a reader who follows any URL of one note reaches one site, and a hint that differs from the
+link would be a second, unexplained choice. The clip note is public-facing as a whole, so the link
+rule covers all of its URLs.
+
+- `["i","podcast:guid:<feedGuid>","https://www.boostmebuddy.com/?podcast=<feedGuid>"]` — the item's own feed, first.
+- `["i","podcast:item:guid:<itemGuid>","https://www.boostmebuddy.com/?podcast=<feedGuid>&episode=<itemGuid>"]` — one pair only (OnlyBoosts takes the last).
 - `["k","podcast:guid"]`, `["k","podcast:item:guid"]`.
 - `["t","clip"]` — find all clips with `{"kinds":[1],"#t":["clip"]}`. Never `boostagram`, `value4value` or `amount`.
 - `["start","754"]`, `["end","812"]` — seconds into the episode, decimal string (`"754.5"` is valid), end > start, at most 300 s apart.
   Plain tags, never a `#t=` fragment inside the `i` value: it breaks every exact `#i` match.
-- `["r","https://boostmebitch.com/clip/<id>"]` — from `BRAND.origin`, never an alpha URL in a signed event.
+- `["r","https://www.boostmebuddy.com/clip/<id>"]` — `clipNoteUrl(id)`, on `CLIP_LINK_ORIGIN` from both sites (the link rule, above); never an alpha or local URL in a signed event.
 - `["title","<clip title>"]` — folded to one line, max 100 chars (`CLIP_TITLE_MAX`).
 - `["client","BoostMeBitch"]` — from `clientTag()`, per brand, never a literal.
 - `["alt","Podcast clip: <title>, 12:34-13:32 of <episode>, <show>"]` — NIP-31.
 - `["p","<show npub hex>"]` — MAY, from `<podcast:txt purpose="nostr">`, as boost notes do.
 
 Rules: only a `public` clip that is not banned goes out. An item guid over 512 chars: no event
-(a clip with no item is useless). Content prints the link with `https://`, so clients draw a card.
+(a clip with no item is useless). Content prints the link with `https://`, so clients draw a card; it is the same URL as `r`.
 
 ## Example event (placeholders, unsigned)
 
@@ -78,17 +127,17 @@ Rules: only a `public` clip that is not banned goes out. An item guid over 512 c
   "kind": 1,
   "pubkey": "<64-hex maker pubkey>",
   "created_at": 1766000000,
-  "content": "✂️ Clip ✂️\n\nThe part about clips\n\n12:34-13:32 of Episode 146 from Chad and Reed's Podcast via BoostMeBitch\n\nhttps://boostmebitch.com/clip/a1b2c3d4e5",
+  "content": "✂️ Clip ✂️\n\nThe part about clips\n\n12:34-13:32 of Episode 146 from Chad and Reed's Podcast via BoostMeBitch\n\nhttps://www.boostmebuddy.com/clip/a1b2c3d4e5",
   "tags": [
-    ["i", "podcast:guid:<feedGuid>", "https://boostmebitch.com/?podcast=<feedGuid>"],
+    ["i", "podcast:guid:<feedGuid>", "https://www.boostmebuddy.com/?podcast=<feedGuid>"],
     ["k", "podcast:guid"],
-    ["i", "podcast:item:guid:<itemGuid>", "https://boostmebitch.com/?podcast=<feedGuid>&episode=<itemGuid>"],
+    ["i", "podcast:item:guid:<itemGuid>", "https://www.boostmebuddy.com/?podcast=<feedGuid>&episode=<itemGuid>"],
     ["k", "podcast:item:guid"],
     ["t", "clip"],
     ["start", "754"],
     ["end", "812"],
     ["title", "The part about clips"],
-    ["r", "https://boostmebitch.com/clip/a1b2c3d4e5"],
+    ["r", "https://www.boostmebuddy.com/clip/a1b2c3d4e5"],
     ["client", "BoostMeBitch"],
     ["alt", "Podcast clip: The part about clips, 12:34-13:32 of Episode 146, Chad and Reed's Podcast"]
   ]
@@ -122,4 +171,5 @@ The format is a wire format other apps read, so it is a PR at PC20-Nostr first, 
 and boost notes were: `pc20-clip-notes.md` (rules, a `draft` line), the reasons in
 `notes/pc20-clip-notes-rationale.md`, prose vectors. BMB code comes after Chad approves the wording,
 then a PR to OnlyBoosts. Clips are on alpha only: `main` has no `app/clip/`, so
-`boostmebitch.com/clip/<id>` does not answer yet. Clips must reach `main` before BMB posts a link to it.
+`www.boostmebuddy.com/clip/<id>` does not answer yet. Clips must reach `main`, and the Buddy
+deploy must have `NEXT_PUBLIC_CLIPS=on`, before BMB posts a link to it.

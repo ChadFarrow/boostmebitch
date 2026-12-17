@@ -9,6 +9,7 @@ import { showShareUrl } from '@/lib/util';
 import { loadEpisodeFromFeed, resolveEpisodeByGuid, resolvePodcastByGuid } from '@/lib/podcast-meta';
 import { useTranscript } from '@/lib/transcript';
 import { clipDisplayTitle, clipTimeLabel, transcriptOfRange, type StoredClip } from '@/lib/community/clip-rules';
+import { openInOtherBrand } from '@/lib/clip-links';
 import type { Episode, Podcast } from '@/lib/types';
 import { ClipMaker, useClipMakers } from './clip-maker';
 import { ClipZap } from './clip-zap';
@@ -52,6 +53,8 @@ export function ClipView({ clip }: { clip: StoredClip }) {
   const makers = useClipMakers(useMemo(() => [clip.ownerPubkey], [clip.ownerPubkey]));
   const [shareUrl, setShareUrl] = useState<string | null>(null);
   useEffect(() => setShareUrl(`${location.origin}/clip/${clip.id}`), [clip.id]);
+
+  const otherBrand = openInOtherBrand(clip.id);
 
   const title = clipDisplayTitle(clip);
   const { episodeTitle, showTitle, episodeArt, showArt } = clip.snapshot;
@@ -171,6 +174,24 @@ export function ClipView({ clip }: { clip: StoredClip }) {
             maker's ZAP". */}
         <ClipZap clip={clip} profiles={makers} />
       </div>
+
+      {/* Buddy build only (lib/clip-links.ts; Chad, 2026-12-17, "Clip link 1"): by Chad's link
+          rule a clip note links to the Buddy address from both sites, so a Boost Me Bitch
+          listener can land here signed out, with no wallet, and open the same clip where their
+          account is. The other brand's name on the family site is Chad's decision. Its own
+          line, under the row: the row is full at 672 px, and ⚡ ZAP stays the row's last
+          button. A plain link, same tab. */}
+      {otherBrand && (
+        <div className="flex">
+          <a
+            href={otherBrand.href}
+            className="btn-ghost min-h-11 inline-flex items-center"
+            data-clip-open-other
+          >
+            OPEN IN {otherBrand.name.toUpperCase()}
+          </a>
+        </div>
+      )}
 
       {resolved === 'missing' && (
         <p className="text-sm text-muted" role="status">
