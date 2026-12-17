@@ -842,6 +842,40 @@ console.log('\nrailWhenUnnamed — WebLN pays only when the person picked it');
 }
 
 // ---------------------------------------------------------------------------
+console.log('\nThe WebLN pick changes only by a press (bmb:webln_picked)');
+// ---------------------------------------------------------------------------
+{
+  // Chad, 2026-12-17: the pick stays "until they pick something else". So only
+  // the press paths may write or clear it. Sign-out, an account switch, a
+  // wallet restore that runs by itself or a storage wipe must not: a call
+  // added there makes this fail, by file name. If a NEW press path needs it,
+  // add the file here and say which press it is.
+  const { readdirSync, readFileSync, statSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const files = [];
+  const walk = (dir) => {
+    for (const name of readdirSync(dir)) {
+      const full = join(dir, name);
+      if (statSync(full).isDirectory()) walk(full);
+      else if (/\.(ts|tsx)$/.test(name)) files.push(full);
+    }
+  };
+  for (const dir of ['lib', 'components', 'app']) walk(dir);
+  const callers = (re, except) => files
+    .filter((f) => f !== except && re.test(readFileSync(f, 'utf8').replace(/^\s*(\/\/|\*).*$/gm, '')))
+    .sort().join(', ');
+  check('weblnDisable() is called by Disconnect and by clearOtherWallets only',
+    callers(/\bweblnDisable\(\)/, 'lib/v4v/webln.ts'),
+    'components/webln-wallet.tsx, lib/v4v/wallets.ts');
+  check('clearOtherWallets() is called by a wallet modal connect only',
+    callers(/\bclearOtherWallets\(/, 'lib/v4v/wallets.ts'),
+    'components/wallet-modal.tsx');
+  check('storage.weblnPick is written in lib/v4v/webln.ts only',
+    callers(/weblnPick\.(set|clear)\(/, 'lib/storage.ts'),
+    'lib/v4v/webln.ts');
+}
+
+// ---------------------------------------------------------------------------
 console.log('\nnwc-errors.ts stays loadable under plain Node');
 // ---------------------------------------------------------------------------
 {
