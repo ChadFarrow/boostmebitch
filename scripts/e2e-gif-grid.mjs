@@ -25,7 +25,7 @@
 
 import { register } from 'node:module';
 import { readFileSync } from 'node:fs';
-import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { WEBLN_PRESENT, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 
 register('./e2e-resolve-hook.mjs', import.meta.url);
 
@@ -286,6 +286,9 @@ on(async (m) => {
     });
   } catch { /* the page navigated away under a paused request */ }
 });
+// A wallet is present, so BOOST opens its modal alone: this script is about the
+// GIF picker inside it, not the wallet (WEBLN_PRESENT, scripts/cdp.mjs).
+await send('Page.addScriptToEvaluateOnNewDocument', { source: WEBLN_PRESENT });
 // Every <video> the page ever makes, counted from before any app script runs.
 await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
   window.__videosMade = 0;
@@ -328,8 +331,8 @@ async function closePicker() {
 }
 async function openPicker(minTiles = 20) {
   await send('Page.navigate', { url: `${APP}/?podcast=${GUID}` });
-  t.ok('the album offers BOOST', await until(`!!document.querySelector('button[aria-label="Boost this track"]')`, 90000));
-  await js(`document.querySelector('button[aria-label="Boost this track"]').click()`);
+  t.ok('the album offers BOOST', await until(`!!document.querySelector('button[aria-label^="Boost this track"]')`, 90000));
+  await js(`document.querySelector('button[aria-label^="Boost this track"]').click()`);
   t.ok('the boost modal offers + Add a GIF', await until(`[...document.querySelectorAll('button')].some((b) => /add a gif/i.test(b.innerText) && !b.disabled)`, 20000));
   await clickButton('/add a gif/i');
   const shown = await until(`document.querySelectorAll('[data-gif-key]').length >= ${minTiles}`, 20000);
@@ -415,7 +418,7 @@ if (BRAND_ID !== 'buddy') {
   let maxAttached = 0;
   for (let i = 0; i < 10; i++) {
     await js(`(() => {
-      const el = document.querySelector('input[type="search"]');
+      const el = document.querySelector('[data-gif-search]');
       const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
       set.call(el, 'search ${'x'.repeat(i + 2)}');
       el.dispatchEvent(new Event('input', { bubbles: true }));
@@ -508,7 +511,7 @@ if (BRAND_ID !== 'buddy') {
 
 /** Type into the search box the way React hears it. */
 const typeQuery = (value) => js(`(() => {
-  const el = document.querySelector('input[type="search"]');
+  const el = document.querySelector('[data-gif-search]');
   const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
   window.__typedAt = performance.now();
   set.call(el, ${JSON.stringify(value)});
@@ -618,7 +621,7 @@ if (BRAND_ID !== 'bmb') {
   await closePicker();
   nbStub.slow[''] = 1500;
   await clickButton('/add a gif/i');
-  await until(`!!document.querySelector('input[type="search"]')`, 5000);
+  await until(`!!document.querySelector('[data-gif-search]')`, 5000);
   await typeQuery('a');
   t.ok('one letter typed during the first load: the browse list still arrives', await until(
     `document.querySelectorAll('[data-gif-key]').length > 10`, 4000), await dialogText());
@@ -709,7 +712,7 @@ if (BRAND_ID !== 'bmb') {
   section('2f. Desktop: the cursor is in the search box at once, by mouse and by keyboard');
   await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
   await send('Emulation.setEmulatedMedia', { features: [{ name: 'hover', value: 'hover' }, { name: 'pointer', value: 'fine' }] });
-  const SEARCH_FOCUSED = `document.activeElement?.matches?.('[role="dialog"] input[type="search"]') === true`;
+  const SEARCH_FOCUSED = `document.activeElement?.matches?.('[role="dialog"] [data-gif-search]') === true`;
   const focusedName = () => js(`(() => { const a = document.activeElement;
     return a ? a.tagName.toLowerCase() + (a.getAttribute('type') ? '[' + a.getAttribute('type') + ']' : '') + ' ' + (a.innerText ?? '').trim().slice(0, 20) : null; })()`);
   const KEYS = {
@@ -731,7 +734,7 @@ if (BRAND_ID !== 'bmb') {
       await send('Input.dispatchKeyEvent', { type: 'keyUp', key: ch });
     }
   };
-  const boxValue = () => js(`document.querySelector('[role="dialog"] input[type="search"]')?.value ?? null`);
+  const boxValue = () => js(`document.querySelector('[role="dialog"] [data-gif-search]')?.value ?? null`);
   /** A real mouse click on the first enabled button whose text matches. */
   const mouseClick = async (re) => {
     const at = await js(`(() => {
@@ -751,10 +754,10 @@ if (BRAND_ID !== 'bmb') {
   const boostModalOpen = `[...document.querySelectorAll('button')].some((b) => /add a gif/i.test(b.innerText) && !b.disabled)`;
 
   await send('Page.navigate', { url: `${APP}/?podcast=${GUID}` });
-  await until(`!!document.querySelector('button[aria-label="Boost this track"]')`, 90000);
+  await until(`!!document.querySelector('button[aria-label^="Boost this track"]')`, 90000);
   // The boost modal opens from the keyboard too, so the last step can see focus
   // go back to the BOOST that opened it.
-  await js(`document.querySelector('button[aria-label="Boost this track"]').focus()`);
+  await js(`document.querySelector('button[aria-label^="Boost this track"]').focus()`);
   await press('Enter');
   await until(boostModalOpen, 20000);
   t.ok('a mouse click on + Add a GIF opens the picker', await mouseClick('/add a gif/i') && await until(pickerOpen, 5000));
@@ -796,7 +799,7 @@ if (BRAND_ID !== 'bmb') {
     `focus is on: ${await focusedName()}`);
   await press('Escape');
   t.ok('a second Escape closes the boost modal', await until(`!document.querySelector('[role="dialog"]')`, 3000));
-  t.ok('and focus is back on the BOOST that opened it', await js(`document.activeElement?.getAttribute('aria-label') === 'Boost this track'`), `focus is on: ${await focusedName()}`);
+  t.ok('and focus is back on the BOOST that opened it', await js(`document.activeElement?.getAttribute('aria-label')?.startsWith('Boost this track')`), `focus is on: ${await focusedName()}`);
   await send('Emulation.setEmulatedMedia', { features: [] });
 
   // Chad, 2026-11-21, asked whether a phone should open the keyboard too: "yes,
@@ -825,14 +828,14 @@ if (BRAND_ID !== 'bmb') {
   };
   const ADD_GIF = `[...document.querySelectorAll('[role="dialog"] button')].find((b) => /add a gif/i.test(b.innerText) && !b.disabled)`;
   await send('Page.navigate', { url: `${APP}/?podcast=${GUID}` });
-  await until(`!!document.querySelector('button[aria-label="Boost this track"]')`, 90000);
-  await tap(`document.querySelector('button[aria-label="Boost this track"]')`);
+  await until(`!!document.querySelector('button[aria-label^="Boost this track"]')`, 90000);
+  await tap(`document.querySelector('button[aria-label^="Boost this track"]')`);
   await until(boostModalOpen, 20000);
   await js(`(() => {
     window.__atClickEnd = [];
     window.addEventListener('click', () => {
       const a = document.activeElement;
-      window.__atClickEnd.push(a?.matches?.('input[type="search"]') ? 'search' : (a?.tagName ?? 'none') + ' ' + (a?.innerText ?? '').trim().slice(0, 20));
+      window.__atClickEnd.push(a?.matches?.('[data-gif-search]') ? 'search' : (a?.tagName ?? 'none') + ' ' + (a?.innerText ?? '').trim().slice(0, 20));
     });
   })()`);
   t.ok('a tap on + Add a GIF opens the picker', await tap(ADD_GIF) && await until(pickerOpen, 5000));
@@ -888,7 +891,7 @@ if (!REAL_NB) {
   await clearLog();
   const regBefore = 0;
 
-  await js(`document.querySelector('button[aria-label="Boost this track"]').click()`);
+  await js(`document.querySelector('button[aria-label^="Boost this track"]').click()`);
   await until(`[...document.querySelectorAll('button')].some((b) => /add a gif/i.test(b.innerText) && !b.disabled)`, 20000);
   await clickButton('/add a gif/i');
   t.ok('GIF tiles play over the track', await until(`window.__tilePlaying >= 3`, 20000), `tile playing events: ${await js('window.__tilePlaying')}`);

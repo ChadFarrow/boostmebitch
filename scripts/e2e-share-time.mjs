@@ -200,6 +200,9 @@ async function shareTiles(page, v) {
   const params = (u) => { try { const x = new URL(u); return Object.fromEntries(x.searchParams); } catch { return null; } };
 
   // The episode page first: EP1 is the one in the player.
+  // ui-batch: the episode page's tiles sit behind its "More actions" menu.
+  await js(`document.querySelector('button[aria-label="More actions"]')?.click()`);
+  await wait(300);
   t.ok(`${L}: the episode page offers AT ${mmss}`, await until(`(() => { const b = ${TILE}; return !!b && b.textContent.includes('AT ${mmss}'); })()`, 5000),
     await js(`(${TILE})?.textContent ?? 'none'`));
   const pageTile = await js(`(() => { const b = ${TILE}; const r = b.getBoundingClientRect(); return { w: r.width, h: r.height, right: r.right, vw: innerWidth, sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth }; })()`);
@@ -218,6 +221,8 @@ async function shareTiles(page, v) {
   t.equal(`${L}: the page tile copies the EP1 link at ${sec}`, params(await copied()), { podcast: GUID, episode: EP1.guid, t: String(sec) });
   t.ok(`${L}: it flashes COPIED`, await until(`(${TILE})?.textContent.includes('COPIED')`, 2000));
 
+  await js(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+  await wait(300);
   // The player's ⋯ menu.
   await js(`document.querySelector('${MINI_BAR}').click()`);
   const MORE = `document.querySelector('button[aria-label="More actions for this episode"]')`;
