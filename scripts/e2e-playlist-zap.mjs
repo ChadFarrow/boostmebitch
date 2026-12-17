@@ -200,6 +200,8 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
       .observe(document, { childList: true, subtree: true });
     // The stub wallet. It pays nothing: it records the invoice and hands back a preimage.
     window.__paid = [];
+    // The picked wallet: a present extension is no wallet until a press picks it (Chad, 2026-12-17).
+    try { localStorage.setItem('bmb:webln_picked', 'balance'); } catch {}
     window.webln = {
       enable: async () => {}, getInfo: async () => ({ node: { alias: 'e2e stub' } }), getBalance: async () => ({ balance: 0 }),
       sendPayment: async (pr) => { window.__paid.push(pr); return { preimage: 'ab'.repeat(32) }; },

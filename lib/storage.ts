@@ -135,6 +135,7 @@ const KEYS = {
   bunker: 'bmb:bunker',               // NIP-46 bunker session: { uri, pubkey? } — single value (one bunker connection at a time). The client key is sealed in `bmb-keys` (`bunker-sk`); a `clientSk` field here is a pre-2026-12-15 record, migrated on load (lib/nostr/bunker-keys.ts).
   ncPending: 'bmb:nc_pending',        // the nostrconnect:// pairing we are WAITING on: { uri, ts, parked? }. Survives a navigation away, so an app-switch that reloads the tab can resume instead of orphaning the pairing. Ephemeral by TTL. Its client key is sealed in `bmb-keys` (`nc-sk`), as bmb:bunker's is; a `clientSk` field here is legacy, migrated on load.
   railPref: 'bmb:rail_pref',          // user's preferred boost rail; absent = follow pickRail() priority. 'nwc' | 'spark' | 'webln'.
+  weblnPick: 'bmb:webln_picked',      // 'balance' | 'quiet' — the person PICKED WebLN on this device by a press (wallet modal row, "Enable for this site", "Switch wallet" row, boost modal "Pay via"). Absent = never picked, so a present extension is NOT a wallet (Chad, 2026-12-17). 'quiet' = picked, but the extension refused a balance read: no balance read until the next pick press. Cleared by Disconnect and by connecting another wallet (`weblnDisable`). Device-wide, never synced, not a cache: deliberately absent from EVICTABLE_PREFIXES. `bmb:rail_pref` 'webln' is NOT a pick.
   walletBalancePrefix: 'bmb:wallet_balance', // last-known balance + rail per npub, used to paint the header chip instantly while the SDK / NWC client reconnects on page load
   nwcBackupOwedPrefix: 'bmb:nwc_backup_owed', // per-npub '1' while a Disconnect still owes the tombstone of this account's NWC backup: the local connection is gone, the backup on Nostr is not (no signer, or the delete failed). Stops every automatic restore of that backup until the delete lands or the user restores it by hand. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES.
   nwcBackupPrefix: 'bmb:nwc_backup',  // per-npub `<eventId>@<created_at>` (or legacy '1') when the user opted in to backing up their NWC connection string to Nostr (kind:30078, boostmebitch:wallet:nwc)
@@ -1133,6 +1134,24 @@ export const storage = {
     },
     set: (v: RailPref) => { safeSet(KEYS.railPref, v); railPrefObservable.notify(); },
     clear: () => { safeRemove(KEYS.railPref); railPrefObservable.notify(); },
+  },
+
+  /**
+   * The person's WebLN pick on this device (`bmb:webln_picked`). Only
+   * lib/v4v/webln.ts reads and writes it, and it notifies WebLN's own
+   * subscribers, so this accessor notifies nobody.
+   *   'balance' — picked; the balance may be read once WebLN is enabled.
+   *   'quiet'   — picked; the extension refused a balance read, so no read
+   *               until the next pick press.
+   *   null      — never picked (or disconnected): the extension is no wallet.
+   */
+  weblnPick: {
+    get: (): 'balance' | 'quiet' | null => {
+      const v = safeGet(KEYS.weblnPick);
+      return v === 'balance' || v === 'quiet' ? v : null;
+    },
+    set: (v: 'balance' | 'quiet') => { safeSet(KEYS.weblnPick, v); },
+    clear: () => { safeRemove(KEYS.weblnPick); },
   },
 
   /**
