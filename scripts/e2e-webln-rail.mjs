@@ -1,33 +1,40 @@
 // End-to-end for WHICH WALLET PAYS beside a WebLN extension, in a real browser:
-// the rail a boost pays from must be the rail the header chip names.
+// the person picks the wallet, the pick stays across a reload, and the rail a
+// boost pays from is the rail the header chip names.
 //
-// THE BUG (measured 2026-11-27 on 49858393, stub wallets, no sats). With a
-// WebLN extension in the browser, an NWC wallet connected, and the stored rail
-// preference `webln` (a WebLN boost stores it; the Nostr settings restore can
-// bring it from another device), a page reload left the header chip and the
-// wallet modal on NWC while `pickRail()` paid with the EXTENSION: boosts,
-// streaming settles and note zaps. `pickRail()` took the preference when the
-// extension was merely present (`hasWebln()`); the chip and the modal take it
-// only when it is enabled in this page load (`isWeblnEnabled()`), which a
-// reload resets. The boost modal opened with WebLN selected, below a chip that
-// said NWC. Now one pure function decides (`railWhenUnnamed`, lib/util.ts,
-// pinned by `npm run check:nwcerror`); this script pins the wiring around it.
+// THE RULE (Chad, 2026-12-17): "when the user connects the wallet or sends a
+// boost, they should just pick what wallet they want. And then we honor that.
+// We shouldn't be trying to auto connect. WebLN." And: "If the user picked
+// WebLN, and they refresh the page, then that's still what they picked, and
+// we stick with it until they pick something else." A press on WebLN stores
+// the pick (`bmb:webln_picked`); without it a present extension is no wallet.
+// One pure function decides (`railWhenUnnamed`, lib/util.ts, pinned by
+// `npm run check:nwcerror`); this script pins the wiring around it.
+//
+// THE BUGS IT REPLACES. (a) 2026-11-27, on 49858393: with NWC connected and the
+// preference `webln`, a reload left the chip on NWC while the extension paid.
+// (b) Until 2026-12-17: with ONLY the extension in the browser, a boost paid
+// through it although the person never chose it, and a WebLN pick beside NWC
+// was forgotten at the next reload.
 //
 // WHAT IT PINS (every boost is 100 sats, from the episode page, not playing):
-//   1. NWC connected + preference `webln` + the extension present, after a
-//      reload: the chip says NWC, the boost modal opens with NWC selected, and
-//      NWC pays. The extension is never enabled and never asked to pay.
-//   2. The same, after the user picked WebLN in this page load: pick WebLN in
-//      the boost modal and send (WebLN pays). The NEXT boost opens on WebLN and
-//      WebLN pays again, and the chip names WebLN. Then reload: section 1 again.
-//      That is how the preference arises in real use.
-//   3. ONLY the extension, after a reload, with preference `webln` and with no
-//      preference: a boost still pays through WebLN (the last fallback).
+//   1. NWC connected + an old preference `webln` + the extension present, never
+//      picked, after a reload: the chip says NWC, the boost modal opens with NWC
+//      selected, and NWC pays. Nothing asks the extension anything.
+//   2. WebLN picked in the boost modal's "Pay via" beside NWC: it pays, the next
+//      boost opens on it, and after a RELOAD the pick stays: the page asks the
+//      extension nothing on load, the modal opens on WebLN, and WebLN pays.
+//   3. ONLY the extension, never picked (an old preference `webln`, and none):
+//      no wallet. SEND stays off, "NO WALLET — CONNECT ONE" shows, and the
+//      extension is asked nothing. That button, then the WebLN row, picks it:
+//      the boost pays, and after a reload it pays again with nothing asked on load.
+//   4. A stored pick, then NWC connected in the wallet modal: the pick is gone,
+//      and after a reload NWC pays and the extension is asked nothing.
 //
 // NOT DRIVEN HERE: Spark (`hasSpark()` is module state no stub reaches; the
-// real-network wallet of e2e:spark is not a stub), streaming settles and note
-// zaps. All of them reach the same function, which check:nwcerror pins for
-// Spark too.
+// real-network wallet of e2e:spark is not a stub) and streaming settles. Both
+// reach the same function, which check:nwcerror pins for Spark too. Note zaps:
+// `npm run e2e:notezap` (its SEND with no picked wallet is off).
 //
 // NOTHING LEAVES THE MACHINE. Chrome resolves no host but the app's and
 // loopback (`--host-resolver-rules`). The NWC wallet is a stub on a local relay
@@ -145,23 +152,25 @@ page.on(async (m) => {
   }).catch(() => {});
 });
 
-// The WebLN stand-in: records enable() and every payment call, moves nothing.
-// A fresh document starts with empty records, so after a reload they tell what
-// THAT page load asked of the extension.
+// The WebLN stand-in: records EVERY call (calls, in order), enable() and
+// each payment, and moves nothing. A fresh document starts with empty records,
+// so after a reload they tell what THAT page load asked of the extension.
 await send('Page.addScriptToEvaluateOnNewDocument', { source: `
-  window.__webln = { enable: 0, keysend: [], sendPayment: 0 };
+  window.__webln = { enable: 0, keysend: [], sendPayment: 0, calls: [] };
+  const seen = (m) => window.__webln.calls.push(m);
   window.webln = {
-    enable: async () => { window.__webln.enable += 1; },
-    isEnabled: async () => window.__webln.enable > 0,
-    getInfo: async () => ({ node: { alias: 'e2e' }, methods: ['getInfo', 'getBalance', 'keysend'] }),
-    getBalance: async () => ({ balance: ${WEBLN_SATS} }),
+    enable: async () => { seen('enable'); window.__webln.enable += 1; },
+    isEnabled: async () => { seen('isEnabled'); return window.__webln.enable > 0; },
+    getInfo: async () => { seen('getInfo'); return { node: { alias: 'e2e' }, methods: ['getInfo', 'getBalance', 'keysend'] }; },
+    getBalance: async () => { seen('getBalance'); return { balance: ${WEBLN_SATS} }; },
     keysend: async (a) => {
+      seen('keysend');
       window.__webln.keysend.push({ destination: a.destination, amount: Number(a.amount) });
       await new Promise((r) => setTimeout(r, 40));
       return { preimage: '00'.repeat(32) };
     },
-    sendPayment: async () => { window.__webln.sendPayment += 1; throw new Error('e2e: keysend only'); },
-    makeInvoice: async () => { throw new Error('e2e: keysend only'); },
+    sendPayment: async () => { seen('sendPayment'); window.__webln.sendPayment += 1; throw new Error('e2e: keysend only'); },
+    makeInvoice: async () => { seen('makeInvoice'); throw new Error('e2e: keysend only'); },
   };
 ` });
 
@@ -177,6 +186,13 @@ const offeredRails = () => js(`[...(${DIALOG}?.querySelectorAll('button[aria-pre
 const chipTitles = () => js(`[...document.querySelectorAll('[title*=" sats ("]')].map((e) => e.title).join(' | ')`);
 const weblnRecord = async () => JSON.parse(await js('JSON.stringify(window.__webln)'));
 const dialogs = () => js(`document.querySelectorAll('[role="dialog"]').length`);
+const TOP = `[...document.querySelectorAll('[role="dialog"]')].at(-1)`;
+const clickTop = (re) => js(`(() => {
+  const b = [...(${TOP}?.querySelectorAll('button') ?? [])].find((x) => ${re}.test((x.textContent ?? '').trim()));
+  if (!b) return false; b.click(); return true;
+})()`);
+const NO_WALLET = `[...(${DIALOG}?.querySelectorAll('button') ?? [])].find((b) => /no wallet/i.test(b.textContent ?? ''))`;
+const pick = () => js(`localStorage.getItem('bmb:webln_picked')`);
 const why = async () => `dialog: ${String(await js(`${DIALOG}?.innerText ?? 'closed'`)).replace(/\s+/g, ' ').slice(-300)}`;
 
 /** A fresh store, then the episode page: `store` is what localStorage holds at load. */
@@ -234,19 +250,22 @@ async function assertNwcPaysAfterReload(tag) {
 }
 
 // ------------------------------------------------------------------------------------
-if (section(1, 'NWC + preference webln + extension, after a reload: NWC pays, as the chip says')) {
+if (section(1, 'NWC + an old preference webln + extension, never picked, after a reload: NWC pays')) {
   t.ok('the episode page opens with NWC and the stand-in', await open({ 'bmb:nwc_uri': URI, 'bmb:rail_pref': 'webln' }));
+  t.equal('on load, the page asked the extension nothing', (await weblnRecord()).calls, []);
   await assertNwcPaysAfterReload('after reload');
   t.equal('the preference now names the rail that paid', await js(`localStorage.getItem('bmb:rail_pref')`), 'nwc');
+  t.equal('no pick was stored: nobody pressed WebLN', await pick(), null);
 }
 
 // ------------------------------------------------------------------------------------
-if (section(2, 'WebLN picked in THIS page load pays, and keeps paying until a reload')) {
+if (section(2, 'WebLN picked in "Pay via" beside NWC pays, and the pick stays after a reload')) {
   t.ok('the episode page opens with NWC and the stand-in', await open({ 'bmb:nwc_uri': URI }));
   t.ok('the boost modal opens', await openBoost());
   t.equal('it opens on NWC (no preference: the priority)', await pressedRail(), 'NWC');
   await js(`(${railButton('WebLN')}).click()`);
   t.ok('WebLN is now selected', await until(`(${railButton('WebLN')})?.getAttribute('aria-pressed') === 'true'`, 5000));
+  t.equal('the press stored the pick', await pick(), 'balance');
   let mark = nwcPaid.length;
   t.ok('the boost completes and the modal closes', await sendBoost(), await why());
   let w = await weblnRecord();
@@ -257,31 +276,90 @@ if (section(2, 'WebLN picked in THIS page load pays, and keeps paying until a re
 
   const before = w.keysend.length;
   t.ok('a second boost modal opens', await openBoost());
-  t.equal('it opens on WebLN, the rail picked in this page load', await pressedRail(), 'WebLN');
+  t.equal('it opens on WebLN, the picked rail', await pressedRail(), 'WebLN');
   mark = nwcPaid.length;
   t.ok('the second boost completes and the modal closes', await sendBoost(), await why());
   w = await weblnRecord();
   t.ok('WebLN paid the second boost too', w.keysend.length > before, JSON.stringify(w));
   t.equal('NWC was not asked to pay the second boost', nwcPaid.slice(mark), []);
 
-  t.ok('a reload keeps NWC, the stand-in and the preference', await reload());
-  t.equal('the preference survived the reload', await js(`localStorage.getItem('bmb:rail_pref')`), 'webln');
-  await assertNwcPaysAfterReload('after the reload');
+  t.ok('a reload keeps NWC, the stand-in, the preference and the pick', await reload());
+  t.equal('on load, the page asked the extension nothing', (await weblnRecord()).calls, []);
+  t.equal('the pick survived the reload', await pick(), 'balance');
+  t.ok('the boost modal opens after the reload', await openBoost());
+  t.equal('the modal offers NWC and WebLN', await offeredRails(), ['NWC', 'WebLN']);
+  t.equal('it opens on WebLN: the pick stays', await pressedRail(), 'WebLN');
+  t.equal('opening it asked the extension nothing', (await weblnRecord()).calls, []);
+  mark = nwcPaid.length;
+  t.ok('the boost after the reload completes and the modal closes', await sendBoost(), await why());
+  w = await weblnRecord();
+  t.ok('WebLN paid it', w.keysend.length > 0, JSON.stringify(w));
+  t.equal('the first call of this page load was enable(), at SEND', w.calls[0], 'enable');
+  t.equal('NWC was not asked to pay', nwcPaid.slice(mark), []);
+  t.ok('the chip names WebLN after that payment', await until(`!!document.querySelector('[title="${WEBLN_CHIP}"]')`, 15000), await chipTitles());
 }
 
 // ------------------------------------------------------------------------------------
-if (section(3, 'ONLY the extension, after a reload: a boost still pays through WebLN')) {
-  for (const [tag, store] of [['pref webln', { 'bmb:rail_pref': 'webln' }], ['no pref', {}]]) {
+if (section(3, 'ONLY the extension, never picked: no wallet until a press picks it')) {
+  for (const [tag, store] of [['no pref', {}], ['old pref webln', { 'bmb:rail_pref': 'webln' }]]) {
     t.ok(`${tag}: the episode page opens with the stand-in only`, await open(store));
     t.ok(`${tag}: no NWC connection is stored`, !(await js(`localStorage.getItem('bmb:nwc_id') ?? localStorage.getItem('bmb:nwc_uri')`)));
+    t.ok(`${tag}: the header offers no connected wallet`, !(await js(`!!document.querySelector('button[aria-label="Manage Lightning wallet"]')`)));
     t.ok(`${tag}: the boost modal opens`, await openBoost());
-    t.equal(`${tag}: one rail, so no picker`, await offeredRails(), []);
-    const mark = nwcPaid.length;
-    t.ok(`${tag}: the boost completes and the modal closes`, await sendBoost(), await why());
-    const w = await weblnRecord();
-    t.ok(`${tag}: WebLN paid the legs`, w.keysend.length > 0, JSON.stringify(w));
-    t.equal(`${tag}: NWC was not asked to pay`, nwcPaid.slice(mark), []);
+    t.equal(`${tag}: no rail is offered as a choice`, await offeredRails(), []);
+    t.ok(`${tag}: the modal says NO WALLET — CONNECT ONE`, !!(await js(`!!(${NO_WALLET})`)), await why());
+    await typeAmount('100');
+    await wait(1000);
+    t.ok(`${tag}: SEND stays off`, await js(`!!(${SEND}) && (${SEND}).disabled`), await why());
+    t.equal(`${tag}: the extension was asked nothing`, (await weblnRecord()).calls, []);
+    t.equal(`${tag}: no pick was stored`, await pick(), null);
   }
+  // The modal of the last pass ('old pref webln') is still open: pick WebLN from it.
+  await js(`(${NO_WALLET}).click()`);
+  t.ok('NO WALLET opened the wallet modal over the boost', await until(`document.querySelectorAll('[role="dialog"]').length === 2`, 10000), `dialogs: ${await dialogs()}`);
+  t.ok('the wallet modal lists WebLN', await until(`[...(${TOP}?.querySelectorAll('button') ?? [])].some((b) => /webln/i.test(b.textContent ?? ''))`, 10000));
+  await clickTop('/webln/i');
+  t.ok('the WebLN row connected and closed the wallet modal', await until(`document.querySelectorAll('[role="dialog"]').length === 1`, 10000), `dialogs: ${await dialogs()}`);
+  t.equal('the row stored the pick', await pick(), 'balance');
+  t.equal('it enabled the extension once', (await weblnRecord()).enable, 1);
+  const mark = nwcPaid.length;
+  t.ok('the same boost now sends, and the modal closes', await sendBoost(), await why());
+  let w = await weblnRecord();
+  t.ok('WebLN paid the legs', w.keysend.length > 0, JSON.stringify(w));
+  t.equal('NWC was not asked to pay', nwcPaid.slice(mark), []);
+
+  t.ok('a reload keeps the stand-in and the pick', await reload());
+  t.equal('on load, the page asked the extension nothing', (await weblnRecord()).calls, []);
+  t.ok('the header now offers the connected wallet', await until(`!!document.querySelector('button[aria-label="Manage Lightning wallet"]')`, 10000));
+  t.ok('the boost modal opens after the reload', await openBoost());
+  t.equal('one rail, so no picker', await offeredRails(), []);
+  t.ok('no NO WALLET button', !(await js(`!!(${NO_WALLET})`)), await why());
+  t.ok('the boost after the reload completes and the modal closes', await sendBoost(), await why());
+  w = await weblnRecord();
+  t.ok('WebLN paid it', w.keysend.length > 0, JSON.stringify(w));
+  t.equal('the first call of this page load was enable(), at SEND', w.calls[0], 'enable');
+}
+
+// ------------------------------------------------------------------------------------
+if (section(4, 'A stored pick, then NWC connected in the wallet modal: the pick is gone')) {
+  t.ok('the episode page opens with a stored pick and the stand-in', await open({ 'bmb:webln_picked': 'balance', 'bmb:rail_pref': 'webln' }));
+  t.equal('on load, the page asked the extension nothing', (await weblnRecord()).calls, []);
+  await js(`document.querySelector('button[aria-label="Manage Lightning wallet"]')?.click()`);
+  t.ok('the wallet modal opens on the WebLN card', await until(`/webln enabled for this site/i.test(${TOP}?.textContent ?? '')`, 10000), await why());
+  t.ok('"Switch wallet" is offered', await clickTop('/switch wallet/i'));
+  t.ok('the picker lists NWC', await until(`[...(${TOP}?.querySelectorAll('button') ?? [])].some((b) => /^[^A-Za-z]*NWC/.test((b.textContent ?? '').trim()))`, 10000));
+  await clickTop('/^[^A-Za-z]*NWC/');
+  t.ok('the NWC form opens', await until(`!!${TOP}?.querySelector('input[aria-label^="NWC connection string"]')`, 10000), await why());
+  await js(`${TOP}.querySelector('input[aria-label^="NWC connection string"]').focus()`);
+  await send('Input.insertText', { text: URI });
+  await wait(200);
+  await clickTop('/^connect$/i');
+  t.ok('connecting NWC closed the wallet modal', await until(`document.querySelectorAll('[role="dialog"]').length === 0`, 30000), await why());
+  t.equal('connecting NWC cleared the WebLN pick', await pick(), null);
+  t.ok('a reload keeps NWC and the stand-in', await reload());
+  t.equal('on load, the page asked the extension nothing', (await weblnRecord()).calls, []);
+  await assertNwcPaysAfterReload('after the reload');
+  t.equal('the extension was asked nothing at all', (await weblnRecord()).calls, []);
 }
 
 // ------------------------------------------------------------------------------------

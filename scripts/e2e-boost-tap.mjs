@@ -99,6 +99,8 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
     return p.length;
   };
   const hold = () => { window.__asked++; return new Promise((_, reject) => window.__pending.push(reject)); };
+  // The picked wallet: a present extension is no wallet until a press picks it (Chad, 2026-12-17).
+  try { localStorage.setItem('bmb:webln_picked', 'balance'); } catch {}
   window.webln = {
     enable: async () => {},
     isEnabled: async () => true,

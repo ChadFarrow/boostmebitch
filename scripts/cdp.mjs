@@ -40,14 +40,24 @@ export const wait = (ms) => new Promise((r) => setTimeout(r, ms));
  *  five went red at once with nothing pointing at the cause. */
 export const MINI_BAR = '[data-mini-player]';
 
+/** Init-script code that stores the person's WebLN pick (`bmb:webln_picked`)
+ *  before the page's own code runs, so it survives a test's `localStorage.clear()`
+ *  and each reload. Since 2026-12-17 a present extension is NO wallet until a
+ *  press picks it (Chad: "they should just pick what wallet they want. And then
+ *  we honor that."), so a script whose WebLN stand-in is meant to be the wallet
+ *  puts this beside it. A script that tests the pick itself does not. */
+export const PICK_WEBLN = `try { localStorage.setItem('bmb:webln_picked', 'balance'); } catch {}`;
+
 /** An init script (`Page.addScriptToEvaluateOnNewDocument`) that makes a
- *  WebLN extension PRESENT and refuses every call. For a script whose subject is
- *  NOT the wallet but which opens a boost modal: a present extension is a wallet
- *  `pickRail()` pays with, so the boost modal opens as with a real wallet, and
- *  nothing can be paid: `enable` rejects before any payment, and nothing in the
- *  app calls it without a press (its balance is read only after a press picked
- *  WebLN, never because a payment enabled it: `npm run e2e:weblnprompt`). */
+ *  WebLN extension PRESENT and PICKED, and refuses every call. For a script whose
+ *  subject is NOT the wallet but which opens a boost modal: a picked extension is
+ *  a wallet `pickRail()` pays with, so the boost modal opens as with a real
+ *  wallet, and nothing can be paid: `enable` rejects before any payment, and
+ *  nothing in the app calls it without a press or a payment (no call on page
+ *  load; its balance is read only once a payment or press enabled it in this
+ *  page load: `npm run e2e:weblnprompt`). */
 export const WEBLN_PRESENT = `(() => {
+  ${PICK_WEBLN}
   const no = () => Promise.reject(new Error('e2e: this WebLN stub pays nothing'));
   window.webln = { enable: no, getInfo: no, getBalance: no, sendPayment: no, keysend: no, makeInvoice: no };
 })();`;

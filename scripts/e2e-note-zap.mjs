@@ -25,6 +25,10 @@
 //      QR code): the same, with the URL decoded from the lud06.
 //   3. No request ever reaches `/api/lnurl` (the server fallback): the stub
 //      server answers with CORS, so the browser reads it directly.
+//   4. No wallet picked (the extension is present, but nobody pressed WebLN):
+//      the dialog says "⚡ NO WALLET — CONNECT ONE" and Send stays off. That
+//      button opens the wallet modal, its WebLN row picks the extension, and
+//      Send arms. Nothing is asked for an invoice.
 //
 // NO SATS MOVE AND NOTHING REACHES A PUBLIC RELAY OR LNURL SERVER:
 //   - every relay socket the page opens is redirected to a LOCAL relay, which
@@ -145,8 +149,11 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
     });
     window.nostr = { getPublicKey: () => call('getPublicKey'), signEvent: (e) => call('signEvent', e) };
     // The stub wallet. It pays nothing: it records the invoice and hands back a
-    // preimage, so the test ends at the invoice.
+    // preimage, so the test ends at the invoice. It is the PICKED wallet
+    // (\`bmb:webln_picked\`; a present extension is no wallet without a pick,
+    // Chad 2026-12-17), except where section 4 sets 'e2e:unpicked'.
     window.__invoices = [];
+    try { if (localStorage.getItem('e2e:unpicked') !== '1') localStorage.setItem('bmb:webln_picked', 'balance'); } catch {}
     window.webln = {
       enable: async () => {}, getInfo: async () => ({ node: { alias: 'e2e stub' } }), getBalance: async () => ({ balance: 0 }),
       sendPayment: async (pr) => { window.__invoices.push(pr); return { preimage: 'ab'.repeat(32) }; },
@@ -221,6 +228,32 @@ await zapOnce('1. an author with a long lud16', lud16Author, lud16Note, LUD16_LN
 await zapOnce('2. an author with only a long lud06 (upper case)', lud06Author, lud06Note, LUD06.toLowerCase());
 console.log('--- 3. the server fallback ---');
 t.equal('no request reached /api/lnurl', proxyHits.length, 0);
+
+console.log('--- 4. no wallet picked: Send stays off, and the dialog leads to the wallet ---');
+{
+  const before = callbacks.length;
+  await js(`localStorage.setItem('e2e:unpicked', '1'); localStorage.removeItem('bmb:webln_picked'); 1`);
+  await send('Page.navigate', { url: `${APP}/npub/${lud16Author.npub}` });
+  t.ok('the boost note shows, with ⚡ zap', await waitFor(ZAP_ACTION, 45000));
+  t.ok('⚡ zap opens the dialog', (await js(`(() => { ${ZAP_ACTION}.click(); return 1; })()`)) && await waitFor(zapDialog, 8000));
+  const sendBtn = `[...(${zapDialog}?.querySelectorAll('button') ?? [])].find((b) => b.textContent.trim() === 'Send 100 sats')`;
+  const noWallet = `[...(${zapDialog}?.querySelectorAll('button') ?? [])].find((b) => /no wallet/i.test(b.textContent))`;
+  t.ok('the dialog says NO WALLET — CONNECT ONE', await waitFor(noWallet, 8000), await js(`${zapDialog}?.innerText`));
+  await wait(1200);
+  t.ok('Send stays off', await js(`!!${sendBtn} && ${sendBtn}.disabled`), await js(`${zapDialog}?.innerText`));
+  await js(`${noWallet}.click()`);
+  const TOP = `[...document.querySelectorAll('[role=dialog]')].at(-1)`;
+  t.ok('the button opens the wallet modal over the dialog', await waitFor(`document.querySelectorAll('[role=dialog]').length === 2`, 8000));
+  t.ok('the wallet modal lists WebLN', await waitFor(`[...(${TOP}?.querySelectorAll('button') ?? [])].some((b) => /webln/i.test(b.textContent))`, 8000));
+  await js(`[...(${TOP}?.querySelectorAll('button') ?? [])].find((b) => /webln/i.test(b.textContent)).click()`);
+  t.ok('the WebLN row connects and closes the wallet modal; the zap dialog stays', await waitFor(`document.querySelectorAll('[role=dialog]').length === 1 && !!(${zapDialog})`, 8000),
+    `dialogs: ${await js(`document.querySelectorAll('[role=dialog]').length`)}`);
+  t.equal('the row stored the pick', await js(`localStorage.getItem('bmb:webln_picked')`), 'balance');
+  t.ok('the NO WALLET button is gone', !(await js(`!!${noWallet}`)));
+  t.ok('Send arms', await waitFor(`${sendBtn} && !${sendBtn}.disabled`, 5000));
+  t.equal('nothing asked for an invoice', callbacks.length - before, 0);
+  await js(`localStorage.removeItem('e2e:unpicked'); 1`);
+}
 
 console.log(`\n${t.count - t.fails}/${t.count} passed`);
 relay.close();

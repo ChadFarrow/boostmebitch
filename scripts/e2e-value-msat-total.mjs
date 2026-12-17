@@ -272,6 +272,8 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
   // Section 8 sets 'e2e:pays_invoices': a wallet that keysends AND pays
   // invoices, so the show's Lightning-address legs settle too.
   const paysInvoices = (() => { try { return localStorage.getItem('e2e:pays_invoices') === '1'; } catch { return false; } })();
+  // The picked wallet: a present extension is no wallet until a press picks it (Chad, 2026-12-17).
+  try { localStorage.setItem('bmb:webln_picked', 'balance'); } catch {}
   window.webln = {
     enable: async () => {},
     isEnabled: async () => true,
