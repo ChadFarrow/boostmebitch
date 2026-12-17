@@ -39,6 +39,9 @@ function highlight(text: string, query: string): React.ReactNode {
  *
  * `noun` is what the text is called in its own strings — "transcript", or
  * "lyrics" for a song (`transcriptWord`, lib/util.ts). Only the words change.
+ *
+ * `search={false}` drops the search box: the clip page shows a minute or two of
+ * lines, where a search field is clutter (Chad, 2026-12-17: "keep them simple").
  */
 export function TranscriptPanel({
   cues,
@@ -47,6 +50,7 @@ export function TranscriptPanel({
   loading,
   className = '',
   noun = 'transcript',
+  search = true,
 }: {
   cues: TranscriptCue[] | null;
   activeIdx: number;
@@ -54,6 +58,7 @@ export function TranscriptPanel({
   loading: boolean;
   className?: string;
   noun?: 'transcript' | 'lyrics';
+  search?: boolean;
 }) {
   const boxRef = useRef<HTMLDivElement>(null);
   const activeRef = useRef<HTMLElement>(null);
@@ -122,7 +127,7 @@ export function TranscriptPanel({
 
   return (
     <div className={className}>
-      <div className="flex items-center gap-2 mb-2">
+      {search && <div className="flex items-center gap-2 mb-2">
         <div className="relative flex-1">
           <input
             ref={searchRef}
@@ -144,7 +149,7 @@ export function TranscriptPanel({
             {rows.length} match{rows.length === 1 ? '' : 'es'}
           </span>
         )}
-      </div>
+      </div>}
       <div ref={boxRef} className="max-h-96 overflow-y-auto">
         {q && rows.length === 0 ? (
           <p className="text-xs text-muted py-2">No matches.</p>
