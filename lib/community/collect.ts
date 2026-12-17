@@ -12,7 +12,7 @@ import { PLAYLIST_FEED_MAX_BYTES, PLAYLIST_FEED_TIMEOUT_MS, readPlaylistFeed, re
 import { communityStoreConfigured, findPlaylistByGuid } from './store';
 import { readCollectDecisions, type CollectDecisionRow } from './collect-decisions';
 import {
-  COLLECT_APP_LISTS, COLLECT_CAPS, anyCollectOn, capCandidates, collectOrder, collectState, collectSwitches, contestedGuids,
+  COLLECT_APP_LISTS, COLLECT_CAPS, anyCollectOn, capCandidates, collectOrder, collectState, collectSwitches, contestedGuids, effectiveDecision,
   isOwnFeedUrl, plainTitle, podpingCandidates, pointerSourceApp, saneCreatedAt,
   type CollectCandidate, type CollectDecision, type CollectFeedAnswer, type CollectPointerTrust,
   type CollectSource, type CollectState, type CollectSwitches, type PodpingRowLike,
@@ -356,7 +356,7 @@ const PASSING: ReadonlySet<CollectState> = new Set(['show', 'pending']);
 
 /** The scan's finds with the admin words applied, one per feed URL (the first source wins). */
 export function judge(scan: CollectScan, decisions: readonly CollectDecisionRow[]): CollectFind[] {
-  const words = new Map(decisions.map((d) => [d.feedUrl, d.decision]));
+  const words = new Map(decisions.map((d) => [d.feedUrl, d]));
   const stateOf = (f: CheckedFind, contested: boolean, decision: CollectDecision | null) => collectState({
     source: f.candidate.source, answer: f.answer, pointerTrust: f.pointerTrust, storeUrlForGuid: f.storeUrlForGuid,
     storeLookupFailed: f.storeLookupFailed, contested, feedUrl: f.candidate.feedUrl, decision,
@@ -369,7 +369,7 @@ export function judge(scan: CollectScan, decisions: readonly CollectDecisionRow[
   const shown = new Set<string>();
   for (const f of scan.finds) {
     const c = f.candidate;
-    const decision = words.get(c.feedUrl) ?? null;
+    const decision = effectiveDecision(words.get(c.feedUrl), f.feedGuid);
     const state = stateOf(f, !!f.feedGuid && contested.has(f.feedGuid), decision);
     out.push({ feedUrl: c.feedUrl, feedGuid: f.feedGuid, source: c.source, sourceApp: c.sourceApp, foundAt: c.foundAt, title: c.title, state, decision, orphan: false });
     if (state === 'show') shown.add(c.feedUrl);

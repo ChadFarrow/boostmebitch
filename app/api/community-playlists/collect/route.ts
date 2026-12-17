@@ -67,7 +67,7 @@ export async function POST(req: Request) {
     }
     const find = (await collectAdminList()).finds.find((f) => f.feedUrl === b.feedUrl);
     if (!find) return NextResponse.json({ error: 'That feed is not on the found list now.' }, { status: 404 });
-    await setCollectDecision({ feedUrl: find.feedUrl, source: find.source, title: find.title, foundAt: find.foundAt }, decision, auth.pubkey);
+    await setCollectDecision({ feedUrl: find.feedUrl, source: find.source, title: find.title, foundAt: find.foundAt, feedGuid: find.feedGuid }, decision, auth.pubkey);
     return NextResponse.json(await answer(), { headers: NO_STORE });
   }, 'could not save the word');
 }

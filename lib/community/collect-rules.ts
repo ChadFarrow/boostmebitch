@@ -86,6 +86,25 @@ export function collectState(i: CollectStateInput): CollectState {
 }
 
 /**
+ * The admin word that counts for a find NOW. A no counts whatever the feed says: hiding
+ * is always safe. A YES COUNTS ONLY FOR THE GUID IT WAS GIVEN TO (`word.feedGuid`, the
+ * GUID the server's own scan read when the admin pressed SHOW): a yes is what wins a
+ * contest, so a feed that kept its yes after it changed its `<podcast:guid>` to another
+ * app's playlist would show under that GUID and hold the real one off (found in review,
+ * 2026-12-17). A changed GUID, or a yes saved with none, is no word at all: the find
+ * waits for an admin again. Compared in lower case, like every playlist GUID.
+ */
+export function effectiveDecision(
+  word: { decision: CollectDecision; feedGuid: string | null } | undefined,
+  currentGuid: string | null,
+): CollectDecision | null {
+  if (!word) return null;
+  if (word.decision === 'no') return 'no';
+  if (!word.feedGuid || !currentGuid) return null;
+  return word.feedGuid.toLowerCase() === currentGuid.toLowerCase() ? 'yes' : null;
+}
+
+/**
  * The GUIDs that two or more found feeds (different URLs) claim. Our store's claim is
  * `storeUrlForGuid`'s; this is the claim BETWEEN outside feeds: an attacker's own feed
  * can name the attacker's key, carry another app's playlist GUID and pass the trust
@@ -341,4 +360,6 @@ create table if not exists playlist_collect_decisions (
   decided_by text not null,
   decided_at timestamptz not null default now()
 );
+alter table playlist_collect_decisions add column if not exists feed_guid text
+  check (feed_guid is null or char_length(feed_guid) between 1 and 200);
 `;

@@ -259,14 +259,19 @@ async function wiring() {
       [[url.good, guids.good, 'list'], [url.pub, guids.pub, 'list'], [url.ptr, guids.ptr, 'pointer']].sort());
     t.ok('seam: each entry names its app and the date found', shown.every((p) => p.sourceApp && Number.isFinite(Date.parse(p.foundAt))));
     const asks = asked.length;
-    await decisions.setCollectDecision({ feedUrl: url.pp, source: 'podping', title: null, foundAt: podpingRows[0].ts }, 'yes', ADMIN_PK);
+    await decisions.setCollectDecision({ feedUrl: url.pp, source: 'podping', title: null, foundAt: podpingRows[0].ts, feedGuid: guids.pp }, 'yes', ADMIN_PK);
     shown = await seam();
     t.ok('seam: a yes shows the podping find at once', shown.some((p) => p.feedUrl === url.pp && p.source === 'podping' && p.feedGuid === guids.pp));
     t.equal('seam: the yes needed no new read', asked.length, asks);
     await decisions.setCollectDecision({ feedUrl: url.good, source: 'list', title: null, foundAt: null }, 'no', ADMIN_PK);
     shown = await seam();
     t.ok('seam: a no hides a list feed', !shown.some((p) => p.feedUrl === url.good));
-    await decisions.setCollectDecision({ feedUrl: url.cA, source: 'list', title: null, foundAt: null }, 'yes', ADMIN_PK);
+    // A yes given while the feed had ANOTHER GUID does not win the contest: the feed changed
+    // its GUID to another app's after the yes (found in review, 2026-12-17).
+    await decisions.setCollectDecision({ feedUrl: url.cA, source: 'list', title: null, foundAt: null, feedGuid: 'e2e-collect-a-guid-from-before' }, 'yes', ADMIN_PK);
+    shown = await seam();
+    t.equal('seam: a yes given under another GUID picks neither feed', shown.filter((p) => p.feedGuid === guids.contest).map((p) => p.feedUrl), []);
+    await decisions.setCollectDecision({ feedUrl: url.cA, source: 'list', title: null, foundAt: null, feedGuid: guids.contest }, 'yes', ADMIN_PK);
     shown = await seam();
     t.equal('seam: a yes picks one of two feeds that claim one GUID', shown.filter((p) => p.feedGuid === guids.contest).map((p) => p.feedUrl), [url.cA]);
     await decisions.setCollectDecision({ feedUrl: url.orphan, source: 'pointer', title: 'Old', foundAt: null }, 'no', ADMIN_PK);

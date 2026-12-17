@@ -14,7 +14,7 @@
 
 import { readFileSync } from 'node:fs';
 import {
-  COLLECT_APP_LISTS, COLLECT_CAPS, COLLECT_DECISIONS_SCHEMA, anyCollectOn, capCandidates, collectOrder, collectState, collectSwitches,
+  COLLECT_APP_LISTS, COLLECT_CAPS, COLLECT_DECISIONS_SCHEMA, anyCollectOn, effectiveDecision, capCandidates, collectOrder, collectState, collectSwitches,
   plainTitle, saneCreatedAt, saneTime,
   collectableUrl, contestedGuids, isOwnFeedUrl, podpingCandidates, pointerSourceApp,
 } from '../lib/community/collect-rules.ts';
@@ -61,6 +61,16 @@ eq('two URLs with one GUID contest it', cg([{ feedUrl: 'https://a.example/1', fe
 eq('one URL from two sources is one claim', cg([{ feedUrl: 'https://a.example/1', feedGuid: 'g' }, { feedUrl: 'https://a.example/1', feedGuid: 'g' }]), []);
 eq('one GUID in two spellings is contested, held in lower case', cg([{ feedUrl: 'https://a.example/1', feedGuid: 'ab-1' }, { feedUrl: 'https://b.example/1', feedGuid: 'AB-1' }]), ['ab-1']);
 eq('no GUID contests nothing', cg([{ feedUrl: 'https://a.example/1', feedGuid: null }, { feedUrl: 'https://b.example/1', feedGuid: null }]), []);
+
+console.log('effectiveDecision: a yes is bound to the GUID it was given to');
+eq('no word is no word', effectiveDecision(undefined, 'g'), null);
+eq('a yes for this GUID counts', effectiveDecision({ decision: 'yes', feedGuid: 'g-1' }, 'g-1'), 'yes');
+eq('a yes counts in either case', effectiveDecision({ decision: 'yes', feedGuid: 'g-1' }, 'G-1'), 'yes');
+eq('a yes for another GUID is no word (the feed changed its GUID after the yes)', effectiveDecision({ decision: 'yes', feedGuid: 'g-1' }, 'g-2'), null);
+eq('a yes saved with no GUID is no word', effectiveDecision({ decision: 'yes', feedGuid: null }, 'g-1'), null);
+eq('a yes for a feed that now has no GUID is no word', effectiveDecision({ decision: 'yes', feedGuid: 'g-1' }, null), null);
+eq('a no counts whatever the GUID', effectiveDecision({ decision: 'no', feedGuid: 'g-1' }, 'g-2'), 'no');
+eq('a no saved with no GUID still hides', effectiveDecision({ decision: 'no', feedGuid: null }, null), 'no');
 
 console.log('collectState: a podping find waits for a yes');
 eq('a good podping find is pending', st({ source: 'podping' }), 'pending');
