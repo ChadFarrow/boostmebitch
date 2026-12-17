@@ -15,7 +15,8 @@ import type { Episode, Podcast } from '../types';
 import type { PlaylistResponse } from '../podcast-meta';
 import { fnvHash, httpUrl, playlistRowId } from '../util';
 import { songIdsFit } from '../community/rules';
-import { NOSTR_PLAYLISTS_ON } from '../nostr-playlists-flag';
+import { NOSTR_PLAYLISTS_ON, NOSTR_PLAYLIST_POINTERS_ON } from '../nostr-playlists-flag';
+import { classifyPlaylist, type PointerTrust } from '../playlist-pointer';
 import { textHoldsSecret } from './npub-input';
 import { DEFAULT_RELAYS, fetchRelayList, resolvePublishRelays, sanitizeRelays } from './relays';
 import { collectEventsDetailed } from './event-queries';
@@ -28,7 +29,10 @@ import type { PlaylistDraft } from '../community/rules';
 import {
   NOSTR_PLAYLIST_KIND,
   buildPlaylistTemplate,
+  buildPointerTemplate,
   buildTombstoneTemplate,
+  pointerIsCurrent,
+  type PointerDraft,
   deletedByKind5,
   newestPlaylistEvent,
   nextCreatedAt,
@@ -102,9 +106,10 @@ export function encodePlaylistNaddr(pubkey: string, d: string, relays: string[] 
 export type NostrPlaylistRead =
   /** `answered`: the relays that answered the read (a write sends the new version there too). */
   | { state: 'found'; playlist: ParsedNostrPlaylist; event: Event; answered: string[]; complete: boolean }
-  | { state: 'deleted' }
-  /** Every relay asked answered, and none holds it. */
-  | { state: 'missing' }
+  /** `at`: the newest `created_at` seen for the address (a version or a kind 5), for a writer's next version. */
+  | { state: 'deleted'; at?: number }
+  /** Every relay asked answered, and none holds it (`at`: a version it refuses, if one was seen). */
+  | { state: 'missing'; at?: number }
   /** Not every relay answered, and none that did holds it: NOT "there is none". */
   | { state: 'unreadable' };
 
@@ -144,6 +149,35 @@ const rebroadcast = new Set<string>();
 export function fetchNostrPlaylist(naddr: string, opts: { fresh?: boolean } = {}): Promise<NostrPlaylistRead> {
   const p = decodePlaylistNaddr(naddr);
   if (!p || !NOSTR_PLAYLISTS_ON) return Promise.resolve({ state: 'missing' });
+  return readCached(p, opts);
+}
+
+/**
+ * True when this deploy writes kind 30333 at all: the Nostr-only playlists, or
+ * only the pointers of RSS playlists (`NOSTR_PLAYLIST_POINTERS_ON`, which www and
+ * beta turn on with the Nostr-only playlists still off).
+ */
+const WRITES_ON = NOSTR_PLAYLISTS_ON || NOSTR_PLAYLIST_POINTERS_ON;
+
+/**
+ * A WRITER's read of its own address, fresh: the same read as a link's, but not
+ * behind the reader's switch, so the pointer switch alone still finds the
+ * version it replaces (a later `created_at`, also on a slow clock) and the copy
+ * a DELETE must tombstone. `missing` when this deploy writes nothing.
+ */
+function readOwn(pubkey: string, d: string): Promise<NostrPlaylistRead> {
+  if (!WRITES_ON) return Promise.resolve({ state: 'missing' });
+  return readCached({ pubkey, d, relays: [], address: playlistAddress(pubkey, d) }, { fresh: true });
+}
+
+/** The newest `created_at` a read saw for the address: what a new version must come after. */
+function writeBase(r: NostrPlaylistRead): number | null {
+  if (r.state === 'found') return r.event.created_at;
+  if (r.state === 'deleted' || r.state === 'missing') return r.at ?? null;
+  return null;
+}
+
+function readCached(p: NostrPlaylistPointer, opts: { fresh?: boolean }): Promise<NostrPlaylistRead> {
   const held = reads.get(p.address);
   if (!opts.fresh && held && Date.now() - held.at < READ_TTL_MS) return held.p;
   const run = readPlaylist(p);
@@ -164,12 +198,23 @@ async function readPlaylist(p: NostrPlaylistPointer): Promise<NostrPlaylistRead>
   const events = [...a.events, ...b.events];
   const kind5s = [...a.kind5s, ...b.kind5s];
   const newest = newestPlaylistEvent(events);
-  if (!newest) return a.complete && b.complete ? { state: 'missing' } : { state: 'unreadable' };
+  // The newest time this address has, a kind 5 included: a writer's next version
+  // must come after it, or a reader takes the address as still deleted. Counted
+  // before the "none" answer: a relay that honours NIP-09 drops the deleted
+  // versions and keeps only the kind 5.
+  const deletes = kind5s
+    .filter((e) => e.pubkey === p.pubkey && e.tags.some((t) => t[0] === 'a' && t[1] === p.address))
+    .map((e) => e.created_at);
+  if (!newest) {
+    if (!(a.complete && b.complete)) return { state: 'unreadable' };
+    return deletes.length ? { state: 'missing', at: Math.max(...deletes) } : { state: 'missing' };
+  }
+  const at = Math.max(newest.created_at, ...deletes);
   const playlist = parsePlaylistEvent(newest, READ_DEPS);
   // A version the reader refuses (a secret in its text, a title past its cap) is
   // not shown, and is not "deleted" either: to this reader there is none.
-  if (!playlist) return { state: 'missing' };
-  if (playlist.deleted || deletedByKind5(newest, playlist.address, kind5s)) return { state: 'deleted' };
+  if (!playlist) return { state: 'missing', at };
+  if (playlist.deleted || deletedByKind5(newest, playlist.address, kind5s)) return { state: 'deleted', at };
   const complete = a.complete && b.complete;
   const answered = [...a.answeredRelays, ...b.answeredRelays];
   // Two versions seen means some relay holds an old one: hand it the newest,
@@ -301,20 +346,19 @@ export async function saveNostrPlaylist(naddr: string, draft: PlaylistDraft, bas
 export async function deleteNostrAddress(d: string, identity: NostrIdentity, signal?: AbortSignal,
   opts: { onlyIfPresent?: boolean } = {}): Promise<boolean> {
   const address = playlistAddress(identity.pubkey, d);
-  const r = await fetchNostrPlaylist(encodePlaylistNaddr(identity.pubkey, d), { fresh: true });
+  const r = await readOwn(identity.pubkey, d);
   // An RSS playlist that never had a copy (every relay answered, none holds one)
   // gets no tombstone; a read that could not finish still deletes.
   if (opts.onlyIfPresent && (r.state === 'missing' || r.state === 'deleted')) return false;
-  const newest = r.state === 'found' ? r.event.created_at : null;
   const also = r.state === 'found' ? r.answered : [];
-  const tomb = await send(buildTombstoneTemplate(d, nextCreatedAt(nowSec(), newest), clientTag()), identity, also, signal);
-  await send({
+  const tomb = await send(buildTombstoneTemplate(d, nextCreatedAt(nowSec(), writeBase(r)), clientTag()), identity, also, signal);
+  const kind5 = await send({
     kind: 5,
     created_at: Math.max(tomb.created_at, nowSec()),
     content: '',
     tags: [['a', address], ['k', String(NOSTR_PLAYLIST_KIND)], clientTag()],
   }, identity, also, signal);
-  remember(address, { state: 'deleted' });
+  remember(address, { state: 'deleted', at: kind5.created_at });
   return true;
 }
 
@@ -349,6 +393,66 @@ export async function mirrorPlaylist(id: string, stored: PlaylistDraft, feedUrl:
   const ev = await send(template, identity, r.state === 'found' ? r.answered : [], signal);
   remember(address, found(ev, r.state === 'found' ? r.answered : []));
   return { state: 'sent', naddr };
+}
+
+/** What `pointPlaylist` did. `unchanged`: the relays already hold this pointer, and the SAVE changed nothing. */
+export type PointerResult = { state: 'sent' | 'unchanged'; naddr: string };
+
+/**
+ * The POINTER of a playlist hosted as RSS (`NOSTR_PLAYLIST_POINTERS_ON`; PC20-Nostr
+ * `pc20-playlists.md`): its feed URL, feed GUID, title and cover at `d` = the
+ * stored playlist's id, and no songs, so it has no size limit and replaces the full
+ * copy (and an old copy's songs) at the same address. Sent AFTER the SAVE answered:
+ * the route has stored the row and dropped the feed's CDN copy by then, so a reader
+ * that fetches on this signal gets the new feed.
+ *
+ * `changed`: the SAVE changed what the feed says (a PUBLISH always does). A SAVE
+ * that changed nothing sends nothing, unless the relays answered and do not hold
+ * this pointer (a send that failed before, or the old full copy). Every new version
+ * is later than the newest the read saw, a kind 5 included, also on a slow clock.
+ * The read merges nothing, so one that could not finish does not stop a change.
+ */
+export async function pointPlaylist(p: PointerDraft, identity: NostrIdentity, opts: { changed: boolean },
+  signal?: AbortSignal): Promise<PointerResult> {
+  const address = playlistAddress(identity.pubkey, p.d);
+  const naddr = encodePlaylistNaddr(identity.pubkey, p.d);
+  const r = await readOwn(identity.pubkey, p.d);
+  if (!opts.changed && (r.state === 'unreadable' || (r.state === 'found' && pointerIsCurrent(r.event, p)))) {
+    return { state: 'unchanged', naddr };
+  }
+  const answered = r.state === 'found' ? r.answered : [];
+  const ev = await send(buildPointerTemplate(p, nextCreatedAt(nowSec(), writeBase(r)), clientTag()), identity, answered,
+    signal, 'music playlist pointer');
+  remember(address, found(ev, answered));
+  return { state: 'sent', naddr };
+}
+
+/** A verdict this tab already has, a minute (an `unreadable` is never kept). */
+const TRUST_TTL_MS = 60_000;
+const verdicts = new Map<string, { at: number; v: PointerTrust }>();
+
+/**
+ * Whether the feed a pointer names answers for the key that signed it
+ * (`/api/nostr/playlist-trust`, which reads the feed through `safeFetch`; the
+ * browser cannot read another origin's feed). A failed request is `unreadable`:
+ * "could not ask", never "refused".
+ */
+async function pointerVerdict(pubkey: string, feedUrl: string, feedGuid: string | null): Promise<PointerTrust> {
+  if (!feedGuid) return 'refused';
+  const key = `${pubkey}\n${feedUrl}\n${feedGuid}`;
+  const held = verdicts.get(key);
+  if (held && Date.now() - held.at < TRUST_TTL_MS) return held.v;
+  let v: PointerTrust = 'unreadable';
+  try {
+    const q = new URLSearchParams({ url: feedUrl, pubkey, guid: feedGuid });
+    const res = await fetch(`/api/nostr/playlist-trust?${q}`);
+    const body = res.ok ? (await res.json()) as { verdict?: unknown } : null;
+    if (body && (body.verdict === 'trusted' || body.verdict === 'refused' || body.verdict === 'deleted' || body.verdict === 'unreadable')) {
+      v = body.verdict;
+    }
+  } catch { /* unreadable */ }
+  if (v !== 'unreadable') verdicts.set(key, { at: Date.now(), v });
+  return v;
 }
 
 /**
@@ -407,6 +511,22 @@ export async function loadNostrPlaylistPage(source: { feedUrl: string; offset?: 
   const mod = await readModeration();
   if (mod.state === 'ok' && moderationHides(mod.mod, r.playlist.address, r.playlist.pubkey)) {
     return { error: 'This playlist is hidden on this site' };
+  }
+  // A POINTER (PC20-Nostr `pc20-playlists.md`, with the pointer switch on) opens
+  // only through the trust rule: its feed must name the key that signed it, carry
+  // the pointer's GUID and be `musicL`. Anyone can sign an event whose `r` names any
+  // feed. A 410 is a delete, also with no delete event; a feed that does not answer
+  // is "try again", never "deleted" and never "refused". An `r` that is not https
+  // is refused before anything is asked.
+  if (NOSTR_PLAYLIST_POINTERS_ON && r.event.tags.some((t) => t[0] === 'r')) {
+    const c = classifyPlaylist(r.event);
+    if (c.form !== 'pointer' || !c.feedUrl) return { error: 'This playlist does not match its feed, so it is not shown' };
+    const v = await pointerVerdict(r.event.pubkey, c.feedUrl, c.feedGuid);
+    if (v === 'deleted') return { error: 'This playlist was deleted' };
+    if (v === 'unreadable') return { error: 'The playlist\'s feed did not answer. Try again.' };
+    if (v !== 'trusted') return { error: 'This playlist does not match its feed, so it is not shown' };
+    const { loadPlaylistPage } = await import('../podcast-meta');
+    return loadPlaylistPage({ ...source, feedUrl: c.feedUrl });
   }
   // The Nostr copy of an RSS playlist (`['r', <feed>]`) opens through that feed: the
   // stored row is the authority, so an admin delete or ban that closes the feed closes
