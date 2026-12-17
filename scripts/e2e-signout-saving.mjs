@@ -187,14 +187,15 @@ async function freshBrowser() {
     Storage.prototype.removeItem = function (k) { if (k === 'bmb:npub' && this === window.localStorage) window.__signedOutAt = Date.now(); return rm.call(this, k); };
     window.__sawSaving = false;
     new MutationObserver(() => {
-      if ([...document.querySelectorAll('[role="dialog"]')].some((d) => d.textContent.includes('Still saving'))) window.__sawSaving = true;
+      if ([...document.querySelectorAll('[role="dialog"]:not([data-fullscreen-player])')].some((d) => d.textContent.includes('Still saving'))) window.__sawSaving = true;
     }).observe(document, { childList: true, subtree: true });
   })();` });
 }
 
 // ---- the page --------------------------------------------------------------
-const TRIGGER = `[...document.querySelectorAll('button[aria-haspopup="menu"]')].find((b) => /^Account:/.test(b.getAttribute('aria-label') || '') && !b.closest('[role="dialog"]'))`;
-const MENU = `[...document.querySelectorAll('[role="menu"]')].find((m) => /sign out/i.test(m.innerText || ''))`;
+const TRIGGER = `[...document.querySelectorAll('button[aria-haspopup="menu"]')].find((b) => /^Account:/.test(b.getAttribute('aria-label') || '') && !b.closest('[role="dialog"]:not([data-fullscreen-player])'))`;
+// The account menu: "Sign out" on its first screen, "← Account" on the others.
+const MENU = `[...document.querySelectorAll('[role="menu"]')].find((m) => /sign out/i.test(m.innerText || '') || !!m.querySelector('[data-menu-back]'))`;
 const signedIn = () => js(`localStorage.getItem('bmb:npub')`);
 
 const press = (steps, ms = 12000) => js(`(async () => {
@@ -208,15 +209,19 @@ const press = (steps, ms = 12000) => js(`(async () => {
   return Date.now();
 })()`);
 const openMenu = `() => ${MENU} ? document.createElement('i') : ${TRIGGER}`;
-const signOutBtn = `() => [...(${MENU}?.querySelectorAll('button') ?? [])].find((b) => /^sign out$/i.test(b.textContent.trim()))`;
-const DIALOG = `[...document.querySelectorAll('[role="dialog"]')].find((d) => d.textContent.includes('Still saving'))`;
+// "Sign out" is on the menu's first screen. After an unmute the menu is on its
+// "Muted accounts" screen, so this step presses "← Account" first and waits.
+const signOutBtn = `() => { const back = ${MENU}?.querySelector('[data-menu-back]'); if (back) { back.click(); return null; }
+  return [...(${MENU}?.querySelectorAll('button') ?? [])].find((b) => /^sign out$/i.test(b.textContent.trim())); }`;
+const DIALOG = `[...document.querySelectorAll('[role="dialog"]:not([data-fullscreen-player])')].find((d) => d.textContent.includes('Still saving'))`;
 const dialogBtn = (label) => `() => [...(${DIALOG}?.querySelectorAll('button') ?? [])].find((b) => b.textContent.trim() === ${JSON.stringify(label)})`;
 const signInMenu = `() => [...document.querySelectorAll('button[aria-haspopup="menu"]')].find((b) => b.textContent.trim().startsWith('Sign in'))`;
 const nostrRow = `() => [...document.querySelectorAll('[role="menuitem"]')].find((b) => b.textContent.includes('Sign in with Nostr'))`;
 const extensionRow = `() => [...document.querySelectorAll('button')].find((b) => b.textContent.includes('Browser Extension'))`;
 const SIGN_IN = [signInMenu, nostrRow, extensionRow];
-const savingDialogs = () => js(`[...document.querySelectorAll('[role="dialog"]')].filter((d) => d.textContent.includes('Still saving')).length`);
-const BAR = `document.querySelector('[aria-label="Close fullscreen player"]')?.parentElement`;
+const savingDialogs = () => js(`[...document.querySelectorAll('[role="dialog"]:not([data-fullscreen-player])')].filter((d) => d.textContent.includes('Still saving')).length`);
+// The whole top row of the player: the ⌄ sits in its left cluster (UI review, 2026-12-08).
+const BAR = `document.querySelector('[aria-label="Close fullscreen player"]')?.parentElement?.parentElement`;
 const npTrigger = `() => ${BAR}?.querySelector('button[aria-haspopup="menu"][aria-label^="Account:"]')`;
 const npSignOut = `() => [...(${BAR}?.querySelector('[role="menu"]')?.querySelectorAll('button') ?? [])].find((b) => /^sign out$/i.test(b.textContent.trim()))`;
 async function openPlayer() {
@@ -226,7 +231,11 @@ async function openPlayer() {
   await until(`!!document.querySelector('[aria-label="Close fullscreen player"]')`, 10000);
   await wait(800);
 }
-const heart = `() => [...document.querySelectorAll('button[aria-label]')].find((b) => b.getAttribute('aria-label') === 'Favorite podcast')`;
+// The show's ♡ is in the header's ⋯ menu since the 2026-12-05 trial
+// (docs/ui.md, "Episode detail view"): while no heart is on screen, open it.
+// A feed heart names what it saves (UI review, 2026-12-08): this fixture is an album.
+const heart = `() => [...document.querySelectorAll('button[aria-label]')].find((b) => b.getAttribute('aria-label') === 'Favorite album')
+  ?? (document.querySelector('button[aria-label="More for this show"][aria-expanded="false"]')?.click(), null)`;
 const unmute = (pk) => `() => [...(${MENU}?.querySelectorAll('li') ?? [])].find((li) => li.querySelector('span[title="${nip19.npubEncode(pk)}"]'))?.querySelector('button')`;
 const until2 = async (fn, ms = 15000) => {
   const end = Date.now() + ms;
@@ -239,14 +248,16 @@ const dialogState = () => js(`JSON.stringify((() => { const d = ${DIALOG}; if (!
     countdown: d.querySelector('[data-countdown]')?.textContent ?? null }; })())`).then(JSON.parse);
 const lists = (kind, who) => published.filter((e) => e.kind === kind && e.pubkey === who.pk);
 
-/** Open the account menu and expand "Muted accounts". */
+/** Open the account menu on its "Muted accounts" screen (a row of the first screen). */
 async function mutedOnScreen() {
   await press([openMenu]);
   await wait(300);
   return js(`(async () => {
-    const b = [...(${MENU}?.querySelectorAll('button') ?? [])].find((x) => /Muted accounts \\(/.test(x.textContent));
-    if (!b) return [];
-    if (b.getAttribute('aria-expanded') !== 'true') b.click();
+    if (!${MENU}?.querySelector('[data-muted-list]')) {
+      const b = ${MENU}?.querySelector('[data-menu-row="muted"]');
+      if (!b) return [];
+      b.click();
+    }
     await new Promise((r) => setTimeout(r, 300));
     return [...${MENU}.querySelectorAll('li span[title^="npub"]')].map((s) => s.title).sort();
   })()`);
@@ -340,7 +351,7 @@ if (want(3)) {
   const A = account();
   await loadAs(A);
   t.ok('the heart is pressed', typeof (await press([heart])) === 'number');
-  t.ok('...and fills', await until(`!!document.querySelector('button[aria-label="Unfavorite podcast"]')`, 3000));
+  t.ok('...and fills', await until(`!!document.querySelector('button[aria-label="Unfavorite album"]')`, 3000));
   await press([openMenu, signOutBtn]);
   t.ok('the question comes', await until(`!!(${DIALOG})`, 3000));
   await press([dialogBtn('Wait')]);
@@ -356,7 +367,7 @@ if (want(4)) {
   const A = account();
   await loadAs(A);
   t.ok('the heart is pressed', typeof (await press([heart])) === 'number');
-  t.ok('...and fills', await until(`!!document.querySelector('button[aria-label="Unfavorite podcast"]')`, 3000));
+  t.ok('...and fills', await until(`!!document.querySelector('button[aria-label="Unfavorite album"]')`, 3000));
   await press([openMenu, signOutBtn]);
   t.ok('the question comes', await until(`!!(${DIALOG})`, 3000));
   const pressed = await press([dialogBtn('Sign out anyway')]);
@@ -409,9 +420,16 @@ if (want(6)) {
   // (c) The held signature never answers. A new sign-in, then a sign-out with
   // nothing of ITS session pending, is one press again.
   holdSign = false;
+  const signInAt = Date.now();
   await press(SIGN_IN);
   t.ok('A signs in again', await until2(async () => (await signedIn()) === A.npub));
-  await wait(5000); // what this sign-in starts has settled
+  // What this sign-in starts has settled: it republishes A's mute list (the
+  // unmute whose signature never came back), and while that save is in
+  // flight the question is honest. It landed about 5 s after the sign-in
+  // when this section ran alone and later after another section, so a fixed
+  // 5 s wait failed every full run (82/85) and passed every ONLY=6 run.
+  await until2(async () => published.some((e) => e.kind === 10000 && e.pubkey === A.pk && e.at >= signInAt), 20000);
+  await wait(1000);
   await js('window.__sawSaving = false; window.__signedOutAt = 0');
   const at = await press([openMenu, signOutBtn]);
   t.ok('the next sign-out is one press', await until2(async () => !(await signedIn()), 5000));
@@ -427,7 +445,7 @@ if (want(7)) {
   await loadAs(A);
   holdSign = true; // the favorite's signature waits, so the save is still pending on the player
   t.ok('the heart is pressed', typeof (await press([heart])) === 'number');
-  t.ok('...and fills', await until(`!!document.querySelector('button[aria-label="Unfavorite podcast"]')`, 3000));
+  t.ok('...and fills', await until(`!!document.querySelector('button[aria-label="Unfavorite album"]')`, 3000));
   await openPlayer();
   await press([npTrigger, npSignOut]);
   t.ok('the question comes over the player', await until(`!!(${DIALOG})`, 3000));
@@ -457,7 +475,7 @@ if (want(8)) {
   await openPlayer();
   await press([npTrigger, npSignOut]);
   t.ok('the player\'s menu asks too', await until2(async () => (await savingDialogs()) === 2, 3000));
-  await press([`() => [...([...document.querySelectorAll('[role="dialog"]')].filter((d) => d.textContent.includes('Still saving')).at(-1)?.querySelectorAll('button') ?? [])].find((b) => b.textContent.trim() === 'Sign out anyway')`]);
+  await press([`() => [...([...document.querySelectorAll('[role="dialog"]:not([data-fullscreen-player])')].filter((d) => d.textContent.includes('Still saving')).at(-1)?.querySelectorAll('button') ?? [])].find((b) => b.textContent.trim() === 'Sign out anyway')`]);
   t.ok('A is signed out from the player', await until2(async () => !(await signedIn()), 3000));
   t.equal('the header\'s question for A closed with it', await savingDialogs(), 0);
   active = B;
@@ -480,7 +498,7 @@ if (want(9)) {
   await loadAs(A);
   holdSign = true; // A's favorite is still being signed when the extension changes
   t.ok('the heart is pressed', typeof (await press([heart])) === 'number');
-  t.ok('...and fills', await until(`!!document.querySelector('button[aria-label="Unfavorite podcast"]')`, 3000));
+  t.ok('...and fills', await until(`!!document.querySelector('button[aria-label="Unfavorite album"]')`, 3000));
   t.ok('A\'s favorite waits for its signature', await until2(async () => held.length > 0, 5000));
   // The extension now holds C, and its second answer fails (locked, denied).
   extSwitch = { to: C, n: 0 };
@@ -500,7 +518,7 @@ if (want(10)) {
   await loadAs(A);
   holdSign = true; // the favorite's signature waits, so "Wait" waits
   t.ok('the heart is pressed', typeof (await press([heart])) === 'number');
-  t.ok('...and fills', await until(`!!document.querySelector('button[aria-label="Unfavorite podcast"]')`, 3000));
+  t.ok('...and fills', await until(`!!document.querySelector('button[aria-label="Unfavorite album"]')`, 3000));
   await openPlayer();
   await press([npTrigger, npSignOut]);
   t.ok('the question comes over the player', await until(`!!(${DIALOG})`, 3000));

@@ -208,7 +208,8 @@ export function EpisodeSocialThread({
             href={njumpUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="btn-inline text-[11px] text-muted hover:text-nostr"
+            // 24px tall (WCAG 2.5.8), as on every note card's action row.
+            className="btn-inline inline-flex items-center min-h-6 text-[11px] text-muted hover:text-nostr"
           >
             view on nostr →
           </a>
