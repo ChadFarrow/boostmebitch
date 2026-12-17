@@ -81,6 +81,7 @@
     "check:zapreceipt": "node --experimental-strip-types scripts/check-zap-receipt.mjs",
     "check:claudemd": "node scripts/check-claudemd.mjs",
     "check:landing": "node scripts/check-landing.mjs",
+    "check:llms": "node scripts/check-llms.mjs",
     "e2e:links": "node scripts/e2e-links.mjs",
     "probe:live": "node --experimental-strip-types scripts/probe-live-item.mjs",
     "probe:liveroster": "node --experimental-strip-types --env-file-if-exists=.env.local scripts/probe-live-roster.mjs",
