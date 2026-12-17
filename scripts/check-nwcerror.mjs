@@ -771,57 +771,74 @@ console.log('\nrailAfterWalletChange — a wallet event does not undo the user\'
 }
 
 // ---------------------------------------------------------------------------
-console.log('\nrailWhenUnnamed — the rail that pays is the rail the chip names');
+console.log('\nrailWhenUnnamed — WebLN pays only when the person picked it');
 // ---------------------------------------------------------------------------
 {
-  // `pickRail()` (lib/v4v/boost.ts) reads the four wallet facts and asks this;
+  // `pickRail()` (lib/v4v/boost.ts) reads the wallet facts and asks this;
   // every payment that names no rail goes through it: a boost modal's first
-  // rail, each streaming settle, a note zap. naive() is what shipped until
-  // 2026-11-27: it took a `webln` preference when the extension was merely
-  // PRESENT. The header chip and the wallet modal take it only when it is
-  // ENABLED in this page load (`isWeblnEnabled()`), which a reload resets, so
-  // after a reload the chip said NWC while the extension paid. Measured in a
-  // real browser on 49858393 with a stub NWC wallet and a stub window.webln.
-  const naive = (pref, r) => {
-    if (pref === 'nwc' && r.nwc) return 'nwc';
-    if (pref === 'spark' && r.spark) return 'spark';
-    if (pref === 'webln' && r.weblnPresent) return 'webln';
-    if (r.nwc) return 'nwc';
-    if (r.spark) return 'spark';
-    if (r.weblnPresent) return 'webln';
+  // rail, each streaming settle, a note zap.
+  //
+  // Chad, 2026-12-17: "when the user connects the wallet or sends a boost,
+  // they should just pick what wallet they want. And then we honor that. We
+  // shouldn't be trying to auto connect. WebLN." And: "If the user picked
+  // WebLN, and they refresh the page, then that's still what they picked, and
+  // we stick with it until they pick something else."
+  //
+  // So WebLN is "ready" only when it was PICKED on this device (the stored
+  // `bmb:webln_picked`, written by a WebLN press) and the extension is here.
+  // naive() is what shipped until 2026-12-17: a `webln` preference counted
+  // only while WebLN was ENABLED in this page load (a reload forgot the pick),
+  // and the last line took a merely PRESENT extension with no pick at all.
+  // The old preference is no pick: every payment writes it, and the Nostr
+  // settings backup brings it from other devices.
+  const naive = (pref, f) => {
+    if (pref === 'nwc' && f.nwc) return 'nwc';
+    if (pref === 'spark' && f.spark) return 'spark';
+    if (pref === 'webln' && f.enabled) return 'webln';
+    if (f.nwc) return 'nwc';
+    if (f.spark) return 'spark';
+    if (f.present) return 'webln';
     return null;
   };
-  const w = (o) => ({ nwc: false, spark: false, weblnEnabled: false, weblnPresent: false, ...o });
+  // The fixture: what the browser holds. `enabled` = enabled in THIS page
+  // load, which only a pick or a payment on a picked WebLN does.
+  const f = (o) => ({ nwc: false, spark: false, enabled: false, picked: false, present: false, ...o });
+  const real = (pref, x) => railWhenUnnamed(pref, { nwc: x.nwc, spark: x.spark, weblnChosen: x.picked && x.present });
   const V = [
-    ['after a reload: NWC connected, pref webln, extension present but not enabled: NWC pays, as the chip says',
-      ['webln', w({ nwc: true, weblnPresent: true })], 'nwc', false],
-    ['after a reload: Spark connected, pref webln, extension present but not enabled: Spark pays',
-      ['webln', w({ spark: true, weblnPresent: true })], 'spark', false],
-    ['after a reload: NWC and Spark, pref webln, extension not enabled: NWC (the priority) pays',
-      ['webln', w({ nwc: true, spark: true, weblnPresent: true })], 'nwc', false],
-    ['only the extension, pref webln, not enabled yet: WebLN still pays (the last fallback)',
-      ['webln', w({ weblnPresent: true })], 'webln', true],
-    ['only the extension, no pref, not enabled yet: WebLN still pays',
-      [null, w({ weblnPresent: true })], 'webln', true],
-    ['NWC connected, WebLN enabled in this page load, pref webln: WebLN pays',
-      ['webln', w({ nwc: true, weblnEnabled: true, weblnPresent: true })], 'webln', true],
-    ['NWC connected, WebLN enabled in this page load, no pref: NWC (the priority) pays',
-      [null, w({ nwc: true, weblnEnabled: true, weblnPresent: true })], 'nwc', true],
-    ['pref spark beside NWC: Spark pays',
-      ['spark', w({ nwc: true, spark: true })], 'spark', true],
+    ['only the extension, never picked, no preference: no wallet (it used to pay)',
+      [null, f({ present: true })], null, false],
+    ['only the extension, never picked, an old preference webln: no wallet',
+      ['webln', f({ present: true })], null, false],
+    ['picked, after a reload (not enabled yet), only the extension: WebLN pays',
+      ['webln', f({ picked: true, present: true })], 'webln', true],
+    ['picked, after a reload, NWC also connected, preference webln: WebLN pays (the pick stays)',
+      ['webln', f({ nwc: true, picked: true, present: true })], 'webln', false],
+    ['picked, but the extension is gone: no wallet',
+      ['webln', f({ picked: true })], null, true],
+    ['NWC connected, an old preference webln, never picked, extension present: NWC pays',
+      ['webln', f({ nwc: true, present: true })], 'nwc', true],
+    ['NWC connected, WebLN picked, preference nwc: NWC pays',
+      ['nwc', f({ nwc: true, picked: true, present: true })], 'nwc', true],
+    ['Spark connected, never picked, extension present: Spark pays',
+      [null, f({ spark: true, present: true })], 'spark', true],
+    ['picked and enabled in this page load, NWC connected, preference webln: WebLN pays',
+      ['webln', f({ nwc: true, enabled: true, picked: true, present: true })], 'webln', true],
     ['pref nwc, NWC gone, Spark connected: Spark pays',
-      ['nwc', w({ spark: true, weblnPresent: true })], 'spark', true],
+      ['nwc', f({ spark: true, present: true })], 'spark', true],
     ['no wallet at all: none',
-      ['webln', w({})], null, true],
+      ['webln', f({})], null, true],
   ];
+  let naiveFails = 0;
   for (const [label, args, want, naiveAgrees] of V) {
-    check(label, railWhenUnnamed(...args), want);
+    check(label, real(...args), want);
     const n = naive(...args);
+    if (n !== want) naiveFails += 1;
     if (naiveAgrees ? n !== want : n === want) {
       failures += 1;
       console.log(`  FAIL naive() ${naiveAgrees ? 'disagrees' : 'agrees'} on "${label}" — ${naiveAgrees ? 'must-still-work is mislabelled' : 'this vector proves nothing'}`);
     }
   }
+  check('the rule that shipped until 2026-12-17 fails 3 of these vectors', naiveFails, 3);
 }
 
 // ---------------------------------------------------------------------------

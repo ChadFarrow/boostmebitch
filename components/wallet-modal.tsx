@@ -113,6 +113,11 @@ export function WalletModal({ onClose }: Props) {
 
   async function handleConnected(rail: Rail, opts?: { keepOpen?: boolean }) {
     await clearOtherWallets(rail, identity?.npub);
+    // WebLN ranks last when no preference names a rail (NWC > Spark > WebLN),
+    // so a wallet that comes up later by itself (the Spark restore at sign-in)
+    // would outrank the WebLN the person just connected. The pick stays until
+    // they pick something else (Chad, 2026-12-17), so it names the rail too.
+    if (rail === 'webln') recordLastRail('webln', identity);
     // A connect that worked but left the card something to say — Spark's pasted
     // seed whose backup reached no relay — stays open on that card. The other
     // rails are cleared either way: this IS the new wallet.
@@ -142,8 +147,7 @@ export function WalletModal({ onClose }: Props) {
     // WebLN has only one action — skip the form, enable inline, close on success.
     try {
       await weblnEnable();
-      await clearOtherWallets('webln', identity?.npub);
-      onClose();
+      await handleConnected('webln');
     } catch {
       // Enable failed (user denied) — fall back to the form so they see the error.
       setView({ kind: 'connecting', rail: 'webln', switching, picked: true });
