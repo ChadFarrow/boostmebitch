@@ -52,9 +52,13 @@
 
 import { finalizeEvent, generateSecretKey, getPublicKey, nip44 } from 'nostr-tools';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRelay } from './local-relay.mjs';
 
+// The newest "What's new" entry, marked seen, or its dialog (ui-batch) opens
+// over the page and takes the presses. main has none.
+const WHATS_NEW = new URL('../lib/whats-new.ts', import.meta.url);
+const WHATS_NEW_ID = existsSync(WHATS_NEW) ? (/id: '([^']+)'/.exec(readFileSync(WHATS_NEW, 'utf8'))?.[1] ?? '') : '';
 const APP = process.env.APP_URL ?? process.env.BMB_APP ?? 'http://127.0.0.1:3000';
 const SHOW = 'fafd2bfc-98ac-5010-9fcb-7403abfd420a'; // Two For Tunestr
 const ITEM = 'f7cb78c5-c90b-4ace-a6a3-4b6ef01f9d9b'; // Open Range — every payee a node
@@ -157,6 +161,7 @@ page.on(async (m) => {
 // each payment, and moves nothing. A fresh document starts with empty records,
 // so after a reload they tell what THAT page load asked of the extension.
 await send('Page.addScriptToEvaluateOnNewDocument', { source: `
+  try { if (${JSON.stringify(WHATS_NEW_ID)}) localStorage.setItem('bmb:whats_new', ${JSON.stringify(WHATS_NEW_ID)}); } catch {}
   window.__webln = { enable: 0, keysend: [], sendPayment: 0, calls: [] };
   const seen = (m) => window.__webln.calls.push(m);
   window.webln = {

@@ -262,8 +262,21 @@ async function reload() {
   return !!ok && (await js('!!window.__webln && (!!window.__webln.absent || !!window.webln)')) === true;
 }
 /** BOOST opens; with no wallet it says so and SEND stays off. Leaves it open. */
+/** ui-batch only (`useWalletFirst`): a pay dialog opened with no wallet opens the
+ *  wallet modal over itself, once. This closes that modal with one Escape, so the
+ *  checks read the pay dialog under it. Returns whether it was there. */
+async function dismissWalletFirst() {
+  await until(`!!(${FIELD}) || document.querySelectorAll('[role="dialog"]').length >= 2`, 20000);
+  await wait(600);
+  if ((await dialogs()) < 2) return false;
+  await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await until(`document.querySelectorAll('[role="dialog"]').length === 1`, 5000);
+  return true;
+}
 async function boostHasNoWallet() {
   await js(`${BOOST_EPISODE}?.click()`);
+  await dismissWalletFirst();
   if (!(await until(`!!(${FIELD})`, 20000))) return 'the boost modal did not open';
   await js(`(() => { const f = ${FIELD}; f.blur(); f.focus(); f.select(); return 1; })()`);
   await wait(50);
