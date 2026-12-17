@@ -47,7 +47,8 @@ export const MINI_BAR = '[data-mini-player]';
  *  and focus, history and dialog counts change under the script. A present
  *  extension is a wallet `pickRail()` pays with, so the boost modal opens alone,
  *  and nothing can be paid: `enable` rejects before any payment, and nothing in
- *  the app calls it without a press (its balance is read only once enabled). */
+ *  the app calls it without a press (its balance is read only after a press
+ *  picked WebLN, never because a payment enabled it: `npm run e2e:weblnprompt`). */
 export const WEBLN_PRESENT = `(() => {
   const no = () => Promise.reject(new Error('e2e: this WebLN stub pays nothing'));
   window.webln = { enable: no, getInfo: no, getBalance: no, sendPayment: no, keysend: no, makeInvoice: no };
