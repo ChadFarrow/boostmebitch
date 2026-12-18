@@ -27,6 +27,7 @@ import { YourPlaylists } from '@/components/community/your-playlists';
 import { NostrPlaylistRows } from '@/components/community/nostr-playlist-rows';
 import { NOSTR_PLAYLISTS_ON } from '@/lib/nostr-playlists-flag';
 import { BRAND } from '@/lib/brand';
+import { DIRECTORY_OPML_URL, PLAYLISTS_OPML_URL, PLAYLIST_DIRECTORY_PATH } from '@/lib/playlist-directory-links';
 import { curatedSourceFor, feedUrlKey, groupCommunityRows, isPlaylistMedium } from '@/lib/util';
 import type { Podcast } from '@/lib/types';
 
@@ -629,6 +630,22 @@ export function PlaylistsPage() {
           </section>
         );
       })}
+
+      {/* One line at the end for the apps (Chad, 2026-12-16): the two OPML files on
+          the feed origin, by name, never as raw addresses, and the directory page,
+          which shows the addresses and how another app lists its playlists here. */}
+      <p className="mt-10 max-w-xl text-xs leading-relaxed text-muted flex flex-wrap items-center gap-x-3" data-playlist-directory-line>
+        <span>For podcast apps:</span>
+        <a href={PLAYLISTS_OPML_URL} className="inline-flex items-center min-h-[24px] underline decoration-muted/50 underline-offset-2 hover:text-bone" data-directory-line-link="playlists-opml">
+          OPML of the playlists made here
+        </a>
+        <a href={DIRECTORY_OPML_URL} className="inline-flex items-center min-h-[24px] underline decoration-muted/50 underline-offset-2 hover:text-bone" data-directory-line-link="directory-opml">
+          OPML of every playlist
+        </a>
+        <Link href={PLAYLIST_DIRECTORY_PATH} className="inline-flex items-center min-h-[24px] underline decoration-muted/50 underline-offset-2 hover:text-bone" data-directory-line-link="directory">
+          The playlist directory
+        </Link>
+      </p>
     </>
   );
 }
