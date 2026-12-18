@@ -138,6 +138,8 @@ export function IrcChat({ channel, onJoined }: { channel: string; onJoined?: () 
 
   /** The gateway copies the channel here, with nobody joined (`lib/irc/watch.ts`). */
   const [reading, setReading] = useState(false);
+  /** It did, and the gateway went away: the rows on screen are not live now. */
+  const [readingLost, setReadingLost] = useState(false);
 
   const sessionRef = useRef<IrcSession | null>(null);
   const watchRef = useRef<IrcWatch | null>(null);
@@ -352,17 +354,23 @@ export function IrcChat({ channel, onJoined }: { channel: string; onJoined?: () 
   }, [addRows]);
 
   // Read the channel whenever the listener is not in it, also while "Joining…"
-  // shows. AFTER the resume effect above: a held session hears the channel
-  // itself, so that mount opens no reader.
-  const outside = phase === 'idle' || phase === 'connecting' || phase === 'closed';
+  // shows and after a kick. One flag, so a kick, JOIN AGAIN and its refusal
+  // keep ONE reader. AFTER the resume effect above: it sets `phaseRef` at once
+  // for a held session, which hears the channel itself, and the first render's
+  // `phase` is still 'idle' then.
+  const outside = phase !== 'joined';
   useEffect(() => {
-    if (!outside || sessionRef.current) return;
-    const w = openIrcWatch({ url: IRC_GATEWAY_URL, channel, onMessage: onWatched, onReading: setReading, seen: seenRef.current });
+    if (!outside || phaseRef.current === 'joined') return;
+    const w = openIrcWatch({
+      url: IRC_GATEWAY_URL, channel, onMessage: onWatched, seen: seenRef.current,
+      onReading: (on) => { setReading(on); setReadingLost(!on); },
+    });
     watchRef.current = w;
     return () => {
       w.close();
       if (watchRef.current === w) watchRef.current = null;
       setReading(false);
+      setReadingLost(false);
     };
   }, [outside, channel, onWatched]);
 
@@ -470,6 +478,9 @@ export function IrcChat({ channel, onJoined }: { channel: string; onJoined?: () 
       </div>
 
       <div className="flex-shrink-0 pt-3 mt-2 border-t border-bone/10 flex flex-col gap-1.5">
+        {readingLost && (
+          <p data-irc-reading-lost role="status" className="text-[11px] text-bolt">Connection lost. Reconnecting…</p>
+        )}
         {askNick ? (
           <>
           <form

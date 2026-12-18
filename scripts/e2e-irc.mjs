@@ -761,6 +761,24 @@ async function browserHalf(APP) {
       c.equal('…and no line shows twice, the listener\'s own included',
         [await count('said before 30'), await count('after the join'), await count('my own line'), await count('after the end')], [1, 1, 1, 1]);
 
+      // A kick, then a refused JOIN AGAIN: the list must not freeze.
+      await click('[data-irc-join]');
+      await until(`!!${q('[data-irc-input]')}`, 8000);
+      fake.kick('readfan', 'spam');
+      await until(`!!${q('[data-irc-rejoin]')}`, 5000);
+      fake.say('dude', '#candr', 'said to the kicked');
+      c.ok('a kicked listener still reads', await chatHas('said to the kicked'));
+      fake.banned.add('readfan');
+      await click('[data-irc-rejoin]');
+      await chatHas('Cannot join channel (+b)');
+      fake.say('dude', '#candr', 'said to the banned');
+      c.ok('…and after a refused JOIN AGAIN too', await chatHas('said to the banned') && await js(`${q('[data-irc-chat]')}.dataset.ircReading === 'true' && !!${q('[data-irc-join]')}`));
+      c.equal('…each line once', [await count('said to the kicked'), await count('said to the banned'), await count('after the end')], [1, 1, 1]);
+      await fake.close();
+      c.ok('a reader that lost the gateway says so', await chatHas('Connection lost. Reconnecting…'));
+      fake = await createIrcFake({ port: GATEWAY_PORT, watch: true });
+      c.ok('…and comes back by itself', await until(`!${q('[data-irc-reading-lost]')} && ${q('[data-irc-chat]')}.dataset.ircReading === 'true'`, 15000));
+
       for (const [w, h] of [[393, 852], [320, 568], [844, 390]]) {
         await fake.close();
         fake = await createIrcFake({ port: GATEWAY_PORT, watch: true });

@@ -44,6 +44,10 @@ export interface IrcWatchOptions {
 const MAX_FIRST_TRIES = 4;
 /** Whole lines remembered, to drop the kept lines a reconnect sends again. Well over the service's ~50. */
 const MAX_SEEN = 400;
+/** The reducer drops a longer line (`MAX_LINE_BYTES`), so it must not sit in `seen` either. */
+const MAX_LINE = 8191;
+/** A socket that stayed up this long starts the waits over; a shorter one was a flap. */
+const STEADY_MS = 10_000;
 
 export function openIrcWatch(o: IrcWatchOptions): IrcWatch {
   // The session reducer reads the lines, so a row means the same before and
@@ -58,6 +62,8 @@ export function openIrcWatch(o: IrcWatchOptions): IrcWatch {
   let tries = 0;
   let downSince = 0;
   let lastFrameAt = 0;
+  /** When the service accepted the socket in `ws`; 0 before that. */
+  let upSince = 0;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
   let answerTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -79,6 +85,7 @@ export function openIrcWatch(o: IrcWatchOptions): IrcWatch {
   };
 
   const line = (raw: string) => {
+    if (raw.length > MAX_LINE) return;
     // A line the service sends again carries the same `@time=` (to the ms), so
     // the whole line is its id. One with no tag has no id and always shows.
     if (raw.startsWith('@')) {
@@ -93,6 +100,9 @@ export function openIrcWatch(o: IrcWatchOptions): IrcWatch {
     drop();
     setReading(false);
     if (closed) return;
+    // A gateway that accepts and cuts at once must not be asked every second.
+    if (upSince && Date.now() - upSince >= STEADY_MS) { tries = 0; downSince = 0; }
+    upSince = 0;
     if (!ever && tries >= MAX_FIRST_TRIES) return;
     if (!downSince) downSince = Date.now();
     const wait = resumeWaitMs(tries, Date.now() - downSince, { delaysMs: o.delaysMs });
@@ -107,6 +117,7 @@ export function openIrcWatch(o: IrcWatchOptions): IrcWatch {
     if (closed) return;
     const sock = new WebSocket(o.url);
     ws = sock;
+    upSince = 0;
     lastFrameAt = Date.now();
     let accepted = false;
     answerTimer = setTimeout(() => { if (ws === sock && !accepted) retry(); }, o.answerTimeoutMs ?? 10_000);
@@ -121,8 +132,7 @@ export function openIrcWatch(o: IrcWatchOptions): IrcWatch {
             accepted = ever = true;
             if (answerTimer) clearTimeout(answerTimer);
             answerTimer = null;
-            tries = 0;
-            downSince = 0;
+            upSince = Date.now();
             setReading(true);
           } else if (kind === 'GONE') {
             // Refused from the start (a gateway that has no reader, or none for

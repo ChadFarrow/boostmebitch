@@ -155,6 +155,12 @@ export default function PrivacyPage() {
             control these third parties.
           </li>
           <li>
+            <strong>The live chat gateway</strong> — when you open the player on a live show
+            that has an IRC chat, your browser connects to our chat gateway to show the
+            messages, and it sees your IP address. Only when you press JOIN does it pass that
+            address and your nick to the IRC network (ZeroNode), which is public.
+          </li>
+          <li>
             <strong>Google</strong> — only if you use Google sign-in, and only as described
             above.
           </li>

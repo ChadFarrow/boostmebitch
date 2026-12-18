@@ -188,11 +188,16 @@ read-only sockets. JOIN is only for writing.
   no hold token. So it may reconnect by itself, which `lib/irc/client.ts` may
   not. The waits are the hold service's (`resumeWaitMs`), up to half as long
   again, so a gateway restart does not bring every reader back in one second.
+  They start over only after a socket that stayed up for 10 s. While it is away
+  the panel says "Connection lost. Reconnecting…": the rows are not live then.
 - **A `HOLD GONE` as the first answer is final** until the page comes back: an
   irc-hold without a reader says it (`bad hold line`), and the panel is then as
   it was before this. Either side can deploy first.
 - **It reads whenever the listener is not in the channel**: before JOIN, while
-  "Joining…" shows, and after a chat that ended. At `joined` it closes, because
+  "Joining…" shows, after a kick, and after a chat that ended. Keyed on the
+  phase and never on `sessionRef`: the first version asked the ref, so a kick
+  with a refused JOIN AGAIN froze the list (review of #960, pinned by
+  `e2e:irc`). At `joined` it closes, because
   the session hears the same lines. What was read stays on screen.
 - **No line shows twice.** A repeat of the service is the same whole line, so a
   set kept by the PANEL (not by each reader: a chat that ends opens a new one)
