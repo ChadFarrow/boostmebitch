@@ -22,15 +22,18 @@
 //  5. A PLAYLIST DROPPED FOR ONE BAD MINUTE. In list B only a 410 removes a curated feed
 //     (Chad, 2026-12-16). A timeout or a 5xx keeps it, and makes the file short-lived.
 //
+//  5. A FILE NOBODY CAN FIND, or a line that names a file that is gone. The routes under
+//     app/feeds/, PUBLIC_OPML_LISTS (`/playlists`) and /llms.txt must name the same files.
+//
 // The route half is a source scan: the route imports Next and the store, which plain
 // Node cannot load. The e2e half (a real server, the local Postgres) is
 // `scripts/e2e-playlist-opml.mjs`.
 
-import { readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { parseOpml } from '../lib/feed-xml.ts';
 import {
-  buildDirectoryOpml, buildPlaylistsOpml, CURATED_GROUP_TITLE, DIRECTORY_OPML_PATH, DIRECTORY_TITLE_MAX, directoryEntry,
-  dnsMayPass, madeOnGroupTitle, PLAYLISTS_OPML_PATH,
+  buildDirectoryOpml, buildOpml, buildPlaylistsOpml, CURATED_GROUP_TITLE, DIRECTORY_OPML_PATH, DIRECTORY_TITLE_MAX, directoryEntry,
+  dnsMayPass, madeOnGroupTitle, OPML_DOCS_PATH, PLAYLISTS_OPML_PATH, PUBLIC_OPML_LISTS,
 } from '../lib/opml.ts';
 import { COMMUNITY_PLAYLIST_APPS } from '../lib/curated-playlists.ts';
 import { importFreeProblems, explainImportFree } from './import-free.mjs';
@@ -45,6 +48,7 @@ const feed = (id) => `${ORIGIN}/feeds/playlists/${id}.xml`;
 const A = '11111111-1111-4111-8111-111111111111';
 const B = '22222222-2222-4222-8222-222222222222';
 const C = '33333333-3333-4333-8333-333333333333';
+const DOCS = `${ORIGIN}${OPML_DOCS_PATH}`;
 const CREATED = new Date('2026-12-16T12:00:00Z');
 
 // ── The builder: every row, in order, read back by parseOpml ──────────────────
@@ -54,7 +58,7 @@ const CREATED = new Date('2026-12-16T12:00:00Z');
     { feedUrl: feed(B), title: '  Two\n lines\tand  tabs ' },
     { feedUrl: feed(C), title: '' },
   ];
-  const { xml, written } = buildPlaylistsOpml(rows, { siteName: 'Boost Me Buddy', created: CREATED });
+  const { xml, written } = buildPlaylistsOpml(rows, { siteName: 'Boost Me Buddy', created: CREATED, docs: DOCS });
   const back = parseOpml(xml);
   check('builder: the file parses as OPML', Array.isArray(back), 'parseOpml answered null');
   check('builder: one outline per playlist', written === 3 && back?.length === 3, `written ${written}, read ${back?.length}`);
@@ -73,7 +77,7 @@ const CREATED = new Date('2026-12-16T12:00:00Z');
 // ── The builder: the feed GUID ────────────────────────────────────────────────
 {
   const G = '5d2f8b61-0c7a-5e93-b4d1-8a6e2f0c9b37';
-  const head = { siteName: 'Boost Me Buddy', created: CREATED };
+  const head = { siteName: 'Boost Me Buddy', created: CREATED, docs: DOCS };
   const { xml } = buildPlaylistsOpml([
     { feedUrl: feed(A), title: 'one', guid: G.toUpperCase() },
     { feedUrl: feed(B), title: 'two' },
@@ -91,7 +95,7 @@ const CREATED = new Date('2026-12-16T12:00:00Z');
 
 // ── The builder: no store, no list is still a valid file ──────────────────────
 {
-  const { xml, written } = buildPlaylistsOpml([], { siteName: 'Boost Me Buddy', created: CREATED });
+  const { xml, written } = buildPlaylistsOpml([], { siteName: 'Boost Me Buddy', created: CREATED, docs: DOCS });
   const back = parseOpml(xml);
   check('builder: an empty store gives a valid file with no outline', written === 0 && Array.isArray(back) && back.length === 0);
 }
@@ -102,7 +106,7 @@ const CREATED = new Date('2026-12-16T12:00:00Z');
     { feedUrl: feed(A), title: 'one' },
     { feedUrl: feed(A), title: 'one again' },
     { feedUrl: 'javascript:alert(1)', title: 'bad' },
-  ], { siteName: 'Boost Me Buddy', created: CREATED });
+  ], { siteName: 'Boost Me Buddy', created: CREATED, docs: DOCS });
   check('builder: a repeated address is written once', written === 1 && !xml.includes('one again'));
   check('builder: a non-web address is never written', !xml.includes('javascript:'));
 }
@@ -168,7 +172,7 @@ const CREATED = new Date('2026-12-16T12:00:00Z');
     { title: 'Empty <source>', entries: [] },
     { title: CURATED_GROUP_TITLE, entries: [{ feedUrl: feed(B), title: 'Curated' }, { feedUrl: feed(A), title: 'repeat of A' }] },
   ];
-  const { xml, written } = buildDirectoryOpml(groups, { siteName: 'Boost Me Buddy', created: CREATED });
+  const { xml, written } = buildDirectoryOpml(groups, { siteName: 'Boost Me Buddy', created: CREATED, docs: DOCS });
   const back = parseOpml(xml);
   check('directory: the file parses as OPML', Array.isArray(back));
   check('directory: every feed once, a repeat in a later group left out', written === 3 && back?.length === 3
@@ -214,11 +218,11 @@ const CREATED = new Date('2026-12-16T12:00:00Z');
   const U = 'https://example.com/p.xml';
   const G = '5d2f8b61-0c7a-5e93-b4d1-8a6e2f0c9b37';
   const e = directoryEntry(U, { status: 200, title: 'T', guid: G.toUpperCase() }).entry;
-  const { xml } = buildDirectoryOpml([{ title: 'Made on X', entries: [e] }], { siteName: 'Boost Me Buddy', created: CREATED });
+  const { xml } = buildDirectoryOpml([{ title: 'Made on X', entries: [e] }], { siteName: 'Boost Me Buddy', created: CREATED, docs: DOCS });
   check("directory: an entry carries its feed's GUID, lower case, with the namespace declared",
     xml.includes(`xmlUrl="${U}" podcast:guid="${G}"/>`) && xml.includes('xmlns:podcast='), xml);
   const title = directoryEntry(U, { status: 200, title: 'x" podcast:guid="y' }).entry;
-  const trick = buildDirectoryOpml([{ title: 'Made on X', entries: [title] }], { siteName: 'B', created: CREATED }).xml;
+  const trick = buildDirectoryOpml([{ title: 'Made on X', entries: [title] }], { siteName: 'B', created: CREATED, docs: DOCS }).xml;
   check('directory: a title cannot write the attribute', !trick.includes(' podcast:guid="') && !trick.includes('xmlns:podcast='));
   const codes = ['EAI_AGAIN', 'ETIMEOUT', 'ESERVFAIL', 'ENOTFOUND', 'ENODATA'].map((code) => dnsMayPass(Object.assign(new Error('dns'), { code })));
   check('dns: a server that did not answer may pass; "no such name" may not',
@@ -281,6 +285,40 @@ const CREATED = new Date('2026-12-16T12:00:00Z');
   const fn = start < 0 ? '' : cdn.slice(start, cdn.indexOf('\n}\n', start));
   check('directory headers: the OPML headers (type and tag), an hour on the CDN, a minute when degraded',
     fn.includes('...COMMUNITY_OPML_HEADERS') && /degraded \? 'max-age=60' : 'max-age=3600'/.test(fn));
+}
+
+// ── The head: what the file is, and where its docs are ───────────────────────
+{
+  const { xml } = buildPlaylistsOpml([{ feedUrl: feed(A), title: 'one' }], { siteName: 'A -- B -', created: CREATED, docs: DOCS });
+  const head = xml.slice(xml.indexOf('<head>'), xml.indexOf('</head>'));
+  check('head: <docs> names the address that explains the file', head.includes(`<docs>${DOCS}</docs>`), head);
+  const comment = /<!--([\s\S]*?)-->/.exec(head)?.[1] ?? '';
+  check('head: a comment says what the file is', /^ Every public music playlist/.test(comment), head);
+  check('head: the comment holds no "--" and does not end in "-" (either one breaks the XML)', comment && !comment.includes('--') && !comment.endsWith('-'), comment);
+  check('head: the file still reads back whole', parseOpml(xml)?.length === 1);
+  const dir = buildDirectoryOpml([{ title: 'Made on X', entries: [{ feedUrl: feed(A), title: 'one' }] }], { siteName: 'B', created: CREATED, docs: DOCS }).xml;
+  check('head: the directory has both too', dir.includes(`<docs>${DOCS}</docs>`) && /<!-- Every music playlist [^>]*-->/.test(dir), dir);
+  const own = buildOpml([{ url: feed(A), title: 'one' }], { title: 'favorites', created: CREATED }).xml;
+  check('head: a favorites export has neither', !own.includes('<docs>') && !own.includes('<!--'));
+}
+
+// ── Every place that names the files names the same ones ─────────────────────
+{
+  const routes = readdirSync('app/feeds').filter((d) => d.endsWith('.opml') && existsSync(`app/feeds/${d}/route.ts`))
+    .map((d) => `/feeds/${d}`).sort();
+  const same = (list) => JSON.stringify([...new Set(list)].sort()) === JSON.stringify(routes);
+  check(`discovery: found the OPML routes (${routes.join(', ')})`, routes.length > 0);
+  check('discovery: PUBLIC_OPML_LISTS names every OPML route, and no other', same(PUBLIC_OPML_LISTS.map((l) => l.path)));
+  const llms = readFileSync('app/llms.txt/route.ts', 'utf8');
+  const named = [...llms.matchAll(/\$\{COMMUNITY_FEED_ORIGIN\}(\/feeds\/[a-z-]+\.opml)/g)].map((m) => m[1]);
+  check('discovery: /llms.txt names every OPML route on the feed origin, and no other', same(named), named.join(', ') || '(none)');
+  check('discovery: /llms.txt says to start from the first of PUBLIC_OPML_LISTS',
+    llms.split('\n').some((l) => l.includes(PUBLIC_OPML_LISTS[0].path) && l.includes('Start from this file')));
+  for (const word of ['xmlUrl', 'podcast:guid', 'type="rss"']) check(`discovery: /llms.txt explains ${word}`, llms.includes(word));
+  check('discovery: OPML_DOCS_PATH is a route', existsSync(`app${OPML_DOCS_PATH}/route.ts`));
+  const page = readFileSync('app/playlists/page.tsx', 'utf8');
+  check('discovery: /playlists writes PUBLIC_OPML_LISTS as <link rel="alternate" type="text/x-opml">',
+    page.includes('PUBLIC_OPML_LISTS') && /OPML_LISTS\.map\(\(l\) => \(\s*<link [^>]*rel="alternate" type="text\/x-opml"/.test(page));
 }
 
 // ── The module must stay loadable under plain Node ─────────────────────────

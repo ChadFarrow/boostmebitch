@@ -357,6 +357,40 @@ export function ShowMore({
 }
 
 /**
+ * The week or month line over a group of the New music and DeMu lists.
+ *
+ * `count` (the first group only, and only while no search runs) puts the
+ * list's size, "1,000 albums", at the right end of this line ON A PHONE (UI
+ * review, 2026-12-08, finding 2: at 320 x 568 with the player open the page
+ * top left no album on screen). From `sm:` the page keeps its own count line
+ * above the groups, so the desktop page is as it was. A SIBLING of the `h2`,
+ * never inside it: the heading's name stays the week. Both are 12px, #864's
+ * smallest size on this page (UI review, 2026-12-08, finding 15). Below `sm:`
+ * the letter spacing is `tracking-wide` on the label and none on the count, so
+ * the longest label ("LAST WEEK · SEP 28–OCT 4", 24 characters) and "1,000
+ * ALBUMS" share one line at 320px: 274px of 280, measured. At the `0.18em` of
+ * `sm:` the count wrapped, which gave back the line it was meant to save.
+ * `flex-wrap` with `ml-auto` stays for a longer count: the count then drops
+ * under the label at the right instead of pushing it out of the screen. DeMu's
+ * count is longer ("530 DeMu albums", 296px with the longest label), so there
+ * it drops at 320px for the longest labels and fits from 360. While a search
+ * runs, the page's own line says "N albums match …" at every width, because
+ * that sentence is the answer to the search.
+ */
+export function DateGroupHeading({ label, count }: { label: string; count?: string | null }) {
+  return (
+    <div className="flex flex-wrap items-baseline gap-x-2 sm:gap-x-3 border-b border-bolt/40 pb-1.5 mb-1 px-1">
+      <h2 className="font-mono text-xs font-semibold uppercase tracking-wide sm:tracking-[0.18em] text-bolt">{label}</h2>
+      {count ? (
+        <span data-list-count className="sm:hidden ml-auto whitespace-nowrap text-xs uppercase text-muted">
+          {count}
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
+/**
  * Reveal the next page when the "show more" control scrolls into view.
  *
  * **This changes the TRIGGER, never the page size.** `FAV_PAGE` is a bytes cap

@@ -245,6 +245,8 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
       nip04: { encrypt: (p, t) => call('nip04.encrypt', p, t), decrypt: (p, c) => call('nip04.decrypt', p, c) },
     };
     window.__legs = [];
+    // The picked wallet: a present extension is no wallet until a press picks it (Chad, 2026-12-17).
+    try { localStorage.setItem('bmb:webln_picked', 'balance'); } catch {}
     window.webln = {
       enable: async () => {},
       isEnabled: async () => true,

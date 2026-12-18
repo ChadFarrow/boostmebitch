@@ -6,7 +6,7 @@ import { outsideDirectory } from '@/lib/community/directory';
 import { authUrl } from '@/lib/community/http';
 import { withErrorHandling } from '@/lib/api-handler';
 import { communityDirectoryHeaders } from '@/lib/community/feed-cdn';
-import { buildDirectoryOpml, madeOnGroupTitle } from '@/lib/opml';
+import { buildDirectoryOpml, madeOnGroupTitle, OPML_DOCS_PATH } from '@/lib/opml';
 import { BRANDS } from '@/lib/brand';
 
 export const runtime = 'nodejs';
@@ -55,7 +55,7 @@ export async function GET(req: Request) {
         },
         ...outside.groups,
       ],
-      { siteName: BRANDS.buddy.displayName, created: new Date() },
+      { siteName: BRANDS.buddy.displayName, created: new Date(), docs: `${COMMUNITY_FEED_ORIGIN}${OPML_DOCS_PATH}` },
     );
     return new NextResponse(xml, { headers: communityDirectoryHeaders(outside.degraded) });
   }, 'could not build the playlist directory');

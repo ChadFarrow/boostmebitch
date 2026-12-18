@@ -1,5 +1,5 @@
-// End-to-end for NEW MUSIC on /favorites: new albums from favorited PUBLISHER
-// feeds (artists). See components/favorites-new-music.tsx and lib/new-music.ts.
+// End-to-end for NEW MUSIC on /music/for-you (layout B; the Music half of /new
+// in layout E, and on /favorites before it): new albums from favorited PUBLISHER feeds (artists). See components/favorites-new-music.tsx and lib/new-music.ts.
 //
 // Usage:
 //   npm run dev                                    # in another terminal
@@ -201,7 +201,7 @@ async function seed(entries, { clear = true } = {}) {
     for (const k in s) { if (s[k] === null) localStorage.removeItem(k); else localStorage.setItem(k, s[k]); } return true; })()`);
 }
 async function openFavorites() {
-  await send('Page.navigate', { url: `${APP}/favorites` });
+  await send('Page.navigate', { url: `${APP}/music/for-you` });
   await until('document.readyState === "complete"');
   await until(`!!document.querySelector('[aria-label="Filter favorites"]') || !!document.querySelector('[data-new-music]')`, 15000);
 }
@@ -268,15 +268,15 @@ t.ok('an undated row says when it was found', /found /.test(await sectionText())
 // ---- 4. a row opens its album ---------------------------------------------
 console.log('4. open');
 await js(`[...document.querySelectorAll('[data-new-music] li button')].find((b) => /Album 104/.test(b.textContent))?.click()`);
-await until(`location.pathname === '/'`, 8000);
+await until(`location.pathname === '/music/view'`, 8000);
 await until(`/Album 104/.test(document.body.textContent)`, 8000);
-t.ok('opens on / with the album on screen', true);
+t.ok('opens under the Music tab with the album on screen', await js(`location.pathname === '/music/view' && /Album 104/.test(document.body.textContent)`));
 await wait(800);
 t.ok('the album page loads by PI id', asked.feed.includes('id=9104'), JSON.stringify(asked.feed));
 await openFavorites();
 await until(`!!document.querySelector('[data-new-music] li')`, 10000);
 await js(`[...document.querySelectorAll('[data-new-music] li button')].find((b) => /Album 105/.test(b.textContent))?.click()`);
-await until(`location.pathname === '/'`, 8000);
+await until(`location.pathname === '/music/view'`, 8000);
 for (let i = 0; i < 40 && !asked.feed.includes(`url=${albumUrl(105)}`); i++) await wait(250);
 t.ok('an album PI does not hold opens by its feed URL', asked.feed.includes(`url=${albumUrl(105)}`), JSON.stringify(asked.feed));
 

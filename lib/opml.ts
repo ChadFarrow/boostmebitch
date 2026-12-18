@@ -286,6 +286,21 @@ export function opmlFeedGuid(guid: string | null | undefined): string | null {
   return /^[!-~]{1,100}$/.test(g) ? g : null;
 }
 
+/** The head of a file. `docs` and `about` are for a public list; an export has neither. */
+export interface OpmlHead {
+  title: string;
+  created: Date;
+  /** OPML 2.0's `<docs>`: the address that explains the file. */
+  docs?: string;
+  /** One plain sentence or two on what the file is, written as a comment. */
+  about?: string;
+}
+
+/** Text made safe inside an XML comment, which may hold no `--` and may not end in `-`. */
+function xmlComment(s: string): string {
+  return xmlAttr(s).replace(/-(?=-)/g, '- ').replace(/-$/, '- ');
+}
+
 /**
  * The OPML 2.0 document an export writes, and how many shows went into it.
  *
@@ -297,7 +312,7 @@ export function opmlFeedGuid(guid: string | null | undefined): string | null {
  */
 export function buildOpml(
   shows: readonly OpmlShow[],
-  head: { title: string; created: Date },
+  head: OpmlHead,
 ): { xml: string; written: number } {
   const seen = new Set<string>();
   const lines = shows.map((show) => feedOutline(show, '    ', seen)).filter((l): l is string => l !== null);
@@ -321,7 +336,7 @@ function feedOutline(show: OpmlShow, indent: string, seen: Set<string>): string 
 /** The GUID attribute's opening. Every `"` in a value is escaped, so only `feedOutline` can write it. */
 const GUID_ATTR = ' podcast:guid="';
 
-function opmlDocument(head: { title: string; created: Date }, body: readonly string[]): string {
+function opmlDocument(head: OpmlHead, body: readonly string[]): string {
   // The namespace is declared only in a file that uses it, so a favorites export is unchanged.
   const named = body.some((l) => l.includes(GUID_ATTR));
   return [
@@ -330,6 +345,8 @@ function opmlDocument(head: { title: string; created: Date }, body: readonly str
     '  <head>',
     `    <title>${xmlAttr(head.title)}</title>`,
     `    <dateCreated>${head.created.toUTCString()}</dateCreated>`,
+    ...(head.docs ? [`    <docs>${xmlAttr(head.docs)}</docs>`] : []),
+    ...(head.about ? [`    <!-- ${xmlComment(head.about)} -->`] : []),
     '  </head>',
     '  <body>',
     ...body,
@@ -341,6 +358,22 @@ function opmlDocument(head: { title: string; created: Date }, body: readonly str
 
 /** The public path of list A: every playlist this site hosts (`app/feeds/playlists.opml`). */
 export const PLAYLISTS_OPML_PATH = '/feeds/playlists.opml';
+
+/** The public path of list B: every playlist `/playlists` shows (`app/feeds/directory.opml`). */
+export const DIRECTORY_OPML_PATH = '/feeds/directory.opml';
+
+/**
+ * The OPML files this site publishes, the one to start from FIRST: `/playlists` names
+ * each in a `<link rel="alternate">` and shows a link to the first. `check:playlistopml`
+ * holds this list, the routes under `app/feeds/` and `/llms.txt` to one another.
+ */
+export const PUBLIC_OPML_LISTS: readonly { path: string; title: string }[] = [
+  { path: DIRECTORY_OPML_PATH, title: 'Every playlist on this page (OPML)' },
+  { path: PLAYLISTS_OPML_PATH, title: 'Every playlist made here (OPML)' },
+];
+
+/** Where a person or an agent who opens one of those files reads what it is. */
+export const OPML_DOCS_PATH = '/llms.txt';
 
 /** One playlist of a list: its feed address, its title, and its feed's GUID when known. */
 export interface HostedPlaylistEntry {
@@ -362,16 +395,18 @@ export interface HostedPlaylistEntry {
  */
 export function buildPlaylistsOpml(
   playlists: readonly HostedPlaylistEntry[],
-  head: { siteName: string; created: Date },
+  head: { siteName: string; created: Date; docs: string },
 ): { xml: string; written: number } {
   return buildOpml(
     playlists.map((p) => ({ url: p.feedUrl, title: p.title, guid: p.guid })),
-    { title: `${head.siteName} playlists`, created: head.created },
+    {
+      title: `${head.siteName} playlists`,
+      created: head.created,
+      docs: head.docs,
+      about: `Every public music playlist made on ${head.siteName}, newest first. Each outline is one Podcasting 2.0 musicL feed: xmlUrl is its address, podcast:guid its feed GUID. How to use this file: ${head.docs}`,
+    },
   );
 }
-
-/** The public path of list B: every playlist `/playlists` shows (`app/feeds/directory.opml`). */
-export const DIRECTORY_OPML_PATH = '/feeds/directory.opml';
 
 /**
  * The group of ChadF's publisher feed in list B. Named for what it holds, never for its
@@ -453,7 +488,7 @@ export function directoryEntry(url: string, read: FeedHeadRead): { entry: Hosted
  */
 export function buildDirectoryOpml(
   groups: readonly DirectoryGroup[],
-  head: { siteName: string; created: Date },
+  head: { siteName: string; created: Date; docs: string },
 ): { xml: string; written: number } {
   const seen = new Set<string>();
   const body: string[] = [];
@@ -468,7 +503,15 @@ export function buildDirectoryOpml(
       ? [`    <outline text="${name}" title="${name}">`, ...lines, '    </outline>'].join('\n')
       : `    <outline text="${name}" title="${name}"/>`);
   }
-  return { xml: opmlDocument({ title: `${head.siteName} playlist directory`, created: head.created }, body), written };
+  return {
+    xml: opmlDocument({
+      title: `${head.siteName} playlist directory`,
+      created: head.created,
+      docs: head.docs,
+      about: `Every music playlist that ${head.siteName} lists, one group per source. Each outline with an xmlUrl is one Podcasting 2.0 musicL feed: xmlUrl is its address, podcast:guid its feed GUID. How to use this file: ${head.docs}`,
+    }, body),
+    written,
+  };
 }
 
 /**

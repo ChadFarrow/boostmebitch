@@ -173,6 +173,8 @@ page.on(async (m) => {
 // A wallet that pays after a short delay, like a real one, and records when.
 await send('Page.addScriptToEvaluateOnNewDocument', { source: `
   window.__paid = [];
+  // The picked wallet: a present extension is no wallet until a press picks it (Chad, 2026-12-17).
+  try { localStorage.setItem('bmb:webln_picked', 'balance'); } catch {}
   window.webln = {
     enable: async () => {},
     isEnabled: async () => true,
