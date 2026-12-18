@@ -19,8 +19,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
  *
  * EVERY SHEET THAT PAYS uses it (Chad, 2026-12-16: "Like the delay idea"):
  * the single BOOST sheet, BOOST ALL (which opens at 100 sats per track with
- * no saved default at all) and the zap dialog (a note's ⚡, and a community
- * playlist's ZAP, which opens it through `MakerZap`) — the only callers of
+ * no saved default at all) and the zap dialog (a note's ⚡, a community
+ * playlist's ZAP through `MakerZap`, and a clip maker's ZAP through
+ * `ClipZap`) — the only callers of
  * `sendBoost` and `sendZap` in `components/`. A new pay sheet uses it too.
  *
  * WHY 700 MS. A double tap's second touch comes within about 300 ms, and a
