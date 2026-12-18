@@ -14,7 +14,7 @@
 
 import { readFileSync } from 'node:fs';
 import {
-  COLLECT_APP_LISTS, COLLECT_CAPS, COLLECT_DECISIONS_SCHEMA, anyCollectOn, effectiveDecision, capCandidates, collectOrder, collectState, collectSwitches,
+  COLLECT_APP_LISTS, COLLECT_CAPS, COLLECT_DECISIONS_SCHEMA, anyCollectOn, foundTabOn, effectiveDecision, capCandidates, collectOrder, collectState, collectSwitches,
   plainTitle, saneCreatedAt, saneTime,
   collectableUrl, contestedGuids, isOwnFeedUrl, podpingCandidates, pointerSourceApp,
 } from '../lib/community/collect-rules.ts';
@@ -176,6 +176,10 @@ console.log('the switches and the app lists');
 eq('each switch is on for the exact value on', collectSwitches({ COMMUNITY_COLLECT_LISTS: 'on', COMMUNITY_COLLECT_POINTERS: 'ON', COMMUNITY_COLLECT_PODPING: '1' }), { lists: true, pointers: false, podping: false });
 eq('unset is off', collectSwitches({}), { lists: false, pointers: false, podping: false });
 eq('anyCollectOn', [anyCollectOn({ lists: false, pointers: false, podping: false }), anyCollectOn({ lists: false, pointers: false, podping: true })], [false, true]);
+{
+  const off = { lists: false, pointers: false, podping: false };
+  eq('foundTabOn: no source on main, beta with no source, a source on main', [foundTabOn(off, false), foundTabOn(off, true), foundTabOn({ ...off, podping: true }, false)], [false, true, true]);
+}
 eq('every app list is an https URL', COLLECT_APP_LISTS.every((l) => collectableUrl(l.url) && typeof l.app === 'string' && l.app.length > 0), true);
 
 console.log('the pointer leaf, as the collector reads it');

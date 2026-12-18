@@ -36,7 +36,7 @@ const withClips = (tabs: UnderlineTab<AdminTab>[]) => (CLIPS_ON ? [tabs[0]!, CLI
 const NOSTR_TAB: UnderlineTab<AdminTab> = { id: 'nostr', label: 'Nostr playlists' };
 const PLAYLISTS_TABS = NOSTR_PLAYLISTS_ON ? [...withClips(ALL_TABS), NOSTR_TAB] : withClips(ALL_TABS);
 const X_ONLY_TABS = withClips(DEMU_ONLY);
-/** The collector's finds (lib/community/collect.ts): only while a collect switch is on, last. */
+/** The collector's finds (lib/community/collect.ts): only while a collect switch is on, or on beta (`foundTabOn`), last. */
 const FOUND_TAB: UnderlineTab<AdminTab> = { id: 'found', label: 'Found' };
 
 /** The reads behind the tabs: Playlists, Banned and Not in PI share ONE signed GET; each red X list has its own. */
@@ -58,7 +58,7 @@ function tabOf(hash: string, tabs: UnderlineTab<AdminTab>[]): AdminTab {
  *   gives all five; with it off (production) DeMu and New music are the only
  *   tabs (the two red X lists, one set of X's), and a hash naming another tab
  *   opens DeMu. With the clips switch on (alpha), a Clips tab follows the first.
- *   `collectOn` (a COMMUNITY_COLLECT_* switch) adds Found, the collector's finds, last.
+ *   `collectOn` (a COMMUNITY_COLLECT_* switch, or beta) adds Found, the collector's finds, last.
  * - **The tab is in the URL hash** (`#demu`), written with `replaceState`: a reload
  *   opens the same tab, the back button leaves the page in one step, and switching
  *   tabs adds no history entries.

@@ -14,6 +14,8 @@ interface Answer {
   degraded: boolean;
   /** A database is set: a word can be saved. */
   store: boolean;
+  /** A source is on. False on beta while every switch is off: no source was asked. */
+  collecting: boolean;
 }
 
 type Load =
@@ -141,9 +143,16 @@ export function AdminCollect() {
       )}
       {load.s === 'ok' && (
         <>
-          <p className="mt-3 text-sm text-muted" role="status" data-testid="admin-collect-count">
-            {countLine(load.list.finds)}
-          </p>
+          {!load.list.collecting && (
+            <p className="mt-3 text-sm text-bone/80" role="status" data-testid="admin-collect-off">
+              The search for other apps&apos; playlists is off, so there is nothing new to approve.
+            </p>
+          )}
+          {(load.list.collecting || load.list.finds.length > 0) && (
+            <p className="mt-3 text-sm text-muted" role="status" data-testid="admin-collect-count">
+              {countLine(load.list.finds)}
+            </p>
+          )}
           {load.list.degraded && (
             <p className="mt-2 text-sm text-bone/80" role="status">A source did not answer, so this list may be short.</p>
           )}
@@ -196,7 +205,7 @@ export function AdminCollect() {
               );
             })}
           </ul>
-          {!load.list.finds.length && <p className="mt-3 text-sm text-muted">Nothing found yet.</p>}
+          {load.list.collecting && !load.list.finds.length && <p className="mt-3 text-sm text-muted">Nothing found yet.</p>}
           <button type="button" className="btn-ghost btn-compact mt-4" onClick={() => void show(pubkey)} disabled={saving !== null}>LOAD AGAIN</button>
         </>
       )}

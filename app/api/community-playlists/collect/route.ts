@@ -7,7 +7,8 @@ import { authenticate, NOT_FOUND, NOT_CONFIGURED } from '@/lib/community/http';
 import { communityStoreConfigured } from '@/lib/community/store';
 import { collectAdminList, defaultCollectConfig } from '@/lib/community/collect';
 import { setCollectDecision } from '@/lib/community/collect-decisions';
-import { anyCollectOn } from '@/lib/community/collect-rules';
+import { anyCollectOn, foundTabOn } from '@/lib/community/collect-rules';
+import { IS_BETA } from '@/lib/beta';
 
 // The Found tab of /admin (lib/community/collect.ts): every playlist the collector found
 // that /admin can act on, with its state. A podping find shows only after a yes here; a
@@ -17,9 +18,10 @@ import { anyCollectOn } from '@/lib/community/collect-rules';
 //      takes it off), then answers the list as GET does, with the words read again.
 //
 // Admin only, with the DeMu admin's pattern (NIP-98 + ADMIN_NPUBS, 403, no store). It
-// exists where /admin does (`adminPageOn`) AND a collect switch is on; else 404. A word
-// goes only on a feed the list carries now: the URL, source and title come from the
-// server's own scan, never from the request.
+// exists where /admin does (`adminPageOn`) AND a collect switch is on or this is beta
+// (`foundTabOn`); else 404. With every switch off it asks no source (`collecting` false).
+// A word goes only on a feed the list carries now: the URL, source and title come from
+// the server's own scan, never from the request.
 
 export const runtime = 'nodejs';
 // A cold scan reads every source and up to 150 feeds within a 40 s budget.
@@ -29,10 +31,10 @@ const forbidden = () => NextResponse.json({ error: 'forbidden' }, { status: 403 
 
 async function answer() {
   const { finds, degraded } = await collectAdminList();
-  return { finds, degraded, store: communityStoreConfigured() };
+  return { finds, degraded, store: communityStoreConfigured(), collecting: anyCollectOn(defaultCollectConfig().switches) };
 }
 
-const on = () => adminPageOn() && anyCollectOn(defaultCollectConfig().switches);
+const on = () => adminPageOn() && foundTabOn(defaultCollectConfig().switches, IS_BETA);
 
 export async function GET(req: Request) {
   const limited = rateLimit(req, 'collect:admin', 30);

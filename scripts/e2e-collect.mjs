@@ -39,6 +39,9 @@
 //    scroll, and SHOW / HIDE are at least 24 x 24.
 //   --off: a server with no COMMUNITY_COLLECT_* switch: the route is 404, and the server
 //    HTML of /admin names the other tabs and not Found.
+//   --beta: a server with NEXT_PUBLIC_BETA=1 and no switch: the tab is there at both
+//    sizes, says the search is off, lists no new find, and the stub viewer is never
+//    asked (give the server PODPING_VIEWER_URL, so a source that ran would reach it).
 //
 // NOTHING reaches a public relay, and no podping goes anywhere: the viewer is a stub.
 
@@ -65,6 +68,7 @@ if (process.argv.includes('--admin-npub')) {
 
 const WIRING = process.argv.includes('--wiring');
 const OFF = process.argv.includes('--off');
+const BETA = process.argv.includes('--beta');
 const t = checker();
 const VIEWER_PORT = Number(process.env.VIEWER_PORT || 3152);
 
@@ -344,7 +348,7 @@ async function dbDownChild() {
   t.equal('dead database: the trust rule\'s own GUID lookup fails closed (unreadable)', got?.trust, 'unreadable');
 }
 
-if (!OFF) {
+if (!OFF && !BETA) {
   await wiring();
   await dbDownChild();
 }
@@ -482,6 +486,21 @@ for (const [label, metrics] of [
     const html = await fetch(`${APP}/admin`, { headers: { 'x-real-ip': IP } }).then((r) => r.text()).catch(() => '');
     t.ok('on: the server HTML names the Found tab', html.includes('>Found<'));
   }
+  if (BETA) {
+    const line = (id) => js(`document.querySelector('[data-testid="${id}"]')?.textContent.trim() ?? null`);
+    t.ok(`${label}: beta, every source off: the tab says the search is off`, await waitFor(`document.querySelector('[data-testid="admin-collect-off"]')`, 90000));
+    t.equal(`${label}: the earlier HIDE is the only row`, await js(`[...document.querySelectorAll('[data-collect-row]')].map((r) => r.dataset.collectRow)`), [OLD_FIND]);
+    await decisionsMod.setCollectDecision({ feedUrl: OLD_FIND, source: 'pointer', title: null, foundAt: null }, null, ADMIN_PK);
+    await js(`[...document.querySelectorAll('[data-testid="admin-collect"] button')].find((b) => b.textContent === 'LOAD AGAIN').click()`);
+    t.ok(`${label}: with no saved word the list is empty`, await waitFor(`document.querySelector('[data-testid="admin-collect-off"]') && !document.querySelector('[data-collect-row]')`));
+    t.equal(`${label}: an empty list has no count line`, await line('admin-collect-count'), null);
+    t.ok(`${label}: no sideways scroll`, await js(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`));
+    await shot('found-beta-empty', label);
+    await decisionsMod.setCollectDecision({ feedUrl: OLD_FIND, source: 'pointer', title: 'An old find', foundAt: '2026-12-01T00:00:00Z' }, 'no', ADMIN_PK);
+    await open(other);
+    t.ok(`${label}: a non-admin is told so`, await waitFor(`document.querySelector('[data-testid="admin-collect"]')?.textContent.includes('not an admin')`));
+    continue;
+  }
   t.ok(`${label}: the Found tab loads its list`, await waitFor(`document.querySelector('[data-testid="admin-collect-count"]')`, 90000));
   t.equal(`${label}: the real musicL feed waits for you`, await js(`${ROW(REAL_MUSICL)}?.dataset.state ?? null`), 'pending');
   t.equal(`${label}: the podcast feed and the private addresses are not listed`,
@@ -510,6 +529,16 @@ for (const [label, metrics] of [
 
   await open(other);
   t.ok(`${label}: a non-admin is told so`, await waitFor(`document.querySelector('[data-testid="admin-collect"]')?.textContent.includes('not an admin')`));
+}
+
+if (BETA) {
+  await decisionsMod.setCollectDecision({ feedUrl: OLD_FIND, source: 'pointer', title: null, foundAt: null }, null, ADMIN_PK);
+  t.equal('beta: the route says no source is on', (await (await signedReq('GET', ADMIN_SK)).json()).collecting, false);
+  t.equal('beta: a yes on a feed no source named is a 404', (await signedReq('POST', ADMIN_SK, { feedUrl: REAL_MUSICL, decision: 'yes' })).status, 404);
+  t.equal('beta: the viewer was never asked', viewerAsked, []);
+  await new Promise((r) => viewer.close(r));
+  console.log(`\n${t.fails ? `${t.fails} of ${t.count} FAILED` : `all ${t.count} passed`}`);
+  await exit(t.fails ? 1 : 0);
 }
 
 t.equal('route: the HIDE no source names comes off', (await signedReq('POST', ADMIN_SK, { feedUrl: OLD_FIND, decision: null })).status, 200);

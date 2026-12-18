@@ -337,6 +337,13 @@ export function collectSwitches(env: Readonly<Record<string, string | undefined>
 export const anyCollectOn = (s: CollectSwitches) => s.lists || s.pointers || s.podping;
 
 /**
+ * Whether /admin has the Found tab and its route: a source is on, or this is the beta
+ * site (Chad, 2026-12-18: the approval screen on beta before any source is on). It turns
+ * no source on: with every switch off the tab reads the saved words only, and says so.
+ */
+export const foundTabOn = (s: CollectSwitches, beta: boolean) => beta || anyCollectOn(s);
+
+/**
  * The lists that apps publish: an OPML file (`<outline xmlUrl>`) or a publisher feed
  * (`<podcast:remoteItem medium="musicL" feedUrl>`). ONLY what an app publishes for
  * everyone: BMB never reads an app's internal API (plan, "Collect everyone's playlists").
