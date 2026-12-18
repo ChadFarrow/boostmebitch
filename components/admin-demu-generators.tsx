@@ -340,12 +340,12 @@ function DemuList({ page, testid, list, saving, saveError, onToggle, onReload }:
                         disabled={off}
                         onToggle={() => onToggle('album', a.key, !a.hidden)}
                       />
-                      <span className="min-w-0 break-words py-0.5">
+                      <span className="min-w-0 break-words">
                         <a
                           href={`https://podcastindex.org/podcast/${a.id}`}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="inline-block underline decoration-muted underline-offset-2 hover:text-bone"
+                          className="inline-flex min-h-[24px] items-center underline decoration-muted underline-offset-2 hover:text-bone"
                         >
                           {a.title || `Feed ${a.id}`}
                         </a>
