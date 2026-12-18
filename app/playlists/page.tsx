@@ -3,6 +3,7 @@ import { AppHeader } from '@/components/app-header';
 import { MusicNav } from '@/components/music-nav';
 import { PlaylistsPage } from '@/components/playlists-page';
 import { BRAND } from '@/lib/brand';
+import { adminCollecting } from '@/lib/admin-gate';
 
 // A real route rather than another branch of `<HomePage>`'s store-driven view
 // switch, for the same reason `/favorites` is one: the collection had no URL to
@@ -32,7 +33,7 @@ export default function Page() {
           the header above it. */}
       <main className="max-w-7xl mx-auto px-safe pt-8">
         <MusicNav active="playlists" />
-        <PlaylistsPage />
+        <PlaylistsPage collected={adminCollecting()} />
       </main>
     </>
   );
