@@ -19,7 +19,7 @@ export const metadata: Metadata = {
     `What ${BRAND.displayName} stores, what it sends, and what it deliberately never receives.`,
 };
 
-const UPDATED = '28 July 2026';
+const UPDATED = '17 December 2026';
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
