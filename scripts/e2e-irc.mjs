@@ -441,7 +441,7 @@ async function watchHalf() {
   const watch = (fake, extra = {}) => {
     const got = [];
     const on = [];
-    const w = openIrcWatch({ ...QUICK, ...extra, url: fake.url, channel: '#candr', onMessage: (m) => got.push(m), onReading: (v) => on.push(v) });
+    const w = openIrcWatch({ ...QUICK, url: fake.url, channel: '#candr', ...extra, onMessage: (m) => got.push(m), onReading: (v) => on.push(v) });
     return { w, got, on, texts: () => got.map((m) => m.text) };
   };
   const fake = await createIrcFake({ watch: true, hold: 300 });
@@ -456,12 +456,12 @@ async function watchHalf() {
     c.equal('it is no IRC session: nothing but HOLD WATCH was sent', [fake.received.length, fake.sessionsCreated, fake.connections, fake.watches], [0, 0, 0, 1]);
 
     fake.dropWatchers(false);
-    await until(() => fake.watches === 2 && a.on.at(-1) === true);
+    await until(() => fake.watches === 2 && a.on.at(-1) === 'on');
     fake.say('dude', '#candr', 'after the drop');
     c.ok('a drop reconnects, and no line shows twice', await until(() => a.texts().includes('after the drop')) && a.got.length === 53, String(a.got.length));
-    c.equal('…and it said so: reading, not, reading', a.on, [true, false, true]);
+    c.equal('…and it said so: on, lost, on', a.on, ['on', 'lost', 'on']);
     fake.dropWatchers(true);
-    c.ok('an outage said with HOLD GONE is tried again', await until(() => fake.watches === 3 && a.on.at(-1) === true));
+    c.ok('an outage said with HOLD GONE is tried again', await until(() => fake.watches === 3 && a.on.at(-1) === 'on'));
     a.w.wake();
     await wait(150);
     c.equal('wake() leaves a socket alone that spoke just now', fake.watches, 3);
@@ -471,12 +471,47 @@ async function watchHalf() {
     c.equal('…for good', fake.watches, 3);
 
     const b = watch(fake, { freshMs: 0 });
-    await until(() => b.on.at(-1) === true);
+    await until(() => b.on.at(-1) === 'on');
     b.w.wake();
     c.ok('wake() opens a quiet socket again', await until(() => fake.watches === 5 && fake.watching === 1));
     await wait(100);
     c.equal('…and still shows each line once', new Set(b.texts()).size, b.got.length);
     b.w.close();
+
+    // The gateway spells the channel as its own list does, not as the page asked.
+    const d = watch(fake, { channel: '#CandR' });
+    c.ok('a channel spelled in another case is the same channel', await until(() => d.got.length === 50), String(d.got.length));
+    d.w.close();
+
+    // Each reason of irc-hold's watch.go. Only two of them are final.
+    const TEMPORARY = ['the reader is not in the channel', 'the reader is not connected', 'the reader left the channel', 'too many readers', 'the chat server is restarting'];
+    for (const reason of TEMPORARY) {
+      fake.refuseWatch = reason;
+      const from = fake.watches;
+      const r = watch(fake);
+      await until(() => fake.watches >= from + 6);
+      fake.refuseWatch = null;
+      c.ok(`"${reason}" at the start is tried again until the reader is back`, await until(() => r.got.length === 50) && r.on.join() === 'on', `${fake.watches - from} tries, ${r.on}`);
+      r.w.close();
+    }
+    for (const reason of ['not a show channel', 'bad hold line']) {
+      const r = watch(fake);
+      await until(() => r.on.at(-1) === 'on');
+      const from = fake.watches;
+      fake.refuseWatch = reason;
+      fake.dropWatchers(reason);
+      await wait(500);
+      c.equal(`"${reason}" while reading ends it: off, no new try`, [r.on, fake.watches - from], [['on', 'off'], 0]);
+      r.w.close();
+      fake.refuseWatch = null;
+    }
+    const e = watch(fake);
+    await until(() => e.on.at(-1) === 'on');
+    fake.refuseWatch = 'not a show channel';
+    fake.dropWatchers(false);
+    c.ok('a drop, then a final refusal: lost, then off', await until(() => e.on.join() === 'on,lost,off'), e.on.join());
+    e.w.close();
+    fake.refuseWatch = null;
   } finally {
     await fake.close();
   }
@@ -774,6 +809,13 @@ async function browserHalf(APP) {
       fake.say('dude', '#candr', 'said to the banned');
       c.ok('…and after a refused JOIN AGAIN too', await chatHas('said to the banned') && await js(`${q('[data-irc-chat]')}.dataset.ircReading === 'true' && !!${q('[data-irc-join]')}`));
       c.equal('…each line once', [await count('said to the kicked'), await count('said to the banned'), await count('after the end')], [1, 1, 1]);
+      fake.refuseWatch = 'not a show channel';
+      fake.dropWatchers(false);
+      c.ok('a channel taken off the list: no "Reconnecting…" that never ends', await until(`!${q('[data-irc-chat]')}.dataset.ircReading && !${q('[data-irc-reading-lost]')}`, 8000) && await js(`!!${q('[data-irc-join]')}`));
+      fake.refuseWatch = null;
+      // Read again for the last step: a full load, as a listener who comes back.
+      await openIdle();
+      await chatHas('said to the banned');
       await fake.close();
       c.ok('a reader that lost the gateway says so', await chatHas('Connection lost. Reconnecting…'));
       c.ok('…and the newest line stays in view above it', await js(`(() => { const el = ${q('[data-irc-list]')}; return el.scrollHeight - el.scrollTop - el.clientHeight < 2; })()`));

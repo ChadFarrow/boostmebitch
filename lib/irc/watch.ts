@@ -8,12 +8,18 @@
  * address, and no slot of its 3 per address is spent. So, unlike
  * `./client.ts`, this may reconnect as it likes.
  *
- * A gateway that does not know `HOLD WATCH` answers `HOLD GONE`, and the panel
- * then shows what it did before: an empty list until JOIN.
+ * A gateway that does not know `HOLD WATCH` answers `HOLD GONE :bad hold line`,
+ * and the panel then shows what it did before: an empty list until JOIN.
  */
 import { ircStep, resumeWaitMs, type IrcEvent, type IrcState } from './protocol';
 
 export type IrcMessage = Extract<IrcEvent, { type: 'message' }>;
+
+/**
+ * `on`: the service copies the channel here. `lost`: it did, and this tries to
+ * get it back. `off`: not (yet), or no more tries.
+ */
+export type IrcReading = 'on' | 'lost' | 'off';
 
 export interface IrcWatch {
   close(): void;
@@ -25,8 +31,8 @@ export interface IrcWatchOptions {
   url: string;
   channel: string;
   onMessage(m: IrcMessage): void;
-  /** True once the service said it copies the channel; false when it stopped or refused. */
-  onReading(on: boolean): void;
+  /** Each change; it starts as `off`. */
+  onReading(state: IrcReading): void;
   /**
    * The lines already shown, kept by the caller: a chat that ends opens a new
    * reader on the same list, and the service sends its kept lines again.
@@ -40,6 +46,14 @@ export interface IrcWatchOptions {
   freshMs?: number;
 }
 
+/**
+ * The `HOLD GONE` reasons that another try cannot change: the channel is not on
+ * the gateway's list, or the gateway does not know `HOLD WATCH`. Every other
+ * one is a state that passes (irc-hold lost ZNC, its nick is out of the
+ * channel, it restarts, every place is taken), also as the FIRST answer: a
+ * page opened in that minute must still get the chat.
+ */
+const FINAL = new Set(['not a show channel', 'bad hold line']);
 /** A gateway that never once answered is left alone after this many tries, until `wake`. */
 const MAX_FIRST_TRIES = 4;
 /** Whole lines remembered, to drop the kept lines a reconnect sends again. Well over the service's ~50. */
@@ -56,9 +70,9 @@ export function openIrcWatch(o: IrcWatchOptions): IrcWatch {
   const seen = o.seen ?? new Set<string>();
   let ws: WebSocket | null = null;
   let closed = false;
-  /** The service has accepted this watch at least once. */
-  let ever = false;
-  let reading = false;
+  /** The service has answered as one that has a reader, so it is worth more tries. */
+  let known = false;
+  let reading: IrcReading = 'off';
   let tries = 0;
   let downSince = 0;
   let lastFrameAt = 0;
@@ -72,10 +86,10 @@ export function openIrcWatch(o: IrcWatchOptions): IrcWatch {
     if (answerTimer) clearTimeout(answerTimer);
     retryTimer = answerTimer = null;
   };
-  const setReading = (on: boolean) => {
-    if (reading === on) return;
-    reading = on;
-    o.onReading(on);
+  const setReading = (state: IrcReading) => {
+    if (reading === state) return;
+    reading = state;
+    o.onReading(state);
   };
   const drop = () => {
     const old = ws;
@@ -96,17 +110,19 @@ export function openIrcWatch(o: IrcWatchOptions): IrcWatch {
     for (const e of ircStep(state, raw, Math.floor(Date.now() / 1000)).events) if (e.type === 'message') o.onMessage(e);
   };
 
+  const stop = () => { drop(); setReading('off'); };
+
   const retry = () => {
     drop();
-    setReading(false);
     if (closed) return;
+    if (reading === 'on') setReading('lost');
     // A gateway that accepts and cuts at once must not be asked every second.
     if (upSince && Date.now() - upSince >= STEADY_MS) { tries = 0; downSince = 0; }
     upSince = 0;
-    if (!ever && tries >= MAX_FIRST_TRIES) return;
+    if (!known && tries >= MAX_FIRST_TRIES) return;
     if (!downSince) downSince = Date.now();
     const wait = resumeWaitMs(tries, Date.now() - downSince, { delaysMs: o.delaysMs });
-    if (wait === null) return;
+    if (wait === null) return stop();
     tries++;
     // Up to half as long again: a gateway restart drops every reader at once.
     retryTimer = setTimeout(connect, wait * (1 + Math.random() / 2));
@@ -129,17 +145,15 @@ export function openIrcWatch(o: IrcWatchOptions): IrcWatch {
         if (raw.startsWith('HOLD ')) {
           const kind = raw.split(' ')[1];
           if (kind === 'WATCHING' && !accepted) {
-            accepted = ever = true;
+            accepted = known = true;
             if (answerTimer) clearTimeout(answerTimer);
             answerTimer = null;
             upSince = Date.now();
-            setReading(true);
+            setReading('on');
           } else if (kind === 'GONE') {
-            // Refused from the start (a gateway that has no reader, or none for
-            // this channel): nothing to wait for. Later, it is an outage.
-            if (ever) retry();
-            else { drop(); setReading(false); }
-            return;
+            if (FINAL.has(raw.slice(raw.indexOf(':') + 1))) return stop();
+            known = true;
+            return retry();
           }
           continue;
         }
