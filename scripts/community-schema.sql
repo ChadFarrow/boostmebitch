@@ -74,6 +74,22 @@ create table if not exists live_feeds_runs (
 );
 insert into live_feeds_runs (id, last_run) values (1, 'epoch') on conflict (id) do nothing;
 
+-- The admin words on found playlists (lib/community/collect.ts, /admin's Found tab):
+-- a yes shows a podping find, a no hides a find of any source. The first word makes
+-- this itself (COLLECT_DECISIONS_SCHEMA in lib/community/collect-rules.ts, the same text,
+-- pinned by check:collect); this copy is for a manual run.
+create table if not exists playlist_collect_decisions (
+  feed_url text primary key check (char_length(feed_url) between 1 and 2048),
+  decision text not null check (decision in ('yes', 'no')),
+  source text not null check (source in ('list', 'pointer', 'podping')),
+  title text not null default '',
+  found_at timestamptz,
+  decided_by text not null,
+  decided_at timestamptz not null default now()
+);
+alter table playlist_collect_decisions add column if not exists feed_guid text
+  check (feed_guid is null or char_length(feed_guid) between 1 and 200);
+
 -- Chad's red X's on /admin: the tags and albums hidden from /demu (lib/demu-hides-store.ts,
 -- docs/ui.md "Admin page"). The first X makes this itself (DEMU_HIDES_SCHEMA, the same
 -- text, pinned by check:demuadmin); this copy is for a manual run. Until it exists, /demu

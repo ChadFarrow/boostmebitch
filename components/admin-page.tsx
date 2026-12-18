@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useId, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useMemo, useState, type ReactNode } from 'react';
 import { useApp } from '@/lib/store';
 import { storage } from '@/lib/storage';
 import { replaceHash } from '@/lib/view-history';
@@ -12,8 +12,9 @@ import { AdminClips } from '@/components/clips/admin-clips';
 import { CLIPS_ON } from '@/lib/clips-flag';
 import { AdminNostrPlaylists } from '@/components/community/admin-nostr-playlists';
 import { NOSTR_PLAYLISTS_ON } from '@/lib/nostr-playlists-flag';
+import { AdminCollect } from '@/components/community/admin-collect';
 
-export type AdminTab = AdminPlaylistsView | 'demu' | 'new-music' | 'top' | 'clips' | 'nostr';
+export type AdminTab = AdminPlaylistsView | 'demu' | 'new-music' | 'top' | 'clips' | 'nostr' | 'found';
 
 const ALL_TABS: UnderlineTab<AdminTab>[] = [
   { id: 'playlists', label: 'Playlists' },
@@ -35,10 +36,12 @@ const withClips = (tabs: UnderlineTab<AdminTab>[]) => (CLIPS_ON ? [tabs[0]!, CLI
 const NOSTR_TAB: UnderlineTab<AdminTab> = { id: 'nostr', label: 'Nostr playlists' };
 const PLAYLISTS_TABS = NOSTR_PLAYLISTS_ON ? [...withClips(ALL_TABS), NOSTR_TAB] : withClips(ALL_TABS);
 const X_ONLY_TABS = withClips(DEMU_ONLY);
+/** The collector's finds (lib/community/collect.ts): only while a collect switch is on, or on beta (`foundTabOn`), last. */
+const FOUND_TAB: UnderlineTab<AdminTab> = { id: 'found', label: 'Found' };
 
 /** The reads behind the tabs: Playlists, Banned and Not in PI share ONE signed GET; each red X list has its own. */
-type Source = 'playlists' | 'demu' | 'new-music' | 'top' | 'clips' | 'nostr';
-const sourceOf = (t: AdminTab): Source => (isXTab(t) || t === 'clips' || t === 'nostr' ? t : 'playlists');
+type Source = 'playlists' | 'demu' | 'new-music' | 'top' | 'clips' | 'nostr' | 'found';
+const sourceOf = (t: AdminTab): Source => (isXTab(t) || t === 'clips' || t === 'nostr' || t === 'found' ? t : 'playlists');
 
 /** The tab a URL hash names, if this page has it; else the first tab. */
 function tabOf(hash: string, tabs: UnderlineTab<AdminTab>[]): AdminTab {
@@ -55,6 +58,7 @@ function tabOf(hash: string, tabs: UnderlineTab<AdminTab>[]): AdminTab {
  *   gives all five; with it off (production) DeMu and New music are the only
  *   tabs (the two red X lists, one set of X's), and a hash naming another tab
  *   opens DeMu. With the clips switch on (alpha), a Clips tab follows the first.
+ *   `collectOn` (a COMMUNITY_COLLECT_* switch, or beta) adds Found, the collector's finds, last.
  * - **The tab is in the URL hash** (`#demu`), written with `replaceState`: a reload
  *   opens the same tab, the back button leaves the page in one step, and switching
  *   tabs adds no history entries.
@@ -66,8 +70,8 @@ function tabOf(hash: string, tabs: UnderlineTab<AdminTab>[]): AdminTab {
  * - **Signing in is here**, above every section: on production the two red X
  *   tabs are the whole page, so it cannot leave SIGN IN to the playlists section.
  */
-export function AdminPage({ playlistsOn }: { playlistsOn: boolean }) {
-  const tabs = playlistsOn ? PLAYLISTS_TABS : X_ONLY_TABS;
+export function AdminPage({ playlistsOn, collectOn = false }: { playlistsOn: boolean; collectOn?: boolean }) {
+  const tabs = useMemo(() => [...(playlistsOn ? PLAYLISTS_TABS : X_ONLY_TABS), ...(collectOn ? [FOUND_TAB] : [])], [playlistsOn, collectOn]);
   const idBase = useId();
   const identity = useApp((s) => s.identity);
   const setSignInOpen = useApp((s) => s.setSignInOpen);
@@ -116,7 +120,7 @@ export function AdminPage({ playlistsOn }: { playlistsOn: boolean }) {
       <>
         {opened.has('playlists') && playlistsOn && (
           <div hidden={sourceOf(active) !== 'playlists'}>
-            <AdminPlaylists view={isXTab(active) || active === 'clips' || active === 'nostr' ? 'playlists' : active} />
+            <AdminPlaylists view={isXTab(active) || active === 'clips' || active === 'nostr' || active === 'found' ? 'playlists' : active} />
           </div>
         )}
         {opened.has('clips') && CLIPS_ON && (
@@ -142,6 +146,11 @@ export function AdminPage({ playlistsOn }: { playlistsOn: boolean }) {
         {opened.has('top') && (
           <div hidden={active !== 'top'}>
             <AdminTopHides />
+          </div>
+        )}
+        {opened.has('found') && collectOn && (
+          <div hidden={active !== 'found'}>
+            <AdminCollect />
           </div>
         )}
       </>
