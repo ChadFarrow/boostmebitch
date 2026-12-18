@@ -5,7 +5,7 @@ The design is [`superpowers/specs/2026-11-21-irc-live-chat-design.md`](superpowe
 
 A listener on a live show from the opt-in list (`lib/irc/shows.ts`) types a nick
 and talks in the show's ZeroNode channel, in a panel that looks like the Nostr
-live chat. No account, and little kept: Chad's box holds a dropped connection
+live chat. The chat shows before that (below, "Reading before JOIN"). No account, and little kept: Chad's box holds a dropped connection
 (5 minutes, or while the show is live, below), and this device keeps the held
 session's token and last 200 rows until the hold ends.
 
@@ -40,7 +40,8 @@ reconnecting"). IRC cannot do that by itself: the connection IS the session. So
 a **hold service** on Chad's box (repo **thelounge-candr**, `irc-hold`) stands
 between Caddy and `webircgateway` at the same address, and keeps each
 listener's IRC connection open after their browser drops. It is not a backlog:
-a listener sees only what was said since they joined.
+a session holds only what was said since the listener joined. (What was said
+before comes from the reader, "Reading before JOIN".)
 
 **Hold while live** (Chad, 2026-11-24, during MMO: "If you're listening live in
 the app, you can do other things on your phone or just lock your phone without
@@ -163,6 +164,50 @@ sent toward the page in this session, from 1.
   field of the wrong shape refuses the hold and a row of the wrong shape is
   dropped. Never put the token in a URL: the gateway logs URLs.
 
+## Reading before JOIN
+
+Chad, 2026-12-17: "i want it to show the IRC without joining", then "can we just
+show the chat?". IRC itself cannot do that: only a nick in the channel hears it.
+Joining each visitor as a made-up guest was refused. The channel would see every
+viewer come and go, ZeroNode would get their address before they read the privacy
+line, and each would hold one of the gateway's 100 sessions. So **one reader on
+Chad's box** (thelounge-candr) hears the channels, and the gateway copies it to
+read-only sockets. JOIN is only for writing.
+
+**The wire contract**, on the same address as the hold service:
+
+| Direction | Line | When |
+| --- | --- | --- |
+| page → service | `HOLD WATCH <channel>` | The first frame of a read-only socket. The page sends nothing after it. |
+| service → page | `HOLD WATCHING <channel>` | Accepted. Then the kept lines (about 50 a channel, in memory only), oldest first, then live ones. |
+| service → page | `@time=<ISO 8601 UTC, ms> :<nick> PRIVMSG <channel> :<text>` | One message; `NOTICE` too, nothing else. The nick only, never `user@host`. A line sent again carries the SAME `@time`. |
+| service → page | `HOLD GONE :<reason>` | No reader for this channel, or it stopped. Then the service closes the socket. |
+
+**What the page does** (`lib/irc/watch.ts`).
+- **It is never an IRC session**: no NICK, no slot of ZeroNode's 3 per address,
+  no hold token. So it may reconnect by itself, which `lib/irc/client.ts` may
+  not. The waits are the hold service's (`resumeWaitMs`), up to half as long
+  again, so a gateway restart does not bring every reader back in one second.
+- **A `HOLD GONE` as the first answer is final** until the page comes back: an
+  irc-hold without a reader says it (`bad hold line`), and the panel is then as
+  it was before this. Either side can deploy first.
+- **It reads whenever the listener is not in the channel**: before JOIN, while
+  "Joining…" shows, and after a chat that ended. At `joined` it closes, because
+  the session hears the same lines. What was read stays on screen.
+- **No line shows twice.** A repeat of the service is the same whole line, so a
+  set kept by the PANEL (not by each reader: a chat that ends opens a new one)
+  drops it. A line the listener's own session showed has another time, so it is
+  matched by nick, text and 120 s, and each such row hides one copy only.
+- **The text goes through the session's reducer and `<LinkedText>`**, so a
+  message read before JOIN is as much plain text as one read after it.
+- **`wake` opens a socket again that was quiet for 30 s.** A phone that slept
+  keeps a dead socket with no close event, and this one has no PING to test it.
+
+**The gateway refuses an origin that is not on its list** (`[allowed_origins]`,
+403): on 2026-12-17 `alpha.boostmebitch.com` was not there, so alpha had no IRC
+chat at all, while www answered 101. A chat that is empty on one site only: look
+there first.
+
 ## The codec: one typed message is one command
 
 `lib/irc/protocol.ts` is an import-free leaf, pinned by `check:irc`.
@@ -240,7 +285,8 @@ it after 6 h (`e2e:irc` seeds one and checks that no socket opens).
   in the list it scrolled away as soon as rows came.
 - **It reads as a chat window before anyone has joined** (Chad, 2026-11-21: an
   empty panel "is kind of hard to tell that it's an actual chat"): a frame from
-  `sm:` up, and a line in the empty list saying what it is and how to join. No
+  `sm:` up, and a line in the empty list saying what it is and how to join. The
+  list is empty only when nobody wrote lately or the gateway has no reader. No
   frame on a phone, where it is a page of its own.
 - **On a phone the chat is a page you flick to** (Chad, 2026-11-24: the tabs
   gave it "only basically two lines" — 74px on his iPhone, 469px now). PLAYER ·
@@ -292,6 +338,9 @@ it after 6 h (`e2e:irc` seeds one and checks that no socket opens).
   can kick, "so it's up to the podcaster for that. I'm just showing it."
 
 ## Testing
+
+`e2e:irc -- --browser <url> --part read` runs only the read-before-JOIN section
+of the browser half, and `--part chat` only the rest, both without the Node half.
 
 `npm run check:irc` pins the codec, the session reducer, the show list and the
 gateway switch. `npm run e2e:irc` drives the real client against
