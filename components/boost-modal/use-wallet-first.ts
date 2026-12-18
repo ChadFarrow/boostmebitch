@@ -27,9 +27,11 @@ import { pickRail } from '@/lib/v4v/boost';
  * without the press.
  *
  * WHAT "NO WALLET" MEANS IS `pickRail() === null` — the dialog's own first rail,
- * never `hasAnyWallet()` or `availableRails()`, which disagree for a person
- * whose only wallet is a WebLN extension after a reload (the payment itself
- * enables it; docs/wallets.md). Such a person pays, so is never sent to connect.
+ * the same answer the payment gets. A WebLN extension that is only present is
+ * no wallet: the person picks it by a press, and the pick (`bmb:webln_picked`)
+ * stays across reloads (Chad, 2026-12-17; docs/wallets.md). So a person with an
+ * extension and no pick IS sent to connect, and the WebLN row there picks it;
+ * a person who picked it pays and is not sent.
  *
  * NOT WHILE A WALLET IS COMING BACK (`walletRestoring`). That flag is set only on
  * positive evidence that this account had a wallet last session, and the
@@ -38,7 +40,7 @@ import { pickRail } from '@/lib/v4v/boost';
  * when it lands; offering "connect a wallet" over one would be a lie.
  *
  * ONCE PER OPEN. A wallet modal dismissed without connecting stays dismissed:
- * in a boost dialog its own ⚡ button is the way back to it. The ref also absorbs React
+ * in a boost or zap dialog its own ⚡ NO WALLET button is the way back to it. The ref also absorbs React
  * StrictMode's second effect run in development.
  *
  * `ready` is false while the dialog has nobody it could pay — a zap whose

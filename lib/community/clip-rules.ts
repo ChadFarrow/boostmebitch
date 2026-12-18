@@ -72,6 +72,10 @@ export interface ClipDraft {
   visibility: ClipVisibility;
   ownerName: string;
   snapshot: ClipSnapshot;
+  /** "Hide my name" (Chad, 2026-12-17: "Yes hide my name"): the public reads show no name,
+   *  no profile and no owner key (`publicClip`). The server keeps the key, so only the
+   *  owner can still change or delete the clip. Absent is false. */
+  hideName?: boolean;
 }
 
 export interface StoredClip extends ClipDraft {
@@ -88,8 +92,9 @@ export type ClipProblem =
   /** The server: Podcast Index does not list this feed guid + item guid pair. */
   | 'episode';
 
-/** The fields an owner may change after saving. */
-export type ClipPatch = Pick<ClipDraft, 'startSec' | 'endSec' | 'title' | 'visibility' | 'ownerName'>;
+/** The fields an owner may change after saving. `hideName` absent KEEPS the stored value: a
+ *  default of false would show a hidden name again on any other SAVE. */
+export type ClipPatch = Pick<ClipDraft, 'startSec' | 'endSec' | 'title' | 'visibility' | 'ownerName'> & { hideName?: boolean };
 
 const len = (s: string) => [...s].length;
 /** A letter, digit, punctuation mark or symbol (an emoji is a symbol): what a reader can see. */
@@ -218,6 +223,8 @@ export function validateClipDraft(
   if (feedId) draft.feedId = feedId;
   const itemId = posInt(r.itemId);
   if (itemId) draft.itemId = itemId;
+  // Only a literal true hides: a string "false" or 1 from a hostile client changes nothing.
+  if (r.hideName === true) draft.hideName = true;
   return { ok: true, draft };
 }
 
@@ -316,7 +323,22 @@ export function validateClipPatch(
   const f = validateClipFields(r, holdsSecret);
   if (!f.ok) problems.push(...f.problems);
   if (problems.length || !f.ok) return { ok: false, problems };
-  return { ok: true, patch: { startSec, endSec, ...f.fields } };
+  const patch: ClipPatch = { startSec, endSec, ...f.fields };
+  if (typeof r.hideName === 'boolean') patch.hideName = r.hideName;
+  return { ok: true, patch };
+}
+
+/**
+ * A clip as a PUBLIC read gives it (every list, `GET /api/clips/<id>`, the `/clip/<id>` page).
+ * With "hide my name" on, no name and no owner key: then the page shows no credit, reads no
+ * profile, links no npub and shows no ZAP, exactly as for a guest clip with no name (Chad,
+ * 2026-12-17). The flag itself is dropped from every public copy, so a reader cannot tell a
+ * hidden name from an empty one. Only the owner's own reads (`?mine=1`, the answers to their
+ * POST and PUT) and the admin's list keep the key, the name and the flag.
+ */
+export function publicClip<C extends StoredClip>(c: C): C {
+  const { hideName, ...rest } = c;
+  return (hideName ? { ...rest, ownerPubkey: '', ownerName: '' } : rest) as C;
 }
 
 /** `0:54`, `12:04`, `1:02:03`. */
@@ -385,16 +407,18 @@ export function cueEnd(cues: readonly ClipCue[], i: number): number {
 }
 
 /**
- * The transcript text of [startSec, endSec): every cue that overlaps it, in order, one
- * space between, capped at `CLIP_TRANSCRIPT_MAX`. A cue with no end runs to the next
- * cue's start, so a cue that began before the clip and runs into it is in.
+ * The transcript LINES of [startSec, endSec): every cue that overlaps it, whole and in
+ * order. A cue with no end runs to the next cue's start (measured in the FULL list), so a
+ * cue that began before the clip and runs into it is in. Never capped and never cut: the
+ * clip page shows them as lines that follow playback (Chad, 2026-12-17: "can it follow the
+ * transcript when it plays?"), and a 2,000-character cut ended a fast talker's 186 s clip
+ * mid-word. `CLIP_TRANSCRIPT_MAX` caps only a STORED snapshot excerpt (`coerceSnapshot`).
  */
-export function transcriptOfRange(cues: readonly ClipCue[] | null | undefined, startSec: number, endSec: number): string {
-  if (!cues?.length) return '';
-  const out: string[] = [];
+export function cuesOfRange<C extends ClipCue>(cues: readonly C[] | null | undefined, startSec: number, endSec: number): C[] {
+  if (!cues?.length) return [];
+  const out: C[] = [];
   for (let i = 0; i < cues.length; i++) {
-    const c = cues[i];
-    if (cueEnd(cues, i) > startSec && c.startTime < endSec) out.push(c.text.trim());
+    if (cueEnd(cues, i) > startSec && cues[i].startTime < endSec) out.push(cues[i]);
   }
-  return out.join(' ').replace(/\s+/g, ' ').trim().slice(0, CLIP_TRANSCRIPT_MAX);
+  return out;
 }

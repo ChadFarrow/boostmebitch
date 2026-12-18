@@ -35,14 +35,30 @@ export async function saveClip(id: string, patch: ClipPatch, o?: SignOptions): P
   return (await answer<{ clip: StoredClip }>(await signedFetch(`${CLIPS_PATH}/${id}`, 'PUT', { patch }, o))).clip;
 }
 
+/** The owner's "hide my name" switch alone (`PUT { hideName }`): no other field changes. */
+export async function setClipNameHidden(id: string, hide: boolean, o?: SignOptions): Promise<StoredClip> {
+  return (await answer<{ clip: StoredClip }>(await signedFetch(`${CLIPS_PATH}/${id}`, 'PUT', { hideName: hide }, o))).clip;
+}
+
 export async function deleteOwnClip(id: string, o?: SignOptions): Promise<void> {
   await answer(await signedFetch(`${CLIPS_PATH}/${id}`, 'DELETE', undefined, o));
 }
 
-/** Public clips of one episode (`itemGuid`), one show (`feedGuid`) or everyone (`recent`). `null` = could not ask. */
-export async function fetchClips(q: { itemGuid: string } | { feedGuid: string } | { recent: true }): Promise<StoredClip[] | null> {
-  const qs = 'recent' in q ? 'recent=1'
-    : 'itemGuid' in q ? `item=${encodeURIComponent(q.itemGuid)}` : `feed=${encodeURIComponent(q.feedGuid)}`;
+/** How long after this tab saved or deleted a clip its episode and show lists skip the CDN
+ *  copy. LONGER than the copy's whole life (`LIST_CACHE`, app/api/clips/route.ts: 15 minutes
+ *  plus a 60 s stale tail), or a deleted clip comes back in its owner's own tab for the gap. */
+const FRESH_MS = 20 * 60_000;
+let freshUntil = 0;
+/** This tab changed a clip: read the cached lists fresh for a while, so its own change shows. */
+export function markClipsChanged(): void {
+  freshUntil = Date.now() + FRESH_MS;
+}
+
+/** Public clips of one episode (`itemGuid`), one show (`feedGuid`), everyone (`recent`), or Home's five newest (`home`, cached as the episode and show lists). `null` = could not ask. */
+export async function fetchClips(q: { itemGuid: string } | { feedGuid: string } | { recent: true } | { home: true }): Promise<StoredClip[] | null> {
+  const fresh = Date.now() < freshUntil ? `&fresh=${Date.now()}` : '';
+  const qs = 'home' in q ? `recent=1&home=1${fresh}` : 'recent' in q ? 'recent=1'
+    : 'itemGuid' in q ? `item=${encodeURIComponent(q.itemGuid)}${fresh}` : `feed=${encodeURIComponent(q.feedGuid)}${fresh}`;
   try {
     const res = await fetch(`${CLIPS_PATH}?${qs}`, { cache: 'no-store' });
     if (!res.ok) return null;

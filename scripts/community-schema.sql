@@ -127,6 +127,10 @@ create table if not exists community_clips (
   deleted_at timestamptz,
   deleted_by text
 );
+-- "Hide my name" (Chad, 2026-12-17): public reads blank the name and the owner key
+-- (publicClip in lib/community/clip-rules.ts); the row keeps both, so only the owner can still
+-- change or delete the clip. Added after the table shipped, so it is an ALTER.
+alter table community_clips add column if not exists hide_name boolean not null default false;
 create index if not exists community_clips_item_idx
   on community_clips (item_guid, created_at desc) where deleted_at is null and visibility = 'public';
 create index if not exists community_clips_feed_idx

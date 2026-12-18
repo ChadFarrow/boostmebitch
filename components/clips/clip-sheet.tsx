@@ -69,6 +69,10 @@ export function ClipSheet({
   const [title, setTitle] = useState('');
   // A guest's credit: typed, optional, shown on the clip as not verified (makerCredit).
   const [guestName, setGuestName] = useState('');
+  // A Nostr maker's "hide my name" (Chad, 2026-12-17: "Yes hide my name"): the clip shows no
+  // name, no profile and no owner key to others (publicClip); the owner can switch it back on
+  // My clips. A guest has no switch: leaving the name empty already shows none.
+  const [hideName, setHideName] = useState(false);
   const [tried, setTried] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -145,6 +149,7 @@ export function ClipSheet({
       title: title.trim(),
       visibility: 'public',
       ownerName: identity ? myName : guestName.trim(),
+      ...(identity && hideName ? { hideName: true } : {}),
       snapshot: {
         episodeTitle: episode.title,
         showTitle: podcast.title ?? '',
@@ -244,9 +249,21 @@ export function ClipSheet({
                 />
               </label>
               {identity ? (
-                <p className="text-xs text-muted break-words" data-clip-by>
-                  Clipped by <bdi className="text-bone">{myName || 'your Nostr profile'}</bdi>
-                </p>
+                <div className="flex flex-col gap-1">
+                  <p className={`text-xs text-muted break-words${hideName ? ' line-through' : ''}`} data-clip-by>
+                    Clipped by <bdi className="text-bone">{myName || 'your Nostr profile'}</bdi>
+                  </p>
+                  <label className="flex items-center gap-2 text-xs text-muted cursor-pointer min-h-11 sm:min-h-6 self-start">
+                    <input
+                      type="checkbox"
+                      className="accent-bolt"
+                      checked={hideName}
+                      onChange={(e) => setHideName(e.target.checked)}
+                      data-clip-hide-name
+                    />
+                    Hide my name
+                  </label>
+                </div>
               ) : (
                 <label className="flex flex-col gap-1">
                   <span className="sr-only">Your name, optional</span>

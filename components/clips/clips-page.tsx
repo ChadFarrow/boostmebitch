@@ -1,17 +1,16 @@
 'use client';
 import { useEffect, useMemo, useState } from 'react';
-import Link from 'next/link';
-import { PodcastCover } from '@/components/podcast-cover';
 import { fetchClips } from '@/lib/community/clip-client';
-import { clipDisplayTitle, clipTimeLabel, type StoredClip } from '@/lib/community/clip-rules';
+import type { StoredClip } from '@/lib/community/clip-rules';
 import { CLIPS_CHANGED } from './episode-clips';
 import { MyClipsPage } from './my-clips-page';
-import { ClipMaker, useClipMakers } from './clip-maker';
+import { useClipMakers } from './clip-maker';
+import { ClipRow, resolveClipEpisode } from './clip-row';
 
 /**
  * The Podcasts tab's Clips page: NEW CLIPS, every public clip newest first, then MY
- * CLIPS. A row opens the clip's page, where PLAY CLIP plays it (the row would have to
- * resolve the episode to play in place, one Podcast Index read per row).
+ * CLIPS. ▶ plays a clip in place: the press looks its episode up (one read, at the press,
+ * never one per row on load); the rest of the row opens the clip's page.
  */
 export function ClipsPage() {
   const [recent, setRecent] = useState<StoredClip[] | null | 'failed'>(null);
@@ -34,30 +33,7 @@ export function ClipsPage() {
         {Array.isArray(recent) && recent.length > 0 && (
           <ul className="flex flex-col divide-y divide-bone/10">
             {recent.map((c) => (
-              <li key={c.id}>
-                <Link href={`/clip/${c.id}`} className="flex items-center gap-3 py-2 min-h-11" data-recent-clip={c.id}>
-                  <PodcastCover
-                    image={c.snapshot.episodeArt}
-                    artwork={c.snapshot.showArt}
-                    title={c.snapshot.showTitle || c.snapshot.episodeTitle}
-                    seed={c.feedGuid}
-                    lowPriority
-                    className="w-12 h-12 shrink-0 rounded"
-                  />
-                  <span className="min-w-0 flex-1 flex flex-col">
-                    <span className="text-sm text-bone break-words">{clipDisplayTitle(c)}</span>
-                    <span className="text-xs text-muted truncate">
-                      {c.snapshot.showTitle || c.snapshot.episodeTitle}
-                      {' · '}<span className="font-mono">{clipTimeLabel(c.endSec - c.startSec)}</span>
-                    </span>
-                    {/* Its own line, never in the truncated one above: a cut line would drop
-                        "(not verified)" and leave a typed name looking real. */}
-                    <span className="text-xs text-muted break-words">
-                      <ClipMaker clip={c} profiles={makers} />
-                    </span>
-                  </span>
-                </Link>
-              </li>
+              <ClipRow key={c.id} clip={c} makers={makers} where="all" resolve={() => resolveClipEpisode(c)} />
             ))}
           </ul>
         )}

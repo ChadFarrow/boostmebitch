@@ -31,7 +31,7 @@ import {
 } from '@/lib/nostr';
 import { hasSpark, sparkAvailable, sparkDisconnect, sparkInitFromMnemonic, sparkSeedIsActive } from '@/lib/v4v/spark';
 import { hasNwc, saveNwcUri, clearNwcUri, nwcStateReady } from '@/lib/v4v/nwc-state';
-import { isWeblnEnabled } from '@/lib/v4v/webln';
+import { isWeblnChosen } from '@/lib/v4v/webln';
 import { remoteStateOf, sparkSignInVerdict } from '@/lib/nostr/spark-backup-state';
 import { useApp } from '@/lib/store';
 import { storage } from '@/lib/storage';
@@ -307,7 +307,7 @@ export function NostrAuth() {
           // The mark is read NOW, not at the top: a press during the read
           // ("Restore from Nostr", Disconnect) wrote a newer word, and it wins.
           const verdict = sparkSignInVerdict(storage.sparkOptOut.mark(id.npub), remote, {
-            otherWallet: hasNwc() || isWeblnEnabled(),
+            otherWallet: hasNwc() || isWeblnChosen(),
           });
           if (verdict.adopt) storage.sparkOptOut.adopt(id.npub, verdict.adopt);
           if (verdict.retiredWithheld) setSparkRetiredFor(id.npub);

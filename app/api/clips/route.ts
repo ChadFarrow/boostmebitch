@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { withErrorHandling, requireJsonBody, readCappedRequestJson, NO_STORE } from '@/lib/api-handler';
 import { rateLimit } from '@/lib/rate-limit';
 import { CLIPS_ON } from '@/lib/clips-flag';
-import { clipProblemLine, validateClipDraft, MAX_CLIP_BODY_BYTES, CLIP_GUID_MAX, type ClipDraft } from '@/lib/community/clip-rules';
+import { clipProblemLine, publicClip, validateClipDraft, MAX_CLIP_BODY_BYTES, CLIP_GUID_MAX, type ClipDraft } from '@/lib/community/clip-rules';
 import { getEpisodeByGuid, getPodcastByGuid } from '@/lib/pi';
 import { textHoldsSecret } from '@/lib/nostr/npub-input';
 import { cleanText } from '@/lib/community/clean-text';
@@ -28,10 +28,31 @@ const LINK_GONE = () => NextResponse.json({ error: clipProblemLine('link-gone') 
 const TITLE_NEEDED = () => NextResponse.json({ error: clipProblemLine('title-empty') }, { status: 403 });
 
 /**
- * `?item=<item guid>` or `?feed=<feed guid>`: the public clips, newest first.
- * `?recent=1`: every public clip, newest first (the Podcasts tab's "New clips").
- * `?mine=1`: every clip of the account that SIGNED this GET (NIP-98).
- * Never cached: a list is read back right after a save or a delete.
+ * An episode's and a show's lists are read on every episode page, show page and full player
+ * that opens, and every uncached read wakes the community database, whose cost is counted in
+ * WAKES (docs/ops.md, "The compute's monthly allowance": a reader per request is cached for
+ * longer than the 5 minutes the compute stays up). So the CDN answers them for 15 minutes:
+ * another listener's new clip, a delete or a ban reaches these lists up to ~16 minutes late
+ * (15, plus at most 1 of `stale-while-revalidate`). Keep that tail SHORT: a long one let a
+ * quiet show page serve a deleted clip's title and maker for over an hour (PR #950 review).
+ * No write drops the copy; `/clip/<id>` itself answers 404/410 at once.
+ * The tab that saved or deleted asks with `fresh` and sees its own change at once. The browser
+ * keeps no copy (`max-age=0`), so it never holds a list past the CDN's. Only a 200 is cached.
+ */
+const LIST_CACHE = { 'Cache-Control': 'public, max-age=0, s-maxage=900, stale-while-revalidate=60' } as const;
+
+/** Home's "New clips" row: the five newest, CACHED as the episode and show lists
+ *  (`LIST_CACHE`): Home is the page everyone opens. A new clip, a delete or a ban reaches it
+ *  up to ~16 minutes late; the tab that made the change reads it with `&fresh=`. */
+const HOME_CLIPS = 5;
+
+/**
+ * `?item=<item guid>` or `?feed=<feed guid>`: the public clips, newest first, CACHED
+ * (`LIST_CACHE`); with `&fresh=<anything>`, not cached.
+ * `?recent=1&home=1`: the five newest, CACHED (`LIST_CACHE`; `&fresh=` too), for Home's row.
+ * `?recent=1`: every public clip, newest first (the Podcasts tab's "New clips"), never cached.
+ * `?mine=1`: every clip of the account that SIGNED this GET (NIP-98), never cached.
+ * Every list but `mine` goes through `publicClip`: a "hide my name" clip has no name and no owner key.
  */
 export async function GET(req: Request) {
   const limited = rateLimit(req, 'clips:list', 60);
@@ -45,15 +66,19 @@ export async function GET(req: Request) {
       if (!auth.ok) return auth.response;
       return NextResponse.json({ clips: await listClips({ owner: auth.pubkey, limit: 100 }) }, { headers: NO_STORE });
     }
+    if (p.get('recent') === '1' && p.get('home') === '1') {
+      return NextResponse.json({ clips: (await listClips({ recent: true, limit: HOME_CLIPS })).map(publicClip) }, { headers: p.has('fresh') ? NO_STORE : LIST_CACHE });
+    }
     if (p.get('recent') === '1') {
-      return NextResponse.json({ clips: await listClips({ recent: true, limit: 50 }) }, { headers: NO_STORE });
+      return NextResponse.json({ clips: (await listClips({ recent: true, limit: 50 })).map(publicClip) }, { headers: NO_STORE });
     }
     const item = p.get('item');
     const feed = p.get('feed');
     const guid = item ?? feed;
     if (!guid || guid.length > CLIP_GUID_MAX) return NextResponse.json({ error: 'item or feed required' }, { status: 400 });
-    const clips = await listClips(item ? { itemGuid: item } : { feedGuid: guid });
-    return NextResponse.json({ clips }, { headers: NO_STORE });
+    const clips = (await listClips(item ? { itemGuid: item } : { feedGuid: guid })).map(publicClip);
+    // A `fresh` read (this tab just saved or deleted a clip: `fetchClips`) skips the copy.
+    return NextResponse.json({ clips }, { headers: p.has('fresh') ? NO_STORE : LIST_CACHE });
   }, 'could not list clips');
 }
 

@@ -37,7 +37,8 @@
 //   9. A music album has no ✂ CLIP.
 //  10. Nothing throws.
 // Not here: a signed-in save (a real signer), the transcript lines (BAB has none; the
-// range text is pinned through `transcriptOfRange` in check:clips), a real iPhone.
+// range's cues are pinned by `cuesOfRange` in check:clips and the page's lines by
+// e2e:clippage), a real iPhone.
 //
 //   COMMUNITY_DB_URL=<LOCAL postgres> NEXT_PUBLIC_CLIPS=on npm run dev -- -p 3123
 //   APP_URL=http://localhost:3123 npm run e2e:clips               # --headed to watch

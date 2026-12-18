@@ -81,7 +81,9 @@ share as a link or a video/audiogram.
 list; the feed's own `<podcast:soundbite>` rows as "From the show" clips; a generated share card
 with the show art.
 
-**Later:** publish a clip to Nostr; clip a live show and edit the clip when the episode is out.
+**Built 2026-12-17 (PR "clips on the show page"):** clips on the show page, the episode rows' ✂ marks, and ▶ on every clip list row (docs/ui.md, "Clips").
+
+**Later:** publish a clip to Nostr (draft: `2026-12-17-clips-nostr-draft.md`); clip a live show and edit the clip when the episode is out.
 
 **Non-goals now:** cut audio or video files, audiograms, clips of music tracks, clips of a live
 stream, any change to payments.
