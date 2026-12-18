@@ -17,6 +17,9 @@
 //   5. THE PLAYER: an episode that plays goes on (the same audio element, time moving) while
 //      the dashboard is open, Space does not stop it there, PAUSE AUDIO does, and
 //      "Back to the site" brings the player and the tab bar back with the same episode.
+//      STREAMING SATS SHOW IN THE BAR while they run, and a failed payment shows with the
+//      sound paused too: the player that says so is hidden here, and money must not move
+//      unannounced (docs/streaming.md). No wallet is connected, so nothing can be paid.
 //
 //   COMMUNITY_DB_URL=<LOCAL postgres, schema applied> NEXT_PUBLIC_COMMUNITY_PLAYLISTS=on \
 //   ADMIN_NPUBS=$(node scripts/e2e-admin.mjs --admin-npub) npx next dev -p 3131
@@ -89,6 +92,13 @@ const js = page.jsOrThrow;
 await send('Page.enable'); await send('Runtime.enable'); await send('Network.enable');
 await send('Network.setExtraHTTPHeaders', { headers: { 'x-real-ip': IP } });
 let signs = 0;
+// `next dev` counts each of these in its "N Issue" badge: an error nobody reads here is one
+// nobody names.
+const consoleErrors = new Set();
+page.on((m) => {
+  if (m.method === 'Runtime.consoleAPICalled' && m.params.type === 'error') consoleErrors.add(m.params.args.map((a) => a.value ?? a.description ?? '').join(' ').slice(0, 300));
+  if (m.method === 'Runtime.exceptionThrown') consoleErrors.add(`uncaught: ${m.params.exceptionDetails?.exception?.description ?? ''}`.slice(0, 300));
+});
 let sk = ADMIN_SK;
 await send('Runtime.addBinding', { name: 'bmbSigner' });
 page.on(async (m) => {
@@ -106,7 +116,11 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
   const call = (fn, ...args) => new Promise((resolve, reject) => { const rid = 'r' + (++n); waiting.set(rid, { resolve, reject }); window.bmbSigner(JSON.stringify({ rid, fn, args })); });
   window.nostr = { getPublicKey: () => call('getPublicKey'), signEvent: (e) => call('signEvent', e) };
   window.__fetched = []; const f0 = window.fetch;
-  window.fetch = (u, i) => { window.__fetched.push(String(u instanceof Request ? u.url : u)); return f0(u, i); };
+  window.fetch = (u, i) => { const url = String(u instanceof Request ? u.url : u); window.__fetched.push(url);
+    // The payee of the part-5 tone. The app never takes one from disk, so it asks here.
+    if (url.includes('/api/item-value') && url.includes('e2e-tone')) return Promise.resolve(Response.json({ read: true, value: ${JSON.stringify({
+      type: 'lightning', method: 'keysend', recipients: [{ name: 'e2e', type: 'node', address: '02'.padEnd(66, '0'), split: 100 }] })} }));
+    return f0(u, i); };
 })();` });
 
 const until = async (expr, ms = 30000) => {
@@ -138,7 +152,7 @@ const SIZES = [['desktop', { width: 1280, height: 800, deviceScaleFactor: 1, mob
 const layoutOk = async (name) => {
   t.ok(`${name}: no sideways scroll`, await js(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`));
   t.equal(`${name}: every control is at least 24 x 24`, await js(`[...document.querySelectorAll('[data-admin-shell] a, [data-admin-shell] button')].map((e) => [e.textContent.trim().slice(0, 30), e.getBoundingClientRect()])
-    .filter(([, r]) => r.width > 0 && (r.width < 24 || r.height < 24)).map(([x]) => x)`), []);
+    .filter(([, r]) => r.width > 0 && (r.width < 24 || r.height < 24)).map(([x, r]) => x + ' ' + Math.round(r.width) + 'x' + Math.round(r.height))`), []);
 };
 
 for (const [size, metrics] of SIZES.filter(([n]) => part(n))) {
@@ -179,7 +193,9 @@ for (const [size, metrics] of SIZES.filter(([n]) => part(n))) {
   for (const h of hrefs.slice(1)) {
     const opened = await open(h);
     await wait(700);
-    t.ok(`${size}: ${h} opens`, opened);
+    // The size check is empty while a list still loads, and DeMu's takes seconds when cold.
+    const loaded = await until(`!/Loading/.test([...document.querySelectorAll('[data-admin-shell] main')].map((m) => m.innerText).join(' '))`, 45000);
+    t.ok(`${size}: ${h} opens, and its list has loaded`, opened && loaded);
     await layoutOk(`${size} ${h}`);
     await shot(`${size}-${h.split('/').pop()}`);
   }
@@ -216,9 +232,9 @@ await store(ADMIN_SK);
 // The saved now-playing item is what the player opens with, paused (bmb:now_playing).
 await go('/');
 await js(`localStorage.setItem('bmb:now_playing', JSON.stringify(${JSON.stringify({
-  episode: { id: 990001, title: 'E2E tone', enclosureUrl: AUDIO, enclosureType: 'audio/wav', duration: 120, datePublished: 1700000000, guid: 'e2e-tone' },
+  episode: { id: 990001, feedId: 990002, title: 'E2E tone', enclosureUrl: AUDIO, enclosureType: 'audio/wav', duration: 120, datePublished: 1700000000, guid: 'e2e-tone' },
   podcast: { id: 990002, title: 'E2E show', url: 'https://example.com/e2e.xml' },
-})})); 1`);
+})})); localStorage.setItem('bmb:stream_rate', '60'); localStorage.setItem('bmb:stream_on', '1'); 1`);
 await go('/');
 const bar = await until(seen('[data-mini-player]'), 20000);
 t.ok('the mini player is up on the site', bar);
@@ -232,6 +248,14 @@ await js(`window.next.router.push('/admin'); 1`);
 t.ok('the dashboard opens with no page load', await until(`document.querySelector('[data-admin-shell]') && window.__audio`, 20000));
 t.ok('the same audio element, still in the page', await js(`document.contains(window.__audio)`));
 t.ok('the sound goes on', await moves());
+const pulse = `(document.querySelector('[data-admin-stream]')?.textContent ?? '')`;
+t.ok('streaming sats show in the bar', await until(`/^≋ \\d+$/.test(${pulse})`, 8000) && await until(`Number(${pulse}.slice(2)) >= 2`, 8000), await js(pulse));
+await shot('desktop-playing');
+await send('Emulation.setDeviceMetricsOverride', SIZES[1][1]);
+await wait(300);
+t.ok('on the phone too, with no sideways scroll', await js(`${seen('[data-admin-stream] span')} && document.documentElement.scrollWidth <= document.documentElement.clientWidth`));
+await shot('phone-playing');
+await send('Emulation.setDeviceMetricsOverride', SIZES[0][1]);
 t.equal('no player and no tab bar to see', await js(`[${seen('[data-mini-player]')}, ${seen('[data-tab-bar], nav[aria-label="Main"]')}]`), [false, false]);
 await js(`document.activeElement?.blur(); window.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true })); document.body.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true })); 1`);
 t.ok('Space does not stop it here', await moves());
@@ -247,8 +271,23 @@ await until(`location.pathname === '/' && ${seen('[data-mini-player]')}`, 20000)
 await js(`[...document.querySelectorAll('[data-mini-player] button')].find((x) => /^play/i.test(x.getAttribute('aria-label') ?? ''))?.click(); 1`);
 await until(`!window.__audio.paused`, 8000);
 t.ok('and the player plays on from there', await moves());
+
+// A payment that fails. The saved ledger is moved to one second before its next payout;
+// with no wallet that payout fails, and the engine keeps the failure.
+const pending = await js(`localStorage.getItem('bmb:stream_pending')`);
+await go('/privacy');
+await js(`(() => { const l = JSON.parse(${JSON.stringify(pending)}); l.billedMs = 599000; localStorage.setItem('bmb:stream_pending', JSON.stringify(l)); return 1; })()`);
+await go('/');
+await until(seen('[data-mini-player]'), 20000);
+await js(`[...document.querySelectorAll('[data-mini-player] button')].find((x) => /^play/i.test(x.getAttribute('aria-label') ?? ''))?.click(); 1`);
+await js(`window.next.router.push('/admin'); 1`);
+t.ok('a failed streaming payment shows in the bar', await until(`/⚠/.test(${pulse})`, 15000), await js(pulse));
+await js(`document.querySelector('[data-admin-pause]')?.click(); 1`);
+await until(`!document.querySelector('[data-admin-pause]')`, 5000);
+t.ok('and with the sound paused too', await js(`/⚠/.test(${pulse}) && ${seen('[data-admin-stream] span')}`), await js(pulse));
 }
 
+for (const e of consoleErrors) console.log(`  console error: ${e}`);
 media.close();
 console.log(`\n${t.count - t.fails}/${t.count} passed`);
 await exit(t.fails ? 1 : 0);
