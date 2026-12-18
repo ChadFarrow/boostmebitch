@@ -415,11 +415,13 @@ export function IrcChat({ channel, onJoined }: { channel: string; onJoined?: () 
   // effect, before the browser draws the new rows: in a passive one a frame
   // came first, its scroll event measured the bottom past all the new rows,
   // and after a burst (a resume, or a full list dropping its first rows) the
-  // list stopped following (`e2e:irc --perf`).
+  // list stopped following (`e2e:irc --perf`). Also when a line under the list
+  // comes or goes (an error, "Reconnecting…", the nick box): the list gets
+  // shorter then, and the newest row would slide out of view.
   useLayoutEffect(() => {
     const el = scrollRef.current;
     if (el && nearBottomRef.current) el.scrollTop = el.scrollHeight;
-  }, [rows]);
+  }, [rows, phase, err, away, readingLost, nickTaken, slowJoin]);
   const onScroll = () => {
     const el = scrollRef.current;
     if (!el) return;

@@ -776,6 +776,7 @@ async function browserHalf(APP) {
       c.equal('…each line once', [await count('said to the kicked'), await count('said to the banned'), await count('after the end')], [1, 1, 1]);
       await fake.close();
       c.ok('a reader that lost the gateway says so', await chatHas('Connection lost. Reconnecting…'));
+      c.ok('…and the newest line stays in view above it', await js(`(() => { const el = ${q('[data-irc-list]')}; return el.scrollHeight - el.scrollTop - el.clientHeight < 2; })()`));
       fake = await createIrcFake({ port: GATEWAY_PORT, watch: true });
       c.ok('…and comes back by itself', await until(`!${q('[data-irc-reading-lost]')} && ${q('[data-irc-chat]')}.dataset.ircReading === 'true'`, 15000));
 
