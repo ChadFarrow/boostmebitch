@@ -4827,6 +4827,88 @@ export function withFeedMediums<T extends { remoteItem?: { feedGuid?: string } }
 }
 
 /**
+ * Every entry of a Podcasting 2.0 chapters document, the picture-only ones
+ * included. `useChapters` (`lib/chapters.ts`) splits the answer; nothing that
+ * lists or names chapters reads this one.
+ *
+ * **Only the boolean `false` makes an entry picture-only.** That is the spec's
+ * rule, and it is the safe direction: a `0`, a `null` or the string `"false"`
+ * stays a chapter the listener can see.
+ *
+ * `url` goes through `httpUrl`, not a bare string test. It is rendered as an
+ * `href` by `<ChapterUrlLink>` (a chapter row and the player's chapter line),
+ * and a chapters document is attacker-chosen bytes at a URL the FEED names —
+ * the same trust level as the feed itself. React does not block a
+ * `javascript:` href, it only warns in dev, and this origin holds the wallet
+ * credential. A rejected url leaves the entry with no link, which renders no
+ * link mark at all.
+ *
+ * `img` deliberately stays a plain string: it is only ever an `<img src>`,
+ * where no scheme executes, and narrowing it would drop the `data:` covers
+ * some feeds legitimately inline.
+ */
+export function readChapters(doc: unknown): ChapterEntry[] {
+  const raw = (doc as { chapters?: unknown } | null | undefined)?.chapters;
+  if (!Array.isArray(raw)) return [];
+  return raw.map((c: { startTime?: unknown; title?: unknown; img?: unknown; url?: unknown; toc?: unknown }) => ({
+    startTime: Number(c.startTime) || 0,
+    title: typeof c.title === 'string' ? c.title : undefined,
+    img: typeof c.img === 'string' && c.img ? c.img : undefined,
+    url: httpUrl(typeof c.url === 'string' ? c.url : undefined) ?? undefined,
+    ...(c.toc === false ? { pictureOnly: true as const } : {}),
+  }));
+}
+
+/** The chapters a listener sees: every entry that is not picture-only. */
+export function listedChapters(all: readonly ChapterEntry[]): ChapterEntry[] {
+  return all.filter((c) => !c.pictureOnly);
+}
+
+/** Index of the last entry whose start has passed, -1 before the first. */
+function lastStartedIndex(chapters: readonly ChapterEntry[] | null | undefined, positionSec: number): number {
+  if (!chapters?.length) return -1;
+  return chapters.reduce((acc, c, i) => (positionSec >= c.startTime ? i : acc), -1);
+}
+
+/** The active chapter + its bounds for the current playback position. Takes the
+ *  LISTED chapters, so a chapter ends where the next listed one starts. */
+export function chapterState(
+  chapters: ChapterEntry[] | null,
+  positionSec: number,
+  duration: number,
+): { index: number; chapter: ChapterEntry | null; end: number } {
+  const index = lastStartedIndex(chapters, positionSec);
+  const chapter = index >= 0 && chapters ? chapters[index] : null;
+  const end = chapter && chapters ? chapters[index + 1]?.startTime ?? duration : 0;
+  return { index, chapter, end };
+}
+
+/**
+ * The chapter picture for this second, read from EVERY entry of the file.
+ *
+ * A picture-only entry covers the listed chapter it sits in until the next
+ * entry of either kind starts. With no picture of its own it shows that listed
+ * chapter's. A listed chapter with no picture answers undefined, as it always
+ * did, so the caller's own fallback (the episode cover) shows; it never borrows
+ * the picture before it. At the same second the picture-only entry wins,
+ * whatever the order in the file: a picture is all it is there for.
+ *
+ * Feed the answer to `nowPlayingArt` (`lib/track-art.ts`), never to an `<img>`:
+ * that is where the `artOk` gate is.
+ */
+export function chapterPictureAt(
+  all: readonly ChapterEntry[] | null | undefined,
+  positionSec: number,
+): string | undefined {
+  if (!all?.length) return undefined;
+  const startedLast = (list: readonly ChapterEntry[]) => list[lastStartedIndex(list, positionSec)];
+  const listed = startedLast(listedChapters(all));
+  const extra = startedLast(all.filter((c) => c.pictureOnly));
+  const covers = extra && (!listed || extra.startTime >= listed.startTime);
+  return (covers && extra.img) || listed?.img;
+}
+
+/**
  * One row of the merged episode-contents list: either a track the show played
  * (a `<podcast:valueTimeSplit>` window) or a chapter.
  *
