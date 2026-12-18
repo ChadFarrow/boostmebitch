@@ -9,8 +9,8 @@
 //
 // Priority is NWC > Spark in `useWalletBalance` so the displayed balance
 // reflects whichever rail actually pays per `pickRail()` in lib/v4v/boost.ts
-// (`railWhenUnnamed`, lib/util.ts, which gates a `webln` pref on
-// `isWeblnEnabled()` exactly as this chip does).
+// (`railWhenUnnamed`, lib/util.ts, which counts WebLN only when the person
+// picked it, `isWeblnChosen()`, exactly as this chip does).
 //
 // Spark: live updates via subscribeSparkEvents (paymentSucceeded /
 // claimedDeposits / newDeposits / synced) plus a 2s/5s/12s retry schedule so
@@ -36,9 +36,10 @@ import {
 import { hasNwc } from '@/lib/v4v/nwc-state';
 import type { NwcBudget } from '@/lib/util';
 import {
-  isWeblnEnabled,
+  isWeblnChosen,
   subscribeWebln,
   weblnGetBalance,
+  weblnMayReadBalance,
 } from '@/lib/v4v/webln';
 import { useApp } from '@/lib/store';
 import { storage } from '@/lib/storage';
@@ -66,11 +67,12 @@ const PLACEHOLDER_BUDGET: NwcBudget = { usedSats: 0, totalSats: 0, remainingSats
  * `railOverride` to force a specific rail (e.g. the boost modal passes its
  * picker selection so the displayed balance matches the rail that will pay).
  * When omitted, follows the user's rail pref when that rail is connected,
- * else NWC > Spark > WebLN (WebLN only counted as "ready" once the user has
- * explicitly enabled it via the wallet sub-card, since fetching balance
- * otherwise would prompt them). Mirrors pickRail() in lib/v4v/boost.ts, except
- * its last fallback: an extension that is present but not enabled still pays
- * when it is the only wallet, and the chip shows nothing for it.
+ * else NWC > Spark > WebLN. WebLN counts only when the person PICKED it on
+ * this device (`isWeblnChosen()`), exactly as pickRail() in lib/v4v/boost.ts.
+ * Its balance is read only once WebLN is enabled in this page load (a reload
+ * waits for the first payment or pick press) and reads are not refused —
+ * `weblnGetBalance` answers null otherwise, because a read can be a box in the
+ * extension — and a cached WebLN number waits for the same moment.
  *
  * `balance` is what the rail can SEND, which on NWC is the smaller of the
  * wallet's balance and the connection's remaining budget. `budget` is non-null
@@ -97,7 +99,9 @@ export function useWalletBalance(
   const npub = useApp((s) => s.identity?.npub) ?? null;
   const [sparkReady, setSparkReady] = useState(hasSpark());
   const [nwcReady, setNwcReady] = useState(hasNwc());
-  const [weblnReady, setWeblnReady] = useState(isWeblnEnabled());
+  const [weblnReady, setWeblnReady] = useState(isWeblnChosen());
+  // A WebLN balance, live or cached, shows only when it may be read now.
+  const [weblnLive, setWeblnLive] = useState(weblnMayReadBalance());
   // ONE reading, stamped with the rail that produced it — never a bare number.
   // Full-code review 2026-11-19: with `balance` as its own state, the render in
   // which `rail` moves (a switch in the wallet modal, a new wallet disconnecting
@@ -128,7 +132,8 @@ export function useWalletBalance(
   useWalletChange(() => {
     setSparkReady(hasSpark());
     setNwcReady(hasNwc());
-    setWeblnReady(isWeblnEnabled());
+    setWeblnReady(isWeblnChosen());
+    setWeblnLive(weblnMayReadBalance());
     setPrefTick((t) => t + 1);
   }, { railPref: true });
 
@@ -258,18 +263,22 @@ export function useWalletBalance(
         window.removeEventListener('focus', onFocus);
       });
     } else {
-      // WebLN: no notifications API. Refresh on tab return + every webln
-      // event we emit (post-payment notify, enable transitions).
+      // WebLN: no notifications API, and NO tab-return refresh. A read can be a
+      // box in the extension (Alby asks per method, so `getBalance` asks again
+      // on every call unless the person ticked "remember"), and that box opens
+      // as a window of its own, so closing it can give focus back to this page,
+      // which scheduled the next read, which opened the next box, whatever the
+      // person answered (reported 2026-12-17: "keeps prompting for my wallet
+      // balance"; the focus return is modelled in the e2e, not measured with the
+      // real extension).
+      // So a WebLN read follows a press only: this mount, and the events webln.ts
+      // emits (an enable, a payment this app made). The cost: a deposit made
+      // outside the app shows at the next of those, not on tab return.
+      // `weblnGetBalance` itself refuses to ask unless the person picked WebLN.
+      // Pinned by `npm run e2e:weblnprompt`.
       refresh();
       const unsubWebln = subscribeWebln(scheduleRefresh);
-      const onFocus = () => { if (document.visibilityState === 'visible') scheduleRefresh(); };
-      document.addEventListener('visibilitychange', onFocus);
-      window.addEventListener('focus', onFocus);
-      cleanups.push(() => {
-        unsubWebln();
-        document.removeEventListener('visibilitychange', onFocus);
-        window.removeEventListener('focus', onFocus);
-      });
+      cleanups.push(unsubWebln);
     }
 
     return () => {
@@ -313,11 +322,12 @@ export function useWalletBalance(
   if (rail !== null) {
     displayRail = rail;
     if (balance !== null) displayBalance = balance;
-    else if (cached && cached.rail === rail) displayBalance = cached.balance;
+    else if (cached && cached.rail === rail && (rail !== 'webln' || weblnLive)) displayBalance = cached.balance;
   } else if (cached) {
-    // WebLN session state resets on page reload, so a cached webln balance
-    // is only valid if WebLN is currently enabled.
-    if (cached.rail !== 'webln' || weblnReady) {
+    // A WebLN pick outlives a reload, but its balance is read again only after
+    // the first payment or pick press of the visit (Chad's call, 2026-12-17),
+    // and never after a refusal. A cached webln number waits for that too.
+    if (cached.rail !== 'webln' || weblnLive) {
       displayRail = cached.rail;
       displayBalance = cached.balance;
     }

@@ -3,16 +3,17 @@
 
 import { clearNwcUri, hasNwc } from './nwc-state';
 import { hasSpark, sparkDisconnect } from './spark';
-import { isWeblnEnabled, weblnDisable } from './webln';
+import { isWeblnChosen, weblnDisable } from './webln';
 import { storage } from '@/lib/storage';
 
 /**
- * True when any rail is connected/enabled. WebLN is gated on isWeblnEnabled()
- * (explicit user enable), not mere detection — mirrors getActiveRail() in
- * wallet-modal.tsx. Drives the header wallet control's connected/not state.
+ * True when any rail is connected. WebLN counts only when the person picked it
+ * on this device (`isWeblnChosen()`), never on mere detection — mirrors
+ * getActiveRail() in wallet-modal.tsx and pickRail(). Drives the header wallet
+ * control's connected/not state.
  */
 export function hasAnyWallet(): boolean {
-  return hasNwc() || hasSpark() || isWeblnEnabled();
+  return hasNwc() || hasSpark() || isWeblnChosen();
 }
 
 /**

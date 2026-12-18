@@ -92,6 +92,15 @@ r = await call('POST', '/api/clips', { sk: owner, body: { draft: draft({ title: 
 check('nsec in title → 400 title-secret, not echoed', r.status === 400 && r.body?.problems?.includes('title-secret')
   && !JSON.stringify(r.body).includes('nsec1'), show(r));
 
+// A title is required (Chad, 2026-12-16: "for clips in alpha require a title"). 403 with the line
+// in `error` and no `problems`: a tab opened before the rule shows a 403's `error` as it is.
+for (const [label, title] of [['empty', ''], ['spaces only', '   '], ['tabs and new lines', '\n\t '],
+  ['zero-width only', '\u200B\u200D'], ['missing', undefined], ['not a string', 42]]) {
+  r = await call('POST', '/api/clips', { sk: owner, body: { draft: draft({ title }) } });
+  check(`a POST with a title ${label} → 403 "Give the clip a title.", nothing saved`,
+    r.status === 403 && r.body?.error === 'Give the clip a title.' && !r.body?.problems && !r.body?.id, show(r));
+}
+
 r = await call('POST', '/api/clips', { sk: owner, body: { draft: draft({ itemGuid: `e2e-unlisted-${Date.now()}` }) } });
 check('an episode Podcast Index does not list → 422 episode', r.status === 422 && r.body?.problems?.includes('episode'), show(r));
 
@@ -129,10 +138,20 @@ check('item list has both clips', r.status === 200 && ids.includes(id) && ids.in
 
 r = await call('GET', `/api/clips?feed=${FEED}`);
 check('feed list has the public clip', r.status === 200 && (r.body?.clips ?? []).some((c) => c.id === id), show(r));
+// The episode and show lists are read on every page open, so the CDN keeps them 15 minutes
+// (each uncached read wakes the database: docs/ops.md); `fresh` (the tab that just saved) skips it.
+check('the item and feed lists are CDN-cached 15 min, never in the browser',
+  /s-maxage=900/.test(r.headers?.get('cache-control') ?? '') && /(^|[ ,])max-age=0/.test(r.headers?.get('cache-control') ?? ''), r.headers?.get('cache-control'));
+check('...with a stale tail of at most 60 s (a delete must leave the lists in ~16 min)',
+  Number(/stale-while-revalidate=(\d+)/.exec(r.headers?.get('cache-control') ?? '')?.[1] ?? 'NaN') <= 60, r.headers?.get('cache-control'));
+r = await call('GET', `/api/clips?item=${encodeURIComponent(ITEM)}&fresh=1`);
+check('...with fresh: never cached, and the same clips', (r.headers?.get('cache-control') ?? '').includes('no-store')
+  && (r.body?.clips ?? []).some((c) => c.id === id), r.headers?.get('cache-control'));
 
 r = await call('GET', '/api/clips?recent=1');
 const recentIds = (r.body?.clips ?? []).map((c) => c.id);
 check('recent list has both clips', r.status === 200 && recentIds.includes(id) && recentIds.includes(linkId), show(r));
+check('the recent list is never cached', (r.headers?.get('cache-control') ?? '').includes('no-store'));
 
 r = await call('GET', '/api/clips');
 check('list with no item or feed → 400', r.status === 400, show(r));
@@ -153,6 +172,12 @@ r = await call('PUT', `/api/clips/${id}`, { sk: stranger, body: { patch } });
 check('stranger PUT → 403', r.status === 403, show(r));
 r = await call('PUT', `/api/clips/${id}`, { sk: owner, body: { patch: { ...patch, endSec: 3700 } } });
 check('owner PUT past the stored duration → 400 past-end', r.status === 400 && r.body?.problems?.includes('past-end'), show(r));
+for (const [label, title] of [['empty', ''], ['spaces only', '  '], ['missing', undefined]]) {
+  r = await call('PUT', `/api/clips/${id}`, { sk: owner, body: { patch: { ...patch, title } } });
+  check(`owner PUT with a title ${label} → 403 "Give the clip a title."`, r.status === 403 && r.body?.error === 'Give the clip a title.', show(r));
+}
+r = await call('GET', `/api/clips/${id}`);
+check('...and the stored title did not change', r.status === 200 && r.body?.clip?.title === 'e2e clip', show(r));
 r = await call('PUT', `/api/clips/${id}`, { sk: owner, body: { patch } });
 check('owner PUT → 200 with the new title and times', r.status === 200 && r.body?.clip?.title === 'renamed' && r.body?.clip?.startSec === 62, show(r));
 

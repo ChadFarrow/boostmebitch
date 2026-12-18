@@ -71,7 +71,8 @@ DeMu →" link stay.
   it can be turned off in one line.
 - **Order:** newest first, as DeMu (`sortDemuAlbums`). A platform stamps the date
   of a release, so the newest track's date places a row; a DeMu album also carries
-  DeMu's `seenAt` when this instance holds the DeMu roster.
+  DeMu's `seenAt`, and an album on DeMu only joins the list (since 2026-12-16,
+  `newMusicWithDemu`; docs/feeds.md).
 - **How far back:** the newest 1,000 albums. All of them (about 8,700) would be
   about 3.6 MB of JSON, too much for a phone.
 - **Data:** the same `/podcasts/bymedium?medium=music` call and value sources as

@@ -81,6 +81,9 @@ page.on(async (m) => {
 // pays after 300 ms. Nothing moves either way.
 await send('Page.addScriptToEvaluateOnNewDocument', { source: `
   window.__paid = []; window.__mode = 'ok';
+  // The picked wallet: a present extension is no wallet until a press picks it
+  // (Chad, 2026-12-17); without the pick the wallet modal opens over the sheet.
+  try { localStorage.setItem('bmb:webln_picked', 'balance'); } catch {}
   window.webln = {
     enable: async () => {},
     isEnabled: async () => true,

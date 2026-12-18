@@ -69,6 +69,10 @@ export function ClipSheet({
   const [title, setTitle] = useState('');
   // A guest's credit: typed, optional, shown on the clip as not verified (makerCredit).
   const [guestName, setGuestName] = useState('');
+  // A Nostr maker's "hide my name" (Chad, 2026-12-17: "Yes hide my name"): the clip shows no
+  // name, no profile and no owner key to others (publicClip); the owner can switch it back on
+  // My clips. A guest has no switch: leaving the name empty already shows none.
+  const [hideName, setHideName] = useState(false);
   const [tried, setTried] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -77,6 +81,7 @@ export function ClipSheet({
   const [picked, setPicked] = useState<number | null>(null);
   const [flash, setFlash] = useState<'start' | 'end' | null>(null);
   const [confirm, confirmElement] = useConfirm();
+  const titleRef = useRef<HTMLInputElement>(null);
 
   const dirty = !saved && (start !== initial.start || end !== initial.end || title.trim() !== '' || guestName.trim() !== '');
 
@@ -86,6 +91,14 @@ export function ClipSheet({
     if (!f.ok) out.push(...f.problems);
     return out;
   }, [start, end, knownDuration, title, guestName, identity]);
+  // The list under the times. Before the first SAVE it stays quiet about what a new sheet
+  // always has (an end not yet past the start, and no title yet: a new sheet opens with no
+  // title, so "Give the clip a title." would greet every listener); a louder problem, such
+  // as a clip over 5 minutes, shows at once. After SAVE, every problem shows.
+  const shown = tried ? problems
+    : problems.some((p) => p !== 'end' && p !== 'too-short' && p !== 'title-empty') ? problems.filter((p) => p !== 'title-empty')
+    : [];
+  const titleMissing = tried && problems.includes('title-empty');
 
   // A preview started here holds the player at its end; closing the sheet lets go of it.
   useEffect(() => () => {
@@ -136,6 +149,7 @@ export function ClipSheet({
       title: title.trim(),
       visibility: 'public',
       ownerName: identity ? myName : guestName.trim(),
+      ...(identity && hideName ? { hideName: true } : {}),
       snapshot: {
         episodeTitle: episode.title,
         showTitle: podcast.title ?? '',
@@ -166,6 +180,8 @@ export function ClipSheet({
 
   const save = async () => {
     setTried(true);
+    // No title: the field takes the focus, so the keyboard is up where the words go.
+    if (problems.includes('title-empty')) titleRef.current?.focus();
     if (problems.length || saving) return;
     if (identity) return send(false);
     if (await loadGuestKey().catch(() => null)) return send(true);
@@ -216,10 +232,15 @@ export function ClipSheet({
             <div className={`px-4 pt-3 pb-1 flex flex-col gap-3${lg('lg:col-start-1 lg:row-start-1 lg:pb-2')}`}>
               <p className="text-xs text-muted truncate">{episode.title}{podcast.title ? ` · ${podcast.title}` : ''}</p>
               <label className="flex flex-col gap-1">
-                <span className="sr-only">Clip title</span>
+                <span className="sr-only">Clip title, required</span>
+                {/* Required (Chad, 2026-12-16): the placeholder says so before SAVE; SAVE
+                    with none names it under the times and puts the focus here. */}
                 <input
+                  ref={titleRef}
                   className="input text-base"
-                  placeholder="Clip title"
+                  placeholder="Clip title (required)"
+                  aria-required="true"
+                  aria-invalid={titleMissing || undefined}
                   value={title}
                   maxLength={CLIP_TITLE_MAX + 20}
                   onChange={(e) => setTitle(e.target.value)}
@@ -228,9 +249,21 @@ export function ClipSheet({
                 />
               </label>
               {identity ? (
-                <p className="text-xs text-muted break-words" data-clip-by>
-                  Clipped by <bdi className="text-bone">{myName || 'your Nostr profile'}</bdi>
-                </p>
+                <div className="flex flex-col gap-1">
+                  <p className={`text-xs text-muted break-words${hideName ? ' line-through' : ''}`} data-clip-by>
+                    Clipped by <bdi className="text-bone">{myName || 'your Nostr profile'}</bdi>
+                  </p>
+                  <label className="flex items-center gap-2 text-xs text-muted cursor-pointer min-h-11 sm:min-h-6 self-start">
+                    <input
+                      type="checkbox"
+                      className="accent-bolt"
+                      checked={hideName}
+                      onChange={(e) => setHideName(e.target.checked)}
+                      data-clip-hide-name
+                    />
+                    Hide my name
+                  </label>
+                </div>
               ) : (
                 <label className="flex flex-col gap-1">
                   <span className="sr-only">Your name, optional</span>
@@ -268,9 +301,9 @@ export function ClipSheet({
                 <p className="text-sm font-mono" data-clip-length>Length {clipTimeLabel(length)}</p>
                 <p className="text-xs text-muted">Tap START or END to set it to the time playing now.</p>
               </div>
-              {(tried || problems.some((p) => p !== 'end' && p !== 'too-short')) && problems.length > 0 && (
+              {shown.length > 0 && (
                 <ul className="text-sm text-bone" role="alert" data-clip-problems>
-                  {[...new Set(problems.map(clipProblemLine))].map((l) => <li key={l}>{l}</li>)}
+                  {[...new Set(shown.map(clipProblemLine))].map((l) => <li key={l}>{l}</li>)}
                 </ul>
               )}
               {error && <p className="text-sm text-bone" role="alert" data-clip-error>{error}</p>}

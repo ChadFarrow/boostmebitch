@@ -2,9 +2,9 @@
 // (lib/clips-flag.ts): validateClipDraft and validateClipPatch with the REAL secret-key test,
 // the time rules, the labels and the id maker. Imports the real modules.
 import {
-  validateClipDraft, validateClipPatch, clipTimeProblems, clipTimeLabel, clipDisplayTitle,
+  validateClipDraft, validateClipPatch, publicClip, clipTimeProblems, clipTimeLabel, clipDisplayTitle,
   clipProblemLine, clipIdFrom, foldLine, CLIP_ID_RE, CLIP_MAX_SEC, CLIP_TITLE_MAX,
-  transcriptOfRange, cueEnd, makerCredit, clipZapShown,
+  cuesOfRange, cueEnd, makerCredit, clipZapShown,
 } from '../lib/community/clip-rules.ts';
 import { CLIPS_ON } from '../lib/clips-flag.ts';
 import { textHoldsSecret } from '../lib/nostr/npub-input.ts';
@@ -65,7 +65,17 @@ check('NWC string in title refused', has(V(base({ title: 'nostr+walletconnect://
 check('a link-only request is refused (link-gone)', has(V(base({ visibility: 'link' })), 'link-gone'));
 check('any other visibility saves as public', V(base({ visibility: 'private' })).draft?.visibility === 'public');
 check('no visibility saves as public', V(base({ visibility: undefined })).draft?.visibility === 'public');
-check('empty title is allowed', V(base({ title: '' })).ok);
+// A title is required since 2026-12-16 (Chad: "for clips in alpha require a title"): empty,
+// spaces only, control characters only, zero-width characters only, missing and non-string.
+check('empty title is refused (title-empty)', has(V(base({ title: '' })), 'title-empty'));
+check('spaces-only title is refused', has(V(base({ title: '   ' })), 'title-empty'));
+check('a title of tabs and new lines is refused', has(V(base({ title: '\n\t \r' })), 'title-empty'));
+check('a zero-width-only title is refused', has(V(base({ title: '\u200B\u200D\uFEFF' })), 'title-empty'));
+check('a missing title is refused', has(V(base({ title: undefined })), 'title-empty'));
+check('a non-string title is refused', has(V(base({ title: 42 })), 'title-empty') && has(V(base({ title: ['a'] })), 'title-empty'));
+check('a one-character title is fine', V(base({ title: 'a' })).ok);
+check('an emoji-only title is fine', V(base({ title: '🔥' })).ok);
+check('a title with spaces around is trimmed', V(base({ title: '  hi  ' })).draft?.title === 'hi');
 check('title folds to one line', V(base({ title: ' a\nb\t c ' })).draft?.title === 'a b c');
 check('no snapshot', has(V(base({ snapshot: null })), 'snapshot'));
 check('snapshot needs an episode title', has(V(base({ snapshot: { episodeTitle: '', showTitle: 'S' } })), 'snapshot'));
@@ -80,8 +90,30 @@ check('every problem has a line', probs(V({})).every((p) => typeof clipProblemLi
 const P = (raw, d = 600) => validateClipPatch(raw, d, textHoldsSecret);
 check('patch ok, stored public', P({ startSec: 1, endSec: 20, title: 'x', visibility: 'public', ownerName: '' }).patch?.visibility === 'public');
 check('a link-only patch is refused (link-gone)', P({ startSec: 1, endSec: 20, title: 'x', visibility: 'link', ownerName: '' }).problems?.includes('link-gone'));
-check('patch past stored duration', P({ startSec: 590, endSec: 610, title: '', visibility: 'public' }).problems?.includes('past-end'));
+check('patch past stored duration', P({ startSec: 590, endSec: 610, title: 'x', visibility: 'public' }).problems?.includes('past-end'));
+check('patch with an empty title is refused', P({ startSec: 1, endSec: 20, title: '', visibility: 'public' }).problems?.includes('title-empty'));
+check('patch with a spaces-only title is refused', P({ startSec: 1, endSec: 20, title: '  ', visibility: 'public' }).problems?.includes('title-empty'));
 check('patch nsec title', P({ startSec: 1, endSec: 2, title: nsec, visibility: 'public' }).problems?.includes('title-secret'));
+
+// "Hide my name" (Chad, 2026-12-17): only a literal true hides on a new draft; a patch that
+// says nothing KEEPS the stored value (undefined -> SQL coalesce), never a default false.
+check('draft hideName true is kept', V(base({ hideName: true })).draft?.hideName === true);
+check('draft with no hideName has none', V(base()).draft?.hideName === undefined);
+check('draft hideName "true" (a string) does not hide', V(base({ hideName: 'true' })).draft?.hideName === undefined);
+check('draft hideName 1 does not hide', V(base({ hideName: 1 })).draft?.hideName === undefined);
+const pp = { startSec: 1, endSec: 20, title: 'x', visibility: 'public', ownerName: 'Chad' };
+check('patch with no hideName leaves it out (keeps the stored value)', P(pp).patch && !('hideName' in P(pp).patch));
+check('patch hideName true and false come through', P({ ...pp, hideName: true }).patch?.hideName === true && P({ ...pp, hideName: false }).patch?.hideName === false);
+check('patch hideName "false" (a string) is ignored', P({ ...pp, hideName: 'false' }).patch && !('hideName' in P({ ...pp, hideName: 'false' }).patch));
+// publicClip: a hidden clip loses the key AND the name AND the flag; a shown clip only the flag.
+const KEY = 'a'.repeat(64);
+const stored = { ...V(base()).draft, id: 'abcdefghij', ownerPubkey: KEY, ownerName: 'Chad', createdAt: 'x', updatedAt: 'x' };
+const hidden = publicClip({ ...stored, hideName: true });
+check('publicClip: hidden -> no key, no name, no flag', hidden.ownerPubkey === '' && hidden.ownerName === '' && !('hideName' in hidden));
+check('publicClip: hidden JSON names neither the key nor the name', !JSON.stringify(hidden).includes(KEY) && !JSON.stringify(hidden).includes('Chad'));
+const shown = publicClip({ ...stored, hideName: false });
+check('publicClip: shown -> key and name kept, flag dropped', shown.ownerPubkey === KEY && shown.ownerName === 'Chad' && !('hideName' in shown));
+check('publicClip: the rest of the clip is unchanged', hidden.title === stored.title && hidden.startSec === stored.startSec && hidden.id === stored.id);
 
 check('clipTimeProblems: valid', clipTimeProblems(0, 30, null).length === 0);
 // A hostile 1e9 overflows numeric(10,2) and answered 500; the cap answers 400 (PR #892 review).
@@ -94,7 +126,9 @@ check('label 12:04', clipTimeLabel(724) === '12:04');
 check('label 1:02:03', clipTimeLabel(3723) === '1:02:03');
 check('label floors and clamps', clipTimeLabel(59.9) === '0:59' && clipTimeLabel(-5) === '0:00');
 check('display title', clipDisplayTitle({ title: 'T', snapshot: { episodeTitle: 'E' } }) === 'T'
-  && clipDisplayTitle({ title: '', snapshot: { episodeTitle: 'E' } }) === '(Clip) E');
+  && clipDisplayTitle({ title: '', snapshot: { episodeTitle: 'E' } }) === '(Clip) E'
+  // A row saved before titles were required keeps its title; a zero-width one shows the fallback.
+  && clipDisplayTitle({ title: '\u200B', snapshot: { episodeTitle: 'E' } }) === '(Clip) E');
 check('foldLine', foldLine(' a \u0007 b ') === 'a b' && foldLine(5) === '');
 
 const id = clipIdFrom(new Uint8Array(32).map((_, i) => i * 7));
@@ -103,7 +137,8 @@ check('id skips bytes >= 252', clipIdFrom(new Uint8Array([252, 253, 254, 255, 0,
 check('too few usable bytes gives null', clipIdFrom(new Uint8Array([255, 255, 1])) === null);
 check('id rule refuses upper case and length', !CLIP_ID_RE.test('ABCDEFGHIJ') && !CLIP_ID_RE.test('abc'));
 
-// transcriptOfRange: the snapshot's words are the cues that OVERLAP the clip.
+// cuesOfRange: the clip page's lines are the cues that OVERLAP the clip, whole.
+const words = (cs) => cs.map((c) => c.text.trim()).join(' ');
 const cues = [
   { startTime: 0, endTime: 4, text: 'one' },
   { startTime: 4, text: ' two  words ' },      // no end: runs to the next start (9)
@@ -111,11 +146,14 @@ const cues = [
   { startTime: 20, text: 'four' },              // last, no end: 5 s
 ];
 check('cueEnd: own end, next start, else +5', cueEnd(cues, 0) === 4 && cueEnd(cues, 1) === 9 && cueEnd(cues, 3) === 25);
-check('range takes overlapping cues in order', transcriptOfRange(cues, 5, 10) === 'two words three');
-check('a cue that began before the clip is in', transcriptOfRange(cues, 8, 8.5) === 'two words');
-check('a cue ending exactly at start is out', transcriptOfRange(cues, 4, 5) === 'two words');
-check('no cues gives empty', transcriptOfRange(null, 0, 10) === '' && transcriptOfRange([], 0, 10) === '');
-check('capped at CLIP_TRANSCRIPT_MAX', transcriptOfRange([{ startTime: 0, endTime: 9, text: 'x'.repeat(5000) }], 0, 5).length === 2000);
+check('range takes overlapping cues in order', words(cuesOfRange(cues, 5, 10)) === 'two  words three');
+check('a cue that began before the clip is in', words(cuesOfRange(cues, 8, 8.5)) === 'two  words');
+check('a cue ending exactly at start is out', words(cuesOfRange(cues, 4, 5)) === 'two  words');
+check('a cue starting exactly at the end is out', words(cuesOfRange(cues, 12, 20)) === '');
+check('no cues gives none', cuesOfRange(null, 0, 10).length === 0 && cuesOfRange([], 0, 10).length === 0);
+check('the cue objects come back as they are (speaker, times)', cuesOfRange([{ startTime: 0, endTime: 9, text: 'a', speaker: 'S' }], 0, 5)[0].speaker === 'S');
+// Never capped, never cut mid-word (a 186 s clip ran past 2,000 characters and ended "as it t").
+check('NOT capped: a 5,000-character range comes back whole', words(cuesOfRange([{ startTime: 0, endTime: 9, text: 'x'.repeat(5000) }], 0, 5)).length === 5000);
 
 // The "Clipped by" credit: the key's own profile wins over the typed name, a typed name alone
 // is NOT verified, and a profile with no name falls back to the typed one.
