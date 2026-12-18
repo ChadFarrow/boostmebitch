@@ -29,7 +29,7 @@ type Confirm =
 
 const npubOf = (pubkey: string) => { try { return nip19.npubEncode(pubkey); } catch { return pubkey; } };
 
-/** The three tabs of /admin that this one read fills (components/admin-page.tsx). */
+/** The three sections of /admin that this one read fills (components/admin/admin-shell.tsx). */
 export type AdminPlaylistsView = 'playlists' | 'banned' | 'not-in-pi';
 
 /**
@@ -38,7 +38,7 @@ export type AdminPlaylistsView = 'playlists' | 'banned' | 'not-in-pi';
  * could be an `nsec1…` (docs/security.md).
  *
  * One signed GET fills three tabs (Playlists, Banned, Not in PI); `view` says
- * which one to draw. `<AdminPage>` mounts this only for a signed-in account and
+ * which one to draw. `<AdminShell>` mounts this only for a signed-in account and
  * only where the playlists switch is on, and keeps it mounted across those tabs,
  * so a tab change never reads (or signs) again.
  */

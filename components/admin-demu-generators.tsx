@@ -124,7 +124,7 @@ export function XBox({ checked, label, disabled, busy, locked, onToggle, where =
  * here can stand unticked there until LOAD AGAIN (a second click saves it again,
  * which changes nothing).
  *
- * Each is a tab of /admin (components/admin-page.tsx), which mounts it at
+ * Each is a section of /admin (components/admin/admin-shell.tsx), which mounts it at
  * the tab's first opening, for a signed-in account only (Chad, 2026-12-01: "If
  * we're doing tabs, then just have it auto load"). So the list loads at once:
  * one signature per visit, and none on a return to the tab, because the tab

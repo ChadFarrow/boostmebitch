@@ -91,7 +91,7 @@ alter table playlist_collect_decisions add column if not exists feed_guid text
   check (feed_guid is null or char_length(feed_guid) between 1 and 200);
 
 -- Chad's red X's on /admin: the tags and albums hidden from /demu (lib/demu-hides-store.ts,
--- docs/ui.md "Admin page"). The first X makes this itself (DEMU_HIDES_SCHEMA, the same
+-- docs/ui.md "Admin dashboard"). The first X makes this itself (DEMU_HIDES_SCHEMA, the same
 -- text, pinned by check:demuadmin); this copy is for a manual run. Until it exists, /demu
 -- hides nothing beyond the code rules.
 create table if not exists demu_hides (

@@ -184,7 +184,7 @@ if (OFF) {
   // switch off: its DeMu tab alone, as on production (lib/admin-gate.ts). The playlist tabs are not there.
   const adminRes = await fetch(`${APP}/admin`);
   const adminHtml = await adminRes.text();
-  t.equal('off: /admin with ADMIN_NPUBS is 200 with ONE tab, DeMu', [adminRes.status, (adminHtml.match(/role="tab"/g) ?? []).length, /role="tab"[^>]*>DeMu</.test(adminHtml)], [200, 1, true]);
+  t.equal('off: /admin with ADMIN_NPUBS is 200 with the hide lists and no playlist section', [adminRes.status, adminHtml.includes('href="/admin/demu"'), adminHtml.includes('href="/admin/playlists"')], [200, true, false]);
   console.log(`\n${t.count - t.fails}/${t.count} passed`);
   await exit(t.fails ? 1 : 0);
 }
@@ -1077,34 +1077,35 @@ const as = async (key, hex) => {
 const inDialog = (label) => `[...document.querySelectorAll('[role=dialog] button')].find((b) => b.textContent.trim() === ${JSON.stringify(label)})`;
 const rowBtn = (pid, label) => `[...document.querySelector('[data-admin-playlist="${pid}"]').querySelectorAll('button')].find((b) => b.textContent.trim() === ${JSON.stringify(label)})`;
 const adminIds = () => js(`[...document.querySelectorAll('[data-admin-playlist]')].map((e) => e.getAttribute('data-admin-playlist'))`);
-// /admin shows one tab at a time (components/admin-page.tsx); each section is drawn only on its tab.
+// /admin shows one section at a time (components/admin/admin-shell.tsx); each section is drawn only on its tab.
 const tabTo = async (label) => {
-  const ok = await click(`[...document.querySelectorAll('[role=tab]')].find((b) => b.textContent.trim() === ${JSON.stringify(label)})`);
-  return ok && waitFor(`[...document.querySelectorAll('[role=tab]')].find((b) => b.textContent.trim() === ${JSON.stringify(label)})?.getAttribute('aria-selected') === 'true'`, 5000);
+  const link = `[...document.querySelectorAll('#admin-menu a')].find((a) => a.querySelector('span').textContent.trim() === ${JSON.stringify(label)})`;
+  const ok = await js(`(() => { const a = ${link}; a?.click(); return !!a; })()`);
+  return ok && waitFor(`${link}?.getAttribute('aria-current') === 'page'`, 10000);
 };
 
 // signed out
 await js(`localStorage.removeItem('bmb:npub'); localStorage.removeItem('bmb:signer'); 1`);
-await go('/admin');
+await go('/admin/playlists');
 t.ok('/admin signed out: the page says SIGN IN', await waitFor(`document.querySelector('main')?.innerText.includes('SIGN IN')`, 15000));
 t.ok('and the SIGN IN button is there', await click(byText('SIGN IN')));
 t.ok('/admin signed out: no horizontal overflow', await overflowFree());
 
 // a non-admin
 await as(sk, pk);
-await go('/admin');
+await go('/admin/playlists');
 t.ok('a non-admin sees: This account is not an admin.', await waitFor(`document.querySelector('main')?.innerText.includes('This account is not an admin.')`, 20000));
 t.ok('and no DELETE button', await js(`!${byText('DELETE')}`));
 
 // the admin
 await as(ADMIN_SK, adminPk);
-await go('/admin');
+await go('/admin/playlists');
 t.ok('the admin sees the rows', await waitFor(`document.querySelectorAll('[data-admin-playlist]').length >= 3`, 30000));
 const ids = await adminIds();
 t.ok('rows are newest first (B1, A2, A1 in that order)', ids.indexOf(pb1.id) < ids.indexOf(pa2.id) && ids.indexOf(pa2.id) < ids.indexOf(pa1.id), ids.join(','));
 // The fallback list: Podcast Index does not list a localhost feed, so A1 is in it, with
 // its feed address, COPY and PI's own form (Chad adds it by hand; the form has a captcha).
-t.ok('admin: the Not in PI tab opens', await tabTo('Not in PI'));
+t.ok('admin: the Not in PI tab opens', await tabTo('Not in Podcast Index'));
 t.equal('admin: one section at a time: no playlist row on the Not in PI tab', await js(`document.querySelectorAll('[data-admin-playlist]').length`), 0);
 t.ok('admin: "Not in Podcast Index" lists a playlist PI does not list', await waitFor(`!!document.querySelector('[data-admin-unlisted="${pa1.id}"]')`, 10000),
   await js(`document.querySelector('[data-testid=admin-pi-unknown]')?.innerText ?? 'no unknown note'`));
@@ -1124,7 +1125,7 @@ t.equal('admin: every control at least 24 x 24', await tooSmall('main button, ma
 t.ok('admin: no horizontal overflow', await overflowFree());
 t.ok('the Banned tab is there', await tabTo('Banned'));
 t.ok('and says no one is banned', await waitFor(`document.querySelector('main')?.innerText.includes('No one is banned.')`, 5000));
-t.ok('admin: the tab is in the URL', await js(`location.hash === '#banned'`));
+t.ok('admin: the section is in the URL', await js(`location.pathname === '/admin/banned'`));
 await tabTo('Playlists');
 
 // DELETE asks first
@@ -1145,7 +1146,7 @@ t.ok('and the other rows stay', (await adminIds()).includes(pa2.id));
 // The maker has TWO playlists left (A2 and A4): the two ban buttons must differ in what they do to the other one.
 const pa4 = await apiPublish(sk, A4);
 t.ok('a second playlist for the maker', pa4.status === 201 && !!pa4.id, JSON.stringify(pa4.j));
-await go('/admin');
+await go('/admin/playlists');
 await waitFor(`document.querySelector('[data-admin-playlist="${pa4.id}"]')`, 30000);
 const publishRefused = async (title) => {
   await as(sk, pk);
@@ -1187,7 +1188,7 @@ t.ok('BAN ONLY: the maker PUBLISH is refused', await publishRefused(`e2e admin A
 t.ok('UNBAN after BAN ONLY', await unbanFirst());
 
 // (b) BAN AND DELETE ALL, from the row of ONE of the two: both go
-await go('/admin');
+await go('/admin/playlists');
 await waitFor(`document.querySelector('[data-admin-playlist="${pa4.id}"]')`, 30000);
 await click(rowBtn(pa2.id, 'BAN MAKER'));
 await waitFor(`document.querySelector('[role=dialog]')`);
@@ -1215,7 +1216,7 @@ const feed3 = await js(`document.querySelector('#feed-address').value`);
 
 // clean up what this section made
 await as(ADMIN_SK, adminPk);
-await go('/admin');
+await go('/admin/playlists');
 await waitFor(`document.querySelectorAll('[data-admin-playlist]').length >= 2`, 30000);
 for (const pid of [/([0-9a-f-]{36})\.xml$/.exec(feed3)?.[1], pb1.id]) {
   await click(rowBtn(pid, 'DELETE'));
