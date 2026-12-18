@@ -18,6 +18,11 @@
 // holds a live show's chat until it ends). Without it, TODAY's: `HOLD LIVE`
 // is dropped like every other HOLD line, and the hold stays `hold`.
 //
+// With `watch` it plays the reader too (docs/irc.md, "Reading before JOIN"): a
+// socket whose first frame is `HOLD WATCH <channel>` is no session at all and
+// gets that channel's last 50 messages, then the live ones. Without it, the
+// answer is today's `HOLD GONE`. Watch sockets are counted apart.
+//
 // It never listens beyond 127.0.0.1.
 import { randomBytes } from 'node:crypto';
 import { WebSocketServer } from 'ws';
@@ -25,7 +30,7 @@ import { WebSocketServer } from 'ws';
 const SERVER = 'fake.irc';
 
 /**
- * @param {{ port?: number, taken?: string[], stall?: string[], hold?: number, liveHold?: number }} [opts]
+ * @param {{ port?: number, taken?: string[], stall?: string[], hold?: number, liveHold?: number, watch?: boolean }} [opts]
  *   `taken`: nicks the server answers with 433, as if someone held them.
  *   `stall`: nicks it never welcomes, as a gateway that accepted the socket
  *   and then lost its upstream would.
@@ -34,7 +39,7 @@ const SERVER = 'fake.irc';
  *   `liveHold`: seconds a session whose page sent `HOLD LIVE` outlives it (the
  *   new irc-hold). 0: `HOLD LIVE` changes nothing (today's irc-hold).
  */
-export async function createIrcFake({ port = 0, taken = [], stall = [], hold = 0, liveHold = 0 } = {}) {
+export async function createIrcFake({ port = 0, taken = [], stall = [], hold = 0, liveHold = 0, watch = false } = {}) {
   const takenNicks = new Set(taken.map((n) => n.toLowerCase()));
   const stallNicks = new Set(stall.map((n) => n.toLowerCase()));
   /** Nicks whose JOIN is refused with 474, as a channel ban would. Mutable. */
@@ -47,6 +52,11 @@ export async function createIrcFake({ port = 0, taken = [], stall = [], hold = 0
   const quits = [];
   const sessions = new Set();
   const sockets = new Set();
+  /** Read-only sockets, and the channel each one reads. */
+  const watchers = new Map();
+  /** The kept lines per channel, for a new watcher. */
+  const kept = new Map();
+  let watches = 0;
   let connections = 0;
   let sessionsCreated = 0;
   /** While true, a `HOLD RESUME` gets its socket cut with no answer (a network still down). */
@@ -64,6 +74,14 @@ export async function createIrcFake({ port = 0, taken = [], stall = [], hold = 0
   const prefixOf = (s) => `${s.nick}!webchat@fake`;
   const inChannel = (channel) => [...sessions].filter((s) => s.channels.has(channel.toLowerCase()));
   const byNick = (nick) => [...sessions].find((s) => s.nick?.toLowerCase() === nick.toLowerCase());
+
+  /** A channel message, kept and copied to the watchers: the nick only, no host. */
+  const copy = (from, channel, text) => {
+    const ch = channel.toLowerCase();
+    const line = `@time=${new Date().toISOString()} :${from} PRIVMSG ${channel} :${text}`;
+    kept.set(ch, [...(kept.get(ch) ?? []), line].slice(-50));
+    for (const [ws, c] of watchers) if (c === ch && ws.readyState === ws.OPEN) ws.send(line);
+  };
 
   /** One IRC line toward the session's page: numbered and kept when holding. */
   const send = (s, line) => {
@@ -150,6 +168,7 @@ export async function createIrcFake({ port = 0, taken = [], stall = [], hold = 0
         const target = rest[0];
         if (!s.registered || !target) break;
         for (const o of inChannel(target)) if (o !== s) send(o, `:${prefixOf(s)} ${line}`);
+        copy(s.nick, target, line.slice(line.indexOf(' :') + 2));
         break;
       }
       case 'QUIT':
@@ -163,14 +182,27 @@ export async function createIrcFake({ port = 0, taken = [], stall = [], hold = 0
   };
 
   wss.on('connection', (ws, req) => {
-    connections++;
     sockets.add(ws);
-    origins.push(req.headers.origin ?? '');
+    let spoke = false;
     /** @type {any} */
     let s = null;
     ws.on('message', (data) => {
       for (const line of String(data).split(/\r?\n/)) {
-        if (!line) continue;
+        if (!line || watchers.has(ws)) continue;
+        if (!spoke && line.startsWith('HOLD WATCH ')) {
+          const channel = line.slice('HOLD WATCH '.length);
+          watches++;
+          if (!watch) { ws.send('HOLD GONE :bad hold line'); watchers.set(ws, ''); ws.close(1000); return; }
+          watchers.set(ws, channel.toLowerCase());
+          ws.send(`HOLD WATCHING ${channel}`);
+          for (const l of kept.get(channel.toLowerCase()) ?? []) ws.send(l);
+          continue;
+        }
+        if (!spoke) {
+          spoke = true;
+          connections++;
+          origins.push(req.headers.origin ?? '');
+        }
         if (!s && hold && line.startsWith('HOLD RESUME ')) {
           received.push(line);
           const [, , token, seqText] = line.split(' ');
@@ -209,6 +241,7 @@ export async function createIrcFake({ port = 0, taken = [], stall = [], hold = 0
     });
     ws.on('close', () => {
       sockets.delete(ws);
+      watchers.delete(ws);
       if (!s || s.ws !== ws) return;
       s.ws = null;
       if (s.ended) return;
@@ -226,12 +259,15 @@ export async function createIrcFake({ port = 0, taken = [], stall = [], hold = 0
     quits,
     /** How many `HOLD LIVE` lines pages sent, whatever the fake did with them. */
     get holdLives() { return received.filter((l) => l === 'HOLD LIVE').length; },
-    /** Sockets ever opened. */
+    /** Chat sockets that ever spoke (read-only ones apart). */
     get connections() { return connections; },
     /** IRC sessions ever started: what ZeroNode would count. */
     get sessionsCreated() { return sessionsCreated; },
     /** Sockets open right now. */
-    get live() { return sockets.size; },
+    get live() { return sockets.size - watchers.size; },
+    /** `HOLD WATCH` ever asked, and read-only sockets open right now. */
+    get watches() { return watches; },
+    get watching() { return watchers.size; },
     /** Sessions alive right now, held ones included. */
     get sessions() { return sessions.size; },
     set refuseResume(v) { refuseResume = v; },
@@ -240,6 +276,11 @@ export async function createIrcFake({ port = 0, taken = [], stall = [], hold = 0
     /** A channel message from another user, to everyone in the channel. */
     say(from, channel, text) {
       for (const s of inChannel(channel)) send(s, `:${from}!u@elsewhere PRIVMSG ${channel} :${text}`);
+      copy(from, channel, text);
+    },
+    /** Cut every read-only socket; `bye` says HOLD GONE first. */
+    dropWatchers(bye) {
+      for (const ws of watchers.keys()) { if (bye) { ws.send('HOLD GONE :reader lost'); ws.close(1000); } else ws.terminate(); }
     },
     /** Any line, to every session, as the server sent it. */
     sayRaw(line) {

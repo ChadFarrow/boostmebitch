@@ -19,7 +19,7 @@ export const metadata: Metadata = {
     `What ${BRAND.displayName} stores, what it sends, and what it deliberately never receives.`,
 };
 
-const UPDATED = '28 July 2026';
+const UPDATED = '17 December 2026';
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
@@ -153,6 +153,12 @@ export default function PrivacyPage() {
             <strong>Nostr relays, Lightning services, podcast hosts, and artwork hosts</strong>{' '}
             — contacted directly by your browser, and each will see your IP address. We do not
             control these third parties.
+          </li>
+          <li>
+            <strong>The live chat gateway</strong> — when you open the player on a live show
+            that has an IRC chat, your browser connects to our chat gateway to show the
+            messages, and it sees your IP address. Only when you press JOIN does it pass that
+            address and your nick to the IRC network (ZeroNode), which is public.
           </li>
           <li>
             <strong>Google</strong> — only if you use Google sign-in, and only as described

@@ -2231,7 +2231,9 @@ export function FullscreenPlayer({
                 </div>
               )}
               <div {...tabPanelProps(liveTabsId, activeLiveTab)} className="flex-1 min-h-0 flex flex-col">
-                <div className={activeLiveTab === 'chat' ? 'flex-1 min-h-0' : 'hidden'}>
+                {/* `sm:min-h-80`: on a phone turned sideways the pane above left the
+                    message list 0px. With a floor, the row scrolls to it. */}
+                <div className={activeLiveTab === 'chat' ? 'flex-1 min-h-0 sm:min-h-80' : 'hidden'}>
                   {ircNode && <OutPortal node={ircNode} />}
                 </div>
                 {activeLiveTab !== 'chat' && (
