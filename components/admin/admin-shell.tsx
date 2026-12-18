@@ -19,7 +19,9 @@ import { AdminHidesList } from '@/components/admin-demu-generators';
 import { AdminTopHides } from '@/components/admin-top-hides';
 import { AdminClips } from '@/components/clips/admin-clips';
 import type { AdminOverview } from '@/lib/admin-overview';
+import { AdminCollection } from './admin-collection';
 import { AdminOverviewPage, type OverviewLoad } from './admin-overview-page';
+import { useCollectAdmin } from './use-collect-admin';
 
 /** The reads behind the sections: Playlists, Banned and Not in Podcast Index share ONE signed GET. */
 type Source = 'overview' | 'playlists' | Exclude<AdminSectionId, AdminPlaylistsView>;
@@ -47,13 +49,14 @@ const GROUPS: readonly AdminSection['group'][] = ['Playlists', 'Hide lists', 'Cl
  *   window. Its account menu belongs to the listener site, so this bar has its own
  *   name and SIGN OUT.
  */
-export function AdminShell({ sections }: { sections: AdminSection[] }) {
+export function AdminShell({ sections, collecting }: { sections: AdminSection[]; collecting: boolean }) {
   const pathname = usePathname();
   const router = useRouter();
   const identity = useApp((s) => s.identity);
   const pubkey = identity?.pubkey ?? null;
   const setSignInOpen = useApp((s) => s.setSignInOpen);
   const [signOut, signOutEl] = useSignOut();
+  const collect = useCollectAdmin();
 
   const section = sectionOfPath(pathname, sections);
   const source = sourceOf(section);
@@ -143,8 +146,15 @@ export function AdminShell({ sections }: { sections: AdminSection[] }) {
         {draw('overview', (
           <AdminOverviewPage load={overviewLoad} sections={sections} onReload={() => pubkey && void readOverview(pubkey)} />
         ))}
-        {has('playlists') && draw('playlists', <AdminPlaylists view={section && isPlaylistView(section.id) ? section.id : 'playlists'} />)}
-        {has('found') && draw('found', <AdminCollect />)}
+        {has('playlists') && draw('playlists', (
+          <>
+            <AdminPlaylists view={section && isPlaylistView(section.id) ? section.id : 'playlists'} />
+            <div hidden={!!section && section.id !== 'playlists'}>
+              <AdminCollection collect={collect} hasFound={has('found')} collecting={collecting} />
+            </div>
+          </>
+        ))}
+        {has('found') && draw('found', <AdminCollect collect={collect} />)}
         {has('nostr') && draw('nostr', <AdminNostrPlaylists />)}
         {draw('demu', <AdminHidesList list="demu" />)}
         {draw('new-music', <AdminHidesList list="new-music" />)}

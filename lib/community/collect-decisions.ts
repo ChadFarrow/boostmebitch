@@ -1,9 +1,9 @@
 import type { Pool } from 'pg';
 import { communityPool } from './store';
-import { COLLECT_DECISIONS_SCHEMA, type CollectDecision, type CollectSource } from './collect-rules';
+import { ALLOWED_SITES_MAX, COLLECT_DECISIONS_SCHEMA, COLLECT_SITES_SCHEMA, type AllowedSite, type CollectDecision, type CollectSource } from './collect-rules';
 
 // SERVER-ONLY. The admin words on found playlists (lib/community/collect.ts): a yes
-// shows a podping find, a no hides a find of any source. In the community database
+// shows a find, a no hides it, and the ALLOWED SITES, whose finds need no yes. In the community database
 // (COMMUNITY_DB_URL), so a word saves with no deploy; beta and production share it.
 //
 // The table is made by the first word (`ensureSchema`, the DEMU_HIDES_SCHEMA pattern of
@@ -20,12 +20,12 @@ function pgCode(e: unknown): string | undefined {
   return typeof e === 'object' && e !== null && 'code' in e ? String((e as { code: unknown }).code) : undefined;
 }
 
-async function ensureSchema(pool: Pool): Promise<void> {
+async function ensureSchema(pool: Pool, schema: string): Promise<void> {
   const client = await pool.connect();
   try {
     await client.query('begin');
     await client.query('select pg_advisory_xact_lock($1)', [SCHEMA_LOCK]);
-    await client.query(COLLECT_DECISIONS_SCHEMA);
+    await client.query(schema);
     await client.query('commit');
   } catch (e) {
     await client.query('rollback').catch(() => {});
@@ -58,7 +58,7 @@ export interface CollectDecisionRow {
 
 /**
  * Every saved word. THROWS on a failure other than "no table": a caller must not show a
- * podping find it could not check for a yes. With no database configured: none.
+ * find it could not check for a yes or a no. With no database configured: none.
  */
 export async function readCollectDecisions(): Promise<CollectDecisionRow[]> {
   const pool = communityPool();
@@ -116,7 +116,55 @@ export async function setCollectDecision(
     await upsert();
   } catch (e) {
     if (pgCode(e) !== MISSING_TABLE) throw e;
-    await ensureSchema(pool);
+    await ensureSchema(pool, COLLECT_DECISIONS_SCHEMA);
     await upsert();
+  }
+}
+
+/**
+ * Every allowed site. THROWS on a failure other than "no table", as the words do. With no
+ * database configured: none.
+ */
+export async function readAllowedSites(): Promise<AllowedSite[]> {
+  const pool = communityPool();
+  if (!pool) return [];
+  try {
+    const r = await pool.query<{ host: string; path: string }>('select host, path from playlist_collect_sites order by host, path');
+    return r.rows.map(({ host, path }) => ({ host, path }));
+  } catch (e) {
+    if (pgCode(e) === MISSING_TABLE) return [];
+    throw e;
+  }
+}
+
+/** Adds one allowed site (`site` from `parseAllowedSite`). Makes the table on the first. False: the list is full. */
+export async function addAllowedSite(site: AllowedSite, by: string): Promise<boolean> {
+  const pool = communityPool();
+  if (!pool) throw new Error('community store is not configured');
+  const list = await readAllowedSites();
+  if (list.some((s) => s.host === site.host && s.path === site.path)) return true;
+  if (list.length >= ALLOWED_SITES_MAX) return false;
+  const insert = () => pool.query(
+    'insert into playlist_collect_sites (host, path, added_by) values ($1, $2, $3) on conflict do nothing',
+    [site.host, site.path, by],
+  );
+  try {
+    await insert();
+  } catch (e) {
+    if (pgCode(e) !== MISSING_TABLE) throw e;
+    await ensureSchema(pool, COLLECT_SITES_SCHEMA);
+    await insert();
+  }
+  return true;
+}
+
+/** Takes one allowed site off. Its playlists wait for a yes again. */
+export async function removeAllowedSite(site: AllowedSite): Promise<void> {
+  const pool = communityPool();
+  if (!pool) throw new Error('community store is not configured');
+  try {
+    await pool.query('delete from playlist_collect_sites where host = $1 and path = $2', [site.host, site.path]);
+  } catch (e) {
+    if (pgCode(e) !== MISSING_TABLE) throw e;
   }
 }

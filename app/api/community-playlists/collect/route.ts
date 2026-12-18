@@ -6,16 +6,20 @@ import { adminPubkeys } from '@/lib/community/auth';
 import { authenticate, NOT_FOUND, NOT_CONFIGURED } from '@/lib/community/http';
 import { communityStoreConfigured } from '@/lib/community/store';
 import { collectAdminList, defaultCollectConfig } from '@/lib/community/collect';
-import { setCollectDecision } from '@/lib/community/collect-decisions';
-import { anyCollectOn, foundTabOn } from '@/lib/community/collect-rules';
+import { dropPublicCollection } from '@/lib/community/collected-public';
+import { addAllowedSite, removeAllowedSite, setCollectDecision } from '@/lib/community/collect-decisions';
+import { ALLOWED_SITES_MAX, anyCollectOn, foundTabOn, parseAllowedSite } from '@/lib/community/collect-rules';
 import { IS_BETA } from '@/lib/beta';
 
-// The Found tab of /admin (lib/community/collect.ts): every playlist the collector found
-// that /admin can act on, with its state. A podping find shows only after a yes here; a
-// no hides a find of any source.
+// The Found playlists of /admin (lib/community/collect.ts): every playlist the collector
+// found that /admin can act on, with its state, and the allowed sites. A find shows after
+// a yes here or on an allowed site; a no hides it whatever the site.
 //
-// GET  the list. POST `{ feedUrl, decision: 'yes' | 'no' | null }` saves one word (null
-//      takes it off), then answers the list as GET does, with the words read again.
+// GET  the list. POST one choice, then the list as GET answers it, read again:
+//      `{ feedUrl, decision: 'yes' | 'no' | null }` saves one word (null takes it off);
+//      `{ addSite, wholeHost? }` allows a site. With no path it lets in everybody who can
+//      publish on that host, so it needs `wholeHost: true`, else a 409;
+//      `{ removeSite }` takes a site off.
 //
 // Admin only, with the DeMu admin's pattern (NIP-98 + ADMIN_NPUBS, 403, no store). It
 // exists where /admin does (`adminPageOn`) AND a collect switch is on or this is beta
@@ -30,8 +34,8 @@ export const maxDuration = 60;
 const forbidden = () => NextResponse.json({ error: 'forbidden' }, { status: 403 });
 
 async function answer() {
-  const { finds, degraded } = await collectAdminList();
-  return { finds, degraded, store: communityStoreConfigured(), collecting: anyCollectOn(defaultCollectConfig().switches) };
+  const { finds, sites, degraded } = await collectAdminList();
+  return { finds, sites, degraded, store: communityStoreConfigured(), collecting: anyCollectOn(defaultCollectConfig().switches) };
 }
 
 const on = () => adminPageOn() && foundTabOn(defaultCollectConfig().switches, IS_BETA);
@@ -62,14 +66,30 @@ export async function POST(req: Request) {
     if (!auth.ok) return auth.response;
     if (!adminPubkeys().has(auth.pubkey)) return forbidden();
     if (!communityStoreConfigured()) return NOT_CONFIGURED();
-    const b = (parsed.body && typeof parsed.body === 'object' ? parsed.body : {}) as { feedUrl?: unknown; decision?: unknown };
+    const b = (parsed.body && typeof parsed.body === 'object' ? parsed.body : {}) as {
+      feedUrl?: unknown; decision?: unknown; addSite?: unknown; removeSite?: unknown; wholeHost?: unknown;
+    };
+    if (b.addSite !== undefined || b.removeSite !== undefined) {
+      const parsedSite = parseAllowedSite(b.addSite ?? b.removeSite);
+      if ('error' in parsedSite) return NextResponse.json({ error: parsedSite.error }, { status: 400 });
+      const { site } = parsedSite;
+      if (b.addSite === undefined) await removeAllowedSite(site);
+      else if (!site.path && b.wholeHost !== true) {
+        return NextResponse.json({ error: 'That entry has no path, so it lets in every playlist on the site. Add a path.' }, { status: 409 });
+      } else if (!(await addAllowedSite(site, auth.pubkey))) {
+        return NextResponse.json({ error: `The list is full (${ALLOWED_SITES_MAX}). Remove a site first.` }, { status: 409 });
+      }
+      dropPublicCollection();
+      return NextResponse.json(await answer(), { headers: NO_STORE });
+    }
     const decision = b.decision === 'yes' || b.decision === 'no' ? b.decision : b.decision === null ? null : undefined;
     if (typeof b.feedUrl !== 'string' || b.feedUrl.length > 2048 || decision === undefined) {
       return NextResponse.json({ error: 'invalid word' }, { status: 400 });
     }
     const find = (await collectAdminList()).finds.find((f) => f.feedUrl === b.feedUrl);
-    if (!find) return NextResponse.json({ error: 'That feed is not on the found list now.' }, { status: 404 });
+    if (!find) return NextResponse.json({ error: 'That feed is not on the found list now. Press LOAD AGAIN.' }, { status: 404 });
     await setCollectDecision({ feedUrl: find.feedUrl, source: find.source, title: find.title, foundAt: find.foundAt, feedGuid: find.feedGuid }, decision, auth.pubkey);
+    dropPublicCollection();
     return NextResponse.json(await answer(), { headers: NO_STORE });
-  }, 'could not save the word');
+  }, 'could not save the choice');
 }

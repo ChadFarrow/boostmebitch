@@ -11,7 +11,7 @@ import { COMMUNITY_PLAYLISTS_ON } from '@/lib/curated-playlists';
 import { adminPubkeys } from '@/lib/community/auth';
 import { CLIPS_ON } from '@/lib/clips-flag';
 import { NOSTR_PLAYLISTS_ON } from '@/lib/nostr-playlists-flag';
-import { collectSwitches, foundTabOn } from '@/lib/community/collect-rules';
+import { anyCollectOn, collectSwitches, foundTabOn } from '@/lib/community/collect-rules';
 import { IS_BETA } from '@/lib/beta';
 import { adminSections, type AdminSection } from '@/lib/admin-sections';
 
@@ -28,3 +28,6 @@ export function adminSectionsHere(): AdminSection[] {
     clips: CLIPS_ON,
   });
 }
+
+/** A source of the playlist search is on: the dashboard then reads the found playlists beside the rest. */
+export const adminCollecting = () => anyCollectOn(collectSwitches(process.env));

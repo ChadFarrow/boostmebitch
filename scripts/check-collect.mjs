@@ -16,6 +16,7 @@ import { readFileSync } from 'node:fs';
 import {
   COLLECT_APP_LISTS, COLLECT_CAPS, COLLECT_DECISIONS_SCHEMA, anyCollectOn, foundTabOn, effectiveDecision, capCandidates, collectOrder, collectState, collectSwitches,
   plainTitle, saneCreatedAt, saneTime,
+  COLLECT_SITES_SCHEMA, allowedSiteFor, allowedSiteText, parseAllowedSite, sharedHost, siteLabel, urlOnSite,
   collectableUrl, contestedGuids, isOwnFeedUrl, podpingCandidates, pointerSourceApp,
 } from '../lib/community/collect-rules.ts';
 import { classifyPlaylist, newestVersions, playlistDeleted, pointerTrust } from '../lib/playlist-pointer.ts';
@@ -30,10 +31,19 @@ const eq = (msg, got, want) => (JSON.stringify(got) === JSON.stringify(want) ? o
 
 const F = 'https://example.com/playlist.xml';
 const good = { status: 200, facts: { keys: ['k'], guid: 'g-1', medium: 'musicL' } };
-const st = (over) => collectState({ source: 'list', answer: good, storeUrlForGuid: null, feedUrl: F, decision: null, ...over });
+const st = (over) => collectState({ source: 'list', answer: good, storeUrlForGuid: null, feedUrl: F, decision: null, allowed: false, ...over });
 
 console.log('collectState: an app list or a podping find, by its feed');
-eq('a musicL feed with a GUID shows', st({}), 'show');
+// Chad, 2026-12-18: every found playlist waits for his yes unless its site is allowed. Until
+// then a list or pointer find showed at once, and these vectors said so.
+eq('a musicL feed with a GUID waits for a yes', st({}), 'pending');
+eq('a yes shows it', st({ decision: 'yes' }), 'show');
+eq('an allowed site shows it with no yes', st({ allowed: true }), 'show');
+eq('a no wins over an allowed site', st({ allowed: true, decision: 'no' }), 'declined');
+eq('an allowed site does not settle a GUID contest', st({ allowed: true, contested: true }), 'contested');
+eq('an allowed site passes no check: a podcast, a 410, no answer, a stored GUID, a failed lookup',
+  [{ answer: { status: 200, facts: { keys: [], guid: 'g', medium: 'podcast' } } }, { answer: { status: 410, facts: null } }, { answer: null }, { storeUrlForGuid: 'https://x.example/f.xml' }, { storeLookupFailed: true }]
+    .map((o) => st({ allowed: true, ...o })), ['refused', 'gone', 'unreadable', 'refused', 'unreadable']);
 eq('no answer is unreadable', st({ answer: null }), 'unreadable');
 eq('410 is gone', st({ answer: { status: 410, facts: null } }), 'gone');
 eq('404 is unreadable, never gone', st({ answer: { status: 404, facts: null } }), 'unreadable');
@@ -45,7 +55,7 @@ eq('no GUID is refused', st({ answer: { status: 200, facts: { keys: [], guid: nu
 eq('an admin no hides a good feed', st({ decision: 'no' }), 'declined');
 eq('an admin no hides a gone feed too', st({ decision: 'no', answer: { status: 410, facts: null } }), 'declined');
 eq('a GUID the store holds under another feed is refused', st({ storeUrlForGuid: 'https://www.boostmebuddy.com/feeds/playlists/x.xml' }), 'refused');
-eq('a GUID the store holds under this same feed shows', st({ storeUrlForGuid: F }), 'show');
+eq('a GUID the store holds under this same feed is no claim against it', st({ decision: 'yes', storeUrlForGuid: F }), 'show');
 eq('a store that could not be asked is unreadable, never a pass', st({ storeLookupFailed: true }), 'unreadable');
 eq('a failed store lookup does not undo a no', st({ storeLookupFailed: true, decision: 'no' }), 'declined');
 
@@ -82,12 +92,54 @@ eq('an unreadable podping find is not pending', st({ source: 'podping', answer: 
 
 console.log('collectState: a pointer, by the trust rule');
 const pt = (pointerTrust, over = {}) => st({ source: 'pointer', answer: null, pointerTrust, ...over });
-eq('trusted shows, with no wait', pt('trusted'), 'show');
+eq('trusted waits for a yes too', pt('trusted'), 'pending');
+eq('trusted on an allowed site shows', pt('trusted', { allowed: true }), 'show');
+eq('an allowed site does not trust a refused pointer', pt('refused', { allowed: true }), 'refused');
 eq('refused is refused', pt('refused'), 'refused');
 eq('unreadable is unreadable', pt('unreadable'), 'unreadable');
 eq('deleted is gone', pt('deleted'), 'gone');
 eq('no verdict is unreadable', pt(undefined), 'unreadable');
 eq('an admin no hides a trusted pointer', pt('trusted', { decision: 'no' }), 'declined');
+
+console.log('allowed sites: what Chad types');
+const site = (raw) => { const r = parseAllowedSite(raw); return 'site' in r ? allowedSiteText(r.site) : null; };
+eq('a host, with or without https and the last slash', ['Example.com', 'https://example.com', 'example.com/', ' https://EXAMPLE.com/// '].map(site), Array(4).fill('example.com/'));
+eq('a path keeps its case and loses its last slash', [site('raw.githubusercontent.com/ChadFarrow/'), site('https://raw.githubusercontent.com/ChadFarrow')], Array(2).fill('raw.githubusercontent.com/ChadFarrow/'));
+eq('dots in a path are resolved before it is saved', site('example.com/a/../b/'), 'example.com/b/');
+eq('what its own text says is the same entry', site(site('example.com/a/b')), 'example.com/a/b/');
+eq('not an entry: empty, not text, http, ftp, a wildcard, a port, a user, a query, a hash, an IP address, one label, a space, a non-ASCII letter, javascript:',
+  ['', null, 'http://example.com', 'ftp://example.com', '*.example.com', 'example.com:8443', 'a@example.com', 'example.com/?a=1', 'example.com/#a', '127.0.0.1', '[::1]', 'localhost', 'exa mple.com', 'ex\u0430mple.com', 'javascript:alert(1)'].map(site), Array(15).fill(null));
+eq('not an entry: a path that a server may read another way', ['example.com/a%2fb', 'example.com/a%5Cb', 'example.com/a//b', 'example.com/a%252fb', 'example.com/..%2Fb', 'example.com/a..b'].map(site), Array(6).fill(null));
+
+console.log('allowed sites: which address is on one');
+const S = (raw) => parseAllowedSite(raw).site;
+const on = (url, raw) => urlOnSite(url, S(raw));
+eq('the host exactly: no subdomain, no parent, no look-alike, no trailing dot',
+  ['https://example.com/f.xml', 'https://EXAMPLE.com/f.xml', 'https://www.example.com/f.xml', 'https://example.com.evil.org/f.xml', 'https://evilexample.com/f.xml', 'https://example.com./f.xml', 'https://evil.org/example.com/f.xml'].map((u) => on(u, 'example.com')),
+  [true, true, false, false, false, false, false]);
+eq('a parent host does not let a subdomain in, nor the reverse', [on('https://a.example.com/f', 'example.com'), on('https://example.com/f', 'a.example.com')], [false, false]);
+eq('https on its own port, with no user name', ['http://example.com/f', 'https://example.com:8443/f', 'https://example.com:443/f', 'https://u@example.com/f', 'https://example.com@evil.org/f'].map((u) => on(u, 'example.com')), [false, false, true, false, false]);
+const GH = 'raw.githubusercontent.com/ChadFarrow/';
+const gh = (path) => on(`https://raw.githubusercontent.com${path}`, GH);
+eq('a path by whole segments', ['/ChadFarrow/x/f.xml', '/ChadFarrow', '/ChadFarrow/', '/ChadFarrow2/f.xml', '/ChadFarrow-evil/f.xml', '/Chad/f.xml', '/evil/ChadFarrow/f.xml', '/chadfarrow/f.xml'].map(gh), [true, true, true, false, false, false, false, false]);
+eq('a path cannot climb out', ['/ChadFarrow/../evil/f.xml', '/ChadFarrow/%2e%2e/evil/f.xml', '/ChadFarrow/..%2Fevil/f.xml', '/ChadFarrow%2F..%2Fevil/f.xml', '/ChadFarrow/..%5Cevil/f.xml', '/ChadFarrow/..%252Fevil/f.xml', '/ChadFarrow/..;/evil/f.xml'].map(gh), Array(7).fill(false));
+eq('a query cannot name a path', gh('/evil/f.xml?/ChadFarrow/'), false);
+eq('no address is on no site', [urlOnSite(null, S('example.com')), urlOnSite('junk', S('example.com'))], [false, false]);
+
+console.log('allowed sites: the first address AND the last one');
+const sites = [S('example.com'), S(GH)];
+const by = (a, b) => { const r = allowedSiteFor(a, b, sites); return r && allowedSiteText(r); };
+eq('no redirect', by('https://example.com/f', 'https://example.com/f'), 'example.com/');
+eq('a redirect away from the site', by('https://example.com/f', 'https://evil.org/f'), null);
+eq('a redirect into the site', by('https://evil.org/f', 'https://example.com/f'), null);
+eq('a redirect from one allowed site to another', by('https://example.com/f', 'https://raw.githubusercontent.com/ChadFarrow/r/f'), 'example.com/');
+eq('a redirect on a shared host to another person', by('https://raw.githubusercontent.com/ChadFarrow/r/f', 'https://raw.githubusercontent.com/evil/r/f'), null);
+eq('a feed that was not read', by('https://example.com/f', null), null);
+eq('an empty list allows nothing', allowedSiteFor('https://example.com/f', 'https://example.com/f', []), null);
+
+console.log('siteLabel: the address a listener sees');
+eq('a host, and on a shared host its first folder', ['https://lists.example.com/a/b.xml', 'https://raw.githubusercontent.com/ChadFarrow/r/f.xml', 'https://raw.githubusercontent.com/f.xml', 'junk'].map(siteLabel), ['lists.example.com', 'raw.githubusercontent.com/ChadFarrow', 'raw.githubusercontent.com', '']);
+eq('the shared hosts Chad named, and not a site of one person', ['raw.githubusercontent.com', 'github.io', 'example.com'].map(sharedHost), [true, true, false]);
 
 console.log('capCandidates: before any read');
 const c = (feedUrl, extra = {}) => ({ feedUrl, source: 'list', sourceApp: 'a', foundAt: '2026-12-16T00:00:00.000Z', title: null, ...extra });
@@ -98,6 +150,10 @@ eq('http, junk and long URLs are dropped', capKept([c('http://a.example/f'), c('
 eq('a repeated URL is read once', capKept([c('https://a.example/1'), c('https://a.example/1')], caps, none).length, 1);
 eq('an excluded URL is dropped', capKept([c('https://a.example/1'), c('https://b.example/2')], caps, (u) => u.includes('a.example')).map((x) => x.feedUrl), ['https://b.example/2']);
 eq('at most perHost per host, case-blind', capKept([c('https://A.example/1'), c('https://a.example/2'), c('https://a.example/3'), c('https://b.example/1')], caps, none).map((x) => x.feedUrl), ['https://A.example/1', 'https://a.example/2', 'https://b.example/1']);
+eq('an allowed site has no host or signer cap, and the total still holds',
+  [capKept([1, 2, 3, 4].map((n) => c(`https://a.example/${n}`)), caps, none, (u) => u.startsWith('https://a.example/')).length,
+    capKept([1, 2, 3, 4].map((n) => c(`https://a.example/${n}`, { source: 'pointer', pubkey: 'x' })), caps, none, () => true).length,
+    capKept([1, 2, 3, 4, 5, 6, 7].map((n) => c(`https://a.example/${n}`)), caps, none, () => true).length], [4, 4, 5]);
 eq('at most total in all', capKept(['a', 'b', 'c', 'd', 'e', 'f', 'g'].map((h) => c(`https://${h}.example/f`)), caps, none).length, 5);
 const k = (feedUrl, pubkey) => c(feedUrl, { source: 'pointer', pubkey });
 eq('at most perKey per signer', capKept([k('https://a.example/1', 'x'), k('https://b.example/1', 'x'), k('https://c.example/1', 'x'), k('https://d.example/1', 'y')], caps, none).map((x) => x.feedUrl), ['https://a.example/1', 'https://b.example/1', 'https://d.example/1']);
@@ -115,6 +171,8 @@ console.log('collectOrder and COLLECT_CAPS: a flood cannot evict what an admin s
   const lists = [c('https://app.example/l.xml')];
   const newPodpings = Array.from({ length: 5 }, (_, i) => c(`https://pp${i}.example/f.xml`, { source: 'podping' }));
   const order = collectOrder({ approved, lists, pointers: flood, podpings: newPodpings });
+  eq('a find on an allowed site comes after the yeses and before the rest',
+    collectOrder({ approved, lists, pointers: flood, podpings: newPodpings }, (u) => u === 'https://pp3.example/f.xml').slice(0, 3).map((x) => x.feedUrl), ['https://yes.example/a.xml', 'https://pp3.example/f.xml', 'https://app.example/l.xml']);
   eq('the order is approved, lists, pointers, podpings', [order[0].feedUrl, order[1].feedUrl, order[2].source, order.at(-1).source], ['https://yes.example/a.xml', 'https://app.example/l.xml', 'pointer', 'podping']);
   const { kept, capped } = capCandidates(order, COLLECT_CAPS, none);
   eq('300 pointers from 300 keys keep the approved find, the list and every new podping find',
@@ -218,6 +276,9 @@ console.log('the table text');
   const sql = readFileSync(new URL('./community-schema.sql', import.meta.url), 'utf8');
   if (norm(sql).includes(norm(COLLECT_DECISIONS_SCHEMA))) ok('COLLECT_DECISIONS_SCHEMA and scripts/community-schema.sql are the same text');
   else fail('scripts/community-schema.sql does not carry COLLECT_DECISIONS_SCHEMA word for word');
+  if (norm(sql).includes(norm(COLLECT_SITES_SCHEMA))) ok('COLLECT_SITES_SCHEMA and scripts/community-schema.sql are the same text');
+  else fail('scripts/community-schema.sql does not carry COLLECT_SITES_SCHEMA word for word');
+  ok(`the new table is additive: ${/alter|drop|delete|update|truncate/i.test(COLLECT_SITES_SCHEMA) ? fail('COLLECT_SITES_SCHEMA changes something that exists') ?? 'no' : 'yes'}`);
 }
 
 for (const path of ['lib/community/collect-rules.ts', 'lib/playlist-pointer.ts']) {

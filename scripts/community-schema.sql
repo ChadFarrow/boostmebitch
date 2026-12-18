@@ -137,3 +137,14 @@ create index if not exists community_clips_feed_idx
   on community_clips (feed_guid, created_at desc) where deleted_at is null and visibility = 'public';
 create index if not exists community_clips_owner_idx
   on community_clips (owner_pubkey, created_at desc) where deleted_at is null;
+
+-- The allowed sites for found playlists (/admin, Found playlists): a find on one shows with
+-- no yes. Additive: no other table or column changes. The first entry that Chad adds makes
+-- it (COLLECT_SITES_SCHEMA in lib/community/collect-rules.ts, the same text).
+create table if not exists playlist_collect_sites (
+  host text not null check (char_length(host) between 1 and 253),
+  path text not null default '' check (char_length(path) <= 512),
+  added_by text not null,
+  added_at timestamptz not null default now(),
+  primary key (host, path)
+);
