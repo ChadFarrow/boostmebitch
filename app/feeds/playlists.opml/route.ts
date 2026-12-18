@@ -5,7 +5,7 @@ import { communityStoreConfigured, listPlaylistFeedRows } from '@/lib/community/
 import { authUrl } from '@/lib/community/http';
 import { withErrorHandling } from '@/lib/api-handler';
 import { COMMUNITY_OPML_HEADERS } from '@/lib/community/feed-cdn';
-import { buildPlaylistsOpml } from '@/lib/opml';
+import { buildPlaylistsOpml, OPML_DOCS_PATH } from '@/lib/opml';
 import { BRANDS } from '@/lib/brand';
 
 export const runtime = 'nodejs';
@@ -41,7 +41,7 @@ export async function GET(req: Request) {
     const { xml } = buildPlaylistsOpml(
       rows.map((p) => ({ feedUrl: communityFeedUrl(p.id), title: p.title, guid: p.podcastGuid })),
       // Always Buddy, the brand of the feed address, as each feed's <generator> is.
-      { siteName: BRANDS.buddy.displayName, created: new Date() },
+      { siteName: BRANDS.buddy.displayName, created: new Date(), docs: `${COMMUNITY_FEED_ORIGIN}${OPML_DOCS_PATH}` },
     );
     // The CDN keeps the 200 under the feeds' tag, so the drop that every create, SAVE and
     // delete runs (lib/community/feed-cdn.ts) removes this list too.
