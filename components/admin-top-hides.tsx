@@ -236,12 +236,12 @@ function TopList({ title, testid, rows, what, where, empty, saving, off, onToggl
                 disabled={off}
                 onToggle={() => onToggle(r.key, !r.hidden)}
               />
-              <span className="min-w-0 break-words py-0.5">
+              <span className="min-w-0 break-words">
                 <a
                   href={`https://podcastindex.org/podcast/${r.id}`}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-block underline decoration-muted underline-offset-2 hover:text-bone"
+                  className="inline-flex min-h-[24px] items-center underline decoration-muted underline-offset-2 hover:text-bone"
                 >
                   {r.title || `Feed ${r.id}`}
                 </a>
