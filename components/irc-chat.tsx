@@ -13,8 +13,12 @@
  * holds the session, on this device (`storage.ircHold`, per channel, with the
  * hold token): a refresh, a lock or a closed app is a drop (Chad, 2026-11-22
  * and 2026-11-24), so the next page on that show resumes the held session,
- * with the same nick and the lines said while it was away. IRC has no
- * history: a listener sees what is said after they join.
+ * with the same nick and the lines said while it was away.
+ *
+ * THE CHAT SHOWS BEFORE JOIN (Chad, 2026-12-17: "can we just show the chat?").
+ * `lib/irc/watch.ts` reads it from the gateway with no IRC connection, so
+ * nobody joins to read; JOIN is only for writing. A gateway with no reader
+ * leaves the list empty until JOIN, because IRC itself has no history.
  *
  * ONE IRC CONNECTION, NEVER REGISTERED TWICE BY ITSELF. Each is a slot in
  * ZeroNode's limit of 3 per address at the gateway. A drop or a refresh
@@ -26,6 +30,7 @@
  */
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { openIrcSession, IRC_GATEWAY_URL, type IrcHold, type IrcSession } from '@/lib/irc/client';
+import { openIrcWatch, type IrcMessage, type IrcWatch } from '@/lib/irc/watch';
 import { isValidNick, nickColor, MAX_NICK_LENGTH, MIN_NICK_LENGTH, MAX_SAVED_ROWS, type IrcEvent, type IrcSavedRow } from '@/lib/irc/protocol';
 import { looksLikeSecretKey, textHoldsSecret } from '@/lib/nostr/npub-input';
 import { storage } from '@/lib/storage';
@@ -43,7 +48,7 @@ const MAX_ROWS = 2000;
 /** The composer's limit, as `<LiveChat>`'s. Longer text is cut into several lines anyway. */
 const CHAT_MAX = 500;
 
-const PRIVACY = 'IRC is public: the channel can keep a log of what you write, and ZeroNode sees your IP address.';
+const PRIVACY = 'IRC is public: the channel can keep a log of what you write. When you join, ZeroNode sees your IP address.';
 const SECRET = 'That looks like a Nostr secret key (nsec). It was not sent.';
 const WALLET = 'That looks like a wallet connection string. It was not sent.';
 const BAD_NICK = `Use ${MIN_NICK_LENGTH} to ${MAX_NICK_LENGTH} letters, digits, _ or -, and start with a letter.`;
@@ -69,7 +74,15 @@ type Phase = 'idle' | 'connecting' | 'joined' | 'kicked' | 'closed';
 /** `notice` is the panel's own line (joined, kicked); it has no nick. */
 interface Row extends IrcSavedRow {
   id: number;
+  /** Read before JOIN (`lib/irc/watch.ts`), not through the listener's own session. */
+  watched?: boolean;
 }
+
+/**
+ * How far apart the two clocks may put one line: a session's row has this
+ * device's time, a watched one the server's.
+ */
+const SAME_LINE_S = 120;
 
 /**
  * One row, MEMOIZED: a row object never changes once added, so a new line
@@ -123,7 +136,17 @@ export function IrcChat({ channel, onJoined }: { channel: string; onJoined?: () 
   /** The hold service holds the session while its socket is away (docs/irc.md): after a drop, or after a refresh. */
   const [away, setAway] = useState<null | 'lost' | 'refresh'>(null);
 
+  /** The gateway copies the channel here, with nobody joined (`lib/irc/watch.ts`). */
+  const [reading, setReading] = useState(false);
+  /** It did, and the gateway went away: the rows on screen are not live now. */
+  const [readingLost, setReadingLost] = useState(false);
+
   const sessionRef = useRef<IrcSession | null>(null);
+  const watchRef = useRef<IrcWatch | null>(null);
+  /** Lines the readers showed; one set for all of them, as one list shows them all. */
+  const seenRef = useRef(new Set<string>());
+  /** Session rows that a watched copy already matched; see `onWatched`. */
+  const matchedRef = useRef(new Set<number>());
   const nextId = useRef(0);
   const scrollRef = useRef<HTMLDivElement>(null);
   const nearBottomRef = useRef(true);
@@ -185,7 +208,7 @@ export function IrcChat({ channel, onJoined }: { channel: string; onJoined?: () 
     if (!h || (p !== 'joined' && p !== 'kicked')) return;
     storage.ircHold.set({
       channel, nick: nickRef.current, token: h.token, holdS: h.holdS, seq: h.seq, at: Date.now(), phase: p,
-      rows: rowsRef.current.slice(-MAX_SAVED_ROWS).map(({ id: _id, ...r }) => r),
+      rows: rowsRef.current.slice(-MAX_SAVED_ROWS).map(({ id: _id, watched: _watched, ...r }) => r),
     });
   }, [channel]);
 
@@ -198,7 +221,12 @@ export function IrcChat({ channel, onJoined }: { channel: string; onJoined?: () 
         setNickDraft(e.nick);
         nickRef.current = e.nick;
         storage.ircNick.set(npubRef.current, e.nick);
-        notice(`You joined ${e.channel}. IRC keeps no history, so messages show from here on.`);
+        // The session hears the channel from here on; two readers would show
+        // each line twice.
+        watchRef.current?.close();
+        notice(rowsRef.current.some((r) => r.watched)
+          ? `You joined ${e.channel}.`
+          : `You joined ${e.channel}. IRC keeps no history, so messages show from here on.`);
         onJoinedRef.current?.();
         break;
       case 'message':
@@ -315,6 +343,37 @@ export function IrcChat({ channel, onJoined }: { channel: string; onJoined?: () 
     open(saved.nick, { token: saved.token, seq: saved.seq, holdS: saved.holdS });
   }, [channel, open]);
 
+  const onWatched = useCallback((m: IrcMessage) => {
+    // After a chat that ended, the kept lines start with ones this panel
+    // showed from its own session. Each of those rows hides ONE copy, so a
+    // person who says "lol" again still shows.
+    const own = rowsRef.current.slice(-MAX_SAVED_ROWS).find((r) => !r.watched && r.kind === 'message' && r.from === m.from
+      && r.text === m.text && Math.abs(r.time - m.time) <= SAME_LINE_S && !matchedRef.current.has(r.id));
+    if (own) { matchedRef.current.add(own.id); return; }
+    addRows([{ kind: 'message', from: m.from, text: m.text, action: m.action, time: m.time, watched: true }]);
+  }, [addRows]);
+
+  // Read the channel whenever the listener is not in it, also while "Joining…"
+  // shows and after a kick. One flag, so a kick, JOIN AGAIN and its refusal
+  // keep ONE reader. AFTER the resume effect above: it sets `phaseRef` at once
+  // for a held session, which hears the channel itself, and the first render's
+  // `phase` is still 'idle' then.
+  const outside = phase !== 'joined';
+  useEffect(() => {
+    if (!outside || phaseRef.current === 'joined') return;
+    const w = openIrcWatch({
+      url: IRC_GATEWAY_URL, channel, onMessage: onWatched, seen: seenRef.current,
+      onReading: (on) => { setReading(on); setReadingLost(!on); },
+    });
+    watchRef.current = w;
+    return () => {
+      w.close();
+      if (watchRef.current === w) watchRef.current = null;
+      setReading(false);
+      setReadingLost(false);
+    };
+  }, [outside, channel, onWatched]);
+
   // Saved as soon as the chat is joined or back, not only when the page
   // hides: an app the system ends with no hide event still leaves its token,
   // so the next page resumes instead of meeting its own nick as "in use".
@@ -356,11 +415,13 @@ export function IrcChat({ channel, onJoined }: { channel: string; onJoined?: () 
   // effect, before the browser draws the new rows: in a passive one a frame
   // came first, its scroll event measured the bottom past all the new rows,
   // and after a burst (a resume, or a full list dropping its first rows) the
-  // list stopped following (`e2e:irc --perf`).
+  // list stopped following (`e2e:irc --perf`). Also when a line under the list
+  // comes or goes (an error, "Reconnecting…", the nick box): the list gets
+  // shorter then, and the newest row would slide out of view.
   useLayoutEffect(() => {
     const el = scrollRef.current;
     if (el && nearBottomRef.current) el.scrollTop = el.scrollHeight;
-  }, [rows]);
+  }, [rows, phase, err, away, readingLost, nickTaken, slowJoin]);
   const onScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
@@ -383,7 +444,7 @@ export function IrcChat({ channel, onJoined }: { channel: string; onJoined?: () 
     // A frame from sm: up, so the panel reads as a chat window beside the cover
     // (Chad, 2026-11-21); none on a phone, where it is the screen's lower half,
     // as <LiveChat> is.
-    <div className="flex flex-col h-full min-h-0 sm:border sm:border-bone/10 sm:rounded sm:p-3" data-irc-chat data-irc-phase={phase}>
+    <div className="flex flex-col h-full min-h-0 sm:border sm:border-bone/10 sm:rounded sm:p-3" data-irc-chat data-irc-phase={phase} data-irc-reading={reading || undefined}>
       <p className="text-[11px] uppercase tracking-widest text-muted mb-2 flex-shrink-0">
         IRC chat · <span className="normal-case tracking-normal text-bone/60">{channel}</span>
       </p>
@@ -405,11 +466,13 @@ export function IrcChat({ channel, onJoined }: { channel: string; onJoined?: () 
         className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain [&>*+*]:mt-3 pr-1"
       >
         {rows.length === 0 && (
-          // IRC keeps no history, so before JOIN there is nothing to show; say
-          // what this is instead of an empty box.
+          // Nothing said lately, or a gateway with no reader: say what this is
+          // instead of an empty box.
           <div data-irc-empty className="h-full flex items-center justify-center text-center px-4">
             <p className="text-xs text-muted max-w-xs">
-              Live chat in {channel} on ZeroNode. Pick a nick below to join; messages show from the moment you join.
+              {reading
+                ? `Live chat in ${channel} on ZeroNode. It is quiet right now; new messages show here. Pick a nick below to write.`
+                : `Live chat in ${channel} on ZeroNode. Pick a nick below to join; messages show from the moment you join.`}
             </p>
           </div>
         )}
@@ -417,6 +480,9 @@ export function IrcChat({ channel, onJoined }: { channel: string; onJoined?: () 
       </div>
 
       <div className="flex-shrink-0 pt-3 mt-2 border-t border-bone/10 flex flex-col gap-1.5">
+        {readingLost && (
+          <p data-irc-reading-lost role="status" className="text-[11px] text-bolt">Connection lost. Reconnecting…</p>
+        )}
         {askNick ? (
           <>
           <form
@@ -430,7 +496,7 @@ export function IrcChat({ channel, onJoined }: { channel: string; onJoined?: () 
               className="input flex-1 min-w-0"
               value={nickDraft}
               onChange={(e) => setNickDraft(e.target.value)}
-              placeholder="Your nick"
+              placeholder={reading ? 'Pick a nick to write' : 'Your nick'}
               maxLength={MAX_NICK_LENGTH}
               autoComplete="nickname"
               autoCapitalize="off"

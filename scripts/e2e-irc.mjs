@@ -17,6 +17,7 @@
 // Usage: npm run e2e:irc                                   (Node half)
 //        NEXT_PUBLIC_IRC_GATEWAY_URL=ws://127.0.0.1:6790/ npx next dev -p 3047
 //        npm run e2e:irc -- --browser [http://127.0.0.1:3047]
+//        … --part read|chat  one part of the browser half, no Node half
 //        … --shots <dir>   also saves PNGs of the phone pager on Chad's screen
 import { register } from 'node:module';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -25,6 +26,7 @@ import { createIrcFake } from './irc-fake-server.mjs';
 
 register('./e2e-resolve-hook.mjs', import.meta.url);
 const { openIrcSession } = await import('../lib/irc/client.ts');
+const { openIrcWatch } = await import('../lib/irc/watch.ts');
 
 const c = checker();
 
@@ -425,9 +427,70 @@ const OTHER_GUID = 'd5e73072-64a2-56a3-9dcd-4a00bfe561d5';
 const MMO_GUID = '31740861-81e8-5dda-8801-a2abb2634271';
 const MMO_TITLE = 'MMO Live Every Tuesday Night @ 5pm';
 const NSEC = `nsec1${'q'.repeat(58)}`;
-const PRIVACY = 'IRC is public: the channel can keep a log of what you write, and ZeroNode sees your IP address.';
+const PRIVACY = 'IRC is public: the channel can keep a log of what you write. When you join, ZeroNode sees your IP address.';
 const HISTORY = 'You joined #candr. IRC keeps no history, so messages show from here on.';
 const SECRET = 'That looks like a Nostr secret key (nsec). It was not sent.';
+
+// ── 1c. Reading before JOIN ─────────────────────────────────────────────────
+// docs/irc.md, "Reading before JOIN". What must hold: a reader is NEVER an IRC
+// session (no NICK, no slot of ZeroNode's 3 per address), a reconnect shows no
+// line twice, and today's irc-hold, which has no reader, leaves no loop.
+async function watchHalf() {
+  console.log('Node: reading the channel before JOIN');
+  const QUICK = { delaysMs: [40, 80, 80] };
+  const watch = (fake, extra = {}) => {
+    const got = [];
+    const on = [];
+    const w = openIrcWatch({ ...QUICK, ...extra, url: fake.url, channel: '#candr', onMessage: (m) => got.push(m), onReading: (v) => on.push(v) });
+    return { w, got, on, texts: () => got.map((m) => m.text) };
+  };
+  const fake = await createIrcFake({ watch: true, hold: 300 });
+  try {
+    for (let i = 0; i < 60; i++) fake.say('dude', '#candr', `old ${i}`);
+    const a = watch(fake);
+    c.ok('a reader gets the kept lines, oldest first', await until(() => a.got.length === 50) && a.got[0].text === 'old 10' && a.got[49].text === 'old 59', JSON.stringify(a.texts().slice(0, 3)));
+    fake.say('dude', '#other', 'elsewhere');
+    fake.say('dude', '#candr', '\x01ACTION waves\x01');
+    fake.say('dude', '#candr', 'live <b>one</b>');
+    c.ok('…then live ones, as text, from its channel only', await until(() => a.got.length === 52) && a.got[50].action && a.got[51].text === 'live <b>one</b>' && a.got.every((m) => !m.self), JSON.stringify(a.got.slice(50)));
+    c.equal('it is no IRC session: nothing but HOLD WATCH was sent', [fake.received.length, fake.sessionsCreated, fake.connections, fake.watches], [0, 0, 0, 1]);
+
+    fake.dropWatchers(false);
+    await until(() => fake.watches === 2 && a.on.at(-1) === true);
+    fake.say('dude', '#candr', 'after the drop');
+    c.ok('a drop reconnects, and no line shows twice', await until(() => a.texts().includes('after the drop')) && a.got.length === 53, String(a.got.length));
+    c.equal('…and it said so: reading, not, reading', a.on, [true, false, true]);
+    fake.dropWatchers(true);
+    c.ok('an outage said with HOLD GONE is tried again', await until(() => fake.watches === 3 && a.on.at(-1) === true));
+    a.w.wake();
+    await wait(150);
+    c.equal('wake() leaves a socket alone that spoke just now', fake.watches, 3);
+    a.w.close();
+    c.ok('close() ends the socket', await until(() => fake.watching === 0));
+    await wait(300);
+    c.equal('…for good', fake.watches, 3);
+
+    const b = watch(fake, { freshMs: 0 });
+    await until(() => b.on.at(-1) === true);
+    b.w.wake();
+    c.ok('wake() opens a quiet socket again', await until(() => fake.watches === 5 && fake.watching === 1));
+    await wait(100);
+    c.equal('…and still shows each line once', new Set(b.texts()).size, b.got.length);
+    b.w.close();
+  } finally {
+    await fake.close();
+  }
+  const old = await createIrcFake({ hold: 300 });
+  try {
+    const o = watch(old);
+    await until(() => old.watches === 1);
+    await wait(500);
+    c.equal('today\'s irc-hold refuses it once: no loop, no session', [old.watches, o.on.length, old.sessionsCreated], [1, 0, 0]);
+    o.w.close();
+  } finally {
+    await old.close();
+  }
+}
 
 function silentWav(seconds) {
   const rate = 8000;
@@ -638,6 +701,115 @@ async function browserHalf(APP) {
     })())`).then(JSON.parse);
     const artOk = (a) => !!a.cover && a.cover[0] >= 0 && a.cover[1] >= 0 && a.cover[2] >= 300 && a.barTop != null && a.cover[3] <= a.barTop;
     const rows = () => js(`document.querySelectorAll('[data-irc-list] [data-irc-row]').length`);
+
+    // Reading before JOIN (docs/irc.md), on the same port with a reader. First,
+    // and alone with `--part read`; every later section has a gateway with no
+    // reader, so it also proves that today's irc-hold leaves the panel as it was.
+    const readSection = async () => {
+      const si = process.argv.indexOf('--shots');
+      const SHOTS = si !== -1 ? process.argv[si + 1] : null;
+      if (SHOTS) mkdirSync(SHOTS, { recursive: true });
+      const chatHas = (s, ms = 5000) => until(`(${q('[data-irc-chat]')}?.innerText ?? '').includes(${JSON.stringify(s)})`, ms);
+      console.log('\nBrowser: the chat before JOIN');
+      await fake.close();
+      fake = await createIrcFake({ port: GATEWAY_PORT, watch: true });
+      for (let i = 1; i <= 30; i++) fake.say('dude', '#candr', `said before ${i}`);
+      fake.say('mallory', '#candr', '<img src=x onerror="window.__xss=1"> https://example.com/a javascript:alert(1)');
+      const openIdle = async () => {
+        await js(`localStorage.removeItem('bmb:irc_hold:#candr')`);
+        await send('Page.navigate', { url: `${APP}/live` });
+        await until(`location.pathname === '/live' && document.body.innerText.includes('E2E Chad Show')`, 30000);
+        await playCard('E2E Chad Show');
+        await openPlayer('E2E Chad Show live now');
+        await until(`!!${q('[data-irc-chat]')}`, 8000);
+      };
+      const shoot = async (name) => {
+        if (!SHOTS) return;
+        const shot = await send('Page.captureScreenshot', { format: 'png' });
+        writeFileSync(`${SHOTS}/${name}.png`, Buffer.from(shot.result.data, 'base64'));
+      };
+      const count = (s) => js(`[...document.querySelectorAll('[data-irc-row]')].filter((r) => r.innerText.includes(${JSON.stringify(s)})).length`);
+      const readOnly = async (where) => {
+        c.ok(`${where}: the messages show with nobody joined`, await chatHas('said before 30', 8000) && await js(`!!${q('[data-irc-join]')} && !${q('[data-irc-input]')}`));
+        c.equal('…no IRC session was opened', [fake.sessionsCreated, fake.received.length], [0, 0]);
+        const at = await js(`JSON.stringify((() => { const el = ${q('[data-irc-list]')}; const b = ${q('[data-irc-join]')}.getBoundingClientRect(); const de = document.documentElement;
+          return { end: el.scrollHeight - el.scrollTop - el.clientHeight < 80, list: Math.round(el.getBoundingClientRect().height), join: b.width >= 24 && b.height >= 24 && b.bottom <= innerHeight, over: de.scrollWidth - de.clientWidth }; })())`).then(JSON.parse);
+        c.ok('…the newest line in view, JOIN on screen, no sideways overflow', at.end && at.join && at.over === 0 && at.list >= 200, JSON.stringify(at));
+      };
+      await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      await openIdle();
+      await readOnly('desktop');
+      c.equal('a line with HTML is text: no element, no script, only the https link', await js(`JSON.stringify([!!document.querySelector('[data-irc-list] img'), !!window.__xss, [...document.querySelectorAll('[data-irc-list] a')].map((a) => a.href)])`), JSON.stringify([false, false, ['https://example.com/a']]));
+      await shoot('read-desktop');
+      fake.say('dude', '#candr', 'live while reading');
+      c.ok('a new message shows while reading', await chatHas('live while reading'));
+      await type('[data-irc-nick]', 'readfan');
+      await click('[data-irc-join]');
+      c.ok('JOIN keeps what was read on screen', await until(`!!${q('[data-irc-input]')}`, 8000) && await count('said before 30') === 1);
+      c.ok('…and does not say that there is no history', await chatHas('You joined #candr.') && !(await js(`${q('[data-irc-chat]')}.innerText.includes('keeps no history')`)));
+      c.ok('…the read-only socket is closed', await fakeGot(() => fake.watching === 0));
+      fake.say('dude', '#candr', 'after the join');
+      await chatHas('after the join');
+      await type('[data-irc-input]', 'my own line');
+      await click('[data-irc-send]');
+      await fakeGot((g) => g.some((l) => l.endsWith(':my own line')));
+      c.equal('a line after JOIN shows once', await count('after the join'), 1);
+      fake.dropAll();
+      c.ok('a chat that ended goes back to reading, with JOIN', await until(`!!${q('[data-irc-join]')} && ${q('[data-irc-chat]')}.dataset.ircReading === 'true'`, 8000));
+      fake.say('dude', '#candr', 'after the end');
+      await chatHas('after the end');
+      c.equal('…and no line shows twice, the listener\'s own included',
+        [await count('said before 30'), await count('after the join'), await count('my own line'), await count('after the end')], [1, 1, 1, 1]);
+
+      // A kick, then a refused JOIN AGAIN: the list must not freeze.
+      await click('[data-irc-join]');
+      await until(`!!${q('[data-irc-input]')}`, 8000);
+      fake.kick('readfan', 'spam');
+      await until(`!!${q('[data-irc-rejoin]')}`, 5000);
+      fake.say('dude', '#candr', 'said to the kicked');
+      c.ok('a kicked listener still reads', await chatHas('said to the kicked'));
+      fake.banned.add('readfan');
+      await click('[data-irc-rejoin]');
+      await chatHas('Cannot join channel (+b)');
+      fake.say('dude', '#candr', 'said to the banned');
+      c.ok('…and after a refused JOIN AGAIN too', await chatHas('said to the banned') && await js(`${q('[data-irc-chat]')}.dataset.ircReading === 'true' && !!${q('[data-irc-join]')}`));
+      c.equal('…each line once', [await count('said to the kicked'), await count('said to the banned'), await count('after the end')], [1, 1, 1]);
+      await fake.close();
+      c.ok('a reader that lost the gateway says so', await chatHas('Connection lost. Reconnecting…'));
+      c.ok('…and the newest line stays in view above it', await js(`(() => { const el = ${q('[data-irc-list]')}; return el.scrollHeight - el.scrollTop - el.clientHeight < 2; })()`));
+      fake = await createIrcFake({ port: GATEWAY_PORT, watch: true });
+      c.ok('…and comes back by itself', await until(`!${q('[data-irc-reading-lost]')} && ${q('[data-irc-chat]')}.dataset.ircReading === 'true'`, 15000));
+
+      for (const [w, h] of [[393, 852], [320, 568], [844, 390]]) {
+        await fake.close();
+        fake = await createIrcFake({ port: GATEWAY_PORT, watch: true });
+        for (let i = 1; i <= 30; i++) fake.say('dude', '#candr', `said before ${i}`);
+        await send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 2, mobile: true });
+        await openIdle();
+        if (w > 640) {
+          // A phone turned sideways: the desktop layout, which left the list 0px.
+          const wideOk = await chatHas('said before 30', 8000);
+          await js(`${q('[data-irc-join]')}.scrollIntoView({ block: 'end' })`);
+          const l = await js(`JSON.stringify((() => { const r = ${q('[data-irc-list]')}.getBoundingClientRect(); const de = document.documentElement; return { h: Math.round(r.height), top: Math.round(r.top), bottom: Math.round(r.bottom), over: de.scrollWidth - de.clientWidth }; })())`).then(JSON.parse);
+          c.ok(`${w} x ${h}: the list has room and scrolls into view`, wideOk && l.h >= 100 && l.top >= 0 && l.bottom <= h && l.over === 0, JSON.stringify(l));
+          await shoot('read-landscape');
+          continue;
+        }
+        await pagerTo('chat');
+        if (w === 320) c.ok('320 x 568: the messages show with nobody joined', await chatHas('said before 30', 8000));
+        else await readOnly(`a ${w} x ${h} phone`);
+        await shoot(`read-phone-${w}`);
+      }
+      await send('Emulation.clearDeviceMetricsOverride');
+      await fake.close();
+    };
+    if (PART !== 'chat') {
+      await readSection();
+      if (PART === 'read') return;
+      fake = await createIrcFake({ port: GATEWAY_PORT, taken: ['takenfan'] });
+      fake.banned.add('bannedfan');
+      await js(`for (const k of Object.keys(localStorage)) if (k.startsWith('bmb:irc') || k === 'bmb:live_refresh') localStorage.removeItem(k)`);
+    }
 
     await send('Page.navigate', { url: `${APP}/live` });
     await until(`document.body.innerText.includes('E2E Other Show')`, 30000);
@@ -1368,9 +1540,15 @@ async function browserHalf(APP) {
   }
 }
 
-await nodeHalf();
-await holdHalf();
-await holdLiveHalf();
+const pi = process.argv.indexOf('--part');
+/** `read` or `chat`: that part of the browser half, with no Node half (which needs no port, so run it beside). */
+const PART = pi !== -1 ? process.argv[pi + 1] : null;
+if (!PART) {
+  await nodeHalf();
+  await holdHalf();
+  await holdLiveHalf();
+  await watchHalf();
+}
 const bi = process.argv.indexOf('--browser');
 if (bi !== -1) {
   const next = process.argv[bi + 1];
