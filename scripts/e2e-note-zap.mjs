@@ -46,8 +46,12 @@ import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { localAppUrl } from './local-target.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, verifyEvent } from 'nostr-tools';
 import { bech32 } from '@scure/base';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 
+// The newest "What's new" entry, marked seen, or its dialog (ui-batch) opens
+// over the page and takes the presses. main has none.
+const WHATS_NEW = new URL('../lib/whats-new.ts', import.meta.url);
+const WHATS_NEW_ID = existsSync(WHATS_NEW) ? (/id: '([^']+)'/.exec(readFileSync(WHATS_NEW, 'utf8'))?.[1] ?? '') : '';
 const APP = localAppUrl('http://127.0.0.1:3000');
 await requireApp(APP, `Nothing is serving ${APP}. Start the dev server (see the top of this file).`);
 
@@ -143,6 +147,7 @@ page.on(async (m) => {
   await js(`window.__bmbResolve(${JSON.stringify(rid)}, ${JSON.stringify({ out, err })})`);
 });
 await send('Page.addScriptToEvaluateOnNewDocument', { source: `
+  try { if (${JSON.stringify(WHATS_NEW_ID)}) localStorage.setItem('bmb:whats_new', ${JSON.stringify(WHATS_NEW_ID)}); } catch {}
   (() => {
     const waiting = new Map(); let n = 0;
     window.__bmbResolve = (rid, r) => { const p = waiting.get(rid); waiting.delete(rid); if (!p) return; r.err ? p.reject(new Error(r.err)) : p.resolve(r.out); };

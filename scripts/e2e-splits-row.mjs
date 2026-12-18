@@ -89,7 +89,7 @@ await send('Fetch.enable', { patterns: [{ urlPattern: '*/api/value-splits*', req
 
 // ---- helpers ----------------------------------------------------------------
 const ROW = `document.querySelector('[data-splits-row]')`;
-const BOOST_DIALOG = `[...document.querySelectorAll('[role="dialog"]')].find((d) => d.querySelector('input[inputmode="numeric"], input[type="number"]'))`;
+const BOOST_DIALOG = `[...document.querySelectorAll('[role="dialog"]:not([data-fullscreen-player])')].find((d) => d.querySelector('input[inputmode="numeric"], input[type="number"]'))`;
 const visible = (sel) => `[...document.querySelectorAll(${JSON.stringify(sel)})].find((e) => e.offsetParent !== null)`;
 
 const rowState = () => js(`(() => {
