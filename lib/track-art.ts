@@ -128,7 +128,8 @@ export function splitArtAt(
  *
  * 1. `liveBlockImage` — the record a live Split Kit show is playing now.
  * 2. `splitImage` — the track a `<podcast:valueTimeSplit>` is redirecting to.
- * 3. `chapterImage` — the active chapter's `img`.
+ * 3. `chapterImage` — the chapter picture for this second (`chapterPictureAt`), a
+ *    picture-only chapter's (`"toc": false`) included.
  *
  * The redirect outranks the chapter because it names the song *authoritatively*:
  * the art comes from the artist's own feed via the remote item, whereas a

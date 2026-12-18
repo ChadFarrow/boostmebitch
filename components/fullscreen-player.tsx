@@ -646,6 +646,7 @@ export function FullscreenPlayer({
   onGoLive,
   artOk,
   splitArt,
+  chapterImage,
   splits,
   splitsRead,
   pipAvailable,
@@ -700,6 +701,10 @@ export function FullscreenPlayer({
    *  `lib/track-art.ts`) — this component is
    *  always mounted, so its own hook would double every episode's request. */
   splitArt?: string;
+  /** The chapter picture for this second (`chapterPictureAt`), a picture-only
+   *  chapter's included. Not `activeChapter.img`: `chapters` holds the listed
+   *  ones only. */
+  chapterImage?: string;
   /** The same windows `splitArt` was picked out of, in full — the episode's
    *  tracks, for the Tracks tab. One fetch, two readers, for the reason above. */
   splits: ValueTimeSplit[] | null;
@@ -1502,7 +1507,7 @@ export function FullscreenPlayer({
               screen that makes a redirected payment self-evident — then the
               track a <podcast:valueTimeSplit> redirects to (the same thing,
               one episode later: BOOST pressed here pays that artist), then
-              the active chapter's artwork (Podcasting 2.0 chapters `img`).
+              the chapter picture (Podcasting 2.0 chapters `img`).
               PodcastCover falls back image→artwork→initial-tile, so a
               broken/missing image degrades to the episode/podcast art. */}
           {/* lowPriority is not cosmetic here. This pane is ALWAYS MOUNTED —
@@ -1516,7 +1521,7 @@ export function FullscreenPlayer({
               nowPlayingArt({
                 liveBlockImage,
                 splitImage: splitArt,
-                chapterImage: activeChapter?.img,
+                chapterImage,
                 artOk,
               }) || episode.image || podcast.image
             }
