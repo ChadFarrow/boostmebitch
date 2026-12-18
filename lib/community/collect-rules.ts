@@ -9,8 +9,13 @@
 // THREE SOURCES (plan "playlist directory", Chad 2026-12-16, question 4):
 //   list    - the OPML file or publisher feed that an app publishes (`COLLECT_APP_LISTS`)
 //   pointer - a kind 30333 pointer event that passes the trust rule
-//   podping - a musicL podping in the podping viewer; shows ONLY after a yes in /admin
+//   podping - a musicL podping in the podping viewer
 // Each has its own server switch, off when unset. A switch that is off sends nothing.
+//
+// NOTHING SHOWS BY ITSELF (Chad, 2026-12-18). A find of any source waits for a yes in
+// /admin, unless its feed is on an ALLOWED SITE (`AllowedSite`, /admin's list): then it
+// shows at once. An allowed site replaces the yes and nothing else: every check below
+// still holds, and a GUID contest still needs a yes.
 //
 // THE FEED IS THE CHECK. A found feed shows only while it answers 200 with a channel
 // `<podcast:medium>musicL</podcast:medium>` and a `<podcast:guid>`. A 410 drops it. A
@@ -24,7 +29,7 @@ export type CollectSource = 'list' | 'pointer' | 'podping';
 /**
  * The verdict on one found feed.
  * - `show`: it is in the collected list.
- * - `pending`: a podping find that passes every check and waits for a yes in /admin.
+ * - `pending`: it passes every check and waits for a yes in /admin.
  * - `contested`: it passes every check, but another found feed (another URL) claims
  *   the same GUID; neither shows until an admin says yes to one (`contestedGuids`).
  * - `declined`: an admin said no.
@@ -62,6 +67,8 @@ export interface CollectStateInput {
   contested?: boolean;
   feedUrl: string;
   decision: CollectDecision | null;
+  /** The feed's first address AND its last one are on an allowed site (`allowedSiteFor`). */
+  allowed: boolean;
 }
 
 /** The verdict on one found feed (see `CollectState`). */
@@ -81,7 +88,7 @@ export function collectState(i: CollectStateInput): CollectState {
   }
   if (i.storeUrlForGuid !== null && i.storeUrlForGuid !== i.feedUrl) return 'refused';
   if (i.contested && i.decision !== 'yes') return 'contested';
-  if (i.source === 'podping' && i.decision !== 'yes') return 'pending';
+  if (i.decision !== 'yes' && !i.allowed) return 'pending';
   return 'show';
 }
 
@@ -123,6 +130,119 @@ export function contestedGuids(finds: readonly { feedUrl: string; feedGuid: stri
     urls.set(key, set);
   }
   return new Set([...urls].filter(([, set]) => set.size > 1).map(([guid]) => guid));
+}
+
+/**
+ * A site whose playlists show with no yes (Chad, 2026-12-18: "for playlist imports can I
+ * whitelisted domains?"): a host, and a path prefix or `''` for the whole host.
+ */
+export interface AllowedSite {
+  /** Lower case, as `URL.hostname` gives it. No port, no wildcard. */
+  host: string;
+  /** `''`, or `/a/b` with no slash at the end. */
+  path: string;
+}
+
+/** The most entries the list holds. */
+export const ALLOWED_SITES_MAX = 200;
+
+/**
+ * A path whose segments a server may read in another way than this module does: an
+ * escaped slash, backslash, dot or percent sign, or two dots left after `new URL` has
+ * resolved the real ones. `/ChadFarrow/..%2Fevil/f.xml` starts with the segment
+ * `ChadFarrow` and a server that decodes it serves `/evil/f.xml`.
+ */
+const UNCLEAR_PATH = /%(?:2f|5c|2e|25)|\.\./i;
+
+/**
+ * An entry as Chad types it (`example.com`, `example.com/lists/`, or the whole `https`
+ * address), or why it is not one. An address, never a pattern: no wildcard, port, user
+ * name, query or IP address.
+ */
+export function parseAllowedSite(raw: unknown): { site: AllowedSite } | { error: string } {
+  const bad = (error: string) => ({ error });
+  if (typeof raw !== 'string' || !raw.trim()) return bad('Type a site, for example example.com/playlists/.');
+  const text = raw.trim();
+  if (text.length > 1024) return bad('That address is too long.');
+  if (/[^\x21-\x7e]/.test(text)) return bad('Use plain letters only, with no spaces.');
+  if (text.includes('*')) return bad('No * here. Add each host by its own name.');
+  const scheme = /^([a-z][a-z0-9+.-]*):\/\//i.exec(text)?.[1]?.toLowerCase();
+  if (scheme && scheme !== 'https') return bad('Only https addresses are read.');
+  let u: URL;
+  try {
+    u = new URL(scheme ? text : `https://${text}`);
+  } catch {
+    return bad('That is not a site address.');
+  }
+  if (u.port || u.username || u.password) return bad('Give the site with no port and no user name.');
+  if (u.search || u.hash) return bad('Give the site with no ? and no #.');
+  const host = u.hostname.toLowerCase();
+  // Two labels or more, the last one not a number: an IP address is not a site.
+  if (!/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])$/.test(host) || host.length > 253) {
+    return bad('That is not a site address.');
+  }
+  const path = u.pathname.replace(/\/+$/, '');
+  if (path.includes('//') || UNCLEAR_PATH.test(path)) return bad('That path is not clear. Copy it from the address of a playlist feed.');
+  if (path.length > 512) return bad('That path is too long.');
+  return { site: { host, path } };
+}
+
+/** An entry as /admin prints it. */
+export const allowedSiteText = (s: AllowedSite) => `${s.host}${s.path}/`;
+
+/**
+ * True when `url` is on `site`: the same host EXACTLY (a subdomain only when it is its
+ * own entry), the https port, and the path prefix by WHOLE segments (`/Chad` is not
+ * `/ChadFarrow`). Case counts in a path.
+ */
+export function urlOnSite(url: string | null, site: AllowedSite): boolean {
+  if (!url) return false;
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return false;
+  }
+  if (u.protocol !== 'https:' || u.port || u.username || u.password || u.hostname.toLowerCase() !== site.host) return false;
+  if (!site.path) return true;
+  return !UNCLEAR_PATH.test(u.pathname) && (u.pathname === site.path || u.pathname.startsWith(`${site.path}/`));
+}
+
+/**
+ * The entry that lets a feed in, or null. BOTH addresses count: the one the source named
+ * and the one that answered after the redirects. A feed on an allowed site that now
+ * redirects elsewhere is served by somebody else. `finalUrl` null: the feed was not read.
+ */
+export function allowedSiteFor(feedUrl: string, finalUrl: string | null, sites: readonly AllowedSite[]): AllowedSite | null {
+  const first = sites.find((s) => urlOnSite(feedUrl, s));
+  return first && sites.some((s) => urlOnSite(finalUrl, s)) ? first : null;
+}
+
+/** Hosts where anybody can publish a feed: an entry with no path lets every one of them in. */
+const SHARED_HOSTS: ReadonlySet<string> = new Set([
+  'raw.githubusercontent.com', 'gist.githubusercontent.com', 'github.com', 'github.io', 'gitlab.com', 'codeberg.org', 'cdn.jsdelivr.net',
+  'storage.googleapis.com', 's3.amazonaws.com', 'dl.dropboxusercontent.com',
+  'feeds.rssblue.com', 'serve.podhome.fm', 'feeds.podhome.fm', 'feeds.buzzsprout.com', 'feeds.transistor.fm', 'feeds.megaphone.fm',
+  'feeds.simplecast.com', 'feeds.captivate.fm', 'feeds.castos.com', 'feeds.libsyn.com', 'feeds.acast.com', 'feeds.fountain.fm', 'feeds.fireside.fm',
+  'feeds.redcircle.com', 'feeds.podcastmirror.com', 'anchor.fm', 'media.rss.com', 'rss.com', 'wavlake.com', 'www.wavlake.com',
+]);
+
+/** True for a host where anybody can publish (`SHARED_HOSTS`; the list is not complete, so /admin asks about every entry with no path). */
+export const sharedHost = (host: string) => SHARED_HOSTS.has(host);
+
+/**
+ * The site a found playlist came from, for a listener: its host, and on a shared host the
+ * first part of its path too (`raw.githubusercontent.com/ChadFarrow`). From the address of
+ * the feed, never from a name that a signer wrote.
+ */
+export function siteLabel(feedUrl: string): string {
+  try {
+    const u = new URL(feedUrl);
+    const first = u.pathname.split('/')[1] ?? '';
+    return sharedHost(u.hostname) && u.pathname.split('/').length > 2 ? `${u.hostname}/${first.slice(0, 60)}` : u.hostname;
+  } catch {
+    return '';
+  }
 }
 
 /** One feed a source named, before the feed is read. */
@@ -226,12 +346,14 @@ export const COLLECT_CAPS: CandidateCaps = {
  * is kept per signer because anyone can point at a real feed: a stranger's newer pointer
  * to it must not take the maker's place. `capped` counts what a CAP dropped (not a
  * repeat, a bad URL or an excluded one): the caller marks the run degraded, because a
- * capped find may be a real one.
+ * capped find may be a real one. `trusted` (an allowed site) lifts the per-host and the
+ * per-signer cap, never the source's or the total: one site can hold more than 20 playlists.
  */
 export function capCandidates(
   cands: readonly CollectCandidate[],
   caps: CandidateCaps,
   excluded: (url: string) => boolean,
+  trusted: (url: string) => boolean = () => false,
 ): { kept: CollectCandidate[]; capped: number } {
   const kept: CollectCandidate[] = [];
   let capped = 0;
@@ -245,13 +367,16 @@ export function capCandidates(
     if (!collectableUrl(c.feedUrl) || seen.has(id) || excluded(c.feedUrl)) continue;
     seen.add(id);
     const host = new URL(c.feedUrl).hostname.toLowerCase();
-    if (kept.length >= caps.total || count(hosts, host) >= caps.perHost
-      || (c.pubkey && count(keys, c.pubkey) >= caps.perKey) || count(sources, c.source) >= caps.perSource[c.source]) {
+    const free = trusted(c.feedUrl);
+    if (kept.length >= caps.total || count(sources, c.source) >= caps.perSource[c.source]
+      || (!free && (count(hosts, host) >= caps.perHost || (c.pubkey && count(keys, c.pubkey) >= caps.perKey)))) {
       capped++;
       continue;
     }
-    hosts.set(host, count(hosts, host) + 1);
-    if (c.pubkey) keys.set(c.pubkey, count(keys, c.pubkey) + 1);
+    if (!free) {
+      hosts.set(host, count(hosts, host) + 1);
+      if (c.pubkey) keys.set(c.pubkey, count(keys, c.pubkey) + 1);
+    }
     sources.set(c.source, count(sources, c.source) + 1);
     kept.push(c);
   }
@@ -260,16 +385,17 @@ export function capCandidates(
 
 /**
  * The order candidates are capped in: what an admin said yes to first (a flood cannot
- * evict it), then the apps' lists, then pointers (anyone can publish thousands), then
- * new podping finds.
+ * evict it), then the finds on an allowed site, then the apps' lists, then pointers
+ * (anyone can publish thousands), then new podping finds.
  */
 export function collectOrder(g: {
   approved: readonly CollectCandidate[];
   lists: readonly CollectCandidate[];
   pointers: readonly CollectCandidate[];
   podpings: readonly CollectCandidate[];
-}): CollectCandidate[] {
-  return [...g.approved, ...g.lists, ...g.pointers, ...g.podpings];
+}, trusted: (url: string) => boolean = () => false): CollectCandidate[] {
+  const rest = [...g.lists, ...g.pointers, ...g.podpings];
+  return [...g.approved, ...rest.filter((c) => trusted(c.feedUrl)), ...rest.filter((c) => !trusted(c.feedUrl))];
 }
 
 /** One row of the podping viewer's `/api/podpings` (ChadFarrow/msp-podping-service). */
@@ -369,4 +495,19 @@ create table if not exists playlist_collect_decisions (
 );
 alter table playlist_collect_decisions add column if not exists feed_guid text
   check (feed_guid is null or char_length(feed_guid) between 1 and 200);
+`;
+
+/**
+ * The allowed sites, a table of its own. Made by the first entry that Chad adds (a signed
+ * admin write), as the words' table is, with the same text in
+ * `scripts/community-schema.sql` (`check:collect`).
+ */
+export const COLLECT_SITES_SCHEMA = `
+create table if not exists playlist_collect_sites (
+  host text not null check (char_length(host) between 1 and 253),
+  path text not null default '' check (char_length(path) <= 512),
+  added_by text not null,
+  added_at timestamptz not null default now(),
+  primary key (host, path)
+);
 `;

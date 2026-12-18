@@ -81,6 +81,7 @@ async function wiring() {
   const collect = await import('../lib/community/collect.ts');
   const decisions = await import('../lib/community/collect-decisions.ts');
   const store = await import('../lib/community/store.ts');
+  const rules = await import('../lib/community/collect-rules.ts');
   const { COMMUNITY_PLAYLIST_URLS } = await import('../lib/curated-playlists.ts');
 
   // One stored playlist: its GUID is what a hostile feed claims.
@@ -95,7 +96,7 @@ async function wiring() {
   const farFuture = generateSecretKey();
   const pkOf = (sk) => getPublicKey(sk);
   const G = (n) => `e2e-collect-${n}-${Date.now()}`;
-  const guids = { future: G('future'), good: G('good'), pub: G('pub'), ptr: G('ptr'), wrongKey: G('wrong'), del: G('del'), pp: G('pp'), songs: G('songs'), contest: G('contest') };
+  const guids = { future: G('future'), good: G('good'), moved: G('moved'), pub: G('pub'), ptr: G('ptr'), wrongKey: G('wrong'), del: G('del'), pp: G('pp'), songs: G('songs'), contest: G('contest') };
   const OWN = `https://www.boostmebuddy.com/feeds/playlists/${crypto.randomUUID()}.xml`;
   const CURATED = COMMUNITY_PLAYLIST_URLS[0];
   const url = {
@@ -119,6 +120,8 @@ async function wiring() {
     future: 'https://example.net/e2e/f/far-future.xml',
     ppFuture: 'https://example.org/e2e/f/pp-year-10000.xml',
     del: 'https://example.net/e2e/f/del.xml',
+    moved: 'https://example.com/e2e/f/moved.xml',
+    movedTo: 'https://example.net/e2e/f/moved-to.xml',
     pp: 'https://example.org/e2e/f/pp.xml',
     ppPodcast: 'https://example.org/e2e/f/pp-podcast.xml',
   };
@@ -127,6 +130,7 @@ async function wiring() {
     <outline text="A podcast" xmlUrl="${url.podcast}"/>
     <outline text="Gone" xmlUrl="${url.gone}"/>
     <outline text="Hop" xmlUrl="${url.hop}"/>
+    <outline text="Moved to another host" xmlUrl="${url.moved}"/>
     <outline text="Claims a stored GUID" xmlUrl="${url.claim}"/>
     <outline text="Claims it in capitals" xmlUrl="${url.claimUp}"/>
     <outline text="Loopback" xmlUrl="${url.loop}"/>
@@ -155,6 +159,7 @@ async function wiring() {
     [url.ppFuture]: rss({ guid: G('pp-future') }),
     [url.cB]: rss({ guid: guids.contest.toUpperCase(), keys: [pkOf(claimer)] }),
     [url.del]: rss({ guid: guids.del, keys: [pkOf(deleter)] }),
+    [url.movedTo]: rss({ guid: guids.moved }),
     [url.pp]: rss({ guid: guids.pp }),
     [url.ppPodcast]: rss({ guid: G('ppp'), medium: 'podcast' }),
   };
@@ -184,6 +189,7 @@ async function wiring() {
     if (u === url.list) return new Response(opml, { status: 200 });
     if (u === url.gone) return new Response(null, { status: 410 });
     if (u === url.hop) return new Response(null, { status: 302, headers: { location: 'http://example.com/e2e/f/hop-plain.xml' } });
+    if (u === url.moved) return new Response(null, { status: 302, headers: { location: url.movedTo } });
     if (feeds[u]) return new Response(feeds[u], { status: 200, headers: { 'content-type': 'application/rss+xml' } });
     return new Response('not here', { status: 404 });
   };
@@ -226,8 +232,8 @@ async function wiring() {
     const scan = await collect.collectScan(config(ALL), before);
     const finds = collect.judge(scan, before);
     const state = (u) => finds.find((f) => f.feedUrl === u)?.state ?? 'absent';
-    t.equal('wiring: an OPML list adds its musicL feed', state(url.good), 'show');
-    t.equal('wiring: a publisher list adds its musicL remoteItem', state(url.pub), 'show');
+    t.equal('wiring: an OPML list adds its musicL feed, which waits for a yes', state(url.good), 'pending');
+    t.equal('wiring: a publisher list adds its musicL remoteItem, which waits too', state(url.pub), 'pending');
     t.equal('wiring: a publisher list skips a non-musicL remoteItem', state(url.album), 'absent');
     t.equal('wiring: a podcast feed in a list is refused', state(url.podcast), 'refused');
     t.equal('wiring: a 410 is gone', state(url.gone), 'gone');
@@ -240,7 +246,7 @@ async function wiring() {
     t.ok('wiring: a curated feed is never read', !asked.includes(CURATED) && state(CURATED) === 'absent');
     t.ok('wiring: our own feed is never read', !asked.includes(OWN) && state(OWN) === 'absent');
     const ptr = finds.find((f) => f.feedUrl === url.ptr);
-    t.equal("wiring: the maker's pointer shows, past a stranger's newer one", [ptr?.state, ptr?.source, ptr?.sourceApp, ptr?.feedGuid], ['show', 'pointer', 'E2E Pointer App', guids.ptr]);
+    t.equal("wiring: the maker's pointer waits, past a stranger's newer one", [ptr?.state, ptr?.source, ptr?.sourceApp, ptr?.feedGuid], ['pending', 'pointer', 'E2E Pointer App', guids.ptr]);
     t.equal('wiring: a pointer from a key the feed does not name is refused', state(url.wrongKey), 'refused');
     t.equal('wiring: a deleted pointer does not show', state(url.del), 'absent');
     t.ok('wiring: a deleted pointer is never read', !asked.includes(url.del));
@@ -258,7 +264,32 @@ async function wiring() {
 
     // The seam, with the admin words read on each call.
     const seam = async () => (await collect.collectedPlaylists(config(ALL))).playlists;
+    t.equal('seam: with no yes and no allowed site, nothing shows', await seam(), []);
+    // The allowed sites (Chad, 2026-12-18), against the shipping store.
+    const siteOf = (raw) => rules.parseAllowedSite(raw).site;
+    const asks0 = asked.length;
+    await decisions.addAllowedSite(siteOf('example.com/e2e/f/'), ADMIN_PK);
     let shown = await seam();
+    t.equal('sites: an allowed path shows its finds at once, and only its own', shown.map((p) => p.feedUrl).sort(), [url.good]);
+    t.equal('sites: a feed on it that redirects to another host still waits', (await collect.collectAdminList(config(ALL))).finds.find((f) => f.feedUrl === url.moved)?.state, 'pending');
+    t.equal('sites: a contested GUID on it still waits', (await collect.collectAdminList(config(ALL))).finds.find((f) => f.feedUrl === url.cA)?.state, 'contested');
+    await decisions.addAllowedSite(siteOf('example.net'), ADMIN_PK);
+    shown = await seam();
+    t.equal('sites: with the second host allowed, the moved feed and the pointer show', shown.map((p) => p.feedUrl).sort(), [url.good, url.moved, url.ptr].sort());
+    await decisions.setCollectDecision({ feedUrl: url.good, source: 'list', title: null, foundAt: null }, 'no', ADMIN_PK);
+    t.ok('sites: a no wins over an allowed site', !(await seam()).some((p) => p.feedUrl === url.good));
+    await decisions.setCollectDecision({ feedUrl: url.good, source: 'list', title: null, foundAt: null }, null, ADMIN_PK);
+    await decisions.removeAllowedSite(siteOf('example.net'));
+    const back = (await collect.collectAdminList(config(ALL))).finds;
+    t.equal('sites: a removed site sends its playlists back to waiting', [url.moved, url.ptr, url.good].map((u) => back.find((f) => f.feedUrl === u)?.state), ['pending', 'pending', 'show']);
+    t.equal('sites: no change of the list asked a source again', asked.length, asks0);
+    await decisions.addAllowedSite(siteOf('example.org'), ADMIN_PK);
+    await decisions.setCollectDecision({ feedUrl: url.ptr, source: 'pointer', title: null, foundAt: null, feedGuid: guids.ptr }, 'yes', ADMIN_PK);
+    shown = await seam();
+    t.ok('sites: a podping find on an allowed site shows with no yes', shown.some((p) => p.feedUrl === url.pp));
+    await decisions.removeAllowedSite(siteOf('example.org'));
+    await decisions.setCollectDecision({ feedUrl: url.pub, source: 'list', title: null, foundAt: null, feedGuid: guids.pub }, 'yes', ADMIN_PK);
+    shown = await seam();
     t.equal('seam: the shown feeds, one per URL, with their GUIDs', shown.map((p) => [p.feedUrl, p.feedGuid, p.source]).sort(),
       [[url.good, guids.good, 'list'], [url.pub, guids.pub, 'list'], [url.ptr, guids.ptr, 'pointer']].sort());
     t.ok('seam: each entry names its app and the date found', shown.every((p) => p.sourceApp && Number.isFinite(Date.parse(p.foundAt))));
@@ -281,7 +312,7 @@ async function wiring() {
     await decisions.setCollectDecision({ feedUrl: url.orphan, source: 'pointer', title: 'Old', foundAt: null }, 'no', ADMIN_PK);
     const admin = await collect.collectAdminList(config(ALL));
     t.equal('admin list: shown, waiting, contested and declined, nothing else', admin.finds.map((f) => [f.feedUrl, f.state, f.orphan]).sort(),
-      [[url.good, 'declined', false], [url.pub, 'show', false], [url.ptr, 'show', false], [url.pp, 'show', false],
+      [[url.good, 'declined', false], [url.moved, 'pending', false], [url.pub, 'show', false], [url.ptr, 'show', false], [url.pp, 'show', false],
         [url.cA, 'show', false], [url.cB, 'contested', false], [url.orphan, 'declined', true]].sort());
 
     // The degraded paths: a source that does not answer never passes as "nothing there".
@@ -292,7 +323,8 @@ async function wiring() {
   } finally {
     globalThis.fetch = real;
     await decisions.setCollectDecision({ feedUrl: url.pp, source: 'podping', title: null, foundAt: null }, null, ADMIN_PK).catch(() => {});
-    for (const u of [url.good, url.cA, url.orphan]) {
+    for (const raw of ['example.com/e2e/f/', 'example.net', 'example.org']) await decisions.removeAllowedSite(rules.parseAllowedSite(raw).site).catch(() => {});
+    for (const u of [url.good, url.cA, url.orphan, url.ptr, url.pub]) {
       await decisions.setCollectDecision({ feedUrl: u, source: 'list', title: null, foundAt: null }, null, ADMIN_PK).catch(() => {});
     }
     await store.deletePlaylist(stored.id, 'owner').catch(() => {});
@@ -374,8 +406,10 @@ const signedReq = async (method, sk, body) => {
 if (OFF) {
   t.equal('off: the route answers 404', (await signedReq('GET', ADMIN_SK)).status, 404);
   const html = await fetch(`${APP}/admin`, { headers: { 'x-real-ip': IP } }).then((r) => r.text()).catch(() => '');
-  // The tabs render on the server, so their names are in the HTML: the others are, Found is not.
-  t.ok('off: /admin has its other tabs and no Found tab', html.includes('>Not in PI<') && !html.includes('>Found<'));
+  // The menu is server HTML, so its names are in it: the others are, Found playlists is not.
+  t.ok('off: /admin has its other sections and no Found playlists', html.includes('href="/admin/not-in-pi"') && !html.includes('href="/admin/found"'));
+  t.equal('off: /admin/found is a 404', (await fetch(`${APP}/admin/found`, { headers: { 'x-real-ip': IP } })).status, 404);
+  t.equal('off: the public route is a 404', (await fetch(`${APP}/api/collected-playlists`, { headers: { 'x-real-ip': IP } })).status, 404);
   console.log(`\n${t.fails ? `${t.fails} of ${t.count} FAILED` : `all ${t.count} passed`}`);
   await exit(t.fails ? 1 : 0);
 }
@@ -384,6 +418,8 @@ if (OFF) {
 const pubXml = await fetch('https://raw.githubusercontent.com/ChadFarrow/chadf-musicl-playlists/refs/heads/main/docs/chadf-musicl-publisher.xml', { headers: { 'User-Agent': BRAND.userAgent } }).then((r) => r.text()).catch(() => '');
 const REAL_MUSICL = /<podcast:remoteItem[^>]*\bfeedUrl="([^"]+)"/.exec(pubXml)?.[1];
 if (!REAL_MUSICL) { console.error('no musicL feed in the publisher feed'); await exit(2); }
+// A second real playlist, in the same public repo, that no list of /playlists names.
+const REAL_EXTRA = 'https://raw.githubusercontent.com/ChadFarrow/chadf-musicl-playlists/refs/heads/main/docs/onlyboosts-top-songs-month-playlist.xml';
 const REAL_PODCAST = 'https://feeds.podcastindex.org/pc20.xml';
 const LOOP = `https://127.0.0.1:${new URL(APP).port || 80}/feeds/x.xml`;
 const PRIVATE = 'https://10.1.2.3/feed.xml';
@@ -395,7 +431,7 @@ const viewer = createServer((req, res) => {
   if (req.url.startsWith('/api/podpings?')) {
     const ts = (m) => new Date(Date.now() - m * 60_000).toISOString();
     return res.end(JSON.stringify({ podpings: [
-      { ts: ts(1), medium: 'musicL', iris: [REAL_MUSICL], feed: null },
+      { ts: ts(1), medium: 'musicL', iris: [REAL_MUSICL, REAL_EXTRA], feed: null },
       { ts: ts(2), medium: 'musicL', iris: [REAL_PODCAST], feed: null },
       { ts: ts(3), medium: 'musicL', iris: [LOOP, PRIVATE], feed: null },
     ] }));
@@ -409,7 +445,8 @@ await new Promise((r) => viewer.listen(VIEWER_PORT, '127.0.0.1', r));
 // feed no source names: it must stay listed, so it can come off.
 const OLD_FIND = 'https://example.com/e2e/collect/an-old-find.xml';
 const decisionsMod = await import('../lib/community/collect-decisions.ts');
-await decisionsMod.setCollectDecision({ feedUrl: REAL_MUSICL, source: 'podping', title: null, foundAt: null }, null, ADMIN_PK).catch(() => {});
+for (const u of [REAL_MUSICL, REAL_EXTRA]) await decisionsMod.setCollectDecision({ feedUrl: u, source: 'podping', title: null, foundAt: null }, null, ADMIN_PK).catch(() => {});
+for (const s of await decisionsMod.readAllowedSites()) if (s.host === 'raw.githubusercontent.com') await decisionsMod.removeAllowedSite(s);
 await decisionsMod.setCollectDecision({ feedUrl: OLD_FIND, source: 'pointer', title: 'An old find', foundAt: '2026-12-01T00:00:00Z' }, 'no', ADMIN_PK);
 
 const other = generateSecretKey();
@@ -471,7 +508,7 @@ const open = async (sk) => {
   await js(`(() => { localStorage.clear();
     localStorage.setItem('bmb:npub', ${JSON.stringify(nip19.npubEncode(getPublicKey(sk)))});
     localStorage.setItem('bmb:signer', 'nip07'); return 1; })()`);
-  await send('Page.navigate', { url: `${APP}/admin#found` });
+  await send('Page.navigate', { url: `${APP}/admin/found` });
 };
 const ROW = (u) => `document.querySelector('[data-collect-row="${u}"]')`;
 const press = (u, what) => js(`(() => { const b = ${ROW(u)}?.querySelector('[data-collect-${what}]'); if (!b || b.disabled) return false; b.click(); return true; })()`);
@@ -484,7 +521,7 @@ for (const [label, metrics] of [
   await open(ADMIN_SK);
   if (label.startsWith('desktop')) {
     const html = await fetch(`${APP}/admin`, { headers: { 'x-real-ip': IP } }).then((r) => r.text()).catch(() => '');
-    t.ok('on: the server HTML names the Found tab', html.includes('>Found<'));
+    t.ok('on: the server HTML names the Found playlists section', html.includes('href="/admin/found"'));
   }
   if (BETA) {
     const line = (id) => js(`document.querySelector('[data-testid="${id}"]')?.textContent.trim() ?? null`);
@@ -509,7 +546,7 @@ for (const [label, metrics] of [
     await js(`(() => { const r = ${ROW(OLD_FIND)}; return r ? [r.dataset.state, r.textContent.includes('No source names it now'), !!r.querySelector('[data-collect-show]'), !!r.querySelector('[data-collect-hide]')] : null; })()`),
     ['declined', true, true, false]);
   t.equal(`${label}: the count line counts that row apart`, await js(`document.querySelector('[data-testid="admin-collect-count"]')?.textContent.trim()`),
-    '1 playlist found: 0 shown, 1 waiting for you, 0 hidden. 1 hidden feed no source names now.');
+    '2 playlists found: 0 shown, 2 waiting for you, 0 hidden. 1 hidden feed no source names now.');
   await shot('found-pending', label);
   t.ok(`${label}: no sideways scroll`, await js(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`));
   const sizes = await js(`[...${ROW(REAL_MUSICL)}.querySelectorAll('button')].map((b) => { const r = b.getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; })`);
@@ -524,6 +561,59 @@ for (const [label, metrics] of [
   t.ok(`${label}: SHOW shows it again`, await waitFor(`${ROW(REAL_MUSICL)}?.dataset.state === 'show'`));
   const after = await (await signedReq('GET', ADMIN_SK)).json();
   t.equal(`${label}: the route reads the word back`, after.finds?.find((f) => f.feedUrl === REAL_MUSICL)?.state, 'show');
+
+  // ---- the allowed sites ----
+  const sel = (q) => `document.querySelector('[data-testid="admin-sites"] ${q}')`;
+  const type = (text) => js(`(() => { const i = ${sel('[data-site-input]')}; i.focus(); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, ${JSON.stringify(text)}); i.dispatchEvent(new Event('input', { bubbles: true })); return 1; })()`);
+  const tap = (expr) => js(`(() => { const b = ${expr}; if (!b || b.disabled) return false; b.click(); return true; })()`);
+  const siteRows = () => js(`[...document.querySelectorAll('[data-site-row]')].map((x) => x.dataset.siteRow)`);
+  t.equal(`${label}: no site is allowed yet`, await siteRows(), []);
+  await type('http://example.com'); await tap(sel('[data-site-add]'));
+  t.ok(`${label}: a bad site says why, and nothing is sent`, await waitFor(`document.querySelector('[data-testid="admin-site-problem"]')?.textContent.includes('https')`, 3000));
+  await type('raw.githubusercontent.com'); await tap(sel('[data-site-add]'));
+  t.ok(`${label}: a shared host with no path asks for a path, and saves nothing`, await waitFor(`document.querySelector('[data-testid="admin-site-whole"]')?.textContent.includes('Anybody can publish on raw.githubusercontent.com')`, 3000));
+  t.equal(`${label}: and the list is still empty`, await siteRows(), []);
+  await shot('sites-whole-host', label);
+  t.ok(`${label}: no sideways scroll with that question open`, await js(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`));
+  await type('raw.githubusercontent.com/ChadFarrow/'); await tap(sel('[data-site-add]'));
+  t.ok(`${label}: an allowed path is listed`, await waitFor(`document.querySelector('[data-site-row="raw.githubusercontent.com/ChadFarrow/"]')`));
+  t.ok(`${label}: its other playlist shows with no yes, and the row says why`, await waitFor(`${ROW(REAL_EXTRA)}?.dataset.state === 'show' && ${ROW(REAL_EXTRA)}.textContent.includes('on an allowed site (raw.githubusercontent.com/ChadFarrow/)')`));
+  await shot('sites-allowed', label);
+  const siteSizes = await js(`[...document.querySelectorAll('[data-testid="admin-sites"] button, [data-testid="admin-sites"] input')].map((b) => { const r = b.getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; })`);
+  t.ok(`${label}: the site controls are at least 24 x 24 (${JSON.stringify(siteSizes)})`, siteSizes.every(([w, h]) => w >= 24 && h >= 24));
+
+  // ---- /playlists shows the same collection ----
+  const PUB = `${APP}/api/collected-playlists`;
+  const pub = async () => (await fetch(PUB, { headers: { 'x-real-ip': IP } })).json();
+  const got = await pub();
+  t.equal(`${label}: the public route has both, each from its site`, got.rows?.map((x) => [x.feed.url, x.from]).sort(),
+    [[REAL_MUSICL, 'raw.githubusercontent.com/ChadFarrow'], [REAL_EXTRA, 'raw.githubusercontent.com/ChadFarrow']].sort());
+  await send('Page.navigate', { url: `${APP}/playlists` });
+  t.ok(`${label}: /playlists has a group for the site`, await waitFor(`document.querySelector('[data-playlist-app="found"] h3')?.textContent === 'From raw.githubusercontent.com/ChadFarrow'`));
+  await wait(1000);
+  t.equal(`${label}: with the one playlist that the page does not list already`, await js(`document.querySelector('[data-playlist-app="found"]').textContent.includes('1 playlist')`), true);
+  // The What's new box opens once per browser.
+  await tap(`[...document.querySelectorAll('[role=dialog] button')].find((b) => b.textContent.trim() === 'Got it')`);
+  await wait(500);
+  await js(`document.querySelector('[data-playlist-app="found"]').scrollIntoView({ block: 'center' })`);
+  await wait(800);
+  await shot('playlists-found', label);
+  t.ok(`${label}: /playlists has no sideways scroll`, await js(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`));
+
+  // ---- the whole collection under Playlists ----
+  await send('Page.navigate', { url: `${APP}/admin/playlists` });
+  t.ok(`${label}: /admin/playlists has the found ones beside the rest`, await waitFor(`document.querySelector('[data-admin-part="found"] [data-collect-row="${REAL_EXTRA}"]')`));
+  t.ok(`${label}: the lists from other apps and from Chad load`, await waitFor(`document.querySelector('[data-admin-part="apps"] [data-public-row]') && document.querySelector('[data-admin-part="curated"] [data-public-row]')`));
+  t.ok(`${label}: /admin/playlists has no sideways scroll`, await js(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`));
+  await js(`document.querySelector('[data-admin-part="found"]').scrollIntoView()`);
+  await shot('admin-collection', label);
+  t.ok(`${label}: HIDE works there too`, await press(REAL_EXTRA, 'hide') && await waitFor(`${ROW(REAL_EXTRA)}?.dataset.state === 'declined'`));
+  t.equal(`${label}: and the public route drops it`, (await pub()).rows?.map((x) => x.feed.url), [REAL_MUSICL]);
+  await js(`[...document.querySelectorAll('#admin-menu a')].find((a) => a.getAttribute('href') === '/admin/found').click()`);
+  t.ok(`${label}: the Found section shows the same word, with no second read`, await waitFor(`document.querySelector('[data-testid="admin-collect"] [data-collect-row="${REAL_EXTRA}"]')?.dataset.state === 'declined'`, 5000));
+  t.ok(`${label}: REMOVE takes the site off`, await tap(sel('[data-site-remove]')) && await waitFor(`!document.querySelector('[data-site-row]')`));
+  await signedReq('POST', ADMIN_SK, { feedUrl: REAL_EXTRA, decision: null });
+  t.equal(`${label}: its playlist waits again`, (await (await signedReq('GET', ADMIN_SK)).json()).finds?.find((f) => f.feedUrl === REAL_EXTRA)?.state, 'pending');
   // Back to no word, for the next width.
   await signedReq('POST', ADMIN_SK, { feedUrl: REAL_MUSICL, decision: null });
 
@@ -545,6 +635,9 @@ t.equal('route: the HIDE no source names comes off', (await signedReq('POST', AD
 t.ok('route: then it is no longer listed', !(await (await signedReq('GET', ADMIN_SK)).json()).finds?.some((f) => f.feedUrl === OLD_FIND));
 t.equal('route: a word on a feed not on the list is a 404', (await signedReq('POST', ADMIN_SK, { feedUrl: 'https://example.com/not-found.xml', decision: 'yes' })).status, 404);
 t.equal('route: a bad word is a 400', (await signedReq('POST', ADMIN_SK, { feedUrl: REAL_MUSICL, decision: 'maybe' })).status, 400);
+t.equal('route: a whole host needs its own yes (409), a bad site is a 400, and neither is saved',
+  [(await signedReq('POST', ADMIN_SK, { addSite: 'github.io' })).status, (await signedReq('POST', ADMIN_SK, { addSite: '*.example.com' })).status, (await (await signedReq('GET', ADMIN_SK)).json()).sites], [409, 400, []]);
+t.equal('route: a non-admin cannot allow a site', (await signedReq('POST', other, { addSite: 'example.com/a/' })).status, 403);
 t.equal('route: an unsigned word is a 401', (await fetch(ROUTE, { method: 'POST', headers: { 'content-type': 'application/json', 'x-real-ip': IP }, body: '{}' })).status, 401);
 t.equal('route: a non-admin is a 403', (await signedReq('GET', other)).status, 403);
 // The server keeps a run 10 minutes, so a second run in that time asks the viewer

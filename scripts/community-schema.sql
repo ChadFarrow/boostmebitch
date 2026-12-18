@@ -91,7 +91,7 @@ alter table playlist_collect_decisions add column if not exists feed_guid text
   check (feed_guid is null or char_length(feed_guid) between 1 and 200);
 
 -- Chad's red X's on /admin: the tags and albums hidden from /demu (lib/demu-hides-store.ts,
--- docs/ui.md "Admin page"). The first X makes this itself (DEMU_HIDES_SCHEMA, the same
+-- docs/ui.md "Admin dashboard"). The first X makes this itself (DEMU_HIDES_SCHEMA, the same
 -- text, pinned by check:demuadmin); this copy is for a manual run. Until it exists, /demu
 -- hides nothing beyond the code rules.
 create table if not exists demu_hides (
@@ -137,3 +137,14 @@ create index if not exists community_clips_feed_idx
   on community_clips (feed_guid, created_at desc) where deleted_at is null and visibility = 'public';
 create index if not exists community_clips_owner_idx
   on community_clips (owner_pubkey, created_at desc) where deleted_at is null;
+
+-- The allowed sites for found playlists (/admin, Found playlists): a find on one shows with
+-- no yes. Additive: no other table or column changes. The first entry that Chad adds makes
+-- it (COLLECT_SITES_SCHEMA in lib/community/collect-rules.ts, the same text).
+create table if not exists playlist_collect_sites (
+  host text not null check (char_length(host) between 1 and 253),
+  path text not null default '' check (char_length(path) <= 512),
+  added_by text not null,
+  added_at timestamptz not null default now(),
+  primary key (host, path)
+);
