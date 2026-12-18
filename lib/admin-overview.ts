@@ -6,7 +6,8 @@
 // here polls: the community database sleeps when nobody asks (docs/feeds.md, #934).
 // Each read fails ALONE: its count is null and the page says it could not read it.
 //
-// A SWITCH IS A NAME AND ON OR OFF. Never a value, and never whether a secret is set.
+// A SWITCH IS A NAME AND ON OR OFF. Never a value, and a secret has no row. A row says what
+// the site DOES, so one that needs a secret to work (the podping) is OFF without it.
 import { COMMUNITY_FEEDS_ON, COMMUNITY_PLAYLISTS_ON } from '@/lib/curated-playlists';
 import { CLIPS_ON } from '@/lib/clips-flag';
 import { NOSTR_PLAYLISTS_ON } from '@/lib/nostr-playlists-flag';
@@ -17,6 +18,7 @@ import { adminListClips } from '@/lib/community/clip-store';
 import { collectAdminList } from '@/lib/community/collect';
 import { collectSwitches } from '@/lib/community/collect-rules';
 import { adminCollecting } from '@/lib/admin-gate';
+import { ircGatewayOk } from '@/lib/irc/shows';
 import type { AdminSectionId } from '@/lib/admin-sections';
 
 export interface AdminSwitch {
@@ -52,7 +54,7 @@ function switches(): AdminSwitch[] {
     { name: 'COMMUNITY_COLLECT_POINTERS', what: 'Find playlists by Nostr pointers', on: collect.pointers },
     { name: 'COMMUNITY_COLLECT_PODPING', what: 'Find playlists by podpings', on: collect.podping },
     { name: 'NEXT_PUBLIC_CLIPS', what: 'Listener clips', on: CLIPS_ON },
-    { name: 'NEXT_PUBLIC_IRC_GATEWAY_URL', what: 'IRC chat on live shows', on: !!process.env.NEXT_PUBLIC_IRC_GATEWAY_URL },
+    { name: 'NEXT_PUBLIC_IRC_GATEWAY_URL', what: 'IRC chat on live shows', on: ircGatewayOk(process.env.NEXT_PUBLIC_IRC_GATEWAY_URL) },
     { name: 'NEXT_PUBLIC_STREAM_RECEIPTS', what: 'Streaming receipts on Nostr', on: process.env.NEXT_PUBLIC_STREAM_RECEIPTS === '1' },
   ];
 }
