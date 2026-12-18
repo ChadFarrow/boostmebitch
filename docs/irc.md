@@ -190,9 +190,18 @@ read-only sockets. JOIN is only for writing.
   again, so a gateway restart does not bring every reader back in one second.
   They start over only after a socket that stayed up for 10 s. While it is away
   the panel says "Connection lost. Reconnecting…": the rows are not live then.
-- **A `HOLD GONE` as the first answer is final** until the page comes back: an
-  irc-hold without a reader says it (`bad hold line`), and the panel is then as
-  it was before this. Either side can deploy first.
+- **The `HOLD GONE` reason decides, not when it came.** Two are final until the
+  page comes back (`FINAL`): `not a show channel`, and `bad hold line`, which an
+  irc-hold without a reader says, so either side can deploy first. The panel is
+  then as it was before this, and says nothing about reconnecting. Every other
+  reason passes (`the reader is not connected`, `the reader is not in the
+  channel`, `the reader left the channel`, `too many readers`, `the chat server
+  is restarting`) and is tried again, also as the first answer. #960 had it the
+  other way: a page opened in the minute that ZNC was away never got the chat,
+  and a channel taken off the list said "Reconnecting…" for 6 hours. **A new
+  reason in irc-hold that is final must be added to `FINAL`.**
+- **The channel comes back as `[hold_channels]` spells it**, not as the page
+  asked; the reducer compares without case.
 - **It reads whenever the listener is not in the channel**: before JOIN, while
   "Joining…" shows, after a kick, and after a chat that ended. Keyed on the
   phase and never on `sessionRef`: the first version asked the ref, so a kick

@@ -57,6 +57,8 @@ export async function createIrcFake({ port = 0, taken = [], stall = [], hold = 0
   /** The kept lines per channel, for a new watcher. */
   const kept = new Map();
   let watches = 0;
+  /** The reason a watch is refused with, or null. */
+  let refuseWatch = null;
   let connections = 0;
   let sessionsCreated = 0;
   /** While true, a `HOLD RESUME` gets its socket cut with no answer (a network still down). */
@@ -192,7 +194,7 @@ export async function createIrcFake({ port = 0, taken = [], stall = [], hold = 0
         if (!spoke && line.startsWith('HOLD WATCH ')) {
           const channel = line.slice('HOLD WATCH '.length);
           watches++;
-          if (!watch) { ws.send('HOLD GONE :bad hold line'); watchers.set(ws, ''); ws.close(1000); return; }
+          if (!watch || refuseWatch) { ws.send(`HOLD GONE :${refuseWatch ?? 'bad hold line'}`); watchers.set(ws, ''); ws.close(1000); return; }
           watchers.set(ws, channel.toLowerCase());
           ws.send(`HOLD WATCHING ${channel}`);
           for (const l of kept.get(channel.toLowerCase()) ?? []) ws.send(l);
@@ -268,6 +270,8 @@ export async function createIrcFake({ port = 0, taken = [], stall = [], hold = 0
     /** `HOLD WATCH` ever asked, and read-only sockets open right now. */
     get watches() { return watches; },
     get watching() { return watchers.size; },
+    /** Refuse each new watch with this reason; null accepts them again. */
+    set refuseWatch(reason) { refuseWatch = reason; },
     /** Sessions alive right now, held ones included. */
     get sessions() { return sessions.size; },
     set refuseResume(v) { refuseResume = v; },
@@ -280,7 +284,7 @@ export async function createIrcFake({ port = 0, taken = [], stall = [], hold = 0
     },
     /** Cut every read-only socket; `bye` says HOLD GONE first. */
     dropWatchers(bye) {
-      for (const ws of watchers.keys()) { if (bye) { ws.send('HOLD GONE :reader lost'); ws.close(1000); } else ws.terminate(); }
+      for (const ws of watchers.keys()) { if (bye) { ws.send(`HOLD GONE :${bye === true ? 'the reader is not connected' : bye}`); ws.close(1000); } else ws.terminate(); }
     },
     /** Any line, to every session, as the server sent it. */
     sayRaw(line) {

@@ -30,7 +30,7 @@
  */
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { openIrcSession, IRC_GATEWAY_URL, type IrcHold, type IrcSession } from '@/lib/irc/client';
-import { openIrcWatch, type IrcMessage, type IrcWatch } from '@/lib/irc/watch';
+import { openIrcWatch, type IrcMessage, type IrcReading, type IrcWatch } from '@/lib/irc/watch';
 import { isValidNick, nickColor, MAX_NICK_LENGTH, MIN_NICK_LENGTH, MAX_SAVED_ROWS, type IrcEvent, type IrcSavedRow } from '@/lib/irc/protocol';
 import { looksLikeSecretKey, textHoldsSecret } from '@/lib/nostr/npub-input';
 import { storage } from '@/lib/storage';
@@ -137,9 +137,10 @@ export function IrcChat({ channel, onJoined }: { channel: string; onJoined?: () 
   const [away, setAway] = useState<null | 'lost' | 'refresh'>(null);
 
   /** The gateway copies the channel here, with nobody joined (`lib/irc/watch.ts`). */
-  const [reading, setReading] = useState(false);
+  const [readState, setReadState] = useState<IrcReading>('off');
+  const reading = readState === 'on';
   /** It did, and the gateway went away: the rows on screen are not live now. */
-  const [readingLost, setReadingLost] = useState(false);
+  const readingLost = readState === 'lost';
 
   const sessionRef = useRef<IrcSession | null>(null);
   const watchRef = useRef<IrcWatch | null>(null);
@@ -363,14 +364,13 @@ export function IrcChat({ channel, onJoined }: { channel: string; onJoined?: () 
     if (!outside || phaseRef.current === 'joined') return;
     const w = openIrcWatch({
       url: IRC_GATEWAY_URL, channel, onMessage: onWatched, seen: seenRef.current,
-      onReading: (on) => { setReading(on); setReadingLost(!on); },
+      onReading: setReadState,
     });
     watchRef.current = w;
     return () => {
       w.close();
       if (watchRef.current === w) watchRef.current = null;
-      setReading(false);
-      setReadingLost(false);
+      setReadState('off');
     };
   }, [outside, channel, onWatched]);
 
