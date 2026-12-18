@@ -64,10 +64,11 @@ export function RailPicker({
         {rails.map((r) => (
           <button
             key={r}
-            // A press on WebLN is the person choosing it, which is what lets
-            // the page read its balance once the payment has enabled it
-            // (`weblnPicked`, lib/v4v/webln.ts). Paying from it without this
-            // press — the only wallet present — reads nothing.
+            // A press on WebLN is the person choosing it (`weblnPicked`,
+            // lib/v4v/webln.ts): the pick is stored and outlives a reload, and
+            // the balance may be read once the payment has enabled it. The
+            // extension is offered here on presence, but it is no wallet until
+            // such a press (`isWeblnChosen`).
             onClick={() => { if (r === 'webln') weblnPicked(); onChange(r); }}
             aria-pressed={rail === r}
             title={RAIL_DESCRIPTIONS[r]}

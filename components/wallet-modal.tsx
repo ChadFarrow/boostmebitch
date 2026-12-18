@@ -6,7 +6,7 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, typ
 import { ModalShell } from './modal-shell';
 import { hasNwc } from '@/lib/v4v/nwc-state';
 import { hasSpark, sparkAvailable, sparkLastFailure, subscribeSparkFailure } from '@/lib/v4v/spark';
-import { hasWebln, isWeblnEnabled, weblnEnable, weblnPicked } from '@/lib/v4v/webln';
+import { hasWebln, isWeblnChosen, weblnEnable, weblnPicked } from '@/lib/v4v/webln';
 import { clearOtherWallets } from '@/lib/v4v/wallets';
 import { recordLastRail } from '@/lib/nostr';
 import { markSparkBackup } from '@/lib/spark-backup-tag';
@@ -80,20 +80,20 @@ function firstView(): WalletView {
 }
 
 function railConnected(rail: Rail): boolean {
-  return rail === 'nwc' ? hasNwc() : rail === 'spark' ? hasSpark() : isWeblnEnabled();
+  return rail === 'nwc' ? hasNwc() : rail === 'spark' ? hasSpark() : isWeblnChosen();
 }
 
-// Mirrors pickRail() (rail pref first, then NWC > Spark > WebLN priority),
-// which gates a `webln` pref on isWeblnEnabled too (`railWhenUnnamed`,
-// lib/util.ts): "active" means enabled in this page load, not merely that the
-// extension exists. The one difference is pickRail()'s last fallback, which
-// pays from a present-but-not-enabled extension when it is the only wallet.
+// Mirrors pickRail() exactly (rail pref first, then NWC > Spark > WebLN
+// priority, `railWhenUnnamed`, lib/util.ts): WebLN is "connected" only when
+// the person picked it on this device (`isWeblnChosen()`), never because the
+// extension exists. The pick outlives a reload; `enable()` waits for a press
+// or the first payment.
 function getActiveRail(): Rail | null {
   const pref = storage.railPref.get();
   if (pref && railConnected(pref)) return pref;
   if (hasNwc()) return 'nwc';
   if (hasSpark()) return 'spark';
-  if (isWeblnEnabled()) return 'webln';
+  if (isWeblnChosen()) return 'webln';
   return null;
 }
 
@@ -162,6 +162,11 @@ export function WalletModal({ onClose }: Props) {
 
   async function handleConnected(rail: Rail, opts?: { keepOpen?: boolean }) {
     retireReplacedSpark(await clearOtherWallets(rail, identity?.npub));
+    // WebLN ranks last when no preference names a rail (NWC > Spark > WebLN),
+    // so a wallet that comes up later by itself (the Spark restore at sign-in)
+    // would outrank the WebLN the person just connected. The pick stays until
+    // they pick something else (Chad, 2026-12-17), so it names the rail too.
+    if (rail === 'webln') recordLastRail('webln', identity);
     // A connect that worked but left the card something to say — Spark's pasted
     // seed whose backup reached no relay — stays open on that card. The other
     // rails are cleared either way: this IS the new wallet.
@@ -192,8 +197,7 @@ export function WalletModal({ onClose }: Props) {
     // WebLN has only one action — skip the form, enable inline, close on success.
     try {
       await weblnEnable();
-      retireReplacedSpark(await clearOtherWallets('webln', identity?.npub));
-      onClose();
+      await handleConnected('webln');
     } catch {
       // Enable failed (user denied) — fall back to the form so they see the error.
       setView({ kind: 'connecting', rail: 'webln', switching, picked: true });
