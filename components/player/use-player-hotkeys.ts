@@ -1,5 +1,6 @@
 'use client';
 import { useEffect } from 'react';
+import { isAdminPath } from '@/lib/admin-sections';
 import { raisesKeyboard } from '@/lib/keyboard-inset';
 
 /**
@@ -21,6 +22,8 @@ import { raisesKeyboard } from '@/lib/keyboard-inset';
  *     NOT the fullscreen player (`data-fullscreen-player`), which is a dialog
  *     too while open (`usePlayerDialog`) and whose keys these ARE;
  *   - a modifier held: ⌘←, Ctrl+Space and friends are the browser's;
+ *   - the admin dashboard: the player is mounted but hidden there, and Space is a
+ *     scroll (components/listener-chrome.tsx);
  *   - nothing loaded: with no `current` there is nothing to toggle.
  *
  * `preventDefault` ONLY on a key this handles, and only then: Space would
@@ -56,6 +59,7 @@ export function usePlayerHotkeys({
   useEffect(() => {
     if (!enabled) return;
     function onKey(e: KeyboardEvent) {
+      if (isAdminPath(window.location.pathname)) return;
       if (e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented) return;
       if (document.querySelector('[role="dialog"]:not([data-fullscreen-player])')) return;
       if (focusOwnsKeys(document.activeElement)) return;
