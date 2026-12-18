@@ -128,6 +128,7 @@
     "e2e:actionsmenu": "node scripts/e2e-actions-menu.mjs",
     "e2e:seekhover": "node scripts/e2e-seekhover.mjs",
     "e2e:chapterlink": "node scripts/e2e-chapter-link.mjs",
+    "e2e:picturechapters": "node scripts/e2e-picture-chapters.mjs",
     "e2e:lyrics": "node scripts/e2e-lyrics.mjs",
     "e2e:bgvideo": "node scripts/e2e-background-video.mjs",
     "e2e:stickyhover": "node scripts/e2e-sticky-hover.mjs",
