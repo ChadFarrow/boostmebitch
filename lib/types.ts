@@ -119,6 +119,10 @@ export interface ChapterEntry {
   title?: string;
   img?: string;   // per-chapter artwork (Podcasting 2.0 chapters `img`)
   url?: string;   // per-chapter external link (chapters `url`)
+  /** The file says `"toc": false`: this entry changes the picture and nothing
+   *  else. It is never listed, marked, named or stepped to (`listedChapters`,
+   *  `chapterPictureAt` in `lib/util.ts`). Absent on a normal chapter. */
+  pictureOnly?: true;
 }
 
 // A single <podcast:funding> entry — a host's non-Lightning support link
