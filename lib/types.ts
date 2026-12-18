@@ -67,8 +67,9 @@ export interface ValueTimeSplit {
   /**
    * The remote feed's own `medium`, from its Podcast Index record. Absent when the
    * lookup missed, failed or was never made. Not `remoteItem.medium`, which is what
-   * the HOST declared and which public favorites and streaming labels read; see
-   * `withFeedMediums`. **Nothing may pay by it.**
+   * the HOST declared and which streaming labels read; see `withFeedMediums`. A
+   * track favorite falls back to it only when the host declared none
+   * (`trackFavoriteMedium`). **Nothing may pay by it.**
    */
   feedMedium?: string;
   /**
@@ -118,6 +119,10 @@ export interface ChapterEntry {
   title?: string;
   img?: string;   // per-chapter artwork (Podcasting 2.0 chapters `img`)
   url?: string;   // per-chapter external link (chapters `url`)
+  /** The file says `"toc": false`: this entry changes the picture and nothing
+   *  else. It is never listed, marked, named or stepped to (`listedChapters`,
+   *  `chapterPictureAt` in `lib/util.ts`). Absent on a normal chapter. */
+  pictureOnly?: true;
 }
 
 // A single <podcast:funding> entry — a host's non-Lightning support link
@@ -189,6 +194,9 @@ export interface Podcast {
    *  submitting it to PI. Carries a negative `id` (`-fnvHash(url)`) and no
    *  `podcastGuid`, which disables favorite/share/Nostr and URL mirroring. */
   isPreview?: boolean;
+  /** A Nostr playlist (kind 30333, `url` is its naddr) that is the copy of this RSS
+   *  feed (its `r` tag): it is not "Nostr only" (lib/nostr/playlists.ts). */
+  nostrCopyOf?: string;
 }
 
 export interface SocialInteract {

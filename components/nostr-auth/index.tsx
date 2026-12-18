@@ -17,6 +17,7 @@ import {
   fetchRelayList,
   readSparkBackup,
   decryptSparkBackup,
+  recordSparkBackup,
   publishEncryptedMnemonic,
   fetchEncryptedNwcDetailed,
   fetchSettings,
@@ -30,7 +31,7 @@ import {
 } from '@/lib/nostr';
 import { hasSpark, sparkAvailable, sparkDisconnect, sparkInitFromMnemonic, sparkSeedIsActive } from '@/lib/v4v/spark';
 import { hasNwc, saveNwcUri, clearNwcUri, nwcStateReady } from '@/lib/v4v/nwc-state';
-import { isWeblnEnabled } from '@/lib/v4v/webln';
+import { isWeblnChosen } from '@/lib/v4v/webln';
 import { remoteStateOf, sparkSignInVerdict } from '@/lib/nostr/spark-backup-state';
 import { useApp } from '@/lib/store';
 import { storage } from '@/lib/storage';
@@ -306,7 +307,7 @@ export function NostrAuth() {
           // The mark is read NOW, not at the top: a press during the read
           // ("Restore from Nostr", Disconnect) wrote a newer word, and it wins.
           const verdict = sparkSignInVerdict(storage.sparkOptOut.mark(id.npub), remote, {
-            otherWallet: hasNwc() || isWeblnEnabled(),
+            otherWallet: hasNwc() || isWeblnChosen(),
           });
           if (verdict.adopt) storage.sparkOptOut.adopt(id.npub, verdict.adopt);
           if (verdict.retiredWithheld) setSparkRetiredFor(id.npub);
@@ -335,6 +336,15 @@ export function NostrAuth() {
             const mnemonic = await decryptSparkBackup(enriched, event, 'unattended');
             if (mnemonic && mnemonic !== derived) {
               await sparkInitFromMnemonic({ mnemonic, ownerPubkey: id.pubkey });
+            }
+            // The running wallet is this backup's seed (opened from it, or the
+            // derived wallet it already matched): record the event as this
+            // device's backup, so a later Disconnect may tag it (#736). Only
+            // while it IS the running wallet — a seed pasted during the read
+            // has no backup yet, and recording this one would let a Disconnect
+            // retire a wallet the user had already moved off.
+            if (event && mnemonic && sparkSeedIsActive(mnemonic) && storage.npub.get() === id.npub) {
+              recordSparkBackup(id.npub, event);
             }
             return;
           }

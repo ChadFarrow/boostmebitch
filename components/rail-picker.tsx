@@ -1,7 +1,7 @@
 'use client';
 import { hasNwc } from '@/lib/v4v/nwc-state';
 import { hasSpark } from '@/lib/v4v/spark';
-import { hasWebln } from '@/lib/v4v/webln';
+import { hasWebln, weblnPicked } from '@/lib/v4v/webln';
 import type { Rail } from '@/lib/v4v/boost';
 
 // Shared by BoostModal and BoostAllModal. It lived only in BoostAllModal, and
@@ -64,7 +64,12 @@ export function RailPicker({
         {rails.map((r) => (
           <button
             key={r}
-            onClick={() => onChange(r)}
+            // A press on WebLN is the person choosing it (`weblnPicked`,
+            // lib/v4v/webln.ts): the pick is stored and outlives a reload, and
+            // the balance may be read once the payment has enabled it. The
+            // extension is offered here on presence, but it is no wallet until
+            // such a press (`isWeblnChosen`).
+            onClick={() => { if (r === 'webln') weblnPicked(); onChange(r); }}
             aria-pressed={rail === r}
             title={RAIL_DESCRIPTIONS[r]}
             className={`btn-ghost !px-3 text-xs ${rail === r ? '!border-bolt text-bolt' : ''}`}

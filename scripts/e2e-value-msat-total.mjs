@@ -272,6 +272,10 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
   // Section 8 sets 'e2e:pays_invoices': a wallet that keysends AND pays
   // invoices, so the show's Lightning-address legs settle too.
   const paysInvoices = (() => { try { return localStorage.getItem('e2e:pays_invoices') === '1'; } catch { return false; } })();
+  // The picked wallet: a present extension is no wallet until a press picks it
+  // (Chad, 2026-12-17). Sections 6 and 7 set 'e2e:unpicked': they connect it by
+  // that press (Sign in → Connect wallet → WebLN), which a stored pick would skip.
+  try { if (localStorage.getItem('e2e:unpicked') !== '1') localStorage.setItem('bmb:webln_picked', 'balance'); } catch {}
   window.webln = {
     enable: async () => {},
     isEnabled: async () => true,
@@ -592,7 +596,7 @@ if (section(5, 'Chad and Reeds 014 at 7525 s, 100 sats: every field on every leg
 // ---------------------------------------------------------------------------
 if (section(6, 'A streaming settle in the same song window: its BoostBox record names the show\'s feed')) {
   t.ok('the episode page opens with streaming on at 60 sats a minute',
-    await open(`${APP}/?podcast=${CANDR}&episode=${encodeURIComponent(CANDR_014)}`, { 'bmb:stream_on': '1', 'bmb:stream_rate': '60' }));
+    await open(`${APP}/?podcast=${CANDR}&episode=${encodeURIComponent(CANDR_014)}`, { 'bmb:stream_on': '1', 'bmb:stream_rate': '60', 'e2e:unpicked': '1' }));
   // Streaming pays only through a CONNECTED rail (pickRail), and WebLN counts
   // as connected once the page has enabled it — signed out, that is Sign in ▾
   // → Connect wallet → the WebLN row. Without it the settle refunds the bucket
@@ -723,7 +727,7 @@ if (section(8, 'A failed split load is asked again: the song\'s bucket takes ove
   const pending = async () => JSON.parse(await js(`localStorage.getItem('bmb:stream_pending') || 'null'`) ?? 'null');
   const bucketsNow = async () => Object.fromEntries(Object.entries((await pending())?.buckets ?? {}).filter(([, v]) => v > 0));
   t.ok('the episode page opens with streaming on at 60 sats a minute',
-    await open(`${APP}/?podcast=${CANDR}&episode=${encodeURIComponent(CANDR_014)}`, { 'bmb:stream_on': '1', 'bmb:stream_rate': '60', 'e2e:pays_invoices': '1' }));
+    await open(`${APP}/?podcast=${CANDR}&episode=${encodeURIComponent(CANDR_014)}`, { 'bmb:stream_on': '1', 'bmb:stream_rate': '60', 'e2e:pays_invoices': '1', 'e2e:unpicked': '1' }));
   const SIGN_IN = `[...document.querySelectorAll('button')].find((b) => /^sign in/i.test(b.textContent.trim()))`;
   const CONNECT = `[...document.querySelectorAll('[role="menuitem"]')].find((b) => /connect wallet/i.test(b.textContent))`;
   const WEBLN_ROW = `[...document.querySelectorAll('[role="dialog"] button')].find((b) => /WebLN/.test(b.textContent) && /tap to enable/i.test(b.textContent))`;

@@ -224,6 +224,8 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
     window.__paid = [];
     const waiting = new Map(); let n = 0;
     window.__bmbPayResolve = (rid, err) => { const p = waiting.get(rid); waiting.delete(rid); err ? p.reject(new Error(err)) : p.resolve({ preimage: '00'.repeat(32) }); };
+    // The picked wallet: a present extension is no wallet until a press picks it (Chad, 2026-12-17).
+    try { localStorage.setItem('bmb:webln_picked', 'balance'); } catch {}
     window.webln = {
       enable: async () => {},
       isEnabled: async () => true,
