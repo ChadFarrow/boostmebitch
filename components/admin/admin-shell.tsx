@@ -16,6 +16,7 @@ import { AdminPlaylists, type AdminPlaylistsView } from '@/components/community/
 import { AdminNostrPlaylists } from '@/components/community/admin-nostr-playlists';
 import { AdminHidesList } from '@/components/admin-demu-generators';
 import { AdminTopHides } from '@/components/admin-top-hides';
+import { StreamPulse } from '@/components/streaming-settings';
 import { AdminClips } from '@/components/clips/admin-clips';
 import type { AdminOverview } from '@/lib/admin-overview';
 import { AdminOverviewPage, type OverviewLoad } from './admin-overview-page';
@@ -181,6 +182,9 @@ export function AdminShell({ sections }: { sections: AdminSection[] }) {
           <span className="ml-2 font-mono text-xs text-muted">{BRAND.displayName}{SITE_STAGE ? ` · ${SITE_STAGE}` : ''}</span>
         </p>
         <div className="ml-auto flex min-w-0 items-center gap-3 text-sm">
+          {/* The player is hidden here, and it holds the only sign that streaming sats run
+              (or failed, also with the sound paused). Money never moves unannounced. */}
+          <span data-admin-stream className="contents"><StreamPulse /></span>
           <NowPlayingNote />
           {who && (
             <>
