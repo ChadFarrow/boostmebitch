@@ -262,8 +262,21 @@ async function reload() {
   return !!ok && (await js('!!window.__webln && (!!window.__webln.absent || !!window.webln)')) === true;
 }
 /** BOOST opens; with no wallet it says so and SEND stays off. Leaves it open. */
+/** ui-batch only (`useWalletFirst`): a pay dialog opened with no wallet opens the
+ *  wallet modal over itself, once. This closes that modal with one Escape, so the
+ *  checks read the pay dialog under it. Returns whether it was there. */
+async function dismissWalletFirst() {
+  await until(`!!(${FIELD}) || document.querySelectorAll('[role="dialog"]').length >= 2`, 20000);
+  await wait(600);
+  if ((await dialogs()) < 2) return false;
+  await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await until(`document.querySelectorAll('[role="dialog"]').length === 1`, 5000);
+  return true;
+}
 async function boostHasNoWallet() {
   await js(`${BOOST_EPISODE}?.click()`);
+  await dismissWalletFirst();
   if (!(await until(`!!(${FIELD})`, 20000))) return 'the boost modal did not open';
   await js(`(() => { const f = ${FIELD}; f.blur(); f.focus(); f.select(); return 1; })()`);
   await wait(50);
@@ -448,10 +461,15 @@ if (section(6, 'WebLN picked, then a reload: nothing asked on load; the balance 
   t.ok('"Switch wallet" is offered', await clickButton('/switch wallet/i'));
   t.ok('the picker lists WebLN', await until(`[...(${TOP}?.querySelectorAll('button') ?? [])].some((b) => /webln/i.test(b.textContent ?? ''))`, 10000));
   await clickButton('/webln/i');
-  t.ok('the press shows the WebLN card again', await until(`/webln enabled for this site/i.test(${TOP}?.innerText ?? '')`, 10000), await why());
+  // The card names itself on one screen (main) or shows its balance there
+  // (ui-batch's <RailBalance>, which keeps "enabled for this site" on settings).
+  t.ok('the press shows the WebLN card again', await until(`/webln enabled for this site/i.test(${TOP}?.innerText ?? '') || !!${TOP}?.querySelector('[data-card-part="main"]')`, 10000), await why());
   t.equal('the press stored the pick with reads allowed', await pick(), 'balance');
   await closeDialogs();
-  t.equal('the press read the balance once more', await settle(), asked + 1);
+  // One read per surface at most: the header chip, and on ui-batch the wallet
+  // modal's own balance, which mounts with the card.
+  const more = (await settle()) - asked;
+  t.ok('the press read the balance again (one read per surface at most)', more >= 1 && more <= 2, `asked ${more} more`);
 }
 
 // ------------------------------------------------------------------------------------
