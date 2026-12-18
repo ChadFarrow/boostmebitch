@@ -418,6 +418,8 @@ if (OFF) {
 const pubXml = await fetch('https://raw.githubusercontent.com/ChadFarrow/chadf-musicl-playlists/refs/heads/main/docs/chadf-musicl-publisher.xml', { headers: { 'User-Agent': BRAND.userAgent } }).then((r) => r.text()).catch(() => '');
 const REAL_MUSICL = /<podcast:remoteItem[^>]*\bfeedUrl="([^"]+)"/.exec(pubXml)?.[1];
 if (!REAL_MUSICL) { console.error('no musicL feed in the publisher feed'); await exit(2); }
+// A second real playlist, in the same public repo, that no list of /playlists names.
+const REAL_EXTRA = 'https://raw.githubusercontent.com/ChadFarrow/chadf-musicl-playlists/refs/heads/main/docs/onlyboosts-top-songs-month-playlist.xml';
 const REAL_PODCAST = 'https://feeds.podcastindex.org/pc20.xml';
 const LOOP = `https://127.0.0.1:${new URL(APP).port || 80}/feeds/x.xml`;
 const PRIVATE = 'https://10.1.2.3/feed.xml';
@@ -429,7 +431,7 @@ const viewer = createServer((req, res) => {
   if (req.url.startsWith('/api/podpings?')) {
     const ts = (m) => new Date(Date.now() - m * 60_000).toISOString();
     return res.end(JSON.stringify({ podpings: [
-      { ts: ts(1), medium: 'musicL', iris: [REAL_MUSICL], feed: null },
+      { ts: ts(1), medium: 'musicL', iris: [REAL_MUSICL, REAL_EXTRA], feed: null },
       { ts: ts(2), medium: 'musicL', iris: [REAL_PODCAST], feed: null },
       { ts: ts(3), medium: 'musicL', iris: [LOOP, PRIVATE], feed: null },
     ] }));
@@ -443,7 +445,8 @@ await new Promise((r) => viewer.listen(VIEWER_PORT, '127.0.0.1', r));
 // feed no source names: it must stay listed, so it can come off.
 const OLD_FIND = 'https://example.com/e2e/collect/an-old-find.xml';
 const decisionsMod = await import('../lib/community/collect-decisions.ts');
-await decisionsMod.setCollectDecision({ feedUrl: REAL_MUSICL, source: 'podping', title: null, foundAt: null }, null, ADMIN_PK).catch(() => {});
+for (const u of [REAL_MUSICL, REAL_EXTRA]) await decisionsMod.setCollectDecision({ feedUrl: u, source: 'podping', title: null, foundAt: null }, null, ADMIN_PK).catch(() => {});
+for (const s of await decisionsMod.readAllowedSites()) if (s.host === 'raw.githubusercontent.com') await decisionsMod.removeAllowedSite(s);
 await decisionsMod.setCollectDecision({ feedUrl: OLD_FIND, source: 'pointer', title: 'An old find', foundAt: '2026-12-01T00:00:00Z' }, 'no', ADMIN_PK);
 
 const other = generateSecretKey();
@@ -543,7 +546,7 @@ for (const [label, metrics] of [
     await js(`(() => { const r = ${ROW(OLD_FIND)}; return r ? [r.dataset.state, r.textContent.includes('No source names it now'), !!r.querySelector('[data-collect-show]'), !!r.querySelector('[data-collect-hide]')] : null; })()`),
     ['declined', true, true, false]);
   t.equal(`${label}: the count line counts that row apart`, await js(`document.querySelector('[data-testid="admin-collect-count"]')?.textContent.trim()`),
-    '1 playlist found: 0 shown, 1 waiting for you, 0 hidden. 1 hidden feed no source names now.');
+    '2 playlists found: 0 shown, 2 waiting for you, 0 hidden. 1 hidden feed no source names now.');
   await shot('found-pending', label);
   t.ok(`${label}: no sideways scroll`, await js(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`));
   const sizes = await js(`[...${ROW(REAL_MUSICL)}.querySelectorAll('button')].map((b) => { const r = b.getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; })`);
@@ -558,6 +561,58 @@ for (const [label, metrics] of [
   t.ok(`${label}: SHOW shows it again`, await waitFor(`${ROW(REAL_MUSICL)}?.dataset.state === 'show'`));
   const after = await (await signedReq('GET', ADMIN_SK)).json();
   t.equal(`${label}: the route reads the word back`, after.finds?.find((f) => f.feedUrl === REAL_MUSICL)?.state, 'show');
+
+  // ---- the allowed sites ----
+  const sel = (q) => `document.querySelector('[data-testid="admin-sites"] ${q}')`;
+  const type = (text) => js(`(() => { const i = ${sel('[data-site-input]')}; i.focus(); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, ${JSON.stringify(text)}); i.dispatchEvent(new Event('input', { bubbles: true })); return 1; })()`);
+  const tap = (expr) => js(`(() => { const b = ${expr}; if (!b || b.disabled) return false; b.click(); return true; })()`);
+  const siteRows = () => js(`[...document.querySelectorAll('[data-site-row]')].map((x) => x.dataset.siteRow)`);
+  t.equal(`${label}: no site is allowed yet`, await siteRows(), []);
+  await type('http://example.com'); await tap(sel('[data-site-add]'));
+  t.ok(`${label}: a bad site says why, and nothing is sent`, await waitFor(`document.querySelector('[data-testid="admin-site-problem"]')?.textContent.includes('https')`, 3000));
+  await type('raw.githubusercontent.com'); await tap(sel('[data-site-add]'));
+  t.ok(`${label}: a shared host with no path asks for a path, and saves nothing`, await waitFor(`document.querySelector('[data-testid="admin-site-whole"]')?.textContent.includes('Anybody can publish on raw.githubusercontent.com')`, 3000));
+  t.equal(`${label}: and the list is still empty`, await siteRows(), []);
+  await shot('sites-whole-host', label);
+  t.ok(`${label}: no sideways scroll with that question open`, await js(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`));
+  await type('raw.githubusercontent.com/ChadFarrow/'); await tap(sel('[data-site-add]'));
+  t.ok(`${label}: an allowed path is listed`, await waitFor(`document.querySelector('[data-site-row="raw.githubusercontent.com/ChadFarrow/"]')`));
+  t.ok(`${label}: its other playlist shows with no yes, and the row says why`, await waitFor(`${ROW(REAL_EXTRA)}?.dataset.state === 'show' && ${ROW(REAL_EXTRA)}.textContent.includes('on an allowed site (raw.githubusercontent.com/ChadFarrow/)')`));
+  await shot('sites-allowed', label);
+  const siteSizes = await js(`[...document.querySelectorAll('[data-testid="admin-sites"] button, [data-testid="admin-sites"] input')].map((b) => { const r = b.getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; })`);
+  t.ok(`${label}: the site controls are at least 24 x 24 (${JSON.stringify(siteSizes)})`, siteSizes.every(([w, h]) => w >= 24 && h >= 24));
+
+  // ---- /playlists shows the same collection ----
+  const PUB = `${APP}/api/collected-playlists`;
+  const pub = async () => (await fetch(PUB, { headers: { 'x-real-ip': IP } })).json();
+  const got = await pub();
+  t.equal(`${label}: the public route has both, each from its site`, got.rows?.map((x) => [x.feed.url, x.from]).sort(),
+    [[REAL_MUSICL, 'raw.githubusercontent.com/ChadFarrow'], [REAL_EXTRA, 'raw.githubusercontent.com/ChadFarrow']].sort());
+  await send('Page.navigate', { url: `${APP}/playlists` });
+  t.ok(`${label}: /playlists has a group for the site`, await waitFor(`document.querySelector('[data-playlist-app="found"] h3')?.textContent === 'From raw.githubusercontent.com/ChadFarrow'`));
+  await wait(1000);
+  t.equal(`${label}: with the one playlist that the page does not list already`, await js(`document.querySelector('[data-playlist-app="found"]').textContent.includes('1 playlist')`), true);
+  // The What's new box opens once per browser.
+  await tap(`[...document.querySelectorAll('[role=dialog] button')].find((b) => b.textContent.trim() === 'GOT IT')`);
+  await js(`document.querySelector('[data-playlist-app="found"]').scrollIntoView({ block: 'center' })`);
+  await wait(800);
+  await shot('playlists-found', label);
+  t.ok(`${label}: /playlists has no sideways scroll`, await js(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`));
+
+  // ---- the whole collection under Playlists ----
+  await send('Page.navigate', { url: `${APP}/admin/playlists` });
+  t.ok(`${label}: /admin/playlists has the found ones beside the rest`, await waitFor(`document.querySelector('[data-admin-part="found"] [data-collect-row="${REAL_EXTRA}"]')`));
+  t.ok(`${label}: the lists from other apps and from Chad load`, await waitFor(`document.querySelector('[data-admin-part="apps"] [data-public-row]') && document.querySelector('[data-admin-part="curated"] [data-public-row]')`));
+  t.ok(`${label}: /admin/playlists has no sideways scroll`, await js(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`));
+  await js(`document.querySelector('[data-admin-part="found"]').scrollIntoView()`);
+  await shot('admin-collection', label);
+  t.ok(`${label}: HIDE works there too`, await press(REAL_EXTRA, 'hide') && await waitFor(`${ROW(REAL_EXTRA)}?.dataset.state === 'declined'`));
+  t.equal(`${label}: and the public route drops it`, (await pub()).rows?.map((x) => x.feed.url), [REAL_MUSICL]);
+  await js(`[...document.querySelectorAll('#admin-menu a')].find((a) => a.getAttribute('href') === '/admin/found').click()`);
+  t.ok(`${label}: the Found section shows the same word, with no second read`, await waitFor(`document.querySelector('[data-testid="admin-collect"] [data-collect-row="${REAL_EXTRA}"]')?.dataset.state === 'declined'`, 5000));
+  t.ok(`${label}: REMOVE takes the site off`, await tap(sel('[data-site-remove]')) && await waitFor(`!document.querySelector('[data-site-row]')`));
+  await signedReq('POST', ADMIN_SK, { feedUrl: REAL_EXTRA, decision: null });
+  t.equal(`${label}: its playlist waits again`, (await (await signedReq('GET', ADMIN_SK)).json()).finds?.find((f) => f.feedUrl === REAL_EXTRA)?.state, 'pending');
   // Back to no word, for the next width.
   await signedReq('POST', ADMIN_SK, { feedUrl: REAL_MUSICL, decision: null });
 
@@ -579,6 +634,9 @@ t.equal('route: the HIDE no source names comes off', (await signedReq('POST', AD
 t.ok('route: then it is no longer listed', !(await (await signedReq('GET', ADMIN_SK)).json()).finds?.some((f) => f.feedUrl === OLD_FIND));
 t.equal('route: a word on a feed not on the list is a 404', (await signedReq('POST', ADMIN_SK, { feedUrl: 'https://example.com/not-found.xml', decision: 'yes' })).status, 404);
 t.equal('route: a bad word is a 400', (await signedReq('POST', ADMIN_SK, { feedUrl: REAL_MUSICL, decision: 'maybe' })).status, 400);
+t.equal('route: a whole host needs its own yes (409), a bad site is a 400, and neither is saved',
+  [(await signedReq('POST', ADMIN_SK, { addSite: 'github.io' })).status, (await signedReq('POST', ADMIN_SK, { addSite: '*.example.com' })).status, (await (await signedReq('GET', ADMIN_SK)).json()).sites], [409, 400, []]);
+t.equal('route: a non-admin cannot allow a site', (await signedReq('POST', other, { addSite: 'example.com/a/' })).status, 403);
 t.equal('route: an unsigned word is a 401', (await fetch(ROUTE, { method: 'POST', headers: { 'content-type': 'application/json', 'x-real-ip': IP }, body: '{}' })).status, 401);
 t.equal('route: a non-admin is a 403', (await signedReq('GET', other)).status, 403);
 // The server keeps a run 10 minutes, so a second run in that time asks the viewer
