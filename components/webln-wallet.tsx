@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { getErrorMessage } from '@/lib/util';
-import { isWeblnEnabled, subscribeWebln, weblnDisable, weblnEnable } from '@/lib/v4v/webln';
+import { isWeblnChosen, subscribeWebln, weblnDisable, weblnEnable } from '@/lib/v4v/webln';
 import { RailBalance } from './wallet-balance';
 
 interface Props {
@@ -15,10 +15,12 @@ interface Props {
 
 export function WeblnWallet({ mode, onConnected, onDisconnected, part = 'main' }: Props) {
   const [enabling, setEnabling] = useState(false);
-  const [enabled, setEnabled] = useState(isWeblnEnabled());
+  // "Connected" is the person's pick on this device (`isWeblnChosen`), which a
+  // reload keeps; `enable()` itself waits for the next payment or press.
+  const [enabled, setEnabled] = useState(isWeblnChosen());
   const [err, setErr] = useState<string | null>(null);
 
-  useEffect(() => subscribeWebln(() => setEnabled(isWeblnEnabled())), []);
+  useEffect(() => subscribeWebln(() => setEnabled(isWeblnChosen())), []);
 
   async function enable() {
     setErr(null); setEnabling(true);

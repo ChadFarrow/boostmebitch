@@ -4257,32 +4257,35 @@ export function railAfterWalletChange<R extends string>(
 
 /**
  * Which rail pays when the caller names none: `pickRail()` (lib/v4v/boost.ts)
- * reads the four wallet facts and asks this. That is every streaming settle and
+ * reads the wallet facts and asks this. That is every streaming settle and
  * note zap, and the rail each boost modal opens on.
  *
- * The stored preference wins while its rail is CONNECTED, then NWC > Spark >
- * WebLN. For WebLN "connected" is `weblnEnabled` (`isWeblnEnabled()`: enabled
- * in THIS page load), never the extension's mere presence, because that is what
- * the header chip and the wallet modal show. Until 2026-11-27 this took the
- * `webln` preference on `weblnPresent`; a reload resets the enabled flag, so
- * after one the chip said NWC while the extension paid, with the boost modal
- * opening on WebLN under it. The cost, on purpose: beside NWC or Spark a WebLN
- * choice lasts until the next reload, and then the rail the chip shows pays.
+ * The stored preference wins while its rail is ready, then NWC > Spark >
+ * WebLN. WebLN is ready only when the person PICKED it on this device
+ * (`isWeblnChosen()`: the stored `bmb:webln_picked`, written by a press on
+ * WebLN, and the extension is here). Chad, 2026-12-17: "they should just pick
+ * what wallet they want. And then we honor that. We shouldn't be trying to
+ * auto connect. WebLN." A pick lasts across reloads until another wallet is
+ * connected or WebLN is disconnected.
  *
- * The last line still takes the extension on presence alone, so a person with
- * ONLY the extension can pay after a reload (the payment enables it). Pinned by
+ * Two older rules are gone. Until 2026-12-17 the last line took a merely
+ * PRESENT extension, so an extension the person never chose paid (and asked
+ * for permission boxes on its own). And a `webln` preference counted only
+ * while WebLN was enabled in this page load, so a reload forgot the pick.
+ * `railPref` itself is no pick: every payment writes it, and the Nostr
+ * settings backup brings it from other devices. Pinned by
  * `npm run check:nwcerror`; the wiring by `npm run e2e:weblnrail`.
  */
 export function railWhenUnnamed(
   pref: 'nwc' | 'spark' | 'webln' | null,
-  ready: { nwc: boolean; spark: boolean; weblnEnabled: boolean; weblnPresent: boolean },
+  ready: { nwc: boolean; spark: boolean; weblnChosen: boolean },
 ): 'nwc' | 'spark' | 'webln' | null {
   if (pref === 'nwc' && ready.nwc) return 'nwc';
   if (pref === 'spark' && ready.spark) return 'spark';
-  if (pref === 'webln' && ready.weblnEnabled) return 'webln';
+  if (pref === 'webln' && ready.weblnChosen) return 'webln';
   if (ready.nwc) return 'nwc';
   if (ready.spark) return 'spark';
-  if (ready.weblnPresent) return 'webln';
+  if (ready.weblnChosen) return 'webln';
   return null;
 }
 

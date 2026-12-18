@@ -216,6 +216,9 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
     window.nostr = { getPublicKey: () => call('getPublicKey'), signEvent: (e) => call('signEvent', e) };
     // The stub wallet. It pays nothing: it records the invoice and hands back a preimage.
     window.__paid = [];
+    // The picked wallet: a present extension is no wallet until a press picks it
+    // (Chad, 2026-12-17); without the pick the wallet modal opens over the zap.
+    try { localStorage.setItem('bmb:webln_picked', 'balance'); } catch {}
     window.webln = {
       enable: async () => {}, getInfo: async () => ({ node: { alias: 'e2e stub' } }), getBalance: async () => ({ balance: 0 }),
       sendPayment: async (pr) => { window.__paid.push(pr); return { preimage: 'ab'.repeat(32) }; },
