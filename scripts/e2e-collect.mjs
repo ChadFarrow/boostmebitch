@@ -593,7 +593,8 @@ for (const [label, metrics] of [
   await wait(1000);
   t.equal(`${label}: with the one playlist that the page does not list already`, await js(`document.querySelector('[data-playlist-app="found"]').textContent.includes('1 playlist')`), true);
   // The What's new box opens once per browser.
-  await tap(`[...document.querySelectorAll('[role=dialog] button')].find((b) => b.textContent.trim() === 'GOT IT')`);
+  await tap(`[...document.querySelectorAll('[role=dialog] button')].find((b) => b.textContent.trim() === 'Got it')`);
+  await wait(500);
   await js(`document.querySelector('[data-playlist-app="found"]').scrollIntoView({ block: 'center' })`);
   await wait(800);
   await shot('playlists-found', label);

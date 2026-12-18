@@ -66,6 +66,8 @@ export function AdminShell({ sections, collecting }: { sections: AdminSection[];
   const [ready, setReady] = useState(false);
   const [gaveUp, setGaveUp] = useState(false);
   const [opened, setOpened] = useState<ReadonlySet<Source>>(new Set());
+  /** The rest of the collection has reads of its own: not for Banned or Not in Podcast Index, which share the Playlists read. */
+  const [collectionOpened, setCollectionOpened] = useState(false);
   const [menu, setMenu] = useState(false);
 
   useEffect(() => {
@@ -89,7 +91,8 @@ export function AdminShell({ sections, collecting }: { sections: AdminSection[];
   useEffect(() => {
     if (!ready || !identity) return;
     setOpened((prev) => (prev.has(source) ? prev : new Set(prev).add(source)));
-  }, [ready, identity, source]);
+    if (section?.id === 'playlists') setCollectionOpened(true);
+  }, [ready, identity, source, section]);
 
   // ---- the overview's one read ---------------------------------------------------
   const [overview, setOverview] = useState<{ pubkey: string; load: OverviewLoad } | null>(null);
@@ -149,9 +152,11 @@ export function AdminShell({ sections, collecting }: { sections: AdminSection[];
         {has('playlists') && draw('playlists', (
           <>
             <AdminPlaylists view={section && isPlaylistView(section.id) ? section.id : 'playlists'} />
-            <div hidden={!!section && section.id !== 'playlists'}>
-              <AdminCollection collect={collect} hasFound={has('found')} collecting={collecting} />
-            </div>
+            {collectionOpened && (
+              <div hidden={section?.id !== 'playlists'}>
+                <AdminCollection collect={collect} hasFound={has('found')} collecting={collecting} />
+              </div>
+            )}
           </>
         ))}
         {has('found') && draw('found', <AdminCollect collect={collect} />)}
