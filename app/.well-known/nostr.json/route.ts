@@ -10,7 +10,8 @@ import { rateLimit } from '@/lib/rate-limit';
 //
 // Also returns the optional NIP-05 `relays` hint (pubkey → relay list) so a
 // client that resolves the identity here immediately knows where the site
-// writes its notes — the same DEFAULT_RELAYS its kind:10002 declares.
+// writes its notes — the same DEFAULT_RELAYS its kind:10002 declares. Not
+// BOOST_NOTE_RELAY: it holds the boost notes only, and may refuse one.
 //
 // NIP-05 clients fetch this cross-origin, so it must be CORS-open. When the key
 // isn't configured, `names` is empty (nothing to verify) rather than an error.

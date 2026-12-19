@@ -239,7 +239,7 @@ if (NODB) {
   t.ok('/playlists: the group for this app is there', await waitFor(`${here}`, 30000));
   t.ok('...it says saving is off', await waitFor(`${here}?.querySelector('[data-testid=store-off]')?.innerText === 'Saving playlists is off on this site for now, so none show here.'`, 30000));
   t.ok('...with no count and no "could not be loaded" line', await js(`!/\\d+ playlists?\\b/i.test(${here}.innerText) && !${here}.querySelector('[data-testid=store-down]')`), await js(`${here}.innerText`));
-  t.equal('...and its maker link', await js(`${here}.querySelector('a[data-make-playlist]')?.getAttribute('href')`), '/playlists/make');
+  t.equal('...and its maker link', await js(`${here}.querySelector('a[data-make-playlist]')?.getAttribute('href')`), '/playlists/make?new=1');
   t.ok('/playlists: no horizontal overflow', await overflowFree());
 
   // A shared `?playlist=<guid>` link: a playlist this site hosts is found only
@@ -288,15 +288,78 @@ if (NODB) {
 
 // ---- 1. the maker is on /playlists, not on Home -------------------------------
 // + MAKE PLAYLIST was Home's, beside BROWSE PLAYLISTS, until layout B (2026-12-08)
-// moved Playlists into the Music tab. /playlists already links the maker from
-// its "Made on" section (and from the empty "Your music playlists"), so Home's
-// button left with no copy.
+// moved Playlists into the Music tab. Its one copy then showed only to a person with no
+// playlist and no draft, so Chad had no way in (2026-12-19). It is at the top of
+// /playlists now, for everybody, and always starts a new playlist (`--make`: this part only).
 console.log('--- 1. the maker is on /playlists, and Home has no playlist buttons (390 x 844) ---');
 await go('/playlists');
 t.ok('/playlists links the maker', await waitFor(`!!document.querySelector('[data-playlist-app="here"] a[data-make-playlist]')`), 'not found');
 t.ok('/playlists: no horizontal overflow', await overflowFree());
 await go('/');
 t.equal('home carries no playlist buttons now', await js(`document.body.innerText.includes('+ MAKE PLAYLIST') || document.body.innerText.includes('BROWSE PLAYLISTS')`), false);
+
+const makeNew = `document.querySelector('a[data-make-new]')`;
+const shot = async (name) => { if (!process.env.SHOTS) return; const { mkdirSync, writeFileSync } = await import('node:fs'); mkdirSync(process.env.SHOTS, { recursive: true });
+  writeFileSync(`${process.env.SHOTS}/${name}.png`, Buffer.from((await send('Page.captureScreenshot', { format: 'png' })).result.data, 'base64')); };
+const noStart = async () => { await waitFor(`document.querySelector('[data-start-choice]')`, 10000);
+  await click(`document.querySelector('[data-start-choice]')?.closest('[role=dialog]')?.querySelector('button[aria-label=Close]')`); await waitFor(`!document.querySelector('[role=dialog]')`, 3000); };
+const titleNow = () => js(`document.querySelector('#pl-title')?.value ?? null`);
+const onDevice = () => js(`[...document.querySelectorAll('[data-local-drafts] li p:first-child')].map((e) => e.textContent.trim()).sort()`);
+// A person who has an unsent draft already: the one that the button was hidden from.
+await seedGuest(draft({ title: 'my last draft' }), labels);
+for (const [w, h, name] of [[320, 640, 'small'], [390, 844, 'phone'], [1280, 800, 'desktop']]) {
+  await send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: w < 1000 });
+  await go('/playlists');
+  t.ok(`${w} px: "+ MAKE MUSIC PLAYLIST" is there for a person with a draft`, await waitFor(`${makeNew}?.textContent.trim() === '+ MAKE MUSIC PLAYLIST' && document.querySelector('[data-local-drafts]')`));
+  const at = await js(`(() => { const r = ${makeNew}.getBoundingClientRect(); return { top: Math.round(r.top), h: Math.round(r.height), w: Math.round(r.width), hit: ${makeNew}.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)) }; })()`);
+  t.ok(`${w} px: ...at the top, with no scroll, and nothing over it (${JSON.stringify(at)})`, at.top < 320 && at.hit && at.h >= (w < 1000 ? 44 : 24));
+  t.ok(`${w} px: no horizontal overflow`, await overflowFree());
+  await shot(`playlists-${name}`);
+}
+await phone();
+await go('/playlists');
+await waitFor(makeNew);
+t.ok('a press opens a NEW playlist, not the last draft', (await click(makeNew)) && await waitFor(`location.pathname === '/playlists/make' && document.querySelector('#pl-title')`) && (await titleNow()) === '', String(await titleNow()));
+t.equal('...with no songs, in a slot of its own', [await rows(), /^\?draft=new-[\w-]+$/.test(await js('location.search'))], [0, true]);
+await noStart();
+await setValue('#pl-title', 'the second one'); await wait(300);
+await send('Page.reload'); await wait(1500);
+t.ok('...and a reload comes back to it', await waitFor(`document.querySelector('#pl-title')?.value === 'the second one'`), String(await titleNow()));
+t.equal('the last draft is as it was', (await guestStored())?.draft.title, 'my last draft');
+await go('/playlists');
+await waitFor(`document.querySelectorAll('[data-local-drafts] li').length === 2`);
+t.equal('/playlists lists both', await onDevice(), ['my last draft', 'the second one']);
+t.ok('the next press is new again', (await click(makeNew)) && await waitFor(`location.pathname === '/playlists/make' && document.querySelector('#pl-title')`) && (await titleNow()) === '', String(await titleNow()));
+await noStart(); // an open dialog is a step of its own
+await js('history.back()');
+t.ok('BACK is /playlists, in one step', await waitFor(`location.pathname === '/playlists'`, 5000));
+t.ok('the link in "Made on" starts a new one too', (await waitFor(`document.querySelector('[data-playlist-app="here"] a[data-make-playlist]')`)) && (await click(`document.querySelector('[data-playlist-app="here"] a[data-make-playlist]')`))
+  && await waitFor(`location.pathname === '/playlists/make' && document.querySelector('#pl-title')`) && (await titleNow()) === '', String(await titleNow()));
+await go('/playlists/make');
+t.ok('the bare address still opens the last draft', await waitFor(`document.querySelector('#pl-title')?.value === 'my last draft'`), String(await titleNow()));
+// A playlist that could not be loaded: its button must leave that page's error.
+await go('/playlists/make?id=00000000-0000-0000-0000-000000000000');
+await waitFor(byText('+ MAKE A NEW MUSIC PLAYLIST'));
+t.ok('"+ MAKE A NEW MUSIC PLAYLIST" opens an empty form', (await click(byText('+ MAKE A NEW MUSIC PLAYLIST'))) && await waitFor(`document.querySelector('#pl-title') && location.search.startsWith('?draft=new-')`) && (await titleNow()) === '', String(await titleNow()));
+// Signed in, a draft begun signed out stays in sight, beside the account's own unsent one. Both
+// were at the bare address: OPEN on either showed the signed-out one, written over the other.
+await signedIn();
+await seed(draft({ title: "the account's own" }), labels);
+await go('/playlists');
+const drafts3 = ['my last draft', "the account's own", 'the second one'];
+t.ok('signed in: the drafts made signed out are listed, with its own', await waitFor(`document.querySelectorAll('[data-local-drafts] li').length === 3`), JSON.stringify(await onDevice()));
+t.equal('...all of them', await onDevice(), drafts3);
+for (const title of drafts3) {
+  await click(`[...document.querySelectorAll('[data-local-drafts] li')].find((l) => l.innerText.includes(${JSON.stringify(title)}))?.querySelector('a')`);
+  t.ok(`OPEN on "${title}" opens that one`, await waitFor(`document.querySelector('#pl-title')?.value === ${JSON.stringify(title)}`, 10000), String(await titleNow()));
+  await wait(400);
+  await go('/playlists');
+  await waitFor(`document.querySelector('[data-local-drafts] li')`);
+  t.equal('...and all three are still there', await onDevice(), drafts3);
+}
+t.ok('signed in: a press is a new playlist', (await click(makeNew)) && await waitFor(`location.pathname === '/playlists/make' && document.querySelector('#pl-title')`) && (await titleNow()) === '', String(await titleNow()));
+await js(`(() => { for (const k of Object.keys(localStorage)) if (k.startsWith('bmb:playlist_draft')) localStorage.removeItem(k); localStorage.removeItem('bmb:npub'); localStorage.removeItem('bmb:signer'); localStorage.removeItem('bmb:relays'); return 1; })()`);
+if (process.argv.includes('--make')) { console.log(`\n${t.count - t.fails}/${t.count} passed`); await exit(t.fails ? 1 : 0); }
 
 // ---- 2. signed out: the form works, and PUBLISH lists what is missing ---------
 // Chad, 2026-11-15: a press of PUBLISH with something missing opens a popup, and
@@ -729,7 +792,7 @@ await waitFor(`!/loading playlists/i.test(${community}.innerText)`, 60000);
 t.ok('the v4vmusic.com group lists the curated playlists, none with EDIT', await js(`${groupRows('v4vmusic')}.length >= 10 && !${group('v4vmusic')}.querySelector('a[data-edit-playlist]')`), String(await js(`${groupRows('v4vmusic')}.length`)));
 t.equal('the make links: this app\'s maker, then v4vmusic.com/playlists and podtunes.app/playlists in a new tab',
   await js(`[...${community}.querySelectorAll('a[data-make-playlist]')].map((a) => [a.closest('[data-playlist-app]').dataset.playlistApp, a.getAttribute('href'), a.target || null])`),
-  [['here', '/playlists/make', null], ['v4vmusic', 'https://v4vmusic.com/playlists', '_blank'], ['podtunes', 'https://podtunes.app/playlists', '_blank']]);
+  [['here', '/playlists/make?new=1', null], ['v4vmusic', 'https://v4vmusic.com/playlists', '_blank'], ['podtunes', 'https://podtunes.app/playlists', '_blank']]);
 t.equal('each group\'s count line equals its rows', await js(`[...${community}.querySelectorAll('[data-playlist-app]')].map((g) => { const m = /^(\\d+)(?: of \\d+)? playlists?$/mi.exec(g.innerText); return !!m && Number(m[1]) === g.querySelectorAll('li').length; })`), [true, true, true]);
 t.equal('the make links are at least 24 px tall', await tooSmall('a[data-make-playlist]', 0, 24), []);
 t.equal('exactly one EDIT in the section, on that row', await js(`[${comRows}.filter((l) => l.querySelector('a[data-edit-playlist]')).length, ${comRows}[0].querySelector('a[data-edit-playlist]')?.getAttribute('href')]`), [1, `/playlists/make?id=${id}`]);

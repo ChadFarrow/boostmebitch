@@ -13,7 +13,7 @@ import {
   artUploadSize, uploadedArtUrl, ART_UPLOAD_SERVER,
   blossomServersFromTags, artUploadServers, MAX_USER_BLOSSOM_SERVERS, coverStyleFor,
   foldName, MAX_OWNER_NAME_LEN, cleanMakerLn, makerLnOf, MAX_MAKER_LN_LEN, archiveDispatchBase, PRODUCTION_FEED_ORIGIN, piNotifyBase, PI_API_BASE,
-  podpingEndpoint, podpingRequestUrl, podpingAllowed, PODPING_MEDIUM, PODPING_REASON,
+  podpingEndpoint, podpingRequestUrl, podpingAllowed, latePodpingWaitMs, PODPING_MEDIUM, PODPING_REASON,
   piNoticeAllowed, piSecondNotifyMs, piFeedIdFrom, PI_NOTICE_THROTTLE_MS, PI_NOTICE_OWNER_DAILY,
   PI_NOTICE_GLOBAL_DAILY, PI_SECOND_NOTIFY_MS, PI_ADD_FORM, MIN_SONGS, addSong, addSongs, albumAddText, songIdsFit, songsAddedElsewhere,
 } from '../lib/community/rules.ts';
@@ -1067,6 +1067,25 @@ check('escapeXml', escapeXml(`&<>"'`) === '&amp;&lt;&gt;&quot;&apos;');
   check('podping split: the podping path calls no Podcast Index and stamps no notice column',
     !!podping && /sendPodpings/.test(podping) && !/pubnotify|claimPiNotice|readPiNoticeRow|lookupPiFeedId|setPiFeedId/.test(podping));
   check('podping split: a publish podping asks podpingAllowed and claims podping_at', /podpingAllowed\(/.test(fn('podpingPublish')) && /claimPodping\(/.test(fn('podpingPublish')));
+  // The late podping (Chad, 2026-12-19: one for every playlist update, at most one in 10 minutes).
+  const W = 10 * 60_000;
+  const T = 1_800_000_000_000;
+  for (const [kind, last, want] of [
+    ['a SAVE right after the podping waits the whole window, and a second', T, W + 1_000],
+    ['a SAVE 9 minutes after it waits the last minute, and a second', T - 9 * 60_000, 61_000],
+    ['a window that just ended waits the second only', T - W, 1_000],
+    ['a podping long ago never waits less than that', T - 10 * W, 1_000],
+    ['a podping in the future (a clock ahead) waits one window, never more', T + 5 * W, W + 1_000],
+  ]) check(`latePodpingWaitMs: ${kind}`, latePodpingWaitMs(last, T) === want, `got ${latePodpingWaitMs(last, T)}`);
+  check('late podping: after the wait it is allowed, and one ms before the window ends it is not',
+    [0, -1_001].map((d) => podpingAllowed({ banned: false, songCount: 10, notifiedBefore: true, lastNotifiedAt: T, ownerFirstToday: 9, allFirstToday: 99, now: T + latePodpingWaitMs(T, T) + d }).send).join() === 'true,false');
+  const routeMax = Number(/export const maxDuration = (\d+);/.exec(readFileSync(new URL('../app/api/community-playlists/[id]/route.ts', import.meta.url), 'utf8'))?.[1]);
+  check('late podping: the SAVE route lives through the longest wait and a minute more, inside the 800 s of Vercel Pro',
+    routeMax * 1000 >= W + 1_000 + 60_000 && routeMax <= 800, String(routeMax));
+  check('late podping: the wait asks once more, and never waits again', /return podpingPublish\(id, ping, true\)/.test(fn('podpingPublish')) && /\|\| late\)/.test(fn('podpingPublish')));
+  check('late podping: the 2-hourly cron sends the owed ones, by podpingPublish and nothing else',
+    /after\(sendOwedPodpings\(\)\)/.test(strip(readFileSync(new URL('../app/api/cron/live-feeds/route.ts', import.meta.url), 'utf8')))
+    && /podpingPublish\(id, ping, true\)/.test(fn('sendOwedPodpings')) && !/sendPodpings|notifyPodcastIndexAfter|pubnotify/.test(fn('sendOwedPodpings')));
   check('podping split: a delete podping asks no rules (the apps must read the 410)', !/podpingAllowed|claimPodping/.test(fn('podpingGone')));
   check('podping split: a delete podping goes only for a feed that had one, and fails closed',
     /podpingSentBefore\(/.test(fn('podpingGone')) && /if \(!sent\)/.test(fn('podpingGone')) && /catch \(e\)[\s\S]*?return;/.test(fn('podpingGone')));

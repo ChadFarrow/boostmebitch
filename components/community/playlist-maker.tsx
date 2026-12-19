@@ -3,10 +3,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useApp } from '@/lib/store';
-import { storage, type PlaylistDraftCache } from '@/lib/storage';
+import { NEW_DRAFT_PREFIX, storage, type PlaylistDraftCache } from '@/lib/storage';
 import { ModalShell } from '@/components/modal-shell';
 import { RowThumb } from '@/components/chapter-ui';
-import { artCandidates, mapLimit } from '@/lib/util';
+import { artCandidates, mapLimit, randomId } from '@/lib/util';
 import { whyNotPlayable, type SongKnown } from './song-check';
 import { SongPreviewButton } from '@/components/community/song-preview-button';
 import { cleanText } from '@/lib/community/clean-text';
@@ -318,7 +318,15 @@ export function PlaylistMaker() {
     const id = params.get('id');
     // With the switch off the parameter does not exist: nothing reads kind 30333.
     const naddrParam = NOSTR_PLAYLISTS_ON && !id ? params.get('naddr') : null;
-    const wanted = params.get('draft');
+    let wanted = params.get('draft');
+    // `?new=1`, what every "make" button links to: a NEW playlist in a slot of its own. The
+    // bare address opens the unsent draft of the default slot, so a person who pressed
+    // "make" got their last one back with no word (Chad, 2026-12-19). The address takes the
+    // slot's name, so a reload, or a sign-in that leaves the page, comes back to this one.
+    if (!id && !naddrParam && !wanted && params.get('new')) {
+      wanted = `${NEW_DRAFT_PREFIX}${randomId()}`;
+      window.history.replaceState(null, '', `/playlists/make?draft=${wanted}`);
+    }
     const local = !id && !naddrParam && isNewDraftSlot(wanted) ? wanted : null;
     const apply = (c: PlaylistDraftCache) => {
       createdAt.current = c.createdAt ?? null;
@@ -1049,7 +1057,8 @@ export function PlaylistMaker() {
       <section>
         <h1 className="headline text-3xl sm:text-4xl">edit music playlist</h1>
         <p role="alert" className="mt-3 text-sm text-bone/80">{loadError}</p>
-        <Link href="/playlists/make" className="btn-ghost btn-compact mt-4 inline-flex">+ MAKE A NEW MUSIC PLAYLIST</Link>
+        {/* A full load: a `<Link>` to this same page leaves the form, and its error, as it is. */}
+        <button type="button" className="btn-ghost btn-compact mt-4" onClick={() => window.location.assign('/playlists/make?new=1')}>+ MAKE A NEW MUSIC PLAYLIST</button>
       </section>
     );
   }

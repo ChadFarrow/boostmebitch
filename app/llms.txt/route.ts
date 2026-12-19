@@ -2,6 +2,7 @@ import { BRAND, type Brand } from '@/lib/brand';
 import { CLIP_LINK_ORIGIN } from '@/lib/clip-links';
 import { CLIPS_ON } from '@/lib/clips-flag';
 import { COMMUNITY_FEED_ORIGIN, COMMUNITY_FEEDS_ON } from '@/lib/curated-playlists';
+import { BOOST_NOTE_RELAY } from '@/lib/nostr/boost-relay';
 import { DEFAULT_RELAYS, PROFILE_RELAYS } from '@/lib/nostr/relays';
 
 /**
@@ -115,7 +116,7 @@ ${feeds}${clips}
   - kind:30311 live streams and kind:1311 live chat.
   - kind:9734 zap requests and kind:9735 zap receipts, for zaps on Nostr notes.
   - kind:30078 encrypted backups of the person's own settings and wallet connection, readable only by that person.
-- **Relays:** ${list(DEFAULT_RELAYS)}, and the signed-in person's own NIP-65 write relays. Profiles also come from ${list(PROFILE_RELAYS)}. Live streams also come from ${list(LIVE_EXTRA_RELAYS)}.
+- **Relays:** ${list(DEFAULT_RELAYS)}, and the signed-in person's own NIP-65 write relays. Profiles also come from ${list(PROFILE_RELAYS)}. Live streams also come from ${list(LIVE_EXTRA_RELAYS)}. Boost notes, and nothing else, are also sent to ${list([BOOST_NOTE_RELAY])}.
 - **This site's Nostr identity:** [NIP-05](${o}/.well-known/nostr.json) for \`_@${brand.domain}\`, npub \`${brand.siteNpub}\`. It signs the boost note of a person who is signed out or boosts anonymously. Such a note costs a stamp: 1% of the boost it states, at least 1 sat, paid to this site. A boost note for a song played from a community playlist hosted on ${COMMUNITY_FEED_ORIGIN} uses that site's identity, key and stamp instead.
 
 ## Payments

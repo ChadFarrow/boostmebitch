@@ -56,7 +56,7 @@
 // `ONLY=1,3` runs those sections alone.
 
 import { createRelay } from './local-relay.mjs';
-import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { SEEN_WHATS_NEW, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip04, nip19, nip44 } from 'nostr-tools';
 
 const APP = process.env.APP_URL ?? 'http://127.0.0.1:3000';
@@ -154,6 +154,7 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
   window.__paid = [];
   // The picked wallet: a present extension is no wallet until a press picks it (Chad, 2026-12-17).
   try { localStorage.setItem('bmb:webln_picked', 'balance'); } catch {}
+  ${SEEN_WHATS_NEW}
   window.webln = {
     enable: async () => {},
     isEnabled: async () => true,
