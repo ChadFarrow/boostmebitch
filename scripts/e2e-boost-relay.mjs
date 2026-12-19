@@ -1,5 +1,5 @@
 // End-to-end for WHERE a boost note goes: the person's relays, and
-// relay.onlyboosts.social beside them (lib/nostr/boost-relay.ts).
+// relay.onlyboosts.social and Chad's own relay beside them (lib/nostr/boost-relay.ts).
 //
 // Usage:
 //   npm run e2e:boostrelay
@@ -9,7 +9,7 @@
 // e2e:mentions. The two modals are in e2e:sitestamp.
 //
 // NOTHING LEAVES THIS MACHINE. Every note here is a throwaway one, and Reed COUNTS
-// what reaches that relay. So the five public addresses are MAPPED to relays this
+// what reaches that relay. So the six public addresses are MAPPED to relays this
 // script starts on 127.0.0.1, and the mapped socket is the fence's own
 // (no-public-relays.mjs), which ends the run on any address that has no map entry.
 //
@@ -33,8 +33,9 @@ import { checker, exit, wait } from './cdp.mjs';
 
 const FOUR = ['wss://relay.damus.io', 'wss://relay.primal.net', 'wss://nos.lol', 'wss://relay.fountain.fm'];
 const BOOST = 'wss://relay.onlyboosts.social';
+const OWNER = 'wss://chadf.nostr1.com';
 
-// ---- five public addresses, all on this machine ------------------------------
+// ---- six public addresses, all on this machine ------------------------------
 const got = []; // { at, event }
 /** How `BOOST` behaves now: 'ok' | 'refuse' | 'silent' | 'never-opens' | 'gone'. */
 let mode = 'ok';
@@ -46,6 +47,9 @@ const portOf = async (at, refuse) => {
 const local = new Map();
 const own = Array.from({ length: 20 }, (_, i) => `wss://own-${i}.example`);
 for (const url of [...FOUR, ...own]) local.set(url, await portOf(url, () => (defaultsRefuse ? 'blocked: e2e' : undefined)));
+/** A whitelist relay: `ownerRefuses` is a listener whose key is not on it. */
+let ownerRefuses = false;
+local.set(OWNER, await portOf(OWNER, () => (ownerRefuses ? 'blocked: not on the whitelist' : undefined)));
 const boostOk = await portOf(BOOST, () => undefined);
 const boostRefuse = await portOf('refused', () => 'blocked: excluded from the OnlyBoosts index');
 // Opens nothing: it takes the TCP connection and never answers the handshake.
@@ -123,21 +127,21 @@ const setMode = async (m) => {
   await wait(50);
   mode = m;
 };
-const ALL_FIVE = [...FOUR, BOOST].sort();
+const ALL_SIX = [...FOUR, BOOST, OWNER].sort();
 
 // ==============================================================================
 console.log('\n--- 1. Which notes go there ---');
 {
   const self = await publishBoostNote({ ...note(), author: author([]) });
-  check('the person\'s key: the four defaults and the boost relay', await landed(self.id), ALL_FIVE);
+  check('the person\'s key: the four defaults and the two beside them', await landed(self.id), ALL_SIX);
   check('...signed by the person', self.event.pubkey, pk);
   check('...and the count names the person\'s relays only', [self.acceptedRelays.length, self.failedRelays.length], [4, 0]);
 
   const site = await viaSite(true);
-  check('the site key: the same five', await landed(site.note.id), ALL_FIVE);
+  check('the site key: the same six', await landed(site.note.id), ALL_SIX);
   check('...signed by the site', [site.signer, site.note.event.pubkey], ['site', getPublicKey(siteSk)]);
   const once = await viaSite(false);
-  check('a one-time key: the same five', await landed(once.note.id), ALL_FIVE);
+  check('a one-time key: the same six', await landed(once.note.id), ALL_SIX);
   check('...signed by neither', [once.signer, [pk, getPublicKey(siteSk)].includes(once.note.event.pubkey)], ['one-time', false]);
 
   const named = await publishBoostNote({ ...note(), author: author([]), relays: [FOUR[0]] });
@@ -153,10 +157,10 @@ console.log('\n--- 1. Which notes go there ---');
 console.log('\n--- 2. The person\'s own list ---');
 {
   const full = await publishBoostNote({ ...note(), author: author(own) });
-  check('a list at the cap of 20 keeps all 20, and the boost relay is beside it', await landed(full.id), [...own, BOOST].sort());
+  check('a list at the cap of 20 keeps all 20, and the two are beside it', await landed(full.id), [...own, BOOST, OWNER].sort());
   check('...20 of 20 counted', [full.acceptedRelays.length, full.failedRelays.length], [20, 0]);
   const has = await publishBoostNote({ ...note(), author: author([BOOST]) });
-  check('a person who lists the relay sends one copy', await landed(has.id), ALL_FIVE);
+  check('a person who lists the relay sends one copy', await landed(has.id), ALL_SIX);
   check('...and it counts, as any relay of theirs', has.acceptedRelays.length, 5);
 }
 
@@ -173,18 +177,27 @@ for (const m of ['refuse', 'silent', 'never-opens', 'gone']) {
     check(`${m}, ${who}: 4 of 4`, [r.acceptedRelays.length, r.failedRelays.length], [4, 0]);
     // Waiting for it would cost nostr-tools' own 4.4 s.
     t.ok(`...and no wait for it (${ms} ms)`, ms < 1000);
-    check('...and the note is on the four', await landed(r.id), [...FOUR].sort());
+    check('...and the note is on the four and on Chad\'s relay', await landed(r.id), [...FOUR, OWNER].sort());
   }
 }
 
-console.log('\n--- 4. Only the boost relay takes the note ---');
+console.log('\n--- 3b. The signer is not on the whitelist of Chad\'s relay ---');
 {
   await setMode('ok');
+  ownerRefuses = true;
+  const r = await publishBoostNote({ ...note(), author: author([]) });
+  check('the boost does not notice: 4 of 4', [r.acceptedRelays.length, r.failedRelays.length], [4, 0]);
+  check('...and the note is everywhere else', await landed(r.id), [...FOUR, BOOST].sort());
+  ownerRefuses = false;
+}
+
+console.log('\n--- 4. Only the two beside them take the note ---');
+{
   defaultsRefuse = true;
   const state = {};
   const first = await viaSite(true, { state }).then(() => 'posted', (e) => e.message);
   check('the site path says it is not published, so the modal offers RETRY NOTE', first, 'no relay accepted the note');
-  check('...though the boost relay has it', await landed(state.signed.id), [BOOST]);
+  check('...though the two have it', await landed(state.signed.id), [BOOST, OWNER].sort());
   const self = await publishBoostNote({ ...note(), author: author([]) });
   check('the person\'s own note says 0 of 4', [self.acceptedRelays.length, self.failedRelays.length], [0, 4]);
   defaultsRefuse = false;
