@@ -75,7 +75,7 @@
 // APP_URL may also be a deployed site (a Vercel deployment URL, or production):
 // its host is the one Chrome may resolve then, and every rule above still holds.
 
-import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { SEEN_WHATS_NEW, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 
 const APP = process.env.APP_URL ?? 'http://127.0.0.1:3000';
 const SHOW = 'fafd2bfc-98ac-5010-9fcb-7403abfd420a'; // Two For Tunestr
@@ -276,6 +276,7 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
   // (Chad, 2026-12-17). Sections 6 and 7 set 'e2e:unpicked': they connect it by
   // that press (Sign in → Connect wallet → WebLN), which a stored pick would skip.
   try { if (localStorage.getItem('e2e:unpicked') !== '1') localStorage.setItem('bmb:webln_picked', 'balance'); } catch {}
+  ${SEEN_WHATS_NEW}
   window.webln = {
     enable: async () => {},
     isEnabled: async () => true,
@@ -505,7 +506,7 @@ const LNURL_LEGS = {
   'MSP 2.0': { address: 'musicsideproject@getalby.com', split: 1, group: 'song' },
   ChadF: { address: 'chadf@getalby.com', split: 33, group: 'show' },
   Reed: { address: 'reed@getalby.com', split: 33, group: 'show' },
-  'candr show': { address: 'greyturkey26@primal.net', split: 33, group: 'show' },
+  'candr show': { address: 'candr@getalby.com', split: 33, group: 'show' },
 };
 const one = (xs) => [...new Set(xs.map((x) => (x === undefined ? '(absent)' : x)))];
 
