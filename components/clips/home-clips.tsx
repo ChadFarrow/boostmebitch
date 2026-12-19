@@ -13,10 +13,9 @@ import { ClipRow, resolveClipEpisode } from './clip-row';
  * kind of how we do shows or boost"; his pick: a short row on Home, above the boosts). The
  * five newest public clips, ▶ in place, and a link to Podcasts › Clips for the rest.
  *
- * It reads a CDN-cached list (`?recent=1&home=1`, `LIST_CACHE` in app/api/clips/route.ts):
- * Home is opened by everyone, and an uncached read here would wake the community database
- * on every visit. A new clip reaches this row up to ~15 minutes late; Podcasts › Clips is
- * the live list. Nothing at all while there is no clip, while it asks, or when it could not ask:
+ * It reads a CDN-cached list (`?recent=1&home=1`, lib/community/clip-cdn.ts): Home is opened
+ * by everyone, and an uncached read here would wake the community database on every visit.
+ * Every write drops the copy. Nothing at all while there is no clip, while it asks, or when it could not ask:
  * Home has no room for a "could not load" line about an extra.
  */
 export function HomeClips() {
