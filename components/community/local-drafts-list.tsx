@@ -50,13 +50,16 @@ export function LocalDraftsList({ onRows }: { onRows?: (n: number) => void } = {
     const owners: Array<string | null> = [npub];
     // A guest-made playlist's unsaved changes live under the guest key's npub.
     if (guest && guest.npub !== npub) owners.push(guest.npub);
+    // A draft begun signed out stays in the signed-out slot until the maker opens it, and
+    // the buttons open a new one (`?new=1`), so it is listed here or it is out of sight.
+    if (npub) owners.push(null);
     const out: DraftRow[] = [];
     for (const owner of owners) {
       for (const { slot, cache } of storage.playlistDraft.list(owner)) {
         const d = cache.draft;
         const edit = slot !== 'default' && !isNewDraftSlot(slot);
         // The guest key's own slot holds only edits; its new drafts are under `:guest`.
-        if (owner !== npub && !edit) continue;
+        if (owner !== npub && owner !== null && !edit) continue;
         if (!edit && !d.title.trim() && !d.songs.length) continue;
         out.push({ npub: owner, slot, title: d.title.trim() || 'Untitled playlist', count: d.songs.length, edit });
       }

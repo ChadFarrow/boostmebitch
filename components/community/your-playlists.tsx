@@ -135,10 +135,9 @@ export function YourPlaylists({
       <LocalDraftsList onRows={onDraftRows} />
 
       {empty && (
-        <p className="text-sm text-muted py-4 px-1 flex flex-wrap items-center gap-3">
-          <span>No music playlists yet. Save songs with + PLAYLIST while you listen, or</span>
-          {/* 44px on a phone, as the other buttons there (UI review, 2026-12-08). */}
-          <Link href="/playlists/make" className="btn-mini min-h-[44px] sm:min-h-0">+ MAKE MUSIC PLAYLIST</Link>
+        // The button that makes one is at the top of the page.
+        <p className="text-sm text-muted py-4 px-1">
+          No music playlists yet. Make one, or save songs with + PLAYLIST while you listen.
         </p>
       )}
     </section>
