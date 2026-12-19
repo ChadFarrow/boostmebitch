@@ -386,6 +386,8 @@ export async function claimPiNotice(id: string, prev: Date | null, at: Date): Pr
 
 /** What the podping rules read for one live playlist (`podpingAllowed` in rules.ts). */
 export interface PodpingRow {
+  /** The DATABASE's time. A podping is stamped with it, so it compares with `updated_at`. */
+  now: Date;
   songCount: number;
   banned: boolean;
   /** Read back as written (whole milliseconds), so `claimPodping` can compare it. */
@@ -435,12 +437,12 @@ export async function ensurePodpingColumns(): Promise<void> {
 /** The podping state of one LIVE playlist, or null when it is gone or unknown. */
 export async function readPodpingRow(id: string, now: Date, dayMs: number): Promise<PodpingRow | null> {
   const { rows } = await readQuery<{
-    song_count: number; banned: boolean; podping_at: Date | null; podping_first_at: Date | null;
+    db_now: Date; song_count: number; banned: boolean; podping_at: Date | null; podping_first_at: Date | null;
     owner_first_today: number; all_first_today: number;
   }>(
     `select jsonb_array_length(p.songs) as song_count,
             exists (select 1 from community_bans b where b.pubkey = p.owner_pubkey) as banned,
-            p.podping_at, p.podping_first_at,
+            p.podping_at, p.podping_first_at, date_trunc('milliseconds', now()) as db_now,
             (select count(*) from community_playlists o
               where o.owner_pubkey = p.owner_pubkey
                 and o.podping_first_at > $2::timestamptz - interval '1 millisecond' * $3::float8)::int as owner_first_today,
@@ -453,6 +455,7 @@ export async function readPodpingRow(id: string, now: Date, dayMs: number): Prom
   const r = rows[0];
   if (!r) return null;
   return {
+    now: r.db_now,
     songCount: r.song_count,
     banned: r.banned,
     podpingAt: r.podping_at,
@@ -476,6 +479,30 @@ export async function claimPodping(id: string, prev: Date | null, at: Date): Pro
     [id, prev, at],
   );
   return (rowCount ?? 0) > 0;
+}
+
+/**
+ * Live playlists with a SAVE newer than their last podping, and that podping older than
+ * `windowMs`: no app was told about the SAVE. Only playlists that had a podping before, so
+ * the daily caps on first ones stay as they are, and none that `podpingAllowed` refuses
+ * every time, or those would fill `limit`. Empty when the columns are missing.
+ */
+export async function listOwedPodpings(windowMs: number, minSongs: number, limit: number): Promise<string[]> {
+  try {
+    const { rows } = await readQuery<{ id: string }>(
+      `select p.id from community_playlists p
+        where p.deleted_at is null and p.updated_at > p.podping_at
+          and p.podping_at < now() - interval '1 millisecond' * $1::float8
+          and jsonb_array_length(p.songs) >= $2
+          and not exists (select 1 from community_bans b where b.pubkey = p.owner_pubkey)
+        order by p.podping_at limit $3`,
+      [windowMs, minSongs, limit],
+    );
+    return rows.map((r) => r.id);
+  } catch (e) {
+    if (isMissingColumn(e)) return [];
+    throw e;
+  }
 }
 
 /**

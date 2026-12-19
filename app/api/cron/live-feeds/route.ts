@@ -1,6 +1,7 @@
-import { NextResponse } from 'next/server';
+import { after, NextResponse } from 'next/server';
 import { withErrorHandling, NO_STORE } from '@/lib/api-handler';
 import { rateLimit } from '@/lib/rate-limit';
+import { sendOwedPodpings } from '@/lib/community/pi-notify';
 import { runLiveFeedsCheck } from '@/lib/live-feeds';
 
 // The 2-hourly check of the known-live list (lib/live-feeds.ts), called by
@@ -12,6 +13,9 @@ import { runLiveFeedsCheck } from '@/lib/live-feeds';
 //
 // When the project sets CRON_SECRET, Vercel sends it as a bearer token and
 // nothing else may run the check.
+//
+// It also sends the late podpings of community playlists that no request sent
+// (`sendOwedPodpings`), here because this run wakes the database anyway.
 
 export const dynamic = 'force-dynamic';
 // One run reads at most NEW_PER_RUN + CHECK_PER_RUN feeds (lib/live-feeds.ts,
@@ -25,6 +29,7 @@ export async function GET(req: Request) {
   if (secret && req.headers.get('authorization') !== `Bearer ${secret}`) {
     return NextResponse.json({ error: 'unauthorized' }, { status: 401, headers: NO_STORE });
   }
+  after(sendOwedPodpings());
   return withErrorHandling(async () => {
     const run = await runLiveFeedsCheck();
     return NextResponse.json(run, { headers: NO_STORE });

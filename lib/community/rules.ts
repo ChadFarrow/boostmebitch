@@ -695,6 +695,15 @@ export function podpingAllowed(f: Omit<PiNoticeFacts, 'inIndex'>): PiNoticeVerdi
 }
 
 /**
+ * How long a SAVE inside the 10 minutes waits before its late podping: to the end of the
+ * window, and a second more. Never longer than that (a last podping in the future is a
+ * clock that is ahead), so the wait always fits the route's `maxDuration`.
+ */
+export function latePodpingWaitMs(lastPodpingAt: number, now: number): number {
+  return Math.min(Math.max(lastPodpingAt + PI_NOTICE_THROTTLE_MS - now, 0), PI_NOTICE_THROTTLE_MS) + 1_000;
+}
+
+/**
  * The wait before the second `hub/pubnotify`: `PI_SECOND_NOTIFY_MS`, or a test's
  * `PI_NOTIFY_SETTLE_MS` (whole ms, 0 to `PI_SECOND_NOTIFY_MS`) when the notices go
  * to a loopback stub. On the real API the variable is ignored.
