@@ -116,6 +116,12 @@ const nextConfig = {
   // browser, which matches none of them.
   htmlLimitedBots:
     /[\w-]+-Google|Google-[\w-]+|Chrome-Lighthouse|Slurp|DuckDuckBot|baiduspider|yandex|sogou|bitlybot|tumblr|vkShare|quora link preview|redditbot|ia_archiver|Bingbot|BingPreview|applebot|facebookexternalhit|facebookcatalog|Twitterbot|LinkedInBot|Slackbot|Discordbot|WhatsApp|SkypeUriPreview|Yeti|googleweblight|bot|crawler|spider|preview|unfurl|scout|curl|wget|axios|undici|node-fetch|got |okhttp|python-requests|aiohttp|go-http-client|java\/|libwww|httpx/i,
+  // `/playlist` was a 404 (Chad, 2026-12-19: "let us add the S just to be safe"). Next keeps
+  // the query. The source is this ONE address: never a pattern, which could catch
+  // `/playlists/make` or a published feed under `/feeds`, that other apps read for good.
+  async redirects() {
+    return [{ source: '/playlist', destination: '/playlists', permanent: true }];
+  },
   async headers() {
     return [
       {

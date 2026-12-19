@@ -186,3 +186,17 @@ export function moveGuestNewDrafts(npub: string): void {
     }
   }
 }
+
+/**
+ * The same for the maker's DEFAULT signed-out draft, into a `new-<id>` slot of its own:
+ * the account's own default draft opens at the same address, `/playlists/make`, and
+ * opening that one would write the signed-out draft over it. For "On this device", which
+ * lists both; the maker takes the default draft over itself, at a sign-in there.
+ */
+export function moveGuestDefaultDraft(npub: string): void {
+  const work = storage.playlistDraft.get(null);
+  if (!work || (!work.draft.title.trim() && !work.draft.songs.length)) return;
+  if (storage.playlistDraft.set(npub, { ...work, editingId: null, expectedUpdatedAt: null }, NEW_DRAFT_PREFIX + randomId())) {
+    storage.playlistDraft.clear(null);
+  }
+}
