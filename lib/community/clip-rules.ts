@@ -270,8 +270,9 @@ export interface MakerCredit {
  * key from an account key, and `ownerName` is whatever the saving browser sent: a guest can
  * type any name. So the credit is VERIFIED only when the clip's own signing key has a kind:0
  * profile with a name, and that profile's name is the one shown (never `ownerName`, which
- * could say "Chad" over a stranger's key). With no such profile, a typed name is shown as
- * not verified; with neither, no credit. `profile` is what the relays gave for `ownerPubkey`.
+ * could say "Chad" over a stranger's key). With no such profile, a typed name is shown, with
+ * `verified: false`: no link and no ZAP. With neither, no credit. `profile` is what the relays
+ * gave for `ownerPubkey`.
  */
 export function makerCredit(
   profile: { name?: string; display_name?: string } | null | undefined,
@@ -406,10 +407,10 @@ export function clipAudioUrl(c: Pick<StoredClip, 'enclosureUrl' | 'startSec' | '
  * Text that stays text in a reader that takes it for HTML, as RSS apps take `<description>`, and
  * in one that decodes it twice. The XML escape alone does not do that: a maker named
  * `Chad <a href=…>free sats</a><!--` put a live link in the item, and the open comment hid
- * the "(name not verified)" after it. Both brackets become ‹ ›, and an `&` that starts an
+ * the text after it. Both brackets become ‹ ›, and an `&` that starts an
  * escape of one gets a space; any other `&` stays. First out: U+FFFE, U+FFFF and half of a
  * surrogate pair, which `escapeXml` deletes later (`&\uFFFElt;` would close up into an escape), and the marks that
- * turn the direction of text, which print that label backwards.
+ * turn the direction of text, which print the words after a name backwards.
  */
 const inertText = (s: string): string =>
   s.replace(/[\uFFFE\uFFFF\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069\uD800-\uDFFF]/gu, '').replace(/</g, '‹').replace(/>/g, '›').replace(/&(?=#|lt|gt|amp)/gi, '& ');
@@ -420,8 +421,8 @@ const inertText = (s: string): string =>
  * this file's import-free rule.
  *
  * THE NAME IS WHAT THE SAVING BROWSER SENT (`makerCredit`): the server cannot tell a guest from
- * an account, so the words a person reads say "name not verified", and the maker's npub, the
- * key that signed the save, goes beside it for a reader that wants to check.
+ * an account, so the maker's npub, the key that signed the save, goes beside it for a reader
+ * that wants to check. The words do not say that the name is only typed (Chad, 2026-12-19).
  */
 export function clipFeedEntry(c: StoredClip, npubOf: (pubkey: string) => string): ClipFeedEntry {
   const s = c.snapshot;
@@ -431,7 +432,7 @@ export function clipFeedEntry(c: StoredClip, npubOf: (pubkey: string) => string)
   const entry: ClipFeedEntry = {
     id: c.id,
     title: inertText(clipDisplayTitle(c)),
-    description: `${from}, ${times}.${makerName ? ` Clipped by ${makerName} (name not verified).` : ''}`,
+    description: `${from}, ${times}.${makerName ? ` Clipped by ${makerName}.` : ''}`,
     makerName,
     makerNpub: HEX64.test(c.ownerPubkey) ? npubOf(c.ownerPubkey) : '',
     feedGuid: c.feedGuid,
