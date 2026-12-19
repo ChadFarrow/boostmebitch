@@ -363,8 +363,7 @@ export const PLAYLISTS_OPML_PATH = '/feeds/playlists.opml';
 export const DIRECTORY_OPML_PATH = '/feeds/directory.opml';
 
 /**
- * The OPML files this site publishes, the one to start from FIRST: `/playlists` names
- * each in a `<link rel="alternate">` and shows a link to the first. `check:playlistopml`
+ * The OPML files this site publishes, the one to start from FIRST. `check:playlistopml`
  * holds this list, the routes under `app/feeds/` and `/llms.txt` to one another.
  */
 export const PUBLIC_OPML_LISTS: readonly { path: string; title: string }[] = [

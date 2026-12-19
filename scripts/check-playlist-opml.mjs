@@ -23,7 +23,7 @@
 //     (Chad, 2026-12-16). A timeout or a 5xx keeps it, and makes the file short-lived.
 //
 //  5. A FILE NOBODY CAN FIND, or a line that names a file that is gone. The routes under
-//     app/feeds/, PUBLIC_OPML_LISTS (`/playlists`) and /llms.txt must name the same files.
+//     app/feeds/, PUBLIC_OPML_LISTS and /llms.txt must name the same files.
 //
 // The route half is a source scan: the route imports Next and the store, which plain
 // Node cannot load. The e2e half (a real server, the local Postgres) is
@@ -316,9 +316,6 @@ const CREATED = new Date('2026-12-16T12:00:00Z');
     llms.split('\n').some((l) => l.includes(PUBLIC_OPML_LISTS[0].path) && l.includes('Start from this file')));
   for (const word of ['xmlUrl', 'podcast:guid', 'type="rss"']) check(`discovery: /llms.txt explains ${word}`, llms.includes(word));
   check('discovery: OPML_DOCS_PATH is a route', existsSync(`app${OPML_DOCS_PATH}/route.ts`));
-  const page = readFileSync('app/playlists/page.tsx', 'utf8');
-  check('discovery: /playlists writes PUBLIC_OPML_LISTS as <link rel="alternate" type="text/x-opml">',
-    page.includes('PUBLIC_OPML_LISTS') && /OPML_LISTS\.map\(\(l\) => \(\s*<link [^>]*rel="alternate" type="text\/x-opml"/.test(page));
 }
 
 // ── The module must stay loadable under plain Node ─────────────────────────
