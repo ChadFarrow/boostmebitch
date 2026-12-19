@@ -93,7 +93,8 @@ export class WrongSignerError extends Error {
 //
 // `onSigned` fires once the signer has answered and before any relay is
 // contacted, so a caller can tell "waiting on the signer" from "waiting on the
-// relays" — the episode like's WAITING label blamed the signer for both.
+// relays" — the episode like's WAITING label blamed the signer for both. It gets
+// the signed event: a boost note also goes to `BOOST_NOTE_RELAY` from there.
 //
 // `owner` is the hex pubkey whose event this is. The signer is whatever is
 // active when it answers, and an extension or a remote signer can change
@@ -108,7 +109,7 @@ export class WrongSignerError extends Error {
 export async function signAndPublish(
   template: EventTemplate,
   relays: string[],
-  opts: { signal?: AbortSignal; onSigned?: () => void; settle?: PublishSettle; owner?: string } = {},
+  opts: { signal?: AbortSignal; onSigned?: (signed: Event) => void; settle?: PublishSettle; owner?: string } = {},
 ): Promise<PublishedNote> {
   const nostr = activeNostr();
   if (!nostr) {
@@ -118,7 +119,7 @@ export async function signAndPublish(
   const signed = await trackPending(unlessStopped(nostr.signEvent(template), opts.signal));
   if (opts.signal?.aborted) throw new SignStoppedError();
   if (opts.owner && signed.pubkey !== opts.owner) throw new WrongSignerError();
-  opts.onSigned?.();
+  opts.onSigned?.(signed);
   return publishSignedEvent(signed, relays, opts.settle);
 }
 

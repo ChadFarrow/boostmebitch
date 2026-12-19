@@ -55,9 +55,16 @@
 //      receipt, an edited receipt, another key's, and a malformed one (400, not
 //      500); section 2 checks that the real flow quotes the site's receipt.
 //
+//  16. BOOST ALL, signed in, My feed: the person's note is on the boost relay too.
+//  17. The boost relay never answers: "Published to 4/4", and the modal closes, in the
+//      usual time, on both signing paths.
+//
 // The page talks to the public relays through a WebSocket stand-in installed
-// before any script runs: it answers the four DEFAULT_RELAYS with OK/EOSE and
-// records each event. Every section asserts the note WAS recorded, so a stand-in
+// before any script runs: it answers the four DEFAULT_RELAYS and
+// relay.onlyboosts.social (BOOST_NOTE_RELAY) with OK/EOSE and records each event.
+// That relay must get every boost note from both modals and no other event: the last
+// check reads all that the run sent there. Never take it out of the stand-in: Reed counts
+// what arrives at the real one. Every section asserts the note WAS recorded, so a stand-in
 // that intercepted nothing fails rather than passing quietly.
 //
 // The SERVER still reads Podcast Index and the feeds for Two For Tunestr's
@@ -70,6 +77,7 @@ import { finalizeEvent, generateSecretKey, getPublicKey, nip04, nip19, nip44, ve
 import { SEEN_WHATS_NEW, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { createFakeStampAddress } from './fake-stamp-address.mjs';
 import { createRelay } from './local-relay.mjs';
+import { BOOST_NOTE_RELAY } from '../lib/nostr/boost-relay.ts';
 
 const APP = process.env.APP_URL ?? 'http://127.0.0.1:3417';
 const SITE_SK_HEX = process.env.E2E_SITE_SK ?? '';
@@ -167,6 +175,12 @@ page.on(async (m) => {
 
 // An extension signer (NIP-07) backed by the throwaway user key.
 const convo = nip44.v2.utils.getConversationKey(userSk, userPk);
+// Every event the page sent to any relay, over all sections (`__published` ends with its page).
+const sentAll = [];
+await send('Runtime.addBinding', { name: 'bmbSent' });
+page.on((m) => {
+  if (m.method === 'Runtime.bindingCalled' && m.params.name === 'bmbSent') sentAll.push(JSON.parse(m.params.payload));
+});
 await send('Runtime.addBinding', { name: 'bmbSigner' });
 page.on(async (m) => {
   if (m.method !== 'Runtime.bindingCalled' || m.params.name !== 'bmbSigner') return;
@@ -187,7 +201,7 @@ page.on(async (m) => {
 await send('Page.addScriptToEvaluateOnNewDocument', { source: `
   (() => {
     // The public relays, answered in the page: OK for an EVENT, EOSE for a REQ.
-    const STAND_IN = new Set(${JSON.stringify(DEFAULT_RELAYS)});
+    const STAND_IN = new Set(${JSON.stringify([...DEFAULT_RELAYS, BOOST_NOTE_RELAY])});
     const Real = window.WebSocket;
     window.__published = [];
     class StandIn extends EventTarget {
@@ -208,7 +222,12 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
         let m; try { m = JSON.parse(data); } catch { return; }
         // __relaysDown: every relay refuses, as on a phone between networks.
         if (m[0] === 'EVENT' && window.__relaysDown) this._reply(['OK', m[1].id, false, 'e2e: relay down']);
-        else if (m[0] === 'EVENT') { window.__published.push({ url: this.url, event: m[1] }); this._reply(['OK', m[1].id, true, '']); }
+        // __boostRelaySilent: the boost relay takes the note and never answers.
+        else if (m[0] === 'EVENT') {
+          window.__published.push({ url: this.url, event: m[1] });
+          window.bmbSent(JSON.stringify({ url: this.url, kind: m[1].kind, id: m[1].id, boost: String(m[1].content).startsWith('⚡ Boost ⚡') }));
+          if (!(window.__boostRelaySilent && this.url.includes('onlyboosts'))) this._reply(['OK', m[1].id, true, '']);
+        }
         else if (m[0] === 'REQ') this._reply(['EOSE', m[1]]);
       }
       close() { if (this.readyState < 2) this._emit(new CloseEvent('close', { code: 1000 }), 'onclose', 3); }
@@ -462,7 +481,6 @@ const ONE_TIME = 'Posted from a one-time key';
 /** A fresh store for one section: who is signed in, what is shared, which rail. */
 function sessionScript({ signedIn = false, share = true, shareAs = 'self', rail = 'webln', nwcUri = null } = {}) {
   return `localStorage.clear();
-    localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify(DEFAULT_RELAYS))});
     localStorage.setItem('bmb:rail_pref', ${JSON.stringify(rail)});
     localStorage.setItem('bmb:share_nostr', ${JSON.stringify(share ? '1' : '0')});
     ${shareAs === 'site' ? `localStorage.setItem('bmb:share_nostr_as', 'site');` : ''}
@@ -516,20 +534,19 @@ async function noteAfter(ms = 30000) {
   return null;
 }
 const paidLog = async () => (await js('window.__paid')) ?? [];
-/** The relays the page published an event to, sorted. Both modals call
- *  `publishBoostNoteViaSite` with no `relays`, so this must stay the four
- *  DEFAULT_RELAYS; the option exists for e2e:mentions' local relay only. */
+/** The relays the page published an event to, sorted. Both modals name no
+ *  relay list, so this must stay the four DEFAULT_RELAYS and BOOST_NOTE_RELAY. */
 async function relaysOf(id) {
   let got = [];
   for (let i = 0; i < 20; i += 1) {
     const urls = (await js(`window.__published.filter((p) => p.event.id === ${JSON.stringify(id ?? '')}).map((p) => p.url)`)) ?? [];
     got = [...new Set(urls.map((u) => String(u).replace(/\/+$/, '')))].sort();
-    if (got.length >= DEFAULT_RELAYS.length) break;
+    if (got.length >= ALL_FIVE.length) break;
     await wait(250);
   }
   return got;
 }
-const ALL_FOUR = [...DEFAULT_RELAYS].sort();
+const ALL_FIVE = [...DEFAULT_RELAYS, BOOST_NOTE_RELAY].sort();
 /** A kind:9735 the page published, by id. */
 const receiptById = async (id) => ((await js(`window.__published.map((p) => p.event)`)) ?? []).find((e) => e.kind === 9735 && e.id === id) ?? null;
 const mark = () => ({ asks: stampAsks.length, pays: stampPays.length, minted: stampAddr.minted.length });
@@ -551,7 +568,7 @@ async function oneTimeCase(label, setup, why, extra = async () => {}) {
   const note = await noteAfter(40000);
   t.ok('...the note still reaches the relays', !!note, note ? '' : await dialogText());
   t.ok('...signed by a one-time key (neither the site nor the user)', signerIsOneTime(note), note?.pubkey);
-  t.equal('...on the four DEFAULT_RELAYS', await relaysOf(note?.id), ALL_FOUR);
+  t.equal('...on the four DEFAULT_RELAYS and the boost relay', await relaysOf(note?.id), ALL_FIVE);
   t.ok(`...within 30 s (took ${Date.now() - started} ms)`, Date.now() - started < 30000);
   t.ok(`...and the modal says "${failText(why)}"`, (await until(`(${DIALOG}?.innerText ?? '').includes(${JSON.stringify(failText(why))})`, 5000)) === true, await dialogText());
   await wait(2500);
@@ -576,7 +593,7 @@ if (runs(2)) {
   const note = await noteAfter(30000);
   t.ok('the note reaches the relays', !!note, note ? '' : await dialogText());
   t.equal('...signed by the site key', note?.pubkey, sitePk);
-  t.equal('...on the four DEFAULT_RELAYS', await relaysOf(note?.id), ALL_FOUR);
+  t.equal('...on the four DEFAULT_RELAYS and the boost relay', await relaysOf(note?.id), ALL_FIVE);
   t.equal('one stamp asked, minted and paid', since(m), { asks: 1, pays: 1, minted: 1 });
   t.equal('...for 1% of the 1000-sat boost: 10 sats', stampAddr.minted.at(-1)?.amount, 10_000);
   t.ok('...and the note says "boosted 1000 sats"', /boosted 1000 sats/.test(note?.content ?? ''), note?.content);
@@ -707,8 +724,43 @@ if (runs(8)) {
   const note = await noteAfter(90000);
   t.ok('the summary note reaches the relays', !!note, note ? '' : await dialogText());
   t.equal('...signed by the site key', note?.pubkey, sitePk);
-  t.equal('...on the four DEFAULT_RELAYS', await relaysOf(note?.id), ALL_FOUR);
+  t.equal('...on the four DEFAULT_RELAYS and the boost relay', await relaysOf(note?.id), ALL_FIVE);
   t.equal('one stamp asked, minted and paid', since(m), { asks: 1, pays: 1, minted: 1 });
+}
+
+if (runs(16)) {
+  section('16. BOOST ALL, signed in, My feed: the person signs, and the boost relay gets it');
+  t.ok('the episode page opens', await openEpisode({ signedIn: true, shareAs: 'self' }));
+  await until(`!!window.nostr`, 20000);
+  await js(`document.querySelector('button[aria-label="More actions"]')?.click()`);
+  await until(`[...document.querySelectorAll('[role="menuitem"]')].some((b) => /boost all \\d+ tracks/i.test(b.textContent))`, 10000);
+  await js(`[...document.querySelectorAll('[role="menuitem"]')].find((b) => /boost all \\d+ tracks/i.test(b.textContent))?.click()`);
+  t.ok('the boost-all modal opens', !!(await until(`!!(${FIELD})`, 20000)));
+  await typeAmount('100');
+  t.ok('BOOST ALL is pressed', await pressSend(BOOST_ALL));
+  const note = await noteAfter(90000);
+  t.equal('the summary note is signed by the person', note?.pubkey, userPk);
+  t.equal('...on the four DEFAULT_RELAYS and the boost relay', await relaysOf(note?.id), ALL_FIVE);
+}
+
+if (runs(17)) {
+  section('17. the boost relay never answers: the modal does not wait for it');
+  for (const [who, opts] of [['My feed', { signedIn: true, shareAs: 'self' }], ['signed out', {}]]) {
+    stampAddr.reset();
+    t.ok(`${who}: the episode page opens`, await openEpisode(opts));
+    await js('window.__boostRelaySilent = true');
+    t.ok('...the boost modal opens', await openBoost());
+    await typeAmount('100');
+    t.ok('...SEND is pressed', await pressSend());
+    const note = await noteAfter(30000);
+    const at = Date.now();
+    t.ok('...the note is out', !!note, note ? '' : await dialogText());
+    // "4/4" and the close are both within nostr-tools' own 4.4 s publish timeout.
+    const counted = await until(`/Published to 4\\/4 relays/.test(${DIALOG}?.innerText ?? '')`, 4000);
+    t.ok(`...and the modal says "Published to 4/4 relays" (${Date.now() - at} ms)`, counted === true && Date.now() - at < 2000, await dialogText());
+    t.ok('...and it closes on its own', !!(await until(`!${DIALOG}`, 8000)));
+    t.equal('...though the note went to the boost relay too', await relaysOf(note?.id), ALL_FIVE);
+  }
 }
 
 if (runs(9)) {
@@ -835,6 +887,7 @@ if (runs(11)) {
   const note = await noteAfter(30000);
   t.ok('the note reaches the relays', !!note, note ? '' : await dialogText());
   t.equal('...signed by the user\'s own key', note?.pubkey, userPk);
+  t.equal('...on the four DEFAULT_RELAYS and the boost relay', await relaysOf(note?.id), ALL_FIVE);
   t.equal('no stamp asked or minted', [since(m).asks, since(m).minted], [0, 0]);
 }
 
@@ -862,6 +915,13 @@ if (runs(12)) {
 }
 
 // =============================================================================
+{
+  const there = sentAll.filter((e) => e.url.includes('onlyboosts'));
+  const notBoosts = there.filter((e) => e.kind !== 1 || !e.boost);
+  t.equal(`the boost relay got boost notes only (${there.length} of ${sentAll.length} events)`, notBoosts, []);
+  const missed = sentAll.filter((e) => e.boost && !there.some((x) => x.id === e.id));
+  t.equal('...and every boost note that went to another relay', missed, []);
+}
 t.equal('no uncaught exception in the page', exceptions, []);
 console.log(`\n${t.count - t.fails}/${t.count} passed`);
 await stampAddr.close();
