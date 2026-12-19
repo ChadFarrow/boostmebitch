@@ -47,6 +47,9 @@ export interface ClipSnapshot {
   showTitle: string;
   episodeArt?: string;
   showArt?: string;
+  /** The show's own RSS address, as Podcast Index lists it: the clips feed names the show with
+   *  it (`<source url>`). Absent on a clip saved before 2026-12-19. */
+  feedUrl?: string;
   /** Unix seconds. */
   pubDate?: number;
   /**
@@ -180,6 +183,8 @@ function cleanSnapshot(raw: unknown): ClipSnapshot | null {
   if (episodeArt) out.episodeArt = episodeArt;
   const showArt = httpsUrl(r.showArt);
   if (showArt) out.showArt = showArt;
+  const feedUrl = mediaUrl(r.feedUrl);
+  if (feedUrl) out.feedUrl = feedUrl;
   const pubDate = posInt(r.pubDate);
   if (pubDate) out.pubDate = pubDate;
   const transcript = clip(foldLine(r.transcript), CLIP_TRANSCRIPT_MAX);
@@ -357,6 +362,82 @@ export function clipTimeLabel(totalSec: number): string {
  */
 export function clipDisplayTitle(c: { title: string; snapshot: Pick<ClipSnapshot, 'episodeTitle'> }): string {
   return clipTitleShows(c.title) ? c.title : `(Clip) ${c.snapshot.episodeTitle}`;
+}
+
+/** One clip as the public RSS feed lists it (`buildClipsFeedXml`, lib/community/feed-doc.ts). */
+export interface ClipFeedEntry {
+  id: string;
+  title: string;
+  /** Plain text: the episode, the show, the times and the maker. */
+  description: string;
+  makerName: string;
+  makerNpub: string;
+  feedGuid: string;
+  itemGuid: string;
+  feedUrl?: string;
+  episodeTitle: string;
+  showTitle: string;
+  art?: string;
+  /** The episode's own file at the clip's range, as a W3C media fragment. Never a cut file. */
+  audioUrl: string;
+  audioType: string;
+  startSec: number;
+  durationSec: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** The MIME type an `<enclosure>` must carry. The store keeps no type, so it is read off the
+ *  file name; a tracker prefix keeps the name, and no known ending is MP3, as most are. */
+function audioTypeOf(url: string): string {
+  const path = url.split(/[?#]/)[0].toLowerCase();
+  if (/\.(m4a|m4b|aac)$/.test(path)) return 'audio/mp4';
+  if (/\.(ogg|oga|opus)$/.test(path)) return 'audio/ogg';
+  if (/\.(mp4|m4v)$/.test(path)) return 'video/mp4';
+  return 'audio/mpeg';
+}
+
+/** The episode file at the clip's range (`#t=<start>,<end>`). A player that does not know the
+ *  fragment plays the whole episode; a server never receives it. */
+export function clipAudioUrl(c: Pick<StoredClip, 'enclosureUrl' | 'startSec' | 'endSec'>): string {
+  return `${c.enclosureUrl.split('#')[0]}#t=${c.startSec},${c.endSec}`;
+}
+
+/**
+ * A clip as the feed lists it. Takes the PUBLIC copy only (`publicClip`), so a "hide my name"
+ * clip arrives with no name and no key and its entry has neither. `npubOf` is handed in, for
+ * this file's import-free rule.
+ *
+ * THE NAME IS WHAT THE SAVING BROWSER SENT (`makerCredit`): the server cannot tell a guest from
+ * an account, so the words a person reads say "name not verified", and the maker's npub, the
+ * key that signed the save, goes beside it for a reader that wants to check.
+ */
+export function clipFeedEntry(c: StoredClip, npubOf: (pubkey: string) => string): ClipFeedEntry {
+  const s = c.snapshot;
+  const makerName = clip(foldLine(c.ownerName), CLIP_NAME_MAX);
+  const from = s.showTitle ? `From "${s.episodeTitle}", ${s.showTitle}` : `From "${s.episodeTitle}"`;
+  const times = `${clipTimeLabel(c.startSec)} to ${clipTimeLabel(c.endSec)}`;
+  const entry: ClipFeedEntry = {
+    id: c.id,
+    title: clipDisplayTitle(c),
+    description: `${from}, ${times}.${makerName ? ` Clipped by ${makerName} (name not verified).` : ''}`,
+    makerName,
+    makerNpub: HEX64.test(c.ownerPubkey) ? npubOf(c.ownerPubkey) : '',
+    feedGuid: c.feedGuid,
+    itemGuid: c.itemGuid,
+    episodeTitle: s.episodeTitle,
+    showTitle: s.showTitle,
+    audioUrl: clipAudioUrl(c),
+    audioType: audioTypeOf(c.enclosureUrl),
+    startSec: c.startSec,
+    durationSec: Math.round((c.endSec - c.startSec) * 100) / 100,
+    createdAt: c.createdAt,
+    updatedAt: c.updatedAt,
+  };
+  if (s.feedUrl) entry.feedUrl = s.feedUrl;
+  const art = s.episodeArt ?? s.showArt;
+  if (art) entry.art = art;
+  return entry;
 }
 
 /** The one line a problem shows in the sheet. */

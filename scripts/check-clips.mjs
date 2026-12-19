@@ -4,8 +4,10 @@
 import {
   validateClipDraft, validateClipPatch, publicClip, clipTimeProblems, clipTimeLabel, clipDisplayTitle,
   clipProblemLine, clipIdFrom, foldLine, CLIP_ID_RE, CLIP_MAX_SEC, CLIP_TITLE_MAX,
-  cuesOfRange, cueEnd, makerCredit, clipZapShown,
+  cuesOfRange, cueEnd, makerCredit, clipZapShown, clipAudioUrl, clipFeedEntry,
 } from '../lib/community/clip-rules.ts';
+import { buildClipsFeedXml, CLIPS_FEED_MAX_BYTES } from '../lib/community/feed-doc.ts';
+import { decodeXmlText, findBlocks, readAttr } from '../lib/feed-xml.ts';
 import { CLIPS_ON } from '../lib/clips-flag.ts';
 import { textHoldsSecret } from '../lib/nostr/npub-input.ts';
 import { nsecEncode } from 'nostr-tools/nip19';
@@ -189,6 +191,70 @@ check('NOT capped: a 5,000-character range comes back whole', words(cuesOfRange(
   check('zap: none on the clip this browser\'s guest key made', z({ guestPubkey: OWNER }) === false);
   check('zap: none while the guest key is still read', z({ guestKnown: false }) === false);
   check('zap: none for an owner that is not a 64-hex key', z({ ownerPubkey: 'A'.repeat(64) }) === false && z({ ownerPubkey: 'a'.repeat(63) }) === false);
+}
+
+// ── The public feed of every clip (/feeds/clips.xml) ─────────────────────────
+// Read back with the app's OWN feed readers, so a tag another app cannot read fails here.
+{
+  const OWNER = 'a'.repeat(64);
+  const npubOf = (k) => `npub-of-${k.slice(0, 4)}`;
+  const stored = (o = {}) => ({
+    ...base(), id: 'abcdefghij', ownerPubkey: OWNER, ownerName: 'Chad',
+    createdAt: '2026-12-19T10:00:00.000Z', updatedAt: '2026-12-19T11:00:00.000Z',
+    snapshot: { episodeTitle: 'Ep 1', showTitle: 'Show', episodeArt: 'https://cdn.example/a.jpg', feedUrl: 'https://show.example/rss' }, ...o,
+  });
+  const opts = {
+    feedUrl: 'https://site.example/feeds/clips.xml', pageUrl: 'https://site.example/clips', podcastGuid: 'guid-1',
+    imageUrl: 'https://site.example/i.png', siteName: 'Site', generator: 'Site (https://site.example)',
+    docs: 'https://site.example/llms.txt', clipUrl: (id) => `https://site.example/clip/${id}`,
+  };
+  const feed = (...clips) => buildClipsFeedXml(clips.map((c) => clipFeedEntry(publicClip(c), npubOf)), opts);
+  const items = (xml) => findBlocks(xml, 'item');
+
+  const one = feed(stored());
+  const item = one.slice(one.indexOf('<item>'), one.indexOf('</item>'));
+  check('feed: one item per clip', items(one).length === 1 && items(feed(stored(), stored({ id: 'klmnopqrst' }))).length === 2);
+  check('feed: the item names the episode by its own two guids', /<podcast:remoteItem feedGuid="feed-guid-1" itemGuid="item-guid-1" feedUrl="https:\/\/show\.example\/rss" title="Ep 1"\/>/.test(item));
+  check('feed: start and LENGTH, not start and end', item.includes('<podcast:soundbite startTime="120" duration="54">A good bit</podcast:soundbite>'));
+  check('feed: a length of cents has no float tail', clipFeedEntry(stored({ startSec: 0.1, endSec: 30.3 }), npubOf).durationSec === 30.2);
+  check('feed: the audio is the episode file at the range', item.includes('<enclosure url="https://cdn.example/ep.mp3#t=120,174" length="0" type="audio/mpeg"/>'));
+  check('feed: an enclosure that has a fragment keeps one only', clipAudioUrl(stored({ enclosureUrl: 'https://cdn.example/ep.mp3#x' })) === 'https://cdn.example/ep.mp3#t=120,174');
+  check('feed: the type follows the file, past a query', clipFeedEntry(stored({ enclosureUrl: 'https://cdn.example/ep.M4A?x=1.mp3' }), npubOf).audioType === 'audio/mp4');
+  check('feed: the words name show, episode, times and maker, and say the name is not verified',
+    item.includes('<description>From &quot;Ep 1&quot;, Show, 2:00 to 2:54. Clipped by Chad (name not verified).</description>'));
+  check('feed: the maker has a name and a key', item.includes('<itunes:author>Chad</itunes:author>') && item.includes('<podcast:txt purpose="npub">npub-of-aaaa</podcast:txt>'));
+  check('feed: the show\'s own feed is the item\'s <source>', item.includes('<source url="https://show.example/rss">Show</source>'));
+  check('feed: link and guid are the clip\'s page', item.includes('<link>https://site.example/clip/abcdefghij</link>') && item.includes('<guid isPermaLink="true">https://site.example/clip/abcdefghij</guid>'));
+
+  const hidden = feed(stored({ hideName: true, ownerName: 'SecretName' }));
+  check('feed: a "hide my name" clip has no name and no key anywhere', items(hidden).length === 1
+    && !/SecretName|npub-of|Clipped by/.test(hidden) && !hidden.slice(hidden.indexOf('<item>')).includes('itunes:author'));
+  check('feed: it names NO payee', !/podcast:value|lud16|valueRecipient/i.test(one + hidden));
+
+  const evil = feed(stored({
+    title: ']]></title><podcast:value/>&"\u0000\uD800', ownerName: '</itunes:author><item>',
+    itemGuid: '" feedGuid="other', snapshot: { episodeTitle: '<b>"x"</b>', showTitle: "a'b&c", feedUrl: 'https://s.example/?a=1&b="2"' },
+  }));
+  check('feed: hostile text makes no tag, no attribute and no forbidden character', items(evil).length === 1
+    && !/<podcast:value|<b>|\u0000|\uD800/.test(evil) && (evil.match(/<item>/g) ?? []).length === 1);
+  const remote = /<podcast:remoteItem [^>]*>/.exec(evil)?.[0] ?? '';
+  check('feed: ...and the guid reads back as it was stored', decodeXmlText(readAttr(remote, 'itemGuid') ?? '') === '" feedGuid="other'
+    && readAttr(remote, 'feedGuid') === 'feed-guid-1');
+
+  const old = feed(stored({ title: '', ownerName: '', snapshot: { episodeTitle: 'Ep 1', showTitle: '' } }));
+  check('feed: an old row with no title, name, show or feed address still lists', old.includes('<title>(Clip) Ep 1</title>')
+    && old.includes('<description>From &quot;Ep 1&quot;, 2:00 to 2:54.</description>') && !old.includes('<source') && !old.includes('feedUrl='));
+  check('feed: no clip at all is a feed with no item and no Invalid Date', items(feed()).length === 0 && !/Invalid|NaN|undefined/.test(feed() + one + old + evil));
+  const big = { ...stored(), snapshot: { ...stored().snapshot, feedUrl: `https://s.example/${'a'.repeat(2000)}` } };
+  const many = feed(...Array.from({ length: 2000 }, () => big));
+  const kept = (many.match(/<item>/g) ?? []).length;
+  check('feed: it stops under the answer limit and stays whole', Buffer.byteLength(many) < CLIPS_FEED_MAX_BYTES + 10_000
+    && kept > 500 && kept < 2000 && many.trimEnd().endsWith('</rss>'));
+}
+{
+  const snap = (feedUrl) => validateClipDraft(base({ snapshot: { episodeTitle: 'Ep', showTitle: 'S', feedUrl } }), textHoldsSecret);
+  check('the snapshot keeps the show\'s feed address', snap('https://show.example/rss').draft?.snapshot.feedUrl === 'https://show.example/rss');
+  check('...and drops one that is not http(s)', snap('javascript:alert(1)').ok && snap('javascript:alert(1)').draft.snapshot.feedUrl === undefined);
 }
 
 if (failed) {

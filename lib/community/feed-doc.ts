@@ -3,6 +3,7 @@
 // and erased types.
 import { createHash } from 'node:crypto';
 import type { StoredPlaylist } from './rules';
+import type { ClipFeedEntry } from './clip-rules';
 
 // XML 1.0 forbids these: C0 controls except tab/LF/CR, U+FFFE/U+FFFF, and lone
 // surrogates. One in a listener's title would make the public feed ill-formed.
@@ -149,6 +150,91 @@ ${o.ownerName ? `    <itunes:author>${e(o.ownerName)}</itunes:author>\n` : ''}  
     </image>
 ${items}
   </channel>
+</rss>
+`;
+}
+
+/** When the clips feed's channel or item template last changed (as `FEED_TEMPLATE_UPDATED_AT`,
+ *  for this feed alone). Set it to the time of the commit that changes the template. */
+export const CLIPS_FEED_TEMPLATE_UPDATED_AT = '2026-12-19T20:30:00.000Z';
+
+/** The feed stops adding clips here: Vercel refuses a function answer over 4.5 MB, so a feed
+ *  that grew past it would answer an error to every reader instead of dropping the oldest. */
+export const CLIPS_FEED_MAX_BYTES = 4_000_000;
+
+/**
+ * Every public listener clip as ONE RSS feed, newest first (Chad, 2026-12-19: "I just want
+ * RSS-based apps to be able to see my clip list across everything and get the info from it,
+ * you know, the show, episode, who made it"). `/feeds/clips.xml`.
+ *
+ * AN ITEM IS A REFERENCE, NOT A FILE (Chad, 2026-12-12: clips play from the real episode):
+ *  - `<enclosure>` is the episode's own file. `#t=` and `<podcast:soundbite>` say which part;
+ *    an app that reads neither plays the whole episode.
+ *  - `<podcast:remoteItem>` names the episode by its own guids. The namespace defines that tag
+ *    under `<channel>` and not under `<item>`, so this place is OUR extension, written down in
+ *    /llms.txt; a reader that does not know it skips it.
+ *  - `<source url>` (RSS 2.0) is the show's own feed, when the store has its address.
+ *  - NO `<podcast:value>`, ever: this feed must not name a payee for somebody else's episode.
+ *    An app that pays reads the episode's own feed.
+ *  - `<itunes:author>` and `<dc:creator>` are the name the maker typed, not verified
+ *    (`clipFeedEntry`); the maker's key is the item's `<podcast:txt purpose="npub">`. Not
+ *    `<podcast:person>`: with no role it means "host", and no role of the list is a clip maker.
+ *
+ * `<guid>` is the clip's permanent public address, so an edit changes an item and never adds one.
+ */
+export function buildClipsFeedXml(
+  entries: readonly ClipFeedEntry[],
+  o: {
+    feedUrl: string; pageUrl: string; podcastGuid: string; imageUrl: string; siteName: string;
+    generator: string; docs: string; clipUrl: (id: string) => string;
+  },
+): string {
+  const e = escapeXml;
+  const newest = entries.reduce((t, x) => Math.max(t, Date.parse(x.createdAt)), 0);
+  const changed = entries.reduce((t, x) => Math.max(t, Date.parse(x.updatedAt)), Date.parse(CLIPS_FEED_TEMPLATE_UPDATED_AT));
+  const title = `${o.siteName} clips`;
+  const items: string[] = [];
+  let bytes = 0;
+  for (const x of entries) {
+    const url = o.clipUrl(x.id);
+    const item = `    <item>
+      <title>${e(x.title)}</title>
+      <link>${e(url)}</link>
+      <guid isPermaLink="true">${e(url)}</guid>
+      <pubDate>${new Date(x.createdAt).toUTCString()}</pubDate>
+      <description>${e(x.description)}</description>
+${x.makerName ? `      <itunes:author>${e(x.makerName)}</itunes:author>\n      <dc:creator>${e(x.makerName)}</dc:creator>\n` : ''}${
+  x.makerNpub ? `      <podcast:txt purpose="npub">${e(x.makerNpub)}</podcast:txt>\n` : ''}${
+  x.art ? `      <itunes:image href="${e(x.art)}"/>\n` : ''}      <enclosure url="${e(x.audioUrl)}" length="0" type="${e(x.audioType)}"/>
+      <podcast:soundbite startTime="${x.startSec}" duration="${x.durationSec}">${e(x.title)}</podcast:soundbite>
+      <podcast:remoteItem feedGuid="${e(x.feedGuid)}" itemGuid="${e(x.itemGuid)}"${
+  x.feedUrl ? ` feedUrl="${e(x.feedUrl)}"` : ''} title="${e(x.episodeTitle)}"/>
+${x.feedUrl ? `      <source url="${e(x.feedUrl)}">${e(x.showTitle)}</source>\n` : ''}    </item>`;
+    bytes += Buffer.byteLength(item) + 1;
+    if (bytes > CLIPS_FEED_MAX_BYTES) break;
+    items.push(item);
+  }
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <channel>
+    <title>${e(title)}</title>
+    <description>${e(`Moments from podcast episodes, clipped by listeners of ${o.siteName}. Each item names the show, the episode, the times and the maker. The audio is the episode's own file. A maker's name is the one they typed.`)}</description>
+    <link>${e(o.pageUrl)}</link>
+    <atom:link href="${e(o.feedUrl)}" rel="self" type="application/rss+xml"/>
+    <docs>${e(o.docs)}</docs>
+    <language>en</language>
+${newest ? `    <pubDate>${new Date(newest).toUTCString()}</pubDate>\n` : ''}    <lastBuildDate>${new Date(changed).toUTCString()}</lastBuildDate>
+    <generator>${e(o.generator)}</generator>
+    <podcast:guid>${e(o.podcastGuid)}</podcast:guid>
+    <podcast:medium>podcast</podcast:medium>
+    <itunes:author>${e(o.siteName)}</itunes:author>
+    <itunes:image href="${e(o.imageUrl)}"/>
+    <image>
+      <url>${e(o.imageUrl)}</url>
+      <title>${e(title)}</title>
+      <link>${e(o.pageUrl)}</link>
+    </image>
+${items.join('\n')}${items.length ? '\n' : ''}  </channel>
 </rss>
 `;
 }
