@@ -271,7 +271,8 @@ export interface MakerCredit {
  * type any name. So the credit is VERIFIED only when the clip's own signing key has a kind:0
  * profile with a name, and that profile's name is the one shown (never `ownerName`, which
  * could say "Chad" over a stranger's key). With no such profile, a typed name is shown, with
- * `verified: false`: no link and no ZAP. With neither, no credit. `profile` is what the relays gave for `ownerPubkey`.
+ * `verified: false`: no link and no ZAP. With neither, no credit. `profile` is what the relays
+ * gave for `ownerPubkey`.
  */
 export function makerCredit(
   profile: { name?: string; display_name?: string } | null | undefined,
