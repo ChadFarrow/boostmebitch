@@ -1,13 +1,12 @@
 import type { Pool } from 'pg';
-import { safeFetch } from '../safe-fetch';
 import { readCappedJson, readCappedText } from '../capped-body';
 import { channelSlice, decodeXmlEntities, extractText, findTags, playlistFeedFacts, readAttr } from '../feed-xml';
-import { serverUserAgent } from '../user-agent';
 import { mapLimit } from '../util';
-import { PLAYLIST_FEED_MAX_BYTES, PLAYLIST_FEED_TIMEOUT_MS, readableFeedUrl, type FeedHop } from '../playlist-trust';
+import { PLAYLIST_FEED_MAX_BYTES, PLAYLIST_FEED_TIMEOUT_MS, type FeedHop } from '../playlist-trust';
 import { COMMUNITY_FEED_ORIGIN, COMMUNITY_PLAYLIST_URLS, MUSICL_PUBLISHER_URL } from '../curated-playlists';
 import { communityPool } from './store';
 import { ensureCollectSchema, isMissingTable } from './collect-decisions';
+import { FEED_ACCEPT, oneAtATime, readFoundFeed, siteGet, siteTag } from './found-feeds';
 import { collectableUrl, isOwnFeedUrl, plainTitle } from './collect-rules';
 import {
   COLLECT_LISTS_SCHEMA, alreadyHave, feedReadDue, keepRead, listAddressKey, listReadAt, mergeListed, parseJsonList, withListedGuids,
@@ -104,28 +103,6 @@ async function save(pool: Pool, app: string, at: string, finds: readonly SavedFi
 
 interface ReadList { entries: ListedPlaylist[]; total: number | null; whole: boolean; unchanged: boolean; etag: string | null; lastModified: string | null }
 
-const tag = (res: Response, name: string) => res.headers.get(name)?.slice(0, 300) ?? null;
-
-/** One guarded GET: https on every hop, a time limit. Null: no answer. */
-async function get(url: string, accept: string, since: { etag?: string | null; lastModified?: string | null }, ms: number, hops: FeedHop[] = []): Promise<Response | null> {
-  if (!readableFeedUrl(url)) return null;
-  try {
-    const res = await safeFetch(url, {
-      headers: {
-        'User-Agent': serverUserAgent(), Accept: accept,
-        ...(since.etag ? { 'If-None-Match': since.etag } : {}),
-        ...(since.lastModified ? { 'If-Modified-Since': since.lastModified } : {}),
-      },
-      signal: AbortSignal.timeout(ms),
-    }, hops);
-    if (hops.every((h) => readableFeedUrl(h.to))) return res;
-    await res.body?.cancel().catch(() => {});
-    return null;
-  } catch {
-    return null;
-  }
-}
-
 /** The playlists of an OPML file or a publisher feed. */
 function parseFeedList(xml: string): ListPage | null {
   if (!/<(?:rss|opml)[\s>]/.test(xml)) return null;
@@ -157,7 +134,7 @@ async function readList(list: SiteList, was: SavedList | undefined, deadline: nu
     const left = deadline - Date.now();
     if (left < 2_000) return null;
     const accept = list.form === 'feed' ? 'application/rss+xml, text/x-opml, application/xml, text/xml' : 'application/json';
-    const res: Response | null = await get(url, accept, page === 0 && was?.okAt ? was : {}, Math.min(LIST_PAGE_MS, left));
+    const res: Response | null = await siteGet(url, accept, page === 0 && was?.okAt ? was : {}, Math.min(LIST_PAGE_MS, left));
     if (!res) return null;
     if (page === 0 && res.status === 304 && was) {
       await res.body?.cancel().catch(() => {});
@@ -167,7 +144,7 @@ async function readList(list: SiteList, was: SavedList | undefined, deadline: nu
       await res.body?.cancel().catch(() => {});
       return null;
     }
-    head ??= { etag: tag(res, 'etag'), lastModified: tag(res, 'last-modified') };
+    head ??= { etag: siteTag(res, 'etag'), lastModified: siteTag(res, 'last-modified') };
     let got: ListPage | null;
     try {
       got = list.form === 'feed' ? parseFeedList(await readCappedText(res, LIST_PAGE_BYTES)) : parseJsonList(list.form, await readCappedJson(res, LIST_PAGE_BYTES), url);
@@ -182,30 +159,38 @@ async function readList(list: SiteList, was: SavedList | undefined, deadline: nu
   return { entries: entries.slice(0, LIST_MAX_ENTRIES), total, whole: !newestOnly && url === null && entries.length < LIST_MAX_ENTRIES, unchanged: false, ...head! };
 }
 
-/** One playlist's own feed. */
+/** One playlist's own feed. One that shows is read through its saved copy, so that this is not a second read in the same hour. */
 async function readFeed(f: SavedFind): Promise<FeedRead> {
-  const at = new Date().toISOString();
-  const none: FeedRead = { at, status: null, finalUrl: null, guid: null, medium: null, songs: null, title: null, etag: null, lastModified: null, misses: 0 };
-  const hops: FeedHop[] = [];
-  const res = await get(f.url, 'application/rss+xml, application/xml, text/xml', f.read?.status === 200 ? f.read : {}, PLAYLIST_FEED_TIMEOUT_MS, hops);
-  if (!res) return none;
-  if (res.status !== 200) {
-    await res.body?.cancel().catch(() => {});
-    return { ...none, status: res.status };
-  }
-  try {
-    const xml = await readCappedText(res, PLAYLIST_FEED_MAX_BYTES);
-    const facts = playlistFeedFacts(xml);
-    if (!facts) return none;
-    return {
-      at, status: 200, finalUrl: hops.at(-1)?.to ?? f.url, guid: facts.guid, medium: facts.medium,
+  const none: FeedRead = { at: new Date().toISOString(), status: null, finalUrl: null, guid: null, medium: null, songs: null, title: null, etag: null, lastModified: null, misses: 0 };
+  const facts = (xml: string, finalUrl: string, etag: string | null, lastModified: string | null): FeedRead => {
+    const got = playlistFeedFacts(xml);
+    return got ? {
+      ...none, status: 200, finalUrl, guid: got.guid, medium: got.medium,
       // One is enough: the question is only whether it holds a song.
       songs: findTags(xml, 'podcast:remoteItem', { max: 1 }).length,
-      title: plainTitle(extractText(channelSlice(xml), 'title')), etag: tag(res, 'etag'), lastModified: tag(res, 'last-modified'), misses: 0,
-    };
-  } catch {
-    return none;
+      title: plainTitle(extractText(channelSlice(xml), 'title')), etag, lastModified,
+    } : none;
+  };
+  // Not only one with a yes: an allowed site's show with none. Undefined: it never showed.
+  const copy = await readFoundFeed(f.url, { wait: true });
+  if (copy) {
+    if (copy.status !== 200 || copy.xml === null) return { ...none, status: copy.status === 200 ? null : copy.status };
+    return facts(copy.xml, copy.finalUrl ?? f.url, copy.etag ?? null, copy.lastModified ?? null);
   }
+  return oneAtATime(new URL(f.url).hostname, async () => {
+    const hops: FeedHop[] = [];
+    const res = await siteGet(f.url, FEED_ACCEPT, f.read?.status === 200 ? f.read : {}, PLAYLIST_FEED_TIMEOUT_MS, hops);
+    if (!res) return none;
+    if (res.status !== 200) {
+      await res.body?.cancel().catch(() => {});
+      return { ...none, status: res.status };
+    }
+    try {
+      return facts(await readCappedText(res, PLAYLIST_FEED_MAX_BYTES), hops.at(-1)?.to ?? f.url, siteTag(res, 'etag'), siteTag(res, 'last-modified'));
+    } catch {
+      return none;
+    }
+  });
 }
 
 /**
@@ -214,7 +199,7 @@ async function readFeed(f: SavedFind): Promise<FeedRead> {
  * settled, because his own playlists would wait for his yes.
  */
 async function knownPlaylists(): Promise<KnownPlaylists | null> {
-  const res = await get(MUSICL_PUBLISHER_URL, 'application/rss+xml, application/xml, text/xml', {}, PLAYLIST_FEED_TIMEOUT_MS);
+  const res = await siteGet(MUSICL_PUBLISHER_URL, FEED_ACCEPT, {}, PLAYLIST_FEED_TIMEOUT_MS);
   if (!res || res.status !== 200) {
     await res?.body?.cancel().catch(() => {});
     return null;

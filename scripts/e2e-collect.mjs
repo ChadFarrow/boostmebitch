@@ -784,6 +784,138 @@ async function siteChecks() {
   }
 }
 
+// ---- the feeds of found playlists: once an hour ----------------------------------------
+
+/** A feed of a found playlist, as a site with Apache's ETag fault serves it. `site`: what it does now. */
+const HOUR_FEED = 'https://example.com/e2e/h/one.xml';
+const hourSite = (site, asked) => async (input, init) => {
+  const u = String(input); const h = new Headers(init?.headers);
+  asked.push(u);
+  await new Promise((r) => setTimeout(r, site.slow ?? 20));
+  if (site.status && site.status !== 200) return new Response('x', { status: site.status });
+  if (site.page) return new Response(site.page, { status: 200 });
+  // It knows its ETag only without `-gzip`.
+  if (u === HOUR_FEED && (h.get('if-none-match') ?? '').split(', ').includes(`"${site.version}"`)) { site.unchanged = (site.unchanged ?? 0) + 1; return new Response(null, { status: 304 }); }
+  return new Response(`<rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>${site.version}</title><podcast:guid>g-hour</podcast:guid><podcast:medium>musicL</podcast:medium><item><title>s</title></item><podcast:remoteItem feedGuid="a" itemGuid="b"/></channel></rss>`,
+    { headers: u === HOUR_FEED ? { etag: `"${site.version}-gzip"` } : {} });
+};
+
+/** `--hour-twin`: one more server instance, which opens the playlist when its own clock says so. */
+if (process.argv.includes('--hour-twin')) {
+  process.env.COMMUNITY_COLLECT_LISTS = 'on';
+  const asked = [];
+  globalThis.fetch = hourSite({ version: 'v1', slow: 300 }, asked);
+  const { getPlaylistChannel } = await import('../lib/pi.ts');
+  const { communityPool } = await import('../lib/community/store.ts');
+  await communityPool().query('select 1');
+  await wait(Math.max(0, Number(process.env.TWIN_AT) - Date.now()));
+  const ch = await getPlaylistChannel(HOUR_FEED);
+  await wait(900);
+  console.log(`RESULT ${JSON.stringify({ asked: asked.length, title: ch?.podcast.title ?? null })}`);
+  process.exit(0);
+}
+
+async function hourly() {
+  const { spawn } = await import('node:child_process');
+  const found = await import('../lib/community/found-feeds.ts');
+  const { getFeedFromRss, getPlaylistChannel } = await import('../lib/pi.ts');
+  const { checkLists } = await import('../lib/community/collect-lists.ts');
+  const { communityPool } = await import('../lib/community/store.ts');
+  const db = communityPool();
+  const real = globalThis.fetch; const asked = []; const site = { version: 'v1' };
+  globalThis.fetch = hourSite(site, asked);
+  const since = async (f) => { const n = asked.length; const r = await f(); await wait(120); return { r, asked: asked.length - n }; };
+  const open = () => since(() => found.readFoundFeed(HOUR_FEED));
+  const titleOf = (c) => /<title>([^<]*)/.exec(c?.xml ?? '')?.[1] ?? null;
+  const back = (minutes) => db.query(`update playlist_feed_copies set tried_at = tried_at - interval '${minutes} minutes'`);
+  const row = async () => (await db.query('select fails, status, body is not null as body from playlist_feed_copies where url = $1', [HOUR_FEED])).rows[0];
+  const OTHER = 'https://example.com/e2e/h/other.xml';
+  // Vercel's store, as a test has it: what a fresh instance knows with no query.
+  const store = {}; const CTX = Symbol.for('@vercel/request-context');
+  try {
+    await db.query('drop table if exists playlist_feed_copies');
+    t.equal('hour: with the switch off no feed is a found one', await found.readFoundFeed(HOUR_FEED), undefined);
+    process.env.COMMUNITY_COLLECT_LISTS = 'on';
+    globalThis[CTX] = { get: () => ({ cache: { get: async (k) => store[k], set: async (k, v) => { store[k] = v; } } }) };
+    t.equal('hour: before any playlist shows, every feed is read as before', [await found.readFoundFeed(HOUR_FEED), Object.values(store)], [undefined, [[]]]);
+    await found.noteFoundFeeds([HOUR_FEED]);
+    t.equal('hour: the first one that shows makes the table, and the store names it', [asked.length, Object.values(store)], [0, [[HOUR_FEED]]]);
+
+    let r = await since(() => getPlaylistChannel(HOUR_FEED));
+    t.equal('hour: the first open reads the site', [r.asked, r.r?.podcast.title], [1, 'v1']);
+    r = await open();
+    t.equal('hour: the next open is the copy', [r.asked, titleOf(r.r)], [0, 'v1']);
+    site.version = 'v2'; await back(59);
+    r = await open();
+    t.equal('hour: 59 minutes later it is still the copy', [r.asked, titleOf(r.r)], [0, 'v1']);
+    await back(2);
+    r = await open();
+    t.equal('hour: after the hour the visitor has the copy at once, and the site is asked behind it', [r.asked, titleOf(r.r)], [1, 'v1']);
+    t.equal('hour: the next one has the change', [(await open()).asked, titleOf((await open()).r)], [0, 'v2']);
+    await back(61); await open();
+    r = await open();
+    t.equal('hour: a feed that did not change is a 304 with no body, and the copy stays', [site.unchanged, titleOf(r.r), await row()], [1, 'v2', { fails: 0, status: 200, body: true }]);
+    await back(61);
+    r = await since(() => Promise.all([1, 2, 3, 4].map(() => found.readFoundFeed(HOUR_FEED))));
+    t.equal('hour: four visitors at once ask the site once', r.asked, 1);
+
+    // A site that fails.
+    site.status = 503; await back(61); await open();
+    r = await open();
+    t.equal('hour: a site that fails keeps the copy', [titleOf(r.r), await row()], ['v2', { fails: 1, status: 503, body: true }]);
+    await back(61);
+    t.equal('hour: and is asked again after two hours, not one', [(await open()).asked, (await back(60), await open()).asked], [0, 1]);
+    site.status = null; site.page = '<html>maintenance</html>'; await back(241); await open();
+    t.equal('hour: a page that is no feed never takes the copy\'s place', [titleOf((await open()).r), (await row()).fails], ['v2', 3]);
+    site.page = null; await back(481); await open();
+    t.equal('hour: a good answer sets the wait back to an hour', (await row()).fails, 0);
+
+    // The daily check uses the copy, so it is no second read.
+    const lists = [{ app: 'hour.e2e', url: 'https://example.net/e2e/hour.json', form: 'onlyboosts' }];
+    const plain = globalThis.fetch;
+    globalThis.fetch = async (input, init) => (String(input) === lists[0].url ? Response.json({ playlists: [{ feed: HOUR_FEED, guid: 'g-hour', title: 'x', songs: 1 }], total: 1 })
+      : String(input) === OUR_LIST ? new Response(ourList(OURS)) : plain(input, init));
+    await db.query('drop table if exists playlist_collect_lists');
+    const feedsAsked = () => asked.filter((u) => u === HOUR_FEED).length;
+    let n = feedsAsked();
+    // No yes: it shows because its site is allowed, as the podtunes.app ones do.
+    await checkLists(lists, { pressed: true, approved: new Set() });
+    const { readSavedLists } = await import('../lib/community/collect-lists.ts');
+    let kept = (await readSavedLists()).find((l) => l.app === 'hour.e2e')?.finds[0]?.read;
+    t.equal('hour: the daily check in the same hour takes the facts from the copy', [feedsAsked() - n, kept?.status, kept?.guid, kept?.songs, kept?.title], [0, 200, 'g-hour', 1, 'v2']);
+    // Gone for good at its site.
+    site.status = 410; await back(61);
+    await db.query("update playlist_collect_lists set tried_at = tried_at - interval '30 hours', finds = jsonb_set(finds, '{0,read,at}', to_jsonb((now() - interval '30 hours')::text))");
+    n = feedsAsked();
+    await checkLists(lists, { pressed: true, approved: new Set([HOUR_FEED]) });
+    kept = (await readSavedLists()).find((l) => l.app === 'hour.e2e')?.finds[0]?.read;
+    t.equal('hour: a daily check after the hour reads the site, and learns that it is gone', [feedsAsked() - n, kept?.status], [1, 410]);
+    t.equal('hour: the copy of a feed that is gone goes too', [await row(), (await open()).r?.xml], [{ fails: 0, status: 410, body: false }, null]);
+    site.status = null;
+
+    // Any other feed: read as before, and it costs no query.
+    let queries = 0; const q = db.query.bind(db);
+    db.query = (...a) => { queries++; return q(...a); };
+    r = await since(() => getFeedFromRss(OTHER));
+    delete db.query;
+    t.equal('hour: any other feed is read at its site, with no query', [r.asked, r.r?.podcast.title, queries], [1, 'v1', 0].map((x) => (x === 'v1' ? site.version : x)));
+
+    // Two fresh server instances open it in the same moment.
+    await db.query('update playlist_feed_copies set tried_at = null, fails = 0, status = null, body = null');
+    const at = String(Date.now() + 6_000);
+    const twins = await Promise.all([1, 2, 3].map(() => new Promise((done) => {
+      const p = spawn(process.execPath, ['--experimental-strip-types', '--no-warnings', new URL(import.meta.url).pathname, '--hour-twin'], { env: { ...process.env, TWIN_AT: at } });
+      let o = ''; p.stdout.on('data', (d) => { o += d; }); p.stderr.on('data', (d) => { o += d; });
+      p.on('close', () => { const l = o.split('\n').find((x) => x.startsWith('RESULT ')); done(l ? JSON.parse(l.slice(7)) : o.slice(-400)); });
+    })));
+    t.equal('hour: three server instances at once ask the site once', twins.map((x) => x.asked).sort(), [0, 0, 1]);
+    t.ok('hour: the one that asked has the playlist', twins.some((x) => x.asked === 1 && x.title === 'v1'));
+  } finally {
+    globalThis.fetch = real; delete globalThis[CTX]; delete process.env.COMMUNITY_COLLECT_LISTS;
+    await db.query('drop table if exists playlist_feed_copies, playlist_collect_lists').catch(() => {});
+  }
+}
+
 // ---- the dead database, in a child process (the pool is made once per process) --------
 
 async function dbDown() {
@@ -832,6 +964,7 @@ if (!OFF && !BETA && !SITES) {
   await wiring();
   await makerDeletes();
   await siteChecks();
+  await hourly();
   await dbDownChild();
 }
 if (WIRING) {

@@ -97,6 +97,39 @@ export function listReadAt(s: ListTries | undefined, pressed: boolean): number {
   return Date.parse(s.triedAt) + wait;
 }
 
+/** What a site gave to ask "only if it changed" with. */
+export interface Validators { etag?: string | null; lastModified?: string | null }
+
+/**
+ * The headers that ask for a body only if it changed. Apache puts `-gzip` in the ETag of a
+ * packed answer and then does not know that ETag: v4vmusic.com sent the whole feed again for
+ * `"x-gzip"` and a 304 for `"x"` (measured 2026-12-19). So both are sent.
+ */
+export function askIfChanged(v: Validators): Record<string, string> {
+  const plain = v.etag?.replace(/-gzip"$/, '"');
+  return {
+    ...(v.etag ? { 'If-None-Match': plain === v.etag ? v.etag : `${v.etag}, ${plain}` } : {}),
+    ...(v.lastModified ? { 'If-Modified-Since': v.lastModified } : {}),
+  };
+}
+
+/** The least time between two reads of a found playlist's own feed: an hour, and double after each failure, to 12 hours. */
+export const FOUND_EVERY_MS = 60 * MINUTE;
+export const foundWaitMs = (fails: number): number => FOUND_EVERY_MS * Math.min(2 ** Math.min(Math.max(fails, 0), 12), 12);
+
+/** The copies of the found playlists' feeds (lib/community/found-feeds.ts). The same text is in scripts/community-schema.sql. */
+export const FOUND_FEEDS_SCHEMA = `create table if not exists playlist_feed_copies (
+  url text primary key check (char_length(url) between 1 and 2048),
+  tried_at timestamptz,
+  ok_at timestamptz,
+  fails integer not null default 0,
+  status integer,
+  final_url text,
+  etag text,
+  last_modified text,
+  body text
+);`;
+
 // ---- what is kept ---------------------------------------------------------------------
 
 /** One read of a listed playlist's own feed. */

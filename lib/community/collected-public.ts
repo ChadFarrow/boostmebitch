@@ -4,6 +4,7 @@ import { FEED_FANOUT, mapLimit } from '../util';
 import type { Podcast } from '../types';
 import { collectedPlaylists, type CollectedPlaylist } from './collect';
 import { siteLabel } from './collect-rules';
+import { noteFoundFeeds } from './found-feeds';
 
 // SERVER-ONLY. The collected playlists as a PUBLIC surface shows them. ONE FUNCTION for
 // every public reader: /playlists (through /api/collected-playlists), and List B, the
@@ -75,6 +76,8 @@ function kept<T>(read: () => Promise<{ value: T; short: boolean; until?: number 
 
 const collection = kept<PublicCollection>(async () => {
   const { playlists, degraded } = await collectedPlaylists();
+  // Before anyone gets an address: from here on its site is asked at most once an hour.
+  await noteFoundFeeds(playlists.filter((p) => p.source === 'list').map((p) => p.feedUrl));
   return {
     value: {
       playlists: playlists.map((p) => ({ ...p, from: p.source === 'list' ? p.sourceApp : siteLabel(p.feedUrl) })),

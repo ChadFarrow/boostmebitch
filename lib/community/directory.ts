@@ -9,6 +9,7 @@ import {
   type DirectoryGroup, type FeedHeadRead, type HostedPlaylistEntry,
 } from '../opml';
 import { anyCollectOn, collectSwitches, plainTitle } from './collect-rules';
+import { readFoundFeed } from './found-feeds';
 import { DEGRADED_MS, FRESH_MS, publicCollection, type PublicCollection } from './collected-public';
 
 // SERVER-ONLY. The outside half of list B (`/feeds/directory.opml`): one group per app in
@@ -76,6 +77,13 @@ const isRefusal = (e: unknown) => e instanceof Error && e.message.startsWith('un
 
 /** One feed's status, channel title and GUID; `refused`; or null when the read failed (or was not made). */
 async function readFeedHead(url: string, deadline: number): Promise<FeedHeadRead> {
+  const named = (xml: string): FeedHeadRead => {
+    const channel = channelSlice(xml);
+    return { status: 200, title: extractText(channel, 'title'), guid: extractText(channel, 'podcast:guid') };
+  };
+  // A found playlist's feed: its saved copy, and no request here.
+  const found = await readFoundFeed(url);
+  if (found) return found.status === 410 ? { status: 410 } : found.xml ? named(found.xml) : null;
   const ms = readTimeout(deadline);
   if (ms === null) return null;
   try {
@@ -88,9 +96,7 @@ async function readFeedHead(url: string, deadline: number): Promise<FeedHeadRead
       return { status: res.status };
     }
     const { bytes } = await readBytesUpTo(res, FEED_HEAD_BYTES);
-    const head = new TextDecoder().decode(bytes);
-    const channel = channelSlice(head);
-    return { status: 200, title: extractText(channel, 'title'), guid: extractText(channel, 'podcast:guid') };
+    return named(new TextDecoder().decode(bytes));
   } catch (e) {
     return isRefusal(e) ? { refused: true } : null;
   }

@@ -177,3 +177,18 @@ create table if not exists playlist_collect_lists (
   no_feed integer not null default 0,
   finds jsonb not null default '[]'
 );
+
+-- The feeds of the found playlists that show, read from their sites at most once an hour.
+-- Additive. The first one that shows makes it (FOUND_FEEDS_SCHEMA in
+-- lib/community/collect-list-rules.ts, the same text).
+create table if not exists playlist_feed_copies (
+  url text primary key check (char_length(url) between 1 and 2048),
+  tried_at timestamptz,
+  ok_at timestamptz,
+  fails integer not null default 0,
+  status integer,
+  final_url text,
+  etag text,
+  last_modified text,
+  body text
+);
