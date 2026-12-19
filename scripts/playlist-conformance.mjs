@@ -9,8 +9,8 @@
 // and `playlistFeedFacts`.
 //
 // REPORTED, never gating (scripts/run-checks.mjs), and it exits 2 when the suite
-// is absent: the spec is PC20-Nostr#60, open on its branch `spec/playlists-30333`,
-// so a checkout of the spec's `main` has no playlist vectors yet.
+// is absent: a checkout of PC20-Nostr from before its PR #60 (2026-12-18) has no
+// playlist vectors.
 //
 // MEASURED AGAINST PC20-Nostr@cc992c7 (2026-12-16, 10 vectors): 10 pass. A red
 // against a later spec revision is the spec moving (a PR there, then a commit
@@ -26,7 +26,7 @@ const suite = path.join(dir, 'conformance', 'playlists.test.mjs');
 if (!existsSync(suite)) {
   console.error(
     `playlist conformance: ${suite} not found.\n`
-    + 'It is on PC20-Nostr branch spec/playlists-30333 (PR #60) until that merges; set PC20_NOSTR_DIR to a checkout of it.',
+    + 'It is on PC20-Nostr main since PR #60; pull that checkout, or set PC20_NOSTR_DIR to one.',
   );
   process.exit(2);
 }

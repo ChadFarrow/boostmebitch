@@ -2,7 +2,7 @@
 
 import { useEffect, useState, type FormEvent } from 'react';
 import type { CollectFind } from '@/lib/community/collect';
-import { allowedSiteText, parseAllowedSite, sharedHost, type AllowedSite } from '@/lib/community/collect-rules';
+import { allowedSiteProblem, allowedSiteText, parseAllowedSite, sharedHost, siteExample, type AllowedSite } from '@/lib/community/collect-rules';
 import type { CollectAdmin } from '@/components/admin/use-collect-admin';
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
@@ -137,6 +137,7 @@ function AllowedSites({ collect }: { collect: CollectAdmin }) {
   if (load.s !== 'ok') return null;
   const { sites, store } = load.list;
   const off = saving !== null || !store;
+  const example = whole && siteExample(whole.host);
 
   async function add(site: AllowedSite) {
     setProblem(null);
@@ -148,6 +149,8 @@ function AllowedSites({ collect }: { collect: CollectAdmin }) {
     setWhole(null);
     const r = parseAllowedSite(text);
     if ('error' in r) { setProblem(r.error); return; }
+    const why = allowedSiteProblem(r.site);
+    if (why) { setProblem(why); return; }
     setProblem(null);
     if (!r.site.path) setWhole(r.site);
     else void add(r.site);
@@ -156,10 +159,10 @@ function AllowedSites({ collect }: { collect: CollectAdmin }) {
   return (
     <section aria-labelledby="admin-sites-head" data-testid="admin-sites" className="mt-8 border-t border-line pt-5">
       <h2 id="admin-sites-head" className="font-display text-lg">Allowed sites</h2>
-      <p className="mt-1 max-w-xl text-sm leading-relaxed text-bone/80">
+      <p className="mt-1 max-w-xl text-sm leading-relaxed text-bone/80 [overflow-wrap:anywhere]">
         A playlist from a site on this list shows with no SHOW from you. HIDE still wins. Add a
-        path when more than one person publishes on the site, for example
-        raw.githubusercontent.com/ChadFarrow/.
+        path when more than one person publishes on the site. For GitHub, name the repository and
+        the branch: {siteExample('raw.githubusercontent.com')}
       </p>
       <form onSubmit={submit} className="mt-3 flex max-w-xl flex-wrap items-center gap-2">
         <input
@@ -169,16 +172,16 @@ function AllowedSites({ collect }: { collect: CollectAdmin }) {
         />
         <button type="submit" className="btn-ghost btn-compact" disabled={off || !text.trim()} data-site-add>ALLOW</button>
       </form>
-      {problem && <p className="mt-2 text-sm text-bone/80" role="alert" data-testid="admin-site-problem">{problem}</p>}
+      {problem && <p className="mt-2 max-w-xl text-sm text-bone/80 [overflow-wrap:anywhere]" role="alert" data-testid="admin-site-problem">{problem}</p>}
       {whole && (
         <div className="mt-3 max-w-xl border border-line p-3" role="alert" data-testid="admin-site-whole">
-          <p className="text-sm">
+          <p className="text-sm [overflow-wrap:anywhere]">
             {sharedHost(whole.host)
-              ? `Anybody can publish on ${whole.host}. With no path, every playlist there shows with no yes from you. Add a path, for example ${whole.host}/your-name/.`
+              ? `Anybody can publish on ${whole.host}. With no path, every playlist there shows with no yes from you. ${example ? `Add a path, for example ${example}` : 'A path does not keep strangers out there: press SHOW on each playlist instead.'}`
               : `With no path, every playlist on ${whole.host} shows with no yes from you. Add a path if other people publish there.`}
           </p>
           <div className="mt-2 flex flex-wrap gap-2">
-            <button type="button" className="btn-ghost btn-compact" onClick={() => setWhole(null)}>ADD A PATH</button>
+            <button type="button" className="btn-ghost btn-compact" onClick={() => setWhole(null)}>{example ? 'ADD A PATH' : 'CANCEL'}</button>
             <button type="button" className="btn-ghost btn-compact" disabled={off} data-site-whole onClick={() => void add(whole)}>ALLOW ALL OF {whole.host}</button>
           </div>
         </div>
@@ -189,11 +192,13 @@ function AllowedSites({ collect }: { collect: CollectAdmin }) {
         <ul className="mt-3 max-w-xl divide-y divide-line">
           {sites.map((s) => {
             const name = allowedSiteText(s);
+            const why = allowedSiteProblem(s);
             return (
               <li key={name} className="flex items-center justify-between gap-3 py-2" data-site-row={name}>
                 <p className="min-w-0 break-all text-sm">
                   {name}
                   {!s.path && <span className="text-xs text-bolt"> the whole site{sharedHost(s.host) ? ', where anybody can publish' : ''}</span>}
+                  {why && <span className="block break-normal text-xs text-bolt [overflow-wrap:anywhere]">It lets in nothing. {why}</span>}
                 </p>
                 <button type="button" className="btn-ghost btn-compact shrink-0" disabled={off} aria-label={`Remove ${name}`} data-site-remove
                   onClick={() => void save(name, { removeSite: name })}>REMOVE</button>

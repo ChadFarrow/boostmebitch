@@ -219,7 +219,11 @@ for (const h of ['playlists', 'demu', 'new-music', 'top', 'banned', 'not-in-pi']
   // The playlists read has no guard against the second effect run of a dev build (StrictMode).
   const most = ['playlists', 'banned', 'not-in-pi'].includes(h) ? 2 : 1;
   const n = signs - s0;
-  t.ok(`/admin#${h} opens its section, one read, no overview read`, ok && n >= 1 && n <= most && (await reads('/api/admin/overview')) === 0, `${ok} ${n}`);
+  // With a COMMUNITY_COLLECT_* source on, /admin/playlists also shows what was found: ONE
+  // more signed read, guarded by the shell (use-collect-admin.ts). NIP-98 binds a signature
+  // to one address, so the two reads cannot share one. With every source off it is none.
+  const found = h === 'playlists' ? await reads('/api/community-playlists/collect') : 0;
+  t.ok(`/admin#${h} opens its section, one read, no overview read`, ok && n >= 1 && found <= 1 && n <= most + found && (await reads('/api/admin/overview')) === 0, `${ok} ${n} (found reads: ${found})`);
 }
 await go('/admin#nothing');
 t.ok('a hash with no section opens the overview', await until(`document.querySelector('[data-testid=admin-overview]')`, 45000));

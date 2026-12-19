@@ -16,7 +16,7 @@ import { readFileSync } from 'node:fs';
 import {
   COLLECT_APP_LISTS, COLLECT_CAPS, COLLECT_DECISIONS_SCHEMA, anyCollectOn, foundTabOn, effectiveDecision, capCandidates, collectOrder, collectState, collectSwitches,
   plainTitle, saneCreatedAt, saneTime,
-  COLLECT_SITES_SCHEMA, allowedSiteFor, allowedSiteText, parseAllowedSite, sharedHost, siteLabel, urlOnSite,
+  COLLECT_SITES_SCHEMA, allowedSiteFor, allowedSiteProblem, allowedSiteText, hiddenElsewhere, parseAllowedSite, sharedHost, siteExample, siteLabel, urlOnSite,
   collectableUrl, contestedGuids, isOwnFeedUrl, podpingCandidates, pointerSourceApp,
 } from '../lib/community/collect-rules.ts';
 import { classifyPlaylist, newestVersions, playlistDeleted, pointerTrust } from '../lib/playlist-pointer.ts';
@@ -82,6 +82,20 @@ eq('a yes for a feed that now has no GUID is no word', effectiveDecision({ decis
 eq('a no counts whatever the GUID', effectiveDecision({ decision: 'no', feedGuid: 'g-1' }, 'g-2'), 'no');
 eq('a no saved with no GUID still hides', effectiveDecision({ decision: 'no', feedGuid: null }, null), 'no');
 
+console.log('hiddenElsewhere: a HIDE holds on an allowed site for another spelling of the feed');
+{
+  const no = (feedUrl, feedGuid) => ({ feedUrl, decision: 'no', feedGuid });
+  const words = [no('https://example.com/f.xml', 'G-1')];
+  eq('the same GUID under another URL, in any case', [hiddenElsewhere('https://example.com/f.xml?1', 'g-1', words), hiddenElsewhere('https://b.example/x', 'G-1', words)], [true, true]);
+  eq('the same address in another spelling, when the no holds no GUID',
+    ['https://example.com/f.xml#a', 'https://EXAMPLE.com/f.xml', 'https://example.com:443/f.xml', 'https://example.com/x/../f.xml'].map((u) => hiddenElsewhere(u, 'g-9', [no('https://example.com/f.xml', null)])), Array(4).fill(true));
+  eq('not another feed, not its own URL, not a yes, and no GUID matches no GUID',
+    [hiddenElsewhere('https://example.com/g.xml', 'g-2', words), hiddenElsewhere('https://example.com/f.xml', 'g-1', words),
+      hiddenElsewhere('https://b.example/x', 'g-1', [{ feedUrl: 'https://example.com/f.xml', decision: 'yes', feedGuid: 'g-1' }]), hiddenElsewhere('https://b.example/x', null, [no('https://example.com/f.xml', null)])],
+    [false, false, false, false]);
+  eq('it waits on an allowed site, and a yes still shows it', [st({ allowed: true, hiddenElsewhere: true }), st({ allowed: true, hiddenElsewhere: true, decision: 'yes' })], ['pending', 'show']);
+}
+
 console.log('collectState: a podping find waits for a yes');
 eq('a good podping find is pending', st({ source: 'podping' }), 'pending');
 eq('a yes shows it', st({ source: 'podping', decision: 'yes' }), 'show');
@@ -119,12 +133,33 @@ eq('the host exactly: no subdomain, no parent, no look-alike, no trailing dot',
   [true, true, false, false, false, false, false]);
 eq('a parent host does not let a subdomain in, nor the reverse', [on('https://a.example.com/f', 'example.com'), on('https://example.com/f', 'a.example.com')], [false, false]);
 eq('https on its own port, with no user name', ['http://example.com/f', 'https://example.com:8443/f', 'https://example.com:443/f', 'https://u@example.com/f', 'https://example.com@evil.org/f'].map((u) => on(u, 'example.com')), [false, false, true, false, false]);
-const GH = 'raw.githubusercontent.com/ChadFarrow/';
-const gh = (path) => on(`https://raw.githubusercontent.com${path}`, GH);
+const EX = 'files.example.com/ChadFarrow/';
+const gh = (path) => on(`https://files.example.com${path}`, EX);
 eq('a path by whole segments', ['/ChadFarrow/x/f.xml', '/ChadFarrow', '/ChadFarrow/', '/ChadFarrow2/f.xml', '/ChadFarrow-evil/f.xml', '/Chad/f.xml', '/evil/ChadFarrow/f.xml', '/chadfarrow/f.xml'].map(gh), [true, true, true, false, false, false, false, false]);
 eq('a path cannot climb out', ['/ChadFarrow/../evil/f.xml', '/ChadFarrow/%2e%2e/evil/f.xml', '/ChadFarrow/..%2Fevil/f.xml', '/ChadFarrow%2F..%2Fevil/f.xml', '/ChadFarrow/..%5Cevil/f.xml', '/ChadFarrow/..%252Fevil/f.xml', '/ChadFarrow/..;/evil/f.xml'].map(gh), Array(7).fill(false));
 eq('a query cannot name a path', gh('/evil/f.xml?/ChadFarrow/'), false);
 eq('no address is on no site', [urlOnSite(null, S('example.com')), urlOnSite('junk', S('example.com'))], [false, false]);
+
+// A git host serves the commits of a FORK through the parent repository, with no merge. Each
+// `ref` below answered 200 with a stranger's file on 2026-12-18 (a pull request of a public
+// repository). `x-1-g<commit>` is git's `describe` form, so no list of bad refs is complete:
+// the ENTRY must name a branch that exists, which GitHub matches first.
+console.log('allowed sites: a git host, where a path does not say who wrote the file');
+const RAW = 'raw.githubusercontent.com';
+const GH = `${RAW}/ChadFarrow/lists/refs/heads/main/`;
+const SHA = '5600438bab9667d7472c684534df81bedbbe123f';
+const FORK_REFS = [SHA, '5600438', '5600', 'pull/806/head', 'refs/pull/806/head', 'main-1-g5600438', 'refs/heads/main-1-g5600438', 'refs/tags/v1-1-g5600438', 'HEAD-1-g5600438', 'heads/main-1-g5600438', 'zzz/x-1-g5600438', 'refs/heads/zzz/x-1-g5600438', 'master/x-1-g5600438'];
+const rawUrl = (ref) => `https://${RAW}/ChadFarrow/lists/${ref}/docs/f.xml`;
+eq("no address of a fork's commit is on an entry that names the branch", FORK_REFS.filter((r) => on(rawUrl(r), GH)), []);
+eq('the branch itself is, and no other branch or repository', [rawUrl('refs/heads/main'), rawUrl('refs/heads/main2'), rawUrl('main'), `https://${RAW}/ChadFarrow/other/refs/heads/main/f.xml`].map((u) => on(u, GH)), [true, false, false, false]);
+eq('an entry that stops before the branch lets in nothing, also one saved before this rule',
+  ['/ChadFarrow', '/ChadFarrow/lists', '/ChadFarrow/lists/refs/heads', '/ChadFarrow/lists/main', '/ChadFarrow/lists/refs/pull/806/head'].map((path) => [urlOnSite(rawUrl('refs/heads/main'), { host: RAW, path }), urlOnSite(`https://${RAW}${path}/f.xml`, { host: RAW, path }), allowedSiteProblem({ host: RAW, path }) !== null]),
+  Array(5).fill([false, false, true]));
+eq('an entry that names the branch, or a folder in it, has no problem', [GH, `${GH}docs/`].map((e) => allowedSiteProblem(S(e))), [null, null]);
+eq('a path on another git host lets in nothing', ['github.com', 'gist.githubusercontent.com', 'gitlab.com', 'codeberg.org', 'bitbucket.org', 'cdn.jsdelivr.net', 'fastly.jsdelivr.net', 'raw.githack.com', 'cdn.statically.io'].filter((h) => on(`https://${h}/a/b/f.xml`, `${h}/a/b/`) || !allowedSiteProblem(S(`${h}/a/b/`))), []);
+eq('a whole host and a path on any other host have no problem', [allowedSiteProblem(S(RAW)), allowedSiteProblem(S('example.com/a/')), on(rawUrl(SHA), RAW)], [null, null, true]);
+eq('every git host is a shared host', ['bitbucket.org', RAW, 'cdn.jsdelivr.net'].every(sharedHost), true);
+eq('the example that /admin prints is an entry that works, or none', [allowedSiteProblem(S(siteExample(RAW))), siteExample('gitlab.com'), allowedSiteProblem(S(siteExample('feeds.rssblue.com')))], [null, null, null]);
 
 console.log('allowed sites: the first address AND the last one');
 const sites = [S('example.com'), S(GH)];
@@ -132,8 +167,9 @@ const by = (a, b) => { const r = allowedSiteFor(a, b, sites); return r && allowe
 eq('no redirect', by('https://example.com/f', 'https://example.com/f'), 'example.com/');
 eq('a redirect away from the site', by('https://example.com/f', 'https://evil.org/f'), null);
 eq('a redirect into the site', by('https://evil.org/f', 'https://example.com/f'), null);
-eq('a redirect from one allowed site to another', by('https://example.com/f', 'https://raw.githubusercontent.com/ChadFarrow/r/f'), 'example.com/');
-eq('a redirect on a shared host to another person', by('https://raw.githubusercontent.com/ChadFarrow/r/f', 'https://raw.githubusercontent.com/evil/r/f'), null);
+eq('a redirect from one allowed site to another', by('https://example.com/f', rawUrl('refs/heads/main')), 'example.com/');
+eq('a redirect on a shared host to another person', by(rawUrl('refs/heads/main'), 'https://raw.githubusercontent.com/evil/lists/refs/heads/main/docs/f.xml'), null);
+eq("a redirect to a fork's commit in the same repository", by(rawUrl('refs/heads/main'), rawUrl(SHA)), null);
 eq('a feed that was not read', by('https://example.com/f', null), null);
 eq('an empty list allows nothing', allowedSiteFor('https://example.com/f', 'https://example.com/f', []), null);
 
@@ -143,17 +179,17 @@ eq('the shared hosts Chad named, and not a site of one person', ['raw.githubuser
 
 console.log('capCandidates: before any read');
 const c = (feedUrl, extra = {}) => ({ feedUrl, source: 'list', sourceApp: 'a', foundAt: '2026-12-16T00:00:00.000Z', title: null, ...extra });
-const caps = { total: 5, perHost: 2, perKey: 2, perSource: { list: 5, pointer: 5, podping: 5 } };
+const caps = { approved: 2, total: 5, perHost: 2, perKey: 2, perSource: { list: 5, pointer: 5, podping: 5 } };
 const capKept = (...a) => capCandidates(...a).kept;
 const none = () => false;
 eq('http, junk and long URLs are dropped', capKept([c('http://a.example/f'), c('not a url'), c(`https://a.example/${'x'.repeat(2100)}`), c('https://a.example/ok')], caps, none).map((x) => x.feedUrl), ['https://a.example/ok']);
 eq('a repeated URL is read once', capKept([c('https://a.example/1'), c('https://a.example/1')], caps, none).length, 1);
 eq('an excluded URL is dropped', capKept([c('https://a.example/1'), c('https://b.example/2')], caps, (u) => u.includes('a.example')).map((x) => x.feedUrl), ['https://b.example/2']);
 eq('at most perHost per host, case-blind', capKept([c('https://A.example/1'), c('https://a.example/2'), c('https://a.example/3'), c('https://b.example/1')], caps, none).map((x) => x.feedUrl), ['https://A.example/1', 'https://a.example/2', 'https://b.example/1']);
-eq('an allowed site has no host or signer cap, and the total still holds',
+eq('an allowed site has no host cap; the signer cap and the total still hold (one key names addresses that do not exist)',
   [capKept([1, 2, 3, 4].map((n) => c(`https://a.example/${n}`)), caps, none, (u) => u.startsWith('https://a.example/')).length,
     capKept([1, 2, 3, 4].map((n) => c(`https://a.example/${n}`, { source: 'pointer', pubkey: 'x' })), caps, none, () => true).length,
-    capKept([1, 2, 3, 4, 5, 6, 7].map((n) => c(`https://a.example/${n}`)), caps, none, () => true).length], [4, 4, 5]);
+    capKept([1, 2, 3, 4, 5, 6, 7].map((n) => c(`https://a.example/${n}`)), caps, none, () => true).length], [4, 2, 5]);
 eq('at most total in all', capKept(['a', 'b', 'c', 'd', 'e', 'f', 'g'].map((h) => c(`https://${h}.example/f`)), caps, none).length, 5);
 const k = (feedUrl, pubkey) => c(feedUrl, { source: 'pointer', pubkey });
 eq('at most perKey per signer', capKept([k('https://a.example/1', 'x'), k('https://b.example/1', 'x'), k('https://c.example/1', 'x'), k('https://d.example/1', 'y')], caps, none).map((x) => x.feedUrl), ['https://a.example/1', 'https://b.example/1', 'https://d.example/1']);
@@ -167,7 +203,7 @@ eq('a full run counts the rest as capped', capCandidates(['a', 'b', 'c', 'd', 'e
 console.log('collectOrder and COLLECT_CAPS: a flood cannot evict what an admin said yes to');
 {
   const flood = Array.from({ length: 300 }, (_, i) => c(`https://h${i}.example/p.xml`, { source: 'pointer', pubkey: `key${i}` }));
-  const approved = [c('https://yes.example/a.xml', { source: 'podping' })];
+  const approved = [c('https://yes.example/a.xml', { source: 'podping', approved: true })];
   const lists = [c('https://app.example/l.xml')];
   const newPodpings = Array.from({ length: 5 }, (_, i) => c(`https://pp${i}.example/f.xml`, { source: 'podping' }));
   const order = collectOrder({ approved, lists, pointers: flood, podpings: newPodpings });
@@ -179,6 +215,14 @@ console.log('collectOrder and COLLECT_CAPS: a flood cannot evict what an admin s
     [kept.some((x) => x.feedUrl === 'https://yes.example/a.xml'), kept.some((x) => x.feedUrl === 'https://app.example/l.xml'), kept.filter((x) => x.source === 'podping').length],
     [true, true, 6]);
   eq('and the pointers stop at their source cap, counted as capped', [kept.filter((x) => x.source === 'pointer').length, capped], [COLLECT_CAPS.perSource.pointer, 300 - COLLECT_CAPS.perSource.pointer]);
+  // 25 yeses on one host, of every source: no host, source or total cap takes one, and they take no place of the rest.
+  const yeses = Array.from({ length: 25 }, (_, i) => c(`https://maker.example/${i}.xml`, { source: ['list', 'pointer', 'podping'][i % 3], approved: true }));
+  const many = capCandidates(collectOrder({ approved: yeses, lists, pointers: flood, podpings: newPodpings }), COLLECT_CAPS, none);
+  eq('25 yeses on one host all stay, beside as many others as with none', [many.kept.filter((x) => x.approved).length, many.kept.length - 25],
+    [25, capCandidates(collectOrder({ approved: [], lists, pointers: flood, podpings: newPodpings }), COLLECT_CAPS, none).kept.length]);
+  const key = Array.from({ length: 60 }, (_, i) => c(`https://site.example/no-such-${i}.xml`, { source: 'pointer', pubkey: 'one-key' }));
+  eq('one key with 60 addresses on an allowed site takes 10 places, not all', capCandidates(collectOrder({ approved: [], lists, pointers: key, podpings: [] }, () => true), COLLECT_CAPS, none, () => true).kept.filter((x) => x.source === 'pointer').length, COLLECT_CAPS.perKey);
+  eq('the yeses have a cap of their own', capCandidates([1, 2, 3].map((n) => c(`https://a.example/${n}`, { approved: true })), caps, none).capped, 1);
   eq('the source caps fit in the total', COLLECT_CAPS.perSource.list + COLLECT_CAPS.perSource.pointer + COLLECT_CAPS.perSource.podping <= COLLECT_CAPS.total, true);
 }
 

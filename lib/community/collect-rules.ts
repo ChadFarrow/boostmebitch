@@ -69,6 +69,8 @@ export interface CollectStateInput {
   decision: CollectDecision | null;
   /** The feed's first address AND its last one are on an allowed site (`allowedSiteFor`). */
   allowed: boolean;
+  /** An admin hid this playlist under another URL (`hiddenElsewhere`): `allowed` does not count. */
+  hiddenElsewhere?: boolean;
 }
 
 /** The verdict on one found feed (see `CollectState`). */
@@ -88,7 +90,7 @@ export function collectState(i: CollectStateInput): CollectState {
   }
   if (i.storeUrlForGuid !== null && i.storeUrlForGuid !== i.feedUrl) return 'refused';
   if (i.contested && i.decision !== 'yes') return 'contested';
-  if (i.decision !== 'yes' && !i.allowed) return 'pending';
+  if (i.decision !== 'yes' && (!i.allowed || i.hiddenElsewhere)) return 'pending';
   return 'show';
 }
 
@@ -109,6 +111,34 @@ export function effectiveDecision(
   if (word.decision === 'no') return 'no';
   if (!word.feedGuid || !currentGuid) return null;
   return word.feedGuid.toLowerCase() === currentGuid.toLowerCase() ? 'yes' : null;
+}
+
+/** One address for its spellings: the host's case, the default port and a `#` name no other feed. */
+function addressKey(url: string): string {
+  try {
+    const u = new URL(url);
+    u.hash = '';
+    return u.href;
+  } catch {
+    return url;
+  }
+}
+
+/**
+ * True when an admin hid this playlist under ANOTHER URL: a saved no with the same GUID, or
+ * with the same address in another spelling. A no is saved under the exact URL, so on an
+ * allowed site `f.xml?1` was a new find with no word, and it showed (found in review,
+ * 2026-12-18). Such a find waits for a yes: it is not hidden, because the no may be on a
+ * hostile copy of it. GUIDs are compared in lower case.
+ */
+export function hiddenElsewhere(
+  feedUrl: string,
+  guid: string | null,
+  words: readonly { feedUrl: string; decision: CollectDecision; feedGuid: string | null }[],
+): boolean {
+  const key = addressKey(feedUrl);
+  return words.some((w) => w.decision === 'no' && w.feedUrl !== feedUrl
+    && ((!!guid && w.feedGuid?.toLowerCase() === guid.toLowerCase()) || addressKey(w.feedUrl) === key));
 }
 
 /**
@@ -187,13 +217,52 @@ export function parseAllowedSite(raw: unknown): { site: AllowedSite } | { error:
   return { site: { host, path } };
 }
 
+/**
+ * GitHub's raw host, and the hosts that serve git content in the same way. A PATH THERE
+ * DOES NOT NAME WHO WROTE THE FILE: a git host serves the commits of a FORK through the
+ * parent repository, with no merge. Measured on 2026-12-18 with a pull request of a public
+ * repository: `raw.githubusercontent.com/<owner>/<repo>/<ref>/<file>` answers 200 with the
+ * stranger's file for a `<ref>` of the commit (4 hex characters are enough), `pull/<n>/head`,
+ * `refs/pull/<n>/head`, `<any text>-1-g<commit>` (also behind `refs/heads/`), and
+ * `<no such branch>/x-1-g<commit>`. `<ref>` is a git revision, so no list of bad spellings
+ * is complete. But a branch that EXISTS is matched first, and what follows is a path in it
+ * (`refs/heads/main/x-1-g<commit>` is a 404). So a path entry on raw.githubusercontent.com
+ * counts only when it names the repository AND the branch. The others were not measured:
+ * a path entry there never counts.
+ */
+const GITHUB_RAW = 'raw.githubusercontent.com';
+const GIT_HOSTS: ReadonlySet<string> = new Set([
+  GITHUB_RAW, 'gist.githubusercontent.com', 'github.com', 'gitlab.com', 'codeberg.org', 'bitbucket.org',
+  'cdn.jsdelivr.net', 'fastly.jsdelivr.net', 'gcore.jsdelivr.net', 'raw.githack.com', 'rawcdn.githack.com', 'cdn.statically.io',
+]);
+/** `/<owner>/<repo>/refs/heads/<branch>`, with anything after it. */
+const BRANCH_PATH = /^\/[^/]+\/[^/]+\/refs\/heads\/[^/]+(?:\/|$)/;
+
+/**
+ * Why an entry would let in nothing (`GIT_HOSTS`), or null when it works. Asked when an
+ * entry is added; an entry saved before this rule stays listed, with this text, and can go.
+ */
+export function allowedSiteProblem(site: AllowedSite): string | null {
+  if (!site.path || !GIT_HOSTS.has(site.host)) return null;
+  if (site.host !== GITHUB_RAW) return `A stranger can publish under any path on ${site.host}. Press SHOW on each playlist instead.`;
+  return BRANCH_PATH.test(site.path) ? null
+    : `A stranger can publish under that path. Name the repository and the branch: ${siteExample(site.host)}`;
+}
+
+/** An example of an entry with a path, for /admin; null on a host where no path helps. */
+export function siteExample(host: string): string | null {
+  if (host === GITHUB_RAW) return `${host}/owner/repository/refs/heads/main/`;
+  return GIT_HOSTS.has(host) ? null : `${host}/your-name/`;
+}
+
 /** An entry as /admin prints it. */
 export const allowedSiteText = (s: AllowedSite) => `${s.host}${s.path}/`;
 
 /**
  * True when `url` is on `site`: the same host EXACTLY (a subdomain only when it is its
  * own entry), the https port, and the path prefix by WHOLE segments (`/Chad` is not
- * `/ChadFarrow`). Case counts in a path.
+ * `/ChadFarrow`). Case counts in a path. No address is on a path entry that does not say
+ * who publishes there (`allowedSiteProblem`), also when it was saved before that rule.
  */
 export function urlOnSite(url: string | null, site: AllowedSite): boolean {
   if (!url) return false;
@@ -205,6 +274,7 @@ export function urlOnSite(url: string | null, site: AllowedSite): boolean {
   }
   if (u.protocol !== 'https:' || u.port || u.username || u.password || u.hostname.toLowerCase() !== site.host) return false;
   if (!site.path) return true;
+  if (allowedSiteProblem(site)) return false;
   return !UNCLEAR_PATH.test(u.pathname) && (u.pathname === site.path || u.pathname.startsWith(`${site.path}/`));
 }
 
@@ -220,7 +290,7 @@ export function allowedSiteFor(feedUrl: string, finalUrl: string | null, sites: 
 
 /** Hosts where anybody can publish a feed: an entry with no path lets every one of them in. */
 const SHARED_HOSTS: ReadonlySet<string> = new Set([
-  'raw.githubusercontent.com', 'gist.githubusercontent.com', 'github.com', 'github.io', 'gitlab.com', 'codeberg.org', 'cdn.jsdelivr.net',
+  ...GIT_HOSTS, 'github.io',
   'storage.googleapis.com', 's3.amazonaws.com', 'dl.dropboxusercontent.com',
   'feeds.rssblue.com', 'serve.podhome.fm', 'feeds.podhome.fm', 'feeds.buzzsprout.com', 'feeds.transistor.fm', 'feeds.megaphone.fm',
   'feeds.simplecast.com', 'feeds.captivate.fm', 'feeds.castos.com', 'feeds.libsyn.com', 'feeds.acast.com', 'feeds.fountain.fm', 'feeds.fireside.fm',
@@ -259,6 +329,11 @@ export interface CollectCandidate {
   pubkey?: string;
   /** A pointer's `i` GUID. */
   feedGuid?: string | null;
+  /**
+   * Made from a saved yes, whatever its source: read by its FEED (a pointer too), outside
+   * the host, signer, source and total caps, at most `CandidateCaps.approved` of them.
+   */
+  approved?: true;
 }
 
 /** An `https` URL of at most 2048 characters: the only kind a found feed may be. */
@@ -320,7 +395,9 @@ export function saneCreatedAt(createdAt: unknown, nowMs: number): createdAt is n
 }
 
 export interface CandidateCaps {
-  /** Candidates kept in all. */
+  /** Finds with a saved yes, kept beside the rest: a flood of other finds cannot take their place. */
+  approved: number;
+  /** Other candidates kept in all. */
   total: number;
   /** Candidates kept for one host: one host cannot fill the run. */
   perHost: number;
@@ -332,6 +409,7 @@ export interface CandidateCaps {
 
 /** The collector's caps (lib/community/collect.ts). The source caps add up to `total`, so no source evicts another. */
 export const COLLECT_CAPS: CandidateCaps = {
+  approved: 200,
   total: 150,
   perHost: 20,
   perKey: 10,
@@ -346,8 +424,11 @@ export const COLLECT_CAPS: CandidateCaps = {
  * is kept per signer because anyone can point at a real feed: a stranger's newer pointer
  * to it must not take the maker's place. `capped` counts what a CAP dropped (not a
  * repeat, a bad URL or an excluded one): the caller marks the run degraded, because a
- * capped find may be a real one. `trusted` (an allowed site) lifts the per-host and the
- * per-signer cap, never the source's or the total: one site can hold more than 20 playlists.
+ * capped find may be a real one. `trusted` (an allowed site) lifts the per-host cap only:
+ * one site can hold more than 20 playlists. The per-signer cap stays, because before the read
+ * the address is only what the signer says, and the name of an allowed site is public: one
+ * free key could take every pointer place with addresses that do not exist (found in review,
+ * 2026-12-18). A candidate made from a yes (`approved`) counts in no cap but its own.
  */
 export function capCandidates(
   cands: readonly CollectCandidate[],
@@ -362,21 +443,26 @@ export function capCandidates(
   const hosts = new Map<string, number>();
   const keys = new Map<string, number>();
   const sources = new Map<string, number>();
+  let yeses = 0;
   for (const c of cands) {
     const id = c.pubkey ? `${c.feedUrl} ${c.pubkey}` : c.feedUrl;
     if (!collectableUrl(c.feedUrl) || seen.has(id) || excluded(c.feedUrl)) continue;
     seen.add(id);
+    if (c.approved) {
+      if (yeses >= caps.approved) { capped++; continue; }
+      yeses++;
+      kept.push(c);
+      continue;
+    }
     const host = new URL(c.feedUrl).hostname.toLowerCase();
     const free = trusted(c.feedUrl);
-    if (kept.length >= caps.total || count(sources, c.source) >= caps.perSource[c.source]
-      || (!free && (count(hosts, host) >= caps.perHost || (c.pubkey && count(keys, c.pubkey) >= caps.perKey)))) {
+    if (kept.length - yeses >= caps.total || count(sources, c.source) >= caps.perSource[c.source]
+      || (!free && count(hosts, host) >= caps.perHost) || (c.pubkey && count(keys, c.pubkey) >= caps.perKey)) {
       capped++;
       continue;
     }
-    if (!free) {
-      hosts.set(host, count(hosts, host) + 1);
-      if (c.pubkey) keys.set(c.pubkey, count(keys, c.pubkey) + 1);
-    }
+    if (!free) hosts.set(host, count(hosts, host) + 1);
+    if (c.pubkey) keys.set(c.pubkey, count(keys, c.pubkey) + 1);
     sources.set(c.source, count(sources, c.source) + 1);
     kept.push(c);
   }
