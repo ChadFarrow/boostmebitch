@@ -38,8 +38,8 @@ NIP-07 perms ever requested: `getPublicKey`, `signEvent`, `nip04.{en,de}crypt` a
 
 - **Never put it in `DEFAULT_RELAYS`.** Its policy (ReedBTC/onlyboosts, `relay/policy/policy.py`) refuses ordinary notes, reposts, clips, playlists and our zap receipts, and it would take a reply to a podcast note and keep it as a boost. Favorites (10333) do not go there either, until Reed has looked at the new format.
 - **Both publish functions send the signed note there BESIDE the normal publish: not awaited, not counted.** So a dead or refusing relay costs the boost window nothing and "Published to N/M" counts the person's relays only. It is outside the cap of 20, so it takes no place from them. A refusal is one `[boost-relay]` console line; a feed with no `podcast:guid` is refused every time.
-- **A note that only this relay took is NOT published.** No follower's client and no read of this app asks it, so "posted" would be false and would take RETRY NOTE away. The retry sends the same event id.
-- **A named relay list is the whole list**: `args.relays`, `opts.relays` (tests) and the `bmb:relays` override never get it. So the modals pass `author: identity` to `publishBoostNote`, never `relays`.
+- **A note that only this relay took is NOT published.** No follower's client and no read of this app asks it, so "posted" would be false. On the site path it would also take RETRY NOTE away, and that retry sends the same event id. A note under the person's own key says "Published to 0/N", with no retry, as before.
+- **A named relay list is the whole list**: `args.relays` and `opts.relays` (tests) never get it, and neither does a note under the person's own key with a `bmb:relays` override. The site path does not read that override: an Anonymous note goes to `DEFAULT_RELAYS` and to this relay. So the modals pass `author: identity` to `publishBoostNote`, never `relays`.
 - **The app has no way to delete a boost note**, so no kind:5 goes there. Code that adds one must send the kind:5 to this relay too.
 - Pins: `check:boostrelay`, `e2e:boostrelay`, and `e2e:sitestamp` for the two modals. **No test may reach the real relay: Reed counts what arrives.**
 

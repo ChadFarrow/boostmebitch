@@ -837,8 +837,9 @@ function buildBoostNoteTemplate(args: PublishArgs, selfSigned: boolean): EventTe
  *
  * A note that ONLY this relay took is therefore NOT published. It is an index of
  * boosts: no follower's client reads it, and neither does this app, so "posted" would be
- * false and would take RETRY NOTE away. The retry sends the same signed event
- * (`state.signed`), so the relay gets the same id again and counts one boost.
+ * false. On the site path it would also take RETRY NOTE away; that retry sends the same
+ * signed event (`state.signed`), so the relay gets one id and counts one boost. The
+ * person's own note says "Published to 0/N" and has no retry, as before this relay.
  */
 async function sendToBoostRelay(signed: Event, relays: string[], exact: boolean): Promise<void> {
   const url = boostRelayBeside(relays, exact);

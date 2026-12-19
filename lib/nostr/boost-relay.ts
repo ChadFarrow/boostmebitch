@@ -22,7 +22,8 @@ export const BOOST_NOTE_RELAY = 'wss://relay.onlyboosts.social';
  *
  * `exact`: somebody named the list, so it is the whole list. That is a test on its
  * local relay (117 test notes reached public relays in 2026-11), or a person's
- * `bmb:relays` override.
+ * `bmb:relays` override for a note under their OWN key. The site path never reads
+ * that override: such a note goes to `DEFAULT_RELAYS`, and here too.
  *
  * Beside, never in, the list: `resolvePublishRelays` caps at 20, and a fifth
  * relay pushed into a full list would drop one of the person's own. A person
