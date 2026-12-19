@@ -1,4 +1,5 @@
 import { BRAND, BRANDS } from '../brand';
+import { CLIPS_ON } from '../clips-flag';
 import { runAfter, vercelRuntime } from '../vercel-runtime';
 import { askDrop, COMMUNITY_FEED_HEADERS } from './feed-cdn';
 
@@ -62,8 +63,10 @@ export async function dropClipCopiesHere(): Promise<'dropped' | 'off' | 'failed'
  * A production site drops its own in place and asks the other one. Any other Vercel deploy
  * (alpha writes the same database) asks both. A 404 there means the clips switch is off, so
  * there is no copy. OFF VERCEL IT ASKS NOBODY: a test server must never reach a public site.
+ * With the switch off here there is nothing to drop either: the playlists' ban calls this too.
  */
 export async function dropClipCopies(): Promise<void> {
+  if (!CLIPS_ON) return;
   const env = process.env.VERCEL_ENV;
   const sites = !env ? [] : [BRANDS.bmb.origin, BRANDS.buddy.origin]
     .filter((origin) => env !== 'production' || origin !== BRAND.origin);

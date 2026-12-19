@@ -59,7 +59,7 @@ const ITEM = 'https://bowlafterbowl.com/episodes/episode-456/';
 const draft = (o = {}) => ({
   feedGuid: FEED, itemGuid: ITEM, enclosureUrl: 'https://cdn.example.com/other-show.mp3',
   durationSec: 3600, startSec: 61, endSec: 95.5, title: 'e2e clip', visibility: 'public', ownerName: 'e2e',
-  snapshot: { episodeTitle: 'Words the show never said', showTitle: 'Not this show', transcript: 'a made-up quote' },
+  snapshot: { episodeTitle: 'Words the show never said', showTitle: 'Not this show', transcript: 'a made-up quote', feedUrl: 'https://spoof.example.com/rss' },
   ...o,
 });
 
@@ -131,6 +131,7 @@ check('GET one → the stored fields', r.status === 200 && r.body?.clip?.startSe
   check('the stored titles are Podcast Index\'s, not the request\'s', /456/.test(c.snapshot?.episodeTitle ?? '')
     && /Bowl After Bowl/i.test(c.snapshot?.showTitle ?? '') && !JSON.stringify(c).includes('never said'), show(r));
   check('the stored enclosure is Podcast Index\'s', !!c.enclosureUrl && !c.enclosureUrl.includes('other-show'), c.enclosureUrl);
+  check('the stored feed address is Podcast Index\'s, not the request\'s', /^https?:/.test(c.snapshot?.feedUrl ?? '') && !c.snapshot.feedUrl.includes('spoof'), c.snapshot?.feedUrl);
   check('no transcript text is stored', !!c.id && !c.snapshot?.transcript && !JSON.stringify(c).includes('made-up quote'), show(r));
   check('the Podcast Index ids come from the index', Number.isSafeInteger(c.feedId) && Number.isSafeInteger(c.itemId), show(r));
 }
@@ -185,6 +186,7 @@ const itemOf = (xml, clipId) => xml.split('<item>').slice(1).find((x) => x.inclu
     && it.includes('<itunes:author>e2e</itunes:author>') && it.includes(npubEncode(getPublicKey(owner))), it);
   check('...the times', it.includes('startTime="61" duration="34.5"') && it.includes('#t=61,95.5'), it);
   check('...and the show\'s own feed address, read from Podcast Index', /<source url="https?:\/\//.test(it), it);
+  check('...and no address the request made up', !f.text.includes('spoof.example.com') && !f.text.includes('other-show'));
   check('every address in it is on the Buddy site', f.text.includes('rel="self"') && !/localhost|127\.0\.0\.1/.test(f.text));
   check('it is CDN-cached with the clips tag', f.headers.get('vercel-cache-tag') === 'community-clips'
     && /max-age=86400/.test(f.headers.get('vercel-cdn-cache-control') ?? ''), JSON.stringify([...f.headers]));

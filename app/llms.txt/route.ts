@@ -1,4 +1,5 @@
 import { BRAND, type Brand } from '@/lib/brand';
+import { CLIP_LINK_ORIGIN } from '@/lib/clip-links';
 import { CLIPS_ON } from '@/lib/clips-flag';
 import { COMMUNITY_FEED_ORIGIN, COMMUNITY_FEEDS_ON } from '@/lib/curated-playlists';
 import { DEFAULT_RELAYS, PROFILE_RELAYS } from '@/lib/nostr/relays';
@@ -64,7 +65,7 @@ Community playlists are musicL RSS feeds that listeners make here. Any Podcastin
 
 A clip is a named moment of a podcast episode: a start, an end and a title. No audio is cut or hosted here: a clip points at the episode's own file.
 
-- [The clips feed](${COMMUNITY_FEED_ORIGIN}/feeds/clips.xml) (RSS 2.0, every public clip, newest first, no key, no paging). It is at this address only. A clip that is made, changed or deleted shows at the next request. Pages for people: [all clips](${COMMUNITY_FEED_ORIGIN}/clips), and one clip at \`${COMMUNITY_FEED_ORIGIN}/clip/<id>\`.
+- [The clips feed](${CLIP_LINK_ORIGIN}/feeds/clips.xml) (RSS 2.0, every public clip, newest first, no key, no paging). It is at this address only. A clip that is made, changed or deleted shows at the next request. Pages for people: [all clips](${CLIP_LINK_ORIGIN}/clips), and one clip at \`${CLIP_LINK_ORIGIN}/clip/<id>\`.
 - The episode: \`<podcast:remoteItem feedGuid itemGuid feedUrl title>\` inside each \`<item>\`. The podcast namespace defines that tag under \`<channel>\`; inside an \`<item>\` it is this site's extension. \`feedUrl\`, and RSS \`<source>\` with the show's name, are there when the show's address is known.
 - The times: \`<podcast:soundbite startTime duration>\`, in seconds. \`<enclosure>\` is the episode's file with a media fragment, \`#t=<start>,<end>\`; an app that reads neither plays the whole episode.
 - The maker: \`<itunes:author>\` and \`<dc:creator>\` are the name the maker typed, and it is not verified. \`<podcast:txt purpose="npub">\` is the Nostr key that signed the save; it can be a key made in the browser with no profile. A maker who hides their name has none of these.
