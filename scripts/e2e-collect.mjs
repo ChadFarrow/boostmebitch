@@ -1,0 +1,962 @@
+// The playlist COLLECTOR (lib/community/collect.ts; docs/feeds.md, "Collected
+// playlists"), each source against a local stub, and the Found tab of /admin.
+//
+// TWO PARTS.
+//
+// 1. Wiring, in this process (`--wiring` runs only this part; no app needed). The
+//    SHIPPING lib/community/collect.ts through scripts/e2e-resolve-hook.mjs, with
+//    `fetch` stubbed: `safeFetch` still resolves each host (example.com, .org, .net),
+//    so this part sends DNS lookups only, no HTTP request. A local relay holds the
+//    pointers; the LOCAL Postgres holds one stored playlist (a GUID claim) and the admin
+//    words. It pins: an app list (OPML and publisher forms) adds its musicL feeds; a
+//    podcast feed, a 410, a loopback address, an http redirect and an http URL do not
+//    show; a curated or own feed is never read; a feed that claims a stored GUID is
+//    refused, also in capitals; the maker's pointer shows and a stranger's pointer to the same feed does
+//    not take its place; a pointer from a key the feed does not name is refused; a
+//    deleted pointer, a songs event, a pointer with created_at 1e13 and a podping row
+//    stamped in year 10000 do not show (and cost only themselves); two outside feeds that claim one GUID
+//    both wait, and a yes picks one; a podping find waits for a yes, a yes shows it at
+//    once, a no hides any source; a hidden find that no source names stays listed so its
+//    HIDE can come off; every viewer request names itself; with every switch off, nothing
+//    is asked. The DEGRADED paths: a dead relay and a viewer that answers 500 make the
+//    run degraded, and a child process on a dead database (`--db-down`) shows nothing:
+//    the GUID lookup fails closed and the seam answers empty and degraded, and the trust
+//    rule alone (lib/playlist-trust.ts) answers unreadable for a feed it would trust.
+//    A MAKER TAKES A PLAYLIST BACK (`makerDeletes`): two relays that can go silent, throwaway
+//    keys. Only a delete by the approved pointer's own key ends a yes, it is saved, and the
+//    playlist waits for a new yes when it is announced again; never an official one. This part
+//    drops the three pointer columns of the LOCAL table, to prove that the next yes adds them.
+//
+// 2. The app (default run): the Found tab and its route, against a podping viewer STUB
+//    on 127.0.0.1 (the viewer is operator config, read with a plain fetch). The stub
+//    names one REAL musicL feed (the first playlist of ChadF's publisher feed, read with
+//    GETs only), one real podcast feed and two private addresses. Admin key: a throwaway
+//    key derived from a fixed text (`--admin-npub` prints its npub). Server:
+//      COMMUNITY_DB_URL=postgres://postgres@127.0.0.1:54339/postgres \
+//      ADMIN_NPUBS=$(node scripts/e2e-collect.mjs --admin-npub) COMMUNITY_COLLECT_PODPING=on \
+//      PODPING_VIEWER_URL=http://127.0.0.1:3152 npx next dev -p 3141
+//      APP_URL=http://localhost:3141 COMMUNITY_DB_URL=<same> npm run e2e:collect
+//    It pins, at 1280 x 800 and 390 x 844 `mobile: true`: the real musicL feed waits
+//    for you; the podcast feed and the private addresses are not listed; SHOW shows it,
+//    HIDE hides it, SHOW again shows it; a word on a feed not on the list is a 404, an
+//    unsigned one a 401, a non-admin a 403 and "not an admin" on the tab; no sideways
+//    scroll, and SHOW / HIDE are at least 24 x 24.
+//   --off: a server with no COMMUNITY_COLLECT_* switch: the route is 404, and the server
+//    HTML of /admin names the other tabs and not Found.
+//   --beta: a server with NEXT_PUBLIC_BETA=1 and no switch: the tab is there at both
+//    sizes, says the search is off, lists no new find, and the stub viewer is never
+//    asked (give the server PODPING_VIEWER_URL, so a source that ran would reach it).
+//
+// NOTHING reaches a public relay, and no podping goes anywhere: the viewer is a stub.
+
+import { createServer } from 'node:http';
+import { createHash } from 'node:crypto';
+import { register } from 'node:module';
+import { finalizeEvent, generateSecretKey, getPublicKey, nip19 } from 'nostr-tools';
+import { getToken } from 'nostr-tools/nip98';
+import { createRelay } from './local-relay.mjs';
+import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { localAppUrl, localDbUrl } from './local-target.mjs';
+import { BRAND } from '../lib/brand.ts';
+import { WHATS_NEW } from '../lib/whats-new.ts';
+
+// The shipping collector's imports are extensionless.
+register('./e2e-resolve-hook.mjs', import.meta.url);
+
+/** The admin key: a throwaway, derived from a fixed text, so the server can name it before the run. */
+const ADMIN_SK = createHash('sha256').update('boostmebitch e2e:collect admin, a test key').digest();
+const ADMIN_PK = getPublicKey(ADMIN_SK);
+if (process.argv.includes('--admin-npub')) {
+  console.log(nip19.npubEncode(ADMIN_PK));
+  process.exit(0);
+}
+
+const WIRING = process.argv.includes('--wiring');
+const OFF = process.argv.includes('--off');
+const BETA = process.argv.includes('--beta');
+// Every part but --off writes the words and the sites: the local database only, before anything else.
+if (!OFF && !localDbUrl()) { console.error('e2e:collect needs COMMUNITY_DB_URL (the local Postgres)'); await exit(2); }
+const t = checker();
+const VIEWER_PORT = Number(process.env.VIEWER_PORT || 3152);
+
+// ---- 1. the wiring -------------------------------------------------------------------
+
+const rss = ({ guid, medium = 'musicL', keys = [] }) => `<?xml version="1.0"?><rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>t</title>${guid ? `<podcast:guid>${guid}</podcast:guid>` : ''}<podcast:medium>${medium}</podcast:medium>${keys.map((k) => `<podcast:txt purpose="npub">${nip19.npubEncode(k)}</podcast:txt>`).join('')}</channel></rss>`;
+
+async function wiring() {
+  const collect = await import('../lib/community/collect.ts');
+  const decisions = await import('../lib/community/collect-decisions.ts');
+  const store = await import('../lib/community/store.ts');
+  const rules = await import('../lib/community/collect-rules.ts');
+  const { COMMUNITY_PLAYLIST_URLS } = await import('../lib/curated-playlists.ts');
+
+  // One stored playlist: its GUID is what a hostile feed claims.
+  const owner = getPublicKey(generateSecretKey());
+  const stored = await store.createPlaylist(owner, { title: 'e2e:collect claim', description: '', ownerName: '', artUrl: null, songs: [{ feedGuid: 'e2e-collect-feed', itemGuid: 'e2e-collect-item' }] });
+  if (stored === 'banned') { console.error('the throwaway owner is banned?'); await exit(2); }
+
+  const maker = generateSecretKey();
+  const stranger = generateSecretKey();
+  const deleter = generateSecretKey();
+  const claimer = generateSecretKey();
+  const farFuture = generateSecretKey();
+  const pkOf = (sk) => getPublicKey(sk);
+  const G = (n) => `e2e-collect-${n}-${Date.now()}`;
+  const guids = { future: G('future'), good: G('good'), moved: G('moved'), pub: G('pub'), ptr: G('ptr'), wrongKey: G('wrong'), del: G('del'), pp: G('pp'), songs: G('songs'), contest: G('contest') };
+  const OWN = `https://www.boostmebuddy.com/feeds/playlists/${crypto.randomUUID()}.xml`;
+  const CURATED = COMMUNITY_PLAYLIST_URLS[0];
+  const url = {
+    list: 'https://example.com/e2e/apps/list.opml',
+    list2: 'https://example.com/e2e/apps/list-2.opml',
+    goodSpelled: 'https://example.com/e2e/f/good.xml?1',
+    fresh: 'https://example.com/e2e/f/fresh.xml',
+    good: 'https://example.com/e2e/f/good.xml',
+    podcast: 'https://example.com/e2e/f/podcast.xml',
+    gone: 'https://example.com/e2e/f/gone.xml',
+    hop: 'https://example.com/e2e/f/hop.xml',
+    claim: 'https://example.com/e2e/f/claim.xml',
+    claimUp: 'https://example.com/e2e/f/claim-capitals.xml',
+    ptrClaimUp: 'https://example.net/e2e/f/ptr-claim-capitals.xml',
+    loop: 'https://127.0.0.1/e2e/f/loop.xml',
+    plain: 'http://example.com/e2e/f/plain.xml',
+    pub: 'https://example.org/e2e/f/pub.xml',
+    album: 'https://example.org/e2e/f/album.xml',
+    ptr: 'https://example.net/e2e/f/ptr.xml',
+    wrongKey: 'https://example.net/e2e/f/wrong-key.xml',
+    cA: 'https://example.com/e2e/f/contest-a.xml',
+    cB: 'https://example.net/e2e/f/contest-b.xml',
+    orphan: 'https://example.com/e2e/f/no-longer-found.xml',
+    future: 'https://example.net/e2e/f/far-future.xml',
+    ppFuture: 'https://example.org/e2e/f/pp-year-10000.xml',
+    del: 'https://example.net/e2e/f/del.xml',
+    moved: 'https://example.com/e2e/f/moved.xml',
+    movedTo: 'https://example.net/e2e/f/moved-to.xml',
+    pp: 'https://example.org/e2e/f/pp.xml',
+    ppPodcast: 'https://example.org/e2e/f/pp-podcast.xml',
+  };
+  const opml = `<?xml version="1.0"?><opml version="2.0"><body>
+    <outline text="Good list" type="rss" xmlUrl="${url.good}"/>
+    <outline text="A podcast" xmlUrl="${url.podcast}"/>
+    <outline text="Gone" xmlUrl="${url.gone}"/>
+    <outline text="Hop" xmlUrl="${url.hop}"/>
+    <outline text="Moved to another host" xmlUrl="${url.moved}"/>
+    <outline text="Claims a stored GUID" xmlUrl="${url.claim}"/>
+    <outline text="Claims it in capitals" xmlUrl="${url.claimUp}"/>
+    <outline text="Loopback" xmlUrl="${url.loop}"/>
+    <outline text="Plain http" xmlUrl="${url.plain}"/>
+    <outline text="Curated" xmlUrl="${CURATED}"/>
+    <outline text="Ours" xmlUrl="${OWN}"/>
+    <outline text="Contest A" xmlUrl="${url.cA}"/>
+  </body></opml>
+  <rss xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel>
+    <podcast:remoteItem medium="musicL" feedUrl="${url.pub}" title="From a publisher feed"/>
+    <podcast:remoteItem medium="music" feedUrl="${url.album}"/>
+  </channel></rss>`;
+  const feeds = {
+    [url.good]: rss({ guid: guids.good }),
+    [url.goodSpelled]: rss({ guid: guids.good }),
+    [url.fresh]: rss({ guid: G('fresh') }),
+    [url.podcast]: rss({ guid: G('podcast'), medium: 'podcast' }),
+    [url.claim]: rss({ guid: stored.podcastGuid }),
+    // Two spellings of one GUID are one GUID (Chad, 2026-12-16). Before that these two showed.
+    [url.claimUp]: rss({ guid: stored.podcastGuid.toUpperCase() }),
+    [url.ptrClaimUp]: rss({ guid: stored.podcastGuid.toUpperCase(), keys: [pkOf(claimer)] }),
+    [url.pub]: rss({ guid: guids.pub }),
+    [url.album]: rss({ guid: G('album'), medium: 'music' }),
+    [url.ptr]: rss({ guid: guids.ptr, keys: [pkOf(maker)] }),
+    [url.wrongKey]: rss({ guid: guids.wrongKey, keys: [pkOf(maker)] }),
+    [url.cA]: rss({ guid: guids.contest }),
+    [url.future]: rss({ guid: guids.future, keys: [pkOf(farFuture)] }),
+    [url.ppFuture]: rss({ guid: G('pp-future') }),
+    [url.cB]: rss({ guid: guids.contest.toUpperCase(), keys: [pkOf(claimer)] }),
+    [url.del]: rss({ guid: guids.del, keys: [pkOf(deleter)] }),
+    [url.movedTo]: rss({ guid: guids.moved }),
+    [url.pp]: rss({ guid: guids.pp }),
+    [url.ppPodcast]: rss({ guid: G('ppp'), medium: 'podcast' }),
+  };
+  const VIEWER = 'http://viewer.e2e.test';
+  const VIEWER_500 = 'http://viewer-500.e2e.test';
+  const now = Date.now();
+  const podpingRows = [
+    { ts: new Date(now - 60_000).toISOString(), medium: 'musicL', iris: [url.pp], feed: null },
+    { ts: new Date(now - 120_000).toISOString(), medium: 'musicL', iris: [url.ppPodcast], feed: null },
+    { ts: new Date(now - 180_000).toISOString(), medium: 'podcast', iris: ['https://example.org/e2e/f/a-podcast.xml'], feed: null },
+    { ts: '+010000-01-01T00:00:00Z', medium: 'musicL', iris: [url.ppFuture], feed: null },
+  ];
+
+  const asked = [];
+  const viewerUa = new Set();
+  const real = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const u = String(input);
+    asked.push(u);
+    if (u.startsWith(VIEWER_500)) return new Response('down', { status: 500 });
+    if (u.startsWith(VIEWER)) {
+      viewerUa.add(new Headers(init?.headers).get('user-agent'));
+      if (u === `${VIEWER}/api/config`) return Response.json({ mspAccount: 'e2e.msp' });
+      if (u.startsWith(`${VIEWER}/api/podpings?`)) return Response.json({ podpings: podpingRows });
+      return new Response('no', { status: 404 });
+    }
+    if (u === url.list) return new Response(opml, { status: 200 });
+    if (u === url.list2) return new Response(`<opml version="2.0"><body><outline text="x" xmlUrl="${url.goodSpelled}"/><outline text="y" xmlUrl="${url.fresh}"/></body></opml>`, { status: 200 });
+    if (u === url.gone) return new Response(null, { status: 410 });
+    if (u === url.hop) return new Response(null, { status: 302, headers: { location: 'http://example.com/e2e/f/hop-plain.xml' } });
+    if (u === url.moved) return new Response(null, { status: 302, headers: { location: url.movedTo } });
+    if (feeds[u]) return new Response(feeds[u], { status: 200, headers: { 'content-type': 'application/rss+xml' } });
+    return new Response('not here', { status: 404 });
+  };
+
+  // The relay: the maker's pointer, a stranger's pointer to the same feed (newer), a
+  // pointer that its maker deleted, a pointer to one of our own feeds, a songs event.
+  const relay = createRelay({ port: 0, log: null });
+  const RELAY = `ws://127.0.0.1:${await relay.ready}`;
+  const sec = Math.floor(now / 1000);
+  const put = (sk, tags, at = sec - 30, kind = 30333) => {
+    const e = finalizeEvent({ kind, created_at: at, tags, content: '' }, sk);
+    relay.events.set(e.id, e);
+    return e;
+  };
+  const pointer = (d, title, r, guid) => [['d', d], ['title', title], ['r', r], ['i', `podcast:guid:${guid}`], ['client', 'E2E Pointer App']];
+  put(maker, pointer('m1', 'The maker', url.ptr, guids.ptr), sec - 60);
+  put(stranger, pointer('s1', 'A stranger', url.ptr, guids.ptr), sec - 10);
+  put(stranger, pointer('s2', 'Wrong key', url.wrongKey, guids.wrongKey), sec - 15);
+  put(claimer, pointer('c1', 'Claims A, in capitals', url.cB, guids.contest.toUpperCase()), sec - 25);
+  put(claimer, pointer('c2', 'Claims a stored GUID in capitals', url.ptrClaimUp, stored.podcastGuid.toUpperCase()), sec - 26);
+  // created_at 1e13 (year 318857): `new Date(1e16)` would throw and drop every pointer.
+  put(farFuture, pointer('f1', 'Far future', url.future, guids.future), 1e13);
+  put(deleter, pointer('x1', 'Deleted', url.del, guids.del), sec - 50);
+  put(deleter, [['a', `30333:${pkOf(deleter)}:x1`], ['k', '30333']], sec - 40, 5);
+  put(maker, pointer('m2', 'Our own feed', OWN, G('own')), sec - 45);
+  put(maker, [['d', 'm3'], ['title', 'Songs'], ['i', `podcast:guid:${guids.songs}`, 'podcast:item:guid:x']], sec - 20);
+
+  const config = (sw) => ({ switches: sw, lists: [{ app: 'E2E App', url: url.list }], relays: [RELAY], viewerUrl: VIEWER });
+  const ALL = { lists: true, pointers: true, podping: true };
+
+  try {
+    // Every switch off: nothing asked, nothing shown.
+    const off = await collect.collectedPlaylists(config({ lists: false, pointers: false, podping: false }));
+    t.equal('wiring: every switch off shows nothing', off.playlists.length, 0);
+    t.equal('wiring: every switch off asks nothing', asked.length, 0);
+
+    await decisions.setCollectDecision({ feedUrl: url.pp, source: 'podping', title: null, foundAt: null }, null, ADMIN_PK);
+    await decisions.setCollectDecision({ feedUrl: url.good, source: 'list', title: null, foundAt: null }, null, ADMIN_PK);
+    const before = await decisions.readCollectDecisions();
+    const scan = await collect.collectScan(config(ALL), before);
+    const finds = collect.judge(scan, before);
+    const state = (u) => finds.find((f) => f.feedUrl === u)?.state ?? 'absent';
+    t.equal('wiring: an OPML list adds its musicL feed, which waits for a yes', state(url.good), 'pending');
+    t.equal('wiring: a publisher list adds its musicL remoteItem, which waits too', state(url.pub), 'pending');
+    t.equal('wiring: a publisher list skips a non-musicL remoteItem', state(url.album), 'absent');
+    t.equal('wiring: a podcast feed in a list is refused', state(url.podcast), 'refused');
+    t.equal('wiring: a 410 is gone', state(url.gone), 'gone');
+    t.equal('wiring: a redirect to plain http is unreadable', state(url.hop), 'unreadable');
+    t.equal('wiring: a feed that claims a stored GUID is refused', state(url.claim), 'refused');
+    t.equal('wiring: so is one that claims it in capitals, from a list and from a pointer', [state(url.claimUp), state(url.ptrClaimUp)], ['refused', 'refused']);
+    t.equal('wiring: a loopback feed is unreadable', state(url.loop), 'unreadable');
+    t.ok('wiring: the loopback feed was never requested', !asked.includes(url.loop));
+    t.equal('wiring: an http URL is never a candidate', state(url.plain), 'absent');
+    t.ok('wiring: a curated feed is never read', !asked.includes(CURATED) && state(CURATED) === 'absent');
+    t.ok('wiring: our own feed is never read', !asked.includes(OWN) && state(OWN) === 'absent');
+    const ptr = finds.find((f) => f.feedUrl === url.ptr);
+    t.equal("wiring: the maker's pointer waits, past a stranger's newer one", [ptr?.state, ptr?.source, ptr?.sourceApp, ptr?.feedGuid], ['pending', 'pointer', 'E2E Pointer App', guids.ptr]);
+    t.equal('wiring: a pointer from a key the feed does not name is refused', state(url.wrongKey), 'refused');
+    t.equal('wiring: a deleted pointer does not show', state(url.del), 'absent');
+    t.ok('wiring: a deleted pointer is never read', !asked.includes(url.del));
+    t.equal('wiring: a songs event is not a pointer', finds.some((f) => f.feedGuid === guids.songs), false);
+    t.equal('wiring: a pointer with created_at 1e13 is dropped alone, and is never read', [state(url.future), asked.includes(url.future)], ['absent', false]);
+    t.equal('wiring: a podping row stamped in year 10000 is skipped', [state(url.ppFuture), asked.includes(url.ppFuture)], ['absent', false]);
+    t.equal('wiring: two outside feeds that claim one GUID both wait', [state(url.cA), state(url.cB)], ['contested', 'contested']);
+    t.equal('wiring: a podping find waits for a yes', state(url.pp), 'pending');
+    t.equal('wiring: a podping podcast feed is refused', state(url.ppPodcast), 'refused');
+    t.equal('wiring: a podping row of another medium is not read', asked.includes('https://example.org/e2e/f/a-podcast.xml'), false);
+    t.equal('wiring: every viewer request names itself', [...viewerUa], [BRAND.userAgent]);
+    t.ok('wiring: the viewer was asked by medium, by the MSP account and for the newest page',
+      ['medium=musicL', 'signer=e2e.msp', '/api/podpings?limit=200'].every((p) => asked.some((u) => u.startsWith(VIEWER) && u.includes(p))));
+    t.equal('wiring: the run is not degraded', scan.degraded, false);
+
+    // The seam, with the admin words read on each call.
+    const seam = async () => (await collect.collectedPlaylists(config(ALL))).playlists;
+    t.equal('seam: with no yes and no allowed site, nothing shows', await seam(), []);
+    // The allowed sites (Chad, 2026-12-18), against the shipping store.
+    const siteOf = (raw) => rules.parseAllowedSite(raw).site;
+    const asks0 = asked.length;
+    await decisions.addAllowedSite(siteOf('example.com/e2e/f/'), ADMIN_PK);
+    let shown = await seam();
+    t.equal('sites: an allowed path shows its finds at once, and only its own', shown.map((p) => p.feedUrl).sort(), [url.good]);
+    t.equal('sites: a feed on it that redirects to another host still waits', (await collect.collectAdminList(config(ALL))).finds.find((f) => f.feedUrl === url.moved)?.state, 'pending');
+    t.equal('sites: a contested GUID on it still waits', (await collect.collectAdminList(config(ALL))).finds.find((f) => f.feedUrl === url.cA)?.state, 'contested');
+    await decisions.addAllowedSite(siteOf('example.net'), ADMIN_PK);
+    shown = await seam();
+    t.equal('sites: with the second host allowed, the moved feed and the pointer show', shown.map((p) => p.feedUrl).sort(), [url.good, url.moved, url.ptr].sort());
+    await decisions.setCollectDecision({ feedUrl: url.good, source: 'list', title: null, foundAt: null }, 'no', ADMIN_PK);
+    t.ok('sites: a no wins over an allowed site', !(await seam()).some((p) => p.feedUrl === url.good));
+    await decisions.setCollectDecision({ feedUrl: url.good, source: 'list', title: null, foundAt: null }, null, ADMIN_PK);
+    await decisions.removeAllowedSite(siteOf('example.net'));
+    const back = (await collect.collectAdminList(config(ALL))).finds;
+    t.equal('sites: a removed site sends its playlists back to waiting', [url.moved, url.ptr, url.good].map((u) => back.find((f) => f.feedUrl === u)?.state), ['pending', 'pending', 'show']);
+    t.equal('sites: no change of the list asked a source again', asked.length, asks0);
+    await decisions.addAllowedSite(siteOf('example.org'), ADMIN_PK);
+    await decisions.setCollectDecision({ feedUrl: url.ptr, source: 'pointer', title: null, foundAt: null, feedGuid: guids.ptr }, 'yes', ADMIN_PK);
+    shown = await seam();
+    t.ok('sites: a podping find on an allowed site shows with no yes', shown.some((p) => p.feedUrl === url.pp));
+    await decisions.removeAllowedSite(siteOf('example.org'));
+    await decisions.setCollectDecision({ feedUrl: url.pub, source: 'list', title: null, foundAt: null, feedGuid: guids.pub }, 'yes', ADMIN_PK);
+    shown = await seam();
+    t.equal('seam: the shown feeds, one per URL, with their GUIDs', shown.map((p) => [p.feedUrl, p.feedGuid, p.source]).sort(),
+      [[url.good, guids.good, 'list'], [url.pub, guids.pub, 'list'], [url.ptr, guids.ptr, 'pointer']].sort());
+    t.ok('seam: each entry names its app and the date found', shown.every((p) => p.sourceApp && Number.isFinite(Date.parse(p.foundAt))));
+    const asks = asked.length;
+    await decisions.setCollectDecision({ feedUrl: url.pp, source: 'podping', title: null, foundAt: podpingRows[0].ts, feedGuid: guids.pp }, 'yes', ADMIN_PK);
+    shown = await seam();
+    t.ok('seam: a yes shows the podping find at once', shown.some((p) => p.feedUrl === url.pp && p.source === 'podping' && p.feedGuid === guids.pp));
+    t.equal('seam: the yes needed no new read', asked.length, asks);
+    await decisions.setCollectDecision({ feedUrl: url.good, source: 'list', title: null, foundAt: null }, 'no', ADMIN_PK);
+    shown = await seam();
+    t.ok('seam: a no hides a list feed', !shown.some((p) => p.feedUrl === url.good));
+    // A yes given while the feed had ANOTHER GUID does not win the contest: the feed changed
+    // its GUID to another app's after the yes (found in review, 2026-12-17).
+    await decisions.setCollectDecision({ feedUrl: url.cA, source: 'list', title: null, foundAt: null, feedGuid: 'e2e-collect-a-guid-from-before' }, 'yes', ADMIN_PK);
+    shown = await seam();
+    t.equal('seam: a yes given under another GUID picks neither feed', shown.filter((p) => p.feedGuid === guids.contest).map((p) => p.feedUrl), []);
+    await decisions.setCollectDecision({ feedUrl: url.cA, source: 'list', title: null, foundAt: null, feedGuid: guids.contest }, 'yes', ADMIN_PK);
+    shown = await seam();
+    t.equal('seam: a yes picks one of two feeds that claim one GUID', shown.filter((p) => p.feedGuid === guids.contest).map((p) => p.feedUrl), [url.cA]);
+    await decisions.setCollectDecision({ feedUrl: url.orphan, source: 'pointer', title: 'Old', foundAt: null }, 'no', ADMIN_PK);
+    const admin = await collect.collectAdminList(config(ALL));
+    t.equal('admin list: shown, waiting, contested and declined, nothing else', admin.finds.map((f) => [f.feedUrl, f.state, f.orphan]).sort(),
+      [[url.good, 'declined', false], [url.moved, 'pending', false], [url.pub, 'show', false], [url.ptr, 'show', false], [url.pp, 'show', false],
+        [url.cA, 'show', false], [url.cB, 'contested', false], [url.orphan, 'declined', true]].sort());
+
+    // Found in the security review of #947 (2026-12-18). Each run here is uncached.
+    const run = async (cfg) => {
+      const words = await decisions.readCollectDecisions();
+      const sites = await decisions.readAllowedSites();
+      const r = await collect.collectScan(cfg, words, sites);
+      return { r, finds: collect.judge(r, words, sites) };
+    };
+    // A HIDE on an allowed site holds when only another spelling of the feed is named.
+    await decisions.setCollectDecision({ feedUrl: url.good, source: 'list', title: null, foundAt: null, feedGuid: guids.good }, 'no', ADMIN_PK);
+    await decisions.setCollectDecision({ feedUrl: url.good, source: 'list', title: null, foundAt: null, feedGuid: null }, 'no', ADMIN_PK);
+    t.equal('hide: a second HIDE with no GUID keeps the saved one', (await decisions.readCollectDecisions()).find((d) => d.feedUrl === url.good)?.feedGuid, guids.good);
+    const respelled = await run({ ...config({ lists: true, pointers: false, podping: false }), lists: [{ app: 'E2E App', url: url.list2 }] });
+    t.equal('hide: another spelling of a hidden feed waits on an allowed site; a feed beside it shows', [url.goodSpelled, url.fresh].map((u) => respelled.finds.find((f) => f.feedUrl === u)?.state), ['pending', 'show']);
+    await decisions.setCollectDecision({ feedUrl: url.good, source: 'list', title: null, foundAt: null, feedGuid: null }, 'yes', ADMIN_PK);
+    t.equal('hide: a yes with no GUID never takes the old one', (await decisions.readCollectDecisions()).find((d) => d.feedUrl === url.good)?.feedGuid, null);
+
+    // A yes holds through a flood of pointers. The maker's pointer is the OLDEST here, so the
+    // source cap drops it; 7 keys name 10 addresses each that do not exist.
+    const relay2 = createRelay({ port: 0, log: null });
+    const RELAY2 = `ws://127.0.0.1:${await relay2.ready}`;
+    const put2 = (sk, tags, at, kind = 30333) => { const e = finalizeEvent({ kind, created_at: at, tags, content: '' }, sk); relay2.events.set(e.id, e); };
+    put2(maker, pointer('m1', 'The maker', url.ptr, guids.ptr), sec - 600);
+    for (let k = 0; k < 7; k++) {
+      const sk = generateSecretKey();
+      for (let i = 0; i < 10; i++) put2(sk, pointer(`f${i}`, 'Flood', `https://flood${k}.example.com/${i}.xml`, `flood-${k}-${i}`), sec - 5);
+    }
+    const only = { ...config({ lists: false, pointers: true, podping: false }), relays: [RELAY2] };
+    const ptrOf = (x) => x.finds.filter((f) => f.feedUrl === url.ptr).map((f) => [f.state, f.source]);
+    const flooded = await run(only);
+    t.equal('flood: a pointer find with a yes still shows, once, and the run says it is short', [ptrOf(flooded), flooded.r.degraded], [[['show', 'pointer']], true]);
+    await decisions.setCollectDecision({ feedUrl: url.ptr, source: 'pointer', title: null, foundAt: null, feedGuid: 'e2e-collect-a-guid-from-before' }, 'yes', ADMIN_PK);
+    t.equal('flood: a yes for another GUID does not stand for the trust rule', ptrOf(await run(only)), []);
+    t.equal('flood: a yes asks nothing while its source is off', (await run({ ...only, switches: { lists: true, pointers: false, podping: false }, lists: [] })).r.finds.filter((f) => f.candidate.source !== 'list').length, 0);
+    relay2.close?.();
+
+    // The degraded paths: a source that does not answer never passes as "nothing there".
+    const dead = await collect.collectScan({ ...config({ lists: false, pointers: true, podping: false }), relays: [RELAY, 'ws://127.0.0.1:9'] }, []);
+    t.equal('degraded: a dead relay makes the run degraded, and the live relay still answers', [dead.degraded, dead.finds.some((f) => f.candidate.feedUrl === url.ptr)], [true, true]);
+    const v500 = await collect.collectScan({ ...config({ lists: false, pointers: false, podping: true }), viewerUrl: VIEWER_500 }, []);
+    t.equal('degraded: a viewer that answers 500 makes the run degraded with no finds', [v500.degraded, v500.finds.length], [true, 0]);
+  } finally {
+    globalThis.fetch = real;
+    await decisions.setCollectDecision({ feedUrl: url.pp, source: 'podping', title: null, foundAt: null }, null, ADMIN_PK).catch(() => {});
+    for (const raw of ['example.com/e2e/f/', 'example.net', 'example.org']) await decisions.removeAllowedSite(rules.parseAllowedSite(raw).site).catch(() => {});
+    for (const u of [url.good, url.cA, url.orphan, url.ptr, url.pub]) {
+      await decisions.setCollectDecision({ feedUrl: u, source: 'list', title: null, foundAt: null }, null, ADMIN_PK).catch(() => {});
+    }
+    await store.deletePlaylist(stored.id, 'owner').catch(() => {});
+    relay.close?.();
+  }
+}
+
+// ---- a maker takes a playlist back (Chad, 2026-12-19) ---------------------------------
+//
+// Every key here is a throwaway, and every relay is on 127.0.0.1.
+
+async function makerDeletes() {
+  const collect = await import('../lib/community/collect.ts');
+  const decisions = await import('../lib/community/collect-decisions.ts');
+  const rules = await import('../lib/community/collect-rules.ts');
+  const pg = (await import('pg')).default;
+  const db = new pg.Pool({ connectionString: process.env.COMMUNITY_DB_URL, max: 1 });
+  const sk = () => generateSecretKey();
+  const pk = (k) => getPublicKey(k);
+  const maker = sk(), stranger = sk(), maker2 = sk(), maker3 = sk(), chadTest = sk();
+  const n = Date.now();
+  const A = { url: 'https://example.com/e2e/d/a.xml', guid: `e2e-del-a-${n}` };
+  const B = { url: 'https://example.net/e2e/d/b.xml', guid: `e2e-del-b-${n}` };
+  const C = { url: 'https://example.org/e2e/d/c.xml', guid: `e2e-del-c-${n}` };
+  const O = { url: 'https://raw.githubusercontent.com/ChadFarrow/chadf-musicl-playlists/refs/heads/main/docs/e2e-official.xml', guid: `e2e-del-o-${n}` };
+  const LIST = 'https://example.com/e2e/d/list.opml';
+  const feeds = {
+    [A.url]: rss({ guid: A.guid, keys: [pk(maker)] }), [B.url]: rss({ guid: B.guid, keys: [pk(maker2)] }),
+    [C.url]: rss({ guid: C.guid, keys: [pk(maker3)] }), [O.url]: rss({ guid: O.guid, keys: [pk(chadTest)] }),
+    [LIST]: `<opml version="2.0"><body><outline text="C" xmlUrl="${C.url}"/></body></opml>`,
+  };
+  const real = globalThis.fetch;
+  globalThis.fetch = async (input) => (feeds[String(input)] ? new Response(feeds[String(input)], { status: 200 }) : new Response('no', { status: 404 }));
+
+  // Two relays: `one` gets every event, `two` never hears of a delete. Each can go silent.
+  let silent1 = false, silent2 = false;
+  const reqs = [];
+  const one = createRelay({ port: 0, log: null, capAt: 1000, reqDelay: () => (silent1 ? Infinity : 0), onReq: (filters) => reqs.push(!!filters[0]?.authors) });
+  const two = createRelay({ port: 0, log: null, capAt: 1000, reqDelay: () => (silent2 ? Infinity : 0) });
+  const R = [`ws://127.0.0.1:${await one.ready}`, `ws://127.0.0.1:${await two.ready}`];
+  const sec = Math.floor(n / 1000) - 1000;
+  const ev = (k, tags, at, kind = 30333) => finalizeEvent({ kind, created_at: at, tags, content: '' }, k);
+  /** Stores an event as a relay does: a newer version of an address takes the old one's place. */
+  const put = (e, ...relays) => {
+    const d = (x) => x.tags.find((t) => t[0] === 'd')?.[1];
+    for (const r of relays) {
+      if (e.kind === 30333) for (const [id, x] of r.events) if (x.kind === 30333 && x.pubkey === e.pubkey && d(x) === d(e)) r.events.delete(id);
+      r.events.set(e.id, e);
+    }
+  };
+  const addr = (k, d) => `30333:${pk(k)}:${d}`;
+  const pointer = (k, d, f, at) => ev(k, [['d', d], ['title', `E2E ${d}`], ['r', f.url], ['i', `podcast:guid:${f.guid}`], ['client', 'E2E Pointer App']], at);
+  const kind5 = (k, address, at, extra = []) => ev(k, [['a', address], ...extra], at, 5);
+  const tombstone = (k, d, at) => ev(k, [['d', d], ['title', ''], ['deleted', '1']], at);
+
+  let turn = 0;
+  // Each turn is another config, so the module's kept run never answers for it.
+  const config = (over = {}) => ({ switches: { lists: false, pointers: true, podping: false }, lists: [{ app: `turn ${++turn}`, url: LIST }], relays: R, viewerUrl: null, ...over });
+  const look = async (over) => {
+    const cfg = config(over);
+    const pub = await collect.collectedPlaylists(cfg);
+    const admin = await collect.collectAdminList(cfg);
+    return { shows: (f) => pub.playlists.some((p) => p.feedUrl === f.url), row: (f) => admin.finds.find((x) => x.feedUrl === f.url), degraded: pub.degraded };
+  };
+  const word = async (f) => (await decisions.readCollectDecisions()).find((d) => d.feedUrl === f.url);
+  /** SHOW, as the admin route saves it: everything from the server's own row. */
+  const show = async (row) => decisions.setCollectDecision({ feedUrl: row.feedUrl, source: row.source, title: row.title, foundAt: row.foundAt, feedGuid: row.feedGuid, pointer: row.pointer }, 'yes', ADMIN_PK);
+  const site = rules.parseAllowedSite('example.com/e2e/d/').site;
+
+  try {
+    // A table from before the pointer columns: the words read, and the first yes adds the columns.
+    await decisions.setCollectDecision({ feedUrl: A.url, source: 'pointer', title: null, foundAt: null }, 'no', ADMIN_PK);
+    await db.query('alter table playlist_collect_decisions drop column pointer_address, drop column pointer_at, drop column pointer_deleted_at');
+    t.equal('delete: the words of a table with no pointer columns still read', [(await word(A))?.decision, (await word(A))?.pointerAddress], ['no', null]);
+    await decisions.setCollectDecision({ feedUrl: A.url, source: 'pointer', title: null, foundAt: null }, null, ADMIN_PK);
+
+    put(pointer(maker, 'p1', A, sec), one, two);
+    let l = await look();
+    t.equal("delete: the maker's pointer waits for a yes", [l.row(A)?.state, l.row(A)?.pointer], ['pending', { address: addr(maker, 'p1'), at: sec }]);
+    await show(l.row(A));
+    t.equal('delete: the yes adds the columns and is tied to the pointer', [(await word(A))?.pointerAddress, (await word(A))?.pointerAt, (await word(A))?.pointerDeletedAt], [addr(maker, 'p1'), sec, null]);
+    l = await look();
+    t.ok('delete: with the yes it shows', l.shows(A));
+
+    // What is NOT a delete.
+    put(kind5(stranger, addr(maker, 'p1'), sec + 50, [['k', '30333']]), one, two);
+    put(tombstone(stranger, 'p1', sec + 50), one, two);
+    t.ok("delete: a stranger's kind 5 that names the maker's address, and a stranger's tombstone, change nothing", (await look()).shows(A));
+    put(kind5(maker, addr(maker, 'p1'), sec - 5, [['k', '30333']]), one);
+    put(kind5(maker, addr(maker, 'another'), sec + 60, [['k', '30333']]), one);
+    t.ok("delete: the maker's delete of an older version, or of another playlist, changes nothing", (await look()).shows(A));
+    put(pointer(maker, 'p1', A, sec + 10), one, two);
+    t.ok('delete: a newer version of the pointer keeps the yes', (await look()).shows(A));
+    silent1 = silent2 = true;
+    l = await look();
+    t.equal('delete: with every relay silent it stays, and the run says it is short', [l.shows(A), l.degraded], [true, true]);
+    silent1 = silent2 = false;
+    const gone = [...one.events.values()].filter((e) => e.kind === 30333 && e.pubkey === pk(maker));
+    for (const r of [one, two]) for (const e of gone) r.events.delete(e.id);
+    t.ok('delete: a relay that holds the pointer no more, with no delete, changes nothing', (await look()).shows(A));
+    for (const e of gone) put(e, one, two);
+
+    // The delete, with no `k` tag and behind a full window of other deletes.
+    const floodKey = sk();
+    const flood = [];
+    for (let i = 0; i < 1000; i++) { const e = kind5(floodKey, `30333:${pk(floodKey)}:x${i}`, sec + 500 + (i % 100), [['k', '30333']]); flood.push(e.id); one.events.set(e.id, e); }
+    put(kind5(maker, addr(maker, 'p1'), sec + 100), one);
+    reqs.length = 0;
+    l = await look();
+    // Beside them, checking the flood's signatures used up the time of the read that matters.
+    t.equal('delete: the approved pointers are asked for by author first, before the general windows', reqs, [true, true, false, false]);
+    t.equal("delete: the maker's kind 5 takes it off, past 1000 newer deletes of another key", [l.shows(A), l.row(A)?.state, l.row(A)?.orphan], [false, 'withdrawn', true]);
+    t.equal('delete: and it is saved with its signed time', (await word(A))?.pointerDeletedAt, sec + 100);
+    for (const id of flood) one.events.delete(id);
+
+    // It holds: the relay with the delete is silent, the other one still serves the old pointer.
+    silent1 = true;
+    l = await look();
+    t.equal('delete: it stays off when only a relay with the old pointer answers', [l.shows(A), l.row(A)?.state], [false, 'withdrawn']);
+    silent1 = false;
+    await decisions.addAllowedSite(site, ADMIN_PK);
+    t.equal('delete: an allowed site does not bring it back', (await look()).shows(A), false);
+
+    // Announced again: it waits for a new yes, on an allowed site too.
+    put(pointer(maker, 'p1', A, sec + 200), one, two);
+    l = await look();
+    t.equal('delete: announced again it waits for a new yes, also on an allowed site', [l.shows(A), l.row(A)?.state, l.row(A)?.withdrawn], [false, 'pending', true]);
+    silent1 = true;
+    t.equal('delete: so it does when the relay with the kind 5 is silent', (await look()).row(A)?.state, 'pending');
+    silent1 = false;
+    await decisions.removeAllowedSite(site);
+    await show((await look()).row(A));
+    l = await look();
+    t.equal('delete: the new yes shows it, and the old kind 5 does not end it', [l.shows(A), l.row(A)?.withdrawn, (await word(A))?.pointerAt], [true, false, sec + 200]);
+    put(tombstone(maker, 'p1', sec + 300), one);
+    l = await look();
+    t.equal('delete: a tombstone with no kind 5 ends it too', [l.shows(A), l.row(A)?.state, (await word(A))?.pointerDeletedAt], [false, 'withdrawn', sec + 300]);
+
+    // A yes given to a find of an app's list, whose maker has a pointer too.
+    const both = { switches: { lists: true, pointers: true, podping: false } };
+    const listOnly = { switches: { lists: true, pointers: false, podping: false } };
+    l = await look(listOnly);
+    t.equal('tie: a list find has no pointer', [l.row(C)?.state, l.row(C)?.pointer], ['pending', null]);
+    await show(l.row(C));
+    put(pointer(maker3, 'c1', C, sec), one);
+    put(pointer(stranger, 'c9', C, sec + 5), one);
+    await look(both);
+    t.equal("tie: once a run trusts the maker's pointer, the yes is tied to it, never to a stranger's", (await word(C))?.pointerAddress, addr(maker3, 'c1'));
+    put(kind5(maker3, addr(maker3, 'c1'), sec + 20, [['k', '30333']]), one);
+    l = await look(both);
+    t.equal('tie: its delete ends that yes, and the list still names it, so it waits', [l.shows(C), l.row(C)?.state, l.row(C)?.source, l.row(C)?.withdrawn], [false, 'pending', 'list', true]);
+    await show(l.row(C));
+    l = await look(both);
+    t.equal('tie: a new yes outlives that delete, and keeps the address for the next one', [l.shows(C), (await word(C))?.pointerAddress, (await word(C))?.pointerAt], [true, addr(maker3, 'c1'), sec + 21]);
+
+    // HIDE, then SHOW, with a stranger's newer pointer that has the true address and GUID (found
+    // in the security review of #947, 2026-12-19): his pointer must never become the row.
+    put(pointer(maker, 'p1', A, sec + 400), one);
+    put(pointer(stranger, 'p9', A, sec + 450), one);
+    await decisions.setCollectDecision({ feedUrl: A.url, source: 'pointer', title: null, foundAt: null, feedGuid: A.guid }, 'no', ADMIN_PK);
+    l = await look();
+    t.equal("stranger: the row of a hidden feed is the maker's", [l.row(A)?.state, l.row(A)?.pointer?.address], ['declined', addr(maker, 'p1')]);
+    await show(l.row(A));
+    put(kind5(stranger, addr(stranger, 'p9'), sec + 460, [['k', '30333']]), one);
+    t.equal("stranger: after SHOW his delete of his own pointer changes nothing", [(await look()).shows(A), (await word(A))?.pointerAddress], [true, addr(maker, 'p1')]);
+    put(pointer(stranger, 'b9', B, sec + 450), one);
+    await decisions.setCollectDecision({ feedUrl: B.url, source: 'podping', title: 'Hidden', foundAt: null, feedGuid: B.guid }, 'no', ADMIN_PK);
+    l = await look();
+    t.equal('stranger: a hidden feed that only his pointer names is the saved HIDE, not his row', [l.row(B)?.state, l.row(B)?.orphan, l.row(B)?.title, l.row(B)?.pointer], ['declined', true, 'Hidden', null]);
+    put(pointer(stranger, 'c9', C, sec + 455), one);
+    await decisions.setCollectDecision({ feedUrl: C.url, source: 'list', title: null, foundAt: null, feedGuid: C.guid }, 'no', ADMIN_PK);
+    l = await look(both);
+    t.equal('stranger: beside a list find, the list find is the row', [l.row(C)?.state, l.row(C)?.source, l.row(C)?.pointer], ['declined', 'list', null]);
+
+    // A second yes with no pointer in the run (a second device) keeps the tie.
+    await decisions.setCollectDecision({ feedUrl: A.url, source: 'list', title: null, foundAt: null, feedGuid: A.guid, pointer: null }, 'yes', ADMIN_PK);
+    t.equal('tie: a yes given again with no pointer keeps the tie it had', [(await word(A))?.pointerAddress, (await word(A))?.pointerAt], [addr(maker, 'p1'), sec + 400]);
+
+    // An official playlist of Chad's.
+    put(pointer(chadTest, 'o1', O, sec), one);
+    await show((await look()).row(O));
+    put(kind5(chadTest, addr(chadTest, 'o1'), sec + 30, [['k', '30333']]), one);
+    put(tombstone(chadTest, 'o1', sec + 31), one);
+    t.equal("official: a delete by the pointer's own key does not remove a playlist of Chad's", [(await look()).shows(O), (await word(O))?.pointerDeletedAt], [true, null]);
+
+    // A copy of it at another address, with the same GUID, whose maker deleted a pointer.
+    await decisions.setCollectDecision({ feedUrl: O.url, source: 'pointer', title: null, foundAt: null }, null, ADMIN_PK);
+    await decisions.setCollectDecision({ feedUrl: B.url, source: 'pointer', title: null, foundAt: null, feedGuid: O.guid, pointer: { address: addr(stranger, 'copy'), at: sec } }, 'yes', ADMIN_PK);
+    await decisions.saveMakerDelete({ ...(await word(B)), pointerDeletedAt: sec + 1 });
+    const chadSite = rules.parseAllowedSite('raw.githubusercontent.com/ChadFarrow/chadf-musicl-playlists/refs/heads/main/').site;
+    await decisions.addAllowedSite(chadSite, ADMIN_PK);
+    put(pointer(chadTest, 'o1', O, sec + 90), one);
+    t.ok("official: nor does the delete of another feed that has its GUID", (await look()).shows(O));
+    await decisions.removeAllowedSite(chadSite);
+
+    // A word that a slow run must not end: the admin said yes again meanwhile.
+    put(pointer(maker2, 'b1', B, sec), one, two);
+    await show((await look()).row(B));
+    const old = await word(B);
+    await decisions.setCollectDecision({ feedUrl: B.url, source: 'pointer', title: null, foundAt: null, feedGuid: B.guid, pointer: { address: addr(maker2, 'b1'), at: sec + 40 } }, 'yes', ADMIN_PK);
+    await decisions.saveMakerDelete({ ...old, pointerDeletedAt: sec + 20 });
+    t.equal('race: a delete saved for the old yes does not end a newer yes', (await word(B))?.pointerDeletedAt, null);
+    await decisions.setCollectDecision({ feedUrl: B.url, source: 'pointer', title: null, foundAt: null }, 'no', ADMIN_PK);
+    put(kind5(maker2, addr(maker2, 'b1'), sec + 60, [['k', '30333']]), one);
+    t.equal('hide: a HIDE stays a HIDE through a delete', (await look()).row(B)?.state, 'declined');
+  } finally {
+    globalThis.fetch = real;
+    for (const f of [A, B, C, O]) await decisions.setCollectDecision({ feedUrl: f.url, source: 'pointer', title: null, foundAt: null }, null, ADMIN_PK).catch(() => {});
+    await decisions.removeAllowedSite(site).catch(() => {});
+    await db.end().catch(() => {});
+    one.close?.(); two.close?.();
+  }
+}
+
+// ---- the dead database, in a child process (the pool is made once per process) --------
+
+async function dbDown() {
+  const collect = await import('../lib/community/collect.ts');
+  const LIST = 'https://example.com/e2e/apps/db-down.opml';
+  const FEED = 'https://example.com/e2e/f/db-down.xml';
+  globalThis.fetch = async (input) => {
+    const u = String(input);
+    if (u === LIST) return new Response(`<opml version="2.0"><body><outline text="x" xmlUrl="${FEED}"/></body></opml>`, { status: 200 });
+    if (u === FEED) return new Response(rss({ guid: `e2e-collect-db-down-${Date.now()}` }), { status: 200 });
+    return new Response('no', { status: 404 });
+  };
+  const config = { switches: { lists: true, pointers: false, podping: false }, lists: [{ app: 'E2E', url: LIST }], relays: [], viewerUrl: null };
+  const scan = await collect.collectScan(config, []);
+  const seam = await collect.collectedPlaylists(config);
+  // The shipping trust rule alone, on a feed that passes every other check: its own GUID
+  // lookup fails closed too (Chad, 2026-12-17), so a dead store never makes it a pass.
+  const { trustPlaylistPointer } = await import('../lib/playlist-trust.ts');
+  const key = getPublicKey(generateSecretKey());
+  const tGuid = `e2e-collect-db-down-trust-${Date.now()}`;
+  const TRUST = 'https://example.com/e2e/f/db-down-trust.xml';
+  const listFetch = globalThis.fetch;
+  globalThis.fetch = async (input) => String(input) === TRUST
+    ? new Response(rss({ guid: tGuid, keys: [key] }), { status: 200 })
+    : listFetch(input);
+  const trust = await trustPlaylistPointer({ pubkey: key, feedUrl: TRUST, feedGuid: tGuid });
+  console.log(`RESULT ${JSON.stringify({ degraded: scan.degraded, states: collect.judge(scan, []).map((f) => f.state), seam, trust })}`);
+}
+
+if (process.argv.includes('--db-down')) {
+  await dbDown();
+  process.exit(0);
+}
+
+async function dbDownChild() {
+  const { spawnSync } = await import('node:child_process');
+  const r = spawnSync(process.execPath, ['--experimental-strip-types', '--no-warnings', new URL(import.meta.url).pathname, '--db-down'], {
+    env: { ...process.env, COMMUNITY_DB_URL: 'postgres://postgres@127.0.0.1:9/postgres' },
+    encoding: 'utf8',
+    timeout: 60_000,
+  });
+  const line = (r.stdout ?? '').split('\n').find((l) => l.startsWith('RESULT '));
+  const got = line ? JSON.parse(line.slice(7)) : null;
+  t.equal('dead database: the GUID lookup fails closed (unreadable, degraded)', got && [got.degraded, got.states], [true, ['unreadable']]);
+  t.equal('dead database: the seam shows nothing and says degraded', got?.seam, { playlists: [], degraded: true });
+  t.equal('dead database: the trust rule\'s own GUID lookup fails closed (unreadable)', got?.trust, 'unreadable');
+}
+
+if (!OFF && !BETA) {
+  await wiring();
+  await makerDeletes();
+  await dbDownChild();
+}
+if (WIRING) {
+  console.log(`\n${t.fails ? `${t.fails} of ${t.count} FAILED` : `all ${t.count} passed`}`);
+  await exit(t.fails ? 1 : 0);
+}
+
+// ---- 2. the app ----------------------------------------------------------------------
+
+const APP = localAppUrl('http://localhost:3141');
+await requireApp(APP, `Nothing is serving ${APP}. Start the dev server (see the top of this file).`);
+const ROUTE = `${APP}/api/community-playlists/collect`;
+// A fresh client address per run: the routes count per address.
+const IP = `10.80.${Math.floor(Math.random() * 250)}.${Math.floor(Math.random() * 250) + 1}`;
+
+const signedReq = async (method, sk, body) => {
+  const text = body === undefined ? undefined : JSON.stringify(body);
+  const token = await getToken(ROUTE, method, (e) => finalizeEvent(e, sk), true, body);
+  return fetch(ROUTE, { method, headers: { Authorization: token, 'content-type': 'application/json', 'x-real-ip': IP }, body: text });
+};
+
+if (OFF) {
+  t.equal('off: the route answers 404', (await signedReq('GET', ADMIN_SK)).status, 404);
+  const html = await fetch(`${APP}/admin`, { headers: { 'x-real-ip': IP } }).then((r) => r.text()).catch(() => '');
+  // The menu is server HTML, so its names are in it: the others are, Found playlists is not.
+  t.ok('off: /admin has its other sections and no Found playlists', html.includes('href="/admin/not-in-pi"') && !html.includes('href="/admin/found"'));
+  t.equal('off: /admin/found is a 404', (await fetch(`${APP}/admin/found`, { headers: { 'x-real-ip': IP } })).status, 404);
+  t.equal('off: the public route is a 404', (await fetch(`${APP}/api/collected-playlists`, { headers: { 'x-real-ip': IP } })).status, 404);
+  console.log(`\n${t.fails ? `${t.fails} of ${t.count} FAILED` : `all ${t.count} passed`}`);
+  await exit(t.fails ? 1 : 0);
+}
+
+// The real feeds the stub viewer names (GETs only).
+const pubXml = await fetch('https://raw.githubusercontent.com/ChadFarrow/chadf-musicl-playlists/refs/heads/main/docs/chadf-musicl-publisher.xml', { headers: { 'User-Agent': BRAND.userAgent } }).then((r) => r.text()).catch(() => '');
+const REAL_MUSICL = /<podcast:remoteItem[^>]*\bfeedUrl="([^"]+)"/.exec(pubXml)?.[1];
+if (!REAL_MUSICL) { console.error('no musicL feed in the publisher feed'); await exit(2); }
+// A second real playlist, in the same public repo, that no list of /playlists names.
+const REAL_EXTRA = 'https://raw.githubusercontent.com/ChadFarrow/chadf-musicl-playlists/refs/heads/main/docs/onlyboosts-top-songs-month-playlist.xml';
+/** The entry that lets both in: a path on GitHub counts only with its repository and branch. */
+const REPO_SITE = 'raw.githubusercontent.com/ChadFarrow/chadf-musicl-playlists/refs/heads/main/';
+const REAL_PODCAST = 'https://feeds.podcastindex.org/pc20.xml';
+const LOOP = `https://127.0.0.1:${new URL(APP).port || 80}/feeds/x.xml`;
+const PRIVATE = 'https://10.1.2.3/feed.xml';
+const viewerAsked = [];
+const viewer = createServer((req, res) => {
+  viewerAsked.push(`${req.url} ${req.headers['user-agent']}`);
+  res.setHeader('content-type', 'application/json');
+  if (req.url === '/api/config') return res.end(JSON.stringify({ mspAccount: 'e2e.msp' }));
+  if (req.url.startsWith('/api/podpings?')) {
+    const ts = (m) => new Date(Date.now() - m * 60_000).toISOString();
+    return res.end(JSON.stringify({ podpings: [
+      { ts: ts(1), medium: 'musicL', iris: [REAL_MUSICL, REAL_EXTRA], feed: null },
+      { ts: ts(2), medium: 'musicL', iris: [REAL_PODCAST], feed: null },
+      { ts: ts(3), medium: 'musicL', iris: [LOOP, PRIVATE], feed: null },
+    ] }));
+  }
+  res.statusCode = 404;
+  res.end('{}');
+});
+await new Promise((r) => viewer.listen(VIEWER_PORT, '127.0.0.1', r));
+
+// No earlier word on the real feed: the run starts from "waits for you". One HIDE on a
+// feed no source names: it must stay listed, so it can come off.
+const OLD_FIND = 'https://example.com/e2e/collect/an-old-find.xml';
+const decisionsMod = await import('../lib/community/collect-decisions.ts');
+for (const u of [REAL_MUSICL, REAL_EXTRA]) await decisionsMod.setCollectDecision({ feedUrl: u, source: 'podping', title: null, foundAt: null }, null, ADMIN_PK).catch(() => {});
+for (const s of await decisionsMod.readAllowedSites()) if (s.host === 'raw.githubusercontent.com') await decisionsMod.removeAllowedSite(s);
+await decisionsMod.setCollectDecision({ feedUrl: OLD_FIND, source: 'pointer', title: 'An old find', foundAt: '2026-12-01T00:00:00Z' }, 'no', ADMIN_PK);
+
+// A yes that its maker ended, and nothing names now. Not on beta: there no source runs.
+const DELETED_FIND = 'https://example.com/e2e/collect/deleted-by-its-maker.xml';
+if (!BETA) {
+  const pointer = { address: `30333:${getPublicKey(generateSecretKey())}:gone`, at: 1_000 };
+  await decisionsMod.setCollectDecision({ feedUrl: DELETED_FIND, source: 'pointer', title: 'A playlist its maker deleted', foundAt: '2026-12-02T00:00:00Z', feedGuid: 'e2e-collect-deleted', pointer }, 'yes', ADMIN_PK);
+  await decisionsMod.saveMakerDelete({ feedUrl: DELETED_FIND, pointerAddress: pointer.address, pointerAt: pointer.at, pointerDeletedAt: 2_000 });
+}
+
+const other = generateSecretKey();
+let signer = ADMIN_SK;
+const { page } = await launchChrome({ name: `collect-${process.env.CLAUDE_CODE_SESSION_ID || 'local'}`, args: ['--disable-gpu'] });
+const { send, js } = page;
+await send('Page.enable'); await send('Runtime.enable'); await send('Network.enable');
+await send('Network.setExtraHTTPHeaders', { headers: { 'x-real-ip': IP } });
+await send('Runtime.addBinding', { name: 'bmbSigner' });
+page.on(async (m) => {
+  if (m.method !== 'Runtime.bindingCalled' || m.params.name !== 'bmbSigner') return;
+  const { rid, fn, args } = JSON.parse(m.params.payload);
+  let out, err = null;
+  try {
+    if (fn === 'getPublicKey') out = getPublicKey(signer);
+    else if (fn === 'signEvent') out = finalizeEvent(args[0], signer);
+    else err = `no such method ${fn}`;
+  } catch (e) { err = String(e?.message ?? e); }
+  await js(`window.__bmbResolve(${JSON.stringify(rid)}, ${JSON.stringify({ out, err })})`);
+});
+// Every page WebSocket goes nowhere: this test reads no relay.
+await send('Page.addScriptToEvaluateOnNewDocument', { source: `
+  (() => {
+    const Real = window.WebSocket;
+    function Local(url, protocols) {
+      const u = String(url);
+      const target = /^wss?:\\/\\/(localhost|127\\.0\\.0\\.1)(:\\d+)?\\/_next\\//.test(u) ? u : 'ws://127.0.0.1:9/';
+      return protocols === undefined ? new Real(target) : new Real(target, protocols);
+    }
+    Local.prototype = Real.prototype;
+    Object.assign(Local, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 });
+    window.WebSocket = Local;
+    const waiting = new Map(); let n = 0;
+    window.__bmbResolve = (rid, r) => { const p = waiting.get(rid); waiting.delete(rid); r.err ? p.reject(new Error(r.err)) : p.resolve(r.out); };
+    const call = (fn, ...args) => new Promise((resolve, reject) => {
+      const rid = 'r' + (++n); waiting.set(rid, { resolve, reject });
+      window.bmbSigner(JSON.stringify({ rid, fn, args }));
+    });
+    window.nostr = { getPublicKey: () => call('getPublicKey'), signEvent: (e) => call('signEvent', e) };
+  })();
+` });
+
+const waitFor = async (expr, ms = 60000) => {
+  const end = Date.now() + ms;
+  while (Date.now() < end) { if (await js(`!!(${expr})`)) return true; await wait(250); }
+  return false;
+};
+const shot = async (name, label) => {
+  if (!process.env.SHOTS) return;
+  const { mkdirSync, writeFileSync } = await import('node:fs');
+  mkdirSync(process.env.SHOTS, { recursive: true });
+  const { result } = await send('Page.captureScreenshot', { format: 'png' });
+  writeFileSync(`${process.env.SHOTS}/${name}-${label.startsWith('phone') ? 'phone' : 'desktop'}.png`, Buffer.from(result.data, 'base64'));
+};
+const open = async (sk) => {
+  signer = sk;
+  await send('Page.navigate', { url: `${APP}/` });
+  await wait(1500);
+  await js(`(() => { localStorage.clear();
+    localStorage.setItem('bmb:npub', ${JSON.stringify(nip19.npubEncode(getPublicKey(sk)))});
+    localStorage.setItem('bmb:whats_new', ${JSON.stringify(WHATS_NEW[0].id)}); // else its box covers /playlists
+    localStorage.setItem('bmb:signer', 'nip07'); return 1; })()`);
+  await send('Page.navigate', { url: `${APP}/admin/found` });
+};
+/** One LOAD AGAIN whose answer has `change` applied to the row of `u`: for a state no real feed here is in. */
+const loadWith = async (u, change) => {
+  await js(`(() => { const real = window.fetch; window.fetch = async (input, init) => {
+    const r = await real(input, init);
+    if (!String(input?.url ?? input).includes('/api/community-playlists/collect')) return r;
+    window.fetch = real;
+    const j = await r.json();
+    j.finds = j.finds.map((f) => (f.feedUrl === ${JSON.stringify(u)} ? { ...f, ...${JSON.stringify(change)} } : f));
+    return new Response(JSON.stringify(j), { status: r.status, headers: { 'content-type': 'application/json' } });
+  }; [...document.querySelectorAll('[data-testid="admin-collect"] button')].find((b) => b.textContent.trim() === 'LOAD AGAIN').click(); return 1; })()`);
+};
+const ROW = (u) => `document.querySelector('[data-collect-row="${u}"]')`;
+const press = (u, what) => js(`(() => { const b = ${ROW(u)}?.querySelector('[data-collect-${what}]'); if (!b || b.disabled) return false; b.click(); return true; })()`);
+
+for (const [label, metrics] of [
+  ['desktop 1280', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false }],
+  ['phone 390', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true }],
+]) {
+  await send('Emulation.setDeviceMetricsOverride', metrics);
+  await open(ADMIN_SK);
+  if (label.startsWith('desktop')) {
+    const html = await fetch(`${APP}/admin`, { headers: { 'x-real-ip': IP } }).then((r) => r.text()).catch(() => '');
+    t.ok('on: the server HTML names the Found playlists section', html.includes('href="/admin/found"'));
+  }
+  if (BETA) {
+    const line = (id) => js(`document.querySelector('[data-testid="${id}"]')?.textContent.trim() ?? null`);
+    t.ok(`${label}: beta, every source off: the tab says the search is off`, await waitFor(`document.querySelector('[data-testid="admin-collect-off"]')`, 90000));
+    t.equal(`${label}: the earlier HIDE is the only row`, await js(`[...document.querySelectorAll('[data-collect-row]')].map((r) => r.dataset.collectRow)`), [OLD_FIND]);
+    await decisionsMod.setCollectDecision({ feedUrl: OLD_FIND, source: 'pointer', title: null, foundAt: null }, null, ADMIN_PK);
+    await js(`[...document.querySelectorAll('[data-testid="admin-collect"] button')].find((b) => b.textContent === 'LOAD AGAIN').click()`);
+    t.ok(`${label}: with no saved word the list is empty`, await waitFor(`document.querySelector('[data-testid="admin-collect-off"]') && !document.querySelector('[data-collect-row]')`));
+    t.equal(`${label}: an empty list has no count line`, await line('admin-collect-count'), null);
+    t.ok(`${label}: no sideways scroll`, await js(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`));
+    await shot('found-beta-empty', label);
+    await decisionsMod.setCollectDecision({ feedUrl: OLD_FIND, source: 'pointer', title: 'An old find', foundAt: '2026-12-01T00:00:00Z' }, 'no', ADMIN_PK);
+    await open(other);
+    t.ok(`${label}: a non-admin is told so`, await waitFor(`document.querySelector('[data-testid="admin-collect"]')?.textContent.includes('not an admin')`));
+    continue;
+  }
+  t.ok(`${label}: the Found tab loads its list`, await waitFor(`document.querySelector('[data-testid="admin-collect-count"]')`, 90000));
+  t.equal(`${label}: the real musicL feed waits for you`, await js(`${ROW(REAL_MUSICL)}?.dataset.state ?? null`), 'pending');
+  t.equal(`${label}: the podcast feed and the private addresses are not listed`,
+    await js(`[${JSON.stringify(REAL_PODCAST)}, ${JSON.stringify(LOOP)}, ${JSON.stringify(PRIVATE)}].filter((u) => document.querySelector('[data-collect-row="' + u + '"]')).length`), 0);
+  t.equal(`${label}: a HIDE that no source names stays listed, with SHOW only`,
+    await js(`(() => { const r = ${ROW(OLD_FIND)}; return r ? [r.dataset.state, r.textContent.includes('No source names it now'), !!r.querySelector('[data-collect-show]'), !!r.querySelector('[data-collect-hide]')] : null; })()`),
+    ['declined', true, true, false]);
+  t.equal(`${label}: the count line counts that row apart`, await js(`document.querySelector('[data-testid="admin-collect-count"]')?.textContent.trim()`),
+    '2 playlists found: 0 shown, 2 waiting for you, 0 hidden. 1 hidden feed no source names now. 1 playlist deleted by its maker.');
+  t.equal(`${label}: a playlist its maker deleted says so, with nothing to press`,
+    await js(`(() => { const r = ${ROW(DELETED_FIND)}; return r ? [r.dataset.state, r.textContent.includes('Its maker deleted it'), r.querySelectorAll('button').length] : null; })()`),
+    ['withdrawn', true, 0]);
+  await js(`${ROW(DELETED_FIND)}.scrollIntoView({ block: 'center' })`);
+  await wait(300);
+  await shot('found-deleted', label);
+  await shot('found-pending', label);
+  t.ok(`${label}: no sideways scroll`, await js(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`));
+  const sizes = await js(`[...${ROW(REAL_MUSICL)}.querySelectorAll('button')].map((b) => { const r = b.getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; })`);
+  t.ok(`${label}: SHOW and HIDE are at least 24 x 24 (${JSON.stringify(sizes)})`, sizes.length === 2 && sizes.every(([w, h]) => w >= 24 && h >= 24));
+
+  await loadWith(REAL_EXTRA, { source: 'pointer', sourceApp: 'E2E Pointer App', title: 'A playlist that came back', withdrawn: true });
+  t.ok(`${label}: one that was deleted and announced again says so, and waits with SHOW and HIDE`,
+    await waitFor(`${ROW(REAL_EXTRA)}?.textContent.includes('Its maker deleted it, then announced it again: waits for you') && ${ROW(REAL_EXTRA)}.querySelectorAll('button').length === 2`));
+  await js(`${ROW(REAL_EXTRA)}.scrollIntoView({ block: 'center' })`);
+  await wait(300);
+  await shot('found-back', label);
+  t.ok(`${label}: no sideways scroll with both rows`, await js(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`));
+
+  t.ok(`${label}: SHOW pressed`, await press(REAL_MUSICL, 'show'));
+  t.ok(`${label}: SHOW shows it`, await waitFor(`${ROW(REAL_MUSICL)}?.dataset.state === 'show'`));
+  await shot('found-shown', label);
+  t.ok(`${label}: HIDE pressed`, await press(REAL_MUSICL, 'hide'));
+  t.ok(`${label}: HIDE hides it`, await waitFor(`${ROW(REAL_MUSICL)}?.dataset.state === 'declined'`));
+  t.ok(`${label}: SHOW pressed again`, await press(REAL_MUSICL, 'show'));
+  t.ok(`${label}: SHOW shows it again`, await waitFor(`${ROW(REAL_MUSICL)}?.dataset.state === 'show'`));
+  const after = await (await signedReq('GET', ADMIN_SK)).json();
+  t.equal(`${label}: the route reads the word back`, after.finds?.find((f) => f.feedUrl === REAL_MUSICL)?.state, 'show');
+
+  // ---- the allowed sites ----
+  const sel = (q) => `document.querySelector('[data-testid="admin-sites"] ${q}')`;
+  const type = (text) => js(`(() => { const i = ${sel('[data-site-input]')}; i.focus(); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, ${JSON.stringify(text)}); i.dispatchEvent(new Event('input', { bubbles: true })); return 1; })()`);
+  const tap = (expr) => js(`(() => { const b = ${expr}; if (!b || b.disabled) return false; b.click(); return true; })()`);
+  // The page clips what is too wide, so its scrollWidth does not show a text that runs off.
+  const noTextCut = () => js(`[...document.querySelectorAll('[data-testid="admin-sites"] p')].every((p) => p.scrollWidth <= p.clientWidth)`);
+  const siteRows = () => js(`[...document.querySelectorAll('[data-site-row]')].map((x) => x.dataset.siteRow)`);
+  t.equal(`${label}: no site is allowed yet`, await siteRows(), []);
+  await type('http://example.com'); await tap(sel('[data-site-add]'));
+  t.ok(`${label}: a bad site says why, and nothing is sent`, await waitFor(`document.querySelector('[data-testid="admin-site-problem"]')?.textContent.includes('https')`, 3000));
+  await type('raw.githubusercontent.com'); await tap(sel('[data-site-add]'));
+  t.ok(`${label}: a shared host with no path asks for a path, and saves nothing`, await waitFor(`document.querySelector('[data-testid="admin-site-whole"]')?.textContent.includes('Anybody can publish on raw.githubusercontent.com')`, 3000));
+  t.equal(`${label}: and the list is still empty`, await siteRows(), []);
+  await shot('sites-whole-host', label);
+  t.ok(`${label}: no text of the question runs off`, await noTextCut());
+  t.ok(`${label}: no sideways scroll with that question open`, await js(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`));
+  await type('raw.githubusercontent.com/ChadFarrow/'); await tap(sel('[data-site-add]'));
+  t.ok(`${label}: a GitHub path with no branch says why, and saves nothing`, await waitFor(`document.querySelector('[data-testid="admin-site-problem"]')?.textContent.includes('Name the repository and the branch')`, 3000));
+  t.equal(`${label}: the route refuses it too`, (await signedReq('POST', ADMIN_SK, { addSite: 'raw.githubusercontent.com/ChadFarrow/' })).status, 400);
+  t.equal(`${label}: and the list is still empty after both`, await siteRows(), []);
+  // One saved before that rule: listed, lets in nothing, says so, and comes off.
+  await decisionsMod.addAllowedSite({ host: 'raw.githubusercontent.com', path: '/ChadFarrow' }, ADMIN_PK);
+  await tap(`[...document.querySelectorAll('[data-testid="admin-collect"] button')].find((b) => b.textContent.trim() === 'LOAD AGAIN')`);
+  t.ok(`${label}: an old entry with no branch says that it lets in nothing`, await waitFor(`document.querySelector('[data-site-row="raw.githubusercontent.com/ChadFarrow/"]')?.textContent.includes('It lets in nothing')`));
+  t.equal(`${label}: and its playlist still waits`, await js(`${ROW(REAL_EXTRA)}?.dataset.state`), 'pending');
+  await js(`document.querySelector('[data-testid="admin-sites"]').scrollIntoView({ block: 'center' })`);
+  await wait(300);
+  await shot('sites-old-entry', label);
+  t.ok(`${label}: no text of the reason or the old entry runs off`, await noTextCut());
+  await tap(sel('[data-site-row="raw.githubusercontent.com/ChadFarrow/"] [data-site-remove]'));
+  t.ok(`${label}: REMOVE takes it off`, await waitFor(`!document.querySelector('[data-site-row]')`));
+  await type(REPO_SITE); await tap(sel('[data-site-add]'));
+  t.ok(`${label}: an allowed path is listed`, await waitFor(`document.querySelector('[data-site-row="${REPO_SITE}"]')`));
+  t.ok(`${label}: its other playlist shows with no yes, and the row says why`, await waitFor(`${ROW(REAL_EXTRA)}?.dataset.state === 'show' && ${ROW(REAL_EXTRA)}.textContent.includes('on an allowed site (${REPO_SITE})')`));
+  await shot('sites-allowed', label);
+  const siteSizes = await js(`[...document.querySelectorAll('[data-testid="admin-sites"] button, [data-testid="admin-sites"] input')].map((b) => { const r = b.getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; })`);
+  t.ok(`${label}: the site controls are at least 24 x 24 (${JSON.stringify(siteSizes)})`, siteSizes.every(([w, h]) => w >= 24 && h >= 24));
+
+  // ---- /playlists shows the same collection ----
+  const PUB = `${APP}/api/collected-playlists`;
+  const pub = async () => (await fetch(PUB, { headers: { 'x-real-ip': IP } })).json();
+  const got = await pub();
+  t.equal(`${label}: the public route has both, each from its site`, got.rows?.map((x) => [x.feed.url, x.from]).sort(),
+    [[REAL_MUSICL, 'raw.githubusercontent.com/ChadFarrow'], [REAL_EXTRA, 'raw.githubusercontent.com/ChadFarrow']].sort());
+  await send('Page.navigate', { url: `${APP}/playlists` });
+  t.ok(`${label}: /playlists has a group for the site`, await waitFor(`document.querySelector('[data-playlist-app="found"] h3')?.textContent === 'From raw.githubusercontent.com/ChadFarrow'`));
+  await wait(1000);
+  t.equal(`${label}: with the one playlist that the page does not list already`, await js(`document.querySelector('[data-playlist-app="found"]').textContent.includes('1 playlist')`), true);
+  await wait(500);
+  await js(`document.querySelector('[data-playlist-app="found"]').scrollIntoView({ block: 'center' })`);
+  await wait(800);
+  await shot('playlists-found', label);
+  t.ok(`${label}: /playlists has no sideways scroll`, await js(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`));
+
+  // ---- the whole collection under Playlists ----
+  await send('Page.navigate', { url: `${APP}/admin/playlists` });
+  t.ok(`${label}: /admin/playlists has the found ones beside the rest`, await waitFor(`document.querySelector('[data-admin-part="found"] [data-collect-row="${REAL_EXTRA}"]')`));
+  t.ok(`${label}: the lists from other apps and from Chad load`, await waitFor(`document.querySelector('[data-admin-part="apps"] [data-public-row]') && document.querySelector('[data-admin-part="curated"] [data-public-row]')`));
+  t.ok(`${label}: /admin/playlists has no sideways scroll`, await js(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`));
+  await js(`document.querySelector('[data-admin-part="found"]').scrollIntoView()`);
+  await shot('admin-collection', label);
+  t.ok(`${label}: HIDE works there too`, await press(REAL_EXTRA, 'hide') && await waitFor(`${ROW(REAL_EXTRA)}?.dataset.state === 'declined'`));
+  t.equal(`${label}: and the public route drops it`, (await pub()).rows?.map((x) => x.feed.url), [REAL_MUSICL]);
+  await js(`[...document.querySelectorAll('#admin-menu a')].find((a) => a.getAttribute('href') === '/admin/found').click()`);
+  t.ok(`${label}: the Found section shows the same word, with no second read`, await waitFor(`document.querySelector('[data-testid="admin-collect"] [data-collect-row="${REAL_EXTRA}"]')?.dataset.state === 'declined'`, 5000));
+  t.ok(`${label}: REMOVE takes the site off`, await tap(sel('[data-site-remove]')) && await waitFor(`!document.querySelector('[data-site-row]')`));
+  await signedReq('POST', ADMIN_SK, { feedUrl: REAL_EXTRA, decision: null });
+  t.equal(`${label}: its playlist waits again`, (await (await signedReq('GET', ADMIN_SK)).json()).finds?.find((f) => f.feedUrl === REAL_EXTRA)?.state, 'pending');
+  // Back to no word, for the next width.
+  await signedReq('POST', ADMIN_SK, { feedUrl: REAL_MUSICL, decision: null });
+
+  await open(other);
+  t.ok(`${label}: a non-admin is told so`, await waitFor(`document.querySelector('[data-testid="admin-collect"]')?.textContent.includes('not an admin')`));
+}
+
+if (BETA) {
+  await decisionsMod.setCollectDecision({ feedUrl: OLD_FIND, source: 'pointer', title: null, foundAt: null }, null, ADMIN_PK);
+  t.equal('beta: the route says no source is on', (await (await signedReq('GET', ADMIN_SK)).json()).collecting, false);
+  t.equal('beta: a yes on a feed no source named is a 404', (await signedReq('POST', ADMIN_SK, { feedUrl: REAL_MUSICL, decision: 'yes' })).status, 404);
+  t.equal('beta: the viewer was never asked', viewerAsked, []);
+  await new Promise((r) => viewer.close(r));
+  console.log(`\n${t.fails ? `${t.fails} of ${t.count} FAILED` : `all ${t.count} passed`}`);
+  await exit(t.fails ? 1 : 0);
+}
+
+t.equal('route: the HIDE no source names comes off', (await signedReq('POST', ADMIN_SK, { feedUrl: OLD_FIND, decision: null })).status, 200);
+t.ok('route: then it is no longer listed', !(await (await signedReq('GET', ADMIN_SK)).json()).finds?.some((f) => f.feedUrl === OLD_FIND));
+t.equal('route: a word on a feed not on the list is a 404', (await signedReq('POST', ADMIN_SK, { feedUrl: 'https://example.com/not-found.xml', decision: 'yes' })).status, 404);
+t.equal('route: a yes on a playlist its maker deleted is a 409, and changes nothing',
+  [(await signedReq('POST', ADMIN_SK, { feedUrl: DELETED_FIND, decision: 'yes' })).status, (await (await signedReq('GET', ADMIN_SK)).json()).finds?.find((f) => f.feedUrl === DELETED_FIND)?.state], [409, 'withdrawn']);
+await decisionsMod.setCollectDecision({ feedUrl: DELETED_FIND, source: 'pointer', title: null, foundAt: null }, null, ADMIN_PK);
+t.equal('route: a bad word is a 400', (await signedReq('POST', ADMIN_SK, { feedUrl: REAL_MUSICL, decision: 'maybe' })).status, 400);
+t.equal('route: a whole host needs its own yes (409), a bad site is a 400, and neither is saved',
+  [(await signedReq('POST', ADMIN_SK, { addSite: 'github.io' })).status, (await signedReq('POST', ADMIN_SK, { addSite: '*.example.com' })).status, (await (await signedReq('GET', ADMIN_SK)).json()).sites], [409, 400, []]);
+t.equal('route: a non-admin cannot allow a site', (await signedReq('POST', other, { addSite: 'example.com/a/' })).status, 403);
+t.equal('route: an unsigned word is a 401', (await fetch(ROUTE, { method: 'POST', headers: { 'content-type': 'application/json', 'x-real-ip': IP }, body: '{}' })).status, 401);
+t.equal('route: a non-admin is a 403', (await signedReq('GET', other)).status, 403);
+// The server keeps a run 10 minutes, so a second run in that time asks the viewer
+// nothing; the wiring part pins the User-Agent on every viewer request in any case.
+if (viewerAsked.length) {
+  t.ok('viewer: every request named itself', viewerAsked.every((l) => l.endsWith(BRAND.userAgent)),
+    JSON.stringify(viewerAsked.filter((l) => !l.endsWith(BRAND.userAgent)).slice(0, 5)));
+} else console.log('  (viewer: not asked: the server kept its last run)');
+
+await new Promise((r) => viewer.close(r));
+console.log(`\n${t.fails ? `${t.fails} of ${t.count} FAILED` : `all ${t.count} passed`}`);
+await exit(t.fails ? 1 : 0);
