@@ -330,6 +330,12 @@ The resolved target becomes an ordinary bucket in the streaming ledger, so the p
 
 A Podcasting 2.0 **playlist** is any `*L` medium, and a `musicL` feed is the awkward case: it publishes **no `<item>` elements at all**. Its contents are channel-level `<podcast:remoteItem>` refs — one Podcast Index lookup each, and the live Homegrown Hits list carries 1,217 of them.
 
+**For people who make other apps.** Three public addresses let an app read these playlists and list its own:
+
+- `https://www.boostmebuddy.com/feeds/playlists.opml`: every playlist made on this app, as OPML.
+- `https://www.boostmebuddy.com/feeds/directory.opml`: every playlist `/playlists` shows, one group per source, as OPML (live once #943 merges).
+- [The playlist spec](https://github.com/ChadFarrow/PC20-Nostr/blob/main/pc20-playlists.md): the kind 30333 Nostr event that announces a `musicL` playlist feed. The relay filter is `{"kinds":[30333]}`.
+
 `/api/playlist?url=&offset=&limit=` returns one **page** of resolved tracks. It is deliberately a GET: the answer is public and byte-identical for every viewer, so a shared CDN cache can serve it, unlike the per-user POST batch routes. `/playlists` collects two curated sets — one publisher feed of our own, so a new playlist appears with no deploy, and a separate list of playlists by other authors on other hosts, kept separate so attribution is never implied falsely. `lib/musicl-resolver.ts` is the RSS rescue for remote items Podcast Index hasn't indexed, walking host feed → publisher feed → album feed.
 
 **A container feed is not the parent of the items it lists.** A playlist names tracks in hundreds of *other* feeds, so the container's URL, medium, title and art must never be copied onto a track — that would publish a fact about someone else's song into a shared, undoable event, and pay the curator instead of the artist. The discriminator is the item's own `podcastGuid`.

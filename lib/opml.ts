@@ -269,6 +269,36 @@ export function sortOpmlAnswers<P extends OpmlAnswer>(
 export interface OpmlShow {
   url?: string;
   title?: string;
+  /** The feed's `<podcast:guid>`, when known: written as a `podcast:guid` attribute. */
+  guid?: string;
+}
+
+/** The Podcasting 2.0 namespace. OPML 2.0 lets a file add an attribute only from a declared one. */
+const PODCAST_NS = 'https://podcastindex.org/namespace/1.0';
+
+/**
+ * A feed GUID as a list writes it: lower case (two spellings of one GUID are one GUID,
+ * PC20-Nostr `pc20-playlists.md`), printable ASCII, at most 100 characters. Anything
+ * else is null and the attribute is left out: a reader then knows the feed by its address.
+ */
+export function opmlFeedGuid(guid: string | null | undefined): string | null {
+  const g = (guid ?? '').trim().toLowerCase();
+  return /^[!-~]{1,100}$/.test(g) ? g : null;
+}
+
+/** The head of a file. `docs` and `about` are for a public list; an export has neither. */
+export interface OpmlHead {
+  title: string;
+  created: Date;
+  /** OPML 2.0's `<docs>`: the address that explains the file. */
+  docs?: string;
+  /** One plain sentence or two on what the file is, written as a comment. */
+  about?: string;
+}
+
+/** Text made safe inside an XML comment, which may hold no `--` and may not end in `-`. */
+function xmlComment(s: string): string {
+  return xmlAttr(s).replace(/-(?=-)/g, '- ').replace(/-$/, '- ');
 }
 
 /**
@@ -282,23 +312,29 @@ export interface OpmlShow {
  */
 export function buildOpml(
   shows: readonly OpmlShow[],
-  head: { title: string; created: Date },
+  head: OpmlHead,
 ): { xml: string; written: number } {
   const lines: string[] = [];
   const seen = new Set<string>();
+  // The namespace is declared only in a file that uses it, so a favorites export is unchanged.
+  let named = false;
   for (const show of shows) {
     const url = show.url ? opmlFeedUrl(show.url) : null;
     if (!url || seen.has(url)) continue;
     seen.add(url);
     const title = xmlAttr(show.title?.replace(/\s+/g, ' ').trim() || url);
-    lines.push(`    <outline type="rss" text="${title}" title="${title}" xmlUrl="${xmlAttr(url)}"/>`);
+    const guid = opmlFeedGuid(show.guid);
+    if (guid) named = true;
+    lines.push(`    <outline type="rss" text="${title}" title="${title}" xmlUrl="${xmlAttr(url)}"${guid ? ` podcast:guid="${xmlAttr(guid)}"` : ''}/>`);
   }
   const xml = [
     '<?xml version="1.0" encoding="UTF-8"?>',
-    '<opml version="2.0">',
+    named ? `<opml version="2.0" xmlns:podcast="${PODCAST_NS}">` : '<opml version="2.0">',
     '  <head>',
     `    <title>${xmlAttr(head.title)}</title>`,
     `    <dateCreated>${head.created.toUTCString()}</dateCreated>`,
+    ...(head.docs ? [`    <docs>${xmlAttr(head.docs)}</docs>`] : []),
+    ...(head.about ? [`    <!-- ${xmlComment(head.about)} -->`] : []),
     '  </head>',
     '  <body>',
     ...lines,
@@ -307,6 +343,53 @@ export function buildOpml(
     '',
   ].join('\n');
   return { xml, written: lines.length };
+}
+
+/** The public path of list A: every playlist this site hosts (`app/feeds/playlists.opml`). */
+export const PLAYLISTS_OPML_PATH = '/feeds/playlists.opml';
+
+/**
+ * The OPML files this site publishes, the one to start from FIRST. `check:playlistopml`
+ * holds this list, the routes under `app/feeds/` and `/llms.txt` to one another.
+ */
+export const PUBLIC_OPML_LISTS: readonly { path: string; title: string }[] = [
+  { path: PLAYLISTS_OPML_PATH, title: 'Every playlist made here (OPML)' },
+];
+
+/** Where a person or an agent who opens one of those files reads what it is. */
+export const OPML_DOCS_PATH = '/llms.txt';
+
+/** One playlist of a list: its feed address, its title, and its feed's GUID when known. */
+export interface HostedPlaylistEntry {
+  feedUrl: string;
+  title: string;
+  guid?: string;
+}
+
+/**
+ * List A, `/feeds/playlists.opml`: every published playlist of this site, one
+ * `<outline type="rss">` each, in the order given (the route gives newest first).
+ * The head title is `<site> playlists`; the caller names the site, because this
+ * module may not import the brand.
+ *
+ * It is `buildOpml`, so the escaping, the repeat test and the address allowlist are
+ * the export's own. A playlist with no title keeps its feed address as its name.
+ * Each outline carries its feed's GUID (`podcast:guid`), so Music Index can match an
+ * entry with the feed, and with its Nostr pointer, without reading the feed.
+ */
+export function buildPlaylistsOpml(
+  playlists: readonly HostedPlaylistEntry[],
+  head: { siteName: string; created: Date; docs: string },
+): { xml: string; written: number } {
+  return buildOpml(
+    playlists.map((p) => ({ url: p.feedUrl, title: p.title, guid: p.guid })),
+    {
+      title: `${head.siteName} playlists`,
+      created: head.created,
+      docs: head.docs,
+      about: `Every public music playlist made on ${head.siteName}, newest first. Each outline is one Podcasting 2.0 musicL feed: xmlUrl is its address, podcast:guid its feed GUID. How to use this file: ${head.docs}`,
+    },
+  );
 }
 
 /**

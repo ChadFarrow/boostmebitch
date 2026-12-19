@@ -74,6 +74,7 @@ Moved word for word from `CLAUDE.md` on 2026-11-29, so the files every session l
 | `check:replyspam` | `spamReplyIds`, `mutedWordHit` | spam shown, or real replies folded |
 | `check:newmusic` | `new-music.ts`, `parsePublisherRef` | old albums called new, new ones missed |
 | `check:opml` | `parseOpml`, `planOpmlImport` (what leaves the device) | a paid feed's key sent to Podcast Index |
+| `check:playlistopml` | `buildPlaylistsOpml` and `/feeds/playlists.opml` (list A) — read back by `parseOpml`; a source scan of the route (full read, 301, the CDN tag); the file's `<docs>` and comment; that the routes under `app/feeds/`, `PUBLIC_OPML_LISTS` and `/llms.txt` name the same files | a list that drops the oldest playlists, outlives a delete, or no app can parse |
 | `check:moved` | `moved-feeds.ts` — which hosts are closed, the copy a dead feed follows unasked; which redirect chain is a 301 move and which PI entry may stand in for it (#708) | a copycat feed collects boosts; a 302 or another guid's feed is read as the show |
 | `check:demu` | `isDemuFeed` | Wavlake passes as DeMu |
 | `check:admin` | `lib/admin-sections.ts` — which sections the dashboard has, the old `/admin#<tab>` links, what an admin path is; `<Player>` and `<TabBar>` kept in `app/layout.tsx` | an old link opens the wrong section; a listener page loses its player |

@@ -47,6 +47,12 @@ Community playlists are musicL RSS feeds that listeners make here. Any Podcastin
 - A playlist feed: \`${COMMUNITY_FEED_ORIGIN}/feeds/playlists/<id>.xml\`, where \`<id>\` is a UUID. The cover is the same address with \`.jpg\`.
 - A maker's publisher feed: \`${COMMUNITY_FEED_ORIGIN}/feeds/publishers/<npub>.xml\`, every playlist that one Nostr account published.
 - These addresses on ${COMMUNITY_FEED_ORIGIN} are the only ones. Another host answers \`301\` to them.
+
+### Find every playlist in one request
+
+- [Every playlist made here](${COMMUNITY_FEED_ORIGIN}/feeds/playlists.opml) (OPML 2.0, newest first). Start from this file. It has no key and no paging. A playlist that is made, changed or deleted shows at the next request.
+- Each playlist is one \`<outline type="rss">\`: \`text\` and \`title\` are its name, \`xmlUrl\` is the address of its musicL feed, and \`podcast:guid\` is the feed's \`<podcast:guid>\` in lower case, when it is known. Fetch \`xmlUrl\` to get the tracks, one \`<podcast:remoteItem>\` each.
+- To tell Nostr about a playlist feed of your own app, publish a pointer: one small signed event (kind:30333) that names the feed by its address and GUID and carries no tracks. [The pointer spec](https://github.com/ChadFarrow/PC20-Nostr/blob/main/pc20-playlists.md).
 `
     : '';
 
