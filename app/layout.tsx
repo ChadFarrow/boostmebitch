@@ -35,6 +35,7 @@ const jetbrainsMono = JetBrains_Mono({
 });
 import { ServiceWorkerRegister } from '@/components/sw-register';
 import { UnofficialAppNotice } from '@/components/unofficial-app-notice';
+import { ListenerChrome } from '@/components/listener-chrome';
 import { Player } from '@/components/player';
 import { TabBar } from '@/components/tab-bar';
 import { NewCheckOnOpen } from '@/components/new-check-on-open';
@@ -289,6 +290,8 @@ export default async function RootLayout({ children }: { children: React.ReactNo
             turns that off. Renders nothing outside iOS Home Screen mode. See
             components/top-blur-guard.tsx. */}
         <TopBlurGuard />
+        {/* <ListenerChrome>: not shown on the admin dashboard. */}
+        <ListenerChrome>
         <div aria-hidden className="fixed inset-0 pointer-events-none">
           {/* quality={40}, not the default 75. This is the LCP element on every
               route, and it renders under the `bg-ink/75` overlay directly
@@ -309,6 +312,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
           />
           <div className="absolute inset-0 bg-ink/75" />
         </div>
+        </ListenerChrome>
         <div className="relative z-0">
           {/* Names an Android wrapper that is not ours, when one opened the
               site. A notice and never a gate — see lib/launcher.ts. */}
@@ -320,6 +324,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
               the homepage. The bottom padding clears the dock — tab bar plus
               mini-player — and reads `--dock-b` so it follows the bar's height;
               the 7rem on top is the mini-bar, which has no variable of its own. */}
+          <ListenerChrome>
           <footer className="px-4 pt-10 text-center" style={{ paddingBottom: 'calc(var(--dock-b) + 7rem)' }}>
             {/* `inline-block py-1.5` is a TOUCH TARGET, not spacing — the same
                 repair <CollapsibleHeading> documents. text-[11px] is a 14px
@@ -333,6 +338,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
               Privacy Policy
             </a>
           </footer>
+          </ListenerChrome>
         </div>
         {/* App-global player — mounted in the layout so playback (and the
             fullscreen player overlay) survives route changes, e.g. navigating
@@ -345,7 +351,11 @@ export default async function RootLayout({ children }: { children: React.ReactNo
             comes from an arbitrary third-party feed, so a throw was a
             whole-document "Application error" that took the browse UI with it.
             The fallback is null: losing playback should cost you the player, not
-            the page. */}
+            the page.
+
+            `keep`: on the admin dashboard the player and the tab bar are hidden,
+            never unmounted, or a visit there would stop the music. */}
+        <ListenerChrome keep>
         <ErrorBoundary label="Player">
           <Player />
         </ErrorBoundary>
@@ -354,6 +364,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
             Outside the Player boundary on purpose: losing playback should not
             also lose the way to /favorites. */}
         <TabBar />
+        </ListenerChrome>
         {/* Renders nothing: runs the New checks when the app opens and when it
             comes back, so the New tab's number is current on every route. */}
         <NewCheckOnOpen />

@@ -126,10 +126,11 @@ const signInAs = async (sk) => {
   await js(`(() => { localStorage.clear(); localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify(['ws://127.0.0.1:9/none']))});
     localStorage.setItem('bmb:npub', ${JSON.stringify(npubEncode(getPublicKey(sk)))}); localStorage.setItem('bmb:signer', 'nip07'); return 1; })()`);
 };
-const tabs = () => js(`[...document.querySelectorAll('[role=tab]')].map((b) => b.textContent.trim())`);
+const MENU = `[...document.querySelectorAll('#admin-menu a')]`;
+const tabs = () => js(`${MENU}.map((a) => a.querySelector('span').textContent.trim())`);
 const tabTo = async (label) => {
-  const find = `[...document.querySelectorAll('[role=tab]')].find((b) => b.textContent.trim() === ${JSON.stringify(label)})`;
-  return (await tap(find)) && until(`${find}?.getAttribute('aria-selected') === 'true'`, 5000);
+  const find = `${MENU}.find((a) => a.querySelector('span').textContent.trim() === ${JSON.stringify(label)})`;
+  return (await js(`(() => { const a = ${find}; a?.click(); return !!a; })()`)) && until(`${find}?.getAttribute('aria-current') === 'page'`, 10000);
 };
 const row = (id) => `document.querySelector('[data-admin-clip="${id}"]')`;
 const rowBtn = (id, word) => `[...(${row(id)}?.querySelectorAll('button') ?? [])].find((b) => b.textContent.trim() === ${JSON.stringify(word)})`;
@@ -144,7 +145,7 @@ if (OFF) {
   console.log(`\nswitch OFF against ${APP}`);
   await signInAs(ADMIN_SK);
   await send('Page.navigate', { url: `${APP}/admin#clips` });
-  await until(`document.querySelectorAll('[role=tab]').length > 0`, 20000);
+  await until(`document.querySelectorAll('#admin-menu a').length > 0`, 20000);
   await t.ok('/admin has no Clips tab with the switch off', !(await tabs()).includes('Clips'), JSON.stringify(await tabs()));
   await exit(t.fails ? 1 : 0);
 }
@@ -171,8 +172,8 @@ await signInAs(ADMIN_SK);
 await send('Page.navigate', { url: `${APP}/admin#clips` });
 await t.ok('the admin sees the clip rows', await until(`document.querySelectorAll('[data-admin-clip]').length >= 4`, 30000));
 const tl = await tabs();
-t.equal('the Clips tab comes right after Playlists', tl.slice(0, 2), ['Playlists', 'Clips']);
-await t.ok('the URL hash opened the Clips tab', await js(`[...document.querySelectorAll('[role=tab]')].find((b) => b.textContent.trim() === 'Clips')?.getAttribute('aria-selected') === 'true'`));
+t.equal('Clips is the last section of the menu', tl.at(-1), 'Clips');
+await t.ok('the URL hash opened the Clips tab', await js(`document.querySelector('#admin-menu a[aria-current=page]')?.getAttribute('href') === '/admin/clips'`));
 const order = await js(`[...document.querySelectorAll('[data-admin-clip]')].map((e) => e.getAttribute('data-admin-clip'))`);
 await t.ok('newest first (C1, B1, A2, A1)', [c1, b1, a2, a1].every((id, i, l) => i === 0 || order.indexOf(l[i - 1]) < order.indexOf(id)), order.join(','));
 const a2Text = await js(`${row(a2)}.innerText`);

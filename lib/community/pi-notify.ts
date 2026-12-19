@@ -67,6 +67,9 @@ function piBase(): string | null {
   });
 }
 
+/** Whether this deploy tells Podcast Index at all (the dashboard's switch list). */
+export const piNotifyOn = (): boolean => piBase() !== null;
+
 /** PI's `{ status, description, feed }`, or null when the body is not that. */
 async function piAnswer(r: Response, cap = 16 * 1024): Promise<Record<string, unknown> | null> {
   const body = await readCappedJson(r, cap).catch(() => null);
