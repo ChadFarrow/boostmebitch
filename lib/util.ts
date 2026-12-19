@@ -4084,9 +4084,21 @@ export function retryableLegs(results: readonly (BoostResult | undefined)[]): nu
  * it around: those could make "was not paid" read as something else.
  */
 function payeeLineName(r: ValueRecipient): string {
-  const name = (r.name ?? '').replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').replace(/\s+/g, ' ').trim();
-  if (!name) return recipientAddress(r);
+  const clean = (s: string) => s.replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').replace(/\s+/g, ' ').trim();
+  const name = clean(r.name ?? '') || clean(recipientAddress(r));
   return name.length > 40 ? `${name.slice(0, 39).trimEnd()}…` : name;
+}
+
+/**
+ * May this leg have paid although nothing says so? `?` is the state for it, and
+ * it is narrow on purpose (invariant 11: one error class, on NWC). A TIMEOUT that
+ * arrives as a plain failure proves as little: the relay took the request and sent
+ * no OK in time, or Spark or an extension gave up waiting. The reason under the
+ * list already says "Check your wallet before you boost again", so the line above
+ * it may not say "not paid". Words only: a retry asks `retryableLegs`.
+ */
+function mayHavePaid(r: BoostResult): boolean {
+  return !r.ok && !r.stopped && (!!r.indeterminate || explainPaymentError(r.error).code === 'timeout');
 }
 
 /** What a boost whose sats did not all arrive says about itself: `boostOutcome`. */
@@ -4099,7 +4111,7 @@ export interface BoostOutcome {
   unpaid: string[];
   /** Paid on one leg and not on another: the show's share, once per track. */
   partly: string[];
-  /** The wallet never answered about them, so nobody may say "not paid". */
+  /** No answer came in time (`mayHavePaid`), so nobody may say "not paid". */
   unconfirmed: string[];
 }
 
@@ -4111,8 +4123,8 @@ export interface BoostOutcome {
  * not give a whole sat (`payableLeg`) is in no leg, and a boost whose legs are
  * all ✓ has nothing to report.
  *
- * Three lists, because three things are true. A `?` leg may have paid
- * (invariant 11), so its name never goes under "not paid", even when another
+ * Three lists, because three things are true. A leg with no answer may have paid
+ * (`mayHavePaid`), so its name never goes under "not paid", even when another
  * leg of the same name failed. And one name can be paid and not paid in one
  * boost: BOOST ALL pays the show once per track.
  */
@@ -4127,7 +4139,7 @@ export function boostOutcome(results: readonly BoostResult[], totalSats: number)
       e.ok = true;
       paidSats += r.sats;
     } else {
-      if (r.indeterminate) e.unknown = true;
+      if (mayHavePaid(r)) e.unknown = true;
       else e.bad = true;
       e.sats += r.sats;
     }
@@ -4168,6 +4180,16 @@ export function boostOutcomeText(o: BoostOutcome): string {
     o.partly.length && `${nameList(o.partly)} ${be(o.partly, 'was', 'were')} paid only in part.`,
     o.unconfirmed.length && `${nameList(o.unconfirmed)} ${be(o.unconfirmed, 'is', 'are')} unconfirmed: look below before you boost again.`,
   ].filter(Boolean).join(' ');
+}
+
+/**
+ * Does the boost window close by itself? Only when something was paid and nobody
+ * was missed (`boostOutcome` is null). `stayOpen`: the person is looking at the
+ * answer about one leg. It was "any leg paid, and none to retry or to ask about",
+ * which closed over every leg that had failed for good.
+ */
+export function boostClosesItself(anyPaid: boolean, outcome: BoostOutcome | null, stayOpen = false): boolean {
+  return anyPaid && !outcome && !stayOpen;
 }
 
 /**

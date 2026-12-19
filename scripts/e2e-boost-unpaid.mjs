@@ -20,7 +20,8 @@
 //   4. One unanswered leg: the line never says "not paid" about it. The wallet then
 //      says it paid: the line goes, and the confetti that was held back comes.
 //      SLOW: the SDK waits 60 s for a reply.
-//   5. Everyone failed: "0 of 420 sats paid", the window stays.
+//   5. Everyone failed: "0 of 420 sats paid", the window stays. A payment that
+//      "timed out" may have gone through: unconfirmed, never "not paid".
 //   6. A wallet whose get_info lists no pay_keysend: before the press one line says
 //      what it can pay and whom it cannot, SEND still works, and the ✗ has a
 //      reason. A stored "no" is asked about again: once the wallet lists
@@ -243,8 +244,9 @@ const ALL_METHODS = ['get_info', 'get_balance', 'pay_keysend', 'pay_invoice', 'l
 const WALLET_ERROR = {
   fail: { code: 'PAYMENT_FAILED', message: 'could not complete the payment' },
   none: { code: 'NOT_IMPLEMENTED', message: 'unknown method' },
+  late: { code: 'OTHER', message: 'payment timed out' },
 };
-/** `keysend[pubkey]` is 'fail', 'none' or 'silent'; a key not named is paid. */
+/** `keysend[pubkey]` is 'fail', 'none', 'late' or 'silent'; a key not named is paid. */
 async function stubWallet({ methods = ALL_METHODS, keysend = {}, lookup = null } = {}) {
   const relay = createRelay({ port: 0, log: null });
   const port = await relay.ready;
@@ -297,10 +299,12 @@ async function view(width) {
   if (width >= 1000) return send('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: 1, mobile: false });
   return send('Emulation.setDeviceMetricsOverride', { width, height: 844, deviceScaleFactor: 3, mobile: true });
 }
-async function shot(name) {
+/** `end`: with the sheet scrolled to its end, at each width. */
+async function shot(name, end = false) {
   if (!SHOTS) return;
   for (const [suffix, width] of [['phone', 390], ['desktop', 1280]]) {
     await view(width);
+    if (end) await js(`(() => { const c = ${DIALOG}; c.scrollTop = c.scrollHeight; return 1; })()`);
     await wait(400);
     const r = await send('Page.captureScreenshot', { format: 'png' });
     writeFileSync(join(SHOTS, `${name}-${suffix}.png`), Buffer.from(r.result.data, 'base64'));
@@ -397,6 +401,7 @@ if (section(2, 'two legs failed for good, 20 of 420 sats paid')) {
   t.ok('the window stays open', await stays(), 'it closed itself');
   t.equal('the line says the sats and the names', await line(), '20 of 420 sats paid. CityBeach and DV were not paid.');
   t.ok('the reason is still there', /2 failed — why/.test(await sheet()) && /The payment did not go through\./.test(await sheet()), await sheet());
+  t.equal('...and what a new boost would do', await text('[data-pays-again]'), 'A new boost pays everyone again, also the ones who were paid.');
   t.ok('no RETRY: a wallet that said PAYMENT_FAILED proves nothing', !(await js(`!!${button(/^retry/i)}`)));
   t.equal('no confetti and no chime over 20 of 420 sats', await party(), [0, 0]);
   t.ok('the amount is locked: the line and the rows are about what was sent', await js(`${FIELD}.disabled`));
@@ -411,8 +416,7 @@ if (section(2, 'two legs failed for good, 20 of 420 sats paid')) {
     t.ok(`${width} px, sheet at its start: the line is in view, clear of the ×`, top?.inView && !top.onX, JSON.stringify(top));
   }
   await shot('boost-failed');
-  await js(`(() => { const c = ${DIALOG}; c.scrollTop = c.scrollHeight; return 1; })()`);
-  await shot('boost-failed-scrolled');
+  await shot('boost-failed-scrolled', true);
   await js(`(${button(/^close$/i)}).click()`);
   t.ok('CLOSE closes it', await closed());
   w.close();
@@ -426,6 +430,7 @@ if (section(3, 'one retryable leg')) {
   t.ok('the window stays open', await stays());
   t.equal('the line names the one', await line(), '400 of 420 sats paid. App fee was not paid.');
   t.equal('confetti and one chime: most of it was paid', await party().then(([c, p]) => [c > 0, p]), [true, 1]);
+  t.equal('no word about a new boost: RETRY pays only the one', await text('[data-pays-again]'), '');
   t.ok('RETRY offers that leg', await js(`!!${button(/^retry 1 unsent$/i)}`), await sheet());
   await shot('boost-retryable');
   lnurlRefuses = false;
@@ -480,7 +485,16 @@ if (section(5, 'everyone failed')) {
   t.ok('the window stays open', await stays());
   t.equal('the line', await line(), '0 of 420 sats paid. CityBeach · DV · App fee were not paid.');
   t.equal('no confetti and no chime', await party(), [0, 0]);
+  t.equal('nobody was paid, so a new boost pays nobody twice', await text('[data-pays-again]'), '');
   lnurlRefuses = false;
+
+  w.keysend = { [P.city]: 'late', [P.dv]: 'fail' };
+  await open(w);
+  await boost();
+  t.equal('a payment that timed out may have gone through', await line(),
+    '20 of 420 sats confirmed as paid. DV was not paid. CityBeach is unconfirmed: look below before you boost again.');
+  t.ok('...and below it says to check the wallet', /did not respond in time\.\s*Check your wallet before you boost again\./.test(await sheet()), await sheet());
+  t.ok('...with no RETRY', !(await js(`!!${button(/^retry/i)}`)));
   w.close();
 }
 
@@ -548,7 +562,9 @@ if (section(8, 'BOOST ALL')) {
   t.ok('the count is of tracks paid in full', /2 of 3 tracks paid in full\./.test(await sheet()), await sheet());
   t.ok('the reason is on the sheet', /The payment did not go through\./.test(await sheet()));
   t.equal('confetti and one chime: most of it was paid', await party().then(([c, p]) => [c > 0, p]), [true, 1]);
+  t.equal('it says what another BOOST ALL would do', await text('[data-pays-again]'), 'Another BOOST ALL pays every track again. Boost the tracks with ✗ one by one instead.');
   await shot('boostall-part');
+  await shot('boostall-part-scrolled', true);
 
   w.keysend = Object.fromEntries(P.artists.map((a) => [a, 'fail']));
   await open(w, { all: true, sats: 100 });
@@ -579,6 +595,7 @@ if (section(9, 'BOOST ALL with a leg the wallet never answers (60 s)')) {
   const row = String(await js(`[...${DIALOG}.querySelectorAll('li')].find((li) => li.querySelector('[data-track-outcome]'))?.innerText ?? ''`)).replace(/\s+/g, ' ');
   t.ok('the track shows ?, with the sats that are known', /Song 2/.test(row) && /10 of 100 sats confirmed as paid/.test(row) && /\?/.test(row) && !/✗/.test(row), row);
   t.ok('below, it says what to do, and names the artist', /1 unconfirmed — your wallet didn.t answer in time\. These may already have been paid; check your wallet before boosting again\.\s*· Artist 2 \(90 sat\)/.test(await sheet()), await sheet());
+  t.equal('it does not tell anyone to boost the ? track', await text('[data-pays-again]'), 'Another BOOST ALL pays every track again.');
   t.ok('nothing says "not paid"', !/not paid/i.test(await sheet()));
   w.close();
 }

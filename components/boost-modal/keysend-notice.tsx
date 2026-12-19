@@ -44,7 +44,7 @@ export function KeysendNotice({
 
   if (!rail || !gap || keysendCapability(rail) !== 'no') return null;
   return (
-    <p className="text-xs text-bolt/80 leading-snug break-words" data-keysend-notice>
+    <p className="text-xs text-bolt leading-snug break-words" data-keysend-notice>
       {noKeysendText(gap, totalSats)}
     </p>
   );

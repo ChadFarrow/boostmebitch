@@ -10,7 +10,7 @@ import { publishBoostNote, publishBoostNoteViaSite, resolvePublishRelays, record
 import { storage } from '@/lib/storage';
 import { useSharePicker } from './use-share-picker';
 import { useWalletFirst } from './use-wallet-first';
-import { boostagramFeedUrl, boostCelebrates, boostFeedId, boostOutcome, getErrorMessage, railAfterWalletChange, hasValueRecipients, itemFeedGuid, payableLeg, payableValue, playlistBoostContext, playsAsTracks, redirectLegs, retryableLegs, storedBoostLegs, randomId, trackSharePct, unreachableWalletRelay, type PayableLeg } from '@/lib/util';
+import { boostagramFeedUrl, boostCelebrates, boostClosesItself, boostFeedId, boostOutcome, getErrorMessage, railAfterWalletChange, hasValueRecipients, itemFeedGuid, payableLeg, payableValue, playlistBoostContext, playsAsTracks, redirectLegs, retryableLegs, storedBoostLegs, randomId, trackSharePct, unreachableWalletRelay, type PayableLeg } from '@/lib/util';
 import { BRAND, noteBrandFor, resolveSenderName, type Brand } from '@/lib/brand';
 import { COMMUNITY_FEED_ORIGIN, COMMUNITY_FEED_PATH } from '@/lib/curated-playlists';
 import { fireConfetti, playBoostSound, primeBoostSound } from '@/lib/format';
@@ -1239,7 +1239,7 @@ export function BoostModal(props: Props) {
     // A `?` leg keeps it open for one more reason: the wallet's answer about
     // that payment appears here, with RETRY when the wallet says it failed.
     // `stayOpen` is a check or a resend — the user is looking at it.
-    const closes = anyPaid && !sentOutcome(sent, collected, hostCollected) && !opts.stayOpen;
+    const closes = boostClosesItself(anyPaid, sentOutcome(sent, collected, hostCollected), opts.stayOpen);
     const paidSats = [...collected, ...hostCollected].reduce((sum, r) => sum + (r?.ok ? r.sats : 0), 0);
 
     // Celebrate ONCE, after every leg of every block has settled — not inside
@@ -1606,6 +1606,13 @@ export function BoostModal(props: Props) {
               />
             }
           />
+          {/* With no RETRY the next thing a person does is boost again, and that
+              is a whole new boost. */}
+          {outcome && outcome.paidSats > 0 && retryCount === 0 && (
+            <p className="text-xs text-muted leading-snug" data-pays-again>
+              A new boost pays everyone again, also the ones who were paid.
+            </p>
+          )}
           {/* The page stops in the background, and a wallet's answer that comes
               while it is stopped is lost (a kind:23195 is not kept by relays).
               The legs are asked about again on return, but say it first. */}

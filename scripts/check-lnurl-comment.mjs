@@ -36,6 +36,7 @@
 
 import {
   boostCelebrates,
+  boostClosesItself,
   boostOutcome,
   boostOutcomeSats,
   boostOutcomeText,
@@ -878,6 +879,14 @@ console.log('\nboostOutcome');
     '20 of 420 sats confirmed as paid. DV was not paid. CityBeach is unconfirmed: look below before you boost again.');
   check('...nor when another leg of the same name failed', text([failed(A, 5, { indeterminate: true }), failed(A, 5), paid(C, 90)], 100),
     '90 of 100 sats confirmed as paid. CityBeach is unconfirmed: look below before you boost again.');
+  // A timeout that comes as a plain failure (a publish with no OK; Spark and
+  // WebLN have no `?`) proves as little as no answer. A verdict does.
+  for (const error of ['publish timeout: abc123', 'publish timed out', 'Payment timed out', 'keysend: UNAUTHORIZED; LNURL retry: publish timeout: abc123']) {
+    check(`"${error}" is not called "not paid"`, text([paid(A, 400), failed(C, 20, { error })], 420),
+      '400 of 420 sats confirmed as paid. Sovereign Feeds is unconfirmed: look below before you boost again.');
+    check('...and is still not retryable', retryableLegs([failed(C, 20, { error })]), []);
+  }
+  check('a cancelled leg never went out, whatever its text says', boostOutcome([{ ...stoppedLeg(C, 20), error: 'timed out' }], 20).unpaid, ['Sovereign Feeds']);
   check('paid on one track and not on another', text([paid(A, 100), paid(B, 5), paid(A, 100), failed(B, 5)], 210),
     '205 of 210 sats paid. DV was paid only in part.');
   check('biggest first, and commas in a name do not read as more names',
@@ -889,6 +898,8 @@ console.log('\nboostOutcome');
     '0 of 15 sats paid. 031ce2f1…00000000 and x@example.com were not paid.');
   check('a name is one short line, and cannot turn our words around',
     text([failed(who('\u202eA\n\nB' + 'x'.repeat(90)), 10)], 10), `0 of 10 sats paid. A B${'x'.repeat(36)}… was not paid.`);
+  check('...an address in its place neither', text([failed({ ...who('', '\u202ea\n@' + 'x'.repeat(90), 'lnaddress') }, 10)], 10),
+    `0 of 10 sats paid. a @${'x'.repeat(36)}… was not paid.`);
   check('the sats alone, for a track row', boostOutcomeSats(boostOutcome([paid(A, 5), failed(B, 95)], 100)), '5 of 100 sats paid');
 
   // `naive()`: everyone who is not ok was not paid. It calls the unanswered
@@ -896,6 +907,17 @@ console.log('\nboostOutcome');
   const naive = (rs) => rs.filter((r) => !r.ok).map((r) => r.recipient.name);
   const asked = [failed(A, 360, { indeterminate: true }), paid(C, 60)];
   check('(naive) calls an unanswered payee unpaid', naive(asked).includes('CityBeach') && boostOutcome(asked, 420).unpaid.length === 0, true);
+
+  console.log('\nboostClosesItself');
+  const reported = boostOutcome([failed(A, 360), failed(B, 40), paid(C, 20)], 420);
+  const slow = boostOutcome([paid(A, 400), failed(C, 20, { indeterminate: true })], 420);
+  check('everyone paid: it closes', boostClosesItself(true, boostOutcome([paid(A, 400), paid(C, 20)], 420)), true);
+  check('a failed, an unanswered, a cancelled leg: it stays', [reported, slow, boostOutcome([paid(A, 400), stoppedLeg(C, 20)], 420)].map((o) => boostClosesItself(true, o)), [false, false, false]);
+  check('nothing paid, or the person is looking at one leg: it stays', [boostClosesItself(false, null), boostClosesItself(true, null, true)], [false, false]);
+  // `naive()`: the rule before. Nothing to retry and nothing to ask about, so it
+  // closed over the 400 sats of the report.
+  const before = (rs) => rs.some((r) => r.ok) && !retryableLegs(rs).length && !rs.some((r) => r.indeterminate);
+  check('(naive) closes over the reported boost', before([failed(A, 360), failed(B, 40), paid(C, 20)]) && !boostClosesItself(true, reported), true);
 
   console.log('\nboostCelebrates');
   check('all of it, most of it, half of it', [boostCelebrates(420, 420), boostCelebrates(380, 420), boostCelebrates(210, 420)], [true, true, true]);
