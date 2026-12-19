@@ -269,6 +269,36 @@ export function sortOpmlAnswers<P extends OpmlAnswer>(
 export interface OpmlShow {
   url?: string;
   title?: string;
+  /** The feed's `<podcast:guid>`, when known: written as a `podcast:guid` attribute. */
+  guid?: string;
+}
+
+/** The Podcasting 2.0 namespace. OPML 2.0 lets a file add an attribute only from a declared one. */
+const PODCAST_NS = 'https://podcastindex.org/namespace/1.0';
+
+/**
+ * A feed GUID as a list writes it: lower case (two spellings of one GUID are one GUID,
+ * PC20-Nostr `pc20-playlists.md`), printable ASCII, at most 100 characters. Anything
+ * else is null and the attribute is left out: a reader then knows the feed by its address.
+ */
+export function opmlFeedGuid(guid: string | null | undefined): string | null {
+  const g = (guid ?? '').trim().toLowerCase();
+  return /^[!-~]{1,100}$/.test(g) ? g : null;
+}
+
+/** The head of a file. `docs` and `about` are for a public list; an export has neither. */
+export interface OpmlHead {
+  title: string;
+  created: Date;
+  /** OPML 2.0's `<docs>`: the address that explains the file. */
+  docs?: string;
+  /** One plain sentence or two on what the file is, written as a comment. */
+  about?: string;
+}
+
+/** Text made safe inside an XML comment, which may hold no `--` and may not end in `-`. */
+function xmlComment(s: string): string {
+  return xmlAttr(s).replace(/-(?=-)/g, '- ').replace(/-$/, '- ');
 }
 
 /**
@@ -282,31 +312,205 @@ export interface OpmlShow {
  */
 export function buildOpml(
   shows: readonly OpmlShow[],
-  head: { title: string; created: Date },
+  head: OpmlHead,
 ): { xml: string; written: number } {
-  const lines: string[] = [];
   const seen = new Set<string>();
-  for (const show of shows) {
-    const url = show.url ? opmlFeedUrl(show.url) : null;
-    if (!url || seen.has(url)) continue;
-    seen.add(url);
-    const title = xmlAttr(show.title?.replace(/\s+/g, ' ').trim() || url);
-    lines.push(`    <outline type="rss" text="${title}" title="${title}" xmlUrl="${xmlAttr(url)}"/>`);
-  }
-  const xml = [
+  const lines = shows.map((show) => feedOutline(show, '    ', seen)).filter((l): l is string => l !== null);
+  return { xml: opmlDocument(head, lines), written: lines.length };
+}
+
+/**
+ * One `<outline type="rss">` line, or null for an entry with no usable address or one
+ * already in `seen` (which it then records). The one place an outline is written, so the
+ * flat export and the grouped directory escape alike.
+ */
+function feedOutline(show: OpmlShow, indent: string, seen: Set<string>): string | null {
+  const url = show.url ? opmlFeedUrl(show.url) : null;
+  if (!url || seen.has(url)) return null;
+  seen.add(url);
+  const title = xmlAttr(show.title?.replace(/\s+/g, ' ').trim() || url);
+  const guid = opmlFeedGuid(show.guid);
+  return `${indent}<outline type="rss" text="${title}" title="${title}" xmlUrl="${xmlAttr(url)}"${guid ? `${GUID_ATTR}${xmlAttr(guid)}"` : ''}/>`;
+}
+
+/** The GUID attribute's opening. Every `"` in a value is escaped, so only `feedOutline` can write it. */
+const GUID_ATTR = ' podcast:guid="';
+
+function opmlDocument(head: OpmlHead, body: readonly string[]): string {
+  // The namespace is declared only in a file that uses it, so a favorites export is unchanged.
+  const named = body.some((l) => l.includes(GUID_ATTR));
+  return [
     '<?xml version="1.0" encoding="UTF-8"?>',
-    '<opml version="2.0">',
+    named ? `<opml version="2.0" xmlns:podcast="${PODCAST_NS}">` : '<opml version="2.0">',
     '  <head>',
     `    <title>${xmlAttr(head.title)}</title>`,
     `    <dateCreated>${head.created.toUTCString()}</dateCreated>`,
+    ...(head.docs ? [`    <docs>${xmlAttr(head.docs)}</docs>`] : []),
+    ...(head.about ? [`    <!-- ${xmlComment(head.about)} -->`] : []),
     '  </head>',
     '  <body>',
-    ...lines,
+    ...body,
     '  </body>',
     '</opml>',
     '',
   ].join('\n');
-  return { xml, written: lines.length };
+}
+
+/** The public path of list A: every playlist this site hosts (`app/feeds/playlists.opml`). */
+export const PLAYLISTS_OPML_PATH = '/feeds/playlists.opml';
+
+/** The public path of list B: every playlist `/playlists` shows (`app/feeds/directory.opml`). */
+export const DIRECTORY_OPML_PATH = '/feeds/directory.opml';
+
+/**
+ * The OPML files this site publishes, the one to start from FIRST. `check:playlistopml`
+ * holds this list, the routes under `app/feeds/` and `/llms.txt` to one another.
+ */
+export const PUBLIC_OPML_LISTS: readonly { path: string; title: string }[] = [
+  { path: DIRECTORY_OPML_PATH, title: 'Every playlist on this page (OPML)' },
+  { path: PLAYLISTS_OPML_PATH, title: 'Every playlist made here (OPML)' },
+];
+
+/** Where a person or an agent who opens one of those files reads what it is. */
+export const OPML_DOCS_PATH = '/llms.txt';
+
+/** One playlist of a list: its feed address, its title, and its feed's GUID when known. */
+export interface HostedPlaylistEntry {
+  feedUrl: string;
+  title: string;
+  guid?: string;
+}
+
+/**
+ * List A, `/feeds/playlists.opml`: every published playlist of this site, one
+ * `<outline type="rss">` each, in the order given (the route gives newest first).
+ * The head title is `<site> playlists`; the caller names the site, because this
+ * module may not import the brand.
+ *
+ * It is `buildOpml`, so the escaping, the repeat test and the address allowlist are
+ * the export's own. A playlist with no title keeps its feed address as its name.
+ * Each outline carries its feed's GUID (`podcast:guid`), so Music Index can match an
+ * entry with the feed, and with its Nostr pointer, without reading the feed.
+ */
+export function buildPlaylistsOpml(
+  playlists: readonly HostedPlaylistEntry[],
+  head: { siteName: string; created: Date; docs: string },
+): { xml: string; written: number } {
+  return buildOpml(
+    playlists.map((p) => ({ url: p.feedUrl, title: p.title, guid: p.guid })),
+    {
+      title: `${head.siteName} playlists`,
+      created: head.created,
+      docs: head.docs,
+      about: `Every public music playlist made on ${head.siteName}, newest first. Each outline is one Podcasting 2.0 musicL feed: xmlUrl is its address, podcast:guid its feed GUID. How to use this file: ${head.docs}`,
+    },
+  );
+}
+
+/**
+ * The group of ChadF's publisher feed in list B. Named for what it holds, never for its
+ * curator, as `/playlists` names it (#913). Each playlist of the feed is its own entry
+ * under it, never the publisher feed itself (Chad, 2026-12-16).
+ */
+export const CURATED_GROUP_TITLE = 'Curated music playlists';
+
+/** The group of an app's playlists: `Made on <app>`, as `/playlists` heads it. */
+export function madeOnGroupTitle(app: string): string {
+  return `Made on ${app}`;
+}
+
+/** One group of list B: a source, and its playlists in order. */
+export interface DirectoryGroup {
+  title: string;
+  entries: readonly HostedPlaylistEntry[];
+}
+
+/**
+ * One read of a feed's head: its status (and channel title on a 200); `refused` when the
+ * address can never be read from here (`safeFetch` refused it: a private host, a name
+ * that does not exist, a non-http scheme, a redirect loop); null when the read failed and
+ * may pass (a DNS server that did not answer is one of these).
+ */
+export type FeedHeadRead = { status: number; title?: string; guid?: string } | { refused: true } | null;
+
+/**
+ * The longest channel title list B writes, in characters. The store caps its own titles
+ * at 120; an outside feed names itself, so one feed with a megabyte title must not push
+ * the file past Vercel's 4.5 MB response limit.
+ */
+export const DIRECTORY_TITLE_MAX = 200;
+
+/**
+ * Did a name lookup fail in a way that may pass? `cause` is the DNS error `safeFetch` keeps
+ * on its "unresolvable host" refusal. ENOTFOUND and ENODATA are answers: there is no such
+ * name. Any other code (EAI_AGAIN, ETIMEOUT, ESERVFAIL) is a DNS server that did not answer.
+ */
+export function dnsMayPass(cause: unknown): boolean {
+  const code = typeof cause === 'object' && cause !== null && 'code' in cause ? (cause as { code: unknown }).code : undefined;
+  return typeof code === 'string' && code !== 'ENOTFOUND' && code !== 'ENODATA';
+}
+
+/** Statuses that say "ask again later", never something about the feed. */
+const COULD_NOT_ASK = new Set([408, 429]);
+
+/**
+ * What list B does with one curated feed, given its read:
+ *
+ * - **410: the entry drops out** (Chad, 2026-12-16: "A feed that answers 410 drops
+ *   out"). A 410 is the owner saying the feed is gone for good.
+ * - **200: listed, under its channel title** (its address when it has none).
+ * - **Anything else is kept, under its address.** Only a 410 is an answer about the
+ *   feed. A timeout, a 5xx, a 408 or a 429 is an answer about this one read, so the
+ *   entry stays and `degraded` is true: the caller must not keep that file for long,
+ *   or one bad minute of a host becomes a day without its title. Another 4xx (a 404)
+ *   and a `refused` address keep the entry and are not degraded: asking again soon
+ *   will not change them, and a degraded file is rebuilt every minute.
+ * - A title is cut at `DIRECTORY_TITLE_MAX` characters.
+ * - A 200 also gives the channel's GUID, written as `podcast:guid` (`opmlFeedGuid`).
+ */
+export function directoryEntry(url: string, read: FeedHeadRead): { entry: HostedPlaylistEntry | null; degraded: boolean } {
+  if (read && 'refused' in read) return { entry: { feedUrl: url, title: url }, degraded: false };
+  if (read && read.status === 410) return { entry: null, degraded: false };
+  if (read && read.status === 200) {
+    const title = Array.from(read.title?.replace(/\s+/g, ' ').trim() ?? '').slice(0, DIRECTORY_TITLE_MAX).join('').trim();
+    return { entry: { feedUrl: url, title: title || url, ...(read.guid ? { guid: read.guid } : {}) }, degraded: false };
+  }
+  const transient = !read || read.status >= 500 || COULD_NOT_ASK.has(read.status);
+  return { entry: { feedUrl: url, title: url }, degraded: transient };
+}
+
+/**
+ * List B, `/feeds/directory.opml`: one folder outline per source, in the order given,
+ * each holding its playlists as `<outline type="rss">`. Every group is written, also an
+ * empty one, so a reader sees every source this site lists. A feed address appears once
+ * in the whole file: a repeat in a later group is left out.
+ */
+export function buildDirectoryOpml(
+  groups: readonly DirectoryGroup[],
+  head: { siteName: string; created: Date; docs: string },
+): { xml: string; written: number } {
+  const seen = new Set<string>();
+  const body: string[] = [];
+  let written = 0;
+  for (const g of groups) {
+    const lines = g.entries
+      .map((e) => feedOutline({ url: e.feedUrl, title: e.title, guid: e.guid }, '      ', seen))
+      .filter((l): l is string => l !== null);
+    written += lines.length;
+    const name = xmlAttr(g.title.replace(/\s+/g, ' ').trim());
+    body.push(lines.length
+      ? [`    <outline text="${name}" title="${name}">`, ...lines, '    </outline>'].join('\n')
+      : `    <outline text="${name}" title="${name}"/>`);
+  }
+  return {
+    xml: opmlDocument({
+      title: `${head.siteName} playlist directory`,
+      created: head.created,
+      docs: head.docs,
+      about: `Every music playlist that ${head.siteName} lists, one group per source. Each outline with an xmlUrl is one Podcasting 2.0 musicL feed: xmlUrl is its address, podcast:guid its feed GUID. How to use this file: ${head.docs}`,
+    }, body),
+    written,
+  };
 }
 
 /**
