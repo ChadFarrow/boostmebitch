@@ -89,6 +89,10 @@ create table if not exists playlist_collect_decisions (
 );
 alter table playlist_collect_decisions add column if not exists feed_guid text
   check (feed_guid is null or char_length(feed_guid) between 1 and 200);
+alter table playlist_collect_decisions add column if not exists pointer_address text
+  check (pointer_address is null or char_length(pointer_address) between 1 and 600);
+alter table playlist_collect_decisions add column if not exists pointer_at bigint;
+alter table playlist_collect_decisions add column if not exists pointer_deleted_at bigint;
 
 -- Chad's red X's on /admin: the tags and albums hidden from /demu (lib/demu-hides-store.ts,
 -- docs/ui.md "Admin dashboard"). The first X makes this itself (DEMU_HIDES_SCHEMA, the same

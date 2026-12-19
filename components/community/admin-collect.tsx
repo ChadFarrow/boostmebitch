@@ -16,9 +16,13 @@ const SOURCE_NAME: Record<CollectFind['source'], string> = {
 const NEEDS_YOU: ReadonlySet<CollectFind['state']> = new Set(['pending', 'contested']);
 
 function stateText(f: CollectFind): string {
+  if (f.state === 'withdrawn') return 'Its maker deleted it. It is off the page, and waits for you if it comes back';
   if (f.orphan) return 'No source names it now. Hidden by you';
   if (f.state === 'show') return f.decision === 'yes' ? 'Shown: you said yes' : `Shown: on an allowed site (${f.site})`;
-  if (f.state === 'pending') return 'Waits for you';
+  if (f.state === 'pending') {
+    if (!f.withdrawn) return 'Waits for you';
+    return f.source === 'pointer' ? 'Its maker deleted it, then announced it again: waits for you' : 'Its maker deleted its Nostr pointer: waits for you';
+  }
   if (f.state === 'contested') return 'Another feed claims its GUID: SHOW picks this one';
   return 'Hidden by you';
 }
@@ -27,10 +31,12 @@ function stateText(f: CollectFind): string {
 function countLine(finds: readonly CollectFind[]): string {
   const live = finds.filter((f) => !f.orphan);
   const n = (p: (f: CollectFind) => boolean) => live.filter(p).length;
-  const orphans = finds.length - live.length;
+  const deleted = finds.filter((f) => f.state === 'withdrawn').length;
+  const orphans = finds.length - live.length - deleted;
   return `${plural(live.length, 'playlist', 'playlists')} found: ${n((f) => f.state === 'show')} shown, `
     + `${n((f) => NEEDS_YOU.has(f.state))} waiting for you, ${n((f) => f.state === 'declined')} hidden.`
-    + (orphans ? ` ${plural(orphans, 'hidden feed', 'hidden feeds')} no source names now.` : '');
+    + (orphans ? ` ${plural(orphans, 'hidden feed', 'hidden feeds')} no source names now.` : '')
+    + (deleted ? ` ${plural(deleted, 'playlist', 'playlists')} deleted by ${deleted === 1 ? 'its maker' : 'their makers'}.` : '');
 }
 
 /**
@@ -103,7 +109,8 @@ export function FindRows({ collect }: { collect: CollectAdmin }) {
                   </span>
                 </p>
               </div>
-              <div className="flex shrink-0 gap-2">
+              {/* Nothing to press on a playlist its maker deleted: no source names it now. */}
+              {f.state !== 'withdrawn' && <div className="flex shrink-0 gap-2">
                 {f.state !== 'show' && (
                   <button type="button" className="btn-ghost btn-compact" disabled={off} aria-busy={saving === f.feedUrl || undefined}
                     aria-label={`Show ${name}`} data-collect-show onClick={() => void save(f.feedUrl, { feedUrl: f.feedUrl, decision: 'yes' })}>SHOW</button>
@@ -112,7 +119,7 @@ export function FindRows({ collect }: { collect: CollectAdmin }) {
                   <button type="button" className="btn-ghost btn-compact" disabled={off} aria-busy={saving === f.feedUrl || undefined}
                     aria-label={`Hide ${name}`} data-collect-hide onClick={() => void save(f.feedUrl, { feedUrl: f.feedUrl, decision: 'no' })}>HIDE</button>
                 )}
-              </div>
+              </div>}
             </li>
           );
         })}
@@ -162,7 +169,8 @@ function AllowedSites({ collect }: { collect: CollectAdmin }) {
       <p className="mt-1 max-w-xl text-sm leading-relaxed text-bone/80 [overflow-wrap:anywhere]">
         A playlist from a site on this list shows with no SHOW from you. HIDE still wins. Add a
         path when more than one person publishes on the site. For GitHub, name the repository and
-        the branch: {siteExample('raw.githubusercontent.com')}
+        the branch ({siteExample('raw.githubusercontent.com')}). If that branch goes away, remove
+        the entry: a stranger can then publish under the path.
       </p>
       <form onSubmit={submit} className="mt-3 flex max-w-xl flex-wrap items-center gap-2">
         <input
@@ -219,7 +227,8 @@ export function AdminCollect({ collect }: { collect: CollectAdmin }) {
         Playlists that other apps make, found in app lists, Nostr pointers and podpings. Each
         one waits until you press SHOW, unless it is on an allowed site. HIDE always wins. Each
         press saves at once, and your signer asks each time. The public page follows within
-        about 16 minutes.
+        about 16 minutes. When a maker deletes the Nostr pointer of a playlist you said yes to,
+        it leaves by itself within the hour. It waits for a new SHOW if it comes back.
       </p>
       <FindRows collect={collect} />
       <AllowedSites collect={collect} />

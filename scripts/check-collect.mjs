@@ -17,6 +17,7 @@ import {
   COLLECT_APP_LISTS, COLLECT_CAPS, COLLECT_DECISIONS_SCHEMA, anyCollectOn, foundTabOn, effectiveDecision, capCandidates, collectOrder, collectState, collectSwitches,
   plainTitle, saneCreatedAt, saneTime,
   COLLECT_SITES_SCHEMA, allowedSiteFor, allowedSiteProblem, allowedSiteText, hiddenElsewhere, parseAllowedSite, sharedHost, siteExample, siteLabel, urlOnSite,
+  applyDeletes, pointerEnded, storablePointerAddress, withdrawnByMaker,
   collectableUrl, contestedGuids, isOwnFeedUrl, podpingCandidates, pointerSourceApp,
 } from '../lib/community/collect-rules.ts';
 import { classifyPlaylist, newestVersions, playlistDeleted, pointerTrust } from '../lib/playlist-pointer.ts';
@@ -94,6 +95,31 @@ console.log('hiddenElsewhere: a HIDE holds on an allowed site for another spelli
       hiddenElsewhere('https://b.example/x', 'g-1', [{ feedUrl: 'https://example.com/f.xml', decision: 'yes', feedGuid: 'g-1' }]), hiddenElsewhere('https://b.example/x', null, [no('https://example.com/f.xml', null)])],
     [false, false, false, false]);
   eq('it waits on an allowed site, and a yes still shows it', [st({ allowed: true, hiddenElsewhere: true }), st({ allowed: true, hiddenElsewhere: true, decision: 'yes' })], ['pending', 'show']);
+}
+
+console.log("a maker's delete: it ends the yes that is tied to the same key's pointer (Chad, 2026-12-19)");
+{
+  const A = '30333:' + 'a'.repeat(64) + ':p1';
+  const B = '30333:' + 'b'.repeat(64) + ':p1';
+  const U = 'https://example.com/f.xml';
+  const yes = (over = {}) => ({ feedUrl: U, decision: 'yes', feedGuid: 'g-1', pointerAddress: A, pointerAt: 100, pointerDeletedAt: null, ...over });
+  const not = () => false;
+  const run = (words, seen, official = not) => applyDeletes(words, new Map(seen), official);
+  eq('no delete seen: nothing ends (a silent relay adds nothing to the map)', run([yes()], []).ended, []);
+  eq('a delete newer than the approved version ends it, and says so once', [run([yes()], [[A, 101]]).ended.map((w) => w.pointerDeletedAt), run([yes({ pointerDeletedAt: 101 })], [[A, 105]]).ended], [[101], []]);
+  eq('at the same second it counts (the spec: "at least that of the newest version")', run([yes()], [[A, 100]]).ended.length, 1);
+  eq('an older delete does not count: the playlist was announced again after it', run([yes()], [[A, 99]]).ended, []);
+  eq("another key's delete is another address, and does not count", run([yes()], [[B, 200]]).ended, []);
+  eq('a yes with no pointer, and a no, never end', run([yes({ pointerAddress: null, pointerAt: null }), yes({ decision: 'no' })], [[A, 200]]).ended, []);
+  eq('an official playlist never ends, also with a delete in the database', [run([yes()], [[A, 200]], () => true).ended, pointerEnded(run([yes({ pointerDeletedAt: 200 })], [], () => true).words[0])], [[], false]);
+  eq('an ended yes is no word, and a saved delete holds with nothing seen', [effectiveDecision(yes({ pointerDeletedAt: 101 }), 'g-1'), effectiveDecision(run([yes()], [[A, 101]]).words[0], 'g-1'), effectiveDecision(yes(), 'g-1')], [null, null, 'yes']);
+  eq('a delete from before the new yes is not one', pointerEnded(yes({ pointerAt: 102, pointerDeletedAt: 101 })), false);
+  const ended = [yes({ pointerDeletedAt: 101 })];
+  eq('it is known by its address in any spelling, and by its GUID in any case', [withdrawnByMaker(U, null, ended), withdrawnByMaker(`${U}#x`, null, ended), withdrawnByMaker('https://b.example/x', 'G-1', ended)], [true, true, true]);
+  eq('another feed is not, nor one whose yes holds', [withdrawnByMaker('https://b.example/x', 'g-2', ended), withdrawnByMaker('https://b.example/x', null, ended), withdrawnByMaker(U, 'g-1', [yes()])], [false, false, false]);
+  eq('announced again on an allowed site it waits, and a new yes shows it', [st({ allowed: true, withdrawn: true }), st({ allowed: true, withdrawn: true, decision: 'yes' })], ['pending', 'show']);
+  eq('an address that can be stored and asked for', [A, `${A}é`, `${A}:with:colons`].map(storablePointerAddress), [true, true, true]);
+  eq('a NUL, a line break, half a character, or a very long one is not', [`${A}\u0000`, `${A}\n`, `${A}\ud800`, A + 'x'.repeat(600)].map(storablePointerAddress), [false, false, false, false]);
 }
 
 console.log('collectState: a podping find waits for a yes');

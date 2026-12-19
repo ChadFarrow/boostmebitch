@@ -5,15 +5,15 @@ import { BRAND } from '../brand';
 import { decodeXmlEntities, findTags, readAttr } from '../feed-xml';
 import { mapLimit } from '../util';
 import { createBoundedCache } from '../bounded-cache';
-import { COMMUNITY_FEED_ORIGIN, COMMUNITY_PLAYLIST_URLS, communityFeedUrl } from '../curated-playlists';
+import { COMMUNITY_FEED_ORIGIN, COMMUNITY_PLAYLIST_URLS, MUSICL_PUBLISHER_URL, communityFeedUrl } from '../curated-playlists';
 import { reqOnce, type ReqLimits } from '../relay-req';
 import { PLAYLIST_KIND, classifyPlaylist, newestVersions, playlistDeleted, playlistGuidKey } from '../playlist-pointer';
 import { PLAYLIST_FEED_MAX_BYTES, PLAYLIST_FEED_TIMEOUT_MS, readPlaylistFeed, readableFeedUrl, trustPlaylistPointer, type FeedHop } from '../playlist-trust';
 import { communityStoreConfigured, findPlaylistByGuid } from './store';
-import { readAllowedSites, readCollectDecisions, type CollectDecisionRow } from './collect-decisions';
+import { readAllowedSites, readCollectDecisions, saveMakerDelete, tiePointer, type CollectDecisionRow } from './collect-decisions';
 import {
-  COLLECT_APP_LISTS, COLLECT_CAPS, allowedSiteFor, allowedSiteText, anyCollectOn, capCandidates, collectOrder, collectState, collectSwitches, contestedGuids, effectiveDecision,
-  hiddenElsewhere, isOwnFeedUrl, plainTitle, podpingCandidates, pointerSourceApp, saneCreatedAt, urlOnSite,
+  COLLECT_APP_LISTS, COLLECT_CAPS, allowedSiteFor, allowedSiteText, anyCollectOn, applyDeletes, capCandidates, collectOrder, collectState, collectSwitches, contestedGuids, effectiveDecision,
+  hiddenElsewhere, isOwnFeedUrl, plainTitle, podpingCandidates, pointerEnded, pointerSourceApp, saneCreatedAt, storablePointerAddress, urlOnSite, withdrawnByMaker,
   type AllowedSite,
   type CollectCandidate, type CollectDecision, type CollectFeedAnswer, type CollectPointerTrust,
   type CollectSource, type CollectState, type CollectSwitches, type PodpingRowLike,
@@ -47,6 +47,13 @@ import {
 // feed is `unreadable`. lib/playlist-trust.ts's own lookup fails closed too (Chad,
 // 2026-12-17), but this module asks the store itself, before the trust rule, so a failed
 // lookup also marks the scan degraded. Nothing here throws to a caller.
+//
+// A MAKER'S DELETE (Chad, 2026-12-19: a deleted pointer leaves by itself). A yes is tied to
+// the address of the maker's pointer, and a tombstone or a kind 5 of that SAME KEY, at least
+// as new as the approved version, ends it. A run asks the relays for those addresses BY NAME,
+// so a flood of other events cannot push the delete out of a window. Silence is never a
+// delete. The delete is SAVED (`settle`): the playlist stays off when that relay is down
+// later, and a new pointer waits for a new yes. `official` feeds never end this way.
 //
 // CONTESTED GUIDS. Two outside feeds that claim one GUID both stay off until an admin
 // says yes to one (`contestedGuids`): an attacker's own feed can carry another app's
@@ -125,6 +132,8 @@ export interface CollectScan {
   finds: CheckedFind[];
   /** A source or a read did not answer: what is missing may pass. */
   degraded: boolean;
+  /** The maker's deletes of the pointers that a yes is tied to: address to `created_at`. */
+  deletes: ReadonlyMap<string, number>;
 }
 
 // ---- the sources --------------------------------------------------------------------
@@ -162,35 +171,64 @@ async function readAppList(list: { app: string; url: string }, foundAt: string):
   }
 }
 
+type RelayEvent = Awaited<ReturnType<typeof reqOnce>>['events'][number];
+
+/** Addresses asked of a relay in one REQ. */
+const ADDRESSES_PER_REQ = 100;
+
+/** The deletes a relay holds for the pointers that a yes is tied to: their newest versions, and each author's kind 5. */
+function askDeletes(url: string, addresses: readonly string[]) {
+  const reqs: ReturnType<typeof reqOnce>[] = [];
+  for (let i = 0; i < addresses.length; i += ADDRESSES_PER_REQ) {
+    const part = new Set(addresses.slice(i, i + ADDRESSES_PER_REQ));
+    const authors = [...new Set([...part].map((a) => a.split(':')[1]))];
+    const ds = [...new Set([...part].map((a) => a.split(':').slice(2).join(':')))];
+    const opts = { limits: RELAY_LIMITS, headers: relayHeaders(url) };
+    reqs.push(
+      reqOnce(url, { kinds: [PLAYLIST_KIND], authors, '#d': ds, limit: RELAY_ASK }, PLAYLIST_KIND, { ...opts, accept: (e) => part.has(classifyPlaylist(e).address ?? '') }),
+      reqOnce(url, { kinds: [5], authors, '#a': [...part], limit: RELAY_ASK }, 5, { ...opts, accept: (e) => e.tags.some((t) => t[0] === 'a' && part.has(t[1])) }),
+    );
+  }
+  return Promise.all(reqs);
+}
+
 /**
- * Every pointer on the relays, newest version per address, deletes applied; null when
- * no relay answered. `degraded` when a relay that answered may have held back a pointer
- * (its window was full) or a delete (its delete read did not finish).
+ * Every pointer on the relays, newest version per address, deletes applied; `cands` null
+ * when no relay answered. `degraded` when a relay that answered may have held back a pointer
+ * (its window was full) or a delete (its delete read did not finish). `approved` are the
+ * addresses that a yes is tied to, with the delete saved for each (or null): `deletes` gives
+ * back every one that its own key deleted, saved or seen now, whatever else did not answer.
  */
-async function readPointers(relays: readonly string[]): Promise<{ cands: CollectCandidate[]; degraded: boolean } | null> {
-  const runs = await Promise.all(relays.map(async (u) => {
+async function readPointers(relays: readonly string[], approved: ReadonlyMap<string, number | null>): Promise<{ cands: CollectCandidate[] | null; degraded: boolean; deletes: Map<string, number> }> {
+  const asked = [...approved].filter(([, deletedAt]) => deletedAt === null).map(([address]) => address);
+  // FIRST, and alone: the general windows hold up to 2000 events of strangers per relay, and
+  // each signature is checked on this one thread. Beside them, a flood used up the time limit
+  // of this read before its answer was handled, and the delete was missed (measured on a busy Mac).
+  const namedRuns = await Promise.all(relays.map((u) => askDeletes(u, asked)));
+  const runs = await Promise.all(relays.map(async (u, i) => {
     const [lists, deletes] = await Promise.all([
       reqOnce(u, { kinds: [PLAYLIST_KIND], limit: RELAY_ASK }, PLAYLIST_KIND, { limits: RELAY_LIMITS, headers: relayHeaders(u) }),
       reqOnce(u, { kinds: [5], '#k': [String(PLAYLIST_KIND)], limit: RELAY_ASK }, 5, { limits: RELAY_LIMITS, headers: relayHeaders(u) }),
     ]);
-    return { lists, deletes };
+    return { lists, deletes, named: namedRuns[i] };
   }));
-  if (!runs.some((r) => r.lists.eose)) return null;
   const degraded = runs.some((r) => !r.lists.eose || r.lists.events.length >= RELAY_ASK
-    || (r.lists.events.length > 0 && (!r.deletes.eose || r.deletes.events.length >= RELAY_ASK)));
-  const events = new Map<string, (typeof runs)[number]['lists']['events'][number]>();
-  const kind5s = new Map<string, (typeof runs)[number]['deletes']['events'][number]>();
+    || (r.lists.events.length > 0 && (!r.deletes.eose || r.deletes.events.length >= RELAY_ASK))
+    || r.named.some((n) => !n.eose || n.events.length >= RELAY_ASK));
+  const events = new Map<string, RelayEvent>();
+  const kind5s = new Map<string, RelayEvent>();
   // A signed `created_at` is any number its signer likes: one far outside the clock would
   // throw in `toISOString`, or win every newest-wins compare. It costs only its own event.
   const nowMs = Date.now();
   for (const r of runs) {
-    for (const e of r.lists.events) if (saneCreatedAt(e.created_at, nowMs)) events.set(e.id, e);
-    for (const e of r.deletes.events) if (saneCreatedAt(e.created_at, nowMs)) kind5s.set(e.id, e);
+    for (const e of [r.lists, r.deletes, ...r.named].flatMap((x) => x.events)) {
+      if (saneCreatedAt(e.created_at, nowMs)) (e.kind === 5 ? kind5s : events).set(e.id, e);
+    }
   }
   // The newest kind 5 of an author for each of their addresses. `playlistDeleted` walks every
   // `a` tag of the deletes it gets: with all of them, one key that fills the relays' windows
   // with deletes would cost each pointer a walk of hundreds of thousands of tags.
-  const deleteOf = new Map<string, (typeof runs)[number]['deletes']['events'][number]>();
+  const deleteOf = new Map<string, RelayEvent>();
   for (const k of kind5s.values()) {
     for (const t of k.tags) {
       if (t[0] !== 'a' || typeof t[1] !== 'string' || !t[1].startsWith(`${PLAYLIST_KIND}:${k.pubkey}:`)) continue;
@@ -198,12 +236,30 @@ async function readPointers(relays: readonly string[]): Promise<{ cands: Collect
       if (!have || k.created_at > have.created_at) deleteOf.set(t[1], k);
     }
   }
+  // What ends a yes: the address holds the key, so a kind 5 (above) and a tombstone both
+  // come from the key that made the pointer. Every relay's tombstone counts, not only the
+  // newest version: a maker who announced the playlist again did delete it before.
+  const deletes = new Map<string, number>();
+  const sawDelete = (address: string, at: number | null | undefined) => {
+    if (typeof at === 'number' && at > (deletes.get(address) ?? -1)) deletes.set(address, at);
+  };
+  for (const [address, savedAt] of approved) {
+    sawDelete(address, savedAt);
+    sawDelete(address, deleteOf.get(address)?.created_at);
+  }
+  for (const ev of events.values()) {
+    const c = classifyPlaylist(ev);
+    if (c.form === 'tombstone' && c.address && approved.has(c.address)) sawDelete(c.address, ev.created_at);
+  }
+  if (!runs.some((r) => r.lists.eose)) return { cands: null, degraded: true, deletes };
   const out: CollectCandidate[] = [];
   for (const ev of newestVersions([...events.values()]).sort((a, b) => b.created_at - a.created_at)) {
     const c = classifyPlaylist(ev);
     const del = c.address ? deleteOf.get(c.address) : undefined;
     if (playlistDeleted(ev, del ? [del] : [])) continue;
-    if (c.form !== 'pointer' || !c.feedUrl) continue;
+    if (c.form !== 'pointer' || !c.feedUrl || !c.address || !storablePointerAddress(c.address)) continue;
+    // A saved delete, when the relay that served it is silent: an old copy is not a new pointer.
+    if (ev.created_at <= (deletes.get(c.address) ?? -1)) continue;
     out.push({
       feedUrl: c.feedUrl,
       source: 'pointer',
@@ -212,9 +268,10 @@ async function readPointers(relays: readonly string[]): Promise<{ cands: Collect
       title: plainTitle(c.title),
       pubkey: ev.pubkey,
       feedGuid: c.feedGuid,
+      pointer: { address: c.address, at: ev.created_at },
     });
   }
-  return { cands: out, degraded };
+  return { cands: out, degraded, deletes };
 }
 
 /** One GET of the podping viewer (operator config): JSON, or null. */
@@ -317,6 +374,20 @@ async function check(c: CollectCandidate): Promise<Omit<CheckedFind, 'candidate'
 const curated = new Set(COMMUNITY_PLAYLIST_URLS);
 const excluded = (url: string) => curated.has(url) || isOwnFeedUrl(url, COMMUNITY_FEED_ORIGIN);
 
+/** Chad's own playlist repository, the branch that his publisher feed is on. */
+const CHAD_PLAYLISTS: AllowedSite = (() => {
+  const u = new URL(MUSICL_PUBLISHER_URL);
+  return { host: u.hostname, path: u.pathname.split('/').slice(0, 6).join('/') };
+})();
+
+/**
+ * An official playlist: one in Chad's own repository, on the curated list, or served by this
+ * app. No Nostr delete ever ends its yes (Chad, 2026-12-19). /playlists lists those from his
+ * publisher feed, the code and the store, and none of the three reads a pointer; this covers
+ * one of his playlists that only the collector names.
+ */
+const official = (url: string) => excluded(url) || urlOnSite(url, CHAD_PLAYLISTS);
+
 /**
  * One run of every source `config` turns on, with every candidate read and checked.
  * Uncached: the app goes through `collectedPlaylists` / `collectAdminList`.
@@ -327,19 +398,22 @@ export async function collectScan(config: CollectConfig, decisions: readonly Col
   const s = config.switches;
   let degraded = false;
   const lists = s.lists ? await Promise.all(config.lists.map((l) => readAppList(l, now))) : [];
+  const tied = new Map(decisions.filter((d) => d.decision === 'yes' && d.pointerAddress && !official(d.feedUrl))
+    .map((d) => [d.pointerAddress as string, pointerEnded(d) ? d.pointerDeletedAt ?? null : null]));
   const [pointerRun, podpings] = await Promise.all([
-    s.pointers ? readPointers(config.relays).catch(() => null) : Promise.resolve({ cands: [], degraded: false }),
+    s.pointers ? readPointers(config.relays, tied).catch(() => null) : Promise.resolve({ cands: [], degraded: false, deletes: new Map<string, number>() }),
     s.podping && config.viewerUrl ? readPodpings(config.viewerUrl) : Promise.resolve(s.podping ? null : []),
   ]);
   const pointers = pointerRun?.cands ?? null;
-  if (lists.some((l) => l === null) || pointerRun === null || pointerRun.degraded || podpings === null) degraded = true;
+  const deletes: ReadonlyMap<string, number> = pointerRun?.deletes ?? new Map<string, number>();
+  if (lists.some((l) => l === null) || pointers === null || pointerRun?.degraded || podpings === null) degraded = true;
   // Every yes is a candidate of its own, while its source is on: no flood of pointers or
   // podpings can keep it from the read, and it stays when its source names it no more (the
-  // viewer's window moved on, the app's list dropped it, its pointer was deleted). It goes
-  // off with a HIDE, a 410, or a changed GUID.
+  // viewer's window moved on, the app's list dropped it, no relay answered). It goes off
+  // with a HIDE, a 410, a changed GUID, or its maker's signed delete.
   const named = new Map([...lists.flatMap((l) => l ?? []), ...(podpings ?? [])].map((c) => [c.feedUrl, c]));
   const sourceOn: Record<CollectSource, boolean> = { list: s.lists, pointer: s.pointers, podping: s.podping };
-  const approved: CollectCandidate[] = decisions.filter((d) => d.decision === 'yes' && sourceOn[d.source]).map((d) => ({
+  const approved: CollectCandidate[] = applyDeletes(decisions, deletes, official).words.filter((d) => d.decision === 'yes' && !pointerEnded(d) && sourceOn[d.source]).map((d) => ({
     feedUrl: d.feedUrl, source: d.source, sourceApp: named.get(d.feedUrl)?.sourceApp ?? (d.source === 'pointer' ? 'nostr' : d.source),
     foundAt: d.foundAt ?? d.decidedAt, title: plainTitle(d.title), approved: true,
   }));
@@ -362,7 +436,7 @@ export async function collectScan(config: CollectConfig, decisions: readonly Col
   });
   const finds = checked.filter((x): x is CheckedFind => x !== null);
   if (finds.length < checked.length || finds.some((f) => f.storeLookupFailed)) degraded = true;
-  return { finds, degraded };
+  return { finds, degraded, deletes };
 }
 
 /** One found feed with its verdict, as /admin shows it. */
@@ -373,31 +447,39 @@ export interface CollectFind {
   sourceApp: string;
   foundAt: string;
   title: string | null;
-  state: CollectState;
+  /** `withdrawn` is a row of `collectAdminList` only: the maker deleted it, and nothing names it now. */
+  state: CollectState | 'withdrawn';
   decision: CollectDecision | null;
   /** The allowed site it is on (`allowedSiteText`), or null. */
   site: string | null;
-  /** A hidden find that no source names now: listed so its HIDE can come off. */
+  /** A word whose feed no source names now: a HIDE, listed so it can come off, or a `withdrawn` one. */
   orphan: boolean;
+  /** The pointer a yes on this row is tied to, or null. */
+  pointer: { address: string; at: number } | null;
+  /** A yes was given, and then the maker deleted the pointer. It waits for a new yes. */
+  withdrawn: boolean;
 }
 
 /** States that pass every check but the admin's word. */
 const PASSING: ReadonlySet<CollectState> = new Set(['show', 'pending']);
 
 /** How far a find got: it shows, it waits for an admin, or it dropped out. */
-const rank = (s: CollectState) => (s === 'show' ? 0 : s === 'pending' || s === 'contested' || s === 'declined' ? 1 : 2);
+const rank = (s: CollectFind['state']) => (s === 'show' ? 0 : s === 'pending' || s === 'contested' || s === 'declined' ? 1 : 2);
 
 /** The scan's finds with the admin words and the allowed sites applied, one per feed URL (the furthest state, then the first source). */
-export function judge(scan: CollectScan, decisions: readonly CollectDecisionRow[], sites: readonly AllowedSite[] = []): CollectFind[] {
+export function judge(scan: CollectScan, saved: readonly CollectDecisionRow[], sites: readonly AllowedSite[] = []): CollectFind[] {
+  const decisions = applyDeletes(saved, scan.deletes, official).words;
   const words = new Map(decisions.map((d) => [d.feedUrl, d]));
+  const withdrawn = (f: CheckedFind) => !official(f.candidate.feedUrl) && withdrawnByMaker(f.candidate.feedUrl, f.feedGuid, decisions);
   const siteOf = (f: CheckedFind) => allowedSiteFor(f.candidate.feedUrl, f.finalUrl, sites);
   const stateOf = (f: CheckedFind, contested: boolean, decision: CollectDecision | null) => collectState({
     source: byPointer(f.candidate) ? 'pointer' : 'list', answer: f.answer, pointerTrust: f.pointerTrust, storeUrlForGuid: f.storeUrlForGuid,
     storeLookupFailed: f.storeLookupFailed, contested, feedUrl: f.candidate.feedUrl, decision, allowed: siteOf(f) !== null,
     hiddenElsewhere: siteOf(f) !== null && hiddenElsewhere(f.candidate.feedUrl, f.feedGuid, decisions),
+    withdrawn: withdrawn(f),
   });
-  // A pointer's yes stands for the trust rule only while it counts: taken off, or given to
-  // another GUID, that read drops out, and the pointer itself is judged by the rule.
+  // A pointer's yes stands for the trust rule only while it counts: taken off, ended by its
+  // maker, or given to another GUID, that read drops out, and the pointer itself is judged by the rule.
   const finds = scan.finds.filter((f) => !(f.candidate.approved && f.candidate.source === 'pointer')
     || effectiveDecision(words.get(f.candidate.feedUrl), f.feedGuid) === 'yes');
   // Pass 1, with no word: which finds pass every check, so their GUID claims count.
@@ -411,7 +493,8 @@ export function judge(scan: CollectScan, decisions: readonly CollectDecisionRow[
     const decision = effectiveDecision(words.get(c.feedUrl), f.feedGuid);
     const state = stateOf(f, !!f.feedGuid && contested.has(f.feedGuid), decision);
     const site = siteOf(f);
-    out.push({ feedUrl: c.feedUrl, feedGuid: f.feedGuid, source: c.source, sourceApp: c.sourceApp, foundAt: c.foundAt, title: c.title, state, decision, site: site && allowedSiteText(site), orphan: false });
+    out.push({ feedUrl: c.feedUrl, feedGuid: f.feedGuid, source: c.source, sourceApp: c.sourceApp, foundAt: c.foundAt, title: c.title, state, decision, site: site && allowedSiteText(site), orphan: false,
+      pointer: c.pointer ?? null, withdrawn: decision === null && withdrawn(f) });
     if (c.approved) fromYes.add(out[out.length - 1]);
   }
   // One row per feed: the one that gets furthest. A stranger's newer pointer to a feed is
@@ -437,7 +520,7 @@ async function cachedScan(config: CollectConfig, decisions: readonly CollectDeci
   if (memo && memo.key === key && now - memo.at < (memo.value.degraded ? SCAN_DEGRADED_MS : SCAN_FRESH_MS)) return memo.value;
   if (inFlight?.key !== key) {
     const run = collectScan(config, decisions, sites)
-      .catch((): CollectScan => ({ finds: [], degraded: true }))
+      .catch((): CollectScan => ({ finds: [], degraded: true, deletes: new Map() }))
       .then((value) => {
         memo = { key, at: Date.now(), value };
         return value;
@@ -446,6 +529,26 @@ async function cachedScan(config: CollectConfig, decisions: readonly CollectDeci
     inFlight = { key, run };
   }
   return inFlight.run;
+}
+
+/**
+ * Writes what a run learned about the yeses: the makers' deletes, and the pointer of a yes
+ * that had none. The answer of this call does not need the write (`judge` applies the same
+ * deletes), so a failed one is tried again by the next call. Never throws.
+ */
+async function settle(scan: CollectScan, decisions: readonly CollectDecisionRow[]): Promise<void> {
+  const { words, ended } = applyDeletes(decisions, scan.deletes, official);
+  const writes: Promise<void>[] = ended.map((w) => saveMakerDelete(w));
+  const free = new Map(words.filter((w) => w.decision === 'yes' && !w.pointerAddress && !official(w.feedUrl)).map((w) => [w.feedUrl, w]));
+  for (const f of scan.finds) {
+    const { feedUrl, pointer } = f.candidate;
+    const w = free.get(feedUrl);
+    if (!w || !pointer || !f.feedGuid || f.pointerTrust !== 'trusted' || effectiveDecision(w, f.feedGuid) !== 'yes') continue;
+    free.delete(feedUrl);
+    writes.push(tiePointer(feedUrl, f.feedGuid, pointer));
+  }
+  const failed = (await Promise.allSettled(writes)).filter((r) => r.status === 'rejected').length;
+  if (failed) console.warn(`[collect] ${failed} of ${writes.length} pointer writes did not save; the next call tries again`);
 }
 
 /** One collected playlist: the List B entry (plan: feed URL + feed GUID + source app + date found). */
@@ -469,6 +572,7 @@ export async function collectedPlaylists(config: CollectConfig = defaultCollectC
   try {
     const [decisions, sites] = await Promise.all([readCollectDecisions(), readAllowedSites()]);
     const scan = await cachedScan(config, decisions, sites);
+    await settle(scan, decisions);
     const playlists = judge(scan, decisions, sites)
       .filter((f): f is CollectFind & { feedGuid: string } => f.state === 'show' && !!f.feedGuid)
       .map(({ feedUrl, feedGuid, source, sourceApp, foundAt, title }) => ({ feedUrl, feedGuid, source, sourceApp, foundAt, title }));
@@ -480,23 +584,27 @@ export async function collectedPlaylists(config: CollectConfig = defaultCollectC
 }
 
 /** The states /admin lists: a find it can show, hide or let through. */
-const ADMIN_STATES: ReadonlySet<CollectState> = new Set(['show', 'pending', 'contested', 'declined']);
+const ADMIN_STATES: ReadonlySet<CollectFind['state']> = new Set(['show', 'pending', 'contested', 'declined']);
 
 /**
  * Every find /admin can act on: shown, waiting for a yes, contested, or declined, then
- * each HIDE that no source names now (`orphan`), so it can come off. THROWS when the
+ * each HIDE that no source names now (`orphan`), so it can come off, and each yes that its
+ * maker ended and nothing names now (`withdrawn`), so Chad sees why it left. THROWS when the
  * admin words cannot be read: /admin must say so, never draw a word it did not read.
  */
 export async function collectAdminList(config: CollectConfig = defaultCollectConfig()): Promise<{ finds: CollectFind[]; sites: AllowedSite[]; degraded: boolean }> {
   const [decisions, sites] = await Promise.all([readCollectDecisions(), readAllowedSites()]);
   const scan = await cachedScan(config, decisions, sites);
+  await settle(scan, decisions);
   const finds = judge(scan, decisions, sites).filter((f) => ADMIN_STATES.has(f.state));
   const listed = new Set(finds.map((f) => f.feedUrl));
-  for (const d of decisions) {
-    if (d.decision !== 'no' || listed.has(d.feedUrl)) continue;
+  for (const d of applyDeletes(decisions, scan.deletes, official).words) {
+    const ended = d.decision === 'yes' && pointerEnded(d);
+    if ((d.decision !== 'no' && !ended) || listed.has(d.feedUrl)) continue;
     finds.push({
       feedUrl: d.feedUrl, feedGuid: null, source: d.source, sourceApp: d.source, foundAt: d.foundAt ?? d.decidedAt,
-      title: d.title || null, state: 'declined', decision: 'no', site: null, orphan: true,
+      title: d.title || null, state: ended ? 'withdrawn' : 'declined', decision: d.decision, site: null, orphan: true,
+      pointer: null, withdrawn: ended,
     });
   }
   return { finds, sites, degraded: scan.degraded };

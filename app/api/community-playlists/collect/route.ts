@@ -25,7 +25,8 @@ import { IS_BETA } from '@/lib/beta';
 // exists where /admin does (`adminPageOn`) AND a collect switch is on or this is beta
 // (`foundTabOn`); else 404. With every switch off it asks no source (`collecting` false).
 // A word goes only on a feed the list carries now: the URL, source and title come from
-// the server's own scan, never from the request.
+// the server's own scan, never from the request. So does the Nostr pointer that a yes is
+// tied to: when its maker deletes it, the yes ends (409 on a word for such a row).
 
 export const runtime = 'nodejs';
 // A cold scan reads every source and up to 150 feeds within a 40 s budget.
@@ -90,7 +91,10 @@ export async function POST(req: Request) {
     }
     const find = (await collectAdminList()).finds.find((f) => f.feedUrl === b.feedUrl);
     if (!find) return NextResponse.json({ error: 'That feed is not on the found list now. Press LOAD AGAIN.' }, { status: 404 });
-    await setCollectDecision({ feedUrl: find.feedUrl, source: find.source, title: find.title, foundAt: find.foundAt, feedGuid: find.feedGuid }, decision, auth.pubkey);
+    if (find.state === 'withdrawn') {
+      return NextResponse.json({ error: 'Its maker deleted it on Nostr. It can show again after the maker announces it again.' }, { status: 409 });
+    }
+    await setCollectDecision({ feedUrl: find.feedUrl, source: find.source, title: find.title, foundAt: find.foundAt, feedGuid: find.feedGuid, pointer: find.pointer }, decision, auth.pubkey);
     dropPublicCollection();
     return NextResponse.json(await answer(), { headers: NO_STORE });
   }, 'could not save the choice');
