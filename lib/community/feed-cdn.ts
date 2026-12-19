@@ -80,8 +80,17 @@ const DROP_WAIT_MS = 4_000;
  * log says so.
  */
 export async function dropCommunityFeedCopies(): Promise<boolean> {
-  const url = `${COMMUNITY_FEED_ORIGIN}${COMMUNITY_FEEDS_DROP_PATH}`;
+  const r = await askDrop(`${COMMUNITY_FEED_ORIGIN}${COMMUNITY_FEEDS_DROP_PATH}`);
+  if (r.ok) return true;
+  console.warn(`[community-feed] CDN drop failed (${r.last}): a feed may read as before this write for up to a day`);
+  return false;
+}
+
+/** One `POST` to a drop route, with one retry; never throws. The clips ask the same way
+ *  (lib/community/clip-cdn.ts). `status` is the last answer's, 0 when none came. */
+export async function askDrop(url: string): Promise<{ ok: boolean; status: number; last: string }> {
   let last = '';
+  let status = 0;
   for (let attempt = 1; attempt <= 2; attempt++) {
     try {
       const res = await fetch(url, {
@@ -91,14 +100,14 @@ export async function dropCommunityFeedCopies(): Promise<boolean> {
         redirect: 'manual',
         signal: AbortSignal.timeout(DROP_WAIT_MS),
       });
-      if (res.status === 204) return true;
+      status = res.status;
+      if (status === 204) return { ok: true, status, last: '' };
       last = `answered ${res.status}`;
       await res.body?.cancel().catch(() => {}); // the answer is not read; free its socket
-      if (res.status === 429) break; // a retry at once would get the same 429
+      if (status === 429 || status === 404) break; // a retry at once would get the same answer
     } catch (e) {
       last = e instanceof Error ? e.message : 'error';
     }
   }
-  console.warn(`[community-feed] CDN drop failed (${last}): a feed may read as before this write for up to a day`);
-  return false;
+  return { ok: false, status, last };
 }
