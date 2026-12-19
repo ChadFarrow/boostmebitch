@@ -294,9 +294,18 @@ async function payKeysend(
  * list at connect time (nwcValidate → storage.nwcMethods) and WebLN is a plain
  * property read, so this resolves without network in the common case.
  */
-type KeysendCapability = 'yes' | 'no' | 'unknown';
+export type KeysendCapability = 'yes' | 'no' | 'unknown';
 
 async function railCanKeysend(rail: Rail): Promise<KeysendCapability> {
+  if (rail === 'nwc' && !nwcGetMethods()) await nwcEngine().nwcFetchCapabilities();
+  return keysendCapability(rail);
+}
+
+/**
+ * The same answer from what is known NOW: it asks no wallet, so a component may
+ * call it in render. On NWC, `'unknown'` is also "not asked yet".
+ */
+export function keysendCapability(rail: Rail): KeysendCapability {
   if (rail === 'spark') return 'no'; // BOLT11-only by design
   if (rail === 'webln') {
     // Reading the method off the provider doesn't require wl.enable(), so this
@@ -316,13 +325,22 @@ async function railCanKeysend(rail: Rail): Promise<KeysendCapability> {
   }
   // nwcGetMethods() returns null for both "never asked" and "asked, got an
   // empty list" — an empty list is no evidence either way.
-  let methods = nwcGetMethods();
-  if (!methods) {
-    await nwcEngine().nwcFetchCapabilities();
-    methods = nwcGetMethods();
-  }
+  const methods = nwcGetMethods();
   if (!methods) return 'unknown';
   return methods.includes('pay_keysend') ? 'yes' : 'no';
+}
+
+/**
+ * Ask the connected NWC wallet for its method list (`get_info`, no payment) and
+ * keep it, for the boost window's "it cannot pay …" line. Never throws: a wallet
+ * that does not answer leaves what was known.
+ */
+export async function askNwcMethods(): Promise<void> {
+  try {
+    await (await loadNwcEngine()).nwcFetchCapabilities();
+  } catch {
+    // The payment code did not load. The send says so itself.
+  }
 }
 
 /**

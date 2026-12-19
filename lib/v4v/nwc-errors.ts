@@ -119,7 +119,7 @@ export class NwcIndeterminateError extends Error {
 }
 
 const NOT_IMPLEMENTED_MSG =
-  'Wallet returned NOT_IMPLEMENTED — your NWC wallet may not support this payment type. Try Alby or Mutiny instead of an embedded node.';
+  'Wallet returned NOT_IMPLEMENTED — your NWC wallet may not support this payment type. Try Alby Hub instead of an embedded node.';
 
 const TIMEOUT_MSG =
   'Wallet did not answer in time — this payment may still have been sent. Check your wallet before boosting again.';
