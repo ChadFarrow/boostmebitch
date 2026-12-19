@@ -9,7 +9,7 @@
 //
 // WHY THIS EARNS A CHECK SCRIPT. The address is permanent (Chad, 2026-12-16:
 // https://www.boostmebuddy.com/feeds/playlists.opml), and apps and Music Index read it
-// to find every playlist this site hosts. Four failures are silent:
+// to find every playlist this site hosts. Six failures are silent:
 //
 //  1. A FILE NO APP CAN READ. One `&` in a playlist title, unescaped, makes the whole
 //     document invalid XML. Every vector is read back with `parseOpml`, the reader the
@@ -21,8 +21,7 @@
 //  4. A SECOND ADDRESS. Any host other than the feed origin must answer 301, as a feed does.
 //  5. A PLAYLIST DROPPED FOR ONE BAD MINUTE. In list B only a 410 removes a curated feed
 //     (Chad, 2026-12-16). A timeout or a 5xx keeps it, and makes the file short-lived.
-//
-//  5. A FILE NOBODY CAN FIND, or a line that names a file that is gone. The routes under
+//  6. A FILE NOBODY CAN FIND, or a line that names a file that is gone. The routes under
 //     app/feeds/, PUBLIC_OPML_LISTS and /llms.txt must name the same files.
 //
 // The route half is a source scan: the route imports Next and the store, which plain
@@ -253,6 +252,8 @@ const CREATED = new Date('2026-12-16T12:00:00Z');
       /new URL\(req\.url\)\.search !== ''/.test(body)
       && /NextResponse\.redirect\(`\$\{COMMUNITY_FEED_ORIGIN\}\$\{here\.pathname\}`, 301\)/.test(body));
     check("directory route: each hosted entry carries the row's stored GUID", body.includes('guid: p.podcastGuid'));
+    check('directory route: the store is read AFTER the outside feeds (a delete during a slow build must not come back)',
+      at('await outsideDirectory(') > 0 && at('await outsideDirectory(') < at('await listPlaylistFeedRows(') && !body.includes('Promise.all'));
     check("directory route: the store half is list A's full read", body.includes('listPlaylistFeedRows(') && !/listPlaylists\(/.test(src));
     check('directory route: the hosted group comes first, then the outside groups',
       at('madeOnGroupTitle(BRANDS.buddy.displayName)') > 0 && at('madeOnGroupTitle(BRANDS.buddy.displayName)') < at('...outside.groups'));

@@ -39,13 +39,13 @@ export async function GET(req: Request) {
     return NextResponse.redirect(`${COMMUNITY_FEED_ORIGIN}${here.pathname}`, 301);
   }
   return withErrorHandling(async () => {
-    // Both halves at once. The store half is a FULL read (list A's), never cached here:
-    // a write's CDN drop must reach it at once. A store error is a 500, never a file
-    // that leaves this site's own playlists out.
-    const [rows, outside] = await Promise.all([
-      communityStoreConfigured() ? listPlaylistFeedRows() : Promise.resolve([]),
-      outsideDirectory(),
-    ]);
+    // The outside half FIRST, the store after it, never both at once: a cold outside build
+    // takes up to 40 s, and a write drops the CDN copy at once and again 5 s later. Rows
+    // read before that wait could put a playlist deleted during it back on the CDN for an
+    // hour. The store half is a FULL read (list A's), never cached here. A store error is
+    // a 500, never a file that leaves this site's own playlists out.
+    const outside = await outsideDirectory();
+    const rows = communityStoreConfigured() ? await listPlaylistFeedRows() : [];
     const { xml } = buildDirectoryOpml(
       [
         // Always Buddy, the brand of the feed address, as list A and each feed's <generator>.

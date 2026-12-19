@@ -1,7 +1,8 @@
 // e2e for list A, `/feeds/playlists.opml` (app/feeds/playlists.opml/route.ts): every
 // playlist the store holds, read back by `parseOpml`, and list B, `/feeds/directory.opml`
-// (one group per source), against a dev server and the LOCAL Postgres. It writes rows straight into the store, so both targets must be on this
-// machine (scripts/local-target.mjs ends the run otherwise).
+// (one group per source), against a dev server and the LOCAL Postgres. It writes rows
+// straight into the store, so both targets must be on this machine
+// (scripts/local-target.mjs ends the run otherwise).
 //
 //   COMMUNITY_DB_URL=postgres://postgres:test@localhost:54329/postgres \
 //   NEXT_PUBLIC_COMMUNITY_PLAYLISTS=on NEXT_PUBLIC_COMMUNITY_FEED_ORIGIN=http://localhost:3123 \
