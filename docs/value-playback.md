@@ -149,8 +149,10 @@ relays store any regular kind, but this app's defaults are not all
 general-purpose — `relay.fountain.fm` is an app's own relay — and a kind
 allowlist or a rate limit is invisible until you write to one.
 
-`npm run probe:kinds` is the measurement. It signs with a key it generates,
-writes each kind to each relay individually, and **reads each back**, which is
+`npm run probe:kinds` is the measurement, **on a relay on this machine only since
+2026-12-19**: it wrote receipts that look real to public relays, and no test may
+do that (docs/testing.md). It signs with a key it generates, writes each kind to
+each relay individually, and **reads each back**, which is
 the half that matters: a relay can answer `OK true` and store nothing, and a
 publisher trusting the OK then believes it has a durable record it does not
 have. That verdict is reported as `accepted-not-stored` and is the dangerous
@@ -163,11 +165,9 @@ relay as broken in a table someone later trusts.
 
 ### Measured results
 
-> Not yet measured. Run `npm run probe:kinds` on a machine with outbound
-> WebSocket access and paste the summary block here. The container this was
-> developed in blocks the relay hosts at its proxy, so the table below is empty
-> on purpose rather than guessed at — a plausible invented row is worse than no
-> row.
+> Not measured on the public relays, and the probe no longer writes there: that
+> needs Chad's yes. The table below is empty on purpose rather than guessed at —
+> a plausible invented row is worse than no row.
 
 | Relay | 3369 | 23369 | 33369 |
 | --- | --- | --- | --- |

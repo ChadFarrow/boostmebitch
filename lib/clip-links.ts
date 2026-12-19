@@ -32,6 +32,14 @@ export function clipPublicUrl(id: string): string {
   return clipPageUrl(id, CLIP_LINK_ORIGIN);
 }
 
+/** The public page of every clip (app/clips/page.tsx). A permanent public address. */
+export const CLIPS_PAGE_PATH = '/clips';
+export const CLIPS_PAGE_URL = `${CLIP_LINK_ORIGIN}${CLIPS_PAGE_PATH}`;
+
+/** Every clip as one RSS feed (app/feeds/clips.xml/route.ts). A permanent public address. */
+export const CLIPS_FEED_PATH = '/feeds/clips.xml';
+export const CLIPS_FEED_URL = `${CLIP_LINK_ORIGIN}${CLIPS_FEED_PATH}`;
+
 /**
  * "Open in Boost Me Bitch" on the clip page: the same clip on the original site, shown on
  * the Buddy build ONLY (on boostmebitch.com it would link to the page you are on). `null`

@@ -1644,7 +1644,7 @@ What the numbers say, and what each one does not:
 harness notes.
 
 ```bash
-npm run build && npx next start -p 4041 -H 127.0.0.1      # another terminal
+npm run build && npm run e2e:server -- start -p 4041 -H 127.0.0.1      # another terminal
 APP_URL=http://127.0.0.1:4041 HOST_PORT=4042 npm run e2e:dlmemory
 APP_URL=http://127.0.0.1:4041 RATE_MBPS=2 MAX_RENDERER_MB=64 MAX_TOTAL_MB=96 npm run e2e:dlmemory
 HOST_PORT=4043 npm run e2e:dlprobe                         # Chrome

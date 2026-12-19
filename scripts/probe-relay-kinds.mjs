@@ -1,9 +1,13 @@
-// Ask the real relays whether they will take the Value Playback Event kinds.
+// Ask a relay whether it will take the Value Playback Event kinds.
 //
 // Usage:
-//   npm run probe:kinds                        # write + read back, all 3 kinds
-//   npm run probe:kinds -- --relay wss://…     # repeatable, replaces the list
-//   npm run probe:kinds -- --read <npub|hex>   # read existing 3369s instead
+//   npm run probe:kinds -- --relay ws://127.0.0.1:7447   # write + read back, all 3 kinds
+//   npm run probe:kinds -- --read <npub|hex>             # read existing 3369s, public relays
+//   npm run probe:kinds -- --read <npub|hex> --relay wss://…   # repeatable, replaces the list
+//
+// THE WRITE HALF TAKES A RELAY ON THIS MACHINE ONLY (2026-12-19). It wrote receipts that
+// look real, under a key nobody holds, to the five public relays below, and no test may
+// post there: not from a throwaway key either (docs/testing.md).
 //
 // Why this exists: `3369`, `23369` and `33369` are unassigned kinds, and
 // "will relays accept them" is not answerable from the NIPs. NIP-01 says the
@@ -30,8 +34,8 @@
 // allowed", "rate-limited: …"). A pool collapses that into resolve/reject and
 // throws away the sentence that tells you what to change.
 //
-// It signs with a KEY IT GENERATES and never touches the user's. It writes a
-// few tiny events to public relays and pays nothing. Descriptive only: it does
+// It signs with a KEY IT GENERATES and never touches the user's, and it pays
+// nothing. Descriptive only: it does
 // not import lib/nostr/value-playback.ts (that module is 'use client' and
 // reaches browser globals through ./relays), and it does not need to — what is
 // under test here is the RELAY, not our template builder. The repo rule about
@@ -290,6 +294,11 @@ async function readMode(pubkey) {
 // ---------------------------------------------------------------------------
 
 async function writeMode() {
+  const outside = relays.filter((url) => !/^wss?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/.test(url));
+  if (outside.length) {
+    console.error(`Refusing to write to ${outside.join(', ')}: only a relay on this machine (--relay ws://127.0.0.1:<port>).`);
+    process.exit(2);
+  }
   const sk = generateSecretKey();
   const pk = getPublicKey(sk);
   const nowSec = Math.floor(Date.now() / 1000);

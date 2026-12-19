@@ -196,8 +196,8 @@ function safeAuthUrl(cb?: (url: string) => void): ((url: string) => void) | unde
 // live delivery 117–217 ms (relay.nsec.app, relay.nostr.net and nostr.oxtr.dev
 // were all down; relay.coinos.io worked, a little slower). It shares no host
 // with DEFAULT_RELAYS or anything else the app opens — the rule below.
-// `npm run e2e:pairing` pairs a stand-in signer over EACH relay here alone,
-// against the real relays, so a dead one fails a run instead of a sign-in.
+// `npm run e2e:pairing` asks EACH relay here for its NIP-11 page, so a dead one
+// fails a run instead of a sign-in, and pairs over a local stand-in of each.
 //
 // THIS SET USED TO CARRY damus, primal AND nos.lol, and removing them is the
 // fix rather than a tidy-up. The reasoning for a wide set was ack redundancy
