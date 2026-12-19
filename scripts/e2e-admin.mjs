@@ -36,6 +36,7 @@ import { finalizeEvent, generateSecretKey, getPublicKey, nip19 } from 'nostr-too
 import { getToken } from 'nostr-tools/nip98';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { localAppUrl } from './local-target.mjs';
+import { LOCAL_SOCKETS } from './local-sockets.mjs';
 
 /** The TEST-ONLY admin key of e2e-community-api.mjs. */
 const ADMIN_SK = Uint8Array.from(Buffer.from('07'.repeat(32), 'hex'));
@@ -92,6 +93,8 @@ const js = page.jsOrThrow;
 await send('Page.enable'); await send('Runtime.enable'); await send('Network.enable');
 await send('Network.setExtraHTTPHeaders', { headers: { 'x-real-ip': IP } });
 let signs = 0;
+/** The kinds the page asked the signer for: only the admin routes' HTTP auth (27235), never an event for a relay. */
+const signedKinds = new Set();
 // `next dev` counts each of these in its "N Issue" badge: an error nobody reads here is one
 // nobody names.
 const consoleErrors = new Set();
@@ -106,10 +109,11 @@ page.on(async (m) => {
   const { rid, fn, args } = JSON.parse(m.params.payload);
   let out, err = null;
   if (fn === 'getPublicKey') out = getPublicKey(sk);
-  else if (fn === 'signEvent') { signs++; out = finalizeEvent(args[0], sk); }
+  else if (fn === 'signEvent') { signs++; signedKinds.add(args[0].kind); out = finalizeEvent(args[0], sk); }
   else err = `no such method ${fn}`;
   await js(`window.__bmbResolve?.(${JSON.stringify(rid)}, ${JSON.stringify({ out, err })})`);
 });
+await send('Page.addScriptToEvaluateOnNewDocument', { source: LOCAL_SOCKETS });
 await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
   const waiting = new Map(); let n = 0;
   window.__bmbResolve = (rid, r) => { const p = waiting.get(rid); waiting.delete(rid); if (!p) return; r.err ? p.reject(new Error(r.err)) : p.resolve(r.out); };
@@ -291,6 +295,7 @@ await until(`!document.querySelector('[data-admin-pause]')`, 5000);
 t.ok('and with the sound paused too', await js(`/⚠/.test(${pulse}) && ${seen('[data-admin-stream] span')}`), await js(pulse));
 }
 
+t.ok(`the pages signed the admin routes' HTTP auth only, no event for a relay (kinds: ${[...signedKinds].join(', ') || 'none'})`, [...signedKinds].every((k) => k === 27235));
 for (const e of consoleErrors) console.log(`  console error: ${e}`);
 media.close();
 console.log(`\n${t.count - t.fails}/${t.count} passed`);

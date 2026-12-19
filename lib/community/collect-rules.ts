@@ -166,7 +166,9 @@ export function applyDeletes<T extends { feedUrl: string; decision: CollectDecis
     if (w.decision !== 'yes' || !w.pointerAddress) return w;
     if (official(w.feedUrl)) return w.pointerDeletedAt == null ? w : { ...w, pointerDeletedAt: null };
     const at = seen.get(w.pointerAddress);
-    if (at === undefined || pointerEnded(w)) return w;
+    // A newer delete over an ended yes is kept too: the maker announced it again (an allowed
+    // site showed it) and deleted it again.
+    if (at === undefined || (w.pointerDeletedAt != null && w.pointerDeletedAt >= at)) return w;
     const next = { ...w, pointerDeletedAt: at };
     if (!pointerEnded(next)) return w;
     ended.push(next);

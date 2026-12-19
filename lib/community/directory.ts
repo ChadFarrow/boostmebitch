@@ -8,7 +8,7 @@ import {
   CURATED_GROUP_TITLE, directoryEntry, dnsMayPass, madeOnGroupTitle,
   type DirectoryGroup, type FeedHeadRead, type HostedPlaylistEntry,
 } from '../opml';
-import { anyCollectOn, collectSwitches } from './collect-rules';
+import { anyCollectOn, collectSwitches, plainTitle } from './collect-rules';
 import { DEGRADED_MS, FRESH_MS, publicCollection, type PublicCollection } from './collected-public';
 
 // SERVER-ONLY. The outside half of list B (`/feeds/directory.opml`): one group per app in
@@ -197,7 +197,7 @@ async function answerBy<T>(p: Promise<T>, deadline: number): Promise<T | null> {
 /**
  * The collected playlists that `/playlists` shows (`publicCollection`, and nothing else),
  * each named by its own feed's head like every other entry here: a 410 drops out, and a feed
- * that did not answer keeps its address. The GUID is the one the collection was checked for.
+ * that did not answer keeps its address. A title is cleaned as in /admin. The GUID is the one the collection was checked for.
  *
  * With every `COMMUNITY_COLLECT_*` switch off it asks nothing and adds nothing, so the file
  * is what it was. The heads are kept as long as the collection's own answer, so a HIDE
@@ -212,16 +212,16 @@ export async function foundDirectory(): Promise<FoundDirectory> {
   if (foundMemo?.of === of && !(foundMemo.short && Date.now() - foundMemo.at >= DEGRADED_MS)) return foundMemo.run;
   const byUrl = new Map(of.playlists.map((p) => [p.feedUrl, p]));
   const run = readEntries([...byUrl.keys()], deadline).then(({ entries, degraded }): FoundDirectory => {
-    memo.short = of.degraded || degraded;
+    entry.short = of.degraded || degraded;
     return {
       rows: entries.flatMap((e) => {
         const p = byUrl.get(e.feedUrl);
-        return p ? [{ entry: { ...e, guid: p.feedGuid }, from: p.from }] : [];
+        return p ? [{ entry: { ...e, title: plainTitle(e.title) ?? e.feedUrl, guid: p.feedGuid }, from: p.from }] : [];
       }),
-      keepSeconds: (memo.short ? DEGRADED_MS : FRESH_MS) / 1000,
+      keepSeconds: (entry.short ? DEGRADED_MS : FRESH_MS) / 1000,
     };
   });
-  const memo = { of, at: Date.now(), short: false, run };
-  foundMemo = memo;
+  const entry = { of, at: Date.now(), short: false, run };
+  foundMemo = entry;
   return run;
 }

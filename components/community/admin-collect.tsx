@@ -227,7 +227,7 @@ export function AdminCollect({ collect }: { collect: CollectAdmin }) {
         Playlists that other apps make, found in app lists, Nostr pointers and podpings. Each
         one waits until you press SHOW, unless it is on an allowed site. HIDE always wins. Each
         press saves at once, and your signer asks each time. The public page follows within
-        about 16 minutes. When a maker deletes the Nostr pointer of a playlist you said yes to,
+        about half an hour. When a maker deletes the Nostr pointer of a playlist you said yes to,
         it leaves by itself within the hour. If it comes back, it waits for a new SHOW, unless its site is allowed.
       </p>
       <FindRows collect={collect} />

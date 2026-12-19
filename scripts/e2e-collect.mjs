@@ -58,6 +58,7 @@ import { getToken } from 'nostr-tools/nip98';
 import { createRelay } from './local-relay.mjs';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { localAppUrl, localDbUrl } from './local-target.mjs';
+import { LOCAL_SOCKETS } from './local-sockets.mjs';
 import { BRAND } from '../lib/brand.ts';
 import { WHATS_NEW } from '../lib/whats-new.ts';
 
@@ -505,6 +506,15 @@ async function makerDeletes() {
     put(pointer(maker, 'p1', A, sec + 200), one, two);
     l = await look();
     t.equal('delete: announced again on an allowed site it shows with no new yes', [l.shows(A), l.row(A)?.state, l.row(A)?.decision], [true, 'show', null]);
+    // Deleted a SECOND time: saved too, or the old pointer brings it back when that relay is silent.
+    const again = kind5(maker, addr(maker, 'p1'), sec + 220); // no `k` tag: only the read by name sees it
+    put(again, one);
+    t.equal('delete: a second delete takes it off the allowed site again, and is saved', [(await look()).shows(A), (await word(A))?.pointerDeletedAt], [false, sec + 220]);
+    silent1 = true;
+    t.equal('delete: and it stays off when only a relay with the old pointer answers', (await look()).shows(A), false);
+    silent1 = false;
+    one.events.delete(again.id);
+    put(pointer(maker, 'p1', A, sec + 240), one, two);
     await decisions.removeAllowedSite(site);
     l = await look();
     t.equal('delete: announced again with no allowed site it waits for a new yes', [l.shows(A), l.row(A)?.state, l.row(A)?.withdrawn], [false, 'pending', true]);
@@ -513,7 +523,7 @@ async function makerDeletes() {
     silent1 = false;
     await show((await look()).row(A));
     l = await look();
-    t.equal('delete: the new yes shows it, and the old kind 5 does not end it', [l.shows(A), l.row(A)?.withdrawn, (await word(A))?.pointerAt], [true, false, sec + 200]);
+    t.equal('delete: the new yes shows it, and the old kind 5 does not end it', [l.shows(A), l.row(A)?.withdrawn, (await word(A))?.pointerAt], [true, false, sec + 240]);
     put(tombstone(maker, 'p1', sec + 300), one);
     l = await look();
     t.equal('delete: a tombstone with no kind 5 ends it too', [l.shows(A), l.row(A)?.state, (await word(A))?.pointerDeletedAt], [false, 'withdrawn', sec + 300]);
@@ -760,17 +770,9 @@ page.on(async (m) => {
   await js(`window.__bmbResolve(${JSON.stringify(rid)}, ${JSON.stringify({ out, err })})`);
 });
 // Every page WebSocket goes nowhere: this test reads no relay.
+await send('Page.addScriptToEvaluateOnNewDocument', { source: LOCAL_SOCKETS });
 await send('Page.addScriptToEvaluateOnNewDocument', { source: `
   (() => {
-    const Real = window.WebSocket;
-    function Local(url, protocols) {
-      const u = String(url);
-      const target = /^wss?:\\/\\/(localhost|127\\.0\\.0\\.1)(:\\d+)?\\/_next\\//.test(u) ? u : 'ws://127.0.0.1:9/';
-      return protocols === undefined ? new Real(target) : new Real(target, protocols);
-    }
-    Local.prototype = Real.prototype;
-    Object.assign(Local, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 });
-    window.WebSocket = Local;
     const waiting = new Map(); let n = 0;
     window.__bmbResolve = (rid, r) => { const p = waiting.get(rid); waiting.delete(rid); r.err ? p.reject(new Error(r.err)) : p.resolve(r.out); };
     const call = (fn, ...args) => new Promise((resolve, reject) => {

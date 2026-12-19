@@ -200,7 +200,8 @@ function askDeletes(url: string, addresses: readonly string[]) {
  * back every one that its own key deleted, saved or seen now, whatever else did not answer.
  */
 async function readPointers(relays: readonly string[], approved: ReadonlyMap<string, number | null>): Promise<{ cands: CollectCandidate[] | null; degraded: boolean; deletes: Map<string, number> }> {
-  const asked = [...approved].filter(([, deletedAt]) => deletedAt === null).map(([address]) => address);
+  // A pointer deleted before is asked for too: announced again, it can be deleted again.
+  const asked = [...approved.keys()];
   // FIRST, and alone: the general windows hold up to 2000 events of strangers per relay, and
   // each signature is checked on this one thread. Beside them, a flood used up the time limit
   // of this read before its answer was handled, and the delete was missed (measured on a busy Mac).

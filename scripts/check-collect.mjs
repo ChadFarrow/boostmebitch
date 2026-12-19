@@ -106,7 +106,8 @@ console.log("a maker's delete: it ends the yes that is tied to the same key's po
   const not = () => false;
   const run = (words, seen, official = not) => applyDeletes(words, new Map(seen), official);
   eq('no delete seen: nothing ends (a silent relay adds nothing to the map)', run([yes()], []).ended, []);
-  eq('a delete newer than the approved version ends it, and says so once', [run([yes()], [[A, 101]]).ended.map((w) => w.pointerDeletedAt), run([yes({ pointerDeletedAt: 101 })], [[A, 105]]).ended], [[101], []]);
+  eq('a delete newer than the approved version ends it, and says so once', [run([yes()], [[A, 101]]).ended.map((w) => w.pointerDeletedAt), run([yes({ pointerDeletedAt: 101 })], [[A, 101]]).ended], [[101], []]);
+  eq('a second delete, newer than the saved one, is saved too; an older one is not', [105, 99].map((at) => run([yes({ pointerDeletedAt: 101 })], [[A, at]]).ended.map((w) => w.pointerDeletedAt)), [[105], []]);
   eq('at the same second it counts (the spec: "at least that of the newest version")', run([yes()], [[A, 100]]).ended.length, 1);
   eq('an older delete does not count: the playlist was announced again after it', run([yes()], [[A, 99]]).ended, []);
   eq("another key's delete is another address, and does not count", run([yes()], [[B, 200]]).ended, []);
