@@ -8,12 +8,15 @@
 //
 // What it pins:
 //   1. Everyone paid: no line, confetti and chime once, the window closes itself.
+//      So too when a payee is listed at 0%, when the show's 5 sats cannot reach its
+//      7 payees, and when the song takes 100%: those people are not legs.
 //   2. Two legs failed for good (PAYMENT_FAILED, not retryable), 20 of 420 sats
 //      paid: the window stays, the line at the top says the sats and the names,
 //      the reason is still there, no RETRY, no confetti, no chime. On a phone, with
 //      the sheet scrolled to its end, the line is in view and nothing overflows.
 //   3. One retryable leg: the line, "Retry 1 unsent", and confetti (most of it was
-//      paid). The retry pays only that leg; then the window closes itself.
+//      paid). The retry pays only that leg; then the window closes itself. A
+//      retry that brings the boost past half is what celebrates there.
 //   4. One unanswered leg: the line never says "not paid" about it. The wallet then
 //      says it paid: the line goes, and the confetti that was held back comes.
 //      SLOW: the SDK waits 60 s for a reply.
@@ -22,16 +25,19 @@
 //      what it can pay and whom it cannot, SEND still works, and the ✗ has a
 //      reason. A stored "no" is asked about again: once the wallet lists
 //      pay_keysend the line is gone. A wallet that lists no methods: no line.
+//      A WebLN extension with no keysend: the same line, read with no enable().
 //   7. A boost that posts a note closes on a second path, after the note. With a
 //      leg unpaid it stays too.
 //   8. BOOST ALL: the same line over all tracks, "N of 100 sats" on a track that
 //      paid in part (it showed ✓), the reasons, and no confetti under half.
+//   9. BOOST ALL with an unanswered leg: `?` and "unconfirmed", never "not paid".
+//      SLOW, as 4.
 //
 // Usage:
 //   npm run build && npx next start -p 3418 -H 127.0.0.1
 //   APP_URL=http://127.0.0.1:3418 npm run e2e:boostunpaid
-// `ONLY=1,2` runs those sections alone. Two runs at once are safe, so `ONLY=4`
-// beside the rest is the fast way. `SHOTS=<dir>` saves the review-gate pictures.
+// `ONLY=1,2` runs those sections alone. Runs side by side are safe, so `ONLY=4`
+// and `ONLY=9` beside the rest is the fast way. `SHOTS=<dir>` saves the review-gate pictures.
 //
 // NOTHING LEAVES THE MACHINE. Every /api answer is written here, Chrome resolves no
 // host but this one, the wallet is a NIP-47 stub on a local relay that pays nothing,
@@ -87,9 +93,23 @@ const SPLITS = P.artists.map((address, i) => ({
   remoteItem: { feedGuid: `c0de5000-0000-4000-8000-00000000030${i}`, itemGuid: `song-${i + 1}` },
   value: block([{ name: `Artist ${i + 1}`, type: 'node', address, split: 100 }]),
 }));
+const WHOLE = SPLITS.map((s) => ({ ...s, remotePercentage: 100 }));
+const HOST = block([{ name: 'The Show', type: 'node', address: P.host, split: 100 }]);
+const MOST = SPLITS.map((s) => ({ ...s, remotePercentage: 99 }));
 const EPISODES = [
   ep(0, 'The reported block'),
-  ep(1, 'Three songs', { value: block([{ name: 'The Show', type: 'node', address: P.host, split: 100 }]), valueTimeSplits: SPLITS }),
+  ep(1, 'Three songs', { value: HOST, valueTimeSplits: SPLITS }),
+  ep(2, 'A payee at 0%', { value: block([
+    { name: 'CityBeach', type: 'node', address: P.city, split: 90 },
+    { name: 'DV', type: 'node', address: P.dv, split: 10 },
+    { name: 'No weight', type: 'node', address: node(), split: 0 },
+  ]) }),
+  ep(3, 'One song takes it all', { value: HOST, valueTimeSplits: WHOLE }),
+  ep(4, 'Mostly one address', { value: block([
+    { name: 'The Band', type: 'lnaddress', address: `band@${LNURL_HOST}`, split: 90 },
+    { name: 'DV', type: 'node', address: P.dv, split: 10 },
+  ]) }),
+  ep(5, 'A small share for a big crew', { value: block(Array.from({ length: 7 }, (_, i) => ({ name: `Crew ${i + 1}`, type: 'node', address: node(), split: 10 }))), valueTimeSplits: MOST }),
 ];
 let lnurlRefuses = false;
 let lnurlAsked = 0;
@@ -97,7 +117,7 @@ function api(u) {
   if (u.pathname === '/api/by-guid') return { podcast: SHOW };
   if (u.pathname === '/api/feed') return { podcast: SHOW, episodes: EPISODES };
   if (u.pathname === '/api/episode-by-guid') return { episode: EPISODES.find((e) => e.guid === u.searchParams.get('episodeguid')) ?? EPISODES[0] };
-  if (u.pathname === '/api/value-splits') return { splits: SPLITS };
+  if (u.pathname === '/api/value-splits') return { splits: EPISODES.find((e) => e.id === Number(u.searchParams.get('episodeId')))?.valueTimeSplits ?? [] };
   if (u.pathname === '/api/live-shows') return { items: [], unverifiedFeeds: 0, truncated: false };
   return null;
 }
@@ -105,10 +125,19 @@ function api(u) {
 // ---- the browser ---------------------------------------------------------------
 const { page } = await launchChrome({
   name: 'boost-unpaid',
+  autoplay: true,
   args: ['--disable-gpu', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1'],
 });
 const { send, js, until } = page;
 const pageErrors = [];
+/** Ninety silent seconds, so that a song window covers the position. */
+const SILENCE = (() => {
+  const n = 8000 * 90;
+  const b = Buffer.alloc(44 + n, 128);
+  b.write('RIFF', 0); b.writeUInt32LE(36 + n, 4); b.write('WAVEfmt ', 8); b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22);
+  b.writeUInt32LE(8000, 24); b.writeUInt32LE(8000, 28); b.writeUInt16LE(1, 32); b.writeUInt16LE(8, 34); b.write('data', 36); b.writeUInt32LE(n, 40);
+  return b;
+})();
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 page.on(async (m) => {
   if (m.method === 'Runtime.exceptionThrown') pageErrors.push((m.params.exceptionDetails?.exception?.description ?? 'exception').slice(0, 300));
@@ -120,6 +149,9 @@ page.on(async (m) => {
     responseHeaders: [{ name: 'content-type', value: type }, { name: 'access-control-allow-origin', value: '*' }, { name: 'cache-control', value: 'no-store' }],
     body: type === 'image/png' ? body : Buffer.from(JSON.stringify(body)).toString('base64'),
   }).catch(() => {});
+  if (u.pathname === '/a.mp3') {
+    return send('Fetch.fulfillRequest', { requestId, responseCode: 200, responseHeaders: [{ name: 'content-type', value: 'audio/wav' }, { name: 'access-control-allow-origin', value: '*' }], body: SILENCE.toString('base64') }).catch(() => {});
+  }
   if (u.host === 'img.e2e.invalid' || u.pathname === '/api/art') return answer(200, PNG, 'image/png');
   if (u.host === LNURL_HOST && u.pathname.startsWith('/.well-known/')) {
     return answer(200, { tag: 'payRequest', callback: `https://${LNURL_HOST}/cb`, minSendable: 1000, maxSendable: 1e9, metadata: '[["text/plain","e2e"]]', commentAllowed: 255 });
@@ -155,6 +187,10 @@ const RELAYS = ['wss://relay.damus.io', 'wss://relay.primal.net', 'wss://nos.lol
 await send('Page.addScriptToEvaluateOnNewDocument', { source: `
   (() => {
     ${SEEN_WHATS_NEW}
+    // A WebLN extension with no keysend, for section 6 only. It pays nothing.
+    window.__enabled = 0;
+    const no = async () => { window.__enabled++; throw new Error('e2e: pays nothing'); };
+    if (localStorage.getItem('e2e:webln')) window.webln = { enable: no, getInfo: no, getBalance: no, sendPayment: no };
     // The celebration, recorded (scripts/e2e-playlist-zap.mjs): a ping is a play()
     // of boost.mp3 not paused in the same turn, confetti is a canvas added.
     window.__pings = 0; window.__confetti = 0;
@@ -271,23 +307,27 @@ async function shot(name) {
   }
 }
 /** Load the app with `wallet`, open the sheet, type `sats`. `keep` leaves the storage as it is. */
-async function open(wallet, { sats = 420, all = false, note = false, keep = false, width = 1280 } = {}) {
+async function open(wallet, { sats = 420, episode = 0, all = false, play = false, note = false, keep = false, width = 1280, store = {} } = {}) {
   await view(width);
   if (!keep) {
     await send('Page.navigate', { url: `${APP}/privacy` });
     await until('document.readyState === "complete"', 20000);
     const set = {
       'bmb:rail_pref': 'nwc', 'bmb:nwc_uri': wallet.uri, 'bmb:share_nostr': note ? '1' : '0', 'bmb:relays': JSON.stringify(RELAYS),
-      ...(note ? { 'bmb:npub': nip19.npubEncode(userPk), 'bmb:signer': 'nip07' } : {}),
+      ...(note ? { 'bmb:npub': nip19.npubEncode(userPk), 'bmb:signer': 'nip07' } : {}), ...store,
     };
     await js(`(() => { localStorage.clear(); for (const [k, v] of Object.entries(${JSON.stringify(set)})) localStorage.setItem(k, v); return 1; })()`);
   }
-  const e = EPISODES[all ? 1 : 0];
+  const e = EPISODES[all ? 1 : episode];
   await send('Page.navigate', { url: `${APP}/?podcast=${GUID}&episode=${encodeURIComponent(e.guid)}` });
   await until('document.readyState === "complete"', 20000);
   const BOOST = `document.querySelector('button[aria-label="Boost this episode"]')`;
   await until(`!!${BOOST}`, 30000);
   await wait(400);
+  if (play) {
+    await js(`[...document.querySelectorAll('button')].find((b) => /^(▶\\s*)?play$/i.test(b.textContent.trim()))?.click()`);
+    if (!(await until(`(document.querySelector('audio')?.currentTime ?? 0) > 1`, 15000))) return false;
+  }
   if (all) {
     const ITEM = `[...document.querySelectorAll('[role="menuitem"]')].find((b) => /boost all \\d+ tracks/i.test(b.textContent))`;
     await js(`document.querySelector('button[aria-label="More actions"]')?.click()`);
@@ -329,6 +369,22 @@ if (section(1, 'everyone paid: it closes itself')) {
   await wait(300);
   t.equal('confetti and one chime', await party().then(([c, p]) => [c > 0, p]), [true, 1]);
   t.equal('two keysends and one invoice were paid', [w.keysends().length, w.asked.filter((a) => a.method === 'pay_invoice').length], [2, 1]);
+
+  await open(w, { episode: 2 });
+  t.ok('a payee listed at 0%: the sheet says so before the press', /1 of 3 in .* is listed at 0%/.test(await sheet()), await sheet());
+  await js(`(${SEND}).click()`);
+  t.ok('...and with everyone else paid, it closes itself', await closed(30000), await line());
+
+  await open(w, { episode: 5, play: true });
+  t.ok('a show whose 5 sats cannot reach its 7 payees: the sheet says so', await until(`/5 sat reach 5 of 7 in/.test(${DIALOG}?.innerText ?? '')`, 10000), await sheet());
+  await js(`(${SEND}).click()`);
+  t.ok('...and with the song and the 5 paid, it closes itself', await closed(30000), await line());
+
+  t.ok('a song that takes 100% of the boost is playing', await open(w, { episode: 3, play: true }));
+  t.ok('...the sheet pays the song', await until(`/Song 1/.test(${DIALOG}?.innerText ?? '')`, 10000), await sheet());
+  await js(`(${SEND}).click()`);
+  t.ok('...and it closes itself: the show had no share to send', await closed(30000), await line());
+  t.equal('...one keysend, to the artist', w.keysends().slice(-1).map((k) => [k.params.pubkey === P.artists[0], k.params.amount]), [[true, 420000]]);
   w.close();
 }
 
@@ -376,6 +432,17 @@ if (section(3, 'one retryable leg')) {
   await js(`(${button(/^retry 1 unsent$/i)}).click()`);
   t.ok('the retry pays it, and the window closes itself', await closed(20000), await line());
   t.equal('nobody was paid twice', [w.keysends().length, w.asked.filter((a) => a.method === 'pay_invoice').length], [2, 1]);
+  t.equal('a retry that pays celebrates too', (await party())[1], 2);
+
+  lnurlRefuses = true;
+  await open(w, { episode: 4 });
+  await boost();
+  t.equal('a tenth was paid', await line(), '42 of 420 sats paid. The Band was not paid.');
+  t.equal('...no confetti and no chime', await party(), [0, 0]);
+  lnurlRefuses = false;
+  await js(`(${button(/^retry 1 unsent$/i)}).click()`);
+  t.ok('the retry pays the rest, and the window closes itself', await closed(20000), await line());
+  t.equal('...and celebrates now', await party().then(([c, p]) => [c > 0, p]), [true, 1]);
   w.close();
 }
 
@@ -445,6 +512,11 @@ if (section(6, 'a wallet with no keysend')) {
   await wait(2500);
   t.ok('a wallet that lists no methods was asked', quiet.asked.some((a) => a.method === 'get_info'));
   t.equal('...and the sheet says nothing about it', await notice(), '');
+
+  await open(quiet, { store: { 'bmb:rail_pref': 'webln', 'bmb:webln_picked': 'balance', 'bmb:nwc_uri': '', 'e2e:webln': '1' } });
+  t.equal('a WebLN extension with no keysend: the same line', await notice(),
+    'This wallet can pay 20 of 420 sats. It has no keysend, so it cannot pay CityBeach and DV.');
+  t.equal('...and the extension was not called', await js('window.__enabled'), 0);
   quiet.close();
 }
 
@@ -496,6 +568,18 @@ if (section(8, 'BOOST ALL')) {
   await boost();
   t.equal('everyone paid: no line', await line(), '');
   t.ok('...and every track counted', /3 of 3 tracks paid in full\./.test(await sheet()), await sheet());
+  w.close();
+}
+
+if (section(9, 'BOOST ALL with a leg the wallet never answers (60 s)')) {
+  const w = await stubWallet({ keysend: { [P.artists[1]]: 'silent' } });
+  await open(w, { all: true, sats: 100 });
+  await boost(100000);
+  t.equal('the line', await line(), '210 of 300 sats confirmed as paid. Artist 2 is unconfirmed: look below before you boost again.');
+  const row = String(await js(`[...${DIALOG}.querySelectorAll('li')].find((li) => li.querySelector('[data-track-outcome]'))?.innerText ?? ''`)).replace(/\s+/g, ' ');
+  t.ok('the track shows ?, with the sats that are known', /Song 2/.test(row) && /10 of 100 sats confirmed as paid/.test(row) && /\?/.test(row) && !/✗/.test(row), row);
+  t.ok('below, it says what to do, and names the artist', /1 unconfirmed — your wallet didn.t answer in time\. These may already have been paid; check your wallet before boosting again\.\s*· Artist 2 \(90 sat\)/.test(await sheet()), await sheet());
+  t.ok('nothing says "not paid"', !/not paid/i.test(await sheet()));
   w.close();
 }
 

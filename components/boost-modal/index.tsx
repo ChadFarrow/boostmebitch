@@ -137,6 +137,10 @@ interface SentBoost {
   primaryBoostagram: Boostagram;
   hostValue: ValueBlock | null;
   hostBoostagram: Boostagram | null;
+  /** The legs those blocks came from, with each payee's sats. `hostLeg` is null
+   *  when the show has no share to send. */
+  primaryLeg: PayableLeg;
+  hostLeg: PayableLeg | null;
   /** Every leg's latest result, updated in place by a retry. */
   collected: BoostResult[];
   hostCollected: BoostResult[];
@@ -198,6 +202,22 @@ interface SentView {
   sats: number;
   primaryLeg: PayableLeg;
   hostLeg: PayableLeg | null;
+}
+
+/**
+ * Who was not paid, or null when everyone was — read by the line at the top and
+ * by the rule that closes the window, so the two cannot disagree. Off the legs as
+ * SENT: a hole is a leg that never started (`sendBoost` throws only before its
+ * first leg, and the show's share can throw alone).
+ */
+function sentOutcome(
+  { sats, primaryLeg, hostLeg }: Pick<SentView, 'sats' | 'primaryLeg' | 'hostLeg'>,
+  results: (BoostResult | undefined)[],
+  hostResults: (BoostResult | undefined)[],
+) {
+  const settled = (leg: PayableLeg | null, rs: (BoostResult | undefined)[]): BoostResult[] =>
+    leg ? leg.recipients.map((recipient, i) => rs[i] ?? { recipient, sats: leg.splits[i], ok: false }) : [];
+  return boostOutcome([...settled(primaryLeg, results), ...settled(hostLeg, hostResults)], sats);
 }
 
 export function BoostModal(props: Props) {
@@ -638,18 +658,11 @@ export function BoostModal(props: Props) {
     : 0;
 
   // The line at the top once the payments are done: who was not paid. Read off
-  // the results, so a retry or the wallet's late answer changes it, and off the
-  // legs as SENT. A hole at this point is a leg that never started: `sendBoost`
-  // throws only before its first leg, and the show's share can throw alone.
-  const outcome = useMemo(() => {
-    if (!paymentDone || !sentView) return null;
-    const settled = (leg: PayableLeg | null, rs: (BoostResult | undefined)[]): BoostResult[] =>
-      (leg?.recipients ?? []).map((recipient, i) => rs[i] ?? { recipient, sats: leg!.splits[i], ok: false });
-    return boostOutcome(
-      [...settled(sentView.primaryLeg, results), ...settled(sentView.hostLeg, hostResults)],
-      sentView.sats,
-    );
-  }, [paymentDone, sentView, results, hostResults]);
+  // the results, so a retry or the wallet's late answer changes it.
+  const outcome = useMemo(
+    () => (paymentDone && sentView ? sentOutcome(sentView, results, hostResults) : null),
+    [paymentDone, sentView, results, hostResults],
+  );
 
   // Persist the boost to the local sent-boost log. Every field comes from the
   // SNAPSHOT, not the render: a retry can run after the user has edited the
@@ -1010,6 +1023,8 @@ export function BoostModal(props: Props) {
       noteArtist,
       itemArtist,
       primaryValue: value,
+      primaryLeg,
+      hostLeg: showsHostLeg ? hostLeg : null,
       // The base object, typed total included: bLIP-10 defines
       // `value_msat_total` as the amount the listener entered, the same on
       // every leg of every split — so a redirect's track and show legs both
@@ -1219,15 +1234,12 @@ export function BoostModal(props: Props) {
     // leg that failed for good (no route, a wallet with no keysend), because
     // only a retryable or a `?` leg held it: the ✗ and its reason were on screen
     // for 1.5 s, and a sender who had paid 20 of 420 sats never knew (Chad,
-    // 2026-12-18). Counted against the legs that were to go out, never "some
-    // result is ✗": a show's share that threw leaves no results at all.
+    // 2026-12-18).
     //
     // A `?` leg keeps it open for one more reason: the wallet's answer about
     // that payment appears here, with RETRY when the wallet says it failed.
     // `stayOpen` is a check or a resend — the user is looking at it.
-    const legsSent = sent.primaryValue.recipients.length + (sent.hostValue?.recipients.length ?? 0);
-    const everyonePaid = [...collected, ...hostCollected].filter((r) => r?.ok).length === legsSent;
-    const closes = anyPaid && everyonePaid && !opts.stayOpen;
+    const closes = anyPaid && !sentOutcome(sent, collected, hostCollected) && !opts.stayOpen;
     const paidSats = [...collected, ...hostCollected].reduce((sum, r) => sum + (r?.ok ? r.sats : 0), 0);
 
     // Celebrate ONCE, after every leg of every block has settled — not inside
@@ -1239,8 +1251,8 @@ export function BoostModal(props: Props) {
     // wrong claim a ✗ on an unanswered wallet makes, pointed the other way.
     //
     // And only when most of the sats arrived (`boostCelebrates`): confetti over
-    // 20 of 420 sats makes that same claim. A retry, a RETRY of one leg or the
-    // wallet's late answer that brings it past half celebrates then.
+    // 20 of 420 sats makes that same claim. A retry that pays and leaves it past
+    // half celebrates too; the wallet's late answer only if nothing has yet.
     if (opts.celebrate && boostCelebrates(paidSats, sent.sats)) {
       sent.celebrated = true;
       fireConfetti();
