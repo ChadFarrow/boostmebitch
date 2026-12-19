@@ -22,15 +22,21 @@
 //   server that had it filed public issue #527 under the owner's name. Every
 //   tab here now marks each `/api/bug-report` request a dry run (see
 //   `BUG_REPORT_DRY_RUN`): the route runs every check and files nothing.
+// - TEST NOTES ON PUBLIC RELAYS. They were counted as real ones (2026-12-19). Every
+//   tab carries `pageFence`, every navigation asks `requireFence` about its server,
+//   and `exit` prints what was refused (scripts/no-public-relays.mjs).
 //
 // Deliberately dependency-free — Node 22's global `fetch` and `WebSocket` —
 // for the reason scripts/playwright-global.mjs gives: a browser-automation
 // package would put a browser download in every `npm install`.
 
+// First, before anything that could load nostr-tools.
+import { FENCE_BINDING, fencedOrigins, pageFence, relayGuard, requireFence, serverRefusals } from './no-public-relays.mjs';
 import { spawn, execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createRelay } from './local-relay.mjs';
 
 export const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -119,12 +125,19 @@ export async function requireApp(url, message) {
   const up = await fetch(url).then((r) => r.ok).catch(() => false);
   if (!up) {
     console.error(message);
+    console.error('(A test needs the fenced server: `npm run e2e:server -- dev|start -p <port>`, docs/testing.md.)');
     process.exit(1);
   }
+  await requireFence(url);
 }
+
+/** What the pages' fence refused in this run, as `socket <url>` or `POST <url>`. */
+export const pageRefusals = [];
 
 /** Every browser this process launched and has not closed. */
 const live = new Set();
+/** The empty relay on this machine that takes the place of every public one. */
+let fenceRelay = null;
 let hooksInstalled = false;
 
 /**
@@ -147,6 +160,7 @@ export async function launchChrome({
   keep = process.argv.includes('--keep'),
 } = {}) {
   installHooks();
+  if (!fenceRelay) { fenceRelay = createRelay({ port: 0, log: null }); fenceRelay.url = `ws://127.0.0.1:${await fenceRelay.ready}/`; }
   const profile = mkdtempSync(join(tmpdir(), `bmb-e2e-${name}-`));
   const asRoot = typeof process.getuid === 'function' && process.getuid() === 0;
   const bin = chromePath();
@@ -232,7 +246,7 @@ export async function launchChrome({
  * hanging it. `js` returns `undefined` when the page throws — right for a
  * poll whose expression throws until the element exists; `jsOrThrow` throws
  * the page's own error. `on(fn)` sees every CDP event and returns its remover.
- * Every tab carries `BUG_REPORT_DRY_RUN`; no script may remove it.
+ * Every tab carries `pageFence` and `BUG_REPORT_DRY_RUN`; no script may remove them.
  */
 async function attach(b, target) {
   const ws = new WebSocket(target.webSocketDebuggerUrl);
@@ -248,6 +262,8 @@ async function attach(b, target) {
     if (m.id && pending.has(m.id)) {
       pending.get(m.id).resolve(m);
       pending.delete(m.id);
+    } else if (m.method === 'Runtime.bindingCalled' && m.params.name === FENCE_BINDING) {
+      pageRefusals.push(m.params.payload); // no script's own binding handler may see it
     } else if (m.method) {
       for (const h of handlers) h(m);
     }
@@ -257,7 +273,7 @@ async function attach(b, target) {
     pending.clear();
   });
 
-  const send = (method, params = {}) => new Promise((resolve, reject) => {
+  const rawSend = (method, params = {}) => new Promise((resolve, reject) => {
     if (ws.readyState !== WebSocket.OPEN) {
       reject(new Error(`the CDP socket is closed (${method})`));
       return;
@@ -266,6 +282,10 @@ async function attach(b, target) {
     pending.set(n, { resolve, reject });
     ws.send(JSON.stringify({ id: n, method, params }));
   });
+  const send = async (method, params = {}) => {
+    if (method === 'Page.navigate') await requireFence(params.url);
+    return rawSend(method, params);
+  };
   const evaluate = (expression) =>
     send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
   const js = async (expression) => (await evaluate(expression)).result?.result?.value;
@@ -299,8 +319,14 @@ async function attach(b, target) {
   };
   // Before the tab is handed out, so no page this tab loads runs without it.
   // A failure throws: a run without the guard can file a public issue.
-  const guard = await send('Page.addScriptToEvaluateOnNewDocument', { source: BUG_REPORT_DRY_RUN });
-  if (guard.error) throw new Error(`could not install the bug-report dry-run guard: ${guard.error.message}`);
+  for (const [what, method, params] of [
+    ['test fence\'s binding', 'Runtime.addBinding', { name: FENCE_BINDING }],
+    ['test fence', 'Page.addScriptToEvaluateOnNewDocument', { source: pageFence(fenceRelay.url) }],
+    ['bug-report dry-run guard', 'Page.addScriptToEvaluateOnNewDocument', { source: BUG_REPORT_DRY_RUN }],
+  ]) {
+    const set = await send(method, params);
+    if (set.error) throw new Error(`could not install the ${what}: ${set.error.message}`);
+  }
 
   const tab = {
     targetId: target.id,
@@ -355,6 +381,7 @@ async function closeBrowser(b, { force = false } = {}) {
   if (b.closed) return;
   b.closed = true;
   live.delete(b);
+  if (!live.size) { fenceRelay?.kill(); fenceRelay = null; }
   if (b.keep && !force) {
     console.log(`--keep: Chrome left running on port ${b.port}, profile ${b.profile}`);
     return;
@@ -396,8 +423,21 @@ function installHooks() {
   process.on('SIGTERM', () => process.exit(143));
 }
 
+/** One line that says what the fence refused: the pages, the test servers and this process. */
+async function printRefusals() {
+  const server = (await Promise.all(fencedOrigins().map(serverRefusals))).filter(Boolean);
+  const all = [
+    ...pageRefusals,
+    ...server.flatMap((r) => [...r.sockets.map((u) => `server socket ${u}`), ...r.sends.map((u) => `server ${u}`)]),
+    ...relayGuard.refused.map((u) => `script socket ${u}`), ...relayGuard.sends.map((u) => `script ${u}`),
+  ];
+  const sockets = all.filter((l) => /^(server |script )?socket /.test(l)).length;
+  console.log(`  fence: ${sockets} outside socket(s) and ${all.length - sockets} outside send(s) refused${all.length ? ` (${[...new Set(all)].slice(0, 12).join(', ')})` : ''}`);
+}
+
 /** Close every browser this process started, then exit with `code`. */
 export async function exit(code) {
+  await printRefusals();
   for (const b of [...live]) await closeBrowser(b);
   process.exit(code);
 }

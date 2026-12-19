@@ -27,6 +27,35 @@ this costs a session every time it happens rather than a minute.
 a plain reload does not evict them. Retest in a private tab, or you will debug a
 fix that already landed.
 
+## No test reaches a public relay, BoostBox, podping or a webhook
+
+Chad, 2026-12-19, for every project: also not with a throwaway key. Test notes were counted as
+real ones. `scripts/no-public-relays.mjs` is the one fence, with three sides:
+
+- **The page.** `launchChrome` puts `pageFence` in every tab first. An outside socket goes to an
+  empty relay on this machine that answers and stores, which is what a throwaway key finds on a
+  public one; an outside POST, PUT or beacon fails as a dead network does. A script's own
+  stand-in wraps it and still works. A test of a SILENT relay brings its own.
+- **The script.** `cdp.mjs` imports it, so its Node `WebSocket`, `fetch` and `http(s).request`
+  refuse the same things.
+- **The server. Start the app for a test with `npm run e2e:server -- dev -p <port>`** or, after a
+  build, `npm run e2e:server -- start -p <port>`, with the same environment variables that the
+  script's header names. A header that still says `npm run dev` or `next start` means this. It
+  empties the values that send or sign (`SENDING_ENV`) unless you give them on the command line,
+  and preloads the fence into `next`. **Empty values alone are not enough**: with no
+  `BOOSTBOX_URL`, the BoostBox route falls back to the PUBLIC BoostBox.
+
+Every navigation asks the server whether it is fenced, and a run on a plain `next` ends with
+exit 2. So does a run on a live site, unless `LIVE_READERS` names the script with its reason; that
+script still has the page's fence, so it reads and cannot send. **The HTTP method does not tell a
+read from a write here** (`sendRefused`): `hub/pubnotify` and the podping pusher are GETs that
+write for good, and Podcast Index's batch lookups are POSTs that only read.
+
+Each run ends with a line `fence: N outside socket(s) and M outside send(s) refused`.
+`npm run e2e:fence` is the proof: one boost, with the note on a local relay, the public BoostBox
+refused, and Chrome's own list of opened sockets. `check:testfence` pins the rules and names any
+script that starts a browser or an app server around the fence.
+
 ## "Testing locally" and "testing against local data" are DIFFERENT THINGS
 
 A dev server on localhost still publishes to damus.io / primal.net / nos.lol under
@@ -51,6 +80,7 @@ a real account.
 | `npm run e2e:nostrmod` | `/playlists`' Nostr rows and their moderation (docs/feeds.md, "Nostr-only playlists"), with a fake NIP-07 signer and every page WebSocket on a local relay. The moderator is a throwaway key derived from a fixed string: `node scripts/e2e-nostr-playlist-mod.mjs --print-moderator` prints it for `NEXT_PUBLIC_PLAYLIST_MODERATORS_TEST` on the dev server (`NEXT_PUBLIC_NOSTR_PLAYLISTS=on NEXT_PUBLIC_COMMUNITY_PLAYLISTS=on`). Default, at 1280 x 800 and 390 x 844 `mobile: true`: Featured, Everyone minus the hidden playlist and the copy, the find box, a pasted naddr, the hidden link's message, a copy's naddr link asking for its feed (and never playing the copy's own songs), BMB ignoring Buddy's own hide, Yours with EDIT by naddr, People you follow (a seeded kind 3); on `/admin#nostr` a non-moderator sees no controls, BAN MAKER publishes a newer list that keeps the hide and the feature, the maker leaves `/playlists` (People you follow too, once the list is read), UNBAN, with the relay silent HIDE says nothing was changed and publishes nothing, and with the relay killed (`kill()`: `close()` leaves open sockets alive) the same. `-- --shipped` (no test moderator): only the shipped moderator (Chad's key) is read, so the test moderator's hide and feature count for nothing, Everyone lists all four, the test-hidden link opens, and the moderation REQ names Chad's key alone (the no-moderator state is pinned in `check:nostrplaylist` section 16). `-- --buddy` (plus `NEXT_PUBLIC_BRAND=buddy`): the row and the player mask a rude title, Buddy's own `d` hides a playlist, the edit form keeps the title raw. `SHOTS=<dir>` saves pictures. Needs the network (real songs). |
 | `npm run e2e:favrefusal` | The privacy switch when the relay REFUSES the move, on the same throwaway-key harness and a fixture relay whose `refuse` hook answers EVENTs with `OK false` while REQs still answer: a refused switch to Private stays open with the reason while the relay keeps the public list, Switch again moves the entries once the relay accepts, and the first-favorite prompt (an ambiguous two-half list leaves the mode unchosen) holds its error instead of closing itself. Chrome resolves only loopback (and the app's host), and every WebSocket that connected is checked to be local. `MOBILE=1` runs it under 390 x 844 emulation and checks for sideways overflow. Needs an `http://` app (`BMB_APP`): production's CSP refuses the local `ws://` relay. |
 | `npm run e2e:moved` | A favorite whose feed host closed (RSS Blue), on the same throwaway-key harness: the same-guid copy is followed, a new-guid copy is offered, REPLACE publishes the swap and moves the matched track, the closed rows sit in one section at the top, an album with no copy says so and REMOVE takes it off the list, a stale cached dead row switches after one load, and the offer fits at 390px. **It reads LIVE Podcast Index data through the dev server**, so it fails when an artist moves again, and under a PI rate limit on the local key (every lookup answers 429 — read the dev log before suspecting the code). |
+| `npm run e2e:fence` | The test fence, proved by one boost ("No test reaches a public relay" above). Starts its own fenced `next start` on a free port: needs only `npm run build`. Each side must first refuse and count an outside address; then a WebLN stand-in pays one LNURL leg, the note lands on the local relay once, the server's POST to the public BoostBox is refused, and every socket Chrome opened is on this machine. |
 | `npm run e2e:layout` | The dock of layout B at 390px, signed out and on throwaway keys behind a relay that holds every read (nothing leaves the machine): the six tabs and their pages, the lit tab on every route (a bare prefix fails on `/musical` and `/newsletter`), `/new` and `/new?view=music` landing on `/podcasts` and `/music/for-you`, each tab's badge cleared by its own list only (Podcasts leaves the Music number), through ✕ and CLEAR with no reload and per account, the way back to `/podcasts` and `/music/for-you` from a row opened there, both lists empty and with the read held, `<MusicNav>` on the five Music pages, `<PodcastsNav>` on the two Podcasts pages and `<LibraryNav>` on `/favorites` and `/downloads`, Home without the playlist and DeMu links, overflow, 24×24 targets and 44px tabs at 320px, and (§10) Music › Saved and Podcasts › Saved: each favorite on its side, every `ALL N →` opening its section's whole list on the same Saved page (`?list=`) with the same N drawn and visible, the Library link lit, "← library" and no `/favorites` control, 14 albums shown 4 on the page and 14 on the list, the scroll kept on the way back from a show, an unknown, foreign or over-long `?list=` (never written on the page), the sync notice on a list whose read went degraded, a tile's way to its show and back (from a list too), the `+N` artist chip, the empty states, and the Podcasts badge kept, and (§12) the Music and Podcasts switches pinned under the header, a dock or switch press opening its page at the top from a scroll under the header's height, and Back keeping its place. `-- --offline` on `npm start` adds the offline Music and Podcasts tabs opening Saved with DOWNLOADED first, DOWNLOADED's ALL and a direct load of an ALL list offline, the nine precached documents, a detail link (`/podcasts/view?podcast=`) on its own document and not the home shell, and a captive portal; `--sections=3,8` runs a subset. |
 | `npm run e2e:tabdetail` | The tab detail routes (UI review finding 1) at 390px and 1440px, signed out, with no public host (30 stubbed shows and 30 albums): a show from Podcasts › Top opens on `/podcasts/view` and an album from Music › Top on `/music/view`, the tab lit, no hero, search or Nostr feed, the back control at about 95px, one sr-only h1, an episode on the same route; Back, and "← back to most favorited", return to the list at the reader's place (`lib/list-place.ts`), also after an episode and its Back; Home and the wordmark from an album, then Back, give the album again with one history entry; a press on the lit tab opens its first page at the top; a reload keeps the album, the tab and a back control that names the tab; a bare `/music/view` and an unresolved detail link replace themselves with the tab's page; an old `/?podcast=` link lands on `/podcasts/view` and `/?album=…&episode=` on `/music/view` by a replace (no extra history entry), a `/?podcast=` link to an album ends on `/music/view?album=`, `/?publisher=` stays on `/`, and a show opened from Home's search (`/api/search` stubbed) stays on `/` after a reload. |
 | `npm run e2e:newopen` | The New checks when the app OPENS (`<NewCheckOnOpen>`) and the menu's "New count on the tab" switch, signed out, with `/api/new-episodes` and `/api/publisher` answered by the script: both passes run on a route that is not a New list, not in the first 2.5 s; a reload inside the throttle asks nothing; `visibilitychange` runs a due pass; the switch off hides the number and stops the check on open, on brings both back; offline, no pass until online; on Podcasts, one held pass is asked for once; a TAP on Podcasts while the app's pass runs shows it as checking and starts no second one, and leaves the Music number; signed in (local relay, CDP signer, held relay read, held Podcast Index batch, held TRACK resolution), no pass until the shows resolve, then at once one that asks about every show while the tracks are still held, and the account menu carries the switch at 390px; a sign-in through the menu after the app opened, at 1280 and 390, runs the pass 3 s after the sign-in with no visit to a New list and the tab shows the number; a signed-in reload inside the throttle asks nothing; an empty list asks nothing and shows no number. RED first on a build without the shows signal: the pass asked about the two cached shows 3 s after the read; then on a build that waited for the whole cycle: no pass while the tracks were held. |
@@ -109,7 +139,7 @@ and a dev server started with its env on the command line, never in `.env.local`
 
     COMMUNITY_DB_URL=postgres://postgres:test@localhost:54329/postgres ADMIN_NPUBS=<any npub> \
     NEXT_PUBLIC_COMMUNITY_PLAYLISTS=on NEXT_PUBLIC_COMMUNITY_FEED_ORIGIN=http://localhost:3123 \
-    npm run dev -- -p 3123
+    npm run e2e:server -- dev -p 3123
 
 - **This machine only, enforced (2026-11-22).** Beta sends every playlist it publishes, saves or
   deletes to Podcast Index and Hive, and neither can take it back, so a playlist test runs against a
@@ -186,9 +216,9 @@ is the reference. It used to PROBE the public relays and skip the one section it
 believed published to them; another section called the same function, and nine
 runs on 2026-11-17 put 117 test notes on the public relays under one-time keys,
 where nobody can ever delete them (docs/nostr.md, "Test notes a script leaked").
-The guard covers Node's sockets only. A Chrome-driven script that publishes
-needs its own fence: `e2e:boostnote` and `e2e:mentionlinks` start Chrome
-resolving no host but this one.
+A Chrome-driven script has the page's side of it from `launchChrome`;
+`e2e:boostnote` and `e2e:mentionlinks` also start Chrome resolving no host but
+this one.
 
 ## A long run hits Chrome's 50-entry history cap: a click that pushes needs `userGesture: true`
 

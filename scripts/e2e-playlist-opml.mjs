@@ -26,10 +26,12 @@
 import pg from 'pg';
 import { randomUUID } from 'node:crypto';
 import { parseOpml } from '../lib/feed-xml.ts';
+import { requireFence } from './no-public-relays.mjs';
 import { localAppUrl, localDbUrl } from './local-target.mjs';
 import { COMMUNITY_PLAYLIST_APPS } from '../lib/curated-playlists.ts';
 
 const APP = localAppUrl('http://localhost:3123');
+await requireFence(APP);
 const DB_URL = localDbUrl();
 if (!DB_URL) {
   console.error('COMMUNITY_DB_URL is required: the local Postgres the dev server reads.');
