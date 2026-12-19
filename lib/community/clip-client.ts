@@ -45,7 +45,8 @@ export async function deleteOwnClip(id: string, o?: SignOptions): Promise<void> 
 }
 
 /** How long after this tab saved or deleted a clip its episode and show lists skip the CDN
- *  copy. LONGER than the copy's whole life (`LIST_CACHE`, app/api/clips/route.ts: 15 minutes
+ *  copy: the write's own drop may be lost (lib/community/clip-cdn.ts), and a tab must never
+ *  show a clip it just deleted. LONGER than the copy's whole life (`CLIP_LIST_HEADERS`: 15 minutes
  *  plus a 60 s stale tail), or a deleted clip comes back in its owner's own tab for the gap. */
 const FRESH_MS = 20 * 60_000;
 let freshUntil = 0;
@@ -54,16 +55,30 @@ export function markClipsChanged(): void {
   freshUntil = Date.now() + FRESH_MS;
 }
 
-/** Public clips of one episode (`itemGuid`), one show (`feedGuid`), everyone (`recent`), or Home's five newest (`home`, cached as the episode and show lists). `null` = could not ask. */
-export async function fetchClips(q: { itemGuid: string } | { feedGuid: string } | { recent: true } | { home: true }): Promise<StoredClip[] | null> {
+/** Public clips of one episode (`itemGuid`), one show (`feedGuid`), or Home's five newest (`home`, cached as the episode and show lists). `null` = could not ask. */
+export async function fetchClips(q: { itemGuid: string } | { feedGuid: string } | { home: true }): Promise<StoredClip[] | null> {
   const fresh = Date.now() < freshUntil ? `&fresh=${Date.now()}` : '';
-  const qs = 'home' in q ? `recent=1&home=1${fresh}` : 'recent' in q ? 'recent=1'
+  const qs = 'home' in q ? `recent=1&home=1${fresh}`
     : 'itemGuid' in q ? `item=${encodeURIComponent(q.itemGuid)}${fresh}` : `feed=${encodeURIComponent(q.feedGuid)}${fresh}`;
   try {
     const res = await fetch(`${CLIPS_PATH}?${qs}`, { cache: 'no-store' });
     if (!res.ok) return null;
     const body = (await res.json()) as { clips?: StoredClip[] };
     return Array.isArray(body.clips) ? body.clips : null;
+  } catch {
+    return null;
+  }
+}
+
+/** One page of every public clip, newest first; `before` is the last clip the reader holds.
+ *  `more`: there is a page after this one. `null` = could not ask. */
+export async function fetchRecentClips(before?: string): Promise<{ clips: StoredClip[]; more: boolean } | null> {
+  const qs = `recent=1${before ? `&before=${before}` : ''}${Date.now() < freshUntil ? `&fresh=${Date.now()}` : ''}`;
+  try {
+    const res = await fetch(`${CLIPS_PATH}?${qs}`, { cache: 'no-store' });
+    if (!res.ok) return null;
+    const body = (await res.json()) as { clips?: StoredClip[]; more?: boolean };
+    return Array.isArray(body.clips) ? { clips: body.clips, more: body.more === true } : null;
   } catch {
     return null;
   }

@@ -52,6 +52,8 @@ const PATHS = [
   ['/podcasts', 'podcasts', false],
   ['/podcasts/saved', 'podcasts', false],
   ['/podcastsx', null, true],
+  ['/clips', 'podcasts', false],
+  ['/clip/abcdefghij', null, false],
   ['/new', 'podcasts', false],
   ['/new/', 'podcasts', false],
   ['/newsletter', null, true],
@@ -82,7 +84,7 @@ for (const [path, want] of PATHS) {
 // keep proving that they test the boundary, not only the happy routes.
 function naive(p) {
   if (p === '/') return 'home';
-  const roots = [['/music', 'music'], ['/demu', 'music'], ['/playlists', 'music'], ['/podcasts', 'podcasts'],
+  const roots = [['/music', 'music'], ['/demu', 'music'], ['/playlists', 'music'], ['/podcasts', 'podcasts'], ['/clips', 'podcasts'],
     ['/new', 'podcasts'], ['/live', 'live'], ['/listen', 'upnext'], ['/queue', 'upnext']];
   for (const [root, id] of roots) if (p.startsWith(root)) return id;
   return null;

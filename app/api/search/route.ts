@@ -3,8 +3,8 @@ import { searchPodcasts, searchMusicPodcasts, searchPlaylistFeeds, getPodcast, g
 import { searchCuratedPlaylists } from '@/lib/curated-roster';
 import type { CuratedHits } from '@/lib/curated-roster';
 import {
-  curatedNotListed, filterPlaylistsByQuery, matchesSearchType, mergeRssOverPi, mergeSearchLanes,
-  nearPlaylistsByQuery, parseSearchType, piRecordIsBlank, rankPlaylistsFirst, rankPublishersFirst,
+  curatedNotListed, filterPlaylistsByQuery, matchPlaylistsByQuery, matchesSearchType, mergeRssOverPi, mergeSearchLanes,
+  nearPlaylistsByQuery, parseSearchType, piRecordIsBlank, rankPlaylistSearch, rankPublishersFirst,
 } from '@/lib/util';
 import type { SearchType } from '@/lib/util';
 import type { Podcast } from '@/lib/types';
@@ -23,7 +23,7 @@ import { rateLimit } from '@/lib/rate-limit';
 const SEARCH_CACHE = { 'Cache-Control': 'public, max-age=30, s-maxage=60, stale-while-revalidate=300' };
 
 /**
- * How many playlist-lane hits may be prepended to a search.
+ * How many playlists found by NAME may be lifted under Podcast Index's leader.
  *
  * Small on purpose: they jump the queue ahead of Podcast Index's own ranking, so
  * a broad word like "music" must not push 50 playlists over the show somebody
@@ -326,21 +326,14 @@ export async function GET(req: Request) {
         searchPlaylistFeeds(query, MAX_TYPED_HITS).catch(() => [] as Awaited<ReturnType<typeof searchPlaylistFeeds>>),
         searchCuratedPlaylists(query, MAX_TYPED_HITS).catch(() => CURATED_UNANSWERED),
       ]);
-      const fromByterm = filterPlaylistsByQuery(feeds, query, MAX_TYPED_HITS);
-      const curated = curatedNotListed(curatedHits.feeds, [...fromByterm, ...rosterHits]);
-      // Exact roster matches before the ones a typo away, whichever lane found
-      // them: a curated exact title outranks a PI roster near miss. The near
-      // ones come after every other row, byterm's publishers included: they are
-      // appended, never promoted.
-      const lanes = [...rosterHits, ...curated];
-      const publishers = feeds.filter((f) => f.medium === 'publisher');
+      const fromByterm = matchPlaylistsByQuery(feeds, query, MAX_TYPED_HITS);
+      const lanes = [...fromByterm, ...rosterHits, ...curatedNotListed(curatedHits.feeds, [...fromByterm, ...rosterHits])];
+      // By NAME, then by MAKER, then a typo away, whichever lane found them
+      // (`playlistMatch`). The near ones come after every other row, byterm's
+      // publishers included: they are appended, never promoted.
       const merged = mergeSearchLanes(
-        fromByterm,
-        [
-          ...filterPlaylistsByQuery(lanes, query, MAX_TYPED_HITS),
-          ...publishers,
-          ...nearPlaylistsByQuery(lanes, query, MAX_TYPED_HITS),
-        ],
+        filterPlaylistsByQuery(lanes, query, Infinity),
+        [...feeds.filter((f) => f.medium === 'publisher'), ...nearPlaylistsByQuery(lanes, query, Infinity)],
         'playlist',
         Infinity,
       );
@@ -390,32 +383,24 @@ export async function GET(req: Request) {
     // lane's hits, after them, minus anything a PI lane already returned.
     const [feeds, rosterHits, curatedHits] = await Promise.all([
       searchPodcasts(query, 50),
-      searchPlaylistFeeds(query, MAX_PLAYLIST_HITS).catch(() => [] as Awaited<ReturnType<typeof searchPlaylistFeeds>>),
-      searchCuratedPlaylists(query, MAX_PLAYLIST_HITS).catch(() => CURATED_UNANSWERED),
+      searchPlaylistFeeds(query, MAX_TYPED_HITS).catch(() => [] as Awaited<ReturnType<typeof searchPlaylistFeeds>>),
+      searchCuratedPlaylists(query, MAX_TYPED_HITS).catch(() => CURATED_UNANSWERED),
     ]);
-    const curated = curatedNotListed(curatedHits.feeds, [...feeds, ...rosterHits]);
+    const lanes = [...rosterHits, ...curatedNotListed(curatedHits.feeds, rosterHits)];
 
-    // Matching playlists lifted above the results PI buried them under, without
-    // displacing PI's own leader. The whole rule — and the measurements behind
-    // it — lives in `rankPlaylistsFirst`, which `check:musicl` pins against the
-    // real `mutton` and `flowgnar` responses.
-    //
-    // Only an EXACT roster match is promoted. A playlist a typo away goes after
-    // PI's own results: lifting it would put the `mutton` playlist over the
-    // results of somebody who typed `button` on purpose.
+    // Where each playlist goes — a name match lifted under PI's leader, a
+    // maker's playlists under the shows and music of that name, a typo last, and
+    // none that PI found by its description — is `rankPlaylistSearch`, pinned by
+    // `check:musicl` with the real `mutton` and `flowgnar` responses.
     //
     // Then a matching PUBLISHER feed goes above all of it, PI's leader
     // included: it is the artist's whole catalogue, and PI ranks it under every
-    // album it lists (`longy`: row 37 of 40). `rankPublishersFirst` holds the
-    // rule and the measurements, pinned by `check:musicl`. The near matches are
-    // added after that, so no typo is ever lifted.
-    const lanes = [...rosterHits, ...curated];
-    const ranked = rankPublishersFirst(
-      rankPlaylistsFirst(feeds, filterPlaylistsByQuery(lanes, query, MAX_PLAYLIST_HITS), query, MAX_PLAYLIST_HITS),
+    // album it lists (`longy`: row 37 of 40).
+    const listed = rankPublishersFirst(
+      rankPlaylistSearch(feeds, lanes, query, MAX_PLAYLIST_HITS),
       query,
       MAX_PUBLISHER_HITS,
     );
-    const listed = [...ranked, ...curatedNotListed(nearPlaylistsByQuery(lanes, query, MAX_PLAYLIST_HITS), ranked)];
     return answer(listed, listed.length, 'all', curatedHits.answered);
   }, 'search failed');
 }

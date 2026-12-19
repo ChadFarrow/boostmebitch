@@ -16,6 +16,11 @@
 //     next exported function starts.
 //  2. Every `notifyPodcastIndexAfter(` / `requestPlaylistArchiveAfter(` call has an
 //     `await dropCommunityFeedCopies()` between it and the store write before it.
+//  3. THE CLIPS (2026-12-19). Every write that changes a public clip list (`createClip(`,
+//     `updateClip(`, `setClipHideName(`, `deleteClip(`, `deleteClipsByOwner(`, `banPubkey(`,
+//     `unbanPubkey(`) is followed by `await dropClipCopies()` before the next
+//     `return NextResponse.json(`, the answer that says it worked. Before this rule a deleted
+//     or banned clip stayed in the CDN's lists for up to 16 minutes.
 // A source scan, not a parse: it reads the text with comments removed. Proved below on the
 // shape the routes had before the drop existed (the fixture fails both rules).
 import { readFileSync, readdirSync, statSync } from 'node:fs';
@@ -26,6 +31,10 @@ const WRITES = /\b(createPlaylist|updatePlaylist|deletePlaylist|deletePlaylistsB
 const PINGS = /\b(notifyPodcastIndexAfter|requestPlaylistArchiveAfter)\(/g;
 const DROP = /await dropCommunityFeedCopies\(\)/g;
 const FN = /\bexport (async )?function\b/g;
+
+const CLIP_WRITES = /\b(createClip|updateClip|setClipHideName|deleteClip|deleteClipsByOwner|banPubkey|unbanPubkey)\(/g;
+const CLIP_DROP = /await dropClipCopies\(\)/g;
+const ANSWER = /return NextResponse\.json\(/g;
 
 /** Comments out, so a sentence that names a call is not a call. */
 const stripComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
@@ -50,6 +59,18 @@ export function problemsIn(text) {
     if (!drops.some((d) => d > lastWrite && d < p)) out.push(`a ping at ${p} is not preceded by await dropCommunityFeedCopies()`);
   }
   return out;
+}
+
+/** Rule 3's problems in one file's text. */
+export function clipProblemsIn(text) {
+  const s = stripComments(text);
+  const writes = at(CLIP_WRITES, s).filter((i) => !/function\s+$/.test(s.slice(Math.max(0, i - 20), i)));
+  const drops = at(CLIP_DROP, s);
+  const answers = at(ANSWER, s);
+  return writes.flatMap((w) => {
+    const end = answers.find((a) => a > w) ?? s.length;
+    return drops.some((d) => d > w && d < end) ? [] : [`a clip write at ${w} has no await dropClipCopies() before its answer`];
+  });
 }
 
 let fails = 0;
@@ -77,6 +98,21 @@ check('the same shape with the drop between write and pings passes',
 check('a comment that names a ping is not a ping', problemsIn('// notifyPodcastIndexAfter(id) runs later\n').length === 0);
 check('a definition of a ping is not a ping', problemsIn('export function notifyPodcastIndexAfter(id) {}\n').length === 0);
 
+// The clips' shape before 2026-12-19: two writes in one handler, no drop. One drop after the
+// second must not cover the first, which has its own answer.
+const CLIPS_BEFORE = `
+export async function PUT(req) {
+  if (only) { const out = await setClipHideName(id, hide); if (!out) return GONE(); return NextResponse.json({ clip: out }); }
+  const out = await updateClip(id, patch);
+  return NextResponse.json({ clip: out });
+}`;
+check('clips: the shape with no drop fails twice', clipProblemsIn(CLIPS_BEFORE).length === 2);
+check('clips: a drop after the second write alone still fails for the first',
+  clipProblemsIn(CLIPS_BEFORE.replace('updateClip(id, patch);', 'updateClip(id, patch);\n  await dropClipCopies();')).length === 1);
+check('clips: a drop that is not awaited is no drop', clipProblemsIn('await deleteClip(id);\n dropClipCopies();\n return NextResponse.json({});').length === 1);
+check('clips: a ban with its delete and one drop passes',
+  clipProblemsIn('await banPubkey(p);\n const n = await deleteClipsByOwner(p);\n await dropClipCopies();\n return NextResponse.json({});').length === 0);
+
 function* sources(dir) {
   for (const name of readdirSync(dir)) {
     if (name === 'node_modules' || name.startsWith('.')) continue;
@@ -87,10 +123,16 @@ function* sources(dir) {
 }
 const STORE = join(ROOT, 'lib/community/store.ts');
 let writers = 0;
+let clipWriters = 0;
 for (const dir of ['app', 'lib']) {
   for (const file of sources(join(ROOT, dir))) {
     if (file === STORE) continue;
     const text = readFileSync(file, 'utf8');
+    if (at(CLIP_WRITES, stripComments(text)).length && !file.endsWith('lib/community/clip-store.ts')) {
+      clipWriters++;
+      const p = clipProblemsIn(text);
+      check(`${relative(ROOT, file)} drops the clip lists before it answers a write`, p.length === 0, p.join('; '));
+    }
     if (!WRITES.test(text) && !PINGS.test(text)) continue;
     WRITES.lastIndex = 0; PINGS.lastIndex = 0;
     const problems = problemsIn(text);
@@ -100,6 +142,7 @@ for (const dir of ['app', 'lib']) {
 }
 // The scan found the routes at all: a rename of the store writes would pass silently otherwise.
 check('the scan found the playlist write routes (at least 3 files)', writers >= 3, `found ${writers}`);
+check('the scan found the clip write routes (at least 4 files)', clipWriters >= 4, `found ${clipWriters}`);
 
 if (fails) {
   console.log(`\ncheck:feeddrop: ${fails} FAILED`);
