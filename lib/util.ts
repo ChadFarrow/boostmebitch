@@ -3793,7 +3793,7 @@ export function lnurlErrorReason(body: string): string | undefined {
 export type PaymentErrorCode =
   | 'engine' | 'no_wallet' | 'relay_unreachable' | 'no_keysend' | 'bad_invoice_amount'
   | 'lnurl_refused' | 'lnurl_bad' | 'balance' | 'budget' | 'wallet_cancelled'
-  | 'not_allowed' | 'no_route' | 'timeout' | 'other';
+  | 'not_allowed' | 'no_route' | 'timeout' | 'no_answer' | 'other';
 
 export interface PaymentErrorExplanation {
   /**
@@ -3932,6 +3932,18 @@ export function explainPaymentError(raw: string | undefined): PaymentErrorExplan
   if (has(/user (?:rejected|denied|cancell?ed)|rejected by (?:the )?user|cancell?ed by (?:the )?user/i)) {
     return { code: 'wallet_cancelled', cause: 'The payment was cancelled in your wallet.', whose: 'yours', nothingSent: false };
   }
+  if (has(/\bNOT_IMPLEMENTED\b/)) {
+    // A wallet that does not know the request at all: the usual answer to a
+    // `pay_keysend` from a wallet with no keysend. No proof here, as for the
+    // rest below: `nothingSent` stays false, so no leg becomes retryable.
+    return {
+      code: 'not_allowed',
+      cause: 'Your wallet does not support this kind of payment.',
+      action: 'Boost with a wallet that does, such as Alby Hub.',
+      whose: 'yours',
+      nothingSent: false,
+    };
+  }
   if (has(/unauthori[sz]ed|restricted|not implemented|not supported/i)) {
     return {
       code: 'not_allowed',
@@ -3956,6 +3968,20 @@ export function explainPaymentError(raw: string | undefined): PaymentErrorExplan
       cause: 'Your wallet or its relay did not respond in time.',
       action: 'Check your wallet before you boost again.',
       whose: 'yours',
+      nothingSent: false,
+    };
+  }
+  // The connection broke while a payment ran. Spark's SDK throws its own four
+  // AFTER the sats can have left for its service (`payLightningInvoice`: the swap
+  // first, then the request to pay), and a browser's fetch error says only that
+  // no answer was read. `direct: …` is our own LNURL read (`lnurl-fetch.ts`):
+  // there was no invoice yet, so no payment whose answer could be lost.
+  if (!has(/^direct: /) && has(/failed to (?:fetch|contact ssp|execute graphql query|initiate preimage swap|swap nodes for preimage)|networkerror when|load failed/i)) {
+    return {
+      code: 'no_answer',
+      cause: 'The connection broke before your wallet confirmed this payment.',
+      action: 'Check your wallet before you boost again.',
+      whose: 'unknown',
       nothingSent: false,
     };
   }
@@ -4064,6 +4090,162 @@ export function retryableLegs(results: readonly (BoostResult | undefined)[]): nu
   // Stable, biggest share first — `recipientOrder`'s rule, applied to the legs'
   // own sats because a retried leg's amount is fixed; it is not re-split.
   return out.sort((a, b) => results[b]!.sats - results[a]!.sats);
+}
+
+/**
+ * A payee's name inside a sentence of ours. It is a string a feed wrote, so it
+ * becomes one short line, and it loses the characters that turn the text after
+ * it around: those could make "was not paid" read as something else.
+ */
+function payeeLineName(r: ValueRecipient): string {
+  const clean = (s: string) => s.replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').replace(/\s+/g, ' ').trim();
+  const name = clean(r.name ?? '') || clean(recipientAddress(r));
+  return name.length > 40 ? `${name.slice(0, 39).trimEnd()}…` : name;
+}
+
+/**
+ * May this leg have paid although nothing says so? `?` is the state for it, and
+ * it is narrow on purpose (invariant 11: one error class, on NWC). A timeout or a
+ * broken connection that arrives as a plain failure proves as little: the relay
+ * took the request and sent no OK in time, or Spark lost its service after the
+ * sats left. The reason under the list says "Check your wallet before you boost
+ * again", so the line above it may not say "not paid". Words only: a retry asks
+ * `retryableLegs`.
+ */
+function mayHavePaid(r: BoostResult): boolean {
+  if (r.ok || r.stopped) return false;
+  const { code } = explainPaymentError(r.error);
+  return !!r.indeterminate || code === 'timeout' || code === 'no_answer';
+}
+
+/** What a boost whose sats did not all arrive says about itself: `boostOutcome`. */
+export interface BoostOutcome {
+  /** Sats on legs that are `ok`. Confirmed only: an unanswered leg is not in it. */
+  paidSats: number;
+  /** The sats the person typed, as sent. */
+  totalSats: number;
+  /** Every leg of theirs failed or was cancelled. */
+  unpaid: string[];
+  /** Paid on one leg and not on another: the show's share, once per track. */
+  partly: string[];
+  /** No answer came in time (`mayHavePaid`), so nobody may say "not paid". */
+  unconfirmed: string[];
+}
+
+/**
+ * Who a finished boost did not reach, for the line at the top of the boost
+ * window, or null when every leg paid. Each list is biggest amount first.
+ *
+ * Asked of the LEGS, never of `paidSats < totalSats`: a payee the split could
+ * not give a whole sat (`payableLeg`) is in no leg, and a boost whose legs are
+ * all ✓ has nothing to report.
+ *
+ * Three lists, because three things are true. A leg with no answer may have paid
+ * (`mayHavePaid`), so its name never goes under "not paid", even when another
+ * leg of the same name failed. And one name can be paid and not paid in one
+ * boost: BOOST ALL pays the show once per track.
+ */
+export function boostOutcome(results: readonly BoostResult[], totalSats: number): BoostOutcome | null {
+  if (results.every((r) => r.ok)) return null;
+  const byName = new Map<string, { ok: boolean; bad: boolean; unknown: boolean; sats: number }>();
+  let paidSats = 0;
+  for (const r of results) {
+    const name = payeeLineName(r.recipient);
+    const e = byName.get(name) ?? { ok: false, bad: false, unknown: false, sats: 0 };
+    if (r.ok) {
+      e.ok = true;
+      paidSats += r.sats;
+    } else {
+      if (mayHavePaid(r)) e.unknown = true;
+      else e.bad = true;
+      e.sats += r.sats;
+    }
+    byName.set(name, e);
+  }
+  const out: BoostOutcome = { paidSats, totalSats, unpaid: [], partly: [], unconfirmed: [] };
+  for (const [name, e] of [...byName].sort((a, b) => b[1].sats - a[1].sats)) {
+    if (e.unknown) out.unconfirmed.push(name);
+    else if (e.bad) (e.ok ? out.partly : out.unpaid).push(name);
+  }
+  return out;
+}
+
+const satsText = (n: number) => n.toLocaleString('en-US');
+
+/**
+ * The sats half: "20 of 420 sats paid". With an unconfirmed leg the figure is a
+ * floor, not the total, and "paid" alone would call the rest unpaid.
+ */
+export function boostOutcomeSats(o: BoostOutcome): string {
+  return `${satsText(o.paidSats)} of ${satsText(o.totalSats)} sats ${o.unconfirmed.length ? 'confirmed as paid' : 'paid'}`;
+}
+
+/** "A", "A and B", "A · B · C", and past four names "A · B · C and 5 more". The
+ *  dots, because a payee's name carries commas of its own ("Mutton, Mead & Music"). */
+function nameList(names: readonly string[]): string {
+  if (names.length <= 2) return names.join(' and ');
+  if (names.length <= 4) return names.join(' · ');
+  return `${names.slice(0, 3).join(' · ')} and ${names.length - 3} more`;
+}
+
+/** The whole line. Why each one was not paid stays where it was, beside the legs. */
+export function boostOutcomeText(o: BoostOutcome): string {
+  const be = (names: readonly string[], one: string, many: string) => (names.length === 1 ? one : many);
+  return [
+    `${boostOutcomeSats(o)}.`,
+    o.unpaid.length && `${nameList(o.unpaid)} ${be(o.unpaid, 'was', 'were')} not paid.`,
+    o.partly.length && `${nameList(o.partly)} ${be(o.partly, 'was', 'were')} paid only in part.`,
+    o.unconfirmed.length && `${nameList(o.unconfirmed)} ${be(o.unconfirmed, 'is', 'are')} unconfirmed: look below before you boost again.`,
+  ].filter(Boolean).join(' ');
+}
+
+/**
+ * Does the boost window close by itself? Only when something was paid and nobody
+ * was missed (`boostOutcome` is null). `stayOpen`: the person is looking at the
+ * answer about one leg. It was "any leg paid, and none to retry or to ask about",
+ * which closed over every leg that had failed for good.
+ */
+export function boostClosesItself(anyPaid: boolean, outcome: BoostOutcome | null, stayOpen = false): boolean {
+  return anyPaid && !outcome && !stayOpen;
+}
+
+/**
+ * Do the confetti and the sound fire? When at least half of the typed sats are
+ * confirmed as paid. They say "it worked", and 20 of 420 sats is not that: a
+ * sender who heard the chime closed the window sure that all of it arrived.
+ * One small leg that fails (a 5% app fee) does not take the party away from a
+ * boost that worked.
+ */
+export function boostCelebrates(paidSats: number, totalSats: number): boolean {
+  return paidSats > 0 && paidSats * 2 >= totalSats;
+}
+
+/**
+ * What a wallet with no keysend cannot pay in this boost, or null when it can
+ * pay all of it. Information before the press, never a gate.
+ *
+ * A payee with no `@` in its address is a node pubkey, and keysend is the only
+ * way to pay one. The test is the ADDRESS, not `isLnAddressRecipient`: a feed
+ * can label a bare pubkey `type="lnaddress"`, and that leg fails on every
+ * wallet, so counting it as payable here would promise sats that cannot leave.
+ */
+export function noKeysendGap(legs: readonly Pick<PayableLeg, 'recipients' | 'splits'>[]): { sats: number; names: string[] } | null {
+  const byName = new Map<string, number>();
+  for (const leg of legs) {
+    leg.recipients.forEach((r, i) => {
+      if (r.address.includes('@')) return;
+      const name = payeeLineName(r);
+      byName.set(name, (byName.get(name) ?? 0) + leg.splits[i]);
+    });
+  }
+  if (byName.size === 0) return null;
+  const rows = [...byName].sort((a, b) => b[1] - a[1]);
+  return { sats: rows.reduce((sum, [, n]) => sum + n, 0), names: rows.map(([name]) => name) };
+}
+
+/** The line for it: "This wallet can pay 20 of 420 sats. …" */
+export function noKeysendText(gap: { sats: number; names: string[] }, totalSats: number): string {
+  return `This wallet can pay ${satsText(totalSats - gap.sats)} of ${satsText(totalSats)} sats. It has no keysend, so it cannot pay ${nameList(gap.names)}.`;
 }
 
 /**

@@ -864,12 +864,12 @@ export function NwcWallet({ mode, onConnected, onDisconnected, autoRestore = tru
           <BudgetLine budget={budget} knowsBudgets={methods !== null && methods.includes('get_budget')} />
           {methods !== null && !canPayInvoice && (
             <div className="text-[11px] text-nostr/80 border border-nostr/30 bg-nostr/5 px-2 py-1.5">
-              ⚠ This wallet does not support sending payments via NWC. Boosts will fail. Try Alby or Mutiny.
+              ⚠ This wallet does not support sending payments via NWC. Boosts will fail. Try Alby Hub.
             </div>
           )}
           {methods !== null && canPayInvoice && !canKeysend && (
             <div className="text-[11px] text-bolt/80">
-              ⚠ Keysend not supported — node-pubkey recipients (most podcast splits) will fail. Try Alby or Mutiny.
+              ⚠ Keysend not supported — node-pubkey recipients (most podcast splits) will fail. Try Alby Hub.
             </div>
           )}
           {ephemeral && !unreadable && (
