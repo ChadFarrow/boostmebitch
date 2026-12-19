@@ -21,7 +21,8 @@
 //      says it paid: the line goes, and the confetti that was held back comes.
 //      SLOW: the SDK waits 60 s for a reply.
 //   5. Everyone failed: "0 of 420 sats paid", the window stays. A payment that
-//      "timed out" may have gone through: unconfirmed, never "not paid".
+//      "timed out", or whose connection broke, may have gone through: unconfirmed,
+//      never "not paid".
 //   6. A wallet whose get_info lists no pay_keysend: before the press one line says
 //      what it can pay and whom it cannot, SEND still works, and the ✗ has a
 //      reason. A stored "no" is asked about again: once the wallet lists
@@ -245,8 +246,9 @@ const WALLET_ERROR = {
   fail: { code: 'PAYMENT_FAILED', message: 'could not complete the payment' },
   none: { code: 'NOT_IMPLEMENTED', message: 'unknown method' },
   late: { code: 'OTHER', message: 'payment timed out' },
+  lost: { code: 'OTHER', message: 'Failed to contact SSP' },
 };
-/** `keysend[pubkey]` is 'fail', 'none', 'late' or 'silent'; a key not named is paid. */
+/** `keysend[pubkey]` is 'fail', 'none', 'late', 'lost' or 'silent'; a key not named is paid. */
 async function stubWallet({ methods = ALL_METHODS, keysend = {}, lookup = null } = {}) {
   const relay = createRelay({ port: 0, log: null });
   const port = await relay.ready;
@@ -495,6 +497,13 @@ if (section(5, 'everyone failed')) {
     '20 of 420 sats confirmed as paid. DV was not paid. CityBeach is unconfirmed: look below before you boost again.');
   t.ok('...and below it says to check the wallet', /did not respond in time\.\s*Check your wallet before you boost again\./.test(await sheet()), await sheet());
   t.ok('...with no RETRY', !(await js(`!!${button(/^retry/i)}`)));
+
+  w.keysend = { [P.city]: 'lost', [P.dv]: 'fail' };
+  await open(w);
+  await boost();
+  t.equal('a connection that broke proves as little', await line(),
+    '20 of 420 sats confirmed as paid. DV was not paid. CityBeach is unconfirmed: look below before you boost again.');
+  t.ok('...and below it says to check the wallet', /connection broke before your wallet confirmed this payment\.\s*Check your wallet before you boost again\./.test(await sheet()), await sheet());
   w.close();
 }
 
@@ -562,7 +571,7 @@ if (section(8, 'BOOST ALL')) {
   t.ok('the count is of tracks paid in full', /2 of 3 tracks paid in full\./.test(await sheet()), await sheet());
   t.ok('the reason is on the sheet', /The payment did not go through\./.test(await sheet()));
   t.equal('confetti and one chime: most of it was paid', await party().then(([c, p]) => [c > 0, p]), [true, 1]);
-  t.equal('it says what another BOOST ALL would do', await text('[data-pays-again]'), 'Another BOOST ALL pays every track again. Boost the tracks with ✗ one by one instead.');
+  t.equal('it says what a new boost would do', await text('[data-pays-again]'), 'A new boost pays everyone again, also the ones who were paid.');
   await shot('boostall-part');
   await shot('boostall-part-scrolled', true);
 
@@ -576,6 +585,9 @@ if (section(8, 'BOOST ALL')) {
   await open(w, { all: true, sats: 100 });
   await boost();
   t.equal('the show failed on every track: named once', await line(), '270 of 300 sats paid. The Show was not paid.');
+  // Every row is ✗ and every artist was paid: advice to boost a ✗ track again
+  // would pay the artists twice.
+  t.equal('...and it advises no second boost', await text('[data-pays-again]'), 'A new boost pays everyone again, also the ones who were paid.');
   t.ok('...and once under the reason, with a count', /The Show ×3/.test(await sheet()), await sheet());
 
   w.keysend = {};
@@ -595,7 +607,7 @@ if (section(9, 'BOOST ALL with a leg the wallet never answers (60 s)')) {
   const row = String(await js(`[...${DIALOG}.querySelectorAll('li')].find((li) => li.querySelector('[data-track-outcome]'))?.innerText ?? ''`)).replace(/\s+/g, ' ');
   t.ok('the track shows ?, with the sats that are known', /Song 2/.test(row) && /10 of 100 sats confirmed as paid/.test(row) && /\?/.test(row) && !/✗/.test(row), row);
   t.ok('below, it says what to do, and names the artist', /1 unconfirmed — your wallet didn.t answer in time\. These may already have been paid; check your wallet before boosting again\.\s*· Artist 2 \(90 sat\)/.test(await sheet()), await sheet());
-  t.equal('it does not tell anyone to boost the ? track', await text('[data-pays-again]'), 'Another BOOST ALL pays every track again.');
+  t.equal('it says what a new boost would do', await text('[data-pays-again]'), 'A new boost pays everyone again, also the ones who were paid.');
   t.ok('nothing says "not paid"', !/not paid/i.test(await sheet()));
   w.close();
 }

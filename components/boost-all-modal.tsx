@@ -31,7 +31,7 @@ import { PodcastCover } from './podcast-cover';
 import { RailPicker, availableRails } from './rail-picker';
 import { DroppedPayees } from './boost-modal/dropped-payees';
 import { LightningStatus } from './boost-modal/splits-preview';
-import { OutcomeLine } from './boost-modal/outcome-line';
+import { OutcomeLine, PaysAgain } from './boost-modal/outcome-line';
 import { KeysendNotice } from './boost-modal/keysend-notice';
 import { BoostModalBalance, WalletRelayNotice, useWalletBalance } from './wallet-balance';
 import { LegStatusGlyph } from './leg-status-glyph';
@@ -845,13 +845,7 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
           {/* Why, for each leg that did not pay: the same words as <BoostModal>.
               They were nowhere on this sheet. No RETRY here. */}
           {outcome && <LightningStatus results={allResults} totalRecipients={allResults.length} />}
-          {outcome && outcome.paidSats > 0 && (
-            <p className="text-xs text-muted leading-snug" data-pays-again>
-              Another BOOST ALL pays every track again.
-              {/* Never about a track that shows `?`: it may have paid. */}
-              {outcome.unpaid.length + outcome.partly.length > 0 && ' Boost the tracks with ✗ one by one instead.'}
-            </p>
-          )}
+          <PaysAgain outcome={outcome} />
 
           <PublishStatus state={pubState} />
 

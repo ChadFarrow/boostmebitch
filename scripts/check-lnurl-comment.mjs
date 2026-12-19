@@ -712,6 +712,8 @@ console.log('\nexplainPaymentError');
     'RESTRICTED: not allowed',
     'no route found',
     'publish timed out',
+    'Failed to contact SSP',
+    'Failed to fetch',
     'Something nobody has seen before',
     '',
   ];
@@ -879,12 +881,19 @@ console.log('\nboostOutcome');
     '20 of 420 sats confirmed as paid. DV was not paid. CityBeach is unconfirmed: look below before you boost again.');
   check('...nor when another leg of the same name failed', text([failed(A, 5, { indeterminate: true }), failed(A, 5), paid(C, 90)], 100),
     '90 of 100 sats confirmed as paid. CityBeach is unconfirmed: look below before you boost again.');
-  // A timeout that comes as a plain failure (a publish with no OK; Spark and
-  // WebLN have no `?`) proves as little as no answer. A verdict does.
-  for (const error of ['publish timeout: abc123', 'publish timed out', 'Payment timed out', 'keysend: UNAUTHORIZED; LNURL retry: publish timeout: abc123']) {
+  // A timeout or a broken connection that comes as a plain failure (a publish with
+  // no OK; Spark and WebLN have no `?`) proves as little as no answer. The Spark
+  // SDK throws "Failed to contact SSP" after its transfer to the service is made.
+  for (const error of ['publish timeout: abc123', 'publish timed out', 'Payment timed out', 'keysend: UNAUTHORIZED; LNURL retry: publish timeout: abc123',
+    'Failed to contact SSP', 'Failed to execute GraphQL query', 'Failed to initiate preimage swap', 'Failed to swap nodes for preimage',
+    'Failed to fetch', 'Load failed', 'NetworkError when attempting to fetch resource.']) {
     check(`"${error}" is not called "not paid"`, text([paid(A, 400), failed(C, 20, { error })], 420),
       '400 of 420 sats confirmed as paid. Sovereign Feeds is unconfirmed: look below before you boost again.');
     check('...and is still not retryable', retryableLegs([failed(C, 20, { error })]), []);
+  }
+  // A verdict is one, and so is our own LNURL read that failed: no invoice, no payment.
+  for (const error of ['PAYMENT_FAILED: no route', 'insufficient balance', 'direct: Failed to fetch; proxy: proxy returned 429', 'keysend: UNAUTHORIZED; LNURL retry: direct: Load failed; proxy: Load failed']) {
+    check(`"${error}" is "not paid"`, boostOutcome([failed(C, 20, { error })], 20).unpaid, ['Sovereign Feeds']);
   }
   check('a cancelled leg never went out, whatever its text says', boostOutcome([{ ...stoppedLeg(C, 20), error: 'timed out' }], 20).unpaid, ['Sovereign Feeds']);
   check('paid on one track and not on another', text([paid(A, 100), paid(B, 5), paid(A, 100), failed(B, 5)], 210),

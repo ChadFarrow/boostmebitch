@@ -33,3 +33,18 @@ export function OutcomeLine({ outcome }: { outcome: BoostOutcome | null }) {
     </div>
   );
 }
+
+/**
+ * Under the reasons, when some were paid: what the next press would do. It only
+ * says it, and never advises a boost: BOOST ALL once said to boost the ✗ tracks
+ * again one by one, and the artist of a ✗ track can be paid (only the show's
+ * share failed), so that was advice to pay twice.
+ */
+export function PaysAgain({ outcome }: { outcome: BoostOutcome | null }) {
+  if (!outcome || outcome.paidSats === 0) return null;
+  return (
+    <p className="text-xs text-muted leading-snug" data-pays-again>
+      A new boost pays everyone again, also the ones who were paid.
+    </p>
+  );
+}

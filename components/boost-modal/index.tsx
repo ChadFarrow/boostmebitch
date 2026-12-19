@@ -28,7 +28,7 @@ import { SenderName } from './sender-name';
 import { boostDraftKey, clearBoostDraft, readBoostDraft, saveBoostDraft, type BoostDraft } from './draft';
 import { useReplyAddress } from './use-reply-address';
 import { SplitsPreview, LightningStatus } from './splits-preview';
-import { OutcomeLine } from './outcome-line';
+import { OutcomeLine, PaysAgain } from './outcome-line';
 import { KeysendNotice } from './keysend-notice';
 import { UnconfirmedLegs } from './unconfirmed-legs';
 import { useUnconfirmedLegs, type LegKey } from './use-unconfirmed-legs';
@@ -1608,11 +1608,7 @@ export function BoostModal(props: Props) {
           />
           {/* With no RETRY the next thing a person does is boost again, and that
               is a whole new boost. */}
-          {outcome && outcome.paidSats > 0 && retryCount === 0 && (
-            <p className="text-xs text-muted leading-snug" data-pays-again>
-              A new boost pays everyone again, also the ones who were paid.
-            </p>
-          )}
+          {retryCount === 0 && <PaysAgain outcome={outcome} />}
           {/* The page stops in the background, and a wallet's answer that comes
               while it is stopped is lost (a kind:23195 is not kept by relays).
               The legs are asked about again on return, but say it first. */}

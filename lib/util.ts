@@ -3793,7 +3793,7 @@ export function lnurlErrorReason(body: string): string | undefined {
 export type PaymentErrorCode =
   | 'engine' | 'no_wallet' | 'relay_unreachable' | 'no_keysend' | 'bad_invoice_amount'
   | 'lnurl_refused' | 'lnurl_bad' | 'balance' | 'budget' | 'wallet_cancelled'
-  | 'not_allowed' | 'no_route' | 'timeout' | 'other';
+  | 'not_allowed' | 'no_route' | 'timeout' | 'no_answer' | 'other';
 
 export interface PaymentErrorExplanation {
   /**
@@ -3971,6 +3971,20 @@ export function explainPaymentError(raw: string | undefined): PaymentErrorExplan
       nothingSent: false,
     };
   }
+  // The connection broke while a payment ran. Spark's SDK throws its own four
+  // AFTER the sats can have left for its service (`payLightningInvoice`: the swap
+  // first, then the request to pay), and a browser's fetch error says only that
+  // no answer was read. `direct: …` is our own LNURL read (`lnurl-fetch.ts`):
+  // there was no invoice yet, so no payment whose answer could be lost.
+  if (!has(/^direct: /) && has(/failed to (?:fetch|contact ssp|execute graphql query|initiate preimage swap|swap nodes for preimage)|networkerror when|load failed/i)) {
+    return {
+      code: 'no_answer',
+      cause: 'The connection broke before your wallet confirmed this payment.',
+      action: 'Check your wallet before you boost again.',
+      whose: 'unknown',
+      nothingSent: false,
+    };
+  }
   return { code: 'other', cause: 'The payment did not go through.', whose: 'unknown', nothingSent: false };
 }
 
@@ -4091,14 +4105,17 @@ function payeeLineName(r: ValueRecipient): string {
 
 /**
  * May this leg have paid although nothing says so? `?` is the state for it, and
- * it is narrow on purpose (invariant 11: one error class, on NWC). A TIMEOUT that
- * arrives as a plain failure proves as little: the relay took the request and sent
- * no OK in time, or Spark or an extension gave up waiting. The reason under the
- * list already says "Check your wallet before you boost again", so the line above
- * it may not say "not paid". Words only: a retry asks `retryableLegs`.
+ * it is narrow on purpose (invariant 11: one error class, on NWC). A timeout or a
+ * broken connection that arrives as a plain failure proves as little: the relay
+ * took the request and sent no OK in time, or Spark lost its service after the
+ * sats left. The reason under the list says "Check your wallet before you boost
+ * again", so the line above it may not say "not paid". Words only: a retry asks
+ * `retryableLegs`.
  */
 function mayHavePaid(r: BoostResult): boolean {
-  return !r.ok && !r.stopped && (!!r.indeterminate || explainPaymentError(r.error).code === 'timeout');
+  if (r.ok || r.stopped) return false;
+  const { code } = explainPaymentError(r.error);
+  return !!r.indeterminate || code === 'timeout' || code === 'no_answer';
 }
 
 /** What a boost whose sats did not all arrive says about itself: `boostOutcome`. */
