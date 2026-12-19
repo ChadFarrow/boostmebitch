@@ -98,9 +98,9 @@ export async function readCollectDecisions(): Promise<CollectDecisionRow[]> {
  * from the request: its `feedGuid` is what a yes is bound to. A no with none (the feed did
  * not answer, or no source names it now) keeps the GUID of the word before it, because a no
  * holds for that GUID under another URL too (`hiddenElsewhere`); a yes never keeps one.
- * `pointer` ties a yes to the maker's pointer. A new yes outlives the delete that ended the
- * old one: the find of a podping or a list has no pointer, so its yes keeps the old address
- * and counts deletes from just after that one.
+ * `pointer` ties a yes to the maker's pointer. The find of a podping or a list has none, so
+ * its yes keeps the address of the yes before it. A new yes outlives the delete that ended
+ * the old one: it counts deletes from just after that one. A no forgets the pointer.
  */
 export async function setCollectDecision(
   find: { feedUrl: string; source: CollectSource; title: string | null; foundAt: string | null; feedGuid?: string | null; pointer?: { address: string; at: number } | null },
@@ -127,10 +127,10 @@ export async function setCollectDecision(
              then coalesce(excluded.feed_guid, playlist_collect_decisions.feed_guid) else excluded.feed_guid end,
            found_at = coalesce(playlist_collect_decisions.found_at, excluded.found_at),
            decided_by = excluded.decided_by, decided_at = now(),
-           pointer_address = case when excluded.decision = 'yes' and excluded.pointer_address is null and playlist_collect_decisions.pointer_deleted_at is not null
-             then playlist_collect_decisions.pointer_address else excluded.pointer_address end,
-           pointer_at = case when excluded.decision = 'yes' and excluded.pointer_address is null and playlist_collect_decisions.pointer_deleted_at is not null
-             then playlist_collect_decisions.pointer_deleted_at + 1 else excluded.pointer_at end,
+           pointer_address = case when excluded.decision = 'yes'
+             then coalesce(excluded.pointer_address, playlist_collect_decisions.pointer_address) end,
+           pointer_at = case when excluded.decision = 'yes'
+             then coalesce(excluded.pointer_at, playlist_collect_decisions.pointer_deleted_at + 1, playlist_collect_decisions.pointer_at) end,
            pointer_deleted_at = null`,
     [find.feedUrl, decision, find.source, (find.title ?? '').slice(0, 200), find.foundAt, by, guidColumn(find.feedGuid), tie?.address ?? null, tie?.at ?? null],
   );

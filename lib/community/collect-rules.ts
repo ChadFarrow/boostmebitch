@@ -82,13 +82,16 @@ export interface CollectStateInput {
 
 /** The verdict on one found feed (see `CollectState`). */
 export function collectState(i: CollectStateInput): CollectState {
+  // Before the no: anyone can point at a hidden feed, and a pointer that the feed does not
+  // name must never be its row in /admin. SHOW would tie the yes to that stranger, whose
+  // delete then took the playlist off (security review of #947, 2026-12-19). The HIDE itself
+  // stays listed from the saved word.
+  if (i.source === 'pointer' && i.pointerTrust !== 'trusted') {
+    return i.pointerTrust === 'deleted' ? 'gone' : i.pointerTrust ?? 'unreadable';
+  }
   if (i.decision === 'no') return 'declined';
   if (i.storeLookupFailed) return 'unreadable';
-  if (i.source === 'pointer') {
-    const t = i.pointerTrust ?? 'unreadable';
-    if (t === 'deleted') return 'gone';
-    if (t !== 'trusted') return t;
-  } else {
+  if (i.source !== 'pointer') {
     const a = i.answer;
     if (!a) return 'unreadable';
     if (a.status === 410) return 'gone';
@@ -128,8 +131,8 @@ export interface PointerTie {
   pointerAddress?: string | null;
   /**
    * The `created_at` (seconds) of the version that was there when the admin said yes; a
-   * delete counts from this time on. A yes on a find with no pointer, given after a delete,
-   * keeps the address and counts from just after that delete.
+   * delete counts from this time on. A yes on a find with no pointer, given after a yes that
+   * had one, keeps that address; after a delete it counts from just after that delete.
    */
   pointerAt?: number | null;
   /** The `created_at` (seconds) of the maker's delete, once one was seen. */

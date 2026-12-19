@@ -527,6 +527,29 @@ async function makerDeletes() {
     l = await look(both);
     t.equal('tie: a new yes outlives that delete, and keeps the address for the next one', [l.shows(C), (await word(C))?.pointerAddress, (await word(C))?.pointerAt], [true, addr(maker3, 'c1'), sec + 21]);
 
+    // HIDE, then SHOW, with a stranger's newer pointer that has the true address and GUID (found
+    // in the security review of #947, 2026-12-19): his pointer must never become the row.
+    put(pointer(maker, 'p1', A, sec + 400), one);
+    put(pointer(stranger, 'p9', A, sec + 450), one);
+    await decisions.setCollectDecision({ feedUrl: A.url, source: 'pointer', title: null, foundAt: null, feedGuid: A.guid }, 'no', ADMIN_PK);
+    l = await look();
+    t.equal("stranger: the row of a hidden feed is the maker's", [l.row(A)?.state, l.row(A)?.pointer?.address], ['declined', addr(maker, 'p1')]);
+    await show(l.row(A));
+    put(kind5(stranger, addr(stranger, 'p9'), sec + 460, [['k', '30333']]), one);
+    t.equal("stranger: after SHOW his delete of his own pointer changes nothing", [(await look()).shows(A), (await word(A))?.pointerAddress], [true, addr(maker, 'p1')]);
+    put(pointer(stranger, 'b9', B, sec + 450), one);
+    await decisions.setCollectDecision({ feedUrl: B.url, source: 'podping', title: 'Hidden', foundAt: null, feedGuid: B.guid }, 'no', ADMIN_PK);
+    l = await look();
+    t.equal('stranger: a hidden feed that only his pointer names is the saved HIDE, not his row', [l.row(B)?.state, l.row(B)?.orphan, l.row(B)?.title, l.row(B)?.pointer], ['declined', true, 'Hidden', null]);
+    put(pointer(stranger, 'c9', C, sec + 455), one);
+    await decisions.setCollectDecision({ feedUrl: C.url, source: 'list', title: null, foundAt: null, feedGuid: C.guid }, 'no', ADMIN_PK);
+    l = await look(both);
+    t.equal('stranger: beside a list find, the list find is the row', [l.row(C)?.state, l.row(C)?.source, l.row(C)?.pointer], ['declined', 'list', null]);
+
+    // A second yes with no pointer in the run (a second device) keeps the tie.
+    await decisions.setCollectDecision({ feedUrl: A.url, source: 'list', title: null, foundAt: null, feedGuid: A.guid, pointer: null }, 'yes', ADMIN_PK);
+    t.equal('tie: a yes given again with no pointer keeps the tie it had', [(await word(A))?.pointerAddress, (await word(A))?.pointerAt], [addr(maker, 'p1'), sec + 400]);
+
     // An official playlist of Chad's.
     put(pointer(chadTest, 'o1', O, sec), one);
     await show((await look()).row(O));

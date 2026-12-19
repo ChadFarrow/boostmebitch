@@ -140,6 +140,7 @@ eq('unreadable is unreadable', pt('unreadable'), 'unreadable');
 eq('deleted is gone', pt('deleted'), 'gone');
 eq('no verdict is unreadable', pt(undefined), 'unreadable');
 eq('an admin no hides a trusted pointer', pt('trusted', { decision: 'no' }), 'declined');
+eq("a no does not make a row of a stranger's pointer: the trust comes first", ['refused', 'unreadable', 'deleted', undefined].map((v) => pt(v, { decision: 'no' })), ['refused', 'unreadable', 'gone', 'unreadable']);
 
 console.log('allowed sites: what Chad types');
 const site = (raw) => { const r = parseAllowedSite(raw); return 'site' in r ? allowedSiteText(r.site) : null; };
