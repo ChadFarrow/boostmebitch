@@ -1,18 +1,17 @@
-import { safeFetch } from '../safe-fetch';
-import { readCappedJson, readCappedText } from '../capped-body';
-import { serverUserAgent } from '../user-agent';
+import { readCappedJson } from '../capped-body';
 import { BRAND } from '../brand';
-import { decodeXmlEntities, findTags, readAttr } from '../feed-xml';
 import { mapLimit } from '../util';
 import { createBoundedCache } from '../bounded-cache';
 import { COMMUNITY_FEED_ORIGIN, COMMUNITY_PLAYLIST_URLS, MUSICL_PUBLISHER_URL, communityFeedUrl } from '../curated-playlists';
 import { reqOnce, type ReqLimits } from '../relay-req';
 import { PLAYLIST_KIND, classifyPlaylist, newestVersions, playlistDeleted, playlistGuidKey } from '../playlist-pointer';
-import { PLAYLIST_FEED_MAX_BYTES, PLAYLIST_FEED_TIMEOUT_MS, readPlaylistFeed, readableFeedUrl, trustPlaylistPointer, type FeedHop } from '../playlist-trust';
+import { PLAYLIST_FEED_TIMEOUT_MS, readPlaylistFeed, trustPlaylistPointer, type FeedHop } from '../playlist-trust';
 import { communityStoreConfigured, findPlaylistByGuid } from './store';
+import { readSavedLists, type SavedList } from './collect-lists';
+import { COLLECT_APP_LISTS, MAX_MISSES, listDrop, type SavedFind, type SiteList } from './collect-list-rules';
 import { readAllowedSites, readCollectDecisions, saveMakerDelete, tiePointer, type CollectDecisionRow } from './collect-decisions';
 import {
-  COLLECT_APP_LISTS, COLLECT_CAPS, allowedSiteFor, allowedSiteText, anyCollectOn, applyDeletes, capCandidates, collectOrder, collectState, collectSwitches, contestedGuids, effectiveDecision,
+  COLLECT_CAPS, allowedSiteFor, allowedSiteText, anyCollectOn, applyDeletes, capCandidates, collectOrder, collectState, collectSwitches, contestedGuids, effectiveDecision,
   hiddenElsewhere, isOwnFeedUrl, plainTitle, podpingCandidates, pointerEnded, pointerSourceApp, saneCreatedAt, storablePointerAddress, urlOnSite, withdrawnByMaker,
   type AllowedSite,
   type CollectCandidate, type CollectDecision, type CollectFeedAnswer, type CollectPointerTrust,
@@ -22,7 +21,8 @@ import {
 // SERVER-ONLY. The playlist COLLECTOR (docs/feeds.md, "Collected playlists"): the
 // playlists that other apps make, from three sources, each behind its own server switch
 // (lib/community/collect-rules.ts, which holds the rules):
-//   COMMUNITY_COLLECT_LISTS    the lists that apps publish (`COLLECT_APP_LISTS`)
+//   COMMUNITY_COLLECT_LISTS    the lists of other sites, from the table that /admin's check
+//                              writes (lib/community/collect-lists.ts): a scan asks no site
 //   COMMUNITY_COLLECT_POINTERS kind 30333 pointer events on `COLLECT_RELAYS`
 //   COMMUNITY_COLLECT_PODPING  musicL podpings in the podping viewer (PODPING_VIEWER_URL)
 // A switch that is off sends no request. A find of any source shows only after a yes in
@@ -79,8 +79,6 @@ const RELAY_LIMITS: ReqLimits = { waitMs: 8_000, maxEvents: 1_000, maxBytes: 4 *
 /** Events asked of one relay per kind. */
 const RELAY_ASK = 1_000;
 
-/** Entries one app list may name. */
-const LIST_MAX_ENTRIES = 300;
 /** Podping finds kept per run. */
 const PODPING_MAX = 100;
 /** Feed reads at once. */
@@ -99,7 +97,8 @@ const VIEWER_MAX_BYTES = 1024 * 1024;
 /** Where the collector reads. Tests pass their own; the app uses `defaultCollectConfig()`. */
 export interface CollectConfig {
   switches: CollectSwitches;
-  lists: readonly { app: string; url: string }[];
+  /** The sites of /admin's check (`checkLists`). A scan reads what that check saved, never a site. */
+  lists: readonly SiteList[];
   relays: readonly string[];
   /** The podping viewer's base URL (operator config), or null. */
   viewerUrl: string | null;
@@ -138,37 +137,18 @@ export interface CollectScan {
 
 // ---- the sources --------------------------------------------------------------------
 
-/** An app's published list: its feeds, or null when it could not be read. */
-async function readAppList(list: { app: string; url: string }, foundAt: string): Promise<CollectCandidate[] | null> {
-  if (!readableFeedUrl(list.url)) return null;
-  try {
-    const hops: { status: number; to: string }[] = [];
-    const res = await safeFetch(list.url, {
-      headers: { 'User-Agent': serverUserAgent(), Accept: 'text/x-opml, application/rss+xml, application/xml, text/xml' },
-      signal: AbortSignal.timeout(PLAYLIST_FEED_TIMEOUT_MS),
-    }, hops);
-    if (res.status !== 200 || hops.some((h) => !readableFeedUrl(h.to))) {
-      await res.body?.cancel().catch(() => {});
-      return null;
-    }
-    const xml = await readCappedText(res, PLAYLIST_FEED_MAX_BYTES);
-    const out: CollectCandidate[] = [];
-    const add = (raw: string | undefined, title: string | undefined) => {
-      if (!raw || out.length >= LIST_MAX_ENTRIES) return;
-      out.push({ feedUrl: decodeXmlEntities(raw).trim(), source: 'list', sourceApp: list.app, foundAt, title: plainTitle(title ? decodeXmlEntities(title) : null) });
-    };
-    // OPML: every outline with an xmlUrl. `readAttr`, never a bare regex (check:feedxml).
-    for (const { attrs } of findTags(xml, 'outline', { max: LIST_MAX_ENTRIES })) {
-      add(readAttr(attrs, 'xmlUrl'), readAttr(attrs, 'text') ?? readAttr(attrs, 'title'));
-    }
-    // A publisher feed: every musicL remoteItem.
-    for (const { attrs } of findTags(xml, 'podcast:remoteItem', { max: LIST_MAX_ENTRIES })) {
-      if (readAttr(attrs, 'medium') === 'musicL') add(readAttr(attrs, 'feedUrl'), readAttr(attrs, 'title'));
-    }
-    return out;
-  } catch {
-    return null;
-  }
+/** A saved read of a feed, as `collectState` reads a feed's answer. */
+const savedAnswer = (f: SavedFind): NonNullable<CollectCandidate['saved']> => ({
+  answer: f.read?.status === 200 && f.read.misses < MAX_MISSES ? { status: 200, facts: { keys: [], guid: f.read.guid, medium: f.read.medium } }
+    : f.read?.status === 410 ? { status: 410, facts: null } : null,
+  finalUrl: f.read?.finalUrl ?? null,
+});
+
+/** The finds of the sites' lists that passed every check there (`listDrop`), from the table: no site and no feed is asked. */
+function listCandidates(lists: readonly SavedList[]): CollectCandidate[] {
+  return lists.flatMap((l) => l.finds.filter((f) => listDrop(f) === null).map((f): CollectCandidate => ({
+    feedUrl: f.url, source: 'list', sourceApp: l.app, foundAt: f.foundAt, title: f.read?.title ?? f.title, saved: savedAnswer(f),
+  })));
 }
 
 type RelayEvent = Awaited<ReturnType<typeof reqOnce>>['events'][number];
@@ -347,6 +327,12 @@ async function check(c: CollectCandidate): Promise<Omit<CheckedFind, 'candidate'
   const key = `${byPointer(c) ? 'pointer' : 'feed'}|${c.feedUrl}|${c.pubkey ?? ''}|${c.feedGuid ?? ''}`;
   const hit = verdicts.get(key, Date.now());
   if (hit) return hit.value;
+  if (c.saved) {
+    const guid = guidKeyOf(c.saved.answer?.facts?.guid);
+    const store = await storeUrlFor(guid);
+    // Not kept: the table has the read, and the next check may change it.
+    return { answer: c.saved.answer, pointerTrust: null, storeUrlForGuid: store.url, storeLookupFailed: store.failed, feedGuid: guid, finalUrl: c.saved.finalUrl };
+  }
   let v: Omit<CheckedFind, 'candidate'>;
   const hops: FeedHop[] = [];
   const finalUrl = () => hops.at(-1)?.to ?? c.feedUrl;
@@ -393,12 +379,13 @@ const official = (url: string) => excluded(url) || urlOnSite(url, CHAD_PLAYLISTS
  * One run of every source `config` turns on, with every candidate read and checked.
  * Uncached: the app goes through `collectedPlaylists` / `collectAdminList`.
  */
-export async function collectScan(config: CollectConfig, decisions: readonly CollectDecisionRow[], sites: readonly AllowedSite[] = []): Promise<CollectScan> {
+export async function collectScan(config: CollectConfig, decisions: readonly CollectDecisionRow[], sites: readonly AllowedSite[] = [], saved: readonly SavedList[] = []): Promise<CollectScan> {
   const deadline = Date.now() + RUN_BUDGET_MS;
-  const now = new Date().toISOString();
   const s = config.switches;
   let degraded = false;
-  const lists = s.lists ? await Promise.all(config.lists.map((l) => readAppList(l, now))) : [];
+  const lists = s.lists ? listCandidates(saved) : [];
+  // A playlist Chad said yes to keeps its saved read too, whatever it says now.
+  const savedReads = new Map(s.lists ? saved.flatMap((l) => l.finds.filter((f) => f.read).map((f) => [f.url, savedAnswer(f)] as const)) : []);
   const tied = new Map(decisions.filter((d) => d.decision === 'yes' && d.pointerAddress && !official(d.feedUrl))
     .map((d) => [d.pointerAddress as string, pointerEnded(d) ? d.pointerDeletedAt ?? null : null]));
   const [pointerRun, podpings] = await Promise.all([
@@ -407,20 +394,22 @@ export async function collectScan(config: CollectConfig, decisions: readonly Col
   ]);
   const pointers = pointerRun?.cands ?? null;
   const deletes: ReadonlyMap<string, number> = pointerRun?.deletes ?? new Map<string, number>();
-  if (lists.some((l) => l === null) || pointers === null || pointerRun?.degraded || podpings === null) degraded = true;
+  if (pointers === null || pointerRun?.degraded || podpings === null) degraded = true;
   // Every yes is a candidate of its own, while its source is on: no flood of pointers or
   // podpings can keep it from the read, and it stays when its source names it no more (the
   // viewer's window moved on, the app's list dropped it, no relay answered). It goes off
   // with a HIDE, a 410, a changed GUID, or its maker's signed delete.
-  const named = new Map([...lists.flatMap((l) => l ?? []), ...(podpings ?? [])].map((c) => [c.feedUrl, c]));
+  const named = new Map([...lists, ...(podpings ?? [])].map((c) => [c.feedUrl, c]));
   const sourceOn: Record<CollectSource, boolean> = { list: s.lists, pointer: s.pointers, podping: s.podping };
   const approved: CollectCandidate[] = applyDeletes(decisions, deletes, official).words.filter((d) => d.decision === 'yes' && !pointerEnded(d) && sourceOn[d.source]).map((d) => ({
     feedUrl: d.feedUrl, source: d.source, sourceApp: named.get(d.feedUrl)?.sourceApp ?? (d.source === 'pointer' ? 'nostr' : d.source),
     foundAt: d.foundAt ?? d.decidedAt, title: plainTitle(d.title), approved: true,
+    // With no saved read it does not show until the next check. Read here, a visitor would ask the site.
+    ...(d.source === 'list' ? { saved: savedReads.get(d.feedUrl) ?? { answer: null, finalUrl: null } } : {}),
   }));
   const trusted = (url: string) => sites.some((s) => urlOnSite(url, s));
   const { kept: candidates, capped } = capCandidates(
-    collectOrder({ approved, lists: lists.flatMap((l) => l ?? []), pointers: pointers ?? [], podpings: podpings ?? [] }, trusted),
+    collectOrder({ approved, lists, pointers: pointers ?? [], podpings: podpings ?? [] }, trusted),
     COLLECT_CAPS,
     excluded,
     trusted,
@@ -516,12 +505,13 @@ export function judge(scan: CollectScan, saved: readonly CollectDecisionRow[], s
 let memo: { key: string; at: number; value: CollectScan } | null = null;
 let inFlight: { key: string; run: Promise<CollectScan> } | null = null;
 
-async function cachedScan(config: CollectConfig, decisions: readonly CollectDecisionRow[], sites: readonly AllowedSite[]): Promise<CollectScan> {
-  const key = JSON.stringify(config);
+async function cachedScan(config: CollectConfig, decisions: readonly CollectDecisionRow[], sites: readonly AllowedSite[], saved: readonly SavedList[]): Promise<CollectScan> {
+  // With the time of each site's last good read: a check in /admin counts at once, on every instance.
+  const key = JSON.stringify([config, saved.map((l) => [l.app, l.okAt, l.triedAt])]);
   const now = Date.now();
   if (memo && memo.key === key && now - memo.at < (memo.value.degraded ? SCAN_DEGRADED_MS : SCAN_FRESH_MS)) return memo.value;
   if (inFlight?.key !== key) {
-    const run = collectScan(config, decisions, sites)
+    const run = collectScan(config, decisions, sites, saved)
       .catch((): CollectScan => ({ finds: [], degraded: true, deletes: new Map() }))
       .then((value) => {
         memo = { key, at: Date.now(), value };
@@ -572,8 +562,8 @@ export interface CollectedPlaylist {
 export async function collectedPlaylists(config: CollectConfig = defaultCollectConfig()): Promise<{ playlists: CollectedPlaylist[]; degraded: boolean }> {
   if (!anyCollectOn(config.switches)) return { playlists: [], degraded: false };
   try {
-    const [decisions, sites] = await Promise.all([readCollectDecisions(), readAllowedSites()]);
-    const scan = await cachedScan(config, decisions, sites);
+    const [decisions, sites, saved] = await Promise.all([readCollectDecisions(), readAllowedSites(), config.switches.lists ? readSavedLists() : []]);
+    const scan = await cachedScan(config, decisions, sites, saved);
     await settle(scan, decisions);
     const playlists = judge(scan, decisions, sites)
       .filter((f): f is CollectFind & { feedGuid: string } => f.state === 'show' && !!f.feedGuid)
@@ -594,9 +584,9 @@ const ADMIN_STATES: ReadonlySet<CollectFind['state']> = new Set(['show', 'pendin
  * maker ended and nothing names now (`withdrawn`), so Chad sees why it left. THROWS when the
  * admin words cannot be read: /admin must say so, never draw a word it did not read.
  */
-export async function collectAdminList(config: CollectConfig = defaultCollectConfig()): Promise<{ finds: CollectFind[]; sites: AllowedSite[]; degraded: boolean }> {
-  const [decisions, sites] = await Promise.all([readCollectDecisions(), readAllowedSites()]);
-  const scan = await cachedScan(config, decisions, sites);
+export async function collectAdminList(config: CollectConfig = defaultCollectConfig()): Promise<{ finds: CollectFind[]; sites: AllowedSite[]; lists: SavedList[]; degraded: boolean }> {
+  const [decisions, sites, saved] = await Promise.all([readCollectDecisions(), readAllowedSites(), config.switches.lists ? readSavedLists() : []]);
+  const scan = await cachedScan(config, decisions, sites, saved);
   await settle(scan, decisions);
   const finds = judge(scan, decisions, sites).filter((f) => ADMIN_STATES.has(f.state));
   const listed = new Set(finds.map((f) => f.feedUrl));
@@ -609,5 +599,5 @@ export async function collectAdminList(config: CollectConfig = defaultCollectCon
       pointer: null, withdrawn: ended,
     });
   }
-  return { finds, sites, degraded: scan.degraded };
+  return { finds, sites, lists: saved, degraded: scan.degraded };
 }

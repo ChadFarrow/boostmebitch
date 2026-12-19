@@ -162,3 +162,18 @@ create table if not exists playlist_collect_sites (
   added_at timestamptz not null default now(),
   primary key (host, path)
 );
+
+-- What the lists of other sites name, and when each site was read (/admin, Found playlists).
+-- Additive. The first check that Chad starts makes it (COLLECT_LISTS_SCHEMA in
+-- lib/community/collect-list-rules.ts, the same text).
+create table if not exists playlist_collect_lists (
+  app text primary key check (char_length(app) between 1 and 100),
+  tried_at timestamptz,
+  ok_at timestamptz,
+  fails integer not null default 0,
+  etag text,
+  last_modified text,
+  listed integer,
+  no_feed integer not null default 0,
+  finds jsonb not null default '[]'
+);

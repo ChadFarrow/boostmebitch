@@ -6,7 +6,7 @@ import { ALLOWED_SITES_MAX, COLLECT_DECISIONS_SCHEMA, COLLECT_SITES_SCHEMA, type
 // shows a find, a no hides it, and the ALLOWED SITES, whose finds need no yes. In the community database
 // (COMMUNITY_DB_URL), so a word saves with no deploy; beta and production share it.
 //
-// The table is made by the first word (`ensureSchema`, the DEMU_HIDES_SCHEMA pattern of
+// The table is made by the first word (`ensureCollectSchema`, the DEMU_HIDES_SCHEMA pattern of
 // lib/demu-hides-store.ts): a signed admin write, never a public read. Until then a read
 // finds no table (Postgres 42P01), which is a true "no word yet".
 
@@ -15,6 +15,8 @@ const SCHEMA_LOCK = 762_916_946;
 
 /** Postgres "relation does not exist": no word was ever saved. */
 const MISSING_TABLE = '42P01';
+/** True when a read failed only because its table was never made. */
+export const isMissingTable = (e: unknown): boolean => pgCode(e) === MISSING_TABLE;
 /** Postgres "column does not exist": the table is from before a column. The next admin word adds it. */
 const MISSING_COLUMN = '42703';
 
@@ -22,7 +24,7 @@ function pgCode(e: unknown): string | undefined {
   return typeof e === 'object' && e !== null && 'code' in e ? String((e as { code: unknown }).code) : undefined;
 }
 
-async function ensureSchema(pool: Pool, schema: string): Promise<void> {
+export async function ensureCollectSchema(pool: Pool, schema: string): Promise<void> {
   const client = await pool.connect();
   try {
     await client.query('begin');
@@ -139,7 +141,7 @@ export async function setCollectDecision(
   } catch (e) {
     const code = pgCode(e);
     if (code !== MISSING_TABLE && code !== MISSING_COLUMN) throw e;
-    await ensureSchema(pool, COLLECT_DECISIONS_SCHEMA);
+    await ensureCollectSchema(pool, COLLECT_DECISIONS_SCHEMA);
     await upsert();
   }
 }
@@ -209,7 +211,7 @@ export async function addAllowedSite(site: AllowedSite, by: string): Promise<boo
     await insert();
   } catch (e) {
     if (pgCode(e) !== MISSING_TABLE) throw e;
-    await ensureSchema(pool, COLLECT_SITES_SCHEMA);
+    await ensureCollectSchema(pool, COLLECT_SITES_SCHEMA);
     await insert();
   }
   return true;

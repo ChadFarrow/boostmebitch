@@ -3,6 +3,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import type { CollectFind } from '@/lib/community/collect';
 import { allowedSiteProblem, allowedSiteText, parseAllowedSite, sharedHost, siteExample, type AllowedSite } from '@/lib/community/collect-rules';
+import type { CheckedSite } from '@/lib/community/collect-list-rules';
 import type { CollectAdmin } from '@/components/admin/use-collect-admin';
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
@@ -77,7 +78,7 @@ export function FindRows({ collect }: { collect: CollectAdmin }) {
       {!list.store && (
         <p className="mt-2 text-sm text-bone/80" role="status">No database is set up here, so a choice cannot be saved.</p>
       )}
-      {saving !== null && (
+      {saving !== null && saving !== 'check' && (
         <p className="mt-2 text-sm text-muted" role="status" data-testid="admin-collect-saving">Saving… Your signer may ask first.</p>
       )}
       {saveError && (
@@ -219,6 +220,59 @@ function AllowedSites({ collect }: { collect: CollectAdmin }) {
   );
 }
 
+const when = (t: string | number) => new Date(t).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+
+/** "69 playlists: 17 to look at, 27 that we have, 6 with no songs, 21 that their makers did not publish." */
+function siteCounts(c: NonNullable<CheckedSite['counts']>): string {
+  const parts = ([
+    [c.kept, 'to look at below'], [c.have, 'that we have'], [c.empty, 'with no songs'], [c.noFeed, 'with no published feed'],
+    [c.noAnswer, 'whose feed does not answer'], [c.notPlaylist, 'that are not a playlist feed'], [c.unread, 'not checked yet'],
+  ] as const).filter(([n]) => n > 0).map(([n, what]) => `${n} ${what}`);
+  return `${plural(c.listed, 'playlist', 'playlists')}${parts.length ? `: ${parts.join(', ')}` : ''}.`;
+}
+
+/** The sites whose lists are read, the last read of each, and CHECK NOW. */
+function CheckedSites({ collect }: { collect: CollectAdmin }) {
+  const { load, saving, save } = collect;
+  const checked = load.s === 'ok' ? load.list.checked : [];
+  const next = checked.length ? Math.min(...checked.map((s) => s.pressAt)) : 0;
+  // The button comes back by itself when the first site may be asked again.
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const ms = next - Date.now();
+    const t = setTimeout(() => setNow(Date.now()), Math.min(Math.max(ms, 0) + 500, 2_000_000_000));
+    return () => clearTimeout(t);
+  }, [next]);
+  if (load.s !== 'ok' || !checked.length) return null;
+  const busy = saving === 'check';
+  const wait = next > now;
+  return (
+    <section aria-labelledby="admin-checked-head" data-testid="admin-checked" className="mt-5 border-t border-line pt-5">
+      <h2 id="admin-checked-head" className="font-display text-lg">Sites we look at</h2>
+      <ul className="mt-2 max-w-xl divide-y divide-line">
+        {checked.map((s) => (
+          <li key={s.app} className="py-2 text-sm" data-checked-site={s.app}>
+            <p className="font-bold">{s.app}</p>
+            <p className="text-bone/80">{s.counts ? siteCounts(s.counts) : 'Not read yet.'}</p>
+            <p className="text-xs text-muted">
+              {s.okAt ? `Last read ${when(s.okAt)}.` : ''}
+              {s.failed ? <span className="text-bolt"> The last try got no list. The next try is after {when(s.pressAt)}.</span> : null}
+            </p>
+          </li>
+        ))}
+      </ul>
+      <div className="mt-3 flex flex-wrap items-center gap-3">
+        <button type="button" className="btn-ghost btn-compact" data-check-now disabled={saving !== null || wait || !load.list.store}
+          aria-busy={busy || undefined} onClick={() => void save('check', { check: true })}>CHECK NOW</button>
+        <p className="text-xs text-muted" role="status">
+          {busy ? 'Looking… This can take up to a minute.' : wait ? `You can look again after ${when(next)}.` : 'Looks for new playlists now.'}
+        </p>
+      </div>
+      <p className="mt-2 max-w-xl text-xs text-muted">This page looks by itself once a day, when you open it.</p>
+    </section>
+  );
+}
+
 /** /admin/found: the finds that other apps made, with Chad's word on each, and the allowed sites. */
 export function AdminCollect({ collect }: { collect: CollectAdmin }) {
   return (
@@ -230,6 +284,7 @@ export function AdminCollect({ collect }: { collect: CollectAdmin }) {
         about half an hour. When a maker deletes the Nostr pointer of a playlist you said yes to,
         it leaves by itself within the hour. If it comes back, it waits for a new SHOW, unless its site is allowed.
       </p>
+      <CheckedSites collect={collect} />
       <FindRows collect={collect} />
       <AllowedSites collect={collect} />
     </section>
