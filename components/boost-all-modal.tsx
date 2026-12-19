@@ -2,9 +2,9 @@
 import { useWalletChange } from '@/lib/use-wallet-change';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ModalShell } from './modal-shell';
-import type { Episode, Podcast, Boostagram, ValueTimeSplit, StoredBoost } from '@/lib/types';
+import type { Episode, Podcast, Boostagram, ValueRecipient, ValueTimeSplit, StoredBoost } from '@/lib/types';
 import { useApp } from '@/lib/store';
-import { sendBoost, pickRail, paidAny, payStampInvoice, type Rail } from '@/lib/v4v/boost';
+import { sendBoost, pickRail, paidAny, payStampInvoice, type BoostResult, type Rail } from '@/lib/v4v/boost';
 import { publishBoostNote, publishBoostNoteViaSite, resolvePublishRelays, recordLastRail, noteNpubs, mintSummaryReceipt, receiptRefUrls, checkSignerLink, STAMP_FAILURE_TEXT, type QuotedZapReceipt, type SignerCheck, type SiteNoteState } from '@/lib/nostr';
 import type { Event } from 'nostr-tools';
 import { storage } from '@/lib/storage';
@@ -12,7 +12,7 @@ import { activeNostr } from '@/lib/nostr/signer';
 import { useSharePicker } from './boost-modal/use-share-picker';
 import { useWalletFirst } from './boost-modal/use-wallet-first';
 import { loadValueSplits } from '@/lib/podcast-meta';
-import { boostAllLines, boostagramFeedUrl, boostFeedId, getErrorMessage, railAfterWalletChange, hasValueRecipients, payableValue, playlistBoostContext, redirectLegs, storedBoostLegs, randomId, targetWord } from '@/lib/util';
+import { boostAllLines, boostagramFeedUrl, boostCelebrates, boostFeedId, boostOutcome, boostOutcomeSats, getErrorMessage, railAfterWalletChange, hasValueRecipients, payableValue, playlistBoostContext, redirectLegs, storedBoostLegs, randomId, targetWord } from '@/lib/util';
 import { BRAND, noteBrandFor, resolveSenderName } from '@/lib/brand';
 import { COMMUNITY_FEED_ORIGIN, COMMUNITY_FEED_PATH } from '@/lib/curated-playlists';
 import { fireConfetti, playBoostSound, primeBoostSound } from '@/lib/format';
@@ -30,6 +30,9 @@ import { ShareNostrPicker } from './boost-modal/share-nostr-picker';
 import { PodcastCover } from './podcast-cover';
 import { RailPicker, availableRails } from './rail-picker';
 import { DroppedPayees } from './boost-modal/dropped-payees';
+import { LightningStatus } from './boost-modal/splits-preview';
+import { OutcomeLine } from './boost-modal/outcome-line';
+import { KeysendNotice } from './boost-modal/keysend-notice';
 import { BoostModalBalance, WalletRelayNotice, useWalletBalance } from './wallet-balance';
 import { LegStatusGlyph } from './leg-status-glyph';
 import { usePayArm, PAY_ARM_MS } from '@/lib/use-pay-arm';
@@ -42,16 +45,21 @@ interface Props {
 
 interface TrackProgress {
   index: number;
-  ok: boolean;
   /**
-   * No leg confirmed, but at least one went unanswered by the wallet — so this
-   * track may in fact have paid. Same rule as BoostResult.indeterminate, one
-   * level up: over N tracks a run of false ✗ is exactly what makes someone
-   * boost the whole album a second time.
+   * Every leg of this track, the artist's and the show's. A track is ✓ only
+   * when all of them paid: it was ✓ when ANY did, so a track that paid 5 of its
+   * 100 sats read as boosted, and the show's failed share was dropped with no
+   * word. A leg that never started (`unsentLegs`) is here too.
    */
-  indeterminate?: boolean;
-  error?: string;
+  results: BoostResult[];
 }
+
+/** The legs of a send that THREW, for the screen only. `sendBoost` throws before
+ *  its first leg, so nothing went to these people. Never logged, never paid again. */
+const unsentLegs = (recipients: ValueRecipient[], splits: number[], error: string): BoostResult[] =>
+  recipients.map((recipient, i) => ({ recipient, sats: splits[i], ok: false, error }));
+
+const paidInFull = (p: TrackProgress) => p.results.length > 0 && p.results.every((r) => r.ok);
 
 export function BoostAllModal({ podcast, episode, onClose }: Props) {
   // The exact set the published note will `p`-tag, from the one function that
@@ -207,6 +215,10 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
 
   const total = sats * splits.length;
 
+  // The line at the top, over every leg of every track — <BoostModal>'s.
+  const allResults = useMemo(() => progress.flatMap((p) => p.results), [progress]);
+  const outcome = useMemo(() => (done ? boostOutcome(allResults, total) : null), [done, allResults, total]);
+
   // The host show's value block: the episode's own, else the feed's — but
   // never a CONTAINER's when the container is not this item's parent feed.
   // See `payableValue` in lib/util.ts. At component scope rather than inside
@@ -310,10 +322,8 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
         action: 'boost',
         uuid: randomId(),
       };
-      let trackOk = false;
-      // Only meaningful when trackOk is false: at least one leg's wallet never
-      // answered, so "this track didn't pay" is not a claim we can make.
-      let trackUnknown = false;
+      const legs: BoostResult[] = [];
+      const settle = () => setProgress((prev) => [...prev, { index: i, results: legs }]);
       try {
         // `payable`, not `trackSats > 0`. A window with remotePercentage="0"
         // makes this leg 0 sats, and payableSplit's no-one-can-be-paid arm
@@ -334,10 +344,9 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
             feedGuid: episode.podcastGuid ?? podcast.podcastGuid,
             rail,
           });
-          trackOk = paidAny(results);
-          trackUnknown = results.some((r) => r?.indeterminate);
+          legs.push(...results);
           paidSats += results.filter((r) => r?.ok).reduce((sum, r) => sum + r.sats, 0);
-          if (trackOk) {
+          if (paidAny(results)) {
             const stored: StoredBoost = {
               uuid: trackBoostagram.uuid!,
               ts: Date.now(),
@@ -359,10 +368,11 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
         }
       } catch (e) {
         if (cancelled.current) return;
-        setProgress((prev) => [
-          ...prev,
-          { index: i, ok: false, error: getErrorMessage(e, 'boost failed') },
-        ]);
+        // The show's share of this track is not tried after this, as before.
+        const why = getErrorMessage(e, 'boost failed');
+        if (!legs.length) legs.push(...unsentLegs(track.recipients, track.splits, why));
+        legs.push(...unsentLegs(host.recipients, host.splits, why));
+        settle();
         continue;
       }
 
@@ -392,6 +402,7 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
           action: 'boost',
           uuid: randomId(),
         };
+        const before = legs.length;
         try {
           const hostResults = await sendBoost({
             // The trimmed set from the memo, NOT a second payableSplit call. A
@@ -407,6 +418,7 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
             feedGuid: episode.podcastGuid ?? podcast.podcastGuid,
             rail,
           });
+          legs.push(...hostResults);
           paidSats += hostResults.filter((r) => r?.ok).reduce((sum, r) => sum + r.sats, 0);
           if (paidAny(hostResults)) {
             const stored: StoredBoost = {
@@ -426,22 +438,22 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
             storage.boosts.add(identity?.npub, stored);
             bumpBoosts();
           }
-        } catch {
-          // Host leg failure is non-fatal — the track leg may have already paid.
+        } catch (e) {
+          // Non-fatal — the track leg may have already paid — but not silent.
+          const why = getErrorMessage(e, "the show's share could not be sent");
+          if (legs.length === before) legs.push(...unsentLegs(host.recipients, host.splits, why));
         }
       }
 
       if (cancelled.current) return;
-      setProgress((prev) => [
-        ...prev,
-        { index: i, ok: trackOk, indeterminate: !trackOk && trackUnknown },
-      ]);
+      settle();
     }
 
     setRunning(false);
     setDone(true);
 
-    if (successfulIdx.length > 0) {
+    // <BoostModal>'s rule: most of the sats arrived.
+    if (boostCelebrates(paidSats, sats * splits.length)) {
       fireConfetti();
       playBoostSound({ appIsPlaying: useApp.getState().isPlaying });
     }
@@ -633,6 +645,8 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
           <p className="text-xs text-muted mt-1">{podcast.title}</p>
         </div>
 
+        <OutcomeLine outcome={outcome} />
+
         <div className="p-5 space-y-4">
 
           {/* The same control as <BoostModal>'s, for the same reason: the
@@ -671,10 +685,14 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
             // `sats` at render time, while go() pays from the closure it
             // captured at the tap. An edit mid-run repainted all N rows with
             // numbers that differ from the sats going out — and the ✓ glyphs
-            // land beside those rows as each track settles.
-            disabled={running}
+            // land beside those rows as each track settles. Those glyphs and
+            // the line at the top stay after the send, so the lock does too.
+            disabled={running || done}
             defaultKind="boostAll"
           />
+          {!running && !done && (
+            <KeysendNotice rail={rail} legs={trackLegs.flatMap(({ track, host }) => [track, host])} totalSats={total} />
+          )}
 
           {loadState === 'loading' && (
             <p className="text-muted text-sm">Loading tracks…</p>
@@ -698,6 +716,7 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
               <ul className="space-y-2">
                 {splits.map((split, i) => {
                   const result = progressByIndex.get(i);
+                  const short = result ? boostOutcome(result.results, sats) : null;
                   return (
                     <li key={i} className="card p-3 flex items-center gap-3">
                       <PodcastCover
@@ -767,9 +786,12 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
                             className="text-[11px] text-muted"
                           />
                         )}
+                        {short && (
+                          <div className="text-[11px] text-bone" data-track-outcome>{boostOutcomeSats(short)}</div>
+                        )}
                       </div>
                       {result && (
-                        <LegStatusGlyph ok={result.ok} indeterminate={result.indeterminate} className="text-sm" />
+                        <LegStatusGlyph ok={paidInFull(result)} indeterminate={!!short?.unconfirmed.length} className="text-sm" />
                       )}
                       {running && !result && i >= (progress.length) && (
                         <span className="text-muted text-xs animate-pulse">…</span>
@@ -817,18 +839,12 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
 
           {done && (
             <div className="text-sm text-muted">
-              {progress.filter((p) => p.ok).length} of {splits.length} tracks boosted successfully.
-              {progress.some((p) => p.indeterminate) && (
-                <>
-                  {' '}
-                  <span className="text-bolt">
-                    {progress.filter((p) => p.indeterminate).length} unconfirmed
-                  </span>{' '}
-                  — your wallet didn&rsquo;t answer in time. Check it before boosting these again.
-                </>
-              )}
+              {progress.filter(paidInFull).length} of {splits.length} tracks paid in full.
             </div>
           )}
+          {/* Why, for each leg that did not pay: the same words as <BoostModal>.
+              They were nowhere on this sheet. No RETRY here. */}
+          {outcome && <LightningStatus results={allResults} totalRecipients={allResults.length} />}
 
           <PublishStatus state={pubState} />
 

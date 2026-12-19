@@ -10,7 +10,7 @@ import { publishBoostNote, publishBoostNoteViaSite, resolvePublishRelays, record
 import { storage } from '@/lib/storage';
 import { useSharePicker } from './use-share-picker';
 import { useWalletFirst } from './use-wallet-first';
-import { boostagramFeedUrl, boostFeedId, getErrorMessage, railAfterWalletChange, hasValueRecipients, itemFeedGuid, payableLeg, payableValue, playlistBoostContext, playsAsTracks, redirectLegs, retryableLegs, storedBoostLegs, randomId, trackSharePct, unreachableWalletRelay } from '@/lib/util';
+import { boostagramFeedUrl, boostCelebrates, boostFeedId, boostOutcome, getErrorMessage, railAfterWalletChange, hasValueRecipients, itemFeedGuid, payableLeg, payableValue, playlistBoostContext, playsAsTracks, redirectLegs, retryableLegs, storedBoostLegs, randomId, trackSharePct, unreachableWalletRelay, type PayableLeg } from '@/lib/util';
 import { BRAND, noteBrandFor, resolveSenderName, type Brand } from '@/lib/brand';
 import { COMMUNITY_FEED_ORIGIN, COMMUNITY_FEED_PATH } from '@/lib/curated-playlists';
 import { fireConfetti, playBoostSound, primeBoostSound } from '@/lib/format';
@@ -28,6 +28,8 @@ import { SenderName } from './sender-name';
 import { boostDraftKey, clearBoostDraft, readBoostDraft, saveBoostDraft, type BoostDraft } from './draft';
 import { useReplyAddress } from './use-reply-address';
 import { SplitsPreview, LightningStatus } from './splits-preview';
+import { OutcomeLine } from './outcome-line';
+import { KeysendNotice } from './keysend-notice';
 import { UnconfirmedLegs } from './unconfirmed-legs';
 import { useUnconfirmedLegs, type LegKey } from './use-unconfirmed-legs';
 import { DroppedPayees } from './dropped-payees';
@@ -140,6 +142,8 @@ interface SentBoost {
   hostCollected: BoostResult[];
   /** Whether the StoredBoost and the note already exist. */
   logged: boolean;
+  /** Whether the confetti and the sound fired — `boostCelebrates`. */
+  celebrated: boolean;
   /**
    * Whether the user's signer can answer — `checkSignerLink`, started at the
    * tap so it runs WHILE the wallet pays, and awaited before the first thing
@@ -189,6 +193,11 @@ interface SentView {
   podcast: Podcast;
   positionSec: number;
   liveTarget: LiveTarget | null;
+  /** The typed amount and the legs that went out, for the line at the top: the
+   *  amount field can be read again while a retry runs, these cannot change. */
+  sats: number;
+  primaryLeg: PayableLeg;
+  hostLeg: PayableLeg | null;
 }
 
 export function BoostModal(props: Props) {
@@ -381,7 +390,6 @@ export function BoostModal(props: Props) {
     if (!sent) return;
     const host = key.startsWith('h:');
     const i = Number(key.slice(2));
-    const wasPaid = paidAny(sent.collected) || paidAny(sent.hostCollected);
     if (host) {
       sent.hostCollected = sent.hostCollected.map((old, k) => (k === i ? next : old));
       setHostResults(sent.hostCollected);
@@ -396,7 +404,7 @@ export function BoostModal(props: Props) {
     // The note may still be to come, and the check `go()` started may be minutes
     // old — as in `retryFailed`.
     if (!sent.logged && sent.maySignAsSelf) sent.signerCheck = checkSignerLink();
-    void finishBoost(sent, { celebrate: how === 'resend' || !wasPaid, rail: 'nwc', stayOpen: true });
+    void finishBoost(sent, { celebrate: how === 'resend' || !sent.celebrated, rail: 'nwc', stayOpen: true });
   }
 
   // Share picker + the `anonymous` flag derived from it. Shared with
@@ -628,6 +636,20 @@ export function BoostModal(props: Props) {
   const retryCount = paymentDone
     ? retryableLegs(results).length + retryableLegs(hostResults).length
     : 0;
+
+  // The line at the top once the payments are done: who was not paid. Read off
+  // the results, so a retry or the wallet's late answer changes it, and off the
+  // legs as SENT. A hole at this point is a leg that never started: `sendBoost`
+  // throws only before its first leg, and the show's share can throw alone.
+  const outcome = useMemo(() => {
+    if (!paymentDone || !sentView) return null;
+    const settled = (leg: PayableLeg | null, rs: (BoostResult | undefined)[]): BoostResult[] =>
+      (leg?.recipients ?? []).map((recipient, i) => rs[i] ?? { recipient, sats: leg!.splits[i], ok: false });
+    return boostOutcome(
+      [...settled(sentView.primaryLeg, results), ...settled(sentView.hostLeg, hostResults)],
+      sentView.sats,
+    );
+  }, [paymentDone, sentView, results, hostResults]);
 
   // Persist the boost to the local sent-boost log. Every field comes from the
   // SNAPSHOT, not the render: a retry can run after the user has edited the
@@ -1008,6 +1030,7 @@ export function BoostModal(props: Props) {
       collected: [],
       hostCollected: [],
       logged: false,
+      celebrated: false,
       // Started NOW, before the first leg, so a dead link's 10 s probe and its
       // reconnect run while the sats move rather than after them. No payment
       // rail touches the signer, so nothing it does can reach a leg.
@@ -1024,7 +1047,7 @@ export function BoostModal(props: Props) {
     // only if nothing went out (./draft.ts).
     clearBoostDraft(sent.draft.key);
     // Before the first await, from the same render the legs were built from.
-    setSentView({ episode, podcast, positionSec, liveTarget });
+    setSentView({ episode, podcast, positionSec, liveTarget, sats, primaryLeg, hostLeg: showsHostLeg ? hostLeg : null });
 
     setRunning(true);
     // Pre-sized so an out-of-order leg can be written at its own index without
@@ -1192,12 +1215,20 @@ export function BoostModal(props: Props) {
   async function finishBoost(sent: SentBoost, opts: { celebrate: boolean; rail: Rail; stayOpen?: boolean }) {
     const { collected, hostCollected } = sent;
     const anyPaid = paidAny(collected) || paidAny(hostCollected);
-    const retryLeft = retryableLegs(collected).length + retryableLegs(hostCollected).length > 0;
-    // A `?` leg keeps the panel open: it is where the wallet's answer about that
-    // payment appears, with RETRY when the wallet says it failed. Chad, after
-    // leaving the app mid-boost: "when the user comes back, they see the modal
-    // there". `stayOpen` is a check or a resend — the user is looking at it.
-    const holdOpen = opts.stayOpen || [...collected, ...hostCollected].some((r) => r && !r.ok && r.indeterminate);
+    // Only a boost that paid EVERYONE closes by itself. It used to close over a
+    // leg that failed for good (no route, a wallet with no keysend), because
+    // only a retryable or a `?` leg held it: the ✗ and its reason were on screen
+    // for 1.5 s, and a sender who had paid 20 of 420 sats never knew (Chad,
+    // 2026-12-18). Counted against the legs that were to go out, never "some
+    // result is ✗": a show's share that threw leaves no results at all.
+    //
+    // A `?` leg keeps it open for one more reason: the wallet's answer about
+    // that payment appears here, with RETRY when the wallet says it failed.
+    // `stayOpen` is a check or a resend — the user is looking at it.
+    const legsSent = sent.primaryValue.recipients.length + (sent.hostValue?.recipients.length ?? 0);
+    const everyonePaid = [...collected, ...hostCollected].filter((r) => r?.ok).length === legsSent;
+    const closes = anyPaid && everyonePaid && !opts.stayOpen;
+    const paidSats = [...collected, ...hostCollected].reduce((sum, r) => sum + (r?.ok ? r.sats : 0), 0);
 
     // Celebrate ONCE, after every leg of every block has settled — not inside
     // the first sendBoost. A redirected boost sends the track's block and then
@@ -1206,15 +1237,19 @@ export function BoostModal(props: Props) {
     // still read "sending…". A success chime mid-payment is worse than a late
     // one: it says "done" over money that is still moving, which is the same
     // wrong claim a ✗ on an unanswered wallet makes, pointed the other way.
-    if (opts.celebrate) {
+    //
+    // And only when most of the sats arrived (`boostCelebrates`): confetti over
+    // 20 of 420 sats makes that same claim. A retry, a RETRY of one leg or the
+    // wallet's late answer that brings it past half celebrates then.
+    if (opts.celebrate && boostCelebrates(paidSats, sent.sats)) {
+      sent.celebrated = true;
       fireConfetti();
       playBoostSound({ appIsPlaying: useApp.getState().isPlaying });
     }
 
-    // Auto-close after a successful send (brief delay so the confetti + "sent"
-    // state register). A fully failed boost leaves the modal open so the user
-    // sees the error. A boost with legs left to retry also stays open: closing
-    // would take the Retry button away while those recipients are still unpaid.
+    // Auto-close after a boost that paid everyone (brief delay so the confetti
+    // + "sent" state register). Any other boost leaves the modal open, with the
+    // line at the top, the reasons, and RETRY where there is one.
     //
     // A boost with a NOTE still to post closes only once the note is out — see
     // the end of this function. It used to close here and let the note publish
@@ -1222,7 +1257,7 @@ export function BoostModal(props: Props) {
     // into nothing for 40 s) failed with the modal gone: no message, and no
     // RETRY NOTE to press. The chat line still publishes in the background.
     const noteToPost = anyPaid && !sent.logged && sent.shareNostr;
-    if (anyPaid && !retryLeft && !noteToPost && !holdOpen) setTimeout(closeIfOpen, 1500);
+    if (closes && !noteToPost) setTimeout(closeIfOpen, 1500);
 
     if (!anyPaid) return;
     if (sent.logged) {
@@ -1311,7 +1346,7 @@ export function BoostModal(props: Props) {
     const posted = await maybePublishNote(sent, allLegs, track, itemArtist, null, opts.rail);
     // The close held back above. A note that failed keeps the modal open, with
     // its reason and RETRY NOTE on screen.
-    if (noteToPost && posted && !retryLeft && !holdOpen) setTimeout(closeIfOpen, 1500);
+    if (noteToPost && posted && closes) setTimeout(closeIfOpen, 1500);
   }
 
   return (
@@ -1371,6 +1406,8 @@ export function BoostModal(props: Props) {
           )}
         </div>
 
+        <OutcomeLine outcome={outcome} />
+
         <div className="p-5 space-y-4">
 
           {/* A CONTROL, not an instruction, and the instruction was WRONG.
@@ -1417,7 +1454,9 @@ export function BoostModal(props: Props) {
           {/* Locked while a send is in flight: `value`, `splits` and both legs
               are derived from `sats` at render time, while go() pays from the
               closure it captured at the tap — so an edit mid-send repaints the
-              rows with figures that differ from the sats going out. */}
+              rows with figures that differ from the sats going out. After the
+              send too: a boost with an unpaid leg stays open, and its rows and
+              their ✓ and ✗ are the amount that was sent. */}
           {/* The balance sits on the field's label line, at the right, in ONE
               place that never moves (Chad, 2026-12-16: "Could we move the
               balance somewhere else so it doesn't need to be moved? The amount
@@ -1429,10 +1468,14 @@ export function BoostModal(props: Props) {
           <AmountInput
             sats={sats}
             onChange={setSats}
-            disabled={running}
+            disabled={running || paymentDone}
             defaultKind="boost"
             aside={!paymentDone && rail ? <BoostModalBalance amountSats={sats} wallet={wallet} /> : null}
           />
+          {/* Until the press; then each leg's own result is the answer. */}
+          {!running && !paymentDone && (
+            <KeysendNotice rail={rail} legs={hostLeg ? [primaryLeg, hostLeg] : [primaryLeg]} totalSats={sats} />
+          )}
           <MessageInput
             value={msg}
             onChange={setMsg}
@@ -1563,7 +1606,7 @@ export function BoostModal(props: Props) {
             <p className="text-[11px] text-muted leading-snug" role="status">
               {stopping
                 ? 'Cancelled. No more payments will start. A payment your wallet already has cannot be stopped — waiting for its answer.'
-                : 'HIDE closes this window and the boost keeps sending — you hear the sound when it is done. CANCEL stops the payments not yet sent.'}
+                : 'HIDE closes this window and the boost keeps sending — you hear the sound when most of the sats are paid. CANCEL stops the payments not yet sent.'}
             </p>
           )}
           <PublishStatus state={pubState} />

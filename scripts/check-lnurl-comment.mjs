@@ -35,6 +35,10 @@
 // Keep it that way.
 
 import {
+  boostCelebrates,
+  boostOutcome,
+  boostOutcomeSats,
+  boostOutcomeText,
   buildLnurlComment,
   explainPaymentError,
   lnurlCallbackRefused,
@@ -42,6 +46,9 @@ import {
   LEG_STOPPED_MSG,
   legLogFields,
   lnurlErrorReason,
+  noKeysendGap,
+  noKeysendText,
+  payableLeg,
   payInOrder,
   retryableLegs,
   stoppedLeg,
@@ -845,6 +852,72 @@ console.log('\nlegLogFields');
   const naive = (r) => formatPlaybackLogLine(new Date(0), 'pay.leg', { why: r.error });
   check('(naive) files library text, not a reason', /callback/i.test(naive(leg(777, { error: RAW }))), true);
   check('(naive) files the address', /alice_example/.test(naive(leg(777, { error: 'pay alice@example.com' }))), true);
+}
+
+// ── boostOutcome: the line at the top of a boost window ───────────────────
+// "20 of 420 sats paid. CityBeach and DV were not paid." It is a money claim in
+// both directions: "not paid" about a leg the wallet never answered makes
+// someone pay it twice (invariant 11), and no line over a failed leg is the
+// silence this was written against (2026-12-18).
+console.log('\nboostOutcome');
+{
+  const NODE = '031ce2f133b5'.padEnd(66, '0');
+  const who = (name, address = NODE, type = 'node') => ({ name, address, type, split: 1 });
+  const paid = (r, sats) => ({ recipient: r, sats, ok: true, preimage: 'p' });
+  const failed = (r, sats, extra) => ({ recipient: r, sats, ok: false, error: 'PAYMENT_FAILED: no route', ...extra });
+  const [A, B, C] = [who('CityBeach'), who('DV'), who('Sovereign Feeds', 'x@example.com', 'lnaddress')];
+  const text = (rs, total) => { const o = boostOutcome(rs, total); return o && boostOutcomeText(o); };
+
+  check('every leg paid: no line', text([paid(A, 360), paid(C, 20)], 380), null);
+  check('...also when the split left sats nobody could take', text([paid(A, 360)], 420), null);
+  check('two failed', text([failed(A, 360), failed(B, 40), paid(C, 20)], 420), '20 of 420 sats paid. CityBeach and DV were not paid.');
+  check('one failed', text([paid(A, 360), failed(B, 40), paid(C, 20)], 420), '380 of 420 sats paid. DV was not paid.');
+  check('all failed', text([failed(A, 400), failed(C, 20)], 420), '0 of 420 sats paid. CityBeach and Sovereign Feeds were not paid.');
+  check('a cancelled leg was not paid either', text([paid(A, 400), stoppedLeg(C, 20)], 420), '400 of 420 sats paid. Sovereign Feeds was not paid.');
+  check('an unanswered leg is never "not paid"', text([failed(A, 360, { indeterminate: true }), failed(B, 40), paid(C, 20)], 420),
+    '20 of 420 sats confirmed as paid. DV was not paid. CityBeach is unconfirmed: look below before you boost again.');
+  check('...nor when another leg of the same name failed', text([failed(A, 5, { indeterminate: true }), failed(A, 5), paid(C, 90)], 100),
+    '90 of 100 sats confirmed as paid. CityBeach is unconfirmed: look below before you boost again.');
+  check('paid on one track and not on another', text([paid(A, 100), paid(B, 5), paid(A, 100), failed(B, 5)], 210),
+    '205 of 210 sats paid. DV was paid only in part.');
+  check('biggest first, and commas in a name do not read as more names',
+    text([failed(C, 20), failed(who('Mutton, Mead & Music'), 300), failed(B, 100)], 420),
+    '0 of 420 sats paid. Mutton, Mead & Music · DV · Sovereign Feeds were not paid.');
+  check('past four names the rest are counted', text(['a', 'b', 'c', 'd', 'e'].map((n, i) => failed(who(n), 10 - i)), 1234),
+    '0 of 1,234 sats paid. a · b · c and 2 more were not paid.');
+  check('a payee with no name shows its address', text([failed(who(''), 10), failed(who('  ', 'x@example.com', 'lnaddress'), 5)], 15),
+    '0 of 15 sats paid. 031ce2f1…00000000 and x@example.com were not paid.');
+  check('a name is one short line, and cannot turn our words around',
+    text([failed(who('\u202eA\n\nB' + 'x'.repeat(90)), 10)], 10), `0 of 10 sats paid. A B${'x'.repeat(36)}… was not paid.`);
+  check('the sats alone, for a track row', boostOutcomeSats(boostOutcome([paid(A, 5), failed(B, 95)], 100)), '5 of 100 sats paid');
+
+  // `naive()`: everyone who is not ok was not paid. It calls the unanswered
+  // payee unpaid, over a payment the wallet may have made.
+  const naive = (rs) => rs.filter((r) => !r.ok).map((r) => r.recipient.name);
+  const asked = [failed(A, 360, { indeterminate: true }), paid(C, 60)];
+  check('(naive) calls an unanswered payee unpaid', naive(asked).includes('CityBeach') && boostOutcome(asked, 420).unpaid.length === 0, true);
+
+  console.log('\nboostCelebrates');
+  check('all of it, most of it, half of it', [boostCelebrates(420, 420), boostCelebrates(380, 420), boostCelebrates(210, 420)], [true, true, true]);
+  check('less than half, or nothing', [boostCelebrates(209, 420), boostCelebrates(20, 420), boostCelebrates(0, 420), boostCelebrates(0, 0)], [false, false, false, false]);
+  // `naive()`: the rule before, any leg paid.
+  check('(naive) celebrates 20 of 420 sats', 20 > 0 && !boostCelebrates(20, 420), true);
+
+  console.log('\nnoKeysendGap');
+  // The feed of the report: the second payee is a node pubkey that the feed
+  // labels "lnaddress".
+  const FEED = [{ ...A, split: 90 }, { ...B, type: 'lnaddress', split: 10 }, { ...C, split: 5 }];
+  const leg = payableLeg(420, FEED);
+  check('the sats a wallet with no keysend can pay, and who it cannot',
+    noKeysendText(noKeysendGap([leg]), 420), 'This wallet can pay 20 of 420 sats. It has no keysend, so it cannot pay CityBeach and DV.');
+  check('a block of Lightning addresses: no line', noKeysendGap([payableLeg(420, [C])]), null);
+  check('an address the feed calls a node is payable', noKeysendGap([payableLeg(420, [who('x', 'x@example.com', 'node')])]), null);
+  check('no amount typed yet: no line', noKeysendGap([payableLeg(0, FEED)]), null);
+  check('one name over two legs is one name', noKeysendGap([payableLeg(100, [A]), payableLeg(50, [A])]), { sats: 150, names: ['CityBeach'] });
+  // `naive()`: ask the feed's type. It promises DV's 40 sats to a wallet that
+  // cannot send them.
+  const naiveSats = leg.recipients.reduce((n, r, i) => n + (r.type === 'node' ? leg.splits[i] : 0), 0);
+  check('(naive) trusts type="lnaddress" on a pubkey', naiveSats < noKeysendGap([leg]).sats, true);
 }
 
 // ── payInOrder: a slow leg does not hold the others ──────────────────────

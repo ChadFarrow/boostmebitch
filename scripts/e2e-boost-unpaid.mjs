@@ -1,0 +1,505 @@
+// A boost that did not pay everyone, in a real browser, against a stub wallet.
+//
+// THE FAULT (Chad, 2026-12-18): a public boost note said 420 sats and its receipt
+// 20. The two node payees, 95% of the block, had failed, and the window had shown
+// their ✗ for 1.5 s and closed itself, with confetti and the chime, because one
+// small leg had paid. Against the build before the fix, sections 2, 5, 6, 7 and 8
+// fail (`ONLY=2` is the report itself).
+//
+// What it pins:
+//   1. Everyone paid: no line, confetti and chime once, the window closes itself.
+//   2. Two legs failed for good (PAYMENT_FAILED, not retryable), 20 of 420 sats
+//      paid: the window stays, the line at the top says the sats and the names,
+//      the reason is still there, no RETRY, no confetti, no chime. On a phone, with
+//      the sheet scrolled to its end, the line is in view and nothing overflows.
+//   3. One retryable leg: the line, "Retry 1 unsent", and confetti (most of it was
+//      paid). The retry pays only that leg; then the window closes itself.
+//   4. One unanswered leg: the line never says "not paid" about it. The wallet then
+//      says it paid: the line goes, and the confetti that was held back comes.
+//      SLOW: the SDK waits 60 s for a reply.
+//   5. Everyone failed: "0 of 420 sats paid", the window stays.
+//   6. A wallet whose get_info lists no pay_keysend: before the press one line says
+//      what it can pay and whom it cannot, SEND still works, and the ✗ has a
+//      reason. A stored "no" is asked about again: once the wallet lists
+//      pay_keysend the line is gone. A wallet that lists no methods: no line.
+//   7. A boost that posts a note closes on a second path, after the note. With a
+//      leg unpaid it stays too.
+//   8. BOOST ALL: the same line over all tracks, "N of 100 sats" on a track that
+//      paid in part (it showed ✓), the reasons, and no confetti under half.
+//
+// Usage:
+//   npm run build && npx next start -p 3418 -H 127.0.0.1
+//   APP_URL=http://127.0.0.1:3418 npm run e2e:boostunpaid
+// `ONLY=1,2` runs those sections alone. Two runs at once are safe, so `ONLY=4`
+// beside the rest is the fast way. `SHOTS=<dir>` saves the review-gate pictures.
+//
+// NOTHING LEAVES THE MACHINE. Every /api answer is written here, Chrome resolves no
+// host but this one, the wallet is a NIP-47 stub on a local relay that pays nothing,
+// the relays of section 7 are answered inside the page, and its signer is a key made
+// for the run.
+
+import { join } from 'node:path';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44 } from 'nostr-tools';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js';
+import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { createRelay } from './local-relay.mjs';
+import { fakeBolt11 } from './fake-bolt11.mjs';
+
+const APP = process.env.APP_URL ?? 'http://127.0.0.1:3418';
+const SHOTS = process.env.SHOTS;
+const ONLY = (process.env.ONLY ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+const t = checker();
+const section = (n, name) => {
+  if (ONLY.length && !ONLY.includes(String(n))) return false;
+  console.log(`\n--- ${n}. ${name} ---`);
+  return true;
+};
+await requireApp(`${APP}/privacy`, `Nothing is serving ${APP}. Start it as the header says.`);
+
+// ---- the show: every answer of /api comes from here ---------------------------
+const node = () => `02${getPublicKey(generateSecretKey())}`;
+const LNURL_HOST = 'lnurl.e2e.invalid';
+const P = { city: node(), dv: node(), artists: [node(), node(), node()], host: node() };
+const GUID = 'c0de5000-0000-4000-8000-0000000c4b01';
+const ID = 900801;
+const block = (recipients) => ({ type: 'lightning', method: 'keysend', suggested: '0.00000005000', recipients });
+// The shape of the reported feed: 90/10/5, and the second node is labelled
+// "lnaddress" there. Here it is a plain node, so section 2 fails it in the wallet.
+const REPORTED = block([
+  { name: 'CityBeach', type: 'node', address: P.city, split: 90 },
+  { name: 'DV', type: 'node', address: P.dv, split: 10 },
+  { name: 'App fee', type: 'lnaddress', address: `leg@${LNURL_HOST}`, split: 5, fee: true },
+]);
+const SHOW = {
+  id: ID, podcastGuid: GUID, title: 'E2E Unpaid Show', author: 'e2e', medium: 'podcast',
+  image: 'https://img.e2e.invalid/a.png', artwork: 'https://img.e2e.invalid/a.png', url: 'https://feeds.e2e.invalid/unpaid.xml', value: REPORTED,
+};
+const ep = (n, title, extra) => ({
+  id: 8940 + n, guid: `c0de5000-0000-4000-8000-00000000020${n}`, podcastGuid: GUID, feedId: ID, title,
+  description: 'e2e', image: 'https://img.e2e.invalid/a.png', enclosureUrl: 'https://img.e2e.invalid/a.mp3', enclosureType: 'audio/mpeg',
+  duration: 600, datePublished: 1763800000 - n, value: REPORTED, ...extra,
+});
+// BOOST ALL: the song takes 90, the show's one payee 10.
+const SPLITS = P.artists.map((address, i) => ({
+  startTime: i * 100, duration: 100, remotePercentage: 90, title: `Song ${i + 1}`,
+  remoteItem: { feedGuid: `c0de5000-0000-4000-8000-00000000030${i}`, itemGuid: `song-${i + 1}` },
+  value: block([{ name: `Artist ${i + 1}`, type: 'node', address, split: 100 }]),
+}));
+const EPISODES = [
+  ep(0, 'The reported block'),
+  ep(1, 'Three songs', { value: block([{ name: 'The Show', type: 'node', address: P.host, split: 100 }]), valueTimeSplits: SPLITS }),
+];
+let lnurlRefuses = false;
+let lnurlAsked = 0;
+function api(u) {
+  if (u.pathname === '/api/by-guid') return { podcast: SHOW };
+  if (u.pathname === '/api/feed') return { podcast: SHOW, episodes: EPISODES };
+  if (u.pathname === '/api/episode-by-guid') return { episode: EPISODES.find((e) => e.guid === u.searchParams.get('episodeguid')) ?? EPISODES[0] };
+  if (u.pathname === '/api/value-splits') return { splits: SPLITS };
+  if (u.pathname === '/api/live-shows') return { items: [], unverifiedFeeds: 0, truncated: false };
+  return null;
+}
+
+// ---- the browser ---------------------------------------------------------------
+const { page } = await launchChrome({
+  name: 'boost-unpaid',
+  args: ['--disable-gpu', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1'],
+});
+const { send, js, until } = page;
+const pageErrors = [];
+const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+page.on(async (m) => {
+  if (m.method === 'Runtime.exceptionThrown') pageErrors.push((m.params.exceptionDetails?.exception?.description ?? 'exception').slice(0, 300));
+  if (m.method !== 'Fetch.requestPaused') return;
+  const { requestId, request } = m.params;
+  const u = new URL(request.url);
+  const answer = (code, body, type = 'application/json') => send('Fetch.fulfillRequest', {
+    requestId, responseCode: code,
+    responseHeaders: [{ name: 'content-type', value: type }, { name: 'access-control-allow-origin', value: '*' }, { name: 'cache-control', value: 'no-store' }],
+    body: type === 'image/png' ? body : Buffer.from(JSON.stringify(body)).toString('base64'),
+  }).catch(() => {});
+  if (u.host === 'img.e2e.invalid' || u.pathname === '/api/art') return answer(200, PNG, 'image/png');
+  if (u.host === LNURL_HOST && u.pathname.startsWith('/.well-known/')) {
+    return answer(200, { tag: 'payRequest', callback: `https://${LNURL_HOST}/cb`, minSendable: 1000, maxSendable: 1e9, metadata: '[["text/plain","e2e"]]', commentAllowed: 255 });
+  }
+  if (u.host === LNURL_HOST) {
+    lnurlAsked += 1;
+    if (lnurlRefuses) return answer(200, { status: 'ERROR', reason: 'down for e2e' });
+    const hash = bytesToHex(sha256(new TextEncoder().encode(`e2e-${lnurlAsked}`)));
+    return answer(200, { pr: fakeBolt11({ amountMsat: Number(u.searchParams.get('amount')), fields: [{ tag: 's', hex: '22'.repeat(32) }, { tag: 'p', hex: hash }, { tag: 'd', text: 'e2e' }] }), routes: [] });
+  }
+  const body = api(u);
+  return body ? answer(200, body) : answer(404, { error: 'e2e: not here' });
+});
+await send('Page.enable');
+await send('Runtime.enable');
+await send('Network.enable');
+await send('Network.setBypassServiceWorker', { bypass: true });
+await send('Fetch.enable', { patterns: [{ urlPattern: '*/api/*' }, { urlPattern: 'https://*.e2e.invalid/*' }] });
+
+const userSk = generateSecretKey();
+const userPk = getPublicKey(userSk);
+const convo = nip44.getConversationKey(userSk, userPk);
+await send('Runtime.addBinding', { name: 'bmbSigner' });
+page.on(async (m) => {
+  if (m.method !== 'Runtime.bindingCalled' || m.params.name !== 'bmbSigner') return;
+  const { rid, fn, args } = JSON.parse(m.params.payload);
+  const out = fn === 'getPublicKey' ? userPk
+    : fn === 'signEvent' ? finalizeEvent(args[0], userSk)
+      : fn === 'encrypt' ? nip44.encrypt(args[1], convo) : nip44.decrypt(args[1], convo);
+  await js(`window.__bmbResolve(${JSON.stringify(rid)}, ${JSON.stringify(out)})`);
+});
+const RELAYS = ['wss://relay.damus.io', 'wss://relay.primal.net', 'wss://nos.lol', 'wss://relay.fountain.fm'];
+await send('Page.addScriptToEvaluateOnNewDocument', { source: `
+  (() => {
+    // The celebration, recorded (scripts/e2e-playlist-zap.mjs): a ping is a play()
+    // of boost.mp3 not paused in the same turn, confetti is a canvas added.
+    window.__pings = 0; window.__confetti = 0;
+    const play = HTMLMediaElement.prototype.play, pause = HTMLMediaElement.prototype.pause;
+    HTMLMediaElement.prototype.play = function (...a) {
+      const el = this; el.__justPlayed = true;
+      queueMicrotask(() => { if (el.__justPlayed && /boost\\.mp3/.test(el.currentSrc || el.src || '')) window.__pings++; el.__justPlayed = false; });
+      return play.apply(el, a);
+    };
+    HTMLMediaElement.prototype.pause = function (...a) { this.__justPlayed = false; return pause.apply(this, a); };
+    new MutationObserver((ms) => { for (const m of ms) for (const n of m.addedNodes) if (n.nodeName === 'CANVAS') window.__confetti++; })
+      .observe(document, { childList: true, subtree: true });
+
+    // The public relays, answered in the page: they take every event and hold none.
+    const STAND_IN = new Set(${JSON.stringify(RELAYS)});
+    const Real = window.WebSocket;
+    window.__notes = [];
+    class StandIn extends EventTarget {
+      constructor(url) {
+        super();
+        Object.assign(this, { url, readyState: 0, protocol: '', extensions: '', bufferedAmount: 0, binaryType: 'blob' });
+        setTimeout(() => { this.readyState = 1; this.emit(new Event('open')); }, 5);
+      }
+      emit(ev) { try { this['on' + ev.type]?.(ev); } finally { this.dispatchEvent(ev); } }
+      reply(a) { setTimeout(() => this.readyState === 1 && this.emit(new MessageEvent('message', { data: JSON.stringify(a) })), 5); }
+      send(d) {
+        const m = JSON.parse(d);
+        if (m[0] === 'EVENT') { if (m[1].kind === 1) window.__notes.push(m[1].id); this.reply(['OK', m[1].id, true, '']); }
+        if (m[0] === 'REQ') this.reply(['EOSE', m[1]]);
+      }
+      close() { if (this.readyState < 2) { this.readyState = 3; this.emit(new CloseEvent('close', { code: 1000 })); } }
+    }
+    function WS(url, p) { return STAND_IN.has(String(url).replace(/\\/+$/, '')) ? new StandIn(String(url)) : new Real(url, p); }
+    Object.assign(WS, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 });
+    WS.prototype = Real.prototype;
+    window.WebSocket = WS;
+
+    const pending = new Map(); let k = 0;
+    window.__bmbResolve = (rid, out) => { pending.get(rid)(out); pending.delete(rid); };
+    const call = (fn, ...args) => new Promise((resolve) => { const rid = 'r' + (++k); pending.set(rid, resolve); window.bmbSigner(JSON.stringify({ rid, fn, args })); });
+    window.nostr = {
+      getPublicKey: () => call('getPublicKey'), signEvent: (e) => call('signEvent', e),
+      nip44: { encrypt: (p, x) => call('encrypt', p, x), decrypt: (p, x) => call('decrypt', p, x) },
+    };
+  })();
+` });
+
+// ---- a NIP-47 wallet on a local relay -------------------------------------------
+const ALL_METHODS = ['get_info', 'get_balance', 'pay_keysend', 'pay_invoice', 'lookup_invoice'];
+const WALLET_ERROR = {
+  fail: { code: 'PAYMENT_FAILED', message: 'could not complete the payment' },
+  none: { code: 'NOT_IMPLEMENTED', message: 'unknown method' },
+};
+/** `keysend[pubkey]` is 'fail', 'none' or 'silent'; a key not named is paid. */
+async function stubWallet({ methods = ALL_METHODS, keysend = {}, lookup = null } = {}) {
+  const relay = createRelay({ port: 0, log: null });
+  const port = await relay.ready;
+  const walletSk = generateSecretKey();
+  const walletPub = getPublicKey(walletSk);
+  const clientSk = generateSecretKey();
+  const clientPub = getPublicKey(clientSk);
+  const key = nip44.getConversationKey(walletSk, clientPub);
+  const w = { methods, keysend, lookup, asked: [], uri: `nostr+walletconnect://${walletPub}?relay=ws://127.0.0.1:${port}&secret=${bytesToHex(clientSk)}` };
+  const ws = new WebSocket(`ws://127.0.0.1:${port}`);
+  const publish = (e) => ws.send(JSON.stringify(['EVENT', finalizeEvent({ created_at: Math.floor(Date.now() / 1000), ...e }, walletSk)]));
+  ws.onmessage = (msg) => {
+    const m = JSON.parse(msg.data);
+    if (m[0] !== 'EVENT') return;
+    const { method, params } = JSON.parse(nip44.decrypt(m[2].content, key));
+    w.asked.push({ method, params });
+    let body;
+    if (method === 'get_info') body = { result: { methods: w.methods, alias: 'stub', pubkey: walletPub, network: 'mainnet', block_height: 1, block_hash: '00', color: '#000000' } };
+    else if (method === 'get_balance') body = { result: { balance: 1e9 } };
+    else if (method === 'pay_invoice') body = { result: { preimage: '11'.repeat(32) } };
+    else if (method === 'pay_keysend') {
+      const how = w.keysend[params.pubkey];
+      if (how === 'silent') return;
+      body = how ? { error: WALLET_ERROR[how] } : { result: { preimage: params.preimage } };
+    } else if (method === 'lookup_invoice' && w.lookup) body = { result: w.lookup(params.payment_hash) };
+    else body = { error: WALLET_ERROR.none };
+    publish({ kind: 23195, tags: [['p', clientPub], ['e', m[2].id]], content: nip44.encrypt(JSON.stringify({ result_type: method, result: null, ...body }), key) });
+  };
+  await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
+  ws.send(JSON.stringify(['REQ', 'wallet', { kinds: [23194], '#p': [walletPub] }]));
+  publish({ kind: 13194, tags: [['encryption', 'nip44_v2']], content: ALL_METHODS.join(' ') });
+  w.keysends = () => w.asked.filter((a) => a.method === 'pay_keysend');
+  w.close = () => { ws.close(); relay.close(); };
+  return w;
+}
+
+// ---- the boost window ------------------------------------------------------------
+const DIALOG = `document.querySelector('[role="dialog"]')`;
+const button = (re) => `[...(${DIALOG}?.querySelectorAll('button') ?? [])].find((b) => ${re}.test(b.textContent.trim()))`;
+const FIELD = `${DIALOG}?.querySelector('input[inputmode="numeric"]')`;
+const SEND = button(/^(send \d+ sats?|boost \d+ tracks?)$/i);
+const text = async (sel) => String(await js(`(${DIALOG}?.querySelector(${JSON.stringify(sel)})?.innerText ?? '').trim()`));
+const line = () => text('[data-boost-outcome]');
+const notice = () => text('[data-keysend-notice]');
+const sheet = async () => String(await js(`${DIALOG}?.innerText ?? ''`));
+const isOpen = async () => (await js(`!!${DIALOG}`)) === true;
+const party = () => js('[window.__confetti, window.__pings]');
+const WHATS_NEW = new URL('../lib/whats-new.ts', import.meta.url);
+const WHATS_NEW_ID = existsSync(WHATS_NEW) ? (/id: '([^']+)'/.exec(readFileSync(WHATS_NEW, 'utf8'))?.[1] ?? '') : '';
+
+async function view(width) {
+  if (width >= 1000) return send('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: 1, mobile: false });
+  return send('Emulation.setDeviceMetricsOverride', { width, height: 844, deviceScaleFactor: 3, mobile: true });
+}
+async function shot(name) {
+  if (!SHOTS) return;
+  for (const [suffix, width] of [['phone', 390], ['desktop', 1280]]) {
+    await view(width);
+    await wait(400);
+    const r = await send('Page.captureScreenshot', { format: 'png' });
+    writeFileSync(join(SHOTS, `${name}-${suffix}.png`), Buffer.from(r.result.data, 'base64'));
+  }
+}
+/** Load the app with `wallet`, open the sheet, type `sats`. `keep` leaves the storage as it is. */
+async function open(wallet, { sats = 420, all = false, note = false, keep = false, width = 1280 } = {}) {
+  await view(width);
+  if (!keep) {
+    await send('Page.navigate', { url: `${APP}/privacy` });
+    await until('document.readyState === "complete"', 20000);
+    const set = {
+      'bmb:whats_new': WHATS_NEW_ID, 'bmb:rail_pref': 'nwc', 'bmb:nwc_uri': wallet.uri, 'bmb:share_nostr': note ? '1' : '0', 'bmb:relays': JSON.stringify(RELAYS),
+      ...(note ? { 'bmb:npub': nip19.npubEncode(userPk), 'bmb:signer': 'nip07' } : {}),
+    };
+    await js(`(() => { localStorage.clear(); for (const [k, v] of Object.entries(${JSON.stringify(set)})) localStorage.setItem(k, v); return 1; })()`);
+  }
+  const e = EPISODES[all ? 1 : 0];
+  await send('Page.navigate', { url: `${APP}/?podcast=${GUID}&episode=${encodeURIComponent(e.guid)}` });
+  await until('document.readyState === "complete"', 20000);
+  const BOOST = `document.querySelector('button[aria-label="Boost this episode"]')`;
+  await until(`!!${BOOST}`, 30000);
+  await wait(400);
+  if (all) {
+    const ITEM = `[...document.querySelectorAll('[role="menuitem"]')].find((b) => /boost all \\d+ tracks/i.test(b.textContent))`;
+    await js(`document.querySelector('button[aria-label="More actions"]')?.click()`);
+    await until(`!!${ITEM}`, 10000);
+    await js(`${ITEM}?.click()`);
+  } else await js(`${BOOST}.click()`);
+  await until(`!!(${FIELD})`, 20000);
+  await js(`(() => { const f = ${FIELD}; f.focus(); f.select(); return 1; })()`);
+  await send('Input.insertText', { text: String(sats) });
+  return until(`!!(${SEND}) && !(${SEND}).disabled`, 20000);
+}
+/** Press SEND and wait until every leg has settled. */
+async function boost(ms = 30000) {
+  await js(`(${SEND}).click()`);
+  await until(`!!${button(/^(hide|cancel)$/i)} && !(${SEND})`, 5000);
+  return until(`!${DIALOG} || (!!${button(/^close$/i)} && !/sending…|retrying…/i.test(${DIALOG}.innerText))`, ms);
+}
+const closed = (ms = 6000) => until(`!${DIALOG}`, ms);
+/** Still there well past the 1.5 s after which a paid boost closes. */
+const stays = async () => { await wait(3500); return isOpen(); };
+const layout = () => js(`(() => {
+  const card = ${DIALOG}, l = card.querySelector('[data-boost-outcome]').getBoundingClientRect(), c = card.getBoundingClientRect();
+  const x = card.querySelector('[data-modal-close]').getBoundingClientRect();
+  const d = document.documentElement;
+  return {
+    inView: l.height > 20 && l.top >= c.top - 1 && l.bottom <= c.bottom, atTop: Math.round(l.top - c.top),
+    onX: x.bottom > l.top && x.top < l.bottom && x.right > l.left && x.bottom > c.top,
+    card: [card.scrollWidth, card.clientWidth], page: [d.scrollWidth, d.clientWidth], scrolled: card.scrollTop > 0,
+  };
+})()`);
+
+// =================================================================================
+if (section(1, 'everyone paid: it closes itself')) {
+  const w = await stubWallet();
+  t.ok('the sheet opens and can send', await open(w));
+  t.equal('a wallet that lists pay_keysend: no line before the press', await notice(), '');
+  await js(`(${SEND}).click()`);
+  t.ok('the window closes itself', await closed(30000));
+  await wait(300);
+  t.equal('confetti and one chime', await party().then(([c, p]) => [c > 0, p]), [true, 1]);
+  t.equal('two keysends and one invoice were paid', [w.keysends().length, w.asked.filter((a) => a.method === 'pay_invoice').length], [2, 1]);
+  w.close();
+}
+
+if (section(2, 'two legs failed for good, 20 of 420 sats paid')) {
+  const w = await stubWallet({ keysend: { [P.city]: 'fail', [P.dv]: 'fail' } });
+  t.ok('the sheet opens on a phone', await open(w, { width: 390 }));
+  // SEND is in the sticky footer: press it from the end of the sheet.
+  await js(`(() => { const c = ${DIALOG}; c.scrollTop = c.scrollHeight; return 1; })()`);
+  await boost();
+  t.ok('the window stays open', await stays(), 'it closed itself');
+  t.equal('the line says the sats and the names', await line(), '20 of 420 sats paid. CityBeach and DV were not paid.');
+  t.ok('the reason is still there', /2 failed — why/.test(await sheet()) && /The payment did not go through\./.test(await sheet()), await sheet());
+  t.ok('no RETRY: a wallet that said PAYMENT_FAILED proves nothing', !(await js(`!!${button(/^retry/i)}`)));
+  t.equal('no confetti and no chime over 20 of 420 sats', await party(), [0, 0]);
+  t.ok('the amount is locked: the line and the rows are about what was sent', await js(`${FIELD}.disabled`));
+  for (const width of [390, 320]) {
+    await view(width);
+    await wait(300);
+    const end = await js(`(() => { const c = ${DIALOG}; c.scrollTop = c.scrollHeight; return 1; })()`) && await wait(200).then(layout);
+    t.ok(`${width} px, sheet at its end: the line is in view at the top`, end?.inView && end.scrolled && Math.abs(end.atTop) <= 2, JSON.stringify(end));
+    t.ok(`${width} px: no sideways overflow`, end && end.card[0] <= end.card[1] && end.page[0] <= end.page[1], JSON.stringify(end));
+    await js(`(() => { ${DIALOG}.scrollTop = 0; return 1; })()`);
+    const top = await wait(200).then(layout);
+    t.ok(`${width} px, sheet at its start: the line is in view, clear of the ×`, top?.inView && !top.onX, JSON.stringify(top));
+  }
+  await shot('boost-failed');
+  await js(`(() => { const c = ${DIALOG}; c.scrollTop = c.scrollHeight; return 1; })()`);
+  await shot('boost-failed-scrolled');
+  await js(`(${button(/^close$/i)}).click()`);
+  t.ok('CLOSE closes it', await closed());
+  w.close();
+}
+
+if (section(3, 'one retryable leg')) {
+  const w = await stubWallet();
+  lnurlRefuses = true;
+  await open(w);
+  await boost();
+  t.ok('the window stays open', await stays());
+  t.equal('the line names the one', await line(), '400 of 420 sats paid. App fee was not paid.');
+  t.equal('confetti and one chime: most of it was paid', await party().then(([c, p]) => [c > 0, p]), [true, 1]);
+  t.ok('RETRY offers that leg', await js(`!!${button(/^retry 1 unsent$/i)}`), await sheet());
+  await shot('boost-retryable');
+  lnurlRefuses = false;
+  await js(`(${button(/^retry 1 unsent$/i)}).click()`);
+  t.ok('the retry pays it, and the window closes itself', await closed(20000), await line());
+  t.equal('nobody was paid twice', [w.keysends().length, w.asked.filter((a) => a.method === 'pay_invoice').length], [2, 1]);
+  w.close();
+}
+
+if (section(4, 'one leg the wallet never answers (60 s)')) {
+  let late = 'pending';
+  const w = await stubWallet({
+    keysend: { [P.city]: 'silent', [P.dv]: 'fail' },
+    lookup: (hash) => {
+      const preimage = w.keysends().map((k) => k.params.preimage).find((p) => bytesToHex(sha256(hexToBytes(p))) === hash) ?? '';
+      return { type: 'outgoing', invoice: '', description: '', description_hash: '', payment_hash: hash, amount: 1000, fees_paid: 0, created_at: 1, expires_at: null, preimage, state: late, ...(late === 'settled' ? { settled_at: 2 } : {}) };
+    },
+  });
+  await open(w);
+  await boost(90000);
+  t.ok('the window stays open', await stays());
+  t.equal('the line calls the failed one unpaid, and the silent one unconfirmed', await line(),
+    '20 of 420 sats confirmed as paid. DV was not paid. CityBeach is unconfirmed: look below before you boost again.');
+  t.equal('no confetti yet', await party(), [0, 0]);
+  await shot('boost-unanswered');
+  late = 'settled';
+  // The app asks again by itself, 15 s after a "pending".
+  t.ok('the wallet then says it paid: the line follows', await until(`!/CityBeach/.test(${DIALOG}?.querySelector('[data-boost-outcome]')?.innerText ?? 'CityBeach')`, 30000), await line());
+  t.equal('...with the sats that are now known', await line(), '380 of 420 sats paid. DV was not paid.');
+  await wait(300);
+  t.equal('...and the confetti that was held back', await party().then(([c, p]) => [c > 0, p]), [true, 1]);
+  t.ok('...with the window still open', await isOpen());
+  w.close();
+}
+
+if (section(5, 'everyone failed')) {
+  const w = await stubWallet({ keysend: { [P.city]: 'fail', [P.dv]: 'fail' } });
+  lnurlRefuses = true;
+  await open(w);
+  await boost();
+  t.ok('the window stays open', await stays());
+  t.equal('the line', await line(), '0 of 420 sats paid. CityBeach · DV · App fee were not paid.');
+  t.equal('no confetti and no chime', await party(), [0, 0]);
+  lnurlRefuses = false;
+  w.close();
+}
+
+if (section(6, 'a wallet with no keysend')) {
+  const w = await stubWallet({ methods: ['get_info', 'get_balance', 'pay_invoice'], keysend: { [P.city]: 'none', [P.dv]: 'none' } });
+  t.ok('SEND works as before', await open(w, { width: 390 }));
+  const said = () => until(`!!${DIALOG}?.querySelector('[data-keysend-notice]')`, 10000);
+  t.ok('a line shows before the press', await said());
+  t.equal('it says what this wallet can pay, and whom it cannot', await notice(),
+    'This wallet can pay 20 of 420 sats. It has no keysend, so it cannot pay CityBeach and DV.');
+  const fit = await js(`(() => { const c = ${DIALOG}; return [c.scrollWidth, c.clientWidth]; })()`);
+  t.ok('390 px: no sideways overflow', fit[0] <= fit[1], JSON.stringify(fit));
+  await shot('boost-no-keysend');
+  await boost();
+  t.ok('the window stays open', await stays());
+  t.equal('the line at the top agrees', await line(), '20 of 420 sats paid. CityBeach and DV were not paid.');
+  t.ok('the reason names the wallet', /Your wallet does not support this kind of payment\./.test(await sheet()), await sheet());
+  t.ok('...and no RETRY', !(await js(`!!${button(/^retry/i)}`)));
+  t.equal('the line before the press is gone', await notice(), '');
+
+  // The stored list says "no"; the wallet has keysend now.
+  w.methods = ALL_METHODS;
+  await open(w, { keep: true });
+  t.ok('a stored "no" is asked about again, and the line goes', await until(`!${DIALOG}.querySelector('[data-keysend-notice]')`, 10000), await notice());
+  w.close();
+
+  const quiet = await stubWallet({ methods: [] });
+  await open(quiet);
+  await wait(2500);
+  t.ok('a wallet that lists no methods was asked', quiet.asked.some((a) => a.method === 'get_info'));
+  t.equal('...and the sheet says nothing about it', await notice(), '');
+  quiet.close();
+}
+
+if (section(7, 'a boost that posts a note')) {
+  const w = await stubWallet({ keysend: { [P.dv]: 'fail' } });
+  await open(w, { note: true });
+  await boost();
+  t.ok('the note is posted', await until('window.__notes.length > 0', 20000), await sheet());
+  t.ok('the window stays open after it', await stays());
+  t.equal('the line', await line(), '380 of 420 sats paid. DV was not paid.');
+  w.keysend = {};
+  await open(w, { note: true });
+  await js(`(${SEND}).click()`);
+  t.ok('with everyone paid it closes itself after the note', await closed(30000));
+  w.close();
+}
+
+if (section(8, 'BOOST ALL')) {
+  const low = { methods: ['get_info', 'get_balance', 'pay_invoice'], keysend: { [P.artists[1]]: 'fail' } };
+  const w = await stubWallet(low);
+  t.ok('the sheet opens', await open(w, { all: true, sats: 100 }));
+  t.ok('the line before the press counts every track', await until(`!!${DIALOG}?.querySelector('[data-keysend-notice]')`, 10000));
+  t.equal('...', await notice(), 'This wallet can pay 0 of 300 sats. It has no keysend, so it cannot pay Artist 1 · Artist 2 · Artist 3 · The Show.');
+  await boost();
+  t.ok('the window stays open', await stays());
+  t.equal('the line at the top', await line(), '210 of 300 sats paid. Artist 2 was not paid.');
+  t.equal('the track that paid in part says so, with ✗', await js(`[...${DIALOG}.querySelectorAll('li')].filter((li) => li.querySelector('[data-track-outcome]')).map((li) => li.innerText.replace(/\\s+/g, ' '))`)
+    .then((r) => r.map((x) => [/Song 2/.test(x), /10 of 100 sats paid/.test(x), /✗/.test(x)])), [[true, true, true]]);
+  t.ok('the count is of tracks paid in full', /2 of 3 tracks paid in full\./.test(await sheet()), await sheet());
+  t.ok('the reason is on the sheet', /The payment did not go through\./.test(await sheet()));
+  t.equal('confetti and one chime: most of it was paid', await party().then(([c, p]) => [c > 0, p]), [true, 1]);
+  await shot('boostall-part');
+
+  w.keysend = Object.fromEntries(P.artists.map((a) => [a, 'fail']));
+  await open(w, { all: true, sats: 100 });
+  await boost();
+  t.equal('every artist failed, the show was paid', await line(), '30 of 300 sats paid. Artist 1 · Artist 2 · Artist 3 were not paid.');
+  t.equal('no confetti and no chime', await party(), [0, 0]);
+
+  w.keysend = { [P.host]: 'fail' };
+  await open(w, { all: true, sats: 100 });
+  await boost();
+  t.equal('the show failed on every track: named once', await line(), '270 of 300 sats paid. The Show was not paid.');
+  t.ok('...and once under the reason, with a count', /The Show ×3/.test(await sheet()), await sheet());
+
+  w.keysend = {};
+  w.methods = ALL_METHODS;
+  await open(w, { all: true, sats: 100 });
+  await boost();
+  t.equal('everyone paid: no line', await line(), '');
+  t.ok('...and every track counted', /3 of 3 tracks paid in full\./.test(await sheet()), await sheet());
+  w.close();
+}
+
+t.equal('no page errors', pageErrors, []);
+console.log(`\n${t.count - t.fails}/${t.count} passed`);
+await exit(t.fails ? 1 : 0);
