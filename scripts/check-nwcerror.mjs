@@ -79,7 +79,7 @@ import {
   shouldDemoteAddress,
 } from '../lib/v4v/nwc-errors.ts';
 import { bolt11PaymentHash } from '../lib/v4v/bolt11.ts';
-import { answerIsForConnectedWallet, railAfterWalletChange, railWhenUnnamed } from '../lib/util.ts';
+import { answerIsForConnectedWallet, explainPaymentError, railAfterWalletChange, railWhenUnnamed } from '../lib/util.ts';
 import { fakeBolt11 } from './fake-bolt11.mjs';
 import { importFreeProblems, explainImportFree } from './import-free.mjs';
 import { replayVectors } from './replay-vectors.mjs';
@@ -121,6 +121,14 @@ section('The wallet answered instead of paying — retryable');
     Object.getPrototypeOf(mapped).constructor.name, 'NwcMethodUnsupportedError');
   check('...carrying an actionable message',
     /NOT_IMPLEMENTED/.test(mapped.message) && /wallet/i.test(mapped.message), true);
+
+  // What the person reads beside the ✗. It was "The payment did not go
+  // through.": the ✗ again, in more words. And the words claim no proof, so a
+  // node leg refused this way stays off the Retry button (`retryableLegs`).
+  const said = explainPaymentError(mapped.message);
+  check('...which the boost window says in the person\'s words',
+    said.cause, 'Your wallet does not support this kind of payment.');
+  check('...with no claim that licenses a retry', said.nothingSent, false);
 
   check('...and is a NwcNotAttemptedError, which is what boost.ts branches on',
     mapped instanceof NwcNotAttemptedError, true);
