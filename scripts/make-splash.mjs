@@ -127,7 +127,7 @@ async function boltBox(page, png) {
 
 const check = process.argv.includes('--check');
 const { chromium } = await loadPlaywright();
-const browser = await chromium.launch();
+const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH || undefined });
 let failures = 0;
 try {
   for (const d of DEVICES) {

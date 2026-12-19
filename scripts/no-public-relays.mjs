@@ -143,6 +143,8 @@ export const PAGE_FENCE = pageFence();
 export const FENCE_PATH = '/__bmb-test-fence';
 /** Set by `scripts/test-server.mjs`: this process is a test server, not a script. */
 const IS_SERVER = process.env.BMB_TEST_SERVER === '1';
+/** A test server's outside sockets open here instead, when a script gives it a relay of its own. */
+const STAND_IN_RELAY = process.env.BMB_FENCE_RELAY ?? '';
 
 export const relayGuard = {
   /** Every socket URL the guard let through, in order. */
@@ -182,7 +184,9 @@ class LocalOnlyWebSocket extends Real {
         console.error('  Only a relay on this machine may be used here. Nothing was sent; the run stops.');
         process.exit(1);
       }
-      throw new Error(`no-public-relays: refused ${href}`);
+      if (!IS_SERVER || !isLocal(STAND_IN_RELAY)) throw new Error(`no-public-relays: refused ${href}`);
+      super(STAND_IN_RELAY, protocols);
+      return;
     }
     super(url, protocols);
     relayGuard.opened.push(href);

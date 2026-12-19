@@ -31,7 +31,7 @@
 // package would put a browser download in every `npm install`.
 
 // First, before anything that could load nostr-tools.
-import { FENCE_BINDING, fencedOrigins, pageFence, relayGuard, requireFence, serverRefusals } from './no-public-relays.mjs';
+import { FENCE_BINDING, fencedOrigins, pageFence, relayGuard, requireFence, serverRefusals, socketRefused } from './no-public-relays.mjs';
 import { spawn, execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -146,6 +146,8 @@ let hooksInstalled = false;
  * `args` carries the script's own flags (window size, `--disable-gpu`, host
  * resolver rules …) and is appended as given. `autoplay` adds
  * `--autoplay-policy=no-user-gesture-required`; the tab is muted either way.
+ * `outsideRelay` is a relay on this machine that takes the page's outside sockets in
+ * place of the empty one.
  * `--headed` and `--keep` are read from argv by default, as every script
  * already did. `--no-sandbox` only when actually running as root: an
  * unconditional one is the kind of flag that gets copied.
@@ -156,10 +158,12 @@ export async function launchChrome({
   name,
   args = [],
   autoplay = false,
+  outsideRelay = undefined,
   headed = process.argv.includes('--headed'),
   keep = process.argv.includes('--keep'),
 } = {}) {
   installHooks();
+  if (outsideRelay && socketRefused(outsideRelay)) throw new Error(`launchChrome: outsideRelay must be on this machine, got ${outsideRelay}`);
   if (!fenceRelay) { fenceRelay = createRelay({ port: 0, log: null }); fenceRelay.url = `ws://127.0.0.1:${await fenceRelay.ready}/`; }
   const profile = mkdtempSync(join(tmpdir(), `bmb-e2e-${name}-`));
   const asRoot = typeof process.getuid === 'function' && process.getuid() === 0;
@@ -183,7 +187,7 @@ export async function launchChrome({
     'about:blank',
   ], { stdio: ['ignore', 'ignore', 'pipe'] });
 
-  const b = { name, child, profile, keep, port: 0, tabs: new Set(), closed: false };
+  const b = { name, child, profile, keep, outsideRelay, port: 0, tabs: new Set(), closed: false };
   live.add(b);
 
   // Chrome writes to stderr for its whole life, so the pipe has to be drained
@@ -321,7 +325,7 @@ async function attach(b, target) {
   // A failure throws: a run without the guard can file a public issue.
   for (const [what, method, params] of [
     ['test fence\'s binding', 'Runtime.addBinding', { name: FENCE_BINDING }],
-    ['test fence', 'Page.addScriptToEvaluateOnNewDocument', { source: pageFence(fenceRelay.url) }],
+    ['test fence', 'Page.addScriptToEvaluateOnNewDocument', { source: pageFence(b.outsideRelay ?? fenceRelay.url) }],
     ['bug-report dry-run guard', 'Page.addScriptToEvaluateOnNewDocument', { source: BUG_REPORT_DRY_RUN }],
   ]) {
     const set = await send(method, params);

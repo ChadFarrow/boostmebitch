@@ -148,9 +148,9 @@ function faults(name, src) {
 
 // The scan must see a fault before its silence means something.
 for (const [label, name, src, n] of [
-  ['an own Chrome', 'e2e-x.mjs', "import { exit } from './cdp.mjs';\nspawn(bin, ['--remote-debugging-port=0']);", 1],
-  ['an own Playwright', 'shoot-x.mjs', 'const b = await chromium.launch();', 1],
-  ['a fence only in a comment', 'shoot-x.mjs', 'const b = await chromium.launch();\n// addInitScript(PAGE_FENCE)', 1],
+  ['an own Chrome', 'e2e-x.mjs', "import { exit } from './cdp.mjs';\nspawn(process.env.CHROME_PATH, ['--remote-debugging-port=0']);", 1],
+  ['an own Playwright', 'shoot-x.mjs', 'const b = await chromium.launch({ executablePath: process.env.CHROME_PATH });', 1],
+  ['a fence only in a comment', 'shoot-x.mjs', 'const b = await chromium.launch({ executablePath: process.env.CHROME_PATH });\n// addInitScript(PAGE_FENCE)', 1],
   ['a bare next start', 'e2e-x.mjs', "import { checker } from './cdp.mjs';\nspawn('node_modules/.bin/next', ['start']);", 1],
   ['no fence at all, and an app server', 'e2e-x.mjs', "const APP = process.env.APP_URL;\nawait fetch(APP);", 2],
   ['a pool before the fence', 'e2e-x.mjs', "import { SimplePool } from 'nostr-tools';\nimport { wait } from './cdp.mjs';", 1],
