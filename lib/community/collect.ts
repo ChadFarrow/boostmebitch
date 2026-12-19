@@ -13,7 +13,7 @@ import { communityStoreConfigured, findPlaylistByGuid } from './store';
 import { readAllowedSites, readCollectDecisions, type CollectDecisionRow } from './collect-decisions';
 import {
   COLLECT_APP_LISTS, COLLECT_CAPS, allowedSiteFor, allowedSiteText, anyCollectOn, capCandidates, collectOrder, collectState, collectSwitches, contestedGuids, effectiveDecision,
-  isOwnFeedUrl, plainTitle, podpingCandidates, pointerSourceApp, saneCreatedAt, urlOnSite,
+  hiddenElsewhere, isOwnFeedUrl, plainTitle, podpingCandidates, pointerSourceApp, saneCreatedAt, urlOnSite,
   type AllowedSite,
   type CollectCandidate, type CollectDecision, type CollectFeedAnswer, type CollectPointerTrust,
   type CollectSource, type CollectState, type CollectSwitches, type PodpingRowLike,
@@ -36,7 +36,7 @@ import {
 // BOUNDED. A pointer can name any URL, and anyone can publish thousands: candidates are
 // deduplicated and capped per host, per signer, per source and in all BEFORE any read
 // (`capCandidates`, `COLLECT_CAPS`), in `collectOrder` (an admin's yes first, so a flood
-// cannot evict it), the reads run `COLLECT_FANOUT` at a time, and a whole run stops
+// cannot evict it, and outside every cap but its own), the reads run `COLLECT_FANOUT` at a time, and a whole run stops
 // starting reads at `RUN_BUDGET_MS`. A verdict is kept `VERDICT_MS` per instance (the
 // store's GUID answer with it: a GUID our store gains later refuses the feed within that).
 // A signed time outside the clock (`saneCreatedAt`) drops its own event only.
@@ -187,11 +187,22 @@ async function readPointers(relays: readonly string[]): Promise<{ cands: Collect
     for (const e of r.lists.events) if (saneCreatedAt(e.created_at, nowMs)) events.set(e.id, e);
     for (const e of r.deletes.events) if (saneCreatedAt(e.created_at, nowMs)) kind5s.set(e.id, e);
   }
-  const deletes = [...kind5s.values()];
+  // The newest kind 5 of an author for each of their addresses. `playlistDeleted` walks every
+  // `a` tag of the deletes it gets: with all of them, one key that fills the relays' windows
+  // with deletes would cost each pointer a walk of hundreds of thousands of tags.
+  const deleteOf = new Map<string, (typeof runs)[number]['deletes']['events'][number]>();
+  for (const k of kind5s.values()) {
+    for (const t of k.tags) {
+      if (t[0] !== 'a' || typeof t[1] !== 'string' || !t[1].startsWith(`${PLAYLIST_KIND}:${k.pubkey}:`)) continue;
+      const have = deleteOf.get(t[1]);
+      if (!have || k.created_at > have.created_at) deleteOf.set(t[1], k);
+    }
+  }
   const out: CollectCandidate[] = [];
   for (const ev of newestVersions([...events.values()]).sort((a, b) => b.created_at - a.created_at)) {
-    if (playlistDeleted(ev, deletes)) continue;
     const c = classifyPlaylist(ev);
+    const del = c.address ? deleteOf.get(c.address) : undefined;
+    if (playlistDeleted(ev, del ? [del] : [])) continue;
     if (c.form !== 'pointer' || !c.feedUrl) continue;
     out.push({
       feedUrl: c.feedUrl,
@@ -268,14 +279,20 @@ async function storeUrlFor(guid: string | null): Promise<{ url: string | null; f
   }
 }
 
+/**
+ * Read by the trust rule: a pointer. Not one made from a saved yes: that names no signer,
+ * and Chad's yes, bound to the URL and the GUID, is what the rule would give.
+ */
+const byPointer = (c: CollectCandidate) => c.source === 'pointer' && !c.approved;
+
 async function check(c: CollectCandidate): Promise<Omit<CheckedFind, 'candidate'>> {
-  const key = `${c.source}|${c.feedUrl}|${c.pubkey ?? ''}|${c.feedGuid ?? ''}`;
+  const key = `${byPointer(c) ? 'pointer' : 'feed'}|${c.feedUrl}|${c.pubkey ?? ''}|${c.feedGuid ?? ''}`;
   const hit = verdicts.get(key, Date.now());
   if (hit) return hit.value;
   let v: Omit<CheckedFind, 'candidate'>;
   const hops: FeedHop[] = [];
   const finalUrl = () => hops.at(-1)?.to ?? c.feedUrl;
-  if (c.source === 'pointer') {
+  if (byPointer(c)) {
     const guid = guidKeyOf(c.feedGuid);
     // The store's claim first, asked here so a failed lookup is never a pass; then the trust rule.
     const store = await storeUrlFor(guid);
@@ -292,7 +309,7 @@ async function check(c: CollectCandidate): Promise<Omit<CheckedFind, 'candidate'
   }
   // Only a verdict the feed and the store gave is kept: "could not ask" is asked again next run.
   const unreadable = v.storeLookupFailed
-    || (c.source === 'pointer' ? v.pointerTrust === 'unreadable' : !v.answer || (v.answer.status !== 200 && v.answer.status !== 410));
+    || (byPointer(c) ? v.pointerTrust === 'unreadable' : !v.answer || (v.answer.status !== 200 && v.answer.status !== 410));
   if (!unreadable) verdicts.set(key, v, Date.now());
   return v;
 }
@@ -316,12 +333,16 @@ export async function collectScan(config: CollectConfig, decisions: readonly Col
   ]);
   const pointers = pointerRun?.cands ?? null;
   if (lists.some((l) => l === null) || pointerRun === null || pointerRun.degraded || podpings === null) degraded = true;
-  // A podping find with a yes stays a candidate after it leaves the viewer's window.
-  const approved: CollectCandidate[] = s.podping
-    ? decisions.filter((d) => d.source === 'podping' && d.decision === 'yes').map((d) => ({
-      feedUrl: d.feedUrl, source: 'podping', sourceApp: 'podping', foundAt: d.foundAt ?? d.decidedAt, title: plainTitle(d.title),
-    }))
-    : [];
+  // Every yes is a candidate of its own, while its source is on: no flood of pointers or
+  // podpings can keep it from the read, and it stays when its source names it no more (the
+  // viewer's window moved on, the app's list dropped it, its pointer was deleted). It goes
+  // off with a HIDE, a 410, or a changed GUID.
+  const named = new Map([...lists.flatMap((l) => l ?? []), ...(podpings ?? [])].map((c) => [c.feedUrl, c]));
+  const sourceOn: Record<CollectSource, boolean> = { list: s.lists, pointer: s.pointers, podping: s.podping };
+  const approved: CollectCandidate[] = decisions.filter((d) => d.decision === 'yes' && sourceOn[d.source]).map((d) => ({
+    feedUrl: d.feedUrl, source: d.source, sourceApp: named.get(d.feedUrl)?.sourceApp ?? (d.source === 'pointer' ? 'nostr' : d.source),
+    foundAt: d.foundAt ?? d.decidedAt, title: plainTitle(d.title), approved: true,
+  }));
   const trusted = (url: string) => sites.some((s) => urlOnSite(url, s));
   const { kept: candidates, capped } = capCandidates(
     collectOrder({ approved, lists: lists.flatMap((l) => l ?? []), pointers: pointers ?? [], podpings: podpings ?? [] }, trusted),
@@ -371,25 +392,33 @@ export function judge(scan: CollectScan, decisions: readonly CollectDecisionRow[
   const words = new Map(decisions.map((d) => [d.feedUrl, d]));
   const siteOf = (f: CheckedFind) => allowedSiteFor(f.candidate.feedUrl, f.finalUrl, sites);
   const stateOf = (f: CheckedFind, contested: boolean, decision: CollectDecision | null) => collectState({
-    source: f.candidate.source, answer: f.answer, pointerTrust: f.pointerTrust, storeUrlForGuid: f.storeUrlForGuid,
+    source: byPointer(f.candidate) ? 'pointer' : 'list', answer: f.answer, pointerTrust: f.pointerTrust, storeUrlForGuid: f.storeUrlForGuid,
     storeLookupFailed: f.storeLookupFailed, contested, feedUrl: f.candidate.feedUrl, decision, allowed: siteOf(f) !== null,
+    hiddenElsewhere: siteOf(f) !== null && hiddenElsewhere(f.candidate.feedUrl, f.feedGuid, decisions),
   });
+  // A pointer's yes stands for the trust rule only while it counts: taken off, or given to
+  // another GUID, that read drops out, and the pointer itself is judged by the rule.
+  const finds = scan.finds.filter((f) => !(f.candidate.approved && f.candidate.source === 'pointer')
+    || effectiveDecision(words.get(f.candidate.feedUrl), f.feedGuid) === 'yes');
   // Pass 1, with no word: which finds pass every check, so their GUID claims count.
-  const contested = contestedGuids(scan.finds
+  const contested = contestedGuids(finds
     .filter((f) => PASSING.has(stateOf(f, false, null)))
     .map((f) => ({ feedUrl: f.candidate.feedUrl, feedGuid: f.feedGuid })));
   const out: CollectFind[] = [];
-  for (const f of scan.finds) {
+  const fromYes = new Set<CollectFind>();
+  for (const f of finds) {
     const c = f.candidate;
     const decision = effectiveDecision(words.get(c.feedUrl), f.feedGuid);
     const state = stateOf(f, !!f.feedGuid && contested.has(f.feedGuid), decision);
     const site = siteOf(f);
     out.push({ feedUrl: c.feedUrl, feedGuid: f.feedGuid, source: c.source, sourceApp: c.sourceApp, foundAt: c.foundAt, title: c.title, state, decision, site: site && allowedSiteText(site), orphan: false });
+    if (c.approved) fromYes.add(out[out.length - 1]);
   }
   // One row per feed: the one that gets furthest. A stranger's newer pointer to a feed is
   // refused, and must not stand in front of the maker's, which shows or waits for a word.
+  // At the same state the maker's pointer wins over the row of a saved yes: it names its app.
   const best = new Map<string, CollectFind>();
-  for (const f of out) {
+  for (const f of [...out].sort((a, b) => Number(fromYes.has(a)) - Number(fromYes.has(b)))) {
     const have = best.get(f.feedUrl);
     if (!have || rank(f.state) < rank(have.state)) best.set(f.feedUrl, f);
   }

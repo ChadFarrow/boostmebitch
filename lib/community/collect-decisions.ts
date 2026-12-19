@@ -85,7 +85,9 @@ export async function readCollectDecisions(): Promise<CollectDecisionRow[]> {
 /**
  * Saves one word, or takes it off (`decision` null). Makes the table on the first word.
  * Throws when no database is configured. `find` comes from the server's own scan, never
- * from the request: its `feedGuid` is what a yes is bound to.
+ * from the request: its `feedGuid` is what a yes is bound to. A no with none (the feed did
+ * not answer, or no source names it now) keeps the GUID of the word before it, because a no
+ * holds for that GUID under another URL too (`hiddenElsewhere`); a yes never keeps one.
  */
 export async function setCollectDecision(
   find: { feedUrl: string; source: CollectSource; title: string | null; foundAt: string | null; feedGuid?: string | null },
@@ -107,7 +109,8 @@ export async function setCollectDecision(
      values ($1, $2, $3, $4, $5, $6, $7)
      on conflict (feed_url) do update
        set decision = excluded.decision, source = excluded.source, title = excluded.title,
-           feed_guid = excluded.feed_guid,
+           feed_guid = case when excluded.decision = 'no'
+             then coalesce(excluded.feed_guid, playlist_collect_decisions.feed_guid) else excluded.feed_guid end,
            found_at = coalesce(playlist_collect_decisions.found_at, excluded.found_at),
            decided_by = excluded.decided_by, decided_at = now()`,
     [find.feedUrl, decision, find.source, (find.title ?? '').slice(0, 200), find.foundAt, by, guidColumn(find.feedGuid)],

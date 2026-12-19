@@ -8,7 +8,7 @@ import { communityStoreConfigured } from '@/lib/community/store';
 import { collectAdminList, defaultCollectConfig } from '@/lib/community/collect';
 import { dropPublicCollection } from '@/lib/community/collected-public';
 import { addAllowedSite, removeAllowedSite, setCollectDecision } from '@/lib/community/collect-decisions';
-import { ALLOWED_SITES_MAX, anyCollectOn, foundTabOn, parseAllowedSite } from '@/lib/community/collect-rules';
+import { ALLOWED_SITES_MAX, allowedSiteProblem, anyCollectOn, foundTabOn, parseAllowedSite } from '@/lib/community/collect-rules';
 import { IS_BETA } from '@/lib/beta';
 
 // The Found playlists of /admin (lib/community/collect.ts): every playlist the collector
@@ -73,6 +73,8 @@ export async function POST(req: Request) {
       const parsedSite = parseAllowedSite(b.addSite ?? b.removeSite);
       if ('error' in parsedSite) return NextResponse.json({ error: parsedSite.error }, { status: 400 });
       const { site } = parsedSite;
+      const why = b.addSite === undefined ? null : allowedSiteProblem(site);
+      if (why) return NextResponse.json({ error: why }, { status: 400 });
       if (b.addSite === undefined) await removeAllowedSite(site);
       else if (!site.path && b.wholeHost !== true) {
         return NextResponse.json({ error: 'That entry has no path, so it lets in every playlist on the site. Add a path.' }, { status: 409 });
