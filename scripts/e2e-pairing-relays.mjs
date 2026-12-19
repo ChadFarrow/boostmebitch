@@ -7,22 +7,23 @@
 // and on an iPhone the user's switch back suspends Clave before it is sent.
 // relay.nostrconnect.com refused 8 of 9 connections on 2026-11-20.
 //
-// This drives the real sign-in window against the REAL relays, because a relay
-// that is down is exactly what a local relay cannot show:
-//   1. The QR screen's URI names the shipped relays, and only those.
+// This drives the real sign-in window:
+//   1. The QR screen's URI names the shipped relays, and only those; each one
+//      answers a plain GET of its NIP-11 page, so a relay that is gone shows.
 //   2. For EACH relay alone, a stand-in signer (a random key) acks the pairing
 //      and answers the app's requests on that relay only. The app must sign in
-//      as the stand-in's key: each relay carries a whole sign-in by itself.
+//      as the stand-in's key: each address carries a whole sign-in by itself.
 //
-// What it publishes: kind:24133 events (ephemeral, NIP-44 encrypted) from
-// throwaway keys, on the pairing relays only. Everything else the signed-in app
-// reads or writes goes to a local relay (`bmb:relays`), so no public relay sees
-// a profile, list or note from these keys.
+// NOTHING IS PUBLISHED TO A PUBLIC RELAY. Until 2026-12-19 step 2 sent its
+// kind:24133 events through the real ones; now each shipped address has its own
+// relay on this machine, and the page's socket to the address opens there. What
+// that no longer proves: that the real relay accepts kind:24133 today.
 //
-// Needs the network. Run against a dev server: `npm run e2e:pairing`
-// (BMB_APP=http://localhost:3019 for another port).
+// Needs the network for the GET. Run against the fenced server: `npm run
+// e2e:server -- dev -p 3019`, then BMB_APP=http://localhost:3019 npm run e2e:pairing.
 
 import { createRelay } from './local-relay.mjs';
+import { BRAND } from '../lib/brand.ts';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip44 } from 'nostr-tools';
 
@@ -34,11 +35,26 @@ await requireApp(APP, `Nothing is serving ${APP}. Start it with \`npm run dev\` 
 
 const local = createRelay({ port: 0, log: null });
 const PORT = await local.ready;
+// The stand-in of each shipped address. Two relays, not one: with one, a pairing
+// that used only the first address would pass step 2 for both.
+const standIns = EXPECTED.map(() => createRelay({ port: 0, log: null }));
+const STAND_IN = Object.fromEntries(await Promise.all(EXPECTED.map(async (url, i) => [url, `ws://127.0.0.1:${await standIns[i].ready}`])));
 const { page } = await launchChrome({ name: 'pairing-relays', args: ['--disable-gpu'] });
 const { send } = page;
 const js = page.jsOrThrow;
 const t = checker();
 await send('Page.enable'); await send('Runtime.enable');
+await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
+  const to = ${JSON.stringify(STAND_IN)};
+  const Real = window.WebSocket;
+  function Routed(url, protocols) {
+    url = to[String(url).replace(/\\/+$/, '')] ?? url;
+    return protocols === undefined ? new Real(url) : new Real(url, protocols);
+  }
+  Routed.prototype = Real.prototype;
+  for (const k of ['CONNECTING', 'OPEN', 'CLOSING', 'CLOSED']) Routed[k] = Real[k];
+  window.WebSocket = Routed;
+})();` });
 
 async function load() {
   await send('Page.navigate', { url: APP + '/' });
@@ -114,6 +130,12 @@ const parsed = parseUri(uri);
 t.ok('the URI has a client key and a secret', /^[0-9a-f]{64}$/.test(parsed.clientPk) && !!parsed.secret, uri.slice(0, 120));
 t.equal('its relays are exactly the shipped pair', JSON.stringify([...parsed.relays].sort()), JSON.stringify([...EXPECTED].sort()));
 t.ok('no retired relay is in it', !parsed.relays.some((r) => RETIRED.includes(r.replace(/\/$/, ''))), JSON.stringify(parsed.relays));
+for (const url of EXPECTED) {
+  const res = await fetch(url.replace(/^wss:/, 'https:'), {
+    headers: { accept: 'application/nostr+json', 'User-Agent': BRAND.userAgent }, signal: AbortSignal.timeout(10000),
+  }).catch((e) => ({ status: String(e.cause?.code ?? e.message) }));
+  t.equal(`${url} is up (a GET of its NIP-11 page)`, res.status, 200);
+}
 
 for (const relayUrl of EXPECTED) {
   console.log(`\n2. A stand-in signer acks and answers on ${relayUrl} ONLY — the app signs in`);
@@ -122,7 +144,7 @@ for (const relayUrl of EXPECTED) {
   const p = parseUri(await qrUri());
   let signer = null;
   try {
-    signer = await standInSigner(relayUrl, p.clientPk, p.secret);
+    signer = await standInSigner(STAND_IN[relayUrl], p.clientPk, p.secret);
   } catch (e) {
     t.ok(`the stand-in reached ${relayUrl}`, false, String(e.message));
     continue;
@@ -140,5 +162,6 @@ for (const relayUrl of EXPECTED) {
 
 await signedOutLocal();
 local.close();
+for (const s of standIns) s.close();
 console.log(`\n${t.fails ? `${t.fails} of ${t.count} check(s) FAILED.` : `All ${t.count} checks passed.`}`);
 await exit(t.fails ? 1 : 0);

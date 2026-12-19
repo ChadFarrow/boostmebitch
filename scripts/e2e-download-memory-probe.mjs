@@ -46,6 +46,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { checker, exit, launchChrome, wait } from './cdp.mjs';
+import { PAGE_FENCE } from './no-public-relays.mjs';
 import { loadPlaywright } from './playwright-global.mjs';
 import { MB, childPid, chromeKind, chromeRootPid, procAvailable, sampleTree, webkitKind } from './proc-memory.mjs';
 
@@ -268,6 +269,7 @@ if (BROWSER === 'chrome') {
     ? await (browser = await webkit.launch({ headless: true })).newContext()
     : await webkit.launchPersistentContext(profile, { headless: true });
   root = childPid(process.pid, /pw_run\.sh/);
+  await context.addInitScript(PAGE_FENCE);
   // vibe-kit's MUTE_MEDIA (docs/claude-reference/mute-chrome.md), before any page loads.
   await context.addInitScript(() => {
     const P = HTMLMediaElement.prototype;

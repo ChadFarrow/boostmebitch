@@ -56,6 +56,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { finalizeEvent, getPublicKey } from 'nostr-tools/pure';
 import { getToken } from 'nostr-tools/nip98';
 import { npubEncode } from 'nostr-tools/nip19';
+import { requireFence } from './no-public-relays.mjs';
 import { localAppUrl, localDbUrl } from './local-target.mjs';
 
 const DISPATCH = '/repos/ChadFarrow/boostmebitch/actions/workflows/playlist-archive.yml/dispatches';
@@ -176,6 +177,7 @@ if (stubAt >= 0) {
 
 async function run() {
   const APP = localAppUrl('http://localhost:3123');
+  await requireFence(APP);
   const DB_URL = localDbUrl();
   const STUB = (process.env.STUB_URL || 'http://127.0.0.1:48555').replace(/\/$/, '');
   const QUIET = process.argv.includes('--quiet-server');

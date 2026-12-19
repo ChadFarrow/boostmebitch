@@ -16,9 +16,11 @@ import { finalizeEvent } from 'nostr-tools/pure';
 import { getToken } from 'nostr-tools/nip98';
 import { npubEncode, nsecEncode } from 'nostr-tools/nip19';
 import { getPublicKey } from 'nostr-tools/pure';
+import { requireFence } from './no-public-relays.mjs';
 import { localAppUrl } from './local-target.mjs';
 
 const APP = localAppUrl('http://localhost:3123');
+await requireFence(APP);
 // TEST-ONLY admin key (the same public, valueless key as e2e:communityapi).
 const ADMIN_SK = Uint8Array.from(Buffer.from('07'.repeat(32), 'hex'));
 
