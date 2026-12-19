@@ -6,11 +6,12 @@ import { readCappedJson } from '../capped-body';
 import { safeFetch } from '../safe-fetch';
 import { mapLimit } from '../util';
 import {
-  piNotifyBase, piNoticeAllowed, podpingAllowed, piSecondNotifyMs, piFeedIdFrom, PI_API_BASE, PI_NOTICE_DAY_MS,
+  latePodpingWaitMs, piNotifyBase, piNoticeAllowed, podpingAllowed, piSecondNotifyMs, piFeedIdFrom, MIN_SONGS, PI_API_BASE,
+  PI_NOTICE_DAY_MS, PI_NOTICE_THROTTLE_MS,
 } from './rules';
 import { podpingTarget, sendPodpings } from './podping-notify';
 import {
-  claimPiNotice, claimPodping, ensurePodpingColumns, isMissingColumn, listPiStates, podpingSentBefore, readPiNoticeRow, readPodpingRow,
+  claimPiNotice, claimPodping, ensurePodpingColumns, isMissingColumn, listOwedPodpings, listPiStates, podpingSentBefore, readPiNoticeRow, readPodpingRow,
   setPiFeedId, type PiState,
 } from './store';
 
@@ -241,13 +242,22 @@ function isLoopbackEndpoint(endpoint: string): boolean {
   }
 }
 
+/** Playlists whose late podping this instance waits to send: more SAVEs add no second wait. */
+const waiting = new Set<string>();
+
 /**
  * The podping of a publish or SAVE, on its own rules and state: `podpingAllowed`, then
  * the feed must answer 200, then the claim of `podping_at` (one podping when two SAVEs
  * race), then the podping. The first one on a database makes the podping columns
  * (`ensurePodpingColumns`); when it cannot, no podping goes (fail closed).
+ *
+ * A SAVE inside the 10 minutes waits here for their end and asks once more (`late`), so
+ * the last SAVE of a burst is announced too (Chad, 2026-12-19: a podping for every
+ * playlist update). One podping covers them all: it names the feed, and its reader gets
+ * the newest one. The claim still lets only one go per window. When the server stops
+ * during the wait, `sendOwedPodpings` sends it.
  */
-async function podpingPublish(id: string, ping: string): Promise<void> {
+async function podpingPublish(id: string, ping: string, late = false): Promise<void> {
   const feedUrl = communityFeedUrl(id);
   const now = new Date();
   let row;
@@ -275,18 +285,30 @@ async function podpingPublish(id: string, ping: string): Promise<void> {
     lastNotifiedAt: row.podpingAt ? row.podpingAt.getTime() : null,
     ownerFirstToday: row.ownerFirstToday,
     allFirstToday: row.allFirstToday,
-    now: now.getTime(),
+    now: row.now.getTime(),
   });
   if (!verdict.send) {
-    console.log(PP_LOG, `no podping (${verdict.reason}):`, feedUrl);
-    return;
+    if (verdict.reason !== 'throttled' || !row.podpingAt || late) {
+      console.log(PP_LOG, `no podping (${verdict.reason}):`, feedUrl);
+      return;
+    }
+    if (waiting.has(id)) {
+      console.log(PP_LOG, 'no podping now, a late one waits already:', feedUrl);
+      return;
+    }
+    const ms = latePodpingWaitMs(row.podpingAt.getTime(), row.now.getTime());
+    console.log(PP_LOG, `no podping now, a late one in ${Math.round(ms / 1000)} s:`, feedUrl);
+    waiting.add(id);
+    // Off the list BEFORE the state is read again: a SAVE from here on waits for itself.
+    await sleep(ms).finally(() => waiting.delete(id));
+    return podpingPublish(id, ping, true);
   }
   const status = await feedStatus(feedUrl, isLoopbackEndpoint(ping));
   if (status !== 200) {
     console.warn(PP_LOG, `no podping: the feed answered ${status ?? 'nothing'}:`, feedUrl);
     return;
   }
-  const claimed = await claimPodping(id, row.podpingAt, now).catch((e) => {
+  const claimed = await claimPodping(id, row.podpingAt, row.now).catch((e) => {
     console.warn(PP_LOG, `no podping: could not record it (${why(e)}):`, feedUrl);
     return null;
   });
@@ -296,6 +318,28 @@ async function podpingPublish(id: string, ping: string): Promise<void> {
   }
   if (claimed === null) return;
   await sendPodpings(ping, [feedUrl]);
+}
+
+/** One run sends at most this many, and the next run the rest: three rounds of slow calls fit the cron's 120 s. */
+const OWED_PER_RUN = 12;
+
+/**
+ * The late podpings that no request sent, because the server stopped during its wait. The
+ * 2-hourly cron runs it (app/api/cron/live-feeds), when the database is awake anyway.
+ * Each goes by `podpingPublish`, so the rules and the claim hold. Never throws.
+ */
+export async function sendOwedPodpings(): Promise<void> {
+  const ping = podpingTarget();
+  if (!ping) return;
+  try {
+    const ids = await listOwedPodpings(PI_NOTICE_THROTTLE_MS, MIN_SONGS, OWED_PER_RUN);
+    if (ids.length) console.log(PP_LOG, 'owed podpings:', ids.length);
+    await mapLimit(ids, PI_NOTIFY_FANOUT, (id) => podpingPublish(id, ping, true).catch((e) => {
+      console.warn(PP_LOG, 'failed:', why(e), communityFeedUrl(id));
+    }));
+  } catch (e) {
+    console.warn(PP_LOG, `no owed podping: could not read the list (${why(e)})`);
+  }
 }
 
 /**
@@ -333,7 +377,9 @@ export function notifyPodcastIndexAfter(ids: string | string[], kind: PiNotifyKi
   // rules (`podpingTarget`, `podpingAllowed`): the two never wait on or stamp each other.
   const ping = podpingTarget();
   if (!base && !ping) return;
-  const list = Array.isArray(ids) ? ids : [ids];
+  // Lower case, as the store and the published address write it: an id comes from a request,
+  // and one in capitals finds the same row but would announce a second address for good.
+  const list = (Array.isArray(ids) ? ids : [ids]).map((id) => id.toLowerCase());
   if (list.length === 0) return;
   const piOne = kind === 'publish' ? announcePublish : announceGone;
   const ppOne = kind === 'publish' ? podpingPublish : podpingGone;
