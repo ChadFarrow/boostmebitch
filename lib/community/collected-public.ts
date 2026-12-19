@@ -14,7 +14,8 @@ import { siteLabel } from './collect-rules';
 // and its run goes stale after 10 minutes. So this keeps ONE answer per instance for
 // `FRESH_MS`, and the route adds a CDN copy of the same age: a public reader never starts
 // a scan, or wakes the database, per visit (docs/ops.md, "count WAKES, not queries").
-// The price: a HIDE reaches the page within about 16 minutes. /admin says so.
+// The price: a HIDE reaches the page and the file within about half an hour (this copy, then
+// the CDN's). /admin says so.
 
 /** As the clips' lists (`LIST_CACHE`): longer than the 5 minutes the database needs to sleep. */
 export const FRESH_MS = 15 * 60_000;
@@ -42,27 +43,32 @@ export interface PublicCollectionRows {
   couldNotAskPi: boolean;
 }
 
-interface Kept<T> { at: number; value: T; short: boolean }
+interface Kept<T> { until: number; value: T }
 
-/** One answer, kept; callers that arrive together share one read. `drop` forgets it. */
-function kept<T>(read: () => Promise<{ value: T; short: boolean }>) {
+/**
+ * One answer, kept; callers that arrive together share one read. `drop` forgets it. `until`
+ * is the end of the answer it was made from: it is never kept past that.
+ */
+function kept<T>(read: () => Promise<{ value: T; short: boolean; until?: number }>) {
   let have: Kept<T> | null = null;
   let run: Promise<T> | null = null;
   let version = 0;
   return {
     get(): Promise<T> {
-      if (have && Date.now() - have.at < (have.short ? DEGRADED_MS : FRESH_MS)) return Promise.resolve(have.value);
+      if (have && Date.now() < have.until) return Promise.resolve(have.value);
       if (!run) {
         const mine = version;
         const p: Promise<T> = read().then((r) => {
           // A word saved while this read ran: its answer is old, so it is not kept.
-          if (mine === version) have = { at: Date.now(), ...r };
+          if (mine === version) have = { value: r.value, until: Math.min(Date.now() + (r.short ? DEGRADED_MS : FRESH_MS), r.until ?? Infinity) };
           return r.value;
         }).finally(() => { if (run === p) run = null; });
         run = p;
       }
       return run;
     },
+    /** When the answer that is kept now ends. */
+    until: () => have?.until,
     drop() { have = null; run = null; version++; },
   };
 }
@@ -83,6 +89,8 @@ export const publicCollection = (): Promise<PublicCollection> => collection.get(
 
 const rows = kept<PublicCollectionRows>(async () => {
   const { playlists, degraded } = await publicCollection();
+  // The file for other apps reads the collection too, so it can be old already: two ages must not add up.
+  const until = collection.until();
   const urls = playlists.map((p) => p.feedUrl);
   let resolved: ResolvedFeeds;
   try {
@@ -94,7 +102,7 @@ const rows = kept<PublicCollectionRows>(async () => {
   const feeds = await withFeedListMedium(resolved.feeds);
   const out = feeds.flatMap((feed, i) => (feed ? [{ feed, from: playlists[i].from }] : []));
   const value = { rows: out, listed: playlists.length, degraded, couldNotAskPi: resolved.couldNotAskPi };
-  return { value, short: degraded || value.couldNotAskPi || out.length < playlists.length };
+  return { value, short: degraded || value.couldNotAskPi || out.length < playlists.length, until };
 });
 
 /** `publicCollection`, resolved to the rows that /playlists draws. */

@@ -29,7 +29,7 @@ import { YourPlaylists } from '@/components/community/your-playlists';
 import { NostrPlaylistRows } from '@/components/community/nostr-playlist-rows';
 import { NOSTR_PLAYLISTS_ON } from '@/lib/nostr-playlists-flag';
 import { BRAND } from '@/lib/brand';
-import { curatedSourceFor, feedUrlKey, groupCommunityRows, isPlaylistMedium } from '@/lib/util';
+import { curatedSourceFor, feedUrlKey, groupCommunityRows, groupFound, isPlaylistMedium } from '@/lib/util';
 import type { Podcast } from '@/lib/types';
 
 /** Read by `<HomePage>`'s back control — see `showOrigin` in lib/store.ts. */
@@ -196,15 +196,10 @@ export function PlaylistsPage({ collected = false }: { collected?: boolean }) {
   const foundGroups = useMemo(() => {
     // Not before the sections: a found row that a section lists would show, then go.
     if (!found || found === 'failed' || sections.some((x) => x.loading)) return [];
-    const listed = sections.flatMap((s) => s.playlists ?? []);
-    const urls = new Set(listed.map((p) => feedUrlKey(p.url)).filter(Boolean));
-    const guids = new Set(listed.map((p) => p.podcastGuid?.toLowerCase()).filter(Boolean));
-    const groups = new Map<string, Podcast[]>();
-    for (const { feed, from } of found.rows) {
-      if (urls.has(feedUrlKey(feed.url)) || (feed.podcastGuid && guids.has(feed.podcastGuid.toLowerCase()))) continue;
-      groups.set(from, [...(groups.get(from) ?? []), feed]);
-    }
-    return [...groups].map(([from, feeds]) => ({ from, feeds })).sort((a, b) => a.from.localeCompare(b.from));
+    return groupFound(
+      found.rows.map(({ feed, from }) => ({ item: feed, from, url: feed.url, guid: feed.podcastGuid })),
+      sections.flatMap((s) => s.playlists ?? []).map((p) => ({ url: p.url, guid: p.podcastGuid })),
+    ).map(({ from, items }) => ({ from, feeds: items }));
   }, [found, sections]);
 
   /**

@@ -16,7 +16,7 @@ const SOURCE_NAME: Record<CollectFind['source'], string> = {
 const NEEDS_YOU: ReadonlySet<CollectFind['state']> = new Set(['pending', 'contested']);
 
 function stateText(f: CollectFind): string {
-  if (f.state === 'withdrawn') return 'Its maker deleted it. It is off the page, and waits for you if it comes back';
+  if (f.state === 'withdrawn') return 'Its maker deleted it. It is off the page. If it comes back, it waits for you, unless its site is allowed';
   if (f.orphan) return 'No source names it now. Hidden by you';
   if (f.state === 'show') return f.decision === 'yes' ? 'Shown: you said yes' : `Shown: on an allowed site (${f.site})`;
   if (f.state === 'pending') {
@@ -167,7 +167,7 @@ function AllowedSites({ collect }: { collect: CollectAdmin }) {
     <section aria-labelledby="admin-sites-head" data-testid="admin-sites" className="mt-8 border-t border-line pt-5">
       <h2 id="admin-sites-head" className="font-display text-lg">Allowed sites</h2>
       <p className="mt-1 max-w-xl text-sm leading-relaxed text-bone/80 [overflow-wrap:anywhere]">
-        A playlist from a site on this list shows with no SHOW from you. HIDE still wins. Add a
+        A playlist from a site on this list shows with no SHOW from you, also when its maker deletes it and announces it again. HIDE still wins. Add a
         path when more than one person publishes on the site. For GitHub, name the repository and
         the branch ({siteExample('raw.githubusercontent.com')}). If that branch goes away, remove
         the entry: a stranger can then publish under the path.
@@ -227,8 +227,8 @@ export function AdminCollect({ collect }: { collect: CollectAdmin }) {
         Playlists that other apps make, found in app lists, Nostr pointers and podpings. Each
         one waits until you press SHOW, unless it is on an allowed site. HIDE always wins. Each
         press saves at once, and your signer asks each time. The public page follows within
-        about 16 minutes. When a maker deletes the Nostr pointer of a playlist you said yes to,
-        it leaves by itself within the hour. It waits for a new SHOW if it comes back.
+        about half an hour. When a maker deletes the Nostr pointer of a playlist you said yes to,
+        it leaves by itself within the hour. If it comes back, it waits for a new SHOW, unless its site is allowed.
       </p>
       <FindRows collect={collect} />
       <AllowedSites collect={collect} />

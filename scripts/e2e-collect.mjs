@@ -24,7 +24,7 @@
 //    rule alone (lib/playlist-trust.ts) answers unreadable for a feed it would trust.
 //    A MAKER TAKES A PLAYLIST BACK (`makerDeletes`): two relays that can go silent, throwaway
 //    keys. Only a delete by the approved pointer's own key ends a yes, it is saved, and the
-//    playlist waits for a new yes when it is announced again; never an official one. This part
+//    playlist waits for a new yes when it is announced again, unless its site is allowed; never an official one. This part
 //    drops the three pointer columns of the LOCAL table, to prove that the next yes adds them.
 //
 // 2. The app (default run): the Found tab and its route, against a podping viewer STUB
@@ -34,7 +34,8 @@
 //    key derived from a fixed text (`--admin-npub` prints its npub). Server:
 //      COMMUNITY_DB_URL=postgres://postgres@127.0.0.1:54339/postgres \
 //      ADMIN_NPUBS=$(node scripts/e2e-collect.mjs --admin-npub) COMMUNITY_COLLECT_PODPING=on \
-//      PODPING_VIEWER_URL=http://127.0.0.1:3152 npx next dev -p 3141
+//      PODPING_VIEWER_URL=http://127.0.0.1:3152 NEXT_PUBLIC_COMMUNITY_PLAYLISTS=on \
+//      NEXT_PUBLIC_COMMUNITY_FEED_ORIGIN=http://localhost:3141 npx next dev -p 3141
 //      APP_URL=http://localhost:3141 COMMUNITY_DB_URL=<same> npm run e2e:collect
 //    It pins, at 1280 x 800 and 390 x 844 `mobile: true`: the real musicL feed waits
 //    for you; the podcast feed and the private addresses are not listed; SHOW shows it,
@@ -57,6 +58,7 @@ import { getToken } from 'nostr-tools/nip98';
 import { createRelay } from './local-relay.mjs';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { localAppUrl, localDbUrl } from './local-target.mjs';
+import { LOCAL_SOCKETS } from './local-sockets.mjs';
 import { BRAND } from '../lib/brand.ts';
 import { WHATS_NEW } from '../lib/whats-new.ts';
 
@@ -494,18 +496,34 @@ async function makerDeletes() {
     silent1 = false;
     await decisions.addAllowedSite(site, ADMIN_PK);
     t.equal('delete: an allowed site does not bring it back', (await look()).shows(A), false);
+    silent1 = true;
+    t.equal('delete: nor does it with the old pointer, from the relay that missed the delete', (await look()).shows(A), false);
+    silent1 = false;
 
-    // Announced again: it waits for a new yes, on an allowed site too.
+    // Announced again: the allowed site is the yes (Chad, 2026-12-19); with none it waits.
+    put(pointer(stranger, 'p8', A, sec + 190), one, two);
+    t.equal("delete: a stranger's new pointer does not bring it back", (await look()).shows(A), false);
     put(pointer(maker, 'p1', A, sec + 200), one, two);
     l = await look();
-    t.equal('delete: announced again it waits for a new yes, also on an allowed site', [l.shows(A), l.row(A)?.state, l.row(A)?.withdrawn], [false, 'pending', true]);
+    t.equal('delete: announced again on an allowed site it shows with no new yes', [l.shows(A), l.row(A)?.state, l.row(A)?.decision], [true, 'show', null]);
+    // Deleted a SECOND time: saved too, or the old pointer brings it back when that relay is silent.
+    const again = kind5(maker, addr(maker, 'p1'), sec + 220); // no `k` tag: only the read by name sees it
+    put(again, one);
+    t.equal('delete: a second delete takes it off the allowed site again, and is saved', [(await look()).shows(A), (await word(A))?.pointerDeletedAt], [false, sec + 220]);
+    silent1 = true;
+    t.equal('delete: and it stays off when only a relay with the old pointer answers', (await look()).shows(A), false);
+    silent1 = false;
+    one.events.delete(again.id);
+    put(pointer(maker, 'p1', A, sec + 240), one, two);
+    await decisions.removeAllowedSite(site);
+    l = await look();
+    t.equal('delete: announced again with no allowed site it waits for a new yes', [l.shows(A), l.row(A)?.state, l.row(A)?.withdrawn], [false, 'pending', true]);
     silent1 = true;
     t.equal('delete: so it does when the relay with the kind 5 is silent', (await look()).row(A)?.state, 'pending');
     silent1 = false;
-    await decisions.removeAllowedSite(site);
     await show((await look()).row(A));
     l = await look();
-    t.equal('delete: the new yes shows it, and the old kind 5 does not end it', [l.shows(A), l.row(A)?.withdrawn, (await word(A))?.pointerAt], [true, false, sec + 200]);
+    t.equal('delete: the new yes shows it, and the old kind 5 does not end it', [l.shows(A), l.row(A)?.withdrawn, (await word(A))?.pointerAt], [true, false, sec + 240]);
     put(tombstone(maker, 'p1', sec + 300), one);
     l = await look();
     t.equal('delete: a tombstone with no kind 5 ends it too', [l.shows(A), l.row(A)?.state, (await word(A))?.pointerDeletedAt], [false, 'withdrawn', sec + 300]);
@@ -523,6 +541,9 @@ async function makerDeletes() {
     put(kind5(maker3, addr(maker3, 'c1'), sec + 20, [['k', '30333']]), one);
     l = await look(both);
     t.equal('tie: its delete ends that yes, and the list still names it, so it waits', [l.shows(C), l.row(C)?.state, l.row(C)?.source, l.row(C)?.withdrawn], [false, 'pending', 'list', true]);
+    await decisions.addAllowedSite(site, ADMIN_PK);
+    t.equal('tie: a list that still names it is no new announcement, also on an allowed site', (await look(both)).row(C)?.state, 'pending');
+    await decisions.removeAllowedSite(site);
     await show(l.row(C));
     l = await look(both);
     t.equal('tie: a new yes outlives that delete, and keeps the address for the next one', [l.shows(C), (await word(C))?.pointerAddress, (await word(C))?.pointerAt], [true, addr(maker3, 'c1'), sec + 21]);
@@ -658,6 +679,20 @@ const signedReq = async (method, sk, body) => {
   return fetch(ROUTE, { method, headers: { Authorization: token, 'content-type': 'application/json', 'x-real-ip': IP }, body: text });
 };
 
+/** The groups of `/feeds/directory.opml`, in order, with their entries. The server's feed origin must be APP. */
+const directoryGroups = async () => {
+  const res = await fetch(`${APP}/feeds/directory.opml`, { redirect: 'manual', headers: { 'x-real-ip': IP } });
+  if (res.status !== 200) return [{ title: `status ${res.status}`, entries: [] }];
+  const groups = [];
+  for (const line of (await res.text()).split('\n')) {
+    const g = /^ {4}<outline text="([^"]*)"/.exec(line);
+    if (g) { groups.push({ title: g[1], entries: [] }); continue; }
+    const e = /^ {6}<outline type="rss" text="([^"]*)" title="[^"]*" xmlUrl="([^"]*)"(?: podcast:guid="([^"]*)")?/.exec(line);
+    if (e) groups.at(-1).entries.push({ title: e[1], url: e[2], guid: e[3] });
+  }
+  return groups;
+};
+
 if (OFF) {
   t.equal('off: the route answers 404', (await signedReq('GET', ADMIN_SK)).status, 404);
   const html = await fetch(`${APP}/admin`, { headers: { 'x-real-ip': IP } }).then((r) => r.text()).catch(() => '');
@@ -665,6 +700,8 @@ if (OFF) {
   t.ok('off: /admin has its other sections and no Found playlists', html.includes('href="/admin/not-in-pi"') && !html.includes('href="/admin/found"'));
   t.equal('off: /admin/found is a 404', (await fetch(`${APP}/admin/found`, { headers: { 'x-real-ip': IP } })).status, 404);
   t.equal('off: the public route is a 404', (await fetch(`${APP}/api/collected-playlists`, { headers: { 'x-real-ip': IP } })).status, 404);
+  const titles = (await directoryGroups()).map((g) => g.title);
+  t.ok('off: /feeds/directory.opml has its groups and no found one', titles.at(-1) === 'Curated music playlists' && !titles.some((x) => x.startsWith('From ')), titles.join(' | '));
   console.log(`\n${t.fails ? `${t.fails} of ${t.count} FAILED` : `all ${t.count} passed`}`);
   await exit(t.fails ? 1 : 0);
 }
@@ -733,17 +770,9 @@ page.on(async (m) => {
   await js(`window.__bmbResolve(${JSON.stringify(rid)}, ${JSON.stringify({ out, err })})`);
 });
 // Every page WebSocket goes nowhere: this test reads no relay.
+await send('Page.addScriptToEvaluateOnNewDocument', { source: LOCAL_SOCKETS });
 await send('Page.addScriptToEvaluateOnNewDocument', { source: `
   (() => {
-    const Real = window.WebSocket;
-    function Local(url, protocols) {
-      const u = String(url);
-      const target = /^wss?:\\/\\/(localhost|127\\.0\\.0\\.1)(:\\d+)?\\/_next\\//.test(u) ? u : 'ws://127.0.0.1:9/';
-      return protocols === undefined ? new Real(target) : new Real(target, protocols);
-    }
-    Local.prototype = Real.prototype;
-    Object.assign(Local, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 });
-    window.WebSocket = Local;
     const waiting = new Map(); let n = 0;
     window.__bmbResolve = (rid, r) => { const p = waiting.get(rid); waiting.delete(rid); r.err ? p.reject(new Error(r.err)) : p.resolve(r.out); };
     const call = (fn, ...args) => new Promise((resolve, reject) => {
@@ -905,6 +934,12 @@ for (const [label, metrics] of [
   await js(`document.querySelector('[data-playlist-app="found"]').scrollIntoView({ block: 'center' })`);
   await wait(800);
   await shot('playlists-found', label);
+  // The file for other apps lists the same found playlists, between the apps and the curated ones.
+  const file = await directoryGroups();
+  const inFile = file.filter((g) => g.title.startsWith('From '));
+  t.equal(`${label}: /feeds/directory.opml has that group and no other found one`, inFile.map((g) => [g.title, g.entries.length]), [['From raw.githubusercontent.com/ChadFarrow', 1]]);
+  t.equal(`${label}: it is the group before the curated one`, file.map((g) => g.title).slice(-2), ['From raw.githubusercontent.com/ChadFarrow', 'Curated music playlists']);
+  t.ok(`${label}: it names the playlist that the page shows, with its GUID`, !!inFile[0]?.entries[0]?.guid && await js(`document.querySelector('[data-playlist-app="found"]').textContent.includes(${JSON.stringify(inFile[0]?.entries[0]?.title ?? '-')})`), JSON.stringify(inFile[0]?.entries));
   t.ok(`${label}: /playlists has no sideways scroll`, await js(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`));
 
   // ---- the whole collection under Playlists ----
@@ -916,6 +951,7 @@ for (const [label, metrics] of [
   await shot('admin-collection', label);
   t.ok(`${label}: HIDE works there too`, await press(REAL_EXTRA, 'hide') && await waitFor(`${ROW(REAL_EXTRA)}?.dataset.state === 'declined'`));
   t.equal(`${label}: and the public route drops it`, (await pub()).rows?.map((x) => x.feed.url), [REAL_MUSICL]);
+  t.equal(`${label}: and so does the file for other apps`, (await directoryGroups()).filter((g) => g.title.startsWith('From ')), []);
   await js(`[...document.querySelectorAll('#admin-menu a')].find((a) => a.getAttribute('href') === '/admin/found').click()`);
   t.ok(`${label}: the Found section shows the same word, with no second read`, await waitFor(`document.querySelector('[data-testid="admin-collect"] [data-collect-row="${REAL_EXTRA}"]')?.dataset.state === 'declined'`, 5000));
   t.ok(`${label}: REMOVE takes the site off`, await tap(sel('[data-site-remove]')) && await waitFor(`!document.querySelector('[data-site-row]')`));

@@ -200,7 +200,8 @@ function askDeletes(url: string, addresses: readonly string[]) {
  * back every one that its own key deleted, saved or seen now, whatever else did not answer.
  */
 async function readPointers(relays: readonly string[], approved: ReadonlyMap<string, number | null>): Promise<{ cands: CollectCandidate[] | null; degraded: boolean; deletes: Map<string, number> }> {
-  const asked = [...approved].filter(([, deletedAt]) => deletedAt === null).map(([address]) => address);
+  // A pointer deleted before is asked for too: announced again, it can be deleted again.
+  const asked = [...approved.keys()];
   // FIRST, and alone: the general windows hold up to 2000 events of strangers per relay, and
   // each signature is checked on this one thread. Beside them, a flood used up the time limit
   // of this read before its answer was handled, and the delete was missed (measured on a busy Mac).
@@ -470,13 +471,14 @@ const rank = (s: CollectFind['state']) => (s === 'show' ? 0 : s === 'pending' ||
 export function judge(scan: CollectScan, saved: readonly CollectDecisionRow[], sites: readonly AllowedSite[] = []): CollectFind[] {
   const decisions = applyDeletes(saved, scan.deletes, official).words;
   const words = new Map(decisions.map((d) => [d.feedUrl, d]));
-  const withdrawn = (f: CheckedFind) => !official(f.candidate.feedUrl) && withdrawnByMaker(f.candidate.feedUrl, f.feedGuid, decisions);
+  const withdrawn = (f: CheckedFind, announcedAt: number | null = null) => !official(f.candidate.feedUrl)
+    && withdrawnByMaker(f.candidate.feedUrl, f.feedGuid, decisions, announcedAt);
   const siteOf = (f: CheckedFind) => allowedSiteFor(f.candidate.feedUrl, f.finalUrl, sites);
   const stateOf = (f: CheckedFind, contested: boolean, decision: CollectDecision | null) => collectState({
     source: byPointer(f.candidate) ? 'pointer' : 'list', answer: f.answer, pointerTrust: f.pointerTrust, storeUrlForGuid: f.storeUrlForGuid,
     storeLookupFailed: f.storeLookupFailed, contested, feedUrl: f.candidate.feedUrl, decision, allowed: siteOf(f) !== null,
     hiddenElsewhere: siteOf(f) !== null && hiddenElsewhere(f.candidate.feedUrl, f.feedGuid, decisions),
-    withdrawn: withdrawn(f),
+    withdrawn: withdrawn(f, f.pointerTrust === 'trusted' ? f.candidate.pointer?.at ?? null : null),
   });
   // A pointer's yes stands for the trust rule only while it counts: taken off, ended by its
   // maker, or given to another GUID, that read drops out, and the pointer itself is judged by the rule.

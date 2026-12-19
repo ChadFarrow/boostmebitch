@@ -154,7 +154,7 @@ export async function saveMakerDelete(word: { feedUrl: string } & PointerTie): P
   if (!pool) return;
   await pool.query(
     `update playlist_collect_decisions set pointer_deleted_at = $4
-     where feed_url = $1 and decision = 'yes' and pointer_address = $2 and pointer_at = $3 and pointer_deleted_at is null`,
+     where feed_url = $1 and decision = 'yes' and pointer_address = $2 and pointer_at = $3 and (pointer_deleted_at is null or pointer_deleted_at < $4)`,
     [word.feedUrl, word.pointerAddress, word.pointerAt, word.pointerDeletedAt],
   );
 }
