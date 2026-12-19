@@ -341,11 +341,22 @@ t.ok('the bare address still opens the last draft', await waitFor(`document.quer
 await go('/playlists/make?id=00000000-0000-0000-0000-000000000000');
 await waitFor(byText('+ MAKE A NEW MUSIC PLAYLIST'));
 t.ok('"+ MAKE A NEW MUSIC PLAYLIST" opens an empty form', (await click(byText('+ MAKE A NEW MUSIC PLAYLIST'))) && await waitFor(`document.querySelector('#pl-title') && location.search.startsWith('?draft=new-')`) && (await titleNow()) === '', String(await titleNow()));
-// Signed in, a draft begun signed out stays in sight.
+// Signed in, a draft begun signed out stays in sight, beside the account's own unsent one. Both
+// were at the bare address: OPEN on either showed the signed-out one, written over the other.
 await signedIn();
+await seed(draft({ title: "the account's own" }), labels);
 await go('/playlists');
-t.ok('signed in: the drafts made signed out are listed', await waitFor(`document.querySelectorAll('[data-local-drafts] li').length === 2`), JSON.stringify(await onDevice()));
-t.equal('...both of them', await onDevice(), ['my last draft', 'the second one']);
+const drafts3 = ['my last draft', "the account's own", 'the second one'];
+t.ok('signed in: the drafts made signed out are listed, with its own', await waitFor(`document.querySelectorAll('[data-local-drafts] li').length === 3`), JSON.stringify(await onDevice()));
+t.equal('...all of them', await onDevice(), drafts3);
+for (const title of drafts3) {
+  await click(`[...document.querySelectorAll('[data-local-drafts] li')].find((l) => l.innerText.includes(${JSON.stringify(title)}))?.querySelector('a')`);
+  t.ok(`OPEN on "${title}" opens that one`, await waitFor(`document.querySelector('#pl-title')?.value === ${JSON.stringify(title)}`, 10000), String(await titleNow()));
+  await wait(400);
+  await go('/playlists');
+  await waitFor(`document.querySelector('[data-local-drafts] li')`);
+  t.equal('...and all three are still there', await onDevice(), drafts3);
+}
 t.ok('signed in: a press is a new playlist', (await click(makeNew)) && await waitFor(`location.pathname === '/playlists/make' && document.querySelector('#pl-title')`) && (await titleNow()) === '', String(await titleNow()));
 await js(`(() => { for (const k of Object.keys(localStorage)) if (k.startsWith('bmb:playlist_draft')) localStorage.removeItem(k); localStorage.removeItem('bmb:npub'); localStorage.removeItem('bmb:signer'); localStorage.removeItem('bmb:relays'); return 1; })()`);
 if (process.argv.includes('--make')) { console.log(`\n${t.count - t.fails}/${t.count} passed`); await exit(t.fails ? 1 : 0); }

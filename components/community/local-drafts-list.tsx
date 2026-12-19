@@ -13,7 +13,7 @@ import { useApp } from '@/lib/store';
 import { storage, type PlaylistDraftSlot } from '@/lib/storage';
 import { MIN_SONGS } from '@/lib/community/rules';
 import { useGuestKey } from '@/lib/community/use-guest-key';
-import { isNewDraftSlot, moveGuestNewDrafts, nostrDraftD } from '@/lib/community/local-drafts';
+import { isNewDraftSlot, moveGuestDefaultDraft, moveGuestNewDrafts, nostrDraftD } from '@/lib/community/local-drafts';
 
 interface DraftRow {
   /** Whose slot: an npub, or null for the signed-out `:guest` one. */
@@ -46,20 +46,17 @@ export function LocalDraftsList({ onRows }: { onRows?: (n: number) => void } = {
   const [reload, setReload] = useState(0);
 
   useEffect(() => {
-    if (npub) moveGuestNewDrafts(npub);
+    if (npub) { moveGuestNewDrafts(npub); moveGuestDefaultDraft(npub); }
     const owners: Array<string | null> = [npub];
     // A guest-made playlist's unsaved changes live under the guest key's npub.
     if (guest && guest.npub !== npub) owners.push(guest.npub);
-    // A draft begun signed out stays in the signed-out slot until the maker opens it, and
-    // the buttons open a new one (`?new=1`), so it is listed here or it is out of sight.
-    if (npub) owners.push(null);
     const out: DraftRow[] = [];
     for (const owner of owners) {
       for (const { slot, cache } of storage.playlistDraft.list(owner)) {
         const d = cache.draft;
         const edit = slot !== 'default' && !isNewDraftSlot(slot);
         // The guest key's own slot holds only edits; its new drafts are under `:guest`.
-        if (owner !== npub && owner !== null && !edit) continue;
+        if (owner !== npub && !edit) continue;
         if (!edit && !d.title.trim() && !d.songs.length) continue;
         out.push({ npub: owner, slot, title: d.title.trim() || 'Untitled playlist', count: d.songs.length, edit });
       }
