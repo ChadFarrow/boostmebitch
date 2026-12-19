@@ -244,7 +244,7 @@ check('NOT capped: a 5,000-character range comes back whole', words(cuesOfRange(
   // RSS apps decode <description> once and then read it as HTML, this app too (`looksEscapedHtml`,
   // lib/pi.ts), so the XML escape alone left a typed name live there: a link, and an open comment
   // that hid the "(name not verified)" after it (PR #971 security review).
-  for (const ownerName of ['Chad <a href="https://x.example">free sats</a><!--', 'Chad &lt;a href="https://x.example"&gt;sats&lt;/a&gt;&lt;!--', 'Chad &amp;lt;!--', 'Chad &#60;!--', 'Chad &#x3c!--', 'Chad &LT!--']) {
+  for (const ownerName of ['Chad <a href="https://x.example">free sats</a><!--', 'Chad &lt;a href="https://x.example"&gt;sats&lt;/a&gt;&lt;!--', 'Chad &amp;lt;!--', 'Chad &#60;!--', 'Chad &#x3c!--', 'Chad &LT!--', 'Chad &\uFFFElt;!--', 'Chad &\uFFFF#60;!--', 'Chad &\uD800lt;!--']) {
     const xml = feed(stored({ ownerName, title: ownerName, snapshot: { episodeTitle: `Ep ${ownerName}`, showTitle: ownerName } }));
     const it = xml.slice(xml.indexOf('<item>'));
     const text = (name) => decodeXmlText(new RegExp(`<${name}>([^]*?)</${name}>`).exec(it)?.[1] ?? '');
@@ -252,6 +252,8 @@ check('NOT capped: a 5,000-character range comes back whole', words(cuesOfRange(
     check(`feed: a name is never live HTML for a reader that decodes it: ${ownerName}`, !live(text('description')) && !live(text('title'))
       && !live(text('itunes:author')) && text('description').endsWith('(name not verified).'), text('description'));
   }
+  check('feed: no name turns the "(name not verified)" after it backwards', !/[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/.test(feed(stored({ ownerName: 'Chad\u202E', title: 'a\u2067b' }))));
+  check('feed: an emoji in a name stays whole', feed(stored({ ownerName: 'Chad ⚡🎙' })).includes('<itunes:author>Chad ⚡🎙</itunes:author>'));
   check('feed: an ordinary & stays as typed', feed(stored({ ownerName: 'R&B & Co' })).includes('Clipped by R&amp;B &amp; Co (name'));
 
   const old = feed(stored({ title: '', ownerName: '', snapshot: { episodeTitle: 'Ep 1', showTitle: '' } }));

@@ -407,10 +407,12 @@ export function clipAudioUrl(c: Pick<StoredClip, 'enclosureUrl' | 'startSec' | '
  * in one that decodes it twice. The XML escape alone does not do that: a maker named
  * `Chad <a href=…>free sats</a><!--` put a live link in the item, and the open comment hid
  * the "(name not verified)" after it. Both brackets become ‹ ›, and an `&` that starts an
- * escape of one gets a space; any other `&` stays.
+ * escape of one gets a space; any other `&` stays. First out: U+FFFE, U+FFFF and half of a
+ * surrogate pair, which `escapeXml` deletes later (`&\uFFFElt;` would close up into an escape), and the marks that
+ * turn the direction of text, which print that label backwards.
  */
 const inertText = (s: string): string =>
-  s.replace(/</g, '‹').replace(/>/g, '›').replace(/&(?=#|lt|gt|amp)/gi, '& ');
+  s.replace(/[\uFFFE\uFFFF\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069\uD800-\uDFFF]/gu, '').replace(/</g, '‹').replace(/>/g, '›').replace(/&(?=#|lt|gt|amp)/gi, '& ');
 
 /**
  * A clip as the feed lists it. Takes the PUBLIC copy only (`publicClip`), so a "hide my name"
