@@ -379,6 +379,117 @@ export async function claimPiNotice(id: string, prev: Date | null, at: Date): Pr
   return (rowCount ?? 0) > 0;
 }
 
+// ── Podping state (lib/community/pi-notify.ts) ───────────────────────────────
+// Two columns of their own since the podping got its own switch (2026-12-16):
+// `podping_at` (the throttle) and `podping_first_at` (the daily caps). Not in COLS, for
+// the same reason as the pi_* columns: without them every feed works and no podping goes.
+
+/** What the podping rules read for one live playlist (`podpingAllowed` in rules.ts). */
+export interface PodpingRow {
+  songCount: number;
+  banned: boolean;
+  /** Read back as written (whole milliseconds), so `claimPodping` can compare it. */
+  podpingAt: Date | null;
+  podpingFirstAt: Date | null;
+  ownerFirstToday: number;
+  allFirstToday: number;
+}
+
+/**
+ * The podping columns, made by the first podping that finds them missing
+ * (`ensurePodpingColumns`), so turning the switch on needs no manual database step.
+ * Additive only. scripts/community-schema.sql carries the same text for a manual run,
+ * and `check:community` holds the two equal.
+ */
+export const PODPING_SCHEMA = `
+alter table community_playlists add column if not exists podping_at timestamptz;
+alter table community_playlists add column if not exists podping_first_at timestamptz;
+create index if not exists community_playlists_podping_first_idx
+  on community_playlists (podping_first_at) where podping_first_at is not null;
+`;
+
+/** Any fixed number: two first podpings make the columns once (lib/live-feeds.ts has its own). */
+const PODPING_SCHEMA_LOCK = 762_916_936;
+
+/**
+ * Make the podping columns. `lock_timeout` because an `alter table` that waits for its
+ * lock makes every later feed read wait behind it: past 3 s it gives up, no podping
+ * goes, and the next SAVE tries again.
+ */
+export async function ensurePodpingColumns(): Promise<void> {
+  const client = await db().connect();
+  try {
+    await client.query('begin');
+    await client.query("set local lock_timeout = '3s'");
+    await client.query('select pg_advisory_xact_lock($1)', [PODPING_SCHEMA_LOCK]);
+    await client.query(PODPING_SCHEMA);
+    await client.query('commit');
+  } catch (e) {
+    await client.query('rollback').catch(() => {});
+    throw e;
+  } finally {
+    client.release();
+  }
+}
+
+/** The podping state of one LIVE playlist, or null when it is gone or unknown. */
+export async function readPodpingRow(id: string, now: Date, dayMs: number): Promise<PodpingRow | null> {
+  const { rows } = await readQuery<{
+    song_count: number; banned: boolean; podping_at: Date | null; podping_first_at: Date | null;
+    owner_first_today: number; all_first_today: number;
+  }>(
+    `select jsonb_array_length(p.songs) as song_count,
+            exists (select 1 from community_bans b where b.pubkey = p.owner_pubkey) as banned,
+            p.podping_at, p.podping_first_at,
+            (select count(*) from community_playlists o
+              where o.owner_pubkey = p.owner_pubkey
+                and o.podping_first_at > $2::timestamptz - interval '1 millisecond' * $3::float8)::int as owner_first_today,
+            (select count(*) from community_playlists a
+              where a.podping_first_at > $2::timestamptz - interval '1 millisecond' * $3::float8)::int as all_first_today
+       from community_playlists p
+      where p.id = $1 and p.deleted_at is null`,
+    [id, now, dayMs],
+  );
+  const r = rows[0];
+  if (!r) return null;
+  return {
+    songCount: r.song_count,
+    banned: r.banned,
+    podpingAt: r.podping_at,
+    podpingFirstAt: r.podping_first_at,
+    ownerFirstToday: r.owner_first_today,
+    allFirstToday: r.all_first_today,
+  };
+}
+
+/**
+ * Take the podping slot of one playlist, as `claimPiNotice` does for the notice: set
+ * `podping_at` (and the first time, once) only if it still holds `prev`. Two SAVEs at
+ * once read the same `prev`; one gets true, so one podping goes. Never retried.
+ */
+export async function claimPodping(id: string, prev: Date | null, at: Date): Promise<boolean> {
+  const { rowCount } = await db().query(
+    `update community_playlists
+        set podping_at = $3::timestamptz,
+            podping_first_at = coalesce(podping_first_at, $3::timestamptz)
+      where id = $1 and deleted_at is null and podping_at is not distinct from $2::timestamptz`,
+    [id, prev, at],
+  );
+  return (rowCount ?? 0) > 0;
+}
+
+/**
+ * Did this playlist ever get a podping? Read for a DELETE's podping, so the row may be
+ * deleted already. Throws when the columns are missing (the caller sends nothing).
+ */
+export async function podpingSentBefore(id: string): Promise<boolean> {
+  const { rows } = await readQuery<{ sent: boolean }>(
+    'select podping_first_at is not null as sent from community_playlists where id = $1',
+    [id],
+  );
+  return rows[0]?.sent === true;
+}
+
 /** Store the Podcast Index feed id a lookup found. */
 export async function setPiFeedId(id: string, piFeedId: number): Promise<void> {
   await db().query(

@@ -2931,7 +2931,7 @@ Not one port is collected in the stock arm — the 100% is not a rounding artefa
 
 ### Does it matter? On a homepage, less than it looks
 
-`npm run e2e:yield -- --live` runs a signed-out homepage against the real relays for five minutes. Across two runs, **every yield landed in the first minute** (1,762 and 3,168) and the **last minute took zero**. So the cost is bounded per page load at roughly 8–13 MB, and it does **not** grow with session length on that surface — which is the opposite of the service, whose whole problem was that it ran for days.
+`npm run e2e:yield -- --live` ran a signed-out homepage against the real relays for five minutes (gone since 2026-12-19: no test opens a public relay). Across two runs, **every yield landed in the first minute** (1,762 and 3,168) and the **last minute took zero**. So the cost is bounded per page load at roughly 8–13 MB, and it does **not** grow with session length on that surface — which is the opposite of the service, whose whole problem was that it ran for days.
 
 That is the argument against rushing a fix, and it is why #313 stays open rather than becoming a patch. Two things it does not cover, and either could change the answer: `lib/nostr/live-chat.ts` holds a subscription open for the life of a live show and polls every 12s, and a long session of in-page navigation pays the cold-load burst again on each show it opens.
 

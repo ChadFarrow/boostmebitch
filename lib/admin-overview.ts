@@ -48,7 +48,7 @@ function switches(): AdminSwitch[] {
     { name: 'NEXT_PUBLIC_COMMUNITY_PLAYLISTS', what: 'Playlist maker and Community playlists', on: COMMUNITY_PLAYLISTS_ON },
     { name: 'COMMUNITY_FEEDS', what: 'Playlist feeds for other apps', on: COMMUNITY_FEEDS_ON },
     { name: 'COMMUNITY_PI_NOTIFY', what: 'Tell Podcast Index about a playlist', on: piNotifyOn() },
-    { name: 'COMMUNITY_PI_NOTIFY', what: 'Send a podping about a playlist', on: podpingTarget() !== null },
+    { name: 'COMMUNITY_PODPING', what: 'Send a podping about a playlist', on: podpingTarget() !== null },
     { name: 'NEXT_PUBLIC_NOSTR_PLAYLISTS', what: 'Nostr-only playlists', on: NOSTR_PLAYLISTS_ON },
     { name: 'COMMUNITY_COLLECT_LISTS', what: 'Find playlists in the lists that apps publish', on: collect.lists },
     { name: 'COMMUNITY_COLLECT_POINTERS', what: 'Find playlists by Nostr pointers', on: collect.pointers },

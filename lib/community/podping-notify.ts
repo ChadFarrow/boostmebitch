@@ -4,11 +4,12 @@ import { readCappedJson } from '../capped-body';
 import { mapLimit } from '../util';
 import { podpingEndpoint, podpingRequestUrl } from './rules';
 
-// SERVER-ONLY. Sends a podping for a community playlist feed each time it goes to
-// Podcast Index (lib/community/pi-notify.ts calls it from the same place), so
-// every app that reads podpings fetches the new feed, not only Podcast Index
-// (Chad, 2026-11-19: "for these playlists that get submitted to PI we also need
-// to send a podping so apps know they have been updated").
+// SERVER-ONLY. Sends a podping for a community playlist feed after a publish, a SAVE
+// or a delete (lib/community/pi-notify.ts decides when), so every app that reads
+// podpings fetches the new feed, not only Podcast Index (Chad, 2026-11-19: "for these
+// playlists that get submitted to PI we also need to send a podping so apps know they
+// have been updated"). Since 2026-12-16 it has its OWN switch, `COMMUNITY_PODPING`,
+// apart from the Podcast Index notice, which stays off (Chad).
 //
 // IT GOES THROUGH CHAD'S msp-podping-service PUSHER, the one musicL-playlist-
 // updater uses: `GET <PODPING_ENDPOINT_URL>?url=<feed>&reason=update&medium=musicL`
@@ -17,9 +18,9 @@ import { podpingEndpoint, podpingRequestUrl } from './rules';
 //
 // A PODPING IS PUBLIC AND PERMANENT (it is written to the Hive blockchain), so it is
 // OFF unless `podpingEndpoint` (lib/community/rules.ts, pinned by check:community)
-// says yes: `COMMUNITY_PI_NOTIFY=on`, both variables set, an https endpoint, the real
-// feed origin, and Vercel production or the `beta` branch. A test's endpoint may be a
-// loopback stub and nothing else.
+// says yes: `COMMUNITY_PODPING=on`, both variables set, an https endpoint, the real
+// feed origin, and Vercel production or the `beta` or `alpha` branch. A test's endpoint
+// may be a loopback stub and nothing else.
 //
 // THE TOKEN IS READ HERE AND NOWHERE ELSE, and it is never logged, never put in a URL
 // and never sent anywhere a redirect could take it (`redirect: 'error'`). A log line
@@ -36,7 +37,7 @@ const PODPING_FANOUT = 4;
 /** The pusher to send to, or null when this server must not send. */
 export function podpingTarget(): string | null {
   return podpingEndpoint({
-    notify: process.env.COMMUNITY_PI_NOTIFY,
+    podping: process.env.COMMUNITY_PODPING,
     endpoint: process.env.PODPING_ENDPOINT_URL,
     hasToken: !!process.env.PODPING_BEARER_TOKEN,
     vercelEnv: process.env.VERCEL_ENV,
