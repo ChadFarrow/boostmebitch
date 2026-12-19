@@ -461,8 +461,8 @@ worktree root:
    without, or answer it at the browser as `e2e:playlistrss` does. Every page is
    shot **signed out, with no wallet** — the "testing against local data" rule
    above holds here too.
-3. **Start the dev server** in the background: `npx --no-install next dev -p 5123 -H 127.0.0.1`
-   (no `npm run build` while it runs — the `.next` collision above).
+3. **Start the dev server** in the background: `npm run e2e:server -- dev -p 5123 -H 127.0.0.1`
+   (step 4 refuses a plain `next dev`; no `npm run build` while it runs — the `.next` collision above).
 4. **Shoot:** `node scripts/review-screens.mjs --url http://127.0.0.1:5123 --out <job>/round-<N>/screens 'playlists|/playlists|One RSS tile after SHARE'`,
    one `name|path|what changed` per changed page. It saves `<name>-phone.png`
    (390 × 844, scale 3, CDP `Emulation.setDeviceMetricsOverride` with `mobile: true`)

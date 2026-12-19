@@ -119,6 +119,9 @@ for (const [m, u] of [
   same('a live site is refused for a script that is not named', ask('https://beta.boostmebitch.com/', ''), 2);
 }
 
+// With no arguments its list is the public relays. `.invalid` would be just as dead if the refusal were gone.
+same('probe:kinds writes to no relay outside', spawnSync(process.execPath, [new URL('./probe-relay-kinds.mjs', import.meta.url).pathname, '--relay', 'wss://relay.fence.invalid'], { encoding: 'utf8', timeout: 20000 }).status, 2);
+
 // ── 3. No script goes around it ──────────────────────────────────────────────
 /** Starts no browser of its own: it watches the app that is open on a phone in Chad's hand, and presses play and the lock key. */
 const PHONE_WATCHER = 'android-advance.mjs';

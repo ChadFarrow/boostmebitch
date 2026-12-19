@@ -183,11 +183,11 @@ class LocalOnlyWebSocket extends Real {
       relayGuard.refused.push(bare(href));
       // A route that reads a relay must see a dead relay, not a dead server.
       if (!IS_SERVER && (!relayGuard.expectedHost || parse(href)?.hostname !== relayGuard.expectedHost)) {
-        console.error(`\n  REFUSED: something tried to open ${href}.`);
+        console.error(`\n  REFUSED: something tried to open ${bare(href)}.`);
         console.error('  Only a relay on this machine may be used here. Nothing was sent; the run stops.');
         process.exit(1);
       }
-      if (!IS_SERVER || !isLocal(STAND_IN_RELAY)) throw new Error(`no-public-relays: refused ${href}`);
+      if (!IS_SERVER || !isLocal(STAND_IN_RELAY)) throw new Error(`no-public-relays: refused ${bare(href)}`);
       super(STAND_IN_RELAY, protocols);
       return;
     }
@@ -204,7 +204,7 @@ const realSend = Real.prototype.send;
 Real.prototype.send = function send(data) {
   if (!isLocal(this.url)) {
     relayGuard.refused.push(bare(this.url));
-    throw new Error(`no-public-relays: refused to send to ${this.url}`);
+    throw new Error(`no-public-relays: refused to send to ${bare(this.url)}`);
   }
   return realSend.call(this, data);
 };
