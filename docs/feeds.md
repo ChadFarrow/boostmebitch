@@ -372,7 +372,7 @@ Chad, 2026-12-19: "When I imagine someone searching for a playlist, it's going t
 
 `rankPlaylistSearch` places them under ALL: names under PI's leader (at most `MAX_PLAYLIST_HITS`, the rest after PI's rows); a maker's playlists under the shows and music of that name; typos last. **It also DROPS a playlist PI returned for anything else**, because byterm's `fulltext` answers with a description and with the owner's email address too (`chadf` brought "Malachi Playlist", whose owner is an address that holds the word). Under PLAYLISTS the order is names, makers, publishers, typos.
 
-**A fresh server instance reads a saved copy of the roster** (`lib/curated-copy.ts`, in Vercel's store, one per environment and branch, kept a day and refreshed after 15 minutes). Without it the first search on every new instance ran past the 2.5 s ceiling and listed no curated playlist: one of 127 searches on www on 2026-12-19, an exact name, answered 0 rows. A degraded roster is never saved, and a copy with one broken row is not used.
+**A fresh server instance reads a saved copy of the roster** (`lib/curated-copy.ts`, in Vercel's store, one per environment, branch and list of addresses in the code, so a replaced deploy never puts a removed playlist back; kept a day and refreshed after 15 minutes; saved after the answer, outside the refresh). Without it the first search on every new instance ran past the 2.5 s ceiling and listed no curated playlist: one of 127 searches on www on 2026-12-19, an exact name, answered 0 rows. A degraded roster is never saved, and a copy with one broken row is not used.
 
 ### Publisher feeds come first — above PI's leader
 

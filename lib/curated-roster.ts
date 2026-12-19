@@ -86,7 +86,7 @@ let inFlight: Promise<Podcast[] | null> | null = null;
  * curated playlist: "this is haleen electronic" gave 0 rows on www on 2026-12-19,
  * and the playlist a second later. Off Vercel it is a quiet no.
  */
-const COPY_KEY = curatedCopyKey(process.env.VERCEL_ENV, process.env.VERCEL_GIT_COMMIT_REF);
+const COPY_KEY = curatedCopyKey(process.env.VERCEL_ENV, process.env.VERCEL_GIT_COMMIT_REF, COMMUNITY_PLAYLIST_URLS);
 let adopting: Promise<void> | null = null;
 
 async function adoptCopy(rt: VercelRuntime): Promise<void> {
@@ -107,27 +107,34 @@ function curatedUrls(children: readonly string[]): string[] {
   return out.slice(0, MAX_CURATED);
 }
 
-async function refreshCuratedRoster(rt: VercelRuntime): Promise<Podcast[] | null> {
+/** One refresh: the roster to serve, and the copy to save when it is whole. */
+interface Refreshed { feeds: Podcast[] | null; copy?: CuratedCopy<Podcast> }
+
+async function refreshCuratedRoster(): Promise<Refreshed> {
   const prev = roster.get(ROSTER_KEY, Date.now())?.value;
   // null = the publisher feed could not be READ, which is not "it lists
   // nothing". The community half is still worth resolving, but the result is
   // missing ChadF's own playlists and is treated as degraded below.
   const children = await getPublisherAlbumUrls(MUSICL_PUBLISHER_URL).catch(() => null);
+  const urls = curatedUrls(children ?? []);
   let resolved;
   try {
-    resolved = await resolveFeedUrls(curatedUrls(children ?? []));
+    resolved = await resolveFeedUrls(urls);
   } catch {
     // PI failing outright (auth, a 5xx). Byterm is failing too, so the search
     // this was for is already an error; keep whatever we had.
-    return prev ?? null;
+    return { feeds: prev ?? null };
   }
   // Every curated entry is a playlist, so the lane's medium test must see the
   // feed's own list medium where PI holds a base one (`withFeedListMedium`).
-  const listed = (await withFeedListMedium(resolved.feeds)).filter((f): f is Podcast => f !== null);
+  const listed = await withFeedListMedium(resolved.feeds);
   // The publisher's own playlists name no maker, so a search for their maker
   // could not find them. Only a BLANK author is filled: a feed that names one wins.
+  // Asked by the address we sent, which answers in place: Podcast Index may hold
+  // the same feed under another one.
   const own = new Set((children ?? []).map(feedUrlKey));
-  const feeds = listed.map((f) => (!f.author && own.has(feedUrlKey(f.url)) ? { ...f, author: MUSICL_PUBLISHER_MAKER } : f));
+  const feeds = listed.flatMap((f, i) => (!f ? []
+    : [!f.author && own.has(feedUrlKey(urls[i])) ? { ...f, author: MUSICL_PUBLISHER_MAKER } : f]));
   const degraded = children === null || resolved.couldNotAskPi;
   if (degraded) {
     // The last GOOD roster beats a degraded one: it has ChadF's playlists and
@@ -135,13 +142,12 @@ async function refreshCuratedRoster(rt: VercelRuntime): Promise<Podcast[] | null
     // runs from now instead of firing on every search while it lasts.
     const keep = prev ?? feeds;
     roster.set(ROSTER_KEY, keep, Date.now() - (CURATED_FRESH_MS - CURATED_RETRY_MS));
-    return keep;
+    return { feeds: keep };
   }
   const copy: CuratedCopy<Podcast> = { builtAt: Date.now(), feeds };
   roster.set(ROSTER_KEY, feeds, copy.builtAt);
   // Only a whole roster is saved; a degraded one returned above.
-  await rt.write(COPY_KEY, copy, CURATED_STALE_MS / 1000);
-  return feeds;
+  return { feeds, copy };
 }
 
 /**
@@ -197,12 +203,14 @@ async function searchRoster(query: string, limit: number): Promise<CuratedHits> 
   if (!hit || hit.ageMs >= CURATED_FRESH_MS) {
     // Deduped: concurrent searches on a cold or stale roster share one refresh.
     if (!inFlight) {
-      const refresh = refreshCuratedRoster(rt)
-        .catch(() => null)
-        .finally(() => { inFlight = null; });
-      inFlight = refresh;
-      // The refresh outlives this answer, so the function must stay up for it.
-      runAfter(async () => { await refresh; });
+      const refresh = refreshCuratedRoster().catch((): Refreshed => ({ feeds: null }));
+      inFlight = refresh.then((r) => r.feeds).finally(() => { inFlight = null; });
+      // The refresh outlives this answer, so the function must stay up for it. The save
+      // is here and not in the refresh: a slow store must not hold a search or the next refresh.
+      runAfter(async () => {
+        const { copy } = await refresh;
+        if (copy) await rt.write(COPY_KEY, copy, CURATED_STALE_MS / 1000);
+      });
     }
     if (!hit) {
       let timer: ReturnType<typeof setTimeout> | undefined;

@@ -818,7 +818,15 @@ console.log('\nThe saved copy of our playlists: whole, or not used');
   ]) {
     if (t(v) === null) ok(`refused: ${why}`); else fail(`must be refused: ${why}`);
   }
-  if (curatedCopyKey('preview', 'beta') !== curatedCopyKey('preview', 'alpha')) ok('beta and alpha never share one copy');
+  for (const [k, what] of [['author', 'the matcher reads it'], ['podcastGuid', 'a heart publishes it'], ['medium', 'a heart publishes it']]) {
+    if (t(copy({ feeds: [{ ...feed, [k]: { x: 1 } }] })) === null) ok(`refused: a ${k} that is not text (${what})`);
+    else fail(`a ${k} that is not text must refuse the copy`);
+  }
+  const L = ['https://a.example/1.xml', 'https://a.example/2.xml'];
+  if (curatedCopyKey('production', 'main', L) !== curatedCopyKey('production', 'main', L.slice(0, 1))
+    && curatedCopyKey('production', 'main', L) === curatedCopyKey('production', 'main', [...L])) ok('a deploy with another list of addresses never shares the copy');
+  else fail('the copy key must follow the list of addresses');
+  if (curatedCopyKey('preview', 'beta', L) !== curatedCopyKey('preview', 'alpha', L)) ok('beta and alpha never share one copy');
   else fail('two branches must not share a copy');
 }
 
