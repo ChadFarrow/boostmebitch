@@ -14,10 +14,11 @@
 import { spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
-/** What makes a server send, or sign as the site. */
+/** What makes a server send, sign as the site, or write to the sites' shared database. */
 export const SENDING_ENV = [
   'SITE_NOSTR_SK', 'BOOSTBOX_URL', 'BOOSTBOX_API_KEY', 'GITHUB_BUG_TOKEN', 'GITHUB_ARCHIVE_TOKEN',
   'PLAYLIST_ARCHIVE_API', 'COMMUNITY_PI_NOTIFY', 'PI_NOTIFY_API', 'PODPING_ENDPOINT_URL', 'PODPING_BEARER_TOKEN',
+  'COMMUNITY_DB_URL',
 ];
 
 /** `env` for a fenced `next` process. */

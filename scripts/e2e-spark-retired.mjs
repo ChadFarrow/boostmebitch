@@ -168,14 +168,9 @@ const LOOPBACK = /^wss?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/;
 const sockets = new Map();
 const leaks = [];
 const isAppRelay = (url) => { try { return RELAY_HOSTS.includes(new URL(url).hostname); } catch { return false; } };
-const publicOpened = new Set(); // ...and the ones that opened despite the block
 page.on((m) => {
   if (m.method === 'Network.webSocketCreated') {
     sockets.set(m.params.requestId, m.params.url);
-  }
-  if (m.method === 'Network.webSocketHandshakeResponseReceived') {
-    const url = sockets.get(m.params.requestId) ?? '?';
-    if (isAppRelay(url)) publicOpened.add(url);
   }
   if (m.method === 'Network.webSocketFrameSent') {
     const url = sockets.get(m.params.requestId) ?? '?';
@@ -668,7 +663,7 @@ console.log('\nGuards');
 const publicTried = new Set(pageRefusals.filter((x) => x.startsWith('socket ') && isAppRelay(x.slice(7))));
 t.ok('no EVENT reached a relay that is not on this machine', leaks.length === 0, JSON.stringify([...new Set(leaks)]));
 t.ok(`the page did try the app's public relays (${RELAY_HOSTS.length} hosts blocked), so the block was tested`, publicTried.size > 0, `${publicTried.size} tried`);
-t.ok('...and none of them opened', publicOpened.size === 0, JSON.stringify([...publicOpened]));
+t.equal('...and every socket of the page is on this machine', [...sockets.values()].filter((u) => !LOOPBACK.test(u)), []);
 t.equal('no restamp reached the relay that never answered', received.filter(({ port, e }) => port === SILENT && e.kind === 30078 && e.tags.some((tg) => tg[0] === 'd' && tg[1] === BACKUP_D)).length, 0);
 t.ok('no uncaught exception in the page', pageErrors.length === 0, JSON.stringify(pageErrors));
 

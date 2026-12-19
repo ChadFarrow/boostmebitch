@@ -3,16 +3,15 @@
 //
 // Usage: npm run build && npm run e2e:fence
 //
-// It starts its own `next start` with `testServerEnv`, as `npm run e2e:server` does, and
-// leaves BoostBox at the route's own default, the PUBLIC one: an empty BOOSTBOX_URL falls
-// back to it, so only the fence stands between this boost and a real BoostBox entry. The
+// It starts its own `next start` with `testServerEnv`, as `npm run e2e:server` does. Its
+// BoostBox is a public address in form that resolves nowhere, so a broken fence would show
+// here and still send nothing (`check:testfence` pins that the real one is refused). The
 // wallet is a WebLN stand-in that pays nothing, the payee an LNURL address answered by CDP,
 // the relay list one local relay and one public-looking one, the key made for the run.
 //
 // A fence that is not in the path looks like one with nothing to block, so each side is
 // aimed at an outside address first and must count it. Chrome's own log of the sockets it
-// opened is the second witness. `--host-resolver-rules` is the belt: if the fence were
-// broken, this very script would still send nothing.
+// opened is the second witness. `--host-resolver-rules` is the belt for the page.
 
 import { SEEN_WHATS_NEW, PICK_WEBLN, checker, exit, launchChrome, pageRefusals, wait } from './cdp.mjs';
 import { serverRefusals } from './no-public-relays.mjs';
@@ -34,10 +33,11 @@ const published = [];
 const RELAY = `ws://127.0.0.1:${await createRelay({ port: 0, log: null, onEvent: (e) => published.push(e) }).ready}`;
 const PUBLIC = 'wss://relay.fence-e2e.example.com'; // public in form; resolves nowhere
 
+const BOOSTBOX = 'https://boostbox.fence-e2e.example.com';
+
 const port = await freePort();
 const APP = `http://127.0.0.1:${port}`;
-const env = { ...process.env };
-for (const k of ['BOOSTBOX_URL', 'BOOSTBOX_API_KEY', 'SITE_NOSTR_SK']) delete env[k];
+const env = { ...process.env, BOOSTBOX_URL: BOOSTBOX, BOOSTBOX_API_KEY: 'e2e', SITE_NOSTR_SK: '' };
 const server = spawn(process.execPath, ['node_modules/next/dist/bin/next', 'start', '-p', String(port), '-H', '127.0.0.1'], { env: testServerEnv(env), stdio: 'ignore' });
 process.on('exit', () => server.kill('SIGKILL'));
 for (let i = 0; i < 150 && !(await serverRefusals(APP)); i++) await wait(200);
@@ -133,7 +133,7 @@ t.equal('the boost note is on the LOCAL relay, once', notes().length, 1);
 
 console.log('\n3. What tried to leave');
 const refused = await serverRefusals(APP);
-t.ok('the server tried the PUBLIC BoostBox, and the fence refused it', refused.sends.some((l) => /^POST https:\/\/[^/]+\/boost$/.test(l)), JSON.stringify(refused));
+t.ok('the server tried its outside BoostBox, and the fence refused it', refused.sends.includes(`POST ${BOOSTBOX}/boost`), JSON.stringify(refused));
 t.ok('the boost went on without it (the route answered an error)', boxAnswers.length > 0 && boxAnswers.every((s) => s >= 500), boxAnswers.join(', '));
 const sockets = pageRefusals.filter((l) => l.startsWith('socket '));
 t.ok(`the pages tried outside relays, all refused: ${sockets.length}`, sockets.includes(`socket ${PUBLIC}/`) && sockets.length > 1, sockets.join(', '));

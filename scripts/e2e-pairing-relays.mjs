@@ -23,6 +23,7 @@
 // e2e:server -- dev -p 3019`, then BMB_APP=http://localhost:3019 npm run e2e:pairing.
 
 import { createRelay } from './local-relay.mjs';
+import { BRAND } from '../lib/brand.ts';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip44 } from 'nostr-tools';
 
@@ -131,7 +132,7 @@ t.equal('its relays are exactly the shipped pair', JSON.stringify([...parsed.rel
 t.ok('no retired relay is in it', !parsed.relays.some((r) => RETIRED.includes(r.replace(/\/$/, ''))), JSON.stringify(parsed.relays));
 for (const url of EXPECTED) {
   const res = await fetch(url.replace(/^wss:/, 'https:'), {
-    headers: { accept: 'application/nostr+json' }, signal: AbortSignal.timeout(10000),
+    headers: { accept: 'application/nostr+json', 'User-Agent': BRAND.userAgent }, signal: AbortSignal.timeout(10000),
   }).catch((e) => ({ status: String(e.cause?.code ?? e.message) }));
   t.equal(`${url} is up (a GET of its NIP-11 page)`, res.status, 200);
 }

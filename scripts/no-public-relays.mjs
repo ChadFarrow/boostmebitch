@@ -168,6 +168,9 @@ function parse(url) {
   try { return new URL(url); } catch { return null; }
 }
 
+/** `url` without its query, which can hold a secret. */
+const bare = (url) => url.replace(/[?#].*$/, '');
+
 function isLocal(url) {
   const u = parse(url);
   return !!u && (u.protocol === 'ws:' || u.protocol === 'wss:') && LOOPBACK.has(u.hostname);
@@ -177,7 +180,7 @@ class LocalOnlyWebSocket extends Real {
   constructor(url, protocols) {
     const href = String(url);
     if (!isLocal(href)) {
-      relayGuard.refused.push(href);
+      relayGuard.refused.push(bare(href));
       // A route that reads a relay must see a dead relay, not a dead server.
       if (!IS_SERVER && (!relayGuard.expectedHost || parse(href)?.hostname !== relayGuard.expectedHost)) {
         console.error(`\n  REFUSED: something tried to open ${href}.`);
@@ -200,7 +203,7 @@ globalThis.WebSocket = LocalOnlyWebSocket;
 const realSend = Real.prototype.send;
 Real.prototype.send = function send(data) {
   if (!isLocal(this.url)) {
-    relayGuard.refused.push(this.url);
+    relayGuard.refused.push(bare(this.url));
     throw new Error(`no-public-relays: refused to send to ${this.url}`);
   }
   return realSend.call(this, data);
@@ -228,11 +231,20 @@ for (const [mod, scheme] of [[http, 'http:'], [https, 'https:']]) {
   const real = mod.request;
   mod.request = function request(first, ...rest) {
     const opts = { ...(first instanceof URL || typeof first === 'string' ? {} : first), ...(typeof rest[0] === 'object' ? rest[0] : {}) };
+    const name = String(opts.hostname ?? opts.host ?? 'localhost');
+    const host = /^[^[].*:.*:/.test(name) ? `[${name}]` : name.replace(/:\d+$/, '');
     const url = first instanceof URL || typeof first === 'string' ? String(first)
-      : `${opts.protocol ?? scheme}//${opts.hostname ?? String(opts.host ?? 'localhost').replace(/:\d+$/, '')}${opts.port ? `:${opts.port}` : ''}${opts.path ?? '/'}`;
+      : `${opts.protocol ?? scheme}//${host}${opts.port ? `:${opts.port}` : ''}${opts.path ?? '/'}`;
+    // The client of the `ws` package: a GET that becomes a socket, past the class above.
+    if (Object.keys(opts.headers ?? {}).some((h) => /^upgrade$/i.test(h)) && socketRefused(url)) {
+      relayGuard.refused.push(bare(url));
+      throw new Error(`no-public-relays: refused ${bare(url)}`);
+    }
     if (refuseSend(opts.method ?? 'GET', url)) throw new Error('request failed (test fence)');
     return real.call(this, first, ...rest);
   };
+  // Node's own `get` calls the `request` it was born with.
+  mod.get = (...args) => { const r = mod.request(...args); r.end(); return r; };
 }
 syncBuiltinESMExports();
 

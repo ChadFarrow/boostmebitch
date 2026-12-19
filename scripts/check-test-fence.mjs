@@ -85,24 +85,29 @@ for (const [m, u] of [
   same('page: each refusal is told once, with no query', told, ['socket wss://relay.damus.io/', 'POST https://tardbox.com/boost', 'POST https://hook.example.com/x', 'POST https://hook.example.com/y']);
 }
 {
-  const env = testServerEnv({ PATH: process.env.PATH, SITE_NOSTR_SK: 'given', NODE_OPTIONS: '--no-warnings' });
+  const env = testServerEnv({ PATH: process.env.PATH, SITE_NOSTR_SK: 'given', NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --no-warnings` });
   same('server: a value the test gives stays, the rest is empty (Next keeps empty over .env.local)',
     SENDING_ENV.map((k) => env[k]), SENDING_ENV.map((k) => (k === 'SITE_NOSTR_SK' ? 'given' : '')));
   // A public address that is never asked: if the fence were gone, `.invalid` as the socket
   // host and the dead DNS of checks.sh still send nothing.
   const r = spawnSync(process.execPath, ['--input-type=module', '-e', `
-    import http from 'node:http'; import https, { request } from 'node:https';
+    import http from 'node:http'; import https, { request } from 'node:https'; import WS from 'ws';
     const out = [];
     try { new WebSocket('wss://relay.fence.invalid'); out.push('open'); } catch { out.push('refused'); }
     out.push(await fetch('https://tardbox.com.fence.example.com/boost', { method: 'POST', body: '{}' }).then(() => 'sent', (e) => /fence/.test(e.message) ? 'refused' : 'tried'));
     try { request({ method: 'POST', hostname: 'hook.fence.example.com', path: '/x?token=secret' }).on('error', () => {}); out.push('tried'); } catch { out.push('refused'); }
+    try { new WS('wss://ws.fence.invalid/r?k=secret').on('error', () => {}); out.push('tried'); } catch { out.push('refused'); }
+    try { https.get('https://pusher.fence.example.com/podping?url=x&reason=update').on('error', () => {}); out.push('tried'); } catch { out.push('refused'); }
     const s = http.createServer((q, a) => a.end('<script src="/_next/x.js">')).listen(0, '127.0.0.1', async () => {
       const base = 'http://127.0.0.1:' + s.address().port;
       out.push(await (await fetch(base + '/__bmb-test-fence')).json(), (await (await fetch(base + '/')).text()).length);
       console.log(JSON.stringify(out)); process.exit(0);
     });`], { env, encoding: 'utf8', timeout: 20000 });
   same('server: a preloaded process refuses, stays up, and says what it refused', JSON.parse(r.stdout.trim().split('\n').pop() || 'null'),
-    ['refused', 'refused', 'refused', { fence: true, sockets: ['wss://relay.fence.invalid'], sends: ['POST https://tardbox.com.fence.example.com/boost', 'POST https://hook.fence.example.com/x'] }, 26]);
+    ['refused', 'refused', 'refused', 'refused', 'refused', {
+      fence: true, sockets: ['wss://relay.fence.invalid', 'https://ws.fence.invalid:443/r'],
+      sends: ['POST https://tardbox.com.fence.example.com/boost', 'POST https://hook.fence.example.com/x', 'GET https://pusher.fence.example.com/podping'],
+    }, 26]);
 
   /** What `requireFence` does with a server that answers `body`, as its exit code. */
   const ask = (url, body) => spawnSync(process.execPath, ['--input-type=module', '-e', `
@@ -119,6 +124,18 @@ for (const [m, u] of [
 const PHONE_WATCHER = 'android-advance.mjs';
 /** A Node loader hook, not a test. */
 const NOT_A_TEST = 'e2e-resolve-hook.mjs';
+/** Scripts that sign or send an event without the fence, each with its reason. */
+const SIGNS_WITHOUT_FENCE = {
+  'local-relay.mjs': 'is the relay on this machine',
+  'seed-local-relay.mjs': 'reads public relays, writes to the one on this machine',
+  'probe-relay-kinds.mjs': 'its write half refuses a relay that is not on this machine',
+  'publish-site-profile.mjs': 'no test: Chad publishes the profile of the site key with it',
+  'check-community.mjs': 'signs, opens no socket',
+  'check-favbackup.mjs': 'signs, opens no socket',
+  'check-nip46-errors.mjs': 'signs, opens no socket',
+  'check-relay-req.mjs': 'sockets to its own server on 127.0.0.1',
+  'check-relay-socket.mjs': 'a stand-in socket class',
+};
 
 const code = (src) => src.split('\n').filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join('\n');
 /** What is wrong with one script, as a list of sentences. */
@@ -131,6 +148,10 @@ function faults(name, src) {
   }
   if (/next\/dist\/bin\/next|\.bin\/next|spawn\w*\(\s*['"](npx|next)['"]/.test(c) && !/testServerEnv\(/.test(c)) {
     out.push('starts an app server without testServerEnv (scripts/test-server.mjs)');
+  }
+  if (/finalizeEvent\(|['"]EVENT['"]|\.publish\(/.test(c) && !/^e2e-/.test(name) && !Object.hasOwn(SIGNS_WITHOUT_FENCE, name)
+    && !/['"]\.\/(cdp|no-public-relays)\.mjs['"]/.test(c)) {
+    out.push('signs or sends an event without the fence: import ./no-public-relays.mjs first, or name it in SIGNS_WITHOUT_FENCE with its reason');
   }
   if (/^e2e-/.test(name)) {
     const browser = /\blaunchChrome\(/.test(c);
@@ -153,6 +174,7 @@ for (const [label, name, src, n] of [
   ['a fence only in a comment', 'shoot-x.mjs', 'const b = await chromium.launch({ executablePath: process.env.CHROME_PATH });\n// addInitScript(PAGE_FENCE)', 1],
   ['a bare next start', 'e2e-x.mjs', "import { checker } from './cdp.mjs';\nspawn('node_modules/.bin/next', ['start']);", 1],
   ['no fence at all, and an app server', 'e2e-x.mjs', "const APP = process.env.APP_URL;\nawait fetch(APP);", 2],
+  ['a probe that signs', 'probe-x.mjs', "const e = finalizeEvent(t, sk);\nws.send(JSON.stringify(['EVENT', e]));", 1],
   ['a pool before the fence', 'e2e-x.mjs', "import { SimplePool } from 'nostr-tools';\nimport { wait } from './cdp.mjs';", 1],
   ['the usual script', 'e2e-x.mjs', "import { launchChrome } from './cdp.mjs';\nconst APP = process.env.APP_URL;\nawait launchChrome({});", 0],
 ]) same(`the scan on ${label}`, faults(name, src).length, n);
