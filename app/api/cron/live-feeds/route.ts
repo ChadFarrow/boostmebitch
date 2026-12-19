@@ -9,7 +9,8 @@ import { runLiveFeedsCheck } from '@/lib/live-feeds';
 // it alone kept the Neon compute awake a third of the time). Both Vercel projects build from
 // this repo, so both fire it; the run's atomic claim in the database makes the
 // two one run, and a stranger's GET can at most move a run up — it changes no
-// answer, because the check only reads public feeds and writes bookkeeping.
+// answer, because the check only reads public feeds and writes bookkeeping. The
+// podpings below are owed already, and the claim sends each one once.
 //
 // When the project sets CRON_SECRET, Vercel sends it as a bearer token and
 // nothing else may run the check.

@@ -383,8 +383,8 @@ async function run() {
       at.set(r.body.id, (await call('GET', `${PLAYLISTS}/${r.body.id}`)).body?.playlist?.updatedAt);
       return r.body.id;
     };
-    const save = async (pid, title) => {
-      const r = await call('PUT', `${PLAYLISTS}/${pid}`, { sk: owner, body: { draft: draft({ title }), expectedUpdatedAt: at.get(pid) } });
+    const save = async (pid, title, path = pid) => {
+      const r = await call('PUT', `${PLAYLISTS}/${path}`, { sk: owner, body: { draft: draft({ title }), expectedUpdatedAt: at.get(pid) } });
       check(`SAVE "${title}" -> 200, and it does not wait (${r.ms} ms)`, r.status === 200 && r.ms < 5000, JSON.stringify(r).slice(0, 200));
       at.set(pid, r.body?.playlist?.updatedAt);
     };
@@ -397,7 +397,8 @@ async function run() {
     await back(a, 590);
     const t0 = Date.now();
     await save(a, 'late A 2');
-    await save(a, 'late A 3');
+    // In capitals: the same row, so no second wait, and never a podping for a second address.
+    await save(a, 'late A 3', a.toUpperCase());
     await expectCalls('two SAVEs inside the window: nothing yet', { gh: 2, ping: 0, pp: 0 });
     const log = await expectCalls('when it ends: ONE late podping, with the newest feed', { gh: 0, ping: 0, pp: 1, feeds: [feedOf(a)], fed: { status: 200, title: 'late A 3' }, waitMs: 20_000 });
     check(`it came after the window, not before (${log[0]?.at - t0} ms)`, log[0]?.at - t0 >= 10_000);
@@ -442,7 +443,7 @@ async function run() {
     await expectCalls('late B: its publish', { gh: 1, ping: 0, pp: 1, feeds: [feedOf(b)] });
     await back(b, 592);
     await save(b, 'late B 2');
-    const del = await call('DELETE', `${PLAYLISTS}/${b}`, { sk: owner });
+    const del = await call('DELETE', `${PLAYLISTS}/${b.toUpperCase()}`, { sk: owner });
     check('late B: delete -> 200', del.status === 200);
     await expectCalls('the delete sends its own podping', { gh: 2, ping: 0, pp: 1, feeds: [feedOf(b)], fed: { status: 410 } });
     await sleep(10_000);

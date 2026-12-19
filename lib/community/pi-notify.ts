@@ -320,8 +320,8 @@ async function podpingPublish(id: string, ping: string, late = false): Promise<v
   await sendPodpings(ping, [feedUrl]);
 }
 
-/** One run sends at most this many, and the next run the rest. */
-const OWED_PER_RUN = 20;
+/** One run sends at most this many, and the next run the rest: three rounds of slow calls fit the cron's 120 s. */
+const OWED_PER_RUN = 12;
 
 /**
  * The late podpings that no request sent, because the server stopped during its wait. The
@@ -377,7 +377,9 @@ export function notifyPodcastIndexAfter(ids: string | string[], kind: PiNotifyKi
   // rules (`podpingTarget`, `podpingAllowed`): the two never wait on or stamp each other.
   const ping = podpingTarget();
   if (!base && !ping) return;
-  const list = Array.isArray(ids) ? ids : [ids];
+  // Lower case, as the store and the published address write it: an id comes from a request,
+  // and one in capitals finds the same row but would announce a second address for good.
+  const list = (Array.isArray(ids) ? ids : [ids]).map((id) => id.toLowerCase());
   if (list.length === 0) return;
   const piOne = kind === 'publish' ? announcePublish : announceGone;
   const ppOne = kind === 'publish' ? podpingPublish : podpingGone;

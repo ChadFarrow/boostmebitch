@@ -485,7 +485,8 @@ export async function claimPodping(id: string, prev: Date | null, at: Date): Pro
  * Live playlists with a SAVE newer than their last podping, and that podping older than
  * `windowMs`: no app was told about the SAVE. Only playlists that had a podping before, so
  * the daily caps on first ones stay as they are, and none that `podpingAllowed` refuses
- * every time, or those would fill `limit`. Empty when the columns are missing.
+ * every time, or those would fill `limit`. The newest SAVE first, so a feed that never
+ * answers cannot hold the others back for good. Empty when the columns are missing.
  */
 export async function listOwedPodpings(windowMs: number, minSongs: number, limit: number): Promise<string[]> {
   try {
@@ -495,7 +496,7 @@ export async function listOwedPodpings(windowMs: number, minSongs: number, limit
           and p.podping_at < now() - interval '1 millisecond' * $1::float8
           and jsonb_array_length(p.songs) >= $2
           and not exists (select 1 from community_bans b where b.pubkey = p.owner_pubkey)
-        order by p.podping_at limit $3`,
+        order by p.updated_at desc limit $3`,
       [windowMs, minSongs, limit],
     );
     return rows.map((r) => r.id);
