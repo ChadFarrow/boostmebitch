@@ -30,8 +30,10 @@ export function useClipMakers(pubkeys: string[]): Map<string, ProfileMetadata> |
 
 /**
  * "Clipped by …". A name from the maker key's own profile is the real one: with `link`, it
- * opens that person's page (/npub). A name the maker only typed says "not verified"
- * (`makerCredit`, lib/community/clip-rules.ts). Nothing while the profiles load.
+ * opens that person's page (/npub). A name the maker only typed has no link and no ⚡ ZAP, and
+ * no words that say so (Chad, 2026-12-19: "remove that not verified verbiage from the site").
+ * `makerCredit` (lib/community/clip-rules.ts) decides which one it is. Nothing while the
+ * profiles load.
  */
 export function ClipMaker({ clip, profiles, link = false }: {
   clip: Pick<StoredClip, 'ownerPubkey' | 'ownerName'>;
@@ -43,8 +45,8 @@ export function ClipMaker({ clip, profiles, link = false }: {
   if (!credit) return null;
   if (!credit.verified) {
     // <bdi>: a typed name is the guest's own text, and a right-to-left override in it
-    // (U+202E) would otherwise run on and turn "(not verified)" backwards.
-    return <span data-clip-maker="typed">Clipped by <bdi>{credit.name}</bdi> <span className="text-muted">(not verified)</span></span>;
+    // (U+202E) would otherwise run on and turn the text after it backwards.
+    return <span data-clip-maker="typed">Clipped by <bdi>{credit.name}</bdi></span>;
   }
   if (!link || !HEX64.test(clip.ownerPubkey)) return <span data-clip-maker="nostr">Clipped by <bdi>{credit.name}</bdi></span>;
   return (

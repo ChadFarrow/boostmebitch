@@ -34,6 +34,7 @@
     "check:favbackup": "node --experimental-strip-types scripts/check-favbackup.mjs",
     "check:favsync": "node --experimental-strip-types scripts/check-favsync.mjs",
     "check:conformance": "node scripts/conformance.mjs",
+    "check:playlistconformance": "node scripts/playlist-conformance.mjs",
     "check:readtrust": "node --experimental-strip-types scripts/check-readtrust.mjs",
     "check:lease": "node --experimental-strip-types scripts/check-lease.mjs",
     "check:nwcerror": "node --experimental-strip-types scripts/check-nwcerror.mjs",
@@ -46,6 +47,7 @@
     "e2e:communityapi": "node scripts/e2e-community-api.mjs",
     "e2e:clipsapi": "node scripts/e2e-clips-api.mjs",
     "e2e:clips": "node scripts/e2e-clips.mjs",
+    "e2e:clipspublic": "node scripts/e2e-clips-public.mjs",
     "e2e:clipsshow": "node scripts/e2e-clips-show.mjs",
     "e2e:clipsadmin": "node scripts/e2e-clips-admin.mjs",
     "e2e:clipzap": "node scripts/e2e-clip-zap.mjs",
@@ -275,6 +277,7 @@
     "check:trackorder": "node --experimental-strip-types scripts/check-track-order.mjs",
     "check:playlistarchive": "node scripts/check-playlist-archive.mjs",
     "check:playlistrss": "node --experimental-strip-types scripts/check-playlist-rss.mjs",
+    "check:collect": "node --experimental-strip-types scripts/check-collect.mjs",
     "e2e:moved": "node scripts/e2e-moved.mjs",
     "e2e:mentionlinks": "node scripts/e2e-mention-links.mjs",
     "e2e:layout": "node scripts/e2e-layout.mjs",
@@ -293,7 +296,8 @@
     "e2e:topblur": "node scripts/e2e-top-blur.mjs",
     "check:irc": "node --experimental-strip-types scripts/check-irc.mjs",
     "e2e:irc": "node --experimental-strip-types scripts/e2e-irc.mjs",
-    "e2e:liveurl": "node scripts/e2e-live-show-url.mjs"
+    "e2e:liveurl": "node scripts/e2e-live-show-url.mjs",
+    "e2e:collect": "node scripts/e2e-collect.mjs"
   },
   "dependencies": {
     "@buildonspark/spark-sdk": "^0.16.0",
