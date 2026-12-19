@@ -528,8 +528,11 @@ export const PODPING_REASON = 'update';
 
 /** What `podpingEndpoint` reads. It never sees the token: only whether one is set. */
 export interface PodpingEnv {
-  /** `COMMUNITY_PI_NOTIFY`: the one switch for every public notice a playlist write sends. */
-  notify: string | undefined;
+  /**
+   * `COMMUNITY_PODPING`: the podping's OWN switch (Chad, 2026-12-16), apart from
+   * `COMMUNITY_PI_NOTIFY`, which no longer turns the podping on or off.
+   */
+  podping: string | undefined;
   /** `PODPING_ENDPOINT_URL`: Chad's msp-podping-service pusher. */
   endpoint: string | undefined;
   /** Is `PODPING_BEARER_TOKEN` set? (The value is read only where the request is made.) */
@@ -544,19 +547,21 @@ export interface PodpingEnv {
  * A podping is written to the Hive blockchain, so it is public and permanent, and
  * the request carries a bearer token. So, in the same order as `piNotifyBase`:
  *
- * - `COMMUNITY_PI_NOTIFY=on` (one switch turns every public notice off), and
+ * - `COMMUNITY_PODPING=on`, its own switch (the Podcast Index notice stays off), and
  * - the endpoint and the token are both set, and
  * - the endpoint is `https:` with no userinfo (the token rides in a header), and
  * - the feed origin is `https://www.boostmebuddy.com`, and
- * - Vercel production, or the `beta` branch's preview; a PR preview and a laptop
- *   with the real values in `.env.local` send nothing.
+ * - Vercel production, or the preview of the `beta` or `alpha` branch (Chad, 2026-12-19:
+ *   "for any playlist creation or update across all versions"; all of them write the one
+ *   real store); a PR preview and a laptop with the real values in `.env.local` send
+ *   nothing. `piNotifyBase` still leaves alpha out.
  *
  * A test's endpoint on a loopback address (`http://127.0.0.1:<port>`) skips the
  * last two checks: nothing leaves the machine. Anything else that is not https is
  * null, NEVER sent as written.
  */
 export function podpingEndpoint(env: PodpingEnv): string | null {
-  if (env.notify !== 'on' || !env.endpoint || !env.hasToken) return null;
+  if (env.podping !== 'on' || !env.endpoint || !env.hasToken) return null;
   let u: URL;
   try {
     u = new URL(env.endpoint);
@@ -568,7 +573,8 @@ export function podpingEndpoint(env: PodpingEnv): string | null {
   if (loopback) return u.protocol === 'http:' ? u.origin + u.pathname : null;
   if (u.protocol !== 'https:') return null;
   if (env.feedOrigin !== PRODUCTION_FEED_ORIGIN) return null;
-  const deployed = env.vercelEnv === 'production' || (env.vercelEnv === 'preview' && env.gitRef === 'beta');
+  const deployed = env.vercelEnv === 'production'
+    || (env.vercelEnv === 'preview' && (env.gitRef === 'beta' || env.gitRef === 'alpha'));
   return deployed ? u.origin + u.pathname : null;
 }
 
@@ -603,7 +609,7 @@ export function podpingRequestUrl(endpoint: string, feedUrl: string): string | n
  */
 export const PI_ADD_FORM = 'https://podcastindex.org/add';
 
-/** One notice (keyless `hub/pubnotify` + podping) per feed in this window. */
+/** One notice (two keyless `hub/pubnotify`) per feed in this window; one podping too (`podpingAllowed`). */
 export const PI_NOTICE_THROTTLE_MS = 10 * 60_000;
 /** At most this many of ONE owner's playlists get their FIRST notice in a day. */
 export const PI_NOTICE_OWNER_DAILY = 5;
@@ -637,9 +643,9 @@ export type PiNoticeRefusal = 'unknown' | 'banned' | 'too-few-songs' | 'throttle
 export type PiNoticeVerdict = { send: true; first: boolean } | { send: false; reason: PiNoticeRefusal };
 
 /**
- * May a publish or SAVE send its notice (one keyless `hub/pubnotify`, its second
- * one, and one podping)? A notice can add the feed to Podcast Index for good (PI has
- * no delete) and writes a public podping to Hive, and it needs no key, so a maker
+ * May a publish or SAVE send its notice (one keyless `hub/pubnotify` and its second
+ * one)? A notice can add the feed to Podcast Index for good (PI has no delete), and it
+ * needs no key, so a maker
  * could otherwise use this site to put junk feeds there. So:
  *
  * - not when the owner is banned, nor with fewer than `MIN_SONGS` songs;
@@ -670,6 +676,22 @@ export function piNoticeAllowed(f: PiNoticeFacts): PiNoticeVerdict {
   if (first && f.ownerFirstToday >= PI_NOTICE_OWNER_DAILY) return { send: false, reason: 'owner-cap' };
   if (first && f.allFirstToday >= PI_NOTICE_GLOBAL_DAILY) return { send: false, reason: 'global-cap' };
   return { send: true, first };
+}
+
+/**
+ * May a publish or SAVE send its podping? The same guards as the Podcast Index notice
+ * (`piNoticeAllowed`), on the podping's OWN state (`podping_at`, `podping_first_at`), so
+ * the two switches never move each other's throttle or caps: not banned, `MIN_SONGS`
+ * songs, one podping per feed per `PI_NOTICE_THROTTLE_MS` (10 minutes, Chad, 2026-12-16),
+ * and a FIRST podping counts against `PI_NOTICE_OWNER_DAILY` and `PI_NOTICE_GLOBAL_DAILY`.
+ * A podping is public and permanent (Hive), so a maker must not be able to use this site
+ * to podping junk any more than to submit it. `inIndex` means nothing to a podping.
+ *
+ * A DELETE's podping does not ask: a delete happens once, and the apps must read the 410.
+ * It goes only for a feed that had a podping before (`podping_first_at`, pi-notify.ts).
+ */
+export function podpingAllowed(f: Omit<PiNoticeFacts, 'inIndex'>): PiNoticeVerdict {
+  return piNoticeAllowed({ ...f, inIndex: false });
 }
 
 /**
