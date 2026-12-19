@@ -1054,6 +1054,10 @@ check('escapeXml', escapeXml(`&<>"'`) === '&amp;&lt;&gt;&quot;&apos;');
   const pp = strip(readFileSync(new URL('../lib/community/podping-notify.ts', import.meta.url), 'utf8'));
   check('podping switch: podping-notify reads COMMUNITY_PODPING, never COMMUNITY_PI_NOTIFY',
     pp.includes('process.env.COMMUNITY_PODPING') && !pp.includes('COMMUNITY_PI_NOTIFY'));
+  const board = readFileSync(new URL('../lib/admin-overview.ts', import.meta.url), 'utf8');
+  check('podping switch: /admin names it COMMUNITY_PODPING, on from podpingTarget()',
+    /\{ name: 'COMMUNITY_PODPING', [^}]*on: podpingTarget\(\) !== null \}/.test(board)
+    && (board.match(/name: 'COMMUNITY_PI_NOTIFY'/g) ?? []).length === 1);
   const pi = strip(readFileSync(new URL('../lib/community/pi-notify.ts', import.meta.url), 'utf8'));
   const fn = (name) => new RegExp(`async function ${name}\\([^)]*\\)[^{]*\\{([\\s\\S]*?)\\n\\}`).exec(pi)?.[1] ?? '';
   const notice = fn('announcePublish') + fn('announceGone');
