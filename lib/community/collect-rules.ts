@@ -26,7 +26,7 @@
 // A MAKER CAN TAKE A PLAYLIST BACK (Chad, 2026-12-19). When the maker deletes the pointer
 // that a yes is tied to, the yes ends and the playlist leaves by itself. Only a signed
 // event of the pointer's OWN KEY is a delete; silence never is. Announced again, it waits
-// for a new yes. An official playlist of Chad's never leaves this way (`applyDeletes`).
+// for a new yes, unless its site is allowed: the allowed site is the yes. An official playlist of Chad's never leaves this way (`applyDeletes`).
 
 /** Where a found feed came from. */
 export type CollectSource = 'list' | 'pointer' | 'podping';
@@ -76,7 +76,7 @@ export interface CollectStateInput {
   allowed: boolean;
   /** An admin hid this playlist under another URL (`hiddenElsewhere`): `allowed` does not count. */
   hiddenElsewhere?: boolean;
-  /** Its maker deleted it after a yes (`withdrawnByMaker`): `allowed` does not count either. */
+  /** Its maker deleted it after a yes and has not announced it again (`withdrawnByMaker`): `allowed` does not count either. */
   withdrawn?: boolean;
 }
 
@@ -177,16 +177,19 @@ export function applyDeletes<T extends { feedUrl: string; decision: CollectDecis
 
 /**
  * True when a yes for this playlist ended with its maker's delete (`pointerEnded`): the
- * same address in any spelling, or the same GUID under another one. On an allowed site it
- * then waits for a new yes, instead of coming back by itself.
+ * same address in any spelling, or the same GUID under another one. `announcedAt` is the
+ * `created_at` of a pointer the feed names: one newer than the delete is the maker's new
+ * announcement, so on an allowed site the playlist comes back by itself (Chad, 2026-12-19:
+ * the allowed site is the approval). An old pointer, a podping or a list does not do that.
  */
 export function withdrawnByMaker(
   feedUrl: string,
   guid: string | null,
   words: readonly ({ feedUrl: string; decision: CollectDecision; feedGuid: string | null } & PointerTie)[],
+  announcedAt: number | null = null,
 ): boolean {
   const key = addressKey(feedUrl);
-  return words.some((w) => w.decision === 'yes' && pointerEnded(w)
+  return words.some((w) => w.decision === 'yes' && pointerEnded(w) && !(announcedAt !== null && announcedAt > w.pointerDeletedAt!)
     && ((!!guid && w.feedGuid?.toLowerCase() === guid.toLowerCase()) || addressKey(w.feedUrl) === key));
 }
 

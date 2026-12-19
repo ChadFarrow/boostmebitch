@@ -117,7 +117,8 @@ console.log("a maker's delete: it ends the yes that is tied to the same key's po
   const ended = [yes({ pointerDeletedAt: 101 })];
   eq('it is known by its address in any spelling, and by its GUID in any case', [withdrawnByMaker(U, null, ended), withdrawnByMaker(`${U}#x`, null, ended), withdrawnByMaker('https://b.example/x', 'G-1', ended)], [true, true, true]);
   eq('another feed is not, nor one whose yes holds', [withdrawnByMaker('https://b.example/x', 'g-2', ended), withdrawnByMaker('https://b.example/x', null, ended), withdrawnByMaker(U, 'g-1', [yes()])], [false, false, false]);
-  eq('announced again on an allowed site it waits, and a new yes shows it', [st({ allowed: true, withdrawn: true }), st({ allowed: true, withdrawn: true, decision: 'yes' })], ['pending', 'show']);
+  eq('a newer pointer is a new announcement; an old one, or one of the same second, is not', [300, 200, 199, null].map((at) => withdrawnByMaker(U, 'g-1', [{ ...yes(), pointerDeletedAt: 200 }], at)), [false, true, true, true]);
+  eq('deleted and not announced again it waits on an allowed site too, and a new yes shows it', [st({ allowed: true, withdrawn: true }), st({ allowed: true, withdrawn: true, decision: 'yes' })], ['pending', 'show']);
   eq('an address that can be stored and asked for', [A, `${A}é`, `${A}:with:colons`].map(storablePointerAddress), [true, true, true]);
   eq('a NUL, a line break, half a character, or a very long one is not', [`${A}\u0000`, `${A}\n`, `${A}\ud800`, A + 'x'.repeat(600)].map(storablePointerAddress), [false, false, false, false]);
 }
