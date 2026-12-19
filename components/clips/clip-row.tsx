@@ -131,8 +131,7 @@ export function ClipRow({
                   {where === 'show' ? clip.snapshot.episodeTitle : clip.snapshot.showTitle || clip.snapshot.episodeTitle}
                   {' · '}<span className="font-mono">{where === 'show' ? range : clipTimeLabel(clip.endSec - clip.startSec)}</span>
                 </span>
-                {/* Its own line, never in a truncated one: a cut line would drop
-                    "(not verified)" and leave a typed name looking real. */}
+                {/* Its own line, never in a truncated one: a cut line would drop the maker. */}
                 <span className="text-xs text-muted break-words">
                   <ClipMaker clip={clip} profiles={makers} />
                 </span>
