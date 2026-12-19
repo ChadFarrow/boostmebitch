@@ -13,7 +13,7 @@ import {
   artUploadSize, uploadedArtUrl, ART_UPLOAD_SERVER,
   blossomServersFromTags, artUploadServers, MAX_USER_BLOSSOM_SERVERS, coverStyleFor,
   foldName, MAX_OWNER_NAME_LEN, cleanMakerLn, makerLnOf, MAX_MAKER_LN_LEN, archiveDispatchBase, PRODUCTION_FEED_ORIGIN, piNotifyBase, PI_API_BASE,
-  podpingEndpoint, podpingRequestUrl, PODPING_MEDIUM, PODPING_REASON,
+  podpingEndpoint, podpingRequestUrl, podpingAllowed, PODPING_MEDIUM, PODPING_REASON,
   piNoticeAllowed, piSecondNotifyMs, piFeedIdFrom, PI_NOTICE_THROTTLE_MS, PI_NOTICE_OWNER_DAILY,
   PI_NOTICE_GLOBAL_DAILY, PI_SECOND_NOTIFY_MS, PI_ADD_FORM, MIN_SONGS, addSong, addSongs, albumAddText, songIdsFit, songsAddedElsewhere,
 } from '../lib/community/rules.ts';
@@ -885,20 +885,25 @@ check('escapeXml', escapeXml(`&<>"'`) === '&amp;&lt;&gt;&quot;&apos;');
 
 // podpingEndpoint — where a podping (and PODPING_BEARER_TOKEN) may go
 // (lib/community/podping-notify.ts). A podping is written to Hive, so it is public and
-// permanent, and the request carries a bearer token: the switch, both variables, an
+// permanent, and the request carries a bearer token: its OWN switch (COMMUNITY_PODPING,
+// 2026-12-16; COMMUNITY_PI_NOTIFY no longer reaches it), both variables, an
 // https endpoint with no userinfo, the real feed origin, and Vercel production or the
-// `beta` branch; or a loopback stub.
+// `beta` or `alpha` branch (alpha since 2026-12-19, Chad: "across all versions"); or a
+// loopback stub.
 {
   const PUSHER = 'https://msp-podping-service-production.up.railway.app';
-  const env = (o) => ({ notify: 'on', endpoint: PUSHER + '/', hasToken: true, vercelEnv: undefined, gitRef: undefined, feedOrigin: PRODUCTION_FEED_ORIGIN, ...o });
+  const env = (o) => ({ podping: 'on', endpoint: PUSHER + '/', hasToken: true, vercelEnv: undefined, gitRef: undefined, feedOrigin: PRODUCTION_FEED_ORIGIN, ...o });
   const vectors = [
-    { kind: 'switch unset: nowhere', args: [env({ notify: undefined, vercelEnv: 'production' })], want: null, alsoNaive: true },
-    { kind: 'switch "true", not "on": nowhere', args: [env({ notify: 'true', vercelEnv: 'production' })], want: null, alsoNaive: true },
+    { kind: 'switch unset: nowhere', args: [env({ podping: undefined, vercelEnv: 'production' })], want: null, alsoNaive: true },
+    { kind: 'switch "true", not "on": nowhere', args: [env({ podping: 'true', vercelEnv: 'production' })], want: null, alsoNaive: true },
     { kind: 'no endpoint: nowhere', args: [env({ endpoint: undefined, vercelEnv: 'production' })], want: null, alsoNaive: true },
     { kind: 'no token: nowhere', args: [env({ hasToken: false, vercelEnv: 'production' })], want: null, alsoNaive: true },
     { kind: 'production: the pusher (path kept, query dropped)', args: [env({ vercelEnv: 'production', gitRef: 'main', endpoint: PUSHER + '/?x=1' })], want: PUSHER + '/', alsoNaive: false },
     { kind: 'production: the pusher', args: [env({ vercelEnv: 'production', gitRef: 'main' })], want: PUSHER + '/', alsoNaive: true },
     { kind: 'the beta branch preview: the pusher', args: [env({ vercelEnv: 'preview', gitRef: 'beta' })], want: PUSHER + '/', alsoNaive: true },
+    { kind: 'the alpha branch preview: the pusher', args: [env({ vercelEnv: 'preview', gitRef: 'alpha' })], want: PUSHER + '/', alsoNaive: true },
+    { kind: 'a branch named like alpha: nowhere', args: [env({ vercelEnv: 'preview', gitRef: 'alpha-old' })], want: null },
+    { kind: 'vercel dev on alpha: nowhere', args: [env({ vercelEnv: 'development', gitRef: 'alpha' })], want: null },
     { kind: 'a PR preview: nowhere', args: [env({ vercelEnv: 'preview', gitRef: 'feat/playlist-podping' })], want: null },
     { kind: 'a preview with no branch: nowhere', args: [env({ vercelEnv: 'preview' })], want: null },
     { kind: 'a branch named like beta: nowhere', args: [env({ vercelEnv: 'preview', gitRef: 'beta-old' })], want: null },
@@ -907,7 +912,8 @@ check('escapeXml', escapeXml(`&<>"'`) === '&amp;&lt;&gt;&quot;&apos;');
     { kind: 'production with a local feed origin: nowhere', args: [env({ vercelEnv: 'production', feedOrigin: 'http://localhost:3123' })], want: null },
     { kind: 'a loopback stub, no deploy checks', args: [env({ endpoint: 'http://127.0.0.1:48555/', feedOrigin: 'http://localhost:3123' })], want: 'http://127.0.0.1:48555/', alsoNaive: true },
     { kind: 'a localhost stub, query dropped', args: [env({ endpoint: 'http://localhost:48555/p?token=x' })], want: 'http://localhost:48555/p' },
-    { kind: 'a stub still needs the switch', args: [env({ notify: undefined, endpoint: 'http://127.0.0.1:48555/' })], want: null, alsoNaive: true },
+    { kind: 'COMMUNITY_PI_NOTIFY alone does not turn the podping on', args: [env({ podping: undefined, notify: 'on', vercelEnv: 'production' })], want: null, alsoNaive: true },
+    { kind: 'a stub still needs the switch', args: [env({ podping: undefined, endpoint: 'http://127.0.0.1:48555/' })], want: null, alsoNaive: true },
     { kind: 'a stub still needs the token', args: [env({ hasToken: false, endpoint: 'http://127.0.0.1:48555/' })], want: null, alsoNaive: true },
     { kind: 'https to loopback: nowhere (the stub is http)', args: [env({ endpoint: 'https://127.0.0.1:48555/', vercelEnv: 'production' })], want: null },
     { kind: 'plain http to a public host on production: nowhere (the token rides in a header)', args: [env({ endpoint: 'http://pusher.example/', vercelEnv: 'production' })], want: null },
@@ -917,7 +923,7 @@ check('escapeXml', escapeXml(`&<>"'`) === '&amp;&lt;&gt;&quot;&apos;');
     { kind: 'an endpoint typo on production: nowhere, never sent as written', args: [env({ endpoint: 'msp-podping.example', vercelEnv: 'production' })], want: null },
   ];
   // The obvious wrong version: the switch, the two variables, and the endpoint as written.
-  const naive = (e) => (e.notify === 'on' && e.endpoint && e.hasToken ? e.endpoint : null);
+  const naive = (e) => (e.podping === 'on' && e.endpoint && e.hasToken ? e.endpoint : null);
   for (const v of vectors) {
     check('podping endpoint: ' + v.kind, podpingEndpoint(...v.args) === v.want);
     const n = naive(...v.args);
@@ -1020,6 +1026,74 @@ check('escapeXml', escapeXml(`&<>"'`) === '&amp;&lt;&gt;&quot;&apos;');
   check('pi-notify: no add/byfeedurl request in the code', !/add\/byfeedurl/.test(code));
   const body = /async function pubnotify\([^)]*\)[^{]*\{([\s\S]*?)\n\}/.exec(code)?.[1] ?? '';
   check('pi-notify: pubnotify sends a User-Agent and no key headers', body.includes("'User-Agent'") && !/authHeaders|X-Auth|Authorization/i.test(body));
+}
+
+// podpingAllowed — may a publish or SAVE send its podping? Its OWN switch since
+// 2026-12-16 (COMMUNITY_PODPING), so its OWN state (podping_at, podping_first_at): the
+// same guards as the notice (banned, MIN_SONGS, one per feed per 10 minutes, the first
+// one under the caps), and `inIndex` means nothing to it. And the source: the switch is
+// COMMUNITY_PODPING, the notice path sends no podping, and neither path stamps the
+// other's columns. The obvious wrong version: the notice rules with a feed in the index.
+{
+  const NOW = Date.parse('2026-12-16T18:00:00Z');
+  const f = (o) => ({
+    banned: false, songCount: MIN_SONGS, notifiedBefore: false, lastNotifiedAt: null,
+    ownerFirstToday: 0, allFirstToday: 0, now: NOW, ...o,
+  });
+  const ago = (ms) => NOW - ms;
+  const show = (v) => (v.send ? (v.first ? 'send first' : 'send') : v.reason);
+  const vectors = [
+    ['a new playlist: a first podping', f({}), 'send first'],
+    ['a second SAVE 2 minutes later: none (one podping per feed in 10 minutes)', f({ notifiedBefore: true, lastNotifiedAt: ago(2 * 60_000) }), 'throttled'],
+    ['one ms inside the 10 minutes: none', f({ notifiedBefore: true, lastNotifiedAt: ago(PI_NOTICE_THROTTLE_MS - 1) }), 'throttled'],
+    ['10 minutes after: a podping', f({ notifiedBefore: true, lastNotifiedAt: ago(PI_NOTICE_THROTTLE_MS) }), 'send'],
+    ['a banned owner: none', f({ banned: true }), 'banned'],
+    ['nine songs: none', f({ songCount: MIN_SONGS - 1 }), 'too-few-songs'],
+    ['the owner\'s sixth new playlist today: none', f({ ownerFirstToday: PI_NOTICE_OWNER_DAILY }), 'owner-cap'],
+    ['the 31st new playlist today: none', f({ allFirstToday: PI_NOTICE_GLOBAL_DAILY }), 'global-cap'],
+    // A feed Podcast Index holds is no reason to skip the podping caps.
+    ['a fact named inIndex is ignored: the caps still hold', f({ inIndex: true, ownerFirstToday: PI_NOTICE_OWNER_DAILY }), 'owner-cap'],
+  ];
+  for (const [kind, facts, want] of vectors) {
+    const got = show(podpingAllowed(facts));
+    check(`podping rules: ${kind} (${got})`, got === want);
+  }
+  check('podping rules: the 10-minute window is 10 minutes', PI_NOTICE_THROTTLE_MS === 10 * 60_000);
+
+  const strip = (src) => src.split('\n').filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join('\n');
+  const pp = strip(readFileSync(new URL('../lib/community/podping-notify.ts', import.meta.url), 'utf8'));
+  check('podping switch: podping-notify reads COMMUNITY_PODPING, never COMMUNITY_PI_NOTIFY',
+    pp.includes('process.env.COMMUNITY_PODPING') && !pp.includes('COMMUNITY_PI_NOTIFY'));
+  const board = readFileSync(new URL('../lib/admin-overview.ts', import.meta.url), 'utf8');
+  check('podping switch: /admin names it COMMUNITY_PODPING, on from podpingTarget()',
+    /\{ name: 'COMMUNITY_PODPING', [^}]*on: podpingTarget\(\) !== null \}/.test(board)
+    && (board.match(/name: 'COMMUNITY_PI_NOTIFY'/g) ?? []).length === 1);
+  const pi = strip(readFileSync(new URL('../lib/community/pi-notify.ts', import.meta.url), 'utf8'));
+  const fn = (name) => new RegExp(`async function ${name}\\([^)]*\\)[^{]*\\{([\\s\\S]*?)\\n\\}`).exec(pi)?.[1] ?? '';
+  const notice = fn('announcePublish') + fn('announceGone');
+  const podping = fn('podpingPublish') + fn('podpingGone');
+  check('podping split: the notice path sends no podping and stamps no podping column',
+    !!notice && !/sendPodpings|claimPodping|readPodpingRow/.test(notice));
+  check('podping split: the podping path calls no Podcast Index and stamps no notice column',
+    !!podping && /sendPodpings/.test(podping) && !/pubnotify|claimPiNotice|readPiNoticeRow|lookupPiFeedId|setPiFeedId/.test(podping));
+  check('podping split: a publish podping asks podpingAllowed and claims podping_at', /podpingAllowed\(/.test(fn('podpingPublish')) && /claimPodping\(/.test(fn('podpingPublish')));
+  check('podping split: a delete podping asks no rules (the apps must read the 410)', !/podpingAllowed|claimPodping/.test(fn('podpingGone')));
+  check('podping split: a delete podping goes only for a feed that had one, and fails closed',
+    /podpingSentBefore\(/.test(fn('podpingGone')) && /if \(!sent\)/.test(fn('podpingGone')) && /catch \(e\)[\s\S]*?return;/.test(fn('podpingGone')));
+  const store = readFileSync(new URL('../lib/community/store.ts', import.meta.url), 'utf8');
+  const claim = /export async function claimPodping[\s\S]*?\n\}/.exec(store)?.[0] ?? '';
+  check('podping state: the claim moves podping_at only if it still holds the value read (one podping per race)',
+    /podping_at is not distinct from \$2/.test(claim) && !/pi_notified_at/.test(claim));
+  const schema = readFileSync(new URL('./community-schema.sql', import.meta.url), 'utf8');
+  check('podping state: the schema adds podping_at and podping_first_at',
+    /add column if not exists podping_at timestamptz/.test(schema) && /add column if not exists podping_first_at timestamptz/.test(schema));
+  const norm = (s) => s.replace(/\s+/g, ' ').trim();
+  const own = /export const PODPING_SCHEMA = `([\s\S]*?)`;/.exec(store)?.[1] ?? '';
+  check('podping state: PODPING_SCHEMA is in community-schema.sql word for word', !!norm(own) && norm(schema).includes(norm(own)));
+  check('podping state: PODPING_SCHEMA only adds', !!own && !/\b(drop|delete|update|truncate|rename)\b/i.test(own));
+  const ensure = /export async function ensurePodpingColumns[\s\S]*?\n\}/.exec(store)?.[0] ?? '';
+  check('podping state: the alter gives up its lock wait, so feed reads never queue behind it', /lock_timeout/.test(ensure));
+  check('podping state: only a publish podping makes the columns', /ensurePodpingColumns\(/.test(fn('podpingPublish')) && !/ensurePodpingColumns/.test(fn('podpingGone')));
 }
 
 // localTarget — the app server and the database an e2e script that WRITES playlists
