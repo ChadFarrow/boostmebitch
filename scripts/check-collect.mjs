@@ -21,7 +21,7 @@ import {
   collectableUrl, contestedGuids, isOwnFeedUrl, podpingCandidates, pointerSourceApp,
 } from '../lib/community/collect-rules.ts';
 import {
-  COLLECT_APP_LISTS, COLLECT_LISTS_SCHEMA, LIST_EVERY_MS, LIST_PRESS_MS, alreadyHave, feedReadDue, keepRead, listDrop, listReadAt, mergeListed, parseJsonList, withListedGuids,
+  COLLECT_APP_LISTS, COLLECT_LISTS_SCHEMA, FOUND_FEEDS_SCHEMA, askIfChanged, foundWaitMs, LIST_EVERY_MS, LIST_PRESS_MS, alreadyHave, feedReadDue, keepRead, listDrop, listReadAt, mergeListed, parseJsonList, withListedGuids,
 } from '../lib/community/collect-list-rules.ts';
 import { classifyPlaylist, newestVersions, playlistDeleted, pointerTrust } from '../lib/playlist-pointer.ts';
 import { playlistFeedFacts } from '../lib/feed-xml.ts';
@@ -346,6 +346,16 @@ console.log('the lists of other sites: how often, and what drops out');
   eq('mergeListed: a whole list removes what it names no more, but not one with a yes', [merge(true).length, merge(true, (u) => u === 'https://a.example/2').length], [2, 3]);
   const sql = readFileSync(new URL('./community-schema.sql', import.meta.url), 'utf8');
   eq('the SQL file carries the same table', sql.includes(COLLECT_LISTS_SCHEMA.trim()), true);
+  eq('the SQL file carries the table of the feed copies too', sql.includes(FOUND_FEEDS_SCHEMA.trim()), true);
+  eq('a found feed waits an hour, and double after each failure, to 12 hours',
+    [0, 1, 2, 3, 4, 40, -1].map((f) => foundWaitMs(f) / (60 * MIN)), [1, 2, 4, 8, 12, 12, 1]);
+  // The daily check must always find a copy that may be read again, or it counts one failure twice.
+  eq('the longest wait is shorter than the daily read of a feed with a yes', foundWaitMs(99) < 20 * 60 * MIN, true);
+  // v4vmusic.com (Apache) answered the whole feed for the first form alone, measured 2026-12-19.
+  eq('askIfChanged: an ETag that ends in -gzip is sent without it too', askIfChanged({ etag: '"c81-65-gzip"', lastModified: 'Wed, 03 Jun 2026 04:24:19 GMT' }),
+    { 'If-None-Match': '"c81-65-gzip", "c81-65"', 'If-Modified-Since': 'Wed, 03 Jun 2026 04:24:19 GMT' });
+  eq('askIfChanged: any other ETag is sent as it is, and nothing sends nothing', [askIfChanged({ etag: '"v-gzip-1"' }), askIfChanged({ etag: null, lastModified: null }), askIfChanged({})],
+    [{ 'If-None-Match': '"v-gzip-1"' }, {}, {}]);
 }
 eq('every app list is an https URL', COLLECT_APP_LISTS.every((l) => collectableUrl(l.url) && typeof l.app === 'string' && l.app.length > 0), true);
 
