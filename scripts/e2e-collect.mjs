@@ -22,6 +22,10 @@
 //    run degraded, and a child process on a dead database (`--db-down`) shows nothing:
 //    the GUID lookup fails closed and the seam answers empty and degraded, and the trust
 //    rule alone (lib/playlist-trust.ts) answers unreadable for a feed it would trust.
+//    A MAKER TAKES A PLAYLIST BACK (`makerDeletes`): two relays that can go silent, throwaway
+//    keys. Only a delete by the approved pointer's own key ends a yes, it is saved, and the
+//    playlist waits for a new yes when it is announced again; never an official one. This part
+//    drops the three pointer columns of the LOCAL table, to prove that the next yes adds them.
 //
 // 2. The app (default run): the Found tab and its route, against a podping viewer STUB
 //    on 127.0.0.1 (the viewer is operator config, read with a plain fetch). The stub
@@ -353,8 +357,6 @@ async function wiring() {
     const ptrOf = (x) => x.finds.filter((f) => f.feedUrl === url.ptr).map((f) => [f.state, f.source]);
     const flooded = await run(only);
     t.equal('flood: a pointer find with a yes still shows, once, and the run says it is short', [ptrOf(flooded), flooded.r.degraded], [[['show', 'pointer']], true]);
-    put2(maker, [['a', `30333:${pkOf(maker)}:m1`], ['k', '30333']], sec - 1, 5);
-    t.equal('flood: and after its pointer is deleted, while the feed answers', ptrOf(await run(only)), [['show', 'pointer']]);
     await decisions.setCollectDecision({ feedUrl: url.ptr, source: 'pointer', title: null, foundAt: null, feedGuid: 'e2e-collect-a-guid-from-before' }, 'yes', ADMIN_PK);
     t.equal('flood: a yes for another GUID does not stand for the trust rule', ptrOf(await run(only)), []);
     t.equal('flood: a yes asks nothing while its source is off', (await run({ ...only, switches: { lists: true, pointers: false, podping: false }, lists: [] })).r.finds.filter((f) => f.candidate.source !== 'list').length, 0);
@@ -374,6 +376,190 @@ async function wiring() {
     }
     await store.deletePlaylist(stored.id, 'owner').catch(() => {});
     relay.close?.();
+  }
+}
+
+// ---- a maker takes a playlist back (Chad, 2026-12-19) ---------------------------------
+//
+// Every key here is a throwaway, and every relay is on 127.0.0.1.
+
+async function makerDeletes() {
+  const collect = await import('../lib/community/collect.ts');
+  const decisions = await import('../lib/community/collect-decisions.ts');
+  const rules = await import('../lib/community/collect-rules.ts');
+  const pg = (await import('pg')).default;
+  const db = new pg.Pool({ connectionString: process.env.COMMUNITY_DB_URL, max: 1 });
+  const sk = () => generateSecretKey();
+  const pk = (k) => getPublicKey(k);
+  const maker = sk(), stranger = sk(), maker2 = sk(), maker3 = sk(), chadTest = sk();
+  const n = Date.now();
+  const A = { url: 'https://example.com/e2e/d/a.xml', guid: `e2e-del-a-${n}` };
+  const B = { url: 'https://example.net/e2e/d/b.xml', guid: `e2e-del-b-${n}` };
+  const C = { url: 'https://example.org/e2e/d/c.xml', guid: `e2e-del-c-${n}` };
+  const O = { url: 'https://raw.githubusercontent.com/ChadFarrow/chadf-musicl-playlists/refs/heads/main/docs/e2e-official.xml', guid: `e2e-del-o-${n}` };
+  const LIST = 'https://example.com/e2e/d/list.opml';
+  const feeds = {
+    [A.url]: rss({ guid: A.guid, keys: [pk(maker)] }), [B.url]: rss({ guid: B.guid, keys: [pk(maker2)] }),
+    [C.url]: rss({ guid: C.guid, keys: [pk(maker3)] }), [O.url]: rss({ guid: O.guid, keys: [pk(chadTest)] }),
+    [LIST]: `<opml version="2.0"><body><outline text="C" xmlUrl="${C.url}"/></body></opml>`,
+  };
+  const real = globalThis.fetch;
+  globalThis.fetch = async (input) => (feeds[String(input)] ? new Response(feeds[String(input)], { status: 200 }) : new Response('no', { status: 404 }));
+
+  // Two relays: `one` gets every event, `two` never hears of a delete. Each can go silent.
+  let silent1 = false, silent2 = false;
+  const reqs = [];
+  const one = createRelay({ port: 0, log: null, capAt: 1000, reqDelay: () => (silent1 ? Infinity : 0), onReq: (filters) => reqs.push(!!filters[0]?.authors) });
+  const two = createRelay({ port: 0, log: null, capAt: 1000, reqDelay: () => (silent2 ? Infinity : 0) });
+  const R = [`ws://127.0.0.1:${await one.ready}`, `ws://127.0.0.1:${await two.ready}`];
+  const sec = Math.floor(n / 1000) - 1000;
+  const ev = (k, tags, at, kind = 30333) => finalizeEvent({ kind, created_at: at, tags, content: '' }, k);
+  /** Stores an event as a relay does: a newer version of an address takes the old one's place. */
+  const put = (e, ...relays) => {
+    const d = (x) => x.tags.find((t) => t[0] === 'd')?.[1];
+    for (const r of relays) {
+      if (e.kind === 30333) for (const [id, x] of r.events) if (x.kind === 30333 && x.pubkey === e.pubkey && d(x) === d(e)) r.events.delete(id);
+      r.events.set(e.id, e);
+    }
+  };
+  const addr = (k, d) => `30333:${pk(k)}:${d}`;
+  const pointer = (k, d, f, at) => ev(k, [['d', d], ['title', `E2E ${d}`], ['r', f.url], ['i', `podcast:guid:${f.guid}`], ['client', 'E2E Pointer App']], at);
+  const kind5 = (k, address, at, extra = []) => ev(k, [['a', address], ...extra], at, 5);
+  const tombstone = (k, d, at) => ev(k, [['d', d], ['title', ''], ['deleted', '1']], at);
+
+  let turn = 0;
+  // Each turn is another config, so the module's kept run never answers for it.
+  const config = (over = {}) => ({ switches: { lists: false, pointers: true, podping: false }, lists: [{ app: `turn ${++turn}`, url: LIST }], relays: R, viewerUrl: null, ...over });
+  const look = async (over) => {
+    const cfg = config(over);
+    const pub = await collect.collectedPlaylists(cfg);
+    const admin = await collect.collectAdminList(cfg);
+    return { shows: (f) => pub.playlists.some((p) => p.feedUrl === f.url), row: (f) => admin.finds.find((x) => x.feedUrl === f.url), degraded: pub.degraded };
+  };
+  const word = async (f) => (await decisions.readCollectDecisions()).find((d) => d.feedUrl === f.url);
+  /** SHOW, as the admin route saves it: everything from the server's own row. */
+  const show = async (row) => decisions.setCollectDecision({ feedUrl: row.feedUrl, source: row.source, title: row.title, foundAt: row.foundAt, feedGuid: row.feedGuid, pointer: row.pointer }, 'yes', ADMIN_PK);
+  const site = rules.parseAllowedSite('example.com/e2e/d/').site;
+
+  try {
+    // A table from before the pointer columns: the words read, and the first yes adds the columns.
+    await decisions.setCollectDecision({ feedUrl: A.url, source: 'pointer', title: null, foundAt: null }, 'no', ADMIN_PK);
+    await db.query('alter table playlist_collect_decisions drop column pointer_address, drop column pointer_at, drop column pointer_deleted_at');
+    t.equal('delete: the words of a table with no pointer columns still read', [(await word(A))?.decision, (await word(A))?.pointerAddress], ['no', null]);
+    await decisions.setCollectDecision({ feedUrl: A.url, source: 'pointer', title: null, foundAt: null }, null, ADMIN_PK);
+
+    put(pointer(maker, 'p1', A, sec), one, two);
+    let l = await look();
+    t.equal("delete: the maker's pointer waits for a yes", [l.row(A)?.state, l.row(A)?.pointer], ['pending', { address: addr(maker, 'p1'), at: sec }]);
+    await show(l.row(A));
+    t.equal('delete: the yes adds the columns and is tied to the pointer', [(await word(A))?.pointerAddress, (await word(A))?.pointerAt, (await word(A))?.pointerDeletedAt], [addr(maker, 'p1'), sec, null]);
+    l = await look();
+    t.ok('delete: with the yes it shows', l.shows(A));
+
+    // What is NOT a delete.
+    put(kind5(stranger, addr(maker, 'p1'), sec + 50, [['k', '30333']]), one, two);
+    put(tombstone(stranger, 'p1', sec + 50), one, two);
+    t.ok("delete: a stranger's kind 5 that names the maker's address, and a stranger's tombstone, change nothing", (await look()).shows(A));
+    put(kind5(maker, addr(maker, 'p1'), sec - 5, [['k', '30333']]), one);
+    put(kind5(maker, addr(maker, 'another'), sec + 60, [['k', '30333']]), one);
+    t.ok("delete: the maker's delete of an older version, or of another playlist, changes nothing", (await look()).shows(A));
+    put(pointer(maker, 'p1', A, sec + 10), one, two);
+    t.ok('delete: a newer version of the pointer keeps the yes', (await look()).shows(A));
+    silent1 = silent2 = true;
+    l = await look();
+    t.equal('delete: with every relay silent it stays, and the run says it is short', [l.shows(A), l.degraded], [true, true]);
+    silent1 = silent2 = false;
+    const gone = [...one.events.values()].filter((e) => e.kind === 30333 && e.pubkey === pk(maker));
+    for (const r of [one, two]) for (const e of gone) r.events.delete(e.id);
+    t.ok('delete: a relay that holds the pointer no more, with no delete, changes nothing', (await look()).shows(A));
+    for (const e of gone) put(e, one, two);
+
+    // The delete, with no `k` tag and behind a full window of other deletes.
+    const floodKey = sk();
+    const flood = [];
+    for (let i = 0; i < 1000; i++) { const e = kind5(floodKey, `30333:${pk(floodKey)}:x${i}`, sec + 500 + (i % 100), [['k', '30333']]); flood.push(e.id); one.events.set(e.id, e); }
+    put(kind5(maker, addr(maker, 'p1'), sec + 100), one);
+    reqs.length = 0;
+    l = await look();
+    // Beside them, checking the flood's signatures used up the time of the read that matters.
+    t.equal('delete: the approved pointers are asked for by author first, before the general windows', reqs, [true, true, false, false]);
+    t.equal("delete: the maker's kind 5 takes it off, past 1000 newer deletes of another key", [l.shows(A), l.row(A)?.state, l.row(A)?.orphan], [false, 'withdrawn', true]);
+    t.equal('delete: and it is saved with its signed time', (await word(A))?.pointerDeletedAt, sec + 100);
+    for (const id of flood) one.events.delete(id);
+
+    // It holds: the relay with the delete is silent, the other one still serves the old pointer.
+    silent1 = true;
+    l = await look();
+    t.equal('delete: it stays off when only a relay with the old pointer answers', [l.shows(A), l.row(A)?.state], [false, 'withdrawn']);
+    silent1 = false;
+    await decisions.addAllowedSite(site, ADMIN_PK);
+    t.equal('delete: an allowed site does not bring it back', (await look()).shows(A), false);
+
+    // Announced again: it waits for a new yes, on an allowed site too.
+    put(pointer(maker, 'p1', A, sec + 200), one, two);
+    l = await look();
+    t.equal('delete: announced again it waits for a new yes, also on an allowed site', [l.shows(A), l.row(A)?.state, l.row(A)?.withdrawn], [false, 'pending', true]);
+    silent1 = true;
+    t.equal('delete: so it does when the relay with the kind 5 is silent', (await look()).row(A)?.state, 'pending');
+    silent1 = false;
+    await decisions.removeAllowedSite(site);
+    await show((await look()).row(A));
+    l = await look();
+    t.equal('delete: the new yes shows it, and the old kind 5 does not end it', [l.shows(A), l.row(A)?.withdrawn, (await word(A))?.pointerAt], [true, false, sec + 200]);
+    put(tombstone(maker, 'p1', sec + 300), one);
+    l = await look();
+    t.equal('delete: a tombstone with no kind 5 ends it too', [l.shows(A), l.row(A)?.state, (await word(A))?.pointerDeletedAt], [false, 'withdrawn', sec + 300]);
+
+    // A yes given to a find of an app's list, whose maker has a pointer too.
+    const both = { switches: { lists: true, pointers: true, podping: false } };
+    const listOnly = { switches: { lists: true, pointers: false, podping: false } };
+    l = await look(listOnly);
+    t.equal('tie: a list find has no pointer', [l.row(C)?.state, l.row(C)?.pointer], ['pending', null]);
+    await show(l.row(C));
+    put(pointer(maker3, 'c1', C, sec), one);
+    put(pointer(stranger, 'c9', C, sec + 5), one);
+    await look(both);
+    t.equal("tie: once a run trusts the maker's pointer, the yes is tied to it, never to a stranger's", (await word(C))?.pointerAddress, addr(maker3, 'c1'));
+    put(kind5(maker3, addr(maker3, 'c1'), sec + 20, [['k', '30333']]), one);
+    l = await look(both);
+    t.equal('tie: its delete ends that yes, and the list still names it, so it waits', [l.shows(C), l.row(C)?.state, l.row(C)?.source, l.row(C)?.withdrawn], [false, 'pending', 'list', true]);
+    await show(l.row(C));
+    l = await look(both);
+    t.equal('tie: a new yes outlives that delete, and keeps the address for the next one', [l.shows(C), (await word(C))?.pointerAddress, (await word(C))?.pointerAt], [true, addr(maker3, 'c1'), sec + 21]);
+
+    // An official playlist of Chad's.
+    put(pointer(chadTest, 'o1', O, sec), one);
+    await show((await look()).row(O));
+    put(kind5(chadTest, addr(chadTest, 'o1'), sec + 30, [['k', '30333']]), one);
+    put(tombstone(chadTest, 'o1', sec + 31), one);
+    t.equal("official: a delete by the pointer's own key does not remove a playlist of Chad's", [(await look()).shows(O), (await word(O))?.pointerDeletedAt], [true, null]);
+
+    // A copy of it at another address, with the same GUID, whose maker deleted a pointer.
+    await decisions.setCollectDecision({ feedUrl: O.url, source: 'pointer', title: null, foundAt: null }, null, ADMIN_PK);
+    await decisions.setCollectDecision({ feedUrl: B.url, source: 'pointer', title: null, foundAt: null, feedGuid: O.guid, pointer: { address: addr(stranger, 'copy'), at: sec } }, 'yes', ADMIN_PK);
+    await decisions.saveMakerDelete({ ...(await word(B)), pointerDeletedAt: sec + 1 });
+    const chadSite = rules.parseAllowedSite('raw.githubusercontent.com/ChadFarrow/chadf-musicl-playlists/refs/heads/main/').site;
+    await decisions.addAllowedSite(chadSite, ADMIN_PK);
+    put(pointer(chadTest, 'o1', O, sec + 90), one);
+    t.ok("official: nor does the delete of another feed that has its GUID", (await look()).shows(O));
+    await decisions.removeAllowedSite(chadSite);
+
+    // A word that a slow run must not end: the admin said yes again meanwhile.
+    put(pointer(maker2, 'b1', B, sec), one, two);
+    await show((await look()).row(B));
+    const old = await word(B);
+    await decisions.setCollectDecision({ feedUrl: B.url, source: 'pointer', title: null, foundAt: null, feedGuid: B.guid, pointer: { address: addr(maker2, 'b1'), at: sec + 40 } }, 'yes', ADMIN_PK);
+    await decisions.saveMakerDelete({ ...old, pointerDeletedAt: sec + 20 });
+    t.equal('race: a delete saved for the old yes does not end a newer yes', (await word(B))?.pointerDeletedAt, null);
+    await decisions.setCollectDecision({ feedUrl: B.url, source: 'pointer', title: null, foundAt: null }, 'no', ADMIN_PK);
+    put(kind5(maker2, addr(maker2, 'b1'), sec + 60, [['k', '30333']]), one);
+    t.equal('hide: a HIDE stays a HIDE through a delete', (await look()).row(B)?.state, 'declined');
+  } finally {
+    globalThis.fetch = real;
+    for (const f of [A, B, C, O]) await decisions.setCollectDecision({ feedUrl: f.url, source: 'pointer', title: null, foundAt: null }, null, ADMIN_PK).catch(() => {});
+    await decisions.removeAllowedSite(site).catch(() => {});
+    await db.end().catch(() => {});
+    one.close?.(); two.close?.();
   }
 }
 
@@ -427,6 +613,7 @@ async function dbDownChild() {
 
 if (!OFF && !BETA) {
   await wiring();
+  await makerDeletes();
   await dbDownChild();
 }
 if (WIRING) {
@@ -496,6 +683,14 @@ for (const u of [REAL_MUSICL, REAL_EXTRA]) await decisionsMod.setCollectDecision
 for (const s of await decisionsMod.readAllowedSites()) if (s.host === 'raw.githubusercontent.com') await decisionsMod.removeAllowedSite(s);
 await decisionsMod.setCollectDecision({ feedUrl: OLD_FIND, source: 'pointer', title: 'An old find', foundAt: '2026-12-01T00:00:00Z' }, 'no', ADMIN_PK);
 
+// A yes that its maker ended, and nothing names now. Not on beta: there no source runs.
+const DELETED_FIND = 'https://example.com/e2e/collect/deleted-by-its-maker.xml';
+if (!BETA) {
+  const pointer = { address: `30333:${getPublicKey(generateSecretKey())}:gone`, at: 1_000 };
+  await decisionsMod.setCollectDecision({ feedUrl: DELETED_FIND, source: 'pointer', title: 'A playlist its maker deleted', foundAt: '2026-12-02T00:00:00Z', feedGuid: 'e2e-collect-deleted', pointer }, 'yes', ADMIN_PK);
+  await decisionsMod.saveMakerDelete({ feedUrl: DELETED_FIND, pointerAddress: pointer.address, pointerAt: pointer.at, pointerDeletedAt: 2_000 });
+}
+
 const other = generateSecretKey();
 let signer = ADMIN_SK;
 const { page } = await launchChrome({ name: `collect-${process.env.CLAUDE_CODE_SESSION_ID || 'local'}`, args: ['--disable-gpu'] });
@@ -558,6 +753,17 @@ const open = async (sk) => {
     localStorage.setItem('bmb:signer', 'nip07'); return 1; })()`);
   await send('Page.navigate', { url: `${APP}/admin/found` });
 };
+/** One LOAD AGAIN whose answer has `change` applied to the row of `u`: for a state no real feed here is in. */
+const loadWith = async (u, change) => {
+  await js(`(() => { const real = window.fetch; window.fetch = async (input, init) => {
+    const r = await real(input, init);
+    if (!String(input?.url ?? input).includes('/api/community-playlists/collect')) return r;
+    window.fetch = real;
+    const j = await r.json();
+    j.finds = j.finds.map((f) => (f.feedUrl === ${JSON.stringify(u)} ? { ...f, ...${JSON.stringify(change)} } : f));
+    return new Response(JSON.stringify(j), { status: r.status, headers: { 'content-type': 'application/json' } });
+  }; [...document.querySelectorAll('[data-testid="admin-collect"] button')].find((b) => b.textContent.trim() === 'LOAD AGAIN').click(); return 1; })()`);
+};
 const ROW = (u) => `document.querySelector('[data-collect-row="${u}"]')`;
 const press = (u, what) => js(`(() => { const b = ${ROW(u)}?.querySelector('[data-collect-${what}]'); if (!b || b.disabled) return false; b.click(); return true; })()`);
 
@@ -594,11 +800,25 @@ for (const [label, metrics] of [
     await js(`(() => { const r = ${ROW(OLD_FIND)}; return r ? [r.dataset.state, r.textContent.includes('No source names it now'), !!r.querySelector('[data-collect-show]'), !!r.querySelector('[data-collect-hide]')] : null; })()`),
     ['declined', true, true, false]);
   t.equal(`${label}: the count line counts that row apart`, await js(`document.querySelector('[data-testid="admin-collect-count"]')?.textContent.trim()`),
-    '2 playlists found: 0 shown, 2 waiting for you, 0 hidden. 1 hidden feed no source names now.');
+    '2 playlists found: 0 shown, 2 waiting for you, 0 hidden. 1 hidden feed no source names now. 1 playlist deleted by its maker.');
+  t.equal(`${label}: a playlist its maker deleted says so, with nothing to press`,
+    await js(`(() => { const r = ${ROW(DELETED_FIND)}; return r ? [r.dataset.state, r.textContent.includes('Its maker deleted it'), r.querySelectorAll('button').length] : null; })()`),
+    ['withdrawn', true, 0]);
+  await js(`${ROW(DELETED_FIND)}.scrollIntoView({ block: 'center' })`);
+  await wait(300);
+  await shot('found-deleted', label);
   await shot('found-pending', label);
   t.ok(`${label}: no sideways scroll`, await js(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`));
   const sizes = await js(`[...${ROW(REAL_MUSICL)}.querySelectorAll('button')].map((b) => { const r = b.getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; })`);
   t.ok(`${label}: SHOW and HIDE are at least 24 x 24 (${JSON.stringify(sizes)})`, sizes.length === 2 && sizes.every(([w, h]) => w >= 24 && h >= 24));
+
+  await loadWith(REAL_EXTRA, { source: 'pointer', sourceApp: 'E2E Pointer App', title: 'A playlist that came back', withdrawn: true });
+  t.ok(`${label}: one that was deleted and announced again says so, and waits with SHOW and HIDE`,
+    await waitFor(`${ROW(REAL_EXTRA)}?.textContent.includes('Its maker deleted it, then announced it again: waits for you') && ${ROW(REAL_EXTRA)}.querySelectorAll('button').length === 2`));
+  await js(`${ROW(REAL_EXTRA)}.scrollIntoView({ block: 'center' })`);
+  await wait(300);
+  await shot('found-back', label);
+  t.ok(`${label}: no sideways scroll with both rows`, await js(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`));
 
   t.ok(`${label}: SHOW pressed`, await press(REAL_MUSICL, 'show'));
   t.ok(`${label}: SHOW shows it`, await waitFor(`${ROW(REAL_MUSICL)}?.dataset.state === 'show'`));
@@ -698,6 +918,9 @@ if (BETA) {
 t.equal('route: the HIDE no source names comes off', (await signedReq('POST', ADMIN_SK, { feedUrl: OLD_FIND, decision: null })).status, 200);
 t.ok('route: then it is no longer listed', !(await (await signedReq('GET', ADMIN_SK)).json()).finds?.some((f) => f.feedUrl === OLD_FIND));
 t.equal('route: a word on a feed not on the list is a 404', (await signedReq('POST', ADMIN_SK, { feedUrl: 'https://example.com/not-found.xml', decision: 'yes' })).status, 404);
+t.equal('route: a yes on a playlist its maker deleted is a 409, and changes nothing',
+  [(await signedReq('POST', ADMIN_SK, { feedUrl: DELETED_FIND, decision: 'yes' })).status, (await (await signedReq('GET', ADMIN_SK)).json()).finds?.find((f) => f.feedUrl === DELETED_FIND)?.state], [409, 'withdrawn']);
+await decisionsMod.setCollectDecision({ feedUrl: DELETED_FIND, source: 'pointer', title: null, foundAt: null }, null, ADMIN_PK);
 t.equal('route: a bad word is a 400', (await signedReq('POST', ADMIN_SK, { feedUrl: REAL_MUSICL, decision: 'maybe' })).status, 400);
 t.equal('route: a whole host needs its own yes (409), a bad site is a 400, and neither is saved',
   [(await signedReq('POST', ADMIN_SK, { addSite: 'github.io' })).status, (await signedReq('POST', ADMIN_SK, { addSite: '*.example.com' })).status, (await (await signedReq('GET', ADMIN_SK)).json()).sites], [409, 400, []]);

@@ -22,6 +22,11 @@
 // feed that did not answer is hidden, never "gone". A feed whose GUID this app's store
 // holds under another feed URL is refused (a GUID is a claim, not a proof), whatever the
 // source. An admin "no" hides a feed of any source.
+//
+// A MAKER CAN TAKE A PLAYLIST BACK (Chad, 2026-12-19). When the maker deletes the pointer
+// that a yes is tied to, the yes ends and the playlist leaves by itself. Only a signed
+// event of the pointer's OWN KEY is a delete; silence never is. Announced again, it waits
+// for a new yes. An official playlist of Chad's never leaves this way (`applyDeletes`).
 
 /** Where a found feed came from. */
 export type CollectSource = 'list' | 'pointer' | 'podping';
@@ -71,6 +76,8 @@ export interface CollectStateInput {
   allowed: boolean;
   /** An admin hid this playlist under another URL (`hiddenElsewhere`): `allowed` does not count. */
   hiddenElsewhere?: boolean;
+  /** Its maker deleted it after a yes (`withdrawnByMaker`): `allowed` does not count either. */
+  withdrawn?: boolean;
 }
 
 /** The verdict on one found feed (see `CollectState`). */
@@ -90,7 +97,7 @@ export function collectState(i: CollectStateInput): CollectState {
   }
   if (i.storeUrlForGuid !== null && i.storeUrlForGuid !== i.feedUrl) return 'refused';
   if (i.contested && i.decision !== 'yes') return 'contested';
-  if (i.decision !== 'yes' && (!i.allowed || i.hiddenElsewhere)) return 'pending';
+  if (i.decision !== 'yes' && (!i.allowed || i.hiddenElsewhere || i.withdrawn)) return 'pending';
   return 'show';
 }
 
@@ -102,15 +109,97 @@ export function collectState(i: CollectStateInput): CollectState {
  * app's playlist would show under that GUID and hold the real one off (found in review,
  * 2026-12-17). A changed GUID, or a yes saved with none, is no word at all: the find
  * waits for an admin again. Compared in lower case, like every playlist GUID.
+ * A yes whose pointer its maker deleted is no word either (`pointerEnded`).
  */
 export function effectiveDecision(
-  word: { decision: CollectDecision; feedGuid: string | null } | undefined,
+  word: ({ decision: CollectDecision; feedGuid: string | null } & PointerTie) | undefined,
   currentGuid: string | null,
 ): CollectDecision | null {
   if (!word) return null;
   if (word.decision === 'no') return 'no';
+  if (pointerEnded(word)) return null;
   if (!word.feedGuid || !currentGuid) return null;
   return word.feedGuid.toLowerCase() === currentGuid.toLowerCase() ? 'yes' : null;
+}
+
+/** The Nostr pointer a yes is tied to. Unset on a word with none, and on a word saved before this rule. */
+export interface PointerTie {
+  /** `30333:<pubkey>:<d>` of the pointer: the only key whose delete counts. */
+  pointerAddress?: string | null;
+  /**
+   * The `created_at` (seconds) of the version that was there when the admin said yes; a
+   * delete counts from this time on. A yes on a find with no pointer, given after a delete,
+   * keeps the address and counts from just after that delete.
+   */
+  pointerAt?: number | null;
+  /** The `created_at` (seconds) of the maker's delete, once one was seen. */
+  pointerDeletedAt?: number | null;
+}
+
+/**
+ * True when the maker deleted the pointer of this yes. The delete counts when it is at
+ * least as new as the version the admin said yes to: an older one was there before the
+ * maker announced the playlist again and the admin said yes again.
+ */
+export function pointerEnded(word: PointerTie): boolean {
+  return !!word.pointerAddress && typeof word.pointerAt === 'number'
+    && typeof word.pointerDeletedAt === 'number' && word.pointerDeletedAt >= word.pointerAt;
+}
+
+/**
+ * The words with the deletes a run saw (`seen`: address to `created_at`, signed by that
+ * address's own key, lib/community/collect.ts) written into them, and the words that end
+ * NOW, for the database: a delete must hold when the relay that served it is silent later,
+ * and when a new pointer takes the tombstone's place. `official` names a feed that never
+ * ends this way. Only what `seen` holds ends a yes: a relay that said nothing changes nothing.
+ */
+export function applyDeletes<T extends { feedUrl: string; decision: CollectDecision } & PointerTie>(
+  words: readonly T[],
+  seen: ReadonlyMap<string, number>,
+  official: (feedUrl: string) => boolean,
+): { words: T[]; ended: T[] } {
+  const ended: T[] = [];
+  const out = words.map((w) => {
+    if (w.decision !== 'yes' || !w.pointerAddress) return w;
+    if (official(w.feedUrl)) return w.pointerDeletedAt == null ? w : { ...w, pointerDeletedAt: null };
+    const at = seen.get(w.pointerAddress);
+    if (at === undefined || pointerEnded(w)) return w;
+    const next = { ...w, pointerDeletedAt: at };
+    if (!pointerEnded(next)) return w;
+    ended.push(next);
+    return next;
+  });
+  return { words: out, ended };
+}
+
+/**
+ * True when a yes for this playlist ended with its maker's delete (`pointerEnded`): the
+ * same address in any spelling, or the same GUID under another one. On an allowed site it
+ * then waits for a new yes, instead of coming back by itself.
+ */
+export function withdrawnByMaker(
+  feedUrl: string,
+  guid: string | null,
+  words: readonly ({ feedUrl: string; decision: CollectDecision; feedGuid: string | null } & PointerTie)[],
+): boolean {
+  const key = addressKey(feedUrl);
+  return words.some((w) => w.decision === 'yes' && pointerEnded(w)
+    && ((!!guid && w.feedGuid?.toLowerCase() === guid.toLowerCase()) || addressKey(w.feedUrl) === key));
+}
+
+/**
+ * True for a pointer address a yes can be tied to, so stored and asked of a relay: at most
+ * 600 characters, no control character, and text that has a UTF-8 form. A
+ * pointer with any other `d` is dropped: its delete could never be matched again.
+ */
+export function storablePointerAddress(address: string): boolean {
+  if (address.length > 600 || /[\u0000-\u001f\u007f]/.test(address)) return false;
+  try {
+    encodeURIComponent(address);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** One address for its spellings: the host's case, the default port and a `#` name no other feed. */
@@ -329,6 +418,8 @@ export interface CollectCandidate {
   pubkey?: string;
   /** A pointer's `i` GUID. */
   feedGuid?: string | null;
+  /** A pointer's address and `created_at` (seconds): what a yes is tied to. */
+  pointer?: { address: string; at: number };
   /**
    * Made from a saved yes, whatever its source: read by its FEED (a pointer too), outside
    * the host, signer, source and total caps, at most `CandidateCaps.approved` of them.
@@ -581,6 +672,10 @@ create table if not exists playlist_collect_decisions (
 );
 alter table playlist_collect_decisions add column if not exists feed_guid text
   check (feed_guid is null or char_length(feed_guid) between 1 and 200);
+alter table playlist_collect_decisions add column if not exists pointer_address text
+  check (pointer_address is null or char_length(pointer_address) between 1 and 600);
+alter table playlist_collect_decisions add column if not exists pointer_at bigint;
+alter table playlist_collect_decisions add column if not exists pointer_deleted_at bigint;
 `;
 
 /**
