@@ -10,7 +10,7 @@
 // scripts/conformance.mjs), and it exits 2 when the sibling checkout is absent.
 // Gating on it would make this command red on every run, which teaches people
 // to stop reading it. `check:playlistconformance` (the kind 30333 vectors) is
-// reported the same way: its suite is on an open spec branch.
+// reported the same way: it needs the PC20-Nostr checkout.
 
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
