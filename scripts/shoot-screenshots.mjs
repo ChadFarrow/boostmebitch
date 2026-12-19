@@ -40,6 +40,7 @@
 
 import { mkdirSync, existsSync } from 'node:fs';
 import { createInterface } from 'node:readline/promises';
+import { PAGE_FENCE, requireFence } from './no-public-relays.mjs';
 import { loadPlaywright } from './playwright-global.mjs';
 
 const args = process.argv.slice(2);
@@ -233,11 +234,13 @@ const shots = [
 
 if (!existsSync(OUT)) mkdirSync(OUT, { recursive: true });
 
+await requireFence(base);
 const { chromium } = await loadPlaywright();
 // --mute-audio: the shots drive the live player, and a test Chrome never makes
 // a sound on the owner's speakers (one did on 2026-11-22).
-const browser = await chromium.launch({ headless: !manual, args: ['--mute-audio'] });
+const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH || undefined, headless: !manual, args: ['--mute-audio'] });
 const context = await browser.newContext({ viewport: VIEWPORT, deviceScaleFactor: SCALE });
+await context.addInitScript(PAGE_FENCE);
 const page = await context.newPage();
 const rl = manual ? createInterface({ input: process.stdin, output: process.stdout }) : null;
 

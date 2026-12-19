@@ -33,6 +33,7 @@
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { checker } from './cdp.mjs';
+import { testServerEnv } from './test-server.mjs';
 
 const FEED =
   process.env.FEED_URL ?? 'https://raw.githubusercontent.com/ChadFarrow/chadf-musicl-playlists/refs/heads/main/docs/IAM-music-playlist.xml';
@@ -50,7 +51,7 @@ function start(port, env) {
   // `node` on Next's own bin, not `npx`: a SIGTERM to npx does not reach the
   // server it started, which would outlive this script.
   const child = spawn(process.execPath, ['node_modules/next/dist/bin/next', 'start', '-p', String(port), '-H', '127.0.0.1'], {
-    env: { ...process.env, ...env },
+    env: testServerEnv({ ...process.env, ...env }),
     stdio: ['ignore', 'ignore', 'pipe'],
   });
   servers.push(child);

@@ -3,13 +3,15 @@
 // docs/ui.md "Admin dashboard"), in a real browser, against a local dev server and a LOCAL
 // Postgres. The three tabs save into ONE set of X's; the New music section proves an X
 // made on one tab hides on both pages and comes off from the other tab, and the Top
-// section proves the same for Podcasts › Top and Music › Top. The dev server counts Top
-// from the real public relays (read only), so the Top section waits for that count.
+// section proves the same for Podcasts › Top and Music › Top. The server counts Top from the
+// public relays; here `BMB_FENCE_RELAY` sends those sockets to this script's own relay,
+// which holds two named accounts with the same shows and albums.
 //
 // Needs a dev server started with, on the command line (never in .env.local):
 //   COMMUNITY_DB_URL=postgres://postgres:test@localhost:54329/postgres
 //   ADMIN_NPUBS=npub1nzwqkakt2cuhrlwfhme3asrvx4s0xfyadm57tkpu2a39t9hqtahs7fsn89 (the test-only admin
-//   key of e2e-community-api.mjs) NEXT_PUBLIC_COMMUNITY_PLAYLISTS=on npm run dev -- -p 5137
+//   key of e2e-community-api.mjs) NEXT_PUBLIC_COMMUNITY_PLAYLISTS=on
+//   BMB_FENCE_RELAY=ws://127.0.0.1:5138 npm run e2e:server -- dev -p 5137
 // and the same COMMUNITY_DB_URL in this script's environment. The database may be
 // EMPTY: the first X must make its own table. This script DROPS `demu_hides` at
 // the start and deletes its rows at the end, which is why it refuses any database
@@ -29,6 +31,7 @@
 // `--off-no-admin`: the Buddy deploy's setup, switch off and NO ADMIN_NPUBS: /admin
 // and /api/demu/admin are a 404. Neither mode touches the database.
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { createRelay } from './local-relay.mjs';
 import { localAppUrl, localDbUrl } from './local-target.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19 } from 'nostr-tools';
 import { getToken } from 'nostr-tools/nip98';
@@ -456,7 +459,17 @@ const ids = (rows) => rows.map((r) => r.id);
     codes.push((await call('POST', '/api/most-favorited/admin', { body })).status);
   }
   t.equal('Top: an empty or 201-character key, a non-boolean hidden: 400 each', codes, [400, 400, 400]);
-  // The dev server counts from the real relays: the first read may wait for that count.
+  // The count, from this script's relay: two accounts with a name, and the same two shows
+  // and two albums. Real ones, because the server asks Podcast Index for their names.
+  const relay = createRelay({ port: 5138, log: null });
+  await relay.ready;
+  const albums = (await (await fetch(`${APP}/api/new-music`, { headers: { 'x-real-ip': IP } })).json()).albums.slice(0, 2).map((a) => a.podcastGuid);
+  for (const name of ['One', 'Two']) {
+    const sk = generateSecretKey();
+    const put = (kind, tags, content) => { const e = finalizeEvent({ kind, created_at: Math.floor(Date.now() / 1000), tags, content }, sk); relay.events.set(e.id, e); };
+    put(0, [], JSON.stringify({ name: `E2E ${name}` }));
+    put(10333, ['de0bcde8-964b-4d71-9280-85d0ca2682c8', '917393e3-1b1e-5cef-ace4-edaa54e1f810', ...albums].map((g) => ['i', `podcast:guid:${g}`]), '');
+  }
   // The PUBLIC route first: `next dev` compiles a route at its first request, and that
   // compile starts the server modules again with no count in hand, so a public route
   // compiled after the admin read counted a second time (and, hearing fewer relays, gave
