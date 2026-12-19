@@ -37,7 +37,8 @@
 // 1217 are distinct). Real wire data carries the shapes nobody invents — a
 // UUID-gated item parser would look correct forever against synthetic vectors.
 import { parsePlaylistRemoteItems, parsePublisherMediums, channelSlice, MAX_PLAYLIST_REFS, parseItemEnclosure, parseFeedMakers } from '../lib/feed-xml.ts';
-import { isPlaylistMedium, playsAsTracks, playlistCoverFallback, PLAYLIST_COVER_STYLE, filterPlaylistsByQuery, nearPlaylistsByQuery, matchPlaylistsByQuery, editDistanceWithin, rankPlaylistsFirst, rankPublishersFirst, piRecordIsBlank, mergeRssOverPi, payableValue, feedItemValue, feedEnclosure, valueNotRead, boostGate, withoutStoredValue, carriesV4V, PLAYLIST_MEDIUMS, SEARCH_TYPES, parseSearchType, matchesSearchType, mergeSearchLanes, curatedNotListed, feedUrlKey, piConfirmedMisses, readsEpisodeDocs, readsTranscript, transcriptWord, feedUrlsMatchBarWhitespace, countRequestUrls, countBatches, readTrackCounts, readPlaylistMakers, PLAYLIST_COUNT_MAX } from '../lib/util.ts';
+import { isPlaylistMedium, playsAsTracks, playlistCoverFallback, PLAYLIST_COVER_STYLE, filterPlaylistsByQuery, nearPlaylistsByQuery, matchPlaylistsByQuery, editDistanceWithin, rankPlaylistsFirst, rankPlaylistSearch, playlistMatch, rankPublishersFirst, piRecordIsBlank, mergeRssOverPi, payableValue, feedItemValue, feedEnclosure, valueNotRead, boostGate, withoutStoredValue, carriesV4V, PLAYLIST_MEDIUMS, SEARCH_TYPES, parseSearchType, matchesSearchType, mergeSearchLanes, curatedNotListed, feedUrlKey, piConfirmedMisses, readsEpisodeDocs, readsTranscript, transcriptWord, feedUrlsMatchBarWhitespace, countRequestUrls, countBatches, readTrackCounts, readPlaylistMakers, PLAYLIST_COUNT_MAX } from '../lib/util.ts';
+import { curatedCopyKey, parseCuratedCopy } from '../lib/curated-copy.ts';
 import { readFileSync } from 'node:fs';
 import { replayVectors } from './replay-vectors.mjs';
 
@@ -717,6 +718,108 @@ console.log('\nA matching playlist is lifted out of where PI buried it');
   else fail('a non-matching query must not reorder anything');
   if (eq(rankPlaylistsFirst([], [], 'mutton', 6), [])) ok('an empty result set stays empty');
   else fail('empty in, empty out');
+}
+
+// ---------------------------------------------------------------------------
+console.log('\nA playlist answers to its own name and its maker, never to what is in it');
+// ---------------------------------------------------------------------------
+{
+  // Chad, 2026-12-19: "it's going to be just the name of it"; "not searching for
+  // what's in it, because if I go there and I search for, say, Joe Martin, I just
+  // want to find his stuff. And not some playlist some dude made"; and a maker's
+  // name finds that maker's playlists. Titles and makers are the live ones.
+  const L = (title, author = '') => ({ title, author });
+  const MIKE = L("Mike's Mix Tape Music Playlist", 'ChadF');
+  const B4TS = L('Behind the Sch3m3s Music Playlist', 'ChadF');
+  const MOOD = L("It's A Mood music playlist", 'ChadF');
+  const HGH = L('Homegrown Hits - Hitsgiving 2026 (Episode 160)', 'ChadF');
+  const GREAT = L("ChadF's Greatest Hits Music Playlist", 'ChadF');
+  const MASSIF = L('Massif - Damn Your Idols', 'Ashna');
+  const WMB = L('Western Mass Bitcoin Meetup Playlist', 'Reed');
+  const cases = [
+    [MIKE, 'mikes mix tape', 'name', 'a missing apostrophe'],
+    [MIKE, 'MIKE’S MIXTAPE', 'name', 'other capitals, a curly apostrophe, no space'],
+    [B4TS, 'behind the schemes', 'name', 'digits in the title read as letters'],
+    [B4TS, 'sch3m3s', 'name', 'and as they are written'],
+    [MOOD, 'mood', 'name', 'one word of the name'],
+    [L('3:33', 'ChadF'), '333', 'name', 'a missing colon'],
+    [HGH, 'hitsgiving 2026', 'name', 'a part of the name, past a dash'],
+    [L('Mutton, Mead & Music Playlist'), 'mutton mead and music', 'name', '"and" for &'],
+    [L('For Sallyforth', 'boo-bury'), 'boo bury', 'maker', 'a maker, without the dash'],
+    [MOOD, 'ChadF', 'maker', 'the maker finds a playlist that does not name them'],
+    [MOOD, 'Chad F', 'maker', 'the maker with a space in the name'],
+    [GREAT, 'chad f', 'name', 'the same words in the title are a name match'],
+    [MOOD, 'chadf mood', 'maker', 'maker and name together'],
+    [MASSIF, 'ashan', 'near', 'a typo in the maker'],
+    // Artists who are in these lists, or whose name only looks like one.
+    [GREAT, 'Joe Martin', null, 'an artist is not a playlist'],
+    [HGH, 'SOD', null, 'three letters inside "Episode" are not a match'],
+    [GREAT, 'test', null, 'nor four inside "Greatest"'],
+    [WMB, 'Bass', null, '"Bass" is not a typo for "Mass"'],
+    [L('In The Flow'), 'Theo', null, '"Theo" is not a typo for "The"'],
+    [MOOD, 'a', null, 'one letter is not a search yet'],
+    [MOOD, "' -", null, 'marks alone match nothing'],
+  ];
+  for (const [f, q, want, why] of cases) {
+    const got = playlistMatch(f, q);
+    if (got === want) ok(`${JSON.stringify(q)} on ${JSON.stringify(f.title)}: ${want} — ${why}`);
+    else fail(`${JSON.stringify(q)} on ${JSON.stringify(f.title)}: ${why}\n          got ${got}, want ${want}`);
+  }
+
+  const row = (id, title, author, medium, description) => ({ id, title, author, medium, description, url: `https://example.com/${id}.xml` });
+  const ids = (a) => a.map((f) => f.id).join(',');
+  const is = (got, want, why) => (ids(got) === want ? ok(why) : fail(`${why}\n          got ${ids(got)}, want ${want}`));
+
+  // "Joe Martin" as PI answers it, with a playlist of his songs that says so in
+  // its description, and one found in a lane: neither is listed.
+  const JOE = [
+    row(1, 'Christian Podcast for Men | Real Men Connect', 'Dr. Joe Martin', 'podcast'),
+    row(2, 'Alone In Valentine', 'Joe Martin', 'music'),
+    row(3, 'Songs Discovered', 'Pyrohawk', 'musicL', 'Joe Martin, The Doerfels and more'),
+    row(4, 'Huntsville Hustle', 'Joe Martin', 'podcast'),
+  ];
+  is(rankPlaylistSearch(JOE, [row(5, 'Dope Ah Tracks', 'Watusi', 'musicL', 'Joe Martin')], 'Joe Martin', 6),
+    '1,2,4', 'Joe Martin: his shows and music, in PI order, and no playlist');
+
+  // A maker's playlists go under the shows and music of that name, above PI's looser rows.
+  const ASHNA = [
+    row(10, 'The Human Thread', 'Ashna Kalra', 'podcast'),
+    row(11, 'Tom Rhodes Smart Camp', 'Tom Rhodes', 'podcast', 'with Ashna'),
+    row(12, 'An Ashna Album', 'Ashna', 'music'),
+  ];
+  const own = [row(20, 'Massif - Damn Your Idols', 'Ashna', 'musicL'), row(21, 'Ashna Mix', 'Ashna', 'musicL'), row(22, 'Ahsna Typo', 'x', 'musicL')];
+  is(rankPlaylistSearch(ASHNA, own, 'Ashna', 6), '10,21,12,20,11,22',
+    'leader, the playlist NAMED so, music by that name, the maker’s playlist, PI’s looser row, the typo');
+
+  // The name matches past the lift cap follow PI's rows; none is lost or doubled.
+  const many = Array.from({ length: 9 }, (_, i) => row(30 + i, `Mix Playlist ${i}`, '', 'musicL'));
+  is(rankPlaylistSearch([row(1, 'Playlist', '', 'podcast'), row(2, 'Other', '', 'podcast'), many[8]], many, 'playlist', 6),
+    '1,38,30,31,32,33,34,2,35,36,37', 'six are lifted, the other three follow PI');
+  is(rankPlaylistSearch(JOE.slice(0, 2), [], 'mutton', 6), '1,2', 'no playlist match ⇒ PI order untouched');
+}
+
+// ---------------------------------------------------------------------------
+console.log('\nThe saved copy of our playlists: whole, or not used');
+// ---------------------------------------------------------------------------
+{
+  const NOW = Date.UTC(2026, 11, 19);
+  const H = 3_600_000;
+  const feed = { id: -5, title: '3:33', url: 'https://example.com/333.xml' };
+  const t = (v) => parseCuratedCopy(v, NOW, 24 * H);
+  const copy = (over) => ({ builtAt: NOW - H, feeds: [feed], ...over });
+  if (t(copy())?.feeds.length === 1 && t(copy()).builtAt === NOW - H) ok('a whole copy is used, with its own age');
+  else fail('a whole copy must be used');
+  for (const [v, why] of [
+    [null, 'nothing stored'], ['x', 'not an object'], [copy({ feeds: [] }), 'an empty roster'],
+    [copy({ feeds: [feed, { id: 1, title: 'no url' }] }), 'one broken row refuses the whole copy'],
+    [copy({ feeds: [{ ...feed, url: 'javascript:alert(1)' }] }), 'an address that is not http(s)'],
+    [copy({ builtAt: NOW - 25 * H }), 'older than a day'], [copy({ builtAt: NOW + H }), 'built in the future'],
+    [copy({ builtAt: 'now' }), 'no build time'],
+  ]) {
+    if (t(v) === null) ok(`refused: ${why}`); else fail(`must be refused: ${why}`);
+  }
+  if (curatedCopyKey('preview', 'beta') !== curatedCopyKey('preview', 'alpha')) ok('beta and alpha never share one copy');
+  else fail('two branches must not share a copy');
 }
 
 // ---------------------------------------------------------------------------

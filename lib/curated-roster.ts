@@ -2,9 +2,11 @@ import { getPublisherAlbumUrls } from '@/lib/musicl-resolver';
 import { resolveFeedUrls, withFeedListMedium } from '@/lib/feed-resolve';
 import { createBoundedCache } from '@/lib/bounded-cache';
 import { feedUrlKey, matchPlaylistsByQuery, communityPlaylistToPodcast } from '@/lib/util';
-import { MUSICL_PUBLISHER_URL, COMMUNITY_PLAYLIST_URLS, COMMUNITY_PLAYLISTS_ON } from '@/lib/curated-playlists';
+import { MUSICL_PUBLISHER_URL, MUSICL_PUBLISHER_MAKER, COMMUNITY_PLAYLIST_URLS, COMMUNITY_PLAYLISTS_ON } from '@/lib/curated-playlists';
 import { communityStoreConfigured, listPlaylists } from '@/lib/community/store';
 import { summaryOf } from '@/lib/community/http';
+import { curatedCopyKey, parseCuratedCopy, type CuratedCopy } from '@/lib/curated-copy';
+import { runAfter, vercelRuntime, type VercelRuntime } from '@/lib/vercel-runtime';
 import type { Podcast } from '@/lib/types';
 
 /**
@@ -78,6 +80,20 @@ const roster = createBoundedCache<Podcast[]>({ maxAgeMs: CURATED_STALE_MS, maxEn
 const ROSTER_KEY = 'curated';
 let inFlight: Promise<Podcast[] | null> | null = null;
 
+/**
+ * The roster another instance built, in Vercel's store. Without it, the first
+ * search on every fresh instance ran past the ceiling above and answered with no
+ * curated playlist: "this is haleen electronic" gave 0 rows on www on 2026-12-19,
+ * and the playlist a second later. Off Vercel it is a quiet no.
+ */
+const COPY_KEY = curatedCopyKey(process.env.VERCEL_ENV, process.env.VERCEL_GIT_COMMIT_REF);
+let adopting: Promise<void> | null = null;
+
+async function adoptCopy(rt: VercelRuntime): Promise<void> {
+  const copy = parseCuratedCopy<Podcast>(await rt.read(COPY_KEY), Date.now(), CURATED_STALE_MS);
+  if (copy && !roster.get(ROSTER_KEY, Date.now())) roster.set(ROSTER_KEY, copy.feeds, copy.builtAt);
+}
+
 /** Every curated feed URL, publisher children first, deduped by `feedUrlKey`. */
 function curatedUrls(children: readonly string[]): string[] {
   const seen = new Set<string>();
@@ -91,7 +107,7 @@ function curatedUrls(children: readonly string[]): string[] {
   return out.slice(0, MAX_CURATED);
 }
 
-async function refreshCuratedRoster(): Promise<Podcast[] | null> {
+async function refreshCuratedRoster(rt: VercelRuntime): Promise<Podcast[] | null> {
   const prev = roster.get(ROSTER_KEY, Date.now())?.value;
   // null = the publisher feed could not be READ, which is not "it lists
   // nothing". The community half is still worth resolving, but the result is
@@ -107,7 +123,11 @@ async function refreshCuratedRoster(): Promise<Podcast[] | null> {
   }
   // Every curated entry is a playlist, so the lane's medium test must see the
   // feed's own list medium where PI holds a base one (`withFeedListMedium`).
-  const feeds = (await withFeedListMedium(resolved.feeds)).filter((f): f is Podcast => f !== null);
+  const listed = (await withFeedListMedium(resolved.feeds)).filter((f): f is Podcast => f !== null);
+  // The publisher's own playlists name no maker, so a search for their maker
+  // could not find them. Only a BLANK author is filled: a feed that names one wins.
+  const own = new Set((children ?? []).map(feedUrlKey));
+  const feeds = listed.map((f) => (!f.author && own.has(feedUrlKey(f.url)) ? { ...f, author: MUSICL_PUBLISHER_MAKER } : f));
   const degraded = children === null || resolved.couldNotAskPi;
   if (degraded) {
     // The last GOOD roster beats a degraded one: it has ChadF's playlists and
@@ -117,7 +137,10 @@ async function refreshCuratedRoster(): Promise<Podcast[] | null> {
     roster.set(ROSTER_KEY, keep, Date.now() - (CURATED_FRESH_MS - CURATED_RETRY_MS));
     return keep;
   }
-  roster.set(ROSTER_KEY, feeds, Date.now());
+  const copy: CuratedCopy<Podcast> = { builtAt: Date.now(), feeds };
+  roster.set(ROSTER_KEY, feeds, copy.builtAt);
+  // Only a whole roster is saved; a degraded one returned above.
+  await rt.write(COPY_KEY, copy, CURATED_STALE_MS / 1000);
   return feeds;
 }
 
@@ -138,8 +161,8 @@ export interface CuratedHits {
 }
 
 /**
- * Curated playlists whose title or author matches every term of `query`,
- * exact matches first, then the ones a typo away.
+ * Curated playlists whose own name is `query`, then those whose maker it is,
+ * then the ones a typo away (`playlistMatch`).
  *
  * `matchPlaylistsByQuery` is the same matcher the PI roster lane uses, so a
  * curated playlist matches exactly when an indexed one with the same title
@@ -162,19 +185,31 @@ async function searchCommunityStore(query: string, limit: number): Promise<Podca
 }
 
 async function searchRoster(query: string, limit: number): Promise<CuratedHits> {
-  const hit = roster.get(ROSTER_KEY, Date.now());
+  const began = Date.now();
+  let hit = roster.get(ROSTER_KEY, began);
+  // Taken here, inside the request: the runtime context belongs to it.
+  const rt = vercelRuntime(true);
+  if (!hit) {
+    adopting ??= adoptCopy(rt).finally(() => { adopting = null; });
+    await adopting;
+    hit = roster.get(ROSTER_KEY, Date.now());
+  }
   if (!hit || hit.ageMs >= CURATED_FRESH_MS) {
     // Deduped: concurrent searches on a cold or stale roster share one refresh.
     if (!inFlight) {
-      inFlight = refreshCuratedRoster()
+      const refresh = refreshCuratedRoster(rt)
         .catch(() => null)
         .finally(() => { inFlight = null; });
+      inFlight = refresh;
+      // The refresh outlives this answer, so the function must stay up for it.
+      runAfter(async () => { await refresh; });
     }
     if (!hit) {
       let timer: ReturnType<typeof setTimeout> | undefined;
+      const waitMs = Math.max(0, CURATED_COLD_WAIT_MS - (Date.now() - began));
       const feeds = await Promise.race([
         inFlight,
-        new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), CURATED_COLD_WAIT_MS); }),
+        new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), waitMs); }),
       ]).finally(() => { if (timer) clearTimeout(timer); });
       return { feeds: matchPlaylistsByQuery(feeds ?? [], query, limit), answered: feeds != null };
     }
