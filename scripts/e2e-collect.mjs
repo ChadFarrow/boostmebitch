@@ -47,6 +47,8 @@
 //   --beta: a server with NEXT_PUBLIC_BETA=1 and no switch: the tab is there at both
 //    sizes, says the search is off, lists no new find, and the stub viewer is never
 //    asked (give the server PODPING_VIEWER_URL, so a source that ran would reach it).
+//   --sites: a server with COMMUNITY_COLLECT_LISTS=on and no other switch: the lists of the
+//    other sites, with rows written as if each site was read just now, so none is asked.
 //
 // NOTHING reaches a public relay, and no podping goes anywhere: the viewer is a stub.
 
@@ -76,6 +78,7 @@ if (process.argv.includes('--admin-npub')) {
 const WIRING = process.argv.includes('--wiring');
 const OFF = process.argv.includes('--off');
 const BETA = process.argv.includes('--beta');
+const SITES = process.argv.includes('--sites');
 // Every part but --off writes the words and the sites: the local database only, before anything else.
 if (!OFF && !localDbUrl()) { console.error('e2e:collect needs COMMUNITY_DB_URL (the local Postgres)'); await exit(2); }
 const t = checker();
@@ -83,7 +86,20 @@ const VIEWER_PORT = Number(process.env.VIEWER_PORT || 3152);
 
 // ---- 1. the wiring -------------------------------------------------------------------
 
-const rss = ({ guid, medium = 'musicL', keys = [] }) => `<?xml version="1.0"?><rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>t</title>${guid ? `<podcast:guid>${guid}</podcast:guid>` : ''}<podcast:medium>${medium}</podcast:medium>${keys.map((k) => `<podcast:txt purpose="npub">${nip19.npubEncode(k)}</podcast:txt>`).join('')}</channel></rss>`;
+const rss = ({ guid, medium = 'musicL', keys = [] }) => `<?xml version="1.0"?><rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>t</title>${guid ? `<podcast:guid>${guid}</podcast:guid>` : ''}<podcast:medium>${medium}</podcast:medium>${keys.map((k) => `<podcast:txt purpose="npub">${nip19.npubEncode(k)}</podcast:txt>`).join('')}<podcast:remoteItem feedGuid="e2e-song-feed" itemGuid="e2e-song"/></channel></rss>`;
+
+/** ChadF's publisher feed, as a check reads it: what this app lists already. */
+const OUR_LIST = 'https://raw.githubusercontent.com/ChadFarrow/chadf-musicl-playlists/refs/heads/main/docs/chadf-musicl-publisher.xml';
+const ourList = (...own) => `<rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel>${own.map((o) => `<podcast:remoteItem medium="musicL" feedGuid="${o.guid}" feedUrl="${o.url}"/>`).join('')}<podcast:remoteItem feedGuid="e2e-song-feed" itemGuid="e2e-song"/></channel></rss>`;
+const OURS = { url: 'https://example.com/e2e/ours.xml', guid: 'e2e-collect-ours' };
+
+/** A check of `lists` as if no site was ever read: what /admin does, so that a scan has their finds. */
+async function checkAfresh(lists) {
+  const { checkLists } = await import('../lib/community/collect-lists.ts');
+  const { communityPool } = await import('../lib/community/store.ts');
+  await communityPool().query('drop table if exists playlist_collect_lists');
+  if (!(await checkLists(lists.map((l) => ({ form: 'feed', ...l })), { pressed: true, approved: new Set() }))) throw new Error('the check asked no site');
+}
 
 async function wiring() {
   const collect = await import('../lib/community/collect.ts');
@@ -199,6 +215,7 @@ async function wiring() {
       if (u.startsWith(`${VIEWER}/api/podpings?`)) return Response.json({ podpings: podpingRows });
       return new Response('no', { status: 404 });
     }
+    if (u === OUR_LIST) return new Response(ourList(OURS), { status: 200 });
     if (u === url.list) return new Response(opml, { status: 200 });
     if (u === url.list2) return new Response(`<opml version="2.0"><body><outline text="x" xmlUrl="${url.goodSpelled}"/><outline text="y" xmlUrl="${url.fresh}"/></body></opml>`, { status: 200 });
     if (u === url.gone) return new Response(null, { status: 410 });
@@ -243,18 +260,22 @@ async function wiring() {
     await decisions.setCollectDecision({ feedUrl: url.pp, source: 'podping', title: null, foundAt: null }, null, ADMIN_PK);
     await decisions.setCollectDecision({ feedUrl: url.good, source: 'list', title: null, foundAt: null }, null, ADMIN_PK);
     const before = await decisions.readCollectDecisions();
-    const scan = await collect.collectScan(config(ALL), before);
+    await checkAfresh(config(ALL).lists);
+    const { readSavedLists } = await import('../lib/community/collect-lists.ts');
+    const asksOfCheck = asked.length;
+    const scan = await collect.collectScan(config(ALL), before, [], await readSavedLists());
+    t.equal('wiring: the scan asks no site for its list, and reads no feed of one', asked.slice(asksOfCheck).filter((u) => [url.list, url.good, url.pub, url.podcast, url.gone, url.claim].includes(u)), []);
     const finds = collect.judge(scan, before);
     const state = (u) => finds.find((f) => f.feedUrl === u)?.state ?? 'absent';
     t.equal('wiring: an OPML list adds its musicL feed, which waits for a yes', state(url.good), 'pending');
     t.equal('wiring: a publisher list adds its musicL remoteItem, which waits too', state(url.pub), 'pending');
     t.equal('wiring: a publisher list skips a non-musicL remoteItem', state(url.album), 'absent');
-    t.equal('wiring: a podcast feed in a list is refused', state(url.podcast), 'refused');
-    t.equal('wiring: a 410 is gone', state(url.gone), 'gone');
-    t.equal('wiring: a redirect to plain http is unreadable', state(url.hop), 'unreadable');
+    t.equal('wiring: a podcast feed in a list drops out', state(url.podcast), 'absent');
+    t.equal('wiring: a 410 in a list drops out', state(url.gone), 'absent');
+    t.equal('wiring: a redirect to plain http drops out', state(url.hop), 'absent');
     t.equal('wiring: a feed that claims a stored GUID is refused', state(url.claim), 'refused');
     t.equal('wiring: so is one that claims it in capitals, from a list and from a pointer', [state(url.claimUp), state(url.ptrClaimUp)], ['refused', 'refused']);
-    t.equal('wiring: a loopback feed is unreadable', state(url.loop), 'unreadable');
+    t.equal('wiring: a loopback feed drops out', state(url.loop), 'absent');
     t.ok('wiring: the loopback feed was never requested', !asked.includes(url.loop));
     t.equal('wiring: an http URL is never a candidate', state(url.plain), 'absent');
     t.ok('wiring: a curated feed is never read', !asked.includes(CURATED) && state(CURATED) === 'absent');
@@ -333,13 +354,14 @@ async function wiring() {
     const run = async (cfg) => {
       const words = await decisions.readCollectDecisions();
       const sites = await decisions.readAllowedSites();
-      const r = await collect.collectScan(cfg, words, sites);
+      const r = await collect.collectScan(cfg, words, sites, await readSavedLists());
       return { r, finds: collect.judge(r, words, sites) };
     };
     // A HIDE on an allowed site holds when only another spelling of the feed is named.
     await decisions.setCollectDecision({ feedUrl: url.good, source: 'list', title: null, foundAt: null, feedGuid: guids.good }, 'no', ADMIN_PK);
     await decisions.setCollectDecision({ feedUrl: url.good, source: 'list', title: null, foundAt: null, feedGuid: null }, 'no', ADMIN_PK);
     t.equal('hide: a second HIDE with no GUID keeps the saved one', (await decisions.readCollectDecisions()).find((d) => d.feedUrl === url.good)?.feedGuid, guids.good);
+    await checkAfresh([{ app: 'E2E App', url: url.list2 }]);
     const respelled = await run({ ...config({ lists: true, pointers: false, podping: false }), lists: [{ app: 'E2E App', url: url.list2 }] });
     t.equal('hide: another spelling of a hidden feed waits on an allowed site; a feed beside it shows', [url.goodSpelled, url.fresh].map((u) => respelled.finds.find((f) => f.feedUrl === u)?.state), ['pending', 'show']);
     await decisions.setCollectDecision({ feedUrl: url.good, source: 'list', title: null, foundAt: null, feedGuid: null }, 'yes', ADMIN_PK);
@@ -403,6 +425,7 @@ async function makerDeletes() {
   const feeds = {
     [A.url]: rss({ guid: A.guid, keys: [pk(maker)] }), [B.url]: rss({ guid: B.guid, keys: [pk(maker2)] }),
     [C.url]: rss({ guid: C.guid, keys: [pk(maker3)] }), [O.url]: rss({ guid: O.guid, keys: [pk(chadTest)] }),
+    [OUR_LIST]: ourList(OURS),
     [LIST]: `<opml version="2.0"><body><outline text="C" xmlUrl="${C.url}"/></body></opml>`,
   };
   const real = globalThis.fetch;
@@ -531,6 +554,7 @@ async function makerDeletes() {
     // A yes given to a find of an app's list, whose maker has a pointer too.
     const both = { switches: { lists: true, pointers: true, podping: false } };
     const listOnly = { switches: { lists: true, pointers: false, podping: false } };
+    await checkAfresh([{ app: 'E2E App', url: LIST }]);
     l = await look(listOnly);
     t.equal('tie: a list find has no pointer', [l.row(C)?.state, l.row(C)?.pointer], ['pending', null]);
     await show(l.row(C));
@@ -607,20 +631,162 @@ async function makerDeletes() {
   }
 }
 
+// ---- the lists of the other sites: how often, and how gently (Chad, 2026-12-19) ---------
+
+async function siteChecks() {
+  const { checkLists, readSavedLists } = await import('../lib/community/collect-lists.ts');
+  const { listCounts, listDrop } = await import('../lib/community/collect-list-rules.ts');
+  const collect = await import('../lib/community/collect.ts');
+  const { communityPool } = await import('../lib/community/store.ts');
+  const { COMMUNITY_PLAYLIST_URLS } = await import('../lib/curated-playlists.ts');
+  const db = communityPool();
+  const F = (n, host = 'example.com') => `https://${host}/e2e/s/${n}.xml`;
+  const V4V = 'https://example.net/e2e/api/playlists?public=true';
+  const OB = 'https://example.org/e2e/api/v1/playlists';
+  const lists = [{ app: 'v4v.e2e', url: V4V, form: 'v4vmusic' }, { app: 'ob.e2e', url: OB, form: 'onlyboosts' }];
+  const songs = (n) => Array.from({ length: n }, (_, i) => ({ id: i }));
+  const v = (n, over = {}) => ({ feedUrl: F(n), feedGuid: `g-${n}`, title: `v4v ${n}`, playlistSongs: songs(3), ...over });
+  const all = [v('new1'), v('empty', { playlistSongs: [] }), v('nofeed', { feedUrl: null }), v('copy', { feedGuid: OURS.guid.toUpperCase() }), v('moved'),
+    v('dead'), v('podcast'), v('nosongs'), v('curated', { feedUrl: COMMUNITY_PLAYLIST_URLS[0], feedGuid: 'g-curated' }), v('curatedcopy', { feedGuid: 'G-Curated' })];
+  let page1 = null; // another newest page, once the site has a new playlist
+  let obState = { modified: 'Sat, 19 Dec 2026 10:00:00 GMT', rows: [{ feed: F('ob1', 'example.org'), guid: 'g-ob1', title: 'ob 1', songs: 4 }, { feed: F('new1'), guid: 'g-new1', title: 'both', songs: 3 }, { feed: F('ob2', 'example.org'), guid: 'g-ob2', title: 'ob 2', songs: 4 }] };
+  let v4vDown = false; let oursDown = false; let feedDown = false;
+  const item = '<item/><podcast:remoteItem feedGuid="a" itemGuid="b"/>';
+  const feed = (guid, medium, body = item) => `<rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>Feed ${guid}</title><podcast:guid>${guid}</podcast:guid><podcast:medium>${medium ?? 'musicL'}</podcast:medium>${body}</channel></rss>`;
+
+  const asked = []; const open = {}; let peak = 0; const agents = new Set(); const sent = {};
+  const real = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const u = String(input); const h = new Headers(init?.headers); const host = new URL(u).hostname;
+    asked.push(u); agents.add(h.get('user-agent')); sent[u] = Object.fromEntries(h);
+    open[host] = (open[host] ?? 0) + 1; peak = Math.max(peak, open[host]);
+    await new Promise((r) => setTimeout(r, 15));
+    open[host]--;
+    if (u === OUR_LIST) return oursDown ? new Response('x', { status: 503 }) : new Response(ourList(OURS), { status: 200 });
+    if (u.startsWith(V4V)) {
+      if (v4vDown) return new Response('x', { status: 500 });
+      const p = Number(new URL(u).searchParams.get('page') ?? 1);
+      const rows = p === 1 && page1 ? page1 : all.slice((p - 1) * 4, p * 4);
+      return Response.json({ playlists: rows, total: all.length, page: p, hasMore: p * 4 < all.length });
+    }
+    if (u.startsWith(OB)) {
+      const off = Number(new URL(u).searchParams.get('offset') ?? 0);
+      if (!off && h.get('if-modified-since') === obState.modified) return new Response(null, { status: 304 });
+      return Response.json({ playlists: obState.rows.slice(off, off + 2), total: obState.rows.length, next_offset: off + 2 < obState.rows.length ? off + 2 : null }, { headers: { 'last-modified': obState.modified } });
+    }
+    if (u === F('moved')) return new Response(null, { status: 302, headers: { location: OURS.url } });
+    if (u === F('dead')) return new Response('x', { status: 404 });
+    if (u === F('podcast')) return new Response(feed('g-podcast', 'podcast'));
+    if (u === F('nosongs')) return new Response(feed('g-nosongs', 'musicL', ''));
+    if (u === F('new1') && h.get('if-none-match') === '"v1"') return new Response(null, { status: 304 });
+    if (u === F('new1')) return feedDown ? new Response('x', { status: 500 }) : new Response(feed('g-new1'), { headers: { etag: '"v1"' } });
+    if (u.includes('/e2e/')) return new Response(feed(`g-${u.split('/').pop().replace('.xml', '')}`));
+    return new Response('x', { status: 404 });
+  };
+  const row = async (app) => (await readSavedLists()).find((r) => r.app === app);
+  const back = (app, hours) => db.query(`update playlist_collect_lists set tried_at = tried_at - interval '${hours} hours' where app = $1`, [app]);
+  const age = (hours) => db.query(`update playlist_collect_lists set finds = (select coalesce(jsonb_agg(case when jsonb_typeof(f->'read') = 'object' then jsonb_set(f, '{read,at}', to_jsonb(to_char((f->'read'->>'at')::timestamptz - interval '${hours} hours', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'))) else f end), '[]') from jsonb_array_elements(finds) f)`);
+  const run = async (pressed, approved = []) => { const n = asked.length; const did = await checkLists(lists, { pressed, approved: new Set(approved) }); return { did, asked: asked.slice(n) }; };
+  const drops = (r) => Object.fromEntries(r.finds.map((f) => [f.url.split('/').pop().replace('.xml', ''), listDrop(f)]));
+  const cfg = { switches: { lists: true, pointers: false, podping: false }, lists, relays: [], viewerUrl: null };
+  try {
+    await db.query('drop table if exists playlist_collect_lists');
+    // A visitor: nothing is asked, before the first check and after it.
+    await collect.collectedPlaylists(cfg);
+    t.equal('sites: a visitor before the first check asks nobody', asked.length, 0);
+
+    const two = await Promise.all([run(true), run(false)]);
+    t.equal('sites: two checks at once read each site once', [two.filter((r) => r.did).length, asked.filter((u) => u === V4V).length, asked.filter((u) => u === OB).length], [1, 1, 1]);
+    t.equal('sites: the first read takes every page', asked.filter((u) => u.startsWith(V4V) || u.startsWith(OB)).sort(), [V4V, `${V4V}&page=2`, `${V4V}&page=3`, OB, `${OB}?offset=2`].sort());
+    t.equal('sites: one request at a time to each host', peak, 1);
+    t.equal('sites: every request names this app', [...agents], [BRAND.userAgent]);
+    let r = await row('v4v.e2e');
+    const first = drops(r);
+    t.equal('sites: each find drops for its own reason, and the new one waits', first,
+      { new1: null, empty: 'empty', copy: 'have', moved: 'have', dead: 'no-answer', podcast: 'not-playlist', nosongs: 'empty', [COMMUNITY_PLAYLIST_URLS[0].split('/').pop().replace('.xml', '')]: 'have', curatedcopy: 'have' });
+    const c = listCounts(r.finds, r.listed, r.noFeed);
+    t.equal('sites: the counts add up to what the site lists', [c.listed, c.noFeed + c.have + c.empty + c.noAnswer + c.notPlaylist + c.unread + c.kept], [10, 10]);
+    t.ok('sites: a playlist with no songs, one we have, and one with no feed are never read', !asked.some((u) => [F('empty'), F('copy'), F('curatedcopy'), COMMUNITY_PLAYLIST_URLS[0]].includes(u)));
+    t.equal('sites: a feed that two sites list is read once', asked.filter((u) => u === F('new1')).length, 1);
+    const n = asked.length;
+    const admin = await collect.collectAdminList(cfg);
+    t.equal('sites: the admin list has one row per new playlist, and asks nobody', [admin.finds.map((f) => [f.feedUrl, f.state]).sort(), asked.length - n], [[[F('new1'), 'pending'], [F('ob1', 'example.org'), 'pending'], [F('ob2', 'example.org'), 'pending']].sort(), 0]);
+    await collect.collectedPlaylists({ ...cfg, viewerUrl: 'x' });
+    t.equal('sites: a visitor after it asks nobody', asked.length - n, 0);
+
+    // How often.
+    t.equal('sites: a press again within 10 minutes asks nobody', [(await run(true)).did, (await run(false)).did], [false, false]);
+    await back('v4v.e2e', 1); await back('ob.e2e', 1);
+    t.equal('sites: an hour later the daily look is not due', (await run(false)).did, false);
+    page1 = [v('new2'), ...all.slice(0, 3)];
+    r = await run(true);
+    t.equal('sites: a press after 10 minutes reads only the newest page of the big list', r.asked.filter((u) => u.startsWith(V4V)), [V4V]);
+    t.equal('sites: the new playlist waits, and the older ones stay', [drops(await row('v4v.e2e')).new2, Object.keys(drops(await row('v4v.e2e'))).length], [null, 10]);
+    t.equal('sites: an unchanged list is a 304, and keeps its finds', [sent[OB]['if-modified-since'], r.asked.filter((u) => u.startsWith(OB)).length, (await row('ob.e2e')).finds.length, (await row('ob.e2e')).fails], [obState.modified, 1, 3, 0]);
+    t.equal('sites: no feed was read again', r.asked.filter((u) => u.includes('/e2e/s/')), [F('new2')]);
+
+    // A site that fails.
+    v4vDown = true;
+    await back('v4v.e2e', 25); await back('ob.e2e', 25);
+    r = await run(false);
+    t.ok('sites: the daily look is due after a day', r.did);
+    let x = await row('v4v.e2e');
+    t.equal('sites: a list that fails keeps what it had, and counts the failure', [x.finds.length, x.fails, !!x.okAt], [10, 1, true]);
+    await back('v4v.e2e', 0.25);
+    t.equal('sites: after one failure a press waits 20 minutes, not 10', (await run(true)).asked.filter((u) => u.startsWith(V4V)).length, 0);
+    await back('v4v.e2e', 0.25);
+    await run(true);
+    await back('v4v.e2e', 40);
+    t.equal('sites: after two failures the daily look waits four days', [(await row('v4v.e2e')).fails, (await run(false)).asked.filter((u) => u.startsWith(V4V)).length], [2, 0]);
+    v4vDown = false;
+    await run(true);
+    t.equal('sites: a good read sets the failures back to 0', (await row('v4v.e2e')).fails, 0);
+
+    // A feed again: once a day with a yes, else once a week, and with its ETag.
+    await back('v4v.e2e', 1); await age(30);
+    r = await run(true);
+    t.ok('sites: a feed that only waits is not read again after a day', !r.asked.includes(F('new1')));
+    await back('v4v.e2e', 1);
+    r = await run(true, [F('new1')]);
+    t.equal('sites: one with a yes is, with its ETag', [r.asked.includes(F('new1')), sent[F('new1')]['if-none-match'], drops(await row('v4v.e2e')).new1], [true, '"v1"', null]);
+    feedDown = true;
+    const bad = [];
+    for (let i = 0; i < 3; i++) {
+      await db.query(`update playlist_collect_lists set finds = jsonb_set(finds, '{0,read,etag}', 'null') where app = 'v4v.e2e' and finds->0->>'url' = $1`, [F('new1')]);
+      await db.query(`update playlist_collect_lists set finds = (select jsonb_agg(case when f->>'url' = $1 then jsonb_set(f, '{read,etag}', 'null') else f end) from jsonb_array_elements(finds) f)`, [F('new1')]);
+      await back('v4v.e2e', 1); await age(30); await run(true, [F('new1')]);
+      bad.push(drops(await row('v4v.e2e')).new1);
+    }
+    t.equal('sites: a good feed is dropped only after three reads with no answer', bad, [null, null, 'no-answer']);
+    feedDown = false;
+
+    // The whole list names a playlist no more.
+    obState = { modified: 'Sat, 19 Dec 2026 12:00:00 GMT', rows: obState.rows.slice(0, 2) };
+    await back('ob.e2e', 48); await run(true);
+    t.equal('sites: a playlist that a whole list names no more goes', (await row('ob.e2e')).finds.map((f) => f.url), [F('ob1', 'example.org'), F('new1')]);
+
+    // Our own list does not answer: nothing new may wait, because it can be one of ours.
+    oursDown = true; page1 = [v('new3'), ...all.slice(0, 3)];
+    await back('v4v.e2e', 1); r = await run(true);
+    t.equal('sites: while our own list does not answer, a new find is not settled', [drops(await row('v4v.e2e')).new3, r.asked.includes(F('new3'))], ['unread', false]);
+    oursDown = false; await back('v4v.e2e', 1); await run(true);
+    t.equal('sites: the next check settles it', drops(await row('v4v.e2e')).new3, null);
+  } finally {
+    globalThis.fetch = real;
+    await db.query('drop table if exists playlist_collect_lists').catch(() => {});
+  }
+}
+
 // ---- the dead database, in a child process (the pool is made once per process) --------
 
 async function dbDown() {
   const collect = await import('../lib/community/collect.ts');
-  const LIST = 'https://example.com/e2e/apps/db-down.opml';
   const FEED = 'https://example.com/e2e/f/db-down.xml';
-  globalThis.fetch = async (input) => {
-    const u = String(input);
-    if (u === LIST) return new Response(`<opml version="2.0"><body><outline text="x" xmlUrl="${FEED}"/></body></opml>`, { status: 200 });
-    if (u === FEED) return new Response(rss({ guid: `e2e-collect-db-down-${Date.now()}` }), { status: 200 });
-    return new Response('no', { status: 404 });
-  };
-  const config = { switches: { lists: true, pointers: false, podping: false }, lists: [{ app: 'E2E', url: LIST }], relays: [], viewerUrl: null };
-  const scan = await collect.collectScan(config, []);
+  globalThis.fetch = async () => new Response('no', { status: 404 });
+  const config = { switches: { lists: true, pointers: false, podping: false }, lists: [], relays: [], viewerUrl: null };
+  const at = new Date().toISOString();
+  const read = { at, status: 200, finalUrl: FEED, guid: `e2e-collect-db-down-${Date.now()}`, medium: 'musicL', songs: 1, title: 'x', etag: null, lastModified: null, misses: 0 };
+  const scan = await collect.collectScan(config, [], [], [{ app: 'E2E', triedAt: at, okAt: at, fails: 0, finds: [{ url: FEED, guid: null, title: 'x', songs: 1, foundAt: at, read, have: false }] }]);
   const seam = await collect.collectedPlaylists(config);
   // The shipping trust rule alone, on a feed that passes every other check: its own GUID
   // lookup fails closed too (Chad, 2026-12-17), so a dead store never makes it a pass.
@@ -655,9 +821,10 @@ async function dbDownChild() {
   t.equal('dead database: the trust rule\'s own GUID lookup fails closed (unreadable)', got?.trust, 'unreadable');
 }
 
-if (!OFF && !BETA) {
+if (!OFF && !BETA && !SITES) {
   await wiring();
   await makerDeletes();
+  await siteChecks();
   await dbDownChild();
 }
 if (WIRING) {
@@ -745,7 +912,7 @@ await decisionsMod.setCollectDecision({ feedUrl: OLD_FIND, source: 'pointer', ti
 
 // A yes that its maker ended, and nothing names now. Not on beta: there no source runs.
 const DELETED_FIND = 'https://example.com/e2e/collect/deleted-by-its-maker.xml';
-if (!BETA) {
+if (!BETA && !SITES) {
   const pointer = { address: `30333:${getPublicKey(generateSecretKey())}:gone`, at: 1_000 };
   await decisionsMod.setCollectDecision({ feedUrl: DELETED_FIND, source: 'pointer', title: 'A playlist its maker deleted', foundAt: '2026-12-02T00:00:00Z', feedGuid: 'e2e-collect-deleted', pointer }, 'yes', ADMIN_PK);
   await decisionsMod.saveMakerDelete({ feedUrl: DELETED_FIND, pointerAddress: pointer.address, pointerAt: pointer.at, pointerDeletedAt: 2_000 });
@@ -818,6 +985,56 @@ const loadWith = async (u, change) => {
 };
 const ROW = (u) => `document.querySelector('[data-collect-row="${u}"]')`;
 const press = (u, what) => js(`(() => { const b = ${ROW(u)}?.querySelector('[data-collect-${what}]'); if (!b || b.disabled) return false; b.click(); return true; })()`);
+
+// ---- the lists of the other sites in /admin (`--sites`). The rows are written as if each
+// site was read just now, so the server asks none of them: the real sites never see a test.
+if (SITES) {
+  const { communityPool } = await import('../lib/community/store.ts');
+  const { COLLECT_APP_LISTS, COLLECT_LISTS_SCHEMA } = await import('../lib/community/collect-list-rules.ts');
+  const db = communityPool();
+  const now = new Date().toISOString();
+  const read = { at: now, status: 200, finalUrl: REAL_EXTRA, guid: 'e2e-collect-sites', medium: 'musicL', songs: 1, title: 'A playlist of another site', etag: null, lastModified: null, misses: 0 };
+  const find = (url, over = {}) => ({ url, guid: null, title: 'x', songs: 3, foundAt: now, read, have: false, ...over });
+  await db.query('drop table if exists playlist_collect_lists');
+  await db.query(COLLECT_LISTS_SCHEMA);
+  const [a, b, c] = COLLECT_APP_LISTS.map((l) => l.app);
+  const put = (app, over) => db.query('insert into playlist_collect_lists (app, tried_at, ok_at, fails, listed, no_feed, finds) values ($1, $2, $3, $4, $5, $6, $7)', [app, now, over.ok ?? now, over.fails ?? 0, over.listed, over.noFeed ?? 0, JSON.stringify(over.finds ?? [])]);
+  await put(a, { listed: 1, finds: [find(REAL_EXTRA)] });
+  await put(b, { listed: 6, noFeed: 1, finds: [find('https://example.com/e2e/x/1', { have: true }), find('https://example.com/e2e/x/2', { songs: 0 }), find('https://example.com/e2e/x/3', { read: null }), find('https://example.com/e2e/x/4', { read: { ...read, status: 403 } }), find('https://example.com/e2e/x/5', { read: { ...read, medium: 'podcast' } })] });
+  await put(c, { listed: 42, fails: 2, finds: [find('https://example.com/e2e/x/6', { have: true })] });
+  const tried = async () => (await db.query('select tried_at from playlist_collect_lists order by app')).rows.map((x) => x.tried_at.toISOString());
+  const line = (app) => js(`document.querySelector('[data-checked-site="${app}"]')?.textContent ?? ''`);
+  const button = `document.querySelector('[data-check-now]')`;
+  for (const [label, metrics] of [['desktop 1280', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false }], ['phone 390', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true }]]) {
+    await send('Emulation.setDeviceMetricsOverride', metrics);
+    await open(ADMIN_SK);
+    t.ok(`${label}: the page names each site`, await waitFor(`document.querySelectorAll('[data-checked-site]').length === 3`, 90000));
+    t.ok(`${label}: a site with one new playlist`, (await line(a)).includes('1 playlist: 1 to look at below.'), await line(a));
+    t.ok(`${label}: a site says why each one drops out`, (await line(b)).includes('6 playlists: 1 that we have, 1 with no songs, 1 with no published feed, 1 whose feed does not answer, 1 that are not a playlist feed, 1 not checked yet.'), await line(b));
+    t.ok(`${label}: a site that failed says so`, (await line(c)).includes('The last try got no list. The next try is after'), await line(c));
+    t.equal(`${label}: only the new playlist is a row, and it waits`, await js(`[...document.querySelectorAll('[data-collect-row]')].filter((r) => r.dataset.state !== 'declined').map((r) => [r.dataset.collectRow, r.dataset.state])`), [[REAL_EXTRA, 'pending']]);
+    t.ok(`${label}: CHECK NOW waits for its 10 minutes, and says until when`, await js(`${button}.disabled && ${button}.parentElement.textContent.includes('You can look again after')`));
+    const size = await js(`(() => { const x = ${button}.getBoundingClientRect(); return [x.width, x.height]; })()`);
+    t.ok(`${label}: CHECK NOW is at least 24 x 24 (${size.map(Math.round)})`, size.every((n) => n >= 24));
+    t.ok(`${label}: no sideways scroll, and no text runs off`, await js(`document.documentElement.scrollWidth <= document.documentElement.clientWidth && [...document.querySelectorAll('[data-testid="admin-checked"] p')].every((p) => p.scrollWidth <= p.clientWidth)`));
+    await js(`document.querySelector('[data-testid="admin-checked"]').scrollIntoView({ block: 'start' })`);
+    await wait(300);
+    await shot('found-sites', label);
+  }
+  const was = await tried();
+  t.equal('route: a press inside the 10 minutes answers, and asks no site', [(await signedReq('POST', ADMIN_SK, { check: true })).status, await tried()], [200, was]);
+  t.equal('route: a non-admin cannot check', [(await signedReq('POST', other, { check: true })).status, await tried()], [403, was]);
+  t.ok('SHOW pressed', await press(REAL_EXTRA, 'show'));
+  t.ok('SHOW shows it', await waitFor(`${ROW(REAL_EXTRA)}?.dataset.state === 'show'`));
+  t.equal('/playlists names the site it came from', (await (await fetch(`${APP}/api/collected-playlists`, { headers: { 'x-real-ip': IP } })).json()).rows?.map((x) => [x.from, x.feed.url]), [[a, REAL_EXTRA]]);
+  t.equal('and no visitor read started a check', await tried(), was);
+  await decisionsMod.setCollectDecision({ feedUrl: REAL_EXTRA, source: 'list', title: null, foundAt: null }, null, ADMIN_PK);
+  await decisionsMod.setCollectDecision({ feedUrl: OLD_FIND, source: 'pointer', title: null, foundAt: null }, null, ADMIN_PK);
+  await db.query('drop table playlist_collect_lists');
+  await new Promise((r) => viewer.close(r));
+  console.log(`\n${t.fails ? `${t.fails} of ${t.count} FAILED` : `all ${t.count} passed`}`);
+  await exit(t.fails ? 1 : 0);
+}
 
 for (const [label, metrics] of [
   ['desktop 1280', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false }],

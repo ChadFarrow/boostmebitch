@@ -7,7 +7,7 @@
 // shapes it reads are written here, structurally.
 //
 // THREE SOURCES (plan "playlist directory", Chad 2026-12-16, question 4):
-//   list    - the OPML file or publisher feed that an app publishes (`COLLECT_APP_LISTS`)
+//   list    - the list of another site (`COLLECT_APP_LISTS` in collect-list-rules.ts)
 //   pointer - a kind 30333 pointer event that passes the trust rule
 //   podping - a musicL podping in the podping viewer
 // Each has its own server switch, off when unset. A switch that is off sends nothing.
@@ -433,6 +433,11 @@ export interface CollectCandidate {
    * the host, signer, source and total caps, at most `CandidateCaps.approved` of them.
    */
   approved?: true;
+  /**
+   * A site's list named it, and its feed was read with the list (lib/community/collect-lists.ts):
+   * the answer is here, so a scan asks nobody. `finalUrl` is the address that answered.
+   */
+  saved?: { answer: CollectFeedAnswer; finalUrl: string | null };
 }
 
 /** An `https` URL of at most 2048 characters: the only kind a found feed may be. */
@@ -509,10 +514,10 @@ export interface CandidateCaps {
 /** The collector's caps (lib/community/collect.ts). The source caps add up to `total`, so no source evicts another. */
 export const COLLECT_CAPS: CandidateCaps = {
   approved: 200,
-  total: 150,
+  total: 300,
   perHost: 20,
   perKey: 10,
-  perSource: { list: 50, pointer: 60, podping: 40 },
+  perSource: { list: 200, pointer: 60, podping: 40 },
 };
 
 /**
@@ -527,7 +532,7 @@ export const COLLECT_CAPS: CandidateCaps = {
  * one site can hold more than 20 playlists. The per-signer cap stays, because before the read
  * the address is only what the signer says, and the name of an allowed site is public: one
  * free key could take every pointer place with addresses that do not exist (found in review,
- * 2026-12-18). A candidate made from a yes (`approved`) counts in no cap but its own.
+ * 2026-12-18). A `saved` candidate costs no read, so the per-host cap does not count it. A candidate made from a yes (`approved`) counts in no cap but its own.
  */
 export function capCandidates(
   cands: readonly CollectCandidate[],
@@ -554,7 +559,7 @@ export function capCandidates(
       continue;
     }
     const host = new URL(c.feedUrl).hostname.toLowerCase();
-    const free = trusted(c.feedUrl);
+    const free = trusted(c.feedUrl) || !!c.saved;
     if (kept.length - yeses >= caps.total || count(sources, c.source) >= caps.perSource[c.source]
       || (!free && count(hosts, host) >= caps.perHost) || (c.pubkey && count(keys, c.pubkey) >= caps.perKey)) {
       capped++;
@@ -653,15 +658,6 @@ export const anyCollectOn = (s: CollectSwitches) => s.lists || s.pointers || s.p
  * no source on: with every switch off the tab reads the saved words only, and says so.
  */
 export const foundTabOn = (s: CollectSwitches, beta: boolean) => beta || anyCollectOn(s);
-
-/**
- * The lists that apps publish: an OPML file (`<outline xmlUrl>`) or a publisher feed
- * (`<podcast:remoteItem medium="musicL" feedUrl>`). ONLY what an app publishes for
- * everyone: BMB never reads an app's internal API (plan, "Collect everyone's playlists").
- * Empty on 2026-12-16: v4vmusic.com publishes none (measured, lib/curated-playlists.ts)
- * and podtunes.app's two charts are curated already. An entry is a code change.
- */
-export const COLLECT_APP_LISTS: readonly { app: string; url: string }[] = [];
 
 /**
  * The table of admin words. Made by the first word in /admin (a signed admin write),

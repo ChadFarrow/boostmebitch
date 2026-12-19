@@ -3,6 +3,7 @@
 import { useCallback, useRef, useState } from 'react';
 import { useApp } from '@/lib/store';
 import { NoSignerError, SignTimeoutError, signedFetch } from '@/lib/community/client';
+import type { CheckedSite } from '@/lib/community/collect-list-rules';
 import type { CollectFind } from '@/lib/community/collect';
 import type { AllowedSite } from '@/lib/community/collect-rules';
 
@@ -12,6 +13,8 @@ const PATH = '/api/community-playlists/collect';
 export interface CollectAnswer {
   finds: CollectFind[];
   sites: AllowedSite[];
+  /** The sites whose lists are read, with the last read of each. Empty while that source is off. */
+  checked: CheckedSite[];
   /** A source or a read did not answer: the list may be short. */
   degraded: boolean;
   /** A database is set: a choice can be saved. */
@@ -30,11 +33,12 @@ export type CollectLoad =
 export type CollectWord =
   | { feedUrl: string; decision: 'yes' | 'no' }
   | { addSite: string; wholeHost?: true }
-  | { removeSite: string };
+  | { removeSite: string }
+  | { check: true };
 
 function readAnswer(j: unknown): CollectAnswer | null {
   const a = j as Partial<CollectAnswer> | null;
-  return a && Array.isArray(a.finds) && Array.isArray(a.sites) && typeof a.store === 'boolean' ? (a as CollectAnswer) : null;
+  return a && Array.isArray(a.finds) && Array.isArray(a.sites) && typeof a.store === 'boolean' ? { ...(a as CollectAnswer), checked: Array.isArray(a.checked) ? a.checked : [] } : null;
 }
 
 function signError(e: unknown, fallback: string): string {

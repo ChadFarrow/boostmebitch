@@ -6,8 +6,10 @@ import { adminPubkeys } from '@/lib/community/auth';
 import { authenticate, NOT_FOUND, NOT_CONFIGURED } from '@/lib/community/http';
 import { communityStoreConfigured } from '@/lib/community/store';
 import { collectAdminList, defaultCollectConfig } from '@/lib/community/collect';
+import { checkLists, type SavedList } from '@/lib/community/collect-lists';
+import { listCounts, listReadAt, type CheckedSite } from '@/lib/community/collect-list-rules';
 import { dropPublicCollection } from '@/lib/community/collected-public';
-import { addAllowedSite, removeAllowedSite, setCollectDecision } from '@/lib/community/collect-decisions';
+import { addAllowedSite, readCollectDecisions, removeAllowedSite, setCollectDecision } from '@/lib/community/collect-decisions';
 import { ALLOWED_SITES_MAX, allowedSiteProblem, anyCollectOn, foundTabOn, parseAllowedSite } from '@/lib/community/collect-rules';
 import { IS_BETA } from '@/lib/beta';
 
@@ -19,7 +21,12 @@ import { IS_BETA } from '@/lib/beta';
 //      `{ feedUrl, decision: 'yes' | 'no' | null }` saves one word (null takes it off);
 //      `{ addSite, wholeHost? }` allows a site. With no path it lets in everybody who can
 //      publish on that host, so it needs `wholeHost: true`, else a 409;
-//      `{ removeSite }` takes a site off.
+//      `{ removeSite }` takes a site off;
+//      `{ check: true }` reads the lists of the other sites now, each at most once in 10
+//      minutes, and later after each failure (`listReadAt`).
+//
+// THE ONLY PLACE THAT ASKS A SITE FOR ITS LIST: that press, and a GET when a site's daily
+// look is due. No visitor's request does (lib/community/collect-lists.ts).
 //
 // Admin only, with the DeMu admin's pattern (NIP-98 + ADMIN_NPUBS, 403, no store). It
 // exists where /admin does (`adminPageOn`) AND a collect switch is on or this is beta
@@ -29,14 +36,33 @@ import { IS_BETA } from '@/lib/beta';
 // tied to: when its maker deletes it, the yes ends (409 on a word for such a row).
 
 export const runtime = 'nodejs';
-// A cold scan reads every source and up to 150 feeds within a 40 s budget.
+// A check of the sites, or a cold scan of the other sources, has a budget of about 40 s.
 export const maxDuration = 60;
 
 const forbidden = () => NextResponse.json({ error: 'forbidden' }, { status: 403 });
 
+/** The line of each site for /admin. */
+function siteLines(saved: readonly SavedList[]): CheckedSite[] {
+  return defaultCollectConfig().lists.map(({ app }) => {
+    const row = saved.find((l) => l.app === app);
+    return {
+      app, okAt: row?.okAt ?? null, failed: !!row && row.fails > 0, pressAt: listReadAt(row, true),
+      counts: row?.okAt ? listCounts(row.finds, row.listed, row.noFeed) : null,
+    };
+  });
+}
+
+/** Reads the sites that may be read now, when the list source is on. */
+async function check(pressed: boolean) {
+  const { switches, lists } = defaultCollectConfig();
+  if (!switches.lists || !communityStoreConfigured()) return;
+  const yes = (await readCollectDecisions()).filter((d) => d.decision === 'yes');
+  if (await checkLists(lists, { pressed, approved: new Set(yes.map((d) => d.feedUrl)) })) dropPublicCollection();
+}
+
 async function answer() {
-  const { finds, sites, degraded } = await collectAdminList();
-  return { finds, sites, degraded, store: communityStoreConfigured(), collecting: anyCollectOn(defaultCollectConfig().switches) };
+  const { finds, sites, lists, degraded } = await collectAdminList();
+  return { finds, sites, checked: defaultCollectConfig().switches.lists ? siteLines(lists) : [], degraded, store: communityStoreConfigured(), collecting: anyCollectOn(defaultCollectConfig().switches) };
 }
 
 const on = () => adminPageOn() && foundTabOn(defaultCollectConfig().switches, IS_BETA);
@@ -49,6 +75,7 @@ export async function GET(req: Request) {
     const auth = await authenticate(req, null);
     if (!auth.ok) return auth.response;
     if (!adminPubkeys().has(auth.pubkey)) return forbidden();
+    await check(false);
     return NextResponse.json(await answer(), { headers: NO_STORE });
   }, 'could not read the found playlists');
 }
@@ -68,8 +95,12 @@ export async function POST(req: Request) {
     if (!adminPubkeys().has(auth.pubkey)) return forbidden();
     if (!communityStoreConfigured()) return NOT_CONFIGURED();
     const b = (parsed.body && typeof parsed.body === 'object' ? parsed.body : {}) as {
-      feedUrl?: unknown; decision?: unknown; addSite?: unknown; removeSite?: unknown; wholeHost?: unknown;
+      feedUrl?: unknown; decision?: unknown; addSite?: unknown; removeSite?: unknown; wholeHost?: unknown; check?: unknown;
     };
+    if (b.check === true) {
+      await check(true);
+      return NextResponse.json(await answer(), { headers: NO_STORE });
+    }
     if (b.addSite !== undefined || b.removeSite !== undefined) {
       const parsedSite = parseAllowedSite(b.addSite ?? b.removeSite);
       if ('error' in parsedSite) return NextResponse.json({ error: parsedSite.error }, { status: 400 });

@@ -14,12 +14,15 @@
 
 import { readFileSync } from 'node:fs';
 import {
-  COLLECT_APP_LISTS, COLLECT_CAPS, COLLECT_DECISIONS_SCHEMA, anyCollectOn, foundTabOn, effectiveDecision, capCandidates, collectOrder, collectState, collectSwitches,
+  COLLECT_CAPS, COLLECT_DECISIONS_SCHEMA, anyCollectOn, foundTabOn, effectiveDecision, capCandidates, collectOrder, collectState, collectSwitches,
   plainTitle, saneCreatedAt, saneTime,
   COLLECT_SITES_SCHEMA, allowedSiteFor, allowedSiteProblem, allowedSiteText, hiddenElsewhere, parseAllowedSite, sharedHost, siteExample, siteLabel, urlOnSite,
   applyDeletes, pointerEnded, storablePointerAddress, withdrawnByMaker,
   collectableUrl, contestedGuids, isOwnFeedUrl, podpingCandidates, pointerSourceApp,
 } from '../lib/community/collect-rules.ts';
+import {
+  COLLECT_APP_LISTS, COLLECT_LISTS_SCHEMA, LIST_EVERY_MS, LIST_PRESS_MS, alreadyHave, feedReadDue, keepRead, listDrop, listReadAt, mergeListed, parseJsonList, withListedGuids,
+} from '../lib/community/collect-list-rules.ts';
 import { classifyPlaylist, newestVersions, playlistDeleted, pointerTrust } from '../lib/playlist-pointer.ts';
 import { playlistFeedFacts } from '../lib/feed-xml.ts';
 import { importFreeProblems, explainImportFree } from './import-free.mjs';
@@ -311,6 +314,39 @@ eq('anyCollectOn', [anyCollectOn({ lists: false, pointers: false, podping: false
   const off = { lists: false, pointers: false, podping: false };
   eq('foundTabOn: no source on main, beta with no source, a source on main', [foundTabOn(off, false), foundTabOn(off, true), foundTabOn({ ...off, podping: true }, false)], [false, true, true]);
 }
+console.log('the lists of other sites: how often, and what drops out');
+{
+  const NOW = Date.UTC(2026, 11, 19, 12);
+  const tries = (agoMs, fails) => ({ triedAt: new Date(NOW - agoMs).toISOString(), fails });
+  const MIN = 60_000; const DAY = 24 * 60 * MIN;
+  eq('a site never read may be read now', [listReadAt(undefined, true), listReadAt({ triedAt: null, fails: 0 }, false)], [0, 0]);
+  eq('once a day by itself, once in 10 minutes on a press', [LIST_EVERY_MS, LIST_PRESS_MS], [DAY, 10 * MIN]);
+  eq('each failure doubles the wait, up to a day for a press and a week for the daily look',
+    [0, 1, 3, 40].map((f) => [(listReadAt(tries(0, f), true) - NOW) / MIN, (listReadAt(tries(0, f), false) - NOW) / DAY]), [[10, 1], [20, 2], [80, 7], [1440, 7]]);
+  const page = 'https://v4v.example/api/playlists?public=true';
+  eq('an answer of another shape is no list, never an empty one', [null, [], {}, { playlists: 'x' }].map((b) => parseJsonList('v4vmusic', b, page)), [null, null, null, null]);
+  eq('v4vmusic: the fields, and the next page', parseJsonList('v4vmusic', { playlists: [{ feedUrl: 'https://a.example/f', feedGuid: 'G', title: ' T ', playlistSongs: [1, 2] }, { title: 'no feed' }, null], total: 69, page: 1, hasMore: true }, page),
+    { entries: [{ url: 'https://a.example/f', guid: 'G', title: 'T', songs: 2 }, { url: null, guid: null, title: 'no feed', songs: null }], total: 69, next: `${page}&page=2` });
+  const ob = parseJsonList('onlyboosts', { playlists: [{ feed: 'https://a.example/f', guid: 'g', title: 'T', songs: 0 }], total: 42, next_offset: 25 }, 'https://ob.example/l');
+  eq('onlyboosts: the fields, and the next page; null ends it', [ob, parseJsonList('onlyboosts', { playlists: [], next_offset: null }, 'https://ob.example/l').next], [{ entries: [{ url: 'https://a.example/f', guid: 'g', title: 'T', songs: 0 }], total: 42, next: 'https://ob.example/l?offset=25' }, null]);
+  const read = (over = {}) => ({ at: new Date(NOW).toISOString(), status: 200, finalUrl: 'https://a.example/f', guid: 'g-1', medium: 'musicL', songs: 1, title: null, etag: null, lastModified: null, misses: 0, ...over });
+  const f = (over = {}) => ({ url: 'https://a.example/f', guid: null, title: null, songs: null, foundAt: 'x', read: read(), have: false, ...over });
+  eq('listDrop: each reason', [f(), f({ have: true }), f({ songs: 0 }), f({ read: null }), f({ read: read({ status: null }) }), f({ read: read({ status: 410 }) }), f({ read: read({ misses: 3 }) }), f({ read: read({ medium: 'music' }) }), f({ read: read({ guid: null }) }), f({ read: read({ songs: 0 }) })].map(listDrop),
+    [null, 'have', 'empty', 'unread', 'no-answer', 'no-answer', 'no-answer', 'not-playlist', 'not-playlist', 'empty']);
+  const known = { urls: new Set(['https://ours.example/f']), guids: new Set(['g-ours']) };
+  eq('alreadyHave: by address in any spelling, after a redirect, by either GUID in any case',
+    [f(), f({ url: 'https://OURS.example:443/f#x' }), f({ read: read({ finalUrl: 'https://ours.example/f' }) }), f({ guid: 'G-OURS' }), f({ read: read({ guid: 'G-Ours' }) })].map((x) => alreadyHave(x, known)), [false, true, true, true, true]);
+  eq("a list that gives our playlist's GUID makes a copy of it known", alreadyHave(f({ guid: 'g-copied' }), withListedGuids(known, [f({ url: 'https://ours.example/f', guid: 'G-Copied' })])), true);
+  eq('feedReadDue: new now; a yes or no answer daily; the rest weekly; one we have never',
+    [feedReadDue(f({ read: null }), false, NOW), feedReadDue(f(), true, NOW + DAY), feedReadDue(f(), false, NOW + DAY), feedReadDue(f(), false, NOW + 8 * DAY), feedReadDue(f({ read: read({ status: 403 }) }), false, NOW + DAY), feedReadDue(f({ have: true, read: null }), true, NOW + 8 * DAY)], [true, true, false, true, true, false]);
+  eq('keepRead: a 304 and a miss keep the good facts, a 410 does not', [304, null, 500, 410].map((status) => { const k = keepRead(read({ misses: 1 }), read({ status, guid: null })); return [k.status, k.guid, k.misses]; }), [[200, 'g-1', 0], [200, 'g-1', 2], [200, 'g-1', 2], [410, null, 0]]);
+  const l = (url, title = 'n') => ({ url, guid: null, title, songs: 1 });
+  const merge = (whole, keep = none) => mergeListed([f({ url: 'https://a.example/1', title: 'old' }), f({ url: 'https://a.example/2' })], [l('https://a.example/3'), l('https://A.example/1', 'new title'), l(null), l('http://a.example/plain')], 'now', whole, collectableUrl, keep).map((x) => [x.url, x.title, x.foundAt, !!x.read]);
+  eq('mergeListed: the newest page adds, and removes nothing', merge(false), [['https://a.example/3', 'n', 'now', false], ['https://a.example/1', 'new title', 'x', true], ['https://a.example/2', null, 'x', true]]);
+  eq('mergeListed: a whole list removes what it names no more, but not one with a yes', [merge(true).length, merge(true, (u) => u === 'https://a.example/2').length], [2, 3]);
+  const sql = readFileSync(new URL('./community-schema.sql', import.meta.url), 'utf8');
+  eq('the SQL file carries the same table', sql.includes(COLLECT_LISTS_SCHEMA.trim()), true);
+}
 eq('every app list is an https URL', COLLECT_APP_LISTS.every((l) => collectableUrl(l.url) && typeof l.app === 'string' && l.app.length > 0), true);
 
 console.log('the pointer leaf, as the collector reads it');
@@ -354,7 +390,7 @@ console.log('the table text');
   ok(`the new table is additive: ${/alter|drop|delete|update|truncate/i.test(COLLECT_SITES_SCHEMA) ? fail('COLLECT_SITES_SCHEMA changes something that exists') ?? 'no' : 'yes'}`);
 }
 
-for (const path of ['lib/community/collect-rules.ts', 'lib/playlist-pointer.ts']) {
+for (const path of ['lib/community/collect-rules.ts', 'lib/community/collect-list-rules.ts', 'lib/playlist-pointer.ts']) {
   const problems = importFreeProblems(path);
   if (problems.length) {
     explainImportFree(path, problems);
