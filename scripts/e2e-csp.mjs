@@ -55,6 +55,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { PAGE_FENCE } from './no-public-relays.mjs';
 import { localAppUrl } from './local-target.mjs';
 import { generateSecretKey, getPublicKey, nip19 } from 'nostr-tools';
 
@@ -332,6 +333,7 @@ console.log('--- 6. an extension provider (Chrome) ---');
     const { result: { targetId } } = await call('Target.createTarget', { url: 'about:blank' });
     const { result: { sessionId } } = await call('Target.attachToTarget', { targetId, flatten: true });
     await call('Page.enable', {}, sessionId);
+    await call('Page.addScriptToEvaluateOnNewDocument', { source: PAGE_FENCE }, sessionId);
     await call('Page.navigate', { url: new URL('/privacy', APP).href }, sessionId);
     await wait(6000);
     const r = await call('Runtime.evaluate', { expression: 'JSON.stringify({ src: window.__extSrc ?? 0, inline: window.__extInline ?? 0, nostr: typeof window.nostr })', returnByValue: true }, sessionId);
