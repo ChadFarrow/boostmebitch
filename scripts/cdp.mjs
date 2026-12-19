@@ -48,6 +48,13 @@ export const MINI_BAR = '[data-mini-player]';
  *  puts this beside it. A script that tests the pick itself does not. */
 export const PICK_WEBLN = `try { localStorage.setItem('bmb:webln_picked', 'balance'); } catch {}`;
 
+/** Init-script code that marks the newest "What's new" card (`lib/whats-new.ts`)
+ *  as seen. Unmarked, the card opens 1.5 s after a load, over the page, and IS
+ *  the first `[role="dialog"]`: two boost scripts looked for the boost sheet,
+ *  found the card, and were red with nothing pointing at the cause (2026-12-18). */
+const WHATS_NEW_ID = /id: '([^']+)'/.exec(readFileSync(new URL('../lib/whats-new.ts', import.meta.url), 'utf8'))?.[1] ?? '';
+export const SEEN_WHATS_NEW = `try { localStorage.setItem('bmb:whats_new', ${JSON.stringify(WHATS_NEW_ID)}); } catch {}`;
+
 /** An init script (`Page.addScriptToEvaluateOnNewDocument`) that makes a
  *  WebLN extension PRESENT and PICKED, and refuses every call. For a script whose
  *  subject is NOT the wallet but which opens a boost modal: with no wallet at all,
