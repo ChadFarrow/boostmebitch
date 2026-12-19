@@ -43,6 +43,16 @@ alter table community_playlists add column if not exists pi_first_notified_at ti
 create index if not exists community_playlists_pi_first_idx
   on community_playlists (pi_first_notified_at) where pi_first_notified_at is not null;
 
+-- Podpings (lib/community/pi-notify.ts, docs/feeds.md "The podping"), on their own switch
+-- (COMMUNITY_PODPING) since 2026-12-16, so they keep their own state: the Podcast Index
+-- notice columns above must not record a podping. Same rules: the throttle and the caps.
+-- podping_at: the last podping (throttle). podping_first_at: the first (the daily caps).
+-- Read only by the podping code. Without them no podping goes (fail closed).
+alter table community_playlists add column if not exists podping_at timestamptz;
+alter table community_playlists add column if not exists podping_first_at timestamptz;
+create index if not exists community_playlists_podping_first_idx
+  on community_playlists (podping_first_at) where podping_first_at is not null;
+
 -- The known-live list (lib/live-feeds.ts, docs/feeds.md "Known live shows").
 -- The first check run makes these itself (LIVE_FEEDS_SCHEMA, the same
 -- text); this copy is for a manual run. The page reads no row until they exist.
