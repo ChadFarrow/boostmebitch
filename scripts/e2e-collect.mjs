@@ -54,6 +54,7 @@ import { createRelay } from './local-relay.mjs';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { localAppUrl, localDbUrl } from './local-target.mjs';
 import { BRAND } from '../lib/brand.ts';
+import { WHATS_NEW } from '../lib/whats-new.ts';
 
 // The shipping collector's imports are extensionless.
 register('./e2e-resolve-hook.mjs', import.meta.url);
@@ -507,6 +508,7 @@ const open = async (sk) => {
   await wait(1500);
   await js(`(() => { localStorage.clear();
     localStorage.setItem('bmb:npub', ${JSON.stringify(nip19.npubEncode(getPublicKey(sk)))});
+    localStorage.setItem('bmb:whats_new', ${JSON.stringify(WHATS_NEW[0].id)}); // else its box covers /playlists
     localStorage.setItem('bmb:signer', 'nip07'); return 1; })()`);
   await send('Page.navigate', { url: `${APP}/admin/found` });
 };
@@ -592,8 +594,6 @@ for (const [label, metrics] of [
   t.ok(`${label}: /playlists has a group for the site`, await waitFor(`document.querySelector('[data-playlist-app="found"] h3')?.textContent === 'From raw.githubusercontent.com/ChadFarrow'`));
   await wait(1000);
   t.equal(`${label}: with the one playlist that the page does not list already`, await js(`document.querySelector('[data-playlist-app="found"]').textContent.includes('1 playlist')`), true);
-  // The What's new box opens once per browser.
-  await tap(`[...document.querySelectorAll('[role=dialog] button')].find((b) => b.textContent.trim() === 'Got it')`);
   await wait(500);
   await js(`document.querySelector('[data-playlist-app="found"]').scrollIntoView({ block: 'center' })`);
   await wait(800);
