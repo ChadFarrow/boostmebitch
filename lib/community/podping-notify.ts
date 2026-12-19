@@ -19,8 +19,8 @@ import { podpingEndpoint, podpingRequestUrl } from './rules';
 // A PODPING IS PUBLIC AND PERMANENT (it is written to the Hive blockchain), so it is
 // OFF unless `podpingEndpoint` (lib/community/rules.ts, pinned by check:community)
 // says yes: `COMMUNITY_PODPING=on`, both variables set, an https endpoint, the real
-// feed origin, and Vercel production or the `beta` branch. A test's endpoint may be a
-// loopback stub and nothing else.
+// feed origin, and Vercel production or the `beta` or `alpha` branch. A test's endpoint
+// may be a loopback stub and nothing else.
 //
 // THE TOKEN IS READ HERE AND NOWHERE ELSE, and it is never logged, never put in a URL
 // and never sent anywhere a redirect could take it (`redirect: 'error'`). A log line

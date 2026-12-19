@@ -61,7 +61,7 @@ const CONNECT_FAILED = /connection timeout|Connection terminated unexpectedly|EC
  * the /playlists list and the guid lookup all read through this, and each of
  * them otherwise failed on the first request to a new instance.
  */
-async function readQuery<R extends QueryResultRow>(text: string, values?: unknown[]): Promise<QueryResult<R>> {
+export async function readQuery<R extends QueryResultRow>(text: string, values?: unknown[]): Promise<QueryResult<R>> {
   try {
     return await db().query<R>(text, values);
   } catch (e) {
@@ -179,6 +179,22 @@ export async function listPlaylists(o: { limit: number; owner?: string }): Promi
     args,
   );
   return rows.map(toStored);
+}
+
+/** One live playlist as `/feeds/playlists.opml` lists it: its id, title and feed GUID. */
+export interface PlaylistFeedRow { id: string; title: string; podcastGuid: string }
+
+/**
+ * EVERY live playlist, newest first, for the public OPML list (`/feeds/playlists.opml`).
+ * No limit, unlike `listPlaylists` (200): the file says it lists every published
+ * playlist, and a cap would drop the oldest ones from it with no sign. Three narrow
+ * columns, never `songs`, so a long list stays a small read.
+ */
+export async function listPlaylistFeedRows(): Promise<PlaylistFeedRow[]> {
+  const { rows } = await readQuery<{ id: string; title: string; podcast_guid: string }>(
+    'select id, title, podcast_guid from community_playlists where deleted_at is null order by created_at desc, id',
+  );
+  return rows.map((r) => ({ id: r.id, title: r.title, podcastGuid: r.podcast_guid }));
 }
 
 export async function findPlaylistByGuid(podcastGuid: string): Promise<StoredRow | null> {
@@ -377,6 +393,43 @@ export interface PodpingRow {
   podpingFirstAt: Date | null;
   ownerFirstToday: number;
   allFirstToday: number;
+}
+
+/**
+ * The podping columns, made by the first podping that finds them missing
+ * (`ensurePodpingColumns`), so turning the switch on needs no manual database step.
+ * Additive only. scripts/community-schema.sql carries the same text for a manual run,
+ * and `check:community` holds the two equal.
+ */
+export const PODPING_SCHEMA = `
+alter table community_playlists add column if not exists podping_at timestamptz;
+alter table community_playlists add column if not exists podping_first_at timestamptz;
+create index if not exists community_playlists_podping_first_idx
+  on community_playlists (podping_first_at) where podping_first_at is not null;
+`;
+
+/** Any fixed number: two first podpings make the columns once (lib/live-feeds.ts has its own). */
+const PODPING_SCHEMA_LOCK = 762_916_936;
+
+/**
+ * Make the podping columns. `lock_timeout` because an `alter table` that waits for its
+ * lock makes every later feed read wait behind it: past 3 s it gives up, no podping
+ * goes, and the next SAVE tries again.
+ */
+export async function ensurePodpingColumns(): Promise<void> {
+  const client = await db().connect();
+  try {
+    await client.query('begin');
+    await client.query("set local lock_timeout = '3s'");
+    await client.query('select pg_advisory_xact_lock($1)', [PODPING_SCHEMA_LOCK]);
+    await client.query(PODPING_SCHEMA);
+    await client.query('commit');
+  } catch (e) {
+    await client.query('rollback').catch(() => {});
+    throw e;
+  } finally {
+    client.release();
+  }
 }
 
 /** The podping state of one LIVE playlist, or null when it is gone or unknown. */

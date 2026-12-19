@@ -10,7 +10,7 @@ import {
 } from './rules';
 import { podpingTarget, sendPodpings } from './podping-notify';
 import {
-  claimPiNotice, claimPodping, isMissingColumn, listPiStates, podpingSentBefore, readPiNoticeRow, readPodpingRow,
+  claimPiNotice, claimPodping, ensurePodpingColumns, isMissingColumn, listPiStates, podpingSentBefore, readPiNoticeRow, readPodpingRow,
   setPiFeedId, type PiState,
 } from './store';
 
@@ -78,6 +78,9 @@ function piBase(): string | null {
     feedOrigin: COMMUNITY_FEED_ORIGIN,
   });
 }
+
+/** Whether this deploy tells Podcast Index at all (the dashboard's switch list). */
+export const piNotifyOn = (): boolean => piBase() !== null;
 
 /** PI's `{ status, description, feed }`, or null when the body is not that. */
 async function piAnswer(r: Response, cap = 16 * 1024): Promise<Record<string, unknown> | null> {
@@ -241,14 +244,20 @@ function isLoopbackEndpoint(endpoint: string): boolean {
 /**
  * The podping of a publish or SAVE, on its own rules and state: `podpingAllowed`, then
  * the feed must answer 200, then the claim of `podping_at` (one podping when two SAVEs
- * race), then the podping. Fails closed without the podping columns.
+ * race), then the podping. The first one on a database makes the podping columns
+ * (`ensurePodpingColumns`); when it cannot, no podping goes (fail closed).
  */
 async function podpingPublish(id: string, ping: string): Promise<void> {
   const feedUrl = communityFeedUrl(id);
   const now = new Date();
   let row;
   try {
-    row = await readPodpingRow(id, now, PI_NOTICE_DAY_MS);
+    row = await readPodpingRow(id, now, PI_NOTICE_DAY_MS).catch(async (e) => {
+      if (!isMissingColumn(e)) throw e;
+      await ensurePodpingColumns();
+      console.log(PP_LOG, 'made the podping_* columns');
+      return readPodpingRow(id, now, PI_NOTICE_DAY_MS);
+    });
   } catch (e) {
     console.warn(PP_LOG, isMissingColumn(e)
       ? 'no podping: the podping_* columns are missing, run `npm run community:schema`:'

@@ -152,6 +152,8 @@ page.on(async (m) => {
 
 await send('Page.addScriptToEvaluateOnNewDocument', { source: `
   window.__paid = [];
+  // The picked wallet: a present extension is no wallet until a press picks it (Chad, 2026-12-17).
+  try { localStorage.setItem('bmb:webln_picked', 'balance'); } catch {}
   window.webln = {
     enable: async () => {},
     isEnabled: async () => true,
@@ -228,11 +230,11 @@ async function open(url, ready) {
 }
 // `textContent`, not `innerText`: a row out of view is skipped by layout, and
 // its `innerText` is empty (the album's rows 12–18 read as '').
-const ROW = (title) => `[...document.querySelectorAll('ul.divide-y > li')].find((r) => r.querySelector('button.btn-bolt') && [...r.querySelectorAll('*')].some((el) => !el.childElementCount && el.textContent.trim() === ${JSON.stringify(title)}))`;
+const ROW = (title) => `[...document.querySelectorAll('ul.divide-y > li')].find((r) => r.querySelector('button.btn-bolt-soft') && [...r.querySelectorAll('*')].some((el) => !el.childElementCount && el.textContent.trim() === ${JSON.stringify(title)}))`;
 async function pressRowBoost(title) {
   await js(`${ROW(title)}?.scrollIntoView({ block: 'center' })`);
   await wait(300);
-  await js(`${ROW(title)}?.querySelector('button.btn-bolt')?.click()`);
+  await js(`${ROW(title)}?.querySelector('button.btn-bolt-soft')?.click()`);
   return until(`!!(${FIELD})`, 20000);
 }
 async function typeAmount(text) {

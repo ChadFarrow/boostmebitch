@@ -287,7 +287,7 @@ Skipped for Nostr kind:30311 streams (their payments are NIP-57 zaps) and for it
 
 ### Value-playback receipts (kind:3369 / 33369)
 
-**Paused** (Chad, 2026-12-06 and 2026-12-11: "stop the 3369/33369 events for now"): no build publishes or signs either kind unless it sets `NEXT_PUBLIC_STREAM_RECEIPTS=1`, the one switch (`STREAM_RECEIPTS_OFFERED` in `lib/storage.ts`). Stored opt-ins are kept and ignored; streaming payments are unchanged. The rest of this section describes the feature as it runs with that variable. → [`docs/value-playback.md`](docs/value-playback.md)
+**Parked since 2026-12-06, and again 2026-12-11** (Chad: "just remove it from the UI and stuff, but definitely keep the code"; "stop the 3369/33369 events for now"): a build without `NEXT_PUBLIC_STREAM_RECEIPTS=1` shows neither switch, signs and publishes neither kind, and keeps a stored opt-in unread (`STREAM_RECEIPTS_OFFERED` in `lib/storage.ts`, the one switch). Streaming payments are unchanged. The rest of this section describes the feature as it runs with that variable. → [`docs/value-playback.md`](docs/value-playback.md)
 
 Streaming publishes no kind:1 — a note per ten-minute settle would bury the user's own feed. The one exemption is a **value-playback receipt**, and it is narrow: no client renders these kinds, so they cannot reach anybody's feed. Both are **opt-in and off by default** (`bmb:stream_receipts`, `bmb:stream_summaries`; the summary requires the receipt, being derived from it), and both are further gated on being signed in, on a signer that can sign unattended, and on not being in anonymous or site-signing mode — each withheld state is named on screen, so the switch can never read ON while nothing publishes.
 
@@ -330,6 +330,12 @@ The resolved target becomes an ordinary bucket in the streaming ledger, so the p
 
 A Podcasting 2.0 **playlist** is any `*L` medium, and a `musicL` feed is the awkward case: it publishes **no `<item>` elements at all**. Its contents are channel-level `<podcast:remoteItem>` refs — one Podcast Index lookup each, and the live Homegrown Hits list carries 1,217 of them.
 
+**For people who make other apps.** Three public addresses let an app read these playlists and list its own:
+
+- `https://www.boostmebuddy.com/feeds/playlists.opml`: every playlist made on this app, as OPML.
+- `https://www.boostmebuddy.com/feeds/directory.opml`: every playlist `/playlists` shows, one group per source, as OPML.
+- [The playlist spec](https://github.com/ChadFarrow/PC20-Nostr/blob/main/pc20-playlists.md): the kind 30333 Nostr event that announces a `musicL` playlist feed. The relay filter is `{"kinds":[30333]}`.
+
 `/api/playlist?url=&offset=&limit=` returns one **page** of resolved tracks. It is deliberately a GET: the answer is public and byte-identical for every viewer, so a shared CDN cache can serve it, unlike the per-user POST batch routes. `/playlists` collects two curated sets — one publisher feed of our own, so a new playlist appears with no deploy, and a separate list of playlists by other authors on other hosts, kept separate so attribution is never implied falsely. `lib/musicl-resolver.ts` is the RSS rescue for remote items Podcast Index hasn't indexed, walking host feed → publisher feed → album feed.
 
 **A container feed is not the parent of the items it lists.** A playlist names tracks in hundreds of *other* feeds, so the container's URL, medium, title and art must never be copied onto a track — that would publish a fact about someone else's song into a shared, undoable event, and pay the curator instead of the artist. The discriminator is the item's own `podcastGuid`.
@@ -342,7 +348,7 @@ A Podcasting 2.0 **playlist** is any `*L` medium, and a `musicL` feed is the awk
 
 `<podcast:chapters>` JSON and the best **timed** `<podcast:transcript>` (ranked JSON > SRT > VTT) are parsed from the RSS enrichment pass, fetched through `/api/chapters` and `/api/transcript` — many hosts serve them with no `Access-Control-Allow-Origin`, so a direct browser fetch is silently CORS-blocked. The transcript proxy always returns inert `text/plain` + `nosniff`, never the upstream Content-Type: transcript URLs come from arbitrary feeds, and a host serving `text/html` with a `<script>` would otherwise execute in *our* origin.
 
-Both surface in three places — the episode detail page, the fullscreen player's **About / Chapters / Transcript** tab strip, and the mini-player — with seek-bar tick marks, a current-chapter label, chapter-stepping ⏮/⏭, tap-to-seek rows, and an in-panel transcript search that filters while keeping the playing line's highlight correct. `<Player>` owns the single fetch for both; the gates (`chapterUrlFor`, `transcriptSourceFor`) return empty for live streams and music feeds, so this is podcasts-only everywhere at once.
+Both surface in three places — the episode detail page, the fullscreen player's **About / Chapters / Transcript** tab strip, and the mini-player — with seek-bar tick marks, a current-chapter label, chapter-stepping ⏮/⏭, tap-to-seek rows, and an in-panel transcript search that filters while keeping the playing line's highlight correct. A chapter with `"toc": false` changes the picture and is never listed, marked, named or stepped to. `<Player>` owns the single fetch for both; the gates (`chapterUrlFor`, `transcriptSourceFor`) return empty for live streams and music feeds, so this is podcasts-only everywhere at once.
 
 Chapters and `valueTimeSplit` windows render in **one merged list**, merged on timestamp — but a chapter is never mapped to a window. They are distinct row types, so a chapter row has no track identifiers to hand a favorite heart even by accident: on some shows the windows overlap, and "the window covering this chapter" would name the wrong song.
 

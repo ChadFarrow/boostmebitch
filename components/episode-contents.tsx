@@ -175,16 +175,22 @@ export function EpisodeContents({
                 </span>
                 {/* A chapter's external link, right after its title. The
                     no-break space keeps the mark on the line of the title's
-                    last word when the title wraps. */}
+                    last word when the title wraps — but only inside a
+                    `whitespace-nowrap` span: Chrome still breaks between a
+                    no-break space and an inline-flex box, so at one title
+                    width in a few (8px less row, 390px, "Boost Me Bitch beta
+                    gets playlist creation") the mark went alone onto a new
+                    line. Nothing breaks between a letter and a no-break space,
+                    and nothing breaks inside the span. */}
                 {row.kind === 'chapter' && row.chapter.url && (
-                  <>
+                  <span className="whitespace-nowrap">
                     {'\u00a0'}
                     <ChapterUrlLink
                       href={row.chapter.url}
                       label={`Open chapter link: ${title.text}`}
                       className="relative -ml-1"
                     />
-                  </>
+                  </span>
                 )}
               </span>
             </div>
@@ -199,7 +205,7 @@ export function EpisodeContents({
                 url={shareUrlFor(row.startTime)}
                 title={`Copy link to this ${row.kind === 'chapter' ? 'chapter' : 'track'} at ${fmt(row.startTime)}`}
                 word=""
-                className="relative flex-shrink-0 px-2 py-1.5 text-muted hover:text-bolt transition text-[10px] uppercase tracking-wider"
+                className="relative flex-shrink-0 px-2 py-1.5 text-muted hover:text-bolt transition text-[11px] uppercase tracking-wider"
               />
             )}
             {/* Only a track row can offer this, and <FavTrackHeart> still

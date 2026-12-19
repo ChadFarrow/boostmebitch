@@ -62,6 +62,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { finalizeEvent, getPublicKey } from 'nostr-tools/pure';
 import { getToken } from 'nostr-tools/nip98';
 import { npubEncode } from 'nostr-tools/nip19';
+import { requireFence } from './no-public-relays.mjs';
 import { localAppUrl, localDbUrl } from './local-target.mjs';
 
 const DISPATCH = '/repos/ChadFarrow/boostmebitch/actions/workflows/playlist-archive.yml/dispatches';
@@ -182,6 +183,7 @@ if (stubAt >= 0) {
 
 async function run() {
   const APP = localAppUrl('http://localhost:3123');
+  await requireFence(APP);
   const DB_URL = localDbUrl();
   const STUB = (process.env.STUB_URL || 'http://127.0.0.1:48555').replace(/\/$/, '');
   const QUIET = process.argv.includes('--quiet-server');
@@ -314,6 +316,20 @@ async function run() {
   if (PI_OFF) {
     // The podping alone: its own switch, its own 10 minutes, and no Podcast Index call.
     const name = 'PI switch off, podping on';
+    // As on the live database before the first podping: the podping columns are not there.
+    const { default: pg0 } = await import('pg');
+    if (DB_URL) {
+      const pdb = new pg0.Client({ connectionString: DB_URL });
+      await pdb.connect();
+      await pdb.query('alter table community_playlists drop column if exists podping_at, drop column if exists podping_first_at');
+      await pdb.end();
+      const c0 = await call('POST', PLAYLISTS, { sk: owner, body: { draft: draft({ title: 'e2e playlist pings: first' }) } });
+      check(`${name}: publish with no podping columns -> 201`, c0.status === 201, JSON.stringify(c0));
+      await expectCalls(`${name}: the first podping makes its columns and goes out`, { gh: 1, ping: 0, pp: 1, feeds: [feedOf(c0.body?.id)] });
+      const d0 = await call('DELETE', `${PLAYLISTS}/${c0.body?.id}`, { sk: owner });
+      check(`${name}: delete of the first -> 200`, d0.status === 200, JSON.stringify(d0));
+      await expectCalls(`${name}: its delete sends one podping`, { gh: 1, ping: 0, pp: 1, feeds: [feedOf(c0.body?.id)], fed: { status: 410 } });
+    }
     const c = await call('POST', PLAYLISTS, { sk: owner, body: { draft: draft() } });
     check(`${name}: publish -> 201`, c.status === 201, JSON.stringify(c));
     const pid = c.body?.id;

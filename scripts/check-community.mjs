@@ -878,7 +878,8 @@ check('escapeXml', escapeXml(`&<>"'`) === '&amp;&lt;&gt;&quot;&apos;');
 // permanent, and the request carries a bearer token: its OWN switch (COMMUNITY_PODPING,
 // 2026-12-16; COMMUNITY_PI_NOTIFY no longer reaches it), both variables, an
 // https endpoint with no userinfo, the real feed origin, and Vercel production or the
-// `beta` branch; or a loopback stub.
+// `beta` or `alpha` branch (alpha since 2026-12-19, Chad: "across all versions"); or a
+// loopback stub.
 {
   const PUSHER = 'https://msp-podping-service-production.up.railway.app';
   const env = (o) => ({ podping: 'on', endpoint: PUSHER + '/', hasToken: true, vercelEnv: undefined, gitRef: undefined, feedOrigin: PRODUCTION_FEED_ORIGIN, ...o });
@@ -890,6 +891,9 @@ check('escapeXml', escapeXml(`&<>"'`) === '&amp;&lt;&gt;&quot;&apos;');
     { kind: 'production: the pusher (path kept, query dropped)', args: [env({ vercelEnv: 'production', gitRef: 'main', endpoint: PUSHER + '/?x=1' })], want: PUSHER + '/', alsoNaive: false },
     { kind: 'production: the pusher', args: [env({ vercelEnv: 'production', gitRef: 'main' })], want: PUSHER + '/', alsoNaive: true },
     { kind: 'the beta branch preview: the pusher', args: [env({ vercelEnv: 'preview', gitRef: 'beta' })], want: PUSHER + '/', alsoNaive: true },
+    { kind: 'the alpha branch preview: the pusher', args: [env({ vercelEnv: 'preview', gitRef: 'alpha' })], want: PUSHER + '/', alsoNaive: true },
+    { kind: 'a branch named like alpha: nowhere', args: [env({ vercelEnv: 'preview', gitRef: 'alpha-old' })], want: null },
+    { kind: 'vercel dev on alpha: nowhere', args: [env({ vercelEnv: 'development', gitRef: 'alpha' })], want: null },
     { kind: 'a PR preview: nowhere', args: [env({ vercelEnv: 'preview', gitRef: 'feat/playlist-podping' })], want: null },
     { kind: 'a preview with no branch: nowhere', args: [env({ vercelEnv: 'preview' })], want: null },
     { kind: 'a branch named like beta: nowhere', args: [env({ vercelEnv: 'preview', gitRef: 'beta-old' })], want: null },
@@ -1069,6 +1073,13 @@ check('escapeXml', escapeXml(`&<>"'`) === '&amp;&lt;&gt;&quot;&apos;');
   const schema = readFileSync(new URL('./community-schema.sql', import.meta.url), 'utf8');
   check('podping state: the schema adds podping_at and podping_first_at',
     /add column if not exists podping_at timestamptz/.test(schema) && /add column if not exists podping_first_at timestamptz/.test(schema));
+  const norm = (s) => s.replace(/\s+/g, ' ').trim();
+  const own = /export const PODPING_SCHEMA = `([\s\S]*?)`;/.exec(store)?.[1] ?? '';
+  check('podping state: PODPING_SCHEMA is in community-schema.sql word for word', !!norm(own) && norm(schema).includes(norm(own)));
+  check('podping state: PODPING_SCHEMA only adds', !!own && !/\b(drop|delete|update|truncate|rename)\b/i.test(own));
+  const ensure = /export async function ensurePodpingColumns[\s\S]*?\n\}/.exec(store)?.[0] ?? '';
+  check('podping state: the alter gives up its lock wait, so feed reads never queue behind it', /lock_timeout/.test(ensure));
+  check('podping state: only a publish podping makes the columns', /ensurePodpingColumns\(/.test(fn('podpingPublish')) && !/ensurePodpingColumns/.test(fn('podpingGone')));
 }
 
 // localTarget — the app server and the database an e2e script that WRITES playlists

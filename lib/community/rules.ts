@@ -547,13 +547,14 @@ export interface PodpingEnv {
  * A podping is written to the Hive blockchain, so it is public and permanent, and
  * the request carries a bearer token. So, in the same order as `piNotifyBase`:
  *
- * - `COMMUNITY_PODPING=on`, its own switch (Chad, 2026-12-16: the podping on beta first,
- *   then production, while the Podcast Index notice stays off), and
+ * - `COMMUNITY_PODPING=on`, its own switch (the Podcast Index notice stays off), and
  * - the endpoint and the token are both set, and
  * - the endpoint is `https:` with no userinfo (the token rides in a header), and
  * - the feed origin is `https://www.boostmebuddy.com`, and
- * - Vercel production, or the `beta` branch's preview; a PR preview and a laptop
- *   with the real values in `.env.local` send nothing.
+ * - Vercel production, or the preview of the `beta` or `alpha` branch (Chad, 2026-12-19:
+ *   "for any playlist creation or update across all versions"; all of them write the one
+ *   real store); a PR preview and a laptop with the real values in `.env.local` send
+ *   nothing. `piNotifyBase` still leaves alpha out.
  *
  * A test's endpoint on a loopback address (`http://127.0.0.1:<port>`) skips the
  * last two checks: nothing leaves the machine. Anything else that is not https is
@@ -572,7 +573,8 @@ export function podpingEndpoint(env: PodpingEnv): string | null {
   if (loopback) return u.protocol === 'http:' ? u.origin + u.pathname : null;
   if (u.protocol !== 'https:') return null;
   if (env.feedOrigin !== PRODUCTION_FEED_ORIGIN) return null;
-  const deployed = env.vercelEnv === 'production' || (env.vercelEnv === 'preview' && env.gitRef === 'beta');
+  const deployed = env.vercelEnv === 'production'
+    || (env.vercelEnv === 'preview' && (env.gitRef === 'beta' || env.gitRef === 'alpha'));
   return deployed ? u.origin + u.pathname : null;
 }
 

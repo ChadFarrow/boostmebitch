@@ -37,6 +37,7 @@
 // logo, with no per-axis offset to get wrong.
 
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { PAGE_FENCE } from './no-public-relays.mjs';
 import { loadPlaywright } from './playwright-global.mjs';
 
 const BG = '#0a0a08';
@@ -126,13 +127,14 @@ async function boltBox(page, png) {
 
 const check = process.argv.includes('--check');
 const { chromium } = await loadPlaywright();
-const browser = await chromium.launch();
+const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH || undefined });
 let failures = 0;
 try {
   for (const d of DEVICES) {
     const [w, h] = [d.pt[0] * d.dpr, d.pt[1] * d.dpr];
     const out = `public/splash/${d.file}.png`;
     const page = await browser.newPage({ viewport: { width: w, height: h }, deviceScaleFactor: 1 });
+    await page.addInitScript(PAGE_FENCE);
     // `margin: 0` matters — the default body margin would offset the artwork
     // and silently break the centring the ratios above are measured against.
     await page.setContent(

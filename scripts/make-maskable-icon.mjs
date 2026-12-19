@@ -31,6 +31,7 @@
 // drift out of sync with icon.svg.
 
 import { writeFileSync } from 'node:fs';
+import { PAGE_FENCE } from './no-public-relays.mjs';
 import { loadPlaywright } from './playwright-global.mjs';
 
 const SIZE = 512;
@@ -50,12 +51,13 @@ const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${SIZE}" height="${S
 </svg>`;
 
 const { chromium } = await loadPlaywright();
-const browser = await chromium.launch();
+const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH || undefined });
 try {
   const page = await browser.newPage({
     viewport: { width: SIZE, height: SIZE },
     deviceScaleFactor: 1,
   });
+  await page.addInitScript(PAGE_FENCE);
   // `margin: 0` matters — the default body margin would offset the artwork and
   // silently break the centring the safe-zone arithmetic depends on.
   await page.setContent(

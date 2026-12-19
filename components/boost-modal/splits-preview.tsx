@@ -83,7 +83,7 @@ export function SplitsPreview({
                     elided keysend pubkey. Skipped when the feed used the address
                     as the name, which would otherwise print it twice. */}
                 {name !== r.address && (
-                  <span className="block pl-3.5 text-[10px] text-muted font-mono truncate" title={r.address}>
+                  <span className="block pl-3.5 text-[11px] text-muted font-mono truncate" title={r.address}>
                     {addr}
                   </span>
                 )}
@@ -160,6 +160,17 @@ export function LightningStatus({
   );
 }
 
+/** Each name once, with a count: BOOST ALL pays the show once per track, so one
+ *  wallet that refuses it printed the show's name on every one. */
+function countedNames(legs: BoostResult[]): string {
+  const n = new Map<string, number>();
+  for (const r of legs) {
+    const name = r.recipient.name || 'recipient';
+    n.set(name, (n.get(name) ?? 0) + 1);
+  }
+  return [...n].map(([name, k]) => (k > 1 ? `${name} ×${k}` : name)).join(' · ');
+}
+
 /**
  * The failed legs, grouped by what went WRONG rather than listed per payee.
  *
@@ -197,7 +208,7 @@ function FailedLegs({ errors }: { errors: BoostResult[] }) {
             <div className="text-[11px] text-muted/80">
               {/* ` · `, not a comma: payee names carry commas of their own
                   ("Mutton, Mead & Music"), so a comma list reads as more payees. */}
-              {legs.map((r) => r.recipient.name || 'recipient').join(' · ')}
+              {countedNames(legs)}
             </div>
           </li>
         ))}
