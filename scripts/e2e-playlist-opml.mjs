@@ -1,7 +1,8 @@
 // e2e for list A, `/feeds/playlists.opml` (app/feeds/playlists.opml/route.ts): every
-// playlist the store holds, read back by `parseOpml`, against a dev server and the LOCAL
-// Postgres. It writes rows straight into the store, so both targets must be on this
-// machine (scripts/local-target.mjs ends the run otherwise).
+// playlist the store holds, read back by `parseOpml`, and list B, `/feeds/directory.opml`
+// (one group per source), against a dev server and the LOCAL Postgres. It writes rows
+// straight into the store, so both targets must be on this machine
+// (scripts/local-target.mjs ends the run otherwise).
 //
 //   COMMUNITY_DB_URL=postgres://postgres:test@localhost:54329/postgres \
 //   NEXT_PUBLIC_COMMUNITY_PLAYLISTS=on NEXT_PUBLIC_COMMUNITY_FEED_ORIGIN=http://localhost:3123 \
@@ -15,12 +16,18 @@
 //  - each entry carries its row's stored feed GUID as `podcast:guid`;
 //  - the 200 carries the OPML type, a reader `max-age=0` and the feeds' CDN tag;
 //  - another host (`x-forwarded-host`) and any query answer 301 to the bare path on the feed origin.
+//  - list B: the store's rows in the first group, then one group per COMMUNITY_PLAYLIST_APPS
+//    entry, then "Curated music playlists" with each playlist of ChadF's publisher feed
+//    under its channel title; a query answers 301. List B READS the real curated feeds
+//    (GETs only, from their own hosts): that is what it does on the feed origin too. The
+//    410 rule is pinned by check:playlistopml's `directoryEntry` vectors, not here.
 // It deletes every row it made, also on a failure.
 
 import pg from 'pg';
 import { randomUUID } from 'node:crypto';
 import { parseOpml } from '../lib/feed-xml.ts';
 import { localAppUrl, localDbUrl } from './local-target.mjs';
+import { COMMUNITY_PLAYLIST_APPS } from '../lib/curated-playlists.ts';
 
 const APP = localAppUrl('http://localhost:3123');
 const DB_URL = localDbUrl();
@@ -103,6 +110,52 @@ try {
   const busted = await fetch(`${OPML}?n=${Date.now()}`, { redirect: 'manual' });
   check('a query on the feed origin answers 301 to the bare path',
     busted.status === 301 && busted.headers.get('location') === OPML, `${busted.status} ${busted.headers.get('location')}`);
+
+  // ── List B ──────────────────────────────────────────────────────────────────
+  const DIR = `${APP}/feeds/directory.opml`;
+  const dres = await fetch(DIR, { redirect: 'manual', signal: AbortSignal.timeout(120_000) });
+  const dxml = await dres.text();
+  check('directory: GET answers 200', dres.status === 200, `${dres.status} ${dxml.slice(0, 120)}`);
+  check("directory: content-type is 'text/x-opml'", (dres.headers.get('content-type') ?? '').startsWith('text/x-opml'));
+  const all = parseOpml(dxml) ?? [];
+  check('directory: the file parses as OPML', all.length > 0);
+  // The folders, in order, each with the feeds inside it.
+  const folders = [];
+  for (const line of dxml.split('\n')) {
+    const f = /^ {4}<outline text="([^"]*)" title="[^"]*"(\/?)>$/.exec(line);
+    if (f) { folders.push({ title: f[1], urls: [] }); continue; }
+    // `podcast:guid` is there when the source gave a feed GUID (lib/opml.ts, `directoryEntry`).
+    const r = /^ {6}<outline type="rss" text="([^"]*)" title="[^"]*" xmlUrl="([^"]*)"(?: podcast:guid="([^"]*)")?\/>$/.exec(line);
+    if (r && folders.length) folders.at(-1).urls.push({ title: r[1], url: r[2].replace(/&amp;/g, '&'), guid: r[3] ?? '' });
+  }
+  const want = ['Made on Boost Me Buddy', ...COMMUNITY_PLAYLIST_APPS.map((a) => `Made on ${a.name}`), 'Curated music playlists'];
+  check('directory: one group per source, in order (hosted, each app, curated)',
+    JSON.stringify(folders.map((f) => f.title)) === JSON.stringify(want), folders.map((f) => f.title).join(' | '));
+  const hosted = folders[0]?.urls ?? [];
+  check(`directory: the hosted group lists the ${COUNT} live test rows (full read)`,
+    hosted.filter((o) => o.title.startsWith(MARK)).length === COUNT, String(hosted.filter((o) => o.title.startsWith(MARK)).length));
+  check(`directory: each hosted test row carries its feed GUID`,
+    hosted.filter((o) => o.title.startsWith(MARK)).every((o) => /^[0-9a-f-]{36}$/.test(o.guid)));
+  check('directory: a deleted row is not listed', !all.some((o) => o.xmlUrl === feedUrl(deleted) || o.xmlUrl === feedUrl(ids[COUNT - 1])));
+  COMMUNITY_PLAYLIST_APPS.forEach((app, i) => {
+    const g = folders[i + 1]?.urls ?? [];
+    const inApp = g.every((o) => app.urls.includes(o.url));
+    check(`directory: "Made on ${app.name}" holds only its own feeds (${g.length} of ${app.urls.length} listed)`, inApp && g.length > 0);
+    const named = g.filter((o) => o.title !== o.url).length;
+    check(`directory: "Made on ${app.name}" names its feeds by their channel title (${named} of ${g.length})`, named > 0);
+  });
+  const curated = folders.at(-1)?.urls ?? [];
+  check(`directory: the curated group lists each playlist of the publisher feed (${curated.length})`, curated.length > 0
+    && curated.every((o) => /^https?:\/\//.test(o.url)));
+  check('directory: the curated group never lists the publisher feed itself',
+    !curated.some((o) => o.url.includes('chadf-musicl-publisher.xml')));
+  const cdn = dres.headers.get('vercel-cdn-cache-control');
+  console.log(`  info  Vercel-CDN-Cache-Control: ${cdn ?? '(not passed through by next dev)'}`);
+  const dbusted = await fetch(`${DIR}?n=1`, { redirect: 'manual' });
+  check('directory: a query answers 301 to the bare path',
+    dbusted.status === 301 && dbusted.headers.get('location') === DIR, `${dbusted.status} ${dbusted.headers.get('location')}`);
+  const dmoved = await fetch(DIR, { redirect: 'manual', headers: { 'x-forwarded-host': 'beta.boostmebitch.com' } });
+  check('directory: another host answers 301 to the feed origin', dmoved.status === 301 && dmoved.headers.get('location') === DIR);
 } finally {
   await db.query('delete from community_playlists where id = any($1::uuid[])', [made]);
   await db.end();

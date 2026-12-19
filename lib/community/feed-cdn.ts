@@ -51,6 +51,20 @@ export const COMMUNITY_OPML_HEADERS = {
   'content-type': 'text/x-opml; charset=utf-8',
 } as const;
 
+/**
+ * The headers of list B's 200 (`/feeds/directory.opml`). The store half changes on a
+ * write, so it carries the same tag and the same drop. The outside half (other apps' and
+ * the curated playlists) changes with no write here, so the CDN keeps it an hour, not a
+ * day; and a file built while a read failed (`degraded`) only a minute, so one bad minute
+ * of a host is not an hour without its title.
+ */
+export function communityDirectoryHeaders(degraded: boolean): Record<string, string> {
+  return {
+    ...COMMUNITY_OPML_HEADERS,
+    'Vercel-CDN-Cache-Control': degraded ? 'max-age=60' : 'max-age=3600',
+  };
+}
+
 /** The path of the drop route, on the feed origin. */
 export const COMMUNITY_FEEDS_DROP_PATH = '/api/community-feeds/drop';
 
