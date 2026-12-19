@@ -820,7 +820,7 @@ export function BoostModal(props: Props) {
       const { note, notice } = self
         ? {
             note: await publishBoostNote(
-              { podcast, episode, boostagram, results, relays, mentions, summaryReceipt: receipt, track, itemArtist, ...noteWords },
+              { podcast, episode, boostagram, results, author: identity, mentions, summaryReceipt: receipt, track, itemArtist, ...noteWords },
               { signal: stopper.signal, onSigned: signerAnswered },
             ),
             notice: undefined,

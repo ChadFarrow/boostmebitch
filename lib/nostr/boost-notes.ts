@@ -5,7 +5,11 @@ import { boostNoteTrack, boostSentence, heardOnLines, httpUrl, itemFeedGuid, not
 import type { QuotedZapReceipt } from './zap-summary-receipt';
 import { BRAND, clientTag, noteBrandFor, type Brand } from '../brand';
 import { COMMUNITY_FEED_ORIGIN, COMMUNITY_FEED_PATH } from '../curated-playlists';
-import { DEFAULT_RELAYS } from './relays';
+import { storage } from '../storage';
+import { DEFAULT_RELAYS, resolvePublishRelays } from './relays';
+import { boostRelayBeside } from './boost-relay';
+import { withPool } from './pool';
+import type { NostrIdentity } from './auth';
 import { signAndPublish, publishSignedEvent, type PublishedNote } from './publish';
 import { noteMentionTags, type MentionNpub, inlineMentions, withMentionRun } from './mention-tags';
 import { signSiteNote, type SiteNoteState, type StampFailure, type NoteTemplate } from '../site-stamp';
@@ -18,7 +22,17 @@ interface PublishArgs {
   episode?: Episode;        // omit for show-level boosts
   boostagram: Boostagram;
   results: BoostResult[];
+  /**
+   * EXACTLY these relays and no other, for `publishBoostNote`. For a test on its
+   * local relay; an app surface passes `author` instead, or its notes miss
+   * `BOOST_NOTE_RELAY`.
+   */
   relays?: string[];
+  /**
+   * The signed-in person whose key signs the note. `publishBoostNote` sends it to
+   * their `resolvePublishRelays`, and to `BOOST_NOTE_RELAY` beside them.
+   */
+  author?: NostrIdentity | null;
   /**
    * The ONE receipt this note quotes: the site-signed summary for the sats the
    * boost actually paid (`mintSummaryReceipt`). No boost payment is a zap, so
@@ -813,6 +827,29 @@ function buildBoostNoteTemplate(args: PublishArgs, selfSigned: boolean): EventTe
   };
 }
 
+/**
+ * Send a signed boost note to `BOOST_NOTE_RELAY`, beside the publish to `relays`.
+ *
+ * NOT AWAITED AND NOT COUNTED, so it can never make a boost worse: the modal waits
+ * for the person's relays only, and "Published to N/M" counts those only. It never
+ * rejects. A refusal is normal: that relay takes no note of a feed with no
+ * `podcast:guid`, and none of a show it excludes.
+ *
+ * A note that ONLY this relay took is therefore NOT published. It is an index of
+ * boosts: no follower's client reads it, and neither does this app, so "posted" would be
+ * false and would take RETRY NOTE away. The retry sends the same signed event
+ * (`state.signed`), so the relay gets the same id again and counts one boost.
+ */
+async function sendToBoostRelay(signed: Event, relays: string[], exact: boolean): Promise<void> {
+  const url = boostRelayBeside(relays, exact);
+  if (!url) return;
+  try {
+    await withPool([url], (pool) => pool.publish([url], signed)[0]);
+  } catch (e) {
+    console.info(`[boost-relay] ${url} did not take the note:`, e instanceof Error ? e.message : e);
+  }
+}
+
 export async function publishBoostNote(
   args: PublishArgs,
   // `signal` stops the wait for the signer (a hung NIP-07 extension); a
@@ -820,10 +857,17 @@ export async function publishBoostNote(
   // `onSigned` fires once the signer has answered. See `signAndPublish`.
   opts: { signal?: AbortSignal; onSigned?: () => void } = {},
 ): Promise<PublishedNote> {
-  const relays = args.relays ?? DEFAULT_RELAYS;
+  const relays = args.relays ?? resolvePublishRelays(args.author ?? null);
+  const exact = !!args.relays || !!storage.relays.get();
   // Signed by the user's own key, so a mention they typed is attributable to
   // them and may carry a `p` tag.
-  return signAndPublish(buildBoostNoteTemplate(args, true), relays, { signal: opts.signal, onSigned: opts.onSigned });
+  return signAndPublish(buildBoostNoteTemplate(args, true), relays, {
+    signal: opts.signal,
+    onSigned: (signed) => {
+      opts.onSigned?.();
+      void sendToBoostRelay(signed, relays, exact);
+    },
+  });
 }
 
 /**
@@ -847,15 +891,14 @@ export async function publishBoostNote(
  * signs one-time like any other failure — never with THIS deploy's key, which
  * would put Buddy's words under the other brand's.
  *
- * `relays` is where the signed note goes: DEFAULT_RELAYS unless a caller names
- * others. Both modals leave it out. It exists for `e2e:mentions`, which must
+ * `relays` is where the signed note goes: DEFAULT_RELAYS, with BOOST_NOTE_RELAY
+ * beside them, unless a caller names others. Both modals leave it out. It exists for `e2e:mentions`, which must
  * reach only its own local relay — without it, nine runs of that script put 117
  * one-time-key test notes on the public relays (2026-11-17,
  * lib/nostr/test-boost-notes.ts). It is an option here and deliberately NOT
- * `args.relays`: that field is the sender's own NIP-65 write set, which both
- * modals hand `publishBoostNote` for a self-signed note, so reading it here
- * would move the site's notes off DEFAULT_RELAYS the day a caller shares one
- * argument object between the two paths.
+ * `args.relays` or `args.author`: those name the sender's relays for a self-signed
+ * note, so reading one here would move the site's notes off DEFAULT_RELAYS the
+ * day a caller shares one argument object between the two paths.
  *
  * Does not throw on a refused stamp or signature. It THROWS when no relay took
  * the note — a phone between networks — so the modal shows RETRY NOTE; `state`
@@ -909,7 +952,9 @@ export async function publishBoostNoteViaSite(
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     onStamp: opts.onStamp,
   });
-  const note = await publishSignedEvent(state.signed!, opts.relays ?? DEFAULT_RELAYS);
+  const relays = opts.relays ?? DEFAULT_RELAYS;
+  void sendToBoostRelay(state.signed!, relays, !!opts.relays);
+  const note = await publishSignedEvent(state.signed!, relays);
   if (note.acceptedRelays.length === 0) throw new Error('no relay accepted the note');
   return { note, signer: state.signer!, why: state.why };
 }

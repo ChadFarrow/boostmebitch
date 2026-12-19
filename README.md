@@ -404,6 +404,8 @@ We emit the boostagram in TLV `7629169` only — never a separate `696969` sende
 wss://relay.damus.io · wss://relay.primal.net · wss://nos.lol · wss://relay.fountain.fm
 ```
 
+Every boost note also goes to `wss://relay.onlyboosts.social`, a relay for boosts only, beside that set: it is not counted and nothing waits for it. An override leaves it out.
+
 ### The note's picture (`/api/og/boost.png`)
 
 Every boost note carries a **1200×300 (4:1) banner** — the show's artwork beside the sats, the show and episode titles, and the brand wordmark, rendered with satori. A 4:1 strip rather than the square cover, because a square pushes the sats, the show and the message apart in a note column. It also closes two gaps a raw artwork URL cannot: artwork whose URL has no image extension, and feeds with no artwork at all.
