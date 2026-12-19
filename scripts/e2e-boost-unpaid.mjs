@@ -39,11 +39,11 @@
 // for the run.
 
 import { join } from 'node:path';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44 } from 'nostr-tools';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js';
-import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { SEEN_WHATS_NEW, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { createRelay } from './local-relay.mjs';
 import { fakeBolt11 } from './fake-bolt11.mjs';
 
@@ -154,6 +154,7 @@ page.on(async (m) => {
 const RELAYS = ['wss://relay.damus.io', 'wss://relay.primal.net', 'wss://nos.lol', 'wss://relay.fountain.fm'];
 await send('Page.addScriptToEvaluateOnNewDocument', { source: `
   (() => {
+    ${SEEN_WHATS_NEW}
     // The celebration, recorded (scripts/e2e-playlist-zap.mjs): a ping is a play()
     // of boost.mp3 not paused in the same turn, confetti is a canvas added.
     window.__pings = 0; window.__confetti = 0;
@@ -255,8 +256,6 @@ const notice = () => text('[data-keysend-notice]');
 const sheet = async () => String(await js(`${DIALOG}?.innerText ?? ''`));
 const isOpen = async () => (await js(`!!${DIALOG}`)) === true;
 const party = () => js('[window.__confetti, window.__pings]');
-const WHATS_NEW = new URL('../lib/whats-new.ts', import.meta.url);
-const WHATS_NEW_ID = existsSync(WHATS_NEW) ? (/id: '([^']+)'/.exec(readFileSync(WHATS_NEW, 'utf8'))?.[1] ?? '') : '';
 
 async function view(width) {
   if (width >= 1000) return send('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: 1, mobile: false });
@@ -278,7 +277,7 @@ async function open(wallet, { sats = 420, all = false, note = false, keep = fals
     await send('Page.navigate', { url: `${APP}/privacy` });
     await until('document.readyState === "complete"', 20000);
     const set = {
-      'bmb:whats_new': WHATS_NEW_ID, 'bmb:rail_pref': 'nwc', 'bmb:nwc_uri': wallet.uri, 'bmb:share_nostr': note ? '1' : '0', 'bmb:relays': JSON.stringify(RELAYS),
+      'bmb:rail_pref': 'nwc', 'bmb:nwc_uri': wallet.uri, 'bmb:share_nostr': note ? '1' : '0', 'bmb:relays': JSON.stringify(RELAYS),
       ...(note ? { 'bmb:npub': nip19.npubEncode(userPk), 'bmb:signer': 'nip07' } : {}),
     };
     await js(`(() => { localStorage.clear(); for (const [k, v] of Object.entries(${JSON.stringify(set)})) localStorage.setItem(k, v); return 1; })()`);

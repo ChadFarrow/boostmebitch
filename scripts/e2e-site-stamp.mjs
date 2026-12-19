@@ -67,7 +67,7 @@
 // Podcast Index 429; wait a few minutes.
 
 import { finalizeEvent, generateSecretKey, getPublicKey, nip04, nip19, nip44, verifyEvent } from 'nostr-tools';
-import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { SEEN_WHATS_NEW, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { createFakeStampAddress } from './fake-stamp-address.mjs';
 import { createRelay } from './local-relay.mjs';
 
@@ -226,6 +226,7 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
     window.__bmbPayResolve = (rid, err) => { const p = waiting.get(rid); waiting.delete(rid); err ? p.reject(new Error(err)) : p.resolve({ preimage: '00'.repeat(32) }); };
     // The picked wallet: a present extension is no wallet until a press picks it (Chad, 2026-12-17).
     try { localStorage.setItem('bmb:webln_picked', 'balance'); } catch {}
+    ${SEEN_WHATS_NEW}
     window.webln = {
       enable: async () => {},
       isEnabled: async () => true,
