@@ -848,6 +848,10 @@ const favs = Object.fromEntries(real.slice(6, 12).map((e, i) => [e.guid, {
   itemGuid: e.guid, feedGuid: e.podcastGuid, title: e.title, podcastTitle: e.feedTitle ?? 'Artist', medium: 'music', addedAt: 1000 + i }]));
 favs['ep-podcast-guid'] = { itemGuid: 'ep-podcast-guid', feedGuid: 'feed-podcast-guid', title: 'A Podcast Episode', medium: 'podcast', addedAt: 5000 };
 favs['undef-with-enclosure'] = { itemGuid: 'undef-with-enclosure', feedGuid: 'feed-x', title: 'Undefined Medium Episode', enclosureUrl: 'https://example.com/a.mp3', addedAt: 5002 };
+// Their host closed (lib/moved-feeds.ts): left out of Add songs, and still favorites. The third
+// moved: its file plays, only its old cover is dead, so it stays.
+favs['closed-audio'] = { itemGuid: 'closed-audio', feedGuid: 'feed-c1', title: 'Closed Audio', medium: 'music', enclosureUrl: 'https://op3.dev/e/media.rssblue.com/a.mp3', addedAt: 5003 };
+favs['closed-cover'] = { itemGuid: 'closed-cover', feedGuid: 'feed-c2', title: 'Closed Cover Only', medium: 'music', image: 'https://media.rssblue.com/a.jpg', addedAt: 5004 };
 favs['no-feed-guid'] = { itemGuid: 'no-feed-guid', title: 'Orphan Track', medium: 'music', addedAt: 5001 };
 await go('/');
 await js(`localStorage.setItem(${JSON.stringify(favKey)}, ${JSON.stringify(JSON.stringify(favs))}); 1`);
@@ -900,11 +904,20 @@ await click(dlgBtn('FAVORITES'));
 t.ok('FAVORITES lists the six saved songs, no podcast, no orphan', await waitFor(`document.querySelectorAll('[data-add-row]').length === 6`, 10000), await body());
 const favText = await js(`document.querySelector('[role=dialog]').innerText`);
 t.ok('no podcast episode and no orphan listed', !favText.includes('A Podcast Episode') && !favText.includes('Orphan Track') && !favText.includes('Undefined Medium Episode'));
+t.ok('a saved song whose host closed is not offered', !favText.includes('Closed Audio') && !favText.includes('Closed Cover Only'));
+t.equal('...one line says how many, with a link to Favorites', await js(`(() => { const p = document.querySelector('[data-fav-left-out]'); return [p?.innerText.trim(), p?.querySelector('a')?.getAttribute('href')]; })()`), ['2 saved songs are left out: their host closed. See Favorites', '/favorites']);
+t.ok('...and they are still favorites', await js(`['closed-audio', 'closed-cover'].every((k) => k in JSON.parse(localStorage.getItem(${JSON.stringify(favKey)})))`));
 t.equal('each favorite has + ADD', await js(`document.querySelectorAll('[data-add-row] button[aria-label^="Add "]').length`), 6);
 t.equal('favorites: every control at least 24 x 24', await tooSmall('[role=dialog] button', 24, 24), []);
 for (let i = 0; i < 6; i++) await addNext();
 t.equal('the header reads 12 in sheet playlist', await js(`document.querySelector('[data-testid=add-count]').innerText`), '12 in sheet playlist');
 t.equal('six ADDED in favorites', await js(`document.querySelectorAll('[data-added]').length`), 6);
+// ✓ ADDED takes the song out again (Chad, 2026-12-19), and + ADD puts it back.
+await wait(700);
+await click(`document.querySelector('[data-added]')`);
+t.ok('a press on ✓ ADDED takes the song out', await waitFor(`document.querySelectorAll('[data-added]').length === 5 && document.querySelector('[data-testid=add-count]').innerText === '11 in sheet playlist'`, 3000));
+await addNext();
+t.equal('+ ADD puts it back', await js(`document.querySelector('[data-testid=add-count]').innerText`), '12 in sheet playlist');
 await click(dlgBtn('DONE'));
 await wait(400);
 t.ok('DONE closes the sheet', await js(`!document.querySelector('[role=dialog]')`));
@@ -938,6 +951,16 @@ await click(`document.querySelectorAll('[aria-label="Remove"]')[0]`); await wait
 await click(byText('+ ADD SONGS')); await waitFor(dlg());
 await click(dlgBtn('FAVORITES')); await wait(300);
 t.equal('after removing it, the sheet offers + ADD again', await js(`[document.querySelectorAll('[data-added]').length, document.querySelectorAll('[data-add-row] button[aria-label^="Add "]').length]`), [0, 1]);
+
+// Every saved song is on a closed host: "No saved songs yet" would be false. The link leaves the maker.
+await js(`localStorage.setItem(${JSON.stringify(favKey)}, ${JSON.stringify(JSON.stringify({ 'closed-audio': favs['closed-audio'] }))}); 1`);
+await go('/playlists/make');
+await waitFor(`document.querySelector('#pl-title')`); await wait(500);
+await click(byText('+ ADD SONGS')); await waitFor(dlg());
+await click(dlgBtn('FAVORITES'));
+t.ok('all left out: the line alone', await waitFor(`document.querySelector('[data-fav-left-out]')?.innerText.trim() === '1 saved song is left out: its host closed. See Favorites'`, 20000) && await js(`!/No saved songs yet|Loading your saved/.test(document.querySelector('[role=dialog]').innerText)`), await js(`document.querySelector('[role=dialog]').innerText`));
+await click(`document.querySelector('[data-fav-left-out] a')`);
+t.ok('the link goes to Favorites, and the sheet is closed', await waitFor(`location.pathname === '/favorites' && !document.querySelector('[role=dialog]')`, 20000), await js('location.href'));
 
 // An unanswered favorites read is not "no saved songs": relays that never answer.
 await js(`localStorage.removeItem(${JSON.stringify(favKey)}); localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify(['ws://127.0.0.1:1']))}); 1`);

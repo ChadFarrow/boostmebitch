@@ -23,7 +23,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { generateSecretKey, getPublicKey, nip19 } from 'nostr-tools';
-import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { SEEN_WHATS_NEW, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { localAppUrl } from './local-target.mjs';
 
 const APP = localAppUrl('http://127.0.0.1:5123');
@@ -109,6 +109,8 @@ function answer(url) {
   if (p === '/api/episode-by-guid') return q.get('itemGuid') === 'a108-s2' ? [404, { error: 'not found' }] : [200, { episode: song(108, 1) }];
   if (p === '/api/community-playlists' && q.get('owner')) {
     // One owner, the first that asks: a playlist two keys both own does not exist.
+    // The all-zero key only asks whether the store is there: nobody's.
+    if (/^0+$/.test(q.get('owner'))) return [200, { playlists: [] }];
     store.owner ??= q.get('owner');
     return [200, { playlists: store.owner === q.get('owner') ? [summary()] : [] }];
   }
@@ -125,11 +127,13 @@ const DESKTOP = { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false 
 const errors = [];
 async function setup(tab, { signedInAs = null } = {}) {
   for (const d of ['Page', 'Runtime', 'Network']) await tab.send(`${d}.enable`);
+  await tab.send('Page.addScriptToEvaluateOnNewDocument', { source: SEEN_WHATS_NEW });
   await tab.send('Emulation.setDeviceMetricsOverride', PHONE);
   tab.on((m) => {
     if (m.method === 'Runtime.exceptionThrown') errors.push((m.params.exceptionDetails?.exception?.description ?? '').slice(0, 200));
     const r = m.method === 'Network.requestWillBeSent' ? m.params.request : null;
-    if (r && !['GET', 'HEAD', 'OPTIONS'].includes(r.method)) writes.push(`${r.method} ${r.url}`);
+    // `/__nextjs_`: the dev server's own error overlay, about a socket the fence refused.
+    if (r && !['GET', 'HEAD', 'OPTIONS'].includes(r.method) && !r.url.includes('/__nextjs_')) writes.push(`${r.method} ${r.url}`);
   });
   // No socket but the dev server's own (HMR): nothing reaches a relay. The draft's
   // writes are counted, and refused while `__refuse` is set, as a full disk refuses.
@@ -483,6 +487,12 @@ try {
     await A.until(`!!${ITEM(title)}.querySelector('[data-album-result]')`, 30000);
     return A.js(`${ITEM(title)}.querySelector('[data-album-result]')?.textContent ?? null`);
   };
+  /** A press on a row that has a result already: wait for the new one. */
+  const addAll2 = async (title) => {
+    await A.js(`(${ITEM(title)}.querySelector('[data-add-album]').click(), 1)`);
+    await A.until(`${ITEM(title)}.querySelector('[data-album-result]')?.textContent.startsWith('✓')`, 30000, 20);
+    return A.js(`${ITEM(title)}.querySelector('[data-album-result]')?.textContent ?? null`);
+  };
   await openMaker('new-maker', 'Maker list', [{ feedGuid: FEED(101), itemGuid: 'a101-s2' }, { feedGuid: 'z', itemGuid: 'z' }]);
   t.ok('the old "a whole album cannot go in" line is gone', !(await text(A)).includes('cannot go in.'));
   await search('all');
@@ -498,9 +508,21 @@ try {
   t.equal('the draft: what was there first, then the album in order', guids(await read(A, 'new-maker')), ['a101-s2', 'z', 'a101-s1', ...ids(101, 3, 9)]);
   t.equal('one write of the draft', await A.js(`window.__draftWrites.length`), 1);
   t.ok('the sheet counts 10', (await A.js(`document.querySelector('[data-testid=add-count]').textContent`)).startsWith('10 in Maker list'));
+  // UNDO (Chad, 2026-12-19): only what this press put in. `a101-s2` was there before.
+  const albumBtn = (title) => A.js(`(() => { const b = ${ITEM(title)}.querySelector('[data-add-album]'); return [b.textContent, b.getAttribute('aria-label')]; })()`);
+  t.equal('the button is UNDO now, and names what it takes out', await albumBtn('Nine Lives'), ['UNDO', 'UNDO: take 8 songs of Nine Lives out again']);
+  t.ok('phone: the button is 44 px high', (await A.js(`${ITEM('Nine Lives')}.querySelector('[data-add-album]').getBoundingClientRect().height`)) >= 44);
+  await wait(400);
+  await A.js(`(window.__draftWrites = [], ${ITEM('Nine Lives')}.querySelector('[data-add-album]').focus(), ${ITEM('Nine Lives')}.querySelector('[data-add-album]').click(), 1)`);
+  await wait(500);
+  t.equal('UNDO: the album is out, the song that was there before stays', guids(await read(A, 'new-maker')), ['a101-s2', 'z']);
+  t.equal('...in one write, said on the row', [await A.js(`window.__draftWrites.length`), await A.js(`${ITEM('Nine Lives')}.querySelector('[data-album-result]').textContent`)], [1, 'Took 8 songs out again']);
+  t.ok('...and the focus stays on the button', await A.js(`document.activeElement === ${ITEM('Nine Lives')}.querySelector('[data-add-album]')`));
+  t.equal('it can go in again', await addAll2('Nine Lives'), '✓ Added 8 songs, 1 was already there');
+  // A quick double tap: the second one lands on UNDO, and must not undo.
   await A.js(`(${ITEM('Nine Lives')}.querySelector('[data-add-album]').click(), 1)`);
   await wait(400);
-  t.equal('a second press of the added album does nothing', guids(await read(A, 'new-maker')).length, 10);
+  t.equal('the second tap of a double tap undoes nothing', guids(await read(A, 'new-maker')).length, 10);
   t.equal('no guid: a reason on the row', await addAll('No Guid'), 'No song of this album can go in a playlist. Reason: The album has no ID (podcast:guid).');
   t.equal('510 songs: a reason on the row', await addAll('Too Long'), 'This album has 510 songs. A playlist holds up to 500, so the whole album cannot go in one.');
   t.equal('not in Podcast Index: nothing goes in, and the row says why', await addAll('Not In Index'), 'No song of this album can go in a playlist. Reason: The app has no confirmed ID for this album.');
@@ -530,6 +552,19 @@ try {
   // The live item is not a song of the album, so it keeps its own + ADD.
   t.equal('its rows read ADDED too', await A.js(`document.querySelectorAll('[data-add-row] [data-added]').length`), 9);
   await shot(A, 'maker-album-added-phone');
+  // One song out again, by the keyboard, on the button that added it.
+  const ADDED = `[...document.querySelectorAll('[data-add-row] [data-added]')]`;
+  t.equal('a row\'s button says what a press does', await A.js(`${ADDED}[1].getAttribute('aria-label')`), '✓ ADDED. Remove Song 2');
+  t.equal('phone: each is at least 44 px high', await A.js(`${ADDED}.filter((b) => b.getBoundingClientRect().height < 44).length`), 0);
+  await wait(700);
+  await A.js(`(${ADDED}[1].focus(), 1)`);
+  for (const type of ['keyDown', 'keyUp']) await A.send('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, ...(type === 'keyDown' ? { text: '\r' } : {}) });
+  await wait(500);
+  t.equal('Enter on ✓ ADDED takes that song out, and no other', guids(await read(A, 'new-open')), ids(101, 1, 9).filter((g) => g !== 'a101-s2'));
+  t.ok('...the row offers + ADD, with the focus on it', await A.js(`document.activeElement?.getAttribute('aria-label') === 'Add Song 2'`), await A.js(`document.activeElement?.outerHTML.slice(0, 200)`));
+  t.equal('...and UNDO counts what is left of its press', await A.js(`${SHEET}.querySelector('[data-add-album]').getAttribute('aria-label')`), 'UNDO: take 8 songs of Nine Lives out again');
+  await A.js(`(document.activeElement.click(), 1)`);
+  t.ok('+ ADD puts it back, at the end', await A.until(`${ADDED}.length === 9`, 10000) && (await wait(400), guids(await read(A, 'new-open')).at(-1) === 'a101-s2'));
   await A.js(`([...${SHEET}.querySelectorAll('button')].find((x) => x.textContent.includes('RESULTS')).click(), 1)`);
   await A.until(`!!${ITEM('Nine Lives')}`, 5000);
   t.ok('back on the results, the row says the same', (await A.js(`${ITEM('Nine Lives')}.innerText`)).includes('✓ Added 9 songs'));

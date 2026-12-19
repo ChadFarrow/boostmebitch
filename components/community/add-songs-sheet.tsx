@@ -1,10 +1,12 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
+import Link from 'next/link';
 import { useApp } from '@/lib/store';
 import { ModalShell } from '@/components/modal-shell';
 import { UnderlineTabs, tabPanelProps } from '@/components/underline-tabs';
 import { RowThumb } from '@/components/chapter-ui';
+import { songCannotPlay } from '@/lib/moved-feeds';
 import { looksLikeSecretKey } from '@/lib/nostr/npub-input';
 import { loadFeed } from '@/lib/podcast-meta';
 import { artCandidates, isMusicMedium } from '@/lib/util';
@@ -27,7 +29,7 @@ const TABS: { id: Tab; label: string }[] = [
   { id: 'favorites', label: 'FAVORITES' },
 ];
 
-const ROW_BTN = 'btn-mini min-w-[5.5rem] shrink-0';
+const ROW_BTN = 'btn-mini min-w-[5.5rem] min-h-[44px] sm:min-h-0 shrink-0';
 const NO_ROWS: FavoriteEpisode[] = [];
 const same = (a: PlaylistSong, feedGuid: string, itemGuid: string) => a.feedGuid === feedGuid && a.itemGuid === itemGuid;
 
@@ -36,14 +38,25 @@ function Thumb({ image, fallback }: { image?: string; fallback?: string }) {
   return <RowThumb src={src} fallback={alt} className="w-10 h-10 rounded object-cover flex-shrink-0 border border-bone/15" />;
 }
 
+/**
+ * The button that adds is the button that takes out again, so the second tap of a quick
+ * double tap on + ADD must not undo it: false for a moment after `on` became true.
+ */
+function useSettled(on: boolean): () => boolean {
+  const since = useRef(0);
+  useEffect(() => { if (on) since.current = Date.now(); }, [on]);
+  return () => Date.now() - since.current > 600;
+}
+
 /** A row's state while + ADD checks it, or the reason it was refused. */
 type Check = { checking: true } | { refused: string };
 
-function SongRow({ title, artist, image, added, onAdd, preview, check }: {
-  title: string; artist?: string; image?: string; added: boolean; onAdd?: () => void;
+function SongRow({ title, artist, image, added, onAdd, onRemove, preview, check }: {
+  title: string; artist?: string; image?: string; added: boolean; onAdd?: () => void; onRemove: () => void;
   preview?: { feedGuid: string; itemGuid: string; episode?: Episode; podcast?: Podcast };
   check?: Check;
 }) {
+  const settled = useSettled(added);
   return (
     <li className="flex flex-wrap items-center gap-3 py-2" data-add-row>
       {preview ? <SongPreviewButton {...preview} title={title} image={image} /> : <Thumb image={image} />}
@@ -54,7 +67,11 @@ function SongRow({ title, artist, image, added, onAdd, preview, check }: {
       {!onAdd ? (
         <span className="text-[11px] text-muted shrink-0">cannot be added</span>
       ) : added ? (
-        <span className={`${ROW_BTN} inline-flex items-center justify-center text-bolt`} data-added>✓ ADDED</span>
+        // A press takes it out again (Chad, 2026-12-19: "will not let me unselect something I
+        // selected"). The same button element as + ADD, so the focus stays on it.
+        <button type="button" className={`${ROW_BTN} text-bolt`} onClick={() => { if (settled()) onRemove(); }} aria-label={`✓ ADDED. Remove ${title}`} data-added>
+          ✓ ADDED <span aria-hidden className="text-bone/70">×</span>
+        </button>
       ) : check && 'refused' in check ? (
         <span className="text-[11px] text-muted shrink-0">cannot be added</span>
       ) : (
@@ -70,13 +87,14 @@ function SongRow({ title, artist, image, added, onAdd, preview, check }: {
 }
 
 /**
- * A whole album on its way in, or what came of it. `added` keeps its button a ✓;
- * every other answer may be pressed again.
+ * A whole album on its way in, or what came of it. `put`: the songs that THIS press put in,
+ * never one that was there before, so its UNDO takes out those and no other. Every other
+ * answer may be pressed again.
  */
 type AlbumAdd =
   | { state: 'loading' }
   | { state: 'checking'; done: number; of: number }
-  | { state: 'done'; added: boolean; text: string; cannot: CannotAdd[]; cut?: boolean };
+  | { state: 'done'; added: boolean; text: string; cannot: CannotAdd[]; cut?: boolean; put?: PlaylistSong[] };
 
 /** What + ADD ALL says: the progress, then the result, then the songs that cannot go in. */
 function AlbumAddStatus({ add, className = '' }: { add?: AlbumAdd; className?: string }) {
@@ -102,31 +120,38 @@ function AlbumAddStatus({ add, className = '' }: { add?: AlbumAdd; className?: s
   );
 }
 
-function AddAlbumButton({ title, count, add, onPress }: { title: string; count?: number; add?: AlbumAdd; onPress: () => void }) {
+function AddAlbumButton({ title, count, add, undo, onPress, onUndo }: {
+  title: string; count?: number; add?: AlbumAdd;
+  /** How many songs of this press are still in the playlist. */
+  undo: number; onPress: () => void; onUndo: () => void;
+}) {
   const busy = !!add && add.state !== 'done';
   const added = add?.state === 'done' && add.added;
+  const settled = useSettled(added);
   return (
     <button
       type="button"
-      className="btn-mini min-w-[5.5rem] min-h-8 shrink-0 border-bone/60 text-bone"
+      className="btn-mini min-w-[5.5rem] min-h-[44px] sm:min-h-8 shrink-0 border-bone/60 text-bone"
       // aria-disabled, never `disabled`: a button that becomes disabled drops focus to
-      // <body>, outside the sheet. The press itself is ignored while busy or added.
-      aria-disabled={busy || added}
-      onClick={() => { if (!busy && !added) onPress(); }}
+      // <body>, outside the sheet. The press itself is ignored while busy.
+      aria-disabled={busy}
+      onClick={() => { if (busy) return; if (!added) onPress(); else if (settled()) onUndo(); }}
       // The visible words come first in the name (WCAG 2.5.3).
-      aria-label={added ? `✓ ADDED all songs of ${title}` : `+ ADD ALL ${count ? `${count} ` : ''}songs of ${title}`}
+      aria-label={added ? `UNDO: take ${undo === 1 ? '1 song' : `${undo} songs`} of ${title} out again` : `+ ADD ALL ${count ? `${count} ` : ''}songs of ${title}`}
       data-add-album
     >
-      {added ? '✓ ADDED' : busy ? '…' : count ? `+ ADD ALL ${count}` : '+ ADD ALL'}
+      {added ? 'UNDO' : busy ? '…' : count ? `+ ADD ALL ${count}` : '+ ADD ALL'}
     </button>
   );
 }
 
-export function AddSongsSheet({ songs, onAdd, onAddAlbum, onLate, onClose, playlistTitle, unsaved }: {
+export function AddSongsSheet({ songs, onAdd, onRemove, onAddAlbum, onLate, onClose, playlistTitle, unsaved }: {
   songs: PlaylistSong[];
   onAdd: (s: PlaylistSong, label: SongLabel) => void;
   /** Adds them all in one change, or none. A string: the maker cannot take them now, and why. */
-  onAddAlbum: (items: DraftSong[]) => Omit<AddSongsOutcome, 'songs'> | string;
+  onAddAlbum: (items: DraftSong[]) => AddSongsOutcome | string;
+  /** Takes these out, in one change. False: the maker cannot change the list now. */
+  onRemove: (songs: PlaylistSong[]) => boolean;
   /** What a whole album came to when its add ended after the sheet was closed. */
   onLate: (text: string) => void;
   /** The browser refused to store the draft: said here too, where the songs are added. */
@@ -242,11 +267,29 @@ export function AddSongsSheet({ songs, onAdd, onAddAlbum, onLate, onClose, playl
       if (!c.ok.length) { const none = allRefused(cannot); return fail(none.text, none.list); }
       const out = onAddAlbum(c.ok.map((t) => ({ song: { feedGuid: t.feedGuid, itemGuid: t.itemGuid }, label: t.label })));
       if (typeof out === 'string') return fail(out);
-      end({ state: 'done', added: out.result === 'added', text: albumAddText(out, c.ok.length), cannot, cut: target.truncated });
+      const added = out.result === 'added';
+      end({ state: 'done', added, text: albumAddText(out, c.ok.length), cannot, cut: target.truncated, ...(added ? { put: out.songs.slice(-out.added) } : {}) });
     } finally {
       adding.current.delete(id);
     }
   }
+  /** The songs of an album's press that are still in the playlist. */
+  const stillIn = (id: number) => {
+    const a = albumAdds[id];
+    return a?.state === 'done' ? (a.put ?? []).filter((s) => has(s.feedGuid, s.itemGuid)) : [];
+  };
+  /** An album's state as it is NOW: with every song of its press taken out one by one, it was not added. */
+  const albumAdd = (id: number): AlbumAdd | undefined => {
+    const a = albumAdds[id];
+    return a?.state === 'done' && a.put && !stillIn(id).length ? undefined : a;
+  };
+  const undoAlbum = (id: number) => {
+    const out = stillIn(id);
+    const ok = onRemove(out);
+    setAlbumAdds((m) => ({ ...m, [id]: !ok
+      ? { ...(m[id] as Extract<AlbumAdd, { state: 'done' }>), text: 'Not taken out: the playlist is being sent. Press UNDO again.' }
+      : { state: 'done', added: false, text: `Took ${out.length === 1 ? '1 song' : `${out.length} songs`} out again`, cannot: [] } }));
+  };
   /** The album of a search result, loaded by the press. A reason when it cannot be opened. */
   async function loadAlbum(p: Podcast): Promise<AlbumTarget | string> {
     try {
@@ -265,7 +308,7 @@ export function AddSongsSheet({ songs, onAdd, onAddAlbum, onLate, onClose, playl
   // reports it — display only, the rows stay the store's (`useParentFeeds` says why). Asked
   // only while this tab is open: SEARCH never reads it.
   const parents = useParentFeeds(tab === 'favorites' ? favRows : NO_ROWS, lacksMediumOrImage);
-  const favSongs = useMemo(
+  const savedSongs = useMemo(
     () => favRows
       // A favorite of unknown medium is a track only in the shape <FavTrackHeart> writes: it sets no
       // enclosureUrl, where <FavEpisodeHeart> always does.
@@ -276,6 +319,11 @@ export function AddSongsSheet({ songs, onAdd, onAddAlbum, onLate, onClose, playl
       .sort((a, b) => (b.addedAt ?? 0) - (a.addedAt ?? 0)),
     [favRows, parents],
   );
+  // A saved song that cannot play because its host closed is not offered (Chad, 2026-12-19:
+  // "RSS blue stuff still shows up in my favorites"): + ADD refused it only after the press.
+  // Display only: it stays a favorite, and /favorites is where it is replaced or removed.
+  const favSongs = useMemo(() => savedSongs.filter((f) => !songCannotPlay(f)), [savedSongs]);
+  const leftOut = savedSongs.length - favSongs.length;
 
   // An empty library is a claim: make it only once the read has answered.
   const sync = useApp((s) => s.favoritesSync);
@@ -352,9 +400,9 @@ export function AddSongsSheet({ songs, onAdd, onAddAlbum, onLate, onClose, playl
                       </span>
                     </button>
                     {/* A sibling of the row's own button, never inside it. */}
-                    <AddAlbumButton title={p.title} add={albumAdds[p.id]} onPress={() => void addWholeAlbum(p.id, p.title, () => loadAlbum(p))} />
+                    <AddAlbumButton title={p.title} add={albumAdd(p.id)} undo={stillIn(p.id).length} onUndo={() => undoAlbum(p.id)} onPress={() => void addWholeAlbum(p.id, p.title, () => loadAlbum(p))} />
                     </div>
-                    <AlbumAddStatus add={albumAdds[p.id]} className="pb-2" />
+                    <AlbumAddStatus add={albumAdd(p.id)} className="pb-2" />
                   </li>
                 ))}
               </ul>
@@ -372,10 +420,12 @@ export function AddSongsSheet({ songs, onAdd, onAddAlbum, onLate, onClose, playl
                 <AddAlbumButton
                   title={album.podcast.title}
                   count={wholeAlbum?.songs.length}
-                  add={albumAdds[openId]}
+                  add={albumAdd(openId)}
+                  undo={stillIn(openId).length}
+                  onUndo={() => undoAlbum(openId)}
                   onPress={() => void addWholeAlbum(openId, album.podcast.title, async () => albumTarget(album.podcast, album.episodes, album.truncated) ?? 'That feed is not a music album.')}
                 />
-                <AlbumAddStatus add={albumAdds[openId]} className="mt-2" />
+                <AlbumAddStatus add={albumAdd(openId)} className="mt-2" />
               </div>
             )}
             {album.episodes.length === 0 && <p className="mt-3 text-sm text-muted">This album has no songs.</p>}
@@ -396,6 +446,7 @@ export function AddSongsSheet({ songs, onAdd, onAddAlbum, onLate, onClose, playl
                     preview={ok ? { feedGuid: feedGuid!, itemGuid: e.guid!, episode: e, podcast: album.podcast } : undefined}
                     added={ok && has(feedGuid!, e.guid!)}
                     check={ok ? checks[e.guid!] : undefined}
+                    onRemove={() => onRemove([{ feedGuid: feedGuid!, itemGuid: e.guid! }])}
                     onAdd={ok ? () => checkThenAdd(
                       { feedGuid: feedGuid!, itemGuid: e.guid!, ...(feedUrl ? { feedUrl } : {}) },
                       {
@@ -412,8 +463,14 @@ export function AddSongsSheet({ songs, onAdd, onAddAlbum, onLate, onClose, playl
           </>
         )}
 
+        {tab === 'favorites' && leftOut > 0 && (
+          <p className="mb-2 text-xs text-bone/70" data-fav-left-out>
+            {leftOut === 1 ? '1 saved song is' : `${leftOut} saved songs are`} left out: {leftOut === 1 ? 'its' : 'their'} host closed.{' '}
+            <Link href="/favorites" className="underline underline-offset-2 hover:text-bone">See Favorites</Link>
+          </p>
+        )}
         {tab === 'favorites' && (
-          favSongs.length === 0 ? (
+          favSongs.length === 0 && leftOut > 0 ? null : favSongs.length === 0 ? (
             !signedIn ? (
               <p className="text-sm text-muted" data-testid="fav-signed-out">Sign in with Nostr to add songs you saved with ♡. SEARCH works now.</p>
             ) : sync === 'idle' || sync === 'loading' ? (
@@ -434,6 +491,7 @@ export function AddSongsSheet({ songs, onAdd, onAddAlbum, onLate, onClose, playl
                   preview={{ feedGuid: f.feedGuid!, itemGuid: f.itemGuid }}
                   added={has(f.feedGuid!, f.itemGuid)}
                   check={checks[f.itemGuid]}
+                  onRemove={() => onRemove([{ feedGuid: f.feedGuid!, itemGuid: f.itemGuid }])}
                   onAdd={() => checkThenAdd(
                     { feedGuid: f.feedGuid!, itemGuid: f.itemGuid, ...(f.feedUrl ? { feedUrl: f.feedUrl } : {}) },
                     { title: f.title ?? 'Song', ...(f.podcastTitle ? { artist: f.podcastTitle } : {}), ...(image ? { image } : {}) },

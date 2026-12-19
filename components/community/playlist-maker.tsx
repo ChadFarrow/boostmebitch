@@ -596,6 +596,16 @@ export function PlaylistMaker() {
     setLabels((l) => withLabels(l, out.songs.slice(before), items));
     return out;
   };
+  // Songs taken out in Add songs, by the press that put them in. Not while a PUBLISH, SAVE
+  // or DELETE is out, as `addAlbum`.
+  const removeSongs = (out: PlaylistSong[]): boolean => {
+    if (gen !== formGen.current || closedNow.current) return false;
+    const stays = (s: PlaylistSong) => !out.some((x) => x.feedGuid === s.feedGuid && x.itemGuid === s.itemGuid);
+    songsNow.current = songsNow.current.filter(stays);
+    setDirty(true);
+    setSongs((cur) => cur.filter(stays));
+    return true;
+  };
   const remove = (i: number) => { setDirty(true); setSongs((s) => s.filter((_, k) => k !== i)); };
 
   // Every guest key this page makes goes through here, so <StartChoice> knows one exists.
@@ -1295,6 +1305,7 @@ export function PlaylistMaker() {
           unsaved={unsaved}
           onClose={() => setAddOpen(false)}
           onAddAlbum={addAlbum}
+          onRemove={removeSongs}
           onLate={setLateAdd}
           onAdd={(song, label) => {
             setDirty(true);
