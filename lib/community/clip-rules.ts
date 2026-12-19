@@ -384,7 +384,6 @@ export interface ClipFeedEntry {
   startSec: number;
   durationSec: number;
   createdAt: string;
-  updatedAt: string;
 }
 
 /** The MIME type an `<enclosure>` must carry. The store keeps no type, so it is read off the
@@ -404,6 +403,16 @@ export function clipAudioUrl(c: Pick<StoredClip, 'enclosureUrl' | 'startSec' | '
 }
 
 /**
+ * Text that stays text in a reader that takes it for HTML, as RSS apps take `<description>`, and
+ * in one that decodes it twice. The XML escape alone does not do that: a maker named
+ * `Chad <a href=…>free sats</a><!--` put a live link in the item, and the open comment hid
+ * the "(name not verified)" after it. Both brackets become ‹ ›, and an `&` that starts an
+ * escape of one gets a space; any other `&` stays.
+ */
+const inertText = (s: string): string =>
+  s.replace(/</g, '‹').replace(/>/g, '›').replace(/&(?=#|lt|gt|amp)/gi, '& ');
+
+/**
  * A clip as the feed lists it. Takes the PUBLIC copy only (`publicClip`), so a "hide my name"
  * clip arrives with no name and no key and its entry has neither. `npubOf` is handed in, for
  * this file's import-free rule.
@@ -414,12 +423,12 @@ export function clipAudioUrl(c: Pick<StoredClip, 'enclosureUrl' | 'startSec' | '
  */
 export function clipFeedEntry(c: StoredClip, npubOf: (pubkey: string) => string): ClipFeedEntry {
   const s = c.snapshot;
-  const makerName = clip(foldLine(c.ownerName), CLIP_NAME_MAX);
-  const from = s.showTitle ? `From "${s.episodeTitle}", ${s.showTitle}` : `From "${s.episodeTitle}"`;
+  const makerName = inertText(clip(foldLine(c.ownerName), CLIP_NAME_MAX));
+  const from = inertText(s.showTitle ? `From "${s.episodeTitle}", ${s.showTitle}` : `From "${s.episodeTitle}"`);
   const times = `${clipTimeLabel(c.startSec)} to ${clipTimeLabel(c.endSec)}`;
   const entry: ClipFeedEntry = {
     id: c.id,
-    title: clipDisplayTitle(c),
+    title: inertText(clipDisplayTitle(c)),
     description: `${from}, ${times}.${makerName ? ` Clipped by ${makerName} (name not verified).` : ''}`,
     makerName,
     makerNpub: HEX64.test(c.ownerPubkey) ? npubOf(c.ownerPubkey) : '',
@@ -432,7 +441,6 @@ export function clipFeedEntry(c: StoredClip, npubOf: (pubkey: string) => string)
     startSec: c.startSec,
     durationSec: Math.round((c.endSec - c.startSec) * 100) / 100,
     createdAt: c.createdAt,
-    updatedAt: c.updatedAt,
   };
   if (s.feedUrl) entry.feedUrl = s.feedUrl;
   const art = s.episodeArt ?? s.showArt;

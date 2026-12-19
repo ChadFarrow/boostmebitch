@@ -189,7 +189,7 @@ const itemOf = (xml, clipId) => xml.split('<item>').slice(1).find((x) => x.inclu
   check('...and no address the request made up', !f.text.includes('spoof.example.com') && !f.text.includes('other-show'));
   check('every address in it is on the Buddy site', f.text.includes('rel="self"') && !/localhost|127\.0\.0\.1/.test(f.text));
   check('it is CDN-cached with the clips tag', f.headers.get('vercel-cache-tag') === 'community-clips'
-    && /max-age=86400/.test(f.headers.get('vercel-cdn-cache-control') ?? ''), JSON.stringify([...f.headers]));
+    && /max-age=3600/.test(f.headers.get('vercel-cdn-cache-control') ?? ''), JSON.stringify([...f.headers]));
   f = await readFeed('/feeds/clips.xml?n=1');
   check('a query moves to the bare address', f.status === 301 && f.headers.get('location') === `${APP}/feeds/clips.xml`, `${f.status} ${f.headers.get('location')}`);
 }

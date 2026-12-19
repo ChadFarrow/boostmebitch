@@ -52,6 +52,7 @@ export async function GET(req: Request) {
       siteName: buddy.displayName,
       generator: `${buddy.displayName} (${buddy.origin})`,
       docs: `${CLIP_LINK_ORIGIN}${OPML_DOCS_PATH}`,
+      builtAt: new Date(),
       clipUrl: clipPublicUrl,
     });
     return new NextResponse(xml, { headers: CLIPS_FEED_HEADERS });

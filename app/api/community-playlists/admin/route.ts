@@ -82,7 +82,7 @@ export async function POST(req: Request) {
         return NextResponse.json({ ok: true }, { headers: NO_STORE });
       }
       await banPubkey(pubkey, auth.pubkey);
-      await dropClipCopies(); // a ban hides the maker's clips at once
+      await dropClipCopies(); // a ban hides the maker's clips at once, where the clips switch is on
       const deletedIds = b.deleteAll === true ? await deletePlaylistsByOwner(pubkey, auth.pubkey) : [];
       if (deletedIds.length > 0) {
         // The feed origin drops its CDN copy BEFORE anything announces this write

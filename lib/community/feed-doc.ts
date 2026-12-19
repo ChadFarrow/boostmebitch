@@ -154,10 +154,6 @@ ${items}
 `;
 }
 
-/** When the clips feed's channel or item template last changed (as `FEED_TEMPLATE_UPDATED_AT`,
- *  for this feed alone). Set it to the time of the commit that changes the template. */
-export const CLIPS_FEED_TEMPLATE_UPDATED_AT = '2026-12-19T20:30:00.000Z';
-
 /** The feed stops adding clips here: Vercel refuses a function answer over 4.5 MB, so a feed
  *  that grew past it would answer an error to every reader instead of dropping the oldest. */
 export const CLIPS_FEED_MAX_BYTES = 4_000_000;
@@ -181,17 +177,18 @@ export const CLIPS_FEED_MAX_BYTES = 4_000_000;
  *    `<podcast:person>`: with no role it means "host", and no role of the list is a clip maker.
  *
  * `<guid>` is the clip's permanent public address, so an edit changes an item and never adds one.
+ * `<lastBuildDate>` is the time of this build and not the newest clip's: a delete removes an item
+ * and leaves no newer date behind, so an app that goes by the date would keep the deleted clip.
  */
 export function buildClipsFeedXml(
   entries: readonly ClipFeedEntry[],
   o: {
     feedUrl: string; pageUrl: string; podcastGuid: string; imageUrl: string; siteName: string;
-    generator: string; docs: string; clipUrl: (id: string) => string;
+    generator: string; docs: string; builtAt: Date; clipUrl: (id: string) => string;
   },
 ): string {
   const e = escapeXml;
   const newest = entries.reduce((t, x) => Math.max(t, Date.parse(x.createdAt)), 0);
-  const changed = entries.reduce((t, x) => Math.max(t, Date.parse(x.updatedAt)), Date.parse(CLIPS_FEED_TEMPLATE_UPDATED_AT));
   const title = `${o.siteName} clips`;
   const items: string[] = [];
   let bytes = 0;
@@ -223,7 +220,7 @@ ${x.feedUrl ? `      <source url="${e(x.feedUrl)}">${e(x.showTitle)}</source>\n`
     <atom:link href="${e(o.feedUrl)}" rel="self" type="application/rss+xml"/>
     <docs>${e(o.docs)}</docs>
     <language>en</language>
-${newest ? `    <pubDate>${new Date(newest).toUTCString()}</pubDate>\n` : ''}    <lastBuildDate>${new Date(changed).toUTCString()}</lastBuildDate>
+${newest ? `    <pubDate>${new Date(newest).toUTCString()}</pubDate>\n` : ''}    <lastBuildDate>${o.builtAt.toUTCString()}</lastBuildDate>
     <generator>${e(o.generator)}</generator>
     <podcast:guid>${e(o.podcastGuid)}</podcast:guid>
     <podcast:medium>podcast</podcast:medium>

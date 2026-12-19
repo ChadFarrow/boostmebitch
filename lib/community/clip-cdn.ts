@@ -31,9 +31,15 @@ export const CLIP_LIST_HEADERS = {
   'Vercel-Cache-Tag': CLIPS_CDN_TAG,
 } as const;
 
-/** The clips feed's 200: the playlist feeds' headers (a day on the CDN, because podcast apps
- *  poll around the clock) with the clips' own tag. */
-export const CLIPS_FEED_HEADERS = { ...COMMUNITY_FEED_HEADERS, 'Vercel-Cache-Tag': CLIPS_CDN_TAG } as const;
+/** The clips feed's 200: the playlist feeds' headers with the clips' own tag, and an HOUR on the
+ *  CDN, not their day. Podcast apps poll around the clock, so it must outlast the database's
+ *  sleep; but this feed carries a maker's name and key, and the time is how long a lost drop
+ *  keeps a hidden or banned one public (PR #971 security review). */
+export const CLIPS_FEED_HEADERS = {
+  ...COMMUNITY_FEED_HEADERS,
+  'Vercel-CDN-Cache-Control': 'max-age=3600',
+  'Vercel-Cache-Tag': CLIPS_CDN_TAG,
+} as const;
 
 /** The path of the drop route, on each production site. */
 export const CLIPS_DROP_PATH = '/api/clips/drop';
@@ -42,11 +48,14 @@ export const CLIPS_DROP_PATH = '/api/clips/drop';
  *  (app/api/community-feeds/drop/route.ts, "TWICE"). */
 const SECOND_DROP_MS = 5_000;
 
-/** Drop THIS deploy's copies, now and once more in 5 s. Call it inside a request. */
+/** Drop THIS deploy's copies, now and once more in 5 s. Call it inside a request. `'off'`: not on
+ *  Vercel, so there is no copy (on Vercel that is a fault, and the log says so). */
 export async function dropClipCopiesHere(): Promise<'dropped' | 'off' | 'failed'> {
   const rt = vercelRuntime(true);
   const first = await rt.dropCdn(CLIPS_CDN_TAG);
-  if (first !== 'off') {
+  if (first === 'off') {
+    if (process.env.VERCEL_ENV) console.warn('[clips] no CDN purge on this deploy: the clip lists keep their copies');
+  } else {
     runAfter(async () => {
       await new Promise((resolve) => setTimeout(resolve, SECOND_DROP_MS));
       await rt.dropCdn(CLIPS_CDN_TAG);
@@ -68,14 +77,14 @@ export async function dropClipCopiesHere(): Promise<'dropped' | 'off' | 'failed'
 export async function dropClipCopies(): Promise<void> {
   if (!CLIPS_ON) return;
   const env = process.env.VERCEL_ENV;
-  const sites = !env ? [] : [BRANDS.bmb.origin, BRANDS.buddy.origin]
+  const sites = env !== 'production' && env !== 'preview' ? [] : [BRANDS.bmb.origin, BRANDS.buddy.origin]
     .filter((origin) => env !== 'production' || origin !== BRAND.origin);
   const [here, ...others] = await Promise.all([
     dropClipCopiesHere(),
     ...sites.map(async (origin) => ({ origin, ...(await askDrop(`${origin}${CLIPS_DROP_PATH}`)) })),
   ]);
-  if (here === 'failed') console.warn('[clips] CDN drop failed here: a list may read as before this write for 16 minutes, the feed for a day');
+  if (here === 'failed') console.warn('[clips] CDN drop failed here: a list may read as before this write for 16 minutes, the feed for an hour');
   for (const o of others) {
-    if (!o.ok && o.status !== 404) console.warn(`[clips] CDN drop failed on ${o.origin} (${o.last}): a list there may read as before this write for 16 minutes, the feed for a day`);
+    if (!o.ok && o.status !== 404) console.warn(`[clips] CDN drop failed on ${o.origin} (${o.last}): a list there may read as before this write for 16 minutes, the feed for an hour`);
   }
 }
