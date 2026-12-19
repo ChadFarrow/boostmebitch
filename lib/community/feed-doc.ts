@@ -172,7 +172,7 @@ export const CLIPS_FEED_MAX_BYTES = 4_000_000;
  *  - `<source url>` (RSS 2.0) is the show's own feed, when the store has its address.
  *  - NO `<podcast:value>`, ever: this feed must not name a payee for somebody else's episode.
  *    An app that pays reads the episode's own feed.
- *  - `<itunes:author>` and `<dc:creator>` are the name the maker typed, not verified
+ *  - `<itunes:author>` and `<dc:creator>` are the name the maker typed
  *    (`clipFeedEntry`); the maker's key is the item's `<podcast:txt purpose="npub">`. Not
  *    `<podcast:person>`: with no role it means "host", and no role of the list is a clip maker.
  *

@@ -107,7 +107,7 @@ try {
     await shot(`clips-${name}`);
     t.equal('newest first', (await rows()).slice(0, 3), newestFirst.slice(0, 3));
     t.ok('a row names the show, the episode and the maker', await until(`(() => { const s = ${q('[data-clip-row]')}.innerText;
-      return s.includes('Chad and Reed') && s.includes('Episode seventeen') && s.includes('e2e maker') && s.includes('not verified'); })()`, 15000),
+      return s.includes('Chad and Reed') && s.includes('Episode seventeen') && s.includes('Clipped by e2e maker') && !/verified/i.test(s); })()`, 15000),
     await js(`${q('[data-clip-row]')}.innerText`));
     t.equal('the Podcasts tab is lit', await js(`[...new Set([...document.querySelectorAll('nav a[aria-current="page"]')].map((a) => a.innerText.trim().toUpperCase()).filter(Boolean))].join()`), 'PODCASTS');
     t.ok('SHOW MORE is 44 high', (await high('[data-clips-more]')) >= 44);
