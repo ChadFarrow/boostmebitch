@@ -634,6 +634,7 @@ async function makerDeletes() {
 // ---- the lists of the other sites: how often, and how gently (Chad, 2026-12-19) ---------
 
 async function siteChecks() {
+  const decisions = await import('../lib/community/collect-decisions.ts');
   const { checkLists, readSavedLists } = await import('../lib/community/collect-lists.ts');
   const { listCounts, listDrop } = await import('../lib/community/collect-list-rules.ts');
   const collect = await import('../lib/community/collect.ts');
@@ -694,6 +695,12 @@ async function siteChecks() {
     // A visitor: nothing is asked, before the first check and after it.
     await collect.collectedPlaylists(cfg);
     t.equal('sites: a visitor before the first check asks nobody', asked.length, 0);
+    // A yes whose read is not in the table (the table was dropped, or never made) is not read live.
+    const yes = { feedUrl: F('new1'), source: 'list', title: 'x', foundAt: new Date().toISOString(), feedGuid: 'g-new1' };
+    await decisions.setCollectDecision(yes, 'yes', ADMIN_PK);
+    const bare = await collect.collectedPlaylists({ ...cfg, viewerUrl: 'bare' });
+    t.equal('sites: nor with a yes that has no saved read, which then does not show', [asked.length, bare.playlists.length], [0, 0]);
+    await decisions.setCollectDecision(yes, null, ADMIN_PK);
 
     const two = await Promise.all([run(true), run(false)]);
     t.equal('sites: two checks at once read each site once', [two.filter((r) => r.did).length, asked.filter((u) => u === V4V).length, asked.filter((u) => u === OB).length], [1, 1, 1]);

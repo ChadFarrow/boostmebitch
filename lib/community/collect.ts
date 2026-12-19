@@ -404,7 +404,8 @@ export async function collectScan(config: CollectConfig, decisions: readonly Col
   const approved: CollectCandidate[] = applyDeletes(decisions, deletes, official).words.filter((d) => d.decision === 'yes' && !pointerEnded(d) && sourceOn[d.source]).map((d) => ({
     feedUrl: d.feedUrl, source: d.source, sourceApp: named.get(d.feedUrl)?.sourceApp ?? (d.source === 'pointer' ? 'nostr' : d.source),
     foundAt: d.foundAt ?? d.decidedAt, title: plainTitle(d.title), approved: true,
-    ...(d.source === 'list' && savedReads.has(d.feedUrl) ? { saved: savedReads.get(d.feedUrl) } : {}),
+    // With no saved read it does not show until the next check. Read here, a visitor would ask the site.
+    ...(d.source === 'list' ? { saved: savedReads.get(d.feedUrl) ?? { answer: null, finalUrl: null } } : {}),
   }));
   const trusted = (url: string) => sites.some((s) => urlOnSite(url, s));
   const { kept: candidates, capped } = capCandidates(
