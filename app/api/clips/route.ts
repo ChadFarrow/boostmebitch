@@ -2,13 +2,14 @@ import { NextResponse } from 'next/server';
 import { withErrorHandling, requireJsonBody, readCappedRequestJson, NO_STORE } from '@/lib/api-handler';
 import { rateLimit } from '@/lib/rate-limit';
 import { CLIPS_ON } from '@/lib/clips-flag';
-import { clipProblemLine, publicClip, validateClipDraft, MAX_CLIP_BODY_BYTES, CLIP_GUID_MAX, type ClipDraft } from '@/lib/community/clip-rules';
+import { clipProblemLine, publicClip, validateClipDraft, MAX_CLIP_BODY_BYTES, CLIP_GUID_MAX, CLIP_ID_RE, type ClipDraft } from '@/lib/community/clip-rules';
 import { getEpisodeByGuid, getPodcastByGuid } from '@/lib/pi';
 import { textHoldsSecret } from '@/lib/nostr/npub-input';
 import { cleanText } from '@/lib/community/clean-text';
 import { authenticate, NOT_FOUND } from '@/lib/community/http';
 import { communityStoreConfigured, isBanned } from '@/lib/community/store';
 import { createClip, listClips } from '@/lib/community/clip-store';
+import { CLIP_LIST_HEADERS, dropClipCopies } from '@/lib/community/clip-cdn';
 
 // Listener clips (docs/feeds.md, "Clips"). Alpha only: every route answers 404 unless
 // NEXT_PUBLIC_CLIPS=on (lib/clips-flag.ts). Writes are NIP-98 signed by a Nostr account or
@@ -27,30 +28,18 @@ const LINK_GONE = () => NextResponse.json({ error: clipProblemLine('link-gone') 
  *  'title-empty' and would show a blank error, but it shows a 403's `error` as it is. */
 const TITLE_NEEDED = () => NextResponse.json({ error: clipProblemLine('title-empty') }, { status: 403 });
 
-/**
- * An episode's and a show's lists are read on every episode page, show page and full player
- * that opens, and every uncached read wakes the community database, whose cost is counted in
- * WAKES (docs/ops.md, "The compute's monthly allowance": a reader per request is cached for
- * longer than the 5 minutes the compute stays up). So the CDN answers them for 15 minutes:
- * another listener's new clip, a delete or a ban reaches these lists up to ~16 minutes late
- * (15, plus at most 1 of `stale-while-revalidate`). Keep that tail SHORT: a long one let a
- * quiet show page serve a deleted clip's title and maker for over an hour (PR #950 review).
- * No write drops the copy; `/clip/<id>` itself answers 404/410 at once.
- * The tab that saved or deleted asks with `fresh` and sees its own change at once. The browser
- * keeps no copy (`max-age=0`), so it never holds a list past the CDN's. Only a 200 is cached.
- */
-const LIST_CACHE = { 'Cache-Control': 'public, max-age=0, s-maxage=900, stale-while-revalidate=60' } as const;
-
 /** Home's "New clips" row: the five newest, CACHED as the episode and show lists
- *  (`LIST_CACHE`): Home is the page everyone opens. A new clip, a delete or a ban reaches it
- *  up to ~16 minutes late; the tab that made the change reads it with `&fresh=`. */
+ *  (`CLIP_LIST_HEADERS`): Home is the page everyone opens. */
 const HOME_CLIPS = 5;
+/** One page of `?recent=1`. */
+const RECENT_PAGE = 50;
 
 /**
  * `?item=<item guid>` or `?feed=<feed guid>`: the public clips, newest first, CACHED
- * (`LIST_CACHE`); with `&fresh=<anything>`, not cached.
- * `?recent=1&home=1`: the five newest, CACHED (`LIST_CACHE`; `&fresh=` too), for Home's row.
- * `?recent=1`: every public clip, newest first (the Podcasts tab's "New clips"), never cached.
+ * (`CLIP_LIST_HEADERS`; every write drops the copy); with `&fresh=<anything>`, not cached.
+ * `?recent=1&home=1`: the five newest, cached as above, for Home's row.
+ * `?recent=1`: every public clip, newest first, a page at a time, cached as above: `/clips` and
+ * the Podcasts tab. `more` says that a page follows; `&before=<last id>` asks for it.
  * `?mine=1`: every clip of the account that SIGNED this GET (NIP-98), never cached.
  * Every list but `mine` goes through `publicClip`: a "hide my name" clip has no name and no owner key.
  */
@@ -67,10 +56,17 @@ export async function GET(req: Request) {
       return NextResponse.json({ clips: await listClips({ owner: auth.pubkey, limit: 100 }) }, { headers: NO_STORE });
     }
     if (p.get('recent') === '1' && p.get('home') === '1') {
-      return NextResponse.json({ clips: (await listClips({ recent: true, limit: HOME_CLIPS })).map(publicClip) }, { headers: p.has('fresh') ? NO_STORE : LIST_CACHE });
+      return NextResponse.json({ clips: (await listClips({ recent: true, limit: HOME_CLIPS })).map(publicClip) }, { headers: p.has('fresh') ? NO_STORE : CLIP_LIST_HEADERS });
     }
     if (p.get('recent') === '1') {
-      return NextResponse.json({ clips: (await listClips({ recent: true, limit: 50 })).map(publicClip) }, { headers: NO_STORE });
+      const before = p.get('before') ?? undefined;
+      if (before !== undefined && !CLIP_ID_RE.test(before)) return NextResponse.json({ error: 'invalid before' }, { status: 400 });
+      // One row over the page says whether another page follows, with no count.
+      const rows = await listClips({ recent: true, before, limit: RECENT_PAGE + 1 });
+      return NextResponse.json(
+        { clips: rows.slice(0, RECENT_PAGE).map(publicClip), more: rows.length > RECENT_PAGE },
+        { headers: p.has('fresh') ? NO_STORE : CLIP_LIST_HEADERS },
+      );
     }
     const item = p.get('item');
     const feed = p.get('feed');
@@ -78,7 +74,7 @@ export async function GET(req: Request) {
     if (!guid || guid.length > CLIP_GUID_MAX) return NextResponse.json({ error: 'item or feed required' }, { status: 400 });
     const clips = (await listClips(item ? { itemGuid: item } : { feedGuid: guid })).map(publicClip);
     // A `fresh` read (this tab just saved or deleted a clip: `fetchClips`) skips the copy.
-    return NextResponse.json({ clips }, { headers: p.has('fresh') ? NO_STORE : LIST_CACHE });
+    return NextResponse.json({ clips }, { headers: p.has('fresh') ? NO_STORE : CLIP_LIST_HEADERS });
   }, 'could not list clips');
 }
 
@@ -106,6 +102,7 @@ async function asIndexed(raw: unknown, d: ClipDraft): Promise<ClipDraft | 'unlis
       showTitle: podcast?.title ?? episode.feedTitle ?? '',
       episodeArt: episode.image,
       showArt: podcast?.image ?? episode.feedImage,
+      feedUrl: podcast?.url,
       pubDate: episode.datePublished,
     },
   }, textHoldsSecret);
@@ -141,6 +138,7 @@ export async function POST(req: Request) {
       ownerName: cleanText(d.ownerName),
     });
     if (row === 'banned') return BANNED();
+    await dropClipCopies();
     return NextResponse.json({ id: row.id, url: `/clip/${row.id}`, clip: row }, { status: 201, headers: NO_STORE });
   }, 'could not save the clip');
 }
