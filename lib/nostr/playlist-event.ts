@@ -21,12 +21,14 @@
 // ---------------------------------------------------------------------------
 
 /**
- * The event kind. ONE constant: a later change is this one line (Chad, 2026-12-14:
- * "Use 30333 if it makes sense for this"). 30333 was free in
- * nostr-protocol/registry-of-kinds on 2026-12-14; 34139 is "Music Playlist" there
- * (songs as `a` tags, a different model), 10333 is PC20 favorites.
+ * The event kind. ONE constant: a later change is this one line. It was 30333 until
+ * 2026-12-20, when Chad moved it ("lets use 32333"): an open request in
+ * nostr-protocol/registry-of-kinds (#3) claims 30333, and unrelated apps fill it on
+ * the relays. An event at 30333 is at another address, so nothing here reads it.
+ * 34139 is "Music Playlist" there (songs as `a` tags, a different model), 10333 is
+ * PC20 favorites. The reasons: PC20-Nostr pc20-playlists.md, "Changes".
  */
-export const NOSTR_PLAYLIST_KIND = 30333;
+export const NOSTR_PLAYLIST_KIND = 32333;
 
 /**
  * PUBLISH refuses an unsigned event JSON over this many UTF-8 bytes — about 300
@@ -121,7 +123,7 @@ export interface PlaylistEventShape extends PlaylistTemplate {
 }
 
 export interface ParsedNostrPlaylist {
-  /** `30333:<pubkey>:<d>` — the NIP-01 address, the playlist's one identity. */
+  /** `32333:<pubkey>:<d>` — the NIP-01 address, the playlist's one identity. */
   address: string;
   pubkey: string;
   d: string;
