@@ -45,7 +45,7 @@
 // No EVENT reaches a public relay: the local relay is the only WebSocket allowed.
 import { readFileSync } from 'node:fs';
 import { createRelay } from './local-relay.mjs';
-import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { SEEN_WHATS_NEW, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { localAppUrl } from './local-target.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19 } from 'nostr-tools';
 
@@ -126,6 +126,7 @@ const INIT = `
   })();
 `;
 await send('Page.addScriptToEvaluateOnNewDocument', { source: INIT });
+await send('Page.addScriptToEvaluateOnNewDocument', { source: SEEN_WHATS_NEW }); // its note opens over PUBLISH
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 const waitFor = async (expr, ms = 20000) => {
