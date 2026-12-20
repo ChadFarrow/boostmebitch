@@ -19,6 +19,11 @@ import { clipTargetFor } from '@/lib/clips';
 import { announceClipsChanged } from './episode-clips';
 import type { TranscriptCue } from '@/lib/transcript';
 import type { Episode, Podcast } from '@/lib/types';
+import { CLIP_EVENTS_ON } from '@/lib/clips-flag';
+import { useNostrSend } from '@/lib/use-nostr-send';
+import type { StoredClip } from '@/lib/community/clip-rules';
+import { ClipNostrLine } from './clip-nostr-line';
+import { useClipNostr } from './use-clip-nostr';
 import { SearchClear, SEARCH_CLEAR_PAD } from '@/components/search-clear';
 
 /**
@@ -73,10 +78,16 @@ export function ClipSheet({
   // name, no profile and no owner key to others (publicClip); the owner can switch it back on
   // My clips. A guest has no switch: leaving the name empty already shows none.
   const [hideName, setHideName] = useState(false);
+  // "Also send to Nostr" (Chad, 2026-12-20): off at first; once checked it stays checked for
+  // every next clip of this account until it is unchecked. The switch "Clips" on "Posting to
+  // Nostr" (the account menu) is the same value (`useNostrSend`, lib/nostr-send.ts).
+  const npub = identity?.npub ?? null;
+  const [toNostr, setToNostr, toNostrVisitOnly] = useNostrSend('clips', npub);
+  const nostr = useClipNostr();
   const [tried, setTried] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [saved, setSaved] = useState<{ id: string; url: string } | null>(null);
+  const [saved, setSaved] = useState<{ id: string; url: string; clip: StoredClip } | null>(null);
   const [choice, setChoice] = useState(false);
   const [picked, setPicked] = useState<number | null>(null);
   const [flash, setFlash] = useState<'start' | 'end' | null>(null);
@@ -169,8 +180,10 @@ export function ClipSheet({
     setError(null);
     try {
       const out = await publishClip(d, useGuest ? { signer: guestSigner } : undefined);
-      setSaved({ id: out.id, url: `${location.origin}${out.url}` });
+      setSaved({ id: out.id, url: `${location.origin}${out.url}`, clip: out.clip });
       announceClipsChanged();
+      // The clip is saved whatever Nostr answers: the saved view says what the relays did.
+      if (CLIP_EVENTS_ON && !useGuest && toNostr && !out.clip.hideName) void nostr.send(out.id);
     } catch (e) {
       setError(clipErrorLine(e));
     } finally {
@@ -223,7 +236,12 @@ export function ClipSheet({
         </header>
 
         {saved ? (
-          <SavedView url={saved.url} onLeave={onClose} />
+          <SavedView url={saved.url} onLeave={onClose}>
+            {/* A clip made a moment ago is on no relay, so nothing is read first. */}
+            {CLIP_EVENTS_ON && identity && saved.clip.ownerPubkey === identity.pubkey && !saved.clip.hideName && (
+              <ClipNostrLine id={saved.id} title={saved.clip.title} state={nostr.read?.own.get(saved.id)?.event ? 'saved' : 'none'} nostr={nostr} />
+            )}
+          </SavedView>
         ) : (
           // Phone: one column (form, transcript, player). Desktop (lg:, Chad 2026-12-12: "does
           // it need to be that narrow?"): the form and the player on the left, the transcript
@@ -253,16 +271,38 @@ export function ClipSheet({
                   <p className={`text-xs text-muted break-words${hideName ? ' line-through' : ''}`} data-clip-by>
                     Clipped by <bdi className="text-bone">{myName || 'your Nostr profile'}</bdi>
                   </p>
-                  <label className="flex items-center gap-2 text-xs text-muted cursor-pointer min-h-11 sm:min-h-6 self-start">
-                    <input
-                      type="checkbox"
-                      className="accent-bolt"
-                      checked={hideName}
-                      onChange={(e) => setHideName(e.target.checked)}
-                      data-clip-hide-name
-                    />
-                    Hide my name
-                  </label>
+                  <div className="flex flex-wrap gap-x-5">
+                    <label className="flex items-center gap-2 text-xs text-muted cursor-pointer min-h-11 sm:min-h-6 self-start">
+                      <input
+                        type="checkbox"
+                        className="accent-bolt"
+                        checked={hideName}
+                        onChange={(e) => setHideName(e.target.checked)}
+                        data-clip-hide-name
+                      />
+                      Hide my name
+                    </label>
+                    {CLIP_EVENTS_ON && npub && (
+                      <label className={`flex items-center gap-2 text-xs text-muted min-h-11 sm:min-h-6 self-start ${hideName ? 'opacity-50' : 'cursor-pointer'}`}>
+                        <input
+                          type="checkbox"
+                          className="accent-bolt"
+                          checked={toNostr && !hideName}
+                          disabled={hideName}
+                          onChange={(e) => setToNostr(e.target.checked)}
+                          aria-describedby="clip-to-nostr-hint"
+                          data-clip-to-nostr
+                        />
+                        Also send to Nostr
+                      </label>
+                    )}
+                  </div>
+                  {CLIP_EVENTS_ON && npub && (toNostr || hideName || toNostrVisitOnly) && (
+                    <p id="clip-to-nostr-hint" className="text-xs text-muted" data-clip-to-nostr-hint>
+                      {hideName ? 'A clip with a hidden name is not sent to Nostr.' : toNostr ? 'It goes to your relays with your Nostr name. Copies can stay after a delete.' : null}
+                      {toNostrVisitOnly && <span className="text-bolt"> This choice holds for this visit only: this browser did not keep it.</span>}
+                    </p>
+                  )}
                 </div>
               ) : (
                 <label className="flex flex-col gap-1">
@@ -540,7 +580,7 @@ function TranscriptPick({
 
 const MY_CLIPS = '/podcasts/clips';
 
-function SavedView({ url, onLeave }: { url: string; onLeave: () => void }) {
+function SavedView({ url, onLeave, children }: { url: string; onLeave: () => void; children?: React.ReactNode }) {
   const [copied, setCopied] = useState(false);
   const router = useRouter();
   const pathname = usePathname();
@@ -585,6 +625,7 @@ function SavedView({ url, onLeave }: { url: string; onLeave: () => void }) {
           </button>
         )}
       </div>
+      {children}
       {/* Leaves the player for the page: the sheet and the full player close on arrival
           (toMyClips), or they would cover it. */}
       <Link

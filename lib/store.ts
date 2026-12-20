@@ -9,7 +9,7 @@ export type FavoritesSyncReason = PublishReason | 'private-withheld';
 export interface FavoritesSyncCount { removed?: number; total: number }
 import { storage } from './storage';
 import { resolvePublishRelays } from './nostr/relays';
-import { schedulePublishMuteList, unionMutedPubkeys, type MuteListState } from './nostr/mutes';
+import { schedulePublishMuteList, setPrivateMutesKeptHereReporter, unionMutedPubkeys, type MuteListState } from './nostr/mutes';
 import { mutedWordsOf } from './nostr/reply-spam';
 import {
   addToHistory, epKey, insertShuffled, isPlayableRow, keepPlayingShowList, LISTEN_QUEUE_CAP, listKey,
@@ -726,6 +726,12 @@ interface AppState {
    */
   mutesLoading: boolean;
   setMutesLoading: (on: boolean) => void;
+  /**
+   * The pubkey whose last mute-list publish kept its private entries on this
+   * device, because the signer cannot encrypt them (`publishMuteList`). Null
+   * once a publish could. <MutesSyncNotice> says so for the signed-in account.
+   */
+  mutesKeptHere: string | null;
 
   // Increments whenever a boost is written to localStorage so feed surfaces
   // can re-derive without polling. Source of truth stays in storage.boosts.
@@ -1664,8 +1670,8 @@ export const useApp = create<AppState>((set, get) => ({
   mutePubkey: (pubkey) => set((s) => {
     if (!pubkey || s.mutedPubkeys.has(pubkey)) return s;
     const cur = storage.muted.get(s.identity?.npub);
-    // New mutes default to PRIVATE — matches Damus's default. The publish
-    // path falls back to public if the signer can't NIP-04-encrypt.
+    // New mutes default to PRIVATE — matches Damus's default. A signer that
+    // cannot encrypt keeps them on this device only (`publishMuteList`).
     const nextState: MuteListState = {
       ...cur,
       privatePubkeys: cur.privatePubkeys.includes(pubkey)
@@ -1705,11 +1711,23 @@ export const useApp = create<AppState>((set, get) => ({
   setMutesSync: (s, reason) =>
     set({ mutesSync: s, mutesSyncReason: s === 'degraded' ? (reason ?? null) : null }),
   mutesLoading: false,
+  mutesKeptHere: null,
   setMutesLoading: (on) => set({ mutesLoading: on }),
 
   boostsTick: 0,
   bumpBoosts: () => set((s) => ({ boostsTick: s.boostsTick + 1 })),
 }));
+
+setPrivateMutesKeptHereReporter((pubkey, kept) => {
+  // Persisted too, so the next load keeps the entries the relays do not have
+  // (`storage.muted.keptHere`). Only for the account that is signed in: a publish
+  // checks its owner before it reports.
+  const id = useApp.getState().identity;
+  if (id?.pubkey === pubkey) storage.muted.setKeptHere(id.npub, kept);
+  const now = useApp.getState().mutesKeptHere;
+  if (kept) { if (now !== pubkey) useApp.setState({ mutesKeptHere: pubkey }); }
+  else if (now === pubkey) useApp.setState({ mutesKeptHere: null });
+});
 
 // Persist the full mute-list state and (when signed in) schedule a debounced
 // kind:10000 republish. The encryption decision happens at publish time so

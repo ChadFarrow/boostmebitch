@@ -1,5 +1,7 @@
 # Clip notes on Nostr — draft
 
+**Superseded on 2026-12-20.** Chad chose saved data, not a note: one addressable event per clip, kind 35333 (docs/feeds.md, "Clips on Nostr"; PC20-Nostr `pc20-clips.md`). The kind 1 form below was not built.
+
 `draft` — 2026-12-17, plan only. No event code, no event sent. Chad decides the open questions.
 
 ## Goal
