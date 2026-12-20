@@ -308,6 +308,14 @@ function assertOwnerSignedIn(owner: MuteListOwner): void {
  * deliberately does NOT quietly swap to the other cipher — that is the
  * downgrade this function exists to prevent.
  */
+// Who hears that a private entry stayed on this device because the signer cannot encrypt.
+// The store registers it (lib/store.ts): this module may not import the store, which
+// imports it. `kept` false clears it again, after a publish that could encrypt.
+let reportKeptHere: ((pubkey: string, kept: boolean) => void) | null = null;
+export function setPrivateMutesKeptHereReporter(fn: (pubkey: string, kept: boolean) => void): void {
+  reportKeptHere = fn;
+}
+
 export async function publishMuteList(
   owner: MuteListOwner,
   state: MuteListState,
@@ -375,18 +383,29 @@ export async function publishMuteList(
     if (api) {
       content = await api.encrypt(owner.pubkey, plaintext);
       assertOwnerSignedIn(owner);
+      reportKeptHere?.(owner.pubkey, false);
     } else {
-      // Degraded: signer can't encrypt with the cipher this list uses, so we
-      // surface privates as publics rather than silently drop them.
+      // A PRIVATE ENTRY NEVER GOES OUT IN CLEAR. This signer cannot encrypt in the
+      // cipher this list uses, so the private entries stay on this device, which
+      // keeps filtering with them, and the account menu says so (<MutesSyncNotice>).
+      // The private half on the relays is carried as it is: the ciphertext this
+      // device read (`knownPrivateContent`), or none where the relays had none.
+      reportKeptHere?.(owner.pubkey, true);
       console.warn(
         `[mutes] signer has no ${wanted === 'nip44' ? 'NIP-44' : 'NIP-04'} encrypt — `
-        + 'falling back to public p-tags for new mutes',
+        + 'private mutes stay on this device',
       );
-      for (const t of state.privateOtherTags) tags.push(t);
-      for (const pk of state.privatePubkeys) {
-        if (!state.publicPubkeys.includes(pk)) tags.push(['p', pk]);
+      if (state.privateCipher !== undefined) {
+        // The relays hold a private half. Without its exact bytes an empty
+        // `content` would delete it, so publish nothing: the change stays here.
+        if (!state.knownPrivateContent) {
+          throw new Error('[mutes] the signer cannot encrypt and the private half on the relays is not known here — nothing published');
+        }
+        content = state.knownPrivateContent;
       }
     }
+  } else {
+    reportKeptHere?.(owner.pubkey, false);
   }
 
   const template: EventTemplate = {
