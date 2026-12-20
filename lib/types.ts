@@ -194,7 +194,7 @@ export interface Podcast {
    *  submitting it to PI. Carries a negative `id` (`-fnvHash(url)`) and no
    *  `podcastGuid`, which disables favorite/share/Nostr and URL mirroring. */
   isPreview?: boolean;
-  /** A Nostr playlist (kind 30333, `url` is its naddr) that is the copy of this RSS
+  /** A Nostr playlist (kind 32333, `url` is its naddr) that is the copy of this RSS
    *  feed (its `r` tag): it is not "Nostr only" (lib/nostr/playlists.ts). */
   nostrCopyOf?: string;
 }

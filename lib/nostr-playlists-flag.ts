@@ -1,4 +1,4 @@
-// The switch for Nostr-only playlists (kind 30333,
+// The switch for Nostr-only playlists (kind 32333,
 // docs/superpowers/specs/2026-12-14-nostr-only-playlists-design.md). Import-free:
 // `check:nostrplaylist` loads it under plain Node.
 //

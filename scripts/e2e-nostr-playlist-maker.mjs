@@ -1,5 +1,5 @@
 // The playlist maker's Nostr half (docs/superpowers/specs/2026-12-14-nostr-only-playlists-design.md,
-// docs/feeds.md "Nostr-only playlists"): PUBLISH, SAVE and DELETE of a kind 30333 playlist, and the
+// docs/feeds.md "Nostr-only playlists"): PUBLISH, SAVE and DELETE of a kind 32333 playlist, and the
 // Nostr copy of a playlist hosted as RSS.
 //
 // Servers (env on the command line, never in .env.local):
@@ -16,15 +16,15 @@
 // What it pins:
 //   default, at 1280 x 800 and 390 x 844 `mobile: true`:
 //     signed out, no PUBLISH AS choice; signed in on this no-store server, no choice either: the
-//     note says PUBLISH sends it to Nostr only (never "stays on this device"), and PUBLISH ONE kind 30333 under the maker's key, show-first `i` tags in order, our
+//     note says PUBLISH sends it to Nostr only (never "stays on this device"), and PUBLISH ONE kind 32333 under the maker's key, show-first `i` tags in order, our
 //     `client`, no `r`; OPEN plays it; an edit SAVE writes a later version; a version written
 //     behind the form refuses SAVE, names it and keeps the edits, and a second SAVE replaces it;
 //     relays that do not answer refuse SAVE and nothing is written; DELETE sends a tombstone and a kind 5, and the link
 //     then says deleted. No sideways scroll on any screen.
-//   --both: PUBLISH (RSS feed and Nostr) stores the row AND one kind 30333 at d = the row's id,
+//   --both: PUBLISH (RSS feed and Nostr) stores the row AND one kind 32333 at d = the row's id,
 //     with `r` = its feed and the stored text; SAVE replaces the copy; a guest-key playlist gets
 //     NO copy (Chad, 2026-12-14); DELETE deletes the row and sends the copy's tombstone + kind 5.
-//   --off: the maker shows no choice, and an account's RSS PUBLISH signs no kind 30333.
+//   --off: the maker shows no choice, and an account's RSS PUBLISH signs no kind 32333.
 //
 // NOTHING reaches a public relay: every page WebSocket goes to a relay on this machine, the key
 // is throwaway, and the run fails if the signer signed for any other key. No UPLOAD, no BOOST.
@@ -40,7 +40,7 @@ const OFF = process.argv.includes('--off');
 const APP = localAppUrl('http://localhost:3127');
 if (BOTH || OFF) localDbUrl();
 await requireApp(APP, `Nothing is serving ${APP}. Start the dev server (see the top of this file).`);
-const KIND = 30333;
+const KIND = 32333;
 
 // ---- the relay: one, local; `mute` makes it take REQs and never answer --------------
 let mute = false;
@@ -174,7 +174,7 @@ async function nostrOnly(label) {
   t.ok(`${label}: the page's relay sockets all went to the local relay`, (await js(`window.__relayAsked.length`)) > 0);
   t.ok(`${label}: the published screen fits`, await overflowFree());
   const mine = ofKind(KIND, pk);
-  t.equal(`${label}: one new kind 30333 on the relay`, mine.length - before, 1);
+  t.equal(`${label}: one new kind 32333 on the relay`, mine.length - before, 1);
   const ev = newestOf(mine);
   const iTags = ev.tags.filter((x) => x[0] === 'i');
   t.equal(`${label}: twelve show-first i tags, in order`, iTags.map((x) => x.slice(1)),
@@ -282,7 +282,7 @@ async function bothForms(label) {
   await shot('both-published', label);
   t.ok(`${label}: the page's relay sockets all went to the local relay`, (await js(`window.__relayAsked.length`)) > 0);
   const copy = newestOf(ofKind(KIND, pk).filter((e) => tag(e, 'title') === `E2E Both ${label}`));
-  t.ok(`${label}: one kind 30333 with the title`, !!copy);
+  t.ok(`${label}: one kind 32333 with the title`, !!copy);
   const id = tag(copy, 'd');
   t.ok(`${label}: its d is a stored playlist id`, /^[0-9a-f-]{36}$/.test(id ?? ''));
   const stored = await fetch(`${APP}/api/community-playlists/${id}`).then((r) => r.json()).catch(() => null);
@@ -329,7 +329,7 @@ async function bothForms(label) {
   }
   t.ok(`${label}: the guest playlist is stored`, await waitFor(`!!document.getElementById('published-heading')`, 30000));
   await wait(3000);
-  t.equal(`${label}: and no kind 30333 went out`, ofKind(KIND).length, n);
+  t.equal(`${label}: and no kind 32333 went out`, ofKind(KIND).length, n);
 }
 
 async function switchOff() {
@@ -342,7 +342,7 @@ async function switchOff() {
   await press();
   t.ok('off: the RSS playlist is stored', await waitFor(`!!document.getElementById('published-heading')`, 30000));
   await wait(3000);
-  t.ok('off: no kind 30333 was signed', !signed.includes(KIND));
+  t.ok('off: no kind 32333 was signed', !signed.includes(KIND));
   t.ok('off: no Nostr copy line', !(await js(`!!document.querySelector('[data-testid=nostr-copy]')`)));
 }
 

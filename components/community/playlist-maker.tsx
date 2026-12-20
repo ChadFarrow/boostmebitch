@@ -316,7 +316,7 @@ export function PlaylistMaker() {
     seen.current = [];
     const params = new URLSearchParams(window.location.search);
     const id = params.get('id');
-    // With the switch off the parameter does not exist: nothing reads kind 30333.
+    // With the switch off the parameter does not exist: nothing reads kind 32333.
     const naddrParam = NOSTR_PLAYLISTS_ON && !id ? params.get('naddr') : null;
     let wanted = params.get('draft');
     // `?new=1`, what every "make" button links to: a NEW playlist in a slot of its own. The
