@@ -174,10 +174,11 @@ export function NostrLiveStreams() {
 
     // Then V4V, which is the expensive half. Only for streams whose block we
     // have not resolved yet — a second commit from the slower source must not
-    // re-pay for the ones the first already answered.
-    const pending = merged.filter((s) => !valueRef.current.has(v4vKey(s)));
+    // re-pay for the ones the first already answered. A read that could not tell
+    // is no answer, so the next refresh asks again.
+    const pending = merged.filter((s) => !valueRef.current.get(v4vKey(s))?.trustworthy);
 
-    // Their payees first, in ONE query for the whole row.
+    // The payees of the splits first, in ONE query for the whole row.
     // `resolveStreamV4V` resolves each of `stream.payees` to an lnaddress
     // through its kind:0, one pubkey at a time — and this loop runs it across
     // every stream at once, so a row where several broadcasts carry splits was
@@ -185,8 +186,10 @@ export function NostrLiveStreams() {
     // known here, before any of them is needed. What is left for the per-pubkey
     // path afterwards is the case it genuinely exists for: a recipient carrying
     // its own relay hint, and a cached MISS, which that function deliberately
-    // retries because an lud16 is what gates the BOOST button.
-    const payees = [...new Set(pending.flatMap((s) => s.payees.map((p) => p.pubkey)))];
+    // retries because an lud16 is what gates the BOOST button. A stream with one
+    // payee is read there too: that read waits for the newest kind:0, and this one
+    // stops at the first one of each author.
+    const payees = [...new Set(pending.flatMap((s) => (s.payees.length > 1 ? s.payees.map((p) => p.pubkey) : [])))];
     if (payees.length) await fetchProfilesFor(payees, LIVE_STREAM_RELAYS);
 
     // BOUNDED, because `pending` is however many broadcasts the relays are

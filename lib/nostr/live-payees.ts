@@ -93,6 +93,8 @@ function hostOf(e: LiveEventFields, asked?: string): string {
  * person's signature over the SHA-256 of the event's address,
  * `30311:<author>:<d tag>`. So a proof holds for one broadcast of one publisher.
  * One tag is read, the first that names the host: one signature check per event.
+ * The signed text holds no role, split or date (NIP-53), so a proof says that this
+ * person takes part in this publisher's broadcast, and no more than that.
  */
 function hasHostProof(e: LiveEventFields, host: string): boolean {
   const proof = e.tags.find((t) => isHostTag(t) && t[1] === host)?.[4];

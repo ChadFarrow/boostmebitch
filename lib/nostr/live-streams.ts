@@ -7,7 +7,7 @@ import { fetchProfileDetailed } from './profile';
 import { storage } from '../storage';
 import { fnvHash, isHlsUrl } from '../util';
 import { keepNewestVersions } from './live-versions';
-import { liveHosting, STANDING_RANK, type LiveHosting, type LivePayee } from './live-payees';
+import { LIVE_PLATFORMS, liveHosting, STANDING_RANK, type LiveHosting, type LivePayee } from './live-payees';
 import type { Episode, Podcast, ValueBlock, ValueRecipient } from '../types';
 import type { ProfileMetadata } from './auth';
 
@@ -207,6 +207,11 @@ export function pickStreamUrl(tags: string[][]): string | undefined {
   );
 }
 
+const statusOf = (event: Event): NostrLiveStream['status'] => {
+  const s = event.tags.find((t) => t[0] === 'status')?.[1];
+  return s === 'live' || s === 'planned' ? s : 'ended';
+};
+
 /** `asked`: the key a `/live/<npub>` page was opened for (live-payees.ts). */
 function parseNostrLiveStream(event: Event, asked?: string): NostrLiveStream {
   const getTag = (name: string) => event.tags.find((t) => t[0] === name)?.[1];
@@ -234,9 +239,6 @@ function parseNostrLiveStream(event: Event, asked?: string): NostrLiveStream {
   };
 
   const dTag = getTag('d') ?? event.id;
-  const rawStatus = getTag('status') ?? '';
-  const status: NostrLiveStream['status'] =
-    rawStatus === 'live' ? 'live' : rawStatus === 'planned' ? 'planned' : 'ended';
 
   let npub = '';
   try { npub = nip19.npubEncode(event.pubkey); } catch { /* ignore */ }
@@ -251,7 +253,7 @@ function parseNostrLiveStream(event: Event, asked?: string): NostrLiveStream {
     summary: firstTagValue('summary', 'about'),
     image: firstTagValue('image', 'thumb'),
     streamUrl: pickStreamUrl(event.tags),
-    status,
+    status: statusOf(event),
     startsAt: getTag('starts') ? parseInt(getTag('starts')!, 10) : undefined,
     endsAt: getTag('ends') ? parseInt(getTag('ends')!, 10) : undefined,
     hashtags: getAllTags('t'),
@@ -352,12 +354,14 @@ export function shapeLiveStreams(events: Event[]): NostrLiveStream[] {
   // planned streams are exempt (their event is set once, ahead of time).
   const liveFreshAfter = Math.floor(Date.now() / 1000) - LIVE_FRESH_SECS;
 
+  // Filtered BEFORE the parse, which can check a signature (live-payees.ts): the
+  // list holds every version it has seen and comes through here on each refresh.
   return Array.from(byAddr.values())
+    .filter((e) => {
+      const status = statusOf(e);
+      return status === 'planned' || (status === 'live' && e.created_at >= liveFreshAfter);
+    })
     .map((e) => parseNostrLiveStream(e))
-    .filter((s) =>
-      s.status === 'planned' ||
-      (s.status === 'live' && s.rawEvent.created_at >= liveFreshAfter),
-    )
     .sort((a, b) => {
       // Upcoming (planned) first, then live. Within a group, newest first.
       if (a.status !== b.status) return a.status === 'planned' ? -1 : 1;
@@ -467,8 +471,10 @@ export async function fetchLatestStreamByPubkey(
   const relays = sanitizeRelays([...relayHints, ...LIVE_STREAM_RELAYS]).slice(0, 20);
   const beside = announcementOnlyBeside(relays);
   try {
-    // Two queries: streams the pubkey AUTHORED (self-published) and streams
-    // that p-TAG the pubkey (platform-published on their behalf). Neither
+    // Three queries: streams the pubkey AUTHORED (self-published), streams that
+    // p-TAG the pubkey (platform-published on their behalf), and the known
+    // platforms' by themselves, because a relay answers the second one with its
+    // newest 50 and theirs may be older than those. None
     // uses a `#d` filter — same reasoning as fetchLiveStreamByAddr:
     // fountain.fm and other host relays don't honor tag filters reliably
     // in-browser — and the host-role check is applied client-side below.
@@ -492,12 +498,13 @@ export async function fetchLatestStreamByPubkey(
         }),
       };
     };
-    const [authored, tagged] = await Promise.all([
+    const reads = await Promise.all([
       both({ kinds: [30311], authors: [pubkey], limit: 50 }),
       both({ kinds: [30311], '#p': [pubkey], limit: 50 }),
+      both({ kinds: [30311], authors: [...LIVE_PLATFORMS.keys()], '#p': [pubkey], limit: 50 }),
     ]);
-    const events = [...authored.events, ...tagged.events];
-    const complete = authored.complete && tagged.complete;
+    const events = reads.flatMap((r) => r.events);
+    const complete = reads.every((r) => r.complete);
 
     // Dedupe replaceable events by NIP-33 address (newest version wins).
     const byAddr = new Map<string, Event>();
@@ -559,7 +566,9 @@ export interface StreamV4V {
  * address of each of `stream.payees`, from its kind:0. WHO those are is `liveHosting`
  * (live-payees.ts), and nothing here adds one: a host with no address has no block.
  *
- * Returns null when no resolvable Lightning address is found.
+ * `value` is null when no payee has a Lightning address, and also when one of them
+ * could not be READ (`trustworthy: false`): a block without that person would pay
+ * their share to the others.
  */
 export async function resolveStreamV4V(
   stream: NostrLiveStream,
@@ -608,7 +617,7 @@ export async function resolveStreamV4V(
     recipients.length ? { type: 'lightning', method: 'lnaddress', recipients } : null;
 
   const read = await resolveRecipients(stream.payees);
-  return { value: block(read.recipients), trustworthy: read.trustworthy };
+  return { value: read.trustworthy ? block(read.recipients) : null, trustworthy: read.trustworthy };
 }
 
 /**

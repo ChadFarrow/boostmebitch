@@ -22,6 +22,9 @@
 //      planned one.
 //   8. The /live list: the card pays the same, and a broadcast that names other
 //      payees while the page is open pays the new ones.
+//   9. One payee of a split cannot be read: BOOST is closed on the page and on the
+//      card, so nobody gets that person's share, and the card opens at the refresh
+//      after the relay answers.
 // A platform's event cannot be made here (its key is its own): `check:livepayees`.
 //
 // Usage:
@@ -57,7 +60,12 @@ const section = (n, name) => {
 const now = () => Math.floor(Date.now() / 1000);
 
 // ---- people and events -----------------------------------------------------------
-const relay = createRelay({ port: 0, log: null });
+/** A key whose kind:0 the relay takes the question for and never answers. */
+let silent = null;
+const relay = createRelay({
+  port: 0, log: null,
+  reqDelay: (filters) => (silent && filters.some((f) => f.kinds?.includes(0) && f.authors?.includes(silent)) ? Infinity : 0),
+});
 const RELAY = `ws://127.0.0.1:${await relay.ready}`;
 const seeder = new WebSocket(RELAY);
 await new Promise((r, j) => { seeder.onopen = r; seeder.onerror = j; });
@@ -203,6 +211,15 @@ async function boostAt(path, title) {
   return sendHundred();
 }
 const live = (who) => `/live/${who.npub}`;
+/** The BOOST of one card on /live, and 100 sats through it. */
+const card = (title) => `[...document.querySelectorAll('button[aria-label="Boost this stream"]')].find((b) => { let n = b; while ((n = n.parentElement) && n !== document.body) { const s = n.innerText; if (s.includes(${JSON.stringify(title)})) return !/Eight|Nine/.test(s.replace(${JSON.stringify(title)}, '')); } return false; })`;
+const boostCard = async (title) => {
+  if (!(await until(`!!(${card(title)})`, 30000))) return `no boost on the card: ${await text()}`;
+  await js(`(${card(title)}).click()`);
+  return sendHundred();
+};
+/** The list's next refresh: the page's clock goes past its 45 s floor. */
+const refreshList = () => js(`(() => { window.__skew += 50000; window.dispatchEvent(new Event('focus')); return 1; })()`);
 
 // ----------------------------------------------------------------------------------
 if (section(1, 'The host signed the event: its splits are paid')) {
@@ -296,12 +313,6 @@ if (section(8, 'The /live list')) {
   stream(publisher, 's8', { title: 'Eight list show', tags: [hostTag(host), split(publisher, 100)] });
   stream(publisher, 's8b', { title: 'Eight changing show', at: now() - 60, tags: [split(publisher, 100)] });
   await wait(150);
-  const card = (title) => `[...document.querySelectorAll('button[aria-label="Boost this stream"]')].find((b) => { let n = b; while ((n = n.parentElement) && n !== document.body) { const s = n.innerText; if (s.includes(${JSON.stringify(title)})) return !/Eight/.test(s.replace(${JSON.stringify(title)}, '')); } return false; })`;
-  const boostCard = async (title) => {
-    if (!(await until(`!!(${card(title)})`, 30000))) return `no boost on the card: ${await text()}`;
-    await js(`(${card(title)}).click()`);
-    return sendHundred();
-  };
   await open('/live');
   t.equal('another key published it: the card pays the host', await boostCard('Eight list show'), 'host8 100');
   await shot('live-list');
@@ -312,9 +323,30 @@ if (section(8, 'The /live list')) {
   await until(`!!(${card('Eight changing show')})`, 30000);
   stream(publisher, 's8b', { title: 'Eight changing show', tags: [hostTag(guest), split(publisher, 100)] });
   await wait(300);
-  await js(`(() => { window.__skew = 50000; window.dispatchEvent(new Event('focus')); return 1; })()`);
+  await refreshList();
   await wait(6000);
   t.equal('a new version that names a host: the card pays that host', await boostCard('Eight changing show'), 'guest8 100');
+}
+
+if (section(9, 'One payee of a split cannot be read: nobody gets that share')) {
+  const host = person('host9');
+  const guest = person('guest9');
+  const addr = stream(host, 's9', { title: 'Nine own show', tags: [split(host, 80), split(guest, 20)] });
+  await wait(150);
+  silent = host.pk;
+  await open(addr);
+  await until(`document.body.innerText.includes('Nine own show')`, 30000);
+  const why = `document.querySelector('[data-boost-closed]')?.dataset.boostClosed`;
+  await until(`${why} || (!!(${BOOST}) && !(${BOOST}).disabled)`, 60000);
+  t.equal('the page: BOOST is closed, because the read failed', (await js(`${why} ?? null`)) ?? 'BOOST is open', 'unread');
+  await open('/live');
+  await until(`document.body.innerText.includes('Nine own show')`, 30000);
+  // The read of the card gives up before this; an open ⚡ would show by then.
+  const opened = await until(`!!(${card('Nine own show')})`, 20000);
+  t.ok('the card has no boost', !opened);
+  silent = null;
+  await refreshList();
+  t.equal('the relay answers: the card opens, and pays both', await boostCard('Nine own show'), 'host9 80, guest9 20');
 }
 
 seeder.close();
