@@ -30,10 +30,15 @@ A native app has its own bundle id (`com.boostmebuddy.app`) and its own audio se
 
 ## Stage 1 — the shell (on this branch, ready to run)
 
-What it is: `@capacitor/ios` 8, `capacitor.config.json`, the generated Xcode project in `ios/` (Swift Package Manager, no CocoaPods), and two native edits:
+What it is: `@capacitor/ios` 9, `capacitor.config.json`, the generated Xcode project in `ios/` (Swift Package Manager, no CocoaPods), and these native edits:
 
 - `ios/App/App/Info.plist` — `UIBackgroundModes: [audio]`.
-- `ios/App/App/AppDelegate.swift` — `AVAudioSession` category `.playback`, policy `.longFormAudio`, at launch.
+- `ios/App/App/AppDelegate.swift` — `AVAudioSession` category `.playback`, policy `.longFormAudio`, at launch; and the signer-handoff background task (below, "Background time around the Clave handoff").
+
+**Capacitor 9 (2026-12-20, from 8.6.2).** It needs Xcode 27, iOS 16 and Node 24. Three things moved, all from `npx cap migrate`:
+- **The entry point is SwiftUI.** `App.swift` (`@main`, `@UIApplicationDelegateAdaptor(AppDelegate.self)`) shows `CapacitorView.swift`, which wraps `CAPBridgeViewController`. `SceneDelegate` is empty on purpose: a scene delegate that implements `openURLContexts` takes URL delivery away from `.onOpenURL`. `Main.storyboard` and `debug.xcconfig` (`CAPACITOR_DEBUG`) are gone. **A scene-based app gets no `applicationDidEnterBackground`**: listen for `UIApplication.didEnterBackgroundNotification`.
+- **Capacitor builds from `node_modules/@capacitor/ios`**, through the link `ios/App/CapApp-SPM/symlinks/capacitor-ios` that `cap sync` writes; the `capacitor-swift-pm` pin and both `Package.resolved` files are gone. So **`npm ci` must run before Xcode opens the project**, and the npm version is the native version.
+- **`cap migrate` also writes an Android project** under `android/app/` and `android/capacitor-cordova-android-plugins/` (git-ignored, so `git status` does not show it), and it rewrites the whole `package-lock.json`. Delete the two folders, restore the lock, and install the Capacitor packages with `npm i` instead. `android/` is the TWA's folder ([`android.md`](android.md)).
 
 The web player is unchanged: its `<audio>` element and `navigator.mediaSession` (`components/player/use-media-session.ts`) run inside WKWebView.
 
@@ -41,9 +46,9 @@ The web player is unchanged: its `<audio>` element and `navigator.mediaSession` 
 
 ### Run it on a phone (Mac Mini)
 
-1. Install Xcode from the App Store and open it once.
-2. `git checkout ios-capacitor-shell && npm install`
-3. `npm run ios:sync && npm run ios:open`
+1. Xcode 27.2 is on the external SSD: `/Volumes/VibeSSD/tools/Xcode.app`. **Do not run `xcode-select`**: `/usr/bin/git` follows it, so git would break for every agent while the SSD is unplugged. Put `DEVELOPER_DIR=/Volumes/VibeSSD/tools/Xcode.app/Contents/Developer` in front of each `npx cap`, `xcodebuild`, `xcrun` and `simctl` call, and open that Xcode by its path.
+2. `git checkout ios-capacitor-shell && npm ci`
+3. `npm run ios:sync`, then open `ios/App/App.xcodeproj` in that Xcode. Keep build output on the SSD: `xcodebuild … -derivedDataPath /Volumes/VibeSSD/build/boostmebitch-ios/DerivedData -clonedSourcePackagesDirPath /Volumes/VibeSSD/build/boostmebitch-ios/SourcePackages`.
 4. Xcode → target **App** → **Signing & Capabilities** → **Team**: your Apple ID (Personal Team). Leave the bundle id as `com.boostmebuddy.app`; if Xcode says it is taken, change it to something unique for testing only.
 5. iPhone: **Settings → Privacy & Security → Developer Mode** on (the phone restarts).
 6. Connect by cable, select the phone, **Run**.
@@ -68,11 +73,11 @@ Results on 2026-11-20: step 1 pass; step 3 fails as described above for ANY play
 
 **The one open reason to bring it back is test step 5** (streaming sats while locked): the streaming timer is JS, and iOS may throttle a WKWebView in the background. If step 5 fails, the removed code is in git: `git show 23fb0fe8:ios/App/App/NativeAudioPlugin.swift` and `git show 23fb0fe8:lib/native/native-audio.ts`. Wiring it is then a player change: `<Player>` drives the plugin on `isNativeIos()`, and **the streaming ledger's elapsed time must read the native position**, or `min(wall, position)` ([`streaming.md`](streaming.md)) bills nothing.
 
-## Waiting for the next Xcode build
+## Native work
 
-Xcode 27.2 is on the NAS, not on the Mac: `/Volumes/NAS/reference/downloads/xcode/Xcode-27.2-27B52-ssh/Xcode.app`, back in about 7 minutes with `node ~/Vibe/vibe-kit/nas-copy.mjs <that path> /Applications/Xcode.app` (10.3 GB on disk). The owner keeps it there until enough native work is queued to be worth a build (2026-11-20). Web changes need no build: the app loads the live site. Queue native work here:
+Xcode 27.2 is on the external SSD since 2026-12-20 (Run it on a phone, step 1); a copy stays on the NAS at `/Volumes/NAS/reference/downloads/xcode/`. The iOS Simulator runtime cannot move off the Mac's own disk (`/Library/Developer/CoreSimulator`, about 8 GB); its `.dmg` is on the NAS beside Xcode, for `xcodebuild -importPlatform`. Web changes need no build: the app loads the live site. Queue native work here:
 
-- **Background time around the Clave handoff.** Call `UIApplication.beginBackgroundTask` when the app goes to the background (or only while a pairing waits), and end it in its expiration handler, so the pairing's relay socket can still catch Clave's connect ack. Clave's own `docs/nip46-compatibility.md` recommends this to native partners: the partner's socket freezes 5–10 s after the switch, and kind:24133 is ephemeral. **Unmeasured:** whether a background task in the app process keeps WKWebView's separate WebContent and Networking processes from suspending. Measure it on the phone (pair Clave on a weak cell signal, where the owner sees the timeouts) and remove it if it does not help. The web side already covers most of the case: the sign-in window re-subscribes on return, `relay.powr.build` replays a missed ack for at least 60 s, and #641 replaced the failing pairing relay (`signers.md`, "The pairing relays").
+- **Background time around the Clave handoff — built 2026-12-20, not measured.** `AppDelegate` calls `UIApplication.beginBackgroundTask` when the app goes to the background and ends it on return to the foreground or in its expiration handler, so the pairing's relay socket can still catch Clave's connect ack. It logs `[bg-task] signer-handoff begin` and `… end: foreground|expired`. Clave's own `docs/nip46-compatibility.md` recommends this to native partners: the partner's socket freezes 5–10 s after the switch, and kind:24133 is ephemeral. **Unmeasured:** whether a background task in the app process keeps WKWebView's separate WebContent and Networking processes from suspending. Measure it on the phone (pair Clave on a weak cell signal, where the owner sees the timeouts) and remove it if it does not help. The web side already covers most of the case: the sign-in window re-subscribes on return, `relay.powr.build` replays a missed ack for at least 60 s, and #641 replaced the failing pairing relay (`signers.md`, "The pairing relays").
 
 ## Before the App Store (not started)
 
