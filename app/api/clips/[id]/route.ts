@@ -9,6 +9,7 @@ import { adminPubkeys } from '@/lib/community/auth';
 import { authenticate, NOT_FOUND } from '@/lib/community/http';
 import { communityStoreConfigured, isBanned } from '@/lib/community/store';
 import { deleteClip, getClip, setClipHideName, updateClip } from '@/lib/community/clip-store';
+import { dropClipCopies } from '@/lib/community/clip-cdn';
 
 /** A request that still asks for link-only (a tab from before every clip was public). 410 with the
  *  line in `error`, no `problems`: a tab that old has no line for 'link-gone' and shows nothing for
@@ -71,6 +72,7 @@ export async function PUT(req: Request, ctx: Ctx) {
     if (raw.patch === undefined && typeof raw.hideName === 'boolean') {
       const out = await setClipHideName(id, raw.hideName);
       if (!out) return GONE();
+      await dropClipCopies();
       return NextResponse.json({ clip: out }, { headers: NO_STORE });
     }
     const v = validateClipPatch(raw.patch, cur.durationSec, textHoldsSecret);
@@ -79,6 +81,7 @@ export async function PUT(req: Request, ctx: Ctx) {
     if (!v.ok) return NextResponse.json({ error: 'not saved', problems: v.problems }, { status: 400 });
     const out = await updateClip(id, { ...v.patch, title: cleanText(v.patch.title), ownerName: cleanText(v.patch.ownerName) });
     if (!out) return GONE();
+    await dropClipCopies();
     return NextResponse.json({ clip: out }, { headers: NO_STORE });
   }, 'could not save the clip');
 }
@@ -99,6 +102,7 @@ export async function DELETE(req: Request, ctx: Ctx) {
     const isOwner = cur.ownerPubkey === auth.pubkey;
     if (!isOwner && !adminPubkeys().has(auth.pubkey)) return FORBIDDEN();
     await deleteClip(id, isOwner ? 'owner' : auth.pubkey);
+    await dropClipCopies();
     return NextResponse.json({ deleted: true }, { headers: NO_STORE });
   }, 'could not delete the clip');
 }

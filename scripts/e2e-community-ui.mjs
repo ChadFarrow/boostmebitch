@@ -357,6 +357,63 @@ for (const title of drafts3) {
   await waitFor(`document.querySelector('[data-local-drafts] li')`);
   t.equal('...and all three are still there', await onDevice(), drafts3);
 }
+// A browser that refuses every new write of the account's drafts (a full store). The two drafts made
+// signed out cannot move, so each stays on the disk: still one row each, OPEN opens that one and
+// leaves the account's own, and DISCARD takes out that one and no other (reviews of #977, #979).
+await js(`(() => { for (const k of Object.keys(localStorage)) if (k.startsWith('bmb:playlist_draft')) localStorage.removeItem(k); return 1; })()`);
+await seedGuest(draft({ title: 'my last draft' }), labels);
+const NAMED = `${GUEST_KEY}:new-e2efull`;
+await js(`localStorage.setItem(${JSON.stringify(NAMED)}, localStorage.getItem(${JSON.stringify(GUEST_KEY)}).replace('my last draft', 'a named one')); 1`);
+await seed(draft({ title: "the account's own" }), labels);
+const full = await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => { const set = Storage.prototype.setItem; Storage.prototype.setItem = function (k, v) { if (k.startsWith('bmb:playlist_draft:npub')) throw new DOMException('full', 'QuotaExceededError'); return set.call(this, k, v); }; })()` });
+const onDisk = () => js(`[${JSON.stringify(GUEST_KEY)}, ${JSON.stringify(NAMED)}, ${JSON.stringify(KEY)}].map((k) => JSON.parse(localStorage.getItem(k) ?? 'null')?.draft.title ?? null)`);
+const drafts3full = ['a named one', 'my last draft', "the account's own"];
+const rowOf = (title) => `[...document.querySelectorAll('[data-local-drafts] li')].find((l) => l.innerText.includes(${JSON.stringify(title)}))`;
+await go('/playlists');
+await waitFor(`document.querySelector('[data-local-drafts] li')`);
+await wait(800);
+t.equal('a full store: one row for each draft', await onDevice(), drafts3full);
+t.equal('...and each is still on the disk', await onDisk(), ['my last draft', 'a named one', "the account's own"]);
+for (const title of drafts3full) {
+  await click(`${rowOf(title)}?.querySelector('a')`);
+  t.ok(`a full store: OPEN on "${title}" opens that one`, await waitFor(`document.querySelector('#pl-title')?.value === ${JSON.stringify(title)}`, 10000), String(await titleNow()));
+  await wait(400);
+  await js('history.back()');
+  await waitFor(`location.pathname === '/playlists' && document.querySelector('[data-local-drafts] li')`, 10000);
+  await wait(400);
+  t.equal('...and all three are still listed and on the disk', [await onDevice(), await onDisk()], [drafts3full, ['my last draft', 'a named one', "the account's own"]]);
+}
+for (const [title, rest, disk] of [['my last draft', ['a named one', "the account's own"], [null, 'a named one', "the account's own"]], ['a named one', ["the account's own"], [null, null, "the account's own"]]]) {
+  await click(`${rowOf(title)}?.querySelector('button')`);
+  await waitFor(`[...${rowOf(title)}.querySelectorAll('button')].some((b) => b.textContent.trim() === 'YES')`, 3000);
+  await click(`[...${rowOf(title)}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'YES')`);
+  await wait(600);
+  t.equal(`a full store: DISCARD on "${title}" takes out that one, for good`, [await onDevice(), await onDisk()], [rest, disk]);
+}
+// The signed-out draft changed after its refused move (a sign-out in the same tab): no row shows the newer
+// work, so DISCARD of the older copy leaves it, and the next look lists it.
+await seedGuest(draft({ title: 'my last draft' }), labels);
+await go('/playlists');
+await waitFor(rowOf('my last draft')); await wait(600);
+await seedGuest(draft({ title: 'newer work' }), labels);
+await click(`${rowOf('my last draft')}?.querySelector('button')`);
+await waitFor(`[...${rowOf('my last draft')}.querySelectorAll('button')].some((b) => b.textContent.trim() === 'YES')`, 3000);
+await click(`[...${rowOf('my last draft')}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'YES')`);
+await wait(600);
+t.equal('a full store: DISCARD of an older copy leaves the newer work', [await onDevice(), await onDisk()], [['newer work', "the account's own"], ['newer work', null, "the account's own"]]);
+// PUBLISH (answered here, never sent) is the end of a draft too: the original did not come back as "not published".
+await click(`${rowOf('newer work')}?.querySelector('a')`);
+await waitFor(`document.querySelector('#pl-title')?.value === 'newer work'`, 10000);
+await wait(600);
+await js(`(() => { const f = window.fetch; window.__published = 0; window.fetch = (u, i) => {
+  if (String(u).includes('/api/community-playlists') && i?.method === 'POST') { window.__published++; return Promise.resolve(new Response(JSON.stringify({ id: '00000000-0000-4000-8000-0000000000fe', feedUrl: 'https://www.boostmebuddy.com/feeds/playlists/x.xml' }), { status: 201, headers: { 'Content-Type': 'application/json' } })); }
+  return f(u, i); }; return 1; })()`);
+await click(byText('PUBLISH'));
+t.ok('a full store: PUBLISH of a moved draft is answered', await waitFor(`window.__published === 1 && !document.querySelector('#pl-title')`, 15000), await js(`document.querySelector('main')?.innerText.slice(0, 400)`));
+t.equal('...and its signed-out original is gone, the account\'s own is not', await onDisk(), [null, null, "the account's own"]);
+await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: full.result.identifier });
+await go('/playlists');
+await waitFor(makeNew);
 t.ok('signed in: a press is a new playlist', (await click(makeNew)) && await waitFor(`location.pathname === '/playlists/make' && document.querySelector('#pl-title')`) && (await titleNow()) === '', String(await titleNow()));
 await js(`(() => { for (const k of Object.keys(localStorage)) if (k.startsWith('bmb:playlist_draft')) localStorage.removeItem(k); localStorage.removeItem('bmb:npub'); localStorage.removeItem('bmb:signer'); localStorage.removeItem('bmb:relays'); return 1; })()`);
 if (process.argv.includes('--make')) { console.log(`\n${t.count - t.fails}/${t.count} passed`); await exit(t.fails ? 1 : 0); }
@@ -911,6 +968,10 @@ const favs = Object.fromEntries(real.slice(6, 12).map((e, i) => [e.guid, {
   itemGuid: e.guid, feedGuid: e.podcastGuid, title: e.title, podcastTitle: e.feedTitle ?? 'Artist', medium: 'music', addedAt: 1000 + i }]));
 favs['ep-podcast-guid'] = { itemGuid: 'ep-podcast-guid', feedGuid: 'feed-podcast-guid', title: 'A Podcast Episode', medium: 'podcast', addedAt: 5000 };
 favs['undef-with-enclosure'] = { itemGuid: 'undef-with-enclosure', feedGuid: 'feed-x', title: 'Undefined Medium Episode', enclosureUrl: 'https://example.com/a.mp3', addedAt: 5002 };
+// Their host closed (lib/moved-feeds.ts): left out of Add songs, and still favorites. The third
+// moved: its file plays, only its old cover is dead, so it stays.
+favs['closed-audio'] = { itemGuid: 'closed-audio', feedGuid: 'feed-c1', title: 'Closed Audio', medium: 'music', enclosureUrl: 'https://op3.dev/e/media.rssblue.com/a.mp3', addedAt: 5003 };
+favs['closed-cover'] = { itemGuid: 'closed-cover', feedGuid: 'feed-c2', title: 'Closed Cover Only', medium: 'music', image: 'https://media.rssblue.com/a.jpg', addedAt: 5004 };
 favs['no-feed-guid'] = { itemGuid: 'no-feed-guid', title: 'Orphan Track', medium: 'music', addedAt: 5001 };
 await go('/');
 await js(`localStorage.setItem(${JSON.stringify(favKey)}, ${JSON.stringify(JSON.stringify(favs))}); 1`);
@@ -963,11 +1024,23 @@ await click(dlgBtn('FAVORITES'));
 t.ok('FAVORITES lists the six saved songs, no podcast, no orphan', await waitFor(`document.querySelectorAll('[data-add-row]').length === 6`, 10000), await body());
 const favText = await js(`document.querySelector('[role=dialog]').innerText`);
 t.ok('no podcast episode and no orphan listed', !favText.includes('A Podcast Episode') && !favText.includes('Orphan Track') && !favText.includes('Undefined Medium Episode'));
+t.ok('a saved song whose host closed is not offered', !favText.includes('Closed Audio') && !favText.includes('Closed Cover Only'));
+t.equal('...one line says how many, with a link to Favorites', await js(`(() => { const p = document.querySelector('[data-fav-left-out]'); return [p?.innerText.trim(), p?.querySelector('a')?.getAttribute('href')]; })()`), ['2 saved songs are left out: their host closed. See Favorites', '/favorites']);
+await shot('favorites-left-out-phone');
+await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false }); await wait(300);
+await shot('favorites-left-out-desktop'); await phone(); await wait(300);
+t.ok('...and they are still favorites', await js(`['closed-audio', 'closed-cover'].every((k) => k in JSON.parse(localStorage.getItem(${JSON.stringify(favKey)})))`));
 t.equal('each favorite has + ADD', await js(`document.querySelectorAll('[data-add-row] button[aria-label^="Add "]').length`), 6);
 t.equal('favorites: every control at least 24 x 24', await tooSmall('[role=dialog] button', 24, 24), []);
 for (let i = 0; i < 6; i++) await addNext();
 t.equal('the header reads 12 in sheet playlist', await js(`document.querySelector('[data-testid=add-count]').innerText`), '12 in sheet playlist');
 t.equal('six ADDED in favorites', await js(`document.querySelectorAll('[data-added]').length`), 6);
+// ✓ ADDED takes the song out again (Chad, 2026-12-19), and + ADD puts it back.
+await wait(700);
+await click(`document.querySelector('[data-added]')`);
+t.ok('a press on ✓ ADDED takes the song out', await waitFor(`document.querySelectorAll('[data-added]').length === 5 && document.querySelector('[data-testid=add-count]').innerText === '11 in sheet playlist'`, 3000));
+await addNext();
+t.equal('+ ADD puts it back', await js(`document.querySelector('[data-testid=add-count]').innerText`), '12 in sheet playlist');
 await click(dlgBtn('DONE'));
 await wait(400);
 t.ok('DONE closes the sheet', await js(`!document.querySelector('[role=dialog]')`));
@@ -1001,6 +1074,16 @@ await click(`document.querySelectorAll('[aria-label="Remove"]')[0]`); await wait
 await click(byText('+ ADD SONGS')); await waitFor(dlg());
 await click(dlgBtn('FAVORITES')); await wait(300);
 t.equal('after removing it, the sheet offers + ADD again', await js(`[document.querySelectorAll('[data-added]').length, document.querySelectorAll('[data-add-row] button[aria-label^="Add "]').length]`), [0, 1]);
+
+// Every saved song is on a closed host: "No saved songs yet" would be false. The link leaves the maker.
+await js(`localStorage.setItem(${JSON.stringify(favKey)}, ${JSON.stringify(JSON.stringify({ 'closed-audio': favs['closed-audio'] }))}); 1`);
+await go('/playlists/make');
+await waitFor(`document.querySelector('#pl-title')`); await wait(500);
+await click(byText('+ ADD SONGS')); await waitFor(dlg());
+await click(dlgBtn('FAVORITES'));
+t.ok('all left out: the line alone', await waitFor(`document.querySelector('[data-fav-left-out]')?.innerText.trim() === '1 saved song is left out: its host closed. See Favorites'`, 20000) && await js(`!/No saved songs yet|Loading your saved/.test(document.querySelector('[role=dialog]').innerText)`), await js(`document.querySelector('[role=dialog]').innerText`));
+await click(`document.querySelector('[data-fav-left-out] a')`);
+t.ok('the link goes to Favorites, and the sheet is closed', await waitFor(`location.pathname === '/favorites' && !document.querySelector('[role=dialog]')`, 20000), await js('location.href'));
 
 // An unanswered favorites read is not "no saved songs": relays that never answer.
 await js(`localStorage.removeItem(${JSON.stringify(favKey)}); localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify(['ws://127.0.0.1:1']))}); 1`);
