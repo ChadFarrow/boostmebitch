@@ -494,7 +494,7 @@ t.ok('...and shows no tile, also with an address on that key', await noTileAfter
 await js(`new Promise((done) => { const r = indexedDB.deleteDatabase('bmb-guest'); r.onsuccess = r.onerror = r.onblocked = () => done(1); })`);
 
 // ---- 3b. your own playlist (Chad, 2026-12-20) ------------------------------------
-console.log('--- 3b. your own playlist: the tile is the proof, and nothing can be paid ---');
+console.log('--- 3b. your own playlist: the box names the address, and nothing can be paid ---');
 const OWN_BOX = `[...document.querySelectorAll('[role=dialog]')].find((d) => d.querySelector('[data-own-zap]'))`;
 const key3 = async (k, code) => { for (const type of ['keyDown', 'keyUp']) await send('Input.dispatchKeyEvent', { type, key: k, code: k, windowsVirtualKeyCode: code, ...(type === 'keyDown' && k === 'Enter' ? { text: '\r' } : {}) }); };
 callbacks.length = 0;

@@ -66,9 +66,9 @@ export function MakerZap({ podcast, maker }: { podcast: Podcast; maker: FeedNpub
 
   const cur: MakerRead = read?.pubkey === maker.pubkey ? read.r : { state: 'reading' };
 
-  // The maker is the viewer. By their ACCOUNT (`own`): the tile shows, so they see that
-  // their address is read (Chad, 2026-12-20), and a press opens `<OwnZapInfo>`, which
-  // cannot pay. By the guest key THIS browser holds: no tile, as a guest key has no
+  // The maker is the viewer. By their ACCOUNT (`own`): the tile shows by the rule
+  // below, and a press opens `<OwnZapInfo>` (Chad, 2026-12-20), which names the address
+  // that was read and cannot pay. By the guest key THIS browser holds: no tile, as a guest key has no
   // profile and so no address. `undefined` is the guest key still being read, so the
   // tile waits rather than flashing on the guest's own page.
   const own = identity?.pubkey === maker.pubkey;
