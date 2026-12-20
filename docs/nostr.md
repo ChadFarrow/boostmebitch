@@ -1210,7 +1210,7 @@ already correct; cleared for consistency. `resetFollows()` is explicit because
 stale `ok: true` gates the kind:3 publish path.)
 
 
-## Nostr-only playlists (kind 30333) — a reader that trusts nothing
+## Nostr-only playlists (kind 32333) — a reader that trusts nothing
 
 `lib/nostr/playlists.ts` reads one playlist from its naddr's relay hints (`wss://` only, at most
 four, through `sanitizeRelays`: an naddr is attacker-chosen), `DEFAULT_RELAYS`, and the maker's

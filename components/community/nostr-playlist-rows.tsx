@@ -1,6 +1,6 @@
 'use client';
 
-// The Nostr-only playlists on /playlists (kind 30333), read straight from the
+// The Nostr-only playlists on /playlists (kind 32333), read straight from the
 // relays: there is no database (spec docs/superpowers/specs/2026-12-14-nostr-only-playlists-design.md,
 // "How /playlists and search find them"). Four rows, each address shown once, in
 // this order: Featured, Yours, People you follow, Everyone.

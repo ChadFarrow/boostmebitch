@@ -67,7 +67,7 @@ export function ClipSheet({
   const [start, setStart] = useState(initial.start);
   const [end, setEnd] = useState(initial.end);
   const [title, setTitle] = useState('');
-  // A guest's credit: typed, optional, shown on the clip as not verified (makerCredit).
+  // A guest's credit: typed, optional, shown on the clip with no link (makerCredit).
   const [guestName, setGuestName] = useState('');
   // A Nostr maker's "hide my name" (Chad, 2026-12-17: "Yes hide my name"): the clip shows no
   // name, no profile and no owner key to others (publicClip); the owner can switch it back on
@@ -277,7 +277,7 @@ export function ClipSheet({
                     enterKeyHint="done"
                     data-clip-name
                   />
-                  <span className="text-xs text-muted">Shows as “Clipped by …”, not verified.</span>
+                  <span className="text-xs text-muted">Shows as “Clipped by …”.</span>
                 </label>
               )}
 
