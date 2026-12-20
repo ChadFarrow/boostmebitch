@@ -29,17 +29,19 @@
 //      the dialog says "⚡ NO WALLET — CONNECT ONE" and Send stays off. That
 //      button opens the wallet modal, its WebLN row picks the extension, and
 //      Send arms. Nothing is asked for an invoice. The button is at least 24x24
-//      (WCAG 2.5.8) and the page does not overflow at 390 px. E2E_SHOTS=<dir>
-//      also saves the dialog at phone and desktop width, dark and light.
+//      (WCAG 2.5.8) and the page does not overflow at 390 px.
 //   5. The signer DENIES the zap request: nothing is asked for an invoice,
 //      nothing reaches the wallet, the dialog says so once in the quiet colour
 //      ("Not sent: your signer did not sign the zap request …"), not as a red
 //      failure, and Send arms again. One press asks the signer once.
 //   6. The signer NEVER answers: Send reads "asking your signer…", Escape
 //      closes the dialog, and the signature that arrives AFTER the close pays
-//      nothing — no invoice request, no invoice to the wallet. Before
-//      2026-12-20 a close left the zap running, so a late approval paid a zap
-//      whose dialog was gone.
+//      nothing — no invoice request, no invoice to the wallet. 6b closes with
+//      the × instead, which was live before too: before 2026-12-20 it left the
+//      zap running, so a late approval paid a zap whose dialog was gone.
+//
+// E2E_SHOTS=<dir> also saves the dialog of 4, 5 and 6 at phone and desktop
+// width, dark and light.
 //
 // NO SATS MOVE AND NOTHING REACHES A PUBLIC RELAY OR LNURL SERVER:
 //   - every relay socket the page opens is redirected to a LOCAL relay, which
@@ -279,22 +281,7 @@ console.log('--- 4. no wallet picked: Send stays off, and the dialog leads to th
   t.ok('the NO WALLET button is at least 24x24 (WCAG 2.5.8)', box.w >= 24 && box.h >= 24, JSON.stringify(box));
   const fit = JSON.parse(await js(`JSON.stringify({ scroll: document.documentElement.scrollWidth, client: document.documentElement.clientWidth })`));
   t.ok('the page does not overflow at 390 px', fit.scroll <= fit.client, JSON.stringify(fit));
-  if (process.env.E2E_SHOTS) {
-    const dir = process.env.E2E_SHOTS;
-    mkdirSync(dir, { recursive: true });
-    for (const theme of ['dark', 'light']) {
-      await js(`(() => { if (${JSON.stringify(theme)} === 'light') document.documentElement.setAttribute('data-theme', 'light'); else document.documentElement.removeAttribute('data-theme'); return 1; })()`);
-      for (const [name, width, height, mobile] of [['phone', 390, 844, true], ['desktop', 1280, 800, false]]) {
-        await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: mobile ? 3 : 1, mobile });
-        await wait(500);
-        const { data } = (await send('Page.captureScreenshot', { format: 'png' })).result;
-        writeFileSync(`${dir}/zap-no-wallet-${name}${theme === 'light' ? '-light' : ''}.png`, Buffer.from(data, 'base64'));
-      }
-    }
-    await js(`(() => { document.documentElement.removeAttribute('data-theme'); return 1; })()`);
-    await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
-    await wait(300);
-  }
+  await shots('zap-no-wallet');
   await js(`${noWallet}.click()`);
   const TOP = `[...document.querySelectorAll('[role=dialog]')].at(-1)`;
   t.ok('the button opens the wallet modal over the dialog', await waitFor(`document.querySelectorAll('[role=dialog]').length === 2`, 8000));
@@ -310,6 +297,27 @@ console.log('--- 4. no wallet picked: Send stays off, and the dialog leads to th
     `opacity ${await js(`getComputedStyle(${sendBtn}).opacity`)}`);
   t.equal('nothing asked for an invoice', callbacks.length - before, 0);
   await js(`localStorage.removeItem('e2e:unpicked'); 1`);
+}
+
+/** E2E_SHOTS=<dir>: the page as it stands, at phone and desktop width, dark and light. */
+async function shots(name) {
+  const dir = process.env.E2E_SHOTS;
+  if (!dir) return;
+  mkdirSync(dir, { recursive: true });
+  for (const theme of ['dark', 'light']) {
+    await js(`(() => { if (${JSON.stringify(theme)} === 'light') document.documentElement.setAttribute('data-theme', 'light'); else document.documentElement.removeAttribute('data-theme'); return 1; })()`);
+    for (const [size, width, height, mobile] of [['phone', 390, 844, true], ['desktop', 1280, 800, false]]) {
+      await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: mobile ? 3 : 1, mobile });
+      await wait(500);
+      const fit = JSON.parse(await js(`JSON.stringify({ scroll: document.documentElement.scrollWidth, client: document.documentElement.clientWidth })`));
+      t.ok(`${name} at ${size} width, ${theme}: no sideways scroll`, fit.scroll <= fit.client, JSON.stringify(fit));
+      const { data } = (await send('Page.captureScreenshot', { format: 'png' })).result;
+      writeFileSync(`${dir}/${name}-${size}${theme === 'light' ? '-light' : ''}.png`, Buffer.from(data, 'base64'));
+    }
+  }
+  await js(`(() => { document.documentElement.removeAttribute('data-theme'); return 1; })()`);
+  await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+  await wait(300);
 }
 
 const openZap = async () => {
@@ -335,6 +343,7 @@ console.log('--- 5. the signer DENIES the zap request ---');
   t.ok('...that the signer did not sign, in its words, and that nothing was paid',
     /did not sign the zap request/.test(said) && /User rejected/.test(said) && /nothing was paid/.test(said), said);
   t.ok('...in the quiet colour, with no red failure line', !(await js(`!!${zapDialog}?.querySelector('.text-red-400')`)));
+  await shots('zap-denied');
   t.equal('nothing asked for an invoice', callbacks.length - before, 0);
   t.equal('nothing reached the wallet', await js('window.__invoices'), []);
   t.equal('one press asked the signer once', zapSignCalls.length, 1);
@@ -353,6 +362,7 @@ console.log('--- 6. the signer NEVER answers: the dialog closes, a late signatur
   const asking = `[...(${zapDialog}?.querySelectorAll('button') ?? [])].find((b) => b.textContent.trim() === 'asking your signer…')`;
   t.ok('Send reads "asking your signer…"', await waitFor(asking, 8000), await js(`${zapDialog}?.innerText`));
   t.equal('the signer was asked', zapSignCalls.length, 1);
+  await shots('zap-asking');
   await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
   await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
   t.ok('Escape closes the dialog while the signer is asked', await waitFor(`!${zapDialog}`, 5000));
