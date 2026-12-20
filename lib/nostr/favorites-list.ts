@@ -135,6 +135,24 @@ export const PRIVATE_FAVORITES_ENABLED = true;
  */
 export const PRIVATE_PLAINTEXT_MAX = 60_000;
 
+/**
+ * The private plaintext past which the EVENT outgrows 65,536 bytes — and the
+ * ceiling for a remote (NIP-46) signer.
+ *
+ * NIP-44 pads a plaintext of 40,961 bytes up to 49,152, and that ciphertext
+ * base64-encodes to 65,628 characters. So past this line the kind:10333 event
+ * is larger than strfry's default `maxEventSize` (65,536), and a relay with that
+ * limit refuses it: the spec's warning line (PC20-Nostr, "Private lists").
+ *
+ * The same arithmetic makes it a HARD limit for a bunker. NIP-46 sends
+ * `sign_event` with the whole template inside one NIP-44 request, capped at
+ * 65,535 bytes (`NIP46_MAX_REQUEST_BYTES`), so a `content` of 65,628 characters
+ * cannot be sent for signing at all. At 40,960 the template's `content` is
+ * 54,704 characters and fits. A bunker's own relay may refuse a large request
+ * event earlier than that; that case is caught where the publish throws.
+ */
+export const PRIVATE_PLAINTEXT_WARN = 40_960;
+
 export const SHOW_KIND = 'podcast:guid';
 export const ITEM_KIND = 'podcast:item:guid';
 export const PUBLISHER_KIND = 'podcast:publisher:guid';
@@ -2011,6 +2029,12 @@ export type PublishReason =
   // Clave and an extension all show "sign kind 10333", never "remove 79 of 81".
   // Issue #600. See `massRemoval`.
   | 'mass-removal'
+  // The list on the relays has no private half, and this device still holds
+  // private favorites it agreed with the relays on — gone from the list, not
+  // moved. Adopting that would delete them from this device too, so it is held
+  // until the user answers: restore them, or remove them here. See
+  // `missingPrivateEntries`.
+  | 'private-missing'
   // Not a plan outcome — the hydrator's. The read found NO list and this device
   // holds favorites, so publishing would CREATE one. A page load or a sign-in
   // never does that on its own: it asks. Issue #600, and see `runHydrate`.
@@ -2110,6 +2134,64 @@ export function massRemoval(count: RemovalCount, confirmed?: number): boolean {
   if (count.removed < MASS_REMOVAL_MIN) return false;
   if (count.removed * 2 <= count.total) return false;
   return !(confirmed !== undefined && count.removed <= confirmed);
+}
+
+/**
+ * How many private favorites this device holds that the list we read has LOST:
+ * the private half came back empty, the baseline says this device agreed with
+ * the relays on them in that half, and neither half of the read names them.
+ *
+ * 0 unless the read's private half is READABLE and holds no entry — `content`
+ * is the empty string, or opens onto a list with nothing in it. An unreadable
+ * half is not evidence of anything (it is carried and refused elsewhere).
+ *
+ * WHY THIS IS ASKED, NOT ADOPTED. The merge reads "in the baseline, absent from
+ * the read" as "another app removed it", and drops it from this device as well.
+ * That is right for one entry, and it is how a writer that did not carry
+ * `content` deletes a whole private list twice: once on the relays, and once
+ * more on the device that still had a copy. The device copy is then the only
+ * one left, and a page load that also holds one new, unpublished favorite paints
+ * the merge over it — the empty-merge guards see that one entry and stand down.
+ * A deliberate delete-all in another app writes the same bytes, so this cannot
+ * choose; it asks.
+ *
+ * An entry the read names in EITHER half is not counted: a list another device
+ * moved to public still has it, and a move is not a loss.
+ */
+export function missingPrivateEntries(input: {
+  readTags: string[][];
+  readPrivateTags: string[][];
+  privateUnreadable: boolean;
+  previousBaseline: FavoritesBaseline | null | undefined;
+  held: LocalList;
+}): number {
+  if (input.privateUnreadable) return 0;
+  if (input.readPrivateTags.some((t) => t[0] === 'i')) return 0;
+  const feeds = new Set(input.previousBaseline?.privateFeeds ?? []);
+  const items = new Set(input.previousBaseline?.privateItems ?? []);
+  if (feeds.size === 0 && items.size === 0) return 0;
+
+  const named = new Set<string>();
+  for (const t of [...input.readTags, ...input.readPrivateTags]) {
+    const id = entryIdentifier(t);
+    if (id) named.add(id);
+  }
+
+  let missing = 0;
+  for (const g of input.held.groups) {
+    const feed = showId(g.feedGuid);
+    // A placement group is not a favorite: it names its items' parent only.
+    if (g.favorited !== false && feeds.has(feed) && !named.has(feed)) missing += 1;
+    for (const guid of g.itemGuids) {
+      const item = itemId(guid);
+      if (claimedItem(items, item, g.feedGuid) && !named.has(item)) missing += 1;
+    }
+  }
+  for (const e of input.held.loose) {
+    const id = e.tag[1];
+    if (id && items.has(id) && !named.has(id)) missing += 1;
+  }
+  return missing;
 }
 
 /**
@@ -2282,9 +2364,16 @@ export interface FavoritesPlanInput {
   sawList: boolean;
   /**
    * The removal the user approved in the "This removes N of your M favorites"
-   * prompt. See {@link massRemoval}.
+   * prompt. See {@link massRemoval}. Also the count approved in the "missing
+   * from your list on Nostr" prompt — see {@link missingPrivateEntries}.
    */
   removalConfirmed?: number;
+  /**
+   * The largest private plaintext this signer can publish, in UTF-8 bytes.
+   * Omitted: {@link PRIVATE_PLAINTEXT_MAX}. A remote (NIP-46) signer passes
+   * {@link PRIVATE_PLAINTEXT_WARN} — see that constant for why.
+   */
+  privateMax?: number;
 }
 
 export interface FavoritesPlan {
@@ -2634,6 +2723,29 @@ export function planFavoritesPublish(input: FavoritesPlanInput): FavoritesPlan {
   const wantsPrivateWrite = mode === 'private' || !!input.withdraw;
   if (privateUnreadable && wantsPrivateWrite) return plan(false, 'private-unreadable');
 
+  // A PRIVATE HALF THAT CAME BACK EMPTY, WHILE THIS DEVICE STILL HOLDS WHAT IT
+  // AGREED WAS IN IT, IS A QUESTION — see `missingPrivateEntries`.
+  //
+  // Asked BEFORE 'unchanged', and the order is the point: the merge has already
+  // dropped those entries as "removed by another app", so the plan matches the
+  // read and would report 'unchanged' — whose baseline no longer claims them,
+  // and whose paint takes them off this device. A withdrawal is excluded: it
+  // removes this device's entries on purpose. The count travels in `removal`,
+  // and an answer for at least that many lets the cycle through.
+  if (input.exists && !input.withdraw) {
+    const missing = missingPrivateEntries({
+      readTags: input.readTags,
+      readPrivateTags,
+      privateUnreadable,
+      previousBaseline: input.previousBaseline,
+      held: input.held ?? EMPTY_LOCAL,
+    });
+    const answered = input.removalConfirmed !== undefined && missing <= input.removalConfirmed;
+    if (missing >= MASS_REMOVAL_MIN && !answered) {
+      return { ...plan(false, 'private-missing'), removal: { removed: missing, total: missing } };
+    }
+  }
+
   // ONLY NOW may we say "nothing changed", and the order is the whole point.
   //
   // `privateSame` is TRUE when the private half is unreadable — it has to be,
@@ -2769,11 +2881,13 @@ export function planFavoritesPublish(input: FavoritesPlanInput): FavoritesPlan {
 
   // A private list too big for the oldest NIP-44 in the wild reads back as
   // EMPTY on whatever app hits the cliff, not as an error. Refusing here costs
-  // one favorite; publishing costs the whole list on that device.
+  // one favorite; publishing costs the whole list on that device. A remote
+  // signer's ceiling is lower (`privateMax`): past it the signing request
+  // cannot be sent, so refusing here also spares an encrypt prompt.
   if (
     encryptPrivate &&
     privateTags &&
-    plaintextBytes(encodePrivateFavorites(privateTags)) > PRIVATE_PLAINTEXT_MAX
+    plaintextBytes(encodePrivateFavorites(privateTags)) > (input.privateMax ?? PRIVATE_PLAINTEXT_MAX)
   ) {
     return plan(false, 'private-too-large');
   }

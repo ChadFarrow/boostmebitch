@@ -27,7 +27,9 @@
 import { storage } from '@/lib/storage';
 import { AmberSigner } from './amber';
 import { LocalSigner } from './local-signer';
-import { closeBunkerSigner, sendBunkerLogout, subscribeBunkerRestore, type BunkerAdapter } from './bunker';
+import {
+  BUNKER_CALL_TIMEOUT_MS, closeBunkerSigner, sendBunkerLogout, subscribeBunkerRestore, type BunkerAdapter,
+} from './bunker';
 
 let amberInstance: AmberSigner | null = null;
 let bunkerInstance: BunkerAdapter | null = null;
@@ -646,11 +648,11 @@ const NIP44_DECRYPT_TIMEOUT_MS = 10_000;
  * every signer that answers at all; ten seconds is generous for the ones that
  * are merely slow and finite for the ones that are gone.
  */
-export function withDecryptTimeout<T>(p: Promise<T>, what: string): Promise<T> {
+export function withDecryptTimeout<T>(p: Promise<T>, what: string, ms: number = NIP44_DECRYPT_TIMEOUT_MS): Promise<T> {
   return Promise.race([
     p,
     new Promise<never>((_, reject) =>
-      setTimeout(() => reject(new Error(`${what} timed out`)), NIP44_DECRYPT_TIMEOUT_MS),
+      setTimeout(() => reject(new Error(`${what} timed out`)), ms),
     ),
   ]);
 }
@@ -715,10 +717,60 @@ export function decryptWithTimeout(
   pubkey: string,
   ciphertext: string,
   purpose: DecryptPurpose,
+  opts: DecryptWaitOptions = {},
 ): Promise<string> {
   if (purpose === 'unattended' && isAmberActive()) {
     return Promise.reject(new UnattendedDecryptRefused());
   }
-  return withDecryptTimeout(requireNip44().decrypt(pubkey, ciphertext), 'nip44 decrypt');
+  return withDecryptTimeout(requireNip44().decrypt(pubkey, ciphertext), 'nip44 decrypt', decryptWaitMs(opts));
+}
+
+/**
+ * NIP-04 decrypt with the same timeout and the same unattended-Amber refusal as
+ * {@link decryptWithTimeout}.
+ *
+ * The mute list's NIP-04 half called `getNip04().decrypt` bare, so the refusal
+ * above never saw it: with Amber and `list_unlock` set, a page load sent
+ * `nip04_decrypt` out of the page uninvited — the request the comment in
+ * `hydrateMutes` measured returning the user to the launcher, with the prompt
+ * straight back on the next load — while a NIP-44 half of the same list was
+ * refused. One rule for both ciphers.
+ */
+export function nip04DecryptWithTimeout(
+  pubkey: string,
+  ciphertext: string,
+  purpose: DecryptPurpose,
+  opts: DecryptWaitOptions = {},
+): Promise<string> {
+  if (purpose === 'unattended' && isAmberActive()) {
+    return Promise.reject(new UnattendedDecryptRefused());
+  }
+  const api = getNip04();
+  if (!api) return Promise.reject(new Error('This signer does not support NIP-04.'));
+  return withDecryptTimeout(api.decrypt(pubkey, ciphertext), 'nip04 decrypt', decryptWaitMs(opts));
+}
+
+export interface DecryptWaitOptions {
+  /**
+   * On a NIP-46 bunker, wait as long as the bunker's own call does
+   * (`BUNKER_CALL_TIMEOUT_MS`, 30 s) rather than the 10 s every other signer
+   * gets. Opt-in per caller; the favorites half is the one that asks today.
+   *
+   * WHY. A phone signer set to approve each request (Clave without "always
+   * allow") HOLDS the decrypt until its user taps, and answers on the same
+   * request id afterwards. The 10 s race rejected first, so a person who
+   * approved at second 12 read "⚠ Your signer couldn't open the private half"
+   * over a list that had just opened — and the late answer was dropped. The
+   * bunker adapter has no approval loop for a decrypt (lib/nostr/bunker.ts, the
+   * block above `adaptToWindowNostr`'s cipher methods), so a longer outer cap
+   * re-issues nothing: it only stops cutting short the one request in flight.
+   * Every other signer keeps 10 s: a decrypt is local work there.
+   */
+  bunkerApproval?: boolean;
+}
+
+/** The outer cap for one decrypt — see {@link DecryptWaitOptions}. */
+export function decryptWaitMs(opts: DecryptWaitOptions = {}): number {
+  return opts.bunkerApproval && bunkerInstance ? BUNKER_CALL_TIMEOUT_MS : NIP44_DECRYPT_TIMEOUT_MS;
 }
 

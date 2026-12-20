@@ -102,11 +102,15 @@ export async function hydrateMutes(
   // so it is reported as withheld, never as "couldn't open", and the half is
   // opened when the signer comes back — see `openWhenSignerReturns`.
   let signerAbsent = false;
+  // Set when the decrypt was refused before it was sent (an unattended one on
+  // Amber with `list_unlock` set). Nothing was asked, so it is withheld too.
+  let withheld = false;
   const muteEvent = await fetchMutedPubkeys(identity.pubkey, relays, {
     decryptPrivate,
     purpose,
     alreadyOpened: (content) => storage.muted.get(identity.npub).knownPrivateContent === content,
     onSignerAbsent: () => { signerAbsent = true; },
+    onWithheld: () => { withheld = true; },
   });
 
   if (!signedIn()) return;
@@ -199,7 +203,7 @@ export async function hydrateMutes(
     // REPORT ON THE RESOLVED STATE, not on the raw read. `adopted` is what the
     // app is actually working from, and it is the only one of the two that knows
     // the blob was reopened.
-    reportPrivateHalf(adopted, decryptPrivate && !signerAbsent);
+    reportPrivateHalf(adopted, decryptPrivate && !signerAbsent && !withheld);
   } else {
     // Local is ahead. Keep our pubkeys + non-`p` tags, but adopt the relay's
     // non-`p` tags too so cross-client hashtag mutes survive.
@@ -228,7 +232,7 @@ export async function hydrateMutes(
     };
     storage.muted.set(identity.npub, merged);
     setMutes(merged);
-    reportPrivateHalf(merged, decryptPrivate && !signerAbsent);
+    reportPrivateHalf(merged, decryptPrivate && !signerAbsent && !withheld);
     schedulePublishMuteList(
       owner,
       () => storage.muted.get(identity.npub),

@@ -1,0 +1,322 @@
+// End-to-end for the PRIVATE half of the favorites list, against nothing but
+// this machine: what this device does when that half comes back empty, how many
+// prompts one "unlock" press costs, the size warning, and a remote signer that
+// holds a decrypt until its user taps.
+//
+// Usage:
+//   npm run e2e:server -- dev -p 4012 -H 127.0.0.1     # in another terminal
+//   APP_URL=http://127.0.0.1:4012 npm run e2e:favprivate
+//   APP_URL=… npm run e2e:favprivate -- --only=1,4      # some sections only
+//
+// A throwaway key in this process signs for the page — over a CDP binding, so
+// `window.nostr` behaves like an extension, and in section 4 as a NIP-46 bunker
+// on the same local relay. The relay is scripts/local-relay.mjs on 127.0.0.1.
+// NOTHING REACHES A PUBLIC RELAY; Chrome resolves no host but loopback.
+//
+// What it pins:
+//   1. A list whose private half came back EMPTY, while this device still holds
+//      the private favorites it last agreed were in it, is a QUESTION — nothing
+//      is painted over this device's copy and nothing is published. "restore
+//      them" puts them back into the encrypted half; "remove them here" takes
+//      them off this device, and publishes nothing.
+//   2. One "unlock" press whose decrypt fails sends ONE decrypt request, not
+//      two (the publish after it re-read the list and asked again).
+//   3. A private half past 40,960 bytes says so in "Who can see them".
+//   4. A bunker that answers a decrypt 15 s late (its user tapped approve)
+//      still opens the half, of the favorites AND of the mute list: the cap
+//      was 10 s, and the notice said the signer "couldn't open" a list the user
+//      had just approved. One decrypt per list, no second prompt.
+// Not run against main here. The planner half of 1 is pinned in
+// `check:favsync`, where it fails against main's planner.
+
+import { createRelay } from './local-relay.mjs';
+import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { localAppUrl } from './local-target.mjs';
+import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44 } from 'nostr-tools';
+
+const APP = localAppUrl('http://localhost:3000');
+const ONLY = (process.argv.find((a) => a.startsWith('--only=')) ?? '').slice(7).split(',').filter(Boolean);
+const runs = (n) => ONLY.length === 0 || ONLY.includes(String(n));
+
+await requireApp(APP, `Nothing is serving ${APP}. Start it with \`npm run e2e:server -- dev -p 4012 -H 127.0.0.1\`.`);
+
+const { page } = await launchChrome({
+  name: 'favprivate',
+  args: ['--disable-gpu', `--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost, EXCLUDE ${new URL(APP).hostname}`],
+});
+const sk = generateSecretKey();
+const pk = getPublicKey(sk);
+const npub = nip19.npubEncode(pk);
+const convo = nip44.v2.utils.getConversationKey(sk, pk);
+const hex = (bytes) => [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
+
+const LIST_ALT = 'PC 2.0 Favorites';
+const uuid = (n) => `6d1c0f2a-3b4c-5d6e-8f70-${String(n).padStart(12, '0')}`;
+const FEEDS = [1, 2, 3, 4, 5].map(uuid);
+
+const published = [];
+const relay = createRelay({ port: 0, log: null, onEvent: (e) => { if (e.kind === 10333) published.push(e); } });
+const PORT = await relay.ready;
+const { events } = relay;
+const latest = () => [...events.values()].filter((e) => e.kind === 10333 && e.pubkey === pk)
+  .sort((a, b) => b.created_at - a.created_at)[0] ?? null;
+
+/** Replace the list on the relay, as another writer would. */
+function seed({ tags = [['alt', LIST_ALT]], privateTags = null, createdAt }) {
+  for (const [id, e] of events) if (e.kind === 10333) events.delete(id);
+  const content = privateTags ? nip44.v2.encrypt(JSON.stringify(privateTags), convo) : '';
+  const ev = finalizeEvent({ kind: 10333, created_at: createdAt, tags, content }, sk);
+  events.set(ev.id, ev);
+  return ev;
+}
+const privateList = (ids) => [['alt', LIST_ALT], ...ids.map((f) => ['i', `podcast:guid:${f}`])];
+const privateTagsOf = (ev) => (ev?.content ? JSON.parse(nip44.v2.decrypt(ev.content, convo)) : []);
+const now = () => Math.floor(Date.now() / 1000);
+
+const { send } = page;
+const js = page.jsOrThrow;
+await send('Page.enable'); await send('Runtime.enable');
+const pageLog = [];
+page.on((m) => {
+  if (m.method !== 'Runtime.consoleAPICalled') return;
+  pageLog.push((m.params.args || []).map((a) => (typeof a.value === 'string' ? a.value : a.description ?? '')).join(' '));
+});
+
+// The extension stand-in. `decryptFails` makes every decrypt throw, as a
+// signer that refused or lost its background would.
+const calls = [];
+let decryptFails = false;
+await send('Runtime.addBinding', { name: 'bmbSigner' });
+page.on(async (m) => {
+  if (m.method !== 'Runtime.bindingCalled' || m.params.name !== 'bmbSigner') return;
+  const { rid, fn, args } = JSON.parse(m.params.payload);
+  calls.push(fn);
+  let out, err = null;
+  try {
+    if (fn === 'getPublicKey') out = pk;
+    else if (fn === 'signEvent') out = finalizeEvent(args[0], sk);
+    else if (fn === 'nip44.encrypt') out = nip44.v2.encrypt(args[1], convo);
+    else if (fn === 'nip44.decrypt') {
+      if (decryptFails) throw new Error('user rejected');
+      out = nip44.v2.decrypt(args[1], convo);
+    } else err = `no such method ${fn}`;
+  } catch (e) { err = String(e?.message ?? e); }
+  // A navigation can land between the request and this answer; the new page
+  // has no such request, so the answer is dropped, as a real signer's would be.
+  try { await js(`window.__bmbResolve(${JSON.stringify(rid)}, ${JSON.stringify({ out, err })})`); } catch { /* page gone */ }
+});
+await send('Page.addScriptToEvaluateOnNewDocument', { source: `
+  (() => {
+    if (localStorage.getItem('e2e:no-ext') === '1') return;
+    const waiting = new Map(); let n = 0;
+    window.__bmbResolve = (rid, r) => { const p = waiting.get(rid); if (!p) return; waiting.delete(rid); r.err ? p.reject(new Error(r.err)) : p.resolve(r.out); };
+    const call = (fn, ...args) => new Promise((resolve, reject) => {
+      const rid = 'r' + (++n); waiting.set(rid, { resolve, reject });
+      window.bmbSigner(JSON.stringify({ rid, fn, args }));
+    });
+    window.nostr = {
+      getPublicKey: () => call('getPublicKey'),
+      signEvent: (e) => call('signEvent', e),
+      nip44: { encrypt: (p, t) => call('nip44.encrypt', p, t), decrypt: (p, c) => call('nip44.decrypt', p, c) },
+    };
+  })();
+` });
+
+const t = checker();
+const check = (l, a, b) => t.equal(l, a, b);
+
+const bootstrap = (extra = '') => `(() => { localStorage.clear();
+  localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify([`ws://127.0.0.1:${PORT}`]))});
+  localStorage.setItem('bmb:npub', ${JSON.stringify(npub)});
+  localStorage.setItem('bmb:signer', 'nip07');
+  ${extra}
+  return 1; })()`;
+
+/** The favorites notice on the home page, or null. */
+const notice = () => js(`(() => {
+  const el = [...document.querySelectorAll('main [role="status"]')].find((e) => /favorit|private/i.test(e.textContent || ''));
+  return el ? el.textContent.replace(/\\s+/g, ' ').trim() : null;
+})()`);
+const press = (label) => js(`(() => {
+  const el = [...document.querySelectorAll('main [role="status"]')].find((e) => /favorit|private/i.test(e.textContent || ''));
+  const b = el && [...el.querySelectorAll('button')].find((x) => (x.textContent || '').trim() === ${JSON.stringify(label)});
+  if (b) b.click();
+  return !!b;
+})()`);
+const cachedFeeds = () => js(`Object.keys(JSON.parse(localStorage.getItem('bmb:favorites:' + ${JSON.stringify(npub)}) || '{}')).length`);
+const privateClaims = () => js(`(JSON.parse(localStorage.getItem('bmb:favbaseline:' + ${JSON.stringify(npub)}) || '{}').privateFeeds || []).length`);
+async function until(expr, ms) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) { if (await js(expr)) return true; await wait(250); }
+  return false;
+}
+async function untilAsync(fn, ms) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) { if (await fn()) return true; await wait(250); }
+  return false;
+}
+
+console.log(`\n  throwaway npub ${npub.slice(0, 20)}…  relay ws://127.0.0.1:${PORT}\n`);
+
+// ---------------------------------------------------------------------------
+if (runs(1)) {
+  console.log('--- 1. An emptied private half is a question, not a deletion ---');
+  // This device opens a private list of five and agrees with the relay on it.
+  const T0 = now() - 3600;
+  seed({ tags: [['alt', LIST_ALT], ['visibility', 'private']], privateTags: privateList(FEEDS), createdAt: T0 });
+  await send('Page.navigate', { url: APP }); await wait(1500);
+  await js(bootstrap());
+  await send('Page.navigate', { url: APP });
+  check('the device opened the list and claims the five, privately',
+    await untilAsync(async () => (await privateClaims()) === 5, 20000), true);
+  check('...and holds them', await cachedFeeds(), 5);
+
+  // Another writer rewrites the list WITHOUT carrying `content`.
+  seed({ tags: [['alt', LIST_ALT]], createdAt: T0 + 60 });
+  const before = published.length;
+  await send('Page.navigate', { url: APP });
+  const asked = await untilAsync(async () => /no longer in your list on Nostr/.test((await notice()) ?? ''), 20000);
+  check('the question is on screen', asked, true);
+  console.log(`        notice: ${await notice()}`);
+  check('...naming five', /\b5 private favorites/.test((await notice()) ?? ''), true);
+  check('this device still holds all five', await cachedFeeds(), 5);
+  await wait(4000); // longer than the publish debounce
+  check('nothing was published over the question', published.length, before);
+
+  // "restore them": back into the encrypted half.
+  check('"restore them" is offered first', await press('restore them'), true);
+  const restored = await untilAsync(async () => latest()?.content !== '' && latest()?.pubkey === pk, 20000);
+  check('the list on the relay has an encrypted half again', restored, true);
+  const back = privateTagsOf(latest()).filter((x) => x[0] === 'i').map((x) => x[1]).sort();
+  check('...holding the five', back, FEEDS.map((f) => `podcast:guid:${f}`).sort());
+  check('...and no plaintext entry', latest().tags.filter((x) => x[0] === 'i').length, 0);
+  check('the question is gone', await untilAsync(async () => (await notice()) === null, 10000), true);
+
+  // Emptied again; this time the user lets them go.
+  seed({ tags: [['alt', LIST_ALT]], createdAt: now() + 1 });
+  const before2 = published.length;
+  await send('Page.navigate', { url: APP });
+  check('asked again', await untilAsync(async () => /no longer in your list/.test((await notice()) ?? ''), 20000), true);
+  check('"remove them here" is offered', await press('remove them here'), true);
+  check('...and this device lets them go', await untilAsync(async () => (await cachedFeeds()) === 0, 15000), true);
+  check('...with no question left', await untilAsync(async () => (await notice()) === null, 10000), true);
+  check('...and no longer claims them', await privateClaims(), 0);
+  await wait(4000);
+  check('...and nothing was published for it', published.length, before2);
+}
+
+// ---------------------------------------------------------------------------
+if (runs(2)) {
+  console.log('\n--- 2. One unlock press whose decrypt fails asks the signer once ---');
+  const T1 = now() - 1800;
+  seed({ tags: [['alt', LIST_ALT], ['visibility', 'private']], privateTags: privateList(FEEDS.slice(0, 3)), createdAt: T1 });
+  await send('Page.navigate', { url: APP }); await wait(1500);
+  await js(bootstrap(`localStorage.setItem('bmb:fav_privacy:' + ${JSON.stringify(npub)}, 'private');`));
+  decryptFails = true;
+  await send('Page.navigate', { url: APP });
+  const shut = await untilAsync(async () => /couldn.t open the private half/.test((await notice()) ?? ''), 20000);
+  check('the failed load says so', shut, true);
+  calls.length = 0;
+  check('unlock is offered', await press('unlock'), true);
+  await wait(8000);
+  check('ONE decrypt request for one press', calls.filter((c) => c === 'nip44.decrypt').length, 1);
+  check('...and the notice is still up, nothing pretended', /couldn.t open/.test((await notice()) ?? ''), true);
+  decryptFails = false;
+}
+
+// ---------------------------------------------------------------------------
+if (runs(3)) {
+  console.log('\n--- 3. A private half past 40,960 bytes says so ---');
+  // Long item guids under one feed: about 45 KB of plaintext.
+  const items = [];
+  const longGuid = (i) => `https://example.invalid/episodes/${'x'.repeat(200)}-${i}`;
+  for (let i = 0; i < 145; i += 1) items.push(['i', `podcast:guid:${FEEDS[0]}`, `podcast:item:guid:${longGuid(i)}`]);
+  const tags = [['alt', LIST_ALT], ...items];
+  const bytes = new TextEncoder().encode(JSON.stringify(tags)).length;
+  check('the fixture is past the line', bytes > 40_960 && bytes < 60_000, true);
+  seed({ tags: [['alt', LIST_ALT], ['visibility', 'private']], privateTags: tags, createdAt: now() - 900 });
+  await send('Page.navigate', { url: APP }); await wait(1500);
+  await js(bootstrap());
+  await send('Page.navigate', { url: `${APP}/favorites` });
+  await until(`!!document.querySelector('[data-fav-settings-open]')`, 20000);
+  await wait(4000); // the hydrate measures the half it opened
+  await js(`document.querySelector('[data-fav-settings-open]').click()`);
+  const shown = await until(`!!document.querySelector('[data-private-size-warning]')`, 10000);
+  check('the warning is in "Who can see them"', shown, true);
+  const text = await js(`document.querySelector('[data-private-size-warning]')?.textContent ?? ''`);
+  console.log(`        warning: ${text.replace(/\s+/g, ' ').trim()}`);
+  check('...with the size', text.includes(`${Math.ceil(bytes / 1024)} KB`), true);
+}
+
+// ---------------------------------------------------------------------------
+if (runs(4)) {
+  console.log('\n--- 4. A bunker that answers a decrypt 15 s late still opens the half ---');
+  // A minimal NIP-46 signer on the same relay (the shape scripts/e2e-mutes.mjs
+  // uses). It holds every nip44_decrypt for HOLD_MS: a phone signer waiting for
+  // its user to tap approve.
+  const HOLD_MS = 15_000;
+  const bunkerSk = generateSecretKey();
+  const bunkerPk = getPublicKey(bunkerSk);
+  const clientSk = generateSecretKey();
+  const rpcKey = nip44.v2.utils.getConversationKey(bunkerSk, getPublicKey(clientSk));
+  const seen = [];
+  const relayWs = new WebSocket(`ws://127.0.0.1:${PORT}`);
+  await new Promise((r) => relayWs.addEventListener('open', r));
+  relayWs.send(JSON.stringify(['REQ', 'bunker', { kinds: [24133], '#p': [bunkerPk] }]));
+  relayWs.addEventListener('message', (m) => {
+    const msg = JSON.parse(m.data);
+    if (msg[0] !== 'EVENT' || msg[1] !== 'bunker') return;
+    let req;
+    try { req = JSON.parse(nip44.v2.decrypt(msg[2].content, rpcKey)); } catch { return; }
+    seen.push(req.method);
+    let reply;
+    if (req.method === 'connect') reply = { id: req.id, result: 'ack' };
+    else if (req.method === 'get_public_key') reply = { id: req.id, result: pk };
+    else if (req.method === 'ping') reply = { id: req.id, result: 'pong' };
+    else if (req.method === 'sign_event') reply = { id: req.id, result: JSON.stringify(finalizeEvent(JSON.parse(req.params[0]), sk)) };
+    else if (req.method === 'nip44_encrypt') reply = { id: req.id, result: nip44.v2.encrypt(req.params[1], convo) };
+    else if (req.method === 'nip44_decrypt') reply = { id: req.id, result: nip44.v2.decrypt(req.params[1], convo) };
+    else reply = { id: req.id, error: `unsupported: ${req.method}` };
+    const out = finalizeEvent({
+      kind: 24133, created_at: now(), tags: [['p', getPublicKey(clientSk)]],
+      content: nip44.v2.encrypt(JSON.stringify(reply), rpcKey),
+    }, bunkerSk);
+    const emit = () => relayWs.send(JSON.stringify(['EVENT', out]));
+    if (req.method === 'nip44_decrypt') setTimeout(emit, HOLD_MS); else emit();
+  });
+
+  seed({ tags: [['alt', LIST_ALT], ['visibility', 'private']], privateTags: privateList(FEEDS.slice(0, 4)), createdAt: now() - 600 });
+  // The private MUTE list loads the same way, through the same late signer.
+  const PRIVATE_MUTE = '2'.repeat(64);
+  for (const [id, e] of events) if (e.kind === 10000) events.delete(id);
+  const mutes = finalizeEvent({
+    kind: 10000, created_at: now() - 600, tags: [['p', '1'.repeat(64)]],
+    content: nip44.v2.encrypt(JSON.stringify([['p', PRIVATE_MUTE]]), convo),
+  }, sk);
+  events.set(mutes.id, mutes);
+  await send('Page.navigate', { url: APP }); await wait(1500);
+  await js(`(() => { localStorage.clear();
+    localStorage.setItem('e2e:no-ext', '1');
+    localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify([`ws://127.0.0.1:${PORT}`]))});
+    localStorage.setItem('bmb:npub', ${JSON.stringify(npub)});
+    localStorage.setItem('bmb:signer', 'bunker');
+    localStorage.setItem('bmb:bunker', ${JSON.stringify(JSON.stringify({ uri: `bunker://${bunkerPk}?relay=ws://127.0.0.1:${PORT}`, clientSk: hex(clientSk) }))});
+    return 1; })()`);
+  pageLog.length = 0;
+  await send('Page.navigate', { url: APP });
+  const opened = await untilAsync(async () => (await cachedFeeds()) === 4, 45000);
+  check('the bunker was asked to decrypt', seen.includes('nip44_decrypt'), true);
+  check('the half opened after the late answer', opened, true);
+  check('no "couldn\'t open" notice', /couldn.t open/.test((await notice()) ?? ''), false);
+  check('no decrypt failure in the console', pageLog.some((l) => /private half decrypt failed/.test(l)), false);
+  const mutedPrivate = () => js(`(JSON.parse(localStorage.getItem('bmb:muted:' + ${JSON.stringify(npub)}) || '{}').privatePubkeys || [])`);
+  check('the private mute list opened after the late answer too',
+    await untilAsync(async () => (await mutedPrivate()).includes(PRIVATE_MUTE), 20000), true);
+  check('...with no mute decrypt failure in the console', pageLog.some((l) => /\[mutes\] nip44 decrypt failed/.test(l)), false);
+  check('two decrypts in all, one per list', seen.filter((m) => m === 'nip44_decrypt').length, 2);
+  relayWs.close();
+}
+
+relay.close?.();
+console.log(`\n${t.count - t.fails}/${t.count} passed`);
+await exit(t.fails ? 1 : 0);

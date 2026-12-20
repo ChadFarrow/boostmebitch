@@ -2,7 +2,9 @@
 import { useState } from 'react';
 import { useApp } from '@/lib/store';
 import { storage } from '@/lib/storage';
-import { hydrateFavorites, keepFavoritesOnRelays, syncFavoritesNow } from '@/lib/nostr';
+import {
+  hydrateFavorites, keepFavoritesOnRelays, removePrivateFavoritesHere, restorePrivateFavorites, syncFavoritesNow,
+} from '@/lib/nostr';
 import { resetPiBreaker } from '@/lib/podcast-meta';
 
 // "We couldn't reach the relays" made visible.
@@ -111,6 +113,27 @@ export function FavoritesSyncNotice() {
       />
     );
   }
+  // 'private-missing': the list's private half came back EMPTY while this
+  // device still holds private favorites it agreed were in it. They are
+  // already off the relays, so the question is about THIS device: put them
+  // back (RESTORE, the safe answer, first) or let them go here too. Another
+  // app that rewrote the list without carrying its encrypted half writes
+  // these bytes, and so does a delete-all made elsewhere, so nothing guesses.
+  if (reason === 'private-missing' && count?.removed !== undefined) {
+    const removed = count.removed;
+    const plural = removed === 1 ? 'favorite' : 'favorites';
+    return (
+      <QuestionNotice
+        message={`⚠ ${removed} private ${plural} on this device ${removed === 1 ? 'is' : 'are'} no longer in your list on Nostr. Another app may have removed them.`}
+        busy={retrying}
+        actions={[
+          { label: 'restore them', run: () => restorePrivateFavorites(identity) },
+          { label: 'remove them here', run: () => removePrivateFavoritesHere(identity, removed) },
+        ]}
+        setBusy={setRetrying}
+      />
+    );
+  }
   // 'create-held': the same "no list", on a device that SAW one. The read
   // missed it, so there is nothing to ask — offering "save as new list" here
   // would put the incident behind a button. RETRY alone.
@@ -186,7 +209,15 @@ export function FavoritesSyncNotice() {
       // Then publish, so the merge this device now understands goes back up.
       // Second, not first: a publish that precedes the paint cannot fix the
       // screen, and the hydrator is what owns the store.
-      if (privateUnreadable) await syncFavoritesNow(identity!, 'user-initiated');
+      //
+      // ONLY IF THE HALF OPENED. The publish reads the list again, and a half
+      // that did not open has no saved plaintext, so it asked the signer a
+      // SECOND time: one press, two decrypt prompts on a phone signer, and up
+      // to twice the wait before the same notice came back.
+      const after = useApp.getState();
+      const stillShut = after.favoritesSync === 'degraded'
+        && (after.favoritesSyncReason === 'private-unreadable' || after.favoritesSyncReason === 'private-withheld');
+      if (privateUnreadable && !stillShut) await syncFavoritesNow(identity!, 'user-initiated');
     } catch {
       // The hydrator already set 'degraded'; the notice simply stays up.
     } finally {

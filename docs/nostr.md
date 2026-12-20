@@ -252,6 +252,37 @@ capped plaintext at 65535 bytes; a library built to that text rejects anything
 past it, and an unreadable private list is indistinguishable from an empty one.
 Ciphertext runs 1.5–1.9× the plaintext after padding and base64.
 
+**The line that matters in practice is 40,960 bytes (`PRIVATE_PLAINTEXT_WARN`),
+and it is a padding step, not a guess.** NIP-44 pads a plaintext of 40,960 bytes
+to 40,960 (54,704 characters of base64), and one byte more to 49,152 (65,628
+characters). The second is past the 65,536-byte event limit of strfry's default
+config and past what a NIP-46 request can carry (`NIP46_MAX_REQUEST_BYTES`,
+65,535): so over a bunker a list past the line cannot be SIGNED at all, and on
+many relays it cannot be stored. Three consequences, all since 2026-12-20:
+`syncFavorites` and the hydrator pass `privateMax: PRIVATE_PLAINTEXT_WARN` on a
+bunker, so the planner answers `'private-too-large'` instead of sending a sign
+request the transport refuses; a `BunkerRequestTooLargeError` from the encrypt
+or the sign maps to the same reason; and "Who can see them" shows the size past
+the line (`favoritesPrivateBytes`, measured where the half opened).
+`check:favsync` measures both sides of the line with the real `nip44.v2`, and
+`npm run e2e:favprivate` §3 drives the warning.
+
+**An emptied private half is a question (`'private-missing'`).** A writer that
+replaces the list without carrying `content` takes the whole private half away
+in one event, and the merge reads every absence as a removal. With nothing new
+on this device the `'wholesale-delete'` guard held it, but stuck, behind a retry
+that reads the same list; with ONE new local favorite the planner published that
+one into an empty half and the hydrator painted 1 of N, so the device's copy was
+gone too. `missingPrivateEntries` counts the entries the baseline claims as
+private that neither half of the read names, and only when the read private half
+has no entry at all (a half with entries left is the ordinary removal case). At
+`MASS_REMOVAL_MIN` or more the planner returns `'private-missing'` before the
+paint and the notice asks. **"restore them"** (`restorePrivateFavorites`) clears
+the private claims from the baseline, so the next cycle reads them as additions
+and encrypts them back in; **"remove them here"** (`removePrivateFavoritesHere`)
+answers `removalConfirmed` with the count, the merge drops them, and nothing is
+published, because the list on the relays already lacks them.
+
 ### Testing it without touching a real relay
 
 "Testing locally" and "testing against local data" are different things, and
@@ -1404,6 +1435,15 @@ purpose.
 retry and may mean the signer does not implement the cipher the list uses. Both
 run `hydrateMutes(identity, 'user-initiated')` — the one path that spends a
 prompt on an out-of-browser signer.
+
+**A decrypt refused before it was sent is `'withheld'` too, in both hydrators
+(2026-12-20).** With Amber and `list_unlock` set, `listDecryptOnLoadOk` is true,
+so the hydrators asked, and `decryptWithTimeout` refused the unattended NIP-44
+decrypt (`UnattendedDecryptRefused`) — which the catch reported as "⚠ couldn't
+open" on every cold start, over a request nobody had made. `onWithheld` on both
+reads maps it to the calm sentence. The NIP-04 half of the mute list now goes
+through `nip04DecryptWithTimeout` with the same refusal; it was a bare call, so
+on the same account it sent `nip04_decrypt` to Amber on every load.
 
 **The favorites notice makes the same split since 2026-09-03, and it did not
 before.** `planFavoritesPublish` answers `'private-unreadable'` for any half it

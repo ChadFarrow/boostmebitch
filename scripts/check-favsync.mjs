@@ -96,7 +96,13 @@ import {
   baselineSawList,
   itemFirstPair,
   nextCreatedAt,
+  missingPrivateEntries,
+  MASS_REMOVAL_MIN,
+  PRIVATE_PLAINTEXT_WARN,
 } from '../lib/nostr/favorites-list.ts';
+import { nip46RequestBytes, NIP46_MAX_REQUEST_BYTES } from '../lib/nostr/nip46-errors.ts';
+import { nip44 } from 'nostr-tools';
+import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools/pure';
 import { importFreeProblems, explainImportFree } from './import-free.mjs';
 
 let failures = 0;
@@ -3339,6 +3345,181 @@ section('Item first — the NIP-73 item layout the 2026-11-29 review proposes (f
   check('finding 3, row 2: an item-first tag keeps the feed it names, not the album above',
     partitionList(f3).items.find((i) => i.itemGuid === I_A)?.feedGuid, F_MUSIC);
   check('...and is emitted byte for byte', f3out.some((t) => JSON.stringify(t) === JSON.stringify(FIRST)), true);
+}
+
+// ---------------------------------------------------------------------------
+section('An emptied private half does not delete what this device still holds');
+// ---------------------------------------------------------------------------
+{
+  // THE SHAPE. This device keeps its favorites private and last agreed with the
+  // relays on five of them in `content`. The list it reads now has `content: ''`
+  // — another writer rewrote the event without carrying the encrypted half, or
+  // the user removed them all in another app. Those two write the same bytes.
+  //
+  // The merge reads each of the five as "in the baseline, absent from the read:
+  // another app removed it" and drops it. With nothing new on this device, the
+  // empty-merge guards then refused the paint (safe, and stuck). With ONE new
+  // favorite not yet published, they stood down — something was left — and the
+  // hydrator painted 1 of 6 over this device's library and published it. The
+  // device copy was the last copy.
+  const held5 = [
+    { id: showId(F_MUSIC), medium: 'music' },
+    { id: showId(F_MUSIC2), medium: 'music' },
+    { id: showId(F_UNKNOWN) },
+    { id: itemId(I_A), feedRef: F_POD, medium: 'podcast' },
+    { id: itemId(I_B), feedRef: F_POD, medium: 'podcast' },
+  ];
+  const claimed = baselineFrom(groupLocalFavorites(held5));
+  const baseline = { feeds: [], items: [], privateFeeds: claimed.feeds, privateItems: claimed.items };
+  // The WIRE another writer left: framing only, and an empty `content`.
+  const emptied = [['alt', LIST_ALT], [VISIBILITY_TAG, 'private']];
+
+  // The hydrator's own steps, from the wire: both halves merged, then planned.
+  const cycle = ({ wire = emptied, privWire = null, content = '', held = held5, mode = 'private',
+    base = baseline, unreadable = false, confirm, withdraw = false, exists = true } = {}) => {
+    const all = groupLocalFavorites(held);
+    const pubLocal = mode === 'private' || withdraw ? EMPTY_LOCAL : all;
+    const privLocal = mode === 'private' && !withdraw ? all : EMPTY_LOCAL;
+    const readPrivTags = privWire ?? [];
+    const merged = mergeFavoritesList({ read: parseFavoritesList(wire), local: pubLocal, baseline: baselineHalf(base, 'public') });
+    const privateMerged = unreadable ? null : mergeFavoritesList({
+      read: privWire ? parseFavoritesList(privWire) : EMPTY_PARSED, local: privLocal, baseline: baselineHalf(base, 'private'),
+    });
+    return {
+      privateMerged,
+      plan: planFavoritesPublish({
+        merged, readTags: wire, exists, trustworthy: true, local: pubLocal, mode,
+        privateMerged, readPrivateTags: readPrivTags, readContent: content, privateUnreadable: unreadable,
+        privateLocal: privLocal, held: withdraw ? EMPTY_LOCAL : all, emptyIsIntentional: withdraw,
+        withdraw, previousBaseline: base, absence: { answered: 3, asked: 3 }, sawList: true,
+        removalConfirmed: confirm,
+      }),
+    };
+  };
+
+  // (naive) what the merge alone does with it: none of the five survive, which
+  // is what a paint would write through to this device's storage.
+  // A feed this device favorited after its last publish: in no baseline.
+  const F_NEW = '3c8e2a51-7d4b-5f09-a1e2-6b7c8d9e0f12';
+  const bare = cycle({ held: [...held5, { id: showId(F_NEW) }] });
+  check('(naive) the merge alone keeps 1 of the 6 this device holds',
+    partitionList(bare.privateMerged).feeds.length + partitionList(bare.privateMerged).items.length, 1);
+
+  const a = cycle();
+  check('content emptied, nothing new here: held as a question', a.plan.reason, 'private-missing');
+  check('...naming the five', a.plan.removal, { removed: 5, total: 5 });
+  check('...and publishing nothing', a.plan.publish, false);
+
+  const b = cycle({ held: [...held5, { id: showId(F_NEW) }] });
+  check('one new favorite here too (the shape that painted 1 of 6): still held', b.plan.reason, 'private-missing');
+
+  const c = cycle({ wire: [['alt', LIST_ALT], ['i', showId('0f5b6c40-9a64-5e1e-9b5d-1f6f2c3d4e5f')]] });
+  check('another app also added a public entry, and dropped the tag: still held', c.plan.reason, 'private-missing');
+
+  // MUST STILL WORK. A move is not a loss: another device took the list public,
+  // so the five are in the public tags.
+  const moved = [['alt', LIST_ALT], [VISIBILITY_TAG, 'public'],
+    ...tagsFromList(mergeFavoritesList({ read: EMPTY_PARSED, local: groupLocalFavorites(held5), baseline: EMPTY_BASELINE }))
+      .filter((t) => t[0] === 'i')];
+  check('the list moved to public elsewhere: nothing is missing',
+    missingPrivateEntries({ readTags: moved, readPrivateTags: [], privateUnreadable: false, previousBaseline: baseline,
+      held: groupLocalFavorites(held5) }), 0);
+  check('...and the cycle is not held', cycle({ wire: moved, mode: 'public' }).plan.reason !== 'private-missing', true);
+
+  // A half that did not open says nothing about what is in it.
+  check('an unreadable half is not counted',
+    missingPrivateEntries({ readTags: emptied, readPrivateTags: [], privateUnreadable: true, previousBaseline: baseline,
+      held: groupLocalFavorites(held5) }), 0);
+  check('...and the cycle keeps its own refusal', cycle({ unreadable: true, content: 'nip44:…' }).plan.reason,
+    'private-unreadable');
+
+  // One ordinary removal elsewhere can empty a small half. Below the floor the
+  // merge's answer stands, as it does for a publish (`massRemoval`).
+  const two = held5.slice(0, MASS_REMOVAL_MIN - 1);
+  const twoClaimed = baselineFrom(groupLocalFavorites(two));
+  check(`fewer than ${MASS_REMOVAL_MIN} missing: not asked`,
+    cycle({ held: two, base: { feeds: [], items: [], privateFeeds: twoClaimed.feeds, privateItems: twoClaimed.items } })
+      .plan.reason !== 'private-missing', true);
+
+  // A half that still holds an entry is a list somebody edited, not one that
+  // was dropped: this rule is about the EMPTY half only.
+  const kept = [['alt', LIST_ALT], ['i', showId(F_MUSIC)]];
+  check('a private half with an entry left is not this case', cycle({ privWire: kept, content: 'nip44:…' }).plan.reason
+    !== 'private-missing', true);
+
+  // The answer. "Remove them here" approves the count shown; if more are
+  // missing by then, it asks again.
+  check('an answer for all five lets the cycle through', cycle({ confirm: 5 }).plan.reason, 'unchanged');
+  check('an answer for fewer than are missing asks again', cycle({ confirm: 4 }).plan.reason, 'private-missing');
+
+  // "Restore them": forget the private claims, and the merge is a union.
+  const restore = cycle({ base: { feeds: [], items: [], privateFeeds: [], privateItems: [] } });
+  check('restore: the five go back into the private half', restore.plan.reason, 'publish');
+  check('...encrypted', restore.plan.encryptPrivate, true);
+  check('...all five of them', (restore.plan.privateTags ?? []).filter((t) => t[0] === 'i').length, 5);
+
+  // Not this rule's business: a withdrawal removes this device's entries on
+  // purpose, and a list that is not there at all is the create rule's.
+  check('a withdrawal is not asked', cycle({ withdraw: true }).plan.reason !== 'private-missing', true);
+  check('no event at all is left to the create rule', cycle({ exists: false }).plan.reason !== 'private-missing', true);
+
+  check('a held question is not retried by a timer', favoritesReadRetryable('private-missing'), false);
+}
+
+// ---------------------------------------------------------------------------
+section('The size line — 40,960 bytes, measured with the real NIP-44');
+// ---------------------------------------------------------------------------
+{
+  // PRIVATE_PLAINTEXT_WARN is not a round number someone liked. It is the last
+  // plaintext NIP-44 pads to 40,960; one byte more pads to 49,152. Measured here
+  // with nostr-tools' own nip44 v2 and the NIP-46 request builder the bunker
+  // adapter measures with, so a change to either moves this check, not a user.
+  const sk = generateSecretKey();
+  const pk = getPublicKey(sk);
+  const key = nip44.v2.utils.getConversationKey(sk, pk);
+  const atSize = (n) => {
+    // A tag array of exactly n bytes: the shape `encodePrivateFavorites` writes.
+    const head = JSON.stringify([['i', showId(F_MUSIC), '']]);
+    const pad = 'x'.repeat(n - head.length);
+    const text = JSON.stringify([['i', showId(F_MUSIC), pad]]);
+    if (plaintextBytes(text) !== n) throw new Error(`fixture is ${plaintextBytes(text)} bytes, wanted ${n}`);
+    return text;
+  };
+  const templateFor = (n) => ({
+    kind: 10333, created_at: 1_766_000_000,
+    tags: [['alt', LIST_ALT], [VISIBILITY_TAG, 'private']],
+    content: nip44.v2.encrypt(atSize(n), key),
+  });
+  const signBytes = (t) => nip46RequestBytes('sign_event', [JSON.stringify(t)]);
+  const eventBytes = (t) => new TextEncoder().encode(JSON.stringify(finalizeEvent(t, sk))).length;
+
+  const at = templateFor(PRIVATE_PLAINTEXT_WARN);
+  const over = templateFor(PRIVATE_PLAINTEXT_WARN + 1);
+  check('at the line, a bunker can be asked to sign it', signBytes(at) <= NIP46_MAX_REQUEST_BYTES, true);
+  check('one byte past it, the signing request cannot be sent', signBytes(over) > NIP46_MAX_REQUEST_BYTES, true);
+  check('at the line, the event fits a 65,536-byte relay', eventBytes(at) <= 65_536, true);
+  check('one byte past it, it does not', eventBytes(over) > 65_536, true);
+
+  // The planner holds that line for a remote signer, and only for one.
+  // Grown one favorite at a time until it is past the line: about 45 KB.
+  const many = [];
+  let local = EMPTY_LOCAL;
+  let merged = EMPTY_PARSED;
+  let bytes = 0;
+  while (bytes <= PRIVATE_PLAINTEXT_WARN + 4_000) {
+    many.push({ id: itemId(`${I_A}-${many.length}`), feedRef: F_MUSIC });
+    local = groupLocalFavorites(many);
+    merged = mergeFavoritesList({ read: EMPTY_PARSED, local, baseline: EMPTY_BASELINE });
+    bytes = plaintextBytes(encodePrivateFavorites(tagsFromList(merged)));
+  }
+  check('the fixture sits between the two limits',
+    bytes > PRIVATE_PLAINTEXT_WARN && bytes <= PRIVATE_PLAINTEXT_MAX, true);
+  const plan = (privateMax) => planFavoritesPublish({
+    merged: EMPTY_PARSED, readTags: [], exists: true, trustworthy: true, local: EMPTY_LOCAL, mode: 'private',
+    privateMerged: merged, readPrivateTags: [], readContent: '', privateLocal: local, privateMax,
+  });
+  check('a remote signer is refused before any prompt', plan(PRIVATE_PLAINTEXT_WARN).reason, 'private-too-large');
+  check('(must still work) any other signer publishes it', plan(undefined).reason, 'publish');
 }
 
 // ---------------------------------------------------------------------------

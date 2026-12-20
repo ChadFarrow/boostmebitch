@@ -606,13 +606,16 @@ interface AppState {
    * The numbers a withheld publish needs on screen, when its reason has any.
    * `'mass-removal'`: how many entries the publish would take off the list
    * read, out of how many. `'create-pending'`: how many favorites this device
-   * would put on a NEW list. Null with every other reason. Issue #600.
+   * would put on a NEW list. `'private-missing'`: how many private favorites
+   * this device holds that the list no longer has. Null with every other
+   * reason. Issue #600.
    */
   favoritesSyncCount: FavoritesSyncCount | null;
   setFavoritesSync: (s: FavoritesSyncStatus, reason?: FavoritesSyncReason, count?: FavoritesSyncCount) => void;
   /** Back to 'idle', for the identity teardowns in nostr-auth. Kept as its own
    *  call so the three places that clear it can't drift. Clears
-   *  `favoritesPrivateHalf` too: it is an observation about ONE account. */
+   *  `favoritesPrivateHalf` and `favoritesPrivateBytes` too: each is an
+   *  observation about ONE account. */
   resetFavoritesSync: () => void;
 
   /**
@@ -637,6 +640,15 @@ interface AppState {
    */
   favoritesPrivateHalf: FavoritesPrivateHalf;
   setFavoritesPrivateHalf: (h: FavoritesPrivateHalf) => void;
+
+  /**
+   * The private half's plaintext size in UTF-8 bytes, as the last read that
+   * OPENED it measured it: 0 when it holds nothing, null when no read has
+   * opened it. Past `PRIVATE_PLAINTEXT_WARN` the event outgrows the size many
+   * relays accept, which `<FavoritesPrivacyControl>` says on screen.
+   */
+  favoritesPrivateBytes: number | null;
+  setFavoritesPrivateBytes: (n: number | null) => void;
 
   /**
    * The "where should these go?" dialog is open.
@@ -1629,6 +1641,8 @@ export const useApp = create<AppState>((set, get) => ({
   favoritesSyncCount: null,
   favoritesPrivateHalf: 'unknown',
   setFavoritesPrivateHalf: (h) => set({ favoritesPrivateHalf: h }),
+  favoritesPrivateBytes: null,
+  setFavoritesPrivateBytes: (n) => set({ favoritesPrivateBytes: n }),
   // The reason is cleared on every non-degraded status rather than left behind:
   // a stale "your signer couldn't decrypt this" sitting under a healthy 'ok' is
   // a notice about a problem that is over, which is the same lie as a silent
@@ -1639,7 +1653,10 @@ export const useApp = create<AppState>((set, get) => ({
       favoritesSyncReason: s === 'degraded' ? (reason ?? null) : null,
       favoritesSyncCount: s === 'degraded' ? (count ?? null) : null,
     }),
-  resetFavoritesSync: () => set({ favoritesSync: 'idle', favoritesSyncReason: null, favoritesSyncCount: null, favoritesPrivateHalf: 'unknown' }),
+  resetFavoritesSync: () => set({
+    favoritesSync: 'idle', favoritesSyncReason: null, favoritesSyncCount: null,
+    favoritesPrivateHalf: 'unknown', favoritesPrivateBytes: null,
+  }),
 
   favPrivacyPrompt: false,
   setFavPrivacyPrompt: (open) => set({ favPrivacyPrompt: open }),

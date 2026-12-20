@@ -26,6 +26,7 @@ import {
   hydrateFavorites,
   onFavoritesModeNeeded,
   privateFavoritesEnabled,
+  PRIVATE_PLAINTEXT_WARN,
   recordFavoritesPrivacy,
   syncFavoritesNowDetailed,
   withdrawThisDevice,
@@ -92,7 +93,10 @@ function refusalReason(reason: Extract<FavoritesCycleOutcome, { kind: 'refused' 
       : reason === 'mass-removal'
         ? 'it would take more than half of the entries off the list, so it waits for your answer '
           + 'in the notice on the favorites page'
-        : 'your relays did not confirm the list, so the app wrote nothing over it';
+        : reason === 'private-missing'
+          ? 'your list on Nostr is missing private favorites this device still has, so it waits '
+            + 'for your answer in the notice on the favorites page'
+          : 'your relays did not confirm the list, so the app wrote nothing over it';
 }
 
 /**
@@ -158,6 +162,7 @@ export function FavoritesPrivacyControl() {
   const identity = useApp((s) => s.identity);
   const { mode, mounted } = useFavoritesMode();
   const [pending, setPending] = useState<FavoritesPrivacy | null>(null);
+  const privateBytes = useApp((s) => s.favoritesPrivateBytes);
   const gated = mounted && !privateFavoritesEnabled();
   // The switch dialog is this control's child, so the window around it must
   // not close while it is up — see components/favorites-busy.ts.
@@ -220,6 +225,17 @@ export function FavoritesPrivacyControl() {
         </p>
         {gated && (
           <p className="w-full text-[11px] text-muted/70">Private: {GATE_REASON}</p>
+        )}
+        {/* The spec's size warning (PC20-Nostr, "Private lists"). Past this
+            line the event is larger than many relays accept, and a remote
+            signer cannot send it for signing at all — so a private list that
+            keeps growing stops syncing. Said while there is still room, in
+            the place the person would go to change where the list lives. */}
+        {current === 'private' && privateBytes !== null && privateBytes > PRIVATE_PLAINTEXT_WARN && (
+          <p className="w-full text-[11px] text-nostr/80" data-private-size-warning>
+            ⚠ Your private favorites take {Math.ceil(privateBytes / 1024)} KB. Many relays refuse a list
+            this large, and a remote signer cannot sign it. Remove some to keep the list in sync.
+          </p>
         )}
       </div>
 
