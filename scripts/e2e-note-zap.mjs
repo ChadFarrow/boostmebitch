@@ -361,6 +361,27 @@ console.log('--- 6. the signer NEVER answers: the dialog closes, a late signatur
   await wait(4000);
   t.equal('the late signature asked for no invoice', callbacks.length - before, 0);
   t.equal('...and nothing reached the wallet', await js('window.__invoices'), []);
+}
+
+console.log('--- 6b. the same, closed with the × ---');
+{
+  // The × was always live (ModalShell), so this is the close that reached the
+  // fault: before 2026-12-20 it closed the dialog and the zap went on, and the
+  // late signature below asked for an invoice and paid it.
+  zapSign = 'hold';
+  zapSignCalls.length = 0;
+  const before = callbacks.length;
+  const sendBtn = await openZap();
+  await js(`${sendBtn}?.click()`);
+  let asked = false;
+  for (let i = 0; i < 32 && !asked; i += 1) { asked = zapSignCalls.length === 1; if (!asked) await wait(250); }
+  t.ok('the signer is asked', asked);
+  await js(`(() => { ${zapDialog}?.querySelector('button[aria-label="Close"]')?.click(); return 1; })()`);
+  t.ok('the × closes the dialog', await waitFor(`!${zapDialog}`, 5000));
+  await releaseHeld();
+  await wait(4000);
+  t.equal('the late signature asked for no invoice', callbacks.length - before, 0);
+  t.equal('...and nothing reached the wallet', await js('window.__invoices'), []);
   zapSign = 'sign';
 }
 
