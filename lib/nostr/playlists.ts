@@ -1,4 +1,4 @@
-// Nostr-only playlists (kind 30333) — the relay half. Browser-only.
+// Nostr-only playlists (kind 32333) — the relay half. Browser-only.
 //
 // The wire format and every rule about what a reader trusts are in the
 // import-free leaf `./playlist-event.ts`; this module only moves events.
@@ -563,7 +563,7 @@ const MAX_FOLLOW_AUTHORS = 1000;
 const ADDRESSES_PER_REQ = 100;
 
 /**
- * Kind 30333 playlists on the scan relays, newest first, with the makers' kind 5
+ * Kind 32333 playlists on the scan relays, newest first, with the makers' kind 5
  * deletes asked in batched `#a` REQs. `complete` is false when any relay reached
  * left a REQ unanswered: the list may then be short, and nothing may say "none".
  * The Nostr copy of an RSS playlist (it carries `r`) is left out: the RSS row is

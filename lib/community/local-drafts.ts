@@ -17,9 +17,9 @@ import { randomId } from '@/lib/util';
 export type SongLabel = PlaylistDraftCache['labels'][string];
 
 /**
- * The draft slot of an edit of a Nostr-only playlist (kind 30333): `nostr-<d>`.
+ * The draft slot of an edit of a Nostr-only playlist (kind 32333): `nostr-<d>`.
  * A slot may hold no `:` (`playlistDraft.list` skips one), so the address
- * `30333:<pubkey>:<d>` cannot be the key; the slot already sits under the
+ * `32333:<pubkey>:<d>` cannot be the key; the slot already sits under the
  * maker's npub, so `d` alone names the address. Never a UUID alone: a bare UUID
  * slot is an RSS playlist's id.
  */
