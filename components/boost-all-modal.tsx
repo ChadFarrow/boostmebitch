@@ -592,7 +592,7 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
         let note;
         if (identity && shareAs === 'self') {
           note = await publishBoostNote({
-            podcast, episode, boostagram: summaryBoostagram, results: [], relays, contentOverride,
+            podcast, episode, boostagram: summaryBoostagram, results: [], author: identity, contentOverride,
             mentions, summaryReceipt: summaryReceipt ?? undefined,
             brand: noteBrand, senderName: noteSenderName,
           });

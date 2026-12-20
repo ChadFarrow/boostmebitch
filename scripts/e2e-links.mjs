@@ -44,6 +44,8 @@
 //   5. No press may write: every request that is not GET/HEAD/OPTIONS fails the
 //      run (a link reads a page; it never posts).
 //
+//   6. First, with plain requests: `/playlist` is a permanent redirect to `/playlists`.
+//
 // What it does not reach: a control that exists only after a flow (a saved clip,
 // a signed-in menu, the full player). Those need their own e2e step that
 // presses the control and reads the address, as `e2e:clips` 6 does — and
@@ -76,10 +78,22 @@ const NOT_A_START = [/^\/admin/, /^\/amber-callback/, /^\/api\//];
  */
 const ALLOWED = [];
 
+/** `/playlist` goes to `/playlists` with its query, and takes no other address with it. */
+async function redirects(t) {
+  const ask = async (p) => { const r = await fetch(APP + p, { redirect: 'manual' }); return [r.status, r.headers.get('location')?.replace(ORIGIN, '') ?? null]; };
+  t.equal('/playlist is a permanent redirect', await ask('/playlist'), [308, '/playlists']);
+  t.equal('...and keeps the query', await ask('/playlist?a=1&b=x%20y'), [308, '/playlists?a=1&b=x%20y']);
+  for (const p of ['/playlists', '/playlists?a=1', '/playlists/make', '/playlist/make', '/feeds/playlist', '/feeds/directory.opml', '/feeds/playlists/00000000-0000-4000-8000-000000000000.xml']) {
+    const [status, to] = await ask(p);
+    t.ok(`${p} is not redirected to the playlists page (${status})`, to !== '/playlists' && status !== 308);
+  }
+}
+
 const SETTLE_MS = 1500;
 const LAND_MS = 15000;
 
 const t = checker();
+await redirects(t);
 const b = await launchChrome({ name: `links-${process.env.CLAUDE_CODE_SESSION_ID || 'local'}`, args: ['--disable-gpu'] });
 const tab = b.page;
 for (const d of ['Page', 'Runtime', 'Network']) await tab.send(`${d}.enable`);

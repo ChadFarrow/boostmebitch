@@ -136,7 +136,7 @@ export function readPlaylistParam(
 ): { guid: string; feedUrl?: undefined } | { feedUrl: string; guid?: undefined } | null {
   const v = value?.trim();
   if (!v) return null;
-  // A Nostr-only playlist (kind 30333) is named by its `naddr1…`, read as a
+  // A Nostr-only playlist (kind 32333) is named by its `naddr1…`, read as a
   // `feedUrl` so `loadPlaylistPage` takes it (lib/nostr/playlists.ts); as a
   // `guid` it would go to Podcast Index, which has never heard of it.
   return /^https?:\/\//i.test(v) || isNostrPlaylistRef(v) ? { feedUrl: v } : { guid: v };

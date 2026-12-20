@@ -20,6 +20,9 @@ import type { NostrIdentity } from './auth';
 // to these four for the same reason. RE-MEASURE before trusting this list — a
 // relay that is dead today may not be tomorrow, and the cost of carrying a live
 // one is a socket, while the cost of carrying a dead one is five seconds a stage.
+//
+// NOT `relay.onlyboosts.social` or `chadf.nostr1.com`: they get boost notes only
+// (boost-relay.ts, pinned by `check:boostrelay`).
 export const DEFAULT_RELAYS = [
   'wss://relay.damus.io',
   'wss://relay.primal.net',

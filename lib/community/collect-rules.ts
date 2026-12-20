@@ -8,7 +8,7 @@
 //
 // THREE SOURCES (plan "playlist directory", Chad 2026-12-16, question 4):
 //   list    - the list of another site (`COLLECT_APP_LISTS` in collect-list-rules.ts)
-//   pointer - a kind 30333 pointer event that passes the trust rule
+//   pointer - a kind 32333 pointer event that passes the trust rule
 //   podping - a musicL podping in the podping viewer
 // Each has its own server switch, off when unset. A switch that is off sends nothing.
 //
@@ -127,7 +127,7 @@ export function effectiveDecision(
 
 /** The Nostr pointer a yes is tied to. Unset on a word with none, and on a word saved before this rule. */
 export interface PointerTie {
-  /** `30333:<pubkey>:<d>` of the pointer: the only key whose delete counts. */
+  /** `32333:<pubkey>:<d>` of the pointer: the only key whose delete counts. */
   pointerAddress?: string | null;
   /**
    * The `created_at` (seconds) of the version that was there when the admin said yes; a

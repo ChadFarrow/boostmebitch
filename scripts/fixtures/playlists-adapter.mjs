@@ -1,4 +1,4 @@
-// This app's kind 30333 reader, in the five functions PC20-Nostr's playlist
+// This app's kind 32333 reader, in the five functions PC20-Nostr's playlist
 // vectors drive (`conformance/playlists-adapter.d.ts`, `playlists.test.mjs`).
 //
 //   PC20_PLAYLISTS_ADAPTER=<this file> node --test <PC20-Nostr>/conformance/playlists.test.mjs
