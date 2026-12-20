@@ -24,6 +24,9 @@
 //      is signed (a delete would name the maker's key beside the clip's id). A clip hidden in
 //      another tab is not sent by a press in this one, also when it is hidden while the signer is
 //      open; a DELETE meanwhile waits for that send and then removes its own clip.
+//   9. "Posting to Nostr" has a Clips switch: the same value as the sheet's box, both ways; a
+//      choice saved under the old key `bmb:clip_nostr:<npub>` shows as on, and the first change
+//      moves it to `bmb:nostr_send:clips:<npub>`.
 //   6. DELETE: the same two events. A signer that says no leaves the clip under "Deleted here,
 //      still on Nostr", also after a reload, and REMOVE FROM NOSTR there finishes it.
 //   7. No relay takes it: "Not sent", a line per relay, and the press is there again.
@@ -195,6 +198,11 @@ if (OFF) {
   t.ok('off: no Nostr line, note or control', await page.js(`!document.querySelector('[data-clip-nostr], [data-clip-nostr-note], [data-clip-nostr-send]')`));
   t.ok('off: no relay is asked for the kind', await page.js(`!window.__sent.some(([, d]) => d.includes('${KIND}'))`));
   t.equal('off: no clip event signed', clipKinds(), []);
+  const trigger = `document.querySelector('header button[aria-haspopup="menu"][aria-label^="Account:"]')`;
+  await page.js(`${trigger}?.click(), 1`);
+  await waitFor(`document.querySelector('[data-menu-row="posting"]')`, 5000);
+  await page.js(`document.querySelector('[data-menu-row="posting"]')?.click(), 1`);
+  t.ok('off: "Posting to Nostr" has no Clips switch', await waitFor(`document.querySelector('[data-menu-screen=posting]')`, 5000) && await page.js(`!document.querySelector('[data-nostr-send="clips"]')`));
   await call(A, 'DELETE', `/api/clips/${c}`);
   good.kill(); picky.kill();
   console.log(`\n${t.count - t.fails}/${t.count} passed`);
@@ -403,6 +411,40 @@ t.equal('the choice itself stayed', await page.js(`${box}.checked`), true);
 await page.js(`${box}.click(), 1`);
 await openSheet();
 t.equal('unchecked, it stays unchecked', await page.js(`${box}.checked`), false);
+
+console.log('--- 9. "Posting to Nostr" ---');
+const NEW_KEY = JSON.stringify(`bmb:nostr_send:clips:${aNpub}`);
+const OLD_KEY = JSON.stringify(`bmb:clip_nostr:${aNpub}`);
+const SWITCH = `document.querySelector('[data-menu-screen=posting] [data-nostr-send="clips"]')`;
+const openPosting = async () => {
+  await page.send('Page.navigate', { url: `${APP}/` }); // the home page has the header; /privacy has none
+  const trigger = `document.querySelector('header button[aria-haspopup="menu"][aria-label^="Account:"]')`;
+  if (!(await waitFor(trigger, 20000))) return false;
+  await page.js(`${trigger}.click(), 1`);
+  if (!(await waitFor(`document.querySelector('[data-menu-row="posting"]')`, 5000))) return false;
+  await page.js(`document.querySelector('[data-menu-row="posting"]').click(), 1`);
+  return waitFor(SWITCH, 5000);
+};
+// A choice saved under the clips' own key before they joined "Posting to Nostr" (#987).
+await page.js(`(() => { localStorage.removeItem(${NEW_KEY}); localStorage.setItem(${OLD_KEY}, '1'); return 1; })()`);
+t.ok('the menu has a Clips switch', await openPosting());
+t.equal('...on, from the choice saved before the move', await page.js(`${SWITCH}.getAttribute('aria-checked')`), 'true');
+t.ok('the sheet has it checked too', await openSheet() && await page.js(`${box}.checked === true`));
+t.equal('...and nothing was written by a read', await page.js(`[localStorage.getItem(${NEW_KEY}), localStorage.getItem(${OLD_KEY})]`), [null, '1']);
+await openPosting();
+await page.js(`${SWITCH}.click(), 1`);
+t.ok('the switch turns it off', await waitFor(`${SWITCH}.getAttribute('aria-checked') === 'false'`));
+t.equal('...one key holds it now, the old one is gone', await page.js(`[localStorage.getItem(${NEW_KEY}), localStorage.getItem(${OLD_KEY})]`), ['0', null]);
+await openSheet();
+t.equal('the sheet shows it off', await page.js(`${box}.checked`), false);
+await page.js(`${box}.click(), 1`);
+t.ok('checked in the sheet', await waitFor(`${box}.checked === true`));
+await openPosting();
+t.equal('...the menu switch shows it on', await page.js(`${SWITCH}.getAttribute('aria-checked')`), 'true');
+t.ok('...and says what it sends', await page.js(`/sends the clip to your relays/.test(${SWITCH}.innerText)`));
+await shotBoth('posting-clips-on');
+await page.js(`${SWITCH}.click(), 1`);
+await waitFor(`${SWITCH}.getAttribute('aria-checked') === 'false'`);
 
 await page.send('Page.navigate', { url: `${APP}/privacy` });
 await waitFor(`document.readyState === 'complete'`);

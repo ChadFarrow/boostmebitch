@@ -17,15 +17,16 @@
 //     playlists, there is no account to send as, so there is no box and no switch.
 //
 // A NEW TYPE IS ONE LINE in `NOSTR_SEND_TYPES`, then one `maySendToNostr(type, npub)` (or
-// `useNostrSend`) before its publish. Nothing else reads the storage key. Clips (#987) still
-// keep their own box value in `storage.clipNostr` (`bmb:clip_nostr:<npub>`): when they move
-// here, carry an account's saved yes over to `bmb:nostr_send:clips:<npub>`, or a person who
-// ticked it finds it off.
+// `useNostrSend`) before its publish. Nothing else reads the storage key. Clips came here from
+// their own key, `bmb:clip_nostr:<npub>` (#987): `storage.nostrSend` still reads an account's
+// saved choice there until the first change writes the new key, so a person who ticked it
+// before the move finds it ticked.
 // docs/nostr.md, "What this app signs, and who asked".
 
 import { storage } from './storage';
 import { COMMUNITY_PLAYLISTS_ON } from './curated-playlists';
 import { NOSTR_PLAYLISTS_ON, NOSTR_PLAYLIST_POINTERS_ON } from './nostr-playlists-flag';
+import { CLIP_EVENTS_ON } from './clips-flag';
 
 export interface NostrSendType {
   /** The storage key's part, and `data-nostr-send` on the switch. Never renamed: a saved yes lives under it. */
@@ -49,6 +50,13 @@ export const NOSTR_SEND_TYPES = [
       ? 'PUBLISH and SAVE also tell Nostr apps about the playlist: a short public note, signed with your key, that points to its feed.'
       : 'PUBLISH and SAVE also send a public copy of the playlist, signed with your key. Each SAVE replaces it, also a change made to it in another app.',
     offered: COMMUNITY_PLAYLISTS_ON && (NOSTR_PLAYLISTS_ON || NOSTR_PLAYLIST_POINTERS_ON),
+  },
+  {
+    id: 'clips',
+    label: 'Clips',
+    glyph: '✂',
+    sends: 'SAVE also sends the clip to your relays with your Nostr name. A clip with a hidden name is never sent.',
+    offered: CLIP_EVENTS_ON,
   },
 ] as const satisfies readonly NostrSendType[];
 
