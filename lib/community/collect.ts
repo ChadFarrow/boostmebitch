@@ -23,7 +23,7 @@ import {
 // (lib/community/collect-rules.ts, which holds the rules):
 //   COMMUNITY_COLLECT_LISTS    the lists of other sites, from the table that /admin's check
 //                              writes (lib/community/collect-lists.ts): a scan asks no site
-//   COMMUNITY_COLLECT_POINTERS kind 30333 pointer events on `COLLECT_RELAYS`
+//   COMMUNITY_COLLECT_POINTERS kind 32333 pointer events on `COLLECT_RELAYS`
 //   COMMUNITY_COLLECT_PODPING  musicL podpings in the podping viewer (PODPING_VIEWER_URL)
 // A switch that is off sends no request. A find of any source shows only after a yes in
 // /admin, or when its feed is on an allowed site there (Chad, 2026-12-18).

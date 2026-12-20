@@ -1,4 +1,4 @@
-// SERVER-ONLY. The kind 30333 trust rule against a REAL feed (PC20-Nostr
+// SERVER-ONLY. The kind 32333 trust rule against a REAL feed (PC20-Nostr
 // `pc20-playlists.md`, "Trust"): read the feed a pointer's `r` names, and judge
 // the pointer with `pointerTrust` (lib/playlist-pointer.ts).
 //

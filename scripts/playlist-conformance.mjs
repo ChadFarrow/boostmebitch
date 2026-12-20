@@ -1,4 +1,4 @@
-// Run the PC20-Nostr kind 30333 playlist vectors against this app's reader.
+// Run the PC20-Nostr kind 32333 playlist vectors against this app's reader.
 //
 //   npm run check:playlistconformance
 //

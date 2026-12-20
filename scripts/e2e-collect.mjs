@@ -230,7 +230,7 @@ async function wiring() {
   const relay = createRelay({ port: 0, log: null });
   const RELAY = `ws://127.0.0.1:${await relay.ready}`;
   const sec = Math.floor(now / 1000);
-  const put = (sk, tags, at = sec - 30, kind = 30333) => {
+  const put = (sk, tags, at = sec - 30, kind = 32333) => {
     const e = finalizeEvent({ kind, created_at: at, tags, content: '' }, sk);
     relay.events.set(e.id, e);
     return e;
@@ -244,7 +244,7 @@ async function wiring() {
   // created_at 1e13 (year 318857): `new Date(1e16)` would throw and drop every pointer.
   put(farFuture, pointer('f1', 'Far future', url.future, guids.future), 1e13);
   put(deleter, pointer('x1', 'Deleted', url.del, guids.del), sec - 50);
-  put(deleter, [['a', `30333:${pkOf(deleter)}:x1`], ['k', '30333']], sec - 40, 5);
+  put(deleter, [['a', `32333:${pkOf(deleter)}:x1`], ['k', '32333']], sec - 40, 5);
   put(maker, pointer('m2', 'Our own feed', OWN, G('own')), sec - 45);
   put(maker, [['d', 'm3'], ['title', 'Songs'], ['i', `podcast:guid:${guids.songs}`, 'podcast:item:guid:x']], sec - 20);
 
@@ -371,7 +371,7 @@ async function wiring() {
     // source cap drops it; 7 keys name 10 addresses each that do not exist.
     const relay2 = createRelay({ port: 0, log: null });
     const RELAY2 = `ws://127.0.0.1:${await relay2.ready}`;
-    const put2 = (sk, tags, at, kind = 30333) => { const e = finalizeEvent({ kind, created_at: at, tags, content: '' }, sk); relay2.events.set(e.id, e); };
+    const put2 = (sk, tags, at, kind = 32333) => { const e = finalizeEvent({ kind, created_at: at, tags, content: '' }, sk); relay2.events.set(e.id, e); };
     put2(maker, pointer('m1', 'The maker', url.ptr, guids.ptr), sec - 600);
     for (let k = 0; k < 7; k++) {
       const sk = generateSecretKey();
@@ -438,16 +438,16 @@ async function makerDeletes() {
   const two = createRelay({ port: 0, log: null, capAt: 1000, reqDelay: () => (silent2 ? Infinity : 0) });
   const R = [`ws://127.0.0.1:${await one.ready}`, `ws://127.0.0.1:${await two.ready}`];
   const sec = Math.floor(n / 1000) - 1000;
-  const ev = (k, tags, at, kind = 30333) => finalizeEvent({ kind, created_at: at, tags, content: '' }, k);
+  const ev = (k, tags, at, kind = 32333) => finalizeEvent({ kind, created_at: at, tags, content: '' }, k);
   /** Stores an event as a relay does: a newer version of an address takes the old one's place. */
   const put = (e, ...relays) => {
     const d = (x) => x.tags.find((t) => t[0] === 'd')?.[1];
     for (const r of relays) {
-      if (e.kind === 30333) for (const [id, x] of r.events) if (x.kind === 30333 && x.pubkey === e.pubkey && d(x) === d(e)) r.events.delete(id);
+      if (e.kind === 32333) for (const [id, x] of r.events) if (x.kind === 32333 && x.pubkey === e.pubkey && d(x) === d(e)) r.events.delete(id);
       r.events.set(e.id, e);
     }
   };
-  const addr = (k, d) => `30333:${pk(k)}:${d}`;
+  const addr = (k, d) => `32333:${pk(k)}:${d}`;
   const pointer = (k, d, f, at) => ev(k, [['d', d], ['title', `E2E ${d}`], ['r', f.url], ['i', `podcast:guid:${f.guid}`], ['client', 'E2E Pointer App']], at);
   const kind5 = (k, address, at, extra = []) => ev(k, [['a', address], ...extra], at, 5);
   const tombstone = (k, d, at) => ev(k, [['d', d], ['title', ''], ['deleted', '1']], at);
@@ -482,11 +482,11 @@ async function makerDeletes() {
     t.ok('delete: with the yes it shows', l.shows(A));
 
     // What is NOT a delete.
-    put(kind5(stranger, addr(maker, 'p1'), sec + 50, [['k', '30333']]), one, two);
+    put(kind5(stranger, addr(maker, 'p1'), sec + 50, [['k', '32333']]), one, two);
     put(tombstone(stranger, 'p1', sec + 50), one, two);
     t.ok("delete: a stranger's kind 5 that names the maker's address, and a stranger's tombstone, change nothing", (await look()).shows(A));
-    put(kind5(maker, addr(maker, 'p1'), sec - 5, [['k', '30333']]), one);
-    put(kind5(maker, addr(maker, 'another'), sec + 60, [['k', '30333']]), one);
+    put(kind5(maker, addr(maker, 'p1'), sec - 5, [['k', '32333']]), one);
+    put(kind5(maker, addr(maker, 'another'), sec + 60, [['k', '32333']]), one);
     t.ok("delete: the maker's delete of an older version, or of another playlist, changes nothing", (await look()).shows(A));
     put(pointer(maker, 'p1', A, sec + 10), one, two);
     t.ok('delete: a newer version of the pointer keeps the yes', (await look()).shows(A));
@@ -494,7 +494,7 @@ async function makerDeletes() {
     l = await look();
     t.equal('delete: with every relay silent it stays, and the run says it is short', [l.shows(A), l.degraded], [true, true]);
     silent1 = silent2 = false;
-    const gone = [...one.events.values()].filter((e) => e.kind === 30333 && e.pubkey === pk(maker));
+    const gone = [...one.events.values()].filter((e) => e.kind === 32333 && e.pubkey === pk(maker));
     for (const r of [one, two]) for (const e of gone) r.events.delete(e.id);
     t.ok('delete: a relay that holds the pointer no more, with no delete, changes nothing', (await look()).shows(A));
     for (const e of gone) put(e, one, two);
@@ -502,7 +502,7 @@ async function makerDeletes() {
     // The delete, with no `k` tag and behind a full window of other deletes.
     const floodKey = sk();
     const flood = [];
-    for (let i = 0; i < 1000; i++) { const e = kind5(floodKey, `30333:${pk(floodKey)}:x${i}`, sec + 500 + (i % 100), [['k', '30333']]); flood.push(e.id); one.events.set(e.id, e); }
+    for (let i = 0; i < 1000; i++) { const e = kind5(floodKey, `32333:${pk(floodKey)}:x${i}`, sec + 500 + (i % 100), [['k', '32333']]); flood.push(e.id); one.events.set(e.id, e); }
     put(kind5(maker, addr(maker, 'p1'), sec + 100), one);
     reqs.length = 0;
     l = await look();
@@ -562,7 +562,7 @@ async function makerDeletes() {
     put(pointer(stranger, 'c9', C, sec + 5), one);
     await look(both);
     t.equal("tie: once a run trusts the maker's pointer, the yes is tied to it, never to a stranger's", (await word(C))?.pointerAddress, addr(maker3, 'c1'));
-    put(kind5(maker3, addr(maker3, 'c1'), sec + 20, [['k', '30333']]), one);
+    put(kind5(maker3, addr(maker3, 'c1'), sec + 20, [['k', '32333']]), one);
     l = await look(both);
     t.equal('tie: its delete ends that yes, and the list still names it, so it waits', [l.shows(C), l.row(C)?.state, l.row(C)?.source, l.row(C)?.withdrawn], [false, 'pending', 'list', true]);
     await decisions.addAllowedSite(site, ADMIN_PK);
@@ -580,7 +580,7 @@ async function makerDeletes() {
     l = await look();
     t.equal("stranger: the row of a hidden feed is the maker's", [l.row(A)?.state, l.row(A)?.pointer?.address], ['declined', addr(maker, 'p1')]);
     await show(l.row(A));
-    put(kind5(stranger, addr(stranger, 'p9'), sec + 460, [['k', '30333']]), one);
+    put(kind5(stranger, addr(stranger, 'p9'), sec + 460, [['k', '32333']]), one);
     t.equal("stranger: after SHOW his delete of his own pointer changes nothing", [(await look()).shows(A), (await word(A))?.pointerAddress], [true, addr(maker, 'p1')]);
     put(pointer(stranger, 'b9', B, sec + 450), one);
     await decisions.setCollectDecision({ feedUrl: B.url, source: 'podping', title: 'Hidden', foundAt: null, feedGuid: B.guid }, 'no', ADMIN_PK);
@@ -598,7 +598,7 @@ async function makerDeletes() {
     // An official playlist of Chad's.
     put(pointer(chadTest, 'o1', O, sec), one);
     await show((await look()).row(O));
-    put(kind5(chadTest, addr(chadTest, 'o1'), sec + 30, [['k', '30333']]), one);
+    put(kind5(chadTest, addr(chadTest, 'o1'), sec + 30, [['k', '32333']]), one);
     put(tombstone(chadTest, 'o1', sec + 31), one);
     t.equal("official: a delete by the pointer's own key does not remove a playlist of Chad's", [(await look()).shows(O), (await word(O))?.pointerDeletedAt], [true, null]);
 
@@ -620,7 +620,7 @@ async function makerDeletes() {
     await decisions.saveMakerDelete({ ...old, pointerDeletedAt: sec + 20 });
     t.equal('race: a delete saved for the old yes does not end a newer yes', (await word(B))?.pointerDeletedAt, null);
     await decisions.setCollectDecision({ feedUrl: B.url, source: 'pointer', title: null, foundAt: null }, 'no', ADMIN_PK);
-    put(kind5(maker2, addr(maker2, 'b1'), sec + 60, [['k', '30333']]), one);
+    put(kind5(maker2, addr(maker2, 'b1'), sec + 60, [['k', '32333']]), one);
     t.equal('hide: a HIDE stays a HIDE through a delete', (await look()).row(B)?.state, 'declined');
   } finally {
     globalThis.fetch = real;
@@ -1053,7 +1053,7 @@ await decisionsMod.setCollectDecision({ feedUrl: OLD_FIND, source: 'pointer', ti
 // A yes that its maker ended, and nothing names now. Not on beta: there no source runs.
 const DELETED_FIND = 'https://example.com/e2e/collect/deleted-by-its-maker.xml';
 if (!BETA && !SITES) {
-  const pointer = { address: `30333:${getPublicKey(generateSecretKey())}:gone`, at: 1_000 };
+  const pointer = { address: `32333:${getPublicKey(generateSecretKey())}:gone`, at: 1_000 };
   await decisionsMod.setCollectDecision({ feedUrl: DELETED_FIND, source: 'pointer', title: 'A playlist its maker deleted', foundAt: '2026-12-02T00:00:00Z', feedGuid: 'e2e-collect-deleted', pointer }, 'yes', ADMIN_PK);
   await decisionsMod.saveMakerDelete({ feedUrl: DELETED_FIND, pointerAddress: pointer.address, pointerAt: pointer.at, pointerDeletedAt: 2_000 });
 }

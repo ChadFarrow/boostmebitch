@@ -102,8 +102,8 @@ console.log('hiddenElsewhere: a HIDE holds on an allowed site for another spelli
 
 console.log("a maker's delete: it ends the yes that is tied to the same key's pointer (Chad, 2026-12-19)");
 {
-  const A = '30333:' + 'a'.repeat(64) + ':p1';
-  const B = '30333:' + 'b'.repeat(64) + ':p1';
+  const A = '32333:' + 'a'.repeat(64) + ':p1';
+  const B = '32333:' + 'b'.repeat(64) + ':p1';
   const U = 'https://example.com/f.xml';
   const yes = (over = {}) => ({ feedUrl: U, decision: 'yes', feedGuid: 'g-1', pointerAddress: A, pointerAt: 100, pointerDeletedAt: null, ...over });
   const not = () => false;
@@ -362,14 +362,14 @@ eq('every app list is an https URL', COLLECT_APP_LISTS.every((l) => collectableU
 console.log('the pointer leaf, as the collector reads it');
 {
   const PK = 'a'.repeat(64);
-  const ev = (tags, over = {}) => ({ kind: 30333, pubkey: PK, created_at: 100, id: '1'.repeat(64), tags, ...over });
+  const ev = (tags, over = {}) => ({ kind: 32333, pubkey: PK, created_at: 100, id: '1'.repeat(64), tags, ...over });
   const ptr = [['d', 'x'], ['title', 'T'], ['r', 'https://a.example/f.xml'], ['i', 'podcast:guid:g-1']];
   const c = classifyPlaylist(ev(ptr));
   eq('a pointer: its form, feed URL and GUID', [c.form, c.feedUrl, c.feedGuid, c.songs.length], ['pointer', 'https://a.example/f.xml', 'g-1', 0]);
   eq('an http r is not a pointer', classifyPlaylist(ev([['d', 'x'], ['title', 'T'], ['r', 'http://a.example/f.xml'], ['i', 'podcast:guid:g-1']])).form, 'refused');
   eq('a songs event is not a pointer', classifyPlaylist(ev([['d', 'x'], ['title', 'S'], ['i', 'podcast:guid:g-1', 'podcast:item:guid:i-1']])).form, 'songs');
   eq('a tombstone is deleted', playlistDeleted(ev([['d', 'x'], ['title', ''], ['deleted', '1']]), []), true);
-  const del = (pubkey, at) => ({ kind: 5, pubkey, created_at: at, tags: [['a', `30333:${PK}:x`], ['k', '30333']] });
+  const del = (pubkey, at) => ({ kind: 5, pubkey, created_at: at, tags: [['a', `32333:${PK}:x`], ['k', '32333']] });
   eq("the author's kind 5, as new or newer, deletes", [playlistDeleted(ev(ptr), [del(PK, 100)]), playlistDeleted(ev(ptr), [del(PK, 99)])], [true, false]);
   eq("another key's kind 5 deletes nothing", playlistDeleted(ev(ptr), [del('b'.repeat(64), 200)]), false);
   eq('the newest version of an address wins', newestVersions([ev(ptr, { created_at: 1, id: '2'.repeat(64) }), ev(ptr, { created_at: 5, id: '3'.repeat(64) })]).map((e) => e.created_at), [5]);

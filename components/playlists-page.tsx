@@ -578,7 +578,7 @@ export function PlaylistsPage({ collected = false }: { collected?: boolean }) {
         <YourPlaylists onOpen={openPlaylist} curated={curatedMine} curatedCounts={counts} curatedPending={curatedPending} />
       )}
 
-      {/* Nostr-only playlists (kind 30333), read from the relays. Nothing while the
+      {/* Nostr-only playlists (kind 32333), read from the relays. Nothing while the
           switch is off: the deploy neither reads nor writes the kind. */}
       {NOSTR_PLAYLISTS_ON && <NostrPlaylistRows onOpen={openPlaylist} />}
 
