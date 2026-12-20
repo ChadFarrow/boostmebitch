@@ -21,8 +21,8 @@
 //     behind the form refuses SAVE, names it and keeps the edits, and a second SAVE replaces it;
 //     relays that do not answer refuse SAVE and nothing is written; DELETE sends a tombstone and a kind 5, and the link
 //     then says deleted. No sideways scroll on any screen.
-//   --both: PUBLISH (RSS feed and Nostr) stores the row AND one kind 32333 at d = the row's id,
-//     with `r` = its feed and the stored text; SAVE replaces the copy; a guest-key playlist gets
+//   --both: PUBLISH (RSS feed, "Also send to Nostr" ticked) stores the row AND one kind 32333 at
+//     d = the row's id, with `r` = its feed and the stored text; SAVE replaces the copy; a guest-key playlist gets
 //     NO copy (Chad, 2026-12-14); DELETE deletes the row and sends the copy's tombstone + kind 5.
 //   --off: the maker shows no choice, and an account's RSS PUBLISH signs no kind 32333.
 //
@@ -270,11 +270,14 @@ async function nostrOnly(label) {
 }
 
 async function bothForms(label) {
-  console.log(`\n--- ${label}: RSS feed and Nostr ---`);
+  console.log(`\n--- ${label}: RSS feed, also sent to Nostr ---`);
   await fresh(draftOf(`E2E Both ${label}`));
   await go('/playlists/make');
   t.ok(`${label}: the form loads`, await waitFor(CHOICE, 15000));
-  t.ok(`${label}: "RSS feed and Nostr" is picked first`, await js(`document.querySelector('input[name=publish-as][value=both]').checked`));
+  t.ok(`${label}: "RSS feed" is picked first`, await js(`document.querySelector('input[name=publish-as][value=rss]').checked`));
+  // Off until ticked (Chad, 2026-12-20); e2e:nostrconsent pins the box itself.
+  t.equal(`${label}: "Also send to Nostr" starts off`, await js(`document.querySelector('[data-testid=nostr-send] input')?.checked`), false);
+  await js(`(() => { document.querySelector('[data-testid=nostr-send] input').click(); return 1; })()`);
   t.ok(`${label}: with a store, no saving-off note`, !(await js(`!!document.querySelector('[data-testid=saving-off]')`)));
   await press();
   t.ok(`${label}: PUBLISH stores the row`, await waitFor(`!!document.getElementById('published-heading')`, 30000));
@@ -300,7 +303,8 @@ async function bothForms(label) {
 
   // SAVE replaces the copy.
   await go(`/playlists/make?id=${id}`);
-  t.ok(`${label}: the edit form says SAVE sends the copy`, await waitFor(`!!document.querySelector('[data-testid=nostr-copy-note]')`, 30000));
+  t.ok(`${label}: the edit form keeps the box ticked and says the copy is on Nostr`,
+    await waitFor(`document.querySelector('[data-testid=nostr-send] input')?.checked && document.querySelector('[data-testid=nostr-entry]')?.dataset.state === 'on-nostr'`, 30000));
   await waitFor(`document.getElementById('pl-title')?.value === ${JSON.stringify(`E2E Both ${label}`)}`);
   await setTitle(`E2E Both ${label} v2`);
   await press();

@@ -1,6 +1,6 @@
 import { BRAND, type Brand } from '@/lib/brand';
 import { CLIP_LINK_ORIGIN } from '@/lib/clip-links';
-import { CLIPS_ON } from '@/lib/clips-flag';
+import { CLIPS_ON, CLIP_EVENTS_ON } from '@/lib/clips-flag';
 import { COMMUNITY_FEED_ORIGIN, COMMUNITY_FEEDS_ON } from '@/lib/curated-playlists';
 import { BOOST_NOTE_RELAY, OWNER_RELAY } from '@/lib/nostr/boost-relay';
 import { DEFAULT_RELAYS, PROFILE_RELAYS } from '@/lib/nostr/relays';
@@ -41,7 +41,12 @@ const LIVE_READ_ONLY_RELAYS = ['wss://relay.wavlake.com'];
 
 const list = (relays: readonly string[]) => relays.map((r) => `\`${r}\``).join(', ');
 
-function llmsTxt(brand: Brand = BRAND, feedsOn: boolean = COMMUNITY_FEEDS_ON, clipsOn: boolean = CLIPS_ON): string {
+/** Only where the app writes the kind (`NEXT_PUBLIC_CLIP_EVENTS`: alpha). The spec is a draft,
+ *  so this names its pull request, which stays when the branch goes. */
+const CLIP_EVENTS_LINE = `- A maker can also send their own clip to Nostr: one addressable event, kind:35333, signed by their own key, with the two \`i\` tags of a boost note, and \`start\` and \`end\` in seconds. It is not a note and not a boost. Ask a relay for \`{"kinds":[35333],"#k":["podcast:item:guid"]}\`. [The clip spec, a draft](https://github.com/ChadFarrow/PC20-Nostr/pull/64).
+`;
+
+function llmsTxt(brand: Brand = BRAND, feedsOn: boolean = COMMUNITY_FEEDS_ON, clipsOn: boolean = CLIPS_ON, clipEventsOn: boolean = CLIP_EVENTS_ON): string {
   const o = brand.origin;
   const feeds = feedsOn
     ? `
@@ -73,7 +78,7 @@ A clip is a named moment of a podcast episode: a start, an end and a title. No a
 - The times: \`<podcast:soundbite startTime duration>\`, in seconds. \`<enclosure>\` is the episode's file with a media fragment, \`#t=<start>,<end>\`; an app that reads neither plays the whole episode.
 - The maker: \`<itunes:author>\` and \`<dc:creator>\` are the name the maker typed, so it does not prove who they are. \`<podcast:txt purpose="npub">\` is the Nostr key that signed the save; it can be a key made in the browser with no profile. A maker who hides their name has none of these.
 - The feed names nobody to pay. To pay a clip's show, read \`<podcast:value>\` in the episode's own feed.
-`
+${clipEventsOn ? CLIP_EVENTS_LINE : ''}`
     : '';
 
   return `# ${brand.displayName}

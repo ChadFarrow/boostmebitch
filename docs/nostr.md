@@ -2150,6 +2150,51 @@ BOOST ALL builds its own body (`contentOverride`) with `boostAllLines`: `boosted
 
 `signAndPublish` handles both kind:1 boost notes and kind:10333 favorites — a third event kind is ~10 lines.
 
+## What this app signs, and who asked
+
+Chad, 2026-12-20: *"we shouldn't be just sending stuff to Nostr for the user, but then again they
+still have to approve it. And for my sites I just have my signer set to allow all, so I don't
+really know what pop-ups I'm getting"*. A signer set to allow all, and the key this app keeps on
+the device (`LocalSigner`, no popup at all), sign every request with no question, so **our own
+screen is the only "yes" the person sees**. The rule since then: **nothing public goes to Nostr
+under the person's key unless a screen said so before the press, or the person turned it on**. A
+save on this site never posts by itself: a type it could send has a box "Also send to Nostr",
+OFF until ticked, then remembered (`lib/nostr-send.ts`, `storage.nostrSend`; docs/feeds.md).
+"Posting to Nostr" in the account menu lists all of it.
+
+`e2e:nostrconsent` proves the rows marked ✓ in a real browser with a fake signer that logs each
+call and can refuse one kind: the NIP-07 extension, a remote signer (a NIP-46 stub on the local
+relay) and the key this app keeps. Amber signs through the same `nostrApi` methods, one intent per
+request, so it is asked exactly where the extension is (checked by reading `lib/nostr/amber.ts`;
+no phone in the sandbox).
+
+| What starts it | What is signed | Asked each time? | Said before? | On a refusal |
+|---|---|---|---|---|
+| ✓ Opening a page | nothing, but a login token (NIP-98 kind 27235, for our own server, never on a relay) on the clips page, to list your own clips | yes | no; it reaches no relay | the page lists nothing of yours |
+| ✓ PUBLISH, SAVE, DELETE of a hosted playlist | the login token (27235) | yes, once per press | the button | nothing is stored; "did not sign" |
+| ✓ PUBLISH or SAVE with "Also send to Nostr" ticked, UPDATE IT, RETRY | the playlist's entry, kind 32333 (a pointer to its feed, or the full copy where pointers are off), public | yes | the box and its help line | saved all the same; "Nostr apps were not told" with RETRY; no site key |
+| ✓ DELETE of a playlist that is on Nostr, REMOVE IT FROM NOSTR | an empty 32333 version and a kind 5, public | yes, two | the dialog names Nostr | "was not removed" with RETRY |
+| ✓ DELETE of a playlist never sent, box off, a relay silent | nothing | — | — | "could not check" with REMOVE IT FROM NOSTR |
+| PUBLISH with "Nostr only" (alpha) | the playlist, kind 32333, public | yes | the choice | nothing published |
+| A clip saved with its "Also send to Nostr" on, SEND TO NOSTR (alpha, `NEXT_PUBLIC_CLIP_EVENTS`) | the clip, kind 35333, public; DELETE and "Hide name" remove a copy that is out | yes | the box in the clip sheet, the button | docs/feeds.md, "Clips on Nostr" |
+| UPLOAD of a playlist's art | Blossom auth, kind 24242, sent to the upload server only | yes | the button | no upload |
+| ✓ SEND in the boost window, "My feed" | the boost note, kind 1 (on a live stream also a chat line, kind 1311), public | yes | the picker in the boost window | asked once, never posted with the site key; RETRY NOTE |
+| SEND, "Anonymous" | nothing by you: the site key signs (`/api/nostr/site-sign`) | — | the picker | — |
+| ✓ The first boost with a wallet, a wallet change, a favorites privacy choice | app settings, kind 30078 `boostmebitch:settings`, NIP-44 encrypted, 1.5 s later | yes | listed on "Posting to Nostr" | a console line; asked again on the next change |
+| ✓ MUTE (its dialog), and a load where this device holds a mute no relay has | the mute list, kind 10000; the new mute in its encrypted half | yes, once per load | the dialog; "Posting to Nostr" | nothing sent; asked again on the next load, never in a loop |
+| A heart, and a hydration that carries a change | the favorites list, kind 10333, public or private as chosen | yes | the privacy choice ("Your favorites") | the sync notice; retried by itself |
+| Create or connect a Spark wallet; a sign-in with a key-derived wallet that has no backup | the wallet backup, kind 30078, encrypted | yes | the wallet window; "Posting to Nostr" | "no backup" and RETRY, or the next sign-in retries |
+| NWC "back up" switch | the NWC backup, kind 30078, encrypted | yes | the switch | the wallet window says so |
+| Create account (Google) | a starter profile, kind 0, public, and the wallet backup | no popup: the key is new and this app keeps it | the create screen | a console line |
+| Streaming sats with receipts on (not offered on any deploy now) | kind 3369 per payment, 33369 totals, public | yes | the switch on "Posting to Nostr" | the receipt is dropped |
+| LIKE, reply, repost, follow, ZAP, a chat message, a profile edit | kind 17 (+5 to undo), 1, 6, 3, 9734 (to the payee's server), 1311, 0 | yes | the press | nothing sent |
+| A sign-in, a hydration | decrypts: the favorites private half, the mute list, the settings, a wallet backup | yes, unless this device already opened that ciphertext | — | the half stays closed and the page says so |
+
+**The site key never signs in place of a refused signature** (✓ for a refused playlist entry and
+a refused boost note). A refusal is asked once: the remote signer's "approval pending" wait
+(`withApprovalWait`) repeats one request inside `BUNKER_APPROVAL_BUDGET_MS`, with its STOP WAITING
+banner, and a refusal it reads as final ends at once.
+
 ## Site Nostr identity (boost notes for signed-out users)
 
 Since Lightning and Nostr are independent logins, a signed-out boost would otherwise never reach Nostr. The **site owns one persistent Nostr identity** that signs the note on the user's behalf, so "Share on Nostr" is usable when signed out.

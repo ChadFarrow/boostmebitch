@@ -592,15 +592,30 @@ nothing, and no SAVE moves it. The spec's reasons: PC20-Nostr `pc20-playlists.md
   is asked (`nostrDraftFits`). DELETE is a tombstone (`['deleted','1']`) then a kind 5 naming the
   address. An edit's draft slot is `nostr-<d>` (a slot holds no `:`); its base is
   `nostr:<created_at>:<id>` in `expectedUpdatedAt`.
-- **An account's RSS playlist also goes to Nostr** (Chad, 2026-12-14: "Any new ones do both and
-  when a user changes a current one it now goes to Nostr also"). After the row is saved, the maker
+- **An account's RSS playlist goes to Nostr ONLY when its box "Also send to Nostr" is ticked**
+  (Chad, 2026-12-20: "we shouldn't be just sending stuff to Nostr for the user"; until then every
+  PUBLISH and SAVE sent it by itself, and a signer set to allow all, or the key this app keeps,
+  signed it with no popup). The box sits above the buttons wherever an account edits its own RSS
+  playlist (`boxShown`), is OFF for every account until it ticks it, then stays ticked for every
+  next playlist, also after a reload (`storage.nostrSend`, per account; "similar to how Fountain
+  works"), and is the same value as the Playlists switch on "Posting to Nostr" (`useNostrSend`,
+  `lib/nostr-send.ts`, which is also where Clips is added in one line). `submit` reads it AT THE
+  PRESS. The save on this site works the same either way. **An edit of a playlist that is on Nostr
+  already says so** (`playlistOnNostr`, a read; `nostr-entry`) with REMOVE IT FROM NOSTR; a SAVE with
+  the box off that changed the playlist leaves the entry as it is and says so (`point-kept`, with
+  UPDATE IT and REMOVE IT FROM NOSTR; `playlistEntry` skips the line when the pointer already
+  names this feed, title and cover), or says that not every relay answered (`unknown`, CHECK
+  AGAIN). Nothing is signed until one of those is pressed. With the box on, after the row is saved, the maker
   sends a copy (`mirrorPlaylist`): `d` = the row's id, `['r', <feed URL>]` points at the feed, and
   the text is what the server STORED (masked on Buddy), never the form. **The row is the source of
   truth**: each SAVE replaces the copy, and a change made to the copy in another app is
-  overwritten (the edit form says so). The copy runs in its own try and never turns a saved
+  overwritten (the box's help line says so). The copy runs in its own try and never turns a saved
   playlist into an error: it says "The Nostr copy was not sent" with RETRY. Past the event budget
   there is no copy, and an older copy is deleted, with a plain line. The RSS DELETE also deletes
-  the copy when one is on the relays. **A guest-key playlist gets no copy** (Chad, 2026-12-14:
+  the copy when one is on the relays, box on or off (its dialog says so first). **When this
+  account never said yes for it** (box off, no entry seen), a read that could not finish signs
+  nothing (`deleteNostrAddress(…, { unread: 'skip' })` → `delete-unknown`, with REMOVE IT FROM
+  NOSTR): a delete must not put a first public event about a playlist under the user's key. **A guest-key playlist gets no copy** (Chad, 2026-12-14:
   "Keep rss only").
 - **A copy's naddr link opens its FEED, never the copy's own songs** (`loadNostrPlaylistPage`; a
   moderator's hide of the copy's address still applies first). The row is the authority, so an
@@ -667,7 +682,7 @@ and with it off alpha sends the full copy exactly as before.
 - **A verdict is never kept in the browser's HTTP cache** (`max-age=0, s-maxage=60`): with
   `max-age=60` a reader that had seen `trusted` still saw it right after the maker's DELETE, and
   the 410 never reached it (found by `e2e:nostrpointer`). The tab's own memo is a minute.
-- **Writer: after an account's PUBLISH or SAVE, the maker sends a pointer, not the copy**
+- **Writer: after an account's PUBLISH or SAVE with "Also send to Nostr" ticked, the maker sends a pointer, not the copy**
   (`pointPlaylist`): the text and cover the server STORED (the maker's own cover link when there is one, as in the feed), the stored `podcast_guid`, `d` = the
   row id. The PUT route answers `changed` (`sameFeedContent`, `lib/community/rules.ts`); a SAVE that
   changed nothing sends nothing when the relays already hold this pointer. A new version is later
@@ -682,7 +697,8 @@ and with it off alpha sends the full copy exactly as before.
   no version survives** (`readPlaylist`'s `at`): a relay that honours NIP-09 drops the deleted
   versions and keeps only the kind 5, and a pointer at or before it reads as deleted.
 - Pins: `check:nostrplaylist` sections 18 to 23, `check:playlistconformance`, `e2e:nostrpointer`
-  (and `-- --pointers-only`, `-- --off`, `-- --network`).
+  (and `-- --pointers-only`, `-- --off`, `-- --network`), and `e2e:nostrconsent` (the box, the
+  switch, an entry kept or removed, DELETE; docs/nostr.md, "What this app signs, and who asked").
 
 ## Clips — listener clips of a podcast episode (alpha only)
 
@@ -714,6 +730,21 @@ Chad, 2026-12-12: a Podverse-style clipper. The design is `docs/superpowers/spec
   - **Every typed text goes through `inertText`**: RSS apps read `<description>` as HTML after one decode (so does `sanitizeShowNotes` here), so the XML escape alone let a typed name add a live link and hide the text after it behind an open `<!--` (PR #971).
   - **No `<podcast:value>`, ever**: the feed would name a payee for somebody else's episode.
 - **Tests run on a LOCAL Postgres only** (`docs/testing.md`): the community DB is the one real database that www and beta read. On Neon the table needs `npm run community:schema`, which only Chad runs.
+
+### Clips on Nostr (kind 35333, alpha only)
+
+A maker can send their own clip to Nostr, as SAVED DATA and not as a post (Chad, 2026-12-20): one addressable event per clip, `d` = the clip's id, so a second send replaces the first and it shows in no timeline. The form is PC20-Nostr `pc20-clips.md`, **a draft** (PC20-Nostr #64): a format change is a PR there first. The switch is `NEXT_PUBLIC_CLIP_EVENTS`, its own and on for alpha only (docs/ops.md). The wire format is the import-free leaf `lib/nostr/clip-event.ts` (the kind is ONE constant), the relay half `lib/nostr/clips.ts`, the presses `components/clips/use-clip-nostr.ts`; the words are in docs/ui.md, "Clips".
+
+- **Nothing goes out by itself** (Chad: "we should not be just sending stuff to Nostr for the user"). One press, or SAVE with the checkbox on, sends ONE clip. No old clips in bulk. The one thing that follows another action is a removal, after the maker's own DELETE or "Hide name".
+- **Only the signed-in account signs.** No function takes a signer, so a guest key and the site key can never sign a clip.
+- **A "hide my name" clip is never sent, and the SITE is asked at the press, not this tab's list**: `sendClipEvent` reads `GET /api/clips/<id>` as a stranger does, and no owner key there (`publicClip`) means hidden, also when that was done in another tab.
+- **A delete is signed ONLY when a relay has the clip now.** A tombstone and a kind 5 name the maker's key beside the clip's id, which is also the public page's address, so one for a clip that was never sent would publish exactly what "hide my name" hides. With nothing found and a relay that did not answer, the app says so and signs nothing.
+- **The database first, then Nostr.** A removal that fails (the signer says no, no relay takes it) leaves the event out, and My clips then shows it: the relays are the record of what is on Nostr, nothing is stored on the device. A clip that Nostr has and the list does not is offered for removal only when `/api/clips/<id>` answers 410: the list stops at 100 clips, so "not in my list" is not "deleted".
+- **Where it goes**: the maker's NIP-65 write relays with `DEFAULT_RELAYS` (`resolvePublishRelays`), **without `relay.onlyboosts.social`**, which takes boosts and refuses clips, also when their own list names it. Reads ask the same relays.
+- **The link in the event (`r`) is the ALPHA page** (`CLIP_EVENT_ORIGIN`, `lib/clip-links.ts`), never `location`. When clips go live: point it at `CLIP_LINK_ORIGIN` and make alpha's `/clip/<id>` redirect there, in one change. Only the maker can sign an event again, so an old one keeps the alpha link until they press SEND AGAIN (a moved link reads as changed); the redirect covers the rest.
+- **The clip is not a boost**: no amount, no `t`, no zap tag, so no boost count takes it. The app does not read other people's clips from Nostr; the lists stay the site's own.
+
+Pinned by `check:clipevent` and `npm run e2e:clipnostr`. The kind 1 note of `docs/superpowers/specs/2026-12-17-clips-nostr-draft.md` was not built.
 
 ## Podroll (`<podcast:podroll>`, host-recommended shows)
 
