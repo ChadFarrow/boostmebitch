@@ -18,6 +18,11 @@
 // mounted cover logged `onError`, `0->1`, then the reset, then `idx=0`, and
 // stayed a broken image for good.
 //
+// SECTION 2 PINS THE ORDER (2026-12-20). When `/api/art` refuses the episode's
+// own picture, the card shows that picture's ORIGINAL, not the show's cover: two
+// songs of a playlist showed the playlist's cover because both small copies came
+// first. Answered by `Fetch` interception, so no host decides the result.
+//
 // `Network.setBlockedURLs` is the instant failure on purpose. A 404 from a
 // server takes a round trip and lands after the effect, which is why the
 // feed-buttons e2e answers with Fetch interception instead and never saw this.
@@ -32,7 +37,7 @@ await requireApp(APP, `Nothing is serving ${APP}. Start it with \`npm run build 
 
 const HGH = 'ac746d09-7c3b-5bcd-b28a-f12d6456ca8f'; // Homegrown Hits
 const HGH_ITEM = 'de330c86-439f-46d5-a83e-ee870aa20c1c'; // Episode 157
-const BLOCKED = 'episode-157.gif'; // that episode's own art; both its URLs carry the name unencoded
+const BLOCKED = 'episode-157.'; // that episode's own art, in both its URLs. No extension: the pattern is case-sensitive, and the feed went from .gif to .GIF
 
 const sk = generateSecretKey();
 const pubkey = getPublicKey(sk);
@@ -103,6 +108,30 @@ t.ok('the card shows a loaded image or the initial tile', await js(`(() => {
   const c = ${CARD}; const i = c?.querySelector('img');
   return i ? i.complete && i.naturalWidth > 0 : !!c?.querySelector('[aria-hidden="true"]'); })()`),
   await js(`${CARD}?.firstElementChild?.firstElementChild?.outerHTML?.slice(0, 200) ?? 'no card'`));
+
+console.log('\n2. The proxy refuses the episode art: its own original comes before the show\'s cover');
+await send('Network.setBlockedURLs', { urls: [] });
+const PIXEL = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+const asked = [];
+page.on((m) => {
+  if (m.method !== 'Fetch.requestPaused') return;
+  const { requestId, request } = m.params;
+  const proxied = request.url.includes('/api/art?');
+  asked.push(proxied ? 'small' : 'original');
+  void send('Fetch.fulfillRequest', proxied
+    ? { requestId, responseCode: 502, body: '' }
+    : { requestId, responseCode: 200, responseHeaders: [{ name: 'content-type', value: 'image/png' }], body: PIXEL });
+});
+await send('Fetch.enable', { patterns: [{ urlPattern: `*${BLOCKED}*` }] });
+await send('Page.reload', { ignoreCache: true });
+await until('document.readyState === "complete"');
+t.ok('the card names the episode again', await until(`(${CARD}?.innerText ?? '').includes('Episode 157')`, 40000));
+await js(`${CARD}.scrollIntoView({ block: 'center' })`);
+const OWN = `(() => { const i = ${CARD}?.querySelector('img'); return !!i && i.complete && i.naturalWidth > 0 && !i.getAttribute('src').startsWith('/api/art') && i.getAttribute('src').includes('${BLOCKED}'); })()`;
+t.ok("the card shows the episode's own original", await until(OWN, 20000),
+  await js(`${CARD}?.querySelector('img')?.getAttribute('src') ?? 'no img'`));
+t.equal('the small copy was asked first, then the original', asked.slice(0, 2), ['small', 'original']);
+await send('Fetch.disable');
 
 t.equal('no page exception', pageErrors, []);
 

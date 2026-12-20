@@ -1525,7 +1525,10 @@ export function FullscreenPlayer({
                 artOk,
               }) || episode.image || podcast.image
             }
-            artwork={podcast.artwork}
+            // `|| podcast.image`: `buildPodcast` drops an `artwork` equal to
+            // `image`, and without a second small copy `smallFirst` below has
+            // nothing to fall to: a track's 10 MB original, with the gate shut.
+            artwork={podcast.artwork || podcast.image}
             // The downloaded cover, and it is the LAST rung — see
             // <PodcastCover>'s `localSrc` and `nowPlayingCover` in the
             // store. Chapter and track art still win whenever the network
@@ -1536,6 +1539,9 @@ export function FullscreenPlayer({
             title={podcast.title}
             seed={podcast.id?.toString()}
             lowPriority
+            // While the art gate is shut (`preferOriginal` below is off): no
+            // full-size original on a starved connection.
+            smallFirst
             // The one surface that paints a cover large. Every other
             // caller takes the 320 default, which is a list tile at 2x.
             w={640}
