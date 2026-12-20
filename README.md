@@ -335,7 +335,7 @@ A Podcasting 2.0 **playlist** is any `*L` medium, and a `musicL` feed is the awk
 
 - `https://www.boostmebuddy.com/feeds/playlists.opml`: every playlist made on this app, as OPML.
 - `https://www.boostmebuddy.com/feeds/directory.opml`: every playlist `/playlists` shows, one group per source, as OPML.
-- [The playlist spec](https://github.com/ChadFarrow/PC20-Nostr/blob/main/pc20-playlists.md): the kind 30333 Nostr event that announces a `musicL` playlist feed. The relay filter is `{"kinds":[30333]}`.
+- [The playlist spec](https://github.com/ChadFarrow/PC20-Nostr/blob/main/pc20-playlists.md): the kind 32333 Nostr event that announces a `musicL` playlist feed. The relay filter is `{"kinds":[32333]}`.
 
 `/api/playlist?url=&offset=&limit=` returns one **page** of resolved tracks. It is deliberately a GET: the answer is public and byte-identical for every viewer, so a shared CDN cache can serve it, unlike the per-user POST batch routes. `/playlists` collects two curated sets — one publisher feed of our own, so a new playlist appears with no deploy, and a separate list of playlists by other authors on other hosts, kept separate so attribution is never implied falsely. `lib/musicl-resolver.ts` is the RSS rescue for remote items Podcast Index hasn't indexed, walking host feed → publisher feed → album feed.
 

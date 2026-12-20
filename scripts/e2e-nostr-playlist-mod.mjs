@@ -37,7 +37,7 @@ import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { localAppUrl } from './local-target.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19 } from 'nostr-tools';
 
-const KIND = 30333;
+const KIND = 32333;
 const MOD_KIND = 30078;
 const MOD_D = 'boostmebitch:playlist-moderation';
 // A throwaway moderator the dev server can name: derived, never a real key.
