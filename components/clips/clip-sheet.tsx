@@ -20,7 +20,7 @@ import { announceClipsChanged } from './episode-clips';
 import type { TranscriptCue } from '@/lib/transcript';
 import type { Episode, Podcast } from '@/lib/types';
 import { CLIP_EVENTS_ON } from '@/lib/clips-flag';
-import { storage } from '@/lib/storage';
+import { useNostrSend } from '@/lib/use-nostr-send';
 import type { StoredClip } from '@/lib/community/clip-rules';
 import { ClipNostrLine } from './clip-nostr-line';
 import { useClipNostr } from './use-clip-nostr';
@@ -79,10 +79,10 @@ export function ClipSheet({
   // My clips. A guest has no switch: leaving the name empty already shows none.
   const [hideName, setHideName] = useState(false);
   // "Also send to Nostr" (Chad, 2026-12-20): off at first; once checked it stays checked for
-  // every next clip of this account until it is unchecked (`storage.clipNostr`).
+  // every next clip of this account until it is unchecked. The switch "Clips" on "Posting to
+  // Nostr" (the account menu) is the same value (`useNostrSend`, lib/nostr-send.ts).
   const npub = identity?.npub ?? null;
-  const [toNostr, setToNostr] = useState(false);
-  useEffect(() => { setToNostr(!!npub && storage.clipNostr.get(npub)); }, [npub]);
+  const [toNostr, setToNostr, toNostrVisitOnly] = useNostrSend('clips', npub);
   const nostr = useClipNostr();
   const [tried, setTried] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -289,7 +289,7 @@ export function ClipSheet({
                           className="accent-bolt"
                           checked={toNostr && !hideName}
                           disabled={hideName}
-                          onChange={(e) => { setToNostr(e.target.checked); storage.clipNostr.set(npub, e.target.checked); }}
+                          onChange={(e) => setToNostr(e.target.checked)}
                           aria-describedby="clip-to-nostr-hint"
                           data-clip-to-nostr
                         />
@@ -297,9 +297,10 @@ export function ClipSheet({
                       </label>
                     )}
                   </div>
-                  {CLIP_EVENTS_ON && npub && (toNostr || hideName) && (
+                  {CLIP_EVENTS_ON && npub && (toNostr || hideName || toNostrVisitOnly) && (
                     <p id="clip-to-nostr-hint" className="text-xs text-muted" data-clip-to-nostr-hint>
-                      {hideName ? 'A clip with a hidden name is not sent to Nostr.' : 'It goes to your relays with your Nostr name. Copies can stay after a delete.'}
+                      {hideName ? 'A clip with a hidden name is not sent to Nostr.' : toNostr ? 'It goes to your relays with your Nostr name. Copies can stay after a delete.' : null}
+                      {toNostrVisitOnly && <span className="text-bolt"> This choice holds for this visit only: this browser did not keep it.</span>}
                     </p>
                   )}
                 </div>
