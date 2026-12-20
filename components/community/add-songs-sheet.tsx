@@ -44,19 +44,24 @@ function Thumb({ image, fallback }: { image?: string; fallback?: string }) {
  */
 function useSettled(on: boolean): () => boolean {
   const since = useRef(0);
-  useEffect(() => { if (on) since.current = Date.now(); }, [on]);
+  const was = useRef(on);
+  useEffect(() => { if (on && !was.current) since.current = Date.now(); was.current = on; }, [on]);
   return () => Date.now() - since.current > 600;
 }
+
+/** A PUBLISH, SAVE or DELETE is out, so the list may not change. */
+const NOT_NOW = 'Not taken out: the playlist is being sent.';
 
 /** A row's state while + ADD checks it, or the reason it was refused. */
 type Check = { checking: true } | { refused: string };
 
 function SongRow({ title, artist, image, added, onAdd, onRemove, preview, check }: {
-  title: string; artist?: string; image?: string; added: boolean; onAdd?: () => void; onRemove: () => void;
+  title: string; artist?: string; image?: string; added: boolean; onAdd?: () => void; onRemove: () => boolean;
   preview?: { feedGuid: string; itemGuid: string; episode?: Episode; podcast?: Podcast };
   check?: Check;
 }) {
   const settled = useSettled(added);
+  const [stuck, setStuck] = useState(false);
   return (
     <li className="flex flex-wrap items-center gap-3 py-2" data-add-row>
       {preview ? <SongPreviewButton {...preview} title={title} image={image} /> : <Thumb image={image} />}
@@ -69,7 +74,7 @@ function SongRow({ title, artist, image, added, onAdd, onRemove, preview, check 
       ) : added ? (
         // A press takes it out again (Chad, 2026-12-19: "will not let me unselect something I
         // selected"). The same button element as + ADD, so the focus stays on it.
-        <button type="button" className={`${ROW_BTN} text-bolt`} onClick={() => { if (settled()) onRemove(); }} aria-label={`✓ ADDED. Remove ${title}`} data-added>
+        <button type="button" className={`${ROW_BTN} text-bolt`} onClick={() => { if (settled()) setStuck(!onRemove()); }} aria-label={`✓ ADDED. Remove ${title}`} data-added>
           ✓ ADDED <span aria-hidden className="text-bone/70">×</span>
         </button>
       ) : check && 'refused' in check ? (
@@ -79,6 +84,7 @@ function SongRow({ title, artist, image, added, onAdd, onRemove, preview, check 
           {check ? 'CHECKING…' : '+ ADD'}
         </button>
       )}
+      {added && stuck && <p className="basis-full text-xs text-muted" role="status" data-remove-refused>{NOT_NOW} Press it again.</p>}
       {check && 'refused' in check && (
         <p className="basis-full text-xs text-muted" role="status" data-add-refused>{check.refused}</p>
       )}
@@ -287,7 +293,7 @@ export function AddSongsSheet({ songs, onAdd, onRemove, onAddAlbum, onLate, onCl
     const out = stillIn(id);
     const ok = onRemove(out);
     setAlbumAdds((m) => ({ ...m, [id]: !ok
-      ? { ...(m[id] as Extract<AlbumAdd, { state: 'done' }>), text: 'Not taken out: the playlist is being sent. Press UNDO again.' }
+      ? { ...(m[id] as Extract<AlbumAdd, { state: 'done' }>), text: `${NOT_NOW} Press UNDO again.` }
       : { state: 'done', added: false, text: `Took ${out.length === 1 ? '1 song' : `${out.length} songs`} out again`, cannot: [] } }));
   };
   /** The album of a search result, loaded by the press. A reason when it cannot be opened. */

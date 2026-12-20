@@ -80,7 +80,7 @@ async function setup(tab, { stubStore = false } = {}) {
   tab.on((m) => {
     const r = m.method === 'Network.requestWillBeSent' ? m.params.request : null;
     // `/__nextjs_`: the dev server's own error overlay, about a socket the fence refused.
-    if (r && !['GET', 'HEAD', 'OPTIONS'].includes(r.method) && !r.url.includes('/__nextjs_')) writes.push(`${r.method} ${r.url}`);
+    if (r && !['GET', 'HEAD', 'OPTIONS'].includes(r.method) && !r.url.startsWith(`${APP}/__nextjs_`)) writes.push(`${r.method} ${r.url}`);
   });
   if (!stubStore) return;
   // Only OUR store's two reads are answered here; everything else goes to the real server.

@@ -357,15 +357,39 @@ for (const title of drafts3) {
   await waitFor(`document.querySelector('[data-local-drafts] li')`);
   t.equal('...and all three are still there', await onDevice(), drafts3);
 }
-// A browser that refuses every write of the account's drafts (a full store): nothing moves, so the
-// signed-out draft is listed once, where it is, and is still on the disk.
+// A browser that refuses every new write of the account's drafts (a full store). The two drafts made
+// signed out cannot move, so each stays on the disk: still one row each, OPEN opens that one and
+// leaves the account's own, and DISCARD takes out that one and no other (reviews of #977, #979).
 await js(`(() => { for (const k of Object.keys(localStorage)) if (k.startsWith('bmb:playlist_draft')) localStorage.removeItem(k); return 1; })()`);
 await seedGuest(draft({ title: 'my last draft' }), labels);
+const NAMED = `${GUEST_KEY}:new-e2efull`;
+await js(`localStorage.setItem(${JSON.stringify(NAMED)}, localStorage.getItem(${JSON.stringify(GUEST_KEY)}).replace('my last draft', 'a named one')); 1`);
+await seed(draft({ title: "the account's own" }), labels);
 const full = await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => { const set = Storage.prototype.setItem; Storage.prototype.setItem = function (k, v) { if (k.startsWith('bmb:playlist_draft:npub')) throw new DOMException('full', 'QuotaExceededError'); return set.call(this, k, v); }; })()` });
+const onDisk = () => js(`[${JSON.stringify(GUEST_KEY)}, ${JSON.stringify(NAMED)}, ${JSON.stringify(KEY)}].map((k) => JSON.parse(localStorage.getItem(k) ?? 'null')?.draft.title ?? null)`);
+const drafts3full = ['a named one', 'my last draft', "the account's own"];
+const rowOf = (title) => `[...document.querySelectorAll('[data-local-drafts] li')].find((l) => l.innerText.includes(${JSON.stringify(title)}))`;
 await go('/playlists');
-t.ok('a full store: the draft made signed out is listed', await waitFor(`document.querySelectorAll('[data-local-drafts] li').length >= 1`));
+await waitFor(`document.querySelector('[data-local-drafts] li')`);
 await wait(800);
-t.equal('...once, and it is still on the disk', [await onDevice(), (await guestStored())?.draft.title], [['my last draft'], 'my last draft']);
+t.equal('a full store: one row for each draft', await onDevice(), drafts3full);
+t.equal('...and each is still on the disk', await onDisk(), ['my last draft', 'a named one', "the account's own"]);
+for (const title of drafts3full) {
+  await click(`${rowOf(title)}?.querySelector('a')`);
+  t.ok(`a full store: OPEN on "${title}" opens that one`, await waitFor(`document.querySelector('#pl-title')?.value === ${JSON.stringify(title)}`, 10000), String(await titleNow()));
+  await wait(400);
+  await js('history.back()');
+  await waitFor(`location.pathname === '/playlists' && document.querySelector('[data-local-drafts] li')`, 10000);
+  await wait(400);
+  t.equal('...and all three are still listed and on the disk', [await onDevice(), await onDisk()], [drafts3full, ['my last draft', 'a named one', "the account's own"]]);
+}
+for (const [title, rest, disk] of [['my last draft', ['a named one', "the account's own"], [null, 'a named one', "the account's own"]], ['a named one', ["the account's own"], [null, null, "the account's own"]]]) {
+  await click(`${rowOf(title)}?.querySelector('button')`);
+  await waitFor(`[...${rowOf(title)}.querySelectorAll('button')].some((b) => b.textContent.trim() === 'YES')`, 3000);
+  await click(`[...${rowOf(title)}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'YES')`);
+  await wait(600);
+  t.equal(`a full store: DISCARD on "${title}" takes out that one, for good`, [await onDevice(), await onDisk()], [rest, disk]);
+}
 await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: full.result.identifier });
 await go('/playlists');
 await waitFor(makeNew);

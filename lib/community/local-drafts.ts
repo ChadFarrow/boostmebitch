@@ -196,9 +196,28 @@ export function moveGuestNewDrafts(npub: string): void {
 export function moveGuestDefaultDraft(npub: string): void {
   const work = storage.playlistDraft.get(null);
   if (!work || (!work.draft.title.trim() && !work.draft.songs.length)) return;
-  // `setOrKeep`, not `set`: a refused write kept in memory, under a random name, was one more
-  // copy of the same draft at each call (review of #977).
-  if (storage.playlistDraft.setOrKeep(npub, { ...work, editingId: null, expectedUpdatedAt: null }, NEW_DRAFT_PREFIX + randomId())) {
-    storage.playlistDraft.clear(null);
-  }
+  if (refusedSlot && storage.playlistDraft.get(npub, refusedSlot)) return;
+  const slot = refusedSlot ?? (`${NEW_DRAFT_PREFIX}${randomId()}` as const);
+  const landed = storage.playlistDraft.set(npub, { ...work, editingId: null, expectedUpdatedAt: null }, slot);
+  if (landed) storage.playlistDraft.clear(null);
+  refusedSlot = landed ? null : slot;
+}
+/**
+ * The slot of a default draft that a full store REFUSED to move: the copy is in memory only
+ * and the original is still on the disk. One name until the page reloads, because a new name
+ * at each look listed the same draft again and again (review of #977).
+ */
+let refusedSlot: `${typeof NEW_DRAFT_PREFIX}${string}` | null = null;
+
+/** The default signed-out draft is listed in a slot of its own, so the bare address is the account's. */
+export const guestDefaultHasOwnSlot = (): boolean => refusedSlot !== null;
+
+/**
+ * DISCARD in "On this device": the draft, and the signed-out original that a refused move
+ * left on the disk. Without that one the draft came back at once.
+ */
+export function discardLocalDraft(npub: string | null, slot?: string): void {
+  storage.playlistDraft.clear(npub, slot);
+  if (!npub || !slot || !isNewDraftSlot(slot)) return;
+  if (slot === refusedSlot) { storage.playlistDraft.clear(null); refusedSlot = null; } else storage.playlistDraft.clear(null, slot);
 }

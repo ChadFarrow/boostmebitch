@@ -133,7 +133,7 @@ async function setup(tab, { signedInAs = null } = {}) {
     if (m.method === 'Runtime.exceptionThrown') errors.push((m.params.exceptionDetails?.exception?.description ?? '').slice(0, 200));
     const r = m.method === 'Network.requestWillBeSent' ? m.params.request : null;
     // `/__nextjs_`: the dev server's own error overlay, about a socket the fence refused.
-    if (r && !['GET', 'HEAD', 'OPTIONS'].includes(r.method) && !r.url.includes('/__nextjs_')) writes.push(`${r.method} ${r.url}`);
+    if (r && !['GET', 'HEAD', 'OPTIONS'].includes(r.method) && !r.url.startsWith(`${APP}/__nextjs_`)) writes.push(`${r.method} ${r.url}`);
   });
   // No socket but the dev server's own (HMR): nothing reaches a relay. The draft's
   // writes are counted, and refused while `__refuse` is set, as a full disk refuses.
@@ -623,7 +623,7 @@ try {
 
   // ---- 11. PUBLISH while an album is being checked ---------------------------------------
   console.log('\n11. the maker: PUBLISH pressed while an album is being checked');
-  await openMaker('new-race', 'Race', filler(10));
+  await openMaker('new-race', 'Race', [...filler(10), { feedGuid: FEED(101), itemGuid: 'a101-s2' }]);
   await search('Forty');
   probeDelay = 200;
   await A.js(`(${ITEM('Forty')}.querySelector('[data-add-album]').click(), 1)`);
@@ -634,6 +634,16 @@ try {
   // Section 10 made this browser's guest key, so PUBLISH asks nothing first.
   for (let i = 0; i < 40 && !held.post; i++) await wait(250);
   t.ok('PUBLISH is out (held here, never sent)', !!held.post);
+  // ✓ ADDED in the same moment: the list may not change, and the row says so.
+  await A.js(`([...document.querySelectorAll('main button')].find((x) => x.textContent.trim() === '+ ADD SONGS').click(), 1)`);
+  await A.until(`!!${SHEET}?.querySelector('[data-add-songs-search]')`, 10000);
+  await search('Nine');
+  await A.js(`(document.querySelector('[data-album-row]').click(), 1)`);
+  await A.until(`!!document.querySelector('[data-added]')`, 15000);
+  await A.js(`(document.querySelector('[data-added]').click(), 1)`);
+  t.ok('✓ ADDED while a PUBLISH is out: not taken out, in words', await A.until(`document.querySelector('[data-remove-refused]')?.textContent === 'Not taken out: the playlist is being sent. Press it again.'`, 5000) && await A.js(`!!document.querySelector('[data-added]')`));
+  await A.js(`([...${SHEET}.querySelectorAll('button')].find((x) => x.textContent.trim() === 'DONE').click(), 1)`);
+  await A.until(`!document.querySelector('[role="dialog"]')`, 5000);
   await wait(4500);
   probeDelay = 0;
   t.equal('the album is refused, in words', await A.js(`document.querySelector('[data-album-late]')?.textContent`), 'Forty: Not added: the playlist was being sent. Add the album again.');
