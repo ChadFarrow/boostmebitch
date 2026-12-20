@@ -220,6 +220,15 @@ export function NostrLiveStreams() {
       .then((streams) => (streams ? commit(streams.map((s) => s.rawEvent)) : undefined))
       .catch(() => { /* the index is never a reason to fail this row */ });
 
+    // The read-only announcement relays (relay.wavlake.com) are a THIRD pass,
+    // awaited by nothing. In the relay pass's union, one that connected and
+    // never answered held every row to the quiet timer (+2.5 s, measured);
+    // here it can only be late with its own rows. Nor is it a reason to fail
+    // the row, the same as the index.
+    void fetchNostrLiveEvents({ announcementOnly: true })
+      .then(commit)
+      .catch(() => {});
+
     try {
       await commit(await fetchNostrLiveEvents());
       if (mountedRef.current) setFailed(false);
