@@ -49,6 +49,9 @@
 // drifts. favorites-list.ts is importable by plain Node because it has NO
 // imports at all — keep it that way.
 
+// FIRST: the size-line section signs a throwaway event with nostr-tools. It
+// opens no socket, and this keeps it so (check:testfence).
+import './no-public-relays.mjs';
 import {
   EMPTY_BASELINE,
   EMPTY_LOCAL,
