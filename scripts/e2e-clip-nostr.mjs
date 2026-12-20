@@ -236,6 +236,7 @@ const put = await call(A, 'PUT', `/api/clips/${C1}`, { patch: { startSec: 61, en
 t.equal('the clip changes on the site', put.status, 200);
 await openMine(C1);
 t.ok('...the row says "changed since"', await stateIs(C1, 'changed') && /changed since/.test(await lineOf(C1)), await lineOf(C1));
+await page.js(`${row(C1)}.scrollIntoView({ block: 'center' }), 1`);
 await shotBoth('my-clips-changed');
 await press(`${row(C1)}.querySelector('[data-clip-nostr-send]')`);
 t.ok('SEND AGAIN: on Nostr', await stateIs(C1, 'saved', 30000), await lineOf(C1));
@@ -246,6 +247,7 @@ console.log('--- 4. a relay that does not answer ---');
 silent = true;
 await openMine(C2);
 t.ok('"could not be checked", never "not on Nostr"', await stateIs(C2, 'unknown', 30000) && !/Not on Nostr/.test(await lineOf(C2)), await lineOf(C2));
+await page.js(`${row(C2)}.scrollIntoView({ block: 'center' }), 1`);
 await shotBoth('my-clips-unknown');
 silent = false;
 t.ok('Check again', await press(`document.querySelector('[data-clip-nostr-check]')`));
