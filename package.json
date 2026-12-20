@@ -242,6 +242,7 @@
     "check:testfence": "node --experimental-strip-types scripts/check-test-fence.mjs",
     "check:relaysocket": "node --experimental-strip-types scripts/check-relay-socket.mjs",
     "check:boostrelay": "node --experimental-strip-types scripts/check-boost-relay.mjs",
+    "check:liveread": "node scripts/check-live-read.mjs",
     "check:livemerge": "node --experimental-strip-types scripts/check-live-merge.mjs",
     "check:livescan": "node --experimental-strip-types scripts/check-live-scan.mjs",
     "check:liveover": "node --experimental-strip-types scripts/check-live-over.mjs",

@@ -1,7 +1,8 @@
-import { nip19, type Event } from 'nostr-tools';
+import { nip19, type Event, type Filter } from 'nostr-tools';
 import { withPool, FEED_QUERY_MAX_WAIT_MS, FEED_QUIET_MS } from './pool';
 import { collectEventsByAuthors, collectEventsDetailed } from './event-queries';
 import { DEFAULT_RELAYS, sanitizeRelays } from './relays';
+import { readIsTrustworthy } from './read-trust';
 import { fetchProfileDetailed } from './profile';
 import { storage } from '../storage';
 import { fnvHash, isHlsUrl } from '../util';
@@ -82,12 +83,54 @@ export interface NostrLiveStream {
 }
 
 // Union of DEFAULT_RELAYS and a few extras known to carry kind:30311 events
-// (e.g. zap.stream publishes to these).
+// (e.g. zap.stream publishes to these). Also the relays a live room's chat is
+// READ from and WRITTEN to (`publishLiveChat`, the live-stream boost's
+// kind:1311), so a relay goes here only when we mean to publish to it.
 export const LIVE_STREAM_RELAYS = sanitizeRelays([
   ...DEFAULT_RELAYS,
   'wss://relay.zap.stream',
   'wss://nostr.wine',
 ]);
+
+/**
+ * Relays that are asked for kind:30311 ANNOUNCEMENTS and nothing else: never a
+ * chat line, a profile, a boost note or any other write.
+ *
+ * `wss://relay.wavlake.com`: Wavlake's own live streams (a platform key, the
+ * artist p-tagged as `Host`) name only this relay and reach none of the others
+ * (measured 2026-12-19, its "Testing Live Streams" broadcast). Read-only
+ * because Wavlake is still building this, and a chat line or a boost note from
+ * here is not something it asked to receive. The relay also carries other
+ * platforms' announcements, old ones still marked `live` among them —
+ * `shapeLiveStreams`' freshness rule and `keepNewestVersions` keep those off.
+ *
+ * **Each read asks these SEPARATELY, never in one union with the others.** A
+ * relay that takes the socket and never answers held the union to its deadline:
+ * measured in a browser against local relays, +2.5 s on the /live list (the
+ * quiet timer) and +8 s on every `/live/<npub>`, also for hosts who have
+ * nothing to do with Wavlake. Read by the three kind:30311 reads only, each
+ * beside its main read: `fetchNostrLiveEvents` takes what it holds when the
+ * main read is done and never waits; `fetchLiveStreamByAddr` and
+ * `fetchLatestStreamByPubkey` wait at most `ANNOUNCEMENT_ONLY_WAIT_MS`.
+ */
+const LIVE_ANNOUNCEMENT_ONLY_RELAYS = ['wss://relay.wavlake.com'];
+
+/** How long a deep-link read waits for `LIVE_ANNOUNCEMENT_ONLY_RELAYS`. On
+ *  2026-12-20 relay.wavlake.com connected in 0.25 s and sent EOSE at 0.4 s, so
+ *  this only bounds one that connects and then says nothing. */
+const ANNOUNCEMENT_ONLY_WAIT_MS = 2500;
+
+const hostOf = (url: string): string => {
+  try { return new URL(url).host.toLowerCase(); } catch { return url; }
+};
+
+/** The announcement-only relays that `relays` does not already ask. A link
+ *  whose hints name one waits for it like any other relay, with the full
+ *  window: the link says the event lives there. */
+function announcementOnlyBeside(relays: string[]): string[] {
+  const asked = new Set(relays.map(hostOf));
+  return LIVE_ANNOUNCEMENT_ONLY_RELAYS.filter((r) => !asked.has(hostOf(r)));
+}
 
 // A `live`-tagged event whose newest version is older than this is treated as a
 // stale/ended broadcast and dropped (streams that ended without an `ended`
@@ -250,9 +293,8 @@ export async function fetchNostrLiveEvents(opts?: {
   limit?: number;
 }): Promise<Event[]> {
   const { limit = 200 } = opts ?? {};
-  const relays = LIVE_STREAM_RELAYS;
 
-  return withPool(relays, async (pool) => {
+  const collect = (relays: string[]) => withPool(relays, async (pool) => {
     try {
       // Quiet-timer backstop, NOT `pool.querySync`. This runs on the homepage
       // beside the global feed, on the same shared pool, and it repolls every
@@ -288,6 +330,16 @@ export async function fetchNostrLiveEvents(opts?: {
       return [];
     }
   });
+
+  // The announcement-only relays are their own read, and THIS ONE NEVER WAITS
+  // FOR IT (see LIVE_ANNOUNCEMENT_ONLY_RELAYS): what it holds when the main
+  // read is done goes in; a late answer is left for the next poll, 60 s on, on
+  // a socket that is warm by then. relay.wavlake.com answered in 0.4 s against
+  // the main read's ~1.7 s, so in practice it is always in.
+  let extra: Event[] = [];
+  void collect(LIVE_ANNOUNCEMENT_ONLY_RELAYS).then((events) => { extra = events; });
+  const main = await collect(LIVE_STREAM_RELAYS);
+  return [...main, ...extra];
 }
 
 // `streamAddrOf` lives in the import-free leaf beside the merge that keys on it.
@@ -356,6 +408,7 @@ export async function fetchLiveStreamByAddr(
   relayHints: string[] = [],
 ): Promise<NostrLiveStream | null> {
   const relays = sanitizeRelays([...relayHints, ...LIVE_STREAM_RELAYS]).slice(0, 20);
+  const beside = announcementOnlyBeside(relays);
   // Use querySync (waits for all relays to EOSE or maxWait), NOT fetchLatestEvent
   // — a stream's event often lives ONLY on a slow host relay (e.g. fountain.fm),
   // and fetchLatestEvent resolves as soon as the fast empty relays EOSE, giving
@@ -370,12 +423,16 @@ export async function fetchLiveStreamByAddr(
       // deep-link said "not found" even though the main-page list (a broad,
       // unfiltered query) found the same stream. A host has few streams, so
       // fetching all and filtering is cheap.
-      const events = await pool.querySync(
-        relays,
-        { kinds: [30311], authors: [pubkey], limit: 30 },
-        { maxWait: FEED_QUERY_MAX_WAIT_MS },
-      );
-      const matches = events
+      const filter = { kinds: [30311], authors: [pubkey], limit: 30 };
+      // The announcement-only relays beside it, with their own short window
+      // (see LIVE_ANNOUNCEMENT_ONLY_RELAYS). A failure there is not this read's.
+      const [main, extra] = await Promise.all([
+        pool.querySync(relays, filter, { maxWait: FEED_QUERY_MAX_WAIT_MS }),
+        beside.length
+          ? pool.querySync(beside, filter, { maxWait: ANNOUNCEMENT_ONLY_WAIT_MS }).catch(() => [] as Event[])
+          : ([] as Event[]),
+      ]);
+      const matches = [...main, ...extra]
         .filter((e) => (e.tags.find((t) => t[0] === 'd')?.[1] ?? '') === dTag)
         .sort((a, b) => b.created_at - a.created_at);
       return matches[0] ? parseNostrLiveStream(matches[0]) : null;
@@ -416,15 +473,36 @@ export async function fetchLatestStreamByPubkey(
   relayHints: string[] = [],
 ): Promise<{ stream: NostrLiveStream | null; trustworthy: boolean }> {
   const relays = sanitizeRelays([...relayHints, ...LIVE_STREAM_RELAYS]).slice(0, 20);
+  const beside = announcementOnlyBeside(relays);
   try {
     // Two queries: streams the pubkey AUTHORED (self-published) and streams
     // that p-TAG the pubkey (platform-published on their behalf). Neither
     // uses a `#d` filter — same reasoning as fetchLiveStreamByAddr:
     // fountain.fm and other host relays don't honor tag filters reliably
     // in-browser — and the host-role check is applied client-side below.
+    //
+    // Each query also goes to the announcement-only relays, as its own read
+    // with a short window (see LIVE_ANNOUNCEMENT_ONLY_RELAYS). Their relays
+    // COUNT toward `complete` exactly as they would in one union — a reached
+    // relay that did not answer still means "not live" is not proved — only
+    // the wait for one is shorter.
+    const both = async (filter: Filter) => {
+      const [main, extra] = await Promise.all([
+        collectEventsDetailed(relays, filter, FEED_QUERY_MAX_WAIT_MS),
+        beside.length ? collectEventsDetailed(beside, filter, ANNOUNCEMENT_ONLY_WAIT_MS) : null,
+      ]);
+      return {
+        events: [...main.events, ...(extra?.events ?? [])],
+        complete: readIsTrustworthy({
+          eventInHand: false,
+          reached: main.reached + (extra?.reached ?? 0),
+          answered: main.answered + (extra?.answered ?? 0),
+        }),
+      };
+    };
     const [authored, tagged] = await Promise.all([
-      collectEventsDetailed(relays, { kinds: [30311], authors: [pubkey], limit: 50 }, FEED_QUERY_MAX_WAIT_MS),
-      collectEventsDetailed(relays, { kinds: [30311], '#p': [pubkey], limit: 50 }, FEED_QUERY_MAX_WAIT_MS),
+      both({ kinds: [30311], authors: [pubkey], limit: 50 }),
+      both({ kinds: [30311], '#p': [pubkey], limit: 50 }),
     ]);
     const events = [...authored.events, ...tagged.events];
     const complete = authored.complete && tagged.complete;
