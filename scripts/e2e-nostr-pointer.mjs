@@ -7,14 +7,14 @@
 // own origin from the store, so nothing here fetches a public feed.
 //   Both switches (the default run):
 //     COMMUNITY_DB_URL=postgres://postgres@127.0.0.1:54339/postgres NEXT_PUBLIC_COMMUNITY_PLAYLISTS=on \
-//     NEXT_PUBLIC_NOSTR_PLAYLISTS=on NEXT_PUBLIC_NOSTR_PLAYLIST_POINTERS=on npx next dev -p 3141
+//     NEXT_PUBLIC_NOSTR_PLAYLISTS=on NEXT_PUBLIC_NOSTR_PLAYLIST_POINTERS=on npm run e2e:server -- dev -p 3141
 //     APP_URL=http://localhost:3141 COMMUNITY_DB_URL=<same> npm run e2e:nostrpointer
 //   Pointers only (--pointers-only): the same server WITHOUT NEXT_PUBLIC_NOSTR_PLAYLISTS=on.
 //   Switch off (--off): the same server WITHOUT NEXT_PUBLIC_NOSTR_PLAYLIST_POINTERS=on (and
 //     `npm run e2e:nostrmaker -- --both` against it: the full copy, as before this switch).
 //   The network read (--network): a server with the pointer switch and NO COMMUNITY_DB_URL,
 //     so even a feed of this app's origin is fetched through `safeFetch`:
-//     NEXT_PUBLIC_NOSTR_PLAYLIST_POINTERS=on npx next dev -p 3141
+//     NEXT_PUBLIC_NOSTR_PLAYLIST_POINTERS=on npm run e2e:server -- dev -p 3141
 //     APP_URL=http://localhost:3141 npm run e2e:nostrpointer -- --network
 //
 // What it pins:
@@ -252,7 +252,12 @@ const MIRROR = `document.querySelector('[data-testid=nostr-copy]')?.dataset.stat
 const setTitle = (v) => js(`(() => { const el = document.getElementById('pl-title');
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, ${JSON.stringify(v)});
   el.dispatchEvent(new Event('input', { bubbles: true })); return 1; })()`);
+const setArt = (v) => js(`(() => { const el = document.getElementById('pl-art');
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, ${JSON.stringify(v)});
+  el.dispatchEvent(new Event('input', { bubbles: true })); return 1; })()`);
 const press = () => js(`(() => { document.querySelector('[data-publish]').click(); return 1; })()`);
+// A real picture: the SAVE route reads the maker's cover link and refuses a dead one.
+const ART = 'https://feeds.fountain.fm/a43Ic3kG9KZNwtwOqTWP/files/COVER_ART---DEFAULT---54639a46-e3df-4612-8b81-f18785109ae2.jpg';
 const naddrOf = (d, key = pk) => nip19.naddrEncode({ kind: KIND, pubkey: key, identifier: d });
 const LINK = `document.querySelector('[data-testid=nostr-playlist-link]')?.innerText ?? ''`;
 const ROWS = `document.querySelectorAll('li button[data-row-play]').length`;
@@ -330,10 +335,12 @@ async function run(label) {
   await waitFor(`document.getElementById('pl-title')?.value === ${JSON.stringify(`E2E Pointer ${label}`)}`);
   if (!ONLY) t.ok(`${label}: the edit form says SAVE tells Nostr apps`, /SAVE also tells Nostr apps/.test(await js(`document.querySelector('[data-testid=nostr-copy-note]')?.innerText ?? ''`)));
   await setTitle(`E2E Pointer ${label} v2`);
+  await setArt(ART);
   await press();
   t.ok(`${label}: a changed SAVE tells Nostr apps`, await waitFor(`${MIRROR} === 'point-sent'`, 30000));
   const v2 = newestOf(atD(id, pk));
   t.equal(`${label}: the newest version is the new title`, tag(v2, 'title'), `E2E Pointer ${label} v2`);
+  t.equal(`${label}: the maker's own cover link, as the feed has it`, tag(v2, 'image'), ART);
   t.ok(`${label}: later than the version ahead of the clock`, v2.created_at > ahead.created_at);
   t.equal(`${label}: still a pointer`, pointerTags(v2), [['i', `podcast:guid:${guid}`]]);
 

@@ -713,7 +713,8 @@ export function PlaylistMaker() {
           throw new Error('could not read the stored playlist');
         }
         const r = await m.pointPlaylist({
-          d: id, title: stored.title, image: communityCoverUrl(id, coverVersion(stored.updatedAt)), feedUrl, feedGuid,
+          d: id, title: stored.title, // The cover the feed names: the maker's own link when there is one (app/feeds/playlists/[file]/route.ts).
+          image: stored.artUrl ?? communityCoverUrl(id, coverVersion(stored.updatedAt)), feedUrl, feedGuid,
         }, identity, { changed }, AbortSignal.timeout(MIRROR_WAIT_MS));
         if (gen !== formGen.current) return;
         setMirror({ op: 'point', id, feedUrl, state: r.state === 'sent' ? 'sent' : 'none', naddr: r.naddr });

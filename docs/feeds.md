@@ -646,6 +646,8 @@ and with it off alpha sends the full copy exactly as before.
   vectors against it (`check:playlistconformance`, reported, never gating).
 - **The trust rule reads the feed's CHANNEL only** (`playlistFeedFacts`, `lib/feed-xml.ts`): the keys
   in `<podcast:txt purpose="npub|nostr">`, `<podcast:guid>` (compared in ANY case) and `<podcast:medium>` (exactly `musicL`).
+  The channel's edge is found on the masked text (`trustHead`): a `</podcast:liveItem>` written in a
+  live item's CDATA put the text after it in the channel, so a guest's txt named a key (review, 2026-12-20).
   Never `parseFeedNpubs`: it reads `<podcast:person>` and item-level txt, so a playlist that
   features an artist would answer for the artist's key. A 410 is deleted (also with no delete
   event); a timeout, a 404, a 5xx or a body that is not RSS is unreadable, never refused.
@@ -666,7 +668,7 @@ and with it off alpha sends the full copy exactly as before.
   `max-age=60` a reader that had seen `trusted` still saw it right after the maker's DELETE, and
   the 410 never reached it (found by `e2e:nostrpointer`). The tab's own memo is a minute.
 - **Writer: after an account's PUBLISH or SAVE, the maker sends a pointer, not the copy**
-  (`pointPlaylist`): the text and cover the server STORED, the stored `podcast_guid`, `d` = the
+  (`pointPlaylist`): the text and cover the server STORED (the maker's own cover link when there is one, as in the feed), the stored `podcast_guid`, `d` = the
   row id. The PUT route answers `changed` (`sameFeedContent`, `lib/community/rules.ts`); a SAVE that
   changed nothing sends nothing when the relays already hold this pointer. A new version is later
   than the newest the writer read for the address, a kind 5 included (`writeBase`), also against a

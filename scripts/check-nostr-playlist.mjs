@@ -418,6 +418,14 @@ console.log('\n19. a feed\'s facts, channel only');
   equal('another purpose names no key', playlistFeedFacts(feed(`${head}<podcast:txt purpose="verify">${N1}</podcast:txt>`))?.keys, []);
   equal('a txt inside an item names no key', playlistFeedFacts(feed(head, `<item><podcast:txt purpose="npub">${N2}</podcast:txt></item>`))?.keys, []);
   equal('a txt inside a liveItem names no key', playlistFeedFacts(feed(`${head}<podcast:liveItem status="live"><podcast:txt purpose="npub">${N2}</podcast:txt></podcast:liveItem>`))?.keys, []);
+  // A live item's own text must not close the live item early (found in review, 2026-12-20).
+  const trap = `</podcast:liveItem><podcast:txt purpose="npub">${N2}</podcast:txt>`;
+  const live = (body) => feed(`<podcast:liveItem status="live"><description>${body}</description></podcast:liveItem>${head}<podcast:txt purpose="npub">${N1}</podcast:txt>`);
+  equal('a liveItem close tag in its CDATA does not put its txt in the channel', playlistFeedFacts(live(`<![CDATA[${trap}]]>`)), { keys: [PK], guid: G, medium: 'musicL' });
+  equal('...nor one in a comment', playlistFeedFacts(live(`<!-- ${trap} -->`))?.keys, [PK]);
+  equal('a liveItem that never closes names no key', playlistFeedFacts(feed(`${head}<podcast:liveItem status="live"><podcast:txt purpose="npub">${N2}</podcast:txt>`))?.keys, []);
+  equal('a GUID in CDATA is read', playlistFeedFacts(feed(`<podcast:guid><![CDATA[${G}]]></podcast:guid><podcast:medium>musicL</podcast:medium>`))?.guid, G);
+  equal('an <item written in the channel text does not end the channel', playlistFeedFacts(feed(`<description><![CDATA[see <item> one]]></description>${head}<podcast:txt purpose="npub">${N1}</podcast:txt>`))?.keys, [PK]);
   equal('a person npub names no key', playlistFeedFacts(feed(`${head}<podcast:person npub="${N2}">Artist</podcast:person>`))?.keys, []);
   equal('no rss tag: no facts', playlistFeedFacts(`<html><body>${head}</body></html>`), null);
   equal('an item guid is not the feed GUID', playlistFeedFacts(feed('<podcast:medium>musicL</podcast:medium>', `<item><podcast:guid>${G}</podcast:guid></item>`))?.guid, null);
