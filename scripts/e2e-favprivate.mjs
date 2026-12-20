@@ -337,7 +337,7 @@ async function muteNotice() {
   }
   return js(`(() => { const m = ${MENU}; if (!m) return 'THE ACCOUNT MENU WOULD NOT OPEN';
     const el = [...m.querySelectorAll('[role="status"]')].find((e) => /mute/i.test(e.textContent || ''));
-    return el ? el.textContent.replace(/\s+/g, ' ').trim() : null; })()`);
+    return el ? el.textContent.replace(/\\s+/g, ' ').trim() : null; })()`);
 }
 
 // ---------------------------------------------------------------------------

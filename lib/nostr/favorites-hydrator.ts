@@ -437,8 +437,11 @@ async function runHydrate(
   // the one place that still believes a baseline no other caller does.
   const baseline = trustedBaseline(identity.npub);
   // The user answered "remove them here" to the 'private-missing' question, for
-  // at least as many entries as are missing now: their emptiness is asked for,
-  // as a delete-all is, so the empty-merge guards below let it through.
+  // at least as many entries as are missing now. That answers for THOSE
+  // entries only: the planner gets the count (`removalConfirmed`), never
+  // `emptyIsIntentional`, so a public removal in the same pass that the user
+  // did not see still gets its own question; and the empty-cache guard below
+  // is excused only when the planner did not refuse.
   const missingNow = missingPrivateEntries({
     readTags: read.tags,
     readPrivateTags: read.privateTags,
@@ -447,7 +450,7 @@ async function runHydrate(
     held: all,
   });
   const removalAnswered = confirmRemoval !== undefined && missingNow > 0 && missingNow <= confirmRemoval;
-  const deliberatelyEmpty = storage.favCleared.get(identity.npub) || removalAnswered;
+  const deliberatelyEmpty = storage.favCleared.get(identity.npub);
   const merged = mergeFavoritesList({
     read: read.list,
     local,
@@ -642,7 +645,10 @@ async function runHydrate(
     baselineClaimsEntries: baselineSawList(rawBaseline),
     carriedNodes,
   });
-  if (!deliberatelyEmpty && (plan.reason === 'wholesale-delete' || (mergedTotal === 0 && cacheHasEntries))) {
+  // A 'mass-removal' has already returned above with its own question.
+  const removalExcusesEmpty = removalAnswered && plan.reason !== 'wholesale-delete';
+  if (!deliberatelyEmpty && !removalExcusesEmpty
+    && (plan.reason === 'wholesale-delete' || (mergedTotal === 0 && cacheHasEntries))) {
     if (adoptable) {
       // Fall THROUGH to the paint, and only the paint. `plan` is untouched, so
       // nothing is published and `onSynced` is never called — no baseline is
