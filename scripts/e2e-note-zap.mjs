@@ -31,6 +31,15 @@
 //      Send arms. Nothing is asked for an invoice. The button is at least 24x24
 //      (WCAG 2.5.8) and the page does not overflow at 390 px. E2E_SHOTS=<dir>
 //      also saves the dialog at phone and desktop width, dark and light.
+//   5. The signer DENIES the zap request: nothing is asked for an invoice,
+//      nothing reaches the wallet, the dialog says so once in the quiet colour
+//      ("Not sent: your signer did not sign the zap request …"), not as a red
+//      failure, and Send arms again. One press asks the signer once.
+//   6. The signer NEVER answers: Send reads "asking your signer…", Escape
+//      closes the dialog, and the signature that arrives AFTER the close pays
+//      nothing — no invoice request, no invoice to the wallet. Before
+//      2026-12-20 a close left the zap running, so a late approval paid a zap
+//      whose dialog was gone.
 //
 // NO SATS MOVE AND NOTHING REACHES A PUBLIC RELAY OR LNURL SERVER:
 //   - every relay socket the page opens is redirected to a LOCAL relay, which
@@ -134,17 +143,32 @@ page.on(async (m) => {
 });
 
 // The signer: the viewer's key behind a NIP-07 `window.nostr`, signed in Node.
+// `zapSign` (sections 5 and 6) changes what it does with a kind:9734 only:
+// 'deny' rejects it as an extension does, 'hold' answers nothing until
+// `releaseHeld()` signs it late.
+let zapSign = 'sign';
+const zapSignCalls = [];
+const held = [];
+const answer = (rid, r) => js(`window.__bmbResolve(${JSON.stringify(rid)}, ${JSON.stringify(r)})`).catch(() => {});
+const releaseHeld = async () => {
+  for (const { rid, tmpl } of held.splice(0)) await answer(rid, { out: finalizeEvent(tmpl, viewer.sk), err: null });
+};
 await send('Runtime.addBinding', { name: 'bmbSigner' });
 page.on(async (m) => {
   if (m.method !== 'Runtime.bindingCalled' || m.params.name !== 'bmbSigner') return;
   const { rid, fn, args } = JSON.parse(m.params.payload);
+  if (fn === 'signEvent' && args[0]?.kind === 9734) {
+    zapSignCalls.push(zapSign);
+    if (zapSign === 'deny') return answer(rid, { out: null, err: 'User rejected' });
+    if (zapSign === 'hold') { held.push({ rid, tmpl: args[0] }); return; }
+  }
   let out, err = null;
   try {
     if (fn === 'getPublicKey') out = viewer.pk;
     else if (fn === 'signEvent') out = finalizeEvent(args[0], viewer.sk);
     else err = `no such method ${fn}`;
   } catch (e) { err = String(e?.message ?? e); }
-  await js(`window.__bmbResolve(${JSON.stringify(rid)}, ${JSON.stringify({ out, err })})`);
+  await answer(rid, { out, err });
 });
 await send('Page.addScriptToEvaluateOnNewDocument', { source: `
   try { if (${JSON.stringify(WHATS_NEW_ID)}) localStorage.setItem('bmb:whats_new', ${JSON.stringify(WHATS_NEW_ID)}); } catch {}
@@ -286,6 +310,58 @@ console.log('--- 4. no wallet picked: Send stays off, and the dialog leads to th
     `opacity ${await js(`getComputedStyle(${sendBtn}).opacity`)}`);
   t.equal('nothing asked for an invoice', callbacks.length - before, 0);
   await js(`localStorage.removeItem('e2e:unpicked'); 1`);
+}
+
+const openZap = async () => {
+  await send('Page.navigate', { url: `${APP}/npub/${lud16Author.npub}` });
+  t.ok('the boost note shows, with ⚡ zap', await waitFor(ZAP_ACTION, 45000));
+  t.ok('⚡ zap opens the dialog', (await js(`(() => { ${ZAP_ACTION}.click(); return 1; })()`)) && await waitFor(zapDialog, 8000));
+  const sendBtn = `[...(${zapDialog}?.querySelectorAll('button') ?? [])].find((b) => b.textContent.trim() === 'Send 100 sats')`;
+  t.ok('Send arms', await waitFor(`${sendBtn} && !${sendBtn}.disabled`, 8000), await js(`${zapDialog}?.innerText`));
+  return sendBtn;
+};
+
+console.log('--- 5. the signer DENIES the zap request ---');
+{
+  zapSign = 'deny';
+  zapSignCalls.length = 0;
+  const before = callbacks.length;
+  const sendBtn = await openZap();
+  await js(`${sendBtn}?.click()`);
+  const NOT_SIGNED = `${zapDialog}?.querySelector('[data-zap-not-signed]')`;
+  t.ok('the dialog says it was not sent', await waitFor(NOT_SIGNED, 10000), await js(`${zapDialog}?.innerText`));
+  const said = await js(`${NOT_SIGNED}?.textContent ?? ''`);
+  console.log(`        says: ${said}`);
+  t.ok('...that the signer did not sign, in its words, and that nothing was paid',
+    /did not sign the zap request/.test(said) && /User rejected/.test(said) && /nothing was paid/.test(said), said);
+  t.ok('...in the quiet colour, with no red failure line', !(await js(`!!${zapDialog}?.querySelector('.text-red-400')`)));
+  t.equal('nothing asked for an invoice', callbacks.length - before, 0);
+  t.equal('nothing reached the wallet', await js('window.__invoices'), []);
+  t.equal('one press asked the signer once', zapSignCalls.length, 1);
+  t.ok('Send arms again', await waitFor(`${sendBtn} && !${sendBtn}.disabled`, 5000));
+  await wait(3000);
+  t.equal('...and nothing asked the signer again on its own', zapSignCalls.length, 1);
+}
+
+console.log('--- 6. the signer NEVER answers: the dialog closes, a late signature pays nothing ---');
+{
+  zapSign = 'hold';
+  zapSignCalls.length = 0;
+  const before = callbacks.length;
+  const sendBtn = await openZap();
+  await js(`${sendBtn}?.click()`);
+  const asking = `[...(${zapDialog}?.querySelectorAll('button') ?? [])].find((b) => b.textContent.trim() === 'asking your signer…')`;
+  t.ok('Send reads "asking your signer…"', await waitFor(asking, 8000), await js(`${zapDialog}?.innerText`));
+  t.equal('the signer was asked', zapSignCalls.length, 1);
+  await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  t.ok('Escape closes the dialog while the signer is asked', await waitFor(`!${zapDialog}`, 5000));
+  // The user approves in their signer after closing: the signature arrives.
+  await releaseHeld();
+  await wait(4000);
+  t.equal('the late signature asked for no invoice', callbacks.length - before, 0);
+  t.equal('...and nothing reached the wallet', await js('window.__invoices'), []);
+  zapSign = 'sign';
 }
 
 console.log(`\n${t.count - t.fails}/${t.count} passed`);

@@ -12,7 +12,7 @@
 
 import { decodeLnurl, encodeLnurl } from './lnurl-bech32';
 import type { EventTemplate } from 'nostr-tools';
-import { buildLnurlComment, lnurlCallbackRefused, lnurlCommentRetry, lnurlErrorReason } from '../util';
+import { buildLnurlComment, getErrorMessage, lnurlCallbackRefused, lnurlCommentRetry, lnurlErrorReason } from '../util';
 import { sparkPayInvoice } from './spark';
 import { weblnPayInvoice } from './webln';
 import { pickRail, type Rail } from './boost';
@@ -24,6 +24,7 @@ import { NwcIndeterminateError } from './nwc-errors';
 // without reaching past the v4v surface (docs/money-boosts.md, rule 11).
 export { NwcIndeterminateError };
 import { activeNostr } from '@/lib/nostr/signer';
+import { unlessStopped, SignStoppedError } from '@/lib/nostr/publish';
 
 /** A provider's LUD-06 payRequest document, plus the two NIP-57 fields. */
 interface LnurlPayMetadata {
@@ -48,6 +49,22 @@ export class ZapNotAttemptedError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'ZapNotAttemptedError';
+  }
+}
+
+/**
+ * The user's signer did not sign the zap request — it refused, or it did not
+ * answer — so nothing was paid. A `ZapNotAttemptedError` like every failure
+ * before the invoice, told apart so the dialog can say it calmly: a NIP-57 zap
+ * is signed BEFORE it is paid, so a deny here is the user choosing not to zap,
+ * not a fault. `reason` is the signer's own words, quoted, never paraphrased.
+ */
+export class ZapNotSignedError extends ZapNotAttemptedError {
+  readonly reason: string;
+  constructor(reason: string) {
+    super(`your signer did not sign the zap request (“${reason}”), so nothing was paid`);
+    this.name = 'ZapNotSignedError';
+    this.reason = reason;
   }
 }
 
@@ -116,6 +133,21 @@ export async function sendZap(args: {
   /** Rail the user picked in the modal. Falls back to pickRail() priority when
    *  omitted — without threading it, a WebLN-override user got zapped over NWC. */
   rail?: Rail;
+  /**
+   * Stops the zap at any point BEFORE the invoice reaches the wallet: while the
+   * zap request waits for the user's signer, and during the invoice fetch. A
+   * signature that arrives after it fired is dropped, and nothing is paid. It
+   * cannot stop a payment the wallet already has — `onPaying` marks that line.
+   */
+  signal?: AbortSignal;
+  /**
+   * Called synchronously right before the invoice goes to the wallet, after the
+   * last `signal` check. From here on the zap cannot be stopped, so a dialog
+   * that let the user close it while the signer was asked must stop letting it.
+   */
+  onPaying?: () => void;
+  /** The user's signer signed the zap request (the dialog's label moves on). */
+  onSigned?: () => void;
 }): Promise<SendZapResult> {
   let prepared: PreparedZap;
   try {
@@ -131,6 +163,10 @@ export async function sendZap(args: {
       ? e
       : new ZapNotAttemptedError(e instanceof Error ? e.message : String(e));
   }
+
+  // The last moment the zap can be stopped: nothing has reached a wallet yet.
+  if (args.signal?.aborted) throw new ZapNotAttemptedError('the zap was stopped before it was paid');
+  args.onPaying?.();
 
   let preimage: string;
   try {
@@ -226,7 +262,19 @@ async function prepareZap(args: Parameters<typeof sendZap>[0]): Promise<Prepared
     tags,
     content: args.comment ?? '',
   };
-  const signed = await nostr.signEvent(template);
+  // Signed BEFORE anything is paid (NIP-57), so a refusal or a signer that
+  // never answers ends the zap here, with nothing spent. `signal` is the
+  // dialog's close: before it, a close left this running, so a signature that
+  // came after it (an approval tapped a minute later) paid a zap whose dialog
+  // was gone.
+  let signed: Awaited<ReturnType<typeof nostr.signEvent>>;
+  try {
+    signed = await unlessStopped(nostr.signEvent(template), args.signal);
+  } catch (e) {
+    if (e instanceof SignStoppedError) throw new ZapNotAttemptedError('the zap was stopped before it was paid');
+    throw new ZapNotSignedError(getErrorMessage(e, 'no answer'));
+  }
+  args.onSigned?.();
 
   // The LUD-21 comment is the typed message, fitted to `commentAllowed`. No
   // BoostBox descriptor: a zap is never a boost payment (boost invariant 12),
