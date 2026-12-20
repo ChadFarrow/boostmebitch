@@ -7,7 +7,7 @@ import { BRAND, clientTag, noteBrandFor, type Brand } from '../brand';
 import { COMMUNITY_FEED_ORIGIN, COMMUNITY_FEED_PATH } from '../curated-playlists';
 import { storage } from '../storage';
 import { DEFAULT_RELAYS, resolvePublishRelays } from './relays';
-import { boostRelayBeside } from './boost-relay';
+import { boostRelaysBeside } from './boost-relay';
 import { withPool } from './pool';
 import type { NostrIdentity } from './auth';
 import { signAndPublish, publishSignedEvent, type PublishedNote } from './publish';
@@ -25,12 +25,12 @@ interface PublishArgs {
   /**
    * EXACTLY these relays and no other, for `publishBoostNote`. For a test on its
    * local relay; an app surface passes `author` instead, or its notes miss
-   * `BOOST_NOTE_RELAY`.
+   * `BOOST_NOTE_RELAY` and `OWNER_RELAY`.
    */
   relays?: string[];
   /**
    * The signed-in person whose key signs the note. `publishBoostNote` sends it to
-   * their `resolvePublishRelays`, and to `BOOST_NOTE_RELAY` beside them.
+   * their `resolvePublishRelays`, and to `BOOST_NOTE_RELAY` and `OWNER_RELAY` beside them.
    */
   author?: NostrIdentity | null;
   /**
@@ -828,27 +828,27 @@ function buildBoostNoteTemplate(args: PublishArgs, selfSigned: boolean): EventTe
 }
 
 /**
- * Send a signed boost note to `BOOST_NOTE_RELAY`, beside the publish to `relays`.
+ * Send a signed boost note to `BOOST_NOTE_RELAY` and `OWNER_RELAY`, beside the publish to `relays`.
  *
  * NOT AWAITED AND NOT COUNTED, so it can never make a boost worse: the modal waits
  * for the person's relays only, and "Published to N/M" counts those only. It never
- * rejects. A refusal is normal: that relay takes no note of a feed with no
- * `podcast:guid`, and none of a show it excludes.
+ * rejects. A refusal is normal: the first takes no note of a feed with no
+ * `podcast:guid` and none of a show it excludes, the second only whitelisted keys.
  *
- * A note that ONLY this relay took is therefore NOT published. It is an index of
- * boosts: no follower's client reads it, and neither does this app, so "posted" would be
+ * A note that ONLY these two took is therefore NOT published. The first is an index of
+ * boosts and the second is Chad's: no follower's client reads it, and neither does this app, so "posted" would be
  * false. On the site path it would also take RETRY NOTE away; that retry sends the same
- * signed event (`state.signed`), so the relay gets one id and counts one boost. The
- * person's own note says "Published to 0/N" and has no retry, as before this relay.
+ * signed event (`state.signed`), so each relay gets one id and counts one boost. The
+ * person's own note says "Published to 0/N" and has no retry, as before these relays.
  */
-async function sendToBoostRelay(signed: Event, relays: string[], exact: boolean): Promise<void> {
-  const url = boostRelayBeside(relays, exact);
-  if (!url) return;
-  try {
-    await withPool([url], (pool) => pool.publish([url], signed)[0]);
-  } catch (e) {
-    console.info(`[boost-relay] ${url} did not take the note:`, e instanceof Error ? e.message : e);
-  }
+async function sendBeside(signed: Event, relays: string[], exact: boolean): Promise<void> {
+  await Promise.all(boostRelaysBeside(relays, exact).map(async (url) => {
+    try {
+      await withPool([url], (pool) => pool.publish([url], signed)[0]);
+    } catch (e) {
+      console.info(`[boost-relay] ${url} did not take the note:`, e instanceof Error ? e.message : e);
+    }
+  }));
 }
 
 export async function publishBoostNote(
@@ -866,7 +866,7 @@ export async function publishBoostNote(
     signal: opts.signal,
     onSigned: (signed) => {
       opts.onSigned?.();
-      void sendToBoostRelay(signed, relays, exact);
+      void sendBeside(signed, relays, exact);
     },
   });
 }
@@ -893,7 +893,7 @@ export async function publishBoostNote(
  * would put Buddy's words under the other brand's.
  *
  * `relays` is where the signed note goes: DEFAULT_RELAYS, with BOOST_NOTE_RELAY
- * beside them, unless a caller names others. Both modals leave it out. It exists for `e2e:mentions`, which must
+ * and OWNER_RELAY beside them, unless a caller names others. Both modals leave it out. It exists for `e2e:mentions`, which must
  * reach only its own local relay — without it, nine runs of that script put 117
  * one-time-key test notes on the public relays (2026-11-17,
  * lib/nostr/test-boost-notes.ts). It is an option here and deliberately NOT
@@ -954,7 +954,7 @@ export async function publishBoostNoteViaSite(
     onStamp: opts.onStamp,
   });
   const relays = opts.relays ?? DEFAULT_RELAYS;
-  void sendToBoostRelay(state.signed!, relays, !!opts.relays);
+  void sendBeside(state.signed!, relays, !!opts.relays);
   const note = await publishSignedEvent(state.signed!, relays);
   if (note.acceptedRelays.length === 0) throw new Error('no relay accepted the note');
   return { note, signer: state.signer!, why: state.why };

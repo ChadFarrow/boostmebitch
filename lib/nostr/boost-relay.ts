@@ -1,5 +1,5 @@
 /**
- * The ONE relay that gets boost notes and nothing else.
+ * The relays that get boost notes and nothing else: this one and `OWNER_RELAY`.
  *
  * `relay.onlyboosts.social` is Reed's: a central store of podcast boosts that
  * feeds onlyboosts.social, so a note sent there shows on that site at once
@@ -18,19 +18,31 @@
 export const BOOST_NOTE_RELAY = 'wss://relay.onlyboosts.social';
 
 /**
- * The relay a boost note goes to BESIDE `relays`, or null.
+ * Chad's own relay. He wants a copy of every boost note of his apps there (2026-12-19).
+ *
+ * It takes a note only from a key on its whitelist: his own and the site keys he
+ * added. It refuses the note of any other listener, which is normal here too.
+ * It is his personal relay, so it is no default and no zap receipt goes there:
+ * `/api/nostr/zap-receipt-sign` signs for anybody who asks.
+ */
+export const OWNER_RELAY = 'wss://chadf.nostr1.com';
+
+const BESIDE = [BOOST_NOTE_RELAY, OWNER_RELAY] as const;
+
+/**
+ * The relays a boost note goes to BESIDE `relays`.
  *
  * `exact`: somebody named the list, so it is the whole list. That is a test on its
  * local relay (117 test notes reached public relays in 2026-11), or a person's
  * `bmb:relays` override for a note under their OWN key. The site path never reads
  * that override: such a note goes to `DEFAULT_RELAYS`, and here too.
  *
- * Beside, never in, the list: `resolvePublishRelays` caps at 20, and a fifth
- * relay pushed into a full list would drop one of the person's own. A person
- * who already lists it gets null, so the note is not sent there twice.
+ * Beside, never in, the list: `resolvePublishRelays` caps at 20, and one more
+ * relay pushed into a full list would drop one of the person's own. A relay
+ * that the person already lists is left out, so the note is not sent there twice.
  */
-export function boostRelayBeside(relays: readonly string[], exact: boolean): string | null {
-  if (exact) return null;
-  const same = (url: string) => url.trim().replace(/\/+$/, '').toLowerCase() === BOOST_NOTE_RELAY;
-  return relays.some(same) ? null : BOOST_NOTE_RELAY;
+export function boostRelaysBeside(relays: readonly string[], exact: boolean): string[] {
+  if (exact) return [];
+  const listed = new Set(relays.map((url) => url.trim().replace(/\/+$/, '').toLowerCase()));
+  return BESIDE.filter((url) => !listed.has(url));
 }
