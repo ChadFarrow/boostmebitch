@@ -131,6 +131,7 @@ export function LivePlayedTracks({
                   title={splitTargetLabel(p.split, 'Untitled track')}
                   w={160}
                   lowPriority
+                  smallFirst
                   className="w-9 h-9 rounded object-cover flex-shrink-0 border border-bone/15"
                 />
                 <span className="min-w-0 flex-1">

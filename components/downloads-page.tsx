@@ -531,11 +531,9 @@ export function DownloadRow({
         aria-label={`Play ${r.title}`}
       >
         {/* THE STORED COVER IS PASSED ALONE, with no `artwork` beside it.
-            `artCandidates` puts every PROXIED url ahead of every raw one, and a
-            `blob:` is not proxyable — so passing both would order the network
-            copy of the artwork FIRST and leave the local bytes as its fallback,
-            which is backwards on the one surface that has to paint with no
-            connection. With no download the normal pair is passed — PI's
+            This is the one surface that has to paint with no connection, so
+            nothing on the network stands behind the stored bytes. With no
+            download the normal pair is passed — PI's
             `image` and `artwork` often disagree, and the ladder needs both. */}
         <PodcastCover
           image={cover ?? r.image}

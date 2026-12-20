@@ -2561,6 +2561,8 @@ export function Player() {
               seed={podcast.id?.toString()}
               // Nothing about a 48px thumbnail is worth a frame of audio.
               lowPriority
+              // Nor a 10 MB original, when the proxy cannot shrink the track's art.
+              smallFirst
               w={160}
               // The tile changes IN PLACE on every track, so it holds the old
               // picture until the new one has loaded. Without it ⏭ left it

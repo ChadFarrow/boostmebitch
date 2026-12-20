@@ -375,8 +375,8 @@ export function artUploadServers(userServers: readonly string[]): string[] {
 
 /**
  * The longest side an uploaded cover keeps. The cover route serves 1400 px, and
- * the art check reads at most 24 MP: a 24 MP phone photo (5712 x 4284) is over
- * that, so it must shrink in the browser or the check refuses it.
+ * the art check reads at most `MAX_ART_PIXELS` (25 MP): a 48 MP phone photo is
+ * over that, so it must shrink in the browser or the check refuses it.
  */
 export const ART_UPLOAD_MAX_PX = 3000;
 

@@ -2103,16 +2103,50 @@ pulled from nineteen unrelated hosts. Through the proxy the same 53 covers are
 `loading="lazy"` and `decoding="async"` were already in place and are not the
 fix. They control *when* a cover is fetched; this controls *how big it is*.
 
-**The raw third-party URLs stay in `artCandidates`, behind the proxied ones,
-and that is what keeps this an accelerator rather than a dependency.**
+**The raw third-party URLs stay in `artCandidates`, each behind its own proxied
+copy, and that is what keeps this an accelerator rather than a dependency.**
 `<PodcastCover>`'s `onError` ladder therefore falls all the way through to the
 URL the app used before the proxy existed: a route that is undeployed,
 rate-limited, out of memory, or handed something sharp cannot decode costs the
-speed-up and nothing else. Drop that tail and one broken route blanks every
+speed-up and nothing else. Drop them and one broken route blanks every
 cover on the twelve surfaces this component renders on, several seconds after
 they appeared, looking exactly like a CDN fault. Order it the other way round
 and the feature is installed and inert. Both shapes are pinned by
 `npm run check:art`.
+
+### A picture's own original comes before another thing's cover
+
+`<PodcastCover>` walks picture by picture: the small copy of `image`, the
+original of `image`, then `artwork` the same way. `artwork` is often a cover of
+something else (a song row passes the album's or the playlist's). Until
+2026-12-20 both small copies came first, and Chad asked about "I hate christmas
+music": *"Why do two of those tracks have the playlist art for the track art?"*
+Both songs have a 5000 x 5000 cover (885 KB and 10.3 MB), `/api/art` refused
+both at 24 MP with a 502, and the next rung was the playlist's cover.
+
+Two changes. **`MAX_ART_PIXELS` is 25,000,000** (`lib/util.ts`, with the memory
+and the time per format beside it; the two playlist-cover files read the same
+constant). And the order above. Beside it, **`sharp.cache(false)`**: libvips kept
+each decoded source, about 145 MB for a progressive 5000 x 5000 JPEG and 1.1 GB
+after seven requests, and the CDN already answers a repeat. **Its cost is one full-size download for a row
+whose picture the proxy cannot shrink**, 10 MB or more on a phone. That is rare
+(over 12 MB, over 25 MP, or a host that refuses our server), the rows are lazy,
+and a wrong cover names the wrong record.
+
+**`smallFirst` keeps the old order on the surfaces beside the playing audio**:
+the now-playing tile, the big cover while the art gate is shut, and the live
+show's played tracks. A full-size original on the enclosure's connection can
+stop the sound. Do not pass it on a list row whose `artwork` is another thing's
+cover. `add-songs-sheet.tsx` passes it for its album rows: both pictures there
+are the same album's, and `<RowThumb>` has two slots, so the default order would
+drop the second picture. Pinned by `check:art` (the orders,
+the three surfaces, 5000 x 5000 against 5000 x 5001), `e2e:artgif` section 4 (the
+two real files) and `e2e:coverladder` section 2 (the rung a browser lands on).
+
+**Where a big picture still fails:** `/api/og/boost.png` skips a cover over its
+2 MB input cap and draws the next candidate, so the banner of a boost for the
+10.3 MB song carries the album's cover or none. The OS lock screen and a
+download's stored cover can use the proxied copy only.
 
 ### The proxy takes frame one, so who gets the published file is a decision
 
@@ -2139,8 +2173,8 @@ is streaming over. After: **0** collapsed, and the 4.4 MB original only once
 somebody opens the player to look at it. The same tile proxied at `w=160` is
 **5,502 bytes** — 813× less for a picture 48 pixels across.
 
-**`preferOriginal` (`artCandidates`, `<PodcastCover>`) swaps the two halves and
-drops neither.** The proxied copies stay behind the originals, because the one
+**`preferOriginal` (`artCandidates`, `<PodcastCover>`) puts each original before
+its proxied copy and drops neither.** The proxied copy stays behind it, because the one
 failure left is a host that refuses the request the browser makes — hotlink
 rules, a mixed-content block — and a still cover beats no cover. Both orders are
 pinned by `check:art`; the vectors are proved against a `naive()` that ignores

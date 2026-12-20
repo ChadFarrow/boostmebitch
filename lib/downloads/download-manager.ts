@@ -932,10 +932,9 @@ export class DownloadManager {
     // It MUST be the `/api/art` copy, which is same-origin: a cross-origin image
     // fetch yields an opaque response, and an opaque response can never become a
     // blob URL — it would store bytes that read back empty. EVERY proxied
-    // candidate, in order, not just the first: `artCandidates` puts the proxied
-    // URLs ahead of the raw ones, and the raw tail is dropped here because a
-    // cross-origin image fetch is opaque and would store bytes that read back
-    // empty.
+    // candidate, in order, not just the first. The raw URLs between them are
+    // dropped here because a cross-origin image fetch is opaque and would store
+    // bytes that read back empty.
     const proxied = artCandidates(record.image, record.feedImage, 640)
       .filter((u) => u.startsWith('/api/art'));
     if (proxied.length) void this.backend.downloadImage(key, proxied);
