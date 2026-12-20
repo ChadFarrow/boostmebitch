@@ -9,7 +9,7 @@
 // A SWITCH IS A NAME AND ON OR OFF. Never a value, and a secret has no row. A row says what
 // the site DOES, so one that needs a secret to work (the podping) is OFF without it.
 import { COMMUNITY_FEEDS_ON, COMMUNITY_PLAYLISTS_ON } from '@/lib/curated-playlists';
-import { CLIPS_ON } from '@/lib/clips-flag';
+import { CLIPS_ON, CLIP_EVENTS_ON } from '@/lib/clips-flag';
 import { NOSTR_PLAYLISTS_ON } from '@/lib/nostr-playlists-flag';
 import { communityStoreConfigured, listBans, listPlaylists } from '@/lib/community/store';
 import { adminPiStates, piNotifyOn } from '@/lib/community/pi-notify';
@@ -47,6 +47,7 @@ function switches(): AdminSwitch[] {
     { name: 'COMMUNITY_PODPING', what: 'Send a podping about a playlist', on: podpingTarget() !== null },
     { name: 'NEXT_PUBLIC_NOSTR_PLAYLISTS', what: 'Nostr-only playlists', on: NOSTR_PLAYLISTS_ON },
     { name: 'NEXT_PUBLIC_CLIPS', what: 'Listener clips', on: CLIPS_ON },
+    { name: 'NEXT_PUBLIC_CLIP_EVENTS', what: 'Send clips to Nostr', on: CLIP_EVENTS_ON },
     { name: 'NEXT_PUBLIC_IRC_GATEWAY_URL', what: 'IRC chat on live shows', on: ircGatewayOk(process.env.NEXT_PUBLIC_IRC_GATEWAY_URL) },
     { name: 'NEXT_PUBLIC_STREAM_RECEIPTS', what: 'Streaming receipts on Nostr', on: process.env.NEXT_PUBLIC_STREAM_RECEIPTS === '1' },
   ];

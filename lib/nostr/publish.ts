@@ -8,6 +8,8 @@ export interface PublishedNote {
   nevent: string;        // bech32 nevent for shareable link
   acceptedRelays: string[];
   failedRelays: string[];
+  /** What each relay of `failedRelays` said, same order: the relay's own words or the library's. */
+  failedReasons: string[];
   event: Event;          // the signed source event — lets callers build an optimistic note without a refetch
 }
 
@@ -152,6 +154,7 @@ export async function publishSignedEvent(
   return withPool(relays, async (pool) => {
     const accepted: string[] = [];
     const failed: string[] = [];
+    const reasons: string[] = [];
     // The first ACCEPTANCE, never the first settle: a fast refusal must not end
     // the wait while a slower relay is still about to store the event. Resolved
     // after the push, so the snapshot below always holds the relay that ended it.
@@ -162,7 +165,10 @@ export async function publishSignedEvent(
       publishes.map((p, i) =>
         p
           .then(() => { accepted.push(relays[i]); firstAccepted(); })
-          .catch(() => { failed.push(relays[i]); }),
+          .catch((e: unknown) => {
+            failed.push(relays[i]);
+            reasons.push(e instanceof Error ? e.message : String(e ?? ''));
+          }),
       ),
     );
     await (settle === 'first' ? Promise.race([first, all]) : all);
@@ -172,6 +178,7 @@ export async function publishSignedEvent(
       // Copies: under 'first' the background publishes keep pushing into these.
       acceptedRelays: [...accepted],
       failedRelays: [...failed],
+      failedReasons: [...reasons],
       event: signed,
     };
   });

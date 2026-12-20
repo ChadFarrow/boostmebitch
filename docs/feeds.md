@@ -715,6 +715,21 @@ Chad, 2026-12-12: a Podverse-style clipper. The design is `docs/superpowers/spec
   - **No `<podcast:value>`, ever**: the feed would name a payee for somebody else's episode.
 - **Tests run on a LOCAL Postgres only** (`docs/testing.md`): the community DB is the one real database that www and beta read. On Neon the table needs `npm run community:schema`, which only Chad runs.
 
+### Clips on Nostr (kind 35333, alpha only)
+
+A maker can send their own clip to Nostr, as SAVED DATA and not as a post (Chad, 2026-12-20): one addressable event per clip, `d` = the clip's id, so a second send replaces the first and it shows in no timeline. The form is PC20-Nostr `pc20-clips.md`, **a draft** (PC20-Nostr #64): a format change is a PR there first. The switch is `NEXT_PUBLIC_CLIP_EVENTS`, its own and on for alpha only (docs/ops.md). The wire format is the import-free leaf `lib/nostr/clip-event.ts` (the kind is ONE constant), the relay half `lib/nostr/clips.ts`, the presses `components/clips/use-clip-nostr.ts`; the words are in docs/ui.md, "Clips".
+
+- **Nothing goes out by itself** (Chad: "we should not be just sending stuff to Nostr for the user"). One press, or SAVE with the checkbox on, sends ONE clip. No old clips in bulk. The one thing that follows another action is a removal, after the maker's own DELETE or "Hide name".
+- **Only the signed-in account signs.** No function takes a signer, so a guest key and the site key can never sign a clip.
+- **A "hide my name" clip is never sent, and the SITE is asked at the press, not this tab's list**: `sendClipEvent` reads `GET /api/clips/<id>` as a stranger does, and no owner key there (`publicClip`) means hidden, also when that was done in another tab.
+- **A delete is signed ONLY when a relay has the clip now.** A tombstone and a kind 5 name the maker's key beside the clip's id, which is also the public page's address, so one for a clip that was never sent would publish exactly what "hide my name" hides. With nothing found and a relay that did not answer, the app says so and signs nothing.
+- **The database first, then Nostr.** A removal that fails (the signer says no, no relay takes it) leaves the event out, and My clips then shows it: the relays are the record of what is on Nostr, nothing is stored on the device. A clip that Nostr has and the list does not is offered for removal only when `/api/clips/<id>` answers 410: the list stops at 100 clips, so "not in my list" is not "deleted".
+- **Where it goes**: the maker's NIP-65 write relays with `DEFAULT_RELAYS` (`resolvePublishRelays`), **without `relay.onlyboosts.social`**, which takes boosts and refuses clips, also when their own list names it. Reads ask the same relays.
+- **The link in the event (`r`) is the ALPHA page** (`CLIP_EVENT_ORIGIN`, `lib/clip-links.ts`), never `location`. When clips go live: point it at `CLIP_LINK_ORIGIN` and make alpha's `/clip/<id>` redirect there, in one change. Only the maker can sign an event again, so an old one keeps the alpha link until they press SEND AGAIN (a moved link reads as changed); the redirect covers the rest.
+- **The clip is not a boost**: no amount, no `t`, no zap tag, so no boost count takes it. The app does not read other people's clips from Nostr; the lists stay the site's own.
+
+Pinned by `check:clipevent` and `npm run e2e:clipnostr`. The kind 1 note of `docs/superpowers/specs/2026-12-17-clips-nostr-draft.md` was not built.
+
 ## Podroll (`<podcast:podroll>`, host-recommended shows)
 
 A channel-level `<podcast:podroll>` holds `<podcast:remoteItem feedGuid=… feedUrl=…>` entries pointing at other shows the host recommends. PI doesn't index it, so it rides the same RSS pass as `feedMedium`: `parsePodroll(channelXml)` → `feedPodroll` → `podcast.podroll: PodrollItem[]`. Entries without a `feedGuid` are skipped (the spec requires it; `feedUrl` is an optional hint).
