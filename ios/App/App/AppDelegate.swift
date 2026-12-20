@@ -44,7 +44,8 @@ class AppDelegate: NSObject, UIApplicationDelegate {
             // Expiration: iOS takes the time back. End the task, or iOS kills the app.
             self?.endHandoffTask(reason: "expired")
         }
-        NSLog("[bg-task] signer-handoff begin, %.0f s left", UIApplication.shared.backgroundTimeRemaining)
+        // No backgroundTimeRemaining here: at this moment it still reads DBL_MAX.
+        NSLog("[bg-task] signer-handoff begin")
     }
 
     private func endHandoffTask(reason: String) {
