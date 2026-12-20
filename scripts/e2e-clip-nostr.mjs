@@ -1,0 +1,418 @@
+// e2e for SEND TO NOSTR on a listener's own clips (kind 35333; docs/feeds.md, "Clips on Nostr";
+// PC20-Nostr pc20-clips.md). Chad, 2026-12-20: clips are saved data, sent only by a press.
+//
+// Needs a server with the clips switch, the events switch and a LOCAL Postgres with
+// scripts/community-schema.sql applied (it saves clips and deletes them):
+//   COMMUNITY_DB_URL=postgres://postgres:test@localhost:54329/postgres NEXT_PUBLIC_CLIPS=on \
+//   NEXT_PUBLIC_CLIP_EVENTS=on npm run e2e:server -- dev -p 3147
+//   APP_URL=http://localhost:3147 npm run e2e:clipnostr
+// `--off` against the same server WITHOUT NEXT_PUBLIC_CLIP_EVENTS: no control, no read, no event.
+// It refuses a non-local APP_URL. It needs the network for Podcast Index and the episode's audio.
+//
+// NOTHING REACHES A PUBLIC RELAY: every relay socket of the page goes to a relay on this machine.
+// All keys are made here and thrown away.
+//
+// WHAT IT PINS (390 x 844, mobile: true; the shots also at 1280 x 800):
+//   1. Nothing by itself: opening My clips reads relays, and signs and sends no clip.
+//   2. SEND TO NOSTR: one event with the exact tags and the ALPHA link, under the maker's key; a
+//      relay that refused and one that was not there get a line each; the OnlyBoosts relay, which
+//      takes no clips, is sent nothing although the maker lists it (in capitals, with a port).
+//   3. The state comes from the relays: it survives a reload and a cleared storage. A clip that
+//      changed on the site reads as changed, and SEND AGAIN replaces the event at its address.
+//   4. A relay that does not answer reads as "could not be checked", never as "not on Nostr".
+//   5. HIDE NAME after a send: a tombstone, then a kind 5. For a clip that was never sent, NOTHING
+//      is signed (a delete would name the maker's key beside the clip's id). A clip hidden in
+//      another tab is not sent by a press in this one, also when it is hidden while the signer is
+//      open; a DELETE meanwhile waits for that send and then removes its own clip.
+//   6. DELETE: the same two events. A signer that says no leaves the clip under "Deleted here,
+//      still on Nostr", also after a reload, and REMOVE FROM NOSTR there finishes it.
+//   7. No relay takes it: "Not sent", a line per relay, and the press is there again.
+//   8. The clip sheet's "Also send to Nostr": off at first, and then the clip is saved and not
+//      sent; once checked it stays checked after a reload, until unchecked; off and
+//      disabled with "Hide my name". A guest has no checkbox and no Nostr line.
+import { checker, exit, launchChrome, requireApp, wait, MINI_BAR } from './cdp.mjs';
+import { localAppUrl } from './local-target.mjs';
+import { createRelay } from './local-relay.mjs';
+import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44, nip04 } from 'nostr-tools';
+import { getToken } from 'nostr-tools/nip98';
+import { randomBytes } from 'node:crypto';
+import { mkdirSync, writeFileSync } from 'node:fs';
+
+const APP = localAppUrl('http://localhost:3147');
+await requireApp(`${APP}/privacy`, `Nothing is serving ${APP}. Start the server (see the top of this file).`);
+const OFF = process.argv.includes('--off');
+const KIND = 35333;
+/** Chad and Reed (candr) 017. */
+const FEED = '7c6f7875-2b73-491e-b32c-e2c8d6e91d53';
+const ITEM = '7140a3ca-8d28-43f3-8255-016e1e8e2a85';
+
+const A = generateSecretKey(); const aHex = getPublicKey(A); const aNpub = nip19.npubEncode(aHex);
+const t = checker();
+const SHOTS = process.env.SHOTS_DIR;
+const IP_RUN = 20 + (randomBytes(1)[0] % 200);
+let ipn = 0;
+const nextIp = () => `10.${IP_RUN}.95.${++ipn}`;
+async function call(sk, method, path, body) {
+  const h = { 'x-real-ip': nextIp() };
+  if (body !== undefined) h['content-type'] = 'application/json';
+  if (sk) h.authorization = await getToken(`${APP}${path.split('?')[0]}`, method, (e) => finalizeEvent(e, sk), true, body);
+  const res = await fetch(`${APP}${path}`, { method, headers: h, body: body === undefined ? undefined : JSON.stringify(body) });
+  return { status: res.status, json: await res.json().catch(() => null) };
+}
+const made = [];
+async function makeClip(title, o = {}) {
+  const r = await call(A, 'POST', '/api/clips', { draft: {
+    feedGuid: FEED, itemGuid: ITEM, enclosureUrl: 'https://example.invalid/x.mp3', durationSec: 3600, startSec: 60.5, endSec: 90,
+    visibility: 'public', snapshot: { episodeTitle: 'x', showTitle: 'x' }, title, ownerName: 'E2E Maker', ...o } });
+  if (r.status !== 201) { console.error(`could not save a clip: ${r.status} ${JSON.stringify(r.json)}`); await exit(2); }
+  made.push(r.json.id);
+  return r.json.id;
+}
+
+// ---- relays ---------------------------------------------------------------------------
+let silent = false;
+let refuseAll = false;
+const good = createRelay({ port: 0, log: null, reqDelay: (f) => (silent && f.some((x) => x.kinds?.includes(KIND)) ? Infinity : 0),
+  refuse: (e) => (refuseAll && e.kind === KIND ? 'blocked: no more clips today' : null) });
+const picky = createRelay({ port: 0, log: null, refuse: (e) => (e.kind === KIND ? 'blocked: kinds not supported' : null) });
+const GOOD = `ws://127.0.0.1:${await good.ready}`;
+const PICKY = `ws://127.0.0.1:${await picky.ready}`;
+const DEAD = 'ws://127.0.0.1:9';
+const ONLYBOOSTS = 'wss://Relay.OnlyBoosts.social:443/';
+const stored = (d) => [...good.events.values()].filter((e) => e.kind === KIND && e.tags.some((x) => x[0] === 'd' && x[1] === d));
+const deletes = (d) => [...good.events.values()].filter((e) => e.kind === 5 && e.tags.some((x) => x[0] === 'a' && x[1] === `${KIND}:${aHex}:${d}`));
+const tag = (e, n) => e?.tags.find((x) => x[0] === n)?.[1];
+
+// ---- the browser ------------------------------------------------------------------------
+const signed = []; // every kind the fake signer signed
+let signerSaysNo = false; // refuse clip events and kind 5, not the NIP-98 request
+/** While set, a clip event waits at the signer until `release()`: a person who looks at their signer for a while. */
+let hold = null;
+let waitingAtSigner = 0;
+const holdSigner = () => { let release; const p = new Promise((r) => { release = r; }); hold = { p, release }; };
+const release = () => { const h = hold; hold = null; h?.release(); };
+const { page } = await launchChrome({ name: `clipnostr-${process.env.CLAUDE_CODE_SESSION_ID || 'local'}`, autoplay: true, args: ['--disable-gpu'] });
+const exceptions = [];
+const convo = nip44.v2.utils.getConversationKey(A, aHex);
+page.on(async (m) => {
+  if (m.method === 'Runtime.exceptionThrown') exceptions.push((m.params.exceptionDetails?.exception?.description ?? 'exception').slice(0, 300));
+  if (m.method !== 'Runtime.bindingCalled' || m.params.name !== 'bmbSigner') return;
+  const { rid, fn, args } = JSON.parse(m.params.payload);
+  let out, err = null;
+  try {
+    if (fn === 'getPublicKey') out = aHex;
+    else if (fn === 'signEvent') {
+      if (hold && args[0].kind === KIND) { waitingAtSigner++; await hold.p; waitingAtSigner--; }
+      if (signerSaysNo && [KIND, 5].includes(args[0].kind)) err = 'User rejected';
+      else { signed.push(args[0].kind); out = finalizeEvent(args[0], A); }
+    } else if (fn === 'nip44.encrypt') out = nip44.v2.encrypt(args[1], convo);
+    else if (fn === 'nip44.decrypt') out = nip44.v2.decrypt(args[1], convo);
+    else if (fn === 'nip04.encrypt') out = await nip04.encrypt(A, args[0], args[1]);
+    else if (fn === 'nip04.decrypt') out = await nip04.decrypt(A, args[0], args[1]);
+    else err = `no such method ${fn}`;
+  } catch (e) { err = String(e?.message ?? e); }
+  await page.js(`window.__bmbResolve(${JSON.stringify(rid)}, ${JSON.stringify({ out, err })})`).catch(() => {});
+});
+await page.send('Page.enable'); await page.send('Runtime.enable'); await page.send('Network.enable');
+await page.send('Runtime.addBinding', { name: 'bmbSigner' });
+await page.send('Page.addScriptToEvaluateOnNewDocument', { source: `
+  (() => {
+    const waiting = new Map(); let n = 0;
+    window.__bmbResolve = (rid, r) => { const p = waiting.get(rid); waiting.delete(rid); if (!p) return; r.err ? p.reject(new Error(r.err)) : p.resolve(r.out); };
+    const call = (fn, ...args) => new Promise((resolve, reject) => {
+      const rid = 'r' + (++n); waiting.set(rid, { resolve, reject });
+      window.bmbSigner(JSON.stringify({ rid, fn, args }));
+    });
+    window.nostr = {
+      getPublicKey: () => call('getPublicKey'), signEvent: (e) => call('signEvent', e),
+      nip44: { encrypt: (p, t) => call('nip44.encrypt', p, t), decrypt: (p, c) => call('nip44.decrypt', p, c) },
+      nip04: { encrypt: (p, t) => call('nip04.encrypt', p, t), decrypt: (p, c) => call('nip04.decrypt', p, c) },
+    };
+    // The address the app ASKED for, beside every EVENT and REQ it sent there.
+    window.__sent = [];
+    const Real = window.WebSocket;
+    function Redirected(url, protocols) {
+      const u = String(url);
+      const local = /^wss?:\\/\\/(localhost|127\\.0\\.0\\.1)(:\\d+)?(\\/|$)/.test(u);
+      const ws = protocols === undefined ? new Real(local ? u : ${JSON.stringify(GOOD)}) : new Real(local ? u : ${JSON.stringify(GOOD)}, protocols);
+      const send = ws.send.bind(ws);
+      ws.send = (d) => { if (typeof d === 'string' && /^\\["(EVENT|REQ)"/.test(d)) window.__sent.push([u, d]); return send(d); };
+      return ws;
+    }
+    Redirected.prototype = Real.prototype;
+    Object.assign(Redirected, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 });
+    window.WebSocket = Redirected;
+  })();
+` });
+const PHONE = { width: 390, height: 844, deviceScaleFactor: 3, mobile: true };
+await page.send('Emulation.setDeviceMetricsOverride', PHONE);
+const waitFor = async (expr, ms = 20000) => {
+  const end = Date.now() + ms;
+  while (Date.now() < end) { if (await page.js(`!!(${expr})`).catch(() => false)) return true; await wait(200); }
+  return false;
+};
+const shotBoth = async (file) => {
+  if (!SHOTS) return;
+  mkdirSync(SHOTS, { recursive: true });
+  await page.js(`document.querySelector('nextjs-portal')?.remove(), 1`);
+  for (const [w, m] of [['phone', PHONE], ['desktop', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false }]]) {
+    await page.send('Emulation.setDeviceMetricsOverride', m);
+    await wait(500);
+    const r = await page.send('Page.captureScreenshot', { format: 'png' });
+    writeFileSync(`${SHOTS}/${file}-${w}.png`, Buffer.from(r.result?.data ?? r.data, 'base64'));
+  }
+  await page.send('Emulation.setDeviceMetricsOverride', PHONE);
+  await wait(300);
+};
+const signIn = async () => {
+  await page.send('Page.navigate', { url: `${APP}/privacy` });
+  await waitFor(`document.readyState === 'complete'`);
+  await page.js(`(() => { localStorage.clear();
+    localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify([GOOD, PICKY, DEAD, ONLYBOOSTS]))});
+    localStorage.setItem('bmb:npub', ${JSON.stringify(aNpub)}); localStorage.setItem('bmb:signer', 'nip07');
+    localStorage.setItem('bmb:fav_privacy:' + ${JSON.stringify(aNpub)}, 'public'); localStorage.setItem('bmb:share_nostr', '0');
+    localStorage.setItem('bmb:whats_new', '2026-12-12-new-tabs');
+    return 1; })()`);
+};
+/** A fresh address for the page's next writes: the routes count per address (6 a minute). */
+const freshIp = () => page.send('Network.setExtraHTTPHeaders', { headers: { 'x-real-ip': nextIp() } });
+const openMine = async (id) => {
+  await freshIp();
+  await page.send('Page.navigate', { url: `${APP}/podcasts/clips` });
+  return waitFor(id ? `document.querySelector('[data-my-clip="${id}"]')` : `document.querySelector('[data-my-clips] ul, [data-clip-nostr-left]')`, 45000);
+};
+const row = (id) => `document.querySelector('[data-my-clip="${id}"]')`;
+const stateIs = (id, s, ms) => waitFor(`${row(id)}?.querySelector('[data-clip-nostr]')?.dataset.clipNostr === ${JSON.stringify(s)} && !${row(id)}.querySelector('[data-clip-nostr-busy]')`, ms);
+const lineOf = (id) => page.js(`${row(id)}?.querySelector('[data-clip-nostr]')?.innerText ?? ''`);
+const press = (sel) => page.js(`(() => { const b = ${sel}; if (!b || b.disabled) return false; b.click(); return true; })()`);
+const clipKinds = () => signed.filter((k) => k === KIND || k === 5);
+
+if (OFF) {
+  const c = await makeClip('E2E off');
+  await signIn();
+  t.ok('off: My clips opens', await openMine(c));
+  await wait(6000);
+  t.ok('off: no Nostr line, note or control', await page.js(`!document.querySelector('[data-clip-nostr], [data-clip-nostr-note], [data-clip-nostr-send]')`));
+  t.ok('off: no relay is asked for the kind', await page.js(`!window.__sent.some(([, d]) => d.includes('${KIND}'))`));
+  t.equal('off: no clip event signed', clipKinds(), []);
+  await call(A, 'DELETE', `/api/clips/${c}`);
+  good.kill(); picky.kill();
+  console.log(`\n${t.count - t.fails}/${t.count} passed`);
+  await exit(t.fails ? 1 : 0);
+}
+
+const C1 = await makeClip('E2E one');
+const C2 = await makeClip('E2E two');
+const C3 = await makeClip('E2E hidden', { hideName: true });
+const C4 = await makeClip('E2E four?');
+
+console.log('--- 1. nothing by itself ---');
+await signIn();
+t.ok('My clips lists the clips', await openMine(C1));
+t.ok('a clip that was never sent: "Not on Nostr." and SEND TO NOSTR', await stateIs(C1, 'none') && /Not on Nostr\.[\s\S]*SEND TO NOSTR/.test(await lineOf(C1)), await lineOf(C1));
+t.equal('a hidden clip has no send', await page.js(`!!${row(C3)}.querySelector('[data-clip-nostr-send]')`), false);
+t.equal('...opening the page signed no clip event', clipKinds(), []);
+t.ok('...and the note says what it does before the first press', /with your Nostr name/.test(await page.js(`document.querySelector('[data-clip-nostr-note]')?.innerText ?? ''`)));
+await page.js(`${row(C1)}.scrollIntoView({ block: 'center' }), 1`);
+await shotBoth('my-clips-not-sent');
+
+console.log('--- 2. SEND TO NOSTR ---');
+t.ok('press', await press(`${row(C1)}.querySelector('[data-clip-nostr-send]')`));
+t.ok('the row says it is on Nostr', await stateIs(C1, 'saved', 30000), await lineOf(C1));
+const [e1, ...more] = stored(C1);
+t.equal('one event, signed by the maker', [more.length, e1?.pubkey], [0, aHex]);
+const strip = (e) => e?.tags.filter((x) => !['published_at', 'alt'].includes(x[0]));
+t.equal('its tags', strip(e1), [['d', C1], ['title', 'E2E one'], ['i', `podcast:item:guid:${ITEM}`], ['i', `podcast:guid:${FEED}`],
+  ['k', 'podcast:item:guid'], ['k', 'podcast:guid'], ['start', '60.5'], ['end', '90'], ['r', `https://alpha.boostmebitch.com/clip/${C1}`], ['client', 'BoostMeBitch']]);
+t.ok('...a date and an alt text, and no content', Number(tag(e1, 'published_at')) > 1.7e9 && /^Podcast clip: E2E one, 1:00 to 1:30 of /.test(tag(e1, 'alt')) && e1.content === '', tag(e1, 'alt'));
+const l1 = await lineOf(C1);
+t.ok('1 relay took it, and each of the other two has its own line', /1 relay took it/.test(l1) && /kinds not supported/.test(l1) && /could not connect/.test(l1), l1);
+t.equal('nothing went to the OnlyBoosts relay', await page.js(`window.__sent.filter(([u, d]) => u.toLowerCase().includes('onlyboosts') && d.includes('${KIND}')).length`), 0);
+t.equal('one signature', clipKinds(), [KIND]);
+await page.js(`${row(C1)}.scrollIntoView({ block: 'center' }), 1`);
+await shotBoth('my-clips-sent');
+const fit = await page.js(`(() => ({ over: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  small: [...document.querySelectorAll('[data-my-clips] button, [data-my-clips] label')].map((b) => [b.innerText.trim(), b.getBoundingClientRect()]).filter(([n, r]) => n !== 'Check again' && (r.width < 24 || r.height < 43.5)).map(([n, r]) => n + ' ' + Math.round(r.width) + 'x' + Math.round(r.height)) }))()`);
+t.equal('390: no sideways scroll, every control 44 high', fit, { over: 0, small: [] });
+
+console.log('--- 3. the state is read from the relays ---');
+await signIn();
+await openMine(C1);
+t.ok('after a reload with an empty storage: still on Nostr', await stateIs(C1, 'saved'), await lineOf(C1));
+const put = await call(A, 'PUT', `/api/clips/${C1}`, { patch: { startSec: 61, endSec: 90, title: 'E2E one, new', visibility: 'public', ownerName: 'E2E Maker' } });
+t.equal('the clip changes on the site', put.status, 200);
+await openMine(C1);
+t.ok('...the row says "changed since"', await stateIs(C1, 'changed') && /changed since/.test(await lineOf(C1)), await lineOf(C1));
+await page.js(`${row(C1)}.scrollIntoView({ block: 'center' }), 1`);
+await shotBoth('my-clips-changed');
+await press(`${row(C1)}.querySelector('[data-clip-nostr-send]')`);
+t.ok('SEND AGAIN: on Nostr', await stateIs(C1, 'saved', 30000), await lineOf(C1));
+const e2 = stored(C1);
+t.ok('...ONE event at the address, later, with the new times', e2.length === 1 && e2[0].created_at > e1.created_at && tag(e2[0], 'start') === '61' && tag(e2[0], 'title') === 'E2E one, new');
+
+console.log('--- 4. a relay that does not answer ---');
+silent = true;
+await openMine(C2);
+t.ok('"could not be checked", never "not on Nostr"', await stateIs(C2, 'unknown', 30000) && !/Not on Nostr/.test(await lineOf(C2)), await lineOf(C2));
+await page.js(`${row(C2)}.scrollIntoView({ block: 'center' }), 1`);
+await shotBoth('my-clips-unknown');
+silent = false;
+t.ok('Check again', await press(`document.querySelector('[data-clip-nostr-check]')`));
+t.ok('...reads it', await stateIs(C2, 'none') && await stateIs(C1, 'saved'));
+
+console.log('--- 5. Hide name ---');
+signed.length = 0;
+await press(`${row(C2)}.querySelector('[data-my-clip-hide-name]')`);
+t.ok('a clip that was never sent hides', await waitFor(`${row(C2)}?.querySelector('[data-my-clip-hidden]')`));
+await waitFor(`!document.querySelector('[data-clip-nostr-busy]')`);
+await wait(6000);
+t.equal('...and NOTHING about it was signed for Nostr', clipKinds(), []);
+t.equal('...or sent', [stored(C2).length, deletes(C2).length], [0, 0]);
+await press(`${row(C1)}.querySelector('[data-my-clip-hide-name]')`);
+t.ok('a sent clip hides, and its copy is removed', await waitFor(`/Removed from Nostr/.test(${row(C1)}?.innerText ?? '')`, 30000), await page.js(`${row(C1)}?.innerText ?? ''`));
+t.equal('...a tombstone and then a kind 5', clipKinds(), [KIND, 5]);
+const tomb = stored(C1)[0];
+t.ok('...the tombstone has no episode, times or link', tag(tomb, 'deleted') === '1' && !tomb.tags.some((x) => ['i', 'start', 'end', 'r'].includes(x[0])));
+t.ok('...the kind 5 is not older', deletes(C1)[0]?.created_at >= tomb.created_at);
+await page.js(`${row(C1)}.scrollIntoView({ block: 'center' }), 1`);
+await shotBoth('my-clips-hidden-removed');
+signed.length = 0;
+await call(A, 'PUT', `/api/clips/${C4}`, { hideName: true }); // another tab
+await press(`${row(C4)}.querySelector('[data-clip-nostr-send]')`);
+t.ok('a clip hidden in another tab is not sent by a press here', await waitFor(`/Your name is hidden on this clip/.test(${row(C4)}?.innerText ?? '')`), await lineOf(C4));
+t.equal('...and nothing was signed', clipKinds(), []);
+await call(A, 'PUT', `/api/clips/${C4}`, { hideName: false });
+
+console.log('--- 6. DELETE ---');
+await openMine(C4);
+await stateIs(C4, 'none');
+await press(`${row(C4)}.querySelector('[data-clip-nostr-send]')`);
+t.ok('a title with a "?" goes out too', await stateIs(C4, 'saved', 30000) && tag(stored(C4)[0], 'title') === 'E2E four?');
+signerSaysNo = true;
+await press(`${row(C4)}.querySelector('[data-my-clip-delete]')`);
+await waitFor(`[...document.querySelectorAll('[role=dialog] button')].some((b) => /Delete clip/i.test(b.textContent))`);
+t.ok('the question says that it goes from Nostr too', /removed from Nostr/.test(await page.js(`document.querySelector('[role=dialog]')?.innerText ?? ''`)));
+await page.js(`[...document.querySelectorAll('[role=dialog] button')].find((b) => /Delete clip/i.test(b.textContent)).click(), 1`);
+const leftRow = `document.querySelector('[data-clip-nostr-left-id="${C4}"]')`;
+t.ok('the signer says no: the clip is under "Deleted here, still on Nostr"', await waitFor(`/did not sign/.test(${leftRow}?.innerText ?? '')`, 30000), await page.js(`${leftRow}?.innerText ?? ''`));
+await openMine();
+t.ok('...also after a reload', await waitFor(leftRow, 30000) && (await page.js(`${leftRow}.innerText`)).includes('E2E four?'));
+await page.js(`${leftRow}.scrollIntoView({ block: 'center' }), 1`);
+await shotBoth('my-clips-left');
+signerSaysNo = false;
+await press(`${leftRow}.querySelector('[data-clip-nostr-remove]')`);
+t.ok('REMOVE FROM NOSTR there finishes it', await waitFor(`!${leftRow} && /Removed from Nostr/.test(document.querySelector('[data-my-clips]').innerText)`, 30000));
+t.ok('...with a tombstone and a kind 5', tag(stored(C4)[0], 'deleted') === '1' && deletes(C4).length === 1);
+
+console.log('--- 6b. while the signer is open ---');
+const C6 = await makeClip('E2E six');
+const C7 = await makeClip('E2E seven');
+await openMine(C7);
+await stateIs(C7, 'none');
+await press(`${row(C7)}.querySelector('[data-clip-nostr-send]')`);
+await stateIs(C7, 'saved', 30000);
+holdSigner();
+await press(`${row(C6)}.querySelector('[data-clip-nostr-send]')`);
+t.ok('the signer has the send of six', await (async () => { const end = Date.now() + 15000; while (Date.now() < end && !waitingAtSigner) await wait(100); return waitingAtSigner === 1; })());
+await call(A, 'PUT', `/api/clips/${C6}`, { hideName: true }); // another tab, while the signer is open
+await press(`${row(C7)}.querySelector('[data-my-clip-delete]')`);
+await waitFor(`[...document.querySelectorAll('[role=dialog] button')].some((b) => /Delete clip/i.test(b.textContent))`);
+await page.js(`[...document.querySelectorAll('[role=dialog] button')].find((b) => /Delete clip/i.test(b.textContent)).click(), 1`);
+t.ok('seven is deleted on the site at once', await waitFor(`!${row(C7)}`, 15000));
+release();
+t.ok('six, hidden while the signer was open, is NOT sent', await waitFor(`/Your name is hidden on this clip/.test(${row(C6)}?.innerText ?? '')`, 30000), await page.js(`${row(C6)}?.innerText ?? ''`));
+t.equal('...no event of six is on the relay', stored(C6).length, 0);
+t.ok('the removal of seven waited for it, and then ran', await waitFor(`/Removed from Nostr/.test(document.querySelector('[data-my-clips]').innerText)`, 30000));
+t.ok('...a tombstone and a kind 5 for seven', tag(stored(C7)[0], 'deleted') === '1' && deletes(C7).length === 1);
+await call(A, 'PUT', `/api/clips/${C6}`, { hideName: false });
+
+console.log('--- 7. no relay takes it ---');
+const C5 = await makeClip('E2E five');
+refuseAll = true;
+await openMine(C5);
+await stateIs(C5, 'none');
+await press(`${row(C5)}.querySelector('[data-clip-nostr-send]')`);
+t.ok('"Not sent", with each relay\'s words', await waitFor(`/Not sent\\. No relay took it/.test(${row(C5)}?.innerText ?? '')`, 30000)
+  && /no more clips today/.test(await lineOf(C5)) && /kinds not supported/.test(await lineOf(C5)), await lineOf(C5));
+t.ok('...and SEND TO NOSTR is there again', await page.js(`!!${row(C5)}.querySelector('[data-clip-nostr-send]:not([disabled])')`));
+await page.js(`${row(C5)}.scrollIntoView({ block: 'center' }), 1`);
+await shotBoth('my-clips-refused');
+refuseAll = false;
+
+console.log('--- 8. the clip sheet ---');
+await page.send('Network.setExtraHTTPHeaders', { headers: {} });
+const openSheet = async () => {
+  await page.send('Page.navigate', { url: `${APP}/?podcast=${FEED}&episode=${ITEM}` });
+  const playBtn = `[...document.querySelectorAll('button')].find(b => /^▶ (PLAY|RESUME)/.test(b.textContent.trim()))`;
+  if (!(await waitFor(playBtn, 45000))) return false;
+  await page.js(`(${playBtn}).click(), 1`);
+  await waitFor(`(() => { const a = document.querySelector('audio'); return a && a.readyState >= 2; })()`, 30000);
+  await page.js(`(() => { document.querySelector('audio').currentTime = 300; return 1; })()`);
+  await wait(1200);
+  await page.js(`document.querySelector(${JSON.stringify(MINI_BAR)}).click(), 1`);
+  const moreBtn = `document.querySelector('button[aria-label="More actions for this episode"]')`;
+  if (!(await waitFor(moreBtn, 10000))) return false;
+  await page.js(`${moreBtn}.click(), 1`);
+  if (!(await waitFor(`document.querySelector('[data-clip-tile]')`, 5000))) return false;
+  await page.js(`document.querySelector('[data-clip-tile]').click(), 1`);
+  return waitFor(`document.querySelector('[data-clip-sheet]')`, 5000);
+};
+const box = `document.querySelector('[data-clip-to-nostr]')`;
+const saveSheet = async (title) => {
+  await page.js(`(() => { const i = document.querySelector('[data-clip-title]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, ${JSON.stringify(title)}); i.dispatchEvent(new Event('input', { bubbles: true })); return 1; })()`);
+  await page.js(`document.querySelector('[data-clip-save]').click(), 1`);
+  const ok = await waitFor(`document.querySelector('[data-clip-saved]')`, 30000);
+  const id = (await page.js(`document.querySelector('[data-clip-url]')?.innerText ?? ''`)).split('/clip/')[1]?.trim();
+  if (id) made.push(id);
+  return ok ? id : null;
+};
+await signIn();
+t.ok('the sheet opens', await openSheet());
+t.ok('"Also send to Nostr" is there and off', await page.js(`!!${box} && ${box}.checked === false`));
+await shotBoth('sheet-checkbox-off');
+signed.length = 0;
+const S1 = await saveSheet('E2E sheet off');
+t.ok('SAVE with it off saves the clip', !!S1);
+await wait(2000);
+t.equal('...and signs and sends no clip event', [clipKinds().length, stored(S1).length], [0, 0]);
+t.ok('...the saved view offers SEND TO NOSTR', await page.js(`!!document.querySelector('[data-clip-saved] [data-clip-nostr-send]')`));
+await shotBoth('sheet-saved-not-sent');
+
+await openSheet();
+t.equal('the next sheet is still off', await page.js(`${box}.checked`), false);
+await page.js(`${box}.click(), 1`);
+t.ok('checked, it says what that means', await waitFor(`/your Nostr name/.test(document.querySelector('[data-clip-to-nostr-hint]')?.innerText ?? '')`));
+await shotBoth('sheet-checkbox-on');
+const S2 = await saveSheet('E2E sheet on');
+t.ok('SAVE with it on: the saved view says it is on Nostr', await waitFor(`document.querySelector('[data-clip-saved] [data-clip-nostr="saved"]')`, 30000));
+t.ok('...and it is', tag(stored(S2)[0], 'title') === 'E2E sheet on');
+await shotBoth('sheet-saved-sent');
+
+await openSheet();
+t.equal('after a reload it is still checked', await page.js(`${box}.checked`), true);
+await page.js(`document.querySelector('[data-clip-hide-name]').click(), 1`);
+t.ok('"Hide my name" turns it off and locks it', await waitFor(`${box}.checked === false && ${box}.disabled`));
+await shotBoth('sheet-hidden-name');
+signed.length = 0;
+const S3 = await saveSheet('E2E sheet hidden');
+await wait(2000);
+t.equal('...a clip with a hidden name is not sent', [!!S3, clipKinds().length, stored(S3).length], [true, 0, 0]);
+t.ok('...and its saved view has no Nostr line', await page.js(`!document.querySelector('[data-clip-saved] [data-clip-nostr]')`));
+await openSheet();
+t.equal('the choice itself stayed', await page.js(`${box}.checked`), true);
+await page.js(`${box}.click(), 1`);
+await openSheet();
+t.equal('unchecked, it stays unchecked', await page.js(`${box}.checked`), false);
+
+await page.send('Page.navigate', { url: `${APP}/privacy` });
+await waitFor(`document.readyState === 'complete'`);
+await page.js(`(() => { localStorage.clear(); indexedDB.deleteDatabase('bmb-guest'); return 1; })()`);
+t.ok('a guest\'s sheet opens', await openSheet());
+t.ok('...with no such checkbox', await page.js(`!${box}`));
+
+t.equal('no page exception', exceptions, []);
+t.ok('every clip event on the relay is the maker\'s', [...good.events.values()].filter((e) => e.kind === KIND).every((e) => e.pubkey === aHex));
+for (const id of made) await call(A, 'DELETE', `/api/clips/${id}`).catch(() => {});
+good.kill(); picky.kill();
+console.log(`\n${t.count - t.fails}/${t.count} passed`);
+await exit(t.fails ? 1 : 0);
