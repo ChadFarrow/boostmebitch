@@ -548,6 +548,13 @@ export function GoogleAuthPanel({
         <>
           <h4 className="font-display text-sm">Confirm your PIN</h4>
           <p className="text-[11px] text-muted">Enter it once more to be sure.</p>
+          {/* Said before the press: Create account also publishes a starter profile
+              (provision-profile.ts), so the new npub is not nameless on Nostr. */}
+          <p className="text-[11px] text-muted" data-starter-profile-note>
+            Create account also posts a starter Nostr profile with a made-up name and picture,
+            and an encrypted backup of your new wallet. You can change the profile later with
+            edit profile.
+          </p>
           <PinField value={confirm} onChange={setConfirm} onSubmit={submitConfirmPin} autoFocus />
           {pinErr && <span className="text-[11px] text-nostr/80">{pinErr}</span>}
           <button
