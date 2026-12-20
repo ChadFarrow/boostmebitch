@@ -196,7 +196,9 @@ export function moveGuestNewDrafts(npub: string): void {
 export function moveGuestDefaultDraft(npub: string): void {
   const work = storage.playlistDraft.get(null);
   if (!work || (!work.draft.title.trim() && !work.draft.songs.length)) return;
-  if (storage.playlistDraft.set(npub, { ...work, editingId: null, expectedUpdatedAt: null }, NEW_DRAFT_PREFIX + randomId())) {
+  // `setOrKeep`, not `set`: a refused write kept in memory, under a random name, was one more
+  // copy of the same draft at each call (review of #977).
+  if (storage.playlistDraft.setOrKeep(npub, { ...work, editingId: null, expectedUpdatedAt: null }, NEW_DRAFT_PREFIX + randomId())) {
     storage.playlistDraft.clear(null);
   }
 }

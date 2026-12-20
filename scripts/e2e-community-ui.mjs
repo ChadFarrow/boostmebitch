@@ -357,6 +357,18 @@ for (const title of drafts3) {
   await waitFor(`document.querySelector('[data-local-drafts] li')`);
   t.equal('...and all three are still there', await onDevice(), drafts3);
 }
+// A browser that refuses every write of the account's drafts (a full store): nothing moves, so the
+// signed-out draft is listed once, where it is, and is still on the disk.
+await js(`(() => { for (const k of Object.keys(localStorage)) if (k.startsWith('bmb:playlist_draft')) localStorage.removeItem(k); return 1; })()`);
+await seedGuest(draft({ title: 'my last draft' }), labels);
+const full = await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => { const set = Storage.prototype.setItem; Storage.prototype.setItem = function (k, v) { if (k.startsWith('bmb:playlist_draft:npub')) throw new DOMException('full', 'QuotaExceededError'); return set.call(this, k, v); }; })()` });
+await go('/playlists');
+t.ok('a full store: the draft made signed out is listed', await waitFor(`document.querySelectorAll('[data-local-drafts] li').length >= 1`));
+await wait(800);
+t.equal('...once, and it is still on the disk', [await onDevice(), (await guestStored())?.draft.title], [['my last draft'], 'my last draft']);
+await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: full.result.identifier });
+await go('/playlists');
+await waitFor(makeNew);
 t.ok('signed in: a press is a new playlist', (await click(makeNew)) && await waitFor(`location.pathname === '/playlists/make' && document.querySelector('#pl-title')`) && (await titleNow()) === '', String(await titleNow()));
 await js(`(() => { for (const k of Object.keys(localStorage)) if (k.startsWith('bmb:playlist_draft')) localStorage.removeItem(k); localStorage.removeItem('bmb:npub'); localStorage.removeItem('bmb:signer'); localStorage.removeItem('bmb:relays'); return 1; })()`);
 if (process.argv.includes('--make')) { console.log(`\n${t.count - t.fails}/${t.count} passed`); await exit(t.fails ? 1 : 0); }
