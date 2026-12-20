@@ -1719,6 +1719,11 @@ export const useApp = create<AppState>((set, get) => ({
 }));
 
 setPrivateMutesKeptHereReporter((pubkey, kept) => {
+  // Persisted too, so the next load keeps the entries the relays do not have
+  // (`storage.muted.keptHere`). Only for the account that is signed in: a publish
+  // checks its owner before it reports.
+  const id = useApp.getState().identity;
+  if (id?.pubkey === pubkey) storage.muted.setKeptHere(id.npub, kept);
   const now = useApp.getState().mutesKeptHere;
   if (kept) { if (now !== pubkey) useApp.setState({ mutesKeptHere: pubkey }); }
   else if (now === pubkey) useApp.setState({ mutesKeptHere: null });

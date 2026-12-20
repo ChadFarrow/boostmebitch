@@ -209,7 +209,7 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
     // Scenario 6: a NIP-07 signer that signs but has no cipher at all.
     const noCipher = localStorage.getItem('e2e:no-cipher') === '1';
     const waiting = new Map(); let n = 0;
-    window.__bmbResolve = (rid, r) => { const p = waiting.get(rid); waiting.delete(rid); r.err ? p.reject(new Error(r.err)) : p.resolve(r.out); };
+    window.__bmbResolve = (rid, r) => { const p = waiting.get(rid); if (!p) return; waiting.delete(rid); r.err ? p.reject(new Error(r.err)) : p.resolve(r.out); };
     const call = (fn, ...args) => new Promise((resolve, reject) => {
       const rid = 'r' + (++n); waiting.set(rid, { resolve, reject });
       window.bmbSigner(JSON.stringify({ rid, fn, args }));
@@ -1335,6 +1335,16 @@ console.log('\n--- 6. a signer with no cipher: a private mute stays private ---'
   check('6a: the menu says the private mutes stay on this device', KEPT.test(await noticeText() ?? ''), true);
   check('6a: ...and this device still has them', await js(`JSON.parse(localStorage.getItem('bmb:muted:' + ${JSON.stringify(npub)})).privatePubkeys`), [PRIVATE_MUTE]);
 
+  // 6a, reloaded. The relays now hold a NEWER copy without the private entries;
+  // the load must keep them, not take that copy as it is.
+  const kept = async () => js(`(() => { const m = JSON.parse(localStorage.getItem('bmb:muted:' + ${JSON.stringify(npub)})); return { p: m.privatePubkeys, w: m.privateOtherTags, flag: localStorage.getItem('bmb:mutes_kept_here:' + ${JSON.stringify(npub)}) }; })()`);
+  await send('Page.navigate', { url: APP }); await wait(16000);
+  let k = await kept();
+  check('6a reload: this device still has the private mute', k.p, [PRIVATE_MUTE]);
+  check('6a reload: ...and the private word', k.w, [['word', FOREIGN_WORD]]);
+  check('6a reload: ...and remembers why', k.flag, '1');
+  check('6a reload: the menu says so from the load', KEPT.test(await noticeText() ?? ''), true);
+
   // 6b. The relays hold a NIP-44 private half this device read before, and a new
   // private mute was added here: the half goes out BYTE FOR BYTE as it was.
   const half = nip44.v2.encrypt(privateJson, convo);
@@ -1372,6 +1382,30 @@ console.log('\n--- 6. a signer with no cipher: a private mute stays private ---'
   check('6c: nothing is published', published.length, before);
   check('6c: the menu says the private mutes stay on this device', KEPT.test(await noticeText() ?? ''), true);
 
+  // 6e. A PLAINTEXT private half on the relays (malformed, but readable without a
+  // cipher): it goes out as it was, the private mute made here does not join it,
+  // and a reload keeps both.
+  const OTHER = '4'.repeat(64);
+  const plain = JSON.stringify([['p', OTHER]]);
+  seedMuteList(plain, T0 + 1120);
+  cache = JSON.stringify({
+    publicPubkeys: [PUBLIC_MUTE], publicOtherTags: [],
+    privatePubkeys: [OTHER, PRIVATE_MUTE], privateOtherTags: [],
+    privateCipher: 'plaintext', knownPrivateContent: plain,
+    updatedAt: T0 + 1130,
+  });
+  before = published.length;
+  await send('Page.navigate', { url: APP }); await wait(2000);
+  await js(`${bootstrap('nip07')}; ${noCipher} localStorage.setItem('bmb:muted:' + ${JSON.stringify(npub)}, ${JSON.stringify(cache)});`);
+  await send('Page.navigate', { url: APP }); await wait(16000);
+  last = published.length > before ? published[published.length - 1] : null;
+  check('6e: it published the plaintext half as it was', last?.content, plain);
+  check('6e: ...and the private mute is in neither its content nor its tags', leaked(last) || !!last?.content.includes(PRIVATE_MUTE), false);
+  await send('Page.navigate', { url: APP }); await wait(16000);
+  k = await kept();
+  check('6e reload: this device keeps both private mutes', [...k.p].sort(), [OTHER, PRIVATE_MUTE].sort());
+  check('6e reload: the menu says so', KEPT.test(await noticeText() ?? ''), true);
+
   // 6d. The same list with a signer that can encrypt: the private half goes out
   // encrypted and the line is gone.
   seedMuteList(half, T0 + 1150);
@@ -1383,13 +1417,14 @@ console.log('\n--- 6. a signer with no cipher: a private mute stays private ---'
   });
   before = published.length;
   await send('Page.navigate', { url: APP }); await wait(2000);
-  await js(`${bootstrap('nip07')}; localStorage.setItem('bmb:muted:' + ${JSON.stringify(npub)}, ${JSON.stringify(cache)});`);
+  await js(`${bootstrap('nip07')}; localStorage.setItem('bmb:mutes_kept_here:' + ${JSON.stringify(npub)}, '1'); localStorage.setItem('bmb:muted:' + ${JSON.stringify(npub)}, ${JSON.stringify(cache)});`);
   await send('Page.navigate', { url: APP }); await wait(16000);
   last = published.length > before ? published[published.length - 1] : null;
   let round = null;
   try { round = JSON.parse(nip44.v2.decrypt(last.content, convo)); } catch { /* stays null */ }
   check('6d: with a cipher, the new private mute goes out encrypted', !!round?.some((t) => t[1] === NEW_PRIVATE) && !leaked(last), true);
   check('6d: ...and the line is gone', KEPT.test(await noticeText() ?? ''), false);
+  check('6d: ...and the device no longer keeps them alone', (await kept()).flag, null);
   await js(`localStorage.removeItem('e2e:no-cipher'), 1`);
 }
 

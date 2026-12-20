@@ -143,6 +143,7 @@ const KEYS = {
   boostsPrefix: 'bmb:boosts',         // sent-boost log, keyed by npub or 'guest'
   profilePrefix: 'bmb:profile4',      // kind:0 metadata, keyed by pubkey (hex). Bumped on each PROFILE_RELAYS expansion — and here, to flush negative-cache entries poisoned by a relay-stall bug — so stale misses don't pin missing profiles for the miss TTL.
   mutedPrefix: 'bmb:muted',           // NIP-51 kind:10000 mute list cache, keyed by npub or 'guest'
+  mutesKeptHerePrefix: 'bmb:mutes_kept_here', // + ':<npub>' — '1' while this device holds private mutes its signer could not encrypt, so a load keeps them (`hydrateMutes`)
   bunker: 'bmb:bunker',               // NIP-46 bunker session: { uri, pubkey? } — single value (one bunker connection at a time). The client key is sealed in `bmb-keys` (`bunker-sk`); a `clientSk` field here is a pre-2026-12-15 record, migrated on load (lib/nostr/bunker-keys.ts).
   ncPending: 'bmb:nc_pending',        // the nostrconnect:// pairing we are WAITING on: { uri, ts, parked? }. Survives a navigation away, so an app-switch that reloads the tab can resume instead of orphaning the pairing. Ephemeral by TTL. Its client key is sealed in `bmb-keys` (`nc-sk`), as bmb:bunker's is; a `clientSk` field here is legacy, migrated on load.
   railPref: 'bmb:rail_pref',          // user's preferred boost rail; absent = follow pickRail() priority. 'nwc' | 'spark' | 'webln'.
@@ -2163,6 +2164,17 @@ export const storage = {
      */
     set: (npub: string | null | undefined, v: MuteListState): boolean =>
       safeSet(identityKey(KEYS.mutedPrefix, npub), JSON.stringify(v)),
+    /**
+     * True while this device holds private entries that its signer could not
+     * encrypt, so they are on no relay. A separate key, not a field of the state:
+     * every writer of the state rebuilds it field by field, and one that forgot a
+     * field would drop it. `hydrateMutes` reads it to keep those entries when the
+     * relay copy is newer; `publishMuteList`'s reporter writes it (lib/store.ts).
+     */
+    keptHere: (npub: string | null | undefined): boolean =>
+      safeGet(identityKey(KEYS.mutesKeptHerePrefix, npub)) === '1',
+    setKeptHere: (npub: string | null | undefined, kept: boolean): boolean =>
+      kept ? safeSet(identityKey(KEYS.mutesKeptHerePrefix, npub), '1') : (safeRemove(identityKey(KEYS.mutesKeptHerePrefix, npub)), true),
     /**
      * Record the ciphertext whose plaintext this device holds, leaving every
      * other field alone.
