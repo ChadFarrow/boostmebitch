@@ -81,8 +81,8 @@ function relayConst(name) {
 
 // WHAT THE kind:10002 SAYS. A NIP-65 list is a claim about where this identity
 // WRITES, and the only true answer is `DEFAULT_RELAYS`. `BOOST_NOTE_RELAY`
-// (lib/nostr/boost-relay.ts) gets the boost notes too but stays out: it may refuse one,
-// and it takes nothing else the site signs.
+// and `OWNER_RELAY` (lib/nostr/boost-relay.ts) get the boost notes too but stay out: they
+// may refuse one, and nothing else the site signs goes there.
 const RELAYS = relayConst('DEFAULT_RELAYS');
 
 // WHERE THESE TWO EVENTS GO, which is a DIFFERENT question and must not be

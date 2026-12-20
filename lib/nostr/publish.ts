@@ -94,7 +94,7 @@ export class WrongSignerError extends Error {
 // `onSigned` fires once the signer has answered and before any relay is
 // contacted, so a caller can tell "waiting on the signer" from "waiting on the
 // relays" — the episode like's WAITING label blamed the signer for both. It gets
-// the signed event: a boost note also goes to `BOOST_NOTE_RELAY` from there.
+// the signed event: a boost note also goes to `boostRelaysBeside` from there.
 //
 // `owner` is the hex pubkey whose event this is. The signer is whatever is
 // active when it answers, and an extension or a remote signer can change

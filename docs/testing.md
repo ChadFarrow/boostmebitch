@@ -181,7 +181,7 @@ and a dev server started with its env on the command line, never in `.env.local`
 - **`e2e:communitynote` sends no money and no public event, and checks both.** The wallet is a
   stub NIP-47 service on the local relay, and `/api/item-value` answers one keysend stub node.
   Every page WebSocket except the dev server's own is REDIRECTED to the local relay, because
-  `publishBoostNoteViaSite` publishes to the hard-coded `DEFAULT_RELAYS` and `BOOST_NOTE_RELAY`. The second guard is
+  `publishBoostNoteViaSite` publishes to the hard-coded `DEFAULT_RELAYS`, `BOOST_NOTE_RELAY` and `OWNER_RELAY`. The second guard is
   `--host-resolver-rules`: every `wss://` host named in `lib/`, `components/` or `app/`, and the
   production hosts of both brands, resolve to NOTFOUND, and section 0 proves an unredirected
   socket to each cannot open. **`Network.setBlockedURLs` does NOT block a WebSocket** (measured
