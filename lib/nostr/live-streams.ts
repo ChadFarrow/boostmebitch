@@ -7,6 +7,7 @@ import { fetchProfileDetailed } from './profile';
 import { storage } from '../storage';
 import { fnvHash, isHlsUrl } from '../util';
 import { keepNewestVersions } from './live-versions';
+import { LIVE_PLATFORMS, liveHosting, STANDING_RANK, type LiveHosting, type LivePayee } from './live-payees';
 import type { Episode, Podcast, ValueBlock, ValueRecipient } from '../types';
 import type { ProfileMetadata } from './auth';
 
@@ -28,12 +29,10 @@ export function isLiveStreamId(s: string | undefined | null): boolean {
  * The stream's actual host. NIP-53 lets a streaming provider (Shosho,
  * zap.stream, …) publish the kind:30311 event under the PLATFORM's key and tag
  * the real host as a `p` participant with role "host" — so `event.pubkey` is
- * not always the person on camera. Prefer the first host-role participant;
- * fall back to the event author (self-published streams).
+ * not always the person on camera. `liveHosting` (live-payees.ts) decides.
  */
 export function streamHostPubkey(stream: NostrLiveStream): string {
-  const host = stream.participants.find((p) => p.role.toLowerCase() === 'host');
-  return host?.pubkey ?? stream.pubkey;
+  return stream.hostPubkey;
 }
 
 /**
@@ -57,7 +56,12 @@ export function liveHostShareUrl(hostPubkey: string | undefined): string | null 
   }
 }
 
-export interface NostrLiveStream {
+/**
+ * One broadcast. `LiveHosting` gives it the host, who speaks for them on this event,
+ * and the keys a boost pays. The event's raw `zap` tags are not on this object on
+ * purpose: no surface reads a split past that rule.
+ */
+export interface NostrLiveStream extends LiveHosting {
   /** NIP-33 replaceable address: `${pubkey}:${dTag}` */
   id: string;
   eventId: string;
@@ -73,11 +77,7 @@ export interface NostrLiveStream {
   /** Scheduled/actual start, unix seconds. */
   startsAt?: number;
   endsAt?: number;
-  /** `p` tag participants with their declared role. */
-  participants: Array<{ pubkey: string; role: string }>;
   hashtags: string[];
-  /** NIP-53 `zap` split tags: pubkeys + relative weights for V4V. */
-  zapWeights: Array<{ pubkey: string; relay?: string; weight: number }>;
   currentViewers?: number;
   rawEvent: Event;
 }
@@ -207,7 +207,13 @@ export function pickStreamUrl(tags: string[][]): string | undefined {
   );
 }
 
-function parseNostrLiveStream(event: Event): NostrLiveStream {
+const statusOf = (event: Event): NostrLiveStream['status'] => {
+  const s = event.tags.find((t) => t[0] === 'status')?.[1];
+  return s === 'live' || s === 'planned' ? s : 'ended';
+};
+
+/** `asked`: the key a `/live/<npub>` page was opened for (live-payees.ts). */
+function parseNostrLiveStream(event: Event, asked?: string): NostrLiveStream {
   const getTag = (name: string) => event.tags.find((t) => t[0] === name)?.[1];
   const getAllTags = (name: string) =>
     event.tags.filter((t) => t[0] === name).map((t) => t[1]).filter(Boolean) as string[];
@@ -233,26 +239,9 @@ function parseNostrLiveStream(event: Event): NostrLiveStream {
   };
 
   const dTag = getTag('d') ?? event.id;
-  const rawStatus = getTag('status') ?? '';
-  const status: NostrLiveStream['status'] =
-    rawStatus === 'live' ? 'live' : rawStatus === 'planned' ? 'planned' : 'ended';
 
   let npub = '';
   try { npub = nip19.npubEncode(event.pubkey); } catch { /* ignore */ }
-
-  // NIP-53 zap splits: ["zap", "<pubkey>", "<relay>", "<weight>"]. Default a
-  // missing/garbage weight to 1, but preserve an explicit 0 (host opted this
-  // participant out) — `parseFloat(...) || 1` would wrongly turn 0 into 1.
-  const zapWeights = event.tags
-    .filter((t) => t[0] === 'zap' && typeof t[1] === 'string' && t[1].length === 64)
-    .map((t) => {
-      const w = parseFloat(t[3] ?? '1');
-      return {
-        pubkey: t[1],
-        relay: t[2] || undefined,
-        weight: Number.isFinite(w) ? w : 1,
-      };
-    });
 
   return {
     id: streamIdOf(event.pubkey, dTag),
@@ -264,14 +253,11 @@ function parseNostrLiveStream(event: Event): NostrLiveStream {
     summary: firstTagValue('summary', 'about'),
     image: firstTagValue('image', 'thumb'),
     streamUrl: pickStreamUrl(event.tags),
-    status,
+    status: statusOf(event),
     startsAt: getTag('starts') ? parseInt(getTag('starts')!, 10) : undefined,
     endsAt: getTag('ends') ? parseInt(getTag('ends')!, 10) : undefined,
-    participants: event.tags
-      .filter((t) => t[0] === 'p' && typeof t[1] === 'string' && t[1].length === 64)
-      .map((t) => ({ pubkey: t[1], role: t[3] ?? 'participant' })),
     hashtags: getAllTags('t'),
-    zapWeights,
+    ...liveHosting(event, asked),
     currentViewers: getTag('current_participants')
       ? parseInt(getTag('current_participants')!, 10)
       : undefined,
@@ -368,12 +354,14 @@ export function shapeLiveStreams(events: Event[]): NostrLiveStream[] {
   // planned streams are exempt (their event is set once, ahead of time).
   const liveFreshAfter = Math.floor(Date.now() / 1000) - LIVE_FRESH_SECS;
 
+  // Filtered BEFORE the parse, which can check a signature (live-payees.ts): the
+  // list holds every version it has seen and comes through here on each refresh.
   return Array.from(byAddr.values())
-    .map(parseNostrLiveStream)
-    .filter((s) =>
-      s.status === 'planned' ||
-      (s.status === 'live' && s.rawEvent.created_at >= liveFreshAfter),
-    )
+    .filter((e) => {
+      const status = statusOf(e);
+      return status === 'planned' || (status === 'live' && e.created_at >= liveFreshAfter);
+    })
+    .map((e) => parseNostrLiveStream(e))
     .sort((a, b) => {
       // Upcoming (planned) first, then live. Within a group, newest first.
       if (a.status !== b.status) return a.status === 'planned' ? -1 : 1;
@@ -453,10 +441,18 @@ export async function fetchLiveStreamByAddr(
  * platform-published streams (Shosho, zap.stream) are authored by the
  * platform's key, so an author-only query can never find an artist's stream.
  *
- * Priority: a genuinely-live stream (fresh `live` status, newest first); else
- * the soonest upcoming `planned` stream (so the page can show a "next up" hint);
- * else null. Ended broadcasts are never returned — we don't auto-open a dead
- * stream behind a permanent link.
+ * Priority: a genuinely-live stream (fresh `live` status); else the soonest
+ * upcoming `planned` stream (so the page can show a "next up" hint); else null.
+ * Ended broadcasts are never returned — we don't auto-open a dead stream behind a
+ * permanent link.
+ *
+ * **Several at once** (Chad, 2026-12-19): the ones `pubkey` signed, then one with
+ * their NIP-53 proof, then a known platform's, then any other, and the newest
+ * within each (`STANDING_RANK`). The others stay on the list, last: a platform we
+ * do not know yet is how a new one looks, and a boost there goes to the host.
+ * A live one of any standing opens ahead of a planned one, because most planned
+ * events are never taken down (48 of the 51 on the relays on 2026-12-20 had a
+ * start in the past), so one would hold a show that is on air off the link.
  *
  * **`trustworthy` says whether "not live" may be believed** (full-code review
  * 2026-11-19). The two reads were `pool.querySync`, which resolves at the
@@ -475,8 +471,10 @@ export async function fetchLatestStreamByPubkey(
   const relays = sanitizeRelays([...relayHints, ...LIVE_STREAM_RELAYS]).slice(0, 20);
   const beside = announcementOnlyBeside(relays);
   try {
-    // Two queries: streams the pubkey AUTHORED (self-published) and streams
-    // that p-TAG the pubkey (platform-published on their behalf). Neither
+    // Three queries: streams the pubkey AUTHORED (self-published), streams that
+    // p-TAG the pubkey (platform-published on their behalf), and the known
+    // platforms' by themselves, because a relay answers the second one with its
+    // newest 50 and theirs may be older than those. None
     // uses a `#d` filter — same reasoning as fetchLiveStreamByAddr:
     // fountain.fm and other host relays don't honor tag filters reliably
     // in-browser — and the host-role check is applied client-side below.
@@ -500,12 +498,13 @@ export async function fetchLatestStreamByPubkey(
         }),
       };
     };
-    const [authored, tagged] = await Promise.all([
+    const reads = await Promise.all([
       both({ kinds: [30311], authors: [pubkey], limit: 50 }),
       both({ kinds: [30311], '#p': [pubkey], limit: 50 }),
+      both({ kinds: [30311], authors: [...LIVE_PLATFORMS.keys()], '#p': [pubkey], limit: 50 }),
     ]);
-    const events = [...authored.events, ...tagged.events];
-    const complete = authored.complete && tagged.complete;
+    const events = reads.flatMap((r) => r.events);
+    const complete = reads.every((r) => r.complete);
 
     // Dedupe replaceable events by NIP-33 address (newest version wins).
     const byAddr = new Map<string, Event>();
@@ -521,18 +520,16 @@ export async function fetchLatestStreamByPubkey(
     // host-role participant. A mere guest/speaker p-tag doesn't qualify —
     // /live/<npub> must not hijack to a show they're only tagged in.
     const streams = Array.from(byAddr.values())
-      .map(parseNostrLiveStream)
-      .filter(
-        (s) =>
-          s.pubkey === pubkey ||
-          s.participants.some((p) => p.pubkey === pubkey && p.role.toLowerCase() === 'host'),
-      );
+      .filter((e) => statusOf(e) !== 'ended')
+      .map((e) => parseNostrLiveStream(e, pubkey))
+      .filter((s) => s.pubkey === pubkey || s.hostPubkey === pubkey);
 
     // A fresh `live` event = broadcasting right now (clients re-publish it
-    // periodically). Newest first if the host somehow has two.
+    // periodically).
+    const rank = (s: NostrLiveStream) => (s.pubkey === pubkey ? 0 : STANDING_RANK[s.hostStanding]);
     const live = streams
       .filter((s) => s.status === 'live' && s.rawEvent.created_at >= liveFreshAfter)
-      .sort((a, b) => (b.startsAt ?? 0) - (a.startsAt ?? 0));
+      .sort((a, b) => rank(a) - rank(b) || (b.startsAt ?? 0) - (a.startsAt ?? 0));
     if (live[0]) return { stream: live[0], trustworthy: true };
 
     // Otherwise the soonest upcoming planned stream (drives the "next up" hint
@@ -540,7 +537,7 @@ export async function fetchLatestStreamByPubkey(
     // about a live one on a relay that did not answer.
     const planned = streams
       .filter((s) => s.status === 'planned')
-      .sort((a, b) => (a.startsAt ?? Infinity) - (b.startsAt ?? Infinity));
+      .sort((a, b) => rank(a) - rank(b) || (a.startsAt ?? Infinity) - (b.startsAt ?? Infinity));
     return { stream: planned[0] ?? null, trustworthy: complete };
   } catch {
     return { stream: null, trustworthy: false };
@@ -566,24 +563,19 @@ export interface StreamV4V {
 }
 
 /**
- * Resolve a ValueBlock for V4V boosts against a Nostr live stream.
+ * Resolve a ValueBlock for V4V boosts against a Nostr live stream: the Lightning
+ * address of each of `stream.payees`, from its kind:0. WHO those are is `liveHosting`
+ * (live-payees.ts), and nothing here adds one: a host with no address has no block.
  *
- * Two paths:
- *  1. If the event has NIP-53 `zap` split tags → resolve each participant's
- *     Lightning address from their kind:0 profile and build a split ValueBlock.
- *  2. Most streams have no split tags → pay the HOST (the p-tag with role
- *     "host"), not the event author: platform-published streams (Shosho,
- *     zap.stream) are authored by the platform's bot key, and paying that key
- *     sends the artist's boosts to the platform. The author is only tried as
- *     a last resort when the host has no Lightning address.
- *
- * Returns null when no resolvable Lightning address is found.
+ * `value` is null when no payee has a Lightning address, and also when one of them
+ * could not be READ (`trustworthy: false`): a block without that person would pay
+ * their share to the others.
  */
 export async function resolveStreamV4V(
   stream: NostrLiveStream,
 ): Promise<StreamV4V> {
   async function resolveRecipients(
-    candidates: Array<{ pubkey: string; relay?: string; weight: number }>,
+    candidates: LivePayee[],
   ): Promise<{ recipients: ValueRecipient[]; trustworthy: boolean }> {
     // Starts true and only ever goes false: one candidate we could not read
     // makes the whole answer unsafe to state, whatever the others said.
@@ -625,35 +617,8 @@ export async function resolveStreamV4V(
   const block = (recipients: ValueRecipient[]): ValueBlock | null =>
     recipients.length ? { type: 'lightning', method: 'lnaddress', recipients } : null;
 
-  // Explicit zap splits win (dropping any the host opted out with weight <= 0).
-  const splitCandidates = stream.zapWeights.filter((z) => z.weight > 0);
-  if (splitCandidates.length) {
-    const read = await resolveRecipients(splitCandidates);
-    return { value: block(read.recipients), trustworthy: read.trustworthy };
-  }
-
-  // No splits: host first, event author as the fallback (they're the same key
-  // on self-published streams, so the second attempt only runs for
-  // platform-published events whose host profile has no LN address).
-  const host = streamHostPubkey(stream);
-  const hostRead = await resolveRecipients([{ pubkey: host, weight: 1 }]);
-  if (hostRead.recipients.length) {
-    return { value: block(hostRead.recipients), trustworthy: hostRead.trustworthy };
-  }
-
-  // THE FALLBACK NEEDS `hostRead.trustworthy`, AND IT IS NOT BELT-AND-BRACES.
-  // On a platform-published broadcast the author IS the platform's bot key —
-  // measured: a zap.stream event whose author profile is `zap.stream` itself —
-  // so this arm pays the platform rather than the artist. That is only the
-  // right answer when the host has genuinely published no Lightning address.
-  // A degraded host read is not that answer, and spending it as one routes a
-  // listener's boost to the platform over a host who has an address we merely
-  // failed to reach. Fail closed: report that we could not tell.
-  if (!hostRead.trustworthy) return { value: null, trustworthy: false };
-  if (host === stream.pubkey) return { value: null, trustworthy: true };
-
-  const authorRead = await resolveRecipients([{ pubkey: stream.pubkey, weight: 1 }]);
-  return { value: block(authorRead.recipients), trustworthy: authorRead.trustworthy };
+  const read = await resolveRecipients(stream.payees);
+  return { value: read.trustworthy ? block(read.recipients) : null, trustworthy: read.trustworthy };
 }
 
 /**

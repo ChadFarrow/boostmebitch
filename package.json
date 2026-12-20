@@ -203,6 +203,7 @@
     "e2e:androidkeeper": "node scripts/e2e-android-keeper.mjs",
     "e2e:nwcrelay": "node scripts/e2e-nwc-relay.mjs",
     "e2e:livepage": "node scripts/e2e-live-page-read.mjs",
+    "e2e:livepayees": "node scripts/e2e-live-payees.mjs",
     "e2e:searchfailed": "node scripts/e2e-search-failed.mjs",
     "e2e:walletscreens": "node scripts/e2e-wallet-screens.mjs",
     "e2e:accountmenu": "node scripts/e2e-account-menu.mjs",
@@ -248,6 +249,7 @@
     "check:liveover": "node --experimental-strip-types scripts/check-live-over.mjs",
     "check:livestart": "node --experimental-strip-types scripts/check-live-start.mjs",
     "check:liveversions": "node --experimental-strip-types scripts/check-live-versions.mjs",
+    "check:livepayees": "node --experimental-strip-types scripts/check-live-payees.mjs",
     "check:liveroster": "node --experimental-strip-types scripts/check-live-roster.mjs",
     "check:livealwayson": "node --experimental-strip-types scripts/check-live-always-on.mjs",
     "check:liveupcoming": "node --experimental-strip-types scripts/check-live-upcoming.mjs",
@@ -301,6 +303,7 @@
   "dependencies": {
     "@buildonspark/spark-sdk": "^0.16.0",
     "@getalby/sdk": "^5.1.0",
+    "@noble/curves": "1.2.0",
     "@noble/hashes": "^2.0.1",
     "@scure/bip39": "^2.0.1",
     "@types/canvas-confetti": "^1.9.0",

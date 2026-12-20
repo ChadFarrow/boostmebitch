@@ -1,0 +1,356 @@
+// WHO A BOOST ON A NOSTR LIVE STREAM PAYS, in a real browser: it presses BOOST and
+// SEND on real pages and records which address each invoice came from.
+//
+// THE RULE (Chad, 2026-12-19): the `zap` splits of a stream count when the host
+// signed the event, when the host's NIP-53 proof is on it, or when a platform in
+// `LIVE_PLATFORMS` published it. Otherwise the boost goes to the host. One function
+// decides, `liveHosting` (lib/nostr/live-payees.ts, pinned by `check:livepayees`);
+// this script pins the wiring: both pages, the /live list, and which broadcast
+// `/live/<npub>` opens.
+//
+// WHAT IT PINS:
+//   1. /live/<npub>, the host signed the event: the splits are paid, by weight.
+//   2. /live/<npub>, published by another key with the host's proof: the splits too.
+//   3. The same with a proof that is for another broadcast: the host alone.
+//   4. /live/<npub> and /stream/<naddr>, published by another key with no proof: the
+//      host alone.
+//   5. The host has no Lightning address: BOOST is closed with "Stream has no value
+//      block" in words, and nobody is paid.
+//   6. A broadcast with two hosts: `/live/<npub>` pays the host of the link.
+//   7. Which broadcast `/live/<npub>` opens: the host's own, then one with the host's
+//      proof, then any other, whatever started last. A live one opens ahead of a
+//      planned one.
+//   8. The /live list: the card pays the same, and a broadcast that names other
+//      payees while the page is open pays the new ones.
+//   9. One payee of a split cannot be read: BOOST is closed on the page and on the
+//      card, so nobody gets that person's share, and the card opens at the refresh
+//      after the relay answers.
+// A platform's event cannot be made here (its key is its own): `check:livepayees`.
+//
+// Usage:
+//   npm run build && npm run e2e:server -- start -p 4090 -H 127.0.0.1
+//   APP_URL=http://127.0.0.1:4090 npm run e2e:livepayees
+// `ONLY=1,4` runs those sections alone. `SHOTS=<dir>` saves the review-gate pictures.
+//
+// NOTHING LEAVES THE MACHINE, and nothing is paid. Every relay socket of the page goes
+// to one local relay, the Lightning addresses are answered here, the wallet is a WebLN
+// stand-in that moves nothing, "Don't post" is set, and every key is made for the run.
+
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { PICK_WEBLN, SEEN_WHATS_NEW, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { createRelay } from './local-relay.mjs';
+import { fakeBolt11 } from './fake-bolt11.mjs';
+import { finalizeEvent, generateSecretKey, getPublicKey, nip19 } from 'nostr-tools';
+import { schnorr } from '@noble/curves/secp256k1';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
+
+const APP = process.env.APP_URL ?? 'http://127.0.0.1:4090';
+const SHOTS = process.env.SHOTS;
+const ONLY = (process.env.ONLY ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+const LNURL_HOST = 'pay.e2e.invalid';
+await requireApp(`${APP}/privacy`, `Nothing is serving ${APP}. Start it as the header says.`);
+const t = checker();
+const section = (n, name) => {
+  if (ONLY.length && !ONLY.includes(String(n))) return false;
+  console.log(`\n--- ${n}. ${name} ---`);
+  return true;
+};
+const now = () => Math.floor(Date.now() / 1000);
+
+// ---- people and events -----------------------------------------------------------
+/** A key whose kind:0 the relay takes the question for and never answers. */
+let silent = null;
+const relay = createRelay({
+  port: 0, log: null,
+  reqDelay: (filters) => (silent && filters.some((f) => f.kinds?.includes(0) && f.authors?.includes(silent)) ? Infinity : 0),
+});
+const RELAY = `ws://127.0.0.1:${await relay.ready}`;
+const seeder = new WebSocket(RELAY);
+await new Promise((r, j) => { seeder.onopen = r; seeder.onerror = j; });
+const put = (e) => seeder.send(JSON.stringify(['EVENT', e]));
+
+/** A key with a kind:0; `pays` gives it the address `<name>@pay.e2e.invalid`. */
+function person(name, pays = true) {
+  const sk = generateSecretKey();
+  const pk = getPublicKey(sk);
+  put(finalizeEvent({
+    kind: 0, created_at: now() - 100, tags: [],
+    content: JSON.stringify({ name, display_name: name, ...(pays ? { lud16: `${name}@${LNURL_HOST}` } : {}) }),
+  }, sk));
+  return { name, sk, pk, npub: nip19.npubEncode(pk) };
+}
+/** NIP-53: the participant signs sha256 of the event's address. */
+const proofOf = (who, publisher, d) => bytesToHex(schnorr.sign(sha256(utf8ToBytes(`30311:${publisher.pk}:${d}`)), who.sk));
+const hostTag = (who, proof) => ['p', who.pk, '', 'Host', ...(proof ? [proof] : [])];
+const split = (who, weight) => ['zap', who.pk, '', String(weight)];
+/** Publishes one version of a broadcast and answers its page's address. */
+function stream(publisher, d, { title, status = 'live', starts = now() - 600, at = now(), tags = [] }) {
+  put(finalizeEvent({
+    kind: 30311, created_at: at, content: '',
+    tags: [['d', d], ['title', title], ['status', status], ['starts', String(starts)], ['streaming', `https://${LNURL_HOST}/${d}.m3u8`], ...tags],
+  }, publisher.sk));
+  return `/stream/${nip19.naddrEncode({ kind: 30311, pubkey: publisher.pk, identifier: d, relays: [] })}`;
+}
+
+// ---- the browser -----------------------------------------------------------------
+const { page } = await launchChrome({
+  name: 'live-payees',
+  args: ['--disable-gpu', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1'],
+});
+const { send, js, until } = page;
+const invoices = new Map(); // bolt11 -> { name, sats }
+const paid = [];
+page.on(async (m) => {
+  if (process.env.DEBUG && m.method === 'Runtime.consoleAPICalled') {
+    console.log(`  [page] ${m.params.args.map((a) => a.value ?? a.description ?? '').join(' ').slice(0, 300)}`);
+  }
+  if (m.method === 'Runtime.bindingCalled' && m.params.name === 'bmbPaid') paid.push(invoices.get(m.params.payload) ?? { name: 'UNKNOWN', sats: 0 });
+  if (m.method !== 'Fetch.requestPaused') return;
+  const { requestId, request } = m.params;
+  const u = new URL(request.url);
+  const answer = (code, body) => send('Fetch.fulfillRequest', {
+    requestId, responseCode: code,
+    responseHeaders: [{ name: 'content-type', value: 'application/json' }, { name: 'access-control-allow-origin', value: '*' }, { name: 'cache-control', value: 'no-store' }],
+    body: Buffer.from(JSON.stringify(body)).toString('base64'),
+  }).catch(() => {});
+  const wellKnown = /^\/\.well-known\/lnurlp\/([\w-]+)$/.exec(u.pathname);
+  if (u.host === LNURL_HOST && wellKnown) {
+    return answer(200, { tag: 'payRequest', callback: `https://${LNURL_HOST}/cb/${wellKnown[1]}`, minSendable: 1000, maxSendable: 1e9, metadata: '[["text/plain","e2e"]]', commentAllowed: 255 });
+  }
+  if (u.host === LNURL_HOST && u.pathname.startsWith('/cb/')) {
+    const amountMsat = Number(u.searchParams.get('amount'));
+    const hash = bytesToHex(sha256(utf8ToBytes(`e2e-${invoices.size}`)));
+    const pr = fakeBolt11({ amountMsat, fields: [{ tag: 's', hex: '22'.repeat(32) }, { tag: 'p', hex: hash }, { tag: 'd', text: 'e2e' }] });
+    invoices.set(pr, { name: u.pathname.slice(4), sats: amountMsat / 1000 });
+    return answer(200, { pr, routes: [] });
+  }
+  // No keysend well-known, no BoostBox, no read index: each leg is a plain LNURL one.
+  return answer(404, { error: 'e2e: not here' });
+});
+await send('Page.enable');
+await send('Runtime.enable');
+await send('Network.enable');
+await send('Network.setBypassServiceWorker', { bypass: true });
+await send('Runtime.addBinding', { name: 'bmbPaid' });
+await send('Fetch.enable', { patterns: [{ urlPattern: '*/api/*' }, { urlPattern: `https://${LNURL_HOST}/*` }] });
+await send('Page.addScriptToEvaluateOnNewDocument', { source: `
+  (() => {
+    ${SEEN_WHATS_NEW}
+    ${PICK_WEBLN}
+    try { localStorage.setItem('bmb:rail_pref', 'webln'); localStorage.setItem('bmb:share_nostr', '0'); } catch {}
+    window.webln = {
+      enable: async () => {}, getBalance: async () => ({ balance: 5000 }),
+      getInfo: async () => ({ node: { alias: 'e2e' }, methods: ['getInfo', 'getBalance', 'sendPayment'] }),
+      sendPayment: async (pr) => { window.bmbPaid(pr); return { preimage: '00'.repeat(32) }; },
+    };
+    // Section 8 moves the page's clock past the list's 45 s refresh floor.
+    const realNow = Date.now.bind(Date);
+    window.__skew = 0;
+    Date.now = () => realNow() + window.__skew;
+    const Real = window.WebSocket;
+    function WS(url, p) {
+      const own = /^wss?:\\/\\/(localhost|127\\.0\\.0\\.1)(:\\d+)?\\/_next\\//.test(String(url));
+      return new Real(own ? url : ${JSON.stringify(RELAY)}, p);
+    }
+    WS.prototype = Real.prototype;
+    Object.assign(WS, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 });
+    window.WebSocket = WS;
+  })();
+` });
+
+const FIELD = `document.querySelector('[role="dialog"] input[inputmode="numeric"], [role="dialog"] input[type="number"]')`;
+const BOOST = `[...document.querySelectorAll('button')].filter((b) => /BOOST$/.test(b.textContent.trim()) && b.getClientRects().length && !b.closest('[data-mini-player]')).at(-1)`;
+const SEND = `[...document.querySelectorAll('[role="dialog"] button')].find((b) => /^send \\d+ sats?$/i.test(b.textContent.trim()))`;
+const CLOSED = `document.querySelector('[data-boost-closed]')?.textContent.trim() ?? null`;
+const text = async () => String(await js('document.body.innerText')).replace(/\s+/g, ' ').slice(0, 300);
+const shot = async (name) => {
+  if (!SHOTS) return;
+  for (const [kind, width, height, deviceScaleFactor, mobile] of [['phone', 390, 844, 3, true], ['desktop', 1280, 800, 1, false]]) {
+    await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor, mobile });
+    await wait(400);
+    const r = await send('Page.captureScreenshot', { format: 'png' });
+    writeFileSync(join(SHOTS, `${name}-${kind}.png`), Buffer.from(r.result?.data ?? r.data, 'base64'));
+    if (mobile) console.log(`  ${name}: scrollWidth ${await js('document.documentElement.scrollWidth')} clientWidth ${await js('document.documentElement.clientWidth')}`);
+  }
+  await send('Emulation.clearDeviceMetricsOverride');
+};
+
+async function open(path) {
+  await send('Page.navigate', { url: `${APP}${path}` });
+  await until('document.readyState === "complete"', 30000);
+}
+/** 100 sats through the open modal → who was paid, biggest first. */
+async function sendHundred() {
+  if (!(await until(`!!(${FIELD})`, 15000))) return `no boost window: ${await text()}`;
+  const mark = paid.length;
+  await js(`(() => { const f = ${FIELD}; f.focus(); f.select(); return 1; })()`);
+  await send('Input.insertText', { text: '100' });
+  // The tap guard on SEND, then the press.
+  if (!(await until(`!!(${SEND}) && !(${SEND}).disabled`, 15000))) return `SEND stays off: ${await text()}`;
+  await wait(700);
+  await js(`(${SEND}).click()`);
+  let last = -1;
+  for (let i = 0; i < 40; i++) {
+    const n = paid.length;
+    if (n > mark && n === last) break;
+    last = n;
+    await wait(300);
+  }
+  return paid.slice(mark).map((p) => `${p.name} ${p.sats}`).join(', ') || 'nobody';
+}
+/** Opens a page of the player and boosts 100 sats. */
+async function boostAt(path, title) {
+  await open(path);
+  if (!(await until(`document.body.innerText.includes(${JSON.stringify(title)})`, 30000))) return `not open: ${await text()}`;
+  if (!(await until(`(!!(${BOOST}) && !(${BOOST}).disabled) || !!document.querySelector('[data-boost-closed]')`, 20000))) return `BOOST never settled: ${await text()}`;
+  const closed = await js(CLOSED);
+  if (closed) return `closed: ${closed}`;
+  await js(`(${BOOST}).click()`);
+  return sendHundred();
+}
+const live = (who) => `/live/${who.npub}`;
+/** The BOOST of one card on /live, and 100 sats through it. */
+const card = (title) => `[...document.querySelectorAll('button[aria-label="Boost this stream"]')].find((b) => { let n = b; while ((n = n.parentElement) && n !== document.body) { const s = n.innerText; if (s.includes(${JSON.stringify(title)})) return !/Eight|Nine/.test(s.replace(${JSON.stringify(title)}, '')); } return false; })`;
+const boostCard = async (title) => {
+  if (!(await until(`!!(${card(title)})`, 30000))) return `no boost on the card: ${await text()}`;
+  await js(`(${card(title)}).click()`);
+  return sendHundred();
+};
+/** The list's next refresh: the page's clock goes past its 45 s floor. */
+const refreshList = () => js(`(() => { window.__skew += 50000; window.dispatchEvent(new Event('focus')); return 1; })()`);
+
+// ----------------------------------------------------------------------------------
+if (section(1, 'The host signed the event: its splits are paid')) {
+  const host = person('host1');
+  const guest = person('guest1');
+  stream(host, 's1', { title: 'One own show', tags: [split(host, 80), split(guest, 20)] });
+  await wait(150);
+  t.equal('80 to the host, 20 to the guest', await boostAt(live(host), 'One own show'), 'host1 80, guest1 20');
+}
+
+if (section(2, 'Another key published it, and the host\'s proof is on it: its splits are paid')) {
+  const host = person('host2');
+  const studio = person('studio2');
+  stream(studio, 's2', { title: 'Two proof show', tags: [hostTag(host, proofOf(host, studio, 's2')), split(host, 70), split(studio, 30)] });
+  await wait(150);
+  t.equal('70 to the host, 30 to the studio', await boostAt(live(host), 'Two proof show'), 'host2 70, studio2 30');
+}
+
+if (section(3, 'A proof for another broadcast: the host alone')) {
+  const host = person('host3');
+  const studio = person('studio3');
+  stream(studio, 's3', { title: 'Three old proof', tags: [hostTag(host, proofOf(host, studio, 'last-week')), split(studio, 100)] });
+  await wait(150);
+  t.equal('100 to the host', await boostAt(live(host), 'Three old proof'), 'host3 100');
+}
+
+if (section(4, 'Another key published it, with no proof: the host alone')) {
+  const host = person('host4');
+  const publisher = person('publisher4');
+  const addr = stream(publisher, 's4', { title: 'Four no proof', tags: [hostTag(host), split(publisher, 100)] });
+  await wait(150);
+  t.equal('/live/<npub>: 100 to the host', await boostAt(live(host), 'Four no proof'), 'host4 100');
+  if (SHOTS) { await open(live(host)); await until(`!!(${BOOST}) && !(${BOOST}).disabled`, 20000); await shot('live-npub'); }
+  t.equal('/stream/<naddr>: 100 to the host', await boostAt(addr, 'Four no proof'), 'host4 100');
+}
+
+if (section(5, 'The host has no Lightning address: BOOST is closed')) {
+  const host = person('host5', false);
+  const publisher = person('publisher5');
+  const addr = stream(publisher, 's5', { title: 'Five no address', tags: [hostTag(host)] });
+  const other = person('host5b', false);
+  stream(publisher, 's5b', { title: 'Five with splits', tags: [hostTag(other), split(publisher, 100)] });
+  await wait(150);
+  const none = /^closed: .*no value block/i;
+  const a = await boostAt(live(host), 'Five no address');
+  t.ok('/live/<npub> says there is no value block', none.test(a), a);
+  await shot('live-npub-closed');
+  const b = await boostAt(addr, 'Five no address');
+  t.ok('/stream/<naddr> says so too', none.test(b), b);
+  const c = await boostAt(live(other), 'Five with splits');
+  t.ok('a split of the publisher does not open it', none.test(c), c);
+}
+
+if (section(6, 'Two hosts: /live/<npub> pays the host of the link')) {
+  const first = person('first6');
+  const second = person('second6');
+  const addr = stream(first, 's6', { title: 'Six two hosts', tags: [hostTag(first), hostTag(second), split(first, 100)] });
+  await wait(150);
+  t.equal('the second host\'s link pays the second host', await boostAt(live(second), 'Six two hosts'), 'second6 100');
+  t.equal('the broadcast\'s own link pays its splits', await boostAt(addr, 'Six two hosts'), 'first6 100');
+}
+
+if (section(7, 'Which broadcast /live/<npub> opens')) {
+  const host = person('host7');
+  const studio = person('studio7');
+  const publisher = person('publisher7');
+  const opened = async (titles) => {
+    await open(live(host));
+    const has = (x) => `document.body.innerText.includes(${JSON.stringify(x)})`;
+    await until(titles.map(has).join(' || '), 30000);
+    for (const x of titles) if (await js(has(x))) return x;
+    return `none: ${await text()}`;
+  };
+  const ALL = ['Seven other key', 'Seven with proof', 'Seven own show'];
+  stream(host, 's7-planned', { title: 'Seven planned', status: 'planned', starts: now() - 86400 * 30 });
+  stream(publisher, 's7-other', { title: ALL[0], starts: now() - 10, tags: [hostTag(host)] });
+  await wait(150);
+  t.equal('alone on the air, beside a planned one: it opens', await opened(ALL), ALL[0]);
+  stream(studio, 's7-proof', { title: ALL[1], starts: now() - 900, tags: [hostTag(host, proofOf(host, studio, 's7-proof'))] });
+  await wait(150);
+  t.equal('the one with the host\'s proof goes first', await opened(ALL), ALL[1]);
+  stream(host, 's7-own', { title: ALL[2], starts: now() - 7200 });
+  await wait(150);
+  t.equal('the host\'s own goes before both', await opened(ALL), ALL[2]);
+}
+
+if (section(8, 'The /live list')) {
+  const host = person('host8');
+  const guest = person('guest8');
+  const publisher = person('publisher8');
+  stream(publisher, 's8', { title: 'Eight list show', tags: [hostTag(host), split(publisher, 100)] });
+  stream(publisher, 's8b', { title: 'Eight changing show', at: now() - 60, tags: [split(publisher, 100)] });
+  await wait(150);
+  await open('/live');
+  t.equal('another key published it: the card pays the host', await boostCard('Eight list show'), 'host8 100');
+  await open('/live');
+  await until(`!!(${card('Eight list show')})`, 30000);
+  await shot('live-list');
+  t.equal('a show with no host tag pays its own splits', await boostCard('Eight changing show'), 'publisher8 100');
+  // The next version of the same broadcast names a host, with the page open.
+  await open('/live');
+  await until(`!!(${card('Eight changing show')})`, 30000);
+  stream(publisher, 's8b', { title: 'Eight changing show', tags: [hostTag(guest), split(publisher, 100)] });
+  await wait(300);
+  await refreshList();
+  await wait(6000);
+  t.equal('a new version that names a host: the card pays that host', await boostCard('Eight changing show'), 'guest8 100');
+}
+
+if (section(9, 'One payee of a split cannot be read: nobody gets that share')) {
+  const host = person('host9');
+  const guest = person('guest9');
+  const addr = stream(host, 's9', { title: 'Nine own show', tags: [split(host, 80), split(guest, 20)] });
+  await wait(150);
+  silent = host.pk;
+  await open(addr);
+  await until(`document.body.innerText.includes('Nine own show')`, 30000);
+  const why = `document.querySelector('[data-boost-closed]')?.dataset.boostClosed`;
+  await until(`${why} || (!!(${BOOST}) && !(${BOOST}).disabled)`, 60000);
+  t.equal('the page: BOOST is closed, because the read failed', (await js(`${why} ?? null`)) ?? 'BOOST is open', 'unread');
+  await open('/live');
+  await until(`document.body.innerText.includes('Nine own show')`, 30000);
+  // The read of the card gives up before this; an open ⚡ would show by then.
+  const opened = await until(`!!(${card('Nine own show')})`, 20000);
+  t.ok('the card has no boost', !opened);
+  silent = null;
+  await refreshList();
+  t.equal('the relay answers: the card opens, and pays both', await boostCard('Nine own show'), 'host9 80, guest9 20');
+}
+
+seeder.close();
+await relay.close();
+console.log(`\n${t.count} checks, ${t.fails} failed`);
+await exit(t.fails ? 1 : 0);

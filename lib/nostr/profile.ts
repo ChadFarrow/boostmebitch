@@ -27,8 +27,7 @@ export interface ProfileRead {
  * unreachable relay both just mean "no name yet". It is NOT fine for a caller
  * that turns the same null into a claim on screen or a routing decision, which
  * is what `resolveStreamV4V` does: an absent `lud16` is the only thing gating
- * BOOST, and it also decides whether the platform's key is paid instead of the
- * host's. Same rule as `fetchRawProfile` states for the write path — "no
+ * BOOST. Same rule as `fetchRawProfile` states for the write path — "no
  * event" and "no answer" are the same null without this flag.
  */
 export async function fetchProfileDetailed(

@@ -591,7 +591,7 @@ A note the SITE signs — signed out, or the signed-in "Anonymous" choice — co
 
 CLAUDE.md states each boost rule as the rule plus its consequence. What follows is the rest of the reasoning, by invariant number, moved here from CLAUDE.md so the always-loaded file stays small. None of it changes a rule.
 
-- **0 — a live-stream payee.** Zaps were removed from the live-stream path on 2026-09-25 (see 12). An unread kind:0 spent as *"this host takes no boosts"* takes the no-address arm, which pays the event AUTHOR; on a platform-published broadcast that is the platform's bot key (measured on zap.stream), so the artist's sats go there.
+- **0 — a live-stream payee.** Zaps were removed from the live-stream path on 2026-09-25 (see 12). Who is paid is `liveHosting` (`lib/nostr/live-payees.ts`; `docs/nostr.md`, "Who a boost pays"), and nobody stands behind the host, so an unread kind:0 spent as *"this host takes no boosts"* turns BOOST off on a show that can be paid.
 - **0.5 — the six split-window rules.**
   - The target FREEZES at modal open because the episode keeps playing while the user picks an amount: a live-following target lets a boost aimed at the song land on the show.
   - `positionSec > 0` is the "is this episode actually playing" test. Without it a split authored at `startTime: 0` redirects a boost pressed from a list row by someone listening to nothing.
