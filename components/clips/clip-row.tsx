@@ -57,11 +57,14 @@ export function ClipRow({
   clip,
   makers,
   where,
+  showEpisode = false,
   resolve,
 }: {
   clip: StoredClip;
   makers: Map<string, ProfileMetadata> | null;
   where: 'episode' | 'show' | 'all';
+  /** In an `all` row, name the episode on a line of its own (`/clips`). */
+  showEpisode?: boolean;
   resolve: () => Promise<ClipEpisode | null>;
 }) {
   const playClip = useApp((s) => s.playClip);
@@ -121,12 +124,14 @@ export function ClipRow({
               </span>
             ) : (
               <>
+                {where === 'all' && showEpisode && clip.snapshot.showTitle && (
+                  <span className="text-xs text-muted break-words" data-clip-row-episode>{clip.snapshot.episodeTitle}</span>
+                )}
                 <span className="text-xs text-muted break-words" data-clip-row-source>
                   {where === 'show' ? clip.snapshot.episodeTitle : clip.snapshot.showTitle || clip.snapshot.episodeTitle}
                   {' · '}<span className="font-mono">{where === 'show' ? range : clipTimeLabel(clip.endSec - clip.startSec)}</span>
                 </span>
-                {/* Its own line, never in a truncated one: a cut line would drop
-                    "(not verified)" and leave a typed name looking real. */}
+                {/* Its own line, never in a truncated one: a cut line would drop the maker. */}
                 <span className="text-xs text-muted break-words">
                   <ClipMaker clip={clip} profiles={makers} />
                 </span>
