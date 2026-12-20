@@ -9,7 +9,7 @@
 //   - A phone photo carries EXIF, often with the GPS position of the place it
 //     was taken. Primal stores the bytes as given (measured 2026-11-15: the GET
 //     returned the uploaded file byte for byte), so only a re-encode strips it.
-//   - A 24 MP photo is over the art check's pixel limit (`artUploadSize`).
+//   - A 48 MP photo is over the art check's pixel limit (`artUploadSize`).
 //   - The file input's type is the browser's guess; drawing it through a canvas
 //     is what proves it is a picture, and the result is always a JPEG.
 import { sha256 } from '@noble/hashes/sha2.js';
