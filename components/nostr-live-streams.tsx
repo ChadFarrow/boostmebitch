@@ -49,6 +49,9 @@ interface ResolvedStream {
  *  the same event can name a host or a split that the first one did not. */
 const v4vKey = (s: NostrLiveStream) => JSON.stringify([streamAddrOf(s.rawEvent), s.payees]);
 
+/** Asks for one stream's payees while the page is open and no read could tell. */
+const V4V_ASKS = 6;
+
 type StreamFilter = 'live' | 'radio' | 'upcoming';
 
 // Perpetual "24/7" radio-style streams (24/7 Vapor Funk Radio, 24/7 Chiptune…)
@@ -89,6 +92,8 @@ export function NostrLiveStreams() {
   // would pay the whole bill again — and the early paint below would blank a
   // boost button that was working a moment ago.
   const valueRef = useRef<Map<string, StreamV4V | null>>(new Map());
+  // How often each one was asked, for the reads that could not tell.
+  const asksRef = useRef<Map<string, number>>(new Map());
   // Which group the single row shows. Falls back to the first non-empty group
   // (see `active` below) when the selected one has nothing.
   const [filter, setFilter] = useState<StreamFilter>('live');
@@ -175,8 +180,14 @@ export function NostrLiveStreams() {
     // Then V4V, which is the expensive half. Only for streams whose block we
     // have not resolved yet — a second commit from the slower source must not
     // re-pay for the ones the first already answered. A read that could not tell
-    // is no answer, so the next refresh asks again.
-    const pending = merged.filter((s) => !valueRef.current.get(v4vKey(s))?.trustworthy);
+    // is no answer, so the next refreshes ask again, up to V4V_ASKS in all.
+    const pending = merged.filter((s) => {
+      const key = v4vKey(s);
+      const asks = asksRef.current.get(key) ?? 0;
+      if (valueRef.current.get(key)?.trustworthy || asks >= V4V_ASKS) return false;
+      asksRef.current.set(key, asks + 1);
+      return true;
+    });
 
     // The payees of the splits first, in ONE query for the whole row.
     // `resolveStreamV4V` resolves each of `stream.payees` to an lnaddress
@@ -187,8 +198,8 @@ export function NostrLiveStreams() {
     // path afterwards is the case it genuinely exists for: a recipient carrying
     // its own relay hint, and a cached MISS, which that function deliberately
     // retries because an lud16 is what gates the BOOST button. A stream with one
-    // payee is read there too: that read waits for the newest kind:0, and this one
-    // stops at the first one of each author.
+    // payee goes there too: with nothing in the cache, that read waits for the
+    // newest kind:0, and this one stops at the first one of each author.
     const payees = [...new Set(pending.flatMap((s) => (s.payees.length > 1 ? s.payees.map((p) => p.pubkey) : [])))];
     if (payees.length) await fetchProfilesFor(payees, LIVE_STREAM_RELAYS);
 
@@ -205,7 +216,9 @@ export function NostrLiveStreams() {
     // two constants answer different questions and the one in play is the bound
     // on our own connections.
     await mapLimit(pending, FEED_FANOUT, async (stream) => {
-      valueRef.current.set(v4vKey(stream), await resolveStreamV4V(stream));
+      const read = await resolveStreamV4V(stream);
+      // Two passes can ask for one stream at once: an answer stays.
+      if (!valueRef.current.get(v4vKey(stream))?.trustworthy) valueRef.current.set(v4vKey(stream), read);
     });
 
     if (!mountedRef.current) return;

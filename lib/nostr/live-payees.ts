@@ -116,17 +116,23 @@ function standingOf(e: LiveEventFields, host: string): HostStanding {
 /** The order `/live/<npub>` offers a host's broadcasts in: lower first. */
 export const STANDING_RANK: Readonly<Record<HostStanding, number>> = { host: 0, proof: 1, platform: 2, other: 3 };
 
+/** A boost is one payment per person, and each address is one read on every relay,
+ *  where 20 open reads is the cap. The most on one event in the 120 days above: 1. */
+export const MAX_SPLITS = 20;
+
 /** NIP-53 `zap` tags: `["zap", <pubkey>, <relay>, <weight>]`. A missing or garbage
  *  weight reads as 1. An explicit 0 means the host left this person out, so the row
- *  goes: `parseFloat(…) || 1` would turn it into a share. */
+ *  goes: `parseFloat(…) || 1` would turn it into a share. More than `MAX_SPLITS` is
+ *  no split: cutting the list would pay some of those people and not the others. */
 function zapSplits(e: LiveEventFields): LivePayee[] {
-  return e.tags
+  const splits = e.tags
     .filter((t) => t[0] === 'zap' && isKey(t[1]))
     .map((t) => {
       const w = parseFloat(t[3] ?? '1');
       return { pubkey: t[1], relay: t[2] || undefined, weight: Number.isFinite(w) ? w : 1 };
     })
     .filter((p) => p.weight > 0);
+  return splits.length > MAX_SPLITS ? [] : splits;
 }
 
 export interface LiveHosting {

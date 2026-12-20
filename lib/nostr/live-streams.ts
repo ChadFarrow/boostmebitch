@@ -520,6 +520,7 @@ export async function fetchLatestStreamByPubkey(
     // host-role participant. A mere guest/speaker p-tag doesn't qualify —
     // /live/<npub> must not hijack to a show they're only tagged in.
     const streams = Array.from(byAddr.values())
+      .filter((e) => statusOf(e) !== 'ended')
       .map((e) => parseNostrLiveStream(e, pubkey))
       .filter((s) => s.pubkey === pubkey || s.hostPubkey === pubkey);
 

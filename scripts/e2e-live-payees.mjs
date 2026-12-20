@@ -315,8 +315,9 @@ if (section(8, 'The /live list')) {
   await wait(150);
   await open('/live');
   t.equal('another key published it: the card pays the host', await boostCard('Eight list show'), 'host8 100');
-  await shot('live-list');
   await open('/live');
+  await until(`!!(${card('Eight list show')})`, 30000);
+  await shot('live-list');
   t.equal('a show with no host tag pays its own splits', await boostCard('Eight changing show'), 'publisher8 100');
   // The next version of the same broadcast names a host, with the page open.
   await open('/live');

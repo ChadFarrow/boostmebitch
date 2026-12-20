@@ -27,7 +27,7 @@ import { execFileSync } from 'node:child_process';
 import { schnorr } from '@noble/curves/secp256k1';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
-import { LIVE_PLATFORMS, STANDING_RANK, liveHosting } from '../lib/nostr/live-payees.ts';
+import { LIVE_PLATFORMS, MAX_SPLITS, STANDING_RANK, liveHosting } from '../lib/nostr/live-payees.ts';
 import { importFreeProblems, explainImportFree } from './import-free.mjs';
 
 let failures = 0;
@@ -47,6 +47,7 @@ const p = (who, role = 'host', ...proof) => ['p', who.pk ?? who, '', role, ...pr
 const zap = (who, weight) => ['zap', who.pk ?? who, '', ...(weight === undefined ? [] : [String(weight)])];
 const ev = (pubkey, ...tags) => ({ pubkey: pubkey.pk ?? pubkey, tags });
 const proofFor = (who, author, d = 'show') => sign(who, `30311:${author.pk ?? author}:${d}`);
+const crowd = (n) => Array.from({ length: n }, (_, i) => zap((i + 1).toString(16).padStart(64, '0')));
 const only = (who) => [[who.pk ?? who, 1]];
 
 const WAVLAKE = {
@@ -100,6 +101,8 @@ const VECTORS = [
   // --- weights ---
   { label: 'an explicit 0 leaves that person out', e: ev(host, D, zap(host, 1), zap(guest, 0)), standing: 'host', pays: only(host), alsoNaive: true },
   { label: 'every split at 0: the host', e: ev(host, D, zap(guest, 0)), standing: 'host', pays: only(host), alsoNaive: true },
+  { label: 'twenty people: their splits', e: ev(host, D, ...crowd(20)), standing: 'host', pays: crowd(20).map((t) => [t[1], 1]), alsoNaive: true },
+  { label: 'twenty-one: the host', e: ev(host, D, ...crowd(21)), standing: 'host', pays: only(host) },
   { label: 'a missing or garbage weight reads as 1', e: ev(host, D, zap(host), zap(guest, 'half')), standing: 'host', pays: [[host.pk, 1], [guest.pk, 1]], alsoNaive: true },
 ];
 
@@ -122,6 +125,8 @@ for (const v of VECTORS) {
   const agrees = rows(naive(v.e)) === want;
   if (agrees !== !!v.alsoNaive) fail(`${v.label}: the vector ${agrees ? 'does not tell the two apart' : 'claims alsoNaive, and naive() disagrees'}`);
 }
+
+check(MAX_SPLITS === 20, 'at most 20 people on one split', String(MAX_SPLITS));
 
 console.log('\nThe platforms');
 check(LIVE_PLATFORMS.size <= 8, 'the list is short', `${LIVE_PLATFORMS.size} keys`);
