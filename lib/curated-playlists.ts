@@ -30,6 +30,14 @@ export const MUSICL_PUBLISHER_URL =
   'https://raw.githubusercontent.com/ChadFarrow/chadf-musicl-playlists/refs/heads/main/docs/chadf-musicl-publisher.xml';
 
 /**
+ * Who made the playlists of that feed, for a search by the maker's name
+ * (`lib/curated-roster.ts`). Written here because the files do not say it: the
+ * 18 playlists carry no `<itunes:author>`, and the publisher feed names its
+ * owner only by a legal name and an email address (read 2026-12-19).
+ */
+export const MUSICL_PUBLISHER_MAKER = 'ChadF';
+
+/**
  * The SECOND curated collection: playlists other people made.
  *
  * The feed above is ChadF's and lists what ChadF publishes. These are not his,
