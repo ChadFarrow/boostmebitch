@@ -170,23 +170,45 @@ export const MAX_CLIP_LIST = 100;
  * Live clips, newest first. By item or feed: PUBLIC only. By owner: every visibility (the
  * route serves that list only to a request the owner signed).
  */
-export async function listClips(q: { itemGuid?: string; feedGuid?: string; owner?: string; recent?: boolean; limit?: number }): Promise<StoredClip[]> {
+export async function listClips(q: { itemGuid?: string; feedGuid?: string; owner?: string; recent?: boolean; before?: string; limit?: number }): Promise<StoredClip[]> {
   const limit = Math.max(1, Math.min(MAX_CLIP_LIST, q.limit ?? 50));
   let where: string;
   let value: string;
   if (q.owner) { where = 'owner_pubkey = $1'; value = q.owner; }
   else if (q.itemGuid) { where = `item_guid = $1 and visibility = 'public'`; value = q.itemGuid; }
   else if (q.feedGuid) { where = `feed_guid = $1 and visibility = 'public'`; value = q.feedGuid; }
-  // Every PUBLIC clip, newest first: the Podcasts tab's "New clips" (Chad, 2026-12-12).
-  // `$1 = $1` keeps one query shape; a 'link' row from before 2026-12-12 is never listed here.
-  else if (q.recent) { where = `$1 = $1 and visibility = 'public'`; value = 'recent'; }
+  // Every PUBLIC clip, newest first: `/clips` and the Podcasts tab (Chad, 2026-12-12). A
+  // 'link' row from before 2026-12-12 is never listed here. `before` is the id of the last clip
+  // the reader holds: the page after it. By the ROW (a deleted one stays, so its place does
+  // too) and not by a time alone, which would skip a clip saved in the same millisecond.
+  else if (q.recent) {
+    where = `visibility = 'public' and ($1 = '' or (created_at, id) < (select b.created_at, b.id from community_clips b where b.id = $1))`;
+    value = q.before ?? '';
+  }
   else return [];
   const { rows } = await readQuery<Row>(
     `select ${COLS} from community_clips
       where ${where} and deleted_at is null
         and owner_pubkey not in (select pubkey from community_bans)
-      order by created_at desc limit $2`,
+      order by created_at desc, id desc limit $2`,
     [value, limit],
+  );
+  return rows.map(toClip);
+}
+
+/** The most clips the public feed lists: the newest. The feed has a byte limit too
+ *  (`CLIPS_FEED_MAX_BYTES`, lib/community/feed-doc.ts). */
+export const CLIP_FEED_MAX = 2000;
+
+/** Every public clip, newest first, for `/feeds/clips.xml`: `listClips` stops at 100, and a
+ *  feed built on it would lose the older clips with no sign. The caller runs `publicClip`. */
+export async function listClipFeedRows(limit = CLIP_FEED_MAX): Promise<StoredClip[]> {
+  const { rows } = await readQuery<Row>(
+    `select ${COLS} from community_clips
+      where visibility = 'public' and deleted_at is null
+        and owner_pubkey not in (select pubkey from community_bans)
+      order by created_at desc, id desc limit $1`,
+    [limit],
   );
   return rows.map(toClip);
 }

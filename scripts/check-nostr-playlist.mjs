@@ -5,7 +5,7 @@
 //   npm run check:nostrplaylist
 //
 // WHY. A Nostr-only playlist has no database row and no write route: any app or
-// script can publish kind 30333, so every check a route made at write time is
+// script can publish kind 32333, so every check a route made at write time is
 // made again at READ time, by this module. A reader that trusts the event
 // renders a pasted nsec, a `javascript:` cover, or walks a million tags.
 //
@@ -125,7 +125,7 @@ console.log('\n3. hostile text');
 const nsec = nsecEncode(generateSecretKey());
 const good = parsePlaylistEvent(ev(base([['description', 'Sunday'], ['image', 'https://img.test/a.png'], ['maker', 'Chad'], ...mixed, CLIENT])), deps);
 equal('a good event parses', good && { a: good.address, t: good.title, i: good.image, m: good.maker, n: good.songs.length, c: good.client, del: good.deleted },
-  { a: `30333:${PK}:uuid-1`, t: 'Brunch', i: 'https://img.test/a.png', m: 'Chad', n: 3, c: 'BoostMeBitch', del: false });
+  { a: `32333:${PK}:uuid-1`, t: 'Brunch', i: 'https://img.test/a.png', m: 'Chad', n: 3, c: 'BoostMeBitch', del: false });
 equal('nsec in title refused', parsePlaylistEvent(ev([['d', 'x'], ['title', `mix ${nsec}`]]), deps), null);
 equal('nsec in description refused', parsePlaylistEvent(ev(base([['description', `key=${nsec}`]])), deps), null);
 equal('NWC string in maker refused', parsePlaylistEvent(ev(base([['maker', 'nostr+walletconnect://abc']])), deps), null);
@@ -170,7 +170,7 @@ equal('a built event reads back to the same songs', parsePlaylistEvent({ ...buil
 
 console.log('\n5. delete');
 const tomb = parsePlaylistEvent({ ...buildTombstoneTemplate('uuid-1', 2000, CLIENT), id: '2'.repeat(64), pubkey: PK }, deps);
-equal('tombstone reads as deleted, no songs', tomb && { del: tomb.deleted, n: tomb.songs.length, a: tomb.address }, { del: true, n: 0, a: `30333:${PK}:uuid-1` });
+equal('tombstone reads as deleted, no songs', tomb && { del: tomb.deleted, n: tomb.songs.length, a: tomb.address }, { del: true, n: 0, a: `32333:${PK}:uuid-1` });
 equal('a deleted tag with songs still has none', parsePlaylistEvent(ev(base([['deleted', '1'], ...mixed])), deps)?.songs.length, 0);
 const addr = playlistAddress(PK, 'uuid-1');
 const k5 = (created_at, pubkey = PK, a = addr) => ({ kind: 5, pubkey, created_at, tags: [['a', a]] });

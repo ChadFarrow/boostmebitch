@@ -8,6 +8,7 @@ import { adminPubkeys } from '@/lib/community/auth';
 import { authenticate, NOT_FOUND } from '@/lib/community/http';
 import { banPubkey, communityStoreConfigured, unbanPubkey } from '@/lib/community/store';
 import { adminListClips, deleteClip, deleteClipsByOwner } from '@/lib/community/clip-store';
+import { dropClipCopies } from '@/lib/community/clip-cdn';
 
 // /admin › Clips (docs/feeds.md, "Clips"). Alpha only, like every clip route: 404 unless
 // NEXT_PUBLIC_CLIPS=on. Every request is NIP-98 signed by a pubkey in ADMIN_NPUBS. The ban
@@ -64,6 +65,7 @@ export async function POST(req: Request) {
     if (b.action === 'delete') {
       if (typeof b.id !== 'string' || !CLIP_ID_RE.test(b.id)) return NextResponse.json({ error: 'invalid id' }, { status: 400 });
       const done = await deleteClip(b.id, auth.pubkey);
+      await dropClipCopies();
       return NextResponse.json({ ok: true, deleted: done ? 1 : 0 }, { headers: NO_STORE });
     }
     if (b.action === 'ban' || b.action === 'unban') {
@@ -71,10 +73,12 @@ export async function POST(req: Request) {
       if (!pubkey) return NextResponse.json({ error: 'invalid pubkey' }, { status: 400 });
       if (b.action === 'unban') {
         await unbanPubkey(pubkey);
+        await dropClipCopies();
         return NextResponse.json({ ok: true }, { headers: NO_STORE });
       }
       await banPubkey(pubkey, auth.pubkey);
       const deleted = b.deleteAll === true ? await deleteClipsByOwner(pubkey, auth.pubkey) : 0;
+      await dropClipCopies();
       return NextResponse.json({ ok: true, deleted }, { headers: NO_STORE });
     }
     return NextResponse.json({ error: 'invalid action' }, { status: 400 });
