@@ -41,7 +41,7 @@ export interface ClipSent {
 
 /** The site does not give this clip as this account's own, shown with its name. Nothing was sent. */
 export class ClipNotOursError extends Error {
-  constructor(public readonly why: 'gone' | 'hidden' | 'unreadable') {
+  constructor(public readonly why: 'gone' | 'hidden' | 'changed' | 'unreadable') {
     super(`clip not sent: ${why}`);
     this.name = 'ClipNotOursError';
   }
@@ -81,11 +81,15 @@ export function clipStateIn(read: ClipEventsRead, c: StoredClip): ClipNostrState
  * `BOOST_NOTE_RELAY` is left out even when their list names it: it takes boosts and refuses
  * clips. `OWNER_RELAY` gets no clip of its own accord either (lib/nostr/boost-relay.ts).
  */
+const notBoostRelay = (u: string): boolean => {
+  try { return new URL(u).hostname.toLowerCase().replace(/\.$/, '') !== new URL(BOOST_NOTE_RELAY).hostname; } catch { return false; }
+};
+
 async function clipRelays(identity: NostrIdentity): Promise<string[]> {
   const writeRelays = identity.writeRelays
     ?? (await fetchRelayList(identity.pubkey).catch(() => null))?.write;
   return resolvePublishRelays(writeRelays ? { ...identity, writeRelays } : identity)
-    .filter((u) => u.toLowerCase() !== BOOST_NOTE_RELAY);
+    .filter(notBoostRelay);
 }
 
 async function readOn(relays: string[], pubkey: string): Promise<ClipEventsRead> {
@@ -105,8 +109,9 @@ export async function readClipEvents(identity: NostrIdentity): Promise<ClipEvent
   return readOn(await clipRelays(identity), identity.pubkey);
 }
 
-async function send(t: ClipEventTemplate, relays: string[], identity: NostrIdentity, signal?: AbortSignal): Promise<PublishedNote & { refused: string[] }> {
-  const note = await signAndPublish(t, sanitizeRelays(relays), { owner: identity.pubkey, signal });
+async function send(t: ClipEventTemplate, relays: string[], identity: NostrIdentity, signal?: AbortSignal,
+  beforePublish?: () => Promise<void>): Promise<PublishedNote & { refused: string[] }> {
+  const note = await signAndPublish(t, sanitizeRelays(relays), { owner: identity.pubkey, signal, beforePublish });
   const refused = note.failedRelays.map((r, i) => relayRefusal(r, note.failedReasons[i] ?? ''));
   if (!note.acceptedRelays.length) throw new ClipNotTakenError(refused);
   return { ...note, refused };
@@ -117,14 +122,28 @@ async function send(t: ClipEventTemplate, relays: string[], identity: NostrIdent
  * a clip deleted, or with its name hidden, in another tab or on another device since this list was
  * read is not sent. (`publicClip` gives no owner key for a hidden name.)
  */
-export async function sendClipEvent(id: string, identity: NostrIdentity, signal?: AbortSignal): Promise<ClipSent & { clip: StoredClip; event: Event }> {
-  if (!CLIP_EVENTS_ON) throw new ClipNotOursError('unreadable');
-  const [stored, relays] = await Promise.all([fetchClip(id), clipRelays(identity)]);
+async function siteClip(id: string, pubkey: string): Promise<StoredClip> {
+  const stored = await fetchClip(id);
   if (stored === 'gone') throw new ClipNotOursError('gone');
   if (!stored) throw new ClipNotOursError('unreadable');
-  if (stored.ownerPubkey !== identity.pubkey) throw new ClipNotOursError('hidden');
+  if (stored.ownerPubkey !== pubkey) throw new ClipNotOursError('hidden');
+  return stored;
+}
+
+export async function sendClipEvent(id: string, identity: NostrIdentity, signal?: AbortSignal): Promise<ClipSent & { clip: StoredClip; event: Event }> {
+  if (!CLIP_EVENTS_ON) throw new ClipNotOursError('unreadable');
+  const [stored, relays] = await Promise.all([siteClip(id, identity.pubkey), clipRelays(identity)]);
   const at = (await readOn(relays, identity.pubkey)).own.get(id)?.at ?? null;
-  const n = await send(buildClipTemplate(clipEventDraft(stored), nextCreatedAt(nowSec(), at), clientTag()), relays, identity, signal);
+  const draft = clipEventDraft(stored);
+  // Asked again after the signature: a signer can wait minutes, and "Hide name" or DELETE in
+  // another tab in that time must still stop the send. A changed clip is not sent either: the
+  // signed event would say what the site no longer says.
+  const again = async () => {
+    const now = await siteClip(id, identity.pubkey);
+    const was = clipEventDraft(now);
+    if (was.title !== draft.title || was.startSec !== draft.startSec || was.endSec !== draft.endSec) throw new ClipNotOursError('changed');
+  };
+  const n = await send(buildClipTemplate(draft, nextCreatedAt(nowSec(), at), clientTag()), relays, identity, signal, again);
   return { accepted: n.acceptedRelays.length, refused: n.refused, clip: stored, event: n.event };
 }
 

@@ -8,7 +8,11 @@ export interface PublishedNote {
   nevent: string;        // bech32 nevent for shareable link
   acceptedRelays: string[];
   failedRelays: string[];
-  /** What each relay of `failedRelays` said, same order: the relay's own words or the library's. */
+  /**
+   * What each relay of `failedRelays` said, same order: the relay's own words or the library's.
+   * A STRANGER'S TEXT: show it to the person who published, as text, and never log it or store
+   * it where somebody else reads it.
+   */
   failedReasons: string[];
   event: Event;          // the signed source event — lets callers build an optimistic note without a refetch
 }
@@ -111,7 +115,12 @@ export class WrongSignerError extends Error {
 export async function signAndPublish(
   template: EventTemplate,
   relays: string[],
-  opts: { signal?: AbortSignal; onSigned?: (signed: Event) => void; settle?: PublishSettle; owner?: string } = {},
+  opts: {
+    signal?: AbortSignal; onSigned?: (signed: Event) => void; settle?: PublishSettle; owner?: string;
+    /** Asked after the signature and before any relay: a throw publishes nothing. For a fact that
+     *  can change while a person looks at their signer (a clip whose name was hidden meanwhile). */
+    beforePublish?: (signed: Event) => Promise<void>;
+  } = {},
 ): Promise<PublishedNote> {
   const nostr = activeNostr();
   if (!nostr) {
@@ -121,6 +130,7 @@ export async function signAndPublish(
   const signed = await trackPending(unlessStopped(nostr.signEvent(template), opts.signal));
   if (opts.signal?.aborted) throw new SignStoppedError();
   if (opts.owner && signed.pubkey !== opts.owner) throw new WrongSignerError();
+  if (opts.beforePublish) await opts.beforePublish(signed);
   opts.onSigned?.(signed);
   return publishSignedEvent(signed, relays, opts.settle);
 }

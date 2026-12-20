@@ -16,13 +16,14 @@
 //   1. Nothing by itself: opening My clips reads relays, and signs and sends no clip.
 //   2. SEND TO NOSTR: one event with the exact tags and the ALPHA link, under the maker's key; a
 //      relay that refused and one that was not there get a line each; the OnlyBoosts relay, which
-//      takes no clips, is sent nothing although the maker lists it.
+//      takes no clips, is sent nothing although the maker lists it (in capitals, with a port).
 //   3. The state comes from the relays: it survives a reload and a cleared storage. A clip that
 //      changed on the site reads as changed, and SEND AGAIN replaces the event at its address.
 //   4. A relay that does not answer reads as "could not be checked", never as "not on Nostr".
 //   5. HIDE NAME after a send: a tombstone, then a kind 5. For a clip that was never sent, NOTHING
 //      is signed (a delete would name the maker's key beside the clip's id). A clip hidden in
-//      another tab is not sent by a press in this one.
+//      another tab is not sent by a press in this one, also when it is hidden while the signer is
+//      open; a DELETE meanwhile waits for that send and then removes its own clip.
 //   6. DELETE: the same two events. A signer that says no leaves the clip under "Deleted here,
 //      still on Nostr", also after a reload, and REMOVE FROM NOSTR there finishes it.
 //   7. No relay takes it: "Not sent", a line per relay, and the press is there again.
@@ -77,7 +78,7 @@ const picky = createRelay({ port: 0, log: null, refuse: (e) => (e.kind === KIND 
 const GOOD = `ws://127.0.0.1:${await good.ready}`;
 const PICKY = `ws://127.0.0.1:${await picky.ready}`;
 const DEAD = 'ws://127.0.0.1:9';
-const ONLYBOOSTS = 'wss://relay.onlyboosts.social';
+const ONLYBOOSTS = 'wss://Relay.OnlyBoosts.social:443/';
 const stored = (d) => [...good.events.values()].filter((e) => e.kind === KIND && e.tags.some((x) => x[0] === 'd' && x[1] === d));
 const deletes = (d) => [...good.events.values()].filter((e) => e.kind === 5 && e.tags.some((x) => x[0] === 'a' && x[1] === `${KIND}:${aHex}:${d}`));
 const tag = (e, n) => e?.tags.find((x) => x[0] === n)?.[1];
@@ -85,6 +86,11 @@ const tag = (e, n) => e?.tags.find((x) => x[0] === n)?.[1];
 // ---- the browser ------------------------------------------------------------------------
 const signed = []; // every kind the fake signer signed
 let signerSaysNo = false; // refuse clip events and kind 5, not the NIP-98 request
+/** While set, a clip event waits at the signer until `release()`: a person who looks at their signer for a while. */
+let hold = null;
+let waitingAtSigner = 0;
+const holdSigner = () => { let release; const p = new Promise((r) => { release = r; }); hold = { p, release }; };
+const release = () => { const h = hold; hold = null; h?.release(); };
 const { page } = await launchChrome({ name: `clipnostr-${process.env.CLAUDE_CODE_SESSION_ID || 'local'}`, autoplay: true, args: ['--disable-gpu'] });
 const exceptions = [];
 const convo = nip44.v2.utils.getConversationKey(A, aHex);
@@ -96,6 +102,7 @@ page.on(async (m) => {
   try {
     if (fn === 'getPublicKey') out = aHex;
     else if (fn === 'signEvent') {
+      if (hold && args[0].kind === KIND) { waitingAtSigner++; await hold.p; waitingAtSigner--; }
       if (signerSaysNo && [KIND, 5].includes(args[0].kind)) err = 'User rejected';
       else { signed.push(args[0].kind); out = finalizeEvent(args[0], A); }
     } else if (fn === 'nip44.encrypt') out = nip44.v2.encrypt(args[1], convo);
@@ -220,7 +227,7 @@ t.equal('its tags', strip(e1), [['d', C1], ['title', 'E2E one'], ['i', `podcast:
 t.ok('...a date and an alt text, and no content', Number(tag(e1, 'published_at')) > 1.7e9 && /^Podcast clip: E2E one, 1:00 to 1:30 of /.test(tag(e1, 'alt')) && e1.content === '', tag(e1, 'alt'));
 const l1 = await lineOf(C1);
 t.ok('1 relay took it, and each of the other two has its own line', /1 relay took it/.test(l1) && /kinds not supported/.test(l1) && /could not connect/.test(l1), l1);
-t.equal('nothing went to the OnlyBoosts relay', await page.js(`window.__sent.filter(([u, d]) => u.includes('onlyboosts') && d.includes('${KIND}')).length`), 0);
+t.equal('nothing went to the OnlyBoosts relay', await page.js(`window.__sent.filter(([u, d]) => u.toLowerCase().includes('onlyboosts') && d.includes('${KIND}')).length`), 0);
 t.equal('one signature', clipKinds(), [KIND]);
 await page.js(`${row(C1)}.scrollIntoView({ block: 'center' }), 1`);
 await shotBoth('my-clips-sent');
@@ -296,6 +303,28 @@ signerSaysNo = false;
 await press(`${leftRow}.querySelector('[data-clip-nostr-remove]')`);
 t.ok('REMOVE FROM NOSTR there finishes it', await waitFor(`!${leftRow} && /Removed from Nostr/.test(document.querySelector('[data-my-clips]').innerText)`, 30000));
 t.ok('...with a tombstone and a kind 5', tag(stored(C4)[0], 'deleted') === '1' && deletes(C4).length === 1);
+
+console.log('--- 6b. while the signer is open ---');
+const C6 = await makeClip('E2E six');
+const C7 = await makeClip('E2E seven');
+await openMine(C7);
+await stateIs(C7, 'none');
+await press(`${row(C7)}.querySelector('[data-clip-nostr-send]')`);
+await stateIs(C7, 'saved', 30000);
+holdSigner();
+await press(`${row(C6)}.querySelector('[data-clip-nostr-send]')`);
+t.ok('the signer has the send of six', await (async () => { const end = Date.now() + 15000; while (Date.now() < end && !waitingAtSigner) await wait(100); return waitingAtSigner === 1; })());
+await call(A, 'PUT', `/api/clips/${C6}`, { hideName: true }); // another tab, while the signer is open
+await press(`${row(C7)}.querySelector('[data-my-clip-delete]')`);
+await waitFor(`[...document.querySelectorAll('[role=dialog] button')].some((b) => /Delete clip/i.test(b.textContent))`);
+await page.js(`[...document.querySelectorAll('[role=dialog] button')].find((b) => /Delete clip/i.test(b.textContent)).click(), 1`);
+t.ok('seven is deleted on the site at once', await waitFor(`!${row(C7)}`, 15000));
+release();
+t.ok('six, hidden while the signer was open, is NOT sent', await waitFor(`/Your name is hidden on this clip/.test(${row(C6)}?.innerText ?? '')`, 30000), await page.js(`${row(C6)}?.innerText ?? ''`));
+t.equal('...no event of six is on the relay', stored(C6).length, 0);
+t.ok('the removal of seven waited for it, and then ran', await waitFor(`/Removed from Nostr/.test(document.querySelector('[data-my-clips]').innerText)`, 30000));
+t.ok('...a tombstone and a kind 5 for seven', tag(stored(C7)[0], 'deleted') === '1' && deletes(C7).length === 1);
+await call(A, 'PUT', `/api/clips/${C6}`, { hideName: false });
 
 console.log('--- 7. no relay takes it ---');
 const C5 = await makeClip('E2E five');

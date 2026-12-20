@@ -45,6 +45,7 @@ function why(e: unknown): string {
     const w = (e as { why?: string }).why;
     if (w === 'gone') return 'This clip was deleted.';
     if (w === 'hidden') return 'Your name is hidden on this clip.';
+    if (w === 'changed') return 'The clip changed while your signer was open. Send it again.';
     return 'The clip could not be read. Try again.';
   }
   return 'Your signer did not sign.';
@@ -66,7 +67,9 @@ export function useClipNostr(clips: StoredClip[] | null = null): ClipNostr {
   const [busy, setBusy] = useState<ClipNostr['busy']>(null);
   const [results, setResults] = useState<ClipNostr['results']>({});
   const [gone, setGone] = useState<ReadonlySet<string>>(new Set());
-  const busyRef = useRef(false);
+  // One press at a time, in order: a removal that follows a DELETE waits for a send on its way,
+  // never dropped. Each step checks that the account is still the one that asked.
+  const queue = useRef<Promise<void>>(Promise.resolve());
   const account = useRef<string | null>(null);
   const asked = useRef(new Set<string>());
   const reads = useRef(0);
@@ -74,7 +77,7 @@ export function useClipNostr(clips: StoredClip[] | null = null): ClipNostr {
   const pubkey = identity?.pubkey ?? null;
   useEffect(() => {
     account.current = pubkey;
-    busyRef.current = false;
+    queue.current = Promise.resolve();
     asked.current = new Set();
     setRead(null); setBusy(null); setResults({}); setGone(new Set()); setChecking(false);
     return () => { account.current = null; };
@@ -103,10 +106,16 @@ export function useClipNostr(clips: StoredClip[] | null = null): ClipNostr {
     setRead((r) => ({ own: new Map(r?.own ?? []).set(id, own), complete: r?.complete ?? false }));
   };
 
-  const run = async (id: string, op: 'send' | 'remove', act: () => Promise<ClipNostrResult | null>, failed: string) => {
-    if (!CLIP_EVENTS_ON || !identity || busyRef.current) return;
+  const run = (id: string, op: 'send' | 'remove', act: () => Promise<ClipNostrResult | null>, failed: string): Promise<void> => {
+    if (!CLIP_EVENTS_ON || !identity) return Promise.resolve();
+    const step = queue.current.then(() => runNow(id, op, act, failed));
+    queue.current = step.catch(() => {});
+    return step;
+  };
+
+  const runNow = async (id: string, op: 'send' | 'remove', act: () => Promise<ClipNostrResult | null>, failed: string) => {
+    if (!identity || account.current !== identity.pubkey) return;
     const mine = () => account.current === identity.pubkey;
-    busyRef.current = true;
     setBusy({ id, op });
     setResults((r) => ({ ...r, [id]: undefined }));
     let out: ClipNostrResult | null;
@@ -118,7 +127,6 @@ export function useClipNostr(clips: StoredClip[] | null = null): ClipNostr {
       if (op === 'remove') void check();
     }
     if (!mine()) return;
-    busyRef.current = false;
     setBusy(null);
     if (out) setResults((r) => ({ ...r, [id]: out }));
   };
