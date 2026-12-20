@@ -111,6 +111,7 @@ const KEYS = {
   relays: 'bmb:relays',
   senderNamePrefix: 'bmb:sender_name', // + ':<npub>' — the boost modal's "From". Per-npub because it's an identity-linked display name, not a device setting.
   ircNickPrefix: 'bmb:irc_nick', // + ':<npub>' — the IRC chat's nick (docs/irc.md). Per-npub for the same reason as sender_name.
+  clipNostrPrefix: 'bmb:clip_nostr', // + ':<npub>' — '1' when the last clip was saved with "Also send to Nostr" on. Per-npub: one account's yes is not another's.
   ircHoldPrefix: 'bmb:irc_hold', // + ':<channel, lower case>' — the IRC chat's held session on this device: the hold token, the last line number, the nick and the last 200 rows, so a refresh, a lock or a reopened app resumes it with the same nick (docs/irc.md "A refresh is a drop"). localStorage since 2026-11-24 (Chad reopened the app and met his own nick as "taken"). Cleared on HOLD GONE, QUIT and a leave; stale after 6 h. NOT evictable: dropping it brings back exactly that "taken" nick, so it displaces caches like a setting.
   shareNostr: 'bmb:share_nostr',
   shareNostrAs: 'bmb:share_nostr_as', // 'site' when a signed-in user prefers boost notes signed by the site key; absent = own key
@@ -1780,6 +1781,16 @@ export const storage = {
     get: (npub: string | null | undefined) => safeGet(identityKey(KEYS.senderNamePrefix, npub)),
     set: (npub: string | null | undefined, v: string) =>
       safeSet(identityKey(KEYS.senderNamePrefix, npub), v),
+  },
+
+  /**
+   * The clip sheet's "Also send to Nostr", as it was left last (Chad, 2026-12-20).
+   * Unset = OFF, the opposite of `shareNostr`: nothing goes to Nostr that the person
+   * did not choose. Per-npub, so one account's choice never ticks the box for another.
+   */
+  clipNostr: {
+    get: (npub: string): boolean => safeGet(identityKey(KEYS.clipNostrPrefix, npub)) === '1',
+    set: (npub: string, v: boolean): boolean => safeSet(identityKey(KEYS.clipNostrPrefix, npub), v ? '1' : '0'),
   },
 
   /**
