@@ -22,7 +22,7 @@ import {
 } from '@/lib/community/client';
 import { ensureGuestKey, guestSigner, loadGuestKey, type GuestKeyInfo } from '@/lib/community/guest-key';
 import { useGuestKey } from '@/lib/community/use-guest-key';
-import { guestDefaultHasOwnSlot, isNewDraftSlot, moveGuestNewDrafts, nostrDraftSlot, withLabels, type DraftSong } from '@/lib/community/local-drafts';
+import { dropLocalDraft, guestDefaultHasOwnSlot, isNewDraftSlot, moveGuestNewDrafts, nostrDraftSlot, withLabels, type DraftSong } from '@/lib/community/local-drafts';
 import { NOSTR_PLAYLISTS_ON } from '@/lib/nostr-playlists-flag';
 import { decodeBase, encodeBase } from '@/lib/nostr/playlist-event';
 import { ArtUploadError, fetchBlossomServers, uploadPlaylistArt, type ArtUploadFailure } from '@/lib/community/blossom';
@@ -368,7 +368,7 @@ export function PlaylistMaker() {
         // LANDED, so a refused write never loses it from both places. An Amber
         // sign-in reloads the page, so this cannot tell a sign-in from a restore;
         // it moves at the first signed-in load either way.
-        const work = guestWork.current ?? (guestDefaultHasOwnSlot() ? null : storage.playlistDraft.get(null));
+        const work = guestWork.current ?? (guestDefaultHasOwnSlot(npub) ? null : storage.playlistDraft.get(null));
         guestWork.current = null;
         const own = storage.playlistDraft.get(npub);
         if (work && hasWork(work.draft)) {
@@ -758,7 +758,7 @@ export function PlaylistMaker() {
       // after the clear, the disk: they become this playlist's unsaved changes.
       const held = storage.playlistDraft.get(slot, sentFrom);
       const late = held ? songsAddedElsewhere(v.draft.songs, held.draft.songs, v.draft.songs) : [];
-      storage.playlistDraft.clear(slot, sentFrom);
+      dropLocalDraft(slot, sentFrom);
       setLocalDraft(null); setDirty(false); setUnsaved(false);
       setNostrEdit({ naddr, d });
       setExpectedUpdatedAt(baseText);
@@ -836,7 +836,7 @@ export function PlaylistMaker() {
         // playlist's unsaved changes instead, and the next screen says so.
         const held = storage.playlistDraft.get(slot, sentFrom);
         const late = held ? songsAddedElsewhere(v.draft.songs, held.draft.songs, v.draft.songs) : [];
-        storage.playlistDraft.clear(slot, sentFrom);
+        dropLocalDraft(slot, sentFrom);
         setLocalDraft(null);
         setDirty(false); setUnsaved(false);
         if (kept) { setSignAs('guest'); setGuestSlot(kept.npub); setGuestKept(kept.persisted); }

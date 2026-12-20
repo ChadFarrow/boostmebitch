@@ -390,6 +390,27 @@ for (const [title, rest, disk] of [['my last draft', ['a named one', "the accoun
   await wait(600);
   t.equal(`a full store: DISCARD on "${title}" takes out that one, for good`, [await onDevice(), await onDisk()], [rest, disk]);
 }
+// The signed-out draft changed after its refused move (a sign-out in the same tab): no row shows the newer
+// work, so DISCARD of the older copy leaves it, and the next look lists it.
+await seedGuest(draft({ title: 'my last draft' }), labels);
+await go('/playlists');
+await waitFor(rowOf('my last draft')); await wait(600);
+await seedGuest(draft({ title: 'newer work' }), labels);
+await click(`${rowOf('my last draft')}?.querySelector('button')`);
+await waitFor(`[...${rowOf('my last draft')}.querySelectorAll('button')].some((b) => b.textContent.trim() === 'YES')`, 3000);
+await click(`[...${rowOf('my last draft')}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'YES')`);
+await wait(600);
+t.equal('a full store: DISCARD of an older copy leaves the newer work', [await onDevice(), await onDisk()], [['newer work', "the account's own"], ['newer work', null, "the account's own"]]);
+// PUBLISH (answered here, never sent) is the end of a draft too: the original did not come back as "not published".
+await click(`${rowOf('newer work')}?.querySelector('a')`);
+await waitFor(`document.querySelector('#pl-title')?.value === 'newer work'`, 10000);
+await wait(600);
+await js(`(() => { const f = window.fetch; window.__published = 0; window.fetch = (u, i) => {
+  if (String(u).includes('/api/community-playlists') && i?.method === 'POST') { window.__published++; return Promise.resolve(new Response(JSON.stringify({ id: '00000000-0000-4000-8000-0000000000fe', feedUrl: 'https://www.boostmebuddy.com/feeds/playlists/x.xml' }), { status: 201, headers: { 'Content-Type': 'application/json' } })); }
+  return f(u, i); }; return 1; })()`);
+await click(byText('PUBLISH'));
+t.ok('a full store: PUBLISH of a moved draft is answered', await waitFor(`window.__published === 1 && !document.querySelector('#pl-title')`, 15000), await js(`document.querySelector('main')?.innerText.slice(0, 400)`));
+t.equal('...and its signed-out original is gone, the account\'s own is not', await onDisk(), [null, null, "the account's own"]);
 await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: full.result.identifier });
 await go('/playlists');
 await waitFor(makeNew);

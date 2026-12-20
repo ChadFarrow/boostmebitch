@@ -62,6 +62,7 @@ function SongRow({ title, artist, image, added, onAdd, onRemove, preview, check 
 }) {
   const settled = useSettled(added);
   const [stuck, setStuck] = useState(false);
+  useEffect(() => { if (!added) setStuck(false); }, [added]);
   return (
     <li className="flex flex-wrap items-center gap-3 py-2" data-add-row>
       {preview ? <SongPreviewButton {...preview} title={title} image={image} /> : <Thumb image={image} />}
