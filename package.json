@@ -113,6 +113,7 @@
     "e2e:nostrplaylist": "node scripts/e2e-nostr-playlist.mjs",
     "e2e:nostrmaker": "node scripts/e2e-nostr-playlist-maker.mjs",
     "e2e:nostrpointer": "node scripts/e2e-nostr-pointer.mjs",
+    "e2e:nostrconsent": "node scripts/e2e-nostr-consent.mjs",
     "e2e:nostrmod": "node scripts/e2e-nostr-playlist-mod.mjs",
     "e2e:favorites": "node scripts/e2e-favorites.mjs",
     "e2e:favitemfirst": "node scripts/e2e-fav-itemfirst.mjs",

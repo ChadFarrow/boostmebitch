@@ -96,6 +96,12 @@ export const subscribeAmountDefaults = amountDefaultObservable.subscribe;
 // A playlist draft slot was written or cleared in THIS tab (`playlistDraft.watch`).
 const playlistDraftChanged = createObservable();
 
+// "Also send to Nostr" changed (`storage.nostrSend`). Its box in a form and its switch on
+// "Posting to Nostr" can be on screen at once (the account menu opens over the form), so a
+// write from either one has to reach the other.
+const nostrSendObservable = createObservable();
+export const subscribeNostrSend = nostrSendObservable.subscribe;
+
 const KEYS = {
   npub: 'bmb:npub',
   signer: 'bmb:signer',               // 'amber' | 'bunker' | 'local' when a polyfill signer is active; absent = NIP-07 extension or none
@@ -110,6 +116,7 @@ const KEYS = {
   shareNostrAs: 'bmb:share_nostr_as', // 'site' when a signed-in user prefers boost notes signed by the site key; absent = own key
   streamReceipts: 'bmb:stream_receipts', // '1' when the listener opted into publishing kind:3369 value-playback receipts for streaming settles. Absent = OFF, unlike shareNostr — see the accessor.
   streamSummaries: 'bmb:stream_summaries', // '1' when the listener also opted into kind:33369 running totals. Absent = OFF. Requires streamReceipts — a summary is derived FROM receipts.
+  nostrSendPrefix: 'bmb:nostr_send', // + ':<type>:<npub>' — '1' when THIS account ticked "Also send to Nostr" for that type (lib/nostr-send.ts: `playlists`, and a later `clips`). Absent or '0' = OFF: a save on this site never posts to Nostr by itself (Chad, 2026-12-20). Per account, so a second account on this device starts with it off. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES.
   favCollapsed: 'bmb:fav_collapsed',  // string[] of COLLAPSED favorites group headings ('show:<medium>' / 'ep:<medium>'). A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
   sectionCollapsed: 'bmb:sect_collapsed', // string[] of COLLAPSED section keys: <FeedSection>'s 'npub:sent' / 'npub:recv', and <NpubPlaylists>' 'npub:playlists'. Same sense and same reasoning as favCollapsed below — a section this device has never seen must default to VISIBLE. A device SETTING, not a cache: deliberately absent from EVICTABLE_PREFIXES.
   playlistDraftPrefix: 'bmb:playlist_draft', // + ':<npub>' (new playlist), ':<npub>:<id>' (editing that playlist), ':<npub>:new-<id>' (a further unpublished draft, started from the player's "+ PLAYLIST") and ':guest' (a new playlist made signed out, MOVED to the account at sign-in) — the community-playlist maker's unsent draft, with the song labels. A user's unsent WORK, so a setting: deliberately absent from EVICTABLE_PREFIXES.
@@ -1828,6 +1835,27 @@ export const storage = {
     // Parked unless STREAM_RECEIPTS_OFFERED: off, whatever is stored.
     get: (): boolean => STREAM_RECEIPTS_OFFERED && safeGet(KEYS.streamReceipts) === '1',
     set: (v: boolean): boolean => safeSet(KEYS.streamReceipts, v ? '1' : '0'),
+  },
+
+  /**
+   * "Also send to Nostr", per type and per account (`lib/nostr-send.ts`, which is the
+   * one reader: `maySendToNostr`). **Unset = OFF**, the opposite of `shareNostr`: a
+   * boost note is the one post a press of SEND makes, and this box decides whether a
+   * SAVE on our own site ALSO posts something public under the user's key (Chad,
+   * 2026-12-20: "we shouldn't be just sending stuff to Nostr for the user"). Once
+   * ticked it stays ticked for every next save, until the user unticks it ("similar to
+   * how Fountain works"). Per account, never device-wide: a second account on this
+   * device has made no choice. `set` returns whether the value reached disk and
+   * notifies `subscribeNostrSend`.
+   */
+  nostrSend: {
+    get: (type: string, npub: string | null | undefined): boolean =>
+      !!npub && safeGet(`${KEYS.nostrSendPrefix}:${type}:${npub}`) === '1',
+    set: (type: string, npub: string, v: boolean): boolean => {
+      const landed = safeSet(`${KEYS.nostrSendPrefix}:${type}:${npub}`, v ? '1' : '0');
+      nostrSendObservable.notify();
+      return landed;
+    },
   },
 
   /**

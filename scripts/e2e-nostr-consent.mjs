@@ -1,0 +1,668 @@
+// What this app signs and posts to Nostr, and that the person asked for it
+// (docs/nostr-consent.md holds the table this run proves).
+//
+// A fake signer LOGS each call (method, kind, `d`) and can REFUSE one kind. The run then
+// asks, for each flow: was the signer asked, how many times, for what, and what reached the
+// relay. Chad, 2026-12-20: "I just have my signer set to allow all, so I don't really know
+// what pop-ups I'm getting for signing stuff because everything's automatic."
+//
+// Server (env on the command line, never in .env.local; a throwaway Postgres on this machine
+// with `npm run community:schema`; no Podcast Index key is needed, the songs are made up):
+//   COMMUNITY_DB_URL=postgres://postgres@127.0.0.1:4041/postgres NEXT_PUBLIC_COMMUNITY_PLAYLISTS=on \
+//   NEXT_PUBLIC_NOSTR_PLAYLISTS=on NEXT_PUBLIC_NOSTR_PLAYLIST_POINTERS=on NEXT_PUBLIC_CLIPS=on \
+//   ~/Vibe/vibe-kit/test-net/local-only.sh --read npm run e2e:server -- dev -p 4040
+//   APP_URL=http://localhost:4040 npm run e2e:nostrconsent              # every part
+//   APP_URL=http://localhost:4040 npm run e2e:nostrconsent -- --only=maker,refuse
+//
+// PARTS (each stands alone; --log prints the signer log of each flow)
+//   loads    opening each page signs nothing that goes to a relay
+//   maker    "Also send to Nostr" in the playlist form: off for a new user, remembered, the
+//            same value as the switch on "Posting to Nostr"; off sends nothing
+//   edit     an entry that is on Nostr already is named, and is updated or removed only by a press
+//   delete   DELETE removes the entry, also with the box off; a playlist never sent signs
+//            nothing, also when a relay does not answer
+//   refuse   a refused signature: our save stays (or, for the save's own signature, nothing is
+//            saved), nothing else is signed in its place, and it is asked once
+//   boost    a refused boost note is not posted with the site's key, and is asked once
+//   lists    a mute this device holds and no relay does, refused: asked once, and once more on
+//            the next load; the muted key stays in the encrypted half
+//   bunker   the same playlist save through a remote signer (NIP-46): one request per signature
+//   local    the key this app keeps on the device signs with no popup: our box is the only yes
+//   away     signed out, and the browser's own key: no box, no switch, nothing on a relay
+//   shots    with SHOTS=<dir> only: phone (390, mobile) and desktop (1280) pictures of each new
+//            state, dark and light, for the review gate (review-screens.mjs shoots signed out only),
+//            and <dir>/notes.md with scrollWidth against clientWidth and each control's size
+//
+// NOTHING reaches a public relay, and nothing is paid: every socket of the page goes to a
+// relay on this machine, the keys are throwaway, and the wallet is a WebLN stand-in.
+
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { createRelay } from './local-relay.mjs';
+import { SEEN_WHATS_NEW, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { localAppUrl } from './local-target.mjs';
+import { finalizeEvent, generateSecretKey, getPublicKey, nip04, nip19, nip44 } from 'nostr-tools';
+
+const APP = localAppUrl('http://localhost:4040');
+const ONLY = (process.argv.find((a) => a.startsWith('--only=')) ?? '').slice(7).split(',').filter(Boolean);
+const LOG = process.argv.includes('--log');
+await requireApp(`${APP}/privacy`, `Nothing is serving ${APP}. Start the dev server (see the top of this file).`);
+const t = checker();
+const PLAYLIST = 32333;
+const hex = (b) => Buffer.from(b).toString('hex');
+
+// ---- the relay -------------------------------------------------------------------------
+// `silent`: the relay takes a REQ of kind 32333 and never answers it.
+const state = { silent: false };
+const arrived = []; // every event the relay took, in order
+const relay = createRelay({
+  port: 0, log: null, onEvent: (e) => { if (e.kind !== 24133) arrived.push(e); },
+  reqDelay: (filters) => (state.silent && filters.some((f) => f.kinds?.includes(PLAYLIST)) ? Infinity : 0),
+});
+const RELAY = `ws://127.0.0.1:${await relay.ready}`;
+const tagOf = (e, n) => e?.tags.find((x) => x[0] === n)?.[1];
+const onRelay = (kind, pk) => [...relay.events.values()].filter((e) => e.kind === kind && e.pubkey === pk);
+
+// ---- the signer ------------------------------------------------------------------------
+let user = null; // { sk, pk, npub }
+const newUser = () => { const sk = generateSecretKey(); const pk = getPublicKey(sk); user = { sk, pk, npub: nip19.npubEncode(pk) }; return user; };
+const calls = []; // 'sign:32333', 'nip44.encrypt', 'getPublicKey' …
+let refuse = () => false; // (template) => refuse this signature
+const asked = () => calls.filter((c) => c.startsWith('sign:') || /encrypt|decrypt/.test(c));
+const signs = () => calls.filter((c) => c.startsWith('sign:')).map((c) => Number(c.slice(5)));
+const note = (label) => { if (LOG) console.log(`  [signer] ${label}: ${calls.join(' ') || 'nothing'}`); };
+
+const { page } = await launchChrome({ name: `nostrconsent-${process.env.CLAUDE_CODE_SESSION_ID || 'local'}`, args: ['--disable-gpu'] });
+const { send, js } = page;
+await send('Page.enable'); await send('Runtime.enable'); await send('Network.enable');
+const freshIp = () => send('Network.setExtraHTTPHeaders', { headers: { 'x-real-ip': `10.80.${Math.floor(Math.random() * 250)}.${Math.floor(Math.random() * 250) + 1}` } });
+await send('Runtime.addBinding', { name: 'bmbSigner' });
+const siteSigned = []; // requests to the site-key routes
+page.on(async (m) => {
+  if (LOG && m.method === 'Runtime.exceptionThrown') {
+    console.log(`  [page error] ${(m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text).split('\n')[0]}`);
+  }
+  if (m.method === 'Network.requestWillBeSent' && /\/api\/nostr\/(site-sign|site-stamp|zap-receipt-sign)/.test(m.params.request.url)) {
+    siteSigned.push(new URL(m.params.request.url).pathname);
+    return;
+  }
+  if (m.method !== 'Runtime.bindingCalled' || m.params.name !== 'bmbSigner') return;
+  const { rid, fn, args } = JSON.parse(m.params.payload);
+  calls.push(fn === 'signEvent' ? `sign:${args[0].kind}` : fn);
+  let out, err = null;
+  try {
+    if (fn === 'getPublicKey') out = user.pk;
+    else if (fn === 'signEvent') {
+      if (refuse(args[0])) throw new Error('User rejected the request');
+      out = finalizeEvent(args[0], user.sk);
+    } else if (fn.startsWith('nip44')) {
+      const key = nip44.v2.utils.getConversationKey(user.sk, args[0]);
+      out = fn.endsWith('encrypt') ? nip44.v2.encrypt(args[1], key) : nip44.v2.decrypt(args[1], key);
+    } else out = fn.endsWith('encrypt') ? await nip04.encrypt(user.sk, args[0], args[1]) : await nip04.decrypt(user.sk, args[0], args[1]);
+  } catch (e) { err = String(e?.message ?? e); }
+  await js(`window.__bmbResolve?.(${JSON.stringify(rid)}, ${JSON.stringify({ out, err })})`);
+});
+// Sockets to the local relay only; a NIP-07 signer unless the page was booted without one; a
+// wallet that moves nothing.
+await send('Page.addScriptToEvaluateOnNewDocument', { source: `
+  (() => {
+    const Real = window.WebSocket;
+    function Local(url, protocols) {
+      const u = String(url);
+      const target = /^wss?:\\/\\/(localhost|127\\.0\\.0\\.1)(:\\d+)?\\/_next\\//.test(u) ? u : ${JSON.stringify(RELAY)};
+      return protocols === undefined ? new Real(target) : new Real(target, protocols);
+    }
+    Local.prototype = Real.prototype;
+    Object.assign(Local, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 });
+    window.WebSocket = Local;
+    ${SEEN_WHATS_NEW}
+    window.__paid = 0;
+    if (localStorage.getItem('e2e:webln')) window.webln = {
+      enable: async () => {}, isEnabled: async () => true,
+      getInfo: async () => ({ node: { alias: 'e2e' }, methods: ['getInfo', 'getBalance', 'keysend'] }),
+      getBalance: async () => ({ balance: 1000000 }),
+      keysend: async () => { window.__paid += 1; return { preimage: '00'.repeat(32) }; },
+      sendPayment: async () => { throw new Error('e2e: keysend only'); },
+      makeInvoice: async () => { throw new Error('e2e: keysend only'); },
+    };
+    if (localStorage.getItem('e2e:noext')) return;
+    const waiting = new Map(); let n = 0;
+    window.__bmbResolve = (rid, r) => { const p = waiting.get(rid); if (!p) return; waiting.delete(rid); r.err ? p.reject(new Error(r.err)) : p.resolve(r.out); };
+    const call = (fn, ...args) => new Promise((resolve, reject) => {
+      const rid = 'r' + (++n) + '-' + Math.random(); waiting.set(rid, { resolve, reject });
+      window.bmbSigner(JSON.stringify({ rid, fn, args }));
+    });
+    window.nostr = {
+      getPublicKey: () => call('getPublicKey'), signEvent: (e) => call('signEvent', e),
+      nip44: { encrypt: (p, x) => call('nip44.encrypt', p, x), decrypt: (p, x) => call('nip44.decrypt', p, x) },
+      nip04: { encrypt: (p, x) => call('nip04.encrypt', p, x), decrypt: (p, x) => call('nip04.decrypt', p, x) },
+    };
+  })();
+` });
+
+// ---- the page ---------------------------------------------------------------------------
+const waitFor = async (expr, ms = 30000) => {
+  const end = Date.now() + ms;
+  while (Date.now() < end) { if (await js(`!!(${expr})`)) return true; await wait(150); }
+  return false;
+};
+const go = async (path) => { await send('Page.navigate', { url: `${APP}${path}` }); await wait(300); await waitFor(`document.readyState === 'complete'`); };
+const SONGS = Array.from({ length: 12 }, (_, i) => ({ feedGuid: `e2e-feed-${i}`, itemGuid: `e2e-song-${i}` }));
+const LABELS = Object.fromEntries(SONGS.map((s, i) => [s.itemGuid, { title: `Song ${i + 1}` }]));
+const draftOf = (title) => ({
+  draft: { title, description: 'Made by e2e:nostrconsent', ownerName: 'E2E', artUrl: '', songs: SONGS },
+  editingId: null, expectedUpdatedAt: null, labels: LABELS, createdAt: Date.now(),
+});
+const draftJs = (title, slot = user?.npub ?? 'guest') => `localStorage.setItem('bmb:playlist_draft:${slot}', ${JSON.stringify(JSON.stringify(draftOf(title)))});`;
+/** A browser with no history: cleared storage, then `signer` signed in. */
+async function boot({ signer = 'nip07', extra = '' } = {}) {
+  await freshIp();
+  await send('Page.navigate', { url: `${APP}/manifest.json` });
+  await waitFor(`document.readyState === 'complete'`);
+  await js(`(async () => { localStorage.clear(); sessionStorage.clear();
+    await new Promise((r) => { const q = indexedDB.deleteDatabase('bmb-keys'); q.onsuccess = q.onerror = q.onblocked = () => r(); });
+    localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify([RELAY]))});
+    ${signer ? `localStorage.setItem('bmb:npub', ${JSON.stringify(user.npub)}); localStorage.setItem('bmb:signer', ${JSON.stringify(signer)});` : ''}
+    ${extra}
+    return 1; })()`);
+  calls.length = 0; arrived.length = 0; siteSigned.length = 0; refuse = () => false; state.silent = false;
+}
+const PUBLISH = `document.querySelector('[data-publish]')`;
+const BOX = `document.querySelector('[data-testid=nostr-send] input[type=checkbox]')`;
+const DONE = `document.getElementById('published-heading')`;
+const MIRROR = `document.querySelector('[data-testid=nostr-copy]')?.dataset.state`;
+const ENTRY = `document.querySelector('[data-testid=nostr-entry]')?.dataset.state`;
+const click = (expr) => js(`(() => { const el = ${expr}; if (!el) return false; el.click(); return true; })()`);
+const buttonWith = (re, root = 'document') => `[...(${root}?.querySelectorAll('button') ?? [])].find((b) => ${re}.test(b.textContent.trim()))`;
+const DIALOG = `[...document.querySelectorAll('[role=dialog][aria-modal=true]:not([data-fullscreen-player])')].at(-1)`;
+const setTitle = (v) => js(`(() => { const el = document.getElementById('pl-title');
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, ${JSON.stringify(v)});
+  el.dispatchEvent(new Event('input', { bubbles: true })); return 1; })()`);
+const quiet = async (ms = 2500) => { await wait(ms); };
+
+/** A new playlist in the form, as a reload shows it. */
+async function openNew(title) {
+  await js(`(() => { ${draftJs(title)} return 1; })()`);
+  await go('/playlists/make');
+  return waitFor(`document.getElementById('pl-title')?.value === ${JSON.stringify(title)} && ${PUBLISH}`);
+}
+async function openEdit(id) {
+  await go(`/playlists/make?id=${id}`);
+  return waitFor(`document.getElementById('pl-title')?.value && ${PUBLISH}?.textContent.trim() === 'SAVE'`);
+}
+/** PUBLISH or SAVE, and the published screen. Returns the signed kinds of this press alone. */
+async function press(settle = 2500) {
+  calls.length = 0; arrived.length = 0;
+  await click(PUBLISH);
+  const ok = await waitFor(DONE, 30000);
+  await quiet(settle);
+  return { ok, kinds: signs(), sent: arrived.map((e) => e.kind) };
+}
+const ownId = async (title) => {
+  const r = await fetch(`${APP}/api/community-playlists?owner=${user.pk}`, { headers: { 'x-real-ip': `10.81.1.${Math.floor(Math.random() * 250)}` } }).then((x) => x.json()).catch(() => null);
+  return r?.playlists?.find((p) => p.title === title)?.id ?? null;
+};
+const rows = async () => {
+  const r = await fetch(`${APP}/api/community-playlists?owner=${user.pk}`, { headers: { 'x-real-ip': `10.81.2.${Math.floor(Math.random() * 250)}` } }).then((x) => x.json()).catch(() => null);
+  return r?.playlists?.length ?? -1;
+};
+const TRIGGER = `document.querySelector('header button[aria-haspopup="menu"][aria-label^="Account:"]')`;
+const POSTING = `document.querySelector('[data-menu-screen=posting]')`;
+const SWITCH = `${POSTING}?.querySelector('[data-nostr-send="playlists"]')`;
+async function openPosting() {
+  await waitFor(TRIGGER, 20000);
+  if (!(await js(`!!${POSTING}`))) {
+    if (!(await js(`!!document.querySelector('[data-menu-screen=main]')`))) await click(TRIGGER);
+    await waitFor(`document.querySelector('[data-menu-row="posting"]')`, 5000);
+    await click(`document.querySelector('[data-menu-row="posting"]')`);
+  }
+  return waitFor(POSTING, 5000);
+}
+const closeMenu = () => js(`(() => { document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); return 1; })()`);
+const pointers = (pk = user.pk) => onRelay(PLAYLIST, pk);
+
+// ---- pictures (the `shots` part) ---------------------------------------------------------------
+const SHOTS = process.env.SHOTS ?? '';
+const shotNotes = [];
+const PHONE = { width: 390, height: 844, deviceScaleFactor: 3, mobile: true };
+const DESKTOP = { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false };
+/** Both widths of the screen as it is now, `target` scrolled to the middle, its controls measured. */
+async function shoot(name, what, target) {
+  const sec = [`## ${name}`, '', `- URL: ${await js('location.pathname + location.search')}`, `- What changed: ${what}`];
+  for (const [key, metrics] of [['phone', PHONE], ['desktop', DESKTOP]]) {
+    await send('Emulation.setDeviceMetricsOverride', metrics);
+    await wait(600);
+    if (target) await js(`(() => { document.querySelector(${JSON.stringify(target)})?.scrollIntoView({ block: 'center' }); return 1; })()`);
+    await wait(400);
+    const m = await js(`(() => {
+      const el = ${JSON.stringify(target ?? '')} && document.querySelector(${JSON.stringify(target ?? '')});
+      const box = (e) => { const r = e.getBoundingClientRect(); return Math.round(r.width) + ' x ' + Math.round(r.height); };
+      const ctl = el ? [...el.querySelectorAll('button, a, label, input, [role=menuitemcheckbox]')].filter((e) => e.getClientRects().length).map((e) => (e.textContent.trim().slice(0, 30) || e.getAttribute('aria-label') || e.tagName) + ': ' + box(e)) : [];
+      return { sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth, ctl };
+    })()`);
+    const shot = await send('Page.captureScreenshot', { format: 'png' });
+    writeFileSync(join(SHOTS, `${name}-${key}.png`), Buffer.from(shot.result.data, 'base64'));
+    sec.push(`- ${key}: scrollWidth ${m.sw}, clientWidth ${m.cw}${m.sw > m.cw ? ' (OVERFLOW)' : ''}${m.ctl.length ? `; controls: ${m.ctl.join('; ')}` : ''}`);
+  }
+  await send('Emulation.setDeviceMetricsOverride', PHONE);
+  shotNotes.push(sec.join('\n'), '');
+}
+
+const PARTS = {
+  // ---- opening pages ---------------------------------------------------------------------
+  async loads() {
+    newUser(); await boot();
+    for (const path of ['/', '/listen', '/playlists', '/playlists/make', '/favorites', '/podcasts/clips']) {
+      calls.length = 0; arrived.length = 0;
+      await go(path); await quiet(3500);
+      note(path);
+      // /podcasts/clips asks our own server for the maker's own clips with a signed login (27235).
+      t.equal(`${path}: the signer is asked for`, asked(), path === '/podcasts/clips' ? ['sign:27235'] : []);
+      t.equal(`${path}: no event reaches a relay`, arrived.map((e) => e.kind), []);
+    }
+  },
+
+  // ---- the playlist form -----------------------------------------------------------------
+  async maker() {
+    newUser(); await boot();
+    t.ok('the form opens', await openNew('Consent one'));
+    t.equal('a new user: the box is there and OFF', await js(`${BOX}?.checked`), false);
+    let r = await press();
+    note('PUBLISH, box off');
+    t.ok('PUBLISH with the box off stores the playlist', r.ok && (await rows()) === 1);
+    t.equal('...and signs the login for our own server only', r.kinds, [27235]);
+    t.equal('...and sends nothing to a relay', r.sent, []);
+    t.ok('...and says nothing about Nostr', !(await js(MIRROR)));
+
+    // Ticked once: it stays, for the next playlist and after a reload (Chad, 2026-12-20).
+    await openNew('Consent two');
+    await click(BOX);
+    t.equal('ticked', await js(`${BOX}?.checked`), true);
+    r = await press();
+    note('PUBLISH, box on');
+    t.equal('PUBLISH with the box on signs the login, then the Nostr entry', r.kinds, [27235, PLAYLIST]);
+    t.equal('...and the screen says so', await js(MIRROR), 'point-sent');
+    const two = await ownId('Consent two');
+    t.equal('...one entry, at the playlist\'s own address', pointers().map((e) => tagOf(e, 'd')), [two]);
+    await openNew('Consent three');
+    t.equal('the next playlist, after a reload: the box is still ticked', await js(`${BOX}?.checked`), true);
+
+    // One value, two places.
+    await openPosting();
+    t.equal('"Posting to Nostr" shows the same value', await js(`${SWITCH}?.getAttribute('aria-checked')`), 'true');
+    await click(SWITCH);
+    t.equal('the switch off', await js(`${SWITCH}?.getAttribute('aria-checked')`), 'false');
+    t.equal('...unticks the open form at once', await js(`${BOX}?.checked`), false);
+    await closeMenu();
+    await openNew('Consent three');
+    t.equal('...and stays off after a reload', await js(`${BOX}?.checked`), false);
+  },
+
+  // ---- an edit of a playlist that is on Nostr already ---------------------------------------------
+  async edit() {
+    newUser(); await boot();
+    await openNew('Consent two');
+    await click(BOX);
+    t.equal('set up: PUBLISH with the box on', (await press()).kinds, [27235, PLAYLIST]);
+    const two = await ownId('Consent two');
+    await openNew('Consent unticked');
+    await click(BOX);
+    t.equal('set up: the box is off again', await js(`${BOX}?.checked`), false);
+
+    // An edit with the box off, of a playlist that is on Nostr already.
+    await openEdit(two);
+    t.ok('the form says that this playlist is on Nostr already', await waitFor(`${ENTRY} === 'on-nostr'`, 15000));
+    await setTitle('Consent two, renamed');
+    let r = await press();
+    note('SAVE, box off, entry on Nostr');
+    t.equal('SAVE with the box off signs the login only', r.kinds, [27235]);
+    t.equal('...and says that the entry on Nostr was not changed', await js(MIRROR), 'point-kept');
+    t.equal('...the entry still has its old title', tagOf(pointers()[0], 'title'), 'Consent two');
+    calls.length = 0;
+    await click(buttonWith('/^UPDATE IT$/'));
+    t.ok('UPDATE IT sends the new one', await waitFor(`${MIRROR} === 'point-sent'`, 20000));
+    t.equal('...one signature', signs(), [PLAYLIST]);
+    t.equal('...the new title', tagOf(pointers()[0], 'title'), 'Consent two, renamed');
+
+    // Taken off Nostr by a press; the playlist stays.
+    await openEdit(two);
+    await waitFor(`${ENTRY} === 'on-nostr'`, 15000);
+    calls.length = 0;
+    await click(buttonWith('/^REMOVE IT FROM NOSTR$/'));
+    t.ok('REMOVE IT FROM NOSTR asks first', await waitFor(`/Remove it from Nostr\\?/.test(${DIALOG}?.textContent ?? '')`, 5000));
+    t.equal('...nothing is signed yet', signs(), []);
+    await click(buttonWith('/^REMOVE$/', DIALOG));
+    t.ok('...then it is removed', await waitFor(`${MIRROR} === 'delete-sent'`, 20000));
+    t.equal('...two signatures: the empty version and the delete', signs(), [PLAYLIST, 5]);
+    t.ok('...the playlist itself stays', !!(await ownId('Consent two, renamed')));
+    t.ok('...and the form no longer says it is on Nostr', !(await js(ENTRY)));
+    t.equal('...the box is as it was', await js(`${BOX}?.checked`), false);
+
+    // It can go back, after the delete.
+    await click(BOX);
+    r = await press();
+    t.equal('SAVE with the box on puts it back', [r.kinds, await js(MIRROR)], [[27235, PLAYLIST], 'point-sent']);
+    t.ok('...later than the delete', pointers()[0].created_at > onRelay(5, user.pk)[0].created_at);
+  },
+
+  // ---- DELETE --------------------------------------------------------------------------------------
+  async delete() {
+    newUser(); await boot();
+    await openNew('Consent one');
+    t.equal('set up: PUBLISH with the box off', (await press()).kinds, [27235]);
+    await openNew('Consent two');
+    await click(BOX);
+    t.equal('set up: PUBLISH with the box on', (await press()).kinds, [27235, PLAYLIST]);
+    const two = await ownId('Consent two');
+    await openEdit(two);
+    await click(BOX);
+    t.equal('the box is off again', await js(`${BOX}?.checked`), false);
+    await waitFor(`${ENTRY} === 'on-nostr'`, 15000);
+    calls.length = 0;
+    await click(buttonWith('/^DELETE$/'));
+    await waitFor(`/Delete this playlist/.test(${DIALOG}?.textContent ?? '')`, 5000);
+    t.ok('DELETE says before that the Nostr entry goes too', await js(`/Nostr/.test(${DIALOG}?.textContent ?? '')`));
+    await click(buttonWith('/^DELETE$/', DIALOG));
+    t.ok('DELETE removes the Nostr entry too, also with the box off', await waitFor(`${MIRROR} === 'delete-sent'`, 30000));
+    note('DELETE of a playlist on Nostr');
+    t.equal('...the login, the empty version, the delete', signs(), [27235, PLAYLIST, 5]);
+
+    // Never on Nostr, box off: DELETE sends nothing, also when a relay does not answer.
+    const one = await ownId('Consent one');
+    await openEdit(one);
+    await quiet(1500);
+    state.silent = true;
+    calls.length = 0; arrived.length = 0;
+    await openEdit(one);
+    await click(buttonWith('/^DELETE$/'));
+    await waitFor(`/Delete this playlist/.test(${DIALOG}?.textContent ?? '')`, 5000);
+    await click(buttonWith('/^DELETE$/', DIALOG));
+    await waitFor(`/playlist deleted/.test(document.querySelector('h1')?.textContent ?? '')`, 20000);
+    await waitFor(`${MIRROR} === 'delete-unknown'`, 30000);
+    note('DELETE, never on Nostr, a silent relay');
+    t.equal('DELETE of a playlist we never sent, on a silent relay: the login only', signs(), [27235]);
+    t.equal('...nothing on a relay', arrived.map((e) => e.kind), []);
+    t.equal('...and it says that it could not check', await js(MIRROR), 'delete-unknown');
+    state.silent = false;
+  },
+
+  // ---- refusals ----------------------------------------------------------------------------
+  async refuse() {
+    newUser(); await boot();
+    await openNew('Refused login');
+    if (!(await js(`${BOX}?.checked`))) await click(BOX);
+    refuse = (e) => e.kind === 27235;
+    calls.length = 0; arrived.length = 0;
+    await click(PUBLISH);
+    t.ok('the save\'s own signature refused: it says so', await waitFor(`/did not sign/.test(document.querySelector('[data-testid=refusals]')?.textContent ?? '')`, 15000));
+    await quiet();
+    note('PUBLISH, login refused');
+    t.equal('...asked once, and nothing else', signs(), [27235]);
+    t.equal('...nothing is stored', await rows(), 0);
+    t.equal('...nothing on a relay', arrived.map((e) => e.kind), []);
+
+    refuse = (e) => e.kind === PLAYLIST;
+    const r = await press(6000);
+    note('PUBLISH, the Nostr entry refused');
+    t.ok('the Nostr entry refused: the playlist is saved all the same', r.ok && (await rows()) === 1);
+    t.equal('...asked once, no loop', r.kinds, [27235, PLAYLIST]);
+    t.equal('...the screen says that Nostr apps were not told', await js(MIRROR), 'point-failed');
+    t.equal('...nothing on a relay, by any key', arrived.map((e) => e.kind), []);
+    t.equal('...no site-key route was asked', siteSigned, []);
+    refuse = () => false; calls.length = 0;
+    await click(buttonWith('/^RETRY$/'));
+    t.ok('RETRY asks again and sends it', await waitFor(`${MIRROR} === 'point-sent'`, 20000));
+    t.equal('...one signature', signs(), [PLAYLIST]);
+  },
+
+  // ---- a boost note ----------------------------------------------------------------------------
+  async boost() {
+    newUser();
+    const PAYEE = `02${getPublicKey(generateSecretKey())}`;
+    const value = { type: 'lightning', method: 'keysend', suggested: '0.00000005000', recipients: [{ name: 'e2e payee', type: 'node', address: PAYEE, split: 100 }] };
+    const podcast = { id: 4040, podcastGuid: 'e2e-show', title: 'E2E show', author: 'E2E', url: 'https://feeds.example/e2e.xml', medium: 'podcast', value };
+    const episode = { id: 40401, guid: 'e2e-episode', podcastGuid: 'e2e-show', title: 'E2E episode', enclosureUrl: 'https://audio.example/e2e.mp3', enclosureType: 'audio/mpeg', feedId: 4040, datePublished: 1_700_000_000, duration: 600, value };
+    const stub = (m) => {
+      if (m.method !== 'Fetch.requestPaused') return;
+      const u = new URL(m.params.request.url);
+      const body = u.pathname === '/api/feed' ? { podcast, episodes: [episode] }
+        : u.pathname === '/api/item-value' ? { read: true, value, valueTimeSplits: [] } : { podcast };
+      void send('Fetch.fulfillRequest', { requestId: m.params.requestId, responseCode: 200, responseHeaders: [{ name: 'content-type', value: 'application/json' }], body: Buffer.from(JSON.stringify(body)).toString('base64') }).catch(() => {});
+    };
+    page.on(stub);
+    await send('Fetch.enable', { patterns: ['*/api/feed?*', '*/api/item-value*', '*/api/by-guid?*'].map((urlPattern) => ({ urlPattern, requestStage: 'Request' })) });
+    await boot({ extra: `localStorage.setItem('e2e:webln', '1'); localStorage.setItem('bmb:webln_picked', 'balance');` });
+    await go('/?podcast=e2e-show&episode=e2e-episode');
+    const BOOST = `document.querySelector('button[aria-label="Boost this episode"]')`;
+    const FIELD = `${DIALOG}?.querySelector('input[inputmode="numeric"], input[type="number"]')`;
+    const SEND = buttonWith('/^send \\d+ sats?$/i', DIALOG);
+    t.ok('the episode opens', await waitFor(BOOST, 40000));
+    const boostOnce = async () => {
+      await click(BOOST);
+      await waitFor(FIELD, 15000);
+      await js(`(() => { const f = ${FIELD}; f.focus(); f.select(); return 1; })()`);
+      await send('Input.insertText', { text: '100' });
+      await wait(400);
+      calls.length = 0; arrived.length = 0; siteSigned.length = 0;
+      await waitFor(`${SEND} && !${SEND}.disabled`, 15000);
+      await click(SEND);
+    };
+    refuse = (e) => e.kind === 1;
+    await boostOnce();
+    const RETRY = buttonWith('/retry note/i', DIALOG);
+    t.ok('the boost note refused: RETRY NOTE shows', await waitFor(RETRY, 30000));
+    await quiet(6000);
+    note('SEND, the note refused (a first boost, so the wallet choice is saved too)');
+    t.equal('...the note is asked once', signs().filter((k) => k === 1).length, 1);
+    t.equal('...no note is on a relay, by any key', arrived.filter((e) => e.kind === 1).length, 0);
+    t.ok('...the site key is not asked to post it', !siteSigned.some((p) => p.endsWith('/site-sign')));
+    t.equal('...what went out by itself: the app settings, encrypted', arrived.map((e) => [e.kind, tagOf(e, 'd'), e.content.includes('rail')]), [[30078, 'boostmebitch:settings', false]]);
+    refuse = () => false; calls.length = 0;
+    await click(RETRY);
+    t.ok('RETRY NOTE posts it, with your key', await waitFor(`true`) && await (async () => { for (let i = 0; i < 60; i++) { if (onRelay(1, user.pk).length === 1) return true; await wait(250); } return false; })());
+
+    // The second boost with the same wallet, "Don't post": the signer is asked for nothing.
+    await go('/?podcast=e2e-show&episode=e2e-episode');
+    await waitFor(BOOST, 40000);
+    await js(`(() => { localStorage.setItem('bmb:share_nostr', '0'); return 1; })()`);
+    await go('/?podcast=e2e-show&episode=e2e-episode');
+    await waitFor(BOOST, 40000);
+    await boostOnce();
+    await waitFor('window.__paid === 1', 15000);
+    await quiet(5000);
+    note('SEND, "Don\'t post"');
+    t.equal('"Don\'t post": the signer is asked for nothing', asked(), []);
+    t.equal('...and nothing goes to a relay', arrived.map((e) => e.kind), []);
+    await send('Fetch.disable');
+  },
+
+  // ---- the two lists that send a press a moment later -----------------------------------------
+  async lists() {
+    newUser(); await boot({ extra: `localStorage.setItem('bmb:fav_privacy:${user.npub}', 'public');` });
+    // A mute this device holds and no relay does: what a refused mute leaves behind.
+    const MUTED = 'c'.repeat(64);
+    const muted = { publicPubkeys: [], publicOtherTags: [], privatePubkeys: [MUTED], privateOtherTags: [], updatedAt: Math.floor(Date.now() / 1000) };
+    await js(`(() => { localStorage.setItem('bmb:muted:${user.npub}', ${JSON.stringify(JSON.stringify(muted))}); return 1; })()`);
+    refuse = (e) => e.kind === 10000;
+    await go('/listen'); await quiet(7000);
+    note('page load, a mute not sent yet, refused');
+    t.equal('a mute not sent yet, refused on load: asked once, no loop', signs().filter((k) => k === 10000).length, 1);
+    t.equal('...nothing on a relay', onRelay(10000, user.pk).length, 0);
+    refuse = () => false; calls.length = 0;
+    await go('/listen'); await quiet(7000);
+    note('the next load');
+    t.equal('the next load asks once more, and sends it', [signs().filter((k) => k === 10000).length, onRelay(10000, user.pk).length], [1, 1]);
+    const list = onRelay(10000, user.pk)[0];
+    t.ok('...the muted account is in the encrypted half, not in a public tag', !!list?.content && !JSON.stringify(list.tags).includes(MUTED));
+    calls.length = 0;
+    await go('/listen'); await quiet(7000);
+    t.equal('a load with nothing to send signs nothing', signs(), []);
+  },
+
+  // ---- a remote signer ---------------------------------------------------------------------------
+  async bunker() {
+    newUser();
+    const bunkerSk = generateSecretKey(); const bunkerPk = getPublicKey(bunkerSk);
+    const clientSk = generateSecretKey(); const clientPk = getPublicKey(clientSk);
+    const rpc = nip44.v2.utils.getConversationKey(bunkerSk, clientPk);
+    let deny = false;
+    const ws = new WebSocket(RELAY);
+    await new Promise((res) => ws.addEventListener('open', res));
+    ws.send(JSON.stringify(['REQ', 'bunker', { kinds: [24133], '#p': [bunkerPk] }]));
+    ws.addEventListener('message', (m) => {
+      const msg = JSON.parse(m.data);
+      if (msg[0] !== 'EVENT') return;
+      let q; try { q = JSON.parse(nip44.v2.decrypt(msg[2].content, rpc)); } catch { return; }
+      const self = nip44.v2.utils.getConversationKey(user.sk, user.pk);
+      const tpl = q.method === 'sign_event' ? JSON.parse(q.params[0]) : null;
+      if (q.method !== 'ping') calls.push(tpl ? `sign:${tpl.kind}` : q.method);
+      const a = { id: q.id };
+      if (tpl) { if (deny) a.error = 'user rejected'; else a.result = JSON.stringify(finalizeEvent(tpl, user.sk)); }
+      else if (q.method === 'connect') a.result = 'ack';
+      else if (q.method === 'get_public_key') a.result = user.pk;
+      else if (q.method === 'ping') a.result = 'pong';
+      else if (q.method === 'nip44_encrypt') a.result = nip44.v2.encrypt(q.params[1], self);
+      else if (q.method === 'nip44_decrypt') a.result = nip44.v2.decrypt(q.params[1], self);
+      else a.error = `unsupported: ${q.method}`;
+      ws.send(JSON.stringify(['EVENT', finalizeEvent({ kind: 24133, created_at: Math.floor(Date.now() / 1000), tags: [['p', clientPk]], content: nip44.v2.encrypt(JSON.stringify(a), rpc) }, bunkerSk)]));
+    });
+    await boot({ signer: 'bunker', extra: `localStorage.setItem('e2e:noext', '1');
+      localStorage.setItem('bmb:bunker', ${JSON.stringify(JSON.stringify({ uri: `bunker://${bunkerPk}?relay=${RELAY}`, clientSk: hex(clientSk) }))});` });
+    await go('/playlists/make'); await quiet(5000);
+    note('page load');
+    t.equal('a page load asks the remote signer for no signature', asked(), []);
+    await openNew('Remote one');
+    await waitFor(`!!window.nostr`, 20000);
+    let r = await press(3500);
+    note('PUBLISH, box off');
+    t.equal('PUBLISH with the box off: one request, the login', r.kinds, [27235]);
+    t.ok('...the playlist is stored', r.ok);
+    await openNew('Remote two');
+    await waitFor(`!!window.nostr`, 20000);
+    await click(BOX);
+    r = await press(3500);
+    note('PUBLISH, box on');
+    t.equal('PUBLISH with the box on: one request per signature', r.kinds, [27235, PLAYLIST]);
+    t.equal('...and the entry is on the relay', pointers().length, 1);
+    await openNew('Remote three');
+    await waitFor(`!!window.nostr`, 20000);
+    deny = true; calls.length = 0; arrived.length = 0;
+    await click(PUBLISH);
+    await waitFor(`/did not sign/.test(document.querySelector('[data-testid=refusals]')?.textContent ?? '')`, 20000);
+    await quiet(8000);
+    note('PUBLISH, refused');
+    t.equal('a refusal: asked once, no loop', signs(), [27235]);
+    t.equal('...nothing is stored and nothing is sent', [await rows(), arrived.length], [2, 0]);
+    ws.close();
+  },
+
+  // ---- the key that the app keeps ----------------------------------------------------------------
+  async local() {
+    newUser(); await boot({ signer: null, extra: `localStorage.setItem('e2e:noext', '1');` });
+    const ios = await send('Page.addScriptToEvaluateOnNewDocument', { source: `window.Capacitor = { getPlatform: () => 'ios', isNativePlatform: () => true };` });
+    await go('/');
+    const SIGNIN = `[...document.querySelectorAll('button[aria-haspopup="menu"]')].find((b) => b.textContent.trim().startsWith('Sign in'))`;
+    await waitFor(SIGNIN, 45000); await wait(2500);
+    await click(SIGNIN);
+    await waitFor(`[...document.querySelectorAll('[role=menuitem]')].some((b) => b.textContent.includes('Sign in with Nostr'))`, 5000);
+    await click(`[...document.querySelectorAll('[role=menuitem]')].find((b) => b.textContent.includes('Sign in with Nostr'))`);
+    await waitFor(buttonWith('/Paste your nsec/', DIALOG), 8000);
+    await click(buttonWith('/Paste your nsec/', DIALOG));
+    await waitFor(`document.querySelector('input[aria-label="nsec"]')`, 8000);
+    await js(`(() => { const el = document.querySelector('input[aria-label="nsec"]');
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, ${JSON.stringify(nip19.nsecEncode(user.sk))});
+      el.dispatchEvent(new Event('input', { bubbles: true })); return 1; })()`);
+    await click(buttonWith('/^Sign in$/', DIALOG));
+    t.ok('signed in with a key this app keeps', await waitFor(`localStorage.getItem('bmb:signer') === 'local'`, 15000));
+    await quiet(5000);
+    t.equal('...the sign-in itself posts nothing', arrived.map((e) => e.kind), []);
+    await openNew('Local one');
+    await waitFor(`!!window.nostr`, 15000);
+    t.equal('the box is OFF', await js(`${BOX}?.checked`), false);
+    let r = await press(3000);
+    t.equal('PUBLISH with the box off puts nothing on a relay (this key asks nobody)', [r.ok, r.sent], [true, []]);
+    await openNew('Local two');
+    await waitFor(`!!window.nostr`, 15000);
+    await click(BOX);
+    r = await press(3000);
+    t.equal('PUBLISH with the box on sends the entry', [r.ok, r.sent], [true, [PLAYLIST]]);
+    await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: ios.result.identifier });
+  },
+
+  // ---- where the switch can do nothing --------------------------------------------------------------
+  async away() {
+    user = null; await boot({ signer: null });
+    await js(`(() => { ${draftJs('Guest one', 'guest')} return 1; })()`);
+    await go('/playlists/make');
+    await waitFor(PUBLISH, 20000); await wait(1500);
+    t.ok('signed out: no box', !(await js(`!!${BOX}`)));
+    if (await js(`!!${buttonWith("/DON'T HAVE NOSTR|DON’T HAVE NOSTR/", DIALOG)}`)) await click(buttonWith("/DON'T HAVE NOSTR|DON’T HAVE NOSTR/", DIALOG));
+    await wait(1500);
+    calls.length = 0; arrived.length = 0;
+    await click(PUBLISH);
+    t.ok('a playlist under this browser\'s own key is stored', await waitFor(DONE, 30000));
+    await quiet();
+    t.equal('...and nothing goes to a relay', arrived.map((e) => e.kind), []);
+    t.equal('...and no signer is asked', asked(), []);
+    await click(buttonWith('/^EDIT$/'));
+    await waitFor(`${PUBLISH}?.textContent.trim() === 'SAVE'`, 10000);
+    t.ok('its edit form has no box either', !(await js(`!!${BOX}`)));
+    t.ok('...and says nothing about Nostr', !(await js(`!!document.querySelector('[data-testid=nostr-entry]')`)));
+  },
+
+  // ---- pictures for the review gate (SHOTS=<dir>) -------------------------------------------------
+  async shots() {
+    mkdirSync(SHOTS, { recursive: true });
+    for (const theme of ['dark', 'light']) {
+      const sfx = theme === 'light' ? '-light' : '';
+      newUser(); await boot({ extra: theme === 'light' ? `localStorage.setItem('bmb:theme', 'light');` : '' });
+      t.ok(`${theme}: the form opens`, await openNew(`Shots ${theme}`));
+      await shoot(`form-box${sfx}`, 'New: the box "Also send to Nostr", OFF for a new account, above PUBLISH; "Publish as" now says RSS feed / Nostr only', '[data-testid=nostr-send]');
+      await click(BOX);
+      await shoot(`form-box-on${sfx}`, 'The box ticked: its line says what goes out, signed with your key', '[data-testid=nostr-send]');
+      let r = await press();
+      t.ok(`${theme}: published, Nostr apps told`, r.ok && (await js(MIRROR)) === 'point-sent');
+      const id = await ownId(`Shots ${theme}`);
+        await openEdit(id);
+      await waitFor(`${ENTRY} === 'on-nostr'`, 15000);
+      await shoot(`edit-entry-on${sfx}`, 'An edit of a playlist on Nostr, box ticked: "SAVE updates its entry there" and REMOVE IT FROM NOSTR', '[data-testid=nostr-entry]');
+      await click(BOX);
+      await shoot(`edit-entry-off${sfx}`, 'The same, box unticked: SAVE does not change its entry there', '[data-testid=nostr-entry]');
+      await setTitle(`Shots ${theme}, renamed`);
+      r = await press();
+      t.ok(`${theme}: SAVE with the box off says the entry was kept`, (await js(MIRROR)) === 'point-kept');
+      await shoot(`saved-kept${sfx}`, 'After SAVE with the box off: the entry on Nostr was not changed, with UPDATE IT and REMOVE IT FROM NOSTR', '[data-testid=nostr-copy]');
+      await click(buttonWith('/^REMOVE IT FROM NOSTR$/'));
+      await waitFor(`/Remove it from Nostr\\?/.test(${DIALOG}?.textContent ?? '')`, 5000);
+      await shoot(`remove-dialog${sfx}`, 'REMOVE IT FROM NOSTR asks first; the playlist stays', '[role=dialog][aria-modal=true]');
+      await click(buttonWith('/^CANCEL$/', DIALOG));
+      await openEdit(id);
+      await waitFor(`${ENTRY} === 'on-nostr'`, 15000);
+      await click(buttonWith('/^DELETE$/'));
+      await waitFor(`/Delete this playlist/.test(${DIALOG}?.textContent ?? '')`, 5000);
+      await shoot(`delete-dialog${sfx}`, 'DELETE says before that a delete signed with your key goes to Nostr too', '[role=dialog][aria-modal=true]');
+      await click(buttonWith('/^CANCEL$/', DIALOG));
+      await openPosting();
+      await js(`(() => { ${SWITCH}?.scrollIntoView({ block: 'center' }); return 1; })()`);
+      await shoot(`posting${sfx}`, '"Posting to Nostr": the new block "Also send to Nostr" with the Playlists switch (same value as the box), and the two last lines on what goes out by itself and what only at a press', '[data-menu-screen=posting]');
+      await closeMenu();
+    }
+  },
+};
+
+for (const [label, metrics] of [['phone 390', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true }]]) {
+  await send('Emulation.setDeviceMetricsOverride', metrics);
+  for (const [name, run] of Object.entries(PARTS)) {
+    if (ONLY.length && !ONLY.includes(name)) continue;
+    if (name === 'shots' && !SHOTS) continue;
+    const t0 = Date.now();
+    console.log(`\n--- ${name} (${label}) ---`);
+    await run();
+    t.ok(`${name}: no sideways scroll`, await js(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`));
+    console.log(`  (${Math.round((Date.now() - t0) / 1000)} s)`);
+  }
+}
+if (SHOTS && shotNotes.length) writeFileSync(join(SHOTS, 'notes.md'), `# Screens (e2e:nostrconsent, part shots)\n\n${shotNotes.join('\n')}`);
+relay.kill();
+console.log(`\n${t.fails ? `${t.fails} of ${t.count} FAILED` : `all ${t.count} passed`}`);
+await exit(t.fails ? 1 : 0);

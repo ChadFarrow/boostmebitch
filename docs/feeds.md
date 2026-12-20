@@ -592,15 +592,30 @@ nothing, and no SAVE moves it. The spec's reasons: PC20-Nostr `pc20-playlists.md
   is asked (`nostrDraftFits`). DELETE is a tombstone (`['deleted','1']`) then a kind 5 naming the
   address. An edit's draft slot is `nostr-<d>` (a slot holds no `:`); its base is
   `nostr:<created_at>:<id>` in `expectedUpdatedAt`.
-- **An account's RSS playlist also goes to Nostr** (Chad, 2026-12-14: "Any new ones do both and
-  when a user changes a current one it now goes to Nostr also"). After the row is saved, the maker
+- **An account's RSS playlist goes to Nostr ONLY when its box "Also send to Nostr" is ticked**
+  (Chad, 2026-12-20: "we shouldn't be just sending stuff to Nostr for the user"; until then every
+  PUBLISH and SAVE sent it by itself, and a signer set to allow all, or the key this app keeps,
+  signed it with no popup). The box sits above the buttons wherever an account edits its own RSS
+  playlist (`boxShown`), is OFF for every account until it ticks it, then stays ticked for every
+  next playlist, also after a reload (`storage.nostrSend`, per account; "similar to how Fountain
+  works"), and is the same value as the Playlists switch on "Posting to Nostr" (`useNostrSend`,
+  `lib/nostr-send.ts`, which is also where Clips is added in one line). `submit` reads it AT THE
+  PRESS. The save on this site works the same either way. **An edit of a playlist that is on Nostr
+  already says so** (`playlistOnNostr`, a read; `nostr-entry`) with REMOVE IT FROM NOSTR; a SAVE with
+  the box off that changed the playlist leaves the entry as it is and says so (`point-kept`, with
+  UPDATE IT and REMOVE IT FROM NOSTR; `playlistEntry` skips the line when the pointer already
+  names this feed, title and cover), or says that not every relay answered (`unknown`, CHECK
+  AGAIN). Nothing is signed until one of those is pressed. With the box on, after the row is saved, the maker
   sends a copy (`mirrorPlaylist`): `d` = the row's id, `['r', <feed URL>]` points at the feed, and
   the text is what the server STORED (masked on Buddy), never the form. **The row is the source of
   truth**: each SAVE replaces the copy, and a change made to the copy in another app is
-  overwritten (the edit form says so). The copy runs in its own try and never turns a saved
+  overwritten (the box's help line says so). The copy runs in its own try and never turns a saved
   playlist into an error: it says "The Nostr copy was not sent" with RETRY. Past the event budget
   there is no copy, and an older copy is deleted, with a plain line. The RSS DELETE also deletes
-  the copy when one is on the relays. **A guest-key playlist gets no copy** (Chad, 2026-12-14:
+  the copy when one is on the relays, box on or off (its dialog says so first). **When this
+  account never said yes for it** (box off, no entry seen), a read that could not finish signs
+  nothing (`deleteNostrAddress(…, { unread: 'skip' })` → `delete-unknown`, with REMOVE IT FROM
+  NOSTR): a delete must not put a first public event about a playlist under the user's key. **A guest-key playlist gets no copy** (Chad, 2026-12-14:
   "Keep rss only").
 - **A copy's naddr link opens its FEED, never the copy's own songs** (`loadNostrPlaylistPage`; a
   moderator's hide of the copy's address still applies first). The row is the authority, so an
@@ -667,7 +682,7 @@ and with it off alpha sends the full copy exactly as before.
 - **A verdict is never kept in the browser's HTTP cache** (`max-age=0, s-maxage=60`): with
   `max-age=60` a reader that had seen `trusted` still saw it right after the maker's DELETE, and
   the 410 never reached it (found by `e2e:nostrpointer`). The tab's own memo is a minute.
-- **Writer: after an account's PUBLISH or SAVE, the maker sends a pointer, not the copy**
+- **Writer: after an account's PUBLISH or SAVE with "Also send to Nostr" ticked, the maker sends a pointer, not the copy**
   (`pointPlaylist`): the text and cover the server STORED (the maker's own cover link when there is one, as in the feed), the stored `podcast_guid`, `d` = the
   row id. The PUT route answers `changed` (`sameFeedContent`, `lib/community/rules.ts`); a SAVE that
   changed nothing sends nothing when the relays already hold this pointer. A new version is later
@@ -682,7 +697,8 @@ and with it off alpha sends the full copy exactly as before.
   no version survives** (`readPlaylist`'s `at`): a relay that honours NIP-09 drops the deleted
   versions and keeps only the kind 5, and a pointer at or before it reads as deleted.
 - Pins: `check:nostrplaylist` sections 18 to 23, `check:playlistconformance`, `e2e:nostrpointer`
-  (and `-- --pointers-only`, `-- --off`, `-- --network`).
+  (and `-- --pointers-only`, `-- --off`, `-- --network`), and `e2e:nostrconsent` (the box, the
+  switch, an entry kept or removed, DELETE; docs/nostr.md, "What this app signs, and who asked").
 
 ## Clips — listener clips of a podcast episode (alpha only)
 
