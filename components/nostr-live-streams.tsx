@@ -31,7 +31,7 @@ const BoostModal = dynamic(
   () => import('./boost-modal').then((m) => m.BoostModal),
   { ssr: false },
 );
-import { LiveCard, LIVE_GRID } from './live-card';
+import { LiveCard, LIVE_ACTION, LIVE_GRID, LIVE_PLAY } from './live-card';
 import { CopyLinkButton } from './copy-link-button';
 import { fmtLiveTime } from '@/lib/format';
 import type { ProfileMetadata } from '@/lib/nostr/auth';
@@ -44,6 +44,13 @@ interface ResolvedStream {
    *  reach the host's kind:0", and both hide BOOST here. */
   v4v: StreamV4V | null;
 }
+
+/** One V4V read belongs to one broadcast AND the payees it names: a later version of
+ *  the same event can name a host or a split that the first one did not. */
+const v4vKey = (s: NostrLiveStream) => JSON.stringify([streamAddrOf(s.rawEvent), s.payees]);
+
+/** Asks for one stream's payees while the page is open and no read could tell. */
+const V4V_ASKS = 6;
 
 type StreamFilter = 'live' | 'radio' | 'upcoming';
 
@@ -80,11 +87,13 @@ export function NostrLiveStreams() {
   // thing that can take it off the screen — and only if it is in this map when
   // the newest version is chosen (`keepNewestVersions`).
   const seenRef = useRef<Map<string, Event>>(new Map());
-  // V4V blocks already resolved, by NIP-33 address. `resolveStreamV4V` costs a
-  // relay round trip per zap-split recipient, so re-running it on every commit
+  // V4V blocks already resolved, by `v4vKey`. `resolveStreamV4V` costs a
+  // relay round trip per payee, so re-running it on every commit
   // would pay the whole bill again — and the early paint below would blank a
   // boost button that was working a moment ago.
   const valueRef = useRef<Map<string, StreamV4V | null>>(new Map());
+  // How often each one was asked, for the reads that could not tell.
+  const asksRef = useRef<Map<string, number>>(new Map());
   // Which group the single row shows. Falls back to the first non-empty group
   // (see `active` below) when the selected one has nothing.
   const [filter, setFilter] = useState<StreamFilter>('live');
@@ -136,7 +145,7 @@ export function NostrLiveStreams() {
     const paint = () => merged.map((stream) => ({
       stream,
       profile: storage.profile.get(stream.pubkey) ?? null,
-      v4v: valueRef.current.get(streamAddrOf(stream.rawEvent)) ?? null,
+      v4v: valueRef.current.get(v4vKey(stream)) ?? null,
     }));
     setResolved(paint());
     // `loading` means "nothing to show yet", not "a fetch is running" — the
@@ -170,22 +179,29 @@ export function NostrLiveStreams() {
 
     // Then V4V, which is the expensive half. Only for streams whose block we
     // have not resolved yet — a second commit from the slower source must not
-    // re-pay for the ones the first already answered.
-    const pending = merged.filter((s) => !valueRef.current.has(streamAddrOf(s.rawEvent)));
+    // re-pay for the ones the first already answered. A read that could not tell
+    // is no answer, so the next refreshes ask again, up to V4V_ASKS in all.
+    const pending = merged.filter((s) => {
+      const key = v4vKey(s);
+      const asks = asksRef.current.get(key) ?? 0;
+      if (valueRef.current.get(key)?.trustworthy || asks >= V4V_ASKS) return false;
+      asksRef.current.set(key, asks + 1);
+      return true;
+    });
 
-    // Their zap-split recipients first, in ONE query for the whole row.
-    // `resolveStreamV4V` resolves a NIP-53 `zap` tag's pubkey to an lnaddress
+    // The payees of the splits first, in ONE query for the whole row.
+    // `resolveStreamV4V` resolves each of `stream.payees` to an lnaddress
     // through its kind:0, one pubkey at a time — and this loop runs it across
     // every stream at once, so a row where several broadcasts carry splits was
     // dozens of single-author lookups, each fanning out per relay. They are all
     // known here, before any of them is needed. What is left for the per-pubkey
     // path afterwards is the case it genuinely exists for: a recipient carrying
     // its own relay hint, and a cached MISS, which that function deliberately
-    // retries because an lud16 is what gates the BOOST button.
-    const zapRecipients = [...new Set(
-      pending.flatMap((s) => s.zapWeights.filter((z) => z.weight > 0).map((z) => z.pubkey)),
-    )];
-    if (zapRecipients.length) await fetchProfilesFor(zapRecipients, LIVE_STREAM_RELAYS);
+    // retries because an lud16 is what gates the BOOST button. A stream with one
+    // payee goes there too: with nothing in the cache, that read waits for the
+    // newest kind:0, and this one stops at the first one of each author.
+    const payees = [...new Set(pending.flatMap((s) => (s.payees.length > 1 ? s.payees.map((p) => p.pubkey) : [])))];
+    if (payees.length) await fetchProfilesFor(payees, LIVE_STREAM_RELAYS);
 
     // BOUNDED, because `pending` is however many broadcasts the relays are
     // carrying and this runs on a 60-second interval. The `fetchProfilesFor`
@@ -200,7 +216,9 @@ export function NostrLiveStreams() {
     // two constants answer different questions and the one in play is the bound
     // on our own connections.
     await mapLimit(pending, FEED_FANOUT, async (stream) => {
-      valueRef.current.set(streamAddrOf(stream.rawEvent), await resolveStreamV4V(stream));
+      const read = await resolveStreamV4V(stream);
+      // Two passes can ask for one stream at once: an answer stays.
+      if (!valueRef.current.get(v4vKey(stream))?.trustworthy) valueRef.current.set(v4vKey(stream), read);
     });
 
     if (!mountedRef.current) return;
@@ -336,10 +354,11 @@ export function NostrLiveStreams() {
                 type="button"
                 onClick={() => setFilter(t.key)}
                 aria-pressed={on}
-                className={`btn-ghost !px-2.5 !py-1 text-xs ${on ? '!border-nostr text-nostr' : 'text-muted'}`}
+                className={`btn-ghost hit-44 !px-2.5 !py-1 text-xs ${on ? '!border-nostr text-nostr' : 'text-muted'}`}
               >
                 <span aria-hidden className="mr-1">{t.icon}</span>
-                {t.label} <span className="opacity-60">{t.items.length}</span>
+                {/* Full colour: see the RSS chips in live-page.tsx. */}
+                {t.label} <span>{t.items.length}</span>
               </button>
             );
           })}
@@ -425,14 +444,15 @@ function StreamCard({
       badges={
         <>
           {stream.status === 'live' ? (
-            <span className="stamp shrink-0 whitespace-nowrap text-nostr border-nostr/60 bg-nostr/10 animate-bolt">
-              ● LIVE
+            // The dot pulses, the word stays: see <LiveBadge>.
+            <span className="stamp shrink-0 whitespace-nowrap text-nostr border-nostr/60 bg-nostr/10">
+              <span aria-hidden className="animate-bolt">●</span> LIVE
             </span>
           ) : (
             <span className="stamp shrink-0 whitespace-nowrap text-bolt border-bolt/60">UPCOMING</span>
           )}
           {stream.currentViewers != null && stream.currentViewers > 0 && (
-            <span className="text-[10px] text-muted font-mono">{stream.currentViewers} 👁</span>
+            <span className="text-[11px] text-muted font-mono">{stream.currentViewers} 👁</span>
           )}
         </>
       }
@@ -462,7 +482,7 @@ function StreamCard({
         stream.hashtags.length > 0 ? (
           <div className="flex flex-wrap gap-1 mt-1">
             {stream.hashtags.slice(0, 3).map((tag) => (
-              <span key={tag} className="text-[10px] text-muted font-mono bg-bone/5 px-1 rounded">
+              <span key={tag} className="text-[11px] text-muted font-mono bg-bone/5 px-1 rounded">
                 #{tag}
               </span>
             ))}
@@ -495,7 +515,7 @@ function StreamCard({
             // otherwise disable the only control that can stop the audio — while
             // it renders ❚❚ and keeps playing.
             disabled={(stream.status === 'planned' || !stream.streamUrl) && !(isCurrentStream && isPlaying)}
-            className="btn-mini disabled:opacity-60 disabled:cursor-not-allowed"
+            className={LIVE_PLAY}
             title={
               isCurrentStream && isPlaying
                 ? 'Pause'
@@ -527,7 +547,8 @@ function StreamCard({
             <button
               type="button"
               onClick={(e) => { e.stopPropagation(); onBoost(); }}
-              className="btn-bolt text-xs py-1 px-2 shrink-0 flex items-center gap-1"
+              // 44 x 44 below sm:, the row's height there (LIVE_PLAY).
+              className="btn-bolt text-xs py-1 px-2 shrink-0 flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0"
               title="Boost this stream"
               // REQUIRED, not decorative — `title` is not an accessible name, so
               // without this the button reads as unlabelled and its only content
@@ -546,7 +567,7 @@ function StreamCard({
           <CopyLinkButton
             url={liveHostShareUrl(streamHostPubkey(stream))}
             title="Copy link to this stream"
-            className="btn-mini"
+            className={LIVE_ACTION}
           />
         </>
       }

@@ -1,0 +1,77 @@
+// SERVER-ONLY. What the dashboard's first page shows (`GET /api/admin/overview`): the
+// counts that need Chad, the totals, and which switches are on for this site.
+//
+// The counts come from the reads the sections already make (`listPlaylists`,
+// `adminPiStates`, `listBans`, `adminListClips`), once per opening of the page. Nothing
+// here polls: the community database sleeps when nobody asks (docs/feeds.md, #934).
+// Each read fails ALONE: its count is null and the page says it could not read it.
+//
+// A SWITCH IS A NAME AND ON OR OFF. Never a value, and a secret has no row. A row says what
+// the site DOES, so one that needs a secret to work (the podping) is OFF without it.
+import { COMMUNITY_FEEDS_ON, COMMUNITY_PLAYLISTS_ON } from '@/lib/curated-playlists';
+import { CLIPS_ON } from '@/lib/clips-flag';
+import { NOSTR_PLAYLISTS_ON } from '@/lib/nostr-playlists-flag';
+import { communityStoreConfigured, listBans, listPlaylists } from '@/lib/community/store';
+import { adminPiStates, piNotifyOn } from '@/lib/community/pi-notify';
+import { podpingTarget } from '@/lib/community/podping-notify';
+import { adminListClips } from '@/lib/community/clip-store';
+import { ircGatewayOk } from '@/lib/irc/shows';
+import type { AdminSectionId } from '@/lib/admin-sections';
+
+export interface AdminSwitch {
+  /** The setting's name on the host. */
+  name: string;
+  what: string;
+  on: boolean;
+}
+
+export interface AdminCount {
+  section: AdminSectionId;
+  what: string;
+  /** Null: the read failed. */
+  n: number | null;
+  /** True: a number above zero waits for Chad. */
+  needsYou: boolean;
+}
+
+export interface AdminOverview {
+  switches: AdminSwitch[];
+  counts: AdminCount[];
+}
+
+function switches(): AdminSwitch[] {
+  return [
+    { name: 'NEXT_PUBLIC_COMMUNITY_PLAYLISTS', what: 'Playlist maker and Community playlists', on: COMMUNITY_PLAYLISTS_ON },
+    { name: 'COMMUNITY_FEEDS', what: 'Playlist feeds for other apps', on: COMMUNITY_FEEDS_ON },
+    { name: 'COMMUNITY_PI_NOTIFY', what: 'Tell Podcast Index about a playlist', on: piNotifyOn() },
+    { name: 'COMMUNITY_PODPING', what: 'Send a podping about a playlist', on: podpingTarget() !== null },
+    { name: 'NEXT_PUBLIC_NOSTR_PLAYLISTS', what: 'Nostr-only playlists', on: NOSTR_PLAYLISTS_ON },
+    { name: 'NEXT_PUBLIC_CLIPS', what: 'Listener clips', on: CLIPS_ON },
+    { name: 'NEXT_PUBLIC_IRC_GATEWAY_URL', what: 'IRC chat on live shows', on: ircGatewayOk(process.env.NEXT_PUBLIC_IRC_GATEWAY_URL) },
+    { name: 'NEXT_PUBLIC_STREAM_RECEIPTS', what: 'Streaming receipts on Nostr', on: process.env.NEXT_PUBLIC_STREAM_RECEIPTS === '1' },
+  ];
+}
+
+/** One read's count, or null when it failed. */
+async function count(label: string, read: () => Promise<number | null>): Promise<number | null> {
+  try {
+    return await read();
+  } catch (e) {
+    console.warn(`[admin] overview: ${label} failed:`, e instanceof Error ? e.message : String(e));
+    return null;
+  }
+}
+
+export async function adminOverview(): Promise<AdminOverview> {
+  const store = communityStoreConfigured();
+  const counts: Promise<AdminCount>[] = [];
+  const add = (section: AdminSectionId, what: string, needsYou: boolean, read: () => Promise<number | null>) =>
+    counts.push(count(what, read).then((n) => ({ section, what, n, needsYou })));
+  if (COMMUNITY_PLAYLISTS_ON && store) {
+    add('not-in-pi', 'playlists not in Podcast Index', true, async () => (await adminPiStates(200))?.filter((s) => !s.piFeedId).length ?? null);
+    add('playlists', 'playlists made here', false, async () => (await listPlaylists({ limit: 200 })).length);
+    add('banned', 'banned makers', false, async () => (await listBans()).length);
+  }
+  if (CLIPS_ON && store) add('clips', 'listener clips', false, async () => (await adminListClips()).length);
+  return { switches: switches(), counts: await Promise.all(counts) };
+}

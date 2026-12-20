@@ -1,7 +1,7 @@
 import type {
   Podcast, ValueBlock, ValueRecipient, Episode, AlternateEnclosure,
   BoostResult, StoredBoostLeg, ChapterEntry, ValueTimeSplit, LiveShow,
-  QueueItem, HistoryItem, StoredBoost, FavoriteEpisode,
+  QueueItem, HistoryItem, StoredBoost, FavoriteEpisode, NewEpisodeMarks,
 } from './types';
 import type { CommunityPlaylistSummary } from './community/rules';
 
@@ -136,7 +136,19 @@ export function readPlaylistParam(
 ): { guid: string; feedUrl?: undefined } | { feedUrl: string; guid?: undefined } | null {
   const v = value?.trim();
   if (!v) return null;
-  return /^https?:\/\//i.test(v) ? { feedUrl: v } : { guid: v };
+  // A Nostr-only playlist (kind 30333) is named by its `naddr1…`, read as a
+  // `feedUrl` so `loadPlaylistPage` takes it (lib/nostr/playlists.ts); as a
+  // `guid` it would go to Podcast Index, which has never heard of it.
+  return /^https?:\/\//i.test(v) || isNostrPlaylistRef(v) ? { feedUrl: v } : { guid: v };
+}
+
+/**
+ * True for a value that names a Nostr-only playlist (an `naddr1…`) rather than a
+ * feed URL or a guid. A prefix test only: the decode, and the check that the
+ * naddr is of the playlist kind, are `decodePlaylistNaddr`'s.
+ */
+export function isNostrPlaylistRef(value: string | null | undefined): boolean {
+  return typeof value === 'string' && /^naddr1[02-9ac-hj-np-z]{20,}$/.test(value.trim());
 }
 
 /**
@@ -215,6 +227,29 @@ export function readTrackCounts(body: unknown, asked: readonly string[]): Record
     if (!Object.prototype.hasOwnProperty.call(counts, u)) continue;
     const n = (counts as Record<string, unknown>)[u];
     if (typeof n === 'number' && Number.isSafeInteger(n) && n >= 0) out[u] = n;
+  }
+  return out;
+}
+
+/**
+ * The `makers` of a `/api/playlist-counts` answer: feed URL -> the hex pubkeys
+ * its `<podcast:txt purpose="npub">` names (`parseFeedMakers`).
+ *
+ * Only keys the client ASKED about, only lower-case 64-hex pubkeys, at most four
+ * a feed: anything else is dropped, never guessed. `/playlists` compares them to
+ * the signed-in key, and a match lists the feed under "Your music playlists"
+ * (Chad, 2026-12-14). An absent URL is "names no maker, or could not read it".
+ */
+export function readPlaylistMakers(body: unknown, asked: readonly string[]): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  const makers = (body as { makers?: unknown } | null)?.makers;
+  if (!makers || typeof makers !== 'object' || Array.isArray(makers)) return out;
+  for (const u of asked) {
+    if (!Object.prototype.hasOwnProperty.call(makers, u)) continue;
+    const list = (makers as Record<string, unknown>)[u];
+    if (!Array.isArray(list)) continue;
+    const keys = [...new Set(list.filter((k): k is string => typeof k === 'string' && /^[0-9a-f]{64}$/.test(k)))].slice(0, 4);
+    if (keys.length) out[u] = keys;
   }
   return out;
 }
@@ -509,7 +544,10 @@ export function queueShowFor(episode: Episode, podcast: Podcast): Podcast {
  */
 export function ownShowOf(episode: Episode, podcast: Podcast): Podcast {
   return {
-    id: episode.feedId ?? podcast.id,
+    // The TRACK's own id, never the container's: `podcast.id` is the
+    // playlist's, and so was `episode.feedId` on every row the playlist route
+    // built itself until 2026-12-10 (`ownFeedId`). 0 = not known.
+    id: ownFeedId(episode, podcast),
     podcastGuid: episode.podcastGuid,
     title: episode.feedTitle ?? episode.title,
     image: episode.feedImage,
@@ -563,6 +601,33 @@ export function readLiveRefresh(raw: unknown, now: number): LiveRefresh | null {
   const age = now - v.at;
   if (age < 0 || age > LIVE_REFRESH_WINDOW_MS) return null;
   return { feedId: v.feedId, guid: v.guid, playing: v.playing === true, expanded: v.expanded === true, at: v.at };
+}
+
+/**
+ * The second a moment link's `?t=` names, or null. The shape is tested BEFORE
+ * `Number`, because `Number` accepts far more than any link this app writes
+ * (`showShareUrl` writes `String(Math.floor(n))`): it reads `0x64` as 100,
+ * `1e3` as 1000 and `''` as 0, so a bare `?t=` would autoplay from the start
+ * where an absent one does nothing. The optional fraction stays: a hand-typed
+ * `t=90.5` is a fair thing to write. Pinned by `check:queue`.
+ */
+export function linkStartSec(raw: string | null | undefined): number | null {
+  const t = raw?.trim() ?? '';
+  return /^\d+(\.\d+)?$/.test(t) ? Number(t) : null;
+}
+
+/**
+ * Whether a page load's query is a MOMENT LINK: an episode and a second, which
+ * `<HomePage>` plays from that second. A saved live record
+ * ({@link readLiveRefresh}) yields to it: the live pick-up is for a refresh,
+ * and a moment link opened in the same tab is the listener starting something
+ * else. It lost before, because `<HomePage>` plays only while nothing is
+ * current and the live item's feed often answered first. Pinned by
+ * `check:queue` and `e2e:liveurl` section 5.
+ */
+export function isMomentLink(search: string): boolean {
+  const p = new URLSearchParams(search);
+  return !!p.get('episode') && linkStartSec(p.get('t')) !== null;
 }
 
 export function trimForQueue(e: Episode): Episode {
@@ -1781,6 +1846,51 @@ export function pruneNewRows(
 }
 
 /**
+ * Whether NEW EPISODES has a show to ask about: a favorite with a Podcast Index
+ * feed id. A favorite whose `id` is still 0 has none, so the section hides
+ * without one (a heading over an empty list would be a claim no request was
+ * made to earn) — and the badge counts nothing then. Pinned by `check:tabs`.
+ */
+export function newEpisodesAskable(favorites: Readonly<Record<string, { id: number }>>): boolean {
+  return Object.values(favorites).some((f) => f.id > 0);
+}
+
+/**
+ * How many NEW EPISODES rows the list paints: the stored rows, less any the
+ * reader dismissed — and none while the section hides (`newEpisodesAskable`).
+ * The New tab's badge reads it (`lib/use-new-counts.ts`).
+ *
+ * `dismissed` is checked as well as `rows` because ✕ and CLEAR write both, and
+ * a check pass that started before the press can write the row back — the
+ * section hides it with the same key, so the badge must too, or it says 1 over
+ * an empty list. The hidden section is the same rule: its rows stay on disk
+ * until a full pass prunes them, and no pass runs while it hides, so a count of
+ * the disk would sit on the dock with no row and no control to clear it.
+ * Pinned by `check:tabs`.
+ */
+export function countNewEpisodeRows(
+  record: Pick<NewEpisodeMarks, 'rows' | 'dismissed'>,
+  favorites: Readonly<Record<string, { id: number }>>,
+): number {
+  return paintedNewEpisodeKeys(record, favorites).length;
+}
+
+/**
+ * The `epKey` of each NEW EPISODES row the list paints — the rows
+ * `countNewEpisodeRows` counts, by the same rule. The New tab's number counts
+ * the ones New has not shown yet (`unseenNewCount`, lib/tabs.ts), and New marks
+ * them seen while it is open. Pinned by `check:tabs`.
+ */
+export function paintedNewEpisodeKeys(
+  record: Pick<NewEpisodeMarks, 'rows' | 'dismissed'>,
+  favorites: Readonly<Record<string, { id: number }>>,
+): string[] {
+  if (!newEpisodesAskable(favorites)) return [];
+  const gone = new Set(record.dismissed ?? []);
+  return (record.rows ?? []).map(epKey).filter((k) => !gone.has(k));
+}
+
+/**
  * The same walk, over a list whose rows are not episodes themselves.
  *
  * The listen queue holds `{episode, podcast}` pairs, and it has the same two
@@ -2466,7 +2576,7 @@ export function liveFeedExpired(
 /**
  * Which known-live feeds `/api/live-shows` reads on top of its other sources.
  *
- * The list is what the 15-minute check (lib/live-feeds.ts) found carrying a
+ * The list is what the 2-hourly check (lib/live-feeds.ts) found carrying a
  * live or pending item. It names feeds, never rows: each one is read from its
  * own RSS like every other source, so a payee and an on-air flag always come
  * from the publisher's feed of this minute, not a stored copy. Stations are not
@@ -3430,6 +3540,35 @@ export function boostButtonTitle(gate: BoostGate, noun: 'Episode' | 'Stream'): s
 }
 
 /**
+ * The one short line a CLOSED BOOST shows on screen, or null while BOOST is open
+ * or the value block is still being read (`'pending'` has its own "Checking
+ * splits…" row, and it turns into one of the other three within seconds).
+ *
+ * `title` is not enough. A phone has no hover, so a dimmed BOOST with only a
+ * title said nothing at all: reported 2026-12-07 from an iPhone on a feed with no
+ * `<podcast:value>` tag ("why is this boost button not active?"), and read as a
+ * wallet or signer fault. Neither one gates BOOST — only the value block does —
+ * so the line names the value block and nothing else.
+ *
+ * "In this feed" on purpose: Podcast Index can hold a block of its own for a feed
+ * whose RSS names nobody, and another app may offer BOOST from it. This app pays
+ * only who the RSS names (CLAUDE.md, boost invariant 3), so the line says where
+ * it looked.
+ */
+export function boostClosedLine(gate: BoostGate, noun: 'Episode' | 'Stream'): string | null {
+  switch (gate.reason) {
+    // ONE line at 375px (47 characters of `text-xs` mono in a 343px pane):
+    // the first wording wrapped to two at 390, and every line here is cover
+    // the screen gives up.
+    case 'none': return noun === 'Stream'
+      ? 'No value block for this stream: nobody to pay.'
+      : 'No value block in this feed: nobody to pay.';
+    case 'unread': return 'Could not read the value block. Reload.';
+    default: return null;
+  }
+}
+
+/**
  * Whether a recipient pays over LNURL rather than keysend.
  *
  * `type` alone is not the answer, because an address containing an `@` is a
@@ -3654,7 +3793,7 @@ export function lnurlErrorReason(body: string): string | undefined {
 export type PaymentErrorCode =
   | 'engine' | 'no_wallet' | 'relay_unreachable' | 'no_keysend' | 'bad_invoice_amount'
   | 'lnurl_refused' | 'lnurl_bad' | 'balance' | 'budget' | 'wallet_cancelled'
-  | 'not_allowed' | 'no_route' | 'timeout' | 'other';
+  | 'not_allowed' | 'no_route' | 'timeout' | 'no_answer' | 'other';
 
 export interface PaymentErrorExplanation {
   /**
@@ -3793,6 +3932,18 @@ export function explainPaymentError(raw: string | undefined): PaymentErrorExplan
   if (has(/user (?:rejected|denied|cancell?ed)|rejected by (?:the )?user|cancell?ed by (?:the )?user/i)) {
     return { code: 'wallet_cancelled', cause: 'The payment was cancelled in your wallet.', whose: 'yours', nothingSent: false };
   }
+  if (has(/\bNOT_IMPLEMENTED\b/)) {
+    // A wallet that does not know the request at all: the usual answer to a
+    // `pay_keysend` from a wallet with no keysend. No proof here, as for the
+    // rest below: `nothingSent` stays false, so no leg becomes retryable.
+    return {
+      code: 'not_allowed',
+      cause: 'Your wallet does not support this kind of payment.',
+      action: 'Boost with a wallet that does, such as Alby Hub.',
+      whose: 'yours',
+      nothingSent: false,
+    };
+  }
   if (has(/unauthori[sz]ed|restricted|not implemented|not supported/i)) {
     return {
       code: 'not_allowed',
@@ -3817,6 +3968,20 @@ export function explainPaymentError(raw: string | undefined): PaymentErrorExplan
       cause: 'Your wallet or its relay did not respond in time.',
       action: 'Check your wallet before you boost again.',
       whose: 'yours',
+      nothingSent: false,
+    };
+  }
+  // The connection broke while a payment ran. Spark's SDK throws its own four
+  // AFTER the sats can have left for its service (`payLightningInvoice`: the swap
+  // first, then the request to pay), and a browser's fetch error says only that
+  // no answer was read. `direct: …` is our own LNURL read (`lnurl-fetch.ts`):
+  // there was no invoice yet, so no payment whose answer could be lost.
+  if (!has(/^direct: /) && has(/failed to (?:fetch|contact ssp|execute graphql query|initiate preimage swap|swap nodes for preimage)|networkerror when|load failed/i)) {
+    return {
+      code: 'no_answer',
+      cause: 'The connection broke before your wallet confirmed this payment.',
+      action: 'Check your wallet before you boost again.',
+      whose: 'unknown',
       nothingSent: false,
     };
   }
@@ -3925,6 +4090,162 @@ export function retryableLegs(results: readonly (BoostResult | undefined)[]): nu
   // Stable, biggest share first — `recipientOrder`'s rule, applied to the legs'
   // own sats because a retried leg's amount is fixed; it is not re-split.
   return out.sort((a, b) => results[b]!.sats - results[a]!.sats);
+}
+
+/**
+ * A payee's name inside a sentence of ours. It is a string a feed wrote, so it
+ * becomes one short line, and it loses the characters that turn the text after
+ * it around: those could make "was not paid" read as something else.
+ */
+function payeeLineName(r: ValueRecipient): string {
+  const clean = (s: string) => s.replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').replace(/\s+/g, ' ').trim();
+  const name = clean(r.name ?? '') || clean(recipientAddress(r));
+  return name.length > 40 ? `${name.slice(0, 39).trimEnd()}…` : name;
+}
+
+/**
+ * May this leg have paid although nothing says so? `?` is the state for it, and
+ * it is narrow on purpose (invariant 11: one error class, on NWC). A timeout or a
+ * broken connection that arrives as a plain failure proves as little: the relay
+ * took the request and sent no OK in time, or Spark lost its service after the
+ * sats left. The reason under the list says "Check your wallet before you boost
+ * again", so the line above it may not say "not paid". Words only: a retry asks
+ * `retryableLegs`.
+ */
+function mayHavePaid(r: BoostResult): boolean {
+  if (r.ok || r.stopped) return false;
+  const { code } = explainPaymentError(r.error);
+  return !!r.indeterminate || code === 'timeout' || code === 'no_answer';
+}
+
+/** What a boost whose sats did not all arrive says about itself: `boostOutcome`. */
+export interface BoostOutcome {
+  /** Sats on legs that are `ok`. Confirmed only: an unanswered leg is not in it. */
+  paidSats: number;
+  /** The sats the person typed, as sent. */
+  totalSats: number;
+  /** Every leg of theirs failed or was cancelled. */
+  unpaid: string[];
+  /** Paid on one leg and not on another: the show's share, once per track. */
+  partly: string[];
+  /** No answer came in time (`mayHavePaid`), so nobody may say "not paid". */
+  unconfirmed: string[];
+}
+
+/**
+ * Who a finished boost did not reach, for the line at the top of the boost
+ * window, or null when every leg paid. Each list is biggest amount first.
+ *
+ * Asked of the LEGS, never of `paidSats < totalSats`: a payee the split could
+ * not give a whole sat (`payableLeg`) is in no leg, and a boost whose legs are
+ * all ✓ has nothing to report.
+ *
+ * Three lists, because three things are true. A leg with no answer may have paid
+ * (`mayHavePaid`), so its name never goes under "not paid", even when another
+ * leg of the same name failed. And one name can be paid and not paid in one
+ * boost: BOOST ALL pays the show once per track.
+ */
+export function boostOutcome(results: readonly BoostResult[], totalSats: number): BoostOutcome | null {
+  if (results.every((r) => r.ok)) return null;
+  const byName = new Map<string, { ok: boolean; bad: boolean; unknown: boolean; sats: number }>();
+  let paidSats = 0;
+  for (const r of results) {
+    const name = payeeLineName(r.recipient);
+    const e = byName.get(name) ?? { ok: false, bad: false, unknown: false, sats: 0 };
+    if (r.ok) {
+      e.ok = true;
+      paidSats += r.sats;
+    } else {
+      if (mayHavePaid(r)) e.unknown = true;
+      else e.bad = true;
+      e.sats += r.sats;
+    }
+    byName.set(name, e);
+  }
+  const out: BoostOutcome = { paidSats, totalSats, unpaid: [], partly: [], unconfirmed: [] };
+  for (const [name, e] of [...byName].sort((a, b) => b[1].sats - a[1].sats)) {
+    if (e.unknown) out.unconfirmed.push(name);
+    else if (e.bad) (e.ok ? out.partly : out.unpaid).push(name);
+  }
+  return out;
+}
+
+const satsText = (n: number) => n.toLocaleString('en-US');
+
+/**
+ * The sats half: "20 of 420 sats paid". With an unconfirmed leg the figure is a
+ * floor, not the total, and "paid" alone would call the rest unpaid.
+ */
+export function boostOutcomeSats(o: BoostOutcome): string {
+  return `${satsText(o.paidSats)} of ${satsText(o.totalSats)} sats ${o.unconfirmed.length ? 'confirmed as paid' : 'paid'}`;
+}
+
+/** "A", "A and B", "A · B · C", and past four names "A · B · C and 5 more". The
+ *  dots, because a payee's name carries commas of its own ("Mutton, Mead & Music"). */
+function nameList(names: readonly string[]): string {
+  if (names.length <= 2) return names.join(' and ');
+  if (names.length <= 4) return names.join(' · ');
+  return `${names.slice(0, 3).join(' · ')} and ${names.length - 3} more`;
+}
+
+/** The whole line. Why each one was not paid stays where it was, beside the legs. */
+export function boostOutcomeText(o: BoostOutcome): string {
+  const be = (names: readonly string[], one: string, many: string) => (names.length === 1 ? one : many);
+  return [
+    `${boostOutcomeSats(o)}.`,
+    o.unpaid.length && `${nameList(o.unpaid)} ${be(o.unpaid, 'was', 'were')} not paid.`,
+    o.partly.length && `${nameList(o.partly)} ${be(o.partly, 'was', 'were')} paid only in part.`,
+    o.unconfirmed.length && `${nameList(o.unconfirmed)} ${be(o.unconfirmed, 'is', 'are')} unconfirmed: look below before you boost again.`,
+  ].filter(Boolean).join(' ');
+}
+
+/**
+ * Does the boost window close by itself? Only when something was paid and nobody
+ * was missed (`boostOutcome` is null). `stayOpen`: the person is looking at the
+ * answer about one leg. It was "any leg paid, and none to retry or to ask about",
+ * which closed over every leg that had failed for good.
+ */
+export function boostClosesItself(anyPaid: boolean, outcome: BoostOutcome | null, stayOpen = false): boolean {
+  return anyPaid && !outcome && !stayOpen;
+}
+
+/**
+ * Do the confetti and the sound fire? When at least half of the typed sats are
+ * confirmed as paid. They say "it worked", and 20 of 420 sats is not that: a
+ * sender who heard the chime closed the window sure that all of it arrived.
+ * One small leg that fails (a 5% app fee) does not take the party away from a
+ * boost that worked.
+ */
+export function boostCelebrates(paidSats: number, totalSats: number): boolean {
+  return paidSats > 0 && paidSats * 2 >= totalSats;
+}
+
+/**
+ * What a wallet with no keysend cannot pay in this boost, or null when it can
+ * pay all of it. Information before the press, never a gate.
+ *
+ * A payee with no `@` in its address is a node pubkey, and keysend is the only
+ * way to pay one. The test is the ADDRESS, not `isLnAddressRecipient`: a feed
+ * can label a bare pubkey `type="lnaddress"`, and that leg fails on every
+ * wallet, so counting it as payable here would promise sats that cannot leave.
+ */
+export function noKeysendGap(legs: readonly Pick<PayableLeg, 'recipients' | 'splits'>[]): { sats: number; names: string[] } | null {
+  const byName = new Map<string, number>();
+  for (const leg of legs) {
+    leg.recipients.forEach((r, i) => {
+      if (r.address.includes('@')) return;
+      const name = payeeLineName(r);
+      byName.set(name, (byName.get(name) ?? 0) + leg.splits[i]);
+    });
+  }
+  if (byName.size === 0) return null;
+  const rows = [...byName].sort((a, b) => b[1] - a[1]);
+  return { sats: rows.reduce((sum, [, n]) => sum + n, 0), names: rows.map(([name]) => name) };
+}
+
+/** The line for it: "This wallet can pay 20 of 420 sats. …" */
+export function noKeysendText(gap: { sats: number; names: string[] }, totalSats: number): string {
+  return `This wallet can pay ${satsText(totalSats - gap.sats)} of ${satsText(totalSats)} sats. It has no keysend, so it cannot pay ${nameList(gap.names)}.`;
 }
 
 /**
@@ -4118,33 +4439,54 @@ export function railAfterWalletChange<R extends string>(
 
 /**
  * Which rail pays when the caller names none: `pickRail()` (lib/v4v/boost.ts)
- * reads the four wallet facts and asks this. That is every streaming settle and
+ * reads the wallet facts and asks this. That is every streaming settle and
  * note zap, and the rail each boost modal opens on.
  *
- * The stored preference wins while its rail is CONNECTED, then NWC > Spark >
- * WebLN. For WebLN "connected" is `weblnEnabled` (`isWeblnEnabled()`: enabled
- * in THIS page load), never the extension's mere presence, because that is what
- * the header chip and the wallet modal show. Until 2026-11-27 this took the
- * `webln` preference on `weblnPresent`; a reload resets the enabled flag, so
- * after one the chip said NWC while the extension paid, with the boost modal
- * opening on WebLN under it. The cost, on purpose: beside NWC or Spark a WebLN
- * choice lasts until the next reload, and then the rail the chip shows pays.
+ * The stored preference wins while its rail is ready, then NWC > Spark >
+ * WebLN. WebLN is ready only when the person PICKED it on this device
+ * (`isWeblnChosen()`: the stored `bmb:webln_picked`, written by a press on
+ * WebLN, and the extension is here). Chad, 2026-12-17: "they should just pick
+ * what wallet they want. And then we honor that. We shouldn't be trying to
+ * auto connect. WebLN." A pick lasts across reloads until another wallet is
+ * connected or WebLN is disconnected.
  *
- * The last line still takes the extension on presence alone, so a person with
- * ONLY the extension can pay after a reload (the payment enables it). Pinned by
+ * Two older rules are gone. Until 2026-12-17 the last line took a merely
+ * PRESENT extension, so an extension the person never chose paid (and asked
+ * for permission boxes on its own). And a `webln` preference counted only
+ * while WebLN was enabled in this page load, so a reload forgot the pick.
+ * `railPref` itself is no pick: every payment writes it, and the Nostr
+ * settings backup brings it from other devices. Pinned by
  * `npm run check:nwcerror`; the wiring by `npm run e2e:weblnrail`.
  */
 export function railWhenUnnamed(
   pref: 'nwc' | 'spark' | 'webln' | null,
-  ready: { nwc: boolean; spark: boolean; weblnEnabled: boolean; weblnPresent: boolean },
+  ready: { nwc: boolean; spark: boolean; weblnChosen: boolean },
 ): 'nwc' | 'spark' | 'webln' | null {
   if (pref === 'nwc' && ready.nwc) return 'nwc';
   if (pref === 'spark' && ready.spark) return 'spark';
-  if (pref === 'webln' && ready.weblnEnabled) return 'webln';
+  if (pref === 'webln' && ready.weblnChosen) return 'webln';
   if (ready.nwc) return 'nwc';
   if (ready.spark) return 'spark';
-  if (ready.weblnPresent) return 'webln';
+  if (ready.weblnChosen) return 'webln';
   return null;
+}
+
+/**
+ * A wallet's or relay's own error text, safe to put on screen and in the
+ * console beside an NWC connection string the user pasted (security review
+ * 2026-12-15, L7). Every copy of the string `uri` is cut out, then every
+ * 64-hex run (the connection's secret, on its own or in a URL), then anything
+ * that still starts like a connection string. Bounded, since a wallet can say
+ * anything at any length. The SDK's own parse failure never reaches this:
+ * `nwcValidate` answers that one in fixed words.
+ */
+export function withoutNwcSecret(text: string, uri: string): string {
+  let out = String(text);
+  const u = uri.trim();
+  if (u.length >= 8) out = out.split(u).join('…');
+  out = out.replace(/[0-9a-f]{64}/gi, '…');
+  out = out.replace(/nostr\+walletconnect:\S*/gi, '…');
+  return out.length > 300 ? `${out.slice(0, 300)}…` : out;
 }
 
 /**
@@ -4649,7 +4991,8 @@ export function musicHoldLeadSec(setRate: number): number {
  * **`feedMedium`, never `remoteItem.medium`.** That field is empty on every marker
  * and looks like the place. It is the host's own declaration: `<FavTrackHeart>`
  * publishes it to a list other apps read, and `actionFor` labels a streaming
- * payment with it, so a lookup written there changes both.
+ * payment with it, so a lookup written there changes both. The heart reads this
+ * field only as a fallback, through `trackFavoriteMedium`.
  *
  * Never drops or reorders: callers read this list positionally, and
  * `splitAtPosition` walks it to decide who a boost pays.
@@ -4663,6 +5006,88 @@ export function withFeedMediums<T extends { remoteItem?: { feedGuid?: string } }
     const medium = guid ? feeds[guid]?.medium : undefined;
     return medium ? { ...s, feedMedium: medium } : s;
   });
+}
+
+/**
+ * Every entry of a Podcasting 2.0 chapters document, the picture-only ones
+ * included. `useChapters` (`lib/chapters.ts`) splits the answer; nothing that
+ * lists or names chapters reads this one.
+ *
+ * **Only the boolean `false` makes an entry picture-only.** That is the spec's
+ * rule, and it is the safe direction: a `0`, a `null` or the string `"false"`
+ * stays a chapter the listener can see.
+ *
+ * `url` goes through `httpUrl`, not a bare string test. It is rendered as an
+ * `href` by `<ChapterUrlLink>` (a chapter row and the player's chapter line),
+ * and a chapters document is attacker-chosen bytes at a URL the FEED names —
+ * the same trust level as the feed itself. React does not block a
+ * `javascript:` href, it only warns in dev, and this origin holds the wallet
+ * credential. A rejected url leaves the entry with no link, which renders no
+ * link mark at all.
+ *
+ * `img` deliberately stays a plain string: it is only ever an `<img src>`,
+ * where no scheme executes, and narrowing it would drop the `data:` covers
+ * some feeds legitimately inline.
+ */
+export function readChapters(doc: unknown): ChapterEntry[] {
+  const raw = (doc as { chapters?: unknown } | null | undefined)?.chapters;
+  if (!Array.isArray(raw)) return [];
+  return raw.map((c: { startTime?: unknown; title?: unknown; img?: unknown; url?: unknown; toc?: unknown }) => ({
+    startTime: Number(c.startTime) || 0,
+    title: typeof c.title === 'string' ? c.title : undefined,
+    img: typeof c.img === 'string' && c.img ? c.img : undefined,
+    url: httpUrl(typeof c.url === 'string' ? c.url : undefined) ?? undefined,
+    ...(c.toc === false ? { pictureOnly: true as const } : {}),
+  }));
+}
+
+/** The chapters a listener sees: every entry that is not picture-only. */
+export function listedChapters(all: readonly ChapterEntry[]): ChapterEntry[] {
+  return all.filter((c) => !c.pictureOnly);
+}
+
+/** Index of the last entry whose start has passed, -1 before the first. */
+function lastStartedIndex(chapters: readonly ChapterEntry[] | null | undefined, positionSec: number): number {
+  if (!chapters?.length) return -1;
+  return chapters.reduce((acc, c, i) => (positionSec >= c.startTime ? i : acc), -1);
+}
+
+/** The active chapter + its bounds for the current playback position. Takes the
+ *  LISTED chapters, so a chapter ends where the next listed one starts. */
+export function chapterState(
+  chapters: ChapterEntry[] | null,
+  positionSec: number,
+  duration: number,
+): { index: number; chapter: ChapterEntry | null; end: number } {
+  const index = lastStartedIndex(chapters, positionSec);
+  const chapter = index >= 0 && chapters ? chapters[index] : null;
+  const end = chapter && chapters ? chapters[index + 1]?.startTime ?? duration : 0;
+  return { index, chapter, end };
+}
+
+/**
+ * The chapter picture for this second, read from EVERY entry of the file.
+ *
+ * A picture-only entry covers the listed chapter it sits in until the next
+ * entry of either kind starts. With no picture of its own it shows that listed
+ * chapter's. A listed chapter with no picture answers undefined, as it always
+ * did, so the caller's own fallback (the episode cover) shows; it never borrows
+ * the picture before it. At the same second the picture-only entry wins,
+ * whatever the order in the file: a picture is all it is there for.
+ *
+ * Feed the answer to `nowPlayingArt` (`lib/track-art.ts`), never to an `<img>`:
+ * that is where the `artOk` gate is.
+ */
+export function chapterPictureAt(
+  all: readonly ChapterEntry[] | null | undefined,
+  positionSec: number,
+): string | undefined {
+  if (!all?.length) return undefined;
+  const startedLast = (list: readonly ChapterEntry[]) => list[lastStartedIndex(list, positionSec)];
+  const listed = startedLast(listedChapters(all));
+  const extra = startedLast(all.filter((c) => c.pictureOnly));
+  const covers = extra && (!listed || extra.startTime >= listed.startTime);
+  return (covers && extra.img) || listed?.img;
 }
 
 /**
@@ -4837,7 +5262,7 @@ export function mergeEpisodeContents(
  * them. A pure music episode publishing windows and no chapters still says
  * `Tracks`, which is the only case where that word describes the whole list.
  *
- * **The count is never the merged row count.** `Chapters (31)` on 14 songs and
+ * **The count is never the merged row count.** `Chapters 31` on 14 songs and
  * 17 talk breaks claims 31 chapters; the label and the number have to name the
  * same thing or the number is worse than absent.
  *
@@ -4850,9 +5275,12 @@ export function episodeContentsLabel(
   chapters: readonly ChapterEntry[] | null | undefined,
 ): string {
   const chapterCount = chapters?.length ?? 0;
+  // No brackets round the count (`CHAPTERS 16`): two characters a tab, and
+  // with ABOUT they let the episode page's four tabs fit a 390px phone
+  // (UI review, 2026-12-08; <UnderlineTabs>).
   return chapterCount
-    ? `Chapters (${chapterCount})`
-    : `Tracks (${splits?.length ?? 0})`;
+    ? `Chapters ${chapterCount}`
+    : `Tracks ${splits?.length ?? 0}`;
 }
 
 /**
@@ -5058,6 +5486,105 @@ export function redirectLegs(args: {
     track: payableLeg(trackSats, args.trackRecipients),
     host: payableLeg(hostSats, args.hostRecipients),
   };
+}
+
+/**
+ * What the now-playing screen's splits row says at one second of playback.
+ *
+ * - `show`       — no `<podcast:valueTimeSplit>` window is paying anyone else
+ *                  this second: the row lists the show's own block, as before.
+ * - `pending`    — a window covers this second and the resolved list is not in
+ *                  hand yet. The row holds its place; it never lists the show's
+ *                  recipients as the answer, because a boost pressed now pays
+ *                  the song once the list lands.
+ * - `unread`     — a window covers this second and the list could not be read.
+ *                  The boost modal asks again when it opens, so the row cannot
+ *                  say who that boost will pay; it lists the show and says so.
+ * - `unresolved` — the list was read and this window names nobody (Podcast
+ *                  Index has not crawled every album feed), or the episode has
+ *                  no ids to ask with (`askable`). A boost pays the show, so
+ *                  the row lists the show and says why.
+ * - `track`      — the song's block takes `trackPct` of a boost and the show's
+ *                  keeps `hostPct`; the row lists both, each under its share.
+ */
+export type SplitsShown =
+  | { kind: 'show' }
+  | { kind: 'pending' }
+  | { kind: 'unread' }
+  | { kind: 'unresolved' }
+  | { kind: 'track'; split: ValueTimeSplit; trackPct: number; hostPct: number };
+
+/**
+ * Who a boost pressed at `positionSec` pays, as the splits row shows it. Chad
+ * asked for the row to "change as the VTS changes" (2026-12-07), so it is asked
+ * on every second of playback and never frozen.
+ *
+ * **It is the boost modal's rule, copied, and it must stay that rule.** The row
+ * exists to say who the money goes to, so a row that disagrees with the payment
+ * is worse than no row. `useActiveSplit` (`components/boost-modal/`) decides the
+ * TRACK: the window must cover the second in `episode.valueTimeSplits` (the
+ * windows as the feed wrote them), with `positionSec > 0`, and then the same
+ * `splitAtPosition` over the RESOLVED list picks the split, which pays the song
+ * only when `hasValueRecipients`. `splitTrackAndHost` decides the SHARES: a
+ * non-finite `remotePercentage` is 100, a finite one is clamped to 0–100, and
+ * with no show recipients the song takes it all. A 0% window pays the show
+ * only, so the row shows the show. That hook freezes at open and is not a pure
+ * function, so it cannot share this; `check:vts` pins this one instead, with
+ * the windows of a real episode.
+ *
+ * `resolved` is three states on purpose: `undefined` while the read is still
+ * out, `null` when it failed, a list when it answered. `useResolvedSplits`
+ * returns `null` for the first two, and a row that took a read in flight for a
+ * failure would list the show for a moment each time an episode starts.
+ *
+ * `askable` is whether the episode can be asked at all: `useActiveSplit` asks
+ * `/api/value-splits` only with a `feedId` AND an `id`, and without them pays
+ * the show without asking. The read hook answers `null` there too, which is
+ * the FAILED state, and the row's "BOOST checks again" would then be a promise
+ * nothing keeps. So it is required, and a window nobody can ask is
+ * `unresolved`: the show, and why.
+ *
+ * `live` is a live item, whose "song" comes from the live-value watcher and not
+ * from a window (a live item has no timeline). The row keeps its old view
+ * there; this answers only for a recorded episode.
+ */
+export function splitsShownAt(args: {
+  windows: readonly { startTime: number; duration: number }[] | null | undefined;
+  resolved: readonly ValueTimeSplit[] | null | undefined;
+  hostHasRecipients: boolean;
+  positionSec: number;
+  askable: boolean;
+  live?: boolean;
+}): SplitsShown {
+  const { positionSec } = args;
+  if (args.live || !(positionSec > 0)) return { kind: 'show' };
+  if (!splitAtPosition(args.windows, positionSec)) return { kind: 'show' };
+  if (!args.askable) return { kind: 'unresolved' };
+  if (args.resolved === undefined) return { kind: 'pending' };
+  if (args.resolved === null) return { kind: 'unread' };
+  const split = splitAtPosition(args.resolved, positionSec);
+  if (!split || !hasValueRecipients(split.value)) return { kind: 'unresolved' };
+  const pct = trackSharePct(split.remotePercentage, args.hostHasRecipients);
+  if (pct <= 0) return { kind: 'show' };
+  return { kind: 'track', split, trackPct: pct, hostPct: 100 - pct };
+}
+
+/**
+ * The share of a boost, in percent, that a redirect sends to the track: the
+ * number the splits row prints and the boost sheet's header prints. One
+ * function, so the two surfaces a listener reads before paying cannot print
+ * two different numbers for one song (2026-12-15: a live boost sent 909 of 999
+ * sats to the song on air, and the listener thought they had boosted the show).
+ *
+ * `splitTrackAndHost`'s terms, as a percentage and not in sats: a non-finite
+ * `remotePercentage` is the whole redirect (the spec default), a finite one is
+ * clamped to 0–100, and with no show recipients the track takes it all, since
+ * nobody is left to take the rest. Display only: the legs are sized by
+ * `splitTrackAndHost`, never by this.
+ */
+export function trackSharePct(remotePercentage: number | undefined, hostHasRecipients: boolean): number {
+  if (!hostHasRecipients) return 100;
+  return Number.isFinite(remotePercentage) ? Math.min(100, Math.max(0, remotePercentage!)) : 100;
 }
 
 /**
@@ -5498,7 +6025,9 @@ export function showShareUrl(
   if (typeof window === 'undefined') return null;
   const podcastGuid = show?.podcastGuid;
   if (!podcastGuid) {
-    const feedUrl = show && !episodeGuid && isPlaylistMedium(show) ? httpUrl(show.url) : null;
+    // A Nostr-only playlist is shared by its naddr, which is its `url`.
+    const naddr = show && !episodeGuid && isPlaylistMedium(show) && isNostrPlaylistRef(show.url) ? show.url!.trim() : null;
+    const feedUrl = naddr ?? (show && !episodeGuid && isPlaylistMedium(show) ? httpUrl(show.url) : null);
     if (!feedUrl) return null;
     const url = new URL('/', window.location.origin);
     url.searchParams.set('playlist', feedUrl);
@@ -5583,6 +6112,225 @@ export function downloadEpisodeId(r: {
 }
 
 /**
+ * The Podcast Index id of the feed a DOWNLOAD's item lives in, or 0 when it is
+ * not known — what `/downloads` rebuilds the episode and its show with, so
+ * what SHOW opens and what a boost from there names in `feedID`.
+ *
+ * A read-time fallback, never a migration: a playlist track saved before
+ * 2026-12-10 stored the PLAYLIST's id (`ownFeedId` has the history), and its
+ * record still says so. Every download record keeps the id the row was listed
+ * under (`episodeId`, since #421), so `ownFeedId`'s row-id test finds those.
+ */
+export function downloadFeedId(r: {
+  episodeId?: number | null;
+  itemGuid?: string | null;
+  enclosureUrl: string;
+  feedId?: number | null;
+  feedGuid?: string | null;
+}): number {
+  return ownFeedId({
+    id: downloadEpisodeId(r),
+    guid: r.itemGuid || undefined,
+    podcastGuid: r.feedGuid || undefined,
+    feedId: r.feedId ?? 0,
+  });
+}
+
+/**
+ * Which feed a DOWNLOAD records as the item's own (`DownloadRecord.feedGuid`),
+ * and whether the show the press was handed is that feed — the test that lets
+ * its title, cover and medium onto the record (`DownloadManager`'s
+ * `parentFeed`). A money fact: `/downloads` rebuilds the episode with
+ * `podcastGuid: record.feedGuid`, and the player asks `/api/item-value` who the
+ * track pays with exactly that guid.
+ *
+ * **A LIST FEED IS NEVER THE PARENT OF WHAT IT LISTS.** A row's own DOWNLOAD
+ * (the `⋯` menu's tile, the fullscreen player's) hands `download()` the list's
+ * show, and on a `musicL` page that is the PLAYLIST. The guid fallback below is
+ * right for an album, whose rows Podcast Index often lists with no
+ * `podcastGuid`, and wrong for a playlist: a track naming none took the
+ * playlist's guid, title, cover and `musicl` as its own. Measured on production
+ * 2026-12-10: `/api/item-value` asked under a playlist's guid answers
+ * `{ read: true, value: null }` (the curator's channel block never stands in),
+ * so BOOST on `/downloads` read "Episode has no value block" and the ARTIST
+ * could not be paid. DOWNLOAD PLAYLIST (#882) avoided it by passing no show.
+ *
+ * Same two signals as `payableValue`, and as narrow: the MEDIUM refuses the
+ * container outright; the GUIDS refuse only when both are present and disagree.
+ * A track that names its own feed keeps it either way; one on a playlist that
+ * names none keeps NO guid, which `/downloads` handles: the player asks
+ * `/api/item-value` by the row's own `feedId`, and `groupDownloads` files the
+ * download under that id.
+ *
+ * The heart, "+ PLAYLIST" and the like button take their feed guid from this
+ * same rule, through `favoriteIdsFor` below: they had the same fallback, and
+ * the heart's kind:10333 has no undo.
+ */
+export function downloadParentFeed(
+  episode: Pick<Episode, 'podcastGuid'>,
+  podcast: Pick<Podcast, 'podcastGuid' | 'medium'> | null | undefined,
+): { feedGuid: string | undefined; containerIsParent: boolean } {
+  const container = podcast && !isPlaylistMedium(podcast) ? podcast : null;
+  const feedGuid = episode.podcastGuid ?? container?.podcastGuid;
+  return {
+    feedGuid,
+    containerIsParent: !!container?.podcastGuid && container.podcastGuid === feedGuid,
+  };
+}
+
+/**
+ * The id `/api/playlist` gives a row it builds ITSELF: a row the playlist
+ * database answered (`lib/playlist-db.ts`) and a placeholder for a ref nothing
+ * resolved (the route's `placeholder`). One expression, so the two producers
+ * and `ownFeedId`'s test for their legacy rows cannot drift.
+ */
+export function playlistRowId(feedGuid: string, itemGuid: string): number {
+  return -fnvHash(`${feedGuid}:${itemGuid}`);
+}
+
+/** Did `/api/playlist` build this row itself (`playlistRowId`)? */
+function builtByPlaylistRoute(episode: Pick<Episode, 'id' | 'guid' | 'podcastGuid'>): boolean {
+  return !!episode.podcastGuid && !!episode.guid && episode.id === playlistRowId(episode.podcastGuid, episode.guid);
+}
+
+/**
+ * The Podcast Index id of the feed this item LIVES in, or 0 when it is not
+ * known ("0 = not known", as `episodeFromFavorite` and the downloads record
+ * read it). A money fact and a navigation fact: SHOW on `/downloads` opens
+ * this id, and a boostagram's `feedID` names it.
+ *
+ * **A LIST FEED'S ID IS NEVER THE ID OF WHAT IT LISTS.** Until 2026-12-10 the
+ * playlist route stamped the PLAYLIST's id on every row it built itself (66 of
+ * 67 rows on Lightning Thrashes): the playlist database has no Podcast Index
+ * id for a track, and the route passed its own. Those rows went into
+ * downloads, the queue, play history and CDN-cached pages, so three tests
+ * refuse the id here, each narrow:
+ *
+ *  - the row's `id` is `playlistRowId(podcastGuid, guid)`: only the route
+ *    builds that id, and every row it built carried the container's id;
+ *  - the container handed in is a playlist (`isPlaylistMedium`) and the row
+ *    names its id;
+ *  - the container names a different feed guid than the row and the row names
+ *    its id (the `payableValue` test: both guids present and disagreeing).
+ *
+ * A row on an album that Podcast Index lists with no `podcastGuid` keeps the
+ * album's id: a feed with no guid is still the parent of its own items.
+ */
+export function ownFeedId(
+  episode: Pick<Episode, 'id' | 'guid' | 'feedId' | 'podcastGuid'>,
+  container?: Pick<Podcast, 'id' | 'podcastGuid' | 'medium'> | null,
+): number {
+  const id = episode.feedId;
+  if (typeof id !== 'number' || !Number.isInteger(id) || id <= 0) return 0;
+  if (builtByPlaylistRoute(episode)) return 0;
+  if (container && id === container.id) {
+    if (isPlaylistMedium(container)) return 0;
+    if (container.podcastGuid && episode.podcastGuid && container.podcastGuid !== episode.podcastGuid) return 0;
+  }
+  return id;
+}
+
+/**
+ * The boostagram's `url`: the feed the boost was heard on. A Nostr-only
+ * playlist has NO feed — its `url` is an `naddr1…` (lib/nostr/playlists.ts) —
+ * so it sends none: the field is an RSS address to every receiver that reads
+ * it (Helipad, the aggregators), and an naddr there is a string no feed reader
+ * can open. Every boostagram builder reads the field through this.
+ */
+export function boostagramFeedUrl(podcast: Pick<Podcast, 'url'>): string | undefined {
+  return isNostrPlaylistRef(podcast.url) ? undefined : podcast.url;
+}
+
+/**
+ * A boostagram's `feedID`: the show's Podcast Index id, or ABSENT when it is
+ * not known. `feedID` is optional on the wire; a made-up one names another
+ * feed in a payment record the recipient keeps.
+ *
+ * `podcast` is the show the boost names, and on a playlist page that is the
+ * playlist ON PURPOSE: the primary fields name where the listener was and
+ * `remote_*` names the track (docs/money-boosts.md). This refuses two things
+ * only: an id of 0 (a `/downloads` row or a queued playlist track whose own id
+ * is not known), and a show REBUILT from a legacy playlist row (`ownShowOf`
+ * under the id that row carried, which was the playlist's — a queue or history
+ * entry saved before the fix).
+ */
+export function boostFeedId(
+  podcast: Pick<Podcast, 'id' | 'medium'>,
+  episode?: Pick<Episode, 'id' | 'guid' | 'feedId' | 'podcastGuid'> | null,
+): number | undefined {
+  if (!podcast.id || !Number.isFinite(podcast.id)) return undefined;
+  if (episode && !isPlaylistMedium(podcast) && podcast.id === episode.feedId && builtByPlaylistRoute(episode)) {
+    return undefined;
+  }
+  return podcast.id;
+}
+
+/**
+ * What a heart, a like or "+ PLAYLIST" names for this item: the item guid,
+ * the guid of the feed it lives in, its own Podcast Index id, and whether the
+ * container handed in is that feed (the test that lets the container's title,
+ * cover, URL and medium onto the favorite). Null when there is no feed guid to
+ * name: NO HEART, the rule for every item with no canonical identifier.
+ *
+ * The feed guid follows `downloadParentFeed`: on a playlist a track that names
+ * no feed of its own gets NO guid, never the playlist's. The kind:10333 this
+ * feeds is a shared event with no undo, so a guessed guid there is public and
+ * permanent. `||` on the item's guid: an empty `podcastGuid` is no guid.
+ */
+export function favoriteIdsFor(
+  episode: Pick<Episode, 'id' | 'guid' | 'feedId' | 'podcastGuid'>,
+  podcast: Pick<Podcast, 'id' | 'podcastGuid' | 'medium'> | null | undefined,
+): { itemGuid: string; feedGuid: string; feedId: number | undefined; containerIsParent: boolean } | null {
+  if (!episode.guid) return null;
+  const { feedGuid, containerIsParent } = downloadParentFeed({ podcastGuid: episode.podcastGuid || undefined }, podcast);
+  if (!feedGuid) return null;
+  return {
+    itemGuid: episode.guid,
+    feedGuid,
+    feedId: ownFeedId(episode, podcast) || undefined,
+    containerIsParent,
+  };
+}
+
+/**
+ * The parent-feed `<podcast:medium>` a NEW item favorite may record, or
+ * undefined. An item's medium is its parent feed's (Podcasting 2.0 has no
+ * per-item one), and an item never lives in a `publisher` feed or a list feed
+ * (`isPlaylistMedium`): those only point at other feeds. So such a value is
+ * about some other feed, never about this item, and it is dropped rather than
+ * published to kind:10333, which has no undo. Absent stays absent: it is
+ * "medium unknown", never a default.
+ */
+export function itemFavoriteMedium(parentMedium: string | null | undefined): string | undefined {
+  if (!parentMedium) return undefined;
+  const m = parentMedium.toLowerCase();
+  if (m === 'publisher' || LIST_MEDIUMS.has(m)) return undefined;
+  return parentMedium;
+}
+
+/**
+ * The medium `<FavTrackHeart>` records for one time-split track: the host's
+ * `remoteItem.medium` first, as always, and when the host wrote none (every
+ * measured marker), the remote feed's OWN medium from its Podcast Index record
+ * (`feedMedium`, `withFeedMediums`). Both are the feed's declaration, never this
+ * app's guess.
+ *
+ * **`feedMedium` belongs to `remoteItem.feedGuid`, and only to it.** It was
+ * looked up under that guid. When resolution moved the favorite to another feed
+ * (`parentFeedGuid`, the publisher walk), the lookup describes the PUBLISHER, so
+ * it is not used. `null` there means no heart at all, so no medium either.
+ */
+export function trackFavoriteMedium(
+  split: Pick<ValueTimeSplit, 'remoteItem' | 'feedMedium' | 'parentFeedGuid'>,
+): string | undefined {
+  const declared = itemFavoriteMedium(split.remoteItem?.medium);
+  if (declared) return declared;
+  if (split.parentFeedGuid === null) return undefined;
+  const sameFeed = split.parentFeedGuid === undefined || split.parentFeedGuid === split.remoteItem?.feedGuid;
+  return sameFeed ? itemFavoriteMedium(split.feedMedium) : undefined;
+}
+
+/**
  * May "delete after playing" remove this download when it plays to the end?
  * Takes the record's `feedMedium`: the parent feed's medium as it was known
  * when the download was saved, `''` when that feed declared none.
@@ -5597,6 +6345,22 @@ export function downloadEpisodeId(r: {
 export function deletesAfterPlay(feedMedium: string | null | undefined): boolean {
   if (typeof feedMedium !== 'string') return false;
   return !playsAsTracks({ medium: feedMedium || undefined });
+}
+
+export type DownloadSection = 'podcasts' | 'music';
+
+/**
+ * Which section of `/downloads` a download is listed in. Takes the record's
+ * `feedMedium`, as `deletesAfterPlay` does.
+ *
+ * Asked for by Chad, 2026-12-06: music is downloaded to keep, a podcast episode
+ * to hear once, so the page lists them apart and "delete after playing" sits in
+ * Podcasts. **The section IS that switch's boundary, so it is defined from
+ * it**: a row under Podcasts is one the switch may remove, a row under Music one
+ * it never does. An unknown medium is therefore MUSIC — the side that keeps.
+ */
+export function downloadSection(feedMedium: string | null | undefined): DownloadSection {
+  return deletesAfterPlay(feedMedium) ? 'podcasts' : 'music';
 }
 
 /**
@@ -6477,6 +7241,30 @@ export function artWidth(raw: string | null | undefined): ArtWidth | null {
   return (ART_WIDTHS as readonly number[]).includes(n) ? (n as ArtWidth) : null;
 }
 
+/**
+ * The most pixels the server decodes from one feed picture: 5000 x 5000, a size
+ * artists do publish. `limitInputPixels` refuses one pixel more, from the
+ * header, before anything is allocated.
+ *
+ * It was 24,000,000 until 2026-12-20, "well above any real podcast cover". Two
+ * songs of one playlist carry 5000 x 5000 covers (885 KB and 10.3 MB), so both
+ * answered 502 and their rows showed the playlist's cover.
+ *
+ * Read it against what a decode COSTS, not against what sharp allows (its own
+ * default is 268 MP). Peak memory above idle at w=1024, one CPU, sharp 0.35.5,
+ * at 4899 x 4899 (what the old number let in) and at 5000 x 5000:
+ *   JPEG               17 MB ->  17 MB, 0.3 s
+ *   JPEG, progressive 155 MB -> 160 MB, 0.8 s
+ *   PNG, interlaced   245 MB -> 254 MB, 1.9 s (16-bit RGBA, the worst PNG)
+ *   AVIF              438 MB -> 459 MB, 1.5 s (the worst of all)
+ * So this step costs 5% of the worst case, while 36 MP would take the PNG to
+ * 2.7 s of the route's 3 s budget and 351 MB. A picture over it still has its
+ * own original behind it in `artCandidates`.
+ *
+ * Shared by /api/art and the playlist covers (`lib/community/{checks,cover}.ts`).
+ */
+export const MAX_ART_PIXELS = 25_000_000;
+
 /** Only an absolute http(s) URL can be fetched server-side; safeFetch refuses
  *  the rest, and a `data:` URL is already inline so proxying it would upload
  *  the bytes to ourselves to be handed straight back. */
@@ -6495,24 +7283,42 @@ function artProxyUrl(url: string, width: ArtWidth): string {
 /**
  * The ordered list `<PodcastCover>` walks with its `onError` ladder.
  *
- * **The raw URLs at the tail are what make this feature unable to make things
- * worse.** Proxied first, so covers actually shrink; originals still behind
- * them, so a proxy that is down, undeployed, out of memory, or handed a format
+ * `image` is the item's own picture and `artwork` the one behind it, which is
+ * often a cover of SOMETHING ELSE: the album, the show, the playlist.
+ *
+ * **So the walk is picture by picture: the small copy of `image`, its original,
+ * and only then `artwork`, the same way.** Until 2026-12-20 both small copies
+ * came before both originals, so a song whose own cover the proxy could not
+ * shrink showed the playlist's cover and never asked for its own (Chad: "Why do
+ * two of those tracks have the playlist art for the track art?"). The cost is
+ * one full-size download for such a row, up to 10 MB or more on a phone. It is
+ * taken because it is rare (a picture over 12 MB or MAX_ART_PIXELS, or a host
+ * that refuses our server), the rows load lazily, and a wrong cover names the
+ * wrong record. A dead address costs one more failed request.
+ *
+ * **`smallFirst` keeps both small copies ahead of both originals**, for the
+ * surfaces that paint beside the playing audio: there a full-size original on
+ * the enclosure's connection can stop the sound, and that outranks the cover.
+ * `preferOriginal` wins over it.
+ *
+ * **The raw URLs are what make this feature unable to make things
+ * worse.** Proxied first, so covers actually shrink; the original still behind
+ * it, so a proxy that is down, undeployed, out of memory, or handed a format
  * sharp cannot decode falls back to exactly the behaviour the app had before
- * this existed. Drop the tail and one broken route blanks every cover on all
+ * this existed. Drop them and one broken route blanks every cover on all
  * twelve surfaces that render this component, several seconds after they
  * appeared, looking like a CDN fault. Put the raw URLs first and the feature is
  * installed but inert.
  *
- * **`preferOriginal` swaps the two halves and is not an optimisation switch.**
+ * **`preferOriginal` puts each original before its small copy and is not an optimisation switch.**
  * `/api/art` takes frame one — it is a still tile — so a chapter whose art is
  * an animated GIF does not move under the proxy. One surface wants the file as
  * the artist published it: the fullscreen player's big cover, and only while it
  * is open and the art gate allows it. Everywhere else the proxy stays first,
  * because that cover measured 4,472,805 bytes against 5,502 at w=160.
  *
- * **The other half is still BEHIND it, not dropped**, for the same reason the
- * raw tail exists in the normal order: a host that refuses the request the
+ * **The small copy is still BEHIND it, not dropped**, for the same reason the
+ * original is there in the normal order: a host that refuses the request the
  * browser makes (hotlink rules, a mixed-content block) leaves the proxied copy
  * as a real second chance, and a still cover beats no cover.
  */
@@ -6520,13 +7326,15 @@ export function artCandidates(
   image: string | null | undefined,
   artwork: string | null | undefined,
   width: ArtWidth,
-  { preferOriginal = false }: { preferOriginal?: boolean } = {},
+  { preferOriginal = false, smallFirst = false }: { preferOriginal?: boolean; smallFirst?: boolean } = {},
 ): string[] {
   const raw: string[] = [];
   if (image) raw.push(image);
   if (artwork && artwork !== image) raw.push(artwork);
-  const proxied = raw.filter(isProxyable).map((u) => artProxyUrl(u, width));
-  return preferOriginal ? [...raw, ...proxied] : [...proxied, ...raw];
+  const small = (u: string) => (isProxyable(u) ? [artProxyUrl(u, width)] : []);
+  if (preferOriginal) return raw.flatMap((u) => [u, ...small(u)]);
+  if (smallFirst) return [...raw.flatMap(small), ...raw];
+  return raw.flatMap((u) => [...small(u), u]);
 }
 
 /**

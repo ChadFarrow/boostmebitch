@@ -62,9 +62,11 @@ export class LocalSigner {
    * annotation with no runtime effect: assigning the instance to window.nostr
    * would expose the raw secret key as `window.nostr.sk` to any script on this
    * origin (including Google's GIS script, which we inject and never remove).
-   * That turns "script on this origin can use the signer while the tab is
-   * open" into "script on this origin can walk off with the identity and the
-   * Lightning wallet derived from it, permanently".
+   * Any script that merely reads window.nostr would then hold the identity and
+   * the Lightning wallet derived from it, permanently, without knowing anything
+   * about this app. A script written against this app can still decrypt the
+   * stored key itself (lib/nostr/local-key-store.ts, "What is NOT covered"), so
+   * this narrows who gets the key for free; it is not what keeps the key safe.
    *
    * The bunker signer publishes a separate `nostrApi` object for the same
    * reason; this mirrors it. Do not assign the instance to window.nostr, and

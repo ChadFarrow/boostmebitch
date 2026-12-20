@@ -11,7 +11,24 @@ ticker, ephemeral) and **33369** (running totals, addressable). All three
 reference content with NIP-73 `i`/`k` tags, so one `#i` filter finds every event
 for a feed, an episode or a track regardless of which kind produced it.
 
-**This app emits `3369` and `33369`.** The ephemeral ticker `23369` is
+**PARKED since 2026-12-06** (Chad: *"I don't think that's something we need to
+work on now"*; *"just remove it from the UI and stuff, but definitely keep the
+code"*; and 2026-12-11, after a desktop signer asked him to sign a kind:3369
+from a background tab of www: *"stop the 3369/33369 events for now"*). **The one
+switch is `STREAM_RECEIPTS_OFFERED` in `lib/storage.ts`**
+(`NEXT_PUBLIC_STREAM_RECEIPTS=1` at build time; set on no deploy). A build
+without it shows no switch and signs and publishes neither kind. It KEEPS a
+stored opt-in (`bmb:stream_receipts`, `bmb:stream_summaries`) and does not read
+it (Chad, 2026-12-12: *"keep the stored choices, remove the clean-up"*; #829 had
+removed them once per page load). The payments do not read these accessors: a
+settle pays, debits and writes its boostagram and `action` exactly as before.
+The park reached `main` only on 2026-12-11 (#888: the same gate, the switch still
+drawn). The code below is unchanged and comes back with that variable;
+`RECEIPTS=1 npm run e2e:accountmenu` and `e2e:walletscreens` test it against such
+a dev server, and `npm run e2e:receiptspaused` drives a streaming settle in both
+builds.
+
+**This app emits `3369` and `33369`** (when not parked). The ephemeral ticker `23369` is
 specified and not implemented; nothing here publishes or reads it.
 `npm run probe:kinds` covers all three, so the relay answer is on hand if it is
 added later.
@@ -40,7 +57,8 @@ predicate, import-free so `check:vpsummary` pins the real thing) and
 `paymentIds`, which is the single source of the identifiers both the boostagram
 and the receipt carry). Opt-ins are `bmb:stream_receipts` and
 `bmb:stream_summaries`, both default **off**; the control is `<StreamReceipts>`
-in `components/streaming-settings.tsx`.
+in `components/streaming-settings.tsx`, shown on the wallet's Streaming screen
+and, since 2026-12-05, in the account menu's "Posting to Nostr" screen.
 
 ## Why a summary is derived and not accumulated
 
@@ -131,8 +149,10 @@ relays store any regular kind, but this app's defaults are not all
 general-purpose — `relay.fountain.fm` is an app's own relay — and a kind
 allowlist or a rate limit is invisible until you write to one.
 
-`npm run probe:kinds` is the measurement. It signs with a key it generates,
-writes each kind to each relay individually, and **reads each back**, which is
+`npm run probe:kinds` is the measurement, **on a relay on this machine only since
+2026-12-19**: it wrote receipts that look real to public relays, and no test may
+do that (docs/testing.md). It signs with a key it generates, writes each kind to
+each relay individually, and **reads each back**, which is
 the half that matters: a relay can answer `OK true` and store nothing, and a
 publisher trusting the OK then believes it has a durable record it does not
 have. That verdict is reported as `accepted-not-stored` and is the dangerous
@@ -145,11 +165,9 @@ relay as broken in a table someone later trusts.
 
 ### Measured results
 
-> Not yet measured. Run `npm run probe:kinds` on a machine with outbound
-> WebSocket access and paste the summary block here. The container this was
-> developed in blocks the relay hosts at its proxy, so the table below is empty
-> on purpose rather than guessed at — a plausible invented row is worse than no
-> row.
+> Not measured on the public relays, and the probe no longer writes there: that
+> needs Chad's yes. The table below is empty on purpose rather than guessed at —
+> a plausible invented row is worse than no row.
 
 | Relay | 3369 | 23369 | 33369 |
 | --- | --- | --- | --- |

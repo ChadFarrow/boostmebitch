@@ -22,6 +22,7 @@ import {
   closeStaleBunkerTransport,
 } from './signer';
 import { clearKey, getKey, putKey } from './local-key-store';
+import { clearBunkerSession, saveBunkerSession } from './bunker-keys';
 import {
   bunkerBusy,
   bunkerRefusal,
@@ -177,11 +178,25 @@ function finalizeBunkerLogin(adapter: BunkerAdapter): NostrIdentity {
   // nostrconnect://). For restore-on-reload we need a bunker:// pointer,
   // so build one from the underlying signer's BunkerPointer if needed.
   const persistUri = bunkerUriForRestore(adapter);
-  storage.bunker.set({ uri: persistUri, clientSk: adapter.clientSkHex });
+  const sessionSaved = saveBunkerSession(persistUri, adapter.clientSkHex, adapter.pubkey);
   activateBunkerSigner(adapter);
-  // A paste sign-in leaves a parked nostrconnect pairing behind; the
-  // nostrconnect path has already cleared its own (`startNostrConnect`).
-  discardPendingNostrConnect();
+  if (adapter.uri.startsWith('nostrconnect://')) {
+    // THE PAIRING IS DROPPED ONLY ONCE THE SESSION'S KEY IS ON DISK. The two
+    // live in different stores since #919: the pairing record is cleared from
+    // localStorage at once, the session key is sealed in IndexedDB later. A
+    // page that dies between them (the ack landed as iOS reloaded it) kept
+    // neither: no session to restore and no pairing to resume, though the
+    // signer had approved. Kept until the write settles, the next load resumes
+    // the pairing and the signer's re-ack signs the user in. Only THIS
+    // pairing's record: a newer one started meanwhile is not ours to drop.
+    const pairedUri = adapter.uri;
+    void sessionSaved.finally(() => {
+      if (storage.ncPending.get()?.uri === pairedUri) discardPendingNostrConnect();
+    });
+  } else {
+    // A paste sign-in leaves a parked nostrconnect pairing behind.
+    discardPendingNostrConnect();
+  }
   return {
     pubkey: adapter.pubkey,
     npub: nip19.npubEncode(adapter.pubkey),
@@ -762,7 +777,7 @@ export function clearBunkerSigner({ revoke = false }: { revoke?: boolean } = {})
   // be the very reload a nostrconnect pairing has to survive.
   if (revoke) { revokeBunkerSession(); discardPendingNostrConnect(); }
   else deactivateBunkerSigner();
-  storage.bunker.clear();
+  clearBunkerSession();
   // THE HEALTH FLAG GOES WITH THE SESSION IT DESCRIBES. It is module state, and
   // `<AccountMenu>` renders "Signer disconnected" (and the signer's quoted
   // refusal) off it alone, so a flag left up here outlived the sign-out and sat

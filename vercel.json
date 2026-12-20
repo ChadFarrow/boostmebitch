@@ -2,13 +2,16 @@
   "framework": "nextjs",
   "git": {
     "deploymentEnabled": {
-      "playlists": false
+      "**": false,
+      "main": true,
+      "alpha": true,
+      "beta": true
     }
   },
   "crons": [
     {
       "path": "/api/cron/live-feeds",
-      "schedule": "*/15 * * * *"
+      "schedule": "0 */2 * * *"
     }
   ]
 }

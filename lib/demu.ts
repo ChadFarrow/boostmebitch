@@ -17,6 +17,10 @@
 // always get removed" — no exception, also for a feed Homegrown Hits plays
 // (`demuPlatformOf`). Podhome and Epoch Radio are hosting platforms, not a
 // user's own site; Epoch Radio's feeds carry no generator, so its HOST finds them.
+// Epoch has two hosts: epochradio.com, and since about 2026-12 feeds.epochmusic.xyz
+// (epochradio.com/feed/… answers 301 there; Chad, 2026-12-12, saw two of the new
+// address's feeds on /demu: "if music comes through and it doesn't have a
+// generator tag, I guess we look up the URL where it's hosted").
 //
 // **Why the generator and never the host (for Wavlake).** Measured against Podcast Index's
 // 8,671 music feeds: every feed on wavlake.com carries the Wavlake generator,
@@ -87,15 +91,19 @@ export type DemuGenMark = 'tool' | 'platform' | 'check';
  * - **Podhome:** generator "Podhome …" (all 25 of PI's serve.podhome.fm music
  *   feeds say `Podhome (https://www.podhome.fm)`, 2026-12-01), or a feed on
  *   podhome.fm under any generator.
- * - **Epoch Radio:** a feed on epochradio.com. HOST ONLY: its 131 feeds carry no
- *   generator (PI sends `""`), so no name can find them.
+ * - **Epoch Radio:** a feed on epochradio.com or epochmusic.xyz (`isEpochRadioFeed`).
+ *   HOST ONLY: its 131 feeds carry no generator (PI sends `""`), so no name can find
+ *   them. epochmusic.xyz is the same platform at its new address:
+ *   `epochradio.com/feed/abi-muir-anxious-in-a-good-way` answers 301 to
+ *   `feeds.epochmusic.xyz/abi-muir.xml` (2026-12-12), and the feeds there carry no
+ *   generator either (`julie-costello.xml`, `ainsleycostello.xml`, `abi-muir.xml`).
  */
 export function demuPlatformOf(row: DemuRow): DemuPlatform | null {
   const g = (row.generator ?? '').trim();
   if (/wavlake/i.test(g)) return 'Wavlake';
   if (isFountainFeed(row)) return 'Fountain';
   if (/^podhome\b/i.test(g) || onHost(row.url, 'podhome.fm')) return 'Podhome';
-  if (onHost(row.url, 'epochradio.com')) return 'Epoch Radio';
+  if (isEpochRadioFeed(row.url)) return 'Epoch Radio';
   return null;
 }
 
@@ -179,7 +187,7 @@ export interface DemuAlbum {
 
 /** Every app with a badge; `self` is anything else (a house, drawn inline). */
 export type DemuApp =
-  | 'fountain' | 'msp' | 'mspclassic' | 'sovereign' | 'podhome' | 'epoch'
+  | 'wavlake' | 'fountain' | 'msp' | 'mspclassic' | 'sovereign' | 'podhome' | 'epoch'
   | 'sunami' | 'musicindex' | 'demutemplate'
   | 'castopod' | 'powerpress' | 'indiesats' | 'peertube'
   | 'self';
@@ -209,6 +217,8 @@ export const DEMU_LIGHT_BADGE_APPS: readonly DemuApp[] = ['podhome', 'demutempla
  * when an app here has no picture.
  */
 export const DEMU_APPS: Record<DemuApp, { label: string }> = {
+  // Only the New music page shows it: /demu drops every Wavlake feed (`demuPlatformOf`).
+  wavlake: { label: 'Wavlake' },
   fountain: { label: 'Fountain' },
   // Two Music Side Projects, two badges (Chad, 2026-12-07): `msp` is Chad's MSP 2.0,
   // `mspclassic` the original tool of Steven Bell (`isMspClassicGenerator`).
@@ -249,21 +259,42 @@ export function isMspClassicGenerator(generator: string | undefined): boolean {
   return (generator ?? '').trim().toLowerCase() === 'music side project studio';
 }
 
-/** A feed on epochradio.com: the host or a subdomain of it, never a substring. */
+/**
+ * Epoch's feed hosts: its old address and, since about 2026-12, its new one
+ * (`epochradio.com/feed/…` answers 301 to `feeds.epochmusic.xyz/…`).
+ */
+const EPOCH_HOSTS: readonly string[] = ['epochradio.com', 'epochmusic.xyz'];
+
+/** A feed on an Epoch host (`EPOCH_HOSTS`): the host or a subdomain of it, never a substring. */
 export function isEpochRadioFeed(url: string | undefined): boolean {
-  let host = '';
-  try {
-    host = new URL(url ?? '').hostname.toLowerCase();
-  } catch {
-    return false;
-  }
-  return host === 'epochradio.com' || host.endsWith('.epochradio.com');
+  return EPOCH_HOSTS.some((domain) => onHost(url, domain));
 }
 
 /**
- * Which badge a feed gets. A TOOL is matched by its `generator` NAME, never by host:
- * Sovereign Feeds writes feeds that live on the artists' own sites. The one host
- * match is Epoch Radio (Chad, 2026-11-30: "give it a epoch radio badge"): its
+ * The badge of a feed with NO generator, read from the host where a tool keeps the
+ * feeds it makes (Chad, 2026-12-12: "if music comes through and it doesn't have a
+ * generator tag, I guess we look up the URL where it's hosted"). A generator, when
+ * there is one, always wins: this is read only for a blank one. Only a host that
+ * ONE tool owns and that we checked is here. Never a hosting company (JustCast,
+ * Blubrry, FeedBurner, Podcast Index: Chad, 2026-12-01, they show the emu), and
+ * never shared storage.
+ *
+ * - **indiesats.com** — IndieSats makes a feed from a Nostr key and serves it at
+ *   `indiesats.com/api/feed?npub=…`. On 2026-12-12 PI held a blank generator for
+ *   7942467 while the live feed said `<generator>IndieSats</generator>`.
+ *
+ * Epoch is not here: `isEpochRadioFeed` wins over every generator (see `demuAppOf`).
+ */
+const DEMU_HOST_APPS: readonly { domain: string; app: DemuApp }[] = [
+  { domain: 'indiesats.com', app: 'indiesats' },
+];
+
+/**
+ * Which badge a feed gets. A TOOL is matched by its `generator` NAME first:
+ * Sovereign Feeds writes feeds that live on the artists' own sites, so a host
+ * cannot name it. A host names a tool only when the generator is BLANK
+ * (`DEMU_HOST_APPS`, after every name test). The one host match that wins over a
+ * name is Epoch Radio (Chad, 2026-11-30: "give it a epoch radio badge"): its
  * feeds carry a blank `generator`, so no name can find them, and they read as
  * "Self-hosted". The host wins over a named tool. It is a badge only; since
  * 2026-12-01 the roster drops every Epoch Radio and Podhome feed before a badge
@@ -276,6 +307,8 @@ export function isEpochRadioFeed(url: string | undefined): boolean {
 export function demuAppOf(generator: string | undefined, url?: string): DemuApp {
   if (isEpochRadioFeed(url)) return 'epoch';
   const g = (generator ?? '').trim();
+  // The same test as `demuPlatformOf`'s Wavlake branch, so the badge and the rule agree.
+  if (/wavlake/i.test(g)) return 'wavlake';
   if (/^fountain\b/i.test(g)) return 'fountain';
   if (isMspClassicGenerator(g)) return 'mspclassic';
   if (isMspGenerator(g)) return 'msp';
@@ -300,6 +333,10 @@ export function demuAppOf(generator: string | undefined, url?: string): DemuApp 
   if (/^blubrry powerpress\b/i.test(g)) return 'powerpress';
   if (/^indiesats\b/i.test(g)) return 'indiesats';
   if (/^(toraif[oō]su|peertube)(\s|-|$)/i.test(g)) return 'peertube';
+  if (!g) {
+    const byHost = DEMU_HOST_APPS.find((h) => onHost(url, h.domain));
+    if (byHost) return byHost.app;
+  }
   return 'self';
 }
 
@@ -489,6 +526,151 @@ export function demuRosterRows(
     if (!held || isNewer(a, held)) byGuid.set(key, a);
   }
   return [...byGuid.values(), ...noGuid];
+}
+
+// ─── The New music list (Chad, 2026-12-08) ───────────────────────────────────
+//
+// "Since BMB has a DeMu button I want to have a page to show all new music also",
+// "sorted new to old like the DeMu". Final rule: every host (Wavlake and Fountain
+// too), only feeds with a value block, AI music stays, and only spam goes — the
+// spam list is DeMu's (`DEMU_HIDE_LIST`, `DEMU_HIDE_AUTHORS` and the red X's of
+// /admin; Chad: "Use the same spam list from the DeMu tab"). lib/pi.ts builds it
+// (`getNewMusicRoster`) from the same Podcast Index answers as the DeMu roster.
+
+/** The value rule, as one switch (bob, 2026-12-08): `false` lists every music feed that is not spam. */
+export const NEW_MUSIC_NEEDS_VALUE = true;
+/** At most this many albums in one answer: all ~8,700 music feeds would be ~3.6 MB of JSON. */
+export const NEW_MUSIC_MAX = 1000;
+/**
+ * The value questions go only to this many of the newest candidates, so one refresh
+ * asks a bounded number of Podcast Index calls. Room above `NEW_MUSIC_MAX` for the
+ * feeds that turn out to have no value block, or to be spam.
+ */
+export const NEW_MUSIC_WINDOW = 1500;
+
+/**
+ * The New music rows from `/podcasts/bymedium?medium=music`: like `demuRosterRows`
+ * but with NO platform rule — every host stays. A dead feed and a closed host go,
+ * and one row per guid (the newer). A row with no `generator` field stays too: the
+ * DeMu rule fails closed on it, this list has no rule to fail.
+ *
+ * The badge: a named app keeps its logo; the yellow emu (`self`) stays only on a
+ * feed the DeMu rule keeps (`isDemuFeed`), so on this page too the emu means DeMu.
+ * Any other feed has no badge.
+ */
+export function newMusicRows(
+  rows: readonly PiMusicRow[],
+  closedService: (url: string) => string | null,
+): DemuAlbum[] {
+  const byGuid = new Map<string, DemuAlbum>();
+  const noGuid: DemuAlbum[] = [];
+  for (const row of rows) {
+    if (row.dead === 1 || closedService(row.url ?? '') !== null) continue;
+    const named = demuAppOf(row.generator, row.url);
+    const app = named !== 'self' || isDemuFeed(row, closedService) ? named : undefined;
+    const a: DemuAlbum = {
+      id: row.id,
+      podcastGuid: row.podcastGuid || undefined,
+      title: row.title ?? '',
+      author: row.author || undefined,
+      image: row.image || row.artwork || undefined,
+      artwork: row.artwork && row.artwork !== row.image ? row.artwork : undefined,
+      url: row.url || undefined,
+      medium: 'music',
+      newestItemPubdate:
+        typeof row.newestItemPubdate === 'number' && row.newestItemPubdate > 0 ? row.newestItemPubdate : undefined,
+      episodeCount: typeof row.episodeCount === 'number' ? row.episodeCount : undefined,
+      ...(app ? { app } : {}),
+    };
+    if (!a.podcastGuid) {
+      noGuid.push(a);
+      continue;
+    }
+    const key = a.podcastGuid.toLowerCase();
+    const held = byGuid.get(key);
+    if (!held || isNewer(a, held)) byGuid.set(key, a);
+  }
+  return [...byGuid.values(), ...noGuid];
+}
+
+/** The newest `n` albums, newest first, by the DeMu order (`sortDemuAlbums`). */
+export function newMusicWindow(albums: readonly DemuAlbum[], nowSec: number, n: number): DemuAlbum[] {
+  return sortDemuAlbums(albums, nowSec).slice(0, n);
+}
+
+/**
+ * The New music list with the DeMu roster folded in (Chad, 2026-12-16: "Why does DeMu
+ * have newer music than the new tab?"). New's own dates are the newest track's, and
+ * that hid three kinds of album that DeMu shows at the top:
+ *
+ * - a feed Podcast Index has not dated yet (`newestItemPubdate` 0): it sorted last and
+ *   fell out of the window (Heart Fires Burn, 8159102);
+ * - a new album whose tracks carry an older date (Bent Reality, Dec 1, seen Dec 15);
+ * - an old album that got a new track (Strange Love, `newTracks`).
+ *
+ * So an album on both takes DeMu's `seenAt` and `newTracks`, matched by PI id, else by
+ * guid (New keeps one row per guid, DeMu one per set of tracks). An album only on DeMu
+ * JOINS: DeMu's rules (a value block, the same spam list) are New's rules plus the
+ * self-hosted one, so it belongs on New too. Then newest first, at most `max`.
+ * `added` names the albums that joined, for their generator texts (the tag X's).
+ */
+export function newMusicWithDemu(
+  albums: readonly DemuAlbum[],
+  demu: readonly DemuAlbum[],
+  nowSec: number,
+  max: number,
+): { albums: DemuAlbum[]; added: number[] } {
+  if (!demu.length) return { albums: sortDemuAlbums(albums, nowSec).slice(0, max), added: [] };
+  const byId = new Map<number, DemuAlbum>();
+  const byGuid = new Map<string, DemuAlbum>();
+  for (const d of demu) {
+    byId.set(d.id, d);
+    const g = d.podcastGuid?.toLowerCase();
+    if (g && !byGuid.has(g)) byGuid.set(g, d);
+  }
+  const used = new Set<number>();
+  const out = albums.map((a) => {
+    const d = byId.get(a.id) ?? (a.podcastGuid ? byGuid.get(a.podcastGuid.toLowerCase()) : undefined);
+    if (!d) return a;
+    used.add(d.id);
+    if (typeof d.seenAt !== 'number') return a;
+    return { ...a, seenAt: d.seenAt, ...(typeof d.newTracks === 'number' ? { newTracks: d.newTracks } : {}) };
+  });
+  const have = new Set(albums.flatMap((a) => (a.podcastGuid ? [a.podcastGuid.toLowerCase()] : [])));
+  for (const d of demu) {
+    if (used.has(d.id)) continue;
+    const g = d.podcastGuid?.toLowerCase();
+    if (g && have.has(g)) continue;
+    out.push(d);
+  }
+  const kept = sortDemuAlbums(out, nowSec).slice(0, max);
+  const own = new Set(albums.map((a) => a.id));
+  return { albums: kept, added: kept.flatMap((a) => (own.has(a.id) ? [] : [a.id])) };
+}
+
+/**
+ * What one `/api/new-music` request does (`getNewMusicRoster` in `lib/pi.ts`).
+ * `builtAt` is null while this instance holds no list: there is no saved copy,
+ * so every instance is cold after a deploy. A COLD request inside `retryMs` of a
+ * failed rebuild is refused at once (`answered: false`), as a warm one already
+ * was: without that, each load and each "try again" started a full rebuild
+ * against a Podcast Index that was answering 429, and kept the shared key
+ * limited for search and feeds too. A running rebuild is always joined.
+ */
+export type NewMusicStep = 'serve' | 'serve+rebuild' | 'build' | 'refuse';
+export function newMusicStep(o: {
+  now: number;
+  builtAt: number | null;
+  failedAt: number;
+  inFlight: boolean;
+  freshMs: number;
+  retryMs: number;
+}): NewMusicStep {
+  const retryDue = o.now - o.failedAt > o.retryMs;
+  if (o.builtAt !== null) {
+    return o.now - o.builtAt > o.freshMs && !o.inFlight && retryDue ? 'serve+rebuild' : 'serve';
+  }
+  return o.inFlight || retryDue ? 'build' : 'refuse';
 }
 
 /**

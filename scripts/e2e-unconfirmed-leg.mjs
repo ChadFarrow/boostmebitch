@@ -50,8 +50,14 @@ import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { createRelay } from './local-relay.mjs';
 import { fakeBolt11 } from './fake-bolt11.mjs';
+import { existsSync, readFileSync } from 'node:fs';
 
 const APP = process.env.APP_URL ?? 'http://127.0.0.1:3417';
+// The newest "What's new" entry, marked seen, or its dialog (ui-batch) opens
+// over the page and takes the presses. main has none.
+const WHATS_NEW = new URL('../lib/whats-new.ts', import.meta.url);
+const WHATS_NEW_ID = existsSync(WHATS_NEW) ? (/id: '([^']+)'/.exec(readFileSync(WHATS_NEW, 'utf8'))?.[1] ?? '') : '';
+const SEEN = `if (${JSON.stringify(WHATS_NEW_ID)}) localStorage.setItem('bmb:whats_new', ${JSON.stringify(WHATS_NEW_ID)});`;
 const ONLY = (process.env.ONLY ?? '').split(',').map((s) => s.trim()).filter(Boolean);
 const runs = (n) => ONLY.length === 0 || ONLY.includes(String(n));
 
@@ -304,7 +310,7 @@ const lineText = async (name) => String(await js(`${LINE(name)}?.innerText ?? ''
 const untilLine = (name, state, ms) => until(`(${LINE(name)}?.dataset.legState ?? 'gone') === ${JSON.stringify(state)}`, ms);
 
 function sessionScript(nwcUri) {
-  return `localStorage.clear();
+  return `localStorage.clear(); ${SEEN}
     localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify(DEFAULT_RELAYS))});
     localStorage.setItem('bmb:rail_pref', 'nwc');
     localStorage.setItem('bmb:share_nostr', '1');

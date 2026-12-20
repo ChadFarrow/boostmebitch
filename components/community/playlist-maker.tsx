@@ -3,10 +3,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useApp } from '@/lib/store';
-import { storage, type PlaylistDraftCache } from '@/lib/storage';
+import { NEW_DRAFT_PREFIX, storage, type PlaylistDraftCache } from '@/lib/storage';
 import { ModalShell } from '@/components/modal-shell';
 import { RowThumb } from '@/components/chapter-ui';
-import { artCandidates, mapLimit } from '@/lib/util';
+import { artCandidates, mapLimit, randomId } from '@/lib/util';
 import { whyNotPlayable, type SongKnown } from './song-check';
 import { SongPreviewButton } from '@/components/community/song-preview-button';
 import { cleanText } from '@/lib/community/clean-text';
@@ -17,14 +17,16 @@ import {
   type ArtRefusal, type CommunityPlaylistSummary, type DraftProblem, type PlaylistDraft, type PlaylistSong,
 } from '@/lib/community/rules';
 import {
-  NoSignerError, SignFailedError, SignTimeoutError, deleteOwnPlaylist, fetchCommunityPlaylists, fetchPlaylist, publishPlaylist, savePlaylist,
+  NoSignerError, SignFailedError, SignTimeoutError, communityStoreOff, deleteOwnPlaylist, fetchCommunityPlaylists, fetchPlaylist, publishPlaylist, savePlaylist,
   type CommunitySigner,
 } from '@/lib/community/client';
 import { ensureGuestKey, guestSigner, loadGuestKey, type GuestKeyInfo } from '@/lib/community/guest-key';
 import { useGuestKey } from '@/lib/community/use-guest-key';
-import { isNewDraftSlot, moveGuestNewDrafts, withLabels, type DraftSong } from '@/lib/community/local-drafts';
+import { isNewDraftSlot, moveGuestNewDrafts, nostrDraftSlot, withLabels, type DraftSong } from '@/lib/community/local-drafts';
+import { NOSTR_PLAYLISTS_ON } from '@/lib/nostr-playlists-flag';
+import { decodeBase, encodeBase } from '@/lib/nostr/playlist-event';
 import { ArtUploadError, fetchBlossomServers, uploadPlaylistArt, type ArtUploadFailure } from '@/lib/community/blossom';
-import { COMMUNITY_PLAYLISTS_ON, communityFeedUrl } from '@/lib/curated-playlists';
+import { COMMUNITY_PLAYLISTS_ON, communityFeedUrl, communityIdFromFeedUrl } from '@/lib/curated-playlists';
 import { textHoldsSecret } from '@/lib/nostr/npub-input';
 import { PlaylistPublished } from './playlist-published';
 import { AddSongsSheet } from './add-songs-sheet';
@@ -108,6 +110,35 @@ const hasWork = (d: PlaylistDraft) => !!(d.title.trim() || d.description.trim() 
 
 /** The form's owner while signed out. Never an npub, so it cannot match one. */
 const GUEST = ':guest';
+
+/** What PUBLISH and SAVE say where the deploy has no store (`storeOff`). The draft is on disk already. */
+const SAVING_OFF = 'Saving playlists is off on this site for now. Your playlist stays on this device.';
+/** The same, where a signed-in maker can still publish a NEW playlist to Nostr (no store needed). */
+const SAVING_OFF_NOSTR = 'RSS playlists are off on this site for now. PUBLISH sends this playlist to Nostr only.';
+
+/** How long the Nostr copy waits for the signer before it says so (a hung extension never answers). */
+const MIRROR_WAIT_MS = 120_000;
+
+/** The Nostr copy of a playlist hosted as RSS, or its delete (docs/feeds.md, "Nostr-only playlists"). */
+type MirrorState = {
+  op: 'copy' | 'delete';
+  id: string;
+  feedUrl: string;
+  state: 'sending' | 'sent' | 'too-large' | 'removed' | 'failed' | 'none';
+  naddr?: string;
+  why?: string;
+};
+
+/** Words for a Nostr write that failed after the signer was asked. */
+function nostrWhy(e: unknown): string {
+  const name = e instanceof Error ? e.name : '';
+  if (e instanceof NoSignerError || (e instanceof Error && /No Nostr signer/.test(e.message))) return 'No signer is connected.';
+  if (name === 'SignStoppedError' || name === 'TimeoutError') return 'Your signer did not answer.';
+  if (name === 'WrongSignerError') return 'Your signer answered with another account.';
+  if (name === 'NoRelayAcceptedError') return 'No relay took it.';
+  if (e instanceof SignFailedError) return 'Your signer did not sign.';
+  return 'It could not be sent.';
+}
 
 const ICON_BTN = 'inline-flex h-8 w-8 items-center justify-center border border-bone/30 text-bone/80 hover:border-bone/60 hover:text-bone disabled:opacity-30';
 
@@ -197,7 +228,16 @@ export function PlaylistMaker() {
   const [lateAdd, setLateAdd] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [deleted, setDeleted] = useState<'deleted' | 'gone' | null>(null);
+  // 'nostr-gone': a Nostr playlist opened by its link was deleted (it had no feed address).
+  const [deleted, setDeleted] = useState<'deleted' | 'gone' | 'nostr-gone' | null>(null);
+  // Nostr, with the switch on (lib/nostr-playlists-flag.ts). `nostrEdit`: the Nostr-only
+  // playlist on screen (`?naddr=`). `target`: what a NEW playlist of an ACCOUNT publishes
+  // as (Chad, 2026-12-14: new ones do both; a guest key stays RSS only, his D3 answer).
+  const [nostrEdit, setNostrEdit] = useState<{ naddr: string; d: string } | null>(null);
+  const [target, setTarget] = useState<'both' | 'nostr'>('both');
+  const [nostrPublished, setNostrPublished] = useState<{ naddr: string; title: string; tracks: number } | null>(null);
+  const [mirror, setMirror] = useState<MirrorState | null>(null);
+  const [linkCopied, setLinkCopied] = useState<boolean | null>(null);
   const [mounted, setMounted] = useState(false);
   const [gaveUp, setGaveUp] = useState(false);
   const [published, setPublished] = useState<{
@@ -217,6 +257,17 @@ export function PlaylistMaker() {
   // slot on disk covers a sign-in that leaves the page (Amber); this copy covers a
   // write the disk refused, which the slot alone would lose.
   const guestWork = useRef<PlaylistDraftCache | null>(null);
+  // The server said this deploy has no store (alpha until its COMMUNITY_DB_URL is
+  // set): the form works, PUBLISH and SAVE keep the playlist on this device and
+  // say so, and nothing is signed or sent. Asked once, at run time, never from a
+  // build-time value; a failed ask leaves saving on, so the server stays the one
+  // that refuses (`communityStoreOff`).
+  const [storeOff, setStoreOff] = useState(false);
+  useEffect(() => {
+    let live = true;
+    void communityStoreOff().then((off) => { if (live && off) setStoreOff(true); });
+    return () => { live = false; };
+  }, []);
 
   const npub = identity?.npub ?? null;
   const pubkey = identity?.pubkey ?? null;
@@ -257,6 +308,7 @@ export function PlaylistMaker() {
     setSignAs('account'); setGuestSlot(null); setGuestKept(null);
     setFormOwner(null); setTitle(''); setDescription(''); setOwnerName(''); setArtUrl(''); setSongs([]); setLabels({});
     setEditingId(null); setLocalDraft(null); createdAt.current = null; setExpectedUpdatedAt(null); setDirty(false); setUnsaved(false); setRefusals([]);
+    setNostrEdit(null); setTarget('both'); setNostrPublished(null); setMirror(null); setLinkCopied(null);
     setNote(null); setLoadError(null); setDeleted(null); setPublished(null); setConfirmDelete(false);
     setUploadNote(null); setUploading(false); formGen.current += 1;
     setCheckOpen(false); setEditNeedsSignIn(false); setCarryNote(null); setLateAdds(0);
@@ -264,8 +316,18 @@ export function PlaylistMaker() {
     seen.current = [];
     const params = new URLSearchParams(window.location.search);
     const id = params.get('id');
-    const wanted = params.get('draft');
-    const local = !id && isNewDraftSlot(wanted) ? wanted : null;
+    // With the switch off the parameter does not exist: nothing reads kind 30333.
+    const naddrParam = NOSTR_PLAYLISTS_ON && !id ? params.get('naddr') : null;
+    let wanted = params.get('draft');
+    // `?new=1`, what every "make" button links to: a NEW playlist in a slot of its own. The
+    // bare address opens the unsent draft of the default slot, so a person who pressed
+    // "make" got their last one back with no word (Chad, 2026-12-19). The address takes the
+    // slot's name, so a reload, or a sign-in that leaves the page, comes back to this one.
+    if (!id && !naddrParam && !wanted && params.get('new')) {
+      wanted = `${NEW_DRAFT_PREFIX}${randomId()}`;
+      window.history.replaceState(null, '', `/playlists/make?draft=${wanted}`);
+    }
+    const local = !id && !naddrParam && isNewDraftSlot(wanted) ? wanted : null;
     const apply = (c: PlaylistDraftCache) => {
       createdAt.current = c.createdAt ?? null;
       seen.current = c.draft.songs;
@@ -281,6 +343,12 @@ export function PlaylistMaker() {
       setFormOwner(npub ?? GUEST);
       return;
     }
+    if (naddrParam && !npub) {
+      // A Nostr playlist is changed only by the key that signed it.
+      setEditNeedsSignIn(true);
+      setFormOwner(GUEST);
+      return;
+    }
     if (!npub && !id) {
       // Signed out the form works on the `:guest` slot, so a visitor can build the
       // playlist first, and publish with no account (the guest key) or sign in and
@@ -292,7 +360,7 @@ export function PlaylistMaker() {
     }
     let live = true;
     (async () => {
-      if (!id && npub) {
+      if (!id && !naddrParam && npub) {
         moveGuestNewDrafts(npub);
         // The draft made signed out MOVES to this account, as the listen queue's
         // `:guest` copy does: left under `:guest`, the next account to sign in on
@@ -319,6 +387,69 @@ export function PlaylistMaker() {
           if (own) apply(own);
         }
         setFormOwner(npub);
+        return;
+      }
+      // Titles for the rows from a page of the app's own resolver.
+      const takeLabels = (eps: Array<{ guid?: string; title?: string; feedTitle?: string; image?: string; feedImage?: string; enclosureUrl?: string; unresolved?: string }>, l: Labels) => {
+        for (const e of eps) {
+          if (e.guid) {
+            known.current[e.guid] = {
+              ...(e.enclosureUrl ? { enclosureUrl: e.enclosureUrl } : {}),
+              ...(e.unresolved === 'not-found' ? { notFound: true } : {}),
+            };
+          }
+          if (e.guid && e.title && !e.unresolved) {
+            l[e.guid] = { title: e.title, ...(e.feedTitle ? { artist: e.feedTitle } : {}), ...((e.image || e.feedImage) ? { image: e.image || e.feedImage } : {}) };
+          }
+        }
+      };
+      if (naddrParam && npub) {
+        const m = await import('@/lib/nostr/playlists');
+        const ptr = m.decodePlaylistNaddr(naddrParam);
+        if (!live) return;
+        if (!ptr) { setLoadError('That is not a playlist link.'); setFormOwner(owner); return; }
+        if (ptr.pubkey !== pubkey) { setLoadError('Only the person who made this playlist can edit it.'); setFormOwner(owner); return; }
+        const r = await m.fetchNostrPlaylist(naddrParam, { fresh: true });
+        if (!live) return;
+        if (r.state === 'deleted') { setDeleted('nostr-gone'); setFormOwner(owner); return; }
+        if (r.state !== 'found') {
+          setLoadError(r.state === 'unreadable' ? 'The relays did not answer. Reload the page to try again.' : 'We could not find that playlist on the relays.');
+          setFormOwner(owner);
+          return;
+        }
+        if (r.playlist.feed) {
+          // The Nostr copy of an RSS playlist: its source is the stored row
+          // (docs/feeds.md, "Nostr-only playlists"), so it is edited there.
+          const own = communityIdFromFeedUrl(r.playlist.feed);
+          if (own === ptr.d) { window.location.replace(`/playlists/make?id=${encodeURIComponent(own)}`); return; }
+          setLoadError('This playlist is the copy of an RSS feed. Edit it where its feed is made.');
+          setFormOwner(owner);
+          return;
+        }
+        setNostrEdit({ naddr: naddrParam, d: ptr.d });
+        const base = encodeBase(r.event.created_at, r.event.id);
+        const cached = storage.playlistDraft.get(npub, nostrDraftSlot(ptr.d));
+        // A restored draft keeps the version it was made against, as an RSS edit does.
+        if (cached) apply({ ...cached, editingId: null, expectedUpdatedAt: cached.expectedUpdatedAt ?? base });
+        else {
+          // The RAW text the event holds, never the masked text Buddy shows: a SAVE
+          // would publish the asterisks as the title.
+          setTitle(r.playlist.title); setDescription(r.playlist.description); setOwnerName(r.playlist.maker); setArtUrl(r.playlist.image ?? '');
+          setSongs(r.playlist.songs); setExpectedUpdatedAt(base);
+          seen.current = r.playlist.songs;
+        }
+        setFormOwner(owner);
+        const l: Labels = {};
+        try {
+          let offset: number | null = 0;
+          while (offset !== null && live) {
+            const j = await m.loadNostrPlaylistPage({ feedUrl: naddrParam, offset, limit: RESOLVE_PAGE });
+            if (!j.episodes) break;
+            takeLabels(j.episodes as Parameters<typeof takeLabels>[0], l);
+            offset = typeof j.nextOffset === 'number' ? j.nextOffset : null;
+          }
+        } catch { /* rows keep a plain name */ }
+        if (live) { setLabels((held) => ({ ...l, ...held })); setCheckReady(true); }
         return;
       }
       if (!id) return;
@@ -359,17 +490,7 @@ export function PlaylistMaker() {
           const r: Response = await fetch(`/api/playlist?url=${encodeURIComponent(communityFeedUrl(p.id))}&limit=${RESOLVE_PAGE}&offset=${offset}`);
           const j = r.ok ? await r.json() : null;
           if (!j) break;
-          for (const e of (j.episodes ?? []) as Array<{ guid?: string; title?: string; feedTitle?: string; image?: string; feedImage?: string; enclosureUrl?: string; unresolved?: string }>) {
-            if (e.guid) {
-              known.current[e.guid] = {
-                ...(e.enclosureUrl ? { enclosureUrl: e.enclosureUrl } : {}),
-                ...(e.unresolved === 'not-found' ? { notFound: true } : {}),
-              };
-            }
-            if (e.guid && e.title && !e.unresolved) {
-              l[e.guid] = { title: e.title, ...(e.feedTitle ? { artist: e.feedTitle } : {}), ...((e.image || e.feedImage) ? { image: e.image || e.feedImage } : {}) };
-            }
-          }
+          takeLabels(j.episodes ?? [], l);
           offset = typeof j.nextOffset === 'number' ? j.nextOffset : null;
         }
       } catch { /* rows keep a plain name */ }
@@ -381,7 +502,7 @@ export function PlaylistMaker() {
   }, [npub, pubkey, guest]);
 
   // The slot this form writes: the edit's `:<id>`, a `new-<id>` draft, or (undefined) the default one.
-  const draftId = editingId ?? localDraft ?? undefined;
+  const draftId = editingId ?? (nostrEdit ? nostrDraftSlot(nostrEdit.d) : null) ?? localDraft ?? undefined;
 
   // Take in the songs "+ PLAYLIST" added to this slot behind the form (see `seen`).
   // Songs and their labels ONLY: the title and the rest are the form's, and never
@@ -548,7 +669,7 @@ export function PlaylistMaker() {
   // three songs at a time, once per song per load. Only a song found dead is
   // marked: "could not ask" marks nothing.
   useEffect(() => {
-    if (!editingId || !checkReady || !ready) return;
+    if (!(editingId || nostrEdit) || !checkReady || !ready) return;
     const todo = songs.filter((s) => !checked.current.has(s.itemGuid)).slice(0, MAX_EDIT_CHECKS - checked.current.size);
     if (!todo.length) return;
     for (const s of todo) checked.current.add(s.itemGuid);
@@ -557,12 +678,113 @@ export function PlaylistMaker() {
       const why = await whyNotPlayable(s.feedGuid, s.itemGuid, known.current[s.itemGuid] ?? {});
       if (why && gen === formGen.current) setDead((d) => ({ ...d, [s.itemGuid]: true }));
     });
-  }, [editingId, checkReady, ready, songs]);
+  }, [editingId, nostrEdit, checkReady, ready, songs]);
   const deadCount = songs.filter((s) => dead[s.itemGuid]).length;
+
+  // The Nostr copy of a playlist hosted as RSS, after the stored row is saved. Its
+  // own try: a copy that fails never turns a saved playlist into an error. Built
+  // from what the server STORED (masked on Buddy), so the two copies match.
+  const copyToNostr = useCallback(async (id: string, feedUrl: string) => {
+    if (!NOSTR_PLAYLISTS_ON || !identity) return;
+    const gen = formGen.current;
+    setMirror({ op: 'copy', id, feedUrl, state: 'sending' });
+    try {
+      const m = await import('@/lib/nostr/playlists');
+      const stored = await fetchPlaylist(id);
+      if (!stored || stored.ownerPubkey !== identity.pubkey) throw new Error('could not read the stored playlist');
+      const r = await m.mirrorPlaylist(id, stored, feedUrl, identity, AbortSignal.timeout(MIRROR_WAIT_MS));
+      if (gen !== formGen.current) return;
+      setMirror(r.state === 'sent'
+        ? { op: 'copy', id, feedUrl, state: 'sent', naddr: r.naddr }
+        : { op: 'copy', id, feedUrl, state: r.removed ? 'removed' : 'too-large' });
+    } catch (e) {
+      if (gen === formGen.current) setMirror({ op: 'copy', id, feedUrl, state: 'failed', why: nostrWhy(e) });
+    }
+  }, [identity]);
+
+  // An RSS playlist's DELETE also deletes its Nostr copy, when one is on the relays.
+  const dropNostrCopy = useCallback(async (id: string) => {
+    if (!NOSTR_PLAYLISTS_ON || !identity) return;
+    setMirror({ op: 'delete', id, feedUrl: '', state: 'sending' });
+    try {
+      const m = await import('@/lib/nostr/playlists');
+      const wrote = await m.deleteNostrAddress(id, identity, AbortSignal.timeout(MIRROR_WAIT_MS), { onlyIfPresent: true });
+      setMirror({ op: 'delete', id, feedUrl: '', state: wrote ? 'sent' : 'none' });
+    } catch (e) {
+      setMirror({ op: 'delete', id, feedUrl: '', state: 'failed', why: nostrWhy(e) });
+    }
+  }, [identity]);
+
+  // PUBLISH or SAVE of a Nostr-only playlist. Branches BEFORE `submit()`, whose
+  // path is the RSS route's. Only an account reaches it (never the guest key).
+  const submitNostr = useCallback(async () => {
+    const v = validatePlaylistDraft(draft, textHoldsSecret);
+    if (!v.ok || !identity || !NOSTR_PLAYLISTS_ON) return;
+    setBusy(true); setNote(null); setRefusals([]); setLateAdds(0);
+    let m: typeof import('@/lib/nostr/playlists') | null = null;
+    try {
+      m = await import('@/lib/nostr/playlists');
+      // Before the signer is asked: a playlist past one event's size is refused here.
+      if (!m.nostrDraftFits(v.draft)) {
+        setNote(nostrEdit
+          ? 'This playlist is too large for one Nostr event (about 300 songs). Remove some songs, then SAVE.'
+          : 'This playlist is too large for one Nostr event (about 300 songs). Remove some songs, or publish it as an RSS feed and Nostr.');
+        return;
+      }
+      const sentFrom = draftId;
+      let naddr: string;
+      let d: string;
+      let base: { createdAt: number; id: string };
+      if (nostrEdit) {
+        const b = decodeBase(expectedUpdatedAt);
+        if (!b) { setNote('We could not tell which version you edited. Reload the page and try again.'); return; }
+        base = (await m.saveNostrPlaylist(nostrEdit.naddr, v.draft, b, identity, AbortSignal.timeout(MIRROR_WAIT_MS))).base;
+        ({ naddr, d } = nostrEdit);
+      } else {
+        ({ naddr, d, base } = await m.publishNostrPlaylist(v.draft, identity, AbortSignal.timeout(MIRROR_WAIT_MS)));
+      }
+      const baseText = encodeBase(base.createdAt, base.id);
+      // Songs "+ PLAYLIST" added while the signer had it are in neither the event nor,
+      // after the clear, the disk: they become this playlist's unsaved changes.
+      const held = storage.playlistDraft.get(slot, sentFrom);
+      const late = held ? songsAddedElsewhere(v.draft.songs, held.draft.songs, v.draft.songs) : [];
+      storage.playlistDraft.clear(slot, sentFrom);
+      setLocalDraft(null); setDirty(false); setUnsaved(false);
+      setNostrEdit({ naddr, d });
+      setExpectedUpdatedAt(baseText);
+      seen.current = v.draft.songs;
+      if (late.length && held) {
+        const next = [...v.draft.songs, ...late];
+        const keptLabels = { ...held.labels, ...labels };
+        const landed = storage.playlistDraft.set(slot, {
+          draft: { ...draft, songs: next }, editingId: null, expectedUpdatedAt: baseText, labels: keptLabels, createdAt: Date.now(),
+        }, nostrDraftSlot(d));
+        seen.current = next;
+        setSongs(next); setLabels(keptLabels); setUnsaved(!landed);
+        setLateAdds(late.length);
+      }
+      window.history.replaceState(null, '', `/playlists/make?naddr=${naddr}`);
+      setNostrPublished({ naddr, title: v.draft.title, tracks: v.draft.songs.length });
+    } catch (e) {
+      if (!m) setNote('Nothing was saved. This page could not load a part it needs. Reload it and try again.');
+      else if (e instanceof m.PlaylistIsCopyError) setNote('This playlist is the copy of an RSS feed. Edit it where its feed is made.');
+      else if (e instanceof m.PlaylistChangedError) {
+        // The maker's form stays; the base moves to the newer version, named, so a
+        // second SAVE replaces it knowingly (the RSS maker's 409 does the same).
+        setExpectedUpdatedAt(encodeBase(e.newer.createdAt, e.newer.id));
+        setNote(`This playlist was changed somewhere else. That version is "${e.newer.title || 'Untitled playlist'}" with ${e.newer.songs.length} songs. Your edits are kept here. Press SAVE again to replace that version.`);
+      } else if (e instanceof m.PlaylistUnreadableError || e instanceof m.PlaylistTooLargeError) setNote(e.message);
+      else if (e instanceof m.PlaylistGoneError) setNote('This playlist is no longer on the relays. Your edits are kept on this device.');
+      else setNote(`Nothing was saved. ${nostrWhy(e)} Try again.`);
+    } finally {
+      setBusy(false);
+    }
+  }, [draft, labels, identity, slot, nostrEdit, draftId, expectedUpdatedAt]);
 
   const submit = useCallback(async () => {
     const v = validatePlaylistDraft(draft, textHoldsSecret);
     if (!v.ok) return;
+    if (storeOff) { setNote(SAVING_OFF); return; }
     setBusy(true); setNote(null); setRefusals([]); setLateAdds(0);
     try {
       // Who signs: the playlist's owner when editing; a NEW playlist goes out under
@@ -627,6 +849,8 @@ export function PlaylistMaker() {
           setLateAdds(late.length);
         }
         setPublished({ id, feedUrl: body?.feedUrl ?? communityFeedUrl(id), title: cleanText(v.draft.title), tracks: v.draft.songs.length, summary });
+        // An account's playlist also goes to Nostr (Chad, 2026-12-14); a guest key's never.
+        if (NOSTR_PLAYLISTS_ON && as === 'account') void copyToNostr(id, body?.feedUrl ?? communityFeedUrl(id));
         return;
       }
       if (res.status === 400 && Array.isArray(body?.problems)) setRefusals(body.problems);
@@ -642,6 +866,10 @@ export function PlaylistMaker() {
         storage.playlistDraft.clear(slot, editingId ?? undefined);
         setDirty(false); setDeleted('gone');
       } else if (res.status === 401) setNote(as === 'guest' ? 'The check of this browser\'s key was refused. Try again.' : 'Your sign-in was refused. Sign in again.');
+      else if (res.status === 503 && body?.error === 'playlists are not configured') {
+        setStoreOff(true);
+        setNote(NOSTR_PLAYLISTS_ON && identity && !editingId ? SAVING_OFF_NOSTR : SAVING_OFF);
+      }
       else if (res.status === 403 || res.status === 503) setNote(body?.error ? `The server said: ${body.error}.` : 'The server refused this.');
       else if (res.status === 429) setNote('Too many changes. Wait a minute and try again.');
       else setNote('Could not save the playlist. Try again.');
@@ -650,7 +878,7 @@ export function PlaylistMaker() {
     } finally {
       setBusy(false);
     }
-  }, [draft, labels, identity, pubkey, slot, signAs, editingId, localDraft, expectedUpdatedAt, failure, makeGuestKey]);
+  }, [draft, labels, identity, pubkey, slot, signAs, editingId, localDraft, expectedUpdatedAt, failure, makeGuestKey, storeOff, copyToNostr]);
 
   // PUBLISH is never disabled for what is missing: a disabled button answers a
   // press with nothing (Chad, 2026-11-15). A press opens the list of what is
@@ -660,16 +888,32 @@ export function PlaylistMaker() {
     // Signed out with no choice made: ask first. Nothing goes out under a browser key
     // that nobody chose (<StartChoice>).
     if (needsChoice) { setStartFor('publish'); return; }
+    // With no store a new playlist cannot get a feed, so it goes to Nostr only (no choice shown).
+    if (NOSTR_PLAYLISTS_ON && identity && (nostrEdit || (!editingId && (target === 'nostr' || storeOff)))) { void submitNostr(); return; }
     void submit();
   };
 
   async function remove_() {
+    if (nostrEdit && identity) {
+      setConfirmDelete(false); setBusy(true); setNote(null);
+      try {
+        const m = await import('@/lib/nostr/playlists');
+        await m.deleteNostrAddress(nostrEdit.d, identity, AbortSignal.timeout(MIRROR_WAIT_MS));
+        storage.playlistDraft.clear(slot, nostrDraftSlot(nostrEdit.d)); setDirty(false); setDeleted('deleted');
+      } catch (e) {
+        setNote(`The delete was not sent. ${nostrWhy(e)} Try again.`);
+      } finally { setBusy(false); }
+      return;
+    }
     if (!editingId) return;
     setConfirmDelete(false); setBusy(true); setNote(null);
     try {
       const res = await deleteOwnPlaylist(editingId, signAs === 'guest' ? { signer: guestSigner } : undefined);
       // 410: already deleted, which is what was asked for.
-      if (res.ok || res.status === 410) { storage.playlistDraft.clear(slot, editingId); setDirty(false); setDeleted('deleted'); }
+      if (res.ok || res.status === 410) {
+        storage.playlistDraft.clear(slot, editingId); setDirty(false); setDeleted('deleted');
+        if (NOSTR_PLAYLISTS_ON && signAs === 'account') void dropNostrCopy(editingId);
+      }
       else setNote('Could not delete the playlist. Try again.');
     } catch (e) {
       setNote(failure(e));
@@ -682,7 +926,7 @@ export function PlaylistMaker() {
   if (!identity && restoring) {
     return (
       <section>
-        <h1 className="headline text-3xl sm:text-4xl">new playlist</h1>
+        <h1 className="headline text-3xl sm:text-4xl">new music playlist</h1>
         <p className="mt-3 text-sm text-muted" role="status">Signing in…</p>
       </section>
     );
@@ -692,7 +936,7 @@ export function PlaylistMaker() {
   if (!identity && editNeedsSignIn) {
     return (
       <section>
-        <h1 className="headline text-3xl sm:text-4xl">edit playlist</h1>
+        <h1 className="headline text-3xl sm:text-4xl">edit music playlist</h1>
         <p className="mt-3 max-w-xl text-sm leading-relaxed text-bone/80" data-testid="not-yours">
           Only the person who made this playlist can change it. Open it in the browser where you made it, or sign in with the Nostr account that made it.
         </p>
@@ -704,20 +948,69 @@ export function PlaylistMaker() {
   if (!ready) {
     return (
       <section>
-        <h1 className="headline text-3xl sm:text-4xl">new playlist</h1>
+        <h1 className="headline text-3xl sm:text-4xl">new music playlist</h1>
         <p className="mt-3 text-sm text-muted" role="status">Loading…</p>
       </section>
     );
   }
 
+  // One line for the Nostr copy of a playlist hosted as RSS (or its delete).
+  const mirrorLine = mirror && mirror.state !== 'none' ? (
+    <p role="status" className="mb-4 max-w-xl text-xs leading-relaxed text-bone/80" data-testid="nostr-copy" data-state={`${mirror.op}-${mirror.state}`}>
+      {mirror.op === 'delete' ? (
+        mirror.state === 'sending' ? 'Deleting the Nostr copy…'
+          : mirror.state === 'sent' ? 'A delete was sent for the Nostr copy too.'
+          : <>The Nostr copy was not deleted. {mirror.why} <button type="button" className="btn-inline" onClick={() => void dropNostrCopy(mirror.id)}>RETRY</button></>
+      ) : mirror.state === 'sending' ? 'Sending the Nostr copy…'
+        : mirror.state === 'sent' ? <>The Nostr copy is on the relays too. <Link className="btn-inline" href={`/?playlist=${mirror.naddr}`}>Open it</Link></>
+        : mirror.state === 'too-large' ? 'This playlist is too large for one Nostr event, so it is on RSS only.'
+        : mirror.state === 'removed' ? 'This playlist is now too large for one Nostr event, so its Nostr copy was deleted. The RSS feed has every song.'
+        : <>Saved. The Nostr copy was not sent. {mirror.why} <button type="button" className="btn-inline" onClick={() => void copyToNostr(mirror.id, mirror.feedUrl)}>RETRY</button></>}
+    </p>
+  ) : null;
+
   if (deleted) {
     return (
       <section>
-        <h1 className="headline text-3xl sm:text-4xl">playlist deleted</h1>
+        <h1 className="headline text-3xl sm:text-4xl">music playlist deleted</h1>
         <p className="mt-3 text-sm text-bone/80">
-          {deleted === 'gone' ? 'This playlist was deleted.' : 'The playlist is gone.'} Its feed address no longer works.
+          {deleted === 'nostr-gone'
+            ? 'This playlist was deleted on the relays. Its link opens nothing now.'
+            : nostrEdit
+            ? 'A delete was sent to the relays. An app that already loaded this playlist can show it for a while.'
+            : <>{deleted === 'gone' ? 'This playlist was deleted.' : 'The playlist is gone.'} Its feed address no longer works.</>}
         </p>
-        <Link href="/playlists" className="btn-ghost btn-compact mt-4 inline-flex">♫ BROWSE PLAYLISTS</Link>
+        <div className="mt-3">{mirrorLine}</div>
+        <Link href="/playlists" className="btn-ghost btn-compact mt-4 inline-flex">♫ BROWSE MUSIC PLAYLISTS</Link>
+      </section>
+    );
+  }
+
+  if (nostrPublished) {
+    const link = `${window.location.origin}/?playlist=${nostrPublished.naddr}`;
+    return (
+      <section data-testid="nostr-published">
+        {lateAdds > 0 && (
+          <p role="status" className="mb-4 max-w-xl text-sm leading-relaxed text-bone/80" data-testid="late-adds">
+            {lateAdds === 1 ? '1 song' : `${lateAdds} songs`} added while this was being sent {lateAdds === 1 ? 'is' : 'are'} not in it yet.
+            {' '}{lateAdds === 1 ? 'It is' : 'They are'} kept on this device: press EDIT, then SAVE.
+          </p>
+        )}
+        <h1 className="headline text-3xl sm:text-4xl">published on nostr</h1>
+        <p className="mt-3 max-w-xl text-sm leading-relaxed text-bone/80">
+          “{nostrPublished.title}”, {nostrPublished.tracks} songs, signed by {name || 'you'}. It lives on Nostr relays only, with no RSS feed, so podcast apps cannot follow it.
+        </p>
+        <p className="mt-3 max-w-xl break-all font-mono text-xs text-muted" data-testid="nostr-link">{link}</p>
+        <div className="mt-4 flex flex-wrap items-center gap-2">
+          <Link href={`/?playlist=${nostrPublished.naddr}`} className="btn-bolt btn-compact">▶ OPEN</Link>
+          <button type="button" className="btn-ghost btn-compact" onClick={() => {
+            void navigator.clipboard?.writeText(link).then(() => setLinkCopied(true), () => setLinkCopied(false));
+          }}>COPY LINK</button>
+          <button type="button" className="btn-ghost btn-compact" onClick={() => setNostrPublished(null)}>EDIT</button>
+        </div>
+        {linkCopied !== null && (
+          <p role="status" className="mt-2 text-xs text-muted">{linkCopied ? 'Link copied.' : 'This browser did not copy it. Select the link above.'}</p>
+        )}
       </section>
     );
   }
@@ -725,6 +1018,7 @@ export function PlaylistMaker() {
   if (published) {
     return (
       <>
+      {mirrorLine}
       {lateAdd && <p role="status" className="mb-4 max-w-xl text-sm leading-relaxed text-bone/80" data-album-late>{lateAdd}</p>}
       {lateAdds > 0 && (
         <p role="status" className="mb-4 max-w-xl text-sm leading-relaxed text-bone/80" data-testid="late-adds">
@@ -751,9 +1045,10 @@ export function PlaylistMaker() {
   if (loadError) {
     return (
       <section>
-        <h1 className="headline text-3xl sm:text-4xl">edit playlist</h1>
+        <h1 className="headline text-3xl sm:text-4xl">edit music playlist</h1>
         <p role="alert" className="mt-3 text-sm text-bone/80">{loadError}</p>
-        <Link href="/playlists/make" className="btn-ghost btn-compact mt-4 inline-flex">+ MAKE A NEW PLAYLIST</Link>
+        {/* A full load: a `<Link>` to this same page leaves the form, and its error, as it is. */}
+        <button type="button" className="btn-ghost btn-compact mt-4" onClick={() => window.location.assign('/playlists/make?new=1')}>+ MAKE A NEW MUSIC PLAYLIST</button>
       </section>
     );
   }
@@ -765,8 +1060,16 @@ export function PlaylistMaker() {
 
   return (
     <section aria-labelledby="maker-heading">
-      <h1 id="maker-heading" className="headline text-3xl sm:text-4xl">{editingId ? 'edit playlist' : 'new playlist'}</h1>
+      <h1 id="maker-heading" className="headline text-3xl sm:text-4xl">{editingId || nostrEdit ? 'edit music playlist' : 'new music playlist'}</h1>
       {carryNote && <p role="status" className="mt-3 max-w-xl text-xs text-bone/80" data-carry-note>{carryNote}</p>}
+      {/* A Nostr edit needs no store: it says nothing here. */}
+      {storeOff && !nostrEdit && (
+        <p role="status" className="mt-3 max-w-xl text-xs text-bone/80" data-testid="saving-off">
+          {NOSTR_PLAYLISTS_ON && identity && !editingId
+            ? SAVING_OFF_NOSTR
+            : 'Saving playlists is off on this site for now. You can make one here, and it stays on this device.'}
+        </p>
+      )}
 
       <div className="mt-4 h-32 w-32 border border-bone/30 bg-ink/40" aria-hidden data-testid="cover-preview">
         {art ? (
@@ -886,12 +1189,34 @@ export function PlaylistMaker() {
 
       {/* In normal flow, not pinned: a bar pinned to the dock sits under the mini-player. */}
       <div className="mt-6 max-w-xl border-t border-bone/15 py-3">
+        {NOSTR_PLAYLISTS_ON && identity && !editingId && !nostrEdit && !storeOff && (
+          <fieldset className="mb-3" data-testid="publish-as">
+            <legend className="text-[11px] uppercase tracking-widest text-muted">Publish as</legend>
+            {([
+              ['both', 'RSS feed and Nostr', 'Podcast apps follow the feed, and Nostr apps read the same playlist.'],
+              ['nostr', 'Nostr only', 'No feed. The playlist lives on Nostr relays, and podcast apps cannot follow it.'],
+            ] as const).map(([value, label, help]) => (
+              <label key={value} className="mt-2 flex min-h-[24px] cursor-pointer items-start gap-2 text-sm">
+                <input type="radio" name="publish-as" value={value} checked={target === value} onChange={() => setTarget(value)} className="mt-1 h-4 w-4 accent-bolt" />
+                <span>{label}<span className="block text-xs text-muted">{help}</span></span>
+              </label>
+            ))}
+          </fieldset>
+        )}
+        {NOSTR_PLAYLISTS_ON && identity && editingId && signAs === 'account' && (
+          <p className="mb-3 text-xs text-muted" data-testid="nostr-copy-note">
+            SAVE also sends this playlist&apos;s Nostr copy. A change made to that copy in another app is replaced.
+          </p>
+        )}
+        {nostrEdit && (
+          <p className="mb-3 text-xs text-muted" data-testid="nostr-only-note">This playlist is on Nostr only. It has no RSS feed.</p>
+        )}
         <div className="flex flex-wrap items-center gap-2">
           <button type="button" className="btn-bolt btn-compact" disabled={busy} onClick={press}
             {...(blocked ? { 'aria-haspopup': 'dialog' as const } : {})} data-publish>
-            {busy ? '…' : editingId ? 'SAVE' : 'PUBLISH'}
+            {busy ? '…' : editingId || nostrEdit ? 'SAVE' : 'PUBLISH'}
           </button>
-          {editingId && (
+          {(editingId || nostrEdit) && (
             <button type="button" className="btn-ghost btn-compact" disabled={busy} onClick={() => setConfirmDelete(true)}>DELETE</button>
           )}
           {blocked && <span className="text-xs text-muted" data-testid="why-blocked">{blocked}</span>}
@@ -992,7 +1317,11 @@ export function PlaylistMaker() {
         <ModalShell onClose={() => setConfirmDelete(false)} label="Delete this playlist" className="w-full max-w-sm" closeButton>
           <div className="p-5">
             <h2 className="font-display text-xl">Delete this playlist?</h2>
-            <p className="mt-2 text-sm text-bone/80">Its feed address stops working. This cannot be undone.</p>
+            <p className="mt-2 text-sm text-bone/80">
+              {nostrEdit
+                ? 'A delete goes to the relays. Most apps then stop showing it; an app that already has it can keep a copy.'
+                : 'Its feed address stops working. This cannot be undone.'}
+            </p>
             <div className="mt-4 flex gap-2">
               <button type="button" className="btn-ghost btn-compact" onClick={() => setConfirmDelete(false)}>CANCEL</button>
               <button type="button" className="btn-bolt btn-compact" onClick={remove_}>DELETE</button>

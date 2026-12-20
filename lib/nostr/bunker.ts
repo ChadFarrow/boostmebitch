@@ -17,11 +17,14 @@
 // the rest of the app — which already reads `window.nostr.signEvent` /
 // `window.nostr.nip04.encrypt` — doesn't care which backend is active.
 //
-// Persisted state (lib/storage.ts:storage.bunker):
+// Persisted state:
 //   - uri:       the original bunker:// or nostrconnect:// URI
+//                (lib/storage.ts:storage.bunker, localStorage)
 //   - clientSk:  hex-encoded client secret key. Persisting this is what
 //                lets a refresh keep the same logical client identity, so
-//                the bunker doesn't re-auth on every page load.
+//                the bunker doesn't re-auth on every page load. SEALED in
+//                IndexedDB since 2026-12-15 (lib/nostr/bunker-keys.ts), never
+//                in localStorage: with it a thief is this app to the bunker.
 
 import {
   BunkerSigner,
@@ -32,6 +35,7 @@ import {
 import {
   generateSecretKey,
   getPublicKey,
+  nip19,
   type Event,
   type EventTemplate,
   type SimplePool,
@@ -40,6 +44,14 @@ import { normalizeURL } from 'nostr-tools/utils';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js';
 import { newPool } from './pool';
 import { storage } from '../storage';
+import {
+  bunkerKeysReady,
+  clearBunkerSession,
+  clearPendingPairing,
+  pendingClientSk,
+  readBunkerClientSk,
+  savePendingPairing,
+} from './bunker-keys';
 import { BRAND } from '../brand';
 import { CLAVE_RELAY } from './clave';
 import {
@@ -184,8 +196,8 @@ function safeAuthUrl(cb?: (url: string) => void): ((url: string) => void) | unde
 // live delivery 117–217 ms (relay.nsec.app, relay.nostr.net and nostr.oxtr.dev
 // were all down; relay.coinos.io worked, a little slower). It shares no host
 // with DEFAULT_RELAYS or anything else the app opens — the rule below.
-// `npm run e2e:pairing` pairs a stand-in signer over EACH relay here alone,
-// against the real relays, so a dead one fails a run instead of a sign-in.
+// `npm run e2e:pairing` asks EACH relay here for its NIP-11 page, so a dead one
+// fails a run instead of a sign-in, and pairs over a local stand-in of each.
 //
 // THIS SET USED TO CARRY damus, primal AND nos.lol, and removing them is the
 // fix rather than a tidy-up. The reasoning for a wide set was ack redundancy
@@ -1182,7 +1194,8 @@ export interface BunkerAdapter {
    * it is destroyed outright, which would take the shared connections with it.
    */
   pool: SimplePool;
-  /** Stable across calls — fetched once via inner.getPublicKey(). */
+  /** The user's key. A sign-in asks the signer once (inner.getPublicKey()); a
+   *  restore reads it from the session record when the record names it. */
   pubkey: string;
   /** The window.nostr-shaped surface we polyfill. */
   nostrApi: NonNullable<Window['nostr']>;
@@ -1219,11 +1232,13 @@ export function closeBunkerSigner(inner: BunkerSigner): void {
 }
 
 /**
- * Wrap a connected BunkerSigner in the Window['nostr'] shape. Every call goes
- * through trackBunkerCall so timeouts / errors flip the stale flag for the
- * reconnect UI, and four of the six also go through withApprovalWait so a
- * signer that queues the request for its user is asked again rather than
- * reported as having refused.
+ * Wrap a connected BunkerSigner in the Window['nostr'] shape. Every call that
+ * goes to the signer goes through trackBunkerCall so timeouts / errors flip the
+ * stale flag for the reconnect UI, and three of those five also go through
+ * withApprovalWait so a signer that queues the request for its user is asked
+ * again rather than reported as having refused. `getPublicKey` goes to no one:
+ * it answers the key the adapter was built with (below), so it is NOT a
+ * liveness check — use `ping` (`pingBunkerAdapter`) for that.
  *
  * THE TWO DECRYPTS ARE DELIBERATELY LEFT OUT, and this is the inconsistency a
  * future reader will try to tidy away. Both of them already run inside a 10 s
@@ -1246,8 +1261,15 @@ export function closeBunkerSigner(inner: BunkerSigner): void {
  * bare — so the wait is reachable there. Re-issuing an encrypt produces a fresh
  * nonce, which is harmless because only one attempt ever returns and nothing in
  * this app compares ciphertexts.
+ *
+ * `pubkey` is the user's key, already known when the adapter is built: asked
+ * of the signer on a sign-in, read from the session record on a restore. So
+ * `getPublicKey` answers from it and never goes to the wire. On a sign-in that
+ * changes nothing (nostr-tools caches its first answer); on a restore it is
+ * what keeps the one `get_public_key` the restore skipped from being sent on
+ * the first `window.nostr.getPublicKey()` instead.
  */
-function adaptToWindowNostr(signer: BunkerSigner): NonNullable<Window['nostr']> {
+function adaptToWindowNostr(signer: BunkerSigner, pubkey: string): NonNullable<Window['nostr']> {
   /**
    * The liveness probe every call on THIS session hands to `trackBunkerCall`.
    *
@@ -1291,7 +1313,7 @@ function adaptToWindowNostr(signer: BunkerSigner): NonNullable<Window['nostr']> 
     return run();
   };
   return {
-    getPublicKey: () => withApprovalWait(() => signer.getPublicKey(), 'get_public_key', { probe, superseded }),
+    getPublicKey: () => Promise.resolve(pubkey),
     // The params are the ones nostr-tools itself builds for this method —
     // `sendRequest('sign_event', [JSON.stringify(event)])` — so the measurement
     // is of the real payload rather than of a shape that resembles it.
@@ -1439,7 +1461,7 @@ export async function connectBunkerFromUri(
     inner: conn.inner,
     pool: conn.pool,
     pubkey: conn.pubkey,
-    nostrApi: adaptToWindowNostr(conn.inner),
+    nostrApi: adaptToWindowNostr(conn.inner, conn.pubkey),
     uri: cleaned,
     clientSkHex: bytesToHex(sk),
   };
@@ -1468,7 +1490,7 @@ export function clearPendingBunkerAttempts(): void {
   pendingClientSks.clear();
   nostrconnectMemo = null;
   const saved = sweepExpiredNostrConnect();
-  if (saved) storage.ncPending.set({ uri: saved.uri, clientSk: saved.clientSk, ts: saved.ts, parked: true });
+  if (saved) savePendingPairing({ uri: saved.uri, ts: saved.ts, parked: true });
   // Nothing shadows that memo any more. There used to be a Clave handoff record
   // beside it — which URI had already been handed to the app — because the
   // header row launched Clave itself and the modal had to know not to launch it
@@ -1481,7 +1503,7 @@ export function clearPendingBunkerAttempts(): void {
  *  that is now done, or a session the user has ended. */
 export function discardPendingNostrConnect(): void {
   nostrconnectMemo = null;
-  storage.ncPending.clear();
+  clearPendingPairing();
 }
 
 /**
@@ -1595,10 +1617,49 @@ function sweepExpiredNostrConnect(): ReturnType<typeof storage.ncPending.get> {
   const saved = storage.ncPending.get();
   if (!saved) return null;
   if (Date.now() - saved.ts < NC_PENDING_TTL_MS) return saved;
-  storage.ncPending.clear();
+  clearPendingPairing();
   return null;
 }
-if (typeof window !== 'undefined') sweepExpiredNostrConnect();
+// After the sealed key's migration, so an expired pairing's key goes with it.
+if (typeof window !== 'undefined') void bunkerKeysReady().then(() => { sweepExpiredNostrConnect(); });
+
+/** The client pubkey a `nostrconnect://` URI names (its host), lower-case. */
+function nostrConnectClientPk(uri: string): string | null {
+  const m = /^nostrconnect:\/\/([0-9a-f]{64})(?:[/?]|$)/i.exec(uri);
+  return m ? m[1].toLowerCase() : null;
+}
+
+// How long a pairing screen waits for the sealed key of a stored pairing
+// before it gives up on resuming it. The read takes milliseconds. A cold
+// WebKit can take seconds per IndexedDB open, and the preload reads the bunker
+// key and then this one through one queue, each open bounded at 5 s
+// (OPEN_TIMEOUT_MS, local-key-store.ts): 8 s covers one slow open beside a
+// fast one. Past it the store has failed, and a new pairing is the honest
+// fallback. (2.5 s lost the WebKit probe's 3 s-per-open case.)
+const NC_KEY_WAIT_MS = 8_000;
+
+/**
+ * Resolves once a stored pairing's client key is readable, so a screen that
+ * prepares a pairing RESUMES the one the signer may already have approved
+ * instead of minting a new one beside it. Before 2026-12-15 the key sat in the
+ * same localStorage record as the URI and was there synchronously; it is
+ * sealed now (bunker-keys.ts), and its read lands after the page loads. A sheet
+ * opened first — an app reopened after the user approved in Clave — minted a
+ * new pairing, so Clave's approval was for a key the page had already dropped.
+ *
+ * Immediate when there is nothing to resume. Never rejects; time-limited.
+ * Only for a prepare that does not navigate: a tap that launches a signer app
+ * must keep its user activation and does not wait.
+ */
+export function nostrConnectReady(): Promise<void> {
+  if (typeof window === 'undefined' || nostrconnectMemo || !storage.ncPending.get() || pendingClientSk()) {
+    return Promise.resolve();
+  }
+  return new Promise<void>((resolve) => {
+    const t = setTimeout(resolve, NC_KEY_WAIT_MS);
+    void bunkerKeysReady().then(() => { clearTimeout(t); resolve(); });
+  });
+}
 
 function ensureNostrConnectMemo(): { uri: string; clientSk: Uint8Array; secret: string } {
   if (nostrconnectMemo) return nostrconnectMemo;
@@ -1609,11 +1670,24 @@ function ensureNostrConnectMemo(): { uri: string; clientSk: Uint8Array; secret: 
   // recognise an already-approved client and re-ack without a second approval;
   // minting a fresh one here would make that recovery impossible.
   const saved = sweepExpiredNostrConnect();
-  if (saved) {
+  // The key is sealed and was preloaded at module load (bunker-keys.ts). Not
+  // read yet, or unreadable: this pairing cannot be resumed, so a new one is
+  // made (the cost is a second row in the signer's list, never a wrong key).
+  const savedSk = saved ? pendingClientSk() : null;
+  if (saved && savedSk) {
     try {
+      const sk = hexToBytes(savedSk);
+      // THE KEY MUST BE THIS URI'S KEY. The URI is in localStorage and the key
+      // is sealed in IndexedDB: two writes, and only the first is synchronous.
+      // A page that dies before its sealed write lands (an app closed while the
+      // user is in Clave) leaves the NEW pairing's URI beside an OLDER pairing's
+      // key. Resumed as one, the sheet hands Clave that URI and listens on the
+      // other key's pubkey: Clave's approval reaches nobody, on every try, for
+      // the whole TTL. A mismatch is a pairing that cannot be resumed (#919).
+      if (getPublicKey(sk) !== nostrConnectClientPk(saved.uri)) throw new Error('pairing key does not match its URI');
       const restored = {
         uri: saved.uri,
-        clientSk: hexToBytes(saved.clientSk),
+        clientSk: sk,
         // The secret only matters for verifying the ack we already missed; the
         // URI carries the one the signer will echo, so an empty value here is
         // never compared against anything.
@@ -1621,10 +1695,10 @@ function ensureNostrConnectMemo(): { uri: string; clientSk: Uint8Array; secret: 
       };
       nostrconnectMemo = restored;
       // In use again, so no longer parked: a reload from here resumes it.
-      if (saved.parked) storage.ncPending.set({ uri: saved.uri, clientSk: saved.clientSk, ts: saved.ts });
+      if (saved.parked) savePendingPairing({ uri: saved.uri, ts: saved.ts });
       return restored;
     } catch {
-      storage.ncPending.clear();
+      clearPendingPairing();
     }
   }
   const clientSk = generateSecretKey();
@@ -1686,7 +1760,7 @@ function ensureNostrConnectMemo(): { uri: string; clientSk: Uint8Array; secret: 
     image: `${origin}${BRAND.iconDir}/icon-192.png`,
   });
   nostrconnectMemo = { uri, clientSk, secret };
-  storage.ncPending.set({ uri, clientSk: bytesToHex(clientSk), ts: Date.now() });
+  savePendingPairing({ uri, ts: Date.now() }, bytesToHex(clientSk));
   return nostrconnectMemo;
 }
 
@@ -1757,14 +1831,16 @@ export function startNostrConnect(
       try { pool.destroy(); } catch { /* ignore */ }
       throw e;
     }
+    // The memo goes now; the stored pairing stays until the session's key is
+    // sealed (`finalizeBunkerLogin`), so a page that dies in between can
+    // still resume it.
     nostrconnectMemo = null;
-    storage.ncPending.clear();
     succeeded = true;
     return {
       inner: signer,
       pool,
       pubkey,
-      nostrApi: adaptToWindowNostr(signer),
+      nostrApi: adaptToWindowNostr(signer, pubkey),
       uri,
       clientSkHex: bytesToHex(clientSk),
     };
@@ -1811,6 +1887,15 @@ export function startNostrConnect(
 export async function restoreBunkerFromStorage(): Promise<BunkerAdapter | null> {
   const cached = storage.bunker.get();
   if (!cached) return null;
+  // The client key is sealed (bunker-keys.ts). A read that FAILED throws, so
+  // the caller reports `unreachable` and keeps the session and its pointer; a
+  // key PROVEN absent means the pairing can never be used again.
+  const sk = await readBunkerClientSk();
+  if (sk.kind === 'error') throw new Error('The signer session saved on this device could not be read.');
+  if (sk.kind === 'absent') {
+    clearBunkerSession();
+    return null;
+  }
   let pointer: BunkerPointer | null = null;
   try {
     pointer = await parseBunkerInput(cached.uri);
@@ -1820,11 +1905,25 @@ export async function restoreBunkerFromStorage(): Promise<BunkerAdapter | null> 
   if (!pointer) {
     // Likely a nostrconnect:// URI we couldn't restore; clear so the user
     // can reconnect manually.
-    storage.bunker.clear();
+    clearBunkerSession();
     return null;
   }
-  const clientSk = hexToBytes(cached.clientSk);
+  const clientSk = hexToBytes(sk.sk);
   const bp = pointer;
+  // ONE QUESTION, NOT TWO, when the record names the user's key (Chad,
+  // 2026-12-16: "1-step"). Each request is a push Clave must wake for and
+  // answer, and the user's pubkey cannot change under one session: the signer
+  // named it when the session was made, and it was written down then
+  // (`saveBunkerSession`). Nothing compared this answer with the identity on
+  // the page (`bmb:npub`) before, so skipping it removes no check. A record
+  // from before 2026-12-16 has no pubkey: it asks, and the answer is written
+  // back below, so only its first restore costs two.
+  //
+  // ONLY WHEN IT IS THE SIGNED-IN USER'S KEY. The record is a second copy of
+  // the key `bmb:npub` already holds; when the two disagree, neither is trusted
+  // and the signer is asked, as the local-key restore refuses the same
+  // mismatch (`restoreLocalSigner`).
+  const knownPubkey = cached.pubkey && nip19.npubEncode(cached.pubkey) === storage.npub.get() ? cached.pubkey : null;
   // Same ownership and same teardown as `connectBunker`'s attempt above — and
   // this is the one the Reconnect button actually calls.
   async function attempt(timeoutMs: number): Promise<{ inner: BunkerSigner; pubkey: string; pool: SimplePool }> {
@@ -1838,7 +1937,7 @@ export async function restoreBunkerFromStorage(): Promise<BunkerAdapter | null> 
       // been asked for yet into `'unreachable'` — the app then says "no answer
       // from your signer" about a signer that answered.
       await withApprovalWait(() => withTimeout(s.connect(), timeoutMs, 'reconnect'), 'reconnect');
-      const pk = await withApprovalWait(() => s.getPublicKey(), 'get_public_key');
+      const pk = knownPubkey ?? await withApprovalWait(() => s.getPublicKey(), 'get_public_key');
       return { inner: s, pubkey: pk, pool };
     } catch (e) {
       try { await s.close(); } catch { /* ignore */ }
@@ -1854,13 +1953,23 @@ export async function restoreBunkerFromStorage(): Promise<BunkerAdapter | null> 
     await new Promise<void>(r => setTimeout(r, 1_000));
     conn = await attempt(BUNKER_RECONNECT_TIMEOUT_MS);
   }
+  // Write the answer back for the next restore — only into the record it was
+  // asked for, still as it was read: a pairing or a sign-in made during the
+  // restore (up to 90 s) is not this one. And never over a plaintext `clientSk`
+  // a tab on an older build wrote meanwhile: `set` writes `{ uri, pubkey }`
+  // only, so it would drop that newer key before the migration moves it.
+  const now = storage.bunker.get();
+  if (knownPubkey === null && now?.uri === cached.uri && now.pubkey === cached.pubkey
+    && storage.bunker.legacyClientSk() === null) {
+    storage.bunker.set({ uri: cached.uri, pubkey: conn.pubkey });
+  }
   return {
     inner: conn.inner,
     pool: conn.pool,
     pubkey: conn.pubkey,
-    nostrApi: adaptToWindowNostr(conn.inner),
+    nostrApi: adaptToWindowNostr(conn.inner, conn.pubkey),
     uri: cached.uri,
-    clientSkHex: cached.clientSk,
+    clientSkHex: sk.sk,
   };
 }
 

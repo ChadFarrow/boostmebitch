@@ -43,8 +43,18 @@ alter table community_playlists add column if not exists pi_first_notified_at ti
 create index if not exists community_playlists_pi_first_idx
   on community_playlists (pi_first_notified_at) where pi_first_notified_at is not null;
 
+-- Podpings (lib/community/pi-notify.ts, docs/feeds.md "The podping"), on their own switch
+-- (COMMUNITY_PODPING) since 2026-12-16, so they keep their own state: the Podcast Index
+-- notice columns above must not record a podping. Same rules: the throttle and the caps.
+-- podping_at: the last podping (throttle). podping_first_at: the first (the daily caps).
+-- Read only by the podping code. Without them no podping goes (fail closed).
+alter table community_playlists add column if not exists podping_at timestamptz;
+alter table community_playlists add column if not exists podping_first_at timestamptz;
+create index if not exists community_playlists_podping_first_idx
+  on community_playlists (podping_first_at) where podping_first_at is not null;
+
 -- The known-live list (lib/live-feeds.ts, docs/feeds.md "Known live shows").
--- The first 15-minute check run makes these itself (LIVE_FEEDS_SCHEMA, the same
+-- The first check run makes these itself (LIVE_FEEDS_SCHEMA, the same
 -- text); this copy is for a manual run. The page reads no row until they exist.
 -- The maker's Lightning address, the playlist ZAP tile's hint (lib/community/store.ts,
 -- setMakerLn). Not in COLS: without it every feed and SAVE still works.
@@ -75,7 +85,7 @@ create table if not exists live_feeds_runs (
 insert into live_feeds_runs (id, last_run) values (1, 'epoch') on conflict (id) do nothing;
 
 -- Chad's red X's on /admin: the tags and albums hidden from /demu (lib/demu-hides-store.ts,
--- docs/ui.md "Admin page"). The first X makes this itself (DEMU_HIDES_SCHEMA, the same
+-- docs/ui.md "Admin dashboard"). The first X makes this itself (DEMU_HIDES_SCHEMA, the same
 -- text, pinned by check:demuadmin); this copy is for a manual run. Until it exists, /demu
 -- hides nothing beyond the code rules.
 create table if not exists demu_hides (
@@ -86,3 +96,38 @@ create table if not exists demu_hides (
   hidden_at timestamptz not null default now(),
   primary key (kind, key)
 );
+
+-- Listener clips (lib/community/clip-store.ts, docs/feeds.md "Clips"). A clip is a REFERENCE:
+-- the episode's own feed and item guid, the enclosure it was made against, and a start and an
+-- end. No audio is stored. `/clip/<id>` is a permanent public address, so an id is never reused:
+-- a delete sets deleted_at and keeps the row.
+create table if not exists community_clips (
+  id text primary key,
+  owner_pubkey text not null,
+  owner_name text not null default '',
+  feed_guid text not null,
+  item_guid text not null,
+  feed_id bigint,
+  item_id bigint,
+  enclosure_url text not null,
+  duration_sec numeric(10,2),
+  start_sec numeric(10,2) not null,
+  end_sec numeric(10,2) not null,
+  title text not null default '',
+  visibility text not null default 'public',
+  snapshot jsonb not null,
+  created_at timestamptz not null default date_trunc('milliseconds', now()),
+  updated_at timestamptz not null default date_trunc('milliseconds', now()),
+  deleted_at timestamptz,
+  deleted_by text
+);
+-- "Hide my name" (Chad, 2026-12-17): public reads blank the name and the owner key
+-- (publicClip in lib/community/clip-rules.ts); the row keeps both, so only the owner can still
+-- change or delete the clip. Added after the table shipped, so it is an ALTER.
+alter table community_clips add column if not exists hide_name boolean not null default false;
+create index if not exists community_clips_item_idx
+  on community_clips (item_guid, created_at desc) where deleted_at is null and visibility = 'public';
+create index if not exists community_clips_feed_idx
+  on community_clips (feed_guid, created_at desc) where deleted_at is null and visibility = 'public';
+create index if not exists community_clips_owner_idx
+  on community_clips (owner_pubkey, created_at desc) where deleted_at is null;

@@ -29,7 +29,7 @@ type Confirm =
 
 const npubOf = (pubkey: string) => { try { return nip19.npubEncode(pubkey); } catch { return pubkey; } };
 
-/** The three tabs of /admin that this one read fills (components/admin-page.tsx). */
+/** The three sections of /admin that this one read fills (components/admin/admin-shell.tsx). */
 export type AdminPlaylistsView = 'playlists' | 'banned' | 'not-in-pi';
 
 /**
@@ -38,7 +38,7 @@ export type AdminPlaylistsView = 'playlists' | 'banned' | 'not-in-pi';
  * could be an `nsec1…` (docs/security.md).
  *
  * One signed GET fills three tabs (Playlists, Banned, Not in PI); `view` says
- * which one to draw. `<AdminPage>` mounts this only for a signed-in account and
+ * which one to draw. `<AdminShell>` mounts this only for a signed-in account and
  * only where the playlists switch is on, and keeps it mounted across those tabs,
  * so a tab change never reads (or signs) again.
  */
@@ -262,7 +262,7 @@ export function AdminPlaylists({ view }: { view: AdminPlaylistsView }) {
       {confirm?.kind === 'ban' && (
         <ModalShell onClose={() => setConfirm(null)} label="Ban this maker" className="w-full max-w-sm" closeButton>
           <div className="p-5">
-            <h2 className="font-display text-xl break-words">Ban {confirm.who}?</h2>
+            <h2 className="font-display text-xl break-words pr-8">Ban {confirm.who}?</h2>
             <p className="mt-1 text-xs font-mono text-muted break-all">{shortNpub(npubOf(confirm.pubkey))}</p>
             <p className="mt-2 text-sm text-bone/80">Also delete this person&apos;s other playlists?</p>
             <div className="mt-4 flex flex-wrap gap-2">

@@ -227,25 +227,6 @@ function write(mode: 'push' | 'replace', id: string, url: string) {
 }
 
 /**
- * Put `#<hash>` on the CURRENT entry, with no new one: the tab of `/admin`, so a
- * reload opens the same tab and the back button still leaves the page in one
- * step. Same rules as a replace in `write` above: the entry's other fields stay
- * (an open overlay may have marked it), and Next.js's own fields go in only
- * before its patch. `replaceState` fires no `hashchange`.
- */
-export function replaceHash(hash: string) {
-  const cur = window.history.state as Record<string, unknown> | null;
-  const patched = nextHasPatched();
-  const data: Record<string, unknown> = {};
-  if (cur) {
-    for (const [k, v] of Object.entries(cur)) {
-      if (!patched || !NEXT_FIELDS.includes(k)) data[k] = v;
-    }
-  }
-  window.history.replaceState(data, '', `${window.location.pathname}${window.location.search}#${hash}`);
-}
-
-/**
  * Bring the current history entry in line with `view`.
  *
  * - The URL already says this view: write nothing, but keep the record current
@@ -299,6 +280,19 @@ export function viewForEntry(state: unknown, href: string): HomeView | null {
   const rec = id ? records.get(id) : undefined;
   if (rec) return rec.view;
   return hasViewParams(href) ? null : EMPTY_VIEW;
+}
+
+/**
+ * Whether the current history entry carries this page's id: one the app wrote
+ * (a view change, a hand-off's entry, the landing's own stamp). The browser
+ * keeps `history.state` across a reload and a Back or Forward, records or not,
+ * so this still answers after a reload, when `currentEntryView` cannot. The
+ * first load of a pasted or shared link has none (measured 2026-12-09: no
+ * state on that load; the stamp at the first render after a reload and after
+ * a cross-document Back). Read it during a render, before the mirror stamps.
+ */
+export function entryIsStamped(): boolean {
+  return !!idOf(window.history.state);
 }
 
 /** The record for the current entry, if this page made it. */

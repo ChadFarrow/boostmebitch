@@ -11,6 +11,7 @@ import { checkArt, verifySongs } from '@/lib/community/checks';
 import { authenticate, summaryOf, NOT_FOUND, NOT_CONFIGURED, BANNED } from '@/lib/community/http';
 import { notifyPodcastIndexAfter } from '@/lib/community/pi-notify';
 import { requestPlaylistArchiveAfter } from '@/lib/community/archive-notify';
+import { dropCommunityFeedCopies } from '@/lib/community/feed-cdn';
 import { communityStoreConfigured, createPlaylist, isBanned, listPlaylists, setMakerLn } from '@/lib/community/store';
 
 export const runtime = 'nodejs';
@@ -32,7 +33,11 @@ export async function GET(req: Request) {
   if (limited) return limited;
   if (!COMMUNITY_PLAYLISTS_ON) return NOT_FOUND();
   return withErrorHandling(async () => {
-    if (!communityStoreConfigured()) return NextResponse.json({ playlists: [] }, { headers: NO_STORE });
+    // `configured: false` is the server's word that this deploy has NO store (no
+    // `COMMUNITY_DB_URL`: alpha until Chad sets it), so the maker and /playlists
+    // say saving is off instead of showing "0 playlists" or failing a save.
+    // Only this answer carries it; a store that answers carries nothing.
+    if (!communityStoreConfigured()) return NextResponse.json({ playlists: [], configured: false }, { headers: NO_STORE });
     const owner = new URL(req.url).searchParams.get('owner');
     if (owner !== null && !HEX64.test(owner)) {
       return NextResponse.json({ error: 'invalid owner' }, { status: 400 });
@@ -98,6 +103,9 @@ export async function POST(req: Request) {
     // never throws, so a saved playlist never answers 500 (store.ts).
     const makerLn = cleanMakerLn(raw.makerLn, textHoldsSecret);
     if (makerLn !== undefined) await setMakerLn(row.id, makerLn);
+    // The feed origin drops its CDN copy BEFORE anything announces this write
+    // (lib/community/feed-cdn.ts): the readers a ping wakes must get the new feed.
+    await dropCommunityFeedCopies();
     notifyPodcastIndexAfter(row.id, 'publish');
     requestPlaylistArchiveAfter();
     return NextResponse.json({ id: row.id, feedUrl: communityFeedUrl(row.id) }, { status: 201, headers: NO_STORE });

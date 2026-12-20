@@ -12,7 +12,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { useApp, isMusicItem } from '@/lib/store';
-import { isMusicMedium } from '@/lib/util';
+import { favoriteIdsFor, isMusicMedium } from '@/lib/util';
 import { storage, type PlaylistDraftSlot } from '@/lib/storage';
 import { ModalShell } from '@/components/modal-shell';
 import { COMMUNITY_PLAYLISTS_ON } from '@/lib/curated-playlists';
@@ -26,7 +26,6 @@ import {
 } from '@/lib/community/local-drafts';
 import { checkAlbum, whyNotPlayable, type CannotAdd, type SongKnown } from './song-check';
 import { CannotAddList, allRefused } from './cannot-add';
-import { canFavoriteEpisode } from '@/components/fav-heart';
 import type { Episode, Podcast, ValueTimeSplit } from '@/lib/types';
 
 /** The song a "+ PLAYLIST" saves: the TRACK's own feed, never a playlist that lists it. */
@@ -40,22 +39,25 @@ export interface SaveTarget {
 
 /**
  * The target for an episode row or the item in the player, or null when there is
- * no song to save. The feed guid is chosen as `<FavEpisodeHeart>` chooses it: the
- * episode's own `podcastGuid` first, because inside a `musicL` playlist the
- * container is not the track's parent and its guid would save the PLAYLIST.
+ * no song to save. The feed guid is chosen as `<FavEpisodeHeart>` chooses it
+ * (`favoriteIdsFor`): the episode's own `podcastGuid`, and the container's only
+ * when the container is not a list — inside a `musicL` playlist the container
+ * is never the track's parent, and its guid would save the PLAYLIST.
  * Music only (`isMusicItem`, which counts a playlist's tracks): a community
  * playlist is `musicL`, and the server refuses a song that is not music.
  */
 export function targetFromEpisode(episode: Episode, podcast?: Podcast | null): SaveTarget | null {
-  if (!podcast || !canFavoriteEpisode(episode, podcast)) return null;
+  if (!podcast) return null;
+  // The heart's own rule (`favoriteIdsFor`): on a playlist, a track that names
+  // no feed of its own has NO feed guid, never the playlist's.
+  const ids = favoriteIdsFor(episode, podcast);
+  if (!ids) return null;
   if (!isMusicItem({ episode, podcast })) return null;
-  const feedGuid = episode.podcastGuid || podcast.podcastGuid;
-  if (!episode.guid || !feedGuid) return null;
-  const containerIsParent = podcast.podcastGuid === feedGuid;
+  const { feedGuid, containerIsParent } = ids;
   const artist = episode.feedTitle || (containerIsParent ? podcast.title : undefined);
   const image = episode.image || episode.feedImage || (containerIsParent ? podcast.image : undefined);
   return {
-    feedGuid, itemGuid: episode.guid,
+    feedGuid, itemGuid: ids.itemGuid,
     label: { title: episode.title || 'Untitled', ...(artist ? { artist } : {}), ...(image ? { image } : {}) },
     ...(episode.enclosureUrl ? { enclosureUrl: episode.enclosureUrl } : {}),
   };
@@ -203,8 +205,8 @@ export function SaveToPlaylistButton({
         }}
         className={triggerClasses(size)}
         aria-haspopup="dialog"
-        aria-label={`Save ${target.label.title} to a playlist`}
-        title="Save to a playlist"
+        aria-label={`Save ${target.label.title} to a music playlist`}
+        title="Save to a music playlist"
         data-save-to-playlist
       >
         <span aria-hidden className={`inline-block w-[0.9em] text-center ${size === 'sm' ? 'text-base' : 'text-lg'} leading-none`}>+</span>
@@ -504,9 +506,9 @@ export function SaveToPlaylistSheet({ target, onClose, onLate }: {
       onKeyDown={(e) => e.stopPropagation()}
       onPointerDown={(e) => e.stopPropagation()}
     >
-    <ModalShell onClose={onClose} label="Save to playlist" className="w-full max-w-md" closeButton clearsPlayer={false}>
+    <ModalShell onClose={onClose} label="Save to a music playlist" className="w-full max-w-md [--modal-pad:1rem]" closeButton clearsPlayer={false}>
       <div className="px-4 pt-4 pb-5">
-        <h2 className="font-display text-xl">Save to playlist</h2>
+        <h2 className="font-display text-xl">Save to a music playlist</h2>
         {'songs' in target ? (
           // The count keeps its place. It is the ALBUM's, so the songs that go in and the
           // ones listed below as refused add up to it.
@@ -556,7 +558,7 @@ export function SaveToPlaylistSheet({ target, onClose, onLate }: {
             </form>
           ) : (
             <button ref={newBtnRef} type="button" className="btn-mini" onClick={() => setNaming(true)} data-new-playlist>
-              + NEW PLAYLIST
+              + NEW MUSIC PLAYLIST
             </button>
           )}
         </div>
@@ -565,23 +567,23 @@ export function SaveToPlaylistSheet({ target, onClose, onLate }: {
         {local.length ? (
           <ul className="divide-y divide-bone/10">{local.map(renderRow)}</ul>
         ) : (
-          <p className="text-xs text-muted py-2">No unpublished playlists on this device.</p>
+          <p className="text-xs text-muted py-2">No unpublished music playlists on this device.</p>
         )}
 
         {(identity || guest) && (
           <>
             <h3 className="text-[11px] uppercase tracking-widest text-muted mt-5">Published</h3>
             {published === null ? (
-              <p className="text-xs text-muted py-2">Loading your playlists…</p>
+              <p className="text-xs text-muted py-2">Loading your music playlists…</p>
             ) : published === 'failed' ? (
               <p className="text-xs text-muted py-2">
-                Could not load your playlists.{' '}
+                Could not load your music playlists.{' '}
                 <button type="button" className="btn-inline" onClick={() => setReload((n) => n + 1)}>Try again</button>
               </p>
             ) : published.length ? (
               <ul className="divide-y divide-bone/10">{published.map(renderRow)}</ul>
             ) : (
-              <p className="text-xs text-muted py-2">You have not published a playlist yet.</p>
+              <p className="text-xs text-muted py-2">You have not published a music playlist yet.</p>
             )}
           </>
         )}

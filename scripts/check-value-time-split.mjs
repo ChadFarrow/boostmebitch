@@ -5,6 +5,8 @@
  *
  *   splitAtPosition   — which <podcast:valueTimeSplit> window covers this second
  *   splitTrackAndHost — how the amount divides between the track and the show
+ *   trackSharePct     — the track's percent that the splits row and the BOOST
+ *                       sheet's header print, which must match those sats
  *   payableSplit      — who a leg can actually pay once it is that small
  *   mergeEpisodeContents — which rows of the one contents list may carry a heart
  *   streamAction      — 'auto' for a leg paying a song, 'stream' for the show
@@ -54,7 +56,8 @@
 import {
   inMusicHold, mergeEpisodeContents, musicHoldLeadSec, musicHoldSpans, payableLeg, payableSplit,
   redirectLegs, splitAtPosition, splitSats, splitTrackAndHost, streamAction, boostNoteTrack,
-  withFeedMediums, boostSentence, itemFeedGuid, boostAllLines, noteNamesClient,
+  withFeedMediums, boostSentence, itemFeedGuid, boostAllLines, noteNamesClient, splitsShownAt,
+  trackSharePct, itemFavoriteMedium, trackFavoriteMedium,
 } from '../lib/util.ts';
 import { replayVectors } from './replay-vectors.mjs';
 
@@ -1308,6 +1311,200 @@ replayVectors({
   invoke: (which, v) => runMedium(which === 'real' ? realMedium : naiveMedium, v),
   fail: failHold,
 });
+
+// ── trackFavoriteMedium / itemFavoriteMedium — the medium a NEW heart saves ──
+// The bug (Chad, 2026-11-26, roadmap "Favorites with no medium"): a song
+// hearted from a time-split track list saved no medium when the host wrote none
+// on `remoteItem` (none of 3,461 measured markers has one), so it sat under
+// MEDIUM UNKNOWN and SHUFFLE skipped it. The split already carries the remote
+// feed's own medium (`feedMedium`, above). kind:10333 has no undo, so the other
+// half matters as much: a medium that describes ANOTHER feed (a publisher, a
+// playlist) must never be written onto a track.
+console.log('\ntrackFavoriteMedium — the medium a new track heart saves');
+const FAV_ALBUM = '33d1729a-d124-5880-8f99-5ac4df73de73';
+const FAV_ITEM = 'aa047faf-4872-42a7-93cc-4e9b9712a25c';
+const FAV_PUB = '11111111-2222-4333-8444-555555555555';
+const FAV_MEDIUM_VECTORS = [
+  { label: 'a publisher feed is never an item\'s parent', kind: 'item', args: 'publisher', expect: null },
+  { label: 'a list feed is never an item\'s parent', kind: 'item', args: 'musicL', expect: null },
+  { label: 'any case of a list medium', kind: 'item', args: 'PODCASTL', expect: null },
+  { label: 'music stays music', kind: 'item', args: 'music', expect: 'music', alsoNaive: true },
+  { label: 'podcast stays podcast', kind: 'item', args: 'podcast', expect: 'podcast', alsoNaive: true },
+  { label: 'absent stays absent, never a default', kind: 'item', args: undefined, expect: null, alsoNaive: true },
+  { label: 'no host medium: the remote feed\'s own medium is saved', kind: 'track',
+    args: { remoteItem: { feedGuid: FAV_ALBUM, itemGuid: FAV_ITEM }, feedMedium: 'music' }, expect: 'music' },
+  { label: 'the same when resolution confirmed the same feed', kind: 'track',
+    args: { remoteItem: { feedGuid: FAV_ALBUM, itemGuid: FAV_ITEM }, feedMedium: 'music', parentFeedGuid: FAV_ALBUM }, expect: 'music' },
+  { label: 'after a publisher walk the lookup describes the PUBLISHER: nothing is saved', kind: 'track',
+    args: { remoteItem: { feedGuid: FAV_PUB, itemGuid: FAV_ITEM }, feedMedium: 'publisher', parentFeedGuid: FAV_ALBUM }, expect: null, alsoNaive: true },
+  { label: 'after a publisher walk even a non-publisher lookup is the wrong feed\'s', kind: 'track',
+    args: { remoteItem: { feedGuid: FAV_PUB, itemGuid: FAV_ITEM }, feedMedium: 'music', parentFeedGuid: FAV_ALBUM }, expect: null, alsoNaive: true },
+  { label: 'a host that declared publisher on the track is not saved', kind: 'track',
+    args: { remoteItem: { feedGuid: FAV_PUB, itemGuid: FAV_ITEM, medium: 'publisher' }, parentFeedGuid: FAV_ALBUM }, expect: null },
+  { label: 'an unresolvable parent (null) saves nothing', kind: 'track',
+    args: { remoteItem: { feedGuid: FAV_PUB, itemGuid: FAV_ITEM }, feedMedium: 'music', parentFeedGuid: null }, expect: null, alsoNaive: true },
+  // Must still work: the host's declaration wins, exactly as before.
+  { label: 'the host\'s declaration wins over the lookup', kind: 'track',
+    args: { remoteItem: { feedGuid: FAV_ALBUM, itemGuid: FAV_ITEM, medium: 'music' }, feedMedium: 'podcast' }, expect: 'music', alsoNaive: true },
+  { label: 'no host medium and no lookup: unknown', kind: 'track',
+    args: { remoteItem: { feedGuid: FAV_ALBUM, itemGuid: FAV_ITEM } }, expect: null, alsoNaive: true },
+];
+const realFavMedium = {
+  item: (m) => itemFavoriteMedium(m) ?? null,
+  track: (split) => trackFavoriteMedium(split) ?? null,
+};
+// What the hearts did before: copy the value as it came, and read the host's
+// `remoteItem.medium` only.
+const naiveFavMedium = {
+  item: (m) => m || null,
+  track: (split) => split.remoteItem?.medium ?? null,
+};
+const runFavMedium = (impl, v) => {
+  try { return JSON.stringify(impl[v.kind](v.args)); } catch (e) { return `threw ${e.message}`; }
+};
+for (const v of FAV_MEDIUM_VECTORS) check(v.label, JSON.parse(runFavMedium(realFavMedium, v)), v.expect);
+console.log('\ntrackFavoriteMedium — every vector replayed against the old hearts');
+replayVectors({
+  vectors: FAV_MEDIUM_VECTORS,
+  invoke: (which, v) => runFavMedium(which === 'real' ? realFavMedium : naiveFavMedium, v),
+  fail: failHold,
+});
+
+// ── splitsShownAt — the now-playing splits row ──────────────────────────────
+// What the row under BOOST says this second. It must name whoever a boost
+// pressed now pays, so it copies the boost modal's rule (`useActiveSplit` for
+// the song, `splitTrackAndHost` for the shares) — and a row that disagrees with
+// the payment is worse than no row.
+//
+// Wire vectors from The OnlyBoosts Social Hour, Ep. 003 (feedId 8125803,
+// episode 64290191949), the episode Chad sent on 2026-12-07 at 34:41 inside
+// "Under the Ice". RAW is `episode.valueTimeSplits` as `/api/feed` carries it;
+// RES is the same window as `/api/value-splits` resolves it (`image` left out).
+const OB3_CG_RAW = { startTime: 1904, duration: 141, remotePercentage: 99, remoteItem: { feedGuid: 'dfc51831-1d1b-4f06-80e3-2f7051dc4052', itemGuid: 'd8eb75d1-67fa-4179-9496-ad2957e146f2' }, value: null };
+const OB3_UI_RAW = { startTime: 2047, duration: 210, remotePercentage: 99, remoteItem: { feedGuid: 'c75ecbc8-b61c-42f9-a178-5cb4f3419171', itemGuid: 'f0c37e23-ab1a-470c-b0bd-11716d0eeb3e' }, value: null };
+const OB3_CG = { startTime: 1904, duration: 141, remotePercentage: 99, remoteItem: { feedGuid: 'dfc51831-1d1b-4f06-80e3-2f7051dc4052', itemGuid: 'd8eb75d1-67fa-4179-9496-ad2957e146f2' }, value: { type: 'lightning', method: 'lnaddress', recipients: [{ name: 'Strange Love', type: 'lnaddress', address: 'strangeloveofmusic@fountain.fm', split: 100, fee: false }, { name: 'MSP 2.0', type: 'lnaddress', address: 'musicsideproject@getalby.com', split: 1, fee: false }, { name: 'Podcastindex.org', type: 'lnaddress', address: 'podcastindex@getalby.com', split: 1, fee: false }] }, title: 'Country Gin', feedId: 7698614, feedTitle: 'Strange Love', episodeGuid: 'd8eb75d1-67fa-4179-9496-ad2957e146f2', trackDuration: 142, feedMedium: 'music' };
+const OB3_UI = { startTime: 2047, duration: 210, remotePercentage: 99, remoteItem: { feedGuid: 'c75ecbc8-b61c-42f9-a178-5cb4f3419171', itemGuid: 'f0c37e23-ab1a-470c-b0bd-11716d0eeb3e' }, value: { type: 'lightning', method: 'lnaddress', recipients: [{ name: 'Sara Jade', type: 'lnaddress', address: 'sarajademusic@strike.me', split: 98, fee: false }, { name: 'MSP 2.0', type: 'lnaddress', address: 'musicsideproject@getalby.com', split: 1, fee: false }, { name: 'Podcastindex.org', type: 'lnaddress', address: 'podcastindex@getalby.com', split: 1, fee: false }] }, title: 'Under the Ice', feedId: 8136409, feedTitle: 'Under the Ice (Single)', episodeGuid: 'f0c37e23-ab1a-470c-b0bd-11716d0eeb3e', trackDuration: 211, feedMedium: 'music' };
+const OB3_RAW = [OB3_CG_RAW, OB3_UI_RAW];
+const OB3_RES = [OB3_CG, OB3_UI];
+const OB3 = (over) => ({ windows: OB3_RAW, resolved: OB3_RES, hostHasRecipients: true, askable: true, ...over });
+const ROW_SHOW = { kind: 'show' };
+const UI_AT = (trackPct, hostPct, split = OB3_UI) => ({ kind: 'track', split, trackPct, hostPct });
+const SHOWN_VECTORS = [
+  { label: 'before the first window → the show', alsoNaive: true,
+    args: OB3({ positionSec: 50 }), expect: ROW_SHOW },
+  { label: 'Chad\'s screenshot, 34:41 inside Under the Ice → the song at 99%, the show at 1%', alsoNaive: true,
+    args: OB3({ positionSec: 2081 }), expect: UI_AT(99, 1) },
+  { label: 'the second Country Gin ends (half-open) → the show', alsoNaive: true,
+    args: OB3({ positionSec: 2045 }), expect: ROW_SHOW },
+  { label: 'the first second of Under the Ice → the song', alsoNaive: true,
+    args: OB3({ positionSec: 2047 }), expect: UI_AT(99, 1) },
+  { label: 'after the last window → the show', alsoNaive: true,
+    args: OB3({ positionSec: 2257 }), expect: ROW_SHOW },
+  { label: 'a NaN position → the show', alsoNaive: true,
+    args: OB3({ positionSec: NaN }), expect: ROW_SHOW },
+  // The read's three states. Inside a window, neither "not read yet" nor "could
+  // not read" may list the show as the answer: a boost pressed then pays the
+  // song once the list lands (the modal waits), or asks again on open.
+  { label: 'inside a window, list not read yet → pending, never the show',
+    args: OB3({ resolved: undefined, positionSec: 2081 }), expect: { kind: 'pending' } },
+  { label: 'inside a window, list read failed → unread, never the show',
+    args: OB3({ resolved: null, positionSec: 2081 }), expect: { kind: 'unread' } },
+  // An episode with no `feedId` or no `id` is never asked: `useActiveSplit` goes
+  // idle and the boost pays the show. The read hook answers `null` (the FAILED
+  // state) there, so without `askable` the row promised a re-ask nothing makes.
+  { label: 'inside a window, nothing to ask with (no feedId/id) → unresolved: the show is paid',
+    args: OB3({ resolved: null, askable: false, positionSec: 2081 }), expect: { kind: 'unresolved' } },
+  { label: 'nothing to ask with, but a list in hand → still unresolved (the modal never reads it)',
+    args: OB3({ askable: false, positionSec: 2081 }), expect: { kind: 'unresolved' } },
+  { label: 'nothing to ask with, outside a window → the show', alsoNaive: true,
+    args: OB3({ resolved: null, askable: false, positionSec: 50 }), expect: ROW_SHOW },
+  { label: 'outside a window, list not read yet → the show (nothing to wait for)', alsoNaive: true,
+    args: OB3({ resolved: undefined, positionSec: 50 }), expect: ROW_SHOW },
+  // The song is paid only when the RESOLVED window names someone; the modal
+  // reads that as `'unresolved'` and pays the show.
+  { label: 'a window the resolver could not name (value null) → unresolved: the show is paid',
+    args: OB3({ resolved: [OB3_CG, { ...OB3_UI, value: null }], positionSec: 2081 }), expect: { kind: 'unresolved' } },
+  { label: 'a window whose block lists nobody → unresolved',
+    args: OB3({ resolved: [OB3_CG, { ...OB3_UI, value: { ...OB3_UI.value, recipients: [] } }], positionSec: 2081 }), expect: { kind: 'unresolved' } },
+  { label: 'a read that answered with no windows → unresolved, not the show unexplained',
+    args: OB3({ resolved: [], positionSec: 2081 }), expect: { kind: 'unresolved' } },
+  // The raw windows decide whether a window covers this second — `useActiveSplit`
+  // tests `episode.valueTimeSplits` first, then the resolved list.
+  { label: 'no raw window covers this second → the show, whatever the resolved list says',
+    args: OB3({ windows: [OB3_CG_RAW], positionSec: 2081 }), expect: ROW_SHOW },
+  // `positionSec > 0` is "is this episode playing" (`useActiveSplit`).
+  { label: 'position 0 under a window authored at 0 → the show',
+    args: OB3({ windows: [{ ...OB3_UI_RAW, startTime: 0 }], resolved: [{ ...OB3_UI, startTime: 0 }], positionSec: 0 }), expect: ROW_SHOW },
+  { label: 'a live item → the show (its song comes from the watcher, not a window)',
+    args: OB3({ positionSec: 2081, live: true }), expect: ROW_SHOW },
+  // The shares: `splitTrackAndHost`'s clamp and fold, as percentages.
+  { label: 'no remotePercentage → the song takes the whole boost', alsoNaive: true,
+    args: OB3({ resolved: [OB3_CG, { ...OB3_UI, remotePercentage: undefined }], positionSec: 2081 }),
+    expect: UI_AT(100, 0, { ...OB3_UI, remotePercentage: undefined }) },
+  { label: 'remotePercentage 150 → clamped to 100',
+    args: OB3({ resolved: [OB3_CG, { ...OB3_UI, remotePercentage: 150 }], positionSec: 2081 }),
+    expect: UI_AT(100, 0, { ...OB3_UI, remotePercentage: 150 }) },
+  { label: 'remotePercentage NaN → the whole boost, as splitTrackAndHost reads it',
+    args: OB3({ resolved: [OB3_CG, { ...OB3_UI, remotePercentage: NaN }], positionSec: 2081 }),
+    expect: UI_AT(100, 0, { ...OB3_UI, remotePercentage: NaN }) },
+  { label: 'remotePercentage 0 → the show only',
+    args: OB3({ resolved: [OB3_CG, { ...OB3_UI, remotePercentage: 0 }], positionSec: 2081 }), expect: ROW_SHOW },
+  { label: 'remotePercentage -5 → clamped to 0 → the show only',
+    args: OB3({ resolved: [OB3_CG, { ...OB3_UI, remotePercentage: -5 }], positionSec: 2081 }), expect: ROW_SHOW },
+  { label: 'a show with no recipients → the song takes it all (nobody to take the rest)',
+    args: OB3({ hostHasRecipients: false, positionSec: 2081 }), expect: UI_AT(100, 0) },
+];
+// The surface written the obvious way: the resolved window at this second, its
+// percentage as written, and the show otherwise.
+const naiveShown = (a) => {
+  const split = splitAtPosition(a.resolved ?? [], a.positionSec);
+  if (!split) return ROW_SHOW;
+  const p = split.remotePercentage ?? 100;
+  return { kind: 'track', split, trackPct: p, hostPct: 100 - p };
+};
+console.log('\nsplitsShownAt — the now-playing splits row names who a boost pays this second');
+for (const v of SHOWN_VECTORS) check(v.label, splitsShownAt(v.args), v.expect);
+replayVectors({
+  vectors: SHOWN_VECTORS,
+  invoke: (which, v) => JSON.stringify((which === 'real' ? splitsShownAt : naiveShown)(v.args)),
+  fail: failHold,
+});
+
+// ── trackSharePct — the percent the boost sheet's header and the splits row print ──
+// Both surfaces name the song a boost pays and its share BEFORE the press (the
+// 2026-12-15 report: a live boost sent 909 of 999 sats to the song on air, and
+// the listener thought they had boosted the show). They read one function, and
+// it must agree with `splitTrackAndHost`, which sizes the legs. `remotePercentage`
+// arrives as the feed wrote it, through `Number(...)`: Behind the SchƎmƎs S02E51
+// (feed 150842) writes `remotePercentage="95"` on its 100.294 s window, The
+// OnlyBoosts Social Hour Ep. 003 writes 99, and a value that is not a number
+// parses to NaN.
+const SHARE_VECTORS = [
+  { label: 'BTS S02E51, 95 with show recipients → 95', alsoNaive: true, args: [95, true], expect: 95 },
+  { label: 'OB3, 99 with show recipients → 99', alsoNaive: true, args: [99, true], expect: 99 },
+  { label: 'no remotePercentage → the whole redirect, 100', alsoNaive: true, args: [undefined, true], expect: 100 },
+  { label: '0 → 0: the show keeps it all', alsoNaive: true, args: [0, true], expect: 0 },
+  { label: 'NaN (an unparsable attribute) → 100, never NaN%', args: [NaN, true], expect: 100 },
+  { label: '150 → clamped to 100', args: [150, true], expect: 100 },
+  { label: '-5 → clamped to 0', args: [-5, true], expect: 0 },
+  { label: '95 but the show has no recipients → the track takes it all, 100', args: [95, false], expect: 100 },
+];
+const naiveShare = (p) => p ?? 100;
+console.log('\ntrackSharePct — the share the header and the splits row print');
+for (const v of SHARE_VECTORS) check(v.label, trackSharePct(...v.args), v.expect);
+replayVectors({
+  vectors: SHARE_VECTORS,
+  invoke: (which, v) => String(which === 'real' ? trackSharePct(...v.args) : naiveShare(v.args[0])),
+  fail: failHold,
+});
+// The printed share and the paid sats are one rule: for every vector, the track
+// leg `splitTrackAndHost` sizes is the floor of that share of the amount.
+for (const v of SHARE_VECTORS) {
+  for (const total of [100, 999, 1000]) {
+    const { trackSats } = splitTrackAndHost({ totalSats: total, remotePercentage: v.args[0], hostRecipientCount: v.args[1] ? 3 : 0 });
+    check(`${v.label} — ${total} sats: the leg is the printed share`, trackSats, Math.floor((total * trackSharePct(...v.args)) / 100));
+  }
+}
 
 if (failures) {
   console.error(`\n${failures} check(s) failed`);

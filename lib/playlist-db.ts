@@ -1,6 +1,6 @@
 import { Pool } from 'pg';
 import { dbRowToEpisode, type DbTrackRow } from './playlist-db-map';
-import { fnvHash } from './util';
+import { playlistRowId } from './util';
 import { episodeKey } from './pi-batch';
 import type { Episode } from './types';
 import type { PlaylistItemRef } from './feed-xml';
@@ -150,7 +150,6 @@ export interface PlaylistDbTracks {
  */
 export async function resolvePlaylistTracks(
   refs: PlaylistItemRef[],
-  feedId: number,
 ): Promise<PlaylistDbTracks | null> {
   if (!refs.length) return { tracks: new Map() };
   const p = getPool();
@@ -203,12 +202,12 @@ export async function resolvePlaylistTracks(
     if (!ref) continue;      // pair disagreed — leave it for Podcast Index
     if (tracks.has(key)) continue;
     const ep = dbRowToEpisode(row as unknown as DbTrackRow, {
-      // The SHARED `fnvHash`, so this row and the route's `placeholder` for the
-      // same ref are one track rather than two. Imported directly: only
-      // `playlist-db-map.ts` carries the type-only-imports constraint, because
-      // only that module is loaded under type-stripping by a check script.
-      id: -fnvHash(key),
-      feedId,
+      // The SHARED `playlistRowId`, so this row and the route's `placeholder`
+      // for the same ref are one track rather than two. Imported directly:
+      // only `playlist-db-map.ts` carries the type-only-imports constraint,
+      // because only that module is loaded under type-stripping by a check
+      // script. `key` is `episodeKey(ref)`, the same `${feedGuid}:${itemGuid}`.
+      id: playlistRowId(ref.feedGuid, ref.itemGuid),
       // The heading comes from the CURATOR's `<podcast:txt>` marker, never from
       // this database's own `episodeTitle`. The two normally agree, and when
       // they do not the playlist document is the one the reader is looking at.

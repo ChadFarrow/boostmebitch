@@ -61,7 +61,7 @@ const CONNECT_FAILED = /connection timeout|Connection terminated unexpectedly|EC
  * the /playlists list and the guid lookup all read through this, and each of
  * them otherwise failed on the first request to a new instance.
  */
-async function readQuery<R extends QueryResultRow>(text: string, values?: unknown[]): Promise<QueryResult<R>> {
+export async function readQuery<R extends QueryResultRow>(text: string, values?: unknown[]): Promise<QueryResult<R>> {
   try {
     return await db().query<R>(text, values);
   } catch (e) {
@@ -179,6 +179,22 @@ export async function listPlaylists(o: { limit: number; owner?: string }): Promi
     args,
   );
   return rows.map(toStored);
+}
+
+/** One live playlist as `/feeds/playlists.opml` lists it: its id, title and feed GUID. */
+export interface PlaylistFeedRow { id: string; title: string; podcastGuid: string }
+
+/**
+ * EVERY live playlist, newest first, for the public OPML list (`/feeds/playlists.opml`).
+ * No limit, unlike `listPlaylists` (200): the file says it lists every published
+ * playlist, and a cap would drop the oldest ones from it with no sign. Three narrow
+ * columns, never `songs`, so a long list stays a small read.
+ */
+export async function listPlaylistFeedRows(): Promise<PlaylistFeedRow[]> {
+  const { rows } = await readQuery<{ id: string; title: string; podcast_guid: string }>(
+    'select id, title, podcast_guid from community_playlists where deleted_at is null order by created_at desc, id',
+  );
+  return rows.map((r) => ({ id: r.id, title: r.title, podcastGuid: r.podcast_guid }));
 }
 
 export async function findPlaylistByGuid(podcastGuid: string): Promise<StoredRow | null> {
@@ -361,6 +377,145 @@ export async function claimPiNotice(id: string, prev: Date | null, at: Date): Pr
     [id, prev, at],
   );
   return (rowCount ?? 0) > 0;
+}
+
+// ── Podping state (lib/community/pi-notify.ts) ───────────────────────────────
+// Two columns of their own since the podping got its own switch (2026-12-16):
+// `podping_at` (the throttle) and `podping_first_at` (the daily caps). Not in COLS, for
+// the same reason as the pi_* columns: without them every feed works and no podping goes.
+
+/** What the podping rules read for one live playlist (`podpingAllowed` in rules.ts). */
+export interface PodpingRow {
+  /** The DATABASE's time. A podping is stamped with it, so it compares with `updated_at`. */
+  now: Date;
+  songCount: number;
+  banned: boolean;
+  /** Read back as written (whole milliseconds), so `claimPodping` can compare it. */
+  podpingAt: Date | null;
+  podpingFirstAt: Date | null;
+  ownerFirstToday: number;
+  allFirstToday: number;
+}
+
+/**
+ * The podping columns, made by the first podping that finds them missing
+ * (`ensurePodpingColumns`), so turning the switch on needs no manual database step.
+ * Additive only. scripts/community-schema.sql carries the same text for a manual run,
+ * and `check:community` holds the two equal.
+ */
+export const PODPING_SCHEMA = `
+alter table community_playlists add column if not exists podping_at timestamptz;
+alter table community_playlists add column if not exists podping_first_at timestamptz;
+create index if not exists community_playlists_podping_first_idx
+  on community_playlists (podping_first_at) where podping_first_at is not null;
+`;
+
+/** Any fixed number: two first podpings make the columns once (lib/live-feeds.ts has its own). */
+const PODPING_SCHEMA_LOCK = 762_916_936;
+
+/**
+ * Make the podping columns. `lock_timeout` because an `alter table` that waits for its
+ * lock makes every later feed read wait behind it: past 3 s it gives up, no podping
+ * goes, and the next SAVE tries again.
+ */
+export async function ensurePodpingColumns(): Promise<void> {
+  const client = await db().connect();
+  try {
+    await client.query('begin');
+    await client.query("set local lock_timeout = '3s'");
+    await client.query('select pg_advisory_xact_lock($1)', [PODPING_SCHEMA_LOCK]);
+    await client.query(PODPING_SCHEMA);
+    await client.query('commit');
+  } catch (e) {
+    await client.query('rollback').catch(() => {});
+    throw e;
+  } finally {
+    client.release();
+  }
+}
+
+/** The podping state of one LIVE playlist, or null when it is gone or unknown. */
+export async function readPodpingRow(id: string, now: Date, dayMs: number): Promise<PodpingRow | null> {
+  const { rows } = await readQuery<{
+    db_now: Date; song_count: number; banned: boolean; podping_at: Date | null; podping_first_at: Date | null;
+    owner_first_today: number; all_first_today: number;
+  }>(
+    `select jsonb_array_length(p.songs) as song_count,
+            exists (select 1 from community_bans b where b.pubkey = p.owner_pubkey) as banned,
+            p.podping_at, p.podping_first_at, date_trunc('milliseconds', now()) as db_now,
+            (select count(*) from community_playlists o
+              where o.owner_pubkey = p.owner_pubkey
+                and o.podping_first_at > $2::timestamptz - interval '1 millisecond' * $3::float8)::int as owner_first_today,
+            (select count(*) from community_playlists a
+              where a.podping_first_at > $2::timestamptz - interval '1 millisecond' * $3::float8)::int as all_first_today
+       from community_playlists p
+      where p.id = $1 and p.deleted_at is null`,
+    [id, now, dayMs],
+  );
+  const r = rows[0];
+  if (!r) return null;
+  return {
+    now: r.db_now,
+    songCount: r.song_count,
+    banned: r.banned,
+    podpingAt: r.podping_at,
+    podpingFirstAt: r.podping_first_at,
+    ownerFirstToday: r.owner_first_today,
+    allFirstToday: r.all_first_today,
+  };
+}
+
+/**
+ * Take the podping slot of one playlist, as `claimPiNotice` does for the notice: set
+ * `podping_at` (and the first time, once) only if it still holds `prev`. Two SAVEs at
+ * once read the same `prev`; one gets true, so one podping goes. Never retried.
+ */
+export async function claimPodping(id: string, prev: Date | null, at: Date): Promise<boolean> {
+  const { rowCount } = await db().query(
+    `update community_playlists
+        set podping_at = $3::timestamptz,
+            podping_first_at = coalesce(podping_first_at, $3::timestamptz)
+      where id = $1 and deleted_at is null and podping_at is not distinct from $2::timestamptz`,
+    [id, prev, at],
+  );
+  return (rowCount ?? 0) > 0;
+}
+
+/**
+ * Live playlists with a SAVE newer than their last podping, and that podping older than
+ * `windowMs`: no app was told about the SAVE. Only playlists that had a podping before, so
+ * the daily caps on first ones stay as they are, and none that `podpingAllowed` refuses
+ * every time, or those would fill `limit`. The newest SAVE first, so a feed that never
+ * answers cannot hold the others back for good. Empty when the columns are missing.
+ */
+export async function listOwedPodpings(windowMs: number, minSongs: number, limit: number): Promise<string[]> {
+  try {
+    const { rows } = await readQuery<{ id: string }>(
+      `select p.id from community_playlists p
+        where p.deleted_at is null and p.updated_at > p.podping_at
+          and p.podping_at < now() - interval '1 millisecond' * $1::float8
+          and jsonb_array_length(p.songs) >= $2
+          and not exists (select 1 from community_bans b where b.pubkey = p.owner_pubkey)
+        order by p.updated_at desc limit $3`,
+      [windowMs, minSongs, limit],
+    );
+    return rows.map((r) => r.id);
+  } catch (e) {
+    if (isMissingColumn(e)) return [];
+    throw e;
+  }
+}
+
+/**
+ * Did this playlist ever get a podping? Read for a DELETE's podping, so the row may be
+ * deleted already. Throws when the columns are missing (the caller sends nothing).
+ */
+export async function podpingSentBefore(id: string): Promise<boolean> {
+  const { rows } = await readQuery<{ sent: boolean }>(
+    'select podping_first_at is not null as sent from community_playlists where id = $1',
+    [id],
+  );
+  return rows[0]?.sent === true;
 }
 
 /** Store the Podcast Index feed id a lookup found. */

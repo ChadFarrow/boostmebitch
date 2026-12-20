@@ -25,6 +25,12 @@
 //      QR code): the same, with the URL decoded from the lud06.
 //   3. No request ever reaches `/api/lnurl` (the server fallback): the stub
 //      server answers with CORS, so the browser reads it directly.
+//   4. No wallet picked (the extension is present, but nobody pressed WebLN):
+//      the dialog says "⚡ NO WALLET — CONNECT ONE" and Send stays off. That
+//      button opens the wallet modal, its WebLN row picks the extension, and
+//      Send arms. Nothing is asked for an invoice. The button is at least 24x24
+//      (WCAG 2.5.8) and the page does not overflow at 390 px. E2E_SHOTS=<dir>
+//      also saves the dialog at phone and desktop width, dark and light.
 //
 // NO SATS MOVE AND NOTHING REACHES A PUBLIC RELAY OR LNURL SERVER:
 //   - every relay socket the page opens is redirected to a LOCAL relay, which
@@ -40,7 +46,12 @@ import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { localAppUrl } from './local-target.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, verifyEvent } from 'nostr-tools';
 import { bech32 } from '@scure/base';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 
+// The newest "What's new" entry, marked seen, or its dialog (ui-batch) opens
+// over the page and takes the presses. main has none.
+const WHATS_NEW = new URL('../lib/whats-new.ts', import.meta.url);
+const WHATS_NEW_ID = existsSync(WHATS_NEW) ? (/id: '([^']+)'/.exec(readFileSync(WHATS_NEW, 'utf8'))?.[1] ?? '') : '';
 const APP = localAppUrl('http://127.0.0.1:3000');
 await requireApp(APP, `Nothing is serving ${APP}. Start the dev server (see the top of this file).`);
 
@@ -136,6 +147,7 @@ page.on(async (m) => {
   await js(`window.__bmbResolve(${JSON.stringify(rid)}, ${JSON.stringify({ out, err })})`);
 });
 await send('Page.addScriptToEvaluateOnNewDocument', { source: `
+  try { if (${JSON.stringify(WHATS_NEW_ID)}) localStorage.setItem('bmb:whats_new', ${JSON.stringify(WHATS_NEW_ID)}); } catch {}
   (() => {
     const waiting = new Map(); let n = 0;
     window.__bmbResolve = (rid, r) => { const p = waiting.get(rid); waiting.delete(rid); if (!p) return; r.err ? p.reject(new Error(r.err)) : p.resolve(r.out); };
@@ -145,8 +157,11 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
     });
     window.nostr = { getPublicKey: () => call('getPublicKey'), signEvent: (e) => call('signEvent', e) };
     // The stub wallet. It pays nothing: it records the invoice and hands back a
-    // preimage, so the test ends at the invoice.
+    // preimage, so the test ends at the invoice. It is the PICKED wallet
+    // (\`bmb:webln_picked\`; a present extension is no wallet without a pick,
+    // Chad 2026-12-17), except where section 4 sets 'e2e:unpicked'.
     window.__invoices = [];
+    try { if (localStorage.getItem('e2e:unpicked') !== '1') localStorage.setItem('bmb:webln_picked', 'balance'); } catch {}
     window.webln = {
       enable: async () => {}, getInfo: async () => ({ node: { alias: 'e2e stub' } }), getBalance: async () => ({ balance: 0 }),
       sendPayment: async (pr) => { window.__invoices.push(pr); return { preimage: 'ab'.repeat(32) }; },
@@ -195,6 +210,9 @@ const zapOnce = async (label, author, note, expectLnurl) => {
   t.ok('⚡ zap opens the dialog', (await js(`(() => { ${ZAP_ACTION}.click(); return 1; })()`)) && await waitFor(zapDialog, 8000));
   const sendBtn = `[...(${zapDialog}?.querySelectorAll('button') ?? [])].find((b) => b.textContent.trim() === 'Send 100 sats')`;
   t.ok('the dialog offers Send 100 sats', await waitFor(sendBtn, 8000), await js(`${zapDialog}?.innerText`));
+  // Send is off for 0.7 s after it shows (the tap guard, lib/use-pay-arm.ts):
+  // a press waits for it to arm, as a reader does.
+  t.ok('Send arms', await waitFor(`${sendBtn} && !${sendBtn}.disabled`, 5000));
   await js(`${sendBtn}?.click()`);
   const done = await waitFor(`!${zapDialog} || /zapped/.test(${zapDialog}.innerText) || ${zapDialog}.querySelector('.text-red-400')`, 15000);
   const error = await js(`${zapDialog}?.querySelector('.text-red-400')?.textContent ?? null`);
@@ -218,6 +236,57 @@ await zapOnce('1. an author with a long lud16', lud16Author, lud16Note, LUD16_LN
 await zapOnce('2. an author with only a long lud06 (upper case)', lud06Author, lud06Note, LUD06.toLowerCase());
 console.log('--- 3. the server fallback ---');
 t.equal('no request reached /api/lnurl', proxyHits.length, 0);
+
+console.log('--- 4. no wallet picked: Send stays off, and the dialog leads to the wallet ---');
+{
+  const before = callbacks.length;
+  await js(`localStorage.setItem('e2e:unpicked', '1'); localStorage.removeItem('bmb:webln_picked'); 1`);
+  await send('Page.navigate', { url: `${APP}/npub/${lud16Author.npub}` });
+  t.ok('the boost note shows, with ⚡ zap', await waitFor(ZAP_ACTION, 45000));
+  t.ok('⚡ zap opens the dialog', (await js(`(() => { ${ZAP_ACTION}.click(); return 1; })()`)) && await waitFor(zapDialog, 8000));
+  const sendBtn = `[...(${zapDialog}?.querySelectorAll('button') ?? [])].find((b) => b.textContent.trim() === 'Send 100 sats')`;
+  const noWallet = `[...(${zapDialog}?.querySelectorAll('button') ?? [])].find((b) => /no wallet/i.test(b.textContent))`;
+  t.ok('the dialog says NO WALLET — CONNECT ONE', await waitFor(noWallet, 8000), await js(`${zapDialog}?.innerText`));
+  await wait(1200);
+  t.ok('Send stays off', await js(`!!${sendBtn} && ${sendBtn}.disabled`), await js(`${zapDialog}?.innerText`));
+  const dim = Number(await js(`getComputedStyle(${sendBtn}).opacity`));
+  t.ok('...and looks off (dimmed), not like a live button', dim < 0.6, `opacity ${dim}`);
+  const box = JSON.parse(await js(`(() => { const r = ${noWallet}.getBoundingClientRect(); return JSON.stringify({ w: Math.round(r.width), h: Math.round(r.height) }); })()`));
+  t.ok('the NO WALLET button is at least 24x24 (WCAG 2.5.8)', box.w >= 24 && box.h >= 24, JSON.stringify(box));
+  const fit = JSON.parse(await js(`JSON.stringify({ scroll: document.documentElement.scrollWidth, client: document.documentElement.clientWidth })`));
+  t.ok('the page does not overflow at 390 px', fit.scroll <= fit.client, JSON.stringify(fit));
+  if (process.env.E2E_SHOTS) {
+    const dir = process.env.E2E_SHOTS;
+    mkdirSync(dir, { recursive: true });
+    for (const theme of ['dark', 'light']) {
+      await js(`(() => { if (${JSON.stringify(theme)} === 'light') document.documentElement.setAttribute('data-theme', 'light'); else document.documentElement.removeAttribute('data-theme'); return 1; })()`);
+      for (const [name, width, height, mobile] of [['phone', 390, 844, true], ['desktop', 1280, 800, false]]) {
+        await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: mobile ? 3 : 1, mobile });
+        await wait(500);
+        const { data } = (await send('Page.captureScreenshot', { format: 'png' })).result;
+        writeFileSync(`${dir}/zap-no-wallet-${name}${theme === 'light' ? '-light' : ''}.png`, Buffer.from(data, 'base64'));
+      }
+    }
+    await js(`(() => { document.documentElement.removeAttribute('data-theme'); return 1; })()`);
+    await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+    await wait(300);
+  }
+  await js(`${noWallet}.click()`);
+  const TOP = `[...document.querySelectorAll('[role=dialog]')].at(-1)`;
+  t.ok('the button opens the wallet modal over the dialog', await waitFor(`document.querySelectorAll('[role=dialog]').length === 2`, 8000));
+  t.ok('the wallet modal lists WebLN', await waitFor(`[...(${TOP}?.querySelectorAll('button') ?? [])].some((b) => /webln/i.test(b.textContent))`, 8000));
+  await js(`[...(${TOP}?.querySelectorAll('button') ?? [])].find((b) => /webln/i.test(b.textContent)).click()`);
+  t.ok('the WebLN row connects and closes the wallet modal; the zap dialog stays', await waitFor(`document.querySelectorAll('[role=dialog]').length === 1 && !!(${zapDialog})`, 8000),
+    `dialogs: ${await js(`document.querySelectorAll('[role=dialog]').length`)}`);
+  t.equal('the row stored the pick', await js(`localStorage.getItem('bmb:webln_picked')`), 'balance');
+  t.ok('the NO WALLET button is gone', !(await js(`!!${noWallet}`)));
+  t.ok('Send arms', await waitFor(`${sendBtn} && !${sendBtn}.disabled`, 5000));
+  // .btn-bolt has `transition`: the opacity fades back over 150 ms.
+  t.ok('...in full colour again', await waitFor(`getComputedStyle(${sendBtn}).opacity === '1'`, 2000),
+    `opacity ${await js(`getComputedStyle(${sendBtn}).opacity`)}`);
+  t.equal('nothing asked for an invoice', callbacks.length - before, 0);
+  await js(`localStorage.removeItem('e2e:unpicked'); 1`);
+}
 
 console.log(`\n${t.count - t.fails}/${t.count} passed`);
 relay.close();

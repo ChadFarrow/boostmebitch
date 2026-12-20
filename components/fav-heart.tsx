@@ -10,7 +10,9 @@ import type {
 import { BRAND } from '@/lib/brand';
 import { useApp } from '@/lib/store';
 import { favoritesMode, requestFavoritesSync } from '@/lib/nostr';
-import { targetWord } from '@/lib/util';
+import { favoriteIdsFor, isPlaylistMedium, itemFavoriteMedium, targetWord, trackFavoriteMedium } from '@/lib/util';
+import { cachedPodcastByGuid, warmPodcastCache } from '@/lib/podcast-meta';
+import { looksLikeFeedGuid } from '@/lib/nostr/favorites-list';
 import { communityIdFromFeedUrl } from '@/lib/curated-playlists';
 import { setArtistFollow, useArtistFollows } from '@/lib/use-artist-follows';
 import { deviceFeedKey, deviceHeartKey, dropDeviceFavorite, setDeviceFavorite, useDeviceFavorite } from '@/lib/device-favorites';
@@ -31,7 +33,13 @@ import { deviceFeedKey, deviceHeartKey, dropDeviceFavorite, setDeviceFavorite, u
 // glyph over word, 52px, full width of its grid cell — with the heart's own
 // ON colours layered on. The word is always shown at this size; the tile is
 // as wide as its neighbours whatever it says.
-type Size = 'sm' | 'md' | 'tile';
+//
+// 'quiet' is a text control with no box, for a secondary row that must not read
+// as a second row of buttons (the clip page; Chad, 2026-12-17: "add some features
+// to the clip pages but also keep them simple"). Small type, muted until ON, the
+// word kept at every width (two bare ♡ would not say which is which), and a
+// 44px touch height on a phone (24 on a pointer screen) from min-h, not padding.
+type Size = 'sm' | 'md' | 'tile' | 'quiet';
 
 // `flex-shrink-0` is in the BASE string on purpose — a fixed-size control should
 // not squash. The mobile fix is making it SMALL (the 'sm' chip drops its word
@@ -44,6 +52,11 @@ function heartClasses(isFav: boolean, size: Size) {
   if (size === 'tile') {
     return `tile ${isFav ? 'border-nostr text-nostr hover:border-nostr hover:bg-nostr/10' : 'hover:border-nostr/70 hover:text-nostr'}`;
   }
+  if (size === 'quiet') {
+    return `inline-flex items-center gap-1 px-1 font-mono uppercase tracking-wider text-xs leading-none min-h-11 sm:min-h-6 flex-shrink-0 transition active:translate-y-px ${
+      isFav ? 'text-nostr' : 'text-muted hover:text-nostr'
+    }`;
+  }
   return `inline-flex items-center justify-center font-mono uppercase tracking-wider border transition active:translate-y-px flex-shrink-0 ${
     size === 'md'
       ? 'gap-1.5 px-2.5 py-2 text-sm sm:gap-2 sm:px-4'
@@ -53,6 +66,18 @@ function heartClasses(isFav: boolean, size: Size) {
       ? 'border-nostr text-nostr hover:bg-nostr/10'
       : 'border-bone/40 text-bone/70 hover:border-nostr/70 hover:text-nostr'
   }`;
+}
+
+/**
+ * What a feed heart's name says it saves: "Favorite album" on an album row, not
+ * "Favorite podcast" (UI review, 2026-12-08). `targetWord`'s word, with SHOW
+ * read as "podcast", the word these hearts always used for a show.
+ */
+function heartLabel(podcast: Pick<Podcast, 'medium'>): string {
+  // `targetWord` reads the medium alone, so a stored favorite (no full Podcast
+  // yet) gets the same word as the feed it names.
+  const w = targetWord('feed', podcast as Podcast);
+  return w === 'SHOW' ? 'podcast' : w.toLowerCase();
 }
 
 function HeartButton({
@@ -107,7 +132,7 @@ function HeartButton({
           fixed macOS and let the shift straight back in somewhere else. */}
       <span
         className={`inline-block w-[0.9em] text-center ${
-          size === 'sm' ? 'text-base leading-none' : 'text-lg leading-none'
+          size === 'sm' || size === 'quiet' ? 'text-base leading-none' : 'text-lg leading-none'
         }`}
       >
         {isFav ? '♥' : '♡'}
@@ -268,7 +293,7 @@ function GuidFavHeart({ podcast, size, nameTarget }: { podcast: Podcast; size: S
       size={size}
       synced={!!identity}
       onToggle={toggle}
-      label="podcast"
+      label={heartLabel(podcast)}
       word={nameTarget ? targetWord('feed', podcast) : undefined}
     />
   );
@@ -503,7 +528,7 @@ export function FavFeedRowHeart({
   }
 
   return (
-    <HeartButton isFav={isFav} size={size} synced={!!identity} onToggle={toggle} label="podcast" />
+    <HeartButton isFav={isFav} size={size} synced={!!identity} onToggle={toggle} label={heartLabel(favorite)} />
   );
 }
 
@@ -520,12 +545,40 @@ export function FavFeedRowHeart({
  * heart to find out.
  */
 export function canFavoriteEpisode(episode: Episode, podcast?: Podcast | null): boolean {
-  return !!episode.guid && !!(episode.podcastGuid || podcast?.podcastGuid);
+  return !!favoriteIdsFor(episode, podcast);
 }
 
 export function useEpisodeFavorited(episode: Episode): boolean {
   const itemGuid = episode.guid;
   return useApp((s) => !!itemGuid && !!s.favoriteEpisodes[itemGuid]);
+}
+
+/**
+ * `<FavEpisodeHeart>`'s album prefetch, COALESCED: every heart that mounts in
+ * the same 50 ms adds its album here, and one `warmPodcastCache` call (one
+ * batch request per 100 guids) reads them all. The batch route is limited to
+ * 30 requests a minute per IP and favorites hydration needs it too, so one
+ * request per heart would let a page of note cards spend that budget.
+ * `parentReads` holds every guid queued or in flight, so a remount (or a
+ * second heart for the same album) does not ask twice before the cache has
+ * the answer.
+ */
+const parentReads = new Set<string>();
+let parentQueue: string[] = [];
+let parentTimer: ReturnType<typeof setTimeout> | null = null;
+function prefetchParent(guid: string): void {
+  if (parentReads.has(guid) || cachedPodcastByGuid(guid) !== undefined) return;
+  parentReads.add(guid);
+  parentQueue.push(guid);
+  parentTimer ??= setTimeout(() => {
+    const guids = parentQueue;
+    parentQueue = [];
+    parentTimer = null;
+    // The batch door, not `resolvePodcastByGuid`: a warm-up never trips the
+    // tab-wide PI breaker on a 5xx (`warmPodcastCache` says why), and it
+    // caches the same three-state answer the press reads.
+    void warmPodcastCache(guids).finally(() => { for (const g of guids) parentReads.delete(g); });
+  }, 50);
 }
 
 export function FavEpisodeHeart({
@@ -540,8 +593,9 @@ export function FavEpisodeHeart({
   /** See the note on {@link FavHeart}. */
   nameTarget?: boolean;
 }) {
-  const itemGuid = episode.guid;
-  const feedGuid = episode.podcastGuid || podcast?.podcastGuid;
+  const ids = favoriteIdsFor(episode, podcast);
+  const itemGuid = ids?.itemGuid;
+  const feedGuid = ids?.feedGuid;
   /**
    * **The container feed is not always the item's parent.**
    *
@@ -561,16 +615,45 @@ export function FavEpisodeHeart({
    * It lives here rather than as a prop at the call site because a prop is
    * something a future surface can forget to pass, and the cost of forgetting
    * is silent and unrecoverable.
+   *
+   * **A list feed is never the parent, not even by fallback** (`favoriteIdsFor`,
+   * the rule `downloadParentFeed` and `payableValue` use). Until 2026-12-10 a
+   * track on a playlist that named no feed of its own took the PLAYLIST's guid
+   * here, and with it the playlist's URL, title, cover and `musicl`: a guessed
+   * item published to kind:10333 for good. Such a track now has no heart, and
+   * the favorite's `feedId` is the track's own (the route stamped the
+   * playlist's on 66 of 67 rows), so `/favorites` opens the album.
    */
-  const containerIsParent = !!podcast?.podcastGuid && podcast.podcastGuid === feedGuid;
+  const containerIsParent = !!ids?.containerIsParent;
   const isFav = useEpisodeFavorited(episode);
   const addFavoriteEpisode = useApp((s) => s.addFavoriteEpisode);
   const removeFavoriteEpisode = useApp((s) => s.removeFavoriteEpisode);
   const identity = useApp((s) => s.identity);
 
+  /**
+   * **A track on a PLAYLIST: fetch its album's record before the press.** The
+   * playlist cannot give the track a medium (it is not the parent), and the
+   * row carries none, so a heart pressed here saved no medium: the song sat
+   * under MEDIUM UNKNOWN and SHUFFLE skipped it (Chad, 2026-11-26; display
+   * fixed by `useParentFeeds`). This reads the album's Podcast Index record
+   * into the cache once, so the press below can take its medium SYNCHRONOUSLY.
+   * The press never waits and never patches a saved row afterwards: a late
+   * patch is a second write to kind:10333. A miss (not cached yet, PI does not
+   * hold it, no medium) saves no medium, as before.
+   *
+   * Only on a list container, so a show or album page (the parent itself)
+   * asks for nothing. Hearts that mount together share one `/api/by-guid/batch`
+   * request (`prefetchParent`), then the 7-day cache.
+   */
+  const prefetchGuid = !containerIsParent && !isFav && podcast && isPlaylistMedium(podcast)
+    && feedGuid && looksLikeFeedGuid(feedGuid) ? feedGuid : null;
+  useEffect(() => {
+    if (prefetchGuid) prefetchParent(prefetchGuid);
+  }, [prefetchGuid]);
+
   // Same rule as <FavHeart>: no canonical identifier, no heart. An episode
   // needs both halves — the item guid to name it and the feed guid to find it.
-  if (!canFavoriteEpisode(episode, podcast) || !itemGuid || !feedGuid) return null;
+  if (!ids || !itemGuid || !feedGuid) return null;
 
   function toggle(e: React.MouseEvent) {
     e.stopPropagation();
@@ -581,7 +664,7 @@ export function FavEpisodeHeart({
       const fav: FavoriteEpisode = {
         itemGuid: itemGuid!,
         feedGuid: feedGuid!,
-        feedId: episode.feedId,
+        feedId: ids?.feedId,
         feedUrl: containerIsParent ? podcast?.url : undefined,
         title: episode.title,
         podcastTitle: episode.feedTitle || (containerIsParent ? podcast?.title : undefined),
@@ -589,10 +672,15 @@ export function FavEpisodeHeart({
           || (containerIsParent ? podcast?.image : undefined),
         enclosureUrl: episode.enclosureUrl,
         datePublished: episode.datePublished,
-        // The PARENT FEED's medium — Podcasting 2.0 has no per-item one. Only
-        // readable off `podcast` when that feed really is the parent; see
-        // `containerIsParent` above.
-        medium: containerIsParent ? declaredMedium(podcast) : undefined,
+        // The PARENT FEED's medium — Podcasting 2.0 has no per-item one. Read
+        // off `podcast` only when that feed really is the parent (see
+        // `containerIsParent` above), else off the parent's own Podcast Index
+        // record when it is already cached (the prefetch above). Never fetched
+        // here, and never a list or publisher medium (`itemFavoriteMedium`).
+        medium: itemFavoriteMedium(
+          (containerIsParent ? declaredMedium(podcast) : undefined)
+            ?? declaredMedium(cachedPodcastByGuid(feedGuid!)),
+        ),
         addedAt: Date.now(),
       };
       addFavoriteEpisode(fav);
@@ -657,11 +745,13 @@ export function FavEpisodeHeart({
  * user cannot open in this app or any other, on a list with no undo, so it is
  * the same refusal `<FavEpisodeHeart>` makes for an episode with no parent feed.
  *
- * `medium` is `remoteItem.medium` and nothing else. That is the host's feed
- * declaring what it pointed at, which is a declaration; this app's own guess
- * that a track in a music show must be `music` is not, and a guess published to
- * a list other apps read is one no other app will ever correct. Same rule
- * `declaredMedium` applies above.
+ * `medium` is `remoteItem.medium`, the host's feed declaring what it pointed
+ * at, and when the host wrote none (every marker measured), the remote feed's
+ * OWN `<podcast:medium>` from its Podcast Index record (`feedMedium`), but only
+ * while the favorite names that same feed (`trackFavoriteMedium`, `lib/util.ts`).
+ * Both are declarations. This app's own guess that a track in a music show must
+ * be `music` is not, and a guess published to a list other apps read is one no
+ * other app will ever correct. Same rule `declaredMedium` applies above.
  */
 export function FavTrackHeart({
   split,
@@ -704,7 +794,8 @@ export function FavTrackHeart({
         title: split.title,
         podcastTitle: split.feedTitle,
         image: split.image,
-        medium: split.remoteItem?.medium,
+        // The host's declaration, else the remote feed's own (see above).
+        medium: trackFavoriteMedium(split),
         addedAt: Date.now(),
       };
       addFavoriteEpisode(fav);

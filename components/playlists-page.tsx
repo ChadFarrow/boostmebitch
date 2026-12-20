@@ -2,8 +2,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
+import { detailPathFor } from '@/lib/tabs';
+import { rememberListPlace } from '@/lib/list-place';
 import { PodcastResults } from '@/components/lists';
 import { RowFooter } from '@/components/lists/moved-offer';
+import { PhoneShort } from '@/components/phone-short';
 import { useApp } from '@/lib/store';
 import {
   MUSICL_PUBLISHER_URL,
@@ -21,12 +24,14 @@ import {
 } from '@/lib/curated-playlists';
 import { useGuestKey } from '@/lib/community/use-guest-key';
 import { YourPlaylists } from '@/components/community/your-playlists';
+import { NostrPlaylistRows } from '@/components/community/nostr-playlist-rows';
+import { NOSTR_PLAYLISTS_ON } from '@/lib/nostr-playlists-flag';
 import { BRAND } from '@/lib/brand';
-import { curatedSourceFor, groupCommunityRows, isPlaylistMedium } from '@/lib/util';
+import { curatedSourceFor, feedUrlKey, groupCommunityRows, isPlaylistMedium } from '@/lib/util';
 import type { Podcast } from '@/lib/types';
 
 /** Read by `<HomePage>`'s back control — see `showOrigin` in lib/store.ts. */
-const PLAYLISTS_ORIGIN = { path: '/playlists', label: 'playlists' };
+const PLAYLISTS_ORIGIN = { path: '/playlists', label: 'music playlists' };
 
 /**
  * The collections this page shows, in order.
@@ -40,7 +45,7 @@ const PLAYLISTS_ORIGIN = { path: '/playlists', label: 'playlists' };
  * module's own header records from when one file held two copies of the fetch.
  */
 const SECTIONS: readonly { url: string; heading: string; blurb: string }[] = [
-  // Community first, ChadF's music-show playlists below it (Chad, 2026-11-15).
+  // Community first, the curated music-show playlists below it (Chad, 2026-11-15).
   {
     url: COMMUNITY_COLLECTION_URL,
     heading: COMMUNITY_COLLECTION_TITLE,
@@ -52,8 +57,12 @@ const SECTIONS: readonly { url: string; heading: string; blurb: string }[] = [
   },
   {
     url: MUSICL_PUBLISHER_URL,
-    heading: "ChadF's playlists",
-    blurb: 'Published as a Podcasting 2.0 publisher feed, so this list updates itself.',
+    // Named for what it holds, never for its curator: "ChadF's music playlists"
+    // read as a personal section of the owner's that every visitor sees (Chad,
+    // 2026-12-14). The visitor's OWN playlists are "Your music playlists" at the
+    // top; the credit for this list is in the blurb.
+    heading: 'Curated music playlists',
+    blurb: 'Songs played on Podcasting 2.0 music shows, a playlist per show, plus a few more. Picked by ChadF, and the list updates itself.',
   },
 ];
 
@@ -87,12 +96,14 @@ interface SectionState {
   failed: boolean;
   /** Community only: the store of BMB-made playlists could not be read. */
   storeDown: boolean;
+  /** Community only: this deploy has no store at all (`Collection.storeOff`). */
+  storeOff: boolean;
   /** Community only: how many rows, from the front, came from the store (`Collection.stored`). */
   stored: number;
 }
 
 const INITIAL: SectionState = {
-  playlists: null, listed: 0, noPi: false, loading: true, failed: false, storeDown: false, stored: 0,
+  playlists: null, listed: 0, noPi: false, loading: true, failed: false, storeDown: false, storeOff: false, stored: 0,
 };
 
 /**
@@ -118,6 +129,15 @@ export function PlaylistsPage() {
    * not learn.
    */
   const [counts, setCounts] = useState<Record<string, number>>({});
+  /**
+   * feed URL -> the keys its `<podcast:txt purpose="npub">` names as its maker,
+   * from the same `/api/playlist-counts` answers as `counts`. A curated row that
+   * names the signed-in key is listed under "Your music playlists" too (Chad,
+   * 2026-12-14: the Nate Johnivan playlist, made by a script, is his).
+   */
+  const [makers, setMakers] = useState<Record<string, string[]>>({});
+  /** Count requests still out: "Your music playlists" says "none yet" only after them. */
+  const [countsOut, setCountsOut] = useState(0);
   const selectPodcast = useApp((s) => s.selectPodcast);
   const setShowOrigin = useApp((s) => s.setShowOrigin);
   const identity = useApp((s) => s.identity);
@@ -149,6 +169,7 @@ export function PlaylistsPage() {
       listed: collection.listed,
       noPi: collection.couldNotAskPi,
       storeDown: collection.storeDown === true,
+      storeOff: collection.storeOff === true,
       stored: collection.stored ?? 0,
     });
   }, [patch]);
@@ -211,9 +232,12 @@ export function PlaylistsPage() {
       const fresh = urls.filter((u) => !asked.has(u));
       if (!fresh.length) return;
       for (const u of fresh) asked.add(u);
+      setCountsOut((n) => n + 1);
       void playlistTrackCounts(fresh).then((got) => {
-        if (!aliveRef.current || !Object.keys(got).length) return;
-        setCounts((prev) => ({ ...prev, ...got }));
+        if (!aliveRef.current) return;
+        setCountsOut((n) => n - 1);
+        if (Object.keys(got.counts).length) setCounts((prev) => ({ ...prev, ...got.counts }));
+        if (Object.keys(got.makers).length) setMakers((prev) => ({ ...prev, ...got.makers }));
       });
     });
   }, [countKey]);
@@ -229,8 +253,34 @@ export function PlaylistsPage() {
    * claim and only the first answer below may make it. ONE batch request for all
    * of them (`playlistsNotInPi`), asked again only when the set of stored rows
    * changes. Keyed by id, never by row, so the same playlist listed again under
-   * ChadF's playlists (his publisher feed names some of them) gets the same stamp.
+   * the curated section (ChadF's publisher feed names some of them) gets the same stamp.
    */
+  /**
+   * The curated rows whose feed names the SIGNED-IN key as its maker (`makers`),
+   * once each by `feedUrlKey`. Only the account, never the guest key: a feed
+   * names a person's npub, and a browser key is nobody's. They stay in their own
+   * section too, as the store's rows stay in Community.
+   */
+  const pubkey = identity?.pubkey ?? null;
+  const curatedMine = useMemo(() => {
+    if (!pubkey) return [];
+    const seen = new Set<string>();
+    const out: Podcast[] = [];
+    for (const s of sections) {
+      for (const p of s.playlists ?? []) {
+        const key = feedUrlKey(p.url);
+        if (!p.url || !key || seen.has(key) || communityIdFromFeedUrl(p.url)) continue;
+        // Own keys only: a row URL such as `constructor` must not read Object.prototype.
+        if (!Object.hasOwn(makers, p.url) || !makers[p.url].includes(pubkey)) continue;
+        seen.add(key);
+        out.push(p);
+      }
+    }
+    return out;
+  }, [sections, makers, pubkey]);
+  // Signed in, a curated row of the visitor's may still arrive: a section or a count request is out.
+  const curatedPending = !!pubkey && (sections.some((s) => s.loading) || countsOut > 0);
+
   const communityState = sections[SECTIONS.findIndex((x) => x.url === COMMUNITY_COLLECTION_URL)];
   const [notInPi, setNotInPi] = useState<ReadonlySet<string>>(() => new Set());
   const ownKey = useMemo(
@@ -266,10 +316,13 @@ export function PlaylistsPage() {
     selectPodcast(p);
     // AFTER selectPodcast, never before: that action clears `showOrigin` so an
     // ordinary selection resets it without knowing the field exists. This is
-    // what makes the show page offer "← back to playlists" rather than a
+    // what makes the show page offer "← back to music playlists" rather than a
     // results list the visitor never saw.
     setShowOrigin(PLAYLISTS_ORIGIN);
-    router.push('/');
+    // Under the Music tab (`detailPathFor`, lib/tabs.ts): `/music/view`.
+    // Back returns here at this place (lib/list-place.ts).
+    rememberListPlace();
+    router.push(detailPathFor(PLAYLISTS_ORIGIN.path));
   }
 
   /**
@@ -361,11 +414,19 @@ export function PlaylistsPage() {
           <div className="mt-6" data-playlist-app="here">
             <h3 className="font-display text-base">Made on {BRAND.displayName}</h3>
             <p className="text-xs text-muted">
-              <Link href="/playlists/make" data-make-playlist className={makeLink}>
+              <Link href="/playlists/make?new=1" data-make-playlist className={makeLink}>
                 Make your own on {BRAND.displayName}
               </Link>
             </p>
-            {(state.loading || (!state.failed && !state.storeDown)) && (
+            {/* No store on this deploy (alpha until its database is set): say so,
+                never "0 playlists". The maker still opens, and says the same. */}
+            {!state.loading && state.storeOff && (
+              <p className="text-xs text-muted mt-3 mb-3 px-1" data-testid="store-off">
+                Saving playlists is off on this site for now, so none show here.
+              </p>
+            )}
+
+            {(state.loading || (!state.failed && !state.storeDown && !state.storeOff)) && (
               <div className="text-[11px] uppercase tracking-widest text-muted mt-3 mb-2 px-1">
                 {state.loading ? 'loading playlists…' : `${g.stored.length} ${g.stored.length === 1 ? 'playlist' : 'playlists'}`}
               </div>
@@ -374,7 +435,7 @@ export function PlaylistsPage() {
             {/* The store half is missing: say WHICH half, not "1 more". */}
             {!state.loading && !state.failed && state.storeDown && (
               <p className="text-xs text-muted mt-3 mb-3 px-1 flex flex-wrap items-center gap-3" data-testid="store-down">
-                <span>Playlists made on {BRAND.displayName} couldn&apos;t be loaded just now.</span>
+                <span>Music playlists made on {BRAND.displayName} couldn&apos;t be loaded just now.</span>
                 <button type="button" onClick={() => void load(i)} className="btn-ghost btn-compact">
                   ↻ RETRY
                 </button>
@@ -439,7 +500,7 @@ export function PlaylistsPage() {
             "Made on" heading, which would be a claim about where it was made. */}
         {g.other.length > 0 && (
           <div className="mt-6" data-playlist-app="other">
-            <h3 className="font-display text-base mb-2">Other playlists</h3>
+            <h3 className="font-display text-base mb-2">Other music playlists</h3>
             {rowList(g.other, state, true)}
           </div>
         )}
@@ -449,15 +510,33 @@ export function PlaylistsPage() {
 
   return (
     <>
-      <h1 className="headline text-3xl sm:text-4xl">playlists</h1>
+      {/* The switch's word under the Music tab (UI review, 2026-12-08); the
+          line under it still says MUSIC playlists (docs/ui.md). */}
+      {/* The button is for EVERY visitor: it stood on Home, went with Home's playlist
+          section in layout B, and then a person who had a playlist or a draft had only
+          a small link far down the page (Chad, 2026-12-19). Signed out the maker asks. */}
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
+        <h1 className="headline text-3xl sm:text-4xl">playlists<span className="text-bolt">.</span></h1>
+        {COMMUNITY_PLAYLISTS_ON && (
+          <Link href="/playlists/make?new=1" data-make-new className="btn-bolt-soft btn-compact min-h-[44px] sm:min-h-0">+ MAKE MUSIC PLAYLIST</Link>
+        )}
+      </div>
       <p className="mt-2 max-w-xl text-sm leading-relaxed text-bone/80">
-        Curated Podcasting 2.0 playlists. Every track lives in its own artist&apos;s feed, so a
-        boost pays the artist, not the list.
+        <PhoneShort phone="Music playlists that pay artists.">
+          Curated Podcasting 2.0 music playlists. Every track lives in its own artist&apos;s feed, so a
+          boost pays the artist, not the list.
+        </PhoneShort>
       </p>
 
-      {/* The visitor's own playlists FIRST, then Community, then ChadF's (Chad,
+      {/* The visitor's own playlists FIRST, then Community, then the curated list (Chad,
           2026-11-25). Nothing while the maker is off: nobody can have made one. */}
-      {COMMUNITY_PLAYLISTS_ON && <YourPlaylists onOpen={openPlaylist} />}
+      {COMMUNITY_PLAYLISTS_ON && (
+        <YourPlaylists onOpen={openPlaylist} curated={curatedMine} curatedCounts={counts} curatedPending={curatedPending} />
+      )}
+
+      {/* Nostr-only playlists (kind 30333), read from the relays. Nothing while the
+          switch is off: the deploy neither reads nor writes the kind. */}
+      {NOSTR_PLAYLISTS_ON && <NostrPlaylistRows onOpen={openPlaylist} />}
 
       {SECTIONS.map((section, i) => {
         const state = sections[i];

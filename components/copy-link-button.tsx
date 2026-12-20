@@ -75,11 +75,22 @@ export function CopyLinkButton({
     }
   }
 
+  const flashWord = copied === 'ok' ? 'COPIED' : copied === 'failed' ? 'COPY FAILED' : null;
   return (
     <button onClick={onClick} className={className} title={title} aria-label={title}>
       {icon ?? <ShareIcon />}{' '}
-      {/* `role="status"` so the flash is announced, not only painted. */}
-      <span role="status">{copied === 'ok' ? 'COPIED' : copied === 'failed' ? 'COPY FAILED' : word}</span>
+      {/* The word that is PAINTED. Hidden from the accessibility tree: the
+          button's name is `title`, so this text was never part of it. */}
+      <span aria-hidden>{flashWord ?? word}</span>
+      {/* The live region holds the FLASH and nothing else, so the flash is
+          announced, not only painted — and a word that changes on its own
+          is not. `[↗ AT 30:00]` (`<ShareAtTimeButton>`) ticks once a second
+          while the episode plays; inside the region it was read aloud every
+          second (review of #898). It also stops "SHARE" being announced
+          when the flash reverts. `sr-only`, not `hidden`: a region that is
+          not rendered announces nothing. Always mounted, because a region
+          inserted together with its text is not reliably announced. */}
+      <span role="status" className="sr-only">{flashWord ?? ''}</span>
     </button>
   );
 }

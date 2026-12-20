@@ -4,7 +4,7 @@ import { rateLimit } from '@/lib/rate-limit';
 import { getFeedTitle, getPlaylistChannel, getPodcastByDeclaredGuid, getPodcastByFeedUrl } from '@/lib/pi';
 import { resolvePlaylistTracks } from '@/lib/playlist-db';
 import { batchEpisodes, episodeKey, MAX_BATCH } from '@/lib/pi-batch';
-import { fnvHash, mergeRssOverPi, playsAsTracks } from '@/lib/util';
+import { mergeRssOverPi, playlistRowId, playsAsTracks } from '@/lib/util';
 import { communityIdFromFeedUrl } from '@/lib/curated-playlists';
 import { readCommunityChannel } from '@/lib/community/channel';
 import type { Episode, PlayGroup, Podcast } from '@/lib/types';
@@ -236,7 +236,7 @@ export async function GET(req: Request) {
     // view, and the table holds some podcasts too — so on the Small Group Shows
     // list it answered 20 of 114 rows with episodes that had no notes to show.
     // A miss is harmless and a hit is not, which is the accelerator rule.
-    const db = playsAsTracks(podcast) ? await resolvePlaylistTracks(page, podcast.id) : null;
+    const db = playsAsTracks(podcast) ? await resolvePlaylistTracks(page) : null;
     const stillNeeded = db
       ? page.filter((ref) => !db.tracks.has(episodeKey(ref)))
       : page;
@@ -268,7 +268,7 @@ export async function GET(req: Request) {
       if (cached) { episodes.push(cached); continue; }
       if (!(key in resolved)) {
         couldNotAsk++;
-        episodes.push(placeholder(ref, podcast.id, 'could-not-ask'));
+        episodes.push(placeholder(ref, 'could-not-ask'));
         continue;
 
       }
@@ -276,7 +276,7 @@ export async function GET(req: Request) {
       if (ep) episodes.push(withMarkers(ep, ref));
       else {
         notFound++;
-        episodes.push(placeholder(ref, podcast.id, 'not-found'));
+        episodes.push(placeholder(ref, 'not-found'));
       }
     }
 
@@ -328,16 +328,17 @@ export async function GET(req: Request) {
  */
 function placeholder(
   ref: PlaylistItemRef,
-  feedId: number,
   unresolved: NonNullable<Episode['unresolved']>,
 ): Episode {
   return {
-    id: -fnvHash(`${ref.feedGuid}:${ref.itemGuid}`),
+    id: playlistRowId(ref.feedGuid, ref.itemGuid),
     guid: ref.itemGuid,
     podcastGuid: ref.feedGuid,
     title: '',
     enclosureUrl: '',
-    feedId,
+    // NOT the playlist's id: a list feed's id is never the id of what it lists
+    // (`ownFeedId`). Nothing here knows the track's own, so 0 = not known.
+    feedId: 0,
     unresolved,
     // Carried even here, so an unresolved row keeps its place under the right
     // heading instead of silently moving the episode boundary.

@@ -10,6 +10,7 @@
 import type { EventTemplate } from 'nostr-tools/pure';
 import { httpUrl } from '@/lib/util';
 import { BRAND } from '@/lib/brand';
+import { foreignScheme } from '@/lib/site-stamp';
 
 // Just above the largest REAL boost note (about 4,234 characters, and BOOST ALL
 // about 4,280, measured by `e2e:mentions` with every part at its maximum), so a
@@ -144,6 +145,14 @@ export function validateBoostTemplate(
   }
   if (!t.content.startsWith(BOOST_CONTENT_PREFIX)) {
     throw new Error('not a boost note');
+  }
+  // Only http, https, nostr and lightning in the body (`foreignScheme`,
+  // lib/site-stamp.ts; #877). The prefix above cannot bound what the rest of
+  // the body says, but a `javascript:` or `data:` token is the one thing in it
+  // that another client may RUN, under the site's verified name. After the
+  // length check, so the scan is bounded; a literal message, as every throw here.
+  if (foreignScheme(t.content) !== null) {
+    throw new Error('the note holds a link type the site does not sign');
   }
   if (!Array.isArray(t.tags) || t.tags.length > MAX_TAGS) throw new Error('invalid tags');
   const tags = t.tags as unknown[];

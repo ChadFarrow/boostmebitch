@@ -1,6 +1,6 @@
 'use client';
-import { useEffect, useState } from 'react';
-import { readsEpisodeDocs, httpUrl } from './util';
+import { useEffect, useMemo, useState } from 'react';
+import { listedChapters, readChapters, readsEpisodeDocs } from './util';
 import { chaptersRequestUrl } from './downloads/download-rules';
 import { fetchDoc } from './downloads/downloads-cache';
 import type { ChapterEntry, Episode, Podcast } from './types';
@@ -9,21 +9,37 @@ import type { ChapterEntry, Episode, Podcast } from './types';
 // and cannot import from this `'use client'` module) and re-exported here so
 // every `from '@/lib/chapters'` import site keeps working.
 export type { ChapterEntry };
+// Pure, so they live where `check:chapters` can load them; same import site.
+export { chapterPictureAt, chapterState } from './util';
 
-/** Fetch and parse a Podcasting 2.0 chapters JSON file. Re-fetches when `url` changes. */
-export function useChapters(url: string): { chapters: ChapterEntry[] | null; loading: boolean } {
-  const [chapters, setChapters] = useState<ChapterEntry[] | null>(null);
+/**
+ * Fetch and parse a Podcasting 2.0 chapters JSON file. Re-fetches when `url` changes.
+ *
+ * **`chapters` is the LISTED ones; `allChapters` also holds the picture-only
+ * entries (`"toc": false`) and is for `chapterPictureAt` alone.** Everything
+ * that lists, counts, marks, names or steps chapters takes `chapters`. The
+ * short name is the filtered list on purpose: a new reader that knows nothing
+ * of `toc` then shows the right rows, where the other way round it would list
+ * the picture-only ones (candr 018: 33 rows for 16 chapters).
+ */
+export function useChapters(url: string): {
+  chapters: ChapterEntry[] | null;
+  allChapters: ChapterEntry[] | null;
+  loading: boolean;
+} {
+  const [allChapters, setAllChapters] = useState<ChapterEntry[] | null>(null);
+  const chapters = useMemo(() => allChapters && listedChapters(allChapters), [allChapters]);
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
     if (!url) {
-      setChapters(null);
+      setAllChapters(null);
       setLoading(false);
       return;
     }
     let cancelled = false;
     setLoading(true);
-    setChapters(null);
+    setAllChapters(null);
     // Proxy through our own route: many chapter hosts (e.g. Fountain) serve the
     // JSON without CORS headers, so a direct browser fetch is blocked.
     // NETWORK FIRST, falling back to a downloaded copy only when the fetch
@@ -38,34 +54,14 @@ export function useChapters(url: string): { chapters: ChapterEntry[] | null; loa
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (cancelled) return;
-        const list: ChapterEntry[] = Array.isArray(data?.chapters)
-          ? data.chapters.map((c: { startTime?: unknown; title?: unknown; img?: unknown; url?: unknown }) => ({
-              startTime: Number(c.startTime) || 0,
-              title: typeof c.title === 'string' ? c.title : undefined,
-              img: typeof c.img === 'string' && c.img ? c.img : undefined,
-              // `httpUrl`, not a bare string test. This one is rendered as an
-              // `href` by <ChapterUrlLink> (a chapter row and the player's
-              // chapter line), and a chapters document is attacker-chosen
-              // bytes at a URL the FEED names — the same
-              // trust level as the feed itself. React does not block a
-              // `javascript:` href, it only warns in dev, and this origin holds
-              // the wallet credential. A rejected url leaves the entry with no
-              // link, which renders no link mark at all.
-              //
-              // `img` deliberately stays a plain string: it is only ever an
-              // <img src>, where no scheme executes, and narrowing it would
-              // drop the `data:` covers some feeds legitimately inline.
-              url: httpUrl(typeof c.url === 'string' ? c.url : undefined) ?? undefined,
-            }))
-          : [];
-        setChapters(list);
+        setAllChapters(readChapters(data));
       })
-      .catch(() => { if (!cancelled) setChapters([]); })
+      .catch(() => { if (!cancelled) setAllChapters([]); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
   }, [url]);
 
-  return { chapters, loading };
+  return { chapters, allChapters, loading };
 }
 
 /** The chapters JSON url to fetch for a now-playing item, or '' to skip. Chapters
@@ -77,13 +73,6 @@ export function chapterUrlFor(
 ): string {
   if (!current || !readsEpisodeDocs(current)) return '';
   return current.episode.chaptersUrl ?? '';
-}
-
-/** Index of the chapter currently playing — the last one whose start has passed.
- *  -1 before the first chapter (or when there are none). */
-function chapterIndexAt(chapters: ChapterEntry[] | null | undefined, positionSec: number): number {
-  if (!chapters?.length) return -1;
-  return chapters.reduce((acc, c, i) => (positionSec >= c.startTime ? i : acc), -1);
 }
 
 /** How far into a chapter ⏮ restarts it rather than stepping back. */
@@ -101,18 +90,6 @@ function chapterPrevTarget(chapters: ChapterEntry[], idx: number, positionSec: n
 function chapterNextTarget(chapters: ChapterEntry[], idx: number): number | null {
   const n = chapters[idx + 1];
   return n ? n.startTime : null;
-}
-
-/** The active chapter + its bounds for the current playback position. */
-export function chapterState(
-  chapters: ChapterEntry[] | null,
-  positionSec: number,
-  duration: number,
-): { index: number; chapter: ChapterEntry | null; end: number } {
-  const index = chapterIndexAt(chapters, positionSec);
-  const chapter = index >= 0 && chapters ? chapters[index] : null;
-  const end = chapter && chapters ? chapters[index + 1]?.startTime ?? duration : 0;
-  return { index, chapter, end };
 }
 
 /** A prev/next override for `<TransportControls>`. Structurally matches its

@@ -7,11 +7,13 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
+import { nip19 } from 'nostr-tools';
+import { NOSTR_PLAYLIST_KIND } from '@/lib/nostr/playlist-event';
 import { useApp } from '@/lib/store';
 import { storage, type PlaylistDraftSlot } from '@/lib/storage';
 import { MIN_SONGS } from '@/lib/community/rules';
 import { useGuestKey } from '@/lib/community/use-guest-key';
-import { isNewDraftSlot, moveGuestNewDrafts } from '@/lib/community/local-drafts';
+import { isNewDraftSlot, moveGuestDefaultDraft, moveGuestNewDrafts, nostrDraftD } from '@/lib/community/local-drafts';
 
 interface DraftRow {
   /** Whose slot: an npub, or null for the signed-out `:guest` one. */
@@ -24,6 +26,12 @@ interface DraftRow {
 }
 
 function hrefFor(r: DraftRow): string {
+  // A Nostr-only playlist's unsaved edit opens by its naddr (its slot is `nostr-<d>`).
+  const d = nostrDraftD(r.slot);
+  if (r.edit && d && r.npub) {
+    const dec = nip19.decode(r.npub);
+    if (dec.type === 'npub') return `/playlists/make?naddr=${nip19.naddrEncode({ kind: NOSTR_PLAYLIST_KIND, pubkey: dec.data, identifier: d })}`;
+  }
   if (r.edit) return `/playlists/make?id=${encodeURIComponent(r.slot)}`;
   return r.slot === 'default' ? '/playlists/make' : `/playlists/make?draft=${encodeURIComponent(r.slot)}`;
 }
@@ -38,7 +46,7 @@ export function LocalDraftsList({ onRows }: { onRows?: (n: number) => void } = {
   const [reload, setReload] = useState(0);
 
   useEffect(() => {
-    if (npub) moveGuestNewDrafts(npub);
+    if (npub) { moveGuestNewDrafts(npub); moveGuestDefaultDraft(npub); }
     const owners: Array<string | null> = [npub];
     // A guest-made playlist's unsaved changes live under the guest key's npub.
     if (guest && guest.npub !== npub) owners.push(guest.npub);

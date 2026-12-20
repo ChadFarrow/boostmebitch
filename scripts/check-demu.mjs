@@ -26,6 +26,7 @@ import {
   hasValueBlock, demuValueGaps, keepWithValue, keepForDemu, mspFeedGuids, confirmValueMissing,
   demuAppOf, DEMU_APPS, DEMU_HOST_ICONS, DEMU_HOUSE_APPS, demuHostIcon, demuBreakdown, demuSiteOf, withCoverFallback, saysTest, demuCopyCandidates, demuCopiesToHide,
   demuDeltaPick, demuRowFromPiFeed, demuDeltaMerge, DEMU_DELTA_EVERY_MS, DEMU_DELTA_WINDOW_MS, DEMU_DELTA_MAX_LOOKUPS,
+  newMusicRows, newMusicWindow, NEW_MUSIC_NEEDS_VALUE, NEW_MUSIC_MAX, NEW_MUSIC_WINDOW, newMusicStep, newMusicWithDemu,
 } from '../lib/demu.ts';
 import { DEMU_HIDE_LIST, DEMU_HIDE_AUTHORS } from '../lib/demu-hide-list.ts';
 import { DEMU_HOLIDAYS, thanksgivingDay, easterSunday, laborDay, demuHolidayOn, demuHolidayFor } from '../lib/demu-holiday.ts';
@@ -81,6 +82,11 @@ const vectors = [
   // NOT FROM THE WIRE: the host half of the Podhome rule, and look-alike hosts.
   { label: 'a feed on podhome.fm under another generator', args: [{ id: 3, generator: 'Something Else', url: 'https://serve.podhome.fm/rss/x' }], expect: false },
   { label: 'a look-alike host is not epochradio.com', args: [{ id: 4, generator: '', url: 'https://notepochradio.com/feed/x' }], expect: true, alsoNaive: true },
+  // Epoch's NEW address (Chad, 2026-12-12): epochradio.com/feed/… answers 301 to
+  // feeds.epochmusic.xyz/…. Wire: PI 8150406 and 8149954, on prod /demu that day.
+  { label: 'DJ Momma TEST on feeds.epochmusic.xyz, blank generator (8150406)', args: [{ id: 8150406, generator: '', url: 'https://feeds.epochmusic.xyz/julie-costello.xml' }], expect: false },
+  { label: 'Ainsley Costello on feeds.epochmusic.xyz, blank generator (8149954)', args: [{ id: 8149954, generator: '', url: 'https://feeds.epochmusic.xyz/ainsleycostello.xml' }], expect: false },
+  { label: 'a look-alike host is not epochmusic.xyz', args: [{ id: 5, generator: '', url: 'https://notepochmusic.xyz/x.xml' }], expect: true, alsoNaive: true },
   // NOT FROM THE WIRE — a contract vector. PI always sends `generator`, as ""
   // when the feed has none (Cartieradio above), and `buildPodcast` keeps it.
   // An ABSENT field therefore means the wiring broke (a refactor, a slimmer
@@ -137,6 +143,13 @@ replayVectors({ vectors, invoke: call, fail });
     { label: 'podhome.fm.example.com is not Podhome', args: [{ generator: 'Sovereign Feeds', url: 'https://podhome.fm.example.com/a.xml' }], expect: null },
     { label: 'a path that names epochradio.com is not Epoch Radio', args: [{ generator: '', url: 'https://artist.example/mirror/epochradio.com/feed.xml' }], expect: null },
     { label: '"Podhomer" is not the Podhome generator', args: [{ generator: 'Podhomer 2', url: 'https://example.com/a.xml' }], expect: null, alsoNaive: true },
+    // Epoch's new address (Chad, 2026-12-12). Wire: PI 8150406; the rest are decoys.
+    { label: 'Epoch: blank generator on feeds.epochmusic.xyz (8150406)', args: [{ generator: '', url: 'https://feeds.epochmusic.xyz/julie-costello.xml' }], expect: 'Epoch Radio' },
+    { label: 'Epoch: the bare epochmusic.xyz host, any case', args: [{ generator: '', url: 'https://EpochMusic.XYZ/x.xml' }], expect: 'Epoch Radio' },
+    { label: 'Epoch: a named generator on epochmusic.xyz is still Epoch', args: [{ generator: 'Sovereign Feeds', url: 'https://feeds.epochmusic.xyz/x.xml' }], expect: 'Epoch Radio' },
+    { label: 'notepochmusic.xyz is not Epoch', args: [{ generator: '', url: 'https://notepochmusic.xyz/x.xml' }], expect: null, alsoNaive: true },
+    { label: 'epochmusic.xyz.example.org is not Epoch', args: [{ generator: '', url: 'https://epochmusic.xyz.example.org/x.xml' }], expect: null, alsoNaive: true },
+    { label: 'a path that names epochmusic.xyz is not Epoch', args: [{ generator: '', url: 'https://artist.example/mirror/feeds.epochmusic.xyz/x.xml' }], expect: null, alsoNaive: true },
   ];
   const callPlatform = (impl, v) => {
     try { return JSON.stringify(impl === 'real' ? demuPlatformOf(v.args[0]) : naivePlatform(v.args[0])); } catch (e) { return `threw ${(e && e.message) || e}`; }
@@ -672,6 +685,8 @@ console.log('\nPodhome and Epoch Radio off /demu:');
     { id: 2, podcastGuid: 'g2', title: 'same album, newer, on Epoch', generator: '', url: 'https://epochradio.com/feed/same', newestItemPubdate: 7 },
     { id: 3, podcastGuid: 'G2', title: 'same album, older, self-hosted', generator: 'Sovereign Feeds', url: 'https://artist.example/feed.xml', newestItemPubdate: 6 },
     { id: 4, podcastGuid: 'g4', title: 'look-alike', generator: '', url: 'https://notepochradio.com/feed/x', newestItemPubdate: 5 },
+    // Wire (PI, 2026-12-12): Epoch's new address, on prod /demu that day.
+    { id: 8150406, podcastGuid: '00e6483f-4dbf-47c0-870e-3a50a95c257a', title: 'DJ Momma TEST ONLY DO NOT USE', generator: '', url: 'https://feeds.epochmusic.xyz/julie-costello.xml', newestItemPubdate: 4 },
   ], () => null).map((a) => a.id);
   if (JSON.stringify(rows) !== JSON.stringify([3, 4])) fail(`demuRosterRows kept ${JSON.stringify(rows)}`);
   else ok('the roster drops Podhome and Epoch Radio before one row per guid: the self-hosted record of a shared guid stays; a look-alike host stays');
@@ -1006,6 +1021,28 @@ console.log('\nThe app badge:');
     ['', 'not a url', 'self'],
     ['', undefined, 'self'],
     ['MSP 2.0 - Music Side Project Studio', 'https://headstarts.uk/x.xml', 'msp'],
+    // Epoch's new address (Chad, 2026-12-12): the same host rule.
+    ['', 'https://feeds.epochmusic.xyz/julie-costello.xml', 'epoch'],
+    ['Sovereign Feeds', 'https://feeds.epochmusic.xyz/x.xml', 'epoch'],
+    ['', 'https://notepochmusic.xyz/x.xml', 'self'],
+    ['', 'https://epochmusic.xyz.evil.example/x.xml', 'self'],
+    // A BLANK generator on a host one tool owns names that tool (`DEMU_HOST_APPS`,
+    // Chad, 2026-12-12: "if it doesn't have a generator tag, I guess we look up the
+    // URL where it's hosted"). Wire: PI 7942467 held a blank generator on 2026-12-12
+    // while its live feed said <generator>IndieSats</generator>.
+    ['', 'https://indiesats.com/api/feed?npub=npub18rs8naesjjhc3zmk4quuuktjrlu3l04d4ehfaev40syfctvcpydsnd97wc', 'indiesats'],
+    [undefined, 'https://IndieSats.com/api/feed?npub=x', 'indiesats'],
+    ['  ', 'https://www.indiesats.com/api/feed?npub=x', 'indiesats'],
+    // A generator, when there is one, wins over the host.
+    ['Sovereign Feeds', 'https://indiesats.com/api/feed?npub=x', 'sovereign'],
+    ['Bobcat Feeder v1.00', 'https://indiesats.com/api/feed?npub=x', 'self'],
+    // Look-alikes are not the host.
+    ['', 'https://notindiesats.com/api/feed', 'self'],
+    ['', 'https://indiesats.com.evil.example/api/feed', 'self'],
+    ['', 'https://example.com/indiesats.com/feed.xml', 'self'],
+    // A hosting company is never a tool (Chad, 2026-12-01): a blank generator there is the emu.
+    ['', 'https://feed.justcast.com/shows/x/audioposts.rss', 'self'],
+    ['', 'https://feeds.podcastindex.org/Album-TourconVII.xml', 'self'],
   ];
   for (const [gen, url, want] of hostVectors) {
     const got = demuAppOf(gen, url);
@@ -1445,6 +1482,111 @@ for (const kind of ['group', 'age', 'date', 'sort', 'query', 'roster']) {
 }
 
 // ── The module must stay loadable under plain Node ───────────────────────────
+// ─── The New music list (Chad, 2026-12-08) ───────────────────────────────────
+// "every host, value-block feeds only, AI music stays, red X removes spam only".
+// `newMusicRows` keeps EVERY host (no `demuPlatformOf` rule), and gives the yellow
+// emu only to a feed the DeMu rule keeps: on New music the emu still means DeMu.
+{
+  const closed = (url) => (String(url).includes('closed.example') ? 'Closed Host' : null);
+  const got = newMusicRows([
+    { id: 1, podcastGuid: 'g1', title: 'Wavlake album', generator: 'Wavlake', url: 'https://wavlake.com/feed/music/x', newestItemPubdate: 10 },
+    { id: 2, podcastGuid: 'g2', title: 'Fountain album', generator: 'Fountain', url: 'https://feeds.fountain.fm/x', newestItemPubdate: 11 },
+    { id: 3, podcastGuid: 'g3', title: 'Podhome album', generator: 'Podhome (https://www.podhome.fm)', url: 'https://serve.podhome.fm/x', newestItemPubdate: 12 },
+    { id: 4, podcastGuid: 'g4', title: 'Self album', generator: '', url: 'https://artist.example/feed.xml', newestItemPubdate: 13 },
+    { id: 5, podcastGuid: 'g5', title: 'Dead album', generator: '', url: 'https://artist.example/dead.xml', newestItemPubdate: 14, dead: 1 },
+    { id: 6, podcastGuid: 'g6', title: 'Closed album', generator: '', url: 'https://closed.example/x.xml', newestItemPubdate: 15 },
+    { id: 7, podcastGuid: 'g7', title: 'Fountain, other tool', generator: 'Other', url: 'https://feeds.fountain.fm/y', newestItemPubdate: 16 },
+    { id: 8, podcastGuid: 'g8', title: 'No generator field', url: 'https://artist.example/n.xml', newestItemPubdate: 17 },
+    { id: 9, podcastGuid: 'G4', title: 'Self album, older copy', generator: '', url: 'https://artist.example/old.xml', newestItemPubdate: 3 },
+    { id: 10, podcastGuid: 'g10', title: 'Epoch', generator: '', url: 'https://epochradio.com/feed/z', newestItemPubdate: 9 },
+  ], closed);
+  const shape = got.map((a) => [a.id, a.app ?? null, a.medium]).sort((x, y) => x[0] - y[0]);
+  const want = [[1, 'wavlake', 'music'], [2, 'fountain', 'music'], [3, 'podhome', 'music'], [4, 'self', 'music'], [7, null, 'music'], [8, null, 'music'], [10, 'epoch', 'music']];
+  if (JSON.stringify(shape) !== JSON.stringify(want)) fail(`newMusicRows gave ${JSON.stringify(shape)}, want ${JSON.stringify(want)}`);
+  else ok('newMusicRows keeps every host, drops dead and closed, one row per guid, emu only for a DeMu feed');
+  // The DeMu roster of the same rows is a strict subset: nothing on /demu is missing from New music.
+  const demuIds = demuRosterRows([
+    { id: 4, podcastGuid: 'g4', title: 'Self album', generator: '', url: 'https://artist.example/feed.xml', newestItemPubdate: 13 },
+  ], closed).map((a) => a.id);
+  if (!demuIds.every((id) => got.some((a) => a.id === id))) fail('newMusicRows lost a feed that the DeMu roster keeps');
+  else ok('every DeMu roster feed is on New music');
+
+  const now = 1_000_000;
+  const win = newMusicWindow([
+    { id: 1, title: 'a', medium: 'music', newestItemPubdate: 100 },
+    { id: 2, title: 'b', medium: 'music', newestItemPubdate: 300 },
+    { id: 3, title: 'c', medium: 'music', newestItemPubdate: 200 },
+  ], now, 2).map((a) => a.id);
+  if (JSON.stringify(win) !== JSON.stringify([2, 3])) fail(`newMusicWindow gave ${JSON.stringify(win)}, want [2,3]`);
+  else ok('newMusicWindow keeps the newest n, newest first');
+  // New music folds in the DeMu roster (Chad, 2026-12-16: "Why does DeMu have newer
+  // music than the new tab?"). Live, 0 of 1,000 New rows carried a DeMu date, so DeMu's
+  // top three were missing or low on New: an album PI had not dated (Heart Fires Burn),
+  // a new album with older track dates (Bent Reality), an old album with a new track
+  // (Strange Love). The shapes below are those three, cut to the fields the order reads.
+  {
+    const DAY = 86_400, NOW = 1_800_000_000;
+    const newList = [
+      { id: 10, podcastGuid: 'g10', title: 'Recycler', medium: 'music', newestItemPubdate: NOW - 5 * DAY },
+      { id: 11, podcastGuid: 'g11', title: 'Bent Reality', medium: 'music', newestItemPubdate: NOW - 15 * DAY },
+      { id: 12, podcastGuid: 'g12', title: 'Strange Love', medium: 'music', newestItemPubdate: NOW - 200 * DAY },
+      { id: 13, podcastGuid: 'g13', title: 'Old', medium: 'music', newestItemPubdate: NOW - 300 * DAY },
+      { id: 14, podcastGuid: 'G14', title: 'Same guid, other id', medium: 'music', newestItemPubdate: NOW - 6 * DAY },
+    ];
+    const demuList = [
+      { id: 20, podcastGuid: 'g20', title: 'Heart Fires Burn', medium: 'music', seenAt: NOW - DAY / 2, app: 'self' },
+      { id: 11, podcastGuid: 'g11', title: 'Bent Reality', medium: 'music', newestItemPubdate: NOW - 15 * DAY, seenAt: NOW - 1 * DAY },
+      { id: 12, podcastGuid: 'g12', title: 'Strange Love', medium: 'music', newestItemPubdate: NOW - 200 * DAY, seenAt: NOW - 4 * DAY, newTracks: 1 },
+      { id: 99, podcastGuid: 'g14', title: 'Same guid, other id', medium: 'music', newestItemPubdate: NOW - 6 * DAY, seenAt: NOW - 2 * DAY },
+      { id: 30, podcastGuid: 'g30', title: 'Old DeMu album', medium: 'music', newestItemPubdate: NOW - 400 * DAY },
+    ];
+    const got = newMusicWithDemu(newList, demuList, NOW, 6);
+    const ids = got.albums.map((a) => a.id);
+    const want = [20, 11, 14, 12, 10, 13];
+    if (JSON.stringify(ids) !== JSON.stringify(want)) fail(`newMusicWithDemu order ${JSON.stringify(ids)}, want ${JSON.stringify(want)}`);
+    else ok('newMusicWithDemu: an undated DeMu album joins on top, DeMu dates place Bent Reality and Strange Love, the cap holds');
+    const sl = got.albums.find((a) => a.id === 12);
+    if (sl?.seenAt !== NOW - 4 * DAY || sl?.newTracks !== 1) fail(`newMusicWithDemu lost Strange Love's seenAt/newTracks: ${JSON.stringify(sl)}`);
+    else ok('newMusicWithDemu: an album on both takes seenAt and newTracks');
+    if (got.albums.some((a) => a.id === 99)) fail('newMusicWithDemu added a second row for a guid New already lists');
+    else ok('newMusicWithDemu: one row per guid (New keeps its own id)');
+    if (JSON.stringify(got.added) !== JSON.stringify([20])) fail(`newMusicWithDemu added ${JSON.stringify(got.added)}, want [20]`);
+    else ok('newMusicWithDemu names the albums that joined, for their tag texts');
+    const plain = newMusicWithDemu(newList, [], NOW, 3).albums.map((a) => a.id);
+    if (JSON.stringify(plain) !== JSON.stringify([10, 14, 11])) fail(`newMusicWithDemu with no DeMu: ${JSON.stringify(plain)}`);
+    else ok('newMusicWithDemu with no DeMu list: New by its own dates, capped');
+  }
+  if (NEW_MUSIC_NEEDS_VALUE !== true || NEW_MUSIC_MAX !== 1000 || NEW_MUSIC_WINDOW !== 1500) {
+    fail(`New music constants: needsValue ${NEW_MUSIC_NEEDS_VALUE}, max ${NEW_MUSIC_MAX}, window ${NEW_MUSIC_WINDOW}`);
+  } else ok('New music: value block required, 1,000 albums, window 1,500');
+  if (demuAppOf('Wavlake', 'https://wavlake.com/feed/music/x') !== 'wavlake') fail('demuAppOf: a Wavlake feed is not `wavlake`');
+  else ok('demuAppOf names Wavlake');
+
+  // What one /api/new-music request does (`getNewMusicRoster`). No saved copy, so
+  // every instance starts COLD after a deploy: a cold request after a failed
+  // rebuild must not start another one inside the retry minute, or each load and
+  // each "try again" sends Podcast Index a full rebuild (the 28 MB bymedium read
+  // and the value file) while it is answering 429 (final review of layout B).
+  const H = 3_600_000, M = 60_000, T = 10 * H;
+  const step = (o) => newMusicStep({ now: T, builtAt: null, failedAt: 0, inFlight: false, freshMs: 3 * H, retryMs: M, ...o });
+  const STEPS = [
+    ['cold, never failed: build', {}, 'build'],
+    ['cold, failed 10 s ago: refuse at once', { failedAt: T - 10_000 }, 'refuse'],
+    ['cold, failed exactly a minute ago: still refuse', { failedAt: T - M }, 'refuse'],
+    ['cold, failed 61 s ago: build again', { failedAt: T - 61_000 }, 'build'],
+    ['cold, failed 10 s ago, a rebuild running: join it', { failedAt: T - 10_000, inFlight: true }, 'build'],
+    ['warm and fresh: serve', { builtAt: T - H }, 'serve'],
+    ['warm and stale: serve, and rebuild after', { builtAt: T - 4 * H }, 'serve+rebuild'],
+    ['warm and stale, a rebuild running: serve', { builtAt: T - 4 * H, inFlight: true }, 'serve'],
+    ['warm and stale, failed 10 s ago: serve', { builtAt: T - 4 * H, failedAt: T - 10_000 }, 'serve'],
+  ];
+  for (const [name, o, want] of STEPS) {
+    const got = step(o);
+    if (got !== want) fail(`newMusicStep, ${name}: ${got}, want ${want}`);
+    else ok(`newMusicStep, ${name}`);
+  }
+}
+
 {
   for (const path of ['lib/demu.ts', 'lib/demu-hide-list.ts', 'lib/demu-holiday.ts', 'lib/demu-generators.ts']) {
     const problems = importFreeProblems(path);

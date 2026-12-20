@@ -16,6 +16,7 @@ import { albumAddText, type AddSongsOutcome, type PlaylistSong } from '@/lib/com
 import type { DraftSong } from '@/lib/community/local-drafts';
 import { ALBUM_CUT_LINE, albumRefusal, albumTarget, checkAlbumTarget, type AlbumTarget } from './save-to-playlist';
 import { CannotAddList, allRefused } from './cannot-add';
+import { SearchClear, SEARCH_CLEAR_PAD } from '@/components/search-clear';
 
 /** What the maker keeps for a song so its row has words and a picture. */
 export type SongLabel = { title: string; artist?: string; image?: string };
@@ -31,7 +32,8 @@ const NO_ROWS: FavoriteEpisode[] = [];
 const same = (a: PlaylistSong, feedGuid: string, itemGuid: string) => a.feedGuid === feedGuid && a.itemGuid === itemGuid;
 
 function Thumb({ image, fallback }: { image?: string; fallback?: string }) {
-  const [src, alt] = artCandidates(image, fallback, 160);
+  // Two slots here and both pictures are the same show's, so the small copy of each.
+  const [src, alt] = artCandidates(image, fallback, 160, { smallFirst: true });
   return <RowThumb src={src} fallback={alt} className="w-10 h-10 rounded object-cover flex-shrink-0 border border-bone/15" />;
 }
 
@@ -161,6 +163,7 @@ export function AddSongsSheet({ songs, onAdd, onAddAlbum, onLate, onClose, playl
 
   // ---- SEARCH ---------------------------------------------------------------
   const [q, setQ] = useState('');
+  const searchRef = useRef<HTMLInputElement>(null);
   const [albums, setAlbums] = useState<Podcast[] | null>(null);
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState(false);
@@ -299,15 +302,21 @@ export function AddSongsSheet({ songs, onAdd, onAddAlbum, onLate, onClose, playl
         {tab === 'search' && !album && (
           <>
             <div className="flex items-center gap-2">
-              <input
-                type="search"
-                value={q}
-                onChange={(e) => setQ(e.target.value)}
-                placeholder="Search albums and artists"
-                aria-label="Search albums and artists"
-                className="min-w-0 flex-1 bg-transparent border border-bone/40 px-3 py-2 text-sm focus:border-bone outline-none"
-                autoComplete="off"
-              />
+              <div className="relative min-w-0 flex-1">
+                <input
+                  ref={searchRef}
+                  type="text"
+                  enterKeyHint="search"
+                  value={q}
+                  onChange={(e) => setQ(e.target.value)}
+                  placeholder="Search albums and artists"
+                  aria-label="Search albums and artists"
+                  data-add-songs-search
+                  className={`w-full bg-transparent border border-bone/40 px-3 py-2 text-sm focus:border-bone outline-none ${SEARCH_CLEAR_PAD}`}
+                  autoComplete="off"
+                />
+                <SearchClear value={q} onClear={() => setQ('')} inputRef={searchRef} />
+              </div>
               <span className="stamp shrink-0">♫ MUSIC</span>
             </div>
             <p className="mt-2 text-xs text-muted">Open an album to pick songs, or press + ADD ALL for the whole album.</p>

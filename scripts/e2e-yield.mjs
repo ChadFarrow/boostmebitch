@@ -2,10 +2,9 @@
 // real browser, and how much. Issue #313.
 //
 // Usage:
-//   npm run dev                                   # in another terminal
+//   npm run e2e:server -- dev                     # in another terminal
 //   CHROME_PATH=/usr/bin/google-chrome npm run e2e:yield
 //   ... npm run e2e:yield -- --headed             # watch it
-//   ... npm run e2e:yield -- --live               # the session-rate half
 //
 // WHAT IS BEING MEASURED
 // ----------------------
@@ -148,7 +147,6 @@ import { finalizeEvent, generateSecretKey } from 'nostr-tools';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 
 const APP = process.env.APP_URL ?? 'http://localhost:3000';
-const LIVE = process.argv.includes('--live');
 
 // The same N as the Node measurement (`check-yield.mjs:34`), so the two halves
 // of #313 are quoted against the same denominator. It is the PUMP that is
@@ -157,12 +155,6 @@ const TARGET_YIELDS = 60_000;
 // Wall-clock ceiling on the drive. A run that hits this reports what it drained
 // rather than failing, because the ratio is what matters, not the count.
 const DRIVE_MS = 90_000;
-// The `--live` half runs against the real default relays for this long. Five
-// minutes rather than one, because a single minute measures the COLD LOAD — the
-// feed scan, the reply-tree rounds and the profile ladder all fire at once — and
-// extrapolating that burst to an hour would overstate the cost several times
-// over. The report separates the first minute from the trailing one.
-const LIVE_MS = 300_000;
 // The control must retain this many times less per yield than stock. Far below
 // what a working control produces and far above noise, for the reason
 // `check-yield.mjs` states: it must not pass by accident or fail on a slow box.
@@ -173,7 +165,8 @@ await requireApp(APP, `Nothing is serving ${APP}. Start it with \`npm run dev\` 
 
 
 // Every relay host the app can dial, from `lib/nostr/relays.ts` (DEFAULT_RELAYS,
-// PROFILE_RELAYS) and `lib/nostr/live-streams.ts` (LIVE_STREAM_RELAYS). Keep in
+// PROFILE_RELAYS) and `lib/nostr/live-streams.ts` (LIVE_STREAM_RELAYS, and the
+// read-only LIVE_ANNOUNCEMENT_ONLY_RELAYS). Keep in
 // sync with those: a host missing here is a host this run is NOT hermetic
 // against, and the symptom is a number quietly sourced from the public network.
 // The NIP-46 pair from `bunker.ts` is deliberately absent — nothing signs in.
@@ -185,6 +178,7 @@ const RELAY_HOSTS = [
   'purplepag.es',
   'relay.zap.stream',
   'nostr.wine',
+  'relay.wavlake.com',
 ];
 
 // Renderer RSS, which is the number that actually answers "how much".
@@ -371,14 +365,15 @@ const probeSource = (closing) => `
 `;
 
 // ---- one arm ---------------------------------------------------------------
-async function measure({ mode, hermetic }) {
+async function measure({ mode }) {
   // The pump starts BEFORE Chrome, on a free port, because the resolver rules
   // below have to name the port it actually bound. Nothing dials it until the
   // page loads, so starting it earlier changes nothing it measures.
-  const pump = hermetic ? startPump(0, TARGET_YIELDS) : null;
-  const pumpPort = pump ? await pump.ready : 0;
+  const pump = startPump(0, TARGET_YIELDS);
+  const pumpPort = await pump.ready;
   const browser = await launchChrome({
     name: `yield-${mode}`,
+    outsideRelay: `wss://127.0.0.1:${pumpPort}/`, // the test fence sends every relay socket there
     args: [
       // The page calls this directly; `HeapProfiler.collectGarbage` alone does not
       // reliably run FinalizationRegistry callbacks.
@@ -387,10 +382,8 @@ async function measure({ mode, hermetic }) {
       // the run hermetic AND controllable; see the header on why `bmb:relays`
       // cannot do it. `--ignore-certificate-errors` is what lets the throwaway
       // cert answer for those hostnames.
-      ...(hermetic ? [
-        `--host-resolver-rules=${RELAY_HOSTS.map((h) => `MAP ${h} 127.0.0.1:${pumpPort}`).join(',')}`,
-        '--ignore-certificate-errors',
-      ] : []),
+      `--host-resolver-rules=${RELAY_HOSTS.map((h) => `MAP ${h} 127.0.0.1:${pumpPort}`).join(',')}`,
+      '--ignore-certificate-errors',
       '--disable-gpu',
     ],
   });
@@ -424,21 +417,19 @@ async function measure({ mode, hermetic }) {
   const rssBefore = rendererRssKb(profile);
   const framesBefore = (await js('window.__yieldProbe().frames')) ?? 0;
 
-  const deadline = Date.now() + (hermetic ? DRIVE_MS : LIVE_MS);
+  const deadline = Date.now() + DRIVE_MS;
   const startedAt = Date.now();
   let probe = { created: 0, ports: 0, finalized: 0, frames: 0, retainedPorts: 0 };
   const timeline = [];
   while (Date.now() < deadline) {
     probe = await js('window.__yieldProbe()');
     timeline.push({ t: Date.now() - startedAt, created: probe.created });
-    if (hermetic && probe.created >= TARGET_YIELDS) break;
-    // A slower poll on the live half: five minutes of 250 ms CDP round trips is
-    // enough work to perturb the thing being counted.
-    await wait(hermetic ? 250 : 1000);
+    if (probe.created >= TARGET_YIELDS) break;
+    await wait(250);
   }
   const driveMs = Date.now() - startedAt;
   const drivenYields = probe.created;
-  pump?.stop();
+  pump.stop();
 
   // Wait for the BACKLOG, not a guessed interval. Stopping the pump does not
   // stop the page: the frames already in Chrome's receive buffer keep draining
@@ -464,9 +455,9 @@ async function measure({ mode, hermetic }) {
   const heapAfter = (await send('Runtime.getHeapUsage')).result?.usedSize ?? 0;
   const rssAfter = rendererRssKb(profile);
 
-  const pumpSent = pump?.sent ?? 0;
-  const pumpReqs = pump?.reqs ?? 0;
-  pump?.close();
+  const pumpSent = pump.sent;
+  const pumpReqs = pump.reqs;
+  pump.close();
   await browser.close();
   await wait(300);
 
@@ -508,43 +499,9 @@ const row = (r) => `  ${r.mode.padEnd(8)} yields=${String(r.created).padStart(6)
   + `  frames=${r.frames}`
   + `  sent=${r.pumpSent}`;
 
-if (LIVE) {
-  // The session-rate half: what a real homepage actually drains, against the
-  // real default relays. SIGNED OUT, and it publishes nothing — the "testing
-  // locally is not testing against local data" hazard is about writes, and
-  // there are none here. Multiply this rate by the retention below to decide
-  // whether a fix is worth applying to a frozen dependency.
-  console.log(`\nlive session rate — ${APP}, signed out, ${LIVE_MS / 1000}s, real relays\n`);
-  const live = await measure({ mode: 'live', hermetic: false });
-  console.log(row(live));
-  // Cold load versus steady state. These answer different questions and the
-  // gap between them is large: the first is what one page load costs, the
-  // second is what LEAVING THE TAB OPEN costs, and only the second multiplies
-  // by session length.
-  const at = (ms) => {
-    let best = 0;
-    for (const p of live.timeline) { if (p.t <= ms) best = p.created; }
-    return best;
-  };
-  const firstMin = at(60_000);
-  const lastMin = live.drivenYields - at(live.driveMs - 60_000);
-  console.log(`\n  cold load    ${firstMin} yields in the first minute`);
-  console.log(`  steady state ${lastMin} yields in the last minute`);
-  console.log(`  session      ${live.drivenYields} yields over ${(live.driveMs / 60000).toFixed(1)} minutes`);
-  console.log(`\n  Multiply the steady-state rate by the per-message cost a normal run reports.`);
-  // The memory columns above are NOISE on this half and must not be quoted.
-  // Five mostly-idle minutes followed by four forced collections routinely
-  // leave RSS BELOW where it started, which says nothing about retention. Only
-  // the yield counts and the retained fraction mean anything here.
-  console.log('  The memory columns are not meaningful on this half — only the counts are.');
-  console.log('  This is a SIGNED-OUT HOMEPAGE. Live chat holds a subscription open and');
-  console.log('  polls every 12s (lib/nostr/live-chat.ts), and is not covered by this run.');
-  await exit(0);
-}
-
 console.log(`\nnostr-tools yield retention in Chrome — ${APP}, local pump, target ${TARGET_YIELDS} yields\n`);
-const stock = await measure({ mode: 'stock', hermetic: true });
-const closing = await measure({ mode: 'closing', hermetic: true });
+const stock = await measure({ mode: 'stock' });
+const closing = await measure({ mode: 'closing' });
 console.log(row(stock));
 console.log(row(closing));
 
@@ -563,7 +520,7 @@ if (stock.rssDelta != null && closing.rssDelta != null) {
   console.log(`  cost         ${perYield.toFixed(0)} B of renderer memory retained per relay message`);
   console.log(`               (stock ${(stock.rssDelta / 1048576).toFixed(0)} MB - control `
     + `${(closing.rssDelta / 1048576).toFixed(0)} MB over ${stock.created} yields)`);
-  console.log(`               run \`--live\` for yields/minute; multiply for the hourly cost.`);
+  console.log('               (yields per page load: docs/nostr.md, "Does it matter?")');
 }
 console.log('');
 
@@ -594,11 +551,11 @@ if (stock.frames > 0) {
 } else {
   console.log('  note  the frame probe gave no signal here; the throughput floor below covers it');
 }
-// A throughput FLOOR rather than a ratio, and the number comes from the other
-// half of this script: `--live` measures what a real homepage actually drains
-// from the public relays. The floor is far above that, so it fails only on a
-// control that has stopped yielding, never on one that is merely paying for the
-// close. Re-measure with `--live` before moving it.
+// A throughput FLOOR rather than a ratio: far above what a real homepage drained from
+// the public relays (docs/nostr.md, "Does it matter?"), so it fails only on a control
+// that has stopped yielding, never on one that is merely paying for the close. The
+// `--live` half that measured that rate is gone: no test opens a public relay
+// (2026-12-19).
 ok(closing.msgPerSec > 500,
   `the control drains far faster than any real relay feeds it (${closing.msgPerSec.toFixed(0)} msg/s, floor 500)`);
 console.log(`\n  the close costs throughput: ${(stock.msgPerSec / Math.max(closing.msgPerSec, 1)).toFixed(1)}x slower than stock.`);

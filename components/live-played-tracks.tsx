@@ -131,6 +131,7 @@ export function LivePlayedTracks({
                   title={splitTargetLabel(p.split, 'Untitled track')}
                   w={160}
                   lowPriority
+                  smallFirst
                   className="w-9 h-9 rounded object-cover flex-shrink-0 border border-bone/15"
                 />
                 <span className="min-w-0 flex-1">
@@ -146,7 +147,7 @@ export function LivePlayedTracks({
                       so without this line the list names four songs and nobody
                       who made them. It is absent whenever the lookup missed,
                       and then the line is exactly what it was before. */}
-                  <span className="block truncate text-[10px] text-muted">
+                  <span className="block truncate text-[11px] text-muted">
                     {p.split.artist && `${p.split.artist} · `}
                     {on ? '● on air now' : fmtClock(Math.floor(p.atMs / 1000))}
                   </span>

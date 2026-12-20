@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from 'next';
 import Image from 'next/image';
+import { headers } from 'next/headers';
 import { Bricolage_Grotesque, JetBrains_Mono } from 'next/font/google';
 import './globals.css';
 
@@ -34,13 +35,18 @@ const jetbrainsMono = JetBrains_Mono({
 });
 import { ServiceWorkerRegister } from '@/components/sw-register';
 import { UnofficialAppNotice } from '@/components/unofficial-app-notice';
+import { ListenerChrome } from '@/components/listener-chrome';
 import { Player } from '@/components/player';
 import { TabBar } from '@/components/tab-bar';
+import { NewCheckOnOpen } from '@/components/new-check-on-open';
+import { TopBlurGuard } from '@/components/top-blur-guard';
+import { WhatsNew } from '@/components/whats-new';
 import { WalletModalHost } from '@/components/wallet-modal-host';
 import { FavoritesPrivacyPrompt } from '@/components/favorites-privacy';
+import { FavoritesSettingsHost } from '@/components/favorites-settings';
 import { ErrorBoundary } from '@/components/error-boundary';
 import { BRAND, siteTitle } from '@/lib/brand';
-import { IS_BETA } from '@/lib/beta';
+import { SITE_STAGE } from '@/lib/beta';
 
 export const metadata: Metadata = {
   // The canonical origin, and it must be the `www` form: the apex 307-redirects
@@ -50,10 +56,10 @@ export const metadata: Metadata = {
   // artwork from a domain the app doesn't otherwise use, while the boost-note
   // deep links, NIP-05 and the OAuth origins all say boostmebitch.com.
   metadataBase: new URL(BRAND.origin),
-  // The beta site only. Vercel adds no `X-Robots-Tag` to a preview served on a
+  // The beta and alpha sites only. Vercel adds no `X-Robots-Tag` to a preview served on a
   // custom domain, so without this a search engine indexes a second copy of the
   // site that runs unfinished work. Set here, a route's own metadata inherits it.
-  ...(IS_BETA ? { robots: { index: false, follow: false } } : {}),
+  ...(SITE_STAGE ? { robots: { index: false, follow: false } } : {}),
   title: siteTitle(),
   description: BRAND.description,
   manifest: BRAND.manifest,
@@ -193,6 +199,11 @@ export const viewport: Viewport = {
 // a dark flash on every navigation while React hydrates. Stays inline so it
 // runs before any CSS or JS bundle. The default (dark) needs no setup since
 // :root in globals.css holds the dark values.
+//
+// It carries the request's CSP nonce (middleware.ts): the script-src policy
+// runs no inline script without it. Reading `headers()` makes every page
+// render per request — the cost of a nonce, since a static page cannot carry
+// a new one. docs/security.md, "Response headers and CSP".
 const FOUC_BLOCKER = `
 try {
   if (localStorage.getItem('bmb:theme') === 'light') {
@@ -201,7 +212,8 @@ try {
 } catch (e) {}
 `;
 
-export default function RootLayout({ children }: { children: React.ReactNode }) {
+export default async function RootLayout({ children }: { children: React.ReactNode }) {
+  const nonce = (await headers()).get('x-nonce') ?? undefined;
   return (
     // The page background lives on <html> in globals.css (background:
     // rgb(var(--ink))), so there's no white flash before the hero image
@@ -232,7 +244,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             so paying it here is what makes the later fetch land in time.
             No request is sent and no cookie rides along. */}
         <link rel="preconnect" href="https://accounts.google.com" crossOrigin="" />
-        <script dangerouslySetInnerHTML={{ __html: FOUC_BLOCKER }} />
+        <script nonce={nonce} dangerouslySetInnerHTML={{ __html: FOUC_BLOCKER }} />
       </head>
       <body className="min-h-screen antialiased">
         {/* The iOS status-bar backdrop, and it is a legibility fix rather than
@@ -265,12 +277,21 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               both go cream in light mode, and a strip underneath them would be
               covered exactly when a modal is open. The status bar has to stay
               readable over every surface, so this is the topmost layer in the
-              app. Anything new that outranks it re-opens this bug. */}
+              app. Anything new that outranks it re-opens this bug. The one
+              exception is <TopBlurGuard> below: it sits in the browser's top
+              layer, above every z-index, but it is zero-size and transparent
+              and draws nothing, so the strip still shows. */}
         <div
           aria-hidden
           className="fixed inset-x-0 top-0 z-[70] pointer-events-none"
           style={{ height: 'env(safe-area-inset-top, 0px)', background: '#0a0a08' }}
         />
+        {/* iOS 27 blurs the top of a Home Screen app; a top-layer `::backdrop`
+            turns that off. Renders nothing outside iOS Home Screen mode. See
+            components/top-blur-guard.tsx. */}
+        <TopBlurGuard />
+        {/* <ListenerChrome>: not shown on the admin dashboard. */}
+        <ListenerChrome>
         <div aria-hidden className="fixed inset-0 pointer-events-none">
           {/* quality={40}, not the default 75. This is the LCP element on every
               route, and it renders under the `bg-ink/75` overlay directly
@@ -291,6 +312,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           />
           <div className="absolute inset-0 bg-ink/75" />
         </div>
+        </ListenerChrome>
         <div className="relative z-0">
           {/* Names an Android wrapper that is not ours, when one opened the
               site. A notice and never a gate — see lib/launcher.ts. */}
@@ -302,6 +324,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               the homepage. The bottom padding clears the dock — tab bar plus
               mini-player — and reads `--dock-b` so it follows the bar's height;
               the 7rem on top is the mini-bar, which has no variable of its own. */}
+          <ListenerChrome>
           <footer className="px-4 pt-10 text-center" style={{ paddingBottom: 'calc(var(--dock-b) + 7rem)' }}>
             {/* `inline-block py-1.5` is a TOUCH TARGET, not spacing — the same
                 repair <CollapsibleHeading> documents. text-[11px] is a 14px
@@ -315,6 +338,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               Privacy Policy
             </a>
           </footer>
+          </ListenerChrome>
         </div>
         {/* App-global player — mounted in the layout so playback (and the
             fullscreen player overlay) survives route changes, e.g. navigating
@@ -327,7 +351,11 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             comes from an arbitrary third-party feed, so a throw was a
             whole-document "Application error" that took the browse UI with it.
             The fallback is null: losing playback should cost you the player, not
-            the page. */}
+            the page.
+
+            `keep`: on the admin dashboard the player and the tab bar are hidden,
+            never unmounted, or a visit there would stop the music. */}
+        <ListenerChrome keep>
         <ErrorBoundary label="Player">
           <Player />
         </ErrorBoundary>
@@ -336,17 +364,26 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             Outside the Player boundary on purpose: losing playback should not
             also lose the way to /favorites. */}
         <TabBar />
-        {/* The beta site only: an installed app has no address bar to say which
-            site this is. On the screen edge and not in <AppHeader>, which has a
+        </ListenerChrome>
+        {/* Renders nothing: runs the New checks when the app opens and when it
+            comes back, so the New tab's number is current on every route. */}
+        <NewCheckOnOpen />
+        {/* The "What's new" note (lib/whats-new.ts): once per entry, to a
+            returning visitor, never over another dialog. Portals to
+            document.body through <ModalShell>, so it adds no layout here. */}
+        <WhatsNew />
+        {/* The beta and alpha sites only (`SITE_STAGE`): an installed app has no
+            address bar to say which site this is. On the screen edge and not in <AppHeader>, which has a
             38px height limit and no spare width at 390px. `z-[65]` keeps it in
             view over <ModalShell> and <FullscreenPlayer>, and below the iOS
             status strip's `z-[70]`. `pointer-events-none` so it blocks no touch. */}
-        {IS_BETA && (
+        {SITE_STAGE && (
           <div
             data-beta-tag
-            className="fixed right-0 top-1/2 -translate-y-1/2 z-[65] pointer-events-none [writing-mode:vertical-rl] bg-bone text-ink font-mono text-[10px] leading-none px-0.5 py-1.5 rounded-l"
+            data-site-stage={SITE_STAGE}
+            className="fixed right-0 top-1/2 -translate-y-1/2 z-[65] pointer-events-none [writing-mode:vertical-rl] bg-bone text-ink font-mono text-[11px] leading-none px-0.5 py-1.5 rounded-l"
           >
-            BETA
+            {SITE_STAGE.toUpperCase()}
           </div>
         )}
         {/* Renders <WalletModal> whenever `walletOpen` is set. In the layout so the
@@ -367,6 +404,10 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             happened to re-toggle the same item back on `/`.
             It portals to document.body, so it contributes no layout here. */}
         <FavoritesPrivacyPrompt />
+        {/* The "Your favorites" window: the account menu and /favorites open
+            it through `favSettings`. Here, beside the first-favorite prompt,
+            so nothing that publishes kind:10333 is a child of a menu or page. */}
+        <FavoritesSettingsHost />
         <ServiceWorkerRegister />
       </body>
     </html>

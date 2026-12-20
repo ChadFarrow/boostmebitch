@@ -21,6 +21,7 @@
 // The playlist page is read from the real network, because it is the cheapest way to
 // a row with a BOOST button. Its value block is stubbed on the wire.
 
+import { createHash } from 'node:crypto';
 import http from 'node:http';
 import net from 'node:net';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip44 } from 'nostr-tools';
@@ -121,6 +122,10 @@ const pushNotification = () => signAndSend({
 });
 
 const URI = `nostr+walletconnect://${walletPub}?relay=ws://127.0.0.1:${gatePort}&secret=${clientHex}`;
+// What localStorage keeps of a connection since the 2026-12-15 security review:
+// its SHA-256, never the string (the string is sealed in IndexedDB `bmb-keys`).
+const URI_ID = createHash('sha256').update(URI).digest('hex');
+const storedIs = (id) => js(`localStorage.getItem('bmb:nwc_uri') === null && localStorage.getItem('bmb:nwc_id') === ${JSON.stringify(id)}`);
 
 // --- The browser ----------------------------------------------------------------------
 const { page } = await launchChrome({ name: 'nwc-relay', autoplay: true, args: ['--disable-gpu'] });
@@ -206,7 +211,7 @@ await send('Page.navigate', { url: `${APP}/?playlist=${encodeURIComponent(PLAYLI
 t.ok('the chip shows the wallet balance', await chipReads(wallet.sats), `chip reads ${await chip()}`);
 t.ok('the notification subscription reached the relay', await untilNode(() => relayKinds.includes(23197)));
 t.equal('one dial so far', gate.dials, 1);
-t.equal('the stored connection is the seeded one', await js(`localStorage.getItem('bmb:nwc_uri') === ${JSON.stringify(URI)}`), true);
+t.equal('the seeded plain connection moved to the sealed store (only its id stays)', await storedIs(URI_ID), true);
 
 section('2. The socket drops and one dial is refused: nothing redials on a timer');
 {
@@ -227,7 +232,7 @@ section('3. The relay is back: returning to the app recovers, with no re-paste')
   t.ok('the chip shows the live balance again', await chipReads(wallet.sats), `chip reads ${await chip()}, dials +${gate.dials - before}`);
   t.ok('a new dial reached the relay', gate.dials - before >= 1, `dials +${gate.dials - before}`);
   t.ok('in one dial, not one per reader', gate.dials - before <= 1, `dials +${gate.dials - before}`);
-  t.equal('the stored connection never changed', await js(`localStorage.getItem('bmb:nwc_uri') === ${JSON.stringify(URI)}`), true);
+  t.equal('the stored connection never changed', await storedIs(URI_ID), true);
 }
 
 section('4. The notification subscription came along to the new client');
@@ -259,7 +264,7 @@ section('6. The boost modal: the notice, Check again, and a payment never retrie
 {
   // Past the swap's rate limit, so each press below can really dial.
   await wait(5200);
-  await js(`document.querySelector('ul.divide-y > li button.btn-bolt')?.click()`);
+  await js(`document.querySelector('ul.divide-y > li button.btn-bolt-soft')?.click()`);
   const opened = await until(`() => !!document.querySelector('[role="dialog"]')`, 20000);
   t.ok('the modal opens', opened);
   t.ok('it says the relay cannot be reached', await until(`() => document.querySelector('[role="dialog"]')?.innerText.includes(${JSON.stringify(NOTICE)})`, 15000));
@@ -298,9 +303,12 @@ section('7. Disconnect and paste again: the old workaround still works');
   await until(`() => !document.querySelector('[role="dialog"]')`, 5000);
   await js(`document.querySelector('button[aria-label="Manage Lightning wallet"]')?.click()`);
   await until(`() => !!document.querySelector('[role="dialog"]')`, 5000);
-  await until(`() => [...document.querySelectorAll('[role="dialog"] button')].some((b) => /disconnect/i.test(b.innerText))`, 8000);
+  // Disconnect is on the Wallet settings screen, one row of the first screen.
+  await until(`() => !!document.querySelector('[role="dialog"] [data-wallet-row="settings"]')`, 8000);
+  await js(`document.querySelector('[role="dialog"] [data-wallet-row="settings"]')?.click()`);
+  await until(`() => [...document.querySelectorAll('[role="dialog"] button')].some((b) => /disconnect/i.test(b.innerText) && b.getClientRects().length > 0)`, 8000);
   t.ok('Disconnect is on screen', await pressDialogButton(/disconnect/i));
-  t.ok('it removes the stored connection', await until(`() => localStorage.getItem('bmb:nwc_uri') === null`, 5000));
+  t.ok('it removes the stored connection', await until(`() => localStorage.getItem('bmb:nwc_uri') === null && localStorage.getItem('bmb:nwc_id') === null`, 5000));
 
   await until(`() => [...document.querySelectorAll('[role="dialog"] button')].some((b) => /nwc/i.test(b.innerText))`, 5000);
   await pressDialogButton(/nwc/i);
@@ -312,7 +320,7 @@ section('7. Disconnect and paste again: the old workaround still works');
   })()`);
   wallet.sats = 45678;
   t.ok('Connect is on screen', await pressDialogButton(/^connect$/i));
-  t.ok('it stores the connection', await until(`() => localStorage.getItem('bmb:nwc_uri') === ${JSON.stringify(URI)}`, 25000));
+  t.ok('it stores the connection (its id; the string is sealed)', await until(`() => localStorage.getItem('bmb:nwc_uri') === null && localStorage.getItem('bmb:nwc_id') === ${JSON.stringify(URI_ID)}`, 25000));
   t.ok('the chip reads the wallet through the new client', await chipReads(wallet.sats), `chip reads ${await chip()}`);
   await wait(1500);
   wallet.sats = 56789;
