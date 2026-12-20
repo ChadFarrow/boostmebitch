@@ -283,6 +283,19 @@ and encrypts them back in; **"remove them here"** (`removePrivateFavoritesHere`)
 answers `removalConfirmed` with the count, the merge drops them, and nothing is
 published, because the list on the relays already lacks them.
 
+**In a PUBLIC list the two answers change**, because the mode follows a
+`visibility: public` that the other writer stated (`seedFavoritesMode`). Every
+entry this device holds then feeds the PUBLIC merge, and only the private
+baseline claims these, so the merge reads them as new local favorites. An
+ordinary cycle would publish them as plaintext `i` tags, which relays index and
+nobody can take back. So **"restore them" is not offered** (the notice says the
+list is public now and points at Private in "Your favorites";
+`restorePrivateFavorites` also returns at once outside private mode), and
+**"remove them here" takes the claimed entries off this device first**, with
+their private claims (`dropPrivateClaimsHere`), before the cycle runs. Pinned by
+`npm run e2e:favprivate` §6: no restore button, the removal empties the device,
+no tag for those feeds goes out, and a reload asks nothing again.
+
 ### Testing it without touching a real relay
 
 "Testing locally" and "testing against local data" are different things, and

@@ -409,6 +409,23 @@ if (runs(6)) {
   check('this device still holds all five', await cachedFeeds(), 5);
   await wait(4000);
   check('nothing was published', published.length, before);
+
+  // The answer: "remove them here" takes them off this device and sends
+  // nothing. In public mode every entry this device holds feeds the PUBLIC
+  // merge, so an answer that only lifts the question would publish the five
+  // as plaintext `i` tags.
+  check('"remove them here" is pressed', await press('remove them here'), true);
+  check('...and this device lets them go', await untilAsync(async () => (await cachedFeeds()) === 0, 15000), true);
+  check('...with no question left', await untilAsync(async () => (await notice()) === null, 10000), true);
+  check('...and no longer claims them', await privateClaims(), 0);
+  await wait(4000);
+  const named = published.slice(before).flatMap((e) => e.tags).filter((tg) => tg[0] === 'i' && FEEDS.some((f) => tg[1] === `podcast:guid:${f}`));
+  check('...and none of them went out as a tag', named.length, 0);
+  check('...and nothing was published for it', published.length, before);
+  await send('Page.navigate', { url: APP });
+  await wait(6000);
+  check('a reload asks nothing again', await notice(), null);
+  check('...and publishes nothing', published.length, before);
 }
 
 relay.close?.();

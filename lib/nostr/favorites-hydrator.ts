@@ -43,6 +43,9 @@ import {
   claimedByBaseline,
   favoritesReadRetryable,
   baselineSawList,
+  claimedItem,
+  itemId,
+  showId,
   type ListHalf,
   fetchFavoritesList,
   groupLocalFavorites,
@@ -1022,9 +1025,42 @@ export async function restorePrivateFavorites(identity: NostrIdentity): Promise<
  * so nothing is published for this; the hydrate adopts the removal and paints
  * this device's library without them. `count` is the number the question
  * showed — if more are missing by the time it runs, it asks again.
+ *
+ * IN A PUBLIC LIST THE MERGE CANNOT DO IT. Every entry this device holds feeds
+ * the PUBLIC merge there, and only the private baseline claims these, so the
+ * merge reads them as new local favorites: the question came back on every
+ * load, and an answer that only lifted it would publish them as plaintext tags.
+ * So they come off this device FIRST, with their private claims, and the
+ * cycle that follows sees neither. An entry the public read still names comes
+ * back from the read, as any other app's entry does.
  */
 export function removePrivateFavoritesHere(identity: NostrIdentity, count: number): Promise<void> {
+  if (favoritesMode(identity.npub) !== 'private') {
+    dropPrivateClaimsHere(identity.npub);
+    return hydrateFavorites(identity, 'user-initiated');
+  }
   return hydrateFavorites(identity, 'user-initiated', count);
+}
+
+/** Take every entry the private baseline claims off this device, then the claims. */
+function dropPrivateClaimsHere(npub: string): void {
+  const b = storage.favBaseline.get(npub);
+  if (!b) return;
+  const feeds = new Set(b.privateFeeds ?? []);
+  const items = new Set(b.privateItems ?? []);
+  if (feeds.size === 0 && items.size === 0) return;
+  const s = useApp.getState();
+  const favs = { ...s.favorites };
+  for (const [k, f] of Object.entries(favs)) {
+    if (!f.carried && feeds.has(showId(f.podcastGuid))) delete favs[k];
+  }
+  const eps = { ...s.favoriteEpisodes };
+  for (const [k, e] of Object.entries(eps)) {
+    if (!e.carried && claimedItem(items, itemId(e.itemGuid), e.feedGuid)) delete eps[k];
+  }
+  s.setFavorites(favs);
+  s.setFavoriteEpisodes(eps);
+  storage.favBaseline.set(npub, { ...b, privateFeeds: [], privateItems: [] });
 }
 
 /**
