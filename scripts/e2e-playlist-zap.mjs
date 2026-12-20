@@ -267,6 +267,15 @@ const armEarlyPress = () => js(`(() => {
   };
   requestAnimationFrame(look); return 1;
 })()`);
+/** The same picture in the light theme too (`bmb:theme`, app/layout.tsx). */
+const shotBoth = async (name) => {
+  await shot(name);
+  if (!process.env.SHOTS) return;
+  await js(`(document.documentElement.setAttribute('data-theme', 'light'), 1)`);
+  await wait(400);
+  await shot(`${name}-light`);
+  await js(`(document.documentElement.removeAttribute('data-theme'), 1)`);
+};
 // SHOTS=<dir> saves the header, the dialog and the zap's bolt as PNGs, for a look by eye.
 const shot = async (name) => {
   if (!process.env.SHOTS) return;
@@ -495,7 +504,7 @@ t.ok('the maker opens their own playlist', await open(A));
 t.ok('the tile lights, as it does for other people', await waitFor(TILE, 20000));
 t.equal('...and says it is theirs', await js(`[${TILE}.textContent.trim(), ${TILE}.getAttribute('aria-label')]`), ['ZAP', 'ZAP: see where zaps for your playlist go']);
 t.ok('no sideways scroll', await overflowFree());
-await shot('own-tile');
+await shotBoth('own-tile');
 // The keyboard opens it, and presses on inside it.
 await js(`(${TILE}.focus(), 1)`);
 await key3('Enter', 13);
@@ -505,7 +514,7 @@ t.ok('...and says you cannot zap it yourself', await js(`/your playlist, so you 
 t.equal('no field, and no button but Close', await js(`[${OWN_BOX}.querySelectorAll('input, textarea, select').length, [...${OWN_BOX}.querySelectorAll('button')].map((b) => b.getAttribute('aria-label') ?? b.textContent)]`), [0, ['Close']]);
 t.ok('the zap dialog is not there', await js(`!${zapDialog}`));
 t.ok('the long address stays inside the box', await js(`(() => { const d = ${OWN_BOX}; return d.scrollWidth <= d.clientWidth; })()`) && await overflowFree());
-await shot('own-found');
+await shotBoth('own-found');
 for (let i = 0; i < 3; i++) { await key3('Tab', 9); await key3('Enter', 13); await wait(250); }
 await wait(800);
 t.equal('Tab and Enter pay nothing: no invoice, no wallet call', [callbacks.length, await js(`window.__paid.length`)], [0, 0]);
@@ -520,10 +529,10 @@ await setup({ as: noAddr });
 t.ok('a maker with no address opens their own playlist', await open(NOADDR));
 t.ok('the tile says ZAP OFF', await waitFor(`${TILE}?.textContent.trim() === 'ZAP OFF'`, 20000), await js(`${TILE}?.textContent`));
 t.ok('no sideways scroll', await overflowFree());
-await shot('own-off-tile');
+await shotBoth('own-off-tile');
 await clickTile();
 t.ok('the box says nobody can zap, and why', await waitFor(`/Nobody can zap this playlist: your Nostr profile has no Lightning address/.test(${OWN_BOX}?.innerText ?? '')`, 8000), await js(`${OWN_BOX}?.innerText`));
-await shot('own-none');
+await shotBoth('own-none');
 await setup({ as: maker, relayTarget: DEAD });
 t.ok('every relay down: opens', await open(UNREAD));
 t.ok('the tile shows', await waitFor(TILE, 30000));

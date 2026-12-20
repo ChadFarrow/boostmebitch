@@ -36,7 +36,7 @@ export function OwnZapInfo({ read, playlistTitle, onClose }: {
           <>
             <p>This is your playlist, so you cannot zap it. Other people can, and their zaps go to:</p>
             <p className="border border-bone/30 px-3 py-2 font-mono break-all" data-own-zap-address><bdi>{address}</bdi></p>
-            <p className="text-xs text-muted">This is the Lightning address on your Nostr profile. The wallet behind it was not tested.</p>
+            <p className="text-xs text-muted">This is the Lightning address on your Nostr profile. We did not check that it can receive zaps.</p>
           </>
         )}
       </div>
