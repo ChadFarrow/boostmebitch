@@ -1224,7 +1224,7 @@ a minute; `unreadable` never is. The rules of the format are the import-free lea
 
 ## Mutes (NIP-51 kind:10000)
 
-🚫 on a `<NoteCard>` mutes that author. Interoperates with Damus/Amethyst/Coracle. `MuteListState` (`lib/nostr/mutes.ts`) carries parallel **public** p-tags (event tags) and **private** p-tags (an encrypted JSON tag-array in `event.content`). New mutes go private (Damus default); when the private half cannot be opened, the read path parks the raw ciphertext in `unreadablePrivateContent` and the publish path passes it through verbatim — **we never destroy private mutes set in another client** — while new mutes degrade to public p-tags. Non-`p` tags (`e`, `t`, `word`) are preserved verbatim too.
+🚫 on a `<NoteCard>` mutes that author. Interoperates with Damus/Amethyst/Coracle. `MuteListState` (`lib/nostr/mutes.ts`) carries parallel **public** p-tags (event tags) and **private** p-tags (an encrypted JSON tag-array in `event.content`). New mutes go private (Damus default); when the private half cannot be opened, the read path parks the raw ciphertext in `unreadablePrivateContent` and the publish path passes it through verbatim — **we never destroy private mutes set in another client** — while new private mutes stay on this device until the half is opened. **A private entry never goes out in clear, with any signer.** A signer that cannot encrypt in the list's cipher keeps the private entries on this device (`storage.muted.keptHere`, so a load that finds the newer relay copy keeps them too), carries the relays' private half as this device read it (`knownPrivateContent`), and publishes nothing when it does not know those bytes; the account menu says so (`mutesKeptHere`, `<MutesSyncNotice>`). Pinned by `e2e:mutes` step 6. Non-`p` tags (`e`, `t`, `word`) are preserved verbatim too.
 
 ### A mute list belongs to one account, and the account can change mid-wait (#785)
 
@@ -2176,7 +2176,7 @@ no phone in the sandbox).
 | ✓ DELETE of a playlist that is on Nostr, REMOVE IT FROM NOSTR | an empty 32333 version and a kind 5, public | yes, two | the dialog names Nostr | "was not removed" with RETRY |
 | ✓ DELETE of a playlist never sent, box off, a relay silent | nothing | — | — | "could not check" with REMOVE IT FROM NOSTR |
 | PUBLISH with "Nostr only" (alpha) | the playlist, kind 32333, public | yes | the choice | nothing published |
-| A clip saved with its "Also send to Nostr" on, SEND TO NOSTR (alpha, `NEXT_PUBLIC_CLIP_EVENTS`) | the clip, kind 35333, public; DELETE and "Hide name" remove a copy that is out | yes | the box in the clip sheet, the button | docs/feeds.md, "Clips on Nostr" |
+| A clip saved with its "Also send to Nostr" on, SEND TO NOSTR (alpha, `NEXT_PUBLIC_CLIP_EVENTS`) | the clip, kind 35333, public; DELETE and "Hide name" remove a copy that is out | yes | the box in the clip sheet (the switch "Clips" on "Posting to Nostr" is the same value), the button | docs/feeds.md, "Clips on Nostr" |
 | UPLOAD of a playlist's art | Blossom auth, kind 24242, sent to the upload server only | yes | the button | no upload |
 | ✓ SEND in the boost window, "My feed" | the boost note, kind 1 (on a live stream also a chat line, kind 1311), public | yes | the picker in the boost window | asked once, never posted with the site key; RETRY NOTE |
 | SEND, "Anonymous" | nothing by you: the site key signs (`/api/nostr/site-sign`) | — | the picker | — |
